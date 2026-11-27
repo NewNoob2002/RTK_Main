@@ -872,6 +872,26 @@ void testConnCloseRequest()
     TEST_ASSERT_FALSE(s.fsm.closeConn(3U));
 }
 
+/** @brief 验证应用层断流走 L1 退避，退避期间取消则关闭旧槽且不重开。 */
+void testApplicationRetryAndCancel()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    s.fsm.retryConn(0U, s.now);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    TEST_ASSERT_EQUAL(RecoveryLevel::kL1Conn, s.fsm.snapshot(s.now).level);
+    runFor(s, 1000U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&s]() { return s.fsm.connOpen(0U); }));
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QICLOSE=")));
+    s.fsm.retryConn(0U, s.now);
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 10000U);
+    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QICLOSE=")));
+    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
+}
+
 void testShutdownNormalWithPoweredDownUrc()
 {
     Sim s;
@@ -1513,6 +1533,7 @@ int main()
     RUN_TEST(testConnDataResetsL1Backoff);
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);
     RUN_TEST(testConnCloseRequest);
+    RUN_TEST(testApplicationRetryAndCancel);
     RUN_TEST(testShutdownNormalWithPoweredDownUrc);
     RUN_TEST(testShutdownWithoutPoweredDownCutsWithin2s);
     RUN_TEST(testShutdownWhenAtDeadCutsWithin2s);

@@ -282,13 +282,17 @@ bool parseQiactIp(std::string_view text, std::array<char, kIpBytes> &out) noexce
     if (text.empty() || (text.size() >= kIpBytes)) {
         return false;
     }
+    constexpr size_t kOctetDigits = 3U;
+    constexpr uint32_t kDecimal = 10U;
+    constexpr uint32_t kOctetMax = 255U;
     size_t octets = 0U;
     size_t pos = 0U;
     while (pos < text.size()) {
         const size_t dot = text.find('.', pos);
         const size_t end = (dot == std::string_view::npos) ? text.size() : dot;
         const std::string_view part = subview(text, pos, end - pos);
-        if (part.empty() || (part.size() > 3U) || ((part.size() > 1U) && (part.front() == '0'))) {
+        if (part.empty() || (part.size() > kOctetDigits) ||
+            ((part.size() > 1U) && (part.front() == '0'))) {
             return false;
         }
         uint32_t val = 0U;
@@ -296,9 +300,9 @@ bool parseQiactIp(std::string_view text, std::array<char, kIpBytes> &out) noexce
             if ((ch < '0') || (ch > '9')) {
                 return false;
             }
-            val = (val * 10U) + static_cast<uint32_t>(ch - '0');
+            val = (val * kDecimal) + static_cast<uint32_t>(ch - '0');
         }
-        if (val > 255U) {
+        if (val > kOctetMax) {
             return false;
         }
         ++octets;

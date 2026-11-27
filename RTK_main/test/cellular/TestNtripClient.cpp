@@ -1,0 +1,299 @@
+// NTRIP 请求/响应/sourcetable/GGA 主机测试（ADR-0021 §2.6，N2）。
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "cellular/NtripClient.hpp"
+#include "cellular/NtripTypes.hpp"
+#include "unity.h"
+
+namespace {
+
+std::span<const uint8_t> bytesOf(std::string_view text) noexcept
+{
+    // std::string 的连续存储可安全按只读字节视图读取。
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    return {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
+}
+
+std::string requestText(const cellular::NtripRequest &req) noexcept
+{
+    std::array<char, cellular::kNtripRequestBytes> buf{};
+    const size_t len = cellular::makeNtripRequest(req, buf);
+    if (len == 0U) {
+        return {};
+    }
+    return std::string(buf.data(), len);
+}
+
+void testRequestFormatAndBasicAuth()
+{
+    const std::string text = requestText({
+        .host = "caster.example",
+        .mount = "MOUNT",
+        .user = "alice",
+        .pass = "secret",
+        .port = 2101U,
+        .table = false,
+    });
+    TEST_ASSERT_FALSE(text.empty());
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "GET /MOUNT HTTP/1.1\r\n"));
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "User-Agent: NTRIP RTKMain/3.1.0\r\n"));
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "Host: caster.example:2101\r\n"));
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "Authorization: Basic "));
+    // base64("alice:secret") = YWxpY2U6c2VjcmV0
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "YWxpY2U6c2VjcmV0\r\n"));
+    TEST_ASSERT_EQUAL_STRING("\r\n\r\n", text.c_str() + text.size() - 4U);
+}
+
+void testRequestEmptyUserOmitsAuthorizationAndTableRequest()
+{
+    const std::string text = requestText({
+        .host = "10.0.0.2",
+        .mount = "",
+        .user = "",
+        .pass = "",
+        .port = 2101U,
+        .table = true,
+    });
+    TEST_ASSERT_FALSE(text.empty());
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "GET / HTTP/1.1\r\n"));
+    TEST_ASSERT_NULL(std::strstr(text.c_str(), "Authorization:"));
+    TEST_ASSERT_NOT_NULL(std::strstr(text.c_str(), "Host: 10.0.0.2:2101\r\n"));
+}
+
+void testRequestRejectsInvalidFields()
+{
+    std::array<char, cellular::kNtripRequestBytes> buf{};
+    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(cellular::makeNtripRequest(
+                                     {.host = "", .mount = "M", .port = 2101U}, buf)));
+    TEST_ASSERT_EQUAL_UINT32(0U,
+                             static_cast<uint32_t>(cellular::makeNtripRequest(
+                                 {.host = "h", .mount = "", .port = 2101U, .table = false}, buf)));
+    TEST_ASSERT_EQUAL_UINT32(0U,
+                             static_cast<uint32_t>(cellular::makeNtripRequest(
+                                 {.host = "h", .mount = "M", .user = "a b", .port = 2101U}, buf)));
+    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(cellular::makeNtripRequest(
+                                     {.host = "h", .mount = "M", .port = 0U}, buf)));
+}
+
+void testIcyStreamHeadersSplitAcrossChunks()
+{
+    cellular::NtripClient client;
+    client.connect(false, false, 0U);
+    client.opened(0U);
+    auto rest = client.receive(bytesOf("ICY 200 OK\r\nServer: NTRIP"), 10U);
+    TEST_ASSERT_TRUE(rest.empty());
+    TEST_ASSERT_EQUAL(cellular::NtripState::kRequesting, client.state());
+    rest = client.receive(bytesOf("\r\n\r\nRTCM"), 20U);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, client.state());
+    TEST_ASSERT_EQUAL_UINT32(4U, static_cast<uint32_t>(rest.size()));
+    TEST_ASSERT_EQUAL_UINT8('R', rest[0U]);
+    TEST_ASSERT_EQUAL_UINT32(4U, client.streamBytes());
+    TEST_ASSERT_EQUAL_UINT32(1U, client.streamBlocks());
+    TEST_ASSERT_EQUAL_UINT32(20U, client.lastDataMs());
+}
+
+void testHttp200HeadersSplitAcrossChunks()
+{
+    cellular::NtripClient client;
+    client.connect(false, false, 0U);
+    client.opened(0U);
+    TEST_ASSERT_TRUE(client.receive(bytesOf("HTTP/1.1 200 OK\r\nContent-Type: gnss"), 5U).empty());
+    const auto rest = client.receive(bytesOf(std::string_view{"\r\n\r\n\xD3\x00\x13", 7U}), 6U);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, client.state());
+    TEST_ASSERT_EQUAL_UINT32(3U, static_cast<uint32_t>(rest.size()));
+    TEST_ASSERT_EQUAL_UINT32(3U, client.streamBytes());
+}
+
+void testResponseErrors()
+{
+    {
+        cellular::NtripClient client;
+        client.connect(false, false, 0U);
+        client.opened(0U);
+        static_cast<void>(client.receive(bytesOf("HTTP/1.1 401 Unauthorized\r\n\r\n"), 1U));
+        TEST_ASSERT_EQUAL(cellular::NtripState::kError, client.state());
+        TEST_ASSERT_EQUAL(cellular::NtripError::kAuth, client.error());
+        TEST_ASSERT_EQUAL_UINT8(1U, client.authFailures());
+    }
+    {
+        cellular::NtripClient client;
+        client.connect(false, false, 0U);
+        client.opened(0U);
+        static_cast<void>(client.receive(bytesOf("ICY 404 Not Found\r\n\r\n"), 1U));
+        TEST_ASSERT_EQUAL(cellular::NtripError::kNotFound, client.error());
+    }
+    {
+        cellular::NtripClient client;
+        client.connect(false, false, 0U);
+        client.opened(0U);
+        static_cast<void>(client.receive(bytesOf("ICY 500 Oops\r\n\r\n"), 1U));
+        TEST_ASSERT_EQUAL(cellular::NtripError::kResponse, client.error());
+    }
+    {
+        cellular::NtripClient client;
+        client.connect(false, false, 0U);
+        client.opened(0U);
+        static_cast<void>(client.receive(bytesOf("garbage\r\n"), 1U));
+        TEST_ASSERT_EQUAL(cellular::NtripError::kResponse, client.error());
+    }
+}
+
+void testAuthFailureStopsRetryUntilConfigChange()
+{
+    cellular::NtripClient client;
+    for (uint8_t i = 0U; i < cellular::kNtripAuthFailLimit; ++i) {
+        client.connect(false, false, i);
+        client.opened(i);
+        static_cast<void>(client.receive(bytesOf("HTTP/1.1 401 Unauthorized\r\n\r\n"), i));
+    }
+    TEST_ASSERT_EQUAL_UINT8(cellular::kNtripAuthFailLimit, client.authFailures());
+    TEST_ASSERT_FALSE(client.retry());
+    client.connect(false, false, 10U);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kError, client.state());
+    TEST_ASSERT_EQUAL(cellular::NtripError::kAuth, client.error());
+    client.connect(false, true, 20U);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kConnecting, client.state());
+    TEST_ASSERT_EQUAL_UINT8(0U, client.authFailures());
+}
+
+void testSourcetableSplitAndEndMarker()
+{
+    cellular::NtripClient client;
+    client.connect(true, false, 0U);
+    client.opened(0U);
+    TEST_ASSERT_TRUE(client.receive(bytesOf("SOURCETABLE 200 OK\r\nSTR;MOUN"), 10U).empty());
+    TEST_ASSERT_TRUE(
+        client.receive(bytesOf("T1;RTCM 3;1004;0;GPS;NET;USA;0.0;0.0;0;0;none\r\n"), 20U).empty());
+    TEST_ASSERT_TRUE(
+        client.receive(bytesOf("STR;MOUNT2;RTCM 3\r\nENDSOURCETABLE\r\n"), 30U).empty());
+    TEST_ASSERT_TRUE(client.tableDone());
+    TEST_ASSERT_EQUAL_UINT8(2U, client.mountCache().count);
+    TEST_ASSERT_EQUAL_STRING("MOUNT1", client.mountCache().names[0U].data());
+    TEST_ASSERT_EQUAL_STRING("MOUNT2", client.mountCache().names[1U].data());
+    TEST_ASSERT_EQUAL(cellular::NtripState::kIdle, client.state());
+}
+
+void testSourcetableLimitsAndOverlongName()
+{
+    cellular::NtripClient client;
+    client.connect(true, false, 0U);
+    client.opened(0U);
+    std::string chunk = "SOURCETABLE 200 OK\r\n";
+    for (size_t i = 0U; i < 20U; ++i) {
+        chunk += "STR;";
+        if (i == 0U) {
+            chunk += "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        } else {
+            chunk += "M" + std::to_string(i);
+        }
+        chunk += ";RTCM 3\r\n";
+    }
+    chunk += "ENDSOURCETABLE\r\n";
+    static_cast<void>(client.receive(bytesOf(chunk), 1U));
+    TEST_ASSERT_EQUAL_UINT8(cellular::kNtripMountCount, client.mountCache().count);
+    TEST_ASSERT_EQUAL_STRING("ABCDEFGHIJKLMNO", client.mountCache().names[0U].data());
+    TEST_ASSERT_EQUAL_UINT8('\0', client.mountCache().names[0U][15U]);
+}
+
+void testTableReplacementPublishesOnlyOnEnd()
+{
+    cellular::NtripClient client;
+    client.connect(true, false, 0U);
+    client.opened(0U);
+    static_cast<void>(client.receive(
+        bytesOf("SOURCETABLE 200 OK\r\nSTR;OLD1;x\r\nSTR;OLD2;x\r\nENDSOURCETABLE\r\n"), 1U));
+    TEST_ASSERT_EQUAL_UINT8(2U, client.mountCache().count);
+
+    const auto previous = client.mountCache();
+    client.connect(true, false, 2U);
+    client.opened(2U);
+    static_cast<void>(client.receive(bytesOf("SOURCETABLE 200 OK\r\nSTR;NEW1;x\r\n"), 3U));
+    // 发布方保留上次完整结果，解析器直到结束标记才允许发布。
+    TEST_ASSERT_FALSE(client.tableDone());
+    TEST_ASSERT_EQUAL_UINT8(2U, previous.count);
+    TEST_ASSERT_EQUAL_STRING("OLD1", previous.names[0U].data());
+    static_cast<void>(client.receive(bytesOf("ENDSOURCETABLE\r\n"), 4U));
+    TEST_ASSERT_EQUAL_UINT8(1U, client.mountCache().count);
+    TEST_ASSERT_EQUAL_STRING("NEW1", client.mountCache().names[0U].data());
+}
+
+void testSilenceTimeoutAndLinkClose()
+{
+    cellular::NtripClient client;
+    client.connect(false, false, 0U);
+    client.opened(0U);
+    static_cast<void>(client.receive(bytesOf("ICY 200 OK\r\n\r\nRTCM"), 10U));
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, client.state());
+    TEST_ASSERT_FALSE(client.expire(10U + cellular::kNtripSilenceMs - 1U));
+    TEST_ASSERT_TRUE(client.expire(10U + cellular::kNtripSilenceMs));
+    TEST_ASSERT_EQUAL(cellular::NtripState::kError, client.state());
+    TEST_ASSERT_EQUAL(cellular::NtripError::kTimeout, client.error());
+
+    cellular::NtripClient other;
+    other.connect(false, false, 0U);
+    other.opened(0U);
+    other.closed();
+    TEST_ASSERT_EQUAL(cellular::NtripError::kLink, other.error());
+}
+
+void testGgaIntervalsAndGate()
+{
+    cellular::NtripClient client;
+    client.connect(false, false, 0U);
+    client.opened(0U);
+    static_cast<void>(client.receive(bytesOf("ICY 200 OK\r\n\r\n"), 1U));
+
+    TEST_ASSERT_FALSE(client.ggaDue(1U, 0U, true));  // 0 = 不发
+    TEST_ASSERT_FALSE(client.ggaDue(1U, 10U, true)); // 尚无门控后的 GGA
+    client.noteGga(1000U);
+    TEST_ASSERT_FALSE(client.ggaDue(1000U, 10U, false)); // 门控不放行
+    TEST_ASSERT_FALSE(client.ggaDue(10999U, 10U, true));
+    client.noteGga(10999U);
+    TEST_ASSERT_TRUE(client.ggaDue(11000U, 10U, true));
+    client.ggaSent(11000U);
+    TEST_ASSERT_FALSE(client.ggaDue(60999U, 60U, true));
+    client.noteGga(71000U);
+    TEST_ASSERT_TRUE(client.ggaDue(71000U, 60U, true));
+    // GGA 太旧（>5 s）不再重发。
+    TEST_ASSERT_FALSE(client.ggaDue(77000U, 1U, true));
+    client.noteGga(77000U);
+    TEST_ASSERT_TRUE(client.ggaDue(77000U, 1U, true));
+}
+
+void testStateAndErrorNames()
+{
+    TEST_ASSERT_EQUAL_STRING("idle", cellular::ntripStateName(cellular::NtripState::kIdle));
+    TEST_ASSERT_EQUAL_STRING("streaming",
+                             cellular::ntripStateName(cellular::NtripState::kStreaming));
+    TEST_ASSERT_EQUAL_STRING("auth", cellular::ntripErrorName(cellular::NtripError::kAuth));
+}
+
+} // namespace
+
+extern "C" void setUp(void) {}
+extern "C" void tearDown(void) {}
+
+int main()
+{
+    UNITY_BEGIN();
+    RUN_TEST(testRequestFormatAndBasicAuth);
+    RUN_TEST(testRequestEmptyUserOmitsAuthorizationAndTableRequest);
+    RUN_TEST(testRequestRejectsInvalidFields);
+    RUN_TEST(testIcyStreamHeadersSplitAcrossChunks);
+    RUN_TEST(testHttp200HeadersSplitAcrossChunks);
+    RUN_TEST(testResponseErrors);
+    RUN_TEST(testAuthFailureStopsRetryUntilConfigChange);
+    RUN_TEST(testSourcetableSplitAndEndMarker);
+    RUN_TEST(testSourcetableLimitsAndOverlongName);
+    RUN_TEST(testTableReplacementPublishesOnlyOnEnd);
+    RUN_TEST(testSilenceTimeoutAndLinkClose);
+    RUN_TEST(testGgaIntervalsAndGate);
+    RUN_TEST(testStateAndErrorNames);
+    return UNITY_END();
+}

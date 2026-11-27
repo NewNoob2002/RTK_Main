@@ -1434,8 +1434,8 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
         AtCommand cmd;
         cmd.onDone = &LinkFsm::thunkConnDone;
         cmd.ctx = this;
-        if (conn.wantClose &&
-            ((conn.state == ConnState::kOpen) || (conn.state == ConnState::kOpening))) {
+        if (conn.wantClose && ((conn.state == ConnState::kOpen) ||
+                               (conn.state == ConnState::kOpening) || conn.closeFirst)) {
             w.str("AT+QICLOSE=");
             w.num(id);
             cmd.text = w.view();
@@ -1542,6 +1542,7 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
         conn.state = ConnState::kIdle;
         conn.wantClose = false;
         conn.recvPending = false;
+        conn.closeFirst = false;
         if (events_.onClosed != nullptr) {
             events_.onClosed(events_.ctx, id);
         }
@@ -1638,6 +1639,16 @@ bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port) noexcep
     return true;
 }
 
+void LinkFsm::retryConn(uint8_t id, uint32_t nowMs) noexcept
+{
+    if (id < kConnSlots && conns_[id].state == ConnState::kOpen) {
+        connLost(id, nowMs);
+        if (conns_[id].state == ConnState::kBackoff) {
+            conns_[id].closeFirst = true;
+        }
+    }
+}
+
 bool LinkFsm::closeConn(uint8_t id) noexcept
 {
     if (id >= kConnSlots) {
@@ -1654,8 +1665,13 @@ bool LinkFsm::closeConn(uint8_t id) noexcept
         break;
     case ConnState::kWantOpen:
     case ConnState::kBackoff:
+        if (conn.closeFirst) {
+            conn.wantClose = true;
+        } else {
+            conn.state = ConnState::kIdle;
+        }
+        break;
     default:
-        conn.state = ConnState::kIdle;
         break;
     }
     return true;

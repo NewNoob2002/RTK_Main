@@ -37,7 +37,7 @@ target_compile_options(cellular PRIVATE -fno-exceptions -fno-rtti)
 enable_testing()
 
 include(${PROJ_ROOT}/cmake/pascal_case.cmake)
-foreach(name test_at_engine test_link_fsm)
+foreach(name test_at_engine test_link_fsm test_ntrip_client test_ntrip_types test_rtcm_arbiter)
     rtk_pascal_case(_f "${name}")
     add_executable(${name} ${_f}.cpp)
     target_link_libraries(${name} cellular unity)

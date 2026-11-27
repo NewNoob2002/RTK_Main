@@ -221,6 +221,9 @@ public:
      */
     [[nodiscard]] bool connOpen(uint8_t id) const noexcept;
 
+    /** @brief 将应用层断流交给 L1 路径，关闭后按退避重连。 @param id: 槽位。 @param nowMs: 毫秒。 @note 仅 kNet。 */
+    void retryConn(uint8_t id, uint32_t nowMs) noexcept;
+
 private:
     /** FSM 自己提交的命令种类（同一时刻最多一条在途）。 */
     enum class Op : uint8_t {
