@@ -366,7 +366,9 @@ bool NtripClient::expire(uint32_t nowMs) noexcept
 {
     if (((state_ == NtripState::kRequesting) || (state_ == NtripState::kStreaming) ||
          (state_ == NtripState::kFetchingTable)) &&
-        ((nowMs - lastDataMs_) >= kNtripSilenceMs)) {
+        // lastDataMs_ 可能来自回调里较新的 rtos::nowMs()，比本轮 tick 的 nowMs 晚几 ms；无符号相减会
+        // 回绕成巨大值而立即超时（HIL 2026-11-28：requesting/streaming 1 s 内反复 timeout）。按有符号差比较。
+        (static_cast<int32_t>(nowMs - lastDataMs_) >= static_cast<int32_t>(kNtripSilenceMs))) {
         fail(NtripError::kTimeout);
         return true;
     }

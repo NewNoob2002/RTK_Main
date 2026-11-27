@@ -223,6 +223,18 @@ void testTableReplacementPublishesOnlyOnEnd()
     TEST_ASSERT_EQUAL_STRING("NEW1", client.mountCache().names[0U].data());
 }
 
+/** @brief HIL 2026-11-28：回调用较新的时钟刷新 lastDataMs_，tick 的 nowMs 稍旧时不得误判超时。 */
+void testExpireToleratesNewerCallbackClock()
+{
+    cellular::NtripClient client;
+    client.connect(false, false, 1000U);
+    client.opened(1005U);
+    TEST_ASSERT_FALSE(client.expire(1000U));
+    static_cast<void>(client.receive(bytesOf("ICY 200 OK\r\n\r\nRTCM"), 2008U));
+    TEST_ASSERT_FALSE(client.expire(2003U));
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, client.state());
+}
+
 void testSilenceTimeoutAndLinkClose()
 {
     cellular::NtripClient client;
@@ -282,6 +294,7 @@ extern "C" void tearDown(void) {}
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(testExpireToleratesNewerCallbackClock);
     RUN_TEST(testRequestFormatAndBasicAuth);
     RUN_TEST(testRequestEmptyUserOmitsAuthorizationAndTableRequest);
     RUN_TEST(testRequestRejectsInvalidFields);
