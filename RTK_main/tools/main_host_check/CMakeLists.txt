@@ -573,3 +573,8 @@ target_compile_options(net_logic_check PRIVATE -fno-exceptions -fno-rtti -Wall -
     -Wimplicit-fallthrough -Wswitch-default -Wundef)
 target_link_libraries(net_logic_check PRIVATE Threads::Threads)
 add_test(NAME net_logic_check COMMAND net_logic_check)
+
+add_executable(nav_gsv_check NavGsvCheck.cpp ${PROJ_ROOT}/main/modules/bt_link/NavGsv.cpp)
+target_include_directories(nav_gsv_check PRIVATE ${PROJ_ROOT}/main ${PROJ_ROOT}/components/gnss/include)
+target_compile_options(nav_gsv_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+add_test(NAME nav_gsv COMMAND nav_gsv_check)
