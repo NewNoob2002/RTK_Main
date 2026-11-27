@@ -227,6 +227,12 @@ public:
     /** @brief 将应用层断流交给 L1 路径，关闭后按退避重连。 @param id: 槽位。 @param nowMs: 毫秒。 @note 仅 kNet。 */
     void retryConn(uint8_t id, uint32_t nowMs) noexcept;
 
+    /** @brief 当前配置已完成 PDP 激活。 @retval 承载上线且无待执行的配置重拨。 @note 仅 kNet。 */
+    [[nodiscard]] bool configReady() const noexcept
+    {
+        return phase_ == Phase::kReady && snap_.pdpUp && !redialPending_ && !shuttingDown_;
+    }
+
 private:
     /** FSM 自己提交的命令种类（同一时刻最多一条在途）。 */
     enum class Op : uint8_t {
@@ -269,6 +275,7 @@ private:
         uint32_t dueMs = 0U;      // kBackoff 到期 / kOpening 超时
         bool recvPending = false; // 收到 recv URC 待读
         bool wantClose = false;
+        bool remoteClosed = false; // FIN 后的缓冲仍可用 QIRD 读取。
     };
 
     // AT 回调转发（静态函数 + this 上下文，避免 std::function）。
@@ -419,6 +426,7 @@ private:
     uint8_t redialCloseMask_ = 0U;
     void pollReadyConfig(uint32_t nowMs) noexcept;
     void pollRedialClose(uint32_t nowMs) noexcept;
+    bool shutDeact_ = false; // 运行期关闭时先释放 PDP。
 };
 
 /** AtEngine 需要分流为 URC 的行前缀表（ADR-0021 §2.4）。 */

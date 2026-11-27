@@ -205,6 +205,12 @@ public:
         return authFailures_;
     }
 
+    /** @brief 当前源表有效 STR 数量，包含回包容量之外的项。 @retval 挂载点数量。 @note 仅 kNet。 */
+    [[nodiscard]] uint32_t tableMountCount() const noexcept
+    {
+        return tableMountCount_;
+    }
+
 private:
     /** @brief 记录错误。 @param error: 原因。 */
     void fail(NtripError error) noexcept;
@@ -232,6 +238,7 @@ private:
     bool table_ = false;
     bool tableDone_ = false;
     bool ggaAvailable_ = false;
+    uint32_t tableMountCount_ = 0U;
 };
 
 /**

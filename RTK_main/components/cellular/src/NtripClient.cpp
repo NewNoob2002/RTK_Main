@@ -166,6 +166,7 @@ void NtripClient::connect(bool table, bool changed, uint32_t nowMs) noexcept
     }
     table_ = table;
     tableDone_ = false;
+    tableMountCount_ = 0U;
     lastDataMs_ = nowMs;
     if (!table && !retry()) {
         fail(NtripError::kAuth);
@@ -261,13 +262,17 @@ void NtripClient::tableLine(std::string_view line, bool overflow) noexcept
         state_ = NtripState::kIdle;
         return;
     }
-    if (!line.starts_with("STR;") || mounts_.count == kNtripMountCount) {
+    if (!line.starts_with("STR;")) {
         return;
     }
     line.remove_prefix(4U);
     const size_t len = std::min({line.find(';'), line.size(), kMaxMountName});
     line.remove_suffix(line.size() - len);
-    if (!line.empty()) {
+    if (line.empty()) {
+        return;
+    }
+    ++tableMountCount_;
+    if (mounts_.count < kNtripMountCount) {
         auto &dst = mounts_.names[mounts_.count++];
         dst.fill('\0');
         std::copy(line.begin(), line.end(), dst.begin());

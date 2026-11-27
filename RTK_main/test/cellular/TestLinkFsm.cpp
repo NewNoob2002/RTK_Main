@@ -53,6 +53,7 @@ struct Sim final {
     bool poweredDownUrc = true;
     int qiopenErr = 0;
     bool autoUrcOpen = true; // QIOPEN OK 后自动给 +QIOPEN URC
+    bool chunkRx = false;    // 源表用例按 QIRD 请求切块，保留超长应答故障用例。
     std::string rxData;      // 模块侧待读数据
     std::string cpinPre;     // 非空：AT+CPIN? 应答里先插入的额外 +CPIN: 行（模拟同前缀 URC 混入）
     std::string dropPrefix;  // 非空：丢弃（不应答）下一条以此开头的命令，之后自动清空
@@ -189,8 +190,14 @@ void handleCommand(Sim &s, const std::string &cmd)
         if (s.rxData.empty()) {
             respondOk(s, cmd, "+QIRD: 0");
         } else {
-            std::string body = "+QIRD: " + std::to_string(s.rxData.size()) + "\r\n" + s.rxData;
-            s.rxData.clear();
+            const size_t size =
+                s.chunkRx
+                    ? std::min(s.rxData.size(),
+                               static_cast<size_t>(std::stoul(cmd.substr(cmd.find(',') + 1U))))
+                    : s.rxData.size();
+            std::string body =
+                "+QIRD: " + std::to_string(size) + "\r\n" + s.rxData.substr(0U, size);
+            s.rxData.erase(0U, size);
             respondOk(s, cmd, body);
         }
     } else if (cmd.rfind("AT+QISEND=", 0) == 0) {
@@ -878,6 +885,55 @@ void testConnOpenRecvSendFlow()
     TEST_ASSERT_FALSE(s.fsm.sendConn(0U, big, s.now));
     TEST_ASSERT_FALSE(s.fsm.openConn(0U, "x", 1U)); // 槽占用
     TEST_ASSERT_FALSE(s.fsm.openConn(3U, "x", 1U));
+}
+
+/** @brief 远端先发 FIN 时，读到完整源表后才向客户端报告关闭。 */
+void testClosedUrcDrainsNtripTable()
+{
+    Sim s;
+    cellular::NtripClient client;
+    s.ntrip = &client;
+    client.connect(true, false, 0U);
+    s.chunkRx = true;
+    setup(s);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    s.rxData = "SOURCETABLE 200 OK\r\n";
+    for (unsigned i = 0U; i < 63U; ++i) {
+        s.rxData += "STR;" + std::string(i == 0U ? "Office" : "Mount" + std::to_string(i)) + ";" +
+                    std::string(100U, 'x') + "\r\n";
+    }
+    s.rxData += "ENDSOURCETABLE\r\n";
+    schedule(s, "\r\n+QIURC: \"closed\",0\r\n", 10U);
+    runFor(s, 500U);
+    TEST_ASSERT_TRUE(client.tableDone());
+    TEST_ASSERT_EQUAL(cellular::NtripError::kNone, client.error());
+    TEST_ASSERT_EQUAL_UINT32(63U, client.tableMountCount());
+    TEST_ASSERT_TRUE(s.rxData.empty());
+    TEST_ASSERT_TRUE(countCmds(s, "AT+QIRD=0,1024") > 1U);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") > indexOfCmd(s, "AT+QIRD=0,1024"));
+    TEST_ASSERT_EQUAL_STRING("closed0", s.events.back().c_str());
+}
+
+/** @brief 缺省关闭，运行期开启后能拨号，关闭时先释放承载再断电。 */
+void testRuntimeDisableDeactivatesBearer()
+{
+    Sim s;
+    setup(s);
+    s.fsm.setEnabled(false);
+    runFor(s, 3000U);
+    TEST_ASSERT_TRUE(s.power.empty());
+    TEST_ASSERT_TRUE(s.cmds.empty());
+    s.fsm.setConfig("internet", "user", "secret", 3U);
+    s.fsm.setEnabled(true);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    TEST_ASSERT_TRUE(s.fsm.configReady());
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICSGP=1,1,\"internet\",\"user\",\"secret\",3") >= 0);
+    s.fsm.setEnabled(false);
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&]() { return !s.powered; }));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") >= 0);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIDEACT=1") > indexOfCmd(s, "AT+QICLOSE=0"));
+    s.fsm.setEnabled(true);
+    TEST_ASSERT_TRUE(toReady(s));
 }
 
 void testConnClosedUrcBackoffsThenEscalatesL2()
@@ -1625,6 +1681,8 @@ int main()
     RUN_TEST(testRdyUrcResyncs);
     RUN_TEST(testManualResetUsesMinimumHold);
     RUN_TEST(testConnOpenRecvSendFlow);
+    RUN_TEST(testClosedUrcDrainsNtripTable);
+    RUN_TEST(testRuntimeDisableDeactivatesBearer);
     RUN_TEST(testConnClosedUrcBackoffsThenEscalatesL2);
     RUN_TEST(testConnDataResetsL1Backoff);
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);
