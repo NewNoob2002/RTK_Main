@@ -338,23 +338,28 @@ void testProductionAllocationPlan() noexcept
 void testWifiAllocationPlan() noexcept
 {
     app::s_app.radioMode = app::RadioMode::kWifiConfig;
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
+    app::s_app.bootConfig.netEnable = false;
     FaultAllocCtx ctx{};
     auto ops = makeOps(ctx);
     app::BootBuffers buffers{};
     CHECK(app::allocateBootBuffers(buffers, &ops));
+    CHECK(!buffers.netBlock.empty());
+    CHECK(buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     CHECK(buffers.webFrames.size() == 10U);
 #endif
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     size_t otaIndex = 0U;
 #endif
-    for (const auto &entry : app::s_app.bootArena.entries()) {
+    const auto entries = app::s_app.bootArena.entries();
+    for (size_t i = 0U; i < entries.size(); ++i) {
+        const auto &entry = entries[i];
         const std::string_view tag{entry.tag};
         CHECK(!tag.starts_with("spp.") && tag != "task.spp_worker");
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-        if (tag != "web.ota") {
-            ++otaIndex;
-        } else {
+        if (tag == "web.ota") {
+            otaIndex = i;
             CHECK(entry.ptr == buffers.webOta.data() && entry.bytes == app::web_ota::kBufferBytes);
         }
 #endif
@@ -364,7 +369,7 @@ void testWifiAllocationPlan() noexcept
 #endif
     CHECK(app::bindBootBuffers(buffers) == nullptr);
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    CHECK(otaIndex + 1U == app::s_app.bootArena.count());
+    CHECK(std::string_view{entries[otaIndex].tag} == "web.ota");
     CHECK(buffers.webOta.size_bytes() == app::web_ota::kBufferBytes);
 #endif
     app::rollbackBootBindings(buffers, "test:wifi");
@@ -391,11 +396,19 @@ void testWifiAllocationPlan() noexcept
     app::s_app.bootMode = app::board::BootMode::kChargeStandby;
     CHECK(app::allocateBootBuffers(buffers, &ops));
     CHECK(buffers.webFrames.empty() && buffers.webOta.empty());
+    CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
     app::rollbackBootBindings(buffers, "test:standby");
     CHECK(ctx.liveAllocs == 0U);
     resetTestArena();
     app::s_app.bootMode = app::board::BootMode::kNormal;
 #endif
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    CHECK(app::allocateBootBuffers(buffers, &ops));
+    CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
+    app::rollbackBootBindings(buffers, "test:wifi_no_cellular");
+    CHECK(ctx.liveAllocs == 0U);
+    resetTestArena();
+    app::s_app.boardProfile = nullptr;
     app::s_app.radioMode = app::RadioMode::kBluetooth;
 }
 

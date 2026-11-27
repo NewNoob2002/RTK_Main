@@ -288,11 +288,6 @@ void testPowerGate()
     in.batteryPct = 50U;
     auto d = gate.update(in);
     CHECK(d.powerAllowed && d.startAllowed);
-    // 配网：整体断电，不影响低电量迟滞。
-    in.wifiConfig = true;
-    d = gate.update(in);
-    CHECK(!d.powerAllowed && d.startAllowed);
-    in.wifiConfig = false;
     // <10%：只禁止新上电，不再要求已在线模块断电（ADR-0021 §2.9）。
     in.batteryPct = 9U;
     d = gate.update(in);
@@ -310,7 +305,11 @@ void testPowerGate()
     CHECK(!gate.update(in).startAllowed);
     in.batteryPct = app::board::kBatteryPctUnknown;
     CHECK(!gate.update(in).startAllowed);
-    // 关机：整体断电。
+    // 低电关机也要求整体断电。
+    in.shutdown = true;
+    d = gate.update(in);
+    CHECK(!d.powerAllowed && !d.startAllowed);
+    // 正常电量下关机仍要求整体断电。
     in.batteryPct = 80U;
     in.shutdown = true;
     CHECK(!gate.update(in).powerAllowed);

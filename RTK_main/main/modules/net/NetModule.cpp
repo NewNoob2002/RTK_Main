@@ -382,7 +382,7 @@ fw::Result NetModule::init() noexcept
         return fw::Result::kInvalidState;
     }
     if (rt_ == nullptr) {
-        return fw::Result::kOk; // 未分配运行态（非蜂窝板或配网）：不触碰 GPIO/UART
+        return fw::Result::kOk; // 未分配运行态：不触碰 GPIO/UART
     }
     const board::Profile &profile = board::current();
     if (!board::hasFeature(profile, board::Feature::kCellular) || profile.cellular.uart < 0 ||
@@ -574,7 +574,7 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
 }
 
 /**
- * @brief 按使能/配网/低电量/关机状态更新上电策略（ADR-0021 §2.9）
+ * @brief 按使能/低电量/关机状态更新上电策略（ADR-0021 §2.9）
  * @param nowMs: 当前毫秒时间戳
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。低电量只禁止“新上电”，在线模块保持。
  */
@@ -585,7 +585,6 @@ void NetModule::updatePolicy(uint32_t nowMs) noexcept
     NetGateInput in;
     in.shutdown = rt.shutdownStarted;
     if (context_ != nullptr) {
-        in.wifiConfig = (context_->radioMode == RadioMode::kWifiConfig);
         in.batteryPct = context_->data.powerStatus.read().batteryPct;
     }
     const NetGateDecision decision = rt.gate.update(in);
@@ -907,8 +906,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     const auto &data = context_->data;
     uint32_t revision = 0U;
     const auto cfg = data.ntripConfig.read(revision);
-    const bool available = rt.enabled && !rt.devOff && !rt.shutdownStarted &&
-                           context_->radioMode != RadioMode::kWifiConfig;
+    const bool available = rt.enabled && !rt.devOff && !rt.shutdownStarted;
 #if RTK_GNSS_ENABLED
     context_->rtcmPipe.configureSource(available ? cfg.source : cellular::RtcmSourceMode::kPhone,
                                        available && cfg.enable && !rt.manualStop, nowMs);

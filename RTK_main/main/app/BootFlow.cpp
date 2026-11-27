@@ -446,7 +446,8 @@ app::BootResult stepNet(app::BootCtx &ctx) noexcept
     }
     const auto &bufs = *static_cast<app::BootBuffers *>(ctx.user);
     if (bufs.netStack.empty() || bufs.netBlock.empty()) {
-        return app::BootResult::kSkipped; // net.enable=0 或配网模式：不分配、不启动
+        ctx.reason = app::boot_reason::kNetInit;
+        return app::BootResult::kFail;
     }
     const char *error = app::startNet(bufs.netStack, bufs.netBlock, ctx.launched);
     if (error == nullptr) {

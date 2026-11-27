@@ -1,7 +1,7 @@
 // P2 4G 联网模块（ADR-0021 / N1）：EC600U 的 UART1 驱动、GPIO26 PWREN、AtEngine/LinkFsm 胶水。
 // 线程模型：init() 启动前单线程；start()/wait()/poll()/onCommand 仅 kNet 执行器任务；
 // 关机参与者回调与控制台 AT 邮箱接口可跨任务调用，只经原子量与单写者缓冲交互，不阻塞。
-// 资源（ADR-0021 §2.1 / N1 复审 #11）：在 kCellular 板型的非配网启动阶段分配 NetBlock
+// 资源（ADR-0021 §2.1 / N1 复审 #11）：在 kCellular 板型的正常启动阶段分配 NetBlock
 // （执行器、AtEngine/LinkFsm 与邮箱），其余情况本类仅占数十字节静态 DRAM，不装 UART、不建任务。
 // 堆档位：启动期一次性（UART 驱动在 init 安装；运行期无堆分配）。
 #pragma once
@@ -48,7 +48,7 @@ public:
 
     using AtState = NetMailbox::State;
 
-    /** kNet 运行态：启动期为蜂窝板的蓝牙模式预留（NetBlock）。 */
+    /** kNet 运行态：启动期为蜂窝板的正常启动预留（NetBlock）。 */
     struct Runtime {
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
@@ -114,7 +114,7 @@ public:
     }
 
     /**
-     * @brief 绑定启动期分配的运行态；未绑定（禁用/E1）时 init 为空操作且 present() 恒为 false
+     * @brief 绑定启动期分配的运行态；未绑定（无蜂窝运行资源）时 init 为空操作且 present() 恒为 false
      * @param runtime: 已构造的运行态，须活到重启
      * @note 仅启动前单线程调用，不分配、不阻塞，非 ISR。
      */

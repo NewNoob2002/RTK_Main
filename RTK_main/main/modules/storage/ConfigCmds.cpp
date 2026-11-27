@@ -256,9 +256,6 @@ int cmdConfigSet(std::span<char *const> args) noexcept
                        result, err)) {
         return cli::fail("%s", settingsErrorText(err));
     }
-    if (std::strcmp(args[kKeyArgIndex], "net.enable") == 0) {
-        cli::outPrintf("OK net.enable saved; takes effect after reboot (restart pending)\n");
-    }
     return 0;
 }
 

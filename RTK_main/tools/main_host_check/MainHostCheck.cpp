@@ -1,6 +1,8 @@
 // 真实组合根、LinkService/解析器与 SppTransport 的 host 回归；仅替换 IDF/存储/字节传输边界。
 // 虚拟时钟验证非阻塞提交与 RX 预算；驱动事件/并发在 t13 检查真实实现。
 #include <algorithm>
+#include <bit>
+#include <utility>
 #include <charconv>
 #include <chrono>
 #include <array>
@@ -3606,6 +3608,116 @@ void netSettingsPersistence()
           std::string_view{view.user.data()} == "u1");
 }
 
+/** @brief 验证配网模式通过 Web 设置入口启停蜂窝，首次 PDP Ready 后才落盘。 */
+void wifiNetEnable()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "web_net_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    NetModule::Runtime rt{};
+    context.net.bindContext(context);
+    context.net.bindRuntime(rt);
+    CHECK(fw::isOk(context.net.init()) && context.net.present() && rt.uartInstalled);
+
+    struct Modem {
+        std::string_view reply{};
+        bool powered = false;
+        bool pdpUp = false;
+    } modem;
+    rt.engine.bind(
+        {.ctx = &modem, .write = +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+             auto &sim = *static_cast<Modem *>(raw);
+             const std::string_view command{std::bit_cast<const char *>(bytes.data()),
+                                            bytes.size()};
+             sim.reply = "\r\nOK\r\n";
+             if (command.starts_with("AT+CPIN?")) {
+                 sim.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+             } else if (command.starts_with("AT+CEREG?") || command.starts_with("AT+CREG?")) {
+                 sim.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+             } else if (command.starts_with("AT+QIACT=1")) {
+                 sim.pdpUp = true;
+             } else if (command.starts_with("AT+QIACT?") && sim.pdpUp) {
+                 sim.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+             } else if (command.starts_with("AT+QIDEACT=1")) {
+                 sim.pdpUp = false;
+             }
+             return true;
+         }});
+    rt.fsm.bind(rt.engine,
+                {.ctx = &modem,
+                 .setPower =
+                     +[](void *raw, bool on) noexcept {
+                         static_cast<Modem *>(raw)->powered = on;
+                         return true;
+                     }},
+                {});
+    uint32_t now = 1000U;
+    const auto tick = [&] {
+        now += 20U;
+        const auto reply = std::exchange(modem.reply, {});
+        rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, now);
+        static_cast<void>(context.net.poll(now));
+        static_cast<void>(context.storage.poll(now));
+    };
+    const auto enable = [&](std::string_view value) {
+        settings::Ticket ticket{};
+        CHECK(context.settings.set("net.enable", value, settings::Caller::kWeb, ticket) ==
+              settings::Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone &&
+              fw::isOk(result.status));
+    };
+
+    tick();
+    CHECK(!modem.powered && !net_store::loadEnable());
+    auto power = context.data.powerStatus.read();
+    power.batteryPct = 9U;
+    context.data.powerStatus.write(power);
+    enable("1");
+    tick();
+    CHECK(!modem.powered && !net_store::loadEnable());
+    power.batteryPct = 50U;
+    context.data.powerStatus.write(power);
+    tick();
+    CHECK(modem.powered && !net_store::loadEnable());
+    const uint32_t deadline = now + 30000U;
+    while (!rt.fsm.configReady() && now < deadline) {
+        CHECK(!net_store::loadEnable());
+        tick();
+    }
+    CHECK(rt.fsm.configReady() && context.data.netStatus.read().pdpUp && net_store::loadEnable());
+
+    enable("0");
+    CHECK(!net_store::loadEnable());
+    const uint32_t offDeadline = now + 2020U;
+    while (modem.powered && now < offDeadline) {
+        tick();
+    }
+    CHECK(!modem.powered && !modem.pdpUp);
+}
+
 /** @brief 截获生产路径使用的 4G 日志，核对阶段、SIM 和注册状态短文本。 */
 void netLogWords()
 {
@@ -4331,6 +4443,8 @@ int main(int argc, const char **raw_args)
         rtcmConcurrentSources();
     } else if (std::strcmp(argv[1], "ntrip_migration") == 0) {
         ntripMigration();
+    } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {
+        wifiNetEnable();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
     } else if (std::strcmp(argv[1], "net_log_words") == 0) {
