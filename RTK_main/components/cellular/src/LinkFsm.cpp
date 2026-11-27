@@ -14,6 +14,7 @@ constexpr uint32_t kPowerOnSettleMs = 500U;
 constexpr uint32_t kBaudSwitchSettleMs = 100U;
 constexpr uint32_t kBaudSwitchExtendMs = 5000U;
 constexpr uint32_t kShutdownPollMs = 20U;
+constexpr uint32_t kApnCoalesceMs = 1000U;
 constexpr uint32_t kPowerFaultRetryMs = 100U; // PWREN 拉低失败后的重试间隔
 constexpr uint32_t kCloseTimeoutMs = 300U;
 constexpr uint8_t kImeiMinLen = 14U;
@@ -164,12 +165,27 @@ void LinkFsm::bind(AtEngine &engine, const LinkHooks &hooks, const ConnEvents &e
 void LinkFsm::setConfig(std::string_view apn, std::string_view user, std::string_view pass,
                         uint8_t auth) noexcept
 {
+    setConfig(apn, user, pass, auth, false);
+}
+
+/**
+ * @brief 设置运行期 APN，在线合并 1 s 后重拨，SIM 未就绪时于下次激活应用。
+ * @param apn: APN 文本。
+ * @param user: 用户名。
+ * @param pass: 密码。
+ * @param auth: 认证类型。
+ * @param configured: 配置已显式保存，允许全空字段清除旧 profile。
+ * @note 仅 kNet 任务或启动期单线程，非 ISR；不分配堆。
+ */
+void LinkFsm::setConfig(std::string_view apn, std::string_view user, std::string_view pass,
+                        uint8_t auth, bool configured) noexcept
+{
     LinkConfig next{};
     copyField(apn, next.apn);
     copyField(user, next.user);
     copyField(pass, next.pass);
     if (next.apn == cfg_.apn && next.user == cfg_.user && next.pass == cfg_.pass &&
-        auth == cfg_.auth) {
+        auth == cfg_.auth && (!configured || configureProfile_)) {
         return;
     }
     next.auth = auth;
@@ -455,7 +471,7 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
         }
         if ((op == Op::kCpin) && (phase_ == Phase::kPdpUp) && (pdpStep_ == PdpStep::kCpin)) {
             // 卡仍在（或查询无结论：不阻塞恢复，通道失效另由 dead 判据升级）：继续 L2 退避后的 QIDEACT。
-            pdpStep_ = PdpStep::kDeact;
+            pdpStep_ = redialCloseMask_ != 0U ? PdpStep::kClose : PdpStep::kDeact;
             nextMs_ = pdpDueMs_;
         }
         break;
@@ -748,6 +764,7 @@ void LinkFsm::enterL2(uint32_t nowMs, bool deactivate) noexcept
         SimStatus::kUnknown; // 承载掉线后卡/注册状态未知：重新查询前不得保持陈旧的 ready/home
     snap_.reg = RegStatus::kUnknown;
     notifyAllClosed();
+    redialCloseMask_ = 0U;
     pdpForceDeact_ = deactivate;
     enterPhase(Phase::kPdpUp, nowMs);
     const uint32_t due = nowMs + backoffMs(kPolicy.l2, static_cast<uint8_t>(l2Count_ - 1U));
@@ -1260,6 +1277,31 @@ void LinkFsm::pollRegister(uint32_t nowMs) noexcept
 }
 
 /**
+ * @brief 重拨前逐个关闭占用的槽位，失败时由 QIDEACT 兜底。
+ * @param nowMs: 当前 tick 毫秒。
+ * @note 仅 kNet，单轮最多提交一条 AT。
+ */
+void LinkFsm::pollRedialClose(uint32_t nowMs) noexcept
+{
+    for (uint8_t id = 0U; id < kConnSlots; ++id) {
+        const auto bit = static_cast<uint8_t>(1U << id); // 槽号 0..2。
+        if ((redialCloseMask_ & bit) == 0U) {
+            continue;
+        }
+        Writer w{cmdBuf_.data(), cmdBuf_.size()};
+        w.str("AT+QICLOSE=");
+        w.num(id);
+        if (w.ok && submitOp(Op::kQiclose, w.view(), kCloseTimeoutMs, nowMs)) {
+            redialCloseMask_ ^= bit;
+        } else {
+            nextMs_ = nowMs + kPolicy.syncRetryMs;
+        }
+        return;
+    }
+    pdpStep_ = PdpStep::kDeact;
+}
+
+/**
  * @brief 轮询 PDP 激活阶段
  * @param nowMs: 当前毫秒时间戳
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
@@ -1275,6 +1317,9 @@ void LinkFsm::pollPdp(uint32_t nowMs) noexcept
         gotSim_ = false;
         sent = submitOp(Op::kCpin, "AT+CPIN?", at_timeout::kMedium, nowMs);
         break;
+    case PdpStep::kClose:
+        pollRedialClose(nowMs);
+        return;
     case PdpStep::kDeact:
         sent = submitOp(Op::kQideact, "AT+QIDEACT=1", at_timeout::kQideact, nowMs);
         break;
@@ -1338,15 +1383,12 @@ void LinkFsm::onPdpDone(const AtResponse &rsp) noexcept
         pdpStep_ = configureProfile_ ? PdpStep::kCfg : PdpStep::kQuery;
         break;
     case PdpStep::kCfg:
-        if (ok) {
-            pdpStep_ = PdpStep::kQuery;
-            break;
-        }
-        if (reconfiguring_) {
+        if (!ok && reconfiguring_) {
             failPdpRecovery(now);
-            break;
+        } else {
+            // 启动期保留运营商默认 APN 的回退。
+            pdpStep_ = PdpStep::kQuery;
         }
-        pdpStep_ = PdpStep::kQuery; // 配置失败也继续尝试激活（卡/运营商可能自带默认 APN）
         break;
     case PdpStep::kQuery:
         if (ok && ipSeen_) {
@@ -1806,13 +1848,21 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
     int32_t id = -1;
     if (parseQiurc(line, kind, id)) {
         if (kind == "pdpdeact") {
-            if ((phase_ == Phase::kReady) || (phase_ == Phase::kPdpUp)) {
+            // 主动停用期间也可能收到同一通知，QIACT? 会确认承载实际状态。
+            const bool deactivating =
+                phase_ == Phase::kPdpUp &&
+                (pdpStep_ == PdpStep::kDeact ||
+                 (deactRan_ && (pdpStep_ == PdpStep::kCfg || pdpStep_ == PdpStep::kQuery)));
+            if ((phase_ == Phase::kReady || phase_ == Phase::kPdpUp) && !deactivating) {
                 enterL2(nowMs, true);
             }
         } else if ((id >= 0) && (id < static_cast<int32_t>(kConnSlots))) {
             const auto slot = static_cast<uint8_t>(id); // 已校验 0..2
             if (kind == "closed") {
-                connLost(slot, nowMs);
+                // 重拨已撤销这些槽位，关闭 URC 不计入 L1 失败。
+                if (!reconfiguring_ || phase_ != Phase::kPdpUp) {
+                    connLost(slot, nowMs);
+                }
             } else if (kind == "recv") {
                 if (conns_[slot].state == ConnState::kOpen) {
                     conns_[slot].recvPending = true;
@@ -1838,6 +1888,14 @@ void LinkFsm::pollReadyConfig(uint32_t nowMs) noexcept
     }
     abortInflight(nowMs);
     snap_.pdpUp = false;
+    redialCloseMask_ = 0U;
+    for (uint8_t id = 0U; id < kConnSlots; ++id) {
+        const auto &conn = conns_[id];
+        if (conn.state == ConnState::kOpen || conn.state == ConnState::kOpening ||
+            conn.closeFirst) {
+            redialCloseMask_ |= static_cast<uint8_t>(1U << id); // 槽号 0..2。
+        }
+    }
     notifyAllClosed();
     reconfiguring_ = true;
     pdpForceDeact_ = true;
@@ -1882,7 +1940,7 @@ void LinkFsm::poll(uint32_t nowMs) noexcept
     }
     if (configChanged_) {
         configChanged_ = false;
-        configDueMs_ = nowMs + 1000U;
+        configDueMs_ = nowMs + kApnCoalesceMs;
     }
     switch (phase_) {
     case Phase::kPowerCycle:

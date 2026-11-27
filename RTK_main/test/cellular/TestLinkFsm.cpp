@@ -11,6 +11,7 @@
 
 #include "cellular/AtEngine.hpp"
 #include "cellular/LinkFsm.hpp"
+#include "cellular/NtripClient.hpp"
 #include "unity.h"
 
 namespace {
@@ -41,6 +42,7 @@ struct Sim final {
     bool silent = false;
     bool echo = true;
     bool iprFail = false;
+    bool deactUrc = false;
     bool deactFails = false;       // true：QIDEACT 返回 ERROR 且承载仍在线
     bool deactKeepsBearer = false; // true：QIDEACT 返回 OK 但 QIACT? 仍显示 context 在线（r5 F4）
     bool simAbsent = false;
@@ -71,6 +73,7 @@ struct Sim final {
     std::vector<uint32_t> baudCalls;
     std::vector<std::string> events;
     std::string rxCollected;
+    cellular::NtripClient *ntrip = nullptr;
 
     struct Out final {
         uint32_t due;
@@ -164,6 +167,9 @@ void handleCommand(Sim &s, const std::string &cmd)
             respondErr(s, cmd, "ERROR");
         } else {
             s.ipActive = s.deactKeepsBearer;
+            if (s.deactUrc) {
+                schedule(s, "\r\n+QIURC: \"pdpdeact\",1\r\n", kRespondMs);
+            }
             respondOk(s, cmd);
         }
     } else if (cmd == "AT+CSQ") {
@@ -274,19 +280,29 @@ bool baudHook(void *ctx, uint32_t baud) noexcept
 
 void onOpened(void *ctx, uint8_t id, bool ok) noexcept
 {
-    static_cast<Sim *>(ctx)->events.push_back("open" + std::to_string(id) + (ok ? ":1" : ":0"));
+    auto &s = *static_cast<Sim *>(ctx);
+    s.events.push_back("open" + std::to_string(id) + (ok ? ":1" : ":0"));
+    if (s.ntrip != nullptr && id == 0U && ok) {
+        s.ntrip->opened(s.now);
+    }
 }
 
 void onClosed(void *ctx, uint8_t id) noexcept
 {
-    static_cast<Sim *>(ctx)->events.push_back("closed" + std::to_string(id));
+    auto &s = *static_cast<Sim *>(ctx);
+    s.events.push_back("closed" + std::to_string(id));
+    if (s.ntrip != nullptr && id == 0U) {
+        s.ntrip->closed();
+    }
 }
 
 void onData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    static_cast<void>(id);
-    static_cast<Sim *>(ctx)->rxCollected.append(reinterpret_cast<const char *>(data.data()),
-                                                data.size());
+    auto &s = *static_cast<Sim *>(ctx);
+    s.rxCollected.append(reinterpret_cast<const char *>(data.data()), data.size());
+    if (s.ntrip != nullptr && id == 0U) {
+        static_cast<void>(s.ntrip->receive(data, s.now));
+    }
 }
 
 void onSendDone(void *ctx, uint8_t id, bool ok) noexcept
@@ -479,12 +495,27 @@ void testApnConfigCommand()
     TEST_ASSERT_TRUE(apn < indexOfCmd(s, "AT+QIACT?"));
 }
 
+/** @brief 向已打开的 NTRIP 槽注入 caster 响应及数据。 @param s: 仿真状态。 */
+void feedCaster(Sim &s)
+{
+    s.rxData = "ICY 200 OK\r\n\r\nRTCM";
+    schedule(s, "\r\n+QIURC: \"recv\",0\r\n", 10U);
+    runFor(s, 200U);
+}
+
 /** @brief 已在线时合并修改、重拨并恢复 NTRIP 使用的槽 0。 */
 void testRuntimeApnRedialAndReopen()
 {
     Sim s;
+    cellular::NtripClient ntrip;
+    s.ntrip = &ntrip;
+    s.deactUrc = true;
     setup(s);
+    ntrip.connect(false, true, s.now);
     TEST_ASSERT_TRUE(toConnOpen(s));
+    feedCaster(s);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, ntrip.state());
+    const auto initialBytes = ntrip.streamBytes();
     s.fsm.setConfig("first", "", "", 0U);
     runFor(s, 600U);
     s.fsm.setConfig("latest", "u", "p", 1U);
@@ -495,8 +526,14 @@ void testRuntimeApnRedialAndReopen()
     const int deact = indexOfCmd(s, "AT+QIDEACT=1");
     const int cfg = indexOfCmd(s, "AT+QICSGP=1,1,\"latest\",\"u\",\"p\",1");
     const int reopen = indexOfCmd(s, "AT+QIOPEN", 1U);
-    TEST_ASSERT_TRUE(deact >= 0 && cfg > deact && reopen > cfg);
-    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIACT=1", 1U) > cfg);
+    const int close = indexOfCmd(s, "AT+QICLOSE=0");
+    const int activate = indexOfCmd(s, "AT+QIACT=1", 1U);
+    TEST_ASSERT_TRUE(close >= 0 && deact > close && cfg > deact && activate > cfg &&
+                     reopen > activate);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kRequesting, ntrip.state());
+    feedCaster(s);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, ntrip.state());
+    TEST_ASSERT_TRUE(ntrip.streamBytes() > initialBytes);
     TEST_ASSERT_EQUAL_UINT(1U, countCmds(s, "AT+QICSGP="));
     TEST_ASSERT_EQUAL_UINT(1U, s.power.size());
 }

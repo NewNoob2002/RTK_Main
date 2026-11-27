@@ -74,6 +74,9 @@ public:
     void setConfig(std::string_view apn, std::string_view user, std::string_view pass,
                    uint8_t auth) noexcept;
 
+    void setConfig(std::string_view apn, std::string_view user, std::string_view pass, uint8_t auth,
+                   bool configured) noexcept;
+
     /**
      * @brief  使能/禁用 4G（net.enable）；禁用时走优雅关闭序列
      * @param  enabled: 是否允许上电
@@ -251,7 +254,7 @@ private:
     /** Sync 阶段的初始化链步骤。 */
     enum class SyncStep : uint8_t { kAt = 0, kAte0, kCmee, kIpr, kAtVerify, kGsn, kQccid, kDone };
     /** PdpUp 阶段步骤。 */
-    enum class PdpStep : uint8_t { kDeact = 0, kCfg, kQuery, kActivate, kCpin, kQueryIp };
+    enum class PdpStep : uint8_t { kDeact = 0, kCfg, kQuery, kActivate, kCpin, kQueryIp, kClose };
     /** 关机序列步骤。 */
     enum class ShutStep : uint8_t { kClose = 0, kQpowd, kWaitDown };
     /** socket 槽状态。 */
@@ -413,7 +416,9 @@ private:
     bool redialPending_ = false;
     bool reconfiguring_ = false;
     bool configureProfile_ = false; // 曾配置过的 profile 也允许清空
+    uint8_t redialCloseMask_ = 0U;
     void pollReadyConfig(uint32_t nowMs) noexcept;
+    void pollRedialClose(uint32_t nowMs) noexcept;
 };
 
 /** AtEngine 需要分流为 URC 的行前缀表（ADR-0021 §2.4）。 */
