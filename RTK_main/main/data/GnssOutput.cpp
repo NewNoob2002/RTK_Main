@@ -165,10 +165,10 @@ gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, uint8_t rateHz, bool g
 }
 
 /**
- * @brief 绑定外供 6 KiB 缓冲并清零长度与统计；buf 须非空且 ≥ kGnssLatestTotalBytes。线程安全：仅启动前。
+ * @brief 绑定外供最新帧缓冲并清零长度与统计；buf 须非空且 ≥ kGnssLatestTotalBytes。线程安全：仅启动前。
  * @param buf: 外供缓存，生命周期覆盖读写者
  * @retval kOk 缓存已绑定并清零统计
- * @retval kInvalidArg 缓冲为空或不足 6 KiB
+ * @retval kInvalidArg 缓冲为空或不足 kGnssLatestTotalBytes
  * @note 仅启动前单线程调用；内部使用已绑定锁，非 ISR。
  */
 fw::Status GnssLatestCache::init(std::span<uint8_t> buf) noexcept
@@ -200,8 +200,11 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
         ++oversize_drops_[typeIdx];
         return false;
     }
-    const auto slotDst = buf_.subspan(ofs, frame.size());
-    std::memcpy(slotDst.data(), frame.data(), frame.size());
+    // 超过查询上限（256 B）的语句（如 HEADINGA/SATSINFOA）不复制正文，仅记真实长度供 query() 返回 oversize。
+    if (frame.size() <= kGnssMaxQueryBytes) {
+        const auto slotDst = buf_.subspan(ofs, frame.size());
+        std::memcpy(slotDst.data(), frame.data(), frame.size());
+    }
     lengths_[typeIdx] = static_cast<uint16_t>(frame.size());
     ++updates_[typeIdx];
     return true;
