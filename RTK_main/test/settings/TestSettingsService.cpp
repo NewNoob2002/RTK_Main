@@ -299,8 +299,10 @@ void testNetKeysPermissionsAndPost()
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage), static_cast<int>(t.owner));
     TEST_ASSERT_EQUAL_UINT8(settings::kVerbStorageSetNetApn, st.lastCmd.verb);
     TEST_ASSERT_EQUAL_UINT8(5U, st.lastCmd.argLen);
-    TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kOk),
+    TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kLocked),
                       static_cast<int>(svc.set("net.enable", "1", settings::Caller::kPhone, t)));
+    TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kOk),
+                      static_cast<int>(svc.set("net.enable", "1", settings::Caller::kWeb, t)));
     TEST_ASSERT_EQUAL_UINT8(settings::kVerbStorageSetNetEnable, st.lastCmd.verb);
     TEST_ASSERT_EQUAL_UINT8(1U, st.lastCmd.args[0]);
     // net.* 读回由 SettingsBackend 实现（见 tools/main_host_check 的 NetSettingsCheck）。
