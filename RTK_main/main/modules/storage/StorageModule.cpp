@@ -932,20 +932,61 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
 void StorageModule::publishNetConfig() noexcept
 {
     net_view_ = NetConfigView{};
-    if (!board::hasFeature(board::current(), board::Feature::kCellular)) {
-        ctx().data.netConfig.write(net_view_);
-        return;
-    }
-    net_view_.available = true;
+    net_view_.available = board::hasFeature(board::current(), board::Feature::kCellular);
+    ApnConfig apn{};
     if (ctx().bootConfig.userNvsReady && !ctx().bootConfig.safeDefaults) {
-        net_store::Saved saved;
-        net_store::load(saved);
-        net_view_.enable = saved.enable;
-        net_view_.passSet = saved.pass[0] != '\0';
-        net_view_.apn = saved.apn;
-        net_view_.user = saved.user;
+        net_view_.enable = net_store::loadEnable();
+        net_store::loadApn(apn);
     }
+    publishApn(apn);
+}
+
+/** @brief 发布已保存的 APN 和公开视图。 @param apn: 已提交设置。 @note 仅 kLink。 */
+void StorageModule::publishApn(const ApnConfig &apn) noexcept
+{
+    net_view_.apn = apn.apn;
+    net_view_.user = apn.user;
+    net_view_.passSet = apn.pass[0] != '\0';
+    ctx().data.apnConfig.write(apn);
     ctx().data.netConfig.write(net_view_);
+}
+
+/** @brief 合并并一次提交 APN。 @param patch: 待写字段。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::commitApn(const ApnPatch &patch) noexcept
+{
+    auto apn = ctx().data.apnConfig.read();
+    if ((patch.mask & 1U) != 0U) {
+        apn.apn = patch.value.apn;
+    }
+    if ((patch.mask & 2U) != 0U) {
+        apn.user = patch.value.user;
+    }
+    if ((patch.mask & 4U) != 0U) {
+        apn.pass = patch.value.pass;
+    }
+    apn.configured = true;
+    if (net_store::saveApn(apn) != ESP_OK) {
+        return fw::Result::kIoError;
+    }
+    publishApn(apn);
+    return fw::Result::kOk;
+}
+
+/** @brief 校验 APN 事务凭据。 @param cmd: 携带凭据的命令。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
+{
+    if (cmd.argLen != sizeof(uint32_t)) {
+        return fw::Result::kInvalidArg;
+    }
+    uint32_t token = 0U;
+    std::memcpy(&token, cmd.args.data(), sizeof(token));
+    const auto &data = ctx().data;
+    const auto patch = data.apnPatch.read();
+    if (token == 0U || token != patch.token ||
+        token != data.ntripToken.load(std::memory_order_acquire)) {
+        return fw::Result::kTimeout;
+    }
+    return commitApn(patch);
 }
 
 void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -959,51 +1000,45 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
         result.status = fw::Result::kInvalidState;
         return;
     }
-    const bool wasEnabled = net_view_.enable;
     const auto verbId = static_cast<StorageVerb>(cmd.verb);
+    if (verbId == StorageVerb::kSetApnGroup) {
+        result.status = applyApnGroup(cmd);
+        return;
+    }
     if (verbId == StorageVerb::kSetNetEnable) {
         if (cmd.argLen != 1U || cmd.args[0] > 1U) {
             result.status = fw::Result::kInvalidArg;
             return;
         }
         const bool enable = cmd.args[0] != 0U;
-        // 先提交 NVS，成功后才更新视图并递增 configRev；失败时 RAM 视图保持旧值。
         if (net_store::saveEnable(enable) != ESP_OK) {
             result.status = fw::Result::kIoError;
             return;
         }
+        const bool changed = net_view_.enable != enable;
         net_view_.enable = enable;
-    } else {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图
-        const std::string_view text(reinterpret_cast<const char *>(cmd.args.data()),
-                                    std::min<size_t>(cmd.argLen, cmd.args.size()));
-        if (!net_store::validText(text)) {
-            result.status = fw::Result::kInvalidArg;
-            return;
+        net_view_.restartPending = enable != boot.netEnable;
+        ctx().data.netConfig.write(net_view_);
+        if (changed) {
+            ctx().data.uiEvents.notifyWake();
         }
-        const auto key = (verbId == StorageVerb::kSetNetApn)    ? net_store::TextKey::kApn
-                         : (verbId == StorageVerb::kSetNetUser) ? net_store::TextKey::kUser
-                                                                : net_store::TextKey::kPass;
-        if (net_store::saveText(key, text) != ESP_OK) {
-            result.status = fw::Result::kIoError;
-            return;
-        }
-        net_store::Field field{};
-        std::copy(text.begin(), text.end(), field.begin());
-        if (key == net_store::TextKey::kApn) {
-            net_view_.apn = field;
-        } else if (key == net_store::TextKey::kUser) {
-            net_view_.user = field;
-        } else {
-            net_view_.passSet = !text.empty();
-        }
+        result.status = fw::Result::kOk;
+        return;
     }
-    net_view_.restartPending = true;
-    ctx().data.netConfig.write(net_view_);
-    if (wasEnabled != net_view_.enable) {
-        ctx().data.uiEvents.notifyWake();
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图。
+    const std::string_view text(reinterpret_cast<const char *>(cmd.args.data()), cmd.argLen);
+    if (!net_store::validText(text)) {
+        result.status = fw::Result::kInvalidArg;
+        return;
     }
-    result.status = fw::Result::kOk;
+    ApnPatch patch{};
+    const auto index =
+        static_cast<unsigned>(verbId) - static_cast<unsigned>(StorageVerb::kSetNetApn);
+    // 此分支只由三个连续的文本设置动词进入，索引 0..2。
+    const std::array targets{&patch.value.apn, &patch.value.user, &patch.value.pass};
+    std::copy(text.begin(), text.end(), targets[index]->begin());
+    patch.mask = static_cast<uint8_t>(1U << index);
+    result.status = commitApn(patch);
 }
 
 void StorageModule::setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -1097,11 +1132,21 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
         eraseForReset(cmd, result);
         return;
     }
-    // verb 来源为 uint8_t，与 StorageVerb 底层类型相同；未知动词由 default 拒绝。
-    switch (static_cast<StorageVerb>(cmd.verb)) {
-    case StorageVerb::kSaveSn:
+    if (cmd.verb == verb(StorageVerb::kSaveSn)) {
         saveSn(cmd, result);
         return;
+    }
+    dispatchSetting(cmd, result);
+    if (fw::isOk(result.status)) {
+        ctx().data.configRev.fetch_add(1U, std::memory_order_release);
+    }
+}
+
+/** @brief 执行设置命令。 @param cmd: 已校验参数长度的命令。 @param[out] result: 命令结果。 @note 仅 kLink。 */
+void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    // verb 来源为 uint8_t，与 StorageVerb 底层类型相同；未知动词由 default 拒绝。
+    switch (static_cast<StorageVerb>(cmd.verb)) {
     case StorageVerb::kWhitelistAdd:
         editWhitelistCmd(cmd, true, result);
         break;
@@ -1124,14 +1169,12 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
     case StorageVerb::kSetNetApn:
     case StorageVerb::kSetNetUser:
     case StorageVerb::kSetNetPass:
+    case StorageVerb::kSetApnGroup:
         setNetCmd(cmd, result);
         break;
     default:
         result.status = fw::Result::kInvalidArg;
         break;
-    }
-    if (fw::isOk(result.status)) {
-        ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
 }
 

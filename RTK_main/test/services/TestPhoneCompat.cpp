@@ -250,9 +250,9 @@ void testSharedMessagesBothApps()
 {
     RouterFixture f;
     for (const uint8_t sender : {kNav, kSurvey}) {
-        // 0x09 4G 信息占位
+        // 无回调时 0x09 回零，短 SET 被拒绝。
         f.expectReply(sender, kGsmInfo, kQuery, {}, kQueryRes, std::array<uint8_t, kGsmReplyLen>{});
-        f.expectReply(sender, kGsmInfo, kSet, {}, kSetRes, kOk);
+        f.expectReply(sender, kGsmInfo, kSet, {}, kSetRes, std::array<uint8_t, 2U>{1U, 0U});
 
         // 0x12 NTRIP 配置（112 B 回显）
         core::PhoneNtripConfig ntrip{};

@@ -126,9 +126,11 @@ DispatchResult handleDevInfo(const DeviceInfo &info, const proto::FrameView &fra
 constexpr size_t kDevStateGnssOfs = 2;
 constexpr uint8_t kDevStateGnssRunning = 0x81;
 constexpr uint8_t kDevStateGnssPresent = 0x01;
+constexpr size_t kDevStateSimOfs = 5U;
+constexpr uint8_t kDevStateSimReady = 0x81U;
 
-/** @brief 0x02 设备状态：固定 14 B 模板，仅第 2 字节按 GNSS 是否运行替换（0x81 运行 / 0x01 在场）。
- *  @param info 设备信息，只取 gnssRunning。
+/** @brief 0x02 设备状态，按 GNSS 运行和 SIM 就绪分别回填偏移 2、5。
+ *  @param info 设备信息，读取 gnssRunning 和 simReady。
  *  @param frame 请求帧（PHONE、type=QUERY）。
  *  @param[out] reply 应答缓冲。
  *  @retval DispatchResult::kReply 已组帧。
@@ -138,6 +140,7 @@ DispatchResult handleDevState(const DeviceInfo &info, const proto::FrameView &fr
 {
     auto payload = kDevStatePayload;
     payload[kDevStateGnssOfs] = info.gnssRunning ? kDevStateGnssRunning : kDevStateGnssPresent;
+    payload[kDevStateSimOfs] = info.simReady ? kDevStateSimReady : 0U;
     return replyBuild(reply, frame.msgId, frame.type, payload);
 }
 

@@ -57,7 +57,6 @@ constexpr size_t kSatOfsGal = 7U;
 constexpr size_t kSatOfsSbas = 8U;
 constexpr size_t kSatMinSetLen = 9U;
 constexpr size_t kSnPnReplyLen = 48U;
-constexpr size_t kGsmReplyLen = 96U;
 constexpr size_t kMountpointReplyLen = 4U;
 constexpr size_t kNtripMinSetLen = 109U;
 constexpr size_t kReserved13ReplyLen = 132U;
@@ -324,22 +323,59 @@ DispatchResult handleSnPn(void *self, const proto::FrameView &frame, uint32_t no
     return DispatchResult::kDeferred;
 }
 
+/** @brief 轮询 0x09 组写结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollGsmDeferred(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    const auto done = service.ops.gsmResult(service.ops.ctx);
+    if (!done.has_value()) {
+        return false;
+    }
+    service.gsmWaiting = false;
+    static_cast<void>(
+        buildMsg(kGsmInfoId, proto::msg_type::kSetRes, *done ? kOk : kNtripFail, reply));
+    return true;
+}
+
+/** @brief 取消 0x09 等待。 @param ctx: 服务。 */
+void cancelGsmDeferred(void *ctx) noexcept
+{
+    auto &service = serviceOf(ctx);
+    service.gsmWaiting = false;
+    if (service.ops.cancelGsm != nullptr) {
+        service.ops.cancelGsm(service.ops.ctx);
+    }
+}
+
 /**
- * @brief 0x09 4G 信息占位（query 96 B 全 0；set 回 01 01）。
+ * @brief 0x09 查询 4G 状态与异步提交 APN 组写。
+ * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
- * @param[out] reply: 应答缓冲。
+ * @param[out] reply: 应答或延迟回调。
  * @retval 路由分发结果。
  */
-DispatchResult handleGsmInfo(void *, const proto::FrameView &frame, uint32_t, Reply &reply) noexcept
+DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t,
+                             Reply &reply) noexcept
 {
+    auto &service = serviceOf(self);
+    const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
-        const std::array<uint8_t, kGsmReplyLen> payload{};
+        auto payload = ops.readGsm != nullptr ? ops.readGsm(ops.ctx) : PhoneGsmInfo{};
+        std::ranges::fill(std::span{payload}.subspan(kPhoneGsmPassOffset, kPhoneGsmCredentialBytes),
+                          0U);
         return build(frame, proto::msg_type::kQueryRes, payload, reply);
     }
-    if (frame.type == proto::msg_type::kSet) {
-        return build(frame, proto::msg_type::kSetRes, kOk, reply);
+    if (frame.type != proto::msg_type::kSet) {
+        return DispatchResult::kDenied;
     }
-    return DispatchResult::kDenied;
+    if (frame.payload.size() <= kPhoneGsmEnableOffset || frame.payload.size() > kPhoneGsmBytes ||
+        service.gsmWaiting || ops.setGsm == nullptr || ops.gsmResult == nullptr ||
+        !ops.setGsm(ops.ctx, frame.payload)) {
+        return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
+    }
+    service.gsmWaiting = true;
+    reply.deferred = DeferredHook{&service, &pollGsmDeferred, &cancelGsmDeferred};
+    return DispatchResult::kDeferred;
 }
 
 /**

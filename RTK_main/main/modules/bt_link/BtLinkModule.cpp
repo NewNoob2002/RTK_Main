@@ -3,6 +3,7 @@
 #include "modules/bt_link/BtLinkModule.hpp"
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
 #include "app/PowerRequests.hpp"
 
@@ -196,6 +197,102 @@ size_t BtLinkModule::onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) no
 }
 #endif
 
+/** @brief 判断手机应报告的 SIM 状态。 @param cfg: 已保存配置。 @param snap: 链路快照。 @retval SIM 就绪。 */
+bool phoneSimReady(const NetConfigView &cfg, const cellular::LinkSnapshot &snap) noexcept
+{
+    return cfg.available && cfg.enable && snap.sim == cellular::SimStatus::kReady;
+}
+
+/** @brief 查询手机 0x09 状态。 @param ctx: 蓝牙模块。 @retval 96 B 负载。 @note 仅 kLink。 */
+core::PhoneGsmInfo BtLinkModule::onReadGsm(const void *ctx) noexcept
+{
+    const auto &data = static_cast<const BtLinkModule *>(ctx)->context_->data;
+    const auto cfg = data.netConfig.read();
+    const auto snap = data.netStatus.read();
+    core::PhoneGsmInfo out{};
+    constexpr uint8_t kMaxCsq = 31U;
+    constexpr size_t kPdpOffset = 3U;
+    if (cfg.available && cfg.enable) {
+        out[1U] = snap.csq <= kMaxCsq ? snap.csq : 0U;
+        out[2U] = phoneSimReady(cfg, snap) ? 1U : 0U;
+        out[kPdpOffset] = snap.pdpUp ? 1U : 0U;
+    }
+    const auto bytes = std::span{out};
+    std::memcpy(bytes.subspan(core::kPhoneGsmApnOffset).data(), cfg.apn.data(),
+                std::min(cfg.apn.size(), core::kPhoneGsmApnBytes));
+    std::memcpy(bytes.subspan(core::kPhoneGsmUserOffset).data(), cfg.user.data(),
+                core::kPhoneGsmCredentialBytes);
+    out[core::kPhoneGsmEnableOffset] = cfg.enable ? 1U : 0U;
+    return out;
+}
+
+/** @brief 读取定长字段中的文本。 @param raw: 字段字节。 @retval 截止到首个 NUL 的视图。 */
+std::string_view gsmText(std::span<const uint8_t> raw) noexcept
+{
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 以 char 只读访问字节字段。
+    const auto *text = reinterpret_cast<const char *>(raw.data());
+    const auto len = static_cast<size_t>(std::ranges::find(raw, 0U) - raw.begin());
+    return {text, len};
+}
+
+/** @brief 记录供 Nav 鉴权字段分析的脱敏帧。 @param raw: 4G SET 原始字节。 @note 仅 kLink。 */
+void logGsmSet(std::span<const uint8_t> raw) noexcept
+{
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        if (!fw::logEnabled(fw::LogLevel::kDebug, fw::TraceCat::kLink)) {
+            return;
+        }
+        core::PhoneGsmInfo redacted{};
+        std::ranges::copy(raw, redacted.begin());
+        std::ranges::fill(
+            std::span{redacted}.subspan(core::kPhoneGsmPassOffset, core::kPhoneGsmCredentialBytes),
+            0U);
+        constexpr size_t kChunkBytes = core::kPhoneGsmBytes / 2U; // 完整 hex 超过单条日志容量。
+        for (size_t offset = 0U; offset < raw.size(); offset += kChunkBytes) {
+            const auto chunk =
+                std::span{redacted}.subspan(offset, std::min(kChunkBytes, raw.size() - offset));
+            std::array<char, kChunkBytes * 2U + 1U> hex{};
+            static_cast<void>(encodeHexUpper(chunk, hex));
+            FW_LOGD(fw::TraceCat::kLink, "phone 0x09 SET [%u] (password masked): %s",
+                    static_cast<unsigned>(offset), hex.data());
+        }
+    }
+}
+
+/** @brief 递交手机 APN 组写。 @param ctx: 蓝牙模块。 @param raw: 0x09 已检查长度的负载。 @retval 已排队。 @note 仅 kLink。 */
+bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    logGsmSet(raw);
+    const auto pass = raw.subspan(core::kPhoneGsmPassOffset, core::kPhoneGsmCredentialBytes);
+    using settings::KeyId;
+    const std::array fields{
+        settings::FieldWrite{KeyId::kNetApn, gsmText(raw.subspan(core::kPhoneGsmApnOffset,
+                                                                 core::kPhoneGsmApnBytes))},
+        settings::FieldWrite{KeyId::kNetUser, gsmText(raw.subspan(core::kPhoneGsmUserOffset,
+                                                                  core::kPhoneGsmCredentialBytes))},
+        settings::FieldWrite{KeyId::kNetPass, gsmText(pass)},
+    };
+    const bool keepPass = std::ranges::all_of(pass, [](uint8_t byte) { return byte == 0U; });
+    return self->context_->settings.setNetGroup(
+               std::span{fields}.first(fields.size() - (keepPass ? 1U : 0U)),
+               settings::Caller::kPhone, self->gsm_ticket_) == settings::Error::kOk;
+}
+
+/** @brief 查询 0x09 事务结果。 @param ctx: 蓝牙模块。 @retval 结果，待完成时为空。 @note 仅 kLink。 */
+std::optional<bool> BtLinkModule::onGsmResult(const void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    return pollTicket(self->context_->settings, self->gsm_ticket_);
+}
+
+/** @brief 撤销 0x09 等待。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
+void BtLinkModule::onCancelGsm(void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    cancelTicket(self->context_->settings, self->gsm_ticket_);
+}
+
 core::PhoneNtripConfig BtLinkModule::onReadNtrip(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
@@ -231,6 +328,7 @@ bool BtLinkModule::onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw, uint
                                                 self->ntrip_ticket_) == settings::Error::kOk;
 }
 
+/** @brief 查询 0x12 事务结果。 @param ctx: 蓝牙模块。 @retval 结果，待完成时为空。 @note 仅 kLink。 */
 std::optional<bool> BtLinkModule::onNtripResult(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
@@ -559,6 +657,10 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .readNtripMounts = &BtLinkModule::onNtripMounts,
         .ntripResult = &BtLinkModule::onNtripResult,
         .cancelNtrip = &BtLinkModule::onCancelNtrip,
+        .readGsm = &BtLinkModule::onReadGsm,
+        .setGsm = &BtLinkModule::onSetGsm,
+        .gsmResult = &BtLinkModule::onGsmResult,
+        .cancelGsm = &BtLinkModule::onCancelGsm,
     };
 }
 
@@ -595,7 +697,8 @@ void BtLinkModule::syncDeviceSn() noexcept
 
 bool BtLinkModule::hasPendingTicket(bool localOnly) const noexcept
 {
-    if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U) || (ntrip_ticket_.seq != 0U)) {
+    if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U) || (ntrip_ticket_.seq != 0U) ||
+        (gsm_ticket_.seq != 0U)) {
         return true;
     }
     return !localOnly && ((ppp_ticket_.seq != 0U) || (sat_ticket_.seq != 0U));
@@ -982,6 +1085,7 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
         const auto power = ctx().data.powerStatus.read();
         device.batteryPct = power.batteryPct;
         device.onBattery = !power.usbPresent;
+        device.simReady = phoneSimReady(ctx().data.netConfig.read(), ctx().data.netStatus.read());
     }
     collectWhitelistDirty();
     const uint32_t now = rtos::nowMs();

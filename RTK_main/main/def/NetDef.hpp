@@ -14,7 +14,7 @@ namespace app {
 
 /**
  * net.* 设置的只读视图（kStorage 写、控制台/设置后端读）；密码不进入视图，只暴露是否已设置。
- * 内容是 NVS 已提交值；4G 模块只在启动时读取一次，故 restartPending 表示“已保存但需重启才生效”。
+ * 内容是 NVS 已提交值；restartPending 仅表示使能开关需重启。
  */
 struct NetConfigView {
     bool enable = false;
@@ -52,6 +52,21 @@ inline constexpr size_t kNetTextMaxChars = cellular::LinkConfig::kFieldBytes - 1
 /** 控制台 AT 透传邮箱容量（命令/响应文本，含结尾 0）。 */
 inline constexpr size_t kNetAtCmdBytes = 96U;
 inline constexpr size_t kNetAtRspBytes = 192U;
+
+/** APN 运行快照，含凭据。仅 StorageModule 写、kNet 读。 */
+struct ApnConfig {
+    std::array<char, cellular::LinkConfig::kFieldBytes> apn{};
+    std::array<char, cellular::LinkConfig::kFieldBytes> user{};
+    std::array<char, cellular::LinkConfig::kFieldBytes> pass{};
+    bool configured = false;
+};
+
+/** APN 组写暂存，与 NTRIP 组写共用命令凭据。 */
+struct ApnPatch {
+    ApnConfig value{};
+    uint32_t token = 0U;
+    uint8_t mask = 0U;
+};
 
 /** kStorage 单写的事务暂存，命令内只带凭据。 */
 struct NtripPatch {

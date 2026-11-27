@@ -58,23 +58,14 @@ bool readText(const fw::StoreKey &key, Field &dst) noexcept
     return true;
 }
 
-/**
- * @brief 文本键到 NVS 键的映射
- * @param key: 文本键
- * @retval 对应 NVS 键常量引用
- */
-const fw::StoreKey &keyOf(TextKey key) noexcept
-{
-    switch (key) {
-    case TextKey::kApn:
-        return kApnKey;
-    case TextKey::kUser:
-        return kUserKey;
-    case TextKey::kPass:
-    default:
-        return kPassKey;
-    }
-}
+// 版本由键名区分，固定三段 NUL 结尾文本，不序列化结构体填充。
+constexpr size_t kApnRecordBytes = 3U * cellular::LinkConfig::kFieldBytes;
+inline constexpr fw::StoreKey kApnRecord{.ns = "net",
+                                         .key = "apn_v1",
+                                         .type = fw::StoreType::kBlob,
+                                         .maxSize = kApnRecordBytes,
+                                         .help = "4G APN group"};
+static_assert(fw::valid(kApnRecord));
 
 } // namespace
 
@@ -96,16 +87,30 @@ bool loadEnable() noexcept
     return store::readValue(kEnableKey, enable) == ESP_OK && enable == 1U;
 }
 
-void load(Saved &out) noexcept
+void loadApn(ApnConfig &out) noexcept
 {
-    out = Saved{};
-    uint32_t enable = 0U;
-    if (store::readValue(kEnableKey, enable) == ESP_OK) {
-        out.enable = (enable != 0U);
+    out = {};
+    std::array<uint8_t, kApnRecordBytes> raw{};
+    size_t len = 0U;
+    if (store::readBlob(kApnRecord, raw, len) == ESP_OK && len == raw.size()) {
+        size_t offset = 0U;
+        for (Field *field : {&out.apn, &out.user, &out.pass}) {
+            std::memcpy(field->data(), std::span{raw}.subspan(offset).data(), field->size());
+            offset += field->size();
+            if (field->back() != '\0' || !validText(field->data())) {
+                offset = 0U;
+                break;
+            }
+        }
+        if (offset == raw.size()) {
+            out.configured = true;
+            return;
+        }
     }
-    static_cast<void>(readText(kApnKey, out.apn));
-    static_cast<void>(readText(kUserKey, out.user));
-    static_cast<void>(readText(kPassKey, out.pass));
+    const bool apn = readText(kApnKey, out.apn);
+    const bool user = readText(kUserKey, out.user);
+    const bool pass = readText(kPassKey, out.pass);
+    out.configured = apn || user || pass;
 }
 
 esp_err_t saveEnable(bool enable) noexcept
@@ -113,17 +118,18 @@ esp_err_t saveEnable(bool enable) noexcept
     return store::writeValue(kEnableKey, enable ? 1U : 0U);
 }
 
-esp_err_t saveText(TextKey key, std::string_view text) noexcept
+esp_err_t saveApn(const ApnConfig &cfg) noexcept
 {
-    if (!validText(text)) {
-        return ESP_ERR_INVALID_ARG;
+    std::array<uint8_t, kApnRecordBytes> raw{};
+    size_t offset = 0U;
+    for (const Field *field : {&cfg.apn, &cfg.user, &cfg.pass}) {
+        if (field->back() != '\0' || !validText(field->data())) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        std::memcpy(std::span{raw}.subspan(offset).data(), field->data(), field->size());
+        offset += field->size();
     }
-    std::array<uint8_t, cellular::LinkConfig::kFieldBytes> raw{};
-    raw[0] = static_cast<uint8_t>(text.size());
-    const std::span<uint8_t> body = std::span<uint8_t>(raw).subspan(1U, text.size());
-    std::transform(text.begin(), text.end(), body.begin(),
-                   [](char c) noexcept { return static_cast<uint8_t>(c); });
-    return store::writeBlob(keyOf(key), std::span<const uint8_t>(raw.data(), text.size() + 1U));
+    return store::writeBlob(kApnRecord, raw);
 }
 
 } // namespace app::net_store

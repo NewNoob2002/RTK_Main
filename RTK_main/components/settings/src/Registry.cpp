@@ -998,7 +998,7 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 13U> kRegistr
     {kKeyIdGnssCutoff, "gnss.cutoff", KeyKind::kIntRange, Owner::kGnss, kVerbGnssSetSatTrack,
      &encodeGnssCutoff, &domainGnssCutoff, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kNetEnable, "net.enable", KeyKind::kBool, Owner::kStorage, kVerbStorageSetNetEnable,
-     &encodeNetEnable, &domainStaticBool, PersistKind::kNvs, access::kStandardAll, true},
+     &encodeNetEnable, &domainStaticBool, PersistKind::kNvs, access::kLocalOnly, true},
     {KeyId::kNetApn, "net.apn", KeyKind::kText, Owner::kStorage, kVerbStorageSetNetApn,
      &encodeNetText<kVerbStorageSetNetApn>, &domainStaticText, PersistKind::kNvs,
      access::kStandardAll, true},

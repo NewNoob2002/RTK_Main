@@ -126,6 +126,8 @@ struct WifiApSnapshot {
 
 /** 跨任务共享的主题集合；init() 绑定同一把锁后各 Slot 支持跨任务读写，非 ISR。 */
 struct DataCenter {
+    void bindNetSlots(const fw::LockOps &lock) noexcept;
+
     /**
      * @brief  初始化共享自旋锁并把全部主题槽绑定到它；启动前单线程调用一次
      */
@@ -168,6 +170,8 @@ struct DataCenter {
     fw::Slot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
     fw::Slot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
     fw::Slot<NtripPatch> ntripPatch{};
+    fw::Slot<ApnConfig> apnConfig{};
+    fw::Slot<ApnPatch> apnPatch{};
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{1U};
     fw::Slot<NtripStatus> ntripStatus{};

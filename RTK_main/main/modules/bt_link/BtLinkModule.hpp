@@ -195,6 +195,10 @@ private:
     [[nodiscard]] static size_t onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) noexcept;
 #endif
     /** @brief 轮询组写。 @param ctx: 模块。 @retval 保存结果，尚未完成时为空。 */
+    [[nodiscard]] static core::PhoneGsmInfo onReadGsm(const void *ctx) noexcept;
+    [[nodiscard]] static bool onSetGsm(void *ctx, std::span<const uint8_t> raw) noexcept;
+    [[nodiscard]] static std::optional<bool> onGsmResult(const void *ctx) noexcept;
+    static void onCancelGsm(void *ctx) noexcept;
     static std::optional<bool> onNtripResult(const void *ctx) noexcept;
     /** @brief 取消组写等待。 @param ctx: 模块。 */
     static void onCancelNtrip(void *ctx) noexcept;
@@ -586,6 +590,7 @@ private:
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
     mutable settings::Ticket height_ticket_{};
     mutable settings::Ticket ntrip_ticket_{};
+    mutable settings::Ticket gsm_ticket_{};
     mutable settings::Ticket ppp_ticket_{};
     mutable settings::Ticket sat_ticket_{};
     mutable settings::Ticket snpn_ticket_{};

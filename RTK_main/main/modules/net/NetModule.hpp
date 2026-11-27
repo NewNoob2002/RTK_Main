@@ -52,7 +52,10 @@ public:
     struct Runtime {
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
-        net_store::Saved cfg{};
+        bool enabled = false;
+        uint32_t apnRev = 0U;
+        cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
+        cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
         cellular::NtripClient ntrip{};
         std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
         std::atomic<bool> tableRequested{false};
@@ -277,6 +280,7 @@ private:
     /** 拉低 PWREN（受控硬切）；返回 gpio_set_level 是否成功。任意任务可调用。 */
     [[nodiscard]] bool cutPower() const noexcept;
     void applyConfig() noexcept;
+    void logNtripStatus() noexcept;
     void updatePolicy(uint32_t nowMs) noexcept;
     void serviceCutCleanup(uint32_t nowMs) noexcept;
     void serviceShutdown(uint32_t nowMs) noexcept;
@@ -306,5 +310,7 @@ private:
  * @note 启动任务登记时读取，不分配、不阻塞，非 ISR。
  */
 [[nodiscard]] std::span<const cli::Verb> netVerbs() noexcept;
+/** @brief 取得当前档位的 NTRIP 动词。 @retval 静态命令表。 @note 线程安全。 */
+[[nodiscard]] std::span<const cli::Verb> ntripVerbs() noexcept;
 
 } // namespace app

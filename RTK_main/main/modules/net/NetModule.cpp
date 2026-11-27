@@ -22,6 +22,7 @@
 #include "cellular/Policy.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Log.hpp"
+#include "modules/net/NetLog.hpp"
 #include "modules/power/PowerModule.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -390,7 +391,7 @@ fw::Result NetModule::init() noexcept
     }
     uartPort_ = profile.cellular.uart;
     pwrenGpio_ = profile.cellular.pwrenGpio;
-    net_store::load(rt_->cfg);
+    rt_->enabled = context_->bootConfig.netEnable;
     static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
     const fw::Result uartResult = initUart();
     if (!fw::isOk(uartResult)) {
@@ -418,7 +419,7 @@ fw::Result NetModule::init() noexcept
     initialized_ = true;
     present_.store(true, std::memory_order_release);
     FW_LOGI(fw::TraceCat::kSys, "net: ready uart%d tx=%d rx=%d pwren=GPIO%d en=%d", uartPort_,
-            profile.cellular.txGpio, profile.cellular.rxGpio, pwrenGpio_, rt_->cfg.enable ? 1 : 0);
+            profile.cellular.txGpio, profile.cellular.rxGpio, pwrenGpio_, rt_->enabled ? 1 : 0);
     return fw::Result::kOk;
 }
 
@@ -516,15 +517,21 @@ fw::Status NetModule::registerShutdown() noexcept
 }
 
 /**
- * @brief 把启动期读到的配置下发给 LinkFsm
- * @note 仅启动期单线程调用，非 ISR；不分配堆。
+ * @brief 将 StorageModule 提交的 APN 快照交给状态机。
+ * @note 启动期及 kNet 任务，非 ISR。
  */
 void NetModule::applyConfig() noexcept
 {
-    // 用户名非空时按 PAP 认证；未设置则无认证（多数物联网卡只需 APN）。
-    const net_store::Saved &cfg = rt_->cfg;
+    uint32_t revision = 0U;
+    const auto cfg = context_->data.apnConfig.read(revision);
+    if (rt_->apnRev == revision) {
+        return;
+    }
+    rt_->apnRev = revision;
+    // 保留原有策略：有用户名时用 PAP，其余用无认证。
     const uint8_t auth = fieldView(cfg.user).empty() ? 0U : 1U;
-    rt_->fsm.setConfig(fieldView(cfg.apn), fieldView(cfg.user), fieldView(cfg.pass), auth);
+    rt_->fsm.setConfig(fieldView(cfg.apn), fieldView(cfg.user), fieldView(cfg.pass), auth,
+                       cfg.configured);
 }
 
 void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexcept
@@ -582,7 +589,7 @@ void NetModule::updatePolicy(uint32_t nowMs) noexcept
         in.batteryPct = context_->data.powerStatus.read().batteryPct;
     }
     const NetGateDecision decision = rt.gate.update(in);
-    const bool enabled = (rt.cfg.enable || rt.forcedOn) && !rt.devOff && !rt.shutdownStarted;
+    const bool enabled = (rt.enabled || rt.forcedOn) && !rt.devOff && !rt.shutdownStarted;
     rt.fsm.setPowerAllowed(decision.powerAllowed);
     rt.fsm.setStartAllowed(decision.startAllowed);
     rt.fsm.setEnabled(enabled);
@@ -862,7 +869,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     if (!updateNtripConfig(nowMs, revision)) {
         return;
     }
-    const bool available = rt.cfg.enable && !rt.devOff && !rt.shutdownStarted &&
+    const bool available = rt.enabled && !rt.devOff && !rt.shutdownStarted &&
                            context_->radioMode != RadioMode::kWifiConfig;
 #if RTK_GNSS_ENABLED
     context_->rtcmPipe.configureSource(available ? cfg.source : cellular::RtcmSourceMode::kPhone,
@@ -920,7 +927,8 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     }
     const cellular::LinkSnapshot snap = rt.fsm.snapshot(nowMs);
     auto &data = context_->data;
-    const bool wakeOled = phaseChanged || displayChanged(data.netStatus.read(), snap);
+    const auto previous = data.netStatus.read();
+    const bool wakeOled = phaseChanged || displayChanged(previous, snap);
     data.netStatus.write(snap);
     const auto prior = data.ntripStatus.read();
     const NtripStatus ntrip{.bytes = rt.ntrip.streamBytes(),
@@ -942,11 +950,8 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     if (wakeOled) {
         data.uiEvents.notifyWake();
     }
-    if (phaseChanged) {
-        FW_LOGI(fw::TraceCat::kSys, "net: phase %u->%u sim=%u reg=%u L%u csq=%u",
-                static_cast<unsigned>(rt.lastPhase), static_cast<unsigned>(phase),
-                static_cast<unsigned>(snap.sim), static_cast<unsigned>(snap.reg),
-                static_cast<unsigned>(snap.level), static_cast<unsigned>(snap.csq));
+    if (phaseChanged || previous.sim != snap.sim || previous.reg != snap.reg) {
+        logLinkTransition(rt.lastPhase, snap);
         rt.lastPhase = phase;
     }
     rt.lastPublishMs = nowMs;
@@ -985,6 +990,21 @@ void NetModule::wait(uint32_t maxMs) noexcept
     }
 }
 
+/** @brief 记录 NTRIP 状态或错误切换。 @note 仅 kNet。 */
+void NetModule::logNtripStatus() noexcept
+{
+    auto &rt = *rt_;
+    const auto state = rt.ntrip.state();
+    const auto error = rt.ntrip.error();
+    if (state != rt.loggedNtripState || error != rt.loggedNtripError) {
+        FW_LOGI(fw::TraceCat::kSys, "ntrip: state %s->%s error=%s",
+                cellular::ntripStateName(rt.loggedNtripState), cellular::ntripStateName(state),
+                cellular::ntripErrorName(error));
+        rt.loggedNtripState = state;
+        rt.loggedNtripError = error;
+    }
+}
+
 bool NetModule::poll(uint32_t nowMs) noexcept
 {
     if (!initialized_ || rt_ == nullptr) {
@@ -997,8 +1017,10 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     serviceAtMailbox(nowMs);
     const bool backlog = drainUart(nowMs);
     rt.engine.poll(nowMs);
+    applyConfig();
     rt.fsm.poll(nowMs);
     pollNtrip(nowMs);
+    logNtripStatus();
     publishStatus(nowMs);
     return backlog;
 }

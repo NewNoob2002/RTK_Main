@@ -47,6 +47,19 @@ LastNetResult lastNetResult() noexcept
 } // namespace app
 
 namespace app::data {
+/** @brief 绑定蜂窝相关主题。 @param lock: DataCenter 共用锁。 @note 启动任务单线程。 */
+void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
+{
+    netStatus.bindLock(lock);
+    netConfig.bindLock(lock);
+    ntripConfig.bindLock(lock);
+    ntripPatch.bindLock(lock);
+    apnConfig.bindLock(lock);
+    apnPatch.bindLock(lock);
+    ntripStatus.bindLock(lock);
+    ntripMounts.bindLock(lock);
+}
+
 void DataCenter::init() noexcept
 {
     /* 启动前初始化自旋锁，并将所有主题绑定到上下文持有的同一把锁。 */
@@ -75,12 +88,7 @@ void DataCenter::init() noexcept
     systemMode.bindLock(lock);
     powerStatus.bindLock(lock);
     oledStatus.bindLock(lock);
-    netStatus.bindLock(lock);
-    netConfig.bindLock(lock);
-    ntripConfig.bindLock(lock);
-    ntripPatch.bindLock(lock);
-    ntripStatus.bindLock(lock);
-    ntripMounts.bindLock(lock);
+    bindNetSlots(lock);
     otaProgress.bindLock(lock);
     oledAlarm.bindLock(lock);
     oledPairing.bindLock(lock);

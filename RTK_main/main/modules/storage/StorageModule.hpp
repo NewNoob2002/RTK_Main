@@ -331,7 +331,7 @@ private:
      * @brief  处理 net.enable/apn/user/pass 设置（ADR-0021 §2.7）
      * @param  cmd: kSetNetEnable/Apn/User/Pass 命令
      * @param[out] result: 成功仅在 NVS 已提交后返回 kOk
-     * @note   仅 kLink，同步写 NVS 可阻塞，非 ISR；变更重启后生效，视图置 restartPending。
+     * @note   仅 kLink，同步写 NVS 可阻塞，非 ISR；仅使能变更重启后生效。
      */
     void setNetCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     /** 启动期发布 net.* 只读视图（仅 kCellular 板型）。仅启动前单线程。 */
@@ -340,6 +340,10 @@ private:
     void loadNtripConfig() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
     void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
+    void dispatchSetting(const fw::Command &cmd, fw::CommandResult &result) noexcept;
+    void publishApn(const ApnConfig &apn) noexcept;
+    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch) noexcept;
+    [[nodiscard]] fw::Result applyApnGroup(const fw::Command &cmd) noexcept;
     /**
      * @brief  同步把当前内存白名单写入 NVS（供 S2 命令与去抖共享）
      * @retval ESP_OK 写入成功

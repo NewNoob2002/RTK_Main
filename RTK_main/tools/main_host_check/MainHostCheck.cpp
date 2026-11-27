@@ -20,6 +20,7 @@ extern "C" {
 
 #include "AppTestAdapter.hpp"
 #include "app/PowerRequests.hpp"
+#include "app/SettingsBackend.hpp"
 #include "board/BatteryAdc.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/BoardStartup.hpp"
@@ -29,6 +30,7 @@ extern "C" {
 #include "modules/debug/TraceText.hpp"
 #include "modules/debug/DebugKeys.hpp"
 #include "modules/gnss/RtcmPipe.hpp"
+#include "modules/net/NetLog.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 #include "cli/Out.hpp"
@@ -3522,7 +3524,7 @@ void netSettingsPersistence()
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "cmnet"), res);
     CHECK(fw::isOk(res.status));
     view = context.data.netConfig.read();
-    CHECK(std::string_view{view.apn.data()} == "cmnet" && view.restartPending);
+    CHECK(std::string_view{view.apn.data()} == "cmnet" && !view.restartPending);
     CHECK(context.data.configRev.load(std::memory_order_acquire) == rev0 + 1U);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetUser, "u1"), res);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, "secret"), res);
@@ -3548,7 +3550,7 @@ void netSettingsPersistence()
 
     // NVS 写失败：返回 kIoError，RAM 视图保持旧值，configRev 不递增（先提交后发布）。
     // 文本键走 blob 写（按键注入），使能键走 u8 写（全局注入）。
-    nvs_shim_add_key_fail("apn", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v1", ESP_FAIL, 0U);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "other"), res);
     CHECK(res.status == fw::Result::kIoError);
     nvs_shim_clear_key_fail();
@@ -3582,6 +3584,142 @@ void netSettingsPersistence()
     CHECK(view.enable && !view.passSet && !view.restartPending);
     CHECK(std::string_view{view.apn.data()} == "cmnet" &&
           std::string_view{view.user.data()} == "u1");
+}
+
+/** @brief 截获生产路径使用的 4G 日志，核对阶段、SIM 和注册状态短文本。 */
+void netLogWords()
+{
+    bool matched = false;
+    const auto capture =
+        +[](void *ctx, const fw::LogHeader &header, std::span<const uint8_t> payload) noexcept {
+            if (header.cat == fw::TraceCat::kSys) {
+                constexpr std::string_view kExpected =
+                    "net: phase sim_check->register sim=ready reg=searching L0 csq=99";
+                *static_cast<bool *>(ctx) = std::ranges::equal(payload, kExpected);
+            }
+        };
+    CHECK(fw::isOk(fw::logInstallDirect(capture, &matched, &rtos::nowMs)));
+    app::logLinkTransition(cellular::Phase::kSimCheck, {.phase = cellular::Phase::kRegister,
+                                                        .sim = cellular::SimStatus::kReady,
+                                                        .reg = cellular::RegStatus::kSearching});
+    CHECK(matched);
+}
+
+/** @brief 经真实路由校验 NAV 0x09、0x02 及 APN 原子组写结果。 */
+void phoneGsmConfig()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    CHECK(fw::isOk(context.storage.init()));
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig cfg{.name = "gsm_test",
+                                   .id = id(ExecKind::kLink),
+                                   .yieldTicks = 0U,
+                                   .wait = &waitExecutorRound,
+                                   .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(cfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint16_t msg, uint8_t type, std::span<const uint8_t> payload = {}) {
+        append(0U, msg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+    };
+    const auto expect = [&](size_t index, uint16_t msg, uint8_t type,
+                            std::span<const uint8_t> want) {
+        CHECK(s_write_calls == index + 1U);
+        proto::FrameParser parser{};
+        proto::FrameView frame{};
+        bool complete = false;
+        for (auto byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == msg && frame.type == type &&
+              std::ranges::equal(frame.payload, want));
+    };
+    fw::CommandResult result{};
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), result);
+    context.storage.onCommand(
+        makeNetCmd(StorageVerb::kSetNetApn, "abcdefghijklmnopqrstuvwxyz12345"), result);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetUser, "0123456789abcdefghijklmnop"),
+                              result);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, "keep-me"), result);
+    auto snap =
+        cellular::LinkSnapshot{.sim = cellular::SimStatus::kReady, .pdpUp = true, .csq = 16U};
+    context.data.netStatus.write(snap);
+    std::array<uint8_t, 96U> want{};
+    want[1] = 16U;
+    want[2] = 1U;
+    want[3] = 1U;
+    std::memcpy(want.data() + 16, "abcdefghijklmnopqrstuvwxyz12345", 31);
+    std::memcpy(want.data() + 52, "0123456789abcdef", 16);
+    want[92] = 1U;
+    send(9U, proto::msg_type::kQuery);
+    expect(0U, 9U, proto::msg_type::kQueryRes, want);
+    std::array<uint8_t, core::kDevStateLen> dev{3U, 1U, 1U, 0x83U, 0x81U, 0x81U};
+    dev[9] = dev[10] = dev[11] = 0x81U;
+    dev[13] = 1U;
+    send(2U, proto::msg_type::kQuery);
+    expect(1U, 2U, proto::msg_type::kQueryRes, dev);
+    snap.csq = 99U;
+    context.data.netStatus.write(snap);
+    want[1] = 0U;
+    send(9U, proto::msg_type::kQuery);
+    expect(2U, 9U, proto::msg_type::kQueryRes, want);
+
+    std::array<uint8_t, 96U> input{};
+    std::memcpy(input.data() + 16, "new-apn", 7);
+    std::memcpy(input.data() + 52, "new-user", 8);
+    const auto apply = [&](size_t index, bool succeed) {
+        send(9U, proto::msg_type::kSet, input);
+        CHECK(s_write_calls == index); // 提交动作产生结果前不能应答。
+        runExecutorRound(s_linkRound);
+        link_round(tick);
+        expect(index, 9U, proto::msg_type::kSetRes,
+               std::array<uint8_t, 2U>{1U, succeed ? uint8_t{1} : uint8_t{0}});
+    };
+    apply(3U, true);
+    CHECK(std::string_view{context.data.apnConfig.read().pass.data()} == "keep-me");
+    auto view = context.data.netConfig.read();
+    CHECK(std::string_view{view.apn.data()} == "new-apn" &&
+          std::string_view{view.user.data()} == "new-user" && view.passSet && view.enable);
+    std::memcpy(input.data() + 72, "new-pass", 8);
+    apply(4U, true);
+    input[16] = 'x';
+    nvs_shim_add_key_fail("apn_v1", ESP_FAIL, 0U);
+    apply(5U, false);
+    nvs_shim_clear_key_fail();
+    auto saved = context.data.netConfig.read();
+    CHECK(saved.apn == view.apn && saved.user == view.user && saved.passSet);
+    ApnConfig persisted{};
+    net_store::loadApn(persisted);
+    CHECK(persisted.apn == view.apn && persisted.user == view.user &&
+          std::string_view{persisted.pass.data()} == "new-pass");
+    input[53] = '"';
+    send(9U, proto::msg_type::kSet, input);
+    expect(6U, 9U, proto::msg_type::kSetRes, std::array<uint8_t, 2U>{1U, 0U});
+
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 0U), result);
+    want = {};
+    std::memcpy(want.data() + 16, "new-apn", 7);
+    std::memcpy(want.data() + 52, "new-user", 8);
+    send(9U, proto::msg_type::kQuery);
+    expect(7U, 9U, proto::msg_type::kQueryRes, want);
+    dev[5] = 0U;
+    send(2U, proto::msg_type::kQuery);
+    expect(8U, 2U, proto::msg_type::kQueryRes, dev);
 }
 
 /** @brief 并发提交两个来源，检查单写端只提交完整块。 */
@@ -4054,6 +4192,10 @@ int main(int argc, const char **raw_args)
         ntripMigration();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
+    } else if (std::strcmp(argv[1], "net_log_words") == 0) {
+        netLogWords();
+    } else if (std::strcmp(argv[1], "phone_gsm_config") == 0) {
+        phoneGsmConfig();
     } else if (std::strcmp(argv[1], "early_config_0") == 0) {
         earlyConfig(0U, true);
     } else if (std::strcmp(argv[1], "early_config_2") == 0) {

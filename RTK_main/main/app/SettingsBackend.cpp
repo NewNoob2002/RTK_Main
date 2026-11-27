@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/services/GnssService.hpp"
+#include "data/GnssOutput.hpp"
 #include "def/GnssSubDef.hpp"
 #include "def/NetDef.hpp"
 #include "app/PowerRequests.hpp"
@@ -504,6 +506,21 @@ void stageField(const settings::FieldWrite &field, NtripPatch &patch) noexcept
     }
 }
 
+/** @brief 暂存已校验的 APN 字段。 @param data: 配置槽。 @param token: 凭据。 @param fields: 本次写入字段。 */
+void stageApn(data::DataCenter &data, uint32_t token,
+              std::span<const settings::FieldWrite> fields) noexcept
+{
+    ApnPatch patch{.token = token};
+    for (const auto &field : fields) {
+        const size_t index = static_cast<size_t>(field.id) - static_cast<size_t>(KeyId::kNetApn);
+        // Service 已校验 APN 字段的编号和长度。
+        const std::array targets{&patch.value.apn, &patch.value.user, &patch.value.pass};
+        std::copy(field.value.begin(), field.value.end(), targets[index]->begin());
+        patch.mask |= static_cast<uint8_t>(1U << index);
+    }
+    data.apnPatch.write(patch);
+}
+
 /** @brief 暂存组写并经设置总线提交一条命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
 fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
                         settings::Ticket &out) noexcept
@@ -518,11 +535,18 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     if (!data.ntripToken.compare_exchange_strong(vacant, patch.token)) {
         return fw::Result::kBusy;
     }
-    for (const auto &field : fields) {
-        stageField(field, patch);
+    const auto key = fields.front().id;
+    const bool apn = key >= KeyId::kNetApn && key <= KeyId::kNetPass;
+    if (apn) {
+        stageApn(data, patch.token, fields);
+    } else {
+        for (const auto &field : fields) {
+            stageField(field, patch);
+        }
+        data.ntripPatch.write(patch);
     }
-    data.ntripPatch.write(patch);
-    fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
+    fw::Command cmd{.verb = verb(apn ? StorageVerb::kSetApnGroup : StorageVerb::kSetNtripGroup),
+                    .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
     const auto status = postSettingCommand(ctx, Owner::kNet, cmd, caller, out);
     if (fw::isOk(status)) {

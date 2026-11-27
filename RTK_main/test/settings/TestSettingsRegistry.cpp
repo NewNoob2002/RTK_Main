@@ -428,14 +428,15 @@ void testNetKeys()
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage), static_cast<int>(pass->owner));
     TEST_ASSERT_TRUE(pass->secret);
 
-    // 权限：console/web/phone/internal 可写。
-    for (const char *name : {"net.enable", "net.apn", "net.user", "net.pass"}) {
+    // APN 组允许手机写，使能开关仅供本地设置。
+    for (const char *name : {"net.apn", "net.user", "net.pass"}) {
         const settings::KeySpec *spec = settings::findKey(name);
         TEST_ASSERT_NOT_NULL(spec);
         TEST_ASSERT_EQUAL_UINT8(settings::access::kStandardAll, spec->access);
         TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage),
                           static_cast<int>(spec->owner));
     }
+    TEST_ASSERT_EQUAL_UINT8(settings::access::kLocalOnly, settings::findKey("net.enable")->access);
     TEST_ASSERT_TRUE(settings::findKey("net.enable")->readable);
     TEST_ASSERT_TRUE(settings::findKey("net.apn")->readable);
 }

@@ -72,6 +72,7 @@ struct DeviceInfo {
     uint8_t fixQuality =
         proto::alarm::kValueUnknown; // GGA 质量（ADR-0010 §2.7），0x40 字节 4；0xFF 未知
     bool gnssRunning = false; // 0x02 字节 2：Controller kRunning 为 0x81，否则 0x01（G-C §7）
+    bool simReady = false;    // 0x02 字节 5：SIM Ready 时为 0x81。
 };
 
 inline constexpr size_t kWorkModeLen = 48;

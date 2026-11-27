@@ -105,6 +105,16 @@ struct SatTrackConfig {
     return cfg;
 }
 
+/** Nav/Survey 0x09 的固定字段布局。 */
+inline constexpr size_t kPhoneGsmBytes = 96U;
+inline constexpr size_t kPhoneGsmApnOffset = 16U;
+inline constexpr size_t kPhoneGsmApnBytes = 32U;
+inline constexpr size_t kPhoneGsmUserOffset = 52U;
+inline constexpr size_t kPhoneGsmPassOffset = 72U;
+inline constexpr size_t kPhoneGsmCredentialBytes = 16U;
+inline constexpr size_t kPhoneGsmEnableOffset = 92U;
+using PhoneGsmInfo = std::array<uint8_t, kPhoneGsmBytes>;
+
 namespace services {
 
 struct PhoneCompatOps {
@@ -140,6 +150,10 @@ struct PhoneCompatOps {
     size_t (*readNtripMounts)(void *, std::span<uint8_t>) noexcept = nullptr;
     std::optional<bool> (*ntripResult)(const void *) noexcept = nullptr;
     void (*cancelNtrip)(void *) noexcept = nullptr;
+    PhoneGsmInfo (*readGsm)(const void *) noexcept = nullptr;
+    bool (*setGsm)(void *, std::span<const uint8_t>) noexcept = nullptr;
+    std::optional<bool> (*gsmResult)(const void *) noexcept = nullptr;
+    void (*cancelGsm)(void *) noexcept = nullptr;
 };
 
 struct PhoneCompatService {
@@ -149,6 +163,7 @@ struct PhoneCompatService {
     bool heightWaiting = false;
     bool snPnWaiting = false;
     bool ntripWaiting = false;
+    bool gsmWaiting = false;
 
     /** @brief 返回只允许 PHONE 访问的路由表。 @retval 路由表与本实例。 */
     [[nodiscard]] RouteTable table() noexcept;
