@@ -7,7 +7,6 @@
 #include <array>
 #include <bit>
 #include <cstdio>
-#include <memory>
 #include <new>
 
 #include "fw/Log.hpp"
@@ -272,7 +271,7 @@ void rollbackBootBindings(BootBuffers &bufs, const char *reason) noexcept
     if (normal && (self().radioMode == RadioMode::kWifiConfig)) {
         self().web.unbindStorage();
         if (auto *webRt = self().web.unbindRuntime(); webRt != nullptr) {
-            std::destroy_at(webRt);
+            webRt->~Runtime();
         }
     }
 #endif
