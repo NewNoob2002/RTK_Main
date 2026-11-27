@@ -1,7 +1,7 @@
 # N2 — 4G NTRIP 客户端 + RTCM 来源仲裁 + 4G IP 显示（ADR-0021 第一期后半）
 
-- 分支/工作树：`feat/n2-ntrip`，`../RTK_Main-n2`，基线为本卡提交
-- 门禁：`tools/ci/run_gates.sh --prefix n2 --base <本卡提交>`（需 `export IDF_PATH=$HOME/esp/esp-idf-v6.1 IDF_PYTHON_ENV_PATH=$HOME/.espressif/python_env/idf6.1_py3.13_env`）
+- 分支/工作树：`feat/n2-ntrip`，`../RTK_Main-n2`，基线 60b2218
+- 门禁：`tools/ci/run_gates.sh --prefix n2 --base 60b2218`（需 `export IDF_PATH=$HOME/esp/esp-idf-v6.1 IDF_PYTHON_ENV_PATH=$HOME/.espressif/python_env/idf6.1_py3.13_env`）
 - 报告：`docs/reports/N2-ntrip-rtcm-source.md`；完成时最后一行单独输出 `N2-FINISHED`
 - 设计依据：**`docs/adr/ADR-0021-cellular-ec600u.md` §2.6 / §2.7 / §2.10 / §4 N2 行（已批准）**；本卡只列范围与验收，细节以 ADR 为准；冲突先写进报告，不自行改 ADR。
 
