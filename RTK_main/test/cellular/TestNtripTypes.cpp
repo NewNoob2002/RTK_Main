@@ -145,7 +145,7 @@ void testEncodeQueryRoundTripAndStatus()
     TEST_ASSERT_EQUAL_STRING(cfg.mount.data(), decoded.mount.data());
 }
 
-void testEncodeIpHostUsesIpField()
+void testEncodeIpHostUsesBothFields()
 {
     cellular::NtripConfig cfg{};
     cfg.enable = true;
@@ -158,7 +158,7 @@ void testEncodeIpHostUsesIpField()
     TEST_ASSERT_EQUAL_UINT8(168U, buf[kIpOfs + 1U]);
     TEST_ASSERT_EQUAL_UINT8(10U, buf[kIpOfs + 2U]);
     TEST_ASSERT_EQUAL_UINT8(42U, buf[kIpOfs + 3U]);
-    TEST_ASSERT_EQUAL_UINT8('\0', buf[kDomainOfs]);
+    TEST_ASSERT_EQUAL_STRING("192.168.10.42", reinterpret_cast<char *>(buf.data() + kDomainOfs));
     TEST_ASSERT_EQUAL_UINT8(2U, buf[kStatusOfs]);
 }
 
@@ -221,7 +221,7 @@ int main()
     RUN_TEST(testInvalidIpFallsBackToDomain);
     RUN_TEST(testDecodeRejectsInvalidFields);
     RUN_TEST(testEncodeQueryRoundTripAndStatus);
-    RUN_TEST(testEncodeIpHostUsesIpField);
+    RUN_TEST(testEncodeIpHostUsesBothFields);
     RUN_TEST(testPhoneStatusMapping);
     RUN_TEST(testMountSerializationCapsAt15);
     RUN_TEST(testIpv4TextValidation);
