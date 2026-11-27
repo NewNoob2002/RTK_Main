@@ -41,6 +41,20 @@ struct InternalHeapBudget {
             wifiConfigEnabled ? "adr0017" : "adr0011"};
 }
 
+inline constexpr size_t kInternalLowWaterWarnBytes = 24U * 1024U; // 24,576 B
+
+/**
+ * @brief 判断内部 8 位堆历史最低水位是否已触发 24 KB 低水位告警
+ * @param minimumBytes: 内部 8 位堆历史最低空闲字节数
+ * @retval true 低于 24 KB（24,576 B）告警线
+ * @retval false 未低于告警线
+ * @note 纯函数，线程及 ISR 安全。
+ */
+[[nodiscard]] constexpr bool isInternalHeapLowWater(size_t minimumBytes) noexcept
+{
+    return minimumBytes < kInternalLowWaterWarnBytes;
+}
+
 /**
  * @brief 打印内部 8 位堆的预算判定及来源
  * @param minimum: 历史最小空闲字节数
@@ -55,6 +69,10 @@ inline void printInternalHeapBudget(size_t minimum, size_t largest, bool wifiCon
     cli::printKv("internal_budget", "%s (min>=%zu B, largest>=%zu B)", budgetOk ? "PASS" : "FAIL",
                  budget.minimum, budget.largest);
     cli::printKv("internal_budget_source", "%s", budget.source);
+    if (isInternalHeapLowWater(minimum)) {
+        cli::printKv("internal_heap_warn", "LOW WATER (min=%zu B < %zu B)", minimum,
+                     kInternalLowWaterWarnBytes);
+    }
 }
 
 /**

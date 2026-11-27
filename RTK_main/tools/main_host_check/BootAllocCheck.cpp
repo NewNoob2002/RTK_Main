@@ -348,6 +348,8 @@ void testWifiAllocationPlan() noexcept
     CHECK(buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     CHECK(buffers.webFrames.size() == 10U);
+    CHECK(buffers.webBlock.size() == sizeof(app::WebModule::Runtime));
+    static_assert(sizeof(app::WebModule) <= 16U);
 #endif
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     size_t otaIndex = 0U;
@@ -680,6 +682,14 @@ void testMemoryReport() noexcept
     constexpr auto kBtBudget = app::internalHeapBudget(false);
     static_assert(kWifiBudget.minimum == 40960U && kWifiBudget.largest == 32768U);
     static_assert(kBtBudget.minimum == 81920U && kBtBudget.largest == 32768U);
+    static_assert(app::isInternalHeapLowWater(app::kInternalLowWaterWarnBytes - 1U));
+    static_assert(!app::isInternalHeapLowWater(app::kInternalLowWaterWarnBytes));
+    s_memory_output_size = 0U;
+    heaps.front().minimum = app::kInternalLowWaterWarnBytes - 1U;
+    heaps.front().largest = 32768U;
+    app::printMemoryReport(arena, 100U, 200U, heaps, true);
+    output = {s_memory_output.data(), s_memory_output_size};
+    CHECK(output.find("LOW WATER") != output.npos);
     cli::setOutSink(nullptr, false);
     faultFree(block.data(), &ctx);
 }

@@ -18,14 +18,15 @@
 namespace app::data {
 
 inline constexpr size_t kGnssAppMsgCount = core::services::kGnssMsgCount; // 6
-inline constexpr size_t kGnssLatestTotalBytes = 6144U;                    // 4*256 + 1024 + 4096
 inline constexpr size_t kGnssMaxQueryBytes = 256U;
+// query() 仅拷贝 <= kGnssMaxQueryBytes 的帧；超长帧（HEADINGA/SATSINFOA）只存真实长度供 oversize 计数，无需 6 KiB 存储。
+inline constexpr size_t kGnssLatestTotalBytes = kGnssAppMsgCount * kGnssMaxQueryBytes; // 1536 B
 inline constexpr uint8_t kGnssOutMaskAll = 0x3FU;
 
 inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestCaps = {256U, 4096U, 1024U,
                                                                          256U, 256U,  256U};
-inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestOffsets = {0U,    256U,  4352U,
-                                                                            5376U, 5632U, 5888U};
+inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestOffsets = {0U,   256U,  512U,
+                                                                            768U, 1024U, 1280U};
 
 /**
  * @brief 返回 typeIdx（0..5）对应的可读语句短名。线程/ISR 安全：是。

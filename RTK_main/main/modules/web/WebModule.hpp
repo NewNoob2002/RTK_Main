@@ -31,111 +31,6 @@ struct AppContext;
 
 /** Wi-Fi 配置模式网页服务模块：拥有 SoftAP、HTTP/WS 服务器句柄、外供帧邮箱与协议状态机。 */
 class WebModule final {
-public:
-    static constexpr size_t kMaxWsClients = 3U;
-    static constexpr size_t kRxMailboxCap = 2U;
-    static constexpr size_t kTxMailboxCap = 4U;
-    static constexpr size_t kTxReservedCtrlSlots = 2U; // 为 ACK 与后续 config/bye 留槽。
-    static constexpr size_t kScratchFrames = 4U;
-    static constexpr size_t kTotalFrames = kRxMailboxCap + kTxMailboxCap + kScratchFrames;
-    static constexpr size_t kCtrlMailboxCap = 16U;
-    static constexpr uint32_t kStatusPeriodMs = 1000U;
-
-    constexpr WebModule() noexcept = default;
-    ~WebModule() = default;
-    WebModule(const WebModule &) = delete;
-    WebModule &operator=(const WebModule &) = delete;
-    WebModule(WebModule &&) = delete;
-    WebModule &operator=(WebModule &&) = delete;
-
-    /**
-     * @brief 绑定所属应用上下文
-     * @param context: 固件唯一应用上下文，生命周期覆盖模块
-     * @note 仅启动前单线程调用，不阻塞，非 ISR。
-     */
-    void bindContext(AppContext &context) noexcept
-    {
-        context_ = &context;
-    }
-
-    /**
-     * @brief 绑定启动期由 BootArena 外供的帧缓冲数组（仅 kWifiConfig 模式分配）
-     * @param frames: 外供帧数组，长度须 >= kTotalFrames，生命周期覆盖整个运行期
-     * @retval fw::Status::kOk 绑定成功
-     * @retval fw::Status::kInvalidState 模块已初始化或 httpd 句柄仍存活
-     * @retval fw::Status::kInvalidArg 缓冲为空或长度不足
-     * @note 仅启动前单线程调用，不阻塞、不分配堆，非 ISR。
-     */
-    [[nodiscard]] fw::Status bindStorage(std::span<web_cfg::WebFrame> frames) noexcept;
-
-#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    /** @brief 绑定 OTA 接收及槽查询工作区。 @param buffer: BootArena 外供 2 KiB，至少按 esp_app_desc_t 对齐。 @retval kOk 成功。 @retval kInvalidArg 容量或对齐错误。 @retval kInvalidState 服务已启动。 @note 仅启动任务，非 ISR。 */
-    [[nodiscard]] fw::Status bindOtaStorage(std::span<std::byte> buffer) noexcept;
-#endif
-
-    /**
-     * @brief 启动绑定回滚时解除外供帧缓冲引用（仅消费者尚未启动且 httpd 未存活时调用）
-     * @note 仅启动任务回滚阶段调用，不阻塞，非 ISR。
-     */
-    void unbindStorage() noexcept;
-
-    /**
-     * @brief 启动 SoftAP（192.168.10.12/24 + DHCP）与 HTTP/WS 服务器（core 0，最多 3 套接字）
-     * @retval fw::Result::kOk SoftAP 与 HTTP/WS 就绪
-     * @retval fw::Result::kInvalidState 上下文/存储未绑定、模式不符或 SSID 为空
-     * @retval fw::Result::kIoError Wi-Fi/netif/httpd 启动失败（已回滚）
-     * @note 仅启动任务调用一次（仅 kWifiConfig 模式）；可阻塞于 IDF 初始化，非 ISR。
-     */
-    [[nodiscard]] fw::Result init() noexcept;
-
-    /**
-     * @brief 启动失败降级时停止 httpd、Wi-Fi 与 netif
-     * @note 仅启动任务在消费者停稳后调用；可阻塞于 IDF 停机，非 ISR。
-     */
-    void stopBoot() noexcept;
-
-    /** @brief 更新关机期 Web 暂停请求。 @param paused: 是否静默。 @note 仅 kLink，非阻塞。 */
-    void setPowerPaused(bool paused) noexcept;
-
-    /** @brief 查询 Web 是否已静默。 @retval true OTA 已停止且 SoftAP 已关闭。 @retval false 仍在暂停。 @note 仅 kLink，非阻塞。 */
-    [[nodiscard]] bool powerPauseDone() const noexcept;
-
-    /** @brief 读取 SoftAP 关联终端数。 @retval 0..15。 @note 任意任务，无锁。 */
-    [[nodiscard]] uint8_t wifiStationCount() const noexcept
-    {
-        // staStateCount 只取低 4 位。
-        return static_cast<uint8_t>(
-            web_cfg::staStateCount(staState_.load(std::memory_order_acquire)));
-    }
-
-    /**
-     * @brief 从实体 UI 请求退出配置模式，进入网页退出共用的冲刷及重启队列。
-     * @param nowMs: 当前单调时间。
-     * @retval 是否接收请求。
-     * @note 仅 kLink，非阻塞。
-     */
-    [[nodiscard]] bool requestOledExit(uint32_t nowMs) noexcept;
-
-    /**
-     * @brief kLink 非阻塞轮询：消费控制/请求邮箱、推进 GNSS 异步命令、1 Hz 状态推送与空闲回落
-     * @param nowMs: 当前单调时间（ms）
-     * @retval true 仍有待处理请求、必达响应或同步帧需要尽快续轮
-     * @retval false 本轮已空闲
-     * @note 仅 kLink 任务调用，不阻塞、不分配堆，非 ISR；实时路径仅用 fw::trace。
-     */
-    [[nodiscard]] bool poll(uint32_t nowMs) noexcept;
-
-    /**
-     * @brief 查询是否仍有在途的网页设置异步请求（供关机 kSave 阶段等待完成）
-     * @retval true 有在途设置凭据
-     * @retval false 无在途设置凭据
-     * @note 仅 kLink 任务调用，不阻塞，非 ISR。
-     */
-    [[nodiscard]] bool hasPendingSettings() const noexcept
-    {
-        return inflight_.ticket.seq != 0U;
-    }
-
 private:
     enum class SyncStage : uint8_t {
         kReady = 0,
@@ -202,6 +97,203 @@ private:
         kOta,
     };
 
+public:
+    static constexpr size_t kMaxWsClients = 3U;
+    static constexpr size_t kRxMailboxCap = 2U;
+    static constexpr size_t kTxMailboxCap = 4U;
+    static constexpr size_t kTxReservedCtrlSlots = 2U; // 为 ACK 与后续 config/bye 留槽。
+    static constexpr size_t kScratchFrames = 4U;
+    static constexpr size_t kTotalFrames = kRxMailboxCap + kTxMailboxCap + kScratchFrames;
+    static constexpr size_t kCtrlMailboxCap = 16U;
+    static constexpr uint32_t kStatusPeriodMs = 1000U;
+
+    /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
+    struct Runtime {
+        std::atomic<bool> powerPauseRequested{false};
+        std::atomic<bool> powerPaused{false};
+        std::atomic<bool> powerModeQueued{false};
+        uint32_t powerModeAttemptMs = 0U;
+        bool powerModeAttempted = false;
+        bool initialized = false;
+        bool wifiStarted = false;
+        bool wifiInited = false;
+        bool eventRegistered = false;
+        esp_netif_t *apNetif = nullptr;
+        esp_event_handler_instance_t wifiEventHandle = nullptr;
+        httpd_handle_t httpd = nullptr;
+#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+        bool dnsOpen = false;
+        bool dnsRetryArmed = false;
+        int dnsSock = 0;
+        uint32_t lastDnsRetryMs = 0U;
+#endif
+
+        // 跨任务通信状态（帧槽位由 BootArena 仅在 kWifiConfig 模式下外供）。
+        std::atomic<uint32_t> staState{0U}; // 低 4 位为终端数，高 28 位为活动序号（一致快照）。
+        std::atomic<bool> txWorkQueued{false};
+        std::atomic<uint32_t> txEnqueuedSeq{0U};
+        std::atomic<uint32_t> txCompletedSeq{0U};
+        web_cfg::WebFrameMailboxView rxMailbox{};
+        web_cfg::WebFrameMailboxView txMailbox{};
+        web_cfg::WebCtrlMailbox<kCtrlMailboxCap> ctrlMailbox{};
+        bool storageBound = false;
+
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
+        std::span<std::byte> otaBuffer{};            // httpd 独占，由启动任务绑定。
+        std::atomic<bool> otaIdleReset{false};       // 一次完整上传可能发生在相邻两轮 kLink 之间。
+        std::atomic<bool> otaRebootRequested{false}; // httpd 在发送应答之后发布。
+#endif
+
+        // httpd 线程独占会话表与外供收发帧指针。
+        std::array<HttpdSession, kMaxWsClients> httpdSessions{};
+        uint32_t nextSessionGen = 0U;
+        web_cfg::WebFrame *httpdRxFrame = nullptr;
+        web_cfg::WebFrame *httpdTxFrame = nullptr;
+
+        // kLink 独占工作区指针与协议状态。
+        web_cfg::WebFrame *klinkRxFrame = nullptr;
+        web_cfg::WebFrame *klinkEncodeFrame = nullptr;
+        std::array<ClientSlot, kMaxWsClients> clients{};
+        web::Request parsedReq{};
+        InflightRequest inflight{};
+        TableRequest tableRequest{};
+        uint32_t configVersion = 0U;
+        uint32_t lastStatusMs = 0U;
+        size_t nextStatusClient = 0U;
+        uint32_t lastGgaCount = 0U;
+        uint32_t lastGgaSampleMs = 0U;
+        bool ggaSampleValid = false;
+        web_cfg::WebIdleTimer idleTimer{};
+        RebootKind pendingReboot = RebootKind::kNone;
+        ExitRequest pendingExit{}; // 留到下一轮与关机仲裁。
+        std::string_view rebootByeReason{};
+        uint32_t rebootRequestedMs = 0U;
+        uint32_t rebootWaitTxSeq = 0U;
+        uint32_t rebootDrainDoneMs = 0U;
+        uint32_t idleRebootActSeq = 0U;
+        bool rebootTxCommitted = false;
+        bool rebootDrainDone = false;
+    };
+
+    constexpr WebModule() noexcept = default;
+    ~WebModule() = default;
+    WebModule(const WebModule &) = delete;
+    WebModule &operator=(const WebModule &) = delete;
+    WebModule(WebModule &&) = delete;
+    WebModule &operator=(WebModule &&) = delete;
+
+    /**
+     * @brief 绑定所属应用上下文
+     * @param context: 固件唯一应用上下文，生命周期覆盖模块
+     * @note 仅启动前单线程调用，不阻塞，非 ISR。
+     */
+    void bindContext(AppContext &context) noexcept
+    {
+        context_ = &context;
+    }
+
+    /**
+     * @brief 绑定启动期分配的 Web 运行态（仅 kWifiConfig 模式）
+     * @param runtime: 外供运行态，生命周期覆盖模块运行期
+     * @note 仅启动前单线程调用，不分配、不阻塞，非 ISR。
+     */
+    void bindRuntime(Runtime &runtime) noexcept
+    {
+        rt_ = &runtime;
+    }
+
+    /**
+     * @brief 启动回滚阶段解除外供运行态并返回原指针供就地析构
+     * @retval 先前绑定的运行态指针（未绑定时为 nullptr）
+     * @note 仅启动回滚阶段（unbindStorage 之后）调用，非 ISR。
+     */
+    Runtime *unbindRuntime() noexcept
+    {
+        Runtime *prev = rt_;
+        rt_ = nullptr;
+        return prev;
+    }
+
+    /**
+     * @brief 绑定启动期由 BootArena 外供的帧缓冲数组（仅 kWifiConfig 模式分配）
+     * @param frames: 外供帧数组，长度须 >= kTotalFrames，生命周期覆盖整个运行期
+     * @retval fw::Status::kOk 绑定成功
+     * @retval fw::Status::kInvalidState 模块已初始化或 httpd 句柄仍存活
+     * @retval fw::Status::kInvalidArg 缓冲为空或长度不足
+     * @note 仅启动前单线程调用，不阻塞、不分配堆，非 ISR。
+     */
+    [[nodiscard]] fw::Status bindStorage(std::span<web_cfg::WebFrame> frames) noexcept;
+
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
+    /** @brief 绑定 OTA 接收及槽查询工作区。 @param buffer: BootArena 外供 2 KiB，至少按 esp_app_desc_t 对齐。 @retval kOk 成功。 @retval kInvalidArg 容量或对齐错误。 @retval kInvalidState 服务已启动。 @note 仅启动任务，非 ISR。 */
+    [[nodiscard]] fw::Status bindOtaStorage(std::span<std::byte> buffer) noexcept;
+#endif
+
+    /**
+     * @brief 启动绑定回滚时解除外供帧缓冲引用（仅消费者尚未启动且 httpd 未存活时调用）
+     * @note 仅启动任务回滚阶段调用，不阻塞，非 ISR。
+     */
+    void unbindStorage() noexcept;
+
+    /**
+     * @brief 启动 SoftAP（192.168.10.12/24 + DHCP）与 HTTP/WS 服务器（core 0，最多 3 套接字）
+     * @retval fw::Result::kOk SoftAP 与 HTTP/WS 就绪
+     * @retval fw::Result::kInvalidState 上下文/存储未绑定、模式不符或 SSID 为空
+     * @retval fw::Result::kIoError Wi-Fi/netif/httpd 启动失败（已回滚）
+     * @note 仅启动任务调用一次（仅 kWifiConfig 模式）；可阻塞于 IDF 初始化，非 ISR。
+     */
+    [[nodiscard]] fw::Result init() noexcept;
+
+    /**
+     * @brief 启动失败降级时停止 httpd、Wi-Fi 与 netif
+     * @note 仅启动任务在消费者停稳后调用；可阻塞于 IDF 停机，非 ISR。
+     */
+    void stopBoot() noexcept;
+
+    /** @brief 更新关机期 Web 暂停请求。 @param paused: 是否静默。 @note 仅 kLink，非阻塞。 */
+    void setPowerPaused(bool paused) noexcept;
+
+    /** @brief 查询 Web 是否已静默。 @retval true OTA 已停止且 SoftAP 已关闭。 @retval false 仍在暂停。 @note 仅 kLink，非阻塞。 */
+    [[nodiscard]] bool powerPauseDone() const noexcept;
+
+    /** @brief 读取 SoftAP 关联终端数。 @retval 0..15。 @note 任意任务，无锁。 */
+    [[nodiscard]] uint8_t wifiStationCount() const noexcept
+    {
+        // staStateCount 只取低 4 位。
+        return (rt_ != nullptr) ? static_cast<uint8_t>(web_cfg::staStateCount(
+                                      rt_->staState.load(std::memory_order_acquire)))
+                                : 0U;
+    }
+
+    /**
+     * @brief 从实体 UI 请求退出配置模式，进入网页退出共用的冲刷及重启队列。
+     * @param nowMs: 当前单调时间。
+     * @retval 是否接收请求。
+     * @note 仅 kLink，非阻塞。
+     */
+    [[nodiscard]] bool requestOledExit(uint32_t nowMs) noexcept;
+
+    /**
+     * @brief kLink 非阻塞轮询：消费控制/请求邮箱、推进 GNSS 异步命令、1 Hz 状态推送与空闲回落
+     * @param nowMs: 当前单调时间（ms）
+     * @retval true 仍有待处理请求、必达响应或同步帧需要尽快续轮
+     * @retval false 本轮已空闲
+     * @note 仅 kLink 任务调用，不阻塞、不分配堆，非 ISR；实时路径仅用 fw::trace。
+     */
+    [[nodiscard]] bool poll(uint32_t nowMs) noexcept;
+
+    /**
+     * @brief 查询是否仍有在途的网页设置异步请求（供关机 kSave 阶段等待完成）
+     * @retval true 有在途设置凭据
+     * @retval false 无在途设置凭据
+     * @note 仅 kLink 任务调用，不阻塞，非 ISR。
+     */
+    [[nodiscard]] bool hasPendingSettings() const noexcept
+    {
+        return (rt_ != nullptr) && (rt_->inflight.ticket.seq != 0U);
+    }
+
+private:
     static_assert(fw::kAtomicUsable<uint32_t>, "Wi-Fi station and TX counters must be lock-free");
     static_assert(fw::kAtomicUsable<bool>, "HTTPD TX work flag must be lock-free");
 
@@ -309,7 +401,7 @@ private:
      * @param fd: 目标 WebSocket 套接字
      * @param gen: 目标会话代号
      * @param frame: 已编码 UTF-8 JSON 视图
-     * @retval true 已入队并递增 txEnqueuedSeq_
+     * @retval true 已入队并递增 txEnqueuedSeq
      * @retval false 邮箱满或长度超限
      * @note 仅 kLink 任务调用，不阻塞，非 ISR。
      */
@@ -324,7 +416,7 @@ private:
     /**
      * @brief httpd 工作队列回调：在 httpd 线程弹出 TX 邮箱、核对会话代号并异步发送
      * @param arg: WebModule 实例指针
-     * @note 仅 httpd 线程调用，不得读写模块业务状态；发送/丢弃后推进 txCompletedSeq_。
+     * @note 仅 httpd 线程调用，不得读写模块业务状态；发送/丢弃后推进 txCompletedSeq。
      */
     static void onTxDrainWork(void *arg) noexcept;
 
@@ -602,6 +694,7 @@ private:
     [[nodiscard]] bool pollIdleExit(uint32_t nowMs) noexcept;
 
     AppContext *context_ = nullptr;
+    Runtime *rt_ = nullptr;
     /**
      * @brief 在 httpd 任务切换 SoftAP，保留服务器供关机失败恢复
      * @param arg: WebModule 实例
@@ -611,35 +704,6 @@ private:
 
     /** @brief 按需投递 SoftAP 切换请求。 @note 仅 kLink，非阻塞。 */
     void schedulePowerMode() noexcept;
-
-    std::atomic<bool> powerPauseRequested_{false};
-    std::atomic<bool> powerPaused_{false};
-    std::atomic<bool> powerModeQueued_{false};
-    uint32_t powerModeAttemptMs_ = 0U;
-    bool powerModeAttempted_ = false;
-    bool initialized_ = false;
-    bool wifiStarted_ = false;
-    bool wifiInited_ = false;
-    bool eventRegistered_ = false;
-    esp_netif_t *apNetif_ = nullptr;
-    esp_event_handler_instance_t wifiEventHandle_ = nullptr;
-    httpd_handle_t httpd_ = nullptr;
-#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
-    bool dnsOpen_ = false;
-    bool dnsRetryArmed_ = false;
-    int dnsSock_ = 0;
-    uint32_t lastDnsRetryMs_ = 0U;
-#endif
-
-    // 跨任务通信状态（零初值；帧槽位由 BootArena 仅在 kWifiConfig 模式下外供）。
-    std::atomic<uint32_t> staState_{0U}; // 低 4 位为终端数，高 28 位为活动序号（一致快照）。
-    std::atomic<bool> txWorkQueued_{false};
-    std::atomic<uint32_t> txEnqueuedSeq_{0U};
-    std::atomic<uint32_t> txCompletedSeq_{0U};
-    web_cfg::WebFrameMailboxView rxMailbox_{};
-    web_cfg::WebFrameMailboxView txMailbox_{};
-    web_cfg::WebCtrlMailbox<kCtrlMailboxCap> ctrlMailbox_{};
-    bool storageBound_ = false;
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     /** @brief 注册两条精确 OTA 路由。 @retval ESP_OK 注册成功。 @retval 其他 IDF 错误。 @note 仅启动任务，SoftAP 发射前。 */
@@ -653,41 +717,7 @@ private:
 
     /** @brief 验证并提交另一启动槽，回执后请求重启。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd，可阻塞。 */
     [[nodiscard]] static esp_err_t handleOtaRollback(httpd_req_t *req) noexcept;
-
-    std::span<std::byte> otaBuffer_{};            // httpd 独占，由启动任务绑定。
-    std::atomic<bool> otaIdleReset_{false};       // 一次完整上传可能发生在相邻两轮 kLink 之间。
-    std::atomic<bool> otaRebootRequested_{false}; // httpd 在发送应答之后发布。
 #endif
-
-    // httpd 线程独占会话表与外供收发帧指针。
-    std::array<HttpdSession, kMaxWsClients> httpdSessions_{};
-    uint32_t nextSessionGen_ = 0U;
-    web_cfg::WebFrame *httpdRxFrame_ = nullptr;
-    web_cfg::WebFrame *httpdTxFrame_ = nullptr;
-
-    // kLink 独占工作区指针与协议状态。
-    web_cfg::WebFrame *klinkRxFrame_ = nullptr;
-    web_cfg::WebFrame *klinkEncodeFrame_ = nullptr;
-    std::array<ClientSlot, kMaxWsClients> clients_{};
-    web::Request parsedReq_{};
-    InflightRequest inflight_{};
-    TableRequest tableRequest_{};
-    uint32_t configVersion_ = 0U;
-    uint32_t lastStatusMs_ = 0U;
-    size_t nextStatusClient_ = 0U;
-    uint32_t lastGgaCount_ = 0U;
-    uint32_t lastGgaSampleMs_ = 0U;
-    bool ggaSampleValid_ = false;
-    web_cfg::WebIdleTimer idleTimer_{};
-    RebootKind pendingReboot_ = RebootKind::kNone;
-    ExitRequest pendingExit_{}; // 留到下一轮与关机仲裁。
-    std::string_view rebootByeReason_{};
-    uint32_t rebootRequestedMs_ = 0U;
-    uint32_t rebootWaitTxSeq_ = 0U;
-    uint32_t rebootDrainDoneMs_ = 0U;
-    uint32_t idleRebootActSeq_ = 0U;
-    bool rebootTxCommitted_ = false;
-    bool rebootDrainDone_ = false;
 };
 
 } // namespace app

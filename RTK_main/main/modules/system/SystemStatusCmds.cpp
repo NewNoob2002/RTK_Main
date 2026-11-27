@@ -15,6 +15,7 @@
 #include "cli/Out.hpp"
 #include "modules/rtcm/RtcmModule.hpp"
 #include "support/ConsoleSupport.hpp"
+#include "modules/system/SystemMemory.hpp"
 #include "SystemCmdsPrivate.hpp"
 
 namespace app {
@@ -227,11 +228,12 @@ void printStatusSys(const SystemStatus &system, const rtos::ExecStats &exec) noe
     cli::printSection("sys");
     const auto *profile = appContext().boardProfile;
     cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
-    cli::printKv("heap", "free=%llu.%llu KB  min=%llu.%llu KB",
+    cli::printKv("heap", "free=%llu.%llu KB  min=%llu.%llu KB%s",
                  static_cast<unsigned long long>(freeKib / kTenthsPerUnit),
                  static_cast<unsigned long long>(freeKib % kTenthsPerUnit),
                  static_cast<unsigned long long>(minKib / kTenthsPerUnit),
-                 static_cast<unsigned long long>(minKib % kTenthsPerUnit));
+                 static_cast<unsigned long long>(minKib % kTenthsPerUnit),
+                 isInternalHeapLowWater(system.minFreeHeap) ? "  [WARN min<24KB]" : "");
     cli::printKv("exec",
                  "rounds=%" PRIu32 "  overruns=%" PRIu32 "  max_rnd=%" PRIu32
                  " ms  link_stk=%" PRIu32 " B",

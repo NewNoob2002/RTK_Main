@@ -1,6 +1,7 @@
 // 系统模块实现：prepare() 解析 SN 并生成设备名，startBt() 初始化蓝牙，poll() 发布系统与执行器状态。
 // prepare()/startBt() 由启动任务调用；poll() 在 kLink 任务；蓝牙/NVS/日志调用可阻塞，非 ISR 安全。
 #include "modules/system/SystemModule.hpp"
+#include "modules/system/SystemMemory.hpp"
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include "esp_system.h"
 #include "SppServer.h"
 #if defined(ESP_PLATFORM)
+#include "esp_heap_caps.h"
 #include "modules/ota/OtaRuntime.hpp"
 #endif
 
@@ -116,6 +118,17 @@ bool SystemModule::poll(uint32_t /*nowMs*/) noexcept
                           ctx().linkExecutor->moduleOk(id(ModuleKind::kBtLink));
     status_.freeHeap = esp_get_free_heap_size();
     status_.minFreeHeap = esp_get_minimum_free_heap_size();
+#if defined(ESP_PLATFORM)
+    const size_t internalMin =
+        heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    const size_t internalMin = status_.minFreeHeap;
+#endif
+    if (!lowHeapWarned_ && isInternalHeapLowWater(internalMin)) {
+        lowHeapWarned_ = true;
+        FW_LOGW(fw::TraceCat::kSys, "internal 8-bit heap low water: min=%lu B (< %zu B)",
+                static_cast<unsigned long>(internalMin), kInternalLowWaterWarnBytes);
+    }
     ctx().data.systemStatus.write(status_);
     if (ctx().linkExecutor != nullptr) {
         ctx().data.execStats.write(ctx().linkExecutor->stats());

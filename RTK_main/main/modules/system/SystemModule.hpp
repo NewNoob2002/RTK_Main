@@ -68,6 +68,7 @@ private:
 
     AppContext *context_ = nullptr;
     SystemStatus status_{};
+    bool lowHeapWarned_ = false;
 };
 /**
  * @brief 从蓝牙 MAC 尾两字节派生四位十六进制 SN

@@ -5,7 +5,9 @@
 #include "app/NetBlock.hpp"
 
 #include <array>
+#include <bit>
 #include <cstdio>
+#include <new>
 
 #include "fw/Log.hpp"
 
@@ -178,6 +180,11 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     if (!allocWebBootFrames(out)) {
         return failAlloc("web.frames");
     }
+    if (!out.webFrames.empty() &&
+        !fw::isOk(self().bootArena.allocArray<uint8_t>(
+            "web.rt", sizeof(WebModule::Runtime), out.webBlock, alignof(WebModule::Runtime)))) {
+        return failAlloc("web.rt");
+    }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (!out.webFrames.empty() && !fw::isOk(self().bootArena.allocArray<std::byte>(
                                       "web.ota", web_ota::kBufferBytes, out.webOta, kBufAlign))) {
@@ -231,6 +238,13 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
 #endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (normal && self().radioMode == RadioMode::kWifiConfig) {
+        if ((bufs.webBlock.size() < sizeof(WebModule::Runtime)) ||
+            ((std::bit_cast<uintptr_t>(bufs.webBlock.data()) % alignof(WebModule::Runtime)) !=
+             0U)) {
+            return boot_reason::kBindWeb;
+        }
+        auto *webRt = ::new (static_cast<void *>(bufs.webBlock.data())) WebModule::Runtime{};
+        self().web.bindRuntime(*webRt);
         if (!fw::isOk(self().web.bindStorage(bufs.webFrames))) {
             return boot_reason::kBindWeb;
         }
@@ -256,6 +270,9 @@ void rollbackBootBindings(BootBuffers &bufs, const char *reason) noexcept
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (normal && (self().radioMode == RadioMode::kWifiConfig)) {
         self().web.unbindStorage();
+        if (auto *webRt = self().web.unbindRuntime(); webRt != nullptr) {
+            webRt->~Runtime();
+        }
     }
 #endif
 #if FW_TRACE_ENABLED

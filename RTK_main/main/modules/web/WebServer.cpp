@@ -397,7 +397,7 @@ esp_err_t registerCaptivePortalHandlers(httpd_handle_t httpd, WebModule *self,
 
 WebModule::HttpdSession *WebModule::findHttpdSession(int fd) noexcept
 {
-    for (auto &slot : httpdSessions_) {
+    for (auto &slot : rt_->httpdSessions) {
         if (slot.active && (slot.fd == fd)) {
             return &slot;
         }
@@ -408,7 +408,7 @@ WebModule::HttpdSession *WebModule::findHttpdSession(int fd) noexcept
 size_t WebModule::countHttpdSessions() const noexcept
 {
     size_t count = 0U;
-    for (const auto &slot : httpdSessions_) {
+    for (const auto &slot : rt_->httpdSessions) {
         if (slot.active) {
             ++count;
         }
@@ -420,14 +420,14 @@ void WebModule::onWifiEvent(void *arg, esp_event_base_t /*base*/, int32_t eventI
                             void * /*data*/) noexcept
 {
     // arg 在事件注册时固定传入 WebModule 实例指针。
-    auto *self = static_cast<WebModule *>(arg);
-    if (self == nullptr) {
+    const auto *self = static_cast<const WebModule *>(arg);
+    if ((self == nullptr) || (self->rt_ == nullptr)) {
         return;
     }
     if ((eventId != WIFI_EVENT_AP_STACONNECTED) && (eventId != WIFI_EVENT_AP_STADISCONNECTED)) {
         return;
     }
-    uint32_t cur = self->staState_.load(std::memory_order_acquire);
+    uint32_t cur = self->rt_->staState.load(std::memory_order_acquire);
     while (true) {
         uint32_t count = web_cfg::staStateCount(cur);
         const uint32_t seq = (web_cfg::staStateSeq(cur) + 1U) & web_cfg::kStaSeqMask;
@@ -439,8 +439,8 @@ void WebModule::onWifiEvent(void *arg, esp_event_base_t /*base*/, int32_t eventI
             --count;
         }
         const uint32_t next = web_cfg::packStaState(count, seq);
-        if (self->staState_.compare_exchange_weak(cur, next, std::memory_order_acq_rel,
-                                                  std::memory_order_acquire)) {
+        if (self->rt_->staState.compare_exchange_weak(cur, next, std::memory_order_acq_rel,
+                                                      std::memory_order_acquire)) {
             return;
         }
     }
@@ -500,7 +500,8 @@ esp_err_t WebModule::handleWsPostHandshake(httpd_req_t *req) noexcept
 {
     // user_ctx 在 URI 注册时固定传入 WebModule 实例指针。
     auto *self = static_cast<WebModule *>(req->user_ctx);
-    if (self == nullptr || self->powerPauseRequested_.load(std::memory_order_acquire)) {
+    if ((self == nullptr) || (self->rt_ == nullptr) ||
+        self->rt_->powerPauseRequested.load(std::memory_order_acquire)) {
         return ESP_FAIL;
     }
     const int fd = httpd_req_to_sockfd(req);
@@ -508,24 +509,24 @@ esp_err_t WebModule::handleWsPostHandshake(httpd_req_t *req) noexcept
     if (auto *stale = self->findHttpdSession(fd); stale != nullptr) {
         const uint32_t staleGen = stale->gen;
         *stale = HttpdSession{};
-        static_cast<void>(
-            self->ctrlMailbox_.tryPush({web_cfg::WebCtrlEvent::Kind::kDisconnect, fd, staleGen}));
+        static_cast<void>(self->rt_->ctrlMailbox.tryPush(
+            {web_cfg::WebCtrlEvent::Kind::kDisconnect, fd, staleGen}));
     }
     const size_t active = self->countHttpdSessions();
     // 数学不变量：接受新连接前必须保证剩余槽位 >= active + 2（1 槽给本次 kConnect，active+1 槽预留给全部活跃会话未来的 kDisconnect）。
-    if ((active >= kMaxWsClients) || (self->ctrlMailbox_.freeSlots() < (active + 2U))) {
+    if ((active >= kMaxWsClients) || (self->rt_->ctrlMailbox.freeSlots() < (active + 2U))) {
         traceWeb(WebTrace::kWsReject, kRejectCtrlFull, static_cast<uint32_t>(fd));
         return ESP_FAIL;
     }
-    self->nextSessionGen_ = (self->nextSessionGen_ == std::numeric_limits<uint32_t>::max())
-                                ? 1U
-                                : (self->nextSessionGen_ + 1U);
-    const uint32_t gen = self->nextSessionGen_;
-    if (!self->ctrlMailbox_.tryPush({web_cfg::WebCtrlEvent::Kind::kConnect, fd, gen})) {
+    self->rt_->nextSessionGen = (self->rt_->nextSessionGen == std::numeric_limits<uint32_t>::max())
+                                    ? 1U
+                                    : (self->rt_->nextSessionGen + 1U);
+    const uint32_t gen = self->rt_->nextSessionGen;
+    if (!self->rt_->ctrlMailbox.tryPush({web_cfg::WebCtrlEvent::Kind::kConnect, fd, gen})) {
         traceWeb(WebTrace::kWsReject, kRejectCtrlFull, static_cast<uint32_t>(fd));
         return ESP_FAIL;
     }
-    for (auto &slot : self->httpdSessions_) {
+    for (auto &slot : self->rt_->httpdSessions) {
         if (!slot.active) {
             slot = HttpdSession{.active = true, .fd = fd, .gen = gen};
             return ESP_OK;
@@ -538,7 +539,8 @@ esp_err_t WebModule::handleWs(httpd_req_t *req) noexcept
 {
     // user_ctx 在 URI 注册时固定传入 WebModule 实例指针。
     auto *self = static_cast<WebModule *>(req->user_ctx);
-    if (self == nullptr || self->powerPauseRequested_.load(std::memory_order_acquire)) {
+    if ((self == nullptr) || (self->rt_ == nullptr) ||
+        self->rt_->powerPauseRequested.load(std::memory_order_acquire)) {
         return ESP_FAIL;
     }
     const int fd = httpd_req_to_sockfd(req);
@@ -570,17 +572,17 @@ esp_err_t WebModule::handleWs(httpd_req_t *req) noexcept
         sendWsCloseCode(req, kWsCloseTooBigHi, kWsCloseTooBigLo);
         return ESP_FAIL;
     }
-    // httpdRxFrame_ 由 httpd 线程独占；esp_http_server C API 需要 uint8_t * 载荷指针。
+    // rt_->httpdRxFrame 由 httpd 线程独占；esp_http_server C API 需要 uint8_t * 载荷指针。
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    wsPkt.payload = reinterpret_cast<uint8_t *>(self->httpdRxFrame_->data.data());
+    wsPkt.payload = reinterpret_cast<uint8_t *>(self->rt_->httpdRxFrame->data.data());
     if (wsPkt.len > 0U) {
         err = httpd_ws_recv_frame(req, &wsPkt, wsPkt.len);
         if (err != ESP_OK) {
             return err;
         }
     }
-    const auto text = std::span<const char>{self->httpdRxFrame_->data}.first(wsPkt.len);
-    const auto pushed = self->rxMailbox_.tryPush(fd, session->gen, text);
+    const auto text = std::span<const char>{self->rt_->httpdRxFrame->data}.first(wsPkt.len);
+    const auto pushed = self->rt_->rxMailbox.tryPush(fd, session->gen, text);
     if (pushed == web_cfg::MailboxPush::kFull) {
         const uint16_t reqId = web_cfg::extractRequestId(text);
         traceWeb(WebTrace::kWsBusy, static_cast<uint32_t>(fd), static_cast<uint32_t>(reqId));
@@ -597,12 +599,12 @@ void WebModule::onHttpdClose(httpd_handle_t hd, int sockfd) noexcept
 {
     // global_user_ctx 在 httpd_start 前固定设为 WebModule 实例指针。
     auto *self = static_cast<WebModule *>(httpd_get_global_user_ctx(hd));
-    if (self != nullptr) {
+    if ((self != nullptr) && (self->rt_ != nullptr)) {
         if (auto *session = self->findHttpdSession(sockfd); session != nullptr) {
             const uint32_t gen = session->gen;
             *session = HttpdSession{};
             // 由升级时的槽位预留不变量保证此处必有空槽，断开事件永不丢失。
-            static_cast<void>(self->ctrlMailbox_.tryPush(
+            static_cast<void>(self->rt_->ctrlMailbox.tryPush(
                 {web_cfg::WebCtrlEvent::Kind::kDisconnect, sockfd, gen}));
         }
     }
@@ -613,62 +615,62 @@ void WebModule::onTxDrainWork(void *arg) noexcept
 {
     // arg 在 httpd_queue_work 时固定传入 WebModule 实例指针。
     auto *self = static_cast<WebModule *>(arg);
-    if ((self == nullptr) || (self->httpd_ == nullptr)) {
+    if ((self == nullptr) || (self->rt_ == nullptr) || (self->rt_->httpd == nullptr)) {
         return;
     }
-    self->txWorkQueued_.store(false, std::memory_order_release);
-    while (self->txMailbox_.tryPop(*self->httpdTxFrame_)) {
-        const int fd = self->httpdTxFrame_->fd;
-        const uint32_t gen = self->httpdTxFrame_->gen;
+    self->rt_->txWorkQueued.store(false, std::memory_order_release);
+    while (self->rt_->txMailbox.tryPop(*self->rt_->httpdTxFrame)) {
+        const int fd = self->rt_->httpdTxFrame->fd;
+        const uint32_t gen = self->rt_->httpdTxFrame->gen;
         const auto *session = self->findHttpdSession(fd);
         if ((session != nullptr) && (session->gen == gen) &&
-            (httpd_ws_get_fd_info(self->httpd_, fd) == HTTPD_WS_CLIENT_WEBSOCKET)) {
+            (httpd_ws_get_fd_info(self->rt_->httpd, fd) == HTTPD_WS_CLIENT_WEBSOCKET)) {
             httpd_ws_frame_t frame{};
             frame.final = true;
             frame.type = HTTPD_WS_TYPE_TEXT;
-            // httpdTxFrame_ 由 httpd 线程独占弹出，esp_http_server C API 需要 uint8_t *。
+            // rt_->httpdTxFrame 由 httpd 线程独占弹出，esp_http_server C API 需要 uint8_t *。
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            frame.payload = reinterpret_cast<uint8_t *>(self->httpdTxFrame_->data.data());
-            frame.len = self->httpdTxFrame_->len;
-            const esp_err_t err = httpd_ws_send_frame_async(self->httpd_, fd, &frame);
+            frame.payload = reinterpret_cast<uint8_t *>(self->rt_->httpdTxFrame->data.data());
+            frame.len = self->rt_->httpdTxFrame->len;
+            const esp_err_t err = httpd_ws_send_frame_async(self->rt_->httpd, fd, &frame);
             if (err != ESP_OK) {
                 traceWeb(WebTrace::kWsTxErr, static_cast<uint32_t>(fd), static_cast<uint32_t>(err));
-                const esp_err_t closeErr = httpd_sess_trigger_close(self->httpd_, fd);
+                const esp_err_t closeErr = httpd_sess_trigger_close(self->rt_->httpd, fd);
                 if (closeErr != ESP_OK) {
                     traceWeb(WebTrace::kWsCloseErr, static_cast<uint32_t>(fd),
                              static_cast<uint32_t>(closeErr));
                 }
             }
         }
-        self->txCompletedSeq_.fetch_add(1U, std::memory_order_release);
+        self->rt_->txCompletedSeq.fetch_add(1U, std::memory_order_release);
     }
-    if (!self->txMailbox_.empty()) {
+    if (!self->rt_->txMailbox.empty()) {
         self->scheduleTxDrain();
     }
 }
 
 void WebModule::scheduleTxDrain() noexcept
 {
-    if (httpd_ == nullptr) {
+    if (rt_->httpd == nullptr) {
         return;
     }
-    if (txWorkQueued_.exchange(true, std::memory_order_acq_rel)) {
+    if (rt_->txWorkQueued.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    const esp_err_t err = httpd_queue_work(httpd_, &WebModule::onTxDrainWork, this);
+    const esp_err_t err = httpd_queue_work(rt_->httpd, &WebModule::onTxDrainWork, this);
     if (err != ESP_OK) {
-        txWorkQueued_.store(false, std::memory_order_release);
+        rt_->txWorkQueued.store(false, std::memory_order_release);
         traceWeb(WebTrace::kWsQueueErr, static_cast<uint32_t>(err),
-                 static_cast<uint32_t>(txMailbox_.size()));
+                 static_cast<uint32_t>(rt_->txMailbox.size()));
     }
 }
 
 bool WebModule::enqueueTx(int fd, uint32_t gen, std::span<const char> frame) noexcept
 {
-    if (txMailbox_.tryPush(fd, gen, frame) != web_cfg::MailboxPush::kOk) {
+    if (rt_->txMailbox.tryPush(fd, gen, frame) != web_cfg::MailboxPush::kOk) {
         return false;
     }
-    txEnqueuedSeq_.fetch_add(1U, std::memory_order_release);
+    rt_->txEnqueuedSeq.fetch_add(1U, std::memory_order_release);
     scheduleTxDrain();
     return true;
 }
@@ -683,11 +685,11 @@ fw::Result WebModule::initSoftApNetif() noexcept
     if ((err != ESP_OK) && (err != ESP_ERR_INVALID_STATE)) {
         return failInit("event loop create", err);
     }
-    apNetif_ = esp_netif_create_default_wifi_ap();
-    if (apNetif_ == nullptr) {
+    rt_->apNetif = esp_netif_create_default_wifi_ap();
+    if (rt_->apNetif == nullptr) {
         return failInit("create default wifi ap netif", ESP_ERR_NO_MEM);
     }
-    err = configureApIpAndDhcp(apNetif_);
+    err = configureApIpAndDhcp(rt_->apNetif);
     if (err != ESP_OK) {
         return failInit("SoftAP IP/DHCP config", err);
     }
@@ -701,13 +703,13 @@ fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
     if (err != ESP_OK) {
         return failInit("esp_wifi_init", err);
     }
-    wifiInited_ = true;
+    rt_->wifiInited = true;
     err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &WebModule::onWifiEvent,
-                                              this, &wifiEventHandle_);
+                                              this, &rt_->wifiEventHandle);
     if (err != ESP_OK) {
         return failInit("wifi event register", err);
     }
-    eventRegistered_ = true;
+    rt_->eventRegistered = true;
     wifi_config_t apCfg{};
     const size_t ssidLen = std::min(ssid.size(), sizeof(apCfg.ap.ssid));
     std::memcpy(&apCfg.ap.ssid[0], ssid.data(), ssidLen);
@@ -732,7 +734,7 @@ fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
     if (err != ESP_OK) {
         return failInit("SoftAP start", err);
     }
-    wifiStarted_ = true;
+    rt_->wifiStarted = true;
     return fw::Result::kOk;
 }
 
@@ -746,7 +748,7 @@ fw::Result WebModule::startHttpd() noexcept
     cfg.close_fn = &WebModule::onHttpdClose;
     cfg.global_user_ctx = this;
     cfg.global_user_ctx_free_fn = &noopFreeGlobalCtx;
-    esp_err_t err = httpd_start(&httpd_, &cfg);
+    esp_err_t err = httpd_start(&rt_->httpd, &cfg);
     if (err != ESP_OK) {
         return failInit("httpd_start", err);
     }
@@ -777,7 +779,7 @@ fw::Result WebModule::startHttpd() noexcept
                     .ws_post_handshake_cb = &WebModule::handleWsPostHandshake},
     };
     for (const auto &handler : handlers) {
-        err = httpd_register_uri_handler(httpd_, &handler);
+        err = httpd_register_uri_handler(rt_->httpd, &handler);
         if (err != ESP_OK) {
             return failInit("URI register", err);
         }
@@ -789,7 +791,7 @@ fw::Result WebModule::startHttpd() noexcept
 #endif
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     if (err == ESP_OK) {
-        err = registerCaptivePortalHandlers(httpd_, this, &WebModule::handleCaptiveRedirect,
+        err = registerCaptivePortalHandlers(rt_->httpd, this, &WebModule::handleCaptiveRedirect,
                                             &WebModule::handleNotFound);
     }
 #endif
@@ -831,17 +833,17 @@ fw::Result WebModule::startDns(int &errNo) noexcept
         }
         return fw::Result::kIoError;
     }
-    dnsSock_ = fd;
-    dnsOpen_ = true;
+    rt_->dnsSock = fd;
+    rt_->dnsOpen = true;
     return fw::Result::kOk;
 }
 
 void WebModule::closeDnsSocket() noexcept
 {
-    if (!dnsOpen_) {
+    if (!rt_->dnsOpen) {
         return;
     }
-    if (lwip_close(dnsSock_) < 0) {
+    if (lwip_close(rt_->dnsSock) < 0) {
         const int errNo = errno;
         traceWeb(WebTrace::kDnsErr, kDnsErrOpClose, static_cast<uint32_t>(errNo));
         // 仅当句柄已无效（EBADF）时视作已关闭；其他错误保留句柄以便后续再次关闭。
@@ -849,24 +851,24 @@ void WebModule::closeDnsSocket() noexcept
             return;
         }
     }
-    dnsSock_ = 0;
-    dnsOpen_ = false;
+    rt_->dnsSock = 0;
+    rt_->dnsOpen = false;
 }
 
 bool WebModule::pollDns(uint32_t nowMs) noexcept
 {
-    if (!dnsOpen_) {
-        if (dnsRetryArmed_ && ((nowMs - lastDnsRetryMs_) >= kDnsRetryIntervalMs)) {
-            lastDnsRetryMs_ = nowMs;
+    if (!rt_->dnsOpen) {
+        if (rt_->dnsRetryArmed && ((nowMs - rt_->lastDnsRetryMs) >= kDnsRetryIntervalMs)) {
+            rt_->lastDnsRetryMs = nowMs;
             int retryErr = 0;
             if (fw::isOk(startDns(retryErr))) {
-                dnsRetryArmed_ = false;
+                rt_->dnsRetryArmed = false;
             }
         }
         return false;
     }
-    const auto dnsRx = dnsStorage(*klinkRxFrame_);
-    const auto dnsTx = dnsStorage(*klinkEncodeFrame_);
+    const auto dnsRx = dnsStorage(*rt_->klinkRxFrame);
+    const auto dnsTx = dnsStorage(*rt_->klinkEncodeFrame);
     size_t handled = 0U;
     while (handled < kMaxDnsPacketsPerPoll) {
         sockaddr_in peer{};
@@ -878,14 +880,14 @@ bool WebModule::pollDns(uint32_t nowMs) noexcept
         msg.msg_namelen = sizeof(peer);
         msg.msg_iov = &iov;
         msg.msg_iovlen = 1;
-        const ssize_t rxLen = lwip_recvmsg(dnsSock_, &msg, 0);
+        const ssize_t rxLen = lwip_recvmsg(rt_->dnsSock, &msg, 0);
         if (rxLen < 0) {
             const int errNo = errno;
             if ((errNo != EAGAIN) && (errNo != EWOULDBLOCK)) {
                 traceWeb(WebTrace::kDnsErr, kDnsErrOpRx, static_cast<uint32_t>(errNo));
                 closeDnsSocket();
-                dnsRetryArmed_ = true;
-                lastDnsRetryMs_ = nowMs;
+                rt_->dnsRetryArmed = true;
+                rt_->lastDnsRetryMs = nowMs;
             }
             return false;
         }
@@ -904,7 +906,7 @@ bool WebModule::pollDns(uint32_t nowMs) noexcept
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto *peerAddr = reinterpret_cast<const sockaddr *>(&peer);
         const ssize_t txLen =
-            lwip_sendto(dnsSock_, dnsTx.data(), replyLen, 0, peerAddr, msg.msg_namelen);
+            lwip_sendto(rt_->dnsSock, dnsTx.data(), replyLen, 0, peerAddr, msg.msg_namelen);
         if (txLen < 0) {
             traceWeb(WebTrace::kDnsErr, kDnsErrOpTx, static_cast<uint32_t>(errno));
         }
@@ -917,39 +919,39 @@ void WebModule::teardownServer() noexcept
 {
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     // 无论 httpd_stop 成功与否都先关闭 DNS 套接字，避免 UDP 53 泄漏。
-    dnsRetryArmed_ = false;
+    rt_->dnsRetryArmed = false;
     closeDnsSocket();
 #endif
-    if (httpd_ != nullptr) {
-        const esp_err_t stopErr = httpd_stop(httpd_);
+    if (rt_->httpd != nullptr) {
+        const esp_err_t stopErr = httpd_stop(rt_->httpd);
         if (stopErr != ESP_OK) {
             logTeardownErr("httpd_stop", stopErr);
             // httpd 线程可能仍存活并访问本对象与底层网络栈，保留句柄与资源避免悬垂访问。
             return;
         }
-        httpd_ = nullptr;
+        rt_->httpd = nullptr;
     }
-    if (eventRegistered_) {
-        logTeardownErr(
-            "wifi event unregister",
-            esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifiEventHandle_));
-        wifiEventHandle_ = nullptr;
-        eventRegistered_ = false;
+    if (rt_->eventRegistered) {
+        logTeardownErr("wifi event unregister",
+                       esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                             rt_->wifiEventHandle));
+        rt_->wifiEventHandle = nullptr;
+        rt_->eventRegistered = false;
     }
-    if (wifiStarted_) {
+    if (rt_->wifiStarted) {
         logTeardownErr("esp_wifi_stop", esp_wifi_stop());
-        wifiStarted_ = false;
+        rt_->wifiStarted = false;
     }
-    if (wifiInited_) {
+    if (rt_->wifiInited) {
         logTeardownErr("esp_wifi_deinit", esp_wifi_deinit());
-        wifiInited_ = false;
+        rt_->wifiInited = false;
     }
-    if (apNetif_ != nullptr) {
-        esp_netif_destroy_default_wifi(apNetif_);
-        apNetif_ = nullptr;
+    if (rt_->apNetif != nullptr) {
+        esp_netif_destroy_default_wifi(rt_->apNetif);
+        rt_->apNetif = nullptr;
     }
-    httpdSessions_.fill(HttpdSession{});
-    txWorkQueued_.store(false, std::memory_order_release);
+    rt_->httpdSessions.fill(HttpdSession{});
+    rt_->txWorkQueued.store(false, std::memory_order_release);
 }
 
 /**
@@ -966,7 +968,7 @@ fw::Status WebModule::bindStorage(std::span<web_cfg::WebFrame> frames) noexcept
     constexpr size_t kScratchHttpdTx = 1U;
     constexpr size_t kScratchKlinkRx = 2U;
     constexpr size_t kScratchKlinkEncode = 3U;
-    if (initialized_ || (httpd_ != nullptr)) {
+    if ((rt_ == nullptr) || rt_->initialized || (rt_->httpd != nullptr)) {
         return fw::Status::kInvalidState;
     }
     if (frames.size() < kTotalFrames) {
@@ -975,65 +977,65 @@ fw::Status WebModule::bindStorage(std::span<web_cfg::WebFrame> frames) noexcept
     const auto rxSlots = frames.subspan(0U, kRxMailboxCap);
     const auto txSlots = frames.subspan(kRxMailboxCap, kTxMailboxCap);
     const auto scratch = frames.subspan(kRxMailboxCap + kTxMailboxCap, kScratchFrames);
-    if (!rxMailbox_.bind(rxSlots) || !txMailbox_.bind(txSlots)) {
+    if (!rt_->rxMailbox.bind(rxSlots) || !rt_->txMailbox.bind(txSlots)) {
         unbindStorage();
         return fw::Status::kInvalidArg;
     }
-    httpdRxFrame_ = &scratch[kScratchHttpdRx];
-    httpdTxFrame_ = &scratch[kScratchHttpdTx];
-    klinkRxFrame_ = &scratch[kScratchKlinkRx];
-    klinkEncodeFrame_ = &scratch[kScratchKlinkEncode];
-    storageBound_ = true;
+    rt_->httpdRxFrame = &scratch[kScratchHttpdRx];
+    rt_->httpdTxFrame = &scratch[kScratchHttpdTx];
+    rt_->klinkRxFrame = &scratch[kScratchKlinkRx];
+    rt_->klinkEncodeFrame = &scratch[kScratchKlinkEncode];
+    rt_->storageBound = true;
     return fw::Status::kOk;
 }
 
 void WebModule::unbindStorage() noexcept
 {
-    if (initialized_ || (httpd_ != nullptr)) {
+    if ((rt_ == nullptr) || rt_->initialized || (rt_->httpd != nullptr)) {
         return;
     }
-    rxMailbox_.unbind();
-    txMailbox_.unbind();
-    httpdRxFrame_ = nullptr;
-    httpdTxFrame_ = nullptr;
-    klinkRxFrame_ = nullptr;
-    klinkEncodeFrame_ = nullptr;
+    rt_->rxMailbox.unbind();
+    rt_->txMailbox.unbind();
+    rt_->httpdRxFrame = nullptr;
+    rt_->httpdTxFrame = nullptr;
+    rt_->klinkRxFrame = nullptr;
+    rt_->klinkEncodeFrame = nullptr;
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    otaBuffer_ = {};
+    rt_->otaBuffer = {};
 #endif
-    storageBound_ = false;
+    rt_->storageBound = false;
 }
 
 void WebModule::resetRuntimeState() noexcept
 {
-    rxMailbox_.clear();
-    txMailbox_.clear();
-    ctrlMailbox_.clear();
-    httpdSessions_.fill(HttpdSession{});
-    nextSessionGen_ = 0U;
-    staState_.store(0U, std::memory_order_relaxed);
-    txWorkQueued_.store(false, std::memory_order_relaxed);
-    powerPauseRequested_.store(false, std::memory_order_relaxed);
-    powerPaused_.store(false, std::memory_order_relaxed);
-    powerModeQueued_.store(false, std::memory_order_relaxed);
+    rt_->rxMailbox.clear();
+    rt_->txMailbox.clear();
+    rt_->ctrlMailbox.clear();
+    rt_->httpdSessions.fill(HttpdSession{});
+    rt_->nextSessionGen = 0U;
+    rt_->staState.store(0U, std::memory_order_relaxed);
+    rt_->txWorkQueued.store(false, std::memory_order_relaxed);
+    rt_->powerPauseRequested.store(false, std::memory_order_relaxed);
+    rt_->powerPaused.store(false, std::memory_order_relaxed);
+    rt_->powerModeQueued.store(false, std::memory_order_relaxed);
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    otaIdleReset_.store(false, std::memory_order_relaxed);
-    otaRebootRequested_.store(false, std::memory_order_relaxed);
+    rt_->otaIdleReset.store(false, std::memory_order_relaxed);
+    rt_->otaRebootRequested.store(false, std::memory_order_relaxed);
 #endif
-    powerModeAttempted_ = false;
-    txEnqueuedSeq_.store(0U, std::memory_order_relaxed);
-    txCompletedSeq_.store(0U, std::memory_order_relaxed);
-    clients_.fill(ClientSlot{});
-    inflight_ = InflightRequest{};
-    tableRequest_ = {};
-    nextStatusClient_ = 0U;
-    pendingExit_ = {};
-    pendingReboot_ = RebootKind::kNone;
-    rebootTxCommitted_ = false;
-    rebootDrainDone_ = false;
-    ggaSampleValid_ = false;
+    rt_->powerModeAttempted = false;
+    rt_->txEnqueuedSeq.store(0U, std::memory_order_relaxed);
+    rt_->txCompletedSeq.store(0U, std::memory_order_relaxed);
+    rt_->clients.fill(ClientSlot{});
+    rt_->inflight = InflightRequest{};
+    rt_->tableRequest = {};
+    rt_->nextStatusClient = 0U;
+    rt_->pendingExit = {};
+    rt_->pendingReboot = RebootKind::kNone;
+    rt_->rebootTxCommitted = false;
+    rt_->rebootDrainDone = false;
+    rt_->ggaSampleValid = false;
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
-    dnsRetryArmed_ = false;
+    rt_->dnsRetryArmed = false;
 #endif
 }
 
@@ -1058,7 +1060,7 @@ fw::Result WebModule::startNetworkStack(std::string_view ssid) noexcept
         traceWeb(WebTrace::kDnsErr, kDnsErrOpInit, static_cast<uint32_t>(dnsErr));
         FW_LOGW(fw::TraceCat::kSys,
                 "<web> captive DNS start failed (errno=%d); continuing without DNS", dnsErr);
-        dnsRetryArmed_ = true;
+        rt_->dnsRetryArmed = true;
     }
 #endif
     step = startSoftApWifi(ssid);
@@ -1071,14 +1073,18 @@ fw::Result WebModule::startNetworkStack(std::string_view ssid) noexcept
 
 fw::Result WebModule::init() noexcept
 {
-    if (initialized_) {
+    if (rt_ == nullptr) {
+        return fw::Result::kInvalidState;
+    }
+    if (rt_->initialized) {
         return fw::Result::kOk;
     }
-    if ((context_ == nullptr) || !storageBound_ || (ctx().radioMode != RadioMode::kWifiConfig)) {
+    if ((context_ == nullptr) || !rt_->storageBound ||
+        (ctx().radioMode != RadioMode::kWifiConfig)) {
         return fw::Result::kInvalidState;
     }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    if (otaBuffer_.empty()) {
+    if (rt_->otaBuffer.empty()) {
         return fw::Result::kInvalidState;
     }
 #endif
@@ -1094,16 +1100,16 @@ fw::Result WebModule::init() noexcept
         return step;
     }
     const uint32_t now = rtos::nowMs();
-    lastStatusMs_ = now;
+    rt_->lastStatusMs = now;
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
-    lastDnsRetryMs_ = now;
+    rt_->lastDnsRetryMs = now;
 #endif
-    idleTimer_.start(now, static_cast<uint32_t>(CONFIG_RTK_WIFI_IDLE_EXIT_S) * kMsPerSecond);
-    initialized_ = true;
+    rt_->idleTimer.start(now, static_cast<uint32_t>(CONFIG_RTK_WIFI_IDLE_EXIT_S) * kMsPerSecond);
+    rt_->initialized = true;
     ctx().data.wifiAp.write({sys.deviceName, kApIpv4});
     ctx().data.wifiReady.store(true, std::memory_order_release);
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
-    const char *const portalState = dnsOpen_ ? "on" : "degraded";
+    const char *const portalState = rt_->dnsOpen ? "on" : "degraded";
 #else
     constexpr const char *portalState = "off";
 #endif
@@ -1117,19 +1123,25 @@ fw::Result WebModule::init() noexcept
 
 void WebModule::setPowerPaused(bool paused) noexcept
 {
-    powerPauseRequested_.store(paused, std::memory_order_release);
+    if (rt_ == nullptr) {
+        return;
+    }
+    rt_->powerPauseRequested.store(paused, std::memory_order_release);
     schedulePowerMode();
 }
 
 bool WebModule::powerPauseDone() const noexcept
 {
+    if (rt_ == nullptr) {
+        return true;
+    }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (ota::transferBusy()) {
         return false;
     }
 #endif
-    return powerPaused_.load(std::memory_order_acquire) &&
-           !powerModeQueued_.load(std::memory_order_acquire);
+    return rt_->powerPaused.load(std::memory_order_acquire) &&
+           !rt_->powerModeQueued.load(std::memory_order_acquire);
 }
 
 void WebModule::schedulePowerMode() noexcept
@@ -1139,42 +1151,49 @@ void WebModule::schedulePowerMode() noexcept
 #endif
     constexpr uint32_t kRetryMs = 100U;
     const auto now = rtos::nowMs();
-    if (!initialized_ || powerModeQueued_.load(std::memory_order_acquire) ||
-        powerPauseRequested_.load(std::memory_order_acquire) ==
-            powerPaused_.load(std::memory_order_acquire) ||
-        (powerModeAttempted_ && now - powerModeAttemptMs_ < kRetryMs)) {
+    if (!rt_->initialized || rt_->powerModeQueued.load(std::memory_order_acquire) ||
+        rt_->powerPauseRequested.load(std::memory_order_acquire) ==
+            rt_->powerPaused.load(std::memory_order_acquire) ||
+        (rt_->powerModeAttempted && now - rt_->powerModeAttemptMs < kRetryMs)) {
         return;
     }
-    powerModeAttempted_ = true;
-    powerModeAttemptMs_ = now;
-    powerModeQueued_.store(true, std::memory_order_release);
-    if (httpd_queue_work(httpd_, &WebModule::onPowerModeWork, this) != ESP_OK) {
-        powerModeQueued_.store(false, std::memory_order_release);
+    rt_->powerModeAttempted = true;
+    rt_->powerModeAttemptMs = now;
+    rt_->powerModeQueued.store(true, std::memory_order_release);
+    if (httpd_queue_work(rt_->httpd, &WebModule::onPowerModeWork, this) != ESP_OK) {
+        rt_->powerModeQueued.store(false, std::memory_order_release);
     }
 }
 
 void WebModule::onPowerModeWork(void *arg) noexcept
 {
     // httpd 原样传回排队时登记的静态模块指针。
-    auto &self = *static_cast<WebModule *>(arg);
-    const bool paused = self.powerPauseRequested_.load(std::memory_order_acquire);
-    if (paused != self.powerPaused_.load(std::memory_order_acquire)) {
+    const auto *ptr = static_cast<const WebModule *>(arg);
+    if ((ptr == nullptr) || (ptr->rt_ == nullptr)) {
+        return;
+    }
+    const auto &self = *ptr;
+    const bool paused = self.rt_->powerPauseRequested.load(std::memory_order_acquire);
+    if (paused != self.rt_->powerPaused.load(std::memory_order_acquire)) {
         const esp_err_t err = esp_wifi_set_mode(paused ? WIFI_MODE_NULL : WIFI_MODE_AP);
         if (err == ESP_OK) {
-            self.powerPaused_.store(paused, std::memory_order_release);
+            self.rt_->powerPaused.store(paused, std::memory_order_release);
         } else {
             FW_LOGW(fw::TraceCat::kSys, "power SoftAP mode switch failed: %s",
                     esp_err_to_name(err));
         }
     }
-    self.powerModeQueued_.store(false, std::memory_order_release);
+    self.rt_->powerModeQueued.store(false, std::memory_order_release);
 }
 
 void WebModule::stopBoot() noexcept
 {
+    if (rt_ == nullptr) {
+        return;
+    }
     teardownServer();
-    if (httpd_ == nullptr) {
-        initialized_ = false;
+    if (rt_->httpd == nullptr) {
+        rt_->initialized = false;
         if (context_ != nullptr) {
             ctx().data.wifiReady.store(false, std::memory_order_release);
         }
