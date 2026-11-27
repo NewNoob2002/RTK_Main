@@ -382,16 +382,16 @@ void LinkFsm::onOpLine(std::string_view line) noexcept
         }
         break;
     }
-    case Op::kQiactQuery:
-        if (line.starts_with("+QIACT:")) {
-            int32_t cid = 0;
-            int32_t state = 0;
-            if (parseInt(fieldAt(argsOf(line), 0U), cid) &&
-                parseInt(fieldAt(argsOf(line), 1U), state) && (cid == 1) && (state == 1)) {
-                ipSeen_ = true;
-            }
+    case Op::kQiactQuery: {
+        int32_t cid = 0;
+        int32_t state = 0;
+        std::array<char, kIpBytes> ip{};
+        if (parseQiact(line, cid, state, ip) && (cid == 1) && (state == 1)) {
+            ipSeen_ = true;
+            snap_.ip = ip;
         }
         break;
+    }
     default:
         break;
     }
@@ -518,6 +518,9 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
  */
 void LinkFsm::enterPhase(Phase phase, uint32_t nowMs) noexcept
 {
+    if (phase != Phase::kReady) {
+        snap_.ip.fill('\0');
+    }
     phase_ = phase;
     snap_.phase = phase;
     if (engine_ != nullptr) {
@@ -731,6 +734,7 @@ void LinkFsm::enterL2(uint32_t nowMs, bool deactivate) noexcept
         ++l2Count_;
     }
     snap_.pdpUp = false;
+    snap_.ip.fill('\0');
     snap_.sim =
         SimStatus::kUnknown; // 承载掉线后卡/注册状态未知：重新查询前不得保持陈旧的 ready/home
     snap_.reg = RegStatus::kUnknown;
@@ -1278,7 +1282,9 @@ void LinkFsm::pollPdp(uint32_t nowMs) noexcept
         break;
     }
     case PdpStep::kQuery:
+    case PdpStep::kQueryIp:
         ipSeen_ = false;
+        snap_.ip.fill('\0');
         sent = submitOp(Op::kQiactQuery, "AT+QIACT?", at_timeout::kMedium, nowMs);
         break;
     case PdpStep::kActivate:
@@ -1340,10 +1346,17 @@ void LinkFsm::onPdpDone(const AtResponse &rsp) noexcept
         break;
     case PdpStep::kActivate:
         if (ok) {
-            enterReady(now);
+            pdpStep_ = PdpStep::kQueryIp;
             break;
         }
         failPdpRecovery(now);
+        break;
+    case PdpStep::kQueryIp:
+        // QIACT=1 已成功；诊断查询失败只影响 IP 展示。
+        if (!ok) {
+            snap_.ip.fill('\0');
+        }
+        enterReady(now);
         break;
     default:
         break;

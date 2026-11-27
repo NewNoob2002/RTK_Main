@@ -47,6 +47,7 @@ struct Sim final {
     int regStat = 1;
     int qiactFails = 0;
     bool ipActive = false;
+    std::string qiactReply = "+QIACT: 1,1,1,\"10.0.0.2\"";
     bool poweredDownUrc = true;
     int qiopenErr = 0;
     bool autoUrcOpen = true; // QIOPEN OK 后自动给 +QIOPEN URC
@@ -149,7 +150,7 @@ void handleCommand(Sim &s, const std::string &cmd)
     } else if (cmd.rfind("AT+QICSGP=", 0) == 0) {
         respondOk(s, cmd);
     } else if (cmd == "AT+QIACT?") {
-        respondOk(s, cmd, s.ipActive ? "+QIACT: 1,1,1,\"10.0.0.2\"" : "");
+        respondOk(s, cmd, s.ipActive ? s.qiactReply : "");
     } else if (cmd == "AT+QIACT=1") {
         if (s.qiactFails > 0) {
             --s.qiactFails;
@@ -443,9 +444,9 @@ void testHappyPathToReady()
     Sim s;
     setup(s);
     TEST_ASSERT_TRUE(toReady(s));
-    const std::array<const char *, 11> expect{
-        "AT",       "ATE0",     "AT+CMEE=2", "AT+IPR=460800", "AT",        "AT+GSN",
-        "AT+QCCID", "AT+CPIN?", "AT+CEREG?", "AT+QIACT?",     "AT+QIACT=1"};
+    const std::array<const char *, 12> expect{
+        "AT",       "ATE0",     "AT+CMEE=2", "AT+IPR=460800", "AT",         "AT+GSN",
+        "AT+QCCID", "AT+CPIN?", "AT+CEREG?", "AT+QIACT?",     "AT+QIACT=1", "AT+QIACT?"};
     for (size_t i = 0U; i < expect.size(); ++i) {
         TEST_ASSERT_TRUE(i < s.cmds.size());
         TEST_ASSERT_EQUAL_STRING(expect[i], s.cmds[i].c_str());
@@ -459,6 +460,7 @@ void testHappyPathToReady()
     TEST_ASSERT_EQUAL_UINT32(460800U, snap.baud);
     TEST_ASSERT_EQUAL_STRING("860000000000001", snap.imei.data());
     TEST_ASSERT_EQUAL_STRING("89860000000000000001", snap.iccid.data());
+    TEST_ASSERT_EQUAL_STRING("10.0.0.2", snap.ip.data());
     TEST_ASSERT_EQUAL(RecoveryLevel::kNone, snap.level);
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(s.power.size()));
 }
@@ -1443,6 +1445,40 @@ void testPdpDropWithSimGoneGoesStraightToSimCheck()
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(s.power.size())); // 未立即断电
 }
 
+/** @brief 验证 PDP 地址解析与空值处理。 */
+void testQiactIpParsingAndClearOnDisconnect()
+{
+    // 1. 合法 IPv4 在 Ready 快照中可见；L2 断开立即清空，重连后恢复；拔卡离开 Ready 清空。
+    Sim s;
+    setup(s);
+    s.qiactReply = "+QIACT: 1,1,1,\"192.168.10.42\"";
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_EQUAL_STRING("192.168.10.42", s.fsm.snapshot(s.now).ip.data());
+
+    schedule(s, "\r\n+QIURC: \"pdpdeact\",1\r\n", 10U);
+    TEST_ASSERT_TRUE(runUntil(s, 200U, [&s]() { return s.fsm.phase() == Phase::kPdpUp; }));
+    TEST_ASSERT_EQUAL_STRING("", s.fsm.snapshot(s.now).ip.data());
+    TEST_ASSERT_TRUE(toReady(s, 30000U));
+    TEST_ASSERT_EQUAL_STRING("192.168.10.42", s.fsm.snapshot(s.now).ip.data());
+
+    s.simAbsent = true;
+    schedule(s, "\r\n+CPIN: NOT READY\r\n", 10U);
+    TEST_ASSERT_TRUE(runUntil(s, 500U, [&s]() { return s.fsm.phase() == Phase::kSimCheck; }));
+    TEST_ASSERT_EQUAL_STRING("", s.fsm.snapshot(s.now).ip.data());
+
+    // 2. 无第 4 字段、IPv6 或畸形字段：仍能进入 Ready（pdpUp=true），ip 保持为空。
+    for (const char *reply :
+         {"+QIACT: 1,1,1", "+QIACT: 1,1,1,\"2409:8900::1\"", "+QIACT: 1,1,1,\"999.0.0.1\""}) {
+        Sim t;
+        setup(t);
+        t.qiactReply = reply;
+        TEST_ASSERT_TRUE(toReady(t));
+        const cellular::LinkSnapshot snap = t.fsm.snapshot(t.now);
+        TEST_ASSERT_TRUE(snap.pdpUp);
+        TEST_ASSERT_EQUAL_STRING("", snap.ip.data());
+    }
+}
+
 void setUp() {}
 
 void tearDown() {}
@@ -1511,5 +1547,6 @@ int main()
     RUN_TEST(testNoSimCycleDoesNotPolluteL3Backoff);
     RUN_TEST(testNoSimCycleRespectsPowerGates);
     RUN_TEST(testPdpDropWithSimGoneGoesStraightToSimCheck);
+    RUN_TEST(testQiactIpParsingAndClearOnDisconnect);
     return UNITY_END();
 }

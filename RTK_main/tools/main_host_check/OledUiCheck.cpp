@@ -2127,6 +2127,32 @@ void testMarquee()
     CHECK(marquee.waitMs() == kWaitForEvent && !marquee.moving());
 }
 
+/** @brief 验证 NET->4G 详情页显示 IP、空 IP 退回 "--" 且新增行纳入跑马灯预算。 */
+void testNetCellularIpDisplay() noexcept
+{
+    auto vm = makeHealthyVm();
+    vm.net.supported = true;
+    vm.net.enabled = true;
+    vm.net.phase = cellular::Phase::kReady;
+    vm.net.pdpUp = true;
+
+    ScreenBuff emptyIp{};
+    ScreenBuff withIp{};
+    Marquee marquee{};
+    UiRenderState state{
+        .page = OledPage::kNetCellular, .subSelected = 4U, .subScrollY = 34, .marquee = &marquee};
+    renderUi(state, vm, emptyIp);
+    sanitizeCopy("100.120.130.140", vm.net.ip);
+    renderUi(state, vm, withIp);
+    CHECK(std::memcmp(emptyIp, withIp, sizeof(ScreenBuff)) != 0);
+    // 宽列表下 IP 框 104 px，15 字符（90 px）完整显示不需滚动；ICCID 行（20 字符=120 px）超宽触发跑马灯。
+    CHECK(marquee.waitMs() == kWaitForEvent);
+    sanitizeCopy("123456**********7890", vm.net.maskedIccid);
+    state.subScrollY = 102;
+    renderUi(state, vm, withIp);
+    CHECK(marquee.waitMs() == 1000U);
+}
+
 } // namespace
 
 /**
@@ -2162,6 +2188,7 @@ int main()
     testStatusBarSlots();
     testStatusBarText();
     testNetNavigation();
+    testNetCellularIpDisplay();
     testIccidMask();
     testAlarmPage();
     testAlarmSuppressesPairing();

@@ -24,6 +24,7 @@ struct NetView {
     bool mqttConnected = false;
     std::array<char, cellular::kImeiBytes> imei{};
     std::array<char, cellular::kIccidBytes> maskedIccid{};
+    std::array<char, cellular::kIpBytes> ip{};
 };
 
 inline constexpr uint8_t kSignalBarCount = 4U;

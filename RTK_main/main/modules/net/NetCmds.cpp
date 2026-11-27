@@ -85,6 +85,7 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     cli::printKv("reg", "%s", net_status::regName(snap.reg));
     cli::printKv("pdp", "%s", snap.pdpUp ? "up" : "down");
+    cli::printKv("ip", "%s", snap.ip[0] != '\0' ? snap.ip.data() : "n/a");
     cli::printKv("link", "baud=%" PRIu32 " channel=%s", snap.baud,
                  snap.channelDead ? "dead" : "ok");
     cli::printKv("recovery", "level=L%u count=%u backoff_ms=%" PRIu32,

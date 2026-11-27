@@ -2,6 +2,7 @@
 #include "cellular/AtParse.hpp"
 
 #include <array>
+#include <algorithm>
 #include <limits>
 
 namespace cellular {
@@ -264,6 +265,72 @@ bool parseQiurc(std::string_view line, std::string_view &kind, int32_t &id) noex
         if (parseInt(fieldAt(subview(rest, 1U), 0U), value)) {
             id = value;
         }
+    }
+    return true;
+}
+
+bool parseQiactIp(std::string_view text, std::array<char, kIpBytes> &out) noexcept
+{
+    out.fill('\0');
+    text = trim(text);
+    if ((text.size() >= 2U) && (text.front() == '"') && (text.back() == '"')) {
+        text.remove_prefix(1U);
+        text.remove_suffix(1U);
+    } else if ((text.find('"') != std::string_view::npos)) {
+        return false;
+    }
+    if (text.empty() || (text.size() >= kIpBytes)) {
+        return false;
+    }
+    size_t octets = 0U;
+    size_t pos = 0U;
+    while (pos < text.size()) {
+        const size_t dot = text.find('.', pos);
+        const size_t end = (dot == std::string_view::npos) ? text.size() : dot;
+        const std::string_view part = subview(text, pos, end - pos);
+        if (part.empty() || (part.size() > 3U) || ((part.size() > 1U) && (part.front() == '0'))) {
+            return false;
+        }
+        uint32_t val = 0U;
+        for (const char ch : part) {
+            if ((ch < '0') || (ch > '9')) {
+                return false;
+            }
+            val = (val * 10U) + static_cast<uint32_t>(ch - '0');
+        }
+        if (val > 255U) {
+            return false;
+        }
+        ++octets;
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        if ((dot + 1U) >= text.size()) {
+            return false; // 尾部多余点号（如 "10.0.0."）
+        }
+        pos = dot + 1U;
+    }
+    if (octets != 4U) {
+        return false;
+    }
+    std::copy_n(text.begin(), text.size(), out.begin());
+    return true;
+}
+
+bool parseQiact(std::string_view line, int32_t &cid, int32_t &state,
+                std::array<char, kIpBytes> &ip) noexcept
+{
+    ip.fill('\0');
+    if (!line.starts_with("+QIACT:")) {
+        return false;
+    }
+    const std::string_view args = argsOf(line);
+    if (!parseInt(fieldAt(args, 0U), cid) || !parseInt(fieldAt(args, 1U), state)) {
+        return false;
+    }
+    const std::string_view ipField = fieldAt(args, 3U);
+    if (!ipField.empty()) {
+        static_cast<void>(parseQiactIp(ipField, ip));
     }
     return true;
 }

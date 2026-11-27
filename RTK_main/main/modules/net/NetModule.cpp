@@ -728,7 +728,7 @@ bool NetModule::drainUart(uint32_t nowMs) noexcept
     return last.phase != next.phase || last.sim != next.sim || last.reg != next.reg ||
            last.csq != next.csq || last.pdpUp != next.pdpUp || last.level != next.level ||
            last.recoveryCount != next.recoveryCount || last.imei != next.imei ||
-           last.iccid != next.iccid;
+           last.iccid != next.iccid || last.ip != next.ip;
 }
 
 void NetModule::publishStatus(uint32_t nowMs) noexcept

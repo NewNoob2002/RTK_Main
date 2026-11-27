@@ -54,6 +54,8 @@ inline constexpr size_t kConnSlots = 3U;
 inline constexpr size_t kImeiBytes = 16U;
 /** ICCID 文本最大长度（20 位 + 结尾 0）。 */
 inline constexpr size_t kIccidBytes = 21U;
+/** IPv4 文本最大长度（"255.255.255.255" + 结尾 0）。 */
+inline constexpr size_t kIpBytes = 16U;
 /** CSQ 未知/不可测值。 */
 inline constexpr uint8_t kCsqUnknown = 99U;
 
@@ -80,6 +82,7 @@ struct LinkSnapshot final {
     std::array<ConnSnapshot, kConnSlots> conn{}; // 逐槽 L1 快照
     std::array<char, kImeiBytes> imei{};
     std::array<char, kIccidBytes> iccid{};
+    std::array<char, kIpBytes> ip{};
 };
 
 } // namespace cellular

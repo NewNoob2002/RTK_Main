@@ -222,6 +222,7 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
     net.csq = snap.csq;
     net.pdpUp = snap.pdpUp;
     net.imei = snap.imei;
+    net.ip = snap.ip;
     net_status::maskIccid(snap.iccid, net.maskedIccid);
 }
 

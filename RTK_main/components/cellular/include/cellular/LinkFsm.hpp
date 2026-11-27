@@ -248,7 +248,7 @@ private:
     /** Sync 阶段的初始化链步骤。 */
     enum class SyncStep : uint8_t { kAt = 0, kAte0, kCmee, kIpr, kAtVerify, kGsn, kQccid, kDone };
     /** PdpUp 阶段步骤。 */
-    enum class PdpStep : uint8_t { kDeact = 0, kCfg, kQuery, kActivate, kCpin };
+    enum class PdpStep : uint8_t { kDeact = 0, kCfg, kQuery, kActivate, kCpin, kQueryIp };
     /** 关机序列步骤。 */
     enum class ShutStep : uint8_t { kClose = 0, kQpowd, kWaitDown };
     /** socket 槽状态。 */

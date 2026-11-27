@@ -2010,6 +2010,7 @@ void renderNetCellular(Canvas &canvas, const UiRenderState &state, const NetView
                                     static_cast<unsigned>(net.recoveryCount)));
     const auto imei = viewOf(net.imei);
     const auto iccid = viewOf(net.maskedIccid);
+    const auto ip = viewOf(net.ip);
     const std::array<SubListRow, kNetCellularRows> rows{{
         makeRow(nullptr, "4G STATE",
                 cellularIcon(net) == CellularIcon::kSimError ? net_status::simName(net.sim)
@@ -2017,6 +2018,7 @@ void renderNetCellular(Canvas &canvas, const UiRenderState &state, const NetView
         makeRow(nullptr, "CSQ", csqBars(net.csq) == 0U ? "--" : viewOf(csq)),
         makeRow(nullptr, "REG", net_status::regName(net.reg)),
         makeRow(nullptr, "PDP", net.pdpUp ? "UP" : "DOWN"),
+        makeRow(nullptr, "IP", ip.empty() ? "--" : ip),
         makeRow(nullptr, "OPERATOR", "--"),
         makeRow(nullptr, "IMEI", imei.empty() ? "--" : imei),
         makeRow(nullptr, "ICCID", iccid.empty() ? "--" : iccid),
