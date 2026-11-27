@@ -408,6 +408,12 @@ private:
     bool startAllowed_ = true;
     bool quietNext_ = false; // 下一次 submitOp 的命令发出前先等通道静默（AtCommand::quietFirst）
     std::array<char, 128> cmdBuf_{};
+    uint32_t configDueMs_ = 0U;
+    bool configChanged_ = false; // 下一轮 poll 记录最近变更的时间
+    bool redialPending_ = false;
+    bool reconfiguring_ = false;
+    bool configureProfile_ = false; // 曾配置过的 profile 也允许清空
+    void pollReadyConfig(uint32_t nowMs) noexcept;
 };
 
 /** AtEngine 需要分流为 URC 的行前缀表（ADR-0021 §2.4）。 */

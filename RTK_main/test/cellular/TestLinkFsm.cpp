@@ -479,6 +479,62 @@ void testApnConfigCommand()
     TEST_ASSERT_TRUE(apn < indexOfCmd(s, "AT+QIACT?"));
 }
 
+/** @brief 已在线时合并修改、重拨并恢复 NTRIP 使用的槽 0。 */
+void testRuntimeApnRedialAndReopen()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    s.fsm.setConfig("first", "", "", 0U);
+    runFor(s, 600U);
+    s.fsm.setConfig("latest", "u", "p", 1U);
+    runFor(s, 800U);
+    TEST_ASSERT_EQUAL_UINT(0U, countCmds(s, "AT+QIDEACT"));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&s]() { return countCmds(s, "AT+QIOPEN") == 2U; }));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&s]() { return s.fsm.connOpen(0U); }));
+    const int deact = indexOfCmd(s, "AT+QIDEACT=1");
+    const int cfg = indexOfCmd(s, "AT+QICSGP=1,1,\"latest\",\"u\",\"p\",1");
+    const int reopen = indexOfCmd(s, "AT+QIOPEN", 1U);
+    TEST_ASSERT_TRUE(deact >= 0 && cfg > deact && reopen > cfg);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIACT=1", 1U) > cfg);
+    TEST_ASSERT_EQUAL_UINT(1U, countCmds(s, "AT+QICSGP="));
+    TEST_ASSERT_EQUAL_UINT(1U, s.power.size());
+}
+
+/** @brief SIM 未插入期间只记录更新，首次激活使用新值。 */
+void testRuntimeApnWithoutSim()
+{
+    Sim s;
+    setup(s);
+    s.simAbsent = true;
+    TEST_ASSERT_TRUE(
+        runUntil(s, 10000U, [&s]() { return s.fsm.snapshot(s.now).sim == SimStatus::kAbsent; }));
+    s.fsm.setConfig("latest", "", "", 0U);
+    runFor(s, 1500U);
+    TEST_ASSERT_EQUAL_UINT(0U, countCmds(s, "AT+QIDEACT"));
+    TEST_ASSERT_EQUAL_UINT(0U, countCmds(s, "AT+QICSGP"));
+    s.simAbsent = false;
+    TEST_ASSERT_TRUE(toReady(s, 90000U));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICSGP=1,1,\"latest\"") > 0);
+}
+
+/** @brief 新 APN 激活失败进入现有 L2 退避，重试仍使用新值。 */
+void testRuntimeApnRedialBackoff()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    s.qiactFails = 1;
+    s.fsm.setConfig("latest", "", "", 0U);
+    TEST_ASSERT_TRUE(runUntil(
+        s, 4000U, [&s]() { return s.fsm.snapshot(s.now).level == RecoveryLevel::kL2Bearer; }));
+    const auto failedAt = s.now;
+    TEST_ASSERT_TRUE(s.fsm.snapshot(s.now).backoffRemainingMs >= 9900U);
+    TEST_ASSERT_TRUE(toReady(s, 20000U));
+    TEST_ASSERT_TRUE(s.now - failedAt >= 10000U);
+    TEST_ASSERT_EQUAL_UINT(2U, countCmds(s, "AT+QICSGP=1,1,\"latest\""));
+}
+
 void testIprFailureStaysAtBootBaud()
 {
     Sim s;
@@ -1509,6 +1565,9 @@ int main()
     RUN_TEST(testBackoffTables);
     RUN_TEST(testHappyPathToReady);
     RUN_TEST(testApnConfigCommand);
+    RUN_TEST(testRuntimeApnRedialAndReopen);
+    RUN_TEST(testRuntimeApnWithoutSim);
+    RUN_TEST(testRuntimeApnRedialBackoff);
     RUN_TEST(testIprFailureStaysAtBootBaud);
     RUN_TEST(testModuleAlreadyFastBaudSwapsProbe);
     RUN_TEST(testSlowBootStillSyncsWithinWindow);

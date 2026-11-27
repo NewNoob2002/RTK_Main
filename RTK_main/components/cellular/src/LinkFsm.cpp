@@ -164,10 +164,19 @@ void LinkFsm::bind(AtEngine &engine, const LinkHooks &hooks, const ConnEvents &e
 void LinkFsm::setConfig(std::string_view apn, std::string_view user, std::string_view pass,
                         uint8_t auth) noexcept
 {
-    copyField(apn, cfg_.apn);
-    copyField(user, cfg_.user);
-    copyField(pass, cfg_.pass);
-    cfg_.auth = auth;
+    LinkConfig next{};
+    copyField(apn, next.apn);
+    copyField(user, next.user);
+    copyField(pass, next.pass);
+    if (next.apn == cfg_.apn && next.user == cfg_.user && next.pass == cfg_.pass &&
+        auth == cfg_.auth) {
+        return;
+    }
+    next.auth = auth;
+    cfg_ = next;
+    configureProfile_ = true;
+    configChanged_ = phase_ == Phase::kReady || phase_ == Phase::kPdpUp;
+    redialPending_ = configChanged_;
 }
 
 /**
@@ -535,8 +544,8 @@ void LinkFsm::enterPhase(Phase phase, uint32_t nowMs) noexcept
         gotReg_ = false;
     } else if (phase == Phase::kPdpUp) {
         // L2 重建（pdpForceDeact_）先即时查 SIM：卡已拔则直接转 SimCheck，不做徒劳的 QIDEACT/QIACT。
-        pdpStep_ = pdpForceDeact_ ? PdpStep::kCpin
-                                  : (fieldView(cfg_.apn).empty() ? PdpStep::kQuery : PdpStep::kCfg);
+        pdpStep_ =
+            pdpForceDeact_ ? PdpStep::kCpin : (configureProfile_ ? PdpStep::kCfg : PdpStep::kQuery);
         pdpForceDeact_ = false;
         deactRan_ = false;
         ipSeen_ = false;
@@ -761,6 +770,7 @@ void LinkFsm::enterReady(uint32_t nowMs) noexcept
     l2Count_ = 0U;
     l3Count_ = 0U;
     pdpFails_ = 0U;
+    reconfiguring_ = false;
     regLost_ = false;
     healthSeq_ = 0U;
     healthDueMs_ = nowMs; // 进入 Ready 立即做第一次 CSQ 巡检
@@ -1279,6 +1289,9 @@ void LinkFsm::pollPdp(uint32_t nowMs) noexcept
         w.str("\",");
         w.num(cfg_.auth);
         sent = w.ok && submitOp(Op::kQicsgp, w.view(), at_timeout::kMedium, nowMs);
+        if (sent) {
+            redialPending_ = false;
+        }
         break;
     }
     case PdpStep::kQuery:
@@ -1322,11 +1335,15 @@ void LinkFsm::onPdpDone(const AtResponse &rsp) noexcept
         // 无论 QIDEACT 成败：之后 QIACT? 仍见该 context 在线即说明承载未真正释放，按恢复失败处理
         // （r4 R4 失败路径；r5 F4 补 QIDEACT OK 但承载仍在线）。
         deactRan_ = true;
-        pdpStep_ = fieldView(cfg_.apn).empty() ? PdpStep::kQuery : PdpStep::kCfg;
+        pdpStep_ = configureProfile_ ? PdpStep::kCfg : PdpStep::kQuery;
         break;
     case PdpStep::kCfg:
         if (ok) {
             pdpStep_ = PdpStep::kQuery;
+            break;
+        }
+        if (reconfiguring_) {
+            failPdpRecovery(now);
             break;
         }
         pdpStep_ = PdpStep::kQuery; // 配置失败也继续尝试激活（卡/运营商可能自带默认 APN）
@@ -1808,6 +1825,26 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
 }
 // NOLINTEND(readability-function-size, readability-function-cognitive-complexity)
 
+/**
+ * @brief 在线配置去抖到期后撤销旧连接，交由 PDP 状态机重新激活。
+ * @param nowMs: 当前 tick 毫秒。
+ * @note 仅 kNet。QIDEACT 关闭模块侧 socket，保留自动重开请求。
+ */
+void LinkFsm::pollReadyConfig(uint32_t nowMs) noexcept
+{
+    if (!redialPending_ || !reached(nowMs, configDueMs_) || snap_.sim != SimStatus::kReady) {
+        pollReady(nowMs);
+        return;
+    }
+    abortInflight(nowMs);
+    snap_.pdpUp = false;
+    notifyAllClosed();
+    reconfiguring_ = true;
+    pdpForceDeact_ = true;
+    pdpDueMs_ = nowMs;
+    enterPhase(Phase::kPdpUp, nowMs);
+}
+
 // NOLINTNEXTLINE(readability-function-size): ADR-0021 §2.5 轮询按阶段平铺（超时/退避/巡检/断电），拆分会割裂恢复表，主机测试逐路径覆盖。
 void LinkFsm::poll(uint32_t nowMs) noexcept
 {
@@ -1843,6 +1880,10 @@ void LinkFsm::poll(uint32_t nowMs) noexcept
         enterL3(nowMs); // 连续 3 次无响应：通道失效
         return;
     }
+    if (configChanged_) {
+        configChanged_ = false;
+        configDueMs_ = nowMs + 1000U;
+    }
     switch (phase_) {
     case Phase::kPowerCycle:
         pollPowerCycle(nowMs);
@@ -1865,7 +1906,7 @@ void LinkFsm::poll(uint32_t nowMs) noexcept
         pollPdp(nowMs);
         break;
     case Phase::kReady:
-        pollReady(nowMs);
+        pollReadyConfig(nowMs);
         break;
     case Phase::kOff:
     default:
