@@ -251,6 +251,7 @@ private:
         kQiact,
         kQideact,
         kCsq,
+        kRegCsq, // Register 阶段的 CSQ 轮询：只更新信号值，不推进 Ready 巡检序列
         kHealthCereg,
         kHealthCpin,
         kQpowd,
@@ -374,6 +375,7 @@ private:
     bool simWasBad_ = false;
     bool regLost_ = false;
     bool regQueriedCreg_ = false;
+    bool regCsqTurn_ = false; // Register 轮询交替发 CEREG?/CSQ，未注册时也能显示信号
     bool poweredDownSeen_ = false;
     bool pdpForceDeact_ = false;
     SimStatus diagSim_ = SimStatus::kUnknown; // 调试通道看到的非 READY SIM 状态，待 poll 处理

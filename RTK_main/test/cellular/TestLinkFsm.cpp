@@ -1244,6 +1244,39 @@ void testCpinSimBusyIsTransient()
     TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
 }
 
+// HIL N2d：搜网期间也轮询 CSQ，网页/控制台在未注册时能看到信号强度。
+void testRegisterPhasePollsCsq()
+{
+    Sim s;
+    setup(s);
+    s.regStat = 2; // 搜网中
+    TEST_ASSERT_TRUE(runUntil(s, 20000U, [&s]() { return s.fsm.phase() == Phase::kRegister; }));
+    runFor(s, 6000U);
+    TEST_ASSERT_EQUAL(Phase::kRegister, s.fsm.phase());
+    TEST_ASSERT_EQUAL_UINT8(21U, s.fsm.snapshot(s.now).csq);
+}
+
+// HIL N2d：L3 恢复后回到 Ready，或被关闭后，level 清零；累计次数保留。
+void testRecoveryLevelClearsOnReadyAndOff()
+{
+    Sim s;
+    setup(s);
+    s.silent = true;
+    TEST_ASSERT_TRUE(runUntil(s, 20000U, [&s]() { return s.fsm.phase() == Phase::kPowerCycle; }));
+    s.silent = false;
+    TEST_ASSERT_TRUE(toReady(s, 120000U));
+    TEST_ASSERT_EQUAL(RecoveryLevel::kNone, s.fsm.snapshot(s.now).level);
+    TEST_ASSERT_EQUAL_UINT32(1U, s.fsm.snapshot(s.now).recoveryCount);
+
+    Sim t;
+    setup(t);
+    t.silent = true;
+    TEST_ASSERT_TRUE(runUntil(t, 20000U, [&t]() { return t.fsm.phase() == Phase::kPowerCycle; }));
+    t.fsm.setEnabled(false);
+    TEST_ASSERT_TRUE(runUntil(t, 20000U, [&t]() { return t.fsm.phase() == Phase::kOff; }));
+    TEST_ASSERT_EQUAL(RecoveryLevel::kNone, t.fsm.snapshot(t.now).level);
+}
+
 // r3 I2：同一次 +CPIN? 期间出现的非 READY +CPIN: 行（URC 混入）不得被其后的 READY 覆盖。
 void testCpinNonReadyUrcNotOverwrittenByReady()
 {
@@ -1673,6 +1706,8 @@ int main()
     RUN_TEST(testBackoffTables);
     RUN_TEST(testHappyPathToReady);
     RUN_TEST(testCpinSimBusyIsTransient);
+    RUN_TEST(testRegisterPhasePollsCsq);
+    RUN_TEST(testRecoveryLevelClearsOnReadyAndOff);
     RUN_TEST(testApnConfigCommand);
     RUN_TEST(testRuntimeApnRedialAndReopen);
     RUN_TEST(testRuntimeApnWithoutSim);

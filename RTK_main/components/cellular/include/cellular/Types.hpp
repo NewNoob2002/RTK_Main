@@ -71,7 +71,7 @@ struct LinkSnapshot final {
     Phase phase = Phase::kOff;
     SimStatus sim = SimStatus::kUnknown;
     RegStatus reg = RegStatus::kUnknown;
-    RecoveryLevel level = RecoveryLevel::kNone; // 最近一次触发的恢复级别
+    RecoveryLevel level = RecoveryLevel::kNone; // 当前进行中的恢复级别（到 Ready/Off 清零）
     bool pdpUp = false;
     bool channelDead = false;
     uint8_t csq = kCsqUnknown;

@@ -400,7 +400,8 @@ void LinkFsm::onOpLine(std::string_view line) noexcept
     case Op::kHealthCereg:
         gotReg_ = parseReg(line, pendingReg_) || gotReg_;
         break;
-    case Op::kCsq: {
+    case Op::kCsq:
+    case Op::kRegCsq: {
         uint8_t csq = kCsqUnknown;
         if (parseCsq(line, csq)) {
             snap_.csq = csq;
@@ -513,6 +514,8 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
     case Op::kCsq:
         healthSeq_ = 2U;
         break;
+    case Op::kRegCsq:
+        break;
     case Op::kQicsgp:
     case Op::kQiactQuery:
     case Op::kQiact:
@@ -558,8 +561,13 @@ void LinkFsm::enterPhase(Phase phase, uint32_t nowMs) noexcept
     }
     phaseStartMs_ = nowMs;
     nextMs_ = nowMs;
+    if ((phase == Phase::kReady) || (phase == Phase::kOff)) {
+        // level 表示当前仍在进行的恢复；链路恢复到 Ready 或被关闭后清零，recoveryCount 保留累计。
+        snap_.level = RecoveryLevel::kNone;
+    }
     if (phase == Phase::kRegister) {
         regStartMs_ = nowMs;
+        regCsqTurn_ = false; // 先查注册：已注册时不多发 CSQ
         regQueriedCreg_ = false;
         gotReg_ = false;
     } else if (phase == Phase::kPdpUp) {
@@ -1279,9 +1287,16 @@ void LinkFsm::pollRegister(uint32_t nowMs) noexcept
     if (opPending_ || !reached(nowMs, nextMs_)) {
         return;
     }
+    if (regCsqTurn_) {
+        if (submitOp(Op::kRegCsq, "AT+CSQ", at_timeout::kShort, nowMs)) {
+            regCsqTurn_ = false;
+        }
+        return;
+    }
     regQueriedCreg_ = false;
     gotReg_ = false;
     if (submitOp(Op::kCereg, "AT+CEREG?", at_timeout::kMedium, nowMs)) {
+        regCsqTurn_ = true;
         nextMs_ = nowMs + kPolicy.registerPollMs;
     }
 }
