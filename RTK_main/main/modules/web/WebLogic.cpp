@@ -384,9 +384,12 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
     if (ok && sendNet) {
         const auto &net = cur.net;
         ok = writer.beginNested("cellular") &&
-             writer.writeString("phase", net.valid ? net_status::phaseName(net.phase) : "--") &&
-             writer.writeString("ntrip", net.valid ? cellular::ntripStateName(net.ntrip) : "--") &&
-             writer.writeString("ip", net.valid && net.ip[0] != '\0' ? net.ip.data() : "--") &&
+             writer.writeString("phase", net_status::phaseName(net.phase)) &&
+             writer.writeString("sim", net_status::simName(net.sim)) &&
+             writer.writeInt("csq", net.csq) &&
+             writer.writeBool("enable_pending", net.enablePending) &&
+             writer.writeString("ntrip", cellular::ntripStateName(net.ntrip)) &&
+             writer.writeString("ip", net.ip[0] != '\0' ? boundedView(net.ip) : "--") &&
              writer.endNested();
     }
     return (ok && writer.endObject()) ? writer.finish(out) : 0U;
@@ -402,6 +405,26 @@ size_t buildAckFrame(uint16_t id, web::ErrorCode error, std::span<char> out) noe
         ok = writer.writeString("err", web::toString(error));
     }
     return (ok && writer.endObject()) ? writer.finish(out) : 0U;
+}
+
+size_t buildMountsAckFrame(uint16_t id, const cellular::NtripMounts &mounts,
+                           std::span<char> out) noexcept
+{
+    std::array<std::string_view, cellular::kNtripMountCount> names{};
+    size_t count = 0U;
+    for (const auto &entry :
+         std::span{mounts.names}.first(std::min<size_t>(mounts.count, mounts.names.size()))) {
+        const auto name = boundedView(entry);
+        if (!name.empty() && cellular::validNtripText(name, entry.size())) {
+            names[count++] = name;
+        }
+    }
+    web::JsonWriter writer{};
+    const bool ok = writer.beginObject() && writer.writeString("t", "ack") &&
+                    writer.writeInt("id", id) && writer.writeBool("ok", true) &&
+                    writer.writeStringArray("mounts", std::span{names}.first(count)) &&
+                    writer.endObject();
+    return ok ? writer.finish(out) : 0U;
 }
 
 size_t buildByeFrame(std::string_view reason, std::span<char> out) noexcept

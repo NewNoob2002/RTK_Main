@@ -71,12 +71,25 @@ struct BtWebStatus {
     friend constexpr bool operator==(const BtWebStatus &, const BtWebStatus &) = default;
 };
 
-/** 完整 `status` 帧快照（三组可独立差分）。 */
+/** kNet 实时快照中可公开的显示字段。 */
+struct CellularWebStatus {
+    std::array<char, cellular::kIpBytes> ip{};
+    cellular::Phase phase = cellular::Phase::kOff;
+    cellular::SimStatus sim = cellular::SimStatus::kUnknown;
+    cellular::NtripState ntrip = cellular::NtripState::kIdle;
+    uint8_t csq = 99U;
+    bool enablePending = false;
+
+    friend constexpr bool operator==(const CellularWebStatus &,
+                                     const CellularWebStatus &) = default;
+};
+
+/** 完整 `status` 帧快照，各组可独立差分。 */
 struct StatusSnapshot {
     DevWebStatus dev{};
     GnssWebStatus gnss{};
     BtWebStatus bt{};
-    LastNetResult net{};
+    CellularWebStatus net{};
     bool cellularSupported = false;
 };
 
@@ -140,7 +153,7 @@ struct StatusSnapshot {
  * @param prev: 上次已发送给该客户端的快照；nullptr 表示首次全量发送
  * @param[out] out: 输出缓冲
  * @retval >0 编码后的 JSON 字节数
- * @retval 0 三组均无变化，或输出缓冲不足
+ * @retval 0 各组均无变化，或输出缓冲不足
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
@@ -156,6 +169,10 @@ struct StatusSnapshot {
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildAckFrame(uint16_t id, web::ErrorCode error, std::span<char> out) noexcept;
+
+/** @brief 编码源表成功应答。 @param id: 请求 ID。 @param mounts: kNet 源表快照。 @param[out] out: 帧缓冲。 @retval 帧长度，失败时为零。 @note 仅 kLink。 */
+[[nodiscard]] size_t buildMountsAckFrame(uint16_t id, const cellular::NtripMounts &mounts,
+                                         std::span<char> out) noexcept;
 
 /**
  * @brief 编码 `bye` 文本帧

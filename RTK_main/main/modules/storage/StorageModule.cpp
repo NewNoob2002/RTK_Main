@@ -1025,8 +1025,10 @@ fw::Result StorageModule::setNetEnable(bool enable) noexcept
     }
     net_view_.enable = enable;
     ++net_view_.enableRevision;
-    ctx().data.netConfig.write(net_view_);
-    ctx().data.uiEvents.notifyWake();
+    auto &data = ctx().data;
+    data.netConfig.write(net_view_);
+    data.configRev.fetch_add(1U, std::memory_order_release);
+    data.uiEvents.notifyWake();
     return fw::Result::kOk;
 }
 

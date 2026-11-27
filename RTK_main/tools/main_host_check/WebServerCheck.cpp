@@ -632,7 +632,7 @@ void testCellularFrames()
     const auto status = buildStatusFrame({.cellularSupported = true}, nullptr, frame);
     assert(status != 0U);
     const std::string_view statusText{frame.data(), status};
-    assert(statusText.find("\"cellular\":{\"phase\":\"--\"") != std::string_view::npos);
+    assert(statusText.find("\"cellular\":{\"phase\":\"off\"") != std::string_view::npos);
     std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B\n", capsLen, gnssLen, hello);
 }
 

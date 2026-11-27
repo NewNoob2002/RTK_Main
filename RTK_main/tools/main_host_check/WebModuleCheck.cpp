@@ -293,6 +293,10 @@ void resetHarness()
     s_ctx.radioMode = app::RadioMode::kWifiConfig;
     s_ctx.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
     s_ctx.data.init();
+    s_ctx.data.netConfig.write({});
+    s_ctx.data.netStatus.write({});
+    s_ctx.data.ntripConfig.write({});
+    s_ctx.data.ntripMounts.write({});
     app::SystemStatus sys{};
     std::snprintf(sys.sn.data(), sys.sn.size(), "%s", "B5F2");
     std::snprintf(sys.deviceName.data(), sys.deviceName.size(), "%s", "P2-B5F2");
@@ -2565,6 +2569,79 @@ void testOtaOtherSlotAndTotalTimeout()
 }
 #endif
 
+/** @brief 验证网页读取实时 4G 状态并异步获取共享源表。 */
+void testCellularStatusAndTable()
+{
+    resetHarness();
+    s_ctx.data.netConfig.write({.enable = true, .available = true});
+    cellular::LinkSnapshot link{.phase = cellular::Phase::kReady,
+                                .sim = cellular::SimStatus::kReady,
+                                .pdpUp = true,
+                                .csq = 16U};
+    std::memcpy(link.ip.data(), "10.0.0.2", sizeof("10.0.0.2"));
+    s_ctx.data.netStatus.write(link);
+    cellular::NtripConfig cfg{};
+    std::memcpy(cfg.host.data(), "caster.example", sizeof("caster.example"));
+    s_ctx.data.ntripConfig.write(cfg);
+    // 源表由 kNet 异步完成，此替身只推进跨任务序号及结果快照。
+    static constinit app::NetModule::Runtime s_runtime{};
+    s_ctx.net.bindRuntime(s_runtime);
+    assert(simulateIdfV61WsHandshake(1003) == ESP_OK);
+    const auto round = [] {
+        for (unsigned i = 0U; i < 3U; ++i) {
+            static_cast<void>(s_ctx.web.poll(s_nowMs));
+            runPendingWork();
+        }
+    };
+    const auto saw = [](std::string_view fragment) {
+        return std::ranges::any_of(s_httpd.sent, [&](const auto &frame) {
+            return frame.payload.find(fragment) != std::string::npos;
+        });
+    };
+    round();
+    assert(saw(R"("phase":"ready")") && saw(R"("sim":"ready")") && saw(R"("csq":16)") &&
+           saw(R"("ip":"10.0.0.2")"));
+
+    const auto fetch = [&](std::string_view msg) {
+        s_httpd.sent.clear();
+        assert(simulateWsFrame(1003, HTTPD_WS_TYPE_TEXT, true, msg) == ESP_OK);
+        round();
+    };
+    fetch(R"({"t":"cmd","id":71,"name":"ntrip.table"})");
+    assert(!saw(R"("id":71)") && s_runtime.tableSeq.load() == 1U);
+    fetch(R"({"t":"cmd","id":72,"name":"ntrip.table"})");
+    assert(saw(R"("id":72,"ok":false,"err":"busy")") && s_runtime.tableSeq.load() == 1U);
+
+    app::NtripTableResult result{.ticket = 1U};
+    result.mounts.count = 1U;
+    std::memcpy(result.mounts.names[0].data(), "Office", sizeof("Office"));
+    s_ctx.data.ntripMounts.write(result);
+    s_runtime.tableSeq.store(2U);
+    round();
+    assert(saw(R"("id":71,"ok":true,"mounts":["Office"])"));
+
+    link.csq = 99U;
+    s_ctx.data.netStatus.write(link);
+    s_nowMs += 1000U;
+    round();
+    assert(saw(R"("csq":99)")); // 未知 CSQ。
+    fetch(R"({"t":"cmd","id":73,"name":"ntrip.table"})");
+    assert(s_runtime.tableSeq.load() == 3U);
+    s_nowMs += 31000U;
+    round();
+    assert(saw(R"("id":73,"ok":false,"err":"timeout")"));
+
+    s_ctx.data.netStatus.write({});
+    s_nowMs += 1000U;
+    round();
+    assert(saw(R"("phase":"off")") && saw(R"("ip":"--")"));
+    fetch(R"({"t":"cmd","id":74,"name":"ntrip.table"})");
+    assert(saw(R"("id":74,"ok":false,"err":"failed")"));
+    assert(s_runtime.tableSeq.load() == 3U);
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
 } // namespace
 
 /**
@@ -2585,6 +2662,7 @@ int main()
     testShutdownArbitrationAndSoftApResume();
     testCapsUpdates();
     testGnssCutoffRealBackend();
+    testCellularStatusAndTable();
     testCaptivePortal();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     testOtaHttpContract();

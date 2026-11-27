@@ -862,7 +862,7 @@ bool NetModule::updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept
 void NetModule::finishTable(uint32_t ticket, cellular::NtripError error) noexcept
 {
     auto &rt = *rt_;
-    NtripTableResult result{.ticket = ticket};
+    NtripTableResult result{.error = error, .ticket = ticket};
     if (error == cellular::NtripError::kNone) {
         result.mounts = rt.ntrip.mountCache();
         FW_LOGI(fw::TraceCat::kSys, "ntrip: table done mounts=%u",
@@ -970,9 +970,6 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .valid = true,
                             .ggaSent = rt.ggaSent};
     data.ntripStatus.write(ntrip);
-    if (!rt.shutdownStarted && phase != cellular::Phase::kOff) {
-        retainNetResult({snap.ip, ntrip.bytes, snap.phase, ntrip.state, true});
-    }
     if (prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
         prior.lastGgaMs != ntrip.lastGgaMs) {
         data.uiEvents.notifyWake();

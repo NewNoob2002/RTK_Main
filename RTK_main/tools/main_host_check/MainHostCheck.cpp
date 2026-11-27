@@ -3681,6 +3681,7 @@ void wifiNetEnable()
         static_cast<void>(context.storage.poll(now));
     };
     const auto enable = [&](std::string_view value) {
+        const uint32_t revision = context.data.configRev.load();
         settings::Ticket ticket{};
         CHECK(context.settings.set("net.enable", value, settings::Caller::kWeb, ticket) ==
               settings::Error::kOk);
@@ -3688,6 +3689,8 @@ void wifiNetEnable()
         fw::CommandResult result{};
         CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone &&
               fw::isOk(result.status));
+        CHECK(context.data.configRev.load() != revision);
+        CHECK(context.data.netConfig.read().enable == (value == "1"));
     };
 
     tick();

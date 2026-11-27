@@ -5,7 +5,7 @@
  *   SCHEMA  —— 卡片与设置项的声明表。新增一个可改键 = 在对应卡片 items 里加一行，
  *              渲染、乐观更新、回滚、禁用、"不支持"提示全部由通用代码处理。
  *   widgets —— 每种控件类型（switch/select/seg/stepper/...）一个构造函数，返回 DOM 并注册刷新。
- *   请求队列 —— 一次只发一条，等 ack 或 2 s 超时；超时后迟到的 ack 被忽略，下一帧 config 为准。
+ *   请求队列 —— 设置逐条等待 ack，源表长请求可与设置并行。
  * 约束：离线、无框架、ES2017；存储失败（iOS 门户小窗）静默降级；不使用 alert/confirm/innerHTML。
  */
 (function () {
@@ -13,13 +13,14 @@
 
   // ---------------------------------------------------------------- 常量
   const ACK_MS = 2000;
+  const TABLE_ACK_MS = 33000;
   const MAX_FRAME = 1024;
   const BACKOFF_S = [1, 2, 4, 8];
   const ERR = {
     bad_json: "Malformed request", too_long: "Request too long", unknown_key: "Setting not recognised by firmware",
     bad_value: "Invalid value", locked: "Factory functions are locked", busy: "Receiver is busy, try again",
     unsupported: "Not supported by this receiver", failed: "Receiver rejected the change",
-    timeout: "No response within 2 s, reverted", disconnected: "Connection lost"
+    timeout: "Request timed out", disconnected: "Connection lost"
   };
   const FIX = { none: ["NONE", "bad"], single: ["SINGLE", "warn"], dgps: ["DGPS", "info"], float: ["FLOAT", "info"], fixed: ["FIXED", "ok"] };
   const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
@@ -80,6 +81,7 @@
   const queue = [];
   let inflight = null;
   let ackTimer = null;
+  let tableInflight = null;
   const optimistic = {}; // key -> 已发出但未确认的值
   const unsupported = {}; // key -> true（设备回 unsupported）
   const fields = [];     // 已注册设置项
@@ -531,6 +533,7 @@
   W.cellular = () => {
     const controls = [
       ["net.enable", "Enable 4G", "select"], ["net.apn", "APN", "text"],
+      ["net.user", "4G username", "text"], ["net.pass", "4G password", "password"],
       ["net.auth", "Authentication (0–3)", "number"],
       ["ntrip.enable", "Enable NTRIP", "select"], ["ntrip.host", "Caster host", "text"],
       ["ntrip.port", "Port", "number"], ["ntrip.mount", "Mountpoint", "text"],
@@ -540,16 +543,53 @@
       const input = type === "select" ? h("select", { "aria-label": name })
         : h("input", { class: "in", type, autocomplete: "off", "aria-label": name });
       const item = { key, name, type, input, dirty: false, domain: "" };
-      input.addEventListener("input", () => { item.dirty = true; });
+      input.addEventListener("input", () => { item.dirty = true; refresh(); });
       item.row = h("label", { class: "row" }, [h("span", { class: "lbl", text: name }), input]);
       return item;
     });
     const save = h("button", { type: "button", class: "btn pri", text: "Save 4G / NTRIP" });
     const summary = h("p", { class: "hint" });
+    const fetchMounts = h("button", { type: "button", class: "btn", text: "Fetch mountpoints" });
+    const picker = h("select", { "aria-label": "Fetched mountpoints", hidden: true });
+    const mount = controls.find((c) => c.key === "ntrip.mount");
+    const casterFields = controls.filter((c) => c.key === "ntrip.host" || c.key === "ntrip.port");
+    const caster = () => JSON.stringify(casterFields.map((c) => cfgVal(c.key)));
+    let fetching = false;
+    let resultCaster = "";
+    picker.addEventListener("change", () => {
+      if (!picker.value) return;
+      mount.input.value = picker.value;
+      mount.dirty = true;
+      refresh();
+    });
+    fetchMounts.addEventListener("click", () => {
+      const requestedCaster = caster();
+      resultCaster = "";
+      fetching = true;
+      request({ t: "cmd", name: "ntrip.table" }, {
+        table: true,
+        label: "Mountpoints",
+        ok: (reply) => {
+          fetching = false;
+          if (requestedCaster !== caster()) return;
+          const names = Array.isArray(reply.mounts) ? reply.mounts : [];
+          picker.replaceChildren(h("option", { value: "", text: "Choose a mountpoint" }),
+            ...names.map((name) => h("option", { value: name, text: name })));
+          resultCaster = names.length ? requestedCaster : "";
+          if (!names.length) toast("Caster returned no selectable mountpoints", "ok");
+        },
+        fail: () => { fetching = false; }
+      });
+    });
     let saving = false;
     const stop = () => { saving = false; refresh(); };
     save.addEventListener("click", () => {
       const edits = controls.filter((c) => c.dirty && has(caps, c.key));
+      const netSwitch = edits.findIndex((c) => c.key === "net.enable");
+      if (netSwitch >= 0 && edits[netSwitch].input.value === "1") {
+        // 先保存 APN 组的各字段，再用最新配置拨号。
+        edits.push(...edits.splice(netSwitch, 1));
+      }
       if (edits.some((c) => !c.input.checkValidity())) {
         toast("Enter values within their allowed ranges", "err");
         return;
@@ -557,7 +597,12 @@
       if (!edits.length) return;
       saving = true;
       const next = (index) => {
-        if (index === edits.length) { toast("4G / NTRIP saved", "ok"); stop(); return; }
+        if (index === edits.length) {
+          const enabling = edits.some((c) => c.key === "net.enable" && c.input.value === "1");
+          toast(enabling ? "4G enable requested" : "4G / NTRIP saved", "ok");
+          stop();
+          return;
+        }
         const c = edits[index];
         request({ t: "set", key: c.key, value: c.input.value }, {
           label: c.name,
@@ -598,13 +643,22 @@
       });
       save.disabled = off;
       const info = status.cellular;
-      summary.textContent = "Last Bluetooth session · 4G " + (info.phase || "--") +
-        " · IP " + (info.ip || "--") + " · NTRIP " + (info.ntrip || "--");
+      const casterEdited = casterFields.some((c) => c.dirty);
+      fetchMounts.disabled = off || fetching || info.phase !== "ready" ||
+        cfgVal("net.enable") !== "1" || !cfgVal("ntrip.host") || casterEdited;
+      fetchMounts.textContent = fetching ? "Fetching mountpoints…" : "Fetch mountpoints";
+      picker.hidden = !resultCaster || resultCaster !== caster() || casterEdited;
+      picker.disabled = off || fetching;
+      if (!ready) resultCaster = "";
+      const csq = Number.isInteger(info.csq) && info.csq >= 0 && info.csq <= 31 ? info.csq : "--";
+      summary.textContent = "4G " + (info.phase || "--") + " · SIM " + (info.sim || "--") +
+        " · CSQ " + csq + " · IP " + (info.ip || "--") + " · NTRIP " + (info.ntrip || "--") +
+        (info.enable_pending ? " · Enable pending" : "");
     });
     return h("div", null, [
       ...controls.map((c) => c.row), save,
-      h("button", { type: "button", class: "btn", disabled: true, text: "Fetch mountpoints" }),
-      h("p", { class: "hint", text: "4G is off in Wi-Fi mode. A new enable request is saved only after 4G connects." }),
+      fetchMounts, picker,
+      h("p", { class: "hint", text: "Save the caster host and port before fetching mountpoints. 4G enable is stored after a successful connection." }),
       summary
     ]);
   };
@@ -1010,18 +1064,32 @@
     r.payload.id = reqId;
     const raw = JSON.stringify(r.payload);
     if (utf8Len(raw) > MAX_FRAME) { settle(r, "too_long"); pump(); return; }
-    inflight = r;
-    ackTimer = setTimeout(() => {
-      if (inflight !== r) return;
-      inflight = null;
-      settle(r, "timeout");
-      pump();
-    }, ACK_MS);
-    try { ws.send(raw); } catch (_e) { clearTimeout(ackTimer); inflight = null; settle(r, "disconnected"); }
+    if (r.o.table) {
+      tableInflight = r;
+      r.timer = setTimeout(() => {
+        tableInflight = null;
+        settle(r, "timeout");
+      }, TABLE_ACK_MS);
+    } else {
+      inflight = r;
+      ackTimer = setTimeout(() => {
+        inflight = null;
+        settle(r, "timeout");
+        pump();
+      }, ACK_MS);
+    }
+    try {
+      ws.send(raw);
+    } catch (_e) {
+      if (r.o.table) { clearTimeout(r.timer); tableInflight = null; }
+      else { clearTimeout(ackTimer); inflight = null; }
+      settle(r, "disconnected");
+    }
+    if (r.o.table) pump();
   }
 
   /** 结束一条请求：失败则丢弃乐观值（控件回到 config 值）并提示。 */
-  function settle(r, err, quiet) {
+  function settle(r, err, quiet, reply) {
     const o = r.o;
     if (o.btn) o.btn.disabled = false;
     if (err) {
@@ -1038,7 +1106,7 @@
         delete optimistic[o.key];
       }
       if (o.okText) toast(o.okText, "ok");
-      if (o.ok) o.ok();
+      if (o.ok) o.ok(reply);
     }
     refresh();
   }
@@ -1047,6 +1115,11 @@
     clearTimeout(ackTimer);
     const all = (inflight ? [inflight] : []).concat(queue.splice(0));
     inflight = null;
+    if (tableInflight) {
+      clearTimeout(tableInflight.timer);
+      all.push(tableInflight);
+      tableInflight = null;
+    }
     all.forEach((r) => settle(r, "disconnected", true));
     if (all.length && !otaUploading) toast("Connection lost, pending changes were not applied", "err");
   }
@@ -1084,6 +1157,13 @@
         ["dev", "gnss", "bt", "cellular"].forEach((g) => { if (m[g] && typeof m[g] === "object") status[g] = m[g]; });
         break;
       case "ack": {
+        if (tableInflight && m.id === tableInflight.payload.id) {
+          const r = tableInflight;
+          tableInflight = null;
+          clearTimeout(r.timer);
+          settle(r, m.ok ? null : (m.err || "failed"), false, m);
+          return;
+        }
         if (!inflight || m.id !== inflight.payload.id) return; // 迟到的 ack（已超时）忽略
         clearTimeout(ackTimer);
         const r = inflight;

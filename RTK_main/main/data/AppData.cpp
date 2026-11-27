@@ -4,48 +4,6 @@
 
 #include <new>
 
-#if defined(ESP_PLATFORM)
-#include "esp_attr.h"
-#include "esp_system.h"
-#endif
-
-namespace app {
-namespace {
-
-struct RetainedNetResult {
-    uint32_t magic;
-    std::array<char, cellular::kIpBytes> ip;
-    uint32_t bytes;
-    uint8_t phase;
-    uint8_t ntrip;
-};
-constexpr uint32_t kNetResultMagic = 0x4E325254U;
-#if defined(ESP_PLATFORM)
-RTC_NOINIT_ATTR RetainedNetResult s_retained_net;
-#else
-constinit RetainedNetResult s_retained_net{};
-#endif
-
-} // namespace
-
-void retainNetResult(const LastNetResult &result) noexcept
-{
-    s_retained_net = {kNetResultMagic, result.ip, result.bytes, static_cast<uint8_t>(result.phase),
-                      static_cast<uint8_t>(result.ntrip)};
-}
-
-LastNetResult lastNetResult() noexcept
-{
-    if (s_retained_net.magic != kNetResultMagic || s_retained_net.ip.back() != '\0') {
-        return {};
-    }
-    return {s_retained_net.ip, s_retained_net.bytes,
-            static_cast<cellular::Phase>(s_retained_net.phase),
-            static_cast<cellular::NtripState>(s_retained_net.ntrip), true};
-}
-
-} // namespace app
-
 namespace app::data {
 /** @brief 绑定蜂窝相关主题。 @param lock: DataCenter 共用锁。 @note 启动任务单线程。 */
 void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
@@ -63,11 +21,6 @@ void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
 void DataCenter::init() noexcept
 {
     /* 启动前初始化自旋锁，并将所有主题绑定到上下文持有的同一把锁。 */
-#if defined(ESP_PLATFORM)
-    if (esp_reset_reason() != ESP_RST_SW) {
-        s_retained_net.magic = 0U;
-    }
-#endif
     portMUX_INITIALIZE(&mux);
     const auto lock = rtos::spinLockOps(mux);
     linkStatus.bindLock(lock);

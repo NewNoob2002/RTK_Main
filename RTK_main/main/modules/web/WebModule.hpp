@@ -186,6 +186,14 @@ private:
         bool local = false;
     };
 
+    struct TableRequest {
+        uint32_t ticket = 0U;
+        uint32_t startedMs = 0U;
+        int fd = 0;
+        uint32_t gen = 0U;
+        uint16_t reqId = 0U;
+    };
+
     enum class RebootKind : uint8_t {
         kNone = 0,
         kExit,
@@ -489,6 +497,12 @@ private:
      */
     void handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept;
 
+    /** @brief 启动或加入 kNet 拉表。 @param client: 请求会话。 @param id: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+    void startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept;
+
+    /** @brief 向原请求会话交付拉表结果。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+    void pollTableRequest(uint32_t nowMs) noexcept;
+
     /** @brief 应答只读内存诊断。 @param client: 请求会话。 @param req: 已解析请求。 @note 仅 kLink，非 ISR。 */
     void sendDiag(ClientSlot &client, const web::Request &req) noexcept;
 
@@ -657,6 +671,7 @@ private:
     std::array<ClientSlot, kMaxWsClients> clients_{};
     web::Request parsedReq_{};
     InflightRequest inflight_{};
+    TableRequest tableRequest_{};
     uint32_t configVersion_ = 0U;
     uint32_t lastStatusMs_ = 0U;
     size_t nextStatusClient_ = 0U;

@@ -31,7 +31,7 @@ using Field = std::array<char, cellular::LinkConfig::kFieldBytes>;
 void loadApn(ApnConfig &out) noexcept;
 
 /**
- * @brief 只读取 net.enable（启动早期，用于决定是否分配 4G 资源）
+ * @brief 只读取 net.enable（启动早期，用于决定是否上电）
  * @retval true NVS 中存在且为 1；缺失/非法/读失败为 false
  * @note 仅启动期单线程；可阻塞于 NVS，非 ISR。
  */

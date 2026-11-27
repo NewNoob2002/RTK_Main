@@ -22,6 +22,7 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "cellular/NtripClient.hpp"
 #include "app/PowerRequests.hpp"
 #include "app/ConsoleProfile.hpp"
 #include "app/SettingsBackend.hpp"
@@ -198,9 +199,16 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
 {
     web_cfg::StatusSnapshot snap{};
     snap.dev = sampleDevStatus(ctx().data.systemStatus.read());
-    snap.cellularSupported = ctx().data.netConfig.read().available;
+    const auto netConfig = ctx().data.netConfig.read();
+    snap.cellularSupported = netConfig.available;
     if (snap.cellularSupported) {
-        snap.net = lastNetResult();
+        const auto link = ctx().data.netStatus.read();
+        snap.net = {.ip = link.ip,
+                    .phase = link.phase,
+                    .sim = link.sim,
+                    .ntrip = ctx().data.ntripStatus.read().state,
+                    .csq = link.csq,
+                    .enablePending = netConfig.enableToken != 0U};
     }
 
     const auto link = ctx().data.linkStatus.read();
@@ -606,6 +614,10 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
         sendDiag(client, req);
         return;
     }
+    if (req.name == "ntrip.table") {
+        startTableRequest(client, req.id, nowMs);
+        return;
+    }
     if (req.name == "save") {
         postMaintenance(client, req.id, settings::Owner::kGnss,
                         static_cast<uint8_t>(GnssSubVerb::kSaveReceiver), RequestKind::kSave,
@@ -640,6 +652,75 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
         return;
     }
     sendAck(client, req.id, web::ErrorCode::kUnsupported);
+}
+
+void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
+{
+    if (tableRequest_.ticket != 0U) {
+        sendAck(client, id, web::ErrorCode::kBusy);
+        return;
+    }
+    const auto cfg = ctx().data.netConfig.read();
+    if (!cfg.available) {
+        sendAck(client, id, web::ErrorCode::kUnsupported);
+        return;
+    }
+    const auto link = ctx().data.netStatus.read();
+    if (!cfg.enable || link.phase != cellular::Phase::kReady || !link.pdpUp ||
+        ctx().data.ntripConfig.read().host[0] == '\0') {
+        sendAck(client, id, web::ErrorCode::kFailed);
+        return;
+    }
+    const uint32_t ticket = ctx().net.requestTable();
+    if (ticket == 0U) {
+        sendAck(client, id, web::ErrorCode::kFailed);
+        return;
+    }
+    tableRequest_ = {
+        .ticket = ticket, .startedMs = nowMs, .fd = client.fd, .gen = client.gen, .reqId = id};
+}
+
+void WebModule::pollTableRequest(uint32_t nowMs) noexcept
+{
+    const auto request = tableRequest_;
+    if (request.ticket == 0U) {
+        return;
+    }
+    auto *client = findClient(request.fd, request.gen);
+    if (client == nullptr) {
+        tableRequest_ = {};
+        return;
+    }
+    if (client->pendingAck) {
+        return;
+    }
+    constexpr uint32_t kTableReplyMs = cellular::kNtripSilenceMs + kMsPerSecond;
+    if (nowMs - request.startedMs >= kTableReplyMs) {
+        sendAck(*client, request.reqId, web::ErrorCode::kTimeout);
+        tableRequest_ = {};
+        return;
+    }
+    if (ctx().net.tablePending(request.ticket)) {
+        return;
+    }
+
+    const auto result = ctx().data.ntripMounts.read();
+    if (result.ticket != request.ticket || result.error != cellular::NtripError::kNone) {
+        const auto error =
+            result.ticket == request.ticket && result.error == cellular::NtripError::kTimeout
+                ? web::ErrorCode::kTimeout
+                : web::ErrorCode::kFailed;
+        sendAck(*client, request.reqId, error);
+    } else {
+        auto &out = klinkEncodeFrame_->data;
+        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, result.mounts, out);
+        if (len == 0U) {
+            sendAck(*client, request.reqId, web::ErrorCode::kFailed);
+        } else if (!enqueueTx(client->fd, client->gen, std::span<const char>{out}.first(len))) {
+            return;
+        }
+    }
+    tableRequest_ = {};
 }
 
 void WebModule::sendDiag(ClientSlot &client, const web::Request &req) noexcept
@@ -927,6 +1008,7 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     }
     const bool deliveryPending = pollPendingDeliveries();
     pollInflight(nowMs);
+    pollTableRequest(nowMs);
     const uint32_t configRev = ctx().data.configRev.load(std::memory_order_acquire);
     if (configVersion_ != configRev) {
         configVersion_ = configRev;

@@ -86,6 +86,7 @@ struct NtripPatch {
 /** kNet 发布的源表结果，序号对应一次共享请求。 */
 struct NtripTableResult {
     cellular::NtripMounts mounts{};
+    cellular::NtripError error = cellular::NtripError::kNone;
     uint32_t ticket = 0U;
 };
 
@@ -100,21 +101,5 @@ struct NtripStatus {
     bool valid = false;
     bool ggaSent = false;
 };
-
-/** 显示用的上次蓝牙模式结果，存于 RTC 内存并跨软件重启保留。 */
-struct LastNetResult {
-    std::array<char, cellular::kIpBytes> ip{};
-    uint32_t bytes = 0U;
-    cellular::Phase phase = cellular::Phase::kOff;
-    cellular::NtripState ntrip = cellular::NtripState::kIdle;
-    bool valid = false;
-
-    friend constexpr bool operator==(const LastNetResult &, const LastNetResult &) = default;
-};
-
-/** @brief 保存显示摘要。 @param result: kNet 生成的结果。 @note 蓝牙模式 kNet 单写。 */
-void retainNetResult(const LastNetResult &result) noexcept;
-/** @brief 读取软件重启保留的摘要。 @retval 无历史时返回空值。 @note 配网模式 kLink 读。 */
-[[nodiscard]] LastNetResult lastNetResult() noexcept;
 
 } // namespace app
