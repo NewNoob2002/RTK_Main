@@ -5,11 +5,13 @@
 #include "AppContext.hpp"
 #include "SppServer.h"
 #include "SppServerPairing.h"
+#include "SppServerReply.h"
 #include "NvsStore.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "proto/Frame.hpp"
+#include "proto/Bytes.hpp"
 #include "rtos/EspStatus.hpp"
 
 #include <algorithm>
@@ -56,13 +58,14 @@ int s_failures = 0;
 struct FakeTxRecord {
     uint32_t handle = 0U;
     bool isStream = false;
-    std::array<uint8_t, 512U> bytes{};
+    std::array<uint8_t, SPP_SERVER_REPLY_CAPACITY> bytes{};
     size_t len = 0U;
 };
 
 std::array<FakeTxRecord, 64U> s_tx_log{};
 size_t s_tx_count = 0U;
 uint32_t s_tx_serial = 1U;
+size_t s_reply_space = SPP_SERVER_REPLY_CAPACITY;
 std::array<bool, 2U> s_stream_bound{};
 std::array<uint32_t, 2U> s_bound_handles{};
 std::array<std::array<uint8_t, 1024U>, 2U> s_rx_buf{};
@@ -107,6 +110,7 @@ void resetFakeSpp() noexcept
 {
     s_tx_count = 0U;
     s_tx_serial = 1U;
+    s_reply_space = SPP_SERVER_REPLY_CAPACITY;
     s_stream_bound.fill(false);
     s_bound_handles.fill(0U);
     s_rx_size.fill(0U);
@@ -488,6 +492,73 @@ void testGgaQualityGateQueryAndStream() noexcept
     CHECK(std::memcmp(allowedView.payload.data(), kGga.data(), kGga.size()) == 0);
 }
 
+/** @brief 验证 Nav 0x0A 的缺快照、长帧长度与 CRC，以及大 credit 恢复。 */
+void testNavGsvQuery() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+
+    const size_t start = s_tx_count;
+    pushFrame(1U, 0x0AU, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    CHECK(s_tx_count == start + 1U);
+    const auto &missing = s_tx_log[start];
+    CHECK(missing.len == proto::kHeaderLen + 2U + proto::kCrcLen);
+    CHECK(missing.bytes[proto::kHeaderLen] == 2U && missing.bytes[proto::kHeaderLen + 1U] == 2U);
+
+    gnss::SatTable table{};
+    table.updateMs = s_clock;
+    app::appContext().data.gnssSats.write(table);
+    pushFrame(1U, 0x0AU, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    CHECK(s_tx_count == start + 2U);
+    CHECK(s_tx_log[start + 1U].bytes[proto::kHeaderLen] == '$');
+
+    table.count = 32U;
+    for (uint8_t i = 0; i < table.count; ++i) {
+        table.sats[i] = {i < 16U ? gnss::Constellation::kGps : gnss::Constellation::kBeidou,
+                         static_cast<uint8_t>(i + 1U),
+                         30,
+                         100,
+                         45,
+                         false};
+    }
+    app::appContext().data.gnssSats.write(table);
+    s_reply_space = SPP_SERVER_REPLY_RESERVE;
+    pushFrame(1U, 0x0AU, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    CHECK(s_tx_count == start + 2U);
+
+    s_reply_space = SPP_SERVER_REPLY_CAPACITY;
+    stepLink();
+    CHECK(s_tx_count == start + 3U);
+    const auto &record = s_tx_log[start + 2U];
+    CHECK(record.handle == 1U && !record.isStream && record.len > proto::kMaxFrame &&
+          record.len <= proto::kHeaderLen + 1024U + proto::kCrcLen);
+    if (record.len <= proto::kMaxFrame) {
+        return;
+    }
+    const auto wire = std::span{record.bytes}.first(record.len);
+    CHECK(proto::ByteReader{wire.subspan(DEV_PROTO_OFS_MSG_LEN)}.u16() ==
+          record.len - proto::kHeaderLen - proto::kCrcLen);
+    CHECK(wire[DEV_PROTO_OFS_MSG_ID] == 0x0AU &&
+          wire[DEV_PROTO_OFS_SENDER] == proto::sender::kDevice &&
+          wire[DEV_PROTO_OFS_TYPE] == proto::msg_type::kQueryRes);
+    CHECK(proto::ByteReader{wire.last(proto::kCrcLen)}.u32() ==
+          proto::crc32(wire.first(wire.size() - proto::kCrcLen)));
+    const std::string_view payload{reinterpret_cast<const char *>(wire.data() + proto::kHeaderLen),
+                                   wire.size() - proto::kHeaderLen - proto::kCrcLen};
+    CHECK(payload.starts_with("$GPGSV,4,1,16,") &&
+          payload.find("$GBGSV,4,4,16,") != std::string_view::npos);
+
+    s_reply_space = SPP_SERVER_REPLY_RESERVE;
+    pushFrame(1U, 0x02U, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    CHECK(s_tx_count == start + 4U);
+    CHECK(s_tx_log[start + 3U].bytes[DEV_PROTO_OFS_MSG_ID] == 0x02U);
+}
+
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -601,8 +672,16 @@ esp_err_t spp_server_write(uint32_t handle, const uint8_t *data, size_t len, uin
 
 esp_err_t spp_server_reply_reserve(uint32_t handle, spp_server_tx_token_t *out)
 {
+    return spp_server_reply_reserve_bytes(handle, SPP_SERVER_REPLY_RESERVE, out);
+}
+
+esp_err_t spp_server_reply_reserve_bytes(uint32_t handle, size_t len, spp_server_tx_token_t *out)
+{
+    if (len > s_reply_space) {
+        return ESP_ERR_TIMEOUT;
+    }
     out->generation = handle;
-    out->capacity = SPP_SERVER_REPLY_RESERVE;
+    out->capacity = static_cast<uint16_t>(len);
     out->serial = s_tx_serial++;
     out->slot = static_cast<uint8_t>(slotOf(handle));
     out->channel = 0U;
@@ -611,7 +690,7 @@ esp_err_t spp_server_reply_reserve(uint32_t handle, spp_server_tx_token_t *out)
 
 bool spp_server_reply_ready(uint32_t)
 {
-    return true;
+    return s_reply_space >= SPP_SERVER_REPLY_RESERVE;
 }
 
 esp_err_t spp_server_stream_bind(uint32_t handle, bool enable)
@@ -638,6 +717,9 @@ esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_t
 
 esp_err_t spp_server_tx_commit(const spp_server_tx_token_t *token, const uint8_t *data, size_t len)
 {
+    if (len > token->capacity) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     if ((s_tx_count < s_tx_log.size()) && (len <= s_tx_log[s_tx_count].bytes.size())) {
         auto &rec = s_tx_log[s_tx_count++];
         rec.handle = token->generation;
@@ -727,6 +809,7 @@ int main()
     testSurveyIntervalZeroKeepsDefaultPush();
     testAlarmNoPushAndSupportedMaskIntersection();
     testGgaQualityGateQueryAndStream();
+    testNavGsvQuery();
     if (s_failures != 0) {
         std::fprintf(stderr, "GnssStreamCheck: %d failure(s)\n", s_failures);
         return 1;

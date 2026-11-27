@@ -35,15 +35,9 @@
 #include "def/SystemDef.hpp"
 #include "modules/rtcm/RtcmForwarder.hpp"
 #include "PhoneCompatService.hpp"
-#include "proto/Frame.hpp"
 
 namespace app::data {
 
-/** 手机 0x0A Nav GSV 查询缓存（单句 <= proto::kMaxPayload）。 */
-struct LatestGsv {
-    std::array<uint8_t, proto::kMaxPayload> bytes{};
-    uint16_t len = 0U;
-};
 /** 零初值延迟槽包装：静态存储落 .bss，在 DataCenter::init() 时原地构造并绑定锁（ADR-0011 §7）。 */
 template <typename T> class ZeroInitSlot {
 public:
@@ -191,7 +185,6 @@ struct DataCenter {
     fw::Slot<core::AntennaHeight> phoneHeight{};                  // 天线高 8 B 小端双精度。
     fw::Slot<core::PhonePn> phonePn{};                            // 设备 PN 16 B 定长字段。
 #if RTK_GNSS_ENABLED
-    ZeroInitSlot<LatestGsv> gnssLatestGsv{}; // 0x0A Nav GSV 最近单句缓存。
     fw::Slot<rtos::ExecStats> ioExecStats{};
     fw::Slot<GnssStatus> gnssStatus{};
     fw::Slot<std::array<char, 16U>>

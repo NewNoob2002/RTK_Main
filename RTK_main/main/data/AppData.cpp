@@ -52,7 +52,6 @@ void DataCenter::init() noexcept
     phoneHeight.bindLock(lock);
     phonePn.bindLock(lock);
 #if RTK_GNSS_ENABLED
-    gnssLatestGsv.bindLock(lock);
     ioExecStats.bindLock(lock);
     gnssStatus.bindLock(lock);
     gnssBoardSn.bindLock(lock);

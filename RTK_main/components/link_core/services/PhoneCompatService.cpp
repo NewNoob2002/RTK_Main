@@ -1,6 +1,8 @@
 // 处理手机 Nav/Survey 兼容指令（0x06 Survey、0x08..0x13、0x1D..0x1E、0x24..0x29、0x32..0x33、0x60..0x62）。
 // 仅链路任务串行调用，非 ISR，不阻塞，不分配堆。
 #include "PhoneCompatService.hpp"
+#include "NavGsvReply.hpp"
+#include "DevProtoNavGsv.h"
 
 #include <algorithm>
 #include <array>
@@ -31,7 +33,7 @@ namespace {
 
 constexpr uint16_t kSnPnId = 0x08U;
 constexpr uint16_t kGsmInfoId = 0x09U;
-constexpr uint16_t kGsvId = 0x0AU;
+static_assert(kNavGsvId == DEV_PROTO_NAV_GSV_ID);
 constexpr uint16_t kMountpointId = 0x11U;
 constexpr uint16_t kNtripId = 0x12U;
 constexpr uint16_t kReserved13Id = 0x13U;
@@ -379,7 +381,7 @@ DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t
 }
 
 /**
- * @brief 0x0A Nav GSV 查询（返回最近 GSV 原文，无缓存回 02 02）。
+ * @brief 0x0A Nav GSV 查询，已发布的整历元直接编码到专用缓冲。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param[out] reply: 应答缓冲。
@@ -394,13 +396,29 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
         return DispatchResult::kDenied;
     }
     const auto &ops = serviceOf(self).ops;
+    if (ops.readLatestGsv == nullptr) {
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    if (s_navGsvReply.active) {
+        const auto wire = s_navGsvReply.buffer;
+        const auto payload = wire.subspan(proto::kHeaderLen, DEV_PROTO_NAV_GSV_MAX_PAYLOAD);
+        const size_t len = ops.readLatestGsv(ops.ctx, payload);
+        // len 经上限检查，窄化到 uint16_t 无损。
+        if (len <= payload.size() &&
+            dev_proto_build_nav_gsv(wire.data(), wire.size(), static_cast<uint16_t>(len)) ==
+                DEV_PROTO_OK) {
+            s_navGsvReply.length = proto::kHeaderLen + len + proto::kCrcLen;
+            return DispatchResult::kReply;
+        }
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    // 独立服务调用使用普通 Reply，例如主机端未装配专用 credit 的路由。
     std::array<uint8_t, proto::kMaxPayload> buf{};
-    const size_t len = (ops.readLatestGsv != nullptr) ? ops.readLatestGsv(ops.ctx, buf) : 0U;
+    const size_t len = ops.readLatestGsv(ops.ctx, buf);
     if ((len == 0U) || (len > buf.size())) {
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
     }
-    return build(frame, proto::msg_type::kQueryRes, std::span<const uint8_t>{buf.data(), len},
-                 reply);
+    return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
 }
 
 constexpr size_t kMaxMountpointReply = 244U;
@@ -934,7 +952,7 @@ RouteTable PhoneCompatService::table() noexcept
     static constexpr std::array<Route, kRouteCount> kRoutes{{
         {kSnPnId, kRolePhone, &handleSnPn},
         {kGsmInfoId, kRolePhone, &handleGsmInfo},
-        {kGsvId, kRolePhone, &handleGsv},
+        {kNavGsvId, kRolePhone, &handleGsv},
         {kMountpointId, kRolePhone, &handleMountpoints},
         {kNtripId, kRolePhone, &handleNtrip},
         {kReserved13Id, kRolePhone, &handleReserved13},

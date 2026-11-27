@@ -2,6 +2,10 @@
 // 启动期由组合根初始化一次；poll 与命令只在 kLink 执行器任务；蓝牙 API 可阻塞，非 ISR 安全。
 #include "modules/bt_link/BtLinkModule.hpp"
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
+#include "modules/bt_link/NavGsv.hpp"
+#include "NavGsvReply.hpp"
+#include "DevProtoNavGsv.h"
+#include "SppServerReply.h"
 #include "AppContext.hpp"
 #include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
@@ -179,6 +183,29 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
     }
 }
 
+#if RTK_GNSS_ENABLED
+static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME <= SPP_SERVER_REPLY_CAPACITY);
+constinit std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> s_navGsvFrame{};
+
+/**
+ * @brief 预留完整 0x0A 应答的 SPP credit。
+ * @param handle: SPP 会话句柄。
+ * @param[out] credit: 成功时填入复用的 SPP 凭证。
+ * @retval 预留结果，无空间时由 LinkService 保留原请求。
+ * @note 仅链路任务调用，非 ISR。
+ */
+fw::Status reserveNavGsv(core::SessionHandle handle, core::ReplyCredit &credit) noexcept
+{
+    spp_server_tx_token_t token{};
+    const auto status =
+        rtos::fromEspErr(spp_server_reply_reserve_bytes(handle, s_navGsvFrame.size(), &token));
+    if (fw::isOk(status)) {
+        credit = {token.generation, token.serial, token.capacity, token.slot, token.channel};
+    }
+    return status;
+}
+#endif
+
 } // namespace
 
 #if RTK_GNSS_ENABLED
@@ -188,12 +215,9 @@ size_t BtLinkModule::onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) no
     if ((self == nullptr) || (self->context_ == nullptr)) {
         return 0U;
     }
-    const auto gsv = self->context_->data.gnssLatestGsv.read();
-    if ((gsv.len == 0U) || (gsv.len > dst.size()) || (gsv.len > gsv.bytes.size())) {
-        return 0U;
-    }
-    std::copy_n(gsv.bytes.begin(), gsv.len, dst.begin());
-    return gsv.len;
+    const auto table = self->context_->data.gnssSats.read();
+    // 零值是启动或恢复出厂时的槽内容。空历元带已发布的时间戳。
+    return (table.updateMs == 0U && table.count == 0U) ? 0U : encodeNavGsv(table, dst);
 }
 #endif
 
@@ -1029,6 +1053,9 @@ fw::Result BtLinkModule::init() noexcept
     if (!transport_->supportsCredit()) {
         return fw::Result::kInvalidState;
     }
+#if RTK_GNSS_ENABLED
+    core::s_navGsvReply = {s_navGsvFrame, &reserveNavGsv};
+#endif
     service_.emplace(*transport_, link_manager_, router_, alarmService);
     spp_server_set_rx_wake_hook(&BtLinkModule::onRxWake, this);
     if (ctx().storage.consumeBtPairNext()) {
@@ -1065,10 +1092,11 @@ bool BtLinkModule::pollAndCheckReady(uint32_t nowMs) noexcept
             continue;
         }
         if (linkService().paused(entry.handle)) {
-            if (transport_.has_value() && transport_->replyReady(entry.handle)) {
-                ready = true;
+            // 试完整帧的 credit，避免仅有普通应答的空间时为 0x0A 空转。
+            linkService().resume(entry.handle, nowMs);
+            if (linkService().paused(entry.handle)) {
+                continue;
             }
-            continue;
         }
         if (entry.demuxReady) {
             if (spp_server_rx_ready(entry.handle)) {

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "SppServerPriv.h"
+#include "SppServerReply.h"
 
 void spp_server_tx_wake(void)
 {
@@ -129,6 +130,14 @@ esp_err_t spp_server_reserve(uint32_t handle, size_t len, uint8_t channel,
 esp_err_t spp_server_reply_reserve(uint32_t handle, spp_server_tx_token_t *token)
 {
     return spp_server_reserve(handle, SPP_SERVER_REPLY_RESERVE, SPP_SERVER_CHANNEL_REPLY, token);
+}
+
+esp_err_t spp_server_reply_reserve_bytes(uint32_t handle, size_t len, spp_server_tx_token_t *token)
+{
+    if (len > SPP_SERVER_REPLY_CAPACITY) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return spp_server_reserve(handle, len, SPP_SERVER_CHANNEL_REPLY, token);
 }
 
 esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_token_t *token)

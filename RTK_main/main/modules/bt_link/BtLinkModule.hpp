@@ -191,7 +191,7 @@ private:
     /** @brief 手机 0x08 取消 SN/PN 在途凭据。 @param ctx: BtLinkModule 指针。 */
     static void onCancelSnPn(void *ctx) noexcept;
 #if RTK_GNSS_ENABLED
-    /** @brief 手机 0x0A Nav 读取最近单句 GSV 原文。 @param ctx: BtLinkModule 指针。 @param[out] dst: 输出缓冲。 @retval 有效字节数。 */
+    /** @brief 手机 0x0A Nav 将最近的卫星表快照编码为 GSV。 @param ctx: BtLinkModule 指针。 @param[out] dst: 输出缓冲。 @retval 有效字节数，缺快照时为 0。 @note 仅链路任务，非 ISR。 */
     [[nodiscard]] static size_t onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) noexcept;
 #endif
     /** @brief 轮询组写。 @param ctx: 模块。 @retval 保存结果，尚未完成时为空。 */

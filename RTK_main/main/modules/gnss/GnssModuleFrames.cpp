@@ -5,7 +5,6 @@
 #include "modules/gnss/GnssModule.hpp"
 #include "modules/gnss/GnssModulePrivate.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <cstring>
@@ -113,13 +112,6 @@ void GnssModule::publishAppFrame(const demux::Decoder &decoder, std::span<const 
 {
     const ::gnss::OutputMsg cls = controller().receiver().classifyFrame(decoder, frame);
     if (cls == ::gnss::OutputMsg::kGsv) {
-        if (!frame.empty() && (frame.size() <= proto::kMaxPayload)) {
-            data::LatestGsv gsv{};
-            std::copy(frame.begin(), frame.end(), gsv.bytes.begin());
-            // 已校验 frame.size() <= proto::kMaxPayload(256)，缩窄到 uint16_t 无损。
-            gsv.len = static_cast<uint16_t>(frame.size());
-            ctx().data.gnssLatestGsv.write(gsv);
-        }
         uint32_t activeMask = 0U;
         std::array<uint32_t, data::kGnssAppMsgCount> periodsMs{};
         ctx().data.gnssAppSub.readSubscription(activeMask, periodsMs);

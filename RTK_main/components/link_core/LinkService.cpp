@@ -3,6 +3,7 @@
 // 堆：不分配（槽位与应答缓冲都是成员）。
 
 #include "core/LinkService.hpp"
+#include "private_include/NavGsvReply.hpp"
 #include "core/TraceCodes.hpp"
 
 #include <array>
@@ -187,9 +188,12 @@ void LinkService::onClose(SessionHandle handle) noexcept
 void LinkService::sendReply(SessionHandle handle, const ReplyCredit &credit,
                             uint16_t msgId) noexcept
 {
+    const auto bytes = (msgId == kNavGsvId && s_navGsvReply.length != 0U)
+                           ? s_navGsvReply.buffer.first(s_navGsvReply.length)
+                           : reply_.bytes();
     const fw::Status status = transport_.supportsCredit()
-                                  ? transport_.commitReply(credit, reply_.bytes())
-                                  : transport_.write(handle, reply_.bytes(), kWriteTimeoutMs);
+                                  ? transport_.commitReply(credit, bytes)
+                                  : transport_.write(handle, bytes, kWriteTimeoutMs);
     if (isOk(status)) {
         ++stats_.repliesTx; // 接纳，不表示 WRITE_EVT 或应用 ACK
         traceProto(ProtoTrace::kReply, handle, msgId,
@@ -212,8 +216,12 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
 {
     ReplyCredit credit{};
     const SessionHandle handle = slot.handle;
+    const bool navGsv =
+        slot.frame.msgId == kNavGsvId && slot.frame.type == proto::msg_type::kQuery &&
+        appKindFromSender(slot.frame.sender) == AppKind::kNav && s_navGsvReply.reserve != nullptr;
     if (transport_.supportsCredit()) {
-        const fw::Status status = transport_.reserveReply(handle, credit);
+        const fw::Status status = navGsv ? s_navGsvReply.reserve(handle, credit)
+                                         : transport_.reserveReply(handle, credit);
         if (!isOk(status)) {
             if ((status == fw::Status::kTimeout) || (status == fw::Status::kNoSpace) ||
                 (status == fw::Status::kBusy)) {
@@ -240,9 +248,12 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
+    s_navGsvReply.active = navGsv;
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
+    s_navGsvReply.active = false;
     if (result == DispatchResult::kReply) {
         sendReply(handle, credit, slot.frame.msgId);
+        s_navGsvReply.length = 0U;
     } else if (result == DispatchResult::kDeferred) {
         registerDeferred(handle, slot.frame.msgId, credit, reply_.deferred);
     } else if (transport_.supportsCredit()) {

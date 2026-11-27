@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 get_filename_component(PROJ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 include_directories("${PROJ_ROOT}/components/link_core/private_include"
                     "${PROJ_ROOT}/components/spp_server/boot_include"
+                    "${PROJ_ROOT}/components/device_proto/private_include"
                     "${PROJ_ROOT}/components/gnss/private_include")
 find_package(Threads REQUIRED)
 add_library(main_rtos STATIC ../t13_host_check/shim/FakeRtos.c)
@@ -219,6 +220,7 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
+    ${PROJ_ROOT}/main/modules/bt_link/NavGsv.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssBaseConfig.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleStore.cpp
