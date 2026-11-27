@@ -27,12 +27,25 @@ constexpr char kHex[] = "0123456789ABCDEF";
 size_t writeSentence(char talker, size_t total, size_t number, size_t count,
                      std::span<const gnss::SatInfo *const> sats, std::span<uint8_t> out) noexcept
 {
+    constexpr size_t kTailBytes = 5U;
     // 头至多 17 字节，卫星块至多 16 字节（3、4、5、4），尾 5 字节。
-    std::array<char, 17U + kSatsPerSentence * 16U + 5U> sentence{};
+    std::array<char, 17U + kSatsPerSentence * 16U + kTailBytes> sentence{};
     char *next = sentence.data();
-    const auto numberField = [&next, &sentence](auto value) {
-        *next++ = ',';
-        next = std::to_chars(next, sentence.data() + sentence.size(), value).ptr;
+    char *const tailLimit = sentence.data() + sentence.size() - kTailBytes;
+    const auto append = [&next, tailLimit](char value) {
+        if (next == tailLimit) {
+            return false;
+        }
+        *next++ = value;
+        return true;
+    };
+    const auto numberField = [&next, tailLimit, &append](auto value) {
+        if (!append(',')) {
+            return false;
+        }
+        const auto field = std::to_chars(next, tailLimit, value);
+        next = field.ptr;
+        return field.ec == std::errc{};
     };
     *next++ = '$';
     *next++ = 'G';
@@ -40,23 +53,24 @@ size_t writeSentence(char talker, size_t total, size_t number, size_t count,
     *next++ = 'G';
     *next++ = 'S';
     *next++ = 'V';
-    numberField(total);
-    numberField(number);
+    if (!numberField(total) || !numberField(number)) {
+        return 0U;
+    }
     if (count < 10U) {
-        *next++ = ',';
-        *next++ = '0';
-        *next++ = static_cast<char>('0' + count); // 0..9 对应一个 ASCII 数字。
-    } else {
-        numberField(count);
+        // 0..9 对应一个 ASCII 数字。
+        if (!append(',') || !append('0') || !append(static_cast<char>('0' + count))) {
+            return 0U;
+        }
+    } else if (!numberField(count)) {
+        return 0U;
     }
     for (const auto *sat : sats) {
-        numberField(sat->prn);
-        numberField(sat->elevDeg);
-        numberField(sat->azimDeg);
-        if (sat->snrDbhz == 0U) {
-            *next++ = ','; // NMEA 的空 SNR 表示未跟踪。
-        } else {
-            numberField(sat->snrDbhz);
+        if (!numberField(sat->prn) || !numberField(sat->elevDeg) || !numberField(sat->azimDeg)) {
+            return 0U;
+        }
+        // NMEA 的空 SNR 表示未跟踪。
+        if (!(sat->snrDbhz == 0U ? append(',') : numberField(sat->snrDbhz))) {
+            return 0U;
         }
     }
     uint8_t checksum = 0U;

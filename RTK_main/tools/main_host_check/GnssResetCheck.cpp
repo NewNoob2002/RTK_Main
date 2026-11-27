@@ -620,7 +620,6 @@ void testGnssPhonePpp()
     std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
     s_context = &s_pppContext;
     s_context->bindContexts();
-    s_context->data.gnssLatestGsv.bindLock({});
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
     nvs_handle_t nvs = 0U;
@@ -719,18 +718,24 @@ void testGnssPhonePpp()
     CHECK(pollRes.seq == satFailTicket.seq && pollRes.status == fw::Result::kIoError);
     CHECK(s_context->data.gnssSatTrack.read() == satOk);
 
-    // 重探后重放 0x06 配置，并验证 GSV 单句缓存
+    // 重探后重放 0x06 配置，并验证 GGA 边界发布完整 GSV 历元。
     const unsigned satBeforeReprobe = s_satMaskCommands;
     CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssVerb::kProbe)).status));
     advance(3000U);
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
     CHECK(s_satMaskCommands == satBeforeReprobe + 5U);
-    constexpr std::string_view kGsvSample = "$GPGSV,1,1,01,01,45,120,42*4D\r\n";
-    s_rx += kGsvSample;
+    s_context->data.gnssSats.bindLock({});
+    s_rx += "$GPGSV,1,1,01,01,45,120,42*4D\r\n";
+    s_rx += "$GBGSV,1,1,00,B*05\r\n";
     advance(40U);
-    const auto gsv = s_context->data.gnssLatestGsv.read();
-    CHECK(gsv.len == kGsvSample.size() &&
-          std::memcmp(gsv.bytes.data(), kGsvSample.data(), gsv.len) == 0);
+    CHECK(s_context->data.gnssSats.read().count == 0U);
+    s_rx += "$GNGGA,080000.00,3112.34567,N,12123.45678,E,4,10,0.8,15.2,M,-5.0,M,1.0,0001*7F\r\n";
+    advance(40U);
+    const auto table = s_context->data.gnssSats.read();
+    CHECK(table.count == 1U && table.updateMs != 0U);
+    const auto &sat = table.sats[0];
+    CHECK(sat.system == gnss::Constellation::kGps && sat.prn == 1U && sat.elevDeg == 45 &&
+          sat.azimDeg == 120U && sat.snrDbhz == 42U);
 
     // T2：PPP 与星座序列在途时 kProbe 必须能打断序列并以 kInvalidState 结单。
     request.args[0] = 0U;
@@ -1641,7 +1646,6 @@ static void bootF9pModule(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demu
     s_p2 = true;
     s_context = &s_f9pContexts[slot];
     s_context->bindContexts();
-    s_context->data.gnssLatestGsv.bindLock({});
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
     CHECK(nvs_set_u32(nvs, "baud", 115200U) == ESP_OK);
@@ -1797,7 +1801,6 @@ static void verifyF9pLegacyGps0FailedReplay(nvs_handle_t nvs, std::span<uint8_t>
     s_p2 = true;
     s_context = &s_f9pContexts[2U];
     s_context->bindContexts();
-    s_context->data.gnssLatestGsv.bindLock({});
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
     CHECK(nvs_set_u32(nvs, "baud", 115200U) == ESP_OK);
