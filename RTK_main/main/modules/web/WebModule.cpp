@@ -157,7 +157,7 @@ void copyBounded(std::string_view src, std::span<char> dst) noexcept
 
 WebModule::ClientSlot *WebModule::findClient(int fd, uint32_t gen) noexcept
 {
-    for (auto &slot : rt_->clients_) {
+    for (auto &slot : rt_->clients) {
         if (slot.active && (slot.fd == fd) && (slot.gen == gen)) {
             return &slot;
         }
@@ -168,12 +168,12 @@ WebModule::ClientSlot *WebModule::findClient(int fd, uint32_t gen) noexcept
 void WebModule::registerClient(int fd, uint32_t gen) noexcept
 {
     // 清理同 fd 的历史残余槽位，避免 fd 复用后旧解锁/同步态串联。
-    for (auto &slot : rt_->clients_) {
+    for (auto &slot : rt_->clients) {
         if (slot.active && (slot.fd == fd)) {
             slot = ClientSlot{};
         }
     }
-    for (auto &slot : rt_->clients_) {
+    for (auto &slot : rt_->clients) {
         if (!slot.active) {
             slot = ClientSlot{};
             slot.active = true;
@@ -199,7 +199,7 @@ void WebModule::unregisterClient(int fd, uint32_t gen) noexcept
 void WebModule::drainCtrlEvents() noexcept
 {
     web_cfg::WebCtrlEvent evt{};
-    while (rt_->ctrlMailbox_.tryPop(evt)) {
+    while (rt_->ctrlMailbox.tryPop(evt)) {
         if (evt.kind == web_cfg::WebCtrlEvent::Kind::kConnect) {
             registerClient(evt.fd, evt.gen);
         } else if (evt.kind == web_cfg::WebCtrlEvent::Kind::kDisconnect) {
@@ -246,21 +246,21 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
         snap.gnss.hasHacc = true;
     }
     if (gnss.state == ::gnss::State::kRunning) {
-        const uint32_t elapsedMs = nowMs - rt_->lastGgaSampleMs_;
-        if (rt_->ggaSampleValid_ && (elapsedMs >= (kStatusPeriodMs / 2U))) {
-            const uint32_t deltaGga = gnss.nmea.gga - rt_->lastGgaCount_;
+        const uint32_t elapsedMs = nowMs - rt_->lastGgaSampleMs;
+        if (rt_->ggaSampleValid && (elapsedMs >= (kStatusPeriodMs / 2U))) {
+            const uint32_t deltaGga = gnss.nmea.gga - rt_->lastGgaCount;
             const uint32_t hz = ((deltaGga * kMsPerSecond) + (elapsedMs / 2U)) / elapsedMs;
             snap.gnss.hz = clampToI32(hz);
             snap.gnss.hasHz = true;
-            rt_->lastGgaCount_ = gnss.nmea.gga;
-            rt_->lastGgaSampleMs_ = nowMs;
-        } else if (!rt_->ggaSampleValid_) {
-            rt_->lastGgaCount_ = gnss.nmea.gga;
-            rt_->lastGgaSampleMs_ = nowMs;
-            rt_->ggaSampleValid_ = true;
+            rt_->lastGgaCount = gnss.nmea.gga;
+            rt_->lastGgaSampleMs = nowMs;
+        } else if (!rt_->ggaSampleValid) {
+            rt_->lastGgaCount = gnss.nmea.gga;
+            rt_->lastGgaSampleMs = nowMs;
+            rt_->ggaSampleValid = true;
         }
     } else {
-        rt_->ggaSampleValid_ = false;
+        rt_->ggaSampleValid = false;
     }
 #else
     static_cast<void>(nowMs);
@@ -273,8 +273,8 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
 bool WebModule::pollPendingDeliveries() noexcept
 {
     bool stillPending = false;
-    auto &encodeBuf = rt_->klinkEncodeFrame_->data;
-    for (auto &slot : rt_->clients_) {
+    auto &encodeBuf = rt_->klinkEncodeFrame->data;
+    for (auto &slot : rt_->clients) {
         if (!slot.active) {
             continue;
         }
@@ -300,7 +300,7 @@ bool WebModule::pollPendingDeliveries() noexcept
             }
         }
         if (slot.pendingBye) {
-            const size_t len = web_cfg::buildByeFrame(rt_->rebootByeReason_, encodeBuf);
+            const size_t len = web_cfg::buildByeFrame(rt_->rebootByeReason, encodeBuf);
             if ((len > 0U) &&
                 enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
                 slot.pendingBye = false;
@@ -314,7 +314,7 @@ bool WebModule::pollPendingDeliveries() noexcept
 
 bool WebModule::hasPendingCtrlBeforeRx() const noexcept
 {
-    for (const auto &slot : rt_->clients_) {
+    for (const auto &slot : rt_->clients) {
         if (!slot.active) {
             continue;
         }
@@ -328,7 +328,7 @@ bool WebModule::hasPendingCtrlBeforeRx() const noexcept
 
 bool WebModule::hasPendingAckOrBye() const noexcept
 {
-    for (const auto &slot : rt_->clients_) {
+    for (const auto &slot : rt_->clients) {
         if (slot.active && (slot.pendingAck || slot.pendingBye)) {
             return true;
         }
@@ -370,8 +370,8 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
 bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
 {
     bool morePending = false;
-    auto &encodeBuf = rt_->klinkEncodeFrame_->data;
-    for (auto &slot : rt_->clients_) {
+    auto &encodeBuf = rt_->klinkEncodeFrame->data;
+    for (auto &slot : rt_->clients) {
         if (!slot.active || (slot.syncStage == SyncStage::kReady)) {
             continue;
         }
@@ -407,7 +407,7 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
 
 void WebModule::sendAck(ClientSlot &client, uint16_t reqId, web::ErrorCode error) noexcept
 {
-    auto &encodeBuf = rt_->klinkEncodeFrame_->data;
+    auto &encodeBuf = rt_->klinkEncodeFrame->data;
     const size_t len = web_cfg::buildAckFrame(reqId, error, encodeBuf);
     if ((len > 0U) && !client.pendingAck &&
         enqueueTx(client.fd, client.gen, std::span<const char>{encodeBuf}.first(len))) {
@@ -420,13 +420,13 @@ void WebModule::sendAck(ClientSlot &client, uint16_t reqId, web::ErrorCode error
 
 void WebModule::broadcastConfig() noexcept
 {
-    auto &encodeBuf = rt_->klinkEncodeFrame_->data;
+    auto &encodeBuf = rt_->klinkEncodeFrame->data;
     const size_t len = web_cfg::buildConfigFrame(ctx().settings, encodeBuf);
     if (len == 0U) {
         return;
     }
     const auto frame = std::span<const char>{encodeBuf}.first(len);
-    for (auto &slot : rt_->clients_) {
+    for (auto &slot : rt_->clients) {
         if (!slot.active || (slot.syncStage == SyncStage::kSendHello) ||
             (slot.syncStage == SyncStage::kSendConfig)) {
             continue;
@@ -440,37 +440,37 @@ void WebModule::broadcastConfig() noexcept
 void WebModule::scheduleReboot(RebootKind kind, std::string_view reasonText, uint32_t nowMs,
                                uint32_t idleActSeq) noexcept
 {
-    if (rt_->pendingReboot_ != RebootKind::kNone ||
+    if (rt_->pendingReboot != RebootKind::kNone ||
         (kind == RebootKind::kIdle && !power::s_power_requests.canScheduleRestart())) {
         return;
     }
-    rt_->pendingReboot_ = kind;
-    rt_->rebootByeReason_ = reasonText;
-    rt_->rebootRequestedMs_ = nowMs;
+    rt_->pendingReboot = kind;
+    rt_->rebootByeReason = reasonText;
+    rt_->rebootRequestedMs = nowMs;
     if (kind == RebootKind::kOta) {
         return; // HTTP 已发回升级结果，无需改动 WebSocket bye 协议。
     }
-    rt_->rebootDrainDoneMs_ = 0U;
-    rt_->idleRebootActSeq_ = idleActSeq;
-    rt_->rebootTxCommitted_ = false;
-    rt_->rebootDrainDone_ = false;
-    for (auto &slot : rt_->clients_) {
+    rt_->rebootDrainDoneMs = 0U;
+    rt_->idleRebootActSeq = idleActSeq;
+    rt_->rebootTxCommitted = false;
+    rt_->rebootDrainDone = false;
+    for (auto &slot : rt_->clients) {
         if (slot.active) {
             slot.pendingBye = true;
         }
     }
     static_cast<void>(pollPendingDeliveries());
     if (!hasPendingAckOrBye()) {
-        rt_->rebootWaitTxSeq_ = rt_->txEnqueuedSeq_.load(std::memory_order_acquire);
-        rt_->rebootTxCommitted_ = true;
+        rt_->rebootWaitTxSeq = rt_->txEnqueuedSeq.load(std::memory_order_acquire);
+        rt_->rebootTxCommitted = true;
     }
 }
 
 bool WebModule::requestOledExit([[maybe_unused]] uint32_t nowMs) noexcept
 {
-    if ((rt_ == nullptr) || !rt_->initialized_ || rt_->pendingExit_.fd >= 0 ||
-        rt_->pendingExit_.local || rt_->pendingReboot_ != RebootKind::kNone ||
-        rt_->inflight_.ticket.seq != 0U || !power::s_power_requests.canScheduleRestart()) {
+    if ((rt_ == nullptr) || !rt_->initialized || rt_->pendingExit.fd >= 0 ||
+        rt_->pendingExit.local || rt_->pendingReboot != RebootKind::kNone ||
+        rt_->inflight.ticket.seq != 0U || !power::s_power_requests.canScheduleRestart()) {
         return false;
     }
 #if RTK_GNSS_ENABLED
@@ -481,27 +481,27 @@ bool WebModule::requestOledExit([[maybe_unused]] uint32_t nowMs) noexcept
                                          settings::Caller::kWeb, ticket))) {
             return false;
         }
-        rt_->inflight_ = {.ticket = ticket,
-                          .fd = -1,
-                          .startedMs = nowMs,
-                          .kind = RequestKind::kExit,
-                          .local = true};
+        rt_->inflight = {.ticket = ticket,
+                         .fd = -1,
+                         .startedMs = nowMs,
+                         .kind = RequestKind::kExit,
+                         .local = true};
         return true;
     }
 #endif
-    rt_->pendingExit_.local = true;
+    rt_->pendingExit.local = true;
     return true;
 }
 
 void WebModule::commitPendingExit(uint32_t nowMs) noexcept
 {
-    const auto request = rt_->pendingExit_;
+    const auto request = rt_->pendingExit;
     if (request.fd < 0 && !request.local) {
         return;
     }
-    rt_->pendingExit_ = {};
+    rt_->pendingExit = {};
     auto *client = findClient(request.fd, request.gen);
-    if (rt_->pendingReboot_ != RebootKind::kNone ||
+    if (rt_->pendingReboot != RebootKind::kNone ||
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
         ota::transferBusy() ||
 #endif
@@ -519,11 +519,11 @@ void WebModule::commitPendingExit(uint32_t nowMs) noexcept
 
 bool WebModule::tryAbortIdleReboot(uint32_t nowMs) noexcept
 {
-    if (rt_->pendingReboot_ != RebootKind::kIdle) {
+    if (rt_->pendingReboot != RebootKind::kIdle) {
         return false;
     }
-    const uint32_t staSnap = rt_->staState_.load(std::memory_order_acquire);
-    if (web_cfg::canCommitIdleExit(staSnap, rt_->idleRebootActSeq_)
+    const uint32_t staSnap = rt_->staState.load(std::memory_order_acquire);
+    if (web_cfg::canCommitIdleExit(staSnap, rt_->idleRebootActSeq)
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
         && !ota::transferBusy()
 #endif
@@ -531,26 +531,26 @@ bool WebModule::tryAbortIdleReboot(uint32_t nowMs) noexcept
         return false;
     }
     traceWeb(WebTrace::kIdleAbort, web_cfg::staStateCount(staSnap), web_cfg::staStateSeq(staSnap));
-    rt_->pendingReboot_ = RebootKind::kNone;
-    rt_->rebootTxCommitted_ = false;
-    rt_->rebootDrainDone_ = false;
-    for (auto &slot : rt_->clients_) {
+    rt_->pendingReboot = RebootKind::kNone;
+    rt_->rebootTxCommitted = false;
+    rt_->rebootDrainDone = false;
+    for (auto &slot : rt_->clients) {
         slot.pendingBye = false;
     }
-    static_cast<void>(rt_->idleTimer_.tick(web_cfg::staStateCount(staSnap),
-                                           web_cfg::staStateSeq(staSnap), nowMs));
+    static_cast<void>(
+        rt_->idleTimer.tick(web_cfg::staStateCount(staSnap), web_cfg::staStateSeq(staSnap), nowMs));
     return true;
 }
 
 bool WebModule::pollPendingReboot(uint32_t nowMs) noexcept
 {
-    if (rt_->pendingReboot_ == RebootKind::kNone) {
+    if (rt_->pendingReboot == RebootKind::kNone) {
         return false;
     }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    if (rt_->pendingReboot_ == RebootKind::kOta) {
-        if (nowMs - rt_->rebootRequestedMs_ >= web_ota::kRebootMs) {
-            traceWeb(WebTrace::kRebootCommit, static_cast<uint32_t>(rt_->pendingReboot_), 0U);
+    if (rt_->pendingReboot == RebootKind::kOta) {
+        if (nowMs - rt_->rebootRequestedMs >= web_ota::kRebootMs) {
+            traceWeb(WebTrace::kRebootCommit, static_cast<uint32_t>(rt_->pendingReboot), 0U);
             commitRebootNow();
         }
         static_cast<void>(pollPendingDeliveries());
@@ -558,9 +558,9 @@ bool WebModule::pollPendingReboot(uint32_t nowMs) noexcept
         return true;
     }
 #endif
-    if (rt_->pendingReboot_ == RebootKind::kIdle && !power::s_power_requests.canScheduleRestart()) {
-        rt_->pendingReboot_ = RebootKind::kNone;
-        for (auto &slot : rt_->clients_) {
+    if (rt_->pendingReboot == RebootKind::kIdle && !power::s_power_requests.canScheduleRestart()) {
+        rt_->pendingReboot = RebootKind::kNone;
+        for (auto &slot : rt_->clients) {
             slot.pendingBye = false;
         }
         return false;
@@ -569,37 +569,37 @@ bool WebModule::pollPendingReboot(uint32_t nowMs) noexcept
         return false;
     }
     static_cast<void>(pollPendingDeliveries());
-    if (!rt_->txMailbox_.empty() && !rt_->txWorkQueued_.load(std::memory_order_acquire)) {
+    if (!rt_->txMailbox.empty() && !rt_->txWorkQueued.load(std::memory_order_acquire)) {
         scheduleTxDrain();
     }
-    if (!rt_->rebootTxCommitted_ && !hasPendingAckOrBye()) {
-        rt_->rebootWaitTxSeq_ = rt_->txEnqueuedSeq_.load(std::memory_order_acquire);
-        rt_->rebootTxCommitted_ = true;
+    if (!rt_->rebootTxCommitted && !hasPendingAckOrBye()) {
+        rt_->rebootWaitTxSeq = rt_->txEnqueuedSeq.load(std::memory_order_acquire);
+        rt_->rebootTxCommitted = true;
     }
-    const uint32_t elapsed = nowMs - rt_->rebootRequestedMs_;
-    const bool txDone = rt_->rebootTxCommitted_ &&
-                        (static_cast<int32_t>(rt_->txCompletedSeq_.load(std::memory_order_acquire) -
-                                              rt_->rebootWaitTxSeq_) >= 0);
-    if (txDone && !rt_->rebootDrainDone_) {
-        rt_->rebootDrainDone_ = true;
-        rt_->rebootDrainDoneMs_ = nowMs;
+    const uint32_t elapsed = nowMs - rt_->rebootRequestedMs;
+    const bool txDone = rt_->rebootTxCommitted &&
+                        (static_cast<int32_t>(rt_->txCompletedSeq.load(std::memory_order_acquire) -
+                                              rt_->rebootWaitTxSeq) >= 0);
+    if (txDone && !rt_->rebootDrainDone) {
+        rt_->rebootDrainDone = true;
+        rt_->rebootDrainDoneMs = nowMs;
     }
     const bool graceDone =
-        rt_->rebootDrainDone_ && ((nowMs - rt_->rebootDrainDoneMs_) >= kRebootSocketGraceMs);
+        rt_->rebootDrainDone && ((nowMs - rt_->rebootDrainDoneMs) >= kRebootSocketGraceMs);
     if (!graceDone && (elapsed < kRebootMaxWaitMs)) {
         return true;
     }
     if (tryAbortIdleReboot(nowMs) ||
-        (rt_->pendingReboot_ == RebootKind::kIdle && !power::s_power_requests.claimRestart())) {
+        (rt_->pendingReboot == RebootKind::kIdle && !power::s_power_requests.claimRestart())) {
         return false;
     }
-    if (rt_->pendingReboot_ == RebootKind::kFreset) {
-        traceWeb(WebTrace::kRebootCommit, static_cast<uint32_t>(rt_->pendingReboot_), 0U);
+    if (rt_->pendingReboot == RebootKind::kFreset) {
+        traceWeb(WebTrace::kRebootCommit, static_cast<uint32_t>(rt_->pendingReboot), 0U);
         commitRebootNow();
     }
     const RadioReason reason =
-        (rt_->pendingReboot_ == RebootKind::kIdle) ? RadioReason::kIdle : RadioReason::kWebExit;
-    traceWeb(WebTrace::kRebootCommit, static_cast<uint32_t>(rt_->pendingReboot_),
+        (rt_->pendingReboot == RebootKind::kIdle) ? RadioReason::kIdle : RadioReason::kWebExit;
+    traceWeb(WebTrace::kRebootCommit, static_cast<uint32_t>(rt_->pendingReboot),
              static_cast<uint32_t>(reason));
     requestRadioMode(RadioMode::kBluetooth, reason);
 }
@@ -632,7 +632,7 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
         return;
     }
     if (req.name == "exit") {
-        if (rt_->pendingExit_.fd >= 0 || rt_->pendingExit_.local ||
+        if (rt_->pendingExit.fd >= 0 || rt_->pendingExit.local ||
             !power::s_power_requests.canScheduleRestart()) {
             sendAck(client, req.id, web::ErrorCode::kBusy);
             return;
@@ -646,7 +646,7 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
             return;
         }
 #endif
-        rt_->pendingExit_ = {.fd = client.fd, .gen = client.gen, .reqId = req.id};
+        rt_->pendingExit = {.fd = client.fd, .gen = client.gen, .reqId = req.id};
         return;
     }
     if (req.name == "freset") {
@@ -663,7 +663,7 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
 
 void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
 {
-    if (rt_->tableRequest_.ticket != 0U) {
+    if (rt_->tableRequest.ticket != 0U) {
         sendAck(client, id, web::ErrorCode::kBusy);
         return;
     }
@@ -683,19 +683,19 @@ void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowM
         sendAck(client, id, web::ErrorCode::kFailed);
         return;
     }
-    rt_->tableRequest_ = {
+    rt_->tableRequest = {
         .ticket = ticket, .startedMs = nowMs, .fd = client.fd, .gen = client.gen, .reqId = id};
 }
 
 void WebModule::pollTableRequest(uint32_t nowMs) noexcept
 {
-    const auto request = rt_->tableRequest_;
+    const auto request = rt_->tableRequest;
     if (request.ticket == 0U) {
         return;
     }
     auto *client = findClient(request.fd, request.gen);
     if (client == nullptr) {
-        rt_->tableRequest_ = {};
+        rt_->tableRequest = {};
         return;
     }
     if (client->pendingAck) {
@@ -704,7 +704,7 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
     constexpr uint32_t kTableReplyMs = cellular::kNtripSilenceMs + kMsPerSecond;
     if (nowMs - request.startedMs >= kTableReplyMs) {
         sendAck(*client, request.reqId, web::ErrorCode::kTimeout);
-        rt_->tableRequest_ = {};
+        rt_->tableRequest = {};
         return;
     }
     if (ctx().net.tablePending(request.ticket)) {
@@ -719,7 +719,7 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
                 : web::ErrorCode::kFailed;
         sendAck(*client, request.reqId, error);
     } else {
-        auto &out = rt_->klinkEncodeFrame_->data;
+        auto &out = rt_->klinkEncodeFrame->data;
         const size_t len = web_cfg::buildMountsAckFrame(request.reqId, result.mounts, out);
         if (len == 0U) {
             sendAck(*client, request.reqId, web::ErrorCode::kFailed);
@@ -727,16 +727,16 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
             return;
         }
     }
-    rt_->tableRequest_ = {};
+    rt_->tableRequest = {};
 }
 
 void WebModule::sendDiag(ClientSlot &client, const web::Request &req) noexcept
 {
-    if (rt_->txMailbox_.freeSlots() <= kTxReservedCtrlSlots) {
+    if (rt_->txMailbox.freeSlots() <= kTxReservedCtrlSlots) {
         sendAck(client, req.id, web::ErrorCode::kBusy);
         return;
     }
-    auto &encodeBuf = rt_->klinkEncodeFrame_->data;
+    auto &encodeBuf = rt_->klinkEncodeFrame->data;
     const auto &arena = ctx().bootArena;
     const size_t len = web_cfg::buildDiagFrame(
         req.id, req.name, {arena.entries(), arena.totalBytes(), arena.totalActualBytes()},
@@ -763,12 +763,12 @@ void WebModule::handleSetReq(ClientSlot &client, const web::Request &req, uint32
 void WebModule::trackRequest(const ClientSlot &client, uint16_t reqId, settings::Ticket ticket,
                              RequestKind kind, uint32_t nowMs) noexcept
 {
-    rt_->inflight_ = {.ticket = ticket,
-                      .fd = client.fd,
-                      .gen = client.gen,
-                      .reqId = reqId,
-                      .startedMs = nowMs,
-                      .kind = kind};
+    rt_->inflight = {.ticket = ticket,
+                     .fd = client.fd,
+                     .gen = client.gen,
+                     .reqId = reqId,
+                     .startedMs = nowMs,
+                     .kind = kind};
 }
 
 void WebModule::postMaintenance(ClientSlot &client, uint16_t reqId, settings::Owner owner,
@@ -786,13 +786,13 @@ void WebModule::postMaintenance(ClientSlot &client, uint16_t reqId, settings::Ow
 
 void WebModule::pollInflight(uint32_t nowMs) noexcept
 {
-    const auto request = rt_->inflight_;
+    const auto request = rt_->inflight;
     if (request.ticket.seq == 0U) {
         return;
     }
     if (request.kind == RequestKind::kExit && !power::s_power_requests.canScheduleRestart()) {
         ctx().settings.cancel(request.ticket);
-        rt_->inflight_ = {};
+        rt_->inflight = {};
         if (auto *client = findClient(request.fd, request.gen); client != nullptr) {
             sendAck(*client, request.reqId, web::ErrorCode::kBusy);
         }
@@ -817,9 +817,9 @@ void WebModule::pollInflight(uint32_t nowMs) noexcept
     } else if (state != settings::PollState::kDone) {
         error = web::ErrorCode::kFailed;
     }
-    rt_->inflight_ = {};
+    rt_->inflight = {};
     if (request.kind == RequestKind::kExit && error == web::ErrorCode::kNone) {
-        rt_->pendingExit_ = {
+        rt_->pendingExit = {
             .fd = request.fd, .gen = request.gen, .reqId = request.reqId, .local = request.local};
         return;
     }
@@ -844,8 +844,8 @@ bool WebModule::pollCapsPush() noexcept
     const auto caps = ctx().data.gnssCaps.read(version);
     bool more = false;
     size_t len = 0U;
-    auto &buf = rt_->klinkEncodeFrame_->data;
-    for (auto &slot : rt_->clients_) {
+    auto &buf = rt_->klinkEncodeFrame->data;
+    for (auto &slot : rt_->clients) {
         if (!slot.active || slot.syncStage != SyncStage::kReady || slot.capsVersion == version) {
             continue;
         }
@@ -870,10 +870,10 @@ bool WebModule::pollCapsPush() noexcept
 bool WebModule::pollRxFrame(uint32_t nowMs) noexcept
 {
     if (hasPendingCtrlBeforeRx()) {
-        return !rt_->rxMailbox_.empty();
+        return !rt_->rxMailbox.empty();
     }
-    auto &rxFrame = *rt_->klinkRxFrame_;
-    if (!rt_->rxMailbox_.tryPop(rxFrame)) {
+    auto &rxFrame = *rt_->klinkRxFrame;
+    if (!rt_->rxMailbox.tryPop(rxFrame)) {
         return false;
     }
     auto *client = findClient(rxFrame.fd, rxFrame.gen);
@@ -881,35 +881,35 @@ bool WebModule::pollRxFrame(uint32_t nowMs) noexcept
         return true;
     }
     const auto raw = std::span<const char>{rxFrame.data}.first(rxFrame.len);
-    const web::ErrorCode parseErr = web::parseRequest(raw, rt_->parsedReq_);
+    const web::ErrorCode parseErr = web::parseRequest(raw, rt_->parsedReq);
     if (parseErr != web::ErrorCode::kNone) {
-        sendAck(*client, rt_->parsedReq_.id, parseErr);
+        sendAck(*client, rt_->parsedReq.id, parseErr);
         return true;
     }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    if ((rt_->parsedReq_.type == web::RequestType::kSet ||
-         rt_->parsedReq_.type == web::RequestType::kCmd) &&
+    if ((rt_->parsedReq.type == web::RequestType::kSet ||
+         rt_->parsedReq.type == web::RequestType::kCmd) &&
         ota::transferBusy()) {
-        sendAck(*client, rt_->parsedReq_.id, web::ErrorCode::kBusy);
+        sendAck(*client, rt_->parsedReq.id, web::ErrorCode::kBusy);
         return true;
     }
 #endif
-    if (rt_->inflight_.ticket.seq != 0U) {
-        sendAck(*client, rt_->parsedReq_.id, web::ErrorCode::kBusy);
+    if (rt_->inflight.ticket.seq != 0U) {
+        sendAck(*client, rt_->parsedReq.id, web::ErrorCode::kBusy);
         return true;
     }
-    switch (rt_->parsedReq_.type) {
+    switch (rt_->parsedReq.type) {
     case web::RequestType::kUnlock:
-        handleUnlockReq(*client, rt_->parsedReq_);
+        handleUnlockReq(*client, rt_->parsedReq);
         break;
     case web::RequestType::kCmd:
-        handleCmdReq(*client, rt_->parsedReq_, nowMs);
+        handleCmdReq(*client, rt_->parsedReq, nowMs);
         break;
     case web::RequestType::kSet:
-        handleSetReq(*client, rt_->parsedReq_, nowMs);
+        handleSetReq(*client, rt_->parsedReq, nowMs);
         break;
     default:
-        sendAck(*client, rt_->parsedReq_.id, web::ErrorCode::kBadJson);
+        sendAck(*client, rt_->parsedReq.id, web::ErrorCode::kBadJson);
         break;
     }
     return true;
@@ -917,14 +917,14 @@ bool WebModule::pollRxFrame(uint32_t nowMs) noexcept
 
 void WebModule::pollStatusPush(uint32_t nowMs, bool forceNow) noexcept
 {
-    if (!forceNow && ((nowMs - rt_->lastStatusMs_) < kStatusPeriodMs)) {
+    if (!forceNow && ((nowMs - rt_->lastStatusMs) < kStatusPeriodMs)) {
         return;
     }
     if (!forceNow) {
-        rt_->lastStatusMs_ = nowMs;
+        rt_->lastStatusMs = nowMs;
     }
     bool anyReady = false;
-    for (const auto &slot : rt_->clients_) {
+    for (const auto &slot : rt_->clients) {
         if (slot.active && (slot.syncStage == SyncStage::kReady)) {
             anyReady = true;
             break;
@@ -934,17 +934,17 @@ void WebModule::pollStatusPush(uint32_t nowMs, bool forceNow) noexcept
         return;
     }
     const auto cur = sampleStatus(nowMs);
-    auto &encodeBuf = rt_->klinkEncodeFrame_->data;
-    const size_t first = rt_->nextStatusClient_;
-    for (size_t offset = 0U; offset < rt_->clients_.size(); ++offset) {
-        const size_t index = (first + offset) % rt_->clients_.size();
-        auto &slot = rt_->clients_[index];
+    auto &encodeBuf = rt_->klinkEncodeFrame->data;
+    const size_t first = rt_->nextStatusClient;
+    for (size_t offset = 0U; offset < rt_->clients.size(); ++offset) {
+        const size_t index = (first + offset) % rt_->clients.size();
+        auto &slot = rt_->clients[index];
         if (!slot.active || (slot.syncStage != SyncStage::kReady)) {
             continue;
         }
         // 为 ack/config/bye 预留发送槽位，防止 1 Hz 状态推送挤占必达响应。
-        if (rt_->txMailbox_.freeSlots() <= kTxReservedCtrlSlots) {
-            rt_->nextStatusClient_ = index; // 下次从本轮未能推送的客户端开始。
+        if (rt_->txMailbox.freeSlots() <= kTxReservedCtrlSlots) {
+            rt_->nextStatusClient = index; // 下次从本轮未能推送的客户端开始。
             break;
         }
         const web_cfg::StatusSnapshot *prev = slot.hasLastStatus ? &slot.lastStatus : nullptr;
@@ -965,18 +965,18 @@ bool WebModule::pollIdleExit(uint32_t nowMs) noexcept
     if (ota::transferBusy()) {
         return false;
     }
-    if (rt_->otaIdleReset_.exchange(false, std::memory_order_acq_rel)) {
+    if (rt_->otaIdleReset.exchange(false, std::memory_order_acq_rel)) {
         nowMs = rtos::nowMs();
-        rt_->idleTimer_.start(nowMs,
-                              static_cast<uint32_t>(CONFIG_RTK_WIFI_IDLE_EXIT_S) * kMsPerSecond);
+        rt_->idleTimer.start(nowMs,
+                             static_cast<uint32_t>(CONFIG_RTK_WIFI_IDLE_EXIT_S) * kMsPerSecond);
     }
 #endif
-    if (rt_->pendingReboot_ != RebootKind::kNone || rt_->pendingExit_.fd >= 0) {
+    if (rt_->pendingReboot != RebootKind::kNone || rt_->pendingExit.fd >= 0) {
         return false;
     }
-    const uint32_t staSnap = rt_->staState_.load(std::memory_order_acquire);
+    const uint32_t staSnap = rt_->staState.load(std::memory_order_acquire);
     const uint32_t actSeq = web_cfg::staStateSeq(staSnap);
-    if (!rt_->idleTimer_.tick(web_cfg::staStateCount(staSnap), actSeq, nowMs)) {
+    if (!rt_->idleTimer.tick(web_cfg::staStateCount(staSnap), actSeq, nowMs)) {
         return false;
     }
     traceWeb(WebTrace::kIdleTrigger, static_cast<uint32_t>(CONFIG_RTK_WIFI_IDLE_EXIT_S), actSeq);
@@ -986,13 +986,13 @@ bool WebModule::pollIdleExit(uint32_t nowMs) noexcept
 
 bool WebModule::poll(uint32_t nowMs) noexcept
 {
-    if ((rt_ == nullptr) || !rt_->initialized_) {
+    if ((rt_ == nullptr) || !rt_->initialized) {
         return false;
     }
     commitPendingExit(nowMs);
     schedulePowerMode();
-    if (rt_->powerPauseRequested_.load(std::memory_order_acquire) ||
-        rt_->powerPaused_.load(std::memory_order_acquire)) {
+    if (rt_->powerPauseRequested.load(std::memory_order_acquire) ||
+        rt_->powerPaused.load(std::memory_order_acquire)) {
         return false;
     }
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
@@ -1001,12 +1001,12 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     constexpr bool dnsMore = false;
 #endif
     drainCtrlEvents();
-    if (!rt_->txMailbox_.empty() && !rt_->txWorkQueued_.load(std::memory_order_acquire)) {
+    if (!rt_->txMailbox.empty() && !rt_->txWorkQueued.load(std::memory_order_acquire)) {
         scheduleTxDrain();
     }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    if (rt_->pendingReboot_ == RebootKind::kNone &&
-        rt_->otaRebootRequested_.exchange(false, std::memory_order_acq_rel)) {
+    if (rt_->pendingReboot == RebootKind::kNone &&
+        rt_->otaRebootRequested.exchange(false, std::memory_order_acq_rel)) {
         // 从观察到应答完成后开始计时，同一轮检查也使用这个时刻。
         nowMs = rtos::nowMs();
         scheduleReboot(RebootKind::kOta, {}, nowMs);
@@ -1019,8 +1019,8 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     pollInflight(nowMs);
     pollTableRequest(nowMs);
     const uint32_t configRev = ctx().data.configRev.load(std::memory_order_acquire);
-    if (rt_->configVersion_ != configRev) {
-        rt_->configVersion_ = configRev;
+    if (rt_->configVersion != configRev) {
+        rt_->configVersion = configRev;
         broadcastConfig();
     }
     const bool syncMore = pollInitialSync(nowMs);
@@ -1032,7 +1032,7 @@ bool WebModule::poll(uint32_t nowMs) noexcept
         return false;
     }
     return dnsMore || deliveryPending || syncMore || capsPending ||
-           (rxConsumed && !rt_->rxMailbox_.empty());
+           (rxConsumed && !rt_->rxMailbox.empty());
 }
 
 } // namespace app

@@ -460,7 +460,7 @@ private:
 fw::Status WebModule::bindOtaStorage(std::span<std::byte> buffer) noexcept
 {
     static_assert(web_ota::kBufferBytes >= sizeof(esp_app_desc_t));
-    if ((rt_ == nullptr) || rt_->initialized_ || rt_->httpd_ != nullptr) {
+    if ((rt_ == nullptr) || rt_->initialized || rt_->httpd != nullptr) {
         return fw::Status::kInvalidState;
     }
     // 只检查地址的数值对齐，工作区可安全构造 SDK 描述符。
@@ -469,7 +469,7 @@ fw::Status WebModule::bindOtaStorage(std::span<std::byte> buffer) noexcept
     if (buffer.size() != web_ota::kBufferBytes || address % alignof(esp_app_desc_t) != 0U) {
         return fw::Status::kInvalidArg;
     }
-    rt_->otaBuffer_ = buffer;
+    rt_->otaBuffer = buffer;
     return fw::Status::kOk;
 }
 
@@ -490,22 +490,22 @@ esp_err_t WebModule::registerOtaHandlers() noexcept
     auto rollback = upload;
     rollback.uri = "/ota/rollback";
     rollback.handler = &WebModule::handleOtaRollback;
-    esp_err_t err = httpd_register_uri_handler(rt_->httpd_, &info);
+    esp_err_t err = httpd_register_uri_handler(rt_->httpd, &info);
     if (err == ESP_OK) {
-        err = httpd_register_uri_handler(rt_->httpd_, &upload);
+        err = httpd_register_uri_handler(rt_->httpd, &upload);
     }
-    return err == ESP_OK ? httpd_register_uri_handler(rt_->httpd_, &rollback) : err;
+    return err == ESP_OK ? httpd_register_uri_handler(rt_->httpd, &rollback) : err;
 }
 
 esp_err_t WebModule::handleOtaInfo(httpd_req_t *req) noexcept
 {
     // user_ctx 原样指向注册时的 WebModule；运行槽由 IDF 返回。
     const auto &self = *static_cast<const WebModule *>(req->user_ctx);
-    auto &out = self.rt_->httpdTxFrame_->data;
+    auto &out = self.rt_->httpdTxFrame->data;
     const auto *running = esp_ota_get_running_partition();
     const auto *other = esp_ota_get_next_update_partition(running);
     const size_t len =
-        running != nullptr ? renderInfo(*running, other, self.rt_->otaBuffer_, out) : 0U;
+        running != nullptr ? renderInfo(*running, other, self.rt_->otaBuffer, out) : 0U;
     if (len == 0U) {
         return sendJson(req, kFlashReply.status, kFlashReply.body);
     }
@@ -517,10 +517,10 @@ esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
     // user_ctx 原样指向注册时的 WebModule。
     auto &self = *static_cast<WebModule *>(req->user_ctx);
     const bool hadStation =
-        web_cfg::staStateCount(self.rt_->staState_.load(std::memory_order_acquire)) != 0U;
-    OtaUploadIo io{req, self.rt_->powerPauseRequested_, self.rt_->staState_, hadStation,
+        web_cfg::staStateCount(self.rt_->staState.load(std::memory_order_acquire)) != 0U;
+    OtaUploadIo io{req, self.rt_->powerPauseRequested, self.rt_->staState, hadStation,
                    self.ctx().data};
-    auto &out = self.rt_->httpdTxFrame_->data;
+    auto &out = self.rt_->httpdTxFrame->data;
     const uint32_t startMs = io.nowMs();
     const auto length = declaredLength(req, out);
     FW_LOGI(fw::TraceCat::kSys, "<ota> upload started size=%llu B",
@@ -530,8 +530,8 @@ esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
         !io.stopRequested() && ota::beginOperation(ota::Operation::kUpload);
     // char 视图用于 HTTP 接收及镜像字节处理，工作区在当前 httpd 回调内独占。
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 可访问字节数组的对象表示。
-    const std::span<char> buffer{reinterpret_cast<char *>(self.rt_->otaBuffer_.data()),
-                                 self.rt_->otaBuffer_.size_bytes()};
+    const std::span<char> buffer{reinterpret_cast<char *>(self.rt_->otaBuffer.data()),
+                                 self.rt_->otaBuffer.size_bytes()};
     const auto result = admitted ? runUpload(req, io, buffer, length, startMs)
                                  : TransferResult{.code = UploadCode::kBusy};
     if (result.code != UploadCode::kOk) {
@@ -549,9 +549,9 @@ esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
                                : sendUpload(req, result, out);
     if (result.code == UploadCode::kOk) {
         // 提交已成功，即使浏览器断开也必须由 kLink 延迟重启。
-        self.rt_->otaRebootRequested_.store(true, std::memory_order_release);
+        self.rt_->otaRebootRequested.store(true, std::memory_order_release);
     } else if (admitted) {
-        self.rt_->otaIdleReset_.store(true, std::memory_order_release);
+        self.rt_->otaIdleReset.store(true, std::memory_order_release);
         ota::endOperation();
     }
     return sent;
@@ -562,7 +562,7 @@ esp_err_t WebModule::handleOtaRollback(httpd_req_t *req) noexcept
     // user_ctx 原样指向注册时的 WebModule。
     auto &self = *static_cast<WebModule *>(req->user_ctx);
     if (self.ctx().bootPhase.load(std::memory_order_acquire) != BootPhase::kRunning ||
-        self.rt_->powerPauseRequested_.load(std::memory_order_acquire)) {
+        self.rt_->powerPauseRequested.load(std::memory_order_acquire)) {
         const auto busy = replyFor(UploadCode::kBusy);
         return sendJson(req, busy.status, busy.body);
     }
@@ -575,11 +575,11 @@ esp_err_t WebModule::handleOtaRollback(httpd_req_t *req) noexcept
     case ota::SwitchResult::kNoValidOther:
         return sendJson(req, "409 Conflict", R"({"ok":false,"err":"no_valid_other"})");
     case ota::SwitchResult::kOk: {
-        auto &out = self.rt_->httpdTxFrame_->data;
+        auto &out = self.rt_->httpdTxFrame->data;
         const auto len = web_ota::renderSuccess(ota::imageText(desc.version), out);
         const auto sent = len != 0U ? sendJson(req, kStatusOk, {out.data(), len}) : ESP_FAIL;
         // 提交已成功，连接中断也沿用上传的延迟重启流程。
-        self.rt_->otaRebootRequested_.store(true, std::memory_order_release);
+        self.rt_->otaRebootRequested.store(true, std::memory_order_release);
         return sent;
     }
     case ota::SwitchResult::kFlash:
