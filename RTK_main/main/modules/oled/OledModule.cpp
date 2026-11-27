@@ -48,6 +48,7 @@ constinit oled::ModalFrame s_modal_frame{};
 constinit oled::AlarmSnapshot s_alarm_snapshot{};
 constinit oled::Marquee s_marquee{};
 constinit oled::NtripView s_ntrip_view{};
+constinit std::array<char, cellular::kIpBytes> s_cellular_ip{};
 constinit board::Sh1106FlushResult s_last_flush{};
 constinit bool s_force_next_flush = false;
 constinit std::optional<uint32_t> s_flush_deadline_ms{};
@@ -223,7 +224,8 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
     net.csq = snap.csq;
     net.pdpUp = snap.pdpUp;
     net.imei = snap.imei;
-    net.ip = snap.ip;
+    s_cellular_ip = snap.ip;
+    net.ip = &s_cellular_ip;
     net_status::maskIccid(snap.iccid, net.maskedIccid);
 }
 

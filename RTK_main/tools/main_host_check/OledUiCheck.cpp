@@ -2142,7 +2142,9 @@ void testNetCellularIpDisplay() noexcept
     UiRenderState state{
         .page = OledPage::kNetCellular, .subSelected = 4U, .subScrollY = 34, .marquee = &marquee};
     renderUi(state, vm, emptyIp);
-    sanitizeCopy("100.120.130.140", vm.net.ip);
+    std::array<char, cellular::kIpBytes> ip{};
+    sanitizeCopy("100.120.130.140", ip);
+    vm.net.ip = &ip;
     renderUi(state, vm, withIp);
     CHECK(std::memcmp(emptyIp, withIp, sizeof(ScreenBuff)) != 0);
     // 宽列表下 IP 框 104 px，15 字符（90 px）完整显示不需滚动；ICCID 行（20 字符=120 px）超宽触发跑马灯。

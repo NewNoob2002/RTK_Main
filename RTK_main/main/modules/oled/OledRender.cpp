@@ -2011,7 +2011,7 @@ void renderNetCellular(Canvas &canvas, const UiRenderState &state, const NetView
                                     static_cast<unsigned>(net.recoveryCount)));
     const auto imei = viewOf(net.imei);
     const auto iccid = viewOf(net.maskedIccid);
-    const auto ip = viewOf(net.ip);
+    const auto ip = net.ip != nullptr ? viewOf(*net.ip) : std::string_view{};
     const std::array<SubListRow, kNetCellularRows> rows{{
         makeRow(nullptr, "4G STATE",
                 cellularIcon(net) == CellularIcon::kSimError ? net_status::simName(net.sim)
@@ -2041,16 +2041,18 @@ void renderNetNtrip(Canvas &canvas, const UiRenderState &state, const NetView &n
     const auto *detail = net.ntrip;
     const auto caster = detail != nullptr ? viewOf(detail->caster) : std::string_view{};
     const auto mount = detail != nullptr ? viewOf(detail->mount) : std::string_view{};
+    const bool error = detail != nullptr && detail->ntripState == cellular::NtripState::kError;
+    const char *label = error ? "NTRIP ERROR" : "NTRIP STATE";
+    const char *session = detail == nullptr ? "--"
+                          : error           ? cellular::ntripErrorName(detail->ntripError)
+                                            : cellular::ntripStateName(detail->ntripState);
     const std::array<SubListRow, kNetNtripRows> rows{{
-        makeRow(nullptr, "NTRIP STATE",
-                detail != nullptr ? cellular::ntripStateName(detail->ntripState) : "--"),
+        makeRow(nullptr, label, session),
         makeRow(nullptr, "SERVER:PORT", caster.empty() ? "--" : caster),
         makeRow(nullptr, "MOUNT", mount.empty() ? "--" : mount),
         makeRow(nullptr, "RTCM RX", detail != nullptr ? viewOf(detail->bytes) : "--"),
         makeRow(nullptr, "AGE",
                 detail != nullptr && detail->age[0] != '\0' ? viewOf(detail->age) : "--"),
-        makeRow(nullptr, "ERROR",
-                detail != nullptr ? cellular::ntripErrorName(detail->ntripError) : "--"),
         makeBackRow(),
     }};
     drawSubList(canvas, state, rows, true);

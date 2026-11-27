@@ -35,7 +35,7 @@ struct NetView {
     bool mqttConnected = false;
     std::array<char, cellular::kImeiBytes> imei{};
     std::array<char, cellular::kIccidBytes> maskedIccid{};
-    std::array<char, cellular::kIpBytes> ip{};
+    const std::array<char, cellular::kIpBytes> *ip = nullptr;
     const NtripView *ntrip = nullptr;
     uint32_t arrowWaitMs = 0U;
     bool ntripRx = false;
