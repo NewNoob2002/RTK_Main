@@ -25,6 +25,14 @@
 6. **展示**：控制台 `ntrip status`（所有档位，密码打码）、DEV 档 `ntrip connect|disconnect|table`；`rtcm stats`（`main/modules/rtcm/RtcmCmds.cpp`）增活动来源与每来源计数。OLED NET→NTRIP 详情：状态、主机:端口、挂载点、字节数、最近数据龄期；定位页 RTCM 来源显示 `NTRIP`/`APP`；4G 图标下行箭头在 NTRIP 收数据时点亮、上行在发 GGA 时点亮（保持 ≥ 200 ms 再熄，避免闪烁过快）。
 7. 文档：phone_protocol 中 0x11/0x12 从“占位”改为实现说明；ADR-0021 若有偏离写报告由我改；PROGRESS 不改。
 
+## 配置接口设计（用户 2026-11-27：实际配置入口是手机导航 App 与网页，控制台只用于调试）
+- **单一来源**：所有 `net.*`/`ntrip.*`/`rtcm.source` 只在 settings 注册表定义一次，access 含 `kPhone | kWeb | kConsole`（`kMqtt` locked）；App 0x12、网页 WS `set`、控制台三条入口都转成同一 `fw::Command` 走同一校验与保存路径（ADR-0017 §2.5），不得各写各的 NVS 或各做各的校验。
+- **组提交**：NTRIP 参数是一组。0x12 一帧带全部字段 → 新增“组写”命令，全部字段先校验、全部通过才一次保存（全有或全无），失败不留半份配置；失败回 `01 00`（成功仍 `01 01`），写入 phone_protocol。网页按字段逐条 `set` → NtripClient 对配置变更做 1 s 合并后再重连，避免改一项断一次。
+- **网页**：`writeDomain` 目前不支持 `KeyKind::kText`（`main/modules/web/WebLogic.cpp:202`）→ 增加 `{"maxLen":N}`；密码类键加 secret 标记：只写，读回 `""` + `"set":true/false`，日志/状态/caps 不出明文。`main/web/ui/app.js` 增“4G / NTRIP”分组（仅 `kCellular` 板型显示）：`net.enable`、`net.apn`、`ntrip.enable/host/port/mount/user/pass/gga_interval`、`rtcm.source`，一键保存（逐条 set、遇错停止并提示）。WiFi 模式下 4G 关闭（ADR-0021 Q4），页面注明“下次蓝牙模式启动生效”，挂载点列表获取在网页置灰；status 组显示最近一次蓝牙模式下的 NTRIP/4G 结果（若无则 `--`）。
+- caps 单帧 ≤ 1 KB（ADR-0017 §2.5）：新增键后实测 caps 长度写进报告；超限则分帧，不得截断。
+- 控制台只做 DEV 调试（`ntrip status|connect|disconnect|table`、`config set`），验收不得依赖控制台完成配置。
+- HIL 用户路径：导航 App 0x12 写入测试 caster → 连上；网页修改挂载点 → 重启回蓝牙模式生效。测试账号由我在 HIL 时提供，**不得写进仓库、测试夹具或日志**（主机测试用假账号）。
+
 ## 不做
 - NTRIP over TLS、NTRIP Rev2 chunked、MQTT/围栏/旧 TCP JSON/ThingsBoard（N3/WP-FENCE）；kMaxPayload 扩大；WiFi STA 来源。
 - 不改冻结协议头；若需改 `Types.hpp` 等冻结文件，只做追加并在报告列出，由我重算 frozen hash。
