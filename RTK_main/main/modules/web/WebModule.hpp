@@ -140,6 +140,7 @@ private:
     enum class SyncStage : uint8_t {
         kReady = 0,
         kSendHello,
+        kSendCellularCaps,
         kSendConfig,
         kSendStatus,
     };
@@ -459,6 +460,8 @@ private:
      * @note 仅 kLink 任务调用，不阻塞。
      */
     [[nodiscard]] bool pollInitialSync(uint32_t nowMs) noexcept;
+    /** @brief 依次同步 hello 与 4G 能力帧。 @param slot: 客户端。 @param[out] out: 帧缓冲。 @retval 是否已通过能力阶段。 */
+    [[nodiscard]] bool syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept;
 
     /**
      * @brief 从 RX 邮箱取出一条帧并按 ws-protocol.md 解析分派

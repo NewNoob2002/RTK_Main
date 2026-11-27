@@ -126,6 +126,11 @@ private:
     [[nodiscard]] bool isGnssEnabled() const noexcept;
 
     Backend backend_{};
+
+public:
+    /** @brief 校验同一组 NTRIP 键后投递一次事务。 @param fields: 待写字段。 @param caller: 身份。 @param[out] out: 异步凭据。 @retval 投递结果。 */
+    [[nodiscard]] Error setNetGroup(std::span<const FieldWrite> fields, Caller caller,
+                                    Ticket &out) noexcept;
 };
 
 } // namespace settings

@@ -232,14 +232,13 @@ void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
                             std::span<uint8_t, kNtripPhoneBytes> out) noexcept
 {
     std::fill(out.begin(), out.end(), 0U);
-    out[0U] = 1U;
     out[kPhoneEnableOfs] = cfg.enable ? 1U : 0U;
     const std::string_view host{cfg.host.data(), strnlen(cfg.host.data(), cfg.host.size())};
     std::array<uint8_t, 4U> ip{};
-    if (writeIpv4Text(host, ip)) {
+    const bool hostIsIp = writeIpv4Text(host, ip) && validPhoneIp(ip);
+    if (hostIsIp) {
         std::copy(ip.begin(), ip.end(), out.begin() + kPhoneIpOfs);
     }
-    const bool hostIsIp = parseIpv4Text(host);
     putField(hostIsIp ? std::string_view{} : host, out, kPhoneDomainOfs, kPhoneDomainLen);
     out[kPhonePortOfs] = static_cast<uint8_t>(static_cast<uint32_t>(cfg.port) & kOctetMax);
     out[kPhonePortOfs + 1U] = static_cast<uint8_t>(static_cast<uint32_t>(cfg.port) >> kBitsPerByte);

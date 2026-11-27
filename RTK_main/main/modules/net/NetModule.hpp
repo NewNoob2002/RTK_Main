@@ -16,6 +16,7 @@
 #include "board/PowerLogic.hpp"
 #include "cellular/AtEngine.hpp"
 #include "cellular/LinkFsm.hpp"
+#include "cellular/NtripClient.hpp"
 #include "cli/Console.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Command.hpp"
@@ -52,6 +53,20 @@ public:
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
         net_store::Saved cfg{};
+        cellular::NtripClient ntrip{};
+        std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
+        std::atomic<bool> tableRequested{false};
+        uint32_t ntripConfigSince = 0U;
+        uint32_t configRev = 0U;
+        uint32_t lastRtcm = 0U;
+        uint32_t lastGga = 0U;
+        bool configPending = false;
+        bool ntripSlot = false;
+        bool tableActive = false;
+        bool manualStop = false;
+        bool txBusy = false;
+        bool requestSent = false;
+        bool ggaSent = false;
         NetMailbox mailbox{};
         NetPowerGate gate{};
         std::array<uint8_t, kRxChunkBytes> rxChunk{};
@@ -226,7 +241,23 @@ public:
         return NetMailbox::forbidden(text);
     }
 
+    /** @brief 触发表查询。 @note 可跨任务调用，合并重复请求。 */
+    void requestTable() noexcept
+    {
+        if (rt_ != nullptr) {
+            rt_->tableRequested.store(true, std::memory_order_release);
+        }
+    }
+
 private:
+    /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+    void pollNtrip(uint32_t nowMs) noexcept;
+    /** @brief 合并设置变更并重启会话。 @param nowMs: 单调毫秒。 @param revision: 快照版本。 @retval 是否可使用新的快照。 @note 仅 kNet。 */
+    [[nodiscard]] bool updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept;
+    /** @brief 停止槽位和当前会话。 @note 仅 kNet。 */
+    void stopNtrip() noexcept;
+    /** @brief 发送请求或门控后的 GGA。 @param nowMs: 单调毫秒。 @param cfg: 当前设置。 @note 仅 kNet。 */
+    void sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noexcept;
     [[nodiscard]] static bool powerHook(void *ctx, bool on) noexcept;
     static bool baudHook(void *ctx, uint32_t baud) noexcept;
     static bool writeHook(void *ctx, std::span<const uint8_t> bytes) noexcept;

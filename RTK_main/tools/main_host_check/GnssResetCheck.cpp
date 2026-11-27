@@ -2065,10 +2065,12 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
         CHECK(s_context->settings.get("net.enable", netVal) && netVal.boolVal);
         CHECK(s_context->settings.get("net.apn", netVal) && netVal.textView() == "cmnet");
         CHECK(s_context->settings.get("net.user", netVal) && netVal.textView() == "u1");
-        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView() == "***");
+        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView().empty() &&
+              netVal.secretSet);
         view.passSet = false;
         s_context->data.netConfig.write(view);
-        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView().empty());
+        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView().empty() &&
+              !netVal.secretSet);
     }
 
     auto runSetting = [&](std::string_view key, std::string_view val, settings::Caller caller,

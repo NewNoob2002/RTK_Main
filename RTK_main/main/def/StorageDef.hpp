@@ -22,6 +22,7 @@ enum class StorageVerb : uint8_t {
     kSetNetApn = 9U,
     kSetNetUser = 10U,
     kSetNetPass = 11U,
+    kSetNtripGroup = 12U,
 };
 
 /** kStore 追踪事件码（ADR-0009）；结果是 fw::Result 的数值，控制台按表解释。 */

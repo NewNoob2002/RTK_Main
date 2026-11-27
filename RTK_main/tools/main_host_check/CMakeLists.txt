@@ -56,7 +56,7 @@ target_include_directories(main_pure PUBLIC
     ${PROJ_ROOT}/components/device_proto/include ${PROJ_ROOT}/components/link_core/include)
 target_include_directories(main_pure PRIVATE ${PROJ_ROOT}/components/link_core/private_include
     ${PROJ_ROOT}/components/cli/include)
-target_link_libraries(main_pure PUBLIC stream_demux)
+target_link_libraries(main_pure PUBLIC stream_demux cellular)
 target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
 enable_testing()
 # 同一真实组合根分别编译两种 Kconfig 分支，产品不增加测试开关或可替换调度框架。
@@ -104,7 +104,7 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence ntrip_migration rtcm_concurrent_sources
             early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1 device_name_unknown)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})

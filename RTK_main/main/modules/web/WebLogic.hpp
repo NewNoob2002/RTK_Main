@@ -13,6 +13,7 @@
 #include "core/Types.hpp"
 #include "settings/Service.hpp"
 #include "def/GnssSubDef.hpp"
+#include "def/NetDef.hpp"
 #include "fw/Command.hpp"
 #include "gnss/Controller.hpp"
 #include "gnss/Types.hpp"
@@ -75,6 +76,8 @@ struct StatusSnapshot {
     DevWebStatus dev{};
     GnssWebStatus gnss{};
     BtWebStatus bt{};
+    LastNetResult net{};
+    bool cellularSupported = false;
 };
 
 /**
@@ -123,6 +126,10 @@ struct StatusSnapshot {
 [[nodiscard]] size_t buildCapsFrame(const settings::Service &service,
                                     const settings::GnssCaps &caps, bool gnssEnabled,
                                     std::span<char> out) noexcept;
+
+/** @brief 构造独立的 4G 能力帧。 @param service: 设置服务。 @param[out] out: 输出。 @retval 帧长，失败时为零。 */
+[[nodiscard]] size_t buildCellularCapsFrame(const settings::Service &service,
+                                            std::span<char> out) noexcept;
 
 /** @brief 映射设置服务错误码。 @param error: 服务状态。 @retval 网页协议错误码。 */
 [[nodiscard]] web::ErrorCode fromSettingsError(settings::Error error) noexcept;

@@ -3117,11 +3117,6 @@ void phoneNvsReadback()
     fw::CommandResult snPnRes{};
     storage.onCommand(snPnCmd, snPnRes);
     CHECK(fw::isOk(snPnRes.status));
-    core::PhoneNtripConfig ntrip{};
-    ntrip[1U] = 1U;
-    ntrip[8U] = 'n';
-    ntrip[108U] = 3U;
-    CHECK(storage.setPhoneNtrip(ntrip, s_clock));
     core::PhoneJsonServerConfig jsonSrv{};
     jsonSrv[0U] = 'j';
     jsonSrv[36U] = 1U;
@@ -3143,9 +3138,8 @@ void phoneNvsReadback()
     CHECK(app::store::writeBlob(app::store::kPhoneSatCfgKey, core::encodeSatTrackConfig(satCfg)) ==
           ESP_OK);
 
-    // 清空内存值后通过 StoreCatalog 重新回读，验证全部 7 个手机键完整持久化。
+    // 清空内存值后通过 StoreCatalog 重新回读，验证全部手机键完整持久化。
     CHECK(storage.setPhoneHeight(core::AntennaHeight{}, s_clock));
-    CHECK(storage.setPhoneNtrip(core::PhoneNtripConfig{}, s_clock));
     CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
     CHECK(storage.setPhoneThingsboard(core::PhoneThingsboardConfig{}, s_clock));
     context.data.gnssSatTrack.write(std::nullopt);
@@ -3156,7 +3150,6 @@ void phoneNvsReadback()
     CHECK(context.data.gnssPppEnabled.read() == true);
     CHECK(context.data.gnssSatTrack.read() == satCfg);
     CHECK(storage.phoneSnPn() == snPn);
-    CHECK(storage.phoneNtrip() == ntrip);
     CHECK(storage.phoneJsonServer() == jsonSrv);
     CHECK(storage.phoneThingsboard() == tb);
 
@@ -3591,6 +3584,102 @@ void netSettingsPersistence()
           std::string_view{view.user.data()} == "u1");
 }
 
+/** @brief 并发提交两个来源，检查单写端只提交完整块。 */
+void rtcmConcurrentSources()
+{
+    using namespace cellular;
+    app::RtcmPipe pipe{};
+    std::array<uint8_t, app::kRtcmPipeBytes> storage{};
+    CHECK(fw::isOk(pipe.bindStorage(storage)));
+    CHECK(fw::isOk(pipe.init()));
+    constexpr size_t kBlockSize = 64U;
+    constexpr size_t kAttempts = 24U;
+    std::array<std::atomic<size_t>, 2U> accepted{};
+    std::counting_semaphore<2> start{0};
+
+    const auto producer = [&](RtcmSource source, RtcmSourceMode mode, size_t index) {
+        const auto tag = static_cast<uint8_t>(index + 1U);
+        std::array<uint8_t, kBlockSize> block{};
+        block.fill(tag);
+        start.acquire();
+        for (size_t i = 0U; i < kAttempts; ++i) {
+            pipe.configureSource(mode, true, 1U);
+            if (pipe.submit(source, block, false, 1U) == app::RtcmPipe::PushResult::kOk) {
+                accepted[index].fetch_add(1U);
+            }
+        }
+    };
+
+    std::thread phone(producer, RtcmSource::kPhone, RtcmSourceMode::kPhone, 0U);
+    std::thread ntrip(producer, RtcmSource::kNtrip, RtcmSourceMode::kNtrip, 1U);
+    start.release(2);
+    phone.join();
+    ntrip.join();
+    std::array<size_t, 2U> received{};
+    std::array<uint8_t, kBlockSize> out{};
+    while (pipe.available() != 0U) {
+        CHECK(pipe.read(out) == out.size());
+        CHECK(out[0] == 1U || out[0] == 2U);
+        CHECK(std::ranges::all_of(out, [&](uint8_t value) { return value == out[0]; }));
+        ++received[out[0] - 1U];
+    }
+    CHECK(received[0] + received[1] != 0U);
+    CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
+}
+
+/** @brief 验证旧组迁移保留原记录，且新记录优先。 */
+void ntripMigration()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context);
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    core::PhoneNtripConfig legacy{};
+    legacy[1U] = 1U;
+    std::memcpy(legacy.data() + 8U, "caster.example", 14U);
+    std::memcpy(legacy.data() + 76U, "fake", 4U);
+    legacy[56U] = 0x35U;
+    legacy[57U] = 0x08U;
+    CHECK(store::writeBlob(store::kPhoneNtripKey, legacy) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    auto cfg = context.data.ntripConfig.read();
+    CHECK(cfg.enable && cfg.port == 2101U && std::string_view{cfg.host.data()} == "caster.example");
+    CHECK(std::string_view{cfg.pass.data()} == "fake");
+    core::PhoneNtripConfig preserved{};
+    size_t used = 0U;
+    CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK);
+    CHECK(used == legacy.size() && preserved == legacy);
+
+    // 直接驱动执行器消费阶段，注入 NVS 错误检查事务全有或全无。
+    NtripPatch patch{};
+    patch.token = 7U;
+    patch.mask = 5U; // enable + port
+    patch.value.port = 2201U;
+    context.data.ntripPatch.write(patch);
+    context.data.ntripToken.store(patch.token);
+    fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
+    std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
+    fw::CommandResult result{};
+    nvs_shim_add_key_fail("ntrip_v1", ESP_FAIL, 0U);
+    context.storage.onCommand(cmd, result);
+    CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == cfg);
+    nvs_shim_clear_key_fail();
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+    cfg = context.data.ntripConfig.read();
+    CHECK(!cfg.enable && cfg.port == 2201U &&
+          std::string_view{cfg.host.data()} == "caster.example");
+
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == cfg);
+    CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK && preserved == legacy);
+}
+
 /**
  * @brief 验证 buildDeviceName 与 deriveSnFromMac 的 P2/E1/unknown、空值、换行与超长边界
  * @note 单线程主机测试，非 ISR。
@@ -3959,6 +4048,10 @@ int main(int argc, const char **raw_args)
         storageStartup();
     } else if (std::strcmp(argv[1], "phone_nvs_readback") == 0) {
         phoneNvsReadback();
+    } else if (std::strcmp(argv[1], "rtcm_concurrent_sources") == 0) {
+        rtcmConcurrentSources();
+    } else if (std::strcmp(argv[1], "ntrip_migration") == 0) {
+        ntripMigration();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
     } else if (std::strcmp(argv[1], "early_config_0") == 0) {

@@ -72,8 +72,9 @@
   let retryTimer = null;
   let hello = {};
   let caps = {};
+  let cellularCaps = {};
   let config = {};
-  const status = { dev: {}, gnss: {}, bt: {} };
+  const status = { dev: {}, gnss: {}, bt: {}, cellular: {} };
   let unlocked = false;
   let reqId = 0;
   const queue = [];
@@ -259,6 +260,7 @@
       { type: "switch", key: "gnss.gga_gate.enabled", label: "Enable gate", hint: "Hold GGA to the phone and NTRIP caster while there is no fix or too few satellites" },
       { type: "stepper", key: "gnss.gga_gate.min_sats", label: "Minimum satellites", hint: "0–40", min: 0, max: 40 }
     ] },
+    { id: "cellular", col: "b", title: "4G / NTRIP", icon: "gnss", items: [{ type: "cellular" }] },
     { id: "dev", col: "b", title: "Device", icon: "dev", badge: () => ["Wi-Fi", ""], items: [
       { type: "kv", rows: [
         ["Board", () => dash(hello.board)], ["Firmware", () => dash(hello.fw)], ["Serial number", () => dash(cfgVal("factory.sn"))],
@@ -525,6 +527,86 @@
     const hex = s.toUpperCase().replace(/[^0-9A-F]/g, "").slice(0, 12);
     return hex.replace(/(..)(?=.)/g, "$1:");
   }
+
+  W.cellular = () => {
+    const controls = [
+      ["net.enable", "Enable 4G", "select"], ["net.apn", "APN", "text"],
+      ["ntrip.enable", "Enable NTRIP", "select"], ["ntrip.host", "Caster host", "text"],
+      ["ntrip.port", "Port", "number"], ["ntrip.mount", "Mountpoint", "text"],
+      ["ntrip.user", "Username", "text"], ["ntrip.pass", "Password", "password"],
+      ["ntrip.gga_interval", "GGA interval (s)", "number"], ["rtcm.source", "RTCM source", "select"]
+    ].map(([key, name, type]) => {
+      const input = type === "select" ? h("select", { "aria-label": name })
+        : h("input", { class: "in", type, autocomplete: "off", "aria-label": name });
+      const item = { key, name, type, input, dirty: false, domain: "" };
+      input.addEventListener("input", () => { item.dirty = true; });
+      item.row = h("label", { class: "row" }, [h("span", { class: "lbl", text: name }), input]);
+      return item;
+    });
+    const save = h("button", { type: "button", class: "btn pri", text: "Save 4G / NTRIP" });
+    const summary = h("p", { class: "hint" });
+    let saving = false;
+    const stop = () => { saving = false; refresh(); };
+    save.addEventListener("click", () => {
+      const edits = controls.filter((c) => c.dirty && has(caps, c.key));
+      if (edits.some((c) => !c.input.checkValidity())) {
+        toast("Enter values within their allowed ranges", "err");
+        return;
+      }
+      if (!edits.length) return;
+      saving = true;
+      const next = (index) => {
+        if (index === edits.length) { toast("4G / NTRIP saved", "ok"); stop(); return; }
+        const c = edits[index];
+        request({ t: "set", key: c.key, value: c.input.value }, {
+          label: c.name,
+          ok: () => { c.dirty = false; if (c.type === "password") c.input.value = ""; next(index + 1); },
+          fail: stop
+        });
+      };
+      next(0);
+    });
+    views.push(() => {
+      const visible = has(caps, "net.enable");
+      const card = byId("card-cellular");
+      if (card) card.hidden = !visible;
+      const off = !ready || leaving || otaUploading || saving;
+      controls.forEach((c) => {
+        const domain = caps[c.key];
+        c.row.hidden = !domain;
+        if (!domain) return;
+        c.input.disabled = off;
+        if (Array.isArray(domain)) {
+          const signature = domain.join(",");
+          if (signature !== c.domain) {
+            c.domain = signature;
+            c.input.replaceChildren(...domain.map((value) => h("option", {
+              value: String(value), text: value === 1 ? "On" : value === 0 ? "Off" : String(value)
+            })));
+          }
+        } else {
+          if (Number.isInteger(domain.maxLen)) c.input.maxLength = domain.maxLen;
+          if (Number.isInteger(domain.min)) { c.input.min = domain.min; c.input.max = domain.max; }
+        }
+        if (!c.dirty) {
+          c.input.value = c.type === "password" ? "" : (val(c.key) ?? "");
+        }
+        if (c.type === "password") {
+          c.input.placeholder = config[c.key]?.set ? "Password set" : "";
+        }
+      });
+      save.disabled = off;
+      const info = status.cellular;
+      summary.textContent = "Last Bluetooth session · 4G " + (info.phase || "--") +
+        " · IP " + (info.ip || "--") + " · NTRIP " + (info.ntrip || "--");
+    });
+    return h("div", null, [
+      ...controls.map((c) => c.row), save,
+      h("button", { type: "button", class: "btn", disabled: true, text: "Fetch mountpoints" }),
+      h("p", { class: "hint", text: "4G is off in Wi-Fi mode. Settings take effect at the next Bluetooth-mode startup." }),
+      summary
+    ]);
+  };
 
   W.whitelist = () => {
     const list = h("ul", { class: "list" });
@@ -912,7 +994,7 @@
 
   // ---------------------------------------------------------------- 请求队列
   function request(payload, o) {
-    if (!ready || leaving || otaUploading) { toast(otaUploading ? "Firmware update in progress, settings are locked" : "Not connected", "err"); return; }
+    if (!ready || leaving || otaUploading) { toast(otaUploading ? "Firmware update in progress, settings are locked" : "Not connected", "err"); if (o.fail) o.fail(); return; }
     if (o.key) optimistic[o.key] = payload.value;
     if (o.btn) o.btn.disabled = true;
     queue.push({ payload, o });
@@ -946,6 +1028,7 @@
         delete optimistic[o.key];
         if (err === "unsupported") unsupported[o.key] = true;
       }
+      if (o.fail) o.fail();
       if (!quiet) toast((o.label ? o.label + ": " : "") + (ERR[err] || "Failed (" + err + ")"), "err");
     } else {
       // 成功：先把值写入本地 config，随后设备推送的 config 帧再覆盖为真值。
@@ -974,6 +1057,7 @@
       case "hello":
         hello = m;
         caps = m.caps || {};
+        cellularCaps = {};
         unlocked = !!m.factory;
         ready = true;
         attempt = 0;
@@ -981,7 +1065,12 @@
         setConn("ok", "Connected");
         break;
       case "caps":
-        caps = m.caps || {};
+        if (m.cellular) {
+          cellularCaps = m.caps || {};
+          caps = { ...caps, ...cellularCaps };
+        } else {
+          caps = { ...(m.caps || {}), ...cellularCaps };
+        }
         Object.keys(unsupported).forEach((key) => delete unsupported[key]);
         break;
       case "config":
@@ -991,7 +1080,7 @@
         break;
       case "status":
         // 只带变化的组；组内缺失字段表示不可得，所以整组替换而不是合并。
-        ["dev", "gnss", "bt"].forEach((g) => { if (m[g] && typeof m[g] === "object") status[g] = m[g]; });
+        ["dev", "gnss", "bt", "cellular"].forEach((g) => { if (m[g] && typeof m[g] === "object") status[g] = m[g]; });
         break;
       case "ack": {
         if (!inflight || m.id !== inflight.payload.id) return; // 迟到的 ack（已超时）忽略

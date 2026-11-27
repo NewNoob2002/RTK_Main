@@ -47,6 +47,7 @@ constinit oled::ModalFrame s_modal_frame{};
 // OLED 单任务独占整帧快照，名称缓冲从刷新热路径栈帧移到静态 DRAM。
 constinit oled::AlarmSnapshot s_alarm_snapshot{};
 constinit oled::Marquee s_marquee{};
+constinit oled::NtripView s_ntrip_view{};
 constinit board::Sh1106FlushResult s_last_flush{};
 constinit bool s_force_next_flush = false;
 constinit std::optional<uint32_t> s_flush_deadline_ms{};
@@ -226,6 +227,41 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
     net_status::maskIccid(snap.iccid, net.maskedIccid);
 }
 
+/** @brief 读取 NTRIP 显示字段与活动提示。 @param data: 数据中心。 @param nowMs: 单调毫秒。 @param[out] net: 显示视图。 */
+[[gnu::noinline]] void collectNtripStatus(const data::DataCenter &data, uint32_t nowMs,
+                                          oled::NetView &net) noexcept
+{
+    const auto status = data.ntripStatus.read();
+    net.ntrip = &s_ntrip_view;
+    auto &view = s_ntrip_view;
+    view.ntripState = status.state;
+    view.ntripError = status.error;
+    net.ntripConnected = status.state == cellular::NtripState::kStreaming;
+    const uint32_t ageMs = nowMs - status.lastDataMs;
+    static_cast<void>(std::snprintf(view.bytes.data(), view.bytes.size(), "%lu B",
+                                    static_cast<unsigned long>(status.bytes)));
+    view.age[0] = '\0';
+    if (status.blocks != 0U) {
+        static_cast<void>(std::snprintf(view.age.data(), view.age.size(), "%lu s",
+                                        static_cast<unsigned long>(ageMs / kMsPerSec)));
+    }
+    constexpr uint32_t kArrowMs = 200U;
+    net.ntripRx = status.blocks != 0U && ageMs < kArrowMs;
+    const uint32_t txAge = nowMs - status.lastGgaMs;
+    net.ntripTx = status.ggaSent && txAge < kArrowMs;
+    if (net.ntripRx || net.ntripTx) {
+        const uint32_t age = std::max(net.ntripRx ? ageMs : 0U, net.ntripTx ? txAge : 0U);
+        net.arrowWaitMs = kArrowMs - age;
+    }
+    const auto cfg = data.ntripConfig.read();
+    view.caster[0] = '\0';
+    if (cfg.host[0] != '\0') {
+        static_cast<void>(std::snprintf(view.caster.data(), view.caster.size(), "%s:%u",
+                                        cfg.host.data(), static_cast<unsigned>(cfg.port)));
+    }
+    view.mount = cfg.mount;
+}
+
 #if RTK_GNSS_ENABLED
 /**
  * @brief 收集 GNSS 定位、UTC 时间与工作模式只读状态到视图模型
@@ -255,9 +291,6 @@ void collectGnssStatus(const AppContext &app, oled::ViewModel &vm) noexcept
     vm.satsUsed = fix.satsUsed;
     vm.hdopX100 = fix.hdopX100;
     vm.diffAgeDs = fix.diffAgeDs;
-    if (fix.valid && fix.diffAgeDs != gnss::kU16Unknown) {
-        vm.diffSource = oled::DiffSource::kPhone; // N1 仅手机 RTCM 路径。
-    }
     vm.hAccCm = fix.hAccCm;
     vm.workModeActive = wm.active;
     vm.workMode = wm.mode;
@@ -341,8 +374,8 @@ struct TaskWake {
 
 } // namespace
 
-[[gnu::noinline]] void OledModule::collectViewModel(uint32_t nowMs,
-                                                    oled::ViewModel &vm) const noexcept
+[[gnu::noinline]] void OledModule::collectBaseViewModel(uint32_t nowMs,
+                                                        oled::ViewModel &vm) const noexcept
 {
     const auto &app = *context_;
     vm.uptimeMs = nowMs;
@@ -367,7 +400,6 @@ struct TaskWake {
 
     collectCommStatus(app, sys, vm);
     collectPowerStatus(app, vm);
-    collectNetStatus(app.data, vm.net);
     s_alarm_snapshot = app.data.oledAlarm.read();
     vm.alarm = &s_alarm_snapshot;
     vm.otaProgress = app.data.otaProgress.read();
@@ -479,6 +511,29 @@ fw::Result OledModule::init() noexcept
     }
     publishStatus(true);
     return fw::Result::kOk;
+}
+
+/** @brief 在独立栈帧填充蜂窝和差分来源显示。 @param data: 数据中心。 @param[out] vm: 显示视图。 */
+[[gnu::noinline]] static void collectNetworkView(const data::DataCenter &data,
+                                                 oled::ViewModel &vm) noexcept
+{
+    collectNetStatus(data, vm.net);
+    if (vm.net.enabled) {
+        collectNtripStatus(data, vm.uptimeMs, vm.net);
+    }
+#if RTK_GNSS_ENABLED
+    if (vm.fixValid && vm.diffAgeDs != gnss::kU16Unknown) {
+        vm.diffSource = data.rtcmSources.read().active == cellular::RtcmSource::kNtrip
+                            ? oled::DiffSource::kNtrip
+                            : oled::DiffSource::kPhone;
+    }
+#endif
+}
+
+void OledModule::collectViewModel(uint32_t nowMs, oled::ViewModel &vm) const noexcept
+{
+    collectBaseViewModel(nowMs, vm);
+    collectNetworkView(context_->data, vm);
 }
 
 /**
@@ -801,6 +856,9 @@ uint32_t OledModule::refreshOnce(uint32_t nowMs, bool forceFull, bool renderFram
     drawFrame(nowMs, vm);
     animating_ = dec.animating || s_marquee.moving();
     dec.nextWaitMs = std::min(dec.nextWaitMs, s_marquee.waitMs());
+    if (vm.net.arrowWaitMs != 0U) {
+        dec.nextWaitMs = std::min(dec.nextWaitMs, vm.net.arrowWaitMs);
+    }
     s_force_next_flush = forceFull;
     if (dec.hasClickDeadline) {
         s_flush_deadline_ms = dec.clickDeadlineMs;

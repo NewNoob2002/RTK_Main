@@ -9,6 +9,8 @@
 #include "core/services/GnssService.hpp"
 #include "def/GnssDef.hpp"
 #include "def/StorageDef.hpp"
+#include "def/NetStatusText.hpp"
+#include "cellular/NtripClient.hpp"
 #include "modules/gnss/GnssCmdPack.hpp"
 #include "web_proto/Writer.hpp"
 
@@ -189,7 +191,7 @@ bool writeSetting(web::JsonWriter &writer, std::string_view key,
     case settings::ValueKind::kBool:
         return writer.writeBool(key, value.boolVal);
     case settings::ValueKind::kString:
-        return writer.writeString(key, value.textView());
+        return writer.writeString(key, value.fullTextView());
     case settings::ValueKind::kBytes:
     default:
         // kBytes 仅用于手机专用键（如 phone.sn_pn），由 buildConfigFrame 的 access::kWeb 过滤排除；
@@ -208,6 +210,13 @@ bool writeDomain(web::JsonWriter &writer, const settings::KeySpec &spec,
         return writer.writeIntArray(spec.name, domain.values());
     case settings::KeyKind::kBool:
         return writer.writeIntArray(spec.name, kBoolean);
+    case settings::KeyKind::kText:
+        return writer.beginNested(spec.name) && writer.writeInt("maxLen", domain.maxValue) &&
+               writer.endNested();
+    case settings::KeyKind::kSource: {
+        constexpr std::array<std::string_view, 3U> kSources{"auto", "phone", "ntrip"};
+        return writer.writeStringArray(spec.name, kSources);
+    }
     case settings::KeyKind::kMac:
     case settings::KeyKind::kSn:
     case settings::KeyKind::kIntRange:
@@ -218,17 +227,32 @@ bool writeDomain(web::JsonWriter &writer, const settings::KeySpec &spec,
     }
 }
 
-/** @brief 写完整 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @retval 是否成功。 */
+/** @brief 写完整 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularOnly: 只写 4G 能力。 @retval 是否成功。 */
 bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
-               const settings::GnssCaps &caps, bool gnssEnabled) noexcept
+               const settings::GnssCaps &caps, bool gnssEnabled, bool cellularOnly = false) noexcept
 {
     bool ok = writer.beginNested("caps");
     service.forEach([&](const settings::KeySpec &spec) noexcept {
-        if (!ok || (spec.access & settings::access::kWeb) == 0U || spec.encode == nullptr) {
+        if (!ok || (spec.access & settings::access::kWeb) == 0U ||
+            (spec.encode == nullptr && spec.owner != settings::Owner::kNet)) {
+            return;
+        }
+        const bool isCellular = spec.id >= settings::KeyId::kNetEnable;
+        if (isCellular != cellularOnly) {
             return;
         }
         settings::Domain domain{};
-        spec.domain(caps, gnssEnabled, domain);
+        if (isCellular) {
+            if (!service.domain(spec.id, domain) || !domain.supported) {
+                return;
+            }
+            settings::Value value{};
+            if (!service.get(spec.id, value)) {
+                return;
+            }
+        } else {
+            spec.domain(caps, gnssEnabled, domain);
+        }
         if (domain.supported) {
             ok = writeDomain(writer, spec, domain);
         }
@@ -285,6 +309,31 @@ size_t buildCapsFrame(const settings::Service &service, const settings::GnssCaps
     return ok ? writer.finish(out) : 0U;
 }
 
+size_t buildCellularCapsFrame(const settings::Service &service, std::span<char> out) noexcept
+{
+    web::JsonWriter writer{};
+    const bool ok = writer.beginObject() && writer.writeString("t", "caps") &&
+                    writer.writeBool("cellular", true) &&
+                    writeCaps(writer, service, {}, false, true) && writer.endObject();
+    return ok ? writer.finish(out) : 0U;
+}
+
+/** @brief 写非门控键配置值。 @param writer: JSON 编码器。 @param spec: 注册表项。 @param value: 快照值。 @retval 是否成功。 */
+static bool writeConfigValue(web::JsonWriter &writer, const settings::KeySpec &spec,
+                             const settings::Value &value) noexcept
+{
+    if (spec.secret) {
+        return writer.beginNested(spec.name) && writer.writeString("value", "") &&
+               writer.writeBool("set", value.secretSet) && writer.endNested();
+    }
+    // v1 将配对与星座开关编码为 0/1。
+    const bool boolAsInt =
+        spec.id == settings::KeyId::kBtPairNext ||
+        (spec.id >= settings::KeyId::kGnssConstGps && spec.id <= settings::KeyId::kGnssConstGal);
+    return boolAsInt ? writer.writeInt(spec.name, value.boolVal ? 1 : 0)
+                     : writeSetting(writer, spec.name, value);
+}
+
 size_t buildConfigFrame(const settings::Service &service, std::span<char> out) noexcept
 {
     web::JsonWriter writer{};
@@ -304,15 +353,7 @@ size_t buildConfigFrame(const settings::Service &service, std::span<char> out) n
             gateOpen = true;
             return;
         }
-        ok = !gateOpen || writer.endNested();
-        if (ok) {
-            // v1 将配对与星座开关编码为整数（0/1），设置服务中的值使用布尔类型。
-            const bool boolAsInt = (spec.id == settings::KeyId::kBtPairNext) ||
-                                   ((spec.id >= settings::KeyId::kGnssConstGps) &&
-                                    (spec.id <= settings::KeyId::kGnssConstGal));
-            ok = boolAsInt ? writer.writeInt(spec.name, value.boolVal ? 1 : 0)
-                           : writeSetting(writer, spec.name, value);
-        }
+        ok = (!gateOpen || writer.endNested()) && writeConfigValue(writer, spec, value);
         gateOpen = false;
     });
     ok = ok && (!gateOpen || writer.endNested()) && writer.endObject();
@@ -325,7 +366,8 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
     const bool sendDev = (prev == nullptr) || (cur.dev != prev->dev);
     const bool sendGnss = (prev == nullptr) || (cur.gnss != prev->gnss);
     const bool sendBt = (prev == nullptr) || (cur.bt != prev->bt);
-    if (!sendDev && !sendGnss && !sendBt) {
+    const bool sendNet = cur.cellularSupported && (prev == nullptr || cur.net != prev->net);
+    if (!sendDev && !sendGnss && !sendBt && !sendNet) {
         return 0U;
     }
     web::JsonWriter writer{};
@@ -338,6 +380,14 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
     }
     if (ok && sendBt) {
         ok = writeBtGroup(writer, cur.bt);
+    }
+    if (ok && sendNet) {
+        const auto &net = cur.net;
+        ok = writer.beginNested("cellular") &&
+             writer.writeString("phase", net.valid ? net_status::phaseName(net.phase) : "--") &&
+             writer.writeString("ntrip", net.valid ? cellular::ntripStateName(net.ntrip) : "--") &&
+             writer.writeString("ip", net.valid && net.ip[0] != '\0' ? net.ip.data() : "--") &&
+             writer.endNested();
     }
     return (ok && writer.endObject()) ? writer.finish(out) : 0U;
 }

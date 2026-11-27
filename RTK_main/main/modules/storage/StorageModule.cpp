@@ -4,6 +4,7 @@
 #include "app/PowerRequests.hpp"
 #include "AppContext.hpp"
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cinttypes>
 #include <cstring>
@@ -301,6 +302,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.phoneHeight.write(phone_height_);
     ctx().data.phonePn.write(phone_pn_);
     publishNetConfig();
+    loadNtripConfig();
     initialized_ = true;
     status_.btPairNext = bt_pair_next_;
     ctx().data.storeStatus.write(status_);
@@ -425,17 +427,6 @@ fw::Result StorageModule::loadPhonePn(void *, std::span<const uint8_t> in) noexc
     return fw::Result::kOk;
 }
 
-fw::Result StorageModule::loadPhoneNtrip(void *, std::span<const uint8_t> in) noexcept
-{
-    if (in.size() != core::kPhoneNtripBytes) {
-        return fw::Result::kInvalidArg;
-    }
-    auto &storage = appContext().storage;
-    std::copy(in.begin(), in.end(), storage.phone_ntrip_.begin());
-    storage.phone_ntrip_state_.known = true;
-    return fw::Result::kOk;
-}
-
 fw::Result StorageModule::loadPhoneJsonSrv(void *, std::span<const uint8_t> in) noexcept
 {
     if (in.size() != core::kPhoneJsonServerBytes) {
@@ -540,7 +531,6 @@ void StorageModule::pollPhoneBlobs(uint32_t nowMs) noexcept
     pollPhoneBlob(store::kPhoneHeightKey, phone_height_, phone_height_state_, nowMs,
                   "antenna height");
     pollPhoneBlob(store::kPhonePnKey, phone_pn_, phone_pn_state_, nowMs, "pn");
-    pollPhoneBlob(store::kPhoneNtripKey, phone_ntrip_, phone_ntrip_state_, nowMs, "ntrip");
     pollPhoneBlob(store::kPhoneJsonSrvKey, phone_json_srv_, phone_json_srv_state_, nowMs,
                   "json server");
     pollPhoneBlob(store::kPhoneTbKey, phone_tb_, phone_tb_state_, nowMs, "thingsboard");
@@ -563,11 +553,6 @@ core::PhoneSnPn StorageModule::phoneSnPn() const noexcept
     std::copy(phone_pn_.begin(), phone_pn_.end(),
               std::span<uint8_t>{out}.subspan(core::kPhoneSnBytes).begin());
     return out;
-}
-
-bool StorageModule::setPhoneNtrip(const core::PhoneNtripConfig &cfg, uint32_t nowMs) noexcept
-{
-    return setPhoneBlob(phone_ntrip_, phone_ntrip_state_, cfg, nowMs);
 }
 
 bool StorageModule::setPhoneJsonServer(const core::PhoneJsonServerConfig &cfg,
@@ -597,7 +582,7 @@ esp_err_t StorageModule::flushWhitelist(uint32_t nowMs) noexcept
 bool StorageModule::hasPendingWrites() const noexcept
 {
     return pending_ || phone_height_state_.pending || phone_pn_state_.pending ||
-           phone_ntrip_state_.pending || phone_json_srv_state_.pending || phone_tb_state_.pending;
+           phone_json_srv_state_.pending || phone_tb_state_.pending;
 }
 
 void StorageModule::expeditePendingWrites() noexcept
@@ -606,7 +591,6 @@ void StorageModule::expeditePendingWrites() noexcept
     attempted_ = false;
     phone_height_state_.retryMs = 0U;
     phone_pn_state_.retryMs = 0U;
-    phone_ntrip_state_.retryMs = 0U;
     phone_json_srv_state_.retryMs = 0U;
     phone_tb_state_.retryMs = 0U;
 }
@@ -640,9 +624,6 @@ void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
     if (phone_pn_state_.pending) {
         appendItem("phone.pn");
     }
-    if (phone_ntrip_state_.pending) {
-        appendItem("phone.ntrip");
-    }
     if (phone_json_srv_state_.pending) {
         appendItem("phone.json_srv");
     }
@@ -656,13 +637,7 @@ void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
 
 void StorageModule::publishSettingsSn() noexcept
 {
-    settings::Value value{.kind = settings::ValueKind::kString};
-    const auto serial = sn();
-    const size_t len = std::min(serial.size(), value.text.size());
-    std::copy_n(serial.begin(), len, value.text.begin());
-    // SN 有效字符数最多 16，能够无损转换。
-    value.textLen = static_cast<uint8_t>(len);
-    ctx().data.settingsSn.write(value);
+    ctx().data.settingsSn.write(sn_);
 }
 
 void StorageModule::saveSn(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -818,6 +793,135 @@ void StorageModule::setHeightCmd(const fw::Command &cmd, fw::CommandResult &resu
         result.status = fw::Result::kBusy;
         return;
     }
+    result.status = fw::Result::kOk;
+}
+
+namespace {
+
+/** 字节格式，各字段以固定宽度落盘，端口小端。 */
+struct NtripRecord {
+    std::array<char, cellular::kNtripHostBytes> host;
+    std::array<char, cellular::kNtripNameBytes> mount;
+    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> user;
+    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> pass;
+    uint8_t portLo;
+    uint8_t portHi;
+    uint8_t enable;
+    uint8_t interval;
+    uint8_t source;
+};
+
+constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
+                                       .key = "ntrip_v1",
+                                       .type = fw::StoreType::kBlob,
+                                       .maxSize = sizeof(NtripRecord),
+                                       .help = "NTRIP settings"};
+
+/** @brief 保存完整记录，以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 */
+esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
+{
+    const NtripRecord record{cfg.host,
+                             cfg.mount,
+                             cfg.user,
+                             cfg.pass,
+                             static_cast<uint8_t>(cfg.port & 255U),
+                             static_cast<uint8_t>(cfg.port >> 8U),
+                             static_cast<uint8_t>(cfg.enable),
+                             cfg.ggaIntervalS,
+                             static_cast<uint8_t>(cfg.source)};
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(NtripRecord)>>(record);
+    return store::writeBlob(kNtripRecordKey, raw);
+}
+
+} // namespace
+
+void StorageModule::loadNtripConfig() noexcept
+{
+    if (!ctx().data.netConfig.read().available || !ctx().bootConfig.userNvsReady ||
+        ctx().bootConfig.safeDefaults) {
+        return;
+    }
+    cellular::NtripConfig cfg{};
+    std::array<uint8_t, sizeof(NtripRecord)> raw{};
+    size_t used = 0U;
+    const auto error = store::readBlob(kNtripRecordKey, raw, used);
+    if (error == ESP_OK && used == raw.size()) {
+        const auto record = std::bit_cast<NtripRecord>(raw);
+        if (record.enable > 1U || record.interval > cellular::kNtripMaxGgaSeconds ||
+            record.source > 2U || (record.portLo == 0U && record.portHi == 0U) ||
+            record.host.back() != '\0' || record.mount.back() != '\0' ||
+            record.user.back() != '\0' || record.pass.back() != '\0') {
+            return;
+        }
+        cfg = {.enable = record.enable != 0U,
+               .host = record.host,
+               .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
+               .mount = record.mount,
+               .user = record.user,
+               .pass = record.pass,
+               .ggaIntervalS = record.interval,
+               .source = static_cast<cellular::RtcmSourceMode>(record.source)};
+    } else if (error == ESP_ERR_NVS_NOT_FOUND) {
+        core::PhoneNtripConfig legacy{};
+        if (store::readBlob(store::kPhoneNtripKey, legacy, used) != ESP_OK ||
+            used != legacy.size() ||
+            cellular::decodeNtripPhoneConfig(legacy, cfg) != cellular::NtripPhoneError::kOk ||
+            saveNtrip(cfg) != ESP_OK) {
+            return; // 原始记录保持，下次启动可重试。
+        }
+    } else {
+        return;
+    }
+    ctx().data.ntripConfig.write(cfg);
+}
+
+void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    auto &data = ctx().data;
+    if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults ||
+        !data.netConfig.read().available || cmd.argLen != sizeof(uint32_t)) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    uint32_t token = 0U;
+    std::memcpy(&token, cmd.args.data(), sizeof(token));
+    const auto patch = data.ntripPatch.read();
+    if (token == 0U || token != patch.token ||
+        token != data.ntripToken.load(std::memory_order_acquire)) {
+        result.status = fw::Result::kTimeout;
+        return;
+    }
+    auto cfg = data.ntripConfig.read();
+    const auto &value = patch.value;
+    if ((patch.mask & 1U) != 0U) {
+        cfg.enable = value.enable;
+    }
+    if ((patch.mask & 2U) != 0U) {
+        cfg.host = value.host;
+    }
+    if ((patch.mask & 4U) != 0U) {
+        cfg.port = value.port;
+    }
+    if ((patch.mask & 8U) != 0U) {
+        cfg.mount = value.mount;
+    }
+    if ((patch.mask & 16U) != 0U) {
+        cfg.user = value.user;
+    }
+    if ((patch.mask & 32U) != 0U) {
+        cfg.pass = value.pass;
+    }
+    if ((patch.mask & 64U) != 0U) {
+        cfg.ggaIntervalS = value.ggaIntervalS;
+    }
+    if ((patch.mask & 128U) != 0U) {
+        cfg.source = value.source;
+    }
+    if (saveNtrip(cfg) != ESP_OK) {
+        result.status = fw::Result::kIoError;
+        return;
+    }
+    data.ntripConfig.write(cfg);
     result.status = fw::Result::kOk;
 }
 
@@ -1013,6 +1117,9 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
+    case StorageVerb::kSetNtripGroup:
+        setNtripGroupCmd(cmd, result);
+        break;
     case StorageVerb::kSetNetEnable:
     case StorageVerb::kSetNetApn:
     case StorageVerb::kSetNetUser:

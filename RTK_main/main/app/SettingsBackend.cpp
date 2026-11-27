@@ -2,6 +2,7 @@
 // 绑定仅启动任务调用。后端操作使用 Slot 和执行器同步机制，非 ISR。
 #include "app/SettingsBackend.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 
@@ -60,7 +61,7 @@ AppContext &context(void *ctx) noexcept
 /** @brief 查找归属模块的执行器。 @param ctx: 应用上下文。 @param owner: 归属。 @retval 目标执行器或 nullptr。 */
 rtos::Executor *executorFor(const AppContext &ctx, Owner owner) noexcept
 {
-    if (owner == Owner::kStorage) {
+    if (owner == Owner::kStorage || owner == Owner::kNet) {
         return ctx.linkExecutor;
     }
 #if RTK_GNSS_ENABLED
@@ -69,6 +70,15 @@ rtos::Executor *executorFor(const AppContext &ctx, Owner owner) noexcept
     }
 #endif
     return nullptr;
+}
+
+/** @brief 释放组写暂存。 @param ctx: 应用上下文。 @param ticket: 完成或取消凭据。 */
+void releasePayload(AppContext &ctx, const settings::Ticket &ticket) noexcept
+{
+    if (ticket.payloadToken != 0U) {
+        uint32_t token = ticket.payloadToken;
+        static_cast<void>(ctx.data.ntripToken.compare_exchange_strong(token, 0U));
+    }
 }
 
 /** @brief 读设置操作结果。 @param ctx: 后端。 @param ticket: 请求凭据。 @param[out] out: 命令结果。 @retval 完成状态。 */
@@ -83,8 +93,10 @@ settings::PollState pollSetting(void *ctx, const settings::Ticket &ticket,
     case rtos::PollState::kPending:
         return settings::PollState::kPending;
     case rtos::PollState::kDone:
+        releasePayload(context(ctx), ticket);
         return settings::PollState::kDone;
     case rtos::PollState::kCancelled:
+        releasePayload(context(ctx), ticket);
         return settings::PollState::kCancelled;
     case rtos::PollState::kInvalid:
     default:
@@ -97,6 +109,7 @@ void cancelSetting(void *ctx, const settings::Ticket &ticket) noexcept
 {
     if (auto *executor = executorFor(context(ctx), ticket.owner); executor != nullptr) {
         executor->cancel({ticket.seq, ticket.slot});
+        releasePayload(context(ctx), ticket);
     }
 }
 
@@ -240,9 +253,9 @@ bool getExtendedSetting(const data::DataCenter &data, KeyId key, Value &out) noe
         const auto sn = data.settingsSn.read();
         const auto pn = data.phonePn.read();
         out = {.kind = ValueKind::kBytes};
-        const size_t snLen = std::min(static_cast<size_t>(sn.textLen), core::kPhoneSnBytes);
+        const size_t snLen = strnlen(sn.data(), core::kPhoneSnBytes);
         if (snLen > 0U) {
-            std::memcpy(out.text.data(), sn.text.data(), snLen);
+            std::memcpy(out.text.data(), sn.data(), snLen);
         }
         std::memcpy(std::span{out.text}.subspan(core::kPhoneSnBytes).data(), pn.data(), pn.size());
         // kPhoneSnPnBytes 固定为 32，缩窄到 uint8_t 无损。
@@ -270,9 +283,14 @@ template <size_t N> void setText(const std::array<char, N> &src, Value &out) noe
 {
     out = {.kind = ValueKind::kString};
     const std::string_view view{src.data(), strnlen(src.data(), src.size())};
-    const size_t len = std::min(view.size(), out.text.size());
-    std::copy_n(view.begin(), len, out.text.begin());
-    out.textLen = static_cast<uint8_t>(len);
+    const size_t len = view.size();
+    if (len > out.text.size()) {
+        std::copy_n(view.begin(), len, out.longText.begin());
+        out.longTextLen = static_cast<uint8_t>(len);
+    } else {
+        std::copy_n(view.begin(), len, out.text.begin());
+        out.textLen = static_cast<uint8_t>(len);
+    }
 }
 
 /**
@@ -295,21 +313,63 @@ bool getNetSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
     case KeyId::kNetUser:
         setText(view.user, out);
         return true;
-    default: // kNetPass：明文永不回显，已设置返回 "***"，未设置返回空串
-        out = {.kind = ValueKind::kString};
-        if (view.passSet) {
-            constexpr std::string_view kMask = "***";
-            std::copy(kMask.begin(), kMask.end(), out.text.begin());
-            out.textLen = static_cast<uint8_t>(kMask.size());
-        }
+    default:
+        out = {.kind = ValueKind::kString, .secretSet = view.passSet};
         return true;
     }
+}
+
+/** @brief 读取已提交设置，密码只返回设置状态。 @param data: 共享主题。 @param key: 键。 @param[out] out: 快照。 @retval 是否有该值。 */
+bool getNtripSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
+{
+    const auto cfg = data.ntripConfig.read();
+    switch (key) {
+    case KeyId::kNtripEnable:
+        out = {.kind = ValueKind::kBool, .boolVal = cfg.enable};
+        break;
+    case KeyId::kNtripHost:
+        setText(cfg.host, out);
+        break;
+    case KeyId::kNtripPort:
+        out = {.number = cfg.port};
+        break;
+    case KeyId::kNtripMount:
+        setText(cfg.mount, out);
+        break;
+    case KeyId::kNtripUser:
+        setText(cfg.user, out);
+        break;
+    case KeyId::kNtripPass:
+        out = {.kind = ValueKind::kString, .secretSet = cfg.pass[0] != '\0'};
+        break;
+    case KeyId::kNtripGga:
+        out = {.number = cfg.ggaIntervalS};
+        break;
+    case KeyId::kRtcmSource: {
+        constexpr std::array kNames{"auto", "phone", "ntrip"};
+        const std::string_view name = kNames[static_cast<size_t>(cfg.source)];
+        out = {.kind = ValueKind::kString};
+        std::copy(name.begin(), name.end(), out.text.begin());
+        out.textLen = static_cast<uint8_t>(name.size());
+        break;
+    }
+    default:
+        return false;
+    }
+    return true;
 }
 
 /** @brief 从已发布快照读取当前配置值。 @param ctx: 后端。 @param key: 键编号。 @param[out] out: 值。 @retval 是否提供该值。 */
 bool getSetting(void *ctx, KeyId key, Value &out) noexcept
 {
     const auto &data = context(ctx).data;
+    if (key >= KeyId::kNetEnable) {
+        if (!data.netConfig.read().available) {
+            return false;
+        }
+        return key <= KeyId::kNetPass ? getNetSetting(data, key, out)
+                                      : getNtripSetting(data, key, out);
+    }
     switch (key) {
     case KeyId::kGnssRate:
         // 配置定位频率最大为 20 Hz。
@@ -333,14 +393,8 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
         out = {.kind = ValueKind::kBool, .boolVal = data.storeStatus.read().btPairNext};
         return true;
     case KeyId::kFactorySn:
-        out = data.settingsSn.read();
-        out.kind = ValueKind::kString;
+        setText(data.settingsSn.read(), out);
         return true;
-    case KeyId::kNetEnable:
-    case KeyId::kNetApn:
-    case KeyId::kNetUser:
-    case KeyId::kNetPass:
-        return getNetSetting(data, key, out);
     case KeyId::kGnssPpp:
     case KeyId::kGnssSatTrack:
     case KeyId::kPhoneHeight:
@@ -398,7 +452,7 @@ fw::Result postSettingCommand(void *ctx, Owner owner, const fw::Command &cmd, Ca
         return fw::Result::kNotSupported;
     }
     auto queued = cmd;
-    queued.target = id(owner == Owner::kStorage ? ModuleKind::kStorage : ModuleKind::kGnss);
+    queued.target = id(owner == Owner::kGnss ? ModuleKind::kGnss : ModuleKind::kStorage);
     rtos::Ticket ticket{};
     // 上面的静态断言保证调用方枚举的对应关系。
     const auto result = executor->post(queued, static_cast<rtos::Caller>(caller), ticket);
@@ -408,6 +462,85 @@ fw::Result postSettingCommand(void *ctx, Owner owner, const fw::Command &cmd, Ca
     return result;
 }
 
+namespace {
+
+/** @brief 填充已由注册表校验的事务字段。 @param field: 规范文本。 @param[out] patch: 事务。 */
+void stageField(const settings::FieldWrite &field, NtripPatch &patch) noexcept
+{
+    const unsigned index =
+        static_cast<unsigned>(field.id) - static_cast<unsigned>(KeyId::kNtripEnable);
+    patch.mask |= static_cast<uint8_t>(1U << index); // 注册表保证索引 0..7。
+    const auto text = field.value;
+    auto &v = patch.value;
+    switch (field.id) {
+    case KeyId::kNtripEnable:
+        v.enable = text == "1" || text == "true";
+        break;
+    case KeyId::kNtripHost:
+        std::copy(text.begin(), text.end(), v.host.begin());
+        break;
+    case KeyId::kNtripMount:
+        std::copy(text.begin(), text.end(), v.mount.begin());
+        break;
+    case KeyId::kNtripUser:
+        std::copy(text.begin(), text.end(), v.user.begin());
+        break;
+    case KeyId::kNtripPass:
+        std::copy(text.begin(), text.end(), v.pass.begin());
+        break;
+    case KeyId::kNtripPort:
+        static_cast<void>(std::from_chars(text.begin(), text.end(), v.port));
+        break;
+    case KeyId::kNtripGga:
+        static_cast<void>(std::from_chars(text.begin(), text.end(), v.ggaIntervalS));
+        break;
+    case KeyId::kRtcmSource:
+        v.source = text == "ntrip"   ? cellular::RtcmSourceMode::kNtrip
+                   : text == "phone" ? cellular::RtcmSourceMode::kPhone
+                                     : cellular::RtcmSourceMode::kAuto;
+        break;
+    default:
+        break;
+    }
+}
+
+/** @brief 暂存组写并经设置总线提交一条命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
+fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
+                        settings::Ticket &out) noexcept
+{
+    auto &data = context(ctx).data;
+    NtripPatch patch{};
+    patch.token = data.ntripNextToken.fetch_add(1U);
+    if (patch.token == 0U) {
+        patch.token = data.ntripNextToken.fetch_add(1U);
+    }
+    uint32_t vacant = 0U;
+    if (!data.ntripToken.compare_exchange_strong(vacant, patch.token)) {
+        return fw::Result::kBusy;
+    }
+    for (const auto &field : fields) {
+        stageField(field, patch);
+    }
+    data.ntripPatch.write(patch);
+    fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
+    std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
+    const auto status = postSettingCommand(ctx, Owner::kNet, cmd, caller, out);
+    if (fw::isOk(status)) {
+        out.payloadToken = patch.token;
+    } else {
+        data.ntripToken.store(0U);
+    }
+    return status;
+}
+
+/** @brief 查询板型是否有 4G。 @param ctx: 后端。 @retval 4G 能力。 */
+bool hasCellular(void *ctx) noexcept
+{
+    return context(ctx).data.netConfig.read().available;
+}
+
+} // namespace
+
 void bindSettings(AppContext &ctx) noexcept
 {
     ctx.settings.bindBackend({.ctx = &ctx,
@@ -416,7 +549,9 @@ void bindSettings(AppContext &ctx) noexcept
                               .cancel = &cancelSetting,
                               .get = &getSetting,
                               .gnssCaps = &readCaps,
-                              .gnssEnabled = &gnssEnabled});
+                              .gnssEnabled = &gnssEnabled,
+                              .postNetGroup = &postNetGroup,
+                              .hasCellular = &hasCellular});
 }
 
 } // namespace app

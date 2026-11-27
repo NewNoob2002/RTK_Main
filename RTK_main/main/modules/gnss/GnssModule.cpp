@@ -533,6 +533,7 @@ void GnssModule::publishStatus(uint32_t nowMs) noexcept
     st.demuxUnknown = dstats.unknownBytes;
     st.demuxResyncs = dstats.resyncs;
     st.pipe = ctx().rtcmPipe.stats();
+    ctx().data.rtcmSources.write(ctx().rtcmPipe.sourceStats(nowMs));
 
     ctx().data.gnssRateHz.store(ensureRoverCfg().rateHz, std::memory_order_release);
     ctx().data.gnssStatus.write(st);

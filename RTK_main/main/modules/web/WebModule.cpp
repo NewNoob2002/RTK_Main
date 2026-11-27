@@ -198,6 +198,10 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
 {
     web_cfg::StatusSnapshot snap{};
     snap.dev = sampleDevStatus(ctx().data.systemStatus.read());
+    snap.cellularSupported = ctx().data.netConfig.read().available;
+    if (snap.cellularSupported) {
+        snap.net = lastNetResult();
+    }
 
     const auto link = ctx().data.linkStatus.read();
     snap.bt.whitelistCount = std::min(link.whitelistCount, kMaxAlarms);
@@ -317,6 +321,37 @@ bool WebModule::hasPendingAckOrBye() const noexcept
     return false;
 }
 
+bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
+{
+    if (slot.syncStage == SyncStage::kSendHello) {
+        const auto sys = ctx().data.systemStatus.read();
+        const web_cfg::HelloSnapshot hello{
+            .board = board::current().name,
+            .fw = appVersion(),
+            .btName = cstrView(sys.deviceName),
+            .console = kConsoleProfileName,
+            .factoryUnlocked = slot.unlocked,
+        };
+        uint32_t version = 0U;
+        const auto caps = ctx().data.gnssCaps.read(version);
+        const size_t len = web_cfg::buildHelloFrame(hello, ctx().settings, caps, caps.enabled, out);
+        if (len == 0U || !enqueueTx(slot.fd, slot.gen, out.first(len))) {
+            return false;
+        }
+        slot.syncStage = ctx().data.netConfig.read().available ? SyncStage::kSendCellularCaps
+                                                               : SyncStage::kSendConfig;
+        slot.capsVersion = version;
+    }
+    if (slot.syncStage == SyncStage::kSendCellularCaps) {
+        const size_t len = web_cfg::buildCellularCapsFrame(ctx().settings, out);
+        if (len == 0U || !enqueueTx(slot.fd, slot.gen, out.first(len))) {
+            return false;
+        }
+        slot.syncStage = SyncStage::kSendConfig;
+    }
+    return true;
+}
+
 bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
 {
     bool morePending = false;
@@ -325,27 +360,9 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
         if (!slot.active || (slot.syncStage == SyncStage::kReady)) {
             continue;
         }
-        if (slot.syncStage == SyncStage::kSendHello) {
-            const auto sys = ctx().data.systemStatus.read();
-            const web_cfg::HelloSnapshot hello{
-                .board = board::current().name,
-                .fw = appVersion(),
-                .btName = cstrView(sys.deviceName),
-                .console = kConsoleProfileName,
-                .factoryUnlocked = slot.unlocked,
-            };
-            uint32_t version = 0U;
-            const auto caps = ctx().data.gnssCaps.read(version);
-            const size_t len =
-                web_cfg::buildHelloFrame(hello, ctx().settings, caps, caps.enabled, encodeBuf);
-            if ((len > 0U) &&
-                enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
-                slot.syncStage = SyncStage::kSendConfig;
-                slot.capsVersion = version;
-            } else {
-                morePending = true;
-                continue;
-            }
+        if (!syncCapabilities(slot, encodeBuf)) {
+            morePending = true;
+            continue;
         }
         if (slot.syncStage == SyncStage::kSendConfig) {
             const size_t len = web_cfg::buildConfigFrame(ctx().settings, encodeBuf);
@@ -727,7 +744,8 @@ void WebModule::pollInflight(uint32_t nowMs) noexcept
     if (request.kind == RequestKind::kFreset) {
         scheduleReboot(RebootKind::kFreset, "freset", nowMs);
     } else if (request.kind == RequestKind::kSet &&
-               request.ticket.owner == settings::Owner::kStorage) {
+               (request.ticket.owner == settings::Owner::kStorage ||
+                request.ticket.owner == settings::Owner::kNet)) {
         pollStatusPush(nowMs, true);
     }
 }

@@ -22,6 +22,7 @@
 #include "cli/Out.hpp"
 #include "def/NetStatusText.hpp"
 #include "support/ConsoleSupport.hpp"
+#include "rtos/EspStatus.hpp"
 
 namespace app {
 namespace {
@@ -309,7 +310,51 @@ int cmdNet(void *ctx, int argc, char **argv) noexcept
     return cli::dispatch(netVerbs(), ctx, argc, argv, "status");
 }
 
-constexpr std::array<cli::Cmd, 1U> kNetCmds{{
+/** @brief 打印只读 NTRIP 状态。 @param argc: 参数数量。 @retval 命令状态。 */
+int cmdNtripStatus(void *, int argc, char **) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("usage: ntrip status");
+    }
+    const auto &data = appContext().data;
+    const auto cfg = data.ntripConfig.read();
+    const auto status = data.ntripStatus.read();
+    cli::printKv("state", "%s", cellular::ntripStateName(status.state));
+    cli::printKv("error", "%s", cellular::ntripErrorName(status.error));
+    cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
+    cli::printKv("mount", "%s", cfg.mount.data());
+    cli::printKv("password", "%s", cfg.pass[0] != '\0' ? "***" : "--");
+    cli::printKv("rtcm", "%" PRIu32 " B / %" PRIu32 " blocks", status.bytes, status.blocks);
+    if (status.blocks != 0U) {
+        cli::printKv("age_ms", "%" PRIu32, rtos::nowMs() - status.lastDataMs);
+    }
+    return 0;
+}
+
+/** @brief 发送 DEV NTRIP 命令。 @param argc: 参数数量。 @param argv: 动词。 @retval 命令结果。 */
+template <NetVerb Verb> int cmdNtripControl(void *, int argc, char **argv) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("unexpected arguments");
+    }
+    return postNet(Verb, *argv);
+}
+
+/** @brief 分派 NTRIP 状态与 DEV 动词。 @param ctx: 控制台上下文。 @param argc: 参数数量。 @param argv: 参数。 @retval 命令结果。 */
+int cmdNtrip(void *ctx, int argc, char **argv) noexcept
+{
+    constexpr std::array<cli::Verb, 4U> kVerbs{{
+        {"status", nullptr, "show NTRIP status", &cmdNtripStatus},
+        {"connect", nullptr, "resume configured stream", &cmdNtripControl<NetVerb::kNtripConnect>},
+        {"disconnect", nullptr, "stop stream", &cmdNtripControl<NetVerb::kNtripDisconnect>},
+        {"table", nullptr, "refresh sourcetable", &cmdNtripControl<NetVerb::kNtripTable>},
+    }};
+    const auto verbs =
+        std::span<const cli::Verb>{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 4U : 1U);
+    return cli::dispatch(verbs, ctx, argc, argv, "status");
+}
+
+constexpr std::array<cli::Cmd, 2U> kNetCmds{{
     {"net",
      kConsoleProfile == ConsoleProfile::kDev
          ? "net [status|power <on|off>|reset|at <AT cmd>]: 4G link status and DEV tools"
@@ -317,6 +362,7 @@ constexpr std::array<cli::Cmd, 1U> kNetCmds{{
      kConsoleProfile == ConsoleProfile::kDev ? "[status|power <on|off>|reset|at <AT cmd>]"
                                              : "[status]",
      &cmdNet, nullptr},
+    {"ntrip", "NTRIP connection status", "[status]", &cmdNtrip, nullptr},
 }};
 
 } // namespace

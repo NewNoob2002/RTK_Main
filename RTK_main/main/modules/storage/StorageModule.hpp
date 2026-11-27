@@ -133,15 +133,6 @@ public:
     /** @brief 读取当前 SN 与 PN（[0..15]SN [16..31]PN）。 @retval 32 B 组合字段。 @note 仅 kLink。 */
     [[nodiscard]] core::PhoneSnPn phoneSnPn() const noexcept;
 
-    /** @brief 读取当前 NTRIP 配置（0x12）。 @retval 112 B 配置块。 @note 仅 kLink。 */
-    [[nodiscard]] core::PhoneNtripConfig phoneNtrip() const noexcept
-    {
-        return phone_ntrip_;
-    }
-
-    /** @brief 登记 NTRIP 配置（RAM+NVS 去抖）。 @param cfg: 112 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 @note 仅 kLink。 */
-    [[nodiscard]] bool setPhoneNtrip(const core::PhoneNtripConfig &cfg, uint32_t nowMs) noexcept;
-
     /** @brief 读取当前 JSON 服务器配置（0x32 Nav）。 @retval 42 B 配置块。 @note 仅 kLink。 */
     [[nodiscard]] core::PhoneJsonServerConfig phoneJsonServer() const noexcept
     {
@@ -175,7 +166,6 @@ public:
     [[nodiscard]] static fw::Result loadPhonePn(void *, std::span<const uint8_t> in) noexcept;
 
     /** @brief 从 NVS 恢复 0x12 NTRIP 配置。 @param in: 112 B 配置块。 @retval 加载结果。 @note 仅启动。 */
-    [[nodiscard]] static fw::Result loadPhoneNtrip(void *, std::span<const uint8_t> in) noexcept;
 
     /** @brief 从 NVS 恢复 0x32 JSON 服务器配置。 @param in: 42 B 配置块。 @retval 加载结果。 @note 仅启动。 */
     [[nodiscard]] static fw::Result loadPhoneJsonSrv(void *, std::span<const uint8_t> in) noexcept;
@@ -243,8 +233,6 @@ private:
     DebouncedState phone_height_state_{};
     core::PhonePn phone_pn_{};
     DebouncedState phone_pn_state_{};
-    core::PhoneNtripConfig phone_ntrip_{};
-    DebouncedState phone_ntrip_state_{};
     core::PhoneJsonServerConfig phone_json_srv_{};
     DebouncedState phone_json_srv_state_{};
     core::PhoneThingsboardConfig phone_tb_{};
@@ -348,6 +336,10 @@ private:
     void setNetCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     /** 启动期发布 net.* 只读视图（仅 kCellular 板型）。仅启动前单线程。 */
     void publishNetConfig() noexcept;
+    /** @brief 从新记录恢复设置，缺失时尝试旧记录迁移。 @note 启动期单线程。 */
+    void loadNtripConfig() noexcept;
+    /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
+    void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     /**
      * @brief  同步把当前内存白名单写入 NVS（供 S2 命令与去抖共享）
      * @retval ESP_OK 写入成功

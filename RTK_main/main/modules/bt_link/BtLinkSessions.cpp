@@ -88,9 +88,17 @@ void BtLinkModule::handleRtcmFrame(core::SessionHandle handle,
         return;
     }
 #if RTK_GNSS_ENABLED
-    if (ctx().data.gnssWorkMode.read().active) {
+    const bool base = ctx().data.gnssWorkMode.read().active;
+    const auto pushed =
+        ctx().rtcmPipe.submit(cellular::RtcmSource::kPhone, wire, base, rtos::nowMs());
+    if (pushed == RtcmPipe::PushResult::kMode) {
         ++rtcm_snapshot_.rejectedMode;
         traceRtcm(RtcmTrace::kReject, handle, static_cast<uint32_t>(RtcmReject::kMode),
+                  static_cast<uint32_t>(wire.size()));
+        return;
+    }
+    if (pushed == RtcmPipe::PushResult::kSource) {
+        traceRtcm(RtcmTrace::kReject, handle, static_cast<uint32_t>(RtcmReject::kSource),
                   static_cast<uint32_t>(wire.size()));
         return;
     }
@@ -108,7 +116,7 @@ void BtLinkModule::handleRtcmFrame(core::SessionHandle handle,
     rtcm_snapshot_.lastMsg = static_cast<uint16_t>(msg);
     traceRtcm(RtcmTrace::kFrame, handle, msg, static_cast<uint32_t>(wire.size()));
 #if RTK_GNSS_ENABLED
-    if (ctx().rtcmPipe.push(wire)) {
+    if (pushed == RtcmPipe::PushResult::kOk) {
         ++rtcm_snapshot_.pipeAcceptedFrames;
         rtcm_snapshot_.pipeAcceptedBytes += static_cast<uint32_t>(wire.size());
     } else {

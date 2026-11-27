@@ -215,42 +215,68 @@ void NetModule::urcHook(void *ctx, std::string_view line) noexcept
     self->rt_->fsm.onUrc(line, rtos::nowMs());
 }
 
-/**
- * @brief 连接打开结果回调（仅记录日志）
- * @param id: 连接编号
- * @param ok: 是否成功
- * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
- */
-void NetModule::connOpened(void * /*ctx*/, uint8_t id, bool ok) noexcept
+/** @brief 接收槽位打开结果。 @param ctx: 模块。 @param id: 槽位。 @param ok: 打开成功。 @note 仅 kNet。 */
+void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
 {
-    FW_LOGI(fw::TraceCat::kSys, "net: conn%u open %s", static_cast<unsigned>(id),
-            ok ? "ok" : "fail");
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
+    if (id == 0U && rt.ntripSlot) {
+        if (ok) {
+            rt.ntrip.opened(rtos::nowMs());
+        } else {
+            rt.ntrip.closed();
+        }
+        rt.requestSent = false;
+    }
 }
 
-/**
- * @brief 连接关闭回调（仅记录日志）
- * @param id: 连接编号
- * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
- */
-void NetModule::connClosed(void * /*ctx*/, uint8_t id) noexcept
+/** @brief 冻结已断开的会话。 @param ctx: 模块。 @param id: 槽位。 @note 仅 kNet。 */
+void NetModule::connClosed(void *ctx, uint8_t id) noexcept
 {
-    FW_LOGI(fw::TraceCat::kSys, "net: conn%u closed", static_cast<unsigned>(id));
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
+    if (id == 0U) {
+        rt.ntrip.closed();
+        rt.txBusy = false;
+    }
 }
 
-/**
- * @brief 连接收包回调（N1 无消费者，丢弃）
- * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
- */
-void NetModule::connData(void * /*ctx*/, uint8_t /*id*/, std::span<const uint8_t> /*data*/) noexcept
+/** @brief 解码响应并向 RTCM 仲裁提交数据块。 @param ctx: 模块。 @param id: 槽位。 @param data: 网络块。 @note 仅 kNet。 */
+void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    // N1 无上层消费者（NTRIP 在后续卡片接入）；数据在此丢弃。
+    const auto &self = *static_cast<NetModule *>(ctx);
+    auto &rt = *self.rt_;
+    if (id != 0U || !rt.ntripSlot || !rt.requestSent) {
+        return;
+    }
+    const uint32_t now = rtos::nowMs();
+    const auto body = rt.ntrip.receive(data, now);
+    if (!body.empty()) {
+        rt.lastRtcm = now;
+#if RTK_GNSS_ENABLED
+        const auto &dc = self.context_->data;
+        static_cast<void>(self.context_->rtcmPipe.submit(cellular::RtcmSource::kNtrip, body,
+                                                         dc.gnssWorkMode.read().active, now));
+#endif
+        auto status = self.context_->data.ntripStatus.read();
+        status.bytes = rt.ntrip.streamBytes();
+        status.blocks = rt.ntrip.streamBlocks();
+        status.lastDataMs = now;
+        status.state = rt.ntrip.state();
+        self.context_->data.ntripStatus.write(status);
+        self.context_->data.uiEvents.notifyWake();
+    }
 }
 
-/**
- * @brief 连接发送完成回调（N1 无消费者）
- * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
- */
-void NetModule::connSendDone(void * /*ctx*/, uint8_t /*id*/, bool /*ok*/) noexcept {}
+/** @brief 释放发送缓冲，发送失败交给 L1。 @param ctx: 模块。 @param id: 槽位。 @param ok: 模块确认。 @note 仅 kNet。 */
+void NetModule::connSendDone(void *ctx, uint8_t id, bool ok) noexcept
+{
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
+    if (id == 0U) {
+        rt.txBusy = false;
+        if (!ok && rt.ntripSlot) {
+            rt.fsm.retryConn(id, rtos::nowMs());
+        }
+    }
+}
 
 /**
  * @brief 控制台 AT 响应行回调转发
@@ -365,6 +391,7 @@ fw::Result NetModule::init() noexcept
     uartPort_ = profile.cellular.uart;
     pwrenGpio_ = profile.cellular.pwrenGpio;
     net_store::load(rt_->cfg);
+    static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
     const fw::Result uartResult = initUart();
     if (!fw::isOk(uartResult)) {
         return uartResult;
@@ -522,6 +549,16 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
         if (!rt_->fsm.requestReset(now)) {
             res.status = fw::Result::kInvalidState;
         }
+        break;
+    case verb(NetVerb::kNtripConnect):
+        rt_->manualStop = false;
+        break;
+    case verb(NetVerb::kNtripDisconnect):
+        rt_->manualStop = true;
+        stopNtrip();
+        break;
+    case verb(NetVerb::kNtripTable):
+        requestTable();
         break;
     default:
         res.status = fw::Result::kNotSupported;
@@ -731,6 +768,144 @@ bool NetModule::drainUart(uint32_t nowMs) noexcept
            last.iccid != next.iccid || last.ip != next.ip;
 }
 
+void NetModule::stopNtrip() noexcept
+{
+    auto &rt = *rt_;
+    if (rt.ntripSlot) {
+        static_cast<void>(rt.fsm.closeConn(0U));
+    }
+    rt.ntripSlot = false;
+    rt.ntrip.stop();
+}
+
+/** @brief 将定长配置字段解释为字符串。 @param field: 保持 NUL 结尾的文本。 @retval 文本视图。 */
+template <size_t N> static std::string_view ntripField(const std::array<char, N> &field) noexcept
+{
+    return {field.data(), strnlen(field.data(), field.size())};
+}
+
+void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noexcept
+{
+    auto &rt = *rt_;
+    if (rt.txBusy || !rt.fsm.connOpen(0U)) {
+        return;
+    }
+    if (!rt.requestSent) {
+        const cellular::NtripRequest request{ntripField(cfg.host),
+                                             ntripField(cfg.mount),
+                                             ntripField(cfg.user),
+                                             ntripField(cfg.pass),
+                                             cfg.port,
+                                             rt.tableActive,
+                                             appVersion()};
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 写入 uint8_t 对象表示。
+        auto *text = reinterpret_cast<char *>(rt.ntripTx.data());
+        const auto chars = std::span{text, rt.ntripTx.size()};
+        const size_t len = cellular::makeNtripRequest(request, chars);
+        if (len != 0U && rt.fsm.sendConn(0U, std::span{rt.ntripTx}.first(len), nowMs)) {
+            rt.txBusy = true;
+            rt.requestSent = true;
+        }
+        return;
+    }
+#if RTK_GNSS_ENABLED
+    auto &data = context_->data;
+    rt.ntrip.noteGga(data.gatedGgaMs.load(std::memory_order_acquire));
+    if (rt.ntrip.ggaDue(nowMs, cfg.ggaIntervalS, data.ggaAllowed())) {
+        constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
+        const auto latest = data.gnssLatest.query(kGga, rt.ntripTx);
+        if (latest.ok && data.ggaAllowed() &&
+            rt.fsm.sendConn(0U, std::span{rt.ntripTx}.first(latest.len), nowMs)) {
+            rt.txBusy = true;
+            rt.ntrip.ggaSent(nowMs);
+            rt.lastGga = nowMs;
+            rt.ggaSent = true;
+            auto status = data.ntripStatus.read();
+            status.lastGgaMs = nowMs;
+            status.ggaSent = true;
+            data.ntripStatus.write(status);
+            data.uiEvents.notifyWake();
+        }
+    }
+#endif
+}
+
+bool NetModule::updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept
+{
+    auto &rt = *rt_;
+    constexpr uint32_t kConfigCoalesceMs = 1000U;
+    if (revision != rt.configRev) {
+        rt.configRev = revision;
+        rt.ntripConfigSince = nowMs;
+        rt.configPending = true;
+    }
+    if (!rt.configPending) {
+        return true;
+    }
+    if (nowMs - rt.ntripConfigSince < kConfigCoalesceMs) {
+        return false;
+    }
+    rt.configPending = false;
+    stopNtrip();
+    rt.tableActive = false;
+    rt.ntrip.connect(false, true, nowMs);
+    rt.ntrip.stop();
+    return true;
+}
+
+void NetModule::pollNtrip(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    auto &data = context_->data;
+    uint32_t revision = 0U;
+    const auto cfg = data.ntripConfig.read(revision);
+    if (!updateNtripConfig(nowMs, revision)) {
+        return;
+    }
+    const bool available = rt.cfg.enable && !rt.devOff && !rt.shutdownStarted &&
+                           context_->radioMode != RadioMode::kWifiConfig;
+#if RTK_GNSS_ENABLED
+    context_->rtcmPipe.configureSource(available ? cfg.source : cellular::RtcmSourceMode::kPhone,
+                                       available && cfg.enable && !rt.manualStop, nowMs);
+#endif
+    if (!available) {
+        stopNtrip();
+        return;
+    }
+    if (rt.tableRequested.exchange(false, std::memory_order_acq_rel) && !rt.tableActive &&
+        cfg.host[0] != '\0') {
+        stopNtrip();
+        rt.tableActive = true;
+    }
+    const bool wantStream =
+        cfg.enable && !rt.manualStop && rt.ntrip.retry() && cfg.mount[0] != '\0';
+    if (!rt.ntripSlot && cfg.host[0] != '\0' && (rt.tableActive || wantStream) &&
+        rt.fsm.openConn(0U, ntripField(cfg.host), cfg.port)) {
+        rt.ntrip.connect(rt.tableActive, false, nowMs);
+        rt.ntripSlot = true;
+        rt.requestSent = false;
+    }
+    if (!rt.ntripSlot) {
+        return;
+    }
+    const bool expired = rt.ntrip.expire(nowMs);
+    const bool error = rt.ntrip.state() == cellular::NtripState::kError;
+    if (rt.tableActive && (rt.ntrip.tableDone() || error)) {
+        if (rt.ntrip.tableDone()) {
+            data.ntripMounts.write(rt.ntrip.mountCache());
+        }
+        stopNtrip();
+        rt.tableActive = false;
+    } else if (error && !rt.ntrip.retry()) {
+        static_cast<void>(rt.fsm.closeConn(0U));
+        rt.ntripSlot = false;
+    } else if (expired || (error && rt.fsm.connOpen(0U))) {
+        rt.fsm.retryConn(0U, nowMs);
+    } else {
+        sendNtrip(nowMs, cfg);
+    }
+}
+
 void NetModule::publishStatus(uint32_t nowMs) noexcept
 {
     Runtime &rt = *rt_;
@@ -747,6 +922,23 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     auto &data = context_->data;
     const bool wakeOled = phaseChanged || displayChanged(data.netStatus.read(), snap);
     data.netStatus.write(snap);
+    const auto prior = data.ntripStatus.read();
+    const NtripStatus ntrip{.bytes = rt.ntrip.streamBytes(),
+                            .blocks = rt.ntrip.streamBlocks(),
+                            .lastDataMs = rt.lastRtcm,
+                            .lastGgaMs = rt.lastGga,
+                            .state = rt.ntrip.state(),
+                            .error = rt.ntrip.error(),
+                            .valid = true,
+                            .ggaSent = rt.ggaSent};
+    data.ntripStatus.write(ntrip);
+    if (!rt.shutdownStarted && phase != cellular::Phase::kOff) {
+        retainNetResult({snap.ip, ntrip.bytes, snap.phase, ntrip.state, true});
+    }
+    if (prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
+        prior.lastGgaMs != ntrip.lastGgaMs) {
+        data.uiEvents.notifyWake();
+    }
     if (wakeOled) {
         data.uiEvents.notifyWake();
     }
@@ -806,6 +998,7 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     const bool backlog = drainUart(nowMs);
     rt.engine.poll(nowMs);
     rt.fsm.poll(nowMs);
+    pollNtrip(nowMs);
     publishStatus(nowMs);
     return backlog;
 }

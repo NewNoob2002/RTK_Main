@@ -266,11 +266,11 @@ void NtripClient::tableLine(std::string_view line, bool overflow) noexcept
     }
     line.remove_prefix(4U);
     const size_t len = std::min({line.find(';'), line.size(), kMaxMountName});
-    const auto name = std::string_view{line.data(), len};
-    if (!name.empty()) {
+    line.remove_suffix(line.size() - len);
+    if (!line.empty()) {
         auto &dst = mounts_.names[mounts_.count++];
         dst.fill('\0');
-        std::copy(name.begin(), name.end(), dst.begin());
+        std::copy(line.begin(), line.end(), dst.begin());
     }
 }
 

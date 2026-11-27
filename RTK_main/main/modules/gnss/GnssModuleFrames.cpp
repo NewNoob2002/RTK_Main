@@ -144,6 +144,8 @@ void GnssModule::publishAppFrame(const demux::Decoder &decoder, std::span<const 
     const auto typeIdx = static_cast<uint8_t>(idx);
     if (!ctx().data.gnssLatest.update(typeIdx, frame)) {
         traceGnssSub(GnssSubTrace::kAppDrop, 2U, typeIdx);
+    } else if (cls == ::gnss::OutputMsg::kGga) {
+        ctx().data.gatedGgaMs.store(now, std::memory_order_release);
     }
     uint32_t activeMask = 0U;
     std::array<uint32_t, data::kGnssAppMsgCount> periodsMs{};

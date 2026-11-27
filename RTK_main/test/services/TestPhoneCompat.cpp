@@ -259,7 +259,8 @@ void testSharedMessagesBothApps()
         ntrip[1U] = 1U;
         ntrip[8U] = 'a';
         ntrip[108U] = 2U;
-        f.expectReply(sender, kNtrip, kSet, std::span{ntrip}.first(10U), kSetRes, kFail);
+        f.expectReply(sender, kNtrip, kSet, std::span{ntrip}.first(10U), kSetRes,
+                      std::array<uint8_t, 2U>{1U, 0U});
         f.expectReply(sender, kNtrip, kSet, ntrip, kSetRes, kOk);
         f.expectReply(sender, kNtrip, kQuery, {}, kQueryRes, ntrip);
 

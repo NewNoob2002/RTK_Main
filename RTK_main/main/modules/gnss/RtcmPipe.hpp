@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 
+#include "cellular/RtcmArbiter.hpp"
 #include "def/GnssDef.hpp"
 #include "def/RtcmDef.hpp"
 #include "freertos/FreeRTOS.h"
@@ -78,44 +79,82 @@ public:
         return buf_.init(storage_, 1U);
     }
 
-    /**
-     * @brief 仅 kLink 调用，非 ISR、非阻塞；剩余空间不足整帧时整帧丢弃、计数并上报 kPipeDrop。
-     * @param frame: 完整帧字节
-     * @retval true 整帧已入管道
-     * @retval false 未初始化、空帧、容量不足或发送不足
-     * @note 仅 kLink 单写者；非 ISR、非阻塞；不足整帧时累计丢弃。
-     */
+    /** @brief 兼容 kLink 的无模式限制写入。 @param frame: 输入。 @retval 是否接受。 */
     [[nodiscard]] bool push(std::span<const uint8_t> frame) noexcept
     {
-        if (!buf_.valid() || frame.empty()) {
-            return false;
+        return submit(cellular::RtcmSource::kPhone, frame, false, 0U) == PushResult::kOk;
+    }
+
+    enum class PushResult : uint8_t { kOk, kCapacity, kSource, kMode };
+
+    /**
+     * @brief 判定来源并原子保留唯一写者位，释放自旋锁后拷贝。
+     * @param source: 来源。 @param frame: 输入块。 @param baseMode: 基站模式。
+     * @param nowMs: 单调毫秒。 @retval 接收或丢弃原因。
+     * @note kLink/kNet 使用，等待时长为零；消费者仍为 kIo。
+     */
+    [[nodiscard]] PushResult submit(cellular::RtcmSource source, std::span<const uint8_t> frame,
+                                    bool baseMode, uint32_t nowMs) noexcept
+    {
+        if (frame.empty()) {
+            return PushResult::kCapacity;
+        }
+        {
+            const CriticalGuard guard(mux_);
+            if (source == cellular::RtcmSource::kNtrip && !baseMode) {
+                arbiter_.noteNtripData(nowMs);
+            }
+            const auto admit = arbiter_.submit(source, frame.size(), baseMode, nowMs);
+            if (admit == cellular::RtcmSubmitResult::kMode) {
+                return PushResult::kMode;
+            }
+            if (admit == cellular::RtcmSubmitResult::kSource) {
+                return PushResult::kSource;
+            }
+            if (!buf_.valid() || writing_) {
+                ++stats_.droppedFrames;
+                stats_.droppedBytes += static_cast<uint32_t>(frame.size());
+                return PushResult::kCapacity;
+            }
+            writing_ = true;
         }
         const size_t avail = buf_.space();
-        if (avail < frame.size()) {
-            {
-                const CriticalGuard guard(mux_);
+        const size_t sent = avail >= frame.size() ? buf_.send(frame, 0U) : 0U;
+        {
+            const CriticalGuard guard(mux_);
+            writing_ = false;
+            if (sent == frame.size()) {
+                ++stats_.pushedFrames;
+                stats_.pushedBytes += static_cast<uint32_t>(sent);
+            } else {
                 ++stats_.droppedFrames;
                 stats_.droppedBytes += static_cast<uint32_t>(frame.size());
             }
-            traceGnss(GnssTrace::kPipeDrop, static_cast<uint32_t>(frame.size()),
-                      static_cast<uint32_t>(avail));
-            return false;
         }
-        const size_t sent = buf_.send(frame, 0U);
         if (sent != frame.size()) {
-            {
-                const CriticalGuard guard(mux_);
-                ++stats_.droppedFrames;
-                stats_.droppedBytes += static_cast<uint32_t>(frame.size());
-            }
             traceGnss(GnssTrace::kPipeDrop, static_cast<uint32_t>(frame.size()),
                       static_cast<uint32_t>(avail));
-            return false;
+            return PushResult::kCapacity;
         }
+        return PushResult::kOk;
+    }
+
+    /** @brief 更新来源策略。 @param mode: 指定来源。 @param enabled: NTRIP 自动切换门控。 @param nowMs: 单调毫秒。 @note kNet。 */
+    void configureSource(cellular::RtcmSourceMode mode, bool enabled, uint32_t nowMs) noexcept
+    {
         const CriticalGuard guard(mux_);
-        ++stats_.pushedFrames;
-        stats_.pushedBytes += static_cast<uint32_t>(sent);
-        return true;
+        if (mode != arbiter_.mode()) {
+            arbiter_.setMode(mode, nowMs);
+        }
+        arbiter_.setNtripEnabled(enabled);
+        static_cast<void>(arbiter_.update(nowMs));
+    }
+
+    /** @brief 复制仲裁状态。 @param nowMs: 单调毫秒。 @retval 计数和活动来源。 @note 任务线程安全。 */
+    [[nodiscard]] cellular::RtcmArbiterSnapshot sourceStats(uint32_t nowMs) noexcept
+    {
+        const CriticalGuard guard(mux_);
+        return arbiter_.snapshot(nowMs);
     }
 
     /**
@@ -272,6 +311,8 @@ private:
     rtos::BootStreamBuffer buf_{};
     mutable portMUX_TYPE mux_{};
     RtcmPipeStats stats_{};
+    cellular::RtcmArbiter arbiter_{};
+    bool writing_ = false;
     RtcmPipeIoStats io_stats_{};
 };
 

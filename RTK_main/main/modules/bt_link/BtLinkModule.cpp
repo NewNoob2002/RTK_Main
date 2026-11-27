@@ -7,6 +7,7 @@
 #include "app/PowerRequests.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cinttypes>
@@ -198,18 +199,57 @@ size_t BtLinkModule::onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) no
 core::PhoneNtripConfig BtLinkModule::onReadNtrip(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
-    return ((self != nullptr) && (self->context_ != nullptr)) ? self->context_->storage.phoneNtrip()
-                                                              : core::PhoneNtripConfig{};
+    core::PhoneNtripConfig out{};
+    if (self != nullptr && self->context_ != nullptr) {
+        const auto &data = self->context_->data;
+        cellular::encodeNtripPhoneConfig(data.ntripConfig.read(),
+                                         cellular::ntripPhoneStatus(data.ntripStatus.read().state),
+                                         out);
+    }
+    return out;
 }
 
-bool BtLinkModule::onSetNtrip(
-    void *ctx, // NOLINT(misc-const-correctness): PhoneCompatOps 固定为 void *ctx
-    const core::PhoneNtripConfig &cfg, uint32_t nowMs) noexcept
+bool BtLinkModule::onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw, uint32_t) noexcept
+{
+    auto *self = static_cast<BtLinkModule *>(ctx);
+    cellular::NtripConfig cfg{};
+    if (self == nullptr || self->context_ == nullptr || self->ntrip_ticket_.seq != 0U ||
+        cellular::decodeNtripPhoneConfig(raw, cfg) != cellular::NtripPhoneError::kOk) {
+        return false;
+    }
+    constexpr size_t kPortDigits = 5U;
+    std::array<char, kPortDigits> port{};
+    const auto end = std::to_chars(port.begin(), port.end(), cfg.port);
+    using settings::KeyId;
+    const std::array fields{settings::FieldWrite{KeyId::kNtripEnable, cfg.enable ? "1" : "0"},
+                            settings::FieldWrite{KeyId::kNtripHost, cfg.host.data()},
+                            settings::FieldWrite{KeyId::kNtripPort, {port.data(), end.ptr}},
+                            settings::FieldWrite{KeyId::kNtripMount, cfg.mount.data()},
+                            settings::FieldWrite{KeyId::kNtripUser, cfg.user.data()},
+                            settings::FieldWrite{KeyId::kNtripPass, cfg.pass.data()}};
+    return self->context_->settings.setNetGroup(fields, settings::Caller::kPhone,
+                                                self->ntrip_ticket_) == settings::Error::kOk;
+}
+
+std::optional<bool> BtLinkModule::onNtripResult(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
-    const power::SettingAdmission admission;
-    return admission.admitted() && (self != nullptr) && (self->context_ != nullptr) &&
-           self->context_->storage.setPhoneNtrip(cfg, nowMs);
+    return pollTicket(self->context_->settings, self->ntrip_ticket_);
+}
+
+void BtLinkModule::onCancelNtrip(void *ctx) noexcept
+{
+    auto *self = static_cast<BtLinkModule *>(ctx);
+    cancelTicket(self->context_->settings, self->ntrip_ticket_);
+}
+
+size_t BtLinkModule::onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
+{
+    const auto *self = static_cast<BtLinkModule *>(ctx);
+    if (self->context_->net.present()) {
+        self->context_->net.requestTable();
+    }
+    return cellular::encodeNtripMounts(self->context_->data.ntripMounts.read(), out);
 }
 
 core::PhoneJsonServerConfig BtLinkModule::onReadJsonServer(const void *ctx) noexcept
@@ -516,6 +556,9 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .scheduleReset = &BtLinkModule::onScheduleReset,
         .wifiConfigSupported = &BtLinkModule::onWifiConfigSupported,
         .scheduleWifiConfig = &BtLinkModule::onScheduleWifiConfig,
+        .readNtripMounts = &BtLinkModule::onNtripMounts,
+        .ntripResult = &BtLinkModule::onNtripResult,
+        .cancelNtrip = &BtLinkModule::onCancelNtrip,
     };
 }
 
@@ -552,7 +595,7 @@ void BtLinkModule::syncDeviceSn() noexcept
 
 bool BtLinkModule::hasPendingTicket(bool localOnly) const noexcept
 {
-    if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U)) {
+    if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U) || (ntrip_ticket_.seq != 0U)) {
         return true;
     }
     return !localOnly && ((ppp_ticket_.seq != 0U) || (sat_ticket_.seq != 0U));

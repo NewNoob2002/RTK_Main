@@ -125,7 +125,8 @@ void testEncodeQueryRoundTripAndStatus()
 
     std::array<uint8_t, cellular::kNtripPhoneBytes> buf{};
     cellular::encodeNtripPhoneConfig(cfg, 1U, buf);
-    TEST_ASSERT_EQUAL_UINT8(1U, buf[0U]);
+    TEST_ASSERT_EQUAL_UINT8(0U, buf[0U]);
+    TEST_ASSERT_EQUAL_UINT8(1U, buf[1U]);
     TEST_ASSERT_EQUAL_STRING("caster.example", reinterpret_cast<char *>(buf.data() + kDomainOfs));
     TEST_ASSERT_EQUAL_UINT8(0x35U, buf[kPortOfs]); // 2101 = 0x0835 LE
     TEST_ASSERT_EQUAL_UINT8(0x08U, buf[kPortOfs + 1U]);

@@ -6,9 +6,20 @@
 #include <array>
 #include <cstdint>
 
+#include "cellular/NtripTypes.hpp"
 #include "cellular/Types.hpp"
 
 namespace app::oled {
+
+struct NtripView {
+    static constexpr size_t kCasterTextBytes = cellular::kNtripHostBytes + 6U; // ':' + 五位端口
+    std::array<char, kCasterTextBytes> caster{};
+    std::array<char, cellular::kNtripNameBytes> mount{};
+    std::array<char, 16U> bytes{};
+    std::array<char, 16U> age{};
+    cellular::NtripState ntripState = cellular::NtripState::kIdle;
+    cellular::NtripError ntripError = cellular::NtripError::kNone;
+};
 
 struct NetView {
     cellular::Phase phase = cellular::Phase::kOff;
@@ -25,6 +36,10 @@ struct NetView {
     std::array<char, cellular::kImeiBytes> imei{};
     std::array<char, cellular::kIccidBytes> maskedIccid{};
     std::array<char, cellular::kIpBytes> ip{};
+    const NtripView *ntrip = nullptr;
+    uint32_t arrowWaitMs = 0U;
+    bool ntripRx = false;
+    bool ntripTx = false;
 };
 
 inline constexpr uint8_t kSignalBarCount = 4U;

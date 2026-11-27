@@ -208,10 +208,11 @@ int cmdConfigGet(std::span<char *const> args) noexcept
     case settings::ValueKind::kBool:
         cli::outPrintf("%s=%d\n", args[2], value.boolVal ? 1 : 0);
         return 0;
-    case settings::ValueKind::kString:
-        // textLen <= 32，转换为 printf 精度无损。
-        cli::outPrintf("%s=%.*s\n", args[2], static_cast<int>(value.textLen), value.text.data());
+    case settings::ValueKind::kString: {
+        const auto text = value.secretSet ? std::string_view{"***"} : value.fullTextView();
+        cli::outPrintf("%s=%.*s\n", args[2], static_cast<int>(text.size()), text.data());
         return 0;
+    }
     case settings::ValueKind::kBytes: {
         constexpr std::string_view kHex = "0123456789ABCDEF";
         constexpr uint8_t kNibbleMask = 0x0FU;

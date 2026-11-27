@@ -137,6 +137,9 @@ struct PhoneCompatOps {
     bool (*scheduleReset)(void *, bool, bool, uint32_t) noexcept = nullptr;
     bool (*wifiConfigSupported)(const void *) noexcept = nullptr;
     bool (*scheduleWifiConfig)(void *, uint32_t) noexcept = nullptr;
+    size_t (*readNtripMounts)(void *, std::span<uint8_t>) noexcept = nullptr;
+    std::optional<bool> (*ntripResult)(const void *) noexcept = nullptr;
+    void (*cancelNtrip)(void *) noexcept = nullptr;
 };
 
 struct PhoneCompatService {
@@ -145,6 +148,7 @@ struct PhoneCompatService {
     bool satWaiting = false;
     bool heightWaiting = false;
     bool snPnWaiting = false;
+    bool ntripWaiting = false;
 
     /** @brief 返回只允许 PHONE 访问的路由表。 @retval 路由表与本实例。 */
     [[nodiscard]] RouteTable table() noexcept;

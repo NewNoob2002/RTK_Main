@@ -194,10 +194,16 @@ private:
     /** @brief 手机 0x0A Nav 读取最近单句 GSV 原文。 @param ctx: BtLinkModule 指针。 @param[out] dst: 输出缓冲。 @retval 有效字节数。 */
     [[nodiscard]] static size_t onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) noexcept;
 #endif
+    /** @brief 轮询组写。 @param ctx: 模块。 @retval 保存结果，尚未完成时为空。 */
+    static std::optional<bool> onNtripResult(const void *ctx) noexcept;
+    /** @brief 取消组写等待。 @param ctx: 模块。 */
+    static void onCancelNtrip(void *ctx) noexcept;
+    /** @brief 请求刷新并返回当前表缓存。 @param ctx: 模块。 @param[out] out: 应答。 @retval 长度。 */
+    static size_t onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept;
     /** @brief 手机 0x12 读取 NTRIP 配置。 @param ctx: BtLinkModule 指针。 @retval 112 B 配置块。 */
     [[nodiscard]] static core::PhoneNtripConfig onReadNtrip(const void *ctx) noexcept;
-    /** @brief 手机 0x12 保存 NTRIP 配置。 @param ctx: BtLinkModule 指针。 @param cfg: 112 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 */
-    [[nodiscard]] static bool onSetNtrip(void *ctx, const core::PhoneNtripConfig &cfg,
+    /** @brief 手机 0x12 投递配置组。 @param ctx: BtLinkModule 指针。 @param raw: 112 B 配置块。 @param nowMs: 单调毫秒。 @retval true 已登记。 */
+    [[nodiscard]] static bool onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw,
                                          uint32_t nowMs) noexcept;
     /** @brief 手机 0x32 Nav 读取 JSON 服务器配置。 @param ctx: BtLinkModule 指针。 @retval 42 B 配置块。 */
     [[nodiscard]] static core::PhoneJsonServerConfig onReadJsonServer(const void *ctx) noexcept;
@@ -579,6 +585,7 @@ private:
     core::services::PhoneCompatService phone_compat_{};
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
     mutable settings::Ticket height_ticket_{};
+    mutable settings::Ticket ntrip_ticket_{};
     mutable settings::Ticket ppp_ticket_{};
     mutable settings::Ticket sat_ticket_{};
     mutable settings::Ticket snpn_ticket_{};

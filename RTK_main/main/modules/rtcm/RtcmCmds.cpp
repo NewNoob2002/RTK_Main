@@ -148,6 +148,15 @@ void printRtcmStatus() noexcept
                  rtcm.pipeAcceptedFrames, rtcm.pipeAcceptedBytes, rtcm.pipeDroppedFrames,
                  rtcm.pipeDroppedBytes);
 #if RTK_GNSS_ENABLED
+    const auto source = data.rtcmSources.read();
+    const auto &counts = source.counters;
+    cli::printKv("source", "%s (%s)", cellular::rtcmSourceName(source.active),
+                 cellular::rtcmSourceModeName(source.mode));
+    cli::printKv("phone", "%" PRIu32 " blocks / %" PRIu32 " B (source drop=%" PRIu32 ")",
+                 counts.phoneBlocks, counts.phoneBytes, counts.phoneDrops);
+    cli::printKv("ntrip", "%" PRIu32 " blocks / %" PRIu32 " B (source drop=%" PRIu32 ")",
+                 counts.ntripBlocks, counts.ntripBytes, counts.ntripDrops);
+    cli::printKv("base_mode_drop", "%" PRIu32, counts.modeDrops);
     const auto pipeStats = appContext().rtcmPipe.stats();
     const auto pipeIo = appContext().rtcmPipe.ioStats();
     cli::printKv("pipe_uart",

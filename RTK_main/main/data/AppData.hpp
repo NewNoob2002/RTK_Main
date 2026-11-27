@@ -26,6 +26,7 @@
 #endif
 #include "def/LinkDef.hpp"
 #include "def/NetDef.hpp"
+#include "cellular/RtcmArbiter.hpp"
 #include "def/OledDef.hpp"
 #include "def/OledAlarm.hpp"
 #include "def/OtaDef.hpp"
@@ -148,7 +149,7 @@ struct DataCenter {
 #endif
 
     fw::Slot<settings::GnssCaps> gnssCaps{};
-    fw::Slot<settings::Value> settingsSn{};
+    fw::Slot<std::array<char, NVS_STORE_SN_MAX + 1U>> settingsSn{};
     std::atomic<uint32_t> configRev{0U};
     ZeroInitSlot<LinkStatus> linkStatus{};
     fw::Slot<Sessions> sessions{};
@@ -156,6 +157,7 @@ struct DataCenter {
     ZeroInitSlot<Heartbeat> heartbeat{};
     fw::Slot<LinkStats> linkStats{};
     fw::Slot<RtcmStats> rtcmStats{};
+    fw::Slot<cellular::RtcmArbiterSnapshot> rtcmSources{}; // kIo 发布，其他任务只读
     fw::Slot<DemuxStats> demuxStats{};
     fw::Slot<StoreStatus> storeStatus{};
     fw::Slot<rtos::ExecStats> execStats{};
@@ -163,7 +165,13 @@ struct DataCenter {
     fw::Slot<SystemMode> systemMode{};
     fw::Slot<PowerSnapshot> powerStatus{};
     fw::Slot<OledStatus> oledStatus{};
-    fw::Slot<cellular::LinkSnapshot> netStatus{}; // 4G 链路快照（kNet 单写）
+    fw::Slot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
+    fw::Slot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
+    fw::Slot<NtripPatch> ntripPatch{};
+    std::atomic<uint32_t> ntripToken{0U};
+    std::atomic<uint32_t> ntripNextToken{1U};
+    fw::Slot<NtripStatus> ntripStatus{};
+    fw::Slot<cellular::NtripMounts> ntripMounts{};
     fw::Slot<NetConfigView> netConfig{};       // net.* 设置只读视图（kStorage 单写，密码不入视图）
     fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。
@@ -197,6 +205,7 @@ struct DataCenter {
     BaseRtcmRing baseRtcmRing{};
     fw::Slot<GgaGateStatus> ggaGateStatus{};
     std::atomic<bool> ggaAllowedFlag{true};
+    std::atomic<uint32_t> gatedGgaMs{0U}; // kIo 写，kNet 读；发布顺序晚于缓存。
     static_assert(fw::kAtomicUsable<bool>, "GGA 质量门控放行标志原子须无锁");
     std::atomic<bool> phoneStreamReady{false};
     std::atomic<uint32_t> gnssBaudFailCount{0U}; // 启动切速失败计数（kIo 写，console 读）

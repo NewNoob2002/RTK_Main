@@ -2,6 +2,7 @@
 // 充电待机重做、长按进度浮层、关机确认弹窗、关机原因与图标里程碑、展开错峰过渡。
 // 仅 OLED 任务或主机测试单线程串行调用；无 IDF/硬件依赖，无浮点、不分配堆，非 ISR。
 // 堆档位：禁止区；本文件不分配堆。
+#include "cellular/NtripClient.hpp"
 #include "modules/oled/OledUi.hpp"
 
 #include <algorithm>
@@ -550,11 +551,11 @@ void drawCellularIcon(Canvas &canvas, const UiRenderState &state, const NetView 
         WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kTagY, k4gW, k4gH, k4g.data(), 1U);
         constexpr std::array<uint8_t, 3U> kTxArrow{0x02U, 0x0FU, 0x02U};
         constexpr std::array<uint8_t, 3U> kRxArrow{0x04U, 0x0FU, 0x04U};
-        if (net.mqttConnected) {
+        if (net.ntripTx) {
             WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, 0, kGlyphW, kTagY, kTxArrow.data(),
                                  1U);
         }
-        if (net.ntripConnected) {
+        if (net.ntripRx) {
             WouoUI_CanvasDrawBMP(&canvas, kArrowRight, 0, kGlyphW, kTagY, kRxArrow.data(), 1U);
         }
     }
@@ -1308,8 +1309,8 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
         makeRow(icons::kRowAlt7x8.data(), "ALT", viewOf(altBuf)),
         makeRow(icons::kRowDop7x8.data(), "HA", viewOf(dopBuf)),
         makeRow(nullptr, "SRC",
-                vm.diffSource == DiffSource::kPhone   ? "phone"
-                : vm.diffSource == DiffSource::kNtrip ? "ntrip"
+                vm.diffSource == DiffSource::kPhone   ? "APP"
+                : vm.diffSource == DiffSource::kNtrip ? "NTRIP"
                                                       : "--"),
         makeBackRow(),
     }};
@@ -2037,14 +2038,19 @@ void renderNetCellular(Canvas &canvas, const UiRenderState &state, const NetView
  */
 void renderNetNtrip(Canvas &canvas, const UiRenderState &state, const NetView &net) noexcept
 {
+    const auto *detail = net.ntrip;
+    const auto caster = detail != nullptr ? viewOf(detail->caster) : std::string_view{};
+    const auto mount = detail != nullptr ? viewOf(detail->mount) : std::string_view{};
     const std::array<SubListRow, kNetNtripRows> rows{{
-        makeRow(nullptr, "NTRIP STATE", net.ntripConnected ? "UP" : "--"),
-        makeRow(nullptr, "SERVER:PORT", "--"),
-        makeRow(nullptr, "MOUNT", "--"),
-        makeRow(nullptr, "RTCM RX", "--"),
-        makeRow(nullptr, "AGE", "--"),
-        makeRow(nullptr, "GGA PERIOD", "--"),
-        makeRow(nullptr, "SOURCE", "--"),
+        makeRow(nullptr, "NTRIP STATE",
+                detail != nullptr ? cellular::ntripStateName(detail->ntripState) : "--"),
+        makeRow(nullptr, "SERVER:PORT", caster.empty() ? "--" : caster),
+        makeRow(nullptr, "MOUNT", mount.empty() ? "--" : mount),
+        makeRow(nullptr, "RTCM RX", detail != nullptr ? viewOf(detail->bytes) : "--"),
+        makeRow(nullptr, "AGE",
+                detail != nullptr && detail->age[0] != '\0' ? viewOf(detail->age) : "--"),
+        makeRow(nullptr, "ERROR",
+                detail != nullptr ? cellular::ntripErrorName(detail->ntripError) : "--"),
         makeBackRow(),
     }};
     drawSubList(canvas, state, rows, true);

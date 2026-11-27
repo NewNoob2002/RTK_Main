@@ -78,6 +78,7 @@ constexpr std::array<uint8_t, 4U> kWifiApIp{192U, 168U, 10U, 12U};
 constexpr size_t kRouteCount = 19U;
 
 constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
+constexpr std::array<uint8_t, 2U> kNtripFail{1U, 0U};
 constexpr std::array<uint8_t, 2U> kFail{2U, 2U};
 constexpr std::array<uint8_t, 2U> kZero2{};
 
@@ -367,12 +368,12 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
 }
 
 /**
- * @brief 0x11 Nav 挂载点列表占位（4 B：[0]=1 [1]=0）。
+ * @brief 0x11 Nav 挂载点列表（异步更新）。
  * @param frame: 请求帧。
  * @param[out] reply: 应答缓冲。
  * @retval 路由分发结果。
  */
-DispatchResult handleMountpoints(void *, const proto::FrameView &frame, uint32_t,
+DispatchResult handleMountpoints(void *self, const proto::FrameView &frame, uint32_t,
                                  Reply &reply) noexcept
 {
     if (appKindFromSender(frame.sender) != AppKind::kNav) {
@@ -381,12 +382,40 @@ DispatchResult handleMountpoints(void *, const proto::FrameView &frame, uint32_t
     if (frame.type != proto::msg_type::kQuery) {
         return DispatchResult::kDenied;
     }
-    constexpr std::array<uint8_t, kMountpointReplyLen> kEmptyList{1U, 0U, 0U, 0U};
-    return build(frame, proto::msg_type::kQueryRes, kEmptyList, reply);
+    constexpr size_t kMaxMountpointReply = 244U;
+    std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
+    const auto &ops = serviceOf(self).ops;
+    const size_t size = ops.readNtripMounts != nullptr ? ops.readNtripMounts(ops.ctx, payload)
+                                                       : kMountpointReplyLen;
+    return build(frame, proto::msg_type::kQueryRes, std::span{payload}.first(size), reply);
+}
+
+/** @brief 回填组写实际保存结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollNtripDeferred(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    const auto done = service.ops.ntripResult(service.ops.ctx);
+    if (!done.has_value()) {
+        return false;
+    }
+    service.ntripWaiting = false;
+    static_cast<void>(
+        buildMsg(kNtripId, proto::msg_type::kSetRes, *done ? kOk : kNtripFail, reply));
+    return true;
+}
+
+/** @brief 取消组写等待。 @param ctx: 服务。 */
+void cancelNtripDeferred(void *ctx) noexcept
+{
+    auto &service = serviceOf(ctx);
+    service.ntripWaiting = false;
+    if (service.ops.cancelNtrip != nullptr) {
+        service.ops.cancelNtrip(service.ops.ctx);
+    }
 }
 
 /**
- * @brief 0x12 NTRIP 配置（112 B RAM+NVS 存储占位，不连接 4G）。
+ * @brief 0x12 NTRIP 配置与异步保存结果。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param nowMs: 去抖时间戳（ms）。
@@ -396,7 +425,8 @@ DispatchResult handleMountpoints(void *, const proto::FrameView &frame, uint32_t
 DispatchResult handleNtrip(void *self, const proto::FrameView &frame, uint32_t nowMs,
                            Reply &reply) noexcept
 {
-    const auto &ops = serviceOf(self).ops;
+    auto &service = serviceOf(self);
+    const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
         const PhoneNtripConfig cfg =
             (ops.readNtrip != nullptr) ? ops.readNtrip(ops.ctx) : PhoneNtripConfig{};
@@ -405,14 +435,20 @@ DispatchResult handleNtrip(void *self, const proto::FrameView &frame, uint32_t n
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
-    if ((frame.payload.size() < kNtripMinSetLen) || (ops.setNtrip == nullptr)) {
-        return build(frame, proto::msg_type::kSetRes, kFail, reply);
+    if (frame.payload.size() < kNtripMinSetLen || frame.payload.size() > kPhoneNtripBytes ||
+        service.ntripWaiting || ops.setNtrip == nullptr) {
+        return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
     }
     PhoneNtripConfig cfg{};
     const size_t copyLen = std::min(frame.payload.size(), cfg.size());
     std::copy_n(frame.payload.begin(), copyLen, cfg.begin());
     const bool ok = ops.setNtrip(ops.ctx, cfg, nowMs);
-    return build(frame, proto::msg_type::kSetRes, ok ? kOk : kFail, reply);
+    if (!ok || ops.ntripResult == nullptr) {
+        return build(frame, proto::msg_type::kSetRes, ok ? kOk : kNtripFail, reply);
+    }
+    service.ntripWaiting = true;
+    reply.deferred = DeferredHook{&service, &pollNtripDeferred, &cancelNtripDeferred};
+    return DispatchResult::kDeferred;
 }
 
 /**

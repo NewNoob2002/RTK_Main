@@ -27,6 +27,7 @@ enum class RtcmTrace : uint8_t {
 enum class RtcmReject : uint8_t {
     kRole = 0,     // 会话不是手机角色，不转发 RTCM
     kCapacity = 1, // 预留兼容值（改为直推管道后不再使用批次缓存）
+    kSource = 3,   // 非活动来源
     kMode = 2,     // GNSS 处于基准站模式，拒绝手机侧注入的 RTCM
 };
 

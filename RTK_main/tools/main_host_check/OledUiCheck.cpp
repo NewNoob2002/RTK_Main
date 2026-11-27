@@ -1600,8 +1600,8 @@ void testCellularIcon() noexcept
     CHECK(cellularIcon(net) == CellularIcon::kPdp);
     renderUi(state, vm, pdp);
     CHECK(!regionEqual(signal, pdp, 0U, 86U, 93U));
-    net.ntripConnected = true;
-    net.mqttConnected = true;
+    net.ntripRx = true;
+    net.ntripTx = true;
     renderUi(state, vm, arrows);
     CHECK(!regionEqual(pdp, arrows, 0U, 86U, 93U));
     for (const auto sim : {SimStatus::kAbsent, SimStatus::kPinRequired, SimStatus::kError}) {
@@ -1676,8 +1676,8 @@ void testStatusBarSlots() noexcept
     vm.net.enabled = true;
     vm.net.phase = cellular::Phase::kReady;
     vm.net.pdpUp = true;
-    vm.net.ntripConnected = true;
-    vm.net.mqttConnected = true;
+    vm.net.ntripRx = true;
+    vm.net.ntripTx = true;
     UiRenderState state{.page = OledPage::kDialplate,
                         .hasCheckWarning = true,
                         .cellularBars = 4U,

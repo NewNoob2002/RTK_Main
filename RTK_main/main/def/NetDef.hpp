@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "cellular/LinkFsm.hpp"
+#include "cellular/NtripTypes.hpp"
 
 namespace app {
 
@@ -29,6 +30,9 @@ enum class NetVerb : uint8_t {
     kPowerOn = 0U,  // DEV：net power on（强制上电，仍受低电量/配网/已分配约束）
     kPowerOff = 1U, // DEV：net power off（优雅关机并保持关闭）
     kReset = 2U,    // DEV：net reset（手动 L3）
+    kNtripConnect,
+    kNtripDisconnect,
+    kNtripTable,
 };
 
 /**
@@ -48,5 +52,40 @@ inline constexpr size_t kNetTextMaxChars = cellular::LinkConfig::kFieldBytes - 1
 /** 控制台 AT 透传邮箱容量（命令/响应文本，含结尾 0）。 */
 inline constexpr size_t kNetAtCmdBytes = 96U;
 inline constexpr size_t kNetAtRspBytes = 192U;
+
+/** kStorage 单写的事务暂存，命令内只带凭据。 */
+struct NtripPatch {
+    cellular::NtripConfig value{};
+    uint32_t token = 0U;
+    uint8_t mask = 0U;
+};
+
+/** kNet 单写的只读状态，不携带凭据。 */
+struct NtripStatus {
+    uint32_t bytes = 0U;
+    uint32_t blocks = 0U;
+    uint32_t lastDataMs = 0U;
+    uint32_t lastGgaMs = 0U;
+    cellular::NtripState state = cellular::NtripState::kIdle;
+    cellular::NtripError error = cellular::NtripError::kNone;
+    bool valid = false;
+    bool ggaSent = false;
+};
+
+/** 显示用的上次蓝牙模式结果，存于 RTC 内存并跨软件重启保留。 */
+struct LastNetResult {
+    std::array<char, cellular::kIpBytes> ip{};
+    uint32_t bytes = 0U;
+    cellular::Phase phase = cellular::Phase::kOff;
+    cellular::NtripState ntrip = cellular::NtripState::kIdle;
+    bool valid = false;
+
+    friend constexpr bool operator==(const LastNetResult &, const LastNetResult &) = default;
+};
+
+/** @brief 保存显示摘要。 @param result: kNet 生成的结果。 @note 蓝牙模式 kNet 单写。 */
+void retainNetResult(const LastNetResult &result) noexcept;
+/** @brief 读取软件重启保留的摘要。 @retval 无历史时返回空值。 @note 配网模式 kLink 读。 */
+[[nodiscard]] LastNetResult lastNetResult() noexcept;
 
 } // namespace app
