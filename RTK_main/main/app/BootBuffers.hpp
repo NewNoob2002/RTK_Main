@@ -41,6 +41,7 @@ struct BootBuffers {
 #endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     std::span<web_cfg::WebFrame> webFrames{};
+    std::span<uint8_t> webBlock{};
 #endif
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     std::span<std::byte> webOta{};

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -140,6 +141,7 @@ bool s_lastWasRestart = false;
 
 app::AppContext s_ctx{};
 rtos::Executor s_ioExec{};
+app::WebModule::Runtime s_webRuntime{};
 std::array<app::web_cfg::WebFrame, app::WebModule::kTotalFrames> s_webFrames{};
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
@@ -171,6 +173,9 @@ alignas(esp_app_desc_t) std::array<std::byte, app::web_ota::kBufferBytes + 1U> s
 /** @brief 为测试服务绑定正常启动提供的工作区。 */
 void bindWebStorage()
 {
+    std::destroy_at(&s_webRuntime);
+    std::construct_at(&s_webRuntime);
+    s_ctx.web.bindRuntime(s_webRuntime);
     assert(fw::isOk(s_ctx.web.bindStorage(s_webFrames)));
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     const auto scratch = std::span{s_otaBuffer};
