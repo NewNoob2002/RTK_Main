@@ -343,15 +343,7 @@ template <NetVerb Verb> int cmdNtripControl(void *, int argc, char **argv) noexc
 /** @brief 分派 NTRIP 状态与 DEV 动词。 @param ctx: 控制台上下文。 @param argc: 参数数量。 @param argv: 参数。 @retval 命令结果。 */
 int cmdNtrip(void *ctx, int argc, char **argv) noexcept
 {
-    constexpr std::array<cli::Verb, 4U> kVerbs{{
-        {"status", nullptr, "show NTRIP status", &cmdNtripStatus},
-        {"connect", nullptr, "resume configured stream", &cmdNtripControl<NetVerb::kNtripConnect>},
-        {"disconnect", nullptr, "stop stream", &cmdNtripControl<NetVerb::kNtripDisconnect>},
-        {"table", nullptr, "refresh sourcetable", &cmdNtripControl<NetVerb::kNtripTable>},
-    }};
-    const auto verbs =
-        std::span<const cli::Verb>{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 4U : 1U);
-    return cli::dispatch(verbs, ctx, argc, argv, "status");
+    return cli::dispatch(ntripVerbs(), ctx, argc, argv, "status");
 }
 
 constexpr std::array<cli::Cmd, 2U> kNetCmds{{
@@ -362,10 +354,25 @@ constexpr std::array<cli::Cmd, 2U> kNetCmds{{
      kConsoleProfile == ConsoleProfile::kDev ? "[status|power <on|off>|reset|at <AT cmd>]"
                                              : "[status]",
      &cmdNet, nullptr},
-    {"ntrip", "NTRIP connection status", "[status]", &cmdNtrip, nullptr},
+    {"ntrip", "NTRIP connection status",
+     kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect|table]" : "[status]",
+     &cmdNtrip, nullptr},
 }};
 
 } // namespace
+
+/** @brief 返回当前档位的 NTRIP 动词。 @retval 静态命令表。 @note 线程安全。 */
+std::span<const cli::Verb> ntripVerbs() noexcept
+{
+    static constexpr std::array<cli::Verb, 4U> kVerbs{{
+        {"status", nullptr, "show NTRIP status", &cmdNtripStatus},
+        {"connect", nullptr, "resume configured stream", &cmdNtripControl<NetVerb::kNtripConnect>},
+        {"disconnect", nullptr, "stop stream", &cmdNtripControl<NetVerb::kNtripDisconnect>},
+        {"table", nullptr, "refresh sourcetable", &cmdNtripControl<NetVerb::kNtripTable>},
+    }};
+    return std::span<const cli::Verb>{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 4U
+                                                                                            : 1U);
+}
 
 std::span<const cli::Cmd> netCmds() noexcept
 {
