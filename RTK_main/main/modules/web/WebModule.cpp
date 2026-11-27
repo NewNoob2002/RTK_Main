@@ -107,6 +107,19 @@ web_cfg::DevWebStatus sampleDevStatus(const SystemStatus &sys) noexcept
     return dev;
 }
 
+/** @brief 取网页公开的实时蜂窝字段。 @param data: 发布快照的数据中心。 @param enableToken: 待确认启用凭据。 @retval 4G 状态组。 @note 仅 kLink。 */
+web_cfg::CellularWebStatus sampleCellularStatus(const data::DataCenter &data,
+                                                uint32_t enableToken) noexcept
+{
+    const auto link = data.netStatus.read();
+    return {.ip = link.ip,
+            .phase = link.phase,
+            .sim = link.sim,
+            .ntrip = data.ntripStatus.read().state,
+            .csq = link.csq,
+            .enablePending = enableToken != 0U};
+}
+
 /**
  * @brief 取定长 C 字符串数组的有效视图
  * @param buf: 含终止符或定长字符数组
@@ -202,13 +215,7 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
     const auto netConfig = ctx().data.netConfig.read();
     snap.cellularSupported = netConfig.available;
     if (snap.cellularSupported) {
-        const auto link = ctx().data.netStatus.read();
-        snap.net = {.ip = link.ip,
-                    .phase = link.phase,
-                    .sim = link.sim,
-                    .ntrip = ctx().data.ntripStatus.read().state,
-                    .csq = link.csq,
-                    .enablePending = netConfig.enableToken != 0U};
+        snap.net = sampleCellularStatus(ctx().data, netConfig.enableToken);
     }
 
     const auto link = ctx().data.linkStatus.read();

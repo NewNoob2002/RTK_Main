@@ -77,7 +77,7 @@ struct CellularWebStatus {
     cellular::Phase phase = cellular::Phase::kOff;
     cellular::SimStatus sim = cellular::SimStatus::kUnknown;
     cellular::NtripState ntrip = cellular::NtripState::kIdle;
-    uint8_t csq = 99U;
+    uint8_t csq = cellular::kCsqUnknown;
     bool enablePending = false;
 
     friend constexpr bool operator==(const CellularWebStatus &,
