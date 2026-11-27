@@ -274,7 +274,7 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(33U, count);
+    TEST_ASSERT_EQUAL_size_t(34U, count);
 }
 
 /**

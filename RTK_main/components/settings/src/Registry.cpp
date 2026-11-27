@@ -937,7 +937,7 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 }
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
-constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 13U> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 14U> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1024,6 +1024,8 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 13U> kRegistr
      &domainNtrip<KeyKind::kIntRange, 0, 60>, PersistKind::kNvs, access::kStandardAll},
     {KeyId::kRtcmSource, "rtcm.source", KeyKind::kSource, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kSource, 0, 2>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNetAuth, "net.auth", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kIntRange, 0, 3>, PersistKind::kNvs, access::kStandardAll},
 }};
 
 } // namespace

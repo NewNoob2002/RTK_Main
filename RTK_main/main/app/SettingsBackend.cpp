@@ -309,6 +309,9 @@ bool getNetSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
     case KeyId::kNetEnable:
         out = {.kind = ValueKind::kBool, .boolVal = view.enable};
         return true;
+    case KeyId::kNetAuth:
+        out = {.number = view.auth};
+        return true;
     case KeyId::kNetApn:
         setText(view.apn, out);
         return true;
@@ -369,8 +372,8 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
         if (!data.netConfig.read().available) {
             return false;
         }
-        return key <= KeyId::kNetPass ? getNetSetting(data, key, out)
-                                      : getNtripSetting(data, key, out);
+        return (key <= KeyId::kNetPass || key == KeyId::kNetAuth) ? getNetSetting(data, key, out)
+                                                                  : getNtripSetting(data, key, out);
     }
     switch (key) {
     case KeyId::kGnssRate:
@@ -512,6 +515,17 @@ void stageApn(data::DataCenter &data, uint32_t token,
 {
     ApnPatch patch{.token = token};
     for (const auto &field : fields) {
+        if (field.id == KeyId::kNetEnable) {
+            patch.hasEnable = true;
+            patch.enable = field.value == "1";
+            continue;
+        }
+        if (field.id == KeyId::kNetAuth) {
+            // 通过取值域校验后仅可能为 0..3（含表示零的 -0）。
+            patch.value.auth = static_cast<uint8_t>(field.value.back() - '0');
+            patch.mask |= 8U;
+            continue;
+        }
         const size_t index = static_cast<size_t>(field.id) - static_cast<size_t>(KeyId::kNetApn);
         // Service 已校验 APN 字段的编号和长度。
         const std::array targets{&patch.value.apn, &patch.value.user, &patch.value.pass};
@@ -536,7 +550,7 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
         return fw::Result::kBusy;
     }
     const auto key = fields.front().id;
-    const bool apn = key >= KeyId::kNetApn && key <= KeyId::kNetPass;
+    const bool apn = (key >= KeyId::kNetEnable && key <= KeyId::kNetPass) || key == KeyId::kNetAuth;
     if (apn) {
         stageApn(data, patch.token, fields);
     } else {

@@ -15,6 +15,14 @@ inline constexpr int UART_HW_FLOWCTRL_DISABLE = 0;
 inline constexpr int UART_SCLK_DEFAULT = 0;
 inline constexpr int UART_PIN_NO_CHANGE = -1;
 
+enum uart_event_type_t { UART_FIFO_OVF, UART_BUFFER_FULL, UART_EVENT_MAX };
+
+struct uart_event_t {
+    uart_event_type_t type;
+    size_t size;
+    bool timeout_flag;
+};
+
 struct uart_config_t {
     int baud_rate;
     int data_bits;
@@ -49,3 +57,16 @@ esp_err_t uart_set_baudrate(uart_port_t, uint32_t);
 esp_err_t uart_flush_input(uart_port_t);
 int uart_write_bytes(uart_port_t, const void *, size_t);
 int uart_read_bytes(uart_port_t, void *, size_t, TickType_t);
+
+/** @brief 模拟联网模块使用的发送波特率。 @param baud: 波特率。 @retval ESP_OK。 */
+inline esp_err_t uart_get_baudrate(uart_port_t, uint32_t *baud)
+{
+    *baud = 460800U;
+    return ESP_OK;
+}
+
+/** @brief 模拟发送完整数据块。 @param size: 数据长度。 @retval 发送长度。 */
+inline int uart_tx_chars(uart_port_t, const char *, uint32_t size)
+{
+    return static_cast<int>(size);
+}

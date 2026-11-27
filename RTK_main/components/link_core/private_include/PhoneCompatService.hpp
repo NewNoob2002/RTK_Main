@@ -113,6 +113,7 @@ inline constexpr size_t kPhoneGsmUserOffset = 52U;
 inline constexpr size_t kPhoneGsmPassOffset = 72U;
 inline constexpr size_t kPhoneGsmCredentialBytes = 16U;
 inline constexpr size_t kPhoneGsmEnableOffset = 92U;
+inline constexpr size_t kPhoneGsmAuthOffset = 89U;
 using PhoneGsmInfo = std::array<uint8_t, kPhoneGsmBytes>;
 
 namespace services {
@@ -148,6 +149,8 @@ struct PhoneCompatOps {
     bool (*wifiConfigSupported)(const void *) noexcept = nullptr;
     bool (*scheduleWifiConfig)(void *, uint32_t) noexcept = nullptr;
     size_t (*readNtripMounts)(void *, std::span<uint8_t>) noexcept = nullptr;
+    size_t (*pollNtripMounts)(void *, std::span<uint8_t>) noexcept = nullptr;
+    void (*cancelNtripMounts)(void *) noexcept = nullptr;
     std::optional<bool> (*ntripResult)(const void *) noexcept = nullptr;
     void (*cancelNtrip)(void *) noexcept = nullptr;
     PhoneGsmInfo (*readGsm)(const void *) noexcept = nullptr;

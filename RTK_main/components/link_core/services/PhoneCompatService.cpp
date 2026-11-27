@@ -403,6 +403,32 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
                  reply);
 }
 
+constexpr size_t kMaxMountpointReply = 244U;
+
+/** @brief 轮询 0x11 结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollMountpoints(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    const auto &ops = serviceOf(ctx).ops;
+    std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
+    const size_t len = ops.pollNtripMounts != nullptr ? ops.pollNtripMounts(ops.ctx, payload)
+                                                      : kMountpointReplyLen;
+    if (len == 0U) {
+        return false;
+    }
+    static_cast<void>(
+        buildMsg(kMountpointId, proto::msg_type::kQueryRes, std::span{payload}.first(len), reply));
+    return true;
+}
+
+/** @brief 释放断开的手机对源表的等待。 @param ctx: 服务。 */
+void cancelMountpoints(void *ctx) noexcept
+{
+    const auto &ops = serviceOf(ctx).ops;
+    if (ops.cancelNtripMounts != nullptr) {
+        ops.cancelNtripMounts(ops.ctx);
+    }
+}
+
 /**
  * @brief 0x11 Nav 挂载点列表（异步更新）。
  * @param frame: 请求帧。
@@ -418,11 +444,14 @@ DispatchResult handleMountpoints(void *self, const proto::FrameView &frame, uint
     if (frame.type != proto::msg_type::kQuery) {
         return DispatchResult::kDenied;
     }
-    constexpr size_t kMaxMountpointReply = 244U;
     std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
     const auto &ops = serviceOf(self).ops;
     const size_t size = ops.readNtripMounts != nullptr ? ops.readNtripMounts(ops.ctx, payload)
                                                        : kMountpointReplyLen;
+    if (size == 0U) {
+        reply.deferred = DeferredHook{&serviceOf(self), &pollMountpoints, &cancelMountpoints, true};
+        return DispatchResult::kDeferred;
+    }
     return build(frame, proto::msg_type::kQueryRes, std::span{payload}.first(size), reply);
 }
 

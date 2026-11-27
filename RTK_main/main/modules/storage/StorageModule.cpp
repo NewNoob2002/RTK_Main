@@ -333,6 +333,7 @@ bool StorageModule::poll(uint32_t /*nowMs*/) noexcept
     }
     pollPhoneBlobs(rtos::nowMs());
     const uint32_t now = rtos::nowMs();
+    pollNetEnable(now);
     if (!pending_ || (!powerSave_ && now - changed_ms_ < kDebounceMs) ||
         (attempted_ && now - attempt_ms_ < retry_ms_)) {
         return false;
@@ -947,6 +948,7 @@ void StorageModule::publishApn(const ApnConfig &apn) noexcept
     net_view_.apn = apn.apn;
     net_view_.user = apn.user;
     net_view_.passSet = apn.pass[0] != '\0';
+    net_view_.auth = apn.auth == kAutoApnAuth ? (apn.user[0] == '\0' ? 0U : 1U) : apn.auth;
     ctx().data.apnConfig.write(apn);
     ctx().data.netConfig.write(net_view_);
 }
@@ -964,9 +966,15 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch) noexcept
     if ((patch.mask & 4U) != 0U) {
         apn.pass = patch.value.pass;
     }
+    if ((patch.mask & 8U) != 0U) {
+        apn.auth = patch.value.auth;
+    }
     apn.configured = true;
     if (net_store::saveApn(apn) != ESP_OK) {
         return fw::Result::kIoError;
+    }
+    if (net_view_.enableToken != 0U) {
+        renewEnableToken();
     }
     publishApn(apn);
     return fw::Result::kOk;
@@ -986,7 +994,62 @@ fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
         token != data.ntripToken.load(std::memory_order_acquire)) {
         return fw::Result::kTimeout;
     }
-    return commitApn(patch);
+    if (patch.hasEnable && !patch.enable) {
+        return setNetEnable(false);
+    }
+    const auto result = commitApn(patch);
+    return fw::isOk(result) && patch.hasEnable ? setNetEnable(true) : result;
+}
+
+/** @brief 为待确认启用分配新凭据，拒收旧 APN 或已取消请求的 Ready。 @note 仅 kLink。 */
+void StorageModule::renewEnableToken() noexcept
+{
+    ++enable_seq_;
+    if (enable_seq_ == 0U) {
+        ++enable_seq_;
+    }
+    net_view_.enableToken = enable_seq_;
+    enable_write_failed_ = false;
+}
+
+/** @brief 设置运行期开关，开启等待 Ready，关闭先持久化。 @param enable: 请求状态。 @retval 操作结果。 @note 仅 kLink。 */
+fw::Result StorageModule::setNetEnable(bool enable) noexcept
+{
+    if (!enable && net_store::saveEnable(false) != ESP_OK) {
+        return fw::Result::kIoError;
+    }
+    if (enable && !net_view_.enable) {
+        renewEnableToken();
+    } else if (!enable) {
+        net_view_.enableToken = 0U;
+    }
+    net_view_.enable = enable;
+    ++net_view_.enableRevision;
+    ctx().data.netConfig.write(net_view_);
+    ctx().data.uiEvents.notifyWake();
+    return fw::Result::kOk;
+}
+
+/** @brief 持久化 kNet 已确认的启用请求，写入失败限频重试。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+void StorageModule::pollNetEnable(uint32_t nowMs) noexcept
+{
+    constexpr uint32_t kRetryMs = 5000U;
+    auto &data = ctx().data;
+    if (net_view_.enableToken == 0U ||
+        data.netReadyToken.load(std::memory_order_acquire) != net_view_.enableToken ||
+        (enable_write_failed_ && nowMs - enable_retry_ms_ < kRetryMs)) {
+        return;
+    }
+    if (net_store::saveEnable(true) != ESP_OK) {
+        enable_write_failed_ = true;
+        enable_retry_ms_ = nowMs;
+        FW_LOGW(fw::TraceCat::kSys, "net: enable persistence failed");
+        return;
+    }
+    net_view_.enableToken = 0U;
+    data.netConfig.write(net_view_);
+    data.configRev.fetch_add(1U, std::memory_order_release);
+    data.uiEvents.notifyWake();
 }
 
 void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -1010,19 +1073,7 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
             result.status = fw::Result::kInvalidArg;
             return;
         }
-        const bool enable = cmd.args[0] != 0U;
-        if (net_store::saveEnable(enable) != ESP_OK) {
-            result.status = fw::Result::kIoError;
-            return;
-        }
-        const bool changed = net_view_.enable != enable;
-        net_view_.enable = enable;
-        net_view_.restartPending = enable != boot.netEnable;
-        ctx().data.netConfig.write(net_view_);
-        if (changed) {
-            ctx().data.uiEvents.notifyWake();
-        }
-        result.status = fw::Result::kOk;
+        result.status = setNetEnable(cmd.args[0] != 0U);
         return;
     }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图。

@@ -222,6 +222,7 @@ core::PhoneGsmInfo BtLinkModule::onReadGsm(const void *ctx) noexcept
                 std::min(cfg.apn.size(), core::kPhoneGsmApnBytes));
     std::memcpy(bytes.subspan(core::kPhoneGsmUserOffset).data(), cfg.user.data(),
                 core::kPhoneGsmCredentialBytes);
+    out[core::kPhoneGsmAuthOffset] = cfg.auth;
     out[core::kPhoneGsmEnableOffset] = cfg.enable ? 1U : 0U;
     return out;
 }
@@ -235,27 +236,13 @@ std::string_view gsmText(std::span<const uint8_t> raw) noexcept
     return {text, len};
 }
 
-/** @brief 记录供 Nav 鉴权字段分析的脱敏帧。 @param raw: 4G SET 原始字节。 @note 仅 kLink。 */
+/** @brief 记录已确认偏移的 LTE 开关和鉴权字段。 @param raw: 4G SET 原始字节。 @note 仅 kLink。 */
 void logGsmSet(std::span<const uint8_t> raw) noexcept
 {
     if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
-        if (!fw::logEnabled(fw::LogLevel::kDebug, fw::TraceCat::kLink)) {
-            return;
-        }
-        core::PhoneGsmInfo redacted{};
-        std::ranges::copy(raw, redacted.begin());
-        std::ranges::fill(
-            std::span{redacted}.subspan(core::kPhoneGsmPassOffset, core::kPhoneGsmCredentialBytes),
-            0U);
-        constexpr size_t kChunkBytes = core::kPhoneGsmBytes / 2U; // 完整 hex 超过单条日志容量。
-        for (size_t offset = 0U; offset < raw.size(); offset += kChunkBytes) {
-            const auto chunk =
-                std::span{redacted}.subspan(offset, std::min(kChunkBytes, raw.size() - offset));
-            std::array<char, kChunkBytes * 2U + 1U> hex{};
-            static_cast<void>(encodeHexUpper(chunk, hex));
-            FW_LOGD(fw::TraceCat::kLink, "phone 0x09 SET [%u] (password masked): %s",
-                    static_cast<unsigned>(offset), hex.data());
-        }
+        FW_LOGD(fw::TraceCat::kLink, "phone 0x09 SET auth=%u enable=%u",
+                static_cast<unsigned>(raw[core::kPhoneGsmAuthOffset]),
+                static_cast<unsigned>(raw[core::kPhoneGsmEnableOffset]));
     }
 }
 
@@ -264,9 +251,26 @@ bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
     logGsmSet(raw);
+    const uint8_t enable = raw[core::kPhoneGsmEnableOffset];
+    if (enable > 1U) {
+        return false;
+    }
+    const settings::FieldWrite toggle{settings::KeyId::kNetEnable, enable != 0U ? "1" : "0"};
+    if (enable == 0U) {
+        return self->context_->settings.setNetGroup(std::span{&toggle, 1U},
+                                                    settings::Caller::kPhone,
+                                                    self->gsm_ticket_) == settings::Error::kOk;
+    }
+    constexpr std::array<std::string_view, 4U> kAuthValues{"0", "1", "2", "3"};
+    const uint8_t auth = raw[core::kPhoneGsmAuthOffset];
+    if (auth >= kAuthValues.size()) {
+        return false;
+    }
     const auto pass = raw.subspan(core::kPhoneGsmPassOffset, core::kPhoneGsmCredentialBytes);
     using settings::KeyId;
     const std::array fields{
+        toggle,
+        settings::FieldWrite{KeyId::kNetAuth, kAuthValues[auth]},
         settings::FieldWrite{KeyId::kNetApn, gsmText(raw.subspan(core::kPhoneGsmApnOffset,
                                                                  core::kPhoneGsmApnBytes))},
         settings::FieldWrite{KeyId::kNetUser, gsmText(raw.subspan(core::kPhoneGsmUserOffset,
@@ -341,13 +345,37 @@ void BtLinkModule::onCancelNtrip(void *ctx) noexcept
     cancelTicket(self->context_->settings, self->ntrip_ticket_);
 }
 
+/** @brief 触发或加入当前拉表。 @param ctx: 蓝牙模块。 @param out: 应答。 @retval 0 表示等待。 @note 仅 kLink。 */
 size_t BtLinkModule::onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
 {
-    const auto *self = static_cast<BtLinkModule *>(ctx);
-    if (self->context_->net.present()) {
-        self->context_->net.requestTable();
+    auto &self = *static_cast<BtLinkModule *>(ctx);
+    if (!self.context_->net.present()) {
+        return cellular::encodeNtripMounts({}, out);
     }
-    return cellular::encodeNtripMounts(self->context_->data.ntripMounts.read(), out);
+    if (self.table_waiters_ == 0U) {
+        self.table_ticket_ = self.context_->net.requestTable();
+    }
+    ++self.table_waiters_;
+    return 0U;
+}
+
+/** @brief 读取共享请求的结果。 @param ctx: 蓝牙模块。 @param out: 应答。 @retval 0 表示等待。 @note 仅 kLink。 */
+size_t BtLinkModule::pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
+{
+    const auto &self = *static_cast<const BtLinkModule *>(ctx);
+    if (self.context_->net.tablePending(self.table_ticket_)) {
+        return 0U;
+    }
+    const auto result = self.context_->data.ntripMounts.read();
+    cancelNtripMounts(ctx);
+    return cellular::encodeNtripMounts(
+        result.ticket == self.table_ticket_ ? result.mounts : cellular::NtripMounts{}, out);
+}
+
+/** @brief 释放一次延迟应答引用，另有等待者时仍共用同一结果。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
+void BtLinkModule::cancelNtripMounts(void *ctx) noexcept
+{
+    --static_cast<BtLinkModule *>(ctx)->table_waiters_;
 }
 
 core::PhoneJsonServerConfig BtLinkModule::onReadJsonServer(const void *ctx) noexcept
@@ -655,6 +683,8 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .wifiConfigSupported = &BtLinkModule::onWifiConfigSupported,
         .scheduleWifiConfig = &BtLinkModule::onScheduleWifiConfig,
         .readNtripMounts = &BtLinkModule::onNtripMounts,
+        .pollNtripMounts = &BtLinkModule::pollNtripMounts,
+        .cancelNtripMounts = &BtLinkModule::cancelNtripMounts,
         .ntripResult = &BtLinkModule::onNtripResult,
         .cancelNtrip = &BtLinkModule::onCancelNtrip,
         .readGsm = &BtLinkModule::onReadGsm,

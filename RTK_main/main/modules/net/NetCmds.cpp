@@ -60,16 +60,15 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     const NetConfigView cfg = self.data.netConfig.read();
     const cellular::LinkSnapshot snap = self.data.netStatus.read();
     cli::printSection("net");
-    cli::printKv("config", "enable=%u apn=\"%s\" user=%s pass=%s%s", cfg.enable ? 1U : 0U,
+    cli::printKv("config", "enable=%u apn=\"%s\" user=%s pass=%s auth=%u%s", cfg.enable ? 1U : 0U,
                  cfg.apn.data(), cfg.user[0] != '\0' ? "set" : "empty",
-                 cfg.passSet ? "set" : "empty", cfg.restartPending ? " (restart pending)" : "");
+                 cfg.passSet ? "set" : "empty", static_cast<unsigned>(cfg.auth),
+                 cfg.enableToken != 0U ? " (pending PDP)" : "");
     if (!self.net.present()) {
         if (!board::hasFeature(board::current(), board::Feature::kCellular)) {
             cli::printKv("present", "no (board without cellular)");
-        } else if (!cfg.enable) {
-            cli::printKv("present", "no (disabled; set net.enable=1 and reboot)");
         } else {
-            cli::printKv("present", "no (not started; reboot to apply, or radio mode excludes 4G)");
+            cli::printKv("present", "no (radio mode or startup excludes 4G)");
         }
         return 0;
     }
@@ -118,7 +117,7 @@ int postNet(NetVerb verbId, const char *what) noexcept
     } else {
         auto *executor = appContext().netExecutor;
         if (executor == nullptr || !appContext().net.present()) {
-            return cli::fail("%s: net module not running (set net.enable=1 and reboot)", what);
+            return cli::fail("%s: net module not running", what);
         }
         fw::Command command{};
         command.target = id(ModuleKind::kNet);
@@ -256,7 +255,7 @@ int cmdNetAt(void * /*ctx*/, int argc, char **argv) noexcept
         }
         auto &net = appContext().net;
         if (!net.present()) {
-            return cli::fail("net at: net module not running (set net.enable=1 and reboot)");
+            return cli::fail("net at: net module not running");
         }
         std::array<char, kNetAtCmdBytes> text{};
         const std::span<char *> args(argv, static_cast<size_t>(argc));

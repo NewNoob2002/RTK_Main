@@ -1,7 +1,7 @@
 // P2 4G 联网模块（ADR-0021 / N1）：EC600U 的 UART1 驱动、GPIO26 PWREN、AtEngine/LinkFsm 胶水。
 // 线程模型：init() 启动前单线程；start()/wait()/poll()/onCommand 仅 kNet 执行器任务；
 // 关机参与者回调与控制台 AT 邮箱接口可跨任务调用，只经原子量与单写者缓冲交互，不阻塞。
-// 资源（ADR-0021 §2.1 / N1 复审 #11）：只在 kCellular 板型 + net.enable=1 + 非配网时启动期分配 NetBlock
+// 资源（ADR-0021 §2.1 / N1 复审 #11）：在 kCellular 板型的非配网启动阶段分配 NetBlock
 // （执行器、AtEngine/LinkFsm 与邮箱），其余情况本类仅占数十字节静态 DRAM，不装 UART、不建任务。
 // 堆档位：启动期一次性（UART 驱动在 init 安装；运行期无堆分配）。
 #pragma once
@@ -48,17 +48,19 @@ public:
 
     using AtState = NetMailbox::State;
 
-    /** kNet 运行态：启动期分配（NetBlock），禁用时不存在。 */
+    /** kNet 运行态：启动期为蜂窝板的蓝牙模式预留（NetBlock）。 */
     struct Runtime {
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
         bool enabled = false;
         uint32_t apnRev = 0U;
+        uint32_t enableRevision = 0U;
         cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
         cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
         cellular::NtripClient ntrip{};
         std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
-        std::atomic<bool> tableRequested{false};
+        std::atomic<uint32_t> tableSeq{0U}; // 奇数为在途请求，偶数为已结束。
+        uint32_t tableSinceMs = 0U;
         uint32_t ntripConfigSince = 0U;
         uint32_t configRev = 0U;
         uint32_t lastRtcm = 0U;
@@ -244,17 +246,24 @@ public:
         return NetMailbox::forbidden(text);
     }
 
-    /** @brief 触发表查询。 @note 可跨任务调用，合并重复请求。 */
-    void requestTable() noexcept
+    /** @brief 触发或加入拉表。 @retval 共享的请求序号。 @note 可跨任务调用，非 ISR。 */
+    [[nodiscard]] uint32_t requestTable() noexcept
     {
-        if (rt_ != nullptr) {
-            rt_->tableRequested.store(true, std::memory_order_release);
-        }
+        return rt_ != nullptr ? (rt_->tableSeq.fetch_or(1U, std::memory_order_acq_rel) | 1U) : 0U;
+    }
+
+    /** @brief 查询请求是否进行中。 @param ticket: 请求序号。 @retval 仍在等待。 @note 可跨任务调用，非 ISR。 */
+    [[nodiscard]] bool tablePending(uint32_t ticket) const noexcept
+    {
+        return ticket != 0U && rt_ != nullptr &&
+               rt_->tableSeq.load(std::memory_order_acquire) == ticket;
     }
 
 private:
     /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
     void pollNtrip(uint32_t nowMs) noexcept;
+    void pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept;
+    void finishTable(uint32_t ticket, cellular::NtripError error) noexcept;
     /** @brief 合并设置变更并重启会话。 @param nowMs: 单调毫秒。 @param revision: 快照版本。 @retval 是否可使用新的快照。 @note 仅 kNet。 */
     [[nodiscard]] bool updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept;
     /** @brief 停止槽位和当前会话。 @note 仅 kNet。 */

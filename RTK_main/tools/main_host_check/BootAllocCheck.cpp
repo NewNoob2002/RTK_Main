@@ -414,6 +414,7 @@ void testOledBootAllocationPlan() noexcept
         app::BootBuffers buffers{};
         CHECK(app::allocateBootBuffers(buffers, &ops));
         CHECK(buffers.oledStack.empty() && buffers.oledFb.empty());
+        CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
         for (const auto &entry : app::s_app.bootArena.entries()) {
             const std::string_view tag{entry.tag};
             CHECK(tag != "task.oled" && tag != "oled.fb");
@@ -427,6 +428,7 @@ void testOledBootAllocationPlan() noexcept
     // 2. P2 v1.41（含 Feature::kOled）：正常与充电待机均分配 task.oled + oled.fb，故障注入与绑定失败零泄漏。
     app::s_app.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
     CHECK(app::s_app.boardProfile != nullptr);
+    app::s_app.bootConfig.netEnable = false;
     size_t oledStackIdx = SIZE_MAX;
     size_t oledFbIdx = SIZE_MAX;
     {
@@ -436,6 +438,8 @@ void testOledBootAllocationPlan() noexcept
         CHECK(app::allocateBootBuffers(buffers, &ops));
         CHECK(buffers.oledStack.size_bytes() == app::OledModule::kTaskStackBytes);
         CHECK(buffers.oledFb.size_bytes() == app::OledModule::kFrameBufferBytes);
+        CHECK(!buffers.netBlock.empty() &&
+              buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
         const auto entries = app::s_app.bootArena.entries();
         for (size_t i = 0U; i < entries.size(); ++i) {
             const std::string_view tag{entries[i].tag};

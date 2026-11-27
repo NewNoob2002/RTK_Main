@@ -194,14 +194,17 @@ Error Service::setNetGroup(std::span<const FieldWrite> fields, Caller caller, Ti
     if (fields.empty() || backend_.postNetGroup == nullptr) {
         return Error::kUnsupported;
     }
-    const auto isApn = [](KeyId id) { return id >= KeyId::kNetApn && id <= KeyId::kNetPass; };
+    const auto isApn = [](KeyId id) {
+        return (id >= KeyId::kNetEnable && id <= KeyId::kNetPass) || id == KeyId::kNetAuth;
+    };
     const bool apn = isApn(fields.front().id);
     for (const auto &field : fields) {
         const KeySpec *spec = keyAt(field.id);
-        if (spec == nullptr || (apn ? !isApn(field.id) : spec->owner != Owner::kNet)) {
+        if (spec == nullptr || (apn != isApn(field.id) || (!apn && spec->owner != Owner::kNet))) {
             return Error::kUnknownKey;
         }
-        if ((spec->access & callerBit(caller)) == 0U) {
+        const bool navToggle = field.id == KeyId::kNetEnable && caller == Caller::kPhone;
+        if (!navToggle && (spec->access & callerBit(caller)) == 0U) {
             return Error::kLocked;
         }
         Domain dom{};

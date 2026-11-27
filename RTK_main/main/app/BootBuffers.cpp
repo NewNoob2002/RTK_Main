@@ -85,9 +85,9 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     const bool bluetooth = normal && (self().radioMode == RadioMode::kBluetooth);
     const bool hasOled = board::hasFeature(board::current(), board::Feature::kOled) &&
                          (board::current().oled.i2cPort >= 0);
-    // 4G 栈只在“板型有 4G、net.enable=1、非配网模式”时分配；其余情况零开销（ADR-0021 §2.1）。
+    // 蜂窝板在蓝牙启动时预留 kNet 栈、运行块和驱动缓冲，供运行期开关使用。
     const bool hasNet = normal && board::hasFeature(board::current(), board::Feature::kCellular) &&
-                        (board::current().cellular.uart >= 0) && self().bootConfig.netEnable &&
+                        (board::current().cellular.uart >= 0) &&
                         (self().radioMode != RadioMode::kWifiConfig);
     const auto allocSpp = [bluetooth](const char *tag, size_t size, std::span<uint8_t> &buf) {
         return !bluetooth ||

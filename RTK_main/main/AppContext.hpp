@@ -133,7 +133,7 @@ struct AppContext {
     ExecutorControlStorage<kModuleCount> linkStorage{};
     rtos::Executor *ioExecutor = nullptr;
     rtos::Executor *netExecutor = nullptr; // 指向 netBlock 内执行器；仅 4G 启用时在 startNet 后非空
-    NetBlock *netBlock = nullptr; // 启动期 boot_alloc 分配（net.enable=1 时），禁用时零静态 RAM
+    NetBlock *netBlock = nullptr;          // 蜂窝板蓝牙模式启动期预留
 #if RTK_GNSS_ENABLED
     ExecutorControlStorage<kModuleCount> ioStorage{};
     RtcmPipe rtcmPipe{};

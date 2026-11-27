@@ -172,10 +172,11 @@ struct DataCenter {
     fw::Slot<NtripPatch> ntripPatch{};
     fw::Slot<ApnConfig> apnConfig{};
     fw::Slot<ApnPatch> apnPatch{};
+    std::atomic<uint32_t> netReadyToken{0U}; // kNet 发布 Ready 对应的启用请求。
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{1U};
     fw::Slot<NtripStatus> ntripStatus{};
-    fw::Slot<cellular::NtripMounts> ntripMounts{};
+    fw::Slot<NtripTableResult> ntripMounts{};
     fw::Slot<NetConfigView> netConfig{};       // net.* 设置只读视图（kStorage 单写，密码不入视图）
     fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。

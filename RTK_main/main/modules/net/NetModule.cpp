@@ -1,5 +1,5 @@
 // P2 4G 联网模块实现（ADR-0021 / N1）：UART1 驱动、PWREN 控制与关机参与者。
-// net.* 持久化由 StorageModule 负责（NetStore），本文件只在启动期读取一次。
+// net.* 持久化由 StorageModule 负责，kNet 读取设置快照并发布拨号结果。
 // 线程：init 启动前单线程；wait/poll/onCommand 仅 kNet 执行器任务；
 //       shutdownBegin/shutdownIsDone/shutdownTimeout/submitAt 可跨任务（仅原子量与单写者缓冲）。
 // 堆档位：启动期一次性（uart_driver_install 在 init 内分配 RX 环形缓冲与事件队列）；运行期无堆分配。
@@ -382,7 +382,7 @@ fw::Result NetModule::init() noexcept
         return fw::Result::kInvalidState;
     }
     if (rt_ == nullptr) {
-        return fw::Result::kOk; // 未分配运行态（net.enable=0/E1/配网）：不触碰 GPIO26 与 UART1
+        return fw::Result::kOk; // 未分配运行态（非蜂窝板或配网）：不触碰 GPIO/UART
     }
     const board::Profile &profile = board::current();
     if (!board::hasFeature(profile, board::Feature::kCellular) || profile.cellular.uart < 0 ||
@@ -528,8 +528,8 @@ void NetModule::applyConfig() noexcept
         return;
     }
     rt_->apnRev = revision;
-    // 保留原有策略：有用户名时用 PAP，其余用无认证。
-    const uint8_t auth = fieldView(cfg.user).empty() ? 0U : 1U;
+    const uint8_t auth =
+        cfg.auth == kAutoApnAuth ? (fieldView(cfg.user).empty() ? 0U : 1U) : cfg.auth;
     rt_->fsm.setConfig(fieldView(cfg.apn), fieldView(cfg.user), fieldView(cfg.pass), auth,
                        cfg.configured);
 }
@@ -565,7 +565,7 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
         stopNtrip();
         break;
     case verb(NetVerb::kNtripTable):
-        requestTable();
+        static_cast<void>(requestTable());
         break;
     default:
         res.status = fw::Result::kNotSupported;
@@ -854,35 +854,73 @@ bool NetModule::updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept
     }
     rt.configPending = false;
     stopNtrip();
-    rt.tableActive = false;
     rt.ntrip.connect(false, true, nowMs);
     rt.ntrip.stop();
     return true;
 }
 
+/** @brief 发布一次源表的终态，再释放槽位。 @param ticket: 请求序号。 @param error: 完成原因。 @note 仅 kNet。 */
+void NetModule::finishTable(uint32_t ticket, cellular::NtripError error) noexcept
+{
+    auto &rt = *rt_;
+    NtripTableResult result{.ticket = ticket};
+    if (error == cellular::NtripError::kNone) {
+        result.mounts = rt.ntrip.mountCache();
+        FW_LOGI(fw::TraceCat::kSys, "ntrip: table done mounts=%u",
+                static_cast<unsigned>(rt.ntrip.tableMountCount()));
+    } else {
+        FW_LOGW(fw::TraceCat::kSys, "ntrip: table failed error=%s",
+                cellular::ntripErrorName(error));
+    }
+    context_->data.ntripMounts.write(result);
+    stopNtrip();
+    rt.tableActive = false;
+    rt.tableSeq.store(ticket + 1U, std::memory_order_release);
+}
+
+/** @brief 推进一次源表请求并结算终态。 @param nowMs: 单调时钟。 @param available: LTE 可用且已配置 caster。 @param configChanged: 本轮收到新的 NTRIP 配置。 @note 仅 kNet。 */
+void NetModule::pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept
+{
+    auto &rt = *rt_;
+    const uint32_t ticket = rt.tableSeq.load(std::memory_order_acquire);
+    if ((ticket & 1U) != 0U && !rt.tableActive) {
+        stopNtrip();
+        rt.tableActive = true;
+        rt.tableSinceMs = nowMs;
+    }
+    if (rt.tableActive) {
+        if (!available || (rt.ntripSlot && configChanged)) {
+            finishTable(ticket, cellular::NtripError::kLink);
+        } else if (rt.ntripSlot &&
+                   (rt.ntrip.tableDone() || rt.ntrip.error() != cellular::NtripError::kNone)) {
+            finishTable(ticket, rt.ntrip.error());
+        } else if (nowMs - rt.tableSinceMs >= cellular::kNtripSilenceMs) {
+            finishTable(ticket, cellular::NtripError::kTimeout);
+        }
+    }
+}
+
+/** @brief 推进 NTRIP 拉表及流连接。 @param nowMs: 单调时钟。 @note 仅 kNet。 */
 void NetModule::pollNtrip(uint32_t nowMs) noexcept
 {
     auto &rt = *rt_;
-    auto &data = context_->data;
+    const auto &data = context_->data;
     uint32_t revision = 0U;
     const auto cfg = data.ntripConfig.read(revision);
-    if (!updateNtripConfig(nowMs, revision)) {
-        return;
-    }
     const bool available = rt.enabled && !rt.devOff && !rt.shutdownStarted &&
                            context_->radioMode != RadioMode::kWifiConfig;
 #if RTK_GNSS_ENABLED
     context_->rtcmPipe.configureSource(available ? cfg.source : cellular::RtcmSourceMode::kPhone,
                                        available && cfg.enable && !rt.manualStop, nowMs);
 #endif
+    pollTable(nowMs, available && cfg.host[0] != '\0', revision != rt.configRev);
+    const bool configReady = updateNtripConfig(nowMs, revision);
     if (!available) {
         stopNtrip();
         return;
     }
-    if (rt.tableRequested.exchange(false, std::memory_order_acq_rel) && !rt.tableActive &&
-        cfg.host[0] != '\0') {
-        stopNtrip();
-        rt.tableActive = true;
+    if (!configReady) {
+        return;
     }
     const bool wantStream =
         cfg.enable && !rt.manualStop && rt.ntrip.retry() && cfg.mount[0] != '\0';
@@ -897,13 +935,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     }
     const bool expired = rt.ntrip.expire(nowMs);
     const bool error = rt.ntrip.state() == cellular::NtripState::kError;
-    if (rt.tableActive && (rt.ntrip.tableDone() || error)) {
-        if (rt.ntrip.tableDone()) {
-            data.ntripMounts.write(rt.ntrip.mountCache());
-        }
-        stopNtrip();
-        rt.tableActive = false;
-    } else if (error && !rt.ntrip.retry()) {
+    if (error && !rt.ntrip.retry()) {
         static_cast<void>(rt.fsm.closeConn(0U));
         rt.ntripSlot = false;
     } else if (expired || (error && rt.fsm.connOpen(0U))) {
@@ -1011,6 +1043,13 @@ bool NetModule::poll(uint32_t nowMs) noexcept
         return false;
     }
     Runtime &rt = *rt_;
+    const auto requested = context_->data.netConfig.read();
+    if (requested.enableRevision != rt.enableRevision) {
+        rt.enableRevision = requested.enableRevision;
+        rt.forcedOn = false;
+        rt.devOff = false;
+    }
+    rt.enabled = requested.enable;
     updatePolicy(nowMs);
     serviceCutCleanup(nowMs);
     serviceShutdown(nowMs);
@@ -1019,6 +1058,10 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     rt.engine.poll(nowMs);
     applyConfig();
     rt.fsm.poll(nowMs);
+    if (requested.enableToken != 0U && rt.enabled && !rt.devOff && !rt.shutdownStarted &&
+        rt.fsm.configReady()) {
+        context_->data.netReadyToken.store(requested.enableToken, std::memory_order_release);
+    }
     pollNtrip(nowMs);
     logNtripStatus();
     publishStatus(nowMs);

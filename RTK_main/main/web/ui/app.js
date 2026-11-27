@@ -531,6 +531,7 @@
   W.cellular = () => {
     const controls = [
       ["net.enable", "Enable 4G", "select"], ["net.apn", "APN", "text"],
+      ["net.auth", "Authentication (0–3)", "number"],
       ["ntrip.enable", "Enable NTRIP", "select"], ["ntrip.host", "Caster host", "text"],
       ["ntrip.port", "Port", "number"], ["ntrip.mount", "Mountpoint", "text"],
       ["ntrip.user", "Username", "text"], ["ntrip.pass", "Password", "password"],
@@ -603,7 +604,7 @@
     return h("div", null, [
       ...controls.map((c) => c.row), save,
       h("button", { type: "button", class: "btn", disabled: true, text: "Fetch mountpoints" }),
-      h("p", { class: "hint", text: "4G is off in Wi-Fi mode. Settings take effect at the next Bluetooth-mode startup." }),
+      h("p", { class: "hint", text: "4G is off in Wi-Fi mode. A new enable request is saved only after 4G connects." }),
       summary
     ]);
   };

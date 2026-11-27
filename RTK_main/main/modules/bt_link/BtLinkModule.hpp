@@ -204,6 +204,8 @@ private:
     static void onCancelNtrip(void *ctx) noexcept;
     /** @brief 请求刷新并返回当前表缓存。 @param ctx: 模块。 @param[out] out: 应答。 @retval 长度。 */
     static size_t onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept;
+    static size_t pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept;
+    static void cancelNtripMounts(void *ctx) noexcept;
     /** @brief 手机 0x12 读取 NTRIP 配置。 @param ctx: BtLinkModule 指针。 @retval 112 B 配置块。 */
     [[nodiscard]] static core::PhoneNtripConfig onReadNtrip(const void *ctx) noexcept;
     /** @brief 手机 0x12 投递配置组。 @param ctx: BtLinkModule 指针。 @param raw: 112 B 配置块。 @param nowMs: 单调毫秒。 @retval true 已登记。 */
@@ -591,6 +593,8 @@ private:
     mutable settings::Ticket height_ticket_{};
     mutable settings::Ticket ntrip_ticket_{};
     mutable settings::Ticket gsm_ticket_{};
+    uint32_t table_ticket_ = 0U;
+    uint8_t table_waiters_ = 0U;
     mutable settings::Ticket ppp_ticket_{};
     mutable settings::Ticket sat_ticket_{};
     mutable settings::Ticket snpn_ticket_{};

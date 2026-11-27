@@ -245,6 +245,18 @@ struct RouterFixture {
     }
 };
 
+/** @brief 拉表尚未完成时须保留延迟应答。 */
+void testMountpointsWaitForResult()
+{
+    RouterFixture f;
+    auto ops = makeOps(f.store);
+    ops.readNtripMounts = [](void *, std::span<uint8_t>) noexcept -> size_t { return 0U; };
+    f.phone.ops = ops;
+    const proto::FrameView query{.msgId = kMountpoints, .sender = kNav, .type = kQuery};
+    TEST_ASSERT_EQUAL(core::DispatchResult::kDeferred,
+                      f.router.handle(core::Role::kPhone, query, 0U, f.reply));
+}
+
 /** @brief 覆盖两类 App 对通用消息（0x09/0x12/0x13/0x24/0x25/0x26/0x27/0x29）与保留 ID 的应答。 */
 void testSharedMessagesBothApps()
 {
@@ -701,6 +713,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(testSharedMessagesBothApps);
     RUN_TEST(testNavOnlyMessagesBothApps);
+    RUN_TEST(testMountpointsWaitForResult);
     RUN_TEST(testDualAppMessagesAndPppGate);
     RUN_TEST(testDeferredRepliesAndDisconnectCancel);
     RUN_TEST(testWifiControl);

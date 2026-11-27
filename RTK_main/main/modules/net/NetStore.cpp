@@ -59,13 +59,20 @@ bool readText(const fw::StoreKey &key, Field &dst) noexcept
 }
 
 // 版本由键名区分，固定三段 NUL 结尾文本，不序列化结构体填充。
-constexpr size_t kApnRecordBytes = 3U * cellular::LinkConfig::kFieldBytes;
+constexpr size_t kApnTextBytes = 3U * cellular::LinkConfig::kFieldBytes;
+constexpr uint8_t kMaxApnAuth = 3U;
+constexpr size_t kApnRecordBytes = kApnTextBytes + 1U;
 inline constexpr fw::StoreKey kApnRecord{.ns = "net",
-                                         .key = "apn_v1",
+                                         .key = "apn_v2",
                                          .type = fw::StoreType::kBlob,
                                          .maxSize = kApnRecordBytes,
                                          .help = "4G APN group"};
-static_assert(fw::valid(kApnRecord));
+constexpr fw::StoreKey kLegacyApnRecord{.ns = "net",
+                                        .key = "apn_v1",
+                                        .type = fw::StoreType::kBlob,
+                                        .maxSize = kApnTextBytes,
+                                        .help = "legacy 4G APN group"};
+static_assert(fw::valid(kApnRecord) && fw::valid(kLegacyApnRecord));
 
 } // namespace
 
@@ -92,7 +99,11 @@ void loadApn(ApnConfig &out) noexcept
     out = {};
     std::array<uint8_t, kApnRecordBytes> raw{};
     size_t len = 0U;
-    if (store::readBlob(kApnRecord, raw, len) == ESP_OK && len == raw.size()) {
+    const bool stored = store::readBlob(kApnRecord, raw, len) == ESP_OK && len == kApnRecordBytes &&
+                        (raw.back() <= kMaxApnAuth || raw.back() == kAutoApnAuth);
+    const bool legacy =
+        !stored && store::readBlob(kLegacyApnRecord, raw, len) == ESP_OK && len == kApnTextBytes;
+    if (stored || legacy) {
         size_t offset = 0U;
         for (Field *field : {&out.apn, &out.user, &out.pass}) {
             std::memcpy(field->data(), std::span{raw}.subspan(offset).data(), field->size());
@@ -102,7 +113,8 @@ void loadApn(ApnConfig &out) noexcept
                 break;
             }
         }
-        if (offset == raw.size()) {
+        if (offset == kApnTextBytes) {
+            out.auth = stored ? raw.back() : kAutoApnAuth;
             out.configured = true;
             return;
         }
@@ -129,6 +141,10 @@ esp_err_t saveApn(const ApnConfig &cfg) noexcept
         std::memcpy(std::span{raw}.subspan(offset).data(), field->data(), field->size());
         offset += field->size();
     }
+    if (cfg.auth > kMaxApnAuth && cfg.auth != kAutoApnAuth) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    raw.back() = cfg.auth;
     return store::writeBlob(kApnRecord, raw);
 }
 
