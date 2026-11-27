@@ -108,6 +108,7 @@ struct DeferredHook {
     void *ctx = nullptr;
     DeferredPollFn poll = nullptr;
     DeferredCancelFn cancel = nullptr;
+    bool releaseCreditWhileWaiting = false; // 只读长操作允许同一会话继续收发。
 };
 
 /** 复用的应答缓冲与副作用结果（白名单变更、心跳、延迟应答）；链路任务独占，不跨任务共享。 */

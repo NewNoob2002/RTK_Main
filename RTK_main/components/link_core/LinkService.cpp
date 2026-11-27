@@ -64,6 +64,10 @@ void LinkService::registerDeferred(SessionHandle handle, uint16_t msgId, const R
                 entry.msgId = msgId;
                 entry.credit = credit;
                 entry.hasCredit = transport_.supportsCredit();
+                if (entry.hasCredit && hook.releaseCreditWhileWaiting) {
+                    transport_.cancelReply(credit);
+                    entry.hasCredit = false;
+                }
                 entry.hook = hook;
                 return;
             }
@@ -83,14 +87,21 @@ void LinkService::pollDeferred(uint32_t nowMs) noexcept
         if (!entry.active) {
             continue;
         }
+        auto credit = entry.credit;
+        const bool reacquire = entry.hook.releaseCreditWhileWaiting && transport_.supportsCredit();
+        if (reacquire && !fw::isOk(transport_.reserveReply(entry.handle, credit))) {
+            continue;
+        }
         reply_.clear();
         if (!entry.hook.poll(entry.hook.ctx, nowMs, reply_)) {
+            if (reacquire) {
+                transport_.cancelReply(credit);
+            }
             continue;
         }
         const SessionHandle handle = entry.handle;
         const uint16_t msgId = entry.msgId;
-        const ReplyCredit credit = entry.credit;
-        const bool hasCredit = entry.hasCredit;
+        const bool hasCredit = entry.hasCredit || reacquire;
         entry = DeferredEntry{};
         if (reply_.len > 0U) {
             sendReply(handle, credit, msgId);
