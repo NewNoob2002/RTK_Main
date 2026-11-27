@@ -12,7 +12,39 @@ namespace {
 
 constexpr size_t kSatsPerSentence = 4U;
 constexpr std::string_view kTalkerSuffixes = "PLABQI";
-constexpr char kHex[] = "0123456789ABCDEF";
+constexpr std::string_view kHex = "0123456789ABCDEF";
+constexpr unsigned kHexBase = 16U;
+constexpr size_t kMaxHeaderBytes = 17U;
+constexpr size_t kMaxSatBytes = 16U;
+
+/**
+ * @brief 把逗号和一个十进制字段追加到 GSV 句体。
+ * @param[in,out] body: 句体缓冲。
+ * @param[in,out] len: 已写字节数。
+ * @param value: 要写入的有符号整数。
+ * @param pad: 单数字段补前导零，用于 inview。
+ * @retval 是否追加成功。
+ */
+bool appendDecimal(std::span<char> body, size_t &len, int32_t value, bool pad = false) noexcept
+{
+    std::array<char, sizeof("-2147483648") - 1U> digits{};
+    const auto field = std::to_chars(digits.begin(), digits.end(), value);
+    if (field.ec != std::errc{}) {
+        return false;
+    }
+    const auto count = static_cast<size_t>(field.ptr - digits.begin()); // 差值在缓冲内且非负。
+    const bool addZero = pad && (count == 1U);
+    if (1U + count + addZero > body.size() - len) {
+        return false;
+    }
+    body[len++] = ',';
+    if (addZero) {
+        body[len++] = '0';
+    }
+    std::copy_n(digits.begin(), count, body.subspan(len).begin());
+    len += count;
+    return true;
+}
 
 /**
  * @brief 把一条完整 GSV 语句写入输出。
@@ -27,67 +59,41 @@ constexpr char kHex[] = "0123456789ABCDEF";
 size_t writeSentence(char talker, size_t total, size_t number, size_t count,
                      std::span<const gnss::SatInfo *const> sats, std::span<uint8_t> out) noexcept
 {
-    constexpr size_t kTailBytes = 5U;
-    // 头至多 17 字节，卫星块至多 16 字节（3、4、5、4），尾 5 字节。
-    std::array<char, 17U + kSatsPerSentence * 16U + kTailBytes> sentence{};
-    char *next = sentence.data();
-    char *const tailLimit = sentence.data() + sentence.size() - kTailBytes;
-    const auto append = [&next, tailLimit](char value) {
-        if (next == tailLimit) {
-            return false;
-        }
-        *next++ = value;
-        return true;
-    };
-    const auto numberField = [&next, tailLimit, &append](auto value) {
-        if (!append(',')) {
-            return false;
-        }
-        const auto field = std::to_chars(next, tailLimit, value);
-        next = field.ptr;
-        return field.ec == std::errc{};
-    };
-    *next++ = '$';
-    *next++ = 'G';
-    *next++ = talker;
-    *next++ = 'G';
-    *next++ = 'S';
-    *next++ = 'V';
-    if (!numberField(total) || !numberField(number)) {
-        return 0U;
-    }
-    if (count < 10U) {
-        // 0..9 对应一个 ASCII 数字。
-        if (!append(',') || !append('0') || !append(static_cast<char>('0' + count))) {
-            return 0U;
-        }
-    } else if (!numberField(count)) {
+    std::array<char, kMaxHeaderBytes + kSatsPerSentence * kMaxSatBytes> body{'$', 'G', talker,
+                                                                             'G', 'S', 'V'};
+    size_t len = sizeof("$GxGSV") - 1U;
+    // 句数、序号和卫星数都不超过 gnss::kMaxSats，转成 int32_t 无损。
+    if (!appendDecimal(body, len, static_cast<int32_t>(total)) ||
+        !appendDecimal(body, len, static_cast<int32_t>(number)) ||
+        !appendDecimal(body, len, static_cast<int32_t>(count), true)) {
         return 0U;
     }
     for (const auto *sat : sats) {
-        if (!numberField(sat->prn) || !numberField(sat->elevDeg) || !numberField(sat->azimDeg)) {
+        if (!appendDecimal(body, len, sat->prn) || !appendDecimal(body, len, sat->elevDeg) ||
+            !appendDecimal(body, len, sat->azimDeg)) {
             return 0U;
         }
-        // NMEA 的空 SNR 表示未跟踪。
-        if (!(sat->snrDbhz == 0U ? append(',') : numberField(sat->snrDbhz))) {
+        if (sat->snrDbhz == 0U) {
+            if (len == body.size()) {
+                return 0U;
+            }
+            body[len++] = ','; // NMEA 的空 SNR 表示未跟踪。
+        } else if (!appendDecimal(body, len, sat->snrDbhz)) {
             return 0U;
         }
     }
+    const auto written = std::span{body}.first(len);
     uint8_t checksum = 0U;
-    for (const char *c = sentence.data() + 1; c != next; ++c) {
-        checksum ^= static_cast<uint8_t>(*c); // 仅包含 ASCII 字符。
+    for (const char ch : written.subspan(1U)) {
+        checksum ^= static_cast<uint8_t>(ch); // 仅包含 ASCII 字符。
     }
-    *next++ = '*';
-    *next++ = kHex[checksum >> 4U];
-    *next++ = kHex[checksum & 0x0FU];
-    *next++ = '\r';
-    *next++ = '\n';
-    const auto len = static_cast<size_t>(next - sentence.data()); // 指针差非负且不超过句缓冲。
-    if (len > out.size()) {
+    const std::array tail{'*', kHex[checksum / kHexBase], kHex[checksum % kHexBase], '\r', '\n'};
+    if (len + tail.size() > out.size()) {
         return 0U;
     }
-    std::copy_n(sentence.data(), len, out.data());
-    return len;
+    std::ranges::copy(written, out.begin());
+    std::ranges::copy(tail, out.subspan(len).begin());
+    return len + tail.size();
 }
 
 /**

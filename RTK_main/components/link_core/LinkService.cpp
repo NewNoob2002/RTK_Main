@@ -188,9 +188,9 @@ void LinkService::onClose(SessionHandle handle) noexcept
 void LinkService::sendReply(SessionHandle handle, const ReplyCredit &credit,
                             uint16_t msgId) noexcept
 {
-    const auto bytes = (msgId == kNavGsvId && s_navGsvReply.length != 0U)
-                           ? s_navGsvReply.buffer.first(s_navGsvReply.length)
-                           : reply_.bytes();
+    const auto &gsv = navGsvReply();
+    const auto bytes =
+        (msgId == kNavGsvId && gsv.length != 0U) ? gsv.buffer.first(gsv.length) : reply_.bytes();
     const fw::Status status = transport_.supportsCredit()
                                   ? transport_.commitReply(credit, bytes)
                                   : transport_.write(handle, bytes, kWriteTimeoutMs);
@@ -215,13 +215,14 @@ void LinkService::sendReply(SessionHandle handle, const ReplyCredit &credit,
 bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
 {
     ReplyCredit credit{};
+    auto &gsv = navGsvReply();
     const SessionHandle handle = slot.handle;
     const bool navGsv =
         slot.frame.msgId == kNavGsvId && slot.frame.type == proto::msg_type::kQuery &&
-        appKindFromSender(slot.frame.sender) == AppKind::kNav && s_navGsvReply.reserve != nullptr;
+        appKindFromSender(slot.frame.sender) == AppKind::kNav && gsv.reserve != nullptr;
     if (transport_.supportsCredit()) {
-        const fw::Status status = navGsv ? s_navGsvReply.reserve(handle, credit)
-                                         : transport_.reserveReply(handle, credit);
+        const fw::Status status =
+            navGsv ? gsv.reserve(handle, credit) : transport_.reserveReply(handle, credit);
         if (!isOk(status)) {
             if ((status == fw::Status::kTimeout) || (status == fw::Status::kNoSpace) ||
                 (status == fw::Status::kBusy)) {
@@ -248,12 +249,12 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
-    s_navGsvReply.active = navGsv;
+    gsv.active = navGsv;
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
-    s_navGsvReply.active = false;
+    gsv.active = false;
     if (result == DispatchResult::kReply) {
         sendReply(handle, credit, slot.frame.msgId);
-        s_navGsvReply.length = 0U;
+        gsv.length = 0U;
     } else if (result == DispatchResult::kDeferred) {
         registerDeferred(handle, slot.frame.msgId, credit, reply_.deferred);
     } else if (transport_.supportsCredit()) {

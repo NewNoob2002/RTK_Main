@@ -20,6 +20,15 @@ struct NavGsvReply {
     size_t length = 0U;
 };
 
-inline constinit NavGsvReply s_navGsvReply{};
+/**
+ * @brief 取链路任务持有的专用应答状态。
+ * @retval 状态引用，启动期配置后由链路任务独占。
+ * @note 非 ISR。
+ */
+inline NavGsvReply &navGsvReply() noexcept
+{
+    static constinit NavGsvReply state{};
+    return state;
+}
 
 } // namespace core

@@ -399,15 +399,16 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
     if (ops.readLatestGsv == nullptr) {
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
     }
-    if (s_navGsvReply.active) {
-        const auto wire = s_navGsvReply.buffer;
+    auto &gsv = navGsvReply();
+    if (gsv.active) {
+        const auto wire = gsv.buffer;
         const auto payload = wire.subspan(proto::kHeaderLen, DEV_PROTO_NAV_GSV_MAX_PAYLOAD);
         const size_t len = ops.readLatestGsv(ops.ctx, payload);
         // len 经上限检查，窄化到 uint16_t 无损。
         if (len <= payload.size() &&
             dev_proto_build_nav_gsv(wire.data(), wire.size(), static_cast<uint16_t>(len)) ==
                 DEV_PROTO_OK) {
-            s_navGsvReply.length = proto::kHeaderLen + len + proto::kCrcLen;
+            gsv.length = proto::kHeaderLen + len + proto::kCrcLen;
             return DispatchResult::kReply;
         }
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
