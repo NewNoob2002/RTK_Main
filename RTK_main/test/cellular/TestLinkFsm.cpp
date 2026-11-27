@@ -1672,7 +1672,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(testBackoffTables);
     RUN_TEST(testHappyPathToReady);
-RUN_TEST(testCpinSimBusyIsTransient);
+    RUN_TEST(testCpinSimBusyIsTransient);
     RUN_TEST(testApnConfigCommand);
     RUN_TEST(testRuntimeApnRedialAndReopen);
     RUN_TEST(testRuntimeApnWithoutSim);
