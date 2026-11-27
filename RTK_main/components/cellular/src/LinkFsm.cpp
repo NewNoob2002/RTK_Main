@@ -456,7 +456,7 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
         bool have = false;
         if (rsp.result == AtResult::kCmeError) {
             sim = simFromCmeCode(rsp.errorCode);
-            have = true;
+            have = sim != SimStatus::kUnknown; // SIM busy 等暂态不记异常，避免 READY 后误触发 L3
         } else if (gotSim_ && (ok || (pendingSim_ != SimStatus::kReady))) {
             sim = pendingSim_;
             have = true;

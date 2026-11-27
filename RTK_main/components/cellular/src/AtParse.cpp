@@ -14,6 +14,7 @@ constexpr int32_t kCmePukRequired = 12;
 constexpr int32_t kCmePin2Required = 17;
 constexpr int32_t kCmePuk2Required = 18;
 constexpr int32_t kCmeIncorrectPin = 16;
+constexpr int32_t kCmeSimBusy = 14;
 constexpr int32_t kMaxRssi = 31;
 constexpr int32_t kRssiUnknown = 99;
 constexpr int32_t kMaxRegStat = 5;
@@ -195,7 +196,7 @@ int32_t cmeCodeFromText(std::string_view text) noexcept
         {"SIM PIN required", kCmePinRequired},
         {"SIM PUK required", kCmePukRequired},
         {"SIM failure", 13},
-        {"SIM busy", 14},
+        {"SIM busy", kCmeSimBusy},
         {"SIM wrong", 15},
         {"incorrect password", kCmeIncorrectPin},
         {"SIM PIN2 required", kCmePin2Required},
@@ -235,6 +236,9 @@ SimStatus simFromCmeCode(int32_t code) noexcept
     case kCmePuk2Required:
     case kCmeIncorrectPin:
         return SimStatus::kPinRequired;
+    case kCmeSimBusy:
+        // EC600U 上电 RDY 后读卡期间回 SIM busy：暂态，无结论，交由下一轮 CPIN 轮询（HIL N2d）。
+        return SimStatus::kUnknown;
     default:
         return SimStatus::kError;
     }

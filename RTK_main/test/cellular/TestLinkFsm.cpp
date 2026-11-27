@@ -46,6 +46,7 @@ struct Sim final {
     bool deactFails = false;       // true：QIDEACT 返回 ERROR 且承载仍在线
     bool deactKeepsBearer = false; // true：QIDEACT 返回 OK 但 QIACT? 仍显示 context 在线（r5 F4）
     bool simAbsent = false;
+    int cpinBusy = 0; // >0：接下来若干次 AT+CPIN? 回 +CME ERROR: SIM busy（上电后读卡中）
     int regStat = 1;
     int qiactFails = 0;
     bool ipActive = false;
@@ -142,7 +143,10 @@ void handleCommand(Sim &s, const std::string &cmd)
     } else if (cmd == "AT+QCCID") {
         respondOk(s, cmd, "+QCCID: 89860000000000000001");
     } else if (cmd == "AT+CPIN?") {
-        if (s.simAbsent) {
+        if (s.cpinBusy > 0) {
+            --s.cpinBusy;
+            respondErr(s, cmd, "+CME ERROR: SIM busy");
+        } else if (s.simAbsent) {
             respondErr(s, cmd, "+CME ERROR: 10");
         } else {
             respondOk(s, cmd, s.cpinPre + "+CPIN: READY");
@@ -1229,6 +1233,17 @@ void testQiopenResultTimeoutClosesSlotBeforeReopen()
     TEST_ASSERT_TRUE(secondOpen > close);
 }
 
+// HIL N2d：上电后 SIM 读卡期间 AT+CPIN? 回 CME 14（SIM busy）是暂态，不得记为 SIM 异常；
+// 否则随后的 READY 会触发“异常后恢复”L3 断电，每次上电都重复，永远到不了注册。
+void testCpinSimBusyIsTransient()
+{
+    Sim s;
+    setup(s);
+    s.cpinBusy = 2;
+    TEST_ASSERT_TRUE(toReady(s, 40000U));
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
+}
+
 // r3 I2：同一次 +CPIN? 期间出现的非 READY +CPIN: 行（URC 混入）不得被其后的 READY 覆盖。
 void testCpinNonReadyUrcNotOverwrittenByReady()
 {
@@ -1657,6 +1672,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(testBackoffTables);
     RUN_TEST(testHappyPathToReady);
+RUN_TEST(testCpinSimBusyIsTransient);
     RUN_TEST(testApnConfigCommand);
     RUN_TEST(testRuntimeApnRedialAndReopen);
     RUN_TEST(testRuntimeApnWithoutSim);
