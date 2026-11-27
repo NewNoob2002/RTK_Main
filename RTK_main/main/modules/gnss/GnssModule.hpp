@@ -42,8 +42,9 @@ class GnssModule final {
 public:
     static constexpr size_t kDemuxBufBytes = 4096U;
     static constexpr size_t kUartReadChunkBytes = 512U;
-    static constexpr size_t kUartRxBufBytes = 4096U;
-    static constexpr size_t kUartTxBufBytes = 1024U;
+    // 460800 bps 下线速 46.08 B/ms，kIo 轮询 <= 20 ms；2048 B 覆盖 44.4 ms 满线速，TX 512 B 对齐 kRtcmTxChunkBytes 且 > 128 B FIFO。
+    static constexpr size_t kUartRxBufBytes = 2048U;
+    static constexpr size_t kUartTxBufBytes = 512U;
     static constexpr size_t kRtcmTxChunkBytes = 512U;
     static constexpr size_t kMaxBaudCandidates = 9U;
     static constexpr uint32_t kStatusPeriodMs = 500U;

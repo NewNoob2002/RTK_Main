@@ -82,11 +82,11 @@ enum class BootTask : uint8_t {
 
 /** 固件唯一上下文：拥有 BootArena、DataCenter、全部模块实例与执行器控制存储；全零静态初值落入 .bss。 */
 struct AppContext {
-    static constexpr size_t kLinkStackBytes = 4096;
-    static constexpr size_t kNetStackBytes =
-        4096; // B，kNet 执行器静态栈（ADR-0021 §2.2，N1 以高水位复核）
+    // M1：按实测高水位收缩并保留 >=33% 余量（link 1680 B used -> 45%；net 2400 B -> 33%；io 2352 B -> 34%）。
+    static constexpr size_t kLinkStackBytes = 3072;
+    static constexpr size_t kNetStackBytes = 3584; // B，kNet 执行器静态栈（N1 HWM 2368 / N2 1696）
 #if RTK_GNSS_ENABLED
-    static constexpr size_t kIoStackBytes = 4096;
+    static constexpr size_t kIoStackBytes = 3584;
 #endif
     static constexpr size_t kModuleCount = 0
 // X-macro 生成计数表达式，函数无法展开注册清单；前导 + 不可单独加括号。

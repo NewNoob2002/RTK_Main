@@ -34,14 +34,14 @@ public:
         std::span<StackType_t> taskStack{};
     };
 
-    /** 环容量：256 条 × 16 字节 = 4 KB 静态存储，够覆盖 20 ms 输出间隔的突发。 */
-    static constexpr size_t kRingEvents = 256;
+    /** 环容量：128 条 × 16 字节 = 2 KB 启动池存储，覆盖 20 ms 输出间隔突发。 */
+    static constexpr size_t kRingEvents = 128;
     /** 输出任务轮询周期；有事件时立即输出，不必等满一个周期。 */
     static constexpr uint32_t kPollPeriodMs = 20;
     /** 单行事件文本上限，超长由 formatEvent 截断。 */
     static constexpr size_t kLineBytes = 192;
-    /** 输出任务栈；上板 7 类全开、40 KB/s 负载下实测占用约 1.7 KB（HWM 2412/4096），取 3 KB 留约 1.3 KB 余量。 */
-    static constexpr size_t kTaskStackBytes = 3072;
+    /** 输出任务栈；上板 7 类全开、40 KB/s 负载下实测占用约 1.7 KB（HWM 2412/4096），取 2.5 KB 留约 0.86 KB（34%）余量。 */
+    static constexpr size_t kTaskStackBytes = 2560;
     /**
      * 文本日志环容量（字节，Kconfig 默认 4096）：变长记录，容纳 GNSS 句子与十六进制转储。
      * 由启动期 boot_alloc 分配；容量不足时整条丢弃并计数（ADR-0009 §2.11）。

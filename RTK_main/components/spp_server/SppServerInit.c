@@ -117,7 +117,7 @@ static esp_err_t spp_server_objects_create(void)
         return ESP_ERR_NO_MEM;
     }
 
-    /* 外供 worker 栈≥2560字节；绑核0以贴近 BTC，避免跨核投递延迟。 */
+    /* 外供 worker 栈≥2048字节；绑核0以贴近 BTC，避免跨核投递延迟。 */
     if (s_spp.rtos.worker == NULL) {
         /* bind_storage 已校验 worker_stack_bytes <= UINT32_MAX 且对齐，窄化无截断。 */
         const uint32_t stack_bytes = (uint32_t)s_spp.storage.worker_stack_bytes;
