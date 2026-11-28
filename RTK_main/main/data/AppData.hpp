@@ -167,6 +167,7 @@ struct DataCenter {
     fw::Slot<ApnConfig> apnConfig{};
     fw::Slot<ApnPatch> apnPatch{};
     std::atomic<uint32_t> netReadyToken{0U}; // kNet 发布 Ready 对应的启用请求。
+    uint32_t navDisableToken = 0U;           // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{1U};
     fw::Slot<NtripStatus> ntripStatus{};

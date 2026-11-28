@@ -55,6 +55,10 @@ public:
         bool enabled = false;
         uint32_t apnRev = 0U;
         uint32_t enableRevision = 0U;
+        uint32_t standbyUntilMs = 0U;
+        uint32_t lastNavProbeMs = 0U;
+        bool standby = false;
+        bool navProbeSeen = false;
         cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
         cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
         cellular::NtripClient ntrip{};
@@ -202,6 +206,14 @@ public:
      */
     [[nodiscard]] fw::Status submitAt(std::string_view text) noexcept;
 
+    /** @brief 请求上电读取 SIM 和信号。 @note kLink 调用，非阻塞，非 ISR。 */
+    void requestNavProbe() noexcept
+    {
+        if (present()) {
+            rt_->mailbox.postNavProbe();
+        }
+    }
+
     /**
      * @brief 读取 AT 邮箱状态
      * @retval 当前状态；kDone 时可用 atResponse() 读取；未在位恒为 kIdle
@@ -290,7 +302,7 @@ private:
     [[nodiscard]] bool cutPower() const noexcept;
     void applyConfig() noexcept;
     void logNtripStatus() noexcept;
-    void updatePolicy(uint32_t nowMs) noexcept;
+    void updatePolicy(const NetConfigView &requested, uint32_t nowMs) noexcept;
     void serviceCutCleanup(uint32_t nowMs) noexcept;
     void serviceShutdown(uint32_t nowMs) noexcept;
     void serviceAtMailbox(uint32_t nowMs) noexcept;

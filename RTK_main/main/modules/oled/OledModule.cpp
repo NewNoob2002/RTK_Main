@@ -211,11 +211,14 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
 [[gnu::noinline]] void collectNetStatus(const data::DataCenter &data, oled::NetView &net) noexcept
 {
     net.supported = board::hasFeature(board::current(), board::Feature::kCellular);
-    if (!net.supported || !cellularEnabled(data)) {
+    if (!net.supported) {
         return;
     }
+    net.enabled = cellularEnabled(data);
     const auto snap = data.netStatus.read();
-    net.enabled = true;
+    if (!net.enabled && snap.phase != cellular::Phase::kStandby) {
+        return;
+    }
     net.phase = snap.phase;
     net.sim = snap.sim;
     net.reg = snap.reg;

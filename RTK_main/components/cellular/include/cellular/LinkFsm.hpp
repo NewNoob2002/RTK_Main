@@ -429,6 +429,21 @@ private:
     void pollReadyConfig(uint32_t nowMs) noexcept;
     void pollRedialClose(uint32_t nowMs) noexcept;
     bool shutDeact_ = false; // 运行期关闭时先释放 PDP。
+
+public:
+    /** @brief 设置仅检测目标。 @param standby: 是否保持上电检查 SIM 和信号。 @note 仅 kNet。 */
+    void setStandby(bool standby) noexcept
+    {
+        standby_ = standby;
+    }
+
+    /** @brief 判断一次查询能否从 Off 上电。 @param nowMs: 单调毫秒。 @retval 已满足上电和冷却条件。 @note 仅 kNet。 */
+    [[nodiscard]] bool canProbe(uint32_t nowMs) const noexcept;
+
+private:
+    void pollStandby(uint32_t nowMs) noexcept;
+    bool standby_ = false;
+    bool bearerMayBeUp_ = false; // 离开 PDP 阶段后也要确认旧承载已释放。
 };
 
 /** AtEngine 需要分流为 URC 的行前缀表（ADR-0021 §2.4）。 */

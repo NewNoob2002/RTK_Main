@@ -3767,8 +3767,9 @@ void phoneGsmConfig()
 
     open(1U, kPhone);
     uint32_t tick = s_clock;
-    const auto send = [&](uint16_t msg, uint8_t type, std::span<const uint8_t> payload = {}) {
-        append(0U, msg, proto::sender::kApp, type, payload);
+    const auto send = [&](uint16_t msg, uint8_t type, std::span<const uint8_t> payload = {},
+                          uint8_t sender = proto::sender::kApp) {
+        append(0U, msg, sender, type, payload);
         dirty(0U);
         link_round(tick);
     };
@@ -3820,8 +3821,8 @@ void phoneGsmConfig()
     std::array<uint8_t, 96U> input{};
     std::memcpy(input.data() + 16, "new-apn", 7);
     std::memcpy(input.data() + 52, "new-user", 8);
-    const auto apply = [&](size_t index, bool succeed) {
-        send(9U, proto::msg_type::kSet, input);
+    const auto apply = [&](size_t index, bool succeed, uint8_t sender = proto::sender::kApp) {
+        send(9U, proto::msg_type::kSet, input, sender);
         CHECK(s_write_calls == index); // 提交动作产生结果前不能应答。
         runExecutorRound(s_linkRound);
         link_round(tick);
@@ -3855,7 +3856,7 @@ void phoneGsmConfig()
     input[89] = 0xFFU;
     input[92] = 0U;
     apply(7U, true); // 即使其余字段非法，仍应关闭并保留配置。
-    CHECK(!net_store::loadEnable());
+    CHECK(!net_store::loadEnable() && context.data.netConfig.read().navProbeAllowed);
     want = {};
     std::memcpy(want.data() + 16, "new-apn", 7);
     std::memcpy(want.data() + 52, "new-user", 8);
@@ -3865,6 +3866,146 @@ void phoneGsmConfig()
     dev[5] = 0U;
     send(2U, proto::msg_type::kQuery);
     expect(9U, 2U, proto::msg_type::kQueryRes, dev);
+
+    // 模拟保存关闭后重启。首次查询异步唤醒，AT 链路完全由注入时钟和假模块推进。
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    NetModule::Runtime rt{};
+    CHECK(fw::isOk(context.net.init()) && !context.net.present());
+    ModuleTestAccess::bindNet(rt);
+    struct Modem {
+        std::string_view reply{};
+        size_t powerOns = 0U;
+        size_t dialCount = 0U;
+        size_t deactCount = 0U;
+        bool powered = false;
+        bool pdp = false;
+        bool newApn = false;
+    } modem;
+    rt.engine.bind(
+        {.ctx = &modem, .write = +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+             auto &m = *static_cast<Modem *>(raw);
+             const std::string_view at{std::bit_cast<const char *>(bytes.data()), bytes.size()};
+             m.reply = "\r\nOK\r\n";
+             if (at.starts_with("AT+CPIN?")) {
+                 m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+             } else if (at.starts_with("AT+CSQ")) {
+                 m.reply = "\r\n+CSQ: 23,99\r\nOK\r\n";
+             } else if (at.starts_with("AT+CEREG?")) {
+                 m.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+             } else if (at.starts_with("AT+QICSGP=")) {
+                 m.newApn = at.starts_with(R"(AT+QICSGP=1,1,"next-apn","next-user","next-pass",3)");
+             } else if (at.starts_with("AT+QIACT=1")) {
+                 ++m.dialCount;
+                 m.pdp = true;
+             } else if (at.starts_with("AT+QIACT?") && m.pdp) {
+                 m.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+             } else if (at.starts_with("AT+QIDEACT=1")) {
+                 ++m.deactCount;
+                 m.pdp = false;
+             } else if (at.starts_with("AT+QPOWD=1")) {
+                 m.reply = "\r\nOK\r\nPOWERED DOWN\r\n";
+             }
+             return true;
+         }});
+    rt.fsm.bind(rt.engine,
+                {.ctx = &modem,
+                 .setPower =
+                     +[](void *raw, bool on) noexcept {
+                         auto &m = *static_cast<Modem *>(raw);
+                         m.powered = on;
+                         if (on) {
+                             ++m.powerOns;
+                         } else {
+                             m.pdp = false;
+                         }
+                         return true;
+                     }},
+                {});
+    uint32_t now = UINT32_MAX - 10000U;
+    const uint32_t start = now;
+    const auto pollNet = [&] {
+        const auto reply = std::exchange(modem.reply, {});
+        rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, now);
+        static_cast<void>(context.net.poll(now));
+    };
+    const auto runNet = [&](uint32_t duration) {
+        for (uint32_t elapsed = 0U; elapsed < duration; elapsed += 20U) {
+            now += 20U;
+            pollNet();
+        }
+    };
+    pollNet();
+    CHECK(!modem.powered);
+    send(9U, proto::msg_type::kQuery);
+    CHECK(s_write_calls == 10U); // 首次查询等真实读数。
+    pollNet();
+    runNet(4000U);
+    CHECK(modem.powered && modem.powerOns == 1U && modem.dialCount == 0U && !modem.pdp);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby);
+    want[1] = 23U;
+    want[2] = 1U;
+    link_round(tick);
+    expect(10U, 9U, proto::msg_type::kQueryRes, want);
+    send(9U, proto::msg_type::kQuery);
+    expect(11U, 9U, proto::msg_type::kQueryRes, want);
+    dev[5] = 0x81U;
+    send(2U, proto::msg_type::kQuery);
+    expect(12U, 2U, proto::msg_type::kQueryRes, dev);
+
+    now = start + 299999U;
+    pollNet();
+    CHECK(modem.powered && rt.fsm.phase() == cellular::Phase::kStandby && rt.standby);
+    ++now;
+    pollNet();
+    CHECK(!rt.standby);
+    runNet(2020U);
+    CHECK(!modem.powered && rt.fsm.phase() == cellular::Phase::kOff);
+    send(9U, proto::msg_type::kQuery);
+    pollNet();
+    CHECK(modem.powerOns == 1U); // 关机后的查询落在冷却期。
+    s_clock += 5000U;
+    link_round(tick);
+    want[1] = 0U;
+    want[2] = 0U;
+    expect(13U, 9U, proto::msg_type::kQueryRes, want);
+
+    apply(14U, true); // Nav 再次请求关闭，开启新的待机窗口。
+    pollNet();
+    runNet(5000U);
+    CHECK(modem.powerOns == 2U && rt.fsm.phase() == cellular::Phase::kStandby);
+    CHECK(modem.dialCount == 0U && !modem.pdp);
+    input = {};
+    std::memcpy(input.data() + 16, "next-apn", 8U);
+    std::memcpy(input.data() + 52, "next-user", 9U);
+    std::memcpy(input.data() + 72, "next-pass", 9U);
+    input[89] = 3U;
+    input[92] = 1U;
+    apply(15U, true);
+    runNet(3000U);
+    CHECK(modem.powerOns == 2U && modem.newApn && modem.dialCount == 1U && modem.pdp);
+    CHECK(rt.fsm.configReady());
+
+    input[92] = 0U;
+    apply(16U, true);
+    runNet(3000U);
+    CHECK(modem.powerOns == 2U && modem.powered && modem.deactCount == 1U && !modem.pdp);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 0U), result);
+    CHECK(fw::isOk(result.status) && !context.data.netConfig.read().navProbeAllowed);
+    runNet(3000U);
+    CHECK(rt.fsm.phase() == cellular::Phase::kOff && !modem.powered);
+    send(9U, proto::msg_type::kQuery);
+    runNet(6000U);
+    CHECK(modem.powerOns == 2U && !modem.powered);
+
+    apply(18U, true);
+    runNet(5000U);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby);
+    constexpr uint8_t kSurvey = 0x03U; // 非零 sender 走 Survey 路由。
+    apply(19U, true, kSurvey);
+    runNet(3000U);
+    CHECK(!context.data.netConfig.read().navProbeAllowed && !modem.powered);
 }
 
 /** @brief 经真实手机路由与 kNet 拉表状态验证成功、失败、超时和重复刷新。 */

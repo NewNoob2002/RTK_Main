@@ -19,6 +19,7 @@ enum class Phase : uint8_t {
     kPdpUp,
     kReady,
     kPowerFault, ///< PWREN 拉低失败，周期重试中（不视为已断电）
+    kStandby,    ///< 仅检测 SIM 和信号，禁止建立 PDP
 };
 
 /** SIM 卡状态（来自 AT+CPIN?）。 */
@@ -83,6 +84,7 @@ struct LinkSnapshot final {
     std::array<char, kImeiBytes> imei{};
     std::array<char, kIccidBytes> iccid{};
     std::array<char, kIpBytes> ip{};
+    bool standbySampled = false; // 本轮待机已收到 SIM 状态和 CSQ 应答。
 };
 
 } // namespace cellular

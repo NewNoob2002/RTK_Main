@@ -349,30 +349,66 @@ void cancelGsmDeferred(void *ctx) noexcept
     }
 }
 
+constexpr uint32_t kGsmProbeWaitMs = 5000U;
+
+/** @brief 轮询 Nav 0x09 首次检测。 @param ctx: 服务。 @param nowMs: 单调毫秒。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollGsmProbe(void *ctx, uint32_t nowMs, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    const auto mode = nowMs - service.gsmProbeSinceMs < kGsmProbeWaitMs ? GsmReadMode::kWait
+                                                                        : GsmReadMode::kSnapshot;
+    auto payload = service.ops.readGsm(service.ops.ctx, mode);
+    if (!payload.has_value()) {
+        return false;
+    }
+    service.gsmProbeWaiting = false;
+    std::ranges::fill(std::span{*payload}.subspan(kPhoneGsmPassOffset, kPhoneGsmCredentialBytes),
+                      0U);
+    static_cast<void>(buildMsg(kGsmInfoId, proto::msg_type::kQueryRes, *payload, reply));
+    return true;
+}
+
+/** @brief 释放 Nav 查询等待，kNet 仍可完成检测。 @param ctx: 服务。 */
+void cancelGsmProbe(void *ctx) noexcept
+{
+    serviceOf(ctx).gsmProbeWaiting = false;
+}
+
 /**
  * @brief 0x09 查询 4G 状态与异步提交 APN 组写。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
+ * @param nowMs: 单调毫秒。
  * @param[out] reply: 应答或延迟回调。
  * @retval 路由分发结果。
  */
-DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t,
+DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t nowMs,
                              Reply &reply) noexcept
 {
     auto &service = serviceOf(self);
     const auto &ops = service.ops;
+    const bool nav = appKindFromSender(frame.sender) == AppKind::kNav;
     if (frame.type == proto::msg_type::kQuery) {
-        auto payload = ops.readGsm != nullptr ? ops.readGsm(ops.ctx) : PhoneGsmInfo{};
-        std::ranges::fill(std::span{payload}.subspan(kPhoneGsmPassOffset, kPhoneGsmCredentialBytes),
-                          0U);
-        return build(frame, proto::msg_type::kQueryRes, payload, reply);
+        const auto mode =
+            nav && !service.gsmProbeWaiting ? GsmReadMode::kProbe : GsmReadMode::kSnapshot;
+        auto payload =
+            ops.readGsm != nullptr ? ops.readGsm(ops.ctx, mode) : std::optional{PhoneGsmInfo{}};
+        if (!payload.has_value()) {
+            service.gsmProbeWaiting = true;
+            service.gsmProbeSinceMs = nowMs;
+            reply.deferred = DeferredHook{&service, &pollGsmProbe, &cancelGsmProbe, true};
+            return DispatchResult::kDeferred;
+        }
+        std::ranges::fill(
+            std::span{*payload}.subspan(kPhoneGsmPassOffset, kPhoneGsmCredentialBytes), 0U);
+        return build(frame, proto::msg_type::kQueryRes, *payload, reply);
     }
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
     if (frame.payload.size() <= kPhoneGsmEnableOffset || frame.payload.size() > kPhoneGsmBytes ||
         service.gsmWaiting || ops.setGsm == nullptr || ops.gsmResult == nullptr ||
-        !ops.setGsm(ops.ctx, frame.payload)) {
+        !ops.setGsm(ops.ctx, frame.payload, nav)) {
         return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
     }
     service.gsmWaiting = true;

@@ -1696,6 +1696,79 @@ void testQiactIpParsingAndClearOnDisconnect()
     }
 }
 
+/** @brief 已联网时释放旧 PDP，保留电源，恢复时应用新 APN 与鉴权。 */
+void testStandbyFromReady()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    const auto dialCount = countCmds(s, "AT+QIACT=1");
+    s.fsm.setEnabled(false);
+    s.fsm.setStandby(true);
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] {
+        return s.fsm.snapshot(s.now).phase == Phase::kStandby && s.fsm.snapshot(s.now).csq == 21U &&
+               !s.ipActive && countCmds(s, "AT+QIDEACT=1") == 1U;
+    }));
+    runFor(s, 10000U);
+    TEST_ASSERT_TRUE(s.powered);
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_FALSE(s.fsm.configReady());
+    TEST_ASSERT_EQUAL_UINT32(dialCount, countCmds(s, "AT+QIACT=1"));
+    TEST_ASSERT_EQUAL_UINT32(0U, countCmds(s, "AT+QIOPEN="));
+    TEST_ASSERT_EQUAL(SimStatus::kReady, s.fsm.snapshot(s.now).sim);
+
+    s.fsm.setConfig("updated", "user", "pass", 2U);
+    s.fsm.setEnabled(true);
+    s.fsm.setStandby(false);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_EQUAL_UINT32(dialCount + 1U, countCmds(s, "AT+QIACT=1"));
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(s, R"(AT+QICSGP=1,1,"updated","user","pass",2)"));
+}
+
+/** @brief 冷启动仅检测，无 SIM 时也读 CSQ，确认旧承载释放失败时走 L3。 */
+void testStandbyDetectionAndBearerFailure()
+{
+    Sim s;
+    setup(s);
+    s.simAbsent = true;
+    s.fsm.setEnabled(false);
+    s.fsm.setStandby(true);
+    runFor(s, 70000U);
+    TEST_ASSERT_EQUAL(Phase::kStandby, s.fsm.phase());
+    TEST_ASSERT_EQUAL(SimStatus::kAbsent, s.fsm.snapshot(s.now).sim);
+    TEST_ASSERT_EQUAL_UINT8(21U, s.fsm.snapshot(s.now).csq);
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_EQUAL_UINT32(0U, countCmds(s, "AT+QI"));
+
+    Sim warm;
+    setup(warm);
+    TEST_ASSERT_TRUE(toReady(warm));
+    warm.deactKeepsBearer = true;
+    warm.fsm.setEnabled(false);
+    warm.fsm.setStandby(true);
+    TEST_ASSERT_TRUE(runUntil(warm, 5000U, [&] { return !warm.powered; }));
+    TEST_ASSERT_EQUAL(Phase::kPowerCycle, warm.fsm.phase());
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(warm, "AT+QIACT=1"));
+}
+
+/** @brief 待机接管一条已发出的 QIACT?，完成后先释放已有承载。 */
+void testStandbyDuringPdpQuery()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] { return s.fsm.phase() == Phase::kPdpUp; }));
+    s.ipActive = true;
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] { return countCmds(s, "AT+QIACT?") == 1U; }));
+    s.fsm.setEnabled(false);
+    s.fsm.setStandby(true);
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] { return s.fsm.snapshot(s.now).standbySampled; }));
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(s, "AT+QIDEACT=1"));
+    TEST_ASSERT_EQUAL_UINT32(0U, countCmds(s, "AT+QIACT=1"));
+    TEST_ASSERT_FALSE(s.ipActive);
+}
+
 void setUp() {}
 
 void tearDown() {}
@@ -1734,6 +1807,9 @@ int main()
     RUN_TEST(testConnOpenRecvSendFlow);
     RUN_TEST(testClosedUrcDrainsNtripTable);
     RUN_TEST(testRuntimeDisableDeactivatesBearer);
+    RUN_TEST(testStandbyFromReady);
+    RUN_TEST(testStandbyDetectionAndBearerFailure);
+    RUN_TEST(testStandbyDuringPdpQuery);
     RUN_TEST(testConnClosedUrcBackoffsThenEscalatesL2);
     RUN_TEST(testConnDataResetsL1Backoff);
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);

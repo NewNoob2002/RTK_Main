@@ -224,22 +224,33 @@ size_t BtLinkModule::onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) no
 /** @brief 判断手机应报告的 SIM 状态。 @param cfg: 已保存配置。 @param snap: 链路快照。 @retval SIM 就绪。 */
 bool phoneSimReady(const NetConfigView &cfg, const cellular::LinkSnapshot &snap) noexcept
 {
-    return cfg.available && cfg.enable && snap.sim == cellular::SimStatus::kReady;
+    return cfg.available && (cfg.enable || snap.phase == cellular::Phase::kStandby) &&
+           snap.sim == cellular::SimStatus::kReady;
 }
 
-/** @brief 查询手机 0x09 状态。 @param ctx: 蓝牙模块。 @retval 96 B 负载。 @note 仅 kLink。 */
-core::PhoneGsmInfo BtLinkModule::onReadGsm(const void *ctx) noexcept
+/** @brief 查询手机 0x09 状态。 @param ctx: 蓝牙模块。 @param mode: 快照、请求检测或等待。 @retval 96 B 负载，等待首次检测时为空。 @note 仅 kLink。 */
+std::optional<core::PhoneGsmInfo> BtLinkModule::onReadGsm(const void *ctx,
+                                                          core::GsmReadMode mode) noexcept
 {
-    const auto &data = static_cast<const BtLinkModule *>(ctx)->context_->data;
+    auto &context = *static_cast<const BtLinkModule *>(ctx)->context_;
+    const auto &data = context.data;
     const auto cfg = data.netConfig.read();
     const auto snap = data.netStatus.read();
     core::PhoneGsmInfo out{};
     constexpr uint8_t kMaxCsq = 31U;
     constexpr size_t kPdpOffset = 3U;
-    if (cfg.available && cfg.enable) {
+    if (cfg.available && !cfg.enable && cfg.navProbeAllowed && context.net.present()) {
+        if (mode == core::GsmReadMode::kProbe) {
+            context.net.requestNavProbe();
+        }
+        if (mode != core::GsmReadMode::kSnapshot && !snap.standbySampled) {
+            return std::nullopt;
+        }
+    }
+    if (cfg.available && (cfg.enable || snap.phase == cellular::Phase::kStandby)) {
         out[1U] = snap.csq <= kMaxCsq ? snap.csq : 0U;
         out[2U] = phoneSimReady(cfg, snap) ? 1U : 0U;
-        out[kPdpOffset] = snap.pdpUp ? 1U : 0U;
+        out[kPdpOffset] = cfg.enable && snap.pdpUp ? 1U : 0U;
     }
     const auto bytes = std::span{out};
     std::memcpy(bytes.subspan(core::kPhoneGsmApnOffset).data(), cfg.apn.data(),
@@ -270,8 +281,8 @@ void logGsmSet(std::span<const uint8_t> raw) noexcept
     }
 }
 
-/** @brief 递交手机 APN 组写。 @param ctx: 蓝牙模块。 @param raw: 0x09 已检查长度的负载。 @retval 已排队。 @note 仅 kLink。 */
-bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw) noexcept
+/** @brief 递交手机 APN 组写。 @param ctx: 蓝牙模块。 @param raw: 0x09 已检查长度的负载。 @param nav: Nav 帧来源。 @retval 已排队。 @note 仅 kLink。 */
+bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw, bool nav) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
     logGsmSet(raw);
@@ -281,9 +292,13 @@ bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw) noexcept
     }
     const settings::FieldWrite toggle{settings::KeyId::kNetEnable, enable != 0U ? "1" : "0"};
     if (enable == 0U) {
-        return self->context_->settings.setNetGroup(std::span{&toggle, 1U},
-                                                    settings::Caller::kPhone,
-                                                    self->gsm_ticket_) == settings::Error::kOk;
+        if (self->context_->settings.setNetGroup(std::span{&toggle, 1U}, settings::Caller::kPhone,
+                                                 self->gsm_ticket_) != settings::Error::kOk) {
+            return false;
+        }
+        // Storage 与此回调共用 kLink，命令开始处理前即可标记同一份事务。
+        self->context_->data.navDisableToken = nav ? self->gsm_ticket_.payloadToken : 0U;
+        return true;
     }
     constexpr std::array<std::string_view, 4U> kAuthValues{"0", "1", "2", "3"};
     const uint8_t auth = raw[core::kPhoneGsmAuthOffset];

@@ -1978,7 +1978,7 @@ void renderOta(Canvas &canvas, const ota::Progress &progress) noexcept
 void renderNetSummary(Canvas &canvas, const UiRenderState &state, const NetView &net) noexcept
 {
     std::array<char, kMaxLineChars + 1U> summary{};
-    const char *phase = net.enabled ? net_status::phaseName(net.phase) : "off";
+    const char *phase = net_status::phaseName(net.phase);
     if (csqBars(net.csq) != 0U) {
         static_cast<void>(std::snprintf(summary.data(), summary.size(), "%s CSQ%02u", phase,
                                         static_cast<unsigned>(net.csq)));

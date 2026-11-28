@@ -25,6 +25,7 @@ struct NetConfigView {
     std::array<char, cellular::LinkConfig::kFieldBytes> user{};
     uint32_t enableToken = 0U;
     uint32_t enableRevision = 0U; // 区分重复开关请求和 APN 等其他更新。
+    bool navProbeAllowed = true;  // 启动及 Nav 关闭后允许查询唤醒，主动关闭时禁止。
 };
 
 /** NetModule 命令 verb（仅 DEV 控制台；net.* 配置由 StorageModule 持久化，不经 kNet）。 */

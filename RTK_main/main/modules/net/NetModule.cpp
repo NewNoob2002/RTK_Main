@@ -30,6 +30,8 @@ namespace app {
 namespace {
 
 constexpr uint32_t kBaudBoot = 115200U;
+constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
+constexpr uint32_t kNavProbeQuietMs = 5000U; // LTE 页连续查询在退出待机后不能立即重新上电。
 using Field = net_store::Field;
 
 /**
@@ -575,23 +577,45 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
 
 /**
  * @brief 按使能/低电量/关机状态更新上电策略（ADR-0021 §2.9）
+ * @param requested: Storage 发布的开关请求
  * @param nowMs: 当前毫秒时间戳
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。低电量只禁止“新上电”，在线模块保持。
  */
-void NetModule::updatePolicy(uint32_t nowMs) noexcept
+void NetModule::updatePolicy(const NetConfigView &requested, uint32_t nowMs) noexcept
 {
-    static_cast<void>(nowMs);
     Runtime &rt = *rt_;
-    NetGateInput in;
-    in.shutdown = rt.shutdownStarted;
-    if (context_ != nullptr) {
-        in.batteryPct = context_->data.powerStatus.read().batteryPct;
+    const bool changed = requested.enableRevision != rt.enableRevision;
+    if (changed) {
+        rt.enableRevision = requested.enableRevision;
+        rt.forcedOn = false;
+        rt.devOff = false;
     }
+    rt.enabled = requested.enable;
+    NetGateInput in;
+    in.shutdown = rt.shutdownStarted || rt.shutdownReq.load(std::memory_order_acquire);
+    in.batteryPct = context_->data.powerStatus.read().batteryPct;
     const NetGateDecision decision = rt.gate.update(in);
-    const bool enabled = (rt.enabled || rt.forcedOn) && !rt.devOff && !rt.shutdownStarted;
+    const bool enabled = (rt.enabled || rt.forcedOn) && !rt.devOff && !in.shutdown;
     rt.fsm.setPowerAllowed(decision.powerAllowed);
     rt.fsm.setStartAllowed(decision.startAllowed);
     rt.fsm.setEnabled(enabled);
+    const bool probe = rt.mailbox.takeNavProbe();
+    const bool freshProbe =
+        probe && (!rt.navProbeSeen || nowMs - rt.lastNavProbeMs >= kNavProbeQuietMs);
+    if (probe) {
+        rt.lastNavProbeMs = nowMs;
+        rt.navProbeSeen = true;
+    }
+    if (enabled || rt.devOff || !decision.powerAllowed || !requested.navProbeAllowed) {
+        rt.standby = false;
+    } else if (rt.standby) {
+        // 五分钟小于半个 uint32_t 时钟周期，差值比较在回绕处保持正确。
+        rt.standby = static_cast<int32_t>(nowMs - rt.standbyUntilMs) < 0;
+    } else if (changed || (freshProbe && rt.fsm.canProbe(nowMs))) {
+        rt.standby = true;
+        rt.standbyUntilMs = nowMs + kNavStandbyMs;
+    }
+    rt.fsm.setStandby(rt.standby);
 }
 
 /**
@@ -689,7 +713,7 @@ void NetModule::serviceAtMailbox(uint32_t nowMs) noexcept
     if (!rt.mailbox.take(text, token, prefix)) {
         return;
     }
-    if (rt.shutdownStarted || rt.shutdownReq.load(std::memory_order_acquire) ||
+    if (rt.standby || rt.shutdownStarted || rt.shutdownReq.load(std::memory_order_acquire) ||
         !diagPhaseAllowed(rt.fsm.phase())) {
         // 提交后模块已进入关机/断电重启/同步等相位：不再发往模块，直接以 ABORTED 结算（r3 I7）。
         cellular::AtResponse rsp;
@@ -995,6 +1019,11 @@ void NetModule::wait(uint32_t maxMs) noexcept
     const uint32_t now = rtos::nowMs();
     uint32_t timeout = std::min(maxMs, rt.fsm.msToNextWork(now));
     timeout = std::min(timeout, rt.engine.msToDeadline(now));
+    if (rt.standby) {
+        // 与 updatePolicy 一样用有符号差值处理毫秒回绕。
+        const auto left = static_cast<int32_t>(rt.standbyUntilMs - now);
+        timeout = std::min(timeout, left > 0 ? static_cast<uint32_t>(left) : 0U);
+    }
     if (rt.shutdownReq.load(std::memory_order_acquire) && !rt.shutdownStarted) {
         timeout = 0U; // PW1 已开始而 kNet 尚未起步：不再睡
     } else if (rt.shutdownStarted && !rt.shutdownDone.load(std::memory_order_acquire)) {
@@ -1039,13 +1068,7 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     }
     Runtime &rt = *rt_;
     const auto requested = context_->data.netConfig.read();
-    if (requested.enableRevision != rt.enableRevision) {
-        rt.enableRevision = requested.enableRevision;
-        rt.forcedOn = false;
-        rt.devOff = false;
-    }
-    rt.enabled = requested.enable;
-    updatePolicy(nowMs);
+    updatePolicy(requested, nowMs);
     serviceCutCleanup(nowMs);
     serviceShutdown(nowMs);
     serviceAtMailbox(nowMs);

@@ -988,14 +988,16 @@ fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
     }
     uint32_t token = 0U;
     std::memcpy(&token, cmd.args.data(), sizeof(token));
-    const auto &data = ctx().data;
+    auto &data = ctx().data;
     const auto patch = data.apnPatch.read();
     if (token == 0U || token != patch.token ||
         token != data.ntripToken.load(std::memory_order_acquire)) {
         return fw::Result::kTimeout;
     }
     if (patch.hasEnable && !patch.enable) {
-        return setNetEnable(false);
+        const bool navStandby = token == data.navDisableToken;
+        data.navDisableToken = 0U;
+        return setNetEnable(false, navStandby);
     }
     const auto result = commitApn(patch);
     return fw::isOk(result) && patch.hasEnable ? setNetEnable(true) : result;
@@ -1012,8 +1014,8 @@ void StorageModule::renewEnableToken() noexcept
     enable_write_failed_ = false;
 }
 
-/** @brief 设置运行期开关，开启等待 Ready，关闭先持久化。 @param enable: 请求状态。 @retval 操作结果。 @note 仅 kLink。 */
-fw::Result StorageModule::setNetEnable(bool enable) noexcept
+/** @brief 设置运行期开关，开启等待 Ready，关闭先持久化。 @param enable: 请求状态。 @param navStandby: Nav 关闭后允许待机。 @retval 操作结果。 @note 仅 kLink。 */
+fw::Result StorageModule::setNetEnable(bool enable, bool navStandby) noexcept
 {
     if (!enable && net_store::saveEnable(false) != ESP_OK) {
         return fw::Result::kIoError;
@@ -1024,6 +1026,7 @@ fw::Result StorageModule::setNetEnable(bool enable) noexcept
         net_view_.enableToken = 0U;
     }
     net_view_.enable = enable;
+    net_view_.navProbeAllowed = navStandby;
     ++net_view_.enableRevision;
     auto &data = ctx().data;
     data.netConfig.write(net_view_);

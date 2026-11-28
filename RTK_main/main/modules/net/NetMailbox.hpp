@@ -124,6 +124,18 @@ public:
      */
     void release() noexcept;
 
+    /** @brief 合并 Nav 0x09 查询的唤醒请求。 @note kLink 投递，非 ISR。 */
+    void postNavProbe() noexcept
+    {
+        navProbe_.store(1U, std::memory_order_release);
+    }
+
+    /** @brief 消费已合并的 Nav 唤醒请求。 @retval 有请求。 @note 仅 kNet。 */
+    [[nodiscard]] bool takeNavProbe() noexcept
+    {
+        return navProbe_.exchange(0U, std::memory_order_acq_rel) != 0U;
+    }
+
 private:
     std::atomic<uint8_t> state_{static_cast<uint8_t>(State::kIdle)};
     std::array<char, 16> prefix_{};
@@ -134,6 +146,7 @@ private:
     bool ok_ = false;
     uint32_t seq_ = 0U;
     uint32_t token_ = 0U;
+    std::atomic<uint32_t> navProbe_{0U}; // LX6 的原子 RMW 使用 32 位。
 };
 
 } // namespace app
