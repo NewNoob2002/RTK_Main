@@ -107,6 +107,8 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     # shellcheck disable=SC1091
     . "${IDF_PATH:-$HOME/esp/esp-idf}/export.sh" >/dev/null 2>&1 ||
         { echo "ESP-IDF export failed" >&2; exit 2; }
+    # M1b：主构建复用被 gitignore 的根 sdkconfig，defaults 追加后旧文件不会更新；先查再编。
+    [ ! -f sdkconfig ] || gate G3-sdkconfig-fresh python3 -I tools/ci/check_sdkconfig_fresh.py
     gate G3-idf idf_build "$PREFIX-idf"
     mkdir -p "builds/$PREFIX-trace-off"
     echo "CONFIG_RTK_TRACE_ENABLE=n" >"builds/$PREFIX-trace-off/trace_off.defaults"

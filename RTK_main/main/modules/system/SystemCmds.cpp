@@ -197,6 +197,47 @@ int cmdSysHeap(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 }
 
 /**
+ * @brief 打印镜像实际编入的内存相关 sdkconfig 值，供 HIL 核对是否使用了过期 sdkconfig
+ * @note 值来自编译期 CONFIG_*：M1 追加到 sdkconfig.defaults 的项若与此处不符，说明镜像是用
+ *       旧的（被 gitignore 的）根 sdkconfig 构建的，M1 的堆收益并未进入该镜像（M1b 差距归因）。
+ *       仅 console REPL 任务；输出可阻塞，非 ISR。
+ */
+void printBuildConfigFingerprint() noexcept
+{
+    cli::printSection("build_cfg");
+    cli::printKv("bt_btu_stack", "%d B (M1 target 3072)", CONFIG_BT_BTU_TASK_STACK_SIZE);
+    cli::printKv("bt_btc_stack", "%d B (M1 target 2304)", CONFIG_BT_BTC_TASK_STACK_SIZE);
+    cli::printKv("esp_timer_stack", "%d B (M1 target 2560)", CONFIG_ESP_TIMER_TASK_STACK_SIZE);
+    cli::printKv("console_stack", "%d B (M1 target 3072)", CONFIG_RTK_CONSOLE_STACK_SIZE);
+    cli::printKv("console_uart_tx_buf", "%d B", CONFIG_RTK_CONSOLE_UART_TX_BUF);
+    cli::printKv("bt_smp_max_bonds", "%d (M1 target 6)", CONFIG_BT_SMP_MAX_BONDS);
+#if defined(CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_HCI)
+    cli::printKv("bt_sco_path", "HCI (M1 target)");
+#else
+    cli::printKv("bt_sco_path", "PCM (pre-M1)");
+#endif
+#if defined(CONFIG_RTK_LOG_RING_BYTES)
+    cli::printKv("log_ring", "%d B (M1 target 2048)", CONFIG_RTK_LOG_RING_BYTES);
+#else
+    cli::printKv("log_ring", "off (trace disabled)");
+#endif
+    // M1 目标上限；用具名常量避免 BTU 与 console 栈同为 3072 时被 clang-tidy 判为等价子表达式
+    constexpr int kM1BtuStackMax = 3072;
+    constexpr int kM1BtcStackMax = 2304;
+    constexpr int kM1TimerStackMax = 2560;
+    constexpr int kM1ConsoleStackMax = 3072;
+    constexpr int kM1SmpBondsMax = 6;
+    constexpr bool kBtuOk = CONFIG_BT_BTU_TASK_STACK_SIZE <= kM1BtuStackMax;
+    constexpr bool kBtcOk = CONFIG_BT_BTC_TASK_STACK_SIZE <= kM1BtcStackMax;
+    constexpr bool kTimerOk = CONFIG_ESP_TIMER_TASK_STACK_SIZE <= kM1TimerStackMax;
+    constexpr bool kConsoleOk = CONFIG_RTK_CONSOLE_STACK_SIZE <= kM1ConsoleStackMax;
+    constexpr bool kBondsOk = CONFIG_BT_SMP_MAX_BONDS <= kM1SmpBondsMax;
+    constexpr bool kM1Applied = kBtuOk && kBtcOk && kTimerOk && kConsoleOk && kBondsOk;
+    cli::printKv("m1_sdkconfig", "%s",
+                 kM1Applied ? "applied" : "STALE (rebuild with fresh sdkconfig)");
+}
+
+/**
  * @brief 打印静态段和启动内存台账
  * @param argc: 命令参数个数（含动词）
  * @retval 0 命令成功
@@ -235,6 +276,7 @@ int cmdSysMem(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     printMemoryReport(appContext().bootArena, staticDataBytes, staticBssBytes, heaps,
                       kWifiConfigEnabled);
+    printBuildConfigFingerprint();
     return 0;
 }
 
@@ -293,6 +335,15 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         cli::printKv("oled_cpu_pct", "%" PRIu32 ".%" PRIu32, cpu / kTenths, cpu % kTenths);
     }
     printTaskRow("console", xTaskGetCurrentTaskHandle());
+    // 蓝牙/系统任务（名称取自 IDF：btc_task.c、btu_init.c、timers.c、esp_timer.c）；
+    // 仅 BT 模式存在 BTU/BTC/btController，用于核对 M1 下调栈后的实际余量。
+    printTaskRow("BTU_TASK", xTaskGetHandle("BTU_TASK"));
+    printTaskRow("BTC_TASK", xTaskGetHandle("BTC_TASK"));
+    printTaskRow("btController", xTaskGetHandle("btController"));
+    printTaskRow("Tmr Svc", xTaskGetHandle("Tmr Svc"));
+    printTaskRow("esp_timer", xTaskGetHandle("esp_timer"));
+    printTaskRow("ipc0", xTaskGetHandle("ipc0"));
+    printTaskRow("ipc1", xTaskGetHandle("ipc1"));
     printTaskRow("idle0", xTaskGetIdleTaskHandleForCore(0));
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     printTaskRow("idle1", xTaskGetIdleTaskHandleForCore(1));
@@ -359,9 +410,11 @@ constexpr std::array<cli::Verb, 1U> kLogVerbs{{
 constexpr std::array<cli::Verb, 6U> kSysVerbs{{
     {"info", nullptr, "firmware, IDF, chip, MAC, SN and uptime", cmdSysInfo},
     {"heap", nullptr, "internal RAM free, min and largest block", cmdSysHeap},
-    {"mem", nullptr, "static DRAM, BootArena and heap_caps breakdown", cmdSysMem},
+    {"mem", nullptr, "static DRAM, BootArena, heap_caps and build sdkconfig fingerprint",
+     cmdSysMem},
     {"boot", nullptr, "boot step table: result, timing and heap", cmdSysBoot},
-    {"tasks", nullptr, "known task cores, priorities and stack HWM", cmdSysTasks},
+    {"tasks", nullptr, "known task cores, priorities and stack HWM (incl. BT/system tasks)",
+     cmdSysTasks},
     {"reboot", nullptr, "print OK, wait 100 ms and restart", cmdSysReboot},
 }};
 
