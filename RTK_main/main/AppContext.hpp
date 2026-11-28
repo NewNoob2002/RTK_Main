@@ -82,8 +82,8 @@ enum class BootTask : uint8_t {
 
 /** 固件唯一上下文：拥有 BootArena、DataCenter、全部模块实例与执行器控制存储；全零静态初值落入 .bss。 */
 struct AppContext {
-    // M1：按实测高水位收缩并保留 >=33% 余量（link 1680 B used -> 45%；net 2400 B -> 33%；io 2352 B -> 34%）。
-    static constexpr size_t kLinkStackBytes = 3072;
+    // P2 的 Nav + NTRIP 场景在 3072 B 配置下曾只剩 489 B，增加余量覆盖其他命令路径。
+    static constexpr size_t kLinkStackBytes = 3584;
     static constexpr size_t kNetStackBytes = 3584; // B，kNet 执行器静态栈（N1 HWM 2368 / N2 1696）
 #if RTK_GNSS_ENABLED
     static constexpr size_t kIoStackBytes = 3584;

@@ -304,7 +304,7 @@ bool BtLinkModule::drainBaseRtcm() noexcept
     size_t sentCount = 0U;
     for (; sentCount < kMaxBaseFramesPerPoll; ++sentCount) {
         size_t len = 0U;
-        if (!ctx().data.baseRtcmRing.pop(base_rtcm_scratch_, len)) {
+        if (!ctx().data.baseRtcmRing.pop(tx_frame_scratch_, len)) {
             break;
         }
         spp_server_tx_token_t token{};
@@ -312,7 +312,7 @@ bool BtLinkModule::drainBaseRtcm() noexcept
             ++base_rtcm_tx_drop_;
             continue;
         }
-        if (spp_server_tx_commit(&token, base_rtcm_scratch_.data(), len) != ESP_OK) {
+        if (spp_server_tx_commit(&token, tx_frame_scratch_.data(), len) != ESP_OK) {
             spp_server_tx_cancel(&token);
             ++base_rtcm_tx_drop_;
             continue;

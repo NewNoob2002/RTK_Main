@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #if RTK_GNSS_ENABLED
+#include "DevProtoNavGsv.h"
 #include "core/services/GnssService.hpp"
 #include "data/BaseRtcmRing.hpp"
 #include "fw/FanoutRing.hpp"
@@ -625,7 +626,8 @@ private:
     std::optional<::gnss::Fix> cached_gnss_fix_{};
     uint32_t base_rtcm_tx_drop_ = 0U;
     uint32_t base_rtcm_ring_drop_base_ = 0U;
-    std::array<uint8_t, data::BaseRtcmRing::kMaxFrameBytes> base_rtcm_scratch_{};
+    // kLink 同步组装 0x0A 与基站 RTCM，SPP 提交返回前已复制整帧。
+    std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> tx_frame_scratch_{};
 #endif
 };
 /**
