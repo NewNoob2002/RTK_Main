@@ -248,24 +248,16 @@ void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
         return std::string_view{field.data(), strnlen(field.data(), field.size())};
     };
     putField(textOf(cfg.user), out, kPhoneUserOfs, kNtripPhoneFieldBytes);
+    // 回填旧固件的密码字段，避免 Nav 原样保存查询结果时清空密码。
+    putField(textOf(cfg.pass), out, kPhonePassOfs, kNtripPhoneFieldBytes);
     putField(textOf(cfg.mount), out, kPhoneMountOfs, kNtripPhoneFieldBytes);
     out[kPhoneStatusOfs] = status;
 }
 
 uint8_t ntripPhoneStatus(NtripState state) noexcept
 {
-    switch (state) {
-    case NtripState::kConnecting:
-    case NtripState::kRequesting:
-        return 0U;
-    case NtripState::kStreaming:
-        return 1U;
-    case NtripState::kIdle:
-    case NtripState::kFetchingTable:
-    case NtripState::kError:
-    default:
-        return 2U;
-    }
+    // Nav 0x12 查询只使用 0（opening）和 1（open）。
+    return (state == NtripState::kStreaming) ? 1U : 0U;
 }
 
 size_t encodeNtripMounts(const NtripMounts &mounts, std::span<uint8_t> out) noexcept

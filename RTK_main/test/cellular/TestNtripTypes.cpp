@@ -112,6 +112,7 @@ void testDecodeRejectsInvalidFields()
         cellular::decodeNtripPhoneConfig(std::span<const uint8_t>{buf}.first(108U), cfg));
 }
 
+/** @brief 核对 0x12 查询的字段位置、密码补零和配置往返。 */
 void testEncodeQueryRoundTripAndStatus()
 {
     cellular::NtripConfig cfg{};
@@ -131,7 +132,8 @@ void testEncodeQueryRoundTripAndStatus()
     TEST_ASSERT_EQUAL_UINT8(0x35U, buf[kPortOfs]); // 2101 = 0x0835 LE
     TEST_ASSERT_EQUAL_UINT8(0x08U, buf[kPortOfs + 1U]);
     TEST_ASSERT_EQUAL_STRING("alice", reinterpret_cast<char *>(buf.data() + kUserOfs));
-    TEST_ASSERT_EQUAL_UINT8(0U, buf[kPassOfs]);
+    constexpr std::array<uint8_t, 16U> kPassword{'s', 'e', 'c', 'r', 'e', 't'};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(kPassword.data(), buf.data() + kPassOfs, kPassword.size());
     TEST_ASSERT_EQUAL_STRING("RTK1", reinterpret_cast<char *>(buf.data() + kMountOfs));
     TEST_ASSERT_EQUAL_UINT8(1U, buf[kStatusOfs]);
 
@@ -141,10 +143,11 @@ void testEncodeQueryRoundTripAndStatus()
     TEST_ASSERT_EQUAL_STRING(cfg.host.data(), decoded.host.data());
     TEST_ASSERT_EQUAL_UINT16(cfg.port, decoded.port);
     TEST_ASSERT_EQUAL_STRING(cfg.user.data(), decoded.user.data());
-    TEST_ASSERT_EQUAL_STRING("", decoded.pass.data());
+    TEST_ASSERT_EQUAL_STRING(cfg.pass.data(), decoded.pass.data());
     TEST_ASSERT_EQUAL_STRING(cfg.mount.data(), decoded.mount.data());
 }
 
+/** @brief 验证 IPv4 查询同时填入域名和地址字段。 */
 void testEncodeIpHostUsesBothFields()
 {
     cellular::NtripConfig cfg{};
@@ -153,22 +156,24 @@ void testEncodeIpHostUsesBothFields()
     cfg.port = 2101U;
     std::memcpy(cfg.mount.data(), "M", 1U);
     std::array<uint8_t, cellular::kNtripPhoneBytes> buf{};
-    cellular::encodeNtripPhoneConfig(cfg, 2U, buf);
+    cellular::encodeNtripPhoneConfig(cfg, 0U, buf);
     TEST_ASSERT_EQUAL_UINT8(192U, buf[kIpOfs]);
     TEST_ASSERT_EQUAL_UINT8(168U, buf[kIpOfs + 1U]);
     TEST_ASSERT_EQUAL_UINT8(10U, buf[kIpOfs + 2U]);
     TEST_ASSERT_EQUAL_UINT8(42U, buf[kIpOfs + 3U]);
     TEST_ASSERT_EQUAL_STRING("192.168.10.42", reinterpret_cast<char *>(buf.data() + kDomainOfs));
-    TEST_ASSERT_EQUAL_UINT8(2U, buf[kStatusOfs]);
+    TEST_ASSERT_EQUAL_UINT8(0U, buf[kStatusOfs]);
 }
 
+/** @brief 核对所有会话状态到旧版 Nav Status 的映射。 */
 void testPhoneStatusMapping()
 {
+    TEST_ASSERT_EQUAL_UINT8(0U, cellular::ntripPhoneStatus(cellular::NtripState::kIdle));
     TEST_ASSERT_EQUAL_UINT8(0U, cellular::ntripPhoneStatus(cellular::NtripState::kConnecting));
     TEST_ASSERT_EQUAL_UINT8(0U, cellular::ntripPhoneStatus(cellular::NtripState::kRequesting));
     TEST_ASSERT_EQUAL_UINT8(1U, cellular::ntripPhoneStatus(cellular::NtripState::kStreaming));
-    TEST_ASSERT_EQUAL_UINT8(2U, cellular::ntripPhoneStatus(cellular::NtripState::kIdle));
-    TEST_ASSERT_EQUAL_UINT8(2U, cellular::ntripPhoneStatus(cellular::NtripState::kError));
+    TEST_ASSERT_EQUAL_UINT8(0U, cellular::ntripPhoneStatus(cellular::NtripState::kFetchingTable));
+    TEST_ASSERT_EQUAL_UINT8(0U, cellular::ntripPhoneStatus(cellular::NtripState::kError));
 }
 
 void testMountSerializationCapsAt15()

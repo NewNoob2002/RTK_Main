@@ -4008,6 +4008,78 @@ void phoneGsmConfig()
     CHECK(!context.data.netConfig.read().navProbeAllowed && !modem.powered);
 }
 
+/** @brief Nav 原样提交 0x12 查询负载后，从 NVS 重载配置核对 16 字节密码。 */
+void phoneNtripQueryWriteback()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "ntrip_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    cellular::NtripConfig cfg{.enable = true};
+    constexpr std::string_view kPassword = "test-password-16";
+    std::memcpy(cfg.host.data(), "caster.example", 14U);
+    std::ranges::copy(kPassword, cfg.pass.begin());
+    context.data.ntripConfig.write(cfg);
+    context.data.ntripStatus.write({.state = cellular::NtripState::kStreaming});
+
+    constexpr uint16_t kMsg = 0x12U;
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        append(0U, kMsg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+    };
+    const auto parse = [](size_t index, uint8_t type, proto::FrameParser &parser) {
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == kMsg && frame.type == type);
+        return frame.payload;
+    };
+
+    send(proto::msg_type::kQuery);
+    CHECK(s_write_calls == 1U);
+    proto::FrameParser queryParser{};
+    const auto query = parse(0U, proto::msg_type::kQueryRes, queryParser);
+    CHECK(query.size() == 112U && query[108U] == 1U);
+    send(proto::msg_type::kSet, query);
+    CHECK(s_write_calls == 1U);
+    runExecutorRound(s_linkRound);
+    link_round(tick);
+    CHECK(s_write_calls == 2U);
+    proto::FrameParser setParser{};
+    CHECK(std::ranges::equal(parse(1U, proto::msg_type::kSetRes, setParser),
+                             std::array<uint8_t, 2U>{1U, 1U}));
+
+    context.data.ntripConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    const auto saved = context.data.ntripConfig.read();
+    CHECK(saved == cfg);
+}
+
 /** @brief 经真实手机路由与 kNet 拉表状态验证成功、失败、超时和重复刷新。 */
 void phoneNtripTable()
 {
@@ -4593,6 +4665,8 @@ int main(int argc, const char **raw_args)
         netSettingsPersistence();
     } else if (std::strcmp(argv[1], "net_log_words") == 0) {
         netLogWords();
+    } else if (std::strcmp(argv[1], "phone_ntrip_query_writeback") == 0) {
+        phoneNtripQueryWriteback();
     } else if (std::strcmp(argv[1], "phone_ntrip_table") == 0) {
         phoneNtripTable();
     } else if (std::strcmp(argv[1], "phone_gsm_config") == 0) {

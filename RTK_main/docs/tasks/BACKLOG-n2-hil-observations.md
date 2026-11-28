@@ -13,3 +13,10 @@
   属有意省略还是遗漏待定：回传则恢复旧行为，不回传则 Nav 重新保存时可能把空密码写回（需确认 onSetNtrip 对空密码的处理）。
 - Status：旧固件 [108]=RTK_status，0=opening、1=open（无"错误/关闭"值）；新固件 `ntripPhoneStatus` 返回 0=connecting/requesting、
   1=streaming、2=idle/table/error。需在 streaming 时复看 Nav 显示，确认 Nav 对 0/1/2 的映射。
+
+## N2g 处理状态
+
+1. 密码项已实现。0x12 查询在字节 76–91 回填密码，主机回归覆盖 Nav 原样回写后从 NVS 重载。
+2. 状态项已实现。0x12 查询在 `streaming` 时回 1，其余状态回 0，主机单测覆盖全部会话状态。
+
+SingularNav 页面显示与保存行为待 HIL 验收。见 [N2g 报告](../reports/N2g-nav-ntrip-page.md)。
