@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-11-25（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
+截至 2026-11-30（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
@@ -43,6 +43,9 @@
 | N1 | EC600U 驱动 + 链路状态机（L1/L2/L3 恢复、无卡 60→300 s 退避上电、低电门控 <10% 不上电/≥15% 恢复、PW1 net_power 参与者 + log_drain 延后）；`net.*` 设置（默认关闭、改后重启生效）；4G 启用成本 ~10.9 KB 堆、min 48,636 B；2026-11-27 HIL PASS（步骤 3/5/6/7/9/10，1 h 堆 36 min 后持平）；待办：天线拔插（测试板天线座疑故障）、真实低电 ~15% 发射峰值（报告 `docs/reports/N1-cellular-link.md`） | 0018/0021 | 合入 `47772e5` |
 | OL9 | OLED 网络 UI：状态栏固定槽位（4G 信号格+标识+上下行箭头预留、充电贴电池）、NET 入口与 4G/NTRIP/MQTT 详情、全屏告警层（4 类 24×24 图标、围栏 250 ms/其余 500 ms 闪烁 30 s 停闪）、定位页 RTCM 龄期/来源、设备页上次关机原因；DRAM +184 B / IRAM 0；oled stack_hwm 560 B（≥528）；2026-11-27 HIL PASS（报告 `docs/reports/OL9-oled-net-ui.md`） | 0018 | 合入 `a12cedb` |
 | OL8 | OLED 打磨：Wi‑Fi 模式启动跳过 init 首帧、启动屏障后重置 UI（主机模型 Logo 最大间隔 175→66 ms）；网页 OTA 全屏进度/校验/成功/失败页（httpd 单写者快照，失败 3 s 回页，OTA 中按键屏蔽，PW1 关机页优先）；超框文本跑马灯（SSID/IP/设备名/SN/PN/版本）；DRAM +128 B / IRAM 0；2026-11-26 整机 HIL 目测 4 项通过，定量帧间隔/Wi‑Fi 耗时未测（报告 `docs/reports/OL8-oled-polish.md`） | 0020 | 合入 `eaa1904` |
+| N2–N2i | NTRIP 客户端 + RTCM 来源仲裁（手机/NTRIP）、Nav 4G/NTRIP 配置页、LTE 开关与待机、Wi‑Fi 模式 LTE、GSV/0x0A、CM680 BESTPOSB 精度、GNSS 就绪前订阅；各卡报告 HIL 为 NOT_RUN，此后在 P2 整机随 M1/O2 系列长期运行（4G + NTRIP 挂载点出流、Nav 配置）通过，未逐卡记录 | 0018/0021 | 合入 `7131787` |
+| M1–M1d2 | 蓝牙模式堆收缩：BT 模式内存削减、HIL 缺口、RAM 审计、`sys bufs` 峰值计数与 heap.phases、按实测峰值定尺寸（SPP RX 2048、reply 1312、rtcm.pipe 2048、UART RX 1536/1024，省 9,152 B）；P2 整机 Nav 最低堆 40,480 B（未达 40,960，引出 O2） | 0011 | 合入 `7131787`（报告 `docs/reports/M1*.md`，抓取 `docs/reports/m1d-hil/`） |
+| GNSS 输出分层 O1、O2（ADR-0023，非网页 OTA 的 O1–O3） | O1：板型 `kRadio`/`kSd` 能力位与 radioModel，P2 电台 `NONE`、0x0014 → 02 02；O2：单个 4 KiB 多读者 GNSS 输出环（逻辑游标环形、独立锁、最慢读者独占前缀淘汰）、spp_worker 直接拉取、删除 stream.phone 与 BESTPOSB→GST 改写、会话 epoch 重绑；agy Neon 复审 2 blocker/3 major 已修；2026-11-30 P2 整机 HIL 通过：Nav 卫星页 10 min 最低堆 43,264 B、同句柄重连恢复、电台 NONE 与不支持提示（报告 `docs/reports/O1-product-caps-radio.md`、`O2-gnss-out-ring.md`） | 0023、0011 §13 | 合入 `7131787` |
 
 ## 2. 进行中与未开始
 
@@ -50,7 +53,8 @@
 | --- | --- |
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
-| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁 → N3 MQTT（预留）；下一步 N2 |
+| GNSS 输出分层 O3 | ADR-0023：驱动消息目录 + 每型号默认输出表（参照 SparkFun）+ 控制台/网页同步；O2 HIL 已过，可派发 |
+| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3 MQTT（预留）；下一步 N3 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 ## 3. 待补的硬件验证（HIL）
@@ -66,6 +70,8 @@
 - B2：固件卡死时 10 s 硬关断 NOT_RUN；3V3/GPIO4/U3 波形未用仪表测；SGM41513 REG00–REG0B 位核对、`senseOnMv` 与硬关断时长校准、注入类项（按键毛刺、U3 30 s 未掉电回退、BT 拥塞、NVS 错误）未测；BT 关机时 SPP CLOSE 日志晚于 `device powered down` 约 0.49 s。
 - HB：关闭 Wi-Fi 的构建最小空闲堆 80,776 B，低于 81,920 B 预算，用户已接受（该构建不发布）。
 - 多张实现卡（C1–C4、P1、N1、G-baud*、Q1 门控、W1）的报告只有实现方结论 NOT_RUN，此后的整机 HIL 没有逐卡单独记录。
+- O2：Survey（手机网络 RTCM）场景按用户决定未在 P2 测（P2 少用 Survey，后续产品适配）；订阅为空时 spp_worker 仍约 15 次/s 调用拉取回调（10 min 9,354 次、0 字节），待优化。Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 约定，待反馈 App 开发。PSRAM 构建（CONFIG_SPIRAM=y）在 app_fw `kAtomicUsable` static_assert 失败（既有问题）。
+- N2：各子卡 HIL 步骤未逐项执行；Survey 断开后设备 NTRIP 未自动恢复的现象（疑 0x12 写入 `ntrip.enable=0`）未复核。
 
 ## 4. 未合入分支
 
