@@ -68,112 +68,134 @@ void check_impl(bool cond, const char *expr, int line) noexcept
 
 #define CHECK(expr) check_impl((expr), #expr, __LINE__)
 
-/** 输出计划由面板配置 + 频率推导（ADR-0012 §2.4）；语句分类改由驱动 classifyFrame() 负责。 */
+/** @brief 校验默认表、周期选择和按型号过滤覆盖。 */
 void testOutputPlan() noexcept
 {
-    using app::data::GnssOutConfig;
+    using namespace app::data;
     namespace gn = ::gnss;
+    constexpr auto kGga = gn::outputMsgId(gn::OutputMsg::kGga);
+    constexpr auto kGsa = gn::outputMsgId(gn::OutputMsg::kGsa);
+    constexpr auto kGsv = gn::outputMsgId(gn::OutputMsg::kGsv);
+    constexpr auto kSats = gn::outputMsgId(gn::OutputMsg::kSatsInfo);
+    constexpr auto kHeading = gn::outputMsgId(gn::OutputMsg::kHeading);
 
-    const auto idx = [](gn::OutputMsg msg) {
-        return static_cast<size_t>(static_cast<uint8_t>(msg));
-    };
-    const GnssOutConfig def = GnssOutConfig::defaults();
+    GnssOutConfig cfg{};
+    const auto um = outputCatalog(gn::Model::kUm980);
+    const auto cm = outputCatalog(gn::Model::kCm680);
+    CHECK(gn::findMsg(um, kSats) != nullptr && gn::findMsg(cm, kSats) == nullptr);
+    CHECK(gn::findMsg(cm, kHeading) == nullptr);
+    CHECK(gn::findMsg(cm, gn::kBestPosId)->defaultPeriodMs == 500U);
+    CHECK(gn::findMsg(cm, 1005U)->defaultPeriodMs == 1000U);
+    CHECK(gn::findMsg(cm, 1033U)->defaultPeriodMs == 10000U);
+    CHECK(gn::findMsg(gn::lg290pCatalog(), kGsv)->defaultPeriodMs == 1000U);
+    CHECK(findOutputName(cm, "gGa") == gn::findMsg(cm, kGga));
 
-    // 默认配置、10 Hz、无 HEADINGA 能力：GGA/RMC/GSA/GST 跟频率，SATSINFOA 5 s，HEADINGA 不下发。
-    const gn::OutputPlan plan = app::data::makeOutputPlan(def, 10U, true, 2U, 0U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kGga)] == 100U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kSatsInfo)] == 5000U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kHeading)] == 0U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kGst)] == 100U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kRmc)] == 100U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kGsa)] == 100U);
-    CHECK(plan.periodMs[idx(gn::OutputMsg::kGsv)] == 5000U);
-    CHECK(plan.port == 2U);
-    CHECK(plan.rateHz == 10U);
+    const auto umPlan = makeOutputPlan(cfg, gn::Model::kUm980, 10U, 2U);
+    const auto cmPlan = makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kGga)) == 500U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kGsa)) == 500U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kSats)) == 0U);
+    CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(kGsa)) == 1000U);
+    CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(kGsv)) == 1000U);
+    CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(gn::kBestPosId)) == 500U);
+    CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(1005U)) == 0U);
 
-    // 有双天线能力时 HEADINGA 才下发。
-    CHECK(app::data::makeOutputPlan(def, 10U, true, 2U, gn::cap::kHeading)
-              .periodMs[idx(gn::OutputMsg::kHeading)] == 1000U);
-
-    // 关掉 GSV 就是不下发（周期 0）。
-    CHECK(app::data::makeOutputPlan(def, 1U, false, 1U, 0U).periodMs[idx(gn::OutputMsg::kGsv)] ==
-          0U);
-
-    // 掩码清零的语句不下发。
-    GnssOutConfig noGga = def;
-    noGga.mask = static_cast<uint8_t>(def.mask & ~0x01U);
-    CHECK(app::data::makeOutputPlan(noGga, 1U, true, 2U, 0U).periodMs[idx(gn::OutputMsg::kGga)] ==
-          0U);
-
-    // 自定义间隔：正数是频率（>=50 ms），负数是周期秒，0 是关闭。
-    GnssOutConfig custom = def;
-    custom.intervals = {2, -2, 1, 4, 0, -5};
-    const gn::OutputPlan out = app::data::makeOutputPlan(custom, 1U, true, 2U, gn::cap::kHeading);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kGga)] == 500U);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kSatsInfo)] == 2000U);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kGsv)] == 2000U);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kHeading)] == 1000U);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kGst)] == 250U);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kRmc)] == 0U);
-    CHECK(out.periodMs[idx(gn::OutputMsg::kGsa)] == 5000U);
-
-    custom.intervals[0] = -1; // 显式 1 Hz，定位频率 10 Hz 时仍保持一秒。
-    CHECK(app::data::makeOutputPlan(custom, 10U, true, 2U, 0U).periodMs[idx(gn::OutputMsg::kGga)] ==
-          1000U);
+    CHECK(fw::isOk(cfg.set(kSats, 3000U)));
+    CHECK(fw::isOk(cfg.set(kGsv, 0U)));
+    CHECK(cfg.ignored(um) == 0U && cfg.ignored(cm) == 1U);
+    CHECK(gn::catalogPlanPeriod(makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U),
+                                gn::catalogSlot(kGsv)) == 0U);
+    CHECK(gn::catalogPlanPeriod(makeOutputPlan(cfg, gn::Model::kUm980, 2U, 1U),
+                                gn::catalogSlot(kSats)) == 3000U);
+    CHECK(fw::isOk(cfg.set(kGsv, kUseOutputDefault)));
+    CHECK(!cfg.period(kGsv).has_value());
+    CHECK(gn::catalogSlot(0U) == gn::kCatalogSlotCount);
+    CHECK(gn::catalogSlot(UINT16_MAX) == gn::kCatalogSlotCount);
+    CHECK(gn::catalogIdAt(gn::kCatalogSlotCount) == 0U);
+    CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(UINT16_MAX)) == 0U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(gn::kBestPosId)) == 0U);
+    CHECK(gn::findMsg(cm, kGsa)->defaultPeriodMs == 1000U);
+    uint32_t parsed = 0U;
+    CHECK(parseOutputPeriod("0.050", parsed) && parsed == 50U);
+    CHECK(parseOutputPeriod("default", parsed) && parsed == kUseOutputDefault);
+    CHECK(!parseOutputPeriod("1.0001", parsed) && !parseOutputPeriod("129", parsed));
 }
 
+/** @brief 跨型号、历元不整除和 v1 大周期使用合法非零档，保留原始覆盖。 */
+void testOutputPeriodFallback() noexcept
+{
+    using namespace app::data;
+    namespace gn = ::gnss;
+    constexpr auto kGga = gn::outputMsgId(gn::OutputMsg::kGga);
+    constexpr auto kGsv = gn::outputMsgId(gn::OutputMsg::kGsv);
+    GnssOutConfig cfg{};
+    CHECK(fw::isOk(cfg.set(kGga, 10000U)));
+    CHECK(fw::isOk(cfg.set(kGsv, 4500U)));
+    const auto um = makeOutputPlan(cfg, gn::Model::kUm980, 2U, 2U);
+    const auto cm = makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U);
+    const auto f9p = makeOutputPlan(cfg, gn::Model::kZedF9p, 5U, 1U);
+    CHECK(gn::catalogPlanPeriod(um, gn::catalogSlot(kGga)) == 10000U);
+    CHECK(gn::catalogPlanPeriod(cm, gn::catalogSlot(kGga)) == 5000U);
+    CHECK(gn::catalogPlanPeriod(f9p, gn::catalogSlot(kGga)) == 1000U);
+    CHECK(gn::catalogPlanPeriod(f9p, gn::catalogSlot(kGsv)) == 5000U);
+    CHECK(cfg.period(kGsv) == 4500U && cfg.period(kGga) == 10000U);
+
+    const std::array<uint8_t, 8U> legacy{1U, 1U, 128U, 0U, 0U, 0U, 0U, 0U};
+    CHECK(fw::isOk(GnssOutConfig::migrate(legacy, 2U, true, cfg)));
+    const auto migrated = makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U);
+    CHECK(cfg.period(kGga) == 128000U);
+    CHECK(gn::catalogPlanPeriod(migrated, gn::catalogSlot(kGga)) == 5000U);
+    CHECK(gn::catalogPlanPeriod(migrated, gn::catalogSlot(kGsv)) == 0U);
+}
+
+/** @brief 覆盖 v1 迁移、v2 损坏及回滚旧固件的读取条件。 */
 void testOutConfigAndNvsBlob() noexcept
 {
     using app::data::GnssOutConfig;
-
-    GnssOutConfig cfg = GnssOutConfig::defaults();
-    CHECK(cfg.isValid());
-    CHECK(cfg.mask == app::data::kGnssOutMaskAll);
-    CHECK(fw::isOk(cfg.applyInterval(2U, 5)));    // HEADINGA 200 ms
-    CHECK(fw::isOk(cfg.applyInterval(1U, -128))); // -128 -> 128000 ms
-    CHECK(core::services::GnssService::intervalToPeriodMs(cfg.intervals[1]) == 128000U);
-    CHECK(fw::isOk(cfg.applyInterval(3U, 0)));
-    CHECK((cfg.mask & (1U << 3U)) == 0U);
-    CHECK(cfg.intervals[3] == 0);
-    CHECK(cfg.applyInterval(app::data::kGnssAppMsgCount, 1) == fw::Result::kInvalidArg);
+    using gnss::OutputMsg;
+    constexpr auto kGga = gnss::outputMsgId(OutputMsg::kGga);
+    constexpr auto kGsv = gnss::outputMsgId(OutputMsg::kGsv);
+    constexpr auto kSats = gnss::outputMsgId(OutputMsg::kSatsInfo);
+    constexpr auto kGsa = gnss::outputMsgId(OutputMsg::kGsa);
+    constexpr auto kGst = gnss::outputMsgId(OutputMsg::kGst);
+    const std::array<uint8_t, 8U> legacy{1U, 0x37U, 1U, 128U, 1U, 0U, 2U, 253U};
+    GnssOutConfig cfg{};
+    CHECK(fw::isOk(GnssOutConfig::migrate(legacy, 5U, false, cfg)));
+    CHECK(cfg.period(kGga) == 200U && cfg.period(kGsv) == 0U && cfg.period(kGst) == 0U);
+    CHECK(cfg.period(kSats) == 128000U && cfg.period(kGsa) == 3000U);
+    auto invalid = legacy;
+    invalid[1] = 0xFFU;
+    CHECK(GnssOutConfig::migrate(invalid, 5U, false, cfg) == fw::Result::kInvalidArg);
+    CHECK(cfg.period(kGsa) == 3000U);
 
     std::array<uint8_t, GnssOutConfig::kBlobBytes> blob{};
     size_t len = 0U;
     CHECK(fw::isOk(cfg.encode(blob, len)));
-    CHECK(len == GnssOutConfig::kBlobBytes);
-
+    CHECK(blob[0] == 2U && len != GnssOutConfig::kLegacyBlobBytes); // v1 固件拒绝。
     GnssOutConfig decoded{};
-    CHECK(fw::isOk(GnssOutConfig::decode(blob, decoded)));
-    CHECK(decoded.mask == cfg.mask);
-    CHECK(decoded.intervals == cfg.intervals);
-
-    // 破坏版本字节或保留位必须拒绝。
+    CHECK(fw::isOk(GnssOutConfig::decode(std::span{blob}.first(len), decoded)) && decoded == cfg);
     auto bad = blob;
     bad[0] = 0x99U;
-    CHECK(GnssOutConfig::decode(bad, decoded) == fw::Result::kInvalidArg);
+    CHECK(GnssOutConfig::decode(std::span{bad}.first(len), decoded) == fw::Result::kInvalidArg);
     bad = blob;
-    bad[1] = 0xFFU;
-    CHECK(GnssOutConfig::decode(bad, decoded) == fw::Result::kInvalidArg);
+    bad[3] ^= 1U;
+    CHECK(GnssOutConfig::decode(std::span{bad}.first(len), decoded) == fw::Result::kInvalidArg);
+    CHECK(GnssOutConfig::decode(std::span{blob}.first(len - 1U), decoded) ==
+          fw::Result::kInvalidArg);
+    CHECK(decoded == cfg);
 
-    // 通过 store::writeBlob / readBlob 往返 NVS。
     static constexpr fw::StoreKey kOutKey{
         .ns = "gnss",
         .key = "out",
         .type = fw::StoreType::kBlob,
         .maxSize = GnssOutConfig::kBlobBytes,
-        .flags = 0U,
-        .min = 0,
-        .max = 0,
-        .productMask = fw::kAllProducts,
         .help = "out",
-        .binding = {},
     };
-    CHECK(app::store::writeBlob(kOutKey, blob) == ESP_OK);
+    CHECK(app::store::writeBlob(kOutKey, std::span{blob}.first(len)) == ESP_OK);
     std::array<uint8_t, GnssOutConfig::kBlobBytes> readback{};
     size_t readLen = 0U;
     CHECK(app::store::readBlob(kOutKey, readback, readLen) == ESP_OK);
-    CHECK(readLen == GnssOutConfig::kBlobBytes);
-    CHECK(readback == blob);
+    CHECK(readLen == len && readback == blob);
 }
 
 void testLatestCacheAndQueryCaps() noexcept
@@ -673,6 +695,7 @@ void testSaveCoalescing()
 int main()
 {
     testOutputPlan();
+    testOutputPeriodFallback();
     testOutConfigAndNvsBlob();
     testLatestCacheAndQueryCaps();
     testSubscriptionAndAppRing();

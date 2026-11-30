@@ -66,6 +66,25 @@ uint8_t rtcmPeriodToEpochs(uint32_t periodMs, uint8_t navRateHz) noexcept
 }
 } // namespace
 
+fw::Status UbloxReceiver::buildRtcmOutput(uint16_t id, uint32_t periodMs, const OutputPlan &plan,
+                                          CmdBuf &out) noexcept
+{
+    const size_t slot = catalogSlot(id);
+    if (slot < kCatalogNonRtcmCount || slot >= kCatalogSlotCount) {
+        return fw::Status::kNotSupported;
+    }
+    uint32_t key = kUbloxRtcmUart1Keys[slot - kCatalogNonRtcmCount];
+    if (key == 0U) {
+        return fw::Status::kNotSupported;
+    }
+    if (plan.port == 2U) {
+        ++key;
+    }
+    return cmdValsetU1(out, ublox::kLayerRam, key, rtcmPeriodToEpochs(periodMs, plan.rateHz))
+               ? fw::Status::kOk
+               : fw::Status::kInvalidArg;
+}
+
 // ---- 命令库：每个函数只组一条完整 UBX 帧（同步字 + class/id + 长度 + 载荷 + Fletcher 校验） ----
 
 /**

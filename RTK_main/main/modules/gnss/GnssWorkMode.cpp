@@ -1,5 +1,6 @@
 // GNSS 上层工作模式状态机实现：kRover/kBaseConfig/kSurveyWait/kSurvey/kBaseTx/kFallback。
 // 线程模型：仅 kIo 任务单线程调用，非 ISR；不阻塞、不分配堆，日志只经过 FW_LOGI/W。
+#include <algorithm>
 #include "modules/gnss/GnssWorkMode.hpp"
 
 #include "fw/Log.hpp"
@@ -27,8 +28,8 @@ void GnssWorkMode::reset() noexcept
     fallbackPending_ = false;
     reqStartMs_ = 0U;
     surveyStartMs_ = 0U;
-    rtcm1005Armed_ = false;
-    seenRtcm1005_ = false;
+    surveyRtcmId_ = 0U;
+    seenSurveyRtcm_ = false;
     elapsedS_ = 0U;
     hAccCm_ = ::gnss::kU16Unknown;
     ++seq_;
@@ -38,8 +39,8 @@ void GnssWorkMode::onControllerReprobe() noexcept
 {
     waitingCtrlAck_ = false;
     fallbackPending_ = false;
-    rtcm1005Armed_ = false;
-    seenRtcm1005_ = false;
+    surveyRtcmId_ = 0U;
+    seenSurveyRtcm_ = false;
     if (state_ != WorkModeState::kRover) {
         state_ = WorkModeState::kRover;
         ++seq_;
@@ -61,9 +62,8 @@ void GnssWorkMode::requestMode(WorkModeKind mode, bool saveOnSuccess) noexcept
 
 void GnssWorkMode::onRtcmFrame(uint16_t msgId) noexcept
 {
-    constexpr uint16_t kRtcmStationArp = 1005U;
-    if (rtcm1005Armed_ && (msgId == kRtcmStationArp)) {
-        seenRtcm1005_ = true;
+    if (surveyRtcmId_ != 0U && msgId == surveyRtcmId_) {
+        seenSurveyRtcm_ = true;
     }
 }
 
@@ -125,8 +125,8 @@ void GnssWorkMode::beginRequest(::gnss::Controller &ctrl, WorkModeKind target, b
     reqStartMs_ = nowMs;
     surveyStartMs_ = nowMs;
     elapsedS_ = 0U;
-    rtcm1005Armed_ = false;
-    seenRtcm1005_ = false;
+    surveyRtcmId_ = 0U;
+    seenSurveyRtcm_ = false;
     fallbackPending_ = false;
 
     if (target == WorkModeKind::kRover) {
@@ -151,8 +151,8 @@ void GnssWorkMode::enterFallback(::gnss::Controller &ctrl, WorkModeErr err,
 {
     lastErr_ = err;
     saveOnSuccess_ = false;
-    rtcm1005Armed_ = false;
-    seenRtcm1005_ = false;
+    surveyRtcmId_ = 0U;
+    seenSurveyRtcm_ = false;
     mode_ = WorkModeKind::kRover;
     state_ = WorkModeState::kFallback;
     ++seq_;
@@ -165,6 +165,16 @@ void GnssWorkMode::enterFallback(::gnss::Controller &ctrl, WorkModeErr err,
     }
     fallbackPending_ = true;
     startCtrlStep(ctrl, ::gnss::ModeAction::kRover, cfg, port, navRateHz, useConfiguredPort);
+}
+
+void GnssWorkMode::armSurveyRtcm(const GnssBaseConfig &cfg) noexcept
+{
+    // 优先验证 1005。用户关闭它时验证第一条启用的基站报文。
+    const auto first = std::ranges::find_if(cfg.rtcmOut, [](int8_t rate) { return rate != 0; });
+    seenSurveyRtcm_ = first == cfg.rtcmOut.end();
+    surveyRtcmId_ = seenSurveyRtcm_
+                        ? 0U
+                        : ::gnss::kBaseRtcmIds[static_cast<size_t>(first - cfg.rtcmOut.begin())];
 }
 
 void GnssWorkMode::handleCtrlStepOk(uint32_t nowMs, const GnssBaseConfig &cfg,
@@ -192,8 +202,7 @@ void GnssWorkMode::handleCtrlStepOk(uint32_t nowMs, const GnssBaseConfig &cfg,
     case ::gnss::ModeAction::kBaseSurvey:
         surveyStartMs_ = nowMs;
         elapsedS_ = 0U;
-        rtcm1005Armed_ = true;
-        seenRtcm1005_ = false;
+        armSurveyRtcm(cfg);
         FW_LOGI(fw::TraceCat::kGnss, "<mode> Survey-in started, %u s, accuracy %u cm.",
                 static_cast<unsigned>(cfg.svyS), static_cast<unsigned>(cfg.svyAccCm));
         break;
@@ -280,10 +289,10 @@ void GnssWorkMode::stepSurvey(::gnss::Controller &ctrl, const GnssBaseConfig &cf
         const uint32_t surveyMs = nowMs - surveyStartMs_;
         elapsedS_ = static_cast<uint16_t>(surveyMs / kMsPerSec);
         const uint32_t targetMs = static_cast<uint32_t>(cfg.svyS) * kMsPerSec;
-        if (!waitingCtrlAck_ && (surveyMs >= targetMs) && seenRtcm1005_) {
+        if (!waitingCtrlAck_ && (surveyMs >= targetMs) && seenSurveyRtcm_) {
             mode_ = WorkModeKind::kBase;
             state_ = WorkModeState::kBaseTx;
-            rtcm1005Armed_ = false;
+            surveyRtcmId_ = 0U;
             lastErr_ = WorkModeErr::kNone;
             ++seq_;
             FW_LOGI(fw::TraceCat::kGnss, "<mode> Base transmitting RTCM, survey %u s.",

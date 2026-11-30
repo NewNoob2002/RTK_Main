@@ -178,26 +178,29 @@ fw::Result GnssModule::saveGsv(const void * /*obj*/, std::span<uint8_t> out, siz
     return fw::Result::kOk;
 }
 
+/** @brief 加载 v2 或一次性转换 v1。 @param in: NVS 字节。 @retval 读取结果。 */
 fw::Result GnssModule::loadOut(void * /*obj*/, std::span<const uint8_t> in) noexcept
 {
-    data::GnssOutConfig parsed{};
-    if (!fw::isOk(data::GnssOutConfig::decode(in, parsed))) {
-        auto &gnss = appContext().gnss;
-        if (!gnss.out_cfg_.isValid()) {
-            gnss.out_cfg_ = data::GnssOutConfig::defaults();
-        }
-        traceGnssSub(GnssSubTrace::kOutCfg, gnss.out_cfg_.mask, 1U);
-        return fw::Result::kInvalidArg;
+    auto &gnss = appContext().gnss;
+    gnss.out_cfg_ = {};
+    const auto &rover = gnss.ensureRoverCfg();
+    gnss.out_migration_pending_ = fw::isOk(
+        data::GnssOutConfig::migrate(in, gnss.rate_loaded_ ? rover.rateHz : CONFIG_RTK_GNSS_RATE_HZ,
+                                     !gnss.gsv_loaded_ || rover.gsv, gnss.out_cfg_));
+    if (gnss.out_migration_pending_) {
+        return fw::Result::kOk;
     }
-    appContext().gnss.out_cfg_ = parsed;
-    return fw::Result::kOk;
+    const auto decoded = data::GnssOutConfig::decode(in, gnss.out_cfg_);
+    if (!fw::isOk(decoded)) {
+        traceGnssSub(GnssSubTrace::kOutCfg, 0U, 1U);
+    }
+    return decoded;
 }
 
+/** @brief 持久化当前覆盖表。 @param[out] out: NVS 字节缓冲。 @param[out] len: 编码长度。 @retval 写入结果。 */
 fw::Result GnssModule::saveOut(const void * /*obj*/, std::span<uint8_t> out, size_t &len) noexcept
 {
-    const auto &cfg = appContext().gnss.out_cfg_;
-    const auto effective = cfg.isValid() ? cfg : data::GnssOutConfig::defaults();
-    return effective.encode(out, len);
+    return appContext().gnss.out_cfg_.encode(out, len);
 }
 
 void GnssModule::publishGgaGateStatus() noexcept

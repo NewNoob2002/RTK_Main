@@ -316,6 +316,14 @@ struct FieldWrite final {
     std::string_view value;
 };
 
+inline constexpr std::string_view kGnssOutputPrefix = "gnss.out.";
+
+/** @brief 判断键编号是否属于兼容的固定输出表。 @param id: 键编号。 @retval 是否为旧输出键。 */
+[[nodiscard]] constexpr bool isLegacyGnssOutput(KeyId id) noexcept
+{
+    return id >= KeyId::kGnssOutGga && id <= KeyId::kGnssOutRmc;
+}
+
 /** 后端适配器操作表（由 main 绑定到 DataCenter 与 Executor::post/poll/cancel）。 */
 struct Backend final {
     void *ctx = nullptr;
@@ -329,6 +337,12 @@ struct Backend final {
     fw::Result (*postNetGroup)(void *ctx, std::span<const FieldWrite> fields, Caller caller,
                                Ticket &out) noexcept = nullptr;
     bool (*hasCellular)(void *ctx) noexcept = nullptr;
+
+    // 产品可用探测后的目录提供 gnss.out.*；静态编号保留给旧注册表用户。
+    Error (*setGnssOutput)(void *ctx, std::string_view name, std::string_view value, Caller caller,
+                           Ticket &out) noexcept = nullptr;
+    bool (*getGnssOutput)(void *ctx, std::string_view name, Value &out) noexcept = nullptr;
+    bool (*domainGnssOutput)(void *ctx, std::string_view name, Domain &out) noexcept = nullptr;
 };
 
 /**

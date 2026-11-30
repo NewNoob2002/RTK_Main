@@ -102,6 +102,7 @@ std::string s_f9pTxLog;
 std::array<uint8_t, 128U> s_lastF9pSatValset{};
 size_t s_lastF9pSatValsetLen = 0U;
 bool s_f9pNakGgaMsgout = false;
+bool s_f9pDropOtherMsgoutAcks = false;
 bool s_f9pNakHighPrecPort = false;
 uint16_t s_f9pLastRateMeasMs = 0U;
 unsigned s_f9pRateMeasWrites = 0U;
@@ -221,6 +222,10 @@ void handleF9pUartWrite(std::string_view bytes)
             pushUbxRx(0x05U, 0x00U, kAckPayload);
             return;
         }
+        if (s_f9pDropOtherMsgoutAcks && keyCount == 1U && keys[0] >= 0x20910000U &&
+            keys[0] < 0x20910100U && keys[0] != 0x209100BBU) {
+            return;
+        }
         uint32_t val = 0U;
         if (findValsetKeyValue(raw, 0x30210001U, val)) {
             s_f9pLastRateMeasMs = static_cast<uint16_t>(val);
@@ -323,7 +328,7 @@ void startModule(nvs_handle_t handle, uint32_t preferred, bool applyBaud, bool p
     CHECK(nvs_set_u8(handle, "rate", p2 ? 1U : 5U) == ESP_OK);
     CHECK(nvs_set_u8(handle, "gsv", 0U) == ESP_OK);
     auto out = app::data::GnssOutConfig::defaults();
-    CHECK(fw::isOk(out.applyInterval(0U, -3)));
+    CHECK(fw::isOk(out.set(gnss::outputMsgId(gnss::OutputMsg::kGga), 3000U)));
     std::array<uint8_t, decltype(out)::kBlobBytes> bytes{};
     size_t len = 0U;
     CHECK(fw::isOk(out.encode(bytes, len)));
@@ -356,9 +361,8 @@ void checkStoredDefaults(nvs_handle_t handle)
     std::array<uint8_t, decltype(out)::kBlobBytes> bytes{};
     size_t len = bytes.size();
     CHECK(nvs_get_blob(handle, "out", bytes.data(), &len) == ESP_OK);
-    CHECK(fw::isOk(decltype(out)::decode(bytes, out)));
-    CHECK(out.intervals == decltype(out)::defaults().intervals);
-    CHECK(out.mask == decltype(out)::defaults().mask);
+    CHECK(fw::isOk(decltype(out)::decode(std::span{bytes}.first(len), out)));
+    CHECK(out == decltype(out)::defaults());
     CHECK(nvs_get_u8(handle, "mode", &value) == ESP_OK && value == 0U);
     CHECK(nvs_get_u8(handle, "base_type", &value) == ESP_OK && value == 0U);
     uint16_t u16Val = 0U;
@@ -491,7 +495,7 @@ int uart_write_bytes(uart_port_t, const void *raw, size_t len)
                   bytes == "LOG COM1 BESTPOSB ONTIME 0.5\r\n" ||
                   bytes == "LOG COM1 BESTPOSB ONTIME 0.2\r\n" ||
                   bytes == "LOG COM1 BESTPOSB ONTIME 0.1\r\n");
-            s_bestPosCommand = bytes == "LOG COM1 BESTPOSB ONTIME 0.1\r\n" ? "10Hz" : "other";
+            s_bestPosCommand = bytes == "LOG COM1 BESTPOSB ONTIME 0.5\r\n" ? "2Hz" : "other";
         }
         if (bytes.starts_with("MODE BASE")) {
             ++s_modeBaseCommands;
@@ -565,13 +569,15 @@ void testGnssFactoryReset()
     uint8_t storedRate = 0U;
     CHECK(nvs_get_u8(nvs, "rate", &storedRate) == ESP_OK && storedRate == 2U);
     auto out = app::data::GnssOutConfig::defaults();
-    CHECK(fw::isOk(out.applyInterval(0U, -5)));
+    CHECK(fw::isOk(out.set(gnss::outputMsgId(gnss::OutputMsg::kGga), 5000U)));
     std::array<uint8_t, decltype(out)::kBlobBytes> outBytes{};
     size_t len = 0U;
     CHECK(fw::isOk(out.encode(outBytes, len)));
-    CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssSubVerb::kSetOut), outBytes).status));
+    CHECK(fw::isOk(
+        command(static_cast<uint8_t>(app::GnssSubVerb::kSetOut), std::span{outBytes}.first(len))
+            .status));
     advance(500U);
-    CHECK(s_context->data.gnssOutCfg.read().intervals == out.intervals && s_saveCommands == 1U);
+    CHECK(s_context->data.gnssOutCfg.read() == out && s_saveCommands == 1U);
 
     constexpr std::array<uint8_t, 4> kBaud460800{0x00U, 0x08U, 0x07U, 0x00U};
     s_rejectSave = true;
@@ -860,11 +866,11 @@ void testConsoleCommandDispatch(nvs_handle_t nvs)
     CHECK(s_modeBaseCommands >= 1U);
 
     auto outCfg = app::data::GnssOutConfig::defaults();
-    CHECK(fw::isOk(outCfg.applyInterval(0U, -5)));
+    CHECK(fw::isOk(outCfg.set(gnss::outputMsgId(gnss::OutputMsg::kGga), 5000U)));
     bool packed = false;
     CHECK(fw::isOk(runPack(app::detail::packGnssOut(outCfg, packed)).status) && packed);
     advance(500U);
-    CHECK(s_context->data.gnssOutCfg.read().intervals == outCfg.intervals);
+    CHECK(s_context->data.gnssOutCfg.read() == outCfg);
 
     const uint32_t rbBefore = s_context->data.gnssReadback.read().seq;
     CHECK(fw::isOk(runPack(app::detail::packGnssReadback()).status));
@@ -897,7 +903,7 @@ void testConsoleCommandDispatch(nvs_handle_t nvs)
  */
 void testCm680Rate10(nvs_handle_t nvs)
 {
-    CHECK(s_bestPosCommand == "other");
+    CHECK(s_bestPosCommand == "2Hz");
     constexpr size_t kGsaIndex = static_cast<size_t>(gnss::OutputMsg::kGsa);
     const uint32_t before = s_context->data.gnssStatus.read().applySeq;
     fw::Command cmd{};
@@ -913,7 +919,7 @@ void testCm680Rate10(nvs_handle_t nvs)
     CHECK(status.applySeq != before && status.lastApply == app::GnssApply::kOk);
     CHECK(status.state == gnss::State::kRunning && status.failedMask == 0U);
     CHECK(status.rxPeriodMs[kGsaIndex] == 1000U);
-    CHECK(s_bestPosCommand == "10Hz");
+    CHECK(s_bestPosCommand == "2Hz");
     CHECK((status.appliedMask & gnss::bestpos::kOutputBit) != 0U);
     uint8_t storedRate = 0U;
     CHECK(nvs_get_u8(nvs, "rate", &storedRate) == ESP_OK && storedRate == 10U);
@@ -973,7 +979,7 @@ void testBaseKeysAndCommandDispatch()
     CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
     CHECK((s_context->data.gnssAccuracy.read().source == app::data::GnssAccuracySource::kBestPos));
     s_rx += gnss_test::kRawGst;
-    advance(300U);
+    advance(1500U);
     CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
     advance(20U);
     CHECK(s_context->data.gnssFix.read().hAccMm == 1500U);
@@ -1523,16 +1529,18 @@ void testGnssSettingsBusAndGgaPersist()
     CHECK(executor.poll(maintSave2, result) == rtos::PollState::kPending);
     fw::Command patchGga{.target = target,
                          .verb = static_cast<uint8_t>(app::GnssSubVerb::kPatchOutput),
-                         .argLen = 2U};
-    patchGga.args[0] = static_cast<uint8_t>(gnss::OutputMsg::kGga);
-    patchGga.args[1] = static_cast<uint8_t>(int8_t{2}); // 500 ms (2 Hz)
+                         .argLen = app::kOutputPatchBytes};
+    patchGga.args[0] = static_cast<uint8_t>(gnss::outputMsgId(gnss::OutputMsg::kGga));
+    patchGga.args[2] = 0xF4U;
+    patchGga.args[3] = 0x01U; // 500 ms。
     const auto maintOut = post(patchGga);
     rtos::ExecutorTestAccess::drain(executor);
     CHECK(executor.poll(maintOut, result) == rtos::PollState::kPending);
     advance(500U);
     expectDone(maintSave2, fw::Result::kOk);
     expectDone(maintOut, fw::Result::kOk);
-    CHECK(s_context->data.gnssOutCfg.read().intervals[0U] == 2);
+    CHECK(s_context->data.gnssOutCfg.read().period(gnss::outputMsgId(gnss::OutputMsg::kGga)) ==
+          500U);
 
     // T1：kReadback 与 kConfiguring 瞬态下 kApplyRate / kSetRate 必须返回 kBusy 且不改 NVS。
     CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssSubVerb::kReadback)).status));
@@ -1561,6 +1569,17 @@ void testGnssSettingsBusAndGgaPersist()
     CHECK((nvs_get_u8(nvs, "rate", &storedRate) == ESP_OK) && (storedRate == 2U));
     advance(3000U);
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
+
+    app::bindSettings(*s_context);
+    settings::Value gsa{};
+    CHECK(s_context->settings.get("gnss.out.gsa", gsa) && gsa.textView() == "1");
+    settings::Ticket gsaTicket{};
+    CHECK(s_context->settings.set("gnss.out.gsa", gsa.textView(), settings::Caller::kConsole,
+                                  gsaTicket) == settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(1000U);
+    CHECK(s_context->settings.poll(gsaTicket, result) == settings::PollState::kDone &&
+          fw::isOk(result.status));
 
     rtos::ExecutorTestAccess::bind(executor, nullptr);
     s_context->ioExecutor = nullptr;
@@ -1595,44 +1614,45 @@ void testGnssSettingsBusAndGgaPersist()
         CHECK(s_context->data.gnssStatus.read().applySeq != seqBeforeRate);
         CHECK((nvs_get_u8(nvs, "rate", &storedRate) == ESP_OK) && (storedRate == 5U));
 
-        const uint32_t seqBeforeOut = s_context->data.gnssStatus.read().applySeq;
         fw::Command prePatch{.target = target,
                              .verb = static_cast<uint8_t>(app::GnssSubVerb::kPatchOutput),
-                             .argLen = 2U};
-        prePatch.args[0] = static_cast<uint8_t>(gnss::OutputMsg::kGga);
-        prePatch.args[1] = static_cast<uint8_t>(int8_t{-5}); // 5000 ms (1/5 Hz)
+                             .argLen = app::kOutputPatchBytes};
+        prePatch.args[0] = static_cast<uint8_t>(gnss::outputMsgId(gnss::OutputMsg::kGga));
         rtos::Ticket preOutTicket{};
         CHECK(fw::isOk(preExec.post(prePatch, rtos::Caller::kConsole, preOutTicket)));
         rtos::ExecutorTestAccess::drain(preExec);
         CHECK(preExec.poll(preOutTicket, result) == rtos::PollState::kDone);
-        CHECK(result.status == fw::Result::kOk);
-        CHECK(s_context->data.gnssStatus.read().applySeq != seqBeforeOut);
-        CHECK(s_context->data.gnssOutCfg.read().intervals[0U] == -5);
+        CHECK(result.status == fw::Result::kNotSupported);
 
         rtos::ExecutorTestAccess::bind(preExec, nullptr);
         s_context->ioExecutor = nullptr;
     }
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
-    // 低定位频率启动时保留合法的高频偏好，超表的旧周期回落到最慢档。
+    // v1 的速率与旧 GSV 开关迁移为独立 ID，CM680 忽略两个厂家私有项。
     constexpr auto kGga = static_cast<size_t>(gnss::OutputMsg::kGga);
+    constexpr auto kGsa = static_cast<size_t>(gnss::OutputMsg::kGsa);
     constexpr auto kRmc = static_cast<size_t>(gnss::OutputMsg::kRmc);
-    auto out = app::data::GnssOutConfig::defaults();
-    CHECK(fw::isOk(out.applyInterval(kGga, -2)));
-    CHECK(fw::isOk(out.applyInterval(kRmc, 5)));
-    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> blob{};
-    size_t len = 0U;
-    CHECK(fw::isOk(out.encode(blob, len)));
-    CHECK(nvs_set_blob(nvs, "out", blob.data(), len) == ESP_OK);
+    constexpr auto kGsv = gnss::outputMsgId(gnss::OutputMsg::kGsv);
+    const std::array<uint8_t, 8U> legacy{1U, 0x3FU, 254U, 251U, 1U, 1U, 5U, 253U};
+    CHECK(nvs_set_blob(nvs, "out", legacy.data(), legacy.size()) == ESP_OK);
     CHECK(nvs_set_u8(nvs, "rate", 1U) == ESP_OK);
+    CHECK(nvs_set_u8(nvs, "gsv", 1U) == ESP_OK);
     CHECK(nvs_commit(nvs) == ESP_OK);
 
     bootP2TargetCase(13U, nvs, demux, pipe, 460800U, 0U, true, false);
     advance(3000U);
-    CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
-    const auto restored = s_context->data.gnssOutCfg.read();
-    CHECK(restored.intervals[kGga] == -1 && restored.intervals[kRmc] == 5);
-    CHECK(s_context->data.gnssStatus.read().rxPeriodMs[kGga] == 1000U);
-    CHECK(s_context->data.gnssStatus.read().rxPeriodMs[kRmc] == 1000U);
+    const auto status = s_context->data.gnssStatus.read();
+    CHECK(status.state == gnss::State::kRunning && status.ignoredOutIds == 2U);
+    CHECK(status.rxPeriodMs[kGga] == 2000U && status.rxPeriodMs[kRmc] == 200U);
+    CHECK(status.rxPeriodMs[kGsa] == 3000U);
+    CHECK(status.catalogPeriodMs[gnss::catalogSlot(kGsv)] == 5000U);
+    using app::data::GnssOutConfig;
+    std::array<uint8_t, GnssOutConfig::kBlobBytes> blob{};
+    size_t len = blob.size();
+    CHECK(nvs_get_blob(nvs, "out", blob.data(), &len) == ESP_OK && blob[0] == 2U);
+    GnssOutConfig restored{};
+    CHECK(fw::isOk(GnssOutConfig::decode(std::span{blob}.first(len), restored)));
+    CHECK(restored == s_context->data.gnssOutCfg.read());
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
 
     // T5：预存 20 Hz 但探测型号（CM680）最高支持 10 Hz → 回退到 10 Hz 且回写修正 NVS。
@@ -1660,6 +1680,7 @@ static void bootF9pModule(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demu
     s_f9pRecordTx = false;
     s_f9pFailNextWrite = false;
     s_f9pNakGgaMsgout = false;
+    s_f9pDropOtherMsgoutAcks = false;
     s_f9pNakHighPrecPort = nakHighPrec;
     s_f9pLastRateMeasMs = 0U;
     s_f9pRateMeasWrites = 0U;
@@ -2006,38 +2027,53 @@ static void verifyF9pSeqWriteFailClearsTracker(rtos::Executor &executor)
     CHECK(s_context->data.gnssSatTrack.read()->cutoffDeg == 19U);
 }
 
-/** @brief 捕获 kGnss 类 E 级日志中含“rate compensation failed”的条数（MT1 补偿写入失败分支观测）。 */
-static unsigned s_rateCompFailLogs = 0U;
-
-/**
- * @brief 直写日志 sink：统计 GNSS 改频补偿写入失败日志。
- * @param hdr: 记录头。
- * @param payload: 文本正文。
- * @note 单线程主机测试。
- */
-static void captureGnssLog(void * /*ctx*/, const fw::LogHeader &hdr,
-                           std::span<const uint8_t> payload) noexcept
-{
-    const std::string_view text{reinterpret_cast<const char *>(payload.data()), payload.size()};
-    if (hdr.cat == fw::TraceCat::kGnss && hdr.level == fw::LogLevel::kError &&
-        text.find("rate compensation failed") != std::string_view::npos) {
-        ++s_rateCompFailLogs;
-    }
-}
-
-/** @brief 步骤 5c 留下的 NVS 残留（新 rate + 旧 out），供步骤 6b 冷启动自愈验证。 */
-static std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> s_mixedResidueOut{};
-static uint8_t s_mixedResidueRate = 0U;
-
-/** @brief 读取 NVS gnss/out 原始 blob。 @param nvs: 句柄。 @param[out] blob: 输出。 */
-static void readOutBlob(nvs_handle_t nvs,
-                        std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> &blob)
+/** @brief 读取 NVS gnss/out 原始 blob。 @param nvs: 句柄。 @param[out] blob: 输出。 @retval 实际长度。 */
+static size_t readOutBlob(nvs_handle_t nvs,
+                          std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> &blob)
 {
     size_t len = blob.size();
-    CHECK(nvs_get_blob(nvs, "out", blob.data(), &len) == ESP_OK && len == blob.size());
+    CHECK(nvs_get_blob(nvs, "out", blob.data(), &len) == ESP_OK);
+    return len;
 }
 
-/** @brief U2 端到端回归：F9P caps、gnss.out.gsv=0、1->5 Hz 500 ms 周期对齐持久化、频率回滚恢复 CFG-RATE-MEAS、改频不重放星座与 HPG 1.12 高精度 NAK 降级。 */
+/** @brief 输出超时时 GGA 已关闭，等待首轮结束后补发已确认计划。 */
+static void verifyF9pOutputTimeoutRollback(rtos::Executor &executor, nvs_handle_t nvs)
+{
+    constexpr auto kGga = gnss::outputMsgId(gnss::OutputMsg::kGga);
+    auto &data = s_context->data;
+    auto &service = s_context->settings;
+    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> beforeNvs{};
+    const size_t len = readOutBlob(nvs, beforeNvs);
+    const uint32_t outputSeq = data.gnssStatus.read().outputSeq;
+    const auto old = data.gnssOutCfg.read();
+    CHECK(old.period(kGga) == 500U && s_f9pLastGgaEpochs == 5U);
+
+    s_f9pDropOtherMsgoutAcks = true;
+    settings::Ticket ticket{};
+    CHECK(service.set("gnss.out.gga", "0", settings::Caller::kWeb, ticket) == settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(5100U);
+
+    fw::CommandResult result{};
+    CHECK(service.poll(ticket, result) == settings::PollState::kDone);
+    CHECK(result.status == fw::Result::kIoError);
+    CHECK(data.gnssStatus.read().state == gnss::State::kOutput);
+    CHECK(data.gnssStatus.read().outputSeq == outputSeq && s_f9pLastGgaEpochs == 0U);
+    CHECK(data.gnssOutCfg.read() == old);
+
+    s_f9pDropOtherMsgoutAcks = false;
+    // 回滚约 0.4 s 内完成；仿真无 NMEA 时约 2.5 s 后静默看门狗会重探测并再跑一轮输出，故只等 1 s。
+    advance(1000U);
+    const auto restored = data.gnssStatus.read();
+    CHECK(restored.state == gnss::State::kRunning && restored.outputSeq == outputSeq + 2U);
+    CHECK(restored.lastApply == app::GnssApply::kRestored && restored.failedMask == 0U);
+    CHECK(s_f9pLastGgaEpochs == 5U && restored.catalogPeriodMs[gnss::catalogSlot(kGga)] == 1000U);
+    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> afterNvs{};
+    CHECK(readOutBlob(nvs, afterNvs) == len && beforeNvs == afterNvs);
+    CHECK(data.gnssOutCfg.read() == old);
+}
+
+/** @brief U2 端到端回归：F9P caps、gnss.out.gsv=0、1->5 Hz 500 ms 周期对齐应用并保留原始覆盖、频率回滚恢复 CFG-RATE-MEAS、改频不重放星座与 HPG 1.12 高精度 NAK 降级。 */
 static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> demux,
                                            std::span<uint8_t> pipe)
 {
@@ -2051,21 +2087,10 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(nvs_commit(nvs) == ESP_OK);
 
     bootF9pModule(3U, nvs, demux, pipe, "HPG 1.32", std::nullopt, 1U, false);
-    // 1. caps 含 gnss.rate={1,2,5} 与 5 条 gnss.out.*（1 Hz 下 GGA/GST/RMC={0,1000}, GSA={0,1000}, GSV={0,1000,5000}）。
     const auto caps1 = s_context->data.gnssCaps.read();
     CHECK(caps1.valid && caps1.navRateHz == 1U && caps1.navRateCount == 3U);
     CHECK(caps1.navRatesHz[0] == 1U && caps1.navRatesHz[1] == 2U && caps1.navRatesHz[2] == 5U);
-    constexpr auto kDomGga = static_cast<size_t>(settings::OutKeyIndex::kGga);
-    constexpr auto kDomGsa = static_cast<size_t>(settings::OutKeyIndex::kGsa);
-    constexpr auto kDomGsv = static_cast<size_t>(settings::OutKeyIndex::kGsv);
-    CHECK(caps1.outPeriods[kDomGga].supported && caps1.outPeriods[kDomGga].count == 2U &&
-          caps1.outPeriods[kDomGga].values[0] == 0U &&
-          caps1.outPeriods[kDomGga].values[1] == 1000U);
-    CHECK(caps1.outPeriods[kDomGsa].supported && caps1.outPeriods[kDomGsa].count == 2U &&
-          caps1.outPeriods[kDomGsa].values[1] == 1000U);
-    CHECK(caps1.outPeriods[kDomGsv].supported && caps1.outPeriods[kDomGsv].count == 3U &&
-          caps1.outPeriods[kDomGsv].values[1] == 1000U &&
-          caps1.outPeriods[kDomGsv].values[2] == 5000U);
+    CHECK(s_f9pLastGsvEpochs == 4U);
 
     rtos::Executor executor{};
     app::ExecutorControlStorage<4U> control{};
@@ -2119,79 +2144,35 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
         return r.status;
     };
 
-    // 2. config set gnss.out.gsv 0 成功并下发 VALSET（0x209100C5=0），再恢复为 5000 ms。
+    constexpr auto kGga = gnss::outputMsgId(gnss::OutputMsg::kGga);
+    constexpr auto kGsv = gnss::outputMsgId(gnss::OutputMsg::kGsv);
     settings::Value got{};
-    CHECK(s_context->settings.get("gnss.out.gsv", got) && got.number == 5000);
-    const unsigned gsvWritesBefore = s_f9pGsvWrites;
+    settings::Domain domain{};
+    CHECK(s_context->settings.domain("gnss.out.gsv", domain) && domain.enumCount == 4U);
+    CHECK(s_context->settings.get("gnss.out.gsv", got) && got.textView() == "4");
     CHECK(fw::isOk(runSetting("gnss.out.gsv", "0", settings::Caller::kConsole, 600U)));
-    CHECK(s_f9pGsvWrites > gsvWritesBefore && s_f9pLastGsvEpochs == 0U);
-    CHECK(s_context->settings.get("gnss.out.gsv", got) && got.number == 0);
-    CHECK(fw::isOk(runSetting("gnss.out.gsv", "5000", settings::Caller::kConsole, 600U)));
-    CHECK(s_f9pLastGsvEpochs == 5U);
+    CHECK(s_f9pLastGsvEpochs == 0U);
+    CHECK(s_context->settings.get("gnss.out.gsv", got) && got.textView() == "0");
+    CHECK(fw::isOk(runSetting("gnss.out.gsv", "default", settings::Caller::kConsole, 600U)));
+    CHECK(s_f9pLastGsvEpochs == 4U && !s_context->data.gnssOutCfg.read().period(kGsv));
 
-    // 3. 记录调频前星座重放次数；切到 2 Hz 设 GGA=500 ms，再切 5 Hz -> 500 ms 对齐为 1000 ms 并持久化，不触发星座 VALSET。
     const unsigned satBefore = s_f9pSatValsets;
     CHECK(fw::isOk(runSetting("gnss.rate", "2", settings::Caller::kConsole, 800U)));
-    CHECK(s_f9pLastRateMeasMs == 500U);
-    CHECK(s_f9pSatValsets == satBefore);
-    CHECK(fw::isOk(runSetting("gnss.out.gga", "500", settings::Caller::kWeb, 600U)));
+    CHECK(s_f9pLastRateMeasMs == 500U && s_f9pLastGsvEpochs == 4U);
+    CHECK(fw::isOk(runSetting("gnss.out.gga", "0.5", settings::Caller::kWeb, 600U)));
     CHECK(s_f9pLastGgaEpochs == 1U);
-    CHECK(s_context->settings.get("gnss.out.gga", got) && got.number == 500);
-
     CHECK(fw::isOk(runSetting("gnss.rate", "5", settings::Caller::kConsole, 800U)));
-    CHECK(s_f9pLastRateMeasMs == 200U);
-    CHECK(s_f9pLastGgaEpochs == 5U);  // 1000 ms @ 5 Hz -> epochs=5
-    CHECK(s_f9pLastGsvEpochs == 25U); // 5000 ms @ 5 Hz -> epochs=25
+    CHECK(s_f9pLastRateMeasMs == 200U && s_f9pLastGgaEpochs == 5U && s_f9pLastGsvEpochs == 4U);
     CHECK(s_f9pSatValsets == satBefore);
-    const auto caps5 = s_context->data.gnssCaps.read();
-    CHECK(caps5.navRateHz == 5U && caps5.outPeriods[kDomGga].count == 3U &&
-          caps5.outPeriods[kDomGga].values[0] == 0U &&
-          caps5.outPeriods[kDomGga].values[1] == 200U &&
-          caps5.outPeriods[kDomGga].values[2] == 1000U);
-    CHECK(s_context->settings.get("gnss.out.gga", got) && got.number == 1000);
-    // NVS gnss/out 已持久化对齐后的 1000 ms（interval=-1）。
-    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> nvsBlob{};
-    size_t nvsLen = nvsBlob.size();
-    CHECK(nvs_get_blob(nvs, "out", nvsBlob.data(), &nvsLen) == ESP_OK);
+    CHECK(s_context->settings.domain("gnss.out.gga", domain) && domain.enumCount == 3U);
+    CHECK(s_context->settings.get("gnss.out.gga", got) && got.textView() == "0.5");
     app::data::GnssOutConfig persistedOut{};
-    CHECK(fw::isOk(app::data::GnssOutConfig::decode(nvsBlob, persistedOut)));
-    CHECK(persistedOut.intervals[static_cast<size_t>(gnss::OutputMsg::kGga)] == -1);
-    // 5 Hz 下拒绝 500 ms（settings 服务与直接命令入口双门控）。
+    const size_t nvsLen = readOutBlob(nvs, blob);
+    CHECK(fw::isOk(app::data::GnssOutConfig::decode(std::span{blob}.first(nvsLen), persistedOut)));
+    CHECK(persistedOut.period(kGga) == 500U);
     settings::Ticket badTicket{};
-    CHECK(s_context->settings.set("gnss.out.gga", "500", settings::Caller::kWeb, badTicket) ==
+    CHECK(s_context->settings.set("gnss.out.gga", "0.5", settings::Caller::kWeb, badTicket) ==
           settings::Error::kBadValue);
-    fw::Command direct500{.target = target,
-                          .verb = static_cast<uint8_t>(app::GnssSubVerb::kPatchOutput),
-                          .argLen = 2U};
-    direct500.args[0] = static_cast<uint8_t>(gnss::OutputMsg::kGga);
-    direct500.args[1] = 2U; // 500 ms
-    rtos::Ticket tDirect{};
-    CHECK(fw::isOk(executor.post(direct500, rtos::Caller::kConsole, tDirect)));
-    rtos::ExecutorTestAccess::drain(executor);
-    fw::CommandResult directRes{};
-    CHECK(executor.poll(tDirect, directRes) == rtos::PollState::kDone);
-    CHECK(directRes.status == fw::Result::kInvalidArg);
-
-    // 4. 1 Hz 含显式 500 ms（经 gnss setout 写入）切 5 Hz -> 500 ms 对齐为 1000 ms 并持久化。
-    CHECK(fw::isOk(runSetting("gnss.rate", "1", settings::Caller::kConsole, 800U)));
-    CHECK(s_f9pLastRateMeasMs == 1000U);
-    auto out500 = s_context->data.gnssOutCfg.read();
-    CHECK(fw::isOk(out500.applyInterval(static_cast<size_t>(gnss::OutputMsg::kRmc), 2))); // 500 ms
-    fw::Command setOut500{.target = target,
-                          .verb = static_cast<uint8_t>(app::GnssSubVerb::kSetOut)};
-    size_t setOutLen = 0U;
-    CHECK(fw::isOk(out500.encode(setOut500.args, setOutLen)));
-    setOut500.argLen = static_cast<uint8_t>(setOutLen);
-    rtos::Ticket tSetOut{};
-    CHECK(fw::isOk(executor.post(setOut500, rtos::Caller::kConsole, tSetOut)));
-    rtos::ExecutorTestAccess::drain(executor);
-    advance(800U);
-    CHECK(fw::isOk(runSetting("gnss.rate", "5", settings::Caller::kConsole, 800U)));
-    nvsLen = nvsBlob.size();
-    CHECK(nvs_get_blob(nvs, "out", nvsBlob.data(), &nvsLen) == ESP_OK);
-    CHECK(fw::isOk(app::data::GnssOutConfig::decode(nvsBlob, persistedOut)));
-    CHECK(persistedOut.intervals[static_cast<size_t>(gnss::OutputMsg::kRmc)] == -1);
-    CHECK(s_f9pSatValsets == satBefore);
 
     // 5. 频率变更失败回滚：5 Hz -> 1 Hz 时 CFG-RATE-MEAS=1000 已 ACK，但 GGA MSGOUT NAK 触发回滚，
     //    必须重发 CFG-RATE-MEAS=200 恢复旧频率且不触发星座重放。
@@ -2214,91 +2195,26 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(nvs_get_u8(nvs, "rate", &nvsRate) == ESP_OK && nvsRate == 5U);
     CHECK(s_f9pSatValsets == satBefore);
 
-    // 5b. MT1 RU2-02：运行中改频（两阶段）时 out 键写失败，NVS rate 必须补偿写回旧值，不留“新 rate + 旧 out”。
-    CHECK(fw::isOk(runSetting("gnss.rate", "1", settings::Caller::kConsole, 800U)));
-    auto outMixed = s_context->data.gnssOutCfg.read();
-    CHECK(
-        fw::isOk(outMixed.applyInterval(static_cast<size_t>(gnss::OutputMsg::kRmc), 2))); // 500 ms
-    fw::Command setOutMixed{.target = target,
-                            .verb = static_cast<uint8_t>(app::GnssSubVerb::kSetOut)};
-    size_t setOutMixedLen = 0U;
-    CHECK(fw::isOk(outMixed.encode(setOutMixed.args, setOutMixedLen)));
-    setOutMixed.argLen = static_cast<uint8_t>(setOutMixedLen);
-    rtos::Ticket tSetOutMixed{};
-    CHECK(fw::isOk(executor.post(setOutMixed, rtos::Caller::kConsole, tSetOutMixed)));
-    rtos::ExecutorTestAccess::drain(executor);
-    advance(800U);
-    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> oldOutBlob{};
-    readOutBlob(nvs, oldOutBlob);
-    CHECK(nvs_get_u8(nvs, "rate", &nvsRate) == ESP_OK && nvsRate == 1U);
+    // 写盘失败回滚新覆盖与模块周期，且旧 NVS 内容可冷启动。
     const auto oldOutRam = s_context->data.gnssOutCfg.read();
-    const unsigned compLogsBefore = s_rateCompFailLogs;
-    const uint32_t applySeqBefore = s_context->data.gnssStatus.read().applySeq;
-
     nvs_shim_add_key_fail("out", ESP_FAIL, 0U);
-    CHECK(!fw::isOk(runSetting("gnss.rate", "5", settings::Caller::kConsole, 800U)));
-    nvs_shim_clear_key_fail();
-    advance(1200U); // 回滚重配 CFG-RATE-MEAS
-    const auto afterFail = s_context->data.gnssStatus.read();
-    CHECK(afterFail.lastApply == app::GnssApply::kRestored && afterFail.applySeq != applySeqBefore);
-    CHECK(s_context->settings.get("gnss.rate", got) && got.number == 1);
-    CHECK(s_context->data.gnssOutCfg.read().intervals == oldOutRam.intervals);
-    CHECK(nvs_get_u8(nvs, "rate", &nvsRate) == ESP_OK && nvsRate == 1U); // 补偿写回旧 rate
-    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> nowOutBlob{};
-    readOutBlob(nvs, nowOutBlob);
-    CHECK(nowOutBlob == oldOutBlob);
-    CHECK(s_rateCompFailLogs == compLogsBefore); // 补偿成功不记 E
-    CHECK(s_f9pLastRateMeasMs == 1000U);
-
-    // 5c. 补偿写入也失败：返回原始 out 错误，记 E 日志，NVS 残留新 rate（由下次启动对齐自愈，见步骤 6/6b）。
-    nvs_shim_add_key_fail("out", ESP_FAIL, 0U);
-    nvs_shim_add_key_fail("rate", ESP_FAIL, 1U); // 第一次（新 rate）成功，补偿写入失败
-    CHECK(!fw::isOk(runSetting("gnss.rate", "5", settings::Caller::kConsole, 800U)));
+    CHECK(!fw::isOk(runSetting("gnss.out.gsv", "0", settings::Caller::kWeb, 1000U)));
     nvs_shim_clear_key_fail();
     advance(1200U);
-    CHECK(s_rateCompFailLogs == compLogsBefore + 1U);
     CHECK(s_context->data.gnssStatus.read().lastApply == app::GnssApply::kRestored);
-    CHECK(s_context->settings.get("gnss.rate", got) && got.number == 1); // RAM 仍回滚
-    CHECK(s_context->data.gnssOutCfg.read().intervals == oldOutRam.intervals);
-    CHECK(nvs_get_u8(nvs, "rate", &nvsRate) == ESP_OK && nvsRate == 5U); // 残留：新 rate + 旧 out
-    readOutBlob(nvs, nowOutBlob);
-    CHECK(nowOutBlob == oldOutBlob);
-    s_mixedResidueOut = oldOutBlob;
-    s_mixedResidueRate = nvsRate;
+    CHECK(s_f9pLastGsvEpochs == 4U && s_context->data.gnssOutCfg.read() == oldOutRam);
+    CHECK(!oldOutRam.period(kGsv));
+
+    verifyF9pOutputTimeoutRollback(executor, nvs);
 
     rtos::ExecutorTestAccess::bind(executor, nullptr);
     s_context->ioExecutor = nullptr;
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
 
-    // 6. 冷启动 restoreOutputPeriods：NVS 预存 rate=5 + GGA=500 ms -> 启动对齐为 1000 ms 并写回 NVS。
-    auto badBootOut = app::data::GnssOutConfig::defaults();
-    CHECK(fw::isOk(badBootOut.applyInterval(static_cast<size_t>(gnss::OutputMsg::kGga), 2)));
-    CHECK(fw::isOk(badBootOut.encode(blob, blobLen)));
-    CHECK(nvs_set_blob(nvs, "out", blob.data(), blobLen) == ESP_OK);
-    CHECK(nvs_commit(nvs) == ESP_OK);
     bootF9pModule(4U, nvs, demux, pipe, "HPG 1.32", std::nullopt, 5U, false);
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
-    CHECK(
-        s_context->data.gnssStatus.read().rxPeriodMs[static_cast<size_t>(gnss::OutputMsg::kGga)] ==
-        1000U);
-    nvsLen = nvsBlob.size();
-    CHECK(nvs_get_blob(nvs, "out", nvsBlob.data(), &nvsLen) == ESP_OK);
-    CHECK(fw::isOk(app::data::GnssOutConfig::decode(nvsBlob, persistedOut)));
-    CHECK(persistedOut.intervals[static_cast<size_t>(gnss::OutputMsg::kGga)] == -1);
-    CHECK(fw::isOk(s_context->gnss.stopBoot()));
-
-    // 6b. MT1：步骤 5c 的真实残留（rate=5 + RMC=500 ms）冷启动同样被 restoreOutputPeriods 对齐并写回 out。
-    CHECK(s_mixedResidueRate == 5U);
-    CHECK(nvs_set_blob(nvs, "out", s_mixedResidueOut.data(), s_mixedResidueOut.size()) == ESP_OK);
-    CHECK(nvs_commit(nvs) == ESP_OK);
-    bootF9pModule(6U, nvs, demux, pipe, "HPG 1.32", std::nullopt, s_mixedResidueRate, false);
-    CHECK(
-        s_context->data.gnssStatus.read().rxPeriodMs[static_cast<size_t>(gnss::OutputMsg::kRmc)] ==
-        1000U);
-    nvsLen = nvsBlob.size();
-    CHECK(nvs_get_blob(nvs, "out", nvsBlob.data(), &nvsLen) == ESP_OK);
-    CHECK(fw::isOk(app::data::GnssOutConfig::decode(nvsBlob, persistedOut)));
-    CHECK(persistedOut.intervals[static_cast<size_t>(gnss::OutputMsg::kRmc)] == -1);
+    CHECK(s_f9pLastGgaEpochs == 5U && s_f9pLastGsvEpochs == 4U);
+    CHECK(s_context->data.gnssOutCfg.read().period(kGga) == 500U);
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
 
     // 7. HPG 1.12 NMEA 高精度 VALSET NAK 降级：非致命回退至 3 键基础配置，正常进入 kRunning。
@@ -2312,9 +2228,7 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
 
 /**
  * @brief MT1 RU2-02：非运行态（kReset 后 kPowerUp，型号已被 start() 清空）直接落盘路径：rate 单键保存，
- *        out 不被改写；rate 写失败时 RAM 与 NVS 都回到旧值。本用例处于型号未知态，不触发 F9P 的 out 联动；
- *        若控制器在 kOff/kFailed 仍保留 F9P 型号，该分支同样走共用的 persistRateWithOut，
- *        其 out 失败补偿由运行态两阶段路径覆盖（见 verifyF9pRateOutputAndRollback 5b/5c）。
+ *        out 不被改写；rate 写失败时 RAM 与 NVS 都回到旧值。
  * @param nvs: 测试用 NVS 句柄。
  * @param demux: 分流器缓冲。
  * @param pipe: 管道缓冲。
@@ -2323,7 +2237,7 @@ static void verifyNonRunningRateSave(nvs_handle_t nvs, std::span<uint8_t> demux,
                                      std::span<uint8_t> pipe)
 {
     auto initOut = app::data::GnssOutConfig::defaults();
-    CHECK(fw::isOk(initOut.applyInterval(static_cast<size_t>(gnss::OutputMsg::kRmc), 2))); // 500 ms
+    CHECK(fw::isOk(initOut.set(gnss::outputMsgId(gnss::OutputMsg::kRmc), 500U))); // 500 ms
     std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> oldBlob{};
     size_t blobLen = 0U;
     CHECK(fw::isOk(initOut.encode(oldBlob, blobLen)));
@@ -2332,7 +2246,7 @@ static void verifyNonRunningRateSave(nvs_handle_t nvs, std::span<uint8_t> demux,
     CHECK(nvs_commit(nvs) == ESP_OK);
     bootF9pModule(7U, nvs, demux, pipe, "HPG 1.32", std::nullopt, 1U, false);
 
-    readOutBlob(nvs, oldBlob); // 启动自愈可能已对齐并落盘 out，以启动后的 NVS 为基线
+    CHECK(readOutBlob(nvs, oldBlob) == blobLen);
     // kReset 后控制器重新上电：state 为 kPowerUp（非运行、非瞬态），型号已清空。
     CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssVerb::kReset)).status));
     const auto st = s_context->data.gnssStatus.read().state;
@@ -2345,7 +2259,7 @@ static void verifyNonRunningRateSave(nvs_handle_t nvs, std::span<uint8_t> demux,
     CHECK(!fw::isOk(command(static_cast<uint8_t>(app::GnssVerb::kSetRate), rate5).status));
     nvs_shim_clear_key_fail();
     CHECK(nvs_get_u8(nvs, "rate", &nvsRate) == ESP_OK && nvsRate == 1U);
-    readOutBlob(nvs, nowBlob);
+    CHECK(readOutBlob(nvs, nowBlob) == blobLen);
     CHECK(nowBlob == oldBlob);
     // RAM 已回滚：storage 绑定从 RAM rover_cfg_ 取值，把 rate 键再存一次，NVS 必须仍是旧值 1。
     CHECK(fw::isOk(s_context->storage.saveKeys(
@@ -2354,7 +2268,7 @@ static void verifyNonRunningRateSave(nvs_handle_t nvs, std::span<uint8_t> demux,
 
     CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssVerb::kSetRate), rate5).status));
     CHECK(nvs_get_u8(nvs, "rate", &nvsRate) == ESP_OK && nvsRate == 5U);
-    readOutBlob(nvs, nowBlob);
+    CHECK(readOutBlob(nvs, nowBlob) == blobLen);
     CHECK(nowBlob == oldBlob); // 型号未知时不对齐 out，NVS out 保持不变
 }
 
@@ -2366,8 +2280,6 @@ void testGnssF9pEndToEnd()
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;
-    // 进程内只能安装一次直写 sink；用于观测改频补偿写入失败的 E 级日志。
-    CHECK(fw::isOk(fw::logInstallDirect(&captureGnssLog, nullptr, []() noexcept { return 0U; })));
 
     // 场景 1：HPG 1.12 预存旧 gps=0 blob -> 能力隐藏 GPS 与 SBAS，重放强制 GPS=1 且不发 SBAS 键
     const core::SatTrackConfig legacyBlob{

@@ -275,6 +275,29 @@ static void testCm680Configuration()
     }
 }
 
+/** @brief 检查 UM98x 默认关闭 BESTPOSB，CM680 OEM 命令与 UM 显式命令分别编码。 */
+void testCatalogBestPos()
+{
+    using namespace gnss;
+    const auto &driver = *receiverFor(Family::kUnicore);
+    const OutputPlan plan{.port = 2U};
+    for (const auto model : {Model::kUm980, Model::kUm981, Model::kUm982, Model::kCm680}) {
+        const auto &receiver = driver.forModel(model);
+        const auto *desc = findMsg(receiver.catalog(model), kBestPosId);
+        TEST_ASSERT_NOT_NULL(desc);
+        const bool cm = model == Model::kCm680;
+        TEST_ASSERT_EQUAL_UINT16(cm ? 500U : 0U, desc->defaultPeriodMs);
+        CmdBuf out{};
+        TEST_ASSERT_TRUE(fw::isOk(receiver.buildCatalogOutput(*desc, 500U, model, plan, out)));
+        TEST_ASSERT_TRUE(textEquals(out.view(), cm ? "LOG COM2 BESTPOSB ONTIME 0.5\r\n"
+                                                   : "BESTPOSB COM2 0.5\r\n"));
+        MsgDesc unknown = *desc;
+        unknown.id = 1230U;
+        TEST_ASSERT_TRUE(receiver.buildCatalogOutput(unknown, 1000U, model, plan, out) ==
+                         fw::Status::kNotSupported);
+    }
+}
+
 /** @brief 验证 CM680 拒绝亚秒 GSA，保留有效周期；单线程主机测试。 */
 static void testCm680GsaPeriod()
 {
@@ -493,8 +516,8 @@ void testCaps()
     TEST_ASSERT_TRUE(
         cm680.outputPeriodsMs(gnss::OutputMsg::kSatsInfo, gnss::Model::kCm680).empty());
     const auto gsv = cm680.outputPeriodsMs(gnss::OutputMsg::kGsv, gnss::Model::kCm680);
-    TEST_ASSERT_EQUAL_size_t(3U, gsv.size());
-    TEST_ASSERT_EQUAL_UINT16(5000U, gsv.back());
+    TEST_ASSERT_EQUAL_size_t(6U, gsv.size());
+    TEST_ASSERT_EQUAL_UINT16(10000U, gsv.back());
     // 换到型号驱动后才有 HEADING。
     const gnss::Receiver &dual = family.forModel(gnss::Model::kUm982);
     TEST_ASSERT_BITS(
@@ -980,6 +1003,7 @@ int main(int, char **)
     RUN_TEST(testMatchReply);
     RUN_TEST(testCoexistsWithNmea);
     RUN_TEST(testRealUm980CaptureThroughReceiverDecoders);
+    RUN_TEST(testCatalogBestPos);
     RUN_TEST(testCaps);
     RUN_TEST(testForModelSplitsModels);
     RUN_TEST(testControllerDetectsModelDriver);

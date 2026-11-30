@@ -211,6 +211,10 @@ size_t stepWorker(size_t budget = 4U * SPP_SERVER_MERGE_CAPACITY)
         return 0U;
     }
     const size_t total = s_pull(s_pull_ctx, nullptr, budget);
+    if (total > budget) {
+        static_cast<void>(s_pull(s_pull_ctx, nullptr, 0U));
+        return 0U;
+    }
     for (size_t offset = 0U; offset < total;) {
         CHECK(s_tx_count < s_tx_log.size());
         auto &rec = s_tx_log[s_tx_count++];

@@ -104,7 +104,7 @@ target_include_directories(k2_tx_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shim
 target_link_libraries(k2_tx_check PRIVATE spp_server_driver)
 target_link_options(k2_tx_check PRIVATE "-Wl,--wrap=memcpy")
 target_compile_options(k2_tx_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes)
-foreach(scenario capacity nav_reply_capacity pull_order early_close anonymous short submit_error failure copy_close pull_unbind)
+foreach(scenario capacity nav_reply_capacity pull_order pull_idle early_close anonymous short submit_error failure copy_close pull_unbind)
     add_test(NAME "k2_tx_${scenario}" COMMAND k2_tx_check "${scenario}")
     set_tests_properties("k2_tx_${scenario}" PROPERTIES TIMEOUT 30)
 endforeach()

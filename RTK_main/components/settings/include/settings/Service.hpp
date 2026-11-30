@@ -117,7 +117,9 @@ public:
     template <typename Fn> void forEach(const Fn &fn) const noexcept
     {
         for (const KeySpec &spec : keyTable()) {
-            fn(spec);
+            if (backend_.getGnssOutput == nullptr || !isLegacyGnssOutput(spec.id)) {
+                fn(spec);
+            }
         }
     }
 

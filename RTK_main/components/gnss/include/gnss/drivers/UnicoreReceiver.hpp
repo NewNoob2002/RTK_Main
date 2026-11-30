@@ -73,8 +73,6 @@ public:
     /** 基类默认 + "#VERSIONA"/"$command" 专用标签。 */
     size_t frameTag(const demux::Decoder &dec, std::span<const uint8_t> frame,
                     std::span<char> out) const noexcept override;
-    /** 基类默认 + SATSINFOA/GST；caps(model) 含 kHeading 时另加 HEADINGA。 */
-    [[nodiscard]] uint32_t outputMask(Model model) const noexcept override;
     /** "<name> COMn <period>" / "UNLOG COMn <name>"（ADR-0012 §2.4）；HEADINGA 需 caps(model) 含 kHeading。 */
     [[nodiscard]] fw::Status buildOutput(OutputMsg msg, uint32_t periodMs, Model model,
                                          const OutputPlan &plan,
@@ -87,6 +85,17 @@ public:
                                 ConfigStep &out) const noexcept override;
     [[nodiscard]] bool modeStep(const ModeRequest &req, uint8_t idx,
                                 ConfigStep &out) const noexcept override;
+
+    /** @brief 返回 UM9xx 的定位配置频率。 @param model: 型号。 @retval 静态频率集合。 @note 线程/ISR 安全。 */
+    [[nodiscard]] std::span<const uint8_t> navRatesHz(Model model) const noexcept override;
+
+    /** @brief 返回型号的静态报文目录。 @param model: 已探测型号。 @retval 只读目录。 @note 线程/ISR 安全。 */
+    [[nodiscard]] std::span<const MsgDesc> catalog(Model model) const noexcept override;
+
+    /** @brief 生成目录项的模块配置命令。 @param desc: 目录项。 @param periodMs: 周期，0 关闭。 @param model: 型号。 @param plan: 当前端口和导航频率。 @param[out] out: 命令缓冲。 @retval 构建结果。 @note 线程/ISR 安全。 */
+    [[nodiscard]] fw::Status buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
+                                                const OutputPlan &plan,
+                                                CmdBuf &out) const noexcept override;
 
 protected:
     // 家族基类不可直接实例化（CPP-011）：构造/析构 protected、析构非虚，保证可平凡析构且不生成删除析构。
@@ -159,8 +168,6 @@ public:
     constexpr Cm680Receiver() noexcept = default;
 
     [[nodiscard]] std::span<const uint8_t> navRatesHz(Model model) const noexcept override;
-    [[nodiscard]] std::span<const uint16_t> outputPeriodsMs(OutputMsg msg,
-                                                            Model model) const noexcept override;
 
     /**
      * @brief  返回 CM680 所属厂商家族

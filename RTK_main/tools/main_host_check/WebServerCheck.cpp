@@ -643,8 +643,28 @@ void testCellularFrames()
  * @retval 0 全部通过
  * @note 主机测试入口。
  */
+/** @brief 验证目录 ACK 覆盖最大型号与当前、默认及可选值。 */
+void testGnssCatalog()
+{
+    app::GnssStatus st{};
+    st.model = gnss::Model::kUm982;
+    constexpr auto kSlot = gnss::catalogSlot(gnss::outputMsgId(gnss::OutputMsg::kGga));
+    st.catalogPeriodMs[kSlot] = 500U;
+    app::data::GnssOutConfig config{};
+    assert(fw::isOk(config.set(gnss::catalogIdAt(kSlot), 500U)));
+    std::array<char, web::kMaxJsonBytes> buf{};
+    const auto size = app::web_cfg::buildGnssCatalogFrame(65535U, st, config, buf);
+    const std::string_view json{buf.data(), size};
+    assert(size != 0U && json.starts_with(R"({"t":"ack","id":65535,"ok":true)"));
+    assert(json.find(R"("GGA":[500,500,500,)") != std::string_view::npos);
+    assert(json.find(R"("HEADINGA":)") != std::string_view::npos);
+    assert(json.find(R"("RTCM1033":[-1,10000,0,)") != std::string_view::npos);
+    assert(json.find(R"("periods":[0,)") != std::string_view::npos);
+}
+
 int main()
 {
+    testGnssCatalog();
     testMailbox();
     testJsonFramesAndDiff();
     testCellularFrames();
