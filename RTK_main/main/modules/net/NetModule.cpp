@@ -11,7 +11,9 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
-#include "esp_intr_alloc.h"
+#if defined(ESP_PLATFORM)
+#include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
