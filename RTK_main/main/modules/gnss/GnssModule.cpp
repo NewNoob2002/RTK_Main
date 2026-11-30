@@ -13,6 +13,7 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_intr_alloc.h"
 #include "freertos/task.h"
 
 #include "AppContext.hpp"
@@ -45,6 +46,15 @@ namespace {
 #if defined(ESP_PLATFORM)
 constexpr int kUartEventQueueDepth = 8;
 
+// CONFIG_UART_ISR_IN_IRAM=y 时显式传 ESP_INTR_FLAG_IRAM：否则 IDF uart_driver_install 会打印一条 ESP_LOGI
+// 再自行补标志（uart.c "flag not set ... flag updated"）。控制台重装窗口内 VFS 仍指向已删除的驱动，
+// 这条日志会递归进 esp_log 并 panic（HIL hil/n3-o3-uirq 首次启动 Cache error）。
+#if CONFIG_UART_ISR_IN_IRAM
+constexpr int kUartIntrFlags = ESP_INTR_FLAG_IRAM;
+#else
+constexpr int kUartIntrFlags = 0;
+#endif
+
 /**
  * @brief 安装带诊断事件队列的驱动，未能启动时可用原参数重试。
  * @param port: 调用方已校验的 UART 端口。 @param events: 驱动队列输出。
@@ -56,10 +66,11 @@ constexpr int kUartEventQueueDepth = 8;
     // 两个容量均为固定小值，转换到 int 无损。
     constexpr auto kRx = static_cast<int>(GnssModule::kUartRxBufBytes);
     constexpr auto kTx = static_cast<int>(GnssModule::kUartTxBufBytes);
-    const auto result = uart_driver_install(port, kRx, kTx, kUartEventQueueDepth, &events, 0);
+    const auto result =
+        uart_driver_install(port, kRx, kTx, kUartEventQueueDepth, &events, kUartIntrFlags);
     if (result == ESP_FAIL && !uart_is_driver_installed(port)) {
         events = nullptr;
-        return uart_driver_install(port, kRx, kTx, 0, nullptr, 0);
+        return uart_driver_install(port, kRx, kTx, 0, nullptr, kUartIntrFlags);
     }
     return result;
 }

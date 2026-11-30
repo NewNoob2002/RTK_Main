@@ -12,6 +12,7 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_intr_alloc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -29,6 +30,13 @@
 
 namespace app {
 namespace {
+
+// 与 GnssModule/ConsoleUart 一致：CONFIG_UART_ISR_IN_IRAM=y 时显式传 ESP_INTR_FLAG_IRAM，避免 IDF 安装期补标志日志。
+#if CONFIG_UART_ISR_IN_IRAM
+constexpr int kUartIntrFlags = ESP_INTR_FLAG_IRAM;
+#else
+constexpr int kUartIntrFlags = 0;
+#endif
 
 constexpr uint32_t kBaudBoot = 115200U;
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
@@ -475,7 +483,8 @@ fw::Result NetModule::initUart() noexcept
     }
     QueueHandle_t queue = nullptr;
     err = uart_driver_install(port, static_cast<int>(kUartRxBufBytes),
-                              static_cast<int>(kUartTxBufBytes), kUartQueueLen, &queue, 0);
+                              static_cast<int>(kUartTxBufBytes), kUartQueueLen, &queue,
+                              kUartIntrFlags);
     if (err != ESP_OK) {
         return toResult(rtos::fromEspErr(err));
     }
