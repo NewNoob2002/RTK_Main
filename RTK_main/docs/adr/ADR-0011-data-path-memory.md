@@ -562,7 +562,7 @@ python3 tools/hil/spp_stress.py F8:B3:B7:25:D8:B2 --mode upwin --window-bytes 30
 | D1 | GNSS 输出按消费者/报文类别分环；报警器不登记读者 | **不变**。类别路由改由驱动报文目录 `MsgDesc.sinks` 决定（ADR-0023 §3.2） |
 | D2 | 每 PHONE 会话独立读者、订阅掩码与降采样状态；kIo 写侧取并集到期判断 | 读者、掩码不变；**降采样移到读者侧**（ADR-0023 §3.6）。kIo 写侧只按“是否有任一读者订阅该类型”决定是否写环，删除 `push_gates_` 与每会话 `last_sent` 写侧状态 |
 | D4 | 每会话 reply 2048 B；唯一 PHONE 另有 stream 区 4096 B；worker 合并连续提交 | reply 按 M1d2 为 1312 B（一条 0x0A + 25%，编译期断言）；**删除 stream 区**，worker 通过组合根登记的 C 回调直接从 App 环拉取到 `merge_buf`（1024 B）；reply 优先、在途 ≤4 不变 |
-| D8 | FanoutRing typed mode + peek/commit 租约 | 扩展为多读者：`attach(mask, notify, ctx)`、写后通知、可配置满环策略（App 环裁最慢读者，Log 环写者丢弃计数）。租约仍只覆盖一次 memcpy |
+| D8 | FanoutRing typed mode + peek/commit 租约 | 扩展为多读者：`attach(mask, notify, ctx)`、写后通知、GNSS 输出环（唯一多读者环，4 KiB，不存二进制原始数据）满时裁最慢读者；静态原始观测另设独立缓冲区，写者丢弃计数。租约仍只覆盖一次 memcpy |
 
 ### 13.2 §3.2 数据流（GNSS 部分替换）
 
