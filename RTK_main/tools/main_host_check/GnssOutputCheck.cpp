@@ -9,8 +9,8 @@
 #include <string_view>
 
 #include "core/services/GnssService.hpp"
-#include "data/GnssAppRing.hpp"
 #include "data/GnssOutput.hpp"
+#include "data/GnssAppRing.hpp"
 #include "esp_task_wdt.h"
 #include "freertos/task.h"
 #include "fw/FanoutRing.hpp"
@@ -227,14 +227,10 @@ void testSubscriptionAndAppRing() noexcept
 
     std::array<uint32_t, app::data::kGnssAppMsgCount> periods{1000U, 5000U, 0U, 0U, 0U, 0U};
     sub.setSubscription((1U << 0U) | (1U << 1U), periods);
-    uint32_t mask = 0U;
-    std::array<uint32_t, app::data::kGnssAppMsgCount> readPeriods{};
-    sub.readSubscription(mask, readPeriods);
-    CHECK((mask == ((1U << 0U) | (1U << 1U))) && (readPeriods[0] == 1000U) &&
-          (readPeriods[1] == 5000U));
+    CHECK(sub.snapshot().activeMask == 3U && sub.snapshot().periodsMs == periods);
 
     sub.addTxSent(0U);
-    sub.addSkipped(0U);
+    sub.addSkipped({1U});
     sub.addRingOversize(1U);
     sub.setQueryOversizeTotal(2U);
 
@@ -276,57 +272,99 @@ void testSubscriptionAndAppRing() noexcept
     CHECK(snap.queryOversizeTotal == 2U);
 }
 
-/** 降采样闸门：到达抖动不丢周期、平均速率不偏高、停顿后不补发突发。 */
-void testPushGate() noexcept
+/** @brief 验证移到读侧的降采样、半周期容差及时间回绕。仅主机。 */
+void testReaderInterval() noexcept
 {
-    using app::data::GnssPushGate;
-    // 1 Hz 源、1 s 订阅，到达抖动 ±30 ms：每条都应放行（旧逻辑早到即跳过，形成 2 s 间隔）。
-    {
-        GnssPushGate gate{};
-        const std::array<int32_t, 8> jitter{0, -30, 25, -5, 30, -28, 0, 12};
-        uint32_t pushed = 0U;
-        for (size_t i = 0; i < jitter.size(); ++i) {
-            const auto now =
-                static_cast<uint32_t>(static_cast<int32_t>(5000U + (i * 1000U)) + jitter[i]);
-            if (gate.due(now, 1000U)) {
-                gate.onPushed(now, 1000U);
-                ++pushed;
-            }
+    app::data::GnssAppRing ring;
+    std::array<uint8_t, 64U> storage{};
+    constexpr std::array<uint8_t, 1U> kPayload{42U};
+    std::array<uint32_t, gnss::kOutputMsgCount> requested{};
+    auto module = requested;
+    module[0] = 100U;
+    uint8_t id = 0U;
+    CHECK(fw::isOk(ring.initTyped(storage, 32U, {})));
+    CHECK(fw::isOk(ring.attach(1U, id)));
+    fw::FanoutView view{};
+    for (auto period : {50U, 100U}) {
+        requested[0] = period;
+        CHECK(fw::isOk(ring.setMask(id, 1U, requested, module)));
+        for (auto now : {1U, 2U}) {
+            CHECK(fw::isOk(ring.write(0U, kPayload)));
+            CHECK(fw::isOk(ring.peek(id, view, now)));
+            CHECK(fw::isOk(ring.commit(view.lease, now)));
         }
-        CHECK(pushed == jitter.size());
     }
-    // 10 Hz 源、1 s 订阅：10 s 内放行 10 条（±1），slack 不抬高平均速率。
-    {
-        GnssPushGate gate{};
-        uint32_t pushed = 0U;
-        for (uint32_t t = 0U; t < 10000U; t += 100U) {
-            if (gate.due(t, 1000U)) {
-                gate.onPushed(t, 1000U);
-                ++pushed;
-            }
-        }
-        CHECK((pushed >= 9U) && (pushed <= 11U));
-    }
-    // 源停顿 10 s 后恢复：只放行一条，锚点重置，不补发。
-    {
-        GnssPushGate gate{};
-        gate.onPushed(0U, 1000U);
-        CHECK(gate.due(10000U, 1000U));
-        gate.onPushed(10000U, 1000U);
-        CHECK(!gate.due(10100U, 1000U));
-        CHECK(gate.due(11000U, 1000U));
-    }
-    // period=0 每条放行；未 armed 首条放行；reset 后首条立即放行；now 回绕。
-    {
-        GnssPushGate gate{};
-        CHECK(gate.due(123U, 5000U));
-        gate.onPushed(0xFFFFFF00U, 5000U);
-        CHECK(!gate.due(0x00000100U, 5000U));
-        CHECK(gate.due(0xFFFFFF00U + 4950U, 5000U));
-        CHECK(gate.due(0x00000100U, 0U));
-        gate.reset();
-        CHECK(gate.due(0x00000101U, 5000U));
-    }
+    requested[0] = 300U;
+    constexpr uint32_t kFirst = UINT32_MAX - 100U;
+    CHECK(fw::isOk(ring.setMask(id, 1U, requested, module)));
+    CHECK(fw::isOk(ring.write(0U, kPayload)));
+    CHECK(fw::isOk(ring.peek(id, view, kFirst)));
+    CHECK(fw::isOk(ring.commit(view.lease, kFirst)));
+    CHECK(fw::isOk(ring.setMask(id, 3U, requested, module)));
+    CHECK(fw::isOk(ring.write(0U, kPayload)));
+    CHECK(ring.peek(id, view, kFirst + 249U) == fw::Result::kNotFound);
+    CHECK(fw::isOk(ring.write(0U, kPayload)));
+    CHECK(fw::isOk(ring.peek(id, view, kFirst + 250U)));
+    CHECK(fw::isOk(ring.commit(view.lease, kFirst + 250U)));
+    CHECK(ring.peaks().readers[id].skipped == 1U);
+}
+
+/** @brief 验证写后通知的掩码及锁外调用，并检查满环只裁需要受影响的读者。 */
+void testMultipleReaders() noexcept
+{
+    struct NotifyState {
+        bool held = false;
+        std::array<unsigned, 2> calls{};
+    } notices;
+    const fw::LockOps lock{
+        .lock = [](void *ctx) noexcept { static_cast<NotifyState *>(ctx)->held = true; },
+        .unlock = [](void *ctx) noexcept { static_cast<NotifyState *>(ctx)->held = false; },
+        .ctx = &notices,
+    };
+    const auto slowNotify = [](void *ctx) noexcept {
+        auto &state = *static_cast<NotifyState *>(ctx);
+        CHECK(!state.held);
+        ++state.calls[0];
+    };
+    const auto fastNotify = [](void *ctx) noexcept {
+        auto &state = *static_cast<NotifyState *>(ctx);
+        CHECK(!state.held);
+        ++state.calls[1];
+    };
+    app::data::GnssAppRing ring;
+    std::array<uint8_t, 12U> data{};
+    constexpr std::array<uint8_t, 1> kGga{0xA0U};
+    constexpr std::array<uint8_t, 1> kOldGsv{0xB0U};
+    constexpr std::array<uint8_t, 1> kNewGsv{0xB1U};
+    constexpr uint8_t kGsv = static_cast<uint8_t>(gnss::OutputMsg::kGsv);
+    constexpr uint32_t kGsvBit = 1U << kGsv;
+    uint8_t slow = 0U;
+    uint8_t fast = 0U;
+    uint8_t disabled = 0U;
+    CHECK(fw::isOk(ring.initTyped(data, data.size() - fw::kFanoutTypedHeaderBytes, lock)));
+    CHECK(fw::isOk(ring.attach(1U | kGsvBit, slow, slowNotify, &notices)));
+    CHECK(fw::isOk(ring.attach(kGsvBit, fast, fastNotify, &notices)));
+    CHECK(fw::isOk(ring.attach(0U, disabled)));
+    CHECK(fw::isOk(ring.write(0U, kGga)));
+    CHECK(notices.calls[0] == 1U && notices.calls[1] == 0U);
+    CHECK(fw::isOk(ring.write(kGsv, kOldGsv)));
+    fw::FanoutView view{};
+    CHECK(fw::isOk(ring.peek(fast, view)));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.write(kGsv, kNewGsv)));
+    CHECK(fw::isOk(ring.write(kGsv, kNewGsv)));
+    CHECK(notices.calls[0] == 4U && notices.calls[1] == 3U);
+    const auto peaks = ring.peaks();
+    CHECK(peaks.readers[slow].overwritten == 1U);
+    CHECK(peaks.readers[fast].overwritten == 0U);
+    CHECK(peaks.readers[disabled].lag == 0U);
+    CHECK(fw::isOk(ring.peek(slow, view)) && view.type == 0U && view.first[0] == kGga[0]);
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.peek(fast, view)) && view.first[0] == kNewGsv[0]);
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.detach(slow)));
+    CHECK(fw::isOk(ring.write(kGsv, kOldGsv)));
+    CHECK(notices.calls[0] == 4U && notices.calls[1] == 4U);
 }
 
 /** @brief 验证 Hz 文本、协议间隔和命令保护的边界。 */
@@ -405,6 +443,8 @@ void testGnssAppRingPriority() noexcept
         CHECK(fw::isOk(ring.commit(bigView.lease)));
         CHECK(ring.write(kGga, bigBuf) == fw::Result::kInvalidArg);
         CHECK(ring.typedWriterStats().oversizeDrop == 1U);
+        ring.resetPeaks();
+        CHECK(ring.typedWriterStats().oversizeDrop == 1U && ring.peaks().oversize[kGga] == 0U);
 
         // 连续写入 40 组 (GGA/RMC/GST/GSA/GSV)，每条 80 B（每组 5*83=415 B，40 组约 16.6 KB >> 4 KB）。
         // 40 条 GGA 共 40*83=3320 B < 4096 B，应全部保留，剩余空间留给最新 RMC，GSV/GSA/GST 全被淘汰。
@@ -432,9 +472,10 @@ void testGnssAppRingPriority() noexcept
         uint8_t expectedGgaSeq = 0U;
         fw::FanoutView view{};
         while (fw::isOk(ring.peek(rid, view))) {
-            CHECK(view.first.size() == pkt.size());
+            CHECK(view.first.size() + view.second.size() == pkt.size());
             if (view.type == kGga) {
-                CHECK(view.first[1] == expectedGgaSeq);
+                const auto seq = view.first.size() > 1U ? view.first[1] : view.second[0];
+                CHECK(seq == expectedGgaSeq);
                 ++expectedGgaSeq;
                 ++ggaCount;
             } else if (view.type == kRmc) {
@@ -503,7 +544,7 @@ void testGnssAppRingPriority() noexcept
         CHECK(ring.peek(rid, emptyView) == fw::Result::kNotFound);
     }
 
-    // 3. 读侧 pin 保护：第一条被 pin 时，满环淘汰只作用于 pin 区之后，不破坏已 pin 字节。
+    // 3. 实际用满时，最老记录受租约保护，不能回收连续前缀。
     {
         std::array<uint8_t, 120U> smallStorage{};
         app::data::GnssAppRing ring{};
@@ -528,12 +569,85 @@ void testGnssAppRingPriority() noexcept
         CHECK(fw::isOk(ring.peek(rid, pinned)));
         CHECK((pinned.type == kGsv) && (pinned.first[0] == 0xAAU));
 
-        // 写入新 GGA：首条 GSV 被 pin 保护，只能淘汰第 2 条 GSV（0xBB），首条字节不受破坏。
+        // 没有可复用前缀时整条拒收，释放后可优先淘汰 GSV 并重试。
         rec.fill(0x55U);
-        CHECK(ring.write(kGga, rec) == fw::Result::kOk);
-        CHECK(ring.ggaDropCount() == 0U);
+        CHECK(ring.write(kGga, rec) == fw::Result::kNoSpace);
+        CHECK(ring.typedWriterStats().pinnedDrop == 1U);
         CHECK(pinned.first[0] == 0xAAU);
         CHECK(fw::isOk(ring.commit(pinned.lease)));
+        CHECK(ring.write(kGga, rec) == fw::Result::kOk);
+        CHECK(ring.ggaDropCount() == 1U);
+    }
+}
+
+/** @brief 尾部记录持租约时复用已消费前缀，并验证长度头和载荷回绕。 */
+void testPinDoesNotBlockWrap() noexcept
+{
+    app::data::GnssAppRing ring{};
+    std::array<uint8_t, 128U> storage{};
+    constexpr std::array<uint8_t, 96U> kPrefix{};
+    constexpr std::array<uint8_t, 25U> kHeld{0xabU};
+    constexpr std::array<uint8_t, 5U> kNext{1U, 2U, 3U, 4U, 5U};
+    uint8_t id = 0U;
+    fw::FanoutView view{};
+    CHECK(fw::isOk(ring.initTyped(storage, kPrefix.size(), {})));
+    CHECK(fw::isOk(ring.attach(1U, id)));
+    CHECK(fw::isOk(ring.write(0U, kPrefix)));
+    CHECK(fw::isOk(ring.peek(id, view)));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.write(0U, kHeld))); // head=127，下一条长度头跨环尾。
+    CHECK(fw::isOk(ring.peek(id, view)));
+    CHECK(fw::isOk(ring.write(0U, kNext)));
+    CHECK(std::ranges::equal(view.first, kHeld));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.peek(id, view)));
+    CHECK(std::ranges::equal(view.first, kNext));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(ring.typedWriterStats().pinnedDrop == 0U && ring.ggaDropCount() == 0U);
+}
+
+/** @brief 旧 GGA 只拖慢落后者，快读者持有的视图和未读记录得到保留。 */
+void testSlowReaderGgaIsolation() noexcept
+{
+    constexpr uint8_t kGsv = static_cast<uint8_t>(gnss::OutputMsg::kGsv);
+    constexpr uint8_t kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
+    constexpr auto kMask = (1U << kGsv) | (1U << kGga);
+    constexpr std::array<uint8_t, 20U> kOld{1U};
+    constexpr std::array<uint8_t, 20U> kShared{2U};
+    constexpr std::array<uint8_t, 20U> kNew{3U};
+    constexpr std::array<uint8_t, 26U> kTooMuch{};
+    for (const auto incoming : {kGsv, kGga}) {
+        app::data::GnssAppRing ring{};
+        std::array<uint8_t, 46U> storage{};
+        uint8_t slow = 0U;
+        uint8_t fast = 0U;
+        fw::FanoutView view{};
+        CHECK(fw::isOk(ring.initTyped(storage, kTooMuch.size(), {})));
+        CHECK(fw::isOk(ring.attach(kMask, slow)));
+        CHECK(fw::isOk(ring.attach(kMask, fast)));
+        CHECK(fw::isOk(ring.write(kGga, kOld)));
+        CHECK(fw::isOk(ring.peek(fast, view)));
+        CHECK(fw::isOk(ring.commit(view.lease)));
+        CHECK(fw::isOk(ring.write(kGsv, kShared)));
+        CHECK(fw::isOk(ring.peek(fast, view)));
+        CHECK(ring.write(incoming, kTooMuch) == fw::Result::kNoSpace);
+        CHECK(ring.typedWriterStats().pinnedDrop == 0U);
+        CHECK(fw::isOk(ring.write(incoming, kNew)));
+        CHECK(std::ranges::equal(view.first, kShared));
+        CHECK(fw::isOk(ring.commit(view.lease)));
+        CHECK(fw::isOk(ring.peek(fast, view)));
+        CHECK(view.type == incoming && std::ranges::equal(view.first, kNew));
+        CHECK(fw::isOk(ring.commit(view.lease)));
+        CHECK(ring.typedReaderStats(fast).base.dropped == 0U);
+        CHECK(ring.typedReaderStats(slow).base.dropped == 1U);
+        CHECK(fw::isOk(ring.detach(slow)));
+        CHECK(ring.peaks().readers[slow].overwritten == 1U);
+        CHECK(fw::isOk(ring.attach(kMask, slow)));
+        CHECK(ring.peaks().readers[slow].overwritten == 1U);
+        ring.resetPeaks();
+        CHECK(ring.peaks().readers[slow].overwritten == 0U);
+        CHECK(ring.typedReaderStats(slow).base.dropped == 1U);
+        CHECK(ring.typedWriterStats().base.overwritten == 1U);
     }
 }
 
@@ -563,7 +677,10 @@ int main()
     testLatestCacheAndQueryCaps();
     testSubscriptionAndAppRing();
     testGnssAppRingPriority();
-    testPushGate();
+    testPinDoesNotBlockWrap();
+    testSlowReaderGgaIsolation();
+    testReaderInterval();
+    testMultipleReaders();
     testConsoleRates();
     testSaveCoalescing();
     testGnssFactoryReset();

@@ -15,6 +15,7 @@
 #include "cli/Out.hpp"
 #include "modules/rtcm/RtcmModule.hpp"
 #include "support/ConsoleSupport.hpp"
+#include "modules/system/SystemMemory.hpp"
 #include "SystemCmdsPrivate.hpp"
 
 namespace app {
@@ -123,6 +124,7 @@ void printSysSection() noexcept
     cli::printSection("sys");
     const auto *profile = self.boardProfile;
     cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
+    cli::printKv("psram", "%s", self.psramInitialized ? "initialized" : "uninitialized");
     cli::outPrintf("  radio=%s reason=%s\n", radioModeName(self.radioMode),
                    radioReasonName(self.radioReason));
     cli::printKv("uptime", "%" PRIu64 " ms", uptimeMs);
@@ -227,11 +229,12 @@ void printStatusSys(const SystemStatus &system, const rtos::ExecStats &exec) noe
     cli::printSection("sys");
     const auto *profile = appContext().boardProfile;
     cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
-    cli::printKv("heap", "free=%llu.%llu KB  min=%llu.%llu KB",
+    cli::printKv("heap", "free=%llu.%llu KB  min=%llu.%llu KB%s",
                  static_cast<unsigned long long>(freeKib / kTenthsPerUnit),
                  static_cast<unsigned long long>(freeKib % kTenthsPerUnit),
                  static_cast<unsigned long long>(minKib / kTenthsPerUnit),
-                 static_cast<unsigned long long>(minKib % kTenthsPerUnit));
+                 static_cast<unsigned long long>(minKib % kTenthsPerUnit),
+                 isInternalHeapLowWater(system.minFreeHeap) ? "  [WARN min<24KB]" : "");
     cli::printKv("exec",
                  "rounds=%" PRIu32 "  overruns=%" PRIu32 "  max_rnd=%" PRIu32
                  " ms  link_stk=%" PRIu32 " B",
@@ -241,7 +244,7 @@ void printStatusSys(const SystemStatus &system, const rtos::ExecStats &exec) noe
     const auto ioExec = data.ioExecStats.read();
     const auto gnss = data.gnssStatus.read();
     const auto rWr = data.gnssAppRing.typedWriterStats();
-    const auto rRd = data.gnssAppRing.typedReaderStats(0U);
+    const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
     cli::printKv("io_exec",
                  "rounds=%" PRIu32 "  overruns=%" PRIu32 "  max_rnd=%" PRIu32 " ms  io_stk=%" PRIu32
@@ -311,7 +314,7 @@ void printGnssSection() noexcept
     const auto &data = appContext().data;
     const auto gnss = data.gnssStatus.read();
     const auto rWr = data.gnssAppRing.typedWriterStats();
-    const auto rRd = data.gnssAppRing.typedReaderStats(0U);
+    const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
     cli::printSection("gnss");
     cli::printKv("state", "%s  model=%s  baud=%" PRIu32 "  baud_fail=%" PRIu32,

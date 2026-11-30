@@ -3,6 +3,8 @@
 // 堆与阻塞：不使用堆、不阻塞、不使用浮点。
 #include "NmeaParserPrivate.hpp"
 
+#include <algorithm>
+
 namespace gnss {
 namespace {
 
@@ -120,7 +122,10 @@ void mergeGsv(SatTable &pending, const std::array<SatInfo, kGsvMaxBlocks> &sats,
         for (size_t k = 0; k < pending.count; ++k) {
             SatInfo &existing = pending.sats[k];
             if (existing.system == sat.system && existing.prn == sat.prn) {
+                // 同星多频点（不同 Signal ID）各一组 GSV：保留最强信噪比，仰角/方位取最新。
+                const uint8_t snr = std::max(existing.snrDbhz, sat.snrDbhz);
                 existing = sat;
+                existing.snrDbhz = snr;
                 merged = true;
                 break;
             }
@@ -285,11 +290,11 @@ NmeaResult NmeaImpl::parseGsv(NmeaParser &parser, std::span<const uint8_t> body)
         return NmeaResult::kMalformed;
     }
 
+    // NMEA 4.11 GSV 末尾可选字段是 Signal ID（十六进制 1 位，如 CM680 的 BDS 'B'），不是 GSA 的
+    // System ID：星座只由 talker 决定，Signal ID 不参与（HIL 2026-11-28：按 System ID 解释会把
+    // GLGSV 信号 3 标成 Galileo，'B' 判坏帧）。
     Constellation system = Constellation::kOther;
-    const std::span<const uint8_t> idField =
-        (extra == 1) ? fields[kGsvHeaderFields + (blocks * kGsvBlockFields)]
-                     : std::span<const uint8_t>{};
-    if (!resolveSystem(fields[0], idField, system)) {
+    if (!resolveSystem(fields[0], std::span<const uint8_t>{}, system)) {
         return NmeaResult::kMalformed;
     }
 

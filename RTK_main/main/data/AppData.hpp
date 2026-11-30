@@ -20,12 +20,14 @@
 #if RTK_GNSS_ENABLED
 #include "data/BaseRtcmRing.hpp"
 #include "data/GnssAppRing.hpp"
+#include "data/GnssFix.hpp"
 #include "data/GnssOutput.hpp"
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
 #endif
 #include "def/LinkDef.hpp"
 #include "def/NetDef.hpp"
+#include "cellular/RtcmArbiter.hpp"
 #include "def/OledDef.hpp"
 #include "def/OledAlarm.hpp"
 #include "def/OtaDef.hpp"
@@ -34,15 +36,9 @@
 #include "def/SystemDef.hpp"
 #include "modules/rtcm/RtcmForwarder.hpp"
 #include "PhoneCompatService.hpp"
-#include "proto/Frame.hpp"
 
 namespace app::data {
 
-/** 手机 0x0A Nav GSV 查询缓存（单句 <= proto::kMaxPayload）。 */
-struct LatestGsv {
-    std::array<uint8_t, proto::kMaxPayload> bytes{};
-    uint16_t len = 0U;
-};
 /** 零初值延迟槽包装：静态存储落 .bss，在 DataCenter::init() 时原地构造并绑定锁（ADR-0011 §7）。 */
 template <typename T> class ZeroInitSlot {
 public:
@@ -125,6 +121,8 @@ struct WifiApSnapshot {
 
 /** 跨任务共享的主题集合；init() 绑定同一把锁后各 Slot 支持跨任务读写，非 ISR。 */
 struct DataCenter {
+    void bindNetSlots(const fw::LockOps &lock) noexcept;
+
     /**
      * @brief  初始化共享自旋锁并把全部主题槽绑定到它；启动前单线程调用一次
      */
@@ -148,7 +146,7 @@ struct DataCenter {
 #endif
 
     fw::Slot<settings::GnssCaps> gnssCaps{};
-    fw::Slot<settings::Value> settingsSn{};
+    fw::Slot<std::array<char, NVS_STORE_SN_MAX + 1U>> settingsSn{};
     std::atomic<uint32_t> configRev{0U};
     ZeroInitSlot<LinkStatus> linkStatus{};
     fw::Slot<Sessions> sessions{};
@@ -156,6 +154,7 @@ struct DataCenter {
     ZeroInitSlot<Heartbeat> heartbeat{};
     fw::Slot<LinkStats> linkStats{};
     fw::Slot<RtcmStats> rtcmStats{};
+    fw::Slot<cellular::RtcmArbiterSnapshot> rtcmSources{}; // kIo 发布，其他任务只读
     fw::Slot<DemuxStats> demuxStats{};
     fw::Slot<StoreStatus> storeStatus{};
     fw::Slot<rtos::ExecStats> execStats{};
@@ -163,7 +162,17 @@ struct DataCenter {
     fw::Slot<SystemMode> systemMode{};
     fw::Slot<PowerSnapshot> powerStatus{};
     fw::Slot<OledStatus> oledStatus{};
-    fw::Slot<cellular::LinkSnapshot> netStatus{}; // 4G 链路快照（kNet 单写）
+    fw::Slot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
+    fw::Slot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
+    fw::Slot<NtripPatch> ntripPatch{};
+    fw::Slot<ApnConfig> apnConfig{};
+    fw::Slot<ApnPatch> apnPatch{};
+    std::atomic<uint32_t> netReadyToken{0U}; // kNet 发布 Ready 对应的启用请求。
+    uint32_t navDisableToken = 0U;           // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
+    std::atomic<uint32_t> ntripToken{0U};
+    std::atomic<uint32_t> ntripNextToken{1U};
+    fw::Slot<NtripStatus> ntripStatus{};
+    fw::Slot<NtripTableResult> ntripMounts{};
     fw::Slot<NetConfigView> netConfig{};       // net.* 设置只读视图（kStorage 单写，密码不入视图）
     fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。
@@ -178,12 +187,12 @@ struct DataCenter {
     fw::Slot<core::AntennaHeight> phoneHeight{};                  // 天线高 8 B 小端双精度。
     fw::Slot<core::PhonePn> phonePn{};                            // 设备 PN 16 B 定长字段。
 #if RTK_GNSS_ENABLED
-    ZeroInitSlot<LatestGsv> gnssLatestGsv{}; // 0x0A Nav GSV 最近单句缓存。
     fw::Slot<rtos::ExecStats> ioExecStats{};
     fw::Slot<GnssStatus> gnssStatus{};
     fw::Slot<std::array<char, 16U>>
         gnssBoardSn{}; // GNSS 板卡序列号（UBX-SEC-UNIQID，kIo 写，kLink 读）
-    ZeroInitSlot<gnss::Fix> gnssFix{};
+    ZeroInitSlot<GnssFix> gnssFix{};
+    fw::Slot<GnssAccuracy> gnssAccuracy{};
     ZeroInitSlot<gnss::SatTable> gnssSats{};
     fw::Slot<GnssOutConfig> gnssOutCfg{};
     fw::Slot<GnssReadback> gnssReadback{};
@@ -197,6 +206,7 @@ struct DataCenter {
     BaseRtcmRing baseRtcmRing{};
     fw::Slot<GgaGateStatus> ggaGateStatus{};
     std::atomic<bool> ggaAllowedFlag{true};
+    std::atomic<uint32_t> gatedGgaMs{0U}; // kIo 写，kNet 读；发布顺序晚于缓存。
     static_assert(fw::kAtomicUsable<bool>, "GGA 质量门控放行标志原子须无锁");
     std::atomic<bool> phoneStreamReady{false};
     std::atomic<uint32_t> gnssBaudFailCount{0U}; // 启动切速失败计数（kIo 写，console 读）
@@ -222,5 +232,8 @@ struct DataCenter {
 #endif
 
     portMUX_TYPE mux{};
+#if RTK_GNSS_ENABLED
+    portMUX_TYPE gnssRingMux{};
+#endif
 };
 } // namespace app::data

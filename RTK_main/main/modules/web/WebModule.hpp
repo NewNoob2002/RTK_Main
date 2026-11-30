@@ -31,6 +31,72 @@ struct AppContext;
 
 /** Wi-Fi 配置模式网页服务模块：拥有 SoftAP、HTTP/WS 服务器句柄、外供帧邮箱与协议状态机。 */
 class WebModule final {
+private:
+    enum class SyncStage : uint8_t {
+        kReady = 0,
+        kSendHello,
+        kSendCellularCaps,
+        kSendConfig,
+        kSendStatus,
+    };
+
+    struct HttpdSession {
+        bool active = false;
+        int fd = 0;
+        uint32_t gen = 0U;
+    };
+
+    struct ClientSlot {
+        bool active = false;
+        int fd = 0;
+        uint32_t gen = 0U;
+        bool unlocked = false;
+        SyncStage syncStage = SyncStage::kReady;
+        bool hasLastStatus = false;
+        web_cfg::StatusSnapshot lastStatus{};
+        bool pendingAck = false;
+        uint16_t pendingAckId = 0U;
+        web::ErrorCode pendingAckErr = web::ErrorCode::kNone;
+        bool pendingConfig = false;
+        uint32_t capsVersion = 0U;
+        bool pendingBye = false;
+    };
+
+    enum class RequestKind : uint8_t { kSet, kSave, kExit, kFreset };
+
+    struct ExitRequest {
+        int fd = -1;
+        uint32_t gen = 0U;
+        uint16_t reqId = 0U;
+        bool local = false;
+    };
+
+    struct InflightRequest {
+        settings::Ticket ticket{};
+        int fd = 0;
+        uint32_t gen = 0U;
+        uint16_t reqId = 0U;
+        uint32_t startedMs = 0U;
+        RequestKind kind = RequestKind::kSet;
+        bool local = false;
+    };
+
+    struct TableRequest {
+        uint32_t ticket = 0U;
+        uint32_t startedMs = 0U;
+        int fd = 0;
+        uint32_t gen = 0U;
+        uint16_t reqId = 0U;
+    };
+
+    enum class RebootKind : uint8_t {
+        kNone = 0,
+        kExit,
+        kIdle,
+        kFreset,
+        kOta,
+    };
+
 public:
     static constexpr size_t kMaxWsClients = 3U;
     static constexpr size_t kRxMailboxCap = 2U;
@@ -40,6 +106,74 @@ public:
     static constexpr size_t kTotalFrames = kRxMailboxCap + kTxMailboxCap + kScratchFrames;
     static constexpr size_t kCtrlMailboxCap = 16U;
     static constexpr uint32_t kStatusPeriodMs = 1000U;
+
+    /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
+    struct Runtime {
+        std::atomic<bool> powerPauseRequested{false};
+        std::atomic<bool> powerPaused{false};
+        std::atomic<bool> powerModeQueued{false};
+        uint32_t powerModeAttemptMs = 0U;
+        bool powerModeAttempted = false;
+        bool initialized = false;
+        bool wifiStarted = false;
+        bool wifiInited = false;
+        bool eventRegistered = false;
+        esp_netif_t *apNetif = nullptr;
+        esp_event_handler_instance_t wifiEventHandle = nullptr;
+        httpd_handle_t httpd = nullptr;
+#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+        bool dnsOpen = false;
+        bool dnsRetryArmed = false;
+        int dnsSock = 0;
+        uint32_t lastDnsRetryMs = 0U;
+#endif
+
+        // 跨任务通信状态（帧槽位由 BootArena 仅在 kWifiConfig 模式下外供）。
+        std::atomic<uint32_t> staState{0U}; // 低 4 位为终端数，高 28 位为活动序号（一致快照）。
+        std::atomic<bool> txWorkQueued{false};
+        std::atomic<uint32_t> txEnqueuedSeq{0U};
+        std::atomic<uint32_t> txCompletedSeq{0U};
+        web_cfg::WebFrameMailboxView rxMailbox{};
+        web_cfg::WebFrameMailboxView txMailbox{};
+        web_cfg::WebCtrlMailbox<kCtrlMailboxCap> ctrlMailbox{};
+        bool storageBound = false;
+
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
+        std::span<std::byte> otaBuffer{};            // httpd 独占，由启动任务绑定。
+        std::atomic<bool> otaIdleReset{false};       // 一次完整上传可能发生在相邻两轮 kLink 之间。
+        std::atomic<bool> otaRebootRequested{false}; // httpd 在发送应答之后发布。
+#endif
+
+        // httpd 线程独占会话表与外供收发帧指针。
+        std::array<HttpdSession, kMaxWsClients> httpdSessions{};
+        uint32_t nextSessionGen = 0U;
+        web_cfg::WebFrame *httpdRxFrame = nullptr;
+        web_cfg::WebFrame *httpdTxFrame = nullptr;
+
+        // kLink 独占工作区指针与协议状态。
+        web_cfg::WebFrame *klinkRxFrame = nullptr;
+        web_cfg::WebFrame *klinkEncodeFrame = nullptr;
+        std::array<ClientSlot, kMaxWsClients> clients{};
+        web::Request parsedReq{};
+        InflightRequest inflight{};
+        TableRequest tableRequest{};
+        uint32_t configVersion = 0U;
+        uint32_t lastStatusMs = 0U;
+        size_t nextStatusClient = 0U;
+        uint32_t lastGgaCount = 0U;
+        uint32_t lastGgaSampleMs = 0U;
+        bool ggaSampleValid = false;
+        web_cfg::WebIdleTimer idleTimer{};
+        RebootKind pendingReboot = RebootKind::kNone;
+        ExitRequest pendingExit{}; // 留到下一轮与关机仲裁。
+        std::string_view rebootByeReason{};
+        uint32_t rebootRequestedMs = 0U;
+        uint32_t rebootWaitTxSeq = 0U;
+        uint32_t rebootDrainDoneMs = 0U;
+        uint32_t idleRebootActSeq = 0U;
+        bool rebootTxCommitted = false;
+        bool rebootDrainDone = false;
+    };
 
     constexpr WebModule() noexcept = default;
     ~WebModule() = default;
@@ -56,6 +190,28 @@ public:
     void bindContext(AppContext &context) noexcept
     {
         context_ = &context;
+    }
+
+    /**
+     * @brief 绑定启动期分配的 Web 运行态（仅 kWifiConfig 模式）
+     * @param runtime: 外供运行态，生命周期覆盖模块运行期
+     * @note 仅启动前单线程调用，不分配、不阻塞，非 ISR。
+     */
+    void bindRuntime(Runtime &runtime) noexcept
+    {
+        rt_ = &runtime;
+    }
+
+    /**
+     * @brief 启动回滚阶段解除外供运行态并返回原指针供就地析构
+     * @retval 先前绑定的运行态指针（未绑定时为 nullptr）
+     * @note 仅启动回滚阶段（unbindStorage 之后）调用，非 ISR。
+     */
+    Runtime *unbindRuntime() noexcept
+    {
+        Runtime *prev = rt_;
+        rt_ = nullptr;
+        return prev;
     }
 
     /**
@@ -104,8 +260,9 @@ public:
     [[nodiscard]] uint8_t wifiStationCount() const noexcept
     {
         // staStateCount 只取低 4 位。
-        return static_cast<uint8_t>(
-            web_cfg::staStateCount(staState_.load(std::memory_order_acquire)));
+        return (rt_ != nullptr) ? static_cast<uint8_t>(web_cfg::staStateCount(
+                                      rt_->staState.load(std::memory_order_acquire)))
+                                : 0U;
     }
 
     /**
@@ -133,66 +290,10 @@ public:
      */
     [[nodiscard]] bool hasPendingSettings() const noexcept
     {
-        return inflight_.ticket.seq != 0U;
+        return (rt_ != nullptr) && (rt_->inflight.ticket.seq != 0U);
     }
 
 private:
-    enum class SyncStage : uint8_t {
-        kReady = 0,
-        kSendHello,
-        kSendConfig,
-        kSendStatus,
-    };
-
-    struct HttpdSession {
-        bool active = false;
-        int fd = 0;
-        uint32_t gen = 0U;
-    };
-
-    struct ClientSlot {
-        bool active = false;
-        int fd = 0;
-        uint32_t gen = 0U;
-        bool unlocked = false;
-        SyncStage syncStage = SyncStage::kReady;
-        bool hasLastStatus = false;
-        web_cfg::StatusSnapshot lastStatus{};
-        bool pendingAck = false;
-        uint16_t pendingAckId = 0U;
-        web::ErrorCode pendingAckErr = web::ErrorCode::kNone;
-        bool pendingConfig = false;
-        uint32_t capsVersion = 0U;
-        bool pendingBye = false;
-    };
-
-    enum class RequestKind : uint8_t { kSet, kSave, kExit, kFreset };
-
-    struct ExitRequest {
-        int fd = -1;
-        uint32_t gen = 0U;
-        uint16_t reqId = 0U;
-        bool local = false;
-    };
-
-    struct InflightRequest {
-        settings::Ticket ticket{};
-        int fd = 0;
-        uint32_t gen = 0U;
-        uint16_t reqId = 0U;
-        uint32_t startedMs = 0U;
-        RequestKind kind = RequestKind::kSet;
-        bool local = false;
-    };
-
-    enum class RebootKind : uint8_t {
-        kNone = 0,
-        kExit,
-        kIdle,
-        kFreset,
-        kOta,
-    };
-
     static_assert(fw::kAtomicUsable<uint32_t>, "Wi-Fi station and TX counters must be lock-free");
     static_assert(fw::kAtomicUsable<bool>, "HTTPD TX work flag must be lock-free");
 
@@ -300,7 +401,7 @@ private:
      * @param fd: 目标 WebSocket 套接字
      * @param gen: 目标会话代号
      * @param frame: 已编码 UTF-8 JSON 视图
-     * @retval true 已入队并递增 txEnqueuedSeq_
+     * @retval true 已入队并递增 txEnqueuedSeq
      * @retval false 邮箱满或长度超限
      * @note 仅 kLink 任务调用，不阻塞，非 ISR。
      */
@@ -315,7 +416,7 @@ private:
     /**
      * @brief httpd 工作队列回调：在 httpd 线程弹出 TX 邮箱、核对会话代号并异步发送
      * @param arg: WebModule 实例指针
-     * @note 仅 httpd 线程调用，不得读写模块业务状态；发送/丢弃后推进 txCompletedSeq_。
+     * @note 仅 httpd 线程调用，不得读写模块业务状态；发送/丢弃后推进 txCompletedSeq。
      */
     static void onTxDrainWork(void *arg) noexcept;
 
@@ -459,6 +560,8 @@ private:
      * @note 仅 kLink 任务调用，不阻塞。
      */
     [[nodiscard]] bool pollInitialSync(uint32_t nowMs) noexcept;
+    /** @brief 依次同步 hello 与 4G 能力帧。 @param slot: 客户端。 @param[out] out: 帧缓冲。 @retval 是否已通过能力阶段。 */
+    [[nodiscard]] bool syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept;
 
     /**
      * @brief 从 RX 邮箱取出一条帧并按 ws-protocol.md 解析分派
@@ -485,6 +588,12 @@ private:
      * @note 仅 kLink 任务调用。
      */
     void handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept;
+
+    /** @brief 启动或加入 kNet 拉表。 @param client: 请求会话。 @param id: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+    void startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept;
+
+    /** @brief 向原请求会话交付拉表结果。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+    void pollTableRequest(uint32_t nowMs) noexcept;
 
     /** @brief 应答只读内存诊断。 @param client: 请求会话。 @param req: 已解析请求。 @note 仅 kLink，非 ISR。 */
     void sendDiag(ClientSlot &client, const web::Request &req) noexcept;
@@ -585,6 +694,7 @@ private:
     [[nodiscard]] bool pollIdleExit(uint32_t nowMs) noexcept;
 
     AppContext *context_ = nullptr;
+    Runtime *rt_ = nullptr;
     /**
      * @brief 在 httpd 任务切换 SoftAP，保留服务器供关机失败恢复
      * @param arg: WebModule 实例
@@ -594,35 +704,6 @@ private:
 
     /** @brief 按需投递 SoftAP 切换请求。 @note 仅 kLink，非阻塞。 */
     void schedulePowerMode() noexcept;
-
-    std::atomic<bool> powerPauseRequested_{false};
-    std::atomic<bool> powerPaused_{false};
-    std::atomic<bool> powerModeQueued_{false};
-    uint32_t powerModeAttemptMs_ = 0U;
-    bool powerModeAttempted_ = false;
-    bool initialized_ = false;
-    bool wifiStarted_ = false;
-    bool wifiInited_ = false;
-    bool eventRegistered_ = false;
-    esp_netif_t *apNetif_ = nullptr;
-    esp_event_handler_instance_t wifiEventHandle_ = nullptr;
-    httpd_handle_t httpd_ = nullptr;
-#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
-    bool dnsOpen_ = false;
-    bool dnsRetryArmed_ = false;
-    int dnsSock_ = 0;
-    uint32_t lastDnsRetryMs_ = 0U;
-#endif
-
-    // 跨任务通信状态（零初值；帧槽位由 BootArena 仅在 kWifiConfig 模式下外供）。
-    std::atomic<uint32_t> staState_{0U}; // 低 4 位为终端数，高 28 位为活动序号（一致快照）。
-    std::atomic<bool> txWorkQueued_{false};
-    std::atomic<uint32_t> txEnqueuedSeq_{0U};
-    std::atomic<uint32_t> txCompletedSeq_{0U};
-    web_cfg::WebFrameMailboxView rxMailbox_{};
-    web_cfg::WebFrameMailboxView txMailbox_{};
-    web_cfg::WebCtrlMailbox<kCtrlMailboxCap> ctrlMailbox_{};
-    bool storageBound_ = false;
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     /** @brief 注册两条精确 OTA 路由。 @retval ESP_OK 注册成功。 @retval 其他 IDF 错误。 @note 仅启动任务，SoftAP 发射前。 */
@@ -636,40 +717,7 @@ private:
 
     /** @brief 验证并提交另一启动槽，回执后请求重启。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd，可阻塞。 */
     [[nodiscard]] static esp_err_t handleOtaRollback(httpd_req_t *req) noexcept;
-
-    std::span<std::byte> otaBuffer_{};            // httpd 独占，由启动任务绑定。
-    std::atomic<bool> otaIdleReset_{false};       // 一次完整上传可能发生在相邻两轮 kLink 之间。
-    std::atomic<bool> otaRebootRequested_{false}; // httpd 在发送应答之后发布。
 #endif
-
-    // httpd 线程独占会话表与外供收发帧指针。
-    std::array<HttpdSession, kMaxWsClients> httpdSessions_{};
-    uint32_t nextSessionGen_ = 0U;
-    web_cfg::WebFrame *httpdRxFrame_ = nullptr;
-    web_cfg::WebFrame *httpdTxFrame_ = nullptr;
-
-    // kLink 独占工作区指针与协议状态。
-    web_cfg::WebFrame *klinkRxFrame_ = nullptr;
-    web_cfg::WebFrame *klinkEncodeFrame_ = nullptr;
-    std::array<ClientSlot, kMaxWsClients> clients_{};
-    web::Request parsedReq_{};
-    InflightRequest inflight_{};
-    uint32_t configVersion_ = 0U;
-    uint32_t lastStatusMs_ = 0U;
-    size_t nextStatusClient_ = 0U;
-    uint32_t lastGgaCount_ = 0U;
-    uint32_t lastGgaSampleMs_ = 0U;
-    bool ggaSampleValid_ = false;
-    web_cfg::WebIdleTimer idleTimer_{};
-    RebootKind pendingReboot_ = RebootKind::kNone;
-    ExitRequest pendingExit_{}; // 留到下一轮与关机仲裁。
-    std::string_view rebootByeReason_{};
-    uint32_t rebootRequestedMs_ = 0U;
-    uint32_t rebootWaitTxSeq_ = 0U;
-    uint32_t rebootDrainDoneMs_ = 0U;
-    uint32_t idleRebootActSeq_ = 0U;
-    bool rebootTxCommitted_ = false;
-    bool rebootDrainDone_ = false;
 };
 
 } // namespace app

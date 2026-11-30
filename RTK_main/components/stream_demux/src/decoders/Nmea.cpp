@@ -2,6 +2,7 @@
 // ASCII 0x20–0x7E 且不含 '$' | '*' + 2 位十六进制 XOR | CR LF；同步/标识/正文/校验任一不符即早拒绝。
 // 纯函数、无堆、不阻塞：ISR 安全；帧长未知，step 每字节 O(1)，'\n' 到达时才整段复核（结论与调用历史无关）。
 
+#include "demux/DemuxMeasurement.hpp"
 #include "demux/decoders/Nmea.hpp"
 
 #include <cstddef>
@@ -387,7 +388,7 @@ Step step(std::span<const uint8_t> frame, std::size_t &need) noexcept
 {
     // 契约：调用方保证 frame.size() >= 1 且 frame[0] 已通过 firstByte。
     const Verdict verdict = judge(frame);
-    need = verdict.need;
+    need = (verdict.reason == Reason::kTooLong) ? kRejectedTooLong : verdict.need;
     return verdict.step;
 }
 

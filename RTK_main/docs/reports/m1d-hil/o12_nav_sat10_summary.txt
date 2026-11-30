@@ -1,0 +1,22 @@
+7:  uptime         942394 ms
+8:  heap_free      48108 B (46.9 KB)
+9:  heap_min       43264 B (42.2 KB)
+28:spp.tx.reply.0 cap=1312 hwm=1048 max_reserve=1048 no_space=0
+31:spp.tx.pull calls=9354 bytes=516 chunked=0
+33:gnss.app_ring cap=4096 hwm=426 full=0 overwritten=0
+34:gnss.app_ring.reader.0 active=1 lag=0 hwm=426 overwritten=0 skipped=0
+35:gnss.app_ring.reader.1 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+36:gnss.app_ring.reader.2 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+37:gnss.app_ring.reader.3 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+60:rtcm.pipe.ntrip cap=2048 shared_hwm=1018 max_write=128 max_frame=258 capacity_drops=0
+66:heap.phases count=4 sample_ms=50 trigger=sampled_free boot_min=heap_caps_get_minimum_free_size
+91:  app_ring       cap=4096B hwm=426B wr=12/516B overwr=0 nosub=14831 ovsz=0 pin=0 gga_drop=0
+92:  app_reader     mask=0x00 rec=12/516B drop=0 filt=0 pin=0
+94:  sub[gga] off period=0ms sent=2 skip=0 ring_ovsz=0 latest=45B(upd=1879,ovsz=0)
+95:  sub[sats] off period=0ms sent=0 skip=0 ring_ovsz=0 latest=0B(upd=0,ovsz=0)
+96:  sub[heading] off period=0ms sent=0 skip=0 ring_ovsz=0 latest=0B(upd=0,ovsz=0)
+97:  sub[gst] off period=0ms sent=2 skip=0 ring_ovsz=0 latest=29B(upd=1879,ovsz=0)
+98:  sub[rmc] off period=0ms sent=2 skip=0 ring_ovsz=0 latest=43B(upd=1879,ovsz=0)
+99:  sub[gsa] off period=0ms sent=6 skip=0 ring_ovsz=0 latest=47B(upd=5634,ovsz=0)
+
+[exited with code 0]

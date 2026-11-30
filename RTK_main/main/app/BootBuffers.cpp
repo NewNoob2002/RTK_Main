@@ -5,7 +5,9 @@
 #include "app/NetBlock.hpp"
 
 #include <array>
+#include <bit>
 #include <cstdio>
+#include <new>
 
 #include "fw/Log.hpp"
 
@@ -85,10 +87,9 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     const bool bluetooth = normal && (self().radioMode == RadioMode::kBluetooth);
     const bool hasOled = board::hasFeature(board::current(), board::Feature::kOled) &&
                          (board::current().oled.i2cPort >= 0);
-    // 4G 栈只在“板型有 4G、net.enable=1、非配网模式”时分配；其余情况零开销（ADR-0021 §2.1）。
+    // 蜂窝板在正常启动时预留 kNet 栈、运行块和驱动缓冲，供运行期开关使用。
     const bool hasNet = normal && board::hasFeature(board::current(), board::Feature::kCellular) &&
-                        (board::current().cellular.uart >= 0) && self().bootConfig.netEnable &&
-                        (self().radioMode != RadioMode::kWifiConfig);
+                        (board::current().cellular.uart >= 0);
     const auto allocSpp = [bluetooth](const char *tag, size_t size, std::span<uint8_t> &buf) {
         return !bluetooth ||
                fw::isOk(self().bootArena.allocArray<uint8_t>(tag, size, buf, kBufAlign));
@@ -148,19 +149,16 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
                       "gnss.demux", GnssModule::kDemuxBufBytes, out.gnssDemux, kBufAlign))) {
         return failAlloc("gnss.demux");
     }
-    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>("rtcm.pipe", kRtcmPipeBytes,
-                                                                 out.rtcmPipe, kBufAlign))) {
+    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                      "rtcm.pipe", RtcmPipe::kStorageBytes, out.rtcmPipe, kBufAlign))) {
         return failAlloc("rtcm.pipe");
     }
 #endif
-    if (!allocSpp("spp.tx.reply.0", SPP_SERVER_REPLY_CAPACITY, out.sppReply0)) {
+    if (!allocSpp("spp.tx.reply.0", SPP_SERVER_BOOT_REPLY_CAPACITY, out.sppReply0)) {
         return failAlloc("spp.tx.reply.0");
     }
-    if (!allocSpp("spp.tx.reply.1", SPP_SERVER_REPLY_CAPACITY, out.sppReply1)) {
+    if (!allocSpp("spp.tx.reply.1", SPP_SERVER_BOOT_REPLY_CAPACITY, out.sppReply1)) {
         return failAlloc("spp.tx.reply.1");
-    }
-    if (!allocSpp("spp.tx.stream.phone", SPP_SERVER_STREAM_CAPACITY, out.sppStream)) {
-        return failAlloc("spp.tx.stream.phone");
     }
     if (!allocSpp("spp.tx.merge", SPP_SERVER_MERGE_CAPACITY, out.sppMerge)) {
         return failAlloc("spp.tx.merge");
@@ -178,6 +176,11 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (!allocWebBootFrames(out)) {
         return failAlloc("web.frames");
+    }
+    if (!out.webFrames.empty() &&
+        !fw::isOk(self().bootArena.allocArray<uint8_t>(
+            "web.rt", sizeof(WebModule::Runtime), out.webBlock, alignof(WebModule::Runtime)))) {
+        return failAlloc("web.rt");
     }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (!out.webFrames.empty() && !fw::isOk(self().bootArena.allocArray<std::byte>(
@@ -211,8 +214,6 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
         .rx_buf_bytes = {bufs.sppRx0.size(), bufs.sppRx1.size()},
         .reply_buf = {bufs.sppReply0.data(), bufs.sppReply1.data()},
         .reply_buf_bytes = {bufs.sppReply0.size(), bufs.sppReply1.size()},
-        .stream_buf = bufs.sppStream.data(),
-        .stream_buf_bytes = bufs.sppStream.size(),
         .merge_buf = bufs.sppMerge.data(),
         .merge_buf_bytes = bufs.sppMerge.size(),
         .worker_stack = bufs.sppWorkerStack.data(),
@@ -232,6 +233,13 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
 #endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (normal && self().radioMode == RadioMode::kWifiConfig) {
+        if ((bufs.webBlock.size() < sizeof(WebModule::Runtime)) ||
+            ((std::bit_cast<uintptr_t>(bufs.webBlock.data()) % alignof(WebModule::Runtime)) !=
+             0U)) {
+            return boot_reason::kBindWeb;
+        }
+        auto *webRt = ::new (static_cast<void *>(bufs.webBlock.data())) WebModule::Runtime{};
+        self().web.bindRuntime(*webRt);
         if (!fw::isOk(self().web.bindStorage(bufs.webFrames))) {
             return boot_reason::kBindWeb;
         }
@@ -257,6 +265,9 @@ void rollbackBootBindings(BootBuffers &bufs, const char *reason) noexcept
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (normal && (self().radioMode == RadioMode::kWifiConfig)) {
         self().web.unbindStorage();
+        if (auto *webRt = self().web.unbindRuntime(); webRt != nullptr) {
+            webRt->~Runtime();
+        }
     }
 #endif
 #if FW_TRACE_ENABLED

@@ -8,8 +8,10 @@
 #include <cstdint>
 #include <span>
 
+#include "cellular/RtcmArbiter.hpp"
 #include "def/GnssDef.hpp"
 #include "def/RtcmDef.hpp"
+#include "demux/decoders/Rtcm3.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "rtos/BootStreamBuffer.hpp"
@@ -19,6 +21,8 @@ namespace app {
 /** RTCM -> GNSS UART 字节管道（kLink 写、kIo 读，整帧原子写入）。 */
 class RtcmPipe final {
 public:
+    static constexpr size_t kStorageBytes = 2048U;
+
     constexpr RtcmPipe() noexcept = default;
     ~RtcmPipe() = default;
     RtcmPipe(const RtcmPipe &) = delete;
@@ -36,7 +40,7 @@ public:
     }
 
     /**
-     * @brief 启动前单线程绑定外供管道存储；非空且 >= kRtcmPipeBytes 才返回 kOk。
+     * @brief 启动前单线程绑定外供管道存储；非空且 >= kStorageBytes 才返回 kOk。
      * @param storage: 外供存储，生命周期覆盖所有消费者
      * @retval kOk 已绑定
      * @retval kInvalidState 管道已初始化
@@ -48,10 +52,10 @@ public:
         if (buf_.valid()) {
             return fw::Status::kInvalidState;
         }
-        if ((storage.data() == nullptr) || (storage.size() < kRtcmPipeBytes)) {
+        if ((storage.data() == nullptr) || (storage.size() < kStorageBytes)) {
             return fw::Status::kInvalidArg;
         }
-        storage_ = storage.first(kRtcmPipeBytes);
+        storage_ = storage.first(kStorageBytes);
         return fw::Status::kOk;
     }
 
@@ -72,50 +76,118 @@ public:
     [[nodiscard]] fw::Status init() noexcept
     {
         portMUX_INITIALIZE(&mux_);
-        if (storage_.size() < kRtcmPipeBytes) {
+        if (storage_.size() < kStorageBytes) {
             return fw::Status::kInvalidState;
         }
         return buf_.init(storage_, 1U);
     }
 
-    /**
-     * @brief 仅 kLink 调用，非 ISR、非阻塞；剩余空间不足整帧时整帧丢弃、计数并上报 kPipeDrop。
-     * @param frame: 完整帧字节
-     * @retval true 整帧已入管道
-     * @retval false 未初始化、空帧、容量不足或发送不足
-     * @note 仅 kLink 单写者；非 ISR、非阻塞；不足整帧时累计丢弃。
-     */
+    /** @brief 兼容 kLink 的无模式限制写入。 @param frame: 输入。 @retval 是否接受。 */
     [[nodiscard]] bool push(std::span<const uint8_t> frame) noexcept
     {
-        if (!buf_.valid() || frame.empty()) {
-            return false;
+        return submit(cellular::RtcmSource::kPhone, frame, false, 0U) == PushResult::kOk;
+    }
+
+    enum class PushResult : uint8_t { kOk, kCapacity, kSource, kMode };
+
+    struct SourcePeaks {
+        uint16_t hwm = 0U;
+        uint16_t maxBlock = 0U;
+        uint32_t capacityDrops = 0U;
+    };
+
+    /** @brief 复制各来源的容量诊断。 @retval 按 phone、ntrip 排列。 @note 任务安全，非 ISR。 */
+    [[nodiscard]] std::array<SourcePeaks, 2U> peaks() const noexcept
+    {
+        const CriticalGuard guard(mux_);
+        return peaks_;
+    }
+
+    /** @brief 清除各来源的容量诊断窗口。 @note 任务安全，非 ISR。 */
+    void resetPeaks() noexcept
+    {
+        const CriticalGuard guard(mux_);
+        peaks_ = {};
+    }
+
+    /**
+     * @brief 判定来源并原子保留唯一写者位，释放自旋锁后拷贝。
+     * @param source: 来源。 @param frame: 输入块。 @param baseMode: 基站模式。
+     * @param nowMs: 单调毫秒。 @retval 接收或丢弃原因。
+     * @note kLink/kNet 使用，等待时长为零；消费者仍为 kIo。
+     */
+    [[nodiscard]] PushResult submit(cellular::RtcmSource source, std::span<const uint8_t> frame,
+                                    bool baseMode, uint32_t nowMs) noexcept
+    {
+        if (frame.empty()) {
+            return PushResult::kCapacity;
+        }
+        const size_t sourceIndex = source == cellular::RtcmSource::kNtrip ? 1U : 0U;
+        {
+            const CriticalGuard guard(mux_);
+            if (source == cellular::RtcmSource::kNtrip && !baseMode) {
+                arbiter_.noteNtripData(nowMs);
+            }
+            const auto admit = arbiter_.submit(source, frame.size(), baseMode, nowMs);
+            if (admit == cellular::RtcmSubmitResult::kMode) {
+                return PushResult::kMode;
+            }
+            if (admit == cellular::RtcmSubmitResult::kSource) {
+                return PushResult::kSource;
+            }
+            // 线路帧或 NTRIP 数据块；超出诊断字段范围时饱和。
+            const auto len = static_cast<uint16_t>(std::min<size_t>(frame.size(), UINT16_MAX));
+            peaks_[sourceIndex].maxBlock = std::max(peaks_[sourceIndex].maxBlock, len);
+            if (!buf_.valid() || writing_) {
+                ++peaks_[sourceIndex].capacityDrops;
+                ++stats_.droppedFrames;
+                stats_.droppedBytes += static_cast<uint32_t>(frame.size());
+                return PushResult::kCapacity;
+            }
+            writing_ = true;
         }
         const size_t avail = buf_.space();
-        if (avail < frame.size()) {
-            {
-                const CriticalGuard guard(mux_);
+        const size_t sent = avail >= frame.size() ? buf_.send(frame, 0U) : 0U;
+        const size_t used = sent == frame.size() ? buf_.available() : 0U;
+        {
+            const CriticalGuard guard(mux_);
+            writing_ = false;
+            if (sent == frame.size()) {
+                // 共享管道的总占用按本次成功写入的来源归档。
+                const auto depth = static_cast<uint16_t>(used); // 占用不超过 kStorageBytes。
+                peaks_[sourceIndex].hwm = std::max(peaks_[sourceIndex].hwm, depth);
+                ++stats_.pushedFrames;
+                stats_.pushedBytes += static_cast<uint32_t>(sent);
+            } else {
+                ++peaks_[sourceIndex].capacityDrops;
                 ++stats_.droppedFrames;
                 stats_.droppedBytes += static_cast<uint32_t>(frame.size());
             }
-            traceGnss(GnssTrace::kPipeDrop, static_cast<uint32_t>(frame.size()),
-                      static_cast<uint32_t>(avail));
-            return false;
         }
-        const size_t sent = buf_.send(frame, 0U);
         if (sent != frame.size()) {
-            {
-                const CriticalGuard guard(mux_);
-                ++stats_.droppedFrames;
-                stats_.droppedBytes += static_cast<uint32_t>(frame.size());
-            }
             traceGnss(GnssTrace::kPipeDrop, static_cast<uint32_t>(frame.size()),
                       static_cast<uint32_t>(avail));
-            return false;
+            return PushResult::kCapacity;
         }
+        return PushResult::kOk;
+    }
+
+    /** @brief 更新来源策略。 @param mode: 指定来源。 @param enabled: NTRIP 自动切换门控。 @param nowMs: 单调毫秒。 @note kNet。 */
+    void configureSource(cellular::RtcmSourceMode mode, bool enabled, uint32_t nowMs) noexcept
+    {
         const CriticalGuard guard(mux_);
-        ++stats_.pushedFrames;
-        stats_.pushedBytes += static_cast<uint32_t>(sent);
-        return true;
+        if (mode != arbiter_.mode()) {
+            arbiter_.setMode(mode, nowMs);
+        }
+        arbiter_.setNtripEnabled(enabled);
+        static_cast<void>(arbiter_.update(nowMs));
+    }
+
+    /** @brief 复制仲裁状态。 @param nowMs: 单调毫秒。 @retval 计数和活动来源。 @note 任务线程安全。 */
+    [[nodiscard]] cellular::RtcmArbiterSnapshot sourceStats(uint32_t nowMs) noexcept
+    {
+        const CriticalGuard guard(mux_);
+        return arbiter_.snapshot(nowMs);
     }
 
     /**
@@ -240,6 +312,12 @@ public:
     }
 
 private:
+    static constexpr size_t kMinimumCapacityPercent = 125U;
+    static constexpr size_t kPercentScale = 100U;
+    // 静态 StreamBuffer 保留一个字节区分满和空。
+    static_assert((kStorageBytes - 1U) * kPercentScale >=
+                  demux::rtcm3::kMaxFrame * kMinimumCapacityPercent);
+
     class CriticalGuard final {
     public:
         /**
@@ -272,6 +350,9 @@ private:
     rtos::BootStreamBuffer buf_{};
     mutable portMUX_TYPE mux_{};
     RtcmPipeStats stats_{};
+    std::array<SourcePeaks, 2U> peaks_{};
+    cellular::RtcmArbiter arbiter_{};
+    bool writing_ = false;
     RtcmPipeIoStats io_stats_{};
 };
 

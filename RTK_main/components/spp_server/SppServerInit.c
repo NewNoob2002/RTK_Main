@@ -58,7 +58,7 @@ static void spp_server_objects_delete(void)
         s_spp.ctrl[slot].handle = 0U;
     }
     memset(s_spp.inflight, 0, sizeof(s_spp.inflight));
-    s_spp.stream_owner = 0U;
+    s_spp.pull = NULL;
     s_spp.tx_stats.inflight = 0U;
     taskEXIT_CRITICAL(&s_spp_mux);
     for (uint32_t idx = 0U; idx < SPP_SERVER_MAX_SESSIONS; idx++) {
@@ -93,11 +93,8 @@ static esp_err_t spp_server_objects_create(void)
     s_spp.ctrl_seq = 0U;
     s_spp.evt_dropped = 0U;
     memset(s_spp.inflight, 0, sizeof(s_spp.inflight));
-    memset(&s_spp.stream, 0, sizeof(s_spp.stream));
     memset(&s_spp.tx_stats, 0, sizeof(s_spp.tx_stats));
-    s_spp.stream_owner = 0U;
-    s_spp.stream_unbind = false;
-    s_spp.stream_active = false;
+    s_spp.pull = NULL;
     s_spp.tx_wake_pending = false;
     s_spp.rx_wake_calls = 0U;
     taskEXIT_CRITICAL(&s_spp_mux);
@@ -117,7 +114,7 @@ static esp_err_t spp_server_objects_create(void)
         return ESP_ERR_NO_MEM;
     }
 
-    /* 外供 worker 栈≥2560字节；绑核0以贴近 BTC，避免跨核投递延迟。 */
+    /* 外供 worker 栈≥2048字节；绑核0以贴近 BTC，避免跨核投递延迟。 */
     if (s_spp.rtos.worker == NULL) {
         /* bind_storage 已校验 worker_stack_bytes <= UINT32_MAX 且对齐，窄化无截断。 */
         const uint32_t stack_bytes = (uint32_t)s_spp.storage.worker_stack_bytes;
@@ -262,16 +259,19 @@ esp_err_t spp_server_bind_storage(const spp_server_storage_t *storage)
     if (storage == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    spp_server_storage_t bounded = *storage;
     for (uint32_t idx = 0U; idx < SPP_SERVER_MAX_SESSIONS; idx++) {
         if ((storage->rx_buf[idx] == NULL) ||
             (storage->rx_buf_bytes[idx] < SPP_SERVER_RX_BUF_SIZE) ||
             (storage->reply_buf[idx] == NULL) ||
-            (storage->reply_buf_bytes[idx] < SPP_SERVER_REPLY_CAPACITY)) {
+            (storage->reply_buf_bytes[idx] < SPP_SERVER_BOOT_REPLY_CAPACITY)) {
             return ESP_ERR_INVALID_ARG;
         }
+        if (bounded.reply_buf_bytes[idx] > SPP_SERVER_REPLY_CAPACITY) {
+            bounded.reply_buf_bytes[idx] = SPP_SERVER_REPLY_CAPACITY;
+        }
     }
-    if ((storage->stream_buf == NULL) || (storage->stream_buf_bytes < SPP_SERVER_STREAM_CAPACITY) ||
-        (storage->merge_buf == NULL) || (storage->merge_buf_bytes < SPP_SERVER_MERGE_CAPACITY) ||
+    if ((storage->merge_buf == NULL) || (storage->merge_buf_bytes < SPP_SERVER_MERGE_CAPACITY) ||
         (storage->worker_stack == NULL) ||
         (storage->worker_stack_bytes < SPP_SERVER_WORKER_STACK_BYTES) ||
         (storage->worker_stack_bytes > (size_t)UINT32_MAX) ||
@@ -285,16 +285,17 @@ esp_err_t spp_server_bind_storage(const spp_server_storage_t *storage)
         ((s_spp.rtos.worker != NULL) &&
          ((s_spp.storage.worker_stack != storage->worker_stack) ||
           (s_spp.storage.worker_stack_bytes != storage->worker_stack_bytes) ||
-          (s_spp.storage.stream_buf != storage->stream_buf) ||
           (s_spp.storage.merge_buf != storage->merge_buf) ||
           (s_spp.storage.rx_buf[0] != storage->rx_buf[0]) ||
           (s_spp.storage.rx_buf[1] != storage->rx_buf[1]) ||
           (s_spp.storage.reply_buf[0] != storage->reply_buf[0]) ||
-          (s_spp.storage.reply_buf[1] != storage->reply_buf[1])))) {
+          (s_spp.storage.reply_buf[1] != storage->reply_buf[1]) ||
+          (s_spp.storage.reply_buf_bytes[0] != bounded.reply_buf_bytes[0]) ||
+          (s_spp.storage.reply_buf_bytes[1] != bounded.reply_buf_bytes[1])))) {
         taskEXIT_CRITICAL(&s_spp_mux);
         return ESP_ERR_INVALID_STATE;
     }
-    s_spp.storage = *storage;
+    s_spp.storage = bounded;
     s_spp.storage_bound = true;
     taskEXIT_CRITICAL(&s_spp_mux);
     return ESP_OK;

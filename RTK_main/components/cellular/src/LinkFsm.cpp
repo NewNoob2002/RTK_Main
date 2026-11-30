@@ -14,6 +14,7 @@ constexpr uint32_t kPowerOnSettleMs = 500U;
 constexpr uint32_t kBaudSwitchSettleMs = 100U;
 constexpr uint32_t kBaudSwitchExtendMs = 5000U;
 constexpr uint32_t kShutdownPollMs = 20U;
+constexpr uint32_t kApnCoalesceMs = 1000U;
 constexpr uint32_t kPowerFaultRetryMs = 100U; // PWREN 拉低失败后的重试间隔
 constexpr uint32_t kCloseTimeoutMs = 300U;
 constexpr uint8_t kImeiMinLen = 14U;
@@ -164,10 +165,34 @@ void LinkFsm::bind(AtEngine &engine, const LinkHooks &hooks, const ConnEvents &e
 void LinkFsm::setConfig(std::string_view apn, std::string_view user, std::string_view pass,
                         uint8_t auth) noexcept
 {
-    copyField(apn, cfg_.apn);
-    copyField(user, cfg_.user);
-    copyField(pass, cfg_.pass);
-    cfg_.auth = auth;
+    setConfig(apn, user, pass, auth, false);
+}
+
+/**
+ * @brief 设置运行期 APN，在线合并 1 s 后重拨，SIM 未就绪时于下次激活应用。
+ * @param apn: APN 文本。
+ * @param user: 用户名。
+ * @param pass: 密码。
+ * @param auth: 认证类型。
+ * @param configured: 配置已显式保存，允许全空字段清除旧 profile。
+ * @note 仅 kNet 任务或启动期单线程，非 ISR；不分配堆。
+ */
+void LinkFsm::setConfig(std::string_view apn, std::string_view user, std::string_view pass,
+                        uint8_t auth, bool configured) noexcept
+{
+    LinkConfig next{};
+    copyField(apn, next.apn);
+    copyField(user, next.user);
+    copyField(pass, next.pass);
+    if (next.apn == cfg_.apn && next.user == cfg_.user && next.pass == cfg_.pass &&
+        auth == cfg_.auth && (!configured || configureProfile_)) {
+        return;
+    }
+    next.auth = auth;
+    cfg_ = next;
+    configureProfile_ = true;
+    configChanged_ = phase_ == Phase::kReady || phase_ == Phase::kPdpUp;
+    redialPending_ = configChanged_;
 }
 
 /**
@@ -375,23 +400,26 @@ void LinkFsm::onOpLine(std::string_view line) noexcept
     case Op::kHealthCereg:
         gotReg_ = parseReg(line, pendingReg_) || gotReg_;
         break;
-    case Op::kCsq: {
+    case Op::kCsq:
+    case Op::kRegCsq: {
         uint8_t csq = kCsqUnknown;
         if (parseCsq(line, csq)) {
             snap_.csq = csq;
         }
         break;
     }
-    case Op::kQiactQuery:
-        if (line.starts_with("+QIACT:")) {
-            int32_t cid = 0;
-            int32_t state = 0;
-            if (parseInt(fieldAt(argsOf(line), 0U), cid) &&
-                parseInt(fieldAt(argsOf(line), 1U), state) && (cid == 1) && (state == 1)) {
-                ipSeen_ = true;
+    case Op::kQiactQuery: {
+        int32_t cid = 0;
+        int32_t state = 0;
+        std::array<char, kIpBytes> ip{};
+        if (parseQiact(line, cid, state, ip) && (cid == 1) && (state == 1)) {
+            ipSeen_ = true;
+            if (phase_ != Phase::kStandby) {
+                snap_.ip = ip;
             }
         }
         break;
+    }
     default:
         break;
     }
@@ -431,7 +459,7 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
         bool have = false;
         if (rsp.result == AtResult::kCmeError) {
             sim = simFromCmeCode(rsp.errorCode);
-            have = true;
+            have = sim != SimStatus::kUnknown; // SIM busy 等暂态不记异常，避免 READY 后误触发 L3
         } else if (gotSim_ && (ok || (pendingSim_ != SimStatus::kReady))) {
             sim = pendingSim_;
             have = true;
@@ -446,7 +474,7 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
         }
         if ((op == Op::kCpin) && (phase_ == Phase::kPdpUp) && (pdpStep_ == PdpStep::kCpin)) {
             // 卡仍在（或查询无结论：不阻塞恢复，通道失效另由 dead 判据升级）：继续 L2 退避后的 QIDEACT。
-            pdpStep_ = PdpStep::kDeact;
+            pdpStep_ = redialCloseMask_ != 0U ? PdpStep::kClose : PdpStep::kDeact;
             nextMs_ = pdpDueMs_;
         }
         break;
@@ -488,11 +516,29 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
     case Op::kCsq:
         healthSeq_ = 2U;
         break;
+    case Op::kRegCsq:
+        if (phase_ == Phase::kStandby && ok && snap_.sim != SimStatus::kUnknown) {
+            snap_.standbySampled = true;
+        }
+        break;
     case Op::kQicsgp:
     case Op::kQiactQuery:
     case Op::kQiact:
     case Op::kQideact:
-        onPdpDone(rsp);
+        if (shuttingDown_) {
+            finishStop(now);
+        } else if (phase_ == Phase::kStandby && op == Op::kQideact) {
+            deactRan_ = true; // 即使返回 ERROR，也通过 QIACT? 核对实际承载。
+        } else if (phase_ == Phase::kStandby && op == Op::kQiactQuery) {
+            if (ok && !ipSeen_) {
+                bearerMayBeUp_ = false;
+                clearStaleClose();
+            } else {
+                enterL3(now); // 释放未确认，断电清除旧承载。
+            }
+        } else {
+            onPdpDone(rsp);
+        }
         break;
     case Op::kQpowd:
         if (ok) {
@@ -518,22 +564,32 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
  */
 void LinkFsm::enterPhase(Phase phase, uint32_t nowMs) noexcept
 {
+    if (phase != Phase::kReady) {
+        snap_.ip.fill('\0');
+    }
     phase_ = phase;
     snap_.phase = phase;
+    snap_.standbySampled = false;
     if (engine_ != nullptr) {
         // 同步阶段（波特率探测）不做握手隔离；之后任何命令超时/取消都必须先重新同步。
-        engine_->setResyncEnabled(isOnlinePhase(phase));
+        engine_->setResyncEnabled(isOnlinePhase(phase) || phase == Phase::kStandby);
     }
     phaseStartMs_ = nowMs;
     nextMs_ = nowMs;
+    if ((phase == Phase::kReady) || (phase == Phase::kOff)) {
+        // level 表示当前仍在进行的恢复；链路恢复到 Ready 或被关闭后清零，recoveryCount 保留累计。
+        snap_.level = RecoveryLevel::kNone;
+    }
     if (phase == Phase::kRegister) {
         regStartMs_ = nowMs;
+        regCsqTurn_ = false; // 先查注册：已注册时不多发 CSQ
         regQueriedCreg_ = false;
         gotReg_ = false;
     } else if (phase == Phase::kPdpUp) {
+        bearerMayBeUp_ = true;
         // L2 重建（pdpForceDeact_）先即时查 SIM：卡已拔则直接转 SimCheck，不做徒劳的 QIDEACT/QIACT。
-        pdpStep_ = pdpForceDeact_ ? PdpStep::kCpin
-                                  : (fieldView(cfg_.apn).empty() ? PdpStep::kQuery : PdpStep::kCfg);
+        pdpStep_ =
+            pdpForceDeact_ ? PdpStep::kCpin : (configureProfile_ ? PdpStep::kCfg : PdpStep::kQuery);
         pdpForceDeact_ = false;
         deactRan_ = false;
         ipSeen_ = false;
@@ -573,6 +629,7 @@ void LinkFsm::notifyAllClosed() noexcept
         conn.state = conn.wantClose ? ConnState::kIdle : ConnState::kWantOpen;
         conn.wantClose = false;
         conn.recvPending = false;
+        conn.remoteClosed = false;
         if (wasOpen && (events_.onClosed != nullptr)) {
             events_.onClosed(events_.ctx, id);
         }
@@ -604,6 +661,7 @@ bool LinkFsm::cutPower(uint32_t nowMs) noexcept
     }
     const bool ok = (hooks_.setPower == nullptr) || hooks_.setPower(hooks_.ctx, false);
     if (ok) {
+        bearerMayBeUp_ = false;
         offSinceValid_ = true;
         offSinceMs_ = nowMs;
     }
@@ -655,6 +713,10 @@ void LinkFsm::pollPowerFault(uint32_t nowMs) noexcept
  */
 void LinkFsm::startPowerOn(uint32_t nowMs) noexcept
 {
+    offSinceValid_ = false;
+    snap_.sim = SimStatus::kUnknown;
+    snap_.reg = RegStatus::kUnknown;
+    snap_.csq = kCsqUnknown;
     if (hooks_.setPower != nullptr) {
         static_cast<void>(hooks_.setPower(hooks_.ctx, true));
     }
@@ -731,10 +793,12 @@ void LinkFsm::enterL2(uint32_t nowMs, bool deactivate) noexcept
         ++l2Count_;
     }
     snap_.pdpUp = false;
+    snap_.ip.fill('\0');
     snap_.sim =
         SimStatus::kUnknown; // 承载掉线后卡/注册状态未知：重新查询前不得保持陈旧的 ready/home
     snap_.reg = RegStatus::kUnknown;
     notifyAllClosed();
+    redialCloseMask_ = 0U;
     pdpForceDeact_ = deactivate;
     enterPhase(Phase::kPdpUp, nowMs);
     const uint32_t due = nowMs + backoffMs(kPolicy.l2, static_cast<uint8_t>(l2Count_ - 1U));
@@ -757,6 +821,7 @@ void LinkFsm::enterReady(uint32_t nowMs) noexcept
     l2Count_ = 0U;
     l3Count_ = 0U;
     pdpFails_ = 0U;
+    reconfiguring_ = false;
     regLost_ = false;
     healthSeq_ = 0U;
     healthDueMs_ = nowMs; // 进入 Ready 立即做第一次 CSQ 巡检
@@ -780,6 +845,7 @@ void LinkFsm::handleModuleRestart(uint32_t nowMs) noexcept
     }
     clearOps();
     notifyAllClosed();
+    bearerMayBeUp_ = false;
     snap_.pdpUp = false;
     snap_.reg = RegStatus::kUnknown;
     snap_.sim = SimStatus::kUnknown;
@@ -811,6 +877,12 @@ bool LinkFsm::requestReset(uint32_t nowMs) noexcept
 void LinkFsm::onSimState(SimStatus sim, uint32_t nowMs) noexcept
 {
     snap_.sim = sim;
+    if (phase_ == Phase::kStandby) {
+        if (sim != SimStatus::kReady) {
+            snap_.reg = RegStatus::kUnknown;
+        }
+        return;
+    }
     if (sim == SimStatus::kReady) {
         noSimCycles_ = 0U; // 见到 READY：无卡退避归零
         simBadValid_ = false;
@@ -903,6 +975,9 @@ void LinkFsm::startStop(uint32_t nowMs, uint32_t deadlineMs) noexcept
         return;
     }
     shuttingDown_ = true;
+    shutDeact_ =
+        !enabled_ && !latched_ &&
+        (snap_.pdpUp || phase_ == Phase::kPdpUp || (phase_ == Phase::kStandby && bearerMayBeUp_));
     shutStartMs_ = nowMs;
     shutDeadlineMs_ = deadlineMs;
     shutStep_ = ShutStep::kClose;
@@ -986,7 +1061,11 @@ void LinkFsm::pollShutdown(uint32_t nowMs) noexcept
         if (opPending_) {
             return;
         }
-        if (!submitOp(Op::kQpowd, "AT+QPOWD=1", at_timeout::kQpowd, nowMs)) {
+        if (shutDeact_) {
+            if (!submitOp(Op::kQideact, "AT+QIDEACT=1", at_timeout::kQideact, nowMs)) {
+                finishStop(nowMs);
+            }
+        } else if (!submitOp(Op::kQpowd, "AT+QPOWD=1", at_timeout::kQpowd, nowMs)) {
             finishStop(nowMs);
         }
         break;
@@ -1010,14 +1089,15 @@ void LinkFsm::pollShutdown(uint32_t nowMs) noexcept
  */
 void LinkFsm::pollOff(uint32_t nowMs) noexcept
 {
-    if (!enabled_ || !powerAllowed_ || !startAllowed_ || latched_ || shuttingDown_) {
-        return;
+    if ((enabled_ || standby_) && canProbe(nowMs)) {
+        startPowerOn(nowMs);
     }
-    // 断电后至少保持 powerOffMinMs 再上电，避免模块未完全放电。
-    if (offSinceValid_ && !reached(nowMs, offSinceMs_ + kPolicy.powerOffMinMs)) {
-        return;
-    }
-    startPowerOn(nowMs);
+}
+
+bool LinkFsm::canProbe(uint32_t nowMs) const noexcept
+{
+    return phase_ == Phase::kOff && powerAllowed_ && startAllowed_ && !latched_ && !shuttingDown_ &&
+           (!offSinceValid_ || nowMs - offSinceMs_ >= kPolicy.powerOffMinMs);
 }
 
 /**
@@ -1030,7 +1110,7 @@ void LinkFsm::pollPowerCycle(uint32_t nowMs) noexcept
     if (!reached(nowMs, cycleEndMs_)) {
         return;
     }
-    if (enabled_ && powerAllowed_ && startAllowed_ && !latched_ && !shuttingDown_) {
+    if ((enabled_ || standby_) && powerAllowed_ && startAllowed_ && !latched_ && !shuttingDown_) {
         startPowerOn(nowMs);
     } else {
         // 冷却期间被低电/配网/关机锁定：回到 Off 等待放行，不得再拉高 PWREN（裁决 r3 I6）。
@@ -1238,11 +1318,82 @@ void LinkFsm::pollRegister(uint32_t nowMs) noexcept
     if (opPending_ || !reached(nowMs, nextMs_)) {
         return;
     }
+    if (regCsqTurn_) {
+        if (submitOp(Op::kRegCsq, "AT+CSQ", at_timeout::kShort, nowMs)) {
+            regCsqTurn_ = false;
+        }
+        return;
+    }
     regQueriedCreg_ = false;
     gotReg_ = false;
     if (submitOp(Op::kCereg, "AT+CEREG?", at_timeout::kMedium, nowMs)) {
+        regCsqTurn_ = true;
         nextMs_ = nowMs + kPolicy.registerPollMs;
     }
+}
+
+/** @brief 检查 SIM 和信号，或推进已请求的拨号。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+void LinkFsm::pollStandby(uint32_t nowMs) noexcept
+{
+    // 等待原来的 AT 收尾，避免在途激活或迟到的 OK 与释放命令串线。
+    if (opPending_ || engine_->busy() || engine_->resyncing()) {
+        return;
+    }
+    if (!standby_ && !bearerMayBeUp_) {
+        simWasBad_ = false;
+        simBadValid_ = false;
+        enterPhase(snap_.sim == SimStatus::kReady ? Phase::kRegister : Phase::kSimCheck, nowMs);
+        return;
+    }
+    if (!reached(nowMs, nextMs_)) {
+        return;
+    }
+    if (bearerMayBeUp_) {
+        ipSeen_ = false;
+        const bool sent = deactRan_
+                              ? submitOp(Op::kQiactQuery, "AT+QIACT?", at_timeout::kMedium, nowMs)
+                              : submitOp(Op::kQideact, "AT+QIDEACT=1", at_timeout::kQideact, nowMs);
+        if (!sent) {
+            nextMs_ = nowMs + kPolicy.syncRetryMs;
+        }
+        return;
+    }
+    if (regCsqTurn_) {
+        if (submitOp(Op::kRegCsq, "AT+CSQ", at_timeout::kShort, nowMs)) {
+            regCsqTurn_ = false;
+            nextMs_ = nowMs + kPolicy.simPollMs;
+        }
+    } else {
+        gotSim_ = false;
+        if (submitOp(Op::kCpin, "AT+CPIN?", at_timeout::kMedium, nowMs)) {
+            regCsqTurn_ = true;
+        }
+    }
+}
+
+/**
+ * @brief 重拨前逐个关闭占用的槽位，失败时由 QIDEACT 兜底。
+ * @param nowMs: 当前 tick 毫秒。
+ * @note 仅 kNet，单轮最多提交一条 AT。
+ */
+void LinkFsm::pollRedialClose(uint32_t nowMs) noexcept
+{
+    for (uint8_t id = 0U; id < kConnSlots; ++id) {
+        const auto bit = static_cast<uint8_t>(1U << id); // 槽号 0..2。
+        if ((redialCloseMask_ & bit) == 0U) {
+            continue;
+        }
+        Writer w{cmdBuf_.data(), cmdBuf_.size()};
+        w.str("AT+QICLOSE=");
+        w.num(id);
+        if (w.ok && submitOp(Op::kQiclose, w.view(), kCloseTimeoutMs, nowMs)) {
+            redialCloseMask_ ^= bit;
+        } else {
+            nextMs_ = nowMs + kPolicy.syncRetryMs;
+        }
+        return;
+    }
+    pdpStep_ = PdpStep::kDeact;
 }
 
 /**
@@ -1261,6 +1412,9 @@ void LinkFsm::pollPdp(uint32_t nowMs) noexcept
         gotSim_ = false;
         sent = submitOp(Op::kCpin, "AT+CPIN?", at_timeout::kMedium, nowMs);
         break;
+    case PdpStep::kClose:
+        pollRedialClose(nowMs);
+        return;
     case PdpStep::kDeact:
         sent = submitOp(Op::kQideact, "AT+QIDEACT=1", at_timeout::kQideact, nowMs);
         break;
@@ -1275,10 +1429,15 @@ void LinkFsm::pollPdp(uint32_t nowMs) noexcept
         w.str("\",");
         w.num(cfg_.auth);
         sent = w.ok && submitOp(Op::kQicsgp, w.view(), at_timeout::kMedium, nowMs);
+        if (sent) {
+            redialPending_ = false;
+        }
         break;
     }
     case PdpStep::kQuery:
+    case PdpStep::kQueryIp:
         ipSeen_ = false;
+        snap_.ip.fill('\0');
         sent = submitOp(Op::kQiactQuery, "AT+QIACT?", at_timeout::kMedium, nowMs);
         break;
     case PdpStep::kActivate:
@@ -1316,14 +1475,15 @@ void LinkFsm::onPdpDone(const AtResponse &rsp) noexcept
         // 无论 QIDEACT 成败：之后 QIACT? 仍见该 context 在线即说明承载未真正释放，按恢复失败处理
         // （r4 R4 失败路径；r5 F4 补 QIDEACT OK 但承载仍在线）。
         deactRan_ = true;
-        pdpStep_ = fieldView(cfg_.apn).empty() ? PdpStep::kQuery : PdpStep::kCfg;
+        pdpStep_ = configureProfile_ ? PdpStep::kCfg : PdpStep::kQuery;
         break;
     case PdpStep::kCfg:
-        if (ok) {
+        if (!ok && reconfiguring_) {
+            failPdpRecovery(now);
+        } else {
+            // 启动期保留运营商默认 APN 的回退。
             pdpStep_ = PdpStep::kQuery;
-            break;
         }
-        pdpStep_ = PdpStep::kQuery; // 配置失败也继续尝试激活（卡/运营商可能自带默认 APN）
         break;
     case PdpStep::kQuery:
         if (ok && ipSeen_) {
@@ -1340,10 +1500,17 @@ void LinkFsm::onPdpDone(const AtResponse &rsp) noexcept
         break;
     case PdpStep::kActivate:
         if (ok) {
-            enterReady(now);
+            pdpStep_ = PdpStep::kQueryIp;
             break;
         }
         failPdpRecovery(now);
+        break;
+    case PdpStep::kQueryIp:
+        // QIACT=1 已成功；诊断查询失败只影响 IP 展示。
+        if (!ok) {
+            snap_.ip.fill('\0');
+        }
+        enterReady(now);
         break;
     default:
         break;
@@ -1421,8 +1588,9 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
         AtCommand cmd;
         cmd.onDone = &LinkFsm::thunkConnDone;
         cmd.ctx = this;
-        if (conn.wantClose &&
-            ((conn.state == ConnState::kOpen) || (conn.state == ConnState::kOpening))) {
+        if (conn.wantClose && !(conn.remoteClosed && conn.recvPending) &&
+            ((conn.state == ConnState::kOpen) || (conn.state == ConnState::kOpening) ||
+             conn.closeFirst)) {
             w.str("AT+QICLOSE=");
             w.num(id);
             cmd.text = w.view();
@@ -1439,7 +1607,9 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
         if ((conn.state == ConnState::kBackoff) && reached(nowMs, conn.dueMs)) {
             conn.state = ConnState::kWantOpen;
         }
-        if ((conn.state == ConnState::kWantOpen) && conn.closeFirst && reached(nowMs, conn.dueMs)) {
+        if (conn.closeFirst &&
+            ((conn.state == ConnState::kWantOpen && reached(nowMs, conn.dueMs)) ||
+             (conn.state == ConnState::kBackoff && conn.remoteClosed))) {
             // 上次 QIOPEN 结果 URC 超时，模块侧该槽可能仍在连接：先关闭再重开，避免占用/竞态。
             w.str("AT+QICLOSE=");
             w.num(id);
@@ -1525,15 +1695,20 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
             connFailed(id, rsp.nowMs); // 命令层失败；成功时等待 +QIOPEN URC
         }
         break;
-    case ConnOp::kClose:
+    case ConnOp::kClose: {
+        const bool alreadyNotified = conn.remoteClosed && conn.closeFirst;
         conn.state = ConnState::kIdle;
         conn.wantClose = false;
         conn.recvPending = false;
-        if (events_.onClosed != nullptr) {
+        conn.closeFirst = false;
+        conn.remoteClosed = false;
+        if (!alreadyNotified && events_.onClosed != nullptr) {
             events_.onClosed(events_.ctx, id);
         }
         break;
+    }
     case ConnOp::kCloseStale:
+        conn.remoteClosed = false;
         if (ok) {
             conn.closeFirst = false;
         } else {
@@ -1543,7 +1718,13 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
         break;
     case ConnOp::kRead:
         if (!ok || (connReadBytes_ == 0U)) {
-            conn.recvPending = false; // 读空（+QIRD: 0）或失败：等下一次 recv URC
+            conn.recvPending = false;
+            if (conn.remoteClosed) {
+                connLost(id, rsp.nowMs);
+                if (conn.state == ConnState::kBackoff) {
+                    conn.closeFirst = true;
+                }
+            }
         }
         break;
     case ConnOp::kSend:
@@ -1621,8 +1802,19 @@ bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port) noexcep
     conn.recvPending = false;
     conn.wantClose = false;
     conn.closeFirst = false;
+    conn.remoteClosed = false;
     conn.state = ConnState::kWantOpen;
     return true;
+}
+
+void LinkFsm::retryConn(uint8_t id, uint32_t nowMs) noexcept
+{
+    if (id < kConnSlots && conns_[id].state == ConnState::kOpen) {
+        connLost(id, nowMs);
+        if (conns_[id].state == ConnState::kBackoff) {
+            conns_[id].closeFirst = true;
+        }
+    }
 }
 
 bool LinkFsm::closeConn(uint8_t id) noexcept
@@ -1641,8 +1833,13 @@ bool LinkFsm::closeConn(uint8_t id) noexcept
         break;
     case ConnState::kWantOpen:
     case ConnState::kBackoff:
+        if (conn.closeFirst) {
+            conn.wantClose = true;
+        } else {
+            conn.state = ConnState::kIdle;
+        }
+        break;
     default:
-        conn.state = ConnState::kIdle;
         break;
     }
     return true;
@@ -1650,8 +1847,8 @@ bool LinkFsm::closeConn(uint8_t id) noexcept
 
 bool LinkFsm::sendConn(uint8_t id, std::span<const uint8_t> payload, uint32_t nowMs) noexcept
 {
-    if ((id >= kConnSlots) || (conns_[id].state != ConnState::kOpen) || connBusy_ ||
-        payload.empty() || (payload.size() > kSendChunkBytes)) {
+    if ((id >= kConnSlots) || (conns_[id].state != ConnState::kOpen) || conns_[id].remoteClosed ||
+        connBusy_ || payload.empty() || (payload.size() > kSendChunkBytes)) {
         return false;
     }
     // QISEND 只允许在已切到 460800 之后（115200 阶段一律拒绝）。单次载荷上限 kSendChunkBytes=256 B
@@ -1696,14 +1893,14 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
     }
     if (line.starts_with("RDY")) {
         // 模块自行重启（掉电重上电/看门狗）：回到同步阶段重新初始化。
-        if (!shuttingDown_ && isOnlinePhase(phase_)) {
+        if (!shuttingDown_ && (isOnlinePhase(phase_) || phase_ == Phase::kStandby)) {
             handleModuleRestart(nowMs);
         }
         return;
     }
     if (line.starts_with("+CPIN:")) {
         SimStatus sim = SimStatus::kUnknown;
-        if (parseCpin(line, sim) && isOnlinePhase(phase_)) {
+        if (parseCpin(line, sim) && (isOnlinePhase(phase_) || phase_ == Phase::kStandby)) {
             onSimState(sim, nowMs);
         }
         return;
@@ -1760,13 +1957,26 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
     int32_t id = -1;
     if (parseQiurc(line, kind, id)) {
         if (kind == "pdpdeact") {
-            if ((phase_ == Phase::kReady) || (phase_ == Phase::kPdpUp)) {
+            // 主动停用期间也可能收到同一通知，QIACT? 会确认承载实际状态。
+            const bool deactivating =
+                phase_ == Phase::kPdpUp &&
+                (pdpStep_ == PdpStep::kDeact ||
+                 (deactRan_ && (pdpStep_ == PdpStep::kCfg || pdpStep_ == PdpStep::kQuery)));
+            if (!shuttingDown_ && (phase_ == Phase::kReady || phase_ == Phase::kPdpUp) &&
+                !deactivating) {
                 enterL2(nowMs, true);
             }
         } else if ((id >= 0) && (id < static_cast<int32_t>(kConnSlots))) {
             const auto slot = static_cast<uint8_t>(id); // 已校验 0..2
             if (kind == "closed") {
-                connLost(slot, nowMs);
+                // 重拨已撤销这些槽位，关闭 URC 不计入 L1 失败。
+                Conn &conn = conns_[slot];
+                if (conn.state == ConnState::kOpen) {
+                    conn.remoteClosed = true;
+                    conn.recvPending = true;
+                } else if (conn.state == ConnState::kOpening) {
+                    connLost(slot, nowMs);
+                }
             } else if (kind == "recv") {
                 if (conns_[slot].state == ConnState::kOpen) {
                     conns_[slot].recvPending = true;
@@ -1778,6 +1988,34 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
     }
 }
 // NOLINTEND(readability-function-size, readability-function-cognitive-complexity)
+
+/**
+ * @brief 在线配置去抖到期后撤销旧连接，交由 PDP 状态机重新激活。
+ * @param nowMs: 当前 tick 毫秒。
+ * @note 仅 kNet。QIDEACT 关闭模块侧 socket，保留自动重开请求。
+ */
+void LinkFsm::pollReadyConfig(uint32_t nowMs) noexcept
+{
+    if (!redialPending_ || !reached(nowMs, configDueMs_) || snap_.sim != SimStatus::kReady) {
+        pollReady(nowMs);
+        return;
+    }
+    abortInflight(nowMs);
+    snap_.pdpUp = false;
+    redialCloseMask_ = 0U;
+    for (uint8_t id = 0U; id < kConnSlots; ++id) {
+        const auto &conn = conns_[id];
+        if (conn.state == ConnState::kOpen || conn.state == ConnState::kOpening ||
+            conn.closeFirst) {
+            redialCloseMask_ |= static_cast<uint8_t>(1U << id); // 槽号 0..2。
+        }
+    }
+    notifyAllClosed();
+    reconfiguring_ = true;
+    pdpForceDeact_ = true;
+    pdpDueMs_ = nowMs;
+    enterPhase(Phase::kPdpUp, nowMs);
+}
 
 // NOLINTNEXTLINE(readability-function-size): ADR-0021 §2.5 轮询按阶段平铺（超时/退避/巡检/断电），拆分会割裂恢复表，主机测试逐路径覆盖。
 void LinkFsm::poll(uint32_t nowMs) noexcept
@@ -1805,7 +2043,7 @@ void LinkFsm::poll(uint32_t nowMs) noexcept
         pollShutdown(nowMs);
         return;
     }
-    if (!enabled_ || !powerAllowed_ || latched_) {
+    if ((!enabled_ && !standby_) || !powerAllowed_ || latched_) {
         startStop(nowMs, nowMs + kShutdownTotalMs);
         return;
     }
@@ -1813,6 +2051,22 @@ void LinkFsm::poll(uint32_t nowMs) noexcept
         (phase_ != Phase::kPowerCycle)) {
         enterL3(nowMs); // 连续 3 次无响应：通道失效
         return;
+    }
+    if (configChanged_) {
+        configChanged_ = false;
+        configDueMs_ = nowMs + kApnCoalesceMs;
+    }
+    if (standby_ && isOnlinePhase(phase_)) {
+        snap_.pdpUp = false;
+        clearOps(); // 旧命令在引擎内自然结束，回包不能推进待机或连接状态。
+        notifyAllClosed();
+        regCsqTurn_ = false;
+        deactRan_ = false;
+        redialPending_ = false;
+        redialCloseMask_ = 0U;
+        reconfiguring_ = false;
+        pdpForceDeact_ = false;
+        enterPhase(Phase::kStandby, nowMs);
     }
     switch (phase_) {
     case Phase::kPowerCycle:
@@ -1836,7 +2090,10 @@ void LinkFsm::poll(uint32_t nowMs) noexcept
         pollPdp(nowMs);
         break;
     case Phase::kReady:
-        pollReady(nowMs);
+        pollReadyConfig(nowMs);
+        break;
+    case Phase::kStandby:
+        pollStandby(nowMs);
         break;
     case Phase::kOff:
     default:
@@ -1855,9 +2112,10 @@ uint32_t LinkFsm::msToNextWork(uint32_t nowMs) const noexcept
     }
     switch (phase_) {
     case Phase::kOff:
-        return (enabled_ && powerAllowed_ && startAllowed_ && !latched_)
-                   ? (offSinceValid_ ? remaining(nowMs, offSinceMs_ + kPolicy.powerOffMinMs) : 0U)
-                   : kForever;
+        if ((!enabled_ && !standby_) || !powerAllowed_ || !startAllowed_ || latched_) {
+            return kForever;
+        }
+        return canProbe(nowMs) ? 0U : remaining(nowMs, offSinceMs_ + kPolicy.powerOffMinMs);
     case Phase::kPowerFault:
         return remaining(nowMs, nextMs_);
     case Phase::kPowerCycle:
@@ -1875,6 +2133,10 @@ uint32_t LinkFsm::msToNextWork(uint32_t nowMs) const noexcept
         return simBadValid_ ? std::min(remaining(nowMs, nextMs_),
                                        remaining(nowMs, simBadSinceMs_ + noSimHoldMs()))
                             : remaining(nowMs, nextMs_);
+    case Phase::kStandby:
+        return opPending_ || engine_->busy() || engine_->resyncing()
+                   ? kForever
+                   : (enabled_ && !bearerMayBeUp_ ? 0U : remaining(nowMs, nextMs_));
     case Phase::kPowerOn:
     case Phase::kSync:
     case Phase::kPdpUp:
@@ -1892,8 +2154,9 @@ uint32_t LinkFsm::msToNextWork(uint32_t nowMs) const noexcept
             const bool isOpen = (conn.state == ConnState::kOpen);
             const bool opening = (conn.state == ConnState::kOpening);
             // 只为“当前就能执行”的连接操作缩短等待：无主槽位的 recv/关闭请求不得让执行器空转。
-            const bool runnable =
-                (conn.wantClose && (isOpen || opening)) || (conn.recvPending && isOpen);
+            const bool runnable = (conn.wantClose && (isOpen || opening || conn.closeFirst)) ||
+                                  (conn.recvPending && isOpen) ||
+                                  (conn.remoteClosed && conn.closeFirst);
             if (!connBusy_ && runnable) {
                 next = 0U;
             } else if ((!connBusy_ && (conn.state == ConnState::kWantOpen)) ||

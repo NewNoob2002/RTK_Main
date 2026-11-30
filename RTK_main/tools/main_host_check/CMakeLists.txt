@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 get_filename_component(PROJ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 include_directories("${PROJ_ROOT}/components/link_core/private_include"
                     "${PROJ_ROOT}/components/spp_server/boot_include"
+                    "${PROJ_ROOT}/components/device_proto/private_include"
                     "${PROJ_ROOT}/components/gnss/private_include")
 find_package(Threads REQUIRED)
 add_library(main_rtos STATIC ../t13_host_check/shim/FakeRtos.c)
@@ -56,7 +57,7 @@ target_include_directories(main_pure PUBLIC
     ${PROJ_ROOT}/components/device_proto/include ${PROJ_ROOT}/components/link_core/include)
 target_include_directories(main_pure PRIVATE ${PROJ_ROOT}/components/link_core/private_include
     ${PROJ_ROOT}/components/cli/include)
-target_link_libraries(main_pure PUBLIC stream_demux)
+target_link_libraries(main_pure PUBLIC stream_demux cellular)
 target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
 enable_testing()
 # 同一真实组合根分别编译两种 Kconfig 分支，产品不增加测试开关或可替换调度框架。
@@ -65,6 +66,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/board/BoardProfile.cpp ${PROJ_ROOT}/main/board/BoardCurrent.cpp
         ${PROJ_ROOT}/main/board/PowerLogic.cpp ${PROJ_ROOT}/main/modules/power/PowerModule.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp ${PROJ_ROOT}/main/app/BootConfig.cpp
+        ${PROJ_ROOT}/main/app/SettingsBackend.cpp
         ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
         ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
         ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
@@ -73,6 +75,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/components/cli/src/Reply.cpp
         ${PROJ_ROOT}/components/rtos/Executor.cpp
         ${PROJ_ROOT}/main/modules/rtcm/RtcmModule.cpp
+        ${PROJ_ROOT}/main/modules/net/NetModule.cpp ${PROJ_ROOT}/main/modules/net/NetMailbox.cpp
         # storage 的通用键表引用 DebugModule 的绑定函数，因此链接真实的 debug 模块。
         ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp ${PROJ_ROOT}/main/modules/debug/TraceText.cpp ${PROJ_ROOT}/main/modules/debug/TraceTextValues.cpp
         ${PROJ_ROOT}/components/spp_server/SppTransport.cpp)
@@ -104,9 +107,10 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table net_log_words ntrip_migration rtcm_concurrent_sources
             early_config_0 early_config_2 early_config_3 early_config_nvs_failure
-            factory_reset pairing_window web_s2_storage_bt device_name device_name_e1 device_name_unknown)
+            factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
+            device_name_unknown device_name_null_hw)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})
     endforeach()
 endforeach()
@@ -176,7 +180,6 @@ add_executable(gnss_output_check GnssOutputCheck.cpp
     ${PROJ_ROOT}/main/app/SettingsBackend.cpp
     ${PROJ_ROOT}/main/board/BoardCurrent.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
-    ${PROJ_ROOT}/main/data/GnssAppRing.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssBaseConfig.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssWorkMode.cpp
@@ -212,11 +215,11 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/board/BoardCurrent.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
-    ${PROJ_ROOT}/main/data/GnssAppRing.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
+    ${PROJ_ROOT}/main/modules/bt_link/NavGsv.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssBaseConfig.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleStore.cpp
@@ -279,7 +282,6 @@ foreach(features on gnss_off trace_off all_off)
         ${PROJ_ROOT}/main/board/BoardProfile.cpp
         ${PROJ_ROOT}/components/rtos/BootAlloc.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp
-        ${PROJ_ROOT}/main/data/GnssAppRing.cpp
         ${PROJ_ROOT}/main/data/GnssOutput.cpp
         ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp
         ${PROJ_ROOT}/main/modules/debug/TraceText.cpp ${PROJ_ROOT}/main/modules/debug/TraceTextValues.cpp
@@ -299,7 +301,7 @@ foreach(features on gnss_off trace_off all_off)
         $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-Wnon-virtual-dtor;-Woverloaded-virtual>)
     target_link_options(${boot_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=xTaskCreateStaticPinnedToCore)
     # 与产品 Kconfig 默认值一致；公共 C 头在未跑 Kconfig 时的兼容回退为 2 KiB，不能冒充产品的 4 KiB RX。
-    target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_BT_SPP_RX_BUF_SIZE=4096)
+    target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096)
     if(features STREQUAL "on" OR features STREQUAL "trace_off")
         target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_GNSS_ENABLE=1 CONFIG_RTK_GNSS_PORT=2)
     endif()
@@ -510,7 +512,6 @@ foreach(portal_mode on off)
         ${PROJ_ROOT}/main/modules/web/WebIdleTimer.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp
         ${PROJ_ROOT}/main/data/GnssOutput.cpp
-        ${PROJ_ROOT}/main/data/GnssAppRing.cpp
         ${PROJ_ROOT}/main/board/BoardCurrent.cpp
         ${PROJ_ROOT}/main/board/BoardProfile.cpp
         ${PROJ_ROOT}/main/support/ResetReason.cpp
@@ -571,3 +572,21 @@ target_compile_options(net_logic_check PRIVATE -fno-exceptions -fno-rtti -Wall -
     -Wimplicit-fallthrough -Wswitch-default -Wundef)
 target_link_libraries(net_logic_check PRIVATE Threads::Threads)
 add_test(NAME net_logic_check COMMAND net_logic_check)
+
+add_executable(nav_gsv_check NavGsvCheck.cpp ${PROJ_ROOT}/main/modules/bt_link/NavGsv.cpp)
+target_include_directories(nav_gsv_check PRIVATE ${PROJ_ROOT}/main ${PROJ_ROOT}/components/gnss/include)
+target_compile_options(nav_gsv_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+add_test(NAME nav_gsv COMMAND nav_gsv_check)
+
+add_executable(best_pos_check BestPosCheck.cpp)
+target_compile_options(best_pos_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+target_link_libraries(best_pos_check PRIVATE gnss)
+add_test(NAME best_pos COMMAND best_pos_check)
+
+add_executable(buffer_peaks_check BufferPeaksCheck.cpp
+)
+target_include_directories(buffer_peaks_check PRIVATE
+    ${PROJ_ROOT}/main ${PROJ_ROOT}/components/spp_server/include ../t13_host_check/shim/inc)
+target_compile_options(buffer_peaks_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(buffer_peaks_check PRIVATE app_fw stream_demux gnss)
+add_test(NAME buffer_peaks_check COMMAND buffer_peaks_check)

@@ -73,6 +73,7 @@ void GnssModule::pollController(uint32_t nowMs) noexcept
             break;
         }
     }
+    syncBestPosDecoder();
     updateControllerStatus(nowMs);
     if (controller().stats().maintenanceSeq != completed_maintenance_seq_) {
         completeMaintenance(nowMs);

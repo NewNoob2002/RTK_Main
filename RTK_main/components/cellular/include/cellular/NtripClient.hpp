@@ -1,0 +1,260 @@
+// NTRIP Rev1 请求、响应分帧、sourcetable 与 GGA 调度（ADR-0021 §2.6，N2）。
+// 纯 C++20，无 IDF/FreeRTOS 头；单一执行器驱动，不分配堆、不阻塞、非 ISR。
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+#include "cellular/NtripTypes.hpp"
+
+namespace cellular {
+
+/** 单条 NTRIP 请求最大字节数（QISEND 单次 ≤256 B，但 Header 可更长；调用方按块发送）。 */
+inline constexpr size_t kNtripRequestBytes = 256U;
+/** User-Agent 中的固件版本。 */
+inline constexpr std::string_view kNtripUserAgentVersion = "3.1.0";
+/** 静默断流阈值。 */
+inline constexpr uint32_t kNtripSilenceMs = 30000U;
+/** 连续认证失败停止重试的阈值。 */
+inline constexpr uint8_t kNtripAuthFailLimit = 2U;
+
+/** 请求字段（视图，调用方保证生命周期覆盖 makeNtripRequest）。 */
+struct NtripRequest final {
+    std::string_view host{};
+    std::string_view mount{};
+    std::string_view user{};
+    std::string_view pass{};
+    uint16_t port = kNtripDefaultPort;
+    bool table = false;
+    std::string_view version = kNtripUserAgentVersion;
+};
+
+/**
+ * @brief 构造 NTRIP Rev1 请求（HTTP/1.1、Basic 认证、User-Agent、Host）
+ * @param req: 请求字段
+ * @param[out] out: 输出缓冲
+ * @retval 写入字节数；字段非法或缓冲不足返回 0
+ * @note 用户名为空时省略 Authorization；纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] size_t makeNtripRequest(const NtripRequest &req, std::span<char> out) noexcept;
+
+/**
+ * @brief 把用户名/密码编码为 Base64（不含前缀）
+ * @param user: 用户名
+ * @param pass: 密码
+ * @param[out] out: 输出缓冲
+ * @retval 写入字符数；缓冲不足返回 0
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] size_t encodeBasicCredentials(std::string_view user, std::string_view pass,
+                                            std::span<char> out) noexcept;
+
+/** NTRIP 会话状态机与协议解析器。 */
+class NtripClient final {
+public:
+    constexpr NtripClient() noexcept = default;
+    ~NtripClient() = default;
+    NtripClient(const NtripClient &) = delete;
+    NtripClient &operator=(const NtripClient &) = delete;
+    NtripClient(NtripClient &&) = delete;
+    NtripClient &operator=(NtripClient &&) = delete;
+
+    /**
+     * @brief 开始一次请求；发布缓存由调用方在表收齐后更新
+     * @param table: true 拉取 sourcetable，false 收 RTCM 流
+     * @param changed: 配置已变更（清除认证失败锁）
+     * @param nowMs: 当前 tick 毫秒
+     * @note 仅 kNet 任务。
+     */
+    void connect(bool table, bool changed, uint32_t nowMs) noexcept;
+
+    /**
+     * @brief 停止当前会话并回到 Idle（保留挂载点缓存与认证锁）
+     * @note 仅 kNet 任务。
+     */
+    void stop() noexcept;
+
+    /**
+     * @brief socket 已打开，进入 Requesting
+     * @param nowMs: 当前 tick 毫秒
+     * @note 仅 kNet 任务。
+     */
+    void opened(uint32_t nowMs) noexcept;
+
+    /**
+     * @brief socket 已关闭；未完成的流/表会话转入 Error(kLink)
+     * @note 仅 kNet 任务。
+     */
+    void closed() noexcept;
+
+    /**
+     * @brief 喂入网络字节，进行头部/行分帧
+     * @param bytes: 本块字节
+     * @param nowMs: 当前 tick 毫秒
+     * @retval Streaming 时的 RTCM 子切片；头部或表数据返回空
+     * @note 仅 kNet 任务。
+     */
+    [[nodiscard]] std::span<const uint8_t> receive(std::span<const uint8_t> bytes,
+                                                   uint32_t nowMs) noexcept;
+
+    /**
+     * @brief 检查响应/流静默超时
+     * @param nowMs: 当前 tick 毫秒
+     * @retval true 本次新发生超时（状态已转 Error(kTimeout)）
+     * @note 仅 kNet 任务。
+     */
+    [[nodiscard]] bool expire(uint32_t nowMs) noexcept;
+
+    /**
+     * @brief 判断是否该发 GGA
+     * @param nowMs: 当前 tick 毫秒
+     * @param intervalS: 间隔秒（0 关闭）
+     * @param allowed: Q1 门控是否放行
+     * @retval true 应发送
+     * @note 只在 Streaming 且门控放行时返回 true。
+     */
+    [[nodiscard]] bool ggaDue(uint32_t nowMs, uint8_t intervalS, bool allowed) const noexcept;
+
+    /**
+     * @brief 记录 GGA 发送时间
+     * @param nowMs: 当前 tick 毫秒
+     * @note 仅 kNet 任务。
+     */
+    void ggaSent(uint32_t nowMs) noexcept
+    {
+        lastGgaMs_ = nowMs;
+    }
+
+    /**
+     * @brief 记录 Q1 门控后的最新 GGA 时间；门控阻断时调用方不更新
+     * @param nowMs: 当前 tick 毫秒
+     * @note 仅 kNet 任务。
+     */
+    void noteGga(uint32_t nowMs) noexcept
+    {
+        lastGgaAvailableMs_ = nowMs;
+        ggaAvailable_ = true;
+    }
+
+    /** @brief 当前会话状态。 @retval 状态枚举。 */
+    [[nodiscard]] NtripState state() const noexcept
+    {
+        return state_;
+    }
+
+    /** @brief 当前错误原因。 @retval 错误枚举。 */
+    [[nodiscard]] NtripError error() const noexcept
+    {
+        return error_;
+    }
+
+    /** @brief 连续认证失败后是否仍允许重试。 @retval true 允许。 */
+    [[nodiscard]] bool retry() const noexcept
+    {
+        return authFailures_ < kNtripAuthFailLimit;
+    }
+
+    /** @brief 本次连接是否为表请求。 @retval true 表请求。 */
+    [[nodiscard]] bool table() const noexcept
+    {
+        return table_;
+    }
+
+    /** @brief 表是否收齐（收到 ENDSOURCETABLE）。 @retval true 收齐。 */
+    [[nodiscard]] bool tableDone() const noexcept
+    {
+        return tableDone_;
+    }
+
+    /** @brief 当前表解析结果。 @retval 有效条目视图。 */
+    [[nodiscard]] std::span<const std::array<char, kNtripMountBytes>> mounts() const noexcept
+    {
+        return std::span{mounts_.names}.first(mounts_.count);
+    }
+
+    /** @brief 当前表解析结果。 @retval 缓存副本视图。 */
+    [[nodiscard]] const NtripMounts &mountCache() const noexcept
+    {
+        return mounts_;
+    }
+
+    /** @brief Streaming 收到的 RTCM 字节数。 @retval 累计字节。 */
+    [[nodiscard]] uint32_t streamBytes() const noexcept
+    {
+        return streamBytes_;
+    }
+
+    /** @brief Streaming 收到的 RTCM 块数。 @retval 累计块。 */
+    [[nodiscard]] uint32_t streamBlocks() const noexcept
+    {
+        return streamBlocks_;
+    }
+
+    /** @brief 最近一次收到流数据的时间。 @retval tick 毫秒。 */
+    [[nodiscard]] uint32_t lastDataMs() const noexcept
+    {
+        return lastDataMs_;
+    }
+
+    /** @brief 连续认证失败次数。 @retval 次数。 */
+    [[nodiscard]] uint8_t authFailures() const noexcept
+    {
+        return authFailures_;
+    }
+
+    /** @brief 当前源表有效 STR 数量，包含回包容量之外的项。 @retval 挂载点数量。 @note 仅 kNet。 */
+    [[nodiscard]] uint32_t tableMountCount() const noexcept
+    {
+        return tableMountCount_;
+    }
+
+private:
+    /** @brief 记录错误。 @param error: 原因。 */
+    void fail(NtripError error) noexcept;
+    /** @brief 消费一行头部或 sourcetable。 @param nowMs: 当前 tick。 */
+    void lineDone(uint32_t nowMs) noexcept;
+    /** @brief 解析挂载点表中的行。 @param line: 行前缀。 @param overflow: 已丢弃行尾。 */
+    void tableLine(std::string_view line, bool overflow) noexcept;
+    /** @brief 解析首次状态行。 @param line: HTTP/ICY/SOURCETABLE 状态。 */
+    void responseLine(std::string_view line) noexcept;
+
+    NtripMounts mounts_{};
+    std::array<char, 32U> line_{};
+    uint32_t lastDataMs_ = 0U;
+    uint32_t lastGgaMs_ = 0U;
+    uint32_t lastGgaAvailableMs_ = 0U;
+    uint32_t streamBytes_ = 0U;
+    uint32_t streamBlocks_ = 0U;
+    uint16_t lineLen_ = 0U;
+    uint8_t authFailures_ = 0U;
+    NtripState state_ = NtripState::kIdle;
+    NtripError error_ = NtripError::kNone;
+    bool headers_ = false;
+    bool icy_ = false;
+    bool lineOverflow_ = false;
+    bool table_ = false;
+    bool tableDone_ = false;
+    bool ggaAvailable_ = false;
+    uint32_t tableMountCount_ = 0U;
+};
+
+/**
+ * @brief 状态名（控制台/OLED）
+ * @param state: 状态
+ * @retval 静态字符串
+ * @note 纯函数。
+ */
+[[nodiscard]] const char *ntripStateName(NtripState state) noexcept;
+
+/**
+ * @brief 错误名（控制台/OLED）
+ * @param error: 错误
+ * @retval 静态字符串
+ * @note 纯函数。
+ */
+[[nodiscard]] const char *ntripErrorName(NtripError error) noexcept;
+
+} // namespace cellular

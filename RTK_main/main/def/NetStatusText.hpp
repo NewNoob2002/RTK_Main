@@ -35,6 +35,8 @@ namespace app::net_status {
         return "ready";
     case cellular::Phase::kPowerFault:
         return "power-fault"; // 裁决 r5：与报告统一拼写
+    case cellular::Phase::kStandby:
+        return "standby";
     default:
         return "?";
     }

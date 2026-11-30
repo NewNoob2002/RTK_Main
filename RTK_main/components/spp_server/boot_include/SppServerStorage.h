@@ -14,16 +14,16 @@
 extern "C" {
 #endif
 
-/* 发送任务静态栈字节数（与 SppServerPriv.h 一致）。 */
-#define SPP_SERVER_WORKER_STACK_BYTES (2560U)
+/* 发送任务静态栈字节数（与 SppServerPriv.h 一致；ADR-0011 HWM 余 1672 B -> 实占 ~888 B，2048 B 留 56%）。 */
+#define SPP_SERVER_WORKER_STACK_BYTES (2048U)
+/* 产品启动分配的每会话应答环容量。旧调用方可继续外供 2048 B。 */
+#define SPP_SERVER_BOOT_REPLY_CAPACITY (1312U)
 
 typedef struct {
     uint8_t *rx_buf[SPP_SERVER_MAX_SESSIONS];
     size_t rx_buf_bytes[SPP_SERVER_MAX_SESSIONS];
     uint8_t *reply_buf[SPP_SERVER_MAX_SESSIONS];
     size_t reply_buf_bytes[SPP_SERVER_MAX_SESSIONS];
-    uint8_t *stream_buf;
-    size_t stream_buf_bytes;
     uint8_t *merge_buf;
     size_t merge_buf_bytes;
     StackType_t *worker_stack;
@@ -33,6 +33,7 @@ typedef struct {
 /**
  * @brief  绑定启动期外供缓冲区视图（须在 spp_server_init() 之前调用）
  * @param  storage: 缓冲区视图，非 NULL；各项指针非空、长度不小于对应容量
+ * @note   每会话应答环按外供长度运行，最少 SPP_SERVER_BOOT_REPLY_CAPACITY，最多使用 SPP_SERVER_REPLY_CAPACITY 字节。
  * @retval ESP_OK 已绑定
  * @retval ESP_ERR_INVALID_ARG storage 为 NULL、某项为空或长度不足，栈长度非 StackType_t 整数倍或栈未按 4 字节对齐
  * @retval ESP_ERR_INVALID_STATE 已初始化、已请求停止，或发送任务已用另一组缓冲创建

@@ -82,11 +82,11 @@ enum class BootTask : uint8_t {
 
 /** 固件唯一上下文：拥有 BootArena、DataCenter、全部模块实例与执行器控制存储；全零静态初值落入 .bss。 */
 struct AppContext {
-    static constexpr size_t kLinkStackBytes = 4096;
-    static constexpr size_t kNetStackBytes =
-        4096; // B，kNet 执行器静态栈（ADR-0021 §2.2，N1 以高水位复核）
+    // P2 的 Nav + NTRIP 场景在 3072 B 配置下曾只剩 489 B，增加余量覆盖其他命令路径。
+    static constexpr size_t kLinkStackBytes = 3584;
+    static constexpr size_t kNetStackBytes = 3584; // B，kNet 执行器静态栈（N1 HWM 2368 / N2 1696）
 #if RTK_GNSS_ENABLED
-    static constexpr size_t kIoStackBytes = 4096;
+    static constexpr size_t kIoStackBytes = 3584;
 #endif
     static constexpr size_t kModuleCount = 0
 // X-macro 生成计数表达式，函数无法展开注册清单；前导 + 不可单独加括号。
@@ -104,6 +104,7 @@ struct AppContext {
     RadioMode radioMode = RadioMode::kBluetooth; // 启动任务在绑定上下文前写入，随后只读。
     std::optional<RadioReason> radioReason{};
     const board::Profile *boardProfile = nullptr; // 启动任务发布，之后只读。
+    bool psramInitialized = false;                // 启动任务探测，供控制台只读查询。
     std::atomic<BootPhase> bootPhase{};
     std::atomic<uint32_t> bootArrived{};
     std::atomic<uint32_t> bootStopped{};
@@ -133,7 +134,7 @@ struct AppContext {
     ExecutorControlStorage<kModuleCount> linkStorage{};
     rtos::Executor *ioExecutor = nullptr;
     rtos::Executor *netExecutor = nullptr; // 指向 netBlock 内执行器；仅 4G 启用时在 startNet 后非空
-    NetBlock *netBlock = nullptr; // 启动期 boot_alloc 分配（net.enable=1 时），禁用时零静态 RAM
+    NetBlock *netBlock = nullptr;          // 蜂窝板蓝牙模式启动期预留
 #if RTK_GNSS_ENABLED
     ExecutorControlStorage<kModuleCount> ioStorage{};
     RtcmPipe rtcmPipe{};

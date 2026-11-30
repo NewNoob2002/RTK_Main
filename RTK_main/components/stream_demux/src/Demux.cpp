@@ -1,6 +1,6 @@
 // 平台无关的分流引擎；原地回放与输入累积共用调用方提供的缓冲区。
 // feed/abort 由持有该实例的唯一任务调用，回调在调用内同步执行；不阻塞、无堆，ISR 安全。
-#include "demux/Demux.hpp"
+#include "demux/DemuxMeasurement.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -151,6 +151,7 @@ struct Engine {
     /**
      * @brief  把已缓冲字节就地回放给解码器，直到只剩一个待补全的候选（或全部输出完毕）
      * @param  dmx: 目标实例
+     * @param  measurement: 可选的本次 feed 测量输出
      * @param  aborting: 为真时半帧一律进入拒绝路径（abort() 用）
      * @note   start 之前是待合并输出的未知字节；prefix 按 need 递增，避免跳过缓冲区内部的帧尾。
      *         返回时只保留一个尚待补全的候选（或回到空闲）。回调顺序固定：先 onUnknown 再 onFrame；
@@ -158,7 +159,7 @@ struct Engine {
      * @note   不拆（ADR-0013 §2.4）：就地回放状态机，start/prefix/rejectCurrent 与候选、need、stats
      *         交织，拆出需 4 个以上出入参且回调顺序敏感。
      */
-    static void replay(Demux &dmx, bool aborting) noexcept
+    static void replay(Demux &dmx, bool aborting, FeedMeasurement *measurement = nullptr) noexcept
     {
         std::size_t start = 0;
         std::size_t prefix = dmx.len_;
@@ -230,6 +231,10 @@ struct Engine {
                 } else if (step != Step::kReject) {
                     cause = RejectCause::kContract;
                 }
+                if (measurement != nullptr &&
+                    (overflow || ((step == Step::kReject) && (need == kRejectedTooLong)))) {
+                    ++measurement->tooLong;
+                }
                 ++dmx.stats_.decoder[rejected].rejects;
                 dmx.tried_mask_ |= decoderBit(rejected);
                 dmx.active_ = nextDecoder(dmx, buffered[start]);
@@ -249,6 +254,15 @@ struct Engine {
         idle(dmx);
     }
     // NOLINTEND(readability-function-size, readability-function-cognitive-complexity)
+
+    /** @brief 处理输入，复用原分流流程。
+     * @param dmx: 调用方独占的实例。
+     * @param data: 输入数据。
+     * @param measurement: 可选测量输出。
+     * @retval 分流器 feed 结果。
+     * @note 非阻塞，禁止回调重入同一实例。 */
+    static Error feed(Demux &dmx, std::span<const uint8_t> data,
+                      FeedMeasurement *measurement) noexcept;
 };
 
 /**
@@ -298,43 +312,64 @@ Error Demux::init(std::span<const Decoder *const> decoders, std::span<uint8_t> b
     return Error::kOk;
 }
 
-Error Demux::feed(std::span<const uint8_t> data) noexcept
+/** @brief 处理输入并在写入时可选测量。参数与返回值见 Engine 声明。
+ * @param dmx: 分流实例。 @param data: 输入。 @param measurement: 可选诊断值。
+ * @retval 分流器 feed 结果。 */
+Error Engine::feed(Demux &dmx, std::span<const uint8_t> data, FeedMeasurement *measurement) noexcept
 {
-    if (in_callback_) {
+    if (dmx.in_callback_) {
         return Error::kReentry;
     }
-    if (decoder_count_ == 0) {
+    if (dmx.decoder_count_ == 0) {
         return Error::kInvalidArg;
     }
 
     std::size_t offset = 0;
     while (offset < data.size()) {
-        if (active_ == kNoCandidate) {
+        if (dmx.active_ == Demux::kNoCandidate) {
             const std::size_t begin = offset;
-            while (offset < data.size() && first_mask_[data[offset]] == 0U) {
+            while (offset < data.size() && dmx.first_mask_[data[offset]] == 0U) {
                 ++offset;
             }
-            Engine::unknown(*this, data.subspan(begin, offset - begin));
+            Engine::unknown(dmx, data.subspan(begin, offset - begin));
             if (offset == data.size()) {
                 break;
             }
-            std::span{buf_, buf_size_}[0] = data[offset];
-            len_ = 1;
+            std::span{dmx.buf_, dmx.buf_size_}[0] = data[offset];
+            dmx.len_ = 1;
+            if (measurement != nullptr) {
+                measurement->highWater = std::max(measurement->highWater, dmx.len_);
+            }
             ++offset;
-            Engine::replay(*this, false);
+            Engine::replay(dmx, false, measurement);
         } else {
-            const std::size_t count = std::min(data.size() - offset, need_);
-            std::memcpy(std::span{buf_, buf_size_}.subspan(len_).data(),
+            const std::size_t count = std::min(data.size() - offset, dmx.need_);
+            std::memcpy(std::span{dmx.buf_, dmx.buf_size_}.subspan(dmx.len_).data(),
                         data.subspan(offset).data(), count);
-            len_ += count;
-            need_ -= count;
+            dmx.len_ += count;
+            if (measurement != nullptr) {
+                measurement->highWater = std::max(measurement->highWater, dmx.len_);
+            }
+            dmx.need_ -= count;
             offset += count;
-            if (need_ == 0) {
-                Engine::replay(*this, false);
+            if (dmx.need_ == 0) {
+                Engine::replay(dmx, false, measurement);
             }
         }
     }
     return Error::kOk;
+}
+
+/** @brief 喂入数据。 @param data: 输入。 @retval 分流结果。 @note 调用方单线程独占。 */
+Error Demux::feed(std::span<const uint8_t> data) noexcept
+{
+    return Engine::feed(*this, data, nullptr);
+}
+
+Error feedMeasured(Demux &dmx, std::span<const uint8_t> data, FeedMeasurement &measurement) noexcept
+{
+    measurement = {};
+    return Engine::feed(dmx, data, &measurement);
 }
 
 Error Demux::abort() noexcept

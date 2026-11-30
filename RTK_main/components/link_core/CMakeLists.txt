@@ -8,7 +8,7 @@ idf_component_register(
          "services/AlarmService.cpp" "services/PairService.cpp"
          "services/GnssService.cpp" "services/PhoneCompatService.cpp"
     INCLUDE_DIRS "include"
-    PRIV_INCLUDE_DIRS "private_include"
+    PRIV_INCLUDE_DIRS "private_include" "../device_proto/private_include"
     REQUIRES device_proto app_fw)
 
 target_compile_options(${COMPONENT_LIB} PRIVATE

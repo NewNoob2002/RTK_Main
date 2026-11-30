@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #if RTK_GNSS_ENABLED
+#include "DevProtoNavGsv.h"
 #include "core/services/GnssService.hpp"
 #include "data/BaseRtcmRing.hpp"
 #include "fw/FanoutRing.hpp"
@@ -40,6 +41,7 @@
 
 namespace app {
 struct AppContext;
+struct GnssStatus;
 struct ModuleTestAccess;
 /** 链路模块（kLink 执行器）：SPP 事件、分流器、路由与统计的唯一所有者；仅链路任务使用。 */
 class BtLinkModule final {
@@ -191,13 +193,26 @@ private:
     /** @brief 手机 0x08 取消 SN/PN 在途凭据。 @param ctx: BtLinkModule 指针。 */
     static void onCancelSnPn(void *ctx) noexcept;
 #if RTK_GNSS_ENABLED
-    /** @brief 手机 0x0A Nav 读取最近单句 GSV 原文。 @param ctx: BtLinkModule 指针。 @param[out] dst: 输出缓冲。 @retval 有效字节数。 */
+    /** @brief 手机 0x0A Nav 将最近的卫星表快照编码为 GSV。 @param ctx: BtLinkModule 指针。 @param[out] dst: 输出缓冲。 @retval 有效字节数，缺快照时为 0。 @note 仅链路任务，非 ISR。 */
     [[nodiscard]] static size_t onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) noexcept;
 #endif
+    /** @brief 轮询组写。 @param ctx: 模块。 @retval 保存结果，尚未完成时为空。 */
+    [[nodiscard]] static std::optional<core::PhoneGsmInfo>
+    onReadGsm(const void *ctx, core::GsmReadMode mode) noexcept;
+    [[nodiscard]] static bool onSetGsm(void *ctx, std::span<const uint8_t> raw, bool nav) noexcept;
+    [[nodiscard]] static std::optional<bool> onGsmResult(const void *ctx) noexcept;
+    static void onCancelGsm(void *ctx) noexcept;
+    static std::optional<bool> onNtripResult(const void *ctx) noexcept;
+    /** @brief 取消组写等待。 @param ctx: 模块。 */
+    static void onCancelNtrip(void *ctx) noexcept;
+    /** @brief 请求刷新并返回当前表缓存。 @param ctx: 模块。 @param[out] out: 应答。 @retval 长度。 */
+    static size_t onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept;
+    static size_t pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept;
+    static void cancelNtripMounts(void *ctx) noexcept;
     /** @brief 手机 0x12 读取 NTRIP 配置。 @param ctx: BtLinkModule 指针。 @retval 112 B 配置块。 */
     [[nodiscard]] static core::PhoneNtripConfig onReadNtrip(const void *ctx) noexcept;
-    /** @brief 手机 0x12 保存 NTRIP 配置。 @param ctx: BtLinkModule 指针。 @param cfg: 112 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 */
-    [[nodiscard]] static bool onSetNtrip(void *ctx, const core::PhoneNtripConfig &cfg,
+    /** @brief 手机 0x12 投递配置组。 @param ctx: BtLinkModule 指针。 @param raw: 112 B 配置块。 @param nowMs: 单调毫秒。 @retval true 已登记。 */
+    [[nodiscard]] static bool onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw,
                                          uint32_t nowMs) noexcept;
     /** @brief 手机 0x32 Nav 读取 JSON 服务器配置。 @param ctx: BtLinkModule 指针。 @retval 42 B 配置块。 */
     [[nodiscard]] static core::PhoneJsonServerConfig onReadJsonServer(const void *ctx) noexcept;
@@ -389,6 +404,9 @@ private:
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
      */
     void syncStream() noexcept;
+#if RTK_GNSS_ENABLED
+    [[nodiscard]] bool streamNeedsSync() const noexcept;
+#endif
     /**
      * @brief 发布链路、会话、报警与统计快照（每轮一次，顺序固定）
      * @param nowMs: 本次快照时间
@@ -433,6 +451,7 @@ private:
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
      */
     void syncGnssInfo(uint32_t nowMs) noexcept;
+    void syncGnssOutput(const GnssStatus &status) noexcept;
     /**
      * @brief 把 GNSS 流绑定会话标记为待重绑并清零默认直传与显式订阅
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
@@ -446,7 +465,7 @@ private:
     [[nodiscard]] uint32_t effectiveSupportedMask() const noexcept;
     /**
      * @brief 汇总默认直传与显式订阅位图并同步到 App 环与跨任务订阅状态
-     * @note 仅 kLink，非 ISR，不阻塞；仅在有效掩码变化时调用 gnssAppRing.setMask。
+     * @note 仅 kLink，非 ISR，不阻塞；更新读者周期与掩码。
      */
     void applyGnssStreamMask() noexcept;
     /**
@@ -468,20 +487,15 @@ private:
      * @note 仅 kLink，非 ISR，不阻塞。
      */
     void recheckPhoneSessionRole(core::SessionHandle handle) noexcept;
-    /**
-     * @brief 把 App 环记录提交给当前手机会话
-     * @retval true 本轮已处理满预算，可能仍有记录
-     * @retval false 无会话、读者或记录，或发送背压/提交失败
-     * @note 仅 kLink，非 ISR，不阻塞；发送失败取消当前租约，保留待发记录。
-     */
-    [[nodiscard]] bool drainGnssStream() noexcept;
-    /**
-     * @brief 从 BaseRtcmRing 弹出基站 RTCM3 帧并经 PHONE 流通道下发；失败丢整帧并计数。
-     * @retval true 本轮达到批量上限，可能仍有待发帧
-     * @retval false 环空或无有效 PHONE 会话
-     * @note 仅 kLink，非 ISR，不阻塞。
-     */
-    [[nodiscard]] bool drainBaseRtcm() noexcept;
+    static constexpr size_t kGnssRouteTables = 3U;
+    [[nodiscard]] std::array<core::RouteTable, kGnssRouteTables>
+    gnssRoutes(core::services::GnssService &service) noexcept;
+    static core::DispatchResult onSatsRequest(void *context, const proto::FrameView &frame,
+                                              uint32_t nowMs, core::Reply &reply) noexcept;
+    static void onGnssReady(void *context) noexcept;
+    static void copyGnssChunk(const fw::FanoutView &view, std::span<uint8_t> dst,
+                              size_t offset) noexcept;
+    static size_t onPhonePull(void *context, uint8_t *dst, size_t cap) noexcept;
     /**
      * @brief 读取一次 GNSS 最新语句查询
      * @param ctx: BtLinkModule 实例
@@ -568,17 +582,26 @@ private:
     uint8_t gnss_reader_id_ = 0U;
     bool gnss_reader_attached_ = false;
     core::SessionHandle phone_session_handle_ = 0U;
+    uint32_t phone_session_epoch_ = 0U;
+    uint32_t stream_session_epoch_ = 0U;
+    bool stream_lifecycle_changed_ = false;
     bool gnss_default_push_ = false;
     bool gnss_explicit_sub_ = false;
     bool gnss_supported_known_ = false;
     uint32_t gnss_supported_mask_ = 0U;
     uint32_t gnss_applied_mask_ = 0U;
-    // App 环单条记录上限；单段连续提交至 SPP TX.stream。
-    static constexpr size_t kGnssStreamMaxRecord = kGnssAppRingBytes - fw::kFanoutTypedHeaderBytes;
+    std::array<uint32_t, ::gnss::kOutputMsgCount> gnss_module_periods_{};
+    fw::FanoutView pull_view_{}; // 仅 spp_worker 在已登记的发送轮内访问。
+    size_t pull_offset_ = 0U;
+    size_t pull_size_ = 0U;
 #endif
     core::services::PhoneCompatService phone_compat_{};
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
     mutable settings::Ticket height_ticket_{};
+    mutable settings::Ticket ntrip_ticket_{};
+    mutable settings::Ticket gsm_ticket_{};
+    uint32_t table_ticket_ = 0U;
+    uint8_t table_waiters_ = 0U;
     mutable settings::Ticket ppp_ticket_{};
     mutable settings::Ticket sat_ticket_{};
     mutable settings::Ticket snpn_ticket_{};
@@ -606,9 +629,13 @@ private:
     uint32_t gnss_status_version_ = 0;
     uint32_t gnss_sn_version_ = 0U;
     std::optional<::gnss::Fix> cached_gnss_fix_{};
-    uint32_t base_rtcm_tx_drop_ = 0U;
+    std::atomic<uint32_t> base_rtcm_frames_{0U};
+    std::atomic<uint32_t> base_rtcm_bytes_{0U};
+    uint32_t base_rtcm_frames_base_ = 0U;
+    uint32_t base_rtcm_bytes_base_ = 0U;
     uint32_t base_rtcm_ring_drop_base_ = 0U;
-    std::array<uint8_t, data::BaseRtcmRing::kMaxFrameBytes> base_rtcm_scratch_{};
+    // kLink 同步组装 0x0A 与基站 RTCM，SPP 提交返回前已复制整帧。
+    std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> tx_frame_scratch_{};
 #endif
 };
 /**

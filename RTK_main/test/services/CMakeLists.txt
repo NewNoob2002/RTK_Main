@@ -163,7 +163,7 @@ target_include_directories(link_svc PUBLIC
     ${DEV_PROTO_DIR}/include
     ${LINK_CORE_DIR}/include)
 target_include_directories(link_svc PRIVATE
-    ${LINK_CORE_DIR}/private_include
+    ${LINK_CORE_DIR}/private_include ${DEV_PROTO_DIR}/private_include
     # 仅使用构建目录中适配后的 golden 头。
     ${REF_GOLDEN})
 target_link_libraries(link_svc PUBLIC dev_proto_c)

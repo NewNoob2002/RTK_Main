@@ -4,6 +4,7 @@
 #include "app/PowerRequests.hpp"
 #include "AppContext.hpp"
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cinttypes>
 #include <cstring>
@@ -301,6 +302,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.phoneHeight.write(phone_height_);
     ctx().data.phonePn.write(phone_pn_);
     publishNetConfig();
+    loadNtripConfig();
     initialized_ = true;
     status_.btPairNext = bt_pair_next_;
     ctx().data.storeStatus.write(status_);
@@ -331,6 +333,7 @@ bool StorageModule::poll(uint32_t /*nowMs*/) noexcept
     }
     pollPhoneBlobs(rtos::nowMs());
     const uint32_t now = rtos::nowMs();
+    pollNetEnable(now);
     if (!pending_ || (!powerSave_ && now - changed_ms_ < kDebounceMs) ||
         (attempted_ && now - attempt_ms_ < retry_ms_)) {
         return false;
@@ -422,17 +425,6 @@ fw::Result StorageModule::loadPhonePn(void *, std::span<const uint8_t> in) noexc
     std::copy(in.begin(), in.end(), storage.phone_pn_.begin());
     storage.phone_pn_state_.known = true;
     appContext().data.phonePn.write(storage.phone_pn_);
-    return fw::Result::kOk;
-}
-
-fw::Result StorageModule::loadPhoneNtrip(void *, std::span<const uint8_t> in) noexcept
-{
-    if (in.size() != core::kPhoneNtripBytes) {
-        return fw::Result::kInvalidArg;
-    }
-    auto &storage = appContext().storage;
-    std::copy(in.begin(), in.end(), storage.phone_ntrip_.begin());
-    storage.phone_ntrip_state_.known = true;
     return fw::Result::kOk;
 }
 
@@ -540,7 +532,6 @@ void StorageModule::pollPhoneBlobs(uint32_t nowMs) noexcept
     pollPhoneBlob(store::kPhoneHeightKey, phone_height_, phone_height_state_, nowMs,
                   "antenna height");
     pollPhoneBlob(store::kPhonePnKey, phone_pn_, phone_pn_state_, nowMs, "pn");
-    pollPhoneBlob(store::kPhoneNtripKey, phone_ntrip_, phone_ntrip_state_, nowMs, "ntrip");
     pollPhoneBlob(store::kPhoneJsonSrvKey, phone_json_srv_, phone_json_srv_state_, nowMs,
                   "json server");
     pollPhoneBlob(store::kPhoneTbKey, phone_tb_, phone_tb_state_, nowMs, "thingsboard");
@@ -563,11 +554,6 @@ core::PhoneSnPn StorageModule::phoneSnPn() const noexcept
     std::copy(phone_pn_.begin(), phone_pn_.end(),
               std::span<uint8_t>{out}.subspan(core::kPhoneSnBytes).begin());
     return out;
-}
-
-bool StorageModule::setPhoneNtrip(const core::PhoneNtripConfig &cfg, uint32_t nowMs) noexcept
-{
-    return setPhoneBlob(phone_ntrip_, phone_ntrip_state_, cfg, nowMs);
 }
 
 bool StorageModule::setPhoneJsonServer(const core::PhoneJsonServerConfig &cfg,
@@ -597,7 +583,7 @@ esp_err_t StorageModule::flushWhitelist(uint32_t nowMs) noexcept
 bool StorageModule::hasPendingWrites() const noexcept
 {
     return pending_ || phone_height_state_.pending || phone_pn_state_.pending ||
-           phone_ntrip_state_.pending || phone_json_srv_state_.pending || phone_tb_state_.pending;
+           phone_json_srv_state_.pending || phone_tb_state_.pending;
 }
 
 void StorageModule::expeditePendingWrites() noexcept
@@ -606,7 +592,6 @@ void StorageModule::expeditePendingWrites() noexcept
     attempted_ = false;
     phone_height_state_.retryMs = 0U;
     phone_pn_state_.retryMs = 0U;
-    phone_ntrip_state_.retryMs = 0U;
     phone_json_srv_state_.retryMs = 0U;
     phone_tb_state_.retryMs = 0U;
 }
@@ -640,9 +625,6 @@ void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
     if (phone_pn_state_.pending) {
         appendItem("phone.pn");
     }
-    if (phone_ntrip_state_.pending) {
-        appendItem("phone.ntrip");
-    }
     if (phone_json_srv_state_.pending) {
         appendItem("phone.json_srv");
     }
@@ -656,13 +638,7 @@ void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
 
 void StorageModule::publishSettingsSn() noexcept
 {
-    settings::Value value{.kind = settings::ValueKind::kString};
-    const auto serial = sn();
-    const size_t len = std::min(serial.size(), value.text.size());
-    std::copy_n(serial.begin(), len, value.text.begin());
-    // SN 有效字符数最多 16，能够无损转换。
-    value.textLen = static_cast<uint8_t>(len);
-    ctx().data.settingsSn.write(value);
+    ctx().data.settingsSn.write(sn_);
 }
 
 void StorageModule::saveSn(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -821,6 +797,135 @@ void StorageModule::setHeightCmd(const fw::Command &cmd, fw::CommandResult &resu
     result.status = fw::Result::kOk;
 }
 
+namespace {
+
+/** 字节格式，各字段以固定宽度落盘，端口小端。 */
+struct NtripRecord {
+    std::array<char, cellular::kNtripHostBytes> host;
+    std::array<char, cellular::kNtripNameBytes> mount;
+    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> user;
+    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> pass;
+    uint8_t portLo;
+    uint8_t portHi;
+    uint8_t enable;
+    uint8_t interval;
+    uint8_t source;
+};
+
+constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
+                                       .key = "ntrip_v1",
+                                       .type = fw::StoreType::kBlob,
+                                       .maxSize = sizeof(NtripRecord),
+                                       .help = "NTRIP settings"};
+
+/** @brief 保存完整记录，以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 */
+esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
+{
+    const NtripRecord record{cfg.host,
+                             cfg.mount,
+                             cfg.user,
+                             cfg.pass,
+                             static_cast<uint8_t>(cfg.port & 255U),
+                             static_cast<uint8_t>(cfg.port >> 8U),
+                             static_cast<uint8_t>(cfg.enable),
+                             cfg.ggaIntervalS,
+                             static_cast<uint8_t>(cfg.source)};
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(NtripRecord)>>(record);
+    return store::writeBlob(kNtripRecordKey, raw);
+}
+
+} // namespace
+
+void StorageModule::loadNtripConfig() noexcept
+{
+    if (!ctx().data.netConfig.read().available || !ctx().bootConfig.userNvsReady ||
+        ctx().bootConfig.safeDefaults) {
+        return;
+    }
+    cellular::NtripConfig cfg{};
+    std::array<uint8_t, sizeof(NtripRecord)> raw{};
+    size_t used = 0U;
+    const auto error = store::readBlob(kNtripRecordKey, raw, used);
+    if (error == ESP_OK && used == raw.size()) {
+        const auto record = std::bit_cast<NtripRecord>(raw);
+        if (record.enable > 1U || record.interval > cellular::kNtripMaxGgaSeconds ||
+            record.source > 2U || (record.portLo == 0U && record.portHi == 0U) ||
+            record.host.back() != '\0' || record.mount.back() != '\0' ||
+            record.user.back() != '\0' || record.pass.back() != '\0') {
+            return;
+        }
+        cfg = {.enable = record.enable != 0U,
+               .host = record.host,
+               .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
+               .mount = record.mount,
+               .user = record.user,
+               .pass = record.pass,
+               .ggaIntervalS = record.interval,
+               .source = static_cast<cellular::RtcmSourceMode>(record.source)};
+    } else if (error == ESP_ERR_NVS_NOT_FOUND) {
+        core::PhoneNtripConfig legacy{};
+        if (store::readBlob(store::kPhoneNtripKey, legacy, used) != ESP_OK ||
+            used != legacy.size() ||
+            cellular::decodeNtripPhoneConfig(legacy, cfg) != cellular::NtripPhoneError::kOk ||
+            saveNtrip(cfg) != ESP_OK) {
+            return; // 原始记录保持，下次启动可重试。
+        }
+    } else {
+        return;
+    }
+    ctx().data.ntripConfig.write(cfg);
+}
+
+void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    auto &data = ctx().data;
+    if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults ||
+        !data.netConfig.read().available || cmd.argLen != sizeof(uint32_t)) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    uint32_t token = 0U;
+    std::memcpy(&token, cmd.args.data(), sizeof(token));
+    const auto patch = data.ntripPatch.read();
+    if (token == 0U || token != patch.token ||
+        token != data.ntripToken.load(std::memory_order_acquire)) {
+        result.status = fw::Result::kTimeout;
+        return;
+    }
+    auto cfg = data.ntripConfig.read();
+    const auto &value = patch.value;
+    if ((patch.mask & 1U) != 0U) {
+        cfg.enable = value.enable;
+    }
+    if ((patch.mask & 2U) != 0U) {
+        cfg.host = value.host;
+    }
+    if ((patch.mask & 4U) != 0U) {
+        cfg.port = value.port;
+    }
+    if ((patch.mask & 8U) != 0U) {
+        cfg.mount = value.mount;
+    }
+    if ((patch.mask & 16U) != 0U) {
+        cfg.user = value.user;
+    }
+    if ((patch.mask & 32U) != 0U) {
+        cfg.pass = value.pass;
+    }
+    if ((patch.mask & 64U) != 0U) {
+        cfg.ggaIntervalS = value.ggaIntervalS;
+    }
+    if ((patch.mask & 128U) != 0U) {
+        cfg.source = value.source;
+    }
+    if (saveNtrip(cfg) != ESP_OK) {
+        result.status = fw::Result::kIoError;
+        return;
+    }
+    data.ntripConfig.write(cfg);
+    result.status = fw::Result::kOk;
+}
+
 /**
  * @brief 由当前 NVS 配置重建并发布 net.* 视图到 DataCenter
  * @note 仅 kStorage 执行器任务（含 init）调用；不分配堆。
@@ -828,20 +933,128 @@ void StorageModule::setHeightCmd(const fw::Command &cmd, fw::CommandResult &resu
 void StorageModule::publishNetConfig() noexcept
 {
     net_view_ = NetConfigView{};
-    if (!board::hasFeature(board::current(), board::Feature::kCellular)) {
-        ctx().data.netConfig.write(net_view_);
+    net_view_.available = board::hasFeature(board::current(), board::Feature::kCellular);
+    ApnConfig apn{};
+    if (ctx().bootConfig.userNvsReady && !ctx().bootConfig.safeDefaults) {
+        net_view_.enable = net_store::loadEnable();
+        net_store::loadApn(apn);
+    }
+    publishApn(apn);
+}
+
+/** @brief 发布已保存的 APN 和公开视图。 @param apn: 已提交设置。 @note 仅 kLink。 */
+void StorageModule::publishApn(const ApnConfig &apn) noexcept
+{
+    net_view_.apn = apn.apn;
+    net_view_.user = apn.user;
+    net_view_.passSet = apn.pass[0] != '\0';
+    net_view_.auth = apn.auth == kAutoApnAuth ? (apn.user[0] == '\0' ? 0U : 1U) : apn.auth;
+    ctx().data.apnConfig.write(apn);
+    ctx().data.netConfig.write(net_view_);
+}
+
+/** @brief 合并并一次提交 APN。 @param patch: 待写字段。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::commitApn(const ApnPatch &patch) noexcept
+{
+    auto apn = ctx().data.apnConfig.read();
+    if ((patch.mask & 1U) != 0U) {
+        apn.apn = patch.value.apn;
+    }
+    if ((patch.mask & 2U) != 0U) {
+        apn.user = patch.value.user;
+    }
+    if ((patch.mask & 4U) != 0U) {
+        apn.pass = patch.value.pass;
+    }
+    if ((patch.mask & 8U) != 0U) {
+        apn.auth = patch.value.auth;
+    }
+    apn.configured = true;
+    if (net_store::saveApn(apn) != ESP_OK) {
+        return fw::Result::kIoError;
+    }
+    if (net_view_.enableToken != 0U) {
+        renewEnableToken();
+    }
+    publishApn(apn);
+    return fw::Result::kOk;
+}
+
+/** @brief 校验 APN 事务凭据。 @param cmd: 携带凭据的命令。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
+{
+    if (cmd.argLen != sizeof(uint32_t)) {
+        return fw::Result::kInvalidArg;
+    }
+    uint32_t token = 0U;
+    std::memcpy(&token, cmd.args.data(), sizeof(token));
+    auto &data = ctx().data;
+    const auto patch = data.apnPatch.read();
+    if (token == 0U || token != patch.token ||
+        token != data.ntripToken.load(std::memory_order_acquire)) {
+        return fw::Result::kTimeout;
+    }
+    if (patch.hasEnable && !patch.enable) {
+        const bool navStandby = token == data.navDisableToken;
+        data.navDisableToken = 0U;
+        return setNetEnable(false, navStandby);
+    }
+    const auto result = commitApn(patch);
+    return fw::isOk(result) && patch.hasEnable ? setNetEnable(true) : result;
+}
+
+/** @brief 为待确认启用分配新凭据，拒收旧 APN 或已取消请求的 Ready。 @note 仅 kLink。 */
+void StorageModule::renewEnableToken() noexcept
+{
+    ++enable_seq_;
+    if (enable_seq_ == 0U) {
+        ++enable_seq_;
+    }
+    net_view_.enableToken = enable_seq_;
+    enable_write_failed_ = false;
+}
+
+/** @brief 设置运行期开关，开启等待 Ready，关闭先持久化。 @param enable: 请求状态。 @param navStandby: Nav 关闭后允许待机。 @retval 操作结果。 @note 仅 kLink。 */
+fw::Result StorageModule::setNetEnable(bool enable, bool navStandby) noexcept
+{
+    if (!enable && net_store::saveEnable(false) != ESP_OK) {
+        return fw::Result::kIoError;
+    }
+    if (enable && !net_view_.enable) {
+        renewEnableToken();
+    } else if (!enable) {
+        net_view_.enableToken = 0U;
+    }
+    net_view_.enable = enable;
+    net_view_.navProbeAllowed = navStandby;
+    ++net_view_.enableRevision;
+    auto &data = ctx().data;
+    data.netConfig.write(net_view_);
+    data.configRev.fetch_add(1U, std::memory_order_release);
+    data.uiEvents.notifyWake();
+    return fw::Result::kOk;
+}
+
+/** @brief 持久化 kNet 已确认的启用请求，写入失败限频重试。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+void StorageModule::pollNetEnable(uint32_t nowMs) noexcept
+{
+    constexpr uint32_t kRetryMs = 5000U;
+    auto &data = ctx().data;
+    if (net_view_.enableToken == 0U ||
+        data.netReadyToken.load(std::memory_order_acquire) != net_view_.enableToken ||
+        (enable_write_failed_ && nowMs - enable_retry_ms_ < kRetryMs)) {
         return;
     }
-    net_view_.available = true;
-    if (ctx().bootConfig.userNvsReady && !ctx().bootConfig.safeDefaults) {
-        net_store::Saved saved;
-        net_store::load(saved);
-        net_view_.enable = saved.enable;
-        net_view_.passSet = saved.pass[0] != '\0';
-        net_view_.apn = saved.apn;
-        net_view_.user = saved.user;
+    if (net_store::saveEnable(true) != ESP_OK) {
+        enable_write_failed_ = true;
+        enable_retry_ms_ = nowMs;
+        FW_LOGW(fw::TraceCat::kSys, "net: enable persistence failed");
+        return;
     }
-    ctx().data.netConfig.write(net_view_);
+    net_view_.enableToken = 0U;
+    data.netConfig.write(net_view_);
+    data.configRev.fetch_add(1U, std::memory_order_release);
+    data.uiEvents.notifyWake();
 }
 
 void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -855,51 +1068,33 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
         result.status = fw::Result::kInvalidState;
         return;
     }
-    const bool wasEnabled = net_view_.enable;
     const auto verbId = static_cast<StorageVerb>(cmd.verb);
+    if (verbId == StorageVerb::kSetApnGroup) {
+        result.status = applyApnGroup(cmd);
+        return;
+    }
     if (verbId == StorageVerb::kSetNetEnable) {
         if (cmd.argLen != 1U || cmd.args[0] > 1U) {
             result.status = fw::Result::kInvalidArg;
             return;
         }
-        const bool enable = cmd.args[0] != 0U;
-        // 先提交 NVS，成功后才更新视图并递增 configRev；失败时 RAM 视图保持旧值。
-        if (net_store::saveEnable(enable) != ESP_OK) {
-            result.status = fw::Result::kIoError;
-            return;
-        }
-        net_view_.enable = enable;
-    } else {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图
-        const std::string_view text(reinterpret_cast<const char *>(cmd.args.data()),
-                                    std::min<size_t>(cmd.argLen, cmd.args.size()));
-        if (!net_store::validText(text)) {
-            result.status = fw::Result::kInvalidArg;
-            return;
-        }
-        const auto key = (verbId == StorageVerb::kSetNetApn)    ? net_store::TextKey::kApn
-                         : (verbId == StorageVerb::kSetNetUser) ? net_store::TextKey::kUser
-                                                                : net_store::TextKey::kPass;
-        if (net_store::saveText(key, text) != ESP_OK) {
-            result.status = fw::Result::kIoError;
-            return;
-        }
-        net_store::Field field{};
-        std::copy(text.begin(), text.end(), field.begin());
-        if (key == net_store::TextKey::kApn) {
-            net_view_.apn = field;
-        } else if (key == net_store::TextKey::kUser) {
-            net_view_.user = field;
-        } else {
-            net_view_.passSet = !text.empty();
-        }
+        result.status = setNetEnable(cmd.args[0] != 0U);
+        return;
     }
-    net_view_.restartPending = true;
-    ctx().data.netConfig.write(net_view_);
-    if (wasEnabled != net_view_.enable) {
-        ctx().data.uiEvents.notifyWake();
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图。
+    const std::string_view text(reinterpret_cast<const char *>(cmd.args.data()), cmd.argLen);
+    if (!net_store::validText(text)) {
+        result.status = fw::Result::kInvalidArg;
+        return;
     }
-    result.status = fw::Result::kOk;
+    ApnPatch patch{};
+    const auto index =
+        static_cast<unsigned>(verbId) - static_cast<unsigned>(StorageVerb::kSetNetApn);
+    // 此分支只由三个连续的文本设置动词进入，索引 0..2。
+    const std::array targets{&patch.value.apn, &patch.value.user, &patch.value.pass};
+    std::copy(text.begin(), text.end(), targets[index]->begin());
+    patch.mask = static_cast<uint8_t>(1U << index);
+    result.status = commitApn(patch);
 }
 
 void StorageModule::setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -993,11 +1188,21 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
         eraseForReset(cmd, result);
         return;
     }
-    // verb 来源为 uint8_t，与 StorageVerb 底层类型相同；未知动词由 default 拒绝。
-    switch (static_cast<StorageVerb>(cmd.verb)) {
-    case StorageVerb::kSaveSn:
+    if (cmd.verb == verb(StorageVerb::kSaveSn)) {
         saveSn(cmd, result);
         return;
+    }
+    dispatchSetting(cmd, result);
+    if (fw::isOk(result.status)) {
+        ctx().data.configRev.fetch_add(1U, std::memory_order_release);
+    }
+}
+
+/** @brief 执行设置命令。 @param cmd: 已校验参数长度的命令。 @param[out] result: 命令结果。 @note 仅 kLink。 */
+void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    // verb 来源为 uint8_t，与 StorageVerb 底层类型相同；未知动词由 default 拒绝。
+    switch (static_cast<StorageVerb>(cmd.verb)) {
     case StorageVerb::kWhitelistAdd:
         editWhitelistCmd(cmd, true, result);
         break;
@@ -1013,18 +1218,19 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
+    case StorageVerb::kSetNtripGroup:
+        setNtripGroupCmd(cmd, result);
+        break;
     case StorageVerb::kSetNetEnable:
     case StorageVerb::kSetNetApn:
     case StorageVerb::kSetNetUser:
     case StorageVerb::kSetNetPass:
+    case StorageVerb::kSetApnGroup:
         setNetCmd(cmd, result);
         break;
     default:
         result.status = fw::Result::kInvalidArg;
         break;
-    }
-    if (fw::isOk(result.status)) {
-        ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
 }
 

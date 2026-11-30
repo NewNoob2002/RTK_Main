@@ -95,12 +95,11 @@ size_t spp_server_read(uint32_t handle, uint8_t *buf, size_t size);
  */
 esp_err_t spp_server_write(uint32_t handle, const uint8_t *data, size_t len, uint32_t timeout_ms);
 
-#define SPP_SERVER_REPLY_CAPACITY  (2048U)
-#define SPP_SERVER_REPLY_RESERVE   (280U)
-#define SPP_SERVER_STREAM_CAPACITY (4096U)
-#define SPP_SERVER_MERGE_CAPACITY  (1024U)
-#define SPP_SERVER_INFLIGHT_MAX    (4U)
-#define SPP_SERVER_PUSH_CAPACITY   (40U)
+#define SPP_SERVER_REPLY_CAPACITY (2048U)
+#define SPP_SERVER_REPLY_RESERVE  (280U)
+#define SPP_SERVER_MERGE_CAPACITY (1024U)
+#define SPP_SERVER_INFLIGHT_MAX   (4U)
+#define SPP_SERVER_PUSH_CAPACITY  (40U)
 
 /** 不透明预留凭证；同一链路任务持有至 commit/cancel，不得跨会话重用。 */
 typedef struct {
@@ -147,7 +146,7 @@ esp_err_t spp_server_reply_reserve(uint32_t handle, spp_server_tx_token_t *token
  * @retval ESP_ERR_INVALID_ARG token/data 为 NULL、len 为 0 或超过凭证容量
  * @retval ESP_ERR_INVALID_STATE 凭证已失效（会话关闭、槽复用）或该环正在复制
  * @note   只允许链路任务、非 ISR；复制在锁外（≤280 B），复制期间 users 阻止槽回收
- * @note   发布前更新句末标记，发送任务不会看到半句；失败时预留不自动释放，由调用者 cancel
+ * @note   整条复制后发布；失败时预留不自动释放，由调用者 cancel
  */
 esp_err_t spp_server_tx_commit(const spp_server_tx_token_t *token, const uint8_t *data, size_t len);
 
@@ -173,29 +172,28 @@ esp_err_t spp_server_tx_commit2(const spp_server_tx_token_t *token, const uint8_
  */
 void spp_server_tx_cancel(const spp_server_tx_token_t *token);
 /**
- * @brief  维护唯一 stream 所有者：手机侧由角色所有者绑定，解绑后不再接纳流数据
- * @param  handle: 会话句柄
- * @param  phone: true 请求绑定为 PHONE 流所有者，false 释放本会话的所有权
- * @retval ESP_OK 已绑定、已解绑，或本就不是所有者（无操作）
- * @retval ESP_ERR_NOT_FOUND 句柄无对应会话
- * @retval ESP_ERR_TIMEOUT 已有其他句柄持有所有权（仅 phone=true 路径）
- * @note   只允许链路任务、非 ISR；不阻塞；解绑只置位并回收已发布数据，在途复制由 users 保护
+ * @brief PHONE worker 拉取一条记录的回调。仅任务上下文，不阻塞。
+ * @param ctx: 注册时提供的上下文。
+ * @param dst: merge 目标。NULL 表示探测，且 cap=0 时取消当前记录。
+ * @param cap: 探测时为全部空闲在途槽的总预算，复制时为当前块的精确长度。
+ * @retval 探测时返回整条长度（不够预算时返回 0，不能保留租约）。
+ * @retval 复制时返回 cap，最后一块消费记录。无可用数据或取消时返回 0。
  */
-esp_err_t spp_server_stream_bind(uint32_t handle, bool phone);
+typedef size_t (*spp_server_pull_fn)(void *ctx, uint8_t *dst, size_t cap);
 
 /**
- * @brief  为一条完整流句预留发射空间（最大 SPP_SERVER_STREAM_CAPACITY）
- * @param  handle: 会话句柄
- * @param  len: 整句字节数，须大于 0 且不超过 SPP_SERVER_STREAM_CAPACITY
- * @param[out] token: 预留凭证；失败时内容未定义
- * @retval ESP_OK 预留成功
- * @retval ESP_ERR_INVALID_ARG token 为 NULL、len 为 0 或超过 4096
- * @retval ESP_ERR_INVALID_STATE 驱动未初始化、调用者不是流所有者或流正在解绑
- * @retval ESP_ERR_NOT_FOUND 句柄无对应会话
- * @retval ESP_ERR_TIMEOUT 断开中、正在复制、已有未提交预留或空闲不足（零接纳）
- * @note   只允许链路任务、非 ISR；整句一次预留，发送任务只在句末插入应答
+ * @brief 在唯一 PHONE 会话登记或清除输出源。kLink 调用，非阻塞，非 ISR。
+ * @param handle: PHONE 句柄。
+ * @param pull: 拉取回调，NULL 禁止开始新拉取。
+ * @param ctx: 上下文，须保持有效直到解绑成功或返回 NOT_FOUND。
+ * @retval ESP_OK 已登记，或已解绑且旧回调结束。
+ * @retval ESP_ERR_NOT_FOUND 无对应会话及在途回调。
+ * @retval ESP_ERR_TIMEOUT 上一个源仍登记或正在拉取，下一轮重试。
  */
-esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_token_t *token);
+esp_err_t spp_server_set_pull(uint32_t handle, spp_server_pull_fn pull, void *ctx);
+
+/** @brief 通知 worker 有新的源数据。任务安全，非阻塞，非 ISR。 */
+void spp_server_pull_wake(void);
 
 /**
  * @brief  用最新一帧覆盖会话的 PUSH 邮箱

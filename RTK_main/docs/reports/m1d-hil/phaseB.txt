@@ -1,0 +1,120 @@
+### sys info
+sys info
+[sys]
+  version        V3.1.0
+  idf            v6.1
+  chip           ESP32 rev 3.1 (2 cores)
+  bt_mac         3C:8A:1F:C3:F5:12
+  sn             1826M0056
+  bt_name        P2-1826M0056
+  uptime         37377 ms (37 s)
+  reset_reason   software
+OK
+console>  
+### net status
+net status
+[net]
+  config         enable=1 apn="ctnet" user=empty pass=empty auth=0
+  phase          ready
+  sim            
+  iccid          n/a
+  csq            22
+  reg            home
+  pdp            up
+  ip             10.75.138.172
+  link           baud=460800 channel=ok
+  recovery       level=L0 count=0 backoff_ms=0
+  conn0          state=open fails=0 remain_ms=0
+  conn1          state=idle fails=0 remain_ms=0
+  conn2          state=idle fails=0 remain_ms=0
+  recv_dropped   0
+OK
+console>  
+### ntrip status
+ntrip status
+  state          streaming
+  error          --
+  server         47.103.96.216:8080
+  mount          Office
+  password       --
+  rtcm           31301 B / 289 blocks
+  age_ms         250
+OK
+console>  
+### sys heap
+sys heap
+[heap]
+  free           39952 B (39.0 KB)
+  min            36128 B (35.2 KB)
+  largest        34816 B (34.0 KB)
+  internal_budget FAIL (min>=40960 B, largest>=32768 B)
+  internal_budget_source adr0017
+OK
+console>  
+### sys tasks
+sys tasks
+[tasks]
+  link           core=1   prio=10 stack_hwm=2352 B
+  io             core=0   prio=9  stack_hwm=1360 B
+  spp_worker     core=0   prio=5  stack_hwm=1568 B
+  net            core=0   prio=8  stack_hwm=1776 B
+  trace_out      core=0   prio=1  stack_hwm=1024 B
+  oled           core=1   prio=1  stack_hwm=480 B
+  oled_cpu_pct   2.3
+  console        core=0   prio=2  stack_hwm=1440 B
+  BTU_TASK       core=0   prio=20 stack_hwm=2572 B
+  BTC_TASK       core=0   prio=19 stack_hwm=1348 B
+  btController   core=0   prio=23 stack_hwm=2068 B
+  hciT           core=0   prio=22 stack_hwm=1552 B
+  Tmr Svc        not running
+  esp_timer      core=0   prio=22 stack_hwm=2576 B
+  ipc0           core=0   prio=24 stack_hwm=308 B
+  ipc1           core=1   prio=24 stack_hwm=468 B
+  idle0          core=0   prio=0  stack_hwm=688 B
+  idle1          core=1   prio=0  stack_hwm=452 B
+OK
+console>  
+### sys bufs
+sys bufs
+spp.rx.0 cap=4096 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.0 cap=2048 hwm=0 max_reserve=0 no_space=0
+spp.rx.1 cap=4096 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.1 cap=2048 hwm=0 max_reserve=0 no_space=0
+spp.tx.stream.phone cap=4096 hwm=0 max_reserve=0 no_space=0
+spp.tx.merge cap=1024 max_submit=0 inflight_cap=4 inflight=0 peak=0 slot0=0 slot1=0
+gnss.app_ring cap=4096 hwm=0 lag.0=0 full=0 overwritten=0
+gnss.latest cap=1536 slot=256
+  GGA app_max=0 app_oversize=0
+  GGA latest_max=45 latest_oversize=0 query_oversize=0
+  SATSINFOA app_max=0 app_oversize=0
+  SATSINFOA latest_max=0 latest_oversize=0 query_oversize=0
+  HEADINGA app_max=0 app_oversize=0
+  HEADINGA latest_max=0 latest_oversize=0 query_oversize=0
+  GST app_max=0 app_oversize=0
+  GST latest_max=29 latest_oversize=0 query_oversize=0
+  RMC app_max=0 app_oversize=0
+  RMC latest_max=43 latest_oversize=0 query_oversize=0
+  GSA app_max=0 app_oversize=0
+  GSA latest_max=47 latest_oversize=0 query_oversize=0
+  GSV app_max=0 app_oversize=0
+gnss.demux cap=4096 hwm=156 oversize=0 resync=21
+  NMEA max_frame=47
+  UnicoreHash max_frame=156
+  UnicoreBin max_frame=0
+  UBX max_frame=0
+  RTCM3 max_frame=0
+  BESTPOSB max_frame=104
+rtcm.pipe.phone cap=4096 shared_hwm=0 max_write=0 max_frame=0 capacity_drops=0
+rtcm.pipe.ntrip cap=4096 shared_hwm=919 max_write=128 max_frame=357 capacity_drops=0
+BaseRtcmRing cap=4096 hwm=0 max_frame=0 drops=0
+uart.gnss cap=2048 hwm=122 fifo_ovf=0 buffer_full=0
+uart.4g cap=2048 hwm=125 fifo_ovf=0 buffer_full=0
+trace.ring cap_events=128 hwm_events=0 record_bytes=16 full_drops=0 overwritten=0
+log.ring cap=2048 hwm=125 max_record=80 full_drops=0
+heap.phases count=4 sample_ms=50
+  ms=1336 min=45272 free=45276 largest=45056 spp=0 roles=-,- inflight=0 4g=0 ntrip=0 gnss=0 hz=0 applied=00
+  ms=1386 min=44560 free=46616 largest=43008 spp=0 roles=-,- inflight=0 4g=0 ntrip=0 gnss=0 hz=0 applied=00
+  ms=1436 min=43036 free=44492 largest=43008 spp=0 roles=-,- inflight=0 4g=0 ntrip=0 gnss=0 hz=0 applied=00
+  ms=1686 min=36128 free=40336 largest=34816 spp=0 roles=-,- inflight=0 4g=2 ntrip=1 gnss=1 hz=2 applied=00
+OK
+console>  

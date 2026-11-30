@@ -109,7 +109,7 @@ ViewModel makeHealthyVm() noexcept
     vm.satsUsed = 18U;
     vm.hdopX100 = 85U;
     vm.diffAgeDs = 12U;
-    vm.hAccCm = 2U;
+    vm.hAccMm = 20U;
     vm.batteryPct = 85U;
     vm.batteryMv = 4050U;
     vm.usbPresent = true;
@@ -1411,12 +1411,15 @@ void testRebootBannerAndWifiSelfTest() noexcept
 void testHorizontalAccFormatting() noexcept
 {
     std::array<char, 16U> acc{};
-    CHECK(!formatHorizontalAcc(false, 65534U, acc) && acc[0] == '\0');
-    CHECK(!formatHorizontalAcc(true, gnss::kU16Unknown, acc) && acc[0] == '\0');
-    CHECK(formatHorizontalAcc(true, 65534U, acc) && std::string_view{acc.data()} == ">99m");
-    CHECK(formatHorizontalAcc(true, 9999U, acc) && std::string_view{acc.data()} == ">99m");
-    CHECK(formatHorizontalAcc(true, 9998U, acc) && std::string_view{acc.data()} == "99.98m");
-    CHECK(formatHorizontalAcc(true, 2U, acc) && std::string_view{acc.data()} == "0.02m");
+    CHECK(!formatHorizontalAcc(false, 655340U, acc) && acc[0] == '\0');
+    CHECK(!formatHorizontalAcc(true, app::data::kUnknownHAccMm, acc) && acc[0] == '\0');
+    CHECK(formatHorizontalAcc(true, 655340U, acc) && std::string_view{acc.data()} == ">99m");
+    CHECK(formatHorizontalAcc(true, 99990U, acc) && std::string_view{acc.data()} == ">99m");
+    CHECK(formatHorizontalAcc(true, 99980U, acc) && std::string_view{acc.data()} == "99.98m");
+    CHECK(formatHorizontalAcc(true, 0U, acc) && std::string_view{acc.data()} == "0.00m");
+    CHECK(formatHorizontalAcc(true, 1U, acc) && std::string_view{acc.data()} == "0.01m");
+    CHECK(formatHorizontalAcc(true, 11U, acc) && std::string_view{acc.data()} == "0.02m");
+    CHECK(formatHorizontalAcc(true, 20U, acc) && std::string_view{acc.data()} == "0.02m");
 
     ViewModel vm = makeHealthyVm();
     std::array<char, 20U> top{};
@@ -1424,7 +1427,7 @@ void testHorizontalAccFormatting() noexcept
 
     // 无定位 + 65534 饱和值（带 UTC 与不带 UTC 两种情况）：绝不出现 "655"，显示 NO FIX。
     vm.fixValid = false;
-    vm.hAccCm = 65534U;
+    vm.hAccMm = 655340U;
     vm.utcValid = true;
     vm.utcHour = 12U;
     vm.utcMinute = 34U;
@@ -1445,7 +1448,7 @@ void testHorizontalAccFormatting() noexcept
     ScreenBuff posUnk{};
     renderPage(OledPage::kDialplate, vm, dialSat);
     renderPage(OledPage::kSubPos, vm, posSat);
-    vm.hAccCm = gnss::kU16Unknown;
+    vm.hAccMm = app::data::kUnknownHAccMm;
     renderPage(OledPage::kDialplate, vm, dialUnk);
     renderPage(OledPage::kSubPos, vm, posUnk);
     CHECK(std::memcmp(dialSat, dialUnk, sizeof(ScreenBuff)) == 0);
@@ -1453,7 +1456,7 @@ void testHorizontalAccFormatting() noexcept
 
     // 有效定位 + 65534 -> ">99m"；有效定位 + 2 -> "0.02m"。
     vm.fixValid = true;
-    vm.hAccCm = 65534U;
+    vm.hAccMm = 655340U;
     vm.utcValid = false;
     formatDialRightSummary(vm, top, bot);
     CHECK(std::string_view{top.data()} == ">99m");
@@ -1461,7 +1464,7 @@ void testHorizontalAccFormatting() noexcept
     formatDialRightSummary(vm, top, bot);
     CHECK(std::string_view{bot.data()}.find(">99m") != std::string_view::npos);
 
-    vm.hAccCm = 2U;
+    vm.hAccMm = 20U;
     vm.utcValid = false;
     formatDialRightSummary(vm, top, bot);
     CHECK(std::string_view{top.data()} == "0.02m");
@@ -1600,8 +1603,8 @@ void testCellularIcon() noexcept
     CHECK(cellularIcon(net) == CellularIcon::kPdp);
     renderUi(state, vm, pdp);
     CHECK(!regionEqual(signal, pdp, 0U, 86U, 93U));
-    net.ntripConnected = true;
-    net.mqttConnected = true;
+    net.ntripRx = true;
+    net.ntripTx = true;
     renderUi(state, vm, arrows);
     CHECK(!regionEqual(pdp, arrows, 0U, 86U, 93U));
     for (const auto sim : {SimStatus::kAbsent, SimStatus::kPinRequired, SimStatus::kError}) {
@@ -1676,8 +1679,8 @@ void testStatusBarSlots() noexcept
     vm.net.enabled = true;
     vm.net.phase = cellular::Phase::kReady;
     vm.net.pdpUp = true;
-    vm.net.ntripConnected = true;
-    vm.net.mqttConnected = true;
+    vm.net.ntripRx = true;
+    vm.net.ntripTx = true;
     UiRenderState state{.page = OledPage::kDialplate,
                         .hasCheckWarning = true,
                         .cellularBars = 4U,
@@ -2127,6 +2130,34 @@ void testMarquee()
     CHECK(marquee.waitMs() == kWaitForEvent && !marquee.moving());
 }
 
+/** @brief 验证 NET->4G 详情页显示 IP、空 IP 退回 "--" 且新增行纳入跑马灯预算。 */
+void testNetCellularIpDisplay() noexcept
+{
+    auto vm = makeHealthyVm();
+    vm.net.supported = true;
+    vm.net.enabled = true;
+    vm.net.phase = cellular::Phase::kReady;
+    vm.net.pdpUp = true;
+
+    ScreenBuff emptyIp{};
+    ScreenBuff withIp{};
+    Marquee marquee{};
+    UiRenderState state{
+        .page = OledPage::kNetCellular, .subSelected = 4U, .subScrollY = 34, .marquee = &marquee};
+    renderUi(state, vm, emptyIp);
+    std::array<char, cellular::kIpBytes> ip{};
+    sanitizeCopy("100.120.130.140", ip);
+    vm.net.ip = &ip;
+    renderUi(state, vm, withIp);
+    CHECK(std::memcmp(emptyIp, withIp, sizeof(ScreenBuff)) != 0);
+    // 宽列表下 IP 框 104 px，15 字符（90 px）完整显示不需滚动；ICCID 行（20 字符=120 px）超宽触发跑马灯。
+    CHECK(marquee.waitMs() == kWaitForEvent);
+    sanitizeCopy("123456**********7890", vm.net.maskedIccid);
+    state.subScrollY = 102;
+    renderUi(state, vm, withIp);
+    CHECK(marquee.waitMs() == 1000U);
+}
+
 } // namespace
 
 /**
@@ -2162,6 +2193,7 @@ int main()
     testStatusBarSlots();
     testStatusBarText();
     testNetNavigation();
+    testNetCellularIpDisplay();
     testIccidMask();
     testAlarmPage();
     testAlarmSuppressesPairing();

@@ -71,14 +71,14 @@ idf_component_register(
          "board/BatteryAdc.cpp"
          "board/PowerLogic.cpp"
          "data/AppData.cpp"
-         "data/GnssAppRing.cpp"
          "data/GnssOutput.cpp"
          "support/ConsoleSupport.cpp"
          "support/ResetReason.cpp"
          ${module_sources}
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../components/link_core/private_include" "../components/gnss/private_include"
-    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_adc esp_driver_i2c bt third_party ${web_priv_requires}
+                      "../components/device_proto/private_include"
+    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_adc esp_driver_i2c esp_psram bt third_party ${web_priv_requires}
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
 

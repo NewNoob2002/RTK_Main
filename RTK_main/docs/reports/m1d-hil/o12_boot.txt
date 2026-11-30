@@ -1,0 +1,77 @@
+### status sys
+status sys
+[sys]
+  board          P2 v1.41
+  psram          uninitialized
+  radio=bt reason=default
+  uptime         26788 ms
+  heap_free      53548 B (52.2 KB)
+  heap_min       49340 B (48.1 KB)
+  snapshot_ms    26783 ms
+  exec_rounds    2283
+  exec_overruns  0
+  exec_max_rnd   1 ms
+  exec_cmds      0
+  exec_drops     0
+  link_stk_hwm   2464 B
+  io_rounds      1171
+  io_overruns    0
+  io_max_rnd     7 ms
+  io_cmds        0
+  io_drops       0
+  io_stk_hwm     1376 B
+OK
+console>  
+### sys bufs
+sys bufs
+spp.rx.0 cap=2048 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.0 cap=1312 hwm=0 max_reserve=0 no_space=0
+spp.rx.1 cap=2048 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.1 cap=1312 hwm=0 max_reserve=0 no_space=0
+spp.tx.pull calls=0 bytes=0 chunked=0
+spp.tx.merge cap=1024 max_submit=0 inflight_cap=4 inflight=0 peak=0 slot0=0 slot1=0
+gnss.app_ring cap=4096 hwm=0 full=0 overwritten=0
+gnss.app_ring.reader.0 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.app_ring.reader.1 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.app_ring.reader.2 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.app_ring.reader.3 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.latest cap=1536 slot=256
+  GGA app_max=45 app_oversize=0
+  GGA latest_max=45 latest_oversize=0 query_oversize=0
+  SATSINFOA app_max=0 app_oversize=0
+  SATSINFOA latest_max=0 latest_oversize=0 query_oversize=0
+  HEADINGA app_max=0 app_oversize=0
+  HEADINGA latest_max=0 latest_oversize=0 query_oversize=0
+  GST app_max=29 app_oversize=0
+  GST latest_max=29 latest_oversize=0 query_oversize=0
+  RMC app_max=43 app_oversize=0
+  RMC latest_max=43 latest_oversize=0 query_oversize=0
+  GSA app_max=47 app_oversize=0
+  GSA latest_max=47 latest_oversize=0 query_oversize=0
+  GSV app_max=20 app_oversize=0
+gnss.demux cap=4096 hwm=157 oversize=0 resync=26
+  NMEA max_frame=47
+  UnicoreHash max_frame=157
+  UnicoreBin max_frame=0
+  UBX max_frame=0
+  RTCM3 max_frame=0
+  BESTPOSB max_frame=104
+rtcm.pipe.phone cap=2048 shared_hwm=0 max_write=0 max_frame=0 capacity_drops=0
+rtcm.pipe.ntrip cap=2048 shared_hwm=870 max_write=128 max_frame=258 capacity_drops=0
+BaseRtcmRing cap=4096 hwm=0 max_frame=0 drops=0
+uart.gnss cap=1536 hwm=120 fifo_ovf=0 buffer_full=0
+uart.4g cap=1024 hwm=240 fifo_ovf=0 buffer_full=0
+trace.ring cap_events=128 hwm_events=0 record_bytes=16 full_drops=0 overwritten=0
+log.ring cap=2048 hwm=125 max_record=80 full_drops=0
+heap.phases count=4 sample_ms=50 trigger=sampled_free boot_min=heap_caps_get_minimum_free_size
+  ms=1436 boot_min=54692 sampled_free=56160 largest=55296 spp=0 roles=-,- inflight=0 4g=0 ntrip=0 gnss=0 hz=0 applied=00
+  ms=1636 boot_min=54692 sampled_free=56100 largest=55296 spp=0 roles=-,- inflight=0 4g=0 ntrip=0 gnss=0 hz=0 applied=00
+  ms=1686 boot_min=49340 sampled_free=53548 largest=49152 spp=0 roles=-,- inflight=0 4g=2 ntrip=1 gnss=1 hz=2 applied=00
+  ms=26836 boot_min=49340 sampled_free=53400 largest=49152 spp=0 roles=-,- inflight=0 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+OK
+console>  
+### config get ntrip.enable
+config get ntrip.enable
+ntrip.enable=1
+OK
+console>  

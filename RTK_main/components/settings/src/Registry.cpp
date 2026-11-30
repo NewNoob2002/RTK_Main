@@ -929,8 +929,15 @@ bool encodeFixedBytes(const CanonicalValue &val, fw::Command &cmd) noexcept
     return true;
 }
 
+/** @brief 生成 NTRIP 与来源键的静态取值域。 @param[out] out: 取值域。 */
+template <KeyKind Kind, int32_t Min, int32_t Max>
+void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
+{
+    out = {.kind = Kind, .supported = true, .minValue = Min, .maxValue = Max};
+}
+
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
-constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 5U> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 14U> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -991,16 +998,34 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 5U> kRegistry
     {kKeyIdGnssCutoff, "gnss.cutoff", KeyKind::kIntRange, Owner::kGnss, kVerbGnssSetSatTrack,
      &encodeGnssCutoff, &domainGnssCutoff, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kNetEnable, "net.enable", KeyKind::kBool, Owner::kStorage, kVerbStorageSetNetEnable,
-     &encodeNetEnable, &domainStaticBool, PersistKind::kNvs, access::kConsoleInternal, true},
+     &encodeNetEnable, &domainStaticBool, PersistKind::kNvs, access::kLocalOnly, true},
     {KeyId::kNetApn, "net.apn", KeyKind::kText, Owner::kStorage, kVerbStorageSetNetApn,
      &encodeNetText<kVerbStorageSetNetApn>, &domainStaticText, PersistKind::kNvs,
-     access::kConsoleInternal, true},
+     access::kStandardAll, true},
     {KeyId::kNetUser, "net.user", KeyKind::kText, Owner::kStorage, kVerbStorageSetNetUser,
      &encodeNetText<kVerbStorageSetNetUser>, &domainStaticText, PersistKind::kNvs,
-     access::kConsoleInternal, true},
+     access::kStandardAll, true},
     {KeyId::kNetPass, "net.pass", KeyKind::kText, Owner::kStorage, kVerbStorageSetNetPass,
      &encodeNetText<kVerbStorageSetNetPass>, &domainStaticText, PersistKind::kNvs,
-     access::kConsoleInternal, true}, // 密码读回恒为掩码（后端不回显明文）
+     access::kStandardAll, true, true},
+    {KeyId::kNtripEnable, "ntrip.enable", KeyKind::kBool, Owner::kNet, 0U, nullptr,
+     &domainStaticBool, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNtripHost, "ntrip.host", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, 63>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNtripPort, "ntrip.port", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kIntRange, 1, 65535>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNtripMount, "ntrip.mount", KeyKind::kText, Owner::kNet, 0U, nullptr, &domainStaticText,
+     PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNtripUser, "ntrip.user", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, 16>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNtripPass, "ntrip.pass", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, 16>, PersistKind::kNvs, access::kStandardAll, true, true},
+    {KeyId::kNtripGga, "ntrip.gga_interval", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kIntRange, 0, 60>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kRtcmSource, "rtcm.source", KeyKind::kSource, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kSource, 0, 2>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kNetAuth, "net.auth", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kIntRange, 0, 3>, PersistKind::kNvs, access::kStandardAll},
 }};
 
 } // namespace
@@ -1061,10 +1086,38 @@ Error validateValue(const KeySpec &spec, const Domain &dom, std::string_view tex
     case KeyKind::kSnPn:
         return validateSnPn(text, out);
     case KeyKind::kText:
-        return validateText(text, out);
+        return validRegisteredText(spec, text) ? validateText(text, out) : Error::kBadValue;
+    case KeyKind::kSource:
+        if (text == "auto" || text == "phone" || text == "ntrip") {
+            out.number = text == "auto" ? 0 : text == "phone" ? 1 : 2;
+            return Error::kOk;
+        }
+        return Error::kBadValue;
     default:
         return Error::kBadValue;
     }
+}
+
+bool validRegisteredText(const KeySpec &spec, std::string_view value) noexcept
+{
+    Domain dom{};
+    spec.domain({}, false, dom);
+    if (value.size() > static_cast<size_t>(dom.maxValue)) {
+        return false;
+    }
+    return std::all_of(value.begin(), value.end(), [id = spec.id](char ch) {
+        if (ch < '!' || ch > '~') {
+            return false;
+        }
+        if (id == KeyId::kNtripHost) {
+            return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+                   (ch >= 'a' && ch <= 'z') || ch == '-' || ch == '.';
+        }
+        if (id == KeyId::kNtripUser) {
+            return ch != ':';
+        }
+        return id > KeyId::kNetPass || (ch != '"' && ch != '\\');
+    });
 }
 
 bool periodMsToInterval(int32_t periodMs, int8_t &interval) noexcept

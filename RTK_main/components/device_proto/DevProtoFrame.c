@@ -1,8 +1,8 @@
 // 手机/报警器 SPP 帧编解码的 C 实现（ADR-0003：协议核心用 C，C++ 外观委托到 proto/Frame.hpp）。
 // 解析器每会话一个实例、由链路任务独占调用，非线程安全；无阻塞、无分配，ISR 安全。
-// 不使用堆。CRC-32 用逐位反射算法（与 zlib 等价）：单帧 ≤ 280 B，比 1 KB 查表更省 Flash。
+// 不使用堆。CRC-32 用逐位反射算法（与 zlib 等价）：常规帧 ≤ 280 B，比 1 KB 查表更省 Flash。
 
-#include "DevProtoFrame.h"
+#include "private_include/DevProtoNavGsv.h"
 
 /* 本地字节宽度与 CRC 多项式（头文件未定义的实现细节）。 */
 #define DEV_PROTO_U16_BYTES   (2U)
@@ -270,6 +270,61 @@ uint32_t dev_proto_crc32(uint32_t crc, const uint8_t *data, size_t len)
     return ~value;
 }
 
+/**
+ * @brief 写入手机协议的固定头与小端长度。
+ * @param[out] out: 至少有 DEV_PROTO_HEADER_LEN 字节的帧缓冲。
+ * @param msg_id: 消息 ID。
+ * @param sender: 发送方。
+ * @param type: 消息类型。
+ * @param payload_len: 有效负载字节数。
+ */
+static void write_header(uint8_t *out, uint16_t msg_id, uint8_t sender, uint8_t type,
+                         uint16_t payload_len)
+{
+    out[DEV_PROTO_PRIV_SYNC_A] = DEV_PROTO_SYNC_A;
+    out[DEV_PROTO_PRIV_SYNC_B] = DEV_PROTO_SYNC_B;
+    out[DEV_PROTO_PRIV_SYNC_C] = DEV_PROTO_SYNC_C;
+    /* DEV_PROTO_HEADER_LEN == 20，uint8_t 窄化安全 */
+    out[DEV_PROTO_OFS_HDR_LEN] = (uint8_t)DEV_PROTO_HEADER_LEN;
+    write_u16_le(&out[DEV_PROTO_OFS_MSG_ID], msg_id);
+
+    zero_bytes(&out[DEV_PROTO_OFS_RESERVED_A], DEV_PROTO_LEN_RESERVED_A);
+    write_u16_le(&out[DEV_PROTO_OFS_MSG_LEN], payload_len);
+    zero_bytes(&out[DEV_PROTO_OFS_RESERVED_B], DEV_PROTO_LEN_RESERVED_B);
+
+    out[DEV_PROTO_OFS_SENDER] = sender;
+    out[DEV_PROTO_OFS_TYPE] = type;
+    out[DEV_PROTO_OFS_PROTOCOL] = 0U;
+    out[DEV_PROTO_OFS_INTERVAL] = 0U;
+}
+
+/**
+ * @brief 计算并写入帧末尾的 CRC32。
+ * @param[in,out] out: 完整帧缓冲，头和负载已写入。
+ * @param payload_len: 有效负载字节数。
+ */
+static void write_crc(uint8_t *out, uint16_t payload_len)
+{
+    /* 头 + payload，不含 CRC 自身 */
+    write_u32_le(&out[DEV_PROTO_HEADER_LEN + payload_len],
+                 dev_proto_crc32(0U, out, (size_t)DEV_PROTO_HEADER_LEN + payload_len));
+}
+
+dev_proto_err_t dev_proto_build_nav_gsv(uint8_t *out, size_t out_size, uint16_t payload_len)
+{
+    if ((out == NULL) || (payload_len == 0U) || (payload_len > DEV_PROTO_NAV_GSV_MAX_PAYLOAD)) {
+        return DEV_PROTO_ERR_ARG;
+    }
+    if (out_size < (DEV_PROTO_HEADER_LEN + (size_t)payload_len + DEV_PROTO_CRC_LEN)) {
+        return DEV_PROTO_ERR_SPACE;
+    }
+
+    write_header(out, DEV_PROTO_NAV_GSV_ID, DEV_PROTO_SENDER_DEV, DEV_PROTO_TYPE_QUERY_RES,
+                 payload_len);
+    write_crc(out, payload_len);
+    return DEV_PROTO_OK;
+}
+
 dev_proto_err_t dev_proto_frame_build(uint8_t *out, size_t out_size, uint16_t msg_id,
                                       uint8_t sender, uint8_t type, const uint8_t *payload,
                                       uint16_t payload_len, size_t *out_len)
@@ -292,29 +347,12 @@ dev_proto_err_t dev_proto_frame_build(uint8_t *out, size_t out_size, uint16_t ms
         return DEV_PROTO_ERR_SPACE;
     }
 
-    out[DEV_PROTO_PRIV_SYNC_A] = DEV_PROTO_SYNC_A;
-    out[DEV_PROTO_PRIV_SYNC_B] = DEV_PROTO_SYNC_B;
-    out[DEV_PROTO_PRIV_SYNC_C] = DEV_PROTO_SYNC_C;
-    /* DEV_PROTO_HEADER_LEN == 20，uint8_t 窄化安全 */
-    out[DEV_PROTO_OFS_HDR_LEN] = (uint8_t)DEV_PROTO_HEADER_LEN;
-    write_u16_le(&out[DEV_PROTO_OFS_MSG_ID], msg_id);
-
-    zero_bytes(&out[DEV_PROTO_OFS_RESERVED_A], DEV_PROTO_LEN_RESERVED_A);
-    write_u16_le(&out[DEV_PROTO_OFS_MSG_LEN], payload_len);
-    zero_bytes(&out[DEV_PROTO_OFS_RESERVED_B], DEV_PROTO_LEN_RESERVED_B);
-
-    out[DEV_PROTO_OFS_SENDER] = sender;
-    out[DEV_PROTO_OFS_TYPE] = type;
-    out[DEV_PROTO_OFS_PROTOCOL] = 0U;
-    out[DEV_PROTO_OFS_INTERVAL] = 0U;
-
+    write_header(out, msg_id, sender, type, payload_len);
     for (uint16_t idx = 0U; idx < payload_len; idx++) {
         out[DEV_PROTO_HEADER_LEN + idx] = payload[idx];
     }
 
-    /* 头 + payload，不含 CRC 自身 */
-    write_u32_le(&out[DEV_PROTO_HEADER_LEN + payload_len],
-                 dev_proto_crc32(0U, out, (size_t)DEV_PROTO_HEADER_LEN + payload_len));
+    write_crc(out, payload_len);
 
     *out_len = need;
     return DEV_PROTO_OK;

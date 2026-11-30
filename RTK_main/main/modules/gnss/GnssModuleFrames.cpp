@@ -2,10 +2,10 @@
 // 线程：init() 启动前单线程；start()/wait()/poll()/onCommand 仅 kIo 任务；keys/load/save 由 storage 与 kIo 调用。
 // 均非 ISR；不分配堆。实时路径只用 GnssTrace；文本诊断经 FW_LOG*（ADR-0009 §2.12）：状态变化 I，逐帧/逐句 D。
 
+#include "SppServer.h"
 #include "modules/gnss/GnssModule.hpp"
 #include "modules/gnss/GnssModulePrivate.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <cstring>
@@ -22,10 +22,12 @@
 #include "demux/decoders/Rtcm3.hpp"
 #include "demux/decoders/Ubx.hpp"
 #include "demux/decoders/UnicoreHash.hpp"
+#include "demux/decoders/UnicoreBin.hpp"
 #include "fw/Status.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
 #include "gnss/Receiver.hpp"
+#include "GstAccuracy.hpp"
 #include "modules/gnss/GnssKeys.hpp"
 #include "modules/storage/StorageModule.hpp"
 #include "rtos/EspStatus.hpp"
@@ -37,10 +39,62 @@ using detail::kRejectReasonBytes;
 using detail::rejectCauseName;
 using detail::traceGnssSub;
 
+namespace {
+
+constexpr std::array kMeasuredDecoders{
+    &demux::nmea::kDecoder, &demux::unicore_hash::kDecoder, &demux::unicore_bin::kDecoder,
+    &demux::ubx::kDecoder,  &demux::rtcm3::kDecoder,        &::gnss::bestpos::kDecoder,
+};
+static_assert(kMeasuredDecoders.size() == GnssDemuxMeasurement::kDecoderCount);
+
+constexpr size_t kNmeaOverhead = 6U; // '$' + "*hh\r\n"
+
+} // namespace
+
+/** @brief 发布定位与当前毫米精度。仅 kIo，非 ISR。 */
+void GnssModule::publishFix() noexcept
+{
+    const auto hAcc = best_pos_acc_mm_ ? best_pos_acc_mm_ : gst_acc_mm_;
+    const auto source = best_pos_acc_mm_ ? data::GnssAccuracySource::kBestPos
+                                         : (gst_acc_mm_ ? data::GnssAccuracySource::kGst
+                                                        : data::GnssAccuracySource::kUnknown);
+    const auto mm = hAcc.value_or(data::kUnknownHAccMm);
+    ctx().data.gnssAccuracy.write({mm, source});
+    ctx().data.gnssFix.write({parser().fix(), mm});
+}
+
+/** @brief 清理 NMEA 与 BESTPOS 定位状态。仅 kIo，非 ISR。 */
+void GnssModule::resetFix() noexcept
+{
+    best_pos_acc_mm_.reset();
+    ctx().data.gnssAccuracy.write({});
+    gst_acc_mm_.reset();
+    parser().reset();
+    ctx().data.gnssFix.write({});
+}
+
+/** @brief BESTPOS 超时时回退至 GST 并刷新快照。 @param nowMs: 单调时钟。 @note 仅 kIo。 */
+void GnssModule::expireBestPos(uint32_t nowMs) noexcept
+{
+    if (best_pos_acc_mm_ &&
+        !::gnss::bestpos::isFresh(best_pos_ms_, nowMs, controller().outputPlan().rateHz)) {
+        best_pos_acc_mm_.reset();
+        publishFix();
+    }
+}
+
 void GnssModule::DemuxSink::onFrame(const demux::Decoder &decoder, uint8_t /*index*/,
                                     std::span<const uint8_t> frame) noexcept
 {
     if (owner_ != nullptr) {
+        for (size_t i = 0U; i < kMeasuredDecoders.size(); ++i) {
+            if (kMeasuredDecoders[i] == &decoder) {
+                // 两个下标表同序，分流帧长不超过工作区的 4096 B。
+                owner_->demux_measurement_.recordFrame(static_cast<GnssDecoderKind>(i),
+                                                       static_cast<uint32_t>(frame.size()));
+                break;
+            }
+        }
         owner_->handleFrame(decoder, frame);
     }
 }
@@ -96,76 +150,42 @@ void GnssModule::handleRxRtcmFrame(std::span<const uint8_t> frame) noexcept
     if (work_mode_.has_value()) {
         auto &wm = *work_mode_;
         wm.onRtcmFrame(msgId);
-        if (wm.shouldForwardRtcm() && ctx().data.phoneStreamReady.load(std::memory_order_acquire)) {
-            static_cast<void>(ctx().data.baseRtcmRing.push(frame));
+        if (wm.shouldForwardRtcm() && ctx().data.phoneStreamReady.load(std::memory_order_acquire) &&
+            ctx().data.baseRtcmRing.push(frame)) {
+            spp_server_pull_wake();
         }
     }
 }
 
 /**
- * @brief 更新 6 KiB 最新句缓存并按订阅掩码与降采样闸门向 App FanoutRing 推送语句。
- * @param decoder: 命中解码器。
+ * @brief 更新最新句缓存并向 App 环发布原始语句。
+ * @param cls: 接收机驱动判定的报文类型。
  * @param frame: 完整帧字节。
  * @param now: 当前单调时间（ms）。
  */
-void GnssModule::publishAppFrame(const demux::Decoder &decoder, std::span<const uint8_t> frame,
+void GnssModule::publishAppFrame(::gnss::OutputMsg cls, std::span<const uint8_t> frame,
                                  uint32_t now) noexcept
 {
-    const ::gnss::OutputMsg cls = controller().receiver().classifyFrame(decoder, frame);
-    if (cls == ::gnss::OutputMsg::kGsv) {
-        if (!frame.empty() && (frame.size() <= proto::kMaxPayload)) {
-            data::LatestGsv gsv{};
-            std::copy(frame.begin(), frame.end(), gsv.bytes.begin());
-            // 已校验 frame.size() <= proto::kMaxPayload(256)，缩窄到 uint16_t 无损。
-            gsv.len = static_cast<uint16_t>(frame.size());
-            ctx().data.gnssLatestGsv.write(gsv);
-        }
-        uint32_t activeMask = 0U;
-        std::array<uint32_t, data::kGnssAppMsgCount> periodsMs{};
-        ctx().data.gnssAppSub.readSubscription(activeMask, periodsMs);
-        constexpr uint8_t kGsvType = static_cast<uint8_t>(::gnss::OutputMsg::kGsv);
-        if ((activeMask & (1U << kGsvType)) != 0U) {
-            static_cast<void>(ctx().data.gnssAppRing.write(kGsvType, frame));
-        }
+    const auto type = static_cast<uint8_t>(cls);
+    if (type >= ::gnss::kOutputMsgCount) {
         return;
     }
-    const auto idx = static_cast<size_t>(static_cast<uint8_t>(cls));
-    if ((cls == ::gnss::OutputMsg::kNone) || (idx >= data::kGnssAppMsgCount)) {
-        return;
-    }
-    if ((cls == ::gnss::OutputMsg::kGga) && gga_gate_.has_value()) {
-        const bool pass = gga_gate_->evaluate(frame);
+    bool cache = cls != ::gnss::OutputMsg::kGsv;
+    if (cls == ::gnss::OutputMsg::kGga && gga_gate_.has_value()) {
+        // 瞬时查询及 NTRIP 仍使用通过质量门的最新快照。
+        cache = gga_gate_->evaluate(frame);
         publishGgaGateStatus();
-        if (!pass) {
-            // Q1：阻断期间直接丢弃 GGA，不更新最新帧缓存、不推入 App 环、不缓存不补发。
-            return;
+    }
+    if (cache) {
+        if (!ctx().data.gnssLatest.update(type, frame)) {
+            traceGnssSub(GnssSubTrace::kAppDrop, 2U, type);
+        } else if (cls == ::gnss::OutputMsg::kGga) {
+            ctx().data.gatedGgaMs.store(now, std::memory_order_release);
         }
     }
-    const auto typeIdx = static_cast<uint8_t>(idx);
-    if (!ctx().data.gnssLatest.update(typeIdx, frame)) {
-        traceGnssSub(GnssSubTrace::kAppDrop, 2U, typeIdx);
-    }
-    uint32_t activeMask = 0U;
-    std::array<uint32_t, data::kGnssAppMsgCount> periodsMs{};
-    ctx().data.gnssAppSub.readSubscription(activeMask, periodsMs);
-    if ((activeMask & (1U << typeIdx)) == 0U) {
-        // 无订阅者：FanoutRing::write 只计 noSubscriber，不写入环形缓冲；闸门复位，重新订阅后首句立即推送。
-        static_cast<void>(ctx().data.gnssAppRing.write(typeIdx, frame));
-        push_gates_[typeIdx].reset();
-        return;
-    }
-    const uint32_t period = periodsMs[typeIdx];
-    auto &gate = push_gates_[typeIdx];
-    if (!gate.due(now, period)) {
-        ctx().data.gnssAppSub.addSkipped(typeIdx);
-        return;
-    }
-    const fw::Result wres = ctx().data.gnssAppRing.write(typeIdx, frame);
-    if (fw::isOk(wres)) {
-        gate.onPushed(now, period);
-    } else if (wres == fw::Result::kInvalidArg) {
-        ctx().data.gnssAppSub.addRingOversize(typeIdx);
-        traceGnssSub(GnssSubTrace::kAppDrop, 0U, typeIdx);
+    if (ctx().data.gnssAppRing.write(type, frame) == fw::Result::kInvalidArg) {
+        ctx().data.gnssAppSub.addRingOversize(type);
+        traceGnssSub(GnssSubTrace::kAppDrop, 0U, type);
     }
 }
 
@@ -219,13 +239,34 @@ void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint
     ppp_seq_.onFrame(controller().receiver(), decoder, frame, now);
     sat_seq_.onFrame(controller().receiver(), decoder, frame, now);
     controller().onFrame(decoder, frame, now);
+    if (&decoder == &::gnss::bestpos::kDecoder) {
+        if (const auto sample = ::gnss::bestpos::parse(frame)) {
+            if (sample->hAccMm) {
+                best_pos_acc_mm_ = sample->hAccMm;
+                best_pos_ms_ = now;
+            } else {
+                best_pos_acc_mm_.reset();
+            }
+            publishFix();
+        }
+        return;
+    }
+    const auto cls = controller().receiver().classifyFrame(decoder, frame);
     if (&decoder == &demux::nmea::kDecoder) {
+        expireBestPos(now);
         const auto res = parser().feed(frame, now);
+        if (res == ::gnss::NmeaResult::kAux && cls == ::gnss::OutputMsg::kGst) {
+            // kAux 表示 GST 形状和字段已由 NMEA 解析器验证。
+            const auto body = frame.subspan(1U, frame.size() - kNmeaOverhead);
+            if (!::gnss::parseGstAccuracy(body, gst_acc_mm_)) {
+                gst_acc_mm_.reset();
+            }
+        }
         if ((res == ::gnss::NmeaResult::kFix) || (res == ::gnss::NmeaResult::kAux)) {
-            ctx().data.gnssFix.write(parser().fix());
+            publishFix();
         } else if (res == ::gnss::NmeaResult::kSatsReady) {
             // GGA 触发卫星轮发布时已在同一次 feed() 中更新 fix_（G-A §4.1），须同步刷新定位槽。
-            ctx().data.gnssFix.write(parser().fix());
+            publishFix();
             ctx().data.gnssSats.write(parser().sats());
         }
     } else if (&decoder == &demux::rtcm3::kDecoder) {
@@ -234,7 +275,7 @@ void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint
         handleUbxFrame(frame, now);
     }
     // ADR-0011 §5：6 类可订阅语句同步更新 6 KiB 最新帧缓存与 App 扇出环。
-    publishAppFrame(decoder, frame, now);
+    publishAppFrame(cls, frame, now);
 }
 
 void GnssModule::handleReject(const demux::Decoder &decoder, std::span<const uint8_t> prefix,

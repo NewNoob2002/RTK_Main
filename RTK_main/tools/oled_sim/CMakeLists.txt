@@ -8,7 +8,7 @@ get_filename_component(RTK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 
-foreach(component stream_demux app_fw gnss)
+foreach(component stream_demux app_fw gnss cellular)
     if(NOT TARGET ${component})
         add_subdirectory("${RTK_ROOT}/components/${component}" "${component}")
     endif()
@@ -27,7 +27,7 @@ target_compile_options(oled_sim PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_include_directories(oled_sim PRIVATE
     "${RTK_ROOT}/main" "${RTK_ROOT}/components/link_core/include"
     "${RTK_ROOT}/components/cellular/include")
-target_link_libraries(oled_sim PRIVATE PkgConfig::SDL2 third_party_wououi gnss)
+target_link_libraries(oled_sim PRIVATE PkgConfig::SDL2 third_party_wououi gnss cellular)
 
 add_test(NAME oled_sim_headless COMMAND oled_sim --headless
     --script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/tour.txt"

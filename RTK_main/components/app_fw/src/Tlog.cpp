@@ -19,10 +19,14 @@
 #include "fw/Atomic.hpp"
 #include "fw/Lock.hpp"
 #include "TraceInternal.hpp"
+#include "RingPeakReset.hpp"
 
 namespace fw {
 
 namespace {
+
+constinit std::atomic<uint32_t> s_reset_log_peak{0U};
+constinit std::atomic<uint32_t> s_log_max_record{0U};
 
 // 环存储下限：至少放得下一条最长的文本记录，否则 init 直接报错，避免运行期全部丢弃。
 constexpr size_t kMinLogBytes = kLogHeaderBytes + kLogTextMax;
@@ -226,7 +230,16 @@ bool LogRing::push(const LogHeader &hdr, std::span<const uint8_t> payload) noexc
         return false;
     }
     const LockGuard guard(lock_);
+    if (s_reset_log_peak.load(std::memory_order_relaxed) != 0U) {
+        stats_.maxUsed = 0U;
+        s_log_max_record.store(0U, std::memory_order_relaxed);
+        s_reset_log_peak.store(0U, std::memory_order_relaxed);
+    }
     const size_t need = kLogHeaderBytes + static_cast<size_t>(hdr.len);
+    if (need > s_log_max_record.load(std::memory_order_relaxed)) {
+        // hdr.len 是 uint16_t，加固定 12 B 头仍在 uint32_t 范围内。
+        s_log_max_record.store(static_cast<uint32_t>(need), std::memory_order_relaxed);
+    }
     // 一条记录都放不下时（容量不足）同样按“空间不足”计数：环必须能容纳最长记录，init 已保证这一点。
     if ((need > buf_.size()) || (used_ + need > buf_.size())) {
         ++stats_.dropped;
@@ -300,7 +313,25 @@ LogRingStats LogRing::stats() const noexcept
         return LogRingStats{};
     }
     const LockGuard guard(lock_);
-    return stats_;
+    LogRingStats result = stats_;
+    if (s_reset_log_peak.load(std::memory_order_relaxed) != 0U) {
+        result.maxUsed = 0U;
+    }
+    return result;
+}
+
+/** @brief 请求清除日志环峰值。 @note 控制台任务调用。 */
+void detail::resetLogPeak() noexcept
+{
+    s_reset_log_peak.store(1U, std::memory_order_relaxed);
+}
+
+/** @brief 读取最近一次复位后的日志记录长峰值。 @retval 记录字节数。 @note 任务安全。 */
+uint32_t detail::logMaxRecord() noexcept
+{
+    return s_reset_log_peak.load(std::memory_order_relaxed) != 0U
+               ? 0U
+               : s_log_max_record.load(std::memory_order_relaxed);
 }
 
 size_t LogRing::used() const noexcept

@@ -1,0 +1,102 @@
+### status sys
+status sys
+[sys]
+  board          P2 v1.41
+  psram          uninitialized
+  radio=bt reason=default
+  uptime         942394 ms
+  heap_free      48108 B (46.9 KB)
+  heap_min       43264 B (42.2 KB)
+  snapshot_ms    942392 ms
+  exec_rounds    86583
+  exec_overruns  1
+  exec_max_rnd   23 ms
+  exec_cmds      0
+  exec_drops     0
+  link_stk_hwm   832 B
+  io_rounds      44040
+  io_overruns    0
+  io_max_rnd     10 ms
+  io_cmds        0
+  io_drops       0
+  io_stk_hwm     1168 B
+OK
+console>  
+### sys bufs
+sys bufs
+spp.rx.0 cap=2048 hwm=26 max_ind=26 drops=0 role=PHONE probe=0 phone=26 alarm=0
+spp.tx.reply.0 cap=1312 hwm=1048 max_reserve=1048 no_space=0
+spp.rx.1 cap=2048 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.1 cap=1312 hwm=0 max_reserve=0 no_space=0
+spp.tx.pull calls=9354 bytes=516 chunked=0
+spp.tx.merge cap=1024 max_submit=160 inflight_cap=4 inflight=0 peak=1 slot0=1 slot1=0
+gnss.app_ring cap=4096 hwm=426 full=0 overwritten=0
+gnss.app_ring.reader.0 active=1 lag=0 hwm=426 overwritten=0 skipped=0
+gnss.app_ring.reader.1 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.app_ring.reader.2 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.app_ring.reader.3 active=0 lag=0 hwm=0 overwritten=0 skipped=0
+gnss.latest cap=1536 slot=256
+  GGA app_max=45 app_oversize=0
+  GGA latest_max=45 latest_oversize=0 query_oversize=0
+  SATSINFOA app_max=0 app_oversize=0
+  SATSINFOA latest_max=0 latest_oversize=0 query_oversize=0
+  HEADINGA app_max=0 app_oversize=0
+  HEADINGA latest_max=0 latest_oversize=0 query_oversize=0
+  GST app_max=29 app_oversize=0
+  GST latest_max=29 latest_oversize=0 query_oversize=0
+  RMC app_max=43 app_oversize=0
+  RMC latest_max=43 latest_oversize=0 query_oversize=0
+  GSA app_max=47 app_oversize=0
+  GSA latest_max=47 latest_oversize=0 query_oversize=0
+  GSV app_max=20 app_oversize=0
+gnss.demux cap=4096 hwm=234 oversize=0 resync=38
+  NMEA max_frame=47
+  UnicoreHash max_frame=157
+  UnicoreBin max_frame=0
+  UBX max_frame=0
+  RTCM3 max_frame=0
+  BESTPOSB max_frame=104
+rtcm.pipe.phone cap=2048 shared_hwm=0 max_write=0 max_frame=0 capacity_drops=0
+rtcm.pipe.ntrip cap=2048 shared_hwm=1018 max_write=128 max_frame=258 capacity_drops=0
+BaseRtcmRing cap=4096 hwm=0 max_frame=0 drops=0
+uart.gnss cap=1536 hwm=221 fifo_ovf=0 buffer_full=0
+uart.4g cap=1024 hwm=321 fifo_ovf=2 buffer_full=0
+trace.ring cap_events=128 hwm_events=0 record_bytes=16 full_drops=0 overwritten=0
+log.ring cap=2048 hwm=125 max_record=80 full_drops=0
+heap.phases count=4 sample_ms=50 trigger=sampled_free boot_min=heap_caps_get_minimum_free_size
+  ms=143290 boot_min=43264 sampled_free=48136 largest=47104 spp=1 roles=PHONE,- inflight=1 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+  ms=178043 boot_min=43264 sampled_free=48024 largest=47104 spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+  ms=184943 boot_min=43264 sampled_free=47884 largest=47104 spp=1 roles=PHONE,- inflight=1 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+  ms=425846 boot_min=43264 sampled_free=47756 largest=47104 spp=1 roles=PHONE,- inflight=1 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+OK
+console>  
+### gnss status
+gnss status
+[gnss]
+  enabled        yes
+  state          running
+  family         optisens
+  model          CM680
+  fw    .1.1.9
+  baud           460800  baud_fail=0
+  caps           0x03
+  ctrl           probes=1 steps=8 nacks=0 to=0 reprobes=0 fail=0
+  nmea           gga=1878 rmc=1878 gsa=5634 gsv=3572 gst=1878 ign=0 bad=0
+  mode           rover (state=rover base_type=survey elapsed=0s hAcc=-)
+  uart           rx=753369 tx=839883
+  demux          unknown=1448 resyncs=38
+  output         seq=1 applied=0xF9 unsupported=0x06 failed=0x00 supported=0x79 last=-
+  pipe           pushed=7745/839740B drop=0/0B written=839740B
+  gate           gga_gate=off  min_sats=8  blocked=no  gga_blocked=0  gate_trans=0
+  app_ring       cap=4096B hwm=426B wr=12/516B overwr=0 nosub=14831 ovsz=0 pin=0 gga_drop=0
+  app_reader     mask=0x00 rec=12/516B drop=0 filt=0 pin=0
+  app_qovsz      query_oversize=0
+  sub[gga] off period=0ms sent=2 skip=0 ring_ovsz=0 latest=45B(upd=1879,ovsz=0)
+  sub[sats] off period=0ms sent=0 skip=0 ring_ovsz=0 latest=0B(upd=0,ovsz=0)
+  sub[heading] off period=0ms sent=0 skip=0 ring_ovsz=0 latest=0B(upd=0,ovsz=0)
+  sub[gst] off period=0ms sent=2 skip=0 ring_ovsz=0 latest=29B(upd=1879,ovsz=0)
+  sub[rmc] off period=0ms sent=2 skip=0 ring_ovsz=0 latest=43B(upd=1879,ovsz=0)
+  sub[gsa] off period=0ms sent=6 skip=0 ring_ovsz=0 latest=47B(upd=5634,ovsz=0)
+  obs_ring       reserved=16384B not allocated
+OK
+console>  

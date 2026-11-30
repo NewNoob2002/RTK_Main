@@ -19,6 +19,7 @@ enum class Phase : uint8_t {
     kPdpUp,
     kReady,
     kPowerFault, ///< PWREN 拉低失败，周期重试中（不视为已断电）
+    kStandby,    ///< 仅检测 SIM 和信号，禁止建立 PDP
 };
 
 /** SIM 卡状态（来自 AT+CPIN?）。 */
@@ -54,6 +55,8 @@ inline constexpr size_t kConnSlots = 3U;
 inline constexpr size_t kImeiBytes = 16U;
 /** ICCID 文本最大长度（20 位 + 结尾 0）。 */
 inline constexpr size_t kIccidBytes = 21U;
+/** IPv4 文本最大长度（"255.255.255.255" + 结尾 0）。 */
+inline constexpr size_t kIpBytes = 16U;
 /** CSQ 未知/不可测值。 */
 inline constexpr uint8_t kCsqUnknown = 99U;
 
@@ -69,7 +72,7 @@ struct LinkSnapshot final {
     Phase phase = Phase::kOff;
     SimStatus sim = SimStatus::kUnknown;
     RegStatus reg = RegStatus::kUnknown;
-    RecoveryLevel level = RecoveryLevel::kNone; // 最近一次触发的恢复级别
+    RecoveryLevel level = RecoveryLevel::kNone; // 当前进行中的恢复级别（到 Ready/Off 清零）
     bool pdpUp = false;
     bool channelDead = false;
     uint8_t csq = kCsqUnknown;
@@ -80,6 +83,8 @@ struct LinkSnapshot final {
     std::array<ConnSnapshot, kConnSlots> conn{}; // 逐槽 L1 快照
     std::array<char, kImeiBytes> imei{};
     std::array<char, kIccidBytes> iccid{};
+    std::array<char, kIpBytes> ip{};
+    bool standbySampled = false; // 本轮待机已收到 SIM 状态和 CSQ 应答。
 };
 
 } // namespace cellular

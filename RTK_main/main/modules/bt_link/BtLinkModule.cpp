@@ -2,11 +2,18 @@
 // 启动期由组合根初始化一次；poll 与命令只在 kLink 执行器任务；蓝牙 API 可阻塞，非 ISR 安全。
 #include "modules/bt_link/BtLinkModule.hpp"
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
+#include "ConfigServiceRoutes.hpp"
+#include "modules/bt_link/NavGsv.hpp"
+#include "NavGsvReply.hpp"
+#include "SppServerReply.h"
+#include "SppServerStorage.h"
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
 #include "app/PowerRequests.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cinttypes>
@@ -19,6 +26,7 @@
 #include "SppServerPairing.h"
 #if defined(ESP_PLATFORM)
 #include "sdkconfig.h"
+#include "SppServerPeaks.h"
 #endif
 #include "proto/Frame.hpp"
 #include "rtos/EspStatus.hpp"
@@ -45,20 +53,41 @@ constexpr uint8_t kHexNibbleMask = 0x0FU;
 constexpr unsigned kHexHighShift = 4U;
 
 /**
- * @brief 从板级配置与系统身份填充手机设备信息
- * @param profile: 启动时识别的板型，nullptr 表示未知
+ * @brief 从板级配置、GNSS 探测快照与系统身份填充手机设备信息
+ * @param context: 含启动时识别的板型及 GNSS 状态
  * @param sn: 当前系统序列号
- * @param[out] info: 写入产品名、硬件版本、固件版本与序列号
+ * @param[out] info: 写入产品、硬件、固件、序列号及模块型号
+ * @retval true 板型有电台，可登记配置处理器。
+ * @retval false 板型无电台，配置请求返回不支持。
  * @note 仅启动任务调用，不阻塞，非 ISR。
  */
-void setDeviceIdentity(const board::Profile *profile, std::string_view sn,
-                       core::DeviceInfo &info) noexcept
+[[nodiscard]] bool setDeviceIdentity(const AppContext &context, std::string_view sn,
+                                     core::DeviceInfo &info) noexcept
 {
+    const auto *profile = context.boardProfile;
     info.product.assign(board::productName(profile));
-    info.hwVer.assign(profile != nullptr ? profile->hardwareVersion
-                                         : board::Profile{}.hardwareVersion);
+    const char *hardwareVersion = (profile != nullptr && profile->hardwareVersion != nullptr)
+                                      ? profile->hardwareVersion
+                                      : board::Profile{}.hardwareVersion;
+    info.hwVer.assign(hardwareVersion);
     info.sn.assign(sn);
     info.fwVer.assign(appVersion());
+    const bool hasRadio =
+        (profile != nullptr) && board::hasFeature(*profile, board::Feature::kRadio);
+    if (hasRadio) {
+        info.radioType.assign(profile->radioModel);
+    } else {
+        info.radioType.assign("NONE");
+        info.radioFw.assign({});
+    }
+    info.board.assign({});
+#if RTK_GNSS_ENABLED
+    const auto model = context.data.gnssStatus.read().model;
+    if (model != ::gnss::Model::kUnknown) {
+        info.board.assign(::gnss::modelName(model));
+    }
+#endif
+    return hasRadio;
 }
 
 /** @brief 解析单个十六进制字符。 @param ch: ASCII 字符。 @param[out] out: 0..15。 @retval true 合法。 */
@@ -177,6 +206,33 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
     }
 }
 
+#if RTK_GNSS_ENABLED
+constexpr size_t kMinimumReplyCapacityPercent = 125U;
+constexpr size_t kPercentScale = 100U;
+static_assert(SPP_SERVER_BOOT_REPLY_CAPACITY * kPercentScale >=
+                  DEV_PROTO_NAV_GSV_MAX_FRAME * kMinimumReplyCapacityPercent,
+              "启动应答环须为 0x0A 最大线路帧保留至少 25% 余量");
+static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes);
+
+/**
+ * @brief 预留完整 0x0A 应答的 SPP credit。
+ * @param handle: SPP 会话句柄。
+ * @param[out] credit: 成功时填入复用的 SPP 凭证。
+ * @retval 预留结果，无空间时由 LinkService 保留原请求。
+ * @note 仅链路任务调用，非 ISR。
+ */
+fw::Status reserveNavGsv(core::SessionHandle handle, core::ReplyCredit &credit) noexcept
+{
+    spp_server_tx_token_t token{};
+    const auto status = rtos::fromEspErr(
+        spp_server_reply_reserve_bytes(handle, DEV_PROTO_NAV_GSV_MAX_FRAME, &token));
+    if (fw::isOk(status)) {
+        credit = {token.generation, token.serial, token.capacity, token.slot, token.channel};
+    }
+    return status;
+}
+#endif
+
 } // namespace
 
 #if RTK_GNSS_ENABLED
@@ -186,30 +242,206 @@ size_t BtLinkModule::onReadLatestGsv(const void *ctx, std::span<uint8_t> dst) no
     if ((self == nullptr) || (self->context_ == nullptr)) {
         return 0U;
     }
-    const auto gsv = self->context_->data.gnssLatestGsv.read();
-    if ((gsv.len == 0U) || (gsv.len > dst.size()) || (gsv.len > gsv.bytes.size())) {
-        return 0U;
-    }
-    std::copy_n(gsv.bytes.begin(), gsv.len, dst.begin());
-    return gsv.len;
+    const auto table = self->context_->data.gnssSats.read();
+    // 零值是启动或恢复出厂时的槽内容。空历元带已发布的时间戳。
+    return (table.updateMs == 0U && table.count == 0U) ? 0U : encodeNavGsv(table, dst);
 }
 #endif
+
+/** @brief 判断手机应报告的 SIM 状态。 @param cfg: 已保存配置。 @param snap: 链路快照。 @retval SIM 就绪。 */
+bool phoneSimReady(const NetConfigView &cfg, const cellular::LinkSnapshot &snap) noexcept
+{
+    return cfg.available && (cfg.enable || snap.phase == cellular::Phase::kStandby) &&
+           snap.sim == cellular::SimStatus::kReady;
+}
+
+/** @brief 查询手机 0x09 状态。 @param ctx: 蓝牙模块。 @param mode: 快照、请求检测或等待。 @retval 96 B 负载，等待首次检测时为空。 @note 仅 kLink。 */
+std::optional<core::PhoneGsmInfo> BtLinkModule::onReadGsm(const void *ctx,
+                                                          core::GsmReadMode mode) noexcept
+{
+    auto &context = *static_cast<const BtLinkModule *>(ctx)->context_;
+    const auto &data = context.data;
+    const auto cfg = data.netConfig.read();
+    const auto snap = data.netStatus.read();
+    core::PhoneGsmInfo out{};
+    constexpr uint8_t kMaxCsq = 31U;
+    constexpr size_t kPdpOffset = 3U;
+    if (cfg.available && !cfg.enable && cfg.navProbeAllowed && context.net.present()) {
+        if (mode == core::GsmReadMode::kProbe) {
+            context.net.requestNavProbe();
+        }
+        if (mode != core::GsmReadMode::kSnapshot && !snap.standbySampled) {
+            return std::nullopt;
+        }
+    }
+    if (cfg.available && (cfg.enable || snap.phase == cellular::Phase::kStandby)) {
+        out[1U] = snap.csq <= kMaxCsq ? snap.csq : 0U;
+        out[2U] = phoneSimReady(cfg, snap) ? 1U : 0U;
+        out[kPdpOffset] = cfg.enable && snap.pdpUp ? 1U : 0U;
+    }
+    const auto bytes = std::span{out};
+    std::memcpy(bytes.subspan(core::kPhoneGsmApnOffset).data(), cfg.apn.data(),
+                std::min(cfg.apn.size(), core::kPhoneGsmApnBytes));
+    std::memcpy(bytes.subspan(core::kPhoneGsmUserOffset).data(), cfg.user.data(),
+                core::kPhoneGsmCredentialBytes);
+    out[core::kPhoneGsmAuthOffset] = cfg.auth;
+    out[core::kPhoneGsmEnableOffset] = cfg.enable ? 1U : 0U;
+    return out;
+}
+
+/** @brief 读取定长字段中的文本。 @param raw: 字段字节。 @retval 截止到首个 NUL 的视图。 */
+std::string_view gsmText(std::span<const uint8_t> raw) noexcept
+{
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 以 char 只读访问字节字段。
+    const auto *text = reinterpret_cast<const char *>(raw.data());
+    const auto len = static_cast<size_t>(std::ranges::find(raw, 0U) - raw.begin());
+    return {text, len};
+}
+
+/** @brief 记录已确认偏移的 LTE 开关和鉴权字段。 @param raw: 4G SET 原始字节。 @note 仅 kLink。 */
+void logGsmSet(std::span<const uint8_t> raw) noexcept
+{
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        FW_LOGD(fw::TraceCat::kLink, "phone 0x09 SET auth=%u enable=%u",
+                static_cast<unsigned>(raw[core::kPhoneGsmAuthOffset]),
+                static_cast<unsigned>(raw[core::kPhoneGsmEnableOffset]));
+    }
+}
+
+/** @brief 递交手机 APN 组写。 @param ctx: 蓝牙模块。 @param raw: 0x09 已检查长度的负载。 @param nav: Nav 帧来源。 @retval 已排队。 @note 仅 kLink。 */
+bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw, bool nav) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    logGsmSet(raw);
+    const uint8_t enable = raw[core::kPhoneGsmEnableOffset];
+    if (enable > 1U) {
+        return false;
+    }
+    const settings::FieldWrite toggle{settings::KeyId::kNetEnable, enable != 0U ? "1" : "0"};
+    if (enable == 0U) {
+        if (self->context_->settings.setNetGroup(std::span{&toggle, 1U}, settings::Caller::kPhone,
+                                                 self->gsm_ticket_) != settings::Error::kOk) {
+            return false;
+        }
+        // Storage 与此回调共用 kLink，命令开始处理前即可标记同一份事务。
+        self->context_->data.navDisableToken = nav ? self->gsm_ticket_.payloadToken : 0U;
+        return true;
+    }
+    constexpr std::array<std::string_view, 4U> kAuthValues{"0", "1", "2", "3"};
+    const uint8_t auth = raw[core::kPhoneGsmAuthOffset];
+    if (auth >= kAuthValues.size()) {
+        return false;
+    }
+    const auto pass = raw.subspan(core::kPhoneGsmPassOffset, core::kPhoneGsmCredentialBytes);
+    using settings::KeyId;
+    const std::array fields{
+        toggle,
+        settings::FieldWrite{KeyId::kNetAuth, kAuthValues[auth]},
+        settings::FieldWrite{KeyId::kNetApn, gsmText(raw.subspan(core::kPhoneGsmApnOffset,
+                                                                 core::kPhoneGsmApnBytes))},
+        settings::FieldWrite{KeyId::kNetUser, gsmText(raw.subspan(core::kPhoneGsmUserOffset,
+                                                                  core::kPhoneGsmCredentialBytes))},
+        settings::FieldWrite{KeyId::kNetPass, gsmText(pass)},
+    };
+    const bool keepPass = std::ranges::all_of(pass, [](uint8_t byte) { return byte == 0U; });
+    return self->context_->settings.setNetGroup(
+               std::span{fields}.first(fields.size() - (keepPass ? 1U : 0U)),
+               settings::Caller::kPhone, self->gsm_ticket_) == settings::Error::kOk;
+}
+
+/** @brief 查询 0x09 事务结果。 @param ctx: 蓝牙模块。 @retval 结果，待完成时为空。 @note 仅 kLink。 */
+std::optional<bool> BtLinkModule::onGsmResult(const void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    return pollTicket(self->context_->settings, self->gsm_ticket_);
+}
+
+/** @brief 撤销 0x09 等待。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
+void BtLinkModule::onCancelGsm(void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    cancelTicket(self->context_->settings, self->gsm_ticket_);
+}
 
 core::PhoneNtripConfig BtLinkModule::onReadNtrip(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
-    return ((self != nullptr) && (self->context_ != nullptr)) ? self->context_->storage.phoneNtrip()
-                                                              : core::PhoneNtripConfig{};
+    core::PhoneNtripConfig out{};
+    if (self != nullptr && self->context_ != nullptr) {
+        const auto &data = self->context_->data;
+        cellular::encodeNtripPhoneConfig(data.ntripConfig.read(),
+                                         cellular::ntripPhoneStatus(data.ntripStatus.read().state),
+                                         out);
+    }
+    return out;
 }
 
-bool BtLinkModule::onSetNtrip(
-    void *ctx, // NOLINT(misc-const-correctness): PhoneCompatOps 固定为 void *ctx
-    const core::PhoneNtripConfig &cfg, uint32_t nowMs) noexcept
+bool BtLinkModule::onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw, uint32_t) noexcept
+{
+    auto *self = static_cast<BtLinkModule *>(ctx);
+    cellular::NtripConfig cfg{};
+    if (self == nullptr || self->context_ == nullptr || self->ntrip_ticket_.seq != 0U ||
+        cellular::decodeNtripPhoneConfig(raw, cfg) != cellular::NtripPhoneError::kOk) {
+        return false;
+    }
+    constexpr size_t kPortDigits = 5U;
+    std::array<char, kPortDigits> port{};
+    const auto end = std::to_chars(port.begin(), port.end(), cfg.port);
+    using settings::KeyId;
+    const std::array fields{settings::FieldWrite{KeyId::kNtripEnable, cfg.enable ? "1" : "0"},
+                            settings::FieldWrite{KeyId::kNtripHost, cfg.host.data()},
+                            settings::FieldWrite{KeyId::kNtripPort, {port.data(), end.ptr}},
+                            settings::FieldWrite{KeyId::kNtripMount, cfg.mount.data()},
+                            settings::FieldWrite{KeyId::kNtripUser, cfg.user.data()},
+                            settings::FieldWrite{KeyId::kNtripPass, cfg.pass.data()}};
+    return self->context_->settings.setNetGroup(fields, settings::Caller::kPhone,
+                                                self->ntrip_ticket_) == settings::Error::kOk;
+}
+
+/** @brief 查询 0x12 事务结果。 @param ctx: 蓝牙模块。 @retval 结果，待完成时为空。 @note 仅 kLink。 */
+std::optional<bool> BtLinkModule::onNtripResult(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
-    const power::SettingAdmission admission;
-    return admission.admitted() && (self != nullptr) && (self->context_ != nullptr) &&
-           self->context_->storage.setPhoneNtrip(cfg, nowMs);
+    return pollTicket(self->context_->settings, self->ntrip_ticket_);
+}
+
+void BtLinkModule::onCancelNtrip(void *ctx) noexcept
+{
+    auto *self = static_cast<BtLinkModule *>(ctx);
+    cancelTicket(self->context_->settings, self->ntrip_ticket_);
+}
+
+/** @brief 触发或加入当前拉表。 @param ctx: 蓝牙模块。 @param out: 应答。 @retval 0 表示等待。 @note 仅 kLink。 */
+size_t BtLinkModule::onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
+{
+    auto &self = *static_cast<BtLinkModule *>(ctx);
+    if (!self.context_->net.present()) {
+        return cellular::encodeNtripMounts({}, out);
+    }
+    if (self.table_waiters_ == 0U) {
+        self.table_ticket_ = self.context_->net.requestTable();
+    }
+    ++self.table_waiters_;
+    return 0U;
+}
+
+/** @brief 读取共享请求的结果。 @param ctx: 蓝牙模块。 @param out: 应答。 @retval 0 表示等待。 @note 仅 kLink。 */
+size_t BtLinkModule::pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
+{
+    const auto &self = *static_cast<const BtLinkModule *>(ctx);
+    if (self.context_->net.tablePending(self.table_ticket_)) {
+        return 0U;
+    }
+    const auto result = self.context_->data.ntripMounts.read();
+    cancelNtripMounts(ctx);
+    return cellular::encodeNtripMounts(
+        result.ticket == self.table_ticket_ ? result.mounts : cellular::NtripMounts{}, out);
+}
+
+/** @brief 释放一次延迟应答引用，另有等待者时仍共用同一结果。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
+void BtLinkModule::cancelNtripMounts(void *ctx) noexcept
+{
+    --static_cast<BtLinkModule *>(ctx)->table_waiters_;
 }
 
 core::PhoneJsonServerConfig BtLinkModule::onReadJsonServer(const void *ctx) noexcept
@@ -516,6 +748,15 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .scheduleReset = &BtLinkModule::onScheduleReset,
         .wifiConfigSupported = &BtLinkModule::onWifiConfigSupported,
         .scheduleWifiConfig = &BtLinkModule::onScheduleWifiConfig,
+        .readNtripMounts = &BtLinkModule::onNtripMounts,
+        .pollNtripMounts = &BtLinkModule::pollNtripMounts,
+        .cancelNtripMounts = &BtLinkModule::cancelNtripMounts,
+        .ntripResult = &BtLinkModule::onNtripResult,
+        .cancelNtrip = &BtLinkModule::onCancelNtrip,
+        .readGsm = &BtLinkModule::onReadGsm,
+        .setGsm = &BtLinkModule::onSetGsm,
+        .gsmResult = &BtLinkModule::onGsmResult,
+        .cancelGsm = &BtLinkModule::onCancelGsm,
     };
 }
 
@@ -552,7 +793,8 @@ void BtLinkModule::syncDeviceSn() noexcept
 
 bool BtLinkModule::hasPendingTicket(bool localOnly) const noexcept
 {
-    if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U)) {
+    if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U) || (ntrip_ticket_.seq != 0U) ||
+        (gsm_ticket_.seq != 0U)) {
         return true;
     }
     return !localOnly && ((ppp_ticket_.seq != 0U) || (sat_ticket_.seq != 0U));
@@ -735,7 +977,22 @@ void BtLinkModule::publishStats() noexcept
     stats.txStrayWrite = tx.stray_write;
     stats.txInflight = tx.inflight;
     spp_server_rx_stats_t rx{};
+#if defined(ESP_PLATFORM)
+    std::array<spp_server_role_sample_t, kMaxSessions> roles{};
+    for (size_t i = 0U; i < roles.size(); ++i) {
+        const auto &entry = sessions_[i];
+        if (entry.used) {
+            const auto role = link_manager_.role(entry.handle);
+            const auto driverRole = role == core::Role::kPhone   ? SPP_SERVER_PEAK_PHONE
+                                    : role == core::Role::kAlarm ? SPP_SERVER_PEAK_ALARM
+                                                                 : SPP_SERVER_PEAK_PROBE;
+            roles[i] = {entry.handle, driverRole};
+        }
+    }
+    spp_server_rx_stats_with_roles(&rx, roles.data());
+#else
     spp_server_rx_stats(&rx);
+#endif
     stats.evtDropped = rx.evt_dropped;
     stats.rxWakeCalls = rx.wake_calls;
     for (size_t idx = 0U; idx < kMaxSessions; ++idx) {
@@ -816,11 +1073,12 @@ fw::Result BtLinkModule::init() noexcept
     initLinkManager();
     auto &alarm = alarm_.emplace();
     auto &deviceService = device_service_.emplace();
-    setDeviceIdentity(ctx().boardProfile, system.sn.data(), deviceService.info());
+    const bool hasRadio = setDeviceIdentity(ctx(), system.sn.data(), deviceService.info());
     last_config_rev_ = ctx().data.configRev.load(std::memory_order_acquire);
     deviceService.setSatTrackSurveyHook(&core::services::PhoneCompatService::handleSurveySatTrack,
                                         &phone_compat_);
     auto &configService = config_service_.emplace();
+    const auto configRoutes = core::services::configRoutes(hasRadio);
     phone_compat_.ops = makePhoneCompatOps();
     auto &alarmService = alarm_service_.emplace(alarm, link_manager_, deviceService.info());
     auto &pairService = pair_service_.emplace(link_manager_);
@@ -829,21 +1087,17 @@ fw::Result BtLinkModule::init() noexcept
     auto &gnssService = gnss_service_.emplace();
     gnssService.setQueryHook(&BtLinkModule::onGnssQuery, this);
     gnssService.setMaskHook(&BtLinkModule::onGnssMask, this);
-    gnss_reader_attached_ = fw::isOk(ctx().data.gnssAppRing.attach(0U, gnss_reader_id_));
-    if (!gnss_reader_attached_) {
-        FW_LOGE(fw::TraceCat::kLink, "<gnss> app ring attach failed");
-        return fw::Result::kInvalidState;
-    }
+    gnssService.setSupportedMask(0U);
     /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
-    const std::array<core::RouteTable, 6> tables = {deviceService.table(), configService.table(),
-                                                    alarmService.table(),  pairService.table(),
-                                                    gnssService.table(),   phone_compat_.table()};
-#else
-    /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
-    const std::array<core::RouteTable, 5> tables = {deviceService.table(), configService.table(),
-                                                    alarmService.table(), pairService.table(),
-                                                    phone_compat_.table()};
+    const auto gnssTables = gnssRoutes(gnssService);
 #endif
+    const std::array tables{deviceService.table(), core::RouteTable{&configService, configRoutes},
+                            alarmService.table(),  pairService.table(),
+#if RTK_GNSS_ENABLED
+                            gnssTables[0],         gnssTables[1],
+                            gnssTables[2],
+#endif
+                            phone_compat_.table()};
     const fw::Status routeStatus = router_.init(tables);
     if (!isOk(routeStatus)) {
         FW_LOGE(fw::TraceCat::kLink, "command router init failed: %s", toString(routeStatus));
@@ -853,6 +1107,9 @@ fw::Result BtLinkModule::init() noexcept
     if (!transport_->supportsCredit()) {
         return fw::Result::kInvalidState;
     }
+#if RTK_GNSS_ENABLED
+    core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
+#endif
     service_.emplace(*transport_, link_manager_, router_, alarmService);
     spp_server_set_rx_wake_hook(&BtLinkModule::onRxWake, this);
     if (ctx().storage.consumeBtPairNext()) {
@@ -884,15 +1141,19 @@ bool BtLinkModule::pollAndCheckReady(uint32_t nowMs) noexcept
         handleEvent(evt, nowMs);
     }
     bool ready = false;
+#if RTK_GNSS_ENABLED
+    ready = stream_lifecycle_changed_;
+#endif
     for (auto &entry : sessions_) {
         if (!entry.used) {
             continue;
         }
         if (linkService().paused(entry.handle)) {
-            if (transport_.has_value() && transport_->replyReady(entry.handle)) {
-                ready = true;
+            // 试完整帧的 credit，避免仅有普通应答的空间时为 0x0A 空转。
+            linkService().resume(entry.handle, nowMs);
+            if (linkService().paused(entry.handle)) {
+                continue;
             }
-            continue;
         }
         if (entry.demuxReady) {
             if (spp_server_rx_ready(entry.handle)) {
@@ -939,6 +1200,7 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
         const auto power = ctx().data.powerStatus.read();
         device.batteryPct = power.batteryPct;
         device.onBattery = !power.usbPresent;
+        device.simReady = phoneSimReady(ctx().data.netConfig.read(), ctx().data.netStatus.read());
     }
     collectWhitelistDirty();
     const uint32_t now = rtos::nowMs();
@@ -957,22 +1219,22 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
             linkService().resume(entry.handle, now);
         }
     }
-    /* 按预算接收并直推 RTCM，再绑定并排空 PHONE GNSS 流，最后发布链路统计。 */
+    /* 按预算接收并直推 RTCM，再同步 PHONE 拉取源，最后发布链路统计。 */
     drainRx(round_start_ms_);
     collectWhitelistDirty();
     syncStream();
 #if RTK_GNSS_ENABLED
-    const bool gnssMore = drainGnssStream();
-    const bool baseMore = drainBaseRtcm();
-#else
-    const bool gnssMore = false;
-    const bool baseMore = false;
+    rtcm_snapshot_.baseTxFrames =
+        base_rtcm_frames_.load(std::memory_order_relaxed) - base_rtcm_frames_base_;
+    rtcm_snapshot_.baseTxBytes =
+        base_rtcm_bytes_.load(std::memory_order_relaxed) - base_rtcm_bytes_base_;
+    rtcm_snapshot_.baseTxDrop = ctx().data.baseRtcmRing.dropFrames() - base_rtcm_ring_drop_base_;
 #endif
     publishLink(rtos::nowMs());
     pollPhoneReset(rtos::nowMs());
     // 自投递给同执行器 StorageModule 的设置凭据在途时立即返回 true，促使其在下一轮即刻出队；
     // 跨执行器 kIo 凭据（PPP/星座）不在本队列，避免 kLink 空转。
-    bool pending = gnssMore || baseMore || hasPendingTicket(true);
+    bool pending = hasPendingTicket(true);
     for (const auto &entry : sessions_) {
         pending =
             pending || (entry.used && entry.demuxReady && !linkService().paused(entry.handle) &&

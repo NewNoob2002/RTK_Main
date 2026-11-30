@@ -101,4 +101,9 @@ int cmdStatusSys(void *ctx, int argc, char **argv) noexcept;
  */
 int cmdStatusAll(void *ctx, int argc, char **argv) noexcept;
 
+/** @brief 显示缓冲区诊断，或在 DEV 档位清零。
+ * @param ctx: 命令上下文。 @param argc: 参数数。 @param argv: 参数。
+ * @retval 0 成功。 @retval 非零参数错误或档位不允许。 @note 仅控制台任务。 */
+int cmdSysBufs(void *ctx, int argc, char **argv) noexcept;
+
 } // namespace app::detail

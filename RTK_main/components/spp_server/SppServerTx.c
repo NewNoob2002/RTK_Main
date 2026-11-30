@@ -17,30 +17,6 @@ spp_server_session_t *spp_server_find_locked(uint32_t handle)
 }
 
 /**
- * @brief  从流环中取出一段可发送前缀，遇到句末位即截断并清掉该位
- * @param  offset: 流环内起始下标
- * @param  available: 当前可读字节数
- * @retval 本段长度（1..SPP_SERVER_MERGE_CAPACITY）；句末位出现在首字节时也返回 1
- * @note  需持 s_spp_mux；跨句时置 stream_active=false，让调度优先回到 reply 通道
- */
-static size_t spp_server_stream_chunk_locked(size_t offset, size_t available)
-{
-    size_t len = (available < SPP_SERVER_MERGE_CAPACITY) ? available : SPP_SERVER_MERGE_CAPACITY;
-    s_spp.stream_active = true;
-    for (size_t byte = 0U; byte < len; ++byte) {
-        const size_t pos = (offset + byte) % SPP_SERVER_STREAM_CAPACITY;
-        const uint8_t mask = (uint8_t)(1U << (pos % 8U)); /* 位数<8 */
-        if ((s_spp.stream_ends[pos / 8U] & mask) != 0U) {
-            s_spp.stream_ends[pos / 8U] &= (uint8_t)~mask;
-            s_spp.stream_active = false;
-            len = byte + 1U;
-            break;
-        }
-    }
-    return len;
-}
-
-/**
  * @brief  取第一个空闲在途槽
  * @retval 空闲的在途槽指针；四个槽都在用时 NULL
  * @note  需持 s_spp_mux；只查不占，调用方负责填入 active 等字段
@@ -65,20 +41,41 @@ typedef struct {
     spp_server_inflight_t submitted; /* 提交前快照 */
 } spp_server_submit_t;
 
-/**
- * @brief  判断本会话本轮是否改发流通道（而不是 REPLY/PUSH）
- * @param  idx: 会话槽位下标
- * @param  candidate: 候选会话（只读）
- * @retval true 可以；false 仍在应答或未绑定新流
- * @note  需持 s_spp_mux；条件是 owner 为本会话、未在解绑、有未发出的流数据；流未开始时要等
- *        REPLY 写完且无 PUSH 待发，保证应答与流不交错。
- */
-static bool spp_server_stream_ready_locked(uint8_t idx, const spp_server_session_t *candidate)
+/** @brief 登记一个 SDK 写入块。调用者持锁，且已取得空闲槽。
+ * @param out: 提交描述符。 @param session: 会话。 @param channel: 发送通道。
+ * @param len: 块字节数。 @param now: 当前节拍。 */
+static void spp_server_mark_locked(spp_server_submit_t *out, spp_server_session_t *session,
+                                   uint8_t channel, size_t len, TickType_t now)
 {
-    return (s_spp.stream_owner == (idx + 1U)) && !s_spp.stream_unbind &&
-           (s_spp.stream.used > s_spp.stream.issued) &&
-           (s_spp.stream_active ||
-            ((candidate->reply.used == candidate->reply.issued) && (candidate->push_len == 0U)));
+    const uint8_t idx = session->idx;
+    *out->item = (spp_server_inflight_t){.active = true,
+                                         .submitting = true,
+                                         .slot = idx,
+                                         .channel = channel,
+                                         .len = (uint16_t)len,
+                                         .generation = session->generation,
+                                         .handle = session->handle,
+                                         .order = ++s_spp.tx_order,
+                                         .tick = now};
+    session->users++;
+    out->submitted = *out->item;
+    s_spp.tx_stats.inflight++;
+    if (s_spp.tx_stats.inflight > s_spp.peaks.inflight_hwm) {
+        /* 最多四个描述符，转换为 uint8_t 无损。 */
+        s_spp.peaks.inflight_hwm = (uint8_t)s_spp.tx_stats.inflight;
+    }
+    uint8_t slot_count = 0U;
+    for (uint32_t i = 0U; i < SPP_SERVER_INFLIGHT_MAX; ++i) {
+        if (s_spp.inflight[i].active && s_spp.inflight[i].slot == idx) {
+            ++slot_count;
+        }
+    }
+    if (slot_count > s_spp.peaks.slot_inflight_hwm[idx]) {
+        s_spp.peaks.slot_inflight_hwm[idx] = slot_count;
+    }
+    if (len > s_spp.peaks.merge_max) {
+        s_spp.peaks.merge_max = (uint16_t)len; /* len 不超过 1024 B 的 merge 容量。 */
+    }
 }
 
 /**
@@ -103,14 +100,8 @@ static bool spp_server_pick_locked(spp_server_submit_t *out, TickType_t now)
         }
         spp_server_ring_t *ring = &candidate->reply;
         uint8_t channel = SPP_SERVER_CHANNEL_REPLY;
-        out->capacity = SPP_SERVER_REPLY_CAPACITY;
+        out->capacity = s_spp.storage.reply_buf_bytes[idx];
         out->storage = s_spp.storage.reply_buf[idx];
-        if (spp_server_stream_ready_locked(idx, candidate)) {
-            ring = &s_spp.stream;
-            out->capacity = SPP_SERVER_STREAM_CAPACITY;
-            out->storage = s_spp.storage.stream_buf;
-            channel = SPP_SERVER_CHANNEL_STREAM;
-        }
         size_t len = ring->used - ring->issued;
         out->offset = ((size_t)ring->head + ring->issued) % out->capacity;
         if (len == 0U) {
@@ -122,26 +113,13 @@ static bool spp_server_pick_locked(spp_server_submit_t *out, TickType_t now)
             memcpy(s_spp.storage.merge_buf, candidate->push, len); /* <=40B */
             candidate->push_len = 0U;
             out->storage = NULL;
-        } else if (channel == SPP_SERVER_CHANNEL_STREAM) {
-            len = spp_server_stream_chunk_locked(out->offset, len);
         } else if (len > SPP_SERVER_MERGE_CAPACITY) {
             len = SPP_SERVER_MERGE_CAPACITY;
         }
         if (channel != SPP_SERVER_CHANNEL_PUSH) {
             ring->issued += (uint16_t)len; /* len<=1024 */
         }
-        *out->item = (spp_server_inflight_t){.active = true,
-                                             .submitting = true,
-                                             .slot = idx,
-                                             .channel = channel,
-                                             .len = (uint16_t)len,
-                                             .generation = candidate->generation,
-                                             .handle = candidate->handle,
-                                             .order = ++s_spp.tx_order,
-                                             .tick = now};
-        candidate->users++;
-        out->submitted = *out->item;
-        s_spp.tx_stats.inflight++;
+        spp_server_mark_locked(out, candidate, channel, len, now);
         s_spp.tx_cursor = (idx + 1U) % SPP_SERVER_MAX_SESSIONS; /* 余数<2 */
         out->session = candidate;
         return true;
@@ -172,6 +150,102 @@ static void spp_server_commit_locked(spp_server_submit_t *pick, esp_err_t result
     spp_server_retire_locked(pick->session);
 }
 
+/** @brief 提交一个已登记数据块。仅 worker，锁外调用 SDK。
+ * @param pick: 数据块与会话。 @retval SDK 同步结果。 */
+static esp_err_t spp_server_submit(spp_server_submit_t *pick)
+{
+    /* len<=1024，转 int 安全。SDK 深拷贝并可能等待 BTC 投递。 */
+    const esp_err_t result =
+        esp_spp_write(pick->submitted.handle, (int)pick->submitted.len, s_spp.storage.merge_buf);
+    taskENTER_CRITICAL(&s_spp_mux);
+    spp_server_commit_locked(pick, result);
+    taskEXIT_CRITICAL(&s_spp_mux);
+    spp_server_session_release(pick->session);
+    if (result != ESP_OK) {
+        spp_server_trace(SPP_SERVER_TRACE_WRITE_ERR, pick->submitted.handle, (uint32_t)result,
+                         (uint32_t)pick->submitted.len);
+    }
+    spp_server_tx_wake();
+    return result;
+}
+
+/** @brief 尝试拉取并连续提交一整条记录。仅 worker。
+ * @param now: 当前节拍。 @retval true 已尝试提交 SDK 块。 */
+static bool spp_server_worker_pull(TickType_t now)
+{
+    taskENTER_CRITICAL(&s_spp_mux);
+    const spp_server_pull_fn pull = s_spp.pull;
+    void *const ctx = s_spp.pull_ctx;
+    spp_server_session_t *const session =
+        (pull != NULL) ? spp_server_find_locked(s_spp.pull_handle) : NULL;
+    const size_t budget =
+        (SPP_SERVER_INFLIGHT_MAX - s_spp.tx_stats.inflight) * SPP_SERVER_MERGE_CAPACITY;
+    if (session == NULL || session->generation != s_spp.pull_generation ||
+        session->disconnect_pending || session->congested || session->reply.used != 0U ||
+        session->reply.reserved != 0U || session->push_len != 0U || budget == 0U) {
+        taskEXIT_CRITICAL(&s_spp_mux);
+        return false;
+    }
+    s_spp.pull_active = true;
+    ++session->users; /* CLOSE 仍可生效，旧槽和回调上下文保留至整轮结束。 */
+    ++s_spp.peaks.pull_calls;
+    taskEXIT_CRITICAL(&s_spp_mux);
+
+    const size_t total = pull(ctx, NULL, budget);
+    size_t offset = 0U;
+    bool attempted = false;
+    if (total <= budget) {
+        while (offset < total) {
+            const size_t remaining = total - offset;
+            const size_t len =
+                (remaining < SPP_SERVER_MERGE_CAPACITY) ? remaining : SPP_SERVER_MERGE_CAPACITY;
+            spp_server_submit_t pick = {.session = session};
+            taskENTER_CRITICAL(&s_spp_mux);
+            /* 首块之前复查回复及会话。首块之后用预先确认的预算连续发完。 */
+            const bool ready =
+                session->in_use && !session->disconnect_pending &&
+                (attempted ||
+                 (s_spp.pull != NULL && !session->congested && session->reply.used == 0U &&
+                  session->reply.reserved == 0U && session->push_len == 0U));
+            taskEXIT_CRITICAL(&s_spp_mux);
+            if (!ready || pull(ctx, s_spp.storage.merge_buf, len) != len) {
+                break;
+            }
+            taskENTER_CRITICAL(&s_spp_mux);
+            if (!session->in_use || session->disconnect_pending) {
+                taskEXIT_CRITICAL(&s_spp_mux);
+                break;
+            }
+            /* 此任务是唯一提交者，异步回调只会释放在途槽。 */
+            pick.item = spp_server_free_item_locked();
+            spp_server_mark_locked(&pick, session, SPP_SERVER_CHANNEL_PULL, len, now);
+            s_spp.tx_stats.accepted += (uint32_t)len;
+            s_spp.peaks.pull_bytes += (uint32_t)len;
+            if (!attempted && total > SPP_SERVER_MERGE_CAPACITY) {
+                ++s_spp.peaks.pull_chunked;
+            }
+            taskEXIT_CRITICAL(&s_spp_mux);
+            attempted = true;
+            if (spp_server_submit(&pick) != ESP_OK) {
+                break;
+            }
+            offset += len;
+        }
+    }
+    if (offset != total) {
+        (void)pull(ctx, NULL, 0U);
+    }
+    taskENTER_CRITICAL(&s_spp_mux);
+    /* 源在首块之后失败时关闭会话，避免后续记录被当成该帧尾部。 */
+    if (attempted && offset != total && session->in_use) {
+        session->disconnect_pending = true;
+    }
+    s_spp.pull_active = false;
+    taskEXIT_CRITICAL(&s_spp_mux);
+    spp_server_session_release(session);
+    return attempted;
+}
+
 bool spp_server_worker_submit(void)
 {
     spp_server_submit_t pick = {0};
@@ -180,7 +254,7 @@ bool spp_server_worker_submit(void)
     const bool found = spp_server_pick_locked(&pick, now);
     taskEXIT_CRITICAL(&s_spp_mux);
     if (!found) {
-        return false;
+        return spp_server_worker_pull(now);
     }
     /* 锁外合并整段（跨环尾回绕）；PUSH 已在 pick 内并入 merge_buf。 */
     if (pick.storage != NULL) {
@@ -190,18 +264,7 @@ bool spp_server_worker_submit(void)
         memcpy(s_spp.storage.merge_buf, pick.storage + pick.offset, first);
         memcpy(s_spp.storage.merge_buf + first, pick.storage, pick.submitted.len - first);
     }
-    /* 唯一 SDK write 调用；len<=1024，转 int 安全。SDK 深拷贝并可能阻塞 BTC 投递。 */
-    const esp_err_t result =
-        esp_spp_write(pick.submitted.handle, (int)pick.submitted.len, s_spp.storage.merge_buf);
-    taskENTER_CRITICAL(&s_spp_mux);
-    spp_server_commit_locked(&pick, result);
-    taskEXIT_CRITICAL(&s_spp_mux);
-    spp_server_session_release(pick.session);
-    if (result != ESP_OK) {
-        spp_server_trace(SPP_SERVER_TRACE_WRITE_ERR, pick.submitted.handle, (uint32_t)result,
-                         (uint32_t)pick.submitted.len);
-    }
-    spp_server_tx_wake();
+    (void)spp_server_submit(&pick);
     return true;
 }
 

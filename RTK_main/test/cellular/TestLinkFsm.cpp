@@ -11,6 +11,7 @@
 
 #include "cellular/AtEngine.hpp"
 #include "cellular/LinkFsm.hpp"
+#include "cellular/NtripClient.hpp"
 #include "unity.h"
 
 namespace {
@@ -41,15 +42,19 @@ struct Sim final {
     bool silent = false;
     bool echo = true;
     bool iprFail = false;
+    bool deactUrc = false;
     bool deactFails = false;       // true：QIDEACT 返回 ERROR 且承载仍在线
     bool deactKeepsBearer = false; // true：QIDEACT 返回 OK 但 QIACT? 仍显示 context 在线（r5 F4）
     bool simAbsent = false;
+    int cpinBusy = 0; // >0：接下来若干次 AT+CPIN? 回 +CME ERROR: SIM busy（上电后读卡中）
     int regStat = 1;
     int qiactFails = 0;
     bool ipActive = false;
+    std::string qiactReply = "+QIACT: 1,1,1,\"10.0.0.2\"";
     bool poweredDownUrc = true;
     int qiopenErr = 0;
     bool autoUrcOpen = true; // QIOPEN OK 后自动给 +QIOPEN URC
+    bool chunkRx = false;    // 源表用例按 QIRD 请求切块，保留超长应答故障用例。
     std::string rxData;      // 模块侧待读数据
     std::string cpinPre;     // 非空：AT+CPIN? 应答里先插入的额外 +CPIN: 行（模拟同前缀 URC 混入）
     std::string dropPrefix;  // 非空：丢弃（不应答）下一条以此开头的命令，之后自动清空
@@ -70,6 +75,7 @@ struct Sim final {
     std::vector<uint32_t> baudCalls;
     std::vector<std::string> events;
     std::string rxCollected;
+    cellular::NtripClient *ntrip = nullptr;
 
     struct Out final {
         uint32_t due;
@@ -137,7 +143,10 @@ void handleCommand(Sim &s, const std::string &cmd)
     } else if (cmd == "AT+QCCID") {
         respondOk(s, cmd, "+QCCID: 89860000000000000001");
     } else if (cmd == "AT+CPIN?") {
-        if (s.simAbsent) {
+        if (s.cpinBusy > 0) {
+            --s.cpinBusy;
+            respondErr(s, cmd, "+CME ERROR: SIM busy");
+        } else if (s.simAbsent) {
             respondErr(s, cmd, "+CME ERROR: 10");
         } else {
             respondOk(s, cmd, s.cpinPre + "+CPIN: READY");
@@ -149,7 +158,7 @@ void handleCommand(Sim &s, const std::string &cmd)
     } else if (cmd.rfind("AT+QICSGP=", 0) == 0) {
         respondOk(s, cmd);
     } else if (cmd == "AT+QIACT?") {
-        respondOk(s, cmd, s.ipActive ? "+QIACT: 1,1,1,\"10.0.0.2\"" : "");
+        respondOk(s, cmd, s.ipActive ? s.qiactReply : "");
     } else if (cmd == "AT+QIACT=1") {
         if (s.qiactFails > 0) {
             --s.qiactFails;
@@ -163,6 +172,9 @@ void handleCommand(Sim &s, const std::string &cmd)
             respondErr(s, cmd, "ERROR");
         } else {
             s.ipActive = s.deactKeepsBearer;
+            if (s.deactUrc) {
+                schedule(s, "\r\n+QIURC: \"pdpdeact\",1\r\n", kRespondMs);
+            }
             respondOk(s, cmd);
         }
     } else if (cmd == "AT+CSQ") {
@@ -182,8 +194,14 @@ void handleCommand(Sim &s, const std::string &cmd)
         if (s.rxData.empty()) {
             respondOk(s, cmd, "+QIRD: 0");
         } else {
-            std::string body = "+QIRD: " + std::to_string(s.rxData.size()) + "\r\n" + s.rxData;
-            s.rxData.clear();
+            const size_t size =
+                s.chunkRx
+                    ? std::min(s.rxData.size(),
+                               static_cast<size_t>(std::stoul(cmd.substr(cmd.find(',') + 1U))))
+                    : s.rxData.size();
+            std::string body =
+                "+QIRD: " + std::to_string(size) + "\r\n" + s.rxData.substr(0U, size);
+            s.rxData.erase(0U, size);
             respondOk(s, cmd, body);
         }
     } else if (cmd.rfind("AT+QISEND=", 0) == 0) {
@@ -273,19 +291,29 @@ bool baudHook(void *ctx, uint32_t baud) noexcept
 
 void onOpened(void *ctx, uint8_t id, bool ok) noexcept
 {
-    static_cast<Sim *>(ctx)->events.push_back("open" + std::to_string(id) + (ok ? ":1" : ":0"));
+    auto &s = *static_cast<Sim *>(ctx);
+    s.events.push_back("open" + std::to_string(id) + (ok ? ":1" : ":0"));
+    if (s.ntrip != nullptr && id == 0U && ok) {
+        s.ntrip->opened(s.now);
+    }
 }
 
 void onClosed(void *ctx, uint8_t id) noexcept
 {
-    static_cast<Sim *>(ctx)->events.push_back("closed" + std::to_string(id));
+    auto &s = *static_cast<Sim *>(ctx);
+    s.events.push_back("closed" + std::to_string(id));
+    if (s.ntrip != nullptr && id == 0U) {
+        s.ntrip->closed();
+    }
 }
 
 void onData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    static_cast<void>(id);
-    static_cast<Sim *>(ctx)->rxCollected.append(reinterpret_cast<const char *>(data.data()),
-                                                data.size());
+    auto &s = *static_cast<Sim *>(ctx);
+    s.rxCollected.append(reinterpret_cast<const char *>(data.data()), data.size());
+    if (s.ntrip != nullptr && id == 0U) {
+        static_cast<void>(s.ntrip->receive(data, s.now));
+    }
 }
 
 void onSendDone(void *ctx, uint8_t id, bool ok) noexcept
@@ -443,9 +471,9 @@ void testHappyPathToReady()
     Sim s;
     setup(s);
     TEST_ASSERT_TRUE(toReady(s));
-    const std::array<const char *, 11> expect{
-        "AT",       "ATE0",     "AT+CMEE=2", "AT+IPR=460800", "AT",        "AT+GSN",
-        "AT+QCCID", "AT+CPIN?", "AT+CEREG?", "AT+QIACT?",     "AT+QIACT=1"};
+    const std::array<const char *, 12> expect{
+        "AT",       "ATE0",     "AT+CMEE=2", "AT+IPR=460800", "AT",         "AT+GSN",
+        "AT+QCCID", "AT+CPIN?", "AT+CEREG?", "AT+QIACT?",     "AT+QIACT=1", "AT+QIACT?"};
     for (size_t i = 0U; i < expect.size(); ++i) {
         TEST_ASSERT_TRUE(i < s.cmds.size());
         TEST_ASSERT_EQUAL_STRING(expect[i], s.cmds[i].c_str());
@@ -459,6 +487,7 @@ void testHappyPathToReady()
     TEST_ASSERT_EQUAL_UINT32(460800U, snap.baud);
     TEST_ASSERT_EQUAL_STRING("860000000000001", snap.imei.data());
     TEST_ASSERT_EQUAL_STRING("89860000000000000001", snap.iccid.data());
+    TEST_ASSERT_EQUAL_STRING("10.0.0.2", snap.ip.data());
     TEST_ASSERT_EQUAL(RecoveryLevel::kNone, snap.level);
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(s.power.size()));
 }
@@ -475,6 +504,83 @@ void testApnConfigCommand()
                              s.cmds[static_cast<size_t>(apn)].c_str());
     TEST_ASSERT_TRUE(apn > indexOfCmd(s, "AT+CEREG?"));
     TEST_ASSERT_TRUE(apn < indexOfCmd(s, "AT+QIACT?"));
+}
+
+/** @brief 向已打开的 NTRIP 槽注入 caster 响应及数据。 @param s: 仿真状态。 */
+void feedCaster(Sim &s)
+{
+    s.rxData = "ICY 200 OK\r\n\r\nRTCM";
+    schedule(s, "\r\n+QIURC: \"recv\",0\r\n", 10U);
+    runFor(s, 200U);
+}
+
+/** @brief 已在线时合并修改、重拨并恢复 NTRIP 使用的槽 0。 */
+void testRuntimeApnRedialAndReopen()
+{
+    Sim s;
+    cellular::NtripClient ntrip;
+    s.ntrip = &ntrip;
+    s.deactUrc = true;
+    setup(s);
+    ntrip.connect(false, true, s.now);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    feedCaster(s);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, ntrip.state());
+    const auto initialBytes = ntrip.streamBytes();
+    s.fsm.setConfig("first", "", "", 0U);
+    runFor(s, 600U);
+    s.fsm.setConfig("latest", "u", "p", 1U);
+    runFor(s, 800U);
+    TEST_ASSERT_EQUAL_UINT(0U, countCmds(s, "AT+QIDEACT"));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&s]() { return countCmds(s, "AT+QIOPEN") == 2U; }));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&s]() { return s.fsm.connOpen(0U); }));
+    const int deact = indexOfCmd(s, "AT+QIDEACT=1");
+    const int cfg = indexOfCmd(s, "AT+QICSGP=1,1,\"latest\",\"u\",\"p\",1");
+    const int reopen = indexOfCmd(s, "AT+QIOPEN", 1U);
+    const int close = indexOfCmd(s, "AT+QICLOSE=0");
+    const int activate = indexOfCmd(s, "AT+QIACT=1", 1U);
+    TEST_ASSERT_TRUE(close >= 0 && deact > close && cfg > deact && activate > cfg &&
+                     reopen > activate);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kRequesting, ntrip.state());
+    feedCaster(s);
+    TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, ntrip.state());
+    TEST_ASSERT_TRUE(ntrip.streamBytes() > initialBytes);
+    TEST_ASSERT_EQUAL_UINT(1U, countCmds(s, "AT+QICSGP="));
+    TEST_ASSERT_EQUAL_UINT(1U, s.power.size());
+}
+
+/** @brief SIM 未插入期间只记录更新，首次激活使用新值。 */
+void testRuntimeApnWithoutSim()
+{
+    Sim s;
+    setup(s);
+    s.simAbsent = true;
+    TEST_ASSERT_TRUE(
+        runUntil(s, 10000U, [&s]() { return s.fsm.snapshot(s.now).sim == SimStatus::kAbsent; }));
+    s.fsm.setConfig("latest", "", "", 0U);
+    runFor(s, 1500U);
+    TEST_ASSERT_EQUAL_UINT(0U, countCmds(s, "AT+QIDEACT"));
+    TEST_ASSERT_EQUAL_UINT(0U, countCmds(s, "AT+QICSGP"));
+    s.simAbsent = false;
+    TEST_ASSERT_TRUE(toReady(s, 90000U));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICSGP=1,1,\"latest\"") > 0);
+}
+
+/** @brief 新 APN 激活失败进入现有 L2 退避，重试仍使用新值。 */
+void testRuntimeApnRedialBackoff()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    s.qiactFails = 1;
+    s.fsm.setConfig("latest", "", "", 0U);
+    TEST_ASSERT_TRUE(runUntil(
+        s, 4000U, [&s]() { return s.fsm.snapshot(s.now).level == RecoveryLevel::kL2Bearer; }));
+    const auto failedAt = s.now;
+    TEST_ASSERT_TRUE(s.fsm.snapshot(s.now).backoffRemainingMs >= 9900U);
+    TEST_ASSERT_TRUE(toReady(s, 20000U));
+    TEST_ASSERT_TRUE(s.now - failedAt >= 10000U);
+    TEST_ASSERT_EQUAL_UINT(2U, countCmds(s, "AT+QICSGP=1,1,\"latest\""));
 }
 
 void testIprFailureStaysAtBootBaud()
@@ -785,6 +891,55 @@ void testConnOpenRecvSendFlow()
     TEST_ASSERT_FALSE(s.fsm.openConn(3U, "x", 1U));
 }
 
+/** @brief 远端先发 FIN 时，读到完整源表后才向客户端报告关闭。 */
+void testClosedUrcDrainsNtripTable()
+{
+    Sim s;
+    cellular::NtripClient client;
+    s.ntrip = &client;
+    client.connect(true, false, 0U);
+    s.chunkRx = true;
+    setup(s);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    s.rxData = "SOURCETABLE 200 OK\r\n";
+    for (unsigned i = 0U; i < 63U; ++i) {
+        s.rxData += "STR;" + std::string(i == 0U ? "Office" : "Mount" + std::to_string(i)) + ";" +
+                    std::string(100U, 'x') + "\r\n";
+    }
+    s.rxData += "ENDSOURCETABLE\r\n";
+    schedule(s, "\r\n+QIURC: \"closed\",0\r\n", 10U);
+    runFor(s, 500U);
+    TEST_ASSERT_TRUE(client.tableDone());
+    TEST_ASSERT_EQUAL(cellular::NtripError::kNone, client.error());
+    TEST_ASSERT_EQUAL_UINT32(63U, client.tableMountCount());
+    TEST_ASSERT_TRUE(s.rxData.empty());
+    TEST_ASSERT_TRUE(countCmds(s, "AT+QIRD=0,1024") > 1U);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") > indexOfCmd(s, "AT+QIRD=0,1024"));
+    TEST_ASSERT_EQUAL_STRING("closed0", s.events.back().c_str());
+}
+
+/** @brief 缺省关闭，运行期开启后能拨号，关闭时先释放承载再断电。 */
+void testRuntimeDisableDeactivatesBearer()
+{
+    Sim s;
+    setup(s);
+    s.fsm.setEnabled(false);
+    runFor(s, 3000U);
+    TEST_ASSERT_TRUE(s.power.empty());
+    TEST_ASSERT_TRUE(s.cmds.empty());
+    s.fsm.setConfig("internet", "user", "secret", 3U);
+    s.fsm.setEnabled(true);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    TEST_ASSERT_TRUE(s.fsm.configReady());
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICSGP=1,1,\"internet\",\"user\",\"secret\",3") >= 0);
+    s.fsm.setEnabled(false);
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&]() { return !s.powered; }));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") >= 0);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIDEACT=1") > indexOfCmd(s, "AT+QICLOSE=0"));
+    s.fsm.setEnabled(true);
+    TEST_ASSERT_TRUE(toReady(s));
+}
+
 void testConnClosedUrcBackoffsThenEscalatesL2()
 {
     Sim s;
@@ -868,6 +1023,26 @@ void testConnCloseRequest()
     TEST_ASSERT_EQUAL_UINT32(
         1U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN="))); // 主动关闭后不自动重开
     TEST_ASSERT_FALSE(s.fsm.closeConn(3U));
+}
+
+/** @brief 验证应用层断流走 L1 退避，退避期间取消则关闭旧槽且不重开。 */
+void testApplicationRetryAndCancel()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    s.fsm.retryConn(0U, s.now);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    TEST_ASSERT_EQUAL(RecoveryLevel::kL1Conn, s.fsm.snapshot(s.now).level);
+    runFor(s, 1000U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&s]() { return s.fsm.connOpen(0U); }));
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QICLOSE=")));
+    s.fsm.retryConn(0U, s.now);
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 10000U);
+    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QICLOSE=")));
+    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
 }
 
 void testShutdownNormalWithPoweredDownUrc()
@@ -1056,6 +1231,50 @@ void testQiopenResultTimeoutClosesSlotBeforeReopen()
     const int secondOpen = indexOfCmd(s, "AT+QIOPEN=", 1U);
     TEST_ASSERT_TRUE(close > firstOpen);
     TEST_ASSERT_TRUE(secondOpen > close);
+}
+
+// HIL N2d：上电后 SIM 读卡期间 AT+CPIN? 回 CME 14（SIM busy）是暂态，不得记为 SIM 异常；
+// 否则随后的 READY 会触发“异常后恢复”L3 断电，每次上电都重复，永远到不了注册。
+void testCpinSimBusyIsTransient()
+{
+    Sim s;
+    setup(s);
+    s.cpinBusy = 2;
+    TEST_ASSERT_TRUE(toReady(s, 40000U));
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
+}
+
+// HIL N2d：搜网期间也轮询 CSQ，网页/控制台在未注册时能看到信号强度。
+void testRegisterPhasePollsCsq()
+{
+    Sim s;
+    setup(s);
+    s.regStat = 2; // 搜网中
+    TEST_ASSERT_TRUE(runUntil(s, 20000U, [&s]() { return s.fsm.phase() == Phase::kRegister; }));
+    runFor(s, 6000U);
+    TEST_ASSERT_EQUAL(Phase::kRegister, s.fsm.phase());
+    TEST_ASSERT_EQUAL_UINT8(21U, s.fsm.snapshot(s.now).csq);
+}
+
+// HIL N2d：L3 恢复后回到 Ready，或被关闭后，level 清零；累计次数保留。
+void testRecoveryLevelClearsOnReadyAndOff()
+{
+    Sim s;
+    setup(s);
+    s.silent = true;
+    TEST_ASSERT_TRUE(runUntil(s, 20000U, [&s]() { return s.fsm.phase() == Phase::kPowerCycle; }));
+    s.silent = false;
+    TEST_ASSERT_TRUE(toReady(s, 120000U));
+    TEST_ASSERT_EQUAL(RecoveryLevel::kNone, s.fsm.snapshot(s.now).level);
+    TEST_ASSERT_EQUAL_UINT32(1U, s.fsm.snapshot(s.now).recoveryCount);
+
+    Sim t;
+    setup(t);
+    t.silent = true;
+    TEST_ASSERT_TRUE(runUntil(t, 20000U, [&t]() { return t.fsm.phase() == Phase::kPowerCycle; }));
+    t.fsm.setEnabled(false);
+    TEST_ASSERT_TRUE(runUntil(t, 20000U, [&t]() { return t.fsm.phase() == Phase::kOff; }));
+    TEST_ASSERT_EQUAL(RecoveryLevel::kNone, t.fsm.snapshot(t.now).level);
 }
 
 // r3 I2：同一次 +CPIN? 期间出现的非 READY +CPIN: 行（URC 混入）不得被其后的 READY 覆盖。
@@ -1443,6 +1662,113 @@ void testPdpDropWithSimGoneGoesStraightToSimCheck()
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(s.power.size())); // 未立即断电
 }
 
+/** @brief 验证 PDP 地址解析与空值处理。 */
+void testQiactIpParsingAndClearOnDisconnect()
+{
+    // 1. 合法 IPv4 在 Ready 快照中可见；L2 断开立即清空，重连后恢复；拔卡离开 Ready 清空。
+    Sim s;
+    setup(s);
+    s.qiactReply = "+QIACT: 1,1,1,\"192.168.10.42\"";
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_EQUAL_STRING("192.168.10.42", s.fsm.snapshot(s.now).ip.data());
+
+    schedule(s, "\r\n+QIURC: \"pdpdeact\",1\r\n", 10U);
+    TEST_ASSERT_TRUE(runUntil(s, 200U, [&s]() { return s.fsm.phase() == Phase::kPdpUp; }));
+    TEST_ASSERT_EQUAL_STRING("", s.fsm.snapshot(s.now).ip.data());
+    TEST_ASSERT_TRUE(toReady(s, 30000U));
+    TEST_ASSERT_EQUAL_STRING("192.168.10.42", s.fsm.snapshot(s.now).ip.data());
+
+    s.simAbsent = true;
+    schedule(s, "\r\n+CPIN: NOT READY\r\n", 10U);
+    TEST_ASSERT_TRUE(runUntil(s, 500U, [&s]() { return s.fsm.phase() == Phase::kSimCheck; }));
+    TEST_ASSERT_EQUAL_STRING("", s.fsm.snapshot(s.now).ip.data());
+
+    // 2. 无第 4 字段、IPv6 或畸形字段：仍能进入 Ready（pdpUp=true），ip 保持为空。
+    for (const char *reply :
+         {"+QIACT: 1,1,1", "+QIACT: 1,1,1,\"2409:8900::1\"", "+QIACT: 1,1,1,\"999.0.0.1\""}) {
+        Sim t;
+        setup(t);
+        t.qiactReply = reply;
+        TEST_ASSERT_TRUE(toReady(t));
+        const cellular::LinkSnapshot snap = t.fsm.snapshot(t.now);
+        TEST_ASSERT_TRUE(snap.pdpUp);
+        TEST_ASSERT_EQUAL_STRING("", snap.ip.data());
+    }
+}
+
+/** @brief 已联网时释放旧 PDP，保留电源，恢复时应用新 APN 与鉴权。 */
+void testStandbyFromReady()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    const auto dialCount = countCmds(s, "AT+QIACT=1");
+    s.fsm.setEnabled(false);
+    s.fsm.setStandby(true);
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] {
+        return s.fsm.snapshot(s.now).phase == Phase::kStandby && s.fsm.snapshot(s.now).csq == 21U &&
+               !s.ipActive && countCmds(s, "AT+QIDEACT=1") == 1U;
+    }));
+    runFor(s, 10000U);
+    TEST_ASSERT_TRUE(s.powered);
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_FALSE(s.fsm.configReady());
+    TEST_ASSERT_EQUAL_UINT32(dialCount, countCmds(s, "AT+QIACT=1"));
+    TEST_ASSERT_EQUAL_UINT32(0U, countCmds(s, "AT+QIOPEN="));
+    TEST_ASSERT_EQUAL(SimStatus::kReady, s.fsm.snapshot(s.now).sim);
+
+    s.fsm.setConfig("updated", "user", "pass", 2U);
+    s.fsm.setEnabled(true);
+    s.fsm.setStandby(false);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_EQUAL_UINT32(dialCount + 1U, countCmds(s, "AT+QIACT=1"));
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(s, R"(AT+QICSGP=1,1,"updated","user","pass",2)"));
+}
+
+/** @brief 冷启动仅检测，无 SIM 时也读 CSQ，确认旧承载释放失败时走 L3。 */
+void testStandbyDetectionAndBearerFailure()
+{
+    Sim s;
+    setup(s);
+    s.simAbsent = true;
+    s.fsm.setEnabled(false);
+    s.fsm.setStandby(true);
+    runFor(s, 70000U);
+    TEST_ASSERT_EQUAL(Phase::kStandby, s.fsm.phase());
+    TEST_ASSERT_EQUAL(SimStatus::kAbsent, s.fsm.snapshot(s.now).sim);
+    TEST_ASSERT_EQUAL_UINT8(21U, s.fsm.snapshot(s.now).csq);
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_EQUAL_UINT32(0U, countCmds(s, "AT+QI"));
+
+    Sim warm;
+    setup(warm);
+    TEST_ASSERT_TRUE(toReady(warm));
+    warm.deactKeepsBearer = true;
+    warm.fsm.setEnabled(false);
+    warm.fsm.setStandby(true);
+    TEST_ASSERT_TRUE(runUntil(warm, 5000U, [&] { return !warm.powered; }));
+    TEST_ASSERT_EQUAL(Phase::kPowerCycle, warm.fsm.phase());
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(warm, "AT+QIACT=1"));
+}
+
+/** @brief 待机接管一条已发出的 QIACT?，完成后先释放已有承载。 */
+void testStandbyDuringPdpQuery()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] { return s.fsm.phase() == Phase::kPdpUp; }));
+    s.ipActive = true;
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] { return countCmds(s, "AT+QIACT?") == 1U; }));
+    s.fsm.setEnabled(false);
+    s.fsm.setStandby(true);
+    TEST_ASSERT_TRUE(runUntil(s, 5000U, [&] { return s.fsm.snapshot(s.now).standbySampled; }));
+    TEST_ASSERT_EQUAL_UINT32(1U, s.power.size());
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(s, "AT+QIDEACT=1"));
+    TEST_ASSERT_EQUAL_UINT32(0U, countCmds(s, "AT+QIACT=1"));
+    TEST_ASSERT_FALSE(s.ipActive);
+}
+
 void setUp() {}
 
 void tearDown() {}
@@ -1452,7 +1778,13 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(testBackoffTables);
     RUN_TEST(testHappyPathToReady);
+    RUN_TEST(testCpinSimBusyIsTransient);
+    RUN_TEST(testRegisterPhasePollsCsq);
+    RUN_TEST(testRecoveryLevelClearsOnReadyAndOff);
     RUN_TEST(testApnConfigCommand);
+    RUN_TEST(testRuntimeApnRedialAndReopen);
+    RUN_TEST(testRuntimeApnWithoutSim);
+    RUN_TEST(testRuntimeApnRedialBackoff);
     RUN_TEST(testIprFailureStaysAtBootBaud);
     RUN_TEST(testModuleAlreadyFastBaudSwapsProbe);
     RUN_TEST(testSlowBootStillSyncsWithinWindow);
@@ -1473,10 +1805,16 @@ int main()
     RUN_TEST(testRdyUrcResyncs);
     RUN_TEST(testManualResetUsesMinimumHold);
     RUN_TEST(testConnOpenRecvSendFlow);
+    RUN_TEST(testClosedUrcDrainsNtripTable);
+    RUN_TEST(testRuntimeDisableDeactivatesBearer);
+    RUN_TEST(testStandbyFromReady);
+    RUN_TEST(testStandbyDetectionAndBearerFailure);
+    RUN_TEST(testStandbyDuringPdpQuery);
     RUN_TEST(testConnClosedUrcBackoffsThenEscalatesL2);
     RUN_TEST(testConnDataResetsL1Backoff);
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);
     RUN_TEST(testConnCloseRequest);
+    RUN_TEST(testApplicationRetryAndCancel);
     RUN_TEST(testShutdownNormalWithPoweredDownUrc);
     RUN_TEST(testShutdownWithoutPoweredDownCutsWithin2s);
     RUN_TEST(testShutdownWhenAtDeadCutsWithin2s);
@@ -1511,5 +1849,6 @@ int main()
     RUN_TEST(testNoSimCycleDoesNotPolluteL3Backoff);
     RUN_TEST(testNoSimCycleRespectsPowerGates);
     RUN_TEST(testPdpDropWithSimGoneGoesStraightToSimCheck);
+    RUN_TEST(testQiactIpParsingAndClearOnDisconnect);
     return UNITY_END();
 }

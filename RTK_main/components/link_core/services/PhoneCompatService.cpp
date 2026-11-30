@@ -1,6 +1,8 @@
 // 处理手机 Nav/Survey 兼容指令（0x06 Survey、0x08..0x13、0x1D..0x1E、0x24..0x29、0x32..0x33、0x60..0x62）。
 // 仅链路任务串行调用，非 ISR，不阻塞，不分配堆。
 #include "PhoneCompatService.hpp"
+#include "NavGsvReply.hpp"
+#include "DevProtoNavGsv.h"
 
 #include <algorithm>
 #include <array>
@@ -31,7 +33,7 @@ namespace {
 
 constexpr uint16_t kSnPnId = 0x08U;
 constexpr uint16_t kGsmInfoId = 0x09U;
-constexpr uint16_t kGsvId = 0x0AU;
+static_assert(kNavGsvId == DEV_PROTO_NAV_GSV_ID);
 constexpr uint16_t kMountpointId = 0x11U;
 constexpr uint16_t kNtripId = 0x12U;
 constexpr uint16_t kReserved13Id = 0x13U;
@@ -57,7 +59,6 @@ constexpr size_t kSatOfsGal = 7U;
 constexpr size_t kSatOfsSbas = 8U;
 constexpr size_t kSatMinSetLen = 9U;
 constexpr size_t kSnPnReplyLen = 48U;
-constexpr size_t kGsmReplyLen = 96U;
 constexpr size_t kMountpointReplyLen = 4U;
 constexpr size_t kNtripMinSetLen = 109U;
 constexpr size_t kReserved13ReplyLen = 132U;
@@ -78,6 +79,7 @@ constexpr std::array<uint8_t, 4U> kWifiApIp{192U, 168U, 10U, 12U};
 constexpr size_t kRouteCount = 19U;
 
 constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
+constexpr std::array<uint8_t, 2U> kNtripFail{1U, 0U};
 constexpr std::array<uint8_t, 2U> kFail{2U, 2U};
 constexpr std::array<uint8_t, 2U> kZero2{};
 
@@ -323,26 +325,119 @@ DispatchResult handleSnPn(void *self, const proto::FrameView &frame, uint32_t no
     return DispatchResult::kDeferred;
 }
 
-/**
- * @brief 0x09 4G 信息占位（query 96 B 全 0；set 回 01 01）。
- * @param frame: 请求帧。
- * @param[out] reply: 应答缓冲。
- * @retval 路由分发结果。
- */
-DispatchResult handleGsmInfo(void *, const proto::FrameView &frame, uint32_t, Reply &reply) noexcept
+/** @brief 轮询 0x09 组写结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollGsmDeferred(void *ctx, uint32_t, Reply &reply) noexcept
 {
-    if (frame.type == proto::msg_type::kQuery) {
-        const std::array<uint8_t, kGsmReplyLen> payload{};
-        return build(frame, proto::msg_type::kQueryRes, payload, reply);
+    auto &service = serviceOf(ctx);
+    const auto done = service.ops.gsmResult(service.ops.ctx);
+    if (!done.has_value()) {
+        return false;
     }
-    if (frame.type == proto::msg_type::kSet) {
-        return build(frame, proto::msg_type::kSetRes, kOk, reply);
+    service.gsmWaiting = false;
+    static_cast<void>(
+        buildMsg(kGsmInfoId, proto::msg_type::kSetRes, *done ? kOk : kNtripFail, reply));
+    return true;
+}
+
+/** @brief 取消 0x09 等待。 @param ctx: 服务。 */
+void cancelGsmDeferred(void *ctx) noexcept
+{
+    auto &service = serviceOf(ctx);
+    service.gsmWaiting = false;
+    if (service.ops.cancelGsm != nullptr) {
+        service.ops.cancelGsm(service.ops.ctx);
     }
-    return DispatchResult::kDenied;
+}
+
+constexpr uint32_t kGsmProbeWaitMs = 5000U;
+
+/** @brief 轮询 Nav 0x09 首次检测。 @param ctx: 服务。 @param nowMs: 单调毫秒。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollGsmProbe(void *ctx, uint32_t nowMs, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    const auto mode = nowMs - service.gsmProbeSinceMs < kGsmProbeWaitMs ? GsmReadMode::kWait
+                                                                        : GsmReadMode::kSnapshot;
+    auto payload = service.ops.readGsm(service.ops.ctx, mode);
+    if (!payload.has_value()) {
+        return false;
+    }
+    service.gsmProbeWaiting = false;
+    std::ranges::fill(std::span{*payload}.subspan(kPhoneGsmPassOffset, kPhoneGsmCredentialBytes),
+                      0U);
+    static_cast<void>(buildMsg(kGsmInfoId, proto::msg_type::kQueryRes, *payload, reply));
+    return true;
+}
+
+/** @brief 释放 Nav 查询等待，kNet 仍可完成检测。 @param ctx: 服务。 */
+void cancelGsmProbe(void *ctx) noexcept
+{
+    serviceOf(ctx).gsmProbeWaiting = false;
 }
 
 /**
- * @brief 0x0A Nav GSV 查询（返回最近 GSV 原文，无缓存回 02 02）。
+ * @brief 0x09 查询 4G 状态与异步提交 APN 组写。
+ * @param self: PhoneCompatService 实例。
+ * @param frame: 请求帧。
+ * @param nowMs: 单调毫秒。
+ * @param[out] reply: 应答或延迟回调。
+ * @retval 路由分发结果。
+ */
+DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t nowMs,
+                             Reply &reply) noexcept
+{
+    auto &service = serviceOf(self);
+    const auto &ops = service.ops;
+    const bool nav = appKindFromSender(frame.sender) == AppKind::kNav;
+    if (frame.type == proto::msg_type::kQuery) {
+        const auto mode =
+            nav && !service.gsmProbeWaiting ? GsmReadMode::kProbe : GsmReadMode::kSnapshot;
+        auto payload =
+            ops.readGsm != nullptr ? ops.readGsm(ops.ctx, mode) : std::optional{PhoneGsmInfo{}};
+        if (!payload.has_value()) {
+            service.gsmProbeWaiting = true;
+            service.gsmProbeSinceMs = nowMs;
+            reply.deferred = DeferredHook{&service, &pollGsmProbe, &cancelGsmProbe, true};
+            return DispatchResult::kDeferred;
+        }
+        std::ranges::fill(
+            std::span{*payload}.subspan(kPhoneGsmPassOffset, kPhoneGsmCredentialBytes), 0U);
+        return build(frame, proto::msg_type::kQueryRes, *payload, reply);
+    }
+    if (frame.type != proto::msg_type::kSet) {
+        return DispatchResult::kDenied;
+    }
+    if (frame.payload.size() <= kPhoneGsmEnableOffset || frame.payload.size() > kPhoneGsmBytes ||
+        service.gsmWaiting || ops.setGsm == nullptr || ops.gsmResult == nullptr ||
+        !ops.setGsm(ops.ctx, frame.payload, nav)) {
+        return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
+    }
+    service.gsmWaiting = true;
+    reply.deferred = DeferredHook{&service, &pollGsmDeferred, &cancelGsmDeferred};
+    return DispatchResult::kDeferred;
+}
+
+/**
+ * @brief 独立服务调用使用普通 Reply 传回 GSV。
+ * @param ops: 手机兼容服务接口，readLatestGsv 已校验。
+ * @param frame: 请求帧。
+ * @param[out] reply: 应答缓冲。
+ * @retval 路由分发结果。
+ * @note 仅链路任务或同步服务调用，非 ISR。
+ * @note 独立栈帧避免专用长应答路径同时保留普通负载缓冲。
+ */
+[[gnu::noinline]] DispatchResult replySmallGsv(const PhoneCompatOps &ops,
+                                               const proto::FrameView &frame, Reply &reply) noexcept
+{
+    std::array<uint8_t, proto::kMaxPayload> buf{};
+    const size_t len = ops.readLatestGsv(ops.ctx, buf);
+    if ((len == 0U) || (len > buf.size())) {
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
+}
+
+/**
+ * @brief 0x0A Nav GSV 查询，已发布的整历元直接编码到专用缓冲。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param[out] reply: 应答缓冲。
@@ -357,22 +452,59 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
         return DispatchResult::kDenied;
     }
     const auto &ops = serviceOf(self).ops;
-    std::array<uint8_t, proto::kMaxPayload> buf{};
-    const size_t len = (ops.readLatestGsv != nullptr) ? ops.readLatestGsv(ops.ctx, buf) : 0U;
-    if ((len == 0U) || (len > buf.size())) {
+    if (ops.readLatestGsv == nullptr) {
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
     }
-    return build(frame, proto::msg_type::kQueryRes, std::span<const uint8_t>{buf.data(), len},
-                 reply);
+    auto &gsv = navGsvReply();
+    if (gsv.active) {
+        const auto wire = gsv.buffer;
+        const auto payload = wire.subspan(proto::kHeaderLen, DEV_PROTO_NAV_GSV_MAX_PAYLOAD);
+        const size_t len = ops.readLatestGsv(ops.ctx, payload);
+        // len 经上限检查，窄化到 uint16_t 无损。
+        if (len <= payload.size() &&
+            dev_proto_build_nav_gsv(wire.data(), wire.size(), static_cast<uint16_t>(len)) ==
+                DEV_PROTO_OK) {
+            gsv.length = proto::kHeaderLen + len + proto::kCrcLen;
+            return DispatchResult::kReply;
+        }
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    return replySmallGsv(ops, frame, reply);
+}
+
+constexpr size_t kMaxMountpointReply = 244U;
+
+/** @brief 轮询 0x11 结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollMountpoints(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    const auto &ops = serviceOf(ctx).ops;
+    std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
+    const size_t len = ops.pollNtripMounts != nullptr ? ops.pollNtripMounts(ops.ctx, payload)
+                                                      : kMountpointReplyLen;
+    if (len == 0U) {
+        return false;
+    }
+    static_cast<void>(
+        buildMsg(kMountpointId, proto::msg_type::kQueryRes, std::span{payload}.first(len), reply));
+    return true;
+}
+
+/** @brief 释放断开的手机对源表的等待。 @param ctx: 服务。 */
+void cancelMountpoints(void *ctx) noexcept
+{
+    const auto &ops = serviceOf(ctx).ops;
+    if (ops.cancelNtripMounts != nullptr) {
+        ops.cancelNtripMounts(ops.ctx);
+    }
 }
 
 /**
- * @brief 0x11 Nav 挂载点列表占位（4 B：[0]=1 [1]=0）。
+ * @brief 0x11 Nav 挂载点列表（异步更新）。
  * @param frame: 请求帧。
  * @param[out] reply: 应答缓冲。
  * @retval 路由分发结果。
  */
-DispatchResult handleMountpoints(void *, const proto::FrameView &frame, uint32_t,
+DispatchResult handleMountpoints(void *self, const proto::FrameView &frame, uint32_t,
                                  Reply &reply) noexcept
 {
     if (appKindFromSender(frame.sender) != AppKind::kNav) {
@@ -381,12 +513,43 @@ DispatchResult handleMountpoints(void *, const proto::FrameView &frame, uint32_t
     if (frame.type != proto::msg_type::kQuery) {
         return DispatchResult::kDenied;
     }
-    constexpr std::array<uint8_t, kMountpointReplyLen> kEmptyList{1U, 0U, 0U, 0U};
-    return build(frame, proto::msg_type::kQueryRes, kEmptyList, reply);
+    std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
+    const auto &ops = serviceOf(self).ops;
+    const size_t size = ops.readNtripMounts != nullptr ? ops.readNtripMounts(ops.ctx, payload)
+                                                       : kMountpointReplyLen;
+    if (size == 0U) {
+        reply.deferred = DeferredHook{&serviceOf(self), &pollMountpoints, &cancelMountpoints, true};
+        return DispatchResult::kDeferred;
+    }
+    return build(frame, proto::msg_type::kQueryRes, std::span{payload}.first(size), reply);
+}
+
+/** @brief 回填组写实际保存结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+bool pollNtripDeferred(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    const auto done = service.ops.ntripResult(service.ops.ctx);
+    if (!done.has_value()) {
+        return false;
+    }
+    service.ntripWaiting = false;
+    static_cast<void>(
+        buildMsg(kNtripId, proto::msg_type::kSetRes, *done ? kOk : kNtripFail, reply));
+    return true;
+}
+
+/** @brief 取消组写等待。 @param ctx: 服务。 */
+void cancelNtripDeferred(void *ctx) noexcept
+{
+    auto &service = serviceOf(ctx);
+    service.ntripWaiting = false;
+    if (service.ops.cancelNtrip != nullptr) {
+        service.ops.cancelNtrip(service.ops.ctx);
+    }
 }
 
 /**
- * @brief 0x12 NTRIP 配置（112 B RAM+NVS 存储占位，不连接 4G）。
+ * @brief 0x12 NTRIP 配置与异步保存结果。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param nowMs: 去抖时间戳（ms）。
@@ -396,7 +559,8 @@ DispatchResult handleMountpoints(void *, const proto::FrameView &frame, uint32_t
 DispatchResult handleNtrip(void *self, const proto::FrameView &frame, uint32_t nowMs,
                            Reply &reply) noexcept
 {
-    const auto &ops = serviceOf(self).ops;
+    auto &service = serviceOf(self);
+    const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
         const PhoneNtripConfig cfg =
             (ops.readNtrip != nullptr) ? ops.readNtrip(ops.ctx) : PhoneNtripConfig{};
@@ -405,14 +569,20 @@ DispatchResult handleNtrip(void *self, const proto::FrameView &frame, uint32_t n
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
-    if ((frame.payload.size() < kNtripMinSetLen) || (ops.setNtrip == nullptr)) {
-        return build(frame, proto::msg_type::kSetRes, kFail, reply);
+    if (frame.payload.size() < kNtripMinSetLen || frame.payload.size() > kPhoneNtripBytes ||
+        service.ntripWaiting || ops.setNtrip == nullptr) {
+        return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
     }
     PhoneNtripConfig cfg{};
     const size_t copyLen = std::min(frame.payload.size(), cfg.size());
     std::copy_n(frame.payload.begin(), copyLen, cfg.begin());
     const bool ok = ops.setNtrip(ops.ctx, cfg, nowMs);
-    return build(frame, proto::msg_type::kSetRes, ok ? kOk : kFail, reply);
+    if (!ok || ops.ntripResult == nullptr) {
+        return build(frame, proto::msg_type::kSetRes, ok ? kOk : kNtripFail, reply);
+    }
+    service.ntripWaiting = true;
+    reply.deferred = DeferredHook{&service, &pollNtripDeferred, &cancelNtripDeferred};
+    return DispatchResult::kDeferred;
 }
 
 /**
@@ -833,7 +1003,7 @@ RouteTable PhoneCompatService::table() noexcept
     static constexpr std::array<Route, kRouteCount> kRoutes{{
         {kSnPnId, kRolePhone, &handleSnPn},
         {kGsmInfoId, kRolePhone, &handleGsmInfo},
-        {kGsvId, kRolePhone, &handleGsv},
+        {kNavGsvId, kRolePhone, &handleGsv},
         {kMountpointId, kRolePhone, &handleMountpoints},
         {kNtripId, kRolePhone, &handleNtrip},
         {kReserved13Id, kRolePhone, &handleReserved13},

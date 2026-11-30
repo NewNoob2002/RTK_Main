@@ -2,6 +2,7 @@
 // 纯函数，无状态，不分配堆，线程/ISR 安全。
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -141,5 +142,28 @@ namespace cellular {
  * @note   纯函数，线程/ISR 安全。
  */
 [[nodiscard]] bool parseQiurc(std::string_view line, std::string_view &kind, int32_t &id) noexcept;
+
+/**
+ * @brief  解析 "+QIACT:" 第 4 字段的 IPv4 地址文本（允许成对双引号，拒绝 IPv6/越界/畸形字段）
+ * @param  text: 字段文本
+ * @param[out] out: 成功时写入 0 结尾的 IPv4 串；失败时清零
+ * @retval true  是合法点分十进制 IPv4
+ * @retval false 为空、IPv6 或格式非法
+ * @note   纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] bool parseQiactIp(std::string_view text, std::array<char, kIpBytes> &out) noexcept;
+
+/**
+ * @brief  解析 "+QIACT: <cid>,<state>,<type>[,<ip>]" 行
+ * @param  line:  响应行
+ * @param[out] cid:   context ID
+ * @param[out] state: context 状态（1 为已激活）
+ * @param[out] ip:    第 4 字段有效 IPv4 时写入，否则清零
+ * @retval true  +QIACT 前缀且前两个整数字段有效
+ * @retval false 非 +QIACT 行或前两个字段缺失/非法
+ * @note   纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] bool parseQiact(std::string_view line, int32_t &cid, int32_t &state,
+                              std::array<char, kIpBytes> &ip) noexcept;
 
 } // namespace cellular

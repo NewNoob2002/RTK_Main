@@ -72,7 +72,7 @@ bool namesOf(const fw::StoreKey &key, Name &ns, Name &name) noexcept
 bool blobNamesOf(const fw::StoreKey &key, Name &ns, Name &name) noexcept
 {
     return fw::valid(key) && (key.type == fw::StoreType::kBlob) && (key.maxSize > 0U) &&
-           (key.maxSize <= kMaxBlobKeyBytes) && copyName(key.ns, ns) && copyName(key.key, name);
+           copyName(key.ns, ns) && copyName(key.key, name);
 }
 
 } // namespace

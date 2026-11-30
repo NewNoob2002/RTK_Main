@@ -72,6 +72,7 @@ struct DeviceInfo {
     uint8_t fixQuality =
         proto::alarm::kValueUnknown; // GGA 质量（ADR-0010 §2.7），0x40 字节 4；0xFF 未知
     bool gnssRunning = false; // 0x02 字节 2：Controller kRunning 为 0x81，否则 0x01（G-C §7）
+    bool simReady = false;    // 0x02 字节 5：SIM Ready 时为 0x81。
 };
 
 inline constexpr size_t kWorkModeLen = 48;
@@ -107,6 +108,7 @@ struct DeferredHook {
     void *ctx = nullptr;
     DeferredPollFn poll = nullptr;
     DeferredCancelFn cancel = nullptr;
+    bool releaseCreditWhileWaiting = false; // 只读长操作允许同一会话继续收发。
 };
 
 /** 复用的应答缓冲与副作用结果（白名单变更、心跳、延迟应答）；链路任务独占，不跨任务共享。 */

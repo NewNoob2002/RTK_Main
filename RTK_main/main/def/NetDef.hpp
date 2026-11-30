@@ -8,20 +8,24 @@
 #include <cstdint>
 
 #include "cellular/LinkFsm.hpp"
+#include "cellular/NtripTypes.hpp"
 
 namespace app {
 
 /**
  * net.* 设置的只读视图（kStorage 写、控制台/设置后端读）；密码不进入视图，只暴露是否已设置。
- * 内容是 NVS 已提交值；4G 模块只在启动时读取一次，故 restartPending 表示“已保存但需重启才生效”。
+ * enable 表示当前运行期请求，enableToken 非零表示等待 PDP 激活后持久化。
  */
 struct NetConfigView {
     bool enable = false;
     bool passSet = false;
-    bool restartPending = false; // 保存后的值与本次启动使用的值不同
-    bool available = false;      // 板型含 kCellular（否则 net.* 写被拒绝）
+    uint8_t auth = 0U;
+    bool available = false; // 板型含 kCellular（否则 net.* 写被拒绝）
     std::array<char, cellular::LinkConfig::kFieldBytes> apn{};
     std::array<char, cellular::LinkConfig::kFieldBytes> user{};
+    uint32_t enableToken = 0U;
+    uint32_t enableRevision = 0U; // 区分重复开关请求和 APN 等其他更新。
+    bool navProbeAllowed = true;  // 启动及 Nav 关闭后允许查询唤醒，主动关闭时禁止。
 };
 
 /** NetModule 命令 verb（仅 DEV 控制台；net.* 配置由 StorageModule 持久化，不经 kNet）。 */
@@ -29,6 +33,9 @@ enum class NetVerb : uint8_t {
     kPowerOn = 0U,  // DEV：net power on（强制上电，仍受低电量/配网/已分配约束）
     kPowerOff = 1U, // DEV：net power off（优雅关机并保持关闭）
     kReset = 2U,    // DEV：net reset（手动 L3）
+    kNtripConnect,
+    kNtripDisconnect,
+    kNtripTable,
 };
 
 /**
@@ -48,5 +55,52 @@ inline constexpr size_t kNetTextMaxChars = cellular::LinkConfig::kFieldBytes - 1
 /** 控制台 AT 透传邮箱容量（命令/响应文本，含结尾 0）。 */
 inline constexpr size_t kNetAtCmdBytes = 96U;
 inline constexpr size_t kNetAtRspBytes = 192U;
+
+inline constexpr uint8_t kAutoApnAuth = 0xFFU; // 旧记录沿用用户名选择认证。
+
+/** APN 运行快照，含凭据。仅 StorageModule 写、kNet 读。 */
+struct ApnConfig {
+    std::array<char, cellular::LinkConfig::kFieldBytes> apn{};
+    std::array<char, cellular::LinkConfig::kFieldBytes> user{};
+    std::array<char, cellular::LinkConfig::kFieldBytes> pass{};
+    bool configured = false;
+    uint8_t auth = kAutoApnAuth;
+};
+
+/** APN 组写暂存，与 NTRIP 组写共用命令凭据。 */
+struct ApnPatch {
+    ApnConfig value{};
+    uint32_t token = 0U;
+    uint8_t mask = 0U;
+    // 只有 Nav 组写同时携带 APN 和运行期开关。
+    bool hasEnable = false;
+    bool enable = false;
+};
+
+/** kStorage 单写的事务暂存，命令内只带凭据。 */
+struct NtripPatch {
+    cellular::NtripConfig value{};
+    uint32_t token = 0U;
+    uint8_t mask = 0U;
+};
+
+/** kNet 发布的源表结果，序号对应一次共享请求。 */
+struct NtripTableResult {
+    cellular::NtripMounts mounts{};
+    cellular::NtripError error = cellular::NtripError::kNone;
+    uint32_t ticket = 0U;
+};
+
+/** kNet 单写的只读状态，不携带凭据。 */
+struct NtripStatus {
+    uint32_t bytes = 0U;
+    uint32_t blocks = 0U;
+    uint32_t lastDataMs = 0U;
+    uint32_t lastGgaMs = 0U;
+    cellular::NtripState state = cellular::NtripState::kIdle;
+    cellular::NtripError error = cellular::NtripError::kNone;
+    bool valid = false;
+    bool ggaSent = false;
+};
 
 } // namespace app

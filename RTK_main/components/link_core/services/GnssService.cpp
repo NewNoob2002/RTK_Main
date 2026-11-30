@@ -230,7 +230,7 @@ DispatchResult GnssService::handleFrame(const proto::FrameView &frame, Reply &re
 
     // 协议第 19 字节按有符号 char 解释：先保位模式转为 int8_t，供 intervalToPeriodMs 解析。
     const auto interval = static_cast<int8_t>(frame.interval);
-    const uint32_t prevMask = active_mask_;
+    const uint32_t prevPeriod = periods_ms_[idx];
     if (interval == 0) {
         active_mask_ &= ~bit;
         periods_ms_[idx] = 0U;
@@ -238,16 +238,15 @@ DispatchResult GnssService::handleFrame(const proto::FrameView &frame, Reply &re
         periods_ms_[idx] = intervalToPeriodMs(interval);
         active_mask_ |= bit;
     }
-    if ((active_mask_ != prevMask) && (mask_fn_ != nullptr)) {
+    if ((periods_ms_[idx] != prevPeriod) && (mask_fn_ != nullptr)) {
         mask_fn_(mask_ctx_, active_mask_);
     }
 
     if (frame.msgId == kIdSat) {
-        // P1 Rev A：0x05 按 App 类型回 2 B 全 0（Survey→set-res，Nav→query-res），订阅逻辑不变。
-        constexpr std::array<uint8_t, 2U> kZero{};
+        // P1 Rev A：0x05 按 App 类型支持时回 2 B 全 0（Survey→set-res，Nav→query-res），订阅逻辑不变。
         const uint8_t resType =
             (appKind == AppKind::kSurvey) ? proto::msg_type::kSetRes : proto::msg_type::kQueryRes;
-        return replyBuildType(reply, frame.msgId, resType, kZero);
+        return replyResultType(reply, frame.msgId, resType, supported ? 0U : kResultFail);
     }
     if (usesSetResultReply(frame.msgId, appKind)) {
         return replyResultType(reply, frame.msgId, proto::msg_type::kSetRes,

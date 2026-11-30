@@ -22,6 +22,7 @@
 #include "cli/Out.hpp"
 #include "def/NetStatusText.hpp"
 #include "support/ConsoleSupport.hpp"
+#include "rtos/EspStatus.hpp"
 
 namespace app {
 namespace {
@@ -59,16 +60,15 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     const NetConfigView cfg = self.data.netConfig.read();
     const cellular::LinkSnapshot snap = self.data.netStatus.read();
     cli::printSection("net");
-    cli::printKv("config", "enable=%u apn=\"%s\" user=%s pass=%s%s", cfg.enable ? 1U : 0U,
+    cli::printKv("config", "enable=%u apn=\"%s\" user=%s pass=%s auth=%u%s", cfg.enable ? 1U : 0U,
                  cfg.apn.data(), cfg.user[0] != '\0' ? "set" : "empty",
-                 cfg.passSet ? "set" : "empty", cfg.restartPending ? " (restart pending)" : "");
+                 cfg.passSet ? "set" : "empty", static_cast<unsigned>(cfg.auth),
+                 cfg.enableToken != 0U ? " (pending PDP)" : "");
     if (!self.net.present()) {
         if (!board::hasFeature(board::current(), board::Feature::kCellular)) {
             cli::printKv("present", "no (board without cellular)");
-        } else if (!cfg.enable) {
-            cli::printKv("present", "no (disabled; set net.enable=1 and reboot)");
         } else {
-            cli::printKv("present", "no (not started; reboot to apply, or radio mode excludes 4G)");
+            cli::printKv("present", "no (radio mode or startup excludes 4G)");
         }
         return 0;
     }
@@ -85,6 +85,7 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     cli::printKv("reg", "%s", net_status::regName(snap.reg));
     cli::printKv("pdp", "%s", snap.pdpUp ? "up" : "down");
+    cli::printKv("ip", "%s", snap.ip[0] != '\0' ? snap.ip.data() : "n/a");
     cli::printKv("link", "baud=%" PRIu32 " channel=%s", snap.baud,
                  snap.channelDead ? "dead" : "ok");
     cli::printKv("recovery", "level=L%u count=%u backoff_ms=%" PRIu32,
@@ -116,7 +117,7 @@ int postNet(NetVerb verbId, const char *what) noexcept
     } else {
         auto *executor = appContext().netExecutor;
         if (executor == nullptr || !appContext().net.present()) {
-            return cli::fail("%s: net module not running (set net.enable=1 and reboot)", what);
+            return cli::fail("%s: net module not running", what);
         }
         fw::Command command{};
         command.target = id(ModuleKind::kNet);
@@ -254,7 +255,7 @@ int cmdNetAt(void * /*ctx*/, int argc, char **argv) noexcept
         }
         auto &net = appContext().net;
         if (!net.present()) {
-            return cli::fail("net at: net module not running (set net.enable=1 and reboot)");
+            return cli::fail("net at: net module not running");
         }
         std::array<char, kNetAtCmdBytes> text{};
         const std::span<char *> args(argv, static_cast<size_t>(argc));
@@ -308,7 +309,43 @@ int cmdNet(void *ctx, int argc, char **argv) noexcept
     return cli::dispatch(netVerbs(), ctx, argc, argv, "status");
 }
 
-constexpr std::array<cli::Cmd, 1U> kNetCmds{{
+/** @brief 打印只读 NTRIP 状态。 @param argc: 参数数量。 @retval 命令状态。 */
+int cmdNtripStatus(void *, int argc, char **) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("usage: ntrip status");
+    }
+    const auto &data = appContext().data;
+    const auto cfg = data.ntripConfig.read();
+    const auto status = data.ntripStatus.read();
+    cli::printKv("state", "%s", cellular::ntripStateName(status.state));
+    cli::printKv("error", "%s", cellular::ntripErrorName(status.error));
+    cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
+    cli::printKv("mount", "%s", cfg.mount.data());
+    cli::printKv("password", "%s", cfg.pass[0] != '\0' ? "***" : "--");
+    cli::printKv("rtcm", "%" PRIu32 " B / %" PRIu32 " blocks", status.bytes, status.blocks);
+    if (status.blocks != 0U) {
+        cli::printKv("age_ms", "%" PRIu32, rtos::nowMs() - status.lastDataMs);
+    }
+    return 0;
+}
+
+/** @brief 发送 DEV NTRIP 命令。 @param argc: 参数数量。 @param argv: 动词。 @retval 命令结果。 */
+template <NetVerb Verb> int cmdNtripControl(void *, int argc, char **argv) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("unexpected arguments");
+    }
+    return postNet(Verb, *argv);
+}
+
+/** @brief 分派 NTRIP 状态与 DEV 动词。 @param ctx: 控制台上下文。 @param argc: 参数数量。 @param argv: 参数。 @retval 命令结果。 */
+int cmdNtrip(void *ctx, int argc, char **argv) noexcept
+{
+    return cli::dispatch(ntripVerbs(), ctx, argc, argv, "status");
+}
+
+constexpr std::array<cli::Cmd, 2U> kNetCmds{{
     {"net",
      kConsoleProfile == ConsoleProfile::kDev
          ? "net [status|power <on|off>|reset|at <AT cmd>]: 4G link status and DEV tools"
@@ -316,9 +353,25 @@ constexpr std::array<cli::Cmd, 1U> kNetCmds{{
      kConsoleProfile == ConsoleProfile::kDev ? "[status|power <on|off>|reset|at <AT cmd>]"
                                              : "[status]",
      &cmdNet, nullptr},
+    {"ntrip", "NTRIP connection status",
+     kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect|table]" : "[status]",
+     &cmdNtrip, nullptr},
 }};
 
 } // namespace
+
+/** @brief 返回当前档位的 NTRIP 动词。 @retval 静态命令表。 @note 线程安全。 */
+std::span<const cli::Verb> ntripVerbs() noexcept
+{
+    static constexpr std::array<cli::Verb, 4U> kVerbs{{
+        {"status", nullptr, "show NTRIP status", &cmdNtripStatus},
+        {"connect", nullptr, "resume configured stream", &cmdNtripControl<NetVerb::kNtripConnect>},
+        {"disconnect", nullptr, "stop stream", &cmdNtripControl<NetVerb::kNtripDisconnect>},
+        {"table", nullptr, "refresh sourcetable", &cmdNtripControl<NetVerb::kNtripTable>},
+    }};
+    return std::span<const cli::Verb>{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 4U
+                                                                                            : 1U);
+}
 
 std::span<const cli::Cmd> netCmds() noexcept
 {

@@ -2,6 +2,7 @@
 // 在偏移 6）| 载荷 | CRC-32（0xEDB88320 反射、初值 0、不取反）4 B LE；同步字节 2/3、长度超限、CRC 错均早拒绝。
 // 纯函数、无静态可变状态、无堆、不阻塞：可重入、ISR 安全；长度确定后一次要求整段剩余字节，CRC 整段算。
 
+#include "demux/DemuxMeasurement.hpp"
 #include "demux/decoders/UnicoreBin.hpp"
 
 #include <cstddef>
@@ -231,7 +232,7 @@ Step step(std::span<const uint8_t> frame, std::size_t &need) noexcept
 {
     // 契约：调用方保证 frame.size() >= 1 且 frame[0] 已通过 firstByte。
     const Verdict verdict = judge(frame);
-    need = verdict.need;
+    need = (verdict.reason == Reason::kTooLong) ? kRejectedTooLong : verdict.need;
     return verdict.step;
 }
 

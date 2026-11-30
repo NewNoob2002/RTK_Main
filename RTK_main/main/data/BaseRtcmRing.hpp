@@ -1,4 +1,4 @@
-// 基站 RTCM 上行直推跨任务单生产单消费环形缓冲（4 KiB 静态存储，kIo 写 / kLink 读）。
+// 基站 RTCM 上行直推跨任务单生产单消费环形缓冲（4 KiB 静态存储，kIo 写 / spp_worker 读）。
 // 线程安全：通过注入的 LockOps 保护全部读写；不分配堆、不阻塞，非 ISR。
 #pragma once
 
@@ -49,6 +49,8 @@ public:
         }
         const size_t need = kLenHeaderBytes + frame.size();
         const fw::LockGuard guard(lock_);
+        // 输入已验证为 <=1029 B。满时也保留待送帧的长度。
+        maxFrame_ = std::max(maxFrame_, static_cast<uint16_t>(frame.size()));
         if ((kCap - used_) < need) {
             ++dropFrames_;
             return false;
@@ -59,6 +61,8 @@ public:
         writeLocked(hdr);
         writeLocked(frame);
         used_ += need;
+        // 使用量至多 4096 B，转换无损。
+        hwm_ = std::max(hwm_, static_cast<uint16_t>(used_));
         return true;
     }
 
@@ -94,6 +98,37 @@ public:
         return true;
     }
 
+    /** @brief 读取队首完整帧长度，供 worker 检查发送预算。任务安全。
+     * @retval 队首负载长度，环空时为 0。 */
+    [[nodiscard]] size_t nextLength() const noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        return nextLengthLocked();
+    }
+
+    /** @brief 复制当前帧的一块，末块消费整帧。仅 worker，任务安全。
+     * @param dst: 本块输出。 @param offset: 帧内偏移。
+     * @retval true 已复制。 @retval false 队首或参数无效。 */
+    [[nodiscard]] bool copyChunk(std::span<uint8_t> dst, size_t offset) noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        const size_t len = nextLengthLocked();
+        if (offset > len || dst.empty() || dst.size() > len - offset) {
+            return false;
+        }
+        const size_t pos = (tail_ + kLenHeaderBytes + offset) % kCap;
+        const size_t first = std::min(dst.size(), kCap - pos);
+        std::memcpy(dst.data(), std::span{buf_}.subspan(pos).data(), first);
+        if (first < dst.size()) {
+            std::memcpy(dst.subspan(first).data(), buf_.data(), dst.size() - first);
+        }
+        if (offset + dst.size() == len) {
+            tail_ = (tail_ + kLenHeaderBytes + len) % kCap;
+            used_ -= kLenHeaderBytes + len;
+        }
+        return true;
+    }
+
     /**
      * @brief 断开会话时清空未发出帧（保留 dropFrames 统计）。
      */
@@ -115,7 +150,38 @@ public:
         return dropFrames_;
     }
 
+    struct Peaks {
+        uint16_t hwm = 0U;
+        uint16_t maxFrame = 0U;
+        uint32_t drops = 0U;
+    };
+
+    /** @brief 复制基站环诊断窗口。 @retval 当前峰值及满丢。 @note 任务安全，非 ISR。 */
+    [[nodiscard]] Peaks peaks() const noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        return {hwm_, maxFrame_, dropFrames_ - dropBaseline_};
+    }
+
+    /** @brief 清除基站环诊断窗口。 @note 任务安全，非 ISR。 */
+    void resetPeaks() noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        hwm_ = 0U;
+        maxFrame_ = 0U;
+        dropBaseline_ = dropFrames_; // 现有链路统计继续读累计值。
+    }
+
 private:
+    /** @brief 读取队首长度头。调用者持锁。 @retval 队首负载长度或 0。 */
+    [[nodiscard]] size_t nextLengthLocked() const noexcept
+    {
+        if (used_ < kLenHeaderBytes) {
+            return 0U;
+        }
+        return size_t{buf_[tail_]} | (size_t{buf_[(tail_ + 1U) % kCap]} << kByteShift);
+    }
+
     /**
      * @brief 在已持锁前提下用最多两段 std::memcpy 写入跨越环形边界的数据并前移写游标。
      * @param src: 待写入的连续字节切片。
@@ -152,6 +218,9 @@ private:
     size_t tail_ = 0U;
     size_t used_ = 0U;
     uint32_t dropFrames_ = 0U;
+    uint32_t dropBaseline_ = 0U;
+    uint16_t hwm_ = 0U;
+    uint16_t maxFrame_ = 0U;
 };
 
 } // namespace app::data

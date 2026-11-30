@@ -1,6 +1,8 @@
 // 真实组合根、LinkService/解析器与 SppTransport 的 host 回归；仅替换 IDF/存储/字节传输边界。
 // 虚拟时钟验证非阻塞提交与 RX 预算；驱动事件/并发在 t13 检查真实实现。
 #include <algorithm>
+#include <bit>
+#include <utility>
 #include <charconv>
 #include <chrono>
 #include <array>
@@ -19,7 +21,9 @@ extern "C" {
 }
 
 #include "AppTestAdapter.hpp"
+#include "driver/uart.h"
 #include "app/PowerRequests.hpp"
+#include "app/SettingsBackend.hpp"
 #include "board/BatteryAdc.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/BoardStartup.hpp"
@@ -29,6 +33,7 @@ extern "C" {
 #include "modules/debug/TraceText.hpp"
 #include "modules/debug/DebugKeys.hpp"
 #include "modules/gnss/RtcmPipe.hpp"
+#include "modules/net/NetLog.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 #include "cli/Out.hpp"
@@ -2618,7 +2623,7 @@ esp_err_t spp_server_tx_commit2(const spp_server_tx_token_t *token, const uint8_
                                 const uint8_t *b, size_t blen)
 {
     // 替身按真实语义拼成一条记录后走单段路径，便于逐字节断言。
-    static std::array<uint8_t, SPP_SERVER_STREAM_CAPACITY> joined{};
+    static std::array<uint8_t, SPP_SERVER_REPLY_CAPACITY> joined{};
     CHECK(alen != 0U && blen != 0U && alen + blen <= joined.size());
     std::memcpy(joined.data(), a, alen);
     std::memcpy(joined.data() + alen, b, blen);
@@ -2639,24 +2644,11 @@ esp_err_t spp_server_push_latest(uint32_t handle, const uint8_t *data, size_t si
 {
     return spp_server_write(handle, data, size, 0U);
 }
-esp_err_t spp_server_stream_bind(uint32_t, bool)
+esp_err_t spp_server_set_pull(uint32_t, spp_server_pull_fn, void *)
 {
     return ESP_OK;
 }
-esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_token_t *token)
-{
-    if ((handle < 1U) || (handle > 2U) || (len == 0U) || (len > SPP_SERVER_STREAM_CAPACITY) ||
-        (token == nullptr)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    const auto index = handle - 1U;
-    if (s_tx_reserved[index]) {
-        return ESP_ERR_TIMEOUT;
-    }
-    s_tx_reserved[index] = true;
-    *token = {1U, ++s_tx_serial, static_cast<uint16_t>(len), static_cast<uint8_t>(index), 1U};
-    return ESP_OK;
-}
+void spp_server_pull_wake() {}
 void spp_server_tx_stats(spp_server_tx_stats_t *stats)
 {
     *stats = {};
@@ -2953,28 +2945,27 @@ void rx512PartialAndPauseIsolation()
           s_service->stats().dispatchCancelled == 1U);
 }
 
-// 验证 RtcmPipe 4096B 直推满帧整帧丢弃与 kIo 写状态统计契约。
+/** @brief 校验最大 RTCM 帧接纳、余量不足整帧丢弃与 UART 写入统计。 @note 主机单线程。 */
 void rtcmPipeDirectAndIoStats()
 {
     app::RtcmPipe pipe;
     pipe.initLock();
-    std::array<uint8_t, app::kRtcmPipeBytes> pipeBuf{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};
     CHECK(pipe.bindStorage(pipeBuf) == fw::Status::kOk);
     CHECK(pipe.init() == fw::Status::kOk);
-    std::array<uint8_t, 1029> frame{};
-    frame[0] = 0xD3U;
+    std::array<uint8_t, demux::rtcm3::kMaxFrame> frame{};
+    frame.fill(0xA5U);
     CHECK(pipe.push(frame));
-    CHECK(pipe.push(frame));
-    CHECK(pipe.push(frame));
-    // 已占 3087 B，剩余 1009 B < 1029 B，第 4 帧整帧丢弃且不破坏已入队字节。
-    CHECK(!pipe.push(frame));
+    const std::array<uint8_t, frame.size()> rejected{};
+    CHECK(!pipe.push(rejected));
     auto stats = pipe.stats();
-    CHECK(stats.pushedFrames == 3U && stats.pushedBytes == 3087U);
-    CHECK(stats.droppedFrames == 1U && stats.droppedBytes == 1029U);
-    CHECK(pipe.available() == 3087U);
+    CHECK(stats.pushedFrames == 1U && stats.pushedBytes == frame.size());
+    CHECK(stats.droppedFrames == 1U && stats.droppedBytes == rejected.size());
+    CHECK(pipe.available() == frame.size());
 
     std::array<uint8_t, 512> chunk{};
-    CHECK(pipe.read(chunk) == 512U);
+    CHECK(pipe.read(chunk) == chunk.size());
+    CHECK(std::equal(chunk.begin(), chunk.end(), frame.begin()));
     pipe.noteWritten(256U);
     pipe.setPending(256U, true);
     auto io = pipe.ioStats();
@@ -2986,7 +2977,13 @@ void rtcmPipeDirectAndIoStats()
     stats = pipe.stats();
     CHECK(pipe.available() == 0U && stats.writtenBytes == 256U);
     CHECK(io.uartWriteErrors == 1U && !io.paused && io.pendingBytes == 0U);
-    CHECK(io.discardedBytes == (256U + 128U + (3087U - 512U)));
+    CHECK(io.discardedBytes == (256U + 128U + (frame.size() - chunk.size())));
+
+    // 主机 StreamBuffer 替身可使用全部存储，先留出恰好一个最大帧的空位。
+    const std::array<uint8_t, pipeBuf.size() - frame.size()> filler{};
+    CHECK(pipe.push(filler));
+    CHECK(pipe.push(frame));
+    CHECK(pipe.available() == pipeBuf.size());
 }
 
 namespace {
@@ -3117,11 +3114,6 @@ void phoneNvsReadback()
     fw::CommandResult snPnRes{};
     storage.onCommand(snPnCmd, snPnRes);
     CHECK(fw::isOk(snPnRes.status));
-    core::PhoneNtripConfig ntrip{};
-    ntrip[1U] = 1U;
-    ntrip[8U] = 'n';
-    ntrip[108U] = 3U;
-    CHECK(storage.setPhoneNtrip(ntrip, s_clock));
     core::PhoneJsonServerConfig jsonSrv{};
     jsonSrv[0U] = 'j';
     jsonSrv[36U] = 1U;
@@ -3143,9 +3135,8 @@ void phoneNvsReadback()
     CHECK(app::store::writeBlob(app::store::kPhoneSatCfgKey, core::encodeSatTrackConfig(satCfg)) ==
           ESP_OK);
 
-    // 清空内存值后通过 StoreCatalog 重新回读，验证全部 7 个手机键完整持久化。
+    // 清空内存值后通过 StoreCatalog 重新回读，验证全部手机键完整持久化。
     CHECK(storage.setPhoneHeight(core::AntennaHeight{}, s_clock));
-    CHECK(storage.setPhoneNtrip(core::PhoneNtripConfig{}, s_clock));
     CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
     CHECK(storage.setPhoneThingsboard(core::PhoneThingsboardConfig{}, s_clock));
     context.data.gnssSatTrack.write(std::nullopt);
@@ -3156,7 +3147,6 @@ void phoneNvsReadback()
     CHECK(context.data.gnssPppEnabled.read() == true);
     CHECK(context.data.gnssSatTrack.read() == satCfg);
     CHECK(storage.phoneSnPn() == snPn);
-    CHECK(storage.phoneNtrip() == ntrip);
     CHECK(storage.phoneJsonServer() == jsonSrv);
     CHECK(storage.phoneThingsboard() == tb);
 
@@ -3522,14 +3512,14 @@ void netSettingsPersistence()
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
     auto view = context.data.netConfig.read();
-    CHECK(view.available && !view.enable && !view.passSet && !view.restartPending);
+    CHECK(view.available && !view.enable && !view.passSet && view.enableToken == 0U);
 
     const uint32_t rev0 = context.data.configRev.load(std::memory_order_acquire);
     fw::CommandResult res{};
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "cmnet"), res);
     CHECK(fw::isOk(res.status));
     view = context.data.netConfig.read();
-    CHECK(std::string_view{view.apn.data()} == "cmnet" && view.restartPending);
+    CHECK(std::string_view{view.apn.data()} == "cmnet" && view.enableToken == 0U);
     CHECK(context.data.configRev.load(std::memory_order_acquire) == rev0 + 1U);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetUser, "u1"), res);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, "secret"), res);
@@ -3555,7 +3545,7 @@ void netSettingsPersistence()
 
     // NVS 写失败：返回 kIoError，RAM 视图保持旧值，configRev 不递增（先提交后发布）。
     // 文本键走 blob 写（按键注入），使能键走 u8 写（全局注入）。
-    nvs_shim_add_key_fail("apn", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v2", ESP_FAIL, 0U);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "other"), res);
     CHECK(res.status == fw::Result::kIoError);
     nvs_shim_clear_key_fail();
@@ -3579,16 +3569,684 @@ void netSettingsPersistence()
     CHECK(res.status == fw::Result::kNotSupported);
     context.boardProfile = board::byId(board::BoardId::kP2V141);
 
-    // 启动期读取：新一轮启动读回已持久化值，restartPending 清零；BootConfig 读到 enable。
+    CHECK(!net_store::loadEnable());
+    const uint32_t stale = view.enableToken;
+    static_cast<void>(context.storage.poll(s_clock));
+    CHECK(!net_store::loadEnable());
+    ModuleTestAccess::resetStorageForReboot();
+    loadEarlyConfig(context);
+    CHECK(!context.bootConfig.netEnable);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(!context.data.netConfig.read().enable);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), res);
+    view = context.data.netConfig.read();
+    CHECK(view.enableToken != 0U && view.enableToken != stale);
+    context.data.netReadyToken.store(stale);
+    static_cast<void>(context.storage.poll(s_clock));
+    CHECK(!net_store::loadEnable());
+    context.data.netReadyToken.store(view.enableToken);
+    static_cast<void>(context.storage.poll(s_clock));
+    CHECK(net_store::loadEnable());
+
+    // 启动期读取：新一轮启动读回已持久化值，无需再次等待 PDP 激活；BootConfig 读到 enable。
     ModuleTestAccess::resetStorageForReboot();
     context.data.init();
     loadEarlyConfig(context);
     CHECK(context.bootConfig.netEnable);
     CHECK(fw::isOk(context.storage.init()));
     view = context.data.netConfig.read();
-    CHECK(view.enable && !view.passSet && !view.restartPending);
+    CHECK(view.enable && !view.passSet && view.enableToken == 0U);
     CHECK(std::string_view{view.apn.data()} == "cmnet" &&
           std::string_view{view.user.data()} == "u1");
+}
+
+/** @brief 验证配网模式通过 Web 设置入口启停蜂窝，首次 PDP Ready 后才落盘。 */
+void wifiNetEnable()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "web_net_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    NetModule::Runtime rt{};
+    context.net.bindContext(context);
+    context.net.bindRuntime(rt);
+    CHECK(fw::isOk(context.net.init()) && context.net.present() && rt.uartInstalled);
+
+    struct Modem {
+        std::string_view reply{};
+        bool powered = false;
+        bool pdpUp = false;
+    } modem;
+    rt.engine.bind(
+        {.ctx = &modem, .write = +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+             auto &sim = *static_cast<Modem *>(raw);
+             const std::string_view command{std::bit_cast<const char *>(bytes.data()),
+                                            bytes.size()};
+             sim.reply = "\r\nOK\r\n";
+             if (command.starts_with("AT+CPIN?")) {
+                 sim.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+             } else if (command.starts_with("AT+CEREG?") || command.starts_with("AT+CREG?")) {
+                 sim.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+             } else if (command.starts_with("AT+QIACT=1")) {
+                 sim.pdpUp = true;
+             } else if (command.starts_with("AT+QIACT?") && sim.pdpUp) {
+                 sim.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+             } else if (command.starts_with("AT+QIDEACT=1")) {
+                 sim.pdpUp = false;
+             }
+             return true;
+         }});
+    rt.fsm.bind(rt.engine,
+                {.ctx = &modem,
+                 .setPower =
+                     +[](void *raw, bool on) noexcept {
+                         static_cast<Modem *>(raw)->powered = on;
+                         return true;
+                     }},
+                {});
+    uint32_t now = 1000U;
+    const auto tick = [&] {
+        now += 20U;
+        const auto reply = std::exchange(modem.reply, {});
+        rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, now);
+        static_cast<void>(context.net.poll(now));
+        static_cast<void>(context.storage.poll(now));
+    };
+    const auto enable = [&](std::string_view value) {
+        const uint32_t revision = context.data.configRev.load();
+        settings::Ticket ticket{};
+        CHECK(context.settings.set("net.enable", value, settings::Caller::kWeb, ticket) ==
+              settings::Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone &&
+              fw::isOk(result.status));
+        CHECK(context.data.configRev.load() != revision);
+        CHECK(context.data.netConfig.read().enable == (value == "1"));
+    };
+
+    tick();
+    CHECK(!modem.powered && !net_store::loadEnable());
+    auto power = context.data.powerStatus.read();
+    power.batteryPct = 9U;
+    context.data.powerStatus.write(power);
+    enable("1");
+    tick();
+    CHECK(!modem.powered && !net_store::loadEnable());
+    power.batteryPct = 50U;
+    context.data.powerStatus.write(power);
+    tick();
+    CHECK(modem.powered && !net_store::loadEnable());
+    const uint32_t deadline = now + 30000U;
+    while (!rt.fsm.configReady() && now < deadline) {
+        CHECK(!net_store::loadEnable());
+        tick();
+    }
+    CHECK(rt.fsm.configReady() && context.data.netStatus.read().pdpUp && net_store::loadEnable());
+
+    enable("0");
+    CHECK(!net_store::loadEnable());
+    const uint32_t offDeadline = now + 2020U;
+    while (modem.powered && now < offDeadline) {
+        tick();
+    }
+    CHECK(!modem.powered && !modem.pdpUp);
+}
+
+/** @brief 截获生产路径使用的 4G 日志，核对阶段、SIM 和注册状态短文本。 */
+void netLogWords()
+{
+    bool matched = false;
+    const auto capture =
+        +[](void *ctx, const fw::LogHeader &header, std::span<const uint8_t> payload) noexcept {
+            if (header.cat == fw::TraceCat::kSys) {
+                constexpr std::string_view kExpected =
+                    "net: phase sim_check->register sim=ready reg=searching L0 csq=99";
+                *static_cast<bool *>(ctx) = std::ranges::equal(payload, kExpected);
+            }
+        };
+    CHECK(fw::isOk(fw::logInstallDirect(capture, &matched, &rtos::nowMs)));
+    app::logLinkTransition(cellular::Phase::kSimCheck, {.phase = cellular::Phase::kRegister,
+                                                        .sim = cellular::SimStatus::kReady,
+                                                        .reg = cellular::RegStatus::kSearching});
+    CHECK(matched);
+}
+
+/** @brief 经真实路由校验 NAV 0x09、0x02 及 APN 原子组写结果。 */
+void phoneGsmConfig()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    CHECK(fw::isOk(context.storage.init()));
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig cfg{.name = "gsm_test",
+                                   .id = id(ExecKind::kLink),
+                                   .yieldTicks = 0U,
+                                   .wait = &waitExecutorRound,
+                                   .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(cfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint16_t msg, uint8_t type, std::span<const uint8_t> payload = {},
+                          uint8_t sender = proto::sender::kApp) {
+        append(0U, msg, sender, type, payload);
+        dirty(0U);
+        link_round(tick);
+    };
+    const auto expect = [&](size_t index, uint16_t msg, uint8_t type,
+                            std::span<const uint8_t> want) {
+        CHECK(s_write_calls == index + 1U);
+        proto::FrameParser parser{};
+        proto::FrameView frame{};
+        bool complete = false;
+        for (auto byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == msg && frame.type == type &&
+              std::ranges::equal(frame.payload, want));
+    };
+    fw::CommandResult result{};
+    CHECK(!net_store::loadEnable());
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), result);
+    CHECK(fw::isOk(result.status) && !net_store::loadEnable());
+    context.storage.onCommand(
+        makeNetCmd(StorageVerb::kSetNetApn, "abcdefghijklmnopqrstuvwxyz12345"), result);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetUser, "0123456789abcdefghijklmnop"),
+                              result);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, "keep-me"), result);
+    auto snap =
+        cellular::LinkSnapshot{.sim = cellular::SimStatus::kReady, .pdpUp = true, .csq = 16U};
+    context.data.netStatus.write(snap);
+    std::array<uint8_t, 96U> want{};
+    want[1] = 16U;
+    want[2] = 1U;
+    want[3] = 1U;
+    std::memcpy(want.data() + 16, "abcdefghijklmnopqrstuvwxyz12345", 31);
+    std::memcpy(want.data() + 52, "0123456789abcdef", 16);
+    want[89] = 1U; // 旧配置用户名非空时沿用 PAP。
+    want[92] = 1U;
+    send(9U, proto::msg_type::kQuery);
+    expect(0U, 9U, proto::msg_type::kQueryRes, want);
+    std::array<uint8_t, core::kDevStateLen> dev{3U, 1U, 1U, 0x83U, 0x81U, 0x81U};
+    dev[9] = dev[10] = dev[11] = 0x81U;
+    dev[13] = 1U;
+    send(2U, proto::msg_type::kQuery);
+    expect(1U, 2U, proto::msg_type::kQueryRes, dev);
+    snap.csq = 99U;
+    context.data.netStatus.write(snap);
+    want[1] = 0U;
+    send(9U, proto::msg_type::kQuery);
+    expect(2U, 9U, proto::msg_type::kQueryRes, want);
+
+    std::array<uint8_t, 96U> input{};
+    std::memcpy(input.data() + 16, "new-apn", 7);
+    std::memcpy(input.data() + 52, "new-user", 8);
+    const auto apply = [&](size_t index, bool succeed, uint8_t sender = proto::sender::kApp) {
+        send(9U, proto::msg_type::kSet, input, sender);
+        CHECK(s_write_calls == index); // 提交动作产生结果前不能应答。
+        runExecutorRound(s_linkRound);
+        link_round(tick);
+        expect(index, 9U, proto::msg_type::kSetRes,
+               std::array<uint8_t, 2U>{1U, succeed ? uint8_t{1} : uint8_t{0}});
+    };
+    input[89] = 2U;
+    input[92] = 1U;
+    apply(3U, true);
+    CHECK(!net_store::loadEnable());
+    CHECK(std::string_view{context.data.apnConfig.read().pass.data()} == "keep-me");
+    auto view = context.data.netConfig.read();
+    CHECK(std::string_view{view.apn.data()} == "new-apn" &&
+          std::string_view{view.user.data()} == "new-user" && view.passSet && view.enable);
+    std::memcpy(input.data() + 72, "new-pass", 8);
+    apply(4U, true);
+    input[16] = 'x';
+    nvs_shim_add_key_fail("apn_v2", ESP_FAIL, 0U);
+    apply(5U, false);
+    nvs_shim_clear_key_fail();
+    auto saved = context.data.netConfig.read();
+    CHECK(saved.apn == view.apn && saved.user == view.user && saved.passSet);
+    ApnConfig persisted{};
+    net_store::loadApn(persisted);
+    CHECK(persisted.apn == view.apn && persisted.user == view.user &&
+          std::string_view{persisted.pass.data()} == "new-pass");
+    input[53] = '"';
+    send(9U, proto::msg_type::kSet, input);
+    expect(6U, 9U, proto::msg_type::kSetRes, std::array<uint8_t, 2U>{1U, 0U});
+
+    input[89] = 0xFFU;
+    input[92] = 0U;
+    apply(7U, true); // 即使其余字段非法，仍应关闭并保留配置。
+    CHECK(!net_store::loadEnable() && context.data.netConfig.read().navProbeAllowed);
+    want = {};
+    std::memcpy(want.data() + 16, "new-apn", 7);
+    std::memcpy(want.data() + 52, "new-user", 8);
+    want[89] = 2U;
+    send(9U, proto::msg_type::kQuery);
+    expect(8U, 9U, proto::msg_type::kQueryRes, want);
+    dev[5] = 0U;
+    send(2U, proto::msg_type::kQuery);
+    expect(9U, 2U, proto::msg_type::kQueryRes, dev);
+
+    // 模拟保存关闭后重启。首次查询异步唤醒，AT 链路完全由注入时钟和假模块推进。
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    NetModule::Runtime rt{};
+    CHECK(fw::isOk(context.net.init()) && !context.net.present());
+    ModuleTestAccess::bindNet(rt);
+    struct Modem {
+        std::string_view reply{};
+        size_t powerOns = 0U;
+        size_t dialCount = 0U;
+        size_t deactCount = 0U;
+        bool powered = false;
+        bool pdp = false;
+        bool newApn = false;
+    } modem;
+    rt.engine.bind(
+        {.ctx = &modem, .write = +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+             auto &m = *static_cast<Modem *>(raw);
+             const std::string_view at{std::bit_cast<const char *>(bytes.data()), bytes.size()};
+             m.reply = "\r\nOK\r\n";
+             if (at.starts_with("AT+CPIN?")) {
+                 m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+             } else if (at.starts_with("AT+CSQ")) {
+                 m.reply = "\r\n+CSQ: 23,99\r\nOK\r\n";
+             } else if (at.starts_with("AT+CEREG?")) {
+                 m.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+             } else if (at.starts_with("AT+QICSGP=")) {
+                 m.newApn = at.starts_with(R"(AT+QICSGP=1,1,"next-apn","next-user","next-pass",3)");
+             } else if (at.starts_with("AT+QIACT=1")) {
+                 ++m.dialCount;
+                 m.pdp = true;
+             } else if (at.starts_with("AT+QIACT?") && m.pdp) {
+                 m.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+             } else if (at.starts_with("AT+QIDEACT=1")) {
+                 ++m.deactCount;
+                 m.pdp = false;
+             } else if (at.starts_with("AT+QPOWD=1")) {
+                 m.reply = "\r\nOK\r\nPOWERED DOWN\r\n";
+             }
+             return true;
+         }});
+    rt.fsm.bind(rt.engine,
+                {.ctx = &modem,
+                 .setPower =
+                     +[](void *raw, bool on) noexcept {
+                         auto &m = *static_cast<Modem *>(raw);
+                         m.powered = on;
+                         if (on) {
+                             ++m.powerOns;
+                         } else {
+                             m.pdp = false;
+                         }
+                         return true;
+                     }},
+                {});
+    uint32_t now = UINT32_MAX - 10000U;
+    const uint32_t start = now;
+    const auto pollNet = [&] {
+        const auto reply = std::exchange(modem.reply, {});
+        rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, now);
+        static_cast<void>(context.net.poll(now));
+    };
+    const auto runNet = [&](uint32_t duration) {
+        for (uint32_t elapsed = 0U; elapsed < duration; elapsed += 20U) {
+            now += 20U;
+            pollNet();
+        }
+    };
+    pollNet();
+    CHECK(!modem.powered);
+    send(9U, proto::msg_type::kQuery);
+    CHECK(s_write_calls == 10U); // 首次查询等真实读数。
+    pollNet();
+    runNet(4000U);
+    CHECK(modem.powered && modem.powerOns == 1U && modem.dialCount == 0U && !modem.pdp);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby);
+    want[1] = 23U;
+    want[2] = 1U;
+    link_round(tick);
+    expect(10U, 9U, proto::msg_type::kQueryRes, want);
+    send(9U, proto::msg_type::kQuery);
+    expect(11U, 9U, proto::msg_type::kQueryRes, want);
+    dev[5] = 0x81U;
+    send(2U, proto::msg_type::kQuery);
+    expect(12U, 2U, proto::msg_type::kQueryRes, dev);
+
+    now = start + 299999U;
+    pollNet();
+    CHECK(modem.powered && rt.fsm.phase() == cellular::Phase::kStandby && rt.standby);
+    ++now;
+    pollNet();
+    CHECK(!rt.standby);
+    runNet(2020U);
+    CHECK(!modem.powered && rt.fsm.phase() == cellular::Phase::kOff);
+    send(9U, proto::msg_type::kQuery);
+    pollNet();
+    CHECK(modem.powerOns == 1U); // 关机后的查询落在冷却期。
+    s_clock += 5000U;
+    link_round(tick);
+    want[1] = 0U;
+    want[2] = 0U;
+    expect(13U, 9U, proto::msg_type::kQueryRes, want);
+
+    apply(14U, true); // Nav 再次请求关闭，开启新的待机窗口。
+    pollNet();
+    runNet(5000U);
+    CHECK(modem.powerOns == 2U && rt.fsm.phase() == cellular::Phase::kStandby);
+    CHECK(modem.dialCount == 0U && !modem.pdp);
+    input = {};
+    std::memcpy(input.data() + 16, "next-apn", 8U);
+    std::memcpy(input.data() + 52, "next-user", 9U);
+    std::memcpy(input.data() + 72, "next-pass", 9U);
+    input[89] = 3U;
+    input[92] = 1U;
+    apply(15U, true);
+    runNet(3000U);
+    CHECK(modem.powerOns == 2U && modem.newApn && modem.dialCount == 1U && modem.pdp);
+    CHECK(rt.fsm.configReady());
+
+    input[92] = 0U;
+    apply(16U, true);
+    runNet(3000U);
+    CHECK(modem.powerOns == 2U && modem.powered && modem.deactCount == 1U && !modem.pdp);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby);
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 0U), result);
+    CHECK(fw::isOk(result.status) && !context.data.netConfig.read().navProbeAllowed);
+    runNet(3000U);
+    CHECK(rt.fsm.phase() == cellular::Phase::kOff && !modem.powered);
+    send(9U, proto::msg_type::kQuery);
+    runNet(6000U);
+    CHECK(modem.powerOns == 2U && !modem.powered);
+
+    apply(18U, true);
+    runNet(5000U);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby);
+    constexpr uint8_t kSurvey = 0x03U; // 非零 sender 走 Survey 路由。
+    apply(19U, true, kSurvey);
+    runNet(3000U);
+    CHECK(!context.data.netConfig.read().navProbeAllowed && !modem.powered);
+}
+
+/** @brief Nav 原样提交 0x12 查询负载后，从 NVS 重载配置核对 16 字节密码。 */
+void phoneNtripQueryWriteback()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "ntrip_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    cellular::NtripConfig cfg{.enable = true};
+    constexpr std::string_view kPassword = "test-password-16";
+    std::memcpy(cfg.host.data(), "caster.example", 14U);
+    std::ranges::copy(kPassword, cfg.pass.begin());
+    context.data.ntripConfig.write(cfg);
+    context.data.ntripStatus.write({.state = cellular::NtripState::kStreaming});
+
+    constexpr uint16_t kMsg = 0x12U;
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        append(0U, kMsg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+    };
+    const auto parse = [](size_t index, uint8_t type, proto::FrameParser &parser) {
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == kMsg && frame.type == type);
+        return frame.payload;
+    };
+
+    send(proto::msg_type::kQuery);
+    CHECK(s_write_calls == 1U);
+    proto::FrameParser queryParser{};
+    const auto query = parse(0U, proto::msg_type::kQueryRes, queryParser);
+    CHECK(query.size() == 112U && query[108U] == 1U);
+    send(proto::msg_type::kSet, query);
+    CHECK(s_write_calls == 1U);
+    runExecutorRound(s_linkRound);
+    link_round(tick);
+    CHECK(s_write_calls == 2U);
+    proto::FrameParser setParser{};
+    CHECK(std::ranges::equal(parse(1U, proto::msg_type::kSetRes, setParser),
+                             std::array<uint8_t, 2U>{1U, 1U}));
+
+    context.data.ntripConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    const auto saved = context.data.ntripConfig.read();
+    CHECK(saved == cfg);
+}
+
+/** @brief 经真实手机路由与 kNet 拉表状态验证成功、失败、超时和重复刷新。 */
+void phoneNtripTable()
+{
+    using namespace app;
+    auto &context = appContext();
+    setup();
+    NetModule::Runtime rt{};
+    ModuleTestAccess::bindNet(rt);
+    rt.enabled = true;
+    context.data.netConfig.write({.enable = true, .available = true});
+    cellular::NtripConfig cfg{};
+    std::memcpy(cfg.host.data(), "caster.example", 14U);
+    context.data.ntripConfig.write(cfg);
+    static_cast<void>(context.data.ntripConfig.read(rt.configRev));
+    bool loggedLink = false;
+    const auto capture =
+        +[](void *ctx, const fw::LogHeader &, std::span<const uint8_t> payload) noexcept {
+            constexpr std::string_view kExpected = "ntrip: table failed error=link";
+            if (std::ranges::equal(payload, kExpected)) {
+                *static_cast<bool *>(ctx) = true;
+            }
+        };
+    CHECK(fw::isOk(fw::logInstallDirect(capture, &loggedLink, &rtos::nowMs)));
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto query = [&]() {
+        append(0U, 0x11U, proto::sender::kApp, proto::msg_type::kQuery);
+        dirty(0U);
+        link_round(tick);
+    };
+    const auto expect = [](size_t index, bool found) {
+        proto::FrameParser parser{};
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == 0x11U && frame.type == proto::msg_type::kQueryRes);
+        CHECK(frame.payload.size() == (found ? 20U : 4U));
+        if (frame.payload.size() >= 4U) {
+            CHECK(frame.payload[0] == 1U && frame.payload[1] == (found ? 1U : 0U));
+        }
+        if (found && frame.payload.size() == 20U) {
+            constexpr std::array<uint8_t, 6U> kOffice{'O', 'f', 'f', 'i', 'c', 'e'};
+            CHECK(std::ranges::equal(frame.payload.subspan(4U, kOffice.size()), kOffice));
+        }
+    };
+    query();
+    query();
+    CHECK(s_write_calls == 0U);
+    static_cast<void>(context.net.poll(tick));
+    rt.ntrip.opened(tick);
+    constexpr char kTable[] = "SOURCETABLE 200 OK\r\nSTR;Office;x\r\nENDSOURCETABLE\r\n";
+    static_cast<void>(
+        rt.ntrip.receive({reinterpret_cast<const uint8_t *>(kTable), sizeof(kTable) - 1U}, tick));
+    static_cast<void>(context.net.poll(tick));
+    link_round(tick);
+    CHECK(s_write_calls == 2U);
+    expect(0U, true);
+    expect(1U, true);
+
+    query();
+    CHECK(s_write_calls == 2U);
+    static_cast<void>(context.net.poll(tick));
+    rt.ntrip.closed();
+    static_cast<void>(context.net.poll(tick));
+    link_round(tick);
+    CHECK(s_write_calls == 3U && loggedLink);
+    expect(2U, false);
+
+    query();
+    static_cast<void>(context.net.poll(tick));
+    CHECK(s_write_calls == 3U);
+    tick += 30000U;
+    s_clock = tick;
+    static_cast<void>(context.net.poll(tick));
+    link_round(tick);
+    CHECK(s_write_calls == 4U);
+    expect(3U, false);
+}
+
+/** @brief 并发提交两个来源，检查单写端只提交完整块。 */
+void rtcmConcurrentSources()
+{
+    using namespace cellular;
+    app::RtcmPipe pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> storage{};
+    CHECK(fw::isOk(pipe.bindStorage(storage)));
+    CHECK(fw::isOk(pipe.init()));
+    constexpr size_t kBlockSize = 64U;
+    constexpr size_t kAttempts = 24U;
+    std::array<std::atomic<size_t>, 2U> accepted{};
+    std::counting_semaphore<2> start{0};
+
+    const auto producer = [&](RtcmSource source, RtcmSourceMode mode, size_t index) {
+        const auto tag = static_cast<uint8_t>(index + 1U);
+        std::array<uint8_t, kBlockSize> block{};
+        block.fill(tag);
+        start.acquire();
+        for (size_t i = 0U; i < kAttempts; ++i) {
+            pipe.configureSource(mode, true, 1U);
+            if (pipe.submit(source, block, false, 1U) == app::RtcmPipe::PushResult::kOk) {
+                accepted[index].fetch_add(1U);
+            }
+        }
+    };
+
+    std::thread phone(producer, RtcmSource::kPhone, RtcmSourceMode::kPhone, 0U);
+    std::thread ntrip(producer, RtcmSource::kNtrip, RtcmSourceMode::kNtrip, 1U);
+    start.release(2);
+    phone.join();
+    ntrip.join();
+    std::array<size_t, 2U> received{};
+    std::array<uint8_t, kBlockSize> out{};
+    while (pipe.available() != 0U) {
+        CHECK(pipe.read(out) == out.size());
+        CHECK(out[0] == 1U || out[0] == 2U);
+        CHECK(std::ranges::all_of(out, [&](uint8_t value) { return value == out[0]; }));
+        ++received[out[0] - 1U];
+    }
+    CHECK(received[0] + received[1] != 0U);
+    CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
+}
+
+/** @brief 验证旧组迁移保留原记录，且新记录优先。 */
+void ntripMigration()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context);
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    core::PhoneNtripConfig legacy{};
+    legacy[1U] = 1U;
+    std::memcpy(legacy.data() + 8U, "caster.example", 14U);
+    std::memcpy(legacy.data() + 76U, "fake", 4U);
+    legacy[56U] = 0x35U;
+    legacy[57U] = 0x08U;
+    CHECK(store::writeBlob(store::kPhoneNtripKey, legacy) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    auto cfg = context.data.ntripConfig.read();
+    CHECK(cfg.enable && cfg.port == 2101U && std::string_view{cfg.host.data()} == "caster.example");
+    CHECK(std::string_view{cfg.pass.data()} == "fake");
+    core::PhoneNtripConfig preserved{};
+    size_t used = 0U;
+    CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK);
+    CHECK(used == legacy.size() && preserved == legacy);
+
+    // 直接驱动执行器消费阶段，注入 NVS 错误检查事务全有或全无。
+    NtripPatch patch{};
+    patch.token = 7U;
+    patch.mask = 5U; // enable + port
+    patch.value.port = 2201U;
+    context.data.ntripPatch.write(patch);
+    context.data.ntripToken.store(patch.token);
+    fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
+    std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
+    fw::CommandResult result{};
+    nvs_shim_add_key_fail("ntrip_v1", ESP_FAIL, 0U);
+    context.storage.onCommand(cmd, result);
+    CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == cfg);
+    nvs_shim_clear_key_fail();
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+    cfg = context.data.ntripConfig.read();
+    CHECK(!cfg.enable && cfg.port == 2201U &&
+          std::string_view{cfg.host.data()} == "caster.example");
+
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == cfg);
+    CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK && preserved == legacy);
 }
 
 /**
@@ -3694,14 +4352,15 @@ void checkSystemPrepare()
 }
 
 /**
- * @brief 验证 BtLinkModule::init() 将指定板型的产品名注入 0x0001 设备信息应答的 product 字段
+ * @brief 通过蓝牙链路验证板型身份和电台配置应答
  * @param profile: 待注入的板型配置指针，nullptr 表示 unknown
  * @param expected: 期望在 0x0001 应答偏移 0 处读到的产品短名
  * @param hardwareVersion: 期望在偏移 24 处读到的硬件版本
+ * @param radioModel: 期望的电台型号，"NONE" 表示不支持 0x14
  * @note 单线程主机测试，每进程调用一次，非 ISR。
  */
 void checkDevInfoProduct(const app::board::Profile *profile, std::string_view expected,
-                         std::string_view hardwareVersion)
+                         std::string_view hardwareVersion, std::string_view radioModel)
 {
     using namespace app;
     s_write_calls = 0U;
@@ -3714,32 +4373,66 @@ void checkDevInfoProduct(const app::board::Profile *profile, std::string_view ex
     appContext().boardProfile = profile;
     setup();
     open(1U, kPhone);
-    append(0U, 0x0001U, 0U, proto::msg_type::kQuery);
-    dirty(0U);
+    constexpr uint16_t kDevInfo = 0x0001U;
+    constexpr uint16_t kRadio = 0x0014U;
+    constexpr size_t kHardwareVersionOffset = 24U;
+    constexpr size_t kBoardOffset = 56U;
+    constexpr size_t kRadioTypeOffset = 96U;
+    constexpr size_t kRadioFwOffset = 104U;
     uint32_t tick = s_clock;
-    link_round(tick);
-    CHECK(s_write_calls == 1U);
-    if (s_write_calls == 1U) {
-        proto::FrameParser parser{};
-        proto::FrameView reply{};
+    const auto request = [&](proto::FrameParser &parser, uint16_t msg, uint8_t type,
+                             std::span<const uint8_t> payload = {}) -> std::span<const uint8_t> {
+        const size_t index = s_write_calls;
+        append(0U, msg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+        CHECK(s_write_calls == index + 1U);
+        if (s_write_calls != index + 1U) {
+            return {};
+        }
+        proto::FrameView frame{};
         bool gotFrame = false;
-        for (size_t i = 0U; i < s_write_sizes[0]; ++i) {
-            if (parser.feed(s_write_bytes[0][i], reply) == proto::ParseResult::kFrame) {
-                gotFrame = true;
-            }
+        for (const auto byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            gotFrame |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
         }
-        CHECK(gotFrame && reply.msgId == 0x0001U && reply.payload.size() == core::kDevInfoLen);
-        if (gotFrame && reply.payload.size() == core::kDevInfoLen) {
-            std::array<char, 8> raw{};
-            std::memcpy(raw.data(), reply.payload.data(), raw.size());
-            const size_t len = strnlen(raw.data(), raw.size());
-            const std::string_view actual{raw.data(), len};
-            CHECK(actual == expected);
-            constexpr size_t kHardwareVersionOffset = 24U; // 0x01 设备信息布局
-            std::memcpy(raw.data(), reply.payload.data() + kHardwareVersionOffset, raw.size());
-            CHECK(std::string_view(raw.data(), strnlen(raw.data(), raw.size())) == hardwareVersion);
+        CHECK(gotFrame && frame.msgId == msg && frame.type == proto::responseType(type));
+        return frame.payload;
+    };
+    const auto field = [](std::span<const uint8_t> payload, size_t offset, std::string_view value) {
+        std::array<uint8_t, 8> padded{};
+        CHECK(value.size() <= padded.size());
+        if (value.size() > padded.size()) {
+            return;
         }
+        std::ranges::copy(value, padded.begin());
+        CHECK(std::ranges::equal(payload.subspan(offset, padded.size()), padded));
+    };
+    proto::FrameParser parser{};
+    const auto identity = request(parser, kDevInfo, proto::msg_type::kQuery);
+    CHECK(identity.size() == core::kDevInfoLen);
+    if (identity.size() == core::kDevInfoLen) {
+        field(identity, 0U, expected);
+        field(identity, kHardwareVersionOffset, hardwareVersion);
+        field(identity, kBoardOffset, {});
+        field(identity, kRadioTypeOffset, radioModel);
+        CHECK(std::ranges::equal(identity.subspan(kRadioFwOffset, 16U), std::array<uint8_t, 16>{}));
     }
+
+    constexpr std::array<uint8_t, 2> kUnsupported{0x02U, 0x02U};
+    constexpr std::array<uint8_t, 2> kOk{0x01U, 0x01U};
+    std::array<uint8_t, core::kRadioLen> config{};
+    config[core::kRadioModeOffset] = core::kRadioModeDefault;
+    const bool hasRadio = radioModel != "NONE";
+    const auto query = request(parser, kRadio, proto::msg_type::kQuery);
+    CHECK(std::ranges::equal(query, hasRadio ? std::span<const uint8_t>{config}
+                                             : std::span<const uint8_t>{kUnsupported}));
+    config[0] = 0x7AU;
+    const auto set = request(parser, kRadio, proto::msg_type::kSet,
+                             std::span{config}.first(core::kRadioSetMinLen));
+    CHECK(std::ranges::equal(set, hasRadio ? kOk : kUnsupported));
+    const auto readback = request(parser, kRadio, proto::msg_type::kQuery);
+    CHECK(std::ranges::equal(readback, hasRadio ? std::span<const uint8_t>{config}
+                                                : std::span<const uint8_t>{kUnsupported}));
 }
 
 /**
@@ -3750,10 +4443,40 @@ void deviceName()
 {
     checkDeviceNamePure();
     checkSystemPrepare();
-    checkDevInfoProduct(app::board::byId(app::board::BoardId::kP2V141), "P2", "V1.41");
+    checkDevInfoProduct(app::board::byId(app::board::BoardId::kP2V141), "P2", "V1.41", "NONE");
 }
 
 } // namespace
+
+/** @brief 联网用例没有真实 UART 事件队列。 @retval 队列已清空。 */
+BaseType_t xQueueReset(QueueHandle_t)
+{
+    return pdPASS;
+}
+
+/** @brief 主机端串口无数据。 @retval 0。 */
+int uart_read_bytes(uart_port_t, void *, size_t, TickType_t)
+{
+    return 0;
+}
+
+/** @brief 主机端接受串口参数。 @retval ESP_OK。 */
+esp_err_t uart_param_config(uart_port_t, const uart_config_t *)
+{
+    return ESP_OK;
+}
+
+/** @brief 主机端接受波特率。 @retval ESP_OK。 */
+esp_err_t uart_set_baudrate(uart_port_t, uint32_t)
+{
+    return ESP_OK;
+}
+
+/** @brief 主机端串口无残留。 @retval ESP_OK。 */
+esp_err_t uart_flush_input(uart_port_t)
+{
+    return ESP_OK;
+}
 
 /** @brief 读取主机模拟的 GPIO。 @param gpio: 板表引脚。 @retval 采样电平。 */
 int gpio_get_level(gpio_num_t gpio)
@@ -3959,8 +4682,22 @@ int main(int argc, const char **raw_args)
         storageStartup();
     } else if (std::strcmp(argv[1], "phone_nvs_readback") == 0) {
         phoneNvsReadback();
+    } else if (std::strcmp(argv[1], "rtcm_concurrent_sources") == 0) {
+        rtcmConcurrentSources();
+    } else if (std::strcmp(argv[1], "ntrip_migration") == 0) {
+        ntripMigration();
+    } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {
+        wifiNetEnable();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
+    } else if (std::strcmp(argv[1], "net_log_words") == 0) {
+        netLogWords();
+    } else if (std::strcmp(argv[1], "phone_ntrip_query_writeback") == 0) {
+        phoneNtripQueryWriteback();
+    } else if (std::strcmp(argv[1], "phone_ntrip_table") == 0) {
+        phoneNtripTable();
+    } else if (std::strcmp(argv[1], "phone_gsm_config") == 0) {
+        phoneGsmConfig();
     } else if (std::strcmp(argv[1], "early_config_0") == 0) {
         earlyConfig(0U, true);
     } else if (std::strcmp(argv[1], "early_config_2") == 0) {
@@ -3978,9 +4715,14 @@ int main(int argc, const char **raw_args)
     } else if (std::strcmp(argv[1], "device_name") == 0) {
         deviceName();
     } else if (std::strcmp(argv[1], "device_name_e1") == 0) {
-        checkDevInfoProduct(app::board::byId(app::board::BoardId::kE1DevKit), "E1", "V1.1.0");
+        checkDevInfoProduct(app::board::byId(app::board::BoardId::kE1DevKit), "E1", "V1.1.0",
+                            "5002D");
     } else if (std::strcmp(argv[1], "device_name_unknown") == 0) {
-        checkDevInfoProduct(nullptr, "RTK", "UNKNOWN");
+        checkDevInfoProduct(nullptr, "RTK", "UNKNOWN", "NONE");
+    } else if (std::strcmp(argv[1], "device_name_null_hw") == 0) {
+        constexpr app::board::Profile kMissingHwVersion{.product = "TEST",
+                                                        .hardwareVersion = nullptr};
+        checkDevInfoProduct(&kMissingHwVersion, "TEST", "UNKNOWN", "NONE");
     } else if (std::strcmp(argv[1], "credit_window") == 0) {
         creditWindow();
     } else if (std::strcmp(argv[1], "rx_fairness") == 0) {

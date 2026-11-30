@@ -185,6 +185,30 @@ static void testTalkerConstellationMapping()
                       static_cast<int>(parser.sats().sats[0].system));
 }
 
+/** @brief HIL 2026-11-28（CM680）：GSV 末字段是 Signal ID，星座只看 talker；十六进制 'B' 合法；
+ *         同星多频点合并为一条、保留最强信噪比。 */
+static void testGsvSignalIdNotSystemId()
+{
+    gnss::NmeaParser parser;
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::NmeaResult::kSatsPart),
+                      static_cast<int>(feed(parser, "GLGSV,1,1,01,72,29,034,28,3", 1)));
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::NmeaResult::kSatsPart),
+                      static_cast<int>(feed(parser, "GPGSV,1,1,01,10,45,041,30,1", 1)));
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::NmeaResult::kSatsPart),
+                      static_cast<int>(feed(parser, "GPGSV,1,1,01,10,45,041,41,8", 1)));
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::NmeaResult::kSatsPart),
+                      static_cast<int>(feed(parser, "GBGSV,1,1,00,B", 1)));
+    TEST_ASSERT_EQUAL_UINT32(0, parser.stats().malformed);
+    (void)feed(parser, s_k_gga, 2);
+    const gnss::SatTable &sats = parser.sats();
+    TEST_ASSERT_EQUAL_UINT8(2, sats.count);
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::Constellation::kGlonass),
+                      static_cast<int>(sats.sats[0].system));
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::Constellation::kGps),
+                      static_cast<int>(sats.sats[1].system));
+    TEST_ASSERT_EQUAL_UINT8(41, sats.sats[1].snrDbhz);
+}
+
 /** @brief GST 解析水平标准差（sqrt(lat^2 + lon^2) → cm）及空值/异常分支。 */
 static void testGstHorizontalAccuracy()
 {
@@ -233,6 +257,7 @@ int main(int, char **)
     RUN_TEST(testMalformedKeepsState);
     RUN_TEST(testIgnoredSentenceAndReset);
     RUN_TEST(testTalkerConstellationMapping);
+    RUN_TEST(testGsvSignalIdNotSystemId);
     RUN_TEST(testGstHorizontalAccuracy);
     return UNITY_END();
 }

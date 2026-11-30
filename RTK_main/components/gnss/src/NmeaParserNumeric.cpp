@@ -36,8 +36,9 @@ constexpr uint32_t kMaxDay = 31U;
 constexpr uint32_t kMaxMonth = 12U;
 constexpr uint16_t kYearBase = 2000U;
 
-// ddmm.mmm：度分换算与经纬度上限；1e-9 度定点，分数位最多 7（ADR-0010 §2.5，UM980 GGA 上限）。
-constexpr uint8_t kMaxAngleFracDigits = 7U;
+// ddmm.mmm：度分换算与经纬度上限；1e-9 度定点。分数位最多 8：UM980 GGA 为 7 位（ADR-0010 §2.5），
+// CM680 为 8 位（HIL 2026-11-28）。8 位时分钟定点 < 6e9，乘 1e9 仍在 int64 内；9 位会溢出。
+constexpr uint8_t kMaxAngleFracDigits = 8U;
 constexpr int64_t kDegreeUnit = 100;
 constexpr int64_t kMinutesPerDegree = 60;
 constexpr int64_t kE9PerDegree = 1000000000LL;

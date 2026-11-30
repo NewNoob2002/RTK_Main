@@ -1353,9 +1353,28 @@ static void testNmeaHighPrec7DecimalGgaParse()
     TEST_ASSERT_INT64_WITHIN(1LL, -123761315020LL, parser.fix().lonE9);
 }
 
+/** @brief HIL 2026-11-28：CM680 GGA 经纬度为 8 位小数，曾被判为坏帧导致整机无定位。 */
+static void testNmeaCm680EightDecimalGgaParse()
+{
+    constexpr std::string_view kSentence =
+        "$GNGGA,152827.500,3114.24166330,N,12113.49221776,E,1,15,1.87,52.592,M,10.140,M,,*41\r\n";
+    gnss::NmeaParser parser{};
+    const auto span = std::span<const uint8_t>{reinterpret_cast<const uint8_t *>(kSentence.data()),
+                                               kSentence.size()};
+    TEST_ASSERT_EQUAL(static_cast<int>(gnss::NmeaResult::kFix),
+                      static_cast<int>(parser.feed(span, 1000U)));
+    TEST_ASSERT_TRUE(parser.fix().valid);
+    TEST_ASSERT_EQUAL_UINT8(15U, parser.fix().satsUsed);
+    // 31 + 14.24166330/60 = 31.237361055 -> 31237361055 (1e-9 deg)
+    TEST_ASSERT_INT64_WITHIN(1LL, 31237361055LL, parser.fix().latE9);
+    // 121 + 13.49221776/60 = 121.224870296 -> 121224870296
+    TEST_ASSERT_INT64_WITHIN(1LL, 121224870296LL, parser.fix().lonE9);
+}
+
 int main(int, char **)
 {
     UNITY_BEGIN();
+    RUN_TEST(testNmeaCm680EightDecimalGgaParse);
     RUN_TEST(testMaintenanceCommands);
     RUN_TEST(testWorkModeSteps);
     RUN_TEST(testConfiguredOutputPort);

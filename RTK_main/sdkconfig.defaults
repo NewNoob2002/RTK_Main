@@ -79,3 +79,21 @@ CONFIG_COMPILER_CXX_RTTI=n
 
 # 蓝牙 HCI 日志只保留错误：手机频繁切换 sniff/active 时 Bluedroid 以 WARNING 打印每次 mode change，刷屏且无诊断价值（2026-11-19 P2 HIL）
 CONFIG_BT_LOG_HCI_TRACE_LEVEL_ERROR=y
+
+# M1 蓝牙模式 8-bit 堆瘦身（仅追加，保留上方冻结契约）
+# SCO/PCM 音频通路未使用（BR_EDR_MAX_SYNC_CONN=0），改为 HCI；保留 BR/EDR ACL=2（concurrent 并发手机+报警器）
+CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_HCI=y
+CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_PCM=n
+# 仅 Classic BR/EDR SPP（无 BLE/A2DP/HFP），下调 Bluedroid BTU/BTC 任务栈与配对记录上限
+CONFIG_BT_BTU_TASK_STACK_SIZE=3072
+CONFIG_BT_BTC_TASK_STACK_SIZE=2304
+CONFIG_BT_SMP_MAX_BONDS=6
+# 控制台与系统定时器任务栈按实测/IDF 下限下调（HB 实测 console 余 2212/4096 -> 留 ~1188 B；应用无 esp_timer 回调）
+CONFIG_RTK_CONSOLE_STACK_SIZE=3072
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+# DEV 文本日志环从 4 KB 降至 2 KB（生产档已设 CONFIG_RTK_TRACE_ENABLE=n 完全关闭）
+CONFIG_RTK_LOG_RING_BYTES=2048
+
+# M1b 控制台 TX 环从 2 KB 降至 1 KB（8-bit 堆 -1,024 B）：写者为 console 任务与 ESP_LOG 调用任务（任务上下文），
+# 环满只阻塞写者直到中断排空（2 Mbaud 下 1 KB 约 5 ms）；实时路径只写 fw::trace，不经此环（ADR-0009 §2.4）
+CONFIG_RTK_CONSOLE_UART_TX_BUF=1024

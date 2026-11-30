@@ -274,11 +274,11 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(25U, count);
+    TEST_ASSERT_EQUAL_size_t(34U, count);
 }
 
 /**
- * @brief  校验 4G 键经 Service 的权限与投递：console 可写并投递到 kStorage，网页/手机/MQTT 一律 kLocked
+ * @brief  校验 4G 键经 Service 的权限与投递：本地调用方可写并投递到 kStorage，MQTT 返回 kLocked
  */
 void testNetKeysPermissionsAndPost()
 {
@@ -287,24 +287,70 @@ void testNetKeysPermissionsAndPost()
     settings::Service svc{};
     bindMock(st, svc);
     settings::Ticket t{};
-    for (const char *name : {"net.enable", "net.apn", "net.user", "net.pass"}) {
-        for (const settings::Caller who :
-             {settings::Caller::kWeb, settings::Caller::kPhone, settings::Caller::kMqtt}) {
-            TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kLocked),
-                              static_cast<int>(svc.set(name, "1", who, t)));
-        }
+    for (const char *name : {"net.enable", "net.apn", "net.user", "net.pass", "ntrip.host",
+                             "ntrip.enable", "ntrip.port", "ntrip.mount", "ntrip.user",
+                             "ntrip.pass", "ntrip.gga_interval", "rtcm.source"}) {
+        TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kLocked),
+                          static_cast<int>(svc.set(name, "1", settings::Caller::kMqtt, t)));
     }
     TEST_ASSERT_EQUAL_INT(0, st.postCalls);
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kOk),
-                      static_cast<int>(svc.set("net.apn", "cmnet", settings::Caller::kConsole, t)));
+                      static_cast<int>(svc.set("net.apn", "cmnet", settings::Caller::kWeb, t)));
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage), static_cast<int>(t.owner));
     TEST_ASSERT_EQUAL_UINT8(settings::kVerbStorageSetNetApn, st.lastCmd.verb);
     TEST_ASSERT_EQUAL_UINT8(5U, st.lastCmd.argLen);
+    TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kLocked),
+                      static_cast<int>(svc.set("net.enable", "1", settings::Caller::kPhone, t)));
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kOk),
-                      static_cast<int>(svc.set("net.enable", "1", settings::Caller::kInternal, t)));
+                      static_cast<int>(svc.set("net.enable", "1", settings::Caller::kWeb, t)));
     TEST_ASSERT_EQUAL_UINT8(settings::kVerbStorageSetNetEnable, st.lastCmd.verb);
     TEST_ASSERT_EQUAL_UINT8(1U, st.lastCmd.args[0]);
     // net.* 读回由 SettingsBackend 实现（见 tools/main_host_check 的 NetSettingsCheck）。
+}
+
+/** @brief APP 组写全部校验后只投递一次，网页长主机名沿用同一路径。 */
+void testNtripGroupValidation()
+{
+    using settings::Caller;
+    using settings::Error;
+    using settings::KeyId;
+    struct State {
+        size_t calls = 0U;
+        size_t fieldCount = 0U;
+        size_t hostLength = 0U;
+    } state;
+    settings::Service service{};
+    service.bindBackend({.ctx = &state,
+                         .postNetGroup = [](void *ctx, std::span<const settings::FieldWrite> fields,
+                                            Caller, settings::Ticket &ticket) noexcept {
+                             auto &capture = *static_cast<State *>(ctx);
+                             ++capture.calls;
+                             capture.fieldCount = fields.size();
+                             capture.hostLength = fields.front().value.size();
+                             ticket = {.seq = 1U, .slot = 0U, .owner = settings::Owner::kNet};
+                             return fw::Result::kOk;
+                         }});
+    std::array writes{settings::FieldWrite{KeyId::kNtripHost, "caster.example"},
+                      settings::FieldWrite{KeyId::kNtripPort, "65536"},
+                      settings::FieldWrite{KeyId::kNtripPass, "fake"}};
+    settings::Ticket ticket{};
+    TEST_ASSERT_EQUAL(Error::kBadValue, service.setNetGroup(writes, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(0U, state.calls);
+    writes[1].value = "2101";
+    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(writes, Caller::kMqtt, ticket));
+    TEST_ASSERT_EQUAL_size_t(0U, state.calls);
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(writes, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(1U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(3U, state.fieldCount);
+    std::array<char, 64U> host{};
+    host.fill('a');
+    TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.host", {host.data(), host.size() - 1U},
+                                              Caller::kWeb, ticket));
+    TEST_ASSERT_EQUAL_size_t(2U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(63U, state.hostLength);
+    TEST_ASSERT_EQUAL(Error::kBadValue,
+                      service.set("ntrip.host", {host.data(), host.size()}, Caller::kWeb, ticket));
+    TEST_ASSERT_EQUAL_size_t(2U, state.calls);
 }
 
 /**
@@ -441,6 +487,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(testPermissionsAndFactoryLock);
     RUN_TEST(testNetKeysPermissionsAndPost);
+    RUN_TEST(testNtripGroupValidation);
     RUN_TEST(testValidationEncodingAndErrors);
     RUN_TEST(testGetDomainAndForEach);
     RUN_TEST(testPhoneCallerPermissionsAndEncoding);

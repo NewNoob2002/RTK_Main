@@ -88,6 +88,10 @@ Error Service::set(std::string_view key, std::string_view value, Caller caller, 
     if (((spec->access & access::kNeedsUnlock) != 0U) && !factoryUnlocked) {
         return Error::kLocked;
     }
+    if (spec->owner == Owner::kNet) {
+        const FieldWrite field{spec->id, value};
+        return setNetGroup(std::span{&field, 1U}, caller, out);
+    }
     const GnssCaps caps = readGnssCaps();
     const bool gnssEnabled = isGnssEnabled();
     Domain dom{};
@@ -177,7 +181,46 @@ bool Service::domain(KeyId id, Domain &out) const noexcept
         return false;
     }
     spec->domain(readGnssCaps(), isGnssEnabled(), out);
+    if (backend_.hasCellular != nullptr && id >= KeyId::kNetEnable &&
+        !backend_.hasCellular(backend_.ctx)) {
+        out.supported = false;
+    }
     return true;
+}
+
+Error Service::setNetGroup(std::span<const FieldWrite> fields, Caller caller, Ticket &out) noexcept
+{
+    out = {};
+    if (fields.empty() || backend_.postNetGroup == nullptr) {
+        return Error::kUnsupported;
+    }
+    const auto isApn = [](KeyId id) {
+        return (id >= KeyId::kNetEnable && id <= KeyId::kNetPass) || id == KeyId::kNetAuth;
+    };
+    const bool apn = isApn(fields.front().id);
+    for (const auto &field : fields) {
+        const KeySpec *spec = keyAt(field.id);
+        if (spec == nullptr || (apn != isApn(field.id) || (!apn && spec->owner != Owner::kNet))) {
+            return Error::kUnknownKey;
+        }
+        const bool navToggle = field.id == KeyId::kNetEnable && caller == Caller::kPhone;
+        if (!navToggle && (spec->access & callerBit(caller)) == 0U) {
+            return Error::kLocked;
+        }
+        Domain dom{};
+        if (!domain(field.id, dom) || !dom.supported) {
+            return Error::kUnsupported;
+        }
+        CanonicalValue value{};
+        const auto error =
+            spec->type == KeyKind::kText
+                ? (validRegisteredText(*spec, field.value) ? Error::kOk : Error::kBadValue)
+                : validateValue(*spec, dom, field.value, value);
+        if (error != Error::kOk) {
+            return error;
+        }
+    }
+    return fromResult(backend_.postNetGroup(backend_.ctx, fields, caller, out));
 }
 
 } // namespace settings

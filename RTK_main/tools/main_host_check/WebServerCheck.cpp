@@ -19,6 +19,7 @@
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
 #include "def/StorageDef.hpp"
+#include "web_proto/Writer.hpp"
 
 namespace {
 
@@ -578,6 +579,63 @@ void testDnsCodec()
     assert(buildDnsReply(aQuery, kPortalIp, std::span<uint8_t>{reply}.first(64U)) == 0U);
 }
 
+/** @brief 以 4G 板型及最大 GNSS 域验证 caps 帧和密码状态。 */
+void testCellularFrames()
+{
+    using namespace app::web_cfg;
+    using settings::KeyId;
+    settings::GnssCaps caps{.valid = true,
+                            .enabled = true,
+                            .pppSupported = true,
+                            .navRateHz = 20U,
+                            .navRatesHz = {1U, 2U, 5U, 10U, 20U},
+                            .navRateCount = 5U};
+    caps.constMask = 0x1FU;
+    for (auto &domain : caps.outPeriods) {
+        domain.values.fill(65000U);
+        domain.count = static_cast<uint8_t>(domain.values.size());
+        domain.supported = true;
+    }
+    settings::Service svc{};
+    svc.bindBackend(
+        {.ctx = &caps,
+         .get =
+             [](void *, KeyId id, settings::Value &out) noexcept {
+                 if (id < KeyId::kNetEnable) {
+                     return false;
+                 }
+                 out = {.kind = settings::ValueKind::kString, .secretSet = true};
+                 return true;
+             },
+         .gnssCaps = [](void *ctx) noexcept { return *static_cast<settings::GnssCaps *>(ctx); },
+         .hasCellular = [](void *) noexcept { return true; }});
+    std::array<char, web::kMaxJsonBytes> frame{};
+    const auto capsLen = buildCellularCapsFrame(svc, frame);
+    assert(capsLen != 0U && capsLen <= frame.size());
+    const std::string_view capsText{frame.data(), capsLen};
+    assert(capsText.find("\"ntrip.host\":{\"maxLen\":63}") != std::string_view::npos);
+    assert(capsText.find("\"rtcm.source\":[\"auto\",\"phone\",\"ntrip\"]") !=
+           std::string_view::npos);
+    const auto gnssLen = buildCapsFrame(svc, caps, true, frame);
+    assert(gnssLen != 0U && gnssLen <= frame.size());
+    const auto hello = buildHelloFrame({.board = "P2",
+                                        .fw = "01234567890123456789012345678901",
+                                        .btName = "P2-0123456789012345",
+                                        .console = "production"},
+                                       svc, caps, true, frame);
+    assert(hello != 0U && hello <= frame.size());
+    const auto config = buildConfigFrame(svc, frame);
+    assert(config != 0U);
+    const std::string_view configText{frame.data(), config};
+    assert(configText.find("\"ntrip.pass\":{\"value\":\"\",\"set\":true}") !=
+           std::string_view::npos);
+    const auto status = buildStatusFrame({.cellularSupported = true}, nullptr, frame);
+    assert(status != 0U);
+    const std::string_view statusText{frame.data(), status};
+    assert(statusText.find("\"cellular\":{\"phase\":\"off\"") != std::string_view::npos);
+    std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B\n", capsLen, gnssLen, hello);
+}
+
 } // namespace
 
 /**
@@ -589,6 +647,7 @@ int main()
 {
     testMailbox();
     testJsonFramesAndDiff();
+    testCellularFrames();
     testIdleTimer();
     testDnsCodec();
     std::puts("PASS web_server_check");

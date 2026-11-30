@@ -70,18 +70,20 @@ void testPublishedKeyIdsStable()
 }
 
 /**
- * @brief  校验注册表形状：25 项（含 net.* 与 gnss.cutoff）、键名唯一、keyAt 映射一致、未知键返回空
+ * @brief  校验注册表形状：34 项（含 net.* 与 gnss.cutoff）、键名唯一、keyAt 映射一致、未知键返回空
  */
 void testRegistryShape()
 {
     const auto table = settings::keyTable();
-    TEST_ASSERT_EQUAL_size_t(25U, table.size());
+    TEST_ASSERT_EQUAL_size_t(34U, table.size());
     for (size_t i = 0U; i < table.size(); ++i) {
         if (i < static_cast<size_t>(settings::KeyId::kCount)) {
             TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(i), static_cast<uint8_t>(table[i].id));
         }
         TEST_ASSERT_NOT_NULL(table[i].domain);
-        TEST_ASSERT_NOT_NULL(table[i].encode);
+        if (table[i].owner != settings::Owner::kNet) {
+            TEST_ASSERT_NOT_NULL(table[i].encode);
+        }
         TEST_ASSERT_EQUAL_PTR(&table[i], settings::findKey(table[i].name));
         TEST_ASSERT_EQUAL_PTR(&table[i], settings::keyAt(table[i].id));
         for (size_t j = i + 1U; j < table.size(); ++j) {
@@ -424,16 +426,17 @@ void testNetKeys()
     TEST_ASSERT_EQUAL_UINT8(6U, cmd.argLen);
     TEST_ASSERT_EQUAL_MEMORY("secret", cmd.args.data(), 6U);
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage), static_cast<int>(pass->owner));
-    TEST_ASSERT_TRUE(pass->readable); // 读回由后端返回掩码，不返回明文
+    TEST_ASSERT_TRUE(pass->secret);
 
-    // 权限：仅 console/internal，不对网页、手机、MQTT 开放。
-    for (const char *name : {"net.enable", "net.apn", "net.user", "net.pass"}) {
+    // APN 组允许手机写，使能开关仅供本地设置。
+    for (const char *name : {"net.apn", "net.user", "net.pass"}) {
         const settings::KeySpec *spec = settings::findKey(name);
         TEST_ASSERT_NOT_NULL(spec);
-        TEST_ASSERT_EQUAL_UINT8(settings::access::kConsoleInternal, spec->access);
+        TEST_ASSERT_EQUAL_UINT8(settings::access::kStandardAll, spec->access);
         TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage),
                           static_cast<int>(spec->owner));
     }
+    TEST_ASSERT_EQUAL_UINT8(settings::access::kLocalOnly, settings::findKey("net.enable")->access);
     TEST_ASSERT_TRUE(settings::findKey("net.enable")->readable);
     TEST_ASSERT_TRUE(settings::findKey("net.apn")->readable);
 }

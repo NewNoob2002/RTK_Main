@@ -556,6 +556,37 @@ void testRegQueryShapeRequiresNAndStat()
     TEST_ASSERT_EQUAL(cellular::RegStatus::kUnknown, reg);
 }
 
+/** @brief 验证 PDP 地址解析与空值处理。 */
+void testParseQiactIpAndLine()
+{
+    std::array<char, cellular::kIpBytes> ip{};
+    int32_t cid = 0;
+    int32_t state = 0;
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"10.0.0.2\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_INT32(1, cid);
+    TEST_ASSERT_EQUAL_INT32(1, state);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.2", ip.data());
+
+    // 无第 4 字段、空引号、IPv6、越界或畸形字段：仍解析 cid/state，但 IP 清空。
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"2409:8900:1::2\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"256.0.0.1\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"10.0.0\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"10.0.0.\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"010.0.0.1\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("", ip.data());
+    TEST_ASSERT_TRUE(cellular::parseQiact("+QIACT: 1,1,1,\"192.168.100.254\"", cid, state, ip));
+    TEST_ASSERT_EQUAL_STRING("192.168.100.254", ip.data());
+    TEST_ASSERT_FALSE(cellular::parseQiact("+CSQ: 20,0", cid, state, ip));
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
@@ -592,5 +623,6 @@ int main()
     RUN_TEST(testRegReplyNeedsPrefixAndShape);
     RUN_TEST(testSameChunkTailNotDeliveredToNextCommand);
     RUN_TEST(testRegQueryShapeRequiresNAndStat);
+    RUN_TEST(testParseQiactIpAndLine);
     return UNITY_END();
 }

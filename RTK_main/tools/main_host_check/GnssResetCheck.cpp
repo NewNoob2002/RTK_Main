@@ -10,6 +10,7 @@
 #include "../../test/fixtures/Cm680Version.hpp"
 
 #include "AppContext.hpp"
+#include "BestPosFixture.hpp"
 #include "app/SettingsBackend.hpp"
 #include "board/BoardProfile.hpp"
 #include "def/GnssSubDef.hpp"
@@ -72,6 +73,7 @@ unsigned s_gpioChanges = 0;
 unsigned s_gpioConfigs = 0;
 bool s_p2 = false;
 bool s_sentSatsInfo = false;
+std::string_view s_bestPosCommand{};
 unsigned s_saveCommands = 0;
 unsigned s_fresetCommands = 0;
 unsigned s_modeBaseCommands = 0;
@@ -307,6 +309,7 @@ void startModule(nvs_handle_t handle, uint32_t preferred, bool applyBaud, bool p
     s_gpioConfigs = 0U;
     s_p2 = p2;
     s_sentSatsInfo = false;
+    s_bestPosCommand = {};
     s_saveCommands = 0U;
     s_applyBaud = applyBaud;
     s_expectBaudSave = false;
@@ -482,6 +485,14 @@ int uart_write_bytes(uart_port_t, const void *raw, size_t len)
         s_rx += "$command,UNLOG COM1,response: ERROR*0D\r\n"
                 "$command,LOG COM1,response: ERROR*16\r\n";
     } else if (bytes.ends_with("\r\n")) {
+        if (bytes.starts_with("LOG COM1 BESTPOSB ONTIME ")) {
+            CHECK(s_p2);
+            CHECK(bytes == "LOG COM1 BESTPOSB ONTIME 1\r\n" ||
+                  bytes == "LOG COM1 BESTPOSB ONTIME 0.5\r\n" ||
+                  bytes == "LOG COM1 BESTPOSB ONTIME 0.2\r\n" ||
+                  bytes == "LOG COM1 BESTPOSB ONTIME 0.1\r\n");
+            s_bestPosCommand = bytes == "LOG COM1 BESTPOSB ONTIME 0.1\r\n" ? "10Hz" : "other";
+        }
         if (bytes.starts_with("MODE BASE")) {
             ++s_modeBaseCommands;
         }
@@ -533,7 +544,7 @@ int uart_write_bytes(uart_port_t, const void *raw, size_t len)
 void testGnssFactoryReset()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     s_context->bindContexts();
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
@@ -617,10 +628,9 @@ void testGnssFactoryReset()
 void testGnssPhonePpp()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     s_context = &s_pppContext;
     s_context->bindContexts();
-    s_context->data.gnssLatestGsv.bindLock({});
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
     nvs_handle_t nvs = 0U;
@@ -719,18 +729,24 @@ void testGnssPhonePpp()
     CHECK(pollRes.seq == satFailTicket.seq && pollRes.status == fw::Result::kIoError);
     CHECK(s_context->data.gnssSatTrack.read() == satOk);
 
-    // 重探后重放 0x06 配置，并验证 GSV 单句缓存
+    // 重探后重放 0x06 配置，并验证 GGA 边界发布完整 GSV 历元。
     const unsigned satBeforeReprobe = s_satMaskCommands;
     CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssVerb::kProbe)).status));
     advance(3000U);
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
     CHECK(s_satMaskCommands == satBeforeReprobe + 5U);
-    constexpr std::string_view kGsvSample = "$GPGSV,1,1,01,01,45,120,42*4D\r\n";
-    s_rx += kGsvSample;
+    s_context->data.gnssSats.bindLock({});
+    s_rx += "$GPGSV,1,1,01,01,45,120,42*4D\r\n";
+    s_rx += "$GBGSV,1,1,00,B*05\r\n";
     advance(40U);
-    const auto gsv = s_context->data.gnssLatestGsv.read();
-    CHECK(gsv.len == kGsvSample.size() &&
-          std::memcmp(gsv.bytes.data(), kGsvSample.data(), gsv.len) == 0);
+    CHECK(s_context->data.gnssSats.read().count == 0U);
+    s_rx += "$GNGGA,080000.00,3112.34567,N,12123.45678,E,4,10,0.8,15.2,M,-5.0,M,1.0,0001*7F\r\n";
+    advance(40U);
+    const auto table = s_context->data.gnssSats.read();
+    CHECK(table.count == 1U && table.updateMs != 0U);
+    const auto &sat = table.sats[0];
+    CHECK(sat.system == gnss::Constellation::kGps && sat.prn == 1U && sat.elevDeg == 45 &&
+          sat.azimDeg == 120U && sat.snrDbhz == 42U);
 
     // T2：PPP 与星座序列在途时 kProbe 必须能打断序列并以 kInvalidState 结单。
     request.args[0] = 0U;
@@ -881,6 +897,7 @@ void testConsoleCommandDispatch(nvs_handle_t nvs)
  */
 void testCm680Rate10(nvs_handle_t nvs)
 {
+    CHECK(s_bestPosCommand == "other");
     constexpr size_t kGsaIndex = static_cast<size_t>(gnss::OutputMsg::kGsa);
     const uint32_t before = s_context->data.gnssStatus.read().applySeq;
     fw::Command cmd{};
@@ -896,6 +913,8 @@ void testCm680Rate10(nvs_handle_t nvs)
     CHECK(status.applySeq != before && status.lastApply == app::GnssApply::kOk);
     CHECK(status.state == gnss::State::kRunning && status.failedMask == 0U);
     CHECK(status.rxPeriodMs[kGsaIndex] == 1000U);
+    CHECK(s_bestPosCommand == "10Hz");
+    CHECK((status.appliedMask & gnss::bestpos::kOutputBit) != 0U);
     uint8_t storedRate = 0U;
     CHECK(nvs_get_u8(nvs, "rate", &storedRate) == ESP_OK && storedRate == 10U);
 }
@@ -908,7 +927,7 @@ void testCm680Rate10(nvs_handle_t nvs)
 void testBaseKeysAndCommandDispatch()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     s_context = &s_dispatchContext;
     s_context->bindContexts();
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
@@ -942,6 +961,23 @@ void testBaseKeysAndCommandDispatch()
     CHECK(nvs_get_u8(nvs, "model", &cachedModel) == ESP_OK && cachedModel == 6U);
     CHECK(s_context->storage.loadKeys(app::gnss_store::kCacheKeys).failed == 0U);
     testCm680Rate10(nvs);
+    s_context->data.gnssFix.bindLock({});
+    s_rx += gnss_test::kValidGga;
+    s_rx += gnss_test::kRawGst;
+    advance(20U);
+    CHECK(s_context->data.gnssFix.read().fix.valid &&
+          s_context->data.gnssFix.read().hAccMm == 1500U);
+    const auto &best = gnss_test::kBestPos;
+    s_rx.append(reinterpret_cast<const char *>(best.data()), best.size());
+    advance(20U);
+    CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
+    CHECK((s_context->data.gnssAccuracy.read().source == app::data::GnssAccuracySource::kBestPos));
+    s_rx += gnss_test::kRawGst;
+    advance(300U);
+    CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
+    advance(20U);
+    CHECK(s_context->data.gnssFix.read().hAccMm == 1500U);
+    CHECK(s_context->data.gnssAccuracy.read().source == app::data::GnssAccuracySource::kGst);
     // CM680 不支持 PPP 但支持 MASK/UNMASK（含 SBAS）：gnssCaps 与命令结果一致且不下发 CONFIG PPP。
     const auto cm680Caps = s_context->data.gnssCaps.read();
     CHECK(cm680Caps.valid && !cm680Caps.pppSupported && (cm680Caps.constMask == 0x1FU));
@@ -1039,7 +1075,7 @@ void bootP2TargetCase(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demux,
 void testGnssTargetBaudPolicy()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;
@@ -1188,7 +1224,7 @@ void testGnssTargetBaudPolicy()
 void testGgaGateNvsAndModuleFlow()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     std::array<uint8_t, app::data::kGnssLatestTotalBytes> latestBuf{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
@@ -1276,7 +1312,7 @@ void testGgaGateNvsAndModuleFlow()
 void testGnssSettingsBusAndGgaPersist()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;
@@ -1641,7 +1677,6 @@ static void bootF9pModule(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demu
     s_p2 = true;
     s_context = &s_f9pContexts[slot];
     s_context->bindContexts();
-    s_context->data.gnssLatestGsv.bindLock({});
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
     CHECK(nvs_set_u32(nvs, "baud", 115200U) == ESP_OK);
@@ -1797,7 +1832,6 @@ static void verifyF9pLegacyGps0FailedReplay(nvs_handle_t nvs, std::span<uint8_t>
     s_p2 = true;
     s_context = &s_f9pContexts[2U];
     s_context->bindContexts();
-    s_context->data.gnssLatestGsv.bindLock({});
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
     CHECK(nvs_set_u32(nvs, "baud", 115200U) == ESP_OK);
@@ -2065,10 +2099,12 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
         CHECK(s_context->settings.get("net.enable", netVal) && netVal.boolVal);
         CHECK(s_context->settings.get("net.apn", netVal) && netVal.textView() == "cmnet");
         CHECK(s_context->settings.get("net.user", netVal) && netVal.textView() == "u1");
-        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView() == "***");
+        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView().empty() &&
+              netVal.secretSet);
         view.passSet = false;
         s_context->data.netConfig.write(view);
-        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView().empty());
+        CHECK(s_context->settings.get("net.pass", netVal) && netVal.textView().empty() &&
+              !netVal.secretSet);
     }
 
     auto runSetting = [&](std::string_view key, std::string_view val, settings::Caller caller,
@@ -2326,7 +2362,7 @@ static void verifyNonRunningRateSave(nvs_handle_t nvs, std::span<uint8_t> demux,
 void testGnssF9pEndToEnd()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;
@@ -2382,3 +2418,5 @@ void testGnssF9pEndToEnd()
     s_f9pMode = false;
     nvs_close(nvs);
 }
+
+extern "C" void spp_server_pull_wake(void) {}

@@ -270,7 +270,7 @@ bool registerCommandTables() noexcept
         kEnabled("oled") ? &oledCmds : nullptr,
         kEnabled("radio") ? &radioCmds : nullptr,
         kEnabled("ota") ? &otaCmds : nullptr,
-        kEnabled("net") ? &netCmds : nullptr,
+        (kEnabled("net") || kEnabled("ntrip")) ? &netCmds : nullptr,
     };
     // 命令表地址在 init 后不可变；handler 经 phase 原子门控。
     size_t used = 0U;
@@ -321,6 +321,7 @@ bool registerVerbGroups() noexcept
                kConsoleProfile == ConsoleProfile::kDev ? "4G link status and DEV power/at tools"
                                                        : "4G link status",
                &netVerbs),
+        kGroup("ntrip", "NTRIP connection status", &ntripVerbs),
     };
     for (const auto &group : kVerbGroups) {
         if (group.verbs == nullptr) {

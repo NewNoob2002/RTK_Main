@@ -107,7 +107,10 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     # shellcheck disable=SC1091
     . "${IDF_PATH:-$HOME/esp/esp-idf}/export.sh" >/dev/null 2>&1 ||
         { echo "ESP-IDF export failed" >&2; exit 2; }
-    gate G3-idf idf_build "$PREFIX-idf"
+    # 主构建使用独立 sdkconfig，避免根目录的旧配置覆盖 defaults。
+    SDKCONFIG_MAIN="$ROOT/builds/$PREFIX-idf/sdkconfig"
+    gate G3-idf idf_build "$PREFIX-idf" -DSDKCONFIG="$SDKCONFIG_MAIN"
+    gate G3-sdkconfig-fresh python3 -I tools/ci/check_sdkconfig_fresh.py --sdkconfig "$SDKCONFIG_MAIN"
     mkdir -p "builds/$PREFIX-trace-off"
     echo "CONFIG_RTK_TRACE_ENABLE=n" >"builds/$PREFIX-trace-off/trace_off.defaults"
     gate G3-idf-trace-off idf_build "$PREFIX-trace-off" \

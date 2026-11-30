@@ -2,6 +2,7 @@
 // 线程安全：否（单任务顺序调用）。ISR 安全：否（会改写控制器状态）。
 // 堆与阻塞：不使用堆、不阻塞（时间由调用方传入 nowMs）；纯逻辑不读写 UART/波特率/电源，只经 Action 让 main 侧执行。
 #include "ControllerImpl.hpp"
+#include "BestPos.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -280,7 +281,11 @@ ControllerImpl::Round ControllerImpl::onOutput(Controller &self, uint32_t nowMs,
 ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowMs,
                                                  Action &out) noexcept
 {
-    if (self.output_index_ >= kOutputMsgCount) {
+    // CM680 的内部输出追加在 App 报文之后，沿用同一应答、重试和结果掩码。
+    const bool bestPos = self.output_index_ == kOutputMsgCount &&
+                         self.detected_.receiver->family() == Family::kOptisens &&
+                         self.detected_.probe.model == Model::kCm680;
+    if (self.output_index_ >= kOutputMsgCount && !bestPos) {
         // 输出阶段完成：结果掩码留在 stats_，seq 自增供 main 判断“我请求的那次完成了”。
         self.state_ = State::kRunning;
         self.last_frame_ms_ = nowMs;
@@ -291,15 +296,17 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
     }
     const auto msg = static_cast<OutputMsg>(static_cast<uint8_t>(self.output_index_));
     const uint32_t bit = 1U << static_cast<uint32_t>(self.output_index_);
-    if ((self.plan_.periodMs[self.output_index_] == 0U) && !self.output_rerun_) {
+    if (!bestPos && self.plan_.periodMs[self.output_index_] == 0U && !self.output_rerun_) {
         // 开机首轮：关闭的语句本来就没开，不发命令（host 黄金脚本按此序列断言）。
         ++self.output_index_;
         return Round::kAgain;
     }
     self.output_cmd_.clear();
-    const fw::Status built = self.detected_.receiver->buildOutput(
-        msg, self.plan_.periodMs[self.output_index_], self.detected_.probe.model, self.plan_,
-        self.output_cmd_);
+    const fw::Status built =
+        bestPos ? bestpos::buildOutput(self.plan_.rateHz, self.output_cmd_)
+                : self.detected_.receiver->buildOutput(msg, self.plan_.periodMs[self.output_index_],
+                                                       self.detected_.probe.model, self.plan_,
+                                                       self.output_cmd_);
     if (built == fw::Status::kNotSupported) {
         // 型号不支持不是错误（ADR-0012 §2.5）：跳过并记入 unsupportedMask。
         self.stats_.unsupportedMask |= bit;

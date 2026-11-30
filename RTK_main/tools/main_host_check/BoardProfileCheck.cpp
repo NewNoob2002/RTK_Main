@@ -29,7 +29,7 @@ void check(bool ok, const char *expression) noexcept
 
 #define CHECK(condition) check((condition), #condition)
 
-/** @brief 验证配置表的区间及安全输出约束；单线程测试，非 ISR。 */
+/** @brief 验证配置表的区间、电台标识及安全输出约束；单线程测试，非 ISR。 */
 void checkProfiles() noexcept
 {
     const auto all = profiles();
@@ -38,6 +38,8 @@ void checkProfiles() noexcept
         CHECK(byId(profile.id) == &profile);
         CHECK(profile.product != nullptr && std::string_view{profile.product}.size() > 0U);
         CHECK(profile.gnss.uart == CONFIG_RTK_GNSS_UART_NUM);
+        CHECK(hasFeature(profile, Feature::kRadio) == (profile.radioModel != "NONE"));
+        CHECK(!profile.radioModel.empty() && profile.radioModel.size() <= 8U);
         if (profile.id == BoardId::kE1DevKit) {
             CHECK(profile.idMinMv == 0U && profile.idMaxMv == 0U);
             CHECK(profile.safeOutputs.empty());
@@ -91,6 +93,8 @@ void checkProfiles() noexcept
         CHECK(e1->charger.i2cPort == -1 && e1->charger.sdaGpio == -1 && e1->charger.sclGpio == -1);
         CHECK(e1->oled.i2cPort == -1 && e1->oled.powerGpio == -1 &&
               !hasFeature(*e1, Feature::kOled));
+        CHECK(hasFeature(*e1, Feature::kRadio) && hasFeature(*e1, Feature::kSd));
+        CHECK(e1->radioModel == "5002D");
     }
     const Profile *p2 = byId(BoardId::kP2V141);
     CHECK(p2 != nullptr);
@@ -108,6 +112,8 @@ void checkProfiles() noexcept
     CHECK(p2->charger.i2cPort == 0 && p2->charger.sdaGpio == 21 && p2->charger.sclGpio == 22);
     CHECK(p2->charger.addr == 0x1AU && p2->charger.reg02 == 0x34U && p2->charger.reg03 == 0xAAU);
     CHECK(hasFeature(*p2, Feature::kOled));
+    CHECK(!hasFeature(*p2, Feature::kRadio) && !hasFeature(*p2, Feature::kSd));
+    CHECK(p2->radioModel == "NONE");
     CHECK(p2->oled.i2cPort == 0 && p2->oled.sdaGpio == 21 && p2->oled.sclGpio == 22);
     CHECK(p2->oled.powerGpio == 12 && p2->oled.addr == 0x3CU && p2->oled.rotated180);
     constexpr std::array kOutputs{SafeOutput{13, true}, SafeOutput{15, false},

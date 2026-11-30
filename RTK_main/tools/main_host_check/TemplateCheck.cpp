@@ -399,15 +399,11 @@ esp_err_t spp_server_push_latest(uint32_t, const uint8_t *, size_t)
 {
     return ESP_OK;
 }
-esp_err_t spp_server_stream_bind(uint32_t, bool)
+esp_err_t spp_server_set_pull(uint32_t, spp_server_pull_fn, void *)
 {
     return ESP_OK;
 }
-esp_err_t spp_server_stream_reserve(uint32_t, size_t, spp_server_tx_token_t *token)
-{
-    *token = {};
-    return ESP_OK;
-}
+void spp_server_pull_wake() {}
 void spp_server_tx_stats(spp_server_tx_stats_t *stats)
 {
     *stats = {};

@@ -41,28 +41,6 @@ std::optional<uint8_t> gnssTypeFromMsgId(uint16_t msgId) noexcept
     return std::nullopt;
 }
 
-bool GnssPushGate::due(uint32_t nowMs, uint32_t periodMs) const noexcept
-{
-    if (!armed || (periodMs == 0U)) {
-        return true;
-    }
-    // 锚点可能领先 now 至多 slack，按有符号差处理回绕。
-    const auto elapsed = static_cast<int64_t>(static_cast<int32_t>(nowMs - anchorMs));
-    const uint32_t slack = std::min(periodMs / 4U, kMaxSlackMs);
-    return (elapsed + static_cast<int64_t>(slack)) >= static_cast<int64_t>(periodMs);
-}
-
-void GnssPushGate::onPushed(uint32_t nowMs, uint32_t periodMs) noexcept
-{
-    const auto elapsed = static_cast<int64_t>(static_cast<int32_t>(nowMs - anchorMs));
-    if (armed && (periodMs != 0U) && (elapsed < 2 * static_cast<int64_t>(periodMs))) {
-        anchorMs += periodMs;
-    } else {
-        anchorMs = nowMs;
-    }
-    armed = true;
-}
-
 bool GnssOutConfig::isValid() const noexcept
 {
     if ((version != kCurrentVersion) || ((mask & ~kGnssOutMaskAll) != 0U)) {
@@ -165,10 +143,10 @@ gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, uint8_t rateHz, bool g
 }
 
 /**
- * @brief 绑定外供 6 KiB 缓冲并清零长度与统计；buf 须非空且 ≥ kGnssLatestTotalBytes。线程安全：仅启动前。
+ * @brief 绑定外供最新帧缓冲并清零长度与统计；buf 须非空且 ≥ kGnssLatestTotalBytes。线程安全：仅启动前。
  * @param buf: 外供缓存，生命周期覆盖读写者
  * @retval kOk 缓存已绑定并清零统计
- * @retval kInvalidArg 缓冲为空或不足 6 KiB
+ * @retval kInvalidArg 缓冲为空或不足 kGnssLatestTotalBytes
  * @note 仅启动前单线程调用；内部使用已绑定锁，非 ISR。
  */
 fw::Status GnssLatestCache::init(std::span<uint8_t> buf) noexcept
@@ -200,9 +178,13 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
         ++oversize_drops_[typeIdx];
         return false;
     }
-    const auto slotDst = buf_.subspan(ofs, frame.size());
-    std::memcpy(slotDst.data(), frame.data(), frame.size());
+    // 超过查询上限（256 B）的语句（如 HEADINGA/SATSINFOA）不复制正文，仅记真实长度供 query() 返回 oversize。
+    if (frame.size() <= kGnssMaxQueryBytes) {
+        const auto slotDst = buf_.subspan(ofs, frame.size());
+        std::memcpy(slotDst.data(), frame.data(), frame.size());
+    }
     lengths_[typeIdx] = static_cast<uint16_t>(frame.size());
+    max_lengths_[typeIdx] = std::max(max_lengths_[typeIdx], lengths_[typeIdx]);
     ++updates_[typeIdx];
     return true;
 }
@@ -231,6 +213,20 @@ core::services::GnssQueryResult GnssLatestCache::query(uint8_t typeIdx,
     return {.ok = true, .oversize = false, .len = len};
 }
 
+std::array<uint16_t, kGnssAppMsgCount> GnssLatestCache::maxLengths() const noexcept
+{
+    const fw::LockGuard guard(lock_);
+    return max_lengths_;
+}
+
+void GnssLatestCache::resetPeaks() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    max_lengths_.fill(0U);
+    oversize_drops_.fill(0U);
+    query_oversize_.fill(0U);
+}
+
 std::array<GnssLatestSlotStats, kGnssAppMsgCount> GnssLatestCache::snapshot() const noexcept
 {
     std::array<GnssLatestSlotStats, kGnssAppMsgCount> out{};
@@ -253,14 +249,6 @@ void GnssAppSubState::setSubscription(
     state_.periodsMs = periodsMs;
 }
 
-void GnssAppSubState::readSubscription(
-    uint32_t &activeMask, std::array<uint32_t, kGnssAppMsgCount> &periodsMs) const noexcept
-{
-    const fw::LockGuard guard(lock_);
-    activeMask = state_.activeMask;
-    periodsMs = state_.periodsMs;
-}
-
 void GnssAppSubState::addTxSent(uint8_t typeIdx) noexcept
 {
     if (typeIdx >= kGnssAppMsgCount) {
@@ -270,13 +258,15 @@ void GnssAppSubState::addTxSent(uint8_t typeIdx) noexcept
     ++state_.txSent[typeIdx];
 }
 
-void GnssAppSubState::addSkipped(uint8_t typeIdx) noexcept
+void GnssAppSubState::addSkipped(const std::array<uint32_t, kGnssAppMsgCount> &counts) noexcept
 {
-    if (typeIdx >= kGnssAppMsgCount) {
+    if (std::all_of(counts.begin(), counts.end(), [](uint32_t count) { return count == 0U; })) {
         return;
     }
     const fw::LockGuard guard(lock_);
-    ++state_.skipped[typeIdx];
+    for (size_t i = 0U; i < counts.size(); ++i) {
+        state_.skipped[i] += counts[i];
+    }
 }
 
 void GnssAppSubState::addRingOversize(uint8_t typeIdx) noexcept

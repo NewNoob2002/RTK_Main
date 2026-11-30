@@ -312,8 +312,7 @@ void GnssModule::cmdProbe(uint32_t nowMs, fw::CommandResult &result) noexcept
     abortPendingSettings();
     // 人工重探：清空最近定位，避免旧定位在重探期间被当成当前值发布。
     manual_reprobe_ = true;
-    parser().reset();
-    ctx().data.gnssFix.write(::gnss::Fix{});
+    resetFix();
     controller().requestReprobe(nowMs);
     pollController(nowMs);
     publishStatus(nowMs);
@@ -325,8 +324,7 @@ void GnssModule::cmdReset(uint32_t nowMs, fw::CommandResult &result) noexcept
     abortPendingSettings();
     // 人工复位：先清空定位再停/启控制器，重配流程由控制器自己推进。
     manual_reprobe_ = true;
-    parser().reset();
-    ctx().data.gnssFix.write(::gnss::Fix{});
+    resetFix();
     controller().stop(nowMs);
     pollController(nowMs);
     controller().start(nowMs);

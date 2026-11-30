@@ -2,6 +2,7 @@
 // 线程：仅 app_main 的启动任务调用（boot()、各步骤函数）；非 ISR，可阻塞，启动期一次性完成。
 // 启动完成后 s_boot_records 只读，供 `sys boot` 与 RTK_BOOT_VERBOSE 查询。
 #include "app/App.hpp"
+#include "modules/system/BufferMeasurements.hpp"
 
 #include <array>
 #include <cstddef>
@@ -18,6 +19,10 @@
 #include "fw/Log.hpp"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
+#if defined(CONFIG_SPIRAM)
+#include "esp_psram.h"
+#endif
 
 #include "app/BootBuffers.hpp"
 #include "NvsStore.h"
@@ -235,6 +240,9 @@ app::BootResult stepContexts(app::BootCtx &ctx) noexcept
     self.rtcmPipe.initLock();
 #endif
     self.data.init();
+    if (!app::startHeapPhaseSampling()) {
+        FW_LOGW(fw::TraceCat::kSys, "heap phase idle hook unavailable");
+    }
     return app::BootResult::kOk;
 }
 
@@ -446,7 +454,8 @@ app::BootResult stepNet(app::BootCtx &ctx) noexcept
     }
     const auto &bufs = *static_cast<app::BootBuffers *>(ctx.user);
     if (bufs.netStack.empty() || bufs.netBlock.empty()) {
-        return app::BootResult::kSkipped; // net.enable=0 或配网模式：不分配、不启动
+        ctx.reason = app::boot_reason::kNetInit;
+        return app::BootResult::kFail;
     }
     const char *error = app::startNet(bufs.netStack, bufs.netBlock, ctx.launched);
     if (error == nullptr) {
@@ -618,6 +627,9 @@ std::span<const BootRecord> bootRecords() noexcept
 
 void AppContext::boot() noexcept
 {
+#if defined(CONFIG_SPIRAM)
+    psramInitialized = esp_psram_is_initialized();
+#endif
     BootBuffers bufs{};
     // 静态存储：BootRecord::reason 可能指向 ctx.faultReason，`sys boot` 在启动任务返回后仍会读取它。
     static constinit BootCtx ctx{};

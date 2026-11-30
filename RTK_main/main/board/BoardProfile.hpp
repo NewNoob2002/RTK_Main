@@ -4,12 +4,13 @@
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace app::board {
 
 enum class BoardId : uint8_t { kUnknown, kP2V141, kE1DevKit };
 enum class HoldKind : uint8_t { kNone, kLatchGpio, kKeyEmulate };
-enum class Feature : uint8_t {
+enum class Feature : uint16_t {
     kCellular = 1U << 0U,
     kOled = 1U << 1U,
     kImu = 1U << 2U,
@@ -17,6 +18,8 @@ enum class Feature : uint8_t {
     kBeeper = 1U << 4U,
     kMotor = 1U << 5U,
     kLeds = 1U << 6U,
+    kRadio = 1U << 7U,
+    kSd = 1U << 8U,
 };
 
 struct GnssPins {
@@ -92,7 +95,8 @@ struct Profile {
     OledPins oled{};
     CellularPins cellular{};
     std::span<const SafeOutput> safeOutputs{};
-    uint8_t features = 0U;
+    uint16_t features = 0U;
+    std::string_view radioModel = "NONE";
 };
 
 /**
@@ -105,8 +109,8 @@ struct Profile {
  */
 [[nodiscard]] constexpr bool hasFeature(const Profile &profile, Feature feature) noexcept
 {
-    // Feature 底层类型为 uint8_t 位掩码，转换为 uint8_t 按位与无损。
-    return (profile.features & static_cast<uint8_t>(feature)) != 0U;
+    // Feature 底层类型为 uint16_t，转换为 uint16_t 按位与无损。
+    return (profile.features & static_cast<uint16_t>(feature)) != 0U;
 }
 
 /**

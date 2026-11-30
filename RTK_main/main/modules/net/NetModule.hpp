@@ -1,7 +1,7 @@
 // P2 4G 联网模块（ADR-0021 / N1）：EC600U 的 UART1 驱动、GPIO26 PWREN、AtEngine/LinkFsm 胶水。
 // 线程模型：init() 启动前单线程；start()/wait()/poll()/onCommand 仅 kNet 执行器任务；
 // 关机参与者回调与控制台 AT 邮箱接口可跨任务调用，只经原子量与单写者缓冲交互，不阻塞。
-// 资源（ADR-0021 §2.1 / N1 复审 #11）：只在 kCellular 板型 + net.enable=1 + 非配网时启动期分配 NetBlock
+// 资源（ADR-0021 §2.1 / N1 复审 #11）：在 kCellular 板型的正常启动阶段分配 NetBlock
 // （执行器、AtEngine/LinkFsm 与邮箱），其余情况本类仅占数十字节静态 DRAM，不装 UART、不建任务。
 // 堆档位：启动期一次性（UART 驱动在 init 安装；运行期无堆分配）。
 #pragma once
@@ -16,6 +16,7 @@
 #include "board/PowerLogic.hpp"
 #include "cellular/AtEngine.hpp"
 #include "cellular/LinkFsm.hpp"
+#include "cellular/NtripClient.hpp"
 #include "cli/Console.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Command.hpp"
@@ -24,6 +25,8 @@
 #include "modules/net/NetMailbox.hpp"
 #include "modules/net/NetPolicy.hpp"
 #include "modules/net/NetStore.hpp"
+#include "modules/net/NtripRtcmPeak.hpp"
+#include "modules/system/BufferMeasurements.hpp"
 
 namespace app {
 struct AppContext;
@@ -35,7 +38,7 @@ class NetModule final {
 
 public:
     static constexpr uint32_t kUartRxBufBytes =
-        2048U; // B，UART1 驱动 RX 环形缓冲（460800 bps 约 44 ms）
+        1024U; // B，UART1 驱动 RX 环形缓冲（460800 bps、8N1 约 22 ms）
     // TX 环形缓冲为 0：uart_write_bytes 只阻塞到字节写进 128 B 硬件 FIFO（有界，随波特率），
     // 不再有 portMAX_DELAY 的环形缓冲等待，同时省 512 B DRAM。
     static constexpr uint32_t kUartTxBufBytes = 0U;
@@ -45,13 +48,49 @@ public:
         5U; // ms，单次写 UART 的固定预算（叠加按波特率估算的线上时间）
     static constexpr size_t kRxChunkBytes = 128U; // B，单次读 UART 的块大小
 
+    /** @brief 读取/清零 UART 统计用的原子字段。 @retval 模块内的计数。
+     * @note 仅 kNet 更新，控制台读或清零。 */
+    [[nodiscard]] UartRxMeasurement &uartMeasurement() noexcept
+    {
+        return uart_measurement_;
+    }
+
+    /** @brief 供控制台读或复位 NTRIP 帧长诊断。 @retval 诊断对象。 @note kNet 更新。 */
+    [[nodiscard]] NtripRtcmPeak &ntripRtcmPeak() noexcept
+    {
+        return ntrip_rtcm_peak_;
+    }
+
     using AtState = NetMailbox::State;
 
-    /** kNet 运行态：启动期分配（NetBlock），禁用时不存在。 */
+    /** kNet 运行态：启动期为蜂窝板的正常启动预留（NetBlock）。 */
     struct Runtime {
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
-        net_store::Saved cfg{};
+        bool enabled = false;
+        uint32_t apnRev = 0U;
+        uint32_t enableRevision = 0U;
+        uint32_t standbyUntilMs = 0U;
+        uint32_t lastNavProbeMs = 0U;
+        bool standby = false;
+        bool navProbeSeen = false;
+        cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
+        cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
+        cellular::NtripClient ntrip{};
+        std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
+        std::atomic<uint32_t> tableSeq{0U}; // 奇数为在途请求，偶数为已结束。
+        uint32_t tableSinceMs = 0U;
+        uint32_t ntripConfigSince = 0U;
+        uint32_t configRev = 0U;
+        uint32_t lastRtcm = 0U;
+        uint32_t lastGga = 0U;
+        bool configPending = false;
+        bool ntripSlot = false;
+        bool tableActive = false;
+        bool manualStop = false;
+        bool txBusy = false;
+        bool requestSent = false;
+        bool ggaSent = false;
         NetMailbox mailbox{};
         NetPowerGate gate{};
         std::array<uint8_t, kRxChunkBytes> rxChunk{};
@@ -94,7 +133,7 @@ public:
     }
 
     /**
-     * @brief 绑定启动期分配的运行态；未绑定（禁用/E1）时 init 为空操作且 present() 恒为 false
+     * @brief 绑定启动期分配的运行态；未绑定（无蜂窝运行资源）时 init 为空操作且 present() 恒为 false
      * @param runtime: 已构造的运行态，须活到重启
      * @note 仅启动前单线程调用，不分配、不阻塞，非 ISR。
      */
@@ -182,6 +221,14 @@ public:
      */
     [[nodiscard]] fw::Status submitAt(std::string_view text) noexcept;
 
+    /** @brief 请求上电读取 SIM 和信号。 @note kLink 调用，非阻塞，非 ISR。 */
+    void requestNavProbe() noexcept
+    {
+        if (present()) {
+            rt_->mailbox.postNavProbe();
+        }
+    }
+
     /**
      * @brief 读取 AT 邮箱状态
      * @retval 当前状态；kDone 时可用 atResponse() 读取；未在位恒为 kIdle
@@ -226,7 +273,30 @@ public:
         return NetMailbox::forbidden(text);
     }
 
+    /** @brief 触发或加入拉表。 @retval 共享的请求序号。 @note 可跨任务调用，非 ISR。 */
+    [[nodiscard]] uint32_t requestTable() noexcept
+    {
+        return rt_ != nullptr ? (rt_->tableSeq.fetch_or(1U, std::memory_order_acq_rel) | 1U) : 0U;
+    }
+
+    /** @brief 查询请求是否进行中。 @param ticket: 请求序号。 @retval 仍在等待。 @note 可跨任务调用，非 ISR。 */
+    [[nodiscard]] bool tablePending(uint32_t ticket) const noexcept
+    {
+        return ticket != 0U && rt_ != nullptr &&
+               rt_->tableSeq.load(std::memory_order_acquire) == ticket;
+    }
+
 private:
+    /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+    void pollNtrip(uint32_t nowMs) noexcept;
+    void pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept;
+    void finishTable(uint32_t ticket, cellular::NtripError error) noexcept;
+    /** @brief 合并设置变更并重启会话。 @param nowMs: 单调毫秒。 @param revision: 快照版本。 @retval 是否可使用新的快照。 @note 仅 kNet。 */
+    [[nodiscard]] bool updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept;
+    /** @brief 停止槽位和当前会话。 @note 仅 kNet。 */
+    void stopNtrip() noexcept;
+    /** @brief 发送请求或门控后的 GGA。 @param nowMs: 单调毫秒。 @param cfg: 当前设置。 @note 仅 kNet。 */
+    void sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noexcept;
     [[nodiscard]] static bool powerHook(void *ctx, bool on) noexcept;
     static bool baudHook(void *ctx, uint32_t baud) noexcept;
     static bool writeHook(void *ctx, std::span<const uint8_t> bytes) noexcept;
@@ -246,13 +316,16 @@ private:
     /** 拉低 PWREN（受控硬切）；返回 gpio_set_level 是否成功。任意任务可调用。 */
     [[nodiscard]] bool cutPower() const noexcept;
     void applyConfig() noexcept;
-    void updatePolicy(uint32_t nowMs) noexcept;
+    void logNtripStatus() noexcept;
+    void updatePolicy(const NetConfigView &requested, uint32_t nowMs) noexcept;
     void serviceCutCleanup(uint32_t nowMs) noexcept;
     void serviceShutdown(uint32_t nowMs) noexcept;
     void serviceAtMailbox(uint32_t nowMs) noexcept;
     [[nodiscard]] bool drainUart(uint32_t nowMs) noexcept;
     void publishStatus(uint32_t nowMs) noexcept;
 
+    UartRxMeasurement uart_measurement_{};
+    NtripRtcmPeak ntrip_rtcm_peak_{};
     AppContext *context_ = nullptr;
     Runtime *rt_ = nullptr;
     std::atomic<bool> present_{false};
@@ -275,5 +348,7 @@ private:
  * @note 启动任务登记时读取，不分配、不阻塞，非 ISR。
  */
 [[nodiscard]] std::span<const cli::Verb> netVerbs() noexcept;
+/** @brief 取得当前档位的 NTRIP 动词。 @retval 静态命令表。 @note 线程安全。 */
+[[nodiscard]] std::span<const cli::Verb> ntripVerbs() noexcept;
 
 } // namespace app

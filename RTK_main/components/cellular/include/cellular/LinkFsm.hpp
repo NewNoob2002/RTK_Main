@@ -74,6 +74,9 @@ public:
     void setConfig(std::string_view apn, std::string_view user, std::string_view pass,
                    uint8_t auth) noexcept;
 
+    void setConfig(std::string_view apn, std::string_view user, std::string_view pass, uint8_t auth,
+                   bool configured) noexcept;
+
     /**
      * @brief  使能/禁用 4G（net.enable）；禁用时走优雅关闭序列
      * @param  enabled: 是否允许上电
@@ -221,6 +224,15 @@ public:
      */
     [[nodiscard]] bool connOpen(uint8_t id) const noexcept;
 
+    /** @brief 将应用层断流交给 L1 路径，关闭后按退避重连。 @param id: 槽位。 @param nowMs: 毫秒。 @note 仅 kNet。 */
+    void retryConn(uint8_t id, uint32_t nowMs) noexcept;
+
+    /** @brief 当前配置已完成 PDP 激活。 @retval 承载上线且无待执行的配置重拨。 @note 仅 kNet。 */
+    [[nodiscard]] bool configReady() const noexcept
+    {
+        return phase_ == Phase::kReady && snap_.pdpUp && !redialPending_ && !shuttingDown_;
+    }
+
 private:
     /** FSM 自己提交的命令种类（同一时刻最多一条在途）。 */
     enum class Op : uint8_t {
@@ -239,6 +251,7 @@ private:
         kQiact,
         kQideact,
         kCsq,
+        kRegCsq, // Register 阶段的 CSQ 轮询：只更新信号值，不推进 Ready 巡检序列
         kHealthCereg,
         kHealthCpin,
         kQpowd,
@@ -248,7 +261,7 @@ private:
     /** Sync 阶段的初始化链步骤。 */
     enum class SyncStep : uint8_t { kAt = 0, kAte0, kCmee, kIpr, kAtVerify, kGsn, kQccid, kDone };
     /** PdpUp 阶段步骤。 */
-    enum class PdpStep : uint8_t { kDeact = 0, kCfg, kQuery, kActivate, kCpin };
+    enum class PdpStep : uint8_t { kDeact = 0, kCfg, kQuery, kActivate, kCpin, kQueryIp, kClose };
     /** 关机序列步骤。 */
     enum class ShutStep : uint8_t { kClose = 0, kQpowd, kWaitDown };
     /** socket 槽状态。 */
@@ -263,6 +276,7 @@ private:
         uint32_t dueMs = 0U;      // kBackoff 到期 / kOpening 超时
         bool recvPending = false; // 收到 recv URC 待读
         bool wantClose = false;
+        bool remoteClosed = false; // FIN 后的缓冲仍可用 QIRD 读取。
     };
 
     // AT 回调转发（静态函数 + this 上下文，避免 std::function）。
@@ -361,6 +375,7 @@ private:
     bool simWasBad_ = false;
     bool regLost_ = false;
     bool regQueriedCreg_ = false;
+    bool regCsqTurn_ = false; // Register 轮询交替发 CEREG?/CSQ，未注册时也能显示信号
     bool poweredDownSeen_ = false;
     bool pdpForceDeact_ = false;
     SimStatus diagSim_ = SimStatus::kUnknown; // 调试通道看到的非 READY SIM 状态，待 poll 处理
@@ -405,6 +420,30 @@ private:
     bool startAllowed_ = true;
     bool quietNext_ = false; // 下一次 submitOp 的命令发出前先等通道静默（AtCommand::quietFirst）
     std::array<char, 128> cmdBuf_{};
+    uint32_t configDueMs_ = 0U;
+    bool configChanged_ = false; // 下一轮 poll 记录最近变更的时间
+    bool redialPending_ = false;
+    bool reconfiguring_ = false;
+    bool configureProfile_ = false; // 曾配置过的 profile 也允许清空
+    uint8_t redialCloseMask_ = 0U;
+    void pollReadyConfig(uint32_t nowMs) noexcept;
+    void pollRedialClose(uint32_t nowMs) noexcept;
+    bool shutDeact_ = false; // 运行期关闭时先释放 PDP。
+
+public:
+    /** @brief 设置仅检测目标。 @param standby: 是否保持上电检查 SIM 和信号。 @note 仅 kNet。 */
+    void setStandby(bool standby) noexcept
+    {
+        standby_ = standby;
+    }
+
+    /** @brief 判断一次查询能否从 Off 上电。 @param nowMs: 单调毫秒。 @retval 已满足上电和冷却条件。 @note 仅 kNet。 */
+    [[nodiscard]] bool canProbe(uint32_t nowMs) const noexcept;
+
+private:
+    void pollStandby(uint32_t nowMs) noexcept;
+    bool standby_ = false;
+    bool bearerMayBeUp_ = false; // 离开 PDP 阶段后也要确认旧承载已释放。
 };
 
 /** AtEngine 需要分流为 URC 的行前缀表（ADR-0021 §2.4）。 */

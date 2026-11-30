@@ -32,6 +32,15 @@ bool AppContext::awaitBoot(BootTask, bool) noexcept
 
 // 仅测试接线可访问模块私有状态，保留原场景的逐字段断言。
 struct ModuleTestAccess {
+    /** @brief 接入 kNet 运行块，跳过硬件 UART 和电源初始化。 @param rt: 用例持有的运行块。 */
+    static void bindNet(NetModule::Runtime &rt) noexcept
+    {
+        auto &net = appContext().net;
+        net.bindRuntime(rt);
+        net.present_.store(true);
+        net.initialized_ = true;
+    }
+
     static constexpr size_t kRxBudgetBytes = BtLinkModule::kRxBudgetBytes;
     /** @brief 检查三个手机直写入口各自拒绝关门后的设置。 @param nowMs: 单调时钟。 @retval true 至少一项被受理。 */
     static bool phoneBlobWrites(uint32_t nowMs) noexcept

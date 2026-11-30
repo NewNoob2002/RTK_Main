@@ -279,7 +279,6 @@ void testProductionAllocationPlan() noexcept
     const size_t owners = entries.size();
     std::array<const char *, rtos::BootArena::kMaxEntries> names{};
     size_t requested = 0U;
-    size_t streamCount = 0U;
     bool hasGnss = false;
     bool hasTrace = false;
     for (size_t i = 0; i < owners; ++i) {
@@ -291,12 +290,9 @@ void testProductionAllocationPlan() noexcept
         CHECK((reinterpret_cast<uintptr_t>(entry.ptr) % entry.align) == 0U);
         CHECK(entry.actualBytes >= entry.bytes);
         const std::string_view name{entry.tag};
-        if (name.starts_with("spp.tx.stream")) {
-            ++streamCount;
-            CHECK(name == "spp.tx.stream.phone" && entry.bytes == SPP_SERVER_STREAM_CAPACITY);
-        }
+        CHECK(!name.starts_with("spp.tx.stream"));
         if (name.starts_with("spp.tx.reply")) {
-            CHECK(entry.bytes == SPP_SERVER_REPLY_CAPACITY);
+            CHECK(entry.bytes == SPP_SERVER_BOOT_REPLY_CAPACITY);
         }
         if (name == "spp.tx.merge") {
             CHECK(entry.bytes == SPP_SERVER_MERGE_CAPACITY);
@@ -304,7 +300,6 @@ void testProductionAllocationPlan() noexcept
         hasGnss |= name == "gnss.latest";
         hasTrace |= name == "trace.ring";
     }
-    CHECK(streamCount == 1U);
     CHECK(hasGnss == bool(RTK_GNSS_ENABLED));
     CHECK(hasTrace == bool(FW_TRACE_ENABLED));
     CHECK(requested == app::s_app.bootArena.totalBytes());
@@ -320,7 +315,7 @@ void testProductionAllocationPlan() noexcept
         FaultAllocCtx ctx{.failOnCall = fail};
         ops = makeOps(ctx);
         CHECK(!app::allocateBootBuffers(buffers, &ops));
-        CHECK(buffers.linkStack.empty() && buffers.sppRx0.empty() && buffers.sppStream.empty());
+        CHECK(buffers.linkStack.empty() && buffers.sppRx0.empty() && buffers.sppMerge.empty());
         CHECK(ctx.liveAllocs == 0U && ctx.freeCalls == fail);
         CHECK(app::s_app.bootArena.state() == rtos::ArenaState::kAborted);
         CHECK(app::s_app.bootArena.entries().empty());
@@ -338,33 +333,40 @@ void testProductionAllocationPlan() noexcept
 void testWifiAllocationPlan() noexcept
 {
     app::s_app.radioMode = app::RadioMode::kWifiConfig;
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
+    app::s_app.bootConfig.netEnable = false;
     FaultAllocCtx ctx{};
     auto ops = makeOps(ctx);
     app::BootBuffers buffers{};
     CHECK(app::allocateBootBuffers(buffers, &ops));
+    CHECK(!buffers.netBlock.empty());
+    CHECK(buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     CHECK(buffers.webFrames.size() == 10U);
+    CHECK(buffers.webBlock.size() == sizeof(app::WebModule::Runtime));
+    static_assert(sizeof(app::WebModule) <= 16U);
 #endif
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     size_t otaIndex = 0U;
 #endif
-    for (const auto &entry : app::s_app.bootArena.entries()) {
+    const auto entries = app::s_app.bootArena.entries();
+    for (size_t i = 0U; i < entries.size(); ++i) {
+        const auto &entry = entries[i];
         const std::string_view tag{entry.tag};
         CHECK(!tag.starts_with("spp.") && tag != "task.spp_worker");
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-        if (tag != "web.ota") {
-            ++otaIndex;
-        } else {
+        if (tag == "web.ota") {
+            otaIndex = i;
             CHECK(entry.ptr == buffers.webOta.data() && entry.bytes == app::web_ota::kBufferBytes);
         }
 #endif
     }
 #if RTK_GNSS_ENABLED
-    CHECK(!buffers.gnssDemux.empty() && buffers.rtcmPipe.size() == app::kRtcmPipeBytes);
+    CHECK(!buffers.gnssDemux.empty() && buffers.rtcmPipe.size() == app::RtcmPipe::kStorageBytes);
 #endif
     CHECK(app::bindBootBuffers(buffers) == nullptr);
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-    CHECK(otaIndex + 1U == app::s_app.bootArena.count());
+    CHECK(std::string_view{entries[otaIndex].tag} == "web.ota");
     CHECK(buffers.webOta.size_bytes() == app::web_ota::kBufferBytes);
 #endif
     app::rollbackBootBindings(buffers, "test:wifi");
@@ -391,11 +393,19 @@ void testWifiAllocationPlan() noexcept
     app::s_app.bootMode = app::board::BootMode::kChargeStandby;
     CHECK(app::allocateBootBuffers(buffers, &ops));
     CHECK(buffers.webFrames.empty() && buffers.webOta.empty());
+    CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
     app::rollbackBootBindings(buffers, "test:standby");
     CHECK(ctx.liveAllocs == 0U);
     resetTestArena();
     app::s_app.bootMode = app::board::BootMode::kNormal;
 #endif
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    CHECK(app::allocateBootBuffers(buffers, &ops));
+    CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
+    app::rollbackBootBindings(buffers, "test:wifi_no_cellular");
+    CHECK(ctx.liveAllocs == 0U);
+    resetTestArena();
+    app::s_app.boardProfile = nullptr;
     app::s_app.radioMode = app::RadioMode::kBluetooth;
 }
 
@@ -414,6 +424,7 @@ void testOledBootAllocationPlan() noexcept
         app::BootBuffers buffers{};
         CHECK(app::allocateBootBuffers(buffers, &ops));
         CHECK(buffers.oledStack.empty() && buffers.oledFb.empty());
+        CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
         for (const auto &entry : app::s_app.bootArena.entries()) {
             const std::string_view tag{entry.tag};
             CHECK(tag != "task.oled" && tag != "oled.fb");
@@ -427,6 +438,7 @@ void testOledBootAllocationPlan() noexcept
     // 2. P2 v1.41（含 Feature::kOled）：正常与充电待机均分配 task.oled + oled.fb，故障注入与绑定失败零泄漏。
     app::s_app.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
     CHECK(app::s_app.boardProfile != nullptr);
+    app::s_app.bootConfig.netEnable = false;
     size_t oledStackIdx = SIZE_MAX;
     size_t oledFbIdx = SIZE_MAX;
     {
@@ -436,6 +448,8 @@ void testOledBootAllocationPlan() noexcept
         CHECK(app::allocateBootBuffers(buffers, &ops));
         CHECK(buffers.oledStack.size_bytes() == app::OledModule::kTaskStackBytes);
         CHECK(buffers.oledFb.size_bytes() == app::OledModule::kFrameBufferBytes);
+        CHECK(!buffers.netBlock.empty() &&
+              buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
         const auto entries = app::s_app.bootArena.entries();
         for (size_t i = 0U; i < entries.size(); ++i) {
             const std::string_view tag{entries[i].tag};
@@ -555,8 +569,8 @@ void testBindingRollbackAndSealedLifetime() noexcept
     CHECK(app::s_app.bootArena.abort("callback_alive") == fw::Status::kInvalidState);
     CHECK(ctx.freeCalls == 0U);
     const uint8_t value = 0xA5U;
-    buffers.sppStream.back() = value;
-    CHECK(buffers.sppStream.back() == value);
+    buffers.sppMerge.back() = value;
+    CHECK(buffers.sppMerge.back() == value);
     app::s_app.bootArena.setDegradedReason("task:create_failed");
     // 停机后块仍封存；host 不创建回调，撤销 view 后手动释放模拟重启。
     app::rollbackBootBindings(buffers, "task:create_failed");
@@ -663,6 +677,14 @@ void testMemoryReport() noexcept
     constexpr auto kBtBudget = app::internalHeapBudget(false);
     static_assert(kWifiBudget.minimum == 40960U && kWifiBudget.largest == 32768U);
     static_assert(kBtBudget.minimum == 81920U && kBtBudget.largest == 32768U);
+    static_assert(app::isInternalHeapLowWater(app::kInternalLowWaterWarnBytes - 1U));
+    static_assert(!app::isInternalHeapLowWater(app::kInternalLowWaterWarnBytes));
+    s_memory_output_size = 0U;
+    heaps.front().minimum = app::kInternalLowWaterWarnBytes - 1U;
+    heaps.front().largest = 32768U;
+    app::printMemoryReport(arena, 100U, 200U, heaps, true);
+    output = {s_memory_output.data(), s_memory_output_size};
+    CHECK(output.find("LOW WATER") != output.npos);
     cli::setOutSink(nullptr, false);
     faultFree(block.data(), &ctx);
 }
@@ -745,7 +767,7 @@ void testConsumerStorageBindings() noexcept
     pipe.initLock();
     CHECK(pipe.init() == fw::Status::kInvalidState);
     CHECK(pipe.bindStorage({}) == fw::Status::kInvalidArg);
-    std::array<uint8_t, app::kRtcmPipeBytes> pipeBuf{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};
     CHECK(pipe.bindStorage(pipeBuf) == fw::Status::kOk);
     CHECK(pipe.init() == fw::Status::kOk);
 

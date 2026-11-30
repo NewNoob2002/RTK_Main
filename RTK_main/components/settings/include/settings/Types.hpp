@@ -78,6 +78,7 @@ enum class Owner : uint8_t {
     kNone = 0,
     kGnss,
     kStorage,
+    kNet,
 };
 
 /** 异步设置凭据；seq == 0 或 slot == kInvalidSlot 表示无效。 */
@@ -85,6 +86,7 @@ struct Ticket final {
     uint32_t seq = 0U;
     uint8_t slot = kInvalidSlot;
     Owner owner = Owner::kNone;
+    uint32_t payloadToken = 0U;
 };
 
 /** 异步命令轮询结果（与 rtos::PollState 语义一致）。 */
@@ -118,6 +120,7 @@ enum class KeyKind : uint8_t {
     kHeight,   // 16 位十六进制（8 B 小端 IEEE 754 binary64，0..10 m）
     kSnPn,     // 64 位十六进制（16 B SN + 16 B PN）
     kText,     // 0..31 个可见 ASCII（0x21..0x7E）文本，允许为空（用于 APN/用户名/密码）
+    kSource,   // auto | phone | ntrip
 };
 
 /** 持久化策略（ADR-0018 §2.3）。 */
@@ -172,6 +175,15 @@ enum class KeyId : uint8_t {
     kNetApn = 23,
     kNetUser = 24,
     kNetPass = 25,
+    kNtripEnable,
+    kNtripHost,
+    kNtripPort,
+    kNtripMount,
+    kNtripUser,
+    kNtripPass,
+    kNtripGga,
+    kRtcmSource,
+    kNetAuth,
 };
 
 /** GNSS 输出能力表下标（对应 5 条网页 NMEA 输出键）。 */
@@ -278,6 +290,7 @@ struct Value final {
     bool boolVal = false;
     std::array<char, kMaxCanonicalBytes> text{};
     uint8_t textLen = 0U;
+    bool secretSet = false;
 
     /**
      * @brief  取得字符串值视图（仅 kind == ValueKind::kString 时有效）
@@ -288,6 +301,19 @@ struct Value final {
     {
         return std::string_view{text.data(), textLen};
     }
+
+    std::array<char, 64U> longText{};
+    uint8_t longTextLen = 0U;
+    /** @brief 取得文本值，包括 NTRIP 长主机名。 @retval 文本视图。 */
+    [[nodiscard]] constexpr std::string_view fullTextView() const noexcept
+    {
+        return longTextLen != 0U ? std::string_view{longText.data(), longTextLen} : textView();
+    }
+};
+
+struct FieldWrite final {
+    KeyId id;
+    std::string_view value;
 };
 
 /** 后端适配器操作表（由 main 绑定到 DataCenter 与 Executor::post/poll/cancel）。 */
@@ -300,6 +326,9 @@ struct Backend final {
     bool (*get)(void *ctx, KeyId id, Value &out) noexcept = nullptr;
     GnssCaps (*gnssCaps)(void *ctx) noexcept = nullptr;
     bool (*gnssEnabled)(void *ctx) noexcept = nullptr;
+    fw::Result (*postNetGroup)(void *ctx, std::span<const FieldWrite> fields, Caller caller,
+                               Ticket &out) noexcept = nullptr;
+    bool (*hasCellular)(void *ctx) noexcept = nullptr;
 };
 
 /**

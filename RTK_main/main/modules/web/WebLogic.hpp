@@ -13,6 +13,7 @@
 #include "core/Types.hpp"
 #include "settings/Service.hpp"
 #include "def/GnssSubDef.hpp"
+#include "def/NetDef.hpp"
 #include "fw/Command.hpp"
 #include "gnss/Controller.hpp"
 #include "gnss/Types.hpp"
@@ -70,11 +71,26 @@ struct BtWebStatus {
     friend constexpr bool operator==(const BtWebStatus &, const BtWebStatus &) = default;
 };
 
-/** 完整 `status` 帧快照（三组可独立差分）。 */
+/** kNet 实时快照中可公开的显示字段。 */
+struct CellularWebStatus {
+    std::array<char, cellular::kIpBytes> ip{};
+    cellular::Phase phase = cellular::Phase::kOff;
+    cellular::SimStatus sim = cellular::SimStatus::kUnknown;
+    cellular::NtripState ntrip = cellular::NtripState::kIdle;
+    uint8_t csq = cellular::kCsqUnknown;
+    bool enablePending = false;
+
+    friend constexpr bool operator==(const CellularWebStatus &,
+                                     const CellularWebStatus &) = default;
+};
+
+/** 完整 `status` 帧快照，各组可独立差分。 */
 struct StatusSnapshot {
     DevWebStatus dev{};
     GnssWebStatus gnss{};
     BtWebStatus bt{};
+    CellularWebStatus net{};
+    bool cellularSupported = false;
 };
 
 /**
@@ -124,6 +140,10 @@ struct StatusSnapshot {
                                     const settings::GnssCaps &caps, bool gnssEnabled,
                                     std::span<char> out) noexcept;
 
+/** @brief 构造独立的 4G 能力帧。 @param service: 设置服务。 @param[out] out: 输出。 @retval 帧长，失败时为零。 */
+[[nodiscard]] size_t buildCellularCapsFrame(const settings::Service &service,
+                                            std::span<char> out) noexcept;
+
 /** @brief 映射设置服务错误码。 @param error: 服务状态。 @retval 网页协议错误码。 */
 [[nodiscard]] web::ErrorCode fromSettingsError(settings::Error error) noexcept;
 
@@ -133,7 +153,7 @@ struct StatusSnapshot {
  * @param prev: 上次已发送给该客户端的快照；nullptr 表示首次全量发送
  * @param[out] out: 输出缓冲
  * @retval >0 编码后的 JSON 字节数
- * @retval 0 三组均无变化，或输出缓冲不足
+ * @retval 0 各组均无变化，或输出缓冲不足
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
@@ -149,6 +169,10 @@ struct StatusSnapshot {
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildAckFrame(uint16_t id, web::ErrorCode error, std::span<char> out) noexcept;
+
+/** @brief 编码源表成功应答。 @param id: 请求 ID。 @param mounts: kNet 源表快照。 @param[out] out: 帧缓冲。 @retval 帧长度，失败时为零。 @note 仅 kLink。 */
+[[nodiscard]] size_t buildMountsAckFrame(uint16_t id, const cellular::NtripMounts &mounts,
+                                         std::span<char> out) noexcept;
 
 /**
  * @brief 编码 `bye` 文本帧

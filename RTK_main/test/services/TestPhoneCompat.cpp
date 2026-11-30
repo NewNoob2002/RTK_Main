@@ -245,21 +245,34 @@ struct RouterFixture {
     }
 };
 
+/** @brief 拉表尚未完成时须保留延迟应答。 */
+void testMountpointsWaitForResult()
+{
+    RouterFixture f;
+    auto ops = makeOps(f.store);
+    ops.readNtripMounts = [](void *, std::span<uint8_t>) noexcept -> size_t { return 0U; };
+    f.phone.ops = ops;
+    const proto::FrameView query{.msgId = kMountpoints, .sender = kNav, .type = kQuery};
+    TEST_ASSERT_EQUAL(core::DispatchResult::kDeferred,
+                      f.router.handle(core::Role::kPhone, query, 0U, f.reply));
+}
+
 /** @brief 覆盖两类 App 对通用消息（0x09/0x12/0x13/0x24/0x25/0x26/0x27/0x29）与保留 ID 的应答。 */
 void testSharedMessagesBothApps()
 {
     RouterFixture f;
     for (const uint8_t sender : {kNav, kSurvey}) {
-        // 0x09 4G 信息占位
+        // 无回调时 0x09 回零，短 SET 被拒绝。
         f.expectReply(sender, kGsmInfo, kQuery, {}, kQueryRes, std::array<uint8_t, kGsmReplyLen>{});
-        f.expectReply(sender, kGsmInfo, kSet, {}, kSetRes, kOk);
+        f.expectReply(sender, kGsmInfo, kSet, {}, kSetRes, std::array<uint8_t, 2U>{1U, 0U});
 
         // 0x12 NTRIP 配置（112 B 回显）
         core::PhoneNtripConfig ntrip{};
         ntrip[1U] = 1U;
         ntrip[8U] = 'a';
         ntrip[108U] = 2U;
-        f.expectReply(sender, kNtrip, kSet, std::span{ntrip}.first(10U), kSetRes, kFail);
+        f.expectReply(sender, kNtrip, kSet, std::span{ntrip}.first(10U), kSetRes,
+                      std::array<uint8_t, 2U>{1U, 0U});
         f.expectReply(sender, kNtrip, kSet, ntrip, kSetRes, kOk);
         f.expectReply(sender, kNtrip, kQuery, {}, kQueryRes, ntrip);
 
@@ -700,6 +713,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(testSharedMessagesBothApps);
     RUN_TEST(testNavOnlyMessagesBothApps);
+    RUN_TEST(testMountpointsWaitForResult);
     RUN_TEST(testDualAppMessagesAndPppGate);
     RUN_TEST(testDeferredRepliesAndDisconnectCancel);
     RUN_TEST(testWifiControl);

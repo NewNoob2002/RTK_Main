@@ -30,6 +30,7 @@ struct KeySpec final {
     PersistKind persist = PersistKind::kNone;
     uint8_t access = 0U;
     bool readable = true; // false 表示只写键（bt.wl.add / bt.wl.del）
+    bool secret = false;
 };
 
 /**
@@ -78,5 +79,8 @@ struct KeySpec final {
  * @note   纯函数，线程/ISR 安全。显式 1000 ms 使用 -1 避免触发 followsFixRate。
  */
 [[nodiscard]] bool periodMsToInterval(int32_t periodMs, int8_t &interval) noexcept;
+
+/** @brief 检查按原样传送的文本字段。 @param spec: 键。 @param value: 文本。 @retval 是否在键的文本域内。 */
+[[nodiscard]] bool validRegisteredText(const KeySpec &spec, std::string_view value) noexcept;
 
 } // namespace settings

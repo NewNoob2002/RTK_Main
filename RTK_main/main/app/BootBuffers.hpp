@@ -32,7 +32,6 @@ struct BootBuffers {
     std::span<uint8_t> sppRx1{};
     std::span<uint8_t> sppReply0{};
     std::span<uint8_t> sppReply1{};
-    std::span<uint8_t> sppStream{};
     std::span<uint8_t> sppMerge{};
 #if FW_TRACE_ENABLED
     std::span<StackType_t> traceTaskStack{};
@@ -41,6 +40,7 @@ struct BootBuffers {
 #endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     std::span<web_cfg::WebFrame> webFrames{};
+    std::span<uint8_t> webBlock{};
 #endif
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     std::span<std::byte> webOta{};

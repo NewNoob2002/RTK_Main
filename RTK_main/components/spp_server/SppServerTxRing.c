@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "SppServerPriv.h"
+#include "SppServerReply.h"
 
 void spp_server_tx_wake(void)
 {
@@ -25,9 +26,7 @@ void spp_server_tx_wake(void)
             taskEXIT_CRITICAL(&s_spp_mux);
         }
     }
-    if (s_spp.rtos.worker != NULL) {
-        (void)xTaskNotifyGive(s_spp.rtos.worker);
-    }
+    spp_server_pull_wake();
     if (s_spp.rtos.evt_group != NULL) {
         (void)xEventGroupSetBits(s_spp.rtos.evt_group,
                                  SPP_SERVER_BIT_WAKE(0) | SPP_SERVER_BIT_WAKE(1));
@@ -37,24 +36,10 @@ void spp_server_tx_wake(void)
     }
 }
 
-void spp_server_tx_reclaim_locked(spp_server_session_t *session)
+void spp_server_pull_wake(void)
 {
-    if ((s_spp.stream_owner == (session->idx + 1U)) && s_spp.stream_unbind &&
-        (session->users == 0U)) {
-        /* 旧流的回调也不能归还给未来 owner；解绑必须等旧流全部结算或 CLOSE。 */
-        bool busy = false;
-        for (uint32_t idx = 0U; idx < SPP_SERVER_INFLIGHT_MAX; ++idx) {
-            busy =
-                busy || (s_spp.inflight[idx].active && (s_spp.inflight[idx].slot == session->idx) &&
-                         (s_spp.inflight[idx].channel == SPP_SERVER_CHANNEL_STREAM));
-        }
-        if (!busy) {
-            s_spp.tx_stats.cancelled += s_spp.stream.used;
-            memset(&s_spp.stream, 0, sizeof(s_spp.stream));
-            s_spp.stream_owner = 0U;
-            s_spp.stream_unbind = false;
-            s_spp.stream_active = false;
-        }
+    if (s_spp.rtos.worker != NULL) {
+        (void)xTaskNotifyGive(s_spp.rtos.worker);
     }
 }
 
@@ -78,19 +63,25 @@ void spp_server_tx_close_locked(spp_server_session_t *session)
             }
         }
     }
-    if (s_spp.stream_owner == (session->idx + 1U)) {
-        s_spp.stream_unbind = true;
-        s_spp.stream.reserved = 0U;
+    if (s_spp.pull_handle == session->handle && s_spp.pull_generation == session->generation) {
+        s_spp.pull = NULL;
     }
-    spp_server_tx_reclaim_locked(session);
 }
 
-/* 预留只改元数据；每通道一个未发布区间，不持有跨等待租约。 */
+/**
+ * @brief 按通道预留发送空间并记录占用。链路/发送任务调用，使用驱动原有临界区。
+ * @param handle: 会话句柄。
+ * @param len: 预留长度。
+ * @param channel: 发送通道。
+ * @param token: 预留凭证输出。
+ * @retval ESP_OK 已预留。
+ * @retval 其他 参数、会话或发送空间不可用。
+ */
 esp_err_t spp_server_reserve(uint32_t handle, size_t len, uint8_t channel,
                              spp_server_tx_token_t *token)
 {
     esp_err_t result = ESP_ERR_NOT_FOUND;
-    if ((token == NULL) || (len == 0U) || (len > SPP_SERVER_STREAM_CAPACITY)) {
+    if ((token == NULL) || (len == 0U) || (len > SPP_SERVER_REPLY_CAPACITY)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_spp.initialized) {
@@ -100,26 +91,29 @@ esp_err_t spp_server_reserve(uint32_t handle, size_t len, uint8_t channel,
     spp_server_session_t *session = spp_server_find_locked(handle);
     if (session != NULL) {
         spp_server_ring_t *ring = &session->reply;
-        size_t capacity = SPP_SERVER_REPLY_CAPACITY;
+        size_t capacity = s_spp.storage.reply_buf_bytes[session->idx];
         result = ESP_ERR_TIMEOUT;
-        if (channel == SPP_SERVER_CHANNEL_STREAM) {
-            if ((s_spp.stream_owner != (session->idx + 1U)) || s_spp.stream_unbind) {
-                taskEXIT_CRITICAL(&s_spp_mux);
-                return ESP_ERR_INVALID_STATE;
-            }
-            ring = &s_spp.stream;
-            capacity = SPP_SERVER_STREAM_CAPACITY;
-        }
-        if (!session->disconnect_pending && !ring->copying && (ring->reserved == 0U) &&
-            (len <= (capacity - ring->used))) {
+        spp_server_tx_peak_t *peak = &s_spp.peaks.tx[session->idx];
+        const bool no_space = len > (capacity - ring->used);
+        if (!session->disconnect_pending && !ring->copying && (ring->reserved == 0U) && !no_space) {
             /* len <=4096，uint16_t 足够；slot<2、channel<=1。 */
             ring->reserved = (uint16_t)len;
+            const uint16_t occupied = ring->used + ring->reserved; /* <=4096 B。 */
+            if (occupied > peak->hwm) {
+                peak->hwm = occupied;
+            }
+            if (len > peak->max_reserve) {
+                peak->max_reserve = (uint16_t)len; /* 预留长度不超过环容量。 */
+            }
             ++ring->serial;
             *token = (spp_server_tx_token_t){session->generation, ring->serial, (uint16_t)len,
                                              session->idx, channel};
             result = ESP_OK;
         } else {
             s_spp.tx_stats.paused++;
+            if (no_space) {
+                ++peak->no_space;
+            }
         }
     }
     taskEXIT_CRITICAL(&s_spp_mux);
@@ -131,9 +125,12 @@ esp_err_t spp_server_reply_reserve(uint32_t handle, spp_server_tx_token_t *token
     return spp_server_reserve(handle, SPP_SERVER_REPLY_RESERVE, SPP_SERVER_CHANNEL_REPLY, token);
 }
 
-esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_token_t *token)
+esp_err_t spp_server_reply_reserve_bytes(uint32_t handle, size_t len, spp_server_tx_token_t *token)
 {
-    return spp_server_reserve(handle, len, SPP_SERVER_CHANNEL_STREAM, token);
+    if (len > SPP_SERVER_REPLY_CAPACITY) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return spp_server_reserve(handle, len, SPP_SERVER_CHANNEL_REPLY, token);
 }
 
 /**
@@ -145,17 +142,14 @@ esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_t
 static spp_server_ring_t *spp_server_token_ring_locked(const spp_server_tx_token_t *token)
 {
     if ((token == NULL) || (token->slot >= SPP_SERVER_MAX_SESSIONS) ||
-        (token->channel > SPP_SERVER_CHANNEL_STREAM)) {
+        (token->channel != SPP_SERVER_CHANNEL_REPLY)) {
         return NULL;
     }
     spp_server_session_t *session = &s_spp.sessions[token->slot];
-    spp_server_ring_t *ring =
-        (token->channel == SPP_SERVER_CHANNEL_STREAM) ? &s_spp.stream : &session->reply;
+    spp_server_ring_t *ring = &session->reply;
     if (!session->in_use || (session->generation != token->generation) ||
         (ring->serial != token->serial) || (ring->reserved != token->capacity) ||
-        (token->capacity == 0U) ||
-        ((token->channel == SPP_SERVER_CHANNEL_STREAM) &&
-         ((s_spp.stream_owner != (token->slot + 1U)) || s_spp.stream_unbind))) {
+        (token->capacity == 0U)) {
         return NULL;
     }
     return ring;
@@ -202,7 +196,7 @@ static size_t spp_server_ring_copy(uint8_t *storage, size_t capacity, size_t pos
  * @retval ESP_ERR_INVALID_ARG 参数无效或 len 超出 token 预留容量
  * @retval ESP_ERR_INVALID_STATE token 失效（CLOSE 等）或该环正在另一次提交中
  * @note   链路任务/发送任务调用；复制区间先固定，锁外 scatter copy，最后一次进锁发布
- *         （stream 置句末位、reply 累加 tx_total，worker 不会在两段之间插入应答）；
+ *         并累加 tx_total，worker 不会在两段之间插入应答；
  *         copying 无论成败都清，否则槽永远不能再用；CLOSE 期间不再接纳新 owner。
  */
 static esp_err_t spp_server_tx_commit_spans(const spp_server_tx_token_t *token, const uint8_t *a,
@@ -225,10 +219,8 @@ static esp_err_t spp_server_tx_commit_spans(const spp_server_tx_token_t *token, 
     spp_server_session_t *session = &s_spp.sessions[token->slot];
     ring->copying = true;
     session->users++;
-    capacity = (token->channel == SPP_SERVER_CHANNEL_STREAM) ? SPP_SERVER_STREAM_CAPACITY
-                                                             : SPP_SERVER_REPLY_CAPACITY;
-    storage = (token->channel == SPP_SERVER_CHANNEL_STREAM) ? s_spp.storage.stream_buf
-                                                            : s_spp.storage.reply_buf[token->slot];
+    capacity = s_spp.storage.reply_buf_bytes[token->slot];
+    storage = s_spp.storage.reply_buf[token->slot];
     tail = ((size_t)ring->head + ring->used) % capacity;
     taskEXIT_CRITICAL(&s_spp_mux);
 
@@ -241,16 +233,14 @@ static esp_err_t spp_server_tx_commit_spans(const spp_server_tx_token_t *token, 
     taskENTER_CRITICAL(&s_spp_mux);
     ring = spp_server_token_ring_locked(token);
     if (ring != NULL) {
-        /* used+len<=容量<=4096；句末位在发布 used 前更新，worker 不会看到半句。 */
+        /* used + len 不超过应答环容量。 */
         ring->used += (uint16_t)len;
         ring->reserved = 0U;
-        if (token->channel == SPP_SERVER_CHANNEL_STREAM) {
-            const size_t end = (tail + len - 1U) % capacity;
-            s_spp.stream_ends[end / 8U] |= (uint8_t)(1U << (end % 8U));
-        } else {
-            session->tx_total += (uint32_t)len;
-        }
+        session->tx_total += (uint32_t)len;
         s_spp.tx_stats.accepted += (uint32_t)len;
+        if (ring->used > s_spp.peaks.tx[token->slot].hwm) {
+            s_spp.peaks.tx[token->slot].hwm = ring->used;
+        }
         if (ring->used > s_spp.tx_stats.high_water) {
             s_spp.tx_stats.high_water = ring->used;
         }
@@ -258,11 +248,7 @@ static esp_err_t spp_server_tx_commit_spans(const spp_server_tx_token_t *token, 
         result = ESP_OK;
     }
     /* CLOSE 可使 token 失效；复制标志仍须清理，否则槽永远不能再用。 */
-    if (token->channel == SPP_SERVER_CHANNEL_STREAM) {
-        s_spp.stream.copying = false;
-    } else {
-        session->reply.copying = false;
-    }
+    session->reply.copying = false;
     taskEXIT_CRITICAL(&s_spp_mux);
     spp_server_session_release(session);
     spp_server_tx_wake();
@@ -283,25 +269,33 @@ esp_err_t spp_server_tx_commit2(const spp_server_tx_token_t *token, const uint8_
     return spp_server_tx_commit_spans(token, a, alen, b, blen);
 }
 
-esp_err_t spp_server_stream_bind(uint32_t handle, bool phone)
+esp_err_t spp_server_set_pull(uint32_t handle, spp_server_pull_fn pull, void *ctx)
 {
     esp_err_t result = ESP_ERR_NOT_FOUND;
     taskENTER_CRITICAL(&s_spp_mux);
-    spp_server_session_t *session = spp_server_find_locked(handle);
-    if (session != NULL) {
-        result = ESP_OK;
-        if (phone && (s_spp.stream_owner == 0U)) {
-            s_spp.stream_owner = session->idx + 1U;
-            memset(s_spp.stream_ends, 0, sizeof(s_spp.stream_ends));
-        } else if (phone && ((s_spp.stream_owner != (session->idx + 1U)) || s_spp.stream_unbind)) {
+    const spp_server_session_t *session = spp_server_find_locked(handle);
+    if (pull == NULL) {
+        if (s_spp.pull_handle == handle) {
+            s_spp.pull = NULL;
+            result = s_spp.pull_active ? ESP_ERR_TIMEOUT : ESP_OK;
+        } else if (session != NULL) {
+            result = ESP_OK;
+        }
+    } else if (session != NULL && !session->disconnect_pending) {
+        if (s_spp.pull_active || s_spp.pull != NULL) {
             result = ESP_ERR_TIMEOUT;
-        } else if (!phone && (s_spp.stream_owner == (session->idx + 1U))) {
-            s_spp.stream_unbind = true;
-            s_spp.stream.reserved = 0U;
-            spp_server_tx_reclaim_locked(session);
+        } else {
+            s_spp.pull = pull;
+            s_spp.pull_ctx = ctx;
+            s_spp.pull_handle = handle;
+            s_spp.pull_generation = session->generation;
+            result = ESP_OK;
         }
     }
     taskEXIT_CRITICAL(&s_spp_mux);
+    if (result == ESP_OK && pull != NULL) {
+        spp_server_pull_wake();
+    }
     return result;
 }
 
@@ -333,7 +327,8 @@ bool spp_server_reply_ready(uint32_t handle)
     if (session != NULL) {
         ready = !session->disconnect_pending && !session->reply.copying &&
                 (session->reply.reserved == 0U) &&
-                ((SPP_SERVER_REPLY_CAPACITY - session->reply.used) >= SPP_SERVER_REPLY_RESERVE);
+                ((s_spp.storage.reply_buf_bytes[session->idx] - session->reply.used) >=
+                 SPP_SERVER_REPLY_RESERVE);
     }
     taskEXIT_CRITICAL(&s_spp_mux);
     return ready;

@@ -159,6 +159,8 @@ private:
      * @note 仅启动或 OLED 任务调用，非 ISR。禁止内联以释放临时快照栈帧。
      */
     void collectViewModel(uint32_t nowMs, oled::ViewModel &vm) const noexcept;
+    /** @brief 采集基础视图，独立栈帧避免与蜂窝快照叠加。 @param nowMs: 单调毫秒。 @param[out] vm: 视图。 */
+    void collectBaseViewModel(uint32_t nowMs, oled::ViewModel &vm) const noexcept;
 
     /**
      * @brief 在唯一的帧缓冲绘制当前页面或 bench 转场。
