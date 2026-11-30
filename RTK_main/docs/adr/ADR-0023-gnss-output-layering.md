@@ -2,7 +2,7 @@
 
 - 状态：**草案 v2，待用户审查**（2026-11-30；v2 并入用户对 §7 Q1–Q4 的答复）
 - 日期：2026-11-30
-- 修订：ADR-0011 §2 D2/D4/D8、§3.2、§6.2（见 ADR-0011 §14 修订草案 R1）；ADR-0012 §2.2 `OutputMsg` 固定枚举、§2.4 默认周期来源；ADR-0015 §2.3 `features`；撤销 N2h 的 Nav GST 改写（`CONFIG_RTK_GNSS_REWRITE_NAV_GST`）。
+- 修订：ADR-0011 §2 D2/D4/D8、§3.2、§6.2（见 ADR-0011 §13 修订 R1）；ADR-0012 §2.2 `OutputMsg` 固定枚举、§2.4 默认周期来源；ADR-0015 §2.3 `features`；撤销 N2h 的 Nav GST 改写（`CONFIG_RTK_GNSS_REWRITE_NAV_GST`）。
 - 不变：协议帧格式与线上字节（0x04/0x05/0x1F/0x21/0x22/0x23 订阅、`02 02` 不支持）；NVS 命名空间 `gnss/*`；ADR-0011 D1（报警器不登记 GNSS 读者）、D3（手机 RTCM 走 RtcmPipe）、D5/D6（reply 反压与 RX 契约）；ADR-0012 驱动类划分与 kOutput 阶段。
 - 目标：后续兼容多产品（UM980/CM680/F9P/未来机型、有无 4G/电台/SD/PSRAM），做成类似 SparkFun RTK Everywhere 的可扩展固件；同时为 M1d 内存目标补足余量。
 
