@@ -311,11 +311,11 @@ void GnssModule::wait(uint32_t maxMs) noexcept
         traceGnss(GnssTrace::kState, static_cast<uint32_t>(controller().state()),
                   static_cast<uint32_t>(err));
     }
-    const auto &dstats = streamDemux().stats();
-    if (dstats.unknownBytes > prev_unknown_bytes_) {
+    const uint32_t unknown = demux_unknown_offset_ + streamDemux().stats().unknownBytes;
+    if (unknown > prev_unknown_bytes_) {
         FW_LOGD(fw::TraceCat::kGnss, "<rx> %lu unknown bytes dropped",
-                static_cast<unsigned long>(dstats.unknownBytes - prev_unknown_bytes_));
-        prev_unknown_bytes_ = dstats.unknownBytes;
+                static_cast<unsigned long>(unknown - prev_unknown_bytes_));
+        prev_unknown_bytes_ = unknown;
     }
 }
 
@@ -347,6 +347,9 @@ bool GnssModule::poll(uint32_t nowMs) noexcept
         pollController(nowMs);
         tickPendingApply(nowMs);
         tickMaintenance(nowMs);
+    }
+    expireBestPos(nowMs);
+    if (ctrlReady) {
         pollWorkMode(nowMs);
     }
     if (ctrlReady && !uniqid_polled_ && (controller().state() == ::gnss::State::kRunning)) {
@@ -530,8 +533,8 @@ void GnssModule::publishStatus(uint32_t nowMs) noexcept
     st.uartRxBytes = uart_rx_bytes_;
     st.uartTxBytes = uart_tx_bytes_;
     const auto &dstats = streamDemux().stats();
-    st.demuxUnknown = dstats.unknownBytes;
-    st.demuxResyncs = dstats.resyncs;
+    st.demuxUnknown = demux_unknown_offset_ + dstats.unknownBytes;
+    st.demuxResyncs = demux_resync_offset_ + dstats.resyncs;
     st.pipe = ctx().rtcmPipe.stats();
     ctx().data.rtcmSources.write(ctx().rtcmPipe.sourceStats(nowMs));
 
@@ -545,6 +548,7 @@ void GnssModule::publishStatus(uint32_t nowMs) noexcept
 void GnssModule::registerDecoders(std::span<const ::gnss::Receiver *const> receivers) noexcept
 {
     decoder_count_ = 0U;
+    best_pos_decoder_active_ = false;
     addUniqueDecoder(decoders_, decoder_count_, &demux::nmea::kDecoder);
     addUniqueDecoder(decoders_, decoder_count_, &demux::rtcm3::kDecoder);
     // 驱动私有解码器（UBX、Unicore # 帧、$command 应答等）由各驱动自己声明，顺序即探测优先级。
@@ -555,6 +559,56 @@ void GnssModule::registerDecoders(std::span<const ::gnss::Receiver *const> recei
         for (const demux::Decoder *dec : receiver->decoders()) {
             addUniqueDecoder(decoders_, decoder_count_, dec);
         }
+    }
+}
+
+/**
+ * @brief 在接收批次间按已识别型号启用或移除 OEM 解码器。
+ * @note 仅 kIo，分流回调之外。重建描述符表时保留已发布的累计计数。
+ */
+void GnssModule::syncBestPosDecoder() noexcept
+{
+    const bool enable = controller().receiver().family() == ::gnss::Family::kOptisens &&
+                        controller().detected().probe.model == ::gnss::Model::kCm680;
+    if (!sink_.has_value() || enable == best_pos_decoder_active_) {
+        return;
+    }
+    DemuxSink &sink = *sink_;
+
+    // 跨接收机身份边界，丢弃上一接收机的半帧。
+    if (enable && decoder_count_ == decoders_.size()) {
+        FW_LOGW(fw::TraceCat::kGnss, "<rx> no slot for BESTPOSB decoder");
+        return;
+    }
+    auto &demux = streamDemux();
+    demux_unknown_offset_ += demux.stats().unknownBytes;
+    demux_resync_offset_ += demux.stats().resyncs;
+    if (enable) {
+        decoders_[decoder_count_++] = &::gnss::bestpos::kDecoder;
+    } else {
+        decoders_[--decoder_count_] = nullptr;
+        if (best_pos_acc_mm_.has_value()) {
+            best_pos_acc_mm_.reset();
+            ctx().data.gnssGstAccuracy.write({});
+            publishFix();
+        }
+    }
+    const auto err = demux.init(
+        std::span<const demux::Decoder *const>{decoders_.data(), decoder_count_}, demux_buf_, sink);
+    if (err == demux::Error::kOk) {
+        best_pos_decoder_active_ = enable;
+    } else {
+        // 描述符或缓冲区不匹配时恢复原表，保留常规 NMEA/RTCM 数据通路。
+        if (enable) {
+            decoders_[--decoder_count_] = nullptr;
+        } else {
+            decoders_[decoder_count_++] = &::gnss::bestpos::kDecoder;
+        }
+        const auto restored =
+            demux.init(std::span<const demux::Decoder *const>{decoders_.data(), decoder_count_},
+                       demux_buf_, sink);
+        FW_LOGW(fw::TraceCat::kGnss, "<rx> decoder switch failed: %u (restore %u)",
+                static_cast<unsigned>(err), static_cast<unsigned>(restored));
     }
 }
 

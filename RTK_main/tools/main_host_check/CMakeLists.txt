@@ -245,7 +245,7 @@ target_compile_options(gnss_stream_check PRIVATE -ffunction-sections -fdata-sect
     -fno-rtti -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
     -Wimplicit-fallthrough)
 target_link_options(gnss_stream_check PRIVATE -Wl,--gc-sections)
-target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1
+target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1 CONFIG_RTK_GNSS_REWRITE_NAV_GST=1
     CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
     CONFIG_RTK_GNSS_DEFAULT_BAUD=115200 CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
 target_link_libraries(gnss_stream_check PRIVATE main_pure main_rtos main_nvs_shim gnss settings)
@@ -580,3 +580,8 @@ add_executable(nav_gsv_check NavGsvCheck.cpp ${PROJ_ROOT}/main/modules/bt_link/N
 target_include_directories(nav_gsv_check PRIVATE ${PROJ_ROOT}/main ${PROJ_ROOT}/components/gnss/include)
 target_compile_options(nav_gsv_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
 add_test(NAME nav_gsv COMMAND nav_gsv_check)
+
+add_executable(best_pos_check BestPosCheck.cpp)
+target_compile_options(best_pos_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+target_link_libraries(best_pos_check PRIVATE gnss)
+add_test(NAME best_pos COMMAND best_pos_check)

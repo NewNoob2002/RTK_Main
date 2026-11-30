@@ -14,6 +14,7 @@
 #include "core/LinkService.hpp"
 #if RTK_GNSS_ENABLED
 #include "def/GnssSubDef.hpp"
+#include "BestPos.hpp"
 #endif
 #include "proto/Frame.hpp"
 #include "rtos/EspStatus.hpp"
@@ -31,6 +32,13 @@ using detail::kGnssClockJitterMs;
 using detail::kGnssFixStaleMs;
 using detail::kMaxGnssFlushRecords;
 using detail::kMaxGnssStreamRecordsPerPoll;
+
+namespace {
+
+constexpr size_t kGstIndex = static_cast<size_t>(::gnss::OutputMsg::kGst);
+constexpr uint32_t kGstBit = 1U << kGstIndex;
+
+} // namespace
 
 // PHONE 会话连接即推的默认 NMEA 掩码（P1 Rev B）：GGA/GST/RMC/GSA/GSV。
 constexpr uint32_t kDefaultNmeaPushMask = (1U << static_cast<uint32_t>(::gnss::OutputMsg::kGga)) |
@@ -80,7 +88,7 @@ void BtLinkModule::syncGnssInfo(uint32_t nowMs) noexcept
     const auto fix = ctx().data.gnssFix.read(fixVer);
     if (fixVer != gnss_fix_version_) {
         gnss_fix_version_ = fixVer;
-        cachedFix = fix;
+        cachedFix = fix.fix;
     }
     const bool withinWindow = (nowMs - cachedFix.updateMs <= kGnssFixStaleMs) ||
                               (cachedFix.updateMs - nowMs <= kGnssClockJitterMs);
@@ -229,6 +237,7 @@ void BtLinkModule::resetGnssStreamSession() noexcept
     phone_session_handle_ = 0U;
     gnss_default_push_ = false;
     gnss_explicit_sub_ = false;
+    nav_gst_subscription_ = false;
     if (gnss_service_.has_value()) {
         gnss_service_->resetSession();
     }
@@ -246,6 +255,65 @@ void BtLinkModule::resetGnssStreamSession() noexcept
     }
 }
 
+/**
+ * @brief 生成 GNSS 路由表，GST 使用能识别实际订阅者的处理函数。
+ * @param service: 已初始化的 GNSS 服务。
+ * @retval 按 GST 索引拆分的路由表。
+ * @note 仅启动期调用，路由的存储期覆盖链路运行。
+ */
+auto BtLinkModule::gnssRoutes(core::services::GnssService &service) noexcept
+    -> std::array<core::RouteTable, kGnssRouteTableCount>
+{
+    const auto routes = service.routes();
+    constexpr uint16_t kGstId = 0x0021U;
+    static constexpr core::Route kGstRoute{kGstId, core::kRolePhone, &BtLinkModule::onGstRequest};
+    return {{{&service, routes.first(kGstIndex)},
+             {this, std::span{&kGstRoute, 1U}},
+             {&service, routes.subspan(kGstIndex + 1U)}}};
+}
+
+core::DispatchResult BtLinkModule::onGstRequest(void *self, const proto::FrameView &frame,
+                                                uint32_t nowMs, core::Reply &reply) noexcept
+{
+    // 由路由初始化绑定具体实例，仅 PHONE 请求能派发到此处。
+    auto &link = *static_cast<BtLinkModule *>(self);
+    if (!link.gnss_service_.has_value()) {
+        return core::DispatchResult::kNoReply;
+    }
+    auto &service = *link.gnss_service_;
+    const auto result = service.routes()[kGstIndex].handler(&service, frame, nowMs, reply);
+    if (frame.type == proto::msg_type::kQuery || frame.type == proto::msg_type::kSet) {
+        if (frame.interval == 0U) {
+            link.nav_gst_subscription_ = false;
+        } else if ((service.supportedMask() & kGstBit) != 0U) {
+            link.nav_gst_subscription_ = frame.sender == proto::sender::kApp;
+        }
+    }
+    return result;
+}
+
+size_t BtLinkModule::rewriteNavGst(const fw::FanoutView &view) noexcept
+{
+#if defined(CONFIG_RTK_GNSS_REWRITE_NAV_GST) && CONFIG_RTK_GNSS_REWRITE_NAV_GST
+    if (view.type == kGstIndex && nav_gst_subscription_ && gnss_service_.has_value() &&
+        (gnss_service_->activeMask() & kGstBit) != 0U && view.second.empty()) {
+        const auto accuracy = ctx().data.gnssGstAccuracy.read();
+        if (accuracy.rateHz != 0U &&
+            ::gnss::bestpos::isFresh(accuracy.receivedMs, rtos::nowMs(), accuracy.rateHz)) {
+            const auto out = std::span{tx_frame_scratch_}.first(data::kGnssLatestCaps[kGstIndex]);
+            return ::gnss::bestpos::rewriteGst(view.first, accuracy.axisMm, out);
+        }
+    }
+#else
+    static_cast<void>(view);
+#endif
+    return 0U;
+}
+
+/**
+ * @brief 提交最多一轮预算内的 GNSS 流记录；背压时把当前记录留在环中。
+ * @retval true 本轮用满预算，false 暂无可发记录或提交失败。
+ */
 bool BtLinkModule::drainGnssStream() noexcept
 {
     if (!gnss_reader_attached_ || (stream_handle_ == 0U) ||
@@ -269,17 +337,20 @@ bool BtLinkModule::drainGnssStream() noexcept
             static_cast<void>(ctx().data.gnssAppRing.commit(view.lease));
             continue;
         }
+        const size_t rewritten = rewriteNavGst(view);
+        const size_t bytes = rewritten != 0U ? rewritten : total;
         spp_server_tx_token_t token{};
-        if (spp_server_stream_reserve(stream_handle_, total, &token) != ESP_OK) {
+        if (spp_server_stream_reserve(stream_handle_, bytes, &token) != ESP_OK) {
             static_cast<void>(ctx().data.gnssAppRing.cancel(view.lease));
             return false;
         }
         // 源记录跨环尾时两段直接拼进 TX.stream，无需中转缓冲。
+        const auto first =
+            rewritten != 0U ? std::span{tx_frame_scratch_}.first(rewritten) : view.first;
         const esp_err_t committed =
-            view.second.empty()
-                ? spp_server_tx_commit(&token, view.first.data(), total)
-                : spp_server_tx_commit2(&token, view.first.data(), view.first.size(),
-                                        view.second.data(), view.second.size());
+            view.second.empty() ? spp_server_tx_commit(&token, first.data(), bytes)
+                                : spp_server_tx_commit2(&token, first.data(), first.size(),
+                                                        view.second.data(), view.second.size());
         if (committed != ESP_OK) {
             spp_server_tx_cancel(&token);
             static_cast<void>(ctx().data.gnssAppRing.cancel(view.lease));

@@ -123,6 +123,25 @@ bool reportGnssResult(const fw::CommandResult &res) noexcept
 bool submitGnss(const fw::Command &cmd) noexcept;
 
 /**
+ * @brief 显示 CM680 内部的固定同频输出。
+ * @param st: GNSS 状态快照。
+ * @retval true 没有 BESTPOSB 输出错误。
+ * @note 仅控制台任务，非 ISR。
+ */
+bool reportBestPosOutput(const GnssStatus &st) noexcept
+{
+    if (st.family != ::gnss::Family::kOptisens || st.model != ::gnss::Model::kCm680) {
+        return true;
+    }
+    constexpr uint32_t kBit = ::gnss::bestpos::kOutputBit;
+    const bool failed = (st.failedMask & kBit) != 0U;
+    const bool applied = (st.appliedMask & kBit) != 0U;
+    cli::outPrintf("  %-8s %-13s %s\n", "BESTPOSB", "fix rate",
+                   failed ? "failed" : (applied ? "on" : "-"));
+    return !failed;
+}
+
+/**
  * @brief 打印本轮输出计划的逐项结果；成功返回 true。
  * @param before: 提交前状态，用于识别输出关闭
  * @param after: 提交后输出计划与应用结果
@@ -158,7 +177,7 @@ bool reportOutputPlan(const GnssStatus &before, const GnssStatus &after) noexcep
         }
         cli::outPrintf("  %-8s %s\n", kAppMsgNames[i], state);
     }
-    return ok;
+    return reportBestPosOutput(after) && ok;
 }
 
 /**
@@ -412,6 +431,7 @@ void printGnssOutShow(const data::GnssOutConfig &cfg) noexcept
         }
         cli::outPrintf("  %-8s %-13s %s\n", kAppMsgNames[i], rate.data(), applied);
     }
+    static_cast<void>(reportBestPosOutput(st));
 }
 
 /**

@@ -3,6 +3,7 @@
 // 线程：仅主机单线程测试，替换 SPP/NVS/RTOS 边界，不依赖硬件。
 
 #include "AppContext.hpp"
+#include "BestPosFixture.hpp"
 #include "SppServer.h"
 #include "SppServerPairing.h"
 #include "SppServerReply.h"
@@ -492,6 +493,67 @@ void testGgaQualityGateQueryAndStream() noexcept
     CHECK(std::memcmp(allowedView.payload.data(), kGga.data(), kGga.size()) == 0);
 }
 
+/** @brief 核对 GST 的默认流、按 sender 订阅流、超时回退及即时查询。 */
+void testNavGstSubscription() noexcept
+{
+    initTestApp(false);
+    auto &data = app::appContext().data;
+    constexpr auto kGst = static_cast<uint8_t>(gnss::OutputMsg::kGst);
+    constexpr uint16_t kMsgId = 0x0021U;
+    const std::span<const uint8_t> raw{reinterpret_cast<const uint8_t *>(gnss_test::kRawGst.data()),
+                                       gnss_test::kRawGst.size()};
+    const auto expectStream = [&](std::string_view expected, uint32_t stepMs = 20U) {
+        const auto start = s_tx_count;
+        CHECK(fw::isOk(data.gnssAppRing.write(kGst, raw)));
+        stepLink(stepMs);
+        CHECK(s_tx_count == start + 1U);
+        const auto &tx = s_tx_log[start];
+        CHECK(tx.isStream && tx.len == expected.size());
+        CHECK(std::memcmp(tx.bytes.data(), expected.data(), expected.size()) == 0);
+    };
+
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    data.gnssGstAccuracy.write({{3U, 4U, 12U}, s_clock, 10U});
+    expectStream(gnss_test::kRawGst);
+    pushFrame(1U, kMsgId, proto::sender::kPanel, proto::msg_type::kQuery, 1);
+    stepLink();
+    expectStream(gnss_test::kRawGst);
+
+    // reply credit 不足时，尚未派发的 Nav 请求不能改变已有 Survey 流。
+    s_reply_space = 0U;
+    pushFrame(1U, kMsgId, proto::sender::kApp, proto::msg_type::kQuery, 1);
+    stepLink();
+    expectStream(gnss_test::kRawGst);
+    s_reply_space = SPP_SERVER_REPLY_CAPACITY;
+    stepLink();
+    expectStream(gnss_test::kRewrittenGst);
+    // 再次订阅时 activeMask 相同，仍需切换回 Survey 的原报文。
+    pushFrame(1U, kMsgId, proto::sender::kPanel, proto::msg_type::kQuery, 1);
+    stepLink();
+    expectStream(gnss_test::kRawGst);
+    pushFrame(1U, kMsgId, proto::sender::kApp, proto::msg_type::kQuery, 1);
+    stepLink();
+    expectStream(gnss_test::kRawGst, 301U);
+
+    CHECK(data.gnssLatest.update(kGst, raw));
+    const auto query = s_tx_count;
+    pushFrame(1U, kMsgId, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    CHECK(s_tx_count == query + 1U);
+    CHECK(!s_tx_log[query].isStream &&
+          s_tx_log[query].len == raw.size() + proto::kHeaderLen + proto::kCrcLen);
+    CHECK(std::memcmp(s_tx_log[query].bytes.data() + proto::kHeaderLen, raw.data(), raw.size()) ==
+          0);
+
+    pushClose(1U);
+    stepLink();
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    data.gnssGstAccuracy.write({{3U, 4U, 12U}, s_clock, 10U});
+    expectStream(gnss_test::kRawGst);
+}
+
 /** @brief 验证 Nav 0x0A 的缺快照、长帧长度与 CRC，以及大 credit 恢复。 */
 void testNavGsvQuery() noexcept
 {
@@ -809,6 +871,7 @@ int main()
     testSurveyIntervalZeroKeepsDefaultPush();
     testAlarmNoPushAndSupportedMaskIntersection();
     testGgaQualityGateQueryAndStream();
+    testNavGstSubscription();
     testNavGsvQuery();
     if (s_failures != 0) {
         std::fprintf(stderr, "GnssStreamCheck: %d failure(s)\n", s_failures);

@@ -20,6 +20,7 @@
 #if RTK_GNSS_ENABLED
 #include "data/BaseRtcmRing.hpp"
 #include "data/GnssAppRing.hpp"
+#include "data/GnssFix.hpp"
 #include "data/GnssOutput.hpp"
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
@@ -190,7 +191,8 @@ struct DataCenter {
     fw::Slot<GnssStatus> gnssStatus{};
     fw::Slot<std::array<char, 16U>>
         gnssBoardSn{}; // GNSS 板卡序列号（UBX-SEC-UNIQID，kIo 写，kLink 读）
-    ZeroInitSlot<gnss::Fix> gnssFix{};
+    ZeroInitSlot<GnssFix> gnssFix{};
+    fw::Slot<GnssGstAccuracy> gnssGstAccuracy{};
     ZeroInitSlot<gnss::SatTable> gnssSats{};
     fw::Slot<GnssOutConfig> gnssOutCfg{};
     fw::Slot<GnssReadback> gnssReadback{};

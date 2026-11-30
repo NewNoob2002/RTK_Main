@@ -135,7 +135,7 @@ struct Simulator {
             model.latE9 = 37123456789LL;
             model.lonE9 = 127123456789LL;
             model.altMm = 12800;
-            model.hAccCm = 2U;
+            model.hAccMm = 20U;
             model.hdopX100 = 90U;
             model.diffAgeDs = 10U;
             model.satsUsed = 21U;

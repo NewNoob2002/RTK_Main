@@ -797,7 +797,7 @@ void formatDialGnssRight(const ViewModel &vm, std::span<char> topOut,
                          std::span<char> botOut) noexcept
 {
     std::array<char, kShortBufBytes> accBuf{};
-    const bool hasAcc = formatHorizontalAcc(vm.fixValid, vm.hAccCm, accBuf);
+    const bool hasAcc = formatHorizontalAcc(vm.fixValid, vm.hAccMm, accBuf);
     if (vm.utcValid) {
         static_cast<void>(std::snprintf(
             topOut.data(), topOut.size(), "%02u:%02u:%02uZ", static_cast<unsigned>(vm.utcHour),
@@ -1270,7 +1270,7 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
                                                 const ViewModel &vm) noexcept
 {
     std::array<char, kShortBufBytes> accBuf{};
-    if (!formatHorizontalAcc(vm.fixValid, vm.hAccCm, accBuf)) {
+    if (!formatHorizontalAcc(vm.fixValid, vm.hAccMm, accBuf)) {
         sanitizeCopy("--", accBuf);
     }
     drawSubMainCard(canvas, state, icons::kDockPos16x16.data(), dialHeroBadge(vm), viewOf(accBuf),

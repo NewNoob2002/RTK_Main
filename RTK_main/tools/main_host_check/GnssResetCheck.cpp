@@ -10,6 +10,7 @@
 #include "../../test/fixtures/Cm680Version.hpp"
 
 #include "AppContext.hpp"
+#include "BestPosFixture.hpp"
 #include "app/SettingsBackend.hpp"
 #include "board/BoardProfile.hpp"
 #include "def/GnssSubDef.hpp"
@@ -72,6 +73,7 @@ unsigned s_gpioChanges = 0;
 unsigned s_gpioConfigs = 0;
 bool s_p2 = false;
 bool s_sentSatsInfo = false;
+std::string_view s_bestPosCommand{};
 unsigned s_saveCommands = 0;
 unsigned s_fresetCommands = 0;
 unsigned s_modeBaseCommands = 0;
@@ -307,6 +309,7 @@ void startModule(nvs_handle_t handle, uint32_t preferred, bool applyBaud, bool p
     s_gpioConfigs = 0U;
     s_p2 = p2;
     s_sentSatsInfo = false;
+    s_bestPosCommand = {};
     s_saveCommands = 0U;
     s_applyBaud = applyBaud;
     s_expectBaudSave = false;
@@ -482,6 +485,14 @@ int uart_write_bytes(uart_port_t, const void *raw, size_t len)
         s_rx += "$command,UNLOG COM1,response: ERROR*0D\r\n"
                 "$command,LOG COM1,response: ERROR*16\r\n";
     } else if (bytes.ends_with("\r\n")) {
+        if (bytes.starts_with("LOG COM1 BESTPOSB ONTIME ")) {
+            CHECK(s_p2);
+            CHECK(bytes == "LOG COM1 BESTPOSB ONTIME 1\r\n" ||
+                  bytes == "LOG COM1 BESTPOSB ONTIME 0.5\r\n" ||
+                  bytes == "LOG COM1 BESTPOSB ONTIME 0.2\r\n" ||
+                  bytes == "LOG COM1 BESTPOSB ONTIME 0.1\r\n");
+            s_bestPosCommand = bytes == "LOG COM1 BESTPOSB ONTIME 0.1\r\n" ? "10Hz" : "other";
+        }
         if (bytes.starts_with("MODE BASE")) {
             ++s_modeBaseCommands;
         }
@@ -886,6 +897,7 @@ void testConsoleCommandDispatch(nvs_handle_t nvs)
  */
 void testCm680Rate10(nvs_handle_t nvs)
 {
+    CHECK(s_bestPosCommand == "other");
     constexpr size_t kGsaIndex = static_cast<size_t>(gnss::OutputMsg::kGsa);
     const uint32_t before = s_context->data.gnssStatus.read().applySeq;
     fw::Command cmd{};
@@ -901,6 +913,8 @@ void testCm680Rate10(nvs_handle_t nvs)
     CHECK(status.applySeq != before && status.lastApply == app::GnssApply::kOk);
     CHECK(status.state == gnss::State::kRunning && status.failedMask == 0U);
     CHECK(status.rxPeriodMs[kGsaIndex] == 1000U);
+    CHECK(s_bestPosCommand == "10Hz");
+    CHECK((status.appliedMask & gnss::bestpos::kOutputBit) != 0U);
     uint8_t storedRate = 0U;
     CHECK(nvs_get_u8(nvs, "rate", &storedRate) == ESP_OK && storedRate == 10U);
 }
@@ -947,6 +961,23 @@ void testBaseKeysAndCommandDispatch()
     CHECK(nvs_get_u8(nvs, "model", &cachedModel) == ESP_OK && cachedModel == 6U);
     CHECK(s_context->storage.loadKeys(app::gnss_store::kCacheKeys).failed == 0U);
     testCm680Rate10(nvs);
+    s_context->data.gnssFix.bindLock({});
+    s_rx += gnss_test::kValidGga;
+    s_rx += gnss_test::kRawGst;
+    advance(20U);
+    CHECK(s_context->data.gnssFix.read().fix.valid &&
+          s_context->data.gnssFix.read().hAccMm == 1500U);
+    const auto &best = gnss_test::kBestPos;
+    s_rx.append(reinterpret_cast<const char *>(best.data()), best.size());
+    advance(20U);
+    CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
+    CHECK((s_context->data.gnssGstAccuracy.read().axisMm == std::array<uint32_t, 3>{3U, 4U, 12U}));
+    s_rx += gnss_test::kRawGst;
+    advance(300U);
+    CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
+    advance(20U);
+    CHECK(s_context->data.gnssFix.read().hAccMm == 1500U);
+    CHECK(s_context->data.gnssGstAccuracy.read().rateHz == 0U);
     // CM680 不支持 PPP 但支持 MASK/UNMASK（含 SBAS）：gnssCaps 与命令结果一致且不下发 CONFIG PPP。
     const auto cm680Caps = s_context->data.gnssCaps.read();
     CHECK(cm680Caps.valid && !cm680Caps.pppSupported && (cm680Caps.constMask == 0x1FU));

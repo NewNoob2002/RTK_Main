@@ -216,8 +216,7 @@ fw::Result GnssModule::resetStoredSettings() noexcept
     initBaudCandidates();
     // Controller 持有接收机出厂速率提示，NVS 缓存仍清空。
     controller().setOutputPlan(makePlan());
-    parser().reset();
-    ctx().data.gnssFix.write(::gnss::Fix{});
+    resetFix();
     ctx().data.gnssSats.write(::gnss::SatTable{});
     writeBaseConfig(GnssBaseConfig::defaults());
     if (work_mode_.has_value()) {

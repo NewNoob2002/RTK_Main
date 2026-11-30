@@ -22,6 +22,7 @@
 #include "fw/Result.hpp"
 #include "gnss/Controller.hpp"
 #include "gnss/NmeaParser.hpp"
+#include "BestPos.hpp"
 #include "GgaQualityGate.hpp"
 #include "PhoneCompatService.hpp"
 #include "PppSequence.hpp"
@@ -548,6 +549,8 @@ private:
      * @note 仅 init() 调用；重复登记同一解码器会被跳过。
      */
     void registerDecoders(std::span<const ::gnss::Receiver *const> receivers) noexcept;
+    /** @brief 按已探测家族切换 OEM 解码器。仅 kIo，必须在分流回调之外调用。 */
+    void syncBestPosDecoder() noexcept;
     /**
      * @brief 生成探测用的候选波特率表：默认值优先，其后按从快到慢回退
      * @note 仅 init() 调用；重复值只保留一次，顺序即尝试顺序。
@@ -756,12 +759,18 @@ private:
     void handleRxRtcmFrame(std::span<const uint8_t> frame) noexcept;
     /**
      * @brief 更新 6 KiB 最新句缓存并按订阅掩码向 App FanoutRing 推送可订阅语句
-     * @param decoder: 命中解码器
+     * @param cls: 接收机驱动判定的报文类型
      * @param frame: 完整帧字节
      * @param now: 当前单调时间（ms）
      */
-    void publishAppFrame(const demux::Decoder &decoder, std::span<const uint8_t> frame,
+    void publishAppFrame(::gnss::OutputMsg cls, std::span<const uint8_t> frame,
                          uint32_t now) noexcept;
+    /** @brief 发布定位与当前毫米精度。仅 kIo，非 ISR。 */
+    void publishFix() noexcept;
+    /** @brief 清理 NMEA 与 BESTPOS 定位状态。仅 kIo，非 ISR。 */
+    void resetFix() noexcept;
+    /** @brief BESTPOS 超时时回退至 GST 并刷新快照。 @param nowMs: 单调时钟。 @note 仅 kIo。 */
+    void expireBestPos(uint32_t nowMs) noexcept;
     /**
      * @brief 分派常规 GNSS 动词与扩展子命令
      * @param cmd: 待执行指令
@@ -814,6 +823,9 @@ private:
     std::optional<DemuxSink> sink_{};
     std::optional<demux::Demux> demux_{};
     std::optional<::gnss::NmeaParser> parser_{};
+    std::optional<uint32_t> gst_acc_mm_{};
+    std::optional<uint32_t> best_pos_acc_mm_{};
+    uint32_t best_pos_ms_ = 0U;
     std::optional<::gnss::Controller> controller_{};
     ::gnss::ControllerStats prev_ctrl_stats_{};
     /** 读回状态（ADR-0012 §2.7）：文本在 gnssReadbackText，这里只留长度/计数与 seq 账本。 */
@@ -826,6 +838,8 @@ private:
     uint32_t readback_pub_seq_ = 0U;
     /** 上一次已上报的未知字节计数，用于按增量输出 `GNSS N unknown bytes dropped`（§2.11）。 */
     uint32_t prev_unknown_bytes_ = 0U;
+    uint32_t demux_unknown_offset_ = 0U;
+    uint32_t demux_resync_offset_ = 0U;
     ::gnss::Hint hint_{};
     /** 探测命中后置位，首次回到 kRunning（配置与输出阶段都完成）时保存提示并清零。 */
     bool detect_pending_ = false;
@@ -1011,6 +1025,7 @@ private:
     std::array<data::GnssPushGate, data::kGnssAppMsgCount> push_gates_{};
     std::array<const demux::Decoder *, demux::kMaxDecoders> decoders_{};
     size_t decoder_count_ = 0U;
+    bool best_pos_decoder_active_ = false;
     std::span<uint8_t> demux_buf_{};
     std::array<uint8_t, kRtcmTxChunkBytes> rtcm_tx_buf_{};
     size_t rtcm_tx_len_ = 0U;

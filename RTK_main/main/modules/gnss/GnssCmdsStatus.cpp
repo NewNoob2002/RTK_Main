@@ -153,17 +153,14 @@ int cmdGnssStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     return 0;
 }
 
-int cmdGnssFix(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
+/**
+ * @brief 打印定位时间和距最近 GGA 的毫秒数。
+ * @param fix: 定位快照。
+ * @param now: 当前单调时钟。
+ * @note 仅控制台任务，非 ISR。
+ */
+static void printFixUtc(const ::gnss::Fix &fix, uint32_t now) noexcept
 {
-    if (argc != 1) {
-        return cli::fail("usage: gnss fix");
-    }
-    const auto fix = appContext().data.gnssFix.read();
-    const uint32_t now = rtos::nowMs();
-    cli::printSection("gnss_fix");
-    cli::printKv("valid", "%s", fix.valid ? "yes" : "no");
-    cli::printKv("quality", "%s (%u)", fixQualityName(fix.quality),
-                 static_cast<unsigned>(fix.quality));
     if (fix.updateMs != 0U) {
         const uint32_t sec = fix.utc.ms / 1000U;
         const uint32_t ms = fix.utc.ms % 1000U;
@@ -174,6 +171,21 @@ int cmdGnssFix(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         cli::printKv("utc", "-");
         cli::printKv("age_ms", "-");
     }
+}
+
+int cmdGnssFix(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("usage: gnss fix");
+    }
+    const auto position = appContext().data.gnssFix.read();
+    const auto &fix = position.fix;
+    const uint32_t now = rtos::nowMs();
+    cli::printSection("gnss_fix");
+    cli::printKv("valid", "%s", fix.valid ? "yes" : "no");
+    cli::printKv("quality", "%s (%u)", fixQualityName(fix.quality),
+                 static_cast<unsigned>(fix.quality));
+    printFixUtc(fix, now);
     std::array<char, kLatLonBufBytes> lat{};
     std::array<char, kLatLonBufBytes> lon{};
     formatE9(fix.latE9, lat);
@@ -187,6 +199,11 @@ int cmdGnssFix(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     formatMmAsMeters(fix.geoidMm, geoid);
     cli::printKv("alt_m", "%s (geoid %s)", alt.data(), geoid.data());
     cli::printKv("sats_used", "%u", fix.satsUsed);
+    if (position.hAccMm != data::kUnknownHAccMm) {
+        cli::printKv("hAcc", "%" PRIu32 " mm", position.hAccMm);
+    } else {
+        cli::printKv("hAcc", "-");
+    }
 
     std::array<char, kDopBufBytes> hdop{};
     std::array<char, kDopBufBytes> pdop{};

@@ -489,6 +489,27 @@ private:
      * @note 仅 kLink，非 ISR，不阻塞；发送失败取消当前租约，保留待发记录。
      */
     [[nodiscard]] bool drainGnssStream() noexcept;
+    static constexpr size_t kGnssRouteTableCount = 3U;
+    [[nodiscard]] std::array<core::RouteTable, kGnssRouteTableCount>
+    gnssRoutes(core::services::GnssService &service) noexcept;
+    /**
+     * @brief 用真实派发的 0x0021 请求记录订阅者 sender，并执行既有 GST 路由。
+     * @param self: 链路模块实例。
+     * @param frame: 已校验的请求。
+     * @param nowMs: 单调时钟。
+     * @param[out] reply: 协议应答。
+     * @retval 既有 GST 路由的派发结果。
+     * @note 仅 kLink，非 ISR。
+     */
+    static core::DispatchResult onGstRequest(void *self, const proto::FrameView &frame,
+                                             uint32_t nowMs, core::Reply &reply) noexcept;
+    /**
+     * @brief 按当前 Nav GST 订阅与 BESTPOS 时效生成发送帧。
+     * @param view: App 环的原始记录。
+     * @retval 已改写字节数（存于 TX 暂存区），或 0 表示发送原始记录。
+     * @note 仅 kLink，非 ISR。
+     */
+    [[nodiscard]] size_t rewriteNavGst(const fw::FanoutView &view) noexcept;
     /**
      * @brief 从 BaseRtcmRing 弹出基站 RTCM3 帧并经 PHONE 流通道下发；失败丢整帧并计数。
      * @retval true 本轮达到批量上限，可能仍有待发帧
@@ -584,6 +605,7 @@ private:
     core::SessionHandle phone_session_handle_ = 0U;
     bool gnss_default_push_ = false;
     bool gnss_explicit_sub_ = false;
+    bool nav_gst_subscription_ = false;
     bool gnss_supported_known_ = false;
     uint32_t gnss_supported_mask_ = 0U;
     uint32_t gnss_applied_mask_ = 0U;

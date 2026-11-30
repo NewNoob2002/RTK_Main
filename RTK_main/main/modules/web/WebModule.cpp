@@ -47,7 +47,6 @@ constexpr uint32_t kRebootSocketGraceMs = 100U;
 constexpr uint32_t kRebootMaxWaitMs = 500U;
 constexpr int64_t kUsPerSecond = 1000000;
 constexpr uint32_t kMsPerSecond = 1000U;
-constexpr int32_t kMmPerCm = 10;
 
 /**
  * @brief 发出一条网页模块 kSys 实时追踪事件
@@ -153,6 +152,30 @@ void copyBounded(std::string_view src, std::span<char> dst) noexcept
     dst[n] = '\0';
 }
 
+#if RTK_GNSS_ENABLED
+/**
+ * @brief 采样网页所需的定位质量、卫星数和毫米精度。
+ * @param position: GNSS 定位和精度快照。
+ * @param[out] gnss: 网页状态。
+ * @note 仅任务上下文使用调用方独占的状态对象。
+ */
+void fillGnssFixStatus(const data::GnssFix &position, web_cfg::GnssWebStatus &gnss) noexcept
+{
+    const auto &fix = position.fix;
+    gnss.fix = web_cfg::gnssFixName(fix);
+    if (fix.valid || (fix.updateMs != 0U)) {
+        gnss.sats = static_cast<int32_t>(fix.satsUsed);
+        gnss.hasSats = true;
+    }
+    // 无定位时接收机仍可能输出标准差，仅有效定位时才上报精度。
+    if (fix.valid && (position.hAccMm != data::kUnknownHAccMm)) {
+        // BESTPOS 标准差已限幅，合成值小于 INT32_MAX。
+        gnss.haccMm = static_cast<int32_t>(position.hAccMm);
+        gnss.hasHacc = true;
+    }
+}
+#endif
+
 } // namespace
 
 WebModule::ClientSlot *WebModule::findClient(int fd, uint32_t gen) noexcept
@@ -224,7 +247,6 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
 
 #if RTK_GNSS_ENABLED
     const auto gnss = ctx().data.gnssStatus.read();
-    const auto fix = ctx().data.gnssFix.read();
     snap.gnss.state = web_cfg::gnssStateName(gnss.state);
     if (gnss.model != ::gnss::Model::kUnknown) {
         copyBounded(::gnss::modelName(gnss.model), snap.gnss.model);
@@ -235,16 +257,7 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
         copyBounded(fwView, snap.gnss.fw);
         snap.gnss.hasFw = true;
     }
-    snap.gnss.fix = web_cfg::gnssFixName(fix);
-    if (fix.valid || (fix.updateMs != 0U)) {
-        snap.gnss.sats = static_cast<int32_t>(fix.satsUsed);
-        snap.gnss.hasSats = true;
-    }
-    // F9P 无定位时 GST 仍输出巨大标准差（解析器饱和为 65534 cm），仅有效定位时才上报精度。
-    if (fix.valid && (fix.hAccCm != ::gnss::kU16Unknown)) {
-        snap.gnss.haccMm = static_cast<int32_t>(fix.hAccCm) * kMmPerCm;
-        snap.gnss.hasHacc = true;
-    }
+    fillGnssFixStatus(ctx().data.gnssFix.read(), snap.gnss);
     if (gnss.state == ::gnss::State::kRunning) {
         const uint32_t elapsedMs = nowMs - rt_->lastGgaSampleMs;
         if (rt_->ggaSampleValid && (elapsedMs >= (kStatusPeriodMs / 2U))) {

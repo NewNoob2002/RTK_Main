@@ -2,6 +2,7 @@
 // 线程安全：否（只由 gnss::NmeaParser::feed 在单任务上下文调用）。ISR 安全：否（写解析状态）。
 // 堆与阻塞：不使用堆、不阻塞、不使用浮点（定点转整数，ADR-0010 §2.5）。
 #include "NmeaParserPrivate.hpp"
+#include "GstAccuracy.hpp"
 
 namespace gnss {
 namespace {
@@ -88,7 +89,8 @@ NumResult parseGstAxisMm(std::span<const uint8_t> field, int64_t &outMm) noexcep
     if (val < 0) {
         return NumResult::kError;
     }
-    const int64_t mm = rescale(val, frac, kGstMmScale);
+    const int64_t roundedMm = rescale(val, frac, kGstMmScale);
+    const int64_t mm = (roundedMm == 0 && val > 0) ? 1 : roundedMm;
     outMm = (mm > kMaxGstAxisMm) ? kMaxGstAxisMm : mm;
     return NumResult::kOk;
 }
@@ -323,12 +325,12 @@ NmeaResult NmeaImpl::parseRmc(NmeaParser &parser, std::span<const uint8_t> body)
 }
 
 /**
- * @brief 解析 GST：水平定位误差标准差（sqrt(lat^2 + lon^2) → 厘米）。
- * @param parser: 解析器状态。
- * @param body: 去掉 '$'、校验和与行尾后的正文。
- * @retval kAux 已更新辅助字段；kMalformed 字段不合法。
+ * @brief 解析 GST 正文的水平标准差。
+ * @param body: 去掉 '$'、'*hh' 和行尾的 GST 正文。
+ * @param[out] outMm: 水平精度（毫米），空字段时置空。
+ * @retval false 格式错误，true 已解析（允许空字段）。
  */
-NmeaResult NmeaImpl::parseGst(NmeaParser &parser, std::span<const uint8_t> body) noexcept
+bool parseGstAccuracy(std::span<const uint8_t> body, std::optional<uint32_t> &outMm) noexcept
 {
     std::array<std::span<const uint8_t>, kGstMaxFields> fields{};
     size_t count = 0;
@@ -337,24 +339,43 @@ NmeaResult NmeaImpl::parseGst(NmeaParser &parser, std::span<const uint8_t> body)
         ++count;
     }
     if (count < kGstMinFields) {
-        return NmeaResult::kMalformed;
+        return false;
     }
     int64_t latMm = 0;
     int64_t lonMm = 0;
     const NumResult rLat = parseGstAxisMm(fields[kGstLatErrField], latMm);
     const NumResult rLon = parseGstAxisMm(fields[kGstLonErrField], lonMm);
     if (rLat == NumResult::kError || rLon == NumResult::kError) {
-        return NmeaResult::kMalformed;
+        return false;
     }
+    outMm.reset();
     if (rLat == NumResult::kOk && rLon == NumResult::kOk) {
         const uint64_t sq = (static_cast<uint64_t>(latMm) * static_cast<uint64_t>(latMm)) +
                             (static_cast<uint64_t>(lonMm) * static_cast<uint64_t>(lonMm));
-        const uint64_t mm = isqrt64(sq);
-        const uint64_t cm = (mm + (kMmPerCm / 2ULL)) / kMmPerCm;
+        // 单轴上限 1 km，合成后三角范数小于 1500000 mm。
+        outMm = static_cast<uint32_t>(isqrt64(sq));
+    }
+    return true;
+}
+
+/**
+ * @brief 解析 GST 并更新厘米精度与统计。
+ * @param parser: 解析器状态。
+ * @param body: 去掉 '$'、校验和与行尾后的正文。
+ * @retval kAux 已更新辅助字段，kMalformed 字段不合法。
+ */
+NmeaResult NmeaImpl::parseGst(NmeaParser &parser, std::span<const uint8_t> body) noexcept
+{
+    std::optional<uint32_t> mm{};
+    if (!parseGstAccuracy(body, mm)) {
+        return NmeaResult::kMalformed;
+    }
+    parser.fix_.hAccCm = kU16Unknown;
+    if (mm) {
+        const uint64_t cm = (*mm + (kMmPerCm / 2ULL)) / kMmPerCm;
         constexpr uint64_t kMaxValidCm = static_cast<uint64_t>(kU16Unknown) - 1ULL;
+        // 已饱和到最大可表示的有效厘米值。
         parser.fix_.hAccCm = static_cast<uint16_t>(cm > kMaxValidCm ? kMaxValidCm : cm);
-    } else {
-        parser.fix_.hAccCm = kU16Unknown;
     }
     ++parser.stats_.gst;
     return NmeaResult::kAux;

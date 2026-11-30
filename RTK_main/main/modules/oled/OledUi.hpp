@@ -18,6 +18,7 @@
 #include "def/OledAlarm.hpp"
 #include "def/OtaDef.hpp"
 #include "gnss/Controller.hpp"
+#include "data/GnssFix.hpp"
 #include "gnss/Types.hpp"
 #include "modules/oled/OledAnim.hpp"
 #include "modules/oled/OledMarquee.hpp"
@@ -154,7 +155,7 @@ struct ViewModel {
     uint16_t hdopX100 = gnss::kU16Unknown;
     uint16_t diffAgeDs = gnss::kU16Unknown;
     DiffSource diffSource = DiffSource::kUnknown;
-    uint16_t hAccCm = gnss::kU16Unknown;
+    uint32_t hAccMm = data::kUnknownHAccMm;
     bool workModeActive = false;
     WorkModeKind workMode = WorkModeKind::kRover;
     WorkModeState workModeState = WorkModeState::kRover;
@@ -854,13 +855,13 @@ void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept;
 /**
  * @brief 格式化水平精度（仅 fixValid 且已知时输出；>=99.99 m 显示 ">99m"，无定位返回 false）
  * @param fixValid: 当前定位解是否有效
- * @param hAccCm: 水平精度估计（cm，未知为 gnss::kU16Unknown）
+ * @param hAccMm: 水平精度估计（mm，未知为 data::kUnknownHAccMm）
  * @param[out] out: 输出 NUL 结尾缓冲
  * @retval true 已写入有效精度文本
  * @retval false 无定位或精度未知（out 置空串）
  * @note 纯整数运算，不分配堆。
  */
-[[nodiscard]] bool formatHorizontalAcc(bool fixValid, uint16_t hAccCm,
+[[nodiscard]] bool formatHorizontalAcc(bool fixValid, uint32_t hAccMm,
                                        std::span<char> out) noexcept;
 
 /**

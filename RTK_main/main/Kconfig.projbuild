@@ -226,6 +226,14 @@ menu "RTK_main"
             range 1 20
             default 1
 
+        config RTK_GNSS_REWRITE_NAV_GST
+            bool "Use CM680 BESTPOS deviations in Nav GST subscriptions"
+            depends on RTK_GNSS_ENABLE
+            default y
+            help
+                Nav（sender 0x00）订阅 0x0021 时，用新鲜的 BESTPOSB 改写 GST 标准差。
+                默认 NMEA、其它订阅者及即时查询均发送接收机原句。
+
         config RTK_GNSS_APP_RING_BYTES
             int "GNSS App typed ring size (bytes, ADR-0011)"
             depends on RTK_GNSS_ENABLE

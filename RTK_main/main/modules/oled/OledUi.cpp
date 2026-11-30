@@ -1217,15 +1217,18 @@ void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept
                                     static_cast<unsigned>(volts), static_cast<unsigned>(centi)));
 }
 
-bool formatHorizontalAcc(bool fixValid, uint16_t hAccCm, std::span<char> out) noexcept
+bool formatHorizontalAcc(bool fixValid, uint32_t hAccMm, std::span<char> out) noexcept
 {
     if (out.empty()) {
         return false;
     }
-    if (!fixValid || (hAccCm == gnss::kU16Unknown)) {
+    if (!fixValid || (hAccMm == data::kUnknownHAccMm)) {
         out[0] = '\0';
         return false;
     }
+    constexpr auto kMmPerCm = static_cast<uint32_t>(kMmPerCentiMeter);
+    // 两位小数向上取整，非零的标准差至少显示 0.01m。
+    const uint32_t hAccCm = hAccMm / kMmPerCm + ((hAccMm % kMmPerCm) != 0U ? 1U : 0U);
     if (hAccCm >= kMaxDisplayAccCm) {
         sanitizeCopy(">99m", out);
         return true;

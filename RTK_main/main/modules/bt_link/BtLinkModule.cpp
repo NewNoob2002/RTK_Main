@@ -1049,9 +1049,10 @@ fw::Result BtLinkModule::init() noexcept
         return fw::Result::kInvalidState;
     }
     /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
-    const std::array<core::RouteTable, 6> tables = {deviceService.table(), configService.table(),
-                                                    alarmService.table(),  pairService.table(),
-                                                    gnssService.table(),   phone_compat_.table()};
+    const auto gnssTables = gnssRoutes(gnssService);
+    const std::array tables{deviceService.table(), configService.table(), alarmService.table(),
+                            pairService.table(),   gnssTables[0],         gnssTables[1],
+                            gnssTables[2],         phone_compat_.table()};
 #else
     /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
     const std::array<core::RouteTable, 5> tables = {deviceService.table(), configService.table(),

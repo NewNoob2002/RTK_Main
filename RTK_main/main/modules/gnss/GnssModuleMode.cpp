@@ -4,6 +4,7 @@
 
 #include "modules/gnss/GnssModule.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 
@@ -613,8 +614,17 @@ void GnssModule::pollWorkMode(uint32_t nowMs) noexcept
     const auto cfgSnapshot = readBaseConfig();
     const auto &rover = ensureRoverCfg();
     bool needSave = false;
+    uint16_t hAccCm = parser().fix().hAccCm;
+    const auto bestAccMm = best_pos_acc_mm_;
+    if (bestAccMm.has_value()) {
+        constexpr uint32_t kMmPerCm = 10U;
+        // 向上取整，毫米值高于整厘米门限时不会提前通过 survey-in。
+        const uint32_t cm = (*bestAccMm + kMmPerCm - 1U) / kMmPerCm;
+        constexpr uint32_t kMaxValidCm = ::gnss::kU16Unknown - 1U;
+        hAccCm = static_cast<uint16_t>(std::min(cm, kMaxValidCm)); // 已限制到有效值范围。
+    }
     const bool changed = wm.poll(controller(), cfgSnapshot, rover.port, rover.rateHz,
-                                 rover.useConfiguredPort, parser().fix().hAccCm, nowMs, needSave);
+                                 rover.useConfiguredPort, hAccCm, nowMs, needSave);
     if (wm.inFlight() && controller().state() == ::gnss::State::kMaintenance) {
         active_maintenance_ = ::gnss::Maintenance::kMode;
     }

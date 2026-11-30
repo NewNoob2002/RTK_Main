@@ -277,7 +277,8 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
 void collectGnssStatus(const AppContext &app, oled::ViewModel &vm) noexcept
 {
     const GnssStatus gs = app.data.gnssStatus.read();
-    const gnss::Fix fix = app.data.gnssFix.read();
+    const auto position = app.data.gnssFix.read();
+    const auto &fix = position.fix;
     const GnssWorkModeStatus wm = app.data.gnssWorkMode.read();
     vm.gnssEnabled = gs.enabled;
     vm.gnssState = gs.state;
@@ -296,7 +297,7 @@ void collectGnssStatus(const AppContext &app, oled::ViewModel &vm) noexcept
     vm.satsUsed = fix.satsUsed;
     vm.hdopX100 = fix.hdopX100;
     vm.diffAgeDs = fix.diffAgeDs;
-    vm.hAccCm = fix.hAccCm;
+    vm.hAccMm = position.hAccMm;
     vm.workModeActive = wm.active;
     vm.workMode = wm.mode;
     vm.workModeState = wm.state;
