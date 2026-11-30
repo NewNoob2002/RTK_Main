@@ -80,6 +80,29 @@ bool reportGnssResult(const fw::CommandResult &res) noexcept
 bool submitGnss(const fw::Command &cmd) noexcept;
 
 /**
+ * @brief 读取最新 GNSS 状态并打印输出目录
+ * @note 独立栈帧（noinline）：GnssStatus 副本不叠加到调用方帧上；console_repl 仅 3 KiB 栈，
+ *       HIL 中 gnss out <name> <val> 曾因多份 GnssStatus 叠加在打印 RTCM 行时栈溢出。
+ */
+[[gnu::noinline]] void printCurrentOutputCatalog() noexcept
+{
+    const GnssStatus st = appContext().data.gnssStatus.read();
+    printGnssOutputCatalog(st);
+}
+
+/** @brief 只取 applySeq，调用方不必持有整份 GnssStatus。 @retval 当前 applySeq。 */
+[[nodiscard, gnu::noinline]] uint32_t currentApplySeq() noexcept
+{
+    return appContext().data.gnssStatus.read().applySeq;
+}
+
+/** @brief 只取当前接收机型号。 @retval 当前型号。 */
+[[nodiscard, gnu::noinline]] gnss::Model currentGnssModel() noexcept
+{
+    return appContext().data.gnssStatus.read().model;
+}
+
+/**
  * @brief 提交命令并等待两阶段提交判定（applySeq 前进），再按 lastApply 给 OK/ERR。 仅在 console REPL 任务调用；阻塞轮询，最长 6 s（不阻塞 kIo）。
  * @param cmd: 待处理指令
  * @retval true 提交、应用与落盘均成功
@@ -88,13 +111,13 @@ bool submitGnss(const fw::Command &cmd) noexcept;
  */
 bool submitGnssAndWait(const fw::Command &cmd) noexcept
 {
-    const GnssStatus before = appContext().data.gnssStatus.read();
+    const uint32_t beforeApplySeq = currentApplySeq();
     if (!submitGnss(cmd)) {
         return false;
     }
     for (uint32_t round = 0U; round < kApplyPollRounds; ++round) {
         const GnssStatus after = appContext().data.gnssStatus.read();
-        if (after.applySeq != before.applySeq) {
+        if (after.applySeq != beforeApplySeq) {
             if (after.lastApply == GnssApply::kRestored) {
                 (void)cli::fail("receiver rejected output change, reverted");
                 return false;
@@ -170,19 +193,18 @@ int cmdGnssReset(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 
 /**
  * @brief 汇总经 settings::Service 下发 GNSS 输出/频率变更的结果并按既有格式输出
- * @param before: 提交前的 GNSS 状态快照
+ * @param beforeApplySeq: 提交前的 applySeq
  * @param res: 执行器返回的命令结果
  * @param err: 设置服务映射后的错误码
  * @retval true 生效并已打印输出计划
  * @retval false 失败并已按既有文本打印 ERR
  * @note 仅 console REPL 任务，非 ISR。
  */
-bool reportGnssSettingApply(const GnssStatus &before, const fw::CommandResult &res,
+bool reportGnssSettingApply(uint32_t beforeApplySeq, const fw::CommandResult &res,
                             settings::Error err) noexcept
 {
     if (err == settings::Error::kOk) {
-        const GnssStatus after = appContext().data.gnssStatus.read();
-        printGnssOutputCatalog(after);
+        printCurrentOutputCatalog();
         return true;
     }
     if (err == settings::Error::kTimeout) {
@@ -203,7 +225,7 @@ bool reportGnssSettingApply(const GnssStatus &before, const fw::CommandResult &r
         return false;
     }
     const GnssStatus after = appContext().data.gnssStatus.read();
-    if ((after.applySeq != before.applySeq) && (after.lastApply == GnssApply::kRestored)) {
+    if ((after.applySeq != beforeApplySeq) && (after.lastApply == GnssApply::kRestored)) {
         static_cast<void>(cli::fail("receiver rejected output change, reverted"));
         return false;
     }
@@ -235,7 +257,7 @@ int cmdGnssRate(void * /*ctx*/, int argc, char **argv) noexcept
     if (appContext().ioExecutor == nullptr) {
         return cli::fail("gnss not running");
     }
-    const GnssStatus before = appContext().data.gnssStatus.read();
+    const uint32_t beforeApplySeq = currentApplySeq();
     std::array<char, kSettingValueBufBytes> valBuf{};
     const int len = std::snprintf(valBuf.data(), valBuf.size(), "%u", static_cast<unsigned>(hz));
     if ((len <= 0) || (static_cast<size_t>(len) >= valBuf.size())) {
@@ -246,7 +268,7 @@ int cmdGnssRate(void * /*ctx*/, int argc, char **argv) noexcept
     static_cast<void>(submitSetting("gnss.rate",
                                     std::string_view{valBuf.data(), static_cast<size_t>(len)},
                                     false, kSettingApplyTimeoutMs, res, err));
-    return reportGnssSettingApply(before, res, err) ? 0 : cli::kCmdFail;
+    return reportGnssSettingApply(beforeApplySeq, res, err) ? 0 : cli::kCmdFail;
 }
 
 /**
@@ -302,6 +324,45 @@ int cmdGnssSend(void * /*ctx*/, int argc, char **argv) noexcept
  * @retval 0 表示成功
  * @note 仅 console REPL/模块任务路径，非 ISR；不分配堆。
  */
+/**
+ * @brief 提交全部输出恢复默认
+ * @retval 0 成功；cli::kCmdFail 打包或执行失败
+ * @note 独立栈帧（noinline）：fw::Command 不叠加到 cmdGnssOut 帧上。
+ */
+[[gnu::noinline]] int submitGnssOutDefaults() noexcept
+{
+    bool ok = false;
+    const auto cmd = detail::packGnssOut(data::GnssOutConfig::defaults(), ok);
+    return ok && submitGnssAndWait(cmd) ? 0 : cli::kCmdFail;
+}
+
+/**
+ * @brief 设置单条输出周期并打印结果
+ * @param nameArg: 目录中的输出名
+ * @param value: 秒数、0 或 default
+ * @retval 0 成功；cli::kCmdFail 参数或应用失败，已输出 ERR
+ * @note 独立栈帧（noinline）；仅 console REPL 任务。
+ */
+[[gnu::noinline]] int setGnssOutput(const char *nameArg, const char *value) noexcept
+{
+    const std::string_view name{nameArg};
+    constexpr size_t kKeyBytes = 32U;
+    std::array<char, kKeyBytes> key{};
+    const size_t len = settings::kGnssOutputPrefix.size() + name.size();
+    if (len > key.size() ||
+        data::findOutputName(data::outputCatalog(currentGnssModel()), name) == nullptr) {
+        return cli::fail("unknown output: %s", nameArg);
+    }
+    auto end = std::ranges::copy(settings::kGnssOutputPrefix, key.begin()).out;
+    std::ranges::copy(name, end);
+    const uint32_t beforeApplySeq = currentApplySeq();
+    fw::CommandResult res{};
+    settings::Error err = settings::Error::kOk;
+    static_cast<void>(submitSetting(std::string_view{key.data(), len}, value, false,
+                                    kSettingApplyTimeoutMs, res, err));
+    return reportGnssSettingApply(beforeApplySeq, res, err) ? 0 : cli::kCmdFail;
+}
+
 int cmdGnssOut(void * /*ctx*/, int argc, char **argv) noexcept
 {
     const std::span<char *const> args{(argv != nullptr) ? argv : nullptr,
@@ -310,34 +371,17 @@ int cmdGnssOut(void * /*ctx*/, int argc, char **argv) noexcept
     if ((args.size() >= 2U) && (std::string_view{args[1]} == "rtcm")) {
         return detail::cmdGnssOutRtcm(args);
     }
-    const auto before = appContext().data.gnssStatus.read();
     if (args.size() <= 1U || (args.size() == 2U && std::string_view{args[1]} == "show")) {
-        printGnssOutputCatalog(before);
+        printCurrentOutputCatalog();
         return 0;
     }
     if (args.size() == 2U && std::string_view{args[1]} == "defaults") {
-        bool ok = false;
-        const auto cmd = detail::packGnssOut(data::GnssOutConfig::defaults(), ok);
-        return ok && submitGnssAndWait(cmd) ? 0 : cli::kCmdFail;
+        return submitGnssOutDefaults();
     }
     if (args.size() != kOutSetArgc) {
         return cli::fail("usage: gnss out [show|defaults|rtcm|<name> <seconds|0|default>]");
     }
-    const std::string_view name{args[1]};
-    constexpr size_t kKeyBytes = 32U;
-    std::array<char, kKeyBytes> key{};
-    const size_t len = settings::kGnssOutputPrefix.size() + name.size();
-    if (len > key.size() ||
-        data::findOutputName(data::outputCatalog(before.model), name) == nullptr) {
-        return cli::fail("unknown output: %s", args[1]);
-    }
-    auto end = std::ranges::copy(settings::kGnssOutputPrefix, key.begin()).out;
-    std::ranges::copy(name, end);
-    fw::CommandResult res{};
-    settings::Error err = settings::Error::kOk;
-    static_cast<void>(submitSetting(std::string_view{key.data(), len}, args[2], false,
-                                    kSettingApplyTimeoutMs, res, err));
-    return reportGnssSettingApply(before, res, err) ? 0 : cli::kCmdFail;
+    return setGnssOutput(args[1], args[2]);
 }
 
 /**
