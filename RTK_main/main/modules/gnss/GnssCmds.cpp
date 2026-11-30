@@ -373,6 +373,14 @@ int cmdGnssSend(void * /*ctx*/, int argc, char **argv) noexcept
     return reportGnssSettingApply(beforeApplySeq, res, err) ? 0 : cli::kCmdFail;
 }
 
+/**
+ * @brief gnss out：显示、恢复默认或设置单条接收机输出周期
+ * @param argc: 命令参数个数（含动词）
+ * @param argv: 命令参数数组
+ * @retval 0 命令成功
+ * @retval 非零 参数、状态、提交或执行失败，已输出 ERR
+ * @note 仅 console REPL 任务；各分支在独立 noinline 帧中执行，控制 console_repl 栈峰值。
+ */
 int cmdGnssOut(void * /*ctx*/, int argc, char **argv) noexcept
 {
     const std::span<char *const> args{(argv != nullptr) ? argv : nullptr,
