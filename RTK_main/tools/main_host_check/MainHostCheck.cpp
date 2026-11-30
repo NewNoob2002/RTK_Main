@@ -4365,7 +4365,7 @@ void checkSystemPrepare()
 }
 
 /**
- * @brief 通过蓝牙链路验证板型身份、GNSS 型号与电台配置应答
+ * @brief 通过蓝牙链路验证板型身份和电台配置应答
  * @param profile: 待注入的板型配置指针，nullptr 表示 unknown
  * @param expected: 期望在 0x0001 应答偏移 0 处读到的产品短名
  * @param hardwareVersion: 期望在偏移 24 处读到的硬件版本
@@ -4413,7 +4413,11 @@ void checkDevInfoProduct(const app::board::Profile *profile, std::string_view ex
     };
     const auto field = [](std::span<const uint8_t> payload, size_t offset, std::string_view value) {
         std::array<uint8_t, 8> padded{};
-        std::copy(value.begin(), value.end(), padded.begin());
+        CHECK(value.size() <= padded.size());
+        if (value.size() > padded.size()) {
+            return;
+        }
+        std::ranges::copy(value, padded.begin());
         CHECK(std::ranges::equal(payload.subspan(offset, padded.size()), padded));
     };
     proto::FrameParser parser{};
@@ -4442,14 +4446,6 @@ void checkDevInfoProduct(const app::board::Profile *profile, std::string_view ex
     const auto readback = request(parser, kRadio, proto::msg_type::kQuery);
     CHECK(std::ranges::equal(readback, hasRadio ? std::span<const uint8_t>{config}
                                                 : std::span<const uint8_t>{kUnsupported}));
-#if RTK_GNSS_ENABLED
-    appContext().data.gnssStatus.write({.model = ::gnss::Model::kCm680});
-    const auto detected = request(parser, kDevInfo, proto::msg_type::kQuery);
-    CHECK(detected.size() == core::kDevInfoLen);
-    if (detected.size() == core::kDevInfoLen) {
-        field(detected, kBoardOffset, "CM680");
-    }
-#endif
 }
 
 /**
@@ -4736,6 +4732,10 @@ int main(int argc, const char **raw_args)
                             "5002D");
     } else if (std::strcmp(argv[1], "device_name_unknown") == 0) {
         checkDevInfoProduct(nullptr, "RTK", "UNKNOWN", "NONE");
+    } else if (std::strcmp(argv[1], "device_name_null_hw") == 0) {
+        constexpr app::board::Profile kMissingHwVersion{.product = "TEST",
+                                                        .hardwareVersion = nullptr};
+        checkDevInfoProduct(&kMissingHwVersion, "TEST", "UNKNOWN", "NONE");
     } else if (std::strcmp(argv[1], "credit_window") == 0) {
         creditWindow();
     } else if (std::strcmp(argv[1], "rx_fairness") == 0) {

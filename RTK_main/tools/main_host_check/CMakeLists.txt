@@ -109,7 +109,8 @@ foreach(policy concurrent preempt)
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
             rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table net_log_words ntrip_migration rtcm_concurrent_sources
             early_config_0 early_config_2 early_config_3 early_config_nvs_failure
-            factory_reset pairing_window web_s2_storage_bt device_name device_name_e1 device_name_unknown)
+            factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
+            device_name_unknown device_name_null_hw)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})
     endforeach()
 endforeach()

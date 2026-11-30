@@ -66,8 +66,10 @@ constexpr unsigned kHexHighShift = 4U;
 {
     const auto *profile = context.boardProfile;
     info.product.assign(board::productName(profile));
-    info.hwVer.assign(profile != nullptr ? profile->hardwareVersion
-                                         : board::Profile{}.hardwareVersion);
+    const char *hardwareVersion = (profile != nullptr && profile->hardwareVersion != nullptr)
+                                      ? profile->hardwareVersion
+                                      : board::Profile{}.hardwareVersion;
+    info.hwVer.assign(hardwareVersion);
     info.sn.assign(sn);
     info.fwVer.assign(appVersion());
     const bool hasRadio =
@@ -78,6 +80,7 @@ constexpr unsigned kHexHighShift = 4U;
         info.radioType.assign("NONE");
         info.radioFw.assign({});
     }
+    info.board.assign({});
 #if RTK_GNSS_ENABLED
     const auto model = context.data.gnssStatus.read().model;
     if (model != ::gnss::Model::kUnknown) {

@@ -18,7 +18,7 @@ PSRAM 的实物装配状态为 `UNKNOWN`。启用 IDF PSRAM 支持时，任务�
 - `components/link_core/services/DeviceService.cpp` 以空身份字段构造服务。`main/modules/bt_link/BtLinkModule.cpp` 从板型、系统身份和 GNSS 状态填充设备信息。首次探测到型号前，0x01 的 GNSS 型号为空。探测成功后，现有 GNSS 状态同步路径填入型号。0x01 负载为 136 B，GNSS 型号在偏移 56，电台型号和固件版本分别位于偏移 96、104。P2 的电台型号为 `NONE`，电台固件版本字段全部填零。
 - `ConfigService.cpp` 与私有头 `ConfigServiceRoutes.hpp` 在链路初始化时选择 0x0014 处理器。P2 对读取和设置均回 `02 02`。E1 沿用 28 B 配置、默认模式、设置确认和读回逻辑。
 - `main/AppContext.hpp`、`main/app/BootFlow.cpp`、`main/CMakeLists.txt` 和 `SystemStatusCmds.cpp` 记录并显示 PSRAM 初始化状态。现有功能无新增 PSRAM 依赖。
-- `test/services/TestServicesGolden.cpp` 验证默认构造和 0x01 组帧。`tools/main_host_check/BoardProfileCheck.cpp` 与 `MainHostCheck.cpp` 覆盖板级能力、P2/E1/未知板型的 0x01 和 0x0014，以及 GNSS 从未探测到有型号的转换。
+- `test/services/TestServicesGolden.cpp` 验证默认构造和 0x01 组帧。`tools/main_host_check/BoardProfileCheck.cpp` 与 `MainHostCheck.cpp` 覆盖板级能力和 P2、E1、未知板型的 0x01 和 0x0014。GNSS 型号由启用 GNSS 的 `GnssStreamCheck.cpp` 检查。
 
 ## ELF 与 DRAM 对照
 
@@ -54,5 +54,19 @@ PSRAM 的实物装配状态为 `UNKNOWN`。启用 IDF PSRAM 支持时，任务�
 2. 打开电台设置页，验证页面标记不支持或隐藏。若页面已隐藏，用协议测试端分别发 0x0014 查询及有效设置请求，核对两帧应答负载均为 `02 02`。
 3. 有 E1 DevKit 时重复连接，核对 0x01 的 `E1`、`V1.1.0` 和 `5002D`，再读取 28 B 电台配置，设置一个测试值并读回，最后恢复原值。
 4. 保存 `status sys` 的 `psram` 字段、板型、镜像版本、Nav 版本和原始应答。P2 默认构建预期为 `uninitialized`。有可用的 PSRAM 板和相应构建时，额外核对成功初始化后显示 `initialized`。
+
+## 复审修复
+
+- 移除 `MainHostCheck.cpp` 中未编译的 GNSS 测试块。启用 GNSS 的 `gnss_stream` 解析 0x01 实际应答，核对偏移 56 处的 8 字节字段。未知型号为全零，发布 `CM680` 后经 `stepLink()` 更新。初始化前已发布 `UM980` 的场景在首次 `poll()` 前读取首帧，单独验证 `init()` 的写入路径。
+- `setDeviceIdentity()` 对空的硬件版本指针使用 `UNKNOWN`，并在写入最新 GNSS 型号前清空旧字段。两种链路策略的主机用例均覆盖硬件版本指针为空的情况。
+- 板型表逐项校验 `kRadio` 当且仅当 `radioModel != "NONE"`，且型号非空、最多 8 B。主机设备信息测试在拷贝期望值前检查字段长度。
+- `BootFlow.cpp` 显式包含 `sdkconfig.h`。复审期间单独用 `CONFIG_SPIRAM=y` 的 ESP32 编译参数编译该文件，仍在 `OledDef.hpp`、`AppData.hpp` 等头文件的既有无锁原子断言处失败，日志为 `builds/o1-logs/o1-psram-review-bootflow.log`。PSRAM 启用构建及 HIL 仍待验证。
+- 冻结头 `components/link_core/include/core/services/DeviceService.hpp:20-23` 的注释仍列出 `E1-Lite`、`V1.1.0`、`UM980`、`5002D` 默认值，实际构造出的身份字段为空。该冻结注释待架构方同步。E1 DevKit 的 `kSd` 仅登记硬件存在性，当前板型表尚未定义 SD 引脚。
+
+普通与 ASan/UBSan 的 `main_host_check` 各通过 234 个用例。隔离验证中，删除初始化时的 GNSS 型号赋值后，新增的 0x01 字段断言按预期失败，见 `builds/o1-logs/o1-review-init-negative.log`。
+
+重跑 `tools/ci/run_gates.sh --base 60b2218 --prefix o1`，46 项通过、0 项失败。复跑沿用本机缓存的 lizard 和 `ASAN_OPTIONS=detect_leaks=0`，日志为 `builds/o1-logs/run_gates-review.log`。指定独立 sdkconfig 的 ESP32 构建也通过，日志为 `builds/o1-logs/o1-idf-review.log`。
+
+复审后的静态 DRAM 仍为 98,723 B，较 M1d2 增量为 0 B。`.flash.text` 为 1,225,600 B，镜像为 1,682,496 B，较初版 O1 分别增加 20 B 和 16 B。段表见 `builds/o1-logs/elf-sections-review.txt`。
 
 O1-FINISHED

@@ -19,6 +19,7 @@
 #include "fw/Log.hpp"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 #if defined(CONFIG_SPIRAM)
 #include "esp_psram.h"
 #endif

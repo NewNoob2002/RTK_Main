@@ -29,7 +29,7 @@ void check(bool ok, const char *expression) noexcept
 
 #define CHECK(condition) check((condition), #condition)
 
-/** @brief 验证配置表的区间及安全输出约束；单线程测试，非 ISR。 */
+/** @brief 验证配置表的区间、电台标识及安全输出约束；单线程测试，非 ISR。 */
 void checkProfiles() noexcept
 {
     const auto all = profiles();
@@ -38,6 +38,8 @@ void checkProfiles() noexcept
         CHECK(byId(profile.id) == &profile);
         CHECK(profile.product != nullptr && std::string_view{profile.product}.size() > 0U);
         CHECK(profile.gnss.uart == CONFIG_RTK_GNSS_UART_NUM);
+        CHECK(hasFeature(profile, Feature::kRadio) == (profile.radioModel != "NONE"));
+        CHECK(!profile.radioModel.empty() && profile.radioModel.size() <= 8U);
         if (profile.id == BoardId::kE1DevKit) {
             CHECK(profile.idMinMv == 0U && profile.idMaxMv == 0U);
             CHECK(profile.safeOutputs.empty());
