@@ -37,7 +37,7 @@ public:
     void requestMode(WorkModeKind mode, bool saveOnSuccess) noexcept;
 
     /**
-     * @brief 在 GNSS RX 侧收到完整 RTCM3 帧时通知状态机（用于 kSurvey 确认 1005 已开始生成）。
+     * @brief 在 GNSS RX 侧收到完整 RTCM3 帧时通知状态机（用于 kSurvey 确认已启用的报文开始生成）。
      * @param msgId: 12-bit RTCM3 消息号。
      */
     void onRtcmFrame(uint16_t msgId) noexcept;
@@ -144,6 +144,9 @@ private:
                       const GnssBaseConfig &cfg, uint8_t port, uint8_t navRateHz,
                       bool useConfiguredPort, uint32_t nowMs) noexcept;
 
+    /** @brief 记录 survey-in 需要观察的 RTCM 报文号。 @param cfg: 基站实际输出配置。 @note 仅 kIo。 */
+    void armSurveyRtcm(const GnssBaseConfig &cfg) noexcept;
+
     /**
      * @brief 处理底层 ModeAction 成功后进入的下一状态与保存请求。
      * @param nowMs: 当前单调时间（ms）。
@@ -221,8 +224,8 @@ private:
 
     uint32_t reqStartMs_ = 0U;
     uint32_t surveyStartMs_ = 0U;
-    bool rtcm1005Armed_ = false;
-    bool seenRtcm1005_ = false;
+    uint16_t surveyRtcmId_ = 0U;
+    bool seenSurveyRtcm_ = false;
 
     uint16_t elapsedS_ = 0U;
     uint16_t hAccCm_ = ::gnss::kU16Unknown;

@@ -61,7 +61,7 @@ inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 0,
-      .help = "GNSS receiver & app output defaults (blob v1)",
+      .help = "GNSS receiver output overrides (blob v2)",
       .binding = {.obj = nullptr, .load = &GnssModule::loadOut, .save = &GnssModule::saveOut}},
      {.ns = "gnss",
       .key = "gga_gate",

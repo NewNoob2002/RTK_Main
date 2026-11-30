@@ -14,7 +14,8 @@ namespace gnss {
 namespace {
 
 /** 单次 poll 内允许的状态迁移次数（原实现的 guard 上限）。 */
-constexpr uint8_t kPollGuardRounds = 16;
+// 首轮全关可能需要跳过整个目录后才进入 kRunning。
+constexpr uint8_t kPollGuardRounds = 32U;
 
 // 读回总时长（ADR-0012 §2.7）：静默与总时长都到位才收尾。
 constexpr uint32_t kReadbackTotalMs = 5000U;

@@ -3,6 +3,7 @@
 
 #include "modules/gnss/GnssModule.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cinttypes>
 #include <cstdint>
@@ -37,8 +38,6 @@
 
 namespace app {
 
-using detail::kAppMsgNames;
-
 namespace {
 
 /** 等待变更判定的轮询间隔与上限：须长于 GnssModule 的 kApplyTimeoutMs（5 s，频率重配含基础脚本）。 */
@@ -47,48 +46,6 @@ constexpr uint32_t kApplyPollRounds = 120U;
 constexpr uint32_t kSettingApplyTimeoutMs = kApplyPollMs * kApplyPollRounds;
 constexpr int kOutSetArgc = 3;
 constexpr size_t kSettingValueBufBytes = 16U;
-
-/**
- * @brief 将单类 App 语句下标映射到 settings::Service 键名
- * @param idx: App 消息下标（0..5）
- * @retval 对应设置键名；heading 无单独键时返回空视图
- * @note 纯函数，线程/ISR 安全。
- */
-std::string_view outSettingKeyForIndex(uint8_t idx) noexcept
-{
-    constexpr std::array<std::string_view, data::kGnssAppMsgCount> kOutKeys{
-        "gnss.out.gga", "gnss.out.gsv", "", "gnss.out.gst", "gnss.out.rmc", "gnss.out.gsa",
-    };
-    return (idx < kOutKeys.size()) ? kOutKeys[idx] : std::string_view{};
-}
-
-/**
- * @brief 解析语句名或 all
- * @param name: 语句名或 all
- * @param outIdx: 单类下标输出；all 或失败时不改
- * @param isAll: 是否为 all；失败时为 false
- * @retval true 名称有效
- * @retval false 名称未知，outIdx 不变
- * @note 仅 console REPL 任务，不阻塞，非 ISR。
- */
-bool parseMsgIndex(std::string_view name, uint8_t &outIdx, bool &isAll) noexcept
-{
-    isAll = false;
-    if (name == "gsv") {
-        name = "sats";
-    }
-    if (name == "all") {
-        isAll = true;
-        return true;
-    }
-    for (size_t i = 0U; i < kAppMsgNames.size(); ++i) {
-        if (name == std::string_view{kAppMsgNames[i]}) {
-            outIdx = static_cast<uint8_t>(i);
-            return true;
-        }
-    }
-    return false;
-}
 
 /**
  * @brief 把 GNSS 执行结果转成控制台诊断
@@ -123,64 +80,6 @@ bool reportGnssResult(const fw::CommandResult &res) noexcept
 bool submitGnss(const fw::Command &cmd) noexcept;
 
 /**
- * @brief 显示 CM680 内部的固定同频输出。
- * @param st: GNSS 状态快照。
- * @retval true 没有 BESTPOSB 输出错误。
- * @note 仅控制台任务，非 ISR。
- */
-bool reportBestPosOutput(const GnssStatus &st) noexcept
-{
-    if (st.family != ::gnss::Family::kOptisens || st.model != ::gnss::Model::kCm680) {
-        return true;
-    }
-    constexpr uint32_t kBit = ::gnss::bestpos::kOutputBit;
-    const bool failed = (st.failedMask & kBit) != 0U;
-    const bool applied = (st.appliedMask & kBit) != 0U;
-    cli::outPrintf("  %-8s %-13s %s\n", "BESTPOSB", "fix rate",
-                   failed ? "failed" : (applied ? "on" : "-"));
-    return !failed;
-}
-
-/**
- * @brief 打印本轮输出计划的逐项结果；成功返回 true。
- * @param before: 提交前状态，用于识别输出关闭
- * @param after: 提交后输出计划与应用结果
- * @retval true 本轮没有失败语句
- * @retval false 至少一条语句失败
- * @note 仅 console REPL 任务；输出可阻塞，非 ISR。
- */
-bool reportOutputPlan(const GnssStatus &before, const GnssStatus &after) noexcept
-{
-    bool ok = true;
-    for (size_t i = 0U; i < data::kGnssAppMsgCount; ++i) {
-        const uint32_t bit = 1U << i;
-        const char *state = "off";
-        if ((after.unsupportedMask & bit) != 0U) {
-            state = "unsupported";
-        } else if ((after.failedMask & bit) != 0U) {
-            state = "failed";
-            ok = false;
-        } else if ((((after.appliedMask | before.appliedMask) & bit) != 0U) &&
-                   (after.rxPeriodMs[i] != 0U)) {
-            // applied 位也包含已 ACK 的关闭命令（UNLOG），是否在输出看计划周期。
-            constexpr uint32_t kMsPerSecond = 1000U;
-            const uint32_t periodMs = after.rxPeriodMs[i];
-            // 计划来自 int8 间隔或定位频率，频率或整秒周期可还原为 int8。
-            const auto interval =
-                periodMs <= kMsPerSecond
-                    ? static_cast<int8_t>(kMsPerSecond / periodMs)
-                    : static_cast<int8_t>(-static_cast<int32_t>(periodMs / kMsPerSecond));
-            std::array<char, detail::kGnssRateTextBytes> rate{};
-            detail::formatGnssHz(interval, rate);
-            cli::outPrintf("  %-8s on %s\n", kAppMsgNames[i], rate.data());
-            continue;
-        }
-        cli::outPrintf("  %-8s %s\n", kAppMsgNames[i], state);
-    }
-    return reportBestPosOutput(after) && ok;
-}
-
-/**
  * @brief 提交命令并等待两阶段提交判定（applySeq 前进），再按 lastApply 给 OK/ERR。 仅在 console REPL 任务调用；阻塞轮询，最长 6 s（不阻塞 kIo）。
  * @param cmd: 待处理指令
  * @retval true 提交、应用与落盘均成功
@@ -204,7 +103,8 @@ bool submitGnssAndWait(const fw::Command &cmd) noexcept
                 (void)cli::fail("output applied but settings save failed");
                 return false;
             }
-            return reportOutputPlan(before, after);
+            printGnssOutputCatalog(after);
+            return true;
         }
         vTaskDelay(pdMS_TO_TICKS(kApplyPollMs));
     }
@@ -282,7 +182,8 @@ bool reportGnssSettingApply(const GnssStatus &before, const fw::CommandResult &r
 {
     if (err == settings::Error::kOk) {
         const GnssStatus after = appContext().data.gnssStatus.read();
-        return reportOutputPlan(before, after);
+        printGnssOutputCatalog(after);
+        return true;
     }
     if (err == settings::Error::kTimeout) {
         static_cast<void>(cli::fail("gnss output apply timeout"));
@@ -395,150 +296,6 @@ int cmdGnssSend(void * /*ctx*/, int argc, char **argv) noexcept
 }
 
 /**
- * @brief 打印当前默认输出配置与接收机落地状态（`gnss out` / `gnss out show`）
- * @param cfg: GNSS 输出配置
- * @note 仅 console REPL 任务；配置与状态各一次快照。
- */
-void printGnssOutShow(const data::GnssOutConfig &cfg) noexcept
-{
-    cli::printSection("gnss_out");
-    cli::printKv("mask", "0x%02X", static_cast<unsigned>(cfg.mask));
-    const GnssStatus st = appContext().data.gnssStatus.read();
-    cli::outPrintf("  msg      rate          receiver\n");
-    for (size_t i = 0U; i < data::kGnssAppMsgCount; ++i) {
-        const bool en = (cfg.mask & (1U << i)) != 0U;
-        std::array<char, detail::kGnssRateTextBytes> rate{};
-        if (en && data::followsFixRate(cfg, i)) {
-            // 默认间隔的定位类语句按 `gnss rate` 下发，显示数值会与实际不符。
-            std::snprintf(rate.data(), rate.size(), "fix rate");
-        } else {
-            detail::formatGnssHz(en ? cfg.intervals[i] : int8_t{0}, rate);
-        }
-        uint32_t bit = 1U << i;
-        constexpr uint32_t kSatsBit = 1U << static_cast<uint32_t>(::gnss::OutputMsg::kSatsInfo);
-        constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(::gnss::OutputMsg::kGsv);
-        if (bit == kSatsBit && (st.unsupportedMask & kSatsBit) != 0U) {
-            bit = kGsvBit;
-        }
-        const char *applied = "-";
-        if ((st.appliedMask & bit) != 0U) {
-            applied = en ? "on" : "off";
-        }
-        if ((st.unsupportedMask & bit) != 0U) {
-            applied = "unsupported";
-        } else if ((st.failedMask & bit) != 0U) {
-            applied = "failed";
-        }
-        cli::outPrintf("  %-8s %-13s %s\n", kAppMsgNames[i], rate.data(), applied);
-    }
-    static_cast<void>(reportBestPosOutput(st));
-}
-
-/**
- * @brief 解析 `gnss out` 的写入形式并更新配置（default 或 <msg|all> <Hz|off>）
- * @param args: 完整参数（含命令名）
- * @param cfg: 输出，更新后的配置
- * @return 0: 成功；其他: 已打印 ERR 的失败码
- * @note 仅 console REPL 任务；纯解析，不访问模块。
- */
-int applyGnssOutArgs(std::span<char *const> args, data::GnssOutConfig &cfg) noexcept
-{
-    if ((args.size() == 2U) && (std::string_view{args[1]} == "default")) {
-        cfg = data::GnssOutConfig::defaults();
-    } else if (args.size() == static_cast<size_t>(kOutSetArgc)) {
-        uint8_t idx = 0U;
-        bool isAll = false;
-        if (!parseMsgIndex(std::string_view{args[1]}, idx, isAll)) {
-            return cli::fail("invalid msg (gga|sats|heading|gst|rmc|gsa|all)");
-        }
-        const std::string_view argVal{args[2]};
-        int8_t iv = 0;
-        if (!detail::parseGnssHz(argVal, iv)) {
-            return cli::fail("invalid rate (Hz: 1/2/5/10/20 or 1/n)");
-        }
-        // +1 是旧配置中随定位频率的缺省值，显式 1 Hz 用等价的 1 秒周期表示。
-        if (iv == 1) {
-            iv = -1;
-        }
-        const size_t begin = isAll ? 0U : idx;
-        const size_t end = isAll ? data::kGnssAppMsgCount : (static_cast<size_t>(idx) + 1U);
-        for (size_t i = begin; i < end; ++i) {
-            if (!fw::isOk(cfg.applyInterval(i, iv))) {
-                return cli::fail("unsupported interval");
-            }
-        }
-    } else {
-        return cli::fail("usage: gnss out [show|default|<msg|all> <Hz|off>]");
-    }
-
-    return 0;
-}
-
-/**
- * @brief 把输出配置编码成 kSetOut 指令并等待模块结论
- * @param cfg: 待下发的配置
- * @return 0: 成功；其他: cli::kCmdFail
- * @note 仅 console REPL 任务，阻塞等待（最长 6 s）。
- */
-int submitGnssOut(const data::GnssOutConfig &cfg) noexcept
-{
-    bool ok = false;
-    const fw::Command cmd = detail::packGnssOut(cfg, ok);
-    if (!ok) {
-        return cli::fail("encode out config failed");
-    }
-    return submitGnssAndWait(cmd) ? 0 : cli::kCmdFail;
-}
-
-/**
- * @brief 尝试经 settings::Service 处理单项语句输出设置（gga/gsa/gsv/sats/gst/rmc）
- * @param args: 命令行参数视图
- * @param[out] rcOut: 已处理时的命令返回码
- * @retval true 已由设置服务接管处理
- * @retval false 属于 default/all/heading 或参数个数不匹配，回落原有路径
- * @note 仅 console REPL 任务，可阻塞等待设置完成，非 ISR。
- */
-bool trySetSingleOutViaSettings(std::span<char *const> args, int &rcOut) noexcept
-{
-    if ((args.size() != static_cast<size_t>(kOutSetArgc)) || (args[1] == nullptr) ||
-        (args[2] == nullptr)) {
-        return false;
-    }
-    uint8_t idx = 0U;
-    bool isAll = false;
-    if (!parseMsgIndex(std::string_view{args[1]}, idx, isAll) || isAll) {
-        return false;
-    }
-    const std::string_view key = outSettingKeyForIndex(idx);
-    if (key.empty()) {
-        return false;
-    }
-    int8_t iv = 0;
-    if (!detail::parseGnssHz(std::string_view{args[2]}, iv)) {
-        rcOut = cli::fail("invalid rate (Hz: 1/2/5/10/20 or 1/n)");
-        return true;
-    }
-    if (appContext().ioExecutor == nullptr) {
-        rcOut = cli::fail("gnss not running");
-        return true;
-    }
-    const uint32_t periodMs = core::services::GnssService::intervalToPeriodMs(iv);
-    std::array<char, kSettingValueBufBytes> valBuf{};
-    const int len = std::snprintf(valBuf.data(), valBuf.size(), "%" PRIu32, periodMs);
-    if ((len <= 0) || (static_cast<size_t>(len) >= valBuf.size())) {
-        rcOut = cli::fail("unsupported interval");
-        return true;
-    }
-    const GnssStatus before = appContext().data.gnssStatus.read();
-    fw::CommandResult res{};
-    settings::Error err = settings::Error::kOk;
-    static_cast<void>(submitSetting(key, std::string_view{valBuf.data(), static_cast<size_t>(len)},
-                                    false, kSettingApplyTimeoutMs, res, err));
-    rcOut = reportGnssSettingApply(before, res, err) ? 0 : cli::kCmdFail;
-    return true;
-}
-
-/**
  * @brief 查询或设置 GNSS 输出配置
  * @param argc: 参数个数
  * @param argv: 参数数组
@@ -553,20 +310,34 @@ int cmdGnssOut(void * /*ctx*/, int argc, char **argv) noexcept
     if ((args.size() >= 2U) && (std::string_view{args[1]} == "rtcm")) {
         return detail::cmdGnssOutRtcm(args);
     }
-    auto cfg = appContext().data.gnssOutCfg.read();
-    if ((args.size() <= 1U) || ((args.size() == 2U) && (std::string_view{args[1]} == "show"))) {
-        printGnssOutShow(cfg);
+    const auto before = appContext().data.gnssStatus.read();
+    if (args.size() <= 1U || (args.size() == 2U && std::string_view{args[1]} == "show")) {
+        printGnssOutputCatalog(before);
         return 0;
     }
-    int settingRc = 0;
-    if (trySetSingleOutViaSettings(args, settingRc)) {
-        return settingRc;
+    if (args.size() == 2U && std::string_view{args[1]} == "defaults") {
+        bool ok = false;
+        const auto cmd = detail::packGnssOut(data::GnssOutConfig::defaults(), ok);
+        return ok && submitGnssAndWait(cmd) ? 0 : cli::kCmdFail;
     }
-    const int rc = applyGnssOutArgs(args, cfg);
-    if (rc != 0) {
-        return rc;
+    if (args.size() != kOutSetArgc) {
+        return cli::fail("usage: gnss out [show|defaults|rtcm|<name> <seconds|0|default>]");
     }
-    return submitGnssOut(cfg);
+    const std::string_view name{args[1]};
+    constexpr size_t kKeyBytes = 32U;
+    std::array<char, kKeyBytes> key{};
+    const size_t len = settings::kGnssOutputPrefix.size() + name.size();
+    if (len > key.size() ||
+        data::findOutputName(data::outputCatalog(before.model), name) == nullptr) {
+        return cli::fail("unknown output: %s", args[1]);
+    }
+    auto end = std::ranges::copy(settings::kGnssOutputPrefix, key.begin()).out;
+    std::ranges::copy(name, end);
+    fw::CommandResult res{};
+    settings::Error err = settings::Error::kOk;
+    static_cast<void>(submitSetting(std::string_view{key.data(), len}, args[2], false,
+                                    kSettingApplyTimeoutMs, res, err));
+    return reportGnssSettingApply(before, res, err) ? 0 : cli::kCmdFail;
 }
 
 /**
@@ -807,8 +578,8 @@ constexpr std::array<cli::Verb, 15U> kGnssVerbs{{
     {"sats", nullptr, "visible satellites table", &cmdGnssSats},
     {"probe", nullptr, "re-probe without power cycle", &cmdGnssProbe},
     {"reset", nullptr, "power cycle and re-probe", &cmdGnssReset},
-    {"rate", "<hz>", "shortcut: position messages rate (see gnss out)", &cmdGnssRate},
-    {"out", "[show|default|rtcm|<msg|all> <val>]", "set/show receiver & base RTCM output rates", &cmdGnssOut},
+    {"rate", "<hz>", "set receiver positioning rate (Hz)", &cmdGnssRate},
+    {"out", "[show|defaults|rtcm|<name> <seconds|0|default>]", "set/show receiver & base RTCM output rates", &cmdGnssOut},
     {"gate", "[on|off] [min_sats <n>]", "show or configure GGA quality gate", &cmdGnssGate},
     {"mode", "[rover|base|smartbase]", "show or switch work mode", &detail::cmdGnssMode},
     {"base", "[survey|fixed]", "show or configure base station parameters", &detail::cmdGnssBase},

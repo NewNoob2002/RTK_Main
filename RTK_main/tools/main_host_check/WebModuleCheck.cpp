@@ -1877,7 +1877,8 @@ void testCapsUpdates()
     assert(s_httpd.sent[0].payload.find(R"("gnss.out.gsv")") == std::string::npos);
 
     settings::GnssCaps caps{.valid = true, .enabled = true};
-    caps.outPeriods[static_cast<size_t>(settings::OutKeyIndex::kGsv)] = {{0, 1000, 5000}, 3U, true};
+    caps.navRatesHz[0] = 2U;
+    caps.navRateCount = 1U;
     s_ctx.data.gnssCaps.write(caps);
     s_httpd.sent.clear();
     static_cast<void>(s_ctx.web.poll(s_nowMs));
@@ -1885,7 +1886,7 @@ void testCapsUpdates()
     assert(s_httpd.sent.size() == 1U);
     const auto &payload = s_httpd.sent[0].payload;
     assert(payload.starts_with(R"({"t":"caps","caps":{)"));
-    assert(payload.find(R"("gnss.out.gsv":[0,1000,5000])") != std::string::npos);
+    assert(payload.find(R"("gnss.rate":[2])") != std::string::npos);
 
     s_httpd.sent.clear();
     static_cast<void>(s_ctx.web.poll(s_nowMs));

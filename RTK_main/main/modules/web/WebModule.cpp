@@ -630,6 +630,21 @@ void WebModule::handleUnlockReq(ClientSlot &client, const web::Request &req) noe
 
 void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept
 {
+    if (req.name == "gnss.catalog") {
+#if RTK_GNSS_ENABLED
+        auto &buf = rt_->klinkEncodeFrame->data;
+        const size_t len = web_cfg::buildGnssCatalogFrame(req.id, ctx().data.gnssStatus.read(),
+                                                          ctx().data.gnssOutCfg.read(), buf);
+        if (len == 0U) {
+            sendAck(client, req.id, web::ErrorCode::kFailed);
+        } else if (!enqueueTx(client.fd, client.gen, std::span<const char>{buf}.first(len))) {
+            sendAck(client, req.id, web::ErrorCode::kBusy);
+        }
+#else
+        sendAck(client, req.id, web::ErrorCode::kUnsupported);
+#endif
+        return;
+    }
     if (req.name == "diag" || req.name == "diag.tasks") {
         sendDiag(client, req);
         return;

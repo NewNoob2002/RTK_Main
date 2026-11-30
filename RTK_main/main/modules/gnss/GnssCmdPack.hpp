@@ -114,13 +114,10 @@ inline void packU32Le(uint32_t v, std::span<uint8_t> out) noexcept
     fw::Command cmd{};
     cmd.target = id(ModuleKind::kGnss);
     cmd.verb = static_cast<uint8_t>(GnssSubVerb::kSetOut);
-    std::array<uint8_t, data::GnssOutConfig::kBlobBytes> blob{};
     size_t blobLen = 0U;
-    ok = fw::isOk(cfg.encode(std::span<uint8_t>{blob}, blobLen));
-    static_assert(data::GnssOutConfig::kBlobBytes <= fw::kCommandArgBytes);
+    ok = fw::isOk(cfg.encode(cmd.args, blobLen));
     if (ok) {
-        std::memcpy(cmd.args.data(), blob.data(), blobLen);
-        cmd.argLen = static_cast<uint8_t>(blobLen);
+        cmd.argLen = static_cast<uint8_t>(blobLen); // 不超过命令参数缓冲。
     }
     return cmd;
 }

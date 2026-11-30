@@ -52,7 +52,6 @@ public:
     [[nodiscard]] Ack classifyReply(const demux::Decoder &dec, std::span<const uint8_t> frame,
                                     std::span<const uint8_t> sent) const noexcept override;
     /** K803 只能输出 GGA/RMC/GSA/GSV；SATSINFOA/HEADINGA/GST 不支持。 */
-    [[nodiscard]] uint32_t outputMask(Model model) const noexcept override;
     /** "LOG COMn <name> ONTIME <period>" / "UNLOG COMn <name>"（ADR-0012 §2.4）。 */
     [[nodiscard]] fw::Status buildOutput(OutputMsg msg, uint32_t periodMs, Model model,
                                          const OutputPlan &plan,
@@ -61,6 +60,9 @@ public:
     [[nodiscard]] bool saveStep(ConfigStep &out) const noexcept override;
     [[nodiscard]] bool baudStep(uint8_t port, uint32_t baud,
                                 ConfigStep &out) const noexcept override;
+
+    /** @brief 返回型号的静态报文目录。 @param model: 已探测型号。 @retval 只读目录。 @note 线程/ISR 安全。 */
+    [[nodiscard]] std::span<const MsgDesc> catalog(Model model) const noexcept override;
 
 protected:
     // 家族基类不可直接实例化（CPP-011）：构造/析构 protected、析构非虚，保证可平凡析构且不生成删除析构。

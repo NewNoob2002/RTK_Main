@@ -281,11 +281,14 @@ ControllerImpl::Round ControllerImpl::onOutput(Controller &self, uint32_t nowMs,
 ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowMs,
                                                  Action &out) noexcept
 {
-    // CM680 的内部输出追加在 App 报文之后，沿用同一应答、重试和结果掩码。
-    const bool bestPos = self.output_index_ == kOutputMsgCount &&
-                         self.detected_.receiver->family() == Family::kOptisens &&
-                         self.detected_.probe.model == Model::kCm680;
-    if (self.output_index_ >= kOutputMsgCount && !bestPos) {
+    const auto &receiver = *self.detected_.receiver;
+    const Model model = self.detected_.probe.model;
+    const auto &plan = self.plan_;
+    const size_t index = self.output_index_;
+    const bool legacyBestPos = !plan.catalogManaged && index == kOutputMsgCount &&
+                               receiver.family() == Family::kOptisens && model == Model::kCm680;
+    const size_t count = plan.catalogManaged ? kCatalogSlotCount : kOutputMsgCount;
+    if (index >= count && !legacyBestPos) {
         // 输出阶段完成：结果掩码留在 stats_，seq 自增供 main 判断“我请求的那次完成了”。
         self.state_ = State::kRunning;
         self.last_frame_ms_ = nowMs;
@@ -294,19 +297,27 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
         ++self.stats_.outputSeq;
         return Round::kAgain;
     }
-    const auto msg = static_cast<OutputMsg>(static_cast<uint8_t>(self.output_index_));
-    const uint32_t bit = 1U << static_cast<uint32_t>(self.output_index_);
-    if (!bestPos && self.plan_.periodMs[self.output_index_] == 0U && !self.output_rerun_) {
-        // 开机首轮：关闭的语句本来就没开，不发命令（host 黄金脚本按此序列断言）。
+    const uint32_t bit = 1U << static_cast<uint32_t>(index); // 槽位均小于 32。
+    const uint32_t periodMs = catalogPlanPeriod(plan, index);
+    const bool rtcm = index >= kCatalogNonRtcmCount;
+    if ((rtcm && (plan.rtcmSlots & (1U << (index - kCatalogNonRtcmCount))) == 0U) ||
+        (!rtcm && !legacyBestPos && periodMs == 0U && !self.output_rerun_)) {
         ++self.output_index_;
         return Round::kAgain;
     }
     self.output_cmd_.clear();
-    const fw::Status built =
-        bestPos ? bestpos::buildOutput(self.plan_.rateHz, self.output_cmd_)
-                : self.detected_.receiver->buildOutput(msg, self.plan_.periodMs[self.output_index_],
-                                                       self.detected_.probe.model, self.plan_,
-                                                       self.output_cmd_);
+    fw::Status built = fw::Status::kNotSupported;
+    if (plan.catalogManaged) {
+        const auto *desc = findMsg(receiver.catalog(model), catalogIdAt(index));
+        if (desc != nullptr) {
+            built = receiver.buildCatalogOutput(*desc, periodMs, model, plan, self.output_cmd_);
+        }
+    } else if (legacyBestPos) {
+        built = bestpos::buildOutput(plan.rateHz, self.output_cmd_);
+    } else {
+        built = receiver.buildOutput(static_cast<OutputMsg>(index), periodMs, model, plan,
+                                     self.output_cmd_);
+    }
     if (built == fw::Status::kNotSupported) {
         // 型号不支持不是错误（ADR-0012 §2.5）：跳过并记入 unsupportedMask。
         self.stats_.unsupportedMask |= bit;

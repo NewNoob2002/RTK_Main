@@ -12,6 +12,7 @@
 #include "demux/Decoder.hpp"
 #include "fw/Status.hpp"
 #include "gnss/Types.hpp"
+#include "gnss/Catalog.hpp"
 
 namespace gnss {
 
@@ -109,6 +110,16 @@ enum class Ack : uint8_t {
     kNack, // 本步被模块拒绝
 };
 
+/** 基站可配置的 RTCM3 报文编号表（顺序固定，下标用于 ModeRequest::rtcmPeriodMs）。 */
+inline constexpr std::array<uint16_t, 12U> kBaseRtcmIds = {
+    1005U, 1006U, 1033U, 1230U, 1074U, 1084U, 1094U, 1124U, 1077U, 1087U, 1097U, 1127U,
+};
+inline constexpr size_t kBaseRtcmCount = kBaseRtcmIds.size();
+
+inline constexpr size_t kCatalogSlotCount = kCatalogNonRtcmCount + kBaseRtcmCount;
+inline constexpr size_t kCatalogExtraCount = kCatalogSlotCount - kOutputMsgCount;
+static_assert(kCatalogSlotCount <= 32U);
+
 /**
  * 一次输出计划：每类报文的期望周期，0 = 关闭。下标即 OutputMsg 数值。
  * 由 main 根据 NVS gnss/rate、gnss/gsv、gnss/out 生成（ADR-0012 §2.4）。
@@ -118,13 +129,43 @@ struct OutputPlan {
     uint8_t port = 2;               // 模块上接 ESP32 的口号（UM980 COM2；F9P UART1=1）
     uint8_t rateHz = 1;             // 导航频率（u-blox 需要把周期换算成每历元次数）
     bool useConfiguredPort = false; // u-blox 消息键跟随 port
+
+    std::array<uint32_t, kCatalogExtraCount> extraPeriodMs{};
+    uint16_t rtcmSlots = 0U;     // 运行中基站需要重配的 RTCM 槽位
+    bool catalogManaged = false; // 旧调用者仍可直接构造兼容计划
 };
 
-/** 基站可配置的 RTCM3 报文编号表（顺序固定，下标用于 ModeRequest::rtcmPeriodMs）。 */
-inline constexpr std::array<uint16_t, 12U> kBaseRtcmIds = {
-    1005U, 1006U, 1033U, 1230U, 1074U, 1084U, 1094U, 1124U, 1077U, 1087U, 1097U, 1127U,
-};
-inline constexpr size_t kBaseRtcmCount = kBaseRtcmIds.size();
+/** @brief 把稳定 ID 映射到输出计划与应答掩码位置。 @param id: 报文 ID。 @retval 槽位或 kCatalogSlotCount。 @note 线程/ISR 安全。 */
+[[nodiscard]] constexpr size_t catalogSlot(uint16_t id) noexcept
+{
+    if (id != 0U && id <= kCatalogNonRtcmCount) {
+        return id - 1U;
+    }
+    for (size_t i = 0U; i < kBaseRtcmIds.size(); ++i) {
+        if (kBaseRtcmIds[i] == id) {
+            return kCatalogNonRtcmCount + i;
+        }
+    }
+    return kCatalogSlotCount;
+}
+
+/** @brief 取得输出计划槽位的报文 ID。 @param slot: 槽位。 @retval 稳定 ID，越界返回 0。 @note 线程/ISR 安全。 */
+[[nodiscard]] constexpr uint16_t catalogIdAt(size_t slot) noexcept
+{
+    if (slot < kCatalogNonRtcmCount) {
+        return static_cast<uint16_t>(slot + 1U); // 槽位上界为 kCatalogNonRtcmCount。
+    }
+    return slot < kCatalogSlotCount ? kBaseRtcmIds[slot - kCatalogNonRtcmCount] : 0U;
+}
+
+/** @brief 读取计划中报文周期。 @param plan: 输出计划。 @param slot: 槽位。 @retval 毫秒，越界返回 0。 @note 线程/ISR 安全。 */
+[[nodiscard]] constexpr uint32_t catalogPlanPeriod(const OutputPlan &plan, size_t slot) noexcept
+{
+    if (slot < plan.periodMs.size()) {
+        return plan.periodMs[slot];
+    }
+    return slot < kCatalogSlotCount ? plan.extraPeriodMs[slot - kOutputMsgCount] : 0U;
+}
 
 /** 工作模式切换子动作（由上层 WorkMode 状态机分阶段请求）。 */
 enum class ModeAction : uint8_t {
@@ -204,6 +245,14 @@ public:
                                             std::span<const uint8_t> sent) const noexcept = 0;
 
     // ---- 报文输出（ADR-0012 §2.4；基类只给默认与掩码，具体命令由驱动覆盖） ----
+    /** @brief 返回型号的静态报文目录。 @param model: 已探测型号。 @retval 可支持的目录项。 @note 线程/ISR 安全。 */
+    [[nodiscard]] virtual std::span<const MsgDesc> catalog(Model model) const noexcept;
+
+    /** @brief 生成目录项的模块配置命令。 @param desc: 目录项。 @param periodMs: 周期，0 关闭。 @param model: 型号。 @param plan: 当前端口和导航频率。 @param[out] out: 命令缓冲。 @retval 构建结果。 @note 线程/ISR 安全。 */
+    [[nodiscard]] virtual fw::Status buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs,
+                                                        Model model, const OutputPlan &plan,
+                                                        CmdBuf &out) const noexcept;
+
     /** 本型号能输出的报文（位 = OutputMsg）。App 订阅与控制台据此拒绝不支持的报文。 */
     [[nodiscard]] virtual uint32_t outputMask(Model model) const noexcept;
     /** 生成“把 msg 设为 periodMs（0 = 关闭）”的一条命令。不支持返回 kNotSupported。 */

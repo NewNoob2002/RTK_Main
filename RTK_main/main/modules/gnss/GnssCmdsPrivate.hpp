@@ -10,6 +10,7 @@
 #include <span>
 
 #include "data/GnssOutput.hpp"
+#include "def/GnssDef.hpp"
 #include "gnss/Types.hpp"
 
 namespace app::detail {
@@ -146,6 +147,9 @@ inline void formatX100(uint16_t val, std::span<char, kDopBufBytes> out) noexcept
 } // namespace app::detail
 
 namespace app {
+
+/** @brief 打印已探测型号的输出目录。 @param st: 已发布接收机快照。 @note 仅 console，可能阻塞。 */
+void printGnssOutputCatalog(const GnssStatus &st) noexcept;
 
 /**
  * @brief 显示 GNSS 状态

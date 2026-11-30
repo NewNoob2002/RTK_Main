@@ -228,7 +228,7 @@ static size_t pull_record(void *ctx, uint8_t *dst, size_t cap)
         if (cap == 0U) {
             record->offset = 0U;
         }
-        return (record->offset == 0U && cap >= sizeof(record->data)) ? sizeof(record->data) : 0U;
+        return (cap != 0U && record->offset == 0U) ? sizeof(record->data) : 0U;
     }
     memcpy(dst, record->data + record->offset, cap);
     record->offset += cap;
@@ -247,6 +247,7 @@ static void pull_order(void)
     reply(0x11U, 0xAAU, 26U);
     CHECK(spp_server_set_pull(0x11U, pull_record, &record) == ESP_OK);
     CHECK(spp_server_set_pull(0x22U, pull_record, &record) == ESP_ERR_TIMEOUT);
+    spp_server_pull_wake();
     fake_emit_cong(0x11U, false);
     CHECK(fake_wait_write_calls(1, 1000U));
     CHECK(fake_write_call_data(0)[0] == 0xAAU);
@@ -432,6 +433,32 @@ static void copy_close(void)
     CHECK(fake_write_call_count() == 0);
 }
 
+/** @brief 注册空拉取源时忽略 tick 与 reply 完成；源通知后只拉取至队列耗尽。 */
+static void pull_idle(void)
+{
+    static pull_record_t record;
+    spp_server_buffer_peaks_t peaks = {0};
+    init();
+    CHECK(spp_server_set_pull(0x11U, pull_record, &record) == ESP_OK);
+    reply(0x11U, 0xAAU, 26U);
+    CHECK(fake_wait_write_calls(1, 1000U));
+    fake_emit_write(0x11U, 26, ESP_SPP_SUCCESS, false);
+    CHECK(settled(0U));
+    fake_sleep_ms(3U * SPP_SERVER_CTRL_RETRY_MS);
+    spp_server_buffer_peaks(&peaks);
+    CHECK(peaks.pull_calls == 0U && fake_write_call_count() == 1);
+
+    spp_server_pull_wake();
+    CHECK(fake_wait_write_returns(5, 1000U));
+    for (size_t i = 0U; i < SPP_SERVER_INFLIGHT_MAX; ++i) {
+        fake_emit_write(0x11U, SPP_SERVER_MERGE_CAPACITY, ESP_SPP_SUCCESS, false);
+    }
+    CHECK(settled(0U));
+    fake_sleep_ms(3U * SPP_SERVER_CTRL_RETRY_MS);
+    spp_server_buffer_peaks(&peaks);
+    CHECK(peaks.pull_calls == 2U && peaks.pull_bytes == sizeof(record.data));
+}
+
 /** @brief 解绑等待正在提交的回调，同时阻止另一手机复用上下文。仅主机。 */
 static void pull_unbind(void)
 {
@@ -439,6 +466,7 @@ static void pull_unbind(void)
     init();
     fake_write_gate_arm();
     CHECK(spp_server_set_pull(0x11U, pull_record, &record) == ESP_OK);
+    spp_server_pull_wake();
     CHECK(fake_write_gate_wait_entered(1000U));
     CHECK(spp_server_set_pull(0x11U, NULL, NULL) == ESP_ERR_TIMEOUT);
     CHECK(spp_server_set_pull(0x22U, pull_record, &record) == ESP_ERR_TIMEOUT);
@@ -462,6 +490,8 @@ int main(int argc, char **argv)
         nav_reply_capacity();
     } else if (strcmp(argv[1], "pull_order") == 0) {
         pull_order();
+    } else if (strcmp(argv[1], "pull_idle") == 0) {
+        pull_idle();
     } else if (strcmp(argv[1], "early_close") == 0) {
         early_close();
     } else if (strcmp(argv[1], "anonymous") == 0) {

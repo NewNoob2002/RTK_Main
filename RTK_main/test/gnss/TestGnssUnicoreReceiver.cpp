@@ -493,8 +493,8 @@ void testCaps()
     TEST_ASSERT_TRUE(
         cm680.outputPeriodsMs(gnss::OutputMsg::kSatsInfo, gnss::Model::kCm680).empty());
     const auto gsv = cm680.outputPeriodsMs(gnss::OutputMsg::kGsv, gnss::Model::kCm680);
-    TEST_ASSERT_EQUAL_size_t(3U, gsv.size());
-    TEST_ASSERT_EQUAL_UINT16(5000U, gsv.back());
+    TEST_ASSERT_EQUAL_size_t(6U, gsv.size());
+    TEST_ASSERT_EQUAL_UINT16(10000U, gsv.back());
     // 换到型号驱动后才有 HEADING。
     const gnss::Receiver &dual = family.forModel(gnss::Model::kUm982);
     TEST_ASSERT_BITS(

@@ -12,6 +12,8 @@
 #include "AppConfig.hpp"
 #include "core/Types.hpp"
 #include "settings/Service.hpp"
+#include "data/GnssOutput.hpp"
+#include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Command.hpp"
@@ -134,6 +136,11 @@ struct StatusSnapshot {
  */
 [[nodiscard]] size_t buildConfigFrame(const settings::Service &service,
                                       std::span<char> out) noexcept;
+
+/** @brief 编码目录查询响应（周期均为毫秒）。 @param id: 请求编号。 @param st: 接收机快照。 @param config: 用户覆盖。 @param[out] out: 帧缓冲。 @retval 字节数，失败为 0。 */
+[[nodiscard]] size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st,
+                                           const data::GnssOutConfig &config,
+                                           std::span<char> out) noexcept;
 
 /** @brief 编码更新后的能力帧。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param[out] out: 帧缓冲。 @retval 字节数，失败为 0。 */
 [[nodiscard]] size_t buildCapsFrame(const settings::Service &service,

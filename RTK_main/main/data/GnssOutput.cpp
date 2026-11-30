@@ -4,6 +4,10 @@
 #include "data/GnssOutput.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cstdio>
+
+#include "demux/Crc.hpp"
 #include <cstring>
 
 namespace app::data {
@@ -18,8 +22,41 @@ constexpr std::array<uint16_t, kGnssAppMsgCount> kTypeMsgIds = {
     0x0004U, 0x0005U, 0x001FU, 0x0021U, 0x0022U, 0x0023U,
 };
 
-// 输出周期的基本单位（ADR-0012 §2.4：GGA/RMC/GSA/GST 跟 rate，HEADINGA/GSV 默认 1 s）。
-inline constexpr uint32_t kOneSecondMs = 1000U;
+constexpr uint32_t kOneSecondMs = 1000U;
+constexpr unsigned kIdBits = 12U;
+constexpr uint32_t kIdMask = (1U << kIdBits) - 1U;
+constexpr size_t kHeaderBytes = 2U;
+constexpr size_t kWordBytes = 4U;
+
+/** @brief 读取紧凑字的小端编码。 @param in: 至少四个字节。 @retval 无符号 32 位值。 */
+uint32_t readWord(std::span<const uint8_t> in) noexcept
+{
+    uint32_t value = 0U;
+    for (size_t i = 0U; i < kWordBytes; ++i) {
+        value |= static_cast<uint32_t>(in[i]) << (8U * i);
+    }
+    return value;
+}
+
+/** @brief 写入紧凑字的小端编码。 @param[out] out: 至少四个字节。 @param value: 待写入值。 */
+void writeWord(std::span<uint8_t> out, uint32_t value) noexcept
+{
+    for (size_t i = 0U; i < kWordBytes; ++i) {
+        out[i] = static_cast<uint8_t>(value >> (8U * i)); // 取当前低字节。
+    }
+}
+
+/** @brief 把 ASCII 小写字母转成大写。 @param ch: 输入字符。 @retval 大写 ASCII 字母或原字符。 */
+char upperAscii(char ch) noexcept
+{
+    return (ch >= 'a' && ch <= 'z') ? static_cast<char>(ch - 'a' + 'A') : ch;
+}
+
+/** @brief 获取导航历元周期。 @param rateHz: 定位频率。 @retval 毫秒。 */
+uint32_t epochMs(uint8_t rateHz) noexcept
+{
+    return kOneSecondMs / std::max(rateHz, uint8_t{1U});
+}
 
 } // namespace
 
@@ -41,104 +78,293 @@ std::optional<uint8_t> gnssTypeFromMsgId(uint16_t msgId) noexcept
     return std::nullopt;
 }
 
-bool GnssOutConfig::isValid() const noexcept
+std::optional<uint32_t> GnssOutConfig::period(uint16_t id) const noexcept
 {
-    if ((version != kCurrentVersion) || ((mask & ~kGnssOutMaskAll) != 0U)) {
-        return false;
-    }
-    for (size_t i = 0; i < kGnssAppMsgCount; ++i) {
-        if (((mask & (1U << i)) != 0U) && (intervals[i] == 0)) {
-            return false;
+    if (id != 0U) {
+        for (const uint32_t entry : entries_) {
+            if ((entry & kIdMask) == id) {
+                return entry >> kIdBits;
+            }
         }
     }
-    return true;
+    return std::nullopt;
 }
 
-fw::Result GnssOutConfig::applyInterval(size_t typeIdx, int8_t interval) noexcept
+fw::Result GnssOutConfig::set(uint16_t id, uint32_t periodMs) noexcept
 {
-    if (typeIdx >= kGnssAppMsgCount) {
+    if (id == 0U || id > kIdMask ||
+        (periodMs != kUseOutputDefault && periodMs > kMaxOutputPeriodMs)) {
         return fw::Result::kInvalidArg;
     }
-    const auto bit = static_cast<uint8_t>(1U << typeIdx);
-    if (interval == 0) {
-        mask = static_cast<uint8_t>(mask & ~bit);
-        intervals[typeIdx] = 0;
-        return fw::Result::kOk;
+    const auto match = std::ranges::find_if(
+        entries_, [id](uint32_t entry) { return entry == 0U || (entry & kIdMask) == id; });
+    if (match == entries_.end()) {
+        return periodMs == kUseOutputDefault ? fw::Result::kOk : fw::Result::kNoSpace;
     }
-    mask = static_cast<uint8_t>(mask | bit);
-    intervals[typeIdx] = interval;
+    if (periodMs != kUseOutputDefault) {
+        *match = (periodMs << kIdBits) | id;
+    } else if (*match != 0U) {
+        const auto index = static_cast<size_t>(match - entries_.begin()); // 同一数组内。
+        std::ranges::move(std::span{entries_}.subspan(index + 1U), match);
+        entries_.back() = 0U;
+    }
     return fw::Result::kOk;
+}
+
+uint8_t GnssOutConfig::ignored(std::span<const gnss::MsgDesc> catalog) const noexcept
+{
+    uint8_t count = 0U;
+    for (const uint32_t entry : entries_) {
+        if (entry != 0U &&
+            gnss::findMsg(catalog, static_cast<uint16_t>(entry & kIdMask)) == nullptr) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 fw::Result GnssOutConfig::encode(std::span<uint8_t> out, size_t &len) const noexcept
 {
-    if (!isValid()) {
-        return fw::Result::kInvalidArg;
-    }
-    if (out.size() < kBlobBytes) {
+    const auto end = std::ranges::find(entries_, 0U);
+    const auto count = static_cast<size_t>(end - entries_.begin()); // 有界且非负。
+    const size_t payload = kHeaderBytes + kWordBytes * count;
+    if (out.size() < payload + kWordBytes) {
         return fw::Result::kNoSpace;
     }
-    out[0] = version;
-    out[1] = mask;
-    for (size_t i = 0; i < kGnssAppMsgCount; ++i) {
-        out[2U + i] = static_cast<uint8_t>(intervals[i]);
+    out[0] = kCurrentVersion;
+    out[1] = static_cast<uint8_t>(count); // 不超过 kMaxEntries。
+    for (size_t i = 0U; i < count; ++i) {
+        writeWord(out.subspan(kHeaderBytes + kWordBytes * i), entries_[i]);
     }
-    len = kBlobBytes;
+    writeWord(out.subspan(payload), demux::crc::crc32Novatel(out.first(payload)));
+    len = payload + kWordBytes;
     return fw::Result::kOk;
 }
 
 fw::Result GnssOutConfig::decode(std::span<const uint8_t> in, GnssOutConfig &out) noexcept
 {
-    if (in.size() != kBlobBytes) {
+    if (in.size() < kHeaderBytes + kWordBytes || in[0] != kCurrentVersion || in[1] > kMaxEntries) {
+        return fw::Result::kInvalidArg;
+    }
+    const size_t payload = kHeaderBytes + kWordBytes * in[1];
+    if (in.size() != payload + kWordBytes ||
+        readWord(in.subspan(payload)) != demux::crc::crc32Novatel(in.first(payload))) {
         return fw::Result::kInvalidArg;
     }
     GnssOutConfig parsed{};
-    parsed.version = in[0];
-    parsed.mask = in[1];
-    for (size_t i = 0; i < kGnssAppMsgCount; ++i) {
-        // NVS 字节还原回有符号 interval（-128..127）。
-        parsed.intervals[i] = static_cast<int8_t>(in[2U + i]);
-    }
-    if (!parsed.isValid()) {
-        return fw::Result::kInvalidArg;
+    for (size_t i = 0U; i < in[1]; ++i) {
+        const uint32_t entry = readWord(in.subspan(kHeaderBytes + i * kWordBytes));
+        const auto id = static_cast<uint16_t>(entry & kIdMask); // ID 仅占低 12 位。
+        if (parsed.period(id).has_value() || !fw::isOk(parsed.set(id, entry >> kIdBits))) {
+            return fw::Result::kInvalidArg;
+        }
     }
     out = parsed;
     return fw::Result::kOk;
 }
 
-gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, uint8_t rateHz, bool gsv, uint8_t port,
-                                uint32_t caps) noexcept
+fw::Result GnssOutConfig::migrate(std::span<const uint8_t> in, uint8_t rateHz, bool gsv,
+                                  GnssOutConfig &out) noexcept
 {
-    gnss::OutputPlan plan{};
-    const uint8_t hz = (rateHz == 0U) ? 1U : rateHz;
-    const uint32_t locatePeriodMs = kOneSecondMs / static_cast<uint32_t>(hz);
-    const GnssOutConfig dflt = GnssOutConfig::defaults();
-
-    // 下标与 gnss::OutputMsg 一致（kGga=0 … kGsa=5），App 侧 6 项与驱动 7 项共用前缀。
-    for (size_t i = 0; i < kGnssAppMsgCount; ++i) {
-        if ((out.mask & (1U << i)) == 0U) {
-            plan.periodMs[i] = 0U;
-            continue;
+    if (in.size() != kLegacyBlobBytes || in[0] != 1U || (in[1] & ~kGnssOutMaskAll) != 0U) {
+        return fw::Result::kInvalidArg;
+    }
+    constexpr std::array kLegacyMessages{
+        gnss::OutputMsg::kGga, gnss::OutputMsg::kSatsInfo, gnss::OutputMsg::kHeading,
+        gnss::OutputMsg::kGst, gnss::OutputMsg::kRmc,      gnss::OutputMsg::kGsa,
+    };
+    GnssOutConfig parsed{};
+    for (size_t i = 0U; i < kLegacyMessages.size(); ++i) {
+        const auto msg = kLegacyMessages[i];
+        const bool enabled = (in[1] & (1U << i)) != 0U;
+        const auto interval = std::bit_cast<int8_t>(in[kHeaderBytes + i]);
+        if (enabled && interval == 0) {
+            return fw::Result::kInvalidArg;
         }
-        // 默认值：GGA/RMC/GSA/GST 跟定位频率（ADR-0012 §2.4）；SATSINFOA 按 gnss/out 默认 5 s
-        // （用户 2026-11-16 决定，接收机基础脚本为 1 s）；HEADINGA 1 s 且仅双天线型号下发。
-        const bool locate = followsFixRate(out, i);
-        const bool heading = (i == static_cast<size_t>(gnss::OutputMsg::kHeading)) &&
-                             (out.intervals[i] == dflt.intervals[i]);
-        if (locate) {
-            plan.periodMs[i] = locatePeriodMs;
-        } else if (heading) {
-            plan.periodMs[i] = ((caps & gnss::cap::kHeading) != 0U) ? kOneSecondMs : 0U;
-        } else {
-            plan.periodMs[i] = core::services::GnssService::intervalToPeriodMs(out.intervals[i]);
+        const bool followedRate =
+            interval == 1 && (msg == gnss::OutputMsg::kGga || msg == gnss::OutputMsg::kGst ||
+                              msg == gnss::OutputMsg::kRmc);
+        const uint32_t periodMs = !enabled ? 0U
+                                  : followedRate
+                                      ? epochMs(rateHz)
+                                      : core::services::GnssService::intervalToPeriodMs(interval);
+        if (!fw::isOk(parsed.set(gnss::outputMsgId(msg), periodMs))) {
+            return fw::Result::kInvalidArg;
+        }
+        // v1 的卫星周期由 SATSINFOA 槽和独立 gnss/gsv 开关共同决定。
+        if (msg == gnss::OutputMsg::kSatsInfo &&
+            !fw::isOk(parsed.set(gnss::outputMsgId(gnss::OutputMsg::kGsv), gsv ? periodMs : 0U))) {
+            return fw::Result::kInvalidArg;
         }
     }
-    // 控制台 sats/gsv 共用卫星输出周期。旧 gsv 开关仍可单独关闭 NMEA GSV。
-    plan.periodMs[static_cast<size_t>(gnss::OutputMsg::kGsv)] =
-        gsv ? plan.periodMs[static_cast<size_t>(gnss::OutputMsg::kSatsInfo)] : 0U;
-    plan.port = port;
-    plan.rateHz = hz;
-    plan.useConfiguredPort = true;
+    out = parsed;
+    return fw::Result::kOk;
+}
+
+std::span<const gnss::MsgDesc> outputCatalog(gnss::Model model) noexcept
+{
+    const auto *receiver = gnss::receiverFor(gnss::familyOf(model));
+    return receiver == nullptr ? std::span<const gnss::MsgDesc>{}
+                               : receiver->forModel(model).catalog(model);
+}
+
+const gnss::MsgDesc *findOutputName(std::span<const gnss::MsgDesc> catalog,
+                                    std::string_view name) noexcept
+{
+    const auto found = std::ranges::find_if(catalog, [name](const gnss::MsgDesc &desc) {
+        return std::ranges::equal(name, desc.name, {}, upperAscii, upperAscii);
+    });
+    return found == catalog.end() ? nullptr : &*found;
+}
+
+bool parseOutputPeriod(std::string_view text, uint32_t &periodMs) noexcept
+{
+    if (text == "default") {
+        periodMs = kUseOutputDefault;
+        return true;
+    }
+    constexpr uint32_t kDecimalBase = 10U;
+    constexpr size_t kMaxSecondDigits = 3U;
+    constexpr std::array<uint32_t, 3U> kFractionScale{100U, 10U, 1U};
+    const size_t dot = std::min(text.find('.'), text.size());
+    if (dot == 0U || dot > kMaxSecondDigits) {
+        return false;
+    }
+    uint32_t seconds = 0U;
+    for (size_t i = 0U; i < dot; ++i) {
+        const char ch = text[i];
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        seconds = seconds * kDecimalBase + static_cast<uint32_t>(ch - '0');
+    }
+    uint32_t fraction = 0U;
+    if (dot != text.size()) {
+        const size_t digits = text.size() - dot - 1U;
+        if (digits == 0U || digits > kFractionScale.size()) {
+            return false;
+        }
+        for (size_t i = 0U; i < digits; ++i) {
+            const char ch = text[dot + 1U + i];
+            if (ch < '0' || ch > '9') {
+                return false;
+            }
+            fraction += static_cast<uint32_t>(ch - '0') * kFractionScale[i];
+        }
+    }
+    const uint32_t ms = seconds * kOneSecondMs + fraction;
+    if (ms > kMaxOutputPeriodMs) {
+        return false;
+    }
+    periodMs = ms;
+    return true;
+}
+
+std::string_view formatOutputPeriod(uint32_t periodMs, std::span<char> out) noexcept
+{
+    const auto whole = static_cast<unsigned long>(periodMs / kOneSecondMs);
+    const auto fraction = static_cast<unsigned long>(periodMs % kOneSecondMs);
+    const int written = fraction == 0U
+                            ? std::snprintf(out.data(), out.size(), "%lu", whole)
+                            : std::snprintf(out.data(), out.size(), "%lu.%03lu", whole, fraction);
+    if (written <= 0 || static_cast<size_t>(written) >= out.size()) {
+        return {};
+    }
+    auto len = static_cast<size_t>(written); // snprintf 已检查为缓冲内的正长度。
+    if (fraction != 0U) {
+        while (out[len - 1U] == '0') {
+            --len;
+        }
+    }
+    return {out.data(), len};
+}
+
+uint32_t defaultOutputPeriod(const gnss::MsgDesc &desc, gnss::Model model, uint8_t rateHz) noexcept
+{
+    if (model == gnss::Model::kZedF9p && desc.cls == gnss::MsgClass::kNmea) {
+        return (desc.defaultPeriodMs / kOneSecondMs) * epochMs(rateHz);
+    }
+    return desc.defaultPeriodMs;
+}
+
+/** @brief 检查周期是否可由接收机调度。 @param desc: 目录项。 @param model: 型号。 @param rateHz: 定位频率。 @param ms: 周期。 @retval 是否可直接使用。 */
+static bool isWirePeriod(const gnss::MsgDesc &desc, gnss::Model model, uint8_t rateHz,
+                         uint32_t ms) noexcept
+{
+    if (model == gnss::Model::kCm680 && desc.id == gnss::outputMsgId(gnss::OutputMsg::kGsa)) {
+        // CM680 的实机回归记录表明 GSA 亚秒设置会被拒绝。
+        return ms == 0U || ms >= kOneSecondMs;
+    }
+    if (model == gnss::Model::kZedF9p) {
+        const uint32_t epoch = epochMs(rateHz);
+        return ms % epoch == 0U && ms / epoch <= UINT8_MAX;
+    }
+    return true;
+}
+
+bool allowsOutputPeriod(const gnss::MsgDesc &desc, gnss::Model model, uint8_t rateHz,
+                        uint32_t periodMs) noexcept
+{
+    return isWirePeriod(desc, model, rateHz, periodMs) &&
+           (periodMs == defaultOutputPeriod(desc, model, rateHz) ||
+            std::ranges::find(desc.periodsMs, periodMs) != desc.periodsMs.end());
+}
+
+OutputPeriodOptions outputPeriodOptions(const gnss::MsgDesc &desc, gnss::Model model,
+                                        uint8_t rateHz) noexcept
+{
+    OutputPeriodOptions options{};
+    for (const auto period : desc.periodsMs) {
+        if (isWirePeriod(desc, model, rateHz, period) && options.count < options.values.size()) {
+            options.values[options.count++] = period;
+        }
+    }
+    const uint32_t def = defaultOutputPeriod(desc, model, rateHz);
+    if (isWirePeriod(desc, model, rateHz, def) &&
+        std::ranges::find(options.view(), def) == options.view().end() &&
+        options.count < options.values.size()) {
+        options.values[options.count++] =
+            static_cast<uint16_t>(def); // 来自 uint16_t 的目录默认值。
+        std::ranges::sort(std::span{options.values}.first(options.count));
+    }
+    return options;
+}
+
+uint32_t resolveOutputPeriod(const GnssOutConfig &cfg, const gnss::MsgDesc &desc, gnss::Model model,
+                             uint8_t rateHz) noexcept
+{
+    const uint32_t request = cfg.period(desc.id).value_or(defaultOutputPeriod(desc, model, rateHz));
+    if (allowsOutputPeriod(desc, model, rateHz, request)) {
+        return request;
+    }
+    // 保留原始 NVS 覆盖；换型号或历元不整除时只在计划层向更慢的可用周期对齐。
+    for (const uint32_t candidate : desc.periodsMs) {
+        if (candidate >= request && isWirePeriod(desc, model, rateHz, candidate)) {
+            return candidate;
+        }
+    }
+    return 0U;
+}
+
+gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, gnss::Model model, uint8_t rateHz,
+                                uint8_t port) noexcept
+{
+    gnss::OutputPlan plan{.port = port,
+                          .rateHz = std::max(rateHz, uint8_t{1U}),
+                          .useConfiguredPort = true,
+                          .catalogManaged = true};
+    for (const auto &desc : outputCatalog(model)) {
+        const size_t slot = gnss::catalogSlot(desc.id);
+        if (slot >= gnss::kCatalogNonRtcmCount) {
+            continue; // RTCM 由基站模式机开启。
+        }
+        const uint32_t periodMs = resolveOutputPeriod(out, desc, model, plan.rateHz);
+        if (slot < plan.periodMs.size()) {
+            plan.periodMs[slot] = periodMs;
+        } else {
+            plan.extraPeriodMs[slot - plan.periodMs.size()] = periodMs;
+        }
+    }
     return plan;
 }
 

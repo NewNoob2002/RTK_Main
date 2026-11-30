@@ -589,6 +589,10 @@ void GnssModule::cmdMode(const fw::Command &cmd, uint32_t nowMs, fw::CommandResu
         return;
     }
     auto &wm = *work_mode_;
+    if (pending_apply_ != PendingApply::kNone) {
+        result.status = fw::Result::kBusy;
+        return;
+    }
     const auto target = static_cast<WorkModeKind>(cmd.args[0U]);
     const bool saveOnSuccess = cmd.args[1U] != 0U;
     wm.requestMode(target, saveOnSuccess);
@@ -597,13 +601,40 @@ void GnssModule::cmdMode(const fw::Command &cmd, uint32_t nowMs, fw::CommandResu
     result.status = fw::Result::kOk;
 }
 
+GnssBaseConfig GnssModule::catalogBaseConfig() noexcept
+{
+    constexpr uint32_t kMsPerSecond = 1000U;
+    auto cfg = readBaseConfig();
+    const auto model = controller().detected().probe.model;
+    const auto catalog = data::outputCatalog(model);
+    const bool hasRtcm = std::ranges::any_of(
+        catalog, [](const auto &desc) { return desc.cls == ::gnss::MsgClass::kRtcm; });
+    if (!hasRtcm) {
+        return cfg; // 保留其余驱动的既有基站定义。
+    }
+    const bool legacyOverride = (base_loaded_mask_ & (1U << gnss_store::kBaseRtcmOutKeyIdx)) != 0U;
+    for (size_t slot = 0U; slot < ::gnss::kBaseRtcmIds.size(); ++slot) {
+        const auto *desc = ::gnss::findMsg(catalog, ::gnss::kBaseRtcmIds[slot]);
+        if (desc == nullptr) {
+            cfg.rtcmOut[slot] = 0;
+        } else if (out_cfg_.period(desc->id).has_value() ||
+                   (!legacyOverride && cfg.msm == GnssBaseConfig::kMsm4)) {
+            const uint32_t period =
+                data::resolveOutputPeriod(out_cfg_, *desc, model, ensureRoverCfg().rateHz);
+            // RTCM 取值域均为 0 或 1..10 整秒，负数是既有基站配置的秒编码。
+            cfg.rtcmOut[slot] = static_cast<int8_t>(-static_cast<int32_t>(period / kMsPerSecond));
+        }
+    }
+    return cfg;
+}
+
 /**
  * @brief 驱动工作模式状态机并发布 gnssWorkMode 快照及 SAVECONFIG 请求。
  * @param nowMs: 当前单调时间（ms）。
  */
 void GnssModule::pollWorkMode(uint32_t nowMs) noexcept
 {
-    if (!work_mode_.has_value()) {
+    if (!work_mode_.has_value() || pending_apply_ != PendingApply::kNone) {
         return;
     }
     auto &wm = *work_mode_;
@@ -611,7 +642,7 @@ void GnssModule::pollWorkMode(uint32_t nowMs) noexcept
     if (boot_baud_pending_ || boot_baud_in_flight_ || boot_baud_save_in_flight_) {
         return;
     }
-    const auto cfgSnapshot = readBaseConfig();
+    const auto cfgSnapshot = catalogBaseConfig();
     const auto &rover = ensureRoverCfg();
     bool needSave = false;
     uint16_t hAccCm = parser().fix().hAccCm;
@@ -623,6 +654,7 @@ void GnssModule::pollWorkMode(uint32_t nowMs) noexcept
         constexpr uint32_t kMaxValidCm = ::gnss::kU16Unknown - 1U;
         hAccCm = static_cast<uint16_t>(std::min(cm, kMaxValidCm)); // 已限制到有效值范围。
     }
+    const bool forwarding = wm.shouldForwardRtcm();
     const bool changed = wm.poll(controller(), cfgSnapshot, rover.port, rover.rateHz,
                                  rover.useConfiguredPort, hAccCm, nowMs, needSave);
     if (wm.inFlight() && controller().state() == ::gnss::State::kMaintenance) {
@@ -633,6 +665,13 @@ void GnssModule::pollWorkMode(uint32_t nowMs) noexcept
     }
     if (changed) {
         ctx().data.gnssWorkMode.write(wm.status());
+    }
+    if (forwarding != wm.shouldForwardRtcm()) {
+        if (wm.shouldForwardRtcm()) {
+            publishStatus(nowMs, cfgSnapshot.toPeriodsMs());
+        } else {
+            publishStatus(nowMs);
+        }
     }
     if (wm.inFlight() && controller().state() == ::gnss::State::kMaintenance) {
         pollController(nowMs);

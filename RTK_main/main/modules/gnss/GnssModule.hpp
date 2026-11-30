@@ -205,6 +205,13 @@ public:
      */
     void cmdSetOut(const fw::Command &cmd, uint32_t nowMs, fw::CommandResult &result) noexcept;
 
+    /** @brief 事务方式更新覆盖表。 @param next: 新覆盖项。 @param nowMs: 单调时间。 @param[out] result: 执行结果。 @note 仅 kIo。 */
+    void applyOutputConfig(const data::GnssOutConfig &next, uint32_t nowMs,
+                           fw::CommandResult &result) noexcept;
+
+    /** @brief 合并当前型号的基站覆盖。 @retval 基站模式实际使用的参数。 @note 仅 kIo。 */
+    [[nodiscard]] GnssBaseConfig catalogBaseConfig() noexcept;
+
     /**
      * @brief 从 NVS 编码恢复接收机家族
      * @param obj: 未使用；通过 appContext().gnss 定位单例
@@ -622,10 +629,18 @@ private:
     [[nodiscard]] bool ensureRtcmFrameBoundary(uint32_t nowMs) noexcept;
     /**
      * @brief 发布 GNSS 控制器、UART、分流器与 RTCM 管道快照
+     * @param basePeriods: 基站刚启动时已应用的 RTCM 周期，其余调用为空。
      * @param nowMs: 当前单调时间（毫秒）
      * @note 仅 kIo，非 ISR；主题与统计读取内部加锁。
      */
-    void publishStatus(uint32_t nowMs) noexcept;
+    void publishStatus(uint32_t nowMs, std::span<const uint32_t> basePeriods = {}) noexcept;
+
+    /** @brief 填写已应用的目录周期和 App 类型支持位。 @param[out] st: 状态快照。 @param basePeriods: 基站首次应用的周期。 @note 仅 kIo。 */
+    void fillCatalogStatus(GnssStatus &st, std::span<const uint32_t> basePeriods) noexcept;
+
+    /** @brief 合并基站 RTCM 的最近确认周期与本轮结果。 @param[out] st: 状态快照。 @param basePeriods: 基站首次应用的周期。 @note 仅 kIo。 */
+    void fillRtcmOutputStatus(GnssStatus &st, std::span<const uint32_t> basePeriods) noexcept;
+
     /**
      * @brief 把探测到的驱动信息落库
      * @retval kOk 已落库或提示未变；其他为存储错误。
@@ -708,10 +723,11 @@ private:
     void sendRaw(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     /**
      * @brief 按输出配置生成报文输出计划
+     * @param updateRtcm: 同时更新已运行基站的 RTCM。
      * @retval 生成的输出计划
      * @note 仅启动期或 kIo 串行路径，非 ISR；不分配堆。
      */
-    [[nodiscard]] ::gnss::OutputPlan makePlan() noexcept;
+    [[nodiscard]] ::gnss::OutputPlan makePlan(bool updateRtcm = false) noexcept;
     /**
      * @brief 推进待应用配置的超时计时
      * @param nowMs: 单调毫秒时间戳
@@ -765,6 +781,9 @@ private:
     [[nodiscard]] fw::Result resetStoredSettings() noexcept;
     /** @brief 推进待启动的配置变更。 @param nowMs: 当前时间。 */
     void beginPendingApply(uint32_t nowMs) noexcept;
+
+    /** @brief 重配导航频率并在需要时重新进入原基站模式。 @param nowMs: 单调时钟。 @note 仅 kIo。 */
+    void reconfigureRate(uint32_t nowMs) noexcept;
     /** @brief 校验并开始用户波特率变更。 @param cmd: 请求。 @param nowMs: 当前时间。 @param result: 受理结果。 */
     void cmdBaud(const fw::Command &cmd, uint32_t nowMs, fw::CommandResult &result) noexcept;
     /** @brief 处理 GnssSubVerb::kMode（工作模式切换）命令。 */
@@ -911,46 +930,14 @@ private:
     /** @brief 回滚未落盘的输出配置。 @note 仅 kIo，重配由调用方触发。 */
     void restorePendingApply() noexcept;
 
-    /**
-     * @brief 持久化改频结果：先写 rate，F9P 联动对齐时再写 out；out 失败则补偿写回旧 rate。
-     * @param prevRate: 变更前的频率（Hz），补偿写入使用。
-     * @param outAligned: 本次是否联动改写了 out_cfg_（仅 ZED-F9P）。
-     * @retval kOk 全部落盘；其余为首个失败项的错误码，此时 RAM rateHz 已置回 prevRate。
-     * @note 仅 kIo。两个键不是事务写入：补偿写入失败只记 FW_LOGE，NVS 残留“新 rate + 旧 out”，
-     *       由下次启动 restoreOutputPeriods 的 F9P 对齐自愈；调用方仍须回滚 out_cfg_ 与计划。
-     */
-    [[nodiscard]] fw::Result persistRateWithOut(uint8_t prevRate, bool outAligned) noexcept;
-
     /** @brief 重探或复位前恢复配置并结单。 @note 仅 kIo。 */
     void abortPendingSettings() noexcept;
 
-    /** @brief 按驱动能力将 App 卫星输出槽位映射到实际语句。 @param msg: App 语句。 @retval 驱动语句。 @note 仅 kIo。 */
-    [[nodiscard]] ::gnss::OutputMsg outputCapabilityMsg(::gnss::OutputMsg msg) noexcept;
-
-    /** @brief 首次识别后恢复该型号可执行的旧 NVS 值。 @note 仅 kIo。 */
+    /** @brief 识别型号后检查定位频率并持久化已迁移的输出表。 @note 仅 kIo。 */
     void restoreSettingsForModel() noexcept;
 
     /** @brief 将按型号回退后的定位频率写回 NVS 并推进配置版本。 @note 仅 kIo，写 NVS 可阻塞。 */
     void persistRestoredRate() noexcept;
-
-    /** @brief 恢复已保存的旧输出周期。 @note 仅 kIo。 */
-    void restoreOutputPeriods() noexcept;
-    /** @brief 判断周期在给定定位频率下是否满足 F9P 整倍导航历元规则（0 或 1..255 倍 Tnav）。 @param periodMs: 语句周期（ms）。 @param rateHz: 定位频率（Hz）。 @retval true 合法；false 非法。 @note 纯函数，线程/ISR 安全。 */
-    [[nodiscard]] static bool isF9pPeriodValid(uint32_t periodMs, uint8_t rateHz) noexcept;
-    /** @brief 在升序候选周期表中查找 rateHz 下不小于 periodMs 的最近 F9P 合法整倍历元周期（找不到取最大合法值）。 @param periods: 候选周期表（ms）。 @param periodMs: 期望周期（ms）。 @param rateHz: 定位频率（Hz）。 @retval 对齐后的合法周期（ms）。 @note 纯函数，线程/ISR 安全。 */
-    [[nodiscard]] static uint16_t alignF9pPeriodMs(std::span<const uint16_t> periods,
-                                                   uint32_t periodMs, uint8_t rateHz) noexcept;
-
-    /** @brief 过滤并填充单条语句在当前型号/频率下的设置能力周期域。 @param model: 型号。 @param navRateHz: 生效定位频率。 @param minPeriod: 最小周期（ms）。 @param gsvDisabled: GSV 是否关闭。 @param periods: 静态周期表。 @param[out] domain: 输出周期域。 @note 纯函数，线程/ISR 安全。 */
-    static void fillOutputPeriodDomain(::gnss::Model model, uint8_t navRateHz, uint32_t minPeriod,
-                                       bool gsvDisabled, std::span<const uint16_t> periods,
-                                       settings::PeriodDomain &domain) noexcept;
-    /** @brief 将启动对齐后的 F9P 输出周期写回 NVS 并推进配置版本。 @note 仅 kIo，写 NVS 可阻塞。 */
-    void persistAlignedF9pOutput() noexcept;
-    /** @brief 恢复非 F9P 型号已保存的旧输出周期。 @note 仅 kIo。 */
-    void restoreLegacyOutputPeriods() noexcept;
-    /** @brief 将 F9P 显式输出周期对齐到 rateHz 下不小于原值的最近合法整倍历元周期（0 保持 0）。 @param rateHz: 目标定位频率（Hz）。 @retval true 至少有一项周期被修改；false 全部已合法。 @note 仅 kIo。 */
-    [[nodiscard]] bool alignF9pOutputConfig(uint8_t rateHz) noexcept;
 
     /** @brief 发布当前型号和定位频率对应的取值域。 @note 仅 kIo。 */
     void publishCaps() noexcept;
@@ -995,7 +982,7 @@ private:
     uint32_t gga_gate_save_changed_ms_ = 0U;
     uint32_t gga_gate_save_attempt_ms_ = 0U;
     uint32_t gga_gate_save_retry_ms_ = 0U;
-    bool restoredSettings_ = false;
+    bool out_migration_pending_ = false;
     uint32_t applyTicketSeq_ = 0U;
     uint32_t maintenanceTicketSeq_ = 0U;
     uint32_t maintenanceTicketTarget_ = 0U;
@@ -1036,9 +1023,8 @@ private:
     PendingApply pending_apply_ = PendingApply::kNone;
     GnssApply last_apply_ = GnssApply::kNone;
     uint32_t apply_seq_ = 0U;
-    data::GnssOutConfig pending_prev_out_{};
     uint8_t pending_prev_rate_ = 0U;
-    bool pending_rate_out_aligned_ = false;
+
     uint32_t pending_seq_ = 0U;
     uint32_t pending_deadline_ms_ = 0U;
     std::array<const demux::Decoder *, demux::kMaxDecoders> decoders_{};

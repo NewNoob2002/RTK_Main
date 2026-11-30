@@ -112,9 +112,11 @@ struct GnssStatus {
     // 每次 gnss out/rate 变更有了结论（写入 NVS / 回滚 / 写入失败）时 +1；控制台等它变化后再读 lastApply，
     // 避免 outputSeq 已前进但两阶段提交尚未判定时读到上一次的 lastApply。
     uint32_t applySeq = 0;
-    // 当前输出计划里每类 App 语句下发给接收机的周期（ms，0 = 不下发）；与 gnss/out 的 App 推送间隔不同，
-    // 默认 GGA/RMC/GSA/GST 跟频率、SATSINFOA 5 s。长度随 kGnssMsgCount 变化，不写死。
+    // 周期按 App 类型发布，独立于设备输出命令的槽位编号。
     std::array<uint32_t, core::services::kGnssMsgCount> rxPeriodMs{};
+    std::array<uint32_t, gnss::kCatalogSlotCount> catalogPeriodMs{};
+    uint8_t navRateHz = 1U;
+    uint8_t ignoredOutIds = 0U;
 };
 
 } // namespace app

@@ -241,7 +241,9 @@
   }
 
   // ---------------------------------------------------------------- SCHEMA
-  const outField = (n) => ({ type: "select", key: "gnss.out." + n, label: n.toUpperCase() });
+  let gnssCatalog = null;
+  let catalogPending = false;
+  let catalogDirty = false;
   const constField = (k, l) => ({ type: "switch", key: "gnss.const." + k, label: l });
 
   const SCHEMA = [
@@ -250,8 +252,7 @@
       { type: "kv", rows: [["Module", () => dash(status.gnss.state)], ["Model / FW", () => dash(status.gnss.model) + " / " + dash(status.gnss.fw)]] },
       { type: "heading", text: "Positioning rate", prefix: "gnss.rate" },
       { type: "seg", key: "gnss.rate", label: "Positioning rate" },
-      { type: "heading", text: "NMEA output", prefix: "gnss.out." },
-      { type: "group", cls: "cols", items: ["gga", "gsa", "gsv", "gst", "rmc"].map(outField) },
+      { type: "catalog" },
       { type: "heading", text: "Constellations", prefix: "gnss.const." },
       { type: "group", cls: "cols",
         items: [constField("gps", "GPS"), constField("bds", "BeiDou"), constField("glo", "GLONASS"), constField("gal", "Galileo")] },
@@ -326,11 +327,6 @@
 
   /** 设置成功提示里显示的值文本：选项取显示名，开关显示 On/Off。 */
   function showVal(f, v) {
-    if (f.type === "select") {
-      if (v === "0") return "Off";
-      const hz = Math.trunc(100000 / Number(v)) / 100;
-      return hz + " Hz";
-    }
     if (f.type === "seg") return v + " Hz";
     if (f.type === "switch") return v === "1" ? "On" : "Off";
     return v;
@@ -351,19 +347,67 @@
     return Array.isArray(caps[key]) ? caps[key].map(String) : [];
   }
 
-  W.select = (f) => {
-    const sel = h("select", { "aria-label": f.label, onchange: () => setKey(f, sel.value) });
-    let shown = "";
-    return reg(f, h("div", { class: "row" }, [label(f), sel]), [sel], (v) => {
-      const values = optionValues(f.key);
-      const signature = values.join(",");
-      if (signature !== shown) {
-        shown = signature;
-        sel.replaceChildren(...values.map((value) => h("option", { value, text: showVal(f, value) })));
+  const outputSeconds = (ms) => ms === 0 ? "Off" : (ms / 1000) + " s";
+
+  W.catalog = () => {
+    const rows = h("div", { class: "cols" });
+    const panel = h("div", { hidden: true }, [h("h3", { text: "Receiver output" }), rows]);
+    let shown = null;
+    let controls = [];
+    views.push(() => {
+      panel.hidden = !gnssCatalog || Object.keys(gnssCatalog.rows).length === 0;
+      if (shown !== gnssCatalog) {
+        shown = gnssCatalog;
+        const dictionary = shown ? shown.periods : [];
+        controls = Object.entries(shown ? shown.rows : {}).map(([name, [configured, dflt, applied, mask]]) => {
+          const key = "gnss.out." + name.toLowerCase();
+          const current = configured === -1 ? "default" : String(configured / 1000);
+          const options = dictionary.filter((_period, i) => (mask & (1 << i)) !== 0)
+            .sort((a, b) => a - b)
+            .map((period) => h("option", { value: String(period / 1000), text: outputSeconds(period) }));
+          if (configured !== -1 && !options.some((option) => option.value === current)) {
+            options.push(h("option", { value: current, text: outputSeconds(configured), disabled: true }));
+          }
+          const select = h("select", { "aria-label": name, onchange: () => {
+            request({ t: "set", key, value: select.value }, {
+              key, label: name, ok: refreshGnssCatalog
+            });
+          } }, [h("option", { value: "default", text: "Default (" + outputSeconds(dflt) + ")" }), ...options]);
+          const row = h("div", { class: "row" }, [
+            label({ label: name, hint: "Applied: " + outputSeconds(applied) }), select
+          ]);
+          return { key, current, select, row };
+        });
+        rows.replaceChildren(...controls.map(({ row }) => row));
       }
-      sel.value = v;
+      controls.forEach(({ key, current, select }) => {
+        select.value = optimistic[key] ?? current;
+        select.disabled = !ready || leaving || otaUploading || otaDone || keyBusy(key);
+      });
     });
+    return panel;
   };
+
+  function refreshGnssCatalog() {
+    if (!ready || leaving || otaUploading) return;
+    if (catalogPending) {
+      catalogDirty = true;
+      return;
+    }
+    catalogPending = true;
+    request({ t: "cmd", name: "gnss.catalog" }, {
+      ok: (reply) => {
+        gnssCatalog = reply;
+        catalogPending = false;
+        if (catalogDirty) {
+          catalogDirty = false;
+          refreshGnssCatalog();
+        }
+      },
+      fail: () => { catalogPending = false; catalogDirty = false; },
+      silent: true
+    });
+  }
 
   W.seg = (f) => {
     const btns = [];
@@ -1098,7 +1142,7 @@
         if (err === "unsupported") unsupported[o.key] = true;
       }
       if (o.fail) o.fail();
-      if (!quiet) toast((o.label ? o.label + ": " : "") + (ERR[err] || "Failed (" + err + ")"), "err");
+      if (!quiet && !o.silent) toast((o.label ? o.label + ": " : "") + (ERR[err] || "Failed (" + err + ")"), "err");
     } else {
       // 成功：先把值写入本地 config，随后设备推送的 config 帧再覆盖为真值。
       if (o.key && has(optimistic, o.key) && !keyBusy(o.key)) {
@@ -1130,6 +1174,7 @@
     switch (m.t) {
       case "hello":
         hello = m;
+        gnssCatalog = null;
         caps = m.caps || {};
         cellularCaps = {};
         unlocked = !!m.factory;
@@ -1144,12 +1189,14 @@
           caps = { ...caps, ...cellularCaps };
         } else {
           caps = { ...(m.caps || {}), ...cellularCaps };
+          refreshGnssCatalog();
         }
         Object.keys(unsupported).forEach((key) => delete unsupported[key]);
         break;
       case "config":
         config = m;
         configured = true;
+        refreshGnssCatalog();
         Object.keys(optimistic).forEach((k) => { if (!keyBusy(k)) delete optimistic[k]; });
         break;
       case "status":
@@ -1168,7 +1215,7 @@
         clearTimeout(ackTimer);
         const r = inflight;
         inflight = null;
-        settle(r, m.ok ? null : (m.err || "failed"));
+        settle(r, m.ok ? null : (m.err || "failed"), false, m);
         pump();
         return;
       }

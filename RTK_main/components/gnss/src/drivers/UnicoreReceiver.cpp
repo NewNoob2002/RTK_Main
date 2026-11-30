@@ -15,6 +15,7 @@
 #include "../DriverInstances.hpp" // 单例声明（保证定义与 extern 声明一致）
 #include "../FrameTag.hpp"
 #include "UnicoreKeys.hpp"
+#include "../CatalogEntries.hpp"
 
 namespace gnss {
 namespace {
@@ -32,6 +33,76 @@ constexpr std::array<const demux::Decoder *, 2> kDecoders{&unicore::kResponseDec
 constexpr std::array<const char *, kOutputMsgCount> kOutputNames = {
     "GPGGA", "SATSINFOA", "HEADINGA", "GPGST", "GPRMC", "GPGSA", "GPGSV",
 };
+
+constexpr std::array<uint16_t, 10U> kTimed{0U,    50U,   100U,  200U,  500U,
+                                           1000U, 2000U, 3000U, 5000U, 10000U};
+constexpr std::array<uint16_t, 8U> kCmTimed{0U, 100U, 200U, 500U, 1000U, 2000U, 3000U, 5000U};
+constexpr std::array<uint16_t, 6U> kWholeSeconds{0U, 1000U, 2000U, 3000U, 5000U, 10000U};
+constexpr std::array<uint16_t, 4U> kBestPosPeriods{0U, 500U, 1000U, 2000U};
+constexpr uint8_t kAppNmea = kSinkApp | kSinkLog | kSinkInternal;
+constexpr uint8_t kAppLog = kSinkApp | kSinkLog;
+
+/** @brief 生成家族目录，双天线与 CM680 取各自已确认的行。 @param ModelType: 型号。 @retval 静态目录。 */
+template <Model ModelType> constexpr auto unicoreCatalog() noexcept
+{
+    constexpr bool kCm = ModelType == Model::kCm680;
+    constexpr bool kHeading = ModelType == Model::kUm982;
+    constexpr size_t kCmCatalogSize = 20U;
+    constexpr uint16_t kHalfSecond = 500U;
+    constexpr uint16_t kOneSecond = 1000U;
+    std::array<MsgDesc, kCmCatalogSize + (kCm ? 0U : 1U) + (kHeading ? 1U : 0U)> rows{};
+    size_t i = 0U;
+    using detail::nmeaMsg;
+    const auto timed =
+        kCm ? std::span<const uint16_t>{kCmTimed} : std::span<const uint16_t>{kTimed};
+    rows[i++] =
+        nmeaMsg(outputMsgId(OutputMsg::kGga), "GGA", kHalfSecond, timed, OutputMsg::kGga, kAppNmea);
+    rows[i++] =
+        nmeaMsg(outputMsgId(OutputMsg::kGst), "GST", kHalfSecond, timed, OutputMsg::kGst, kAppNmea);
+    rows[i++] =
+        nmeaMsg(outputMsgId(OutputMsg::kRmc), "RMC", kHalfSecond, timed, OutputMsg::kRmc, kAppNmea);
+    rows[i++] =
+        nmeaMsg(outputMsgId(OutputMsg::kGsa), "GSA", kHalfSecond,
+                kCm ? std::span<const uint16_t>{kWholeSeconds} : timed, OutputMsg::kGsa, kAppNmea);
+    rows[i++] = nmeaMsg(outputMsgId(OutputMsg::kGsv), "GSV", kOneSecond, kWholeSeconds,
+                        OutputMsg::kGsv, kAppNmea);
+    rows[i++] = nmeaMsg(kGllId, "GLL", 0U, kWholeSeconds);
+    rows[i++] = nmeaMsg(kVtgId, "VTG", 0U, kWholeSeconds);
+    rows[i++] = nmeaMsg(kZdaId, "ZDA", 0U, kWholeSeconds);
+    rows[i++] = {kBestPosId,      "BESTPOSB", MsgClass::kBinary, kHalfSecond,
+                 kBestPosPeriods, 4096U,      OutputMsg::kNone,  kSinkInternal};
+    if constexpr (!kCm) {
+        rows[i++] = {outputMsgId(OutputMsg::kSatsInfo),
+                     "SATSINFOA",
+                     MsgClass::kAsciiLog,
+                     0U,
+                     kWholeSeconds,
+                     4096U,
+                     OutputMsg::kSatsInfo,
+                     kAppLog};
+    }
+    if constexpr (kHeading) {
+        rows[i++] = {outputMsgId(OutputMsg::kHeading),
+                     "HEADINGA",
+                     MsgClass::kAsciiLog,
+                     0U,
+                     kWholeSeconds,
+                     1024U,
+                     OutputMsg::kHeading,
+                     kAppLog};
+    }
+    for (const auto &desc :
+         {detail::kRtcm1005, detail::kRtcm1006, detail::kRtcm1033, detail::kRtcm1074,
+          detail::kRtcm1084, detail::kRtcm1094, detail::kRtcm1124, detail::kRtcm1077,
+          detail::kRtcm1087, detail::kRtcm1097, detail::kRtcm1127}) {
+        rows[i++] = desc;
+    }
+    return rows;
+}
+
+constexpr auto kUm980Catalog = unicoreCatalog<Model::kUm980>();
+constexpr auto kUm982Catalog = unicoreCatalog<Model::kUm982>();
+constexpr auto kCm680Catalog = unicoreCatalog<Model::kCm680>();
 
 /**
  * @brief 把型号与固件版本写进探测结果（固件文本截断到 kVersionLen-1）。
@@ -271,21 +342,51 @@ size_t UnicoreReceiver::frameTag(const demux::Decoder &dec, std::span<const uint
     return Receiver::frameTag(dec, frame, out);
 }
 
-uint32_t UnicoreReceiver::outputMask(Model model) const noexcept
+std::span<const uint8_t> UnicoreReceiver::navRatesHz(Model model) const noexcept
 {
-    constexpr uint32_t kSatsInfoBit = 1U << static_cast<uint32_t>(OutputMsg::kSatsInfo);
-    constexpr uint32_t kHeadingBit = 1U << static_cast<uint32_t>(OutputMsg::kHeading);
-    constexpr uint32_t kGstBit = 1U << static_cast<uint32_t>(OutputMsg::kGst);
-    // P2 实测 CM680 支持 GPGST；卫星信息沿用基类的 GSV。
-    uint32_t mask = Receiver::outputMask(model) | kGstBit;
-    if (model != Model::kCm680) {
-        mask |= kSatsInfoBit;
+    static constexpr std::array<uint8_t, 5U> kRates{1U, 2U, 5U, 10U, 20U};
+    return (caps(model) & cap::kRate20Hz) != 0U ? std::span<const uint8_t>{kRates}
+                                                : std::span<const uint8_t>{};
+}
+
+std::span<const MsgDesc> UnicoreReceiver::catalog(Model model) const noexcept
+{
+    if (model == Model::kCm680) {
+        return kCm680Catalog;
     }
-    // 经虚函数问能力：Um982Receiver 覆盖 caps() 后这里自动带上 HEADINGA。
     if ((caps(model) & cap::kHeading) != 0U) {
-        mask |= kHeadingBit; // 仅双天线型号（UM982）有 HEADINGA
+        return kUm982Catalog;
     }
-    return mask;
+    return kUm980Catalog;
+}
+
+fw::Status UnicoreReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
+                                               const OutputPlan &plan, CmdBuf &out) const noexcept
+{
+    if (desc.id <= kOutputMsgCount) {
+        return Receiver::buildCatalogOutput(desc, periodMs, model, plan, out);
+    }
+    if (desc.id == kBestPosId && model == Model::kCm680) {
+        // CM680 的 OEM LOG 命令与普通 NMEA 语法不同。
+        out.clear();
+        const bool ok = periodMs == 0U
+                            ? cmdUnlogMsg(out, desc.name, plan.port)
+                            : out.append("LOG COM") && ascii::appendUint(out, plan.port) &&
+                                  out.append(" BESTPOSB ONTIME ") &&
+                                  ascii::appendPeriod(out, periodMs) && out.append("\r\n");
+        return ok ? fw::Status::kOk : fw::Status::kInvalidArg;
+    }
+    std::string_view name = desc.name;
+    if (desc.cls == MsgClass::kNmea) {
+        constexpr std::array<std::string_view, 3U> kNames{"GPGLL", "GPVTG", "GPZDA"};
+        if (desc.id < kGllId || desc.id > kZdaId) {
+            return fw::Status::kNotSupported;
+        }
+        name = kNames[desc.id - kGllId];
+    }
+    const bool ok = periodMs == 0U ? cmdUnlogMsg(out, name, plan.port)
+                                   : cmdLogMsg(out, name, plan.port, periodMs);
+    return ok ? fw::Status::kOk : fw::Status::kInvalidArg;
 }
 
 /**
@@ -357,30 +458,6 @@ std::span<const uint8_t> Cm680Receiver::navRatesHz(Model model) const noexcept
 {
     static constexpr std::array<uint8_t, 4U> kRates{1U, 2U, 5U, 10U};
     return model == Model::kCm680 ? std::span<const uint8_t>{kRates} : std::span<const uint8_t>{};
-}
-
-/** @brief 返回 CM680 已确认的周期。 @param msg: 报文。 @param model: 型号。 @retval 毫秒周期集合。 */
-std::span<const uint16_t> Cm680Receiver::outputPeriodsMs(OutputMsg msg, Model model) const noexcept
-{
-    static constexpr std::array<uint16_t, 5U> kTimed{0U, 100U, 200U, 500U, 1000U};
-    static constexpr std::array<uint16_t, 2U> kSecond{0U, 1000U};
-    // V1.2.8 §6.2 给出 GSV 1 s，ADR-0018 §1 记录 5 s 实测。
-    static constexpr std::array<uint16_t, 3U> kGsv{0U, 1000U, 5000U};
-    if (model != Model::kCm680) {
-        return {};
-    }
-    switch (msg) {
-    case OutputMsg::kGga:
-    case OutputMsg::kGst:
-    case OutputMsg::kRmc:
-        return kTimed;
-    case OutputMsg::kGsa:
-        return kSecond;
-    case OutputMsg::kGsv:
-        return kGsv;
-    default:
-        return {};
-    }
 }
 
 Family Cm680Receiver::family() const noexcept

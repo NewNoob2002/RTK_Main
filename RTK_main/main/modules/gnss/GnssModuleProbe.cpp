@@ -33,7 +33,6 @@
 
 namespace app {
 namespace {
-constexpr uint32_t kMsPerSecond = 1000U;
 constexpr uint8_t kConstBitGpsRequired = 1U << 7U;
 constexpr uint32_t kUbloxConfigTimeoutMs = 500U;
 constexpr uint32_t kUbloxUart1BaudKey = 0x40520001U;
@@ -237,30 +236,27 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     }
     fw::Result saveRes = fw::Result::kIoError;
     if (landed && (stats.failedMask == 0U)) {
-        if (pending_apply_ == PendingApply::kRate) {
-            saveRes = persistRateWithOut(pending_prev_rate_, pending_rate_out_aligned_);
-            if (fw::isOk(saveRes) && pending_rate_out_aligned_) {
-                ctx().data.gnssOutCfg.write(out_cfg_);
-            }
-        } else {
-            saveRes = ctx().storage.saveKeys(
-                std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kOutKeyIndex, 1U>());
-        }
+        const auto keys = std::span{gnss_store::kConfigKeys};
+        saveRes = pending_apply_ == PendingApply::kRate
+                      ? ctx().storage.saveKeys(keys.subspan<gnss_store::kRateKeyIndex, 1U>())
+                      : ctx().storage.saveKeys(keys.subspan<gnss_store::kOutKeyIndex, 1U>());
     }
     if (fw::isOk(saveRes)) {
+        if (pending_apply_ == PendingApply::kOut) {
+            out_migration_pending_ = false;
+            ctx().data.gnssOutCfg.write(out_cfg_);
+        }
         last_apply_ = GnssApply::kOk;
         pending_apply_ = PendingApply::kNone;
-        pending_rate_out_aligned_ = false;
         ++apply_seq_;
     } else {
         // 有语句失败或超时：NVS 保持旧值，界面与计划一起回滚到变更前；改频率回滚须重配 CFG-RATE-MEAS。
         const bool wasRate = (pending_apply_ == PendingApply::kRate);
         restorePendingApply();
-        controller().setOutputPlan(makePlan());
         if (wasRate) {
-            controller().requestReconfigure(nowMs);
+            reconfigureRate(nowMs);
         } else {
-            static_cast<void>(controller().requestOutput(controller().outputPlan(), nowMs));
+            static_cast<void>(controller().requestOutput(makePlan(true), nowMs));
         }
     }
     publishStatus(nowMs);
@@ -270,50 +266,15 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     completeSetting(applyTicketSeq_, saveRes);
 }
 
-fw::Result GnssModule::persistRateWithOut(uint8_t prevRate, bool outAligned) noexcept
-{
-    const auto kRateKeys =
-        std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kRateKeyIndex, 1U>();
-    fw::Result res = ctx().storage.saveKeys(kRateKeys);
-    if (!fw::isOk(res) || !outAligned) {
-        if (!fw::isOk(res)) {
-            ensureRoverCfg().rateHz = prevRate;
-        }
-        return res;
-    }
-    res = ctx().storage.saveKeys(
-        std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kOutKeyIndex, 1U>());
-    if (fw::isOk(res)) {
-        return res;
-    }
-    // out 写失败而 rate 已落盘：把旧 rate 写回，避免 NVS 留下“新 rate + 旧 out”。
-    const uint8_t newRate = ensureRoverCfg().rateHz;
-    ensureRoverCfg().rateHz = prevRate;
-    const fw::Result comp = ctx().storage.saveKeys(kRateKeys);
-    if (!fw::isOk(comp)) {
-        FW_LOGE(fw::TraceCat::kGnss,
-                "<cfg> rate %u->%u: out save failed (%s), rate compensation failed (%s); "
-                "boot will realign F9P output",
-                static_cast<unsigned>(prevRate), static_cast<unsigned>(newRate), fw::toString(res),
-                fw::toString(comp));
-    }
-    return res;
-}
-
 void GnssModule::restorePendingApply() noexcept
 {
     if (pending_apply_ == PendingApply::kOut) {
-        out_cfg_ = pending_prev_out_;
-        ctx().data.gnssOutCfg.write(out_cfg_);
+        // Slot 在回执与写盘都成功后才更新，仍保存已确认的覆盖表。
+        out_cfg_ = ctx().data.gnssOutCfg.read();
     } else {
         ensureRoverCfg().rateHz = pending_prev_rate_;
-        if (pending_rate_out_aligned_) {
-            out_cfg_ = pending_prev_out_;
-            ctx().data.gnssOutCfg.write(out_cfg_);
-        }
     }
     pending_apply_ = PendingApply::kNone;
-    pending_rate_out_aligned_ = false;
     apply_deferred_ = false;
     pending_seq_ = 0U;
     pending_deadline_ms_ = 0U;
@@ -411,17 +372,6 @@ void GnssModule::publishCaps() noexcept
                 caps.navRatesHz[caps.navRateCount++] = rate;
             }
         }
-        constexpr std::array kMessages{::gnss::OutputMsg::kGga, ::gnss::OutputMsg::kGsa,
-                                       ::gnss::OutputMsg::kGsv, ::gnss::OutputMsg::kGst,
-                                       ::gnss::OutputMsg::kRmc};
-        const uint32_t minPeriod = kMsPerSecond / std::max(caps.navRateHz, uint8_t{1U});
-        for (size_t i = 0U; i < kMessages.size(); ++i) {
-            const bool gsvDisabled =
-                kMessages[i] == ::gnss::OutputMsg::kGsv && !ensureRoverCfg().gsv;
-            fillOutputPeriodDomain(model, caps.navRateHz, minPeriod, gsvDisabled,
-                                   receiver.outputPeriodsMs(kMessages[i], model),
-                                   caps.outPeriods[i]);
-        }
         caps.pppSupported = ::gnss::supportsPpp(model);
         caps.constMask = computeConstMask(model);
     }
@@ -450,11 +400,8 @@ void GnssModule::restoreSettingsForModel() noexcept
     const auto model = controller().detected().probe.model;
     const auto &receiver = controller().receiver();
     const auto rates = receiver.navRatesHz(model);
-    if (rates.empty()) {
-        return;
-    }
     auto &rate = ensureRoverCfg().rateHz;
-    if (std::ranges::find(rates, rate) == rates.end()) {
+    if (!rates.empty() && std::ranges::find(rates, rate) == rates.end()) {
         const auto upper = std::ranges::upper_bound(rates, rate);
         const auto restored = upper == rates.begin() ? rates.front() : *(upper - 1);
         FW_LOGW(fw::TraceCat::kGnss, "<cfg> restored GNSS rate %u as %u Hz",
@@ -462,213 +409,34 @@ void GnssModule::restoreSettingsForModel() noexcept
         rate = restored;
         persistRestoredRate();
     }
-    if (restoredSettings_) {
-        return;
-    }
-    restoredSettings_ = true;
-
-    restoreOutputPeriods();
-}
-
-::gnss::OutputMsg GnssModule::outputCapabilityMsg(::gnss::OutputMsg msg) noexcept
-{
-    constexpr uint32_t kSatsInfoBit = 1U << static_cast<uint8_t>(::gnss::OutputMsg::kSatsInfo);
-    const auto model = controller().detected().probe.model;
-    if (msg == ::gnss::OutputMsg::kSatsInfo &&
-        (controller().receiver().outputMask(model) & kSatsInfoBit) == 0U) {
-        return ::gnss::OutputMsg::kGsv;
-    }
-    return msg;
-}
-
-bool GnssModule::isF9pPeriodValid(uint32_t periodMs, uint8_t rateHz) noexcept
-{
-    constexpr uint32_t kMaxEpochs = 255U;
-    if (periodMs == 0U) {
-        return true;
-    }
-    const uint32_t hz = (rateHz == 0U) ? 1U : static_cast<uint32_t>(rateHz);
-    if ((kMsPerSecond % hz) != 0U) {
-        return false;
-    }
-    const uint32_t navPeriod = kMsPerSecond / hz;
-    return (periodMs >= navPeriod) && ((periodMs % navPeriod) == 0U) &&
-           ((periodMs / navPeriod) <= kMaxEpochs);
-}
-
-uint16_t GnssModule::alignF9pPeriodMs(std::span<const uint16_t> periods, uint32_t periodMs,
-                                      uint8_t rateHz) noexcept
-{
-    if (periodMs == 0U) {
-        return 0U;
-    }
-    uint16_t lastValid = 0U;
-    for (const uint16_t candidate : periods) {
-        if ((candidate == 0U) || !isF9pPeriodValid(candidate, rateHz)) {
-            continue;
-        }
-        lastValid = candidate;
-        if (candidate >= periodMs) {
-            return candidate;
+    if (out_migration_pending_ && !ctx().bootConfig.safeDefaults && ctx().bootConfig.userNvsReady) {
+        const auto saved = ctx().storage.saveKeys(
+            std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kOutKeyIndex, 1U>());
+        if (fw::isOk(saved)) {
+            out_migration_pending_ = false;
+        } else {
+            FW_LOGW(fw::TraceCat::kGnss, "<cfg> GNSS output v1 migration write failed (%s)",
+                    fw::toString(saved));
         }
     }
-    return lastValid;
 }
 
-bool GnssModule::alignF9pOutputConfig(uint8_t rateHz) noexcept
+/** @brief 生成当前接收机的报文计划。 @param updateRtcm: 同时更新已运行基站的 RTCM。 @retval 目录默认值合并用户周期后的计划。 @note 仅 kIo。 */
+::gnss::OutputPlan GnssModule::makePlan(bool updateRtcm) noexcept
 {
     const auto model = controller().detected().probe.model;
-    const auto &receiver = controller().receiver();
-    bool changed = false;
-    for (size_t i = 0U; i < data::kGnssAppMsgCount; ++i) {
-        if ((out_cfg_.mask & (1U << i)) == 0U || data::followsFixRate(out_cfg_, i)) {
-            continue;
-        }
-        // App 语句下标与 OutputMsg 的前缀一致。
-        const auto msg = outputCapabilityMsg(static_cast<::gnss::OutputMsg>(i));
-        const auto periods = receiver.outputPeriodsMs(msg, model);
-        if (periods.empty()) {
-            continue;
-        }
-        const uint32_t period =
-            core::services::GnssService::intervalToPeriodMs(out_cfg_.intervals[i]);
-        const uint16_t aligned = alignF9pPeriodMs(periods, period, rateHz);
-        if (aligned == period) {
-            continue;
-        }
-        int8_t interval = 0;
-        if (!settings::periodMsToInterval(static_cast<int32_t>(aligned), interval)) {
-            interval = 0;
-        }
-        if (fw::isOk(out_cfg_.applyInterval(i, interval))) {
-            changed = true;
-            FW_LOGW(fw::TraceCat::kGnss, "<cfg> aligned F9P output[%u] from %lu to %lu ms",
-                    static_cast<unsigned>(i), static_cast<unsigned long>(period),
-                    static_cast<unsigned long>(
-                        core::services::GnssService::intervalToPeriodMs(interval)));
-        }
-    }
-    return changed;
-}
-
-void GnssModule::fillOutputPeriodDomain(::gnss::Model model, uint8_t navRateHz, uint32_t minPeriod,
-                                        bool gsvDisabled, std::span<const uint16_t> periods,
-                                        settings::PeriodDomain &domain) noexcept
-{
-    for (const auto period : periods) {
-        const bool allowed =
-            (period == 0U) ||
-            (!gsvDisabled && (model == ::gnss::Model::kZedF9p ? isF9pPeriodValid(period, navRateHz)
-                                                              : (period >= minPeriod)));
-        if (allowed && (domain.count < domain.values.size())) {
-            domain.values[domain.count++] = period;
-        }
-    }
-    domain.supported = domain.count != 0U;
-}
-
-void GnssModule::persistAlignedF9pOutput() noexcept
-{
-    if (ctx().bootConfig.safeDefaults || !ctx().bootConfig.userNvsReady) {
-        return;
-    }
-    const fw::Result saveRes = ctx().storage.saveKeys(
-        std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kOutKeyIndex, 1U>());
-    if (fw::isOk(saveRes)) {
-        ctx().data.configRev.fetch_add(1U, std::memory_order_release);
-    } else {
-        FW_LOGW(fw::TraceCat::kGnss, "<cfg> persist aligned F9P output failed (%s)",
-                fw::toString(saveRes));
-    }
-}
-
-void GnssModule::restoreLegacyOutputPeriods() noexcept
-{
-    const auto model = controller().detected().probe.model;
-    const auto &receiver = controller().receiver();
-    for (size_t i = 0U; i < data::kGnssAppMsgCount; ++i) {
-        if ((out_cfg_.mask & (1U << i)) == 0U || data::followsFixRate(out_cfg_, i)) {
-            continue;
-        }
-        // App 语句下标与 OutputMsg 的前缀一致。
-        const auto msg = outputCapabilityMsg(static_cast<::gnss::OutputMsg>(i));
-        const auto periods = receiver.outputPeriodsMs(msg, model);
-        const uint32_t period =
-            core::services::GnssService::intervalToPeriodMs(out_cfg_.intervals[i]);
-        const auto slower = std::ranges::lower_bound(periods, period);
-        if (periods.empty() || (slower != periods.end() && *slower == period)) {
-            continue;
-        }
-        const uint16_t restored = slower == periods.end() ? periods.back() : *slower;
-        int8_t interval = 0;
-        // 驱动能力表里的值应能由输出配置编码。若未来添加不可编码值，回到关闭。
-        if (!settings::periodMsToInterval(static_cast<int32_t>(restored), interval)) {
-            interval = 0;
-        }
-        if (fw::isOk(out_cfg_.applyInterval(i, interval))) {
-            FW_LOGW(fw::TraceCat::kGnss, "<cfg> restored GNSS output[%u] from %lu to %lu ms",
-                    static_cast<unsigned>(i), static_cast<unsigned long>(period),
-                    static_cast<unsigned long>(
-                        core::services::GnssService::intervalToPeriodMs(interval)));
-        }
-    }
-    ctx().data.gnssOutCfg.write(out_cfg_);
-}
-
-void GnssModule::restoreOutputPeriods() noexcept
-{
-    if (controller().detected().probe.model == ::gnss::Model::kZedF9p) {
-        const bool changed = alignF9pOutputConfig(ensureRoverCfg().rateHz);
-        ctx().data.gnssOutCfg.write(out_cfg_);
-        if (changed) {
-            persistAlignedF9pOutput();
-        }
-        return;
-    }
-    restoreLegacyOutputPeriods();
-}
-
-::gnss::OutputPlan GnssModule::makePlan() noexcept
-{
-    uint8_t rateHz = 0U;
-    bool gsv = false;
-    if (rover_cfg_.has_value()) {
-        rateHz = rover_cfg_->rateHz;
-        gsv = rover_cfg_->gsv;
-    }
-    const uint32_t caps = controller().detected().caps;
-    auto plan = data::makeOutputPlan(out_cfg_, rateHz, gsv, board::gnssReceiverPort(), caps);
-    const auto model = controller().detected().probe.model;
-    if (model == ::gnss::Model::kCm680) {
-        const uint32_t minPeriod = kMsPerSecond / plan.rateHz;
-        for (auto &period : plan.periodMs) {
-            if (period != 0U) {
-                period = std::max(period, minPeriod);
-            }
-        }
-        constexpr auto kGsa = static_cast<size_t>(::gnss::OutputMsg::kGsa);
-        // 自适应 GSA 的默认规则是 1 Hz。显式值仍由驱动校验。
-        if (plan.periodMs[kGsa] != 0U && data::followsFixRate(out_cfg_, kGsa)) {
-            plan.periodMs[kGsa] = kMsPerSecond;
-        }
-    } else if (model == ::gnss::Model::kZedF9p) {
-        const auto &receiver = controller().receiver();
-        constexpr auto kGsa = static_cast<size_t>(::gnss::OutputMsg::kGsa);
-        // 自适应 GSA 默认按 1 Hz 输出，避免高频下多系统 GSA 泛洪 SPP。
-        if (plan.periodMs[kGsa] != 0U && data::followsFixRate(out_cfg_, kGsa)) {
-            plan.periodMs[kGsa] = kMsPerSecond;
-        }
-        for (size_t i = 0U; i < plan.periodMs.size(); ++i) {
-            if (plan.periodMs[i] == 0U) {
+    const auto &rover = ensureRoverCfg();
+    auto plan = data::makeOutputPlan(out_cfg_, model, rover.rateHz, board::gnssReceiverPort());
+    if (updateRtcm && work_mode_.has_value() && work_mode_->shouldForwardRtcm()) {
+        const auto periods = catalogBaseConfig().toPeriodsMs();
+        for (const auto &desc : data::outputCatalog(model)) {
+            if (desc.cls != ::gnss::MsgClass::kRtcm) {
                 continue;
             }
-            // 下标与 OutputMsg 一致（0..kOutputMsgCount-1）。
-            const auto msg = outputCapabilityMsg(static_cast<::gnss::OutputMsg>(i));
-            const auto periods = receiver.outputPeriodsMs(msg, model);
-            if (periods.empty()) {
-                continue;
-            }
-            plan.periodMs[i] = alignF9pPeriodMs(periods, plan.periodMs[i], plan.rateHz);
+            const size_t slot = ::gnss::catalogSlot(desc.id);
+            const size_t rtcmSlot = slot - ::gnss::kCatalogNonRtcmCount;
+            plan.rtcmSlots |= static_cast<uint16_t>(1U << rtcmSlot); // 12 个基站 RTCM 槽。
+            plan.extraPeriodMs[slot - ::gnss::kOutputMsgCount] = periods[rtcmSlot];
         }
     }
     return plan;
