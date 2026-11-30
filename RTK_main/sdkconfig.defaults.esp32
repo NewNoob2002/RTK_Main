@@ -1,2 +1,7 @@
 # P2 CM680 HIL 实测每会话 SPP RX 峰值为 1181 B。
 CONFIG_RTK_BT_SPP_RX_BUF_SIZE=2048
+
+# UART ISR 放入 IRAM：写 NVS/OTA 等 Flash 操作期间 cache 关闭，ISR 若在 Flash 中会被推迟，
+# GNSS 460800 baud 下 128 B 硬件 FIFO 约 2.8 ms 即溢出（2026-11-30 室外 HIL：uart.gnss fifo_ovf=2）。
+# IDF 在该选项打开时 uart_driver_install 会自动补 ESP_INTR_FLAG_IRAM。
+CONFIG_UART_ISR_IN_IRAM=y
