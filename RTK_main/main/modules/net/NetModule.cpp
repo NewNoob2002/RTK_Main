@@ -985,7 +985,10 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     const uint8_t slot = rt.tableActive ? kTableSlot : kStreamSlot;
     const bool error = rt.ntrip.state() == cellular::NtripState::kError;
     // openConn 仅接受 Idle；已登记的在途打开或 L1 退避由 FSM 继续推进。
-    if ((rt.ntripSlot == kNoNtripSlot || error) && cfg.host[0] != '\0' &&
+    // kConnecting 也允许补登记：低电/配网停机时 FSM 会把待开槽静默回收为 Idle（N3 复审 R4）；
+    // openConn 只接受 Idle，对在途打开/退避无副作用。
+    const bool connecting = rt.ntrip.state() == cellular::NtripState::kConnecting;
+    if ((rt.ntripSlot == kNoNtripSlot || error || connecting) && cfg.host[0] != '\0' &&
         (rt.tableActive || wantStream) && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port)) {
         rt.ntrip.connect(rt.tableActive, false, nowMs);
         rt.ntripSlot = slot;
@@ -996,7 +999,8 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     }
     static_cast<void>(rt.ntrip.expire(nowMs));
     if (rt.ntrip.state() == cellular::NtripState::kError) {
-        if (!rt.ntrip.retry()) {
+        // 拉表不受串流认证失败上限约束，由 pollTable 结算（复审 R10）。
+        if (!rt.tableActive && !rt.ntrip.retry()) {
             static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
             rt.ntripSlot = kNoNtripSlot;
         } else if (rt.fsm.connOpen(rt.ntripSlot)) {

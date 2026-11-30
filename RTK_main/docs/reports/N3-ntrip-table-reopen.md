@@ -81,3 +81,22 @@
 **NOT_RUN**。调度方在 P2 完成连续五次拉表后每次 10 s 内恢复、无 L2、Nav App 源表刷新，以及现场 `last_err` 与 `remain_ms` 检查。工作树内的验证使用本地主机和目标编译，未上板、未执行 OTA、未连接串口。原始 HIL 日志缺少 QIOPEN 的结果码，现场 204 s 停顿的触发顺序仍待新日志确认。
 
 N3-FINISHED
+
+## Neon 复审修复（调度方）
+
+复审见 `builds/n3-neon-review.md`，调度方逐条核实后修复：
+
+| 编号 | 处理 |
+|---|---|
+| R1 | 主动关闭且远端 FIN、recv 未读时仍发 QICLOSE；`wantClose` 下 QIRD 收尾不再走 `connLost`。拉表结束不再记一次 L1。 |
+| R2 | 主动 QICLOSE 失败保留 `closeFirst`，下次打开前重试 QICLOSE。 |
+| R3 | 已取消（`wantClose`）的打开失败不计 `fails`、不进 L1/L2，转 kWantOpen + closeFirst 由下一轮 QICLOSE 收尾。 |
+| R4 | `pollNtrip` 在 NTRIP kConnecting 且槽位被 FSM 静默回收为 Idle 时允许重新登记 `openConn`。 |
+| R5 | 新增 `closeNotify`：仅 kOpen 槽位的主动关闭完成后通知 `onClosed`，避免重复通知。 |
+| R6 | QISEND 失败先记诊断再回调 `onSendDone`。 |
+| R7 | `recordConnIssue` 同槽同原因 1 s 内只上报一次日志，快照与计数照常更新。 |
+| R8 | `notifyAllClosed` 清零各槽 `fails`。 |
+| R10 | 主动关闭路径清 `dueMs`；拉表期间不受串流认证失败上限约束。 |
+| R9 | 新增主机用例 `testActiveCloseWithRemoteFinSkipsL1`、`testActiveCloseFailureKeepsCloseFirst`、`testCancelledOpenFailureNotCounted`；前两项在 4229d9b 上失败，修复后通过（第三项为防回归）。 |
+
+验证：`test_link_fsm` 80/80；完整门禁 46/46（`builds/n3-gates-r4.log`）。`LinkFsm.hpp` 为冻结文件，已同步 `docs/frozen.sha256`。HIL 待执行。

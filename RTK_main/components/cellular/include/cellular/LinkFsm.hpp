@@ -280,6 +280,9 @@ private:
         bool recvPending = false; // 收到 recv URC 待读
         bool wantClose = false;
         bool remoteClosed = false; // FIN 后的缓冲仍可用 QIRD 读取。
+        bool closeNotify = false;  // 本次主动 QICLOSE 完成后需回调 onClosed。
+        uint32_t lastLogMs = 0U;   // 无退避保护的诊断日志限频时间戳。
+        ConnError lastLogError = ConnError::kNone;
     };
 
     // AT 回调转发（静态函数 + this 上下文，避免 std::function）。

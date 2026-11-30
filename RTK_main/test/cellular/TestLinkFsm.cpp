@@ -54,6 +54,7 @@ struct Sim final {
     bool poweredDownUrc = true;
     int qiopenErr = 0;
     bool qiopenCmdError = false;
+    int qicloseErrors = 0;   // >0：接下来若干次 AT+QICLOSE 回 ERROR
     bool autoUrcOpen = true; // QIOPEN OK 后自动给 +QIOPEN URC
     bool chunkRx = false;    // 源表用例按 QIRD 请求切块，保留超长应答故障用例。
     std::string rxData;      // 模块侧待读数据
@@ -194,6 +195,11 @@ void handleCommand(Sim &s, const std::string &cmd)
                      100U);
         }
     } else if (cmd.rfind("AT+QICLOSE=", 0) == 0) {
+        if (s.qicloseErrors > 0) {
+            --s.qicloseErrors;
+            respondErr(s, cmd, "ERROR");
+            return;
+        }
         respondOk(s, cmd);
     } else if (cmd.rfind("AT+QIRD=", 0) == 0) {
         if (s.rxData.empty()) {
@@ -1021,6 +1027,69 @@ void testConnOpenFailureUrcBacksOffL1()
     const int close = indexOfCmd(s, "AT+QICLOSE=2");
     TEST_ASSERT_TRUE(close > indexOfCmd(s, "AT+QIOPEN=1,2,"));
     TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=1,2,", 1U) > close);
+}
+
+/** @brief 复审 R1：主动关闭时远端 FIN 与 recv 同到，仍发 QICLOSE，不记 L1、只通知一次关闭。 */
+void testActiveCloseWithRemoteFinSkipsL1()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
+    s.fsm.onUrc("+QIURC: \"recv\",0", s.now);
+    s.fsm.onUrc("+QIURC: \"closed\",0", s.now);
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 1000U);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") >= 0);
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
+    TEST_ASSERT_EQUAL_UINT8(0U, s.fsm.snapshot(s.now).conn[0U].fails);
+    size_t closed = 0U;
+    for (const auto &e : s.events) {
+        closed += (e == "closed0") ? 1U : 0U;
+    }
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(closed));
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+}
+
+/** @brief 复审 R2：主动 QICLOSE 失败后保留 closeFirst，下次打开前先再 QICLOSE。 */
+void testActiveCloseFailureKeepsCloseFirst()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
+    s.qicloseErrors = 1;
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 500U);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    const int failedClose = indexOfCmd(s, "AT+QICLOSE=0");
+    TEST_ASSERT_TRUE(failedClose >= 0);
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&] { return s.fsm.connOpen(0U); }));
+    const int retryClose = indexOfCmd(s, "AT+QICLOSE=0", 1U);
+    TEST_ASSERT_TRUE(retryClose > failedClose);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=", 1U) > retryClose);
+}
+
+/** @brief 复审 R3：调用方已取消的打开失败不计失败、不进 L1，随后先 QICLOSE 再空闲。 */
+void testCancelledOpenFailureNotCounted()
+{
+    Sim s;
+    setup(s);
+    s.qiopenErr = 563;
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return indexOfCmd(s, "AT+QIOPEN=") >= 0; }));
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 1000U);
+    TEST_ASSERT_EQUAL_UINT8(0U, s.fsm.snapshot(s.now).conn[0U].fails);
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") > indexOfCmd(s, "AT+QIOPEN="));
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    runFor(s, 3000U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
 }
 
 /** @brief 打开中收到旧关闭，随后到达的终结 ERROR 不重复计入退避。 */
@@ -1901,6 +1970,9 @@ int main()
     RUN_TEST(testClosedWhileOpeningReopensAfterOneBackoff);
     RUN_TEST(testLateOpenResultInBackoffClosesBeforeReopen);
     RUN_TEST(testBearerRecoveryClearsOpeningDeadline);
+    RUN_TEST(testActiveCloseWithRemoteFinSkipsL1);
+    RUN_TEST(testActiveCloseFailureKeepsCloseFirst);
+    RUN_TEST(testCancelledOpenFailureNotCounted);
     RUN_TEST(testConnCloseRequest);
     RUN_TEST(testApplicationRetryAndCancel);
     RUN_TEST(testShutdownNormalWithPoweredDownUrc);

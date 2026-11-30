@@ -632,6 +632,9 @@ void LinkFsm::notifyAllClosed() noexcept
         // 承载/模块级恢复后由 FSM 自动重开已登记的连接；正在关闭的直接收尾。
         conn.state = conn.wantClose ? ConnState::kIdle : ConnState::kWantOpen;
         conn.dueMs = 0U;
+        // 承载已重建，L1 计数重新起算，避免一次失败即再次 L2（复审 R8）。
+        conn.fails = 0U;
+        conn.closeNotify = false;
         conn.wantClose = false;
         conn.recvPending = false;
         conn.remoteClosed = false;
@@ -1590,9 +1593,9 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
         AtCommand cmd;
         cmd.onDone = &LinkFsm::thunkConnDone;
         cmd.ctx = this;
-        if (conn.wantClose && !(conn.remoteClosed && conn.recvPending) &&
-            ((conn.state == ConnState::kOpen) || (conn.state == ConnState::kOpening) ||
-             conn.closeFirst)) {
+        // 调用方已主动关闭：FIN 后残留数据无人消费，不再先 QIRD 排空（N3 复审 R1）。
+        if (conn.wantClose && ((conn.state == ConnState::kOpen) ||
+                               (conn.state == ConnState::kOpening) || conn.closeFirst)) {
             w.str("AT+QICLOSE=");
             w.num(id);
             cmd.text = w.view();
@@ -1601,6 +1604,8 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
                 connBusy_ = true;
                 connOp_ = ConnOp::kClose;
                 connOpId_ = id;
+                // 仅 kOpen 槽位需要 onClosed；kBackoff 已由 connLost 通知，kOpening 从未打开（复审 R5）。
+                conn.closeNotify = (conn.state == ConnState::kOpen);
                 conn.state = ConnState::kClosing;
                 return;
             }
@@ -1706,6 +1711,10 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
             break;
         }
         conn.recvPending = false;
+        if (conn.wantClose) {
+            // QIRD 在途时调用方已 closeConn：交给下一轮 pollConns 直接 QICLOSE，不计故障（复审 R1）。
+            break;
+        }
         if (conn.remoteClosed) {
             connLost(id, rsp.nowMs, "QIRD", ok ? ConnError::kRemoteClosed : ConnError::kCmdError,
                      rsp.errorCode);
@@ -1717,11 +1726,12 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
         }
         break;
     case ConnOp::kSend:
-        if (events_.onSendDone != nullptr) {
-            events_.onSendDone(events_.ctx, id, ok);
-        }
+        // 先记录模块错误码，再让上层 retryConn；避免 L2 清零 fails 后日志自相矛盾（复审 R6）。
         if (!ok) {
             recordConnIssue(id, rsp.nowMs, "QISEND", ConnError::kCmdError, rsp.errorCode);
+        }
+        if (events_.onSendDone != nullptr) {
+            events_.onSendDone(events_.ctx, id, ok);
         }
         break;
     case ConnOp::kNone:
@@ -1754,16 +1764,20 @@ void LinkFsm::onConnCloseDone(uint8_t id, const AtResponse &rsp, bool beforeReop
         if (conn.wantClose) {
             conn.state = ConnState::kIdle;
             conn.wantClose = false;
+            conn.dueMs = 0U;
         }
         return;
     }
-    const bool alreadyNotified = conn.remoteClosed && conn.closeFirst;
+    const bool notify = conn.closeNotify;
     conn.state = ConnState::kIdle;
     conn.wantClose = false;
     conn.recvPending = false;
-    conn.closeFirst = false;
+    // QICLOSE 未确认时模块侧可能仍占用该 socket，下次 openConn 先清理（复审 R2）。
+    conn.closeFirst = !ok;
     conn.remoteClosed = false;
-    if (!alreadyNotified && events_.onClosed != nullptr) {
+    conn.closeNotify = false;
+    conn.dueMs = 0U;
+    if (notify && events_.onClosed != nullptr) {
         events_.onClosed(events_.ctx, id);
     }
 }
@@ -1787,8 +1801,14 @@ void LinkFsm::recordConnIssue(uint8_t id, uint32_t nowMs, const char *op, ConnEr
         slot.droppedOpenResults < std::numeric_limits<uint16_t>::max()) {
         ++slot.droppedOpenResults;
     }
-    if (events_.onIssue != nullptr) {
-        const Conn &conn = conns_[id];
+    Conn &conn = conns_[id];
+    // 同槽同原因 1 s 内只上报一次；快照与计数仍每次更新（复审 R7：迟到 QIOPEN、QIRD 错误无退避保护）。
+    const bool repeat = (conn.lastLogError == error) && !reached(nowMs, conn.lastLogMs + 1000U);
+    if (!repeat) {
+        conn.lastLogError = error;
+        conn.lastLogMs = nowMs;
+    }
+    if (!repeat && (events_.onIssue != nullptr)) {
         slot.state = static_cast<uint8_t>(conn.state); // ConnState 的底层类型为 uint8_t。
         slot.fails = conn.fails;
         slot.backoffRemainingMs =
@@ -1810,10 +1830,19 @@ void LinkFsm::connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError e
                          int32_t code) noexcept
 {
     Conn &conn = conns_[id];
+    const bool wasOpening = (conn.state == ConnState::kOpening);
+    if (wasOpening && conn.wantClose) {
+        // 调用方已取消的打开：不计失败、不升级 L1/L2，下一轮 pollConns 先 QICLOSE（复审 R3）。
+        conn.closeFirst = true;
+        conn.recvPending = false;
+        conn.state = ConnState::kWantOpen;
+        conn.dueMs = 0U;
+        recordConnIssue(id, nowMs, op, error, code);
+        return;
+    }
     if (conn.fails < std::numeric_limits<uint8_t>::max()) {
         ++conn.fails;
     }
-    const bool wasOpening = (conn.state == ConnState::kOpening);
     if (wasOpening) {
         conn.closeFirst = true;
     }
