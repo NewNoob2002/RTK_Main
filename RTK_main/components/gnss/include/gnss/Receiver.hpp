@@ -133,6 +133,7 @@ struct OutputPlan {
     std::array<uint32_t, kCatalogExtraCount> extraPeriodMs{};
     uint16_t rtcmSlots = 0U;     // 运行中基站需要重配的 RTCM 槽位
     bool catalogManaged = false; // 旧调用者仍可直接构造兼容计划
+    bool unlogBestPos = false;   // Controller 在此前请求过 BESTPOSB 时启用显式关闭。
 };
 
 /** @brief 把稳定 ID 映射到输出计划与应答掩码位置。 @param id: 报文 ID。 @retval 槽位或 kCatalogSlotCount。 @note 线程/ISR 安全。 */

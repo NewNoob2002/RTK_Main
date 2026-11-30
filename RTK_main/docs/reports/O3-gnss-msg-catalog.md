@@ -93,3 +93,21 @@ BootArena 台账来自基线与 O3 的 `boot_alloc_on`、`boot_alloc_trace_off` 
 4. 保持 PHONE 已连接，关闭默认推送并取消全部会话订阅。通过 `gnss status` 确认掩码为 0，连续两次 `sys bufs` 取样确认 `spp.tx.pull calls` 停止增长。重新订阅 GGA，确认首条后续原句送达，`config get gnss.out.gga` 保持原值。
 
 O3-FINISHED
+
+## Neon 复审修复
+
+复审见 `builds/o3-neon-review.md`。codex 修复中途额度用尽，调度方核对未提交 diff 后补齐并提交。
+
+| 编号 | 处理 |
+|---|---|
+| R01 | `resolveOutputPeriod` 覆盖周期慢于目标型号全部合法周期时回退到最慢合法非零周期，不再返回 0 关闭语句；补 `GnssOutputCheck` 用例。 |
+| R02 | 新增 `PendingApply::kOutRollback`：超时回滚时 Controller 仍在 kOutput，挂起到 kRunning 后再下发；补 `GnssResetCheck` 用例。 |
+| R03 | UM98x 目录 BESTPOSB 默认关闭（可选保留）；BESTPOS 解码仅 CM680 默认启用；`OutputPlan.unlogBestPos` 仅在曾请求过时下发 UNLOG。UM98x 上的 BESTPOSB 语法与二进制解码待 HIL 验证。 |
+| R06 | CM680 GSA 默认改为 1 s（CM680 只接受整秒），可写回 NVS。 |
+| R09 | `catalogSlot` 调用点（状态命令、`fillCatalogStatus`、Web、按型号恢复）增加越界保护。 |
+| R04 | 不处理：`writeBaseConfig` 置 `base_loaded_mask_` 是基站配置的预期行为，仅影响 legacy 迁移判定，HIL 时观察。 |
+| R05 | 不处理：Web 乐观更新闪烁属 UI 体验，留 O3 后续 Web 打磨。 |
+| R07 | 不处理：`kSetOut` 二进制命令沿用 v1 子集；完整 v2 表经控制台/Web 配置，后续协议扩展再议。 |
+| R08 | 记入风险：状态结构增长带来的栈峰值在 HIL 时用 `sys bufs` 栈余量确认。 |
+| R10 | 部分处理：R01/R02/R03 已补用例，其余覆盖缺口留后续。 |
+| R11 | nit，不处理（LG290P 目录未在本产品使用）。 |

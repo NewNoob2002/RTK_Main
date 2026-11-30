@@ -102,6 +102,7 @@ std::string s_f9pTxLog;
 std::array<uint8_t, 128U> s_lastF9pSatValset{};
 size_t s_lastF9pSatValsetLen = 0U;
 bool s_f9pNakGgaMsgout = false;
+bool s_f9pDropOtherMsgoutAcks = false;
 bool s_f9pNakHighPrecPort = false;
 uint16_t s_f9pLastRateMeasMs = 0U;
 unsigned s_f9pRateMeasWrites = 0U;
@@ -219,6 +220,10 @@ void handleF9pUartWrite(std::string_view bytes)
         }
         if (s_f9pNakGgaMsgout && (keyCount == 1U) && (keys[0] == 0x209100BBU)) {
             pushUbxRx(0x05U, 0x00U, kAckPayload);
+            return;
+        }
+        if (s_f9pDropOtherMsgoutAcks && keyCount == 1U && keys[0] >= 0x20910000U &&
+            keys[0] < 0x20910100U && keys[0] != 0x209100BBU) {
             return;
         }
         uint32_t val = 0U;
@@ -1565,6 +1570,17 @@ void testGnssSettingsBusAndGgaPersist()
     advance(3000U);
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
 
+    app::bindSettings(*s_context);
+    settings::Value gsa{};
+    CHECK(s_context->settings.get("gnss.out.gsa", gsa) && gsa.textView() == "1");
+    settings::Ticket gsaTicket{};
+    CHECK(s_context->settings.set("gnss.out.gsa", gsa.textView(), settings::Caller::kConsole,
+                                  gsaTicket) == settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(1000U);
+    CHECK(s_context->settings.poll(gsaTicket, result) == settings::PollState::kDone &&
+          fw::isOk(result.status));
+
     rtos::ExecutorTestAccess::bind(executor, nullptr);
     s_context->ioExecutor = nullptr;
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
@@ -1664,6 +1680,7 @@ static void bootF9pModule(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demu
     s_f9pRecordTx = false;
     s_f9pFailNextWrite = false;
     s_f9pNakGgaMsgout = false;
+    s_f9pDropOtherMsgoutAcks = false;
     s_f9pNakHighPrecPort = nakHighPrec;
     s_f9pLastRateMeasMs = 0U;
     s_f9pRateMeasWrites = 0U;
@@ -2019,6 +2036,43 @@ static size_t readOutBlob(nvs_handle_t nvs,
     return len;
 }
 
+/** @brief 输出超时时 GGA 已关闭，等待首轮结束后补发已确认计划。 */
+static void verifyF9pOutputTimeoutRollback(rtos::Executor &executor, nvs_handle_t nvs)
+{
+    constexpr auto kGga = gnss::outputMsgId(gnss::OutputMsg::kGga);
+    auto &data = s_context->data;
+    auto &service = s_context->settings;
+    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> beforeNvs{};
+    const size_t len = readOutBlob(nvs, beforeNvs);
+    const uint32_t outputSeq = data.gnssStatus.read().outputSeq;
+    const auto old = data.gnssOutCfg.read();
+    CHECK(old.period(kGga) == 500U && s_f9pLastGgaEpochs == 5U);
+
+    s_f9pDropOtherMsgoutAcks = true;
+    settings::Ticket ticket{};
+    CHECK(service.set("gnss.out.gga", "0", settings::Caller::kWeb, ticket) == settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(5100U);
+
+    fw::CommandResult result{};
+    CHECK(service.poll(ticket, result) == settings::PollState::kDone);
+    CHECK(result.status == fw::Result::kIoError);
+    CHECK(data.gnssStatus.read().state == gnss::State::kOutput);
+    CHECK(data.gnssStatus.read().outputSeq == outputSeq && s_f9pLastGgaEpochs == 0U);
+    CHECK(data.gnssOutCfg.read() == old);
+
+    s_f9pDropOtherMsgoutAcks = false;
+    // 回滚约 0.4 s 内完成；仿真无 NMEA 时约 2.5 s 后静默看门狗会重探测并再跑一轮输出，故只等 1 s。
+    advance(1000U);
+    const auto restored = data.gnssStatus.read();
+    CHECK(restored.state == gnss::State::kRunning && restored.outputSeq == outputSeq + 2U);
+    CHECK(restored.lastApply == app::GnssApply::kRestored && restored.failedMask == 0U);
+    CHECK(s_f9pLastGgaEpochs == 5U && restored.catalogPeriodMs[gnss::catalogSlot(kGga)] == 1000U);
+    std::array<uint8_t, app::data::GnssOutConfig::kBlobBytes> afterNvs{};
+    CHECK(readOutBlob(nvs, afterNvs) == len && beforeNvs == afterNvs);
+    CHECK(data.gnssOutCfg.read() == old);
+}
+
 /** @brief U2 端到端回归：F9P caps、gnss.out.gsv=0、1->5 Hz 500 ms 周期对齐应用并保留原始覆盖、频率回滚恢复 CFG-RATE-MEAS、改频不重放星座与 HPG 1.12 高精度 NAK 降级。 */
 static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> demux,
                                            std::span<uint8_t> pipe)
@@ -2150,6 +2204,8 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(s_context->data.gnssStatus.read().lastApply == app::GnssApply::kRestored);
     CHECK(s_f9pLastGsvEpochs == 4U && s_context->data.gnssOutCfg.read() == oldOutRam);
     CHECK(!oldOutRam.period(kGsv));
+
+    verifyF9pOutputTimeoutRollback(executor, nvs);
 
     rtos::ExecutorTestAccess::bind(executor, nullptr);
     s_context->ioExecutor = nullptr;

@@ -62,14 +62,15 @@ template <Model ModelType> constexpr auto unicoreCatalog() noexcept
     rows[i++] =
         nmeaMsg(outputMsgId(OutputMsg::kRmc), "RMC", kHalfSecond, timed, OutputMsg::kRmc, kAppNmea);
     rows[i++] =
-        nmeaMsg(outputMsgId(OutputMsg::kGsa), "GSA", kHalfSecond,
+        nmeaMsg(outputMsgId(OutputMsg::kGsa), "GSA", kCm ? kOneSecond : kHalfSecond,
                 kCm ? std::span<const uint16_t>{kWholeSeconds} : timed, OutputMsg::kGsa, kAppNmea);
     rows[i++] = nmeaMsg(outputMsgId(OutputMsg::kGsv), "GSV", kOneSecond, kWholeSeconds,
                         OutputMsg::kGsv, kAppNmea);
     rows[i++] = nmeaMsg(kGllId, "GLL", 0U, kWholeSeconds);
     rows[i++] = nmeaMsg(kVtgId, "VTG", 0U, kWholeSeconds);
     rows[i++] = nmeaMsg(kZdaId, "ZDA", 0U, kWholeSeconds);
-    rows[i++] = {kBestPosId,      "BESTPOSB", MsgClass::kBinary, kHalfSecond,
+    // 只有 CM680 已验证 OEM BESTPOSB 语法和二进制帧，UM98x 保留显式配置入口。
+    rows[i++] = {kBestPosId,      "BESTPOSB", MsgClass::kBinary, kCm ? kHalfSecond : uint16_t{0U},
                  kBestPosPeriods, 4096U,      OutputMsg::kNone,  kSinkInternal};
     if constexpr (!kCm) {
         rows[i++] = {outputMsgId(OutputMsg::kSatsInfo),
@@ -363,26 +364,30 @@ std::span<const MsgDesc> UnicoreReceiver::catalog(Model model) const noexcept
 fw::Status UnicoreReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
                                                const OutputPlan &plan, CmdBuf &out) const noexcept
 {
-    if (desc.id <= kOutputMsgCount) {
-        return Receiver::buildCatalogOutput(desc, periodMs, model, plan, out);
+    const auto *entry = findMsg(catalog(model), desc.id);
+    if (entry == nullptr) {
+        return fw::Status::kNotSupported;
     }
-    if (desc.id == kBestPosId && model == Model::kCm680) {
+    if (entry->id <= kOutputMsgCount) {
+        return Receiver::buildCatalogOutput(*entry, periodMs, model, plan, out);
+    }
+    if (entry->id == kBestPosId && model == Model::kCm680) {
         // CM680 的 OEM LOG 命令与普通 NMEA 语法不同。
         out.clear();
         const bool ok = periodMs == 0U
-                            ? cmdUnlogMsg(out, desc.name, plan.port)
+                            ? cmdUnlogMsg(out, entry->name, plan.port)
                             : out.append("LOG COM") && ascii::appendUint(out, plan.port) &&
                                   out.append(" BESTPOSB ONTIME ") &&
                                   ascii::appendPeriod(out, periodMs) && out.append("\r\n");
         return ok ? fw::Status::kOk : fw::Status::kInvalidArg;
     }
-    std::string_view name = desc.name;
-    if (desc.cls == MsgClass::kNmea) {
+    std::string_view name = entry->name;
+    if (entry->cls == MsgClass::kNmea) {
         constexpr std::array<std::string_view, 3U> kNames{"GPGLL", "GPVTG", "GPZDA"};
-        if (desc.id < kGllId || desc.id > kZdaId) {
+        if (entry->id < kGllId || entry->id > kZdaId) {
             return fw::Status::kNotSupported;
         }
-        name = kNames[desc.id - kGllId];
+        name = kNames[entry->id - kGllId];
     }
     const bool ok = periodMs == 0U ? cmdUnlogMsg(out, name, plan.port)
                                    : cmdLogMsg(out, name, plan.port, periodMs);

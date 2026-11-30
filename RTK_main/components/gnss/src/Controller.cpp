@@ -123,7 +123,11 @@ bool Controller::requestOutput(const OutputPlan &plan, uint32_t nowMs) noexcept
     if (state_ != State::kRunning || detected_.receiver == nullptr) {
         return false;
     }
+    constexpr size_t kBestPosSlot = catalogSlot(kBestPosId);
+    const bool bestPosWasRequested =
+        catalogPlanPeriod(plan_, kBestPosSlot) != 0U || plan_.unlogBestPos;
     plan_ = plan;
+    plan_.unlogBestPos = bestPosWasRequested && catalogPlanPeriod(plan_, kBestPosSlot) == 0U;
     state_ = State::kOutput;
     phase_ = 0;
     output_index_ = 0;

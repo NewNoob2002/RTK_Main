@@ -575,6 +575,9 @@ void GnssModule::fillCatalogStatus(GnssStatus &st, std::span<const uint32_t> bas
             continue;
         }
         const size_t slot = ::gnss::catalogSlot(desc.id);
+        if (slot >= st.catalogPeriodMs.size()) {
+            continue;
+        }
         const uint32_t bit = 1U << slot; // 目录槽位都在 0..31。
         const uint32_t period =
             (st.appliedMask & bit) != 0U ? ::gnss::catalogPlanPeriod(plan, slot) : 0U;
@@ -679,8 +682,7 @@ void GnssModule::registerDecoders(std::span<const ::gnss::Receiver *const> recei
 void GnssModule::syncBestPosDecoder() noexcept
 {
     const auto model = controller().detected().probe.model;
-    const bool enable =
-        ::gnss::findMsg(controller().receiver().catalog(model), ::gnss::kBestPosId) != nullptr;
+    const bool enable = model == ::gnss::Model::kCm680; // 目前只验证了该型号的 OEM 帧。
     if (!sink_.has_value() || enable == best_pos_decoder_active_) {
         return;
     }

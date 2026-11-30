@@ -58,7 +58,8 @@ void printGnssOutputCatalog(const GnssStatus &st) noexcept
     constexpr size_t kPeriodTextBytes = 12U;
     for (const auto &desc : catalog) {
         const uint32_t dflt = data::defaultOutputPeriod(desc, st.model, st.navRateHz);
-        const uint32_t applied = st.catalogPeriodMs[::gnss::catalogSlot(desc.id)];
+        const size_t slot = ::gnss::catalogSlot(desc.id);
+        const uint32_t applied = slot < st.catalogPeriodMs.size() ? st.catalogPeriodMs[slot] : 0U;
         std::array<char, kPeriodTextBytes> desiredBuf{};
         std::array<char, kPeriodTextBytes> defaultBuf{};
         std::array<char, kPeriodTextBytes> appliedBuf{};

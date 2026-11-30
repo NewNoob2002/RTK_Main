@@ -109,10 +109,43 @@ void testOutputPlan() noexcept
                                 gn::catalogSlot(kSats)) == 3000U);
     CHECK(fw::isOk(cfg.set(kGsv, kUseOutputDefault)));
     CHECK(!cfg.period(kGsv).has_value());
+    CHECK(gn::catalogSlot(0U) == gn::kCatalogSlotCount);
+    CHECK(gn::catalogSlot(UINT16_MAX) == gn::kCatalogSlotCount);
+    CHECK(gn::catalogIdAt(gn::kCatalogSlotCount) == 0U);
+    CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(UINT16_MAX)) == 0U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(gn::kBestPosId)) == 0U);
+    CHECK(gn::findMsg(cm, kGsa)->defaultPeriodMs == 1000U);
     uint32_t parsed = 0U;
     CHECK(parseOutputPeriod("0.050", parsed) && parsed == 50U);
     CHECK(parseOutputPeriod("default", parsed) && parsed == kUseOutputDefault);
     CHECK(!parseOutputPeriod("1.0001", parsed) && !parseOutputPeriod("129", parsed));
+}
+
+/** @brief 跨型号、历元不整除和 v1 大周期使用合法非零档，保留原始覆盖。 */
+void testOutputPeriodFallback() noexcept
+{
+    using namespace app::data;
+    namespace gn = ::gnss;
+    constexpr auto kGga = gn::outputMsgId(gn::OutputMsg::kGga);
+    constexpr auto kGsv = gn::outputMsgId(gn::OutputMsg::kGsv);
+    GnssOutConfig cfg{};
+    CHECK(fw::isOk(cfg.set(kGga, 10000U)));
+    CHECK(fw::isOk(cfg.set(kGsv, 4500U)));
+    const auto um = makeOutputPlan(cfg, gn::Model::kUm980, 2U, 2U);
+    const auto cm = makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U);
+    const auto f9p = makeOutputPlan(cfg, gn::Model::kZedF9p, 5U, 1U);
+    CHECK(gn::catalogPlanPeriod(um, gn::catalogSlot(kGga)) == 10000U);
+    CHECK(gn::catalogPlanPeriod(cm, gn::catalogSlot(kGga)) == 5000U);
+    CHECK(gn::catalogPlanPeriod(f9p, gn::catalogSlot(kGga)) == 1000U);
+    CHECK(gn::catalogPlanPeriod(f9p, gn::catalogSlot(kGsv)) == 5000U);
+    CHECK(cfg.period(kGsv) == 4500U && cfg.period(kGga) == 10000U);
+
+    const std::array<uint8_t, 8U> legacy{1U, 1U, 128U, 0U, 0U, 0U, 0U, 0U};
+    CHECK(fw::isOk(GnssOutConfig::migrate(legacy, 2U, true, cfg)));
+    const auto migrated = makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U);
+    CHECK(cfg.period(kGga) == 128000U);
+    CHECK(gn::catalogPlanPeriod(migrated, gn::catalogSlot(kGga)) == 5000U);
+    CHECK(gn::catalogPlanPeriod(migrated, gn::catalogSlot(kGsv)) == 0U);
 }
 
 /** @brief 覆盖 v1 迁移、v2 损坏及回滚旧固件的读取条件。 */
@@ -662,6 +695,7 @@ void testSaveCoalescing()
 int main()
 {
     testOutputPlan();
+    testOutputPeriodFallback();
     testOutConfigAndNvsBlob();
     testLatestCacheAndQueryCaps();
     testSubscriptionAndAppRing();

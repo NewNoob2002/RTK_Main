@@ -337,13 +337,14 @@ uint32_t resolveOutputPeriod(const GnssOutConfig &cfg, const gnss::MsgDesc &desc
     if (allowsOutputPeriod(desc, model, rateHz, request)) {
         return request;
     }
-    // 保留原始 NVS 覆盖；换型号或历元不整除时只在计划层向更慢的可用周期对齐。
-    for (const uint32_t candidate : desc.periodsMs) {
-        if (candidate >= request && isWirePeriod(desc, model, rateHz, candidate)) {
-            return candidate;
-        }
+    // 保留原始 NVS 覆盖。优先选取不快于请求的周期，超出上限时保持报文开启。
+    const auto options = outputPeriodOptions(desc, model, rateHz);
+    const auto periods = options.view();
+    const auto slower = std::ranges::lower_bound(periods, request);
+    if (slower != periods.end()) {
+        return *slower;
     }
-    return 0U;
+    return periods.empty() ? 0U : periods.back();
 }
 
 gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, gnss::Model model, uint8_t rateHz,

@@ -221,6 +221,13 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     if (pending_apply_ == PendingApply::kNone) {
         return;
     }
+    if (pending_apply_ == PendingApply::kOutRollback) {
+        if (controller().state() == ::gnss::State::kRunning &&
+            controller().requestOutput(makePlan(true), nowMs)) {
+            pending_apply_ = PendingApply::kNone;
+        }
+        return;
+    }
     if (apply_deferred_) {
         if (controller().state() == ::gnss::State::kRunning) {
             beginPendingApply(nowMs);
@@ -255,8 +262,9 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
         restorePendingApply();
         if (wasRate) {
             reconfigureRate(nowMs);
-        } else {
-            static_cast<void>(controller().requestOutput(makePlan(true), nowMs));
+        } else if (controller().state() != ::gnss::State::kRunning ||
+                   !controller().requestOutput(makePlan(true), nowMs)) {
+            pending_apply_ = PendingApply::kOutRollback;
         }
     }
     publishStatus(nowMs);
@@ -271,7 +279,7 @@ void GnssModule::restorePendingApply() noexcept
     if (pending_apply_ == PendingApply::kOut) {
         // Slot 在回执与写盘都成功后才更新，仍保存已确认的覆盖表。
         out_cfg_ = ctx().data.gnssOutCfg.read();
-    } else {
+    } else if (pending_apply_ == PendingApply::kRate) {
         ensureRoverCfg().rateHz = pending_prev_rate_;
     }
     pending_apply_ = PendingApply::kNone;
@@ -430,10 +438,11 @@ void GnssModule::restoreSettingsForModel() noexcept
     if (updateRtcm && work_mode_.has_value() && work_mode_->shouldForwardRtcm()) {
         const auto periods = catalogBaseConfig().toPeriodsMs();
         for (const auto &desc : data::outputCatalog(model)) {
-            if (desc.cls != ::gnss::MsgClass::kRtcm) {
+            const size_t slot = ::gnss::catalogSlot(desc.id);
+            if (desc.cls != ::gnss::MsgClass::kRtcm || slot < ::gnss::kCatalogNonRtcmCount ||
+                slot >= ::gnss::kCatalogSlotCount) {
                 continue;
             }
-            const size_t slot = ::gnss::catalogSlot(desc.id);
             const size_t rtcmSlot = slot - ::gnss::kCatalogNonRtcmCount;
             plan.rtcmSlots |= static_cast<uint16_t>(1U << rtcmSlot); // 12 个基站 RTCM 槽。
             plan.extraPeriodMs[slot - ::gnss::kOutputMsgCount] = periods[rtcmSlot];

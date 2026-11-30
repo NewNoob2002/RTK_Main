@@ -331,7 +331,8 @@ size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::Gnss
         }
         const auto desired = config.period(desc.id);
         const auto def = data::defaultOutputPeriod(desc, st.model, st.navRateHz);
-        const auto applied = st.catalogPeriodMs[gnss::catalogSlot(desc.id)];
+        const size_t slot = gnss::catalogSlot(desc.id);
+        const uint32_t applied = slot < st.catalogPeriodMs.size() ? st.catalogPeriodMs[slot] : 0U;
         // 配置与应用周期 <= 128000，选项位图至多 24 位，均能无损表示。
         const std::array<int32_t, 4U> row{desired ? static_cast<int32_t>(*desired) : -1,
                                           static_cast<int32_t>(def), static_cast<int32_t>(applied),

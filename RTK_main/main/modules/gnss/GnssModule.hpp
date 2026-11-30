@@ -892,6 +892,7 @@ private:
         kNone = 0,
         kOut = 1,
         kRate = 2,
+        kOutRollback = 3, // 等待旧输出计划可重新下发。
     };
     GnssSaveQueue save_queue_{};
     /** @brief 受理 PPP 开关设置命令（延迟结单）。 @param cmd: PPP 开关请求。 @param[out] result: 受理结果。 @note 仅 kIo。 */

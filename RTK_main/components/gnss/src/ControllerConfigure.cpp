@@ -300,8 +300,11 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
     const uint32_t bit = 1U << static_cast<uint32_t>(index); // 槽位均小于 32。
     const uint32_t periodMs = catalogPlanPeriod(plan, index);
     const bool rtcm = index >= kCatalogNonRtcmCount;
+    // UM98x 的可选 BESTPOSB 只有在先前请求过开启时才尝试关闭。
+    const bool skipOff = !self.output_rerun_ || (index == catalogSlot(kBestPosId) &&
+                                                 model != Model::kCm680 && !plan.unlogBestPos);
     if ((rtcm && (plan.rtcmSlots & (1U << (index - kCatalogNonRtcmCount))) == 0U) ||
-        (!rtcm && !legacyBestPos && periodMs == 0U && !self.output_rerun_)) {
+        (!rtcm && !legacyBestPos && periodMs == 0U && skipOff)) {
         ++self.output_index_;
         return Round::kAgain;
     }
@@ -361,6 +364,9 @@ ControllerImpl::Round ControllerImpl::outputAwait(Controller &self, uint32_t now
         }
         if (ok) {
             self.stats_.appliedMask |= bit;
+            if (self.output_index_ == catalogSlot(kBestPosId)) {
+                self.plan_.unlogBestPos = false;
+            }
         } else if (self.step_tries_ < self.timing_.stepRetries) {
             ++self.step_tries_;
             if (isValset) {
