@@ -1,0 +1,32 @@
+{
+  "name": "rtk-webui-v2",
+  "private": true,
+  "version": "2.0.0",
+  "description": "SingularXYZ RTK WebUI V2 (dev-time toolchain; output committed to ../ui)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --configLoader runner",
+    "build": "vite build --configLoader runner && node scripts/build-post.mjs",
+    "build:ui": "npm run build && node scripts/build-post.mjs --copy-ui",
+    "typecheck": "tsc --noEmit && tsc --noEmit --project tsconfig.test.json",
+    "lint": "node scripts/lint.mjs",
+    "lint:css": "node scripts/lint-css.mjs",
+    "check:cycles": "node scripts/check-cycles.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "check:dist": "node scripts/check-dist.mjs",
+    "check:fm": "node scripts/check-fm.mjs",
+    "test": "npm run build && vitest run --configLoader runner",
+    "e2e": "npm run build && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1",
+    "@types/node": "22.19.1",
+    "@types/ws": "8.18.1",
+    "acorn": "8.15.0",
+    "happy-dom": "17.6.3",
+    "typescript": "5.9.3",
+    "vite": "6.4.1",
+    "vitest": "3.2.4",
+    "ws": "8.18.3"
+  }
+}

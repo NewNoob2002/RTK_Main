@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { decodeFrame, utf8Bytes } from "../../src/core/protocol";
+
+/** Decodes a test value as it would appear on the wire. */
+function decode(value: unknown) {
+    return decodeFrame(JSON.stringify(value));
+}
+
+describe("protocol decoder", () => {
+    it("rejects invalid JSON, non-objects, unsupported protocol versions and malformed ACKs", () => {
+        for (const raw of ["{", "[]", "null", "1", '{}', new Uint8Array(), '{"t":"hello","proto":2}',
+            '{"t":"ack","id":0,"ok":true}', '{"t":"ack","id":65536,"ok":true}', '{"t":"ack","id":1,"ok":1}']) {
+            expect(decodeFrame(raw)).toEqual(expect.objectContaining({ dropped: 1 }));
+        }
+        expect(decode({ t: "future" })).toEqual({ dropped: 0, truncated: 0, frame: undefined });
+    });
+
+    it("limits actual UTF-8 frame bytes instead of UTF-16 units", () => {
+        expect(utf8Bytes("a测😀\ud800")).toBe(11);
+        const raw = JSON.stringify({ t: "hello", proto: 1, unused: "测".repeat(331) });
+        expect(raw.length).toBeLessThan(1024);
+        expect(decodeFrame(raw).dropped).toBe(1);
+        const padded = '{"t":"status"}'.padEnd(1024, " ");
+        expect(decodeFrame(padded).frame?.t).toBe("status");
+        expect(decodeFrame(padded + " ").dropped).toBe(1);
+    });
+
+    it("omits malformed fields, preserves empty known groups and ignores unknown groups", () => {
+        expect(decode({
+            t: "status", unknown: { fix: 4 }, dev: null, gnss: { state: "running", sats: "12", fw: "x".repeat(129) },
+            bt: {}, cellular: { csq: 2147483648, ip: "<img src=x>" },
+        }).frame).toEqual({ t: "status", groups: { gnss: { state: "running" }, bt: {}, cellular: { ip: "<img src=x>" } } });
+        expect(decode({ t: "hello", proto: 1, board: 17, bt_name: "x".repeat(128) }).frame)
+            .toEqual({ t: "hello", proto: 1, bt_name: "x".repeat(128) });
+    });
+
+    it("bounds catalog rows and periods without shifting entries in a period mask", () => {
+        const names = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_".split("").concat("AA", "BB");
+        const rows = Object.fromEntries(names.map((name) => [name, [0, 0, 0, 0]]));
+        const response = decode({ t: "ack", id: 1, ok: true, rows, periods: [] });
+        expect(response.truncated).toBe(1);
+        const frame = response.frame;
+        expect(frame?.t === "ack" && Object.keys(frame.catalog?.rows ?? {})).toHaveLength(64);
+        const periods = decode({ t: "ack", id: 2, ok: true, rows: { GGA: [0, 0, 0, 7] },
+            periods: Array<number>(25).fill(0) });
+        expect(periods.truncated).toBe(1);
+        expect(periods.frame?.t === "ack" && periods.frame.catalog?.periods).toHaveLength(24);
+        expect(decode({ t: "ack", id: 1, ok: true, rows: {}, periods: [0, "x", 2] }).frame)
+            .toEqual({ t: "ack", id: 1, ok: true, catalog: undefined });
+    });
+
+    it("bounds whitelist, mount and satellite page arrays", () => {
+        const whitelist = decode({ t: "status", bt: { whitelist: ["a", "b", "c", "d", "e"] } });
+        expect(whitelist).toMatchObject({ frame: { groups: { bt: { whitelist: ["a", "b", "c", "d"] } } }, truncated: 1 });
+        const table = decode({ t: "ack", id: 1, ok: true, mounts: Array<string>(16).fill("m") });
+        expect(table.truncated).toBe(1);
+        expect(table.frame?.t === "ack" && table.frame.mounts).toHaveLength(15);
+        expect(decode({ t: "ack", id: 1, ok: true, mounts: [] }).frame).toMatchObject({ mounts: [] });
+        const sat = decode({ t: "sat", seq: 1, page: 0, pages: 1,
+            rows: Array<readonly number[]>(33).fill([0, 1, 2, 3, 4, 1]) });
+        expect(sat.truncated).toBe(1);
+        expect(sat.frame?.t === "sat" && sat.frame.rows).toHaveLength(32);
+    });
+
+    it("normalizes GGA gate, strips password contents and preserves historical numeric values", () => {
+        expect(decode({
+            t: "config", "gnss.rate": 99, "net.pass": { value: "secret", set: true },
+            "ntrip.pass": "secret", irrelevant: true, gga_gate: { enabled: false, min_sats: 8 },
+        }).frame).toEqual({ t: "config", values: {
+            "gnss.rate": 99, "net.pass": { set: true }, "gnss.gga_gate.enabled": false, "gnss.gga_gate.min_sats": 8,
+        } });
+    });
+
+    it("decodes diagnostic ID and bounded counters without coercion", () => {
+        expect(decode({
+            t: "diag", id: 42, heap_8bit: { free: 41 }, arena: { req: 20, a: { actual: 32, req: "x" } }, truncated: true,
+        }).frame).toMatchObject({ id: 42, heap_8bit: { free: 41 }, arena: { req: 20, a: { actual: 32 } }, truncated: true });
+        expect(decode({ t: "diag.tasks", id: 65535, task_count: 3, tasks: { task: { stack: 4096, hwm: 256 } } }).frame)
+            .toMatchObject({ id: 65535, task_count: 3, tasks: { task: { stack: 4096, hwm: 256 } } });
+    });
+});
