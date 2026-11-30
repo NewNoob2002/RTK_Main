@@ -4153,6 +4153,148 @@ void phoneNtripTable()
     expect(3U, false);
 }
 
+/** @brief 用假 AT 应答跑真实 kNet，验证源表迟到关闭与串流恢复相互隔离。 */
+void ntripTableReopen()
+{
+    using namespace app;
+    using cellular::NtripState;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    setup();
+    context.data.netConfig.write({.enable = true, .available = true});
+    cellular::NtripConfig cfg{.enable = true};
+    std::memcpy(cfg.host.data(), "caster.example", 14U);
+    std::memcpy(cfg.mount.data(), "Office", 6U);
+    context.data.ntripConfig.write(cfg);
+
+    NetModule::Runtime rt{};
+    context.net.bindContext(context);
+    context.net.bindRuntime(rt);
+    CHECK(fw::isOk(context.net.init()) && context.net.present());
+
+    struct Modem {
+        cellular::LinkFsm &fsm;
+        std::string_view reply{};
+        std::string_view urc{};
+        unsigned streamOpens = 0U;
+        unsigned tableOpens = 0U;
+        unsigned closes = 0U;
+        unsigned streamRequests = 0U;
+        unsigned tableRequests = 0U;
+        bool pdp = false;
+        bool tableReadable = false;
+        bool sendOnTable = false;
+        bool lateTableClose = false;
+        bool rejectStream = false;
+    } modem{rt.fsm};
+    rt.engine.bind({
+        .ctx = &modem,
+        .write =
+            +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+                auto &m = *static_cast<Modem *>(raw);
+                const std::string_view at{std::bit_cast<const char *>(bytes.data()), bytes.size()};
+                m.reply = "\r\nOK\r\n";
+                if (at.starts_with("AT+CPIN?")) {
+                    m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+                } else if (at.starts_with("AT+CEREG?")) {
+                    m.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+                } else if (at.starts_with("AT+QIACT=1")) {
+                    m.pdp = true;
+                } else if (at.starts_with("AT+QIACT?") && m.pdp) {
+                    m.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+                } else if (at.starts_with("AT+QIOPEN=1,0,")) {
+                    ++m.streamOpens;
+                    if (m.streamOpens == 2U) {
+                        m.lateTableClose = true;
+                        m.urc = "\r\n+QIURC: \"closed\",1\r\n+QIOPEN: 0,0\r\n";
+                    } else {
+                        m.urc = "\r\n+QIOPEN: 0,0\r\n";
+                    }
+                } else if (at.starts_with("AT+QIOPEN=1,1,")) {
+                    ++m.tableOpens;
+                    m.urc = "\r\n+QIURC: \"closed\",0\r\n+QIOPEN: 1,0\r\n";
+                } else if (at.starts_with("AT+QICLOSE=")) {
+                    ++m.closes;
+                } else if (at.starts_with("AT+QISEND=")) {
+                    m.sendOnTable = at.starts_with("AT+QISEND=1,");
+                    m.reply = "\r\n> ";
+                } else if (at.starts_with("GET /Office ") && !m.sendOnTable) {
+                    ++m.streamRequests;
+                    m.reply = "\r\nSEND OK\r\n";
+                    m.urc = "\r\n+QIURC: \"recv\",0\r\n";
+                } else if (at.starts_with("GET / ") && m.sendOnTable) {
+                    ++m.tableRequests;
+                    m.tableReadable = true;
+                    m.reply = "\r\nSEND OK\r\n";
+                    m.urc = "\r\n+QIURC: \"recv\",1\r\n";
+                } else if (at.starts_with("AT+QIRD=0,")) {
+                    m.reply = m.rejectStream
+                                  ? "\r\n+QIRD: 27\r\nHTTP/1.0 401 Unauthorized\r\n\r\nOK\r\n"
+                                  : "\r\n+QIRD: 14\r\nICY 200 OK\r\n\r\n\r\nOK\r\n";
+                } else if (at.starts_with("AT+QIRD=1,")) {
+                    m.reply = std::exchange(m.tableReadable, false)
+                                  ? "\r\n+QIRD: 50\r\nSOURCETABLE 200 OK\r\nSTR;Office;x\r\n"
+                                    "ENDSOURCETABLE\r\n\r\nOK\r\n"
+                                  : "\r\n+QIRD: 0\r\n\r\nOK\r\n";
+                }
+                return true;
+            },
+        .onUrc =
+            +[](void *raw, std::string_view line) noexcept {
+                static_cast<Modem *>(raw)->fsm.onUrc(line, s_clock);
+            },
+        .urcPrefixes = cellular::kUrcPrefixes,
+    });
+    const auto step = [&] {
+        s_clock += 10U;
+        const auto reply = std::exchange(modem.reply, {});
+        const auto urc = std::exchange(modem.urc, {});
+        rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, s_clock);
+        // 模块完成命令后另行送达 URC，模拟分开的 UART 到达批次。
+        rt.engine.feed({std::bit_cast<const uint8_t *>(urc.data()), urc.size()}, s_clock);
+        static_cast<void>(context.net.poll(s_clock));
+    };
+    const auto until = [&](uint32_t ms, auto done) {
+        const uint32_t start = s_clock;
+        while (!done() && s_clock - start < ms) {
+            step();
+        }
+        return done();
+    };
+    const auto streaming = [&] { return rt.ntrip.state() == NtripState::kStreaming; };
+    CHECK(until(10000U, streaming));
+    CHECK(modem.streamOpens == 1U && modem.streamRequests == 1U && rt.fsm.connOpen(0U));
+    const uint32_t ticket = context.net.requestTable();
+    CHECK(ticket != 0U);
+    CHECK(until(2000U, [&] { return rt.fsm.connOpen(1U); }));
+    CHECK(!streaming() && !rt.fsm.connOpen(0U));
+    CHECK(until(2000U, [&] { return !context.net.tablePending(ticket); }));
+    const auto result = context.data.ntripMounts.read();
+    CHECK(result.ticket == ticket && result.error == cellular::NtripError::kNone);
+    CHECK(result.mounts.count == 1U &&
+          std::string_view{result.mounts.names[0U].data()} == "Office");
+    CHECK(until(2000U, streaming));
+    CHECK(modem.lateTableClose && modem.streamOpens == 2U && modem.streamRequests == 2U);
+    CHECK(modem.tableOpens == 1U && modem.tableRequests == 1U && modem.closes == 2U);
+    CHECK(rt.fsm.connOpen(0U) && !rt.fsm.connOpen(1U));
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+
+    // 槽位已由 FSM 关闭，客户端仍登记旧会话，必须重新发起连接。
+    CHECK(rt.fsm.closeConn(0U));
+    CHECK(until(2000U, [&] { return modem.streamOpens == 3U && streaming(); }));
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+
+    // 达到认证失败限制之后，关闭槽位且不再提交新的 QIOPEN。
+    modem.rejectStream = true;
+    CHECK(rt.fsm.closeConn(0U));
+    CHECK(until(15000U, [&] { return !rt.ntrip.retry() && !rt.fsm.connOpen(0U); }));
+    const unsigned attempts = modem.streamOpens;
+    CHECK(attempts == 3U + cellular::kNtripAuthFailLimit);
+    static_cast<void>(until(5000U, [] { return false; }));
+    CHECK(modem.streamOpens == attempts && rt.ntrip.error() == cellular::NtripError::kAuth);
+    CHECK(rt.fsm.phase() == cellular::Phase::kReady);
+}
+
 /** @brief 并发提交两个来源，检查单写端只提交完整块。 */
 void rtcmConcurrentSources()
 {
@@ -4696,6 +4838,8 @@ int main(int argc, const char **raw_args)
         phoneNtripQueryWriteback();
     } else if (std::strcmp(argv[1], "phone_ntrip_table") == 0) {
         phoneNtripTable();
+    } else if (std::strcmp(argv[1], "ntrip_table_reopen") == 0) {
+        ntripTableReopen();
     } else if (std::strcmp(argv[1], "phone_gsm_config") == 0) {
         phoneGsmConfig();
     } else if (std::strcmp(argv[1], "early_config_0") == 0) {

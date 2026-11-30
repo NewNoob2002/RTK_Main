@@ -238,8 +238,7 @@ void stepLink(uint32_t stepMs = 20U) noexcept
 /** @brief 初始化干净的测试上下文与 BtLinkModule。
  *  @param whitelistAlarm: 是否将 kAlarmAddr 预置到白名单。
  *  @param detectedModel: 链路初始化前已探测到的型号。 */
-void initTestApp(bool whitelistAlarm,
-                 ::gnss::Model detectedModel = ::gnss::Model::kCm680) noexcept
+void initTestApp(bool whitelistAlarm, ::gnss::Model detectedModel = ::gnss::Model::kCm680) noexcept
 {
     resetFakeSpp();
     auto &ctx = app::appContext();

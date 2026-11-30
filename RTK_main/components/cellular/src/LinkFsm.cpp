@@ -549,6 +549,10 @@ void LinkFsm::onOpDone(const AtResponse &rsp) noexcept
         }
         break;
     case Op::kQiclose:
+        if (!ok) {
+            recordConnIssue(opCloseId_, now, "QICLOSE", ConnError::kQicloseFail, rsp.errorCode);
+        }
+        break;
     case Op::kNone:
     default:
         break;
@@ -627,6 +631,7 @@ void LinkFsm::notifyAllClosed() noexcept
         const bool wasOpen = (conn.state == ConnState::kOpen);
         // 承载/模块级恢复后由 FSM 自动重开已登记的连接；正在关闭的直接收尾。
         conn.state = conn.wantClose ? ConnState::kIdle : ConnState::kWantOpen;
+        conn.dueMs = 0U;
         conn.wantClose = false;
         conn.recvPending = false;
         conn.remoteClosed = false;
@@ -826,11 +831,6 @@ void LinkFsm::enterReady(uint32_t nowMs) noexcept
     healthSeq_ = 0U;
     healthDueMs_ = nowMs; // 进入 Ready 立即做第一次 CSQ 巡检
     enterPhase(Phase::kReady, nowMs);
-    for (Conn &conn : conns_) {
-        if (conn.state == ConnState::kWantOpen) {
-            conn.dueMs = nowMs;
-        }
-    }
 }
 
 /**
@@ -1050,6 +1050,7 @@ void LinkFsm::pollShutdown(uint32_t nowMs) noexcept
                 w.str("AT+QICLOSE=");
                 w.num(id);
                 if (w.ok && submitOp(Op::kQiclose, w.view(), kCloseTimeoutMs, nowMs)) {
+                    opCloseId_ = id;
                     return;
                 }
             }
@@ -1387,6 +1388,7 @@ void LinkFsm::pollRedialClose(uint32_t nowMs) noexcept
         w.str("AT+QICLOSE=");
         w.num(id);
         if (w.ok && submitOp(Op::kQiclose, w.view(), kCloseTimeoutMs, nowMs)) {
+            opCloseId_ = id;
             redialCloseMask_ ^= bit;
         } else {
             nextMs_ = nowMs + kPolicy.syncRetryMs;
@@ -1606,11 +1608,11 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
         }
         if ((conn.state == ConnState::kBackoff) && reached(nowMs, conn.dueMs)) {
             conn.state = ConnState::kWantOpen;
+            conn.dueMs = 0U;
         }
-        if (conn.closeFirst &&
-            ((conn.state == ConnState::kWantOpen && reached(nowMs, conn.dueMs)) ||
-             (conn.state == ConnState::kBackoff && conn.remoteClosed))) {
-            // 上次 QIOPEN 结果 URC 超时，模块侧该槽可能仍在连接：先关闭再重开，避免占用/竞态。
+        if (conn.closeFirst && (conn.state == ConnState::kWantOpen ||
+                                (conn.state == ConnState::kBackoff && conn.remoteClosed))) {
+            // 上次打开未确认成功或收到迟到成功结果，先释放可能仍占用的槽。
             w.str("AT+QICLOSE=");
             w.num(id);
             cmd.text = w.view();
@@ -1623,7 +1625,7 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
             }
             continue;
         }
-        if ((conn.state == ConnState::kWantOpen) && reached(nowMs, conn.dueMs)) {
+        if (conn.state == ConnState::kWantOpen) {
             w.str("AT+QIOPEN=1,");
             w.num(id);
             w.str(",\"TCP\",\"");
@@ -1644,8 +1646,7 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
             continue;
         }
         if ((conn.state == ConnState::kOpening) && reached(nowMs, conn.dueMs)) {
-            connFailed(id, nowMs);
-            conn.closeFirst = true; // connFailed 之后：重开前必须先 QICLOSE（见 kWantOpen 分支）
+            connFailed(id, nowMs, "QIOPEN", ConnError::kQiopenTimeout);
             return;
         }
         if (conn.recvPending && (conn.state == ConnState::kOpen)) {
@@ -1691,45 +1692,36 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
     const bool ok = rsp.result == AtResult::kOk;
     switch (op) {
     case ConnOp::kOpen:
-        if (!ok) {
-            connFailed(id, rsp.nowMs); // 命令层失败；成功时等待 +QIOPEN URC
+        if (!ok && conn.state == ConnState::kOpening) {
+            // URC 可能已经结算本次打开，终结行不得让同一尝试再次退避。
+            connFailed(id, rsp.nowMs, "QIOPEN", ConnError::kCmdError, rsp.errorCode);
         }
         break;
-    case ConnOp::kClose: {
-        const bool alreadyNotified = conn.remoteClosed && conn.closeFirst;
-        conn.state = ConnState::kIdle;
-        conn.wantClose = false;
-        conn.recvPending = false;
-        conn.closeFirst = false;
-        conn.remoteClosed = false;
-        if (!alreadyNotified && events_.onClosed != nullptr) {
-            events_.onClosed(events_.ctx, id);
-        }
-        break;
-    }
+    case ConnOp::kClose:
     case ConnOp::kCloseStale:
-        conn.remoteClosed = false;
-        if (ok) {
-            conn.closeFirst = false;
-        } else {
-            // QICLOSE 未确认：不得在该槽位上重开（模块侧可能仍占用），升级 L2（QIDEACT 关闭全部 socket）。
-            enterL2(rsp.nowMs, true);
-        }
+        onConnCloseDone(id, rsp, op == ConnOp::kCloseStale);
         break;
     case ConnOp::kRead:
-        if (!ok || (connReadBytes_ == 0U)) {
-            conn.recvPending = false;
-            if (conn.remoteClosed) {
-                connLost(id, rsp.nowMs);
-                if (conn.state == ConnState::kBackoff) {
-                    conn.closeFirst = true;
-                }
+        if (ok && connReadBytes_ != 0U) {
+            break;
+        }
+        conn.recvPending = false;
+        if (conn.remoteClosed) {
+            connLost(id, rsp.nowMs, "QIRD", ok ? ConnError::kRemoteClosed : ConnError::kCmdError,
+                     rsp.errorCode);
+            if (conn.state == ConnState::kBackoff) {
+                conn.closeFirst = true;
             }
+        } else if (!ok) {
+            recordConnIssue(id, rsp.nowMs, "QIRD", ConnError::kCmdError, rsp.errorCode);
         }
         break;
     case ConnOp::kSend:
         if (events_.onSendDone != nullptr) {
             events_.onSendDone(events_.ctx, id, ok);
+        }
+        if (!ok) {
+            recordConnIssue(id, rsp.nowMs, "QISEND", ConnError::kCmdError, rsp.errorCode);
         }
         break;
     case ConnOp::kNone:
@@ -1739,23 +1731,98 @@ void LinkFsm::onConnDone(const AtResponse &rsp) noexcept
 }
 
 /**
+ * @brief 结算主动关闭或重开前的槽位清理
+ * @param id: 已校验的槽位
+ * @param rsp: QICLOSE 应答
+ * @param beforeReopen: 清理后仍有自动重开请求
+ * @note 仅 kNet 任务。重开前无法确认释放时进入 L2。
+ */
+void LinkFsm::onConnCloseDone(uint8_t id, const AtResponse &rsp, bool beforeReopen) noexcept
+{
+    Conn &conn = conns_[id];
+    const bool ok = rsp.result == AtResult::kOk;
+    if (!ok) {
+        recordConnIssue(id, rsp.nowMs, "QICLOSE", ConnError::kQicloseFail, rsp.errorCode);
+    }
+    if (beforeReopen) {
+        conn.remoteClosed = false;
+        if (!ok) {
+            enterL2(rsp.nowMs, true);
+            return;
+        }
+        conn.closeFirst = false;
+        if (conn.wantClose) {
+            conn.state = ConnState::kIdle;
+            conn.wantClose = false;
+        }
+        return;
+    }
+    const bool alreadyNotified = conn.remoteClosed && conn.closeFirst;
+    conn.state = ConnState::kIdle;
+    conn.wantClose = false;
+    conn.recvPending = false;
+    conn.closeFirst = false;
+    conn.remoteClosed = false;
+    if (!alreadyNotified && events_.onClosed != nullptr) {
+        events_.onClosed(events_.ctx, id);
+    }
+}
+
+/**
+ * @brief 保存逐槽故障并上报诊断
+ * @param id: 已校验的槽位
+ * @param nowMs: 当前毫秒时间戳
+ * @param op: 操作短名
+ * @param error: 诊断原因
+ * @param code: 模块返回的数字码
+ * @note 仅 kNet 调用。
+ */
+void LinkFsm::recordConnIssue(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
+                              int32_t code) noexcept
+{
+    ConnSnapshot &slot = snap_.conn[id];
+    slot.lastError = error;
+    slot.lastErrorCode = code;
+    if (error == ConnError::kStaleQiopenResultDropped &&
+        slot.droppedOpenResults < std::numeric_limits<uint16_t>::max()) {
+        ++slot.droppedOpenResults;
+    }
+    if (events_.onIssue != nullptr) {
+        const Conn &conn = conns_[id];
+        slot.state = static_cast<uint8_t>(conn.state); // ConnState 的底层类型为 uint8_t。
+        slot.fails = conn.fails;
+        slot.backoffRemainingMs =
+            conn.state == ConnState::kBackoff ? remaining(nowMs, conn.dueMs) : 0U;
+        events_.onIssue(events_.ctx, id, op, slot);
+    }
+}
+
+/**
  * @brief 记录连接打开/发送失败并通知上层
  * @param id: 连接编号
  * @param nowMs: 当前毫秒时间戳
+ * @param op: 操作短名
+ * @param error: 诊断原因
+ * @param code: 模块返回的数字码
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
  */
-void LinkFsm::connFailed(uint8_t id, uint32_t nowMs) noexcept
+void LinkFsm::connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
+                         int32_t code) noexcept
 {
     Conn &conn = conns_[id];
     if (conn.fails < std::numeric_limits<uint8_t>::max()) {
         ++conn.fails;
     }
     const bool wasOpening = (conn.state == ConnState::kOpening);
+    if (wasOpening) {
+        conn.closeFirst = true;
+    }
     conn.recvPending = false;
     if (wasOpening && (events_.onOpened != nullptr)) {
         events_.onOpened(events_.ctx, id, false);
     }
     if (conn.fails >= kPolicy.l1FailToL2) {
+        recordConnIssue(id, nowMs, op, error, code);
         conn.fails = 0U;
         enterL2(nowMs, true);
         return;
@@ -1764,15 +1831,20 @@ void LinkFsm::connFailed(uint8_t id, uint32_t nowMs) noexcept
     ++snap_.recoveryCount;
     conn.state = ConnState::kBackoff;
     conn.dueMs = nowMs + backoffMs(kPolicy.l1, static_cast<uint8_t>(conn.fails - 1U));
+    recordConnIssue(id, nowMs, op, error, code);
 }
 
 /**
  * @brief 记录连接丢失并通知上层
  * @param id: 连接编号
  * @param nowMs: 当前毫秒时间戳
+ * @param op: 操作短名
+ * @param error: 诊断原因
+ * @param code: 模块返回的数字码
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
  */
-void LinkFsm::connLost(uint8_t id, uint32_t nowMs) noexcept
+void LinkFsm::connLost(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
+                       int32_t code) noexcept
 {
     Conn &conn = conns_[id];
     if ((conn.state == ConnState::kIdle) || (conn.state == ConnState::kBackoff)) {
@@ -1785,7 +1857,7 @@ void LinkFsm::connLost(uint8_t id, uint32_t nowMs) noexcept
         conn.state = ConnState::
             kWantOpen; // 已通知 onClosed；走失败退避路径，且不因 kOpening 重复回调 onOpened
     }
-    connFailed(id, nowMs);
+    connFailed(id, nowMs, op, error, code);
 }
 
 bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port) noexcept
@@ -1801,7 +1873,6 @@ bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port) noexcep
     conn.dueMs = 0U;
     conn.recvPending = false;
     conn.wantClose = false;
-    conn.closeFirst = false;
     conn.remoteClosed = false;
     conn.state = ConnState::kWantOpen;
     return true;
@@ -1810,7 +1881,7 @@ bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port) noexcep
 void LinkFsm::retryConn(uint8_t id, uint32_t nowMs) noexcept
 {
     if (id < kConnSlots && conns_[id].state == ConnState::kOpen) {
-        connLost(id, nowMs);
+        connLost(id, nowMs, "retry", ConnError::kAppRetry);
         if (conns_[id].state == ConnState::kBackoff) {
             conns_[id].closeFirst = true;
         }
@@ -1940,16 +2011,22 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
             return;
         }
         const auto slot = static_cast<uint8_t>(id); // 已校验 0..2
-        if (conns_[slot].state != ConnState::kOpening) {
+        Conn &conn = conns_[slot];
+        if (conn.state != ConnState::kOpening) {
+            if (err == 0 && (conn.state == ConnState::kIdle || conn.state == ConnState::kBackoff ||
+                             conn.state == ConnState::kWantOpen)) {
+                conn.closeFirst = true; // 模块侧已打开，FSM 下一次使用前必须释放。
+            }
+            recordConnIssue(slot, nowMs, "QIOPEN", ConnError::kStaleQiopenResultDropped, err);
             return;
         }
         if (err == 0) {
-            conns_[slot].state = ConnState::kOpen;
+            conn.state = ConnState::kOpen;
             if (events_.onOpened != nullptr) {
                 events_.onOpened(events_.ctx, slot, true);
             }
         } else {
-            connFailed(slot, nowMs);
+            connFailed(slot, nowMs, "QIOPEN", ConnError::kQiopenError, err);
         }
         return;
     }
@@ -1971,11 +2048,11 @@ void LinkFsm::onUrc(std::string_view line, uint32_t nowMs) noexcept
             if (kind == "closed") {
                 // 重拨已撤销这些槽位，关闭 URC 不计入 L1 失败。
                 Conn &conn = conns_[slot];
-                if (conn.state == ConnState::kOpen) {
+                if (conn.state == ConnState::kOpen && !conn.wantClose) {
                     conn.remoteClosed = true;
                     conn.recvPending = true;
                 } else if (conn.state == ConnState::kOpening) {
-                    connLost(slot, nowMs);
+                    connLost(slot, nowMs, "QIOPEN", ConnError::kClosedWhileOpening);
                 }
             } else if (kind == "recv") {
                 if (conns_[slot].state == ConnState::kOpen) {
@@ -2156,11 +2233,11 @@ uint32_t LinkFsm::msToNextWork(uint32_t nowMs) const noexcept
             // 只为“当前就能执行”的连接操作缩短等待：无主槽位的 recv/关闭请求不得让执行器空转。
             const bool runnable = (conn.wantClose && (isOpen || opening || conn.closeFirst)) ||
                                   (conn.recvPending && isOpen) ||
-                                  (conn.remoteClosed && conn.closeFirst);
-            if (!connBusy_ && runnable) {
+                                  (conn.remoteClosed && conn.closeFirst) ||
+                                  (conn.state == ConnState::kWantOpen);
+            if (runnable) {
                 next = 0U;
-            } else if ((!connBusy_ && (conn.state == ConnState::kWantOpen)) ||
-                       (conn.state == ConnState::kBackoff) || opening) {
+            } else if ((conn.state == ConnState::kBackoff) || opening) {
                 next = std::min(next, remaining(nowMs, conn.dueMs));
             }
         }
@@ -2183,9 +2260,8 @@ LinkSnapshot LinkFsm::snapshot(uint32_t nowMs) const noexcept
         ConnSnapshot &slot = out.conn[id];
         slot.state = static_cast<uint8_t>(conn.state);
         slot.fails = conn.fails;
-        const bool timed = (conn.state == ConnState::kBackoff) ||
-                           (conn.state == ConnState::kOpening) ||
-                           (conn.state == ConnState::kWantOpen);
+        const bool timed =
+            (conn.state == ConnState::kBackoff) || (conn.state == ConnState::kOpening);
         slot.backoffRemainingMs = timed ? remaining(nowMs, conn.dueMs) : 0U;
     }
     if (phase_ == Phase::kPowerCycle) {
@@ -2195,6 +2271,32 @@ LinkSnapshot LinkFsm::snapshot(uint32_t nowMs) const noexcept
             remaining(nowMs, (pdpStep_ == PdpStep::kCpin) ? pdpDueMs_ : nextMs_);
     }
     return out;
+}
+
+const char *connErrorName(ConnError error) noexcept
+{
+    switch (error) {
+    case ConnError::kNone:
+        return "none";
+    case ConnError::kCmdError:
+        return "cmd_error";
+    case ConnError::kQiopenError:
+        return "qiopen_err";
+    case ConnError::kClosedWhileOpening:
+        return "closed_while_opening";
+    case ConnError::kQiopenTimeout:
+        return "qiopen_timeout";
+    case ConnError::kStaleQiopenResultDropped:
+        return "stale_qiopen_result_dropped";
+    case ConnError::kQicloseFail:
+        return "qiclose_fail";
+    case ConnError::kRemoteClosed:
+        return "remote_closed";
+    case ConnError::kAppRetry:
+        return "app_retry";
+    default:
+        return "?";
+    }
 }
 
 } // namespace cellular
