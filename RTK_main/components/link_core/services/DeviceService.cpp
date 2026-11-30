@@ -211,14 +211,9 @@ DispatchResult handleCom(const DeviceInfo &info, const proto::FrameView &frame,
 
 } // namespace
 
-DeviceService::DeviceService() noexcept
-{
-    // 出厂默认值（未列出的字段用 DeviceInfo 默认成员）。
-    info_.product.assign("E1-Lite");
-    info_.hwVer.assign("V1.1.0");
-    info_.board.assign("UM980");
-    info_.radioType.assign("5002D");
-}
+/** @brief 用 DeviceInfo 的成员初值构造服务，身份字段由组合根提供。
+ *  @note 仅启动期调用，非 ISR，不分配、不阻塞。 */
+DeviceService::DeviceService() noexcept = default;
 
 DeviceInfo &DeviceService::info() noexcept
 {

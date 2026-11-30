@@ -104,6 +104,7 @@ struct AppContext {
     RadioMode radioMode = RadioMode::kBluetooth; // 启动任务在绑定上下文前写入，随后只读。
     std::optional<RadioReason> radioReason{};
     const board::Profile *boardProfile = nullptr; // 启动任务发布，之后只读。
+    bool psramInitialized = false;                // 启动任务探测，供控制台只读查询。
     std::atomic<BootPhase> bootPhase{};
     std::atomic<uint32_t> bootArrived{};
     std::atomic<uint32_t> bootStopped{};

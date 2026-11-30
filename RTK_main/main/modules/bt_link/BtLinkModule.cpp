@@ -2,6 +2,7 @@
 // 启动期由组合根初始化一次；poll 与命令只在 kLink 执行器任务；蓝牙 API 可阻塞，非 ISR 安全。
 #include "modules/bt_link/BtLinkModule.hpp"
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
+#include "ConfigServiceRoutes.hpp"
 #include "modules/bt_link/NavGsv.hpp"
 #include "NavGsvReply.hpp"
 #include "SppServerReply.h"
@@ -52,20 +53,41 @@ constexpr uint8_t kHexNibbleMask = 0x0FU;
 constexpr unsigned kHexHighShift = 4U;
 
 /**
- * @brief 从板级配置与系统身份填充手机设备信息
- * @param profile: 启动时识别的板型，nullptr 表示未知
+ * @brief 从板级配置、GNSS 探测快照与系统身份填充手机设备信息
+ * @param context: 含启动时识别的板型及 GNSS 状态
  * @param sn: 当前系统序列号
- * @param[out] info: 写入产品名、硬件版本、固件版本与序列号
+ * @param[out] info: 写入产品、硬件、固件、序列号及模块型号
+ * @retval true 板型有电台，可登记配置处理器。
+ * @retval false 板型无电台，配置请求返回不支持。
  * @note 仅启动任务调用，不阻塞，非 ISR。
  */
-void setDeviceIdentity(const board::Profile *profile, std::string_view sn,
-                       core::DeviceInfo &info) noexcept
+[[nodiscard]] bool setDeviceIdentity(const AppContext &context, std::string_view sn,
+                                     core::DeviceInfo &info) noexcept
 {
+    const auto *profile = context.boardProfile;
     info.product.assign(board::productName(profile));
-    info.hwVer.assign(profile != nullptr ? profile->hardwareVersion
-                                         : board::Profile{}.hardwareVersion);
+    const char *hardwareVersion = (profile != nullptr && profile->hardwareVersion != nullptr)
+                                      ? profile->hardwareVersion
+                                      : board::Profile{}.hardwareVersion;
+    info.hwVer.assign(hardwareVersion);
     info.sn.assign(sn);
     info.fwVer.assign(appVersion());
+    const bool hasRadio =
+        (profile != nullptr) && board::hasFeature(*profile, board::Feature::kRadio);
+    if (hasRadio) {
+        info.radioType.assign(profile->radioModel);
+    } else {
+        info.radioType.assign("NONE");
+        info.radioFw.assign({});
+    }
+    info.board.assign({});
+#if RTK_GNSS_ENABLED
+    const auto model = context.data.gnssStatus.read().model;
+    if (model != ::gnss::Model::kUnknown) {
+        info.board.assign(::gnss::modelName(model));
+    }
+#endif
+    return hasRadio;
 }
 
 /** @brief 解析单个十六进制字符。 @param ch: ASCII 字符。 @param[out] out: 0..15。 @retval true 合法。 */
@@ -1051,11 +1073,12 @@ fw::Result BtLinkModule::init() noexcept
     initLinkManager();
     auto &alarm = alarm_.emplace();
     auto &deviceService = device_service_.emplace();
-    setDeviceIdentity(ctx().boardProfile, system.sn.data(), deviceService.info());
+    const bool hasRadio = setDeviceIdentity(ctx(), system.sn.data(), deviceService.info());
     last_config_rev_ = ctx().data.configRev.load(std::memory_order_acquire);
     deviceService.setSatTrackSurveyHook(&core::services::PhoneCompatService::handleSurveySatTrack,
                                         &phone_compat_);
     auto &configService = config_service_.emplace();
+    const auto configRoutes = core::services::configRoutes(hasRadio);
     phone_compat_.ops = makePhoneCompatOps();
     auto &alarmService = alarm_service_.emplace(alarm, link_manager_, deviceService.info());
     auto &pairService = pair_service_.emplace(link_manager_);
@@ -1067,15 +1090,14 @@ fw::Result BtLinkModule::init() noexcept
     gnssService.setSupportedMask(0U);
     /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
     const auto gnssTables = gnssRoutes(gnssService);
-    const std::array tables{deviceService.table(), configService.table(), alarmService.table(),
-                            pairService.table(),   gnssTables[0],         gnssTables[1],
-                            gnssTables[2],         phone_compat_.table()};
-#else
-    /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
-    const std::array<core::RouteTable, 5> tables = {deviceService.table(), configService.table(),
-                                                    alarmService.table(), pairService.table(),
-                                                    phone_compat_.table()};
 #endif
+    const std::array tables{deviceService.table(), core::RouteTable{&configService, configRoutes},
+                            alarmService.table(),  pairService.table(),
+#if RTK_GNSS_ENABLED
+                            gnssTables[0],         gnssTables[1],
+                            gnssTables[2],
+#endif
+                            phone_compat_.table()};
     const fw::Status routeStatus = router_.init(tables);
     if (!isOk(routeStatus)) {
         FW_LOGE(fw::TraceCat::kLink, "command router init failed: %s", toString(routeStatus));

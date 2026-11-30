@@ -34,6 +34,16 @@ AppContext &appContext() noexcept
     return s_stream_app;
 }
 
+struct ModuleTestAccess {
+    /** @brief 处理已收到的请求，跳过 poll() 的 GNSS 状态同步以检查初始化应答。
+     *  @param link: 已初始化并在 wait() 中处理 SPP 事件的链路。
+     *  @param nowMs: 当前测试时钟。 */
+    static void drainRx(BtLinkModule &link, uint32_t nowMs) noexcept
+    {
+        link.drainRx(nowMs);
+    }
+};
+
 bool AppContext::awaitBoot(BootTask, bool) noexcept
 {
     return true;
@@ -84,6 +94,7 @@ std::array<uint8_t, app::data::kGnssLatestTotalBytes> s_latest_buf{};
 constexpr core::BtAddr kPhoneAddr{{0x11, 0x22, 0x33, 0x44, 0x55, 0x66}};
 constexpr core::BtAddr kAlarmAddr{{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}};
 constexpr uint32_t kDefaultNmeaMask = 0x79U; // GGA(0)|GST(3)|RMC(4)|GSA(5)|GSV(6)
+constexpr uint16_t kDevInfo = 0x0001U;
 
 /** @brief 断言辅助，记录失败行号与表达式。
  *  @param cond: 期望为真的条件。
@@ -225,8 +236,10 @@ void stepLink(uint32_t stepMs = 20U) noexcept
 }
 
 /** @brief 初始化干净的测试上下文与 BtLinkModule。
- *  @param whitelistAlarm: 是否将 kAlarmAddr 预置到白名单。 */
-void initTestApp(bool whitelistAlarm) noexcept
+ *  @param whitelistAlarm: 是否将 kAlarmAddr 预置到白名单。
+ *  @param detectedModel: 链路初始化前已探测到的型号。 */
+void initTestApp(bool whitelistAlarm,
+                 ::gnss::Model detectedModel = ::gnss::Model::kUnknown) noexcept
 {
     resetFakeSpp();
     auto &ctx = app::appContext();
@@ -257,7 +270,59 @@ void initTestApp(bool whitelistAlarm) noexcept
     }
     ctx.data.linkStatus.write(link);
 
+    if (detectedModel != ::gnss::Model::kUnknown) {
+        ctx.data.gnssStatus.write({.model = detectedModel});
+    }
     CHECK(ctx.bt_link.init() == fw::Result::kOk);
+}
+
+/** @brief 解析 0x01 应答并校验偏移 56 处带零填充的模块型号。
+ *  @param fromIdx: 本次查询前的发送记录数。
+ *  @param expected: 预期的 8 字节字段。 */
+void expectDeviceInfoModel(size_t fromIdx, const std::array<uint8_t, 8> &expected) noexcept
+{
+    CHECK(s_tx_count == fromIdx + 1U);
+    if (s_tx_count != fromIdx + 1U) {
+        return;
+    }
+    const auto &record = s_tx_log[fromIdx];
+    CHECK(record.handle == 1U && !record.isStream);
+    proto::FrameParser parser{};
+    proto::FrameView reply{};
+    bool gotFrame = false;
+    for (const auto byte : std::span{record.bytes}.first(record.len)) {
+        gotFrame |= parser.feed(byte, reply) == proto::ParseResult::kFrame;
+    }
+    CHECK(gotFrame && reply.msgId == kDevInfo && reply.sender == proto::sender::kDevice &&
+          reply.type == proto::msg_type::kQueryRes && reply.payload.size() == core::kDevInfoLen);
+    if (reply.payload.size() == core::kDevInfoLen) {
+        CHECK(std::ranges::equal(reply.payload.subspan(56U, expected.size()), expected));
+    }
+}
+
+/** @brief 验证 0x01 在初始化及链路轮询后的 GNSS 型号。 */
+void testDeviceInfoGnssModel() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    pushFrame(1U, kDevInfo, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    expectDeviceInfoModel(0U, {});
+
+    app::appContext().data.gnssStatus.write({.model = ::gnss::Model::kCm680});
+    const size_t txStart = s_tx_count;
+    pushFrame(1U, kDevInfo, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    stepLink();
+    expectDeviceInfoModel(txStart, {'C', 'M', '6', '8', '0'});
+
+    initTestApp(false, ::gnss::Model::kUm980);
+    pushOpen(1U, kPhoneAddr);
+    pushFrame(1U, kDevInfo, proto::sender::kApp, proto::msg_type::kQuery, 0);
+    auto &link = app::appContext().bt_link;
+    link.wait(0U);
+    // 在首次 poll() 前取应答，确保型号来自 init()。
+    app::ModuleTestAccess::drainRx(link, s_clock);
+    expectDeviceInfoModel(0U, {'U', 'M', '9', '8', '0'});
 }
 
 /** @brief 统计自起点起发往指定会话的 stream 帧数量。
@@ -1051,6 +1116,7 @@ int main()
     testConnectImmediatePushAndReconnect();
     testReconnectWithSameHandle();
     testNavFirstFrameDisablesDefaultPush();
+    testDeviceInfoGnssModel();
     testSurveyIntervalZeroKeepsDefaultPush();
     testAlarmNoPushAndSupportedMaskIntersection();
     testGgaQualityGateQueryAndStream();

@@ -4352,14 +4352,15 @@ void checkSystemPrepare()
 }
 
 /**
- * @brief 验证 BtLinkModule::init() 将指定板型的产品名注入 0x0001 设备信息应答的 product 字段
+ * @brief 通过蓝牙链路验证板型身份和电台配置应答
  * @param profile: 待注入的板型配置指针，nullptr 表示 unknown
  * @param expected: 期望在 0x0001 应答偏移 0 处读到的产品短名
  * @param hardwareVersion: 期望在偏移 24 处读到的硬件版本
+ * @param radioModel: 期望的电台型号，"NONE" 表示不支持 0x14
  * @note 单线程主机测试，每进程调用一次，非 ISR。
  */
 void checkDevInfoProduct(const app::board::Profile *profile, std::string_view expected,
-                         std::string_view hardwareVersion)
+                         std::string_view hardwareVersion, std::string_view radioModel)
 {
     using namespace app;
     s_write_calls = 0U;
@@ -4372,32 +4373,66 @@ void checkDevInfoProduct(const app::board::Profile *profile, std::string_view ex
     appContext().boardProfile = profile;
     setup();
     open(1U, kPhone);
-    append(0U, 0x0001U, 0U, proto::msg_type::kQuery);
-    dirty(0U);
+    constexpr uint16_t kDevInfo = 0x0001U;
+    constexpr uint16_t kRadio = 0x0014U;
+    constexpr size_t kHardwareVersionOffset = 24U;
+    constexpr size_t kBoardOffset = 56U;
+    constexpr size_t kRadioTypeOffset = 96U;
+    constexpr size_t kRadioFwOffset = 104U;
     uint32_t tick = s_clock;
-    link_round(tick);
-    CHECK(s_write_calls == 1U);
-    if (s_write_calls == 1U) {
-        proto::FrameParser parser{};
-        proto::FrameView reply{};
+    const auto request = [&](proto::FrameParser &parser, uint16_t msg, uint8_t type,
+                             std::span<const uint8_t> payload = {}) -> std::span<const uint8_t> {
+        const size_t index = s_write_calls;
+        append(0U, msg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+        CHECK(s_write_calls == index + 1U);
+        if (s_write_calls != index + 1U) {
+            return {};
+        }
+        proto::FrameView frame{};
         bool gotFrame = false;
-        for (size_t i = 0U; i < s_write_sizes[0]; ++i) {
-            if (parser.feed(s_write_bytes[0][i], reply) == proto::ParseResult::kFrame) {
-                gotFrame = true;
-            }
+        for (const auto byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            gotFrame |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
         }
-        CHECK(gotFrame && reply.msgId == 0x0001U && reply.payload.size() == core::kDevInfoLen);
-        if (gotFrame && reply.payload.size() == core::kDevInfoLen) {
-            std::array<char, 8> raw{};
-            std::memcpy(raw.data(), reply.payload.data(), raw.size());
-            const size_t len = strnlen(raw.data(), raw.size());
-            const std::string_view actual{raw.data(), len};
-            CHECK(actual == expected);
-            constexpr size_t kHardwareVersionOffset = 24U; // 0x01 设备信息布局
-            std::memcpy(raw.data(), reply.payload.data() + kHardwareVersionOffset, raw.size());
-            CHECK(std::string_view(raw.data(), strnlen(raw.data(), raw.size())) == hardwareVersion);
+        CHECK(gotFrame && frame.msgId == msg && frame.type == proto::responseType(type));
+        return frame.payload;
+    };
+    const auto field = [](std::span<const uint8_t> payload, size_t offset, std::string_view value) {
+        std::array<uint8_t, 8> padded{};
+        CHECK(value.size() <= padded.size());
+        if (value.size() > padded.size()) {
+            return;
         }
+        std::ranges::copy(value, padded.begin());
+        CHECK(std::ranges::equal(payload.subspan(offset, padded.size()), padded));
+    };
+    proto::FrameParser parser{};
+    const auto identity = request(parser, kDevInfo, proto::msg_type::kQuery);
+    CHECK(identity.size() == core::kDevInfoLen);
+    if (identity.size() == core::kDevInfoLen) {
+        field(identity, 0U, expected);
+        field(identity, kHardwareVersionOffset, hardwareVersion);
+        field(identity, kBoardOffset, {});
+        field(identity, kRadioTypeOffset, radioModel);
+        CHECK(std::ranges::equal(identity.subspan(kRadioFwOffset, 16U), std::array<uint8_t, 16>{}));
     }
+
+    constexpr std::array<uint8_t, 2> kUnsupported{0x02U, 0x02U};
+    constexpr std::array<uint8_t, 2> kOk{0x01U, 0x01U};
+    std::array<uint8_t, core::kRadioLen> config{};
+    config[core::kRadioModeOffset] = core::kRadioModeDefault;
+    const bool hasRadio = radioModel != "NONE";
+    const auto query = request(parser, kRadio, proto::msg_type::kQuery);
+    CHECK(std::ranges::equal(query, hasRadio ? std::span<const uint8_t>{config}
+                                             : std::span<const uint8_t>{kUnsupported}));
+    config[0] = 0x7AU;
+    const auto set = request(parser, kRadio, proto::msg_type::kSet,
+                             std::span{config}.first(core::kRadioSetMinLen));
+    CHECK(std::ranges::equal(set, hasRadio ? kOk : kUnsupported));
+    const auto readback = request(parser, kRadio, proto::msg_type::kQuery);
+    CHECK(std::ranges::equal(readback, hasRadio ? std::span<const uint8_t>{config}
+                                                : std::span<const uint8_t>{kUnsupported}));
 }
 
 /**
@@ -4408,7 +4443,7 @@ void deviceName()
 {
     checkDeviceNamePure();
     checkSystemPrepare();
-    checkDevInfoProduct(app::board::byId(app::board::BoardId::kP2V141), "P2", "V1.41");
+    checkDevInfoProduct(app::board::byId(app::board::BoardId::kP2V141), "P2", "V1.41", "NONE");
 }
 
 } // namespace
@@ -4680,9 +4715,14 @@ int main(int argc, const char **raw_args)
     } else if (std::strcmp(argv[1], "device_name") == 0) {
         deviceName();
     } else if (std::strcmp(argv[1], "device_name_e1") == 0) {
-        checkDevInfoProduct(app::board::byId(app::board::BoardId::kE1DevKit), "E1", "V1.1.0");
+        checkDevInfoProduct(app::board::byId(app::board::BoardId::kE1DevKit), "E1", "V1.1.0",
+                            "5002D");
     } else if (std::strcmp(argv[1], "device_name_unknown") == 0) {
-        checkDevInfoProduct(nullptr, "RTK", "UNKNOWN");
+        checkDevInfoProduct(nullptr, "RTK", "UNKNOWN", "NONE");
+    } else if (std::strcmp(argv[1], "device_name_null_hw") == 0) {
+        constexpr app::board::Profile kMissingHwVersion{.product = "TEST",
+                                                        .hardwareVersion = nullptr};
+        checkDevInfoProduct(&kMissingHwVersion, "TEST", "UNKNOWN", "NONE");
     } else if (std::strcmp(argv[1], "credit_window") == 0) {
         creditWindow();
     } else if (std::strcmp(argv[1], "rx_fairness") == 0) {

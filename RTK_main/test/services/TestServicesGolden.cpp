@@ -193,6 +193,11 @@ struct Harness {
     /** 组装根：4 张路由表 → 1 个路由器（与 main 的组装方式一致）。 */
     fw::Status initRouter() noexcept
     {
+        // 对照端的产品模板与板型无关，golden 测试统一比较空身份的组帧行为。
+        oldDisp.info().product.assign({});
+        oldDisp.info().hwVer.assign({});
+        oldDisp.info().board.assign({});
+        oldDisp.info().radioType.assign({});
         // 旧 dispatcher 的 0x02 固定 GNSS=0x81，对照时按 GNSS 运行态比较。
         dev.info().gnssRunning = true;
         const std::array<RouteTable, 4> tables = {dev.table(), cfg.table(), alarmSvc.table(),
@@ -373,6 +378,7 @@ void testMsgIdSweep()
     TEST_ASSERT_EQUAL_UINT(static_cast<unsigned>(expected), static_cast<unsigned>(cases));
 }
 
+/** @brief 验证设备服务的默认身份字段与显式身份字段的组帧。 */
 void testDeviceSequence()
 {
     Harness harness;
@@ -381,7 +387,12 @@ void testDeviceSequence()
     uint32_t nowMs = kDeviceNowMs;
     constexpr std::array<uint16_t, 5> kIds = {kMsgDevInfo, kMsgDevState, kMsgBattery, kMsgSatTrack,
                                               kMsgCom};
-    // 1. 默认值（构造函数默认值必须与旧 dispatcher 相同）。
+    // 1. 未注入身份时所有字符串均为空。
+    TEST_ASSERT_TRUE(harness.dev.info().product.view().empty());
+    TEST_ASSERT_TRUE(harness.dev.info().hwVer.view().empty());
+    TEST_ASSERT_TRUE(harness.dev.info().board.view().empty());
+    TEST_ASSERT_TRUE(harness.dev.info().radioType.view().empty());
+    TEST_ASSERT_TRUE(harness.dev.info().radioFw.view().empty());
     for (const uint16_t id : kIds) {
         runCase(harness, Role::kPhone, id, mt::kQuery, s_payload.data(), 0, nowMs,
                 describe(Role::kPhone, id, mt::kQuery, "default"));
@@ -389,6 +400,14 @@ void testDeviceSequence()
     }
 
     // 2. 两侧显式写入同一组设备信息（golden 前提）。
+    harness.oldDisp.info().product.assign("P2");
+    harness.dev.info().product.assign("P2");
+    harness.oldDisp.info().hwVer.assign("V1.41");
+    harness.dev.info().hwVer.assign("V1.41");
+    harness.oldDisp.info().board.assign("CM680");
+    harness.dev.info().board.assign("CM680");
+    harness.oldDisp.info().radioType.assign("NONE");
+    harness.dev.info().radioType.assign("NONE");
     harness.oldDisp.info().sn.assign("SN0001");
     harness.dev.info().sn.assign("SN0001");
     harness.oldDisp.info().fwVer.assign("V6.1.0");
