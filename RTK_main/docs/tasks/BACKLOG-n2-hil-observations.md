@@ -20,3 +20,9 @@
 2. 状态项已实现。0x12 查询在 `streaming` 时回 1，其余状态回 0，主机单测覆盖全部会话状态。
 
 SingularNav 页面显示与保存行为待 HIL 验收。见 [N2g 报告](../reports/N2g-nav-ntrip-page.md)。
+
+## O 系列完成后：室外 FIX 状态峰值复测（用户 2026-11-30 提出）
+
+- 背景：室内 Nav 拉不到 Office 挂载点，此前 HIL 均在弱信号/非固定解下采集；FIX 时 RTCM 输入、GSV/SATSINFO 卫星数、BESTPOSB 等帧长与流量可能更大。
+- 做法：O3 合入后带 DEV 固件到室外，经调试控制台配置 NTRIP（`config set ntrip.*` 或 `ntrip` 相关命令）连挂载点至 RTK FIX；Nav 卫星页 + 0x11 运行 10 min，抓 `status sys`、`sys bufs`、`gnss status`（含 heap.phases、各缓冲 hwm、demux max_frame、rtcm.pipe、gnss.app_ring 读者、UART hwm、任务栈余量）。
+- 判断：对照 M1d2/O2 的室内值（Nav 最低堆 43,264 B、rtcm.pipe.ntrip 1,018/2048、reply 1,048/1312、app_ring 426/4096、uart.gnss 330/1536），任一缓冲 hwm 超过容量 ~70% 或最低堆 < 40,960 B 时调整尺寸，否则保持。
