@@ -99,4 +99,9 @@ N3-FINISHED
 | R10 | 主动关闭路径清 `dueMs`；拉表期间不受串流认证失败上限约束。 |
 | R9 | 新增主机用例 `testActiveCloseWithRemoteFinSkipsL1`、`testActiveCloseFailureKeepsCloseFirst`、`testCancelledOpenFailureNotCounted`；前两项在 4229d9b 上失败，修复后通过（第三项为防回归）。 |
 
-验证：`test_link_fsm` 80/80；完整门禁 46/46（`builds/n3-gates-r4.log`）。`LinkFsm.hpp` 为冻结文件，已同步 `docs/frozen.sha256`。HIL 待执行。
+验证：`test_link_fsm` 80/80；完整门禁 46/46（`builds/n3-gates-r4.log`）。`LinkFsm.hpp` 为冻结文件，已同步 `docs/frozen.sha256`。HIL 见下节。
+
+## HIL（2026-11-30，P2 整机，合并分支 hil/n3-o3-uirq）
+
+- `ntrip table` 连续 8 次（新镜像 5 次 + 终版镜像 3 次）：每次拉表 63–65 个挂载点，约 0.5 s 内 `table->connecting->requesting->streaming`；结束时 `recovery level=L0 count=0`，`conn0 fails=0`。修复前（旧固件）同操作出现 `connecting->error error=link`、L1→L2。
+- 观测一次 `conn0 op=QIRD reason=cmd_error code=0`（串流中），之后 60 s 未复现，RTCM 正常累计；未进入 L1。

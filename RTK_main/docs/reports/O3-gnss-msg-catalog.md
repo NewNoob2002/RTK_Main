@@ -111,3 +111,10 @@ O3-FINISHED
 | R08 | 记入风险：状态结构增长带来的栈峰值在 HIL 时用 `sys bufs` 栈余量确认。 |
 | R10 | 部分处理：R01/R02/R03 已补用例，其余覆盖缺口留后续。 |
 | R11 | nit，不处理（LG290P 目录未在本产品使用）。 |
+
+## HIL（2026-11-30，P2 整机 CM680，合并分支 hil/n3-o3-uirq）
+
+- 首个合并镜像发现 `gnss out <name> <val>` 使 console_repl（3 KiB）栈溢出（打印 RTCM 行时 `stack overflow in task console_repl`，reset panic）：该路径同时持有两份 GnssStatus 与目录打印帧（`cmdGnssOut` 单帧 1,120 B）。修复：show/set/defaults 拆为 noinline 小帧，只传 applySeq/model；该链路栈估算 ~1,860 → ~900 B。
+- 终版镜像：`gnss out GSA 2` / `default` / `gnss save` 循环 5 次无重启，console stack_hwm 792 B；NVS 迁移为 blob v2（34 B）；`gnss out` 目录与网页 Receiver output 逐项一致（GSV 覆盖 5 s、RTCM 流动站 applied=0）。
+- 15 次设置写入期间 `uart.gnss fifo_ovf=0`（配合 CONFIG_UART_ISR_IN_IRAM），最低堆 48,648 B。
+- 网页排版问题（NTRIP 标签截断、输出行宽度不齐、流动站显示 RTCM）转 W1 卡。

@@ -46,6 +46,7 @@
 | N2–N2i | NTRIP 客户端 + RTCM 来源仲裁（手机/NTRIP）、Nav 4G/NTRIP 配置页、LTE 开关与待机、Wi‑Fi 模式 LTE、GSV/0x0A、CM680 BESTPOSB 精度、GNSS 就绪前订阅；各卡报告 HIL 为 NOT_RUN，此后在 P2 整机随 M1/O2 系列长期运行（4G + NTRIP 挂载点出流、Nav 配置）通过，未逐卡记录 | 0018/0021 | 合入 `7131787` |
 | M1–M1d2 | 蓝牙模式堆收缩：BT 模式内存削减、HIL 缺口、RAM 审计、`sys bufs` 峰值计数与 heap.phases、按实测峰值定尺寸（SPP RX 2048、reply 1312、rtcm.pipe 2048、UART RX 1536/1024，省 9,152 B）；P2 整机 Nav 最低堆 40,480 B（未达 40,960，引出 O2） | 0011 | 合入 `7131787`（报告 `docs/reports/M1*.md`，抓取 `docs/reports/m1d-hil/`） |
 | GNSS 输出分层 O1、O2（ADR-0023，非网页 OTA 的 O1–O3） | O1：板型 `kRadio`/`kSd` 能力位与 radioModel，P2 电台 `NONE`、0x0014 → 02 02；O2：单个 4 KiB 多读者 GNSS 输出环（逻辑游标环形、独立锁、最慢读者独占前缀淘汰）、spp_worker 直接拉取、删除 stream.phone 与 BESTPOSB→GST 改写、会话 epoch 重绑；agy Neon 复审 2 blocker/3 major 已修；2026-11-30 P2 整机 HIL 通过：Nav 卫星页 10 min 最低堆 43,264 B、同句柄重连恢复、电台 NONE 与不支持提示（报告 `docs/reports/O1-product-caps-radio.md`、`O2-gnss-out-ring.md`） | 0023、0011 §13 | 合入 `7131787` |
+| GNSS 输出分层 O3 + N3 + UART ISR IRAM | O3：驱动消息目录、每型号默认输出表（参照 SparkFun）、NVS blob v2 迁移与回滚、控制台/网页按目录显示；N3：`ntrip table` 后串流重开（LinkFsm 关闭/打开计数修正 R1–R10）；`CONFIG_UART_ISR_IN_IRAM=y`（IRAM +3,572 B，三处 UART 安装显式传 `ESP_INTR_FLAG_IRAM`，否则 console 重装时 IDF 日志递归 panic）；HIL 中修复 `gnss out` console 栈溢出。2026-11-30 P2 整机 HIL 通过：`ntrip table` ×8 恢复串流 L0、设置写入 ×15 `fifo_ovf=0`、最低堆 48,648 B（报告 `docs/reports/N3-ntrip-table-reopen.md`、`O3-gnss-msg-catalog.md`） | 0023、0021 | 合入 `5b1eae1` |
 
 ## 2. 进行中与未开始
 
@@ -53,7 +54,8 @@
 | --- | --- |
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
-| GNSS 输出分层 O3 | ADR-0023：驱动消息目录 + 每型号默认输出表（参照 SparkFun）+ 控制台/网页同步；O2 HIL 已过，可派发 |
+| 网页 W1 | 网页排版与报文设置重构（参照 SparkFun 结构：消息速率折叠区、NMEA/RTCM 分组、RTCM 仅基站模式、预设按钮；修 NTRIP 标签截断）；用户 2026-11-30 同意，派发中 |
+| IRAM 优化 | UART ISR 入 IRAM 后剩余约 11.4 KB，用户要求后续优化 |
 | 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3 MQTT（预留）；下一步 N3 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
