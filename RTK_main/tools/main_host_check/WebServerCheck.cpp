@@ -280,13 +280,15 @@ void testJsonFramesAndDiff()
     s1.gnss.hasHacc = true;
     s1.gnss.hz = 10;
     s1.gnss.hasHz = true;
+    s1.gnss.mode = "base";
+    s1.gnss.rtcmTx = true;
     s1.bt.whitelistCount = 1U;
     s1.bt.whitelist[0] = {{0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0x01U}};
 
     const size_t fullLen = buildStatusFrame(s1, nullptr, buf);
     assert(
         std::string_view(buf.data(), fullLen) ==
-        R"({"t":"status","dev":{"uptime_s":42,"heap_free":65536,"heap_min":50000,"heap_largest":32768,"heap_int_free":64000,"heap_int_min":48000,"reset":"software"},"gnss":{"state":"running","model":"CM680","fw":"1.2.3","fix":"fixed","sats":24,"hacc_mm":14,"hz":10},"bt":{"whitelist":["AA:BB:CC:DD:EE:01"]}})");
+        R"({"t":"status","dev":{"uptime_s":42,"heap_free":65536,"heap_min":50000,"heap_largest":32768,"heap_int_free":64000,"heap_int_min":48000,"reset":"software"},"gnss":{"state":"running","model":"CM680","fw":"1.2.3","fix":"fixed","sats":24,"hacc_mm":14,"hz":10,"mode":"base","rtcm_tx":true},"bt":{"whitelist":["AA:BB:CC:DD:EE:01"]}})");
 
     // 无变化返回 0。
     assert(buildStatusFrame(s1, &s1, buf) == 0U);
@@ -311,8 +313,9 @@ void testJsonFramesAndDiff()
     s4.gnss.state = "probing";
     s4.gnss.fix = "none";
     const size_t gnssOnly = buildStatusFrame(s4, &s3, buf);
-    assert(std::string_view(buf.data(), gnssOnly) ==
-           R"({"t":"status","gnss":{"state":"probing","fix":"none"}})");
+    assert(
+        std::string_view(buf.data(), gnssOnly) ==
+        R"({"t":"status","gnss":{"state":"probing","fix":"none","mode":"rover","rtcm_tx":false}})");
 
     // ack 与 bye
     assert(std::string_view(buf.data(), buildAckFrame(7U, web::ErrorCode::kNone, buf)) ==
@@ -636,13 +639,6 @@ void testCellularFrames()
     std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B\n", capsLen, gnssLen, hello);
 }
 
-} // namespace
-
-/**
- * @brief 运行全部网页配置纯逻辑主机测试
- * @retval 0 全部通过
- * @note 主机测试入口。
- */
 /** @brief 验证目录 ACK 覆盖最大型号与当前、默认及可选值。 */
 void testGnssCatalog()
 {
@@ -656,12 +652,32 @@ void testGnssCatalog()
     const auto size = app::web_cfg::buildGnssCatalogFrame(65535U, st, config, buf);
     const std::string_view json{buf.data(), size};
     assert(size != 0U && json.starts_with(R"({"t":"ack","id":65535,"ok":true)"));
-    assert(json.find(R"("GGA":[500,500,500,)") != std::string_view::npos);
-    assert(json.find(R"("HEADINGA":)") != std::string_view::npos);
-    assert(json.find(R"("RTCM1033":[-1,10000,0,)") != std::string_view::npos);
+    const auto gga = json.find(R"("GGA":[500,500,500,)");
+    const auto heading = json.find(R"("HEADINGA":)");
+    const auto rtcm = json.find(R"("RTCM1033":[-1,10000,0,)");
+    assert(gga != std::string_view::npos &&
+           json.substr(gga, json.find(']', gga) - gga).ends_with(",0"));
+    assert(heading != std::string_view::npos &&
+           json.substr(heading, json.find(']', heading) - heading).ends_with(",1"));
+    assert(rtcm != std::string_view::npos &&
+           json.substr(rtcm, json.find(']', rtcm) - rtcm).ends_with(",2"));
     assert(json.find(R"("periods":[0,)") != std::string_view::npos);
+    assert(json.ends_with(R"("cls":["nmea","log","rtcm"]})"));
+
+    // 模块更换后允许保留较长的历史配置值，已应用周期仍由该型号限制。
+    for (const auto &desc : app::data::outputCatalog(st.model)) {
+        assert(fw::isOk(config.set(desc.id, app::data::kMaxOutputPeriodMs)));
+        st.catalogPeriodMs[gnss::catalogSlot(desc.id)] =
+            app::data::outputPeriodOptions(desc, st.model, st.navRateHz).view().back();
+    }
+    const auto fullSize = app::web_cfg::buildGnssCatalogFrame(65535U, st, config, buf);
+    assert(fullSize != 0U);
+    std::printf("Largest catalog with long overrides: %zu B\n", fullSize);
 }
 
+} // namespace
+
+/** @brief 运行全部网页配置纯逻辑主机测试。 @retval 0 全部通过。 @note 主机测试入口。 */
 int main()
 {
     testGnssCatalog();

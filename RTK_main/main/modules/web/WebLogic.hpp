@@ -53,6 +53,7 @@ struct GnssWebStatus {
     std::array<char, kModelBufBytes> model{};
     std::array<char, ::gnss::kVersionLen> fw{};
     std::string_view fix{};
+    std::string_view mode = "rover";
     int32_t sats = 0;
     int32_t haccMm = 0;
     int32_t hz = 0;
@@ -61,6 +62,7 @@ struct GnssWebStatus {
     bool hasSats = false;
     bool hasHacc = false;
     bool hasHz = false;
+    bool rtcmTx = false;
 
     friend constexpr bool operator==(const GnssWebStatus &, const GnssWebStatus &) = default;
 };

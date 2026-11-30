@@ -62,7 +62,7 @@ private:
         bool pendingBye = false;
     };
 
-    enum class RequestKind : uint8_t { kSet, kSave, kExit, kFreset };
+    enum class RequestKind : uint8_t { kSet, kOutputSet, kOutputDefaults, kSave, kExit, kFreset };
 
     struct ExitRequest {
         int fd = -1;
@@ -156,6 +156,8 @@ public:
         std::array<ClientSlot, kMaxWsClients> clients{};
         web::Request parsedReq{};
         InflightRequest inflight{};
+        uint32_t outputDefaultsBeforeSeq = 0U;
+        bool outputDefaultsAccepted = false;
         TableRequest tableRequest{};
         uint32_t configVersion = 0U;
         uint32_t lastStatusMs = 0U;
@@ -581,13 +583,22 @@ private:
     void handleUnlockReq(ClientSlot &client, const web::Request &req) noexcept;
 
     /**
-     * @brief 处理已解析的 `cmd` 请求（save / exit / freset）
+     * @brief 处理已解析的 `cmd` 请求（含 GNSS 报文配置、save、exit、freset）
      * @param client: 请求来源客户端槽位
      * @param req: 解析后的请求
      * @param nowMs: 当前单调时间（ms）
      * @note 仅 kLink 任务调用。
      */
     void handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept;
+
+    /** @brief 应答 GNSS 目录查询。 @param client: 请求会话。 @param reqId: 请求 ID。 @note 仅 kLink。 */
+    void sendGnssCatalog(ClientSlot &client, uint16_t reqId) noexcept;
+
+    /** @brief 提交输出恢复默认。 @param client: 请求会话。 @param reqId: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
+    void postOutputDefaults(ClientSlot &client, uint16_t reqId, uint32_t nowMs) noexcept;
+
+    /** @brief 查询恢复默认受理与落盘结果。 @param[out] result: 命令结果。 @retval 等待状态。 @note 仅 kLink。 */
+    [[nodiscard]] settings::PollState pollOutputDefaults(fw::CommandResult &result) noexcept;
 
     /** @brief 启动或加入 kNet 拉表。 @param client: 请求会话。 @param id: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
     void startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept;
@@ -614,6 +625,9 @@ private:
     /** @brief 投递维护命令并跟踪结果。 @param client: 会话。 @param reqId: 请求号。 @param owner: 目标模块。 @param verb: 命令字。 @param kind: 请求类型。 @param nowMs: 时钟。 @note 仅 kLink。 */
     void postMaintenance(ClientSlot &client, uint16_t reqId, settings::Owner owner, uint8_t verb,
                          RequestKind kind, uint32_t nowMs) noexcept;
+
+    /** @brief 选择请求等待上限。 @param kind: 请求类型。 @retval 毫秒数。 @note 纯函数。 */
+    [[nodiscard]] static uint32_t requestTimeoutMs(RequestKind kind) noexcept;
 
     /** @brief 收取异步结果或取消超时请求。 @param nowMs: 时钟。 @note 仅 kLink。 */
     void pollInflight(uint32_t nowMs) noexcept;

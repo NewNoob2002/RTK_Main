@@ -44,6 +44,7 @@ SN_RE = re.compile(r"[0-9A-Za-z-]{1,16}")
 VALID_BOOL = {"0", "1"}
 OUTPUT_WHOLE = (0, 1000, 2000, 3000, 5000, 10000)
 OUTPUT_RTCM = (0, 1000, 2000, 5000, 10000)
+OUTPUT_CLASSES = ("nmea", "log", "rtcm")
 OUTPUT_BASE = {
     1005: 1000, 1006: 0, 1033: 10000, 1074: 1000, 1084: 1000, 1094: 1000,
     1124: 1000, 1077: 0, 1087: 0, 1097: 0, 1127: 0,
@@ -53,6 +54,14 @@ CONST_KEYS = {
     "gnss.const.bds",
     "gnss.const.glo",
     "gnss.const.gal",
+}
+CELLULAR_CAPS: dict[str, object] = {
+    "net.enable": [0, 1], "net.apn": {"maxLen": 31}, "net.user": {"maxLen": 31},
+    "net.pass": {"maxLen": 31}, "net.auth": {"min": 0, "max": 3},
+    "ntrip.enable": [0, 1], "ntrip.host": {"maxLen": 63},
+    "ntrip.port": {"min": 1, "max": 65535}, "ntrip.mount": {"maxLen": 31},
+    "ntrip.user": {"maxLen": 16}, "ntrip.pass": {"maxLen": 16},
+    "ntrip.gga_interval": {"min": 0, "max": 60}, "rtcm.source": ["auto", "phone", "ntrip"],
 }
 CAPTIVE_PROBE_PATHS = (
     "/generate_204",
@@ -116,11 +125,15 @@ class MockState:
         ota_slow_kbps: float = 0.0,
         ota_max: int = OTA_DEFAULT_MAX,
         no_ota: bool = False,
+        mode: str = "rover",
+        cellular: bool = False,
     ) -> None:
         self.lock = threading.Lock()
         self.unlock_token = unlock_token
         self.no_const = no_const or caps_cm680
         self.caps_cm680 = caps_cm680
+        self.mode = mode
+        self.cellular = cellular
         self.force_err: str | None = None
         self.drop_ack_key: str | None = None
         self.gnss_none: bool = False
@@ -163,6 +176,15 @@ class MockState:
                     "gnss.cutoff": 15,
                 }
             )
+        if self.cellular:
+            self.config.update({
+                "net.enable": 1, "net.apn": "internet", "net.user": "",
+                "net.pass": {"value": "", "set": False}, "net.auth": 0,
+                "ntrip.enable": 1, "ntrip.host": "caster.example.net", "ntrip.port": 2101,
+                "ntrip.mount": "RTCM3", "ntrip.user": "survey",
+                "ntrip.pass": {"value": "", "set": True}, "ntrip.gga_interval": 5,
+                "rtcm.source": "auto",
+            })
 
 
     def caps(self) -> dict[str, object]:
@@ -184,29 +206,29 @@ class MockState:
             result["gnss.cutoff"] = {"min": 0, "max": 90}
         return result
 
-    def output_rows(self) -> dict[str, tuple[int, tuple[int, ...]]]:
-        """当前模拟型号的报文默认周期及可设周期，单位毫秒。"""
+    def output_rows(self) -> dict[str, tuple[int, tuple[int, ...], str]]:
+        """当前模拟型号的报文默认周期、可设周期和类别，周期单位毫秒。"""
         if self.gnss_none:
             return {}
         timed = (0, 100, 200, 500, 1000, 2000, 3000, 5000)
         if not self.caps_cm680:
             timed = (0, 50, *timed[1:], 10000)
-        rows = {name: (500, timed) for name in ("GGA", "GST", "RMC", "GSA")}
+        rows = {name: (500, timed, "nmea") for name in ("GGA", "GST", "RMC", "GSA")}
         if self.caps_cm680:
-            rows["GSA"] = (500, OUTPUT_WHOLE)
-        rows["GSV"] = (1000, OUTPUT_WHOLE)
-        rows.update({name: (0, OUTPUT_WHOLE) for name in ("GLL", "VTG", "ZDA")})
-        rows["BESTPOSB"] = (500, (0, 500, 1000, 2000))
+            rows["GSA"] = (1000, OUTPUT_WHOLE, "nmea")
+        rows["GSV"] = (1000, OUTPUT_WHOLE, "nmea")
+        rows.update({name: (0, OUTPUT_WHOLE, "nmea") for name in ("GLL", "VTG", "ZDA")})
+        rows["BESTPOSB"] = (500 if self.caps_cm680 else 0, (0, 500, 1000, 2000), "log")
         if not self.caps_cm680:
-            rows["SATSINFOA"] = (0, OUTPUT_WHOLE)
-        rows.update({f"RTCM{key}": (ms, OUTPUT_RTCM) for key, ms in OUTPUT_BASE.items()})
+            rows["SATSINFOA"] = (0, OUTPUT_WHOLE, "log")
+        rows.update({f"RTCM{key}": (ms, OUTPUT_RTCM, "rtcm") for key, ms in OUTPUT_BASE.items()})
         return rows
 
     def output_catalog(self, rid: int) -> dict:
         """编码与固件一致的字典、当前值、默认值、应用值和选项位图。"""
         periods: list[int] = []
         rows: dict[str, list[int]] = {}
-        for name, (default, choices) in self.output_rows().items():
+        for name, (default, choices, cls) in self.output_rows().items():
             mask = 0
             for period in choices:
                 if period not in periods:
@@ -214,13 +236,12 @@ class MockState:
                 mask |= 1 << periods.index(period)
             configured = self.output_overrides.get(name, -1)
             applied = default if configured == -1 else configured
-            if self.caps_cm680 and name == "GSA" and applied == 500:
-                applied = 1000
-            if name.startswith("RTCM"):
+            if cls == "rtcm" and self.mode == "rover":
                 applied = 0
-            rows[name] = [configured, default, applied, mask]
+            rows[name] = [configured, default, applied, mask, OUTPUT_CLASSES.index(cls)]
         model = "unknown" if self.gnss_none else "CM680" if self.caps_cm680 else "UM980"
-        return dict(t="ack", id=rid, ok=True, model=model, ignored=0, rows=rows, periods=periods)
+        return dict(t="ack", id=rid, ok=True, model=model, ignored=0, rows=rows, periods=periods,
+                    cls=OUTPUT_CLASSES)
 
     def ota_info(self) -> dict[str, object]:
         """构造 GET /ota/info 应答对象（调用方须持锁）。"""
@@ -724,6 +745,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         try:
             try:
                 ws_send_json(sock, send_lock, hello)
+                if self.state.cellular:
+                    ws_send_json(sock, send_lock, {"t": "caps", "cellular": True, "caps": CELLULAR_CAPS})
                 ws_send_json(sock, send_lock, cfg)
                 self._send_status(sock, send_lock, 0, include_bt=wl)
             except OSError:
@@ -800,6 +823,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             gnss_none = self.state.gnss_none
         gnss_obj: dict = {
             "state": "probing" if gnss_none else "running",
+            "mode": self.state.mode,
+            "rtcm_tx": not gnss_none and self.state.mode != "rover",
             "model": "CM680",
             "fw": "1.2.3",
             "fix": "none" if gnss_none else "fixed",
@@ -823,6 +848,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         }
         if include_bt is not None:
             msg["bt"] = {"whitelist": include_bt}
+        if self.state.cellular:
+            msg["cellular"] = {"phase": "ready", "sim": "ready", "csq": 24,
+                               "ip": "10.23.0.2", "ntrip": "streaming", "enable_pending": False}
         ws_send_json(sock, send_lock, msg)
 
     def _on_text(
@@ -909,6 +937,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
                 elif name == "gnss.catalog":
                     ack_msg = self.state.output_catalog(rid)
+                elif name == "gnss.out.defaults" and not self.state.gnss_none:
+                    self.state.output_overrides.clear()
+                    ack_msg = {"t": "ack", "id": rid, "ok": True}
                 elif name == "save":
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
                 elif name == "exit":
@@ -1256,7 +1287,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         assert catalog["ok"] and catalog["rows"]["GSV"][:3] == [-1, 1000, 1000]
         assert ("SATSINFOA" in catalog["rows"]) != caps_cm680
         if caps_cm680:
-            assert catalog["rows"]["GSA"][:3] == [-1, 500, 1000]
+            assert catalog["rows"]["GSA"][:3] == [-1, 1000, 1000]
             c.send_json({"t": "set", "id": 3, "key": "gnss.out.gsa", "value": "0.5"})
             assert c.recv_until("ack") == {"t": "ack", "id": 3, "ok": False, "err": "bad_value"}
         for i, value, expected in ((4, "5", 5000), (5, "default", -1)):
@@ -1898,6 +1929,9 @@ def main() -> int:
     )
     parser.add_argument("--selftest", action="store_true", help="Run self-test and exit")
     parser.add_argument("--caps-cm680", action="store_true", help="Use verified CM680 capabilities")
+    parser.add_argument("--mode", choices=("rover", "base", "smartbase"), default="rover",
+                        help="Simulated GNSS work mode")
+    parser.add_argument("--cellular", action="store_true", help="Show the 4G / NTRIP preview fields")
     parser.add_argument(
         "--canonical-host",
         default=None,
@@ -1944,6 +1978,8 @@ def main() -> int:
         ota_slow_kbps=args.ota_slow_kbps,
         ota_max=args.ota_max,
         no_ota=args.no_ota,
+        mode=args.mode,
+        cellular=args.cellular,
     )
     state.force_err = args.force_err
     state.drop_ack_key = args.drop_ack

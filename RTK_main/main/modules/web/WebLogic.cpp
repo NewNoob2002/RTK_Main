@@ -106,7 +106,8 @@ bool writeGnssGroup(web::JsonWriter &writer, const GnssWebStatus &gnss) noexcept
     if (ok && gnss.hasHz) {
         ok = writer.writeInt("hz", gnss.hz);
     }
-    return ok && writer.endNested();
+    return ok && writer.writeString("mode", gnss.mode) &&
+           writer.writeBool("rtcm_tx", gnss.rtcmTx) && writer.endNested();
 }
 
 /**
@@ -310,8 +311,9 @@ size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::Gnss
         !writer.writeInt("ignored", config.ignored(catalog)) || !writer.beginNested("rows")) {
         return 0U;
     }
-    // 共用周期字典，完整目录可装入现有 1 KiB WebSocket 帧。每行的末项是字典选项位图。
+    // 保留前四项，追加类别索引。共用字典使完整目录装入现有 1 KiB 帧。
     constexpr size_t kMaxCatalogPeriods = 24U;
+    constexpr std::array<std::string_view, 3U> kClasses{"nmea", "log", "rtcm"};
     std::array<int32_t, kMaxCatalogPeriods> periods{};
     size_t used = 0U;
     for (const auto &desc : catalog) {
@@ -334,16 +336,19 @@ size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::Gnss
         const size_t slot = gnss::catalogSlot(desc.id);
         const uint32_t applied = slot < st.catalogPeriodMs.size() ? st.catalogPeriodMs[slot] : 0U;
         // 配置与应用周期 <= 128000，选项位图至多 24 位，均能无损表示。
-        const std::array<int32_t, 4U> row{desired ? static_cast<int32_t>(*desired) : -1,
+        const int32_t cls = desc.cls == gnss::MsgClass::kNmea   ? 0
+                            : desc.cls == gnss::MsgClass::kRtcm ? 2
+                                                                : 1;
+        const std::array<int32_t, 5U> row{desired ? static_cast<int32_t>(*desired) : -1,
                                           static_cast<int32_t>(def), static_cast<int32_t>(applied),
-                                          static_cast<int32_t>(mask)};
+                                          static_cast<int32_t>(mask), cls};
         if (!writer.writeIntArray(desc.name, row)) {
             return 0U;
         }
     }
     const bool ok = writer.endNested() &&
                     writer.writeIntArray("periods", std::span{periods}.first(used)) &&
-                    writer.endObject();
+                    writer.writeStringArray("cls", kClasses) && writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 

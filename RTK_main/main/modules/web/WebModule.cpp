@@ -41,7 +41,7 @@ namespace app {
 namespace {
 
 constexpr uint32_t kSetTimeoutMs = 2000U;
-constexpr uint32_t kSaveTimeoutMs = 6000U;
+constexpr uint32_t kGnssApplyTimeoutMs = 6000U;
 constexpr uint32_t kExitFlushTimeoutMs = 1500U;
 constexpr uint32_t kRebootSocketGraceMs = 100U;
 constexpr uint32_t kRebootMaxWaitMs = 500U;
@@ -247,7 +247,12 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
 
 #if RTK_GNSS_ENABLED
     const auto gnss = ctx().data.gnssStatus.read();
+    const auto work = ctx().data.gnssWorkMode.read();
     snap.gnss.state = web_cfg::gnssStateName(gnss.state);
+    snap.gnss.mode = work.mode == WorkModeKind::kBase        ? "base"
+                     : work.mode == WorkModeKind::kSmartBase ? "smartbase"
+                                                             : "rover";
+    snap.gnss.rtcmTx = work.state == WorkModeState::kBaseTx;
     if (gnss.model != ::gnss::Model::kUnknown) {
         copyBounded(::gnss::modelName(gnss.model), snap.gnss.model);
         snap.gnss.hasModel = true;
@@ -631,18 +636,11 @@ void WebModule::handleUnlockReq(ClientSlot &client, const web::Request &req) noe
 void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept
 {
     if (req.name == "gnss.catalog") {
-#if RTK_GNSS_ENABLED
-        auto &buf = rt_->klinkEncodeFrame->data;
-        const size_t len = web_cfg::buildGnssCatalogFrame(req.id, ctx().data.gnssStatus.read(),
-                                                          ctx().data.gnssOutCfg.read(), buf);
-        if (len == 0U) {
-            sendAck(client, req.id, web::ErrorCode::kFailed);
-        } else if (!enqueueTx(client.fd, client.gen, std::span<const char>{buf}.first(len))) {
-            sendAck(client, req.id, web::ErrorCode::kBusy);
-        }
-#else
-        sendAck(client, req.id, web::ErrorCode::kUnsupported);
-#endif
+        sendGnssCatalog(client, req.id);
+        return;
+    }
+    if (req.name == "gnss.out.defaults") {
+        postOutputDefaults(client, req.id, nowMs);
         return;
     }
     if (req.name == "diag" || req.name == "diag.tasks") {
@@ -687,6 +685,69 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
         return;
     }
     sendAck(client, req.id, web::ErrorCode::kUnsupported);
+}
+
+void WebModule::sendGnssCatalog(ClientSlot &client, uint16_t reqId) noexcept
+{
+#if RTK_GNSS_ENABLED
+    auto &buf = rt_->klinkEncodeFrame->data;
+    const size_t len = web_cfg::buildGnssCatalogFrame(reqId, ctx().data.gnssStatus.read(),
+                                                      ctx().data.gnssOutCfg.read(), buf);
+    if (len == 0U) {
+        sendAck(client, reqId, web::ErrorCode::kFailed);
+    } else if (!enqueueTx(client.fd, client.gen, std::span<const char>{buf}.first(len))) {
+        sendAck(client, reqId, web::ErrorCode::kBusy);
+    }
+#else
+    sendAck(client, reqId, web::ErrorCode::kUnsupported);
+#endif
+}
+
+void WebModule::postOutputDefaults(ClientSlot &client, uint16_t reqId, uint32_t nowMs) noexcept
+{
+    const auto gnss = ctx().data.gnssStatus.read();
+    if (!gnss.enabled) {
+        sendAck(client, reqId, web::ErrorCode::kUnsupported);
+        return;
+    }
+    bool encoded = false;
+    const auto cmd = detail::packGnssOut(data::GnssOutConfig::defaults(), encoded);
+    if (!encoded) {
+        sendAck(client, reqId, web::ErrorCode::kFailed);
+        return;
+    }
+    settings::Ticket ticket{};
+    const auto posted =
+        postSettingCommand(&ctx(), settings::Owner::kGnss, cmd, settings::Caller::kWeb, ticket);
+    if (!fw::isOk(posted)) {
+        sendAck(client, reqId, web::fromResult(posted));
+        return;
+    }
+    rt_->outputDefaultsBeforeSeq = gnss.applySeq;
+    rt_->outputDefaultsAccepted = false;
+    trackRequest(client, reqId, ticket, RequestKind::kOutputDefaults, nowMs);
+}
+
+settings::PollState WebModule::pollOutputDefaults(fw::CommandResult &result) noexcept
+{
+    if (!rt_->outputDefaultsAccepted) {
+        const auto state = ctx().settings.poll(rt_->inflight.ticket, result);
+        if (state != settings::PollState::kDone || !fw::isOk(result.status)) {
+            return state;
+        }
+        rt_->outputDefaultsAccepted = true;
+    }
+    // 与控制台共用 kSetOut，命令受理后等接收机下发和写盘结论。
+    const auto status = ctx().data.gnssStatus.read();
+    if (status.applySeq == rt_->outputDefaultsBeforeSeq) {
+        return settings::PollState::kPending;
+    }
+    if (status.lastApply != GnssApply::kOk) {
+        result.status = fw::Result::kIoError;
+    } else if (ctx().data.gnssOutCfg.read() != data::GnssOutConfig::defaults()) {
+        return settings::PollState::kPending;
+    }
+    return settings::PollState::kDone;
 }
 
 void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
@@ -785,7 +846,9 @@ void WebModule::handleSetReq(ClientSlot &client, const web::Request &req, uint32
         sendAck(client, req.id, web_cfg::fromSettingsError(error));
         return;
     }
-    trackRequest(client, req.id, ticket, RequestKind::kSet, nowMs);
+    const auto kind = req.key.starts_with(settings::kGnssOutputPrefix) ? RequestKind::kOutputSet
+                                                                       : RequestKind::kSet;
+    trackRequest(client, req.id, ticket, kind, nowMs);
 }
 
 void WebModule::trackRequest(const ClientSlot &client, uint16_t reqId, settings::Ticket ticket,
@@ -812,6 +875,20 @@ void WebModule::postMaintenance(ClientSlot &client, uint16_t reqId, settings::Ow
     trackRequest(client, reqId, ticket, kind, nowMs);
 }
 
+uint32_t WebModule::requestTimeoutMs(RequestKind kind) noexcept
+{
+    switch (kind) {
+    case RequestKind::kSave:
+    case RequestKind::kOutputSet:
+    case RequestKind::kOutputDefaults:
+        return kGnssApplyTimeoutMs;
+    case RequestKind::kExit:
+        return kExitFlushTimeoutMs;
+    default:
+        return kSetTimeoutMs;
+    }
+}
+
 void WebModule::pollInflight(uint32_t nowMs) noexcept
 {
     const auto request = rt_->inflight;
@@ -827,19 +904,17 @@ void WebModule::pollInflight(uint32_t nowMs) noexcept
         return;
     }
     fw::CommandResult result{};
-    const auto state = ctx().settings.poll(request.ticket, result);
+    const bool isDefaults = request.kind == RequestKind::kOutputDefaults;
+    const auto state =
+        isDefaults ? pollOutputDefaults(result) : ctx().settings.poll(request.ticket, result);
     auto error = web::fromResult(result.status);
     if (state == settings::PollState::kPending) {
-        uint32_t timeout = kSetTimeoutMs;
-        if (request.kind == RequestKind::kSave) {
-            timeout = kSaveTimeoutMs;
-        } else if (request.kind == RequestKind::kExit) {
-            timeout = kExitFlushTimeoutMs;
-        }
-        if ((nowMs - request.startedMs) < timeout) {
+        if ((nowMs - request.startedMs) < requestTimeoutMs(request.kind)) {
             return;
         }
-        ctx().settings.cancel(request.ticket);
+        if (!isDefaults || !rt_->outputDefaultsAccepted) {
+            ctx().settings.cancel(request.ticket);
+        }
         error =
             request.kind == RequestKind::kExit ? web::ErrorCode::kFailed : web::ErrorCode::kTimeout;
     } else if (state != settings::PollState::kDone) {

@@ -1992,6 +1992,82 @@ void testGnssCutoffRealBackend()
     s_ctx.web.unbindStorage();
 }
 
+/** @brief 验证网页重置复用 kSetOut 并在落盘后应答。 */
+void testGnssOutputDefaults()
+{
+    resetHarness();
+    app::GnssStatus gnssStatus{
+        .enabled = true, .state = gnss::State::kRunning, .model = gnss::Model::kCm680};
+    s_ctx.data.gnssStatus.write(gnssStatus);
+    app::data::GnssOutConfig current{};
+    const auto gsa = gnss::outputMsgId(gnss::OutputMsg::kGsa);
+    assert(fw::isOk(current.set(gsa, 2000U)));
+    s_ctx.data.gnssOutCfg.write(current);
+    app::data::GnssOutConfig candidate{};
+    rtos::Executor ioExec{};
+    app::ExecutorControlStorage<4U> control{};
+    std::array<StackType_t, 256U> stack{};
+    const auto execId = app::id(app::ExecKind::kIo);
+    fw::ModuleOps ops{};
+    ops.onCommand = [](void *self, const fw::Command &cmd, fw::CommandResult &out) noexcept {
+        assert(cmd.verb == static_cast<uint8_t>(app::GnssSubVerb::kSetOut));
+        auto &next = *static_cast<app::data::GnssOutConfig *>(self);
+        out.status = app::data::GnssOutConfig::decode(std::span{cmd.args}.first(cmd.argLen), next);
+    };
+    const std::array modules{fw::Module{.name = "gnss",
+                                        .id = app::id(app::ModuleKind::kGnss),
+                                        .executor = execId,
+                                        .self = &candidate,
+                                        .ops = &ops}};
+    assert(fw::isOk(ioExec.init({.name = "io", .id = execId, .priority = 9U}, modules,
+                                app::viewOf(control, stack))));
+    s_ctx.ioExecutor = &ioExec;
+    rtos::ExecutorTestAccess::bind(ioExec, &control.tcb);
+
+    constexpr int kFd = 1007;
+    assert(simulateIdfV61WsHandshake(kFd) == ESP_OK);
+    const auto poll = []() {
+        static_cast<void>(s_ctx.web.poll(s_nowMs));
+        runPendingWork();
+    };
+    const auto send = [&poll](std::string_view request) {
+        s_httpd.sent.clear();
+        assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true, request) == ESP_OK);
+        poll();
+        rtos::ExecutorTestAccess::drain(*s_ctx.ioExecutor);
+        poll();
+    };
+    const auto sent = [](std::string_view payload) {
+        return std::ranges::any_of(
+            s_httpd.sent, [payload](const auto &frame) { return frame.payload == payload; });
+    };
+    poll();
+    send(R"({"t":"cmd","id":42,"name":"gnss.out.defaults"})");
+    assert(!sent(R"({"t":"ack","id":42,"ok":true})"));
+    assert(candidate == app::data::GnssOutConfig::defaults());
+    s_ctx.data.gnssOutCfg.write(candidate);
+    gnssStatus.lastApply = app::GnssApply::kOk;
+    ++gnssStatus.applySeq;
+    s_ctx.data.gnssStatus.write(gnssStatus);
+    poll();
+    assert(sent(R"({"t":"ack","id":42,"ok":true})"));
+
+    s_ctx.data.gnssOutCfg.write(current);
+    send(R"({"t":"cmd","id":43,"name":"gnss.out.defaults"})");
+    assert(candidate == app::data::GnssOutConfig::defaults());
+    gnssStatus.lastApply = app::GnssApply::kRestored;
+    ++gnssStatus.applySeq;
+    s_ctx.data.gnssStatus.write(gnssStatus);
+    poll();
+    assert(sent(R"({"t":"ack","id":43,"ok":false,"err":"failed"})"));
+    assert(s_ctx.data.gnssOutCfg.read().period(gsa) == 2000U);
+
+    rtos::ExecutorTestAccess::bind(ioExec, nullptr);
+    s_ctx.ioExecutor = &s_ioExec;
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
 /**
  * @brief 6. 验证强制门户：启动顺序（F1）、DHCP 114（F10）、探测 302、404（F7）、Host（F6）、DNS 降级/截断/重连（F2/F3/F5）与 Kconfig 开关
  * @note 分别在 CONFIG_RTK_WIFI_CAPTIVE_PORTAL=1 与 =0 两种编译下验证对应行为。
@@ -2668,6 +2744,7 @@ int main()
     testShutdownArbitrationAndSoftApResume();
     testCapsUpdates();
     testGnssCutoffRealBackend();
+    testGnssOutputDefaults();
     testCellularStatusAndTable();
     testCaptivePortal();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
