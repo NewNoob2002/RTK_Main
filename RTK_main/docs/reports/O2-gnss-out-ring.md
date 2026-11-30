@@ -95,4 +95,21 @@ Survey 和 Nav 两场景的历史最低内部堆均须达到 40,960 B，全部 `
 
 完整复跑 `tools/ci/run_gates.sh --base 60b2218 --prefix o2` 为 **PASS（46 项通过、0 项失败）**，含 DEV、Production、普通主机和 ASan/UBSan 构建与测试。首轮 clang-tidy 仅发现独立锁成员命名问题，已修正且复跑为 0 条发现。冻结哈希校验通过，本次未修改冻结文件。日志见 `builds/o2-review-gates.log` 和 `builds/o2-logs/`。HIL、上板、OTA 和串口均为 **NOT_RUN**。
 
+## HIL（O1+O2 合并分支 hil/o1-o2 `4cfb5dc`，P2 整机 /dev/ttyUSB0，2026-11-30）
+
+WiFi OTA 刷入 DEV 构建，4G + NTRIP 常驻。抓取见 `docs/reports/m1d-hil/o12_*.txt`。
+
+| 场景 | 最低堆 | 空闲 / 最大块 | 关键水位 | 丢弃 |
+|---|---|---|---|---|
+| 开机无手机（26 s） | 49,340 B | 53,548 / 49,152 | rtcm.pipe.ntrip 870/2048 | 全 0 |
+| Nav 连接 + 卫星页 10 min | **43,264 B**（M1d2 为 40,480） | 48,108 / 47,104 | reply.0 1,048/1312；gnss.app_ring 426/4096；rtcm.pipe.ntrip 1,018/2048 | 全 0 |
+| Nav 断开重连 | 43,160 B | 48,032 | reader.0 重新 attach，新会话继续推送 7 条 305 B | 全 0 |
+
+- 目标最低堆 ≥ 40,960 B：**通过**（余量约 2.2 KB）。
+- 同句柄重连后流恢复（F-01）：**通过**。
+- O1：Nav 设备信息页电台显示 `NONE`、电台设置页提示不支持（0x0014 → 02 02）：**通过**（用户确认）。
+- Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 既有约定，非固件问题；待反馈 App 开发。
+- Survey 场景按用户决定跳过（P2 很少使用 Survey，后续产品再适配）。
+- 遗留 minor：订阅为空时 spp_worker 仍以约 15 次/s 调用拉取回调（10 min 9,354 次、0 字节），后续在读者掩码为空时不唤醒/不拉取。
+
 O2-FINISHED
