@@ -179,7 +179,6 @@ add_executable(gnss_output_check GnssOutputCheck.cpp
     ${PROJ_ROOT}/main/app/SettingsBackend.cpp
     ${PROJ_ROOT}/main/board/BoardCurrent.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
-    ${PROJ_ROOT}/main/data/GnssAppRing.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssBaseConfig.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssWorkMode.cpp
@@ -215,7 +214,6 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/board/BoardCurrent.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
-    ${PROJ_ROOT}/main/data/GnssAppRing.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp
@@ -245,7 +243,7 @@ target_compile_options(gnss_stream_check PRIVATE -ffunction-sections -fdata-sect
     -fno-rtti -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
     -Wimplicit-fallthrough)
 target_link_options(gnss_stream_check PRIVATE -Wl,--gc-sections)
-target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1 CONFIG_RTK_GNSS_REWRITE_NAV_GST=1
+target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1
     CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
     CONFIG_RTK_GNSS_DEFAULT_BAUD=115200 CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
 target_link_libraries(gnss_stream_check PRIVATE main_pure main_rtos main_nvs_shim gnss settings)
@@ -283,7 +281,6 @@ foreach(features on gnss_off trace_off all_off)
         ${PROJ_ROOT}/main/board/BoardProfile.cpp
         ${PROJ_ROOT}/components/rtos/BootAlloc.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp
-        ${PROJ_ROOT}/main/data/GnssAppRing.cpp
         ${PROJ_ROOT}/main/data/GnssOutput.cpp
         ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp
         ${PROJ_ROOT}/main/modules/debug/TraceText.cpp ${PROJ_ROOT}/main/modules/debug/TraceTextValues.cpp
@@ -514,7 +511,6 @@ foreach(portal_mode on off)
         ${PROJ_ROOT}/main/modules/web/WebIdleTimer.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp
         ${PROJ_ROOT}/main/data/GnssOutput.cpp
-        ${PROJ_ROOT}/main/data/GnssAppRing.cpp
         ${PROJ_ROOT}/main/board/BoardCurrent.cpp
         ${PROJ_ROOT}/main/board/BoardProfile.cpp
         ${PROJ_ROOT}/main/support/ResetReason.cpp
@@ -587,7 +583,7 @@ target_link_libraries(best_pos_check PRIVATE gnss)
 add_test(NAME best_pos COMMAND best_pos_check)
 
 add_executable(buffer_peaks_check BufferPeaksCheck.cpp
-    ${PROJ_ROOT}/main/data/GnssAppRing.cpp)
+)
 target_include_directories(buffer_peaks_check PRIVATE
     ${PROJ_ROOT}/main ${PROJ_ROOT}/components/spp_server/include ../t13_host_check/shim/inc)
 target_compile_options(buffer_peaks_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)

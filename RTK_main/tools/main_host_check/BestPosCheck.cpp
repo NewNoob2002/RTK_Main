@@ -86,7 +86,7 @@ void testFrames()
     CHECK(sink.frames[2] == 1U);
 }
 
-void testAccuracyAndGst()
+void testAccuracy()
 {
     const auto sample = gnss::bestpos::parse(gnss_test::kBestPos);
     CHECK(sample && sample->solStatus == 0U && sample->posType == 50U && sample->satsUsed == 15U);
@@ -104,14 +104,6 @@ void testAccuracyAndGst()
     CHECK(gnss::bestpos::isFresh(100U, 400U, 10U));
     CHECK(!gnss::bestpos::isFresh(100U, 401U, 10U));
     CHECK(gnss::bestpos::isFresh(UINT32_MAX - 10U, 20U, 10U));
-
-    std::array<uint8_t, 256> out{};
-    const auto input = bytes(gnss_test::kRawGst);
-    const auto expected = bytes(gnss_test::kRewrittenGst);
-    const auto len = gnss::bestpos::rewriteGst(input, sample->axisMm, out);
-    CHECK(len == expected.size() && std::ranges::equal(std::span{out}.first(len), expected));
-    CHECK(gnss::bestpos::rewriteGst(input, sample->axisMm, std::span{out}.first(len - 1U)) == 0U);
-    CHECK(gnss::bestpos::rewriteGst(bytes(gnss_test::kValidGga), sample->axisMm, out) == 0U);
 }
 
 } // namespace
@@ -119,6 +111,6 @@ void testAccuracyAndGst()
 int main()
 {
     testFrames();
-    testAccuracyAndGst();
+    testAccuracy();
     return 0;
 }

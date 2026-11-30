@@ -59,16 +59,4 @@ struct Sample {
  */
 [[nodiscard]] bool isFresh(uint32_t receivedMs, uint32_t nowMs, uint8_t rateHz) noexcept;
 
-/**
- * @brief 保留 GST 前六字段，重写末三项标准差及 NMEA 校验和。
- * @param frame: 已校验的 GST 帧。
- * @param axisMm: 已验证的纬度、经度与高度标准差（毫米）。
- * @param[out] out: 独立输出缓冲。
- * @retval 写入的字节数，格式不符或超长返回 0，调用方可转发原始句。
- * @note 仅任务上下文使用，包含整数格式化，非 ISR。
- */
-[[nodiscard]] size_t rewriteGst(std::span<const uint8_t> frame,
-                                const std::array<uint32_t, kAxisCount> &axisMm,
-                                std::span<uint8_t> out) noexcept;
-
 } // namespace gnss::bestpos

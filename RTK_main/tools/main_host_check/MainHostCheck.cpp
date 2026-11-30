@@ -2623,7 +2623,7 @@ esp_err_t spp_server_tx_commit2(const spp_server_tx_token_t *token, const uint8_
                                 const uint8_t *b, size_t blen)
 {
     // 替身按真实语义拼成一条记录后走单段路径，便于逐字节断言。
-    static std::array<uint8_t, SPP_SERVER_STREAM_CAPACITY> joined{};
+    static std::array<uint8_t, SPP_SERVER_REPLY_CAPACITY> joined{};
     CHECK(alen != 0U && blen != 0U && alen + blen <= joined.size());
     std::memcpy(joined.data(), a, alen);
     std::memcpy(joined.data() + alen, b, blen);
@@ -2644,24 +2644,11 @@ esp_err_t spp_server_push_latest(uint32_t handle, const uint8_t *data, size_t si
 {
     return spp_server_write(handle, data, size, 0U);
 }
-esp_err_t spp_server_stream_bind(uint32_t, bool)
+esp_err_t spp_server_set_pull(uint32_t, spp_server_pull_fn, void *)
 {
     return ESP_OK;
 }
-esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_token_t *token)
-{
-    if ((handle < 1U) || (handle > 2U) || (len == 0U) || (len > SPP_SERVER_STREAM_CAPACITY) ||
-        (token == nullptr)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    const auto index = handle - 1U;
-    if (s_tx_reserved[index]) {
-        return ESP_ERR_TIMEOUT;
-    }
-    s_tx_reserved[index] = true;
-    *token = {1U, ++s_tx_serial, static_cast<uint16_t>(len), static_cast<uint8_t>(index), 1U};
-    return ESP_OK;
-}
+void spp_server_pull_wake() {}
 void spp_server_tx_stats(spp_server_tx_stats_t *stats)
 {
     *stats = {};

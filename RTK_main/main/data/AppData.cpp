@@ -56,7 +56,7 @@ void DataCenter::init() noexcept
     gnssStatus.bindLock(lock);
     gnssBoardSn.bindLock(lock);
     gnssFix.bindLock(lock);
-    gnssGstAccuracy.bindLock(lock);
+    gnssAccuracy.bindLock(lock);
     gnssSats.bindLock(lock);
     gnssOutCfg.bindLock(lock);
     gnssReadback.bindLock(lock);

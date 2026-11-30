@@ -388,14 +388,14 @@ void testAppKindReplies()
         TEST_ASSERT_BITS_LOW(1U << 5U, gnss.activeMask());
     }
 
-    // 0x05：Survey 回 set-res 2 B 全 0，Nav 回 query-res 2 B 全 0；即使 CM680 不支持 SATSINFOA 也如此。
+    // 0x05：不支持时返回 02 02，保留 Survey set-res 与 Nav query-res 类型。
     gnss.setSupportedMask(core::services::kGnssDefaultSupportedMask & ~(1U << 1U));
     TEST_ASSERT_EQUAL_UINT8(
         static_cast<uint8_t>(DispatchResult::kReply),
         static_cast<uint8_t>(
             router.handle(Role::kPhone, makeReq(kMsgSat, proto::msg_type::kQuery, 1, kSenderSurvey),
                           kTimeBase, reply)));
-    assertReplyResult(reply, kMsgSat, proto::msg_type::kSetRes, 0x00U);
+    assertReplyResult(reply, kMsgSat, proto::msg_type::kSetRes, 0x02U);
     TEST_ASSERT_BITS_LOW(1U << 1U, gnss.activeMask());
 
     TEST_ASSERT_EQUAL_UINT8(
@@ -403,7 +403,7 @@ void testAppKindReplies()
         static_cast<uint8_t>(router.handle(Role::kPhone,
                                            makeReq(kMsgSat, proto::msg_type::kQuery, 0, kSenderNav),
                                            kTimeBase, reply)));
-    assertReplyResult(reply, kMsgSat, proto::msg_type::kQueryRes, 0x00U);
+    assertReplyResult(reply, kMsgSat, proto::msg_type::kQueryRes, 0x02U);
 }
 
 } // namespace

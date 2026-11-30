@@ -1064,11 +1064,7 @@ fw::Result BtLinkModule::init() noexcept
     auto &gnssService = gnss_service_.emplace();
     gnssService.setQueryHook(&BtLinkModule::onGnssQuery, this);
     gnssService.setMaskHook(&BtLinkModule::onGnssMask, this);
-    gnss_reader_attached_ = fw::isOk(ctx().data.gnssAppRing.attach(0U, gnss_reader_id_));
-    if (!gnss_reader_attached_) {
-        FW_LOGE(fw::TraceCat::kLink, "<gnss> app ring attach failed");
-        return fw::Result::kInvalidState;
-    }
+    gnssService.setSupportedMask(0U);
     /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
     const auto gnssTables = gnssRoutes(gnssService);
     const std::array tables{deviceService.table(), configService.table(), alarmService.table(),
@@ -1198,22 +1194,22 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
             linkService().resume(entry.handle, now);
         }
     }
-    /* 按预算接收并直推 RTCM，再绑定并排空 PHONE GNSS 流，最后发布链路统计。 */
+    /* 按预算接收并直推 RTCM，再同步 PHONE 拉取源，最后发布链路统计。 */
     drainRx(round_start_ms_);
     collectWhitelistDirty();
     syncStream();
 #if RTK_GNSS_ENABLED
-    const bool gnssMore = drainGnssStream();
-    const bool baseMore = drainBaseRtcm();
-#else
-    const bool gnssMore = false;
-    const bool baseMore = false;
+    rtcm_snapshot_.baseTxFrames =
+        base_rtcm_frames_.load(std::memory_order_relaxed) - base_rtcm_frames_base_;
+    rtcm_snapshot_.baseTxBytes =
+        base_rtcm_bytes_.load(std::memory_order_relaxed) - base_rtcm_bytes_base_;
+    rtcm_snapshot_.baseTxDrop = ctx().data.baseRtcmRing.dropFrames() - base_rtcm_ring_drop_base_;
 #endif
     publishLink(rtos::nowMs());
     pollPhoneReset(rtos::nowMs());
     // 自投递给同执行器 StorageModule 的设置凭据在途时立即返回 true，促使其在下一轮即刻出队；
     // 跨执行器 kIo 凭据（PPP/星座）不在本队列，避免 kLink 空转。
-    bool pending = gnssMore || baseMore || hasPendingTicket(true);
+    bool pending = hasPendingTicket(true);
     for (const auto &entry : sessions_) {
         pending =
             pending || (entry.used && entry.demuxReady && !linkService().paused(entry.handle) &&

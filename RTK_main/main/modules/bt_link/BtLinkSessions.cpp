@@ -378,36 +378,38 @@ void BtLinkModule::drainRx(uint32_t roundStartMs) noexcept
 
 void BtLinkModule::syncStream() noexcept
 {
-    if (stream_handle_ != 0 && link_manager_.role(stream_handle_) != core::Role::kPhone) {
 #if RTK_GNSS_ENABLED
+    if (stream_handle_ != 0U && (stream_handle_ != phone_session_handle_ ||
+                                 link_manager_.role(stream_handle_) != core::Role::kPhone)) {
         ctx().data.phoneStreamReady.store(false, std::memory_order_release);
-        ctx().data.baseRtcmRing.clearFrames();
-        if (phone_session_handle_ == stream_handle_) {
-            resetGnssStreamSession();
-        }
-#endif
-        const esp_err_t status = spp_server_stream_bind(stream_handle_, false);
-        // CLOSE 已回收时 NOT_FOUND 等价于已解绑；其余失败保留句柄下轮重查。
+        const esp_err_t status = spp_server_set_pull(stream_handle_, nullptr, nullptr);
         if (status != ESP_OK && status != ESP_ERR_NOT_FOUND) {
             return;
         }
-        stream_handle_ = 0;
-    }
-    if (stream_handle_ == 0) {
-        for (const auto &entry : sessions_) {
-            if (entry.used && link_manager_.role(entry.handle) == core::Role::kPhone) {
-                const esp_err_t status = spp_server_stream_bind(entry.handle, true);
-                if (status == ESP_OK) {
-                    stream_handle_ = entry.handle;
-#if RTK_GNSS_ENABLED
-                    ctx().data.phoneStreamReady.store(true, std::memory_order_release);
-#endif
-                }
-                // 旧 generation 的 copy/API 未退出时容量不可用，下轮重查，不另建 stream 或同步回退。
-                return;
-            }
+        if (!fw::isOk(ctx().data.gnssAppRing.detach(gnss_reader_id_))) {
+            return;
         }
+        gnss_reader_attached_ = false;
+        ctx().data.baseRtcmRing.clearFrames();
+        stream_handle_ = 0U;
     }
+    if (stream_handle_ == 0U && phone_session_handle_ != 0U &&
+        link_manager_.role(phone_session_handle_) == core::Role::kPhone) {
+        if (!fw::isOk(
+                ctx().data.gnssAppRing.attach(0U, gnss_reader_id_, &BtLinkModule::onGnssReady))) {
+            return;
+        }
+        if (spp_server_set_pull(phone_session_handle_, &BtLinkModule::onPhonePull, this) !=
+            ESP_OK) {
+            static_cast<void>(ctx().data.gnssAppRing.detach(gnss_reader_id_));
+            return;
+        }
+        stream_handle_ = phone_session_handle_;
+        gnss_reader_attached_ = true;
+        applyGnssStreamMask();
+        ctx().data.phoneStreamReady.store(true, std::memory_order_release);
+    }
+#endif
 }
 
 void BtLinkModule::setAlarm(const fw::Command &cmd, fw::CommandResult &result) noexcept

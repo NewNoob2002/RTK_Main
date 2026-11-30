@@ -160,9 +160,6 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     if (!allocSpp("spp.tx.reply.1", SPP_SERVER_BOOT_REPLY_CAPACITY, out.sppReply1)) {
         return failAlloc("spp.tx.reply.1");
     }
-    if (!allocSpp("spp.tx.stream.phone", SPP_SERVER_STREAM_CAPACITY, out.sppStream)) {
-        return failAlloc("spp.tx.stream.phone");
-    }
     if (!allocSpp("spp.tx.merge", SPP_SERVER_MERGE_CAPACITY, out.sppMerge)) {
         return failAlloc("spp.tx.merge");
     }
@@ -217,8 +214,6 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
         .rx_buf_bytes = {bufs.sppRx0.size(), bufs.sppRx1.size()},
         .reply_buf = {bufs.sppReply0.data(), bufs.sppReply1.data()},
         .reply_buf_bytes = {bufs.sppReply0.size(), bufs.sppReply1.size()},
-        .stream_buf = bufs.sppStream.data(),
-        .stream_buf_bytes = bufs.sppStream.size(),
         .merge_buf = bufs.sppMerge.data(),
         .merge_buf_bytes = bufs.sppMerge.size(),
         .worker_stack = bufs.sppWorkerStack.data(),

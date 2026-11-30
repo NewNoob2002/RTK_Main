@@ -1041,7 +1041,6 @@ private:
     bool pending_rate_out_aligned_ = false;
     uint32_t pending_seq_ = 0U;
     uint32_t pending_deadline_ms_ = 0U;
-    std::array<data::GnssPushGate, data::kGnssAppMsgCount> push_gates_{};
     std::array<const demux::Decoder *, demux::kMaxDecoders> decoders_{};
     size_t decoder_count_ = 0U;
     bool best_pos_decoder_active_ = false;

@@ -226,21 +226,14 @@ menu "RTK_main"
             range 1 20
             default 1
 
-        config RTK_GNSS_REWRITE_NAV_GST
-            bool "Use CM680 BESTPOS deviations in Nav GST subscriptions"
-            depends on RTK_GNSS_ENABLE
-            default y
-            help
-                Nav（sender 0x00）订阅 0x0021 时，用新鲜的 BESTPOSB 改写 GST 标准差。
-                默认 NMEA、其它订阅者及即时查询均发送接收机原句。
-
         config RTK_GNSS_APP_RING_BYTES
             int "GNSS App typed ring size (bytes, ADR-0011)"
             depends on RTK_GNSS_ENABLE
-            range 1024 16384
+            range 1024 4096
             default 4096
             help
-                fw::FanoutRing（typed 模式）静态环形缓冲大小；记录头 3 B，最大单条载荷为容量减 3 B。
+                GNSS App 多读者环静态缓冲大小。最大单条载荷为容量减 3 B。
+                容量上限由 SPP 的四个 1024 B 在途槽决定。
 
         config RTK_GNSS_STATIC_OBS_ENABLE
             bool "Reserve static GNSS observation path (K6 placeholder)"

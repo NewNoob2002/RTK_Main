@@ -44,7 +44,10 @@ typedef struct {
 
 typedef struct {
     spp_server_rx_peak_t rx[SPP_SERVER_MAX_SESSIONS];
-    spp_server_tx_peak_t tx[SPP_SERVER_MAX_SESSIONS + 1U]; /* 最后一项是手机流环。 */
+    spp_server_tx_peak_t tx[SPP_SERVER_MAX_SESSIONS];
+    uint32_t pull_calls;
+    uint32_t pull_bytes;
+    uint32_t pull_chunked;
     uint8_t inflight;
     uint8_t inflight_hwm;
     uint8_t slot_inflight_hwm[SPP_SERVER_MAX_SESSIONS];

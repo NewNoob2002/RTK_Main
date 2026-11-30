@@ -124,9 +124,8 @@ void printSpp() noexcept
         cli::outPrintf("spp.tx.reply.%zu cap=%u hwm=%u max_reserve=%u no_space=%" PRIu32 "\n", i,
                        SPP_SERVER_BOOT_REPLY_CAPACITY, tx.hwm, tx.max_reserve, tx.no_space);
     }
-    const auto &stream = spp.tx[kMaxSessions];
-    cli::outPrintf("spp.tx.stream.phone cap=%u hwm=%u max_reserve=%u no_space=%" PRIu32 "\n",
-                   SPP_SERVER_STREAM_CAPACITY, stream.hwm, stream.max_reserve, stream.no_space);
+    cli::outPrintf("spp.tx.pull calls=%" PRIu32 " bytes=%" PRIu32 " chunked=%" PRIu32 "\n",
+                   spp.pull_calls, spp.pull_bytes, spp.pull_chunked);
     cli::outPrintf("spp.tx.merge cap=%u max_submit=%u inflight_cap=%u inflight=%u peak=%u "
                    "slot0=%u slot1=%u\n",
                    SPP_SERVER_MERGE_CAPACITY, spp.merge_max, SPP_SERVER_INFLIGHT_MAX, spp.inflight,
@@ -157,9 +156,15 @@ void printGnss(AppContext &app) noexcept
                                        "UBX",  "RTCM3",       "BESTPOSB"};
     static_assert(kOutputNames.size() == ring.maxRecord.size());
     static_assert(kDecoderNames.size() == GnssDemuxMeasurement::kDecoderCount);
-    cli::outPrintf("gnss.app_ring cap=%zu hwm=%zu lag.0=%zu full=%" PRIu32 " overwritten=%" PRIu32
-                   "\n",
-                   kGnssAppRingBytes, ring.hwm, ring.hwm, ring.full, ring.overwritten);
+    cli::outPrintf("gnss.app_ring cap=%zu hwm=%zu full=%" PRIu32 " overwritten=%" PRIu32 "\n",
+                   app::kGnssAppRingBytes, ring.hwm, ring.full, ring.overwritten);
+    for (size_t i = 0; i < ring.readers.size(); ++i) {
+        const auto &reader = ring.readers[i];
+        cli::outPrintf("gnss.app_ring.reader.%zu active=%u lag=%zu hwm=%zu overwritten=%" PRIu32
+                       " skipped=%" PRIu32 "\n",
+                       i, reader.attached ? 1U : 0U, reader.lag, reader.hwm, reader.overwritten,
+                       reader.skipped);
+    }
     cli::outPrintf("gnss.latest cap=%zu slot=%zu\n", data::kGnssLatestTotalBytes,
                    data::kGnssMaxQueryBytes);
     for (size_t i = 0U; i < kOutputNames.size(); ++i) {

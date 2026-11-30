@@ -279,7 +279,6 @@ void testProductionAllocationPlan() noexcept
     const size_t owners = entries.size();
     std::array<const char *, rtos::BootArena::kMaxEntries> names{};
     size_t requested = 0U;
-    size_t streamCount = 0U;
     bool hasGnss = false;
     bool hasTrace = false;
     for (size_t i = 0; i < owners; ++i) {
@@ -291,10 +290,7 @@ void testProductionAllocationPlan() noexcept
         CHECK((reinterpret_cast<uintptr_t>(entry.ptr) % entry.align) == 0U);
         CHECK(entry.actualBytes >= entry.bytes);
         const std::string_view name{entry.tag};
-        if (name.starts_with("spp.tx.stream")) {
-            ++streamCount;
-            CHECK(name == "spp.tx.stream.phone" && entry.bytes == SPP_SERVER_STREAM_CAPACITY);
-        }
+        CHECK(!name.starts_with("spp.tx.stream"));
         if (name.starts_with("spp.tx.reply")) {
             CHECK(entry.bytes == SPP_SERVER_BOOT_REPLY_CAPACITY);
         }
@@ -304,7 +300,6 @@ void testProductionAllocationPlan() noexcept
         hasGnss |= name == "gnss.latest";
         hasTrace |= name == "trace.ring";
     }
-    CHECK(streamCount == 1U);
     CHECK(hasGnss == bool(RTK_GNSS_ENABLED));
     CHECK(hasTrace == bool(FW_TRACE_ENABLED));
     CHECK(requested == app::s_app.bootArena.totalBytes());
@@ -320,7 +315,7 @@ void testProductionAllocationPlan() noexcept
         FaultAllocCtx ctx{.failOnCall = fail};
         ops = makeOps(ctx);
         CHECK(!app::allocateBootBuffers(buffers, &ops));
-        CHECK(buffers.linkStack.empty() && buffers.sppRx0.empty() && buffers.sppStream.empty());
+        CHECK(buffers.linkStack.empty() && buffers.sppRx0.empty() && buffers.sppMerge.empty());
         CHECK(ctx.liveAllocs == 0U && ctx.freeCalls == fail);
         CHECK(app::s_app.bootArena.state() == rtos::ArenaState::kAborted);
         CHECK(app::s_app.bootArena.entries().empty());
@@ -574,8 +569,8 @@ void testBindingRollbackAndSealedLifetime() noexcept
     CHECK(app::s_app.bootArena.abort("callback_alive") == fw::Status::kInvalidState);
     CHECK(ctx.freeCalls == 0U);
     const uint8_t value = 0xA5U;
-    buffers.sppStream.back() = value;
-    CHECK(buffers.sppStream.back() == value);
+    buffers.sppMerge.back() = value;
+    CHECK(buffers.sppMerge.back() == value);
     app::s_app.bootArena.setDegradedReason("task:create_failed");
     // 停机后块仍封存；host 不创建回调，撤销 view 后手动释放模拟重启。
     app::rollbackBootBindings(buffers, "task:create_failed");

@@ -14,7 +14,6 @@
 #include "core/LinkService.hpp"
 #if RTK_GNSS_ENABLED
 #include "def/GnssSubDef.hpp"
-#include "BestPos.hpp"
 #endif
 #include "proto/Frame.hpp"
 #include "rtos/EspStatus.hpp"
@@ -30,16 +29,6 @@ namespace app {
 #if RTK_GNSS_ENABLED
 using detail::kGnssClockJitterMs;
 using detail::kGnssFixStaleMs;
-using detail::kMaxGnssFlushRecords;
-using detail::kMaxGnssStreamRecordsPerPoll;
-
-namespace {
-
-constexpr size_t kGstIndex = static_cast<size_t>(::gnss::OutputMsg::kGst);
-constexpr uint32_t kGstBit = 1U << kGstIndex;
-
-} // namespace
-
 // PHONE 会话连接即推的默认 NMEA 掩码（P1 Rev B）：GGA/GST/RMC/GSA/GSV。
 constexpr uint32_t kDefaultNmeaPushMask = (1U << static_cast<uint32_t>(::gnss::OutputMsg::kGga)) |
                                           (1U << static_cast<uint32_t>(::gnss::OutputMsg::kGst)) |
@@ -59,7 +48,8 @@ void BtLinkModule::applyRtcmReset() noexcept
         rtcm_snapshot_.baseTxFrames = 0U;
         rtcm_snapshot_.baseTxBytes = 0U;
 #if RTK_GNSS_ENABLED
-        base_rtcm_tx_drop_ = 0U;
+        base_rtcm_frames_base_ = base_rtcm_frames_.load(std::memory_order_relaxed);
+        base_rtcm_bytes_base_ = base_rtcm_bytes_.load(std::memory_order_relaxed);
         base_rtcm_ring_drop_base_ = ctx().data.baseRtcmRing.dropFrames();
 #endif
         rtcm_snapshot_.resetEpoch = reset;
@@ -106,17 +96,11 @@ void BtLinkModule::syncGnssInfo(uint32_t nowMs) noexcept
         if (gnssSt.model != ::gnss::Model::kUnknown) {
             deviceInfo.board.assign(::gnss::modelName(gnssSt.model));
             gnss_supported_known_ = true;
-            gnss_supported_mask_ = gnssSt.supportedMask;
         }
         if (gnssSt.fwVersion[0] != '\0') {
             deviceInfo.boardFw.assign(std::string_view{gnssSt.fwVersion.data()});
         }
-        if (gnss_service_.has_value()) {
-            gnss_service_->setSupportedMask(gnssSt.supportedMask);
-        }
-        if (gnss_default_push_) {
-            applyGnssStreamMask();
-        }
+        syncGnssOutput(gnssSt);
     }
 
     uint32_t snVer = 0U;
@@ -131,6 +115,25 @@ void BtLinkModule::syncGnssInfo(uint32_t nowMs) noexcept
     }
 }
 
+/** @brief 同步已应用的输出周期及 App 能力。仅 kLink。 @param gnssSt: 靠近当前的 GNSS 状态。 */
+void BtLinkModule::syncGnssOutput(const GnssStatus &gnssSt) noexcept
+{
+    constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(::gnss::OutputMsg::kGsv);
+    gnss_supported_mask_ = gnssSt.appliedMask & gnssSt.supportedMask & kGsvBit;
+    for (size_t i = 0U; i < gnssSt.rxPeriodMs.size(); ++i) {
+        const auto bit = 1U << i;
+        gnss_module_periods_[i] =
+            ((gnssSt.appliedMask & gnssSt.supportedMask & bit) != 0U) ? gnssSt.rxPeriodMs[i] : 0U;
+        if (gnss_module_periods_[i] != 0U) {
+            gnss_supported_mask_ |= bit;
+        }
+    }
+    if (gnss_service_.has_value()) {
+        gnss_service_->setSupportedMask(gnss_supported_mask_);
+    }
+    applyGnssStreamMask();
+}
+
 uint32_t BtLinkModule::effectiveSupportedMask() const noexcept
 {
     constexpr uint32_t kFallbackSupported = core::services::kGnssDefaultSupportedMask |
@@ -143,13 +146,7 @@ void BtLinkModule::applyGnssStreamMask() noexcept
     const uint32_t defaultMask =
         gnss_default_push_ ? (kDefaultNmeaPushMask & effectiveSupportedMask()) : 0U;
     const uint32_t explicitMask = gnss_service_.has_value() ? gnss_service_->activeMask() : 0U;
-    const uint32_t effectiveMask = defaultMask | explicitMask;
-    if (gnss_reader_attached_ && (effectiveMask != gnss_applied_mask_)) {
-        gnss_applied_mask_ = effectiveMask;
-        static_cast<void>(ctx().data.gnssAppRing.setMask(gnss_reader_id_, effectiveMask));
-        fw::trace(fw::TraceCat::kGnss, static_cast<uint8_t>(GnssSubTrace::kAppMask), 0U,
-                  effectiveMask, (effectiveMask == 0U) ? 1U : 0U);
-    }
+    const uint32_t effectiveMask = defaultMask | (explicitMask & gnss_supported_mask_);
     std::array<uint32_t, core::services::kGnssMsgCount> periodsMs{};
     if (gnss_service_.has_value()) {
         for (size_t i = 0U; i < core::services::kGnssMsgCount; ++i) {
@@ -160,6 +157,17 @@ void BtLinkModule::applyGnssStreamMask() noexcept
         }
     }
     ctx().data.gnssAppSub.setSubscription(effectiveMask, periodsMs);
+    if (gnss_reader_attached_ && stream_handle_ == phone_session_handle_) {
+        std::array<uint32_t, ::gnss::kOutputMsgCount> requested{};
+        std::copy(periodsMs.begin(), periodsMs.end(), requested.begin());
+        static_cast<void>(ctx().data.gnssAppRing.setMask(gnss_reader_id_, effectiveMask, requested,
+                                                         gnss_module_periods_));
+    }
+    if (effectiveMask != gnss_applied_mask_) {
+        gnss_applied_mask_ = effectiveMask;
+        fw::trace(fw::TraceCat::kGnss, static_cast<uint8_t>(GnssSubTrace::kAppMask), 0U,
+                  effectiveMask, (effectiveMask == 0U) ? 1U : 0U);
+    }
 }
 
 void BtLinkModule::onPhoneSessionOpen(core::SessionHandle handle) noexcept
@@ -237,167 +245,135 @@ void BtLinkModule::resetGnssStreamSession() noexcept
     phone_session_handle_ = 0U;
     gnss_default_push_ = false;
     gnss_explicit_sub_ = false;
-    nav_gst_subscription_ = false;
     if (gnss_service_.has_value()) {
         gnss_service_->resetSession();
     }
     applyGnssStreamMask();
-    if (!gnss_reader_attached_) {
-        return;
-    }
-    // 断连或切会话时清空旧读者的残余记录，避免重连后重放上一会话的句子（ADR-0011 §6.2）。
-    for (size_t i = 0U; i < kMaxGnssFlushRecords; ++i) {
-        fw::FanoutView view{};
-        if (!fw::isOk(ctx().data.gnssAppRing.peek(gnss_reader_id_, view))) {
-            break;
-        }
-        static_cast<void>(ctx().data.gnssAppRing.commit(view.lease));
-    }
 }
 
-/**
- * @brief 生成 GNSS 路由表，GST 使用能识别实际订阅者的处理函数。
- * @param service: 已初始化的 GNSS 服务。
- * @retval 按 GST 索引拆分的路由表。
- * @note 仅启动期调用，路由的存储期覆盖链路运行。
- */
+/** @brief 组合 GNSS 路由并保留 0x05 的特殊应答。仅启动期。
+ * @param service: GNSS 服务。 @retval 三组路由表。 */
 auto BtLinkModule::gnssRoutes(core::services::GnssService &service) noexcept
-    -> std::array<core::RouteTable, kGnssRouteTableCount>
+    -> std::array<core::RouteTable, kGnssRouteTables>
 {
+    constexpr size_t kSatsIndex = static_cast<size_t>(::gnss::OutputMsg::kSatsInfo);
+    constexpr uint16_t kSatsId = 0x0005U;
+    static constexpr core::Route kSatsRoute{kSatsId, core::kRolePhone,
+                                            &BtLinkModule::onSatsRequest};
     const auto routes = service.routes();
-    constexpr uint16_t kGstId = 0x0021U;
-    static constexpr core::Route kGstRoute{kGstId, core::kRolePhone, &BtLinkModule::onGstRequest};
-    return {{{&service, routes.first(kGstIndex)},
-             {this, std::span{&kGstRoute, 1U}},
-             {&service, routes.subspan(kGstIndex + 1U)}}};
+    return {{{&service, routes.first(kSatsIndex)},
+             {this, std::span{&kSatsRoute, 1U}},
+             {&service, routes.subspan(kSatsIndex + 1U)}}};
 }
 
-core::DispatchResult BtLinkModule::onGstRequest(void *self, const proto::FrameView &frame,
-                                                uint32_t nowMs, core::Reply &reply) noexcept
+/** @brief 按模块周期处理 0x05 的快速订阅回执。仅 kLink。
+ * @param context: 链路实例。 @param frame: 请求。 @param nowMs: 当前时刻。
+ * @param reply: 应答存储。 @retval 既有服务的派发结果。 */
+core::DispatchResult BtLinkModule::onSatsRequest(void *context, const proto::FrameView &frame,
+                                                 uint32_t nowMs, core::Reply &reply) noexcept
 {
-    // 由路由初始化绑定具体实例，仅 PHONE 请求能派发到此处。
-    auto &link = *static_cast<BtLinkModule *>(self);
-    if (!link.gnss_service_.has_value()) {
+    // 该路由注册时绑定 BtLinkModule，并在路由注册前构造 GNSS 服务。
+    auto &self = *static_cast<BtLinkModule *>(context);
+    if (!self.gnss_service_.has_value()) {
         return core::DispatchResult::kNoReply;
     }
-    auto &service = *link.gnss_service_;
-    const auto result = service.routes()[kGstIndex].handler(&service, frame, nowMs, reply);
-    if (frame.type == proto::msg_type::kQuery || frame.type == proto::msg_type::kSet) {
-        if (frame.interval == 0U) {
-            link.nav_gst_subscription_ = false;
-        } else if ((service.supportedMask() & kGstBit) != 0U) {
-            link.nav_gst_subscription_ = frame.sender == proto::sender::kApp;
-        }
+    auto &service = *self.gnss_service_;
+    constexpr size_t kSats = static_cast<size_t>(::gnss::OutputMsg::kSatsInfo);
+    const auto result = service.routes()[kSats].handler(&service, frame, nowMs, reply);
+    if (result != core::DispatchResult::kReply || frame.interval == 0U ||
+        (frame.type != proto::msg_type::kQuery && frame.type != proto::msg_type::kSet)) {
+        return result;
+    }
+    // 协议 interval 按有符号 8 位编码。
+    const auto ps = service.intervalToPeriodMs(static_cast<int8_t>(frame.interval));
+    const auto pm = self.gnss_module_periods_[kSats];
+    if (pm == 0U || ps >= pm) {
+        return result;
+    }
+    const auto replyType = (core::appKindFromSender(frame.sender) == core::AppKind::kSurvey)
+                               ? proto::msg_type::kSetRes
+                               : proto::msg_type::kQueryRes;
+    constexpr std::array<uint8_t, 2> kOk{1U, 1U};
+    if (!isOk(proto::buildFrame(reply.buf, frame.msgId, proto::sender::kDevice, replyType, kOk,
+                                reply.len))) {
+        reply.len = 0U;
+        return core::DispatchResult::kNoReply;
     }
     return result;
 }
 
-size_t BtLinkModule::rewriteNavGst(const fw::FanoutView &view) noexcept
+/** @brief 将 GNSS 环写入通知交给 SPP worker。kIo，非 ISR。
+ * @param context: 此通知不需要上下文。 */
+void BtLinkModule::onGnssReady(void *context) noexcept
 {
-#if defined(CONFIG_RTK_GNSS_REWRITE_NAV_GST) && CONFIG_RTK_GNSS_REWRITE_NAV_GST
-    if (view.type == kGstIndex && nav_gst_subscription_ && gnss_service_.has_value() &&
-        (gnss_service_->activeMask() & kGstBit) != 0U && view.second.empty()) {
-        const auto accuracy = ctx().data.gnssGstAccuracy.read();
-        if (accuracy.rateHz != 0U &&
-            ::gnss::bestpos::isFresh(accuracy.receivedMs, rtos::nowMs(), accuracy.rateHz)) {
-            const auto out = std::span{tx_frame_scratch_}.first(data::kGnssLatestCaps[kGstIndex]);
-            return ::gnss::bestpos::rewriteGst(view.first, accuracy.axisMm, out);
-        }
-    }
-#else
-    static_cast<void>(view);
-#endif
-    return 0U;
+    static_cast<void>(context);
+    spp_server_pull_wake();
 }
 
-/**
- * @brief 提交最多一轮预算内的 GNSS 流记录；背压时把当前记录留在环中。
- * @retval true 本轮用满预算，false 暂无可发记录或提交失败。
- */
-bool BtLinkModule::drainGnssStream() noexcept
+/** @brief 探测、复制或取消一条 PHONE 输出记录。仅 worker，非阻塞、非 ISR。
+ * @param context: 生命周期由 set_pull 注册保护的链路模块。
+ * @param dst: merge 缓冲，NULL 为探测或取消。 @param cap: 预算或本块长度。
+ * @retval 探测返回整条长度，复制返回块长，其他情况返回 0。 */
+size_t BtLinkModule::onPhonePull(void *context, uint8_t *dst, size_t cap) noexcept
 {
-    if (!gnss_reader_attached_ || (stream_handle_ == 0U) ||
-        (link_manager_.role(stream_handle_) != core::Role::kPhone)) {
-        return false;
+    // set_pull 传入当前 BtLinkModule 实例，解绑等到本轮结束后才复用读者。
+    auto &self = *static_cast<BtLinkModule *>(context);
+    auto &data = self.ctx().data;
+    auto &view = self.pull_view_;
+    auto &offset = self.pull_offset_;
+    auto &total = self.pull_size_;
+    if (dst == nullptr) {
+        if (cap == 0U) {
+            if (!view.first.empty()) {
+                static_cast<void>(data.gnssAppRing.cancel(view.lease));
+            }
+            view = {};
+            return 0U;
+        }
+        offset = 0U;
+        total = data.baseRtcmRing.nextLength();
+        if (total != 0U) {
+            return (total <= cap) ? total : 0U;
+        }
+        constexpr uint32_t kGgaBit = 1U << data::GnssAppPriority::kProtectedType;
+        std::array<uint32_t, data::kGnssAppMsgCount> skipped{};
+        const auto result = data.gnssAppRing.peek(self.gnss_reader_id_, view, rtos::nowMs(),
+                                                  data.ggaAllowed() ? 0U : kGgaBit, skipped);
+        data.gnssAppSub.addSkipped(skipped);
+        if (!fw::isOk(result)) {
+            return 0U;
+        }
+        total = view.first.size();
+        if (total > cap) {
+            static_cast<void>(data.gnssAppRing.cancel(view.lease));
+            view = {};
+            return 0U;
+        }
+        return total;
     }
-    size_t sentCount = 0U;
-    for (; sentCount < kMaxGnssStreamRecordsPerPoll; ++sentCount) {
-        fw::FanoutView view{};
-        if (!fw::isOk(ctx().data.gnssAppRing.peek(gnss_reader_id_, view))) {
-            break;
+    if (view.first.empty()) {
+        if (!data.baseRtcmRing.copyChunk({dst, cap}, offset)) {
+            return 0U;
         }
-        const size_t total = view.first.size() + view.second.size();
-        if ((total == 0U) || (total > kGnssStreamMaxRecord)) {
-            static_cast<void>(ctx().data.gnssAppRing.commit(view.lease));
-            continue;
+        offset += cap;
+        if (offset == total) {
+            self.base_rtcm_frames_.fetch_add(1U, std::memory_order_relaxed);
+            // 基站 RTCM 最多 1029 B。
+            self.base_rtcm_bytes_.fetch_add(static_cast<uint32_t>(total),
+                                            std::memory_order_relaxed);
         }
-        if ((view.type == static_cast<uint8_t>(::gnss::OutputMsg::kGga)) &&
-            !ctx().data.ggaAllowed()) {
-            // Q1：若门控已切为阻断，丢弃环中残余 GGA，不向蓝牙输出。
-            static_cast<void>(ctx().data.gnssAppRing.commit(view.lease));
-            continue;
-        }
-        const size_t rewritten = rewriteNavGst(view);
-        const size_t bytes = rewritten != 0U ? rewritten : total;
-        spp_server_tx_token_t token{};
-        if (spp_server_stream_reserve(stream_handle_, bytes, &token) != ESP_OK) {
-            static_cast<void>(ctx().data.gnssAppRing.cancel(view.lease));
-            return false;
-        }
-        // 源记录跨环尾时两段直接拼进 TX.stream，无需中转缓冲。
-        const auto first =
-            rewritten != 0U ? std::span{tx_frame_scratch_}.first(rewritten) : view.first;
-        const esp_err_t committed =
-            view.second.empty() ? spp_server_tx_commit(&token, first.data(), bytes)
-                                : spp_server_tx_commit2(&token, first.data(), first.size(),
-                                                        view.second.data(), view.second.size());
-        if (committed != ESP_OK) {
-            spp_server_tx_cancel(&token);
-            static_cast<void>(ctx().data.gnssAppRing.cancel(view.lease));
-            return false;
-        }
-        static_cast<void>(ctx().data.gnssAppRing.commit(view.lease));
-        ctx().data.gnssAppSub.addTxSent(view.type);
+        return cap;
     }
-    return sentCount == kMaxGnssStreamRecordsPerPoll;
+    std::memcpy(dst, view.first.subspan(offset, cap).data(), cap);
+    offset += cap;
+    if (offset == total) {
+        static_cast<void>(data.gnssAppRing.commit(view.lease, rtos::nowMs()));
+        data.gnssAppSub.addTxSent(view.type);
+        view = {};
+    }
+    return cap;
 }
 
-bool BtLinkModule::drainBaseRtcm() noexcept
-{
-    const uint32_t curRingDrop = ctx().data.baseRtcmRing.dropFrames();
-    const uint32_t ringDropDelta =
-        (curRingDrop >= base_rtcm_ring_drop_base_) ? (curRingDrop - base_rtcm_ring_drop_base_) : 0U;
-    rtcm_snapshot_.baseTxDrop = ringDropDelta + base_rtcm_tx_drop_;
-    if ((stream_handle_ == 0U) || (link_manager_.role(stream_handle_) != core::Role::kPhone)) {
-        return false;
-    }
-    constexpr size_t kMaxBaseFramesPerPoll = 16U;
-    size_t sentCount = 0U;
-    for (; sentCount < kMaxBaseFramesPerPoll; ++sentCount) {
-        size_t len = 0U;
-        if (!ctx().data.baseRtcmRing.pop(tx_frame_scratch_, len)) {
-            break;
-        }
-        spp_server_tx_token_t token{};
-        if (spp_server_stream_reserve(stream_handle_, len, &token) != ESP_OK) {
-            ++base_rtcm_tx_drop_;
-            continue;
-        }
-        if (spp_server_tx_commit(&token, tx_frame_scratch_.data(), len) != ESP_OK) {
-            spp_server_tx_cancel(&token);
-            ++base_rtcm_tx_drop_;
-            continue;
-        }
-        ++rtcm_snapshot_.baseTxFrames;
-        rtcm_snapshot_.baseTxBytes += static_cast<uint32_t>(len);
-    }
-    const uint32_t postRingDrop = ctx().data.baseRtcmRing.dropFrames();
-    const uint32_t postRingDelta = (postRingDrop >= base_rtcm_ring_drop_base_)
-                                       ? (postRingDrop - base_rtcm_ring_drop_base_)
-                                       : 0U;
-    rtcm_snapshot_.baseTxDrop = postRingDelta + base_rtcm_tx_drop_;
-    return sentCount == kMaxBaseFramesPerPoll;
-}
 #endif
 
 } // namespace app

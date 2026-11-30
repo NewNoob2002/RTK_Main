@@ -39,7 +39,6 @@ static uint32_t now_ms(void)
 
 static uint8_t s_rx_buf[SPP_SERVER_MAX_SESSIONS][SPP_SERVER_RX_BUF_SIZE];
 static uint8_t s_reply_buf[SPP_SERVER_MAX_SESSIONS][SPP_SERVER_REPLY_CAPACITY];
-static uint8_t s_stream_buf[SPP_SERVER_STREAM_CAPACITY];
 static uint8_t s_merge_buf[SPP_SERVER_MERGE_CAPACITY];
 static _Alignas(uint32_t)
     StackType_t s_worker_stack[SPP_SERVER_WORKER_STACK_BYTES / sizeof(StackType_t)];
@@ -54,8 +53,6 @@ static spp_server_storage_t make_storage(void)
         st.reply_buf[i] = s_reply_buf[i];
         st.reply_buf_bytes[i] = sizeof(s_reply_buf[i]);
     }
-    st.stream_buf = s_stream_buf;
-    st.stream_buf_bytes = sizeof(s_stream_buf);
     st.merge_buf = s_merge_buf;
     st.merge_buf_bytes = sizeof(s_merge_buf);
     st.worker_stack = s_worker_stack;
@@ -1199,10 +1196,6 @@ static void sc_storage_binding(void)
 
     bad = make_storage();
     bad.reply_buf[0] = NULL;
-    CHECK(spp_server_bind_storage(&bad) == ESP_ERR_INVALID_ARG);
-
-    bad = make_storage();
-    bad.stream_buf_bytes = SPP_SERVER_STREAM_CAPACITY - 1U;
     CHECK(spp_server_bind_storage(&bad) == ESP_ERR_INVALID_ARG);
 
     bad = make_storage();

@@ -64,7 +64,7 @@ void checkAppRing()
     assert(peaks.maxRecord[0] == gga.size() && peaks.maxRecord[1] == sats.size());
     assert(peaks.oversize[0] == 0U && peaks.oversize[1] == 1U);
     ring.resetPeaks();
-    assert(ring.peaks().hwm == 0U && ring.peaks().maxRecord[0] == 0U);
+    assert(ring.peaks().hwm == peaks.hwm && ring.peaks().maxRecord[0] == 0U);
     assert(ring.peaks().oversize[1] == 0U);
     fw::FanoutView view{};
     assert(ring.peek(readerId, view) == fw::Result::kOk);

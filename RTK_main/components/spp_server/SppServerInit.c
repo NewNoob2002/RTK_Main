@@ -58,7 +58,7 @@ static void spp_server_objects_delete(void)
         s_spp.ctrl[slot].handle = 0U;
     }
     memset(s_spp.inflight, 0, sizeof(s_spp.inflight));
-    s_spp.stream_owner = 0U;
+    s_spp.pull = NULL;
     s_spp.tx_stats.inflight = 0U;
     taskEXIT_CRITICAL(&s_spp_mux);
     for (uint32_t idx = 0U; idx < SPP_SERVER_MAX_SESSIONS; idx++) {
@@ -93,11 +93,8 @@ static esp_err_t spp_server_objects_create(void)
     s_spp.ctrl_seq = 0U;
     s_spp.evt_dropped = 0U;
     memset(s_spp.inflight, 0, sizeof(s_spp.inflight));
-    memset(&s_spp.stream, 0, sizeof(s_spp.stream));
     memset(&s_spp.tx_stats, 0, sizeof(s_spp.tx_stats));
-    s_spp.stream_owner = 0U;
-    s_spp.stream_unbind = false;
-    s_spp.stream_active = false;
+    s_spp.pull = NULL;
     s_spp.tx_wake_pending = false;
     s_spp.rx_wake_calls = 0U;
     taskEXIT_CRITICAL(&s_spp_mux);
@@ -274,8 +271,7 @@ esp_err_t spp_server_bind_storage(const spp_server_storage_t *storage)
             bounded.reply_buf_bytes[idx] = SPP_SERVER_REPLY_CAPACITY;
         }
     }
-    if ((storage->stream_buf == NULL) || (storage->stream_buf_bytes < SPP_SERVER_STREAM_CAPACITY) ||
-        (storage->merge_buf == NULL) || (storage->merge_buf_bytes < SPP_SERVER_MERGE_CAPACITY) ||
+    if ((storage->merge_buf == NULL) || (storage->merge_buf_bytes < SPP_SERVER_MERGE_CAPACITY) ||
         (storage->worker_stack == NULL) ||
         (storage->worker_stack_bytes < SPP_SERVER_WORKER_STACK_BYTES) ||
         (storage->worker_stack_bytes > (size_t)UINT32_MAX) ||
@@ -289,7 +285,6 @@ esp_err_t spp_server_bind_storage(const spp_server_storage_t *storage)
         ((s_spp.rtos.worker != NULL) &&
          ((s_spp.storage.worker_stack != storage->worker_stack) ||
           (s_spp.storage.worker_stack_bytes != storage->worker_stack_bytes) ||
-          (s_spp.storage.stream_buf != storage->stream_buf) ||
           (s_spp.storage.merge_buf != storage->merge_buf) ||
           (s_spp.storage.rx_buf[0] != storage->rx_buf[0]) ||
           (s_spp.storage.rx_buf[1] != storage->rx_buf[1]) ||

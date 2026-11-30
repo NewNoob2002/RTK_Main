@@ -86,9 +86,6 @@ void spp_server_retire_locked(spp_server_session_t *session)
             if (item->channel == SPP_SERVER_CHANNEL_REPLY) {
                 ring = &session->reply;
                 session->tx_done += item->len;
-            } else if (item->channel == SPP_SERVER_CHANNEL_STREAM) {
-                ring = &s_spp.stream;
-                capacity = SPP_SERVER_STREAM_CAPACITY;
             }
             if (ring != NULL) {
                 ring->head =
@@ -108,7 +105,6 @@ void spp_server_retire_locked(spp_server_session_t *session)
         item->active = false;
         s_spp.tx_stats.inflight--;
     }
-    spp_server_tx_reclaim_locked(session);
 }
 
 /**

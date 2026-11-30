@@ -586,11 +586,8 @@ void GnssModule::publishStatus(uint32_t nowMs) noexcept
     st.failedMask = st.ctrl.failedMask;
     st.lastApply = last_apply_;
     st.applySeq = apply_seq_;
-    static_assert(std::tuple_size_v<decltype(st.rxPeriodMs)> == data::kGnssAppMsgCount);
     const auto &plan = controller().outputPlan();
-    for (size_t i = 0U; i < st.rxPeriodMs.size(); ++i) {
-        st.rxPeriodMs[i] = plan.periodMs[i];
-    }
+    std::copy_n(plan.periodMs.begin(), st.rxPeriodMs.size(), st.rxPeriodMs.begin());
     // App 可见的支持位 = 驱动声明的语句位（含 bit 6 GSV，供默认 NMEA 直传取交集）& 未报不支持 & 未失败（ADR-0012 §2.5 / P1 Rev B）。
     if (det.receiver != nullptr) {
         constexpr uint32_t kOutBits = (1U << static_cast<uint32_t>(::gnss::kOutputMsgCount)) - 1U;
@@ -657,7 +654,6 @@ void GnssModule::syncBestPosDecoder() noexcept
         decoders_[--decoder_count_] = nullptr;
         if (best_pos_acc_mm_.has_value()) {
             best_pos_acc_mm_.reset();
-            ctx().data.gnssGstAccuracy.write({});
             publishFix();
         }
     }

@@ -42,45 +42,6 @@ inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestOffsets = {0U, 
  */
 [[nodiscard]] std::optional<uint8_t> gnssTypeFromMsgId(uint16_t msgId) noexcept;
 
-/**
- * 订阅降采样闸门（每类语句一份，单写者：GNSS 模块 kIo 任务）。
- * 语句到达时刻有几十毫秒抖动：若按“now-上次 ≥ 周期”判断，源频率等于订阅频率时，
- * 早到 1 ms 就会被跳过，实测 1 Hz 订阅出现 2 s 间隔。因此：
- *  - 允许提前 slack = min(周期/4, 100 ms) 放行；
- *  - 放行后锚点按周期推进（而非取 now），平均速率不因 slack 偏高；
- *  - 落后超过 2 个周期（源停顿/首次）时锚点重置为 now，避免补发突发。
- */
-struct GnssPushGate {
-    static constexpr uint32_t kMaxSlackMs = 100U;
-    uint32_t anchorMs = 0U;
-    bool armed = false;
-
-    /**
-     * @brief periodMs=0 表示每条都推；返回 true 时调用者应写入，写成功后调用 onPushed()。
-     * @param nowMs: 当前单调时间（毫秒）
-     * @param periodMs: 周期（毫秒），0 表示每条放行
-     * @retval true 首帧、无周期或已到放行窗口
-     * @retval false 尚未到放行窗口
-     * @note 仅 kIo 任务，非 ISR；成功写入后再调用 onPushed。
-     */
-    [[nodiscard]] bool due(uint32_t nowMs, uint32_t periodMs) const noexcept;
-    /**
-     * @brief 提交成功后推进订阅节流锚点
-     * @param nowMs: 当前单调时间（毫秒）
-     * @param periodMs: 周期（毫秒），0 表示每条放行
-     * @note 仅 kIo 任务，非 ISR，不阻塞；只在写入成功后调用。
-     */
-    void onPushed(uint32_t nowMs, uint32_t periodMs) noexcept;
-    /**
-     * @brief 清除订阅节流锚点的启用状态
-     * @note 仅 kIo 任务，非 ISR，不阻塞。
-     */
-    void reset() noexcept
-    {
-        armed = false;
-    }
-};
-
 inline constexpr int8_t kDefaultSatsRate = -5;
 inline constexpr int8_t kDefaultGsaRate = -3;
 
@@ -271,7 +232,7 @@ struct GnssAppSubSnapshot {
     uint32_t queryOversizeTotal = 0;
 };
 
-/** 跨任务（kLink 写订阅掩码/发包计数，kIo 读周期门限/写跳过计数）共享的 App 订阅与计数状态。 */
+/** 跨任务（kLink 发布订阅配置，worker 更新发送数与跳过数，kIo 更新写入超限数）共享的 App 订阅与计数状态。 */
 class GnssAppSubState {
 public:
     constexpr GnssAppSubState() noexcept = default;
@@ -299,32 +260,23 @@ public:
                          const std::array<uint32_t, kGnssAppMsgCount> &periodsMs) noexcept;
 
     /**
-     * @brief kIo 读取当前掩码与生效周期。线程安全：是（非 ISR）。
-     * @param activeMask: 当前订阅位掩码输出
-     * @param periodsMs: 当前六类周期输出（毫秒）
-     * @note 仅 kIo 读取，内部加锁，非 ISR。
-     */
-    void readSubscription(uint32_t &activeMask,
-                          std::array<uint32_t, kGnssAppMsgCount> &periodsMs) const noexcept;
-
-    /**
-     * @brief kLink 记录一帧已提交至 SPP TX.stream。线程安全：是（非 ISR）。
+     * @brief worker 记录一帧已复制至 SPP merge 缓冲。线程安全：是（非 ISR）。
      * @param typeIdx: App 语句下标（0..5）
-     * @note 内部加锁，越界下标忽略；发送计数由 kLink、跳过与超长计数由 kIo 更新，非 ISR。
+     * @note 内部加锁，越界下标忽略；发送与跳过计数由 worker 更新，超长计数由 kIo 更新，非 ISR。
      */
     void addTxSent(uint8_t typeIdx) noexcept;
 
     /**
-     * @brief kIo 记录一帧因无订阅或周期节流跳过入环。线程安全：是（非 ISR）。
-     * @param typeIdx: App 语句下标（0..5）
-     * @note 内部加锁，越界下标忽略；发送计数由 kLink、跳过与超长计数由 kIo 更新，非 ISR。
+     * @brief worker 记录一帧因质量门或周期节流跳过。线程安全：是（非 ISR）。
+     * @param counts: 本轮分类型跳过数。
+     * @note 内部加锁，非 ISR。
      */
-    void addSkipped(uint8_t typeIdx) noexcept;
+    void addSkipped(const std::array<uint32_t, kGnssAppMsgCount> &counts) noexcept;
 
     /**
      * @brief kIo 记录一帧因超 App 环单条载荷上限（>cap-3）被 writer 丢弃。线程安全：是（非 ISR）。
      * @param typeIdx: App 语句下标（0..5）
-     * @note 内部加锁，越界下标忽略；发送计数由 kLink、跳过与超长计数由 kIo 更新，非 ISR。
+     * @note 内部加锁，越界下标忽略；发送与跳过计数由 worker 更新，超长计数由 kIo 更新，非 ISR。
      */
     void addRingOversize(uint8_t typeIdx) noexcept;
 

@@ -192,7 +192,7 @@ struct DataCenter {
     fw::Slot<std::array<char, 16U>>
         gnssBoardSn{}; // GNSS 板卡序列号（UBX-SEC-UNIQID，kIo 写，kLink 读）
     ZeroInitSlot<GnssFix> gnssFix{};
-    fw::Slot<GnssGstAccuracy> gnssGstAccuracy{};
+    fw::Slot<GnssAccuracy> gnssAccuracy{};
     ZeroInitSlot<gnss::SatTable> gnssSats{};
     fw::Slot<GnssOutConfig> gnssOutCfg{};
     fw::Slot<GnssReadback> gnssReadback{};

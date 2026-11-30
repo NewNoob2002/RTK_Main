@@ -32,7 +32,6 @@ struct BootBuffers {
     std::span<uint8_t> sppRx1{};
     std::span<uint8_t> sppReply0{};
     std::span<uint8_t> sppReply1{};
-    std::span<uint8_t> sppStream{};
     std::span<uint8_t> sppMerge{};
 #if FW_TRACE_ENABLED
     std::span<StackType_t> traceTaskStack{};

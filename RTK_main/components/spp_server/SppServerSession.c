@@ -59,7 +59,6 @@ void spp_server_session_release(spp_server_session_t *session)
     if (session->users > 0U) {
         session->users--;
     }
-    spp_server_tx_reclaim_locked(session);
     taskEXIT_CRITICAL(&s_spp_mux);
 }
 

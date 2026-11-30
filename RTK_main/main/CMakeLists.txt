@@ -71,7 +71,6 @@ idf_component_register(
          "board/BatteryAdc.cpp"
          "board/PowerLogic.cpp"
          "data/AppData.cpp"
-         "data/GnssAppRing.cpp"
          "data/GnssOutput.cpp"
          "support/ConsoleSupport.cpp"
          "support/ResetReason.cpp"

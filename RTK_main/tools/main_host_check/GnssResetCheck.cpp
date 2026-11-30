@@ -971,13 +971,13 @@ void testBaseKeysAndCommandDispatch()
     s_rx.append(reinterpret_cast<const char *>(best.data()), best.size());
     advance(20U);
     CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
-    CHECK((s_context->data.gnssGstAccuracy.read().axisMm == std::array<uint32_t, 3>{3U, 4U, 12U}));
+    CHECK((s_context->data.gnssAccuracy.read().source == app::data::GnssAccuracySource::kBestPos));
     s_rx += gnss_test::kRawGst;
     advance(300U);
     CHECK(s_context->data.gnssFix.read().hAccMm == 5U);
     advance(20U);
     CHECK(s_context->data.gnssFix.read().hAccMm == 1500U);
-    CHECK(s_context->data.gnssGstAccuracy.read().rateHz == 0U);
+    CHECK(s_context->data.gnssAccuracy.read().source == app::data::GnssAccuracySource::kGst);
     // CM680 不支持 PPP 但支持 MASK/UNMASK（含 SBAS）：gnssCaps 与命令结果一致且不下发 CONFIG PPP。
     const auto cm680Caps = s_context->data.gnssCaps.read();
     CHECK(cm680Caps.valid && !cm680Caps.pppSupported && (cm680Caps.constMask == 0x1FU));
@@ -2418,3 +2418,5 @@ void testGnssF9pEndToEnd()
     s_f9pMode = false;
     nvs_close(nvs);
 }
+
+extern "C" void spp_server_pull_wake(void) {}

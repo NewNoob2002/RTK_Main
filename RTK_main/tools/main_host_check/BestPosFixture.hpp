@@ -20,8 +20,6 @@ inline constexpr std::array<uint8_t, 104> kBestPos{{
 }};
 inline constexpr std::string_view kRawGst =
     "$GNGST,020037.000,25.7,6.5,5.1,67.9,0.900,1.200,8.200*70\r\n";
-inline constexpr std::string_view kRewrittenGst =
-    "$GNGST,020037.000,25.7,6.5,5.1,67.9,0.003,0.004,0.012*74\r\n";
 inline constexpr std::string_view kValidGga =
     "$GNGGA,020037.000,4807.038,N,01131.000,E,4,12,0.7,545.4,M,46.9,M,1.0,0000*63\r\n";
 

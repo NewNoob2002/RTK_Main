@@ -39,18 +39,12 @@
 /* 同步兼容 write 的分块预算；worker 的聚合块另为1024B。 */
 #define SPP_SERVER_TX_CHUNK (512U)
 /* IDF v6.1 components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c:37，升级需复核。 */
-#define SPP_SERVER_SDK_QUEUE_SIZE    (10U)
-#define SPP_SERVER_TX_PAYLOAD_BUDGET (9216U)
+#define SPP_SERVER_SDK_QUEUE_SIZE (10U)
 static_assert(SPP_SERVER_INFLIGHT_MAX <= 4U, "全局/每会话至多4个在途");
 static_assert(SPP_SERVER_INFLIGHT_MAX < SPP_SERVER_SDK_QUEUE_SIZE, "不得填满 SDK slot 队列");
 static_assert(SPP_SERVER_REPLY_RESERVE <= SPP_SERVER_BOOT_REPLY_CAPACITY &&
                   SPP_SERVER_BOOT_REPLY_CAPACITY <= SPP_SERVER_REPLY_CAPACITY,
               "启动应答环须容纳普通应答且支持旧容量");
-static_assert(SPP_SERVER_REPLY_CAPACITY * SPP_SERVER_MAX_SESSIONS + SPP_SERVER_STREAM_CAPACITY +
-                      SPP_SERVER_MERGE_CAPACITY ==
-                  SPP_SERVER_TX_PAYLOAD_BUDGET,
-              "TX payload 预算");
-
 /* 发送任务：静态栈字节数（与 SppServerStorage.h 一致）；栈存储由组合根经 bindStorage 注入。 */
 #define SPP_SERVER_WORKER_STACK SPP_SERVER_WORKER_STACK_BYTES
 
@@ -89,7 +83,7 @@ typedef struct {
     bool submitting;
     bool done;
     uint8_t slot;
-    uint8_t channel; /* 0 reply、1 stream、2 push */
+    uint8_t channel; /* 0 reply、1 pull、2 push */
     uint16_t len;
     uint32_t generation;
     uint32_t handle;
@@ -197,11 +191,11 @@ typedef struct {
     esp_spp_status_t start_status;
     bool initialized;
     spp_server_inflight_t inflight[SPP_SERVER_INFLIGHT_MAX];
-    spp_server_ring_t stream;
-    uint8_t stream_ends[SPP_SERVER_STREAM_CAPACITY / 8U]; /* 每字节一个句末位，无记录数隐藏上限 */
-    uint8_t stream_owner; /* slot+1；0 为无 owner，避免非零初值搬到 .data */
-    bool stream_unbind;
-    bool stream_active;
+    spp_server_pull_fn pull;
+    void *pull_ctx;
+    uint32_t pull_handle;
+    uint32_t pull_generation;
+    bool pull_active;
     uint8_t tx_cursor;
     uint32_t tx_order;
     spp_server_tx_stats_t tx_stats;
@@ -392,13 +386,6 @@ void spp_server_handle_write(esp_spp_cb_param_t *param);
 void spp_server_tx_close_locked(spp_server_session_t *session);
 
 /**
- * @brief  users 归零后回收会话的发送状态与 stream 占位（需持 s_spp_mux）
- * @param  session: 会话
- * @note  临界区内调用；解绑该会话占用的唯一 stream 环，不调用 FreeRTOS/SDK
- */
-void spp_server_tx_reclaim_locked(spp_server_session_t *session);
-
-/**
  * @brief  合并投递 TX_SPACE 位并唤醒发送任务
  * @note  任意任务/BTC 回调、非 ISR；锁内只置位去重，唤醒在锁外，不阻塞
  */
@@ -407,14 +394,14 @@ void spp_server_tx_wake(void);
 // ---- SppServerTxRing.c：环形空间、预留令牌与提交。reserve 走同步写路径，*_locked 只在 mux 内调用。
 
 /**
- * @brief  在指定通道上预留一段发送窗口（同步写路径直接调用；异步路径用 reply/stream_reserve）
+ * @brief  在指定通道上预留一段发送窗口（同步写路径直接调用；异步路径用 reply_reserve）
  * @param  handle: 蓝牙 SPP 句柄
- * @param  len: 要预留的字节数，1..SPP_SERVER_STREAM_CAPACITY
+ * @param  len: 要预留的字节数，1..SPP_SERVER_REPLY_CAPACITY
  * @param  channel: SPP_SERVER_CHANNEL_* 通道编号
  * @param[out] token: 成功时写入句柄/通道/代数/序号/容量；失败时不被修改
  * @retval ESP_OK 预留成功，环形空间已记账，必须 commit 或 cancel
  * @retval ESP_ERR_INVALID_ARG token 为 NULL，或 len 为 0/超过 4096
- * @retval ESP_ERR_INVALID_STATE 驱动未初始化；或 stream 通道归其它会话/已被解绑
+ * @retval ESP_ERR_INVALID_STATE 驱动未初始化
  * @retval ESP_ERR_NOT_FOUND 该句柄当前没有会话
  * @retval ESP_ERR_TIMEOUT 会话断开中、正在提交、已有预留或环内空间不足（零接纳，计入 paused）
  * @note  任意任务、非 ISR；只在锁内记账，不复制负载
@@ -452,9 +439,9 @@ bool spp_server_worker_submit(void);
 void spp_server_retire_locked(spp_server_session_t *session);
 
 /* 在途发送的通道编号（spp_server_inflight_t.channel）：应答/流/推送的择一顺序即这里的值。 */
-#define SPP_SERVER_CHANNEL_REPLY  (0U)
-#define SPP_SERVER_CHANNEL_STREAM (1U)
-#define SPP_SERVER_CHANNEL_PUSH   (2U)
+#define SPP_SERVER_CHANNEL_REPLY (0U)
+#define SPP_SERVER_CHANNEL_PULL  (1U)
+#define SPP_SERVER_CHANNEL_PUSH  (2U)
 
 typedef struct {
     bool controller_inited;

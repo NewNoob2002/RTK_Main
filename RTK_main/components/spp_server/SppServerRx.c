@@ -455,6 +455,9 @@ void spp_server_buffer_peaks(spp_server_buffer_peaks_t *out)
         memset(s_spp.peaks.slot_inflight_hwm, 0, sizeof(s_spp.peaks.slot_inflight_hwm));
         s_spp.peaks.inflight_hwm = 0U;
         s_spp.peaks.merge_max = 0U;
+        s_spp.peaks.pull_calls = 0U;
+        s_spp.peaks.pull_bytes = 0U;
+        s_spp.peaks.pull_chunked = 0U;
     } else {
         *out = s_spp.peaks;
         out->inflight = (uint8_t)s_spp.tx_stats.inflight; /* 描述符不超过四个。 */

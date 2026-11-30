@@ -18,9 +18,7 @@ inline constexpr uint32_t kGnssFixStaleMs = 3000U;
 /** 允许的 GNSS 时钟抖动（毫秒）。 */
 inline constexpr uint32_t kGnssClockJitterMs = 10U;
 /** 单轮最多消费的 GNSS 流记录数。 */
-inline constexpr size_t kMaxGnssStreamRecordsPerPoll = 16U;
 /** 单轮最多冲刷的 GNSS 流记录数。 */
-inline constexpr size_t kMaxGnssFlushRecords = 64U;
 #endif
 /** setAlarm 命令的参数字节数（level + override）。 */
 inline constexpr size_t kAlarmArgBytes = 2;

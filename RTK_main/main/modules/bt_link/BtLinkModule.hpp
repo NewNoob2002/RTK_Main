@@ -41,6 +41,7 @@
 
 namespace app {
 struct AppContext;
+struct GnssStatus;
 struct ModuleTestAccess;
 /** 链路模块（kLink 执行器）：SPP 事件、分流器、路由与统计的唯一所有者；仅链路任务使用。 */
 class BtLinkModule final {
@@ -447,6 +448,7 @@ private:
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
      */
     void syncGnssInfo(uint32_t nowMs) noexcept;
+    void syncGnssOutput(const GnssStatus &status) noexcept;
     /**
      * @brief 把 GNSS 流绑定会话标记为待重绑并清零默认直传与显式订阅
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
@@ -460,7 +462,7 @@ private:
     [[nodiscard]] uint32_t effectiveSupportedMask() const noexcept;
     /**
      * @brief 汇总默认直传与显式订阅位图并同步到 App 环与跨任务订阅状态
-     * @note 仅 kLink，非 ISR，不阻塞；仅在有效掩码变化时调用 gnssAppRing.setMask。
+     * @note 仅 kLink，非 ISR，不阻塞；更新读者周期与掩码。
      */
     void applyGnssStreamMask() noexcept;
     /**
@@ -482,41 +484,13 @@ private:
      * @note 仅 kLink，非 ISR，不阻塞。
      */
     void recheckPhoneSessionRole(core::SessionHandle handle) noexcept;
-    /**
-     * @brief 把 App 环记录提交给当前手机会话
-     * @retval true 本轮已处理满预算，可能仍有记录
-     * @retval false 无会话、读者或记录，或发送背压/提交失败
-     * @note 仅 kLink，非 ISR，不阻塞；发送失败取消当前租约，保留待发记录。
-     */
-    [[nodiscard]] bool drainGnssStream() noexcept;
-    static constexpr size_t kGnssRouteTableCount = 3U;
-    [[nodiscard]] std::array<core::RouteTable, kGnssRouteTableCount>
+    static constexpr size_t kGnssRouteTables = 3U;
+    [[nodiscard]] std::array<core::RouteTable, kGnssRouteTables>
     gnssRoutes(core::services::GnssService &service) noexcept;
-    /**
-     * @brief 用真实派发的 0x0021 请求记录订阅者 sender，并执行既有 GST 路由。
-     * @param self: 链路模块实例。
-     * @param frame: 已校验的请求。
-     * @param nowMs: 单调时钟。
-     * @param[out] reply: 协议应答。
-     * @retval 既有 GST 路由的派发结果。
-     * @note 仅 kLink，非 ISR。
-     */
-    static core::DispatchResult onGstRequest(void *self, const proto::FrameView &frame,
-                                             uint32_t nowMs, core::Reply &reply) noexcept;
-    /**
-     * @brief 按当前 Nav GST 订阅与 BESTPOS 时效生成发送帧。
-     * @param view: App 环的原始记录。
-     * @retval 已改写字节数（存于 TX 暂存区），或 0 表示发送原始记录。
-     * @note 仅 kLink，非 ISR。
-     */
-    [[nodiscard]] size_t rewriteNavGst(const fw::FanoutView &view) noexcept;
-    /**
-     * @brief 从 BaseRtcmRing 弹出基站 RTCM3 帧并经 PHONE 流通道下发；失败丢整帧并计数。
-     * @retval true 本轮达到批量上限，可能仍有待发帧
-     * @retval false 环空或无有效 PHONE 会话
-     * @note 仅 kLink，非 ISR，不阻塞。
-     */
-    [[nodiscard]] bool drainBaseRtcm() noexcept;
+    static core::DispatchResult onSatsRequest(void *context, const proto::FrameView &frame,
+                                              uint32_t nowMs, core::Reply &reply) noexcept;
+    static void onGnssReady(void *context) noexcept;
+    static size_t onPhonePull(void *context, uint8_t *dst, size_t cap) noexcept;
     /**
      * @brief 读取一次 GNSS 最新语句查询
      * @param ctx: BtLinkModule 实例
@@ -605,12 +579,13 @@ private:
     core::SessionHandle phone_session_handle_ = 0U;
     bool gnss_default_push_ = false;
     bool gnss_explicit_sub_ = false;
-    bool nav_gst_subscription_ = false;
     bool gnss_supported_known_ = false;
     uint32_t gnss_supported_mask_ = 0U;
     uint32_t gnss_applied_mask_ = 0U;
-    // App 环单条记录上限；单段连续提交至 SPP TX.stream。
-    static constexpr size_t kGnssStreamMaxRecord = kGnssAppRingBytes - fw::kFanoutTypedHeaderBytes;
+    std::array<uint32_t, ::gnss::kOutputMsgCount> gnss_module_periods_{};
+    fw::FanoutView pull_view_{}; // 仅 spp_worker 在已登记的发送轮内访问。
+    size_t pull_offset_ = 0U;
+    size_t pull_size_ = 0U;
 #endif
     core::services::PhoneCompatService phone_compat_{};
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
@@ -646,7 +621,10 @@ private:
     uint32_t gnss_status_version_ = 0;
     uint32_t gnss_sn_version_ = 0U;
     std::optional<::gnss::Fix> cached_gnss_fix_{};
-    uint32_t base_rtcm_tx_drop_ = 0U;
+    std::atomic<uint32_t> base_rtcm_frames_{0U};
+    std::atomic<uint32_t> base_rtcm_bytes_{0U};
+    uint32_t base_rtcm_frames_base_ = 0U;
+    uint32_t base_rtcm_bytes_base_ = 0U;
     uint32_t base_rtcm_ring_drop_base_ = 0U;
     // kLink 同步组装 0x0A 与基站 RTCM，SPP 提交返回前已复制整帧。
     std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> tx_frame_scratch_{};

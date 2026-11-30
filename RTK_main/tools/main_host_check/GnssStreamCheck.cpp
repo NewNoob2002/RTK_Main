@@ -67,8 +67,9 @@ std::array<FakeTxRecord, 64U> s_tx_log{};
 size_t s_tx_count = 0U;
 uint32_t s_tx_serial = 1U;
 size_t s_reply_space = SPP_SERVER_REPLY_CAPACITY;
-std::array<bool, 2U> s_stream_bound{};
-std::array<uint32_t, 2U> s_bound_handles{};
+spp_server_pull_fn s_pull = nullptr;
+void *s_pull_ctx = nullptr;
+uint32_t s_pull_handle = 0U;
 std::array<std::array<uint8_t, 1024U>, 2U> s_rx_buf{};
 std::array<size_t, 2U> s_rx_size{};
 std::array<size_t, 2U> s_rx_ofs{};
@@ -112,8 +113,9 @@ void resetFakeSpp() noexcept
     s_tx_count = 0U;
     s_tx_serial = 1U;
     s_reply_space = SPP_SERVER_REPLY_CAPACITY;
-    s_stream_bound.fill(false);
-    s_bound_handles.fill(0U);
+    s_pull = nullptr;
+    s_pull_ctx = nullptr;
+    s_pull_handle = 0U;
     s_rx_size.fill(0U);
     s_rx_ofs.fill(0U);
     s_evt_size = 0U;
@@ -186,6 +188,26 @@ void pushFrame(uint32_t handle, uint16_t msgId, uint8_t sender, uint8_t type, in
     pushEvent(evt);
 }
 
+/** @brief 模拟 worker 在本轮可用的在途预算下连续拉取一条完整记录。
+ * @param budget: 所有空闲写入槽的字节数。 @retval 本记录实际复制字节数。 */
+size_t stepWorker(size_t budget = 4U * SPP_SERVER_MERGE_CAPACITY)
+{
+    if (s_pull == nullptr) {
+        return 0U;
+    }
+    const size_t total = s_pull(s_pull_ctx, nullptr, budget);
+    for (size_t offset = 0U; offset < total;) {
+        CHECK(s_tx_count < s_tx_log.size());
+        auto &rec = s_tx_log[s_tx_count++];
+        rec.handle = s_pull_handle;
+        rec.isStream = true;
+        rec.len = std::min(total - offset, size_t{SPP_SERVER_MERGE_CAPACITY});
+        CHECK(s_pull(s_pull_ctx, rec.bytes.data(), rec.len) == rec.len);
+        offset += rec.len;
+    }
+    return total;
+}
+
 /** @brief 推进虚拟时钟并执行一轮 wait(0) + poll()。
  *  @param stepMs: 推进毫秒数。 */
 void stepLink(uint32_t stepMs = 20U) noexcept
@@ -194,6 +216,8 @@ void stepLink(uint32_t stepMs = 20U) noexcept
     auto &bt = app::appContext().bt_link;
     bt.wait(0U);
     static_cast<void>(bt.poll(s_clock));
+    while (stepWorker() != 0U) {
+    }
 }
 
 /** @brief 初始化干净的测试上下文与 BtLinkModule。
@@ -212,6 +236,14 @@ void initTestApp(bool whitelistAlarm) noexcept
     sys.btReady = true;
     std::memcpy(sys.sn.data(), "1234", 5U);
     ctx.data.systemStatus.write(sys);
+    app::GnssStatus gnss{};
+    gnss.enabled = true;
+    gnss.state = ::gnss::State::kRunning;
+    gnss.model = ::gnss::Model::kCm680;
+    gnss.supportedMask = 0x7fU;
+    gnss.appliedMask = gnss.supportedMask;
+    gnss.rxPeriodMs.fill(1000U);
+    ctx.data.gnssStatus.write(gnss);
 
     app::LinkStatus link{};
     link.policy = core::Policy::kConcurrent;
@@ -401,6 +433,8 @@ void testAlarmNoPushAndSupportedMaskIntersection() noexcept
     st.model = ::gnss::Model::kCm680;
     // 假设接收机不支持 GST(bit 3)：仅支持 GGA(0)|RMC(4)|GSA(5)|GSV(6) = 0x71。
     st.supportedMask = 0x71U;
+    st.appliedMask = st.supportedMask;
+    st.rxPeriodMs.fill(1000U);
     data.gnssStatus.write(st);
     stepLink();
     CHECK(data.gnssAppSub.snapshot().activeMask == 0x71U);
@@ -422,6 +456,21 @@ void testAlarmNoPushAndSupportedMaskIntersection() noexcept
     pushFrame(1U, 0x0041U, proto::sender::kAlarm, proto::msg_type::kPush, 0, helloPayload);
     stepLink();
     CHECK(data2.gnssAppSub.snapshot().activeMask == 0U);
+}
+
+/** @brief 解析替身记录中的产品应答。
+ * @param rec: TX 记录。 @param parser: 复用解析器。 @param view: 结果。
+ * @retval true 捕获一条完整应答。 */
+bool decodeReply(const FakeTxRecord &rec, proto::FrameParser &parser,
+                 proto::FrameView &view) noexcept
+{
+    parser.reset();
+    for (size_t i = 0U; i < rec.len; ++i) {
+        if (parser.feed(rec.bytes[i], view) == proto::ParseResult::kFrame) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** @brief 场景 5（Q1）：GGA 质量门控阻断时 0x04 query 回 02 02 且直传丢弃 GGA、照常推送 GSV。 */
@@ -454,17 +503,6 @@ void testGgaQualityGateQueryAndStream() noexcept
     CHECK(s_tx_log[txBeforeBlockStream].len == kGsv.size());
     CHECK(std::memcmp(s_tx_log[txBeforeBlockStream].bytes.data(), kGsv.data(), kGsv.size()) == 0);
 
-    const auto decodeReply = [](const FakeTxRecord &rec, proto::FrameParser &parser,
-                                proto::FrameView &view) noexcept -> bool {
-        parser.reset();
-        for (size_t i = 0U; i < rec.len; ++i) {
-            if (parser.feed(rec.bytes[i], view) == proto::ParseResult::kFrame) {
-                return true;
-            }
-        }
-        return false;
-    };
-
     const size_t txBeforeBlockedQuery = s_tx_count;
     pushFrame(1U, 0x0004U, proto::sender::kApp, proto::msg_type::kQuery, 0);
     stepLink();
@@ -493,7 +531,7 @@ void testGgaQualityGateQueryAndStream() noexcept
     CHECK(std::memcmp(allowedView.payload.data(), kGga.data(), kGga.size()) == 0);
 }
 
-/** @brief 核对 GST 的默认流、按 sender 订阅流、超时回退及即时查询。 */
+/** @brief 核对 GST 的默认流、按 sender 订阅流及即时查询。 */
 void testNavGstSubscription() noexcept
 {
     initTestApp(false);
@@ -514,7 +552,7 @@ void testNavGstSubscription() noexcept
 
     pushOpen(1U, kPhoneAddr);
     stepLink();
-    data.gnssGstAccuracy.write({{3U, 4U, 12U}, s_clock, 10U});
+    data.gnssAccuracy.write({5U, app::data::GnssAccuracySource::kBestPos});
     expectStream(gnss_test::kRawGst);
     pushFrame(1U, kMsgId, proto::sender::kPanel, proto::msg_type::kQuery, 1);
     stepLink();
@@ -527,7 +565,7 @@ void testNavGstSubscription() noexcept
     expectStream(gnss_test::kRawGst);
     s_reply_space = SPP_SERVER_REPLY_CAPACITY;
     stepLink();
-    expectStream(gnss_test::kRewrittenGst);
+    expectStream(gnss_test::kRawGst);
     // 再次订阅时 activeMask 相同，仍需切换回 Survey 的原报文。
     pushFrame(1U, kMsgId, proto::sender::kPanel, proto::msg_type::kQuery, 1);
     stepLink();
@@ -550,8 +588,66 @@ void testNavGstSubscription() noexcept
     stepLink();
     pushOpen(1U, kPhoneAddr);
     stepLink();
-    data.gnssGstAccuracy.write({{3U, 4U, 12U}, s_clock, 10U});
+    data.gnssAccuracy.write({5U, app::data::GnssAccuracySource::kBestPos});
     expectStream(gnss_test::kRawGst);
+}
+
+/** @brief 验证回调信用不足时取消租约，下一轮按原字节分块。 */
+void testChunkedPull() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    std::array<uint8_t, 2U * SPP_SERVER_MERGE_CAPACITY + 5U> sentence{};
+    for (size_t i = 0; i < sentence.size(); ++i) {
+        // 余数不超过 250，窄化无损。
+        sentence[i] = static_cast<uint8_t>(i % 251U);
+    }
+    auto &data = app::appContext().data;
+    constexpr auto kGsv = static_cast<uint8_t>(gnss::OutputMsg::kGsv);
+    CHECK(fw::isOk(data.gnssAppRing.write(kGsv, sentence)));
+    const auto first = s_tx_count;
+    CHECK(stepWorker(2U * SPP_SERVER_MERGE_CAPACITY) == 0U && s_tx_count == first);
+    CHECK(data.gnssAppRing.typedReaderStats(0U).base.records == 0U);
+    CHECK(stepWorker(3U * SPP_SERVER_MERGE_CAPACITY) == sentence.size());
+    CHECK(s_tx_count == first + 3U);
+    size_t offset = 0U;
+    for (size_t i = first; i < s_tx_count; ++i) {
+        const auto &tx = s_tx_log[i];
+        CHECK(tx.isStream && tx.handle == 1U);
+        CHECK(std::memcmp(tx.bytes.data(), sentence.data() + offset, tx.len) == 0);
+        offset += tx.len;
+    }
+    CHECK(offset == sentence.size());
+}
+
+/** @brief 验证 0x05 的快速订阅回执与未应用输出计划的拒绝行为。 */
+void testAppliedOutputSubscription() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    auto &data = app::appContext().data;
+    auto status = data.gnssStatus.read();
+    constexpr auto kSats = static_cast<size_t>(gnss::OutputMsg::kSatsInfo);
+    constexpr uint16_t kId = 0x0005U;
+    proto::FrameParser parser{};
+    proto::FrameView reply{};
+    auto start = s_tx_count;
+    pushFrame(1U, kId, proto::sender::kApp, proto::msg_type::kQuery, 2);
+    stepLink();
+    CHECK(s_tx_count == start + 1U);
+    CHECK(decodeReply(s_tx_log[start], parser, reply));
+    CHECK(reply.payload.size() == 2U && reply.payload[0] == 1U && reply.payload[1] == 1U);
+    status.rxPeriodMs[kSats] = 0U;
+    data.gnssStatus.write(status);
+    start = s_tx_count;
+    pushFrame(1U, kId, proto::sender::kApp, proto::msg_type::kQuery, 2);
+    stepLink();
+    CHECK(s_tx_count == start + 1U);
+    CHECK(decodeReply(s_tx_log[start], parser, reply));
+    CHECK(reply.payload.size() == 2U && reply.payload[0] == 2U && reply.payload[1] == 2U);
+    CHECK((data.gnssAppSub.snapshot().activeMask & (1U << kSats)) == 0U);
 }
 
 /** @brief 验证 Nav 0x0A 的缺快照、长帧长度与 CRC，以及大 credit 恢复。 */
@@ -755,27 +851,15 @@ bool spp_server_reply_ready(uint32_t)
     return s_reply_space >= SPP_SERVER_REPLY_RESERVE;
 }
 
-esp_err_t spp_server_stream_bind(uint32_t handle, bool enable)
+esp_err_t spp_server_set_pull(uint32_t handle, spp_server_pull_fn pull, void *ctx)
 {
-    const size_t idx = slotOf(handle);
-    s_stream_bound[idx] = enable;
-    s_bound_handles[idx] = enable ? handle : 0U;
+    s_pull = pull;
+    s_pull_ctx = ctx;
+    s_pull_handle = handle;
     return ESP_OK;
 }
 
-esp_err_t spp_server_stream_reserve(uint32_t handle, size_t len, spp_server_tx_token_t *out)
-{
-    const size_t idx = slotOf(handle);
-    if (!s_stream_bound[idx] || (s_bound_handles[idx] != handle)) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    out->generation = handle;
-    out->capacity = static_cast<uint16_t>(len);
-    out->serial = s_tx_serial++;
-    out->slot = static_cast<uint8_t>(idx);
-    out->channel = 1U;
-    return ESP_OK;
-}
+void spp_server_pull_wake() {}
 
 esp_err_t spp_server_tx_commit(const spp_server_tx_token_t *token, const uint8_t *data, size_t len)
 {
@@ -872,6 +956,8 @@ int main()
     testAlarmNoPushAndSupportedMaskIntersection();
     testGgaQualityGateQueryAndStream();
     testNavGstSubscription();
+    testChunkedPull();
+    testAppliedOutputSubscription();
     testNavGsvQuery();
     if (s_failures != 0) {
         std::fprintf(stderr, "GnssStreamCheck: %d failure(s)\n", s_failures);

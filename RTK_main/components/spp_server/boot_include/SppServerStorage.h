@@ -24,8 +24,6 @@ typedef struct {
     size_t rx_buf_bytes[SPP_SERVER_MAX_SESSIONS];
     uint8_t *reply_buf[SPP_SERVER_MAX_SESSIONS];
     size_t reply_buf_bytes[SPP_SERVER_MAX_SESSIONS];
-    uint8_t *stream_buf;
-    size_t stream_buf_bytes;
     uint8_t *merge_buf;
     size_t merge_buf_bytes;
     StackType_t *worker_stack;
