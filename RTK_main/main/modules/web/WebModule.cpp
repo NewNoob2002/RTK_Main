@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -41,7 +42,7 @@ namespace app {
 namespace {
 
 constexpr uint32_t kSetTimeoutMs = 2000U;
-constexpr uint32_t kGnssApplyTimeoutMs = 6000U;
+constexpr uint32_t kSaveTimeoutMs = 6000U;
 constexpr uint32_t kExitFlushTimeoutMs = 1500U;
 constexpr uint32_t kRebootSocketGraceMs = 100U;
 constexpr uint32_t kRebootMaxWaitMs = 500U;
@@ -253,6 +254,7 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
                      : work.mode == WorkModeKind::kSmartBase ? "smartbase"
                                                              : "rover";
     snap.gnss.rtcmTx = work.state == WorkModeState::kBaseTx;
+    snap.gnss.catalogRev = std::bit_cast<int32_t>(gnss.applySeq);
     if (gnss.model != ::gnss::Model::kUnknown) {
         copyBounded(::gnss::modelName(gnss.model), snap.gnss.model);
         snap.gnss.hasModel = true;
@@ -690,6 +692,10 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
 void WebModule::sendGnssCatalog(ClientSlot &client, uint16_t reqId) noexcept
 {
 #if RTK_GNSS_ENABLED
+    if (rt_->txMailbox.freeSlots() <= kTxReservedCtrlSlots) {
+        sendAck(client, reqId, web::ErrorCode::kBusy);
+        return;
+    }
     auto &buf = rt_->klinkEncodeFrame->data;
     const size_t len = web_cfg::buildGnssCatalogFrame(reqId, ctx().data.gnssStatus.read(),
                                                       ctx().data.gnssOutCfg.read(), buf);
@@ -705,8 +711,7 @@ void WebModule::sendGnssCatalog(ClientSlot &client, uint16_t reqId) noexcept
 
 void WebModule::postOutputDefaults(ClientSlot &client, uint16_t reqId, uint32_t nowMs) noexcept
 {
-    const auto gnss = ctx().data.gnssStatus.read();
-    if (!gnss.enabled) {
+    if (!ctx().data.gnssStatus.read().enabled) {
         sendAck(client, reqId, web::ErrorCode::kUnsupported);
         return;
     }
@@ -723,31 +728,7 @@ void WebModule::postOutputDefaults(ClientSlot &client, uint16_t reqId, uint32_t 
         sendAck(client, reqId, web::fromResult(posted));
         return;
     }
-    rt_->outputDefaultsBeforeSeq = gnss.applySeq;
-    rt_->outputDefaultsAccepted = false;
-    trackRequest(client, reqId, ticket, RequestKind::kOutputDefaults, nowMs);
-}
-
-settings::PollState WebModule::pollOutputDefaults(fw::CommandResult &result) noexcept
-{
-    if (!rt_->outputDefaultsAccepted) {
-        const auto state = ctx().settings.poll(rt_->inflight.ticket, result);
-        if (state != settings::PollState::kDone || !fw::isOk(result.status)) {
-            return state;
-        }
-        rt_->outputDefaultsAccepted = true;
-    }
-    // 与控制台共用 kSetOut，命令受理后等接收机下发和写盘结论。
-    const auto status = ctx().data.gnssStatus.read();
-    if (status.applySeq == rt_->outputDefaultsBeforeSeq) {
-        return settings::PollState::kPending;
-    }
-    if (status.lastApply != GnssApply::kOk) {
-        result.status = fw::Result::kIoError;
-    } else if (ctx().data.gnssOutCfg.read() != data::GnssOutConfig::defaults()) {
-        return settings::PollState::kPending;
-    }
-    return settings::PollState::kDone;
+    trackRequest(client, reqId, ticket, RequestKind::kOutputSet, nowMs);
 }
 
 void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
@@ -879,9 +860,9 @@ uint32_t WebModule::requestTimeoutMs(RequestKind kind) noexcept
 {
     switch (kind) {
     case RequestKind::kSave:
+        return kSaveTimeoutMs;
     case RequestKind::kOutputSet:
-    case RequestKind::kOutputDefaults:
-        return kGnssApplyTimeoutMs;
+        return kGnssApplyWaitMs;
     case RequestKind::kExit:
         return kExitFlushTimeoutMs;
     default:
@@ -904,17 +885,13 @@ void WebModule::pollInflight(uint32_t nowMs) noexcept
         return;
     }
     fw::CommandResult result{};
-    const bool isDefaults = request.kind == RequestKind::kOutputDefaults;
-    const auto state =
-        isDefaults ? pollOutputDefaults(result) : ctx().settings.poll(request.ticket, result);
+    const auto state = ctx().settings.poll(request.ticket, result);
     auto error = web::fromResult(result.status);
     if (state == settings::PollState::kPending) {
         if ((nowMs - request.startedMs) < requestTimeoutMs(request.kind)) {
             return;
         }
-        if (!isDefaults || !rt_->outputDefaultsAccepted) {
-            ctx().settings.cancel(request.ticket);
-        }
+        ctx().settings.cancel(request.ticket);
         error =
             request.kind == RequestKind::kExit ? web::ErrorCode::kFailed : web::ErrorCode::kTimeout;
     } else if (state != settings::PollState::kDone) {

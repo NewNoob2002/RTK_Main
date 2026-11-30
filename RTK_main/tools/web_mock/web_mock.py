@@ -166,6 +166,7 @@ class MockState:
             "factory.sn": "P2A0001",
         }
         self.output_overrides: dict[str, int] = {}
+        self.catalog_rev = 0
         if not self.no_const:
             self.config.update(
                 {
@@ -241,7 +242,7 @@ class MockState:
             rows[name] = [configured, default, applied, mask, OUTPUT_CLASSES.index(cls)]
         model = "unknown" if self.gnss_none else "CM680" if self.caps_cm680 else "UM980"
         return dict(t="ack", id=rid, ok=True, model=model, ignored=0, rows=rows, periods=periods,
-                    cls=OUTPUT_CLASSES)
+                    cls=OUTPUT_CLASSES, catalog_rev=self.catalog_rev)
 
     def ota_info(self) -> dict[str, object]:
         """构造 GET /ota/info 应答对象（调用方须持锁）。"""
@@ -821,11 +822,13 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         with self.state.lock:
             hz = int(self.state.config["gnss.rate"])
             gnss_none = self.state.gnss_none
+            catalog_rev = self.state.catalog_rev
         gnss_obj: dict = {
             "state": "probing" if gnss_none else "running",
             "mode": self.state.mode,
             "rtcm_tx": not gnss_none and self.state.mode != "rover",
-            "model": "CM680",
+            "catalog_rev": catalog_rev,
+            "model": "unknown" if gnss_none else "CM680" if self.state.caps_cm680 else "UM980",
             "fw": "1.2.3",
             "fix": "none" if gnss_none else "fixed",
         }
@@ -939,6 +942,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     ack_msg = self.state.output_catalog(rid)
                 elif name == "gnss.out.defaults" and not self.state.gnss_none:
                     self.state.output_overrides.clear()
+                    self.state.catalog_rev += 1
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
                 elif name == "save":
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
@@ -1003,6 +1007,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "bad_value"})
                 else:
                     self.state.config[key] = int(val)
+                    self.state.catalog_rev += 1
                     out_msgs.append({"t": "ack", "id": rid, "ok": True})
                     out_msgs.append({"t": "config", **self.state.config})
                     out_msgs.append({"t": "caps", "caps": self.state.caps()})
@@ -1026,6 +1031,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                                 if error is None else
                                 {"t": "ack", "id": rid, "ok": False, "err": error})
                 if error is None:
+                    self.state.catalog_rev += 1
                     out_msgs.append({"t": "config", **self.state.config})
             elif key == "gnss.gga_gate.enabled":
                 if val not in VALID_BOOL:

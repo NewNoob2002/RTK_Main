@@ -40,10 +40,10 @@ namespace app {
 
 namespace {
 
-/** 等待变更判定的轮询间隔与上限：须长于 GnssModule 的 kApplyTimeoutMs（5 s，频率重配含基础脚本）。 */
+/** GNSS 读回结束判定的轮询间隔与上限。 */
 constexpr uint32_t kApplyPollMs = 50U;
 constexpr uint32_t kApplyPollRounds = 120U;
-constexpr uint32_t kSettingApplyTimeoutMs = kApplyPollMs * kApplyPollRounds;
+constexpr uint32_t kSettingApplyTimeoutMs = kGnssApplyWaitMs;
 constexpr int kOutSetArgc = 3;
 constexpr size_t kSettingValueBufBytes = 16U;
 
@@ -68,16 +68,18 @@ bool reportGnssResult(const fw::CommandResult &res) noexcept
     case fw::Result::kBusy:
         (void)cli::fail("gnss busy");
         return false;
+    case fw::Result::kTimeout:
+        (void)cli::fail("gnss output apply timeout");
+        return false;
     case fw::Result::kIoError:
-        (void)cli::fail("gnss io error: %s", esp_err_to_name(res.detail));
+        (void)cli::fail("gnss io error: %s",
+                        res.detail != 0 ? esp_err_to_name(res.detail) : "receiver command failed");
         return false;
     default:
         (void)cli::fail("gnss error %u", static_cast<unsigned>(res.status));
         return false;
     }
 }
-
-bool submitGnss(const fw::Command &cmd) noexcept;
 
 /**
  * @brief 读取最新 GNSS 状态并打印输出目录
@@ -111,39 +113,6 @@ bool submitGnss(const fw::Command &cmd) noexcept;
 {
     const GnssStatus st = appContext().data.gnssStatus.read();
     return (st.applySeq != beforeApplySeq) && (st.lastApply == GnssApply::kRestored);
-}
-
-/**
- * @brief 提交命令并等待两阶段提交判定（applySeq 前进），再按 lastApply 给 OK/ERR。 仅在 console REPL 任务调用；阻塞轮询，最长 6 s（不阻塞 kIo）。
- * @param cmd: 待处理指令
- * @retval true 提交、应用与落盘均成功
- * @retval false 未运行、提交失败、被拒、落盘失败或等待超时
- * @note 仅 console REPL 任务；提交后最多轮询 6 s，不阻塞 kIo，非 ISR。
- */
-bool submitGnssAndWait(const fw::Command &cmd) noexcept
-{
-    const uint32_t beforeApplySeq = currentApplySeq();
-    if (!submitGnss(cmd)) {
-        return false;
-    }
-    for (uint32_t round = 0U; round < kApplyPollRounds; ++round) {
-        const GnssStatus after = appContext().data.gnssStatus.read();
-        if (after.applySeq != beforeApplySeq) {
-            if (after.lastApply == GnssApply::kRestored) {
-                (void)cli::fail("receiver rejected output change, reverted");
-                return false;
-            }
-            if (after.lastApply != GnssApply::kOk) {
-                (void)cli::fail("output applied but settings save failed");
-                return false;
-            }
-            printGnssOutputCatalog(after);
-            return true;
-        }
-        vTaskDelay(pdMS_TO_TICKS(kApplyPollMs));
-    }
-    (void)cli::fail("gnss output apply timeout");
-    return false;
 }
 
 /**
@@ -328,13 +297,6 @@ int cmdGnssSend(void * /*ctx*/, int argc, char **argv) noexcept
 }
 
 /**
- * @brief 查询或设置 GNSS 输出配置
- * @param argc: 参数个数
- * @param argv: 参数数组
- * @retval 0 表示成功
- * @note 仅 console REPL/模块任务路径，非 ISR；不分配堆。
- */
-/**
  * @brief 提交全部输出恢复默认
  * @retval 0 成功；cli::kCmdFail 打包或执行失败
  * @note 独立栈帧（noinline）：fw::Command 不叠加到 cmdGnssOut 帧上。
@@ -343,7 +305,14 @@ int cmdGnssSend(void * /*ctx*/, int argc, char **argv) noexcept
 {
     bool ok = false;
     const auto cmd = detail::packGnssOut(data::GnssOutConfig::defaults(), ok);
-    return ok && submitGnssAndWait(cmd) ? 0 : cli::kCmdFail;
+    if (!ok) {
+        return cli::fail("cannot encode default output configuration");
+    }
+    if (!submitGnss(cmd)) {
+        return cli::kCmdFail;
+    }
+    printCurrentOutputCatalog();
+    return 0;
 }
 
 /**

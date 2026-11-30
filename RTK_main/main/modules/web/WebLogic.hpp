@@ -57,6 +57,7 @@ struct GnssWebStatus {
     int32_t sats = 0;
     int32_t haccMm = 0;
     int32_t hz = 0;
+    int32_t catalogRev = 0;
     bool hasModel = false;
     bool hasFw = false;
     bool hasSats = false;

@@ -438,10 +438,10 @@ int64_t esp_timer_get_time(void)
     return static_cast<int64_t>(s_nowMs) * 1000LL;
 }
 
-/** @brief 主机测试桩：单线程网页回归无当前 FreeRTOS 任务句柄。 @retval nullptr 总是。 */
+/** @brief 主机测试桩：读取测试线程绑定的 FreeRTOS 任务句柄。 @retval 模拟句柄或 nullptr。 */
 TaskHandle_t xTaskGetCurrentTaskHandle(void)
 {
-    return nullptr;
+    return fake_current_task;
 }
 
 esp_reset_reason_t esp_reset_reason(void)
@@ -1992,7 +1992,7 @@ void testGnssCutoffRealBackend()
     s_ctx.web.unbindStorage();
 }
 
-/** @brief 验证网页重置复用 kSetOut 并在落盘后应答。 */
+/** @brief 验证网页重置由执行器票据结单，超时后可重试。 */
 void testGnssOutputDefaults()
 {
     resetHarness();
@@ -2003,7 +2003,7 @@ void testGnssOutputDefaults()
     const auto gsa = gnss::outputMsgId(gnss::OutputMsg::kGsa);
     assert(fw::isOk(current.set(gsa, 2000U)));
     s_ctx.data.gnssOutCfg.write(current);
-    app::data::GnssOutConfig candidate{};
+    uint32_t defaultsSeq = 0U;
     rtos::Executor ioExec{};
     app::ExecutorControlStorage<4U> control{};
     std::array<StackType_t, 256U> stack{};
@@ -2011,13 +2011,16 @@ void testGnssOutputDefaults()
     fw::ModuleOps ops{};
     ops.onCommand = [](void *self, const fw::Command &cmd, fw::CommandResult &out) noexcept {
         assert(cmd.verb == static_cast<uint8_t>(app::GnssSubVerb::kSetOut));
-        auto &next = *static_cast<app::data::GnssOutConfig *>(self);
+        app::data::GnssOutConfig next{};
         out.status = app::data::GnssOutConfig::decode(std::span{cmd.args}.first(cmd.argLen), next);
+        assert(fw::isOk(out.status) && next == app::data::GnssOutConfig::defaults());
+        *static_cast<uint32_t *>(self) = cmd.seq;
+        out.detail = fw::kDetailDeferred;
     };
     const std::array modules{fw::Module{.name = "gnss",
                                         .id = app::id(app::ModuleKind::kGnss),
                                         .executor = execId,
-                                        .self = &candidate,
+                                        .self = &defaultsSeq,
                                         .ops = &ops}};
     assert(fw::isOk(ioExec.init({.name = "io", .id = execId, .priority = 9U}, modules,
                                 app::viewOf(control, stack))));
@@ -2042,28 +2045,92 @@ void testGnssOutputDefaults()
             s_httpd.sent, [payload](const auto &frame) { return frame.payload == payload; });
     };
     poll();
+    gnssStatus.enabled = false;
+    s_ctx.data.gnssStatus.write(gnssStatus);
+    send(R"({"t":"cmd","id":41,"name":"gnss.out.defaults"})");
+    assert(sent(R"({"t":"ack","id":41,"ok":false,"err":"unsupported"})"));
+    assert(defaultsSeq == 0U);
+
+    gnssStatus.enabled = true;
+    s_ctx.data.gnssStatus.write(gnssStatus);
     send(R"({"t":"cmd","id":42,"name":"gnss.out.defaults"})");
-    assert(!sent(R"({"t":"ack","id":42,"ok":true})"));
-    assert(candidate == app::data::GnssOutConfig::defaults());
-    s_ctx.data.gnssOutCfg.write(candidate);
-    gnssStatus.lastApply = app::GnssApply::kOk;
+    // 其他命令推进全局序号并回滚，网页票据仍等自己的结论。
+    gnssStatus.lastApply = app::GnssApply::kRestored;
     ++gnssStatus.applySeq;
     s_ctx.data.gnssStatus.write(gnssStatus);
+    s_nowMs += app::kGnssApplyDeferMs + app::kGnssApplyMs;
+    poll();
+    assert(std::ranges::none_of(s_httpd.sent, [](const auto &frame) {
+        return frame.payload.starts_with(R"({"t":"ack","id":42,)");
+    }));
+    s_ctx.data.gnssOutCfg.write(app::data::GnssOutConfig::defaults());
+    ioExec.complete(defaultsSeq, {.status = fw::Result::kOk});
     poll();
     assert(sent(R"({"t":"ack","id":42,"ok":true})"));
 
     s_ctx.data.gnssOutCfg.write(current);
     send(R"({"t":"cmd","id":43,"name":"gnss.out.defaults"})");
-    assert(candidate == app::data::GnssOutConfig::defaults());
-    gnssStatus.lastApply = app::GnssApply::kRestored;
-    ++gnssStatus.applySeq;
-    s_ctx.data.gnssStatus.write(gnssStatus);
+    s_nowMs += app::kGnssApplyWaitMs;
     poll();
-    assert(sent(R"({"t":"ack","id":43,"ok":false,"err":"failed"})"));
+    assert(sent(R"({"t":"ack","id":43,"ok":false,"err":"timeout"})"));
+    const auto cancelledSeq = defaultsSeq;
+    send(R"({"t":"cmd","id":44,"name":"gnss.out.defaults"})");
+    assert(defaultsSeq != cancelledSeq);
+    ioExec.complete(cancelledSeq, {.status = fw::Result::kOk});
+    ioExec.complete(defaultsSeq, {.status = fw::Result::kIoError});
+    poll();
+    assert(sent(R"({"t":"ack","id":44,"ok":false,"err":"failed"})"));
     assert(s_ctx.data.gnssOutCfg.read().period(gsa) == 2000U);
 
     rtos::ExecutorTestAccess::bind(ioExec, nullptr);
     s_ctx.ioExecutor = &s_ioExec;
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
+/** @brief 验证实时工作模式采样及目录回包避让控制槽。 */
+void testGnssStatusAndCatalogBackpressure()
+{
+    resetHarness();
+    constexpr int kFd = 1008;
+    s_ctx.data.gnssStatus.write({.enabled = true,
+                                 .state = gnss::State::kRunning,
+                                 .model = gnss::Model::kCm680,
+                                 .applySeq = 23U});
+    s_ctx.data.gnssWorkMode.write(
+        {.mode = app::WorkModeKind::kBase, .state = app::WorkModeState::kSurvey});
+    assert(simulateIdfV61WsHandshake(kFd) == ESP_OK);
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    assert(s_httpd.sent.back().payload.find(R"("mode":"base","rtcm_tx":false,"catalog_rev":23)") !=
+           std::string::npos);
+
+    s_httpd.sent.clear();
+    s_ctx.data.gnssWorkMode.write(
+        {.mode = app::WorkModeKind::kSmartBase, .state = app::WorkModeState::kBaseTx});
+    s_nowMs += app::WebModule::kStatusPeriodMs;
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    assert(s_httpd.sent.back().payload.find(R"("mode":"smartbase","rtcm_tx":true)") !=
+           std::string::npos);
+
+    constexpr auto kNonReserved =
+        app::WebModule::kTxMailboxCap - app::WebModule::kTxReservedCtrlSlots;
+    for (size_t i = 0; i < kNonReserved; ++i) {
+        const std::string request =
+            R"({"t":"unlock","id":)" + std::to_string(50U + i) + R"(,"token":"123456"})";
+        assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true, request) == ESP_OK);
+        static_cast<void>(s_ctx.web.poll(s_nowMs));
+    }
+    constexpr std::string_view kCatalog = R"({"t":"cmd","id":60,"name":"gnss.catalog"})";
+    assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true, kCatalog) == ESP_OK);
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    assert(s_httpd.sent.back().payload == R"({"t":"ack","id":60,"ok":false,"err":"busy"})");
+    assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true, kCatalog) == ESP_OK);
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    assert(s_httpd.sent.back().payload.ends_with(R"("catalog_rev":23})"));
     s_ctx.web.stopBoot();
     s_ctx.web.unbindStorage();
 }
@@ -2745,6 +2812,7 @@ int main()
     testCapsUpdates();
     testGnssCutoffRealBackend();
     testGnssOutputDefaults();
+    testGnssStatusAndCatalogBackpressure();
     testCellularStatusAndTable();
     testCaptivePortal();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE

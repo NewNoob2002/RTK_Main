@@ -62,7 +62,7 @@ private:
         bool pendingBye = false;
     };
 
-    enum class RequestKind : uint8_t { kSet, kOutputSet, kOutputDefaults, kSave, kExit, kFreset };
+    enum class RequestKind : uint8_t { kSet, kOutputSet, kSave, kExit, kFreset };
 
     struct ExitRequest {
         int fd = -1;
@@ -156,8 +156,6 @@ public:
         std::array<ClientSlot, kMaxWsClients> clients{};
         web::Request parsedReq{};
         InflightRequest inflight{};
-        uint32_t outputDefaultsBeforeSeq = 0U;
-        bool outputDefaultsAccepted = false;
         TableRequest tableRequest{};
         uint32_t configVersion = 0U;
         uint32_t lastStatusMs = 0U;
@@ -596,9 +594,6 @@ private:
 
     /** @brief 提交输出恢复默认。 @param client: 请求会话。 @param reqId: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
     void postOutputDefaults(ClientSlot &client, uint16_t reqId, uint32_t nowMs) noexcept;
-
-    /** @brief 查询恢复默认受理与落盘结果。 @param[out] result: 命令结果。 @retval 等待状态。 @note 仅 kLink。 */
-    [[nodiscard]] settings::PollState pollOutputDefaults(fw::CommandResult &result) noexcept;
 
     /** @brief 启动或加入 kNet 拉表。 @param client: 请求会话。 @param id: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
     void startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept;

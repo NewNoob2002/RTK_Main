@@ -3,6 +3,7 @@
 #include "modules/web/WebLogic.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 
@@ -107,7 +108,8 @@ bool writeGnssGroup(web::JsonWriter &writer, const GnssWebStatus &gnss) noexcept
         ok = writer.writeInt("hz", gnss.hz);
     }
     return ok && writer.writeString("mode", gnss.mode) &&
-           writer.writeBool("rtcm_tx", gnss.rtcmTx) && writer.endNested();
+           writer.writeBool("rtcm_tx", gnss.rtcmTx) &&
+           writer.writeInt("catalog_rev", gnss.catalogRev) && writer.endNested();
 }
 
 /**
@@ -346,9 +348,10 @@ size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::Gnss
             return 0U;
         }
     }
-    const bool ok = writer.endNested() &&
-                    writer.writeIntArray("periods", std::span{periods}.first(used)) &&
-                    writer.writeStringArray("cls", kClasses) && writer.endObject();
+    const bool ok =
+        writer.endNested() && writer.writeIntArray("periods", std::span{periods}.first(used)) &&
+        writer.writeStringArray("cls", kClasses) &&
+        writer.writeInt("catalog_rev", std::bit_cast<int32_t>(st.applySeq)) && writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 

@@ -60,7 +60,7 @@ void formatMac(const core::BtAddr &addr, std::span<char, kMacStrBuf> out) noexce
  * @param[out] out: 原始命令结果；仅 true 时可用
  * @retval true 已收到执行器结果，命令本身状态见 out
  * @retval false 执行器/模块不可用或 call 失败，out 不保证有效
- * @note 仅 console REPL 任务，最多等待 kCommandTimeoutMs；超时不撤销命令，非 ISR。
+ * @note 仅 console REPL 任务。一般等待 kCommandTimeoutMs，GNSS 整表应用等待 kGnssApplyWaitMs；超时不回滚已执行的命令，非 ISR。
  */
 [[nodiscard]] bool submitRawTo(rtos::Executor &executor, ModuleKind module, const char *downMsg,
                                const fw::Command &command, fw::CommandResult &out) noexcept;

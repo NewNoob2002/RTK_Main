@@ -23,8 +23,6 @@ inline constexpr size_t kMaxActionsPerPoll = 16U;
 /** 接受的最慢/最快主机波特率（低于它无法承载 NMEA + RTCM）。 */
 inline constexpr uint32_t kBaudMin = 1200U;
 inline constexpr uint32_t kBaudMax = 2000000U;
-/** 输出/频率变更等待控制器落地的上限（毫秒）。 */
-inline constexpr uint32_t kApplyTimeoutMs = 5000U;
 /** 读回行缓冲：UnicoreResp 单帧上限 256 B，正文必小于它（ADR-0012 §2.7）。 */
 inline constexpr size_t kReadbackLineBytes = 256U;
 

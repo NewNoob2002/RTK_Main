@@ -1542,6 +1542,28 @@ void testGnssSettingsBusAndGgaPersist()
     CHECK(s_context->data.gnssOutCfg.read().period(gnss::outputMsgId(gnss::OutputMsg::kGga)) ==
           500U);
 
+    // 整表恢复与单项补丁共用延迟完成点，维护等待超时后保留旧周期。
+    bool encoded = false;
+    const auto defaults = app::detail::packGnssOut(app::data::GnssOutConfig::defaults(), encoded);
+    CHECK(encoded);
+    const auto maintSave3 = post(save);
+    rtos::ExecutorTestAccess::drain(executor);
+    const auto expiredDefaults = post(defaults);
+    rtos::ExecutorTestAccess::drain(executor);
+    CHECK(executor.poll(expiredDefaults, result) == rtos::PollState::kPending);
+    const auto beforeDefaults = s_context->data.gnssOutCfg.read();
+    s_now += app::kGnssApplyDeferMs;
+    advance(500U);
+    expectDone(expiredDefaults, fw::Result::kTimeout);
+    expectDone(maintSave3, fw::Result::kOk);
+    CHECK(s_context->data.gnssOutCfg.read() == beforeDefaults);
+    const auto defaultsRetry = post(defaults);
+    rtos::ExecutorTestAccess::drain(executor);
+    CHECK(executor.poll(defaultsRetry, result) == rtos::PollState::kPending);
+    advance(500U);
+    expectDone(defaultsRetry, fw::Result::kOk);
+    CHECK(s_context->data.gnssOutCfg.read() == app::data::GnssOutConfig::defaults());
+
     // T1：kReadback 与 kConfiguring 瞬态下 kApplyRate / kSetRate 必须返回 kBusy 且不改 NVS。
     CHECK(fw::isOk(command(static_cast<uint8_t>(app::GnssSubVerb::kReadback)).status));
     advance(20U);
@@ -2056,7 +2078,7 @@ static void verifyF9pOutputTimeoutRollback(rtos::Executor &executor, nvs_handle_
 
     fw::CommandResult result{};
     CHECK(service.poll(ticket, result) == settings::PollState::kDone);
-    CHECK(result.status == fw::Result::kIoError);
+    CHECK(result.status == fw::Result::kTimeout);
     CHECK(data.gnssStatus.read().state == gnss::State::kOutput);
     CHECK(data.gnssStatus.read().outputSeq == outputSeq && s_f9pLastGgaEpochs == 0U);
     CHECK(data.gnssOutCfg.read() == old);

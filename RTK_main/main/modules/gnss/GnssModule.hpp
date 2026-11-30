@@ -925,11 +925,17 @@ private:
     /** @brief 校验并应用单项周期补丁。 @param cmd: 请求。 @param nowMs: 时钟。 @param[out] result: 受理结果。 @note 仅 kIo。 */
     void cmdPatchOutput(const fw::Command &cmd, uint32_t nowMs, fw::CommandResult &result) noexcept;
 
+    /** @brief 将需异步应用的命令绑定到完成票据。 @param seq: 执行器序号。 @param[in,out] result: 命令结果。 @note 仅 kIo。 */
+    void bindApplyTicket(uint32_t seq, fw::CommandResult &result) noexcept;
+
     /** @brief 用执行器完成表回传结果。 @param seq: 凭据序号。 @param status: 执行结果。 @note 仅 kIo。 */
     void completeSetting(uint32_t &seq, fw::Result status) noexcept;
 
     /** @brief 回滚未落盘的输出配置。 @note 仅 kIo，重配由调用方触发。 */
     void restorePendingApply() noexcept;
+
+    /** @brief 恢复保存前的配置，已开始下发时安排接收机重配。 @param nowMs: 单调时钟。 @note 仅 kIo。 */
+    void rollbackPendingApply(uint32_t nowMs) noexcept;
 
     /** @brief 重探或复位前恢复配置并结单。 @note 仅 kIo。 */
     void abortPendingSettings() noexcept;

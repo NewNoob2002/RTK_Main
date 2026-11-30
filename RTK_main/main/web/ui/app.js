@@ -13,7 +13,7 @@
 
   // ---------------------------------------------------------------- 常量
   const ACK_MS = 2000;
-  const OUTPUT_ACK_MS = 6500;
+  const OUTPUT_ACK_MS = 11000;
   const TABLE_ACK_MS = 33000;
   const MAX_FRAME = 1024;
   const BACKOFF_S = [1, 2, 4, 8];
@@ -246,6 +246,7 @@
   let catalogPending = false;
   let catalogDirty = false;
   let catalogBatch = false;
+  let catalogStale = false;
   const baseMode = () => status.gnss.mode === "base" || status.gnss.mode === "smartbase";
   const constField = (k, l) => ({ type: "switch", key: "gnss.const." + k, label: l });
 
@@ -372,21 +373,37 @@
     const nmeaGroup = section("NMEA", nmea, [restore]);
     const rtcmGroup = section("RTCM", rtcm, [standard, low]);
     const summary = h("span", { class: "rates-count" });
+    const stale = h("p", { class: "note rate-note", role: "status",
+      text: "Could not refresh rates. Close and reopen Message rates to retry." });
     const panel = h("details", { class: "rates", hidden: true }, [
       h("summary", null, [h("strong", { text: "Message rates" }), summary]),
-      nmeaGroup, rtcmGroup
+      stale, nmeaGroup, rtcmGroup
     ]);
     let shown = null;
     let controls = [];
     let presetProgress = "";
 
+    function setRate(control, value, label, ok, fail) {
+      request({ t: "set", key: control.key, value }, {
+        key: control.key, label, timeout: OUTPUT_ACK_MS,
+        ok: () => {
+          control.data[0] = value === "default" ? -1 : Math.round(Number(value) * 1000);
+          ok();
+        },
+        fail
+      });
+    }
+
     function applyPreset(title, lowBandwidth) {
       const changes = controls.filter((c) => c.rtcm).map((c) => {
-        const period = lowBandwidth && c.dflt === 1000 ? (c.name === "RTCM1005" ? 10000 : 2000) : c.dflt;
-        return { ...c, period, value: String(period / 1000) };
-      }).filter((c) => c.configured !== c.period &&
-        !(c.configured === -1 && c.dflt === c.period && c.applied === c.period && status.gnss.rtcm_tx));
-      if (changes.some((c) => !Array.from(c.select.options).some((option) => option.value === c.value && !option.disabled))) {
+        const [configured, dflt, applied] = c.data;
+        const period = lowBandwidth && dflt === 1000 ? (c.name === "RTCM1005" ? 10000 : 2000) : dflt;
+        const matches = configured === period ||
+          (configured === -1 && dflt === period && applied === period && status.gnss.rtcm_tx);
+        return { control: c, value: String(period / 1000), matches };
+      }).filter((change) => !change.matches);
+      if (changes.some(({ control, value }) =>
+        !Array.from(control.select.options).some((option) => option.value === value && !option.disabled))) {
         toast(title + ": preset contains an unsupported period", "err");
         return;
       }
@@ -407,12 +424,9 @@
           finish();
           return;
         }
-        const { key, name, value } = changes[i];
+        const { control, value } = changes[i];
         presetProgress = title + " · " + i + "/" + changes.length + " saved";
-        request({ t: "set", key, value }, {
-          key, label: progress + ", " + name, ok: () => next(i + 1), fail: finish,
-          timeout: OUTPUT_ACK_MS
-        });
+        setRate(control, value, progress + ", " + control.name, () => next(i + 1), finish);
       };
       catalogBatch = true;
       next(0);
@@ -428,38 +442,47 @@
         const dictionary = shown ? shown.periods : [];
         const classes = shown?.cls || [];
         controls = [];
-        Object.entries(shown ? shown.rows : {}).forEach(([name, [configured, dflt, applied, mask, cls]]) => {
+        Object.entries(shown ? shown.rows : {}).forEach(([name, data]) => {
+          const [configured, dflt, applied, mask, cls] = data;
           const kind = classes[cls];
           if (kind !== "nmea" && kind !== "log" && kind !== "rtcm") return;
           const key = "gnss.out." + name.toLowerCase();
           const current = configured === -1 ? "default" : String(configured / 1000);
-          const overridden = configured !== -1 && configured !== dflt;
           const options = dictionary.filter((_period, i) => (mask & (1 << i)) !== 0)
             .sort((a, b) => a - b)
             .map((period) => h("option", { value: String(period / 1000), text: outputSeconds(period) }));
           if (configured !== -1 && !options.some((option) => option.value === current)) {
             options.push(h("option", { value: current, text: outputSeconds(configured), disabled: true }));
           }
-          const select = h("select", { "aria-label": name, onchange: () => {
-            request({ t: "set", key, value: select.value }, {
-              key, label: name, ok: refreshGnssCatalog, timeout: OUTPUT_ACK_MS
-            });
-          } }, [h("option", { value: "default", text: "Default (" + outputSeconds(dflt) + ")" }), ...options]);
+          const select = h("select", { "aria-label": name }, [
+            h("option", { value: "default", text: "Default (" + outputSeconds(dflt) + ")" }), ...options
+          ]);
+          const override = h("span", { class: "rate-override",
+            title: "Overrides the receiver default", "aria-label": "Overridden" });
           const row = h("label", { class: "rate-row" }, [
-            h("span", { class: "rate-name" }, [name, overridden && h("span", {
-              class: "rate-override", title: "Overrides the receiver default", "aria-label": "Overridden"
-            })]),
+            h("span", { class: "rate-name" }, [name, override]),
             select, h("small", { text: "Applied: " + outputSeconds(applied) })
           ]);
-          controls.push({ key, name, current, configured, dflt, applied, select, row, overridden, rtcm: kind === "rtcm" });
+          const control = { key, name, data, select, row, override, rtcm: kind === "rtcm" };
+          select.addEventListener("change", () => setRate(control, select.value, name, refreshGnssCatalog));
+          controls.push(control);
         });
         nmea.replaceChildren(...controls.filter((c) => !c.rtcm).map((c) => c.row));
         rtcm.replaceChildren(...controls.filter((c) => c.rtcm).map((c) => c.row));
       }
       const nmeaCount = nmea.childElementCount;
       const rtcmCount = base ? rtcm.childElementCount : 0;
-      const overrides = controls.filter((c) => c.overridden && (!c.rtcm || base)).length;
-      panel.hidden = nmeaCount + rtcmCount === 0;
+      let overrides = 0;
+      const updating = off || catalogBatch || catalogPending || wsPending();
+      controls.forEach(({ key, data, select, override, rtcm: isRtcm }) => {
+        const [configured, dflt] = data;
+        override.hidden = configured === -1 || configured === dflt;
+        if (!override.hidden && (!isRtcm || base)) overrides += 1;
+        select.value = optimistic[key] ?? (configured === -1 ? "default" : String(configured / 1000));
+        select.disabled = updating || (isRtcm && !base);
+        if (key === focusKey && !select.disabled) select.focus({ preventScroll: true });
+      });
+      panel.hidden = nmeaCount + rtcmCount === 0 && !catalogStale;
       nmeaGroup.hidden = nmeaCount === 0;
       rtcmGroup.hidden = rtcmCount === 0;
       const info = presetProgress || [
@@ -467,42 +490,46 @@
         overrides + " overridden"
       ].filter(Boolean).join(" · ");
       if (summary.textContent !== info) summary.textContent = info;
-      const updating = off || catalogBatch || catalogPending || wsPending();
+      stale.hidden = !catalogStale;
       restore.disabled = updating;
-      standard.disabled = low.disabled = updating || !base;
+      standard.disabled = low.disabled = updating || !base || catalogStale;
       [restore, standard, low].forEach((button) => {
         if (button.disabled || !panel.open) button._reset();
       });
-      controls.forEach(({ key, current, select, rtcm: isRtcm }) => {
-        select.value = optimistic[key] ?? current;
-        select.disabled = updating || (isRtcm && !base);
-        if (key === focusKey && !select.disabled) select.focus({ preventScroll: true });
-      });
     });
     panel.addEventListener("toggle", () => {
-      if (panel.open) refreshGnssCatalog();
+      if (panel.open && catalogStale) refreshGnssCatalog();
       else [restore, standard, low].forEach((button) => button._reset());
     });
     return panel;
   };
 
+  function catalogBehind() {
+    const current = gnssCatalog?.catalog_rev;
+    const latest = status.gnss.catalog_rev;
+    // 用序号差判断新旧，目录 ACK 可能早于相同版本的周期状态。
+    return Number.isInteger(current) && Number.isInteger(latest) && ((latest - current) | 0) > 0;
+  }
+
   function refreshGnssCatalog() {
-    if (!ready || leaving || otaUploading || catalogBatch) return;
-    if (catalogPending) {
-      catalogDirty = true;
-      return;
-    }
+    if (!ready || leaving || otaUploading || catalogBatch || catalogPending) return;
     catalogPending = true;
+    catalogDirty = false;
     request({ t: "cmd", name: "gnss.catalog" }, {
       ok: (reply) => {
         gnssCatalog = reply;
         catalogPending = false;
-        if (catalogDirty) {
-          catalogDirty = false;
-          refreshGnssCatalog();
+        catalogStale = false;
+        if (catalogDirty || catalogBehind()) refreshGnssCatalog();
+      },
+      fail: () => {
+        catalogPending = false;
+        catalogDirty = false;
+        if (ready && !leaving && (gnssCatalog || status.gnss.model)) {
+          catalogStale = true;
+          toast("Message rates could not refresh", "err");
         }
       },
-      fail: () => { catalogPending = false; catalogDirty = false; },
       silent: true
     });
   }
@@ -1273,6 +1300,8 @@
       case "hello":
         hello = m;
         gnssCatalog = null;
+        catalogStale = false;
+        status.gnss = {};
         caps = m.caps || {};
         cellularCaps = {};
         unlocked = !!m.factory;
@@ -1287,21 +1316,24 @@
           caps = { ...caps, ...cellularCaps };
         } else {
           caps = { ...(m.caps || {}), ...cellularCaps };
-          refreshGnssCatalog();
         }
         Object.keys(unsupported).forEach((key) => delete unsupported[key]);
         break;
       case "config":
         config = m;
         configured = true;
-        refreshGnssCatalog();
         Object.keys(optimistic).forEach((k) => { if (!keyBusy(k)) delete optimistic[k]; });
         break;
       case "status": {
         const previous = status.gnss;
         // 只带变化的组；组内缺失字段表示不可得，所以整组替换而不是合并。
         ["dev", "gnss", "bt", "cellular"].forEach((g) => { if (m[g] && typeof m[g] === "object") status[g] = m[g]; });
-        if (previous.mode !== status.gnss.mode || previous.rtcm_tx !== status.gnss.rtcm_tx) {
+        const current = status.gnss;
+        if (previous.model !== current.model || previous.mode !== current.mode ||
+            previous.rtcm_tx !== current.rtcm_tx || (!previous.state && current.state)) {
+          catalogDirty = true;
+        }
+        if (catalogDirty || (previous.catalog_rev !== current.catalog_rev && catalogBehind())) {
           refreshGnssCatalog();
         }
         break;

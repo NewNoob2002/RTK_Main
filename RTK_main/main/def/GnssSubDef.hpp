@@ -29,6 +29,10 @@ enum class GnssSubVerb : uint8_t {
 };
 
 inline constexpr uint8_t kOutputPatchBytes = 6U;
+inline constexpr uint32_t kGnssApplyMs = 5000U;      // 接收机配置阶段上限。
+inline constexpr uint32_t kGnssApplyDeferMs = 2500U; // SAVECONFIG（1800 ms）及调度余量。
+inline constexpr uint32_t kGnssApplyWaitMs = 10000U; // 含入队、NVS 提交及回执余量。
+static_assert(kGnssApplyWaitMs > kGnssApplyMs + kGnssApplyDeferMs);
 
 inline constexpr uint8_t kGgaGateFlagEnabled = 1U << 0U;
 inline constexpr uint8_t kGgaGateFlagMinSats = 1U << 1U;

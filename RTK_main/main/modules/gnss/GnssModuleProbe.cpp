@@ -228,21 +228,21 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
         }
         return;
     }
-    if (apply_deferred_) {
+    // 等待维护完成和下发阶段各有上限；失败的启动重试不延长期限。
+    const bool timeout = static_cast<int32_t>(nowMs - pending_deadline_ms_) >= 0;
+    if (apply_deferred_ && !timeout) {
         if (controller().state() == ::gnss::State::kRunning) {
             beginPendingApply(nowMs);
         }
         return;
     }
     const auto stats = controller().stats();
-    const bool landed = stats.outputSeq == pending_seq_;
-    // 超时按有符号差判断，毫秒计数回绕时仍成立。
-    const bool timeout = static_cast<int32_t>(nowMs - pending_deadline_ms_) >= 0;
+    const bool landed = !apply_deferred_ && stats.outputSeq == pending_seq_;
     if (!landed && !timeout) {
         return;
     }
-    fw::Result saveRes = fw::Result::kIoError;
-    if (landed && (stats.failedMask == 0U)) {
+    fw::Result saveRes = timeout ? fw::Result::kTimeout : fw::Result::kIoError;
+    if (!timeout && landed && (stats.failedMask == 0U)) {
         const auto keys = std::span{gnss_store::kConfigKeys};
         saveRes = pending_apply_ == PendingApply::kRate
                       ? ctx().storage.saveKeys(keys.subspan<gnss_store::kRateKeyIndex, 1U>())
@@ -257,21 +257,29 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
         pending_apply_ = PendingApply::kNone;
         ++apply_seq_;
     } else {
-        // 有语句失败或超时：NVS 保持旧值，界面与计划一起回滚到变更前；改频率回滚须重配 CFG-RATE-MEAS。
-        const bool wasRate = (pending_apply_ == PendingApply::kRate);
-        restorePendingApply();
-        if (wasRate) {
-            reconfigureRate(nowMs);
-        } else if (controller().state() != ::gnss::State::kRunning ||
-                   !controller().requestOutput(makePlan(true), nowMs)) {
-            pending_apply_ = PendingApply::kOutRollback;
-        }
+        rollbackPendingApply(nowMs);
     }
     publishStatus(nowMs);
     if (fw::isOk(saveRes)) {
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
     completeSetting(applyTicketSeq_, saveRes);
+}
+
+void GnssModule::rollbackPendingApply(uint32_t nowMs) noexcept
+{
+    const bool wasRate = (pending_apply_ == PendingApply::kRate);
+    const bool started = !apply_deferred_;
+    restorePendingApply();
+    if (!started) {
+        return;
+    }
+    if (wasRate) {
+        reconfigureRate(nowMs);
+    } else if (controller().state() != ::gnss::State::kRunning ||
+               !controller().requestOutput(makePlan(true), nowMs)) {
+        pending_apply_ = PendingApply::kOutRollback;
+    }
 }
 
 void GnssModule::restorePendingApply() noexcept

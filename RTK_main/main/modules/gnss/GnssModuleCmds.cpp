@@ -227,8 +227,13 @@ void GnssModule::cmdSetting(const fw::Command &cmd, uint32_t nowMs,
     } else {
         cmdPatchOutput(cmd, nowMs, result);
     }
-    if (fw::isOk(result.status) && pending_apply_ != PendingApply::kNone) {
-        applyTicketSeq_ = cmd.seq;
+    bindApplyTicket(cmd.seq, result);
+}
+
+void GnssModule::bindApplyTicket(uint32_t seq, fw::CommandResult &result) noexcept
+{
+    if (seq != 0U && fw::isOk(result.status) && pending_apply_ != PendingApply::kNone) {
+        applyTicketSeq_ = seq;
         result.detail = fw::kDetailDeferred;
     }
 }
@@ -359,6 +364,7 @@ void GnssModule::cmdSetRate(const fw::Command &cmd, uint32_t nowMs,
     pending_prev_rate_ = ensureRoverCfg().rateHz;
     ensureRoverCfg().rateHz = cmd.args[0];
     pending_apply_ = PendingApply::kRate;
+    pending_deadline_ms_ = nowMs + kGnssApplyDeferMs;
     apply_deferred_ = controller().state() == ::gnss::State::kMaintenance;
     if (!apply_deferred_) {
         beginPendingApply(nowMs);
@@ -377,6 +383,7 @@ void GnssModule::cmdSetOut(const fw::Command &cmd, uint32_t nowMs,
         return;
     }
     applyOutputConfig(next, nowMs, result);
+    bindApplyTicket(cmd.seq, result);
 }
 
 void GnssModule::applyOutputConfig(const data::GnssOutConfig &next, uint32_t nowMs,
@@ -423,6 +430,7 @@ void GnssModule::applyOutputConfig(const data::GnssOutConfig &next, uint32_t now
         return;
     }
     pending_apply_ = PendingApply::kOut;
+    pending_deadline_ms_ = nowMs + kGnssApplyDeferMs;
     apply_deferred_ = controller().state() == ::gnss::State::kMaintenance;
     if (!apply_deferred_) {
         beginPendingApply(nowMs);

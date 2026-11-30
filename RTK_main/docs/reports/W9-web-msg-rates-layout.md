@@ -15,9 +15,10 @@
 
 ## WebSocket v1 扩展
 
-- `gnss.catalog` ACK 增加类别字典 `cls: ["nmea","log","rtcm"]`，`rows[name]` 在原四项 `[configured, default, applied, mask]` 后追加类别索引。周期保持毫秒，原周期字典和位图位置保持兼容。UM982 全目录带最长历史覆盖值的主机测试帧为 894 B，上限为 1,024 B。
+- `gnss.catalog` ACK 增加类别字典 `cls: ["nmea","log","rtcm"]`，`rows[name]` 在原四项 `[configured, default, applied, mask]` 后追加类别索引。周期保持毫秒，原周期字典和位图位置保持兼容。UM982 全目录带最长历史覆盖值的主机测试帧为 910 B，上限为 1,024 B。
 - `status.gnss.mode` 取 `rover`、`base` 或 `smartbase`。`status.gnss.rtcm_tx` 表示当前处于基站发送状态，页面在模式或发送状态变化时刷新目录。
-- `{"t":"cmd","name":"gnss.out.defaults","id":…}` 复用控制台 `gnss out defaults` 的 `packGnssOut(defaults)` 和 `kSetOut`，等待应用序号前进及持久化覆盖表归零才回成功。该命令清除整表覆盖，包括 RTCM。单条 `gnss.out.<name>` 和恢复默认的服务端超时为 6 s，浏览器等待 6.5 s。
+- `{"t":"cmd","name":"gnss.out.defaults","id":…}` 复用控制台 `gnss out defaults` 的 `packGnssOut(defaults)` 和 `kSetOut`。该命令清除整表覆盖，包括 RTCM。执行器票据携带应用及持久化结果，网页服务端和控制台最多等待 10 s，浏览器等待 11 s。
+- `status.gnss.catalog_rev` 和目录 ACK 中的 `catalog_rev` 回传同一 GNSS 目录版本。页面用它识别已读取的输出变更，状态帧晚到时跳过重复查询。
 
 ## RTCM 预设
 
@@ -41,37 +42,50 @@ Standard 采用本工程的接收机默认周期表。Low bandwidth 将基站坐
 
 | 项目 | 基线 B | W9 B | 差值 B |
 | --- | ---: | ---: | ---: |
-| 内联 HTML | 67,020 | 73,993 | +6,973 |
-| gzip 网页资源 | 20,983 | 22,829 | +1,846 |
-| DEV `rtk_main.bin` | 1,692,912 | 1,696,080 | +3,168 |
-| Production `rtk_main.bin` | 1,639,424 | 1,642,544 | +3,120 |
+| 内联 HTML | 67,020 | 75,547 | +8,527 |
+| gzip 网页资源 | 20,983 | 23,293 | +2,310 |
+| DEV `rtk_main.bin` | 1,692,912 | 1,696,336 | +3,424 |
+| Production `rtk_main.bin` | 1,639,424 | 1,642,912 | +3,488 |
 
-网页 gzip 增量为 1,846 B，低于任务的 4 KiB 增量上限，距离打包器 24 KiB 上限还剩 1,747 B。
+网页 gzip 增量为 2,310 B，低于任务的 4 KiB 增量上限，距离打包器 24 KiB 上限还剩 1,283 B。
 
 ## 离线截图
 
-使用 CM680 mock，打开 Message rates 后将 GSA 设为 2 s。基站截图展示 Low bandwidth。四张 PNG 合计 837,576 B。
+使用 CM680 mock，打开 Message rates 后将 GSA 设为 2 s。基站截图展示 Low bandwidth。五张 PNG 合计 909,769 B。
 
 | 视口 | Rover | Base |
 | --- | --- | --- |
 | 桌面 1200 px | [1200 × 1682](w9/desktop-rover.png) | [1200 × 1920](w9/desktop-base.png) |
-| 手机 390 px | [390 × 3409](w9/mobile-rover.png) | [390 × 4076](w9/mobile-base.png) |
+| 手机 390 px | [390 × 3650](w9/mobile-rover.png) | [390 × 4613](w9/mobile-base.png) |
+| 手机 360 px，报文区细节 | — | [360 × 1280](w9/detail360-base.png) |
 
 ## 验证
 
 | 命令或检查 | 结果 |
 | --- | --- |
 | `env -u IDF_PYTHON_ENV_PATH IDF_COMPONENT_MANAGER=0 UV_OFFLINE=1 tools/ci/run_gates.sh --base c3bb3c3 --prefix w9` | PASS，46 项通过、0 项失败。含 DEV、Production、追踪关闭、Wi-Fi 关闭、OTA 关闭、无控制台、NONE + Wi-Fi 和两种目标测试固件的零告警构建，以及冻结校验、普通和 ASan/UBSan 主机套件、格式、文档、clang-tidy、运行时白名单与依赖检查。 |
-| `ctest --test-dir builds/w9-main_host_check -R '^web_(server\|module\|module_portal_off)_check$' --output-on-failure` | PASS，3/3。 |
+| `ctest --test-dir builds/w9-main_host_check -R '^(gnss_output\|web_(server\|module\|module_portal_off)_check)$' --output-on-failure` | PASS，4/4。 |
 | `node --check main/web/ui/app.js`、Python `ast.parse`（`tools/web_mock/web_mock.py`）、`git diff --check` | PASS。 |
 | `python3 -I tools/web_mock/pack.py`，分别指定基线 UI 和当前 UI | PASS，两份资源均低于 24 KiB。 |
 | 在基线归档执行 `idf.py build`，为 DEV 和 Production 使用独立 sdkconfig | PASS，两份 `rtk_main.bin` 已生成。 |
 | `idf.py -B builds/w9-idf size`、`idf.py -B builds/w9-production size` | PASS，分别使用构建时的 sdkconfig 参数。两份固件的实际 bin 字节数见上表。 |
-| `node builds/w9-screens.mjs`（Chrome CDP + `web_mock.py --caps-cm680 --cellular --mode <rover\|base> --no-ota`） | PASS，四种视口/模式。验证初始折叠、Enter 展开、13 个蜂窝标签单行可读、手机表单上下布局、下拉框等宽等右缘、GSA 编辑和重置、基站两套预设。 |
-| `node builds/w9-preset-failure.mjs`（mock `--drop-ack gnss.out.rtcm1084`） | PASS，Low bandwidth 第三项超时后显示已保存 2/5，目录显示已保存项目，后续项目仍为默认。 |
+| `node builds/w9-hydrogen-screens.mjs`（Chrome CDP + `web_mock.py --caps-cm680 --cellular --mode <rover\|base> --no-ota`） | PASS，桌面和手机的 rover/base、320/360/410 px 边界、初始折叠和 Enter 展开、13 个蜂窝标签、报文下拉等宽和 Applied 文本边界、GSA 编辑和恢复默认、基站两套预设。 |
+| `node builds/w9-hydrogen-preset-failure.mjs`（本地 mock 注入第三项写入失败和随后目录忙应答） | PASS，前两项选择值在批量保存中及目录刷新失败后保持可见，后续写入停止，重开报文区可刷新实际应用值。 |
 | P2/CM680 HIL，包括与控制台交叉验证、最低堆 40,960 B 门限 | NOT_RUN，由调度方验收。 |
 
-首次沙箱运行时，LeakSanitizer 无法进行进程检查，lizard 缓存锁无法写入。获准在本地环境复跑，保留原有的泄漏检测与文档检查。门禁脚本日志位于 `builds/w9-logs/`，浏览器日志位于 `builds/w9-screens.log`。
+首次沙箱运行时，LeakSanitizer 无法进行进程检查，lizard 缓存锁无法写入。获准在本地环境复跑，保留原有的泄漏检测与文档检查。门禁日志位于 `builds/w9-logs/` 和 `builds/w9-hydrogen-gates.log`，浏览器日志位于 `builds/w9-hydrogen-screens.log` 和 `builds/w9-hydrogen-preset-failure.log`。
+
+## Hydrogen 复审修复
+
+| 复审项 | 修复与证据 |
+| --- | --- |
+| M1 执行器票据归属 | `kSetOut` 与 `kPatchOutput` 共用 `applyTicketSeq_` 和 `fw::kDetailDeferred`，由 `tickPendingApply` 确认应用与写盘结果后结单。失败时恢复已保存的配置，并按需安排接收机重配。Web 使用 `settings.poll`，控制台等待同一票据再打印目录。主机测试验证无关命令更新应用序号后，新的 Web 请求仍等自己的结果。 |
+| M2 超时对齐 | 采用扩大外层等待上限的方案。GNSS 维护延后最多 2.5 s（含 1.8 s 的 SAVECONFIG 等待），接收机应用最多 5 s，服务端和控制台等待 10 s，为排队、写盘与回执留出 2.5 s。浏览器等待 11 s。GNSS 到达自身期限时恢复已保存的配置并以 timeout 结单。主机测试覆盖延后超时、输出下发超时和服务端等待超时后重试。 |
+| m1 控制帧留槽 | `sendGnssCatalog` 在仅剩控制保留槽时返回 busy。主机测试填充非保留槽，验证回包与排空后的目录查询。 |
+| m2 批量显示 | 每项确认后更新本地目录配置值和覆盖标记。批量结束刷新失败时显示重试提示。浏览器注入单项失败和目录忙应答，检查已确认值、停止写入和重开刷新。 |
+| m3 目录去重 | 首帧 GNSS 状态触发查询，后续目录版本和工作模式变化驱动刷新。设置应答后的主动刷新会读取最新目录版本，随后同版本的周期状态无需补查。Chrome WebSocket 帧计数验证建连、修改一项和恢复默认各发一条目录查询。 |
+| m4 窄屏布局 | 480 px 及以下名称独占首行，下拉框与 Applied 放第二行。浏览器在 320、360、390 和 410 px 检查长名称、Applied 不越界和下拉对齐。360 px 细节图见上。 |
+| m5 主机覆盖 | 测试增加未就绪返回 unsupported、迟到结单、网页超时重试，以及实际采样从基站自测切到智能基站发送时的 `mode` 和 `rtcm_tx`。 |
 
 冻结清单、ADR、PROGRESS、GNSS 驱动及 NVS 格式均保持基线。实机应用时间和最低堆尚无 HIL 数据。
 

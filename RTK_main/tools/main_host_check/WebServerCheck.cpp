@@ -288,7 +288,7 @@ void testJsonFramesAndDiff()
     const size_t fullLen = buildStatusFrame(s1, nullptr, buf);
     assert(
         std::string_view(buf.data(), fullLen) ==
-        R"({"t":"status","dev":{"uptime_s":42,"heap_free":65536,"heap_min":50000,"heap_largest":32768,"heap_int_free":64000,"heap_int_min":48000,"reset":"software"},"gnss":{"state":"running","model":"CM680","fw":"1.2.3","fix":"fixed","sats":24,"hacc_mm":14,"hz":10,"mode":"base","rtcm_tx":true},"bt":{"whitelist":["AA:BB:CC:DD:EE:01"]}})");
+        R"({"t":"status","dev":{"uptime_s":42,"heap_free":65536,"heap_min":50000,"heap_largest":32768,"heap_int_free":64000,"heap_int_min":48000,"reset":"software"},"gnss":{"state":"running","model":"CM680","fw":"1.2.3","fix":"fixed","sats":24,"hacc_mm":14,"hz":10,"mode":"base","rtcm_tx":true,"catalog_rev":0},"bt":{"whitelist":["AA:BB:CC:DD:EE:01"]}})");
 
     // 无变化返回 0。
     assert(buildStatusFrame(s1, &s1, buf) == 0U);
@@ -315,7 +315,7 @@ void testJsonFramesAndDiff()
     const size_t gnssOnly = buildStatusFrame(s4, &s3, buf);
     assert(
         std::string_view(buf.data(), gnssOnly) ==
-        R"({"t":"status","gnss":{"state":"probing","fix":"none","mode":"rover","rtcm_tx":false}})");
+        R"({"t":"status","gnss":{"state":"probing","fix":"none","mode":"rover","rtcm_tx":false,"catalog_rev":0}})");
 
     // ack 与 bye
     assert(std::string_view(buf.data(), buildAckFrame(7U, web::ErrorCode::kNone, buf)) ==
@@ -662,7 +662,7 @@ void testGnssCatalog()
     assert(rtcm != std::string_view::npos &&
            json.substr(rtcm, json.find(']', rtcm) - rtcm).ends_with(",2"));
     assert(json.find(R"("periods":[0,)") != std::string_view::npos);
-    assert(json.ends_with(R"("cls":["nmea","log","rtcm"]})"));
+    assert(json.ends_with(R"("cls":["nmea","log","rtcm"],"catalog_rev":0})"));
 
     // 模块更换后允许保留较长的历史配置值，已应用周期仍由该型号限制。
     for (const auto &desc : app::data::outputCatalog(st.model)) {

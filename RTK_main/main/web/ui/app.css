@@ -108,13 +108,17 @@ button,input,select{font:inherit;color:inherit}
 .rate-group+.rate-group{border-top:1px solid var(--line)}
 .rate-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px}
 .rate-head h3{margin:0;font-size:14px}
-.rate-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,8.5rem) minmax(0,5.25rem);align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
+.rate-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,8.5rem) minmax(0,6rem);align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
 .rate-row:last-child{border:0}
 .rate-row select{width:100%;min-width:0;font-size:13px;padding-left:8px}
-.rate-row small{color:var(--muted);font-size:12px;text-align:right;white-space:nowrap}
+.rate-row small{color:var(--muted);font-size:12px;text-align:right;overflow-wrap:anywhere}
 .rate-name{overflow-wrap:anywhere;font-size:13px;font-weight:650}
 .rate-override{display:inline-block;margin-left:5px;width:6px;height:6px;vertical-align:middle;border-radius:50%;background:var(--warn)}
-@media (max-width:390px){.rate-row{grid-template-columns:minmax(0,1fr) 7.75rem 5.25rem;gap:5px}}
+.rate-note{margin:0;padding:8px 10px;color:var(--warn)}
+@media (max-width:480px){
+  .rate-row{grid-template-columns:minmax(0,8.5rem) minmax(0,1fr);gap:4px 8px;padding:6px 0}
+  .rate-name{grid-column:1/-1}
+}
 
 /* 开关：整行是 <label>，点击任意处切换 */
 label.row{cursor:pointer}

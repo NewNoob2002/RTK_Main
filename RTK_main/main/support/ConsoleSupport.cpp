@@ -154,8 +154,13 @@ bool submitRawTo(rtos::Executor &executor, ModuleKind module, const char *downMs
             return false;
         }
         const uint32_t startMs = rtos::nowMs();
+        const uint32_t timeoutMs =
+            module == ModuleKind::kGnss &&
+                    command.verb == static_cast<uint8_t>(GnssSubVerb::kSetOut)
+                ? kGnssApplyWaitMs
+                : kCommandTimeoutMs;
         auto state = executor.poll(ticket, out);
-        while (state == rtos::PollState::kPending && rtos::nowMs() - startMs < kCommandTimeoutMs) {
+        while (state == rtos::PollState::kPending && rtos::nowMs() - startMs < timeoutMs) {
             vTaskDelay(1U);
             state = executor.poll(ticket, out);
         }

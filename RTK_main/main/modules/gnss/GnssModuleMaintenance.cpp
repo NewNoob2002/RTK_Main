@@ -416,13 +416,13 @@ void GnssModule::beginPendingApply(uint32_t nowMs) noexcept
 {
     apply_deferred_ = false;
     pending_seq_ = controller().stats().outputSeq + 1U;
-    pending_deadline_ms_ = nowMs + detail::kApplyTimeoutMs;
     if (pending_apply_ == PendingApply::kRate) {
         reconfigureRate(nowMs);
     } else if (!controller().requestOutput(makePlan(true), nowMs)) {
         apply_deferred_ = true;
         return;
     }
+    pending_deadline_ms_ = nowMs + kGnssApplyMs;
     pollController(nowMs);
     publishStatus(nowMs);
 }
