@@ -8,7 +8,9 @@
 #include <string.h>
 
 #include "FakeIdf.h"
+#include "DevProtoNavGsv.h"
 #include "SppServerPriv.h"
+#include "SppServerReply.h"
 #include "SppServerStorage.h"
 
 static int s_failures;
@@ -65,12 +67,14 @@ static void open_session(uint32_t handle)
 }
 
 static uint8_t s_rx_buf[SPP_SERVER_MAX_SESSIONS][SPP_SERVER_RX_BUF_SIZE];
-static uint8_t s_reply_buf[SPP_SERVER_MAX_SESSIONS][SPP_SERVER_REPLY_CAPACITY];
+static uint8_t s_reply_legacy[SPP_SERVER_REPLY_CAPACITY];
+static uint8_t s_reply_boot[SPP_SERVER_BOOT_REPLY_CAPACITY];
 static uint8_t s_stream_buf[SPP_SERVER_STREAM_CAPACITY];
 static uint8_t s_merge_buf[SPP_SERVER_MERGE_CAPACITY];
 static _Alignas(uint32_t)
     StackType_t s_worker_stack[SPP_SERVER_WORKER_STACK_BYTES / sizeof(StackType_t)];
 
+/** @brief 启动真实驱动，分别绑定旧容量和产品启动容量。 @note 主机测试。 */
 static void init(void)
 {
     spp_server_storage_t st;
@@ -78,9 +82,11 @@ static void init(void)
     for (uint32_t i = 0U; i < SPP_SERVER_MAX_SESSIONS; i++) {
         st.rx_buf[i] = s_rx_buf[i];
         st.rx_buf_bytes[i] = sizeof(s_rx_buf[i]);
-        st.reply_buf[i] = s_reply_buf[i];
-        st.reply_buf_bytes[i] = sizeof(s_reply_buf[i]);
     }
+    st.reply_buf[0] = s_reply_legacy;
+    st.reply_buf_bytes[0] = sizeof(s_reply_legacy);
+    st.reply_buf[1] = s_reply_boot;
+    st.reply_buf_bytes[1] = sizeof(s_reply_boot);
     st.stream_buf = s_stream_buf;
     st.stream_buf_bytes = sizeof(s_stream_buf);
     st.merge_buf = s_merge_buf;
@@ -181,6 +187,37 @@ static void capacity(void)
     fake_emit_write(fake_write_call_handle(0), fake_write_call_len(0), ESP_SPP_SUCCESS, false);
     CHECK(fake_wait_write_calls(5, 1000U));
     CHECK(stats().inflight <= SPP_SERVER_INFLIGHT_MAX);
+}
+
+/** @brief 验证缩容槽恰好剩一个最大 0x0A 帧时的预留、提交和完整发送。 @note 主机测试。 */
+static void nav_reply_capacity(void)
+{
+    const uint32_t handle = 0x22U;
+    uint8_t queued[SPP_SERVER_BOOT_REPLY_CAPACITY] = {0};
+    const size_t prefix = sizeof(queued) - DEV_PROTO_NAV_GSV_MAX_FRAME;
+    spp_server_tx_token_t token = {0};
+    init();
+    fake_emit_cong(handle, true);
+    memset(queued + prefix, 0xA5, DEV_PROTO_NAV_GSV_MAX_FRAME);
+    CHECK(spp_server_reply_reserve_bytes(handle, prefix, &token) == ESP_OK);
+    CHECK(spp_server_tx_commit(&token, queued, prefix) == ESP_OK);
+    CHECK(spp_server_reply_reserve_bytes(handle, DEV_PROTO_NAV_GSV_MAX_FRAME + 1U, &token) ==
+          ESP_ERR_TIMEOUT);
+    CHECK(spp_server_reply_reserve_bytes(handle, DEV_PROTO_NAV_GSV_MAX_FRAME, &token) == ESP_OK);
+    CHECK(token.capacity == DEV_PROTO_NAV_GSV_MAX_FRAME);
+    CHECK(spp_server_tx_commit(&token, queued + prefix, DEV_PROTO_NAV_GSV_MAX_FRAME) == ESP_OK);
+    CHECK(spp_server_reply_reserve_bytes(handle, 1U, &token) == ESP_ERR_TIMEOUT);
+
+    fake_set_write_mode(FAKE_WRITE_OK);
+    fake_emit_cong(handle, false);
+    CHECK(fake_wait_write_calls(2, 1000U));
+    CHECK(settled(0U));
+    CHECK(fake_write_call_len(0) == SPP_SERVER_MERGE_CAPACITY);
+    CHECK(fake_write_call_len(1) == SPP_SERVER_BOOT_REPLY_CAPACITY - SPP_SERVER_MERGE_CAPACITY);
+    CHECK(memcmp(fake_write_call_data(0), queued, SPP_SERVER_MERGE_CAPACITY) == 0);
+    CHECK(memcmp(fake_write_call_data(1), queued + SPP_SERVER_MERGE_CAPACITY,
+                 sizeof(queued) - SPP_SERVER_MERGE_CAPACITY) == 0);
+    CHECK(stats().completed == sizeof(queued) && spp_server_reply_ready(handle));
 }
 
 static void stream_order(void)
@@ -408,6 +445,9 @@ static void copy_cancel(bool close_session)
     CHECK(fake_write_call_count() == 0);
 }
 
+/** @brief 运行指定的 SPP 发送主机用例。
+ * @param argc: 参数数量。 @param argv: 参数数组。
+ * @retval 0 通过；1 断言失败；2 用例参数有误。 */
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -415,6 +455,8 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[1], "capacity") == 0) {
         capacity();
+    } else if (strcmp(argv[1], "nav_reply_capacity") == 0) {
+        nav_reply_capacity();
     } else if (strcmp(argv[1], "stream_order") == 0) {
         stream_order();
     } else if (strcmp(argv[1], "early_close") == 0) {
@@ -437,6 +479,7 @@ int main(int argc, char **argv)
     printf("%s %s; session=%zu state=%zu inflight=%zu payload=%u\n", s_failures ? "FAIL" : "PASS",
            argv[1], sizeof(spp_server_session_t), sizeof(spp_server_state_t),
            sizeof(spp_server_inflight_t),
-           2U * SPP_SERVER_REPLY_CAPACITY + SPP_SERVER_STREAM_CAPACITY + SPP_SERVER_MERGE_CAPACITY);
+           SPP_SERVER_REPLY_CAPACITY + SPP_SERVER_BOOT_REPLY_CAPACITY + SPP_SERVER_STREAM_CAPACITY +
+               SPP_SERVER_MERGE_CAPACITY);
     return s_failures ? 1 : 0;
 }

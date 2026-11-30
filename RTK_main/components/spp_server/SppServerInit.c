@@ -262,12 +262,16 @@ esp_err_t spp_server_bind_storage(const spp_server_storage_t *storage)
     if (storage == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    spp_server_storage_t bounded = *storage;
     for (uint32_t idx = 0U; idx < SPP_SERVER_MAX_SESSIONS; idx++) {
         if ((storage->rx_buf[idx] == NULL) ||
             (storage->rx_buf_bytes[idx] < SPP_SERVER_RX_BUF_SIZE) ||
             (storage->reply_buf[idx] == NULL) ||
-            (storage->reply_buf_bytes[idx] < SPP_SERVER_REPLY_CAPACITY)) {
+            (storage->reply_buf_bytes[idx] < SPP_SERVER_BOOT_REPLY_CAPACITY)) {
             return ESP_ERR_INVALID_ARG;
+        }
+        if (bounded.reply_buf_bytes[idx] > SPP_SERVER_REPLY_CAPACITY) {
+            bounded.reply_buf_bytes[idx] = SPP_SERVER_REPLY_CAPACITY;
         }
     }
     if ((storage->stream_buf == NULL) || (storage->stream_buf_bytes < SPP_SERVER_STREAM_CAPACITY) ||
@@ -290,11 +294,13 @@ esp_err_t spp_server_bind_storage(const spp_server_storage_t *storage)
           (s_spp.storage.rx_buf[0] != storage->rx_buf[0]) ||
           (s_spp.storage.rx_buf[1] != storage->rx_buf[1]) ||
           (s_spp.storage.reply_buf[0] != storage->reply_buf[0]) ||
-          (s_spp.storage.reply_buf[1] != storage->reply_buf[1])))) {
+          (s_spp.storage.reply_buf[1] != storage->reply_buf[1]) ||
+          (s_spp.storage.reply_buf_bytes[0] != bounded.reply_buf_bytes[0]) ||
+          (s_spp.storage.reply_buf_bytes[1] != bounded.reply_buf_bytes[1])))) {
         taskEXIT_CRITICAL(&s_spp_mux);
         return ESP_ERR_INVALID_STATE;
     }
-    s_spp.storage = *storage;
+    s_spp.storage = bounded;
     s_spp.storage_bound = true;
     taskEXIT_CRITICAL(&s_spp_mux);
     return ESP_OK;

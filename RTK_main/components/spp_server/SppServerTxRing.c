@@ -109,7 +109,7 @@ esp_err_t spp_server_reserve(uint32_t handle, size_t len, uint8_t channel,
     spp_server_session_t *session = spp_server_find_locked(handle);
     if (session != NULL) {
         spp_server_ring_t *ring = &session->reply;
-        size_t capacity = SPP_SERVER_REPLY_CAPACITY;
+        size_t capacity = s_spp.storage.reply_buf_bytes[session->idx];
         result = ESP_ERR_TIMEOUT;
         if (channel == SPP_SERVER_CHANNEL_STREAM) {
             if ((s_spp.stream_owner != (session->idx + 1U)) || s_spp.stream_unbind) {
@@ -255,8 +255,9 @@ static esp_err_t spp_server_tx_commit_spans(const spp_server_tx_token_t *token, 
     spp_server_session_t *session = &s_spp.sessions[token->slot];
     ring->copying = true;
     session->users++;
-    capacity = (token->channel == SPP_SERVER_CHANNEL_STREAM) ? SPP_SERVER_STREAM_CAPACITY
-                                                             : SPP_SERVER_REPLY_CAPACITY;
+    capacity = (token->channel == SPP_SERVER_CHANNEL_STREAM)
+                   ? SPP_SERVER_STREAM_CAPACITY
+                   : s_spp.storage.reply_buf_bytes[token->slot];
     storage = (token->channel == SPP_SERVER_CHANNEL_STREAM) ? s_spp.storage.stream_buf
                                                             : s_spp.storage.reply_buf[token->slot];
     tail = ((size_t)ring->head + ring->used) % capacity;
@@ -368,7 +369,8 @@ bool spp_server_reply_ready(uint32_t handle)
     if (session != NULL) {
         ready = !session->disconnect_pending && !session->reply.copying &&
                 (session->reply.reserved == 0U) &&
-                ((SPP_SERVER_REPLY_CAPACITY - session->reply.used) >= SPP_SERVER_REPLY_RESERVE);
+                ((s_spp.storage.reply_buf_bytes[session->idx] - session->reply.used) >=
+                 SPP_SERVER_REPLY_RESERVE);
     }
     taskEXIT_CRITICAL(&s_spp_mux);
     return ready;

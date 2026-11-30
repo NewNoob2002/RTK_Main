@@ -11,6 +11,7 @@
 #include "cellular/RtcmArbiter.hpp"
 #include "def/GnssDef.hpp"
 #include "def/RtcmDef.hpp"
+#include "demux/decoders/Rtcm3.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "rtos/BootStreamBuffer.hpp"
@@ -20,6 +21,8 @@ namespace app {
 /** RTCM -> GNSS UART 字节管道（kLink 写、kIo 读，整帧原子写入）。 */
 class RtcmPipe final {
 public:
+    static constexpr size_t kStorageBytes = 2048U;
+
     constexpr RtcmPipe() noexcept = default;
     ~RtcmPipe() = default;
     RtcmPipe(const RtcmPipe &) = delete;
@@ -37,7 +40,7 @@ public:
     }
 
     /**
-     * @brief 启动前单线程绑定外供管道存储；非空且 >= kRtcmPipeBytes 才返回 kOk。
+     * @brief 启动前单线程绑定外供管道存储；非空且 >= kStorageBytes 才返回 kOk。
      * @param storage: 外供存储，生命周期覆盖所有消费者
      * @retval kOk 已绑定
      * @retval kInvalidState 管道已初始化
@@ -49,10 +52,10 @@ public:
         if (buf_.valid()) {
             return fw::Status::kInvalidState;
         }
-        if ((storage.data() == nullptr) || (storage.size() < kRtcmPipeBytes)) {
+        if ((storage.data() == nullptr) || (storage.size() < kStorageBytes)) {
             return fw::Status::kInvalidArg;
         }
-        storage_ = storage.first(kRtcmPipeBytes);
+        storage_ = storage.first(kStorageBytes);
         return fw::Status::kOk;
     }
 
@@ -73,7 +76,7 @@ public:
     [[nodiscard]] fw::Status init() noexcept
     {
         portMUX_INITIALIZE(&mux_);
-        if (storage_.size() < kRtcmPipeBytes) {
+        if (storage_.size() < kStorageBytes) {
             return fw::Status::kInvalidState;
         }
         return buf_.init(storage_, 1U);
@@ -151,7 +154,7 @@ public:
             writing_ = false;
             if (sent == frame.size()) {
                 // 共享管道的总占用按本次成功写入的来源归档。
-                const auto depth = static_cast<uint16_t>(used); // 容量固定为 4096 B。
+                const auto depth = static_cast<uint16_t>(used); // 占用不超过 kStorageBytes。
                 peaks_[sourceIndex].hwm = std::max(peaks_[sourceIndex].hwm, depth);
                 ++stats_.pushedFrames;
                 stats_.pushedBytes += static_cast<uint32_t>(sent);
@@ -309,6 +312,12 @@ public:
     }
 
 private:
+    static constexpr size_t kMinimumCapacityPercent = 125U;
+    static constexpr size_t kPercentScale = 100U;
+    // 静态 StreamBuffer 保留一个字节区分满和空。
+    static_assert((kStorageBytes - 1U) * kPercentScale >=
+                  demux::rtcm3::kMaxFrame * kMinimumCapacityPercent);
+
     class CriticalGuard final {
     public:
         /**

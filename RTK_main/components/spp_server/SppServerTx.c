@@ -103,7 +103,7 @@ static bool spp_server_pick_locked(spp_server_submit_t *out, TickType_t now)
         }
         spp_server_ring_t *ring = &candidate->reply;
         uint8_t channel = SPP_SERVER_CHANNEL_REPLY;
-        out->capacity = SPP_SERVER_REPLY_CAPACITY;
+        out->capacity = s_spp.storage.reply_buf_bytes[idx];
         out->storage = s_spp.storage.reply_buf[idx];
         if (spp_server_stream_ready_locked(idx, candidate)) {
             ring = &s_spp.stream;

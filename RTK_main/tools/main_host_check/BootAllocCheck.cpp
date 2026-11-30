@@ -296,7 +296,7 @@ void testProductionAllocationPlan() noexcept
             CHECK(name == "spp.tx.stream.phone" && entry.bytes == SPP_SERVER_STREAM_CAPACITY);
         }
         if (name.starts_with("spp.tx.reply")) {
-            CHECK(entry.bytes == SPP_SERVER_REPLY_CAPACITY);
+            CHECK(entry.bytes == SPP_SERVER_BOOT_REPLY_CAPACITY);
         }
         if (name == "spp.tx.merge") {
             CHECK(entry.bytes == SPP_SERVER_MERGE_CAPACITY);
@@ -367,7 +367,7 @@ void testWifiAllocationPlan() noexcept
 #endif
     }
 #if RTK_GNSS_ENABLED
-    CHECK(!buffers.gnssDemux.empty() && buffers.rtcmPipe.size() == app::kRtcmPipeBytes);
+    CHECK(!buffers.gnssDemux.empty() && buffers.rtcmPipe.size() == app::RtcmPipe::kStorageBytes);
 #endif
     CHECK(app::bindBootBuffers(buffers) == nullptr);
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
@@ -772,7 +772,7 @@ void testConsumerStorageBindings() noexcept
     pipe.initLock();
     CHECK(pipe.init() == fw::Status::kInvalidState);
     CHECK(pipe.bindStorage({}) == fw::Status::kInvalidArg);
-    std::array<uint8_t, app::kRtcmPipeBytes> pipeBuf{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};
     CHECK(pipe.bindStorage(pipeBuf) == fw::Status::kOk);
     CHECK(pipe.init() == fw::Status::kOk);
 

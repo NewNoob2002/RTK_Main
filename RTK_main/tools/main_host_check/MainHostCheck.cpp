@@ -2958,28 +2958,27 @@ void rx512PartialAndPauseIsolation()
           s_service->stats().dispatchCancelled == 1U);
 }
 
-// 验证 RtcmPipe 4096B 直推满帧整帧丢弃与 kIo 写状态统计契约。
+/** @brief 校验最大 RTCM 帧接纳、余量不足整帧丢弃与 UART 写入统计。 @note 主机单线程。 */
 void rtcmPipeDirectAndIoStats()
 {
     app::RtcmPipe pipe;
     pipe.initLock();
-    std::array<uint8_t, app::kRtcmPipeBytes> pipeBuf{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};
     CHECK(pipe.bindStorage(pipeBuf) == fw::Status::kOk);
     CHECK(pipe.init() == fw::Status::kOk);
-    std::array<uint8_t, 1029> frame{};
-    frame[0] = 0xD3U;
+    std::array<uint8_t, demux::rtcm3::kMaxFrame> frame{};
+    frame.fill(0xA5U);
     CHECK(pipe.push(frame));
-    CHECK(pipe.push(frame));
-    CHECK(pipe.push(frame));
-    // 已占 3087 B，剩余 1009 B < 1029 B，第 4 帧整帧丢弃且不破坏已入队字节。
-    CHECK(!pipe.push(frame));
+    const std::array<uint8_t, frame.size()> rejected{};
+    CHECK(!pipe.push(rejected));
     auto stats = pipe.stats();
-    CHECK(stats.pushedFrames == 3U && stats.pushedBytes == 3087U);
-    CHECK(stats.droppedFrames == 1U && stats.droppedBytes == 1029U);
-    CHECK(pipe.available() == 3087U);
+    CHECK(stats.pushedFrames == 1U && stats.pushedBytes == frame.size());
+    CHECK(stats.droppedFrames == 1U && stats.droppedBytes == rejected.size());
+    CHECK(pipe.available() == frame.size());
 
     std::array<uint8_t, 512> chunk{};
-    CHECK(pipe.read(chunk) == 512U);
+    CHECK(pipe.read(chunk) == chunk.size());
+    CHECK(std::equal(chunk.begin(), chunk.end(), frame.begin()));
     pipe.noteWritten(256U);
     pipe.setPending(256U, true);
     auto io = pipe.ioStats();
@@ -2991,7 +2990,13 @@ void rtcmPipeDirectAndIoStats()
     stats = pipe.stats();
     CHECK(pipe.available() == 0U && stats.writtenBytes == 256U);
     CHECK(io.uartWriteErrors == 1U && !io.paused && io.pendingBytes == 0U);
-    CHECK(io.discardedBytes == (256U + 128U + (3087U - 512U)));
+    CHECK(io.discardedBytes == (256U + 128U + (frame.size() - chunk.size())));
+
+    // 主机 StreamBuffer 替身可使用全部存储，先留出恰好一个最大帧的空位。
+    const std::array<uint8_t, pipeBuf.size() - frame.size()> filler{};
+    CHECK(pipe.push(filler));
+    CHECK(pipe.push(frame));
+    CHECK(pipe.available() == pipeBuf.size());
 }
 
 namespace {
@@ -4166,7 +4171,7 @@ void rtcmConcurrentSources()
 {
     using namespace cellular;
     app::RtcmPipe pipe{};
-    std::array<uint8_t, app::kRtcmPipeBytes> storage{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> storage{};
     CHECK(fw::isOk(pipe.bindStorage(storage)));
     CHECK(fw::isOk(pipe.init()));
     constexpr size_t kBlockSize = 64U;

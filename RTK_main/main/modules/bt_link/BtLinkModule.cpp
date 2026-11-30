@@ -5,6 +5,7 @@
 #include "modules/bt_link/NavGsv.hpp"
 #include "NavGsvReply.hpp"
 #include "SppServerReply.h"
+#include "SppServerStorage.h"
 #include "AppContext.hpp"
 #include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
@@ -184,7 +185,11 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
 }
 
 #if RTK_GNSS_ENABLED
-static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME <= SPP_SERVER_REPLY_CAPACITY);
+constexpr size_t kMinimumReplyCapacityPercent = 125U;
+constexpr size_t kPercentScale = 100U;
+static_assert(SPP_SERVER_BOOT_REPLY_CAPACITY * kPercentScale >=
+                  DEV_PROTO_NAV_GSV_MAX_FRAME * kMinimumReplyCapacityPercent,
+              "启动应答环须为 0x0A 最大线路帧保留至少 25% 余量");
 static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes);
 
 /**

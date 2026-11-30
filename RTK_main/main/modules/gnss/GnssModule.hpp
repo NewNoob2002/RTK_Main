@@ -49,7 +49,7 @@ public:
     static constexpr size_t kDemuxBufBytes = 4096U;
     static constexpr size_t kUartReadChunkBytes = 512U;
     // 460800 bps 下线速 46.08 B/ms，kIo 轮询 <= 20 ms；2048 B 覆盖 44.4 ms 满线速，TX 512 B 对齐 kRtcmTxChunkBytes 且 > 128 B FIFO。
-    static constexpr size_t kUartRxBufBytes = 2048U;
+    static constexpr size_t kUartRxBufBytes = 1536U;
 
     /** @brief 读取/清零 UART 统计用的原子字段。 @retval 模块内的计数。
      * @note 仅写者采样，控制台读或清零。 */

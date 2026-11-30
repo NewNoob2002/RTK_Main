@@ -82,7 +82,7 @@ void spp_server_retire_locked(spp_server_session_t *session)
         }
         if (session->in_use && (session->generation == item->generation)) {
             spp_server_ring_t *ring = NULL;
-            size_t capacity = SPP_SERVER_REPLY_CAPACITY;
+            size_t capacity = s_spp.storage.reply_buf_bytes[session->idx];
             if (item->channel == SPP_SERVER_CHANNEL_REPLY) {
                 ring = &session->reply;
                 session->tx_done += item->len;

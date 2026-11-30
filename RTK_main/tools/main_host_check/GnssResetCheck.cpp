@@ -544,7 +544,7 @@ int uart_write_bytes(uart_port_t, const void *raw, size_t len)
 void testGnssFactoryReset()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     s_context->bindContexts();
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
     CHECK(fw::isOk(s_context->rtcmPipe.bindStorage(pipe)));
@@ -628,7 +628,7 @@ void testGnssFactoryReset()
 void testGnssPhonePpp()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     s_context = &s_pppContext;
     s_context->bindContexts();
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
@@ -927,7 +927,7 @@ void testCm680Rate10(nvs_handle_t nvs)
 void testBaseKeysAndCommandDispatch()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     s_context = &s_dispatchContext;
     s_context->bindContexts();
     CHECK(fw::isOk(s_context->gnss.bindStorage(demux)));
@@ -1075,7 +1075,7 @@ void bootP2TargetCase(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demux,
 void testGnssTargetBaudPolicy()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;
@@ -1224,7 +1224,7 @@ void testGnssTargetBaudPolicy()
 void testGgaGateNvsAndModuleFlow()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     std::array<uint8_t, app::data::kGnssLatestTotalBytes> latestBuf{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
@@ -1312,7 +1312,7 @@ void testGgaGateNvsAndModuleFlow()
 void testGnssSettingsBusAndGgaPersist()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;
@@ -2362,7 +2362,7 @@ static void verifyNonRunningRateSave(nvs_handle_t nvs, std::span<uint8_t> demux,
 void testGnssF9pEndToEnd()
 {
     std::array<uint8_t, app::GnssModule::kDemuxBufBytes> demux{};
-    std::array<uint8_t, app::kRtcmPipeBytes> pipe{};
+    std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipe{};
     nvs_handle_t nvs = 0U;
     CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
     s_nvs = nvs;

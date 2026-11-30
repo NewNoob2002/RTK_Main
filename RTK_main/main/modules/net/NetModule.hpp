@@ -38,7 +38,7 @@ class NetModule final {
 
 public:
     static constexpr uint32_t kUartRxBufBytes =
-        2048U; // B，UART1 驱动 RX 环形缓冲（460800 bps 约 44 ms）
+        1024U; // B，UART1 驱动 RX 环形缓冲（460800 bps、8N1 约 22 ms）
     // TX 环形缓冲为 0：uart_write_bytes 只阻塞到字节写进 128 B 硬件 FIFO（有界，随波特率），
     // 不再有 portMAX_DELAY 的环形缓冲等待，同时省 512 B DRAM。
     static constexpr uint32_t kUartTxBufBytes = 0U;

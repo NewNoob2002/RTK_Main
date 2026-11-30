@@ -149,15 +149,15 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
                       "gnss.demux", GnssModule::kDemuxBufBytes, out.gnssDemux, kBufAlign))) {
         return failAlloc("gnss.demux");
     }
-    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>("rtcm.pipe", kRtcmPipeBytes,
-                                                                 out.rtcmPipe, kBufAlign))) {
+    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                      "rtcm.pipe", RtcmPipe::kStorageBytes, out.rtcmPipe, kBufAlign))) {
         return failAlloc("rtcm.pipe");
     }
 #endif
-    if (!allocSpp("spp.tx.reply.0", SPP_SERVER_REPLY_CAPACITY, out.sppReply0)) {
+    if (!allocSpp("spp.tx.reply.0", SPP_SERVER_BOOT_REPLY_CAPACITY, out.sppReply0)) {
         return failAlloc("spp.tx.reply.0");
     }
-    if (!allocSpp("spp.tx.reply.1", SPP_SERVER_REPLY_CAPACITY, out.sppReply1)) {
+    if (!allocSpp("spp.tx.reply.1", SPP_SERVER_BOOT_REPLY_CAPACITY, out.sppReply1)) {
         return failAlloc("spp.tx.reply.1");
     }
     if (!allocSpp("spp.tx.stream.phone", SPP_SERVER_STREAM_CAPACITY, out.sppStream)) {

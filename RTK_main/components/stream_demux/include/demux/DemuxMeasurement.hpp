@@ -1,4 +1,4 @@
-// 分流器单次 feed 的诊断值，由拥有 Demux 实例的任务采集，非阻塞。
+// 分流器单次 feed 的诊断接口，由拥有 Demux 实例的任务采集，非阻塞。
 #pragma once
 
 #include "demux/Demux.hpp"

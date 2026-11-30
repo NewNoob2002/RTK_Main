@@ -78,7 +78,7 @@ struct GnssDemuxMeasurement {
 
 struct HeapPhase {
     uint32_t uptimeMs = 0U;
-    uint32_t min = 0U;
+    uint32_t bootMin = 0U;
     uint32_t free = 0U;
     uint32_t largest = 0U;
     uint8_t sppRoles = 0U; // 每槽 2 bit，0 空闲、1 探测、2 PHONE、3 ALARM。
@@ -94,21 +94,30 @@ class HeapPhaseHistory {
 public:
     static constexpr size_t kCapacity = 4U;
 
-    /** @brief 判断候选读数是否创新低。
-     * @param min: 内部 8 位堆的历史最低读数。
+    /** @brief 读取相位窗口代数，用于识别跨复位的采样。
+     * @retval 当前代数。 @note 调用方串行化。 */
+    [[nodiscard]] uint32_t epoch() const noexcept
+    {
+        return epoch_;
+    }
+
+    /** @brief 判断当前窗口的候选采样值是否创新低。
+     * @param epoch: 采样开始时的窗口代数。
+     * @param freeBytes: 内部 8 位堆的当前空闲字节数。
      * @retval true 可追加；false 保持现有相位。
      * @note 调用方串行化。 */
-    [[nodiscard]] bool isNewLow(uint32_t min) const noexcept
+    [[nodiscard]] bool isNewLow(uint32_t epoch, uint32_t freeBytes) const noexcept
     {
-        return min < (count_ == 0U ? baseline_ : newest().min);
+        return epoch == epoch_ && freeBytes < (count_ == 0U ? baseline_ : newest().free);
     }
 
     /** @brief 仅保留创新低对应的近四条相位。
+     * @param epoch: 采样开始时的窗口代数。
      * @param phase: 本次快照。
      * @note 调用方串行化。 */
-    void record(HeapPhase phase) noexcept
+    void record(uint32_t epoch, HeapPhase phase) noexcept
     {
-        if (isNewLow(phase.min)) {
+        if (isNewLow(epoch, phase.free)) {
             phases_[next_] = phase;
             next_ = (next_ + 1U) % kCapacity;
             count_ = std::min(count_ + 1U, kCapacity);
@@ -130,11 +139,12 @@ public:
         return phases_[(next_ + kCapacity - count_ + index) % kCapacity];
     }
 
-    /** @brief 清空相位窗口，以当前历史低水位作为比较基准。
-     * @param min: 复位时的内部 8 位堆低水位。 @note 调用方串行化。 */
-    void reset(uint32_t min) noexcept
+    /** @brief 清空相位窗口，以当前空闲堆采样值作为比较基准。
+     * @param freeBytes: 复位时的内部 8 位堆空闲字节数。 @note 调用方串行化。 */
+    void reset(uint32_t freeBytes) noexcept
     {
-        baseline_ = min;
+        ++epoch_;
+        baseline_ = freeBytes;
         count_ = 0U;
         next_ = 0U;
     }
@@ -148,6 +158,7 @@ private:
 
     std::array<HeapPhase, kCapacity> phases_{};
     uint32_t baseline_ = std::numeric_limits<uint32_t>::max();
+    uint32_t epoch_ = 0U;
     size_t next_ = 0U;
     size_t count_ = 0U;
 };

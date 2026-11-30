@@ -19,7 +19,7 @@
 #include "board/BoardProfile.hpp"
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
-#include "../../../components/stream_demux/private_include/DemuxMeasurement.hpp"
+#include "demux/DemuxMeasurement.hpp"
 #include "demux/decoders/Nmea.hpp"
 #include "demux/decoders/Rtcm3.hpp"
 #include "demux/decoders/UnicoreHash.hpp"

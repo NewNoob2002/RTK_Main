@@ -303,7 +303,7 @@ foreach(features on gnss_off trace_off all_off)
         $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-Wnon-virtual-dtor;-Woverloaded-virtual>)
     target_link_options(${boot_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=xTaskCreateStaticPinnedToCore)
     # 与产品 Kconfig 默认值一致；公共 C 头在未跑 Kconfig 时的兼容回退为 2 KiB，不能冒充产品的 4 KiB RX。
-    target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_BT_SPP_RX_BUF_SIZE=4096)
+    target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096)
     if(features STREQUAL "on" OR features STREQUAL "trace_off")
         target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_GNSS_ENABLE=1 CONFIG_RTK_GNSS_PORT=2)
     endif()

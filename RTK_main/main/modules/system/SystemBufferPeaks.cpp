@@ -13,6 +13,7 @@
 
 #include "AppContext.hpp"
 #include "SppServerPeaks.h"
+#include "SppServerStorage.h"
 #include "SystemCmdsPrivate.hpp"
 #include "app/App.hpp"
 #include "app/ConsoleProfile.hpp"
@@ -39,24 +40,29 @@ constexpr uint8_t kRoleBits = 2U;
 constexpr unsigned kRoleMask = (1U << kRoleBits) - 1U;
 
 /**
- * @brief 采样低水位并保存创新低相位。
+ * @brief 采样当前空闲堆并保存窗口内的创新低相位。
  * @note 启动任务或 Idle hook 调用；非阻塞，非 ISR；锁内只读写相位环。
  */
 void sampleHeapPhase() noexcept
 {
-    const uint32_t min = heap_caps_get_minimum_free_size(kHeapCaps);
     const auto lock = rtos::spinLockOps(s_phase_mux);
+    uint32_t epoch = 0U;
     {
         const fw::LockGuard guard(lock);
-        if (!s_phases.isNewLow(min)) {
+        epoch = s_phases.epoch();
+    }
+    const uint32_t freeBytes = heap_caps_get_free_size(kHeapCaps);
+    {
+        const fw::LockGuard guard(lock);
+        if (!s_phases.isNewLow(epoch, freeBytes)) {
             return;
         }
     }
 
     HeapPhase phase{};
     phase.uptimeMs = rtos::nowMs();
-    phase.min = min;
-    phase.free = heap_caps_get_free_size(kHeapCaps);
+    phase.bootMin = heap_caps_get_minimum_free_size(kHeapCaps);
+    phase.free = freeBytes;
     phase.largest = heap_caps_get_largest_free_block(kHeapCaps);
     spp_server_buffer_peaks_t spp{};
     spp_server_buffer_peaks(&spp);
@@ -79,7 +85,7 @@ void sampleHeapPhase() noexcept
     phase.gnssApplied = static_cast<uint8_t>(gnss.appliedMask);
 #endif
     const fw::LockGuard guard(lock);
-    s_phases.record(phase);
+    s_phases.record(epoch, phase);
 }
 
 /**
@@ -116,7 +122,7 @@ void printSpp() noexcept
                        rx.role_hwm[SPP_SERVER_PEAK_PHONE], rx.role_hwm[SPP_SERVER_PEAK_ALARM]);
         const auto &tx = spp.tx[i];
         cli::outPrintf("spp.tx.reply.%zu cap=%u hwm=%u max_reserve=%u no_space=%" PRIu32 "\n", i,
-                       SPP_SERVER_REPLY_CAPACITY, tx.hwm, tx.max_reserve, tx.no_space);
+                       SPP_SERVER_BOOT_REPLY_CAPACITY, tx.hwm, tx.max_reserve, tx.no_space);
     }
     const auto &stream = spp.tx[kMaxSessions];
     cli::outPrintf("spp.tx.stream.phone cap=%u hwm=%u max_reserve=%u no_space=%" PRIu32 "\n",
@@ -179,7 +185,7 @@ void printGnss(AppContext &app) noexcept
         const uint32_t frame = i == 0U ? pipe[i].maxBlock : app.net.ntripRtcmPeak().maxFrame();
         cli::outPrintf("rtcm.pipe.%s cap=%zu shared_hwm=%u max_write=%u max_frame=%" PRIu32
                        " capacity_drops=%" PRIu32 "\n",
-                       kSources[i], kRtcmPipeBytes, pipe[i].hwm, pipe[i].maxBlock, frame,
+                       kSources[i], RtcmPipe::kStorageBytes, pipe[i].hwm, pipe[i].maxBlock, frame,
                        pipe[i].capacityDrops);
     }
     const auto base = app.data.baseRtcmRing.peaks();
@@ -198,16 +204,18 @@ void printHeapPhases() noexcept
         const fw::LockGuard guard(lock);
         history = s_phases;
     }
-    cli::outPrintf("heap.phases count=%zu sample_ms=%" PRIu32 "\n", history.size(), kSampleMs);
+    cli::outPrintf("heap.phases count=%zu sample_ms=%" PRIu32
+                   " trigger=sampled_free boot_min=heap_caps_get_minimum_free_size\n",
+                   history.size(), kSampleMs);
     for (size_t i = 0U; i < history.size(); ++i) {
         const auto &phase = history.at(i);
         const unsigned role0 = phase.sppRoles & kRoleMask;
         const unsigned role1 = phase.sppRoles >> kRoleBits;
         const unsigned count = (role0 != 0U ? 1U : 0U) + (role1 != 0U ? 1U : 0U);
         cli::outPrintf(
-            "  ms=%" PRIu32 " min=%" PRIu32 " free=%" PRIu32 " largest=%" PRIu32
+            "  ms=%" PRIu32 " boot_min=%" PRIu32 " sampled_free=%" PRIu32 " largest=%" PRIu32
             " spp=%u roles=%s,%s inflight=%u 4g=%u ntrip=%u gnss=%u hz=%u applied=%02x\n",
-            phase.uptimeMs, phase.min, phase.free, phase.largest, count, kRoleNames[role0],
+            phase.uptimeMs, phase.bootMin, phase.free, phase.largest, count, kRoleNames[role0],
             kRoleNames[role1], phase.inflight, phase.net, phase.ntrip, phase.gnss, phase.gnssRateHz,
             phase.gnssApplied);
     }
@@ -233,10 +241,10 @@ void resetPeaks(AppContext &app) noexcept
     fw::detail::resetTracePeak();
     fw::detail::resetLogPeak();
 #endif
-    const uint32_t min = heap_caps_get_minimum_free_size(kHeapCaps);
+    const uint32_t freeBytes = heap_caps_get_free_size(kHeapCaps);
     const auto lock = rtos::spinLockOps(s_phase_mux);
     const fw::LockGuard guard(lock);
-    s_phases.reset(min);
+    s_phases.reset(freeBytes);
 }
 
 } // namespace

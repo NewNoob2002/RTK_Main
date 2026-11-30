@@ -10,7 +10,7 @@
 #include "demux/decoders/Nmea.hpp"
 #include "demux/decoders/Ubx.hpp"
 #include "modules/system/BufferMeasurements.hpp"
-#include "../../components/stream_demux/private_include/DemuxMeasurement.hpp"
+#include "demux/DemuxMeasurement.hpp"
 
 namespace {
 
@@ -120,25 +120,29 @@ void checkNtrip()
     assert(peak.maxFrame() == 0U);
 }
 
-/** @brief 验证相位环覆盖、拒绝重复低点、复位后沿用 SDK 历史最低值。 @note 主机单线程。 */
+/** @brief 验证相位环覆盖、拒绝重复低点、复位后的采样低点与跨窗口拒绝。 @note 主机单线程。 */
 void checkHeapHistory()
 {
     app::HeapPhaseHistory history{};
+    const auto oldEpoch = history.epoch();
     for (uint32_t i = 0U; i < 7U; ++i) {
-        history.record({.uptimeMs = i * 50U, .min = 100U - i});
+        history.record(oldEpoch, {.uptimeMs = i * 50U, .bootMin = 80U, .free = 100U - i});
     }
-    history.record({.min = 94U});
-    history.record({.min = 95U});
+    history.record(oldEpoch, {.bootMin = 80U, .free = 94U});
+    history.record(oldEpoch, {.bootMin = 79U, .free = 95U});
     assert(history.size() == 4U);
     for (size_t i = 0U; i < history.size(); ++i) {
-        assert(history.at(i).min == 97U - i);
+        assert(history.at(i).free == 97U - i);
         assert(history.at(i).uptimeMs == (i + 3U) * 50U);
     }
-    history.reset(94U);
-    history.record({.min = 94U});
+    history.reset(120U);
+    const auto epoch = history.epoch();
+    history.record(epoch, {.bootMin = 79U, .free = 120U});
+    history.record(oldEpoch, {.bootMin = 79U, .free = 93U});
     assert(history.size() == 0U);
-    history.record({.min = 93U});
-    assert(history.size() == 1U && history.at(0U).min == 93U);
+    // 复位后下降，但仍高于复位前采样低点及开机以来低水位。
+    history.record(epoch, {.bootMin = 79U, .free = 119U});
+    assert(history.size() == 1U && history.at(0U).free == 119U && history.at(0U).bootMin == 79U);
 }
 
 } // namespace
