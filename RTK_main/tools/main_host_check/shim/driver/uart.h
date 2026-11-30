@@ -58,6 +58,13 @@ esp_err_t uart_flush_input(uart_port_t);
 int uart_write_bytes(uart_port_t, const void *, size_t);
 int uart_read_bytes(uart_port_t, void *, size_t, TickType_t);
 
+/** @brief 模拟 RX 缓冲占用。 @param size: 占用输出。 @retval ESP_OK 查询成功。 */
+inline esp_err_t uart_get_buffered_data_len(uart_port_t, size_t *size)
+{
+    *size = 0U;
+    return ESP_OK;
+}
+
 /** @brief 模拟联网模块使用的发送波特率。 @param baud: 波特率。 @retval ESP_OK。 */
 inline esp_err_t uart_get_baudrate(uart_port_t, uint32_t *baud)
 {

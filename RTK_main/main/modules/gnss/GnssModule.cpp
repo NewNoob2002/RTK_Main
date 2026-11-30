@@ -19,6 +19,7 @@
 #include "board/BoardProfile.hpp"
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
+#include "../../../components/stream_demux/private_include/DemuxMeasurement.hpp"
 #include "demux/decoders/Nmea.hpp"
 #include "demux/decoders/Rtcm3.hpp"
 #include "demux/decoders/UnicoreHash.hpp"
@@ -40,6 +41,44 @@ using detail::toResult;
 using detail::traceGnssSub;
 
 namespace {
+
+#if defined(ESP_PLATFORM)
+constexpr int kUartEventQueueDepth = 8;
+
+/**
+ * @brief 安装带诊断事件队列的驱动，未能启动时可用原参数重试。
+ * @param port: 调用方已校验的 UART 端口。 @param events: 驱动队列输出。
+ * @retval ESP_OK 已安装。 @retval 其他 IDF 驱动错误。
+ * @note 仅启动任务或 kIo 初始化，驱动安装可阻塞。
+ */
+[[nodiscard]] esp_err_t installUartWithEvents(uart_port_t port, QueueHandle_t &events) noexcept
+{
+    // 两个容量均为固定小值，转换到 int 无损。
+    constexpr auto kRx = static_cast<int>(GnssModule::kUartRxBufBytes);
+    constexpr auto kTx = static_cast<int>(GnssModule::kUartTxBufBytes);
+    const auto result = uart_driver_install(port, kRx, kTx, kUartEventQueueDepth, &events, 0);
+    if (result == ESP_FAIL && !uart_is_driver_installed(port)) {
+        events = nullptr;
+        return uart_driver_install(port, kRx, kTx, 0, nullptr, 0);
+    }
+    return result;
+}
+
+/** @brief 非阻塞采集一批 GNSS UART 驱动事件。只计数，保持驱动的溢出处理。
+ * @param events: 驱动事件队列。 @param measurement: 诊断统计。
+ * @note 仅 kIo 调用，非 ISR。 */
+void readUartEvents(QueueHandle_t events, UartRxMeasurement &measurement) noexcept
+{
+    uart_event_t event{};
+    for (int i = 0; i < kUartEventQueueDepth && xQueueReceive(events, &event, 0U) == pdTRUE; ++i) {
+        if (event.type == UART_FIFO_OVF) {
+            measurement.fifoOverflows.fetch_add(1U, std::memory_order_relaxed);
+        } else if (event.type == UART_BUFFER_FULL) {
+            measurement.bufferFull.fetch_add(1U, std::memory_order_relaxed);
+        }
+    }
+}
+#endif
 
 enum class RtcmTxGate : uint8_t { kAllow, kHold, kDiscard };
 
@@ -206,8 +245,12 @@ fw::Result GnssModule::initUart() noexcept
     }
     // UART 号已验证，缓冲区常量均小于 INT_MAX，三处转换安全。
     const auto port = static_cast<uart_port_t>(pins.uart);
+#if defined(ESP_PLATFORM)
+    const esp_err_t drvErr = installUartWithEvents(port, uart_events_);
+#else
     const esp_err_t drvErr = uart_driver_install(port, static_cast<int>(kUartRxBufBytes),
                                                  static_cast<int>(kUartTxBufBytes), 0, nullptr, 0);
+#endif
     if (drvErr != ESP_OK) {
         return toResult(rtos::fromEspErr(drvErr));
     }
@@ -268,6 +311,9 @@ fw::Status GnssModule::stopBoot() noexcept
         return rtos::fromEspErr(err);
     }
     uart_installed_ = false;
+#if defined(ESP_PLATFORM)
+    uart_events_ = nullptr;
+#endif
     initialized_ = false;
     return fw::Status::kOk;
 }
@@ -298,7 +344,17 @@ void GnssModule::wait(uint32_t maxMs) noexcept
     }
     std::array<uint8_t, kUartReadChunkBytes> buf{};
     const auto port = static_cast<uart_port_t>(CONFIG_RTK_GNSS_UART_NUM);
+    size_t buffered = 0U;
+    if (uart_get_buffered_data_len(port, &buffered) == ESP_OK) {
+        // 此读数受 UART RX 缓冲大小限制，转换到 32 位无损。
+        recordPeak(uart_measurement_.hwm, static_cast<uint32_t>(buffered));
+    }
     const int n = uart_read_bytes(port, buf.data(), buf.size(), pdMS_TO_TICKS(maxMs));
+#if defined(ESP_PLATFORM)
+    if (uart_events_ != nullptr) {
+        readUartEvents(uart_events_, uart_measurement_);
+    }
+#endif
     if (n <= 0) {
         last_rx_bytes_ = 0U;
         return;
@@ -306,7 +362,19 @@ void GnssModule::wait(uint32_t maxMs) noexcept
     const auto count = static_cast<size_t>(n);
     last_rx_bytes_ = count;
     uart_rx_bytes_ += static_cast<uint32_t>(count);
-    const demux::Error err = streamDemux().feed(std::span<const uint8_t>{buf.data(), count});
+    auto &demux = streamDemux();
+    const uint32_t resyncs = demux.stats().resyncs;
+    demux::FeedMeasurement measurement{};
+    const demux::Error err = demux::feedMeasured(demux, {buf.data(), count}, measurement);
+    // 分流器工作区固定为 4096 B。
+    recordPeak(demux_measurement_.hwm, static_cast<uint32_t>(measurement.highWater));
+    if (measurement.tooLong != 0U) {
+        demux_measurement_.tooLong.fetch_add(measurement.tooLong, std::memory_order_relaxed);
+    }
+    const uint32_t resynced = demux.stats().resyncs - resyncs;
+    if (resynced != 0U) {
+        demux_measurement_.resyncs.fetch_add(resynced, std::memory_order_relaxed);
+    }
     if (err != demux::Error::kOk) {
         traceGnss(GnssTrace::kState, static_cast<uint32_t>(controller().state()),
                   static_cast<uint32_t>(err));

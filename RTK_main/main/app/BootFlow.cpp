@@ -2,6 +2,7 @@
 // 线程：仅 app_main 的启动任务调用（boot()、各步骤函数）；非 ISR，可阻塞，启动期一次性完成。
 // 启动完成后 s_boot_records 只读，供 `sys boot` 与 RTK_BOOT_VERBOSE 查询。
 #include "app/App.hpp"
+#include "modules/system/BufferMeasurements.hpp"
 
 #include <array>
 #include <cstddef>
@@ -235,6 +236,9 @@ app::BootResult stepContexts(app::BootCtx &ctx) noexcept
     self.rtcmPipe.initLock();
 #endif
     self.data.init();
+    if (!app::startHeapPhaseSampling()) {
+        FW_LOGW(fw::TraceCat::kSys, "heap phase idle hook unavailable");
+    }
     return app::BootResult::kOk;
 }
 

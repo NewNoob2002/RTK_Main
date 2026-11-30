@@ -14,6 +14,11 @@
 #include "modules/gnss/GnssMaintenance.hpp"
 #include "modules/gnss/GnssWorkMode.hpp"
 #include "modules/gnss/RtcmTxFramer.hpp"
+#include "modules/system/BufferMeasurements.hpp"
+#if defined(ESP_PLATFORM)
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#endif
 #include "cli/Console.hpp"
 #include "data/GnssOutput.hpp"
 #include "def/GnssDef.hpp"
@@ -45,6 +50,20 @@ public:
     static constexpr size_t kUartReadChunkBytes = 512U;
     // 460800 bps 下线速 46.08 B/ms，kIo 轮询 <= 20 ms；2048 B 覆盖 44.4 ms 满线速，TX 512 B 对齐 kRtcmTxChunkBytes 且 > 128 B FIFO。
     static constexpr size_t kUartRxBufBytes = 2048U;
+
+    /** @brief 读取/清零 UART 统计用的原子字段。 @retval 模块内的计数。
+     * @note 仅写者采样，控制台读或清零。 */
+    [[nodiscard]] UartRxMeasurement &uartMeasurement() noexcept
+    {
+        return uart_measurement_;
+    }
+
+    /** @brief 读取/清零分流统计用的原子字段。 @retval 模块内的计数。
+     * @note 仅 kIo 更新，控制台读或清零。 */
+    [[nodiscard]] GnssDemuxMeasurement &demuxMeasurement() noexcept
+    {
+        return demux_measurement_;
+    }
     static constexpr size_t kUartTxBufBytes = 512U;
     static constexpr size_t kRtcmTxChunkBytes = 512U;
     static constexpr size_t kMaxBaudCandidates = 9U;
@@ -1048,6 +1067,11 @@ private:
     bool gsv_loaded_ = false;
     bool initialized_ = false;
     bool uart_installed_ = false;
+#if defined(ESP_PLATFORM)
+    QueueHandle_t uart_events_ = nullptr;
+#endif
+    UartRxMeasurement uart_measurement_{};
+    GnssDemuxMeasurement demux_measurement_{};
 };
 
 /**

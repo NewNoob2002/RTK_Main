@@ -24,6 +24,7 @@
 #include "SppServerPairing.h"
 #if defined(ESP_PLATFORM)
 #include "sdkconfig.h"
+#include "SppServerPeaks.h"
 #endif
 #include "proto/Frame.hpp"
 #include "rtos/EspStatus.hpp"
@@ -949,7 +950,22 @@ void BtLinkModule::publishStats() noexcept
     stats.txStrayWrite = tx.stray_write;
     stats.txInflight = tx.inflight;
     spp_server_rx_stats_t rx{};
+#if defined(ESP_PLATFORM)
+    std::array<spp_server_role_sample_t, kMaxSessions> roles{};
+    for (size_t i = 0U; i < roles.size(); ++i) {
+        const auto &entry = sessions_[i];
+        if (entry.used) {
+            const auto role = link_manager_.role(entry.handle);
+            const auto driverRole = role == core::Role::kPhone   ? SPP_SERVER_PEAK_PHONE
+                                    : role == core::Role::kAlarm ? SPP_SERVER_PEAK_ALARM
+                                                                 : SPP_SERVER_PEAK_PROBE;
+            roles[i] = {entry.handle, driverRole};
+        }
+    }
+    spp_server_rx_stats_with_roles(&rx, roles.data());
+#else
     spp_server_rx_stats(&rx);
+#endif
     stats.evtDropped = rx.evt_dropped;
     stats.rxWakeCalls = rx.wake_calls;
     for (size_t idx = 0U; idx < kMaxSessions; ++idx) {

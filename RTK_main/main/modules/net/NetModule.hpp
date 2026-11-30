@@ -25,6 +25,8 @@
 #include "modules/net/NetMailbox.hpp"
 #include "modules/net/NetPolicy.hpp"
 #include "modules/net/NetStore.hpp"
+#include "modules/net/NtripRtcmPeak.hpp"
+#include "modules/system/BufferMeasurements.hpp"
 
 namespace app {
 struct AppContext;
@@ -45,6 +47,19 @@ public:
     static constexpr uint32_t kWriteBaseMs =
         5U; // ms，单次写 UART 的固定预算（叠加按波特率估算的线上时间）
     static constexpr size_t kRxChunkBytes = 128U; // B，单次读 UART 的块大小
+
+    /** @brief 读取/清零 UART 统计用的原子字段。 @retval 模块内的计数。
+     * @note 仅 kNet 更新，控制台读或清零。 */
+    [[nodiscard]] UartRxMeasurement &uartMeasurement() noexcept
+    {
+        return uart_measurement_;
+    }
+
+    /** @brief 供控制台读或复位 NTRIP 帧长诊断。 @retval 诊断对象。 @note kNet 更新。 */
+    [[nodiscard]] NtripRtcmPeak &ntripRtcmPeak() noexcept
+    {
+        return ntrip_rtcm_peak_;
+    }
 
     using AtState = NetMailbox::State;
 
@@ -309,6 +324,8 @@ private:
     [[nodiscard]] bool drainUart(uint32_t nowMs) noexcept;
     void publishStatus(uint32_t nowMs) noexcept;
 
+    UartRxMeasurement uart_measurement_{};
+    NtripRtcmPeak ntrip_rtcm_peak_{};
     AppContext *context_ = nullptr;
     Runtime *rt_ = nullptr;
     std::atomic<bool> present_{false};

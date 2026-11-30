@@ -289,6 +289,9 @@ fw::Result GnssAppRing::write(uint8_t type, std::span<const uint8_t> payload) no
         ++wstats_.rejected;
         if ((payload.size() > max_record_) || (payload.size() > (cap_ - kHeaderBytes))) {
             ++typed_wstats_.oversizeDrop;
+            if (type < oversize_by_type_.size()) {
+                ++oversize_by_type_[type];
+            }
         }
         return fw::Result::kInvalidArg;
     }
@@ -298,6 +301,11 @@ fw::Result GnssAppRing::write(uint8_t type, std::span<const uint8_t> payload) no
         return fw::Result::kOk;
     }
 
+    if (type < max_record_by_type_.size()) {
+        // 已校验 payload 大小，max_record_ <= UINT16_MAX。
+        const auto len = static_cast<uint16_t>(payload.size());
+        max_record_by_type_[type] = std::max(max_record_by_type_[type], len);
+    }
     const size_t need = kHeaderBytes + payload.size();
     if (!reader_.pinned && (read_pos_ > 0U) && ((cap_ - write_pos_) < need)) {
         compactToFront();
@@ -305,6 +313,7 @@ fw::Result GnssAppRing::write(uint8_t type, std::span<const uint8_t> payload) no
     if ((cap_ - write_pos_) < need) {
         const fw::Result spaceRes = makeSpaceFor(type, need);
         if (spaceRes != fw::Result::kOk) {
+            ++full_drops_;
             return spaceRes;
         }
     }
@@ -419,6 +428,24 @@ uint32_t GnssAppRing::ggaDropCount() const noexcept
     }
     const fw::LockGuard guard(lock_);
     return gga_drop_;
+}
+
+GnssAppRing::Peaks GnssAppRing::peaks() const noexcept
+{
+    const fw::LockGuard guard(lock_);
+    return {max_record_by_type_, oversize_by_type_, typed_wstats_.highWaterBytes,
+            wstats_.overwritten, full_drops_};
+}
+
+void GnssAppRing::resetPeaks() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    max_record_by_type_.fill(0U);
+    oversize_by_type_.fill(0U);
+    typed_wstats_.highWaterBytes = 0U;
+    typed_wstats_.oversizeDrop = 0U;
+    wstats_.overwritten = 0U;
+    full_drops_ = 0U;
 }
 
 } // namespace app::data

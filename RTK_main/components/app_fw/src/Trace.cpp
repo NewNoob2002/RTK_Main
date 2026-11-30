@@ -12,6 +12,7 @@
 #include "fw/Atomic.hpp"
 #include "fw/Lock.hpp"
 #include "TraceInternal.hpp"
+#include "RingPeakReset.hpp"
 
 namespace fw {
 
@@ -20,6 +21,7 @@ namespace {
 [[maybe_unused]] constexpr uint32_t kCatCount =
     static_cast<uint32_t>(TraceCat::kCount); // 关闭追踪时不用
 constexpr size_t kMinEventsInRing = 2U;
+constinit std::atomic<uint32_t> s_reset_trace_peak{0U};
 
 // sink 用 release 发布、trace() 用 acquire 读取：保证 install 写入的 ctx 与 clock 先于 sink 可见。
 std::atomic<TraceSinkFn> s_sink{nullptr};
@@ -129,6 +131,10 @@ bool TraceRing::push(const TraceEvent &ev) noexcept
         return false;
     }
     const LockGuard guard(lock_);
+    if (s_reset_trace_peak.load(std::memory_order_relaxed) != 0U) {
+        stats_.maxDepth = 0U;
+        s_reset_trace_peak.store(0U, std::memory_order_relaxed);
+    }
     const size_t cap = buf_.size();
     if (count_ >= cap) {
         // 环满丢新事件：保留已有事件的时间顺序，丢新是最便宜且不破坏历史的策略。
@@ -177,7 +183,17 @@ TraceRingStats TraceRing::stats() const noexcept
         return TraceRingStats{};
     }
     const LockGuard guard(lock_);
-    return stats_;
+    TraceRingStats result = stats_;
+    if (s_reset_trace_peak.load(std::memory_order_relaxed) != 0U) {
+        result.maxDepth = 0U;
+    }
+    return result;
+}
+
+/** @brief 请求在下一次 push 中清峰值。 @note 控制台任务调用。 */
+void detail::resetTracePeak() noexcept
+{
+    s_reset_trace_peak.store(1U, std::memory_order_relaxed);
 }
 
 size_t TraceRing::depth() const noexcept

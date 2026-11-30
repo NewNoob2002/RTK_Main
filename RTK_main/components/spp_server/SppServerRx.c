@@ -72,6 +72,11 @@ void spp_server_handle_data(esp_spp_cb_param_t *param)
     if ((uint32_t)avail > session->rx_high_water) {
         session->rx_high_water = (uint32_t)avail;
     }
+    spp_server_rx_peak_t *peak = &s_spp.peaks.rx[session->idx];
+    spp_server_rx_peak_record(peak, (uint16_t)avail); /* RX 容量 <=16384。 */
+    if (len > peak->max_indication) {
+        peak->max_indication = (uint16_t)len; /* SDK DATA_IND 长度为 uint16_t。 */
+    }
     if (written != 0U) {
         session->rx_events++;
     }
@@ -381,7 +386,13 @@ bool spp_server_any_rx_ready(void)
     return false;
 }
 
-void spp_server_rx_stats(spp_server_rx_stats_t *stats)
+/**
+ * @brief 采集 RX 统计，并可同步角色。任务上下文，非 ISR。
+ * @param stats: 输出。
+ * @param roles: 产品会话角色表；NULL 时仅采集。
+ */
+void spp_server_rx_stats_with_roles(spp_server_rx_stats_t *stats,
+                                    const spp_server_role_sample_t *roles)
 {
     if (stats == NULL) {
         return;
@@ -401,6 +412,14 @@ void spp_server_rx_stats(spp_server_rx_stats_t *stats)
         if (session->in_use) {
             session->users++;
             rx = session->rx;
+            if (roles != NULL) {
+                for (uint32_t i = 0U; i < SPP_SERVER_MAX_SESSIONS; ++i) {
+                    if (roles[i].handle == session->handle) {
+                        s_spp.peaks.rx[idx].role = roles[i].role;
+                        break;
+                    }
+                }
+            }
         }
         stats->sessions[idx].high_water = session->rx_high_water;
         stats->sessions[idx].dropped_bytes = session->rx_dropped_total;
@@ -413,6 +432,38 @@ void spp_server_rx_stats(spp_server_rx_stats_t *stats)
             spp_server_session_release(session);
         }
     }
+}
+
+/** @brief 读取常规 RX 统计。 @param stats: 输出。 @note 任务安全，非 ISR。 */
+void spp_server_rx_stats(spp_server_rx_stats_t *stats)
+{
+    spp_server_rx_stats_with_roles(stats, NULL);
+}
+
+void spp_server_buffer_peaks(spp_server_buffer_peaks_t *out)
+{
+    taskENTER_CRITICAL(&s_spp_mux);
+    if (out == NULL) {
+        for (uint32_t idx = 0U; idx < SPP_SERVER_MAX_SESSIONS; ++idx) {
+            spp_server_rx_peak_t *peak = &s_spp.peaks.rx[idx];
+            memset(peak->role_hwm, 0, sizeof(peak->role_hwm));
+            peak->max_indication = 0U;
+            /* 偏移抵消当前会话计数；现有 status link 仍可读会话全量。 */
+            peak->drops = 0U - s_spp.sessions[idx].drop_events;
+        }
+        memset(s_spp.peaks.tx, 0, sizeof(s_spp.peaks.tx));
+        memset(s_spp.peaks.slot_inflight_hwm, 0, sizeof(s_spp.peaks.slot_inflight_hwm));
+        s_spp.peaks.inflight_hwm = 0U;
+        s_spp.peaks.merge_max = 0U;
+    } else {
+        *out = s_spp.peaks;
+        out->inflight = (uint8_t)s_spp.tx_stats.inflight; /* 描述符不超过四个。 */
+        for (uint32_t idx = 0U; idx < SPP_SERVER_MAX_SESSIONS; ++idx) {
+            out->rx[idx].connected = s_spp.sessions[idx].in_use;
+            out->rx[idx].drops += s_spp.sessions[idx].drop_events;
+        }
+    }
+    taskEXIT_CRITICAL(&s_spp_mux);
 }
 
 size_t spp_server_read(uint32_t handle, uint8_t *buf, size_t size)

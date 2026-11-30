@@ -86,7 +86,15 @@ void spp_server_tx_close_locked(spp_server_session_t *session)
     spp_server_tx_reclaim_locked(session);
 }
 
-/* 预留只改元数据；每通道一个未发布区间，不持有跨等待租约。 */
+/**
+ * @brief 按通道预留发送空间并记录占用。链路/发送任务调用，使用驱动原有临界区。
+ * @param handle: 会话句柄。
+ * @param len: 预留长度。
+ * @param channel: 发送通道。
+ * @param token: 预留凭证输出。
+ * @retval ESP_OK 已预留。
+ * @retval 其他 参数、会话或发送空间不可用。
+ */
 esp_err_t spp_server_reserve(uint32_t handle, size_t len, uint8_t channel,
                              spp_server_tx_token_t *token)
 {
@@ -111,16 +119,29 @@ esp_err_t spp_server_reserve(uint32_t handle, size_t len, uint8_t channel,
             ring = &s_spp.stream;
             capacity = SPP_SERVER_STREAM_CAPACITY;
         }
-        if (!session->disconnect_pending && !ring->copying && (ring->reserved == 0U) &&
-            (len <= (capacity - ring->used))) {
+        const uint32_t peak_index =
+            (channel == SPP_SERVER_CHANNEL_STREAM) ? SPP_SERVER_MAX_SESSIONS : session->idx;
+        spp_server_tx_peak_t *peak = &s_spp.peaks.tx[peak_index];
+        const bool no_space = len > (capacity - ring->used);
+        if (!session->disconnect_pending && !ring->copying && (ring->reserved == 0U) && !no_space) {
             /* len <=4096，uint16_t 足够；slot<2、channel<=1。 */
             ring->reserved = (uint16_t)len;
+            const uint16_t occupied = ring->used + ring->reserved; /* <=4096 B。 */
+            if (occupied > peak->hwm) {
+                peak->hwm = occupied;
+            }
+            if (len > peak->max_reserve) {
+                peak->max_reserve = (uint16_t)len; /* 预留长度不超过环容量。 */
+            }
             ++ring->serial;
             *token = (spp_server_tx_token_t){session->generation, ring->serial, (uint16_t)len,
                                              session->idx, channel};
             result = ESP_OK;
         } else {
             s_spp.tx_stats.paused++;
+            if (no_space) {
+                ++peak->no_space;
+            }
         }
     }
     taskEXIT_CRITICAL(&s_spp_mux);
@@ -260,6 +281,11 @@ static esp_err_t spp_server_tx_commit_spans(const spp_server_tx_token_t *token, 
             session->tx_total += (uint32_t)len;
         }
         s_spp.tx_stats.accepted += (uint32_t)len;
+        const uint32_t peak_index =
+            (token->channel == SPP_SERVER_CHANNEL_STREAM) ? SPP_SERVER_MAX_SESSIONS : token->slot;
+        if (ring->used > s_spp.peaks.tx[peak_index].hwm) {
+            s_spp.peaks.tx[peak_index].hwm = ring->used;
+        }
         if (ring->used > s_spp.tx_stats.high_water) {
             s_spp.tx_stats.high_water = ring->used;
         }

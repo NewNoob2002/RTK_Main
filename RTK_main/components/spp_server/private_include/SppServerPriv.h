@@ -31,6 +31,7 @@
 
 #include "SppServer.h"
 #include "SppServerStorage.h"
+#include "SppServerPeaks.h"
 #include "SppServerPairing.h"
 
 #define SPP_SERVER_TAG "spp_server"
@@ -201,6 +202,7 @@ typedef struct {
     uint8_t tx_cursor;
     uint32_t tx_order;
     spp_server_tx_stats_t tx_stats;
+    spp_server_buffer_peaks_t peaks;
     /* 回调无阻塞唤醒 poll_event，level 另由每槽 tx_space 保存。 */
     bool tx_wake_pending;
     uint32_t rx_wake_calls;

@@ -87,6 +87,26 @@ public:
 
     enum class PushResult : uint8_t { kOk, kCapacity, kSource, kMode };
 
+    struct SourcePeaks {
+        uint16_t hwm = 0U;
+        uint16_t maxBlock = 0U;
+        uint32_t capacityDrops = 0U;
+    };
+
+    /** @brief 复制各来源的容量诊断。 @retval 按 phone、ntrip 排列。 @note 任务安全，非 ISR。 */
+    [[nodiscard]] std::array<SourcePeaks, 2U> peaks() const noexcept
+    {
+        const CriticalGuard guard(mux_);
+        return peaks_;
+    }
+
+    /** @brief 清除各来源的容量诊断窗口。 @note 任务安全，非 ISR。 */
+    void resetPeaks() noexcept
+    {
+        const CriticalGuard guard(mux_);
+        peaks_ = {};
+    }
+
     /**
      * @brief 判定来源并原子保留唯一写者位，释放自旋锁后拷贝。
      * @param source: 来源。 @param frame: 输入块。 @param baseMode: 基站模式。
@@ -99,6 +119,7 @@ public:
         if (frame.empty()) {
             return PushResult::kCapacity;
         }
+        const size_t sourceIndex = source == cellular::RtcmSource::kNtrip ? 1U : 0U;
         {
             const CriticalGuard guard(mux_);
             if (source == cellular::RtcmSource::kNtrip && !baseMode) {
@@ -111,7 +132,11 @@ public:
             if (admit == cellular::RtcmSubmitResult::kSource) {
                 return PushResult::kSource;
             }
+            // 线路帧或 NTRIP 数据块；超出诊断字段范围时饱和。
+            const auto len = static_cast<uint16_t>(std::min<size_t>(frame.size(), UINT16_MAX));
+            peaks_[sourceIndex].maxBlock = std::max(peaks_[sourceIndex].maxBlock, len);
             if (!buf_.valid() || writing_) {
+                ++peaks_[sourceIndex].capacityDrops;
                 ++stats_.droppedFrames;
                 stats_.droppedBytes += static_cast<uint32_t>(frame.size());
                 return PushResult::kCapacity;
@@ -120,13 +145,18 @@ public:
         }
         const size_t avail = buf_.space();
         const size_t sent = avail >= frame.size() ? buf_.send(frame, 0U) : 0U;
+        const size_t used = sent == frame.size() ? buf_.available() : 0U;
         {
             const CriticalGuard guard(mux_);
             writing_ = false;
             if (sent == frame.size()) {
+                // 共享管道的总占用按本次成功写入的来源归档。
+                const auto depth = static_cast<uint16_t>(used); // 容量固定为 4096 B。
+                peaks_[sourceIndex].hwm = std::max(peaks_[sourceIndex].hwm, depth);
                 ++stats_.pushedFrames;
                 stats_.pushedBytes += static_cast<uint32_t>(sent);
             } else {
+                ++peaks_[sourceIndex].capacityDrops;
                 ++stats_.droppedFrames;
                 stats_.droppedBytes += static_cast<uint32_t>(frame.size());
             }
@@ -311,6 +341,7 @@ private:
     rtos::BootStreamBuffer buf_{};
     mutable portMUX_TYPE mux_{};
     RtcmPipeStats stats_{};
+    std::array<SourcePeaks, 2U> peaks_{};
     cellular::RtcmArbiter arbiter_{};
     bool writing_ = false;
     RtcmPipeIoStats io_stats_{};

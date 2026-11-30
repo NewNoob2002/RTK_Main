@@ -166,6 +166,9 @@ spp_server_session_t *spp_server_session_alloc(uint32_t handle, const uint8_t *a
     slot->data_pending = false;
     slot->drop_pending = false;
     slot->rx_data_missed = false;
+    spp_server_rx_peak_t *peak = &s_spp.peaks.rx[slot->idx];
+    peak->drops += slot->drop_events;
+    peak->role = SPP_SERVER_PEAK_PROBE;
     slot->rx_dropped = 0U;
     slot->rx_dropped_total = 0U;
     slot->rx_high_water = 0U;

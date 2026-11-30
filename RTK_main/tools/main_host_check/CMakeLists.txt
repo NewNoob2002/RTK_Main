@@ -585,3 +585,11 @@ add_executable(best_pos_check BestPosCheck.cpp)
 target_compile_options(best_pos_check PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
 target_link_libraries(best_pos_check PRIVATE gnss)
 add_test(NAME best_pos COMMAND best_pos_check)
+
+add_executable(buffer_peaks_check BufferPeaksCheck.cpp
+    ${PROJ_ROOT}/main/data/GnssAppRing.cpp)
+target_include_directories(buffer_peaks_check PRIVATE
+    ${PROJ_ROOT}/main ${PROJ_ROOT}/components/spp_server/include ../t13_host_check/shim/inc)
+target_compile_options(buffer_peaks_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(buffer_peaks_check PRIVATE app_fw stream_demux gnss)
+add_test(NAME buffer_peaks_check COMMAND buffer_peaks_check)

@@ -2,6 +2,7 @@
 // 载荷 | CK_A CK_B（8 位 Fletcher，覆盖 class..载荷）；第 2 字节错、长度使总长超 kMaxFrame、校验错均早拒绝。
 // 纯函数、无静态可变状态、无堆、不阻塞：可重入、ISR 安全；长度一确定就要整段剩余字节，校验在帧尾整段算。
 
+#include "../../private_include/DemuxMeasurement.hpp"
 #include "demux/decoders/Ubx.hpp"
 
 #include <cstddef>
@@ -196,7 +197,7 @@ Step step(std::span<const uint8_t> frame, std::size_t &need) noexcept
 {
     // 契约：调用方保证 frame.size() >= 1 且 frame[0] 已通过 firstByte。
     const Verdict verdict = judge(frame);
-    need = verdict.need;
+    need = (verdict.reason == Reason::kTooLong) ? kRejectedTooLong : verdict.need;
     return verdict.step;
 }
 

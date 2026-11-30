@@ -3,6 +3,7 @@
 // ADR-0012 §2.9：CRC 优先校验 UM980 的 '#' 后至 '*' 前的字节，再尝试 CM680 含首字节 '#' 的范围。
 // 纯函数、无静态可变状态、无堆、不阻塞：ISR 安全；帧长未知，step 每字节 O(1)，'\n' 到达时才整段复核。
 
+#include "../../private_include/DemuxMeasurement.hpp"
 #include "demux/decoders/UnicoreHash.hpp"
 
 #include <cstddef>
@@ -490,7 +491,7 @@ Step step(std::span<const uint8_t> frame, std::size_t &need) noexcept
 {
     // 契约：调用方保证 frame.size() >= 1 且 frame[0] 已通过 firstByte。
     const Verdict verdict = judge(frame);
-    need = verdict.need;
+    need = (verdict.reason == Reason::kTooLong) ? kRejectedTooLong : verdict.need;
     return verdict.step;
 }
 

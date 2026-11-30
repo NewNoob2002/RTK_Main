@@ -206,6 +206,7 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
         std::memcpy(slotDst.data(), frame.data(), frame.size());
     }
     lengths_[typeIdx] = static_cast<uint16_t>(frame.size());
+    max_lengths_[typeIdx] = std::max(max_lengths_[typeIdx], lengths_[typeIdx]);
     ++updates_[typeIdx];
     return true;
 }
@@ -232,6 +233,20 @@ core::services::GnssQueryResult GnssLatestCache::query(uint8_t typeIdx,
     const auto slotSrc = buf_.subspan(ofs, len);
     std::memcpy(dst.data(), slotSrc.data(), len);
     return {.ok = true, .oversize = false, .len = len};
+}
+
+std::array<uint16_t, kGnssAppMsgCount> GnssLatestCache::maxLengths() const noexcept
+{
+    const fw::LockGuard guard(lock_);
+    return max_lengths_;
+}
+
+void GnssLatestCache::resetPeaks() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    max_lengths_.fill(0U);
+    oversize_drops_.fill(0U);
+    query_oversize_.fill(0U);
 }
 
 std::array<GnssLatestSlotStats, kGnssAppMsgCount> GnssLatestCache::snapshot() const noexcept

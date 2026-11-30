@@ -414,11 +414,12 @@ constexpr std::array<cli::Verb, 1U> kLogVerbs{{
     {"level", "<tag|*> <E|W|I|N>", "set IDF log level (max INFO)", cmdLogLevel},
 }};
 
-constexpr std::array<cli::Verb, 6U> kSysVerbs{{
+constexpr std::array<cli::Verb, 7U> kSysVerbs{{
     {"info", nullptr, "firmware, IDF, chip, MAC, SN and uptime", cmdSysInfo},
     {"heap", nullptr, "internal RAM free, min and largest block", cmdSysHeap},
     {"mem", nullptr, "static DRAM, BootArena, heap_caps and build sdkconfig fingerprint",
      cmdSysMem},
+    {"bufs", "[reset]", "buffer peaks and heap low-water phases", detail::cmdSysBufs},
     {"boot", nullptr, "boot step table: result, timing and heap", cmdSysBoot},
     {"tasks", nullptr, "known task cores, priorities and stack HWM (incl. BT/system tasks)",
      cmdSysTasks},
@@ -472,8 +473,8 @@ constexpr std::array<cli::Cmd, 3U> kSystemCmds{{
      "[link|rtcm|gnss|sys|all]", cmdStatus, nullptr},
     {"log", "log level <tag|*> <E|W|I|N>: set IDF log level", "level <tag|*> <E|W|I|N>", cmdLog,
      nullptr},
-    {"sys", "sys <info|heap|mem|boot|tasks|reboot>: system diagnostics and reboot",
-     "<info|heap|mem|boot|tasks|reboot>", cmdSys, nullptr},
+    {"sys", "sys <info|heap|mem|bufs|boot|tasks|reboot>: system diagnostics and reboot",
+     "<info|heap|mem|bufs|boot|tasks|reboot>", cmdSys, nullptr},
 }};
 
 } // namespace

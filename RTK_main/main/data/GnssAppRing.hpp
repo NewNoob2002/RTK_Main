@@ -3,6 +3,7 @@
 // 存储由 BootBuffers 外供（4096 B），零初值以保证 AppContext 落 .bss。
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -10,6 +11,7 @@
 #include "fw/FanoutRing.hpp"
 #include "fw/Lock.hpp"
 #include "fw/Result.hpp"
+#include "gnss/Types.hpp"
 
 namespace app::data {
 
@@ -143,6 +145,21 @@ public:
      */
     [[nodiscard]] uint32_t ggaDropCount() const noexcept;
 
+    struct Peaks {
+        std::array<uint16_t, ::gnss::kOutputMsgCount> maxRecord{};
+        std::array<uint32_t, ::gnss::kOutputMsgCount> oversize{};
+        size_t hwm = 0U;
+        uint32_t overwritten = 0U;
+        uint32_t full = 0U;
+    };
+
+    /** @brief 复制记录环诊断窗口，唯一读者的最大 lag 等于环 HWM。
+     * @retval 记录环快照。 @note 任务安全，非 ISR。 */
+    [[nodiscard]] Peaks peaks() const noexcept;
+
+    /** @brief 清除记录环诊断窗口。 @note 任务安全，非 ISR。 */
+    void resetPeaks() noexcept;
+
 private:
     struct Reader {
         bool attached = false;
@@ -222,6 +239,9 @@ private:
     size_t read_pos_ = 0U;
     size_t write_pos_ = 0U;
     Reader reader_{};
+    std::array<uint16_t, ::gnss::kOutputMsgCount> max_record_by_type_{};
+    std::array<uint32_t, ::gnss::kOutputMsgCount> oversize_by_type_{};
+    uint32_t full_drops_ = 0U;
     fw::FanoutWriterStats wstats_{};
     fw::FanoutTypedWriterStats typed_wstats_{};
     uint32_t gga_drop_ = 0U;

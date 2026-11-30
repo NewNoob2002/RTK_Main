@@ -221,8 +221,10 @@ void NetModule::urcHook(void *ctx, std::string_view line) noexcept
 /** @brief 接收槽位打开结果。 @param ctx: 模块。 @param id: 槽位。 @param ok: 打开成功。 @note 仅 kNet。 */
 void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
 {
-    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
+    auto &self = *static_cast<NetModule *>(ctx);
+    auto &rt = *self.rt_;
     if (id == 0U && rt.ntripSlot) {
+        self.ntrip_rtcm_peak_.discontinuity();
         if (ok) {
             rt.ntrip.opened(rtos::nowMs());
         } else {
@@ -245,7 +247,7 @@ void NetModule::connClosed(void *ctx, uint8_t id) noexcept
 /** @brief 解码响应并向 RTCM 仲裁提交数据块。 @param ctx: 模块。 @param id: 槽位。 @param data: 网络块。 @note 仅 kNet。 */
 void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    const auto &self = *static_cast<NetModule *>(ctx);
+    auto &self = *static_cast<NetModule *>(ctx);
     auto &rt = *self.rt_;
     if (id != 0U || !rt.ntripSlot || !rt.requestSent) {
         return;
@@ -256,8 +258,13 @@ void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) n
         rt.lastRtcm = now;
 #if RTK_GNSS_ENABLED
         const auto &dc = self.context_->data;
-        static_cast<void>(self.context_->rtcmPipe.submit(cellular::RtcmSource::kNtrip, body,
-                                                         dc.gnssWorkMode.read().active, now));
+        const auto accepted = self.context_->rtcmPipe.submit(cellular::RtcmSource::kNtrip, body,
+                                                             dc.gnssWorkMode.read().active, now);
+        if (accepted == RtcmPipe::PushResult::kOk) {
+            self.ntrip_rtcm_peak_.observe(body);
+        } else {
+            self.ntrip_rtcm_peak_.discontinuity();
+        }
 #endif
         auto status = self.context_->data.ntripStatus.read();
         status.bytes = rt.ntrip.streamBytes();
@@ -773,6 +780,11 @@ bool NetModule::drainUart(uint32_t nowMs) noexcept
         return false;
     }
     const auto port = static_cast<uart_port_t>(uartPort_);
+    size_t buffered = 0U;
+    if (uart_get_buffered_data_len(port, &buffered) == ESP_OK) {
+        // 此读数受 UART RX 缓冲大小限制，转换到 32 位无损。
+        recordPeak(uart_measurement_.hwm, static_cast<uint32_t>(buffered));
+    }
     const int n = uart_read_bytes(port, rt.rxChunk.data(), rt.rxChunk.size(), 0);
     if (n <= 0) {
         return false;
@@ -1039,6 +1051,9 @@ void NetModule::wait(uint32_t maxMs) noexcept
         // 溢出：丢弃残留输入并复位事件队列，同时告知 AtEngine 已丢字节：
         // 正在读原始数据的命令立刻以 kError 终结，其余走重新同步，不把残片误判为应答。
         ++rt.uartOverflows;
+        auto &counter = ev.type == UART_FIFO_OVF ? uart_measurement_.fifoOverflows
+                                                 : uart_measurement_.bufferFull;
+        counter.fetch_add(1U, std::memory_order_relaxed);
         const auto port = static_cast<uart_port_t>(uartPort_);
         static_cast<void>(uart_flush_input(port));
         xQueueReset(static_cast<QueueHandle_t>(rt.uartQueue));

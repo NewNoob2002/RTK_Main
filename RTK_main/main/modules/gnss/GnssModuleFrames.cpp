@@ -21,6 +21,7 @@
 #include "demux/decoders/Rtcm3.hpp"
 #include "demux/decoders/Ubx.hpp"
 #include "demux/decoders/UnicoreHash.hpp"
+#include "demux/decoders/UnicoreBin.hpp"
 #include "fw/Status.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
@@ -38,6 +39,12 @@ using detail::rejectCauseName;
 using detail::traceGnssSub;
 
 namespace {
+
+constexpr std::array kMeasuredDecoders{
+    &demux::nmea::kDecoder, &demux::unicore_hash::kDecoder, &demux::unicore_bin::kDecoder,
+    &demux::ubx::kDecoder,  &demux::rtcm3::kDecoder,        &::gnss::bestpos::kDecoder,
+};
+static_assert(kMeasuredDecoders.size() == GnssDemuxMeasurement::kDecoderCount);
 
 constexpr size_t kNmeaOverhead = 6U; // '$' + "*hh\r\n"
 
@@ -75,6 +82,14 @@ void GnssModule::DemuxSink::onFrame(const demux::Decoder &decoder, uint8_t /*ind
                                     std::span<const uint8_t> frame) noexcept
 {
     if (owner_ != nullptr) {
+        for (size_t i = 0U; i < kMeasuredDecoders.size(); ++i) {
+            if (kMeasuredDecoders[i] == &decoder) {
+                // 两个下标表同序，分流帧长不超过工作区的 4096 B。
+                owner_->demux_measurement_.recordFrame(static_cast<GnssDecoderKind>(i),
+                                                       static_cast<uint32_t>(frame.size()));
+                break;
+            }
+        }
         owner_->handleFrame(decoder, frame);
     }
 }

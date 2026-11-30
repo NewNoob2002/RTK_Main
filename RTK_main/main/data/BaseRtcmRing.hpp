@@ -49,6 +49,8 @@ public:
         }
         const size_t need = kLenHeaderBytes + frame.size();
         const fw::LockGuard guard(lock_);
+        // 输入已验证为 <=1029 B。满时也保留待送帧的长度。
+        maxFrame_ = std::max(maxFrame_, static_cast<uint16_t>(frame.size()));
         if ((kCap - used_) < need) {
             ++dropFrames_;
             return false;
@@ -59,6 +61,8 @@ public:
         writeLocked(hdr);
         writeLocked(frame);
         used_ += need;
+        // 使用量至多 4096 B，转换无损。
+        hwm_ = std::max(hwm_, static_cast<uint16_t>(used_));
         return true;
     }
 
@@ -115,6 +119,28 @@ public:
         return dropFrames_;
     }
 
+    struct Peaks {
+        uint16_t hwm = 0U;
+        uint16_t maxFrame = 0U;
+        uint32_t drops = 0U;
+    };
+
+    /** @brief 复制基站环诊断窗口。 @retval 当前峰值及满丢。 @note 任务安全，非 ISR。 */
+    [[nodiscard]] Peaks peaks() const noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        return {hwm_, maxFrame_, dropFrames_ - dropBaseline_};
+    }
+
+    /** @brief 清除基站环诊断窗口。 @note 任务安全，非 ISR。 */
+    void resetPeaks() noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        hwm_ = 0U;
+        maxFrame_ = 0U;
+        dropBaseline_ = dropFrames_; // 现有链路统计继续读累计值。
+    }
+
 private:
     /**
      * @brief 在已持锁前提下用最多两段 std::memcpy 写入跨越环形边界的数据并前移写游标。
@@ -152,6 +178,9 @@ private:
     size_t tail_ = 0U;
     size_t used_ = 0U;
     uint32_t dropFrames_ = 0U;
+    uint32_t dropBaseline_ = 0U;
+    uint16_t hwm_ = 0U;
+    uint16_t maxFrame_ = 0U;
 };
 
 } // namespace app::data

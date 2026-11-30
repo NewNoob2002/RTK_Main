@@ -142,6 +142,22 @@ static bool spp_server_pick_locked(spp_server_submit_t *out, TickType_t now)
         candidate->users++;
         out->submitted = *out->item;
         s_spp.tx_stats.inflight++;
+        if (s_spp.tx_stats.inflight > s_spp.peaks.inflight_hwm) {
+            /* 最多四个描述符，转换为 uint8_t 无损。 */
+            s_spp.peaks.inflight_hwm = (uint8_t)s_spp.tx_stats.inflight;
+        }
+        uint8_t slot_count = 0U;
+        for (uint32_t i = 0U; i < SPP_SERVER_INFLIGHT_MAX; ++i) {
+            if (s_spp.inflight[i].active && s_spp.inflight[i].slot == idx) {
+                ++slot_count;
+            }
+        }
+        if (slot_count > s_spp.peaks.slot_inflight_hwm[idx]) {
+            s_spp.peaks.slot_inflight_hwm[idx] = slot_count;
+        }
+        if (len > s_spp.peaks.merge_max) {
+            s_spp.peaks.merge_max = (uint16_t)len; /* len 不超过 1024 B 的 merge 容量。 */
+        }
         s_spp.tx_cursor = (idx + 1U) % SPP_SERVER_MAX_SESSIONS; /* 余数<2 */
         out->session = candidate;
         return true;

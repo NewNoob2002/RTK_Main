@@ -246,9 +246,16 @@ public:
      */
     [[nodiscard]] std::array<GnssLatestSlotStats, kGnssAppMsgCount> snapshot() const noexcept;
 
+    /** @brief 复制缓存各类最大长度。 @retval 各类最大长度。 @note 任务安全，非 ISR。 */
+    [[nodiscard]] std::array<uint16_t, kGnssAppMsgCount> maxLengths() const noexcept;
+
+    /** @brief 清除缓存诊断峰值及超限计数。 @note 任务安全，非 ISR。 */
+    void resetPeaks() noexcept;
+
 private:
     fw::LockOps lock_{};
     std::span<uint8_t> buf_{};
+    std::array<uint16_t, kGnssAppMsgCount> max_lengths_{};
     std::array<uint16_t, kGnssAppMsgCount> lengths_{};
     std::array<uint32_t, kGnssAppMsgCount> updates_{};
     std::array<uint32_t, kGnssAppMsgCount> oversize_drops_{};
