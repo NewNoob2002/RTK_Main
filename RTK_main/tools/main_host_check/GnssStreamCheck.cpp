@@ -239,7 +239,7 @@ void stepLink(uint32_t stepMs = 20U) noexcept
  *  @param whitelistAlarm: 是否将 kAlarmAddr 预置到白名单。
  *  @param detectedModel: 链路初始化前已探测到的型号。 */
 void initTestApp(bool whitelistAlarm,
-                 ::gnss::Model detectedModel = ::gnss::Model::kUnknown) noexcept
+                 ::gnss::Model detectedModel = ::gnss::Model::kCm680) noexcept
 {
     resetFakeSpp();
     auto &ctx = app::appContext();
@@ -256,7 +256,7 @@ void initTestApp(bool whitelistAlarm,
     app::GnssStatus gnss{};
     gnss.enabled = true;
     gnss.state = ::gnss::State::kRunning;
-    gnss.model = ::gnss::Model::kCm680;
+    gnss.model = detectedModel;
     gnss.supportedMask = 0x7fU;
     gnss.appliedMask = gnss.supportedMask;
     gnss.rxPeriodMs.fill(1000U);
@@ -270,9 +270,6 @@ void initTestApp(bool whitelistAlarm,
     }
     ctx.data.linkStatus.write(link);
 
-    if (detectedModel != ::gnss::Model::kUnknown) {
-        ctx.data.gnssStatus.write({.model = detectedModel});
-    }
     CHECK(ctx.bt_link.init() == fw::Result::kOk);
 }
 
@@ -303,7 +300,7 @@ void expectDeviceInfoModel(size_t fromIdx, const std::array<uint8_t, 8> &expecte
 /** @brief 验证 0x01 在初始化及链路轮询后的 GNSS 型号。 */
 void testDeviceInfoGnssModel() noexcept
 {
-    initTestApp(false);
+    initTestApp(false, ::gnss::Model::kUnknown);
     pushOpen(1U, kPhoneAddr);
     pushFrame(1U, kDevInfo, proto::sender::kApp, proto::msg_type::kQuery, 0);
     stepLink();
