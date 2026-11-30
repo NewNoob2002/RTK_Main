@@ -404,6 +404,9 @@ private:
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
      */
     void syncStream() noexcept;
+#if RTK_GNSS_ENABLED
+    [[nodiscard]] bool streamNeedsSync() const noexcept;
+#endif
     /**
      * @brief 发布链路、会话、报警与统计快照（每轮一次，顺序固定）
      * @param nowMs: 本次快照时间
@@ -490,6 +493,8 @@ private:
     static core::DispatchResult onSatsRequest(void *context, const proto::FrameView &frame,
                                               uint32_t nowMs, core::Reply &reply) noexcept;
     static void onGnssReady(void *context) noexcept;
+    static void copyGnssChunk(const fw::FanoutView &view, std::span<uint8_t> dst,
+                              size_t offset) noexcept;
     static size_t onPhonePull(void *context, uint8_t *dst, size_t cap) noexcept;
     /**
      * @brief 读取一次 GNSS 最新语句查询
@@ -577,6 +582,9 @@ private:
     uint8_t gnss_reader_id_ = 0U;
     bool gnss_reader_attached_ = false;
     core::SessionHandle phone_session_handle_ = 0U;
+    uint32_t phone_session_epoch_ = 0U;
+    uint32_t stream_session_epoch_ = 0U;
+    bool stream_lifecycle_changed_ = false;
     bool gnss_default_push_ = false;
     bool gnss_explicit_sub_ = false;
     bool gnss_supported_known_ = false;

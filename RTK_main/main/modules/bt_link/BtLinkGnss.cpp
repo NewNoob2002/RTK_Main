@@ -95,7 +95,6 @@ void BtLinkModule::syncGnssInfo(uint32_t nowMs) noexcept
         deviceInfo.gnssRunning = gnssSt.enabled && (gnssSt.state == ::gnss::State::kRunning);
         if (gnssSt.model != ::gnss::Model::kUnknown) {
             deviceInfo.board.assign(::gnss::modelName(gnssSt.model));
-            gnss_supported_known_ = true;
         }
         if (gnssSt.fwVersion[0] != '\0') {
             deviceInfo.boardFw.assign(std::string_view{gnssSt.fwVersion.data()});
@@ -118,6 +117,11 @@ void BtLinkModule::syncGnssInfo(uint32_t nowMs) noexcept
 /** @brief 同步已应用的输出周期及 App 能力。仅 kLink。 @param gnssSt: 靠近当前的 GNSS 状态。 */
 void BtLinkModule::syncGnssOutput(const GnssStatus &gnssSt) noexcept
 {
+    if (gnssSt.state != ::gnss::State::kRunning) {
+        // kOutput 的 appliedMask 是本轮进行中的位图，沿用上一份完整计划。
+        return;
+    }
+    gnss_supported_known_ = gnssSt.model != ::gnss::Model::kUnknown;
     constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(::gnss::OutputMsg::kGsv);
     gnss_supported_mask_ = gnssSt.appliedMask & gnssSt.supportedMask & kGsvBit;
     for (size_t i = 0U; i < gnssSt.rxPeriodMs.size(); ++i) {
@@ -157,7 +161,7 @@ void BtLinkModule::applyGnssStreamMask() noexcept
         }
     }
     ctx().data.gnssAppSub.setSubscription(effectiveMask, periodsMs);
-    if (gnss_reader_attached_ && stream_handle_ == phone_session_handle_) {
+    if (gnss_reader_attached_ && !streamNeedsSync()) {
         std::array<uint32_t, ::gnss::kOutputMsgCount> requested{};
         std::copy(periodsMs.begin(), periodsMs.end(), requested.begin());
         static_cast<void>(ctx().data.gnssAppRing.setMask(gnss_reader_id_, effectiveMask, requested,
@@ -176,6 +180,8 @@ void BtLinkModule::onPhoneSessionOpen(core::SessionHandle handle) noexcept
         resetGnssStreamSession();
     }
     phone_session_handle_ = handle;
+    ++phone_session_epoch_;
+    stream_lifecycle_changed_ = true;
     gnss_default_push_ = true;
     gnss_explicit_sub_ = false;
     applyGnssStreamMask();
@@ -243,6 +249,7 @@ void BtLinkModule::onGnssMask(void *ctx, uint32_t mask) noexcept
 void BtLinkModule::resetGnssStreamSession() noexcept
 {
     phone_session_handle_ = 0U;
+    stream_lifecycle_changed_ = true;
     gnss_default_push_ = false;
     gnss_explicit_sub_ = false;
     if (gnss_service_.has_value()) {
@@ -310,6 +317,24 @@ void BtLinkModule::onGnssReady(void *context) noexcept
     spp_server_pull_wake();
 }
 
+/** @brief 复制 GNSS 租约的指定块，必要时跨物理环尾。仅 worker。
+ * @param view: 仍受租约保护的记录。 @param dst: 目标块。 @param offset: 记录内偏移。 */
+void BtLinkModule::copyGnssChunk(const fw::FanoutView &view, std::span<uint8_t> dst,
+                                 size_t offset) noexcept
+{
+    if (offset < view.first.size()) {
+        const size_t first = std::min(dst.size(), view.first.size() - offset);
+        std::memcpy(dst.data(), view.first.subspan(offset, first).data(), first);
+        dst = dst.subspan(first);
+        offset = 0U;
+    } else {
+        offset -= view.first.size();
+    }
+    if (!dst.empty()) {
+        std::memcpy(dst.data(), view.second.subspan(offset, dst.size()).data(), dst.size());
+    }
+}
+
 /** @brief 探测、复制或取消一条 PHONE 输出记录。仅 worker，非阻塞、非 ISR。
  * @param context: 生命周期由 set_pull 注册保护的链路模块。
  * @param dst: merge 缓冲，NULL 为探测或取消。 @param cap: 预算或本块长度。
@@ -343,7 +368,7 @@ size_t BtLinkModule::onPhonePull(void *context, uint8_t *dst, size_t cap) noexce
         if (!fw::isOk(result)) {
             return 0U;
         }
-        total = view.first.size();
+        total = view.first.size() + view.second.size();
         if (total > cap) {
             static_cast<void>(data.gnssAppRing.cancel(view.lease));
             view = {};
@@ -364,7 +389,7 @@ size_t BtLinkModule::onPhonePull(void *context, uint8_t *dst, size_t cap) noexce
         }
         return cap;
     }
-    std::memcpy(dst, view.first.subspan(offset, cap).data(), cap);
+    copyGnssChunk(view, {dst, cap}, offset);
     offset += cap;
     if (offset == total) {
         static_cast<void>(data.gnssAppRing.commit(view.lease, rtos::nowMs()));

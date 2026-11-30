@@ -116,7 +116,7 @@ void printGnssAppRing() noexcept
 {
     const auto &data = appContext().data;
     const auto rWr = data.gnssAppRing.typedWriterStats();
-    const auto rRd = data.gnssAppRing.typedReaderStats(0U);
+    const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
     const auto latest = data.gnssLatest.snapshot();
     cli::printKv("app_ring",

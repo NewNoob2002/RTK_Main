@@ -300,6 +300,7 @@ void testReaderInterval() noexcept
     CHECK(fw::isOk(ring.write(0U, kPayload)));
     CHECK(fw::isOk(ring.peek(id, view, kFirst)));
     CHECK(fw::isOk(ring.commit(view.lease, kFirst)));
+    CHECK(fw::isOk(ring.setMask(id, 3U, requested, module)));
     CHECK(fw::isOk(ring.write(0U, kPayload)));
     CHECK(ring.peek(id, view, kFirst + 249U) == fw::Result::kNotFound);
     CHECK(fw::isOk(ring.write(0U, kPayload)));
@@ -442,6 +443,8 @@ void testGnssAppRingPriority() noexcept
         CHECK(fw::isOk(ring.commit(bigView.lease)));
         CHECK(ring.write(kGga, bigBuf) == fw::Result::kInvalidArg);
         CHECK(ring.typedWriterStats().oversizeDrop == 1U);
+        ring.resetPeaks();
+        CHECK(ring.typedWriterStats().oversizeDrop == 1U && ring.peaks().oversize[kGga] == 0U);
 
         // 连续写入 40 组 (GGA/RMC/GST/GSA/GSV)，每条 80 B（每组 5*83=415 B，40 组约 16.6 KB >> 4 KB）。
         // 40 条 GGA 共 40*83=3320 B < 4096 B，应全部保留，剩余空间留给最新 RMC，GSV/GSA/GST 全被淘汰。
@@ -469,9 +472,10 @@ void testGnssAppRingPriority() noexcept
         uint8_t expectedGgaSeq = 0U;
         fw::FanoutView view{};
         while (fw::isOk(ring.peek(rid, view))) {
-            CHECK(view.first.size() == pkt.size());
+            CHECK(view.first.size() + view.second.size() == pkt.size());
             if (view.type == kGga) {
-                CHECK(view.first[1] == expectedGgaSeq);
+                const auto seq = view.first.size() > 1U ? view.first[1] : view.second[0];
+                CHECK(seq == expectedGgaSeq);
                 ++expectedGgaSeq;
                 ++ggaCount;
             } else if (view.type == kRmc) {
@@ -540,7 +544,7 @@ void testGnssAppRingPriority() noexcept
         CHECK(ring.peek(rid, emptyView) == fw::Result::kNotFound);
     }
 
-    // 3. 读侧 pin 保护：第一条被 pin 时，满环淘汰只作用于 pin 区之后，不破坏已 pin 字节。
+    // 3. 实际用满时，最老记录受租约保护，不能回收连续前缀。
     {
         std::array<uint8_t, 120U> smallStorage{};
         app::data::GnssAppRing ring{};
@@ -565,12 +569,85 @@ void testGnssAppRingPriority() noexcept
         CHECK(fw::isOk(ring.peek(rid, pinned)));
         CHECK((pinned.type == kGsv) && (pinned.first[0] == 0xAAU));
 
-        // 写入新 GGA：首条 GSV 被 pin 保护，只能淘汰第 2 条 GSV（0xBB），首条字节不受破坏。
+        // 没有可复用前缀时整条拒收，释放后可优先淘汰 GSV 并重试。
         rec.fill(0x55U);
-        CHECK(ring.write(kGga, rec) == fw::Result::kOk);
-        CHECK(ring.ggaDropCount() == 0U);
+        CHECK(ring.write(kGga, rec) == fw::Result::kNoSpace);
+        CHECK(ring.typedWriterStats().pinnedDrop == 1U);
         CHECK(pinned.first[0] == 0xAAU);
         CHECK(fw::isOk(ring.commit(pinned.lease)));
+        CHECK(ring.write(kGga, rec) == fw::Result::kOk);
+        CHECK(ring.ggaDropCount() == 1U);
+    }
+}
+
+/** @brief 尾部记录持租约时复用已消费前缀，并验证长度头和载荷回绕。 */
+void testPinDoesNotBlockWrap() noexcept
+{
+    app::data::GnssAppRing ring{};
+    std::array<uint8_t, 128U> storage{};
+    constexpr std::array<uint8_t, 96U> kPrefix{};
+    constexpr std::array<uint8_t, 25U> kHeld{0xabU};
+    constexpr std::array<uint8_t, 5U> kNext{1U, 2U, 3U, 4U, 5U};
+    uint8_t id = 0U;
+    fw::FanoutView view{};
+    CHECK(fw::isOk(ring.initTyped(storage, kPrefix.size(), {})));
+    CHECK(fw::isOk(ring.attach(1U, id)));
+    CHECK(fw::isOk(ring.write(0U, kPrefix)));
+    CHECK(fw::isOk(ring.peek(id, view)));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.write(0U, kHeld))); // head=127，下一条长度头跨环尾。
+    CHECK(fw::isOk(ring.peek(id, view)));
+    CHECK(fw::isOk(ring.write(0U, kNext)));
+    CHECK(std::ranges::equal(view.first, kHeld));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(fw::isOk(ring.peek(id, view)));
+    CHECK(std::ranges::equal(view.first, kNext));
+    CHECK(fw::isOk(ring.commit(view.lease)));
+    CHECK(ring.typedWriterStats().pinnedDrop == 0U && ring.ggaDropCount() == 0U);
+}
+
+/** @brief 旧 GGA 只拖慢落后者，快读者持有的视图和未读记录得到保留。 */
+void testSlowReaderGgaIsolation() noexcept
+{
+    constexpr uint8_t kGsv = static_cast<uint8_t>(gnss::OutputMsg::kGsv);
+    constexpr uint8_t kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
+    constexpr auto kMask = (1U << kGsv) | (1U << kGga);
+    constexpr std::array<uint8_t, 20U> kOld{1U};
+    constexpr std::array<uint8_t, 20U> kShared{2U};
+    constexpr std::array<uint8_t, 20U> kNew{3U};
+    constexpr std::array<uint8_t, 26U> kTooMuch{};
+    for (const auto incoming : {kGsv, kGga}) {
+        app::data::GnssAppRing ring{};
+        std::array<uint8_t, 46U> storage{};
+        uint8_t slow = 0U;
+        uint8_t fast = 0U;
+        fw::FanoutView view{};
+        CHECK(fw::isOk(ring.initTyped(storage, kTooMuch.size(), {})));
+        CHECK(fw::isOk(ring.attach(kMask, slow)));
+        CHECK(fw::isOk(ring.attach(kMask, fast)));
+        CHECK(fw::isOk(ring.write(kGga, kOld)));
+        CHECK(fw::isOk(ring.peek(fast, view)));
+        CHECK(fw::isOk(ring.commit(view.lease)));
+        CHECK(fw::isOk(ring.write(kGsv, kShared)));
+        CHECK(fw::isOk(ring.peek(fast, view)));
+        CHECK(ring.write(incoming, kTooMuch) == fw::Result::kNoSpace);
+        CHECK(ring.typedWriterStats().pinnedDrop == 0U);
+        CHECK(fw::isOk(ring.write(incoming, kNew)));
+        CHECK(std::ranges::equal(view.first, kShared));
+        CHECK(fw::isOk(ring.commit(view.lease)));
+        CHECK(fw::isOk(ring.peek(fast, view)));
+        CHECK(view.type == incoming && std::ranges::equal(view.first, kNew));
+        CHECK(fw::isOk(ring.commit(view.lease)));
+        CHECK(ring.typedReaderStats(fast).base.dropped == 0U);
+        CHECK(ring.typedReaderStats(slow).base.dropped == 1U);
+        CHECK(fw::isOk(ring.detach(slow)));
+        CHECK(ring.peaks().readers[slow].overwritten == 1U);
+        CHECK(fw::isOk(ring.attach(kMask, slow)));
+        CHECK(ring.peaks().readers[slow].overwritten == 1U);
+        ring.resetPeaks();
+        CHECK(ring.peaks().readers[slow].overwritten == 0U);
+        CHECK(ring.typedReaderStats(slow).base.dropped == 1U);
+        CHECK(ring.typedWriterStats().base.overwritten == 1U);
     }
 }
 
@@ -600,6 +677,8 @@ int main()
     testLatestCacheAndQueryCaps();
     testSubscriptionAndAppRing();
     testGnssAppRingPriority();
+    testPinDoesNotBlockWrap();
+    testSlowReaderGgaIsolation();
     testReaderInterval();
     testMultipleReaders();
     testConsoleRates();

@@ -22,6 +22,9 @@ void DataCenter::init() noexcept
 {
     /* 启动前初始化自旋锁，并将所有主题绑定到上下文持有的同一把锁。 */
     portMUX_INITIALIZE(&mux);
+#if RTK_GNSS_ENABLED
+    portMUX_INITIALIZE(&gnssRingMux);
+#endif
     const auto lock = rtos::spinLockOps(mux);
     linkStatus.bindLock(lock);
     linkStatus.write(LinkStatus{});
@@ -78,7 +81,7 @@ fw::Status DataCenter::initGnssBuffers(std::span<uint8_t> appRingBuf,
         (latestBuf.data() == nullptr) || (latestBuf.size() < kGnssLatestTotalBytes)) {
         return fw::Status::kInvalidArg;
     }
-    const auto lock = rtos::spinLockOps(mux);
+    const auto lock = rtos::spinLockOps(gnssRingMux);
     // App typed FanoutRing 最大载荷 = 容量 - 3 B 记录头（ADR-0011 §5.3）。
     if (gnssAppRing.initTyped(appRingBuf.first(kGnssAppRingBytes),
                               kGnssAppRingBytes - fw::kFanoutTypedHeaderBytes,

@@ -232,5 +232,8 @@ struct DataCenter {
 #endif
 
     portMUX_TYPE mux{};
+#if RTK_GNSS_ENABLED
+    portMUX_TYPE gnssRingMux{};
+#endif
 };
 } // namespace app::data

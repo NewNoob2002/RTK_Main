@@ -1119,6 +1119,9 @@ bool BtLinkModule::pollAndCheckReady(uint32_t nowMs) noexcept
         handleEvent(evt, nowMs);
     }
     bool ready = false;
+#if RTK_GNSS_ENABLED
+    ready = stream_lifecycle_changed_;
+#endif
     for (auto &entry : sessions_) {
         if (!entry.used) {
             continue;

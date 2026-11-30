@@ -151,6 +151,10 @@ void pushClose(uint32_t handle) noexcept
     spp_server_evt_t evt{};
     evt.type = SPP_SERVER_EVT_CLOSE;
     evt.handle = handle;
+    // 真实驱动在 kLink 消费 CLOSE 之前已摘掉旧 generation 的回调。
+    if (s_pull_handle == handle) {
+        s_pull = nullptr;
+    }
     pushEvent(evt);
 }
 
@@ -325,6 +329,30 @@ void testConnectImmediatePushAndReconnect() noexcept
                                        kGga.size()}) == fw::Result::kOk);
     stepLink();
     CHECK(countStreamTx(txReconnect, 2U) == 1U);
+}
+
+/** @brief CLOSE 和复用同句柄的 OPEN 一起被 wait 消费，须重绑并清旧队列。 */
+void testReconnectWithSameHandle() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    auto &data = app::appContext().data;
+    constexpr std::array<uint8_t, 3U> kOld{1U, 2U, 3U};
+    constexpr std::array<uint8_t, 4U> kNew{4U, 5U, 6U, 7U};
+    CHECK(fw::isOk(data.gnssAppRing.write(0U, kOld)));
+    CHECK(data.baseRtcmRing.push(kOld));
+    pushClose(1U);
+    pushOpen(1U, kPhoneAddr);
+    const size_t start = s_tx_count;
+    stepLink();
+    CHECK(s_tx_count == start);
+    CHECK(s_pull != nullptr && s_pull_handle == 1U);
+    CHECK(fw::isOk(data.gnssAppRing.write(0U, kNew)));
+    CHECK(stepWorker() == kNew.size());
+    CHECK(std::memcmp(s_tx_log[start].bytes.data(), kNew.data(), kNew.size()) == 0);
+    CHECK(data.baseRtcmRing.push(kOld));
+    CHECK(stepWorker() == kOld.size());
 }
 
 /** @brief 场景 2：Nav 首帧（sender==0x00）关闭默认直传，后续显式订阅正常生效。 */
@@ -605,10 +633,14 @@ void testChunkedPull() noexcept
     }
     auto &data = app::appContext().data;
     constexpr auto kGsv = static_cast<uint8_t>(gnss::OutputMsg::kGsv);
+    constexpr size_t kPrefixBytes = app::kGnssAppRingBytes - 10U;
+    std::array<uint8_t, kPrefixBytes> prefix{};
+    CHECK(fw::isOk(data.gnssAppRing.write(kGsv, prefix)));
+    CHECK(stepWorker() == prefix.size());
     CHECK(fw::isOk(data.gnssAppRing.write(kGsv, sentence)));
     const auto first = s_tx_count;
     CHECK(stepWorker(2U * SPP_SERVER_MERGE_CAPACITY) == 0U && s_tx_count == first);
-    CHECK(data.gnssAppRing.typedReaderStats(0U).base.records == 0U);
+    CHECK(data.gnssAppRing.typedReaderStats(0U).base.records == 1U);
     CHECK(stepWorker(3U * SPP_SERVER_MERGE_CAPACITY) == sentence.size());
     CHECK(s_tx_count == first + 3U);
     size_t offset = 0U;
@@ -648,6 +680,72 @@ void testAppliedOutputSubscription() noexcept
     CHECK(decodeReply(s_tx_log[start], parser, reply));
     CHECK(reply.payload.size() == 2U && reply.payload[0] == 2U && reply.payload[1] == 2U);
     CHECK((data.gnssAppSub.snapshot().activeMask & (1U << kSats)) == 0U);
+}
+
+/** @brief 重配期间沿用上一份模块周期，完成后才切到新掩码。 */
+void testOutputReconfiguration() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    auto &data = app::appContext().data;
+    auto status = data.gnssStatus.read();
+    const auto applied = status.appliedMask;
+    status.state = gnss::State::kOutput;
+    status.appliedMask = 0U;
+    status.rxPeriodMs[0] = 0U;
+    data.gnssStatus.write(status);
+    constexpr std::array<uint8_t, 2U> kGga{8U, 9U};
+    CHECK(fw::isOk(data.gnssAppRing.write(0U, kGga)));
+    const auto start = s_tx_count;
+    pushFrame(1U, 0x0004U, proto::sender::kPanel, proto::msg_type::kQuery, 2);
+    stepLink();
+    proto::FrameParser parser{};
+    proto::FrameView reply{};
+    CHECK(decodeReply(s_tx_log[start], parser, reply));
+    CHECK(reply.payload.size() == 2U && reply.payload[0] == 1U && reply.payload[1] == 1U);
+    CHECK(countStreamTx(start, 1U) == 1U);
+    CHECK(data.gnssAppSub.snapshot().activeMask == kDefaultNmeaMask);
+
+    status.state = gnss::State::kRunning;
+    status.appliedMask = applied;
+    ++status.outputSeq;
+    data.gnssStatus.write(status);
+    const auto finish = s_tx_count;
+    pushFrame(1U, 0x0004U, proto::sender::kPanel, proto::msg_type::kQuery, 2);
+    stepLink();
+    CHECK(decodeReply(s_tx_log[finish], parser, reply));
+    CHECK(reply.payload.size() == 2U && reply.payload[0] == 2U && reply.payload[1] == 2U);
+    CHECK(data.gnssAppSub.snapshot().activeMask == (kDefaultNmeaMask & ~1U));
+}
+
+/** @brief 基站最大 RTCM3 帧分成 1024 + 5 B，期间生产者可继续写入。 */
+void testBaseRtcmChunkedPull() noexcept
+{
+    initTestApp(false);
+    pushOpen(1U, kPhoneAddr);
+    stepLink();
+    auto &ring = app::appContext().data.baseRtcmRing;
+    std::array<uint8_t, app::data::BaseRtcmRing::kMaxFrameBytes> payload{};
+    payload.fill(0x42U);
+    constexpr std::array<uint8_t, 3U> kNext{0x63U, 0x73U, 0x83U};
+    CHECK(ring.push(payload));
+    CHECK(stepWorker(SPP_SERVER_MERGE_CAPACITY) == 0U);
+    CHECK(s_pull != nullptr);
+    if (s_pull == nullptr) {
+        return;
+    }
+    CHECK(s_pull(s_pull_ctx, nullptr, 2U * SPP_SERVER_MERGE_CAPACITY) == payload.size());
+    std::array<uint8_t, SPP_SERVER_MERGE_CAPACITY> first{};
+    CHECK(s_pull(s_pull_ctx, first.data(), first.size()) == first.size());
+    CHECK(ring.push(kNext));
+    auto tail = std::span{payload}.subspan(first.size());
+    std::array<uint8_t, 5U> last{};
+    CHECK(s_pull(s_pull_ctx, last.data(), last.size()) == tail.size());
+    CHECK(std::ranges::equal(first, std::span{payload}.first(first.size())));
+    CHECK(std::ranges::equal(last, tail));
+    CHECK(stepWorker() == kNext.size());
+    CHECK(ring.nextLength() == 0U);
 }
 
 /** @brief 验证 Nav 0x0A 的缺快照、长帧长度与 CRC，以及大 credit 恢复。 */
@@ -951,6 +1049,7 @@ esp_err_t nvs_store_erase_factory(void)
 int main()
 {
     testConnectImmediatePushAndReconnect();
+    testReconnectWithSameHandle();
     testNavFirstFrameDisablesDefaultPush();
     testSurveyIntervalZeroKeepsDefaultPush();
     testAlarmNoPushAndSupportedMaskIntersection();
@@ -958,6 +1057,8 @@ int main()
     testNavGstSubscription();
     testChunkedPull();
     testAppliedOutputSubscription();
+    testOutputReconfiguration();
+    testBaseRtcmChunkedPull();
     testNavGsvQuery();
     if (s_failures != 0) {
         std::fprintf(stderr, "GnssStreamCheck: %d failure(s)\n", s_failures);

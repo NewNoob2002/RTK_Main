@@ -13,6 +13,7 @@ namespace fw {
 
 template <size_t Types, class Policy> class PriorityFanoutRing {
     static_assert(Types <= std::numeric_limits<FanoutMask>::digits);
+    static_assert(Policy::kProtectedType < Types);
     static constexpr size_t kHeaderBytes = kFanoutTypedHeaderBytes;
 
 public:
@@ -50,7 +51,7 @@ public:
             return Result::kInvalidState;
         }
         if (maxRecord == 0U || maxRecord > UINT16_MAX ||
-            storage.size() < maxRecord + kHeaderBytes ||
+            storage.size() < maxRecord + kHeaderBytes || storage.size() > SIZE_MAX / 2U ||
             ((lock.lock == nullptr) != (lock.unlock == nullptr))) {
             return Result::kInvalidArg;
         }
@@ -74,10 +75,13 @@ public:
         for (size_t i = 0; i < readers_.size(); ++i) {
             auto &reader = readers_[i];
             if (!reader.attached && reader.generation != UINT32_MAX) {
-                const auto generation = reader.generation + 1U;
-                reader = {};
+                // 槽的统计已在 detach 时冻结，复用时只清会话状态。
+                reader.periodMs.fill(0U);
+                reader.armed = 0U;
+                reader.serial = 0U;
+                reader.retry = false;
                 reader.attached = true;
-                reader.generation = generation;
+                ++reader.generation;
                 reader.tail = head_;
                 reader.mask = mask;
                 reader.notify = notify;
@@ -102,6 +106,7 @@ public:
         if (reader.pinned) {
             return Result::kBusy;
         }
+        // 读者统计留在槽内，断线及槽复用均不会抹去当期证据。
         reader.attached = false;
         return Result::kOk;
     }
@@ -125,7 +130,7 @@ public:
             if (!reader.pinned) {
                 reader.tail = head_;
             }
-            reader.armed = 0;
+            reader.armed &= mask;
         }
         for (size_t i = 0; i < Types; ++i) {
             const auto ps = requested[i];
@@ -148,53 +153,21 @@ public:
         if (storage_.empty()) {
             return Result::kInvalidState;
         }
-        struct Notification {
-            Notify fn = nullptr;
-            void *ctx = nullptr;
-        };
-        std::array<Notification, kFanoutMaxReaders> notifications{};
-        {
-            const LockGuard guard(lock_);
-            if (type >= Types || payload.empty() || payload.size() > max_record_) {
-                ++writer_.base.rejected;
-                if (type < Types && payload.size() > max_record_) {
-                    ++writer_.oversizeDrop;
-                    ++oversize_[type];
-                }
-                return Result::kInvalidArg;
-            }
-            const auto bit = FanoutMask{1U} << type;
-            bool subscribed = false;
-            for (size_t i = 0; i < readers_.size(); ++i) {
-                const auto &reader = readers_[i];
-                if (reader.attached && (reader.mask & bit) != 0U) {
-                    subscribed = true;
-                    notifications[i] = {reader.notify, reader.ctx};
-                }
-            }
-            if (!subscribed) {
-                ++writer_.noSubscriber;
-                return Result::kOk;
-            }
-            // initTyped 已限制长度字段为 16 位。
-            const auto len = static_cast<uint16_t>(payload.size());
-            max_record_by_type_[type] = std::max(max_record_by_type_[type], len);
-            const size_t need = kHeaderBytes + len;
-            if (storage_.size() - head_ < need && !makeSpace(type, need)) {
-                ++full_;
-                if (type == Policy::kProtectedType) {
-                    ++protected_drops_;
-                }
-                return Result::kNoSpace;
-            }
-            append(type, payload);
+        if (!validWrite(type, payload.size())) {
+            return Result::kInvalidArg;
         }
-        for (const auto &notify : notifications) {
-            if (notify.fn != nullptr) {
-                notify.fn(notify.ctx);
-            }
+        const auto bit = FanoutMask{1U} << type;
+        if (!hasSubscriber(bit)) {
+            return Result::kOk;
         }
-        return Result::kOk;
+        const size_t need = kHeaderBytes + payload.size();
+        auto space = planSpace(type, need);
+        if (space.result == Result::kOk) {
+            trimPrefix(space);
+            writeRecord(type, payload);
+        }
+        publishWrite(space, type, payload.size());
+        return space.result == Result::kBusy ? Result::kNoSpace : space.result;
     }
 
     /** @brief 租借下一条匹配的记录。每读者仅一个消费任务。
@@ -207,25 +180,33 @@ public:
                               std::span<uint32_t> skippedByType = {}) noexcept
     {
         view = {};
-        const LockGuard guard(lock_);
-        if (id >= readers_.size() || !readers_[id].attached) {
-            return Result::kInvalidArg;
-        }
-        auto &reader = readers_[id];
-        if (reader.pinned) {
-            return Result::kBusy;
-        }
-        while (reader.tail < head_) {
+        // 每次取锁只读一条记录头，且每轮最多扫描一环。
+        for (size_t budget = storage_.size() / (kHeaderBytes + 1U); budget != 0U; --budget) {
+            const LockGuard guard(lock_);
+            if (id >= readers_.size() || !readers_[id].attached) {
+                return Result::kInvalidArg;
+            }
+            auto &reader = readers_[id];
+            if (reader.pinned) {
+                return Result::kBusy;
+            }
+            if (editing_ && reader.tail == edit_begin_) {
+                reader.retry = true;
+                return Result::kBusy;
+            }
+            if (reader.tail == head_) {
+                break;
+            }
             const auto type = typeAt(reader.tail);
             const auto bit = FanoutMask{1U} << type;
             if ((reader.mask & bit) == 0U) {
-                reader.tail += totalAt(reader.tail);
+                reader.tail = advance(reader.tail, totalAt(reader.tail));
                 ++reader.filtered;
                 continue;
             }
             if ((blocked & bit) != 0U || ((reader.armed & bit) != 0U &&
                                           nowMs - reader.lastMs[type] < reader.periodMs[type])) {
-                reader.tail += totalAt(reader.tail);
+                reader.tail = advance(reader.tail, totalAt(reader.tail));
                 ++reader.skipped;
                 if (type < skippedByType.size()) {
                     ++skippedByType[type];
@@ -236,10 +217,10 @@ public:
                 return Result::kInvalidState;
             }
             reader.pinned = true;
-            view = {{reader.generation, ++reader.serial, id},
-                    type,
-                    storage_.subspan(reader.tail + kHeaderBytes, lengthAt(reader.tail)),
-                    {}};
+            const auto payload = advance(reader.tail, kHeaderBytes);
+            const auto len = lengthAt(reader.tail);
+            view = {{reader.generation, ++reader.serial, id}, type, segment(payload, len), {}};
+            view.second = storage_.first(len - view.first.size());
             return Result::kOk;
         }
         return Result::kNotFound;
@@ -270,11 +251,26 @@ public:
     [[nodiscard]] FanoutTypedReaderStats typedReaderStats(uint8_t id) const noexcept
     {
         const LockGuard guard(lock_);
-        if (id >= readers_.size() || !readers_[id].attached) {
+        if (id >= readers_.size()) {
             return {};
         }
         const auto &reader = readers_[id];
         return {reader.stats, reader.filtered, reader.pinnedDrop};
+    }
+
+    /** @brief 汇总各读者槽累计统计，含已退役会话。任务安全。 @retval 读者累计统计。 */
+    [[nodiscard]] FanoutTypedReaderStats readerTotals() const noexcept
+    {
+        const LockGuard guard(lock_);
+        FanoutTypedReaderStats result{};
+        for (const auto &r : readers_) {
+            result.base.records += r.stats.records;
+            result.base.bytes += r.stats.bytes;
+            result.base.dropped += r.stats.dropped;
+            result.filtered += r.filtered;
+            result.pinnedDrop += r.pinnedDrop;
+        }
+        return result;
     }
 
     /** @brief 读取最高优先级类型的累计丢弃数。任务安全。 @retval 丢弃数。 */
@@ -288,11 +284,15 @@ public:
     [[nodiscard]] Peaks peaks() const noexcept
     {
         const LockGuard guard(lock_);
-        Peaks result{max_record_by_type_,      oversize_, writer_.highWaterBytes,
-                     writer_.base.overwritten, full_,     {}};
+        Peaks result{max_record_by_type_,
+                     oversize_,
+                     window_hwm_,
+                     writer_.base.overwritten - overwritten_base_,
+                     full_,
+                     {}};
         for (size_t i = 0; i < readers_.size(); ++i) {
             const auto &r = readers_[i];
-            result.readers[i] = {r.attached ? head_ - r.tail : 0U, r.hwm,
+            result.readers[i] = {r.attached ? distance(head_, r.tail) : 0U, r.hwm,
                                  r.stats.dropped - r.droppedBase, r.skipped - r.skippedBase,
                                  r.attached};
         }
@@ -305,15 +305,14 @@ public:
         const LockGuard guard(lock_);
         max_record_by_type_.fill(0);
         oversize_.fill(0);
-        writer_.oversizeDrop = 0;
-        writer_.base.overwritten = 0;
-        writer_.highWaterBytes = 0;
+        overwritten_base_ = writer_.base.overwritten;
+        window_hwm_ = 0;
         full_ = 0;
         for (auto &r : readers_) {
-            r.hwm = r.attached ? head_ - r.tail : 0U;
+            r.hwm = r.attached ? distance(head_, r.tail) : 0U;
             r.droppedBase = r.stats.dropped;
             r.skippedBase = r.skipped;
-            writer_.highWaterBytes = std::max(writer_.highWaterBytes, r.hwm);
+            window_hwm_ = std::max(window_hwm_, r.hwm);
         }
     }
 
@@ -338,159 +337,338 @@ private:
         bool attached = false;
         bool pinned = false;
         bool flush = false;
+        bool retry = false;
     };
 
-    /** @brief 读取长度头。调用者持锁。 @param pos: 记录偏移。 @retval 负载字节数。 */
+    struct Space {
+        size_t start = 0;
+        size_t end = 0;
+        size_t deficit = 0;
+        size_t removed = 0;
+        uint8_t cutoff = 0;
+        size_t cutoffBytes = 0;
+        std::array<uint32_t, Types> dropped{};
+        Result result = Result::kOk;
+        bool pinned = false;
+        bool hasFaster = false;
+    };
+
+    /** @brief 在两倍环长的逻辑坐标内前进。 @param pos: 原位置。
+     * @param bytes: 字节数，至多一环。 @retval 新位置。 */
+    [[nodiscard]] size_t advance(size_t pos, size_t bytes) const noexcept
+    {
+        const size_t limit = 2U * storage_.size();
+        const size_t room = limit - pos;
+        return bytes < room ? pos + bytes : bytes - room;
+    }
+
+    /** @brief 计算不足一圈或整圈的逻辑距离。 @param end: 终点。
+     * @param start: 起点。 @retval 字节距离。 */
+    [[nodiscard]] size_t distance(size_t end, size_t start) const noexcept
+    {
+        return end >= start ? end - start : 2U * storage_.size() - (start - end);
+    }
+
+    /** @brief 转为物理下标。 @param pos: 环逻辑位置。 @retval 存储下标。 */
+    [[nodiscard]] size_t index(size_t pos) const noexcept
+    {
+        return pos < storage_.size() ? pos : pos - storage_.size();
+    }
+
+    /** @brief 返回从该位置起的第一段连续存储。 @param pos: 逻辑位置。
+     * @param len: 字节预算。 @retval 连续段。 */
+    [[nodiscard]] std::span<uint8_t> segment(size_t pos, size_t len) const noexcept
+    {
+        const auto suffix = storage_.subspan(index(pos));
+        return suffix.first(std::min(len, suffix.size()));
+    }
+
+    /** @brief 读取已发布的长度头。 @param pos: 记录偏移。 @retval 负载字节数。 */
     [[nodiscard]] size_t lengthAt(size_t pos) const noexcept
     {
-        return size_t{storage_[pos]} | (size_t{storage_[pos + 1U]} << 8U);
+        return size_t{storage_[index(pos)]} | (size_t{storage_[index(advance(pos, 1U))]} << 8U);
     }
 
-    /** @brief 读取类型头。调用者持锁。 @param pos: 记录偏移。 @retval 类型。 */
+    /** @brief 读取已发布的类型头。 @param pos: 记录偏移。 @retval 类型。 */
     [[nodiscard]] uint8_t typeAt(size_t pos) const noexcept
     {
-        return storage_[pos + kFanoutHeaderBytes];
+        return storage_[index(advance(pos, kFanoutHeaderBytes))];
     }
 
-    /** @brief 读取记录大小。调用者持锁。 @param pos: 记录偏移。 @retval 含头字节数。 */
+    /** @brief 读取记录大小。 @param pos: 记录偏移。 @retval 含头字节数。 */
     [[nodiscard]] size_t totalAt(size_t pos) const noexcept
     {
         return kHeaderBytes + lengthAt(pos);
     }
 
-    /** @brief 移动负载并更新读者边界。调用者持锁，移动区间后无 pin。
-     * @param pos: 空洞起始位置。 @param bytes: 要回收的字节数。 */
-    void reclaim(size_t pos, size_t bytes) noexcept
+    /** @brief 校验写入并统计超限。仅写者。 @param type: 类型。
+     * @param len: 负载长度。 @retval 是否有效。 */
+    [[nodiscard]] bool validWrite(uint8_t type, size_t len) noexcept
     {
-        std::memmove(storage_.subspan(pos).data(), storage_.subspan(pos + bytes).data(),
-                     head_ - pos - bytes);
-        head_ -= bytes;
-        for (auto &r : readers_) {
-            if (r.attached && r.tail > pos) {
-                r.tail -= bytes;
-            }
-        }
-    }
-
-    /** @brief 回收已读前缀，必要时按类型优先级淘汰。调用者持锁。
-     * @param type: 新记录类型。 @param need: 新记录含头字节数。 @retval 是否腾出空间。 */
-    [[nodiscard]] bool makeSpace(uint8_t type, size_t need) noexcept
-    {
-        size_t oldest = head_;
-        size_t afterPins = 0;
-        for (const auto &r : readers_) {
-            if (r.attached) {
-                oldest = std::min(oldest, r.tail);
-                if (r.pinned) {
-                    afterPins = std::max(afterPins, r.tail + totalAt(r.tail));
-                }
-            }
-        }
-        if (afterPins == 0U && oldest != 0U) {
-            reclaim(0U, oldest);
-            oldest = 0U;
-        }
-        const size_t start = std::max(oldest, afterPins);
-        size_t limit = start;
-        const auto priority = Policy::priority(type);
-        const bool preserveProtected =
-            type == Policy::kProtectedType && priority != 0U &&
-            // 此处分支已确认优先级大于零，减一后仍在 uint8_t 范围内。
-            findReclaimLimit(start, need, static_cast<uint8_t>(priority - 1U), limit);
-        if (!preserveProtected && !findReclaimLimit(start, need, priority, limit)) {
-            if (afterPins != 0U) {
-                ++writer_.pinnedDrop;
-                for (auto &r : readers_) {
-                    if (r.pinned) {
-                        ++r.pinnedDrop;
-                    }
-                }
+        const LockGuard guard(lock_);
+        if (type >= Types || len == 0U || len > max_record_) {
+            ++writer_.base.rejected;
+            if (type < Types && len > max_record_) {
+                ++writer_.oversizeDrop;
+                ++oversize_[type];
             }
             return false;
         }
-        evictUntilFit(start, limit, need);
+        // initTyped 限制记录长度为 16 位。
+        max_record_by_type_[type] = std::max(max_record_by_type_[type], static_cast<uint16_t>(len));
         return true;
     }
 
-    /** @brief 找到能容纳新记录的最小读者区间。调用者持锁。
-     * @param start: 可淘汰区间起点。 @param need: 新记录含头字节数。
-     * @param maxPriority: 可淘汰的最高优先级。 @param limit: 成功时返回区间终点。
-     * @retval 是否存在足够空间。 */
-    [[nodiscard]] bool findReclaimLimit(size_t start, size_t need, uint8_t maxPriority,
-                                        size_t &limit) const noexcept
+    /** @brief 检查是否需要写入本类型。仅写者。 @param bit: 类型位。
+     * @retval 是否有订阅者。 */
+    [[nodiscard]] bool hasSubscriber(FanoutMask bit) noexcept
     {
-        size_t available = storage_.size() - head_;
-        limit = start;
-        // 先只考虑最落后读者看得到的前缀。空间不足时才扩大到下一组读者。
-        while (limit < head_ && available < need) {
-            size_t next = head_;
-            for (const auto &r : readers_) {
-                if (r.attached && r.tail > limit) {
-                    next = std::min(next, r.tail);
-                }
+        const LockGuard guard(lock_);
+        for (const auto &r : readers_) {
+            if (r.attached && (r.mask & bit) != 0U) {
+                return true;
             }
-            for (size_t pos = limit; pos < next; pos += totalAt(pos)) {
-                if (Policy::priority(typeAt(pos)) <= maxPriority) {
-                    available += totalAt(pos);
-                }
-            }
-            limit = next;
         }
-        return available >= need;
+        ++writer_.noSubscriber;
+        return false;
     }
 
-    /** @brief 按保留优先级回收记录并更新受影响读者的边界。调用者持锁。
-     * @param start: 已验证可回收区间的起点。 @param limit: 区间终点。
-     * @param need: 新记录含头字节数。 */
-    void evictUntilFit(size_t start, size_t limit, size_t need) noexcept
+    /** @brief 划出最慢读者的独占前缀，临时禁止该组借出新视图。仅写者。
+     * @param need: 新记录总字节数。 @retval 写入预留描述。 */
+    [[nodiscard]] Space reserve(size_t need) noexcept
     {
-        while (storage_.size() - head_ < need) {
-            size_t victim = start;
-            for (size_t pos = start; pos < limit; pos += totalAt(pos)) {
-                if (Policy::priority(typeAt(pos)) < Policy::priority(typeAt(victim))) {
-                    victim = pos;
-                }
+        const LockGuard guard(lock_);
+        Space space{};
+        size_t oldest = 0U;
+        size_t next = 0U;
+        for (const auto &r : readers_) {
+            if (!r.attached) {
+                continue;
             }
-            const auto victimType = typeAt(victim);
-            const auto bit = FanoutMask{1U} << victimType;
-            for (auto &r : readers_) {
-                if (r.attached && r.tail <= victim && (r.mask & bit) != 0U) {
-                    ++r.stats.dropped;
-                }
+            const size_t lag = distance(head_, r.tail);
+            if (lag > oldest) {
+                next = oldest;
+                oldest = lag;
+                space.start = r.tail;
+                space.pinned = r.pinned;
+            } else if (lag == oldest) {
+                space.pinned |= r.pinned;
+            } else {
+                next = std::max(next, lag);
             }
-            ++writer_.base.overwritten;
-            if (victimType == Policy::kProtectedType) {
-                ++protected_drops_;
+        }
+        const size_t free = storage_.size() - oldest;
+        if (need <= free) {
+            return {};
+        }
+
+        space.deficit = need - free;
+        space.end = advance(space.start, oldest - next);
+        // 即使更快的读者已追平，仍要允许淘汰慢读者私有的旧 GGA。
+        space.hasFaster = std::ranges::any_of(
+            readers_, [&](const Reader &r) { return r.attached && r.tail != space.start; });
+        editing_ = !space.pinned;
+        edit_begin_ = space.start;
+        return space;
+    }
+
+    /** @brief 计算能满足空间的最低淘汰优先级，扫描仅在锁外进行。仅写者。
+     * @param type: 新记录类型。 @param need: 新记录总字节数。 @retval 回收计划。 */
+    [[nodiscard]] Space planSpace(uint8_t type, size_t need) noexcept
+    {
+        auto space = reserve(need);
+        if (space.deficit == 0U) {
+            return space;
+        }
+        // 有快读者时可淘汰慢读者的旧 GGA。单组时仍保护高于新记录的类型。
+        const auto allowed = space.hasFaster ? UINT8_MAX : Policy::priority(type);
+        std::array<size_t, Types> bytes{};
+        for (size_t pos = space.start; pos != space.end; pos = advance(pos, totalAt(pos))) {
+            bytes[typeAt(pos)] += totalAt(pos);
+        }
+        space.result = Result::kNoSpace;
+        for (size_t i = 0; i < Types; ++i) {
+            if (bytes[i] == 0U || Policy::priority(static_cast<uint8_t>(i)) > allowed) {
+                continue;
             }
-            const size_t bytes = totalAt(victim);
-            reclaim(victim, bytes);
-            limit -= bytes;
+            const auto cutoff = Policy::priority(static_cast<uint8_t>(i));
+            size_t lower = 0;
+            size_t equal = 0;
+            for (size_t j = 0; j < Types; ++j) {
+                const auto priority = Policy::priority(static_cast<uint8_t>(j));
+                lower += priority < cutoff ? bytes[j] : 0U;
+                equal += priority == cutoff ? bytes[j] : 0U;
+            }
+            if (lower < space.deficit && lower + equal >= space.deficit) {
+                space.cutoff = cutoff;
+                space.cutoffBytes = space.deficit - lower;
+                space.result = space.pinned ? Result::kBusy : Result::kOk;
+                break;
+            }
+        }
+        return space;
+    }
+
+    /** @brief 同一逻辑区间内向前或向后搬移。调用者保证未借出任何重叠字节。
+     * @param dst: 逻辑目标。 @param src: 逻辑来源。 @param len: 字节数。
+     * @param backwards: 向更晚位置重叠移动时为 true。 */
+    void moveBytes(size_t dst, size_t src, size_t len, bool backwards) noexcept
+    {
+        if (backwards) {
+            while (len != 0U) {
+                const size_t dstEnd = index(advance(dst, len - 1U)) + 1U;
+                const size_t srcEnd = index(advance(src, len - 1U)) + 1U;
+                const size_t chunk = std::min({len, dstEnd, srcEnd});
+                std::memmove(storage_.subspan(dstEnd - chunk).data(),
+                             storage_.subspan(srcEnd - chunk).data(), chunk);
+                len -= chunk;
+            }
+        } else {
+            for (size_t offset = 0U; offset < len;) {
+                const auto to = segment(advance(dst, offset), len - offset);
+                const auto from = segment(advance(src, offset), len - offset);
+                const size_t chunk = std::min(to.size(), from.size());
+                std::memmove(to.data(), from.data(), chunk);
+                offset += chunk;
+            }
         }
     }
 
-    /** @brief 发布整条记录并更新使用量。调用者持锁。
-     * @param type: 记录类型。 @param payload: 已校验的外部负载。 */
-    void append(uint8_t type, std::span<const uint8_t> payload) noexcept
+    /** @brief 锁外压实最慢组的保留记录，使末端边界和快读者视图保持原位置。仅写者。
+     * @param space: 写入预留及淘汰统计。 */
+    void trimPrefix(Space &space) noexcept
+    {
+        if (space.deficit == 0U) {
+            return;
+        }
+        size_t kept = 0;
+        for (size_t pos = space.start; pos != space.end;) {
+            const auto len = totalAt(pos);
+            const auto type = typeAt(pos);
+            const auto priority = Policy::priority(type);
+            if (priority < space.cutoff || (priority == space.cutoff && space.cutoffBytes != 0U)) {
+                if (priority == space.cutoff) {
+                    space.cutoffBytes -= std::min(space.cutoffBytes, len);
+                }
+                space.removed += len;
+                ++space.dropped[type];
+            } else {
+                if (space.removed != 0U) {
+                    moveBytes(advance(space.start, kept), pos, len, false);
+                }
+                kept += len;
+            }
+            pos = advance(pos, len);
+        }
+        moveBytes(advance(space.start, space.removed), space.start, kept, true);
+    }
+
+    /** @brief 复制未发布的新记录。仅写者，锁外。 @param type: 类型。
+     * @param payload: 外部负载。 */
+    void writeRecord(uint8_t type, std::span<const uint8_t> payload) noexcept
     {
         const size_t len = payload.size();
-        // 写者验证过 len，上下字节各取 8 位。
         constexpr size_t kLowByteMask = 0xffU;
-        storage_[head_] = static_cast<uint8_t>(len & kLowByteMask);
-        storage_[head_ + 1U] = static_cast<uint8_t>(len >> 8U);
-        storage_[head_ + 2U] = type;
-        std::memcpy(storage_.subspan(head_ + kHeaderBytes).data(), payload.data(), len);
-        head_ += kHeaderBytes + len;
-        ++writer_.base.records;
-        writer_.base.bytes += static_cast<uint32_t>(len);
-        for (auto &r : readers_) {
-            if (r.attached) {
-                while (!r.pinned && r.tail < head_ &&
-                       (r.mask & (FanoutMask{1U} << typeAt(r.tail))) == 0U) {
-                    r.tail += totalAt(r.tail);
-                    ++r.filtered;
+        storage_[index(head_)] = static_cast<uint8_t>(len & kLowByteMask);
+        storage_[index(advance(head_, 1U))] = static_cast<uint8_t>(len >> 8U);
+        storage_[index(advance(head_, kFanoutHeaderBytes))] = type;
+        const auto first = segment(advance(head_, kHeaderBytes), len);
+        std::memcpy(first.data(), payload.data(), first.size());
+        if (first.size() != len) {
+            const auto rest = payload.subspan(first.size());
+            std::memcpy(storage_.data(), rest.data(), rest.size());
+        }
+    }
+
+    /** @brief 更新被回收前缀的最慢读者统计及游标。调用者持锁。
+     * @param reader: 该组的一个读者。 @param space: 淘汰结果。 */
+    void advanceTrimmedReader(Reader &reader, const Space &space) noexcept
+    {
+        for (size_t i = 0U; i < Types; ++i) {
+            if ((reader.mask & (FanoutMask{1U} << i)) != 0U) {
+                reader.stats.dropped += space.dropped[i];
+            } else {
+                reader.filtered += space.dropped[i];
+            }
+        }
+        reader.tail = advance(space.start, space.removed);
+    }
+
+    /** @brief 提交头位置与写者统计。调用者持锁。
+     * @param space: 淘汰结果。 @param type: 类型。 @param len: 负载长度。 */
+    void countWrite(const Space &space, uint8_t type, size_t len) noexcept
+    {
+        if (space.result == Result::kOk) {
+            head_ = advance(head_, kHeaderBytes + len);
+            ++writer_.base.records;
+            writer_.base.bytes += static_cast<uint32_t>(len);
+            for (const auto dropped : space.dropped) {
+                writer_.base.overwritten += dropped;
+            }
+            protected_drops_ += space.dropped[Policy::kProtectedType];
+        } else {
+            ++full_;
+            if (type == Policy::kProtectedType) {
+                ++protected_drops_;
+            }
+            if (space.result == Result::kBusy) {
+                ++writer_.pinnedDrop;
+            }
+        }
+    }
+
+    /** @brief 发布读者游标和统计。调用者持锁。
+     * @param r: 活跃读者。 @param space: 本次写入。 @param bit: 报文类型。
+     * @param previousHead: 发布前头位置。 @retval 是否需要锁外通知。 */
+    [[nodiscard]] bool updateReader(Reader &r, const Space &space, FanoutMask bit,
+                                    size_t previousHead) noexcept
+    {
+        const bool matched = (r.mask & bit) != 0U;
+        const bool accepted = space.result == Result::kOk;
+        if (editing_ && r.tail == edit_begin_ && space.removed != 0U) {
+            advanceTrimmedReader(r, space);
+        }
+        if (accepted && !matched && r.tail == previousHead) {
+            r.tail = head_;
+            ++r.filtered;
+        }
+        if (matched && space.result == Result::kBusy) {
+            ++r.pinnedDrop;
+        }
+        const size_t lag = distance(head_, r.tail);
+        r.hwm = std::max(r.hwm, lag);
+        window_hwm_ = std::max(window_hwm_, lag);
+        writer_.highWaterBytes = std::max(writer_.highWaterBytes, lag);
+        const bool notify = (accepted && matched) || r.retry;
+        r.retry = false;
+        return notify;
+    }
+
+    /** @brief 提交或退出预留，解锁后通知。仅写者。 @param space: 预留及淘汰结果。
+     * @param type: 类型。 @param len: 新记录负载长度。 */
+    void publishWrite(const Space &space, uint8_t type, size_t len) noexcept
+    {
+        struct Notification {
+            Notify fn = nullptr;
+            void *ctx = nullptr;
+        };
+        std::array<Notification, kFanoutMaxReaders> notifications{};
+        {
+            const LockGuard guard(lock_);
+            const auto bit = FanoutMask{1U} << type;
+            const size_t previousHead = head_;
+            countWrite(space, type, len);
+            for (size_t i = 0; i < readers_.size(); ++i) {
+                auto &r = readers_[i];
+                if (r.attached && updateReader(r, space, bit, previousHead)) {
+                    notifications[i] = {r.notify, r.ctx};
                 }
-                r.hwm = std::max(r.hwm, head_ - r.tail);
-                writer_.highWaterBytes = std::max(writer_.highWaterBytes, r.hwm);
+            }
+            editing_ = false;
+        }
+        for (const auto &notify : notifications) {
+            if (notify.fn != nullptr) {
+                notify.fn(notify.ctx);
             }
         }
     }
@@ -510,7 +688,7 @@ private:
         if (consume) {
             const auto type = typeAt(r.tail);
             const auto len = lengthAt(r.tail);
-            r.tail += kHeaderBytes + len;
+            r.tail = advance(r.tail, kHeaderBytes + len);
             ++r.stats.records;
             // 记录头只保存 16 位长度。
             r.stats.bytes += static_cast<uint32_t>(len);
@@ -531,12 +709,16 @@ private:
     std::span<uint8_t> storage_{};
     size_t max_record_ = 0;
     size_t head_ = 0;
+    size_t edit_begin_ = 0;
+    bool editing_ = false;
     std::array<Reader, kFanoutMaxReaders> readers_{};
     FanoutTypedWriterStats writer_{};
     std::array<uint16_t, Types> max_record_by_type_{};
     std::array<uint32_t, Types> oversize_{};
     uint32_t full_ = 0;
     uint32_t protected_drops_ = 0;
+    uint32_t overwritten_base_ = 0;
+    size_t window_hwm_ = 0;
 };
 
 } // namespace fw

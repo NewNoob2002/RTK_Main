@@ -376,11 +376,23 @@ void BtLinkModule::drainRx(uint32_t roundStartMs) noexcept
     }
 }
 
+#if RTK_GNSS_ENABLED
+/** @brief 比较当前 PHONE 与已绑定会话，含 SDK 复用同一数字句柄的情况。仅 kLink。
+ * @retval true 需要同步。 @retval false 绑定已匹配。 */
+bool BtLinkModule::streamNeedsSync() const noexcept
+{
+    return stream_handle_ != phone_session_handle_ ||
+           stream_session_epoch_ != phone_session_epoch_ ||
+           (stream_handle_ != 0U && link_manager_.role(stream_handle_) != core::Role::kPhone);
+}
+#endif
+
 void BtLinkModule::syncStream() noexcept
 {
 #if RTK_GNSS_ENABLED
-    if (stream_handle_ != 0U && (stream_handle_ != phone_session_handle_ ||
-                                 link_manager_.role(stream_handle_) != core::Role::kPhone)) {
+    // 快速唤醒只处理一次生命周期边沿，驱动短暂忙时沿用普通轮询重试。
+    stream_lifecycle_changed_ = false;
+    if (stream_handle_ != 0U && streamNeedsSync()) {
         ctx().data.phoneStreamReady.store(false, std::memory_order_release);
         const esp_err_t status = spp_server_set_pull(stream_handle_, nullptr, nullptr);
         if (status != ESP_OK && status != ESP_ERR_NOT_FOUND) {
@@ -405,6 +417,7 @@ void BtLinkModule::syncStream() noexcept
             return;
         }
         stream_handle_ = phone_session_handle_;
+        stream_session_epoch_ = phone_session_epoch_;
         gnss_reader_attached_ = true;
         applyGnssStreamMask();
         ctx().data.phoneStreamReady.store(true, std::memory_order_release);

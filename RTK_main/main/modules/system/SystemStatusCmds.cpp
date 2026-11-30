@@ -243,7 +243,7 @@ void printStatusSys(const SystemStatus &system, const rtos::ExecStats &exec) noe
     const auto ioExec = data.ioExecStats.read();
     const auto gnss = data.gnssStatus.read();
     const auto rWr = data.gnssAppRing.typedWriterStats();
-    const auto rRd = data.gnssAppRing.typedReaderStats(0U);
+    const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
     cli::printKv("io_exec",
                  "rounds=%" PRIu32 "  overruns=%" PRIu32 "  max_rnd=%" PRIu32 " ms  io_stk=%" PRIu32
@@ -313,7 +313,7 @@ void printGnssSection() noexcept
     const auto &data = appContext().data;
     const auto gnss = data.gnssStatus.read();
     const auto rWr = data.gnssAppRing.typedWriterStats();
-    const auto rRd = data.gnssAppRing.typedReaderStats(0U);
+    const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
     cli::printSection("gnss");
     cli::printKv("state", "%s  model=%s  baud=%" PRIu32 "  baud_fail=%" PRIu32,
