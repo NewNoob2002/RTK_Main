@@ -3,10 +3,14 @@
 
 import argparse
 import base64
+from contextlib import closing
+import gzip
 import hashlib
 import http.client
 import http.server
+import itertools
 import json
+import math
 import pathlib
 import re
 import socket
@@ -35,9 +39,74 @@ OTA_ERR_HTTP: dict[str, int] = {
     "bad_image": 400,
     "validate": 400,
     "timeout": 408,
-    "flash": 500,
     "aborted": 503,
+    "flash": 500,
 }
+WS_ERRORS = (
+    "bad_json", "too_long", "unknown_key", "bad_value", "locked",
+    "busy", "unsupported", "failed", "timeout",
+)
+GNSS_FIX = {
+    "nofix": ("none", None),
+    "single": ("single", 2200),
+    "float": ("float", 180),
+    "fixed": ("fixed", 12),
+}
+INVALID_GNSS_TEXT = {
+    "model": "<script>document.body.hidden=true</script>",
+    "fw": '<img src=x onerror="this.hidden=true">',
+}
+CELLULAR_CAPS = {
+    "net.enable": [0, 1],
+    "net.apn": {"maxLen": 31},
+    "net.user": {"maxLen": 31},
+    "net.pass": {"maxLen": 31},
+    "net.auth": {"min": 0, "max": 3},
+    "ntrip.enable": [0, 1],
+    "ntrip.host": {"maxLen": 63},
+    "ntrip.port": {"min": 1, "max": 65535},
+    "ntrip.mount": {"maxLen": 31},
+    "ntrip.user": {"maxLen": 16},
+    "ntrip.pass": {"maxLen": 16},
+    "ntrip.gga_interval": {"min": 0, "max": 60},
+    "rtcm.source": ["auto", "phone", "ntrip"],
+}
+TABLE_SCENARIOS = {
+    "table-ok": "源表返回两条挂载点。",
+    "table-empty": "源表返回空列表。",
+    "table-timeout": "源表命令无应答。",
+    "table-error": "源表失败，依次返回 failed、busy。",
+}
+SCENARIOS = {
+    "normal": "沿用默认模拟行为。",
+    "nofix": "GNSS 无定位，省略 hacc_mm。",
+    "single": "GNSS 单点定位。",
+    "float": "GNSS RTK 浮点解。",
+    "fixed": "GNSS RTK 固定解。",
+    "limited": "省略星座、截止角和蜂窝能力，目录只含 GGA、RMC。",
+    "caps-change": "连接 20 秒后更新普通速率能力，保留蜂窝能力。",
+    "gnss-fail": "GNSS 状态组只包含 state=failed。",
+    "cell-offline": "蜂窝尚未注册，CSQ 为 99。",
+    "ntrip-fail": "蜂窝已就绪，NTRIP 连接出错。",
+    "ack-timeout": "指定键不回 ACK。",
+    "ack-late": "指定键的 ACK 延迟 4 秒。",
+    "ack-error": "指定键依协议顺序循环返回全部 WS 错误码。",
+    "save-fail": "保存命令返回 failed。",
+    "save-timeout": "保存命令无应答。",
+    "disconnect": "连接 30 秒后断开 WS，持续离线。",
+    "reconnect": "连接 30 秒后断开 WS，5 秒后可重连。",
+    **TABLE_SCENARIOS,
+    "ota-ok": "有效固件上传成功并模拟重启。",
+    "ota-fail": "依序循环注入全部 OTA 上传错误，回滚返回 no_valid_other。",
+    "ota-stall": "限制上传读取速度，触发停滞。",
+    "ota-busy": "上传及回滚返回 409 busy。",
+    "ota-info-fail": "固件信息端点返回 500 flash。",
+    "factory-locked": "解锁一律返回 bad_value。",
+    "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
+}
+SCENARIO_DELAYS = {"caps-change": 20.0, "disconnect": 30.0, "reconnect": 30.0}
+RECONNECT_DELAY_S = 5.0
+ACK_LATE_S = 4.0
 MAC_RE = re.compile(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 SN_RE = re.compile(r"[0-9A-Za-z-]{1,16}")
 
@@ -116,10 +185,24 @@ class MockState:
         ota_slow_kbps: float = 0.0,
         ota_max: int = OTA_DEFAULT_MAX,
         no_ota: bool = False,
+        scenario: str = "normal",
+        scenario_key: str = "gnss.rate",
+        scenario_delay_s: float | None = None,
     ) -> None:
+        """初始化所选场景的设备状态和错误序列。"""
         self.lock = threading.Lock()
         self.unlock_token = unlock_token
-        self.no_const = no_const or caps_cm680
+        self.scenario = scenario
+        self.scenario_key = scenario_key
+        self.scenario_delay_s = scenario_delay_s
+        self.scenario_deadline: float | None = None
+        self.ws_offline_until: float | None = None
+        self.changed_rates: list[int] | None = None
+        self.cellular = scenario in ("caps-change", "cell-offline", "ntrip-fail", *TABLE_SCENARIOS)
+        self.ws_errors = itertools.cycle(WS_ERRORS)
+        self.ota_errors = itertools.cycle(OTA_ERR_HTTP)
+        self.table_errors = itertools.cycle(("failed", "busy"))
+        self.no_const = no_const or caps_cm680 or scenario == "limited"
         self.caps_cm680 = caps_cm680
         self.force_err: str | None = None
         self.drop_ack_key: str | None = None
@@ -130,15 +213,18 @@ class MockState:
         self.ota_project: str = "rtk_main"
         self.ota_part: str = "app0"
         self.ota_state: str = "valid"
-        self.ota_other: str | None = None
+        self.ota_other: str | None = "0.0.9-mock" if scenario in ("ota-fail", "ota-busy") else None
         self.ota_max: int = ota_max
         self.ota_busy: bool = False
         self.ota_rebooting: bool = False
         self.ota_pending_ver: str | None = None
         self.ota_pending_part: str | None = None
         self.ota_reboot_timer: threading.Timer | None = None
-        self.ota_err: str | None = ota_err
+        self.ota_err: str | None = ota_err or ("busy" if scenario == "ota-busy" else None)
         self.ota_slow_kbps: float = ota_slow_kbps
+        if scenario == "ota-stall" and ota_slow_kbps == 0:
+            # 合法镜像的最短请求体也会超过设备上传总时限。
+            self.ota_slow_kbps = 1.0 / 1024.0
         self.ota_reboot_ms: int = 1500
         self.ota_recv_timeout_s: float = OTA_RECV_TIMEOUT_S
         self.ota_total_timeout_s: float = OTA_TOTAL_TIMEOUT_S
@@ -163,7 +249,15 @@ class MockState:
                     "gnss.cutoff": 15,
                 }
             )
-
+        if self.cellular:
+            self.config.update({
+                "net.enable": True, "net.apn": "", "net.user": "", "net.auth": 0,
+                "net.pass": {"value": "", "set": False},
+                "ntrip.enable": scenario == "ntrip-fail", "ntrip.host": "caster.example.test",
+                "ntrip.port": 2101, "ntrip.mount": "", "ntrip.user": "",
+                "ntrip.pass": {"value": "", "set": False},
+                "ntrip.gga_interval": 5, "rtcm.source": "auto",
+            })
 
     def caps(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -175,7 +269,7 @@ class MockState:
         if self.gnss_none:
             return result
         result.update({
-            "gnss.rate": [1, 2, 5, 10] if self.caps_cm680 else [1, 2, 5, 10, 20],
+            "gnss.rate": self.changed_rates or ([1, 2, 5, 10] if self.caps_cm680 else [1, 2, 5, 10, 20]),
             "gnss.gga_gate.enabled": [0, 1],
             "gnss.gga_gate.min_sats": {"min": 0, "max": 40},
         })
@@ -191,6 +285,8 @@ class MockState:
         timed = (0, 100, 200, 500, 1000, 2000, 3000, 5000)
         if not self.caps_cm680:
             timed = (0, 50, *timed[1:], 10000)
+        if self.scenario == "limited":
+            return {name: (500, timed) for name in ("GGA", "RMC")}
         rows = {name: (500, timed) for name in ("GGA", "GST", "RMC", "GSA")}
         if self.caps_cm680:
             rows["GSA"] = (500, OUTPUT_WHOLE)
@@ -337,11 +433,8 @@ def _no_dup_pairs(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _is_v1_req_value(v: object) -> bool:
-    if isinstance(v, bool):
-        return True
-    if isinstance(v, (str, int)):
-        return True
-    return False
+    """判断未知字段是否为设备支持的标量类型。"""
+    return isinstance(v, (str, bool)) or isinstance(v, int) and -(2**31) <= v < 2**31
 
 
 def ws_send_close(sock: socket.socket, lock: threading.Lock, code: int) -> None:
@@ -354,6 +447,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     ui_dir: pathlib.Path
+    index_gz: bytes | None = None
     state: MockState
     canonical_host: str = ""
 
@@ -445,6 +539,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             self._handle_ws()
             return
         if path == "/ota/info":
+            if self.state.scenario == "ota-info-fail" and not self.state.no_ota:
+                self._send_json(500, {"ok": False, "err": "flash"})
+                return
             with self.state.lock:
                 if self.state.no_ota:
                     self.send_response(404, "Not Found")
@@ -470,7 +567,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             "/app.js": ("app.js", "application/javascript; charset=utf-8"),
             "/logo.png": ("logo.png", "image/png"),
         }
-        if path not in routes:
+        if path not in routes or (self.index_gz is not None and path != "/"):
             self._send_captive_redirect()
             return
 
@@ -481,14 +578,20 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 return
 
         fname, ctype = routes[path]
-        fpath = self.ui_dir / fname
-        if not fpath.is_file():
-            self.send_error(404, "Not Found")
-            return
+        packed = self.index_gz is not None
+        if packed:
+            data = self.index_gz
+        else:
+            fpath = self.ui_dir / fname
+            if not fpath.is_file():
+                self.send_error(404, "Not Found")
+                return
+            data = fpath.read_bytes()
 
-        data = fpath.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -522,9 +625,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         timer = None
         with self.state.lock:
             version = self.state.ota_other
-            if self.state.ota_busy or self.state.ota_rebooting or self.state.ota_err == "busy":
+            if (self.state.ota_busy or self.state.ota_rebooting or self.state.ota_err == "busy"
+                    or self.state.scenario == "ota-busy"):
                 error = "busy"
-            elif version is None:
+            elif version is None or self.state.scenario == "ota-fail":
                 error = "no_valid_other"
             else:
                 error = None
@@ -554,6 +658,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.state.ota_busy = True
                 forced_err = self.state.ota_err
+                if forced_err is None and self.state.scenario == "ota-fail":
+                    forced_err = next(self.state.ota_errors)
                 cur_state = self.state.ota_state
                 ota_max = self.state.ota_max
                 ota_project_bytes = self.state.ota_project.encode("utf-8")
@@ -648,8 +754,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                             fail("bad_image", parsed_cl - received)
                             return
                         new_ver = parsed[0]
-                        with self.state.lock:
-                            self.state.ota_other = None
+                        # 失败场景保留配置页可见的另一槽，供上传失败后继续验证回滚错误。
+                        if self.state.scenario != "ota-fail":
+                            with self.state.lock:
+                                self.state.ota_other = None
                 if slow_kbps > 0:
                     elapsed = time.monotonic() - t0
                     expected = received / (slow_kbps * 1024.0)
@@ -693,12 +801,6 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             hashlib.sha1((key.strip() + WS_GUID).encode("ascii")).digest()
         ).decode("ascii")
 
-        self.send_response(101, "Switching Protocols")
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", accept)
-        self.end_headers()
-
         sock: socket.socket = self.connection
         send_lock = threading.Lock()
         stop_ev = threading.Event()
@@ -706,7 +808,20 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         t_thread: threading.Thread | None = None
 
         with self.state.lock:
-            self.state.ws_clients.add(sock)
+            scenario = self.state.scenario
+            now = time.monotonic()
+            offline_until = self.state.ws_offline_until
+            offline = offline_until is not None and now < offline_until
+            if not offline:
+                self.state.ws_clients.add(sock)
+            if scenario in SCENARIO_DELAYS and self.state.scenario_deadline is None:
+                delay = self.state.scenario_delay_s
+                self.state.scenario_deadline = now + (
+                    SCENARIO_DELAYS[scenario] if delay is None else delay
+                )
+            event_deadline = self.state.scenario_deadline
+            if offline_until is not None or self.state.changed_rates is not None:
+                event_deadline = None
             hello = {
                 "t": "hello",
                 "caps": self.state.caps(),
@@ -721,19 +836,57 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             wl = list(self.state.whitelist)
             last_wl_ver = self.state.wl_version
 
+        if offline:
+            self.send_error(503, "WebSocket offline")
+            return
+
         try:
             try:
+                self.send_response(101, "Switching Protocols")
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.send_header("Sec-WebSocket-Accept", accept)
+                self.end_headers()
                 ws_send_json(sock, send_lock, hello)
+                if self.state.cellular:
+                    ws_send_json(sock, send_lock, {"t": "caps", "cellular": True, "caps": CELLULAR_CAPS})
                 ws_send_json(sock, send_lock, cfg)
                 self._send_status(sock, send_lock, 0, include_bt=wl)
+                if scenario == "invalid":
+                    self._send_invalid(sock, send_lock)
             except OSError:
                 return
 
             def ticker() -> None:
-                nonlocal last_wl_ver
+                """在绝对截止时间送出场景事件，并维持每秒状态心跳。"""
+                nonlocal event_deadline, last_wl_ver
                 tick = 1
-                while not stop_ev.wait(1.0):
+                next_tick = time.monotonic() + 1.0
+                while True:
+                    wake_at = next_tick if event_deadline is None else min(next_tick, event_deadline)
+                    if stop_ev.wait(max(0.0, wake_at - time.monotonic())):
+                        return
                     try:
+                        now = time.monotonic()
+                        if event_deadline is not None and now >= event_deadline:
+                            event_deadline = None
+                            if scenario != "caps-change":
+                                self._disconnect_scenario(now)
+                                return
+                            with self.state.lock:
+                                caps = self.state.caps()
+                                rates = caps.get("gnss.rate")
+                                if self.state.changed_rates is None and isinstance(rates, list) and len(rates) > 1:
+                                    rates = rates.copy()
+                                    # 保留正在应用的定位速率。
+                                    rates.pop(-2 if rates[-1] == self.state.config.get("gnss.rate") else -1)
+                                    self.state.changed_rates = rates
+                                    caps["gnss.rate"] = rates
+                                push_caps = "gnss.rate" in caps and self.state.changed_rates is not None
+                            if push_caps:
+                                ws_send_json(sock, send_lock, {"t": "caps", "caps": caps})
+                        if now < next_tick:
+                            continue
                         bt_wl = None
                         with self.state.lock:
                             if self.state.wl_version != last_wl_ver:
@@ -741,6 +894,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                                 bt_wl = list(self.state.whitelist)
                         self._send_status(sock, send_lock, tick, include_bt=bt_wl)
                         tick += 1
+                        next_tick = now + 1.0
                     except OSError:
                         break
 
@@ -774,7 +928,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
                 try:
                     unlocked, should_close = self._on_text(
-                        sock, send_lock, payload, unlocked
+                        sock, send_lock, payload, unlocked, stop_ev
                     )
                 except OSError:
                     break
@@ -787,6 +941,35 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             if t_thread is not None:
                 t_thread.join(timeout=0.5)
 
+    def _disconnect_scenario(self, now: float) -> None:
+        """一次性断开所有 WS，并设置新握手可恢复的时间。"""
+        with self.state.lock:
+            if self.state.ws_offline_until is not None:
+                return
+            delay = self.state.scenario_delay_s
+            outage = RECONNECT_DELAY_S if delay is None else delay
+            self.state.ws_offline_until = now + outage if self.state.scenario == "reconnect" else math.inf
+            clients = list(self.state.ws_clients)
+        for client in clients:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _send_invalid(self, sock: socket.socket, send_lock: threading.Lock) -> None:
+        """在合法首屏帧后发送确定的畸形、未知和注入测试数据。"""
+        with send_lock:
+            ws_write_frame(sock, 0x1, b"{bad json")
+        ws_send_json(sock, send_lock, {"t": "future.frame"})
+        ws_send_json(sock, send_lock, {
+            "t": "status", "future": {"value": True},
+            "dev": {"uptime_s": "invalid", "heap_free": False},
+            "gnss": {"state": 0, "fix": True, "fw": "X" * 512},
+        })
+        ws_send_json(sock, send_lock, {
+            "t": "status", "gnss": {"state": "running", **INVALID_GNSS_TEXT},
+        })
+
     def _send_status(
         self,
         sock: socket.socket,
@@ -798,9 +981,11 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         with self.state.lock:
             hz = int(self.state.config["gnss.rate"])
             gnss_none = self.state.gnss_none
+            cell_enabled = self.state.config.get("net.enable")
+            ntrip_enabled = self.state.config.get("ntrip.enable")
         gnss_obj: dict = {
             "state": "probing" if gnss_none else "running",
-            "model": "CM680",
+            "model": "CM680" if self.state.caps_cm680 else "UM980",
             "fw": "1.2.3",
             "fix": "none" if gnss_none else "fixed",
         }
@@ -808,6 +993,18 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             gnss_obj["sats"] = 22 + (tick % 5)
             gnss_obj["hacc_mm"] = 12 + (tick % 4) * 2
             gnss_obj["hz"] = hz
+            if self.state.scenario in GNSS_FIX:
+                fix, hacc = GNSS_FIX[self.state.scenario]
+                gnss_obj["fix"] = fix
+                if hacc is None:
+                    del gnss_obj["hacc_mm"]
+                else:
+                    gnss_obj["hacc_mm"] = hacc
+        if self.state.scenario == "gnss-fail":
+            gnss_obj = {"state": "failed"}
+        elif self.state.scenario == "invalid":
+            # 前端按组替换状态，心跳继续提供 HTML 测试文本。
+            gnss_obj.update(INVALID_GNSS_TEXT)
         msg: dict = {
             "t": "status",
             "dev": {
@@ -823,6 +1020,16 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         }
         if include_bt is not None:
             msg["bt"] = {"whitelist": include_bt}
+        if self.state.cellular:
+            ready = cell_enabled and self.state.scenario != "cell-offline"
+            msg["cellular"] = {
+                "phase": ("ready" if ready else "register") if cell_enabled else "off",
+                "sim": "ready" if cell_enabled else "unknown",
+                "csq": 18 if ready else 99,
+                "ip": "10.1.2.3" if ready else "--",
+                "ntrip": "error" if ready and ntrip_enabled and self.state.scenario == "ntrip-fail" else "idle",
+                "enable_pending": False,
+            }
         ws_send_json(sock, send_lock, msg)
 
     def _on_text(
@@ -831,6 +1038,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         send_lock: threading.Lock,
         payload: bytes,
         unlocked: bool,
+        stop_ev: threading.Event,
     ) -> tuple[bool, bool]:
         try:
             req = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_dup_pairs)
@@ -841,7 +1049,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             return unlocked, False
 
         if not isinstance(req, dict) or not all(
-            isinstance(k, str) and _is_v1_req_value(v) for k, v in req.items()
+            re.fullmatch(r"[a-z0-9._]+", k) and (k == "id" or _is_v1_req_value(v))
+            for k, v in req.items()
         ):
             ws_send_json(
                 sock, send_lock, {"t": "ack", "id": 0, "ok": False, "err": "bad_json"}
@@ -849,54 +1058,36 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             return unlocked, False
 
         rid = req.get("id")
-        if isinstance(rid, bool) or not isinstance(rid, int) or rid < 1 or rid > 65535:
+        if isinstance(rid, bool) or not isinstance(rid, int):
+            ws_send_json(
+                sock, send_lock, {"t": "ack", "id": 0, "ok": False, "err": "bad_json"}
+            )
+            return unlocked, False
+        if not 1 <= rid <= 65535:
+            ws_send_json(
+                sock, send_lock, {"t": "ack", "id": 0, "ok": False, "err": "bad_value"}
+            )
+            return unlocked, False
+
+        rtype = req.get("t")
+        required = {"unlock": ("token",), "cmd": ("name",), "set": ("key", "value")}
+        if rtype not in required or not set(required[rtype]).issubset(req) or not all(
+            isinstance(req[field], str)
+            for field in ("token", "name", "key", "value") if field in req
+        ):
             ws_send_json(
                 sock, send_lock, {"t": "ack", "id": 0, "ok": False, "err": "bad_json"}
             )
             return unlocked, False
 
-        rtype = req.get("t")
-        if not isinstance(rtype, str) or rtype not in ("unlock", "cmd", "set"):
-            ws_send_json(
-                sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": "bad_json"}
-            )
-            return unlocked, False
-
-        if rtype == "unlock" and not isinstance(req.get("token"), str):
-            ws_send_json(
-                sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
-            )
-            return unlocked, False
-        if rtype == "cmd" and not isinstance(req.get("name"), str):
-            ws_send_json(
-                sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
-            )
-            return unlocked, False
-        if rtype == "set" and (
-            not isinstance(req.get("key"), str) or not isinstance(req.get("value"), str)
-        ):
-            ws_send_json(
-                sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
-            )
-            return unlocked, False
-
         if rtype == "unlock":
-            tok = req["token"]
-            with self.state.lock:
-                forced = self.state.force_err
-                ok_tok = forced is None and tok == self.state.unlock_token
-            if forced is not None:
-                ws_send_json(
-                    sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": forced}
-                )
-                return unlocked, False
-            if ok_tok:
+            if self.state.scenario != "factory-locked" and req["token"] == self.state.unlock_token:
                 ws_send_json(sock, send_lock, {"t": "ack", "id": rid, "ok": True})
                 return True, False
             ws_send_json(
                 sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
             )
-            return unlocked, False
+            return False, False
 
         if rtype == "cmd":
             name = req["name"]
@@ -910,7 +1101,22 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 elif name == "gnss.catalog":
                     ack_msg = self.state.output_catalog(rid)
                 elif name == "save":
+                    if self.state.scenario == "save-timeout":
+                        return unlocked, False
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
+                    if self.state.scenario == "save-fail":
+                        ack_msg.update(ok=False, err="failed")
+                elif name == "ntrip.table" and self.state.cellular:
+                    if (self.state.scenario == "cell-offline" or not self.state.config["net.enable"]
+                            or not self.state.config["ntrip.host"]):
+                        ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "failed"}
+                    elif self.state.scenario == "table-timeout":
+                        return unlocked, False
+                    elif self.state.scenario == "table-error":
+                        ack_msg = {"t": "ack", "id": rid, "ok": False, "err": next(self.state.table_errors)}
+                    else:
+                        mounts = [] if self.state.scenario == "table-empty" else ["Office", "Field"]
+                        ack_msg = {"t": "ack", "id": rid, "ok": True, "mounts": mounts}
                 elif name == "exit":
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
                     bye_msg = {"t": "bye", "reason": "exit"}
@@ -929,21 +1135,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 ws_send_json(sock, send_lock, bye_msg)
             return unlocked, should_close
 
-        if rtype == "set":
-            key = req.get("key", "")
-            val = req.get("value", "")
-            if not isinstance(key, str) or not isinstance(val, str):
-                ws_send_json(
-                    sock,
-                    send_lock,
-                    {"t": "ack", "id": rid, "ok": False, "err": "bad_value"},
-                )
-                return unlocked, False
-            return unlocked, self._handle_set(sock, send_lock, rid, key, val, unlocked)
-
-        ws_send_json(
-            sock, send_lock, {"t": "ack", "id": rid, "ok": False, "err": "bad_json"}
-        )
+        self._handle_set(sock, send_lock, rid, req["key"], req["value"], unlocked, stop_ev)
         return unlocked, False
 
     def _handle_set(
@@ -954,7 +1146,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         key: str,
         val: str,
         unlocked: bool,
-    ) -> bool:
+        stop_ev: threading.Event,
+    ) -> None:
         out_msgs: list[dict] = []
         send_bt_wl: list[str] | None = None
 
@@ -965,8 +1158,12 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 out_msgs.append(
                     {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
                 )
-            elif self.state.drop_ack_key is not None and key == self.state.drop_ack_key:
-                return False
+            elif key == self.state.drop_ack_key or (
+                key == self.state.scenario_key and self.state.scenario == "ack-timeout"
+            ):
+                return
+            elif key == self.state.scenario_key and self.state.scenario == "ack-error":
+                out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": next(self.state.ws_errors)})
             elif key == "gnss.rate":
                 if val not in {str(v) for v in self.state.caps().get(key, [])}:
                     out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "bad_value"})
@@ -1068,6 +1265,19 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         self.state.wl_version += 1
                         out_msgs.append({"t": "ack", "id": rid, "ok": True})
                         out_msgs.append({"t": "config", **self.state.config})
+            elif key in CELLULAR_CAPS:
+                if not self.state.cellular:
+                    error = "unsupported"
+                elif self._set_cellular(key, val):
+                    error = None
+                else:
+                    error = "bad_value"
+                ack = {"t": "ack", "id": rid, "ok": error is None}
+                if error is not None:
+                    ack["err"] = error
+                out_msgs.append(ack)
+                if error is None:
+                    out_msgs.append({"t": "config", **self.state.config})
             elif key == "factory.sn":
                 if not unlocked:
                     out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "locked"})
@@ -1080,11 +1290,62 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             else:
                 out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "unknown_key"})
 
-        for msg in out_msgs:
-            ws_send_json(sock, send_lock, msg)
-        if send_bt_wl is not None:
-            self._send_status(sock, send_lock, 0, include_bt=send_bt_wl)
-        return False
+        if self.state.scenario == "ack-late" and key == self.state.scenario_key:
+            def send_late() -> None:
+                """发送本次 ACK 及最新快照，避免迟到的旧数据覆盖新设置。"""
+                if stop_ev.is_set():
+                    return
+                try:
+                    for msg in out_msgs:
+                        with self.state.lock:
+                            if msg["t"] == "config":
+                                msg = {"t": "config", **self.state.config}
+                            elif msg["t"] == "caps":
+                                msg = {"t": "caps", "caps": self.state.caps()}
+                        ws_send_json(sock, send_lock, msg)
+                    if send_bt_wl is not None:
+                        with self.state.lock:
+                            wl = list(self.state.whitelist)
+                        self._send_status(sock, send_lock, 0, include_bt=wl)
+                except OSError:
+                    pass
+
+            timer = threading.Timer(ACK_LATE_S, send_late)
+            timer.daemon = True
+            timer.start()
+        else:
+            for msg in out_msgs:
+                ws_send_json(sock, send_lock, msg)
+            if send_bt_wl is not None:
+                self._send_status(sock, send_lock, 0, include_bt=send_bt_wl)
+
+    def _set_cellular(self, key: str, val: str) -> bool:
+        """校验并更新蜂窝场景配置，调用方持状态锁。"""
+        domain = CELLULAR_CAPS[key]
+        if domain == [0, 1]:
+            if val not in VALID_BOOL:
+                return False
+            value = val == "1"
+        elif isinstance(domain, list):
+            if val not in domain:
+                return False
+            value = val
+        elif "maxLen" in domain:
+            if len(val) > domain["maxLen"] or not all("!" <= ch <= "~" for ch in val):
+                return False
+            if key == "ntrip.host" and not re.fullmatch(r"[0-9A-Za-z.-]*", val):
+                return False
+            if key == "ntrip.user" and ":" in val:
+                return False
+            if key in ("net.apn", "net.user", "net.pass") and ('"' in val or "\\" in val):
+                return False
+            value = {"value": "", "set": bool(val)} if key.endswith(".pass") else val
+        else:
+            if not re.fullmatch(r"0|[1-9][0-9]*", val) or not domain["min"] <= int(val) <= domain["max"]:
+                return False
+            value = int(val)
+        self.state.config[key] = value
+        return True
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -1191,6 +1452,270 @@ def resolve_canonical_host(bind_host: str, actual_port: int, canonical_host: str
     return f"{host}:{actual_port}"
 
 
+def run_scenario_selftest(ui_dir: pathlib.Path) -> None:
+    """用真实 HTTP 和 WS 连接验证每个场景及 gzip 首页。"""
+    packed_page = gzip.compress(b"<!doctype html><title>mock</title>", mtime=0)
+    timed_delay = 0.35
+    tested = set()
+    cases = [(scenario, False) for scenario in SCENARIOS]
+    cases.append(("caps-change", True))
+    for scenario, gnss_none in cases:
+        state = MockState(
+            scenario=scenario, scenario_key="bt.pair_next", scenario_delay_s=timed_delay,
+        )
+        state.gnss_none = gnss_none
+        if scenario == "ota-stall":
+            state.ota_total_timeout_s = 0.2
+
+        class Handler(MockHandler):
+            """隔离各场景的状态和 HTTP 首页。"""
+
+        Handler.ui_dir = ui_dir
+        Handler.index_gz = packed_page
+        Handler.state = state
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            port = server.server_address[1]
+            thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True,
+            )
+            thread.start()
+            try:
+                check_scenario(scenario, port, packed_page, timed_delay, gnss_none=gnss_none)
+                tested.add(scenario)
+            finally:
+                server.shutdown()
+                thread.join()
+                if state.ota_reboot_timer is not None:
+                    state.ota_reboot_timer.cancel()
+    print(f"SELFTEST PASS: {len(tested)} scenarios and gzip index")
+
+
+def check_scenario(
+    scenario: str, port: int, packed_page: bytes, timed_delay: float, *, gnss_none: bool,
+) -> None:
+    """检查一个场景发出的协议帧或 HTTP 应答。"""
+    def http_request(method: str, path: str, body: bytes | None = None, headers=None):
+        """完成一个本地 HTTP 请求并读取完整应答。"""
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)) as conn:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders()), resp.read()
+
+    if scenario.startswith("ota-"):
+        if scenario == "ota-info-fail":
+            status, _, data = http_request("GET", "/ota/info")
+            assert (status, json.loads(data)) == (500, {"ok": False, "err": "flash"})
+            return
+
+        if scenario in ("ota-fail", "ota-busy"):
+            status, _, data = http_request("GET", "/ota/info")
+            assert status == 200 and json.loads(data)["other"] == "0.0.9-mock"
+
+        firmware = build_mock_firmware("6.2.0-scenario")
+        if scenario == "ota-fail":
+            for error, http_code in (
+                ("busy", 409), ("state", 409), ("length", 411), ("too_large", 413),
+                ("bad_image", 400), ("validate", 400), ("timeout", 408), ("aborted", 503),
+                ("flash", 500), ("busy", 409),
+            ):
+                status, _, data = http_request("POST", "/ota", firmware)
+                assert (status, json.loads(data)) == (http_code, {"ok": False, "err": error})
+            status, _, data = http_request("GET", "/ota/info")
+            assert status == 200 and json.loads(data)["other"] == "0.0.9-mock"
+            status, _, data = http_request("POST", "/ota/rollback")
+            assert (status, json.loads(data)) == (409, {"ok": False, "err": "no_valid_other"})
+        elif scenario == "ota-ok":
+            status, _, data = http_request("POST", "/ota", firmware)
+            assert (status, json.loads(data)) == (200, {
+                "ok": True, "ver": "6.2.0-scenario", "reboot_ms": 1500,
+            })
+        elif scenario == "ota-stall":
+            start = time.monotonic()
+            status, _, data = http_request("POST", "/ota", firmware)
+            assert (status, json.loads(data)) == (408, {"ok": False, "err": "timeout"})
+            assert time.monotonic() - start >= 0.2
+        elif scenario == "ota-busy":
+            for path, body in (("/ota", firmware), ("/ota/rollback", None)):
+                status, _, data = http_request("POST", path, body)
+                assert (status, json.loads(data)) == (409, {"ok": False, "err": "busy"})
+        else:
+            raise AssertionError(f"Missing scenario test: {scenario}")
+        return
+
+    with closing(_WsClient("127.0.0.1", port)) as client:
+        hello = client.recv_until("hello")
+        cellular = scenario in ("caps-change", "cell-offline", "ntrip-fail", *TABLE_SCENARIOS)
+        if cellular:
+            assert "net.enable" not in hello["caps"]
+            cellular_frame = client.recv_until("caps")
+            assert cellular_frame["cellular"] is True
+            assert cellular_frame["caps"]["net.enable"] == [0, 1]
+            assert cellular_frame["caps"]["net.pass"] == {"maxLen": 31}
+        opcode, payload = client.recv_next()
+        assert opcode == 0x1 and json.loads(payload)["t"] == "config"
+        status = client.recv_until("status")
+
+        def command(rid: int, name: str) -> None:
+            """发送指定 ID 的命令。"""
+            client.send_json({"t": "cmd", "id": rid, "name": name})
+
+        def set_key(rid: int, key: str, value: str) -> None:
+            """发送指定 ID 的设置请求。"""
+            client.send_json({"t": "set", "id": rid, "key": key, "value": value})
+
+        def expect_ack(rid: int, error: str | None = None, **extra) -> None:
+            """检查完整 ACK，包括请求 ID 与场景字段。"""
+            expected = {"t": "ack", "id": rid, "ok": error is None, **extra}
+            if error is not None:
+                expected["err"] = error
+            assert client.recv_until("ack") == expected, (scenario, expected)
+
+        if scenario == "normal":
+            assert status["gnss"]["fix"] == "fixed" and "cellular" not in status
+            code, headers, data = http_request("GET", "/")
+            assert code == 200 and data == packed_page
+            assert headers["Content-Type"] == "text/html; charset=utf-8"
+            assert headers["Content-Encoding"] == "gzip" and headers["Cache-Control"] == "no-store"
+            for path in ("/app.css", "/app.js", "/logo.png", "/generate_204"):
+                code, headers, data = http_request("GET", path)
+                assert code == 302 and data == b"", path
+                assert headers["Location"] == f"http://127.0.0.1:{port}/"
+                assert headers["Cache-Control"] == "no-store"
+            assert http_request("GET", "/favicon.ico")[0] == 204
+            assert http_request("GET", "/ota/info")[0] == 200
+        elif scenario in GNSS_FIX:
+            fixes = {"nofix": "none", "single": "single", "float": "float", "fixed": "fixed"}
+            gnss = status["gnss"]
+            assert gnss["fix"] == fixes[scenario]
+            if scenario == "nofix":
+                assert "hacc_mm" not in gnss
+            else:
+                assert isinstance(gnss["hacc_mm"], int) and gnss["hacc_mm"] > 0
+                assert client.recv_until("status")["gnss"]["hacc_mm"] == gnss["hacc_mm"]
+        elif scenario == "gnss-fail":
+            assert status["gnss"] == {"state": "failed"}
+        elif scenario == "limited":
+            assert "cellular" not in status
+            assert not (CONST_KEYS | {"gnss.cutoff"}) & hello["caps"].keys()
+            command(1, "gnss.catalog")
+            assert set(client.recv_until("ack")["rows"]) == {"GGA", "RMC"}
+        elif scenario == "caps-change":
+            if gnss_none:
+                assert "gnss.rate" not in hello["caps"]
+                opcode, payload = client.recv_next()
+                assert opcode == 0x1
+                heartbeat = json.loads(payload)
+                assert heartbeat["t"] == "status" and heartbeat["gnss"]["state"] == "probing"
+                assert heartbeat["dev"]["heap_free"] != status["dev"]["heap_free"]
+                return
+            assert client.recv_until("caps") == {
+                "t": "caps", "caps": {**hello["caps"], "gnss.rate": [1, 2, 5, 10]},
+            }
+            with closing(_WsClient("127.0.0.1", port)) as other:
+                assert other.recv_until("hello")["caps"]["gnss.rate"] == [1, 2, 5, 10]
+                assert other.recv_until("caps") == cellular_frame
+        elif scenario == "cell-offline":
+            assert status["cellular"] == {
+                "phase": "register", "sim": "ready", "csq": 99,
+                "ip": "--", "ntrip": "idle", "enable_pending": False,
+            }
+            command(1, "ntrip.table")
+            expect_ack(1, "failed")
+        elif scenario == "ntrip-fail":
+            assert status["cellular"]["phase"] == "ready" and status["cellular"]["ntrip"] == "error"
+        elif scenario == "ack-error":
+            for rid, error in enumerate((
+                "bad_json", "too_long", "unknown_key", "bad_value", "locked",
+                "busy", "unsupported", "failed", "timeout", "bad_json",
+            ), 1):
+                set_key(rid, "bt.pair_next", "1")
+                expect_ack(rid, error)
+            set_key(11, "gnss.rate", "5")
+            expect_ack(11)
+            assert client.recv_until("config")["bt.pair_next"] == 0
+        elif scenario == "ack-timeout":
+            set_key(1, "bt.pair_next", "1")
+            set_key(2, "gnss.rate", "5")
+            expect_ack(2)
+            assert client.recv_until("config")["bt.pair_next"] == 0
+        elif scenario == "ack-late":
+            start = time.monotonic()
+            set_key(1, "bt.pair_next", "1")
+            set_key(2, "gnss.rate", "5")
+            expect_ack(2)
+            expect_ack(1)
+            assert time.monotonic() - start >= 4
+            config = client.recv_until("config")
+            assert config["bt.pair_next"] == 1 and config["gnss.rate"] == 5
+        elif scenario in ("save-fail", "save-timeout"):
+            command(1, "save")
+            if scenario == "save-fail":
+                expect_ack(1, "failed")
+            else:
+                set_key(2, "gnss.rate", "5")
+                expect_ack(2)
+        elif scenario in ("disconnect", "reconnect"):
+            assert _wait_ws_closed(client, timeout_s=timed_delay + 1.0)
+            headers = {"Sec-WebSocket-Key": "MDEyMzQ1Njc4OWFiY2RlZg=="}
+            assert http_request("GET", "/ws", headers=headers)[0] == 503
+            time.sleep(timed_delay + 0.05)
+            if scenario == "reconnect":
+                with closing(_WsClient("127.0.0.1", port)) as other:
+                    assert other.recv_until("hello")["factory"] is False
+                    assert not _wait_ws_closed(other, timeout_s=timed_delay + 0.05)
+            else:
+                assert http_request("GET", "/ws", headers=headers)[0] == 503
+        elif scenario in TABLE_SCENARIOS:
+            command(1, "ntrip.table")
+            if scenario == "table-timeout":
+                set_key(2, "ntrip.pass", "test-password")
+                expect_ack(2)
+                assert client.recv_until("config")["ntrip.pass"] == {"value": "", "set": True}
+            elif scenario == "table-error":
+                expect_ack(1, "failed")
+                command(2, "ntrip.table")
+                expect_ack(2, "busy")
+            else:
+                mounts = [] if scenario == "table-empty" else ["Office", "Field"]
+                expect_ack(1, mounts=mounts)
+            if scenario == "table-ok":
+                for rid, (key, good, bad_values) in enumerate((
+                    ("ntrip.host", "Caster-1.example", ("https://caster.example", "bad_host")),
+                    ("ntrip.user", "User-1", ("user:pass",)),
+                    ("net.apn", "internet.example", ('a"b', r"a\b")),
+                    ("net.user", "User-2", ('a"b', r"a\b")),
+                    ("net.pass", "test-password", ('a"b', r"a\b")),
+                ), start=2):
+                    for bad in bad_values:
+                        set_key(rid, key, bad)
+                        expect_ack(rid, "bad_value")
+                    set_key(rid, key, good)
+                    expect_ack(rid)
+                    expected = {"value": "", "set": True} if key == "net.pass" else good
+                    assert client.recv_until("config")[key] == expected
+        elif scenario == "factory-locked":
+            client.send_json({"t": "unlock", "id": 1, "token": "123456"})
+            expect_ack(1, "bad_value")
+            set_key(2, "factory.sn", "TEST")
+            expect_ack(2, "locked")
+        elif scenario == "invalid":
+            assert client.recv_next() == (0x1, b"{bad json")
+            opcode, data = client.recv_next()
+            assert opcode == 0x1 and json.loads(data)["t"] == "future.frame"
+            bad_status = client.recv_until("status")
+            assert "future" in bad_status and isinstance(bad_status["dev"]["uptime_s"], str)
+            assert len(bad_status["gnss"]["fw"]) == 512
+            html_status = client.recv_until("status")["gnss"]
+            assert "<script>" in html_status["model"] and "<img " in html_status["fw"]
+            for _ in range(2):
+                heartbeat = client.recv_until("status")
+                assert isinstance(heartbeat["dev"]["uptime_s"], int)
+                assert heartbeat["gnss"]["model"] == html_status["model"]
+                assert heartbeat["gnss"]["fw"] == html_status["fw"]
+        else:
+            raise AssertionError(f"Missing scenario test: {scenario}")
+
+
 def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
     """Run automated protocol + HTTP self-tests."""
     # 验证 0.0.0.0 回退与显式 --canonical-host 逻辑（与 CLI 共用同一函数）。
@@ -1279,23 +1804,25 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         assert ack == {"t": "ack", "id": 8, "ok": False, "err": "locked"}
 
         # 5. All §5 error codes:
-        # bad_json (malformed, bool id, out-of-range id, missing id, dup key, float, null)
+        # 坏 JSON 和越界 ID 均拒绝且不修改配置，错误码与设备解析器一致。
         c.send_text("{bad json")
         ack = c.recv_until("ack")
         assert ack["ok"] is False and ack["err"] == "bad_json"
 
-        for bad_req in (
-            '{"t":"set","id":true,"key":"gnss.rate","value":"5"}',
-            '{"t":"set","id":0,"key":"gnss.rate","value":"5"}',
-            '{"t":"set","id":65536,"key":"gnss.rate","value":"5"}',
-            '{"t":"set","key":"gnss.rate","value":"5"}',
-            '{"t":"set","id":7,"id":8,"key":"gnss.rate","value":"5"}',
-            '{"t":"set","id":7,"key":"gnss.rate","value":"5","extra":1.5}',
-            '{"t":"set","id":7,"key":"gnss.rate","value":"5","extra":null}',
+        for bad_req, error in (
+            ('{"t":"set","id":true,"key":"gnss.rate","value":"5"}', "bad_json"),
+            ('{"t":"set","id":0,"key":"gnss.rate","value":"5"}', "bad_value"),
+            ('{"t":"set","id":65536,"key":"gnss.rate","value":"5"}', "bad_value"),
+            ('{"t":"set","key":"gnss.rate","value":"5"}', "bad_json"),
+            ('{"t":"set","id":7,"id":8,"key":"gnss.rate","value":"5"}', "bad_json"),
+            ('{"t":"set","id":7,"key":"gnss.rate","value":"5","extra":1.5}', "bad_json"),
+            ('{"t":"set","id":7,"key":"gnss.rate","value":"5","extra":null}', "bad_json"),
+            ('{"t":"unlock","id":7,"token":false}', "bad_json"),
+            ('{"t":"foo","id":7}', "bad_json"),
         ):
             c.send_text(bad_req)
             ack = c.recv_until("ack")
-            assert ack == {"t": "ack", "id": 0, "ok": False, "err": "bad_json"}, bad_req
+            assert ack == {"t": "ack", "id": 0, "ok": False, "err": error}, bad_req
         with state.lock:
             assert state.config["gnss.rate"] == 10, "Invalid req mutated config"
 
@@ -1360,6 +1887,11 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         c.send_json({"t": "set", "id": 21, "key": "factory.sn", "value": "P2B0042"})
         assert c.recv_until("ack") == {"t": "ack", "id": 21, "ok": True}
         assert c.recv_until("config")["factory.sn"] == "P2B0042"
+
+        c.send_json({"t": "unlock", "id": 32, "token": "wrong"})
+        assert c.recv_until("ack") == {"t": "ack", "id": 32, "ok": False, "err": "bad_value"}
+        c.send_json({"t": "set", "id": 33, "key": "factory.sn", "value": "P2B0043"})
+        assert c.recv_until("ack") == {"t": "ack", "id": 33, "ok": False, "err": "locked"}
 
         c.send_json({"t": "set", "id": 22, "key": "bt.wl.add", "value": "11:22:33:44:55:66"})
         assert c.recv_until("ack") == {"t": "ack", "id": 22, "ok": True}
@@ -1861,8 +2393,6 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         st_code, _, _ = http_req("POST", "/ota/rollback")
         assert st_code == 404
 
-        print("SELFTEST PASS: HTTP, WS handshake, §6 examples, all §5 error codes, bye, 1009, OTA §2.3")
-        return 0
     finally:
         with state.lock:
             t = state.ota_reboot_timer
@@ -1871,6 +2401,9 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
             t.cancel()
         srv.shutdown()
         srv.server_close()
+    run_scenario_selftest(ui_dir)
+    print("SELFTEST PASS: HTTP, WS handshake, §6 examples, all §5 error codes, bye, 1009, OTA §2.3")
+    return 0
 
 
 def main() -> int:
@@ -1879,6 +2412,17 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--unlock-token", default="123456")
+    parser.add_argument("--index", type=pathlib.Path, help="用指定 .html.gz 文件提供 GET /")
+    parser.add_argument("--list-scenarios", action="store_true", help="列出场景及其行为")
+    parser.add_argument(
+        "--scenario", choices=SCENARIOS, default="normal",
+        help="选择确定性的设备场景（默认 normal）",
+    )
+    parser.add_argument("--scenario-key", default="gnss.rate", help="ACK 场景的目标设置键")
+    parser.add_argument(
+        "--scenario-delay-s", type=float,
+        help="覆盖 caps-change、disconnect、reconnect 的等待时间（reconnect 的两个阶段均使用该值）",
+    )
     parser.add_argument("--no-const", action="store_true", help="Omit gnss.const.* keys")
     parser.add_argument(
         "--force-err",
@@ -1927,6 +2471,14 @@ def main() -> int:
         help="Return 404 for /ota/info and /ota (simulate legacy firmware)",
     )
     args = parser.parse_args()
+    if args.list_scenarios:
+        for name, description in SCENARIOS.items():
+            print(f"{name}\t{description}")
+        return 0
+    if args.scenario_delay_s is not None and (
+        not math.isfinite(args.scenario_delay_s) or args.scenario_delay_s < 0
+    ):
+        parser.error("--scenario-delay-s must be finite and >= 0")
     if args.ota_slow_kbps < 0:
         parser.error("--ota-slow-kbps must be >= 0")
     if args.ota_max <= 0:
@@ -1936,6 +2488,13 @@ def main() -> int:
     if args.selftest:
         return run_selftest(ui_dir, args.caps_cm680)
 
+    index_gz = None
+    if args.index is not None:
+        try:
+            index_gz = args.index.read_bytes()
+        except OSError as exc:
+            parser.error(f"--index: {exc}")
+
     state = MockState(
         unlock_token=args.unlock_token,
         no_const=args.no_const,
@@ -1944,6 +2503,9 @@ def main() -> int:
         ota_slow_kbps=args.ota_slow_kbps,
         ota_max=args.ota_max,
         no_ota=args.no_ota,
+        scenario=args.scenario,
+        scenario_key=args.scenario_key,
+        scenario_delay_s=args.scenario_delay_s,
     )
     state.force_err = args.force_err
     state.drop_ack_key = args.drop_ack
@@ -1954,11 +2516,12 @@ def main() -> int:
 
     Handler.ui_dir = ui_dir
     Handler.state = state
+    Handler.index_gz = index_gz
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     actual_port = srv.server_address[1]
     Handler.canonical_host = resolve_canonical_host(args.host, actual_port, args.canonical_host)
-    print(f"Serving {ui_dir} at http://{args.host}:{actual_port}/ (ws://.../ws)", flush=True)
+    print(f"Serving {args.index or ui_dir} at http://{args.host}:{actual_port}/ (ws://.../ws)", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

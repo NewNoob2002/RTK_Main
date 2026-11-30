@@ -45,7 +45,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
                         "${web_ui_dir}/app.css"
                         "${web_ui_dir}/app.js"
                         "${web_ui_dir}/logo.png"
-                COMMENT "Packing and gzipping web UI (<= 24 KB)"
+                COMMENT "Packing and gzipping web UI (<= 64 KiB)"
                 VERBATIM)
             set(web_embed_files "${web_ui_gz}")
         endif()

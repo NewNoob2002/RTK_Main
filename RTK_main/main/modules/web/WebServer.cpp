@@ -42,7 +42,7 @@
 
 namespace app {
 
-// CMake EMBED_FILES 生成的构建期 gzip 单页二进制起止符号（<= 24 KB，外部链接）。
+// CMake EMBED_FILES 生成的构建期 gzip 单页二进制起止符号（<= 64 KiB，外部链接）。
 extern const char kWebUiGzStart asm("_binary_index_html_gz_start");
 extern const char kWebUiGzEnd asm("_binary_index_html_gz_end");
 
@@ -466,7 +466,7 @@ esp_err_t WebModule::handleRootGet(httpd_req_t *req) noexcept
         return err;
     }
     const size_t bodyLen = embeddedPageBytes();
-    // 嵌入页面由构建期 pack.py 限制 <= 24 KB，转为 ssize_t 无损。
+    // 嵌入页面由构建期 pack.py 限制 <= 64 KiB，转为 ssize_t 无损。
     return httpd_resp_send(req, &kWebUiGzStart, static_cast<ssize_t>(bodyLen));
 }
 
