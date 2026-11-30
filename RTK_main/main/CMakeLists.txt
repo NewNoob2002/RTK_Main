@@ -15,6 +15,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     file(GLOB_RECURSE module_sources CONFIGURE_DEPENDS "modules/*.cpp")
     # 模板仅作新增模块参考并由主机测试持续编译，不编入固件。
     list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/_template/")
+    if(NOT (CONFIG_RTK_CONSOLE_PROFILE_DEV AND CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH))
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/system/CoreDumpCmds\\.cpp$")
+    endif()
     # ADR-0009 §2.6：追踪关闭时整个 debug 模块不编译（module_list.inc 与 app_main 同步按 FW_TRACE_ENABLED 排除）。
     if(DEFINED CONFIG_RTK_TRACE_ENABLE AND NOT CONFIG_RTK_TRACE_ENABLE)
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/debug/")
@@ -82,6 +85,11 @@ idf_component_register(
     PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_adc esp_driver_i2c bt third_party ${web_priv_requires}
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
+
+# 分区读取和编码依赖已由 espcoredump 引入，仅 DEV 命令直接使用。
+if(CONFIG_RTK_CONSOLE_PROFILE_DEV AND CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::esp_partition idf::mbedtls)
+endif()
 
 # IDF 宏会触发 -Wold-style-cast/-Wconversion/-Wundef，本项目对其他依赖 IDF 的组件
 # 同样不开启这三项；其余告警按 AGENTS.md 全开。
