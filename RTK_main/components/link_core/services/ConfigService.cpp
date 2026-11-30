@@ -3,6 +3,7 @@
 // 堆：不分配（配置是定长成员，应答复用调用方的 Reply 缓冲）。
 
 #include "core/services/ConfigService.hpp"
+#include "../private_include/ConfigServiceRoutes.hpp"
 
 #include <array>
 #include <cstddef>
@@ -87,6 +88,19 @@ namespace msg_type = proto::msg_type;
 constexpr uint16_t kIdWorkMode = 0x0007;
 constexpr uint16_t kIdRadio = 0x0014;
 constexpr uint16_t kIdLog = 0x0015;
+
+/** @brief 无电台时为 0x14 返回协议失败码。
+ *  @param self: 绑定的服务，本路由不读取配置。
+ *  @param frame: 请求帧，读取和设置使用相同的结果码。
+ *  @param nowMs: 路由时间戳，本路由不使用。
+ *  @param[out] reply: 应答缓冲。
+ *  @retval DispatchResult::kReply 已组帧。
+ *  @retval DispatchResult::kNoReply 组帧失败。 */
+DispatchResult radioUnsupported(void * /*self*/, const proto::FrameView &frame, uint32_t /*nowMs*/,
+                                Reply &reply) noexcept
+{
+    return replyFail(reply, frame.msgId, frame.type);
+}
 
 /** @brief 0x07 工作模式：SET 覆盖前 kWorkModeSetLen 字节，其他 type 回读当前值。
  *  @param[out] cfg 服务持有的工作模式数组视图（长度必须 ≥ kWorkModeLen）。
@@ -209,12 +223,22 @@ std::span<const Route> ConfigService::routes() noexcept
         }
     };
 
-    static constexpr std::array<Route, 3> kRoutes = {{
+    static constexpr std::array<Route, kConfigRouteCount> kRoutes = {{
         {kIdWorkMode, kRolePhone, &Handlers::workMode},
         {kIdRadio, kRolePhone, &Handlers::radio},
         {kIdLog, kRolePhone, &Handlers::log},
     }};
     return kRoutes;
+}
+
+/** @brief 复制启动路由，按板型选择 0x14 的处理器。
+ *  @param hasRadio: 板型具备电台能力时为 true。
+ *  @return 供 CommandRouter::init 复制的配置路由。 */
+std::array<Route, kConfigRouteCount> configRoutes(bool hasRadio) noexcept
+{
+    const auto routes = ConfigService::routes().first<kConfigRouteCount>();
+    return {routes[0], hasRadio ? routes[1] : Route{kIdRadio, kRolePhone, &radioUnsupported},
+            routes[2]};
 }
 
 } // namespace core::services

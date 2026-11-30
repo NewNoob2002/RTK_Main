@@ -19,6 +19,9 @@
 #include "fw/Log.hpp"
 #include "esp_system.h"
 #include "esp_timer.h"
+#if defined(CONFIG_SPIRAM)
+#include "esp_psram.h"
+#endif
 
 #include "app/BootBuffers.hpp"
 #include "NvsStore.h"
@@ -623,6 +626,9 @@ std::span<const BootRecord> bootRecords() noexcept
 
 void AppContext::boot() noexcept
 {
+#if defined(CONFIG_SPIRAM)
+    psramInitialized = esp_psram_is_initialized();
+#endif
     BootBuffers bufs{};
     // 静态存储：BootRecord::reason 可能指向 ctx.faultReason，`sys boot` 在启动任务返回后仍会读取它。
     static constinit BootCtx ctx{};

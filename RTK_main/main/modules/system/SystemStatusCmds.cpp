@@ -124,6 +124,7 @@ void printSysSection() noexcept
     cli::printSection("sys");
     const auto *profile = self.boardProfile;
     cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
+    cli::printKv("psram", "%s", self.psramInitialized ? "initialized" : "uninitialized");
     cli::outPrintf("  radio=%s reason=%s\n", radioModeName(self.radioMode),
                    radioReasonName(self.radioReason));
     cli::printKv("uptime", "%" PRIu64 " ms", uptimeMs);

@@ -11,12 +11,14 @@ constexpr std::array kP2SafeOutputs{SafeOutput{13, true}, SafeOutput{15, false},
                                     SafeOutput{23, false}, SafeOutput{26, false},
                                     SafeOutput{4, false}};
 
-// Feature 的底层值就是 8 位掩码；按位或的结果仍可无损存入 uint8_t。
-constexpr uint8_t kP2Features =
-    static_cast<uint8_t>(Feature::kCellular) | static_cast<uint8_t>(Feature::kOled) |
-    static_cast<uint8_t>(Feature::kImu) | static_cast<uint8_t>(Feature::kCharger) |
-    static_cast<uint8_t>(Feature::kBeeper) | static_cast<uint8_t>(Feature::kMotor) |
-    static_cast<uint8_t>(Feature::kLeds);
+// Feature 的底层值为 16 位掩码，按位或的结果仍可无损存入 uint16_t。
+constexpr uint16_t kP2Features =
+    static_cast<uint16_t>(Feature::kCellular) | static_cast<uint16_t>(Feature::kOled) |
+    static_cast<uint16_t>(Feature::kImu) | static_cast<uint16_t>(Feature::kCharger) |
+    static_cast<uint16_t>(Feature::kBeeper) | static_cast<uint16_t>(Feature::kMotor) |
+    static_cast<uint16_t>(Feature::kLeds);
+constexpr uint16_t kE1Features =
+    static_cast<uint16_t>(Feature::kRadio) | static_cast<uint16_t>(Feature::kSd);
 
 constexpr std::array kProfiles{
     Profile{.id = BoardId::kP2V141,
@@ -59,7 +61,9 @@ constexpr std::array kProfiles{
         .product = "E1",
         .hardwareVersion = "V1.1.0",
         .gnss = {.uart = 2, .rxGpio = 16, .txGpio = 17, .powerGpio = 25, .powerActiveHigh = true},
-        .powerHold = {.kind = HoldKind::kLatchGpio, .latch = {26, true}}},
+        .powerHold = {.kind = HoldKind::kLatchGpio, .latch = {26, true}},
+        .features = kE1Features,
+        .radioModel = "5002D"},
 };
 
 #if !defined(ESP_PLATFORM) && defined(CONFIG_RTK_GNSS_UART_NUM)
