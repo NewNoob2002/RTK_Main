@@ -1,0 +1,96 @@
+### sys heap
+sys heap
+[heap]
+  free           34700 B (33.8 KB)
+  min            29960 B (29.2 KB)
+  largest        32768 B (32.0 KB)
+  internal_budget FAIL (min>=40960 B, largest>=32768 B)
+  internal_budget_source adr0017
+OK
+console>  
+### sys tasks
+sys tasks
+[tasks]
+  link           core=1   prio=10 stack_hwm=832 B
+  io             core=0   prio=9  stack_hwm=1168 B
+  spp_worker     core=0   prio=5  sta=1776 B
+  trace_out      core=0   prio=1  stack_hwm=1024 B
+  oled           core=1   prio=1  stack_hwm=480 B
+  oled_cpu_pct   2.3
+  console        core=0   prio=2  stack_hwm=1440 B
+  BTU_TASK       core=0   prio=20 stack_hwm=1580 B
+  BTC_TASK       core=0   prio=19 stack_hwm=1348 B
+  btController   core=0   prio=23 stack_hwm=2068 B
+  hciT           core=0   prio=22 stack_hwm=1552 B
+  Tmr Svc        not running
+  esp_timer      core=0   prio=22 stack_hwm=2576 B
+  ipc0           core=0   prio=24 stack_hwm=308 B
+  ipc1           core=1   prio=24 stack_hwm=468 B
+  idle0          core=0   prio=0  stack_hwm=448 B
+  idle1          core=1   prio=0  stack_hwm=452 B
+OK
+console>  
+### sys bufs
+sys bufs
+spp.rx.0 cap=4096 hwm=26 max_ind=26 drops=0 role=PHONE probe=0 phone=26 alarm=0
+spp.tx.reply.0 cap=2048 hwm=1048 max_reserve=1048 no_space=0
+spp.rx.1 cap=4096 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.1 cap=2048 hwm=0 max_reserve=0 no_space=0
+spp.tx.stream.phone cap=4096 hwm=399 max_reserve=47 no_space=0
+spp.tx.merge cap=1024 max_submit=160 inflight_cap=4 inflight=0 peak=1 slot0=1 slot1=0
+gnss.app_ring cap=4096 hwm=426 lag.0=426 full=0 overwritten=0
+gnss.latest cap=1536 slot=256
+  GGA app_max=45 app_oversize=0
+  GGA latest_max=45 latest_oversize=0 query_oversize=0
+  SATSINFOA app_max=0 app_oversize=0
+  SATSINFOA latest_max=0 latest_oversize=0 query_oversize=0
+  HEADINGA app_max=0 app_oversize=0
+  HEADINGA latest_max=0 latest_oversize=0 query_oversize=0
+  GST app_max=29 app_oversize=0
+  GST latest_max=29 latest_oversize=0 query_oversize=0
+  RMC app_max=43 app_oversize=0
+  RMC latest_max=43 latest_oversize=0 query_oversize=0
+  GSA app_max=47 app_oversize=0
+  GSA latest_max=47 latest_oversize=0 query_oversize=0
+  GSV app_max=0 app_oversize=0
+gnss.demux cap=4096 hwm=156 oversize=0 resync=21
+  NMEA max_frame=47
+  UnicoreHash max_frame=156
+  UnicoreBin max_frame=0
+  UBX max_frame=0
+  RTCM3 max_frame=0
+  BESTPOSB max_frame=104
+rtcm.pipe.phone cap=4096 shared_hwm=0 max_write=0 max_frame=0 capacity_drops=0
+rtcm.pipe.ntrip cap=4096 shared_hwm=1024 max_write=128 max_frame=357 capacity_drops=0
+BaseRtcmRing cap=4096 hwm=0 max_frame=0 drops=0
+uart.gnss cap=2048 hwm=221 fifo_ovf=0 buffer_full=0
+uart.4g cap=2048 hwm=360 fifo_ovf=0 buffer_full=0
+trace.ring cap_events=128 hwm_events=0 record_bytes=16 full_drops=0 overwritten=0
+log.ring cap=2048 hwm=125 max_record=80 full_drops=0
+heap.phases count=4 sample_ms=50
+  ms=1686 min=36128 free=40336 largest=34816 spp=0 roles=-,- inflight=0 4g=2 ntrip=1 gnss=1 hz=2 applied=00
+  ms=181841 min=36036 free=37184 largest=34816 spp=0 roles=-,- inflight=0 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+  ms=181891 min=31680 free=38616 largest=34816 spp=0 roles=-,- inflight=0 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+  ms=183641 min=29960 free=36004 largest=32768 spp=0 roles=-,- inflight=0 4g=7 ntrip=3 gnss=4 hz=2 applied=f9
+OK
+console>  
+### status link
+status link
+[link]
+  state          running
+  bt             ready
+  policy         CONCURRENT
+  pairing        closed
+  sessions       1 / 2
+  session        handle=0x00000181 role=PHONE mac=68:58:A0:EC:C0:7E
+  whitelist      0 (pending=no, store=ESP_OK)
+  alarm          state=255 level=0 override=no
+  heartbeat      none
+  traffic        rx=707 tx=707 push=0 werr=0 disc=0 drop=0
+  parser         crc_err=0 len_err=0
+  spp_tx         accepted=33899 completed=33899 cancelled=0 B errors=0
+  spp_flow       cong=0 high_water=399 B paused=0 inflight=0
+  spp_events     anon_write_fail=0 stray=0 dispatch_pauses=0 cancelled=0
+  spp_rx         evt_drop=0 wakes=2139 s0=0/26(drop=0) s1=0/0(drop=0)
+OK
+console>  

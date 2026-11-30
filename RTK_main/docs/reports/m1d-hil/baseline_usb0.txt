@@ -1,0 +1,136 @@
+### sys boot
+sys boot
+step      result  start ms took ms heap free  heap min   largest
+identify  ok            34       2    175252    175080    110592
+power     ok            36      33    173708    173536    110592
+banner    ok            69       1    173620    173536    110592
+earlyConfig ok            70     316    138624    138388    110592
+radio     ok           386       0    138624    138388    110592
+contexts  ok           386       0    138624    138388    110592
+console   ok           386     552    130572    130556    110592
+alloc     ok           938       1     71868     71852     69632
+bind      ok           939       0     71868     71852     69632
+seal      ok           939       0     71868     71852     69632
+debug     ok           939       0     71868     71852     69632
+storage   ok           939       7     71868     71804     69632
+system    ok           946     426     44352     43500     43008
+link      ok          1372     256     44904     43500     43008
+io        ok          1628       2     40816     40812     38912
+net       ok          1630       2     37084     37080     36864
+started   ok          1632       3     37084     37004     36864
+boot: 17 steps, 0 skipped, 1601 ms total, slowest console 552 ms
+OK
+console>  
+### sys mem
+sys mem
+[static]
+  data           52651 B
+  bss            45608 B
+  total          98259 B
+[boot_arena]
+  state          SEALED
+  requested      58604 B  actual=58624 B  blocks=20/32
+  task.link            req=  3584 B  act=  3584 B  align=16  caps=0x804  addr=0x3ffe0600
+  task.io              req=  3584 B  act=  3584 B  align=16  caps=0x804  addr=0x3ffe1420
+  task.net             req=  3584 B  act=  3584 B  align=16  caps=0x804  addr=0x3ffe2240
+  net.block            req=  3820 B  act=  3840 B  align=4   caps=0x804  addr=0x3ffe46bc
+  task.spp_worker      req=  2048 B  act=  2048 B  align=16  caps=0x804  addr=0x3ffdf4b0
+  task.trace_out       req=  2560 B  act=  2560 B  align=16  caps=0x804  addr=0x3ffe3060
+  spp.rx.0             req=  4096 B  act=  4096 B  align=4   caps=0x804  addr=0x3ffe55c0
+  spp.rx.1             req=  4096 B  act=  4096 B  align=4   caps=0x804  addr=0x3ffe65c4
+  trace.ring           req=  2048 B  act=  2048 B  align=4   caps=0x804  addr=0x3ffe75c8
+  log.ring             req=  2048 B  act=  2048 B  align=4   caps=0x804  addr=0x3ffe7dcc
+  gnss.demux           req=  4096 B  act=  4096 B  align=4   caps=0x804  addr=0x3ffe85d0
+  rtcm.pipe            req=  4096 B  act=  4096 B  align=4   caps=0x804  addr=0x3ffe95d4
+  spp.tx.reply.0       req=  2048 B  act=  2048 B  align=4   caps=0x804  addr=0x3ffea5d8
+  spp.tx.reply.1       req=  2048 B  act=  2048 B  align=4   caps=0x804  addr=0x3ffeaddc
+  spp.tx.stream.phone  req=  4096 B  act=  4096 B  align=4   caps=0x804  addr=0x3ffeb5e0
+  spp.tx.merge         req=  1024 B  act=  1024 B  align=4   caps=0x804  addr=0x3ffe3a64
+  gnss.app_ring        req=  4096 B  act=  4096 B  align=4   caps=0x804  addr=0x3ffec5e4
+  gnss.latest          req=  1536 B  act=  1536 B  align=4   caps=0x804  addr=0x3ffed5e8
+  task.oled            req=  3072 B  act=  3072 B  align=16  caps=0x804  addr=0x3ffedc00
+  oled.fb              req=  1024 B  act=  1024 B  align=4   caps=0x804  addr=0x3ffee804
+[heap_caps]
+  note: capability views overlap; do not add them together
+  internal_8bit  total=200444 B  free=39320 B  min=32372 B  largest=34816 B
+  8bit           total=200444 B  free=39320 B  min=32372 B  largest=34816 B
+  dma            total=200444 B  free=39320 B  min=32372 B  largest=34816 B
+  default        total=200444 B  free=39320 B  min=32372 B  largest=34816 B
+  internal_budget FAIL (min>=40960 B, largest>=32768 B)
+  internal_budget_source adr0017
+[mode]
+  status         normal
+[build_cfg]
+  bt_btu_stack   3072 B (M1 target 3072, allocated 3584 B)
+  bt_btc_stack   2304 B (M1 target 2304, allocated 2816 B)
+  esp_timer_stack 2560 B (M1 target 2560, allocated 3072 B)
+  console_stack  3072 B (M1 target 3072)
+  console_uart_tx_buf 1024 B
+  bt_smp_max_bonds 6 (M1 target 6)
+  bt_sco_path    HCI (M1 target)
+  log_ring       2048 B (M1 target 2048)
+  m1_sdkconfig   applied
+OK
+console>  
+### sys tasks
+sys tasks
+[tasks]
+  link           core=1   prio=10 stack_hwm=864 B
+  io             core=0   prio=9  stack_hwm=1280 B
+  spp_worker     core=0   prio=5  stack_hwm=1024 B
+  net            core=0   prio=8  stack_hwm=1776 B
+  trace_out      core=0   prio=1  stack_hwm=1024 B
+  oled           core=1   prio=1  stack_hwm=480 B
+  oled_cpu_pct   2.2
+  console        core=0   prio=2  stack_hwm=960 B
+  BTU_TASK       core=0   prio=20 stack_hwm=1660 B
+  BTC_TASK       core=0   prio=19 stack_hwm=1356 B
+  btController   core=0   prio=23 stack_hwm=2068 B
+  hciT           core=0   prio=22 stack_hwm=1440 B
+  Tmr Svc        not running
+  esp_timer      core=0   prio=22 stack_hwm=2480 B
+  ipc0           core=0   prio=1  stack_hwm=292 B
+  ipc1           core=1   prio=24 stack_hwm=468 B
+  idle0          core=0   prio=0  stack_hwm=976 B
+  idle1          core=1   prio=0  stack_hwm=980 B
+OK
+console>  
+### net status
+net status
+[net]
+  config         enable=1 apn="ctnet" user=empty pass=empty auth=0
+  phase          ready
+  sim            ready
+  imei           867951076726757
+  iccid          n/a
+  csq            22
+  reg            home
+  pdp            up
+  ip             10.56.133.210
+  link           baud=460800 channel=ok
+  recovery       level=L1 count=7 backoff_ms=0
+  conn0          state=open fails=0 remain_ms=0
+  conn1          state=idle fails=0 remain_ms=0
+  conn2          state=idle fails=0 remain_ms=0
+  recv_dropped   0
+OK
+console>  
+### status link
+status link
+[link]
+  state          running
+  bt             ready
+  policy         CONCURRENT
+  pairing        closed
+  sessions       0 / 2
+  whitelist      0 (pending=no, store=ESP_OK)
+  alarm          state=255 level=0 override=no
+  heartbeat      none
+  traffic        rx=1554 tx=1554 push=0 werr=0 disc=0 drop=0
+  parser         crc_err=0 len_err=0
+  spp_tx         accepted=128465 completed=128465 cancelled=0 B errors=0
+  spp_flow       cong=1 high_water=399 B paused=0 inflight=0
+  spp_events     anon_write_fail=0 stray=0 dispatch_pauses=0 cancelled=0
+  spp_rx         evt_drop=0 wakes=4650 s0=0/26(drop=0) s1=0/0(drop=0)
+OK
+console>  
