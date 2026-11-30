@@ -417,6 +417,26 @@ DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t
 }
 
 /**
+ * @brief 独立服务调用使用普通 Reply 传回 GSV。
+ * @param ops: 手机兼容服务接口，readLatestGsv 已校验。
+ * @param frame: 请求帧。
+ * @param[out] reply: 应答缓冲。
+ * @retval 路由分发结果。
+ * @note 仅链路任务或同步服务调用，非 ISR。
+ * @note 独立栈帧避免专用长应答路径同时保留普通负载缓冲。
+ */
+[[gnu::noinline]] DispatchResult replySmallGsv(const PhoneCompatOps &ops,
+                                               const proto::FrameView &frame, Reply &reply) noexcept
+{
+    std::array<uint8_t, proto::kMaxPayload> buf{};
+    const size_t len = ops.readLatestGsv(ops.ctx, buf);
+    if ((len == 0U) || (len > buf.size())) {
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
+}
+
+/**
  * @brief 0x0A Nav GSV 查询，已发布的整历元直接编码到专用缓冲。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
@@ -449,13 +469,7 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
         }
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
     }
-    // 独立服务调用使用普通 Reply，例如主机端未装配专用 credit 的路由。
-    std::array<uint8_t, proto::kMaxPayload> buf{};
-    const size_t len = ops.readLatestGsv(ops.ctx, buf);
-    if ((len == 0U) || (len > buf.size())) {
-        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
-    }
-    return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
+    return replySmallGsv(ops, frame, reply);
 }
 
 constexpr size_t kMaxMountpointReply = 244U;

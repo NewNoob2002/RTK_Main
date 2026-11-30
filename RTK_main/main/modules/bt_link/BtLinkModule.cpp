@@ -4,7 +4,6 @@
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
 #include "modules/bt_link/NavGsv.hpp"
 #include "NavGsvReply.hpp"
-#include "DevProtoNavGsv.h"
 #include "SppServerReply.h"
 #include "AppContext.hpp"
 #include "app/ConsoleProfile.hpp"
@@ -185,7 +184,7 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
 
 #if RTK_GNSS_ENABLED
 static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME <= SPP_SERVER_REPLY_CAPACITY);
-constinit std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> s_nav_gsv_frame{};
+static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes);
 
 /**
  * @brief 预留完整 0x0A 应答的 SPP credit。
@@ -197,8 +196,8 @@ constinit std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> s_nav_gsv_frame{};
 fw::Status reserveNavGsv(core::SessionHandle handle, core::ReplyCredit &credit) noexcept
 {
     spp_server_tx_token_t token{};
-    const auto status =
-        rtos::fromEspErr(spp_server_reply_reserve_bytes(handle, s_nav_gsv_frame.size(), &token));
+    const auto status = rtos::fromEspErr(
+        spp_server_reply_reserve_bytes(handle, DEV_PROTO_NAV_GSV_MAX_FRAME, &token));
     if (fw::isOk(status)) {
         credit = {token.generation, token.serial, token.capacity, token.slot, token.channel};
     }
@@ -1069,7 +1068,7 @@ fw::Result BtLinkModule::init() noexcept
         return fw::Result::kInvalidState;
     }
 #if RTK_GNSS_ENABLED
-    core::navGsvReply() = {s_nav_gsv_frame, &reserveNavGsv};
+    core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
 #endif
     service_.emplace(*transport_, link_manager_, router_, alarmService);
     spp_server_set_rx_wake_hook(&BtLinkModule::onRxWake, this);

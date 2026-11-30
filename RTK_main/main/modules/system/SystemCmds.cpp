@@ -23,6 +23,7 @@
 #include "esp_log_level.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_task.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -205,9 +206,14 @@ int cmdSysHeap(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 void printBuildConfigFingerprint() noexcept
 {
     cli::printSection("build_cfg");
-    cli::printKv("bt_btu_stack", "%d B (M1 target 3072)", CONFIG_BT_BTU_TASK_STACK_SIZE);
-    cli::printKv("bt_btc_stack", "%d B (M1 target 2304)", CONFIG_BT_BTC_TASK_STACK_SIZE);
-    cli::printKv("esp_timer_stack", "%d B (M1 target 2560)", CONFIG_ESP_TIMER_TASK_STACK_SIZE);
+    cli::printKv("bt_btu_stack", "%d B (M1 target 3072, allocated %d B)",
+                 CONFIG_BT_BTU_TASK_STACK_SIZE,
+                 CONFIG_BT_BTU_TASK_STACK_SIZE + BT_TASK_EXTRA_STACK_SIZE);
+    cli::printKv("bt_btc_stack", "%d B (M1 target 2304, allocated %d B)",
+                 CONFIG_BT_BTC_TASK_STACK_SIZE,
+                 CONFIG_BT_BTC_TASK_STACK_SIZE + BT_TASK_EXTRA_STACK_SIZE);
+    cli::printKv("esp_timer_stack", "%d B (M1 target 2560, allocated %d B)",
+                 CONFIG_ESP_TIMER_TASK_STACK_SIZE, ESP_TASK_TIMER_STACK);
     cli::printKv("console_stack", "%d B (M1 target 3072)", CONFIG_RTK_CONSOLE_STACK_SIZE);
     cli::printKv("console_uart_tx_buf", "%d B", CONFIG_RTK_CONSOLE_UART_TX_BUF);
     cli::printKv("bt_smp_max_bonds", "%d (M1 target 6)", CONFIG_BT_SMP_MAX_BONDS);
@@ -283,7 +289,7 @@ int cmdSysMem(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 /**
  * @brief 打印指定任务的栈余量与状态
  * @param label: 显示任务名
- * @param handle: SPP 会话句柄
+ * @param handle: FreeRTOS 任务句柄
  * @note 仅 console REPL 任务，输出可阻塞，非 ISR。
  */
 void printTaskRow(const char *label, TaskHandle_t handle) noexcept
@@ -340,6 +346,7 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     printTaskRow("BTU_TASK", xTaskGetHandle("BTU_TASK"));
     printTaskRow("BTC_TASK", xTaskGetHandle("BTC_TASK"));
     printTaskRow("btController", xTaskGetHandle("btController"));
+    printTaskRow("hciT", xTaskGetHandle("hciT"));
     printTaskRow("Tmr Svc", xTaskGetHandle("Tmr Svc"));
     printTaskRow("esp_timer", xTaskGetHandle("esp_timer"));
     printTaskRow("ipc0", xTaskGetHandle("ipc0"));
