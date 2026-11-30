@@ -41,6 +41,8 @@
 /* IDF v6.1 components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c:37，升级需复核。 */
 #define SPP_SERVER_SDK_QUEUE_SIZE (10U)
 static_assert(SPP_SERVER_INFLIGHT_MAX <= 4U, "全局/每会话至多4个在途");
+static_assert(SPP_SERVER_INFLIGHT_MAX * SPP_SERVER_MERGE_CAPACITY <= UINT16_MAX,
+              "拉取最小预算可用 uint16_t 表示");
 static_assert(SPP_SERVER_INFLIGHT_MAX < SPP_SERVER_SDK_QUEUE_SIZE, "不得填满 SDK slot 队列");
 static_assert(SPP_SERVER_REPLY_RESERVE <= SPP_SERVER_BOOT_REPLY_CAPACITY &&
                   SPP_SERVER_BOOT_REPLY_CAPACITY <= SPP_SERVER_REPLY_CAPACITY,
@@ -196,6 +198,8 @@ typedef struct {
     uint32_t pull_handle;
     uint32_t pull_generation;
     bool pull_active;
+    bool pull_pending;
+    uint16_t pull_min_budget;
     uint8_t tx_cursor;
     uint32_t tx_order;
     spp_server_tx_stats_t tx_stats;

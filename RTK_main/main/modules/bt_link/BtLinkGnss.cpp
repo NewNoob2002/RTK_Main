@@ -123,11 +123,10 @@ void BtLinkModule::syncGnssOutput(const GnssStatus &gnssSt) noexcept
     }
     gnss_supported_known_ = gnssSt.model != ::gnss::Model::kUnknown;
     constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(::gnss::OutputMsg::kGsv);
-    gnss_supported_mask_ = gnssSt.appliedMask & gnssSt.supportedMask & kGsvBit;
+    gnss_supported_mask_ = gnssSt.supportedMask & kGsvBit;
     for (size_t i = 0U; i < gnssSt.rxPeriodMs.size(); ++i) {
         const auto bit = 1U << i;
-        gnss_module_periods_[i] =
-            ((gnssSt.appliedMask & gnssSt.supportedMask & bit) != 0U) ? gnssSt.rxPeriodMs[i] : 0U;
+        gnss_module_periods_[i] = ((gnssSt.supportedMask & bit) != 0U) ? gnssSt.rxPeriodMs[i] : 0U;
         if (gnss_module_periods_[i] != 0U) {
             gnss_supported_mask_ |= bit;
         }
@@ -168,6 +167,9 @@ void BtLinkModule::applyGnssStreamMask() noexcept
                                                          gnss_module_periods_));
     }
     if (effectiveMask != gnss_applied_mask_) {
+        if (gnss_reader_attached_ && gnss_applied_mask_ == 0U && effectiveMask != 0U) {
+            spp_server_pull_wake();
+        }
         gnss_applied_mask_ = effectiveMask;
         fw::trace(fw::TraceCat::kGnss, static_cast<uint8_t>(GnssSubTrace::kAppMask), 0U,
                   effectiveMask, (effectiveMask == 0U) ? 1U : 0U);
@@ -358,7 +360,7 @@ size_t BtLinkModule::onPhonePull(void *context, uint8_t *dst, size_t cap) noexce
         offset = 0U;
         total = data.baseRtcmRing.nextLength();
         if (total != 0U) {
-            return (total <= cap) ? total : 0U;
+            return total; // worker 等待整条帧所需的预算。
         }
         constexpr uint32_t kGgaBit = 1U << data::GnssAppPriority::kProtectedType;
         std::array<uint32_t, data::kGnssAppMsgCount> skipped{};
@@ -369,11 +371,6 @@ size_t BtLinkModule::onPhonePull(void *context, uint8_t *dst, size_t cap) noexce
             return 0U;
         }
         total = view.first.size() + view.second.size();
-        if (total > cap) {
-            static_cast<void>(data.gnssAppRing.cancel(view.lease));
-            view = {};
-            return 0U;
-        }
         return total;
     }
     if (view.first.empty()) {

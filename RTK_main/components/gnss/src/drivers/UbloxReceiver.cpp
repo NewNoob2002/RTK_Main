@@ -15,6 +15,7 @@
 #include "../FrameTag.hpp"
 #include "UbloxExt.hpp"
 #include "UbloxWire.hpp"
+#include "../CatalogEntries.hpp"
 
 namespace gnss {
 namespace {
@@ -279,26 +280,35 @@ std::span<const uint8_t> UbloxReceiver::navRatesHz(Model model) const noexcept
     return model == Model::kZedF9p ? std::span<const uint8_t>{kRates} : std::span<const uint8_t>{};
 }
 
-std::span<const uint16_t> UbloxReceiver::outputPeriodsMs(OutputMsg msg, Model model) const noexcept
+std::span<const MsgDesc> UbloxReceiver::catalog(Model model) const noexcept
 {
     static constexpr std::array<uint16_t, 4U> kTimed{0U, 200U, 500U, 1000U};
-    static constexpr std::array<uint16_t, 2U> kSecond{0U, 1000U};
-    static constexpr std::array<uint16_t, 3U> kGsv{0U, 1000U, 5000U};
-    if (model != Model::kZedF9p) {
-        return {};
-    }
-    switch (msg) {
-    case OutputMsg::kGga:
-    case OutputMsg::kGst:
-    case OutputMsg::kRmc:
-        return kTimed;
-    case OutputMsg::kGsa:
-        return kSecond;
-    case OutputMsg::kGsv:
-        return kGsv;
-    default:
-        return {};
-    }
+    static constexpr std::array<uint16_t, 3U> kGsa{0U, 1000U, 3000U};
+    static constexpr std::array<uint16_t, 4U> kGsv{0U, 1000U, 4000U, 5000U};
+    constexpr uint8_t kAppNmea = kSinkApp | kSinkLog | kSinkInternal;
+    using detail::nmeaMsg;
+    static constexpr std::array kCatalog{
+        nmeaMsg(outputMsgId(OutputMsg::kGga), "GGA", 1000U, kTimed, OutputMsg::kGga, kAppNmea),
+        nmeaMsg(outputMsgId(OutputMsg::kGst), "GST", 1000U, kTimed, OutputMsg::kGst, kAppNmea),
+        nmeaMsg(outputMsgId(OutputMsg::kRmc), "RMC", 1000U, kTimed, OutputMsg::kRmc, kAppNmea),
+        nmeaMsg(outputMsgId(OutputMsg::kGsa), "GSA", 1000U, kGsa, OutputMsg::kGsa, kAppNmea),
+        nmeaMsg(outputMsgId(OutputMsg::kGsv), "GSV", 4000U, kGsv, OutputMsg::kGsv, kAppNmea),
+        nmeaMsg(kGllId, "GLL", 0U, kTimed),
+        nmeaMsg(kVtgId, "VTG", 0U, kTimed),
+        nmeaMsg(kZdaId, "ZDA", 0U, kTimed),
+        detail::kRtcm1005,
+        detail::kRtcm1230,
+        detail::kRtcm1074,
+        detail::kRtcm1084,
+        detail::kRtcm1094,
+        detail::kRtcm1124,
+        detail::kRtcm1077,
+        detail::kRtcm1087,
+        detail::kRtcm1097,
+        detail::kRtcm1127,
+    };
+    return model == Model::kZedF9p ? std::span<const MsgDesc>{kCatalog}
+                                   : std::span<const MsgDesc>{};
 }
 
 bool UbloxReceiver::buildProbe(CmdBuf &out) const noexcept
@@ -401,16 +411,33 @@ size_t UbloxReceiver::frameTag(const demux::Decoder &dec, std::span<const uint8_
     return Receiver::frameTag(dec, frame, out);
 }
 
-uint32_t UbloxReceiver::outputMask(Model model) const noexcept
+fw::Status UbloxReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
+                                             const OutputPlan &plan, CmdBuf &out) const noexcept
 {
-    // ZED-F9P 能输出这 5 类；SATSINFOA/HEADINGA 是 Unicore 私有帧，返回 kNotSupported。
-    constexpr uint32_t kGgaBit = 1U << static_cast<uint32_t>(OutputMsg::kGga);
-    constexpr uint32_t kGstBit = 1U << static_cast<uint32_t>(OutputMsg::kGst);
-    constexpr uint32_t kRmcBit = 1U << static_cast<uint32_t>(OutputMsg::kRmc);
-    constexpr uint32_t kGsaBit = 1U << static_cast<uint32_t>(OutputMsg::kGsa);
-    constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(OutputMsg::kGsv);
-    static_cast<void>(model); // 单型号
-    return kGgaBit | kGstBit | kRmcBit | kGsaBit | kGsvBit;
+    if (desc.id <= kOutputMsgCount) {
+        return Receiver::buildCatalogOutput(desc, periodMs, model, plan, out);
+    }
+    constexpr std::array<uint32_t, 3U> kNmeaKeys{
+        ublox::kKeyMsgoutGllUart1,
+        ublox::kKeyMsgoutVtgUart1,
+        ublox::kKeyMsgoutZdaUart1,
+    };
+    if (desc.cls == MsgClass::kRtcm) {
+        return buildRtcmOutput(desc.id, periodMs, plan, out);
+    }
+    if (desc.id < kGllId || desc.id > kZdaId) {
+        return fw::Status::kNotSupported;
+    }
+    uint32_t key = kNmeaKeys[desc.id - kGllId];
+    uint8_t epochs = 0U;
+    if (!computeMsgoutEpochs(periodMs, plan.rateHz, true, epochs)) {
+        return fw::Status::kInvalidArg;
+    }
+    if (plan.port == 2U) {
+        ++key; // HPG 1.32：UART2 键紧随 UART1。
+    }
+    return cmdValsetU1(out, ublox::kLayerRam, key, epochs) ? fw::Status::kOk
+                                                           : fw::Status::kInvalidArg;
 }
 
 fw::Status UbloxReceiver::buildOutput(OutputMsg msg, uint32_t periodMs, Model model,

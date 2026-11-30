@@ -42,106 +42,93 @@ inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestOffsets = {0U, 
  */
 [[nodiscard]] std::optional<uint8_t> gnssTypeFromMsgId(uint16_t msgId) noexcept;
 
-inline constexpr int8_t kDefaultSatsRate = -5;
-inline constexpr int8_t kDefaultGsaRate = -3;
+inline constexpr uint32_t kUseOutputDefault = UINT32_MAX;
+inline constexpr uint32_t kMaxOutputPeriodMs = 128000U;
 
-/**
- * 统一输出配置值对象（ADR-0011 §6.2 / ADR-0010 §2.10），用于 NVS `gnss/out` 持久化与控制台命令。
- * 序列化布局固定 8 B：[0]=version(1), [1]=mask(bit 0..5), [2..7]=int8_t intervals[0..5]。
- */
+/** NVS v2 覆盖项。缺项使用当前接收机默认值；0 显式关闭。 */
 struct GnssOutConfig {
-    static constexpr uint8_t kCurrentVersion = 1U;
-    static constexpr size_t kBlobBytes = 8U;
+    static constexpr uint8_t kCurrentVersion = 2U;
+    static constexpr size_t kLegacyBlobBytes = 8U;
+    static constexpr size_t kMaxEntries = gnss::kCatalogSlotCount;
+    static constexpr size_t kBlobBytes = 2U + 4U * kMaxEntries + 4U;
 
-    uint8_t version = 0U;
-    uint8_t mask = 0U;
-    std::array<int8_t, kGnssAppMsgCount> intervals{};
-
-    /**
-     * @brief 取得默认 GNSS 输出配置
-     * @retval 版本 1、六类输出全开及默认周期的值对象
-     * @note 纯函数，线程/ISR 安全。
-     */
+    /** @brief 取得无覆盖项的默认配置。 @retval 空覆盖表。 @note 线程/ISR 安全。 */
     [[nodiscard]] static constexpr GnssOutConfig defaults() noexcept
     {
-        return {
-            .version = kCurrentVersion,
-            .mask = kGnssOutMaskAll,
-            .intervals = {1, kDefaultSatsRate, 1, 1, 1, kDefaultGsaRate},
-        };
+        return {};
     }
 
-    /**
-     * @brief 校验版本、保留掩码位与已启用语句的 interval 合法性。线程/ISR 安全：是。
-     * @retval true 版本、保留位与已启用周期均合法
-     * @retval false 任一校验不通过
-     * @note 只读值对象；无并发修改时线程/ISR 安全。
-     */
-    [[nodiscard]] bool isValid() const noexcept;
+    /** @brief 查询持久化覆盖。 @param id: 报文 ID。 @retval 周期（含 0）或空。 @note 线程/ISR 安全。 */
+    [[nodiscard]] std::optional<uint32_t> period(uint16_t id) const noexcept;
 
-    /**
-     * @brief 设置或关闭一类输出语句
-     * @param typeIdx: App 语句下标（0..5）
-     * @param interval: 协议有符号周期，0 关闭
-     * @retval kOk 已更新
-     * @retval kInvalidArg 下标越界，配置不变
-     * @note 只改值对象，不阻塞；调用方串行写入。
-     */
-    [[nodiscard]] fw::Result applyInterval(size_t typeIdx, int8_t interval) noexcept;
+    /** @brief 增删单条覆盖。 @param id: 报文 ID。 @param periodMs: 周期，kUseOutputDefault 删除覆盖。 @retval 更新结果。 @note 调用方独占。 */
+    [[nodiscard]] fw::Result set(uint16_t id, uint32_t periodMs) noexcept;
 
-    /**
-     * @brief 序列化到固定 8 B 缓冲。线程/ISR 安全：是。
-     * @param[out] out: 输出缓冲或结果
-     * @param[out] len: 成功置 8，失败保持原值
-     * @retval kOk 已写入固定 8 字节并设置 len
-     * @retval kInvalidArg 配置非法，输出不变
-     * @retval kNoSpace 输出不足 8 字节，输出不变
-     * @note 值对象操作，不分配、不阻塞；无并发修改时线程/ISR 安全。
-     */
+    /** @brief 统计当前型号不认识的覆盖项。 @param catalog: 型号目录。 @retval 未应用的 ID 数量。 @note 线程/ISR 安全。 */
+    [[nodiscard]] uint8_t ignored(std::span<const gnss::MsgDesc> catalog) const noexcept;
+
+    /** @brief 编码自带 CRC 的 v2 覆盖表。 @param[out] out: 字节缓冲。 @param[out] len: 成功时写入长度。 @retval 编码结果。 @note 线程安全，非 ISR。 */
     [[nodiscard]] fw::Result encode(std::span<uint8_t> out, size_t &len) const noexcept;
 
-    /**
-     * @brief 从字节串反序列化并校验；非法返回 kInvalidArg 且不改 out。线程/ISR 安全：是。
-     * @param in: 输入字节视图
-     * @param[out] out: 配置输出，失败不变
-     * @retval kOk 解码并更新 out
-     * @retval kInvalidArg 长度或配置非法，out 不变
-     * @note 纯计算，不分配、不阻塞；无共享写入时线程/ISR 安全。
-     */
+    /** @brief 解码 v2 覆盖表。 @param in: 完整 blob。 @param[out] out: 成功才替换覆盖表。 @retval 解码状态。 @note 线程安全，非 ISR。 */
     [[nodiscard]] static fw::Result decode(std::span<const uint8_t> in,
                                            GnssOutConfig &out) noexcept;
+
+    /** @brief 从 v1 迁移六种语句与旧 GSV 开关。 @param in: v1 blob。 @param rateHz: 旧定位频率。 @param gsv: 旧 GSV 开关。 @param[out] out: 转换结果。 @retval 解码状态。 @note 线程安全，非 ISR。 */
+    [[nodiscard]] static fw::Result migrate(std::span<const uint8_t> in, uint8_t rateHz, bool gsv,
+                                            GnssOutConfig &out) noexcept;
+
+    friend constexpr bool operator==(const GnssOutConfig &, const GnssOutConfig &) = default;
+
+private:
+    // 低 12 位为 ID，余位为毫秒；ID 0 为空槽。紧凑值对象可直接用 Slot 跨任务复制。
+    std::array<uint32_t, kMaxEntries> entries_{};
 };
 
-/**
- * @brief 判断某条输出是否跟随定位频率（`gnss rate`）下发
- * @param out: 输出配置
- * @param index: App 输出下标（与 gnss::OutputMsg 前 6 项一致）
- * @retval true GGA/RMC/GSA/GST 且取默认间隔：按定位频率下发，不按表内数值（ADR-0012 §2.4）
- * @retval false 按表内间隔下发
- * @note 纯函数，线程/ISR 安全；下发（makeOutputPlan）与控制台显示共用。
- */
-[[nodiscard]] constexpr bool followsFixRate(const GnssOutConfig &out, size_t index) noexcept
-{
-    const bool locate = (index == static_cast<size_t>(gnss::OutputMsg::kGga)) ||
-                        (index == static_cast<size_t>(gnss::OutputMsg::kRmc)) ||
-                        (index == static_cast<size_t>(gnss::OutputMsg::kGsa)) ||
-                        (index == static_cast<size_t>(gnss::OutputMsg::kGst));
-    return locate && (index < kGnssAppMsgCount) &&
-           (out.intervals[index] == GnssOutConfig::defaults().intervals[index]);
-}
+/** @brief 按型号取已编入的静态目录。 @param model: 探测型号。 @retval 目录，未知型号为空。 @note 线程安全。 */
+[[nodiscard]] std::span<const gnss::MsgDesc> outputCatalog(gnss::Model model) noexcept;
 
-/**
- * @brief 按统一配置生成接收机输出计划
- * @param out: 有效的持久化输出配置；关闭掩码位对应周期 0
- * @param rateHz: 定位频率，0 按 1 Hz 处理
- * @param gsv: 是否输出 1 Hz GSV
- * @param port: 设备输出端口
- * @param caps: 接收机能力掩码
- * @retval 带端口、定位频率与七类语句周期的输出计划
- * @note 纯计算，线程/ISR 安全。默认 GGA/RMC/GSA/GST 跟定位频率；SATSINFOA 为 5 s；HEADINGA 仅有能力时为 1 s；GSV 由 gsv 决定。
- */
-[[nodiscard]] gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, uint8_t rateHz, bool gsv,
-                                              uint8_t port, uint32_t caps) noexcept;
+/** @brief 通过不区分 ASCII 大小写的名称查目录。 @param catalog: 型号目录。 @param name: 报文名称。 @retval 目录项或 nullptr。 @note 线程安全。 */
+[[nodiscard]] const gnss::MsgDesc *findOutputName(std::span<const gnss::MsgDesc> catalog,
+                                                  std::string_view name) noexcept;
+
+/** @brief 解析秒或 default。 @param text: 文本输入。 @param[out] periodMs: 毫秒或恢复默认标记。 @retval 是否合法。 @note 线程安全。 */
+[[nodiscard]] bool parseOutputPeriod(std::string_view text, uint32_t &periodMs) noexcept;
+
+/** @brief 写小数秒文本。 @param periodMs: 毫秒。 @param[out] out: 文本缓冲。 @retval 文本视图，过小返回空。 @note 线程安全。 */
+[[nodiscard]] std::string_view formatOutputPeriod(uint32_t periodMs, std::span<char> out) noexcept;
+
+/** @brief 换算当前频率下的型号默认输出周期。 @param desc: 目录项。 @param model: 接收机。 @param rateHz: 定位频率。 @retval 毫秒。 @note 线程安全。 */
+[[nodiscard]] uint32_t defaultOutputPeriod(const gnss::MsgDesc &desc, gnss::Model model,
+                                           uint8_t rateHz) noexcept;
+
+/** @brief 判断当前型号能否使用显式周期。 @param desc: 目录项。 @param model: 接收机。 @param rateHz: 定位频率。 @param periodMs: 毫秒。 @retval 是否可下发。 @note 线程安全。 */
+[[nodiscard]] bool allowsOutputPeriod(const gnss::MsgDesc &desc, gnss::Model model, uint8_t rateHz,
+                                      uint32_t periodMs) noexcept;
+
+struct OutputPeriodOptions {
+    static constexpr size_t kCapacity = 12U;
+    std::array<uint16_t, kCapacity> values{};
+    uint8_t count = 0U;
+
+    /** @brief 取得本次筛选的周期。 @retval 有效周期切片。 @note 线程安全。 */
+    [[nodiscard]] std::span<const uint16_t> view() const noexcept
+    {
+        return std::span{values}.first(count);
+    }
+};
+
+/** @brief 列出当前型号和导航频率下的可选周期。 @param desc: 目录项。 @param model: 接收机型号。 @param rateHz: 定位频率。 @retval 可选毫秒值。 @note 线程安全。 */
+[[nodiscard]] OutputPeriodOptions outputPeriodOptions(const gnss::MsgDesc &desc, gnss::Model model,
+                                                      uint8_t rateHz) noexcept;
+
+/** @brief 将默认值或跨型号的覆盖解析为设备周期。 @param cfg: 用户覆盖。 @param desc: 目录项。 @param model: 接收机。 @param rateHz: 定位频率。 @retval 毫秒。 @note 线程安全。 */
+[[nodiscard]] uint32_t resolveOutputPeriod(const GnssOutConfig &cfg, const gnss::MsgDesc &desc,
+                                           gnss::Model model, uint8_t rateHz) noexcept;
+
+/** @brief 按目录构造流动站及内部报文的输出计划。 @param out: 持久化覆盖。 @param model: 接收机型号。 @param rateHz: 定位频率。 @param port: 模块端口。 @retval 模块输出计划。 @note 线程安全。 */
+[[nodiscard]] gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, gnss::Model model,
+                                              uint8_t rateHz, uint8_t port) noexcept;
 
 struct GnssLatestSlotStats {
     uint16_t len = 0;

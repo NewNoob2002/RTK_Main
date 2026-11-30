@@ -7,6 +7,14 @@
 #include "SppServerPriv.h"
 #include "SppServerReply.h"
 
+/** @brief 唤醒 worker 处理队列或新释放的在途槽。任务上下文，非 ISR。 */
+static void spp_server_worker_wake(void)
+{
+    if (s_spp.rtos.worker != NULL) {
+        (void)xTaskNotifyGive(s_spp.rtos.worker);
+    }
+}
+
 void spp_server_tx_wake(void)
 {
     bool post = false;
@@ -26,7 +34,7 @@ void spp_server_tx_wake(void)
             taskEXIT_CRITICAL(&s_spp_mux);
         }
     }
-    spp_server_pull_wake();
+    spp_server_worker_wake();
     if (s_spp.rtos.evt_group != NULL) {
         (void)xEventGroupSetBits(s_spp.rtos.evt_group,
                                  SPP_SERVER_BIT_WAKE(0) | SPP_SERVER_BIT_WAKE(1));
@@ -36,11 +44,14 @@ void spp_server_tx_wake(void)
     }
 }
 
+/** @brief 拉取源发布可读事件；合并重复通知。任务上下文，非 ISR。 */
 void spp_server_pull_wake(void)
 {
-    if (s_spp.rtos.worker != NULL) {
-        (void)xTaskNotifyGive(s_spp.rtos.worker);
-    }
+    taskENTER_CRITICAL(&s_spp_mux);
+    s_spp.pull_pending = s_spp.pull != NULL;
+    s_spp.pull_min_budget = 0U;
+    taskEXIT_CRITICAL(&s_spp_mux);
+    spp_server_worker_wake();
 }
 
 void spp_server_tx_close_locked(spp_server_session_t *session)
@@ -65,6 +76,7 @@ void spp_server_tx_close_locked(spp_server_session_t *session)
     }
     if (s_spp.pull_handle == session->handle && s_spp.pull_generation == session->generation) {
         s_spp.pull = NULL;
+        s_spp.pull_pending = false;
     }
 }
 
@@ -277,6 +289,7 @@ esp_err_t spp_server_set_pull(uint32_t handle, spp_server_pull_fn pull, void *ct
     if (pull == NULL) {
         if (s_spp.pull_handle == handle) {
             s_spp.pull = NULL;
+            s_spp.pull_pending = false;
             result = s_spp.pull_active ? ESP_ERR_TIMEOUT : ESP_OK;
         } else if (session != NULL) {
             result = ESP_OK;
@@ -289,13 +302,12 @@ esp_err_t spp_server_set_pull(uint32_t handle, spp_server_pull_fn pull, void *ct
             s_spp.pull_ctx = ctx;
             s_spp.pull_handle = handle;
             s_spp.pull_generation = session->generation;
+            s_spp.pull_pending = false;
+            s_spp.pull_min_budget = 0U;
             result = ESP_OK;
         }
     }
     taskEXIT_CRITICAL(&s_spp_mux);
-    if (result == ESP_OK && pull != NULL) {
-        spp_server_pull_wake();
-    }
     return result;
 }
 

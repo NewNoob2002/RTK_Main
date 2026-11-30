@@ -300,6 +300,53 @@ size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &servi
     return ok ? writer.finish(out) : 0U;
 }
 
+size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::GnssOutConfig &config,
+                             std::span<char> out) noexcept
+{
+    web::JsonWriter writer{};
+    const auto catalog = data::outputCatalog(st.model);
+    if (!writer.beginObject() || !writer.writeString("t", "ack") || !writer.writeInt("id", id) ||
+        !writer.writeBool("ok", true) || !writer.writeString("model", gnss::modelName(st.model)) ||
+        !writer.writeInt("ignored", config.ignored(catalog)) || !writer.beginNested("rows")) {
+        return 0U;
+    }
+    // 共用周期字典，完整目录可装入现有 1 KiB WebSocket 帧。每行的末项是字典选项位图。
+    constexpr size_t kMaxCatalogPeriods = 24U;
+    std::array<int32_t, kMaxCatalogPeriods> periods{};
+    size_t used = 0U;
+    for (const auto &desc : catalog) {
+        uint32_t mask = 0U;
+        const auto options = data::outputPeriodOptions(desc, st.model, st.navRateHz);
+        for (const auto period : options.view()) {
+            const auto span = std::span{periods}.first(used);
+            const auto found = std::ranges::find(span, period);
+            const auto index = static_cast<size_t>(found - span.begin()); // 差值在字典内。
+            if (index == used) {
+                if (used == periods.size()) {
+                    return 0U;
+                }
+                periods[used++] = period;
+            }
+            mask |= 1U << index;
+        }
+        const auto desired = config.period(desc.id);
+        const auto def = data::defaultOutputPeriod(desc, st.model, st.navRateHz);
+        const size_t slot = gnss::catalogSlot(desc.id);
+        const uint32_t applied = slot < st.catalogPeriodMs.size() ? st.catalogPeriodMs[slot] : 0U;
+        // 配置与应用周期 <= 128000，选项位图至多 24 位，均能无损表示。
+        const std::array<int32_t, 4U> row{desired ? static_cast<int32_t>(*desired) : -1,
+                                          static_cast<int32_t>(def), static_cast<int32_t>(applied),
+                                          static_cast<int32_t>(mask)};
+        if (!writer.writeIntArray(desc.name, row)) {
+            return 0U;
+        }
+    }
+    const bool ok = writer.endNested() &&
+                    writer.writeIntArray("periods", std::span{periods}.first(used)) &&
+                    writer.endObject();
+    return ok ? writer.finish(out) : 0U;
+}
+
 size_t buildCapsFrame(const settings::Service &service, const settings::GnssCaps &caps,
                       bool gnssEnabled, std::span<char> out) noexcept
 {

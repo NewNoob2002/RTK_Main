@@ -194,12 +194,11 @@ int cmdConfigGet(std::span<char *const> args) noexcept
     }
     const std::string_view key{args[2]};
     const auto &service = appContext().settings;
-    if (settings::findKey(key) == nullptr) {
-        return cli::fail("unknown key: %s", args[2]);
-    }
     settings::Value value{};
     if (!service.get(key, value)) {
-        return cli::fail("unreadable key: %s", args[2]);
+        return settings::findKey(key) == nullptr || key.starts_with(settings::kGnssOutputPrefix)
+                   ? cli::fail("unknown key: %s", args[2])
+                   : cli::fail("unreadable key: %s", args[2]);
     }
     switch (value.kind) {
     case settings::ValueKind::kInt:

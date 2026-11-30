@@ -199,6 +199,7 @@ fw::Result GnssModule::resetStoredSettings() noexcept
     cfg.gsv = true;
     preferred_baud_ = 0U;
     out_cfg_ = data::GnssOutConfig::defaults();
+    out_migration_pending_ = false;
     ctx().data.gnssOutCfg.write(out_cfg_);
     gga_gate_cfg_ = ::gnss::GgaGateConfig::defaults();
     gga_gate_enabled_loaded_ = true;
@@ -416,14 +417,29 @@ void GnssModule::beginPendingApply(uint32_t nowMs) noexcept
     apply_deferred_ = false;
     pending_seq_ = controller().stats().outputSeq + 1U;
     pending_deadline_ms_ = nowMs + detail::kApplyTimeoutMs;
-    controller().setOutputPlan(makePlan());
     if (pending_apply_ == PendingApply::kRate) {
-        controller().requestReconfigure(nowMs);
-    } else {
-        static_cast<void>(controller().requestOutput(controller().outputPlan(), nowMs));
+        reconfigureRate(nowMs);
+    } else if (!controller().requestOutput(makePlan(true), nowMs)) {
+        apply_deferred_ = true;
+        return;
     }
     pollController(nowMs);
     publishStatus(nowMs);
+}
+
+void GnssModule::reconfigureRate(uint32_t nowMs) noexcept
+{
+    if (work_mode_.has_value()) {
+        auto &mode = *work_mode_;
+        if (mode.isBaseActive() && mode.status().mode == WorkModeKind::kBase) {
+            // 频率重配先走 rover 脚本，基站模式由原状态机重新激活。
+            mode.onControllerReprobe();
+            mode.requestMode(WorkModeKind::kBase, false);
+            ctx().data.gnssWorkMode.write(mode.status());
+        }
+    }
+    controller().setOutputPlan(makePlan());
+    controller().requestReconfigure(nowMs);
 }
 
 } // namespace app

@@ -1107,15 +1107,16 @@ static void testF9pNavRatesAndOutputPeriods()
         TEST_ASSERT_EQUAL_UINT16(1000U, periods[3]);
     }
     const auto gsa = driver.outputPeriodsMs(gnss::OutputMsg::kGsa, gnss::Model::kZedF9p);
-    TEST_ASSERT_EQUAL_size_t(2U, gsa.size());
+    TEST_ASSERT_EQUAL_size_t(3U, gsa.size());
     TEST_ASSERT_EQUAL_UINT16(0U, gsa[0]);
     TEST_ASSERT_EQUAL_UINT16(1000U, gsa[1]);
 
     const auto gsv = driver.outputPeriodsMs(gnss::OutputMsg::kGsv, gnss::Model::kZedF9p);
-    TEST_ASSERT_EQUAL_size_t(3U, gsv.size());
+    TEST_ASSERT_EQUAL_size_t(4U, gsv.size());
     TEST_ASSERT_EQUAL_UINT16(0U, gsv[0]);
     TEST_ASSERT_EQUAL_UINT16(1000U, gsv[1]);
-    TEST_ASSERT_EQUAL_UINT16(5000U, gsv[2]);
+    TEST_ASSERT_EQUAL_UINT16(4000U, gsv[2]);
+    TEST_ASSERT_EQUAL_UINT16(5000U, gsv[3]);
 
     TEST_ASSERT_TRUE(
         driver.outputPeriodsMs(gnss::OutputMsg::kSatsInfo, gnss::Model::kZedF9p).empty());

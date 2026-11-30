@@ -53,6 +53,8 @@ struct Sim final {
     std::string qiactReply = "+QIACT: 1,1,1,\"10.0.0.2\"";
     bool poweredDownUrc = true;
     int qiopenErr = 0;
+    bool qiopenCmdError = false;
+    int qicloseErrors = 0;   // >0：接下来若干次 AT+QICLOSE 回 ERROR
     bool autoUrcOpen = true; // QIOPEN OK 后自动给 +QIOPEN URC
     bool chunkRx = false;    // 源表用例按 QIRD 请求切块，保留超长应答故障用例。
     std::string rxData;      // 模块侧待读数据
@@ -180,6 +182,10 @@ void handleCommand(Sim &s, const std::string &cmd)
     } else if (cmd == "AT+CSQ") {
         respondOk(s, cmd, "+CSQ: 21,99");
     } else if (cmd.rfind("AT+QIOPEN=", 0) == 0) {
+        if (s.qiopenCmdError) {
+            respondErr(s, cmd, "+CME ERROR: 3");
+            return;
+        }
         respondOk(s, cmd);
         if (s.autoUrcOpen) {
             const int id = cmd[10] == '1' ? (cmd[12] - '0') : 0; // "AT+QIOPEN=1,<id>,..."
@@ -189,6 +195,11 @@ void handleCommand(Sim &s, const std::string &cmd)
                      100U);
         }
     } else if (cmd.rfind("AT+QICLOSE=", 0) == 0) {
+        if (s.qicloseErrors > 0) {
+            --s.qicloseErrors;
+            respondErr(s, cmd, "ERROR");
+            return;
+        }
         respondOk(s, cmd);
     } else if (cmd.rfind("AT+QIRD=", 0) == 0) {
         if (s.rxData.empty()) {
@@ -992,16 +1003,20 @@ void testConnDataResetsL1Backoff()
     TEST_ASSERT_TRUE((s.cmdTimes.back() - t0) < 2200U); // 仍是首级 2 s，而不是 4 s
 }
 
+/** @brief 槽位占用码 563 保留在快照，并在首轮 L1 重开前清理。 */
 void testConnOpenFailureUrcBacksOffL1()
 {
     Sim s;
     setup(s);
-    s.qiopenErr = 552;
+    s.qiopenErr = 563;
     TEST_ASSERT_TRUE(toReady(s));
     TEST_ASSERT_TRUE(s.fsm.openConn(2U, "host", 1883U));
     TEST_ASSERT_TRUE(runUntil(s, 1000U, [&s]() { return !s.events.empty(); }));
     TEST_ASSERT_EQUAL_STRING("open2:0", s.events.back().c_str());
     TEST_ASSERT_EQUAL(RecoveryLevel::kL1Conn, s.fsm.snapshot(s.now).level);
+    const auto slot = s.fsm.snapshot(s.now).conn[2U];
+    TEST_ASSERT_EQUAL(cellular::ConnError::kQiopenError, slot.lastError);
+    TEST_ASSERT_EQUAL_INT32(563, slot.lastErrorCode);
     TEST_ASSERT_EQUAL(Phase::kReady, s.fsm.phase());
     const size_t before = countCmds(s, "AT+QIOPEN=");
     runFor(s, 1000U);
@@ -1009,6 +1024,136 @@ void testConnOpenFailureUrcBacksOffL1()
                              static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
     s.qiopenErr = 0;
     TEST_ASSERT_TRUE(runUntil(s, 3000U, [&s]() { return s.fsm.connOpen(2U); }));
+    const int close = indexOfCmd(s, "AT+QICLOSE=2");
+    TEST_ASSERT_TRUE(close > indexOfCmd(s, "AT+QIOPEN=1,2,"));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=1,2,", 1U) > close);
+}
+
+/** @brief 复审 R1：主动关闭时远端 FIN 与 recv 同到，仍发 QICLOSE，不记 L1、只通知一次关闭。 */
+void testActiveCloseWithRemoteFinSkipsL1()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
+    s.fsm.onUrc("+QIURC: \"recv\",0", s.now);
+    s.fsm.onUrc("+QIURC: \"closed\",0", s.now);
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 1000U);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") >= 0);
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
+    TEST_ASSERT_EQUAL_UINT8(0U, s.fsm.snapshot(s.now).conn[0U].fails);
+    size_t closed = 0U;
+    for (const auto &e : s.events) {
+        closed += (e == "closed0") ? 1U : 0U;
+    }
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(closed));
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+}
+
+/** @brief 复审 R2：主动 QICLOSE 失败后保留 closeFirst，下次打开前先再 QICLOSE。 */
+void testActiveCloseFailureKeepsCloseFirst()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
+    s.qicloseErrors = 1;
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 500U);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    const int failedClose = indexOfCmd(s, "AT+QICLOSE=0");
+    TEST_ASSERT_TRUE(failedClose >= 0);
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&] { return s.fsm.connOpen(0U); }));
+    const int retryClose = indexOfCmd(s, "AT+QICLOSE=0", 1U);
+    TEST_ASSERT_TRUE(retryClose > failedClose);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=", 1U) > retryClose);
+}
+
+/** @brief 复审 R3：调用方已取消的打开失败不计失败、不进 L1，随后先 QICLOSE 再空闲。 */
+void testCancelledOpenFailureNotCounted()
+{
+    Sim s;
+    setup(s);
+    s.qiopenErr = 563;
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return indexOfCmd(s, "AT+QIOPEN=") >= 0; }));
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 1000U);
+    TEST_ASSERT_EQUAL_UINT8(0U, s.fsm.snapshot(s.now).conn[0U].fails);
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).recoveryCount);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QICLOSE=0") > indexOfCmd(s, "AT+QIOPEN="));
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    runFor(s, 3000U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
+}
+
+/** @brief 打开中收到旧关闭，随后到达的终结 ERROR 不重复计入退避。 */
+void testClosedWhileOpeningReopensAfterOneBackoff()
+{
+    Sim s;
+    setup(s);
+    s.qiopenCmdError = true;
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return indexOfCmd(s, "AT+QIOPEN=") >= 0; }));
+    const uint32_t closedAt = s.now;
+    s.fsm.onUrc("+QIURC: \"closed\",0", closedAt);
+    runFor(s, 100U);
+    const auto slot = s.fsm.snapshot(s.now).conn[0U];
+    TEST_ASSERT_EQUAL(cellular::ConnError::kClosedWhileOpening, slot.lastError);
+    TEST_ASSERT_EQUAL_UINT8(1U, slot.fails);
+    TEST_ASSERT_EQUAL_UINT32(1900U, slot.backoffRemainingMs);
+    s.qiopenCmdError = false;
+    TEST_ASSERT_TRUE(runUntil(s, 2100U, [&] { return s.fsm.connOpen(0U); }));
+    const int close = indexOfCmd(s, "AT+QICLOSE=0");
+    TEST_ASSERT_TRUE(close > indexOfCmd(s, "AT+QIOPEN="));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=", 1U) > close);
+    TEST_ASSERT_EQUAL(Phase::kReady, s.fsm.phase());
+    TEST_ASSERT_EQUAL_UINT32(1U, s.fsm.snapshot(s.now).recoveryCount);
+}
+
+/** @brief 首次清理后在退避期收到迟到成功，重开前再次释放槽位。 */
+void testLateOpenResultInBackoffClosesBeforeReopen()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    schedule(s, "\r\n+QIURC: \"closed\",0\r\n", 10U);
+    runFor(s, 200U); // QIRD 排空后已执行一次 QICLOSE，仍在 L1 退避。
+    TEST_ASSERT_EQUAL_UINT32(1U, countCmds(s, "AT+QICLOSE=0"));
+    TEST_ASSERT_TRUE(s.fsm.snapshot(s.now).conn[0U].backoffRemainingMs > 0U);
+    s.fsm.onUrc("+QIOPEN: 0,0", s.now);
+    const auto slot = s.fsm.snapshot(s.now).conn[0U];
+    TEST_ASSERT_EQUAL(cellular::ConnError::kStaleQiopenResultDropped, slot.lastError);
+    TEST_ASSERT_EQUAL_UINT16(1U, slot.droppedOpenResults);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    TEST_ASSERT_TRUE(runUntil(s, 2100U, [&] { return s.fsm.connOpen(0U); }));
+    const int close = indexOfCmd(s, "AT+QICLOSE=0", 1U);
+    TEST_ASSERT_TRUE(close > indexOfCmd(s, "AT+QICLOSE=0"));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=", 1U) > close);
+}
+
+/** @brief L2 撤销打开时清除结果截止，PDP 恢复后立即重新排队。 */
+void testBearerRecoveryClearsOpeningDeadline()
+{
+    Sim s;
+    setup(s);
+    s.autoUrcOpen = false;
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return indexOfCmd(s, "AT+QIOPEN=") >= 0; }));
+    TEST_ASSERT_TRUE(s.fsm.snapshot(s.now).conn[0U].backoffRemainingMs > 100000U);
+    s.fsm.onUrc("+QIURC: \"pdpdeact\",1", s.now);
+    TEST_ASSERT_EQUAL(Phase::kPdpUp, s.fsm.phase());
+    TEST_ASSERT_EQUAL_UINT32(0U, s.fsm.snapshot(s.now).conn[0U].backoffRemainingMs);
+    s.autoUrcOpen = true;
+    TEST_ASSERT_TRUE(toReady(s, 60000U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
 }
 
 void testConnCloseRequest()
@@ -1043,6 +1188,14 @@ void testApplicationRetryAndCancel()
     runFor(s, 10000U);
     TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QICLOSE=")));
     TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
+
+    TEST_ASSERT_TRUE(toConnOpen(s));
+    s.fsm.retryConn(0U, s.now);
+    TEST_ASSERT_TRUE(runUntil(s, 2500U, [&] { return countCmds(s, "AT+QICLOSE=") == 3U; }));
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U)); // 取消到达时清理命令已在途。
+    runFor(s, 1000U);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    TEST_ASSERT_EQUAL_UINT32(3U, countCmds(s, "AT+QIOPEN="));
 }
 
 void testShutdownNormalWithPoweredDownUrc()
@@ -1306,6 +1459,7 @@ void testUnconfirmedQicloseEscalatesL2BeforeReopen()
     TEST_ASSERT_TRUE(close >= 0);
     TEST_ASSERT_TRUE(deact > close);
     TEST_ASSERT_TRUE(secondOpen > deact);
+    TEST_ASSERT_EQUAL(cellular::ConnError::kQicloseFail, s.fsm.snapshot(s.now).conn[1U].lastError);
 }
 
 // r3 I6：L3 断电冷却期间被低电/配网锁定，冷却结束不得再次上电。
@@ -1813,6 +1967,12 @@ int main()
     RUN_TEST(testConnClosedUrcBackoffsThenEscalatesL2);
     RUN_TEST(testConnDataResetsL1Backoff);
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);
+    RUN_TEST(testClosedWhileOpeningReopensAfterOneBackoff);
+    RUN_TEST(testLateOpenResultInBackoffClosesBeforeReopen);
+    RUN_TEST(testBearerRecoveryClearsOpeningDeadline);
+    RUN_TEST(testActiveCloseWithRemoteFinSkipsL1);
+    RUN_TEST(testActiveCloseFailureKeepsCloseFirst);
+    RUN_TEST(testCancelledOpenFailureNotCounted);
     RUN_TEST(testConnCloseRequest);
     RUN_TEST(testApplicationRetryAndCancel);
     RUN_TEST(testShutdownNormalWithPoweredDownUrc);

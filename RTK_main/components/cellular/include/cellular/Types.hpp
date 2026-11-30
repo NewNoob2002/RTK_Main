@@ -60,11 +60,30 @@ inline constexpr size_t kIpBytes = 16U;
 /** CSQ 未知/不可测值。 */
 inline constexpr uint8_t kCsqUnknown = 99U;
 
+/** 连接故障和异常关闭的诊断原因。 */
+enum class ConnError : uint8_t {
+    kNone = 0,
+    kCmdError,
+    kQiopenError,
+    kClosedWhileOpening,
+    kQiopenTimeout,
+    kStaleQiopenResultDropped,
+    kQicloseFail,
+    kRemoteClosed,
+    kAppRetry,
+};
+
+/** @brief 返回诊断原因短文本。 @param error: 原因。 @retval 静态字符串。 @note 线程及 ISR 安全。 */
+[[nodiscard]] const char *connErrorName(ConnError error) noexcept;
+
 /** 单个 socket 槽的 L1 状态（N1 无使用者时全为 kIdle）。 */
 struct ConnSnapshot final {
     uint8_t state = 0U; // LinkFsm::ConnState 数值：0 空闲 1 待开 2 打开中 3 已打开 4 退避 5 关闭中
     uint8_t fails = 0U; // 连续失败次数
     uint32_t backoffRemainingMs = 0U; // 退避/打开等待剩余毫秒
+    int32_t lastErrorCode = 0;        // QIOPEN、CME 或 CMS 错误码；无数字码时为 0。
+    uint16_t droppedOpenResults = 0U; // 迟到 QIOPEN 结果累计，饱和计数。
+    ConnError lastError = ConnError::kNone;
 };
 
 /** 发布给 DataCenter 的 4G 状态快照（≤256 B，ADR-0021 §3）。 */

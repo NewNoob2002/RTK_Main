@@ -76,8 +76,10 @@ void GnssModule::resetFix() noexcept
 /** @brief BESTPOS 超时时回退至 GST 并刷新快照。 @param nowMs: 单调时钟。 @note 仅 kIo。 */
 void GnssModule::expireBestPos(uint32_t nowMs) noexcept
 {
-    if (best_pos_acc_mm_ &&
-        !::gnss::bestpos::isFresh(best_pos_ms_, nowMs, controller().outputPlan().rateHz)) {
+    const uint32_t period = ::gnss::catalogPlanPeriod(controller().outputPlan(),
+                                                      ::gnss::catalogSlot(::gnss::kBestPosId));
+    constexpr uint32_t kExpiryPeriods = 3U;
+    if (best_pos_acc_mm_ && (period == 0U || nowMs - best_pos_ms_ > kExpiryPeriods * period)) {
         best_pos_acc_mm_.reset();
         publishFix();
     }
@@ -166,6 +168,12 @@ void GnssModule::handleRxRtcmFrame(std::span<const uint8_t> frame) noexcept
 void GnssModule::publishAppFrame(::gnss::OutputMsg cls, std::span<const uint8_t> frame,
                                  uint32_t now) noexcept
 {
+    const auto catalog = controller().receiver().catalog(controller().detected().probe.model);
+    const auto *desc = ::gnss::findMsg(catalog, ::gnss::outputMsgId(cls));
+    if (desc == nullptr || (desc->sinks & ::gnss::kSinkApp) == 0U) {
+        return;
+    }
+    cls = desc->appType;
     const auto type = static_cast<uint8_t>(cls);
     if (type >= ::gnss::kOutputMsgCount) {
         return;
@@ -251,7 +259,8 @@ void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint
         }
         return;
     }
-    const auto cls = controller().receiver().classifyFrame(decoder, frame);
+    const auto &receiver = controller().receiver();
+    const auto cls = receiver.classifyFrame(decoder, frame);
     if (&decoder == &demux::nmea::kDecoder) {
         expireBestPos(now);
         const auto res = parser().feed(frame, now);

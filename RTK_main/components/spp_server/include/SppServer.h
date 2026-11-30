@@ -176,7 +176,7 @@ void spp_server_tx_cancel(const spp_server_tx_token_t *token);
  * @param ctx: 注册时提供的上下文。
  * @param dst: merge 目标。NULL 表示探测，且 cap=0 时取消当前记录。
  * @param cap: 探测时为全部空闲在途槽的总预算，复制时为当前块的精确长度。
- * @retval 探测时返回整条长度（不够预算时返回 0，不能保留租约）。
+ * @retval 探测时返回整条长度；大于预算时 worker 取消租约并等待足够空间。
  * @retval 复制时返回 cap，最后一块消费记录。无可用数据或取消时返回 0。
  */
 typedef size_t (*spp_server_pull_fn)(void *ctx, uint8_t *dst, size_t cap);
@@ -184,7 +184,7 @@ typedef size_t (*spp_server_pull_fn)(void *ctx, uint8_t *dst, size_t cap);
 /**
  * @brief 在唯一 PHONE 会话登记或清除输出源。kLink 调用，非阻塞，非 ISR。
  * @param handle: PHONE 句柄。
- * @param pull: 拉取回调，NULL 禁止开始新拉取。
+ * @param pull: 拉取回调，NULL 禁止开始新拉取；登记后由源发布可读通知。
  * @param ctx: 上下文，须保持有效直到解绑成功或返回 NOT_FOUND。
  * @retval ESP_OK 已登记，或已解绑且旧回调结束。
  * @retval ESP_ERR_NOT_FOUND 无对应会话及在途回调。

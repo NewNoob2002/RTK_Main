@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "FrameTag.hpp"
+#include "CatalogEntries.hpp"
 
 namespace gnss {
 
@@ -15,22 +16,48 @@ std::span<const uint8_t> Receiver::navRatesHz(Model /*model*/) const noexcept
     return {};
 }
 
-std::span<const uint16_t> Receiver::outputPeriodsMs(OutputMsg /*msg*/,
-                                                    Model /*model*/) const noexcept
+/** @brief 返回兼容输出选择器的周期域。 @param msg: 报文。 @param model: 型号。 @retval 静态周期域。 */
+std::span<const uint16_t> Receiver::outputPeriodsMs(OutputMsg msg, Model model) const noexcept
+{
+    const auto *desc = findMsg(catalog(model), outputMsgId(msg));
+    return desc == nullptr ? std::span<const uint16_t>{} : desc->periodsMs;
+}
+
+std::span<const MsgDesc> Receiver::catalog(Model /*model*/) const noexcept
 {
     return {};
 }
-namespace {
 
-/**
- * @brief  OutputMsg → 掩码位
- * @param  msg: 报文类型枚举值
- * @retval 单比特掩码（1 << msg），与 outputMask() 的位序一致
- */
-constexpr uint32_t bit(OutputMsg msg) noexcept
+fw::Status Receiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
+                                        const OutputPlan &plan, CmdBuf &out) const noexcept
 {
-    return 1U << static_cast<uint32_t>(msg);
+    if (desc.id == 0U || desc.id > kOutputMsgCount) {
+        return fw::Status::kNotSupported;
+    }
+    // 稳定 ID 的 1..7 与旧选择器一一对应。
+    return buildOutput(static_cast<OutputMsg>(desc.id - 1U), periodMs, model, plan, out);
 }
+
+std::span<const MsgDesc> lg290pCatalog() noexcept
+{
+    using detail::nmeaMsg;
+    static constexpr std::array kCatalog{
+        nmeaMsg(outputMsgId(OutputMsg::kGga), "GGA", 1000U, {}),
+        nmeaMsg(outputMsgId(OutputMsg::kGst), "GST", 1000U, {}),
+        nmeaMsg(outputMsgId(OutputMsg::kRmc), "RMC", 1000U, {}),
+        nmeaMsg(outputMsgId(OutputMsg::kGsa), "GSA", 1000U, {}),
+        nmeaMsg(outputMsgId(OutputMsg::kGsv), "GSV", 1000U, {}),
+        detail::kRtcm1005,
+        detail::kRtcm1033,
+        detail::kRtcm1074,
+        detail::kRtcm1084,
+        detail::kRtcm1094,
+        detail::kRtcm1124,
+    };
+    return kCatalog;
+}
+
+namespace {
 
 // NMEA 语句结构：'$' + 两位 talker + 3 位语句名 + ','。
 constexpr size_t kNmeaTalkerEnd = 3U; // "$xx"
@@ -52,11 +79,16 @@ bool tagIs(std::span<const uint8_t> frame, const char *tag) noexcept
 
 } // namespace
 
-uint32_t Receiver::outputMask(Model) const noexcept
+/** @brief 从目录导出旧报文能力掩码。 @param model: 型号。 @retval 旧选择器位图。 */
+uint32_t Receiver::outputMask(Model model) const noexcept
 {
-    // 所有驱动都能输出的四类 NMEA；SATSINFO/HEADING 等厂家报文由驱动追加。
-    return bit(OutputMsg::kGga) | bit(OutputMsg::kRmc) | bit(OutputMsg::kGsa) |
-           bit(OutputMsg::kGsv);
+    uint32_t mask = 0U;
+    for (const auto &desc : catalog(model)) {
+        if (desc.id > 0U && desc.id <= kOutputMsgCount) {
+            mask |= 1U << (desc.id - 1U);
+        }
+    }
+    return mask;
 }
 
 const Receiver &Receiver::forModel(Model) const noexcept

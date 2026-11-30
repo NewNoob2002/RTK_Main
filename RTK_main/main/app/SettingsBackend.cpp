@@ -23,8 +23,6 @@ using settings::Owner;
 using settings::Value;
 using settings::ValueKind;
 
-constexpr uint32_t kMsPerSecond = 1000U;
-
 static_assert(settings::kVerbStorageSaveSn == verb(StorageVerb::kSaveSn));
 static_assert(settings::kVerbStorageWhitelistAdd == verb(StorageVerb::kWhitelistAdd));
 static_assert(settings::kVerbStorageWhitelistDel == verb(StorageVerb::kWhitelistDel));
@@ -125,36 +123,6 @@ uint32_t currentRate(const data::DataCenter &data) noexcept
     static_cast<void>(data);
     return 1U;
 #endif
-}
-
-/** @brief 读取实际接收机输出周期。 @param data: 共享主题。 @param msg: App 输出索引对应的语句。 @retval 毫秒周期，0 表示关闭。 */
-uint32_t currentPeriod(const data::DataCenter &data, gnss::OutputMsg msg) noexcept
-{
-    // 调用方只传 App 输出集合中的成员，下标可直接用于两个输出表。
-    const size_t index = static_cast<size_t>(msg);
-    auto config = data::GnssOutConfig::defaults();
-#if RTK_GNSS_ENABLED
-    const auto status = data.gnssStatus.read();
-    if ((status.model == gnss::Model::kCm680) || (status.model == gnss::Model::kZedF9p)) {
-        if (msg == gnss::OutputMsg::kSatsInfo) {
-            constexpr auto kGsvDomain = static_cast<size_t>(settings::OutKeyIndex::kGsv);
-            if (data.gnssCaps.read().outPeriods[kGsvDomain].count <= 1U) {
-                return 0U;
-            }
-        }
-        return status.rxPeriodMs[index];
-    }
-    const auto stored = data.gnssOutCfg.read();
-    if (stored.isValid()) {
-        config = stored;
-    }
-#endif
-    if ((config.mask & (1U << index)) == 0U) {
-        return 0U;
-    }
-    return data::followsFixRate(config, index)
-               ? kMsPerSecond / currentRate(data)
-               : core::services::GnssService::intervalToPeriodMs(config.intervals[index]);
 }
 
 /** @brief 将字节数组编码为大写十六进制字符串。 @param bytes: 输入字节。 @param[out] out: 输出字符缓冲。 @retval 写入字符数。 */
@@ -414,16 +382,93 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
         break;
     }
 
-    constexpr std::array kMessages{gnss::OutputMsg::kGga, gnss::OutputMsg::kGsa,
-                                   gnss::OutputMsg::kSatsInfo, gnss::OutputMsg::kGst,
-                                   gnss::OutputMsg::kRmc};
-    if (key < KeyId::kGnssOutGga || key > KeyId::kGnssOutRmc) {
-        return getExtendedSetting(data, key, out);
+    return getExtendedSetting(data, key, out);
+}
+
+/** @brief 校验秒周期并向 kIo 投递稳定 ID 补丁。 @param ctx: 后端。 @param name: 目录名称。 @param value: 秒或 default。 @param caller: 身份。 @param[out] out: 完成凭据。 @retval 提交结果。 */
+settings::Error setGnssOutput(void *ctx, std::string_view name, std::string_view value,
+                              Caller caller, settings::Ticket &out) noexcept
+{
+#if RTK_GNSS_ENABLED
+    if (caller != Caller::kWeb && caller != Caller::kConsole && caller != Caller::kInternal) {
+        return settings::Error::kLocked;
     }
-    const size_t index = static_cast<size_t>(key) - static_cast<size_t>(KeyId::kGnssOutGga);
-    // 协议间隔最多 128 秒，能无损表示为 int32_t。
-    out = {.number = static_cast<int32_t>(currentPeriod(data, kMessages[index]))};
+    const auto st = context(ctx).data.gnssStatus.read();
+    const auto *desc = data::findOutputName(data::outputCatalog(st.model), name);
+    if (desc == nullptr) {
+        return st.model == gnss::Model::kUnknown ? settings::Error::kUnsupported
+                                                 : settings::Error::kUnknownKey;
+    }
+    uint32_t period = 0U;
+    if (!data::parseOutputPeriod(value, period) ||
+        (period != data::kUseOutputDefault &&
+         !data::allowsOutputPeriod(*desc, st.model, st.navRateHz, period))) {
+        return settings::Error::kBadValue;
+    }
+    fw::Command cmd{.verb = static_cast<uint8_t>(GnssSubVerb::kPatchOutput),
+                    .argLen = kOutputPatchBytes};
+    cmd.args[0] = static_cast<uint8_t>(desc->id); // 取低字节。
+    cmd.args[1] = static_cast<uint8_t>(desc->id >> 8U);
+    for (size_t i = 2U; i < kOutputPatchBytes; ++i) {
+        cmd.args[i] = static_cast<uint8_t>(period >> (8U * (i - 2U))); // 取当前字节。
+    }
+    return settings::fromResult(postSettingCommand(ctx, Owner::kGnss, cmd, caller, out));
+#else
+    static_cast<void>(ctx);
+    static_cast<void>(name);
+    static_cast<void>(value);
+    static_cast<void>(caller);
+    static_cast<void>(out);
+    return settings::Error::kUnsupported;
+#endif
+}
+
+/** @brief 读取当前目录项的配置周期（秒）。 @param ctx: 后端。 @param name: 目录名称。 @param[out] out: 当前值。 @retval 能否读取。 */
+bool getGnssOutput(void *ctx, std::string_view name, Value &out) noexcept
+{
+#if RTK_GNSS_ENABLED
+    const auto &data = context(ctx).data;
+    const auto st = data.gnssStatus.read();
+    const auto *desc = data::findOutputName(data::outputCatalog(st.model), name);
+    if (desc == nullptr) {
+        return false;
+    }
+    const auto cfg = data.gnssOutCfg.read();
+    const uint32_t period =
+        cfg.period(desc->id).value_or(data::defaultOutputPeriod(*desc, st.model, st.navRateHz));
+    out = {.kind = ValueKind::kString};
+    const auto seconds = data::formatOutputPeriod(period, out.text);
+    out.textLen = static_cast<uint8_t>(seconds.size()); // 文本最多 7 字节。
+    return !seconds.empty();
+#else
+    static_cast<void>(ctx);
+    static_cast<void>(name);
+    static_cast<void>(out);
+    return false;
+#endif
+}
+
+/** @brief 返回按型号过滤后的设置域。 @param ctx: 后端。 @param name: 目录名称。 @param[out] out: 取值域，内部以毫秒表示。 @retval 是否找到键。 */
+bool domainGnssOutput(void *ctx, std::string_view name, settings::Domain &out) noexcept
+{
+    out = {};
+#if RTK_GNSS_ENABLED
+    const auto st = context(ctx).data.gnssStatus.read();
+    const auto *desc = data::findOutputName(data::outputCatalog(st.model), name);
+    if (desc == nullptr) {
+        return false;
+    }
+    const auto options = data::outputPeriodOptions(*desc, st.model, st.navRateHz);
+    static_assert(options.values.size() <= settings::kMaxDomainValues);
+    std::ranges::copy(options.view(), out.enumValues.begin());
+    out.enumCount = options.count;
+    out.supported = true;
     return true;
+#else
+    static_cast<void>(ctx);
+    static_cast<void>(name);
+    return false;
+#endif
 }
 
 /** @brief 读取 GNSS 能力快照。 @param ctx: 后端。 @retval 当前能力集合。 */
@@ -589,7 +634,10 @@ void bindSettings(AppContext &ctx) noexcept
                               .gnssCaps = &readCaps,
                               .gnssEnabled = &gnssEnabled,
                               .postNetGroup = &postNetGroup,
-                              .hasCellular = &hasCellular});
+                              .hasCellular = &hasCellular,
+                              .setGnssOutput = &setGnssOutput,
+                              .getGnssOutput = &getGnssOutput,
+                              .domainGnssOutput = &domainGnssOutput});
 }
 
 } // namespace app

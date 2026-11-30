@@ -13,6 +13,9 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#if defined(ESP_PLATFORM)
+#include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
+#endif
 #include "freertos/task.h"
 
 #include "AppContext.hpp"
@@ -45,6 +48,15 @@ namespace {
 #if defined(ESP_PLATFORM)
 constexpr int kUartEventQueueDepth = 8;
 
+// CONFIG_UART_ISR_IN_IRAM=y 时显式传 ESP_INTR_FLAG_IRAM：否则 IDF uart_driver_install 会打印一条 ESP_LOGI
+// 再自行补标志（uart.c "flag not set ... flag updated"）。控制台重装窗口内 VFS 仍指向已删除的驱动，
+// 这条日志会递归进 esp_log 并 panic（HIL hil/n3-o3-uirq 首次启动 Cache error）。
+#if CONFIG_UART_ISR_IN_IRAM
+constexpr int kUartIntrFlags = ESP_INTR_FLAG_IRAM;
+#else
+constexpr int kUartIntrFlags = 0;
+#endif
+
 /**
  * @brief 安装带诊断事件队列的驱动，未能启动时可用原参数重试。
  * @param port: 调用方已校验的 UART 端口。 @param events: 驱动队列输出。
@@ -56,10 +68,11 @@ constexpr int kUartEventQueueDepth = 8;
     // 两个容量均为固定小值，转换到 int 无损。
     constexpr auto kRx = static_cast<int>(GnssModule::kUartRxBufBytes);
     constexpr auto kTx = static_cast<int>(GnssModule::kUartTxBufBytes);
-    const auto result = uart_driver_install(port, kRx, kTx, kUartEventQueueDepth, &events, 0);
+    const auto result =
+        uart_driver_install(port, kRx, kTx, kUartEventQueueDepth, &events, kUartIntrFlags);
     if (result == ESP_FAIL && !uart_is_driver_installed(port)) {
         events = nullptr;
-        return uart_driver_install(port, kRx, kTx, 0, nullptr, 0);
+        return uart_driver_install(port, kRx, kTx, 0, nullptr, kUartIntrFlags);
     }
     return result;
 }
@@ -140,9 +153,6 @@ fw::Result GnssModule::initObjects() noexcept
     }
     cfg.port = board::gnssReceiverPort();
     cfg.useConfiguredPort = true;
-    if (!out_cfg_.isValid()) {
-        out_cfg_ = data::GnssOutConfig::defaults();
-    }
     return fw::Result::kOk;
 }
 
@@ -183,7 +193,8 @@ fw::Result GnssModule::startController() noexcept
     const ::gnss::Timing &clock = *timing_;
     const std::span<const ::gnss::Receiver *const> receivers = ::gnss::enabledReceivers();
     // 输出计划是唯一来源（ADR-0012 §2.4）：先按默认值给一份，探测到型号后再按 caps 重算。
-    controller().setOutputPlan(data::makeOutputPlan(out_cfg_, cfg.rateHz, cfg.gsv, cfg.port, 0U));
+    controller().setOutputPlan(
+        data::makeOutputPlan(out_cfg_, ::gnss::Model::kUnknown, cfg.rateHz, cfg.port));
     if (hint_.baud == 0U) {
         hint_.baud = preferred_baud_;
     }
@@ -202,7 +213,7 @@ fw::Result GnssModule::startController() noexcept
     last_published_state_ = last_state_;
     prev_ctrl_stats_ = controller().stats();
     ctx().data.gnssOutCfg.write(out_cfg_);
-    traceGnssSub(GnssSubTrace::kOutCfg, out_cfg_.mask, 0U);
+    traceGnssSub(GnssSubTrace::kOutCfg, 0U, 0U);
     return fw::Result::kOk;
 }
 
@@ -562,7 +573,64 @@ bool GnssModule::pumpRtcmPipe(bool stopAtFrameBoundary) noexcept
     return false;
 }
 
-void GnssModule::publishStatus(uint32_t nowMs) noexcept
+void GnssModule::fillCatalogStatus(GnssStatus &st, std::span<const uint32_t> basePeriods) noexcept
+{
+    const auto &plan = controller().outputPlan();
+    st.navRateHz = pending_apply_ == PendingApply::kRate ? pending_prev_rate_ : plan.rateHz;
+    const auto &det = controller().detected();
+    if (det.receiver == nullptr) {
+        return;
+    }
+    const auto catalog = det.receiver->catalog(st.model);
+    st.ignoredOutIds = out_cfg_.ignored(catalog);
+    for (const auto &desc : catalog) {
+        if (desc.cls == ::gnss::MsgClass::kRtcm) {
+            continue;
+        }
+        const size_t slot = ::gnss::catalogSlot(desc.id);
+        if (slot >= st.catalogPeriodMs.size()) {
+            continue;
+        }
+        const uint32_t bit = 1U << slot; // 目录槽位都在 0..31。
+        const uint32_t period =
+            (st.appliedMask & bit) != 0U ? ::gnss::catalogPlanPeriod(plan, slot) : 0U;
+        st.catalogPeriodMs[slot] = period;
+        const auto appType = static_cast<uint8_t>(desc.appType);
+        if ((desc.sinks & ::gnss::kSinkApp) != 0U && appType < ::gnss::kOutputMsgCount &&
+            period != 0U) {
+            st.supportedMask |= 1U << appType;
+            if (appType < st.rxPeriodMs.size()) {
+                st.rxPeriodMs[appType] = period;
+            }
+        }
+    }
+    if (work_mode_.has_value() && work_mode_->shouldForwardRtcm()) {
+        fillRtcmOutputStatus(st, basePeriods);
+    }
+}
+
+void GnssModule::fillRtcmOutputStatus(GnssStatus &st,
+                                      std::span<const uint32_t> basePeriods) noexcept
+{
+    const auto prev = ctx().data.gnssStatus.read();
+    const auto &plan = controller().outputPlan();
+    const bool outputFinished =
+        st.state == ::gnss::State::kRunning && st.outputSeq != prev.outputSeq;
+    for (size_t i = 0U; i < ::gnss::kBaseRtcmCount; ++i) {
+        const size_t slot = ::gnss::kCatalogNonRtcmCount + i;
+        const uint32_t bit = 1U << slot; // 目录槽位都在 0..31。
+        if (basePeriods.size() == ::gnss::kBaseRtcmCount) {
+            st.catalogPeriodMs[slot] = basePeriods[i];
+        } else if (outputFinished && ((st.appliedMask | st.failedMask) & bit) != 0U) {
+            st.catalogPeriodMs[slot] =
+                (st.appliedMask & bit) != 0U ? ::gnss::catalogPlanPeriod(plan, slot) : 0U;
+        } else if (st.model == prev.model) {
+            st.catalogPeriodMs[slot] = prev.catalogPeriodMs[slot];
+        }
+    }
+}
+
+void GnssModule::publishStatus(uint32_t nowMs, std::span<const uint32_t> basePeriods) noexcept
 {
     GnssStatus st{};
     st.enabled = initialized_;
@@ -586,14 +654,7 @@ void GnssModule::publishStatus(uint32_t nowMs) noexcept
     st.failedMask = st.ctrl.failedMask;
     st.lastApply = last_apply_;
     st.applySeq = apply_seq_;
-    const auto &plan = controller().outputPlan();
-    std::copy_n(plan.periodMs.begin(), st.rxPeriodMs.size(), st.rxPeriodMs.begin());
-    // App 可见的支持位 = 驱动声明的语句位（含 bit 6 GSV，供默认 NMEA 直传取交集）& 未报不支持 & 未失败（ADR-0012 §2.5 / P1 Rev B）。
-    if (det.receiver != nullptr) {
-        constexpr uint32_t kOutBits = (1U << static_cast<uint32_t>(::gnss::kOutputMsgCount)) - 1U;
-        const uint32_t declared = det.receiver->outputMask(det.probe.model) & kOutBits;
-        st.supportedMask = declared & ~st.ctrl.unsupportedMask & ~st.ctrl.failedMask;
-    }
+    fillCatalogStatus(st, basePeriods);
     st.nmea = parser().stats();
     st.uartRxBytes = uart_rx_bytes_;
     st.uartTxBytes = uart_tx_bytes_;
@@ -633,8 +694,8 @@ void GnssModule::registerDecoders(std::span<const ::gnss::Receiver *const> recei
  */
 void GnssModule::syncBestPosDecoder() noexcept
 {
-    const bool enable = controller().receiver().family() == ::gnss::Family::kOptisens &&
-                        controller().detected().probe.model == ::gnss::Model::kCm680;
+    const auto model = controller().detected().probe.model;
+    const bool enable = model == ::gnss::Model::kCm680; // 目前只验证了该型号的 OEM 帧。
     if (!sink_.has_value() || enable == best_pos_decoder_active_) {
         return;
     }

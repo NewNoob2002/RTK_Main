@@ -8,7 +8,7 @@ namespace app {
 
 /**
  * 投递给 GnssModule 的 扩展命令字（接续 def/GnssDef.hpp 中 GnssVerb 0..3，从 4 起编）。
- * args[0..7] 按 GnssOutConfig::kBlobBytes 布局编码。
+ * kSetOut 使用 v2 覆盖表，kPatchOutput 使用稳定 ID 与周期。
  */
 enum class GnssSubVerb : uint8_t {
     kSetOut = 4,
@@ -27,6 +27,8 @@ enum class GnssSubVerb : uint8_t {
     kSaveReceiver = 17,
     kFlushGgaGate = 18,
 };
+
+inline constexpr uint8_t kOutputPatchBytes = 6U;
 
 inline constexpr uint8_t kGgaGateFlagEnabled = 1U << 0U;
 inline constexpr uint8_t kGgaGateFlagMinSats = 1U << 1U;

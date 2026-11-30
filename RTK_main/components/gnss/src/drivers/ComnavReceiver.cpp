@@ -2,6 +2,7 @@
 // 线程安全：是（纯函数，无全局可变状态，可重入）。ISR 安全：是（无锁、不阻塞）。
 // 堆与阻塞：不使用堆（命令写入调用方的 CmdBuf）、不阻塞。未取得官方手册，语法按公开 NovAtel 兼容资料；改动前须先修订 ADR-0010 §2.2。
 #include "gnss/drivers/ComnavReceiver.hpp"
+#include "../CatalogEntries.hpp"
 
 #include <array>
 #include <cstddef>
@@ -454,15 +455,18 @@ Ack ComnavReceiver::classifyReply(const demux::Decoder &dec, std::span<const uin
     return Ack::kNone;
 }
 
-uint32_t ComnavReceiver::outputMask(Model model) const noexcept
+std::span<const MsgDesc> ComnavReceiver::catalog(Model /*model*/) const noexcept
 {
-    // K803 只能输出这四类 NMEA；SATSINFOA/HEADINGA/GST 一律 kNotSupported（与旧脚本一致）。
-    constexpr uint32_t kGgaBit = 1U << static_cast<uint32_t>(OutputMsg::kGga);
-    constexpr uint32_t kRmcBit = 1U << static_cast<uint32_t>(OutputMsg::kRmc);
-    constexpr uint32_t kGsaBit = 1U << static_cast<uint32_t>(OutputMsg::kGsa);
-    constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(OutputMsg::kGsv);
-    static_cast<void>(model); // 单型号
-    return kGgaBit | kRmcBit | kGsaBit | kGsvBit;
+    static constexpr std::array<uint16_t, 5U> kPeriods{0U, 500U, 1000U, 3000U, 5000U};
+    constexpr uint8_t kSinks = kSinkApp | kSinkInternal;
+    using detail::nmeaMsg;
+    static constexpr std::array kCatalog{
+        nmeaMsg(outputMsgId(OutputMsg::kGga), "GGA", 500U, kPeriods, OutputMsg::kGga, kSinks),
+        nmeaMsg(outputMsgId(OutputMsg::kRmc), "RMC", 500U, kPeriods, OutputMsg::kRmc, kSinks),
+        nmeaMsg(outputMsgId(OutputMsg::kGsa), "GSA", 3000U, kPeriods, OutputMsg::kGsa, kSinks),
+        nmeaMsg(outputMsgId(OutputMsg::kGsv), "GSV", 5000U, kPeriods, OutputMsg::kGsv, kSinks),
+    };
+    return kCatalog;
 }
 
 fw::Status ComnavReceiver::buildOutput(OutputMsg msg, uint32_t periodMs, Model model,

@@ -9,6 +9,9 @@
 
 #include "cli/Out.hpp"
 #include "driver/uart.h"
+#if defined(ESP_PLATFORM)
+#include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
+#endif
 #include "driver/uart_vfs.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -25,6 +28,15 @@ constexpr size_t kConsoleRxBufBytes = 256U; // 与 IDF uart_vfs_dev_port_init �
 constexpr uint32_t kTxDrainTimeoutMs =
     50U;                                 // 128 B 硬件 FIFO 在 2 Mbaud 下约 0.64 ms 发完，留足余量
 constexpr int kRefTickMaxBaud = 1000000; // IDF uart_vfs_dev_port_init 的 REF_TICK/APB 分界
+
+// CONFIG_UART_ISR_IN_IRAM=y 时显式传 ESP_INTR_FLAG_IRAM：否则 IDF uart_driver_install 会打印一条 ESP_LOGI
+// 再自行补标志（uart.c "flag not set ... flag updated"）。控制台重装窗口内 VFS 仍指向已删除的驱动，
+// 这条日志会递归进 esp_log 并 panic（HIL hil/n3-o3-uirq 首次启动 Cache error）。
+#if CONFIG_UART_ISR_IN_IRAM
+constexpr int kUartIntrFlags = ESP_INTR_FLAG_IRAM;
+#else
+constexpr int kUartIntrFlags = 0;
+#endif
 
 #if defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)
 #if CONFIG_RTK_CONSOLE_UART_TX_BUF > 0
@@ -129,7 +141,7 @@ esp_err_t enableUartTxBuffer() noexcept
     }
 
     err = uart_driver_install(port, static_cast<int>(kConsoleRxBufBytes),
-                              CONFIG_RTK_CONSOLE_UART_TX_BUF, 0, nullptr, 0);
+                              CONFIG_RTK_CONSOLE_UART_TX_BUF, 0, nullptr, kUartIntrFlags);
     if (err != ESP_OK) {
         FW_LOGE(fw::TraceCat::kSys, "uart_driver_install failed: %s", esp_err_to_name(err));
         return err;

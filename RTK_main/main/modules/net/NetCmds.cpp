@@ -94,9 +94,13 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     for (size_t i = 0U; i < snap.conn.size(); ++i) {
         std::array<char, 8U> key{};
         static_cast<void>(snprintf(key.data(), key.size(), "conn%u", static_cast<unsigned>(i)));
-        cli::printKv(key.data(), "state=%s fails=%u remain_ms=%" PRIu32,
-                     connStateName(snap.conn[i].state), static_cast<unsigned>(snap.conn[i].fails),
-                     snap.conn[i].backoffRemainingMs);
+        const auto &slot = snap.conn[i];
+        cli::printKv(key.data(),
+                     "state=%s fails=%u remain_ms=%" PRIu32 " last_err=%s:%" PRId32
+                     " qiopen_dropped=%u",
+                     connStateName(slot.state), static_cast<unsigned>(slot.fails),
+                     slot.backoffRemainingMs, cellular::connErrorName(slot.lastError),
+                     slot.lastErrorCode, static_cast<unsigned>(slot.droppedOpenResults));
     }
     cli::printKv("recv_dropped", "%u", static_cast<unsigned>(snap.droppedRecv));
     return 0;

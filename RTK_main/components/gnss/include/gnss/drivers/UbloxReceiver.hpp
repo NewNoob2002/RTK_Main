@@ -35,8 +35,6 @@ public:
     /** ZED-F9P 支持的定位频率集合（1/2/5 Hz；四星座 RTK 依 HPG 1.12 手册上限 8 Hz）。 */
     [[nodiscard]] std::span<const uint8_t> navRatesHz(Model model) const noexcept override;
     /** ZED-F9P 各 NMEA 语句支持的静态周期集合（ms，0=关闭；受整倍导航历元约束）。 */
-    [[nodiscard]] std::span<const uint16_t> outputPeriodsMs(OutputMsg msg,
-                                                            Model model) const noexcept override;
     [[nodiscard]] bool buildProbe(CmdBuf &out) const noexcept override;
     [[nodiscard]] bool matchProbe(const demux::Decoder &dec, std::span<const uint8_t> frame,
                                   ProbeResult &out) const noexcept override;
@@ -48,7 +46,6 @@ public:
     size_t frameTag(const demux::Decoder &dec, std::span<const uint8_t> frame,
                     std::span<char> out) const noexcept override;
     /** CFG-MSGOUT-NMEA_ID_*_UART1 支持的 5 类（GGA/RMC/GSA/GST/GSV）；SATSINFOA/HEADINGA 不支持。 */
-    [[nodiscard]] uint32_t outputMask(Model model) const noexcept override;
     /** CFG-MSGOUT VALSET（单键），值 = 每历元次数 round(periodMs*rateHz/1000)；0 关闭。 */
     [[nodiscard]] fw::Status buildOutput(OutputMsg msg, uint32_t periodMs, Model model,
                                          const OutputPlan &plan,
@@ -62,6 +59,18 @@ public:
                                 ConfigStep &out) const noexcept override;
     [[nodiscard]] bool modeStep(const ModeRequest &req, uint8_t idx,
                                 ConfigStep &out) const noexcept override;
+
+    /** @brief 返回型号的静态报文目录。 @param model: 已探测型号。 @retval 只读目录。 @note 线程/ISR 安全。 */
+    [[nodiscard]] std::span<const MsgDesc> catalog(Model model) const noexcept override;
+
+    /** @brief 生成目录项的模块配置命令。 @param desc: 目录项。 @param periodMs: 周期，0 关闭。 @param model: 型号。 @param plan: 当前端口和导航频率。 @param[out] out: 命令缓冲。 @retval 构建结果。 @note 线程/ISR 安全。 */
+    [[nodiscard]] fw::Status buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
+                                                const OutputPlan &plan,
+                                                CmdBuf &out) const noexcept override;
+
+    /** @brief 按基站规则构建 RTCM 速率命令。 @param id: RTCM 编号。 @param periodMs: 周期。 @param plan: 端口和导航频率。 @param[out] out: 命令缓冲。 @retval 构建结果。 @note 线程/ISR 安全。 */
+    [[nodiscard]] static fw::Status buildRtcmOutput(uint16_t id, uint32_t periodMs,
+                                                    const OutputPlan &plan, CmdBuf &out) noexcept;
 
 protected:
     // 家族基类不可直接实例化（CPP-011）：构造/析构 protected、析构非虚，保证可平凡析构且不生成删除析构。

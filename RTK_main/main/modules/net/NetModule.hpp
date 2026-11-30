@@ -36,6 +36,10 @@ struct ModuleTestAccess;
 class NetModule final {
     friend struct ModuleTestAccess;
 
+    static constexpr uint8_t kStreamSlot = 0U;
+    static constexpr uint8_t kTableSlot = 1U;
+    static constexpr uint8_t kNoNtripSlot = UINT8_MAX;
+
 public:
     static constexpr uint32_t kUartRxBufBytes =
         1024U; // B，UART1 驱动 RX 环形缓冲（460800 bps、8N1 约 22 ms）
@@ -85,10 +89,10 @@ public:
         uint32_t lastRtcm = 0U;
         uint32_t lastGga = 0U;
         bool configPending = false;
-        bool ntripSlot = false;
+        uint8_t ntripSlot = kNoNtripSlot; // 当前解析器所属的槽位
         bool tableActive = false;
         bool manualStop = false;
-        bool txBusy = false;
+        uint8_t txSlot = kNoNtripSlot; // 仍持有共享 ntripTx 的槽位
         bool requestSent = false;
         bool ggaSent = false;
         NetMailbox mailbox{};
@@ -305,6 +309,8 @@ private:
     static void connClosed(void *ctx, uint8_t id) noexcept;
     static void connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept;
     static void connSendDone(void *ctx, uint8_t id, bool ok) noexcept;
+    static void connIssue(void *ctx, uint8_t id, const char *op,
+                          const cellular::ConnSnapshot &issue) noexcept;
     static void atLineThunk(void *ctx, std::string_view line) noexcept;
     static void atDoneThunk(void *ctx, const cellular::AtResponse &rsp) noexcept;
     static void shutdownBegin(board::ShutdownStage stage, uint32_t deadlineMs, void *ctx) noexcept;

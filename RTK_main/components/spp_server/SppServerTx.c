@@ -180,12 +180,15 @@ static bool spp_server_worker_pull(TickType_t now)
         (pull != NULL) ? spp_server_find_locked(s_spp.pull_handle) : NULL;
     const size_t budget =
         (SPP_SERVER_INFLIGHT_MAX - s_spp.tx_stats.inflight) * SPP_SERVER_MERGE_CAPACITY;
-    if (session == NULL || session->generation != s_spp.pull_generation ||
+    if (!s_spp.pull_pending || session == NULL || session->generation != s_spp.pull_generation ||
         session->disconnect_pending || session->congested || session->reply.used != 0U ||
-        session->reply.reserved != 0U || session->push_len != 0U || budget == 0U) {
+        session->reply.reserved != 0U || session->push_len != 0U || budget == 0U ||
+        budget < s_spp.pull_min_budget) {
         taskEXIT_CRITICAL(&s_spp_mux);
         return false;
     }
+    /* 先消耗通知；回调期间到达的新通知由生产者重新标记。 */
+    s_spp.pull_pending = false;
     s_spp.pull_active = true;
     ++session->users; /* CLOSE 仍可生效，旧槽和回调上下文保留至整轮结束。 */
     ++s_spp.peaks.pull_calls;
@@ -239,6 +242,12 @@ static bool spp_server_worker_pull(TickType_t now)
     /* 源在首块之后失败时关闭会话，避免后续记录被当成该帧尾部。 */
     if (attempted && offset != total && session->in_use) {
         session->disconnect_pending = true;
+    }
+    if (s_spp.pull != NULL && !s_spp.pull_pending && total != 0U &&
+        total <= SPP_SERVER_INFLIGHT_MAX * SPP_SERVER_MERGE_CAPACITY) {
+        s_spp.pull_pending = true; /* 本条完成后继续 drain，预算不足时等 WRITE_EVT。 */
+        /* total 已限制到最多四个 1024 B 块。 */
+        s_spp.pull_min_budget = (total > budget) ? (uint16_t)total : 0U;
     }
     s_spp.pull_active = false;
     taskEXIT_CRITICAL(&s_spp_mux);

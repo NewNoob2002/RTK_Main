@@ -77,6 +77,10 @@ Error Service::set(std::string_view key, std::string_view value, Caller caller, 
                    bool factoryUnlocked) noexcept
 {
     out = Ticket{};
+    if (backend_.setGnssOutput != nullptr && key.starts_with(kGnssOutputPrefix)) {
+        key.remove_prefix(kGnssOutputPrefix.size());
+        return backend_.setGnssOutput(backend_.ctx, key, value, caller, out);
+    }
     const KeySpec *const spec = findKey(key);
     if (spec == nullptr) {
         return Error::kUnknownKey;
@@ -145,6 +149,10 @@ void Service::cancel(const Ticket &t) const noexcept
 
 bool Service::get(std::string_view key, Value &out) const noexcept
 {
+    if (backend_.getGnssOutput != nullptr && key.starts_with(kGnssOutputPrefix)) {
+        key.remove_prefix(kGnssOutputPrefix.size());
+        return backend_.getGnssOutput(backend_.ctx, key, out);
+    }
     const KeySpec *const spec = findKey(key);
     if (spec == nullptr) {
         return false;
@@ -156,7 +164,8 @@ bool Service::get(std::string_view key, Value &out) const noexcept
 bool Service::get(KeyId id, Value &out) const noexcept
 {
     const KeySpec *const spec = keyAt(id);
-    if (spec == nullptr || !spec->readable || backend_.get == nullptr) {
+    if (spec == nullptr || !spec->readable || backend_.get == nullptr ||
+        (backend_.getGnssOutput != nullptr && isLegacyGnssOutput(id))) {
         return false;
     }
     return backend_.get(backend_.ctx, id, out);
@@ -164,6 +173,10 @@ bool Service::get(KeyId id, Value &out) const noexcept
 
 bool Service::domain(std::string_view key, Domain &out) const noexcept
 {
+    if (backend_.domainGnssOutput != nullptr && key.starts_with(kGnssOutputPrefix)) {
+        key.remove_prefix(kGnssOutputPrefix.size());
+        return backend_.domainGnssOutput(backend_.ctx, key, out);
+    }
     const KeySpec *const spec = findKey(key);
     if (spec == nullptr) {
         out = Domain{};
@@ -176,7 +189,8 @@ bool Service::domain(std::string_view key, Domain &out) const noexcept
 bool Service::domain(KeyId id, Domain &out) const noexcept
 {
     const KeySpec *const spec = keyAt(id);
-    if (spec == nullptr || spec->domain == nullptr) {
+    if (spec == nullptr || spec->domain == nullptr ||
+        (backend_.domainGnssOutput != nullptr && isLegacyGnssOutput(id))) {
         out = Domain{};
         return false;
     }

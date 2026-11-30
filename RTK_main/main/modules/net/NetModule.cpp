@@ -6,11 +6,15 @@
 #include "modules/net/NetModule.hpp"
 
 #include <algorithm>
+#include <cinttypes>
 #include <cstring>
 #include <span>
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#if defined(ESP_PLATFORM)
+#include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -28,6 +32,13 @@
 
 namespace app {
 namespace {
+
+// 与 GnssModule/ConsoleUart 一致：CONFIG_UART_ISR_IN_IRAM=y 时显式传 ESP_INTR_FLAG_IRAM，避免 IDF 安装期补标志日志。
+#if CONFIG_UART_ISR_IN_IRAM
+constexpr int kUartIntrFlags = ESP_INTR_FLAG_IRAM;
+#else
+constexpr int kUartIntrFlags = 0;
+#endif
 
 constexpr uint32_t kBaudBoot = 115200U;
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
@@ -223,7 +234,7 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
 {
     auto &self = *static_cast<NetModule *>(ctx);
     auto &rt = *self.rt_;
-    if (id == 0U && rt.ntripSlot) {
+    if (id == rt.ntripSlot) {
         self.ntrip_rtcm_peak_.discontinuity();
         if (ok) {
             rt.ntrip.opened(rtos::nowMs());
@@ -238,9 +249,11 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
 void NetModule::connClosed(void *ctx, uint8_t id) noexcept
 {
     auto &rt = *static_cast<NetModule *>(ctx)->rt_;
-    if (id == 0U) {
+    if (id == rt.ntripSlot) {
         rt.ntrip.closed();
-        rt.txBusy = false;
+    }
+    if (id == rt.txSlot) {
+        rt.txSlot = kNoNtripSlot;
     }
 }
 
@@ -249,7 +262,7 @@ void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) n
 {
     auto &self = *static_cast<NetModule *>(ctx);
     auto &rt = *self.rt_;
-    if (id != 0U || !rt.ntripSlot || !rt.requestSent) {
+    if (id != rt.ntripSlot || !rt.requestSent) {
         return;
     }
     const uint32_t now = rtos::nowMs();
@@ -280,12 +293,29 @@ void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) n
 void NetModule::connSendDone(void *ctx, uint8_t id, bool ok) noexcept
 {
     auto &rt = *static_cast<NetModule *>(ctx)->rt_;
-    if (id == 0U) {
-        rt.txBusy = false;
-        if (!ok && rt.ntripSlot) {
+    if (id == rt.txSlot) {
+        rt.txSlot = kNoNtripSlot;
+        if (!ok && id == rt.ntripSlot) {
             rt.fsm.retryConn(id, rtos::nowMs());
         }
     }
+}
+
+/**
+ * @brief 输出逐槽连接故障与当前 L1 退避
+ * @param ctx: 未使用的回调上下文
+ * @param id: 槽位
+ * @param op: AT 命令或操作短名
+ * @param issue: 故障快照
+ * @note 仅 kNet 任务。
+ */
+void NetModule::connIssue(void * /*ctx*/, uint8_t id, const char *op,
+                          const cellular::ConnSnapshot &issue) noexcept
+{
+    FW_LOGW(fw::TraceCat::kSys,
+            "net: conn%u op=%s reason=%s code=%" PRId32 " fails=%u backoff_ms=%" PRIu32,
+            static_cast<unsigned>(id), op, cellular::connErrorName(issue.lastError),
+            issue.lastErrorCode, static_cast<unsigned>(issue.fails), issue.backoffRemainingMs);
 }
 
 /**
@@ -423,6 +453,7 @@ fw::Result NetModule::init() noexcept
     events.onClosed = &NetModule::connClosed;
     events.onData = &NetModule::connData;
     events.onSendDone = &NetModule::connSendDone;
+    events.onIssue = &NetModule::connIssue;
     rt_->fsm.bind(rt_->engine, hooks, events);
     applyConfig();
     initialized_ = true;
@@ -454,7 +485,8 @@ fw::Result NetModule::initUart() noexcept
     }
     QueueHandle_t queue = nullptr;
     err = uart_driver_install(port, static_cast<int>(kUartRxBufBytes),
-                              static_cast<int>(kUartTxBufBytes), kUartQueueLen, &queue, 0);
+                              static_cast<int>(kUartTxBufBytes), kUartQueueLen, &queue,
+                              kUartIntrFlags);
     if (err != ESP_OK) {
         return toResult(rtos::fromEspErr(err));
     }
@@ -813,10 +845,10 @@ bool NetModule::drainUart(uint32_t nowMs) noexcept
 void NetModule::stopNtrip() noexcept
 {
     auto &rt = *rt_;
-    if (rt.ntripSlot) {
-        static_cast<void>(rt.fsm.closeConn(0U));
+    if (rt.ntripSlot != kNoNtripSlot) {
+        static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
     }
-    rt.ntripSlot = false;
+    rt.ntripSlot = kNoNtripSlot;
     rt.ntrip.stop();
 }
 
@@ -829,7 +861,8 @@ template <size_t N> static std::string_view ntripField(const std::array<char, N>
 void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noexcept
 {
     auto &rt = *rt_;
-    if (rt.txBusy || !rt.fsm.connOpen(0U)) {
+    const uint8_t slot = rt.ntripSlot;
+    if (rt.txSlot != kNoNtripSlot || !rt.fsm.connOpen(slot)) {
         return;
     }
     if (!rt.requestSent) {
@@ -844,8 +877,8 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
         auto *text = reinterpret_cast<char *>(rt.ntripTx.data());
         const auto chars = std::span{text, rt.ntripTx.size()};
         const size_t len = cellular::makeNtripRequest(request, chars);
-        if (len != 0U && rt.fsm.sendConn(0U, std::span{rt.ntripTx}.first(len), nowMs)) {
-            rt.txBusy = true;
+        if (len != 0U && rt.fsm.sendConn(slot, std::span{rt.ntripTx}.first(len), nowMs)) {
+            rt.txSlot = slot;
             rt.requestSent = true;
         }
         return;
@@ -857,8 +890,8 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
         constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
         const auto latest = data.gnssLatest.query(kGga, rt.ntripTx);
         if (latest.ok && data.ggaAllowed() &&
-            rt.fsm.sendConn(0U, std::span{rt.ntripTx}.first(latest.len), nowMs)) {
-            rt.txBusy = true;
+            rt.fsm.sendConn(slot, std::span{rt.ntripTx}.first(latest.len), nowMs)) {
+            rt.txSlot = slot;
             rt.ntrip.ggaSent(nowMs);
             rt.lastGga = nowMs;
             rt.ggaSent = true;
@@ -919,14 +952,16 @@ void NetModule::pollTable(uint32_t nowMs, bool available, bool configChanged) no
     auto &rt = *rt_;
     const uint32_t ticket = rt.tableSeq.load(std::memory_order_acquire);
     if ((ticket & 1U) != 0U && !rt.tableActive) {
+        // 沿用拉表期间暂停串流的约定，源表使用独立槽位隔离迟到 URC。
         stopNtrip();
         rt.tableActive = true;
         rt.tableSinceMs = nowMs;
     }
     if (rt.tableActive) {
-        if (!available || (rt.ntripSlot && configChanged)) {
+        const bool registered = rt.ntripSlot != kNoNtripSlot;
+        if (!available || (registered && configChanged)) {
             finishTable(ticket, cellular::NtripError::kLink);
-        } else if (rt.ntripSlot &&
+        } else if (registered &&
                    (rt.ntrip.tableDone() || rt.ntrip.error() != cellular::NtripError::kNone)) {
             finishTable(ticket, rt.ntrip.error());
         } else if (nowMs - rt.tableSinceMs >= cellular::kNtripSilenceMs) {
@@ -958,25 +993,33 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     }
     const bool wantStream =
         cfg.enable && !rt.manualStop && rt.ntrip.retry() && cfg.mount[0] != '\0';
-    if (!rt.ntripSlot && cfg.host[0] != '\0' && (rt.tableActive || wantStream) &&
-        rt.fsm.openConn(0U, ntripField(cfg.host), cfg.port)) {
+    const uint8_t slot = rt.tableActive ? kTableSlot : kStreamSlot;
+    const bool error = rt.ntrip.state() == cellular::NtripState::kError;
+    // openConn 仅接受 Idle；已登记的在途打开或 L1 退避由 FSM 继续推进。
+    // kConnecting 也允许补登记：低电/配网停机时 FSM 会把待开槽静默回收为 Idle（N3 复审 R4）；
+    // openConn 只接受 Idle，对在途打开/退避无副作用。
+    const bool connecting = rt.ntrip.state() == cellular::NtripState::kConnecting;
+    if ((rt.ntripSlot == kNoNtripSlot || error || connecting) && cfg.host[0] != '\0' &&
+        (rt.tableActive || wantStream) && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port)) {
         rt.ntrip.connect(rt.tableActive, false, nowMs);
-        rt.ntripSlot = true;
+        rt.ntripSlot = slot;
         rt.requestSent = false;
     }
-    if (!rt.ntripSlot) {
+    if (rt.ntripSlot == kNoNtripSlot) {
         return;
     }
-    const bool expired = rt.ntrip.expire(nowMs);
-    const bool error = rt.ntrip.state() == cellular::NtripState::kError;
-    if (error && !rt.ntrip.retry()) {
-        static_cast<void>(rt.fsm.closeConn(0U));
-        rt.ntripSlot = false;
-    } else if (expired || (error && rt.fsm.connOpen(0U))) {
-        rt.fsm.retryConn(0U, nowMs);
-    } else {
-        sendNtrip(nowMs, cfg);
+    static_cast<void>(rt.ntrip.expire(nowMs));
+    if (rt.ntrip.state() == cellular::NtripState::kError) {
+        // 拉表不受串流认证失败上限约束，由 pollTable 结算（复审 R10）。
+        if (!rt.tableActive && !rt.ntrip.retry()) {
+            static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
+            rt.ntripSlot = kNoNtripSlot;
+        } else if (rt.fsm.connOpen(rt.ntripSlot)) {
+            rt.fsm.retryConn(rt.ntripSlot, nowMs);
+        }
+        return;
     }
+    sendNtrip(nowMs, cfg);
 }
 
 void NetModule::publishStatus(uint32_t nowMs) noexcept

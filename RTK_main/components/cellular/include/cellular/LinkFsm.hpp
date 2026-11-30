@@ -30,6 +30,9 @@ struct ConnEvents final {
     void (*onClosed)(void *ctx, uint8_t id) noexcept = nullptr;
     void (*onData)(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept = nullptr;
     void (*onSendDone)(void *ctx, uint8_t id, bool ok) noexcept = nullptr;
+    // 仅 kNet 回调；诊断快照引用在回调返回前有效。
+    void (*onIssue)(void *ctx, uint8_t id, const char *op,
+                    const ConnSnapshot &issue) noexcept = nullptr;
 };
 
 /** 运营商配置：APN 为空则不下发 AT+QICSGP。 */
@@ -272,11 +275,14 @@ private:
         std::array<char, kHostBytes> host{};
         uint16_t port = 0U;
         uint8_t fails = 0U;       // 连续失败次数
-        bool closeFirst = false;  // QIOPEN 结果超时：重开前先 QICLOSE 该槽
+        bool closeFirst = false;  // 旧 socket 可能仍占用：重开前先 QICLOSE 该槽
         uint32_t dueMs = 0U;      // kBackoff 到期 / kOpening 超时
         bool recvPending = false; // 收到 recv URC 待读
         bool wantClose = false;
         bool remoteClosed = false; // FIN 后的缓冲仍可用 QIRD 读取。
+        bool closeNotify = false;  // 本次主动 QICLOSE 完成后需回调 onClosed。
+        uint32_t lastLogMs = 0U;   // 无退避保护的诊断日志限频时间戳。
+        ConnError lastLogError = ConnError::kNone;
     };
 
     // AT 回调转发（静态函数 + this 上下文，避免 std::function）。
@@ -289,6 +295,7 @@ private:
     void onOpDone(const AtResponse &rsp) noexcept;
     void onOpLine(std::string_view line) noexcept;
     void onConnDone(const AtResponse &rsp) noexcept;
+    void onConnCloseDone(uint8_t id, const AtResponse &rsp, bool beforeReopen) noexcept;
 
     void enterPhase(Phase phase, uint32_t nowMs) noexcept;
     void enterL3(uint32_t nowMs, bool manual = false) noexcept;
@@ -332,8 +339,12 @@ private:
     void pollShutdown(uint32_t nowMs) noexcept;
     void onSimState(SimStatus sim, uint32_t nowMs) noexcept;
     [[nodiscard]] uint32_t noSimHoldMs() const noexcept;
-    void connFailed(uint8_t id, uint32_t nowMs) noexcept;
-    void connLost(uint8_t id, uint32_t nowMs) noexcept;
+    void connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
+                    int32_t code = 0) noexcept;
+    void connLost(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
+                  int32_t code = 0) noexcept;
+    void recordConnIssue(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
+                         int32_t code = 0) noexcept;
     [[nodiscard]] bool engineBusy() const noexcept;
     void queryRegisterNow(uint32_t nowMs, Op op) noexcept;
     void abortInflight(uint32_t nowMs) noexcept;
@@ -372,6 +383,7 @@ private:
     uint8_t l2Count_ = 0U;
     uint8_t l3Count_ = 0U;
     uint8_t shutCloseId_ = 0U;
+    uint8_t opCloseId_ = 0U; // 关机或重拨的 QICLOSE 命令槽位
     bool simWasBad_ = false;
     bool regLost_ = false;
     bool regQueriedCreg_ = false;

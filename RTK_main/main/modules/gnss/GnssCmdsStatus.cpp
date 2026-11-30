@@ -47,6 +47,40 @@ using detail::kMmPerMeter;
 using detail::kStaticObsReservedBytes;
 using detail::kTenthsBase;
 
+void printGnssOutputCatalog(const GnssStatus &st) noexcept
+{
+    const auto catalog = data::outputCatalog(st.model);
+    const auto config = appContext().data.gnssOutCfg.read();
+    cli::printSection("gnss_out");
+    cli::printKv("model", "%s", ::gnss::modelName(st.model));
+    cli::printKv("ignored_ids", "%u", static_cast<unsigned>(config.ignored(catalog)));
+    cli::outPrintf("  message   configured  default  applied  options (s)\n");
+    constexpr size_t kPeriodTextBytes = 12U;
+    for (const auto &desc : catalog) {
+        const uint32_t dflt = data::defaultOutputPeriod(desc, st.model, st.navRateHz);
+        const size_t slot = ::gnss::catalogSlot(desc.id);
+        const uint32_t applied = slot < st.catalogPeriodMs.size() ? st.catalogPeriodMs[slot] : 0U;
+        std::array<char, kPeriodTextBytes> desiredBuf{};
+        std::array<char, kPeriodTextBytes> defaultBuf{};
+        std::array<char, kPeriodTextBytes> appliedBuf{};
+        const auto desired =
+            data::formatOutputPeriod(config.period(desc.id).value_or(dflt), desiredBuf);
+        const auto def = data::formatOutputPeriod(dflt, defaultBuf);
+        const auto current = data::formatOutputPeriod(applied, appliedBuf);
+        cli::outPrintf("  %-10.*s %10.*s %8.*s %8.*s  default", static_cast<int>(desc.name.size()),
+                       desc.name.data(), static_cast<int>(desired.size()), desired.data(),
+                       static_cast<int>(def.size()), def.data(), static_cast<int>(current.size()),
+                       current.data());
+        const auto options = data::outputPeriodOptions(desc, st.model, st.navRateHz);
+        for (const auto period : options.view()) {
+            std::array<char, kPeriodTextBytes> text{};
+            const auto seconds = data::formatOutputPeriod(period, text);
+            cli::outPrintf(" %.*s", static_cast<int>(seconds.size()), seconds.data());
+        }
+        cli::outWrite("\n", 1U);
+    }
+}
+
 /**
  * @brief 打印 GNSS 模块与链路统计（`gnss status` 前半段）
  * @param st: GNSS 状态快照
@@ -149,6 +183,7 @@ int cmdGnssStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     const auto st = appContext().data.gnssStatus.read();
     printGnssCore(st);
+    printGnssOutputCatalog(st);
     printGnssAppRing();
     return 0;
 }

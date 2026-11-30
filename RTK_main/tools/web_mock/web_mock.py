@@ -42,12 +42,11 @@ MAC_RE = re.compile(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 SN_RE = re.compile(r"[0-9A-Za-z-]{1,16}")
 
 VALID_BOOL = {"0", "1"}
-NMEA_KEYS = {
-    "gnss.out.gga",
-    "gnss.out.gsa",
-    "gnss.out.gsv",
-    "gnss.out.gst",
-    "gnss.out.rmc",
+OUTPUT_WHOLE = (0, 1000, 2000, 3000, 5000, 10000)
+OUTPUT_RTCM = (0, 1000, 2000, 5000, 10000)
+OUTPUT_BASE = {
+    1005: 1000, 1006: 0, 1033: 10000, 1074: 1000, 1084: 1000, 1094: 1000,
+    1124: 1000, 1077: 0, 1087: 0, 1097: 0, 1127: 0,
 }
 CONST_KEYS = {
     "gnss.const.gps",
@@ -149,17 +148,11 @@ class MockState:
         self.whitelist = ["AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"]
         self.config: dict[str, object] = {
             "gnss.rate": 10,
-            "gnss.out.gga": 100,
-            "gnss.out.gsa": 1000,
-            "gnss.out.gsv": 1000,
-            "gnss.out.gst": 1000,
-            "gnss.out.rmc": 100,
             "gga_gate": {"enabled": False, "min_sats": 8},
             "bt.pair_next": 0,
             "factory.sn": "P2A0001",
         }
-        if caps_cm680:
-            self.config["gnss.out.gsv"] = 5000
+        self.output_overrides: dict[str, int] = {}
         if not self.no_const:
             self.config.update(
                 {
@@ -186,21 +179,48 @@ class MockState:
             "gnss.gga_gate.enabled": [0, 1],
             "gnss.gga_gate.min_sats": {"min": 0, "max": 40},
         })
-        min_period = 1000 // int(self.config["gnss.rate"])
-        for key in NMEA_KEYS:
-            candidates = [1000, 500, 200, 100, 50]
-            if self.caps_cm680:
-                if key == "gnss.out.gsa":
-                    candidates = [1000]
-                elif key == "gnss.out.gsv":
-                    candidates = [1000, 5000]
-                else:
-                    candidates = [1000, 500, 200, 100]
-            result[key] = [0, *(p for p in candidates if p >= min_period)]
         if not self.no_const:
             result.update({key: [0, 1] for key in CONST_KEYS})
             result["gnss.cutoff"] = {"min": 0, "max": 90}
         return result
+
+    def output_rows(self) -> dict[str, tuple[int, tuple[int, ...]]]:
+        """当前模拟型号的报文默认周期及可设周期，单位毫秒。"""
+        if self.gnss_none:
+            return {}
+        timed = (0, 100, 200, 500, 1000, 2000, 3000, 5000)
+        if not self.caps_cm680:
+            timed = (0, 50, *timed[1:], 10000)
+        rows = {name: (500, timed) for name in ("GGA", "GST", "RMC", "GSA")}
+        if self.caps_cm680:
+            rows["GSA"] = (500, OUTPUT_WHOLE)
+        rows["GSV"] = (1000, OUTPUT_WHOLE)
+        rows.update({name: (0, OUTPUT_WHOLE) for name in ("GLL", "VTG", "ZDA")})
+        rows["BESTPOSB"] = (500, (0, 500, 1000, 2000))
+        if not self.caps_cm680:
+            rows["SATSINFOA"] = (0, OUTPUT_WHOLE)
+        rows.update({f"RTCM{key}": (ms, OUTPUT_RTCM) for key, ms in OUTPUT_BASE.items()})
+        return rows
+
+    def output_catalog(self, rid: int) -> dict:
+        """编码与固件一致的字典、当前值、默认值、应用值和选项位图。"""
+        periods: list[int] = []
+        rows: dict[str, list[int]] = {}
+        for name, (default, choices) in self.output_rows().items():
+            mask = 0
+            for period in choices:
+                if period not in periods:
+                    periods.append(period)
+                mask |= 1 << periods.index(period)
+            configured = self.output_overrides.get(name, -1)
+            applied = default if configured == -1 else configured
+            if self.caps_cm680 and name == "GSA" and applied == 500:
+                applied = 1000
+            if name.startswith("RTCM"):
+                applied = 0
+            rows[name] = [configured, default, applied, mask]
+        model = "unknown" if self.gnss_none else "CM680" if self.caps_cm680 else "UM980"
+        return dict(t="ack", id=rid, ok=True, model=model, ignored=0, rows=rows, periods=periods)
 
     def ota_info(self) -> dict[str, object]:
         """构造 GET /ota/info 应答对象（调用方须持锁）。"""
@@ -887,6 +907,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "busy"}
                 elif self.state.force_err is not None:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
+                elif name == "gnss.catalog":
+                    ack_msg = self.state.output_catalog(rid)
                 elif name == "save":
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
                 elif name == "exit":
@@ -953,12 +975,26 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     out_msgs.append({"t": "ack", "id": rid, "ok": True})
                     out_msgs.append({"t": "config", **self.state.config})
                     out_msgs.append({"t": "caps", "caps": self.state.caps()})
-            elif key in NMEA_KEYS:
-                if val not in {str(v) for v in self.state.caps().get(key, [])}:
-                    out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "bad_value"})
+            elif key.startswith("gnss.out."):
+                name = key.removeprefix("gnss.out.").upper()
+                desc = self.state.output_rows().get(name)
+                if desc is None:
+                    error = "unsupported" if self.state.gnss_none else "unknown_key"
+                elif val == "default":
+                    self.state.output_overrides.pop(name, None)
+                    error = None
+                elif re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3})?", val):
+                    whole, _, fraction = val.partition(".")
+                    period = int(whole) * 1000 + int(fraction.ljust(3, "0"))
+                    error = None if period in desc[1] else "bad_value"
+                    if error is None:
+                        self.state.output_overrides[name] = period
                 else:
-                    self.state.config[key] = int(val)
-                    out_msgs.append({"t": "ack", "id": rid, "ok": True})
+                    error = "bad_value"
+                out_msgs.append({"t": "ack", "id": rid, "ok": error is None}
+                                if error is None else
+                                {"t": "ack", "id": rid, "ok": False, "err": error})
+                if error is None:
                     out_msgs.append({"t": "config", **self.state.config})
             elif key == "gnss.gga_gate.enabled":
                 if val not in VALID_BOOL:
@@ -1214,15 +1250,21 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         assert "gnss.rate" in cfg
         st = c.recv_until("status")
         assert "dev" in st and "gnss" in st and "bt" in st
+        assert "gnss.out.gsv" not in hello["caps"] and "gnss.out.gsv" not in cfg
+        c.send_json({"t": "cmd", "id": 2, "name": "gnss.catalog"})
+        catalog = c.recv_until("ack")
+        assert catalog["ok"] and catalog["rows"]["GSV"][:3] == [-1, 1000, 1000]
+        assert ("SATSINFOA" in catalog["rows"]) != caps_cm680
         if caps_cm680:
-            assert hello["caps"]["gnss.out.gsv"] == [0, 1000, 5000]
-            assert cfg["gnss.out.gsv"] == 5000
-            c.send_json({"t": "set", "id": 2, "key": "gnss.out.gsa", "value": "100"})
-            assert c.recv_until("ack") == {"t": "ack", "id": 2, "ok": False, "err": "bad_value"}
-            c.send_json({"t": "set", "id": 3, "key": "gnss.rate", "value": "1"})
-            assert c.recv_until("ack") == {"t": "ack", "id": 3, "ok": True}
-            assert c.recv_until("config")["gnss.rate"] == 1
-            assert c.recv_until("caps")["caps"]["gnss.out.gga"] == [0, 1000]
+            assert catalog["rows"]["GSA"][:3] == [-1, 500, 1000]
+            c.send_json({"t": "set", "id": 3, "key": "gnss.out.gsa", "value": "0.5"})
+            assert c.recv_until("ack") == {"t": "ack", "id": 3, "ok": False, "err": "bad_value"}
+        for i, value, expected in ((4, "5", 5000), (5, "default", -1)):
+            c.send_json({"t": "set", "id": i, "key": "gnss.out.gsv", "value": value})
+            assert c.recv_until("ack") == {"t": "ack", "id": i, "ok": True}
+            c.recv_until("config")
+            c.send_json({"t": "cmd", "id": i + 100, "name": "gnss.catalog"})
+            assert c.recv_until("ack")["rows"]["GSV"][0] == expected
 
         # 3. ws-protocol.md §6 example 1: set gnss.rate=10
         c.send_json({"t": "set", "id": 7, "key": "gnss.rate", "value": "10"})
