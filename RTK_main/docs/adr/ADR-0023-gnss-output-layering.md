@@ -1,0 +1,184 @@
+# ADR-0023：GNSS 输出分层（模块配速、报文目录、原帧多读者输出环、产品能力）
+
+- 状态：**草案，待用户审查**（2026-11-30）
+- 日期：2026-11-30
+- 修订：ADR-0011 §2 D2/D4/D8、§3.2、§6.2（见 ADR-0011 §14 修订草案 R1）；ADR-0012 §2.2 `OutputMsg` 固定枚举、§2.4 默认周期来源；ADR-0015 §2.3 `features`；撤销 N2h 的 Nav GST 改写（`CONFIG_RTK_GNSS_REWRITE_NAV_GST`）。
+- 不变：协议帧格式与线上字节（0x04/0x05/0x1F/0x21/0x22/0x23 订阅、`02 02` 不支持）；NVS 命名空间 `gnss/*`；ADR-0011 D1（报警器不登记 GNSS 读者）、D3（手机 RTCM 走 RtcmPipe）、D5/D6（reply 反压与 RX 契约）；ADR-0012 驱动类划分与 kOutput 阶段。
+- 目标：后续兼容多产品（UM980/CM680/F9P/未来机型、有无 4G/电台/SD/PSRAM），做成类似 SparkFun RTK Everywhere 的可扩展固件；同时为 M1d 内存目标补足余量。
+
+## 1. 背景与证据
+
+### 1.1 用户决策（2026-11-30）
+
+1. 报文速率应通过**配置 GNSS 模块**实现：固件只保存需求速率并下发；模块按设定输出；固件解码后放入缓冲区，有订阅者则通知，订阅者自行判断是否读取并推进各自读指针。产品使用中 NMEA/RTCM 速率偶尔修改，二进制观测在静态存储时修改，其余报文固定速率，因此需要为报文内置默认速率。
+2. 撤销“用 BESTPOSB 改写 GST”：模块报文**原帧输出**；OLED 精度源改为 BESTPOSB；Nav App 的精度源由 App 侧按模块类型选择（用户负责与 App 开发对接）。
+3. 本 ADR 与 ADR-0011 修订先审后派实现。
+
+### 1.2 SparkFun RTK Everywhere 对照（`Firmware/RTK_Everywhere`）
+
+| 方面 | SparkFun | 本工程现状 |
+| --- | --- | --- |
+| 速率来源 | 每接收机一张报文表带默认速率（`GNSS_UM980.h:50` `umMessagesNMEA[] = {"GPGGA",0.5}, {"GPGSV",1}…`）；settings 持久（`um980MessageRatesNMEA[]` 首项 254 = 套默认）；开机/模式切换整表下发 | 驱动 `buildOutput()` + `OutputPlan.periodMs[]`（`components/gnss/include/gnss/Receiver.hpp:116`），由 NVS `gnss/rate/gsv/out` 生成；方向一致 |
+| 报文集合 | 驱动侧表格，增删报文只改表 | `OutputMsg` 固定枚举 6+1 项（`components/gnss/include/gnss/Types.hpp:38`），加报文要改核心类型 |
+| 固件限速 | 无。只在入环前丢 UM 二进制、未启用的流动站 RTCM、caster 模式非 RTCM | `GnssModule::publishAppFrame`（`main/modules/gnss/GnssModuleFrames.cpp:159`）在写侧按 0x04 interval 门控（`push_gates_`） |
+| 输出环 | 单环 4 KB（`gnssHandlerBufferSize`），每消费者一个 tail，无订阅过滤；满时裁最慢 tail（`discardRingBufferBytes`） | `app_ring` 4 KB 单读者 + `spp.tx.stream.phone` 4 KB 二级拷贝 |
+| 通知 | 任务轮询 | link 每 20 ms 轮询（`main/app/Executors.cpp:131` idleWaitMs=20），io 写环不通知 |
+| 原帧 | 原帧 | Nav 订阅 GST 时用 BESTPOSB 改写（`main/modules/bt_link/BtLinkGnss.cpp:295` `rewriteNavGst`） |
+
+SparkFun 的不足（本 ADR 不照搬）：观测二进制与 NMEA 抢同一个环，开日志只能整体放大环；无订阅掩码，所有消费者看到同一条流。
+
+### 1.3 实测（M1d / M1d2，P2 整机，CM680）
+
+- 解码负载取决于模块实际输出量：2 Hz NMEA + BESTPOSB 时 `uart.gnss` hwm 330/1536 B、demux 最大帧 157 B、`gnss.app_ring` hwm 668/4096。过滤放写侧还是读侧不改变解码量；读侧过滤只看记录头（类型 + 长度），O(1)。
+- M1d2（`ca0ac15`）Nav 阶段（4G NTRIP 1624L0029 streaming + Nav 卫星页 + 0x11）：最低堆 **40,480 B**，低于 40,960 目标 480 B；`spp.tx.reply.0` hwm 1,048/1312、merge `max_submit` 268（0x11 回复正常发出，`no_space=0`）；`spp.tx.stream.phone` hwm 674/4096。去掉 `stream.phone` 可释放约 4 KB，因此 2B 由“可选”变为“需要”。
+
+### 1.4 相关缺陷
+
+- **电台型号默认值**：`components/link_core/services/DeviceService.cpp:220` `info_.radioType.assign("5002D")`；`setDeviceIdentity`（`main/modules/bt_link/BtLinkModule.cpp:61`）不覆盖电台字段；`main/board/BoardProfile.hpp:12` `Feature` 无电台位。P2 按 PN 无电台，但 App 显示电台型号。同理 `product "E1-Lite"`、`board "UM980"` 为模板默认（product 已被覆盖，board 需核对是否按探测型号覆盖）。
+- **GST 改写**：违背“原帧输出”，且只对 Nav 生效，其他订阅者与即时查询看到原句，同一报文两种内容。
+
+## 2. 决策
+
+| ID | 决策 |
+| --- | --- |
+| G1 | **速率只靠配置模块。** 每条报文的期望周期 = 产品默认表 ⊕ 用户持久化覆盖；在开机、工作模式切换、用户修改时整表下发（ADR-0012 kOutput 阶段）。固件**不为会话订阅动态重配模块、不提高模块速率**。 |
+| G2 | **驱动声明报文目录**，取代固定 `OutputMsg` 作为“可输出报文”的唯一来源；`OutputMsg` 保留为 App 协议 msgId 映射（只追加）。 |
+| G3 | **原帧输出。** 固件不修改模块发出的任何帧；删除 Nav GST 改写；OLED 精度优先 BESTPOS，无新鲜 BESTPOS 时回退 GST。 |
+| G4 | **一次解码、按类入环、写后通知。** kIo 解码后：内部消费者（定位/星表/精度/GGA 上传/质量门）读 Slot 快照；外发报文按类别写入对应输出环，写入后通知已登记读者。 |
+| G5 | **通用多读者输出环 `OutRing`**：typed 记录、≤4 读者、每读者类型掩码 + 降采样状态；发送方直接从环取数（蓝牙 worker 拉取，去掉 `stream.phone`）。 |
+| G6 | **读者侧降采样只服务会话订阅。** 0x04 类 interval 与模块周期相等→直通；更慢→读者按时间戳跳过；更快或模块未开启→见 §3.6。写侧门控 `push_gates_` 删除。 |
+| G7 | **产品能力进 board profile**：新增电台、SD、PSRAM（运行时探测）等能力位与产品默认表引用；设备信息按能力填写，无电台时电台字段为空、0x0014 回“不支持”。 |
+| G8 | **观测日志环与 App 环同一模板、不同实例。** 仅带 SD 的产品分配；优先 PSRAM；满时写者丢弃并计数报警，不裁读者、不静默。 |
+
+## 3. 设计
+
+### 3.1 分层
+
+```text
+产品层   board::Profile（能力位、接收机型号候选、默认速率表引用、各环容量）
+   │
+驱动层   Receiver：报文目录 catalog(model) + buildOutput(desc, periodMs) + classifyFrame → MsgId
+   │
+计划层   OutputPlan = 目录默认 ⊕ 产品覆盖 ⊕ NVS 用户覆盖  →  kOutput 阶段下发（仅开机/模式/用户修改）
+   │
+解码层   kIo：UART → Demux → classifyFrame → 内部 Slot（定位、星表、精度、GGA）
+   │                                   └→ 外发路由：按 MsgDesc.cls 写 OutRing 实例
+输出层   OutRing<App>：读者 = PHONE 会话（worker 拉取）、未来 TCP/USB/SD-NMEA
+         OutRing<Log>：读者 = SD 任务（仅 kSd 产品）
+```
+
+依赖方向自上而下；驱动层不含 IDF/FreeRTOS；OutRing 为 `components/` 下通用模板，不含产品头（沿用 ADR-0011 §2 边界）。
+
+### 3.2 报文目录（G2）
+
+```cpp
+namespace gnss {
+enum class MsgClass : uint8_t { kNmea, kAsciiLog, kBinary, kRtcm };
+struct MsgDesc {
+    uint16_t id;                 // 驱动内稳定编号（NVS 按此保存，只追加）
+    std::string_view name;       // "GGA"、"SATSINFOA"、"BESTPOSB"、"RANGEB"…
+    MsgClass cls;
+    uint16_t defaultPeriodMs;    // 0 = 默认关闭
+    std::span<const uint16_t> periodsMs; // 手册确认可用周期；空 = 待确认
+    uint16_t maxFrame;           // 最大帧长，决定可进入的环（> 环容量的报文不得路由进该环）
+    uint8_t appType;             // OutputMsg 值；kNone = 不进 App 订阅
+    uint8_t sinks;               // 位：kSinkApp / kSinkLog / kSinkInternal
+};
+// Receiver 新增
+[[nodiscard]] virtual std::span<const MsgDesc> catalog(Model model) const noexcept;
+}
+```
+
+- `outputMask()`、`outputPeriodsMs()`、`navRatesHz()` 由目录派生，保留为兼容包装，逐步删除。
+- 产品可覆盖默认周期（例如 P2 的 GSV 5 s、BESTPOSB 0.5 s），覆盖表放产品层，值必须属于 `periodsMs`。
+- NVS `gnss/out` 改为版本化 `{id, periodMs}` 有界表（ADR-0011 §6.2 已定 blob 形式），未列项用默认；旧格式首次启动迁移。
+- 目录与 `classifyFrame()` 由同一驱动维护：帧归类结果是 `MsgDesc::id`，App 类型经 `appType` 映射。CM680 的 SATSINFOA/HEADINGA 不在目录中，App 订阅照 ADR-0012 §2.5 回 `02 02`。
+
+### 3.3 原帧输出与精度源（G3）
+
+- 删除 `CONFIG_RTK_GNSS_REWRITE_NAV_GST`、`BtLinkModule::rewriteNavGst`、`nav_gst_subscription_`、`onGstRequest` 包装路由与 `gnss::bestpos::rewriteGst`（`components/gnss/src/BestPosGst.cpp`）；0x21 回到 GnssService 默认路由。
+- BESTPOSB 只作内部精度源：`GnssModuleFrames.cpp:56` 已是 `best_pos_acc_mm_ ? best_pos_acc_mm_ : gst_acc_mm_`，OLED 与 `gnssGstAccuracy` Slot 保持；Slot 改名为中性的精度快照（`gnssAccuracy`，含 `source = kBestPos|kGst`），不再暗示来自 GST。
+- BESTPOSB 是否外发给 App 由目录 `sinks` 决定（默认不外发；协议无对应 msgId）。
+
+### 3.4 写后通知与读者（G4/G5）
+
+- `OutRing::write()` 成功后，对掩码命中该类型的读者调用各自登记的 `notify(ctx)`；main 组合根把它绑定为 `xTaskNotifyGive(worker)` / 事件组位。通知在锁外执行，每次写最多 N 次，不分配。
+- 读者登记：`attach(mask, notifyFn, ctx) → readerId`；会话关闭 `detach`。读者状态：`tail`、`mask`、`per-type lastMs/periodMs`（G6）、`lag/overwritten/skipped` 计数。
+- 读取：`peek(readerId) → lease{type, span1, span2}` → 读者复制 → `commit(lease)`。租约只覆盖一次 memcpy，不跨阻塞调用（沿用 ADR-0011 §5 契约）。
+
+### 3.5 满环策略（每实例可配置）
+
+| 实例 | 策略 | 理由 |
+| --- | --- | --- |
+| App 环 | **裁最慢读者**：写入空间不足时，把落后最多的读者 tail 推进到下一条记录边界并计 `overwritten`；不影响其他读者。现有“按优先级淘汰、GGA 最后”保留为同一裁剪步骤中的选择规则（跳过非 GGA 记录先行） | 实时数据，旧句无价值；一个慢读者（未来 SD-NMEA/TCP）不能拖住蓝牙 |
+| Log 环 | **写者丢弃 + 计数 + 告警**，不移动读者 | 观测数据缺历元即数据缺口，必须可见 |
+
+### 3.6 会话订阅 interval（G6）
+
+设模块周期 `Pm`（来自已应用的 OutputPlan），订阅周期 `Ps`：
+
+| 情况 | 行为 |
+| --- | --- |
+| 报文不在目录或模块未开启（`Pm = 0`） | 回 `02 02`，不记订阅（ADR-0012 §2.5 不变） |
+| `Ps == Pm` | 直通，读者不记时间 |
+| `Ps > Pm` | 读者按 `lastMs + Ps - Pm/2` 到期判断，未到期 commit 跳过、计 `skipped`；半周期容差避免抖动漏帧 |
+| `Ps < Pm` | **按模块周期输出，回 `01 01`**（待 Q2 确认）；不提高模块速率 |
+
+跳帧在读者侧、只读记录头，开销 O(1)。GGA 质量门（Q1 `ggaAllowed()`）同样在读者侧判断。
+
+### 3.7 蓝牙 worker 直接拉取（去掉 `stream.phone`）
+
+- `spp_server`（C）不依赖 C++：组合根为 PHONE 会话登记 C 回调 `size_t (*pull)(void *ctx, uint8_t *dst, size_t cap)`；worker 在 reply 队列空且在途未满时调用，回调在 C++ 侧完成 peek→过滤→memcpy 到 `merge_buf`（1024 B）→commit。
+- 单条记录 > `merge_buf` 时（最长 GSV/GST 远小于 1024；SATSINFOA 4 KB 已在写侧因超环容量拒绝），回调分块：保持租约直到整条拷完，分块间不让出（同一 worker 任务内连续 `esp_spp_write`，受在途 ≤4 约束；不满足时 cancel 租约下一轮重来，不发半条）。
+- link 任务不再 drain GNSS 流（`BtLinkModule::drainGnssStream` 删除），只负责订阅状态、协议与 RTCM；worker 由环通知唤醒。
+- reply 优先级、在途上限、CLOSE 处理沿用 ADR-0011 §4。
+
+### 3.8 产品能力与设备信息（G7）
+
+- `Feature` 追加：`kRadio`、`kSd`；PSRAM 不进静态表，启动时 `esp_psram_is_initialized()` 探测后记入运行时能力。
+- `Profile` 追加：`radioModel`（`std::string_view`，空 = 无电台）、`gnssDefaults`（产品默认周期覆盖表）、`ringBytes{app, log}`。
+- `DeviceService` 构造不再写任何产品默认值（删除 `DeviceService.cpp:217-220` 的 E1-Lite/UM980/5002D）；`setDeviceIdentity` 按 profile 与探测结果填写 product/hwVer/board/radioType，未知为空串。
+- 0x0014（`ConfigService` `kIdRadio`）：无 `kRadio` 时回“不支持”（结果码待 Q3 与 App 对齐，默认 `02 02`）。
+
+### 3.9 观测日志环（G8，未来 K6）
+
+同 `OutRing` 模板，实例容量由产品层给出（建议 16–32 KiB，PSRAM 优先，无 PSRAM 时需重新评估内部堆门槛）；仅 `kSd` 产品、记录开始时分配，停止且读者静止后释放。目录中 `cls = kBinary, sinks = kSinkLog` 的报文（RANGEB/OBSVM/RAWX…）只路由到此环，App 环永不承载观测。只存 NMEA 的产品不建日志环，SD 作为 App 环读者。
+
+## 4. 内存影响（相对 `ca0ac15`）
+
+| 项 | 变化 |
+| --- | --- |
+| `spp.tx.stream.phone` | −4096 B（boot arena） |
+| OutRing 读者状态 | +≈64 B/读者 |
+| 删除 GST 改写 scratch（`tx_frame_scratch_` 中 GST 用途） | 视复用情况 0～256 B |
+| 预期 Nav 场景最低堆 | 40,480 → ≈44,500 B（待 HIL） |
+
+## 5. 实施拆分（审过后逐张下卡）
+
+| 卡 | 内容 | 依赖 |
+| --- | --- | --- |
+| O1 | G3 原帧 + G7 产品能力/电台字段（小卡，可先做） | 无 |
+| O2 | G5/G6 + ADR-0011 R1：OutRing 多读者、写后通知、worker 拉取、删 `stream.phone` 与 `push_gates_`；HIL 复测 A–C + Nav 阶段，门槛最低堆 ≥ 40,960 B | O1 不强依赖 |
+| O3 | G1/G2：驱动报文目录、产品默认表、`gnss/out` v2 迁移；UM980/CM680/F9P 三驱动 | O2 |
+| O4 | G8 观测日志环 + SD（K6） | 硬件事实（SD 引脚、观测命令） |
+
+## 6. 风险
+
+- worker 拉取把 GNSS 过滤逻辑带进 spp_worker 任务上下文：回调必须无阻塞、无日志格式化（trace 走 `fw::trace`），worker 栈 2048 需复测（当前 hwm 余量 1568）。
+- 裁最慢读者改变现有 `overwritten` 语义，host 测试需覆盖多读者裁剪 + GGA 优先保留。
+- 报文目录迁移触及 NVS `gnss/out` 格式，必须有旧格式迁移与回滚测试。
+
+## 7. 待决问题
+
+| Q | 问题 | 默认建议 |
+| --- | --- | --- |
+| Q1 | App 环读者上限 | 4（PHONE 1 + 未来 TCP/USB/SD-NMEA） |
+| Q2 | 订阅周期快于模块周期时回 `01 01` 按模块速率输出，还是回 `02 02` | `01 01` + 模块速率（App 不必知道模块配置） |
+| Q3 | 无电台时 App 期望：空串 / `"NONE"` / 0x0014 结果码 | 0x01 电台字段空串；0x0014 回 `02 02` |
+| Q4 | 产品默认周期表初值（P2/CM680） | 沿用当前 NVS 默认：GGA/RMC/GSA 0.5 s、GSV 1 s、GST 1 s、BESTPOSB 0.5 s |
+
+## 8. 需要 Nav App 配合的改动（由用户转达）
+
+1. 精度显示按接收机型号选源：CM680 机型读 BESTPOS 派生精度（如需由设备转发，需要协议新增 msgId，另议），UM980 读 GST。固件撤销 GST 改写后，CM680 上 0x21 返回的是模块原始 GST。
+2. 无电台机型：0x01 电台型号为空串时隐藏电台信息；0x0014 回 `02 02` 时隐藏电台设置页（Q3 定稿后以定稿为准）。
+3. 订阅不支持的报文（CM680 的 0x05 SATSINFOA、0x1F HEADINGA）会收到 `02 02`，App 应据此隐藏对应界面而不是重试。

@@ -1,0 +1,85 @@
+### sys heap
+sys heap
+[heap]
+  free           44324 B (43.2 KB)
+  min            41172 B (40.2 KB)
+  largest        43008 B (42.0 KB)
+  7
+OK
+console>  
+### sys tasks
+sys tasks
+[tasks]
+  link           core=1   prio=10 stack_hwm=1968 B
+  io             core=0   prio=9  stack_hwm=1152 B
+  spm=1024 B
+  net            core=0   prio=8  stack_hwm=1728 B
+  trace_out      core=0   prio=1  stack_hwm=976 B
+  oled           core=1   prio=1  stack_hwm=512 B
+  oled_cpu_pct   0.8
+  console        core=0   prio=2  stack_hwm=1504 B
+  BTU_TASK       core=0   prio=20 stack_hwm=1688 B
+  BTC_TASK       core=0   prio=19 stack_hwm=1284 B
+  btController   core=0   prio=23 stack_hwm=2068 B
+  hciT           core=0   prio=22 stack_hwm=1516 B
+  Tmr Svc        not running
+  esp_timer      core=0   prio=22 stack_hwm=2576 B
+  ipc0           core=0   prio=24 stack_hwm=308 B
+  ipc1           core=1   prio=24 stack_hwm=468 B
+  idle0          core=0   prio=0  stack_hwm=448 B
+  idle1          core=1   prio=0  stack_hwm=596 B
+OK
+console>  
+### sys bufs
+sys bufs
+spp.rx.0 cap=2048 hwm=1063 max_ind=990 drops=0 role=PHONE probe=0 phone=1063 alarm=0
+spp.tx.reply.0 cap=1312 hwm=280 
+spp.rx.1 cap=2048 hwm=0 max_ind=0 drops=0 role=- probe=0 phone=0 alarm=0
+spp.tx.reply.1 cap=1312 hwm=0 max_reserve=0 no_space=0
+spp.tx.stream.phone cap=4096 hwm=674 max_reserve=47 no_space=0
+spp.tx.merge cap=1024 max_submit=47 inflight_cap=4 inflight=0 peak=1 slot0=1 slot1=0
+gnss.app_ring cap=4096 hwm=668 lag.0=668 full=0 overwritten=0
+gnss.latest cap=1536 slot=256
+  GGA app_max=45 app_oversize=0
+  GGA latest_max=45 latest_oversize=0 query_oversize=0
+  SATSINFOA app_max=0 app_oversize=0
+  SATSINFOA latest_max=0 latest_oversize=0 query_oversize=0
+  HEADINGA app_max=0 app_oversize=0
+  HEADINGA latest_max=0 latest_oversize=0 query_oversize=0
+  GST app_max=29 app_oversize=0
+  GST latest_max=29 latest_oversize=0 query_oversize=0
+  RMC app_max=43 app_oversize=0
+  RMC latest_max=43 latest_oversize=0 query_oversize=0
+  GSA app_max=47 app_oversize=0
+  GSA latest_max=47 latest_oversize=0 query_oversize=0
+  GSV app_max=20 app_oversize=0
+gnss.demux cap=4096 hwm=157 oversize=0 resync=11
+  NMEA max_frame=47
+  UnicoreHash max_frame=157
+  UnicoreBin max_frame=0
+  UBX max_frame=0
+  RTCM3 max_frame=0
+  BESTPOSB max_frame=104
+rtcm.pipe.phone cap=2048 shared_hwm=1235 max_write=336 max_frame=336 capacity_drops=0
+rtcm.pipe.ntrip cap=2048 shared_hwm=0 max_write=0 max_frame=0 capacity_drops=0
+BaseRtcmRing cap=4096 hwm=0 max_frame=0 drops=0
+uart.gnss cap=1536 hwm=330 fifo_ovf=0 buffer_full=0
+uart.4g cap=1024 hwm=38 fifo_ovf=0 buffer_full=0
+trace.ring cap_events=128 hwm_events=0 record_bytes=16 full_drops=0 overwritten=0
+log.ring cap=2048 hwm=125 max_record=80 full_drops=0
+heap.phases count=4 sample_ms=50 trigger=sampled_free boot_min=heap_caps_get_minimum_free_size
+  ms=23640 boot_min=41172 sampled_free=43396 largest=43008 spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=0 gnss=4 hz=2 applied=f9
+  ms=83649 boot_min=41172 sampled_free=43392 largest=43008 spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=0 gnss=4 hz=2 applied=f9
+  ms=217601 boot_min=41172 sampled_free=43272 largest=43008 spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=0 gnss=4 hz=2 applied=f9
+  ms=241661 boot_min=41172 sampled_free=43256 largest=43008 spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=0 gnss=4 hz=2 applied=f9
+OK
+console>  
+### ntrip status
+ntrip status
+  state          idle
+  error          --
+  server         47.103.96.216:8080
+  mount          Office
+  passwo/ 0 blocks
+OK
+console>  

@@ -1,6 +1,6 @@
 # ADR-0011：数据通路与内存整合
 
-- 状态：**已实施**（K1 `5fa2861`、K2 `a26ac33`、K3 `0127fd1`、K4 `17aeeab`、K5 `1e03c15`）。
+- 状态：**已实施**（K1 `5fa2861`、K2 `a26ac33`、K3 `0127fd1`、K4 `17aeeab`、K5 `1e03c15`）；§13 修订草案 R1（2026-11-30，配合 ADR-0023）**待审**。
 - 输入：起草任务书与修订指令（已归档，见 git 历史）。
 - 前置：ADR-0003 的 C/C++ 分工、ADR-0007 的执行器/数据中心/服务边界、ADR-0009 的诊断出口、ADR-0010 的 GNSS 控制器。
 - 适用硬件：任务书已确认的经典 ESP32、无 PSRAM、BR/EDR SPP。没有获得 SPI/SD 引脚、卡型号、观测命令的新硬件事实。
@@ -550,3 +550,52 @@ python3 tools/hil/spp_stress.py F8:B3:B7:25:D8:B2 --mode upwin --window-bytes 30
 | Q8 静态观测 | 维持未来K6占位，本期不分配、不驱动SPI。 | 观测命令/报文集合/板级信息仍UNKNOWN，留到K6取得事实后实施。 |
 
 本轮修订完成即停下等待审查，不启动K1。
+
+## 13. 修订草案 R1（2026-11-30，待审；配合 ADR-0023）
+
+触发：M1d/M1d2 实测（`docs/reports/M1d2-buffer-sizing.md`）与用户 2026-11-30 决定（速率靠模块配置、原帧输出、多产品扩展）。R1 生效后以下条目替代原文对应部分，未列条目不变。
+
+### 13.1 决策表修订
+
+| ID | 原文 | R1 |
+| --- | --- | --- |
+| D1 | GNSS 输出按消费者/报文类别分环；报警器不登记读者 | **不变**。类别路由改由驱动报文目录 `MsgDesc.sinks` 决定（ADR-0023 §3.2） |
+| D2 | 每 PHONE 会话独立读者、订阅掩码与降采样状态；kIo 写侧取并集到期判断 | 读者、掩码不变；**降采样移到读者侧**（ADR-0023 §3.6）。kIo 写侧只按“是否有任一读者订阅该类型”决定是否写环，删除 `push_gates_` 与每会话 `last_sent` 写侧状态 |
+| D4 | 每会话 reply 2048 B；唯一 PHONE 另有 stream 区 4096 B；worker 合并连续提交 | reply 按 M1d2 为 1312 B（一条 0x0A + 25%，编译期断言）；**删除 stream 区**，worker 通过组合根登记的 C 回调直接从 App 环拉取到 `merge_buf`（1024 B）；reply 优先、在途 ≤4 不变 |
+| D8 | FanoutRing typed mode + peek/commit 租约 | 扩展为多读者：`attach(mask, notify, ctx)`、写后通知、可配置满环策略（App 环裁最慢读者，Log 环写者丢弃计数）。租约仍只覆盖一次 memcpy |
+
+### 13.2 §3.2 数据流（GNSS 部分替换）
+
+```text
+GNSS -> UART RX[1536 B] -> read[512 B] -> Demux[4096 B；kIo]
+  +-- classifyFrame -> MsgDesc
+  |     +-- 内部：定位 / 星表 / 精度(BESTPOS 优先, GST 回退) / GGA 上传 -> Slot
+  |     +-- sinks&App 且有读者订阅 -> App OutRing[4096 B；typed；原帧]
+  |             writer=kIo；写后 notify 命中掩码的读者
+  |             reader=PHONE 会话：spp_worker 调 pull 回调
+  |                     -> 读者侧掩码 / interval 跳过 / GGA 门 -> memcpy merge_buf[1024 B]
+  |                     -> commit -> esp_spp_write（SDK 深拷贝）-> App
+  |             reader=未来 TCP/USB/SD-NMEA
+  +-- sinks&Log -> 未来 Log OutRing（仅 kSd 产品，PSRAM 优先）-> SD 任务
+```
+
+kLink 不再搬运 GNSS 流，只处理协议、订阅状态与手机 RTCM。
+
+### 13.3 §6.2 订阅与频率修订
+
+- 第 1 条“kIo 每会话独立 last_sent，到期读者取并集决定是否写该条，读者侧再按自身周期和掩码过滤”改为：kIo 只看订阅并集掩码；周期判断全部在读者侧。
+- “固定 GNSS 输出超集加 ESP 降采样”改为：模块按 OutputPlan（产品默认 ⊕ 用户持久覆盖）输出；ESP 只在会话订阅慢于模块周期时跳帧，不为订阅提高模块速率（ADR-0023 G1/G6）。
+- 撤销 N2h 的 Nav GST 改写；0x21 输出模块原句（ADR-0023 G3）。
+
+### 13.4 §8 内存账修订
+
+| 项 | `ca0ac15` | R1 |
+| --- | --- | --- |
+| SPP RX / 会话 | 2048 | 2048 |
+| reply / 会话 | 1312 | 1312 |
+| stream.phone | 4096 | 0 |
+| App 环 | 4096 | 4096（产品层可配） |
+| RtcmPipe | 2048 | 2048 |
+
+验收门槛：P2 整机 Survey（手机 RTCM）、Nav（4G NTRIP + 卫星页 + 0x11）两场景最低内部堆 ≥ 40,960 B；M1d2 Nav 场景实测 40,480 B 未达标，R1 预计 ≈44.5 KB。
+
