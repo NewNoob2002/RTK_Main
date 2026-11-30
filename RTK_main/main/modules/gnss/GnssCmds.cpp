@@ -103,6 +103,17 @@ bool submitGnss(const fw::Command &cmd) noexcept;
 }
 
 /**
+ * @brief 判断自 beforeApplySeq 之后是否有一次输出变更被接收机拒绝并回滚
+ * @param beforeApplySeq: 提交前的 applySeq
+ * @retval true 已判定且为回滚
+ */
+[[nodiscard, gnu::noinline]] bool restoredSince(uint32_t beforeApplySeq) noexcept
+{
+    const GnssStatus st = appContext().data.gnssStatus.read();
+    return (st.applySeq != beforeApplySeq) && (st.lastApply == GnssApply::kRestored);
+}
+
+/**
  * @brief 提交命令并等待两阶段提交判定（applySeq 前进），再按 lastApply 给 OK/ERR。 仅在 console REPL 任务调用；阻塞轮询，最长 6 s（不阻塞 kIo）。
  * @param cmd: 待处理指令
  * @retval true 提交、应用与落盘均成功
@@ -224,8 +235,7 @@ bool reportGnssSettingApply(uint32_t beforeApplySeq, const fw::CommandResult &re
             appContext().data.gnssCaps.read().enabled ? "gnss not ready" : "gnss not running"));
         return false;
     }
-    const GnssStatus after = appContext().data.gnssStatus.read();
-    if ((after.applySeq != beforeApplySeq) && (after.lastApply == GnssApply::kRestored)) {
+    if (restoredSince(beforeApplySeq)) {
         static_cast<void>(cli::fail("receiver rejected output change, reverted"));
         return false;
     }
