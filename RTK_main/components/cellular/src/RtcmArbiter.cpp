@@ -10,9 +10,16 @@ std::optional<uint32_t> RtcmAcceptance::freshAgeMs(uint32_t nowMs) const noexcep
         return std::nullopt;
     }
     const uint32_t elapsed = nowMs - atMs;
-    // 跨核发布可能略晚于读任务本轮的取时；同一轮内收到的数据视为 0 ms。
-    const uint32_t age = elapsed <= UINT32_MAX / 2U ? elapsed : 0U;
-    return age < kRtcmNtripFreshMs ? std::optional{age} : std::nullopt;
+    if (elapsed < kRtcmNtripFreshMs) {
+        return elapsed;
+    }
+    // 跨核发布可能略晚于读任务本轮的取时，只容忍小幅负向偏差并视为 0 ms；
+    // 更大的"负值"实为回绕后的陈旧记录，必须判过期。
+    constexpr uint32_t kMaxClockSkewMs = 1000U;
+    if (atMs - nowMs <= kMaxClockSkewMs) {
+        return 0U;
+    }
+    return std::nullopt;
 }
 
 std::optional<RtcmCorrection> RtcmArbiterSnapshot::recentCorrection(uint32_t nowMs) const noexcept

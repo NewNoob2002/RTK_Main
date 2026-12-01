@@ -219,6 +219,8 @@ class MockState:
         self.start_time = time.monotonic()
         self.rtcm_rx = {"ntrip": 0, "phone": 0}
         self.rtcm_last_s: dict[str, int] = {}
+        # 精确到达时刻（秒，相对启动），用于计算 age_ms；rtcm_last_s 只做每秒限流。
+        self.rtcm_last_at: dict[str, float] = {}
         self.ota_running: str = "0.1.0-mock"
         self.ota_project: str = "rtk_main"
         self.ota_part: str = "app0"
@@ -303,12 +305,13 @@ class MockState:
             source = "ntrip"
         if source is not None and self.rtcm_last_s.get(source) != second:
             self.rtcm_last_s[source] = second
+            self.rtcm_last_at[source] = elapsed
             self.rtcm_rx[source] = (self.rtcm_rx[source] + 256) & 0xFFFFFFFF
 
         corr = {"mode": mode, "active": "none", "link": "none", "rx": dict(self.rtcm_rx), "drop": 0}
-        latest = max(self.rtcm_last_s, key=self.rtcm_last_s.__getitem__, default=None)
+        latest = max(self.rtcm_last_at, key=self.rtcm_last_at.__getitem__, default=None)
         if latest is not None:
-            age_ms = int((elapsed - self.rtcm_last_s[latest]) * 1000)
+            age_ms = int((elapsed - self.rtcm_last_at[latest]) * 1000)
             if age_ms < 5000:
                 corr.update(active=latest, link="cell" if latest == "ntrip" else "bt", age_ms=age_ms)
         return corr
@@ -1029,6 +1032,18 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         tick: int,
         include_bt: list[str] | None,
     ) -> None:
+        # 先持 send_lock 再采样，保证 corr 采样顺序与发送顺序一致，基线不会被旧样本回退。
+        # 锁顺序固定为 send_lock → state.lock，全文件无反向路径。
+        with send_lock:
+            self._send_status_locked(sock, tick, include_bt)
+
+    def _send_status_locked(
+        self,
+        sock: socket.socket,
+        tick: int,
+        include_bt: list[str] | None,
+    ) -> None:
+        """调用方须持有本连接 send_lock。"""
         with self.state.lock:
             now = time.monotonic()
             uptime_s = int(now - self.state.start_time)
@@ -1038,7 +1053,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             ntrip_enabled = self.state.config.get("ntrip.enable")
             ready = cell_enabled and self.state.scenario not in ("cell-offline", "cell-pending")
             ntrip_error = ready and ntrip_enabled and self.state.scenario == "ntrip-fail"
-            streaming = bool(ready and ntrip_enabled and not ntrip_error and self.state.config.get("ntrip.mount"))
+            streaming = bool(
+                ready and ntrip_enabled and not ntrip_error
+                and self.state.config.get("ntrip.host") and self.state.config.get("ntrip.mount")
+            )
             corr = self.state.correction(now, streaming)
         gnss_obj: dict = {
             "state": "probing" if gnss_none else "running",
@@ -1057,6 +1075,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     del gnss_obj["hacc_mm"]
                 else:
                     gnss_obj["hacc_mm"] = hacc
+            elif self.state.scenario == "corr-none":
+                # 无差分数据时不可能是 RTK 解。
+                gnss_obj["fix"] = "single"
+                gnss_obj["hacc_mm"] = 1500
         if self.state.scenario == "gnss-fail":
             gnss_obj = {"state": "failed"}
         elif self.state.scenario == "invalid":
@@ -1087,11 +1109,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 "enable_pending": self.state.enable_pending,
             }
         # 组差分状态随连接保存，发送成功后才推进基线。
-        with send_lock:
-            if corr != self.last_corr:
-                msg["corr"] = corr
-            ws_write_frame(sock, 0x1, ws_json_payload(msg))
-            self.last_corr = corr
+        if corr != self.last_corr:
+            msg["corr"] = corr
+        ws_write_frame(sock, 0x1, ws_json_payload(msg))
+        self.last_corr = corr
 
     def _on_text(
         self,
@@ -1759,6 +1780,7 @@ def check_scenario(
             assert 0 <= corr["age_ms"] < 5000 and corr["rx"]["ntrip"] == 0
             assert client.recv_until("status")["corr"]["rx"]["phone"] > corr["rx"]["phone"] > 0
         elif scenario == "corr-none":
+            assert status["gnss"]["fix"] == "single"
             assert "corr" not in client.recv_until("status")
         elif scenario == "ack-error":
             for rid, error in enumerate((

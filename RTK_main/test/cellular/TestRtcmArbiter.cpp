@@ -127,6 +127,10 @@ void testAcceptedTimestampsAndFreshness()
     snap = arbiter.snapshot(1U);
     TEST_ASSERT_EQUAL_UINT32(3U, snap.recentCorrection(1U).value().ageMs);
     TEST_ASSERT_EQUAL_UINT32(0U, snap.recentCorrection(UINT32_MAX - 2U).value().ageMs);
+    // 超出 1 s 偏差容忍的"负龄期"是回绕后的陈旧记录，必须判过期。
+    TEST_ASSERT_EQUAL_UINT32(0U, snap.recentCorrection(UINT32_MAX - 1001U).value().ageMs);
+    TEST_ASSERT_FALSE(snap.recentCorrection(UINT32_MAX - 1002U).has_value());
+    TEST_ASSERT_FALSE(snap.recentCorrection((UINT32_MAX - 1U) + UINT32_MAX / 2U + 2U).has_value());
 }
 
 void testNames()
