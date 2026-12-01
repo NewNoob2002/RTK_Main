@@ -255,6 +255,10 @@ int cmdConfigSet(std::span<char *const> args) noexcept
                        result, err)) {
         return cli::fail("%s", settingsErrorText(err));
     }
+    const std::string_view value{args[kValArgIndex]};
+    if (std::string_view{args[kKeyArgIndex]} == "mqtt.tls" && (value == "0" || value == "false")) {
+        cli::outPrintf("MQTT 已切换为明文，仅供 1883 端口联调。\n");
+    }
     return 0;
 }
 

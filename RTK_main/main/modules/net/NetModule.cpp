@@ -30,6 +30,12 @@
 #include "modules/power/PowerModule.hpp"
 #include "rtos/EspStatus.hpp"
 
+#if defined(ESP_PLATFORM)
+// 链接器符号指向 CMake 已确认长度的只读 PEM，元素布局与 Flash 中的字节一致。
+extern "C" const std::array<uint8_t, RTK_MQTT_CA_SIZE>
+    kMqttCaStart asm("_binary_rtk_mqtt_ca_start");
+#endif
+
 namespace app {
 namespace {
 
@@ -41,9 +47,37 @@ constexpr int kUartIntrFlags = 0;
 #endif
 
 constexpr uint32_t kBaudBoot = 115200U;
+constexpr uint32_t kMqttConfigCoalesceMs = 1000U;
+constexpr uint32_t kMqttPollMs = 50U;
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
 constexpr uint32_t kNavProbeQuietMs = 5000U; // LTE 页连续查询在退出待机后不能立即重新上电。
 using Field = net_store::Field;
+
+/** @brief 映射为 MQTT 定位字段。 @param data: 定位发布槽。 @retval 固定协议值。 @note kNet 读快照。 */
+std::string_view mqttFix(const data::DataCenter &data) noexcept
+{
+#if RTK_GNSS_ENABLED
+    const auto fix = data.gnssFix.read().fix;
+    if (fix.valid) {
+        switch (fix.quality) {
+        case gnss::FixQuality::kRtkFixed:
+            return "fixed";
+        case gnss::FixQuality::kRtkFloat:
+            return "float";
+        case gnss::FixQuality::kDgps:
+            return "dgps";
+        case gnss::FixQuality::kUnknown:
+        case gnss::FixQuality::kInvalid:
+            return "none";
+        default:
+            return "single";
+        }
+    }
+#else
+    static_cast<void>(data);
+#endif
+    return "none";
+}
 
 /**
  * @brief 把框架状态码映射为模块结果码
@@ -226,7 +260,12 @@ bool NetModule::writeHook(void *ctx, std::span<const uint8_t> bytes) noexcept
 void NetModule::urcHook(void *ctx, std::string_view line) noexcept
 {
     const auto *self = static_cast<NetModule *>(ctx);
-    self->rt_->fsm.onUrc(line, rtos::nowMs());
+    const uint32_t now = rtos::nowMs();
+    if (line.starts_with("+QMT")) {
+        self->rt_->mqtt.onUrc(line, now);
+    } else {
+        self->rt_->fsm.onUrc(line, now);
+    }
 }
 
 /** @brief 接收槽位打开结果。 @param ctx: 模块。 @param id: 槽位。 @param ok: 打开成功。 @note 仅 kNet。 */
@@ -432,6 +471,10 @@ fw::Result NetModule::init() noexcept
     pwrenGpio_ = profile.cellular.pwrenGpio;
     rt_->enabled = context_->bootConfig.netEnable;
     static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
+    static_cast<void>(context_->data.mqttConfig.read(rt_->mqttRev));
+#if defined(ESP_PLATFORM)
+    rt_->mqtt.bindCa("UFS:n3a_" RTK_MQTT_CA_ID ".pem", kMqttCaStart);
+#endif
     const fw::Result uartResult = initUart();
     if (!fw::isOk(uartResult)) {
         return uartResult;
@@ -440,7 +483,7 @@ fw::Result NetModule::init() noexcept
     port.ctx = this;
     port.write = &NetModule::writeHook;
     port.onUrc = &NetModule::urcHook;
-    port.urcPrefixes = std::span<const std::string_view>(cellular::kUrcPrefixes);
+    port.urcPrefixes = mqtt::Client::prefixes();
     rt_->engine.bind(port);
     rt_->engine.setDeadThreshold(cellular::kPolicy.deadTimeouts);
     cellular::LinkHooks hooks;
@@ -605,6 +648,13 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
         rt_->manualStop = true;
         stopNtrip();
         break;
+    case verb(NetVerb::kMqttConnect):
+        rt_->mqttManualStop = false;
+        rt_->mqtt.reconnect();
+        break;
+    case verb(NetVerb::kMqttDisconnect):
+        rt_->mqttManualStop = true;
+        break;
     case verb(NetVerb::kNtripTable):
         static_cast<void>(requestTable());
         break;
@@ -637,7 +687,8 @@ void NetModule::updatePolicy(const NetConfigView &requested, uint32_t nowMs) noe
     const bool enabled = (rt.enabled || rt.forcedOn) && !rt.devOff && !in.shutdown;
     rt.fsm.setPowerAllowed(decision.powerAllowed);
     rt.fsm.setStartAllowed(decision.startAllowed);
-    rt.fsm.setEnabled(enabled);
+    // 用户关闭 4G 时先给已打开的 QMT 会话一个有界的关闭机会。
+    rt.fsm.setEnabled(enabled || (!in.shutdown && rt.fsm.configReady() && rt.mqtt.needsClose()));
     const bool probe = rt.mailbox.takeNavProbe();
     const bool freshProbe =
         probe && (!rt.navProbeSeen || nowMs - rt.lastNavProbeMs >= kNavProbeQuietMs);
@@ -695,12 +746,21 @@ void NetModule::serviceShutdown(uint32_t nowMs) noexcept
             deadline = nowMs + cellular::kShutdownTotalMs;
         }
         rt.shutdownDeadlineMs = deadline;
-        rt.fsm.beginShutdown(nowMs, deadline);
+        // MQTT 使用同一个绝对截止，最多占 400 ms，给 LTE 关闭保留剩余预算。
+        const auto left = static_cast<int32_t>(deadline - nowMs);
+        rt.mqttQuiesceAt =
+            nowMs +
+            (left > 0 ? std::min(mqtt::kDisconnectBudgetMs, static_cast<uint32_t>(left)) : 0U);
     }
     if (!rt.shutdownStarted || rt.shutdownDone.load(std::memory_order_acquire)) {
         return;
     }
-    const bool fsmDone = rt.fsm.shutdownDone();
+    if (!rt.shutdownFsmStarted && (!rt.mqtt.needsClose() || !rt.fsm.configReady() ||
+                                   static_cast<int32_t>(nowMs - rt.mqttQuiesceAt) >= 0)) {
+        rt.shutdownFsmStarted = true;
+        rt.fsm.beginShutdown(nowMs, rt.shutdownDeadlineMs);
+    }
+    const bool fsmDone = rt.shutdownFsmStarted && rt.fsm.shutdownDone();
     const bool pastDeadline = static_cast<int32_t>(nowMs - rt.shutdownDeadlineMs) >= 0;
     const bool fault = rt.pwrenFault.load(std::memory_order_acquire);
     // FSM 正常收尾但最后一次拉低 PWREN 的 GPIO 调用失败：不得上报完成，立即重试硬切；
@@ -1022,6 +1082,56 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     sendNtrip(nowMs, cfg);
 }
 
+/** @brief 读取配置与快照并推进 MQTT，安排在已有 LTE/NTRIP 命令之后。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+void NetModule::pollMqtt(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    const auto &data = context_->data;
+    uint32_t revision = 0U;
+    const auto cfg = data.mqttConfig.read(revision);
+    if (revision != rt.mqttRev) {
+        rt.mqttRev = revision;
+        rt.mqttChangedAt = nowMs;
+        rt.mqttConfigPending = true;
+    }
+    if (rt.mqttConfigPending && nowMs - rt.mqttChangedAt >= kMqttConfigCoalesceMs) {
+        rt.mqttConfigPending = false;
+        rt.mqtt.reconnect();
+    }
+    const bool enabled = rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
+                         !rt.mqttManualStop && context_->radioMode == RadioMode::kBluetooth;
+    const bool ready = rt.fsm.configReady() && !rt.shutdownFsmStarted;
+    const auto sn = data.settingsSn.read();
+    const uint8_t state = data.alarmState.read().state;
+    const uint8_t alarm = state <= 2U ? state : 0U;
+#if RTK_GNSS_ENABLED
+    std::string_view gga;
+    std::array<uint8_t, data::kGnssMaxQueryBytes> ggaBuf{};
+    const auto fix = mqttFix(data);
+    if (enabled && ready && !rt.engine.busy() && rt.mqtt.telemetryDue(nowMs) && fix != "none" &&
+        data.ggaAllowed()) {
+        constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
+        const auto latest = context_->data.gnssLatest.query(kGga, ggaBuf);
+        if (latest.ok && data.ggaAllowed()) {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): NMEA 是只读文本字节。
+            gga = {reinterpret_cast<const char *>(ggaBuf.data()), latest.len};
+        }
+    }
+#else
+    const std::string_view gga;
+    const auto fix = mqttFix(data);
+#endif
+    rt.mqtt.poll(rt.engine, nowMs,
+                 {.config = cfg,
+                  .sn = sn.data(),
+                  .fw = appVersion(),
+                  .gga = gga,
+                  .device = {fix, alarm},
+                  .ready = ready,
+                  .enabled = enabled,
+                  .configStable = !rt.mqttConfigPending});
+}
+
 void NetModule::publishStatus(uint32_t nowMs) noexcept
 {
     Runtime &rt = *rt_;
@@ -1049,6 +1159,8 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .valid = true,
                             .ggaSent = rt.ggaSent};
     data.ntripStatus.write(ntrip);
+    data.mqttStatus.write(rt.mqtt.status());
+    data.mqttWarning.write(rt.mqtt.warning());
     if (prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
         prior.lastGgaMs != ntrip.lastGgaMs) {
         data.uiEvents.notifyWake();
@@ -1074,6 +1186,10 @@ void NetModule::wait(uint32_t maxMs) noexcept
     const uint32_t now = rtos::nowMs();
     uint32_t timeout = std::min(maxMs, rt.fsm.msToNextWork(now));
     timeout = std::min(timeout, rt.engine.msToDeadline(now));
+    if (rt.fsm.configReady() && (rt.mqtt.needsClose() || context_->data.mqttConfig.read().enable)) {
+        // 网络异步等待期间 AT 引擎没有期限，仍要推进 MQTT 退避和定时发布。
+        timeout = std::min(timeout, kMqttPollMs);
+    }
     if (rt.standby) {
         // 与 updatePolicy 一样用有符号差值处理毫秒回绕。
         const auto left = static_cast<int32_t>(rt.standbyUntilMs - now);
@@ -1133,12 +1249,20 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     const bool backlog = drainUart(nowMs);
     rt.engine.poll(nowMs);
     applyConfig();
-    rt.fsm.poll(nowMs);
+    if (!rt.shutdownStarted || rt.shutdownFsmStarted) {
+        rt.fsm.poll(nowMs);
+    }
     if (requested.enableToken != 0U && rt.enabled && !rt.devOff && !rt.shutdownStarted &&
         rt.fsm.configReady()) {
         context_->data.netReadyToken.store(requested.enableToken, std::memory_order_release);
     }
-    pollNtrip(nowMs);
+    if (!rt.shutdownStarted || rt.shutdownFsmStarted) {
+        pollNtrip(nowMs);
+    }
+    pollMqtt(nowMs);
+    if (rt.shutdownStarted && !rt.shutdownFsmStarted) {
+        serviceShutdown(nowMs);
+    }
     logNtripStatus();
     publishStatus(nowMs);
     return backlog;

@@ -44,3 +44,13 @@ foreach(name test_at_engine test_link_fsm test_ntrip_client test_ntrip_types tes
     target_compile_options(${name} PRIVATE ${PROJ_CXX_STRICT})
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
+
+add_subdirectory(${PROJ_ROOT}/components/app_fw app_fw_build)
+add_subdirectory(${PROJ_ROOT}/components/web_proto web_proto_build)
+add_executable(test_mqtt TestMqtt.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttClient.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttProto.cpp)
+target_include_directories(test_mqtt PRIVATE ${PROJ_ROOT}/main)
+target_compile_options(test_mqtt PRIVATE ${PROJ_CXX_STRICT})
+target_link_libraries(test_mqtt PRIVATE cellular unity web_proto)
+add_test(NAME test_mqtt COMMAND test_mqtt)

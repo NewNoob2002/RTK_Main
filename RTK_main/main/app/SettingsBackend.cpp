@@ -332,6 +332,35 @@ bool getNtripSetting(const data::DataCenter &data, KeyId key, Value &out) noexce
     return true;
 }
 
+/** @brief 读取 MQTT 配置，密码仅返回设置标志。 @param data: 快照。 @param key: 编号。 @param out: 设置值。 @retval 支持该键。 */
+bool getMqttSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
+{
+    const auto cfg = data.mqttConfig.read();
+    switch (key) {
+    case KeyId::kMqttEnable:
+        out = {.kind = ValueKind::kBool, .boolVal = cfg.enable};
+        break;
+    case KeyId::kMqttHost:
+        setText(cfg.host, out);
+        break;
+    case KeyId::kMqttPort:
+        out = {.number = cfg.port};
+        break;
+    case KeyId::kMqttTls:
+        out = {.kind = ValueKind::kBool, .boolVal = cfg.tls};
+        break;
+    case KeyId::kMqttPass:
+        out = {.kind = ValueKind::kString, .secretSet = cfg.pass.front() != '\0'};
+        break;
+    case KeyId::kMqttInterval:
+        out = {.number = cfg.interval};
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
 /** @brief 从已发布快照读取当前配置值。 @param ctx: 后端。 @param key: 键编号。 @param[out] out: 值。 @retval 是否提供该值。 */
 bool getSetting(void *ctx, KeyId key, Value &out) noexcept
 {
@@ -339,6 +368,9 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
     if (key >= KeyId::kNetEnable) {
         if (!data.netConfig.read().available) {
             return false;
+        }
+        if (key >= KeyId::kMqttEnable) {
+            return getMqttSetting(data, key, out);
         }
         return (key <= KeyId::kNetPass || key == KeyId::kNetAuth) ? getNetSetting(data, key, out)
                                                                   : getNtripSetting(data, key, out);
@@ -580,6 +612,45 @@ void stageApn(data::DataCenter &data, uint32_t token,
     data.apnPatch.write(patch);
 }
 
+/** @brief 写入 MQTT 配置事务暂存。 @param data: 配置槽。 @param token: 事务令牌。 @param fields: 已校验字段。 */
+void stageMqtt(data::DataCenter &data, uint32_t token,
+               std::span<const settings::FieldWrite> fields) noexcept
+{
+    MqttPatch patch{.token = token};
+    auto &cfg = patch.value;
+    for (const auto &field : fields) {
+        const auto text = field.value;
+        const auto index =
+            static_cast<unsigned>(field.id) - static_cast<unsigned>(KeyId::kMqttEnable);
+        patch.mask |= static_cast<uint8_t>(1U << index); // 组写校验只允许 6 个 MQTT 键。
+        switch (field.id) {
+        case KeyId::kMqttEnable:
+            cfg.enable = text == "1" || text == "true";
+            break;
+        case KeyId::kMqttHost:
+            std::copy(text.begin(), text.end(), cfg.host.begin());
+            cfg.host[text.size()] = '\0';
+            break;
+        case KeyId::kMqttPort:
+            static_cast<void>(std::from_chars(text.begin(), text.end(), cfg.port));
+            break;
+        case KeyId::kMqttTls:
+            cfg.tls = text == "1" || text == "true";
+            break;
+        case KeyId::kMqttPass:
+            std::copy(text.begin(), text.end(), cfg.pass.begin());
+            cfg.pass[text.size()] = '\0';
+            break;
+        case KeyId::kMqttInterval:
+            static_cast<void>(std::from_chars(text.begin(), text.end(), cfg.interval));
+            break;
+        default:
+            break;
+        }
+    }
+    data.mqttPatch.write(patch);
+}
+
 /** @brief 暂存组写并经设置总线提交一条命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
 fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
                         settings::Ticket &out) noexcept
@@ -596,16 +667,20 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     }
     const auto key = fields.front().id;
     const bool apn = (key >= KeyId::kNetEnable && key <= KeyId::kNetPass) || key == KeyId::kNetAuth;
+    auto operation = StorageVerb::kSetNtripGroup;
     if (apn) {
+        operation = StorageVerb::kSetApnGroup;
         stageApn(data, patch.token, fields);
+    } else if (key >= KeyId::kMqttEnable) {
+        operation = StorageVerb::kSetMqttGroup;
+        stageMqtt(data, patch.token, fields);
     } else {
         for (const auto &field : fields) {
             stageField(field, patch);
         }
         data.ntripPatch.write(patch);
     }
-    fw::Command cmd{.verb = verb(apn ? StorageVerb::kSetApnGroup : StorageVerb::kSetNtripGroup),
-                    .argLen = sizeof(patch.token)};
+    fw::Command cmd{.verb = verb(operation), .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
     const auto status = postSettingCommand(ctx, Owner::kNet, cmd, caller, out);
     if (fw::isOk(status)) {

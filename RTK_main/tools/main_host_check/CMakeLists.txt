@@ -57,7 +57,7 @@ target_include_directories(main_pure PUBLIC
     ${PROJ_ROOT}/components/device_proto/include ${PROJ_ROOT}/components/link_core/include)
 target_include_directories(main_pure PRIVATE ${PROJ_ROOT}/components/link_core/private_include
     ${PROJ_ROOT}/components/cli/include)
-target_link_libraries(main_pure PUBLIC stream_demux cellular)
+target_link_libraries(main_pure PUBLIC stream_demux cellular web_proto)
 target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
 enable_testing()
 # 同一真实组合根分别编译两种 Kconfig 分支，产品不增加测试开关或可替换调度框架。
@@ -67,7 +67,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/board/PowerLogic.cpp ${PROJ_ROOT}/main/modules/power/PowerModule.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp ${PROJ_ROOT}/main/app/BootConfig.cpp
         ${PROJ_ROOT}/main/app/SettingsBackend.cpp
-        ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
+        ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
         ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
         ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
         ${PROJ_ROOT}/main/modules/system/FactoryReset.cpp
@@ -76,6 +76,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/components/rtos/Executor.cpp
         ${PROJ_ROOT}/main/modules/rtcm/RtcmModule.cpp
         ${PROJ_ROOT}/main/modules/net/NetModule.cpp ${PROJ_ROOT}/main/modules/net/NetMailbox.cpp
+        ${PROJ_ROOT}/main/modules/net/MqttClient.cpp ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
         # storage 的通用键表引用 DebugModule 的绑定函数，因此链接真实的 debug 模块。
         ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp ${PROJ_ROOT}/main/modules/debug/TraceText.cpp ${PROJ_ROOT}/main/modules/debug/TraceTextValues.cpp
         ${PROJ_ROOT}/components/spp_server/SppTransport.cpp)
@@ -107,7 +108,7 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_migration rtcm_concurrent_sources
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_migration mqtt_persistence rtcm_concurrent_sources
             early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
             device_name_unknown device_name_null_hw)
@@ -157,7 +158,7 @@ add_executable(template_check TemplateCheck.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
     ${PROJ_ROOT}/main/modules/rtcm/RtcmModule.cpp
     ${PROJ_ROOT}/main/modules/rtcm/RtcmForwarder.cpp
-    ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
+    ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp ${PROJ_ROOT}/main/modules/debug/TraceText.cpp ${PROJ_ROOT}/main/modules/debug/TraceTextValues.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugCmds.cpp
     ${PROJ_ROOT}/components/spp_server/SppTransport.cpp)
@@ -223,7 +224,7 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssBaseConfig.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleStore.cpp
-    ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp
+    ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp
     ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp
     ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp

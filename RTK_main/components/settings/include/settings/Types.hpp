@@ -184,6 +184,12 @@ enum class KeyId : uint8_t {
     kNtripGga,
     kRtcmSource,
     kNetAuth,
+    kMqttEnable,
+    kMqttHost,
+    kMqttPort,
+    kMqttTls,
+    kMqttPass,
+    kMqttInterval,
 };
 
 /** GNSS 输出能力表下标（对应 5 条网页 NMEA 输出键）。 */

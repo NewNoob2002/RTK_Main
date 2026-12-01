@@ -9,6 +9,7 @@
 
 #include "cellular/LinkFsm.hpp"
 #include "cellular/NtripTypes.hpp"
+#include "modules/net/MqttProto.hpp"
 
 namespace app {
 
@@ -36,6 +37,8 @@ enum class NetVerb : uint8_t {
     kNtripConnect,
     kNtripDisconnect,
     kNtripTable,
+    kMqttConnect,
+    kMqttDisconnect,
 };
 
 /**
@@ -80,6 +83,13 @@ struct ApnPatch {
 /** kStorage 单写的事务暂存，命令内只带凭据。 */
 struct NtripPatch {
     cellular::NtripConfig value{};
+    uint32_t token = 0U;
+    uint8_t mask = 0U;
+};
+
+/** kStorage 的 MQTT 凭据和事务暂存，仅 kStorage 写，kNet 读运行配置。 */
+struct MqttPatch {
+    mqtt::Config value{};
     uint32_t token = 0U;
     uint8_t mask = 0U;
 };

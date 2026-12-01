@@ -338,7 +338,9 @@ private:
     void publishNetConfig() noexcept;
     /** @brief 从新记录恢复设置，缺失时尝试旧记录迁移。 @note 启动期单线程。 */
     void loadNtripConfig() noexcept;
+    void loadMqttConfig() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
+    void setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void dispatchSetting(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void publishApn(const ApnConfig &apn) noexcept;

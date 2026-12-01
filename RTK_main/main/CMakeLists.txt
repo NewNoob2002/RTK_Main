@@ -2,7 +2,7 @@
 # esp_hw_support：esp_read_mac；esp_system：复位原因/堆/TWDT；console：UART0 REPL。
 # esp_adc / esp_driver_gpio：板型识别与电源保持。esp_driver_uart：控制台与 GNSS。
 # 模块源码按目录发现；IDF 的依赖扫描以脚本模式运行，不能使用 CONFIGURE_DEPENDS。
-set(web_priv_requires esp_wifi esp_netif esp_event esp_http_server web_proto)
+set(web_priv_requires esp_wifi esp_netif esp_event esp_http_server)
 set(web_embed_files "")
 set(web_ui_gz "${CMAKE_CURRENT_BINARY_DIR}/index.html.gz")
 set(web_config_enabled ON)
@@ -78,9 +78,31 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../components/link_core/private_include" "../components/gnss/private_include"
                       "../components/device_proto/private_include"
-    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_adc esp_driver_i2c esp_psram bt third_party ${web_priv_requires}
+    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_adc esp_driver_i2c esp_psram bt third_party web_proto ${web_priv_requires}
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
+
+if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    get_filename_component(mqtt_ca "${CONFIG_RTK_MQTT_CA_PEM}" REALPATH BASE_DIR "${PROJECT_DIR}")
+    set(mqtt_test_ca "${CMAKE_CURRENT_LIST_DIR}/modules/net/certs/test-ca.pem")
+    if(NOT EXISTS "${mqtt_ca}" OR IS_DIRECTORY "${mqtt_ca}")
+        message(FATAL_ERROR "RTK_MQTT_CA_PEM must point to a readable PEM file")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mqtt_ca}" "${mqtt_test_ca}")
+    file(SIZE "${mqtt_ca}" mqtt_ca_size)
+    if(mqtt_ca_size LESS 1 OR mqtt_ca_size GREATER 4096)
+        message(FATAL_ERROR "RTK_MQTT_CA_PEM must contain 1–4096 bytes")
+    endif()
+    file(SHA256 "${mqtt_ca}" mqtt_ca_hash)
+    file(SHA256 "${mqtt_test_ca}" mqtt_test_hash)
+    if(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION AND mqtt_ca_hash STREQUAL mqtt_test_hash)
+        message(WARNING "MQTT production build uses the development-only test CA")
+    endif()
+    string(SUBSTRING "${mqtt_ca_hash}" 0 16 mqtt_ca_id)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        RTK_MQTT_CA_ID="${mqtt_ca_id}" RTK_MQTT_CA_SIZE=${mqtt_ca_size})
+    target_add_binary_data(${COMPONENT_LIB} "${mqtt_ca}" BINARY RENAME_TO rtk_mqtt_ca)
+endif()
 
 # IDF 宏会触发 -Wold-style-cast/-Wconversion/-Wundef，本项目对其他依赖 IDF 的组件
 # 同样不开启这三项；其余告警按 AGENTS.md 全开。

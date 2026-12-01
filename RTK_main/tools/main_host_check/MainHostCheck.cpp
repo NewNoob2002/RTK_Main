@@ -4391,6 +4391,55 @@ void ntripMigration()
     CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK && preserved == legacy);
 }
 
+/** @brief 验证 MQTT 组持久化、失败回滚、重新启动及秘密字段读回。 */
+void mqttPersistence()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context);
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    CHECK(fw::isOk(context.storage.init()));
+    bindSettings(context);
+    const auto defaults = context.data.mqttConfig.read();
+    CHECK(!defaults.enable && defaults.tls && defaults.port == 8883U && defaults.interval == 5U);
+
+    MqttPatch patch{};
+    patch.token = 9U;
+    patch.mask = 63U; // 事务同时覆盖全部六个 MQTT 设置。
+    patch.value.enable = true;
+    patch.value.tls = false;
+    patch.value.port = 1883U;
+    patch.value.interval = 3600U;
+    constexpr std::string_view kHost = "broker.example";
+    constexpr std::string_view kPass = "synthetic-test-password";
+    std::copy(kHost.begin(), kHost.end(), patch.value.host.begin());
+    std::copy(kPass.begin(), kPass.end(), patch.value.pass.begin());
+    context.data.mqttPatch.write(patch);
+    context.data.ntripToken.store(patch.token);
+    fw::Command cmd{.verb = verb(StorageVerb::kSetMqttGroup), .argLen = sizeof(patch.token)};
+    std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
+    fw::CommandResult result{};
+    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    context.storage.onCommand(cmd, result);
+    CHECK(result.status == fw::Result::kIoError && !context.data.mqttConfig.read().enable);
+    nvs_shim_clear_key_fail();
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+
+    context.data.mqttConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    const auto cfg = context.data.mqttConfig.read();
+    CHECK(cfg.enable && !cfg.tls && cfg.port == patch.value.port && cfg.interval == 3600U);
+    CHECK(cfg.host == patch.value.host && cfg.pass == patch.value.pass);
+    settings::Value masked{};
+    CHECK(context.settings.get("mqtt.pass", masked) && masked.secretSet &&
+          masked.fullTextView().empty());
+}
+
 /**
  * @brief 验证 buildDeviceName 与 deriveSnFromMac 的 P2/E1/unknown、空值、换行与超长边界
  * @note 单线程主机测试，非 ISR。
@@ -4826,6 +4875,8 @@ int main(int argc, const char **raw_args)
         phoneNvsReadback();
     } else if (std::strcmp(argv[1], "rtcm_concurrent_sources") == 0) {
         rtcmConcurrentSources();
+    } else if (std::strcmp(argv[1], "mqtt_persistence") == 0) {
+        mqttPersistence();
     } else if (std::strcmp(argv[1], "ntrip_migration") == 0) {
         ntripMigration();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {

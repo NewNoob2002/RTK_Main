@@ -1,0 +1,196 @@
+// EC600U MQTT/TLS 会话。kNet 单线程；纯 C++20，无堆、不直接访问硬件。
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+#include "cellular/AtEngine.hpp"
+#include "modules/net/MqttProto.hpp"
+#include "web_proto/Writer.hpp"
+
+namespace app::mqtt {
+
+inline constexpr uint32_t kRecoveryEventMs = 60000U;
+inline constexpr uint32_t kDisconnectBudgetMs = 400U;
+inline constexpr size_t kMaxSnBytes = 16U;
+inline constexpr size_t kTopicBytes = 48U;
+
+/** MQTT 的调度输入，字符串在 poll() 返回前有效。 */
+struct Inputs {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): 仅为一次 poll 借用快照。
+    const Config &config;
+    std::string_view sn;
+    std::string_view fw;
+    std::string_view gga;
+    DeviceState device;
+    bool ready;
+    bool enabled;
+    bool configStable;
+};
+
+enum class Action : uint8_t {
+    kIdle,
+    kCaList,
+    kCaDelete,
+    kCaUpload,
+    kTlsVersion,
+    kTlsSecurity,
+    kTlsCa,
+    kTlsTime,
+    kTlsCheck,
+    kTlsSni,
+    kSsl,
+    kPdp,
+    kVersion,
+    kSession,
+    kRecvMode,
+    kDataFormat,
+    kEditTimeout,
+    kWill,
+    kOpen,
+    kConnect,
+    kOnline,
+    kSubscribe,
+    kBoot,
+    kNet,
+    kRun,
+    kReceive,
+    kResponse,
+    kTelemetry,
+    kOffline,
+    kDisconnect,
+    kClose,
+};
+
+class Client final {
+public:
+    /** @brief 绑定静态 CA 资源。 @param name: UFS 文件路径。 @param ca: 证书字节。 @note 启动期单线程。 */
+    void bindCa(const char *name, std::span<const uint8_t> ca) noexcept;
+
+    /** @brief 推进一次会话，仅在 AT 空闲时提交。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet，NTRIP 调度之后。 */
+    void poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 派发 MQTT URC。 @param line: 完整行。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void onUrc(std::string_view line, uint32_t now) noexcept;
+
+    /** @brief 返回是否需保留 PDP 以完成关闭。 @retval 可能已打开模块连接。 @note 仅 kNet。 */
+    [[nodiscard]] bool needsClose() const noexcept
+    {
+        return opened_ || step_ == Action::kOpen || step_ == Action::kClose;
+    }
+
+    /** @brief 请求断开旧配置并重新建链。 @note 仅 kNet。 */
+    void reconnect() noexcept
+    {
+        enabled_ = false;
+        attempts_ = 0U;
+        if (status_.state == State::kBackoff) {
+            status_.state = State::kIdle;
+        }
+    }
+
+    /** @brief 是否到了遥测采样点。 @param now: 单调毫秒。 @retval 需要读取最新 GGA。 @note 仅 kNet。 */
+    [[nodiscard]] bool telemetryDue(uint32_t now) const noexcept;
+
+    /** @brief 读取会话诊断。 @retval 无凭据状态。 @note 仅 kNet。 */
+    [[nodiscard]] const Status &status() const noexcept
+    {
+        return status_;
+    }
+
+    /** @brief 读取旧版报警下行。 @retval 最后一次有效值。 @note 仅 kNet。 */
+    [[nodiscard]] const Warning &warning() const noexcept
+    {
+        return warning_;
+    }
+
+    /** @brief 获取 MQTT 所需 AT URC 表。 @retval 包含 LTE 现有前缀的静态表。 @note 线程安全。 */
+    [[nodiscard]] static std::span<const std::string_view> prefixes() noexcept;
+
+private:
+    /** @brief 验证配置并准备连接。 @param now: 单调毫秒。 @param in: 准入输入。 @retval 可以发第一条命令。 @note 仅 kNet。 */
+    [[nodiscard]] bool start(uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 进入有界关闭或撤销未打开的连接。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void stop(uint32_t now) noexcept;
+
+    /** @brief 处理模块报告的 MQTT 断开。 @param now: 单调毫秒。 @param code: 模块状态码。 @note 仅 kNet。 */
+    void onLinkLost(uint32_t now, int32_t code) noexcept;
+
+    /** @brief 等待或结算异步结果。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
+    void advance(uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 提交当前状态对应的命令。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
+    void issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 提交一条 AT。 @param at: 共享引擎。 @param now: 单调毫秒。 @param text: 命令。 @param payload: 提示符数据。 @note 仅 kNet。 */
+    void submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
+                std::span<const uint8_t> payload = {}) noexcept;
+
+    /** @brief 生成并提交定长 PUBLISH。 @param at: 共享引擎。 @param now: 单调毫秒。 @param topic: 完整主题。 @param data: 静态载荷。 @param qos: QoS。 @param retain: 保留消息。 @note 仅 kNet。 */
+    void publish(cellular::AtEngine &at, uint32_t now, std::string_view topic,
+                 std::string_view data, unsigned qos, bool retain = false) noexcept;
+
+    /** @brief 结算一条命令。 @param success: AT 和异步结果成功。 @param error: 数字诊断。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
+    void complete(bool success, int32_t error, uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 进入 MQTT 退避。 @param now: 单调毫秒。 @param error: 数字诊断。 @note 仅 kNet。 */
+    void backoff(uint32_t now, int32_t error) noexcept;
+
+    /** @brief 记录断线并清除模块会话状态。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void clearSession(uint32_t now) noexcept;
+
+    /** @brief 消费有效 QMTRECV 响应。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
+    void receive(uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 中间响应回调。 @param ctx: Client 实例。 @param line: 响应行。 @note 仅 kNet。 */
+    static void onLine(void *ctx, std::string_view line) noexcept;
+
+    /** @brief AT 终结回调。 @param ctx: Client 实例。 @param response: 命令结果。 @note 仅 kNet。 */
+    static void onDone(void *ctx, const cellular::AtResponse &response) noexcept;
+
+    std::array<char, kRxBytes> rx_{};
+    std::array<char, kTxBytes> tx_{};
+    std::array<char, kTopicBytes> requestTopic_{};
+    std::array<char, kTopicBytes> warningTopic_{};
+    std::array<char, kMaxSnBytes + 1U> clientSn_{};
+    Requests requests_{};
+    web::JsonWriter writer_{};
+    Warning warning_{};
+    Status status_{};
+    const char *caName_ = nullptr;
+    std::span<const uint8_t> ca_{};
+    std::string_view out_{};
+    uint32_t retryAt_ = 0U;
+    uint32_t resultAt_ = 0U;
+    uint32_t telemetryAt_ = 0U;
+    uint32_t downAt_ = 0U;
+    uint32_t downSeconds_ = 0U;
+    uint32_t closeAt_ = 0U;
+    cellular::AtResponse response_{};
+    size_t rxSize_ = 0U;
+    int32_t result_ = 0;
+    unsigned msgId_ = 0U;
+    unsigned nextId_ = 1U;
+    unsigned attempts_ = 0U;
+    unsigned slots_ = 0U;
+    unsigned caSize_ = 0U;
+    Action step_ = Action::kIdle;
+    bool atPending_ = false;
+    bool atDone_ = false;
+    bool resultSeen_ = false;
+    bool opened_ = false;
+    bool connected_ = false;
+    bool bootSent_ = false;
+    bool down_ = false;
+    bool enabled_ = false;
+    bool caSeen_ = false;
+    bool caBad_ = false;
+    bool rxRequest_ = false;
+    bool servedRx_ = false;
+    bool closingForError_ = false;
+};
+
+} // namespace app::mqtt

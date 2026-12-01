@@ -937,7 +937,7 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 }
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
-constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 14U> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 20U> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1026,6 +1026,18 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 14U> kRegistr
      &domainNtrip<KeyKind::kSource, 0, 2>, PersistKind::kNvs, access::kStandardAll},
     {KeyId::kNetAuth, "net.auth", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kIntRange, 0, 3>, PersistKind::kNvs, access::kStandardAll},
+    {KeyId::kMqttEnable, "mqtt.enable", KeyKind::kBool, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+    {KeyId::kMqttHost, "mqtt.host", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, 63>, PersistKind::kNvs, access::kLocalOnly},
+    {KeyId::kMqttPort, "mqtt.port", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kIntRange, 1, 65535>, PersistKind::kNvs, access::kLocalOnly},
+    {KeyId::kMqttTls, "mqtt.tls", KeyKind::kBool, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+    {KeyId::kMqttPass, "mqtt.pass", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, 63>, PersistKind::kNvs, access::kLocalOnly, true, true},
+    {KeyId::kMqttInterval, "mqtt.interval", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kIntRange, 1, 3600>, PersistKind::kNvs, access::kLocalOnly},
 }};
 
 } // namespace
@@ -1109,12 +1121,15 @@ bool validRegisteredText(const KeySpec &spec, std::string_view value) noexcept
         if (ch < '!' || ch > '~') {
             return false;
         }
-        if (id == KeyId::kNtripHost) {
+        if (id == KeyId::kNtripHost || id == KeyId::kMqttHost) {
             return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
                    (ch >= 'a' && ch <= 'z') || ch == '-' || ch == '.';
         }
         if (id == KeyId::kNtripUser) {
             return ch != ':';
+        }
+        if (id == KeyId::kMqttPass) {
+            return ch != '"' && ch != '\\' && ch != ';';
         }
         return id > KeyId::kNetPass || (ch != '"' && ch != '\\');
     });

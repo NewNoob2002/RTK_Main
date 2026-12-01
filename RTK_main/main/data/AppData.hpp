@@ -172,6 +172,10 @@ struct DataCenter {
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{1U};
     fw::Slot<NtripStatus> ntripStatus{};
+    fw::Slot<mqtt::Config> mqttConfig{}; // 含密码，仅存储与 kNet 内部消费
+    fw::Slot<MqttPatch> mqttPatch{};
+    fw::Slot<mqtt::Status> mqttStatus{};
+    fw::Slot<mqtt::Warning> mqttWarning{};
     fw::Slot<NtripTableResult> ntripMounts{};
     fw::Slot<NetConfigView> netConfig{};       // net.* 设置只读视图（kStorage 单写，密码不入视图）
     fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。

@@ -15,6 +15,10 @@ void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
     apnConfig.bindLock(lock);
     apnPatch.bindLock(lock);
     ntripStatus.bindLock(lock);
+    mqttConfig.bindLock(lock);
+    mqttPatch.bindLock(lock);
+    mqttStatus.bindLock(lock);
+    mqttWarning.bindLock(lock);
     ntripMounts.bindLock(lock);
 }
 

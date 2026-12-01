@@ -303,6 +303,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.phonePn.write(phone_pn_);
     publishNetConfig();
     loadNtripConfig();
+    loadMqttConfig();
     initialized_ = true;
     status_.btPairNext = bt_pair_next_;
     ctx().data.storeStatus.write(status_);
@@ -1218,6 +1219,9 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
+    case StorageVerb::kSetMqttGroup:
+        setMqttGroupCmd(cmd, result);
+        break;
     case StorageVerb::kSetNtripGroup:
         setNtripGroupCmd(cmd, result);
         break;
