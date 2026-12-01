@@ -284,11 +284,32 @@ export function outputPage(ctx: PageContext): ShellPage {
     }
 
     let lastCapsRev = store.gnssCapsRevision;
-    let wasOnline = store.get("conn").state === "online";
+    // 报文周期不在 config 里：设备对 gnss.out.* 的回显是一份内容不变的 config，只能当“目录可能变了”的信号。
+    // 因此：内容完全相同或 gnss.* 有变 → 回查目录；仅其它键（GGA 门控、NTRIP 等）变化 → 不查
+    // （HIL：每次改最少卫星数都多一次 gnss.catalog）。会话首个 config 触发唯一一次加载，上线事件本身不查
+    // （HIL：加载时 id 1、2 重复）。
+    let catalogSig: string | undefined;
+    let configSig: string | undefined;
+    let configRev = -1;
+    const sigOf = (pick: (k: string) => boolean): string => {
+        const cfg = store.get("config");
+        return JSON.stringify(Object.keys(cfg).filter(pick).sort().map((k) => [k, cfg[k]]));
+    };
+    const refreshForConfig = (fromConfig: boolean): void => {
+        if (store.get("conn").state !== "online" || Object.keys(store.get("config")).length === 0) return;
+        // store 的 config 通知也会因 pending/ack 触发；只对设备新到的 config 帧判断
+        if (store.configRevision === configRev) return;
+        configRev = store.configRevision;
+        // GGA 门控在 store 中被展开为 gnss.gga_gate.*，但不影响报文目录
+        const gnss = sigOf((k) => k.startsWith("gnss.") && !k.startsWith("gnss.gga_gate."));
+        const all = sigOf(() => true);
+        const otherOnly = configSig !== undefined && all !== configSig && gnss === catalogSig;
+        configSig = all;
+        catalogSig = gnss;
+        if (!otherOnly) void refreshCatalog(fromConfig);
+    };
     scope.add(store.subscribe("conn", (conn) => {
-        const nowOnline = conn.state === "online";
-        if (nowOnline && !wasOnline) void refreshCatalog(false);
-        wasOnline = nowOnline;
+        if (conn.state !== "online") catalogSig = configSig = undefined;
         renderCatalog();
     }));
     scope.add(store.subscribe("caps", () => {
@@ -296,12 +317,13 @@ export function outputPage(ctx: PageContext): ShellPage {
         syncGate();
         if (store.gnssCapsRevision !== lastCapsRev) {
             lastCapsRev = store.gnssCapsRevision;
-            if (store.get("conn").state === "online") void refreshCatalog(false);
+            // 会话首个 config 之前的 caps 由那次 config 统一加载，避免握手阶段重复查询
+            if (store.get("conn").state === "online" && configSig !== undefined) void refreshCatalog(false);
         }
     }));
     scope.add(store.subscribe("config", () => {
         syncGate();
-        if (store.get("conn").state === "online") void refreshCatalog(true);
+        refreshForConfig(true);
     }));
     scope.add(store.subscribe("catalog", renderCatalog));
     scope.add(store.subscribe("pending", () => { syncGate(); syncRowPending(); }));
@@ -309,6 +331,6 @@ export function outputPage(ctx: PageContext): ShellPage {
 
     syncGate();
     renderCatalog();
-    if (store.get("conn").state === "online") void refreshCatalog(false);
+    refreshForConfig(false);
     return host.finish();
 }

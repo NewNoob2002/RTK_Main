@@ -56,8 +56,10 @@ export function ntripPage(ctx: PageContext): ShellPage {
     const fetchBtn = button({ label: t(lang, "ntripF"), icon: "refresh-cw", onClick: () => { void fetchTable(); } });
     scope.add(fetchBtn.destroy);
     const tblBody = stack([]);
+    // 前提提示只在无法获取时显示；4G 就绪且已保存主机时不再提示（HIL 2026-12-01）
+    const fetchHint = muted(t(lang, "ntripFH"));
     addCard(ctx, host.controls, "t-tb", t(lang, "ntripT"), "download",
-        stack([actions([fetchBtn.el]), muted(t(lang, "ntripFH")), tblBody]));
+        stack([actions([fetchBtn.el]), fetchHint, tblBody]));
 
     const canFetch = () => {
         if (tableCtrl.loading || isFormSaving(store, NTRIP_KEYS) || store.get("conn").state !== "online" || casterDirty(store)) {
@@ -86,7 +88,9 @@ export function ntripPage(ctx: PageContext): ShellPage {
         tableCtrl.sync(store);
         const st = tableCtrl.state;
         const formSaving = isFormSaving(store, NTRIP_KEYS);
-        fetchBtn.update({ loading: tableCtrl.loading, disabled: !canFetch() });
+        const fetchable = canFetch();
+        fetchBtn.update({ loading: tableCtrl.loading, disabled: !fetchable });
+        fetchHint.hidden = fetchable || tableCtrl.loading;
         const nextSig = st.kind + "|" + (st.kind === "success" ? st.mounts.join(",") : st.kind === "error" ? st.err : "");
         if (nextSig === tblSig) {
             pickerCtl?.update({ value: "", disabled: formSaving });

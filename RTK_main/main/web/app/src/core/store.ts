@@ -81,6 +81,7 @@ export class Store {
     private catalogRequest?: { id: number; edits: [string, Pending][] };
     private casterRevision = 0;
     private gnssCapsVersion = 0;
+    private configFrames = 0;
     private opOwner: symbol | undefined;
 
     /** Creates an isolated store and reads browser preferences through a port. */
@@ -171,6 +172,7 @@ export class Store {
 
     /** Applies confirmed configuration while retaining form edits and their baselines. */
     applyConfig(config: Values): void {
+        this.configFrames++;
         const pending = copyEntries(this.state.pending);
         for (const key of Object.keys(config)) {
             const edit = pending[key];
@@ -285,6 +287,11 @@ export class Store {
     /** Captures the generation of the caster when a table request is sent. */
     get tableRevision(): number {
         return this.casterRevision;
+    }
+
+    /** Counts device config frames; store notifications alone do not imply a new frame. */
+    get configRevision(): number {
+        return this.configFrames;
     }
 
     /** Counts ordinary (non-cellular) capability updates for catalog coordination. */

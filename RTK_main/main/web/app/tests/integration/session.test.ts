@@ -210,7 +210,12 @@ describe("real WebSocket integration", () => {
         const first = await wireAt(received, 0);
         send(socket, { t: "ack", id: first.id, ok: true });
         const second = await wireAt(received, 1);
-        clock.advance(7500);
+        // 真机每 1 s 下发 status；保持心跳，避免静默看门狗先于 ACK 超时断开
+        for (let t = 0; t < 7500; t += 1500) {
+            send(socket, { t: "status", dev: { uptime_s: t } });
+            await vi.waitFor(() => expect(store.get("status").dev?.uptime_s).toBe(t));
+            clock.advance(1500);
+        }
         expect(await batch).toMatchObject({
             applied: [{ result: { kind: "ok" } }],
             failedOrUnknown: [{ result: { kind: "unknown" } }],

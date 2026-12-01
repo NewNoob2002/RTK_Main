@@ -388,6 +388,8 @@ it("suppresses all side effects after unmount and preserves NTRIP source table l
     const diag = mountB({ route: "diagnostics", supported: true, lang: "en", scope: dScope, announce: (m) => dAnn.push(m), store: d.store, clock: d.clock, transport: d.transport, http: d.http })!;
     document.body.appendChild(diag.el);
     const qBtn = Array.from(diag.el.querySelectorAll("button")).find((b) => b.textContent?.includes("Query"))!;
+    // 传输层静默看门狗是常驻定时器；回包后应只剩查询前已有的定时器
+    const timersBefore = d.clock.count;
     qBtn.click();
     const diagReq = d.sent[d.sent.length - 1]!;
     const htmlBefore = diag.el.innerHTML;
@@ -397,7 +399,7 @@ it("suppresses all side effects after unmount and preserves NTRIP source table l
     await Promise.resolve();
     await Promise.resolve();
     expect(dAnn).toHaveLength(0);
-    expect(d.clock.count).toBe(0);
+    expect(d.clock.count).toBe(timersBefore);
     expect(diag.el.innerHTML).toBe(htmlBefore);
 
     // 诊断请求排队被断线取消时撤掉 Loading 并显示重试

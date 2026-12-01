@@ -5,6 +5,9 @@ import { RequestQueue } from "./request-queue";
 import type { Store } from "./store";
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
+// 设备每 1 s 下发 status（HIL 最大间隔约 1.1 s，含源表/写模块期间）。Wi-Fi 断开时 TCP 不会及时报错，
+// 浏览器会一直停在 Connected；超过此时长无任何下行帧即判定掉线并重连。
+export const STALE_MS = 5000;
 
 export interface SocketEvents {
     message(raw: unknown): void;
@@ -26,6 +29,7 @@ export class Transport {
     readonly requests: RequestQueue;
     private socket?: SocketPort;
     private retryTimer?: number;
+    private staleTimer?: number;
     private attempt = 0;
     private online = false;
     private terminal = false;
@@ -80,6 +84,7 @@ export class Transport {
     suspend(): void {
         if (this.terminal) return;
         this.suspended = true;
+        this.disarmStale();
         if (this.retryTimer !== undefined) {
             this.clock.clear(this.retryTimer);
             this.retryTimer = undefined;
@@ -90,6 +95,7 @@ export class Transport {
     resume(): void {
         if (!this.suspended) return;
         this.suspended = false;
+        if (this.socket) this.armStale();
         if (this.terminal || this.socket || this.retryTimer !== undefined) return;
         this.attempt = 0;
         this.open();
@@ -124,6 +130,7 @@ export class Transport {
         }
         const socket = this.socket;
         this.socket = undefined;
+        this.disarmStale();
         this.requests.disconnect();
         try { socket?.close(); } catch { /* 连接已不可用。 */ }
     }
@@ -147,8 +154,27 @@ export class Transport {
         this.store.endSession({ state: "offline", retryMs: delay });
     }
 
+    /** Restarts the silence watchdog; OTA suspension owns the socket and is exempt. */
+    private armStale(): void {
+        this.disarmStale();
+        if (this.suspended || this.terminal) return;
+        const connection = this.connection;
+        this.staleTimer = this.clock.set(STALE_MS, () => {
+            this.staleTimer = undefined;
+            if (connection === this.connection && !this.suspended) this.retry();
+        });
+    }
+
+    /** Cancels the silence watchdog. */
+    private disarmStale(): void {
+        if (this.staleTimer === undefined) return;
+        this.clock.clear(this.staleTimer);
+        this.staleTimer = undefined;
+    }
+
     /** Counts malformed frames and dispatches the validated protocol events. */
     private receive(raw: unknown): void {
+        this.armStale();
         const decoded = decodeFrame(raw);
         this.dropped += decoded.dropped;
         this.truncated += decoded.truncated;
