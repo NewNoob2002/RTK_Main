@@ -3,6 +3,7 @@
 #include "modules/web/WebLogic.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 
@@ -233,10 +234,14 @@ bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
                bool cellularOnly = false) noexcept
 {
     bool ok = writer.beginNested("caps");
-    if (ok && gnssEnabled && !cellularOnly) {
-        constexpr std::array<std::string_view, 2U> kLinks{"bt", "cell"};
-        ok = writer.writeStringArray("corr.links",
-                                     std::span{kLinks}.first(cellularSupported ? 2U : 1U));
+    if (ok && !cellularOnly) {
+        constexpr std::array<std::string_view, 2U> kTelemetry{"sats", "pos"};
+        ok = writer.writeStringArray("tele", kTelemetry);
+        if (ok && gnssEnabled) {
+            constexpr std::array<std::string_view, 2U> kLinks{"bt", "cell"};
+            ok = writer.writeStringArray("corr.links",
+                                         std::span{kLinks}.first(cellularSupported ? 2U : 1U));
+        }
     }
     service.forEach([&](const settings::KeySpec &spec) noexcept {
         if (!ok || (spec.access & settings::access::kWeb) == 0U ||
@@ -467,6 +472,130 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
         ok = writeCorrectionGroup(writer, *cur.corr);
     }
     return (ok && writer.endObject()) ? writer.finish(out) : 0U;
+}
+
+size_t buildSatsFrame(const ::gnss::SatTable &table, uint32_t nowMs, std::span<char> out) noexcept
+{
+    constexpr uint32_t kMaxAgeMs = INT32_MAX;
+    constexpr size_t kHexCharsPerSat = 12U;
+    constexpr std::string_view kHex = "0123456789abcdef";
+    const bool published = table.updateMs != 0U;
+    const size_t count = published ? table.count : 0U;
+    if (count > table.sats.size()) {
+        return 0U;
+    }
+    web::JsonWriter writer{};
+    if (!(writer.beginObject() && writer.writeString("t", "sats") &&
+          (!published || writer.writeUInt("age_ms", std::min(nowMs - table.updateMs, kMaxAgeMs))) &&
+          writer.writeUInt("n", static_cast<uint32_t>(count)) && writer.writeString("d", "") &&
+          writer.endObject())) {
+        return 0U;
+    }
+
+    // 只暂存空 d 的帧头，确认长度后直接写十六进制，避免额外的 756 B 栈缓冲。
+    std::array<char, sizeof(R"({"t":"sats","age_ms":2147483647,"n":63,"d":""})") - 1U> header{};
+    const size_t headerLen = writer.finish(header);
+    const size_t frameLen = headerLen + count * kHexCharsPerSat;
+    if (headerLen == 0U || frameLen > out.size() || frameLen > web::kMaxJsonBytes) {
+        return 0U;
+    }
+    constexpr std::string_view kSuffix = "\"}";
+    size_t pos = headerLen - kSuffix.size();
+    std::memcpy(out.data(), header.data(), pos);
+    for (const auto &sat : std::span{table.sats}.first(count)) {
+        // 星座限于低 4 位；仰角与方位角低字节按模 256 转换，保留各自的线上位模式。
+        const std::array<uint8_t, 6U> bytes{
+            static_cast<uint8_t>((static_cast<uint8_t>(sat.system) & 0x0FU) |
+                                 (sat.used ? 0x80U : 0U)),
+            sat.prn,
+            static_cast<uint8_t>(sat.elevDeg),
+            static_cast<uint8_t>(sat.azimDeg >> 8U),
+            static_cast<uint8_t>(sat.azimDeg),
+            sat.snrDbhz};
+        for (const uint8_t byte : bytes) {
+            out[pos++] = kHex[byte >> 4U];
+            out[pos++] = kHex[byte & 0x0FU];
+        }
+    }
+    std::memcpy(out.data() + pos, kSuffix.data(), kSuffix.size());
+    return frameLen;
+}
+
+namespace {
+
+/** @brief 将数值写入固定宽度的十进制字段，左侧补零。 @param value: 能以该宽度表示的非负数。 @param[out] out: 数字缓冲。 */
+void writePaddedDecimal(uint32_t value, std::span<char> out) noexcept
+{
+    for (auto digit = out.rbegin(); digit != out.rend(); ++digit) {
+        *digit = static_cast<char>('0' + value % 10U); // 单个 ASCII 数字可无损转换。
+        value /= 10U;
+    }
+}
+
+/** @brief 写十进制度，保留符号与 9 位小数。 @param writer: JSON 编码器。 @param key: 字段名。 @param degreesE9: 定点经纬度。 @retval 是否成功。 */
+bool writeCoordinate(web::JsonWriter &writer, std::string_view key, int64_t degreesE9) noexcept
+{
+    constexpr uint32_t kScale = 1'000'000'000U;
+    constexpr size_t kFractionDigits = 9U;
+    std::array<char, sizeof("-9223372036.854775808") - 1U> text{};
+    // 用无符号模运算取幅值，INT64_MIN 也不会发生有符号溢出。
+    const auto bits = static_cast<uint64_t>(degreesE9);
+    const auto magnitude = degreesE9 < 0 ? 0U - bits : bits;
+    char *whole = text.data();
+    if (degreesE9 < 0) {
+        *whole++ = '-';
+    }
+    char *const dotBound = text.end() - kFractionDigits - 1U;
+    const auto [dot, error] = std::to_chars(whole, dotBound, magnitude / kScale);
+    if (error != std::errc{}) {
+        return false;
+    }
+    *dot = '.';
+    // 余数小于 kScale，可无损转为 uint32_t。
+    writePaddedDecimal(static_cast<uint32_t>(magnitude % kScale), {dot + 1, kFractionDigits});
+    return writer.writeString(key, {text.data(), dot + 1 + kFractionDigits});
+}
+
+/** @brief 仅写出有值的 16 位遥测字段。 @param writer: JSON 编码器。 @param key: 字段名。 @param value: 快照值或未知标记。 @retval 是否成功。 */
+bool writeKnownU16(web::JsonWriter &writer, std::string_view key, uint16_t value) noexcept
+{
+    return value == ::gnss::kU16Unknown || writer.writeUInt(key, value);
+}
+
+} // namespace
+
+size_t buildPosFrame(const data::GnssFix &position, uint32_t nowMs, std::span<char> out) noexcept
+{
+    const auto &fix = position.fix;
+    web::JsonWriter writer{};
+    const bool published = fix.updateMs != 0U;
+    bool ok = writer.beginObject() && writer.writeString("t", "pos") &&
+              writer.writeString("fix", published ? gnssFixName(fix) : "none");
+    if (ok && published) {
+        ok = writer.writeUInt("age_ms", nowMs - fix.updateMs);
+        if (ok && fix.valid) {
+            ok = writeCoordinate(writer, "lat", fix.latE9) &&
+                 writeCoordinate(writer, "lon", fix.lonE9) &&
+                 writer.writeInt("alt_mm", fix.altMm) && writer.writeInt("geoid_mm", fix.geoidMm) &&
+                 (position.hAccMm == data::kUnknownHAccMm ||
+                  writer.writeUInt("hacc_mm", position.hAccMm)) &&
+                 writer.writeUInt("speed_mmps", fix.speedMmps) &&
+                 writer.writeUInt("course_cdeg", fix.courseCdeg);
+        }
+        char utc[] = "00:00:00.000";
+        constexpr uint32_t kMsPerSec = 1000U;
+        writePaddedDecimal(fix.utc.hour, {utc, 2U});
+        writePaddedDecimal(fix.utc.minute, {utc + 3, 2U});
+        writePaddedDecimal(fix.utc.ms / kMsPerSec, {utc + 6, 2U});
+        writePaddedDecimal(fix.utc.ms % kMsPerSec, {utc + 9, 3U});
+        ok = ok && writer.writeUInt("sats", fix.satsUsed) &&
+             writeKnownU16(writer, "hdop", fix.hdopX100) &&
+             writeKnownU16(writer, "pdop", fix.pdopX100) &&
+             writeKnownU16(writer, "vdop", fix.vdopX100) &&
+             writeKnownU16(writer, "diff_age_ds", fix.diffAgeDs) &&
+             writeKnownU16(writer, "station", fix.diffStation) && writer.writeString("utc", utc);
+    }
+    return ok && writer.endObject() ? writer.finish(out) : 0U;
 }
 
 size_t buildAckFrame(uint16_t id, web::ErrorCode error, std::span<char> out) noexcept

@@ -182,6 +182,7 @@ void testJsonFramesAndDiff()
     const std::string_view hello(buf.data(), helloLen);
     assert(hello.starts_with(
         R"({"t":"hello","proto":1,"board":"P2","fw":"6.1.0-dev","bt_name":"P2-B5F2","console":"dev","factory":false,"caps":{)"));
+    assert(hello.find(R"("tele":["sats","pos"])") != std::string_view::npos);
     assert(hello.find(R"("gnss.out.gsv":[0,1000,5000])") != std::string_view::npos);
     assert(hello.find(R"("gnss.gga_gate.min_sats":{"min":0,"max":40})") != std::string_view::npos);
     assert(hello.find("gnss.const") == std::string_view::npos);
@@ -647,8 +648,8 @@ void testCellularFrames()
     assert(status != 0U);
     const std::string_view statusText{frame.data(), status};
     assert(statusText.find("\"cellular\":{\"phase\":\"off\"") != std::string_view::npos);
-    std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B, cellular hello %zu B\n", capsLen,
-                gnssLen, hello, cellHello);
+    std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B, cellular hello %zu B\n",
+                capsLen, gnssLen, hello, cellHello);
 }
 
 /** @brief 验证差分组的完整帧预算、无变化省略和过期全组替换。 */
@@ -745,6 +746,111 @@ void testGnssCatalog()
     assert(json.find(R"("periods":[0,)") != std::string_view::npos);
 }
 
+/** @brief 校验卫星帧的字节顺序、时间回绕、龄期饱和与上限。 */
+void testSatsFrame()
+{
+    std::array<char, 1024U> buf{};
+    ::gnss::SatTable table{};
+    table.count = 2U;
+    size_t len = buildSatsFrame(table, 7U, buf);
+    assert((std::string_view{buf.data(), len} == R"({"t":"sats","n":0,"d":""})"));
+
+    table.updateMs = UINT32_MAX - 5U;
+    table.sats[0] = {::gnss::Constellation::kGalileo, 42U, -90, 359U, 55U, true};
+    table.sats[1] = {::gnss::Constellation::kBeidou, 255U, 0, 0U, 0U, false};
+    len = buildSatsFrame(table, 7U, buf);
+    assert((std::string_view{buf.data(), len} ==
+            R"({"t":"sats","age_ms":13,"n":2,"d":"822aa601673703ff00000000"})"));
+
+    table.updateMs = 1U;
+    table.count = static_cast<uint8_t>(table.sats.size()); // 表仅有 63 项。
+    table.sats.fill(table.sats[0]);
+    const size_t worst = buildSatsFrame(table, UINT32_MAX, buf);
+    constexpr std::string_view kPrefix = R"({"t":"sats","age_ms":2147483647,"n":63,"d":")";
+    const std::string_view frame{buf.data(), worst};
+    assert(worst == 802U && worst < 830U && worst <= 1024U);
+    assert(frame.starts_with(kPrefix) && frame.ends_with(R"("})"));
+    for (size_t i = 0U; i < table.sats.size(); ++i) {
+        assert(frame.substr(kPrefix.size() + 12U * i, 12U) == "822aa6016737");
+    }
+    assert(buildSatsFrame(table, UINT32_MAX, std::span{buf}.first(worst)) == worst);
+    buf.fill('!');
+    assert(buildSatsFrame(table, UINT32_MAX, std::span{buf}.first(worst - 1U)) == 0U);
+    assert(buf.front() == '!');
+    ++table.count;
+    assert(buildSatsFrame(table, UINT32_MAX, buf) == 0U);
+    std::printf("PASS sats frame worst case: %zu B\n", worst);
+}
+
+/** @brief 校验位置帧的精确坐标、缺失字段、时间回绕与上限。 */
+void testPosFrame()
+{
+    std::array<char, 1024U> buf{};
+    data::GnssFix position{};
+    auto &fix = position.fix;
+    fix.valid = true;
+    fix.quality = ::gnss::FixQuality::kRtkFixed;
+    size_t len = buildPosFrame(position, 7U, buf);
+    assert((std::string_view{buf.data(), len} == R"({"t":"pos","fix":"none"})"));
+
+    fix.updateMs = UINT32_MAX - 5U;
+    fix.utc = {.hour = 8U, .minute = 12U, .ms = 33'200U};
+    fix.latE9 = -1;
+    fix.lonE9 = 121'123'456'789;
+    fix.altMm = 12345;
+    fix.geoidMm = -9876;
+    fix.satsUsed = 24U;
+    fix.hdopX100 = 72U;
+    fix.vdopX100 = 0U;
+    fix.diffStation = 1234U;
+    fix.speedMmps = 5U;
+    fix.courseCdeg = 12345U;
+    len = buildPosFrame(position, 7U, buf);
+    assert((
+        std::string_view{buf.data(), len} ==
+        R"({"t":"pos","fix":"fixed","age_ms":13,"lat":"-0.000000001","lon":"121.123456789","alt_mm":12345,"geoid_mm":-9876,)"
+        R"("speed_mmps":5,"course_cdeg":12345,"sats":24,"hdop":72,"vdop":0,"station":1234,"utc":"08:12:33.200"})"));
+
+    position.hAccMm = 14U;
+    fix.valid = false;
+    len = buildPosFrame(position, 7U, buf);
+    assert((
+        std::string_view{buf.data(), len} ==
+        R"({"t":"pos","fix":"none","age_ms":13,"sats":24,"hdop":72,"vdop":0,"station":1234,"utc":"08:12:33.200"})"));
+
+    // 用字段类型边界覆盖编码器上限（含超出接收机地理范围的定点整数）。
+    position.hAccMm = UINT32_MAX - 1U;
+    fix.valid = true;
+    fix.quality = ::gnss::FixQuality::kRtkFloat;
+    fix.updateMs = 1U;
+    fix.latE9 = INT64_MIN;
+    fix.lonE9 = INT64_MIN;
+    fix.altMm = INT32_MIN;
+    fix.geoidMm = INT32_MIN;
+    fix.satsUsed = UINT8_MAX;
+    fix.hdopX100 = ::gnss::kU16Unknown - 1U;
+    fix.pdopX100 = fix.hdopX100;
+    fix.vdopX100 = fix.hdopX100;
+    fix.diffAgeDs = fix.hdopX100;
+    fix.diffStation = fix.hdopX100;
+    fix.speedMmps = UINT32_MAX;
+    fix.courseCdeg = UINT16_MAX;
+    fix.utc = {.hour = 23U, .minute = 59U, .ms = 59'999U};
+    const size_t worst = buildPosFrame(position, 0U, buf);
+    constexpr std::string_view kExpected =
+        R"({"t":"pos","fix":"float","age_ms":4294967295,"lat":"-9223372036.854775808","lon":"-9223372036.854775808",)"
+        R"("alt_mm":-2147483648,"geoid_mm":-2147483648,"hacc_mm":4294967294,"speed_mmps":4294967295,"course_cdeg":65535,)"
+        R"("sats":255,"hdop":65534,"pdop":65534,"vdop":65534,"diff_age_ds":65534,"station":65534,"utc":"23:59:59.999"})";
+    assert(worst == kExpected.size() && worst <= 1024U);
+    assert((std::string_view{buf.data(), worst} == kExpected));
+    assert(buildPosFrame(position, 0U, std::span{buf}.first(worst)) == worst);
+    buf.fill('!');
+    assert(buildPosFrame(position, 0U, std::span{buf}.first(worst - 1U)) == 0U);
+    assert(buf.front() == '!');
+    std::printf("PASS pos frame worst case: %zu B\n", worst);
+}
+
+/** @brief 运行网页协议纯逻辑的主机回归。 @retval 0 全部通过。 */
 int main()
 {
     testGnssCatalog();
@@ -752,6 +858,8 @@ int main()
     testJsonFramesAndDiff();
     testCellularFrames();
     testCorrectionFrames();
+    testSatsFrame();
+    testPosFrame();
     testIdleTimer();
     testDnsCodec();
     std::puts("PASS web_server_check");

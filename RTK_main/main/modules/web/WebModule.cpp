@@ -8,10 +8,12 @@
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 #include "modules/ota/OtaRuntime.hpp"
 #include "modules/web/WebOtaTransfer.hpp"
-#include "rtos/EspStatus.hpp"
 #endif
 
 #include <algorithm>
+#include <memory>
+#include <new>
+#include <type_traits>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -34,6 +36,7 @@
 #include "modules/gnss/GnssCmdPack.hpp"
 #include "modules/gnss/GnssMaintenance.hpp"
 #include "modules/storage/StorageModule.hpp"
+#include "rtos/EspStatus.hpp"
 #include "support/ResetReason.hpp"
 #include "web_proto/Error.hpp"
 
@@ -644,6 +647,11 @@ void WebModule::handleUnlockReq(ClientSlot &client, const web::Request &req) noe
 
 void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept
 {
+    if (req.name == "tele.on" || req.name == "tele.off") {
+        client.teleOn = req.name == "tele.on";
+        sendAck(client, req.id, web::ErrorCode::kNone);
+        return;
+    }
     if (req.name == "gnss.catalog") {
 #if RTK_GNSS_ENABLED
         auto &buf = rt_->klinkEncodeFrame->data;
@@ -876,7 +884,7 @@ void WebModule::pollInflight(uint32_t nowMs) noexcept
     } else if (request.kind == RequestKind::kSet &&
                (request.ticket.owner == settings::Owner::kStorage ||
                 request.ticket.owner == settings::Owner::kNet)) {
-        pollStatusPush(nowMs, true);
+        pollStatusPush(nowMs);
     }
 }
 
@@ -958,14 +966,8 @@ bool WebModule::pollRxFrame(uint32_t nowMs) noexcept
     return true;
 }
 
-void WebModule::pollStatusPush(uint32_t nowMs, bool forceNow) noexcept
+void WebModule::pollStatusPush(uint32_t nowMs) noexcept
 {
-    if (!forceNow && ((nowMs - rt_->lastStatusMs) < kStatusPeriodMs)) {
-        return;
-    }
-    if (!forceNow) {
-        rt_->lastStatusMs = nowMs;
-    }
     bool anyReady = false;
     for (const auto &slot : rt_->clients) {
         if (slot.active && (slot.syncStage == SyncStage::kReady)) {
@@ -1000,6 +1002,70 @@ void WebModule::pollStatusPush(uint32_t nowMs, bool forceNow) noexcept
             slot.hasLastStatus = true;
         }
     }
+}
+
+void WebModule::pollTelemetryPush() noexcept
+{
+    const size_t free = rt_->txMailbox.freeSlots();
+    if (free <= kTxReservedCtrlSlots) {
+        return;
+    }
+
+    constexpr size_t kSats = 0U;
+    constexpr size_t kPos = 1U;
+    constexpr size_t kFrameKinds = 2U;
+    constexpr size_t kDeliveries = kMaxWsClients * kFrameKinds;
+    std::array<std::array<bool, kMaxWsClients>, kFrameKinds> targets{};
+    size_t budget = free - kTxReservedCtrlSlots;
+    const size_t first = rt_->nextTelemetryDelivery;
+    // kLink 是唯一生产者。按客户端和帧类型轮换，再按类型集中编码与发送。
+    for (size_t offset = 0U; offset < kDeliveries && budget > 0U; ++offset) {
+        const size_t delivery = (first + offset) % kDeliveries;
+        const size_t client = delivery / kFrameKinds;
+        const auto &slot = rt_->clients[client];
+        if (!slot.active || !slot.teleOn || slot.syncStage != SyncStage::kReady) {
+            continue;
+        }
+        targets[delivery % kFrameKinds][client] = true;
+        rt_->nextTelemetryDelivery = (delivery + 1U) % kDeliveries;
+        --budget;
+    }
+
+    // 卫星表经 prvalue 直接构造进运行态（保证复制消除），不在 kLink 栈上落 512 B 临时对象。
+    data::GnssFix posSnapshot{};
+    const auto readSnapshot = [&](const auto &slot) noexcept -> const auto & {
+        using T = std::remove_cvref_t<decltype(slot.read())>;
+        if constexpr (std::is_same_v<T, ::gnss::SatTable>) {
+            // new 表达式以同类型 prvalue 初始化时 C++17 保证复制消除；construct_at 会物化栈上临时量。
+            static_assert(std::is_trivially_destructible_v<::gnss::SatTable>);
+            auto *table = ::new (static_cast<void *>(&rt_->teleSats))::gnss::SatTable(slot.read());
+            return *table;
+        } else {
+            posSnapshot = slot.read();
+            return posSnapshot;
+        }
+    };
+    const auto sendFrame = [&](size_t kind, const auto &snapshotSlot, auto encode) noexcept {
+        if (std::ranges::find(targets[kind], true) == targets[kind].end()) {
+            return;
+        }
+        auto &out = rt_->klinkEncodeFrame->data;
+        // 先取快照，再取时钟，避免跨核刚发布的数据被当成回绕后的旧数据。
+        const auto &snapshot = readSnapshot(snapshotSlot);
+        const size_t len = encode(snapshot, rtos::nowMs(), std::span<char>{out});
+        if (len == 0U) {
+            return;
+        }
+        const auto frame = std::span<const char>{out}.first(len);
+        for (size_t client = 0U; client < kMaxWsClients; ++client) {
+            const auto &slot = rt_->clients[client];
+            if (targets[kind][client] && !enqueueTx(slot.fd, slot.gen, frame)) {
+                return;
+            }
+        }
+    };
+    sendFrame(kSats, ctx().data.gnssSats, web_cfg::buildSatsFrame);
+    sendFrame(kPos, ctx().data.gnssFix, web_cfg::buildPosFrame);
 }
 
 bool WebModule::pollIdleExit(uint32_t nowMs) noexcept
@@ -1069,7 +1135,11 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     const bool syncMore = pollInitialSync(nowMs);
     const bool capsPending = pollCapsPush();
     const bool rxConsumed = pollRxFrame(nowMs);
-    pollStatusPush(nowMs, false);
+    if ((nowMs - rt_->lastStatusMs) >= kStatusPeriodMs) {
+        rt_->lastStatusMs = nowMs;
+        pollStatusPush(nowMs);
+        pollTelemetryPush();
+    }
 
     if (pollIdleExit(nowMs)) {
         return false;
