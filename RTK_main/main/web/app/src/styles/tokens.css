@@ -1,0 +1,196 @@
+:root {
+    --c-bg: #F5F7F6;
+    --c-surface: #FFFFFF;
+    --c-surface-2: #EEF2EF;
+    --c-surface-footer: #FBFCFB;
+    --c-header: #FFFFFF;
+    --c-track: #E8EDEA;
+    --c-seg-active: #FFFFFF;
+    --c-text: #19251D;
+    --c-text-muted: #5B6B61;
+    --c-border: #DCE3DE;
+    --c-divider: #E8EDEA;
+    --c-divider-soft: #EEF2EF;
+    --c-border-control: #7D8C83;
+    --c-brand: #83CA98;
+    --c-primary: #27773F;
+    --c-primary-hover: #1C5A2F;
+    --c-primary-ink: #1C5A2F;
+    --c-on-primary: #FFFFFF;
+    --c-info: #2F6FA8;
+    --c-warn: #8A5A12;
+    --c-danger: #B83A3A;
+    --c-primary-soft: #E3F1E7;
+    --c-info-soft: #EEF3F8;
+    --c-warn-soft: #F7F2EC;
+    --c-danger-soft: #F9EFEF;
+    --c-focus: #2F6FA8;
+    --c-fix-none: var(--c-danger);
+    --c-fix-single: var(--c-warn);
+    --c-fix-dgps: var(--c-info);
+    --c-fix-float: var(--c-info);
+    --c-fix-fixed: var(--c-primary);
+
+    /* 状态点装饰色（始终配合文字使用，不单独作正文）。 */
+    --c-dot-ok: #27773F;
+    --c-dot-warn: #D99C3F;
+    --c-dot-danger: #DC6262;
+    --c-dot-off: #7D8C83;
+
+    /* 侧栏在浅色与深色主题下均保持常暗。 */
+    --c-side-bg: #141C18;
+    --c-side-text: #C9D6CE;
+    --c-side-text-strong: #E3ECE6;
+    --c-side-muted: #8FA197;
+    --c-side-border: #2C3A33;
+    --c-side-divider: #25322B;
+    --c-side-active-bg: #22332A;
+    --c-side-active-fg: #A6E3B9;
+    --c-side-hover-bg: #1C2922;
+    --c-side-hover-fg: #FFFFFF;
+
+    /* 浅色星座色按下列顺序，与 surface 均满足 >= 3:1 对比度。 */
+    --c-gps: #245E93;
+    --c-bds: #A13D58;
+    --c-glo: #287345;
+    --c-gal: #976017;
+    --c-qzss: #7052A2;
+    --c-sat-other: #596971;
+
+    --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --font-numbers: tabular-nums;
+    --text-caption: 12px;
+    --text-body: 14px;
+    --text-card: 15px;
+    --text-title: 22px;
+    --text-title-phone: 20px;
+    --text-metric: 30px;
+    --text-metric-phone: 24px;
+    --s-1: 4px;
+    --s-2: 8px;
+    --s-3: 12px;
+    --s-4: 16px;
+    --s-5: 24px;
+    --s-6: 32px;
+    --radius-control: 7px;
+    --radius-card: 10px;
+    --radius-badge: 999px;
+    --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.16);
+    --shadow-seg: 0 1px 2px rgba(25, 37, 29, 0.12);
+    --bp-sm: 640px;
+    --bp-md: 768px;
+    --bp-lg: 1024px;
+    --bp-xl: 1440px;
+    --z-base: 0;
+    --z-sticky: 10;
+    --z-drawer: 40;
+    --z-dialog: 50;
+    --z-toast: 60;
+    --motion-quick: 120ms;
+    --motion-panel: 200ms;
+    --target-phone: 44px;
+    --row-desktop: 36px;
+    --control-height: 38px;
+    --focus-width: 2px;
+    --focus-offset: 2px;
+    --line: 1px;
+    --icon: 18px;
+    --icon-small: 14px;
+    --sidebar: 232px;
+    --header-height: 56px;
+    --header-height-phone: 52px;
+    --content-width: 1240px;
+    --control-opacity: .58;
+    --c-overlay: rgba(0, 0, 0, .44);
+}
+
+[data-theme=dark] {
+    --c-bg: #111714;
+    --c-surface: #1C2520;
+    --c-surface-2: #242F29;
+    --c-surface-footer: #18201C;
+    --c-header: #18201C;
+    --c-track: #141C18;
+    --c-seg-active: #2C3832;
+    --c-text: #E6EDE8;
+    --c-text-muted: #9DB0A4;
+    --c-border: #2C3832;
+    --c-divider: #26312B;
+    --c-divider-soft: #26312B;
+    --c-border-control: #6A7A70;
+    --c-brand: #83CA98;
+    --c-primary: #83CA98;
+    --c-primary-hover: #C8F0D4;
+    --c-primary-ink: #A6E3B9;
+    --c-on-primary: #0F1A13;
+    --c-info: #6FA9DD;
+    --c-warn: #D9A65A;
+    --c-danger: #F08A8A;
+    --c-primary-soft: #1F3A2A;
+    --c-info-soft: #263537;
+    --c-warn-soft: #333324;
+    --c-danger-soft: #35312D;
+    --c-focus: #6FA9DD;
+    --c-dot-ok: #83CA98;
+    --c-dot-warn: #D9A65A;
+    --c-dot-danger: #DC6262;
+    --c-dot-off: #4A5A51;
+    --shadow-seg: none;
+    /* 深色星座色按设计稿取值，与 surface 均满足 >= 3:1 对比度。 */
+    --c-gps: #6FA8DC;
+    --c-bds: #E08AA2;
+    --c-glo: #7CC795;
+    --c-gal: #D9A65A;
+    --c-qzss: #C4A3F5;
+    --c-sat-other: #A5B5BC;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme=light]) {
+        --c-bg: #111714;
+        --c-surface: #1C2520;
+        --c-surface-2: #242F29;
+        --c-surface-footer: #18201C;
+        --c-header: #18201C;
+        --c-track: #141C18;
+        --c-seg-active: #2C3832;
+        --c-text: #E6EDE8;
+        --c-text-muted: #9DB0A4;
+        --c-border: #2C3832;
+        --c-divider: #26312B;
+        --c-divider-soft: #26312B;
+        --c-border-control: #6A7A70;
+        --c-brand: #83CA98;
+        --c-primary: #83CA98;
+        --c-primary-hover: #C8F0D4;
+        --c-primary-ink: #A6E3B9;
+        --c-on-primary: #0F1A13;
+        --c-info: #6FA9DD;
+        --c-warn: #D9A65A;
+        --c-danger: #F08A8A;
+        --c-primary-soft: #1F3A2A;
+        --c-info-soft: #263537;
+        --c-warn-soft: #333324;
+        --c-danger-soft: #35312D;
+        --c-focus: #6FA9DD;
+        --c-dot-ok: #83CA98;
+        --c-dot-warn: #D9A65A;
+        --c-dot-danger: #DC6262;
+        --c-dot-off: #4A5A51;
+        --shadow-seg: none;
+        --c-gps: #6FA8DC;
+        --c-bds: #E08AA2;
+        --c-glo: #7CC795;
+        --c-gal: #D9A65A;
+        --c-qzss: #C4A3F5;
+        --c-sat-other: #A5B5BC;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --motion-quick: 0ms;
+        --motion-panel: 0ms;
+    }
+}

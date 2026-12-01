@@ -1,0 +1,62 @@
+/* 遥测沿用 R1 卡片。图形色由语义 token 随主题切换。 */
+.telemetry-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    grid-gap: var(--s-4); gap: var(--s-4);
+}
+.telemetry-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sat-filter { width: auto; }
+.telemetry-note {
+    margin: var(--s-3) 0 0;
+    color: var(--c-text-muted);
+    font-size: 13px;
+}
+.telemetry-plot {
+    display: block;
+    width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+.telemetry-plot text { fill: var(--c-text-muted); font-size: 13px; }
+.telemetry-sky { max-width: 315px; margin: 0 auto; }
+.telemetry-signal { max-width: 580px; margin: 0 auto; padding-top: var(--s-3); }
+.telemetry-signal .telemetry-plot text { font-size: 12px; }
+.plot-grid, .plot-axis { fill: none; stroke: var(--c-border); }
+.plot-axis { stroke: var(--c-border-control); }
+.telemetry-plot .plot-ring-label { font-size: 10px; }
+.telemetry-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 0;
+    margin: var(--s-2) 0 0;
+    list-style: none;
+}
+.telemetry-legend li {
+    display: flex;
+    align-items: center;
+    margin: var(--s-1) var(--s-2);
+    color: var(--c-text-muted);
+    font-size: 12px;
+}
+.telemetry-legend svg { width: 16px; height: 16px; margin-right: var(--s-1); }
+.sat-gps { --sat-color: var(--c-gps); }
+.sat-glo { --sat-color: var(--c-glo); }
+.sat-gal { --sat-color: var(--c-gal); }
+.sat-bds { --sat-color: var(--c-bds); }
+.sat-qzss { --sat-color: var(--c-qzss); }
+.sat-other { --sat-color: var(--c-sat-other); }
+.sat-mark { stroke: var(--sat-color); fill: var(--c-surface); stroke-width: 1.5; }
+.sat-used .sat-mark, .sat-used.sat-mark { fill: var(--sat-color); }
+.telemetry-plot [data-satellite] { cursor: pointer; }
+.telemetry-plot [data-satellite][aria-pressed="true"] .sat-mark { stroke-width: 3; }
+.telemetry-plot [data-satellite]:focus-visible { outline: none; }
+.telemetry-plot [data-satellite]:focus-visible .sat-mark { stroke: var(--c-focus); stroke-width: 3; }
+.position-readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1023px) {
+    .position-readouts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+    .telemetry-grid { grid-template-columns: minmax(0, 1fr); }
+    .sat-filter { min-height: 44px; }
+    .telemetry-stats .solution-cell { padding: var(--s-2) var(--s-3); }
+}

@@ -2158,6 +2158,41 @@ void testNetCellularIpDisplay() noexcept
     CHECK(marquee.waitMs() == 1000U);
 }
 
+/** @brief 逐像素核对 SRC 行三个短文案的右对齐位置，并验证最长文案无需滚动。 */
+void testCorrectionSourceText() noexcept
+{
+    auto vm = makeHealthyVm();
+    vm.fixValid = false;
+    Marquee marquee{};
+    const UiRenderState state{
+        .page = OledPage::kSubPos, .subSelected = 4U, .subScrollY = 32, .marquee = &marquee};
+    for (const auto source : {DiffSource::kUnknown, DiffSource::kPhone, DiffSource::kNtrip}) {
+        vm.diffSource = source;
+        ScreenBuff actual{};
+        renderUi(state, vm, actual);
+        CHECK(marquee.waitMs() == kWaitForEvent);
+
+        ScreenBuff expected{};
+        Pen pen{.color_mode = PEN_MODE_NORMAL, .color = PEN_COLOR_WHITE, .rev_color_flag = false};
+        WouoUI_GraphSetBuff(&expected);
+        WouoUI_GraphSetPen(&pen);
+        Canvas canvas{.start_x = 0, .start_y = 0, .w = 128, .h = 64};
+        std::array<uint8_t, 9U> label =
+            source == DiffSource::kNtrip
+                ? std::array<uint8_t, 9U>{'4', 'G', ' ', 'N', 'T', 'R', 'I', 'P'}
+            : source == DiffSource::kPhone ? std::array<uint8_t, 9U>{'B', 'T', ' ', 'A', 'P', 'P'}
+                                           : std::array<uint8_t, 9U>{'-', '-'};
+        const int16_t x = source == DiffSource::kNtrip   ? 74
+                          : source == DiffSource::kPhone ? 86
+                                                         : 110;
+        WouoUI_CanvasDrawStr(&canvas, x, 52, Font_6_8, label.data());
+        WouoUI_GraphSetPen(nullptr);
+        WouoUI_GraphSetBuff(nullptr);
+        CHECK(regionEqual(actual, expected, 6U, 74U, 122U));
+        CHECK(regionEqual(actual, expected, 7U, 74U, 122U));
+    }
+}
+
 } // namespace
 
 /**
@@ -2194,6 +2229,7 @@ int main()
     testStatusBarText();
     testNetNavigation();
     testNetCellularIpDisplay();
+    testCorrectionSourceText();
     testIccidMask();
     testAlarmPage();
     testAlarmSuppressesPairing();

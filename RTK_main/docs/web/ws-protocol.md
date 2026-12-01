@@ -8,8 +8,8 @@
 - HTTP 路由：`GET /` 单页、`GET /ws` 升级；门户开启（ADR-0017 §2.3，W7）时系统探测路径与未知 GET 302 到
   `http://192.168.10.12/`，`GET /` 的 Host 非本机时 302 规范化，`/favicon.ico` 204，其余方法 404。`/ws` 协议不变。
 - `ws://192.168.10.12/ws`，文本帧，UTF-8，每帧一个 JSON 对象，单帧 ≤ 1024 B（超长：设备关闭连接，码 1009）。
-- JSON 子集：对象一层，外加 `status`/`config` 中一层嵌套对象及诊断帧中最多两层嵌套对象；值只有字符串、整数（int32）、`true/false`、
-  以及字符串数组（只用于 `bt.whitelist`）。不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
+- JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr` 的数值为 uint32）、`true/false` 和协议列出的数组。
+  不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
 - 协议键名固定为小写 ASCII + `.` `_`；未知键：设备忽略（向前兼容），网页忽略。诊断表的动态键是 BootArena 标签或 FreeRTOS 任务名。
 
 ## 2 设备 → 浏览器
@@ -19,7 +19,7 @@
 | `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
-| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}` |
+| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular` 和 `corr`（见 §7） |
 | `diag` | 请求 `cmd diag` 成功 | `id`（回显）、`heap_8bit`、`heap_internal`、`arena`、`truncated`（有省略时为 `true`） |
 | `diag.tasks` | 请求 `cmd diag.tasks` 成功 | `id`（回显）、`task_count`、`tasks` |
 | `ack` | 普通命令应答或诊断失败 | `id`（回显）、`ok`、失败时 `err`（§5） |
@@ -29,6 +29,8 @@
 布尔键用 `[0,1]`，整数范围用 `{"min":0,"max":40}`，文本键的 `min` 和 `max` 为字符数范围。
 设备省略暂不可配置的键，网页据此隐藏控件。定位频率改变后，设备重新发布受当前定位频率限制的输出周期集合。
 能力对象允许嵌套范围和整数数组。协议版本仍为 1，旧网页可忽略新增字段和帧。
+
+首次 `status` 包含全部可用组。之后省略的组沿用前值，随帧出现的组整体替换，组内省略的字段表示当前不可用。
 
 `gnss.state` 取值：`off probing configuring running failed maintenance`；`gnss.fix`：`none single dgps float fixed`。
 数值不可得时省略该字段。
@@ -90,4 +92,69 @@
 
 `status.cellular` 为当前链路状态，含 `phase`、`sim`、`csq`、`ip`、`ntrip` 和 `enable_pending`。CSQ 为 0–31，99 表示未知。无 IPv4 时 `ip` 为 `"--"`。`enable_pending` 表示启用请求仍待落盘。非蜂窝板省略该组。
 
+`hello.caps` 与普通 `caps` 的能力对象使用扁平键 `"corr.links"`。具有 RTCM 输入的蜂窝板（P2）发布 `["bt","cell"]`，仅有手簿输入的板发布 `["bt"]`。无 RTCM 输入时省略该键。独立的蜂窝设置能力帧继续发布蜂窝键的取值域。
+
+`status.corr` 适用于支持 RTCM 输入的板，随现有 1 Hz `status` 进行组差分。例如 `{"corr":{"mode":"auto","active":"ntrip","link":"cell","age_ms":240,"rx":{"ntrip":4096,"phone":128},"drop":3}}`。
+
+| 字段 | 含义 |
+|---|---|
+| `mode` | 当前仲裁模式 `auto`、`phone` 或 `ntrip`。`rtcm.source` 的设置和保存语义同前。 |
+| `active` | 最近 5 s 内有数据通过仲裁的来源。优先显示仲裁选中的来源，其无新鲜数据时可显示另一仍新鲜的来源。两路均无新鲜数据时为 `none`。 |
+| `link` | 当前来源的设备侧承载。P2 上 `ntrip` 对应 `cell`，`phone` 对应 `bt`，`none` 对应 `none`。 |
+| `age_ms` | 距离 `active` 最近一次通过仲裁的毫秒数，范围 0–4999。`active=none` 时省略。 |
+| `rx.ntrip`、`rx.phone` | 各来源通过仲裁的累计字节数。 |
+| `drop` | 因非选中来源或基站模式而被仲裁拒绝的累计块数。 |
+
+计数按 uint32 回绕。首次接收前的累计计数可为 0。手簿的上游承载对设备不可见，`bt` 只描述手簿到设备的一段。模型见 ADR-0024。
+
 保存 caster 的 host/port 后，在 4G Ready 时发送 `{"t":"cmd","id":9,"name":"ntrip.table"}`。请求异步复用 kNet 槽 0 的源表查询。成功帧例如 `{"t":"ack","id":9,"ok":true,"mounts":["Office"]}`，数组可为空，最多 15 项。网页只显示可用于设置的挂载点名称。此命令同时接受一个网页等待者，额外请求回 `busy`。断网、缺少 caster 或拉表失败回 `failed`，超时回 `timeout`。kNet 查询预算为 30 秒，网页侧设备应答预算为 31 秒。拉表等待期间仍可保存设置。
+
+## 8 卫星与定位遥测（P5，Architect 已签字 2026-12-01）
+
+### 8.1 订阅
+
+支持遥测的固件在 `hello.caps` 和普通 `caps` 的能力对象中发布 `"tele":["sats","pos"]`。协议版本保持 1。
+浏览器发送 `{"t":"cmd","id":10,"name":"tele.on"}` 订阅两种帧，发送 `{"t":"cmd","id":11,"name":"tele.off"}` 退订。两条命令均无需工厂解锁，返回普通 `ack`，重复调用幂等。订阅绑定当前连接，断开即清除。
+
+网页在 Satellites 或 Position 页面挂载时订阅，卸载时释放订阅。重连后由当前页面重新订阅。能力字段缺失或旧固件拒绝订阅时，页面显示 “Requires firmware support”。旧网页可忽略新增能力和帧。
+
+### 8.2 `sats`
+
+`{"t":"sats","age_ms":420,"n":1,"d":"822aa6016737"}`
+
+- `age_ms` 为当前单调时钟减去卫星表发布时间（uint32 毫秒差值，饱和到 2147483647）。卫星表从未发布时为 `{"t":"sats","n":0,"d":""}`。
+- `n` 为卫星条数（0–63）。`d` 按卫星表原顺序将每颗卫星编码为 6 字节的小写十六进制，共 `n × 12` 字符。63 颗卫星时最多 802 B。
+
+| 字节 | 含义 |
+|---|---|
+| 0 | bit 0–3 为星座（0 GPS、1 GLONASS、2 Galileo、3 BeiDou、4 QZSS、5 NavIC、6 SBAS、7 Other），bit 7 为是否参与解算（GSA `used`）。 |
+| 1 | PRN（uint8）。 |
+| 2 | 仰角（int8 补码，度，−90 至 90）。 |
+| 3–4 | 方位角（uint16 大端，度，0–359）。 |
+| 5 | C/N₀（dB-Hz，0 表示未跟踪）。 |
+
+NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为 0 的卫星视为位置未知，不画在天空图上，只计入数量和信号强度。
+
+### 8.3 `pos`
+
+```json
+{"t":"pos","fix":"fixed","age_ms":180,"lat":"31.234567891","lon":"121.123456789","alt_mm":12345,"geoid_mm":-9876,"hacc_mm":14,"speed_mmps":5,"course_cdeg":12345,"sats":24,"hdop":72,"pdop":130,"vdop":110,"diff_age_ds":12,"station":1234,"utc":"08:12:33.200"}
+```
+
+- `fix` 取值同 `status.gnss.fix`。`age_ms` 为距最近 GGA 的 uint32 毫秒差值，`sats` 为 GGA 参与解算卫星数。从未收到 GGA（`updateMs == 0`）时只发 `{"t":"pos","fix":"none"}`。
+- 有效定位时发布 `lat`、`lon`（十进制度字符串，固定 9 位小数，南和西为负）、`alt_mm`（MSL 海拔）、`geoid_mm`（大地水准面差距）、`speed_mmps`（对地速度，mm/s）及 `course_cdeg`（对地航向，0.01°）。网页用 `alt_mm + geoid_mm` 计算椭球高。
+- `hdop`、`pdop`、`vdop` 为 ×100 整数，`diff_age_ds` 为 0.1 s，`station` 为基站 ID。各字段为 `0xFFFF` 时省略。接收机无解时输出的 DOP（如 99.99 → 9999）原样转发，网页原样显示。
+- `hacc_mm` 同 `status.gnss.hacc_mm`，只在定位有效且已知时发布。当前定位快照缺少可靠的垂直精度，网页显示 Unavailable。
+- `utc` 是快照中的 UTC 时间，格式 `hh:mm:ss.sss`。
+
+### 8.4 发送节拍
+
+固件在每 1 s 的 `status` 推送之后再过半个周期（`kTelemetryOffsetMs` = 500 ms），向已订阅的连接推送 `sats` 和 `pos`，每个状态周期至多一次。
+错开的原因：TX 邮箱共 `kTxMailboxCap` = 4 槽、保留 `kTxReservedCtrlSlots` = 2 个控制帧槽，与 `status` 同节拍入队时只剩 1 槽，两种帧只能轮流发送（真机实测各 0.5 Hz，见 `docs/reports/WV2-HIL-2-telemetry.md`）。
+无订阅时不读取遥测快照或编码。每种帧每节拍至多编码一次，并复用缓冲给该节拍选中的订阅者。槽位不足时按连接和帧类型轮换，跳过本节拍余下的发送，无补发。
+
+### 8.5 签字记录
+
+2026-12-01 Architect 签字：帧格式、订阅语义与节拍按 §8.1–8.4 冻结为协议 v1 的扩展，不升 `proto`。
+依据：主机检查普通与 ASan 236/236 PASS；真机 HIL-2 实测 `sats`/`pos` 各 1 Hz（间隔中位 1022 ms），最大帧 802 B / 321 B 低于 1024 B 上限；`tele.off` 后停止推送。
+后续改动（例如新增垂直精度或频点字段）须新增可选字段并保持旧网页可忽略。

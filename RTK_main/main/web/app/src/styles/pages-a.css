@@ -1,0 +1,35 @@
+/* 文件输入在窄屏保持可读。 */
+.device-controls input[type="file"] {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+    line-height: 24px;
+}
+.page-stack > .button {
+    justify-self: start;
+}
+
+/* Safari 12 通过带前缀的选择器使用相同外观。 */
+.device-controls input[type="file"]::-webkit-file-upload-button {
+    margin-right: var(--s-2);
+    padding: var(--s-1) var(--s-2);
+    border: var(--line) solid var(--c-border-control);
+    border-radius: var(--radius-control);
+    background: var(--c-surface-2);
+    color: var(--c-text);
+    font: inherit;
+}
+.device-controls input[type="file"]::file-selector-button {
+    margin-right: var(--s-2);
+    padding: var(--s-1) var(--s-2);
+    border: var(--line) solid var(--c-border-control);
+    border-radius: var(--radius-control);
+    background: var(--c-surface-2);
+    color: var(--c-text);
+    font: inherit;
+}
+[data-card="system-device"] .readouts > :nth-child(3) dd,
+[data-card="system-device"] .readouts > :nth-child(4) dd {
+    font-family: var(--font-mono);
+    overflow-wrap: break-word;
+}

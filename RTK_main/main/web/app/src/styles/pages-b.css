@@ -1,0 +1,63 @@
+/* 分片页面样式（gnss、output、network、ntrip、bluetooth、diagnostics），只引用 tokens。 */
+.pb-s { display: grid; grid-template-columns: minmax(0, 1fr); grid-gap: var(--s-4); gap: var(--s-4); }
+.pb-form-pad { padding: 20px; }
+.pb-c { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: var(--s-2); gap: var(--s-2); }
+.pb-a { display: flex; flex-wrap: wrap; align-items: center; margin: calc(-1 * var(--s-1)); }
+.pb-a > * { margin: var(--s-1); }
+.pb-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-gap: var(--s-2); gap: var(--s-2); align-items: start; }
+.pb-i > .button { margin-top: 26px; }
+.pb-m { font-family: var(--font-mono); font-size: 12px; overflow-wrap: break-word; }
+.pb-n { font-variant-numeric: var(--font-numbers); }
+.pb-t .field { grid-gap: 0; gap: 0; }
+.pb-t label { position: absolute; width: var(--line); height: var(--line); overflow: hidden; clip: rect(0, 0, 0, 0); }
+.pb-t .control { min-height: 32px; min-width: 104px; padding: 0 8px; }
+.pb-t-pending .control { border-color: var(--c-dot-warn); }
+.pb-t-failed .control { border-color: var(--c-dot-danger); }
+.pb-ovr {
+    margin-left: var(--s-2);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--c-primary-ink);
+}
+.pb-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: var(--line) solid var(--c-divider);
+}
+.pb-toolbar > * { margin: 2px 8px 2px 0; }
+.pb-toolbar-end { margin-left: auto; margin-right: 0; }
+.pb-toolbar-label { font-size: 13px; color: var(--c-text-muted); }
+.pb-split, .pb-two {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-gap: 20px; gap: 20px;
+    align-items: start;
+}
+.pb-mount-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-gap: var(--s-2); gap: var(--s-2);
+    align-items: end;
+}
+.pb-mount-extra { margin-top: var(--s-2); }
+
+@media (min-width: 640px) {
+    .pb-fg { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 16px 20px; gap: 16px 20px; }
+    .pb-ff { grid-column: 1 / -1; }
+}
+@media (min-width: 1024px) {
+    .pb-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+    .pb-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* 仅剩实时卡（无 4G 的机型）时占满一行，避免空出 2fr 列。 */
+.pb-split.pb-single { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 639px) {
+    .pb-form-pad { padding: 14px; }
+    .pb-c, .pb-i, .pb-mount-row { grid-template-columns: minmax(0, 1fr); }
+    .pb-i > .button { margin-top: 0; }
+    .pb-t .control { min-height: var(--target-phone); }
+    .pb-toolbar { padding: 10px 14px; }
+    .pb-toolbar-end { margin-left: 0; }
+}

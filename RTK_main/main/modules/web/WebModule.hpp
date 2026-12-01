@@ -51,6 +51,7 @@ private:
         int fd = 0;
         uint32_t gen = 0U;
         bool unlocked = false;
+        bool teleOn = false;
         SyncStage syncStage = SyncStage::kReady;
         bool hasLastStatus = false;
         web_cfg::StatusSnapshot lastStatus{};
@@ -106,6 +107,9 @@ public:
     static constexpr size_t kTotalFrames = kRxMailboxCap + kTxMailboxCap + kScratchFrames;
     static constexpr size_t kCtrlMailboxCap = 16U;
     static constexpr uint32_t kStatusPeriodMs = 1000U;
+    // 遥测相对状态推送错开半个周期：TX 邮箱仅 4 槽且预留 2 槽，同节拍发送时状态帧尚未排空，
+    // 单客户端只剩 1 槽，sats/pos 会被迫轮流发送（真机实测各 0.5 Hz）。
+    static constexpr uint32_t kTelemetryOffsetMs = kStatusPeriodMs / 2U;
 
     /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
     struct Runtime {
@@ -159,7 +163,11 @@ public:
         TableRequest tableRequest{};
         uint32_t configVersion = 0U;
         uint32_t lastStatusMs = 0U;
+        bool telemetryDue = false; ///< 本周期遥测尚未尝试；尝试后（含因槽位不足跳过）清除，不补发。
         size_t nextStatusClient = 0U;
+        size_t nextTelemetryDelivery = 0U;
+        // 卫星表快照约 512 B：放在运行态而非 kLink 栈上（task.link 实测余量 < 512 B）。
+        ::gnss::SatTable teleSats{};
         uint32_t lastGgaCount = 0U;
         uint32_t lastGgaSampleMs = 0U;
         bool ggaSampleValid = false;
@@ -619,12 +627,14 @@ private:
     void pollInflight(uint32_t nowMs) noexcept;
 
     /**
-     * @brief 每 1 s 采样状态并向已完成初始同步的客户端推送变化分组（为控制帧预留 TX 槽位）
+     * @brief 采样状态并向已完成初始同步的客户端推送变化分组（为控制帧预留 TX 槽位）
      * @param nowMs: 当前单调时间（ms）
-     * @param forceNow: true 时立即采样推送（用于白名单变更即时刷新）
      * @note 仅 kLink 任务调用。
      */
-    void pollStatusPush(uint32_t nowMs, bool forceNow) noexcept;
+    void pollStatusPush(uint32_t nowMs) noexcept;
+
+    /** @brief 在状态推送后按可用 TX 槽位向订阅客户端发送遥测。 @note 仅 kLink。 */
+    void pollTelemetryPush() noexcept;
 
     /** @brief 向已同步会话推送能力变化。 @retval 邮箱尚有待发能力帧。 @note 仅 kLink。 */
     [[nodiscard]] bool pollCapsPush() noexcept;

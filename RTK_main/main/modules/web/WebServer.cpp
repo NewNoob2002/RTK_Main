@@ -42,7 +42,7 @@
 
 namespace app {
 
-// CMake EMBED_FILES 生成的构建期 gzip 单页二进制起止符号（<= 24 KB，外部链接）。
+// CMake EMBED_FILES 生成的构建期 gzip 单页二进制起止符号（<= 64 KiB，外部链接）。
 extern const char kWebUiGzStart asm("_binary_index_html_gz_start");
 extern const char kWebUiGzEnd asm("_binary_index_html_gz_end");
 
@@ -466,7 +466,7 @@ esp_err_t WebModule::handleRootGet(httpd_req_t *req) noexcept
         return err;
     }
     const size_t bodyLen = embeddedPageBytes();
-    // 嵌入页面由构建期 pack.py 限制 <= 24 KB，转为 ssize_t 无损。
+    // 嵌入页面由构建期 pack.py 限制 <= 64 KiB，转为 ssize_t 无损。
     return httpd_resp_send(req, &kWebUiGzStart, static_cast<ssize_t>(bodyLen));
 }
 
@@ -633,7 +633,12 @@ void WebModule::onTxDrainWork(void *arg) noexcept
             frame.payload = reinterpret_cast<uint8_t *>(self->rt_->httpdTxFrame->data.data());
             frame.len = self->rt_->httpdTxFrame->len;
             const esp_err_t err = httpd_ws_send_frame_async(self->rt_->httpd, fd, &frame);
-            if (err != ESP_OK) {
+            if (err == ESP_OK) {
+                // LRU 只在收到客户端数据时刷新；WS 客户端平时只收不发，会成为最久未用的套接字。
+                // max_open_sockets=3 时手机浏览器的空闲 keep-alive 或门户探测一到就把 WS 挤掉
+                // （HIL 2026-12-01：第 3 条 HTTP 连接即关闭 WS，1006）。每次下行成功即刷新，让空闲 HTTP 先被回收。
+                static_cast<void>(httpd_sess_update_lru_counter(self->rt_->httpd, fd));
+            } else {
                 traceWeb(WebTrace::kWsTxErr, static_cast<uint32_t>(fd), static_cast<uint32_t>(err));
                 const esp_err_t closeErr = httpd_sess_trigger_close(self->rt_->httpd, fd);
                 if (closeErr != ESP_OK) {
@@ -1101,6 +1106,7 @@ fw::Result WebModule::init() noexcept
     }
     const uint32_t now = rtos::nowMs();
     rt_->lastStatusMs = now;
+    rt_->telemetryDue = false;
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     rt_->lastDnsRetryMs = now;
 #endif

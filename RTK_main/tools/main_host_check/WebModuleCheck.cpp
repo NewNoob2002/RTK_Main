@@ -74,6 +74,7 @@ struct MockHttpdState {
     bool failQueueWorkOnce = false;
     int globalCtxFreeCalls = 0;
     int closeCalls = 0;
+    int lruTouches = 0;
     int wifiStopCalls = 0;
     wifi_mode_t wifiMode = WIFI_MODE_NULL;
     int netifDestroyCalls = 0;
@@ -1180,6 +1181,12 @@ esp_err_t httpd_sess_trigger_close(httpd_handle_t /*handle*/, int /*sockfd*/)
     return ESP_OK;
 }
 
+esp_err_t httpd_sess_update_lru_counter(httpd_handle_t /*handle*/, int /*sockfd*/)
+{
+    ++s_httpd.lruTouches;
+    return ESP_OK;
+}
+
 esp_err_t httpd_queue_work(httpd_handle_t /*handle*/, httpd_work_fn_t work, void *arg)
 {
     ++s_httpd.queueWorkCalls;
@@ -1397,6 +1404,8 @@ void testHandshakeFaviconAndStopLifecycle()
     assert(s_httpd.sent[0].payload.find(R"("t":"hello")") != std::string::npos);
     assert(s_httpd.sent[1].payload.find(R"("t":"config")") != std::string::npos);
     assert(s_httpd.sent[2].payload.find(R"("t":"status")") != std::string::npos);
+    // 异步下行成功即刷新 LRU，避免只收不发的 WS 被新 HTTP 连接挤掉（HIL 2026-12-01）。
+    assert(s_httpd.lruTouches == 3);
 
     // 验证 httpd_stop 失败时保留句柄和底层资源、且禁止 unbindStorage（P1 #1）。
     s_httpd.failStop = true;
@@ -1585,6 +1594,145 @@ void testHeapDiagnosticsAndFrameReserve()
         s_httpd.sent[1].payload ==
         R"({"t":"diag.tasks","id":4,"task_count":2,"tasks":{"link":{"stack":4096,"hwm":2048}}})");
     assert(!s_diagSchedulerSuspended);
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
+/** @brief 通过真实 WS 请求验证遥测订阅、1 Hz 节拍、会话隔离与 TX 预留槽。 */
+void testTelemetrySubscriptions()
+{
+    resetHarness();
+    constexpr int kFirstFd = 1021;
+    constexpr int kSecondFd = 1022;
+    constexpr uint32_t kPeriod = app::WebModule::kStatusPeriodMs;
+    uint32_t pollMs = s_nowMs;
+    s_ctx.data.gnssSats.write({.sats = {{::gnss::SatInfo{::gnss::Constellation::kGps, 7U}}},
+                               .count = 1U,
+                               .updateMs = 900U});
+    s_ctx.data.gnssFix.write({.fix = {.valid = true,
+                                      .quality = ::gnss::FixQuality::kRtkFixed,
+                                      .latE9 = -1,
+                                      .updateMs = 900U}});
+
+    const auto runPoll = [&] { static_cast<void>(s_ctx.web.poll(pollMs)); };
+    const auto connect = [&](int fd) {
+        assert(simulateIdfV61WsHandshake(fd) == ESP_OK);
+        runPoll();
+        runPendingWork();
+        assert(s_httpd.sent.size() == 3U && s_httpd.sent.front().fd == fd);
+        assert(s_httpd.sent.front().payload.find(R"("tele":["sats","pos"])") != std::string::npos);
+        s_httpd.sent.clear();
+    };
+    const auto command = [&](int fd, int id, std::string_view name) {
+        const std::string req = R"({"t":"cmd","id":)" + std::to_string(id) + R"(,"name":")" +
+                                std::string{name} + R"("})";
+        assert(simulateWsFrame(fd, HTTPD_WS_TYPE_TEXT, true, req) == ESP_OK);
+        runPoll();
+    };
+    const auto expectAck = [&](int fd, int id) {
+        const auto &frame = s_httpd.sent.back();
+        assert(frame.fd == fd &&
+               frame.payload == R"({"t":"ack","id":)" + std::to_string(id) + R"(,"ok":true})");
+    };
+    const auto countTelemetry = [&] {
+        return std::ranges::count_if(s_httpd.sent, [](const SentFrame &frame) {
+            return frame.payload.starts_with(R"({"t":"sats",)") ||
+                   frame.payload.starts_with(R"({"t":"pos",)");
+        });
+    };
+    // 状态节拍后再推进半周期，触发错开发送的遥测节拍。
+    const auto telemetryTick = [&] {
+        pollMs += app::WebModule::kTelemetryOffsetMs;
+        runPoll();
+    };
+    const auto advance = [&] {
+        pollMs += kPeriod;
+        runPoll();
+        runPendingWork();
+        telemetryTick();
+        runPendingWork();
+    };
+
+    connect(kFirstFd);
+    connect(kSecondFd);
+    advance();
+    assert(countTelemetry() == 0);
+    command(kFirstFd, 1, "tele.on");
+    runPendingWork();
+    expectAck(kFirstFd, 1);
+    command(kFirstFd, 2, "tele.on");
+    runPendingWork();
+    expectAck(kFirstFd, 2);
+    assert(countTelemetry() == 0);
+
+    // 保持状态采样不变，让两个遥测帧占用本轮仅有的两个非控制槽。
+    s_httpd.sent.clear();
+    pollMs += kPeriod;
+    runPoll();
+    assert(countTelemetry() == 0); // 状态节拍本身不发遥测。
+    telemetryTick();
+    assert(s_webRuntime.txMailbox.freeSlots() == app::WebModule::kTxReservedCtrlSlots);
+    command(kSecondFd, 3, "tele.off");
+    command(kSecondFd, 4, "tele.off");
+    runPendingWork();
+    expectAck(kSecondFd, 4);
+    assert(s_httpd.sent.size() == 4U && countTelemetry() == 2);
+    assert(s_httpd.sent[0].fd == kFirstFd &&
+           s_httpd.sent[0].payload == R"({"t":"sats","age_ms":100,"n":1,"d":"000700000000"})");
+    assert(s_httpd.sent[1].fd == kFirstFd &&
+           s_httpd.sent[1].payload.starts_with(
+               R"({"t":"pos","fix":"fixed","age_ms":100,"lat":"-0.000000001")"));
+
+    s_httpd.sent.clear();
+    command(kSecondFd, 5, "tele.off");
+    command(kSecondFd, 6, "tele.off");
+    pollMs += kPeriod;
+    runPoll();
+    telemetryTick(); // 两个控制槽已预留，本节拍跳过遥测。
+    runPendingWork();
+    expectAck(kSecondFd, 6);
+    pollMs += 100U;
+    runPoll(); // 排空后同一周期不补发。
+    runPendingWork();
+    assert(countTelemetry() == 0);
+
+    s_httpd.sent.clear();
+    command(kFirstFd, 7, "tele.off");
+    runPendingWork();
+    expectAck(kFirstFd, 7);
+    advance();
+    assert(countTelemetry() == 0);
+
+    command(kFirstFd, 8, "tele.on");
+    runPendingWork();
+    expectAck(kFirstFd, 8);
+    simulateWsClose(kFirstFd);
+    s_httpd.sent.clear();
+    connect(kFirstFd);
+    advance();
+    assert(countTelemetry() == 0);
+    command(kFirstFd, 9, "tele.on");
+    runPendingWork();
+    expectAck(kFirstFd, 9);
+    advance();
+    assert(countTelemetry() == 2);
+
+    // 只有一个非控制槽时，两个帧类型轮流获得发送机会。
+    // 状态帧排空后，在遥测节拍前用未排空的 ACK 占住一个非控制槽。
+    const auto singleSlotTick = [&](int id) {
+        s_httpd.sent.clear();
+        pollMs += kPeriod;
+        runPoll();
+        runPendingWork();
+        command(kSecondFd, id, "tele.off");
+        telemetryTick();
+        runPendingWork();
+    };
+    singleSlotTick(10);
+    assert(countTelemetry() == 1 && s_httpd.sent.back().payload.starts_with(R"({"t":"sats",)"));
+    singleSlotTick(11);
+    assert(countTelemetry() == 1 && s_httpd.sent.back().payload.starts_with(R"({"t":"pos",)"));
+
     s_ctx.web.stopBoot();
     s_ctx.web.unbindStorage();
 }
@@ -2661,6 +2809,7 @@ int main()
     testFramingAndConfigBeforeAck();
     testSessionGenAndBackpressure();
     testHeapDiagnosticsAndFrameReserve();
+    testTelemetrySubscriptions();
     testCompleteDiagArena();
     testTruncatedDiagArena();
     testIdleAbortAndExitGgaGate();
