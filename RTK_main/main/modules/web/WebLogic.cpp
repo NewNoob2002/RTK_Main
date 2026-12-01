@@ -227,11 +227,17 @@ bool writeDomain(web::JsonWriter &writer, const settings::KeySpec &spec,
     }
 }
 
-/** @brief 写完整 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularOnly: 只写 4G 能力。 @retval 是否成功。 */
+/** @brief 写完整 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularSupported: 板型是否有 4G 承载。 @param cellularOnly: 只写 4G 设置能力。 @retval 是否成功。 */
 bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
-               const settings::GnssCaps &caps, bool gnssEnabled, bool cellularOnly = false) noexcept
+               const settings::GnssCaps &caps, bool gnssEnabled, bool cellularSupported,
+               bool cellularOnly = false) noexcept
 {
     bool ok = writer.beginNested("caps");
+    if (ok && gnssEnabled && !cellularOnly) {
+        constexpr std::array<std::string_view, 2U> kLinks{"bt", "cell"};
+        ok = writer.writeStringArray("corr.links",
+                                     std::span{kLinks}.first(cellularSupported ? 2U : 1U));
+    }
     service.forEach([&](const settings::KeySpec &spec) noexcept {
         if (!ok || (spec.access & settings::access::kWeb) == 0U ||
             (spec.encode == nullptr && spec.owner != settings::Owner::kNet)) {
@@ -260,6 +266,22 @@ bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
     return ok && writer.endNested();
 }
 
+/** @brief 编码差分来源状态组。 @param writer: JSON 编码器。 @param corr: 当前快照。 @retval 是否成功。 @note 仅 kLink 或单线程主机测试。 */
+bool writeCorrectionGroup(web::JsonWriter &writer, const CorrectionWebStatus &corr) noexcept
+{
+    const auto source = corr.active ? cellular::rtcmSourceName(*corr.active) : "none";
+    const auto link = !corr.active                                   ? "none"
+                      : *corr.active == cellular::RtcmSource::kNtrip ? "cell"
+                                                                     : "bt";
+    return writer.beginNested("corr") &&
+           writer.writeString("mode", cellular::rtcmSourceModeName(corr.mode)) &&
+           writer.writeString("active", source) && writer.writeString("link", link) &&
+           (!corr.active || writer.writeUInt("age_ms", corr.ageMs)) && writer.beginNested("rx") &&
+           writer.writeUInt("ntrip", corr.ntripBytes) &&
+           writer.writeUInt("phone", corr.phoneBytes) && writer.endNested() &&
+           writer.writeUInt("drop", corr.drops) && writer.endNested();
+}
+
 } // namespace
 
 web::ErrorCode fromSettingsError(settings::Error error) noexcept
@@ -286,17 +308,17 @@ web::ErrorCode fromSettingsError(settings::Error error) noexcept
 }
 
 size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &service,
-                       const settings::GnssCaps &caps, bool gnssEnabled,
-                       std::span<char> out) noexcept
+                       const settings::GnssCaps &caps, bool gnssEnabled, std::span<char> out,
+                       bool cellularSupported) noexcept
 {
     web::JsonWriter writer{};
-    const bool ok = writer.beginObject() && writer.writeString("t", "hello") &&
-                    writer.writeInt("proto", kProtoVersion) &&
-                    writer.writeString("board", snap.board) && writer.writeString("fw", snap.fw) &&
-                    writer.writeString("bt_name", snap.btName) &&
-                    writer.writeString("console", snap.console) &&
-                    writer.writeBool("factory", snap.factoryUnlocked) &&
-                    writeCaps(writer, service, caps, gnssEnabled) && writer.endObject();
+    const bool ok =
+        writer.beginObject() && writer.writeString("t", "hello") &&
+        writer.writeInt("proto", kProtoVersion) && writer.writeString("board", snap.board) &&
+        writer.writeString("fw", snap.fw) && writer.writeString("bt_name", snap.btName) &&
+        writer.writeString("console", snap.console) &&
+        writer.writeBool("factory", snap.factoryUnlocked) &&
+        writeCaps(writer, service, caps, gnssEnabled, cellularSupported) && writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 
@@ -348,11 +370,12 @@ size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::Gnss
 }
 
 size_t buildCapsFrame(const settings::Service &service, const settings::GnssCaps &caps,
-                      bool gnssEnabled, std::span<char> out) noexcept
+                      bool gnssEnabled, std::span<char> out, bool cellularSupported) noexcept
 {
     web::JsonWriter writer{};
     const bool ok = writer.beginObject() && writer.writeString("t", "caps") &&
-                    writeCaps(writer, service, caps, gnssEnabled) && writer.endObject();
+                    writeCaps(writer, service, caps, gnssEnabled, cellularSupported) &&
+                    writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 
@@ -361,7 +384,7 @@ size_t buildCellularCapsFrame(const settings::Service &service, std::span<char> 
     web::JsonWriter writer{};
     const bool ok = writer.beginObject() && writer.writeString("t", "caps") &&
                     writer.writeBool("cellular", true) &&
-                    writeCaps(writer, service, {}, false, true) && writer.endObject();
+                    writeCaps(writer, service, {}, false, false, true) && writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 
@@ -414,7 +437,8 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
     const bool sendGnss = (prev == nullptr) || (cur.gnss != prev->gnss);
     const bool sendBt = (prev == nullptr) || (cur.bt != prev->bt);
     const bool sendNet = cur.cellularSupported && (prev == nullptr || cur.net != prev->net);
-    if (!sendDev && !sendGnss && !sendBt && !sendNet) {
+    const bool sendCorr = cur.corr.has_value() && (prev == nullptr || cur.corr != prev->corr);
+    if (!sendDev && !sendGnss && !sendBt && !sendNet && !sendCorr) {
         return 0U;
     }
     web::JsonWriter writer{};
@@ -438,6 +462,9 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
              writer.writeString("ntrip", cellular::ntripStateName(net.ntrip)) &&
              writer.writeString("ip", net.ip[0] != '\0' ? boundedView(net.ip) : "--") &&
              writer.endNested();
+    }
+    if (ok && sendCorr) {
+        ok = writeCorrectionGroup(writer, *cur.corr);
     }
     return (ok && writer.endObject()) ? writer.finish(out) : 0U;
 }
