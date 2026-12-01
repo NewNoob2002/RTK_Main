@@ -162,6 +162,8 @@ public:
         uint32_t lastStatusMs = 0U;
         size_t nextStatusClient = 0U;
         size_t nextTelemetryDelivery = 0U;
+        // 卫星表快照约 512 B：放在运行态而非 kLink 栈上（task.link 实测余量 < 512 B）。
+        ::gnss::SatTable teleSats{};
         uint32_t lastGgaCount = 0U;
         uint32_t lastGgaSampleMs = 0U;
         bool ggaSampleValid = false;

@@ -11,6 +11,9 @@
 #endif
 
 #include <algorithm>
+#include <memory>
+#include <new>
+#include <type_traits>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -1028,13 +1031,27 @@ void WebModule::pollTelemetryPush() noexcept
         --budget;
     }
 
+    // 卫星表经 prvalue 直接构造进运行态（保证复制消除），不在 kLink 栈上落 512 B 临时对象。
+    data::GnssFix posSnapshot{};
+    const auto readSnapshot = [&](const auto &slot) noexcept -> const auto & {
+        using T = std::remove_cvref_t<decltype(slot.read())>;
+        if constexpr (std::is_same_v<T, ::gnss::SatTable>) {
+            // new 表达式以同类型 prvalue 初始化时 C++17 保证复制消除；construct_at 会物化栈上临时量。
+            static_assert(std::is_trivially_destructible_v<::gnss::SatTable>);
+            auto *table = ::new (static_cast<void *>(&rt_->teleSats))::gnss::SatTable(slot.read());
+            return *table;
+        } else {
+            posSnapshot = slot.read();
+            return posSnapshot;
+        }
+    };
     const auto sendFrame = [&](size_t kind, const auto &snapshotSlot, auto encode) noexcept {
         if (std::ranges::find(targets[kind], true) == targets[kind].end()) {
             return;
         }
         auto &out = rt_->klinkEncodeFrame->data;
         // 先取快照，再取时钟，避免跨核刚发布的数据被当成回绕后的旧数据。
-        const auto snapshot = snapshotSlot.read();
+        const auto &snapshot = readSnapshot(snapshotSlot);
         const size_t len = encode(snapshot, rtos::nowMs(), std::span<char>{out});
         if (len == 0U) {
             return;

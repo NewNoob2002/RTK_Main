@@ -64,4 +64,11 @@
 - 定位快照对 UTC、速度与航向缺少独立的有效标记。有效 GGA 若缺少对应源字段，快照中的零值或最近值可被编码。定位与卫星表通过零时间戳表示未发布，uint32 时钟回绕到恰好 0 ms 的发布同样按空快照处理。
 - 协议 §8 待 Architect 签字。固件大小以当前嵌入页面为准，网页交付后会随页面包大小变化。
 
+## 审查修正（主代理）
+
+- `task.link` 栈只有 3,584 B，此前实测余量不足 512 B。原实现把 `SatTable` 快照（约 512 B）复制到 kLink 栈上，遥测 lambda 栈帧 560 B。
+- 改为把快照放进 `WebModule::Runtime::teleSats`，在 BootArena `web.rt` 里，并用 placement new 以 prvalue 初始化。C++17 保证复制消除。`std::construct_at` 仍会在栈上物化临时量，实测 656 B。
+- 重测 `-fstack-usage`：`pollTelemetryPush` 224 B，最坏路径 224 + 1,184 B。现有 `pollStatusPush` 路径是 288 + 1,328 B，遥测峰值低于它。
+- 复跑：`tools/main_host_check` 普通与 ASan 均 236/236 通过。`idf.py -B builds/WV2-P5 build` 通过，`rtk_main.bin` 为 1,736,256 B，剩余 12%。
+
 FINISHED
