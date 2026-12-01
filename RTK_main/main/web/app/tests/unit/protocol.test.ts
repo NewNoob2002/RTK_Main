@@ -64,7 +64,7 @@ describe("protocol decoder", () => {
             .toEqual({ t: "ack", id: 1, ok: true, catalog: undefined });
     });
 
-    it("bounds whitelist, mount and satellite page arrays", () => {
+    it("bounds whitelist and mount arrays and ignores the superseded draft satellite frame", () => {
         const whitelist = decode({ t: "status", bt: { whitelist: ["a", "b", "c", "d", "e"] } });
         expect(whitelist).toMatchObject({ frame: { groups: { bt: { whitelist: ["a", "b", "c", "d"] } } }, truncated: 1 });
         const table = decode({ t: "ack", id: 1, ok: true, mounts: Array<string>(16).fill("m") });
@@ -73,8 +73,7 @@ describe("protocol decoder", () => {
         expect(decode({ t: "ack", id: 1, ok: true, mounts: [] }).frame).toMatchObject({ mounts: [] });
         const sat = decode({ t: "sat", seq: 1, page: 0, pages: 1,
             rows: Array<readonly number[]>(33).fill([0, 1, 2, 3, 4, 1]) });
-        expect(sat.truncated).toBe(1);
-        expect(sat.frame?.t === "sat" && sat.frame.rows).toHaveLength(32);
+        expect(sat).toEqual({ frame: undefined, dropped: 0, truncated: 0 });
     });
 
     it("normalizes GGA gate, strips password contents and preserves historical numeric values", () => {

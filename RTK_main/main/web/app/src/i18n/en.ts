@@ -1,6 +1,7 @@
 // 英文词典定义界面文案键。
 import { enA } from "./en-a";
 import { enB } from "./en-b";
+import { enTelemetry } from "./en-telemetry";
 export const en = {
     title: "SingularXYZ RTK",
     connecting: "Connecting",
@@ -53,7 +54,6 @@ export const en = {
     resetCards: "Reset card layout",
     cardsReset: "Card layout reset",
     preferences: "Display preferences",
-    comingSoon: "Coming in a later release",
     unsupported: "This device does not support this page",
     unsupportedHelp: "Choose an available page from the navigation.",
     positioning: "Solution",
@@ -69,7 +69,6 @@ export const en = {
     satsShort: "SV",
     hacc: "Horizontal accuracy (est.)",
     haccShort: "H",
-    estimate: "Receiver estimate",
     observedRate: "Update rate",
     corrections: "Correction",
     configureCorrection: "Configure correction →",
@@ -110,6 +109,7 @@ export const en = {
     noData: "No data",
     ...enA,
     ...enB,
+    ...enTelemetry,
 } as const;
 export type MessageKey = keyof typeof en;
 

@@ -43,6 +43,7 @@ export interface ShellPage {
     local?: boolean;
     controls?: HTMLFieldSetElement;
     headerExtra?: HTMLElement;
+    setVisible?(visible: boolean): void;
 }
 type MountPage<Extra extends string> = (route: Route | Extra, supported: boolean, lang: Language,
     scope: Lifecycle, announce: (result: string) => void) => ShellPage;
@@ -455,7 +456,7 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         outlet.appendChild(content);
         showConnection();
         showNavigation();
-        return { focusHeading: () => heading.focus() };
+        return { focusHeading: () => heading.focus(), setVisible: page.setVisible };
     }, extra?.path);
 
     /** Attaches routing and shell observers after the shell joins the document. */

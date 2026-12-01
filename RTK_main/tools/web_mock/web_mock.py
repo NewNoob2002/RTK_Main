@@ -47,11 +47,13 @@ WS_ERRORS = (
     "busy", "unsupported", "failed", "timeout",
 )
 GNSS_FIX = {
+    "none": ("none", None),
     "nofix": ("none", None),
     "single": ("single", 2200),
     "float": ("float", 180),
     "fixed": ("fixed", 12),
 }
+TELEMETRY_SCENARIOS = {*GNSS_FIX, "reconnect"}
 INVALID_GNSS_TEXT = {
     "model": "<script>document.body.hidden=true</script>",
     "fw": '<img src=x onerror="this.hidden=true">',
@@ -79,6 +81,7 @@ TABLE_SCENARIOS = {
 }
 SCENARIOS = {
     "normal": "沿用默认模拟行为。",
+    "none": "GNSS 无定位，遥测发送空卫星表与无定位解。",
     "nofix": "GNSS 无定位，省略 hacc_mm。",
     "single": "GNSS 单点定位。",
     "float": "GNSS RTK 浮点解。",
@@ -279,6 +282,8 @@ class MockState:
             "factory.sn": {"min": 1, "max": 16},
             "corr.links": ["bt", "cell"] if self.cellular else ["bt"],
         }
+        if self.scenario in TELEMETRY_SCENARIOS:
+            result["tele"] = ["sats", "pos"]
         if self.gnss_none:
             return result
         result.update({
@@ -397,6 +402,50 @@ class MockState:
                 cli.close()
             except OSError:
                 pass
+
+
+def _mock_satellites() -> tuple[str, int]:
+    """构造 30 颗混合星座卫星，含未跟踪和位置未知的卫星。"""
+    packed = bytearray()
+    used_count = 0
+    counts = (8, 5, 5, 8, 2, 1, 1)
+    for system, count in enumerate(counts):
+        for index in range(count):
+            row = len(packed) // 6
+            prn = (3, 5, 7, 12, 193, 1, 120)[system] + index * 2
+            elev = 7 + row * 29 % 78
+            az = (19 + row * 137) % 360
+            cn0 = 0 if row in (7, 17, 26, 29) else 21 + row * 17 % 30
+            used = cn0 > 0 and row not in (3, 8, 13, 18)
+            if row in (11, 27):
+                elev = az = 0
+            used_count += used
+            packed.extend((system | (0x80 if used else 0), prn, elev, az >> 8, az & 255, cn0))
+    return packed.hex(), used_count
+
+
+MOCK_SAT_DATA, MOCK_SATS_USED = _mock_satellites()
+
+
+def telemetry_frames(scenario: str, tick: int, gnss_none: bool) -> tuple[dict, dict]:
+    """按秒生成可复现的卫星快照与毫米级缓慢漂移的定位解。"""
+    fix, hacc = GNSS_FIX.get(scenario, GNSS_FIX["fixed"])
+    if gnss_none or fix == "none":
+        return {"t": "sats", "n": 0, "d": ""}, {"t": "pos", "fix": "none"}
+    sats = {"t": "sats", "age_ms": 90, "n": len(MOCK_SAT_DATA) // 12, "d": MOCK_SAT_DATA}
+    drift = 60 - abs(tick % 120 - 60)
+    lat = 234567891 + 13 * drift
+    lon = 123456789 + 19 * drift
+    seconds = (8 * 3600 + 12 * 60 + 32 + tick) % 86400
+    utc = f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}.200"
+    pos = {
+        "t": "pos", "fix": fix, "age_ms": 180, "lat": f"31.{lat:09}", "lon": f"121.{lon:09}",
+        "alt_mm": 12345 + drift, "geoid_mm": -9876, "sats": MOCK_SATS_USED,
+        "hdop": 72 + tick % 5, "pdop": 130 + tick % 7, "vdop": 110 + tick % 4,
+        "diff_age_ds": 12, "station": 1234, "hacc_mm": hacc + tick % 8,
+        "speed_mmps": 5, "course_cdeg": 12345, "utc": utc,
+    }
+    return sats, pos
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -852,6 +901,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         sock: socket.socket = self.connection
         send_lock = threading.Lock()
         stop_ev = threading.Event()
+        tele_on = threading.Event()
         unlocked = False
         t_thread: threading.Thread | None = None
 
@@ -948,6 +998,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         if push_cfg is not None:
                             ws_send_json(sock, send_lock, push_cfg)
                         self._send_status(sock, send_lock, tick, include_bt=bt_wl)
+                        with send_lock:
+                            if tele_on.is_set():
+                                for frame in telemetry_frames(scenario, tick, self.state.gnss_none):
+                                    ws_write_frame(sock, 0x1, ws_json_payload(frame))
                         tick += 1
                         next_tick = now + 1.0
                     except OSError:
@@ -983,7 +1037,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
                 try:
                     unlocked, should_close = self._on_text(
-                        sock, send_lock, payload, unlocked, stop_ev, cfg_ver_box
+                        sock, send_lock, payload, unlocked, stop_ev, tele_on, cfg_ver_box
                     )
                 except OSError:
                     break
@@ -1071,6 +1125,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             if self.state.scenario in GNSS_FIX:
                 fix, hacc = GNSS_FIX[self.state.scenario]
                 gnss_obj["fix"] = fix
+                if self.state.scenario in ("fixed", "none"):
+                    gnss_obj["sats"] = MOCK_SATS_USED if fix == "fixed" else 0
                 if hacc is None:
                     del gnss_obj["hacc_mm"]
                 else:
@@ -1121,6 +1177,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         payload: bytes,
         unlocked: bool,
         stop_ev: threading.Event,
+        tele_on: threading.Event,
         cfg_ver_box: list[int] | None = None,
     ) -> tuple[bool, bool]:
         try:
@@ -1181,6 +1238,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "busy"}
                 elif self.state.force_err is not None:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
+                elif name in ("tele.on", "tele.off") and self.state.scenario in TELEMETRY_SCENARIOS:
+                    ack_msg = {"t": "ack", "id": rid, "ok": True}
                 elif name == "gnss.catalog":
                     ack_msg = self.state.output_catalog(rid)
                 elif name == "diag":
@@ -1240,7 +1299,13 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         should_close = True
                 else:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "unsupported"}
-            ws_send_json(sock, send_lock, ack_msg)
+            with send_lock:
+                if ack_msg.get("ok"):
+                    if name == "tele.on":
+                        tele_on.set()
+                    elif name == "tele.off":
+                        tele_on.clear()
+                ws_write_frame(sock, 0x1, ws_json_payload(ack_msg))
             if bye_msg is not None:
                 ws_send_json(sock, send_lock, bye_msg)
             return unlocked, should_close
@@ -1607,6 +1672,52 @@ def run_scenario_selftest(ui_dir: pathlib.Path) -> None:
     print(f"SELFTEST PASS: {len(tested)} scenarios and gzip index")
 
 
+def check_telemetry(client: _WsClient, port: int, scenario: str) -> None:
+    """验证订阅隔离、幂等 ACK、退订和确定性负载。"""
+    def next_frame(peer: _WsClient) -> dict:
+        opcode, payload = peer.recv_next()
+        assert opcode == 0x1
+        return json.loads(payload)
+
+    assert next_frame(client)["t"] == "status"  # 第 1 秒未订阅。
+    assert next_frame(client)["t"] == "status"  # 第 2 秒仍无遥测。
+    for rid in (1, 2):
+        client.send_json({"t": "cmd", "id": rid, "name": "tele.on"})
+        assert next_frame(client) == {"t": "ack", "id": rid, "ok": True}
+    samples = []
+    with closing(_WsClient("127.0.0.1", port)) as peer:
+        assert peer.recv_until("hello")["caps"]["tele"] == ["sats", "pos"]
+        assert next_frame(peer)["t"] == "config"
+        assert next_frame(peer)["t"] == "status"
+        for _ in range(2):
+            assert next_frame(client)["t"] == "status"
+            sats, pos = next_frame(client), next_frame(client)
+            samples.append(pos)
+            assert len(ws_json_payload(sats)) < 830 and len(ws_json_payload(pos)) < 1024
+            if scenario == "none":
+                assert sats == {"t": "sats", "n": 0, "d": ""}
+                assert pos == {"t": "pos", "fix": "none"}
+            else:
+                assert sats["t"] == "sats" and sats["n"] == 30
+                raw = bytes.fromhex(sats["d"])
+                assert len(raw) == sats["n"] * 6
+                assert len({flags & 15 for flags in raw[0::6]}) >= 4
+                assert 0 < raw[5::6].count(0) < 30
+                assert sum(raw[i+2:i+5] == bytes(3) for i in range(0, len(raw), 6)) == 2
+                assert 0 < sum(bool(flags & 128) for flags in raw[0::6]) == pos["sats"] < 30
+                assert pos["t"] == "pos" and pos["fix"] == "fixed"
+        assert next_frame(peer)["t"] == "status"
+        assert next_frame(peer)["t"] == "status"
+    if scenario == "fixed":
+        first, second = samples
+        assert second["alt_mm"] - first["alt_mm"] == 1
+        assert 0 < float(second["lat"]) - float(first["lat"]) < 0.00000002
+    client.send_json({"t": "cmd", "id": 3, "name": "tele.off"})
+    assert next_frame(client) == {"t": "ack", "id": 3, "ok": True}
+    assert next_frame(client)["t"] == "status"
+    assert next_frame(client)["t"] == "status"
+
+
 def check_scenario(
     scenario: str, port: int, packed_page: bytes, timed_delay: float, *, gnss_none: bool,
 ) -> None:
@@ -1693,6 +1804,7 @@ def check_scenario(
             assert client.recv_until("ack") == expected, (scenario, expected)
 
         if scenario == "normal":
+            assert "tele" not in hello["caps"]
             assert status["gnss"]["fix"] == "fixed" and "cellular" not in status
             code, headers, data = http_request("GET", "/")
             assert code == 200 and data == packed_page
@@ -1735,13 +1847,16 @@ def check_scenario(
             assert client.recv_until("config")["net.enable"] is True
             assert client.recv_until("status")["cellular"]["enable_pending"] is True
         elif scenario in GNSS_FIX:
-            fixes = {"nofix": "none", "single": "single", "float": "float", "fixed": "fixed"}
             gnss = status["gnss"]
-            assert gnss["fix"] == fixes[scenario]
-            if scenario == "nofix":
+            assert gnss["fix"] == GNSS_FIX[scenario][0]
+            if scenario in ("none", "nofix"):
                 assert "hacc_mm" not in gnss
             else:
                 assert isinstance(gnss["hacc_mm"], int) and gnss["hacc_mm"] > 0
+            if scenario in ("none", "fixed"):
+                assert hello["caps"]["tele"] == ["sats", "pos"]
+                check_telemetry(client, port, scenario)
+            elif scenario != "nofix":
                 assert client.recv_until("status")["gnss"]["hacc_mm"] == gnss["hacc_mm"]
         elif scenario == "gnss-fail":
             assert status["gnss"] == {"state": "failed"}

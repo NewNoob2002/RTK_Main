@@ -2,7 +2,22 @@
 
 基线为 `c3bb3c37ba1ef2023891b2ea7b3a57514506f266`。AVAILABLE 表示已通过 WS 发送，DERIVABLE 表示现有固件已有对应值或足够的原始状态，REQUIRES BACKEND 表示要增加解析、采样或计数，UNSUPPORTED 表示当前硬件或模式没有相应数据源。可用性受板型、接收机、输出设置和定位状态限制。
 
-## 字段、来源与编码量
+## WV2-P5 遥测契约与网页可用性
+
+| 视图 | 字段 | P5 分类 | 来源与显示规则 |
+| --- | --- | --- | --- |
+| 卫星天空图与表格 | 星座、PRN、仰角、方位、Used | AVAILABLE（P5 固件） | `sats` 整表替换，星座和 PRN 共同标识卫星。仰角与方位同为 0 时位置未知，仍保留表格行。 |
+| 卫星信号强度 | C/N₀、跟踪数、参与解算数、在视数 | AVAILABLE（P5 固件） | C/N₀ 为 dB-Hz，0 表示未跟踪。参与解算来自 Used 标志，在视数为表内卫星数。筛选后按选中星座计数。 |
+| 卫星信号强度 | 频点 / Signal ID 过滤 | REQUIRES BACKEND | GSV 当前按星座和 PRN 汇总，固件须保留并传输每颗卫星的逐频点数据。 |
+| 定位与 ENU | 经纬度、MSL、geoid、椭球高 | AVAILABLE（P5 固件） | `pos.lat/lon` 为九位小数的十进制度；`alt_mm/geoid_mm` 为毫米，网页将两者相加得到椭球高。ENU 原点使用历史中首个具有完整坐标的有效定位。 |
+| 定位质量与历史 | HACC、HDOP、PDOP、VDOP、参与卫星数 | AVAILABLE（P5 固件） | HACC 为毫米，DOP 为 ×100，卫星数取 `pos.sats`。趋势按浏览器收到样本的单调时间绘制。 |
+| 定位质量 | VACC | REQUIRES BACKEND | 设备缺少可靠的垂向精度来源，页面显示 Unavailable。 |
+| 定位详情 | UTC、差分龄期、基站 ID、速度、航向 | AVAILABLE（P5 固件） | UTC 为 `hh:mm:ss.sss`；各可选量缺省时显示 Unavailable。差分龄期来自定位解。 |
+| 快照元数据 | `age_ms` | AVAILABLE（P5 固件） | 表或定位解的设备侧龄期，收包时校验。历史趋势使用浏览器取样时间。 |
+
+WS v1 通过 `hello.caps.tele` 广告 `sats` 和 `pos`，订阅成功后以约 1 Hz 发送。卫星帧每星 6 字节，以小写十六进制编码，最多 63 行、每帧小于 830 B。定位独立成帧，两帧均受 1024 B 上限约束。协议细节见 [WV2-P5 任务卡 §2](../tasks/WV2-P5-telemetry.md)。
+
+## P0b 归档字段、来源与编码量
 
 字节为紧凑 ASCII JSON 上界。卫星列为 63 行的该列数字加分隔符预算，行括号与帧头计入分页实算。其余字段为含字段名及一个逗号的增量。
 
@@ -44,7 +59,7 @@
 | 电池 | USB 在位 / 来源 | DERIVABLE | `PowerSnapshot.usbPresent/usbSource`；板型与电源探测决定有效性。 `main/def/SystemDef.hpp:84–93` | ≤8 / ≤15 |
 | 电池 | 电流 / 温度 / 循环数 / SoH | UNSUPPORTED | 当前快照与 ADC、充电探测路径无这些计量数据。 `main/def/SystemDef.hpp:84–108`，`docs/reports/B3-charger-usb-battery.md:5–30` | — |
 
-## v1 增量帧草案
+## P0b 归档增量帧草案
 
 卫星分页每轮读取一次 `data.gnssSats`，各页使用同一 `seq`，`page` 从 0 开始。每页至多 32 行，同一序号收齐时整体替换，遇到更新序号或超时丢弃未完成组，空快照发一页空数组。以系统与 SVID 标识同一星。星座整数固定在线上映射，发送沿用控制帧槽位保留策略。满表 63 星按所示整数宽度为 791 + 769 = 1,560 B，两帧分别余 233 与 255 B；单帧 63 行需 1,473 B。
 

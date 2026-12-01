@@ -53,16 +53,25 @@ export interface Catalog {
     readonly model?: string;
     readonly ignored?: number;
 }
-export type SatelliteRow = readonly [system: number, svid: number, elevation: number, azimuth: number, cn0: number, used: number];
-export interface SatellitePage {
-    readonly t: "sat";
-    readonly seq: number;
-    readonly page: number;
-    readonly pages: number;
-    readonly count?: number;
-    readonly age_ms?: number;
-    readonly rows: readonly SatelliteRow[];
+export interface Satellite {
+    readonly system: number;
+    readonly prn: number;
+    readonly elevation: number;
+    readonly azimuth: number;
+    readonly cn0: number;
+    readonly used: boolean;
 }
+export interface Sats {
+    readonly t: "sats";
+    readonly age_ms?: number;
+    readonly rows: readonly Satellite[];
+}
+const FIX_TYPES = ["none", "single", "dgps", "float", "fixed"] as const;
+type FixType = typeof FIX_TYPES[number];
+export type Pos = Readonly<{ t: "pos"; fix: FixType }> &
+    Readonly<Partial<Record<"lat" | "lon" | "utc", string>>> &
+    Readonly<Partial<Record<"age_ms" | "alt_mm" | "geoid_mm" | "sats" | "hdop" | "pdop" | "vdop" |
+        "diff_age_ds" | "station" | "hacc_mm" | "speed_mmps" | "course_cdeg", number>>>;
 
 type Counts = Readonly<Record<string, number>>;
 export type Reply =
@@ -72,7 +81,7 @@ export type Reply =
         readonly arena?: Readonly<Record<string, number | Counts>>; readonly truncated?: boolean }
     | { readonly t: "diag.tasks"; readonly id: number; readonly task_count?: number;
         readonly tasks?: Readonly<Record<string, Counts>> };
-export type Frame = Hello | Reply | SatellitePage
+export type Frame = Hello | Reply | Sats | Pos
     | { readonly t: "caps"; readonly cellular: boolean; readonly caps: Caps }
     | { readonly t: "config"; readonly values: Values }
     | { readonly t: "status"; readonly groups: StatusGroups }
@@ -135,6 +144,85 @@ function fields<T extends Readers>(object: Record<string, unknown>, readers: T):
         if (value !== undefined) result[key] = value;
     }
     return result as { readonly [K in keyof T]?: Exclude<ReturnType<T[K]>, undefined> };
+}
+
+/** Tests a single telemetry stream advertised in hello.caps. */
+export function hasTelemetry(caps: Caps | undefined, stream: "sats" | "pos"): boolean {
+    const tele = caps?.tele;
+    return Array.isArray(tele) && tele.includes(stream);
+}
+
+/** Decodes a complete packed satellite snapshot atomically. */
+function readSats(object: Record<string, unknown>): Sats | undefined {
+    const { n, d, age_ms } = object;
+    const count = uintValue(n);
+    const age = uintValue(age_ms);
+    if (count === undefined || count > 63 || typeof d !== "string" || d.length !== count * 12 ||
+        /[^0-9a-f]/.test(d) || ((count > 0 || age_ms !== undefined) && (age === undefined || age > 2147483647))) {
+        return undefined;
+    }
+    const rows: Satellite[] = [];
+    const bytes = d.match(/../g)?.map((pair) => parseInt(pair, 16)) ?? [];
+    for (let offset = 0; offset < bytes.length; offset += 6) {
+        const flags = bytes[offset]!;
+        const prn = bytes[offset + 1]!;
+        const elevByte = bytes[offset + 2]!;
+        const elevation = elevByte < 128 ? elevByte : elevByte - 256;
+        const azimuth = bytes[offset + 3]! * 256 + bytes[offset + 4]!;
+        const cn0 = bytes[offset + 5]!;
+        const system = flags & 15;
+        if (system > 7 || (flags & 112) !== 0 || elevation < -90 || elevation > 90 || azimuth > 359) return undefined;
+        rows.push({ system, prn, elevation, azimuth, cn0, used: (flags & 128) !== 0 });
+    }
+    return { t: "sats", rows, ...(age !== undefined && { age_ms: age }) };
+}
+
+/** Preserves the wire precision of a bounded decimal-degree coordinate. */
+function coordinate(value: unknown, limit: number): string | undefined {
+    return typeof value === "string" && value.trim() === value && /^-?\d{1,3}\.\d{9}$/.test(value) &&
+        Math.abs(Number(value)) <= limit
+        ? value : undefined;
+}
+
+/** Narrows an unsigned integer to the field range and excludes unknown sentinels. */
+function bounded(value: unknown, max: number): number | undefined {
+    const number = uintValue(value);
+    return number !== undefined && number <= max ? number : undefined;
+}
+
+const POSITION_FIELDS = {
+    age_ms: uintValue,
+    lat: (value: unknown) => coordinate(value, 90),
+    lon: (value: unknown) => coordinate(value, 180),
+    alt_mm: intValue, geoid_mm: intValue,
+    sats: (value: unknown) => bounded(value, 255),
+    hdop: u16Known, pdop: u16Known, vdop: u16Known, diff_age_ds: u16Known, station: u16Known,
+    hacc_mm: (value: unknown) => bounded(value, 4294967294),
+    speed_mmps: uintValue,
+    course_cdeg: (value: unknown) => bounded(value, 35999),
+    utc: (value: unknown) => typeof value === "string" && value.length === 12 &&
+        /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}$/.test(value)
+        ? value : undefined,
+};
+
+function u16Known(value: unknown): number | undefined {
+    return bounded(value, 65534);
+}
+
+/** Treats an invalid supplied position field as a malformed snapshot. */
+function readPos(object: Record<string, unknown>): Pos | undefined {
+    const fix = FIX_TYPES.find((type) => type === object.fix);
+    if (!fix) return undefined;
+    const pos: Record<string, string | number> = {};
+    for (const [key, read] of Object.entries(POSITION_FIELDS)) {
+        if (object[key] === undefined) continue;
+        const value = read(object[key]);
+        if (value === undefined) return undefined;
+        pos[key] = value;
+    }
+    if (fix === "none" && ["lat", "lon", "alt_mm", "geoid_mm", "hacc_mm", "speed_mmps", "course_cdeg"]
+        .some((key) => pos[key] !== undefined)) return undefined;
+    return { t: "pos", fix, ...pos };
 }
 
 /** Decodes a single payload and reports invalid frames and bounded truncations. */
@@ -281,20 +369,6 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         return object && map(object, 16, intValue);
     }
 
-    /** Reads the page shape reserved for the additive P5a protocol. */
-    function sat(object: Record<string, unknown>): SatellitePage | undefined {
-        const { seq, page, pages } = fields(object, { seq: intValue, page: intValue, pages: intValue });
-        const rows = limit(object.rows, 32);
-        if (seq === undefined || page === undefined || pages === undefined || !rows ||
-            seq < 0 || page < 0 || page >= pages) return undefined;
-        return {
-            t: "sat", seq, page, pages,
-            rows: rows.map((value) => tuple(value, 6) as SatelliteRow | undefined)
-                .filter((entry) => entry !== undefined),
-            ...fields(object, { count: intValue, age_ms: intValue }),
-        };
-    }
-
     /** Dispatches a validated root object to its frame reader. */
     function frame(object: Record<string, unknown>): Frame | undefined {
         const t = object.t;
@@ -312,7 +386,8 @@ export function decodeFrame(raw: unknown): DecodedFrame {
             case "config": return { t, values: config(object) };
             case "status": return { t, groups: status(object) };
             case "bye": return { t, ...fields(object, { reason: stringValue }) };
-            case "sat": return sat(object);
+            case "sats": return readSats(object);
+            case "pos": return readPos(object);
             case "ack":
             case "diag":
             case "diag.tasks": {
@@ -347,7 +422,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
     const object = objectValue(parsed);
     if (!object || typeof object.t !== "string") return { dropped: 1, truncated };
     // 未知帧留给未来协议扩展，诊断统计只记录无效的已知帧。
-    const known = ["hello", "caps", "config", "status", "bye", "ack", "diag", "diag.tasks", "sat"];
+    const known = ["hello", "caps", "config", "status", "bye", "ack", "diag", "diag.tasks", "sats", "pos"];
     const decoded = frame(object);
     return { frame: decoded, dropped: !decoded && known.includes(object.t) ? 1 : 0, truncated };
 }

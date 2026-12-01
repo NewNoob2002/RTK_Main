@@ -2,6 +2,7 @@
 import type { GalleryKey, MessageKey } from "./en";
 import { zhA } from "./zh-a";
 import { zhB } from "./zh-b";
+import { zhTelemetry } from "./zh-telemetry";
 
 export const zh = {
     title: "SingularXYZ RTK",
@@ -55,7 +56,6 @@ export const zh = {
     resetCards: "重置卡片布局",
     cardsReset: "已重置卡片布局",
     preferences: "显示偏好",
-    comingSoon: "将在后续阶段提供",
     unsupported: "此设备不支持此页面",
     unsupportedHelp: "请选择导航中可用的页面。",
     positioning: "定位解",
@@ -71,7 +71,6 @@ export const zh = {
     satsShort: "卫星",
     hacc: "水平精度 (估)",
     haccShort: "水平",
-    estimate: "接收机估计值",
     observedRate: "更新率",
     corrections: "差分链路",
     configureCorrection: "配置差分源 →",
@@ -112,6 +111,7 @@ export const zh = {
     noData: "暂无数据",
     ...zhA,
     ...zhB,
+    ...zhTelemetry,
 } satisfies Record<MessageKey, string>;
 
 export const zhGallery = {

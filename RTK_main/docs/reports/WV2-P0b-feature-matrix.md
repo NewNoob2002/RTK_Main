@@ -133,6 +133,15 @@ OTA 接口及失败见 `main/modules/web/WebOta.cpp:476–591`、`main/modules/w
 | 4G/NTRIP | 可查看前端从 caps 控制卡片的行为；默认 mock 隐藏这张卡。 `tools/web_mock/web_mock.py:144–185,901–926,949–1089`，`app.js:659–666` | 未模拟蜂窝 caps/config/status、运行时启停/Ready 持久化、APN 重拨部分成功、source table 并发/空表/失败/重开链路、RTCM 仲裁。 |
 | OTA | Mock 头/长度/大小、错误注入、慢传/断线、busy、模拟重启与切槽；Node DOM 夹具验证非法头、UTF-8、守卫、进度和各种错误、回滚交互。 `tools/web_mock/web_mock.py:497–684,1515–1864`，`tools/web_mock/e2e_ota_ui.mjs:514` 起 | 实际 flash、分区可启动性、完整 SDK 镜像验证、bootloader 30 s 确认、掉电与回滚。Node DOM 夹具提供逻辑覆盖，真实浏览器测量见基线报告。 |
 
+## WV2-P5b 卫星与定位
+
+| 页面 | WebSocket | 页面行为 | 可用性 |
+| --- | --- | --- | --- |
+| Satellites（FM-11） | `hello.caps.tele`、`tele.on/off`、`sats` | 显示在视、跟踪和参与解算数量；天空图、C/N₀、星座筛选及逐星详情来自同一卫星快照。 | 需要固件提供 `sats`。逐频点筛选为 REQUIRES BACKEND。 |
+| Position（FM-10 / FM-12） | `hello.caps.tele`、`tele.on/off`、`pos` | 显示定位解、九位小数经纬度、两种高度、精度、DOP、差分及运动信息。本地保存最多 120 个样本用于趋势及 ENU。 | 需要固件提供 `pos`。缺字段显示 Unavailable，VACC 为 REQUIRES BACKEND。 |
+
+两页位于 Monitor 组，手机从 More 进入。两页共享一个连接级订阅，离开后退订，断开时清除快照和历史。Mock 的 `fixed`、`none` 场景有明确遥测能力，`normal` 可用于旧固件兼容性验证。详见 [遥测矩阵](WV2-P0b-telemetry-matrix.md)。
+
 ## 命令与结果
 
 | 结果 | 命令与证据 |

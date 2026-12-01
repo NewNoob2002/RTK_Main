@@ -208,7 +208,8 @@ export class Transport {
             case "ack":
             case "diag":
             case "diag.tasks": this.requests.receive(frame); break;
-            case "sat": break; // P5a 启用订阅和分页组装后接入遥测切片。
+            case "sats":
+            case "pos": this.store.applyTelemetry(frame); break;
         }
     }
 }

@@ -1,5 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { en, type MessageKey } from "./src/i18n/en";
+import { zh } from "./src/i18n/zh";
 
 const target = ["es2017", "safari12", "chrome61", "firefox60"];
 const mock = "http://127.0.0.1:8080";
@@ -21,12 +23,17 @@ export default defineConfig(({ command, mode }) => {
         }] : [],
         cacheDir: fileURLToPath(new URL("../../../builds/web-cache", import.meta.url)),
         base: "./",
+        // Unicode 转义共享前缀，缩小内嵌双语词典的 gzip 体积。
+        esbuild: { charset: "ascii" },
         server: {
             host: "127.0.0.1",
             proxy: { "/ws": { target: mock, ws: true }, "/ota": mock },
         },
         preview: { host: "127.0.0.1", proxy: { "/ws": { target: previewMock, ws: true }, "/ota": previewMock } },
-        define: gallery ? { "import.meta.env.DEV": "true" } : undefined,
+        define: gallery ? { "import.meta.env.DEV": "true" } : command === "build" ? {
+            RTK_INLINE_ZH: "true",
+            RTK_ZH_VALUES: JSON.stringify((Object.keys(en) as MessageKey[]).map((key) => zh[key]).join("\0")),
+        } : undefined,
         build: {
             target,
             cssTarget: target,
