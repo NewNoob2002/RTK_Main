@@ -13,6 +13,7 @@ import { h } from "../ui/dom";
 import type { PageContext } from "./context";
 import { deviceReady, readouts } from "./system";
 
+const CONFIRM_MS = 3000;
 const OTA_ERRORS = {
     busy: "fwBusy", state: "fwStateError", length: "fwLength", too_large: "fwLarge",
     bad_image: "fwBadFile", validate: "fwValidate", timeout: "fwTimeout", aborted: "fwAborted",
@@ -39,7 +40,7 @@ function size(bytes: number): string {
 /** Mounts firmware information, local preflight and the exclusive OTA controls. */
 export function firmware(ctx: PageContext) {
     const { lang, scope, store, http, announce, transport } = ctx;
-    const op = firmwareOperation(store, http, () => transport.leave());
+    const op = firmwareOperation(store, http, transport);
     let priorBoot = bootTarget();
     let info: OtaInfo | undefined;
     let readingInfo = false;
@@ -47,6 +48,7 @@ export function firmware(ctx: PageContext) {
     let disposed = false;
     let reader: FileReader | undefined;
     let awaiting: { session: ReturnType<typeof store.get<"hello">>; expires: number } | undefined;
+    let confirmTimer: number | undefined;
     let selected: { file: File; version: string } | undefined;
     let localState: MessageKey = "fwIdle";
     let localError: MessageKey | undefined;
@@ -58,6 +60,7 @@ export function firmware(ctx: PageContext) {
     const fields = readouts([t(lang, "fwRunning"), t(lang, "fwPartition"), t(lang, "fwImageState"),
         t(lang, "fwOther"), t(lang, "fwMax")]);
     const loading = loadingState({ lang, description: t(lang, "fwInfo") });
+    const unavailable = h("p", { text: t(lang, "unavailable"), attrs: { class: "muted" } });
     const errors = errorState({ lang, description: "", retry: () => { void refreshInfo(); } });
     const refresh = button({ label: t(lang, "retry"), onClick: () => { void refreshInfo(); } });
     const loadCode = errors.el.querySelector("p")!;
@@ -78,7 +81,7 @@ export function firmware(ctx: PageContext) {
         cancel: t(lang, "cancel"), confirm: t(lang, "confirm"), danger: true, onConfirm: () => start(false) });
     const controls = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [fileLabel, upload.el, rollback.el]);
     const panels = [
-        card({ title: t(lang, "fwInfo"), actions: refresh.el, body: h("div", {}, [loading.el, errors.el, fields.el]),
+        card({ title: t(lang, "fwInfo"), actions: refresh.el, body: h("div", {}, [loading.el, errors.el, unavailable, fields.el]),
             memory: { store, id: "firmware-info" } }),
         card({ title: t(lang, "fwUpdate"), status: status.el, body: h("div", { attrs: { class: "page-stack" } },
             [controls, fileSummary, warning.el, meter.el, result.el]),
@@ -90,12 +93,16 @@ export function firmware(ctx: PageContext) {
     scope.add(() => {
         disposed = true;
         reader?.abort();
+        disarm();
+        // 上传操作跨页面保留，由 FirmwareOperation 在终态时 resume()；视图卸载不得提前恢复重连。
         if (retryTimer !== undefined) ctx.clock.clear(retryTimer);
     });
 
     /** Disarms both dangerous actions after the original session or file changes. */
     function disarm(): void {
         awaiting = undefined;
+        if (confirmTimer !== undefined) ctx.clock.clear(confirmTimer);
+        confirmTimer = undefined;
         uploadDialog.close();
         rollbackDialog.close();
     }
@@ -103,10 +110,12 @@ export function firmware(ctx: PageContext) {
     /** Preserves the V1 three-second confirmation window. */
     function arm(open: () => void): void {
         if (locked() || transport.requests.busy) return;
-        awaiting = { session: store.get("hello"), expires: Date.now() + 3000 };
+        disarm();
+        const confirmation = { session: store.get("hello"), expires: performance.now() + CONFIRM_MS };
+        awaiting = confirmation;
         open();
-        scope.delay(ctx.clock, 3000, () => {
-            if (awaiting && Date.now() >= awaiting.expires) disarm();
+        confirmTimer = ctx.clock.set(CONFIRM_MS, () => {
+            if (awaiting === confirmation) disarm();
         });
     }
 
@@ -119,7 +128,7 @@ export function firmware(ctx: PageContext) {
     function start(isUpload: boolean): void {
         const confirmed = awaiting;
         disarm();
-        if (!confirmed || confirmed.session !== store.get("hello") || Date.now() > confirmed.expires ||
+        if (!confirmed || confirmed.session !== store.get("hello") || performance.now() >= confirmed.expires ||
             locked() || !info || transport.requests.busy) return;
         if (isUpload && info.state === "pending_verify") return;
         const version = isUpload ? selected?.version : info.other;
@@ -173,7 +182,10 @@ export function firmware(ctx: PageContext) {
         selected = undefined;
         localError = undefined;
         localState = "fwIdle";
-        if (clearResult) showFlight = false;
+        if (clearResult) {
+            showFlight = false;
+            priorBoot = undefined;
+        }
         const file = picker.files?.[0];
         const snapshot = info;
         if (snapshot && file) {
@@ -185,8 +197,10 @@ export function firmware(ctx: PageContext) {
                 reader = undefined;
                 const checked = current.result instanceof ArrayBuffer
                     ? checkImage(snapshot, file.size, current.result) : "fwReadError";
-                if (typeof checked === "string") localError = checked;
-                else selected = { file, version: checked.version };
+                if (typeof checked === "string") {
+                    localError = checked;
+                    announce(t(lang, checked));
+                } else selected = { file, version: checked.version };
                 render();
             };
             current.readAsArrayBuffer(file.slice(0, OTA_HEADER_BYTES));
@@ -200,8 +214,9 @@ export function firmware(ctx: PageContext) {
         if (flight !== lastFlight) showFlight = true;
         const changedStage = lastFlight.stage !== flight.stage;
         lastFlight = flight;
-        loading.el.hidden = !readingInfo;
-        errors.el.hidden = readingInfo || !loadError;
+        loading.el.hidden = !readingInfo && (Boolean(info) || store.get("conn").state !== "connecting");
+        errors.el.hidden = !loading.el.hidden || !loadError;
+        unavailable.hidden = Boolean(info) || !loading.el.hidden || !errors.el.hidden;
         refresh.el.hidden = !info || !(info.busy || info.state === "pending_verify");
         refresh.el.disabled = !deviceReady(ctx);
         loadCode.textContent = loadError;
@@ -211,7 +226,7 @@ export function firmware(ctx: PageContext) {
         const boot = Boolean(priorBoot && info && store.get("conn").state === "online" &&
             bootConfirmed(priorBoot, info, store.get("hello")));
         const blocked = locked() || transport.requests.busy;
-        if (blocked) disarm();
+        if (blocked || (awaiting && awaiting.session !== store.get("hello"))) disarm();
         picker.disabled = !info || info.busy === true;
         const uploadBlocked = blocked || info?.state === "pending_verify";
         upload.update({ disabled: uploadBlocked || !selected });
@@ -249,8 +264,9 @@ export function firmware(ctx: PageContext) {
             if (!Object.prototype.hasOwnProperty.call(OTA_ERRORS, err) && httpStatus) title += " (HTTP " + httpStatus + ")";
         } else if (boot) phase = "fwBootConfirmed";
         if (!title && info?.busy) title = t(lang, "fwBusy");
+        if (!title && info?.state === "pending_verify") title = t(lang, "fwStateError");
         const failed = phase === "fwFailed";
-        status.update({ text: t(lang, phase), tone: failed ? "danger" : boot ? "primary" : "info" });
+        status.update({ text: t(lang, phase), tone: failed ? "danger" : phase === "fwBootConfirmed" ? "primary" : "info" });
         result.update({ title, description, tone: failed ? "danger" : "info" });
         result.el.hidden = !title;
         if (changedStage && (flight.stage === "accepted" || failed)) announce(title);
@@ -266,7 +282,7 @@ export function firmware(ctx: PageContext) {
         if (conn.state === "online" && store.get("op") === "idle") void refreshInfo();
         else render();
     }));
-    for (const slice of ["op", "pending"] as const) scope.add(store.subscribe(slice, render));
+    for (const slice of ["op", "pending", "hello"] as const) scope.add(store.subscribe(slice, render));
     render();
     if (store.get("conn").state === "online" && store.get("op") === "idle") void refreshInfo();
     return { el: h("div", { attrs: { class: "page-stack" } },

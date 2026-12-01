@@ -131,7 +131,7 @@ test("E-25 idle bye stays terminal across the next reconnect deadline", async ({
 });
 
 test("E-34 layout reset opens cards on remount; 50 route cycles retain no extra subscriptions", async ({ page }) => {
-    const gallery = "http://127.0.0.1:" + (process.env.WV2_GALLERY_PORT ?? "8792");
+    const gallery = "http://127.0.0.1:" + (process.env.WV2_GALLERY_PORT ?? "8788");
     await open(page, gallery, "firmware");
     const info = page.getByRole("button", { name: "Installed firmware" });
     await info.click();
@@ -178,3 +178,190 @@ for (const theme of ["light", "dark"] as const) {
         }
     });
 }
+
+test.describe("Factory operation boundaries", () => {
+    test.use({ scenarioArgs: ["--unlock-token", TOKEN] });
+
+    test("missing SN capability leaves factory reset available and card toggles usable offline", async ({ page, scenarioOrigin }) => {
+        let client: WebSocketRoute | undefined;
+        await page.routeWebSocket("**/ws", (socket) => {
+            client = socket;
+            const device = socket.connectToServer();
+            device.onMessage((raw) => {
+                if (typeof raw !== "string") { socket.send(raw); return; }
+                const frame = JSON.parse(raw);
+                if (frame.t === "hello") delete frame.caps["factory.sn"];
+                socket.send(JSON.stringify(frame));
+            });
+        });
+        await open(page, scenarioOrigin, "system/factory");
+        await unlock(page);
+        await expect(page.getByText("UNLOCKED", { exact: true })).toBeVisible();
+        await expect(page.getByText("Factory access ends when this session disconnects.")).toBeVisible();
+        await expect(page.getByText("Not supported", { exact: true })).toBeVisible();
+        await expect(page.getByLabel("Serial number", { exact: true })).toBeHidden();
+        await expect(page.getByRole("button", { name: "Factory reset" })).toBeEnabled();
+        await client!.close();
+        await expect(page.getByLabel("Factory unlock token")).toBeDisabled();
+        const toggle = page.getByRole("button", { name: "Factory access" });
+        await toggle.click();
+        await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    });
+
+    test("caps changes discard an invalid draft with visible feedback", async ({ page, scenarioOrigin }) => {
+        let client: WebSocketRoute | undefined;
+        await page.routeWebSocket("**/ws", (socket) => { client = socket; socket.connectToServer(); });
+        await open(page, scenarioOrigin, "system/factory");
+        await unlock(page);
+        const serial = page.getByLabel("Serial number", { exact: true });
+        await expect(serial).toHaveValue("P2A0001");
+        await serial.fill("VALID-BEFORE");
+        await expect(page.getByRole("button", { name: "Write serial number" })).toBeEnabled();
+        client!.send(JSON.stringify({ t: "caps", caps: { "factory.sn": { min: 1, max: 7 } } }));
+        await expect(serial).toHaveValue("P2A0001");
+        await expect(page.getByText("Device value or supported range changed during editing.")).toBeVisible();
+        await expect(page.getByRole("button", { name: "Write serial number" })).toBeDisabled();
+    });
+
+    test("SN rejection, unknown and mismatched readback stay in the SN area without locking it", async ({ page, scenarioOrigin }) => {
+        await page.clock.install();
+        let mode: "busy" | "unknown" | "readback" = "busy";
+        let writes = 0;
+        await page.routeWebSocket("**/ws", (socket) => {
+            const device = socket.connectToServer();
+            socket.onMessage((raw) => {
+                if (typeof raw !== "string") { device.send(raw); return; }
+                const frame = JSON.parse(raw);
+                if (frame.t !== "set" || frame.key !== "factory.sn") { device.send(raw); return; }
+                writes++;
+                if (mode === "busy") socket.send(JSON.stringify({ t: "ack", id: frame.id, ok: false, err: "busy" }));
+                if (mode === "readback") {
+                    socket.send(JSON.stringify({ t: "ack", id: frame.id, ok: true }));
+                    socket.send(JSON.stringify({ t: "config", "factory.sn": "P2A-NORMAL" }));
+                }
+            });
+        });
+        await open(page, scenarioOrigin, "system/factory");
+        await unlock(page);
+        await page.getByRole("button", { name: "Factory access" }).click();
+        const card = page.locator("[data-card=factory-maintenance]");
+        const serial = page.getByLabel("Serial number", { exact: true });
+        const write = page.getByRole("button", { name: "Write serial number" });
+        await serial.fill("P4A-TEST");
+        await write.click();
+        await expect(card.getByText("Save failed", { exact: true })).toBeVisible();
+        await expect(card.getByText(/\(busy\)/)).toBeVisible();
+        await expect(serial).toHaveValue("P4A-TEST");
+
+        mode = "unknown";
+        await write.click();
+        await expect(card.getByText("Saving", { exact: true })).toBeVisible();
+        await page.clock.runFor(3500);
+        await expect(card.getByText("Partially saved or outcome unknown", { exact: true })).toBeVisible();
+        await expect(card.getByRole("listitem")).toHaveText("Outcome unknown. Reconnect to synchronize.");
+        expect(writes).toBe(2);
+
+        mode = "readback";
+        await write.click();
+        await expect(card.getByText(/The device reported a different serial number/)).toBeVisible();
+        await expect(serial).toBeEditable();
+        await expect(serial).toHaveValue("P4A-TEST");
+        await expect(page.getByRole("button", { name: "Factory reset" })).toBeEnabled();
+        expect(writes).toBe(3);
+    });
+
+    test("factory reset failure and unknown stay beside reset without a serial save state", async ({ page, scenarioOrigin }) => {
+        await page.clock.install();
+        let resets = 0;
+        await page.routeWebSocket("**/ws", (socket) => {
+            const device = socket.connectToServer();
+            socket.onMessage((raw) => {
+                if (typeof raw !== "string") { device.send(raw); return; }
+                const frame = JSON.parse(raw);
+                if (frame.t !== "cmd" || frame.name !== "freset") { device.send(raw); return; }
+                if (++resets === 1) socket.send(JSON.stringify({ t: "ack", id: frame.id, ok: false, err: "busy" }));
+            });
+        });
+        await open(page, scenarioOrigin, "system/factory");
+        await unlock(page);
+        await page.getByRole("button", { name: "Factory access" }).click();
+        const reset = page.getByRole("button", { name: "Factory reset", exact: true });
+        const confirm = page.getByRole("dialog").getByRole("button", { name: "Confirm" });
+        const card = page.locator("[data-card=factory-maintenance]");
+        await reset.click();
+        await confirm.click();
+        await expect(card.getByText(/\(busy\)/)).toBeVisible();
+        await expect(card.locator(".save-state")).toBeHidden();
+        await page.getByLabel("Serial number", { exact: true }).fill("P4A-TEST");
+        await page.getByRole("button", { name: "Write serial number" }).click();
+        await expect(card.getByText("Saved", { exact: true })).toBeVisible();
+        await reset.click();
+        await confirm.click();
+        await page.clock.runFor(3500);
+        await expect(card.getByText("Outcome unknown. Reconnect to synchronize.", { exact: true })).toBeVisible();
+        await expect(card.locator(".save-state")).toBeHidden();
+        await expect(page.locator("#connection")).toHaveText("Connected");
+        expect(resets).toBe(2);
+    });
+
+    test("inflight exit and SN write both interlock Firmware until each ACK deadline", async ({ page, scenarioOrigin }) => {
+        await page.clock.install();
+        await page.routeWebSocket("**/ws", (socket) => {
+            const device = socket.connectToServer();
+            socket.onMessage((raw) => {
+                if (typeof raw !== "string") { device.send(raw); return; }
+                const frame = JSON.parse(raw);
+                if (frame.name !== "exit" && frame.key !== "factory.sn") device.send(raw);
+            });
+        });
+        await open(page, scenarioOrigin, "system");
+        await page.getByRole("button", { name: "Exit and return to Bluetooth" }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
+        const firmware = page.locator(".sidebar").getByRole("link", { name: "Firmware" });
+        const upload = page.getByRole("button", { name: "Upload and update" });
+        const assertInterlock = async () => {
+            await firmware.click();
+            const picker = page.getByLabel("Choose firmware file");
+            await expect(picker).toBeEnabled();
+            const bytes = Buffer.alloc(289);
+            bytes[0] = 0xe9;
+            bytes.writeUInt32LE(0xabcd5432, 32);
+            bytes.write("rtk_main", 80);
+            await picker.setInputFiles({ name: "p4a-interlock.bin", mimeType: "application/octet-stream", buffer: bytes });
+            await expect(page.getByText("Image header validated", { exact: true })).toBeVisible();
+            await expect(upload).toBeDisabled();
+            await page.clock.runFor(3500);
+            await expect(upload).toBeEnabled();
+            await expect(page.locator("#connection")).toHaveText("Connected");
+        };
+        await assertInterlock();
+        await page.locator(".sidebar").getByRole("link", { name: "System" }).click();
+        await page.getByRole("link", { name: "Factory", exact: true }).click();
+        await unlock(page);
+        await page.getByLabel("Serial number", { exact: true }).fill("P4A-TEST");
+        await page.getByRole("button", { name: "Write serial number" }).click();
+        await assertInterlock();
+    });
+
+    test("P4a unlocked Factory review screenshot", async ({ page, scenarioOrigin }) => {
+        mkdirSync(SCREENS, { recursive: true });
+        await page.addInitScript(() => localStorage.setItem("rtk.theme", "dark"));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open(page, scenarioOrigin, "system/factory");
+        await unlock(page);
+        await expect(page.getByText("UNLOCKED", { exact: true })).toBeVisible();
+        await expect(page.getByLabel("Serial number", { exact: true })).toHaveValue("P2A0001");
+        await page.locator("h1").focus();
+        await page.screenshot({ path: SCREENS + "factory-unlocked-dark-390x844.png", animations: "disabled" });
+    });
+});
+
+test("E-35 clears the retained SN from System on disconnect", async ({ page, scenarioOrigin }) => {
+    let client: WebSocketRoute | undefined;
+    await page.routeWebSocket("**/ws", (socket) => { client = socket; socket.connectToServer(); });
+    await open(page, scenarioOrigin, "system");
+    const serial = page.getByText("Serial number", { exact: true }).locator("..").locator("dd");
+    await expect(serial).toHaveText("P2A0001");
+    await client!.close();
+    await expect(serial).toHaveText("--");
+});

@@ -25,18 +25,18 @@ export function readouts(labels: readonly string[]) {
 }
 
 const WS_ERRORS = {
-    bad_value: "sysBadValue", locked: "facLockedHelp", busy: "fwBusy", unsupported: "notSupported",
+    bad_value: "sysBadValue", sn_readback: "facReadback", locked: "facLockedHelp", busy: "fwBusy", unsupported: "notSupported",
     timeout: "fwTimeout", disconnected: "offline", queue_full: "fwBusy",
 } satisfies Record<string, MessageKey>;
 
 /** Explains known, rejected and uncertain request results without replaying a command. */
-export function requestMessage(ctx: PageContext, result: RequestResult): string {
+export function requestMessage(lang: PageContext["lang"], result: RequestResult): string {
     if (result.kind === "ok") return "";
-    if (result.kind === "unknown") return t(ctx.lang, "sysUnknown");
-    if (!("err" in result)) return t(ctx.lang, "notRun");
+    if (result.kind === "unknown") return t(lang, "sysUnknown");
+    if (!("err" in result)) return t(lang, "notRun");
     const key = Object.prototype.hasOwnProperty.call(WS_ERRORS, result.err)
         ? WS_ERRORS[result.err as keyof typeof WS_ERRORS] : "sysRejected";
-    return t(ctx.lang, key) + " (" + result.err + ")";
+    return t(lang, key) + " (" + result.err + ")";
 }
 
 /** Locks dangerous submissions to the current connected and idle session. */
@@ -76,7 +76,7 @@ export function system(ctx: PageContext) {
         if (disposed) return;
         submitting = false;
         action.update({});
-        const message = requestMessage(ctx, reply);
+        const message = requestMessage(lang, reply);
         result.update({ title: message, tone: reply.kind === "unknown" ? "warn" : "danger" });
         result.el.hidden = !message;
         if (message) announce(message);
@@ -91,7 +91,7 @@ export function system(ctx: PageContext) {
     const controls = h("fieldset", { attrs: { class: "device-controls" } }, [action.el]);
     const panels = [
         card({ title: t(lang, "device"), icon: "monitor", body: data.el, memory: { store, id: "system-device" } }),
-        card({ title: t(lang, "preferences"), body: h("div", { attrs: { class: "preferences" } },
+        card({ title: t(lang, "preferences"), icon: "monitor", body: h("div", { attrs: { class: "preferences" } },
             [theme.el, language.el, reset.el, layoutResult]), memory: { store, id: "system-preferences" } }),
         card({ title: t(lang, "maintenance"), icon: "wrench", body: h("div", { attrs: { class: "page-stack" } }, [
             h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
@@ -106,7 +106,7 @@ export function system(ctx: PageContext) {
     /** Updates device fields and cancels a dialog when its session is unavailable. */
     function render(): void {
         const hello = store.get("hello");
-        const serial = store.get("config")["factory.sn"];
+        const serial = store.get("conn").state === "online" ? store.get("config")["factory.sn"] : undefined;
         data.update([hello?.board, hello?.fw, typeof serial === "string" ? serial : undefined, hello?.bt_name, hello?.console]);
         if (!deviceReady(ctx) || hello !== session) confirmation.close();
     }

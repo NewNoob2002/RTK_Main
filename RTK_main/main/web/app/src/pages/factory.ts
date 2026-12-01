@@ -21,11 +21,13 @@ export function factory(ctx: PageContext) {
     const { store, scope, lang, announce } = ctx;
     let disposed = false;
     let active: Request["t"] | undefined;
-    let outcome: RequestResult | undefined;
+    const outcomes: Partial<Record<Request["t"], RequestResult>> = {};
     let written: string | undefined;
     let session = store.get("hello");
     const access = badge({ text: "" });
-    const notice = alert({ title: "" });
+    const unlockNotice = alert({ title: "" });
+    const serialNotice = alert({ title: "" });
+    const resetNotice = alert({ title: "" });
     const saved = saveState({ lang, kind: "unsaved" });
     const confirmed = h("p", { attrs: { class: "muted" } });
     const changed = h("p", { text: t(lang, "facChanged"), attrs: { class: "muted" } });
@@ -50,15 +52,16 @@ export function factory(ctx: PageContext) {
     const reset = button({ label: t(lang, "facReset"), variant: "danger",
         onClick: () => { session = store.get("hello"); confirmation.open(); } });
 
-    const accessFields = h("div", { attrs: { class: "page-stack" } }, [
+    const accessFields = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [
         h("p", { text: t(lang, "facAccessHelp"), attrs: { class: "muted" } }), token.el, unlock.el,
     ]);
     const serialFields = h("div", { attrs: { class: "page-stack" } }, [serial.el, write.el]);
-    const controls = h("div", { attrs: { class: "page-stack" } },
-        [confirmed, serialFields, unavailable, changed, saved.el, reset.el]);
+    const accessActive = h("p", { text: t(lang, "facActiveHelp"), attrs: { class: "muted" } });
+    const controls = h("fieldset", { attrs: { class: "device-controls page-stack" } },
+        [confirmed, serialFields, unavailable, changed, saved.el, serialNotice.el, reset.el, resetNotice.el]);
     const panels = [
         card({ title: t(lang, "facAccess"), status: access.el, icon: "shield-check", body: h("div",
-            { attrs: { class: "page-stack" } }, [accessFields, notice.el]), memory: { store, id: "factory-access" } }),
+            { attrs: { class: "page-stack" } }, [accessFields, accessActive, unlockNotice.el]), memory: { store, id: "factory-access" } }),
         card({ title: t(lang, "maintenance"), body: controls,
         memory: { store, id: "factory-maintenance" } }),
     ];
@@ -75,8 +78,14 @@ export function factory(ctx: PageContext) {
 
     /** Applies only an acknowledged serial write confirmed by a device snapshot. */
     function confirmSerial(): void {
-        if (written !== undefined && written === currentSerial() && store.get("drafts")[SN]?.value === written) {
-            store.discardDraft(SN);
+        if (written === undefined) return;
+        const current = currentSerial();
+        if (current === written) {
+            written = undefined;
+            if (store.get("drafts")[SN]?.value === current) store.discardDraft(SN);
+        } else if (current !== undefined && !store.get("pending")[SN]) {
+            written = undefined;
+            outcomes.set = { kind: "error", err: "sn_readback" };
         }
     }
 
@@ -88,20 +97,20 @@ export function factory(ctx: PageContext) {
             settingError(store.get("caps"), undefined, SN, request.value))) return;
         const submittedTo = store.get("hello");
         active = request.t;
-        outcome = undefined;
-        written = undefined;
+        delete outcomes[request.t];
+        if (request.t === "cmd" && outcomes.set?.kind === "ok") delete outcomes.set;
         if (request.t === "unlock") tokenInput.value = "";
         render();
         const reply = await ctx.transport.requests.request(request);
         active = undefined;
-        outcome = reply;
+        outcomes[request.t] = reply;
         if (reply.kind === "ok" && request.t === "set" && submittedTo === store.get("hello")) {
             written = request.value;
             confirmSerial();
         }
         if (disposed) return;
         render();
-        if (reply.kind !== "ok") announce(requestMessage(ctx, reply));
+        if (reply.kind !== "ok") announce(requestMessage(lang, reply));
         else if (request.t === "unlock") announce(t(lang, "facUnlocked"));
     }
 
@@ -115,11 +124,13 @@ export function factory(ctx: PageContext) {
         const current = currentSerial();
         const value = draft && !draft.invalidated ? draft.value : current ?? "";
         const error = settingError(store.get("caps"), undefined, SN, value);
-        const sent = store.get("pending")[SN]?.value ?? written;
+        const sent = store.get("pending")[SN]?.value;
         const pending = sent !== undefined && sent !== current;
         const dirty = draft && value !== current;
         access.update({ text: t(lang, authorized ? "facUnlocked" : "facLocked"), tone: authorized ? "warn" : "neutral" });
         accessFields.hidden = authorized;
+        accessFields.disabled = !ready;
+        accessActive.hidden = !authorized;
         panels[1]!.el.hidden = !authorized;
         if (authorized || !ready || session !== store.get("hello")) tokenInput.value = "";
         if (!authorized || !ready || session !== store.get("hello")) confirmation.close();
@@ -129,16 +140,27 @@ export function factory(ctx: PageContext) {
         serialFields.hidden = !supported;
         unavailable.hidden = supported;
         confirmed.textContent = t(lang, "facConfirmed") + " · " + (current || "--");
-        changed.hidden = !dirty || (!draft.deviceChanged && !draft.invalidated);
+        changed.hidden = !draft || (!draft.invalidated && (!dirty || !draft.deviceChanged));
         serial.update({ value, pending: pending || active === "set", error: dirty && error ? t(lang, "sysBadValue") : undefined });
         write.update({ disabled: Boolean(error || active || pending) || value === current, loading: active === "set" });
         reset.update({ disabled: Boolean(active) || pending, loading: active === "cmd" });
-        const message = outcome && requestMessage(ctx, outcome);
-        notice.el.hidden = !message;
-        notice.update({ title: message || "", tone: outcome?.kind === "unknown" ? "warn" : "danger" });
+        renderOutcome(unlockNotice, outcomes.unlock);
+        const message = renderOutcome(serialNotice, outcomes.set);
+        renderOutcome(resetNotice, outcomes.cmd);
+        saved.el.hidden = !dirty && active !== "set" && !pending && !outcomes.set;
         saved.update({ lang, kind: active === "set" || pending ? "saving" :
-            outcome?.kind === "unknown" ? "partial" : message && dirty ? "saveFailed" :
-                !dirty && current ? "saved" : "unsaved", failedUnknown: message ? [message] : undefined });
+            outcomes.set?.kind === "unknown" ? "partial" : message ? "saveFailed" :
+                outcomes.set?.kind === "ok" && !dirty ? "saved" : "unsaved", failedUnknown: message ? [message] : undefined });
+        // 结果未知的详情由 SaveState 给出，避免重复显示同一条消息。
+        if (outcomes.set?.kind === "unknown") serialNotice.el.hidden = true;
+    }
+
+    /** Presents the outcome beside its originating action. */
+    function renderOutcome(notice: ReturnType<typeof alert>, outcome?: RequestResult): string {
+        const message = outcome ? requestMessage(lang, outcome) : "";
+        notice.el.hidden = !message;
+        notice.update({ title: message, tone: outcome?.kind === "unknown" ? "warn" : "danger" });
+        return message;
     }
 
     listen(scope, tokenInput, "input", render);
@@ -146,7 +168,7 @@ export function factory(ctx: PageContext) {
         if (event instanceof KeyboardEvent && event.key === "Enter") unlock.el.click();
     });
     listen(scope, serialInput, "input", () => {
-        outcome = undefined;
+        delete outcomes.set;
         written = undefined;
         if (serialInput.value !== currentSerial()) store.editDraft(SN, serialInput.value);
         else store.discardDraft(SN);
@@ -161,5 +183,5 @@ export function factory(ctx: PageContext) {
         scope.add(store.subscribe(slice, render));
     }
     render();
-    return { el: h("div", { attrs: { class: "page-stack" } }, [...panels.map(({ el }) => el), confirmation.el]) };
+    return { el: h("div", { attrs: { class: "page-stack" } }, [...panels.map(({ el }) => el), confirmation.el]), controls };
 }

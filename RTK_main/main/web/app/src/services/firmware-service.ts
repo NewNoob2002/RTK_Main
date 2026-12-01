@@ -2,6 +2,7 @@
 import type { HttpClient, HttpResult, OtaInfo, RestartReply } from "../core/http";
 import { objectValue, type Hello } from "../core/protocol";
 import type { Store } from "../core/store";
+import type { Transport } from "../core/transport";
 import { OTA_HEADER_BYTES, parseOtaHeader } from "./ota-header";
 
 const BOOT_KEY = "rtk.ota.boot";
@@ -20,13 +21,15 @@ type Flight =
     | { stage: "accepted"; reply: RestartReply }
     | { stage: "failed"; error: Extract<HttpResult<never>, { kind: "error" }> };
 
+type UploadTransport = Pick<Transport, "suspend" | "resume" | "leave">;
 const operations = new WeakMap<Store, FirmwareOperation>();
 
 /** Retains one OTA operation across page remounts. */
-export function firmwareOperation(store: Store, http: HttpClient<Blob>, leave: () => void): FirmwareOperation {
+export function firmwareOperation(store: Store, http: Pick<HttpClient<Blob>, "upload" | "rollback">,
+    transport: UploadTransport): FirmwareOperation {
     const existing = operations.get(store);
     if (existing) return existing;
-    const operation = new FirmwareOperation(store, http, leave);
+    const operation = new FirmwareOperation(store, http, transport);
     operations.set(store, operation);
     return operation;
 }
@@ -75,13 +78,19 @@ export function checkImage(info: OtaInfo, fileSize: number, header: ArrayBuffer)
     return "fwWrongProject";
 }
 
+/** Asks the browser to confirm navigation while an upload can still be interrupted. */
+function protectUpload(event: BeforeUnloadEvent): void {
+    event.preventDefault();
+    event.returnValue = true;
+}
+
 class FirmwareOperation {
     private readonly listeners = new Set<() => void>();
     private flight: Flight = { stage: "idle" };
 
     /** Binds HTTP and operation ownership to the application session. */
-    constructor(private readonly store: Store, private readonly http: HttpClient<Blob>,
-        private readonly leave: () => void) {}
+    constructor(private readonly store: Store, private readonly http: Pick<HttpClient<Blob>, "upload" | "rollback">,
+        private readonly transport: UploadTransport) {}
 
     /** Exposes the operation without retaining the selected file in view state. */
     get state(): Flight { return this.flight; }
@@ -104,6 +113,10 @@ class FirmwareOperation {
         const device = this.store.get("hello")?.bt_name;
         const owner = this.store.beginOperation(file ? "ota.uploading" : "ota.rollback");
         if (!owner) return;
+        if (file) {
+            this.transport.suspend();
+            window.addEventListener("beforeunload", protectUpload);
+        }
         rememberBoot();
         this.publish(file ? { stage: "uploading", loaded: 0, total: file.size } : { stage: "rollback" });
         const result = await (file ? this.http.upload(file, ({ loaded }) => {
@@ -116,8 +129,10 @@ class FirmwareOperation {
             }
         }) : this.http.rollback());
 
+        if (file) window.removeEventListener("beforeunload", protectUpload);
         if (result.kind === "error") {
             this.store.setOperation(owner, "idle");
+            if (file) this.transport.resume();
             this.publish({ stage: "failed", error: result });
             return;
         }
@@ -125,7 +140,7 @@ class FirmwareOperation {
             ? { device, project: info.project, previousPart: info.part, version } : undefined;
         rememberBoot(target);
         this.store.setOperation(owner, "rebooting");
-        this.leave();
+        this.transport.leave();
         this.publish({ stage: "accepted", reply: result.value });
     }
 }
