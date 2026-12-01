@@ -23,6 +23,16 @@ const geometry = {
     "sun": [["circle", {"cx": "12", "cy": "12", "r": "4"}], ["path", {"d": "M12 2v2"}], ["path", {"d": "M12 20v2"}], ["path", {"d": "m4.93 4.93 1.41 1.41"}], ["path", {"d": "m17.66 17.66 1.41 1.41"}], ["path", {"d": "M2 12h2"}], ["path", {"d": "M20 12h2"}], ["path", {"d": "m6.34 17.66-1.41 1.41"}], ["path", {"d": "m19.07 4.93-1.41 1.41"}]],
     "moon": [["path", {"d": "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"}]],
     "monitor": [["rect", {"width": "20", "height": "14", "x": "2", "y": "3", "rx": "2"}], ["line", {"x1": "8", "x2": "16", "y1": "21", "y2": "21"}], ["line", {"x1": "12", "x2": "12", "y1": "17", "y2": "21"}]],
+    "cpu": [["rect", {"width": "16", "height": "16", "x": "4", "y": "4", "rx": "2"}], ["rect", {"width": "6", "height": "6", "x": "9", "y": "9", "rx": "1"}], ["path", {"d": "M15 2v2"}], ["path", {"d": "M15 20v2"}], ["path", {"d": "M2 15h2"}], ["path", {"d": "M2 9h2"}], ["path", {"d": "M20 15h2"}], ["path", {"d": "M20 9h2"}], ["path", {"d": "M9 2v2"}], ["path", {"d": "M9 20v2"}]],
+    "list": [["path", {"d": "M3 12h.01"}], ["path", {"d": "M3 18h.01"}], ["path", {"d": "M3 6h.01"}], ["path", {"d": "M8 12h13"}], ["path", {"d": "M8 18h13"}], ["path", {"d": "M8 6h13"}]],
+    "radio-tower": [["path", {"d": "M4.9 16.1C1 12.2 1 5.8 4.9 1.9"}], ["path", {"d": "M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"}], ["circle", {"cx": "12", "cy": "9", "r": "2"}], ["path", {"d": "M16.2 4.8c2 2 2.26 5.11.8 7.47"}], ["path", {"d": "M19.1 1.9a9.96 9.96 0 0 1 0 14.1"}], ["path", {"d": "M9.5 18h5"}], ["path", {"d": "m8 22 4-11 4 11"}]],
+    "activity": [["path", {"d": "M22 12h-4l-3 9L9 3l-3 9H2"}]],
+    "sliders-horizontal": [["line", {"x1": "21", "x2": "14", "y1": "4", "y2": "4"}], ["line", {"x1": "10", "x2": "3", "y1": "4", "y2": "4"}], ["line", {"x1": "21", "x2": "12", "y1": "12", "y2": "12"}], ["line", {"x1": "8", "x2": "3", "y1": "12", "y2": "12"}], ["line", {"x1": "21", "x2": "16", "y1": "20", "y2": "20"}], ["line", {"x1": "12", "x2": "3", "y1": "20", "y2": "20"}], ["line", {"x1": "14", "x2": "14", "y1": "2", "y2": "6"}], ["line", {"x1": "8", "x2": "8", "y1": "10", "y2": "14"}], ["line", {"x1": "16", "x2": "16", "y1": "18", "y2": "22"}]],
+    "signal": [["path", {"d": "M2 20h.01"}], ["path", {"d": "M7 20v-4"}], ["path", {"d": "M12 20v-8"}], ["path", {"d": "M17 20V8"}], ["path", {"d": "M22 4v16"}]],
+    "crosshair": [["circle", {"cx": "12", "cy": "12", "r": "10"}], ["line", {"x1": "22", "x2": "18", "y1": "12", "y2": "12"}], ["line", {"x1": "6", "x2": "2", "y1": "12", "y2": "12"}], ["line", {"x1": "12", "x2": "12", "y1": "6", "y2": "2"}], ["line", {"x1": "12", "x2": "12", "y1": "22", "y2": "18"}]],
+    "map-pin": [["path", {"d": "M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"}], ["circle", {"cx": "12", "cy": "10", "r": "3"}]],
+    "rotate-ccw": [["path", {"d": "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"}], ["path", {"d": "M3 3v5h5"}]],
+    "ellipsis": [["circle", {"cx": "12", "cy": "12", "r": "1"}], ["circle", {"cx": "19", "cy": "12", "r": "1"}], ["circle", {"cx": "5", "cy": "12", "r": "1"}]],
 } satisfies Record<string, readonly Geometry[]>;
 export type IconName = keyof typeof geometry;
 
@@ -30,7 +40,7 @@ export type IconName = keyof typeof geometry;
 export function icon(name: IconName): SVGSVGElement {
     const svg = document.createElementNS(SVG_NS, "svg");
     for (const [key, value] of Object.entries({
-        class: "icon", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+        class: "icon", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8",
         "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
     })) svg.setAttribute(key, value);
     for (const [tag, attrs] of geometry[name] as readonly Geometry[]) {

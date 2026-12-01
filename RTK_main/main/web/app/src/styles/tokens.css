@@ -5,6 +5,7 @@
     --c-surface-footer: #FBFCFB;
     --c-header: #FFFFFF;
     --c-track: #E8EDEA;
+    --c-seg-active: #FFFFFF;
     --c-text: #19251D;
     --c-text-muted: #5B6B61;
     --c-border: #DCE3DE;
@@ -111,6 +112,7 @@
     --c-surface-footer: #18201C;
     --c-header: #18201C;
     --c-track: #141C18;
+    --c-seg-active: #2C3832;
     --c-text: #E6EDE8;
     --c-text-muted: #9DB0A4;
     --c-border: #2C3832;
@@ -152,6 +154,7 @@
         --c-surface-footer: #18201C;
         --c-header: #18201C;
         --c-track: #141C18;
+        --c-seg-active: #2C3832;
         --c-text: #E6EDE8;
         --c-text-muted: #9DB0A4;
         --c-border: #2C3832;
