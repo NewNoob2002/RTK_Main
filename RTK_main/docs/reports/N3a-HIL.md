@@ -8,7 +8,7 @@
 |---|---|
 | 设备 | P2 整机 SN `1826M0056`，`/dev/ttyUSB0` 控制台，Wi-Fi SoftAP OTA 刷入 |
 | 模块 | EC600U，`AT+QGMR` = `EC600UEUABR03A03M08_01.200.01.200`，APN `ctnet`，CSQ 22 |
-| 固件 | `builds/N3a-hil/rtk_main.bin` 1,765,568 B（分区余 10%），`CONFIG_RTK_MQTT_CA_PEM` 指向测试 broker CA（构建产物，未入库）；另含仅本次诊断用的 `net at` 只读白名单扩展（`AT+CCLK?`、`AT+QLTS=2`、`AT+QFLST`，未提交） |
+| 固件 | 测试用 `builds/N3a-hil/rtk_main.bin`：诊断版 1,765,568 B 跑 §2 大部分项；收尾刷回不含诊断扩展的 1,765,408 B（分区余 10%），复测上线 PASS、`app0 valid`、回到 BT，`CONFIG_RTK_MQTT_CA_PEM` 指向测试 broker CA（构建产物，未入库）；另含仅本次诊断用的 `net at` 只读白名单扩展（`AT+CCLK?`、`AT+QLTS=2`、`AT+QFLST`，未提交） |
 | Broker | 测试 VPS mosquitto 2.0.18，8883 TLS 1.2，ECDSA P-256 证书；ACL 按 username=SN |
 | 场地 | 室内，无定位（`fix=none`），NTRIP 经 4G 串流中 |
 
@@ -17,7 +17,7 @@
 | 项 | 结果 | 证据 |
 |---|---|---|
 | 控制台 `mqtt status` | **初测 FAIL → 已修** | 白名单 `commandNames` 漏登记 `mqtt`；33903e8 修复，主机 238/238（normal + ASan） |
-| TLS 建链 | **初测 FAIL → 部署侧修复** | 模块回 `bad certificate`，`+QMTOPEN` 结果 5。时钟正确（`+CCLK: "26/12/01,13:02:04+00"`），CA 文件 `UFS:n3a_2bbe99374cd797ca.pem` 599 B 与源一致，主机 openssl 校验通过。根因：模块 TLS 栈不认 iPAddress SAN。服务器证书改签为 `DNS:34.150.68.236,IP:34.150.68.236` 后首次重试即连上。已写入协议 §1 |
+| TLS 建链 | **初测 FAIL → 部署侧修复** | 模块回 `bad certificate`，`+QMTOPEN` 结果 5。时钟正确（`+CCLK: "26/12/01,13:02:04+00"`），CA 文件 `UFS:n3a_2bbe99374cd797ca.pem` 599 B 与源一致，主机 openssl 校验通过。服务器证书改签为 SAN `DNS:34.150.68.236,IP:34.150.68.236` 并加 `keyUsage=critical,digitalSignature` 后首次重试即连上。两项同时改，未单独隔离；推断主因是模块只按 dNSName 匹配（待 N3b 前单独验证）。已写入协议 §1 |
 | CA 复用 | PASS | 重启后不重传（文件名含内容哈希，大小匹配复用） |
 | 上线 retain | PASS | `p2/1826M0056/online` retain `{"online":true}` |
 | 遥测 | PASS | `v1/devices/me/telemetry` 间隔 5 s；无定位时省略 `gga`：`{"warn_status":"0","client_id":"1826M0056"}` |

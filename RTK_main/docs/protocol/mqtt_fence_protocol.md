@@ -11,7 +11,7 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 
 - MQTT 3.1.1，由 **EC600 模块内置 MQTT/SSL 协议栈**承载（AT `QMT*`/`QSSLCFG`），ESP32 侧不运行 MQTT/TLS 栈（理由见 §10）。
 - 默认 TLS 1.2 / 8883，验证服务器证书与有效期。CA PEM 随固件编入，并上传到模块 UFS；固件按内容哈希选择文件名，大小匹配则复用。关闭 TLS 后请仅在隔离的 1883 明文联调环境使用。
-- **服务器证书须含 dNSName SAN**（2026-12-01 HIL，EC600UEUABR03A03M08_01.200.01.200）：模块 TLS 栈只按 dNSName 匹配主机名，不认 iPAddress SAN；仅含 `IP:` SAN 的证书会被模块以 `bad certificate` 告警拒绝（`+QMTOPEN` 结果 5）。用 IP 直连时在 SAN 里同时写 `DNS:<IP 字符串>` 与 `IP:<IP>`；生产建议用域名。
+- **服务器证书要求**（2026-12-01 HIL，EC600UEUABR03A03M08_01.200.01.200）：仅含 `IP:` SAN、无 keyUsage 的证书被模块以 `bad certificate` 拒绝（`+QMTOPEN` 结果 5）；改为同时含 `DNS:<主机>` 与 `IP:<IP>` SAN 并带 `keyUsage=digitalSignature` 后通过（两项未单独隔离，推断模块只按 dNSName 匹配）。用 IP 直连时在 SAN 里同时写 `DNS:<IP 字符串>` 与 `IP:<IP>`；生产建议用域名。
 - 认证：ClientID 和用户名均为设备 SN；密码经本地控制台或 Web 配置并写入 NVS，读回只返回是否已设置。
 - QoS：命令与应答 **QoS 1**；周期遥测 QoS 0。不使用 retain（`p2/<SN>/online` 上线与遗嘱除外）。
 - N3a 单条 JSON 有效载荷上限为**上行 1024 B，下行 200 B**，包含包装。Quectel 定长 `QMTPUBEX` 上限为 1500 B。下行用模块的 5 槽缓存和 `QMTRECV` 十六进制读回，200 B 加头部可放入 512 B AT 行。固件丢弃超长、长度不一致及无可用请求 ID 的数据并计数。围栏记录启用时需提高下行上限。
