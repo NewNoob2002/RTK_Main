@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Data Output · Dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+select{font:inherit}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1100px; background: #111714; color: #E6EDE8; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', sans-serif; font-size: 14px">
+  <div style="flex: 1 1 232px; max-width: 100%; display: flex">
+    <dc-import name="Sidebar" active="output" hint-size="232px,100%" style="flex: 1"></dc-import>
+  </div>
+
+  <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+    <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 56px; padding: 8px 32px; box-sizing: border-box; background: #18201C; border-bottom: 1px solid #2C3832">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #9DB0A4">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #83CA98"></span>
+        <span style="color: #E6EDE8; font-weight: 600">Connected</span>
+        <span style="font-variant-numeric: tabular-nums">192.168.10.12</span>
+      </div>
+      <div style="margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+        <span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; background: #1F3A2A; color: #A6E3B9; font-size: 12px; font-weight: 700">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+          RTK FIXED
+        </span>
+        <span style="width: 1px; height: 24px; background: #2C3832; margin: 0 4px"></span>
+        <button type="button" aria-label="Theme: dark" style="width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #2C3832; border-radius: 7px; background: #1C2520; color: #E6EDE8; cursor: pointer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+        </button>
+        <button type="button" aria-label="Language" style="height: 36px; padding: 0 10px; border: 1px solid #2C3832; border-radius: 7px; background: #1C2520; color: #E6EDE8; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer">EN</button>
+      </div>
+    </header>
+
+    <main style="box-sizing: border-box; width: 100%; max-width: 1240px; padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 20px">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <h1 style="margin: 0; font-size: 22px; font-weight: 650">Data output</h1>
+        <span style="color: #9DB0A4; font-size: 13px">Bluetooth SPP · UM980 catalog r7</span>
+      </div>
+
+      <div role="tablist" aria-label="Output type" style="display: flex; gap: 4px; border-bottom: 1px solid #2C3832">
+        <button type="button" role="tab" aria-selected="true" style="height: 40px; padding: 0 14px; border: 0; border-bottom: 2px solid #83CA98; margin-bottom: -1px; background: transparent; color: #E6EDE8; font: inherit; font-weight: 650; cursor: pointer">NMEA <span style="margin-left: 4px; padding: 1px 6px; border-radius: 999px; background: #26312B; color: #9DB0A4; font-size: 11px">5</span></button>
+        <button type="button" role="tab" aria-selected="false" style="height: 40px; padding: 0 14px; border: 0; background: transparent; color: #9DB0A4; font: inherit; cursor: pointer">RTCM <span style="margin-left: 4px; padding: 1px 6px; border-radius: 999px; background: #26312B; font-size: 11px">0</span></button>
+        <button type="button" role="tab" aria-selected="false" style="height: 40px; padding: 0 14px; border: 0; background: transparent; color: #9DB0A4; font: inherit; cursor: pointer">GGA gate</button>
+      </div>
+
+      <div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; background: #1C2520; border: 1px solid #2C3832; border-left: 3px solid #D9A65A; border-radius: 8px">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#D9A65A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg>
+        <span style="font-weight: 600">Applying 3 / 5</span>
+        <div style="flex: 1 1 200px; height: 6px; background: #26312B; border-radius: 3px; overflow: hidden"><div style="width: 60%; height: 100%; background: #83CA98"></div></div>
+        <span style="font-size: 13px; color: #9DB0A4">2 applied · 1 failed · 2 waiting</span>
+      </div>
+
+      <section style="background: #1C2520; border: 1px solid #2C3832; border-radius: 10px; min-width: 0">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid #26312B">
+          <span style="font-size: 13px; color: #9DB0A4; margin-right: 4px">Preset</span>
+          <button type="button" style="height: 32px; padding: 0 12px; border: 1px solid #2C3832; border-radius: 7px; background: #18201C; color: #E6EDE8; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer">Standard</button>
+          <button type="button" style="height: 32px; padding: 0 12px; border: 1px solid #2C3832; border-radius: 7px; background: #18201C; color: #E6EDE8; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer">Low bandwidth</button>
+          <button type="button" style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid #2C3832; border-radius: 7px; background: transparent; color: #9DB0A4; font: inherit; font-size: 13px; cursor: pointer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
+            Restore defaults
+          </button>
+        </div>
+        <div style="overflow-x: auto">
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px; min-width: 640px">
+            <thead>
+              <tr style="text-align: left; color: #9DB0A4; font-size: 12px">
+                <th style="padding: 10px 16px; font-weight: 600; border-bottom: 1px solid #26312B">Message</th>
+                <th style="padding: 10px 16px; font-weight: 600; border-bottom: 1px solid #26312B">Period</th>
+                <th style="padding: 10px 16px; font-weight: 600; border-bottom: 1px solid #26312B">Default</th>
+                <th style="padding: 10px 16px; font-weight: 600; border-bottom: 1px solid #26312B">Applied</th>
+                <th style="padding: 10px 16px; font-weight: 600; border-bottom: 1px solid #26312B">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <sc-for list="{{rows}}" as="r" hint-placeholder-count="9">
+                <tr>
+                  <td style="padding: 8px 16px; border-bottom: 1px solid #26312B">
+                    <span style="font-family: ui-monospace, Menlo, monospace; font-weight: 600">{{r.msg}}</span>
+                    <span style="margin-left: 8px; font-size: 11px; color: #A6E3B9; display: {{r.ovr}}">override</span>
+                  </td>
+                  <td style="padding: 6px 16px; border-bottom: 1px solid #26312B">
+                    <select aria-label="Period" style="height: 32px; min-width: 104px; padding: 0 8px; border: 1px solid {{r.selBorder}}; border-radius: 6px; background: #18201C; color: #E6EDE8"><option>{{r.period}}</option></select>
+                  </td>
+                  <td style="padding: 8px 16px; border-bottom: 1px solid #26312B; color: #9DB0A4; font-variant-numeric: tabular-nums">{{r.def}}</td>
+                  <td style="padding: 8px 16px; border-bottom: 1px solid #26312B; font-variant-numeric: tabular-nums">{{r.applied}}</td>
+                  <td style="padding: 8px 16px; border-bottom: 1px solid #26312B">
+                    <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: {{r.stFg}}"><span style="width: 7px; height: 7px; border-radius: 50%; background: {{r.stDot}}"></span>{{r.status}}</span>
+                  </td>
+                </tr>
+              </sc-for>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const ST = {
+      ok: { status: 'Applied', stFg: '#A6E3B9', stDot: '#83CA98', selBorder: '#2C3832' },
+      off: { status: 'Off', stFg: '#9DB0A4', stDot: '#4A5A51', selBorder: '#2C3832' },
+      pending: { status: 'Applying…', stFg: '#D9A65A', stDot: '#D9A65A', selBorder: '#D9A65A' },
+      waiting: { status: 'Waiting', stFg: '#9DB0A4', stDot: 'transparent', selBorder: '#D9A65A' },
+      failed: { status: 'Failed · not applied', stFg: '#F08A8A', stDot: '#DC6262', selBorder: '#DC6262' }
+    };
+    const r = (msg, period, def, applied, st, ovr) => ({ msg, period, def, applied, ovr: ovr ? 'inline' : 'none', ...ST[st] });
+    const rows = [
+      r('GGA', '1 s', '1 s', '1 s', 'ok', false),
+      r('RMC', '1 s', '1 s', '1 s', 'ok', false),
+      r('GSA', '5 s', '1 s', '5 s', 'ok', true),
+      r('GSV', '5 s', '5 s', '5 s', 'ok', false),
+      r('GST', '1 s', 'Off', '1 s', 'ok', true),
+      r('VTG', '0.2 s', 'Off', 'Off', 'pending', true),
+      r('ZDA', '1 s', 'Off', 'Off', 'failed', true),
+      r('GLL', 'Off', 'Off', 'Off', 'waiting', false),
+      r('GNS', 'Off', 'Off', 'Off', 'off', false)
+    ];
+    return { rows };
+  }
+}
+</script>
+</body>
+</html>
