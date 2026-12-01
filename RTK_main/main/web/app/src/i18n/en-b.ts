@@ -64,6 +64,11 @@ export const enB = {
     netAuth: "Auth",
     netEnOk: "4G enable requested",
 
+    mqttOn: "Enable MQTT",
+    mqttHost: "Broker host",
+    mqttPlain: "Keep TLS enabled except for plaintext testing on port 1883.",
+    mqttEvery: "Interval (s)",
+
     ntripClient: "NTRIP client",
     ntripOver4g: "over 4G",
     ntripOn: "Enable NTRIP",

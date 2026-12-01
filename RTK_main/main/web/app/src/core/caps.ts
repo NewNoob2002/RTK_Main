@@ -50,5 +50,5 @@ export function settingError(caps: Caps, catalog: Catalog | undefined, key: stri
 
 /** Returns whether a setting belongs to the separate cellular capability bucket. */
 export function isCellularSetting(key: string): boolean {
-    return key.startsWith("net.") || key.startsWith("ntrip.") || key === "rtcm.source";
+    return key.startsWith("net.") || key.startsWith("ntrip.") || key.startsWith("mqtt.") || key === "rtcm.source";
 }

@@ -66,6 +66,11 @@ export const zhB = {
     netAuth: "认证",
     netEnOk: "已请求启用 4G",
 
+    mqttOn: "启用 MQTT",
+    mqttHost: "Broker 地址",
+    mqttPlain: "关闭 TLS 仅用于 1883 端口的明文联调。",
+    mqttEvery: "周期（秒）",
+
     ntripClient: "NTRIP 客户端",
     ntripOver4g: "经 4G",
     ntripOn: "启用 NTRIP",

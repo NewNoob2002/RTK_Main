@@ -5,7 +5,7 @@ import { settingFor, SETTINGS, validSettingValue, type Setting } from "../../src
 
 const BOOL_KEYS = [
     "gnss.const.gps", "gnss.const.bds", "gnss.const.glo", "gnss.const.gal", "gnss.gga_gate.enabled",
-    "bt.pair_next", "net.enable", "ntrip.enable",
+    "bt.pair_next", "net.enable", "ntrip.enable", "mqtt.enable", "mqtt.tls",
 ] as const;
 const PERIOD_KEYS = ["gnss.out.gga", "gnss.out.gsa", "gnss.out.gsv", "gnss.out.gst", "gnss.out.rmc"] as const;
 const ENUMS = [
@@ -16,6 +16,8 @@ const ENUMS = [
 const INTEGERS = [
     { key: "gnss.cutoff", min: 0, max: 90, unit: "°" },
     { key: "gnss.gga_gate.min_sats", min: 0, max: 40, unit: "satellites" },
+    { key: "mqtt.port", min: 1, max: 65535, unit: undefined },
+    { key: "mqtt.interval", min: 1, max: 3600, unit: "s" },
     { key: "ntrip.port", min: 1, max: 65535, unit: undefined },
     { key: "ntrip.gga_interval", min: 0, max: 60, unit: "s" },
 ] as const;
@@ -27,6 +29,8 @@ const TEXT = [
     { key: "net.apn", min: 0, max: 31, valid: "data.apn", invalid: ['a"b', "a\\b"], clearBy: "config" },
     { key: "net.user", min: 0, max: 31, valid: "modem:user", invalid: ['a"b', "a\\b"], clearBy: "config" },
     { key: "net.pass", min: 0, max: 31, valid: "p@ss:!", invalid: ['a"b', "a\\b"], clearBy: "ack" },
+    { key: "mqtt.host", min: 0, max: 63, valid: "Broker-1.example", invalid: ["b:1883", "x/y", "@x"], clearBy: "config" },
+    { key: "mqtt.pass", min: 0, max: 63, valid: "p@ss:!", invalid: ['a"b', "a\\b", "a;b"], clearBy: "ack" },
     { key: "ntrip.host", min: 0, max: 63, valid: "Cast-1.example", invalid: ["caster:2101", "x/y", "@x", "host_name"], clearBy: "config" },
     { key: "ntrip.mount", min: 0, max: 31, valid: 'M/"\\:', invalid: ["n ame"], clearBy: "config" },
     { key: "ntrip.user", min: 0, max: 16, valid: 'user@"\\', invalid: ["a:b"], clearBy: "config" },
