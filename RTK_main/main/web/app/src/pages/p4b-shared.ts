@@ -1,4 +1,4 @@
-// P4b 共用界面设施：紧凑 DOM 辅助、生命周期守卫、错误映射、步进器与五态表单。
+// P4b 共用界面设施：紧凑 DOM 辅助、生命周期守卫、错误映射、步进器与带保存条的五态表单。
 import { hasCap, settingError } from "../core/caps";
 import { Lifecycle } from "../core/lifecycle";
 import type { Caps } from "../core/protocol";
@@ -49,7 +49,7 @@ export function watch(
 /** Creates a collapsible card with memory and mounts it into the target container. */
 export function addCard(
     ctx: PageContext, target: HTMLElement, id: string, title: string, icon: IconName, body: Node,
-    extra: { status?: Node; actions?: Node } = {},
+    extra: { status?: Node; actions?: Node; meta?: string | Node; footer?: Node; flush?: boolean } = {},
 ) {
     const c = card({ title, icon, body, memory: { store: ctx.store, id }, ...extra });
     if (c.destroy) ctx.scope.add(c.destroy);
@@ -102,9 +102,11 @@ export function setTexts(els: readonly Element[], values: readonly (string | num
 /** Builds a semantic readouts definition list. */
 export function readoutList(labels: readonly string[]) {
     const values = labels.map(() => h("dd"));
+    const rows = labels.map((l, i) => h("div", {}, [h("dt", { text: l }), values[i]!]));
     return {
-        el: h("dl", { attrs: { class: "readouts" } }, labels.map((l, i) => h("div", {}, [h("dt", { text: l }), values[i]!]))),
+        el: h("dl", { attrs: { class: "readouts" } }, rows),
         values,
+        rows,
     };
 }
 
@@ -135,7 +137,7 @@ export interface PageHost {
     unknown(label?: string | false): void;
     notify(msg: string, error?: boolean): void;
     setKey(key: string, label: string, value: string, onUnsupported?: () => void): Promise<RequestResult>;
-    finish(): ShellPage;
+    finish(headerExtra?: HTMLElement): ShellPage;
 }
 
 /** Creates the page shell with unmount guards, offline controls and reconnect/toast feedback. */
@@ -182,7 +184,7 @@ export function createPageHost(ctx: PageContext): PageHost {
         }
         return res;
     };
-    return { el, controls, overlays, alive, unknown, notify, setKey, finish: () => ({ el, controls }) };
+    return { el, controls, overlays, alive, unknown, notify, setKey, finish: (headerExtra) => ({ el, controls, headerExtra }) };
 }
 
 /** Manages a caps-driven Stepper without clobbering user input on unrelated status ticks. */
@@ -251,7 +253,14 @@ export function createDraftBanners(ctx: PageContext, keys: readonly string[]): H
 
 export type DraftFieldTuple = readonly [
     key: string, label: string, kind: "switch" | "text" | "password" | "number" | "select",
-    extra?: { readonly unit?: string; readonly hint?: string; readonly full?: boolean; readonly choices?: (caps: Caps) => readonly Choice[] },
+    extra?: {
+        readonly unit?: string;
+        readonly hint?: string;
+        readonly full?: boolean;
+        readonly inlineAction?: Node;
+        readonly after?: Node;
+        readonly choices?: (caps: Caps) => readonly Choice[];
+    },
 ];
 
 export interface BatchStatusData {
@@ -315,15 +324,18 @@ export function reportBatch(
     return st;
 }
 
-/** Builds a draft-backed form with shared save locking, five-state SaveState and strictly serial saving. */
+/** Builds a draft-backed form with shared save locking, bottom save bar and strictly serial saving. */
 export function buildDraftForm(
     ctx: PageContext, host: PageHost, specs: readonly DraftFieldTuple[],
-    opts: { readonly enableLastKey?: string; readonly enableOkMessage?: string; readonly hintText?: string } = {},
+    opts: { readonly enableLastKey?: string; readonly enableOkMessage?: string } = {},
 ) {
     const { lang, scope, store, transport } = ctx;
     const keys = specs.map(([k]) => k);
     const grid = h("div", { attrs: { class: "pb-s pb-fg" } });
     const statusView = createBatchStatus(lang);
+    const dirtyDot = h("span", { attrs: { class: "status-dot", "aria-hidden": "true" } });
+    const dirtyText = h("span");
+    const dirtyLabel = h("span", { attrs: { class: "save-bar-dirty", hidden: true } }, [dirtyDot, dirtyText]);
     const saveBtn = button({ label: t(lang, "cfgSave"), variant: "primary", onClick: () => { void submit(); } });
     const discBtn = button({ label: t(lang, "cfgDisc"), onClick: () => {
         if (isFormSaving(store, keys)) return;
@@ -337,8 +349,15 @@ export function buildDraftForm(
 
     const bound = specs.map(([k, l, d, x]) => {
         const w = h("div", { attrs: { class: x?.full ? "pb-ff" : undefined } });
+        const slot = h("div");
+        if (x?.inlineAction) {
+            w.appendChild(h("div", { attrs: { class: "pb-mount-row" } }, [slot, x.inlineAction]));
+        } else {
+            w.appendChild(slot);
+        }
+        if (x?.after) w.appendChild(h("div", { attrs: { class: "pb-mount-extra" } }, [x.after]));
         grid.appendChild(w);
-        return { k, l, d, x, w, s: "", e: undefined as string | undefined, c: undefined as Lifecycle | undefined,
+        return { k, l, d, x, w, slot, s: "", e: undefined as string | undefined, c: undefined as Lifecycle | undefined,
             u: undefined as ((v: string, dis: boolean, ps: boolean, e?: string) => void) | undefined };
     });
     scope.add(() => { for (const b of bound) b.c?.dispose(); });
@@ -353,19 +372,19 @@ export function buildDraftForm(
         };
         if (b.d === "switch") {
             const sw = toggleSwitch({ label: b.l, checked: false, onChange: (c) => onEdit(c ? "1" : "0") });
-            b.c = swapPanel(b.w, b.c, sw, host.alive);
+            b.c = swapPanel(b.slot, b.c, sw, host.alive);
             b.u = (v, disabled) => sw.update({ checked: v === "1", disabled });
             return;
         }
         if (b.d === "select") {
             const choices = b.x?.choices ? b.x.choices(store.get("caps")) : [];
             const sel = select({ label: b.l, unit: b.x?.unit, hint: b.x?.hint, value: choices[0]?.value ?? "", choices, onChange: onEdit });
-            b.c = swapPanel(b.w, b.c, sel, host.alive);
+            b.c = swapPanel(b.slot, b.c, sel, host.alive);
             b.u = (v, disabled, _ps, error) => sel.update({ value: v, disabled, error });
             return;
         }
         const fld = input({ label: b.l, unit: b.x?.unit, hint: b.x?.hint, type: b.d, value: "", onChange: onEdit });
-        b.c = swapPanel(b.w, b.c, fld, host.alive);
+        b.c = swapPanel(b.slot, b.c, fld, host.alive);
         const raw = fld.el.querySelector("input");
         if (raw && b.c) { raw.autocomplete = "off"; listen(b.c, raw, "input", () => onEdit(raw.value)); }
         b.u = (v, disabled, ps, error) => {
@@ -414,27 +433,27 @@ export function buildDraftForm(
         sync();
     }
 
-    /** Synchronizes field values, capability revocations, drafts and five-state SaveState. */
+    /** Synchronizes field values, capability revocations, drafts and the bottom save bar. */
     function sync(): void {
         if (!host.alive()) return;
         const caps = store.get("caps");
         const config = store.get("config");
         const drafts = store.get("drafts");
         const saving = isFormSaving(store, keys);
-        let dirty = false;
+        let dirtyCount = 0;
         for (const b of bound) {
             const ok = capOn(caps, b.k);
             b.w.hidden = !ok;
             if (!ok) {
                 // 撤销单键能力时立即清空输入值（含密码）并释放控件监听。
                 if (b.c) {
-                    const raw = b.w.querySelector("input");
+                    const raw = b.slot.querySelector("input");
                     if (raw) raw.value = "";
                     b.c.dispose();
                     b.c = undefined;
                     b.u = undefined;
                     b.s = "";
-                    b.w.textContent = "";
+                    b.slot.textContent = "";
                 }
                 continue;
             }
@@ -442,27 +461,38 @@ export function buildDraftForm(
             if (sig !== b.s) { b.s = sig; mountField(b); }
             const d = drafts[b.k];
             const isDirty = Boolean(d && !d.invalidated);
-            if (isDirty) dirty = true;
+            if (isDirty) dirtyCount++;
             const c = store.displayValue(b.k);
             const v = isDirty ? d!.value : b.d === "password" ? ""
                 : b.d === "switch" ? (configBool(c) ? "1" : "0") : (configString(c) ?? "");
             b.u?.(v, saving, isSecretSet(config[b.k]), b.e);
         }
-        saveBtn.update({ loading: saving, disabled: saving || !dirty });
-        discBtn.update({ disabled: saving || !dirty });
-        const kind = saving ? "saving" : lastReport?.kind ?? (dirty ? "unsaved" : undefined);
+        saveBtn.update({ loading: saving, disabled: saving || dirtyCount === 0 });
+        discBtn.update({ disabled: saving || dirtyCount === 0 });
+        const showDirtyOnly = !saving && !lastReport && dirtyCount > 0;
+        dirtyLabel.hidden = !showDirtyOnly;
+        if (showDirtyOnly) {
+            dirtyText.textContent = dirtyCount === 1
+                ? t(lang, "unsavedOne")
+                : dirtyCount + " " + t(lang, "unsavedMany");
+        }
+        const kind = saving ? "saving" : lastReport?.kind;
         statusView.el.hidden = !kind;
         if (kind) statusView.update(lastReport && !saving ? lastReport : { kind });
     }
 
+    const saveBar = h("div", { attrs: { class: "save-bar" } }, [
+        h("div", { attrs: { class: "save-bar-status" } }, [dirtyLabel, statusView.el]),
+        h("div", { attrs: { class: "save-bar-actions" } }, [discBtn.el, saveBtn.el]),
+    ]);
+    const body = h("div", { attrs: { class: "pb-s pb-form-pad" } }, [
+        createDraftBanners(ctx, keys), grid,
+    ]);
     scope.add(subscribeFormSave(store, sync));
     watch(ctx, ["caps", "config", "drafts", "pending", "conn"], sync);
     sync();
     return {
-        el: stack([
-            createDraftBanners(ctx, keys), grid, opts.hintText ? muted(opts.hintText) : undefined,
-            actions([saveBtn.el, discBtn.el]), statusView.el,
-        ]),
+        el: h("div", {}, [body, saveBar]),
         sync,
     };
 }

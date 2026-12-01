@@ -79,13 +79,15 @@ export function firmware(ctx: PageContext) {
         cancel: t(lang, "cancel"), confirm: t(lang, "confirm"), onConfirm: () => start(true) });
     const rollbackDialog = dialog({ title: t(lang, "fwRollback"), description: t(lang, "fwRollbackHelp"),
         cancel: t(lang, "cancel"), confirm: t(lang, "confirm"), danger: true, onConfirm: () => start(false) });
-    const controls = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [fileLabel, upload.el, rollback.el]);
+    const actionRow = h("div", { attrs: { class: "pb-a" } }, [upload.el, rollback.el]);
+    const controls = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [fileLabel, actionRow]);
     const panels = [
-        card({ title: t(lang, "fwInfo"), actions: refresh.el, body: h("div", {}, [loading.el, errors.el, unavailable, fields.el]),
+        card({ title: t(lang, "fwInfo"), icon: "cpu", actions: refresh.el,
+            body: h("div", {}, [loading.el, errors.el, unavailable, fields.el]),
             memory: { store, id: "firmware-info" } }),
-        card({ title: t(lang, "fwUpdate"), status: status.el, body: h("div", { attrs: { class: "page-stack" } },
-            [controls, fileSummary, warning.el, meter.el, result.el]),
-        memory: { store, id: "firmware-update" } }),
+        card({ title: t(lang, "fwUpdate"), icon: "download", status: status.el,
+            body: h("div", { attrs: { class: "page-stack" } }, [controls, fileSummary, warning.el, meter.el, result.el]),
+            memory: { store, id: "firmware-update" } }),
     ];
     for (const component of [...panels, errors, refresh, upload, rollback, uploadDialog, rollbackDialog]) {
         if (component.destroy) scope.add(component.destroy);
@@ -94,7 +96,6 @@ export function firmware(ctx: PageContext) {
         disposed = true;
         reader?.abort();
         disarm();
-        // 上传操作跨页面保留，由 FirmwareOperation 在终态时 resume()；视图卸载不得提前恢复重连。
         if (retryTimer !== undefined) ctx.clock.clear(retryTimer);
     });
 

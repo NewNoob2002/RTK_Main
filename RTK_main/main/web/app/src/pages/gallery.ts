@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { enGallery, type GalleryKey, type MessageKey } from "../i18n/en";
 import { zhGallery } from "../i18n/zh";
 import { button, checkbox, input, segmentedControl, select, stepper, toggleSwitch } from "../ui/components/controls";
-import { badge, card, emptyState, errorState, loadingState, offlineState, progress, saveState, table } from "../ui/components/display";
+import { badge, card, emptyState, errorState, loadingState, offlineState, progress, saveState, statusDot, table } from "../ui/components/display";
 import { alert, toast } from "../ui/components/feedback";
 import { bottomTabs, sidebar, tabs, type NavItem } from "../ui/components/navigation";
 import { dialog, drawer, tooltip } from "../ui/components/overlays";
@@ -17,7 +17,8 @@ import type { ShellPage } from "../ui/shell";
 
 const GLYPHS: readonly IconName[] = ["layout-dashboard", "satellite", "radio", "wifi", "settings", "wrench", "upload",
     "download", "bluetooth", "shield-check", "circle-question-mark", "menu", "x", "chevron-down", "refresh-cw", "check",
-    "triangle-exclamation-point", "circle-exclamation-point", "sun", "moon", "monitor"];
+    "triangle-exclamation-point", "circle-exclamation-point", "sun", "moon", "monitor", "cpu", "list", "radio-tower",
+    "activity", "sliders-horizontal", "signal", "crosshair", "map-pin", "rotate-ccw", "ellipsis"];
 
 /** Translates gallery-only labels independently of the production dictionary. */
 export function galleryTitle(lang: Language): string {
@@ -95,8 +96,9 @@ export function gallery(store: Store, lang: Language, scope: Lifecycle, clock: C
     ]);
     const links: NavItem[] = [
         { path: "overview", label: copy("overview"), icon: "layout-dashboard" },
-        { path: "gnss", label: copy("gnss"), icon: "satellite" },
-        { path: "output", label: copy("outputShort"), icon: "radio" },
+        { path: "gnss", label: copy("gnss"), icon: "cpu" },
+        { path: "output", label: copy("outputShort"), icon: "list" },
+        { path: "ntrip", label: copy("ntrip"), icon: "radio-tower" },
     ];
     const navLabel = copy("navigation");
     const sideNav = sidebar(navLabel, [{ label: copy("monitoring"), items: links }], "overview");
@@ -111,14 +113,20 @@ export function gallery(store: Store, lang: Language, scope: Lifecycle, clock: C
     const drawerTrigger = previewBar.el.querySelector("button") ?? undefined;
     const navigation = section("demoNavigation", [
         use(tabs({ label: copy("navigation"), value: "gnss", choices: (["gnss", "output", "diagnostics"] as const)
-            .map((key) => ({ value: key, label: copy(key), panel: h("p", { text: copy(key) }),
-                disabled: key === "diagnostics" })) })),
+            .map((key, idx) => ({ value: key, label: copy(key), count: idx === 0 ? 5 : idx === 1 ? 0 : undefined,
+                panel: h("p", { text: copy(key) }), disabled: key === "diagnostics" })) })),
         use(tooltip({ label: copy("demoTooltip"), description: copy("demoTooltipHelp") })),
         h("div", { attrs: { class: "gallery-grid" } }, [sideNav.el, use(previewBar)]),
     ]);
     const display = section("demoDisplay", [
         h("div", { attrs: { class: "gallery-actions" } }, ["none", "single", "dgps", "float", "fixed"]
             .map((type) => badge(fixBadge(lang, type)).el)),
+        h("div", { attrs: { class: "gallery-actions" } }, [
+            statusDot({ text: copy("applied"), tone: "primary" }).el,
+            statusDot({ text: copy("outRun"), tone: "warn" }).el,
+            statusDot({ text: copy("outFail"), tone: "danger" }).el,
+            statusDot({ text: copy("outOff"), tone: "neutral" }).el,
+        ]),
         h("div", { attrs: { class: "gallery-actions" } }, GLYPHS.map((glyph) => icon(glyph))),
         use(table({ label: copy("satellites"), columns: [copy("satellites"), copy("demoFrequency"), copy("demoValue")],
             rows: [["GPS 03", "L1", "42 dB-Hz"], ["BeiDou 16", "B1", "38 dB-Hz"]], empty: copy("demoEmpty") })),

@@ -1,7 +1,7 @@
-// Data Output 页面：动态目录、单一协调刷新、预设与恢复默认、GGA 门控与闪存保存（FM-20–46）。
+// Data Output 页面：NMEA / RTCM / GGA gate 页签、批量进度横幅、预设行与 5 列表格（FM-20–46）。
 import { catalogPeriods } from "../core/caps";
 import { Lifecycle } from "../core/lifecycle";
-import type { Catalog } from "../core/protocol";
+import type { Catalog, CatalogRow } from "../core/protocol";
 import { t } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import {
@@ -9,32 +9,65 @@ import {
     type OutputPreset, type SerialBatchItem,
 } from "../services/config-service";
 import { button, select, toggleSwitch, type Choice } from "../ui/components/controls";
-import { emptyState, errorState, loadingState, progress, table } from "../ui/components/display";
+import { emptyState, errorState, loadingState, statusDot, table, type Tone } from "../ui/components/display";
 import { alert } from "../ui/components/feedback";
+import { tabs } from "../ui/components/navigation";
 import { dialog } from "../ui/components/overlays";
 import { h } from "../ui/dom";
 import { gateState } from "../ui/receiver-status";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
-    actions, addCard, capOn, createBatchStatus, createCapStepper, createPageHost, errorText, formatPeriodMs,
+    addCard, capOn, createBatchStatus, createCapStepper, createPageHost, errorText, formatPeriodMs,
     headerBadge, mono, muted, num, reportBatch, stack, swapPanel, watch,
 } from "./p4b-shared";
 
 const PRESET_KEY: Record<OutputPreset["id"], MessageKey> = { rover: "outP1", high: "outP2", base: "outP3", minimal: "outP4" };
 
-/** Mounts the Data Output page with dynamic catalog, presets, GGA gate and flash save. */
+interface RowHandle {
+    readonly key: string;
+    readonly current: string;
+    readonly appMs: number;
+    readonly ctl: ReturnType<typeof select>;
+    readonly wrap: HTMLDivElement;
+    readonly status: ReturnType<typeof statusDot>;
+}
+
+/** Mounts the Data Output page with NMEA/RTCM/GGA gate tabs, batch banner and flash save. */
 export function outputPage(ctx: PageContext): ShellPage {
     const { lang, scope, store, transport } = ctx;
     const host = createPageHost(ctx);
     const unsup = new Set<string>();
+    const rowFailed = new Set<string>();
+
+    const headerMeta = h("span", { attrs: { class: "page-meta", hidden: true } });
+    const flashBtn = button({ label: t(lang, "outFl"), variant: "primary", onClick: () => { void saveFlash(); } });
+    scope.add(flashBtn.destroy);
+    const headerExtra = h("div", { attrs: { class: "pb-a page-head-end" } }, [headerMeta, flashBtn.el]);
+
+    const flashMsg = alert({ title: "", tone: "primary" });
+    flashMsg.el.hidden = true;
+
+    // 批量进度横幅（Applying x / y + 进度条 + applied/failed/waiting 计数）。
+    const bannerSpin = h("span", { attrs: { class: "spinner", "aria-hidden": "true" } });
+    const bannerTitle = h("span", { attrs: { class: "progress-banner-title" } });
+    const bannerFill = h("span");
+    const bannerMeta = h("span", { attrs: { class: "progress-banner-meta" } });
+    const batchBanner = h("div", { attrs: { class: "progress-banner", role: "status", hidden: true } }, [
+        bannerSpin, bannerTitle,
+        h("div", { attrs: { class: "progress-banner-track", "aria-hidden": "true" } }, [bannerFill]),
+        bannerMeta,
+    ]);
+    const batchSave = createBatchStatus(lang);
 
     const gateBadge = headerBadge();
-    const heldAlert = alert({ title: t(lang, "ggaHeld"), description: t(lang, "outGH"), tone: "warn" });
+    const heldAlert = alert({ title: t(lang, "ggaHeld"), tone: "warn" });
     heldAlert.el.hidden = true;
     const sendSingle = async (key: string, label: string, value: string) => {
-        await host.setKey(key, label, value, () => { unsup.add(key); syncGate(); });
+        rowFailed.delete(key);
+        const res = await host.setKey(key, label, value, () => { unsup.add(key); syncGate(); });
         if (!host.alive()) return;
+        if (res.kind === "error" || res.kind === "rejected") rowFailed.add(key);
         syncGate();
         syncRowPending();
     };
@@ -47,43 +80,85 @@ export function outputPage(ctx: PageContext): ShellPage {
         onCommit: (v) => { void sendSingle("gnss.gga_gate.min_sats", t(lang, "minSatellites"), String(v)); },
     });
     const gateUnsup = muted(t(lang, "notSupported"), true);
-    const modelBadge = headerBadge();
-    const refreshBtn = button({ label: t(lang, "cfgRef"), icon: "refresh-cw", onClick: () => { void refreshCatalog(false); } });
-    scope.add(refreshBtn.destroy);
-    const catalogWrap = stack([]);
+
+    const nmeaBody = stack([]);
+    const rtcmBody = stack([]);
+    const gatePanel = h("div");
+    addCard(ctx, gatePanel, "o-gt", t(lang, "ggaGate"), "shield-check",
+        stack([heldAlert.el, gateOn.el, gateMin.el, gateUnsup]), { status: gateBadge.el });
+
     let catScope: Lifecycle | undefined;
     let rendered: Catalog | undefined;
-    let rowCtls: [string, string, ReturnType<typeof select>][] = [];
+    let rowHandles: RowHandle[] = [];
     let fetchErr: string | undefined;
     let batchBusy = false;
     let flashBusy = false;
     let modalScope: Lifecycle | undefined;
     scope.add(() => { catScope?.dispose(); modalScope?.dispose(); });
 
-    const presetBtns = OUTPUT_PRESETS.map((p) => {
-        const b = button({ label: t(lang, PRESET_KEY[p.id]), onClick: () => openBatch(p) });
-        scope.add(b.destroy);
-        return b;
+    /** Builds a toolbar with presets, refresh and restore defaults for one catalog tab. */
+    function makeToolbar(presets: readonly OutputPreset[]) {
+        const btns = presets.map((p) => {
+            const b = button({ label: t(lang, PRESET_KEY[p.id]), onClick: () => openBatch(p) });
+            scope.add(b.destroy);
+            return b;
+        });
+        const refresh = button({ label: t(lang, "cfgRef"), icon: "refresh-cw", variant: "ghost",
+            onClick: () => { void refreshCatalog(false); } });
+        const restore = button({ label: t(lang, "outRst"), icon: "rotate-ccw", variant: "ghost",
+            onClick: () => openBatch() });
+        scope.add(refresh.destroy);
+        scope.add(restore.destroy);
+        const end = h("div", { attrs: { class: "pb-a pb-toolbar-end" } }, [refresh.el, restore.el]);
+        const el = h("div", { attrs: { class: "pb-toolbar" } }, [
+            h("span", { text: t(lang, "outPre"), attrs: { class: "pb-toolbar-label" } }),
+            ...btns.map((b) => b.el),
+            end,
+        ]);
+        return { el, btns, refresh, restore };
+    }
+
+    const nmeaBar = makeToolbar(OUTPUT_PRESETS.filter((p) => p.id !== "base"));
+    const rtcmBar = makeToolbar(OUTPUT_PRESETS.filter((p) => p.id === "base"));
+    const allPresetBtns = [...nmeaBar.btns, ...rtcmBar.btns];
+    const allRefreshBtns = [nmeaBar.refresh, rtcmBar.refresh];
+    const allRestoreBtns = [nmeaBar.restore, rtcmBar.restore];
+
+    const nmeaPanel = h("div");
+    const rtcmPanel = h("div");
+    addCard(ctx, nmeaPanel, "o-ct", t(lang, "outCat"), "list",
+        h("div", {}, [nmeaBar.el, nmeaBody]), { flush: true });
+    addCard(ctx, rtcmPanel, "o-rt", "RTCM", "radio-tower",
+        h("div", {}, [rtcmBar.el, rtcmBody]), { flush: true });
+
+    const tabView = tabs({
+        label: t(lang, "outCat"),
+        value: "nmea",
+        choices: [
+            { value: "nmea", label: "NMEA", count: 0, panel: nmeaPanel },
+            { value: "rtcm", label: "RTCM", count: 0, panel: rtcmPanel },
+            { value: "gate", label: t(lang, "ggaGate"), panel: gatePanel },
+        ],
     });
-    const restoreBtn = button({ label: t(lang, "outRst"), onClick: () => openBatch() });
-    scope.add(restoreBtn.destroy);
-    const prog = progress({ text: "", value: 0, max: 1 });
-    const batchSave = createBatchStatus(lang);
-    prog.el.hidden = true;
+    scope.add(tabView.destroy);
 
-    const flashBtn = button({ label: t(lang, "outFl"), variant: "primary", onClick: () => { void saveFlash(); } });
-    scope.add(flashBtn.destroy);
-    const flashMsg = alert({ title: "", tone: "primary" });
-    flashMsg.el.hidden = true;
+    host.controls.appendChild(flashMsg.el);
+    host.controls.appendChild(batchBanner);
+    host.controls.appendChild(batchSave.el);
+    host.controls.appendChild(tabView.el);
 
-    addCard(ctx, host.controls, "o-gt", t(lang, "ggaGate"), "shield-check",
-        stack([heldAlert.el, gateOn.el, muted(t(lang, "outGH")), gateMin.el, gateUnsup]), { status: gateBadge.el });
-    addCard(ctx, host.controls, "o-ct", t(lang, "outCat"), "radio", catalogWrap,
-        { status: modelBadge.el, actions: refreshBtn.el });
-    addCard(ctx, host.controls, "o-pr", t(lang, "outPre"), "settings",
-        stack([actions([...presetBtns.map((b) => b.el), restoreBtn.el]), muted(t(lang, "outBNote")), prog.el, batchSave.el]));
-    addCard(ctx, host.controls, "o-fl", t(lang, "outFl"), "download",
-        stack([actions([flashBtn.el]), flashMsg.el]));
+    /** Updates the batch progress banner with applied/failed/waiting counts. */
+    function updateBanner(done: number, total: number, failed: number, running: boolean, tone: Tone): void {
+        batchBanner.hidden = false;
+        batchBanner.dataset.tone = tone;
+        bannerSpin.hidden = !running;
+        bannerTitle.textContent = t(lang, "outBan") + " " + done + " / " + total;
+        bannerFill.style.width = total > 0 ? Math.round((done / total) * 100) + "%" : "0%";
+        const waiting = Math.max(0, total - done - failed);
+        bannerMeta.textContent = done + " " + t(lang, "applied").toLowerCase() + " · " +
+            failed + " " + t(lang, "outFail").toLowerCase() + " · " +
+            waiting + " " + t(lang, "outWait").toLowerCase();
+    }
 
     /** Triggers a coalesced catalog fetch via RequestQueue's single coordinator. */
     async function refreshCatalog(fromConfig: boolean): Promise<void> {
@@ -137,21 +212,24 @@ export function outputPage(ctx: PageContext): ShellPage {
         if (modalScope) dlg.open();
     }
 
-    /** Executes output updates serially with progress and three-group reporting. */
+    /** Executes output updates serially with progress banner and three-group reporting. */
     async function execBatch(items: readonly SerialBatchItem[]): Promise<void> {
         if (batchBusy || !host.alive()) return;
         batchBusy = true;
-        prog.el.hidden = batchSave.el.hidden = false;
-        prog.update({ text: "0 / " + items.length, value: 0, max: items.length });
+        rowFailed.clear();
+        batchSave.el.hidden = false;
         batchSave.update({ kind: "saving" });
+        updateBanner(0, items.length, 0, true, "warn");
         syncActions();
-        const report = await runSerialBatch(transport.requests, items, (done, total, cur) => {
+        const report = await runSerialBatch(transport.requests, items, (done, total) => {
             if (!host.alive()) return;
-            prog.update({ text: (done + 1) + " / " + total + " · " + cur.label, value: done, max: total });
+            updateBanner(done, total, 0, true, "warn");
         });
         batchBusy = false;
         if (!host.alive()) return;
-        prog.update({ text: report.applied.length + " / " + items.length, value: report.applied.length, max: items.length });
+        const failedCount = report.failedOrUnknown.length;
+        updateBanner(report.applied.length, items.length, failedCount, false,
+            failedCount || report.notExecuted.length ? (report.applied.length ? "warn" : "danger") : "primary");
         reportBatch(lang, host, batchSave, report, undefined, t(lang, "outPre"));
         syncActions();
     }
@@ -204,90 +282,130 @@ export function outputPage(ctx: PageContext): ShellPage {
         gateMin.sync(unsup.has("gnss.gga_gate.min_sats"));
     }
 
-    /** Renders the message output catalog table and warnings. */
-    function renderCatalog(): void {
-        if (!host.alive()) return;
-        const cat = store.get("catalog");
-        const loading = transport.requests.catalogLoading;
-        modelBadge.update({
-            text: cat?.model || t(lang, "unavailable"),
-            tone: cat?.model ? "info" : undefined, shape: cat?.model ? "dot" : "dash",
-        });
-        refreshBtn.update({ loading, disabled: loading || batchBusy });
-        syncActions();
-        if (cat && cat === rendered) { syncRowPending(); return; }
-        rendered = cat;
-        rowCtls = [];
-
-        if (!cat) {
-            const panel = loading ? loadingState({ lang, description: t(lang, "outCat") })
-                : fetchErr ? errorState({ lang, description: fetchErr, retry: () => { void refreshCatalog(false); } })
-                    : emptyState({ lang, description: t(lang, "noData") });
-            catScope = swapPanel(catalogWrap, catScope, panel, host.alive);
-            return;
+    /** Renders one category table (NMEA or RTCM) with 5 columns matching the R1 mockup. */
+    function buildTable(cat: Catalog, entries: readonly [string, CatalogRow][], target: HTMLElement,
+        isRtcm: boolean, scopeRef: Lifecycle): void {
+        target.textContent = "";
+        if (!isRtcm && typeof cat.ignored === "number" && cat.ignored > 0) {
+            target.appendChild(h("div", { attrs: { class: "pb-form-pad" } }, [
+                alert({ title: t(lang, "outIgn") + ": " + cat.ignored, tone: "warn" }).el,
+            ]));
         }
-        const entries = Object.entries(cat.rows);
-        catScope?.dispose();
-        catScope = new Lifecycle();
-        catalogWrap.textContent = "";
-        if (typeof cat.ignored === "number" && cat.ignored > 0) {
-            catalogWrap.appendChild(alert({ title: t(lang, "outIgn") + ": " + cat.ignored, tone: "warn" }).el);
+        if (isRtcm && entries.length) {
+            target.appendChild(h("div", { attrs: { class: "pb-form-pad" } }, [muted(t(lang, "outBase"))]));
         }
         if (!entries.length) {
             const empty = emptyState({ lang, description: t(lang, "noData") });
-            if (empty.destroy) catScope.add(empty.destroy);
-            catalogWrap.appendChild(empty.el);
+            if (empty.destroy) scopeRef.add(empty.destroy);
+            target.appendChild(h("div", { attrs: { class: "pb-form-pad" } }, [empty.el]));
             return;
         }
-        if (entries.some(([name]) => name.startsWith("RTCM"))) catalogWrap.appendChild(muted(t(lang, "outBase")));
         const rows = entries.map(([name, [cfg, defMs, appMs]]) => {
             const key = "gnss.out." + name.toLowerCase();
             const current = cfg === -1 ? "default" : String(cfg / 1000);
+            const overridden = cfg !== -1 && cfg !== defMs;
             const choices: Choice[] = [
                 { value: "default", label: t(lang, "outDef") + " (" + formatPeriodMs(lang, defMs) + ")" },
-                ...catalogPeriods(cat, name).slice().sort((a, b) => a - b).map((ms) => ({ value: String(ms / 1000), label: formatPeriodMs(lang, ms) })),
+                ...catalogPeriods(cat, name).slice().sort((a, b) => a - b)
+                    .map((ms) => ({ value: String(ms / 1000), label: formatPeriodMs(lang, ms) })),
             ];
             if (cfg !== -1 && !choices.some((c) => c.value === current)) {
                 choices.push({ value: current, label: formatPeriodMs(lang, cfg) + " (" + t(lang, "notSupported") + ")", disabled: true });
             }
             const control = select({ label: name, value: current, choices, onChange: (v) => { void sendSingle(key, name, v); } });
-            catScope!.add(control.destroy);
-            rowCtls.push([key, current, control]);
+            scopeRef.add(control.destroy);
+            const wrap = h("div", { attrs: { class: "pb-t" } }, [control.el]);
+            const st = statusDot({ text: appMs > 0 ? t(lang, "applied") : t(lang, "outOff"), tone: appMs > 0 ? "primary" : "neutral" });
+            rowHandles.push({ key, current, appMs, ctl: control, wrap, status: st });
+            const msgCell = h("span", {}, [
+                mono(name),
+                overridden && h("span", { text: t(lang, "outOvr"), attrs: { class: "pb-ovr" } }),
+            ]);
             return [
-                mono(name), num(formatPeriodMs(lang, defMs)), num(formatPeriodMs(lang, appMs)),
-                h("div", { attrs: { class: "pb-t" } }, [control.el]),
+                msgCell, wrap,
+                h("span", { text: formatPeriodMs(lang, defMs), attrs: { class: "muted pb-n" } }),
+                num(formatPeriodMs(lang, appMs)),
+                st.el,
             ];
         });
-        catalogWrap.appendChild(table({
-            label: t(lang, "outCat"),
-            columns: [t(lang, "outMsg"), t(lang, "outDef"), t(lang, "outApp"), t(lang, "outCfg")],
+        target.appendChild(table({
+            label: isRtcm ? "RTCM" : t(lang, "outCat"),
+            columns: [t(lang, "outMsg"), t(lang, "outPer"), t(lang, "outDef"), t(lang, "outApp"), t(lang, "outSt")],
             rows, empty: t(lang, "noData"),
         }).el);
+    }
+
+    /** Renders the NMEA and RTCM catalog tables and updates tab active counts. */
+    function renderCatalog(): void {
+        if (!host.alive()) return;
+        const cat = store.get("catalog");
+        const loading = transport.requests.catalogLoading;
+        headerMeta.hidden = !cat?.model;
+        if (cat?.model) headerMeta.textContent = cat.model;
+        for (const btn of allRefreshBtns) btn.update({ loading, disabled: loading || batchBusy });
+        syncActions();
+        if (cat && cat === rendered) { syncRowPending(); return; }
+        rendered = cat;
+        rowHandles = [];
+
+        if (!cat) {
+            catScope?.dispose();
+            catScope = new Lifecycle();
+            tabView.setCount("nmea", 0);
+            tabView.setCount("rtcm", 0);
+            const makePanel = () => loading ? loadingState({ lang, description: t(lang, "outCat") })
+                : fetchErr ? errorState({ lang, description: fetchErr, retry: () => { void refreshCatalog(false); } })
+                    : emptyState({ lang, description: t(lang, "noData") });
+            const p1 = makePanel();
+            const p2 = makePanel();
+            if (p1.destroy) catScope.add(p1.destroy);
+            if (p2.destroy) catScope.add(p2.destroy);
+            nmeaBody.textContent = rtcmBody.textContent = "";
+            nmeaBody.appendChild(h("div", { attrs: { class: "pb-form-pad" } }, [p1.el]));
+            rtcmBody.appendChild(h("div", { attrs: { class: "pb-form-pad" } }, [p2.el]));
+            return;
+        }
+        const entries = Object.entries(cat.rows);
+        const nmeaEntries = entries.filter(([name]) => !name.startsWith("RTCM"));
+        const rtcmEntries = entries.filter(([name]) => name.startsWith("RTCM"));
+        tabView.setCount("nmea", nmeaEntries.filter(([, r]) => r[2] > 0).length);
+        tabView.setCount("rtcm", rtcmEntries.filter(([, r]) => r[2] > 0).length);
+
+        catScope?.dispose();
+        catScope = new Lifecycle();
+        buildTable(cat, nmeaEntries, nmeaBody, false, catScope);
+        buildTable(cat, rtcmEntries, rtcmBody, true, catScope);
         syncRowPending();
     }
 
-    /** Updates per-row select value and pending indicator. */
+    /** Updates per-row select value, border highlight and status dot indicator. */
     function syncRowPending(): void {
         const pending = store.get("pending");
-        for (const [k, cur, ctl] of rowCtls) {
-            const edit = pending[k];
-            ctl.update({ value: edit?.value ?? cur, pending: Boolean(edit), disabled: batchBusy });
+        for (const row of rowHandles) {
+            const edit = pending[row.key];
+            const isPending = Boolean(edit);
+            const isFailed = !isPending && rowFailed.has(row.key);
+            row.ctl.update({ value: edit?.value ?? row.current, pending: isPending, disabled: batchBusy });
+            row.wrap.classList.toggle("pb-t-pending", isPending);
+            row.wrap.classList.toggle("pb-t-failed", isFailed);
+            if (isPending) row.status.update({ text: t(lang, "outRun"), tone: "warn" });
+            else if (isFailed) row.status.update({ text: t(lang, "outFail"), tone: "danger" });
+            else if (row.appMs > 0) row.status.update({ text: t(lang, "applied"), tone: "primary" });
+            else row.status.update({ text: t(lang, "outOff"), tone: "neutral" });
         }
     }
 
     /** Updates batch and flash action button availability. */
     function syncActions(): void {
+        const locked = store.get("conn").state !== "online" || store.get("op") !== "idle";
         const hasCat = Boolean(store.get("catalog") && Object.keys(store.get("catalog")!.rows).length > 0);
-        for (const b of presetBtns) b.update({ disabled: !hasCat || batchBusy || flashBusy });
-        restoreBtn.update({ disabled: !hasCat || batchBusy || flashBusy });
-        flashBtn.update({ loading: flashBusy, disabled: flashBusy || batchBusy });
+        for (const b of allPresetBtns) b.update({ disabled: !hasCat || batchBusy || flashBusy });
+        for (const b of allRestoreBtns) b.update({ disabled: !hasCat || batchBusy || flashBusy });
+        flashBtn.update({ loading: flashBusy, disabled: locked || flashBusy || batchBusy });
     }
 
     let lastCapsRev = store.gnssCapsRevision;
     // 报文周期不在 config 里：设备对 gnss.out.* 的回显是一份内容不变的 config，只能当“目录可能变了”的信号。
-    // 因此：内容完全相同或 gnss.* 有变 → 回查目录；仅其它键（GGA 门控、NTRIP 等）变化 → 不查
-    // （HIL：每次改最少卫星数都多一次 gnss.catalog）。会话首个 config 触发唯一一次加载，上线事件本身不查
-    // （HIL：加载时 id 1、2 重复）。
     let catalogSig: string | undefined;
     let configSig: string | undefined;
     let configRev = -1;
@@ -297,10 +415,8 @@ export function outputPage(ctx: PageContext): ShellPage {
     };
     const refreshForConfig = (fromConfig: boolean): void => {
         if (store.get("conn").state !== "online" || Object.keys(store.get("config")).length === 0) return;
-        // store 的 config 通知也会因 pending/ack 触发；只对设备新到的 config 帧判断
         if (store.configRevision === configRev) return;
         configRev = store.configRevision;
-        // GGA 门控在 store 中被展开为 gnss.gga_gate.*，但不影响报文目录
         const gnss = sigOf((k) => k.startsWith("gnss.") && !k.startsWith("gnss.gga_gate."));
         const all = sigOf(() => true);
         const otherOnly = configSig !== undefined && all !== configSig && gnss === catalogSig;
@@ -312,12 +428,12 @@ export function outputPage(ctx: PageContext): ShellPage {
         if (conn.state !== "online") catalogSig = configSig = undefined;
         renderCatalog();
     }));
+    scope.add(store.subscribe("op", syncActions));
     scope.add(store.subscribe("caps", () => {
         unsup.clear();
         syncGate();
         if (store.gnssCapsRevision !== lastCapsRev) {
             lastCapsRev = store.gnssCapsRevision;
-            // 会话首个 config 之前的 caps 由那次 config 统一加载，避免握手阶段重复查询
             if (store.get("conn").state === "online" && configSig !== undefined) void refreshCatalog(false);
         }
     }));
@@ -332,5 +448,5 @@ export function outputPage(ctx: PageContext): ShellPage {
     syncGate();
     renderCatalog();
     refreshForConfig(false);
-    return host.finish();
+    return host.finish(headerExtra);
 }
