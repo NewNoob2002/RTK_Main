@@ -50,7 +50,9 @@ export function correctionView(lang: Language, corr: StatusGroups["corr"]): Corr
             tone: "primary",
         };
     }
-    return { label: t(lang, "corrNone"), tone: "neutral" };
+    // 协议：组内缺字段表示不可用，只有设备明确报告 none 才是“无差分”（审查 R1C #2）。
+    if (active === "none") return { label: t(lang, "corrNone"), tone: "neutral" };
+    return { label: t(lang, "unavailable"), tone: "neutral" };
 }
 
 /** Computes the effective gate indication from confirmed settings and received GNSS state. */

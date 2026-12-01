@@ -38,7 +38,13 @@ export function outputPage(ctx: PageContext): ShellPage {
     const { lang, scope, store, transport } = ctx;
     const host = createPageHost(ctx);
     const unsup = new Set<string>();
-    const rowFailed = new Set<string>();
+    // 失败标记绑定失败时该行的目录快照（配置值+实际周期）；之后目录确认的值变化（如其他客户端成功设置），
+    // 旧失败标记即失效，不再掩盖设备已确认的值（审查 R1C #5）。
+    const rowFailed = new Map<string, string>();
+    const rowSig = (key: string) => {
+        const row = rowHandles.find((r) => r.key === key);
+        return row ? row.current + "|" + row.appMs : "";
+    };
 
     const headerMeta = h("span", { attrs: { class: "page-meta", hidden: true } });
     const flashBtn = button({ label: t(lang, "outFl"), variant: "primary", onClick: () => { void saveFlash(); } });
@@ -68,7 +74,7 @@ export function outputPage(ctx: PageContext): ShellPage {
         rowFailed.delete(key);
         const res = await host.setKey(key, label, value, () => { unsup.add(key); syncGate(); });
         if (!host.alive()) return;
-        if (res.kind === "error" || res.kind === "rejected") rowFailed.add(key);
+        if (res.kind === "error" || res.kind === "rejected") rowFailed.set(key, rowSig(key));
         syncGate();
         syncRowPending();
     };
@@ -153,12 +159,13 @@ export function outputPage(ctx: PageContext): ShellPage {
         batchBanner.hidden = false;
         batchBanner.dataset.tone = tone;
         bannerSpin.hidden = !running;
-        bannerTitle.textContent = t(lang, "outBan") + " " + done + " / " + total;
+        // 结束后不再显示“正在应用 / 等待”：剩余项是“未执行”，不会再发送（审查 R1C #8）。
+        bannerTitle.textContent = (running ? t(lang, "outBan") : t(lang, "outBanEnd")) + " " + done + " / " + total;
         bannerFill.style.width = total > 0 ? Math.round((done / total) * 100) + "%" : "0%";
-        const waiting = Math.max(0, total - done - failed);
+        const rest = Math.max(0, total - done - failed);
         bannerMeta.textContent = done + " " + t(lang, "applied").toLowerCase() + " · " +
             failed + " " + t(lang, "outFail").toLowerCase() + " · " +
-            waiting + " " + t(lang, "outWait").toLowerCase();
+            rest + " " + t(lang, running ? "outWait" : "notRun").toLowerCase();
     }
 
     /** Triggers a coalesced catalog fetch via RequestQueue's single coordinator. */
@@ -385,6 +392,8 @@ export function outputPage(ctx: PageContext): ShellPage {
         for (const row of rowHandles) {
             const edit = pending[row.key];
             const isPending = Boolean(edit);
+            const failedSig = rowFailed.get(row.key);
+            if (failedSig !== undefined && failedSig !== row.current + "|" + row.appMs) rowFailed.delete(row.key);
             const isFailed = !isPending && rowFailed.has(row.key);
             row.ctl.update({ value: edit?.value ?? row.current, pending: isPending, disabled: batchBusy });
             row.wrap.classList.toggle("pb-t-pending", isPending);

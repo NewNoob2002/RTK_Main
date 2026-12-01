@@ -92,6 +92,8 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
     corrList.values[2]!.appendChild(ntripBadge.el);
     corrList.values[4]!.appendChild(ggaBadge.el);
     const corrLink = h("a", { text: t(lang, "configureCorrection"), attrs: { class: "card-footer-link", href: "#/ntrip", hidden: true } });
+    // 卡片折叠控制外层 footer，能力守卫只控制内层链接；两者分层，展开卡片不会露出被能力排除的入口（审查 R1C #9）。
+    const corrFooter = h("div", { attrs: { class: "card-footer-wrap" } }, [corrLink]);
 
     const cellMeta = h("span", { attrs: { class: "card-meta", hidden: true } });
     const cellList = readoutList([t(lang, "netPh"), "CSQ", "IP", "APN"]);
@@ -114,7 +116,7 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
 
     const [correctionsId, cellularId, deviceId] = OVERVIEW_CARDS;
     const panels = [
-        card({ title: t(lang, "corrections"), icon: "radio-tower", meta: corrMeta, footer: corrLink,
+        card({ title: t(lang, "corrections"), icon: "radio-tower", meta: corrMeta, footer: corrFooter,
             memory: { store, id: correctionsId }, body: corrList.el }),
         card({ title: t(lang, "cellular"), icon: "signal", meta: cellMeta,
             memory: { store, id: cellularId }, body: cellList.el }),

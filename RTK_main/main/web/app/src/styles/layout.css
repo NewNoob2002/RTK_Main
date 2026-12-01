@@ -81,6 +81,24 @@
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
 }
+/* 手机端只有在线时才收起文字；其他状态显示短标签，并用不同形状的点区分，不只靠颜色。 */
+.conn-chip:not([data-state=online]) > .conn-text {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+    margin-left: var(--s-2);
+    white-space: nowrap;
+}
+.conn-chip[data-state=connecting] > .status-dot {
+    background: transparent;
+    border: 2px solid var(--c-dot-warn);
+}
+.conn-chip[data-state=offline] > .status-dot,
+.conn-chip[data-state=left] > .status-dot {
+    border-radius: 1px;
+}
 .header-ip {
     display: none;
     margin-left: var(--s-2);
@@ -345,6 +363,7 @@
         margin-right: var(--s-3);
     }
     .conn-chip > .status-dot { margin-right: var(--s-2); }
+    .conn-chip > .conn-text { margin-left: 0; }
     .conn-text {
         position: static;
         width: auto;

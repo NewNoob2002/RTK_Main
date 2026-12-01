@@ -327,10 +327,19 @@ export function reportBatch(
 /** Builds a draft-backed form with shared save locking, bottom save bar and strictly serial saving. */
 export function buildDraftForm(
     ctx: PageContext, host: PageHost, specs: readonly DraftFieldTuple[],
-    opts: { readonly enableLastKey?: string; readonly enableOkMessage?: string } = {},
+    opts: {
+        readonly enableLastKey?: string;
+        readonly enableOkMessage?: string;
+        /**
+         * Draft keys rendered outside the form (e.g. a page-header selector). They share the
+         * form's dirty count, Save/Discard and save lock, but the caller renders their widget.
+         */
+        readonly externalKeys?: readonly { readonly key: string; readonly label: string }[];
+    } = {},
 ) {
     const { lang, scope, store, transport } = ctx;
-    const keys = specs.map(([k]) => k);
+    const ext = opts.externalKeys ?? [];
+    const keys = [...specs.map(([k]) => k), ...ext.map((e) => e.key)];
     const grid = h("div", { attrs: { class: "pb-s pb-fg" } });
     const statusView = createBatchStatus(lang);
     const dirtyDot = h("span", { attrs: { class: "status-dot", "aria-hidden": "true" } });
@@ -399,20 +408,25 @@ export function buildDraftForm(
         const caps = store.get("caps");
         const drafts = store.get("drafts");
         const dirty = bound.filter((b) => Boolean(drafts[b.k] && !drafts[b.k]!.invalidated && hasCap(caps, b.k)));
-        if (!dirty.length) return;
+        const extDirty = ext.filter((e) => Boolean(drafts[e.key] && !drafts[e.key]!.invalidated && hasCap(caps, e.key)));
+        if (!dirty.length && !extDirty.length) return;
         let bad = false;
         for (const b of bound) b.e = undefined;
         for (const b of dirty) {
             const e = settingError(caps, undefined, b.k, drafts[b.k]!.value);
             if (e) { b.e = errorText(lang, e); bad = true; }
         }
+        for (const e of extDirty) if (settingError(caps, undefined, e.key, drafts[e.key]!.value)) bad = true;
         if (bad) { host.notify(t(lang, "cfgBad"), true); sync(); return; }
         const submitted = new Map<string, string>();
-        let items: SerialBatchItem[] = dirty.map((b) => {
-            const val = drafts[b.k]!.value;
-            submitted.set(b.k, val);
-            return { key: b.k, label: b.l, request: { t: "set", key: b.k, value: val } };
-        });
+        // 外部键（如差分模式）放在表单字段之前提交，失败时表单字段仍按原顺序报告“未执行”。
+        let items: SerialBatchItem[] = [...ext.map((e) => ({ k: e.key, l: e.label })), ...bound]
+            .filter((b) => extDirty.some((e) => e.key === b.k) || dirty.includes(b as typeof bound[number]))
+            .map((b) => {
+                const val = drafts[b.k]!.value;
+                submitted.set(b.k, val);
+                return { key: b.k, label: b.l, request: { t: "set" as const, key: b.k, value: val } };
+            });
         if (opts.enableLastKey) items = orderEnableLast(items, opts.enableLastKey);
         const enabling = Boolean(opts.enableLastKey && items.some(
             (x) => x.request.t === "set" && x.request.key === opts.enableLastKey && x.request.value === "1",
@@ -466,6 +480,10 @@ export function buildDraftForm(
             const v = isDirty ? d!.value : b.d === "password" ? ""
                 : b.d === "switch" ? (configBool(c) ? "1" : "0") : (configString(c) ?? "");
             b.u?.(v, saving, isSecretSet(config[b.k]), b.e);
+        }
+        for (const e of ext) {
+            const d = drafts[e.key];
+            if (d && !d.invalidated && capOn(caps, e.key)) dirtyCount++;
         }
         saveBtn.update({ loading: saving, disabled: saving || dirtyCount === 0 });
         discBtn.update({ disabled: saving || dirtyCount === 0 });

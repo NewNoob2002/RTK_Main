@@ -37,6 +37,7 @@ export const enB = {
     outWait: "Waiting",
     outFail: "Failed",
     outBan: "Applying",
+    outBanEnd: "Finished",
     outOff: "Off",
     outIgn: "Ignored outputs",
     outBase: "RTCM applies in Base mode only.",

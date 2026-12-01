@@ -88,12 +88,12 @@ export function ntripPage(ctx: PageContext): ShellPage {
     const host = createPageHost(ctx);
     const tableCtrl = getTableController(store);
 
-    // 标题右侧分段控件绑定 rtcm.source，沿用现有 set 流程与 ACK/回滚。
+    // 标题右侧分段控件编辑 rtcm.source 草稿，与 caster 字段共用 Save/Discard（审查 R1C #1）：
+    // 立即下发会让 Discard 无法撤销，且 Wi-Fi 模式下切到手簿会中断正在使用的 4G 差分。
     const sourceBox = h("div", { attrs: { class: "page-head-end" } });
     let srcScope: Lifecycle | undefined;
     let srcSig = "";
     let srcCtl: ReturnType<typeof segmentedControl> | undefined;
-    let srcUnsup = false;
     scope.add(() => srcScope?.dispose());
 
     const cellLink = linkCard("signal", t(lang, "ntripNtrip"), t(lang, "ntripCell"));
@@ -125,7 +125,7 @@ export function ntripPage(ctx: PageContext): ShellPage {
         ["ntrip.mount", t(lang, "ntripM"), "text", { full: true, inlineAction: fetchBtn.el, after: mountExtra }],
         ["ntrip.user", t(lang, "netUsr"), "text"],
         ["ntrip.pass", t(lang, "netPwd"), "password"],
-    ], { enableLastKey: "ntrip.enable" });
+    ], { enableLastKey: "ntrip.enable", externalKeys: [{ key: "rtcm.source", label: t(lang, "ntripR") }] });
 
     const liveStatus = statusDot({ text: t(lang, "ntripUnk"), tone: "neutral" });
     // Live 行顺序：0 当前来源 1 龄期 2 NTRIP 3 4G 阶段 4 挂载点 5 差分模式 6 GGA 间隔 7 IP 8/9 累计字节 10 拒收
@@ -218,13 +218,20 @@ export function ntripPage(ctx: PageContext): ShellPage {
         if (!empty && liveList.values[index]!.textContent !== value) liveList.values[index]!.textContent = value;
     }
 
+    /** Returns the draft rtcm.source when edited, otherwise the device-confirmed/pending value. */
+    function sourceValue(): string {
+        const d = store.get("drafts")["rtcm.source"];
+        if (d && !d.invalidated) return d.value;
+        return configString(store.displayValue("rtcm.source")) ?? "";
+    }
+
     /** Synchronizes header source selector, link cards, Live card and source-table view. */
     function sync(): void {
         if (!host.alive()) return;
         const caps = store.get("caps");
         const cfg = store.get("config");
         const cell = store.get("status").cellular;
-        const pending = store.get("pending");
+        const drafts = store.get("drafts");
         const locked = store.get("conn").state !== "online" || store.get("op") !== "idle";
 
         const sources = capOptions(caps, "rtcm.source");
@@ -239,21 +246,23 @@ export function ntripPage(ctx: PageContext): ShellPage {
             } else {
                 srcCtl = segmentedControl({
                     label: t(lang, "ntripR"),
-                    value: configString(store.displayValue("rtcm.source")) ?? "",
+                    value: sourceValue(),
                     choices: sources.map((v) => ({ value: v, label: sourceLabel(lang, v) })),
                     onChange: (v) => {
-                        void host.setKey("rtcm.source", t(lang, "ntripR"), v, () => { srcUnsup = true; sync(); })
-                            .then(() => { if (host.alive()) sync(); });
+                        // 选回设备已确认的值等同撤销草稿，避免留下“未保存 1 项”的空改动。
+                        if (v === configString(store.get("config")["rtcm.source"])) store.discardDraft("rtcm.source");
+                        else store.editDraft("rtcm.source", v);
                     },
                 });
                 srcScope = swapPanel(sourceBox, srcScope, srcCtl, host.alive);
             }
         }
+        // 保存期间整组禁用；选择本身不再触发请求，焦点不会因 pending 禁用而丢失（审查 R1C #4）。
         srcCtl?.update({
-            value: configString(store.displayValue("rtcm.source")) ?? "",
-            pending: Boolean(pending["rtcm.source"]),
-            disabled: locked || srcUnsup,
+            value: sourceValue(),
+            disabled: locked || isFormSaving(store, ["rtcm.source"]),
         });
+        srcCtl?.el.classList.toggle("is-dirty", Boolean(drafts["rtcm.source"] && !drafts["rtcm.source"].invalidated));
 
         // 链路能力：新固件看 corr.links，旧固件仅有 net.enable 时按 4G+手簿处理。
         const links = Array.isArray(caps["corr.links"]) ? caps["corr.links"] as readonly unknown[] : undefined;
@@ -275,7 +284,8 @@ export function ntripPage(ctx: PageContext): ShellPage {
 
         const corr = store.get("status").corr;
         const view = correctionView(lang, corr);
-        const mode = corr?.mode ?? configString(cfg["rtcm.source"]);
+        // corr 组存在时以组内字段为准（缺失即不可用）；仅旧固件从未提供 corr 时回退到配置。
+        const mode = corr ? corr.mode : configString(cfg["rtcm.source"]);
         const rxMeta = (bytes?: number) => bytes !== undefined && bytes > 0 ? formatKb(bytes) : undefined;
         const joinMeta = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ") || undefined;
 
@@ -351,7 +361,7 @@ export function ntripPage(ctx: PageContext): ShellPage {
 
     scope.add(tableCtrl.subscribe(renderTable));
     scope.add(subscribeFormSave(store, renderTable));
-    scope.add(store.subscribe("caps", () => { srcUnsup = false; sync(); }));
+    scope.add(store.subscribe("caps", sync));
     scope.add(store.subscribe("op", sync));
     watch(ctx, ["status", "config", "drafts", "pending", "conn"], sync);
     sync();

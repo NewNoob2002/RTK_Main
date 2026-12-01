@@ -39,6 +39,7 @@ export const zhB = {
     outWait: "等待",
     outFail: "失败",
     outBan: "正在应用",
+    outBanEnd: "已结束",
     outOff: "关闭",
     outIgn: "已忽略输出",
     outBase: "RTCM 仅基站模式生效。",

@@ -5,7 +5,7 @@ import type { Language, Store, Theme } from "../core/store";
 import { t } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { badge, type BadgeState } from "./components/display";
-import { alert } from "./components/feedback";
+import { alert, toast } from "./components/feedback";
 import { bottomTabs, sidebar, type NavGroup, type NavItem } from "./components/navigation";
 import { dialog, drawer } from "./components/overlays";
 import { listen } from "./components/shared";
@@ -170,7 +170,10 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
     const outlet = h("div", { attrs: { class: "page-outlet" } });
     const main = h("main", { attrs: { id: "main-content", class: "content" } }, [notice.el, outlet]);
     const workspace = h("div", { attrs: { class: "workspace" } }, [header, main, mobile]);
-    const el = h("div", { attrs: { class: "shell" } }, [side, workspace, overlays, exitOverlay, live]);
+    // 侧栏/抽屉“退出到蓝牙”失败或结果未知时的可见反馈；弹窗已关闭，只写 live region 用户看不到（审查 R1C #3）。
+    const exitToast = toast(clock);
+    scope.add(exitToast.destroy);
+    const el = h("div", { attrs: { class: "shell" } }, [side, workspace, overlays, exitOverlay, exitToast.el, live]);
 
     let lang = store.get("ui").lang;
     let current: Route | Extra = "overview";
@@ -226,7 +229,10 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         const message = await onExit();
         exiting = false;
         showConnection();
-        if (typeof message === "string" && message) announce(message);
+        if (typeof message === "string" && message) {
+            // toast 自带 role=alert 播报，不再写 live region，避免重复朗读。
+            exitToast.update({ text: message, error: true });
+        }
     }
 
     /** Opens the Bluetooth exit confirmation dialog bound to the current session. */
@@ -316,7 +322,8 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         if (corrView) corrPill.update("RTCM", corrView.age ? corrView.label + " · " + corrView.age : corrView.label);
         else corrPill.update("4G NTRIP", cell?.ntrip || "");
 
-        const ip = cell?.ip || "";
+        // 固件在 4G 未取得地址时发 "--" 占位，与空地址同样省略。
+        const ip = cell?.ip && cell.ip !== "--" ? cell.ip : "";
         headerIp.hidden = !ip;
         if (headerIp.textContent !== ip) headerIp.textContent = ip;
 

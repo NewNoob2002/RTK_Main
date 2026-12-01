@@ -522,6 +522,22 @@ test.describe("P4b visual screenshots", () => {
                     const scrollW = await page.evaluate(() => document.documentElement.scrollWidth);
                     expect(scrollW).toBeLessThanOrEqual(width);
                     if (width < 768) {
+                        // 先在真实视口（固定底栏）下滚到底，确认正文末项和保存条没有被底栏遮住。
+                        const overlap = await page.evaluate(() => {
+                            window.scrollTo(0, document.documentElement.scrollHeight);
+                            const nav = document.querySelector(".mobile-navigation");
+                            const content = document.querySelector(".content");
+                            if (!nav || !content) return "missing";
+                            const navTop = nav.getBoundingClientRect().top;
+                            const targets = [content.lastElementChild, ...Array.from(content.querySelectorAll(".save-bar"))];
+                            for (const el of targets) {
+                                if (!el) continue;
+                                const r = el.getBoundingClientRect();
+                                if (r.height > 0 && r.bottom > navTop + 1) return el.className || el.tagName;
+                            }
+                            return "";
+                        });
+                        expect(overlap, `${route} bottom content hidden by bottom tabs`).toBe("");
                         await page.addStyleTag({ content: ".mobile-navigation{position:static}.content{padding-bottom:var(--s-5)}" });
                     }
                     await page.screenshot({
@@ -531,5 +547,43 @@ test.describe("P4b visual screenshots", () => {
                 }
             }
         }
+    });
+});
+
+// ---------------------------------------------------------------- R1C #1：差分模式属于表单草稿
+test.describe("R1C correction mode is a form draft", () => {
+    test.use({ scenario: "table-ok" });
+    test("mode change waits for Save and Discard restores it", async ({ page, scenarioOrigin }) => {
+        const sentSets: { key: string; value: string }[] = [];
+        await page.routeWebSocket("**/ws", (ws) => {
+            const server = ws.connectToServer();
+            ws.onMessage((msg) => {
+                if (typeof msg === "string") {
+                    try {
+                        const p = JSON.parse(msg);
+                        if (p.t === "set") sentSets.push({ key: p.key, value: p.value });
+                    } catch { /* 忽略非 JSON */ }
+                }
+                server.send(msg);
+            });
+            server.onMessage((msg) => ws.send(msg));
+        });
+        await openRoute(page, scenarioOrigin, "ntrip");
+        const phone = page.getByRole("radio", { name: "Handheld app" });
+        const auto = page.getByRole("radio", { name: "Auto" });
+        await expect(auto).toBeChecked();
+        await phone.check();
+        await expect(phone).toBeChecked();
+        await page.waitForTimeout(300);
+        expect(sentSets.filter((s) => s.key === "rtcm.source")).toHaveLength(0);
+
+        await page.getByRole("button", { name: "Discard" }).click();
+        await expect(auto).toBeChecked();
+        expect(sentSets.filter((s) => s.key === "rtcm.source")).toHaveLength(0);
+
+        await phone.check();
+        await page.getByRole("button", { name: "Save" }).click();
+        await expect.poll(() => sentSets.filter((s) => s.key === "rtcm.source").map((s) => s.value)).toEqual(["phone"]);
+        await expect(phone).toBeChecked();
     });
 });

@@ -663,6 +663,7 @@ fieldset:disabled .segmented[data-control=ready] :disabled + span { opacity: 1; 
     .card-body-flush { padding: 0; }
     .save-bar { padding: 12px 14px; }
     .button, .control, .toggle, .segmented span, .nav-link { min-height: var(--target-phone); }
+    .tab-list .tab-btn { min-height: var(--target-phone); }
     .button, .button-icon { min-width: var(--target-phone); }
     .toasts { bottom: calc(var(--target-phone) + var(--s-5)); }
     .table { overflow-x: visible; }
