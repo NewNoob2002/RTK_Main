@@ -455,6 +455,26 @@ fieldset:disabled .segmented[data-control=ready] :disabled + span { opacity: 1; 
     grid-gap: 10px; gap: 10px;
 }
 .link-card[data-active=true] { border-color: var(--c-primary); }
+@media (max-width: 639px) {
+    .link-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    /* 窄屏两列时允许状态与计量换行，防止长文案撑出视口。 */
+    .link-card { min-width: 0; padding: 12px; }
+    .link-card-foot { flex-wrap: wrap; }
+    .link-card .badge { white-space: normal; max-width: 100%; }
+    .link-title, .link-via { overflow-wrap: anywhere; }
+    .link-icon { display: none; }
+    .link-card-head, .link-card-head > div, .link-card-foot > * { min-width: 0; }
+}
+.link-card[data-unsupported=true] { background: var(--c-surface-2); }
+.link-card[data-unsupported=true] .link-title,
+.link-card[data-unsupported=true] .link-icon { opacity: .55; }
+.link-unsup {
+    display: inline-flex;
+    align-items: center;
+    font-weight: 600;
+    color: var(--c-danger);
+}
+.link-unsup svg { width: 16px; height: 16px; margin-right: 4px; }
 .link-card-head { display: flex; align-items: center; }
 .link-icon {
     width: 32px;

@@ -382,5 +382,12 @@ test.describe("R1 alias and missing-field fidelity", () => {
 
         await page.goto(scenarioOrigin + "/#/correction");
         await expect(page.getByRole("heading", { level: 1, name: "Correction" })).toBeVisible();
+        // 仅手簿链路的机型：4G、Wi-Fi STA、电台卡保留但置灰并标"不支持"；Wi-Fi 模式下蓝牙关闭。
+        const cards = page.locator(".link-grid .link-card");
+        await expect(cards).toHaveCount(4);
+        await expect(page.locator('.link-card[data-unsupported="true"]')).toHaveCount(3);
+        await expect(page.locator('.link-card[data-unsupported="true"] .link-unsup')).toHaveText(
+            ["Not supported", "Not supported", "Not supported"]);
+        await expect(cards.nth(3)).toContainText("BT off in Wi-Fi mode");
     });
 });

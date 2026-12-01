@@ -32,6 +32,10 @@ function sourceLabel(lang: PageContext["lang"], value: string): string {
 function linkCard(glyph: IconName, title: string, via: string) {
     const pill = badge({ text: "", shape: "dot" });
     const meta = h("span", { attrs: { class: "link-meta" } });
+    // 本机型不支持的链路：保留卡片、置灰并用红叉标注，避免用户误以为功能缺失是故障。
+    const unsup = h("span", { attrs: { class: "link-unsup", hidden: true } }, [icon("x")]);
+    const unsupText = h("span");
+    unsup.appendChild(unsupText);
     const el = h("div", { attrs: { class: "link-card" } }, [
         h("div", { attrs: { class: "link-card-head" } }, [
             h("span", { attrs: { class: "link-icon" } }, [icon(glyph)]),
@@ -40,11 +44,25 @@ function linkCard(glyph: IconName, title: string, via: string) {
                 h("span", { text: via, attrs: { class: "link-via" } }),
             ]),
         ]),
-        h("div", { attrs: { class: "link-card-foot" } }, [pill.el, meta]),
+        h("div", { attrs: { class: "link-card-foot" } }, [pill.el, unsup, meta]),
     ]);
     return {
         el,
+        /** Marks the link as not available on this model; the card stays visible but inert. */
+        unsupported(text: string): void {
+            el.dataset.unsupported = "true";
+            el.dataset.active = "false";
+            el.setAttribute("aria-disabled", "true");
+            pill.el.hidden = true;
+            unsup.hidden = false;
+            if (unsupText.textContent !== text) unsupText.textContent = text;
+            meta.textContent = "";
+        },
         update(state: { text: string; tone: Tone; active?: boolean; meta?: string }): void {
+            el.dataset.unsupported = "false";
+            el.removeAttribute("aria-disabled");
+            pill.el.hidden = false;
+            unsup.hidden = true;
             el.dataset.active = state.active ? "true" : "false";
             el.dataset.tone = state.tone;
             pill.update({
@@ -79,9 +97,11 @@ export function ntripPage(ctx: PageContext): ShellPage {
     scope.add(() => srcScope?.dispose());
 
     const cellLink = linkCard("signal", t(lang, "ntripNtrip"), t(lang, "ntripCell"));
+    const wifiLink = linkCard("wifi", t(lang, "ntripNtrip"), t(lang, "corrWifiSta"));
+    const radioLink = linkCard("radio", t(lang, "corrRadio"), t(lang, "corrRadioVia"));
     const btLink = linkCard("bluetooth", t(lang, "ntripPhone"), t(lang, "ntripBt"));
     const linkGrid = h("section", { attrs: { class: "link-grid", "aria-label": t(lang, "ntrip") } }, [
-        cellLink.el, btLink.el,
+        cellLink.el, wifiLink.el, radioLink.el, btLink.el,
     ]);
     host.controls.appendChild(linkGrid);
 
@@ -240,10 +260,16 @@ export function ntripPage(ctx: PageContext): ShellPage {
         const hasNet = Object.prototype.hasOwnProperty.call(caps, "net.enable") && caps["net.enable"] !== false;
         const hasCell = links ? links.includes("cell") : hasNet;
         const hasBt = links ? links.includes("bt") : hasNet;
-        cellLink.el.hidden = !hasCell;
-        btLink.el.hidden = !hasBt;
-        linkGrid.hidden = !hasCell && !hasBt;
-        linkGrid.dataset.count = String(Number(hasCell) + Number(hasBt));
+        const hasWifi = links ? links.includes("wifi") : false;
+        const hasRadio = links ? links.includes("radio") : false;
+        const unsupText = t(lang, "notSupported");
+        // 能力表未到达前不判定"不支持"，避免连接瞬间闪红叉。
+        const capsKnown = Object.keys(caps).length > 0;
+        linkGrid.hidden = !capsKnown;
+        if (!hasWifi) wifiLink.unsupported(unsupText);
+        else wifiLink.update({ text: t(lang, "ntripUnk"), tone: "neutral" });
+        if (!hasRadio) radioLink.unsupported(unsupText);
+        else radioLink.update({ text: t(lang, "ntripUnk"), tone: "neutral" });
         clientCard.hidden = !hasNet;
         split.classList.toggle("pb-single", !hasNet);
 
@@ -299,6 +325,13 @@ export function ntripPage(ctx: PageContext): ShellPage {
             });
             liveStatus.update({ text: ntripVal || t(lang, "ntripUnk"), tone: ntripTone });
         }
+
+        // 网页只在 Wi-Fi 配置模式下可达，P2 此时关闭蓝牙，手簿无法供数；设置仍对退出后的蓝牙模式生效。
+        if (hasBt && view?.source !== "phone") {
+            btLink.update({ text: t(lang, "corrBtOff"), tone: "neutral", meta: rxMeta(corr?.rx?.phone) });
+        }
+        if (!hasCell) cellLink.unsupported(unsupText);
+        if (!hasBt) btLink.unsupported(unsupText);
 
         setLiveRow(0, view?.label);
         setLiveRow(1, view?.source ? formatCorrAge(corr?.age_ms) : undefined);

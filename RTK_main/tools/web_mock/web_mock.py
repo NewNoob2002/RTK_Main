@@ -109,8 +109,6 @@ SCENARIOS = {
     "factory-locked": "解锁一律返回 bad_value。",
     "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
 }
-# 不报告 RTK 解的场景；其余场景（默认 fixed/float）在没有 NTRIP 数据时由手簿提供差分。
-NON_RTK_SCENARIOS = {"nofix", "single", "corr-none", "gnss-fail"}
 CELLULAR_SCENARIOS = {"caps-change", "cell-offline", "cell-pending", "ntrip-fail", "corr-none", *TABLE_SCENARIOS}
 SCENARIO_DELAYS = {"caps-change": 20.0, "disconnect": 30.0, "reconnect": 30.0}
 RECONNECT_DELAY_S = 5.0
@@ -305,9 +303,6 @@ class MockState:
             source = "phone"
         elif ntrip_streaming and mode != "phone":
             source = "ntrip"
-        elif self.scenario not in NON_RTK_SCENARIOS and not self.gnss_none and mode != "ntrip":
-            # RTK 解必须有差分来源：未走 NTRIP 时模拟手簿经蓝牙转发，避免"固定解却无差分"的矛盾。
-            source = "phone"
         if source is not None and self.rtcm_last_s.get(source) != second:
             self.rtcm_last_s[source] = second
             self.rtcm_last_at[source] = elapsed
@@ -1677,9 +1672,7 @@ def check_scenario(
         opcode, payload = client.recv_next()
         assert opcode == 0x1 and json.loads(payload)["t"] == "config"
         status = client.recv_until("status")
-        if scenario not in NON_RTK_SCENARIOS and not gnss_none:
-            assert (status["corr"]["active"], status["corr"]["link"]) == ("phone", "bt"), (scenario, status["corr"])
-        else:
+        if scenario != "corr-phone":
             assert status["corr"] == {
                 "mode": "auto", "active": "none", "link": "none", "rx": {"ntrip": 0, "phone": 0}, "drop": 0,
             }
