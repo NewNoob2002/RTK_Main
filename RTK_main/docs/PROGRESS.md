@@ -2,8 +2,8 @@
 
 截至 2026-12-01（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
-已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
-或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
+已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
+或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
 
 ## 1. 已完成系列
 
