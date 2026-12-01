@@ -1,5 +1,7 @@
 // 设备返回的协议值由调用方原样显示。
 import type { GalleryKey, MessageKey } from "./en";
+import { zhA } from "./zh-a";
+import { zhB } from "./zh-b";
 
 export const zh = {
     title: "SingularXYZ RTK",
@@ -112,6 +114,8 @@ export const zh = {
     loading: "正在加载",
     loadError: "无法加载数据",
     noData: "暂无数据",
+    ...zhA,
+    ...zhB,
 } satisfies Record<MessageKey, string>;
 
 export const zhGallery = {

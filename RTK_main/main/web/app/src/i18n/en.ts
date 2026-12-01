@@ -1,4 +1,6 @@
 // 英文词典定义界面文案键。
+import { enA } from "./en-a";
+import { enB } from "./en-b";
 export const en = {
     title: "SingularXYZ RTK",
     connecting: "Connecting",
@@ -110,6 +112,8 @@ export const en = {
     loading: "Loading",
     loadError: "Could not load data",
     noData: "No data",
+    ...enA,
+    ...enB,
 } as const;
 export type MessageKey = keyof typeof en;
 

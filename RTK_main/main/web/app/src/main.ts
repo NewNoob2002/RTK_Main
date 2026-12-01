@@ -8,11 +8,15 @@ import { preferredLanguage } from "./i18n";
 import { gallery, galleryTitle } from "./pages/gallery";
 import { overview } from "./pages/overview";
 import { placeholder } from "./pages/placeholder";
+import { mountA } from "./pages/routes-a";
+import { mountB } from "./pages/routes-b";
 import { shell } from "./ui/shell";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/components.css";
+import "./styles/pages-a.css";
+import "./styles/pages-b.css";
 
 const store = new Store({
     get: (key) => window.localStorage.getItem(key),
@@ -42,6 +46,9 @@ const extra = import.meta.env.DEV ? { path: "dev/components", title: galleryTitl
 const view = shell(store, clock, (route, supported, lang, scope, announce) => {
     if (import.meta.env.DEV && route === extra?.path) return gallery(store, lang, scope, clock);
     if (route === "overview") return { el: overview(store, lang, scope), local: true };
+    const ctx = { route: route as Route, supported, lang, scope, announce, store, clock, transport, http };
+    const page = mountA(ctx) ?? mountB(ctx);
+    if (page) return page;
     return { el: placeholder(route as Exclude<Route, "overview">, supported, store, lang, scope, announce),
         local: route === "system" };
 }, extra);
