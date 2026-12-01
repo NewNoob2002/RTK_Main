@@ -48,6 +48,17 @@
   - `cli::kMaxCmds = 24`，确认总数不超。
 - **D9 不做**：Web/BT/MQTT 入口、设置键、NVS、围栏/warning/精度/低电告警接线（N3b）、按键静音。不改冻结文件（`docs/frozen.sha256` 所列）；若必须改，停下报告。
 
+## 3a. 修订（2026-12-01，用户要求：围栏处理方式可由客户自定义组合）
+
+用户：客户会标记多种围栏，每种围栏可自定义处理方式（声/光/振及节奏组合），由客户自行设置并绑定到本地电子围栏；上表只是**默认**处理方式。因此本卡的调度器必须是**数据驱动**的，预置节奏只是默认数据：
+
+- **R1 节奏描述符 `PatternSpec`**（值类型、可校验、可序列化为定长字节，便于 N3b 存 NVS / 走 MQTT·BT）：每路输出（led/motor/beep）各自一条轨道 `{enabled, onMs, offMs, burst（每组次数 1–8）, gapMs（组间静默）}`，加整体 `durationMs`（0 = 直到停止）与 `priority`。三路共享起点、各自独立节奏，可表达“声两短 + LED 常亮 + 无振”之类组合；`onMs>0 && offMs==0` 表示常亮（受 D3 安全上限，马达/蜂鸣器常亮被拒绝或按上限截断，写明选择）。
+- **R2 校验**：`validate(const PatternSpec&)` 返回明确错误码（取值范围：onMs/offMs 0 或 50–5000 ms，gapMs 0–60000 ms，durationMs 0–600000 ms，burst 1–8；具体上下限写成常量）；引擎只接受校验通过的描述符。外部输入（N3b）必须先过校验。
+- **R3 预置 = 默认数据**：D4 表改为 `constexpr PatternSpec` 默认表 + `defaultPattern(PatternId)`；`play(Source, const PatternSpec&)` 与 `play(Source, PatternId)` 两个入口，后者只是查默认表。另提供 `applyMask(spec, led, beep, motor)`（取与，记录关闭的输出不因档案打开）。
+- **R4 档案绑定留给 N3b**：围栏类型 → 处理档案（进栏/出栏/区内持续等事件 → `PatternSpec`）的存储、协议字段（替代 `mqtt_fence_protocol.md` §4.2 现有 `mode/sound/blink_ms/motor` 草案）和设置入口都在 N3b 设计，本卡不做 NVS、不改协议文档；但报告中给出建议的档案结构与每条 `PatternSpec` 的序列化字节数，供 N3b 评估容量（例如 8 种类型 × 2 事件）。
+- **R5 控制台**：DEV 档位增加 `ind custom <outputs> <on> <off> <burst> <gap> <dur>`（一次性试听自定义组合，经同一校验），便于 HIL 调参。
+- D4 中 `sound` “≥2 种声音”在自激蜂鸣器上以节奏区分；报告说明。
+
 ## 4. 约束
 
 - 遵守 `AGENTS.md`、`docs/CODING-STYLE.md`：中文注释、Doxygen、clang-format、clang-tidy；构建目录放 `builds/<name>/`。
