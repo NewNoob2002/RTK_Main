@@ -1,1 +1,19 @@
 /* 分片页面样式（gnss、output、network、ntrip、bluetooth、diagnostics（WV2-P4b）），只引用 tokens。 */
+.pb-s { display: grid; grid-template-columns: minmax(0, 1fr); grid-gap: var(--s-3); }
+.pb-c { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: var(--s-2); }
+.pb-a { display: flex; flex-wrap: wrap; align-items: center; margin: calc(-1 * var(--s-1)); }
+.pb-a > * { margin: var(--s-1); }
+.pb-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-gap: var(--s-2); align-items: start; }
+.pb-i > .button { margin-top: calc(var(--s-5) + var(--s-1)); }
+.pb-m { font-family: var(--font-mono); overflow-wrap: break-word; }
+.pb-n { font-variant-numeric: var(--font-numbers); }
+.pb-t .field { grid-gap: 0; }
+.pb-t label { position: absolute; width: var(--line); height: var(--line); overflow: hidden; clip: rect(0, 0, 0, 0); }
+@media (min-width: 640px) {
+    .pb-fg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pb-ff { grid-column: 1 / -1; }
+}
+@media (max-width: 639px) {
+    .pb-c, .pb-i { grid-template-columns: minmax(0, 1fr); }
+    .pb-i > .button { margin-top: 0; }
+}
