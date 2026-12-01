@@ -74,6 +74,7 @@ struct MockHttpdState {
     bool failQueueWorkOnce = false;
     int globalCtxFreeCalls = 0;
     int closeCalls = 0;
+    int lruTouches = 0;
     int wifiStopCalls = 0;
     wifi_mode_t wifiMode = WIFI_MODE_NULL;
     int netifDestroyCalls = 0;
@@ -1180,6 +1181,12 @@ esp_err_t httpd_sess_trigger_close(httpd_handle_t /*handle*/, int /*sockfd*/)
     return ESP_OK;
 }
 
+esp_err_t httpd_sess_update_lru_counter(httpd_handle_t /*handle*/, int /*sockfd*/)
+{
+    ++s_httpd.lruTouches;
+    return ESP_OK;
+}
+
 esp_err_t httpd_queue_work(httpd_handle_t /*handle*/, httpd_work_fn_t work, void *arg)
 {
     ++s_httpd.queueWorkCalls;
@@ -1397,6 +1404,8 @@ void testHandshakeFaviconAndStopLifecycle()
     assert(s_httpd.sent[0].payload.find(R"("t":"hello")") != std::string::npos);
     assert(s_httpd.sent[1].payload.find(R"("t":"config")") != std::string::npos);
     assert(s_httpd.sent[2].payload.find(R"("t":"status")") != std::string::npos);
+    // 异步下行成功即刷新 LRU，避免只收不发的 WS 被新 HTTP 连接挤掉（HIL 2026-12-01）。
+    assert(s_httpd.lruTouches == 3);
 
     // 验证 httpd_stop 失败时保留句柄和底层资源、且禁止 unbindStorage（P1 #1）。
     s_httpd.failStop = true;

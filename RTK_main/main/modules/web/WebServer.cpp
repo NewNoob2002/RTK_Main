@@ -633,7 +633,12 @@ void WebModule::onTxDrainWork(void *arg) noexcept
             frame.payload = reinterpret_cast<uint8_t *>(self->rt_->httpdTxFrame->data.data());
             frame.len = self->rt_->httpdTxFrame->len;
             const esp_err_t err = httpd_ws_send_frame_async(self->rt_->httpd, fd, &frame);
-            if (err != ESP_OK) {
+            if (err == ESP_OK) {
+                // LRU 只在收到客户端数据时刷新；WS 客户端平时只收不发，会成为最久未用的套接字。
+                // max_open_sockets=3 时手机浏览器的空闲 keep-alive 或门户探测一到就把 WS 挤掉
+                // （HIL 2026-12-01：第 3 条 HTTP 连接即关闭 WS，1006）。每次下行成功即刷新，让空闲 HTTP 先被回收。
+                static_cast<void>(httpd_sess_update_lru_counter(self->rt_->httpd, fd));
+            } else {
                 traceWeb(WebTrace::kWsTxErr, static_cast<uint32_t>(fd), static_cast<uint32_t>(err));
                 const esp_err_t closeErr = httpd_sess_trigger_close(self->rt_->httpd, fd);
                 if (closeErr != ESP_OK) {
