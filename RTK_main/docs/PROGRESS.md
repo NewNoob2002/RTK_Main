@@ -47,6 +47,7 @@
 | M1–M1d2 | 蓝牙模式堆收缩：BT 模式内存削减、HIL 缺口、RAM 审计、`sys bufs` 峰值计数与 heap.phases、按实测峰值定尺寸（SPP RX 2048、reply 1312、rtcm.pipe 2048、UART RX 1536/1024，省 9,152 B）；P2 整机 Nav 最低堆 40,480 B（未达 40,960，引出 O2） | 0011 | 合入 `7131787`（报告 `docs/reports/M1*.md`，抓取 `docs/reports/m1d-hil/`） |
 | GNSS 输出分层 O1、O2（ADR-0023，非网页 OTA 的 O1–O3） | O1：板型 `kRadio`/`kSd` 能力位与 radioModel，P2 电台 `NONE`、0x0014 → 02 02；O2：单个 4 KiB 多读者 GNSS 输出环（逻辑游标环形、独立锁、最慢读者独占前缀淘汰）、spp_worker 直接拉取、删除 stream.phone 与 BESTPOSB→GST 改写、会话 epoch 重绑；agy Neon 复审 2 blocker/3 major 已修；2026-11-30 P2 整机 HIL 通过：Nav 卫星页 10 min 最低堆 43,264 B、同句柄重连恢复、电台 NONE 与不支持提示（报告 `docs/reports/O1-product-caps-radio.md`、`O2-gnss-out-ring.md`） | 0023、0011 §13 | 合入 `7131787` |
 | GNSS 输出分层 O3 + N3 + UART ISR IRAM | O3：驱动消息目录、每型号默认输出表（参照 SparkFun）、NVS blob v2 迁移与回滚、控制台/网页按目录显示；N3：`ntrip table` 后串流重开（LinkFsm 关闭/打开计数修正 R1–R10）；`CONFIG_UART_ISR_IN_IRAM=y`（IRAM +3,572 B，三处 UART 安装显式传 `ESP_INTR_FLAG_IRAM`，否则 console 重装时 IDF 日志递归 panic）；HIL 中修复 `gnss out` console 栈溢出。2026-11-30 P2 整机 HIL 通过：`ntrip table` ×8 恢复串流 L0、设置写入 ×15 `fifo_ovf=0`、最低堆 48,648 B（报告 `docs/reports/N3-ntrip-table-reopen.md`、`O3-gnss-msg-catalog.md`） | 0023、0021 | 合入 `5b1eae1` |
+| N3a MQTT | EC600U 内置 QMT/SSL（TLS 1.2/8883，CA 随固件、按内容哈希上传 UFS 复用）；username=clientid=SN；上线 retain + 遗嘱；旧版遥测 5 s（无定位省略 gga）与 warning 下行解码；请求应答框架 `dev.caps`/`dev.status`（幂等 id、UNSUPPORTED/BAD_REQUEST）；设置键 `mqtt.*`（NVS `rtk/mqtt_v1`）、网页设置、控制台 `mqtt`；固件 1,765,408 B（余 10%）。2026-12-01 P2 整机 HIL 通过：模块 `EC600UEUABR03A03M08_01.200.01.200`，NTRIP 并发、4G 硬复位后重连+遗嘱、堆 min 44,300 B、net 栈余 1,216 B；测试 broker 证书需 DNS SAN（报告 `docs/reports/N3a-HIL.md`、`N3a-mqtt.md`） | 0021 | 合入 `4381e3a` |
 | WV2 | 网页 V2：TypeScript + Vite 重写（`main/web/app`，构建产物 `main/web/ui` 入库，固件仍由 `pack.py` 打包，gzip 硬上限 65,536 B，现 63,115 B）；侧栏分 Monitor/Configure/System 共 13 页、手机底栏；浅/深/跟随系统主题、中英文；Satellites（天空图、C/N₀）与 Position 页经新增 `tele.on/off` + `sats`/`pos` 帧（`ws-protocol.md` §8，2026-12-01 签字）；Correction 页 `status.corr`；修复 WS 被 httpd LRU 淘汰、连接看门狗；Vitest/Playwright 门禁 + `web_mock.py --scenario`。HIL-1（V1/V2 性能堆对比、OTA 防护）与 HIL-2（遥测 1 Hz、20 页巡检、task.link 余 656 B、最低堆 67,284 B）通过（报告 `docs/reports/WV2-HIL-1-smoke.md`、`WV2-HIL-2-telemetry.md`） | 0017 §8、0024 | 合入 `a9992fc` |
 
 ## 2. 进行中与未开始
@@ -57,7 +58,7 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后剩余约 11.4 KB，用户要求后续优化 |
-| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3 MQTT（预留）；下一步 N3 |
+| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3a MQTT 链路（已合入 `4381e3a`）；下一步 N3b（围栏操作、warning 驱动报警，需改冻结 AlarmSource） |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 ## 3. 待补的硬件验证（HIL）
