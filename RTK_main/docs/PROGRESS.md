@@ -82,4 +82,4 @@
 - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
 - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
 - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
-- `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入（任务卡未提交，在其工作树）。
+- `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
