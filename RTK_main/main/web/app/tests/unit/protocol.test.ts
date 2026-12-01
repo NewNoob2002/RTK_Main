@@ -34,6 +34,21 @@ describe("protocol decoder", () => {
             .toEqual({ t: "hello", proto: 1, bt_name: "x".repeat(128) });
     });
 
+    it("decodes correction links and preserves unsigned counters and omitted ages", () => {
+        const caps = { "corr.links": ["bt", "cell"] };
+        expect(decode({ t: "hello", proto: 1, caps }).frame).toMatchObject({ caps });
+        expect(decode({ t: "caps", caps }).frame).toMatchObject({ caps });
+        const streaming = {
+            mode: "auto", active: "ntrip", link: "cell", age_ms: 0,
+            rx: { ntrip: 4294967295, phone: 0 }, drop: 2147483648,
+        };
+        expect(decode({ t: "status", corr: streaming }).frame)
+            .toEqual({ t: "status", groups: { corr: streaming } });
+        expect(decode({ t: "status", corr: {
+            active: "none", link: "none", age_ms: -1, rx: { phone: 4294967296, ntrip: "1" }, drop: 0.5,
+        } }).frame).toEqual({ t: "status", groups: { corr: { active: "none", link: "none", rx: {} } } });
+    });
+
     it("bounds catalog rows and periods without shifting entries in a period mask", () => {
         const names = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_".split("").concat("AA", "BB");
         const rows = Object.fromEntries(names.map((name) => [name, [0, 0, 0, 0]]));

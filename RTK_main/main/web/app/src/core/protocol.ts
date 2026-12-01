@@ -39,6 +39,11 @@ export interface StatusGroups {
     readonly bt?: { readonly whitelist?: readonly string[] };
     readonly cellular?: Readonly<Partial<Record<"phase" | "sim" | "ip" | "ntrip", string>>> &
         { readonly csq?: number; readonly enable_pending?: boolean };
+    readonly corr?: Readonly<Partial<Record<"mode" | "active" | "link", string>>> & {
+        readonly age_ms?: number;
+        readonly rx?: Readonly<Partial<Record<"ntrip" | "phone", number>>>;
+        readonly drop?: number;
+    };
 }
 
 export type CatalogRow = readonly [configured: number, defaultMs: number, applied: number, mask: number];
@@ -103,6 +108,12 @@ export function stringValue(value: unknown): string | undefined {
 /** Reads a signed 32-bit integer. */
 export function intValue(value: unknown): number | undefined {
     return typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647
+        ? value : undefined;
+}
+
+/** Reads an unsigned 32-bit integer. */
+function uintValue(value: unknown): number | undefined {
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4294967295
         ? value : undefined;
 }
 
@@ -222,6 +233,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         const gnss = objectValue(object.gnss);
         const bt = objectValue(object.bt);
         const cellular = objectValue(object.cellular);
+        const corr = objectValue(object.corr);
         return {
             ...(dev && { dev: fields(dev, {
                 uptime_s: intValue, heap_free: intValue, heap_min: intValue, heap_largest: intValue,
@@ -235,6 +247,14 @@ export function decodeFrame(raw: unknown): DecodedFrame {
             ...(cellular && { cellular: fields(cellular, {
                 phase: stringValue, sim: stringValue, csq: intValue, ip: stringValue,
                 ntrip: stringValue, enable_pending: boolValue,
+            }) }),
+            ...(corr && { corr: fields(corr, {
+                mode: stringValue, active: stringValue, link: stringValue, age_ms: uintValue,
+                drop: uintValue,
+                rx: (value) => {
+                    const rx = objectValue(value);
+                    return rx && fields(rx, { ntrip: uintValue, phone: uintValue });
+                },
             }) }),
         };
     }

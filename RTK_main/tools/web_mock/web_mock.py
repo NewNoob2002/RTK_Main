@@ -89,6 +89,8 @@ SCENARIOS = {
     "cell-offline": "蜂窝尚未注册，CSQ 为 99。",
     "cell-pending": "蜂窝启用中，状态包含 enable_pending:true 且随 net.enable 切换。",
     "ntrip-fail": "蜂窝已就绪，NTRIP 连接出错。",
+    "corr-phone": "手簿通过蓝牙持续转发 RTCM。",
+    "corr-none": "有蜂窝和蓝牙能力，但没有差分数据。",
     "catalog-ignored": "输出目录包含 ignored>0、历史非法周期与禁 Off 行。",
     "diag-trunc": "cmd diag 返回 truncated:true，cmd diag.tasks 返回任务栈快照。",
     "ack-timeout": "指定键不回 ACK。",
@@ -107,6 +109,7 @@ SCENARIOS = {
     "factory-locked": "解锁一律返回 bad_value。",
     "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
 }
+CELLULAR_SCENARIOS = {"caps-change", "cell-offline", "cell-pending", "ntrip-fail", "corr-none", *TABLE_SCENARIOS}
 SCENARIO_DELAYS = {"caps-change": 20.0, "disconnect": 30.0, "reconnect": 30.0}
 RECONNECT_DELAY_S = 5.0
 ACK_LATE_S = 4.0
@@ -201,7 +204,7 @@ class MockState:
         self.scenario_deadline: float | None = None
         self.ws_offline_until: float | None = None
         self.changed_rates: list[int] | None = None
-        self.cellular = scenario in ("caps-change", "cell-offline", "cell-pending", "ntrip-fail", *TABLE_SCENARIOS)
+        self.cellular = scenario in CELLULAR_SCENARIOS
         self.enable_pending: bool = scenario == "cell-pending"
         self.config_version: int = 0
         self.ws_errors = itertools.cycle(WS_ERRORS)
@@ -214,6 +217,8 @@ class MockState:
         self.gnss_none: bool = False
         self.wl_version: int = 0
         self.start_time = time.monotonic()
+        self.rtcm_rx = {"ntrip": 0, "phone": 0}
+        self.rtcm_last_s: dict[str, int] = {}
         self.ota_running: str = "0.1.0-mock"
         self.ota_project: str = "rtk_main"
         self.ota_part: str = "app0"
@@ -270,6 +275,7 @@ class MockState:
             "bt.wl.del": {"min": 17, "max": 17},
             "bt.pair_next": [0, 1],
             "factory.sn": {"min": 1, "max": 16},
+            "corr.links": ["bt", "cell"] if self.cellular else ["bt"],
         }
         if self.gnss_none:
             return result
@@ -282,6 +288,30 @@ class MockState:
             result.update({key: [0, 1] for key in CONST_KEYS})
             result["gnss.cutoff"] = {"min": 0, "max": 90}
         return result
+
+    def correction(self, now: float, ntrip_streaming: bool) -> dict:
+        """采样模拟设备差分流，调用方持锁，每秒最多计入一个块。"""
+        elapsed = now - self.start_time
+        second = int(elapsed)
+        mode = self.config.get("rtcm.source", "auto")
+        if self.cellular and not self.config["net.enable"]:
+            mode = "phone"
+        source = None
+        if self.scenario == "corr-phone":
+            source = "phone"
+        elif ntrip_streaming and mode != "phone":
+            source = "ntrip"
+        if source is not None and self.rtcm_last_s.get(source) != second:
+            self.rtcm_last_s[source] = second
+            self.rtcm_rx[source] = (self.rtcm_rx[source] + 256) & 0xFFFFFFFF
+
+        corr = {"mode": mode, "active": "none", "link": "none", "rx": dict(self.rtcm_rx), "drop": 0}
+        latest = max(self.rtcm_last_s, key=self.rtcm_last_s.__getitem__, default=None)
+        if latest is not None:
+            age_ms = int((elapsed - self.rtcm_last_s[latest]) * 1000)
+            if age_ms < 5000:
+                corr.update(active=latest, link="cell" if latest == "ntrip" else "bt", age_ms=age_ms)
+        return corr
 
     def output_rows(self) -> dict[str, tuple[int, tuple[int, ...]]]:
         """当前模拟型号的报文默认周期及可设周期，单位毫秒。"""
@@ -423,10 +453,16 @@ def ws_write_frame(
         sock.sendall(bytes(header) + payload)
 
 
-def ws_send_json(sock: socket.socket, lock: threading.Lock, obj: dict) -> None:
+def ws_json_payload(obj: dict) -> bytes:
+    """编码一帧 JSON 文本并校验设备发送上限。"""
     data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     if len(data) > MAX_FRAME_BYTES:
         raise ValueError(f"Outbound frame exceeds {MAX_FRAME_BYTES} B: {len(data)}")
+    return data
+
+
+def ws_send_json(sock: socket.socket, lock: threading.Lock, obj: dict) -> None:
+    data = ws_json_payload(obj)
     with lock:
         ws_write_frame(sock, 0x1, data, mask=False)
 
@@ -458,6 +494,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
     index_gz: bytes | None = None
     state: MockState
     canonical_host: str = ""
+    last_corr: dict | None = None
 
     def log_message(self, fmt: str, *args) -> None:
         pass
@@ -992,12 +1029,17 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         tick: int,
         include_bt: list[str] | None,
     ) -> None:
-        uptime_s = int(time.monotonic() - self.state.start_time)
         with self.state.lock:
+            now = time.monotonic()
+            uptime_s = int(now - self.state.start_time)
             hz = int(self.state.config["gnss.rate"])
             gnss_none = self.state.gnss_none
             cell_enabled = self.state.config.get("net.enable")
             ntrip_enabled = self.state.config.get("ntrip.enable")
+            ready = cell_enabled and self.state.scenario not in ("cell-offline", "cell-pending")
+            ntrip_error = ready and ntrip_enabled and self.state.scenario == "ntrip-fail"
+            streaming = bool(ready and ntrip_enabled and not ntrip_error and self.state.config.get("ntrip.mount"))
+            corr = self.state.correction(now, streaming)
         gnss_obj: dict = {
             "state": "probing" if gnss_none else "running",
             "model": "CM680" if self.state.caps_cm680 else "UM980",
@@ -1036,16 +1078,20 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         if include_bt is not None:
             msg["bt"] = {"whitelist": include_bt}
         if self.state.cellular:
-            ready = cell_enabled and self.state.scenario not in ("cell-offline", "cell-pending")
             msg["cellular"] = {
                 "phase": ("ready" if ready else "register") if cell_enabled else "off",
                 "sim": "ready" if cell_enabled else "unknown",
                 "csq": 18 if ready else 99,
                 "ip": "10.1.2.3" if ready else "--",
-                "ntrip": "error" if ready and ntrip_enabled and self.state.scenario == "ntrip-fail" else "idle",
+                "ntrip": "error" if ntrip_error else "streaming" if streaming else "idle",
                 "enable_pending": self.state.enable_pending,
             }
-        ws_send_json(sock, send_lock, msg)
+        # 组差分状态随连接保存，发送成功后才推进基线。
+        with send_lock:
+            if corr != self.last_corr:
+                msg["corr"] = corr
+            ws_write_frame(sock, 0x1, ws_json_payload(msg))
+            self.last_corr = corr
 
     def _on_text(
         self,
@@ -1594,7 +1640,8 @@ def check_scenario(
 
     with closing(_WsClient("127.0.0.1", port)) as client:
         hello = client.recv_until("hello")
-        cellular = scenario in ("caps-change", "cell-offline", "cell-pending", "ntrip-fail", *TABLE_SCENARIOS)
+        cellular = scenario in CELLULAR_SCENARIOS
+        assert hello["caps"]["corr.links"] == (["bt", "cell"] if cellular else ["bt"])
         if cellular:
             assert "net.enable" not in hello["caps"]
             cellular_frame = client.recv_until("caps")
@@ -1604,6 +1651,10 @@ def check_scenario(
         opcode, payload = client.recv_next()
         assert opcode == 0x1 and json.loads(payload)["t"] == "config"
         status = client.recv_until("status")
+        if scenario != "corr-phone":
+            assert status["corr"] == {
+                "mode": "auto", "active": "none", "link": "none", "rx": {"ntrip": 0, "phone": 0}, "drop": 0,
+            }
 
         def command(rid: int, name: str) -> None:
             """发送指定 ID 的命令。"""
@@ -1702,6 +1753,13 @@ def check_scenario(
             expect_ack(1, "failed")
         elif scenario == "ntrip-fail":
             assert status["cellular"]["phase"] == "ready" and status["cellular"]["ntrip"] == "error"
+        elif scenario == "corr-phone":
+            corr = status["corr"]
+            assert (corr["mode"], corr["active"], corr["link"]) == ("auto", "phone", "bt")
+            assert 0 <= corr["age_ms"] < 5000 and corr["rx"]["ntrip"] == 0
+            assert client.recv_until("status")["corr"]["rx"]["phone"] > corr["rx"]["phone"] > 0
+        elif scenario == "corr-none":
+            assert "corr" not in client.recv_until("status")
         elif scenario == "ack-error":
             for rid, error in enumerate((
                 "bad_json", "too_long", "unknown_key", "bad_value", "locked",
@@ -1772,6 +1830,16 @@ def check_scenario(
                     expect_ack(rid)
                     expected = {"value": "", "set": True} if key == "net.pass" else good
                     assert client.recv_until("config")[key] == expected
+                set_key(7, "ntrip.mount", "Office")
+                expect_ack(7)
+                client.recv_until("config")
+                set_key(8, "ntrip.enable", "1")
+                expect_ack(8)
+                client.recv_until("config")
+                live = client.recv_until("status")
+                assert live["cellular"]["ntrip"] == "streaming"
+                assert (live["corr"]["active"], live["corr"]["link"]) == ("ntrip", "cell")
+                assert 0 <= live["corr"]["age_ms"] < 5000 and live["corr"]["rx"]["ntrip"] > 0
         elif scenario == "factory-locked":
             client.send_json({"t": "unlock", "id": 1, "token": "123456"})
             expect_ack(1, "bad_value")
