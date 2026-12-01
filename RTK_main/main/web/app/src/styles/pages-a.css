@@ -1,1 +1,8 @@
-/* 分片页面样式（firmware、system、system/factory（WV2-P4a）），只引用 tokens。 */
+/* 文件输入在窄屏保持可读。 */
+.device-controls input[type="file"] {
+    width: 100%;
+    min-width: 0;
+}
+.page-stack > .button {
+    justify-self: start;
+}
