@@ -8,13 +8,18 @@ const dark = palette(/\[data-theme=dark\]\s*\{([^}]+)\}/);
 const system = palette(/:root:not\(\[data-theme=light\]\)\s*\{([^}]+)\}/);
 if (JSON.stringify(dark) !== JSON.stringify(system)) throw new Error("Dark and System dark tokens differ");
 const pairs = [];
-for (const bg of ["bg", "surface"]) {
+for (const bg of ["bg", "surface", "header"]) {
     for (const ink of ["text", "text-muted", "primary", "info", "warn", "danger",
         "fix-none", "fix-single", "fix-dgps", "fix-float", "fix-fixed"]) pairs.push([ink, bg, 4.5]);
     for (const ink of ["border-control", "focus"]) pairs.push([ink, bg, 3]);
 }
 for (const ink of ["text", "text-muted"]) pairs.push([ink, "surface-2", 4.5]);
+for (const ink of ["text", "text-muted", "warn"]) pairs.push([ink, "surface-footer", 4.5]);
+for (const ink of ["text", "text-muted"]) pairs.push([ink, "track", 4.5]);
 for (const ink of ["primary", "info", "warn", "danger"]) pairs.push([ink, ink + "-soft", 4.5]);
+pairs.push(["primary-ink", "primary-soft", 4.5]);
+for (const ink of ["side-text", "side-text-strong", "side-muted"]) pairs.push([ink, "side-bg", 4.5]);
+pairs.push(["side-active-fg", "side-active-bg", 4.5]);
 for (const constellation of ["gps", "bds", "glo", "gal", "qzss", "sat-other"]) {
     pairs.push([constellation, "surface", 3]);
 }
