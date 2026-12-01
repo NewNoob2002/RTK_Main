@@ -28,6 +28,26 @@ describe("store", () => {
         expect(store.get("caps")).toEqual({ "gnss.rate": [1] });
     });
 
+    it("retains correction capabilities and replaces supplied correction status as a group", () => {
+        const store = new Store();
+        const caps = { "corr.links": ["bt", "cell"] };
+        store.beginSession({ t: "hello", proto: 1, caps });
+        store.applyCaps({ "net.enable": [0, 1] }, true);
+        expect(store.get("caps")["corr.links"]).toEqual(["bt", "cell"]);
+        store.applyCaps(caps, false);
+        expect(store.get("caps")["corr.links"]).toEqual(["bt", "cell"]);
+
+        const streaming = { mode: "auto", active: "phone", link: "bt", age_ms: 20, rx: { phone: 250 } };
+        store.applyStatus({ corr: streaming });
+        store.applyStatus({ dev: { uptime_s: 2 } });
+        expect(store.get("status").corr).toEqual(streaming);
+        store.applyStatus({ corr: { active: "none", link: "none", rx: { phone: 250 } } });
+        expect(store.get("status").corr).toEqual({ active: "none", link: "none", rx: { phone: 250 } });
+        store.beginSession({ t: "hello", proto: 1, caps: { "corr.links": ["bt"] } });
+        expect(store.get("caps")["corr.links"]).toEqual(["bt"]);
+        expect(store.get("status").corr).toBeUndefined();
+    });
+
     it("confirms or rolls back pending settings against their four independent sources", () => {
         const store = new Store();
         store.applyConfig({ "gnss.rate": 1, "net.pass": { set: false } });

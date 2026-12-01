@@ -1,4 +1,4 @@
-// 逐字段构造 WebSocket JSON 帧：根对象 + 一层嵌套、字符串数组、整数、bool。
+// 逐字段构造 WebSocket JSON 帧：嵌套对象、字符串数组、整数、bool。
 // 内部暂存 1024 B，finish() 一次拷出，缓冲不足时不输出半截 JSON。
 // 由网页模块任务调用；不阻塞，非 ISR 安全；本文件不分配堆。
 #include "web_proto/Writer.hpp"
@@ -81,6 +81,12 @@ bool JsonWriter::writeInt(std::string_view key, int32_t value) noexcept
         return false;
     }
     return appendInt(value);
+}
+
+bool JsonWriter::writeUInt(std::string_view key, uint32_t value) noexcept
+{
+    // int64_t 可以完整表示 uint32_t 的范围。
+    return memberPrefix(key) && appendInt(static_cast<int64_t>(value));
 }
 
 bool JsonWriter::writeBool(std::string_view key, bool value) noexcept
@@ -213,7 +219,7 @@ bool JsonWriter::appendControlEscape(unsigned char byte) noexcept
     return appendRaw(std::string_view(escape.data(), escape.size()));
 }
 
-bool JsonWriter::appendInt(int32_t value) noexcept
+bool JsonWriter::appendInt(int64_t value) noexcept
 {
     std::array<char, kMaxIntDigits> digits{};
     int64_t magnitude = value;

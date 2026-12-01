@@ -8,8 +8,8 @@
 - HTTP 路由：`GET /` 单页、`GET /ws` 升级；门户开启（ADR-0017 §2.3，W7）时系统探测路径与未知 GET 302 到
   `http://192.168.10.12/`，`GET /` 的 Host 非本机时 302 规范化，`/favicon.ico` 204，其余方法 404。`/ws` 协议不变。
 - `ws://192.168.10.12/ws`，文本帧，UTF-8，每帧一个 JSON 对象，单帧 ≤ 1024 B（超长：设备关闭连接，码 1009）。
-- JSON 子集：对象一层，外加 `status`/`config` 中一层嵌套对象及诊断帧中最多两层嵌套对象；值只有字符串、整数（int32）、`true/false`、
-  以及字符串数组（只用于 `bt.whitelist`）。不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
+- JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr` 的数值为 uint32）、`true/false` 和协议列出的数组。
+  不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
 - 协议键名固定为小写 ASCII + `.` `_`；未知键：设备忽略（向前兼容），网页忽略。诊断表的动态键是 BootArena 标签或 FreeRTOS 任务名。
 
 ## 2 设备 → 浏览器
@@ -19,7 +19,7 @@
 | `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
-| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}` |
+| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular` 和 `corr`（见 §7） |
 | `diag` | 请求 `cmd diag` 成功 | `id`（回显）、`heap_8bit`、`heap_internal`、`arena`、`truncated`（有省略时为 `true`） |
 | `diag.tasks` | 请求 `cmd diag.tasks` 成功 | `id`（回显）、`task_count`、`tasks` |
 | `ack` | 普通命令应答或诊断失败 | `id`（回显）、`ok`、失败时 `err`（§5） |
@@ -29,6 +29,8 @@
 布尔键用 `[0,1]`，整数范围用 `{"min":0,"max":40}`，文本键的 `min` 和 `max` 为字符数范围。
 设备省略暂不可配置的键，网页据此隐藏控件。定位频率改变后，设备重新发布受当前定位频率限制的输出周期集合。
 能力对象允许嵌套范围和整数数组。协议版本仍为 1，旧网页可忽略新增字段和帧。
+
+首次 `status` 包含全部可用组。之后省略的组沿用前值，随帧出现的组整体替换，组内省略的字段表示当前不可用。
 
 `gnss.state` 取值：`off probing configuring running failed maintenance`；`gnss.fix`：`none single dgps float fixed`。
 数值不可得时省略该字段。
@@ -89,5 +91,20 @@
 `set net.enable=1` 成功应答表示设备已受理运行时拨号。StorageModule 在当前请求的 PDP 就绪后才写入启用值。`set net.enable=0` 保存关闭并发起关槽、去激活和断电。APN 参数保存后按现有 1 秒合并窗口在线重拨。
 
 `status.cellular` 为当前链路状态，含 `phase`、`sim`、`csq`、`ip`、`ntrip` 和 `enable_pending`。CSQ 为 0–31，99 表示未知。无 IPv4 时 `ip` 为 `"--"`。`enable_pending` 表示启用请求仍待落盘。非蜂窝板省略该组。
+
+`hello.caps` 与普通 `caps` 的能力对象使用扁平键 `"corr.links"`。具有 RTCM 输入的蜂窝板（P2）发布 `["bt","cell"]`，仅有手簿输入的板发布 `["bt"]`。无 RTCM 输入时省略该键。独立的蜂窝设置能力帧继续发布蜂窝键的取值域。
+
+`status.corr` 适用于支持 RTCM 输入的板，随现有 1 Hz `status` 进行组差分。例如 `{"corr":{"mode":"auto","active":"ntrip","link":"cell","age_ms":240,"rx":{"ntrip":4096,"phone":128},"drop":3}}`。
+
+| 字段 | 含义 |
+|---|---|
+| `mode` | 当前仲裁模式 `auto`、`phone` 或 `ntrip`。`rtcm.source` 的设置和保存语义同前。 |
+| `active` | 最近 5 s 内有数据通过仲裁的来源。优先显示仲裁选中的来源，其无新鲜数据时可显示另一仍新鲜的来源。两路均无新鲜数据时为 `none`。 |
+| `link` | 当前来源的设备侧承载。P2 上 `ntrip` 对应 `cell`，`phone` 对应 `bt`，`none` 对应 `none`。 |
+| `age_ms` | 距离 `active` 最近一次通过仲裁的毫秒数，范围 0–4999。`active=none` 时省略。 |
+| `rx.ntrip`、`rx.phone` | 各来源通过仲裁的累计字节数。 |
+| `drop` | 因非选中来源或基站模式而被仲裁拒绝的累计块数。 |
+
+计数按 uint32 回绕。首次接收前的累计计数可为 0。手簿的上游承载对设备不可见，`bt` 只描述手簿到设备的一段。模型见 ADR-0024。
 
 保存 caster 的 host/port 后，在 4G Ready 时发送 `{"t":"cmd","id":9,"name":"ntrip.table"}`。请求异步复用 kNet 槽 0 的源表查询。成功帧例如 `{"t":"ack","id":9,"ok":true,"mounts":["Office"]}`，数组可为空，最多 15 项。网页只显示可用于设置的挂载点名称。此命令同时接受一个网页等待者，额外请求回 `busy`。断网、缺少 caster 或拉表失败回 `failed`，超时回 `timeout`。kNet 查询预算为 30 秒，网页侧设备应答预算为 31 秒。拉表等待期间仍可保存设置。

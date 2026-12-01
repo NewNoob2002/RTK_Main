@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "cellular/NtripTypes.hpp"
 
@@ -25,6 +26,22 @@ struct RtcmSourceCounters final {
     uint32_t modeDrops = 0U;  // 基准站模式（kMode）
 };
 
+/** 单个来源最近一次通过仲裁的时间。 */
+struct RtcmAcceptance final {
+    uint32_t atMs = 0U;
+    bool valid = false;
+    bool fresh = false;
+
+    /** @brief 计算新鲜数据的龄期。 @param nowMs: 单调毫秒。 @retval 龄期或无新鲜数据。 @note 纯函数。 */
+    [[nodiscard]] std::optional<uint32_t> freshAgeMs(uint32_t nowMs) const noexcept;
+};
+
+/** 供状态显示使用的来源与龄期。 */
+struct RtcmCorrection final {
+    RtcmSource source;
+    uint32_t ageMs;
+};
+
 /** 仲裁状态快照。 */
 struct RtcmArbiterSnapshot final {
     RtcmSourceMode mode = RtcmSourceMode::kAuto;
@@ -33,6 +50,11 @@ struct RtcmArbiterSnapshot final {
     bool ntripFresh = false;
     uint32_t pendingRemainingMs = 0U;
     RtcmSourceCounters counters{};
+    RtcmAcceptance lastPhoneAccepted{};
+    RtcmAcceptance lastNtripAccepted{};
+
+    /** @brief 取当前可显示的差分来源。 @param nowMs: 单调毫秒。 @retval 新鲜来源及龄期；均过期时为空。 @note 纯函数。 */
+    [[nodiscard]] std::optional<RtcmCorrection> recentCorrection(uint32_t nowMs) const noexcept;
 };
 
 /** 单次提交结果。 */
@@ -140,6 +162,8 @@ private:
     [[nodiscard]] RtcmSource desired(uint32_t nowMs) const noexcept;
 
     RtcmSourceCounters counters_{};
+    RtcmAcceptance lastPhoneAccepted_{};
+    RtcmAcceptance lastNtripAccepted_{};
     uint32_t lastNtripMs_ = 0U;
     uint32_t pendingSinceMs_ = 0U;
     RtcmSourceMode mode_ = RtcmSourceMode::kAuto;

@@ -5,6 +5,7 @@
 #include "modules/web/WebLogic.hpp"
 #include "modules/web/WebMailbox.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -616,14 +617,27 @@ void testCellularFrames()
     assert(capsText.find("\"ntrip.host\":{\"maxLen\":63}") != std::string_view::npos);
     assert(capsText.find("\"rtcm.source\":[\"auto\",\"phone\",\"ntrip\"]") !=
            std::string_view::npos);
-    const auto gnssLen = buildCapsFrame(svc, caps, true, frame);
+    const auto gnssLen = buildCapsFrame(svc, caps, true, frame, true);
     assert(gnssLen != 0U && gnssLen <= frame.size());
+    assert(std::string_view(frame.data(), gnssLen).find(R"("corr.links":["bt","cell"])") !=
+           std::string_view::npos);
     const auto hello = buildHelloFrame({.board = "P2",
                                         .fw = "01234567890123456789012345678901",
                                         .btName = "P2-0123456789012345",
                                         .console = "production"},
                                        svc, caps, true, frame);
     assert(hello != 0U && hello <= frame.size());
+    assert(std::string_view(frame.data(), hello).find(R"("corr.links":["bt"])") !=
+           std::string_view::npos);
+    // P2 蜂窝机型的 hello 同时声明 cell 链路，单独校验其帧长预算。
+    const auto cellHello = buildHelloFrame({.board = "P2",
+                                            .fw = "01234567890123456789012345678901",
+                                            .btName = "P2-0123456789012345",
+                                            .console = "production"},
+                                           svc, caps, true, frame, true);
+    assert(cellHello != 0U && cellHello <= frame.size());
+    assert(std::string_view(frame.data(), cellHello).find(R"("corr.links":["bt","cell"])") !=
+           std::string_view::npos);
     const auto config = buildConfigFrame(svc, frame);
     assert(config != 0U);
     const std::string_view configText{frame.data(), config};
@@ -633,7 +647,76 @@ void testCellularFrames()
     assert(status != 0U);
     const std::string_view statusText{frame.data(), status};
     assert(statusText.find("\"cellular\":{\"phase\":\"off\"") != std::string_view::npos);
-    std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B\n", capsLen, gnssLen, hello);
+    std::printf("Cellular caps %zu B, GNSS caps %zu B, hello %zu B, cellular hello %zu B\n", capsLen,
+                gnssLen, hello, cellHello);
+}
+
+/** @brief 验证差分组的完整帧预算、无变化省略和过期全组替换。 */
+void testCorrectionFrames()
+{
+    using namespace app::web_cfg;
+    std::array<char, web::kMaxJsonBytes> frame{};
+    StatusSnapshot full{.dev = {.uptimeS = INT32_MAX,
+                                .heapFree = INT32_MAX,
+                                .heapMin = INT32_MAX,
+                                .heapLargest = INT32_MAX,
+                                .heapIntFree = INT32_MAX,
+                                .heapIntMin = INT32_MAX,
+                                .reset = "task_watchdog"},
+                        .gnss = {.state = "maintenance",
+                                 .fix = "single",
+                                 .sats = INT32_MAX,
+                                 .haccMm = INT32_MAX,
+                                 .hz = INT32_MAX,
+                                 .hasModel = true,
+                                 .hasFw = true,
+                                 .hasSats = true,
+                                 .hasHacc = true,
+                                 .hasHz = true},
+                        .bt = {.whitelistCount = app::kMaxAlarms},
+                        .net = {.phase = cellular::Phase::kPowerCycle,
+                                .sim = cellular::SimStatus::kPinRequired,
+                                .ntrip = cellular::NtripState::kConnecting,
+                                .csq = 99U},
+                        .cellularSupported = true};
+    // model 只来自 gnss::modelName() 静态表，取最长项；fw 来自模组回读，按全转义最坏情况。
+    constexpr std::string_view kLongestModel = "ZED-F9P";
+    std::copy(kLongestModel.begin(), kLongestModel.end(), full.gnss.model.begin());
+    full.gnss.fw.fill('\x01');
+    full.net.ip.fill('1');
+    const auto baseline = buildStatusFrame(full, nullptr, frame);
+    assert(baseline != 0U);
+    assert(std::string_view(frame.data(), baseline).find("\"corr\"") == std::string_view::npos);
+    const auto unavailable = full;
+
+    full.corr = CorrectionWebStatus{.mode = cellular::RtcmSourceMode::kNtrip,
+                                    .active = cellular::RtcmSource::kNtrip,
+                                    .ageMs = 4999U,
+                                    .ntripBytes = UINT32_MAX,
+                                    .phoneBytes = UINT32_MAX,
+                                    .drops = UINT32_MAX};
+    constexpr std::string_view kCorr =
+        R"(,"corr":{"mode":"ntrip","active":"ntrip","link":"cell","age_ms":4999,"rx":{"ntrip":4294967295,"phone":4294967295},"drop":4294967295})";
+    const auto len = buildStatusFrame(full, nullptr, frame);
+    assert(len == baseline + kCorr.size() && len <= web::kMaxJsonBytes);
+    assert(std::string_view(frame.data() + baseline - 1U, kCorr.size()) == kCorr);
+    assert(buildStatusFrame(full, &full, frame) == 0U);
+    const auto onlyCorr = buildStatusFrame(full, &unavailable, frame);
+    assert(std::string_view(frame.data(), onlyCorr).starts_with(R"({"t":"status","corr":)"));
+    const auto previous = full;
+    full.corr->active = cellular::RtcmSource::kPhone;
+    full.corr->ageMs = 0U;
+    const auto phone = buildStatusFrame(full, &previous, frame);
+    assert(
+        std::string_view(frame.data(), phone).find(R"("active":"phone","link":"bt","age_ms":0)") !=
+        std::string_view::npos);
+    full.corr->active.reset();
+    const auto expired = buildStatusFrame(full, &previous, frame);
+    assert(
+        std::string_view(frame.data(), expired) ==
+        R"({"t":"status","corr":{"mode":"ntrip","active":"none","link":"none","rx":{"ntrip":4294967295,"phone":4294967295},"drop":4294967295}})");
+    std::printf("Status stress frame %zu B, baseline %zu B, corr +%zu B, cap %zu B\n", len,
+                baseline, kCorr.size(), web::kMaxJsonBytes);
 }
 
 } // namespace
@@ -668,6 +751,7 @@ int main()
     testMailbox();
     testJsonFramesAndDiff();
     testCellularFrames();
+    testCorrectionFrames();
     testIdleTimer();
     testDnsCodec();
     std::puts("PASS web_server_check");

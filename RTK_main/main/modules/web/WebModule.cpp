@@ -247,6 +247,19 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
 
 #if RTK_GNSS_ENABLED
     const auto gnss = ctx().data.gnssStatus.read();
+    if (gnss.enabled) {
+        const auto sources = ctx().data.rtcmSources.read();
+        const auto recent = sources.recentCorrection(nowMs);
+        const auto &counts = sources.counters;
+        snap.corr = web_cfg::CorrectionWebStatus{
+            .mode = sources.mode,
+            .active = recent ? std::optional{recent->source} : std::nullopt,
+            .ageMs = recent ? recent->ageMs : 0U,
+            .ntripBytes = counts.ntripBytes,
+            .phoneBytes = counts.phoneBytes,
+            .drops = counts.ntripDrops + counts.phoneDrops + counts.modeDrops,
+        };
+    }
     snap.gnss.state = web_cfg::gnssStateName(gnss.state);
     if (gnss.model != ::gnss::Model::kUnknown) {
         copyBounded(::gnss::modelName(gnss.model), snap.gnss.model);
@@ -362,12 +375,13 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
         };
         uint32_t version = 0U;
         const auto caps = ctx().data.gnssCaps.read(version);
-        const size_t len = web_cfg::buildHelloFrame(hello, ctx().settings, caps, caps.enabled, out);
+        const bool cellularSupported = ctx().data.netConfig.read().available;
+        const size_t len = web_cfg::buildHelloFrame(hello, ctx().settings, caps, caps.enabled, out,
+                                                    cellularSupported);
         if (len == 0U || !enqueueTx(slot.fd, slot.gen, out.first(len))) {
             return false;
         }
-        slot.syncStage = ctx().data.netConfig.read().available ? SyncStage::kSendCellularCaps
-                                                               : SyncStage::kSendConfig;
+        slot.syncStage = cellularSupported ? SyncStage::kSendCellularCaps : SyncStage::kSendConfig;
         slot.capsVersion = version;
     }
     if (slot.syncStage == SyncStage::kSendCellularCaps) {
@@ -878,7 +892,8 @@ bool WebModule::pollCapsPush() noexcept
             continue;
         }
         if (len == 0U) {
-            len = web_cfg::buildCapsFrame(ctx().settings, caps, caps.enabled, buf);
+            len = web_cfg::buildCapsFrame(ctx().settings, caps, caps.enabled, buf,
+                                          ctx().data.netConfig.read().available);
         }
         if (len == 0U) {
             // 编码失败属于该版本的固定结果，只在能力更新后重试。

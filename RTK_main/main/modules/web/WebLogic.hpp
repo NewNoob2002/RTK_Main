@@ -6,10 +6,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
 #include "AppConfig.hpp"
+#include "cellular/RtcmArbiter.hpp"
 #include "core/Types.hpp"
 #include "settings/Service.hpp"
 #include "data/GnssOutput.hpp"
@@ -86,6 +88,19 @@ struct CellularWebStatus {
                                      const CellularWebStatus &) = default;
 };
 
+/** `status.corr` 分组；未知龄期时无活动来源。 */
+struct CorrectionWebStatus {
+    cellular::RtcmSourceMode mode = cellular::RtcmSourceMode::kAuto;
+    std::optional<cellular::RtcmSource> active{};
+    uint32_t ageMs = 0U;
+    uint32_t ntripBytes = 0U;
+    uint32_t phoneBytes = 0U;
+    uint32_t drops = 0U;
+
+    friend constexpr bool operator==(const CorrectionWebStatus &,
+                                     const CorrectionWebStatus &) = default;
+};
+
 /** 完整 `status` 帧快照，各组可独立差分。 */
 struct StatusSnapshot {
     DevWebStatus dev{};
@@ -93,6 +108,7 @@ struct StatusSnapshot {
     BtWebStatus bt{};
     CellularWebStatus net{};
     bool cellularSupported = false;
+    std::optional<CorrectionWebStatus> corr{};
 };
 
 /**
@@ -118,13 +134,14 @@ struct StatusSnapshot {
  * @param caps: 同一版本的 GNSS 能力快照
  * @param gnssEnabled: GNSS 是否可用
  * @param[out] out: 输出缓冲（建议 >= web::kMaxJsonBytes）
+ * @param cellularSupported: 板型是否具备蜂窝承载
  * @retval >0 编码后的 JSON 字节数
  * @retval 0 缓冲不足或编码失败
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &service,
                                      const settings::GnssCaps &caps, bool gnssEnabled,
-                                     std::span<char> out) noexcept;
+                                     std::span<char> out, bool cellularSupported = false) noexcept;
 
 /**
  * @brief 编码 `config` 文本帧（扁平配置键 + 嵌套 `gga_gate` 对象）
@@ -142,10 +159,10 @@ struct StatusSnapshot {
                                            const data::GnssOutConfig &config,
                                            std::span<char> out) noexcept;
 
-/** @brief 编码更新后的能力帧。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param[out] out: 帧缓冲。 @retval 字节数，失败为 0。 */
+/** @brief 编码更新后的能力帧。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param[out] out: 帧缓冲。 @param cellularSupported: 板型是否具备蜂窝承载。 @retval 字节数，失败为 0。 */
 [[nodiscard]] size_t buildCapsFrame(const settings::Service &service,
                                     const settings::GnssCaps &caps, bool gnssEnabled,
-                                    std::span<char> out) noexcept;
+                                    std::span<char> out, bool cellularSupported = false) noexcept;
 
 /** @brief 构造独立的 4G 能力帧。 @param service: 设置服务。 @param[out] out: 输出。 @retval 帧长，失败时为零。 */
 [[nodiscard]] size_t buildCellularCapsFrame(const settings::Service &service,
