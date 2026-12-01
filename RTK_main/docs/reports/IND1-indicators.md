@@ -107,4 +107,6 @@
 
 其它观测：最大定时器迟滞 `maxTimerLateUs` 57 µs（目标 ±10 ms）；测试结束 heap free 47,656 B、min 43,760 B、largest 43,008 B（internal_budget PASS）；link 栈 HWM 2,368 B，esp_timer 栈 HWM 2,576 B；4G `ready`，NTRIP 连接 conn0 open，测试期间出现一次 `QIRD cmd_error` 与一次 `app_retry`（fails=1，2 s 退避后恢复），与本卡无关，记录待 4G 稳定性跟踪。
 
-未验证：电源键真实关机路径（`kShutdown` 截短为 300 ms 后断电）；OTA 重启与 panic 路径下的安全关断（仅 `sys reboot` 实测，`esp_restart` 封装覆盖 OTA 重启路径，panic 仅主机/代码审查）；时序未用逻辑分析仪测量。
+补充（用户现场确认）：电源键真实关机路径通过（长声截短后断电，三路无残留）；OTA 升级重启路径通过。
+
+未验证：panic 路径下的安全关断（仅主机/代码审查）；时序未用逻辑分析仪测量。
