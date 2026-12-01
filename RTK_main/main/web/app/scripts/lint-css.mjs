@@ -1,10 +1,10 @@
 // 分析规则块，避免把媒体查询和 keyframes 误作 CSS 嵌套。
 import { readFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, relative } from "node:path";
 import { appRoot, filesUnder } from "./paths.mjs";
 
 const src = join(appRoot, "src");
-const styles = join(src, "styles") + sep;
+const tokens = join(src, "styles", "tokens.css");
 const forbiddenSyntax = /\bcolor-mix\s*\(|:has\s*\(|@container\b|(?:^|[;{])\s*(?:aspect-ratio|inset(?:-\w+)*)\s*:/i;
 const color = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})(?![\w-])|\b(?:rgba?|hsla?|hwb|lab|lch|oklch|oklab)\s*\(/i;
 const cssTokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:[^()]+|\([^()]*\))*\)|\\.|[{},;]/g;
@@ -73,12 +73,13 @@ function parseRules(file, css) {
 
 for (const file of filesUnder(src)) {
     if (!/\.(?:css|ts|html)$/.test(file)) continue;
-    const code = readFileSync(file, "utf8");
-    if (!file.startsWith(styles) && color.test(code)) fail(file, "color literal outside styles/");
-    if (file.endsWith(".css")) {
-        const css = code.replace(/\/\*[\s\S]*?\*\//g, "");
-        if (forbiddenSyntax.test(css)) fail(file, "unsupported Safari 12 CSS");
-        parseRules(file, css);
+    const isCss = file.endsWith(".css");
+    const source = readFileSync(file, "utf8");
+    const code = isCss ? source.replace(/\/\*[\s\S]*?\*\//g, "") : source;
+    if (file !== tokens && color.test(code)) fail(file, "color literal outside styles/tokens.css");
+    if (isCss) {
+        if (forbiddenSyntax.test(code)) fail(file, "unsupported Safari 12 CSS");
+        parseRules(file, code);
     }
 }
 for (const rule of rules.values()) {

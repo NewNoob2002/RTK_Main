@@ -13,7 +13,7 @@ function read(name: string): string {
 it("builds a classic ES2017 bundle without the development API", () => {
     const js = read("app.js");
     expect(() => parse(js, { ecmaVersion: 2017 })).not.toThrow();
-    expect(js).not.toContain("__rtkDebug");
+    expect(js).not.toMatch(/__rtkDebug|dev\/components|Component gallery|组件陈列/);
     expect(js).not.toContain("sourceMappingURL");
     expect(js).toMatch(/^\/\*! GENERATED /);
     expect(js).toContain("ISC License");
@@ -27,7 +27,7 @@ it("inlines the exact fixed entry assets and keeps the complete page within the 
     expect(html).toContain('<script src="app.js"></script>');
     expect(html).not.toMatch(/type="module"|crossorigin/);
     const gzip = readFileSync(new URL("index.html.gz", dist));
-    expect(gzip.length).toBeLessThanOrEqual(65536);
+    expect(gzip.length).toBeLessThanOrEqual(32768);
     const packed = gunzipSync(gzip).toString("utf8");
     expect(packed).toContain("<script>\n" + read("app.js").trim() + "\n</script>");
     expect(packed).toContain("<style>\n" + read("app.css").trim() + "\n</style>");

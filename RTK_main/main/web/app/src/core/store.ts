@@ -338,7 +338,7 @@ export class Store {
 
     /** Records the active route already persisted by the browser URL. */
     setRoute(route: string): void {
-        this.update({ ui: { ...this.state.ui, route } });
+        if (this.state.ui.route !== route) this.update({ ui: { ...this.state.ui, route } });
     }
 
     /** Reads a card preference on first use. */

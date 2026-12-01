@@ -29,7 +29,7 @@ export interface RouteView {
     focusHeading(): void;
     setVisible?(visible: boolean): void;
 }
-type Mount = (route: Route, supported: boolean, lifecycle: Lifecycle) => RouteView;
+type Mount<Extra extends string> = (route: Route | Extra, supported: boolean, lifecycle: Lifecycle) => RouteView;
 
 /** Maps a hash to a known route, falling back to Overview. */
 export function resolveRoute(hash: string): Route {
@@ -37,15 +37,16 @@ export function resolveRoute(hash: string): Route {
     return Object.prototype.hasOwnProperty.call(ROUTES, path) ? path as Route : DEFAULT_ROUTE;
 }
 
-export class Router {
+export class Router<Extra extends string = never> {
     private scope?: Lifecycle;
     private page?: Lifecycle;
     private view?: RouteView;
-    private current?: { route: Route; supported: boolean };
+    private current?: { route: Route | Extra; supported: boolean };
     private visible = true;
 
     /** Binds routing to a hash port, store and page mounting callback. */
-    constructor(private readonly hash: HashPort, private readonly store: Store, private readonly mount: Mount) {}
+    constructor(private readonly hash: HashPort, private readonly store: Store, private readonly mount: Mount<Extra>,
+        private readonly extra?: Extra) {}
 
     /** Subscribes to navigation and capability changes. */
     start(): void {
@@ -61,8 +62,13 @@ export class Router {
         return (Object.keys(ROUTES) as Route[]).filter((route) => this.supported(route));
     }
 
+    /** Remounts the current page after a locale change. */
+    refresh(): void {
+        if (this.scope) this.render(true);
+    }
+
     /** Changes the hash through the runtime port. */
-    go(route: Route): void {
+    go(route: Route | Extra): void {
         this.hash.write("#/" + route);
     }
 
@@ -89,10 +95,13 @@ export class Router {
     }
 
     /** Replaces the mounted page when its route or guard changes. */
-    private render(): void {
-        const route = resolveRoute(this.hash.read());
-        const supported = this.supported(route);
-        if (route === this.current?.route && supported === this.current.supported) return;
+    private render(force = false): void {
+        const hash = this.hash.read();
+        const baseRoute = resolveRoute(hash);
+        const isExtra = this.extra !== undefined && hash === "#/" + this.extra;
+        const route = isExtra ? this.extra : baseRoute;
+        const supported = isExtra || this.supported(baseRoute);
+        if (!force && route === this.current?.route && supported === this.current.supported) return;
         this.page?.dispose();
         this.page = new Lifecycle();
         this.current = { route, supported };

@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "vite --configLoader runner",
     "build": "vite build --configLoader runner && node scripts/build-post.mjs",
+    "build:gallery": "vite build --configLoader runner --mode gallery",
+    "preview:gallery": "vite preview --configLoader runner --mode gallery",
     "build:ui": "npm run build && node scripts/build-post.mjs --copy-ui",
     "typecheck": "tsc --noEmit && tsc --noEmit --project tsconfig.test.json",
     "lint": "node scripts/lint.mjs",
@@ -16,7 +18,7 @@
     "check:dist": "node scripts/check-dist.mjs",
     "check:fm": "node scripts/check-fm.mjs",
     "test": "npm run build && vitest run --configLoader runner",
-    "e2e": "npm run build && playwright test"
+    "e2e": "npm run build && npm run build:gallery && playwright test"
   },
   "devDependencies": {
     "@playwright/test": "1.49.1",

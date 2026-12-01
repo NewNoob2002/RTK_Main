@@ -1,0 +1,5 @@
+/* 陈列样例使用同一套组件间距。 */
+.gallery-stack, .gallery-grid { display: grid; grid-gap: var(--s-3); gap: var(--s-3); }
+.gallery-grid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); align-items: start; }
+.gallery-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.gallery-actions > * { margin: var(--s-1); }

@@ -23,13 +23,13 @@
     --c-fix-float: var(--c-info);
     --c-fix-fixed: var(--c-primary);
 
-    /* 先用语义色占位，P3 选定并验证独立星座色。 */
-    --c-gps: var(--c-info);
-    --c-bds: var(--c-danger);
-    --c-glo: var(--c-primary);
-    --c-gal: var(--c-warn);
-    --c-qzss: var(--c-info);
-    --c-sat-other: var(--c-text-muted);
+    /* 浅色星座色按下列顺序，与 surface 的对比度为 6.78、6.32、5.79、5.25、6.14、5.70。 */
+    --c-gps: #245E93;
+    --c-bds: #A13D58;
+    --c-glo: #287345;
+    --c-gal: #976017;
+    --c-qzss: #7052A2;
+    --c-sat-other: #596971;
 
     --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -65,6 +65,15 @@
     --row-desktop: 36px;
     --focus-width: 2px;
     --focus-offset: 2px;
+    --line: 1px;
+    --icon: 18px;
+    --icon-small: 14px;
+    --sidebar: 208px;
+    --sidebar-compact: 68px;
+    --header-height: 64px;
+    --content-width: 1240px;
+    --control-opacity: .58;
+    --c-overlay: rgba(0, 0, 0, .44);
 }
 
 [data-theme=dark] {
@@ -86,6 +95,13 @@
     --c-warn-soft: #333324;
     --c-danger-soft: #35312D;
     --c-focus: #6FA9DD;
+    /* 深色与 surface 的对比度为 7.25、6.87、7.73、8.47、7.42、7.44。 */
+    --c-gps: #75B5F5;
+    --c-bds: #F28DAA;
+    --c-glo: #79C694;
+    --c-gal: #EAB566;
+    --c-qzss: #C4A3F5;
+    --c-sat-other: #A5B5BC;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -108,6 +124,12 @@
         --c-warn-soft: #333324;
         --c-danger-soft: #35312D;
         --c-focus: #6FA9DD;
+        --c-gps: #75B5F5;
+        --c-bds: #F28DAA;
+        --c-glo: #79C694;
+        --c-gal: #EAB566;
+        --c-qzss: #C4A3F5;
+        --c-sat-other: #A5B5BC;
     }
 }
 

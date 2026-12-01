@@ -1,61 +1,40 @@
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
 body {
     margin: 0;
     background: var(--c-bg);
     color: var(--c-text);
-    font: var(--text-body) var(--font-body);
-    font-variant-numeric: var(--font-numbers);
-}
-
-main {
-    max-width: 50rem;
-    margin: var(--s-5) auto;
-    padding: 0 var(--s-4);
-}
-
-h1 {
-    font-size: var(--text-title);
-}
-
-select {
-    min-height: var(--row-desktop);
-    margin-left: var(--s-2);
-    border: 1px solid var(--c-border-control);
-    border-radius: var(--radius-control);
-    background: var(--c-surface);
-    color: var(--c-text);
-    font: inherit;
-}
-
-:focus {
-    outline: var(--focus-width) solid var(--c-focus);
-    outline-offset: var(--focus-offset);
-}
-
-dt {
-    margin-top: var(--s-3);
-    color: var(--c-text-muted);
-}
-
-dd {
-    margin: var(--s-1) 0;
-    font-family: var(--font-mono);
+    font: var(--text-body)/1.5 var(--font-body);
     overflow-wrap: break-word;
 }
-
-@media (max-width: 639px) {
-    h1 {
-        font-size: var(--text-title-phone);
-    }
-
-    select {
-        min-height: var(--target-phone);
-    }
+button, input, select { color: inherit; font: inherit; }
+a { color: var(--c-primary); }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1 { font-size: var(--text-title); line-height: 1.25; }
+h2 { font-size: var(--text-card); line-height: 1.35; }
+h3 { font-size: var(--text-body); }
+:focus { outline: var(--focus-width) solid var(--c-focus); outline-offset: var(--focus-offset); }
+h1:focus { outline: none; }
+[hidden] { display: none !important; }
+.muted { color: var(--c-text-muted); }
+.icon {
+    width: var(--icon);
+    height: var(--icon);
+    flex: none;
+    vertical-align: text-bottom;
 }
-
 .visually-hidden {
     position: absolute;
-    width: 1px;
-    height: 1px;
+    width: var(--line);
+    height: var(--line);
+    padding: 0;
     overflow: hidden;
+    white-space: nowrap;
     clip: rect(0, 0, 0, 0);
+}
+@media (max-width: 639px) {
+    h1 { font-size: var(--text-title-phone); }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
 }

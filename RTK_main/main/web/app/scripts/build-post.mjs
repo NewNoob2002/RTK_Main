@@ -40,19 +40,20 @@ if (process.argv[2] === "--copy-ui") {
     writeFileSync(htmlPath, normalized(html));
     const licence = readFileSync(join(appRoot, "scripts/icon-licenses.txt"), "utf8").trim();
     const js = normalized(readFileSync(jsPath, "utf8"));
-    if (js.includes("__rtkDebug")) throw new Error("Production bundle contains the debug API");
+    const css = normalized(readFileSync(cssPath, "utf8"));
+    if (/__rtkDebug|dev\/components|Component gallery|组件陈列|\.gallery-/.test(js + css + html)) {
+        throw new Error("Production bundle contains a development entry");
+    }
     parse(js, { ecmaVersion: 2017 });
     writeFileSync(jsPath, marker + "\n/*!\n" + licence + "\n*/\n" + js);
-    writeFileSync(cssPath, marker + "\n" + normalized(readFileSync(cssPath, "utf8")));
+    writeFileSync(cssPath, marker + "\n" + css);
     copyFileSync(join(ui, "logo.png"), join(dist, "logo.png"));
-    if (!checking) {
-        const gzip = "builds/web-dist/index.html.gz";
-        const result = spawnSync("python3", ["tools/web_mock/pack.py", "--ui-dir", "builds/web-dist", "--out", gzip],
-            { cwd: repoRoot, stdio: "inherit" });
-        if (result.error) throw result.error;
-        if (result.status !== 0) throw new Error("pack.py failed with status " + result.status);
-        const bytes = statSync(join(repoRoot, gzip)).size;
-        if (bytes > 65536) throw new Error("Page exceeds 65,536 B gzip");
-        if (bytes > 49152) console.warn("Page exceeds the 49,152 B gzip target");
-    }
+    const relativeDist = checking ? "builds/web-dist-check" : "builds/web-dist";
+    const gzip = relativeDist + "/index.html.gz";
+    const result = spawnSync("python3", ["tools/web_mock/pack.py", "--ui-dir", relativeDist, "--out", gzip],
+        { cwd: repoRoot, stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error("pack.py failed with status " + result.status);
+    const bytes = statSync(join(repoRoot, gzip)).size;
+    if (bytes > 32768) throw new Error("Page exceeds the WV2-P3 budget of 32,768 B gzip");
 }

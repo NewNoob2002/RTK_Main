@@ -50,6 +50,20 @@ it("rejects a focus-visible selector list even when standalone fallbacks already
     ]);
 });
 
+it("accepts CSS color literals only in tokens.css", async () => {
+    const result = await runGate("lint-css.mjs", {
+        "styles/tokens.css": ":root { --c-bg: #abc; --c-overlay: rgba(0,0,0,.5); }",
+        "styles/base.css": "/* #abc 是文档示例 */ body { color: var(--c-bg); }",
+        "styles/components.css": ".badge { background: #abcdef; }",
+        "styles/layout.css": ".banner { background: rgba(0,0,0,.5); }",
+    });
+    expect(result.status).toBe(1);
+    expect(result.errors).toEqual([
+        "src/styles/components.css: color literal outside styles/tokens.css",
+        "src/styles/layout.css: color literal outside styles/tokens.css",
+    ]);
+});
+
 it("detects template member keys and each interpolated template segment in the TypeScript lint gate", async () => {
     const result = await runGate("lint.mjs", {
         "template.ts": [
