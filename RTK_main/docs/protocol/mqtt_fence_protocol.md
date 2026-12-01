@@ -11,6 +11,7 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 
 - MQTT 3.1.1，由 **EC600 模块内置 MQTT/SSL 协议栈**承载（AT `QMT*`/`QSSLCFG`），ESP32 侧不运行 MQTT/TLS 栈（理由见 §10）。
 - 默认 TLS 1.2 / 8883，验证服务器证书与有效期。CA PEM 随固件编入，并上传到模块 UFS；固件按内容哈希选择文件名，大小匹配则复用。关闭 TLS 后请仅在隔离的 1883 明文联调环境使用。
+- **服务器证书须含 dNSName SAN**（2026-12-01 HIL，EC600UEUABR03A03M08_01.200.01.200）：模块 TLS 栈只按 dNSName 匹配主机名，不认 iPAddress SAN；仅含 `IP:` SAN 的证书会被模块以 `bad certificate` 告警拒绝（`+QMTOPEN` 结果 5）。用 IP 直连时在 SAN 里同时写 `DNS:<IP 字符串>` 与 `IP:<IP>`；生产建议用域名。
 - 认证：ClientID 和用户名均为设备 SN；密码经本地控制台或 Web 配置并写入 NVS，读回只返回是否已设置。
 - QoS：命令与应答 **QoS 1**；周期遥测 QoS 0。不使用 retain（`p2/<SN>/online` 上线与遗嘱除外）。
 - N3a 单条 JSON 有效载荷上限为**上行 1024 B，下行 200 B**，包含包装。Quectel 定长 `QMTPUBEX` 上限为 1500 B。下行用模块的 5 槽缓存和 `QMTRECV` 十六进制读回，200 B 加头部可放入 512 B AT 行。固件丢弃超长、长度不一致及无可用请求 ID 的数据并计数。围栏记录启用时需提高下行上限。
@@ -163,7 +164,7 @@ N3a 实装 `dev.caps` 与 `dev.status`，其它操作返回 `code=2`。存在唯
 
 ## 9. 待服务器/App 确认
 
-1. 确认实际 broker 限额与 ACL，以及 EC600U 实机的缓存读回、证书校验与重连表现。围栏操作启用时重新评估接收上限。
+1. 确认生产 broker 限额与 ACL（测试 broker 上的证书校验、缓存读回与重连已在 N3a HIL 验证，见 `docs/reports/N3a-HIL.md`）。围栏操作启用时重新评估接收上限。
 2. 生产 CA、凭据交付及将来的 CA 更新通道。
 3. 授权模型与 `code=7` 判定依据（REQ-019）。N3a 的 `net.*`、`ntrip.*` 和 `mqtt.*` 对 MQTT 调用方均锁定。
 4. 围栏主数据归属、冲突处理、`fence_type` 的业务含义。
