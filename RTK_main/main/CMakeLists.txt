@@ -78,7 +78,7 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../components/link_core/private_include" "../components/gnss/private_include"
                       "../components/device_proto/private_include"
-    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_adc esp_driver_i2c esp_psram bt third_party web_proto ${web_priv_requires}
+    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_timer esp_adc esp_driver_i2c esp_psram bt third_party web_proto ${web_priv_requires}
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
 
@@ -111,5 +111,15 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
     -Wimplicit-fallthrough)
 
 # 调试阶段告警即错误（cmake/strict_warnings.cmake，开关 CONFIG_RTK_STRICT_WARNINGS）
+# 安全关断切入普通/OTA 重启及 ESP32 已恢复 cache 的 panic 路径。
+target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=esp_restart,--wrap=esp_panic_handler")
+
+# 为保留 10% OTA 分区余量，按体积优化指示模块及接入它的启动/控制台/电源单元。
+set_source_files_properties(
+    modules/indicator/IndicatorEngine.cpp modules/indicator/IndicatorModule.cpp
+    modules/indicator/IndicatorCmds.cpp app/BootFlow.cpp app/ConsoleSetup.cpp
+    app/Executors.cpp board/BoardStartup.cpp modules/power/PowerModule.cpp
+    PROPERTIES COMPILE_OPTIONS "-Os")
+
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/strict_warnings.cmake)
 rtk_strict_warnings(${COMPONENT_LIB})

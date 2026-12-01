@@ -249,6 +249,7 @@ bool registerCommandTables() noexcept
 {
     constexpr auto kNames = console_registration::commandNames(
         kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled);
+    static_assert(kNames.size() + 1U <= cli::kMaxCmds); // 另有 CLI 内置 help。
     constexpr auto kEnabled = [names = kNames](std::string_view name) {
         return isEnabled(names, name);
     };
@@ -271,6 +272,7 @@ bool registerCommandTables() noexcept
         kEnabled("radio") ? &radioCmds : nullptr,
         kEnabled("ota") ? &otaCmds : nullptr,
         (kEnabled("net") || kEnabled("ntrip")) ? &netCmds : nullptr,
+        kEnabled("ind") ? &indicatorCmds : nullptr,
     };
     // 命令表地址在 init 后不可变；handler 经 phase 原子门控。
     size_t used = 0U;
@@ -322,6 +324,7 @@ bool registerVerbGroups() noexcept
                                                        : "4G link status",
                &netVerbs),
         kGroup("ntrip", "NTRIP connection status", &ntripVerbs),
+        kGroup("ind", "indicator output status", &indicatorVerbs),
     };
     for (const auto &group : kVerbGroups) {
         if (group.verbs == nullptr) {

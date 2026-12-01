@@ -662,8 +662,9 @@ void AppContext::boot() noexcept
     attachDebugLog();
     ota::bootReady();
     if constexpr (kConsoleProfile != ConsoleProfile::kNone) {
-        runConsole(); // 最后一步：摘要之后才出现提示符
+        runConsole(); // 摘要之后才出现提示符。
     }
+    indicator::playBootCue();
 }
 
 } // namespace app

@@ -7,9 +7,13 @@
 namespace app::board {
 namespace {
 
-constexpr std::array kP2SafeOutputs{SafeOutput{13, true}, SafeOutput{15, false},
-                                    SafeOutput{23, false}, SafeOutput{26, false},
-                                    SafeOutput{4, false}};
+constexpr IndicatorPins kP2Beeper{13, false};
+constexpr IndicatorPins kP2Motor{15, true};
+constexpr IndicatorPins kP2Led{23, true};
+constexpr std::array kP2SafeOutputs{SafeOutput{kP2Beeper.gpio, !kP2Beeper.activeHigh},
+                                    SafeOutput{kP2Motor.gpio, !kP2Motor.activeHigh},
+                                    SafeOutput{kP2Led.gpio, !kP2Led.activeHigh},
+                                    SafeOutput{26, false}, SafeOutput{4, false}};
 
 // Feature 的底层值为 16 位掩码，按位或的结果仍可无损存入 uint16_t。
 constexpr uint16_t kP2Features =
@@ -53,6 +57,9 @@ constexpr std::array kProfiles{
                      .addr = 0x3CU,
                      .rotated180 = true},
             .cellular = {.uart = 1, .rxGpio = 32, .txGpio = 33, .pwrenGpio = 26},
+            .led = kP2Led,
+            .motor = kP2Motor,
+            .beeper = kP2Beeper,
             .safeOutputs = kP2SafeOutputs,
             .features = kP2Features},
     Profile{

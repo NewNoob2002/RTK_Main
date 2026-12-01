@@ -591,3 +591,11 @@ target_include_directories(buffer_peaks_check PRIVATE
 target_compile_options(buffer_peaks_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(buffer_peaks_check PRIVATE app_fw stream_demux gnss)
 add_test(NAME buffer_peaks_check COMMAND buffer_peaks_check)
+
+add_executable(indicator_engine_check IndicatorEngineCheck.cpp
+    ${PROJ_ROOT}/main/modules/indicator/IndicatorEngine.cpp)
+target_include_directories(indicator_engine_check PRIVATE
+    ${PROJ_ROOT}/main ${PROJ_ROOT}/components/app_fw/include)
+target_compile_options(indicator_engine_check PRIVATE -fno-exceptions -fno-rtti
+    -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
+add_test(NAME indicator_engine_check COMMAND indicator_engine_check)
