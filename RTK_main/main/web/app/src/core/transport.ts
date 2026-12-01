@@ -33,7 +33,7 @@ export class Transport {
     private attempt = 0;
     private online = false;
     private terminal = false;
-    // OTA 上传期间暂停自动重连：单线程 httpd 写 Flash 时重连会抢占 socket（V1 app.js otaUploading 行为）。
+    // OTA 上传期间暂停自动重连：单线程 httpd 写 Flash 时重连会抢占 socket（沿用 V1 otaUploading 行为）。
     private suspended = false;
     private connection = 0;
     private dropped = 0;

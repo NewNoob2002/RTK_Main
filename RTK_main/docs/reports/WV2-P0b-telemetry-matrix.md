@@ -15,7 +15,7 @@
 | 定位详情 | UTC、差分龄期、基站 ID、速度、航向 | AVAILABLE（P5 固件） | UTC 为 `hh:mm:ss.sss`；各可选量缺省时显示 Unavailable。差分龄期来自定位解。 |
 | 快照元数据 | `age_ms` | AVAILABLE（P5 固件） | 表或定位解的设备侧龄期，收包时校验。 |
 
-WS v1 通过 `hello.caps.tele` 广告 `sats` 和 `pos`，订阅成功后以约 1 Hz 发送。卫星帧每星 6 字节，以小写十六进制编码，最多 63 行、每帧小于 830 B。定位独立成帧，两帧均受 1024 B 上限约束。协议细节见 [WV2-P5 任务卡 §2](../tasks/WV2-P5-telemetry.md)。
+WS v1 通过 `hello.caps.tele` 广告 `sats` 和 `pos`，订阅成功后以约 1 Hz 发送。卫星帧每星 6 字节，以小写十六进制编码，最多 63 行、每帧小于 830 B。定位独立成帧，两帧均受 1024 B 上限约束。协议细节见 [ws-protocol.md §8](../web/ws-protocol.md)。
 
 ## P0b 归档字段、来源与编码量
 

@@ -23,7 +23,7 @@ inline constexpr size_t kVersionOffset = kAppDescOffset + 16U;
 inline constexpr size_t kProjectOffset = kAppDescOffset + 48U;
 inline constexpr size_t kTextBytes = 32U; // B，app desc version / project_name
 inline constexpr uint32_t kTimeoutMs = 30000U;
-// 低于浏览器端 OTA_TOTAL_MS=180000（main/web/ui/app.js），保证 408 能在客户端超时前送达。
+// 低于浏览器端 UPLOAD_TOTAL_MS=180000（main/web/app/src/core/http.ts），保证 408 能在客户端超时前送达。
 inline constexpr uint32_t kTotalTimeoutMs = 150000U;
 inline constexpr uint32_t kRebootMs = 1500U;
 

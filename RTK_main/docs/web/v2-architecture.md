@@ -213,9 +213,11 @@ FM-86（卡片折叠记忆）、FM-88（门户 HTTP 行为，后端）以及离�
 
 - WV2-P2：`tools/web_mock/pack.py`（上限、`subn` 断言）、`main/CMakeLists.txt` 日志文案、`WebServer.cpp` 注释；
   `tools/web_mock/web_mock.py` 增加 `--scenario` 与 `--index <gz>`（用打包产物而不是源文件提供页面）。无 C++ 逻辑改动。
-- WV2-P5a（独立任务卡/分支/HIL）：遥测帧编码与订阅命令，限 `main/modules/web/`、`components/web_proto/`
-  及只读访问 GNSS 快照。不改 GNSS 驱动解析逻辑；逐频点 C/N₀、VACC、RTCM 报文计数属 REQUIRES BACKEND，本期不做。
-  是否顺带增加只读 `cmd config.get`（解决 unknown 后同步需重连的问题）在 P5a 卡中评估。
+- WV2-P5a（已完成，HIL-2 通过）：`tele.on`/`tele.off` 订阅与 `sats`/`pos` 帧（`ws-protocol.md` §8），
+  限 `main/modules/web/`、`components/web_proto/` 及只读访问 GNSS 快照；遥测相对 `status` 错开半周期以保证 1 Hz。
+  逐频点 C/N₀、VACC、RTCM 报文计数仍属 REQUIRES BACKEND；只读 `cmd config.get` 未做。
+- WV2 修复（HIL-1 后）：`WebServer.cpp` 异步发送后刷新 httpd LRU 计数，避免只收不发的 WS 被第 3 个 HTTP 连接淘汰。
+- WV2-C1：`status.corr` 差分来源与 `RtcmArbiter` 新鲜度、OLED 来源显示（`docs/reports/WV2-C1-correction-source.md`）。
 
 ## 9 已知风险（记录，不在本期修复）
 

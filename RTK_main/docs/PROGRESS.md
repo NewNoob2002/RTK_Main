@@ -1,9 +1,9 @@
 # 开发进度与遗留事项
 
-截至 2026-11-30（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
+截至 2026-12-01（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
-已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
-或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
+已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
+或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
 
 ## 1. 已完成系列
 
@@ -47,6 +47,7 @@
 | M1–M1d2 | 蓝牙模式堆收缩：BT 模式内存削减、HIL 缺口、RAM 审计、`sys bufs` 峰值计数与 heap.phases、按实测峰值定尺寸（SPP RX 2048、reply 1312、rtcm.pipe 2048、UART RX 1536/1024，省 9,152 B）；P2 整机 Nav 最低堆 40,480 B（未达 40,960，引出 O2） | 0011 | 合入 `7131787`（报告 `docs/reports/M1*.md`，抓取 `docs/reports/m1d-hil/`） |
 | GNSS 输出分层 O1、O2（ADR-0023，非网页 OTA 的 O1–O3） | O1：板型 `kRadio`/`kSd` 能力位与 radioModel，P2 电台 `NONE`、0x0014 → 02 02；O2：单个 4 KiB 多读者 GNSS 输出环（逻辑游标环形、独立锁、最慢读者独占前缀淘汰）、spp_worker 直接拉取、删除 stream.phone 与 BESTPOSB→GST 改写、会话 epoch 重绑；agy Neon 复审 2 blocker/3 major 已修；2026-11-30 P2 整机 HIL 通过：Nav 卫星页 10 min 最低堆 43,264 B、同句柄重连恢复、电台 NONE 与不支持提示（报告 `docs/reports/O1-product-caps-radio.md`、`O2-gnss-out-ring.md`） | 0023、0011 §13 | 合入 `7131787` |
 | GNSS 输出分层 O3 + N3 + UART ISR IRAM | O3：驱动消息目录、每型号默认输出表（参照 SparkFun）、NVS blob v2 迁移与回滚、控制台/网页按目录显示；N3：`ntrip table` 后串流重开（LinkFsm 关闭/打开计数修正 R1–R10）；`CONFIG_UART_ISR_IN_IRAM=y`（IRAM +3,572 B，三处 UART 安装显式传 `ESP_INTR_FLAG_IRAM`，否则 console 重装时 IDF 日志递归 panic）；HIL 中修复 `gnss out` console 栈溢出。2026-11-30 P2 整机 HIL 通过：`ntrip table` ×8 恢复串流 L0、设置写入 ×15 `fifo_ovf=0`、最低堆 48,648 B（报告 `docs/reports/N3-ntrip-table-reopen.md`、`O3-gnss-msg-catalog.md`） | 0023、0021 | 合入 `5b1eae1` |
+| WV2 | 网页 V2：TypeScript + Vite 重写（`main/web/app`，构建产物 `main/web/ui` 入库，固件仍由 `pack.py` 打包，gzip 硬上限 65,536 B，现 63,115 B）；侧栏分 Monitor/Configure/System 共 13 页、手机底栏；浅/深/跟随系统主题、中英文；Satellites（天空图、C/N₀）与 Position 页经新增 `tele.on/off` + `sats`/`pos` 帧（`ws-protocol.md` §8，2026-12-01 签字）；Correction 页 `status.corr`；修复 WS 被 httpd LRU 淘汰、连接看门狗；Vitest/Playwright 门禁 + `web_mock.py --scenario`。HIL-1（V1/V2 性能堆对比、OTA 防护）与 HIL-2（遥测 1 Hz、20 页巡检、task.link 余 656 B、最低堆 67,284 B）通过（报告 `docs/reports/WV2-HIL-1-smoke.md`、`WV2-HIL-2-telemetry.md`） | 0017 §8、0024 | 合入见 `feat/webui-v2` |
 
 ## 2. 进行中与未开始
 
@@ -54,7 +55,7 @@
 | --- | --- |
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
-| 网页 W1 | 网页排版与报文设置重构（参照 SparkFun 结构：消息速率折叠区、NMEA/RTCM 分组、RTCM 仅基站模式、预设按钮；修 NTRIP 标签截断）；用户 2026-11-30 同意，派发中 |
+| 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后剩余约 11.4 KB，用户要求后续优化 |
 | 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3 MQTT（预留）；下一步 N3 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
@@ -73,9 +74,12 @@
 - HB：关闭 Wi-Fi 的构建最小空闲堆 80,776 B，低于 81,920 B 预算，用户已接受（该构建不发布）。
 - 多张实现卡（C1–C4、P1、N1、G-baud*、Q1 门控、W1）的报告只有实现方结论 NOT_RUN，此后的整机 HIL 没有逐卡单独记录。
 - O2：Survey（手机网络 RTCM）场景按用户决定未在 P2 测（P2 少用 Survey，后续产品适配）；订阅为空时 spp_worker 仍约 15 次/s 调用拉取回调（10 min 9,354 次、0 字节），待优化。Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 约定，待反馈 App 开发。PSRAM 构建（CONFIG_SPIRAM=y）在 app_fw `kAtomicUsable` static_assert 失败（既有问题）。
+- WV2：台架天线在室内，Satellites/Position 有星、有解时的真机显示未验证（仅 mock）；真实 Android/iOS 强制门户窗口未测；OTA 408 后浏览器重投风险未测；WebKit E2E 只在容器内手动跑过。
 - N2：各子卡 HIL 步骤未逐项执行；Survey 断开后设备 NTRIP 未自动恢复的现象（疑 0x12 写入 `ntrip.enable=0`）未复核。
 
 ## 4. 未合入分支
 
 - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
 - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
+- `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
+- `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入（任务卡未提交，在其工作树）。
