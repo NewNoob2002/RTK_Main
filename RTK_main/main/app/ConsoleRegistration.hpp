@@ -57,6 +57,7 @@ using namespace std::string_view_literals;
         dev ? "ota"sv : kDisabled,
         repl ? "net"sv : kDisabled,
         repl ? "ntrip"sv : kDisabled,
+        repl ? "mqtt"sv : kDisabled,
     };
 }
 
