@@ -528,8 +528,8 @@ fw::Result OledModule::init() noexcept
         collectNtripStatus(data, vm.uptimeMs, vm.net);
     }
 #if RTK_GNSS_ENABLED
-    if (vm.fixValid && vm.diffAgeDs != gnss::kU16Unknown) {
-        vm.diffSource = data.rtcmSources.read().active == cellular::RtcmSource::kNtrip
+    if (const auto correction = data.rtcmSources.read().recentCorrection(vm.uptimeMs)) {
+        vm.diffSource = correction->source == cellular::RtcmSource::kNtrip
                             ? oled::DiffSource::kNtrip
                             : oled::DiffSource::kPhone;
     }

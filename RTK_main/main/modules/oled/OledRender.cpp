@@ -1309,8 +1309,8 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
         makeRow(icons::kRowAlt7x8.data(), "ALT", viewOf(altBuf)),
         makeRow(icons::kRowDop7x8.data(), "HA", viewOf(dopBuf)),
         makeRow(nullptr, "SRC",
-                vm.diffSource == DiffSource::kPhone   ? "APP"
-                : vm.diffSource == DiffSource::kNtrip ? "NTRIP"
+                vm.diffSource == DiffSource::kPhone   ? "BT APP"
+                : vm.diffSource == DiffSource::kNtrip ? "4G NTRIP"
                                                       : "--"),
         makeBackRow(),
     }};
