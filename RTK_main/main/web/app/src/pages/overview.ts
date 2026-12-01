@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { badge, card, type BadgeState } from "../ui/components/display";
 import { alert } from "../ui/components/feedback";
 import { h } from "../ui/dom";
-import { fixBadge, gateState, knownFix } from "../ui/receiver-status";
+import { correctionView, fixBadge, gateState, knownFix } from "../ui/receiver-status";
 import type { ShellPage } from "../ui/shell";
 import { formatKb, formatUptime, readoutList } from "./p4b-shared";
 
@@ -70,6 +70,8 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
     const haccTile = metricTile(t(lang, "hacc"), "hacc");
     const rateTile = metricTile(t(lang, "observedRate"));
     const corrTile = metricTile(t(lang, "corrections"));
+    // 差分格显示来源名称（文字），用较小字号避免在宽屏换行。
+    corrTile.el.classList.add("solution-cell-text");
     const strip = h("section", { attrs: { class: "solution-strip", "aria-label": t(lang, "positioning") } }, [
         fixCell, satsTile.el, haccTile.el, rateTile.el, corrTile.el,
     ]);
@@ -78,12 +80,17 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
     failure.el.hidden = true;
 
     const corrMeta = h("span", { attrs: { class: "card-meta", hidden: true } });
-    const corrList = readoutList(["4G NTRIP", t(lang, "ntripM"), t(lang, "ggaGate"), t(lang, "minSatellites")]);
-    corrList.values[1]!.classList.add("pb-m");
+    // 行顺序：0 当前来源 1 差分龄期 2 4G NTRIP 3 挂载点 4 GGA 门控 5 最少卫星
+    const corrList = readoutList([
+        t(lang, "corrSrc"), t(lang, "corrAge"), "4G NTRIP", t(lang, "ntripM"), t(lang, "ggaGate"), t(lang, "minSatellites"),
+    ]);
+    corrList.values[3]!.classList.add("pb-m");
+    const srcBadge = badge({ text: unavailable, shape: "dash" });
     const ntripBadge = badge({ text: unavailable, shape: "dash" });
     const ggaBadge = badge({ text: unavailable, shape: "dash" });
-    corrList.values[0]!.appendChild(ntripBadge.el);
-    corrList.values[2]!.appendChild(ggaBadge.el);
+    corrList.values[0]!.appendChild(srcBadge.el);
+    corrList.values[2]!.appendChild(ntripBadge.el);
+    corrList.values[4]!.appendChild(ggaBadge.el);
     const corrLink = h("a", { text: t(lang, "configureCorrection"), attrs: { class: "card-footer-link", href: "#/ntrip", hidden: true } });
 
     const cellMeta = h("span", { attrs: { class: "card-meta", hidden: true } });
@@ -140,7 +147,9 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
         const hacc = formatHacc(gnss?.hacc_mm);
         haccTile.update(hacc?.num, hacc?.unit ?? "");
         rateTile.update(gnss?.hz !== undefined && gnss.hz >= 0 ? String(gnss.hz) : undefined, " Hz");
-        corrTile.update(status.cellular?.ntrip || undefined, "", "4G NTRIP");
+        const corrView = correctionView(lang, status.corr);
+        if (corrView) corrTile.update(corrView.label, "", corrView.age ?? "");
+        else corrTile.update(status.cellular?.ntrip || undefined, "", "4G NTRIP");
 
         failure.el.hidden = gnss?.state !== "failed";
 
@@ -162,9 +171,16 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
             rtcmSrc === "ntrip" ? t(lang, "ntripNtrip") : rtcmSrc;
         corrMeta.hidden = !rtcmLabel;
         corrMeta.textContent = rtcmLabel;
+        corrList.rows[0]!.hidden = !corrView;
+        if (corrView) {
+            srcBadge.update({ text: corrView.label, tone: corrView.tone, shape: corrView.source ? "check" : "dash" });
+        }
+        setOptionalRow(corrList.rows[1]!, corrList.values[1]!, corrView?.age);
+        // 无 4G 的机型不显示 NTRIP 行，而不是显示"不支持"。
+        corrList.rows[2]!.hidden = !hasCellular;
         ntripBadge.update(linkState(status.cellular?.ntrip, "streaming"));
-        setOptionalRow(corrList.rows[1]!, corrList.values[1]!,
-            typeof config["ntrip.mount"] === "string" ? config["ntrip.mount"] : undefined);
+        setOptionalRow(corrList.rows[3]!, corrList.values[3]!,
+            hasCellular && typeof config["ntrip.mount"] === "string" ? config["ntrip.mount"] : undefined);
         const gate = gateState(config, gnss);
         ggaBadge.update({
             text: t(lang, gate),
@@ -172,8 +188,11 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
             shape: gate === "gatePassing" ? "check" : gate === "gateHolding" ? "square" : "dash",
         });
         const threshold = config["gnss.gga_gate.min_sats"];
-        setOptionalRow(corrList.rows[3]!, corrList.values[3]!, typeof threshold === "number" ? threshold : undefined);
-        corrLink.hidden = !hasCellular;
+        setOptionalRow(corrList.rows[5]!, corrList.values[5]!, typeof threshold === "number" ? threshold : undefined);
+        const hasCorrPage = hasCellular || Object.prototype.hasOwnProperty.call(caps, "corr.links");
+        corrLink.hidden = !hasCorrPage;
+        // 无 4G 能力（且已收到能力表）时整张 4G 卡隐藏。
+        panels[1]!.el.hidden = online && !hasCellular && Object.keys(config).length > 0;
 
         const sim = status.cellular?.sim || "";
         cellMeta.hidden = !sim;

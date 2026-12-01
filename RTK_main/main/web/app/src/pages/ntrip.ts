@@ -8,10 +8,11 @@ import { button, segmentedControl, select } from "../ui/components/controls";
 import { badge, emptyState, errorState, loadingState, statusDot, type Tone } from "../ui/components/display";
 import { h } from "../ui/dom";
 import { icon, type IconName } from "../ui/icons";
+import { correctionView, formatCorrAge } from "../ui/receiver-status";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
-    addCard, buildDraftForm, createPageHost, errorText, muted, readoutList, stack, swapPanel, watch,
+    addCard, buildDraftForm, createPageHost, errorText, formatKb, muted, readoutList, stack, swapPanel, watch,
 } from "./p4b-shared";
 
 const NTRIP_KEYS = [
@@ -107,16 +108,19 @@ export function ntripPage(ctx: PageContext): ShellPage {
     ], { enableLastKey: "ntrip.enable" });
 
     const liveStatus = statusDot({ text: t(lang, "ntripUnk"), tone: "neutral" });
+    // Live 行顺序：0 当前来源 1 龄期 2 NTRIP 3 4G 阶段 4 挂载点 5 差分模式 6 GGA 间隔 7 IP 8/9 累计字节 10 拒收
     const liveList = readoutList([
+        t(lang, "corrSrc"), t(lang, "corrAge"),
         t(lang, "ntripNtrip"), t(lang, "netPh"), t(lang, "ntripM"),
         t(lang, "ntripR"), t(lang, "ntripG"), "IP",
+        t(lang, "corrRxN"), t(lang, "corrRxP"), t(lang, "corrDrop"),
     ]);
-    liveList.values[2]!.classList.add("pb-m");
-    liveList.values[5]!.classList.add("pb-m");
+    liveList.values[4]!.classList.add("pb-m");
+    liveList.values[7]!.classList.add("pb-m");
 
     const split = h("div", { attrs: { class: "pb-split" } });
-    addCard(ctx, split, "t-fg", t(lang, "ntripClient"), "radio-tower", form.el,
-        { meta: t(lang, "ntripOver4g"), flush: true });
+    const clientCard = addCard(ctx, split, "t-fg", t(lang, "ntripClient"), "radio-tower", form.el,
+        { meta: t(lang, "ntripOver4g"), flush: true }).el;
     addCard(ctx, split, "t-st", t(lang, "ntripLive"), "activity", liveList.el, { status: liveStatus.el });
     host.controls.appendChild(split);
 
@@ -231,34 +235,83 @@ export function ntripPage(ctx: PageContext): ShellPage {
             disabled: locked || srcUnsup,
         });
 
+        // 链路能力：新固件看 corr.links，旧固件仅有 net.enable 时按 4G+手簿处理。
+        const links = Array.isArray(caps["corr.links"]) ? caps["corr.links"] as readonly unknown[] : undefined;
+        const hasNet = Object.prototype.hasOwnProperty.call(caps, "net.enable") && caps["net.enable"] !== false;
+        const hasCell = links ? links.includes("cell") : hasNet;
+        const hasBt = links ? links.includes("bt") : hasNet;
+        cellLink.el.hidden = !hasCell;
+        btLink.el.hidden = !hasBt;
+        linkGrid.hidden = !hasCell && !hasBt;
+        linkGrid.dataset.count = String(Number(hasCell) + Number(hasBt));
+        clientCard.hidden = !hasNet;
+        split.classList.toggle("pb-single", !hasNet);
+
+        const corr = store.get("status").corr;
+        const view = correctionView(lang, corr);
+        const mode = corr?.mode ?? configString(cfg["rtcm.source"]);
+        const rxMeta = (bytes?: number) => bytes !== undefined && bytes > 0 ? formatKb(bytes) : undefined;
+        const joinMeta = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ") || undefined;
+
         const ntripVal = cell?.ntrip;
         const ntripTone: Tone = !ntripVal || ntripVal === "off" || ntripVal === "idle" ? "neutral"
             : ntripVal === "streaming" ? "primary"
                 : ntripVal === "error" || ntripVal === "failed" || ntripVal === "power-fault" ? "danger" : "warn";
-        cellLink.update({
-            text: !ntripVal ? t(lang, "ntripUnk") : ntripVal === "streaming" ? t(lang, "ntripAct") :
-                ntripVal === "idle" ? t(lang, "ntripStb") : ntripVal,
-            tone: ntripTone,
-            active: ntripVal === "streaming",
-            meta: cell?.phase,
-        });
+        if (view) {
+            // 以仲裁结果为准：只有真正通过仲裁的来源才标"当前链路"。
+            const age = view.age;
+            if (view.source === "ntrip") {
+                cellLink.update({ text: t(lang, "ntripAct"), tone: "primary", active: true,
+                    meta: joinMeta(age, rxMeta(corr?.rx?.ntrip)) });
+            } else if (mode === "phone") {
+                cellLink.update({ text: t(lang, "outOff"), tone: "neutral", meta: cell?.phase });
+            } else if (ntripVal === "streaming") {
+                cellLink.update({ text: t(lang, "corrNoData"), tone: "warn", meta: cell?.phase });
+            } else {
+                cellLink.update({
+                    text: !ntripVal || ntripVal === "idle" || ntripVal === "off" ? t(lang, "ntripStb") : ntripVal,
+                    tone: ntripTone === "primary" ? "neutral" : ntripTone,
+                    meta: cell?.phase,
+                });
+            }
+            if (view.source === "phone") {
+                btLink.update({ text: t(lang, "ntripAct"), tone: "primary", active: true,
+                    meta: joinMeta(age, rxMeta(corr?.rx?.phone)) });
+            } else {
+                btLink.update({ text: mode === "ntrip" ? t(lang, "outOff") : t(lang, "ntripStb"), tone: "neutral",
+                    meta: rxMeta(corr?.rx?.phone) });
+            }
+            liveStatus.update({ text: view.label, tone: view.tone });
+        } else {
+            cellLink.update({
+                text: !ntripVal ? t(lang, "ntripUnk") : ntripVal === "streaming" ? t(lang, "ntripAct") :
+                    ntripVal === "idle" ? t(lang, "ntripStb") : ntripVal,
+                tone: ntripTone,
+                active: ntripVal === "streaming",
+                meta: cell?.phase,
+            });
+            const curCfg = configString(cfg["rtcm.source"]);
+            btLink.update({
+                text: curCfg === "phone" ? t(lang, "ntripAct") : curCfg === "auto" ? t(lang, "ntripStb") :
+                    curCfg === "ntrip" ? t(lang, "outOff") : t(lang, "ntripUnk"),
+                tone: curCfg === "phone" ? "primary" : "neutral",
+                active: curCfg === "phone",
+            });
+            liveStatus.update({ text: ntripVal || t(lang, "ntripUnk"), tone: ntripTone });
+        }
 
-        const curSrc = configString(cfg["rtcm.source"]);
-        btLink.update({
-            text: curSrc === "phone" ? t(lang, "ntripAct") : curSrc === "auto" ? t(lang, "ntripStb") :
-                curSrc === "ntrip" ? t(lang, "outOff") : t(lang, "ntripUnk"),
-            tone: curSrc === "phone" ? "primary" : "neutral",
-            active: curSrc === "phone",
-        });
-
-        liveStatus.update({ text: ntripVal || t(lang, "ntripUnk"), tone: ntripTone });
-        setLiveRow(0, ntripVal || t(lang, "ntripUnk"));
-        setLiveRow(1, cell?.phase || t(lang, "ntripUnk"));
-        setLiveRow(2, configString(cfg["ntrip.mount"]) || undefined);
-        setLiveRow(3, curSrc ? sourceLabel(lang, curSrc) : undefined);
+        setLiveRow(0, view?.label);
+        setLiveRow(1, view?.source ? formatCorrAge(corr?.age_ms) : undefined);
+        setLiveRow(2, hasCell ? ntripVal || t(lang, "ntripUnk") : undefined);
+        setLiveRow(3, hasCell ? cell?.phase || t(lang, "ntripUnk") : undefined);
+        setLiveRow(4, hasCell ? configString(cfg["ntrip.mount"]) || undefined : undefined);
+        setLiveRow(5, mode ? sourceLabel(lang, mode) : undefined);
         const ggaInt = configString(cfg["ntrip.gga_interval"]);
-        setLiveRow(4, ggaInt ? ggaInt + " s" : undefined);
-        setLiveRow(5, cell?.ip || undefined);
+        setLiveRow(6, hasCell && ggaInt ? ggaInt + " s" : undefined);
+        setLiveRow(7, hasCell ? cell?.ip || undefined : undefined);
+        setLiveRow(8, hasCell && corr?.rx?.ntrip !== undefined ? formatKb(corr.rx.ntrip) : undefined);
+        setLiveRow(9, hasBt && corr?.rx?.phone !== undefined ? formatKb(corr.rx.phone) : undefined);
+        setLiveRow(10, corr?.drop !== undefined ? String(corr.drop) : undefined);
 
         renderTable();
     }

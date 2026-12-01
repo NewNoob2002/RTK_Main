@@ -11,7 +11,7 @@ import { dialog, drawer } from "./components/overlays";
 import { listen } from "./components/shared";
 import { h } from "./dom";
 import { icon, type IconName } from "./icons";
-import { fixBadge, gateState } from "./receiver-status";
+import { correctionView, fixBadge, gateState } from "./receiver-status";
 
 const NAV = {
     overview: ["overview", "layout-dashboard"],
@@ -312,7 +312,9 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         const count = gnss?.sats;
         satsPill.update(t(lang, "satsShort"), count !== undefined && count >= 0 ? String(count) : "");
         haccPill.update(t(lang, "haccShort"), formatHacc(gnss?.hacc_mm));
-        corrPill.update("4G NTRIP", cell?.ntrip || "");
+        const corrView = correctionView(lang, st.corr);
+        if (corrView) corrPill.update("RTCM", corrView.age ? corrView.label + " · " + corrView.age : corrView.label);
+        else corrPill.update("4G NTRIP", cell?.ntrip || "");
 
         const ip = cell?.ip || "";
         headerIp.hidden = !ip;

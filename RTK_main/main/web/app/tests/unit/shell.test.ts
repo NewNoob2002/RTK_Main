@@ -90,8 +90,11 @@ it("uses a dash for unavailable or inactive links and highlights cellular power 
     const view = overview(store, "en", scope);
     const links = [
         view.querySelector<HTMLElement>('[data-card="cellular"] .badge')!,
-        view.querySelector<HTMLElement>('[data-card="corrections"] .badge')!,
+        // 差分卡第 3 行是 4G NTRIP（前两行为当前来源与龄期）。
+        view.querySelector<HTMLElement>('[data-card="corrections"] .readouts > div:nth-child(3) .badge')!,
     ];
+    const ntripRow = links[1]!.closest<HTMLElement>(".readouts > div")!;
+    const cellCard = view.querySelector<HTMLElement>('[data-card="cellular"]')!;
     try {
         expect(links.map((link) => [link.textContent, link.dataset.shape])).toEqual([
             ["Unavailable", "dash"], ["Unavailable", "dash"],
@@ -101,13 +104,38 @@ it("uses a dash for unavailable or inactive links and highlights cellular power 
         expect(links.map((link) => [link.textContent, link.dataset.shape])).toEqual([
             ["Not supported", "dash"], ["Not supported", "dash"],
         ]);
+        // 无 4G 能力时隐藏 4G 卡与 NTRIP 行，而不是展示"不支持"。
+        expect(cellCard.closest<HTMLElement>("[hidden]")).not.toBeNull();
+        expect(ntripRow.hidden).toBe(true);
         store.applyCaps({ "net.enable": [0, 1] }, true);
         store.applyStatus({ cellular: { phase: "off", ntrip: "idle" } });
         expect(links.map((link) => [link.textContent, link.dataset.shape])).toEqual([["off", "dash"], ["idle", "dash"]]);
+        expect(ntripRow.hidden).toBe(false);
         store.applyStatus({ cellular: { phase: "power-fault", ntrip: "error" } });
         expect(links.map((link) => [link.textContent, link.dataset.tone])).toEqual([
             ["power-fault", "danger"], ["error", "danger"],
         ]);
+    } finally {
+        scope.dispose();
+    }
+});
+
+it("shows the arbitrated correction source and age, hiding the row without status.corr", () => {
+    const store = new Store();
+    const scope = new Lifecycle();
+    const view = overview(store, "en", scope);
+    const srcRow = view.querySelector<HTMLElement>('[data-card="corrections"] .readouts > div:nth-child(1)')!;
+    const ageRow = view.querySelector<HTMLElement>('[data-card="corrections"] .readouts > div:nth-child(2)')!;
+    try {
+        store.setConnection({ state: "online" });
+        expect(srcRow.hidden).toBe(true);
+        expect(ageRow.hidden).toBe(true);
+        store.applyStatus({ corr: { mode: "auto", active: "phone", link: "bt", age_ms: 420 } });
+        expect(srcRow.textContent).toContain("Handheld app");
+        expect(ageRow.textContent).toContain("0.4 s");
+        store.applyStatus({ corr: { mode: "auto", active: "none", link: "none" } });
+        expect(srcRow.textContent).toContain("No correction");
+        expect(ageRow.hidden).toBe(true);
     } finally {
         scope.dispose();
     }

@@ -25,6 +25,34 @@ export function fixBadge(lang: Language, value?: string): BadgeState {
     return { text: t(lang, key), tone, shape };
 }
 
+/** 差分链路的显示摘要；corr 组缺失（旧固件）时返回 undefined，由调用方回退。 */
+export interface CorrectionView {
+    readonly source?: "ntrip" | "phone";
+    readonly label: string;
+    readonly age?: string;
+    readonly tone: Tone;
+}
+
+/** Formats a correction age in seconds with one decimal; undefined when absent. */
+export function formatCorrAge(ms?: number): string | undefined {
+    return ms === undefined || ms < 0 ? undefined : (ms / 1000).toFixed(1) + " s";
+}
+
+/** Summarizes status.corr into the source actually feeding the receiver. */
+export function correctionView(lang: Language, corr: StatusGroups["corr"]): CorrectionView | undefined {
+    if (!corr) return undefined;
+    const active = corr.active;
+    if (active === "ntrip" || active === "phone") {
+        return {
+            source: active,
+            label: active === "ntrip" ? "4G NTRIP" : t(lang, "ntripPhone"),
+            age: formatCorrAge(corr.age_ms),
+            tone: "primary",
+        };
+    }
+    return { label: t(lang, "corrNone"), tone: "neutral" };
+}
+
 /** Computes the effective gate indication from confirmed settings and received GNSS state. */
 export function gateState(config: Values, gnss: StatusGroups["gnss"]): "gateOff" | "gateHolding" |
     "gatePassing" | "unavailable" {

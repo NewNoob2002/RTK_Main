@@ -11,7 +11,8 @@ const ROUTES = {
     position: "telemetry.pos",
     output: undefined,
     network: undefined,
-    ntrip: "net.enable",
+    // 差分页：新固件按 corr.links 显示（含仅蓝牙手簿的机型），旧固件退回 net.enable。
+    ntrip: ["corr.links", "net.enable"],
     bluetooth: undefined,
     diagnostics: undefined,
     firmware: undefined,
@@ -89,9 +90,11 @@ export class Router<Extra extends string = never> {
 
     /** Checks whether a route's required capability is advertised. */
     private supported(route: Route): boolean {
-        const key = ROUTES[route];
+        const guard: undefined | string | readonly string[] = ROUTES[route];
+        if (guard === undefined) return true;
         const caps = this.store.get("caps");
-        return key === undefined || (hasCap(caps, key) && caps[key] !== false);
+        const keys = typeof guard === "string" ? [guard] : guard;
+        return keys.some((key) => hasCap(caps, key) && caps[key] !== false);
     }
 
     /** Replaces the mounted page when its route or guard changes. */

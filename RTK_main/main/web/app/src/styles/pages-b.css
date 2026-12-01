@@ -51,6 +51,8 @@
     .pb-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
     .pb-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* 仅剩实时卡（无 4G 的机型）时占满一行，避免空出 2fr 列。 */
+.pb-split.pb-single { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 639px) {
     .pb-form-pad { padding: 14px; }
     .pb-c, .pb-i, .pb-mount-row { grid-template-columns: minmax(0, 1fr); }

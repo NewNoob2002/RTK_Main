@@ -6,7 +6,7 @@ const SCREENS = fileURLToPath(new URL("../../../../../../builds/web-artifacts/p3
 const GALLERY = "http://127.0.0.1:" + (process.env.WV2_GALLERY_PORT ?? "8788") + "/#/dev/components";
 const VIEWPORTS = [[360, 640], [390, 844], [412, 915], [768, 1024], [1024, 768], [1280, 800], [1440, 900], [1920, 1080]] as const;
 
-/** Holds the initial real receiver snapshot and normalizes only simulated uptime for stable screenshots. */
+/** Holds the initial real receiver snapshot and normalizes only simulated uptime and correction age for stable screenshots. */
 async function holdInitialSnapshot(page: Page, lang: "en" | "zh" = "en"): Promise<void> {
     await page.addInitScript((language) => localStorage.setItem("rtk.lang", language), lang);
     await page.routeWebSocket("**/ws", (client) => {
@@ -14,11 +14,12 @@ async function holdInitialSnapshot(page: Page, lang: "en" | "zh" = "en"): Promis
         let hasStatus = false;
         server.onMessage((raw) => {
             if (typeof raw !== "string") { client.send(raw); return; }
-            const frame = JSON.parse(raw) as { t: string; dev?: { uptime_s: number } };
+            const frame = JSON.parse(raw) as { t: string; dev?: { uptime_s: number }; corr?: { age_ms?: number } };
             if (frame.t !== "status") { client.send(raw); return; }
             if (hasStatus) return;
             hasStatus = true;
             if (frame.dev) frame.dev.uptime_s = 0;
+            if (frame.corr?.age_ms !== undefined) frame.corr.age_ms = 0;
             client.send(JSON.stringify(frame));
         });
     });

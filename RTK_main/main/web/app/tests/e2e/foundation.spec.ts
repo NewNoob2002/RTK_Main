@@ -376,7 +376,9 @@ test.describe("R1 alias and missing-field fidelity", () => {
         await expect(page.locator("#header-sats")).toBeHidden();
         await expect(page.locator("#header-hacc")).toBeHidden();
         await expect(page.locator(".solution-strip")).not.toContainText("--");
-        await expect(page.locator(".solution-strip")).not.toContainText("0");
+        // 缺失的卫星数/更新率整格隐藏，而非显示 0；差分龄期是真实字段，不在此列。
+        await expect(page.locator(".solution-cell", { hasText: "Satellites used" })).toBeHidden();
+        await expect(page.locator(".solution-cell", { hasText: "Update rate" })).toBeHidden();
 
         await page.goto(scenarioOrigin + "/#/correction");
         await expect(page.getByRole("heading", { level: 1, name: "Correction" })).toBeVisible();

@@ -413,6 +413,7 @@
     .solution-cell:last-child { border-right: 0; }
     .solution-cell-fix { grid-column: auto; }
     .solution-value { font-size: var(--text-metric); }
+    .solution-cell-text .solution-value { font-size: 20px; line-height: 1.6; }
     .solution-unit { font-size: 15px; }
     .solution-sub { font-size: var(--text-caption); }
 
