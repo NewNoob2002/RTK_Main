@@ -75,6 +75,9 @@ public:
      */
     [[nodiscard]] bool writeInt(std::string_view key, int32_t value) noexcept;
 
+    /** @brief 写入 uint32 成员。 @param key: 成员名。 @param value: 数值。 @retval true 成功。 @retval false 编码失败。 @note 单任务使用，非 ISR。 */
+    [[nodiscard]] bool writeUInt(std::string_view key, uint32_t value) noexcept;
+
     /**
      * @brief  写入 bool 成员（`true`/`false`）。
      * @param  key:   成员名。
@@ -96,7 +99,7 @@ public:
     [[nodiscard]] bool writeString(std::string_view key, std::string_view value) noexcept;
 
     /**
-     * @brief  写入字符串数组成员（用于 `bt.whitelist`）。
+     * @brief  写入字符串数组成员。
      * @param  key:    成员名。
      * @param  values: 字符串数组；空数组输出 `[]`。
      * @retval true  成功
@@ -163,12 +166,12 @@ private:
     [[nodiscard]] bool appendControlEscape(unsigned char byte) noexcept;
 
     /**
-     * @brief  追加 int32 十进制文本。
-     * @param  value: 数值。
+     * @brief  追加 32 位整数的十进制文本。
+     * @param  value: int32 或 uint32 无损拓宽后的数值。
      * @retval true  成功
      * @retval false 暂存不足或已失败
      */
-    [[nodiscard]] bool appendInt(int32_t value) noexcept;
+    [[nodiscard]] bool appendInt(int64_t value) noexcept;
 
     /**
      * @brief  写入成员前缀（逗号、转义键名、冒号）。
