@@ -14,6 +14,7 @@
 #include "cellular/RtcmArbiter.hpp"
 #include "core/Types.hpp"
 #include "settings/Service.hpp"
+#include "data/GnssFix.hpp"
 #include "data/GnssOutput.hpp"
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
@@ -182,6 +183,28 @@ struct StatusSnapshot {
  */
 [[nodiscard]] size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
                                       std::span<char> out) noexcept;
+
+/**
+ * @brief 编码 `sats` 遥测帧
+ * @param table: 卫星表快照
+ * @param nowMs: 当前单调时间（ms）
+ * @param[out] out: 输出缓冲，失败时保留原内容
+ * @retval 帧字节数，失败时为 0
+ * @note 不阻塞、不分配堆，非 ISR。
+ */
+[[nodiscard]] size_t buildSatsFrame(const ::gnss::SatTable &table, uint32_t nowMs,
+                                    std::span<char> out) noexcept;
+
+/**
+ * @brief 编码 `pos` 遥测帧
+ * @param position: 定位与水平精度快照
+ * @param nowMs: 当前单调时间（ms）
+ * @param[out] out: 输出缓冲，失败时保留原内容
+ * @retval 帧字节数，失败时为 0
+ * @note 不阻塞、不分配堆，非 ISR。
+ */
+[[nodiscard]] size_t buildPosFrame(const data::GnssFix &position, uint32_t nowMs,
+                                   std::span<char> out) noexcept;
 
 /**
  * @brief 编码 `ack` 文本帧

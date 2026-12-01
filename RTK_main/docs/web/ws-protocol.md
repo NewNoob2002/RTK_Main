@@ -108,3 +108,46 @@
 计数按 uint32 回绕。首次接收前的累计计数可为 0。手簿的上游承载对设备不可见，`bt` 只描述手簿到设备的一段。模型见 ADR-0024。
 
 保存 caster 的 host/port 后，在 4G Ready 时发送 `{"t":"cmd","id":9,"name":"ntrip.table"}`。请求异步复用 kNet 槽 0 的源表查询。成功帧例如 `{"t":"ack","id":9,"ok":true,"mounts":["Office"]}`，数组可为空，最多 15 项。网页只显示可用于设置的挂载点名称。此命令同时接受一个网页等待者，额外请求回 `busy`。断网、缺少 caster 或拉表失败回 `failed`，超时回 `timeout`。kNet 查询预算为 30 秒，网页侧设备应答预算为 31 秒。拉表等待期间仍可保存设置。
+
+## 8 卫星与定位遥测（待 Architect 签字）
+
+### 8.1 订阅
+
+支持遥测的固件在 `hello.caps` 和普通 `caps` 的能力对象中发布 `"tele":["sats","pos"]`。协议版本保持 1。
+浏览器发送 `{"t":"cmd","id":10,"name":"tele.on"}` 订阅两种帧，发送 `{"t":"cmd","id":11,"name":"tele.off"}` 退订。两条命令均无需工厂解锁，返回普通 `ack`，重复调用幂等。订阅绑定当前连接，断开即清除。
+
+网页在 Satellites 或 Position 页面挂载时订阅，卸载时释放订阅。重连后由当前页面重新订阅。能力字段缺失或旧固件拒绝订阅时，页面显示 “Requires firmware support”。旧网页可忽略新增能力和帧。
+
+### 8.2 `sats`
+
+`{"t":"sats","age_ms":420,"n":1,"d":"822aa6016737"}`
+
+- `age_ms` 为当前单调时钟减去卫星表发布时间（uint32 毫秒差值，饱和到 2147483647）。卫星表从未发布时为 `{"t":"sats","n":0,"d":""}`。
+- `n` 为卫星条数（0–63）。`d` 按卫星表原顺序将每颗卫星编码为 6 字节的小写十六进制，共 `n × 12` 字符。63 颗卫星时最多 802 B。
+
+| 字节 | 含义 |
+|---|---|
+| 0 | bit 0–3 为星座（0 GPS、1 GLONASS、2 Galileo、3 BeiDou、4 QZSS、5 NavIC、6 SBAS、7 Other），bit 7 为是否参与解算（GSA `used`）。 |
+| 1 | PRN（uint8）。 |
+| 2 | 仰角（int8 补码，度，−90 至 90）。 |
+| 3–4 | 方位角（uint16 大端，度，0–359）。 |
+| 5 | C/N₀（dB-Hz，0 表示未跟踪）。 |
+
+NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为 0 的卫星视为位置未知，只在表格中列出。
+
+### 8.3 `pos`
+
+```json
+{"t":"pos","fix":"fixed","age_ms":180,"lat":"31.234567891","lon":"121.123456789","alt_mm":12345,"geoid_mm":-9876,"hacc_mm":14,"speed_mmps":5,"course_cdeg":12345,"sats":24,"hdop":72,"pdop":130,"vdop":110,"diff_age_ds":12,"station":1234,"utc":"08:12:33.200"}
+```
+
+- `fix` 取值同 `status.gnss.fix`。`age_ms` 为距最近 GGA 的 uint32 毫秒差值，`sats` 为 GGA 参与解算卫星数。从未收到 GGA（`updateMs == 0`）时只发 `{"t":"pos","fix":"none"}`。
+- 有效定位时发布 `lat`、`lon`（十进制度字符串，固定 9 位小数，南和西为负）、`alt_mm`（MSL 海拔）、`geoid_mm`（大地水准面差距）、`speed_mmps`（对地速度，mm/s）及 `course_cdeg`（对地航向，0.01°）。网页用 `alt_mm + geoid_mm` 计算椭球高。
+- `hdop`、`pdop`、`vdop` 为 ×100 整数，`diff_age_ds` 为 0.1 s，`station` 为基站 ID。各字段为 `0xFFFF` 时省略。
+- `hacc_mm` 同 `status.gnss.hacc_mm`，只在定位有效且已知时发布。当前定位快照缺少可靠的垂直精度，网页显示 Unavailable。
+- `utc` 是快照中的 UTC 时间，格式 `hh:mm:ss.sss`。
+
+### 8.4 发送节拍
+
+固件在每 1 s 的 `status` 推送之后，向已订阅的连接推送 `sats` 和 `pos`。无订阅时不读取遥测快照或编码。每种帧每节拍至多编码一次，并复用缓冲给该节拍选中的订阅者。
+TX 邮箱保留 `kTxReservedCtrlSlots` 个控制帧槽位。槽位不足时按连接和帧类型轮换，跳过本节拍余下的发送，无补发。
