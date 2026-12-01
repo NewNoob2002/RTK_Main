@@ -1106,6 +1106,7 @@ fw::Result WebModule::init() noexcept
     }
     const uint32_t now = rtos::nowMs();
     rt_->lastStatusMs = now;
+    rt_->telemetryDue = false;
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     rt_->lastDnsRetryMs = now;
 #endif

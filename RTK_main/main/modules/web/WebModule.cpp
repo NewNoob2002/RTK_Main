@@ -1138,6 +1138,9 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     if ((nowMs - rt_->lastStatusMs) >= kStatusPeriodMs) {
         rt_->lastStatusMs = nowMs;
         pollStatusPush(nowMs);
+        rt_->telemetryDue = true;
+    } else if (rt_->telemetryDue && ((nowMs - rt_->lastStatusMs) >= kTelemetryOffsetMs)) {
+        rt_->telemetryDue = false;
         pollTelemetryPush();
     }
 

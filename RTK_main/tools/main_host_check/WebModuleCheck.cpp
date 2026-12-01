@@ -1640,9 +1640,16 @@ void testTelemetrySubscriptions()
                    frame.payload.starts_with(R"({"t":"pos",)");
         });
     };
+    // 状态节拍后再推进半周期，触发错开发送的遥测节拍。
+    const auto telemetryTick = [&] {
+        pollMs += app::WebModule::kTelemetryOffsetMs;
+        runPoll();
+    };
     const auto advance = [&] {
         pollMs += kPeriod;
         runPoll();
+        runPendingWork();
+        telemetryTick();
         runPendingWork();
     };
 
@@ -1662,6 +1669,8 @@ void testTelemetrySubscriptions()
     s_httpd.sent.clear();
     pollMs += kPeriod;
     runPoll();
+    assert(countTelemetry() == 0); // 状态节拍本身不发遥测。
+    telemetryTick();
     assert(s_webRuntime.txMailbox.freeSlots() == app::WebModule::kTxReservedCtrlSlots);
     command(kSecondFd, 3, "tele.off");
     command(kSecondFd, 4, "tele.off");
@@ -1678,10 +1687,12 @@ void testTelemetrySubscriptions()
     command(kSecondFd, 5, "tele.off");
     command(kSecondFd, 6, "tele.off");
     pollMs += kPeriod;
-    runPoll(); // 两个控制槽已预留，本节拍跳过遥测。
+    runPoll();
+    telemetryTick(); // 两个控制槽已预留，本节拍跳过遥测。
     runPendingWork();
     expectAck(kSecondFd, 6);
-    runPoll(); // 排空后同一节拍不补发。
+    pollMs += 100U;
+    runPoll(); // 排空后同一周期不补发。
     runPendingWork();
     assert(countTelemetry() == 0);
 
@@ -1707,13 +1718,19 @@ void testTelemetrySubscriptions()
     assert(countTelemetry() == 2);
 
     // 只有一个非控制槽时，两个帧类型轮流获得发送机会。
-    s_httpd.sent.clear();
-    command(kSecondFd, 10, "tele.off");
-    advance();
+    // 状态帧排空后，在遥测节拍前用未排空的 ACK 占住一个非控制槽。
+    const auto singleSlotTick = [&](int id) {
+        s_httpd.sent.clear();
+        pollMs += kPeriod;
+        runPoll();
+        runPendingWork();
+        command(kSecondFd, id, "tele.off");
+        telemetryTick();
+        runPendingWork();
+    };
+    singleSlotTick(10);
     assert(countTelemetry() == 1 && s_httpd.sent.back().payload.starts_with(R"({"t":"sats",)"));
-    s_httpd.sent.clear();
-    command(kSecondFd, 11, "tele.off");
-    advance();
+    singleSlotTick(11);
     assert(countTelemetry() == 1 && s_httpd.sent.back().payload.starts_with(R"({"t":"pos",)"));
 
     s_ctx.web.stopBoot();

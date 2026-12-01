@@ -107,6 +107,9 @@ public:
     static constexpr size_t kTotalFrames = kRxMailboxCap + kTxMailboxCap + kScratchFrames;
     static constexpr size_t kCtrlMailboxCap = 16U;
     static constexpr uint32_t kStatusPeriodMs = 1000U;
+    // 遥测相对状态推送错开半个周期：TX 邮箱仅 4 槽且预留 2 槽，同节拍发送时状态帧尚未排空，
+    // 单客户端只剩 1 槽，sats/pos 会被迫轮流发送（真机实测各 0.5 Hz）。
+    static constexpr uint32_t kTelemetryOffsetMs = kStatusPeriodMs / 2U;
 
     /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
     struct Runtime {
@@ -160,6 +163,7 @@ public:
         TableRequest tableRequest{};
         uint32_t configVersion = 0U;
         uint32_t lastStatusMs = 0U;
+        bool telemetryDue = false; ///< 本周期遥测尚未尝试；尝试后（含因槽位不足跳过）清除，不补发。
         size_t nextStatusClient = 0U;
         size_t nextTelemetryDelivery = 0U;
         // 卫星表快照约 512 B：放在运行态而非 kLink 栈上（task.link 实测余量 < 512 B）。
