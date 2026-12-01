@@ -42,12 +42,24 @@ export function networkPage(ctx: PageContext): ShellPage {
     const cellFormCard = addCard(ctx, host.controls, "n-fg", t(lang, "configuration"), "sliders-horizontal", cellForm.el,
         { flush: true });
 
+    const mqtt = buildDraftForm(ctx, host, [
+        ["mqtt.enable", t(lang, "mqttOn"), "switch"],
+        ["mqtt.host", t(lang, "mqttHost"), "text"],
+        ["mqtt.port", t(lang, "ntripP"), "number"],
+        ["mqtt.tls", "TLS 1.2", "switch"],
+        ["mqtt.pass", t(lang, "netPwd"), "password"],
+        ["mqtt.interval", t(lang, "mqttEvery"), "number"],
+    ], { enableLastKey: "mqtt.enable" });
+    const mqttCard = addCard(ctx, host.controls, "n-mq", "MQTT", "signal",
+        h("div", {}, [muted(t(lang, "mqttPlain")), mqtt.el]), { flush: true });
+
     /** Updates read-only SoftAP info, cellular visibility and 4G live status. */
     function sync(): void {
         setTexts(wifi.values, [store.get("hello")?.bt_name, typeof location !== "undefined" ? location.host : undefined, t(lang, "netAp")]);
         const hasCell = capOn(store.get("caps"), "net.enable");
         unsupCard.el.hidden = hasCell;
         cellStatCard.el.hidden = cellFormCard.el.hidden = !hasCell;
+        mqttCard.el.hidden = !hasCell || !capOn(store.get("caps"), "mqtt.enable");
         if (!hasCell) return;
         const c = store.get("status").cellular;
         phaseBadge.update(stateBadge(lang, c?.phase, "ready"));

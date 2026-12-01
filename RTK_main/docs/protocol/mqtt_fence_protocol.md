@@ -1,6 +1,6 @@
-# RTK ↔ 服务器 MQTT 围栏与远程配置协议 v0.1（提案）
+# RTK ↔ 服务器 MQTT 围栏与远程配置协议 v0.2（N3a）
 
-状态：**提案**（2026-11-25，固件侧起草，待服务器/App 同事评审）。评审通过后写 ADR 并实施。
+状态：N3a 链路与旧版兼容部分已实施。围栏、报警档案和远程写操作为后续协议草案。
 需求来源：`docs/requirements/P2-nextgen-customer.md`（REQ-004/005/006/008/009/010/014/017/018/019）。
 相关：旧版 `MQTT平台指令交互.doc`（上行 GGA 遥测、下行 `warning`）、旧版蓝牙 `P2本地电子围栏专用协议指令-20260707.docx`（0x60/0x61/0x62）、
 ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015（4G：UART 32/33，GPIO26 使能）。
@@ -10,10 +10,11 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 ## 1. 传输
 
 - MQTT 3.1.1，由 **EC600 模块内置 MQTT/SSL 协议栈**承载（AT `QMT*`/`QSSLCFG`），ESP32 侧不运行 MQTT/TLS 栈（理由见 §10）。
-- TLS 1.2（模块支持则允许 1.3），校验服务器证书；CA 证书存模块文件系统，可远程更新（REQ-014/015，更新通道待 §9）。
-- 认证：ClientID + 用户名 + 密码（兼容旧版）；X.509 客户端证书为可选项，待服务器确认。
-- QoS：命令与应答 **QoS 1**；周期遥测 QoS 0。不使用 retain（`dev/online` 遗嘱除外）。
-- 单条消息上限：暂定 **≤ 1536 B**（含 JSON 包装）。待确认 EC600 `AT+QMTPUB`/接收缓冲上限与 broker 上限后修订（§9）。
+- 默认 TLS 1.2 / 8883，验证服务器证书与有效期。CA PEM 随固件编入，并上传到模块 UFS；固件按内容哈希选择文件名，大小匹配则复用。关闭 TLS 后请仅在隔离的 1883 明文联调环境使用。
+- **服务器证书要求**（2026-12-01 HIL，EC600UEUABR03A03M08_01.200.01.200）：仅含 `IP:` SAN、无 keyUsage 的证书被模块以 `bad certificate` 拒绝（`+QMTOPEN` 结果 5）；改为同时含 `DNS:<主机>` 与 `IP:<IP>` SAN 并带 `keyUsage=digitalSignature` 后通过（两项未单独隔离，推断模块只按 dNSName 匹配）。用 IP 直连时在 SAN 里同时写 `DNS:<IP 字符串>` 与 `IP:<IP>`；生产建议用域名。
+- 认证：ClientID 和用户名均为设备 SN；密码经本地控制台或 Web 配置并写入 NVS，读回只返回是否已设置。
+- QoS：命令与应答 **QoS 1**；周期遥测 QoS 0。不使用 retain（`p2/<SN>/online` 上线与遗嘱除外）。
+- N3a 单条 JSON 有效载荷上限为**上行 1024 B，下行 200 B**，包含包装。Quectel 定长 `QMTPUBEX` 上限为 1500 B。下行用模块的 5 槽缓存和 `QMTRECV` 十六进制读回，200 B 加头部可放入 512 B AT 行。固件丢弃超长、长度不一致及无可用请求 ID 的数据并计数。围栏记录启用时需提高下行上限。
 - 所有字符串 UTF-8；数值用 JSON number，坐标在二进制记录中为 IEEE-754 double 小端。
 
 ## 2. 主题
@@ -22,14 +23,14 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 
 | 方向 | 主题 | 用途 | QoS |
 |---|---|---|---|
-| 设备→服务器 | `v1/devices/me/telemetry` | **旧版兼容**遥测 `{"gga","warn_status","client_id"}`，v0.1 增加可选字段（§6.1） | 0 |
+| 设备→服务器 | `v1/devices/me/telemetry` | **旧版兼容**遥测 `{"gga","warn_status","client_id"}`，可选字段见 §6.1 | 0 |
 | 服务器→设备 | `v1/devices/<SN>` | **旧版兼容** `{"params":{"warning":"1|2","warning_precision":"4.0"}}`，语义不变 | 1 |
 | 服务器→设备 | `p2/<SN>/req` | 新请求（§3） | 1 |
 | 设备→服务器 | `p2/<SN>/resp` | 对 `req` 的应答 | 1 |
 | 设备→服务器 | `p2/<SN>/evt` | 主动事件（围栏进出、报警、网络恢复） | 1 |
 | 设备→服务器 | `p2/<SN>/online` | 遗嘱/上线：`{"online":true|false}`，retain | 1 |
 
-设备只订阅 `v1/devices/<SN>` 与 `p2/<SN>/req`。
+设备只订阅 `v1/devices/<SN>` 与 `p2/<SN>/req`。MQTT CONNECT 注册保留遗嘱 `{"online":false}`。连接成功后立即发布保留消息 `{"online":true}`。正常关闭优先发布保留的离线消息再断开。
 
 ## 3. 请求/应答包装
 
@@ -44,9 +45,11 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 
 - `v`：协议主版本；设备不支持时回 `code=2`。
 - `id`：u32，服务器生成，单设备内单调递增（回绕允许）。
-- **幂等**：设备缓存最近 8 个 `id` 的应答；重复 `id` 直接重发缓存应答，不重复执行。服务器超时 10 s 未收到应答可用**同一 `id`** 重发，最多 3 次。
+- **幂等**：设备缓存最近 8 个 `id` 的应答；重复 `id` 直接重发缓存应答，不重复执行。服务器超时 10 s 未收到应答可用**同一 `id`** 重发，最多 3 次。N3a 使用 RAM 中的 8 条 FIFO 缓存，跨 MQTT 重连保留，设备重启时清空。
 - 设备同一时刻只执行一个写请求；执行中收到另一写请求回 `code=5`，读请求照常处理。
 - 未知 `op` 回 `code=2`；JSON 解析失败且取不到 `id` 时丢弃并计数，不应答。
+
+N3a 实装 `dev.caps` 与 `dev.status`，其它操作返回 `code=2`。存在唯一合法 ID 的坏包装回应 `code=1`。
 
 ### 3.1 结果码
 
@@ -106,7 +109,7 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 
 | op | args | data | 说明 |
 |---|---|---|---|
-| `dev.caps` | — | `{"slots":10,"max_points":40,"types":16,"sounds":2,"proto":[1]}` | 能力查询 |
+| `dev.caps` | — | `{"slots":0,"max_points":0,"types":0,"sounds":0,"proto":[1]}` | 能力查询 |
 | `fence.list` | — | `{"set_ver":7,"items":[{"slot":0,"name":"A","ver":3,"crc":…,"enable":1,"type":0,"points":12}]}` | 只列已用槽位 |
 | `fence.get` | `{"slot":0}` | `{"slot":0,"ver":3,"crc":…,"rec":"<base64>"}` | |
 | `fence.put` | `{"slot":0,"ver":4,"crc":…,"rec":"<base64>","if_ver":3?,"txn":…?,"set_ver":8?}` | `{"slot":0,"ver":4}` | 无 `txn`：单槽原子替换并立即生效；有 `txn`：暂存 |
@@ -131,40 +134,41 @@ ADR-0018（设置服务：MQTT 远程配置是其调用方之一）、ADR-0015�
 {"gga":"$GPGGA,...","warn_status":"0","client_id":"1823P0001","fence_set_ver":11,"net_rtk":1}
 ```
 
-- `gga` 仅在有定位时填写；无定位时省略该字段（同时满足 REQ-017 对 RTK 服务的要求，NTRIP 侧另行门控）。
+- N3a 默认每 5 s 发送，可配置为 1–3600 s。有定位且通过 Q1 门控时使用最新 GGA，去掉末尾 CR/LF 并做 JSON 转义；其余情况省略 `gga`。
+- `warn_status` 为报警快照的字符串值，`"0"` 正常（包括尚无报警快照）、`"1"` 报警、`"2"` 无定位。N3a 省略 `fence_set_ver` 与 `net_rtk`。
+- N3a 的 `dev.status.data` 包含 `net:"online"`、`fix:"none|single|dgps|float|fixed"`、`set_ver:0` 和 `alarm:0|1|2`（与 `warn_status` 同源，数值型）。
 
 ### 6.2 事件 `p2/<SN>/evt`
 
 ```json
 {"v":1,"ev":"fence","slot":0,"state":"enter|exit","alarm":1,"t":"2026-11-25T08:00:00Z"}
 {"v":1,"ev":"alarm","src":"fence|warning|precision","on":1}
-{"v":1,"ev":"boot","set_ver":11,"fw":"x.y.z"}
-{"v":1,"ev":"net","rtk":"ok|lost","since_s":120}
+{"v":1,"ev":"boot","set_ver":0,"fw":"x.y.z"}
+{"v":1,"ev":"net","since_s":120}
 ```
 
-- 围栏事件在状态变化时发 1 次（QoS 1），不周期重复。
+- N3a 每次开机首次完成订阅后发送一次 `boot`。MQTT 中断至少 60 s 且恢复订阅后发送一次 `net`，`since_s` 为中断时长的整秒数。
+- 后续围栏事件在状态变化时发 1 次（QoS 1）。
 - 设备端判定频率跟随 GNSS 定位输出，目标从越界定位到报警输出 ≤ 1 s（REQ-004）。
 
 ## 7. 兼容
 
 - 旧版遥测与 `warning` 命令**线路格式不变**，旧服务器可继续工作。
-- 旧版"1 分钟未收到服务器信息即报警"行为保留与否待服务器确认（§9）。
+- 取消旧版 1 分钟无下行报警。N3a 将旧版 `warning`、`warning_precision` 和接收时间发布到只读快照，供诊断使用。
 - 围栏记录与蓝牙 0x61 共用格式，App 与服务器可共用编解码。
 
 ## 8. 资源预估（设备侧）
 
 - 围栏存储：10 × 664 B + 元数据 ≈ 6.8 KB，NVS blob 或专用分区（ADR 决定），另需同等大小暂存区用于整套同步。
-- 消息缓冲：1.5 KB 收 + 1.5 KB 发，静态分配。
+- N3a 消息缓冲为 200 B 收、1024 B 发，另有固定 JSON 编码暂存与 8 条应答缓存。
 
 ## 9. 待服务器/App 确认
 
-1. broker 单条消息上限；EC600 `QMTPUB`/接收缓冲上限（固件侧查 AT 手册）→ 修订 §1 上限。
-2. 认证方式（密码 / X.509）、设备凭据下发方式。
-3. 授权模型：首次配置后哪一方有权修改（REQ-019），`code=7` 的判定依据。
-4. 围栏主数据在服务器还是 App；冲突时以谁为准（`if_ver`/`set_ver` 机制两种都能支持）。
-5. CA 证书更新通道（MQTT 下发 / HTTP 拉取 / App 蓝牙）。
-6. 是否保留旧版"1 分钟无下行即报警"。
-7. `fence_type` 取值的业务含义。
+1. 确认生产 broker 限额与 ACL（测试 broker 上的证书校验、缓存读回与重连已在 N3a HIL 验证，见 `docs/reports/N3a-HIL.md`）。围栏操作启用时重新评估接收上限。
+2. 生产 CA、凭据交付及将来的 CA 更新通道。
+3. 授权模型与 `code=7` 判定依据（REQ-019）。N3a 的 `net.*`、`ntrip.*` 和 `mqtt.*` 对 MQTT 调用方均锁定。
+4. 围栏主数据归属、冲突处理、`fence_type` 的业务含义。
+5. 手机 0x33 ThingsBoard 86 B 占位块的字段布局，确认后再决定迁移。
 
 ## 10. 实现边界（设计说明）
 

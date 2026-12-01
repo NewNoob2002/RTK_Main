@@ -75,7 +75,7 @@ void testPublishedKeyIdsStable()
 void testRegistryShape()
 {
     const auto table = settings::keyTable();
-    TEST_ASSERT_EQUAL_size_t(34U, table.size());
+    TEST_ASSERT_EQUAL_size_t(40U, table.size());
     for (size_t i = 0U; i < table.size(); ++i) {
         if (i < static_cast<size_t>(settings::KeyId::kCount)) {
             TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(i), static_cast<uint8_t>(table[i].id));

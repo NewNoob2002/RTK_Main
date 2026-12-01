@@ -244,4 +244,11 @@ menu "RTK_main"
 
     endmenu
 
+    config RTK_MQTT_CA_PEM
+        string "MQTT server CA PEM path"
+        default "main/modules/net/certs/test-ca.pem"
+        help
+            文件路径相对于工程根目录，也接受绝对路径。默认 CA 仅用于测试；
+            生产环境必须选择部署 broker 的信任链。
+
 endmenu

@@ -212,9 +212,11 @@ Error Service::setNetGroup(std::span<const FieldWrite> fields, Caller caller, Ti
         return (id >= KeyId::kNetEnable && id <= KeyId::kNetPass) || id == KeyId::kNetAuth;
     };
     const bool apn = isApn(fields.front().id);
+    const bool mqtt = fields.front().id >= KeyId::kMqttEnable;
     for (const auto &field : fields) {
         const KeySpec *spec = keyAt(field.id);
-        if (spec == nullptr || (apn != isApn(field.id) || (!apn && spec->owner != Owner::kNet))) {
+        if (spec == nullptr || apn != isApn(field.id) || mqtt != (field.id >= KeyId::kMqttEnable) ||
+            (!apn && spec->owner != Owner::kNet)) {
             return Error::kUnknownKey;
         }
         const bool navToggle = field.id == KeyId::kNetEnable && caller == Caller::kPhone;

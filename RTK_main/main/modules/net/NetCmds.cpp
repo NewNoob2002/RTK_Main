@@ -335,7 +335,7 @@ int cmdNtripStatus(void *, int argc, char **) noexcept
 }
 
 /** @brief 发送 DEV NTRIP 命令。 @param argc: 参数数量。 @param argv: 动词。 @retval 命令结果。 */
-template <NetVerb Verb> int cmdNtripControl(void *, int argc, char **argv) noexcept
+template <NetVerb Verb> int cmdConnectionControl(void *, int argc, char **argv) noexcept
 {
     if (argc != 1) {
         return cli::fail("unexpected arguments");
@@ -349,7 +349,51 @@ int cmdNtrip(void *ctx, int argc, char **argv) noexcept
     return cli::dispatch(ntripVerbs(), ctx, argc, argv, "status");
 }
 
-constexpr std::array<cli::Cmd, 2U> kNetCmds{{
+/** @brief 打印 MQTT 设置摘要及链路统计。 @param argc: 参数数量。 @retval 命令状态。 @note 仅控制台。 */
+int cmdMqttStatus(void *, int argc, char **) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("用法: mqtt status");
+    }
+    const auto &data = appContext().data;
+    const auto cfg = data.mqttConfig.read();
+    const auto state = data.mqttStatus.read();
+    constexpr std::array<const char *, 5U> kStates{"idle", "connecting", "online", "backoff",
+                                                   "closing"};
+    cli::printKv("state", "%s", kStates[static_cast<size_t>(state.state)]);
+    cli::printKv("last_error", "%" PRId32, state.lastError);
+    cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
+    cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
+    cli::printKv("interval_s", "%u", static_cast<unsigned>(cfg.interval));
+    cli::printKv("connects", "%" PRIu32, state.connects);
+    cli::printKv("pub_ok", "%" PRIu32, state.pubOk);
+    cli::printKv("pub_fail", "%" PRIu32, state.pubFail);
+    cli::printKv("rx_msgs", "%" PRIu32, state.rxMsgs);
+    cli::printKv("rx_dropped", "%" PRIu32, state.rxDropped);
+    cli::printKv("last_pub_ms", "%" PRIu32, state.lastPubMs);
+    const auto warning = data.mqttWarning.read();
+    if (warning.present) {
+        cli::printKv("warning", "%u precision=%.3f received_ms=%" PRIu32,
+                     static_cast<unsigned>(warning.value), static_cast<double>(warning.precision),
+                     warning.receivedMs);
+    }
+    return 0;
+}
+
+/** @brief 分派 MQTT 控制台动词。 @param ctx: 控制台。 @param argc: 参数数量。 @param argv: 参数。 @retval 命令状态。 @note 仅控制台。 */
+int cmdMqtt(void *ctx, int argc, char **argv) noexcept
+{
+    static constexpr std::array<cli::Verb, 3U> kVerbs{{
+        {"status", nullptr, "显示 MQTT 链路和旧版 warning", &cmdMqttStatus},
+        {"connect", nullptr, "恢复 MQTT 自动连接", &cmdConnectionControl<NetVerb::kMqttConnect>},
+        {"disconnect", nullptr, "断开 MQTT 并暂停自动连接",
+         &cmdConnectionControl<NetVerb::kMqttDisconnect>},
+    }};
+    const auto verbs = std::span{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 3U : 1U);
+    return cli::dispatch(verbs, ctx, argc, argv, "status");
+}
+
+constexpr std::array<cli::Cmd, 3U> kNetCmds{{
     {"net",
      kConsoleProfile == ConsoleProfile::kDev
          ? "net [status|power <on|off>|reset|at <AT cmd>]: 4G link status and DEV tools"
@@ -360,6 +404,9 @@ constexpr std::array<cli::Cmd, 2U> kNetCmds{{
     {"ntrip", "NTRIP connection status",
      kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect|table]" : "[status]",
      &cmdNtrip, nullptr},
+    {"mqtt", "显示 MQTT 链路和旧版 warning（mqtt.tls=false 仅用于 1883 明文联调）",
+     kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect]" : "[status]", &cmdMqtt,
+     nullptr},
 }};
 
 } // namespace
@@ -369,9 +416,10 @@ std::span<const cli::Verb> ntripVerbs() noexcept
 {
     static constexpr std::array<cli::Verb, 4U> kVerbs{{
         {"status", nullptr, "show NTRIP status", &cmdNtripStatus},
-        {"connect", nullptr, "resume configured stream", &cmdNtripControl<NetVerb::kNtripConnect>},
-        {"disconnect", nullptr, "stop stream", &cmdNtripControl<NetVerb::kNtripDisconnect>},
-        {"table", nullptr, "refresh sourcetable", &cmdNtripControl<NetVerb::kNtripTable>},
+        {"connect", nullptr, "resume configured stream",
+         &cmdConnectionControl<NetVerb::kNtripConnect>},
+        {"disconnect", nullptr, "stop stream", &cmdConnectionControl<NetVerb::kNtripDisconnect>},
+        {"table", nullptr, "refresh sourcetable", &cmdConnectionControl<NetVerb::kNtripTable>},
     }};
     return std::span<const cli::Verb>{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 4U
                                                                                             : 1U);

@@ -274,7 +274,7 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(34U, count);
+    TEST_ASSERT_EQUAL_size_t(40U, count);
 }
 
 /**
@@ -351,6 +351,18 @@ void testNtripGroupValidation()
     TEST_ASSERT_EQUAL(Error::kBadValue,
                       service.set("ntrip.host", {host.data(), host.size()}, Caller::kWeb, ticket));
     TEST_ASSERT_EQUAL_size_t(2U, state.calls);
+
+    const std::array mqttWrites{settings::FieldWrite{KeyId::kMqttHost, "broker.example"},
+                                settings::FieldWrite{KeyId::kMqttPort, "8883"},
+                                settings::FieldWrite{KeyId::kMqttTls, "1"}};
+    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(mqttWrites, Caller::kMqtt, ticket));
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(mqttWrites, Caller::kWeb, ticket));
+    TEST_ASSERT_EQUAL_size_t(3U, state.calls);
+    TEST_ASSERT_EQUAL(Error::kBadValue, service.set("mqtt.interval", "3601", Caller::kWeb, ticket));
+    TEST_ASSERT_EQUAL(Error::kBadValue, service.set("mqtt.pass", "bad;val", Caller::kWeb, ticket));
+    const std::array mixed{mqttWrites.front(), writes.front()};
+    TEST_ASSERT_EQUAL(Error::kUnknownKey, service.setNetGroup(mixed, Caller::kWeb, ticket));
+    TEST_ASSERT_EQUAL_size_t(3U, state.calls);
 }
 
 /**

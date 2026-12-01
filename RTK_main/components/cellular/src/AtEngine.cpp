@@ -16,6 +16,10 @@ constexpr std::string_view kCmeError = "+CME ERROR:";
 constexpr std::string_view kCmsError = "+CMS ERROR:";
 constexpr std::string_view kSendOk = "SEND OK";
 constexpr std::string_view kSendFail = "SEND FAIL";
+constexpr size_t kFileUploadMax = 4096U; // MQTT CA PEM 来自只读 Flash。
+constexpr size_t kMqttPayloadMax =
+    1500U; // Quectel ECx00U&EGx00U MQTT Application Note v1.0 §3.3.8。
+
 // 重新同步握手：带独有应答形状（前缀行再 OK），迟到的旧终结行无法冒充。
 // 两条只读探针交替使用：上一轮超时后迟到的同形应答不会被下一轮误认为自己的应答。
 struct Probe final {
@@ -54,8 +58,13 @@ void AtEngine::bind(const AtPort &port) noexcept
 
 bool AtEngine::submit(const AtCommand &cmd, uint32_t nowMs) noexcept
 {
+    // QFUPL 直接使用 Flash 中的 PEM，QMTPUBEX 使用固定 MQTT 发送缓冲。
+    // 其他命令保持原有 QISEND 上限。
+    const size_t payloadMax = cmd.text.starts_with("AT+QFUPL=")      ? kFileUploadMax
+                              : cmd.text.starts_with("AT+QMTPUBEX=") ? kMqttPayloadMax
+                                                                     : kMaxPayload;
     if (dead_ || (count_ >= kQueueDepth) || cmd.text.empty() || (cmd.text.size() >= kCmdBytes) ||
-        (cmd.payload.size() > kMaxPayload)) {
+        (cmd.payload.size() > payloadMax)) {
         return false;
     }
     Slot &slot = queue_[(head_ + count_) % kQueueDepth];
@@ -279,7 +288,11 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
         abortAll(nowMs);
         return;
     }
-    startFront(nowMs);
+    // QMT 的结果 URC 可紧随 OK 出现在同一个 UART 块。下一轮 poll()
+    // 再启动排队的 NTRIP 命令，让本批的异步结果先正常分发。
+    if (!std::string_view{done.text.data(), done.len}.starts_with("AT+QMT")) {
+        startFront(nowMs);
+    }
 }
 
 /**
@@ -493,13 +506,15 @@ void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
     }
     if ((byte == '>') && (lineLen_ == 0U) && (state_ == State::kWaitPrompt)) {
         const Slot &slot = queue_[head_];
-        state_ = State::kWaitResponse;
-        skipSpace_ = true;
-        if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
-            ++stats_.writeFails;
-            deadlineMs_ = nowMs;
+        if (!std::string_view{slot.text.data(), slot.len}.starts_with("AT+QFUPL=")) {
+            state_ = State::kWaitResponse;
+            skipSpace_ = true;
+            if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
+                ++stats_.writeFails;
+                deadlineMs_ = nowMs;
+            }
+            return;
         }
-        return;
     }
     if (lineLen_ < kLineBytes) {
         line_[lineLen_] = static_cast<char>(byte);
@@ -558,7 +573,7 @@ void AtEngine::dispatchUrc(std::string_view line) noexcept
     }
 }
 
-// NOLINTBEGIN(readability-function-size): 行分类按 ADR-0021 §2.3 顺序平铺（回显/终结/URC/原始长度），拆分会割裂归属规则，主机测试逐分支覆盖。
+// NOLINTBEGIN(readability-function-size,readability-function-cognitive-complexity): 行分类按 ADR-0021 §2.3 顺序平铺（回显/终结/URC/原始长度），拆分会割裂归属规则，主机测试逐分支覆盖。
 /**
  * @brief 处理一行完整文本：URC 分流、响应行转发或终结行判定
  * @param line: 一行文本（不含换行）
@@ -568,7 +583,7 @@ void AtEngine::dispatchUrc(std::string_view line) noexcept
 void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
 {
     ++stats_.lines;
-    if (count_ == 0U) {
+    if (count_ == 0U || state_ == State::kIdle) {
         if (isUrc(line)) {
             dispatchUrc(line);
         } else {
@@ -585,8 +600,21 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
     if (line == std::string_view{slot.text.data(), slot.len}) {
         return;
     }
+    // 文件服务用整行 CONNECT 请求定长数据，与 QISEND 的单字节提示符不同。
+    if (state_ == State::kWaitPrompt && line == "CONNECT" &&
+        std::string_view{slot.text.data(), slot.len}.starts_with("AT+QFUPL=")) {
+        state_ = State::kWaitResponse;
+        if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
+            ++stats_.writeFails;
+            deadlineMs_ = nowMs;
+        }
+        return;
+    }
     if ((line == kOk) || (line == kSendOk)) {
-        finish(AtResult::kOk, 0, nowMs);
+        const auto text = std::string_view{slot.text.data(), slot.len};
+        const bool missedPrompt = state_ == State::kWaitPrompt &&
+                                  (text.starts_with("AT+QMT") || text.starts_with("AT+QFUPL="));
+        finish(missedPrompt ? AtResult::kError : AtResult::kOk, 0, nowMs);
         return;
     }
     if ((line == kError) || (line == kSendFail)) {
@@ -626,6 +654,6 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
         }
     }
 }
-// NOLINTEND(readability-function-size)
+// NOLINTEND(readability-function-size,readability-function-cognitive-complexity)
 
 } // namespace cellular

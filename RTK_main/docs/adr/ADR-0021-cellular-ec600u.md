@@ -91,10 +91,13 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 - `RtcmPipe` 目前是 kLink 单生产者流缓冲（`main/modules/gnss/RtcmPipe.hpp:20`）。N2 把写入端改为“仲裁后单写者”：活动来源判定与写入在同一把短锁内完成，保证任一时刻只有一个任务写入，消费者（kIo）不变。
 - 仲裁状态与各来源计数发布到 DataCenter，供控制台、OLED（ADR-0020 COMM 页）、手机状态读取。
 
-### 2.8 MQTT 与旧协议（第二期，预留）
+### 2.8 MQTT 与旧协议（N3a 修订，2026-12-01）
 
-- N3 使用 EC600U `AT+QMTCFG/QMTOPEN/QMTCONN/QMTSUB/QMTPUB`（必要时 `QSSLCFG` 走 TLS），协议按 `mqtt_fence_protocol.md`，§9 七个问题答复后定稿。
-- 旧版 TCP JSON（0x32）与 ThingsBoard 上报（0x33、`v1/devices/me/telemetry`）**只预留**：保留现有 NVS 占位与设置键位置，N1/N2 不实现连接；`LinkFsm` 的连接槽按 NTRIP + MQTT + 1 个备用 socket 设计（EC600U `connectID` 0–11，本固件只用 0–2）。
+- N3a 使用 EC600U 的 `QMTCFG/QMTOPEN/QMTCONN/QMTSUB/QMTPUBEX/QMTRECV`，由 `QSSLCFG` 配置 TLS 1.2 及服务器认证。QMT 客户端与 SSL 上下文选用编号 2，PDP 复用 context 1，保留 NTRIP 的 `QIOPEN` 0/1。
+- kNet 在 `LinkFsm::configReady()` 后推进独立的 MQTT 会话，AT 阶段每次仅在共享引擎空闲时提交；先处理 LTE/NTRIP，再处理 MQTT。异步 QMT 结果不占 AT 队列。原有 QISEND 提示符数据上限保持 512 B。MQTT 定长发布与 CA 上传使用各自的限长，文件上传以整行 `CONNECT` 为提示符。QMT 失败独立按 1/2/4/8/16/32/60 s 退避，注网和 PDP 恢复仍由 `LinkFsm` 负责。
+- `QMTRECV` 从模块缓存按槽取出十六进制数据，逐条验证消息长度；应用收发上限为 200/1024 B。关机为 MQTT 留最多 400 ms，随后执行 §2.9 的 LTE 收尾，沿用 PW1 的绝对 2 s 截止。
+- 设置、遥测、旧版 warning、上线与遗嘱、请求和事件遵循 [MQTT 协议 v0.2](../protocol/mqtt_fence_protocol.md)。`mqtt status` 发布会话和 warning 诊断，DEV 可暂停和恢复自动连接。
+- 旧版 TCP JSON 0x32 和手机 ThingsBoard 0x33 保留原 NVS 占位，待 0x33 布局得到确认后考虑迁移。围栏写操作、报警输出及存储由后续任务实施。
 
 ### 2.9 关机与电源
 

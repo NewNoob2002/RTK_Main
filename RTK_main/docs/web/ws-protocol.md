@@ -88,6 +88,8 @@
 
 蜂窝板的 `caps` 帧包含 `"cellular":true` 和独立的蜂窝键取值域。APN 设置使用 `net.apn`、`net.user`、`net.pass` 和 `net.auth`。鉴权值 0–3 对应 NONE、PAP、CHAP、PAP/CHAP。NTRIP 设置使用 `ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`、`ntrip.gga_interval` 和 `rtcm.source`。文本能力域以 `maxLen` 给出最大长度。密码字段读回为空值并带 `set` 标记。
 
+N3a 修订（Architect 已签字 2026-12-01，N3a HIL 通过）：蜂窝 `caps` 与 `config` 新增 `mqtt.enable`（默认 false）、`mqtt.host`（最多 63 字节）、`mqtt.port`（1–65535，默认 8883）、`mqtt.tls`（默认 true）、`mqtt.pass`（最多 63 字节，仅返回 `{"set":true|false}`）和 `mqtt.interval`（1–3600 s，默认 5）。页面在网络设置中提示关闭 TLS 仅用于 1883 明文联调。沿用协议版本 1 和现有 set/ack/config 帧。
+
 `set net.enable=1` 成功应答表示设备已受理运行时拨号。StorageModule 在当前请求的 PDP 就绪后才写入启用值。`set net.enable=0` 保存关闭并发起关槽、去激活和断电。APN 参数保存后按现有 1 秒合并窗口在线重拨。
 
 `status.cellular` 为当前链路状态，含 `phase`、`sim`、`csq`、`ip`、`ntrip` 和 `enable_pending`。CSQ 为 0–31，99 表示未知。无 IPv4 时 `ip` 为 `"--"`。`enable_pending` 表示启用请求仍待落盘。非蜂窝板省略该组。
