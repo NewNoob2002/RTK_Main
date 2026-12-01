@@ -29,12 +29,40 @@ void check(bool ok, const char *expression) noexcept
 
 #define CHECK(condition) check((condition), #condition)
 
+/**
+ * @brief 检查指示引脚、特性位和安全态是否一致
+ * @param profile: 被检查的板型
+ * @note 单线程主机测试，非 ISR。
+ */
+void checkIndicators(const Profile &profile) noexcept
+{
+    constexpr std::array kFeatures{Feature::kLeds, Feature::kMotor, Feature::kBeeper};
+    const std::array pins{profile.led, profile.motor, profile.beeper};
+    for (size_t i = 0U; i < pins.size(); ++i) {
+        const auto &pin = pins[i];
+        CHECK(hasFeature(profile, kFeatures[i]) == (pin.gpio >= 0));
+        bool safe = pin.gpio < 0;
+        for (const auto &output : profile.safeOutputs) {
+            safe = safe || (output.gpio == pin.gpio && output.high != pin.activeHigh);
+        }
+        CHECK(safe);
+    }
+    if (profile.id == BoardId::kP2V141) {
+        CHECK(profile.led.gpio == 23 && profile.led.activeHigh);
+        CHECK(profile.motor.gpio == 15 && profile.motor.activeHigh);
+        CHECK(profile.beeper.gpio == 13 && !profile.beeper.activeHigh);
+    } else {
+        CHECK(profile.led.gpio == -1 && profile.motor.gpio == -1 && profile.beeper.gpio == -1);
+    }
+}
+
 /** @brief 验证配置表的区间、电台标识及安全输出约束；单线程测试，非 ISR。 */
 void checkProfiles() noexcept
 {
     const auto all = profiles();
     CHECK(all.size() == 2U);
     for (const Profile &profile : all) {
+        checkIndicators(profile);
         CHECK(byId(profile.id) == &profile);
         CHECK(profile.product != nullptr && std::string_view{profile.product}.size() > 0U);
         CHECK(profile.gnss.uart == CONFIG_RTK_GNSS_UART_NUM);
@@ -78,6 +106,7 @@ void checkProfiles() noexcept
     }
     CHECK(byId(BoardId::kUnknown) == nullptr);
     constexpr Profile kUnknown{};
+    checkIndicators(kUnknown);
     CHECK(std::string_view{kUnknown.product} == "RTK");
     CHECK(std::string_view{productName(nullptr)} == "RTK");
     constexpr Profile kNullProduct{.product = nullptr};
