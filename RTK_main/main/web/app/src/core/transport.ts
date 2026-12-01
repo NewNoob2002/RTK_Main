@@ -29,6 +29,8 @@ export class Transport {
     private attempt = 0;
     private online = false;
     private terminal = false;
+    // OTA 上传期间暂停自动重连：单线程 httpd 写 Flash 时重连会抢占 socket（V1 app.js otaUploading 行为）。
+    private suspended = false;
     private connection = 0;
     private dropped = 0;
     private truncated = 0;
@@ -74,6 +76,25 @@ export class Transport {
         this.store.endSession({ state: "left", reason });
     }
 
+    /** Pauses automatic reconnects while an exclusive HTTP upload owns the device; an open socket is kept. */
+    suspend(): void {
+        if (this.terminal) return;
+        this.suspended = true;
+        if (this.retryTimer !== undefined) {
+            this.clock.clear(this.retryTimer);
+            this.retryTimer = undefined;
+        }
+    }
+
+    /** Ends a suspension and reconnects at once when the socket was lost during it. */
+    resume(): void {
+        if (!this.suspended) return;
+        this.suspended = false;
+        if (this.terminal || this.socket || this.retryTimer !== undefined) return;
+        this.attempt = 0;
+        this.open();
+    }
+
     /** Sends one serialized frame while the handshake is current. */
     private send(raw: string): boolean {
         try { return this.online && this.socket?.send(raw) === true; } catch { return false; }
@@ -111,6 +132,11 @@ export class Transport {
     private retry(): void {
         this.closeSocket();
         if (this.terminal) return;
+        if (this.suspended) {
+            // 暂停期间不排重连；由 resume() 或 leave() 决定后续。
+            this.store.endSession({ state: "offline" });
+            return;
+        }
         const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)] ?? 8000;
         this.attempt++;
         this.retryTimer = this.clock.set(delay, () => {
@@ -132,6 +158,8 @@ export class Transport {
     /** Applies session events and ignores application frames before hello. */
     private apply(frame: Frame): void {
         if (frame.t === "bye") {
+            // 上传期间的 bye 不设终态：上传失败后仍需 resume() 恢复会话，成功受理则由 leave() 结束。
+            if (this.suspended) { this.retry(); return; }
             this.leave(frame.reason ?? "bye");
             return;
         }
