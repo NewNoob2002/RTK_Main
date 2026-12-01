@@ -17,14 +17,17 @@ test.describe("fixed telemetry", () => {
         await page.setViewportSize({ width: 390, height: 844 });
         const commands = telemetryCommands(page);
         await page.goto(scenarioOrigin + "/#/satellites");
-        await expect(page.getByRole("img", { name: /Sky view.*In view 30, Tracked 26/ })).toBeVisible();
-        const table = page.getByRole("table", { name: "Satellite list" });
-        await expect(table.getByRole("row")).toHaveCount(31);
-        await expect(table.getByText("Unavailable", { exact: true })).toHaveCount(4);
-        await expect(table.getByText("Not tracked")).toHaveCount(4);
+        const sky = page.getByRole("img", { name: /Sky view.*In view 30, Tracked 26/ });
+        await expect(sky).toBeVisible();
+        await expect(page.getByRole("table")).toHaveCount(0);
+        // 两颗卫星角度未知，不画进天空图。
+        await expect(page.locator(".telemetry-plot [data-satellite]")).toHaveCount(28);
         await page.getByRole("combobox", { name: "Constellation" }).selectOption("0");
-        await expect(table.getByRole("row")).toHaveCount(9);
-        await table.getByRole("button", { name: "GPS 3", exact: true }).press("Enter");
+        await expect(page.locator(".telemetry-plot [data-satellite]")).not.toHaveCount(28);
+        const gps3 = page.getByRole("button", { name: "GPS 3", exact: true });
+        await gps3.focus();
+        await gps3.press("Enter");
+        await expect(gps3).toHaveAttribute("aria-pressed", "true");
         await expect(page.getByRole("region", { name: "Satellite details" })).toContainText("GPS 3");
         await page.getByRole("button", { name: "More" }).click();
         await page.getByRole("link", { name: "Position", exact: true }).click();
@@ -35,20 +38,18 @@ test.describe("fixed telemetry", () => {
         await expect(coords).toContainText("-9.876 m");
         await expect(page.getByRole("region", { name: "Position quality" })).toContainText("Unavailable");
         await expect(page.getByRole("region", { name: "Solution details" })).toContainText("1234");
-        await expect(page.getByRole("img", { name: "HACC · mm" })).toBeVisible();
-        await expect(page.locator(".enu-latest")).toBeVisible();
-        await page.getByRole("button", { name: "Clear history" }).click();
-        await expect(page.getByText("No samples yet.").first()).toBeVisible();
+        await expect(page.getByText("Precision history")).toHaveCount(0);
+        await expect(page.getByText("Local ENU scatter")).toHaveCount(0);
         await expect.poll(() => commands.slice()).toEqual(["tele.on"]);
         await page.locator(".bottom-tabs").getByRole("link", { name: "Overview", exact: true }).click();
         await expect.poll(() => commands.slice()).toEqual(["tele.on", "tele.off"]);
         await page.getByRole("button", { name: "More" }).click();
         await page.getByRole("link", { name: "Satellites", exact: true }).click();
-        await expect(table).toBeVisible();
+        await expect(page.getByRole("img", { name: /Sky view/ })).toBeVisible();
         await expect.poll(() => commands.slice()).toEqual(["tele.on", "tele.off", "tele.on"]);
     });
 
-    test("does not redraw charts in a hidden tab and resubscribes on reconnect", async ({ page, scenarioOrigin }) => {
+    test("does not redraw position fields in a hidden tab and resubscribes on reconnect", async ({ page, scenarioOrigin }) => {
         let closeSocket: (() => void) | undefined;
         let positions = 0;
         let sockets = 0;
@@ -63,25 +64,25 @@ test.describe("fixed telemetry", () => {
         });
         const commands = telemetryCommands(page);
         await page.goto(scenarioOrigin + "/#/position");
-        await expect(page.locator(".enu-latest")).toBeVisible();
-        const previous = await page.locator(".position-trends").innerHTML();
+        const utc = page.getByRole("region", { name: "Solution details" }).locator("dd").first();
+        await expect(utc).toHaveText(/\d\d:\d\d:\d\d/);
+        const previous = await utc.textContent();
         const last = positions;
         await page.evaluate(() => {
             Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
             document.dispatchEvent(new Event("visibilitychange"));
         });
         await expect.poll(() => positions).toBeGreaterThan(last + 1);
-        expect(await page.locator(".position-trends").innerHTML()).toBe(previous);
+        expect(await utc.textContent()).toBe(previous);
         await page.evaluate(() => {
             Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
             document.dispatchEvent(new Event("visibilitychange"));
         });
-        await expect.poll(() => page.locator(".position-trends").innerHTML()).not.toBe(previous);
+        await expect.poll(() => utc.textContent()).not.toBe(previous);
         closeSocket?.();
         await expect.poll(() => sockets).toBe(2);
         await expect.poll(() => commands.slice()).toEqual(["tele.on", "tele.on"]);
-        await expect(page.locator(".enu-latest")).toBeVisible();
-        await expect(page.locator(".enu-sample")).toHaveCount(0);
+        await expect(utc).toHaveText(/\d\d:\d\d:\d\d/);
     });
 });
 
@@ -91,12 +92,12 @@ test.describe("empty telemetry", () => {
         await page.goto(scenarioOrigin + "/#/satellites");
         await expect(page.getByText("The receiver reports no satellites in view.")).toBeVisible();
         await expect(page.locator(".telemetry-stats .solution-value")).toHaveText(["0", "0", "0"]);
-        await expect(page.getByRole("table", { name: "Satellite list" })).toHaveCount(0);
+        await expect(page.locator(".telemetry-plot [data-satellite]")).toHaveCount(0);
         await page.getByRole("link", { name: "Position", exact: true }).click();
         const coordinates = page.getByRole("region", { name: "Coordinates" });
         await expect(coordinates).toContainText("NO FIX");
         await expect(coordinates.locator("dd")).toHaveText(new Array(5).fill("Unavailable"));
-        await expect(page.getByRole("button", { name: "Clear history" })).toBeDisabled();
+        await expect(page.getByRole("region", { name: "Position quality" })).toContainText("Unavailable");
     });
 });
 

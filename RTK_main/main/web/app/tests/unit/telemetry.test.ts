@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { PositionHistory, enuStep } from "../../src/charts/position-history";
 import { decodeFrame, type Hello } from "../../src/core/protocol";
 import type { RequestResult } from "../../src/core/request-queue";
 import { Store } from "../../src/core/store";
@@ -54,24 +53,6 @@ it("replaces each telemetry snapshot and clears both streams on a disconnect", (
     expect(store.get("telemetry")).toEqual({ pos: { t: "pos", fix: "none" }, sats: { t: "sats", rows: [] } });
     store.endSession({ state: "offline" });
     expect(store.get("telemetry")).toEqual({});
-});
-
-it("retains at most 120 samples and keeps the original ENU reference after eviction", () => {
-    const history = new PositionHistory();
-    history.push({ atMs: 0 });
-    expect(history.snapshot()[0]?.enu).toBeUndefined();
-    history.push({ atMs: 1000 }, { latDeg: 0, lonDeg: 0, heightM: 5 });
-    for (let index = 0; index < 125; index++) {
-        history.push({ atMs: 2000 + index * 1000, hacc: 13, hdop: 70, used: 20 },
-            { latDeg: 0, lonDeg: 0, heightM: 6 });
-    }
-    expect(history.snapshot()).toHaveLength(120);
-    expect(history.snapshot()[0]).toEqual({ atMs: 7000, hacc: 13, hdop: 70, used: 20,
-        enu: { east: 0, north: 0, up: 1 } });
-    history.clear();
-    history.push({ atMs: 500000 }, { latDeg: 0, lonDeg: 0, heightM: 6 });
-    expect(history.snapshot()[0]?.enu).toEqual({ east: 0, north: 0, up: 0 });
-    expect([0, 0.08, 0.13, 5].map(enuStep)).toEqual([0.01, 0.05, 0.1, 5]);
 });
 
 it("reference-counts pages, coalesces route changes, and restores the subscription on a new session", async () => {

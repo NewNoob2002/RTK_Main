@@ -48,42 +48,15 @@
 .sat-mark { stroke: var(--sat-color); fill: var(--c-surface); stroke-width: 1.5; }
 .sat-used .sat-mark, .sat-used.sat-mark { fill: var(--sat-color); }
 .telemetry-plot [data-satellite] { cursor: pointer; }
-.sat-prn {
-    padding: 0 var(--s-1);
-    color: var(--c-primary);
-    font: inherit;
-    text-decoration: underline;
-}
-.sat-prn[aria-pressed="true"] { background: var(--c-primary-soft); border-color: var(--c-primary); }
+.telemetry-plot [data-satellite][aria-pressed="true"] .sat-mark { stroke-width: 3; }
+.telemetry-plot [data-satellite]:focus-visible { outline: none; }
+.telemetry-plot [data-satellite]:focus-visible .sat-mark { stroke: var(--c-focus); stroke-width: 3; }
 .position-readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.position-history { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
-.position-enu { max-width: 415px; margin: 0 auto; }
-.position-trends h3 {
-    margin: 0 0 var(--s-1);
-    font-size: 13px;
-    font-weight: 550;
-}
-.trend-panel + .trend-panel { margin-top: var(--s-3); }
-.trend-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linecap: round; }
-.trend-hacc { --series: var(--c-primary); }
-.trend-hdop { --series: var(--c-gps); }
-.trend-pdop { --series: var(--c-gal); --trend-style: dashed; stroke-dasharray: 6 4; }
-.trend-vdop { --series: var(--c-bds); --trend-style: dotted; stroke-dasharray: 2 3; }
-.trend-legend { display: inline-flex; align-items: center; margin-right: var(--s-3); }
-.trend-legend::before {
-    content: "";
-    width: 16px;
-    margin-right: var(--s-1);
-    border-top: 2px var(--trend-style, solid) var(--series);
-}
-.enu-latest { fill: var(--c-primary); }
-.enu-sample { fill: var(--c-surface); stroke: var(--c-primary); }
-
 @media (max-width: 1023px) {
     .position-readouts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 767px) {
     .telemetry-grid { grid-template-columns: minmax(0, 1fr); }
-    .sat-filter, .sat-prn { min-height: 44px; }
+    .sat-filter { min-height: 44px; }
     .telemetry-stats .solution-cell { padding: var(--s-2) var(--s-3); }
 }

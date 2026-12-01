@@ -137,8 +137,8 @@ OTA 接口及失败见 `main/modules/web/WebOta.cpp:476–591`、`main/modules/w
 
 | 页面 | WebSocket | 页面行为 | 可用性 |
 | --- | --- | --- | --- |
-| Satellites（FM-11） | `hello.caps.tele`、`tele.on/off`、`sats` | 显示在视、跟踪和参与解算数量；天空图、C/N₀、星座筛选及逐星详情来自同一卫星快照。 | 需要固件提供 `sats`。逐频点筛选为 REQUIRES BACKEND。 |
-| Position（FM-10 / FM-12） | `hello.caps.tele`、`tele.on/off`、`pos` | 显示定位解、九位小数经纬度、两种高度、精度、DOP、差分及运动信息。本地保存最多 120 个样本用于趋势及 ENU。 | 需要固件提供 `pos`。缺字段显示 Unavailable，VACC 为 REQUIRES BACKEND。 |
+| Satellites（FM-11） | `hello.caps.tele`、`tele.on/off`、`sats` | 显示在视、跟踪和参与解算数量；天空图、C/N₀、星座筛选及逐星详情（点击或键盘选择天空图标记）来自同一卫星快照，不提供卫星列表。 | 需要固件提供 `sats`。逐频点筛选为 REQUIRES BACKEND。 |
+| Position（FM-10 / FM-12） | `hello.caps.tele`、`tele.on/off`、`pos` | 显示定位解、九位小数经纬度、两种高度、精度、DOP、差分及运动信息。精度趋势与 ENU 散点按用户要求（2026-12-01）不提供。 | 需要固件提供 `pos`。缺字段显示 Unavailable，VACC 为 REQUIRES BACKEND。 |
 
 两页位于 Monitor 组，手机从 More 进入。两页共享一个连接级订阅，离开后退订，断开时清除快照和历史。Mock 的 `fixed`、`none` 场景有明确遥测能力，`normal` 可用于旧固件兼容性验证。详见 [遥测矩阵](WV2-P0b-telemetry-matrix.md)。
 

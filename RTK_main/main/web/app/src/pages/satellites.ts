@@ -5,7 +5,7 @@ import type { Satellite, Sats } from "../core/protocol";
 import type { Language } from "../core/store";
 import { t } from "../i18n";
 import type { TelemetryService } from "../services/telemetry-service";
-import { card, table } from "../ui/components/display";
+import { card } from "../ui/components/display";
 import { listen } from "../ui/components/shared";
 import { h } from "../ui/dom";
 import type { PageContext } from "./context";
@@ -47,7 +47,8 @@ function skyPlot(rows: readonly Satellite[], lang: Language, summary: string): S
         const point = knownAngles(sat) && projectSky(sat.elevation, sat.azimuth, SKY_RADIUS);
         if (!point) continue;
         const marker = svg("g", { transform: `translate(${point.x} ${point.y})`, class: satClass(sat),
-            "data-satellite": satelliteId(sat) });
+            "data-satellite": satelliteId(sat), tabindex: "0", role: "button",
+            "aria-label": systemName(lang, sat.system) + " " + sat.prn, "aria-controls": "satellite-details" });
         marker.appendChild(svg("path", { d: SYSTEMS[sat.system]![2], class: "sat-mark" }));
         graph.appendChild(marker);
     }
@@ -83,7 +84,7 @@ function signalPlot(rows: readonly Satellite[], lang: Language, summary: string)
     return graph;
 }
 
-/** Mounts filterable satellite charts and an equivalent interactive table. */
+/** Mounts filterable satellite charts; sky markers open a detail card. */
 export function satellitesPage(ctx: PageContext, service: TelemetryService) {
     const { lang, scope } = ctx;
     const metricKeys = ["satInView", "satTracked", "satUsed"] as const;
@@ -116,10 +117,8 @@ export function satellitesPage(ctx: PageContext, service: TelemetryService) {
     detailCard.hidden = true;
     detailCard.id = "satellite-details";
     detailCard.tabIndex = -1;
-    const rowsEl = h("div");
-    const list = card({ title: t(lang, "satelliteList"), body: rowsEl, flush: true }).el;
     const empty = h("p", { text: t(lang, "noSatellites"), attrs: { class: "telemetry-note" } });
-    const body = h("div", { attrs: { class: "page-stack" } }, [strip, empty, grid, detailCard, list]);
+    const body = h("div", { attrs: { class: "page-stack" } }, [strip, empty, grid, detailCard]);
     let snapshot: Sats | undefined;
     let renderedRows = "";
     let selection: string | null = null;
@@ -143,8 +142,8 @@ export function satellitesPage(ctx: PageContext, service: TelemetryService) {
             detailName.textContent = values[0] + " " + values[1];
             detail.textContent = values.slice(2).map((value, index) => columns[index + 2] + " " + value).join(" · ");
         }
-        for (const button of Array.from(rowsEl.querySelectorAll("button[data-satellite]"))) {
-            button.setAttribute("aria-pressed", String(button.getAttribute("data-satellite") === selection));
+        for (const marker of Array.from(sky.querySelectorAll("[data-satellite]"))) {
+            marker.setAttribute("aria-pressed", String(marker.getAttribute("data-satellite") === selection));
         }
     }
 
@@ -156,40 +155,35 @@ export function satellitesPage(ctx: PageContext, service: TelemetryService) {
         const values = [filtered.length, tracked, used];
         const signature = JSON.stringify(filtered);
         empty.hidden = snapshot.rows.length > 0;
-        grid.hidden = list.hidden = !empty.hidden;
+        grid.hidden = !empty.hidden;
         if (signature === renderedRows) return;
         renderedRows = signature;
         for (const [index, metric] of metrics.entries()) metric.textContent = String(values[index]);
 
         const summary = values.map((value, index) => t(lang, metricKeys[index]!) + " " + value).join(", ");
+        const focused = sky.contains(document.activeElement) ? document.activeElement?.getAttribute("data-satellite") : null;
         sky.textContent = signal.textContent = "";
         sky.appendChild(skyPlot(filtered, lang, summary));
         signal.appendChild(signalPlot(filtered, lang, summary));
-        const focused = rowsEl.contains(document.activeElement) ? document.activeElement?.getAttribute("data-satellite") : null;
-        rowsEl.textContent = "";
-        rowsEl.appendChild(table({ label: t(lang, "satelliteList"), columns, empty: t(lang, "noData"),
-            rows: filtered.map((sat) => {
-                const values = cells(sat);
-                const pick = h("button", { text: values[1], attrs: {
-                    type: "button", class: "button button-ghost sat-prn", "data-satellite": satelliteId(sat),
-                    "aria-label": values[0] + " " + values[1], "aria-controls": detailCard.id,
-                } });
-                return [values[0]!, pick, ...values.slice(2)];
-            }),
-        }).el);
-        if (focused) (rowsEl.querySelector(`button[data-satellite="${focused}"]`) as HTMLElement | null)?.focus();
+        if (focused) (sky.querySelector(`[data-satellite="${focused}"]`) as SVGElement | null)?.focus();
         if (!filtered.some((sat) => satelliteId(sat) === selection)) selection = null;
         showSelection();
     }
 
     listen(scope, filter, "change", draw);
-    listen(scope, body, "click", (event) => {
-        if (!(event.target instanceof Element)) return;
-        const key = event.target.closest("[data-satellite]")?.getAttribute("data-satellite");
-        if (!key) return;
+    /** Toggles the selected satellite from a sky marker click or Enter/Space. */
+    function pick(target: EventTarget | null): boolean {
+        if (!(target instanceof Element)) return false;
+        const key = target.closest("[data-satellite]")?.getAttribute("data-satellite");
+        if (!key) return false;
         selection = selection === key ? null : key;
         showSelection();
-        if (selection) detailCard.focus();
+        return true;
+    }
+    listen(scope, body, "click", (event) => { pick(event.target); });
+    listen(scope, sky, "keydown", (event) => {
+        const key = (event as KeyboardEvent).key;
+        if ((key === "Enter" || key === " ") && pick(event.target)) event.preventDefault();
     });
     return telemetryPage(ctx, service, "sats", body, (frame) => {
         snapshot = frame;

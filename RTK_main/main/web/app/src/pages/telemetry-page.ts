@@ -1,34 +1,11 @@
-// 收包时记录定位历史，图表仅在相应页面和浏览器标签可见时更新。
-import { PositionHistory } from "../charts/position-history";
+// 遥测页面公共外壳：连接、固件支持与数据就绪三种状态切换，页面可见时才重绘。
 import type { Pos, Sats } from "../core/protocol";
-import type { Store } from "../core/store";
 import { t } from "../i18n";
 import type { TelemetryService } from "../services/telemetry-service";
 import { emptyState, loadingState } from "../ui/components/display";
 import { h } from "../ui/dom";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
-
-/** Records every position frame once, even while a chart is hidden. */
-export function telemetryHistory(store: Store): PositionHistory {
-    const history = new PositionHistory();
-    let previous: Pos | undefined;
-    store.subscribe("telemetry", ({ pos }) => {
-        if (pos === previous) return;
-        previous = pos;
-        if (!pos) {
-            history.clear();
-            return;
-        }
-        const { lat, lon, alt_mm, geoid_mm } = pos;
-        history.push({
-            atMs: performance.now(), hacc: pos.hacc_mm, hdop: pos.hdop, pdop: pos.pdop,
-            vdop: pos.vdop, used: pos.sats,
-        }, lat !== undefined && lon !== undefined && alt_mm !== undefined && geoid_mm !== undefined
-            ? { latDeg: Number(lat), lonDeg: Number(lon), heightM: (alt_mm + geoid_mm) / 1000 } : undefined);
-    });
-    return history;
-}
 
 /** Switches between connection feedback, the firmware guard and the live view. */
 export function telemetryPage<K extends "sats" | "pos">(

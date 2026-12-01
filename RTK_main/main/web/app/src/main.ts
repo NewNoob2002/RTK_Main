@@ -12,7 +12,6 @@ import { mountB } from "./pages/routes-b";
 import { requestMessage } from "./pages/system";
 import { positionPage } from "./pages/position";
 import { satellitesPage } from "./pages/satellites";
-import { telemetryHistory } from "./pages/telemetry-page";
 import { TelemetryService } from "./services/telemetry-service";
 import { shell } from "./ui/shell";
 import "./styles/tokens.css";
@@ -47,7 +46,6 @@ const openSocket: OpenSocket = (url, events) => {
 };
 const transport = new Transport(socketUrl(location.protocol, location.host), openSocket, clock, store);
 const telemetry = new TelemetryService(store, transport.requests, clock);
-const history = telemetryHistory(store);
 const http = new HttpClient<Blob>(() => new XMLHttpRequest(), clock);
 const extra = import.meta.env.DEV ? { path: "dev/components", title: galleryTitle } as const : undefined;
 const view = shell(store, clock, (route, supported, lang, scope, announce) => {
@@ -55,7 +53,7 @@ const view = shell(store, clock, (route, supported, lang, scope, announce) => {
     if (route === "overview") return overviewPage(store, lang, scope);
     const ctx = { route: route as Route, supported, lang, scope, announce, store, clock, transport, http };
     if (route === "satellites") return satellitesPage(ctx, telemetry);
-    if (route === "position") return positionPage(ctx, telemetry, history);
+    if (route === "position") return positionPage(ctx, telemetry);
     return (mountA(ctx) ?? mountB(ctx)) ?? overviewPage(store, lang, scope);
 }, extra, async () => {
     const reply = await transport.requests.request({ t: "cmd", name: "exit" });

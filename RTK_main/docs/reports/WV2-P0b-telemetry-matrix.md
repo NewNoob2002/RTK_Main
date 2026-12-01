@@ -9,11 +9,11 @@
 | 卫星天空图与表格 | 星座、PRN、仰角、方位、Used | AVAILABLE（P5 固件） | `sats` 整表替换，星座和 PRN 共同标识卫星。仰角与方位同为 0 时位置未知，仍保留表格行。 |
 | 卫星信号强度 | C/N₀、跟踪数、参与解算数、在视数 | AVAILABLE（P5 固件） | C/N₀ 为 dB-Hz，0 表示未跟踪。参与解算来自 Used 标志，在视数为表内卫星数。筛选后按选中星座计数。 |
 | 卫星信号强度 | 频点 / Signal ID 过滤 | REQUIRES BACKEND | GSV 当前按星座和 PRN 汇总，固件须保留并传输每颗卫星的逐频点数据。 |
-| 定位与 ENU | 经纬度、MSL、geoid、椭球高 | AVAILABLE（P5 固件） | `pos.lat/lon` 为九位小数的十进制度；`alt_mm/geoid_mm` 为毫米，网页将两者相加得到椭球高。ENU 原点使用历史中首个具有完整坐标的有效定位。 |
-| 定位质量与历史 | HACC、HDOP、PDOP、VDOP、参与卫星数 | AVAILABLE（P5 固件） | HACC 为毫米，DOP 为 ×100，卫星数取 `pos.sats`。趋势按浏览器收到样本的单调时间绘制。 |
+| 定位 | 经纬度、MSL、geoid、椭球高 | AVAILABLE（P5 固件） | `pos.lat/lon` 为九位小数的十进制度；`alt_mm/geoid_mm` 为毫米，网页将两者相加得到椭球高。ENU 散点按用户要求不提供。 |
+| 定位质量 | HACC、HDOP、PDOP、VDOP、参与卫星数 | AVAILABLE（P5 固件） | HACC 为毫米，DOP 为 ×100，卫星数取 `pos.sats`。趋势图按用户要求不提供。 |
 | 定位质量 | VACC | REQUIRES BACKEND | 设备缺少可靠的垂向精度来源，页面显示 Unavailable。 |
 | 定位详情 | UTC、差分龄期、基站 ID、速度、航向 | AVAILABLE（P5 固件） | UTC 为 `hh:mm:ss.sss`；各可选量缺省时显示 Unavailable。差分龄期来自定位解。 |
-| 快照元数据 | `age_ms` | AVAILABLE（P5 固件） | 表或定位解的设备侧龄期，收包时校验。历史趋势使用浏览器取样时间。 |
+| 快照元数据 | `age_ms` | AVAILABLE（P5 固件） | 表或定位解的设备侧龄期，收包时校验。 |
 
 WS v1 通过 `hello.caps.tele` 广告 `sats` 和 `pos`，订阅成功后以约 1 Hz 发送。卫星帧每星 6 字节，以小写十六进制编码，最多 63 行、每帧小于 830 B。定位独立成帧，两帧均受 1024 B 上限约束。协议细节见 [WV2-P5 任务卡 §2](../tasks/WV2-P5-telemetry.md)。
 
