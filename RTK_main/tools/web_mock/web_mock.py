@@ -87,7 +87,10 @@ SCENARIOS = {
     "caps-change": "连接 20 秒后更新普通速率能力，保留蜂窝能力。",
     "gnss-fail": "GNSS 状态组只包含 state=failed。",
     "cell-offline": "蜂窝尚未注册，CSQ 为 99。",
+    "cell-pending": "蜂窝启用中，状态包含 enable_pending:true 且随 net.enable 切换。",
     "ntrip-fail": "蜂窝已就绪，NTRIP 连接出错。",
+    "catalog-ignored": "输出目录包含 ignored>0、历史非法周期与禁 Off 行。",
+    "diag-trunc": "cmd diag 返回 truncated:true，cmd diag.tasks 返回任务栈快照。",
     "ack-timeout": "指定键不回 ACK。",
     "ack-late": "指定键的 ACK 延迟 4 秒。",
     "ack-error": "指定键依协议顺序循环返回全部 WS 错误码。",
@@ -198,7 +201,9 @@ class MockState:
         self.scenario_deadline: float | None = None
         self.ws_offline_until: float | None = None
         self.changed_rates: list[int] | None = None
-        self.cellular = scenario in ("caps-change", "cell-offline", "ntrip-fail", *TABLE_SCENARIOS)
+        self.cellular = scenario in ("caps-change", "cell-offline", "cell-pending", "ntrip-fail", *TABLE_SCENARIOS)
+        self.enable_pending: bool = scenario == "cell-pending"
+        self.config_version: int = 0
         self.ws_errors = itertools.cycle(WS_ERRORS)
         self.ota_errors = itertools.cycle(OTA_ERR_HTTP)
         self.table_errors = itertools.cycle(("failed", "busy"))
@@ -238,7 +243,7 @@ class MockState:
             "bt.pair_next": 0,
             "factory.sn": "P2A0001",
         }
-        self.output_overrides: dict[str, int] = {}
+        self.output_overrides: dict[str, int] = {"RMC": 300} if scenario == "catalog-ignored" else {}
         if not self.no_const:
             self.config.update(
                 {
@@ -308,6 +313,8 @@ class MockState:
                 if period not in periods:
                     periods.append(period)
                 mask |= 1 << periods.index(period)
+            if self.scenario == "catalog-ignored" and name == "GGA" and 0 in periods:
+                mask &= ~(1 << periods.index(0))
             configured = self.output_overrides.get(name, -1)
             applied = default if configured == -1 else configured
             if self.caps_cm680 and name == "GSA" and applied == 500:
@@ -316,7 +323,8 @@ class MockState:
                 applied = 0
             rows[name] = [configured, default, applied, mask]
         model = "unknown" if self.gnss_none else "CM680" if self.caps_cm680 else "UM980"
-        return dict(t="ack", id=rid, ok=True, model=model, ignored=0, rows=rows, periods=periods)
+        ignored = 2 if self.scenario == "catalog-ignored" else 0
+        return dict(t="ack", id=rid, ok=True, model=model, ignored=ignored, rows=rows, periods=periods)
 
     def ota_info(self) -> dict[str, object]:
         """构造 GET /ota/info 应答对象（调用方须持锁）。"""
@@ -835,6 +843,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             cfg = {"t": "config", **self.state.config}
             wl = list(self.state.whitelist)
             last_wl_ver = self.state.wl_version
+            cfg_ver_box = [self.state.config_version]
 
         if offline:
             self.send_error(503, "WebSocket offline")
@@ -888,10 +897,16 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         if now < next_tick:
                             continue
                         bt_wl = None
+                        push_cfg = None
                         with self.state.lock:
                             if self.state.wl_version != last_wl_ver:
                                 last_wl_ver = self.state.wl_version
                                 bt_wl = list(self.state.whitelist)
+                            if self.state.config_version != cfg_ver_box[0]:
+                                cfg_ver_box[0] = self.state.config_version
+                                push_cfg = {"t": "config", **self.state.config}
+                        if push_cfg is not None:
+                            ws_send_json(sock, send_lock, push_cfg)
                         self._send_status(sock, send_lock, tick, include_bt=bt_wl)
                         tick += 1
                         next_tick = now + 1.0
@@ -928,7 +943,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
                 try:
                     unlocked, should_close = self._on_text(
-                        sock, send_lock, payload, unlocked, stop_ev
+                        sock, send_lock, payload, unlocked, stop_ev, cfg_ver_box
                     )
                 except OSError:
                     break
@@ -1021,14 +1036,14 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         if include_bt is not None:
             msg["bt"] = {"whitelist": include_bt}
         if self.state.cellular:
-            ready = cell_enabled and self.state.scenario != "cell-offline"
+            ready = cell_enabled and self.state.scenario not in ("cell-offline", "cell-pending")
             msg["cellular"] = {
                 "phase": ("ready" if ready else "register") if cell_enabled else "off",
                 "sim": "ready" if cell_enabled else "unknown",
                 "csq": 18 if ready else 99,
                 "ip": "10.1.2.3" if ready else "--",
                 "ntrip": "error" if ready and ntrip_enabled and self.state.scenario == "ntrip-fail" else "idle",
-                "enable_pending": False,
+                "enable_pending": self.state.enable_pending,
             }
         ws_send_json(sock, send_lock, msg)
 
@@ -1039,6 +1054,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         payload: bytes,
         unlocked: bool,
         stop_ev: threading.Event,
+        cfg_ver_box: list[int] | None = None,
     ) -> tuple[bool, bool]:
         try:
             req = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_dup_pairs)
@@ -1100,6 +1116,33 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
                 elif name == "gnss.catalog":
                     ack_msg = self.state.output_catalog(rid)
+                elif name == "diag":
+                    ack_msg = {
+                        "t": "diag", "id": rid,
+                        "heap_8bit": {
+                            "free": 49152, "allocated": 16384, "min": 44032, "largest": 32768,
+                            "free_blocks": 12, "allocated_blocks": 40, "total_blocks": 52,
+                        },
+                        "heap_internal": {
+                            "free": 45056, "allocated": 12288, "min": 38912, "largest": 32768,
+                            "free_blocks": 10, "allocated_blocks": 35, "total_blocks": 45,
+                        },
+                        "arena": {
+                            "req": 20480, "actual": 21504,
+                            "web": {"req": 8192, "actual": 8192},
+                        },
+                    }
+                    if self.state.scenario == "diag-trunc":
+                        ack_msg["truncated"] = True
+                elif name == "diag.tasks":
+                    ack_msg = {
+                        "t": "diag.tasks", "id": rid,
+                        "task_count": 14,
+                        "tasks": {
+                            "web_srv": {"stack": 6144, "hwm": 1280},
+                            "gnss_rx": {"stack": 4096, "hwm": 912},
+                        },
+                    }
                 elif name == "save":
                     if self.state.scenario == "save-timeout":
                         return unlocked, False
@@ -1135,7 +1178,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 ws_send_json(sock, send_lock, bye_msg)
             return unlocked, should_close
 
-        self._handle_set(sock, send_lock, rid, req["key"], req["value"], unlocked, stop_ev)
+        self._handle_set(sock, send_lock, rid, req["key"], req["value"], unlocked, stop_ev, cfg_ver_box)
         return unlocked, False
 
     def _handle_set(
@@ -1147,6 +1190,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         val: str,
         unlocked: bool,
         stop_ev: threading.Event,
+        cfg_ver_box: list[int] | None = None,
     ) -> None:
         out_msgs: list[dict] = []
         send_bt_wl: list[str] | None = None
@@ -1289,6 +1333,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     out_msgs.append({"t": "config", **self.state.config})
             else:
                 out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "unknown_key"})
+            if any(m.get("t") == "config" for m in out_msgs):
+                self.state.config_version += 1
+                if cfg_ver_box is not None:
+                    cfg_ver_box[0] = self.state.config_version
 
         if self.state.scenario == "ack-late" and key == self.state.scenario_key:
             def send_late() -> None:
@@ -1345,6 +1393,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 return False
             value = int(val)
         self.state.config[key] = value
+        if key == "net.enable" and self.state.scenario == "cell-pending":
+            self.state.enable_pending = bool(value)
         return True
 
 
@@ -1544,7 +1594,7 @@ def check_scenario(
 
     with closing(_WsClient("127.0.0.1", port)) as client:
         hello = client.recv_until("hello")
-        cellular = scenario in ("caps-change", "cell-offline", "ntrip-fail", *TABLE_SCENARIOS)
+        cellular = scenario in ("caps-change", "cell-offline", "cell-pending", "ntrip-fail", *TABLE_SCENARIOS)
         if cellular:
             assert "net.enable" not in hello["caps"]
             cellular_frame = client.recv_until("caps")
@@ -1583,6 +1633,35 @@ def check_scenario(
                 assert headers["Cache-Control"] == "no-store"
             assert http_request("GET", "/favicon.ico")[0] == 204
             assert http_request("GET", "/ota/info")[0] == 200
+            command(2, "diag")
+            diag = client.recv_until("diag")
+            assert diag["id"] == 2 and not diag.get("truncated") and diag["arena"]["web"]["req"] == 8192
+            command(3, "diag.tasks")
+            tasks = client.recv_until("diag.tasks")
+            assert tasks["id"] == 3 and tasks["task_count"] == 14 and tasks["tasks"]["web_srv"]["stack"] == 6144
+        elif scenario == "diag-trunc":
+            command(1, "diag")
+            diag = client.recv_until("diag")
+            assert diag["id"] == 1 and diag.get("truncated") is True and diag["heap_8bit"]["free"] == 49152
+            command(2, "diag.tasks")
+            tasks = client.recv_until("diag.tasks")
+            assert tasks["id"] == 2 and tasks["task_count"] == 14
+        elif scenario == "catalog-ignored":
+            command(1, "gnss.catalog")
+            cat = client.recv_until("ack")
+            assert cat["ok"] is True and cat["ignored"] == 2
+            assert cat["rows"]["RMC"][0] == 300
+            assert (cat["rows"]["GGA"][3] & (1 << cat["periods"].index(0))) == 0
+        elif scenario == "cell-pending":
+            assert status["cellular"]["enable_pending"] is True and status["cellular"]["csq"] == 99
+            set_key(1, "net.enable", "0")
+            expect_ack(1)
+            assert client.recv_until("config")["net.enable"] is False
+            assert client.recv_until("status")["cellular"]["enable_pending"] is False
+            set_key(2, "net.enable", "1")
+            expect_ack(2)
+            assert client.recv_until("config")["net.enable"] is True
+            assert client.recv_until("status")["cellular"]["enable_pending"] is True
         elif scenario in GNSS_FIX:
             fixes = {"nofix": "none", "single": "single", "float": "float", "fixed": "fixed"}
             gnss = status["gnss"]

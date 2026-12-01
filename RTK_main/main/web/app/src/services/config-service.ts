@@ -1,7 +1,8 @@
-// P4b 领域服务：串行批量、值解码、目录修订拉取与诊断查询。
+// P4b 领域服务：复用核心批次、共享表单保存锁、NTRIP 共享源表槽位与值解码。
 import { hasCap } from "../core/caps";
 import type { Caps, Catalog, Reply, Request } from "../core/protocol";
 import type { RequestQueue, RequestResult } from "../core/request-queue";
+import type { Store } from "../core/store";
 import { SETTINGS, validSettingValue, type SettingValue } from "../schema/settings";
 import { filterPreset, restoreOutputDefaults } from "./output-presets";
 
@@ -22,26 +23,20 @@ export const OUTPUT_PRESETS: readonly OutputPreset[] = [
     { id: "minimal", desiredMs: { GGA: 1000, RMC: 1000, GSA: 0, GSV: 0, GST: 0, GLL: 0, VTG: 0, ZDA: 0 } },
 ];
 
-/** Executes requests strictly serially and halts on the first non-ok outcome. */
+/** Executes requests via RequestQueue.batch to inherit session generation protection. */
 export async function runSerialBatch(
     requests: RequestQueue, items: readonly SerialBatchItem[],
     onProgress?: (done: number, total: number, current: SerialBatchItem) => void,
     onApplied?: (item: SerialBatchItem) => void,
 ): Promise<SerialBatchReport> {
-    const applied: SerialBatchOutcome[] = [];
-    const failedOrUnknown: SerialBatchOutcome[] = [];
-    const notExecuted: SerialBatchItem[] = [];
-    let hasUnknown = false;
-    for (let i = 0; i < items.length; i++) {
-        const item = items[i]!;
-        onProgress?.(i, items.length, item);
-        const result = await requests.request(item.request);
-        if (result.kind === "ok") { applied.push({ item, result }); onApplied?.(item); continue; }
-        if (result.kind === "unknown") hasUnknown = true;
-        (result.kind === "cancelled" ? notExecuted.push(item) : failedOrUnknown.push({ item, result }));
-        notExecuted.push(...items.slice(i + 1));
-        break;
-    }
+    const res = await requests.batch(items.map((x) => x.request), {
+        onStep: (i) => onProgress?.(i, items.length, items[i]!),
+        onApplied: (i) => onApplied?.(items[i]!),
+    });
+    const applied = res.applied.map((e, i) => ({ item: items[i]!, result: e.result }));
+    const failedOrUnknown = res.failedOrUnknown.map((e, i) => ({ item: items[applied.length + i]!, result: e.result }));
+    const notExecuted = items.slice(applied.length + failedOrUnknown.length);
+    const hasUnknown = failedOrUnknown.some((e) => e.result.kind === "unknown");
     return { applied, failedOrUnknown, notExecuted, hasUnknown };
 }
 
@@ -65,6 +60,63 @@ export function planPreset(catalog: Catalog, desiredMs: Readonly<Record<string, 
 
 /** Plans default restoration strictly for overridden catalog entries. */
 export const planRestoreDefaults = (catalog: Catalog): readonly SerialBatchItem[] => outItems(restoreOutputDefaults(catalog));
+
+/** Serializes a batch plan so confirm dialogs can detect catalog drift before executing. */
+export const planSignature = (items: readonly SerialBatchItem[], skipped: readonly string[]): string =>
+    items.map((x) => (x.request.t === "set" ? x.request.key + "=" + x.request.value : "")).join(",") + "|" + skipped.join(",");
+
+/** Discards a draft only when its current value still equals the submitted value. */
+export function discardMatchingDraft(store: Store, key: string, expectedValue: string): void {
+    const cur = store.get("drafts")[key];
+    if (cur && !cur.invalidated && cur.value === expectedValue) store.discardDraft(key);
+}
+
+interface FormSaveHub {
+    readonly counts: Map<string, number>;
+    readonly listeners: Set<() => void>;
+}
+const formHubs = new WeakMap<Store, FormSaveHub>();
+
+/** Returns the shared per-store form save hub. */
+function formHub(store: Store): FormSaveHub {
+    let hub = formHubs.get(store);
+    if (!hub) {
+        hub = { counts: new Map(), listeners: new Set() };
+        formHubs.set(store, hub);
+    }
+    return hub;
+}
+
+/** Marks a group of keys as actively saving across page remounts and returns a release handle. */
+export function beginFormSave(store: Store, keys: readonly string[]): () => void {
+    const hub = formHub(store);
+    for (const k of keys) hub.counts.set(k, (hub.counts.get(k) ?? 0) + 1);
+    hub.listeners.forEach((fn) => fn());
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        for (const k of keys) {
+            const n = (hub.counts.get(k) ?? 1) - 1;
+            if (n <= 0) hub.counts.delete(k);
+            else hub.counts.set(k, n);
+        }
+        hub.listeners.forEach((fn) => fn());
+    };
+}
+
+/** Checks whether any of the specified keys is currently being saved. */
+export function isFormSaving(store: Store, keys: readonly string[]): boolean {
+    const hub = formHubs.get(store);
+    return Boolean(hub && keys.some((k) => (hub.counts.get(k) ?? 0) > 0));
+}
+
+/** Subscribes to shared form-save state transitions; caller must dispose on unmount. */
+export function subscribeFormSave(store: Store, listener: () => void): () => void {
+    const hub = formHub(store);
+    hub.listeners.add(listener);
+    return () => { hub.listeners.delete(listener); };
+}
 
 /** Decodes a confirmed boolean value. */
 export const configBool = (v: SettingValue | undefined): boolean | undefined =>
@@ -124,24 +176,108 @@ export async function queryDiagnostic<T extends "diag" | "diag.tasks">(requests:
     return r.reply.t === name ? { kind: "ok", reply: r.reply as Extract<Reply, { readonly t: T }> } : { kind: "error", err: "bad_json" };
 }
 
-/** Creates a revision-tracked coalescing fetcher for gnss.catalog. */
-export function createCatalogFetcher() {
-    let rev = 0;
-    let busy = false;
-    let dirty = false;
-    /** Coalesces concurrent requests and reports the latest revision state. */
-    async function refresh(requests: RequestQueue, onState: (s: "loading" | "ok" | "error" | "unknown", err?: string) => void): Promise<void> {
-        if (busy) { dirty = true; return; }
-        const cur = ++rev;
-        busy = true;
-        dirty = false;
-        onState("loading");
-        const res = await requests.request({ t: "cmd", name: "gnss.catalog" });
-        if (cur !== rev) return;
-        busy = false;
-        if (res.kind === "ok" || res.kind === "unknown") onState(res.kind);
-        else if (res.kind === "error" || res.kind === "rejected") onState("error", res.err);
-        if (dirty) { dirty = false; void refresh(requests, onState); }
+export type SharedTableState =
+    | { readonly kind: "idle" | "stale" | "loading" | "empty" | "timeout" | "disconnected" }
+    | { readonly kind: "success"; readonly mounts: readonly string[] }
+    | { readonly kind: "error"; readonly err: string };
+
+/** Checks whether NTRIP caster host or port currently has an unsaved draft. */
+export function casterDirty(store: Store): boolean {
+    const d = store.get("drafts");
+    return Boolean((d["ntrip.host"] && !d["ntrip.host"]!.invalidated) || (d["ntrip.port"] && !d["ntrip.port"]!.invalidated));
+}
+
+/** Computes the effective NTRIP caster host:port signature from drafts and confirmed config. */
+export function casterSignature(store: Store): string {
+    const d = store.get("drafts");
+    const cfg = store.get("config");
+    const host = (d["ntrip.host"] && !d["ntrip.host"]!.invalidated ? d["ntrip.host"]!.value : configString(cfg["ntrip.host"])) ?? "";
+    const port = (d["ntrip.port"] && !d["ntrip.port"]!.invalidated ? d["ntrip.port"]!.value : configString(cfg["ntrip.port"])) ?? "";
+    return host + ":" + port;
+}
+
+export interface TableController {
+    readonly state: SharedTableState;
+    readonly loading: boolean;
+    subscribe(listener: () => void): () => void;
+    sync(store: Store): void;
+    fetch(store: Store, requests: RequestQueue): Promise<SharedTableState>;
+}
+
+const tableControllers = new WeakMap<Store, TableController>();
+
+/** Returns the shared per-store NTRIP source-table controller surviving page navigation. */
+export function getTableController(store: Store): TableController {
+    let ctrl = tableControllers.get(store);
+    if (ctrl) return ctrl;
+
+    let state: SharedTableState = { kind: "idle" };
+    let fetchedCaster: string | undefined;
+    let fetching = false;
+    const listeners = new Set<() => void>();
+    const emit = () => { listeners.forEach((fn) => fn()); };
+
+    /** Synchronizes cached mounts with current caster host/port without confusing disconnects for caster edits. */
+    function sync(s: Store): void {
+        const sig = casterSignature(s);
+        const storeTable = s.get("table");
+        if (fetching) return;
+        if (state.kind === "success" || state.kind === "empty") {
+            if (fetchedCaster !== undefined && sig !== fetchedCaster) {
+                state = { kind: "stale" };
+            } else if (storeTable && state.kind === "success" && storeTable !== state.mounts) {
+                state = storeTable.length ? { kind: "success", mounts: storeTable } : { kind: "empty" };
+            }
+            return;
+        }
+        if (state.kind === "idle" && storeTable) {
+            fetchedCaster = sig;
+            state = storeTable.length ? { kind: "success", mounts: storeTable } : { kind: "empty" };
+        }
     }
-    return { get loading() { return busy; }, reset() { rev++; busy = dirty = false; }, refresh };
+
+    /** Executes cmd ntrip.table on its dedicated 33 s slot and updates shared state. */
+    async function fetch(s: Store, requests: RequestQueue): Promise<SharedTableState> {
+        if (fetching) return state;
+        const startCaster = casterSignature(s);
+        fetching = true;
+        state = { kind: "loading" };
+        emit();
+        const res = await requests.request({ t: "cmd", name: "ntrip.table" });
+        fetching = false;
+        const endCaster = casterSignature(s);
+        if (res.kind === "ok" && res.reply.t === "ack") {
+            if (endCaster !== startCaster) {
+                state = { kind: "stale" };
+            } else {
+                fetchedCaster = startCaster;
+                const mounts = res.reply.mounts ?? [];
+                state = mounts.length ? { kind: "success", mounts } : { kind: "empty" };
+            }
+        } else if (res.kind === "unknown") {
+            // 断线与本地 33 s 无回包区分展示，不误报 caster 变化。
+            if (s.get("conn").state !== "online") state = { kind: "disconnected" };
+            else if (endCaster !== startCaster) state = { kind: "stale" };
+            else state = { kind: "timeout" };
+        } else if (res.kind === "error" || res.kind === "rejected") {
+            state = { kind: "error", err: res.err };
+        } else {
+            state = { kind: "idle" };
+        }
+        emit();
+        return state;
+    }
+
+    ctrl = {
+        get state() { return state; },
+        get loading() { return fetching; },
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        sync,
+        fetch,
+    };
+    tableControllers.set(store, ctrl);
+    return ctrl;
 }

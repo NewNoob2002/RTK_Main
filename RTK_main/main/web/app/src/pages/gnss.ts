@@ -36,6 +36,7 @@ export function gnssPage(ctx: PageContext): ShellPage {
     const constEmpty = muted(t(lang, "notSupported"), true);
     const send = async (key: string, label: string, value: string) => {
         await host.setKey(key, label, value, () => { unsup.add(key); syncSettings(); });
+        if (!host.alive()) return;
         syncSettings();
     };
     const constCtls = CONSTS.map(([key, label]) => {
@@ -45,7 +46,7 @@ export function gnssPage(ctx: PageContext): ShellPage {
         return { key, sw };
     });
     const cutoff = createCapStepper(ctx, {
-        key: "gnss.cutoff", label: t(lang, "gnssCut"), min: 0, max: 90, unit: "°",
+        key: "gnss.cutoff", label: t(lang, "gnssCut"), min: 0, max: 90, unit: "°", alive: host.alive,
         onCommit: (v) => { void send("gnss.cutoff", t(lang, "gnssCut"), String(v)); },
     });
 
@@ -65,20 +66,21 @@ export function gnssPage(ctx: PageContext): ShellPage {
 
     /** Synchronizes caps-driven GNSS controls and per-control pending states. */
     function syncSettings(): void {
+        if (!host.alive()) return;
         const caps = store.get("caps");
         const pending = store.get("pending");
         const rates = capOptions(caps, "gnss.rate");
         const sig = rates.join(",");
         if (sig !== rateSig) {
             rateSig = sig;
-            if (!rates.length) { rateScope?.dispose(); rateCtl = undefined; rateBox.textContent = ""; rateBox.appendChild(muted(t(lang, "notSupported"))); }
+            if (!rates.length) { rateScope?.dispose(); rateScope = undefined; rateCtl = undefined; rateBox.textContent = ""; rateBox.appendChild(muted(t(lang, "notSupported"))); }
             else {
                 rateCtl = segmentedControl({
                     label: t(lang, "gnssRate"), value: configString(store.displayValue("gnss.rate")) ?? "",
                     choices: rates.map((v) => ({ value: v, label: v + " Hz" })),
                     onChange: (v) => { void send("gnss.rate", t(lang, "gnssRate"), v); },
                 });
-                rateScope = swapPanel(rateBox, rateScope, rateCtl);
+                rateScope = swapPanel(rateBox, rateScope, rateCtl, host.alive);
             }
         }
         rateCtl?.update({

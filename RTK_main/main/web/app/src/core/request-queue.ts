@@ -26,6 +26,10 @@ export interface BatchResult {
     readonly failedOrUnknown: readonly BatchEntry[];
     readonly notExecuted: readonly BatchEntry[];
 }
+export interface BatchHooks {
+    readonly onStep?: (index: number, request: Request) => void;
+    readonly onApplied?: (index: number, request: Request, result: RequestResult) => void;
+}
 
 /** Returns the command name when this request is a command. */
 function command(request: Request): string | undefined {
@@ -39,6 +43,9 @@ export class RequestQueue {
     private settling = false;
     private refreshNeeded = false;
     private refreshAfterSync = false;
+    private absorbOwnOutConfig = false;
+    private catalogWaiters: ((result: RequestResult) => void)[] = [];
+    private activeCatalogWaiters: ((result: RequestResult) => void)[] = [];
     private active?: Sent;
     private table?: Sent;
     private readonly waiting: Job[] = [];
@@ -64,9 +71,34 @@ export class RequestQueue {
         return !!(this.active || this.table || this.waiting.length);
     }
 
+    /** Indicates whether an output catalog query is queued or in flight. */
+    get catalogLoading(): boolean {
+        return this.refreshNeeded || (this.active !== undefined && command(this.active.request) === "gnss.catalog");
+    }
+
     /** Opens request submission for the established session. */
     connect(): void {
         this.online = true;
+        this.absorbOwnOutConfig = false;
+    }
+
+    /** Coalesces output catalog refreshes through a single queue-owned slot. */
+    refreshCatalog(fromConfig = false): Promise<RequestResult> {
+        if (!this.online) return Promise.resolve({ kind: "rejected", err: "disconnected" });
+        if (fromConfig && this.absorbOwnOutConfig) {
+            this.absorbOwnOutConfig = false;
+            if (this.active && command(this.active.request) === "gnss.catalog") {
+                return new Promise((resolve) => { this.activeCatalogWaiters.push(resolve); });
+            }
+            if (this.refreshNeeded) {
+                return new Promise((resolve) => { this.catalogWaiters.push(resolve); });
+            }
+        }
+        return new Promise((resolve) => {
+            this.catalogWaiters.push(resolve);
+            this.refreshNeeded = true;
+            this.pump();
+        });
     }
 
     /** Updates the output catalog once a replacement session has received its config. */
@@ -83,8 +115,10 @@ export class RequestQueue {
         const interrupted = this.active?.request;
         if (interrupted?.t === "set" && interrupted.key.startsWith("gnss.out.")) this.refreshAfterSync = true;
         this.refreshNeeded = false;
+        this.absorbOwnOutConfig = false;
         this.generation++;
         this.timedOutIds.clear();
+        for (const resolve of this.catalogWaiters.splice(0)) resolve({ kind: "cancelled" });
         const sent = [this.active, this.table];
         this.active = this.table = undefined;
         for (const job of this.waiting.splice(0)) job.resolve({ kind: "cancelled" });
@@ -116,18 +150,26 @@ export class RequestQueue {
     }
 
     /** Runs a batch in order and reports exactly which requests were attempted. */
-    async batch(requests: readonly Request[]): Promise<BatchResult> {
+    async batch(requests: readonly Request[], hooks?: BatchHooks): Promise<BatchResult> {
         const generation = this.generation;
         const applied: BatchEntry[] = [];
         const failedOrUnknown: BatchEntry[] = [];
         const notExecuted: BatchEntry[] = [];
         let aborted = false;
-        for (const request of requests.map((item) => ({ ...item }))) {
-            const result: RequestResult = aborted || this.generation !== generation
-                ? { kind: "cancelled" } : await this.request(request);
-            const entry = { request, result };
-            if (result.kind === "ok") applied.push(entry);
+        const copies = requests.map((item) => ({ ...item }));
+        for (let i = 0; i < copies.length; i++) {
+            const request = copies[i]!;
+            let result: RequestResult;
+            if (aborted || this.generation !== generation) result = { kind: "cancelled" };
             else {
+                hooks?.onStep?.(i, request);
+                result = await this.request(request);
+            }
+            const entry = { request, result };
+            if (result.kind === "ok") {
+                applied.push(entry);
+                hooks?.onApplied?.(i, request, result);
+            } else {
                 aborted = true;
                 if (result.kind === "cancelled") notExecuted.push(entry);
                 else failedOrUnknown.push(entry);
@@ -167,10 +209,18 @@ export class RequestQueue {
     private pump(): void {
         while (this.online && !this.active && !this.settling) {
             // 刷新目录不占公共队列名额，队列满时仍可完成已执行输出的同步。
-            const job: Job | undefined = this.refreshNeeded
-                ? { request: { t: "cmd", name: "gnss.catalog" }, resolve: () => {} }
-                : this.waiting.shift();
-            this.refreshNeeded = false;
+            let job: Job | undefined;
+            if (this.refreshNeeded) {
+                this.refreshNeeded = false;
+                const waiters = this.catalogWaiters.splice(0);
+                this.activeCatalogWaiters = waiters;
+                job = {
+                    request: { t: "cmd", name: "gnss.catalog" },
+                    resolve: (res) => { for (const w of this.activeCatalogWaiters.splice(0)) w(res); },
+                };
+            } else {
+                job = this.waiting.shift();
+            }
             if (!job) return;
             this.transmit(job, false);
         }
@@ -248,11 +298,13 @@ export class RequestQueue {
                 this.store.applyTable(result.reply.mounts, sent.tableRevision);
             }
         }
+        if (name === "gnss.catalog") this.absorbOwnOutConfig = false;
         sent.resolve(result);
         if (result.kind === "ok") this.accepted(request);
         if (this.online && request.t === "set" && request.key.startsWith("gnss.out.") &&
             (result.kind === "ok" || result.kind === "unknown")) {
             this.refreshNeeded = true;
+            if (result.kind === "ok") this.absorbOwnOutConfig = true;
         }
     }
 }

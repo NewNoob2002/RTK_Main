@@ -46,8 +46,12 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
     const fullNote = muted(t(lang, "btFull"), true);
     const addBox = stack([h("div", { attrs: { class: "pb-i" } }, [macFld.el, addBtn.el]), fullNote]);
 
+    let pairUnsupErr = false;
     const pairSw = toggleSwitch({ label: t(lang, "btPrOn"), checked: false, onChange: (c) => {
-        void host.setKey("bt.pair_next", t(lang, "btPr"), c ? "1" : "0").then(sync);
+        void host.setKey("bt.pair_next", t(lang, "btPr"), c ? "1" : "0", () => {
+            pairUnsupErr = true;
+            sync();
+        }).then(() => { if (host.alive()) sync(); });
     } });
     scope.add(pairSw.destroy);
     const pairUnsup = muted(t(lang, "notSupported"), true);
@@ -65,12 +69,14 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
         macErr = undefined;
         sync();
         const res = await host.setKey("bt.wl.add", macVal, macVal);
+        if (!host.alive()) return;
         if (res.kind === "ok") { macVal = ""; macInp.value = ""; }
         sync();
     }
 
     /** Synchronizes whitelist table, Add form and pairing toggle. */
     function sync(): void {
+        if (!host.alive()) return;
         const caps = store.get("caps");
         const pending = store.get("pending");
         const wl = store.get("status").bt?.whitelist;
@@ -90,7 +96,7 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
             else {
                 const rows = wl.map((mac) => {
                     const rm = button({ label: t(lang, "btRm"), variant: "danger", pending: delPending, disabled: !canDel,
-                        onClick: () => { void host.setKey("bt.wl.del", mac, mac).then(sync); } });
+                        onClick: () => { void host.setKey("bt.wl.del", mac, mac).then(() => { if (host.alive()) sync(); }); } });
                     rm.el.setAttribute("aria-label", t(lang, "btRm") + " " + mac);
                     listScope!.add(rm.destroy);
                     return [mono(mac), rm.el];
@@ -110,11 +116,16 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
         pairSw.el.hidden = !pairOk;
         pairUnsup.hidden = pairOk;
         if (pairOk) {
-            pairSw.update({ checked: configBool(store.displayValue("bt.pair_next")) === true, pending: Boolean(pending["bt.pair_next"]) });
+            pairSw.update({
+                checked: configBool(store.displayValue("bt.pair_next")) === true,
+                pending: Boolean(pending["bt.pair_next"]),
+                disabled: pairUnsupErr,
+            });
         }
     }
 
-    watch(ctx, ["status", "config", "pending", "caps", "conn"], sync);
+    scope.add(store.subscribe("caps", () => { pairUnsupErr = false; sync(); }));
+    watch(ctx, ["status", "config", "pending", "conn"], sync);
     sync();
     return host.finish();
 }

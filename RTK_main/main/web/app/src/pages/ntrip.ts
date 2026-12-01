@@ -1,7 +1,9 @@
-// NTRIP 页面：状态、五态配置表单与 33 s 独立源表六态查询（FM-52、FM-58–67）。
+// NTRIP 页面：状态、五态配置表单与跨页共享的 33 s 独立源表六态查询（FM-52、FM-58–67）。
 import type { Lifecycle } from "../core/lifecycle";
 import { t } from "../i18n";
-import { capOptions, configBool, configString } from "../services/config-service";
+import {
+    capOptions, casterDirty, configBool, configString, getTableController, isFormSaving, subscribeFormSave,
+} from "../services/config-service";
 import { button, select } from "../ui/components/controls";
 import { emptyState, errorState, loadingState } from "../ui/components/display";
 import { h } from "../ui/dom";
@@ -12,10 +14,10 @@ import {
     stateBadge, swapPanel, watch,
 } from "./p4b-shared";
 
-type TableState =
-    | { readonly kind: "idle" | "stale" | "loading" | "empty" | "timeout"; readonly err?: undefined; readonly mounts?: undefined }
-    | { readonly kind: "success"; readonly mounts: readonly string[]; readonly err?: undefined }
-    | { readonly kind: "error"; readonly err: string; readonly mounts?: undefined };
+const NTRIP_KEYS = [
+    "ntrip.enable", "ntrip.host", "ntrip.port", "ntrip.mount",
+    "ntrip.user", "ntrip.pass", "ntrip.gga_interval", "rtcm.source",
+] as const;
 
 /** Mounts the NTRIP configuration and source-table query page. */
 export function ntripPage(ctx: PageContext): ShellPage {
@@ -27,6 +29,7 @@ export function ntripPage(ctx: PageContext): ShellPage {
     }
 
     const host = createPageHost(ctx);
+    const tableCtrl = getTableController(store);
     const linkBadge = headerBadge();
     const statusList = readoutList([t(lang, "ntrip"), t(lang, "netPh")]);
     addCard(ctx, host.controls, "t-st", t(lang, "ntrip"), "download", statusList.el, { status: linkBadge.el });
@@ -45,11 +48,9 @@ export function ntripPage(ctx: PageContext): ShellPage {
     ], { enableLastKey: "ntrip.enable" });
     addCard(ctx, host.controls, "t-fg", t(lang, "configuration"), "settings", form.el);
 
-    let fetching = false;
-    let fetchedRev = store.tableRevision;
-    const cached = store.get("table");
-    let tableState: TableState = cached ? (cached.length ? { kind: "success", mounts: cached } : { kind: "empty" }) : { kind: "idle" };
     let tblScope: Lifecycle | undefined;
+    let tblSig = "";
+    let pickerCtl: ReturnType<typeof select> | undefined;
     scope.add(() => tblScope?.dispose());
 
     const fetchBtn = button({ label: t(lang, "ntripF"), icon: "refresh-cw", onClick: () => { void fetchTable(); } });
@@ -58,77 +59,83 @@ export function ntripPage(ctx: PageContext): ShellPage {
     addCard(ctx, host.controls, "t-tb", t(lang, "ntripT"), "download",
         stack([actions([fetchBtn.el]), muted(t(lang, "ntripFH")), tblBody]));
 
-    const casterDirty = () => {
-        const d = store.get("drafts");
-        return Boolean((d["ntrip.host"] && !d["ntrip.host"]!.invalidated) || (d["ntrip.port"] && !d["ntrip.port"]!.invalidated));
-    };
     const canFetch = () => {
-        if (fetching || store.get("conn").state !== "online" || casterDirty()) return false;
+        if (tableCtrl.loading || isFormSaving(store, NTRIP_KEYS) || store.get("conn").state !== "online" || casterDirty(store)) {
+            return false;
+        }
         const cfg = store.get("config");
         return store.get("status").cellular?.phase === "ready" &&
             configBool(cfg["net.enable"]) === true && Boolean(configString(cfg["ntrip.host"]));
     };
 
-    /** Executes cmd ntrip.table on its dedicated 33 s slot. */
+    /** Triggers the shared 33 s source-table fetch and notifies only if still mounted. */
     async function fetchTable(): Promise<void> {
         if (!canFetch()) return;
-        const rev = store.tableRevision;
-        fetching = true;
-        tableState = { kind: "loading" };
-        renderTable();
-        const res = await transport.requests.request({ t: "cmd", name: "ntrip.table" });
-        fetching = false;
-        if (store.tableRevision !== rev) { tableState = { kind: "stale" }; renderTable(); return; }
-        fetchedRev = rev;
-        if (res.kind === "ok" && res.reply.t === "ack") {
-            const m = res.reply.mounts ?? [];
-            tableState = m.length ? { kind: "success", mounts: m } : { kind: "empty" };
-            host.notify(m.length ? t(lang, "ntripT") + ": " + m.length : t(lang, "ntripEm"));
-        } else if (res.kind === "unknown") { tableState = { kind: "timeout" }; host.notify(t(lang, "ntripTm"), true); }
-        else if (res.kind === "error" || res.kind === "rejected") { tableState = { kind: "error", err: res.err }; host.notify(errorText(lang, res.err), true); }
-        else tableState = { kind: "idle" };
-        renderTable();
+        const st = await tableCtrl.fetch(store, transport.requests);
+        if (!host.alive()) return;
+        if (st.kind === "success") host.notify(t(lang, "ntripT") + ": " + st.mounts.length);
+        else if (st.kind === "empty") host.notify(t(lang, "ntripEm"));
+        else if (st.kind === "timeout") host.notify(t(lang, "ntripTm"), true);
+        else if (st.kind === "disconnected") host.notify(t(lang, "ntripDc"), true);
+        else if (st.kind === "error") host.notify(errorText(lang, st.err), true);
     }
 
-    /** Renders the current source-table view state. */
+    /** Renders the shared source-table state and locks picker while NTRIP form saves. */
     function renderTable(): void {
-        const st = tableState;
-        fetchBtn.update({ loading: fetching, disabled: !canFetch() });
+        if (!host.alive()) return;
+        tableCtrl.sync(store);
+        const st = tableCtrl.state;
+        const formSaving = isFormSaving(store, NTRIP_KEYS);
+        fetchBtn.update({ loading: tableCtrl.loading, disabled: !canFetch() });
+        const nextSig = st.kind + "|" + (st.kind === "success" ? st.mounts.join(",") : st.kind === "error" ? st.err : "");
+        if (nextSig === tblSig) {
+            pickerCtl?.update({ value: "", disabled: formSaving });
+            return;
+        }
+        tblSig = nextSig;
+        pickerCtl = undefined;
         const retry = () => { void fetchTable(); };
         if (st.kind === "idle" || st.kind === "stale") {
             tblScope?.dispose();
+            tblScope = undefined;
             tblBody.textContent = "";
             if (st.kind === "stale") tblBody.appendChild(muted(t(lang, "ntripSl")));
+            return;
+        }
+        if (st.kind === "success") {
+            pickerCtl = select({
+                label: t(lang, "ntripPk"), value: "", disabled: formSaving,
+                choices: [{ value: "", label: t(lang, "ntripPk") }, ...st.mounts.map((m) => ({ value: m, label: m }))],
+                onChange: (v) => {
+                    if (v && !isFormSaving(store, NTRIP_KEYS)) {
+                        store.editDraft("ntrip.mount", v);
+                        host.notify(t(lang, "ntripM") + ": " + v);
+                    }
+                },
+            });
+            tblScope = swapPanel(tblBody, tblScope, pickerCtl, host.alive);
             return;
         }
         const panel = st.kind === "loading" ? loadingState({ lang, description: t(lang, "ntripF") })
             : st.kind === "empty" ? emptyState({ lang, description: t(lang, "ntripEm"), retry })
                 : st.kind === "timeout" ? errorState({ lang, title: t(lang, "cfgUnk"), description: t(lang, "ntripTm"), retry })
-                    : st.kind === "error" ? errorState({ lang, description: errorText(lang, st.err), retry })
-                        : select({
-                            label: t(lang, "ntripPk"), value: "",
-                            choices: [{ value: "", label: t(lang, "ntripPk") }, ...(st.mounts ?? []).map((m) => ({ value: m, label: m }))],
-                            onChange: (v) => { if (v) { store.editDraft("ntrip.mount", v); host.notify(t(lang, "ntripM") + ": " + v); } },
-                        });
-        tblScope = swapPanel(tblBody, tblScope, panel);
+                    : st.kind === "disconnected" ? errorState({ lang, title: t(lang, "offline"), description: t(lang, "ntripDc"), retry })
+                        : errorState({ lang, description: errorText(lang, st.kind === "error" ? st.err : "failed"), retry });
+        tblScope = swapPanel(tblBody, tblScope, panel, host.alive);
     }
 
-    /** Synchronizes NTRIP status and invalidates cached source tables on caster changes. */
+    /** Synchronizes NTRIP status and shared source-table view. */
     function sync(): void {
+        if (!host.alive()) return;
         const cell = store.get("status").cellular;
         linkBadge.update(stateBadge(lang, cell?.ntrip, "streaming"));
         setTexts(statusList.values, [cell?.ntrip, cell?.phase]);
-        if ((tableState.kind === "success" || tableState.kind === "empty") &&
-            (store.tableRevision !== fetchedRev || casterDirty() || store.get("conn").state !== "online")) {
-            tableState = store.tableRevision !== fetchedRev || casterDirty() ? { kind: "stale" } : { kind: "idle" };
-            renderTable();
-            return;
-        }
-        fetchBtn.update({ loading: fetching, disabled: !canFetch() });
+        renderTable();
     }
 
-    watch(ctx, ["status", "config", "drafts", "conn"], sync);
-    renderTable();
+    scope.add(tableCtrl.subscribe(renderTable));
+    scope.add(subscribeFormSave(store, renderTable));
+    watch(ctx, ["status", "config", "drafts", "conn", "caps"], sync);
     sync();
     return host.finish();
 }

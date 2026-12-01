@@ -43,31 +43,38 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
         const btn = button({ label: t(lang, "diagQ"), icon: "refresh-cw", onClick: () => { void run(); } });
         scope.add(btn.destroy);
 
-        /** Queries the receiver and renders loading, data, error or unknown states. */
+        /** Queries the receiver and renders loading, data, error, cancelled or unknown states. */
         async function run(): Promise<void> {
-            if (busy) return;
+            if (busy || !host.alive()) return;
             busy = true;
             btn.update({ loading: true });
-            snapScope = swapPanel(body, snapScope, loadingState({ lang, description: title }));
+            snapScope = swapPanel(body, snapScope, loadingState({ lang, description: title }), host.alive);
             const res = await queryDiagnostic(transport.requests, cmdName);
             busy = false;
+            if (!host.alive()) return;
             btn.update({ loading: false });
             syncCounters();
             if (res.kind === "ok") {
                 snapScope?.dispose();
+                snapScope = undefined;
                 body.textContent = "";
                 render(res.reply as T extends "diag" ? DiagReply : DiagTasksReply, body);
                 return;
             }
-            if (res.kind !== "cancelled") {
-                const isErr = res.kind === "error" || res.kind === "rejected";
-                const msg = isErr ? errorText(lang, res.err) : t(lang, "cfgUnkD");
-                if (isErr) host.notify(msg, true);
-                else host.unknown(title);
+            if (res.kind === "cancelled") {
+                // 排在普通请求后因断线取消时，撤掉 Loading 并提供重试，避免卡在加载态。
                 snapScope = swapPanel(body, snapScope, errorState({
-                    lang, title: isErr ? undefined : t(lang, "cfgUnk"), description: msg, retry: () => { void run(); },
-                }));
+                    lang, title: t(lang, "offline"), description: t(lang, "diagCn"), retry: () => { void run(); },
+                }), host.alive);
+                return;
             }
+            const isErr = res.kind === "error" || res.kind === "rejected";
+            const msg = isErr ? errorText(lang, res.err) : t(lang, "cfgUnkD");
+            if (isErr) host.notify(msg, true);
+            else host.unknown(title);
+            snapScope = swapPanel(body, snapScope, errorState({
+                lang, title: isErr ? undefined : t(lang, "cfgUnk"), description: msg, retry: () => { void run(); },
+            }), host.alive);
         }
         addCard(ctx, host.controls, id, title, "wrench", body, { actions: btn.el });
     }

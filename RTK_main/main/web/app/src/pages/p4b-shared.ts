@@ -1,4 +1,4 @@
-// P4b 共用界面设施：紧凑 DOM 辅助、错误映射、结果未知提示、步进器与五态表单。
+// P4b 共用界面设施：紧凑 DOM 辅助、生命周期守卫、错误映射、步进器与五态表单。
 import { hasCap, settingError } from "../core/caps";
 import { Lifecycle } from "../core/lifecycle";
 import type { Caps } from "../core/protocol";
@@ -8,7 +8,8 @@ import { t } from "../i18n";
 import { enB } from "../i18n/en-b";
 import type { MessageKey } from "../i18n/en";
 import {
-    capRange, configBool, configInt, configString, isSecretSet, orderEnableLast, runSerialBatch,
+    beginFormSave, capRange, configBool, configInt, configString, discardMatchingDraft, isFormSaving,
+    isSecretSet, orderEnableLast, runSerialBatch, subscribeFormSave,
     type SerialBatchItem, type SerialBatchReport,
 } from "../services/config-service";
 import { button, input, select, stepper, toggleSwitch, type Choice } from "../ui/components/controls";
@@ -28,12 +29,10 @@ export const stack = (kids: readonly (Node | false | null | undefined)[], hidden
 /** Builds a muted caption paragraph. */
 export const muted = (text: string, hidden?: boolean): HTMLParagraphElement =>
     h("p", { text, attrs: { class: "muted", hidden } });
-/** Builds a styled inline span. */
-const span = (cls: string, text: string): HTMLSpanElement => h("span", { text, attrs: { class: cls } });
 /** Builds a monospace inline span. */
-export const mono = (text: string): HTMLSpanElement => span("pb-m", text);
+export const mono = (text: string): HTMLSpanElement => h("span", { text, attrs: { class: "pb-m" } });
 /** Builds a tabular-number inline span. */
-export const num = (text: string): HTMLSpanElement => span("pb-n", text);
+export const num = (text: string): HTMLSpanElement => h("span", { text, attrs: { class: "pb-n" } });
 /** Builds a horizontal button action row. */
 export const actions = (kids: readonly (Node | false | null | undefined)[]): HTMLDivElement =>
     h("div", { attrs: { class: "pb-a" } }, kids);
@@ -58,9 +57,15 @@ export function addCard(
     return c;
 }
 
-/** Replaces a container's child component and returns a fresh child Lifecycle. */
-export function swapPanel(parent: HTMLElement, prev: Lifecycle | undefined, panel: Component): Lifecycle {
+/** Replaces a container's child component only while the parent page is alive. */
+export function swapPanel(
+    parent: HTMLElement, prev: Lifecycle | undefined, panel: Component, alive?: () => boolean,
+): Lifecycle | undefined {
     prev?.dispose();
+    if (alive && !alive()) {
+        panel.destroy?.();
+        return undefined;
+    }
     const next = new Lifecycle();
     if (panel.destroy) next.add(panel.destroy);
     parent.textContent = "";
@@ -126,15 +131,19 @@ export interface PageHost {
     readonly el: HTMLDivElement;
     readonly controls: HTMLFieldSetElement;
     readonly overlays: HTMLDivElement;
+    alive(): boolean;
     unknown(label?: string | false): void;
     notify(msg: string, error?: boolean): void;
     setKey(key: string, label: string, value: string, onUnsupported?: () => void): Promise<RequestResult>;
     finish(): ShellPage;
 }
 
-/** Creates the page shell with disabled-when-offline controls and always-active reconnect/toast feedback. */
+/** Creates the page shell with unmount guards, offline controls and reconnect/toast feedback. */
 export function createPageHost(ctx: PageContext): PageHost {
     const { lang, scope, store, clock, transport, announce } = ctx;
+    let disposed = false;
+    scope.add(() => { disposed = true; });
+    const alive = () => !disposed;
     const toaster = toast(clock);
     scope.add(toaster.destroy);
     const unk = actionBanner(scope, t(lang, "cfgUnk"), t(lang, "cfgUnkD"), "warn", t(lang, "cfgReconn"), () => {
@@ -151,14 +160,20 @@ export function createPageHost(ctx: PageContext): PageHost {
     const el = h("div", { attrs: { class: "page-stack" } }, [unk.el, controls, overlays, toaster.el]);
 
     const unknown = (label?: string | false) => {
+        if (disposed) return;
         if (label === false) { unk.el.hidden = true; return; }
         unk.notice.update({ title: t(lang, "cfgUnk"), description: (label ? label + ": " : "") + t(lang, "cfgUnkD"), tone: "warn" });
         unk.el.hidden = false;
         announce(t(lang, "cfgUnk"));
     };
-    const notify = (msg: string, error?: boolean) => { toaster.update({ text: msg, error }); announce(msg); };
+    const notify = (msg: string, error?: boolean) => {
+        if (disposed) return;
+        toaster.update({ text: msg, error });
+        announce(msg);
+    };
     const setKey = async (key: string, label: string, value: string, onUnsupported?: () => void) => {
         const res = await transport.requests.request({ t: "set", key, value });
+        if (disposed) return res;
         if (res.kind === "ok") { unk.el.hidden = true; notify(label + ": " + t(lang, "saved")); }
         else if (res.kind === "unknown") unknown(label);
         else if (res.kind === "error" || res.kind === "rejected") {
@@ -167,13 +182,14 @@ export function createPageHost(ctx: PageContext): PageHost {
         }
         return res;
     };
-    return { el, controls, overlays, unknown, notify, setKey, finish: () => ({ el, controls }) };
+    return { el, controls, overlays, alive, unknown, notify, setKey, finish: () => ({ el, controls }) };
 }
 
 /** Manages a caps-driven Stepper without clobbering user input on unrelated status ticks. */
 export function createCapStepper(ctx: PageContext, opts: {
     readonly key: string; readonly label: string; readonly min: number; readonly max: number;
-    readonly unit?: string; readonly hideWhenUnsupported?: boolean; readonly onCommit: (v: number) => void;
+    readonly unit?: string; readonly hideWhenUnsupported?: boolean; readonly alive?: () => boolean;
+    readonly onCommit: (v: number) => void;
 }) {
     const { lang, scope, store, clock } = ctx;
     const el = h("div");
@@ -185,13 +201,14 @@ export function createCapStepper(ctx: PageContext, opts: {
 
     /** Reconciles capability bounds, value and pending state. */
     function sync(disabled = false): void {
+        if (opts.alive && !opts.alive()) return;
         const caps = store.get("caps");
         const ok = capOn(caps, opts.key);
         const r = capRange(caps, opts.key, opts.min, opts.max);
         const next = ok ? r.min + ":" + r.max : "none";
         if (next !== sig) {
             sig = next; last = "";
-            if (!ok) { cs?.dispose(); ctl = undefined; el.textContent = ""; if (!opts.hideWhenUnsupported) el.appendChild(muted(t(lang, "notSupported"))); }
+            if (!ok) { cs?.dispose(); cs = undefined; ctl = undefined; el.textContent = ""; if (!opts.hideWhenUnsupported) el.appendChild(muted(t(lang, "notSupported"))); }
             else {
                 ctl = stepper({
                     label: opts.label, unit: opts.unit, hint: r.min + "–" + r.max + (opts.unit ?? ""),
@@ -199,7 +216,7 @@ export function createCapStepper(ctx: PageContext, opts: {
                     decrease: t(lang, "decrease"), increase: t(lang, "increase"),
                     rangeError: t(lang, "cfgBad"), clock, onCommit: opts.onCommit,
                 });
-                cs = swapPanel(el, cs, ctl);
+                cs = swapPanel(el, cs, ctl, opts.alive);
             }
         }
         if (ctl) {
@@ -237,29 +254,68 @@ export type DraftFieldTuple = readonly [
     extra?: { readonly unit?: string; readonly hint?: string; readonly full?: boolean; readonly choices?: (caps: Caps) => readonly Choice[] },
 ];
 
-/** Reports batch outcome via SaveState, unknown banner and toast. */
+export interface BatchStatusData {
+    readonly kind: "unsaved" | "saving" | "saved" | "partial" | "saveFailed";
+    readonly applied?: readonly string[];
+    readonly failedUnknown?: readonly string[];
+    readonly notRun?: readonly string[];
+}
+
+export interface BatchStatusView {
+    readonly el: HTMLDivElement;
+    update(data: BatchStatusData): void;
+}
+
+/** Wraps SaveState so saveFailed also displays failed and not-executed item lists. */
+export function createBatchStatus(lang: Language): BatchStatusView {
+    const base = saveState({ lang, kind: "saved" });
+    const failDetails = h("div", { attrs: { class: "save-details", hidden: true } });
+    const el = stack([base.el, failDetails], true);
+    return {
+        el,
+        update(data) {
+            base.update({ lang, ...data });
+            const showFail = data.kind === "saveFailed" && Boolean(data.failedUnknown?.length || data.notRun?.length);
+            failDetails.hidden = !showFail;
+            failDetails.textContent = "";
+            if (!showFail) return;
+            for (const key of ["failedUnknown", "notRun"] as const) {
+                const list = data[key] ?? [];
+                if (!list.length) continue;
+                failDetails.appendChild(h("section", {}, [
+                    h("h3", { text: t(lang, key) }),
+                    h("ul", {}, list.map((item) => h("li", { text: item }))),
+                ]));
+            }
+        },
+    };
+}
+
+/** Reports batch outcome via BatchStatusView, unknown banner and toast. */
 export function reportBatch(
-    lang: Language, host: PageHost, view: ReturnType<typeof saveState>, report: SerialBatchReport,
+    lang: Language, host: PageHost, view: BatchStatusView, report: SerialBatchReport,
     okMsg?: string, unknownLabel?: string,
-) {
+): BatchStatusData {
     const applied = report.applied.map(({ item }) => item.label);
     const failedUnknown = report.failedOrUnknown.map(({ item, result }) => item.label + " — " + (
         result.kind === "unknown" ? t(lang, "cfgUnk")
             : result.kind === "error" || result.kind === "rejected" ? errorText(lang, result.err) : t(lang, "cfg_failed")
     ));
     const notRun = report.notExecuted.map((item) => item.label);
+    // 无任何成功且无 unknown 时判为明确失败（即使存在未执行项），同时保留失败项与未执行项列表。
     const kind: "saved" | "partial" | "saveFailed" = !failedUnknown.length && !notRun.length ? "saved"
-        : !applied.length && !report.hasUnknown && !notRun.length ? "saveFailed" : "partial";
-    const st = { kind, applied, failedUnknown, notRun };
+        : !applied.length && !report.hasUnknown ? "saveFailed" : "partial";
+    const st: BatchStatusData = { kind, applied, failedUnknown, notRun };
+    if (!host.alive()) return st;
     view.el.hidden = false;
-    view.update({ lang, ...st });
+    view.update(st);
     if (report.hasUnknown) host.unknown(unknownLabel);
     if (kind === "saved") { host.unknown(false); host.notify(okMsg ?? t(lang, "saved")); }
     else host.notify(kind === "saveFailed" ? (failedUnknown[0] ?? t(lang, "saveFailed")) : t(lang, "partial"), true);
     return st;
 }
 
-/** Builds a draft-backed form with five-state SaveState and strictly serial saving. */
+/** Builds a draft-backed form with shared save locking, five-state SaveState and strictly serial saving. */
 export function buildDraftForm(
     ctx: PageContext, host: PageHost, specs: readonly DraftFieldTuple[],
     opts: { readonly enableLastKey?: string; readonly enableOkMessage?: string; readonly hintText?: string } = {},
@@ -267,10 +323,10 @@ export function buildDraftForm(
     const { lang, scope, store, transport } = ctx;
     const keys = specs.map(([k]) => k);
     const grid = h("div", { attrs: { class: "pb-s pb-fg" } });
-    const statusView = saveState({ lang, kind: "saved" });
-    statusView.el.hidden = true;
+    const statusView = createBatchStatus(lang);
     const saveBtn = button({ label: t(lang, "cfgSave"), variant: "primary", onClick: () => { void submit(); } });
     const discBtn = button({ label: t(lang, "cfgDisc"), onClick: () => {
+        if (isFormSaving(store, keys)) return;
         for (const k of keys) store.discardDraft(k);
         for (const b of bound) b.e = undefined;
         lastReport = undefined;
@@ -287,38 +343,40 @@ export function buildDraftForm(
     });
     scope.add(() => { for (const b of bound) b.c?.dispose(); });
 
-    let saving = false;
-    let lastReport: ReturnType<typeof reportBatch> | undefined;
+    let lastReport: BatchStatusData | undefined;
 
     /** Mounts one field widget matching its live capability domain. */
     function mountField(b: typeof bound[number]): void {
-        const onEdit = (val: string) => { b.e = undefined; lastReport = undefined; store.editDraft(b.k, val); };
+        const onEdit = (val: string) => {
+            if (isFormSaving(store, keys)) return;
+            b.e = undefined; lastReport = undefined; store.editDraft(b.k, val);
+        };
         if (b.d === "switch") {
             const sw = toggleSwitch({ label: b.l, checked: false, onChange: (c) => onEdit(c ? "1" : "0") });
-            b.c = swapPanel(b.w, b.c, sw);
+            b.c = swapPanel(b.w, b.c, sw, host.alive);
             b.u = (v, disabled) => sw.update({ checked: v === "1", disabled });
             return;
         }
         if (b.d === "select") {
             const choices = b.x?.choices ? b.x.choices(store.get("caps")) : [];
             const sel = select({ label: b.l, unit: b.x?.unit, hint: b.x?.hint, value: choices[0]?.value ?? "", choices, onChange: onEdit });
-            b.c = swapPanel(b.w, b.c, sel);
+            b.c = swapPanel(b.w, b.c, sel, host.alive);
             b.u = (v, disabled, _ps, error) => sel.update({ value: v, disabled, error });
             return;
         }
         const fld = input({ label: b.l, unit: b.x?.unit, hint: b.x?.hint, type: b.d, value: "", onChange: onEdit });
-        b.c = swapPanel(b.w, b.c, fld);
+        b.c = swapPanel(b.w, b.c, fld, host.alive);
         const raw = fld.el.querySelector("input");
-        if (raw) { raw.autocomplete = "off"; listen(b.c, raw, "input", () => onEdit(raw.value)); }
+        if (raw && b.c) { raw.autocomplete = "off"; listen(b.c, raw, "input", () => onEdit(raw.value)); }
         b.u = (v, disabled, ps, error) => {
             if (raw && b.d === "password") raw.placeholder = ps ? t(lang, "cfgPass") : "";
             fld.update({ value: v, disabled, error });
         };
     }
 
-    /** Validates dirty drafts and submits them serially. */
+    /** Validates dirty drafts and submits them serially while locking conflicting edits. */
     async function submit(): Promise<void> {
-        if (saving) return;
+        if (isFormSaving(store, keys)) return;
         const caps = store.get("caps");
         const drafts = store.get("drafts");
         const dirty = bound.filter((b) => Boolean(drafts[b.k] && !drafts[b.k]!.invalidated && hasCap(caps, b.k)));
@@ -330,34 +388,56 @@ export function buildDraftForm(
             if (e) { b.e = errorText(lang, e); bad = true; }
         }
         if (bad) { host.notify(t(lang, "cfgBad"), true); sync(); return; }
-        let items: SerialBatchItem[] = dirty.map((b) => ({
-            key: b.k, label: b.l, request: { t: "set", key: b.k, value: drafts[b.k]!.value },
-        }));
+        const submitted = new Map<string, string>();
+        let items: SerialBatchItem[] = dirty.map((b) => {
+            const val = drafts[b.k]!.value;
+            submitted.set(b.k, val);
+            return { key: b.k, label: b.l, request: { t: "set", key: b.k, value: val } };
+        });
         if (opts.enableLastKey) items = orderEnableLast(items, opts.enableLastKey);
-        saving = true;
-        lastReport = undefined;
-        sync();
         const enabling = Boolean(opts.enableLastKey && items.some(
             (x) => x.request.t === "set" && x.request.key === opts.enableLastKey && x.request.value === "1",
         ));
-        const report = await runSerialBatch(transport.requests, items, undefined, (item) => {
-            if (item.key) store.discardDraft(item.key);
-        });
-        saving = false;
+        lastReport = undefined;
+        const release = beginFormSave(store, keys);
+        let report: SerialBatchReport;
+        try {
+            report = await runSerialBatch(transport.requests, items, undefined, (item) => {
+                // 只丢弃仍等于本次提交值的草稿，避免旧 ACK 误删后续新编辑。
+                if (item.key) discardMatchingDraft(store, item.key, submitted.get(item.key)!);
+            });
+        } finally {
+            release();
+        }
+        if (!host.alive()) return;
         lastReport = reportBatch(lang, host, statusView, report, enabling ? opts.enableOkMessage : undefined);
         sync();
     }
 
-    /** Synchronizes field values, drafts and five-state SaveState. */
+    /** Synchronizes field values, capability revocations, drafts and five-state SaveState. */
     function sync(): void {
+        if (!host.alive()) return;
         const caps = store.get("caps");
         const config = store.get("config");
         const drafts = store.get("drafts");
+        const saving = isFormSaving(store, keys);
         let dirty = false;
         for (const b of bound) {
             const ok = capOn(caps, b.k);
             b.w.hidden = !ok;
-            if (!ok) continue;
+            if (!ok) {
+                // 撤销单键能力时立即清空输入值（含密码）并释放控件监听。
+                if (b.c) {
+                    const raw = b.w.querySelector("input");
+                    if (raw) raw.value = "";
+                    b.c.dispose();
+                    b.c = undefined;
+                    b.u = undefined;
+                    b.s = "";
+                    b.w.textContent = "";
+                }
+                continue;
+            }
             const sig = JSON.stringify(caps[b.k]);
             if (sig !== b.s) { b.s = sig; mountField(b); }
             const d = drafts[b.k];
@@ -372,9 +452,10 @@ export function buildDraftForm(
         discBtn.update({ disabled: saving || !dirty });
         const kind = saving ? "saving" : lastReport?.kind ?? (dirty ? "unsaved" : undefined);
         statusView.el.hidden = !kind;
-        if (kind) statusView.update(lastReport && !saving ? { lang, ...lastReport } : { lang, kind });
+        if (kind) statusView.update(lastReport && !saving ? lastReport : { kind });
     }
 
+    scope.add(subscribeFormSave(store, sync));
     watch(ctx, ["caps", "config", "drafts", "pending", "conn"], sync);
     sync();
     return {

@@ -123,8 +123,8 @@ test.describe("E-05 limited capabilities", () => {
 
 // ---------------------------------------------------------------- E-07 / E-08 / E-09 / E-10 / E-11: Data Output
 test.describe("E-07/E-08/E-09/E-10/E-11 Data Output", () => {
-    test.use({ scenario: "normal" });
-    test("catalog, ignored/illegal history, partial preset, restore defaults, GGA gate, cmd save", async ({ page, scenarioOrigin }) => {
+    test.use({ scenario: "catalog-ignored" });
+    test("catalog-ignored mock, cross-client refresh, partial preset, restore defaults, GGA gate, cmd save", async ({ page, context, scenarioOrigin }) => {
         let failSecondOut = false;
         let outCount = 0;
         const restoreKeys: string[] = [];
@@ -146,30 +146,29 @@ test.describe("E-07/E-08/E-09/E-10/E-11 Data Output", () => {
                 }
                 server.send(msg);
             });
-            server.onMessage((msg) => {
-                if (typeof msg === "string" && msg.includes('"rows":')) {
-                    const parsed = JSON.parse(msg);
-                    if (parsed.rows && parsed.periods) {
-                        parsed.ignored = 1;
-                        // 让 RMC 带有历史非法周期 300 ms，GGA 禁 Off (清 bit 0)
-                        if (parsed.rows.GGA) parsed.rows.GGA[3] = parsed.rows.GGA[3] & ~1;
-                        if (parsed.rows.RMC) parsed.rows.RMC[0] = 300;
-                        ws.send(JSON.stringify(parsed));
-                        return;
-                    }
-                }
-                ws.send(msg);
-            });
+            server.onMessage((msg) => ws.send(msg));
         });
 
         await openRoute(page, scenarioOrigin, "output");
-        await expect(page.getByText("Ignored outputs: 1")).toBeVisible();
+        await expect(page.getByText("Ignored outputs: 2")).toBeVisible();
         await expect(page.getByText("RTCM applies in Base mode only.")).toBeVisible();
 
         const ggaSelect = page.getByLabel("GGA", { exact: true });
         await expect(ggaSelect.locator('option[value="0"]')).toHaveCount(0);
         const rmcSelect = page.getByLabel("RMC", { exact: true });
         await expect(rmcSelect.locator('option[value="0.3"]')).toBeDisabled();
+
+        // 跨客户端修改：浏览器 B 修改 GGA 周期，浏览器 A 收到 config 广播自动回查目录并更新 Applied
+        const peer = await context.newPage();
+        try {
+            await openRoute(peer, scenarioOrigin, "output");
+            await peer.getByLabel("GGA", { exact: true }).selectOption("2");
+            await expect(peer.locator(".toast").last()).toContainText("Saved");
+            await expect(ggaSelect).toHaveValue("2", { timeout: 5000 });
+            await expect(page.locator("tr", { hasText: "GGA" }).locator("td").nth(2)).toContainText("2 s");
+        } finally {
+            await peer.close();
+        }
 
         // E-07 单条修改，并等待目录刷新清除 pending
         await ggaSelect.selectOption("1");
@@ -180,7 +179,9 @@ test.describe("E-07/E-08/E-09/E-10/E-11 Data Output", () => {
         // E-09 恢复默认仅发送被覆盖项
         await page.getByRole("button", { name: "Restore defaults" }).click();
         await page.getByRole("dialog").getByRole("button", { name: "Confirm" }).click();
-        await expect(page.getByText("Saved").first()).toBeVisible();
+        await expect(ggaSelect).toHaveValue("default");
+        await expect(rmcSelect).toHaveValue("default");
+        await expect(page.getByRole("button", { name: "Rover 1 Hz" })).toBeEnabled();
         expect(restoreKeys).toContain("gnss.out.gga");
         expect(restoreKeys).not.toContain("gnss.out.gsv");
 
@@ -231,8 +232,8 @@ test.describe("E-11 cmd save timeout", () => {
 
 // ---------------------------------------------------------------- E-12 / E-15: Network 4G & Wi-Fi
 test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable_pending, dirty draft preserved", () => {
-    test.use({ scenario: "cell-offline" });
-    test("handles Wi-Fi read-only, CSQ 99, net.enable last, five SaveStates and E-15", async ({ page, scenarioOrigin }) => {
+    test.use({ scenario: "cell-pending" });
+    test("handles Wi-Fi read-only, CSQ 99, real enable_pending transitions, net.enable last, five SaveStates and E-15", async ({ page, scenarioOrigin }) => {
         const setOrder: string[] = [];
         let injectMode: "none" | "fail-first" | "fail-second" = "none";
         let seq = 0;
@@ -252,17 +253,7 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
                 }
                 server.send(msg);
             });
-            server.onMessage((msg) => {
-                if (typeof msg === "string" && msg.includes('"cellular":')) {
-                    const parsed = JSON.parse(msg);
-                    if (parsed.t === "status" && parsed.cellular && typeof parsed.cellular === "object") {
-                        parsed.cellular.enable_pending = true;
-                    }
-                    ws.send(JSON.stringify(parsed));
-                    return;
-                }
-                ws.send(msg);
-            });
+            server.onMessage((msg) => ws.send(msg));
         });
 
         await openRoute(page, scenarioOrigin, "network");
@@ -272,12 +263,14 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         const csqRow = page.locator("dl.readouts div", { hasText: "CSQ" });
         await expect(csqRow.locator("dd")).toHaveText("--");
 
-        // 先把 net.enable 关掉保存，再同时改 APN 和打开 net.enable=1 验证最后发送
+        // 关掉 4G 验证 mock enable_pending 由 true 变为 false
         await page.getByRole("switch", { name: "Enable 4G" }).click({ force: true });
         await expect(page.getByText("Unsaved changes")).toBeVisible();
         await page.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("Saved").first()).toBeVisible();
+        await expect(page.getByText("Enable pending")).toBeHidden({ timeout: 3000 });
 
+        // 同时改 APN 和打开 net.enable=1 验证最后发送且 enable_pending 回到 true
         setOrder.length = 0;
         await page.getByRole("switch", { name: "Enable 4G" }).click({ force: true });
         await page.getByLabel("APN").fill("iot.apn");
@@ -287,13 +280,17 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         await page.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("4G enable requested").first()).toBeVisible();
         expect(setOrder).toEqual(["net.apn=iot.apn", "net.enable=1"]);
+        await expect(page.getByText("Enable pending")).toBeVisible({ timeout: 3000 });
 
-        // 失败态 (saveFailed)
+        // 多字段首条明确失败 -> Save failed 并列出失败项与未执行项
         injectMode = "fail-first";
         seq = 0;
+        await page.getByLabel("APN").fill("apn.fail");
         await page.getByLabel("Username").fill("u1");
         await page.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("Save failed")).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Failed or unknown", exact: true })).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Not applied", exact: true })).toBeVisible();
 
         // 部分成功态 (partial)
         injectMode = "fail-second";
@@ -357,16 +354,23 @@ test.describe("E-14 NTRIP source table error and retry", () => {
     });
 });
 
-test.describe("E-14 NTRIP source table loading disabled and 33s timeout", () => {
+test.describe("E-14 NTRIP source table loading across navigation and 33s timeout", () => {
     test.use({ scenario: "table-timeout" });
-    test("disables fetch while loading and settles to timeout at 33s", async ({ page, scenarioOrigin }) => {
+    test("keeps loading after route switch and settles to timeout at 33s", async ({ page, scenarioOrigin }) => {
         test.setTimeout(45_000);
         await openRoute(page, scenarioOrigin, "ntrip");
         const fetchBtn = page.getByRole("button", { name: "Fetch mountpoints" });
         await fetchBtn.click();
         await expect(fetchBtn).toBeDisabled();
+        // 切页到 GNSS 再切回 NTRIP，仍显示 Loading 且按钮保持禁用
+        await page.locator('nav a[href="#/gnss"]').first().click();
+        await expect(page.getByRole("heading", { level: 1, name: "GNSS" })).toBeVisible();
+        await page.locator('nav a[href="#/ntrip"]').first().click();
+        await expect(page.getByRole("heading", { level: 1, name: "NTRIP" })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Fetch mountpoints" })).toBeDisabled();
+        await expect(page.getByText("Loading").first()).toBeVisible();
         await expect(page.getByText("Source table timed out (33 s).").first()).toBeVisible({ timeout: 37_000 });
-        await expect(fetchBtn).toBeEnabled();
+        await expect(page.getByRole("button", { name: "Fetch mountpoints" })).toBeEnabled();
         await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
     });
 });
@@ -412,34 +416,8 @@ test.describe("E-16/E-17 Bluetooth", () => {
 
 // ---------------------------------------------------------------- E-18: Diagnostics
 test.describe("E-18 Diagnostics", () => {
-    test.use({ scenario: "normal" });
-    test("Diagnostics runtime, frontend counters, cmd diag (truncated) and cmd diag.tasks", async ({ page, scenarioOrigin }) => {
-        await page.routeWebSocket("**/ws", (ws) => {
-            const server = ws.connectToServer();
-            ws.onMessage((msg) => {
-                if (typeof msg === "string") {
-                    const p = JSON.parse(msg);
-                    if (p.t === "cmd" && p.name === "diag") {
-                        ws.send(JSON.stringify({
-                            t: "diag", id: p.id, truncated: true,
-                            heap_8bit: { free: 49152, allocated: 16384, min: 40960, largest: 32768, free_blocks: 12, allocated_blocks: 40, total_blocks: 52 },
-                            heap_internal: { free: 45056, allocated: 12288, min: 38912, largest: 32768, free_blocks: 10, allocated_blocks: 35, total_blocks: 45 },
-                            arena: { req: 20480, actual: 21504, web: { req: 8192, actual: 8192 } },
-                        }));
-                        return;
-                    }
-                    if (p.t === "cmd" && p.name === "diag.tasks") {
-                        ws.send(JSON.stringify({
-                            t: "diag.tasks", id: p.id, task_count: 14,
-                            tasks: { web_srv: { stack: 6144, hwm: 1280 }, gnss_rx: { stack: 4096, hwm: 912 } },
-                        }));
-                        return;
-                    }
-                }
-                server.send(msg);
-            });
-            server.onMessage((msg) => ws.send(msg));
-        });
+    test.use({ scenario: "diag-trunc" });
+    test("Diagnostics runtime, frontend counters, real mock cmd diag (truncated) and cmd diag.tasks", async ({ page, scenarioOrigin }) => {
         await openRoute(page, scenarioOrigin, "diagnostics");
         await expect(page.getByText("poweron")).toBeVisible();
         await expect(page.getByText("Dropped")).toBeVisible();

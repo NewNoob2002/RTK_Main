@@ -80,6 +80,7 @@ export class Store {
     private firstConfig = true;
     private catalogRequest?: { id: number; edits: [string, Pending][] };
     private casterRevision = 0;
+    private gnssCapsVersion = 0;
     private opOwner: symbol | undefined;
 
     /** Creates an isolated store and reads browser preferences through a port. */
@@ -135,6 +136,7 @@ export class Store {
         this.firstConfig = true;
         this.catalogRequest = undefined;
         this.casterRevision++;
+        this.gnssCapsVersion++;
         this.update({
             hello, factory: hello.factory === true, status: {}, config: {}, pending: {},
             catalog: undefined, table: undefined, caps: this.gnssCaps,
@@ -159,6 +161,7 @@ export class Store {
             this.cellularCapsSeen = true;
         } else {
             this.gnssCaps = caps;
+            this.gnssCapsVersion++;
         }
         const merged = { ...this.gnssCaps, ...(this.cellularCapsSeen && this.cellularCaps) };
         const drafts = this.validateDrafts(merged, (key) =>
@@ -282,6 +285,11 @@ export class Store {
     /** Captures the generation of the caster when a table request is sent. */
     get tableRevision(): number {
         return this.casterRevision;
+    }
+
+    /** Counts ordinary (non-cellular) capability updates for catalog coordination. */
+    get gnssCapsRevision(): number {
+        return this.gnssCapsVersion;
     }
 
     /** Applies a table response only if the caster stayed unchanged. */

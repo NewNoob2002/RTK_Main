@@ -1,15 +1,15 @@
-// Data Output 页面：动态目录、预设与恢复默认、GGA 门控与闪存保存（FM-20–46）。
+// Data Output 页面：动态目录、单一协调刷新、预设与恢复默认、GGA 门控与闪存保存（FM-20–46）。
 import { catalogPeriods } from "../core/caps";
 import { Lifecycle } from "../core/lifecycle";
 import type { Catalog } from "../core/protocol";
 import { t } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import {
-    OUTPUT_PRESETS, configBool, createCatalogFetcher, planPreset, planRestoreDefaults, runSerialBatch,
+    OUTPUT_PRESETS, configBool, planPreset, planRestoreDefaults, planSignature, runSerialBatch,
     type OutputPreset, type SerialBatchItem,
 } from "../services/config-service";
 import { button, select, toggleSwitch, type Choice } from "../ui/components/controls";
-import { emptyState, errorState, loadingState, progress, saveState, table } from "../ui/components/display";
+import { emptyState, errorState, loadingState, progress, table } from "../ui/components/display";
 import { alert } from "../ui/components/feedback";
 import { dialog } from "../ui/components/overlays";
 import { h } from "../ui/dom";
@@ -17,8 +17,8 @@ import { gateState } from "../ui/receiver-status";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
-    actions, addCard, capOn, createCapStepper, createPageHost, errorText, formatPeriodMs, headerBadge,
-    mono, muted, num, reportBatch, stack, swapPanel, watch,
+    actions, addCard, capOn, createBatchStatus, createCapStepper, createPageHost, errorText, formatPeriodMs,
+    headerBadge, mono, muted, num, reportBatch, stack, swapPanel, watch,
 } from "./p4b-shared";
 
 const PRESET_KEY: Record<OutputPreset["id"], MessageKey> = { rover: "outP1", high: "outP2", base: "outP3", minimal: "outP4" };
@@ -27,15 +27,14 @@ const PRESET_KEY: Record<OutputPreset["id"], MessageKey> = { rover: "outP1", hig
 export function outputPage(ctx: PageContext): ShellPage {
     const { lang, scope, store, transport } = ctx;
     const host = createPageHost(ctx);
-    const fetcher = createCatalogFetcher();
-    scope.add(() => fetcher.reset());
+    const unsup = new Set<string>();
 
     const gateBadge = headerBadge();
     const heldAlert = alert({ title: t(lang, "ggaHeld"), description: t(lang, "outGH"), tone: "warn" });
     heldAlert.el.hidden = true;
     const sendSingle = async (key: string, label: string, value: string) => {
-        const res = await host.setKey(key, label, value);
-        if (res.kind === "ok" && key.startsWith("gnss.out.")) void refreshCatalog();
+        await host.setKey(key, label, value, () => { unsup.add(key); syncGate(); });
+        if (!host.alive()) return;
         syncGate();
         syncRowPending();
     };
@@ -43,12 +42,13 @@ export function outputPage(ctx: PageContext): ShellPage {
         onChange: (c) => { void sendSingle("gnss.gga_gate.enabled", t(lang, "outGOn"), c ? "1" : "0"); } });
     scope.add(gateOn.destroy);
     const gateMin = createCapStepper(ctx, {
-        key: "gnss.gga_gate.min_sats", label: t(lang, "minSatellites"), min: 0, max: 40, hideWhenUnsupported: true,
+        key: "gnss.gga_gate.min_sats", label: t(lang, "minSatellites"), min: 0, max: 40,
+        hideWhenUnsupported: true, alive: host.alive,
         onCommit: (v) => { void sendSingle("gnss.gga_gate.min_sats", t(lang, "minSatellites"), String(v)); },
     });
     const gateUnsup = muted(t(lang, "notSupported"), true);
     const modelBadge = headerBadge();
-    const refreshBtn = button({ label: t(lang, "cfgRef"), icon: "refresh-cw", onClick: () => { void refreshCatalog(); } });
+    const refreshBtn = button({ label: t(lang, "cfgRef"), icon: "refresh-cw", onClick: () => { void refreshCatalog(false); } });
     scope.add(refreshBtn.destroy);
     const catalogWrap = stack([]);
     let catScope: Lifecycle | undefined;
@@ -59,6 +59,7 @@ export function outputPage(ctx: PageContext): ShellPage {
     let flashBusy = false;
     let modalScope: Lifecycle | undefined;
     scope.add(() => { catScope?.dispose(); modalScope?.dispose(); });
+
     const presetBtns = OUTPUT_PRESETS.map((p) => {
         const b = button({ label: t(lang, PRESET_KEY[p.id]), onClick: () => openBatch(p) });
         scope.add(b.destroy);
@@ -67,8 +68,8 @@ export function outputPage(ctx: PageContext): ShellPage {
     const restoreBtn = button({ label: t(lang, "outRst"), onClick: () => openBatch() });
     scope.add(restoreBtn.destroy);
     const prog = progress({ text: "", value: 0, max: 1 });
-    const batchSave = saveState({ lang, kind: "saved" });
-    prog.el.hidden = batchSave.el.hidden = true;
+    const batchSave = createBatchStatus(lang);
+    prog.el.hidden = true;
 
     const flashBtn = button({ label: t(lang, "outFl"), variant: "primary", onClick: () => { void saveFlash(); } });
     scope.add(flashBtn.destroy);
@@ -84,62 +85,86 @@ export function outputPage(ctx: PageContext): ShellPage {
     addCard(ctx, host.controls, "o-fl", t(lang, "outFl"), "download",
         stack([actions([flashBtn.el]), flashMsg.el]));
 
-    /** Triggers a revision-tracked catalog fetch. */
-    async function refreshCatalog(): Promise<void> {
-        if (store.get("conn").state !== "online") return;
-        await fetcher.refresh(transport.requests, (st, err) => {
-            fetchErr = st === "error" ? errorText(lang, err ?? "failed") : st === "unknown" ? t(lang, "cfgUnk") : undefined;
-            if (st === "unknown") host.unknown(t(lang, "outCat"));
-            renderCatalog();
-        });
+    /** Triggers a coalesced catalog fetch via RequestQueue's single coordinator. */
+    async function refreshCatalog(fromConfig: boolean): Promise<void> {
+        if (!host.alive() || store.get("conn").state !== "online") return;
+        fetchErr = undefined;
+        const p = transport.requests.refreshCatalog(fromConfig);
+        renderCatalog();
+        const res = await p;
+        if (!host.alive()) return;
+        if (res.kind === "ok") fetchErr = undefined;
+        else if (res.kind === "unknown") { fetchErr = t(lang, "cfgUnk"); host.unknown(t(lang, "outCat")); }
+        else if (res.kind === "error" || res.kind === "rejected") fetchErr = errorText(lang, res.err);
+        renderCatalog();
     }
 
-    /** Plans a preset or default restoration against the live catalog and prompts confirmation. */
+    /** Computes preset or default restoration items against a catalog snapshot. */
+    function buildPlan(cat: Catalog, preset?: OutputPreset) {
+        return preset ? planPreset(cat, preset.desiredMs) : { items: planRestoreDefaults(cat), skipped: [] as string[] };
+    }
+
+    /** Plans a preset or default restoration and re-validates catalog freshness on confirm. */
     function openBatch(preset?: OutputPreset): void {
-        const cat = store.get("catalog");
-        if (!cat || batchBusy) return;
-        const plan = preset ? planPreset(cat, preset.desiredMs) : { items: planRestoreDefaults(cat), skipped: [] as string[] };
+        if (!host.alive()) return;
+        const snapCat = store.get("catalog");
+        if (!snapCat || batchBusy) return;
+        const plan = buildPlan(snapCat, preset);
         if (!plan.items.length) {
             host.notify(t(lang, preset ? "outNoP" : "outNoO"), Boolean(preset));
             return;
         }
+        const snapSig = planSignature(plan.items, plan.skipped);
         const parts = [plan.items.length + " (~" + plan.items.length + " s)", t(lang, "outBNote")];
         if (plan.skipped.length) parts.push(t(lang, "outBSkip") + " " + plan.skipped.join(", "));
         const dlg = dialog({
             title: preset ? t(lang, PRESET_KEY[preset.id]) : t(lang, "outRst"),
             description: parts.join(" · "), cancel: t(lang, "cancel"), confirm: t(lang, "confirm"),
-            onConfirm: () => { void execBatch(plan.items); },
+            onConfirm: () => {
+                if (!host.alive()) return;
+                const curCat = store.get("catalog");
+                if (!curCat) return;
+                const fresh = buildPlan(curCat, preset);
+                // 弹框期间目录刷新且计划条目变化时，以最新条目数重新打开确认框。
+                if (curCat !== snapCat && planSignature(fresh.items, fresh.skipped) !== snapSig) {
+                    openBatch(preset);
+                    return;
+                }
+                if (fresh.items.length) void execBatch(fresh.items);
+            },
         });
-        modalScope = swapPanel(host.overlays, modalScope, dlg);
-        dlg.open();
+        modalScope = swapPanel(host.overlays, modalScope, dlg, host.alive);
+        if (modalScope) dlg.open();
     }
 
     /** Executes output updates serially with progress and three-group reporting. */
     async function execBatch(items: readonly SerialBatchItem[]): Promise<void> {
-        if (batchBusy) return;
+        if (batchBusy || !host.alive()) return;
         batchBusy = true;
         prog.el.hidden = batchSave.el.hidden = false;
         prog.update({ text: "0 / " + items.length, value: 0, max: items.length });
-        batchSave.update({ lang, kind: "saving" });
+        batchSave.update({ kind: "saving" });
         syncActions();
         const report = await runSerialBatch(transport.requests, items, (done, total, cur) => {
+            if (!host.alive()) return;
             prog.update({ text: (done + 1) + " / " + total + " · " + cur.label, value: done, max: total });
         });
-        prog.update({ text: report.applied.length + " / " + items.length, value: report.applied.length, max: items.length });
         batchBusy = false;
+        if (!host.alive()) return;
+        prog.update({ text: report.applied.length + " / " + items.length, value: report.applied.length, max: items.length });
         reportBatch(lang, host, batchSave, report, undefined, t(lang, "outPre"));
         syncActions();
-        void refreshCatalog();
     }
 
     /** Runs cmd save to write GNSS config to receiver flash. */
     async function saveFlash(): Promise<void> {
-        if (flashBusy) return;
+        if (flashBusy || !host.alive()) return;
         flashBusy = true;
         flashMsg.el.hidden = true;
         syncActions();
         const res = await transport.requests.request({ t: "cmd", name: "save" });
         flashBusy = false;
+        if (!host.alive()) return;
         if (res.kind === "ok") {
             host.unknown(false);
             flashMsg.update({ title: t(lang, "outFlOk"), tone: "primary" });
@@ -157,6 +182,7 @@ export function outputPage(ctx: PageContext): ShellPage {
 
     /** Updates the GGA gate badge and controls. */
     function syncGate(): void {
+        if (!host.alive()) return;
         const caps = store.get("caps");
         const gate = gateState(store.get("config"), store.get("status").gnss);
         gateBadge.update({
@@ -172,38 +198,46 @@ export function outputPage(ctx: PageContext): ShellPage {
             gateOn.update({
                 checked: configBool(store.displayValue("gnss.gga_gate.enabled")) === true,
                 pending: Boolean(store.get("pending")["gnss.gga_gate.enabled"]),
+                disabled: unsup.has("gnss.gga_gate.enabled"),
             });
         }
-        gateMin.sync(false);
+        gateMin.sync(unsup.has("gnss.gga_gate.min_sats"));
     }
 
     /** Renders the message output catalog table and warnings. */
     function renderCatalog(): void {
+        if (!host.alive()) return;
         const cat = store.get("catalog");
+        const loading = transport.requests.catalogLoading;
         modelBadge.update({
             text: cat?.model || t(lang, "unavailable"),
             tone: cat?.model ? "info" : undefined, shape: cat?.model ? "dot" : "dash",
         });
-        refreshBtn.update({ loading: fetcher.loading, disabled: fetcher.loading || batchBusy });
+        refreshBtn.update({ loading, disabled: loading || batchBusy });
         syncActions();
         if (cat && cat === rendered) { syncRowPending(); return; }
         rendered = cat;
         rowCtls = [];
 
         if (!cat) {
-            const panel = fetcher.loading ? loadingState({ lang, description: t(lang, "outCat") })
-                : fetchErr ? errorState({ lang, description: fetchErr, retry: () => { void refreshCatalog(); } })
+            const panel = loading ? loadingState({ lang, description: t(lang, "outCat") })
+                : fetchErr ? errorState({ lang, description: fetchErr, retry: () => { void refreshCatalog(false); } })
                     : emptyState({ lang, description: t(lang, "noData") });
-            catScope = swapPanel(catalogWrap, catScope, panel);
+            catScope = swapPanel(catalogWrap, catScope, panel, host.alive);
             return;
         }
         const entries = Object.entries(cat.rows);
-        if (!entries.length) { catScope = swapPanel(catalogWrap, catScope, emptyState({ lang, description: t(lang, "noData") })); return; }
         catScope?.dispose();
         catScope = new Lifecycle();
         catalogWrap.textContent = "";
         if (typeof cat.ignored === "number" && cat.ignored > 0) {
             catalogWrap.appendChild(alert({ title: t(lang, "outIgn") + ": " + cat.ignored, tone: "warn" }).el);
+        }
+        if (!entries.length) {
+            const empty = emptyState({ lang, description: t(lang, "noData") });
+            if (empty.destroy) catScope.add(empty.destroy);
+            catalogWrap.appendChild(empty.el);
+            return;
         }
         if (entries.some(([name]) => name.startsWith("RTCM"))) catalogWrap.appendChild(muted(t(lang, "outBase")));
         const rows = entries.map(([name, [cfg, defMs, appMs]]) => {
@@ -249,25 +283,32 @@ export function outputPage(ctx: PageContext): ShellPage {
         flashBtn.update({ loading: flashBusy, disabled: flashBusy || batchBusy });
     }
 
-    let prevRateCap = JSON.stringify(store.get("caps")["gnss.rate"]);
+    let lastCapsRev = store.gnssCapsRevision;
     let wasOnline = store.get("conn").state === "online";
     scope.add(store.subscribe("conn", (conn) => {
-        if (conn.state !== "online") fetcher.reset();
-        else if (!wasOnline) void refreshCatalog();
-        wasOnline = conn.state === "online";
+        const nowOnline = conn.state === "online";
+        if (nowOnline && !wasOnline) void refreshCatalog(false);
+        wasOnline = nowOnline;
         renderCatalog();
     }));
-    scope.add(store.subscribe("caps", (caps) => {
-        const next = JSON.stringify(caps["gnss.rate"]);
-        if (next !== prevRateCap) { prevRateCap = next; void refreshCatalog(); }
+    scope.add(store.subscribe("caps", () => {
+        unsup.clear();
         syncGate();
+        if (store.gnssCapsRevision !== lastCapsRev) {
+            lastCapsRev = store.gnssCapsRevision;
+            if (store.get("conn").state === "online") void refreshCatalog(false);
+        }
+    }));
+    scope.add(store.subscribe("config", () => {
+        syncGate();
+        if (store.get("conn").state === "online") void refreshCatalog(true);
     }));
     scope.add(store.subscribe("catalog", renderCatalog));
     scope.add(store.subscribe("pending", () => { syncGate(); syncRowPending(); }));
-    watch(ctx, ["config", "status"], syncGate);
+    watch(ctx, ["status"], syncGate);
 
     syncGate();
     renderCatalog();
-    if (store.get("conn").state === "online") void refreshCatalog();
+    if (store.get("conn").state === "online") void refreshCatalog(false);
     return host.finish();
 }

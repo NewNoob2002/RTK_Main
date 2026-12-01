@@ -73,6 +73,7 @@ export const zhB = {
     ntripPk: "选择挂载点",
     ntripEm: "无可选挂载点。",
     ntripTm: "源表超时（33 秒）。",
+    ntripDc: "获取时连接断开，重连后重试。",
     ntripSl: "服务器已改，请保存后重取。",
 
     btWl: "白名单",
@@ -111,4 +112,5 @@ export const zhB = {
     diagTk: "任务栈",
     diagTN: "任务",
     diagSk: "栈大小",
+    diagCn: "查询已取消，重连后重试。",
 } satisfies Record<keyof typeof enB, string>;

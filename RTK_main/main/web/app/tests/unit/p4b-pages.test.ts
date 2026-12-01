@@ -8,7 +8,7 @@ import { Store } from "../../src/core/store";
 import { Transport, type SocketEvents } from "../../src/core/transport";
 import { mountB } from "../../src/pages/routes-b";
 import {
-    createCatalogFetcher, formatCsq, formatMacInput, isValidMac, orderEnableLast, planPreset, planRestoreDefaults,
+    formatCsq, formatMacInput, isValidMac, orderEnableLast, planPreset, planRestoreDefaults,
     queryDiagnostic, runSerialBatch,
 } from "../../src/services/config-service";
 import { shell } from "../../src/ui/shell";
@@ -73,6 +73,7 @@ function harness() {
     const http = new HttpClient<Blob>(() => ({}) as never, clock);
     transport.start();
     const emit = (frame: Record<string, unknown>) => events?.message(JSON.stringify(frame));
+    const drop = () => events?.close();
     emit({ t: "hello", proto: 1, board: "P2", fw: "1.0.0", bt_name: "P2-TEST", console: "dev", factory: false, caps: FULL_CAPS });
     emit({ t: "caps", cellular: true, caps: CELL_CAPS });
     emit({
@@ -90,10 +91,10 @@ function harness() {
         bt: { whitelist: ["AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"] },
         cellular: { phase: "ready", sim: "ready", csq: 99, ip: "10.0.0.2", ntrip: "idle", enable_pending: true },
     });
-    return { store, clock, transport, http, sent, emit };
+    return { store, clock, transport, http, sent, emit, drop };
 }
 
-it("runs serial batches in order, stops on error or timeout, and orders net.enable last", async () => {
+it("runs serial batches via core generation protection, stops on error/timeout, and orders net.enable last", async () => {
     const { transport, sent, emit, clock } = harness();
     const raw = [
         { key: "net.enable", label: "Enable 4G", request: { t: "set", key: "net.enable", value: "1" } as const },
@@ -120,6 +121,17 @@ it("runs serial batches in order, stops on error or timeout, and orders net.enab
     expect(report.notExecuted.map((x) => x.key)).toEqual(["net.enable"]);
     expect(report.hasUnknown).toBe(false);
 
+    // 复用核心 generation 保护：ACK 后、续步微任务前断线并重连，不向新会话续发余项
+    const beforeGen = sent.length;
+    const genPromise = runSerialBatch(transport.requests, ordered);
+    emit({ t: "ack", id: sent[beforeGen]!.id, ok: true });
+    transport.requests.disconnect();
+    transport.requests.connect();
+    const genReport = await genPromise;
+    expect(genReport.applied).toHaveLength(1);
+    expect(genReport.notExecuted).toHaveLength(2);
+    expect(sent).toHaveLength(beforeGen + 1);
+
     // 超时走 unknown，不自动重发
     const tmoPromise = runSerialBatch(transport.requests, [ordered[0]!]);
     const id = sent[sent.length - 1]!.id;
@@ -130,7 +142,7 @@ it("runs serial batches in order, stops on error or timeout, and orders net.enab
     expect(sent.filter((m) => m.id === id)).toHaveLength(1);
 });
 
-it("formats MAC/CSQ, plans catalog presets/defaults, coalesces catalog fetcher, and narrows diag replies", async () => {
+it("formats MAC/CSQ, plans catalog presets/defaults, coalesces catalog refresh, and narrows diag replies", async () => {
     expect(formatMacInput("aa-bb-cc-dd-ee-ff")).toBe("AA:BB:CC:DD:EE:FF");
     expect(isValidMac("AA:BB:CC:DD:EE:FF")).toBe(true);
     expect(isValidMac("AA:BB:CC")).toBe(false);
@@ -151,17 +163,14 @@ it("formats MAC/CSQ, plans catalog presets/defaults, coalesces catalog fetcher, 
     ]);
 
     const { transport, sent, emit } = harness();
-    const fetcher = createCatalogFetcher();
-    const states: string[] = [];
-    const p1 = fetcher.refresh(transport.requests, (s) => states.push(s));
-    void fetcher.refresh(transport.requests, (s) => states.push(s));
+    const p1 = transport.requests.refreshCatalog(false);
+    const p2 = transport.requests.refreshCatalog(false);
     expect(sent).toHaveLength(1);
     emit({ t: "ack", id: sent[0]!.id, ok: true, model: "UM980", periods: [0, 500], rows: { GGA: [-1, 500, 500, 3] } });
-    await p1;
+    expect((await p1).kind).toBe("ok");
     expect(sent).toHaveLength(2);
     emit({ t: "ack", id: sent[1]!.id, ok: true, model: "UM980", periods: [0, 500], rows: { GGA: [-1, 500, 500, 3] } });
-    await Promise.resolve();
-    expect(states.filter((s) => s === "ok").length).toBeGreaterThanOrEqual(1);
+    expect((await p2).kind).toBe("ok");
 
     const dq = queryDiagnostic(transport.requests, "diag");
     const diagId = sent[sent.length - 1]!.id;
@@ -172,7 +181,7 @@ it("formats MAC/CSQ, plans catalog presets/defaults, coalesces catalog fetcher, 
 });
 
 it("mounts all six P4b pages without leaking subscriptions or timers across 50 switches", () => {
-    const { store, clock, transport, http } = harness();
+    const { store, clock, transport, http, sent, emit } = harness();
     const query = { matches: false, addListener: vi.fn(), removeListener: vi.fn() };
     const media = vi.spyOn(window, "matchMedia").mockReturnValue(query as unknown as MediaQueryList);
     const view = shell(store, clock, (route, supported, lang, scope, announce) => {
@@ -187,97 +196,242 @@ it("mounts all six P4b pages without leaking subscriptions or timers across 50 s
     };
     try {
         view.start();
-        // P4a 路由应返回 null
         expect(mountB({ route: "firmware", supported: true, lang: "en", scope: new Lifecycle(), announce: () => {}, store, clock, transport, http })).toBeNull();
         expect(mountB({ route: "system", supported: true, lang: "en", scope: new Lifecycle(), announce: () => {}, store, clock, transport, http })).toBeNull();
 
         go("overview");
         const baseSubs = store.subscriptionCount;
+        const baseTimers = clock.count;
         const p4bRoutes = ["gnss", "output", "network", "ntrip", "bluetooth", "diagnostics"] as const;
         for (let i = 0; i < 50; i++) {
             go(p4bRoutes[i % p4bRoutes.length]!);
+            // 回复挂起的目录请求避免定时器堆积
+            while (sent.length) {
+                const req = sent.shift()!;
+                if (req.name === "gnss.catalog") {
+                    emit({ t: "ack", id: req.id, ok: true, model: "UM980", periods: [0, 500], rows: { GGA: [-1, 500, 500, 3] } });
+                }
+            }
         }
         go("overview");
         expect(store.subscriptionCount).toBe(baseSubs);
+        expect(clock.count).toBe(baseTimers);
     } finally {
         view.destroy();
+        transport.leave();
         view.el.remove();
         media.mockRestore();
     }
     expect(store.subscriptionCount).toBe(0);
+    expect(clock.count).toBe(0);
 });
 
-it("renders Data Output catalog warnings, illegal history values, and Diagnostics snapshots cleanly", async () => {
-    const { store, clock, transport, http } = harness();
-    store.applyCatalog(SAMPLE_CATALOG, 999);
+it("refreshes catalog on cross-client config and same-content caps without duplicating own output refresh", async () => {
+    const { store, clock, transport, http, sent, emit } = harness();
     const scope = new Lifecycle();
     const out = mountB({ route: "output", supported: true, lang: "en", scope, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(out.el);
+    // 初始挂载发 1 次目录
+    expect(sent.filter((m) => m.name === "gnss.catalog")).toHaveLength(1);
+    emit({ t: "ack", id: sent[0]!.id, ok: true, model: "UM980", ignored: 2, periods: [0, 500, 1000], rows: { GGA: [-1, 500, 500, 0b110], RMC: [300, 500, 500, 0b111] } });
+    await Promise.resolve();
+    await Promise.resolve();
     expect(out.el.textContent).toContain("Ignored outputs: 2");
-    expect(out.el.textContent).toContain("RTCM applies in Base mode only.");
+
+    // 跨客户端 config 广播立即触发目录回查，刷新 Applied
+    emit({ t: "config", "gnss.rate": 10 });
+    const afterCfg = sent.filter((m) => m.name === "gnss.catalog");
+    expect(afterCfg).toHaveLength(2);
+    emit({ t: "ack", id: afterCfg[1]!.id, ok: true, model: "UM980", ignored: 0, periods: [0, 500, 1000], rows: { GGA: [1000, 500, 1000, 0b110] } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(out.el.textContent).toContain("1 s");
+
+    // 同内容普通 caps 到达也回查目录（蜂窝 caps 不触发）
+    emit({ t: "caps", cellular: true, caps: CELL_CAPS });
+    expect(sent.filter((m) => m.name === "gnss.catalog")).toHaveLength(2);
+    emit({ t: "caps", cellular: false, caps: { ...FULL_CAPS } });
+    const afterCaps = sent.filter((m) => m.name === "gnss.catalog");
+    expect(afterCaps).toHaveLength(3);
+    emit({ t: "ack", id: afterCaps[2]!.id, ok: true, model: "UM980", ignored: 0, periods: [0, 500, 1000], rows: { GGA: [1000, 500, 1000, 0b110] } });
+    await Promise.resolve();
+
+    // 本页单条修改 + 紧随的 config 广播合并为 1 次目录回查，不重复
+    const beforeOwn = sent.filter((m) => m.name === "gnss.catalog").length;
     const ggaSelect = out.el.querySelector<HTMLSelectElement>('select[aria-label="GGA"]') ??
         Array.from(out.el.querySelectorAll("select")).find((s) => s.closest("tr")?.textContent?.includes("GGA"))!;
-    expect(Array.from(ggaSelect.options, (o) => o.value)).not.toContain("0");
-    const rmcSelect = Array.from(out.el.querySelectorAll("select")).find((s) => s.closest("tr")?.textContent?.includes("RMC"))!;
-    const badOpt = Array.from(rmcSelect.options).find((o) => o.value === "0.3");
-    expect(badOpt?.disabled).toBe(true);
+    ggaSelect.value = "0.5";
+    ggaSelect.dispatchEvent(new Event("change"));
+    const setReq = sent[sent.length - 1]!;
+    expect(setReq.key).toBe("gnss.out.gga");
+    emit({ t: "ack", id: setReq.id, ok: true });
+    emit({ t: "config", "gnss.rate": 10 });
+    await Promise.resolve();
+    await Promise.resolve();
+    const ownCats = sent.filter((m) => m.name === "gnss.catalog");
+    expect(ownCats).toHaveLength(beforeOwn + 1);
+    emit({ t: "ack", id: ownCats[ownCats.length - 1]!.id, ok: true, model: "UM980", ignored: 3, periods: [0, 500], rows: {} });
+    await Promise.resolve();
+    await Promise.resolve();
+    // 空目录且 ignored>0 时仍显示 ignored 警告
+    expect(out.el.textContent).toContain("Ignored outputs: 3");
+    expect(out.el.textContent).toContain("No data");
     scope.dispose();
-
-    const d = harness();
-    const dScope = new Lifecycle();
-    const diag = mountB({ route: "diagnostics", supported: true, lang: "en", scope: dScope, announce: () => {}, store: d.store, clock: d.clock, transport: d.transport, http: d.http })!;
-    document.body.appendChild(diag.el);
-    expect(diag.el.textContent).toContain("48.0 KB");
-    expect(diag.el.textContent).toContain("poweron");
-    const btns = Array.from(diag.el.querySelectorAll("button")).filter((b) => b.textContent?.includes("Query"));
-    btns[0]!.click();
-    const diagReq = d.sent[d.sent.length - 1]!;
-    d.emit({
-        t: "diag", id: diagReq.id, truncated: true,
-        heap_8bit: { free: 49152, allocated: 16384, min: 40960, largest: 32768, free_blocks: 12, allocated_blocks: 40, total_blocks: 52 },
-        heap_internal: { free: 45056, allocated: 12288, min: 38912, largest: 32768, free_blocks: 10, allocated_blocks: 35, total_blocks: 45 },
-        arena: { req: 20480, actual: 21504, web: { req: 8192, actual: 8192 } },
-    });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(diag.el.textContent).toContain("1024 B limit");
-    expect(diag.el.textContent).toContain("web");
-
-    btns[1]!.click();
-    const taskReq = d.sent[d.sent.length - 1]!;
-    d.emit({ t: "diag.tasks", id: taskReq.id, task_count: 14, tasks: { web_srv: { stack: 6144, hwm: 1280 } } });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(diag.el.textContent).toContain("14");
-    expect(diag.el.textContent).toContain("web_srv");
-    expect(diag.el.textContent).toContain("6144 B");
-    dScope.dispose();
-    diag.el.remove();
+    out.el.remove();
 });
 
-it("handles NTRIP 33s source table timeout with disabled fetch button and GNSS elevation 700ms coalesce", async () => {
+it("keeps newer draft on stale ACK, shows saveFailed with item lists on first failure, and wipes revoked password input", async () => {
     const { store, clock, transport, http, sent, emit } = harness();
-    const nScope = new Lifecycle();
-    const ntrip = mountB({ route: "ntrip", supported: true, lang: "en", scope: nScope, announce: () => {}, store, clock, transport, http })!;
-    document.body.appendChild(ntrip.el);
-    const fetchBtn = Array.from(ntrip.el.querySelectorAll("button")).find((b) => b.textContent?.includes("Fetch mountpoints"))!;
-    fetchBtn.click();
-    expect(fetchBtn.disabled).toBe(true);
-    expect(sent[sent.length - 1]?.name).toBe("ntrip.table");
-    clock.advance(33_000);
+    const scope = new Lifecycle();
+    const net = mountB({ route: "network", supported: true, lang: "en", scope, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(net.el);
+
+    const apnInp = net.el.querySelectorAll<HTMLInputElement>("input[type='text']")[0]!;
+    const userInp = net.el.querySelectorAll<HTMLInputElement>("input[type='text']")[1]!;
+    const passInp = net.el.querySelector<HTMLInputElement>("input[type='password']")!;
+    const saveBtn = Array.from(net.el.querySelectorAll("button")).find((b) => b.textContent === "Save")!;
+
+    // 1. 首条明确失败：同时改 APN 和 Username，第一条返回 bad_value -> 显示 Save failed + 失败项与未执行项
+    apnInp.value = "bad.apn";
+    apnInp.dispatchEvent(new Event("input"));
+    userInp.value = "u2";
+    userInp.dispatchEvent(new Event("input"));
+    saveBtn.click();
+    const firstReq = sent[sent.length - 1]!;
+    expect(firstReq.key).toBe("net.apn");
+    emit({ t: "ack", id: firstReq.id, ok: false, err: "bad_value" });
+    await vi.waitFor(() => expect(net.el.textContent).toContain("Save failed"));
+    expect(net.el.textContent).not.toContain("Partially saved or outcome unknown");
+    expect(net.el.textContent).toContain("Failed or unknown");
+    expect(net.el.textContent).toContain("Not applied");
+    expect(net.el.textContent).toContain("Username");
+
+    // 2. 旧 ACK 不删新草稿：保存期间外部把草稿改为新值，旧 ACK 回来保留新草稿
+    store.discardDraft("net.user");
+    apnInp.value = "old.apn";
+    apnInp.dispatchEvent(new Event("input"));
+    saveBtn.click();
+    const oldReq = sent[sent.length - 1]!;
+    expect(oldReq.key).toBe("net.apn");
+    expect(oldReq.value).toBe("old.apn");
+    store.editDraft("net.apn", "newer.apn");
+    emit({ t: "ack", id: oldReq.id, ok: true });
+    await vi.waitFor(() => expect(saveBtn.disabled).toBe(false));
+    expect(store.get("drafts")["net.apn"]?.value).toBe("newer.apn");
+    expect(apnInp.value).toBe("newer.apn");
+
+    // 3. caps 撤销 net.pass 时清空密码输入并销毁该 input
+    passInp.value = "topsecret";
+    passInp.dispatchEvent(new Event("input"));
+    const reducedCaps = Object.fromEntries(Object.entries(CELL_CAPS).filter(([k]) => k !== "net.pass"));
+    emit({ t: "caps", cellular: true, caps: reducedCaps });
+    expect(passInp.value).toBe("");
+    expect(net.el.querySelector("input[type='password']")).toBeNull();
+    scope.dispose();
+    net.el.remove();
+});
+
+it("suppresses all side effects after unmount and preserves NTRIP source table loading across navigation", async () => {
+    const { store, clock, transport, http, sent, emit, drop } = harness();
+    const announcements: string[] = [];
+    const scope1 = new Lifecycle();
+    const ntrip1 = mountB({ route: "ntrip", supported: true, lang: "en", scope: scope1, announce: (m) => announcements.push(m), store, clock, transport, http })!;
+    document.body.appendChild(ntrip1.el);
+
+    // 发起源表查询后立刻卸载切页
+    const fetchBtn1 = Array.from(ntrip1.el.querySelectorAll("button")).find((b) => b.textContent?.includes("Fetch mountpoints"))!;
+    fetchBtn1.click();
+    const tblReq = sent[sent.length - 1]!;
+    expect(tblReq.name).toBe("ntrip.table");
+    scope1.dispose();
+    ntrip1.el.remove();
+
+    // 重新切回 NTRIP：共享状态仍为 Loading 且按钮禁用
+    const scope2 = new Lifecycle();
+    const ntrip2 = mountB({ route: "ntrip", supported: true, lang: "en", scope: scope2, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(ntrip2.el);
+    const fetchBtn2 = Array.from(ntrip2.el.querySelectorAll("button")).find((b) => b.textContent?.includes("Fetch mountpoints"))!;
+    expect(fetchBtn2.disabled).toBe(true);
+    expect(ntrip2.el.textContent).toContain("Loading");
+
+    // 旧页已卸载不会发任何 announce，新页收到成功回包渲染选点下拉
+    emit({ t: "ack", id: tblReq.id, ok: true, mounts: ["Office", "Field"] });
     await Promise.resolve();
     await Promise.resolve();
-    expect(fetchBtn.disabled).toBe(false);
-    expect(ntrip.el.textContent).toContain("timed out");
-    const retryBtn = Array.from(ntrip.el.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
-    retryBtn.click();
-    const retryReq = sent[sent.length - 1]!;
-    expect(retryReq.name).toBe("ntrip.table");
-    emit({ t: "ack", id: retryReq.id, ok: true, mounts: ["RTCM32_GGB"] });
+    expect(announcements).toHaveLength(0);
+    expect(ntrip2.el.textContent).toContain("Office");
+    expect(ntrip2.el.textContent).toContain("Field");
+
+    // 源表查询中设备返回 err:"timeout" 走错误态而非本地 33 s 超时文案
+    fetchBtn2.click();
+    const devTmoReq = sent[sent.length - 1]!;
+    emit({ t: "ack", id: devTmoReq.id, ok: false, err: "timeout" });
     await Promise.resolve();
     await Promise.resolve();
-    expect(ntrip.el.textContent).toContain("RTCM32_GGB");
-    nScope.dispose();
-    ntrip.el.remove();
+    expect(ntrip2.el.textContent).toContain("(timeout)");
+    expect(ntrip2.el.textContent).not.toContain("33 s");
+
+    // 源表查询中断线不误报 caster 变化
+    fetchBtn2.click();
+    drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ntrip2.el.textContent).toContain("Disconnected during fetch");
+    expect(ntrip2.el.textContent).not.toContain("Caster changed");
+    scope2.dispose();
+    ntrip2.el.remove();
+
+    // 诊断页卸载后回包不产生 toast 定时器与 announce，不更新旧 DOM
+    const d = harness();
+    const dAnn: string[] = [];
+    const dScope = new Lifecycle();
+    const diag = mountB({ route: "diagnostics", supported: true, lang: "en", scope: dScope, announce: (m) => dAnn.push(m), store: d.store, clock: d.clock, transport: d.transport, http: d.http })!;
+    document.body.appendChild(diag.el);
+    const qBtn = Array.from(diag.el.querySelectorAll("button")).find((b) => b.textContent?.includes("Query"))!;
+    qBtn.click();
+    const diagReq = d.sent[d.sent.length - 1]!;
+    const htmlBefore = diag.el.innerHTML;
+    dScope.dispose();
+    diag.el.remove();
+    d.emit({ t: "diag", id: diagReq.id, truncated: true, heap_8bit: { free: 49152 }, arena: { req: 1024, actual: 1024 } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dAnn).toHaveLength(0);
+    expect(d.clock.count).toBe(0);
+    expect(diag.el.innerHTML).toBe(htmlBefore);
+
+    // 诊断请求排队被断线取消时撤掉 Loading 并显示重试
+    const d2 = harness();
+    const d2Scope = new Lifecycle();
+    const diag2 = mountB({ route: "diagnostics", supported: true, lang: "en", scope: d2Scope, announce: () => {}, store: d2.store, clock: d2.clock, transport: d2.transport, http: d2.http })!;
+    document.body.appendChild(diag2.el);
+    void d2.transport.requests.request({ t: "cmd", name: "save" }); // 占住普通槽
+    const qBtn2 = Array.from(diag2.el.querySelectorAll("button")).find((b) => b.textContent?.includes("Query"))!;
+    qBtn2.click();
+    d2.drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(diag2.el.textContent).toContain("Query cancelled");
+    expect(diag2.el.textContent).toContain("Retry");
+    d2Scope.dispose();
+    diag2.el.remove();
+});
+
+it("disables GGA gate and Bluetooth pairing switches on unsupported until next caps and coalesces GNSS cutoff", async () => {
+    const { store, clock, transport, http, sent, emit } = harness();
+    const bScope = new Lifecycle();
+    const bt = mountB({ route: "bluetooth", supported: true, lang: "en", scope: bScope, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(bt.el);
+    const pairInp = bt.el.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    pairInp.click();
+    emit({ t: "ack", id: sent[sent.length - 1]!.id, ok: false, err: "unsupported" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pairInp.disabled).toBe(true);
+    emit({ t: "caps", cellular: false, caps: FULL_CAPS });
+    expect(pairInp.disabled).toBe(false);
+    bScope.dispose();
+    bt.el.remove();
 
     const gScope = new Lifecycle();
     const gnss = mountB({ route: "gnss", supported: true, lang: "en", scope: gScope, announce: () => {}, store, clock, transport, http })!;

@@ -71,6 +71,7 @@ export const enB = {
     ntripPk: "Select mountpoint",
     ntripEm: "No mountpoints.",
     ntripTm: "Source table timed out (33 s).",
+    ntripDc: "Disconnected during fetch; retry after reconnect.",
     ntripSl: "Caster changed; save & fetch again.",
 
     btWl: "Whitelist",
@@ -109,4 +110,5 @@ export const enB = {
     diagTk: "Task stacks",
     diagTN: "Task",
     diagSk: "Stack",
+    diagCn: "Query cancelled; retry after reconnect.",
 } as const;
