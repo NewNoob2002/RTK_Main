@@ -55,5 +55,6 @@ if (process.argv[2] === "--copy-ui") {
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error("pack.py failed with status " + result.status);
     const bytes = statSync(join(repoRoot, gzip)).size;
-    if (bytes > 32768) throw new Error("Page exceeds the WV2-P3 budget of 32,768 B gzip");
+    // P4 起阶段门禁改为 ADR-0017 §8 硬上限；49,152 B 目标由各阶段报告按增量验收
+    if (bytes > 65536) throw new Error("Page exceeds the ADR-0017 hard cap of 65,536 B gzip");
 }

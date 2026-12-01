@@ -27,7 +27,7 @@ it("inlines the exact fixed entry assets and keeps the complete page within the 
     expect(html).toContain('<script src="app.js"></script>');
     expect(html).not.toMatch(/type="module"|crossorigin/);
     const gzip = readFileSync(new URL("index.html.gz", dist));
-    expect(gzip.length).toBeLessThanOrEqual(32768);
+    expect(gzip.length).toBeLessThanOrEqual(65536);
     const packed = gunzipSync(gzip).toString("utf8");
     expect(packed).toContain("<script>\n" + read("app.js").trim() + "\n</script>");
     expect(packed).toContain("<style>\n" + read("app.css").trim() + "\n</style>");
