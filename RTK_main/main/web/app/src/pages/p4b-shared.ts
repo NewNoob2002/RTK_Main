@@ -92,9 +92,9 @@ export function formatUptime(s: number | undefined): string {
 }
 
 /** Updates a list of text elements from corresponding optional values. */
-export function setTexts(els: readonly Element[], values: readonly (string | number | undefined)[]): void {
+export function setTexts(els: readonly Element[], values: readonly (string | number | undefined)[], missing = "--"): void {
     values.forEach((v, i) => {
-        const text = v === undefined || v === "" ? "--" : String(v);
+        const text = v === undefined || v === "" ? missing : String(v);
         if (els[i]!.textContent !== text) els[i]!.textContent = text;
     });
 }

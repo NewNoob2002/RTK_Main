@@ -1,14 +1,15 @@
 // 路由解析与页面生命周期独立于浏览器 Hash 事件。
 import { hasCap } from "./caps";
 import { Lifecycle } from "./lifecycle";
+import { hasTelemetry } from "./protocol";
 import type { Store } from "./store";
 
 const DEFAULT_ROUTE = "overview";
 const ROUTES = {
     overview: undefined,
     gnss: undefined,
-    satellites: "telemetry.sat",
-    position: "telemetry.pos",
+    satellites: undefined,
+    position: undefined,
     output: undefined,
     network: undefined,
     // 差分页：新固件按 corr.links 显示（含仅蓝牙手簿的机型），旧固件退回 net.enable。
@@ -90,6 +91,9 @@ export class Router<Extra extends string = never> {
 
     /** Checks whether a route's required capability is advertised. */
     private supported(route: Route): boolean {
+        if (route === "satellites" || route === "position") {
+            return hasTelemetry(this.store.get("hello")?.caps, route === "satellites" ? "sats" : "pos");
+        }
         const guard: undefined | string | readonly string[] = ROUTES[route];
         if (guard === undefined) return true;
         const caps = this.store.get("caps");

@@ -1,6 +1,6 @@
 // 会话、设备确认值与界面编辑状态分开管理。
 import { isCellularSetting, settingError } from "./caps";
-import type { Caps, Catalog, Hello, StatusGroups, Values } from "./protocol";
+import type { Caps, Catalog, Hello, Pos, Sats, StatusGroups, Values } from "./protocol";
 import { settingFor, type ClearBy, type SettingValue } from "../schema/settings";
 
 export type Conn = Readonly<{
@@ -27,6 +27,7 @@ interface Slices {
     caps: Caps;
     config: Values;
     status: StatusGroups;
+    telemetry: Readonly<{ sats?: Sats; pos?: Pos }>;
     pending: Entries<Pending>;
     drafts: Entries<Draft>;
     catalog: Catalog | undefined;
@@ -89,7 +90,7 @@ export class Store {
         const theme = this.readPreference("rtk.theme");
         const lang = this.readPreference("rtk.lang");
         this.state = {
-            conn: { state: "connecting" }, hello: undefined, caps: {}, config: {}, status: {},
+            conn: { state: "connecting" }, hello: undefined, caps: {}, config: {}, status: {}, telemetry: {},
             pending: {}, drafts: {}, catalog: undefined, table: undefined, op: "idle", factory: false,
             ui: { theme: isTheme(theme) ? theme : "system", lang: lang === "en" || lang === "zh" ? lang : defaultLanguage,
                 route: "overview", cards: {} },
@@ -139,7 +140,7 @@ export class Store {
         this.casterRevision++;
         this.gnssCapsVersion++;
         this.update({
-            hello, factory: hello.factory === true, status: {}, config: {}, pending: {},
+            hello, factory: hello.factory === true, status: {}, telemetry: {}, config: {}, pending: {},
             catalog: undefined, table: undefined, caps: this.gnssCaps,
             drafts: this.validateDrafts(this.gnssCaps, (key) =>
                 !isCellularSetting(key) && changedCap(previousGnssCaps, this.gnssCaps, key)),
@@ -151,7 +152,12 @@ export class Store {
     endSession(conn: Conn): void {
         this.catalogRequest = undefined;
         this.casterRevision++;
-        this.update({ conn, status: {}, pending: {}, factory: false, catalog: undefined, table: undefined });
+        this.update({ conn, status: {}, telemetry: {}, pending: {}, factory: false, catalog: undefined, table: undefined });
+    }
+
+    /** Replaces the corresponding stream snapshot without merging fields from old frames. */
+    applyTelemetry(frame: Sats | Pos): void {
+        this.update({ telemetry: { ...this.state.telemetry, [frame.t]: frame } });
     }
 
     /** Replaces one capability bucket and publishes the combined view. */

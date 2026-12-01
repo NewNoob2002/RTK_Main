@@ -1,20 +1,24 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 import { Lifecycle } from "../../src/core/lifecycle";
+import { HttpClient } from "../../src/core/http";
 import { Store } from "../../src/core/store";
+import { Transport } from "../../src/core/transport";
+import { ntripPage } from "../../src/pages/ntrip";
 import { overview } from "../../src/pages/overview";
-import { placeholder } from "../../src/pages/placeholder";
 import { shell } from "../../src/ui/shell";
 import { ManualClock } from "../fixtures/manual-clock";
 
 it("keeps route guards, focus, titles and subscription/listener counts correct across 50 real page mounts", () => {
     const store = new Store();
     const clock = new ManualClock();
+    const transport = new Transport("ws://test/ws", () => { throw new Error("unexpected socket"); }, clock, store);
+    const http = new HttpClient<Blob>(() => { throw new Error("unexpected HTTP request"); }, clock);
     const query = { matches: true, addListener: vi.fn(), removeListener: vi.fn() };
     const media = vi.spyOn(window, "matchMedia").mockReturnValue(query as unknown as MediaQueryList);
     const view = shell(store, clock, (route, supported, lang, scope, announce) => {
         if (route === "overview") return { el: overview(store, lang, scope), local: true };
-        return { el: placeholder(route, supported, store, lang, scope, announce), local: route === "system" };
+        return ntripPage({ route, supported, lang, scope, announce, store, clock, transport, http });
     });
     document.body.appendChild(view.el);
     /** Updates the hash and synchronously invokes the router port. */
