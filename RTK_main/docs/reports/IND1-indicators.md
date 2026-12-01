@@ -84,3 +84,27 @@
 
 3. 在空闲及有代表性的 GNSS/4G 负载下重复采样进栏、出栏、自检与持续导通保护。用 GPIO 边沿比较实测宽度、相邻起点和同步偏差，目标 ±10 ms。同时记录 `ind status` 的 `maxTimerLateUs`。它表示回调取得锁时相对约定截止时刻的最大迟到量，实际边沿以逻辑分析仪为准。
 4. 播放中执行正常关机、普通软件重启、OTA 重启，以及台架授权的 panic 验证。正常关机在开始阶段播放最长 300 ms 的提示，可随 Quiesce 提前结束。核对三脚在断电、软件复位或进入 panic 输出前回到安全态，并核对现有关机等待时序。E1 DevKit 执行同一组命令应为空操作，`ind status` 的三路均为 `absent`。
+
+## HIL 结果（2026-12-01，Architect 执行，用户现场观察）
+
+固件 `builds/IND1-hil/rtk_main.bin`（0x1afd80 B，分区余量 10%，CA 为测试 VPS CA），经 SoftAP `POST /ota` 升级，重启后回到蓝牙模式。用户现场听/看/触确认每一项。
+
+| # | 操作 | 现象（用户确认） | 控制台 |
+|---|---|---|---|
+| 0 | 上电 | 开机一短声 | `ind status` 空闲：led0 motor0 beep level=1，active=0 |
+| 1 | `ind test led 500` | LED 亮约 0.5 s | OK |
+| 2 | `ind test motor 2500` | 振动约 2 s（按上限截断） | OK；命令层截断，capHits 不增 |
+| 3 | `ind test beep 3500` | 鸣叫约 3 s（按上限截断） | OK |
+| 4 | `ind play fence-enter` | 100/100 声光振同步，30 s 自动停 | 运行中三路 on=1 |
+| 5 | `ind play fence-exit` | 500/500 声光振同步，30 s 自动停 | OK |
+| 6 | `ind play precision-lost` | 每 3 s 两短声、LED 常亮、无振动；`ind stop` 后全关 | stop 后三路安全电平 |
+| 7 | `ind play low-battery` | 立即一短声，之后每 30 s 一短声，无光无振 | OK |
+| 8 | `ind play shutdown` / `locate` | 一长声 / 声光振 200/200 ×3 | OK |
+| 9 | `ind custom led,beep 100 100 2 600 3000` | 每组两次光+声、组间 0.6 s，共 3 s，无振动 | OK |
+| 10 | `ind custom motor 5000 500 1 0 5600` | 马达在 2 s、4.1 s 各短暂停 100 ms | capHits=2（5 s 导通被上限切两次，符合设计） |
+| 10b | `ind custom motor 100 0 1 0 2500` | 马达不动 | `ERR invalid indicator pattern (6)` |
+| 11 | 播放 fence-enter 中 `sys reboot` | 输出立即全停无残留，重启后再次开机短声 | 重启后三路安全电平，active=0 |
+
+其它观测：最大定时器迟滞 `maxTimerLateUs` 57 µs（目标 ±10 ms）；测试结束 heap free 47,656 B、min 43,760 B、largest 43,008 B（internal_budget PASS）；link 栈 HWM 2,368 B，esp_timer 栈 HWM 2,576 B；4G `ready`，NTRIP 连接 conn0 open，测试期间出现一次 `QIRD cmd_error` 与一次 `app_retry`（fails=1，2 s 退避后恢复），与本卡无关，记录待 4G 稳定性跟踪。
+
+未验证：电源键真实关机路径（`kShutdown` 截短为 300 ms 后断电）；OTA 重启与 panic 路径下的安全关断（仅 `sys reboot` 实测，`esp_restart` 封装覆盖 OTA 重启路径，panic 仅主机/代码审查）；时序未用逻辑分析仪测量。
