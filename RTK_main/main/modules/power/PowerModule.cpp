@@ -732,6 +732,9 @@ struct PowerModule::ParticipantOps {
         static_cast<void>(stage);
         // 内置参与者表仅由 PowerModule 传入 this，恢复指针安全。
         auto *self = static_cast<PowerModule *>(userCtx);
+#if defined(ESP_PLATFORM)
+        indicator::quiesce();
+#endif
         const fw::Status safeStatus = board::setSafeOutputLevels(board::current());
         self->safeGpioEvaluated_ = true;
         self->safeGpioOk_ = fw::isOk(safeStatus);
@@ -1193,6 +1196,9 @@ void PowerModule::handleShutdownStageEntry(uint32_t nowMs, const PinLevels &pins
               static_cast<uint32_t>(out.stage), static_cast<uint32_t>(shutdownSm_.reason()));
     switch (out.stage) {
     case board::ShutdownStage::kAnnounce:
+#if defined(ESP_PLATFORM)
+        indicator::beginShutdown();
+#endif
         FW_LOGI(fw::TraceCat::kSys, "power off reason=%s usb=%u",
                 board::shutdownReasonName(shutdownSm_.reason()), pins.usbPresent ? 1U : 0U);
         linkFenceReached_ = false;

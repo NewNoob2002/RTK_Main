@@ -80,6 +80,11 @@ struct CellularPins {
     int pwrenGpio = -1;
 };
 
+struct IndicatorPins {
+    int gpio = -1;
+    bool activeHigh = false;
+};
+
 struct Profile {
     BoardId id = BoardId::kUnknown;
     const char *name = "unknown";
@@ -94,6 +99,9 @@ struct Profile {
     ChargerPins charger{};
     OledPins oled{};
     CellularPins cellular{};
+    IndicatorPins led{};
+    IndicatorPins motor{};
+    IndicatorPins beeper{};
     std::span<const SafeOutput> safeOutputs{};
     uint16_t features = 0U;
     std::string_view radioModel = "NONE";

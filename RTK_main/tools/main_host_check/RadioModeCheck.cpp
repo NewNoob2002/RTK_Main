@@ -49,15 +49,17 @@ consteval auto enabledNames(app::board::BootMode bootMode, RadioMode mode) noexc
 }
 
 static_assert(enabledNames(app::board::BootMode::kNormal, RadioMode::kBluetooth) ==
-              std::array<std::string_view, 10U>{"bt_link", "rtcm", "storage", "system", "power",
-                                                "oled", "gnss", "net", "debug"});
+              std::array<std::string_view, 11U>{"bt_link", "rtcm", "storage", "system", "indicator",
+                                                "power", "oled", "gnss", "net", "debug"});
 static_assert(enabledNames(app::board::BootMode::kNormal, RadioMode::kWifiConfig) ==
-              std::array<std::string_view, 10U>{"storage", "system", "power", "oled", "web", "gnss",
-                                                "net", "debug"});
+              std::array<std::string_view, 11U>{"storage", "system", "indicator", "power", "oled",
+                                                "web", "gnss", "net", "debug"});
 static_assert(enabledNames(app::board::BootMode::kChargeStandby, RadioMode::kBluetooth) ==
-              std::array<std::string_view, 10U>{"storage", "system", "power", "oled", "debug"});
+              std::array<std::string_view, 11U>{"storage", "system", "indicator", "power", "oled",
+                                                "debug"});
 static_assert(enabledNames(app::board::BootMode::kChargeStandby, RadioMode::kWifiConfig) ==
-              std::array<std::string_view, 10U>{"storage", "system", "power", "oled", "debug"});
+              std::array<std::string_view, 11U>{"storage", "system", "indicator", "power", "oled",
+                                                "debug"});
 static_assert(!app::moduleEnabled(RadioMode::kBluetooth, ModuleEnable::kWifiOnly));
 static_assert(app::moduleEnabled(RadioMode::kWifiConfig, ModuleEnable::kWifiOnly));
 static_assert(!app::moduleEnabled(app::board::BootMode::kChargeStandby, RadioMode::kBluetooth,

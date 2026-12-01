@@ -82,7 +82,8 @@ enum class ModuleKind : uint8_t {
     kWeb,
     kPower,
     kOled,
-    kNet
+    kNet,
+    kIndicator,
 };
 /** 执行器编号；链路与 GNSS IO 分别绑核运行。 */
 enum class ExecKind : uint8_t { kLink, kIo, kNet };
