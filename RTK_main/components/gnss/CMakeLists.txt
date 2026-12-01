@@ -65,6 +65,11 @@ target_compile_options(${_gnss_target} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor
     -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -Wcast-align -Wnull-dereference)
 
+# 实时数据路径：全局 -Os（FLASH1）下本组件保持 -O2。主机构建不受影响（仅 ESP-IDF 构建）。
+if(ESP_PLATFORM)
+    target_compile_options(${_gnss_target} PRIVATE -O2)
+endif()
+
 # 调试阶段告警即错误（cmake/strict_warnings.cmake，开关 CONFIG_RTK_STRICT_WARNINGS）
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/strict_warnings.cmake)
 rtk_strict_warnings(${_gnss_target})
