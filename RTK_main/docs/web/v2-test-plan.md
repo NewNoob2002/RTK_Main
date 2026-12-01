@@ -33,8 +33,9 @@ Mock 结果只证明前端逻辑；任何“设备行为”结论必须来自 HI
 ### 1.3 V1 回归资产
 
 - `web_mock.py --selftest` 继续通过，并新增场景断言。
-- `tools/web_mock/e2e_ota_ui.mjs` 是基于 V1 DOM id 的 FakeDOM 夹具，V2 换 DOM 后不可再用。P4 中由 Playwright
-  `tests/e2e/ota.spec.ts`（E-19…E-23）覆盖其全部断言后删除，删除提交中附断言对照表。
+- `tools/web_mock/e2e_ota_ui.mjs`（V1 FakeDOM 夹具）已在 P4 切换时删除；其断言由 Playwright
+  `tests/e2e/p4a-firmware.spec.ts`（E-19…E-23）与 `tests/unit/p4a-firmware.test.ts` 覆盖，对照表见
+  `docs/reports/WV2-P4a-firmware-system-factory.md`“V1 断言覆盖”节。
 
 ## 2 Mock 场景（扩展 `tools/web_mock/web_mock.py`：`--scenario <name>`，确定性，无随机）
 
@@ -128,7 +129,7 @@ P2 起由脚本检查：功能矩阵中每个 FM 至少出现在本表一次。
 | QG-11 | 对比度（token 表自动检查） | `npm run check:contrast` |
 | QG-12 | 键盘与焦点 | E-30 |
 | QG-13 | 30 min 稳定性 | §1.2 |
-| QG-14 | mock 自检通过；`e2e_ota_ui.mjs` 断言已被 Playwright 覆盖 | `web_mock.py --selftest`、§1.3 对照表 |
+| QG-14 | mock 自检通过；原 `e2e_ota_ui.mjs` 断言已被 Playwright 覆盖（P4a 报告对照表） | `web_mock.py --selftest`、§1.3 对照表 |
 | QG-15 | 固件构建通过、IRAM/DRAM 不变 | `idf.py build` + `size`，对比 P0b 基线 |
 | QG-16 | `tools/ci/run_gates.sh` | 全量 |
 | QG-17 | 冻结文件校验 | `sha256sum -c docs/frozen.sha256` |
