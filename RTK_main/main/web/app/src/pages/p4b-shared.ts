@@ -471,11 +471,9 @@ export function buildDraftForm(
         discBtn.update({ disabled: saving || dirtyCount === 0 });
         const showDirtyOnly = !saving && !lastReport && dirtyCount > 0;
         dirtyLabel.hidden = !showDirtyOnly;
-        if (showDirtyOnly) {
-            dirtyText.textContent = dirtyCount === 1
-                ? t(lang, "unsavedOne")
-                : dirtyCount + " " + t(lang, "unsavedMany");
-        }
+        dirtyText.textContent = showDirtyOnly
+            ? (dirtyCount === 1 ? t(lang, "unsavedOne") : dirtyCount + " " + t(lang, "unsavedMany"))
+            : "";
         const kind = saving ? "saving" : lastReport?.kind;
         statusView.el.hidden = !kind;
         if (kind) statusView.update(lastReport && !saving ? lastReport : { kind });

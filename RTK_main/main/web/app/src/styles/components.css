@@ -116,7 +116,9 @@
     cursor: pointer;
 }
 .card-toggle > .icon:last-child {
-    margin: 0 0 0 auto;
+    width: 15px;
+    height: 15px;
+    margin: 0 0 0 6px;
     color: var(--c-text-muted);
     transition: transform var(--motion-quick);
 }
@@ -195,27 +197,7 @@ fieldset:disabled [data-control=ready], .tab-list .button:disabled { opacity: va
 .field-body > :not(:first-child) { margin-left: var(--s-2); }
 .field-error { color: var(--c-danger); font-size: var(--text-caption); }
 .control[aria-invalid=true] { border-color: var(--c-danger); }
-.field-compact { display: block; position: relative; }
-.field-compact label {
-    position: absolute;
-    width: var(--line);
-    height: var(--line);
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-}
-.field-compact .control {
-    background: transparent;
-    color: transparent;
-    appearance: none;
-    -webkit-appearance: none;
-    width: var(--row-desktop);
-    min-height: var(--row-desktop);
-    padding: 0;
-    cursor: pointer;
-}
-.field-compact option { color: var(--c-text); background: var(--c-surface); }
-.field-compact > .icon { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; }
-.stepper { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-gap: var(--s-1); gap: var(--s-1); min-width: 0; }
+.stepper { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-gap: var(--s-1); min-width: 0; }
 .stepper input { width: 100%; text-align: center; font-variant-numeric: var(--font-numbers); }
 .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; }
 
@@ -661,7 +643,7 @@ fieldset:disabled .segmented[data-control=ready] :disabled + span { opacity: 1; 
     .card-body-flush { padding: 0; }
     .save-bar { padding: 12px 14px; }
     .button, .control, .toggle, .segmented span, .nav-link { min-height: var(--target-phone); }
-    .button, .button-icon, .field-compact .control { min-width: var(--target-phone); }
+    .button, .button-icon { min-width: var(--target-phone); }
     .toasts { bottom: calc(var(--target-phone) + var(--s-5)); }
     .table { overflow-x: visible; }
     .table table, .table tbody, .table tr { display: block; }

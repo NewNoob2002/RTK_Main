@@ -23,6 +23,7 @@ test.describe("HIL-1 regressions", () => {
         await page.waitForTimeout(1500);
         const catalogs = () => sent.filter((f) => f.includes('"gnss.catalog"')).length;
         expect(catalogs()).toBe(1);
+        await page.getByRole("tab", { name: "GGA gate" }).click();
         await page.getByRole("button", { name: "Increase" }).first().click();
         await expect.poll(() => sent.some((f) => f.includes("gga_gate.min_sats"))).toBe(true);
         await page.waitForTimeout(1500);

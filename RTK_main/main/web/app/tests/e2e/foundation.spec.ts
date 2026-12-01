@@ -10,16 +10,21 @@ async function open(page: Page, path = "/"): Promise<void> {
     await expect(page.locator("#connection")).toHaveAttribute("data-state", "online");
 }
 
-/** Picks a persistent theme from the native menu in the header. */
+/** Cycles the header theme button until the desired mode is active. */
 async function theme(page: Page, value: "light" | "dark" | "system"): Promise<void> {
-    await page.locator("header select").selectOption(value);
+    const btn = page.locator("header .header-theme");
+    for (let i = 0; i < 4; i++) {
+        if (await btn.getAttribute("data-theme-mode") === value) return;
+        await btn.click();
+    }
+    await expect(btn).toHaveAttribute("data-theme-mode", value);
 }
 
 /** Opens a page through the responsive controls and verifies the heading receives focus. */
 async function navigate(page: Page, path: string, width: number, label: string): Promise<void> {
-    let link = page.locator('.sidebar a[href="#/' + path + '"]');
-    if (width < 640) {
-        const direct = ["overview", "gnss", "output"].includes(path);
+    let link = page.locator('.sidebar nav a[href="#/' + path + '"]');
+    if (width < 768) {
+        const direct = ["overview", "gnss", "output", "ntrip"].includes(path);
         if (!direct) await page.getByRole("button", { name: "More", exact: true }).click();
         link = page.locator((direct ? ".bottom-tabs" : ".drawer") + ' a[href="#/' + path + '"]');
     }
@@ -37,7 +42,7 @@ async function noOverflow(page: Page): Promise<void> {
 
 const fixes = [
     ["normal", "FIXED", "primary", "check", /^[1-9]\d* mm$/],
-    ["nofix", "NO FIX", "danger", "dash", "--"],
+    ["nofix", "NO FIX", "danger", "dash", null],
     ["single", "SINGLE", "warn", "ring", "2.20 m"],
     ["float", "FLOAT", "info", "diamond", "180 mm"],
     ["fixed", "FIXED", "primary", "check", "12 mm"],
@@ -51,19 +56,20 @@ for (const [scenario, label, tone, shape, hacc] of fixes) {
             await expect(fix).toHaveText(label);
             await expect(fix).toHaveAttribute("data-tone", tone);
             await expect(fix).toHaveAttribute("data-shape", shape);
-            await expect(fix).toHaveCSS("color", {
+            await expect(fix).toHaveCSS("background-color", {
                 primary: "rgb(39, 119, 63)", danger: "rgb(184, 58, 58)",
-                warn: "rgb(154, 98, 18)", info: "rgb(47, 111, 168)",
+                warn: "rgb(138, 90, 18)", info: "rgb(47, 111, 168)",
             }[tone]);
             await expect(fix.locator(".badge-mark")).toBeVisible();
             const mark = fix.locator(".badge-mark");
             if (shape === "check") await expect(mark.locator("svg")).toBeVisible();
             else expect(await mark.evaluate((el) => getComputedStyle(el, "::before").content)).toBe('""');
             await expect(page.locator("#header-fix")).toHaveText(label);
-            await expect(page.locator("#hacc")).toHaveText(hacc);
+            if (hacc === null) await expect(page.locator("#hacc")).toBeHidden();
+            else await expect(page.locator("#hacc")).toHaveText(hacc);
             await expect(page.locator("#fix-validity")).toHaveText(label === "NO FIX" ? "No valid position" : "Valid position");
             for (const value of ["UM980", "running", "P2A0001", "Wi-Fi configuration", "8"]) {
-                await expect(page.getByText(value, { exact: true })).toBeVisible();
+                await expect(page.getByText(value, { exact: true }).first()).toBeVisible();
             }
         });
     });
@@ -71,32 +77,39 @@ for (const [scenario, label, tone, shape, hacc] of fixes) {
 
 test.describe("E-03 receiver failure", () => {
     test.use({ scenario: "gnss-fail" });
-    test("shows failure and missing readings without a fabricated fix", async ({ page, scenarioOrigin }) => {
+    test("shows failure and hides missing readings without a fabricated fix or placeholder", async ({ page, scenarioOrigin }) => {
         await open(page, scenarioOrigin);
         await expect(page.getByText("The GNSS module reported a failure.")).toBeVisible();
-        await expect(page.locator("#hacc")).toHaveText("--");
+        await expect(page.locator("#hacc")).toBeHidden();
         await expect(page.locator("#overview-fix .badge")).toHaveText("Unavailable");
+        await expect(page.locator(".solution-strip")).not.toContainText("--");
     });
 });
 
-base("E-26 theme choices persist and System tracks media changes", async ({ page }) => {
+base("E-26 theme choices persist, sidebar stays dark, and System tracks media changes", async ({ page }) => {
     await open(page);
     const root = page.locator("html");
     const bg = page.locator("body");
+    const side = page.locator(".sidebar");
     await expect(root).not.toHaveAttribute("data-theme", /./);
+    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
     await theme(page, "dark");
     await expect(root).toHaveAttribute("data-theme", "dark");
     await expect(bg).toHaveCSS("background-color", "rgb(17, 23, 20)");
+    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
     await page.reload();
     await expect(root).toHaveAttribute("data-theme", "dark");
     await theme(page, "light");
     await expect(bg).toHaveCSS("background-color", "rgb(245, 247, 246)");
+    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
     await theme(page, "system");
     await expect(root).not.toHaveAttribute("data-theme", /./);
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(bg).toHaveCSS("background-color", "rgb(17, 23, 20)");
+    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
     await page.emulateMedia({ colorScheme: "light" });
     await expect(bg).toHaveCSS("background-color", "rgb(245, 247, 246)");
+    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
 });
 
 base("E-26 storage-off keeps the portal and local controls usable", async ({ page }) => {
@@ -108,7 +121,7 @@ base("E-26 storage-off keeps the portal and local controls usable", async ({ pag
     await open(page, "/#/system");
     await theme(page, "dark");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await page.getByLabel("Language", { exact: true }).selectOption("zh");
+    await page.locator("main").getByLabel("Language", { exact: true }).selectOption("zh");
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.reload();
     await expect(page.locator("html")).not.toHaveAttribute("data-theme", /./);
@@ -123,9 +136,9 @@ base("E-27 360 px bilingual UI retains protocol readings and wraps long text", a
     });
     await open(page, "/#/system");
     await expect(page.getByRole("heading", { level: 1, name: "系统" })).toBeVisible();
-    await page.getByLabel("语言", { exact: true }).selectOption("en");
+    await page.locator("main").getByLabel("语言", { exact: true }).selectOption("en");
     await expect(page.getByRole("heading", { level: 1, name: "System" })).toBeVisible();
-    await page.getByLabel("Language", { exact: true }).selectOption("zh");
+    await page.locator("main").getByLabel("Language", { exact: true }).selectOption("zh");
     await page.reload();
     await expect(page.getByRole("heading", { level: 1, name: "系统" })).toBeVisible();
     await page.locator('.bottom-tabs a[href="#/overview"]').click();
@@ -144,10 +157,11 @@ base("E-27 360 px bilingual UI retains protocol readings and wraps long text", a
         });
     });
     await page.reload();
-    await expect(page.locator("#device-name")).toHaveText(name);
+    const wrappedName = page.locator('[data-card="device"]').getByText(name, { exact: true });
+    await expect(wrappedName).toBeVisible();
     await expect(page.locator("#header-fix")).toBeVisible();
     await expect(page.locator("#connection")).toHaveText("已连接");
-    const nameBox = await page.locator("#device-name").boundingBox();
+    const nameBox = await wrappedName.boundingBox();
     expect(nameBox!.height).toBeGreaterThan(32);
     await noOverflow(page);
 });
@@ -273,19 +287,19 @@ test.describe("E-33 offline", () => {
     test.use({ scenario: "disconnect", scenarioArgs: ["--scenario-delay-s", "1"] });
     test("clears readings and locks page controls after the real mock disconnects", async ({ page, scenarioOrigin }) => {
         await open(page, scenarioOrigin);
-        await expect(page.locator("#hacc")).not.toHaveText("--");
+        await expect(page.locator("#hacc")).toBeVisible();
         await expect(page.locator("#connection")).toHaveAttribute("data-state", "offline");
-        await expect(page.locator("#hacc")).toHaveText("--");
+        await expect(page.locator("#hacc")).toBeHidden();
         await expect(page.getByText("Device controls are read-only. Check", { exact: false })).toBeVisible();
         await navigate(page, "gnss", 1280, "GNSS");
         await expect(page.locator("main fieldset")).toHaveJSProperty("disabled", true);
-        await expect(page.locator("header select")).toBeEnabled();
+        await expect(page.locator("header .header-theme")).toBeEnabled();
     });
 });
 
 base("E-34 card layout survives navigation and reload and resets from System", async ({ page }) => {
     await open(page);
-    const toggle = page.getByRole("button", { name: "Positioning quality" });
+    const toggle = page.getByRole("button", { name: "Correction" });
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await navigate(page, "system", 1280, "System");
@@ -307,15 +321,17 @@ test.describe("responsive navigation with cellular capabilities", () => {
             await page.setViewportSize({ width, height });
             await open(page, scenarioOrigin);
             const routes = [["gnss", "GNSS"], ["output", "Data Output"], ["diagnostics", "Diagnostics"],
-                ["network", "Network"], ["ntrip", "NTRIP"], ["bluetooth", "Bluetooth"], ["firmware", "Firmware"],
+                ["network", "Network"], ["ntrip", "Correction"], ["bluetooth", "Bluetooth"], ["firmware", "Firmware"],
                 ["system", "System"]] as const;
             await noOverflow(page);
-            if (width < 640) {
-                const targets = await page.locator(".bottom-tabs .nav-link, header select, main .card-toggle")
+            if (width < 768) {
+                const tabs = page.locator(".bottom-tabs .nav-link");
+                await expect(tabs).toHaveCount(5);
+                const targets = await page.locator(".bottom-tabs .nav-link, main .card-toggle")
                     .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
                 expect(targets.every((target) => target >= 44)).toBe(true);
             }
-            if (width >= 640 && width < 1024) {
+            if (width >= 768 && width < 1024) {
                 await expect(page.locator('.sidebar a[href="#/gnss"]')).toHaveAttribute("title", "GNSS");
                 await expect(page.locator('.sidebar a[href="#/gnss"]')).toHaveAttribute("aria-label", "GNSS");
             }
@@ -332,4 +348,37 @@ test.describe("responsive navigation with cellular capabilities", () => {
             await navigate(page, "overview", width, "Overview");
         });
     }
+});
+
+test.describe("R1 alias and missing-field fidelity", () => {
+    test.use({ scenario: "fixed" });
+    test("supports #/correction alias and omits missing Overview fields without placeholders", async ({ page, scenarioOrigin }) => {
+        await page.routeWebSocket("**/ws", (ws) => {
+            const server = ws.connectToServer();
+            server.onMessage((raw) => {
+                if (typeof raw === "string") {
+                    const frame = JSON.parse(raw);
+                    if (frame.t === "status" && frame.gnss) {
+                        delete frame.gnss.sats;
+                        delete frame.gnss.hacc_mm;
+                        delete frame.gnss.hz;
+                        ws.send(JSON.stringify(frame));
+                        return;
+                    }
+                }
+                ws.send(raw);
+            });
+            ws.onMessage((msg) => server.send(msg));
+        });
+        await open(page, scenarioOrigin + "/#/overview");
+        await expect(page.locator("#overview-fix .badge")).toHaveText("FIXED");
+        await expect(page.locator("#hacc")).toBeHidden();
+        await expect(page.locator("#header-sats")).toBeHidden();
+        await expect(page.locator("#header-hacc")).toBeHidden();
+        await expect(page.locator(".solution-strip")).not.toContainText("--");
+        await expect(page.locator(".solution-strip")).not.toContainText("0");
+
+        await page.goto(scenarioOrigin + "/#/correction");
+        await expect(page.getByRole("heading", { level: 1, name: "Correction" })).toBeVisible();
+    });
 });

@@ -4,8 +4,8 @@ import { t } from "../i18n";
 import { select } from "./components/controls";
 
 /** Builds the Light, Dark and System theme picker. */
-export function themePicker(store: Store, lang: Language, compact = false) {
-    return select({ label: t(lang, "theme"), compact: compact ? { light: "sun", dark: "moon", system: "monitor" } : undefined,
+export function themePicker(store: Store, lang: Language) {
+    return select({ label: t(lang, "theme"),
         choices: [
             { value: "light", label: t(lang, "light") },
             { value: "dark", label: t(lang, "dark") },

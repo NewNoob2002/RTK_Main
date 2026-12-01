@@ -86,22 +86,18 @@ export function input(options: FieldContent & FieldState & {
     return { el, update, destroy: () => scope.dispose() };
 }
 
-/** Builds a native select with an optional compact icon trigger. */
+/** Builds a native select control. */
 export function select(options: FieldContent & FieldState & {
-    choices: readonly Choice[]; onChange: (value: string) => void; compact?: Readonly<Record<string, IconName>>;
+    choices: readonly Choice[]; onChange: (value: string) => void;
 }): Required<Component<HTMLDivElement, FieldState>> {
     const scope = new Lifecycle();
     const control = h("select", { attrs: { class: "control" } }, options.choices.map((choice) =>
         h("option", { text: choice.label, attrs: { value: choice.value, disabled: choice.disabled } })));
     const { el, showError } = field(control, options);
-    const icons = Object.entries(options.compact ?? {}).map(([value, name]) => ({ value, glyph: icon(name) }));
-    if (icons.length) el.classList.add("field-compact");
-    for (const { glyph } of icons) el.appendChild(glyph);
     listen(scope, control, "change", () => options.onChange(control.value));
     /** Synchronizes the selection and interaction state. */
     function update(state: FieldState): void {
         control.value = state.value;
-        for (const { value, glyph } of icons) glyph.style.display = value === state.value ? "" : "none";
         showError(state.error);
         controlState(el, state, [control]);
     }

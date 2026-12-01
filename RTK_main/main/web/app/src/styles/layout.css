@@ -100,7 +100,7 @@
     width: 100%;
     max-width: var(--content-width);
     min-width: 0;
-    padding: var(--s-4) var(--s-4) var(--s-5);
+    padding: var(--s-4) var(--s-4) calc(80px + env(safe-area-inset-bottom));
 }
 .content > .alert { margin-bottom: var(--s-4); }
 .page-outlet { min-width: 0; }
@@ -117,6 +117,13 @@
     font-variant-numeric: var(--font-numbers);
 }
 .page-head-end { margin-left: auto; }
+.page-head-fill {
+    flex: 1 1 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.page-head-fill > .page-head-end { margin-left: auto; }
 .device-controls { min-width: 0; border: 0; margin: 0; padding: 0; }
 .page-stack, .preferences {
     display: grid;
@@ -128,11 +135,12 @@
 .preferences .field { width: 100%; }
 .maintenance-link { justify-self: start; }
 
-/* 使用 sticky 底栏：滚动时贴底，整页截图时落在正文之后不遮挡内容。 */
+/* 移动端固定底栏，正文预留底部留白确保不遮挡内容。 */
 .mobile-navigation {
-    position: -webkit-sticky;
-    position: sticky;
+    position: fixed;
     bottom: 0;
+    left: 0;
+    right: 0;
     z-index: var(--z-sticky);
     background: var(--c-surface);
     border-top: var(--line) solid var(--c-border);
@@ -173,6 +181,7 @@
     flex-direction: column;
 }
 .solution-cell-fix { grid-column: 1 / -1; }
+.solution-cell > .badge { align-self: flex-start; }
 .solution-label {
     font-size: var(--text-caption);
     color: var(--c-text-muted);

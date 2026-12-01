@@ -39,8 +39,10 @@ it("keeps route guards, focus, titles and subscription/listener counts correct a
         go("ntrip");
         store.applyCaps({ "net.enable": [0, 1] }, true);
         expect(view.el.querySelector('nav a[href="#/ntrip"]')).not.toBeNull();
-        expect(document.activeElement?.textContent).toBe("NTRIP");
-        expect(document.title).toBe("NTRIP | SingularXYZ RTK");
+        expect(document.activeElement?.textContent).toBe("Correction");
+        expect(document.title).toBe("Correction | SingularXYZ RTK");
+        go("correction");
+        expect(document.activeElement?.textContent).toBe("Correction");
         expect(view.el.querySelector("fieldset")?.disabled).toBe(true);
         store.setConnection({ state: "online" });
         expect(view.el.querySelector("fieldset")?.disabled).toBe(false);
@@ -86,8 +88,10 @@ it("uses a dash for unavailable or inactive links and highlights cellular power 
     const store = new Store();
     const scope = new Lifecycle();
     const view = overview(store, "en", scope);
-    const links = Array.from(view.querySelectorAll<HTMLElement>('[data-card="corrections"] .badge'))
-        .filter((node) => !node.hidden).slice(0, 2);
+    const links = [
+        view.querySelector<HTMLElement>('[data-card="cellular"] .badge')!,
+        view.querySelector<HTMLElement>('[data-card="corrections"] .badge')!,
+    ];
     try {
         expect(links.map((link) => [link.textContent, link.dataset.shape])).toEqual([
             ["Unavailable", "dash"], ["Unavailable", "dash"],

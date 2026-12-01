@@ -43,7 +43,8 @@ export function outputPage(ctx: PageContext): ShellPage {
     const headerMeta = h("span", { attrs: { class: "page-meta", hidden: true } });
     const flashBtn = button({ label: t(lang, "outFl"), variant: "primary", onClick: () => { void saveFlash(); } });
     scope.add(flashBtn.destroy);
-    const headerExtra = h("div", { attrs: { class: "pb-a page-head-end" } }, [headerMeta, flashBtn.el]);
+    flashBtn.el.classList.add("page-head-end");
+    const headerExtra = h("div", { attrs: { class: "page-head-fill" } }, [headerMeta, flashBtn.el]);
 
     const flashMsg = alert({ title: "", tone: "primary" });
     flashMsg.el.hidden = true;

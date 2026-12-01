@@ -7,25 +7,9 @@ import { alert } from "../ui/components/feedback";
 import { h } from "../ui/dom";
 import { fixBadge, gateState, knownFix } from "../ui/receiver-status";
 import type { ShellPage } from "../ui/shell";
+import { formatKb, formatUptime, readoutList } from "./p4b-shared";
 
 export const OVERVIEW_CARDS = ["corrections", "cellular", "device"] as const;
-
-/** Builds a definition list whose rows can be shown or hidden as telemetry arrives. */
-function readouts(labels: readonly string[]) {
-    const values = labels.map(() => h("dd"));
-    const rows = labels.map((label, i) => h("div", {}, [h("dt", { text: label }), values[i]!]));
-    return { el: h("dl", { attrs: { class: "readouts" } }, rows), values, rows };
-}
-
-/** Converts receiver uptime into compact day/hour/minute units. */
-function formatUptime(value?: number): string {
-    if (value === undefined || value < 0) return "";
-    const days = Math.floor(value / 86400);
-    const hrs = Math.floor(value / 3600) % 24;
-    const min = Math.floor(value / 60) % 60;
-    const sec = value % 60;
-    return (days ? days + " d " : "") + hrs + " h " + min + " m " + sec + " s";
-}
 
 /** Formats horizontal accuracy per FM-12 thresholds, returning empty when missing. */
 function formatHacc(mm?: number): { num: string; unit: string } | undefined {
@@ -33,11 +17,6 @@ function formatHacc(mm?: number): { num: string; unit: string } | undefined {
     return mm >= 1000
         ? { num: (mm / 1000).toFixed(2), unit: " m" }
         : { num: String(mm), unit: " mm" };
-}
-
-/** Formats KB value for free heap display. */
-function formatKb(bytes?: number): string {
-    return typeof bytes === "number" && bytes >= 0 ? Math.round(bytes / 1024) + " KB" : "";
 }
 
 /** Sets a readout row's text and hides the row when the value is absent. */
@@ -99,7 +78,7 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
     failure.el.hidden = true;
 
     const corrMeta = h("span", { attrs: { class: "card-meta", hidden: true } });
-    const corrList = readouts([t(lang, "ntrip"), t(lang, "ntripM"), t(lang, "ggaGate"), t(lang, "minSatellites")]);
+    const corrList = readoutList(["4G NTRIP", t(lang, "ntripM"), t(lang, "ggaGate"), t(lang, "minSatellites")]);
     corrList.values[1]!.classList.add("pb-m");
     const ntripBadge = badge({ text: unavailable, shape: "dash" });
     const ggaBadge = badge({ text: unavailable, shape: "dash" });
@@ -108,7 +87,7 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
     const corrLink = h("a", { text: t(lang, "configureCorrection"), attrs: { class: "card-footer-link", href: "#/ntrip", hidden: true } });
 
     const cellMeta = h("span", { attrs: { class: "card-meta", hidden: true } });
-    const cellList = readouts([t(lang, "netPh"), "CSQ", "IP", "APN"]);
+    const cellList = readoutList([t(lang, "netPh"), "CSQ", "IP", "APN"]);
     cellList.values[2]!.classList.add("pb-m");
     const cellBadge = badge({ text: unavailable, shape: "dash" });
     const pendBadge = badge({ text: t(lang, "enablePending"), tone: "warn", shape: "ring" });
@@ -117,7 +96,7 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
     cellList.values[0]!.appendChild(pendBadge.el);
 
     const devMeta = h("span", { attrs: { class: "card-meta", hidden: true } });
-    const devList = readouts([
+    const devList = readoutList([
         t(lang, "firmware"), t(lang, "model"), t(lang, "moduleState"), t(lang, "receiverFirmware"),
         t(lang, "serial"), t(lang, "uptime"), t(lang, "freeHeap"), t(lang, "sysBluetooth"), t(lang, "mode"),
     ]);
@@ -224,10 +203,12 @@ export function overviewPage(store: Store, lang: Language, scope: Lifecycle): Sh
         setOptionalRow(devList.rows[3]!, devList.values[3]!, gnss?.fw);
         const serial = config["factory.sn"];
         setOptionalRow(devList.rows[4]!, devList.values[4]!, typeof serial === "string" ? serial : undefined);
-        setOptionalRow(devList.rows[5]!, devList.values[5]!, formatUptime(dev?.uptime_s));
-        const free = formatKb(dev?.heap_free);
-        const min = formatKb(dev?.heap_min);
-        setOptionalRow(devList.rows[6]!, devList.values[6]!, free ? (min ? free + " · min " + min : free) : undefined);
+        setOptionalRow(devList.rows[5]!, devList.values[5]!,
+            typeof dev?.uptime_s === "number" && dev.uptime_s >= 0 ? formatUptime(dev.uptime_s) : undefined);
+        const hasFree = typeof dev?.heap_free === "number" && dev.heap_free >= 0;
+        const hasMin = typeof dev?.heap_min === "number" && dev.heap_min >= 0;
+        setOptionalRow(devList.rows[6]!, devList.values[6]!,
+            hasFree ? (hasMin ? formatKb(dev!.heap_free) + " · min " + formatKb(dev!.heap_min) : formatKb(dev!.heap_free)) : undefined);
         setOptionalRow(devList.rows[7]!, devList.values[7]!, hello?.bt_name);
         setOptionalRow(devList.rows[8]!, devList.values[8]!, t(lang, "wifiMode"));
     }
