@@ -151,7 +151,9 @@ test.describe("E-07/E-08/E-09/E-10/E-11 Data Output", () => {
 
         await openRoute(page, scenarioOrigin, "output");
         await expect(page.getByText("Ignored outputs: 2")).toBeVisible();
+        await page.getByRole("tab", { name: /^RTCM/ }).click();
         await expect(page.getByText("RTCM applies in Base mode only.")).toBeVisible();
+        await page.getByRole("tab", { name: /^NMEA/ }).click();
 
         const ggaSelect = page.getByLabel("GGA", { exact: true });
         await expect(ggaSelect.locator('option[value="0"]')).toHaveCount(0);
@@ -165,7 +167,7 @@ test.describe("E-07/E-08/E-09/E-10/E-11 Data Output", () => {
             await peer.getByLabel("GGA", { exact: true }).selectOption("2");
             await expect(peer.locator(".toast").last()).toContainText("Saved");
             await expect(ggaSelect).toHaveValue("2", { timeout: 5000 });
-            await expect(page.locator("tr", { hasText: "GGA" }).locator("td").nth(2)).toContainText("2 s");
+            await expect(page.locator("tr", { hasText: "GGA" }).locator("td").nth(3)).toContainText("2 s");
         } finally {
             await peer.close();
         }
@@ -197,6 +199,7 @@ test.describe("E-07/E-08/E-09/E-10/E-11 Data Output", () => {
         failSecondOut = false;
 
         // E-10 GGA Gate 开关与阈值
+        await page.getByRole("tab", { name: "GGA gate" }).click();
         const gateSw = page.getByRole("switch", { name: "Enable GGA gate" });
         await gateSw.click({ force: true });
         await expect(gateSw).toHaveAttribute("aria-checked", "true");
@@ -265,9 +268,9 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
 
         // 关掉 4G 验证 mock enable_pending 由 true 变为 false
         await page.getByRole("switch", { name: "Enable 4G" }).click({ force: true });
-        await expect(page.getByText("Unsaved changes")).toBeVisible();
+        await expect(page.getByText(/1 unsaved change/i)).toBeVisible();
         await page.getByRole("button", { name: "Save" }).click();
-        await expect(page.getByText("Saved").first()).toBeVisible();
+        await expect(page.getByText("Saved", { exact: true }).first()).toBeVisible();
         await expect(page.getByText("Enable pending")).toBeHidden({ timeout: 3000 });
 
         // 同时改 APN 和打开 net.enable=1 验证最后发送且 enable_pending 回到 true
@@ -312,13 +315,13 @@ test.describe("E-13/E-14 NTRIP form, write-only password, source table success a
         await expect(picker).toBeVisible();
         await picker.selectOption("Office");
         await expect(page.getByLabel("Mountpoint", { exact: true })).toHaveValue("Office");
-        await expect(page.getByText("Unsaved changes")).toBeVisible();
+        await expect(page.getByText(/1 unsaved change/i)).toBeVisible();
 
         // 密码只写不回显且不入 localStorage
         const pwd = page.getByLabel("Password");
         await pwd.fill("secret42");
         await page.getByRole("button", { name: "Save" }).click();
-        await expect(page.getByText("Saved").first()).toBeVisible();
+        await expect(page.getByText("Saved", { exact: true }).first()).toBeVisible();
         await expect(pwd).toHaveValue("");
         await expect(pwd).toHaveAttribute("placeholder", "Password set");
         const lsDump = await page.evaluate(() => JSON.stringify(window.localStorage));
@@ -366,7 +369,7 @@ test.describe("E-14 NTRIP source table loading across navigation and 33s timeout
         await page.locator('nav a[href="#/gnss"]').first().click();
         await expect(page.getByRole("heading", { level: 1, name: "GNSS" })).toBeVisible();
         await page.locator('nav a[href="#/ntrip"]').first().click();
-        await expect(page.getByRole("heading", { level: 1, name: "NTRIP" })).toBeVisible();
+        await expect(page.getByRole("heading", { level: 1, name: "Correction" })).toBeVisible();
         await expect(page.getByRole("button", { name: "Fetch mountpoints" })).toBeDisabled();
         await expect(page.getByText("Loading").first()).toBeVisible();
         await expect(page.getByText("Source table timed out (33 s).").first()).toBeVisible({ timeout: 37_000 });
@@ -509,12 +512,18 @@ test.describe("P4b visual screenshots", () => {
             for (const appearance of themes) {
                 for (const route of pages) {
                     await openRoute(page, scenarioOrigin, route);
-                    await page.locator("header select").selectOption(appearance);
+                    await page.evaluate((value) => localStorage.setItem("rtk.theme", value), appearance);
+                    await page.reload();
+                    await expect(page.locator("#connection")).toHaveAttribute("data-state", "online");
+                    await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
                     if (route === "output") {
                         await expect(page.getByRole("table", { name: "Message outputs" })).toBeVisible();
                     }
                     const scrollW = await page.evaluate(() => document.documentElement.scrollWidth);
                     expect(scrollW).toBeLessThanOrEqual(width);
+                    if (width < 768) {
+                        await page.addStyleTag({ content: ".mobile-navigation{position:static}.content{padding-bottom:var(--s-5)}" });
+                    }
                     await page.screenshot({
                         path: resolve(screensDir, `${route}-${width}x${height}-${appearance}.png`),
                         fullPage: true,

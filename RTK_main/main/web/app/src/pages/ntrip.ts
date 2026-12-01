@@ -1,25 +1,63 @@
-// NTRIP 页面：状态、五态配置表单与跨页共享的 33 s 独立源表六态查询（FM-52、FM-58–67）。
+// Correction 页面（原 NTRIP 页）：头部差分模式分段控件、链路卡、NTRIP 表单+底部保存条与实时状态卡。
 import type { Lifecycle } from "../core/lifecycle";
 import { t } from "../i18n";
 import {
     capOptions, casterDirty, configBool, configString, getTableController, isFormSaving, subscribeFormSave,
 } from "../services/config-service";
-import { button, select } from "../ui/components/controls";
-import { emptyState, errorState, loadingState } from "../ui/components/display";
+import { button, segmentedControl, select } from "../ui/components/controls";
+import { badge, emptyState, errorState, loadingState, statusDot, type Tone } from "../ui/components/display";
 import { h } from "../ui/dom";
+import { icon, type IconName } from "../ui/icons";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
-    actions, addCard, buildDraftForm, createPageHost, errorText, headerBadge, muted, readoutList, setTexts, stack,
-    stateBadge, swapPanel, watch,
+    addCard, buildDraftForm, createPageHost, errorText, muted, readoutList, stack, swapPanel, watch,
 } from "./p4b-shared";
 
 const NTRIP_KEYS = [
     "ntrip.enable", "ntrip.host", "ntrip.port", "ntrip.mount",
-    "ntrip.user", "ntrip.pass", "ntrip.gga_interval", "rtcm.source",
+    "ntrip.user", "ntrip.pass", "ntrip.gga_interval",
 ] as const;
 
-/** Mounts the NTRIP configuration and source-table query page. */
+/** Maps a protocol rtcm.source value to its localized label. */
+function sourceLabel(lang: PageContext["lang"], value: string): string {
+    if (value === "auto") return t(lang, "ntripAuto");
+    if (value === "phone") return t(lang, "ntripPhone");
+    if (value === "ntrip") return t(lang, "ntripNtrip");
+    return value;
+}
+
+/** Builds a correction link status card with icon chip, pill and optional meta. */
+function linkCard(glyph: IconName, title: string, via: string) {
+    const pill = badge({ text: "", shape: "dot" });
+    const meta = h("span", { attrs: { class: "link-meta" } });
+    const el = h("div", { attrs: { class: "link-card" } }, [
+        h("div", { attrs: { class: "link-card-head" } }, [
+            h("span", { attrs: { class: "link-icon" } }, [icon(glyph)]),
+            h("div", {}, [
+                h("span", { text: title, attrs: { class: "link-title" } }),
+                h("span", { text: via, attrs: { class: "link-via" } }),
+            ]),
+        ]),
+        h("div", { attrs: { class: "link-card-foot" } }, [pill.el, meta]),
+    ]);
+    return {
+        el,
+        update(state: { text: string; tone: Tone; active?: boolean; meta?: string }): void {
+            el.dataset.active = state.active ? "true" : "false";
+            el.dataset.tone = state.tone;
+            pill.update({
+                text: state.text,
+                tone: state.tone,
+                shape: state.tone === "primary" ? "check" : state.tone === "warn" ? "ring" : "dash",
+            });
+            const m = state.meta ?? "";
+            if (meta.textContent !== m) meta.textContent = m;
+        },
+    };
+}
+
+/** Mounts the Correction source configuration and source-table query page. */
 export function ntripPage(ctx: PageContext): ShellPage {
     const { lang, supported, scope, store, transport } = ctx;
     if (!supported) {
@@ -30,23 +68,21 @@ export function ntripPage(ctx: PageContext): ShellPage {
 
     const host = createPageHost(ctx);
     const tableCtrl = getTableController(store);
-    const linkBadge = headerBadge();
-    const statusList = readoutList([t(lang, "ntrip"), t(lang, "netPh")]);
-    addCard(ctx, host.controls, "t-st", t(lang, "ntrip"), "download", statusList.el, { status: linkBadge.el });
 
-    const form = buildDraftForm(ctx, host, [
-        ["ntrip.enable", t(lang, "ntripOn"), "switch", { full: true }],
-        ["ntrip.host", t(lang, "ntripH"), "text"],
-        ["ntrip.port", t(lang, "ntripP"), "number"],
-        ["ntrip.mount", t(lang, "ntripM"), "text"],
-        ["ntrip.user", t(lang, "netUsr"), "text"],
-        ["ntrip.pass", t(lang, "netPwd"), "password"],
-        ["ntrip.gga_interval", t(lang, "ntripG"), "number", { unit: "s", hint: "0–60 s" }],
-        ["rtcm.source", t(lang, "ntripR"), "select", {
-            choices: (caps) => capOptions(caps, "rtcm.source").map((v) => ({ value: v, label: v })),
-        }],
-    ], { enableLastKey: "ntrip.enable" });
-    addCard(ctx, host.controls, "t-fg", t(lang, "configuration"), "settings", form.el);
+    // 标题右侧分段控件绑定 rtcm.source，沿用现有 set 流程与 ACK/回滚。
+    const sourceBox = h("div", { attrs: { class: "page-head-end" } });
+    let srcScope: Lifecycle | undefined;
+    let srcSig = "";
+    let srcCtl: ReturnType<typeof segmentedControl> | undefined;
+    let srcUnsup = false;
+    scope.add(() => srcScope?.dispose());
+
+    const cellLink = linkCard("signal", t(lang, "ntripNtrip"), t(lang, "ntripCell"));
+    const btLink = linkCard("bluetooth", t(lang, "ntripPhone"), t(lang, "ntripBt"));
+    const linkGrid = h("section", { attrs: { class: "link-grid", "aria-label": t(lang, "ntrip") } }, [
+        cellLink.el, btLink.el,
+    ]);
+    host.controls.appendChild(linkGrid);
 
     let tblScope: Lifecycle | undefined;
     let tblSig = "";
@@ -58,8 +94,31 @@ export function ntripPage(ctx: PageContext): ShellPage {
     const tblBody = stack([]);
     // 前提提示只在无法获取时显示；4G 就绪且已保存主机时不再提示（HIL 2026-12-01）
     const fetchHint = muted(t(lang, "ntripFH"));
-    addCard(ctx, host.controls, "t-tb", t(lang, "ntripT"), "download",
-        stack([actions([fetchBtn.el]), fetchHint, tblBody]));
+    const mountExtra = stack([fetchHint, tblBody]);
+
+    const form = buildDraftForm(ctx, host, [
+        ["ntrip.enable", t(lang, "ntripOn"), "switch", { full: true }],
+        ["ntrip.host", t(lang, "ntripH"), "text", { full: true }],
+        ["ntrip.port", t(lang, "ntripP"), "number"],
+        ["ntrip.gga_interval", t(lang, "ntripG"), "number", { unit: "s", hint: "0–60 s" }],
+        ["ntrip.mount", t(lang, "ntripM"), "text", { full: true, inlineAction: fetchBtn.el, after: mountExtra }],
+        ["ntrip.user", t(lang, "netUsr"), "text"],
+        ["ntrip.pass", t(lang, "netPwd"), "password"],
+    ], { enableLastKey: "ntrip.enable" });
+
+    const liveStatus = statusDot({ text: t(lang, "ntripUnk"), tone: "neutral" });
+    const liveList = readoutList([
+        t(lang, "ntripNtrip"), t(lang, "netPh"), t(lang, "ntripM"),
+        t(lang, "ntripR"), t(lang, "ntripG"), "IP",
+    ]);
+    liveList.values[2]!.classList.add("pb-m");
+    liveList.values[5]!.classList.add("pb-m");
+
+    const split = h("div", { attrs: { class: "pb-split" } });
+    addCard(ctx, split, "t-fg", t(lang, "ntripClient"), "radio-tower", form.el,
+        { meta: t(lang, "ntripOver4g"), flush: true });
+    addCard(ctx, split, "t-st", t(lang, "ntripLive"), "activity", liveList.el, { status: liveStatus.el });
+    host.controls.appendChild(split);
 
     const canFetch = () => {
         if (tableCtrl.loading || isFormSaving(store, NTRIP_KEYS) || store.get("conn").state !== "online" || casterDirty(store)) {
@@ -128,18 +187,87 @@ export function ntripPage(ctx: PageContext): ShellPage {
         tblScope = swapPanel(tblBody, tblScope, panel, host.alive);
     }
 
-    /** Synchronizes NTRIP status and shared source-table view. */
+    /** Updates an optional live readout row, hiding it if empty. */
+    function setLiveRow(index: number, value: string | undefined): void {
+        const empty = !value;
+        liveList.rows[index]!.hidden = empty;
+        if (!empty && liveList.values[index]!.textContent !== value) liveList.values[index]!.textContent = value;
+    }
+
+    /** Synchronizes header source selector, link cards, Live card and source-table view. */
     function sync(): void {
         if (!host.alive()) return;
+        const caps = store.get("caps");
+        const cfg = store.get("config");
         const cell = store.get("status").cellular;
-        linkBadge.update(stateBadge(lang, cell?.ntrip, "streaming"));
-        setTexts(statusList.values, [cell?.ntrip, cell?.phase]);
+        const pending = store.get("pending");
+        const locked = store.get("conn").state !== "online" || store.get("op") !== "idle";
+
+        const sources = capOptions(caps, "rtcm.source");
+        const sig = sources.join(",");
+        if (sig !== srcSig) {
+            srcSig = sig;
+            if (!sources.length) {
+                srcScope?.dispose();
+                srcScope = undefined;
+                srcCtl = undefined;
+                sourceBox.textContent = "";
+            } else {
+                srcCtl = segmentedControl({
+                    label: t(lang, "ntripR"),
+                    value: configString(store.displayValue("rtcm.source")) ?? "",
+                    choices: sources.map((v) => ({ value: v, label: sourceLabel(lang, v) })),
+                    onChange: (v) => {
+                        void host.setKey("rtcm.source", t(lang, "ntripR"), v, () => { srcUnsup = true; sync(); })
+                            .then(() => { if (host.alive()) sync(); });
+                    },
+                });
+                srcScope = swapPanel(sourceBox, srcScope, srcCtl, host.alive);
+            }
+        }
+        srcCtl?.update({
+            value: configString(store.displayValue("rtcm.source")) ?? "",
+            pending: Boolean(pending["rtcm.source"]),
+            disabled: locked || srcUnsup,
+        });
+
+        const ntripVal = cell?.ntrip;
+        const ntripTone: Tone = !ntripVal || ntripVal === "off" || ntripVal === "idle" ? "neutral"
+            : ntripVal === "streaming" ? "primary"
+                : ntripVal === "error" || ntripVal === "failed" || ntripVal === "power-fault" ? "danger" : "warn";
+        cellLink.update({
+            text: !ntripVal ? t(lang, "ntripUnk") : ntripVal === "streaming" ? t(lang, "ntripAct") :
+                ntripVal === "idle" ? t(lang, "ntripStb") : ntripVal,
+            tone: ntripTone,
+            active: ntripVal === "streaming",
+            meta: cell?.phase,
+        });
+
+        const curSrc = configString(cfg["rtcm.source"]);
+        btLink.update({
+            text: curSrc === "phone" ? t(lang, "ntripAct") : curSrc === "auto" ? t(lang, "ntripStb") :
+                curSrc === "ntrip" ? t(lang, "outOff") : t(lang, "ntripUnk"),
+            tone: curSrc === "phone" ? "primary" : "neutral",
+            active: curSrc === "phone",
+        });
+
+        liveStatus.update({ text: ntripVal || t(lang, "ntripUnk"), tone: ntripTone });
+        setLiveRow(0, ntripVal || t(lang, "ntripUnk"));
+        setLiveRow(1, cell?.phase || t(lang, "ntripUnk"));
+        setLiveRow(2, configString(cfg["ntrip.mount"]) || undefined);
+        setLiveRow(3, curSrc ? sourceLabel(lang, curSrc) : undefined);
+        const ggaInt = configString(cfg["ntrip.gga_interval"]);
+        setLiveRow(4, ggaInt ? ggaInt + " s" : undefined);
+        setLiveRow(5, cell?.ip || undefined);
+
         renderTable();
     }
 
     scope.add(tableCtrl.subscribe(renderTable));
     scope.add(subscribeFormSave(store, renderTable));
-    watch(ctx, ["status", "config", "drafts", "conn", "caps"], sync);
+    scope.add(store.subscribe("caps", () => { srcUnsup = false; sync(); }));
+    scope.add(store.subscribe("op", sync));
+    watch(ctx, ["status", "config", "drafts", "pending", "conn"], sync);
     sync();
-    return host.finish();
+    return host.finish(sourceBox);
 }

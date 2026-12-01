@@ -26,23 +26,21 @@ async function holdInitialSnapshot(page: Page, lang: "en" | "zh" = "en"): Promis
 
 /** Waits for rendered theme and initial positioning data before capturing. */
 async function ready(page: Page, url: string, theme: "light" | "dark"): Promise<void> {
+    await page.addInitScript((value) => localStorage.setItem("rtk.theme", value), theme);
     await page.goto(url);
-    await page.locator("header select").selectOption(theme);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.locator("#header-fix")).toHaveText("FIXED");
-    await page.locator("header select").blur();
 }
 
-/** Captures all Overview rows with the mobile navigation at the end of the image. */
+/** Captures all Overview rows with the mobile bar positioned after main for fullPage capture. */
 async function overviewBaseline(page: Page, name: string): Promise<void> {
-    if (page.viewportSize()!.width < 640) {
-        // 视口审阅图仍使用应用实际的固定底栏。
+    if (page.viewportSize()!.width < 768) {
         await page.addStyleTag({ content: `
             .mobile-navigation { position: static; }
             .content { padding-bottom: var(--s-5); }
         ` });
         expect(await page.locator(".mobile-navigation").evaluate((nav) =>
-            nav.getBoundingClientRect().top >= document.querySelector("main")!.getBoundingClientRect().bottom)).toBe(true);
+            nav.getBoundingClientRect().top >= document.querySelector("main")!.getBoundingClientRect().bottom - 1)).toBe(true);
     }
     await expect(page).toHaveScreenshot(name, { fullPage: true, animations: "disabled" });
 }

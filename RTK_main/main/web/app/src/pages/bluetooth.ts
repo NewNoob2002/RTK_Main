@@ -44,7 +44,9 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
     });
 
     const fullNote = muted(t(lang, "btFull"), true);
-    const addBox = stack([h("div", { attrs: { class: "pb-i" } }, [macFld.el, addBtn.el]), fullNote]);
+    const addBox = h("div", { attrs: { class: "pb-s pb-form-pad" } }, [
+        h("div", { attrs: { class: "pb-i" } }, [macFld.el, addBtn.el]), fullNote,
+    ]);
 
     let pairUnsupErr = false;
     const pairSw = toggleSwitch({ label: t(lang, "btPrOn"), checked: false, onChange: (c) => {
@@ -56,7 +58,8 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
     scope.add(pairSw.destroy);
     const pairUnsup = muted(t(lang, "notSupported"), true);
 
-    addCard(ctx, host.controls, "b-wl", t(lang, "btWl"), "bluetooth", stack([listWrap, addBox]), { status: countBadge.el });
+    addCard(ctx, host.controls, "b-wl", t(lang, "btWl"), "bluetooth", h("div", {}, [listWrap, addBox]),
+        { status: countBadge.el, flush: true });
     addCard(ctx, host.controls, "b-pr", t(lang, "btPr"), "bluetooth", stack([pairSw.el, pairUnsup]));
 
     /** Validates capacity, format and duplicates before sending bt.wl.add. */
@@ -92,7 +95,7 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
             listScope?.dispose();
             listScope = new Lifecycle();
             listWrap.textContent = "";
-            if (!wl) listWrap.appendChild(muted(t(lang, "unavailable")));
+            if (!wl) listWrap.appendChild(h("div", { attrs: { class: "pb-form-pad" } }, [muted(t(lang, "unavailable"))]));
             else {
                 const rows = wl.map((mac) => {
                     const rm = button({ label: t(lang, "btRm"), variant: "danger", pending: delPending, disabled: !canDel,

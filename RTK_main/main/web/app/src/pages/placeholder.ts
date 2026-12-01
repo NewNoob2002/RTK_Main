@@ -1,4 +1,4 @@
-// P4 页面占位，系统页只提供浏览器本地偏好。
+// P5 页面占位，系统页只提供浏览器本地偏好。
 import type { Lifecycle } from "../core/lifecycle";
 import type { Route } from "../core/router";
 import type { Language, Store } from "../core/store";
@@ -9,17 +9,11 @@ import { h } from "../ui/dom";
 import { languagePicker, themePicker } from "../ui/preferences";
 import { OVERVIEW_CARDS } from "./overview";
 
-const HELP = {
-    gnss: "gnssHelp", satellites: "satellitesHelp", position: "positionHelp", output: "outputHelp", network: "networkHelp",
-    ntrip: "ntripHelp", bluetooth: "bluetoothHelp", diagnostics: "diagnosticsHelp", firmware: "firmwareHelp",
-    system: "systemHelp", "system/factory": "factoryHelp",
-} as const;
-
 /** Mounts a placeholder or the shared unsupported view with no device requests. */
 export function placeholder(route: Exclude<Route, "overview">, supported: boolean, store: Store, lang: Language,
     scope: Lifecycle, announce: (result: string) => void): HTMLElement {
     const empty = emptyState({ lang, title: t(lang, supported ? "comingSoon" : "unsupported"),
-        description: t(lang, supported ? HELP[route] : "unsupportedHelp") });
+        description: t(lang, supported ? "comingSoon" : "unsupportedHelp") });
     const el = h("div", { attrs: { class: "page-stack" } }, [empty.el]);
     if (!supported || route !== "system") return el;
 

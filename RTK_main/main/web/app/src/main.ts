@@ -6,10 +6,11 @@ import type { Route } from "./core/router";
 import { socketUrl, Transport, type OpenSocket } from "./core/transport";
 import { preferredLanguage } from "./i18n";
 import { gallery, galleryTitle } from "./pages/gallery";
-import { overview } from "./pages/overview";
+import { overviewPage } from "./pages/overview";
 import { placeholder } from "./pages/placeholder";
 import { mountA } from "./pages/routes-a";
 import { mountB } from "./pages/routes-b";
+import { requestMessage } from "./pages/system";
 import { shell } from "./ui/shell";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -45,13 +46,16 @@ const http = new HttpClient<Blob>(() => new XMLHttpRequest(), clock);
 const extra = import.meta.env.DEV ? { path: "dev/components", title: galleryTitle } as const : undefined;
 const view = shell(store, clock, (route, supported, lang, scope, announce) => {
     if (import.meta.env.DEV && route === extra?.path) return gallery(store, lang, scope, clock);
-    if (route === "overview") return { el: overview(store, lang, scope), local: true };
+    if (route === "overview") return overviewPage(store, lang, scope);
     const ctx = { route: route as Route, supported, lang, scope, announce, store, clock, transport, http };
     const page = mountA(ctx) ?? mountB(ctx);
     if (page) return page;
     return { el: placeholder(route as Exclude<Route, "overview">, supported, store, lang, scope, announce),
         local: route === "system" };
-}, extra);
+}, extra, async () => {
+    const reply = await transport.requests.request({ t: "cmd", name: "exit" });
+    return requestMessage(store.get("ui").lang, reply);
+});
 document.body.appendChild(view.el);
 view.start();
 void http.getOtaInfo();

@@ -1,4 +1,4 @@
-// 只读状态、可记忆卡片和响应式表格。
+// 只读状态、状态点文本、可记忆卡片和响应式表格。
 import { Lifecycle } from "../../core/lifecycle";
 import type { Language, Store } from "../../core/store";
 import { t } from "../../i18n";
@@ -26,20 +26,42 @@ export function badge(state: BadgeState): Required<Pick<Component<HTMLSpanElemen
     return { el, update };
 }
 
+export interface StatusDotState { text: string; tone?: Tone; }
+
+/** Shows a compact inline status dot paired with localized or protocol text. */
+export function statusDot(state: StatusDotState):
+    Required<Pick<Component<HTMLSpanElement, StatusDotState>, "el" | "update">> {
+    const dot = h("span", { attrs: { class: "status-dot", "aria-hidden": "true" } });
+    const label = h("span");
+    const el = h("span", { attrs: { class: "status-inline" } }, [dot, label]);
+    /** Updates both semantic tone and label text in place. */
+    function update(next: StatusDotState): void {
+        el.dataset.tone = next.tone ?? "neutral";
+        if (label.textContent !== next.text) label.textContent = next.text;
+    }
+    update(state);
+    return { el, update };
+}
+
 export interface CardMemory { store: Store; id: string; defaultOpen?: boolean; }
 
 /** Builds a static or collapsible card and optionally persists its open state. */
 export function card(options: {
-    title: string; body: Node; icon?: IconName; actions?: Node; status?: Node; memory?: CardMemory;
+    title: string; body: Node; icon?: IconName; meta?: string | Node; actions?: Node; status?: Node;
+    footer?: Node; flush?: boolean; memory?: CardMemory;
 }): Component<HTMLElement> {
     const scope = new Lifecycle();
     const { memory } = options;
     const headingId = controlId();
-    const body = h("div", { attrs: { class: "card-body", id: controlId() } }, [options.body]);
+    const body = h("div", { attrs: { class: options.flush ? "card-body card-body-flush" : "card-body", id: controlId() } }, [options.body]);
     const title = [options.icon && icon(options.icon), h("span", { text: options.title })];
     const el = h("section", { attrs: { class: "card", "aria-labelledby": headingId, "data-card": memory?.id } });
     const heading = h("h2", { attrs: { id: headingId } });
-    const header = h("div", { attrs: { class: "card-header" } }, [heading, options.status, options.actions]);
+    const metaNode = typeof options.meta === "string"
+        ? h("span", { text: options.meta, attrs: { class: "card-meta" } })
+        : options.meta;
+    const header = h("div", { attrs: { class: "card-header" } }, [heading, metaNode, options.status, options.actions]);
+    const footerEl = options.footer instanceof HTMLElement ? options.footer : undefined;
     if (memory) {
         const toggle = h("button", { attrs: {
             type: "button", class: "card-toggle", "aria-controls": body.id,
@@ -50,6 +72,7 @@ export function card(options: {
             if (!memory) return;
             const open = memory.store.cardOpen(memory.id, memory.defaultOpen ?? true);
             body.hidden = !open;
+            if (footerEl) footerEl.hidden = !open;
             toggle.setAttribute("aria-expanded", String(open));
         }
         listen(scope, toggle, "click", () => {
@@ -62,6 +85,7 @@ export function card(options: {
     }
     el.appendChild(header);
     el.appendChild(body);
+    if (options.footer) el.appendChild(options.footer);
     return { el, destroy: () => scope.dispose() };
 }
 
@@ -77,7 +101,7 @@ export function table(options: { label: string; columns: readonly string[];
         ]))));
     const body = h("tbody", { attrs: { role: "rowgroup" } }, rows);
     const grid = h("table", { attrs: { role: "table", "aria-label": options.label } }, [header, body]);
-    return { el: h("div", { attrs: { class: "table" } }, [options.rows.length ? grid : h("p", { text: options.empty })]) };
+    return { el: h("div", { attrs: { class: "table" } }, [options.rows.length ? grid : h("p", { text: options.empty, attrs: { class: "muted pb-form-pad" } })]) };
 }
 
 /** Renders progress as a native range or an indeterminate progress bar. */

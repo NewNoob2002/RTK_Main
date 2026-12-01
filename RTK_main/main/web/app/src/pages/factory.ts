@@ -29,7 +29,7 @@ export function factory(ctx: PageContext) {
     const serialNotice = alert({ title: "" });
     const resetNotice = alert({ title: "" });
     const saved = saveState({ lang, kind: "unsaved" });
-    const confirmed = h("p", { attrs: { class: "muted" } });
+    const confirmed = h("p", { attrs: { class: "muted pb-m" } });
     const changed = h("p", { text: t(lang, "facChanged"), attrs: { class: "muted" } });
     const unavailable = h("p", { text: t(lang, "notSupported"), attrs: { class: "muted" } });
 
@@ -53,17 +53,21 @@ export function factory(ctx: PageContext) {
         onClick: () => { session = store.get("hello"); confirmation.open(); } });
 
     const accessFields = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [
-        h("p", { text: t(lang, "facAccessHelp"), attrs: { class: "muted" } }), token.el, unlock.el,
+        token.el, h("div", { attrs: { class: "pb-a" } }, [unlock.el]),
     ]);
-    const serialFields = h("div", { attrs: { class: "page-stack" } }, [serial.el, write.el]);
+    const serialFields = h("div", { attrs: { class: "page-stack" } }, [
+        serial.el, h("div", { attrs: { class: "pb-a" } }, [write.el]),
+    ]);
     const accessActive = h("p", { text: t(lang, "facActiveHelp"), attrs: { class: "muted" } });
-    const controls = h("fieldset", { attrs: { class: "device-controls page-stack" } },
-        [confirmed, serialFields, unavailable, changed, saved.el, serialNotice.el, reset.el, resetNotice.el]);
+    const controls = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [
+        confirmed, serialFields, unavailable, changed, saved.el, serialNotice.el,
+        h("div", { attrs: { class: "pb-a" } }, [reset.el]), resetNotice.el,
+    ]);
     const panels = [
         card({ title: t(lang, "facAccess"), status: access.el, icon: "shield-check", body: h("div",
             { attrs: { class: "page-stack" } }, [accessFields, accessActive, unlockNotice.el]), memory: { store, id: "factory-access" } }),
-        card({ title: t(lang, "maintenance"), body: controls,
-        memory: { store, id: "factory-maintenance" } }),
+        card({ title: t(lang, "maintenance"), icon: "wrench", body: controls,
+            memory: { store, id: "factory-maintenance" } }),
     ];
     for (const component of [...panels, token, serial, unlock, write, reset, confirmation]) {
         if (component.destroy) scope.add(component.destroy);
@@ -151,7 +155,6 @@ export function factory(ctx: PageContext) {
         saved.update({ lang, kind: active === "set" || pending ? "saving" :
             outcomes.set?.kind === "unknown" ? "partial" : message ? "saveFailed" :
                 outcomes.set?.kind === "ok" && !dirty ? "saved" : "unsaved", failedUnknown: message ? [message] : undefined });
-        // 结果未知的详情由 SaveState 给出，避免重复显示同一条消息。
         if (outcomes.set?.kind === "unknown") serialNotice.el.hidden = true;
     }
 

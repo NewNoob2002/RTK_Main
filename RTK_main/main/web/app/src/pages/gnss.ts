@@ -50,11 +50,13 @@ export function gnssPage(ctx: PageContext): ShellPage {
         onCommit: (v) => { void send("gnss.cutoff", t(lang, "gnssCut"), String(v)); },
     });
 
+    const grid = h("div", { attrs: { class: "pb-two" } });
     host.controls.appendChild(createDraftBanners(ctx, KEYS));
-    addCard(ctx, host.controls, "g-rx", t(lang, "receiver"), "satellite", stack([failAlert.el, info.el]), { status: modBadge.el });
-    addCard(ctx, host.controls, "g-rt", t(lang, "gnssRate"), "radio", rateBox);
-    addCard(ctx, host.controls, "g-cn", t(lang, "gnssCon"), "satellite", stack([constGrid, constEmpty]));
-    addCard(ctx, host.controls, "g-cu", t(lang, "gnssCut"), "settings", cutoff.el);
+    addCard(ctx, grid, "g-rx", t(lang, "receiver"), "cpu", stack([failAlert.el, info.el]), { status: modBadge.el });
+    addCard(ctx, grid, "g-rt", t(lang, "gnssRate"), "activity", rateBox);
+    addCard(ctx, grid, "g-cn", t(lang, "gnssCon"), "crosshair", stack([constGrid, constEmpty]));
+    addCard(ctx, grid, "g-cu", t(lang, "gnssCut"), "sliders-horizontal", cutoff.el);
+    host.controls.appendChild(grid);
 
     /** Updates read-only GNSS module telemetry. */
     function syncStatus(): void {

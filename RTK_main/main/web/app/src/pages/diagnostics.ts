@@ -62,7 +62,6 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
                 return;
             }
             if (res.kind === "cancelled") {
-                // 排在普通请求后因断线取消时，撤掉 Loading 并提供重试，避免卡在加载态。
                 snapScope = swapPanel(body, snapScope, errorState({
                     lang, title: t(lang, "offline"), description: t(lang, "diagCn"), retry: () => { void run(); },
                 }), host.alive);
@@ -76,11 +75,14 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
                 lang, title: isErr ? undefined : t(lang, "cfgUnk"), description: msg, retry: () => { void run(); },
             }), host.alive);
         }
-        addCard(ctx, host.controls, id, title, "wrench", body, { actions: btn.el });
+        addCard(ctx, host.controls, id, title, "activity", body, { actions: btn.el });
     }
 
-    addCard(ctx, host.controls, "d-rn", t(lang, "diagRun"), "monitor", runtime.el);
-    addCard(ctx, host.controls, "d-fe", t(lang, "diagFe"), "wrench", frontend.el);
+    const topGrid = h("div", { attrs: { class: "pb-two" } });
+    addCard(ctx, topGrid, "d-rn", t(lang, "diagRun"), "cpu", runtime.el);
+    addCard(ctx, topGrid, "d-fe", t(lang, "diagFe"), "activity", frontend.el);
+    host.controls.appendChild(topGrid);
+
     diagCard("d-hp", t(lang, "diagHp"), "diag", (reply, body) => {
         if (reply.truncated) body.appendChild(alert({ title: t(lang, "diagTr"), description: t(lang, "diagTrD"), tone: "warn" }).el);
         const fmt = (v: number | undefined, i: number) => typeof v !== "number" ? "--" : i < 4 ? formatKb(v) : String(v);
@@ -102,7 +104,7 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
         }
     });
     diagCard("d-tk", t(lang, "diagTk"), "diag.tasks", (reply, body) => {
-        body.appendChild(h("p", { text: t(lang, "diagTk") + ": " + (reply.task_count ?? "--"), attrs: { class: "pb-n" } }));
+        body.appendChild(h("p", { text: t(lang, "diagTk") + ": " + (reply.task_count ?? "--"), attrs: { class: "pb-n muted" } }));
         const bytes = (v: number | undefined) => typeof v === "number" ? v + " B" : "--";
         body.appendChild(table({
             label: t(lang, "diagTk"), columns: [t(lang, "diagTN"), t(lang, "diagSk"), "HWM"],

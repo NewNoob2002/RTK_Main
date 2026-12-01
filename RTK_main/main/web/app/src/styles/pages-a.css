@@ -2,8 +2,8 @@
 .device-controls input[type="file"] {
     width: 100%;
     min-width: 0;
-    padding: var(--s-2);
-    line-height: var(--text-card);
+    padding: 6px 8px;
+    line-height: 24px;
 }
 .page-stack > .button {
     justify-self: start;

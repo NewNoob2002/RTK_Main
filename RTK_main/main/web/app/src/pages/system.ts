@@ -53,7 +53,9 @@ export function system(ctx: PageContext) {
     const layoutResult = h("p", { attrs: { class: "muted", hidden: true } });
     const reset = button({ label: t(lang, "resetCards"), icon: "refresh-cw", onClick: () => {
         for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-maintenance",
-            "firmware-info", "firmware-update", "factory-access", "factory-maintenance"]) {
+            "firmware-info", "firmware-update", "factory-access", "factory-maintenance",
+            "g-rx", "g-rt", "g-cn", "g-cu", "o-gt", "o-ct", "o-rt", "n-wf", "n-un", "n-st", "n-fg",
+            "t-fg", "t-st", "b-wl", "b-pr", "d-rn", "d-fe", "d-hp", "d-tk"]) {
             store.setCard(id);
         }
         layoutResult.textContent = t(lang, "cardsReset");
@@ -84,18 +86,21 @@ export function system(ctx: PageContext) {
 
     const confirmation = dialog({ title: t(lang, "sysExit"), description: t(lang, "sysExitHelp"),
         cancel: t(lang, "cancel"), confirm: t(lang, "confirm"), onConfirm: () => { void exit(); } });
-    const action = button({ label: t(lang, "sysExit"), onClick: () => {
+    const action = button({ label: t(lang, "sysExit"), icon: "bluetooth", onClick: () => {
         session = store.get("hello");
         confirmation.open();
     } });
     const controls = h("fieldset", { attrs: { class: "device-controls" } }, [action.el]);
     const panels = [
-        card({ title: t(lang, "device"), icon: "monitor", body: data.el, memory: { store, id: "system-device" } }),
-        card({ title: t(lang, "preferences"), icon: "monitor", body: h("div", { attrs: { class: "preferences" } },
+        card({ title: t(lang, "device"), icon: "cpu", body: data.el, memory: { store, id: "system-device" } }),
+        card({ title: t(lang, "preferences"), icon: "sliders-horizontal", body: h("div", { attrs: { class: "preferences" } },
             [theme.el, language.el, reset.el, layoutResult]), memory: { store, id: "system-preferences" } }),
-        card({ title: t(lang, "maintenance"), icon: "wrench", body: h("div", { attrs: { class: "page-stack" } }, [
-            h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
-            h("p", { text: t(lang, "sysIdleHelp") }), controls, result.el,
+        card({ title: t(lang, "maintenance"), icon: "shield-check", body: h("div", { attrs: { class: "page-stack" } }, [
+            h("div", { attrs: { class: "pb-a" } }, [
+                h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
+                controls,
+            ]),
+            result.el,
         ]), memory: { store, id: "system-maintenance" } }),
     ];
     for (const component of [...panels, theme, language, reset, confirmation, action]) {
@@ -113,5 +118,12 @@ export function system(ctx: PageContext) {
     scope.add(store.subscribe("ui", (ui) => theme.update({ value: ui.theme })));
     for (const slice of ["hello", "config", "conn", "op"] as const) scope.add(store.subscribe(slice, render));
     render();
-    return { el: h("div", { attrs: { class: "page-stack" } }, [...panels.map(({ el }) => el), confirmation.el]), controls };
+    return {
+        el: h("div", { attrs: { class: "page-stack" } }, [
+            h("div", { attrs: { class: "pb-two" } }, [panels[0]!.el, panels[1]!.el]),
+            panels[2]!.el,
+            confirmation.el,
+        ]),
+        controls,
+    };
 }

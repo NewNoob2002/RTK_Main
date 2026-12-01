@@ -109,8 +109,9 @@ test.describe("E-20/E-22/E-23 confirmed update and rollback", () => {
         await expect(page.locator("#connection")).toHaveText("Upgrading");
         await expect(page.getByText("100% uploaded. Waiting for image verification.")).toBeVisible();
         mkdirSync(SCREENS, { recursive: true });
-        await page.locator("header select").selectOption("dark");
-        await page.locator("header select").blur();
+        const themeBtn = page.locator("header .header-theme");
+        while (await themeBtn.getAttribute("data-theme-mode") !== "dark") await themeBtn.click();
+        await themeBtn.blur();
         await page.screenshot({ path: SCREENS + "firmware-verifying-dark-1280x720.png", animations: "disabled" });
         await expect(page.getByText("Accepted", { exact: true })).toBeHidden();
         await expect(page.getByLabel("Choose firmware file")).toBeDisabled();
