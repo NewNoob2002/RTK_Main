@@ -83,6 +83,52 @@ void testPhoneAcceptedByDefault()
     TEST_ASSERT_EQUAL_UINT32(1U, arbiter.counters().ntripDrops);
 }
 
+/** @brief 验证接受时刻与拒收、切换、新鲜窗口以及时钟回绕相互独立。 */
+void testAcceptedTimestampsAndFreshness()
+{
+    using namespace cellular;
+    RtcmArbiter arbiter;
+    const auto initial = arbiter.snapshot(0U);
+    TEST_ASSERT_FALSE(initial.lastPhoneAccepted.valid);
+    TEST_ASSERT_FALSE(initial.lastNtripAccepted.valid);
+    TEST_ASSERT_FALSE(initial.recentCorrection(0U).has_value());
+
+    TEST_ASSERT_EQUAL(RtcmSubmitResult::kAccept,
+                      arbiter.submit(RtcmSource::kPhone, 10U, false, 0U));
+    arbiter.noteNtripData(1U);
+    TEST_ASSERT_EQUAL(RtcmSubmitResult::kSource,
+                      arbiter.submit(RtcmSource::kNtrip, 10U, false, 1U));
+    auto snap = arbiter.snapshot(2U);
+    TEST_ASSERT_TRUE(snap.lastPhoneAccepted.valid);
+    TEST_ASSERT_EQUAL_UINT32(0U, snap.lastPhoneAccepted.atMs);
+    TEST_ASSERT_TRUE(snap.ntripFresh);
+    TEST_ASSERT_FALSE(snap.lastNtripAccepted.valid);
+
+    arbiter.setMode(RtcmSourceMode::kNtrip, 3U);
+    snap = arbiter.snapshot(3U);
+    TEST_ASSERT_EQUAL(RtcmSource::kPhone, snap.recentCorrection(3U).value().source);
+    TEST_ASSERT_EQUAL(RtcmSubmitResult::kAccept,
+                      arbiter.submit(RtcmSource::kNtrip, 10U, false, 4U));
+    TEST_ASSERT_EQUAL(RtcmSubmitResult::kMode, arbiter.submit(RtcmSource::kNtrip, 10U, true, 5U));
+    arbiter.resetCounters();
+    snap = arbiter.snapshot(6U);
+    TEST_ASSERT_TRUE(snap.lastNtripAccepted.valid);
+    TEST_ASSERT_EQUAL_UINT32(4U, snap.lastNtripAccepted.atMs);
+    TEST_ASSERT_EQUAL(RtcmSource::kNtrip, snap.recentCorrection(6U).value().source);
+    TEST_ASSERT_EQUAL_UINT32(2U, snap.recentCorrection(6U).value().ageMs);
+    TEST_ASSERT_EQUAL_UINT32(4999U, snap.recentCorrection(5003U).value().ageMs);
+    TEST_ASSERT_FALSE(snap.recentCorrection(5004U).has_value());
+    TEST_ASSERT_FALSE(arbiter.snapshot(5004U).recentCorrection(5004U).has_value());
+    TEST_ASSERT_TRUE(arbiter.snapshot(5U).lastNtripAccepted.valid);
+    TEST_ASSERT_FALSE(arbiter.snapshot(5U).recentCorrection(5U).has_value());
+
+    TEST_ASSERT_EQUAL(RtcmSubmitResult::kAccept,
+                      arbiter.submit(RtcmSource::kNtrip, 10U, false, UINT32_MAX - 1U));
+    snap = arbiter.snapshot(1U);
+    TEST_ASSERT_EQUAL_UINT32(3U, snap.recentCorrection(1U).value().ageMs);
+    TEST_ASSERT_EQUAL_UINT32(0U, snap.recentCorrection(UINT32_MAX - 2U).value().ageMs);
+}
+
 void testNames()
 {
     TEST_ASSERT_EQUAL_STRING("phone", cellular::rtcmSourceName(cellular::RtcmSource::kPhone));
@@ -103,6 +149,7 @@ int main()
     RUN_TEST(testForcedModesAreImmediate);
     RUN_TEST(testSourceAndModeSropsCount);
     RUN_TEST(testPhoneAcceptedByDefault);
+    RUN_TEST(testAcceptedTimestampsAndFreshness);
     RUN_TEST(testNames);
     return UNITY_END();
 }

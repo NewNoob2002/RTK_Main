@@ -1,7 +1,32 @@
 // RTCM 来源仲裁实现（ADR-0021 §2.7）。
+// 调用方持短锁访问仲裁器，已复制的快照可独立查询；不阻塞，非 ISR。
 #include "cellular/RtcmArbiter.hpp"
 
 namespace cellular {
+
+std::optional<uint32_t> RtcmAcceptance::freshAgeMs(uint32_t nowMs) const noexcept
+{
+    if (!valid || !fresh) {
+        return std::nullopt;
+    }
+    const uint32_t elapsed = nowMs - atMs;
+    // 跨核发布可能略晚于读任务本轮的取时；同一轮内收到的数据视为 0 ms。
+    const uint32_t age = elapsed <= UINT32_MAX / 2U ? elapsed : 0U;
+    return age < kRtcmNtripFreshMs ? std::optional{age} : std::nullopt;
+}
+
+std::optional<RtcmCorrection> RtcmArbiterSnapshot::recentCorrection(uint32_t nowMs) const noexcept
+{
+    const auto phoneAge = lastPhoneAccepted.freshAgeMs(nowMs);
+    const auto ntripAge = lastNtripAccepted.freshAgeMs(nowMs);
+    if (ntripAge && (active == RtcmSource::kNtrip || !phoneAge)) {
+        return RtcmCorrection{RtcmSource::kNtrip, *ntripAge};
+    }
+    if (phoneAge) {
+        return RtcmCorrection{RtcmSource::kPhone, *phoneAge};
+    }
+    return std::nullopt;
+}
 
 void RtcmArbiter::setMode(RtcmSourceMode mode, uint32_t nowMs) noexcept
 {
@@ -72,10 +97,14 @@ RtcmSubmitResult RtcmArbiter::submit(RtcmSource source, size_t bytes, bool baseM
     }
     if (source == RtcmSource::kPhone) {
         ++counters_.phoneBlocks;
+        // 单块长度受管道调用方约束，计数按 uint32_t 累加。
         counters_.phoneBytes += static_cast<uint32_t>(bytes);
+        lastPhoneAccepted_ = {nowMs, true, true};
     } else {
         ++counters_.ntripBlocks;
+        // 单块长度受管道调用方约束，计数按 uint32_t 累加。
         counters_.ntripBytes += static_cast<uint32_t>(bytes);
+        lastNtripAccepted_ = {nowMs, true, true};
     }
     return RtcmSubmitResult::kAccept;
 }
@@ -88,6 +117,11 @@ RtcmArbiterSnapshot RtcmArbiter::snapshot(uint32_t nowMs) noexcept
     out.ntripEnabled = ntripEnabled_;
     out.ntripFresh = ntripSeen_ && ((nowMs - lastNtripMs_) < kRtcmNtripFreshMs);
     out.counters = counters_;
+    // 周期快照锁存过期状态，避免单调时钟完整回绕后旧帧再次成为新鲜数据。
+    lastPhoneAccepted_.fresh = lastPhoneAccepted_.freshAgeMs(nowMs).has_value();
+    lastNtripAccepted_.fresh = lastNtripAccepted_.freshAgeMs(nowMs).has_value();
+    out.lastPhoneAccepted = lastPhoneAccepted_;
+    out.lastNtripAccepted = lastNtripAccepted_;
     if (hasPending_ && (mode_ == RtcmSourceMode::kAuto)) {
         const uint32_t elapsed = nowMs - pendingSinceMs_;
         out.pendingRemainingMs =
