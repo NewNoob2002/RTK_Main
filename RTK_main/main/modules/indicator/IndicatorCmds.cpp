@@ -18,9 +18,9 @@ namespace {
 using indicator::PatternId;
 using indicator::Source;
 
-constexpr std::array kPatternNames{"fence-enter", "fence-exit", "precision-lost",
-                                   "low-battery", "boot",       "shutdown",
-                                   "locate",      "custom",     "test"};
+constexpr std::array kPatternNames{"fence-enter", "fence-exit", "precision-lost", "low-battery",
+                                   "boot",        "shutdown",   "locate",         "server-warning",
+                                   "custom",      "test"};
 constexpr std::array kOutputNames{"led", "motor", "beep"};
 // PatternId 底层值从零连续排列，kCustom 索引可拓宽。
 constexpr size_t kCustomPatternIndex = static_cast<size_t>(PatternId::kCustom);
@@ -264,7 +264,7 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
             kStatus,
             cli::Verb{
                 "play", "<pattern>",
-                "fence-enter, fence-exit, precision-lost, low-battery, boot, shutdown, locate",
+                "fence-enter, fence-exit, precision-lost, low-battery, server-warning, boot, shutdown, locate",
                 &cmdPlay},
             cli::Verb{"stop", nullptr, "stop all indicator outputs", &cmdStop},
             cli::Verb{"test", "<led|motor|beep> <ms>", "turn on one output once", &cmdTest},

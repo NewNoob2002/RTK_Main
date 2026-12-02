@@ -11,6 +11,7 @@
 
 #include "modules/net/NetMailbox.hpp"
 #include "modules/net/NetPolicy.hpp"
+#include "modules/net/ServerWarning.hpp"
 
 namespace {
 
@@ -317,8 +318,32 @@ void testPowerGate()
 
 } // namespace
 
+/** @brief 服务器 warning 去重、启停与禁用时停止。 */
+void testServerWarning()
+{
+    using app::net::ServerWarningAction;
+    app::net::ServerWarningState st{};
+    app::mqtt::Warning w{};
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kNone);
+    w = {.receivedMs = 100U, .value = 1U, .present = true};
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStart);
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kNone); // 同一条不重复
+    w.receivedMs = 200U;
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStart); // 刷新超时
+    w = {.receivedMs = 300U, .value = 2U, .present = true};
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStop);
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kNone);
+    w = {.receivedMs = 400U, .value = 1U, .present = true};
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStart);
+    CHECK(app::net::stepServerWarning(st, w, false) == ServerWarningAction::kStop);
+    CHECK(app::net::stepServerWarning(st, w, false) == ServerWarningAction::kNone);
+    w = {.receivedMs = 500U, .value = 1U, .present = true};
+    CHECK(app::net::stepServerWarning(st, w, false) == ServerWarningAction::kNone); // 禁用时不启动
+}
+
 int main()
 {
+    testServerWarning();
     testForbiddenList();
     testReplyPrefix();
     testMailboxCancelCompleteRace();

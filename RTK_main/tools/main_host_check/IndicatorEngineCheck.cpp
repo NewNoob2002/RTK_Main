@@ -83,6 +83,9 @@ void checkDefaults() noexcept
     timeline(PatternId::kShutdown, 900U, [](uint32_t ms) { return ms < 800U ? kBeep : 0U; });
     timeline(PatternId::kLocate, 1300U,
              [](uint32_t ms) { return ms < 1200U && ms % 400U < 200U ? kAll : 0U; });
+    timeline(PatternId::kServerWarning, 2100U,
+             [](uint32_t ms) { return ms % 1000U < 500U ? kAll : 0U; });
+    check(defaultPattern(PatternId::kServerWarning)->durationMs == kMaxDurationMs);
     check(defaultPattern(PatternId::kCustom) == nullptr);
 }
 
