@@ -456,3 +456,50 @@ it("disables GGA gate and Bluetooth pairing switches on unsupported until next c
     gScope.dispose();
     gnss.el.remove();
 });
+
+it("renders MQTT status badge, error code, publish/rx counters and server alarm in English and Chinese", () => {
+    const { store, clock, transport, http, emit } = harness();
+    emit({
+        t: "caps", cellular: true, caps: {
+            ...CELL_CAPS,
+            "mqtt.enable": [0, 1], "mqtt.host": { maxLen: 63 }, "mqtt.port": { min: 1, max: 65535 },
+            "mqtt.tls": [0, 1], "mqtt.pass": { maxLen: 63 }, "mqtt.interval": { min: 1, max: 3600 },
+        },
+    });
+    emit({ t: "status", mqtt: { state: "online", err: 0, pub_ok: 12, pub_fail: 1, rx: 4, warn: 1 } });
+
+    const enScope = new Lifecycle();
+    const enPage = mountB({ route: "network", supported: true, lang: "en", scope: enScope, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(enPage.el);
+    const mqttCard = enPage.el.querySelector<HTMLElement>('[data-card="n-mq"]')!;
+    expect(mqttCard.hidden).toBe(false);
+    const headerBadge = mqttCard.querySelector<HTMLElement>(".card-header .badge")!;
+    expect(headerBadge.textContent).toBe("Online");
+    expect(headerBadge.dataset.tone).toBe("primary");
+    expect(headerBadge.dataset.shape).toBe("check");
+    expect(mqttCard.textContent).toContain("12 / 1");
+    expect(mqttCard.textContent).toContain("Alarm");
+
+    emit({ t: "status", mqtt: { state: "backoff", err: -5, pub_ok: 12, pub_fail: 3, rx: 4, warn: 2 } });
+    expect(headerBadge.textContent).toBe("Backoff");
+    expect(headerBadge.dataset.tone).toBe("danger");
+    expect(headerBadge.dataset.shape).toBe("square");
+    expect(mqttCard.textContent).toContain("-5");
+    expect(mqttCard.textContent).toContain("12 / 3");
+    expect(mqttCard.textContent).toContain("Cleared");
+    enScope.dispose();
+    enPage.el.remove();
+
+    const zhScope = new Lifecycle();
+    const zhPage = mountB({ route: "network", supported: true, lang: "zh", scope: zhScope, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(zhPage.el);
+    const zhCard = zhPage.el.querySelector<HTMLElement>('[data-card="n-mq"]')!;
+    expect(zhCard.textContent).toContain("退避重试");
+    expect(zhCard.textContent).toContain("最后错误码");
+    expect(zhCard.textContent).toContain("发布成功 / 失败");
+    expect(zhCard.textContent).toContain("收到消息");
+    expect(zhCard.textContent).toContain("服务器报警");
+    expect(zhCard.textContent).toContain("已解除");
+    zhScope.dispose();
+    zhPage.el.remove();
+});

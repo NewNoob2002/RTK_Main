@@ -3713,6 +3713,207 @@ void wifiNetEnable()
     CHECK(!modem.powered && !modem.pdpUp);
 }
 
+/** @brief 验证 Wi-Fi 模式下 MQTT 可正常建链在线，且服务器 warning 在 Wi-Fi 模式下生效并在停用时停止。 */
+void wifiMqttAllowed()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    CHECK(fw::isOk(context.storage.init()));
+
+    std::array<char, 17U> sn{};
+    std::memcpy(sn.data(), "P2WIFI01", sizeof("P2WIFI01"));
+    context.data.settingsSn.write(sn);
+
+    NetConfigView netCfg = context.data.netConfig.read();
+    netCfg.available = true;
+    netCfg.enable = true;
+    netCfg.enableRevision = 1U;
+    context.data.netConfig.write(netCfg);
+
+    mqtt::Config mqttCfg{};
+    std::memcpy(mqttCfg.host.data(), "broker.test", sizeof("broker.test"));
+    mqttCfg.port = 1883U;
+    mqttCfg.tls = false;
+    mqttCfg.enable = true;
+    mqttCfg.interval = 60U;
+    context.data.mqttConfig.write(mqttCfg);
+
+    auto power = context.data.powerStatus.read();
+    power.batteryPct = 80U;
+    context.data.powerStatus.write(power);
+
+    NetModule::Runtime rt{};
+    context.net.bindContext(context);
+    context.net.bindRuntime(rt);
+    CHECK(fw::isOk(context.net.init()) && context.net.present() && rt.uartInstalled);
+
+    struct Modem {
+        std::string reply{};
+        std::string rxPayload{};
+        bool powered = false;
+        bool pdpUp = false;
+        bool expectingPayload = false;
+        bool expectingWill = false;
+        unsigned pubMsgId = 0U;
+    } modem;
+
+    const auto toHex = [](std::string_view text) {
+        constexpr std::string_view kHex = "0123456789ABCDEF";
+        std::string out;
+        out.reserve(text.size() * 2U);
+        for (const char ch : text) {
+            const auto byte = static_cast<unsigned char>(ch);
+            out.push_back(kHex[byte >> 4U]);
+            out.push_back(kHex[byte & 0x0FU]);
+        }
+        return out;
+    };
+
+    // onUrc 需要访问 runtime，而 write 需要 modem；通过包装 struct 统一透传。
+    struct HookCtx {
+        Modem *modem;
+        NetModule::Runtime *rt;
+    } hookCtx{&modem, &rt};
+    rt.engine.bind(
+        {.ctx = &hookCtx,
+         .write =
+             +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+                 auto &sim = *static_cast<HookCtx *>(raw)->modem;
+                 const std::string_view cmd{std::bit_cast<const char *>(bytes.data()),
+                                            bytes.size()};
+                 if (sim.expectingWill) {
+                     sim.expectingWill = false;
+                     sim.reply = "\r\nOK\r\n";
+                     return true;
+                 }
+                 if (sim.expectingPayload) {
+                     sim.expectingPayload = false;
+                     sim.reply =
+                         "\r\nOK\r\n+QMTPUBEX: 2," + std::to_string(sim.pubMsgId) + ",0\r\n";
+                     return true;
+                 }
+                 sim.reply = "\r\nOK\r\n";
+                 if (cmd.starts_with("AT+CPIN?")) {
+                     sim.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+                 } else if (cmd.starts_with("AT+CEREG?") || cmd.starts_with("AT+CREG?")) {
+                     sim.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+                 } else if (cmd.starts_with("AT+QIACT=1")) {
+                     sim.pdpUp = true;
+                 } else if (cmd.starts_with("AT+QIACT?") && sim.pdpUp) {
+                     sim.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+                 } else if (cmd.starts_with("AT+QMTCFG=\"willex\"")) {
+                     sim.expectingWill = true;
+                     sim.reply = "\r\n>";
+                 } else if (cmd.starts_with("AT+QMTOPEN=")) {
+                     sim.reply = "\r\nOK\r\n+QMTOPEN: 2,0\r\n";
+                 } else if (cmd.starts_with("AT+QMTCONN=")) {
+                     sim.reply = "\r\nOK\r\n+QMTCONN: 2,0,0\r\n";
+                 } else if (cmd.starts_with("AT+QMTSUB=")) {
+                     unsigned msgId = 0U;
+                     static_cast<void>(std::sscanf(cmd.data(), "AT+QMTSUB=2,%u", &msgId));
+                     sim.reply = "\r\nOK\r\n+QMTSUB: 2," + std::to_string(msgId) + ",0,1,1\r\n";
+                 } else if (cmd.starts_with("AT+QMTPUBEX=")) {
+                     unsigned msgId = 0U;
+                     static_cast<void>(std::sscanf(cmd.data(), "AT+QMTPUBEX=2,%u", &msgId));
+                     sim.pubMsgId = msgId;
+                     sim.expectingPayload = true;
+                     sim.reply = "\r\n>";
+                 } else if (cmd.starts_with("AT+QMTRECV=")) {
+                     sim.reply = sim.rxPayload;
+                 } else if (cmd.starts_with("AT+QMTDISC=")) {
+                     sim.reply = "\r\nOK\r\n+QMTDISC: 2,0\r\n";
+                 } else if (cmd.starts_with("AT+QMTCLOSE=")) {
+                     sim.reply = "\r\nOK\r\n+QMTCLOSE: 2,0\r\n";
+                 }
+                 return true;
+             },
+         .onUrc =
+             +[](void *raw, std::string_view line) noexcept {
+                 auto *runtime = static_cast<HookCtx *>(raw)->rt;
+                 if (line.starts_with("+QMT")) {
+                     runtime->mqtt.onUrc(line, s_clock);
+                 } else {
+                     runtime->fsm.onUrc(line, s_clock);
+                 }
+             },
+         .urcPrefixes = mqtt::Client::prefixes()});
+    rt.fsm.bind(rt.engine,
+                {.ctx = &modem,
+                 .setPower =
+                     +[](void *raw, bool on) noexcept {
+                         static_cast<Modem *>(raw)->powered = on;
+                         return true;
+                     }},
+                {});
+
+    s_clock = 1000U;
+    const auto tick = [&] {
+        s_clock += 50U;
+        if (!modem.reply.empty()) {
+            const auto reply = std::exchange(modem.reply, {});
+            rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, s_clock);
+        }
+        static_cast<void>(context.net.poll(s_clock));
+    };
+
+    const uint32_t onlineDeadline = s_clock + 60000U;
+    while (context.data.mqttStatus.read().state != mqtt::State::kOnline &&
+           s_clock < onlineDeadline) {
+        tick();
+    }
+    CHECK(context.radioMode == RadioMode::kWifiConfig);
+    CHECK(context.data.mqttStatus.read().state == mqtt::State::kOnline);
+
+    // Wi-Fi 模式下收到服务器 warning="1"：stepServerWarning 启动并保持活跃。
+    constexpr std::string_view kWarnStart =
+        R"({"params":{"warning":"1","warning_precision":"4.0"}})";
+    modem.rxPayload = "\r\n+QMTRECV: 2,50,\"v1/devices/P2WIFI01\"," +
+                      std::to_string(kWarnStart.size()) + ",\"" + toHex(kWarnStart) +
+                      "\"\r\nOK\r\n";
+    constexpr std::string_view kUrc = "+QMTRECV: 2,0\r\n";
+    rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
+    for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {
+        tick();
+    }
+    CHECK(rt.mqtt.warning().present && rt.mqtt.warning().value == 1U);
+    CHECK(rt.serverWarning.active);
+    // 多轮 Wi-Fi 轮询不得把服务器报警停掉。
+    for (int i = 0; i < 5; ++i) {
+        tick();
+    }
+    CHECK(rt.serverWarning.active);
+
+    // 收到 warning="2" 后正常停止报警。
+    constexpr std::string_view kWarnStop =
+        R"({"params":{"warning":"2","warning_precision":"4.0"}})";
+    modem.rxPayload = "\r\n+QMTRECV: 2,51,\"v1/devices/P2WIFI01\"," +
+                      std::to_string(kWarnStop.size()) + ",\"" + toHex(kWarnStop) + "\"\r\nOK\r\n";
+    rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
+    for (int i = 0; i < 20 && rt.serverWarning.active; ++i) {
+        tick();
+    }
+    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active);
+
+    // 再次激活后通过 kMqttDisconnect 手动停用：stepServerWarning 同步停止报警。
+    modem.rxPayload = "\r\n+QMTRECV: 2,52,\"v1/devices/P2WIFI01\"," +
+                      std::to_string(kWarnStart.size()) + ",\"" + toHex(kWarnStart) +
+                      "\"\r\nOK\r\n";
+    rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
+    for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {
+        tick();
+    }
+    CHECK(rt.serverWarning.active);
+    fw::CommandResult cmdRes{};
+    context.net.onCommand({.verb = static_cast<uint8_t>(NetVerb::kMqttDisconnect)}, cmdRes);
+    CHECK(fw::isOk(cmdRes.status));
+    tick();
+    CHECK(!rt.serverWarning.active);
+}
+
 /** @brief 截获生产路径使用的 4G 日志，核对阶段、SIM 和注册状态短文本。 */
 void netLogWords()
 {
@@ -4881,6 +5082,8 @@ int main(int argc, const char **raw_args)
         ntripMigration();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {
         wifiNetEnable();
+    } else if (std::strcmp(argv[1], "wifi_mqtt_allowed") == 0) {
+        wifiMqttAllowed();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
     } else if (std::strcmp(argv[1], "net_log_words") == 0) {

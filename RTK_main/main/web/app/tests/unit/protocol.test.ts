@@ -49,6 +49,15 @@ describe("protocol decoder", () => {
         } }).frame).toEqual({ t: "status", groups: { corr: { active: "none", link: "none", rx: {} } } });
     });
 
+    it("decodes mqtt status group, preserves signed error and unsigned counters, and bounds warn to 0..2", () => {
+        const online = { state: "online", err: -5, pub_ok: 4294967295, pub_fail: 0, rx: 12, warn: 1 };
+        expect(decode({ t: "status", mqtt: online }).frame)
+            .toEqual({ t: "status", groups: { mqtt: online } });
+        expect(decode({ t: "status", mqtt: {
+            state: "backoff", err: 2147483648, pub_ok: -1, pub_fail: 4294967296, rx: "2", warn: 3,
+        } }).frame).toEqual({ t: "status", groups: { mqtt: { state: "backoff" } } });
+    });
+
     it("bounds catalog rows and periods without shifting entries in a period mask", () => {
         const names = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_".split("").concat("AA", "BB");
         const rows = Object.fromEntries(names.map((name) => [name, [0, 0, 0, 0]]));

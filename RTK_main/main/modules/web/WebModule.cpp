@@ -122,6 +122,22 @@ web_cfg::CellularWebStatus sampleCellularStatus(const data::DataCenter &data,
             .enablePending = enableToken != 0U};
 }
 
+/** @brief 采样网页公开的 MQTT 状态与服务器报警。 @param data: 数据中心。 @retval MQTT 状态组。 @note 仅 kLink。 */
+web_cfg::MqttWebStatus sampleMqttStatus(const data::DataCenter &data) noexcept
+{
+    const auto cfg = data.mqttConfig.read();
+    const auto st = data.mqttStatus.read();
+    const auto warn = data.mqttWarning.read();
+    const uint8_t warnVal =
+        (warn.present && (warn.value == 1U || warn.value == 2U)) ? warn.value : 0U;
+    return {.state = web_cfg::mqttWebState(st.state, cfg.enable),
+            .err = st.lastError,
+            .pubOk = st.pubOk,
+            .pubFail = st.pubFail,
+            .rx = st.rxMsgs,
+            .warn = warnVal};
+}
+
 /**
  * @brief 取定长 C 字符串数组的有效视图
  * @param buf: 含终止符或定长字符数组
@@ -242,6 +258,7 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
     snap.cellularSupported = netConfig.available;
     if (snap.cellularSupported) {
         snap.net = sampleCellularStatus(ctx().data, netConfig.enableToken);
+        snap.mqtt = sampleMqttStatus(ctx().data);
     }
 
     const auto link = ctx().data.linkStatus.read();
@@ -421,11 +438,16 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
         }
         if (slot.syncStage == SyncStage::kSendStatus) {
             const auto status = sampleStatus(nowMs);
-            const size_t len = web_cfg::buildStatusFrame(status, nullptr, encodeBuf);
+            bool mqttSent = false;
+            const size_t len = web_cfg::buildStatusFrame(
+                status, nullptr, encodeBuf, web_cfg::kMqttCounterThrottleMs, &mqttSent);
             if ((len > 0U) &&
                 enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
                 slot.lastStatus = status;
                 slot.hasLastStatus = true;
+                if (mqttSent) {
+                    slot.lastMqttSentMs = nowMs;
+                }
                 slot.syncStage = SyncStage::kReady;
             } else {
                 morePending = true;
@@ -993,12 +1015,22 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
             break;
         }
         const web_cfg::StatusSnapshot *prev = slot.hasLastStatus ? &slot.lastStatus : nullptr;
-        const size_t len = web_cfg::buildStatusFrame(cur, prev, encodeBuf);
+        const uint32_t mqttElapsedMs = nowMs - slot.lastMqttSentMs;
+        bool mqttSent = false;
+        const size_t len =
+            web_cfg::buildStatusFrame(cur, prev, encodeBuf, mqttElapsedMs, &mqttSent);
         if (len == 0U) {
             continue;
         }
         if (enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
+            const auto prevMqtt = slot.lastStatus.mqtt;
             slot.lastStatus = cur;
+            if (mqttSent) {
+                slot.lastMqttSentMs = nowMs;
+            } else if (cur.mqtt.has_value()) {
+                // 本轮仅因计数器节流省略了 mqtt 分组，保留上次实际发送基线供到期补发。
+                slot.lastStatus.mqtt = prevMqtt;
+            }
             slot.hasLastStatus = true;
         }
     }
