@@ -12,6 +12,25 @@
 namespace app::detail {
 
 /**
+ * @brief 不抛异常的子视图，越界时截断到末尾。
+ * @param text: 输入。
+ * @param pos: 起始下标，超出长度时得到空视图。
+ * @param count: 最大长度，npos 表示取到末尾。
+ * @retval 子视图。
+ * @note 不用 string_view::substr：-Os 下其越界分支不被消除，会拉入
+ *       __throw_out_of_range_fmt，违反 G7b 无异常符号检查。
+ */
+inline std::string_view gnssSlice(std::string_view text, size_t pos,
+                                  size_t count = std::string_view::npos) noexcept
+{
+    text.remove_prefix(pos < text.size() ? pos : text.size());
+    if (count < text.size()) {
+        text.remove_suffix(text.size() - count);
+    }
+    return text;
+}
+
+/**
  * @brief 解析完整的无符号十进制整数。
  * @param text: 输入。
  * @param out: 成功时得到数值。
@@ -44,14 +63,15 @@ inline uint32_t parseGnssPeriod(std::string_view text) noexcept
 {
     uint32_t value = 0U;
     if (text.starts_with("1/")) {
-        return parseGnssUnsigned(text.substr(2U), value) && value >= 2U && value <= kGnssMaxPeriod
+        return parseGnssUnsigned(gnssSlice(text, 2U), value) && value >= 2U &&
+                       value <= kGnssMaxPeriod
                    ? value
                    : 0U;
     }
     if (!text.starts_with("0.")) {
         return 0U;
     }
-    auto digits = text.substr(2U);
+    auto digits = gnssSlice(text, 2U);
     while (!digits.empty() && digits.back() == '0') {
         digits.remove_suffix(1U);
     }
@@ -132,7 +152,7 @@ inline std::string_view gnssCommandWord(std::string_view &text) noexcept
     }
     text.remove_prefix(first);
     const size_t end = text.find_first_of(" \t");
-    const auto word = text.substr(0U, end);
+    const auto word = gnssSlice(text, 0U, end);
     text.remove_prefix(word.size());
     return word;
 }
@@ -167,13 +187,13 @@ inline bool changesConnectedGnssBaud(std::string_view text, uint8_t port) noexce
 {
     const auto verb = gnssCommandWord(text);
     constexpr std::string_view kPubxConfig = "$PUBX,41,";
-    if (gnssWordIs(verb.substr(0U, kPubxConfig.size()), kPubxConfig)) {
+    if (gnssWordIs(gnssSlice(verb, 0U, kPubxConfig.size()), kPubxConfig)) {
         // UBX-22008968 §2.9.1：PUBX,41 的下一字段是 UART 号，命令同时设置波特率。
-        const auto fields = verb.substr(kPubxConfig.size());
+        const auto fields = gnssSlice(verb, kPubxConfig.size());
         const auto end = fields.find(',');
         uint32_t target = 0U;
-        return end != std::string_view::npos && parseGnssUnsigned(fields.substr(0U, end), target) &&
-               target == port;
+        return end != std::string_view::npos &&
+               parseGnssUnsigned(gnssSlice(fields, 0U, end), target) && target == port;
     }
     if (!gnssWordIs(verb, "CONFIG") && !gnssWordIs(verb, "COM")) {
         return false;
@@ -185,7 +205,7 @@ inline bool changesConnectedGnssBaud(std::string_view text, uint8_t port) noexce
     }
     constexpr size_t kComPrefixLength = 3U;
     if (target.size() <= kComPrefixLength ||
-        !gnssWordIs(target.substr(0U, kComPrefixLength), "COM")) {
+        !gnssWordIs(gnssSlice(target, 0U, kComPrefixLength), "COM")) {
         return false;
     }
     target.remove_prefix(kComPrefixLength);
