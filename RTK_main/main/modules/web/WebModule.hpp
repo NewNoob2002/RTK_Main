@@ -55,6 +55,7 @@ private:
         SyncStage syncStage = SyncStage::kReady;
         bool hasLastStatus = false;
         web_cfg::StatusSnapshot lastStatus{};
+        uint32_t lastMqttSentMs = 0U;
         bool pendingAck = false;
         uint16_t pendingAckId = 0U;
         web::ErrorCode pendingAckErr = web::ErrorCode::kNone;

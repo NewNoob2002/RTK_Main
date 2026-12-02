@@ -2808,6 +2808,77 @@ void testCellularStatusAndTable()
     s_ctx.web.unbindStorage();
 }
 
+/** @brief 验证 WebModule 的 status.mqtt 采样、5 s 计数节流与关键字段即时推送。 */
+void testMqttStatusPushAndThrottle()
+{
+    resetHarness();
+    app::NetConfigView netCfg{};
+    netCfg.available = true;
+    netCfg.enable = true;
+    s_ctx.data.netConfig.write(netCfg);
+    s_ctx.data.mqttConfig.write({.enable = true});
+    s_ctx.data.mqttStatus.write({.state = app::mqtt::State::kOnline,
+                                 .lastError = 0,
+                                 .pubOk = 1U,
+                                 .pubFail = 0U,
+                                 .rxMsgs = 0U});
+    s_ctx.data.mqttWarning.write({});
+
+    const auto round = [&] {
+        static_cast<void>(s_ctx.web.poll(s_nowMs));
+        runPendingWork();
+    };
+    const auto lastFramesContain = [&](size_t from, std::string_view needle) {
+        for (size_t i = from; i < s_httpd.sent.size(); ++i) {
+            if (s_httpd.sent[i].payload.find(needle) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    assert(simulateIdfV61WsHandshake(41) == ESP_OK);
+    round();
+    assert(lastFramesContain(
+        0U, R"("mqtt":{"state":"online","err":0,"pub_ok":1,"pub_fail":0,"rx":0,"warn":0})"));
+
+    // +1 s 仅计数器增长：应节流，且保留先前 mqtt 基线。
+    size_t mark = s_httpd.sent.size();
+    s_ctx.data.mqttStatus.write({.state = app::mqtt::State::kOnline,
+                                 .lastError = 0,
+                                 .pubOk = 2U,
+                                 .pubFail = 0U,
+                                 .rxMsgs = 1U});
+    s_nowMs += 1000U;
+    round();
+    assert(!lastFramesContain(mark, R"("mqtt":)"));
+
+    // 再过 4 s（总计满 5 s）：被节流的计数增量应随当拍 status 补发。
+    mark = s_httpd.sent.size();
+    s_nowMs += 4000U;
+    round();
+    assert(lastFramesContain(
+        mark, R"("mqtt":{"state":"online","err":0,"pub_ok":2,"pub_fail":0,"rx":1,"warn":0})"));
+
+    // +1 s 服务器报警 warn=1 到达：关键字段不受 5 s 节流，立即推送。
+    mark = s_httpd.sent.size();
+    s_ctx.data.mqttWarning.write({.receivedMs = s_nowMs, .value = 1U, .present = true});
+    s_nowMs += 1000U;
+    round();
+    assert(lastFramesContain(mark, R"("warn":1)"));
+
+    // 非蜂窝板不发 mqtt 分组。
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+    resetHarness();
+    s_ctx.data.netConfig.write({.available = false});
+    assert(simulateIdfV61WsHandshake(42) == ESP_OK);
+    round();
+    assert(!lastFramesContain(0U, R"("mqtt":)"));
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
 } // namespace
 
 /**
@@ -2830,6 +2901,7 @@ int main()
     testCapsUpdates();
     testGnssCutoffRealBackend();
     testCellularStatusAndTable();
+    testMqttStatusPushAndThrottle();
     testCaptivePortal();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     testOtaHttpContract();

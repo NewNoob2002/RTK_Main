@@ -720,6 +720,126 @@ void testCorrectionFrames()
                 baseline, kCorr.size(), web::kMaxJsonBytes);
 }
 
+/** @brief 验证 MQTT 状态组映射、编码、全量帧预算及 5 s 计数器节流。 */
+void testMqttFrames()
+{
+    using namespace app::web_cfg;
+    using app::mqtt::State;
+    assert(mqttWebState(State::kIdle, false) == MqttWebState::kOff);
+    assert(mqttWebState(State::kIdle, true) == MqttWebState::kIdle);
+    assert(mqttWebState(State::kConnecting, true) == MqttWebState::kConnecting);
+    assert(mqttWebState(State::kOnline, true) == MqttWebState::kOnline);
+    assert(mqttWebState(State::kBackoff, true) == MqttWebState::kBackoff);
+    assert(mqttWebState(State::kClosing, false) == MqttWebState::kClosing);
+    assert(std::string_view{mqttStateName(MqttWebState::kOff)} == "off");
+    assert(std::string_view{mqttStateName(MqttWebState::kIdle)} == "idle");
+    assert(std::string_view{mqttStateName(MqttWebState::kConnecting)} == "connecting");
+    assert(std::string_view{mqttStateName(MqttWebState::kOnline)} == "online");
+    assert(std::string_view{mqttStateName(MqttWebState::kBackoff)} == "backoff");
+    assert(std::string_view{mqttStateName(MqttWebState::kClosing)} == "closing");
+
+    std::array<char, web::kMaxJsonBytes> frame{};
+    StatusSnapshot snap{};
+    snap.dev = {.uptimeS = INT32_MAX,
+                .heapFree = INT32_MAX,
+                .heapMin = INT32_MAX,
+                .heapLargest = INT32_MAX,
+                .heapIntFree = INT32_MAX,
+                .heapIntMin = INT32_MAX,
+                .reset = "task_watchdog"};
+    snap.gnss = {.state = "maintenance",
+                 .fix = "single",
+                 .sats = INT32_MAX,
+                 .haccMm = INT32_MAX,
+                 .hz = INT32_MAX,
+                 .hasModel = true,
+                 .hasFw = true,
+                 .hasSats = true,
+                 .hasHacc = true,
+                 .hasHz = true};
+    constexpr std::string_view kModel = "ZED-F9P";
+    std::copy(kModel.begin(), kModel.end(), snap.gnss.model.begin());
+    // 真实 GNSS 固件版本为可见 ASCII，最长 kVersionLen-1 字节。
+    snap.gnss.fw.fill('A');
+    snap.gnss.fw.back() = '\0';
+    snap.bt.whitelistCount = app::kMaxAlarms;
+    snap.net = {.phase = cellular::Phase::kPowerCycle,
+                .sim = cellular::SimStatus::kPinRequired,
+                .ntrip = cellular::NtripState::kConnecting,
+                .csq = 99U};
+    snap.net.ip.fill('1');
+    snap.net.ip.back() = '\0';
+    snap.cellularSupported = true;
+    snap.corr = CorrectionWebStatus{.mode = cellular::RtcmSourceMode::kNtrip,
+                                    .active = cellular::RtcmSource::kNtrip,
+                                    .ageMs = 4999U,
+                                    .ntripBytes = UINT32_MAX,
+                                    .phoneBytes = UINT32_MAX,
+                                    .drops = UINT32_MAX};
+
+    // 非蜂窝/未提供 mqtt 时省略 mqtt 分组。
+    bool mqttSent = true;
+    const size_t withoutMqtt = buildStatusFrame(snap, nullptr, frame, 0U, &mqttSent);
+    assert(withoutMqtt > 0U && !mqttSent);
+    assert(std::string_view{frame.data(), withoutMqtt}.find("\"mqtt\"") == std::string_view::npos);
+
+    // 最坏全量帧（dev+gnss+bt+cellular+corr+mqtt）必须 <= 1024 B。
+    snap.mqtt = MqttWebStatus{.state = MqttWebState::kConnecting,
+                              .err = INT32_MIN,
+                              .pubOk = UINT32_MAX,
+                              .pubFail = UINT32_MAX,
+                              .rx = UINT32_MAX,
+                              .warn = 2U};
+    constexpr std::string_view kMqttJson =
+        R"(,"mqtt":{"state":"connecting","err":-2147483648,"pub_ok":4294967295,"pub_fail":4294967295,"rx":4294967295,"warn":2})";
+    const size_t withMqtt = buildStatusFrame(snap, nullptr, frame, 0U, &mqttSent);
+    assert(mqttSent && withMqtt == withoutMqtt + kMqttJson.size() &&
+           withMqtt <= web::kMaxJsonBytes);
+    assert(std::string_view{frame.data() + withoutMqtt - 1U, kMqttJson.size()} == kMqttJson);
+
+    // 无变化不发送。
+    assert(buildStatusFrame(snap, &snap, frame, kMqttCounterThrottleMs, &mqttSent) == 0U);
+    assert(!mqttSent);
+
+    // 仅计数器变化在 5 s 内节流；即使其他组变化也省略 mqtt 并回报 mqttSent=false。
+    StatusSnapshot next = snap;
+    next.mqtt->pubOk = 1U;
+    next.mqtt->rx = 2U;
+    assert(buildStatusFrame(next, &snap, frame, kMqttCounterThrottleMs - 1U, &mqttSent) == 0U);
+    assert(!mqttSent);
+    next.dev.uptimeS = 100;
+    const size_t devOnly =
+        buildStatusFrame(next, &snap, frame, kMqttCounterThrottleMs - 1U, &mqttSent);
+    assert(devOnly > 0U && !mqttSent);
+    assert(std::string_view{frame.data(), devOnly}.find("\"mqtt\"") == std::string_view::npos);
+
+    // 满 5 s 后发送计数器变化。
+    next.dev = snap.dev;
+    const size_t afterThrottle =
+        buildStatusFrame(next, &snap, frame, kMqttCounterThrottleMs, &mqttSent);
+    assert(mqttSent && afterThrottle > 0U);
+    assert(
+        std::string_view{frame.data(), afterThrottle} ==
+        R"({"t":"status","mqtt":{"state":"connecting","err":-2147483648,"pub_ok":1,"pub_fail":4294967295,"rx":2,"warn":2}})");
+
+    // 关键字段（state / err / warn）变化在 elapsed=0 时也立即发送。
+    for (int kind = 0; kind < 3; ++kind) {
+        StatusSnapshot crit = snap;
+        if (kind == 0) {
+            crit.mqtt->state = MqttWebState::kOnline;
+        } else if (kind == 1) {
+            crit.mqtt->err = -5;
+        } else {
+            crit.mqtt->warn = 1U;
+        }
+        const size_t critLen = buildStatusFrame(crit, &snap, frame, 0U, &mqttSent);
+        assert(mqttSent && critLen > 0U);
+        assert(std::string_view{frame.data(), critLen}.starts_with(R"({"t":"status","mqtt":)"));
+    }
+    std::printf("Status full+mqtt frame %zu B (mqtt +%zu B), cap %zu B\n", withMqtt,
+                kMqttJson.size(), web::kMaxJsonBytes);
+}
+
 } // namespace
 
 /**
@@ -858,6 +978,7 @@ int main()
     testJsonFramesAndDiff();
     testCellularFrames();
     testCorrectionFrames();
+    testMqttFrames();
     testSatsFrame();
     testPosFrame();
     testIdleTimer();
