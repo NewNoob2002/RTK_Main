@@ -23,6 +23,7 @@ Stamp TimeBase::stamp(uint64_t uptimeMs) const noexcept
     return {uptimeMs + offset_, source_};
 }
 
+/** @brief 采纳满足优先级及范围的时间。 @param src: 来源。 @param epochMs: Unix 毫秒。 @param uptimeMs: 开机毫秒。 */
 void TimeBase::update(TimeSource src, uint64_t epochMs, uint64_t uptimeMs) noexcept
 {
     // 日志使用 u32 Unix 秒，拒绝无法表示或早于开机的来源。
