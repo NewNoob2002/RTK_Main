@@ -250,9 +250,9 @@ void WebModule::drainCtrlEvents() noexcept
     }
 }
 
-web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
+void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept
 {
-    web_cfg::StatusSnapshot snap{};
+    snap = {};
     snap.dev = sampleDevStatus(ctx().data.systemStatus.read());
     const auto netConfig = ctx().data.netConfig.read();
     snap.cellularSupported = netConfig.available;
@@ -313,7 +313,6 @@ web_cfg::StatusSnapshot WebModule::sampleStatus(uint32_t nowMs) noexcept
     snap.gnss.state = "off";
     snap.gnss.fix = "none";
 #endif
-    return snap;
 }
 
 bool WebModule::pollPendingDeliveries() noexcept
@@ -437,7 +436,8 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
             }
         }
         if (slot.syncStage == SyncStage::kSendStatus) {
-            const auto status = sampleStatus(nowMs);
+            auto &status = rt_->scratchStatus;
+            sampleStatus(nowMs, status);
             bool mqttSent = false;
             const size_t len = web_cfg::buildStatusFrame(
                 status, nullptr, encodeBuf, web_cfg::kMqttCounterThrottleMs, &mqttSent);
@@ -1000,7 +1000,8 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
     if (!anyReady) {
         return;
     }
-    const auto cur = sampleStatus(nowMs);
+    auto &cur = rt_->scratchStatus;
+    sampleStatus(nowMs, cur);
     auto &encodeBuf = rt_->klinkEncodeFrame->data;
     const size_t first = rt_->nextStatusClient;
     for (size_t offset = 0U; offset < rt_->clients.size(); ++offset) {

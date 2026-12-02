@@ -293,58 +293,54 @@ void testBaseRtcmRing() noexcept
     for (size_t i = 0U; i < maxFrame.size(); ++i) {
         maxFrame[i] = static_cast<uint8_t>((i * 7U + 3U) & 0xFFU);
     }
-    std::array<uint8_t, 1001U> tailFit{};
+    std::array<uint8_t, 1015U> tailFit{};
     for (size_t i = 0U; i < tailFit.size(); ++i) {
         tailFit[i] = static_cast<uint8_t>(0xA5U ^ (i & 0xFFU));
     }
     std::array<uint8_t, app::data::BaseRtcmRing::kMaxFrameBytes> out{};
     size_t outLen = 0U;
 
-    // 1. 恰好写满 4096 B：3*(2+1029) + 1*(2+1001) = 3093 + 1003 = 4096 B。
-    CHECK(ring.push(maxFrame));
-    CHECK(ring.push(maxFrame));
+    // 1. 恰好写满 2048 B：1*(2+1029) + 1*(2+1015) = 1031 + 1017 = 2048 B。
     CHECK(ring.push(maxFrame));
     CHECK(ring.push(tailFit));
     const std::array<uint8_t, 1U> tiny{0xD3U};
     CHECK(!ring.push(tiny));
     CHECK(ring.dropFrames() == 1U);
 
-    // 弹出 1 条后释放 1031 B；先压 1 条让写游标停在末尾 4095 处（测试 2B 长度头+正文双重跨界）。
+    // 弹出全部后 head == tail == 2048%2048 == 0。
     CHECK(ring.pop(out, outLen) && (outLen == maxFrame.size()));
     CHECK(std::memcmp(out.data(), maxFrame.data(), maxFrame.size()) == 0);
     std::array<uint8_t, 600U> wrapFrame{};
     for (size_t i = 0U; i < wrapFrame.size(); ++i) {
         wrapFrame[i] = static_cast<uint8_t>((i + 19U) & 0xFFU);
     }
-    CHECK(ring.pop(out, outLen) && (outLen == maxFrame.size()));
-    CHECK(ring.pop(out, outLen) && (outLen == maxFrame.size()));
     CHECK(ring.pop(out, outLen) && (outLen == tailFit.size()));
     CHECK(std::memcmp(out.data(), tailFit.data(), tailFit.size()) == 0);
 
-    // 目前 head == tail == 4096%4096 == 0；先推进到 offset 4095，再写一条跨界帧。
+    // 目前 head == tail == 0；先推进到 offset 2047，再写一条跨界帧（2B 长度头+正文双重跨界）。
     std::array<uint8_t, 1020U> spacer{};
-    for (size_t i = 0U; i < 4U; ++i) {
+    for (size_t i = 0U; i < 2U; ++i) {
         CHECK(ring.push(spacer));
         CHECK(ring.pop(out, outLen));
     }
-    // 已走过 4*(2+1020) = 4088 B（距 4096 还剩 8 B）；再 push 一条 5 B 占 7 B，使 head=4095。
-    const std::array<uint8_t, 5U> pad5{1U, 2U, 3U, 4U, 5U};
-    CHECK(ring.push(pad5));
-    CHECK(ring.push(wrapFrame)); // 2B 长度头跨 4095->0，600B 正文紧随
-    CHECK(ring.pop(out, outLen) && (outLen == 5U));
+    // 已走过 2*(2+1020) = 2044 B（距 2048 还剩 4 B）；再 push 一条 1 B 占 3 B，使 head=2047。
+    const std::array<uint8_t, 1U> pad1{1U};
+    CHECK(ring.push(pad1));
+    CHECK(ring.push(wrapFrame)); // 2B 长度头跨 2047->0，600B 正文紧随
+    CHECK(ring.pop(out, outLen) && (outLen == 1U));
     CHECK(ring.pop(out, outLen) && (outLen == wrapFrame.size()));
     CHECK(std::memcmp(out.data(), wrapFrame.data(), wrapFrame.size()) == 0);
 
-    // 再测一次“正文跨界”（长度头完全在末尾，正文跨越 4096->0 边界）。
+    // 再测一次“正文跨界”（长度头完全在末尾，正文跨越 2048->0 边界）。
     ring.clearFrames();
     const std::array<uint8_t, 50U> bodyCross{0xD3U, 0x00U, 0x32U, 0xAAU, 0x55U};
-    // 推入/弹出 80 条 49 B（每次前进 51 B，80*51=4080，剩余 16 B）。
+    // 推入/弹出 40 条 49 B（每次前进 51 B，40*51=2040，剩余 8 B）。
     const std::array<uint8_t, 49U> step49{0xD3U};
-    for (size_t i = 0U; i < 80U; ++i) {
+    for (size_t i = 0U; i < 40U; ++i) {
         CHECK(ring.push(step49));
         CHECK(ring.pop(out, outLen));
     }
-    CHECK(ring.push(bodyCross)); // 2B 头在 4080..4081，正文前 14B 在末尾、后 36B 回绕至 0..35
+    CHECK(ring.push(bodyCross)); // 2B 头在 2040..2041，正文前 6B 在末尾、后 44B 回绕至 0..43
     CHECK(ring.pop(out, outLen) && (outLen == bodyCross.size()));
     CHECK(std::memcmp(out.data(), bodyCross.data(), bodyCross.size()) == 0);
 }

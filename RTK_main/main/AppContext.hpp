@@ -83,11 +83,13 @@ enum class BootTask : uint8_t {
 
 /** 固件唯一上下文：拥有 BootArena、DataCenter、全部模块实例与执行器控制存储；全零静态初值落入 .bss。 */
 struct AppContext {
-    // P2 的 Nav + NTRIP 场景在 3072 B 配置下曾只剩 489 B，增加余量覆盖其他命令路径。
+    // 蓝牙模式 kLink 实测围栏写入余 864 B；Wi-Fi 模式 Web+围栏并发曾在 3584 B 下余 496 B，单独扩至 4096 B。
     static constexpr size_t kLinkStackBytes = 3584;
-    static constexpr size_t kNetStackBytes = 3584; // B，kNet 执行器静态栈（N1 HWM 2368 / N2 1696）
+    static constexpr size_t kWifiLinkStackBytes = 4096;
+    // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kNet 余 1216 B、kIo 余 1184 B，各收紧 512 B 仍留 ~700 B 余量。
+    static constexpr size_t kNetStackBytes = 3072;
 #if RTK_GNSS_ENABLED
-    static constexpr size_t kIoStackBytes = 3584;
+    static constexpr size_t kIoStackBytes = 3072;
 #endif
     static constexpr size_t kModuleCount = 0
 // X-macro 生成计数表达式，函数无法展开注册清单；前导 + 不可单独加括号。
