@@ -17,9 +17,11 @@ constexpr uint16_t kLocateStepMs = 200U;
 constexpr uint32_t kLocateDurationMs = 6U * kLocateStepMs;
 constexpr uint8_t kBatteryPriority = 2U;
 constexpr uint8_t kPrecisionPriority = 3U;
-constexpr uint8_t kExitPriority = 4U;
-constexpr uint8_t kEnterPriority = 5U;
-constexpr uint8_t kShutdownPriority = 6U;
+// 服务器报警低于本地围栏、高于精度丢失与低电（2026-12-01 用户决定）。
+constexpr uint8_t kServerWarningPriority = 4U;
+constexpr uint8_t kExitPriority = 5U;
+constexpr uint8_t kEnterPriority = 6U;
+constexpr uint8_t kShutdownPriority = 7U;
 
 constexpr TrackSpec kFast{kFenceFastMs, kFenceFastMs, 0U, 1U, true};
 constexpr TrackSpec kSlow{kFenceSlowMs, kFenceSlowMs, 0U, 1U, true};
@@ -38,6 +40,8 @@ constexpr std::array kDefaults{
                 .durationMs = kShutdownMs,
                 .priority = kShutdownPriority},
     PatternSpec{kLocate, kLocate, kLocate, kLocateDurationMs, kDiagnosticPriority},
+    // 与旧版 P2_V3.1 一致：三路同步 500 ms 交替，直到收到 "2"；另加 10 min 安全超时（kMaxDurationMs）。
+    PatternSpec{kSlow, kSlow, kSlow, kMaxDurationMs, kServerWarningPriority},
 };
 // 预置 PatternId 与表顺序一致，底层值拓宽为 size_t。
 static_assert(kDefaults.size() == static_cast<size_t>(PatternId::kCustom));

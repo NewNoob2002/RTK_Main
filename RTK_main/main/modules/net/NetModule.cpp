@@ -24,6 +24,7 @@
 #include "board/BoardProfile.hpp"
 #include "cellular/AtParse.hpp"
 #include "cellular/Policy.hpp"
+#include "def/IndicatorDef.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Log.hpp"
 #include "modules/net/NetLog.hpp"
@@ -1130,6 +1131,29 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
                   .ready = ready,
                   .enabled = enabled,
                   .configStable = !rt.mqttConfigPending});
+    applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), enabled));
+}
+
+void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept
+{
+    // 服务器 warning → 指示报警（N3b）。warn_status 仍只反映本地围栏（core::AlarmSource 冻结，未改）。
+    if (action == net::ServerWarningAction::kNone) {
+        return;
+    }
+    const bool start = (action == net::ServerWarningAction::kStart);
+    FW_LOGI(fw::TraceCat::kSys, "mqtt: warning alarm %s", start ? "start" : "stop");
+#if defined(ESP_PLATFORM)
+    if (start) {
+        const auto status = indicator::play(indicator::Source::kServerWarning,
+                                            indicator::PatternId::kServerWarning);
+        if (!fw::isOk(status)) {
+            FW_LOGW(fw::TraceCat::kSys, "mqtt: warning alarm play failed (%d)",
+                    static_cast<int>(status));
+        }
+    } else {
+        indicator::stop(indicator::Source::kServerWarning);
+    }
+#endif
 }
 
 void NetModule::publishStatus(uint32_t nowMs) noexcept

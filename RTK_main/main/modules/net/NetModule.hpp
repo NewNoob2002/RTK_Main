@@ -23,6 +23,7 @@
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
 #include "modules/net/MqttClient.hpp"
+#include "modules/net/ServerWarning.hpp"
 #include "modules/net/NetMailbox.hpp"
 #include "modules/net/NetPolicy.hpp"
 #include "modules/net/NetStore.hpp"
@@ -88,6 +89,7 @@ public:
         uint32_t mqttQuiesceAt = 0U;
         bool mqttConfigPending = false;
         bool mqttManualStop = false;
+        net::ServerWarningState serverWarning{}; ///< N3b：服务器 warning → 指示报警跟踪
         bool shutdownFsmStarted = false;
         std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
         std::atomic<uint32_t> tableSeq{0U}; // 奇数为在途请求，偶数为已结束。
@@ -302,6 +304,8 @@ private:
     /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
     void pollNtrip(uint32_t nowMs) noexcept;
     void pollMqtt(uint32_t nowMs) noexcept;
+    /** @brief 执行服务器报警指示动作。 @param action: stepServerWarning 结果。 @note 仅 kNet，不阻塞。 */
+    void applyServerWarning(net::ServerWarningAction action) noexcept;
     void pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept;
     void finishTable(uint32_t ticket, cellular::NtripError error) noexcept;
     /** @brief 合并设置变更并重启会话。 @param nowMs: 单调毫秒。 @param revision: 快照版本。 @retval 是否可使用新的快照。 @note 仅 kNet。 */
