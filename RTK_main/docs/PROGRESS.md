@@ -51,6 +51,7 @@
 | IND1 指示输出 | LED/马达/蜂鸣器（GPIO23/15/13）板表驱动 + 数据驱动节奏调度（PatternSpec 每路独立轨道、校验、默认表、掩码与、优先级仲裁 ≤6、马达 2 s/蜂鸣 3 s 导通上限）；esp_timer 无新任务；开机/关机提示；控制台 `ind`；重启/panic 安全关断。HIL 通过 2026-12-01（`docs/reports/IND1-indicators.md`），合入 `0902211`。固件余量 10.0%，N3b/WP-FENCE 需留意 Flash | | |
 | FLASH1 体积优化 | 全局 -Os，GNSS/stream_demux/RTCM/BT/Web/OLED 热路径保留 -O2；IDF 日志 WARN；关闭未用 mbedTLS/WiFi 企业功能。镜像 1,769,856→1,623,536 B，OTA 余量 10%→17.4%。HIL 通过 2026-12-02（`docs/reports/FLASH1-size-opt.md`），用户接受压力用例 sats/pos 每分钟多丢约 4 帧 |
 | TXQ WS 发送邮箱 | `kTxMailboxCap` 4→8（+4,144 B，仅 Wi-Fi 模式）。HIL 2026-12-02：压力用例 sats/pos 53～55→57～58 帧/分，heap min 54.8 KB PASS（`docs/reports/FLASH1-size-opt.md` 追加节） |
+| N3b 服务器 warning 报警 | MQTT 旧版 `warning` "1" → 指示器 `server-warning`（LED/马达/蜂鸣 500/500，优先级 4：高于精度/低电、低于围栏），重复 "1" 刷新，10 min 安全超时；"2"、MQTT 停用/断开、关机停止，断线期间的 "1" 不补播；`warn_status` 仍只反映本地。HIL 通过 2026-12-02（`docs/reports/N3b-server-warning.md`） | 0021 | 合入 `30b3c2b` |
 | WV2 | 网页 V2：TypeScript + Vite 重写（`main/web/app`，构建产物 `main/web/ui` 入库，固件仍由 `pack.py` 打包，gzip 硬上限 65,536 B，现 63,115 B）；侧栏分 Monitor/Configure/System 共 13 页、手机底栏；浅/深/跟随系统主题、中英文；Satellites（天空图、C/N₀）与 Position 页经新增 `tele.on/off` + `sats`/`pos` 帧（`ws-protocol.md` §8，2026-12-01 签字）；Correction 页 `status.corr`；修复 WS 被 httpd LRU 淘汰、连接看门狗；Vitest/Playwright 门禁 + `web_mock.py --scenario`。HIL-1（V1/V2 性能堆对比、OTA 防护）与 HIL-2（遥测 1 Hz、20 页巡检、task.link 余 656 B、最低堆 67,284 B）通过（报告 `docs/reports/WV2-HIL-1-smoke.md`、`WV2-HIL-2-telemetry.md`） | 0017 §8、0024 | 合入 `a9992fc` |
 
 ## 2. 进行中与未开始
@@ -61,7 +62,7 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后剩余约 11.4 KB，用户要求后续优化 |
-| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3a MQTT 链路（已合入 `4381e3a`）；下一步 N3b（围栏操作、warning 驱动报警，需改冻结 AlarmSource） |
+| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3a MQTT 链路（已合入 `4381e3a`）；N3b 服务器 warning 报警（已合入 `30b3c2b`）；围栏见 ADR-0026（提议）/ WP-FENCE |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 ## 3. 待补的硬件验证（HIL）
