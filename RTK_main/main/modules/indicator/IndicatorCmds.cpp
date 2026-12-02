@@ -264,7 +264,7 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
             kStatus,
             cli::Verb{
                 "play", "<pattern>",
-                "fence-enter, fence-exit, precision-lost, low-battery, boot, shutdown, locate",
+                "fence-enter, fence-exit, precision-lost, low-battery, server-warning, boot, shutdown, locate",
                 &cmdPlay},
             cli::Verb{"stop", nullptr, "stop all indicator outputs", &cmdStop},
             cli::Verb{"test", "<led|motor|beep> <ms>", "turn on one output once", &cmdTest},
