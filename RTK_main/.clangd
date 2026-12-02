@@ -1,25 +1,20 @@
-# clangd 配置：按文件所属平台选择编译数据库和系统头，避免 host 测试与 ESP-IDF 目标互相污染。
-# 构建目录不存在时先运行 AGENTS.md §5 的对应命令：
-#   host: cmake -S test/host -B builds/r7a-host
-#   ESP : . ~/esp/esp-idf/export.sh && IDF_COMPONENT_MANAGER=0 idf.py -B builds/r7a build
-# 修改本文件后 clangd 会立即重载，无需重启编辑器。
+# clangd 配置：按文件所属工程选择编译数据库和系统头，避免主机测试与 ESP-IDF 目标互相污染。
+# 编译数据库统一由 tools/clangd/gen_compile_db.sh 生成到 builds/clangd/（只做 CMake 配置，几十秒）：
+#   builds/clangd/esp       固件（main、components、test_apps）
+#   builds/clangd/<目录名>   每个主机测试工程（各带一套 IDF/FreeRTOS shim，必须分开）
+# 数据库缺失或过期（新增文件/组件/include 路径）时，Zed 会报“头文件找不到、符号未定义”等伪错，
+# 重新运行脚本即可；修改本文件后 clangd 会立即重载，无需重启编辑器。
 #
-# 系统头：esp-clangd 不带内置头；下面按文件路径分别补齐 host 与 xtensa 工具链的 include 路径，
-# 因此不传 --query-driver 也能解析。若工具链升级或希望自动提取，可给 clangd 传：
-#   --query-driver=/usr/bin/cc,/usr/bin/c++,$HOME/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-g*
-# （$HOME 按编辑器支持的展开方式填写；gcc 与 g++ 都要匹配，C/C++ 文件各用其一）
+# 系统头：下面按文件路径分别补齐 host 与 xtensa 工具链的 include 路径，因此不传 --query-driver 也能解析。
 
 CompileFlags:
-  CompilationDatabase: builds/r7a-host
-  BuiltinHeaders: QueryDriver
+  CompilationDatabase: builds/clangd/esp
 
 ---
-# host 侧：test/host 与可在 host 编译的纯组件 app_fw/device_proto/link_core。
+# 主机测试工程：显式指定 x86_64 并补齐本机 GCC 16 的系统头（与当前工作站一致，升级 GCC 时同步修改）。
 If:
-  PathMatch: (test|tools/(main_host_check|t13_host_check)|components/app_fw|components/device_proto|components/link_core)/.*
+  PathMatch: (test|tools/(main_host_check|t13_host_check|oled_sim))/.*
 CompileFlags:
-  # esp-clangd 的默认 target 是 riscv32-esp，host 文件显式指定 x86_64 并补齐本机 GCC 16 的系统头
-  # （与当前工作站一致，升级 GCC 时同步修改）。
   Add:
     - --target=x86_64-unknown-linux-gnu
     - -isystem/usr/include/c++/16
@@ -30,24 +25,101 @@ CompileFlags:
     - -isystem/usr/include
 
 ---
-# 两组主机工具依赖各自的 IDF/FreeRTOS shim，必须使用本组数据库。
+If:
+  PathMatch: test/app_fw/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/app_fw
+
+---
+If:
+  PathMatch: test/bt_reconnect/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/bt_reconnect
+
+---
+If:
+  PathMatch: test/cellular/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/cellular
+
+---
+If:
+  PathMatch: test/cli/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/cli
+
+---
+If:
+  PathMatch: test/gnss/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/gnss
+
+---
+If:
+  PathMatch: test/host/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/host
+
+---
+If:
+  PathMatch: test/nvs_store/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/nvs_store
+
+---
+If:
+  PathMatch: test/ota/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/ota
+
+---
+If:
+  PathMatch: test/services/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/services
+
+---
+If:
+  PathMatch: test/settings/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/settings
+
+---
+If:
+  PathMatch: test/stream_demux/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/stream_demux
+
+---
+If:
+  PathMatch: test/web_proto/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/web_proto
+
+---
 If:
   PathMatch: tools/main_host_check/.*
 CompileFlags:
-  CompilationDatabase: builds/r7a-main
+  CompilationDatabase: builds/clangd/main_host_check
 
 ---
 If:
   PathMatch: tools/t13_host_check/.*
 CompileFlags:
-  CompilationDatabase: builds/r7a-t13
+  CompilationDatabase: builds/clangd/t13_host_check
 
 ---
-# ESP-IDF 目标侧：main 与依赖 esp_*/freertos/nvs 的组件。
 If:
-  PathMatch: (main|test_apps|components/spp_server|components/rtos|components/nvs_store|components/cli)/.*
+  PathMatch: tools/oled_sim/.*
 CompileFlags:
-  CompilationDatabase: builds/r7a
+  CompilationDatabase: builds/clangd/oled_sim
+
+---
+# ESP-IDF 目标侧：main、test_apps 与全部 components（组件都按固件实际编译选项解析）。
+If:
+  PathMatch: (main|test_apps|components)/.*
+CompileFlags:
+  CompilationDatabase: builds/clangd/esp
   # esp-clangd 不带内置头；由 xtensa GCC 提供。
   BuiltinHeaders: QueryDriver
   # xtensa GCC 专有、clang 不认识的目标选项；不影响真实构建，仅从 LSP 解析命令中移除。
@@ -65,6 +137,15 @@ CompileFlags:
   # xtensa GCC 15.2 的系统头搜索路径（工具链升级时同步修改）。
   # 已传 --query-driver 时这些路径重复出现，clang 会去重，无副作用。
   Add:
+    # clang 无 xtensa 后端：借用同为 32 位小端、ILP32 的 i686 裸机目标解析（size_t/long/指针均 4 字节，
+    # 与 xtensa 一致），并用 -nostdinc 禁止回落到主机 /usr/include（否则 ssize_t 等类型重定义）。
+    # 宏 __XTENSA__ 等由编译数据库中的 xtensa GCC 驱动经 QueryDriver 提供。
+    - --target=i686-unknown-elf
+    - -nostdinc
+    - -nostdinc++
+    # xtensa libstdc++ 的 c++config.h 定义了 _GLIBCXX_USE_FLOAT128，i686 裸机目标不支持 __float128；
+    # 仅供 LSP 解析，映射到 long double 以免 std_abs.h 等报错。
+    - -D__float128=long double
     - -isystem/home/gtc/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/picolibc/include
     - -isystem/home/gtc/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/xtensa-esp-elf/include/c++/15.2.0
     - -isystem/home/gtc/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32
@@ -112,3 +193,12 @@ CompileFlags:
   CompilationDatabase: None
 Index:
   Background: Skip
+---
+# 主机测试与工具不在 clang-tidy 门禁范围（tools/tidy_check 只查 components、main、test/host、
+# test/nvs_store）；根 .clang-tidy 的产品代码规则（C 数组、指针运算、魔数等）套在测试上只会产生
+# 伪发现。编译错误与编译告警仍照常显示。
+If:
+  PathMatch: (test/(app_fw|bt_reconnect|cellular|cli|gnss|ota|services|settings|stream_demux|stream_demux_dev|web_proto)|tools)/.*
+Diagnostics:
+  ClangTidy:
+    Remove: '*'
