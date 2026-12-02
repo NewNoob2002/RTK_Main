@@ -72,6 +72,17 @@ CELLULAR_CAPS = {
     "ntrip.pass": {"maxLen": 16},
     "ntrip.gga_interval": {"min": 0, "max": 60},
     "rtcm.source": ["auto", "phone", "ntrip"],
+    "mqtt.enable": [0, 1],
+    "mqtt.host": {"maxLen": 63},
+    "mqtt.port": {"min": 1, "max": 65535},
+    "mqtt.tls": [0, 1],
+    "mqtt.pass": {"maxLen": 63},
+    "mqtt.interval": {"min": 1, "max": 3600},
+}
+MQTT_SCENARIOS = {
+    "mqtt-online": "蜂窝已就绪，MQTT 在线并周期发布遥测。",
+    "mqtt-warn": "蜂窝已就绪，MQTT 在线且收到服务器报警（warn=1）。",
+    "mqtt-backoff": "蜂窝已就绪，MQTT 退避重试且带错误码（err=-5）。",
 }
 TABLE_SCENARIOS = {
     "table-ok": "源表返回两条挂载点。",
@@ -92,6 +103,7 @@ SCENARIOS = {
     "cell-offline": "蜂窝尚未注册，CSQ 为 99。",
     "cell-pending": "蜂窝启用中，状态包含 enable_pending:true 且随 net.enable 切换。",
     "ntrip-fail": "蜂窝已就绪，NTRIP 连接出错。",
+    **MQTT_SCENARIOS,
     "corr-phone": "手簿通过蓝牙持续转发 RTCM。",
     "corr-none": "有蜂窝和蓝牙能力，但没有差分数据。",
     "catalog-ignored": "输出目录包含 ignored>0、历史非法周期与禁 Off 行。",
@@ -112,7 +124,10 @@ SCENARIOS = {
     "factory-locked": "解锁一律返回 bad_value。",
     "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
 }
-CELLULAR_SCENARIOS = {"caps-change", "cell-offline", "cell-pending", "ntrip-fail", "corr-none", *TABLE_SCENARIOS}
+CELLULAR_SCENARIOS = {
+    "caps-change", "cell-offline", "cell-pending", "ntrip-fail", "corr-none",
+    *TABLE_SCENARIOS, *MQTT_SCENARIOS,
+}
 SCENARIO_DELAYS = {"caps-change": 20.0, "disconnect": 30.0, "reconnect": 30.0}
 RECONNECT_DELAY_S = 5.0
 ACK_LATE_S = 4.0
@@ -265,6 +280,7 @@ class MockState:
                 }
             )
         if self.cellular:
+            mqtt_on = scenario in MQTT_SCENARIOS
             self.config.update({
                 "net.enable": True, "net.apn": "", "net.user": "", "net.auth": 0,
                 "net.pass": {"value": "", "set": False},
@@ -272,7 +288,16 @@ class MockState:
                 "ntrip.port": 2101, "ntrip.mount": "", "ntrip.user": "",
                 "ntrip.pass": {"value": "", "set": False},
                 "ntrip.gga_interval": 5, "rtcm.source": "auto",
+                "mqtt.enable": mqtt_on,
+                "mqtt.host": "broker.example.test" if mqtt_on else "",
+                "mqtt.port": 8883, "mqtt.tls": True,
+                "mqtt.pass": {"value": "", "set": mqtt_on},
+                "mqtt.interval": 5,
             })
+        self.mqtt_pub_ok = 12 if scenario in ("mqtt-online", "mqtt-warn") else 0
+        self.mqtt_pub_fail = 3 if scenario == "mqtt-backoff" else 0
+        self.mqtt_rx = 2 if scenario == "mqtt-warn" else 1 if scenario == "mqtt-online" else 0
+        self.mqtt_last_s: int | None = None
 
     def caps(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -320,6 +345,31 @@ class MockState:
             if age_ms < 5000:
                 corr.update(active=latest, link="cell" if latest == "ntrip" else "bt", age_ms=age_ms)
         return corr
+
+    def mqtt_status(self, now: float, ready: bool) -> dict:
+        """采样模拟设备 MQTT 状态组（调用方持锁）。"""
+        enabled = bool(self.config.get("mqtt.enable"))
+        host = bool(self.config.get("mqtt.host"))
+        if not enabled:
+            state, err = "off", 0
+        elif not ready or not host:
+            state, err = "idle", 0
+        elif self.scenario == "mqtt-backoff":
+            state, err = "backoff", -5
+        else:
+            state, err = "online", 0
+            second = int(now - self.start_time)
+            if self.mqtt_last_s is None:
+                self.mqtt_last_s = second
+            elif second != self.mqtt_last_s:
+                self.mqtt_last_s = second
+                self.mqtt_pub_ok = (self.mqtt_pub_ok + 1) & 0xFFFFFFFF
+        warn = 1 if (state == "online" and self.scenario == "mqtt-warn") else 0
+        return {
+            "state": state, "err": err,
+            "pub_ok": self.mqtt_pub_ok, "pub_fail": self.mqtt_pub_fail,
+            "rx": self.mqtt_rx, "warn": warn,
+        }
 
     def output_rows(self) -> dict[str, tuple[int, tuple[int, ...]]]:
         """当前模拟型号的报文默认周期及可设周期，单位毫秒。"""
@@ -547,6 +597,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
     state: MockState
     canonical_host: str = ""
     last_corr: dict | None = None
+    last_mqtt: dict | None = None
+    last_mqtt_at: float = 0.0
 
     def log_message(self, fmt: str, *args) -> None:
         pass
@@ -1112,6 +1164,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 and self.state.config.get("ntrip.host") and self.state.config.get("ntrip.mount")
             )
             corr = self.state.correction(now, streaming)
+            mqtt = self.state.mqtt_status(now, bool(ready)) if self.state.cellular else None
         gnss_obj: dict = {
             "state": "probing" if gnss_none else "running",
             "model": "CM680" if self.state.caps_cm680 else "UM980",
@@ -1167,8 +1220,20 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         # 组差分状态随连接保存，发送成功后才推进基线。
         if corr != self.last_corr:
             msg["corr"] = corr
+        send_mqtt = False
+        if mqtt is not None:
+            if self.last_mqtt is None:
+                send_mqtt = True
+            elif mqtt != self.last_mqtt:
+                critical = any(mqtt[k] != self.last_mqtt[k] for k in ("state", "err", "warn"))
+                send_mqtt = critical or (now - self.last_mqtt_at >= 5.0)
+            if send_mqtt:
+                msg["mqtt"] = mqtt
         ws_write_frame(sock, 0x1, ws_json_payload(msg))
         self.last_corr = corr
+        if send_mqtt:
+            self.last_mqtt = mqtt
+            self.last_mqtt_at = now
 
     def _on_text(
         self,
@@ -1513,9 +1578,11 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         elif "maxLen" in domain:
             if len(val) > domain["maxLen"] or not all("!" <= ch <= "~" for ch in val):
                 return False
-            if key == "ntrip.host" and not re.fullmatch(r"[0-9A-Za-z.-]*", val):
+            if key in ("ntrip.host", "mqtt.host") and not re.fullmatch(r"[0-9A-Za-z.-]*", val):
                 return False
             if key == "ntrip.user" and ":" in val:
+                return False
+            if key == "mqtt.pass" and any(ch in val for ch in ('"', "\\", ";")):
                 return False
             if key in ("net.apn", "net.user", "net.pass") and ('"' in val or "\\" in val):
                 return False
@@ -1805,7 +1872,7 @@ def check_scenario(
 
         if scenario == "normal":
             assert "tele" not in hello["caps"]
-            assert status["gnss"]["fix"] == "fixed" and "cellular" not in status
+            assert status["gnss"]["fix"] == "fixed" and "cellular" not in status and "mqtt" not in status
             code, headers, data = http_request("GET", "/")
             assert code == 200 and data == packed_page
             assert headers["Content-Type"] == "text/html; charset=utf-8"
@@ -1889,6 +1956,21 @@ def check_scenario(
             expect_ack(1, "failed")
         elif scenario == "ntrip-fail":
             assert status["cellular"]["phase"] == "ready" and status["cellular"]["ntrip"] == "error"
+        elif scenario == "mqtt-online":
+            assert status["mqtt"] == {
+                "state": "online", "err": 0, "pub_ok": 12, "pub_fail": 0, "rx": 1, "warn": 0,
+            }
+            # 计数变化在 5 s 内应节流，不随下一拍 status 重发。
+            assert "mqtt" not in client.recv_until("status")
+            set_key(1, "mqtt.enable", "0")
+            expect_ack(1)
+            assert client.recv_until("config")["mqtt.enable"] is False
+            assert client.recv_until("status")["mqtt"]["state"] == "off"
+        elif scenario == "mqtt-warn":
+            assert status["mqtt"]["state"] == "online" and status["mqtt"]["warn"] == 1
+        elif scenario == "mqtt-backoff":
+            assert status["mqtt"]["state"] == "backoff" and status["mqtt"]["err"] == -5
+            assert status["mqtt"]["pub_fail"] == 3
         elif scenario == "corr-phone":
             corr = status["corr"]
             assert (corr["mode"], corr["active"], corr["link"]) == ("auto", "phone", "bt")

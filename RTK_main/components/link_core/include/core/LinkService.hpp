@@ -132,7 +132,7 @@ private:
     struct Slot {
         bool inUse = false;
         SessionHandle handle = 0;
-        proto::FrameParser parser{};
+        proto::FrameParserState parser{};
         proto::FrameView frame{}; // payload 指向 parser，pending 期间不再 feed
         bool pending = false;
     };
@@ -191,6 +191,8 @@ private:
     CommandRouter &router_;
     const services::AlarmService &alarm_;
     std::array<Slot, kMaxSessions> slots_{};
+    // 同时最多一个 PHONE。短缓冲分别靠两端放置，让长缓冲可位于任一槽。
+    std::array<uint8_t, proto::kMaxFrame + proto::kShortFrame> frames_{};
     std::array<DeferredEntry, kMaxDeferredReplies> deferred_{};
     Reply reply_{}; // 复用的应答缓冲（避免占用链路任务栈）
     LinkStats stats_{};

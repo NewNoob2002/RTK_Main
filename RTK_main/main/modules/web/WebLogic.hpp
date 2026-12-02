@@ -22,6 +22,7 @@
 #include "fw/Command.hpp"
 #include "gnss/Controller.hpp"
 #include "gnss/Types.hpp"
+#include "modules/net/MqttProto.hpp"
 #include "web_proto/Error.hpp"
 
 namespace app::web_cfg {
@@ -102,6 +103,31 @@ struct CorrectionWebStatus {
                                      const CorrectionWebStatus &) = default;
 };
 
+/** `status.mqtt` 纯计数器变化的最小推送间隔（ms）。 */
+inline constexpr uint32_t kMqttCounterThrottleMs = 5000U;
+
+/** `status.mqtt` 状态枚举（对齐 ws-protocol.md）。 */
+enum class MqttWebState : uint8_t {
+    kOff,
+    kIdle,
+    kConnecting,
+    kOnline,
+    kBackoff,
+    kClosing,
+};
+
+/** `status.mqtt` 分组快照。 */
+struct MqttWebStatus {
+    MqttWebState state = MqttWebState::kOff;
+    int32_t err = 0;
+    uint32_t pubOk = 0U;
+    uint32_t pubFail = 0U;
+    uint32_t rx = 0U;
+    uint8_t warn = 0U;
+
+    friend constexpr bool operator==(const MqttWebStatus &, const MqttWebStatus &) = default;
+};
+
 /** 完整 `status` 帧快照，各组可独立差分。 */
 struct StatusSnapshot {
     DevWebStatus dev{};
@@ -110,7 +136,38 @@ struct StatusSnapshot {
     CellularWebStatus net{};
     bool cellularSupported = false;
     std::optional<CorrectionWebStatus> corr{};
+    std::optional<MqttWebStatus> mqtt{};
 };
+
+/**
+ * @brief 将 MQTT 内部状态与配置启用位映射为网页协议状态枚举
+ * @param state: MqttClient 当前状态
+ * @param enabled: mqtt.enable 配置开关
+ * @retval 对应网页状态枚举
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] MqttWebState mqttWebState(mqtt::State state, bool enabled) noexcept;
+
+/**
+ * @brief 将网页 MQTT 状态枚举映射为 ws-protocol.md 规定的状态名
+ * @param state: 网页 MQTT 状态枚举
+ * @retval off/idle/connecting/online/backoff/closing 之一
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] const char *mqttStateName(MqttWebState state) noexcept;
+
+/**
+ * @brief 判断本轮 status 帧是否应输出 mqtt 分组（关键字段变化即发，纯计数按 5 s 节流）
+ * @param cur: 当前 MQTT 状态快照
+ * @param prev: 上次已发给该客户端的 MQTT 状态快照指针，nullptr 表示首次全量
+ * @param elapsedMs: 距上次向该客户端发送 mqtt 分组的毫秒数
+ * @retval true 本轮应编码 mqtt 分组
+ * @retval false 本轮省略 mqtt 分组
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] bool shouldSendMqttGroup(const std::optional<MqttWebStatus> &cur,
+                                       const std::optional<MqttWebStatus> *prev,
+                                       uint32_t elapsedMs) noexcept;
 
 /**
  * @brief 将 GNSS 控制器状态映射为 ws-protocol.md §2 规定的状态名
@@ -177,12 +234,16 @@ struct StatusSnapshot {
  * @param cur: 当前状态快照
  * @param prev: 上次已发送给该客户端的快照；nullptr 表示首次全量发送
  * @param[out] out: 输出缓冲
+ * @param mqttElapsedMs: 距上次向该客户端发送 mqtt 分组的毫秒数（用于计数器节流）
+ * @param[out] mqttSent: 非空时写回本帧是否实际包含 mqtt 分组
  * @retval >0 编码后的 JSON 字节数
  * @retval 0 各组均无变化，或输出缓冲不足
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
-                                      std::span<char> out) noexcept;
+                                      std::span<char> out,
+                                      uint32_t mqttElapsedMs = kMqttCounterThrottleMs,
+                                      bool *mqttSent = nullptr) noexcept;
 
 /**
  * @brief 编码 `sats` 遥测帧

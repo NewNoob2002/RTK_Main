@@ -95,9 +95,11 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
                fw::isOk(self().bootArena.allocArray<uint8_t>(tag, size, buf, kBufAlign));
     };
 
+    const size_t linkStackBytes = (normal && (self().radioMode == RadioMode::kWifiConfig))
+                                      ? AppContext::kWifiLinkStackBytes
+                                      : AppContext::kLinkStackBytes;
     if (!fw::isOk(self().bootArena.allocArray<StackType_t>(
-            "task.link", AppContext::kLinkStackBytes / sizeof(StackType_t), out.linkStack,
-            kStackAlign))) {
+            "task.link", linkStackBytes / sizeof(StackType_t), out.linkStack, kStackAlign))) {
         return failAlloc("task.link");
     }
 #if RTK_GNSS_ENABLED

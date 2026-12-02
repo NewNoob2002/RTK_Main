@@ -800,12 +800,12 @@ static void testProductDemuxAndFrameView()
         TEST_ASSERT_TRUE(calls <= 8U);
     }
 
-    // 早拒绝：第 2、3、4 字节 + payloadLen > 256
+    // 早拒绝：第 2、3、4 字节 + 载荷超过上限
     {
         static constexpr std::array<uint8_t, 2> kB2{0xAAU, 0x45U};
         static constexpr std::array<uint8_t, 3> kB3{0xAAU, 0x44U, 0xB5U};
         static constexpr std::array<uint8_t, 4> kB4{0xAAU, 0x44U, 0x18U, 0x15U};
-        std::array<uint8_t, proto::kHeaderLen> hdr257{};
+        std::array<uint8_t, proto::kHeaderLen> overLimit{};
         std::size_t need = 0U;
 
         TEST_ASSERT_EQUAL(demux::Step::kReject, proto::demux_frame::kDecoder.step(kB2, need));
@@ -813,11 +813,11 @@ static void testProductDemuxAndFrameView()
         TEST_ASSERT_EQUAL(demux::Step::kReject, proto::demux_frame::kDecoder.step(kB4, need));
 
         std::copy(kFrameC.begin(), kFrameC.begin() + static_cast<std::ptrdiff_t>(proto::kHeaderLen),
-                  hdr257.begin());
-        hdr257[12] = 0x01U;
-        hdr257[13] = 0x01U; // payloadLen = 257
+                  overLimit.begin());
+        overLimit[12] = static_cast<uint8_t>((proto::kMaxPayload + 1U) & 0xffU);
+        overLimit[13] = static_cast<uint8_t>((proto::kMaxPayload + 1U) >> 8U);
         TEST_ASSERT_EQUAL(demux::Step::kReject,
-                          stepByNeed(proto::demux_frame::kDecoder, hdr257, &endPos, nullptr));
+                          stepByNeed(proto::demux_frame::kDecoder, overLimit, &endPos, nullptr));
         TEST_ASSERT_TRUE(endPos <= proto::kHeaderLen);
     }
 
@@ -856,8 +856,8 @@ static void testProductDemuxAndFrameView()
     TEST_ASSERT_FALSE(proto::demux_frame::view(work.subspan(0, kFrameC.size())).has_value());
 
     std::copy(kFrameC.begin(), kFrameC.end(), s_work_buf.begin());
-    s_work_buf[12] = 0x01U;
-    s_work_buf[13] = 0x01U; // payload_len = 257
+    s_work_buf[12] = static_cast<uint8_t>((proto::kMaxPayload + 1U) & 0xffU);
+    s_work_buf[13] = static_cast<uint8_t>((proto::kMaxPayload + 1U) >> 8U);
     TEST_ASSERT_FALSE(proto::demux_frame::view(work.subspan(0, kFrameC.size())).has_value());
 
     std::copy(kFrameC.begin(), kFrameC.end(), s_work_buf.begin());

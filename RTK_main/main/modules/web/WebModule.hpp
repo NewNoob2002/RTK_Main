@@ -55,6 +55,7 @@ private:
         SyncStage syncStage = SyncStage::kReady;
         bool hasLastStatus = false;
         web_cfg::StatusSnapshot lastStatus{};
+        uint32_t lastMqttSentMs = 0U;
         bool pendingAck = false;
         uint16_t pendingAckId = 0U;
         web::ErrorCode pendingAckErr = web::ErrorCode::kNone;
@@ -170,8 +171,9 @@ public:
         bool telemetryDue = false; ///< 本周期遥测尚未尝试；尝试后（含因槽位不足跳过）清除，不补发。
         size_t nextStatusClient = 0U;
         size_t nextTelemetryDelivery = 0U;
-        // 卫星表快照约 512 B：放在运行态而非 kLink 栈上（task.link 实测余量 < 512 B）。
+        // 卫星表快照约 512 B、状态快照约 280 B：均放在运行态而非 kLink 栈上。
         ::gnss::SatTable teleSats{};
+        web_cfg::StatusSnapshot scratchStatus{};
         uint32_t lastGgaCount = 0U;
         uint32_t lastGgaSampleMs = 0U;
         bool ggaSampleValid = false;
@@ -644,12 +646,12 @@ private:
     [[nodiscard]] bool pollCapsPush() noexcept;
 
     /**
-     * @brief 采样当前 `status` 快照（含 1 Hz GGA 实际频率估算）
+     * @brief 采样当前 `status` 快照到外供缓冲（含 1 Hz GGA 实际频率估算），避免大快照落 kLink 栈
      * @param nowMs: 当前单调时间（ms）
-     * @retval 填充好的 StatusSnapshot
+     * @param[out] snap: 待填充的状态快照（由调用方提供，位于 Wi-Fi 运行态）
      * @note 仅 kLink 任务调用。
      */
-    [[nodiscard]] web_cfg::StatusSnapshot sampleStatus(uint32_t nowMs) noexcept;
+    void sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
 
     /**
      * @brief 发送单条 `ack` 帧到指定客户端；邮箱满时保留在槽位 pendingAck 中重试，绝不丢弃

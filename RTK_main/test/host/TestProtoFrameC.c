@@ -223,12 +223,12 @@ static void test_parse_length_errors(void)
     (void)feed_all(hdr, 4U, &last, &crc_err, &len_err);
     TEST_ASSERT_EQUAL_INT(1, len_err);
 
-    /* payload_len = 257 */
+    /* 载荷上限加一 */
     dev_proto_parser_init(&g_parser);
     len_err = 0;
     memcpy(hdr, g_frame_a, sizeof(hdr));
-    hdr[12] = 0x01;
-    hdr[13] = 0x01;
+    hdr[12] = (uint8_t)((DEV_PROTO_MAX_PAYLOAD + 1U) & 0xffU);
+    hdr[13] = (uint8_t)((DEV_PROTO_MAX_PAYLOAD + 1U) >> 8U);
     (void)feed_all(hdr, 20U, &last, &crc_err, &len_err);
     TEST_ASSERT_EQUAL_INT(1, len_err);
     TEST_ASSERT_EQUAL_UINT32(1U, g_parser.len_errors);

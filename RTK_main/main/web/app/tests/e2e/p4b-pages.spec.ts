@@ -267,9 +267,10 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         await expect(csqRow.locator("dd")).toHaveText("--");
 
         // 关掉 4G 验证 mock enable_pending 由 true 变为 false
+        const cellFormCard = page.locator('[data-card="n-fg"]');
         await page.getByRole("switch", { name: "Enable 4G" }).click({ force: true });
         await expect(page.getByText(/1 unsaved change/i)).toBeVisible();
-        await page.getByRole("button", { name: "Save" }).click();
+        await cellFormCard.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("Saved", { exact: true }).first()).toBeVisible();
         await expect(page.getByText("Enable pending")).toBeHidden({ timeout: 3000 });
 
@@ -280,7 +281,7 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         // E-15 等待 1.2 s 心跳状态更新，验证脏草稿未被覆盖
         await page.waitForTimeout(1200);
         await expect(page.getByLabel("APN")).toHaveValue("iot.apn");
-        await page.getByRole("button", { name: "Save" }).click();
+        await cellFormCard.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("4G enable requested").first()).toBeVisible();
         expect(setOrder).toEqual(["net.apn=iot.apn", "net.enable=1"]);
         await expect(page.getByText("Enable pending")).toBeVisible({ timeout: 3000 });
@@ -290,7 +291,7 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         seq = 0;
         await page.getByLabel("APN").fill("apn.fail");
         await page.getByLabel("Username").fill("u1");
-        await page.getByRole("button", { name: "Save" }).click();
+        await cellFormCard.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("Save failed")).toBeVisible();
         await expect(page.getByRole("heading", { name: "Failed or unknown", exact: true })).toBeVisible();
         await expect(page.getByRole("heading", { name: "Not applied", exact: true })).toBeVisible();
@@ -299,8 +300,56 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         injectMode = "fail-second";
         seq = 0;
         await page.getByLabel("APN").fill("apn2");
-        await page.getByRole("button", { name: "Save" }).click();
+        await cellFormCard.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("Partially saved or outcome unknown").first()).toBeVisible();
+    });
+});
+
+// ---------------------------------------------------------------- F2: MQTT 状态卡片
+test.describe("F2 MQTT status card (online / warn / backoff)", () => {
+    test.use({ scenario: "mqtt-online" });
+    test("displays MQTT online badge, counters, server alarm none, and transitions to off", async ({ page, scenarioOrigin }) => {
+        await openRoute(page, scenarioOrigin, "network");
+        const card = page.locator('[data-card="n-mq"]');
+        await expect(card).toBeVisible();
+        const stateBadge = card.locator(".card-header .badge");
+        await expect(stateBadge).toHaveText("Online");
+        await expect(stateBadge).toHaveAttribute("data-tone", "primary");
+        await expect(stateBadge).toHaveAttribute("data-shape", "check");
+        await expect(card.locator("dl.readouts div", { hasText: "Last error" }).locator("dd")).toHaveText("0");
+        await expect(card.locator("dl.readouts div", { hasText: "Publish OK / fail" }).locator("dd")).toHaveText("12 / 0");
+        await expect(card.locator("dl.readouts div", { hasText: "Received" }).locator("dd")).toHaveText("1");
+        await expect(card.locator("dl.readouts div", { hasText: "Server alarm" }).locator("dd")).toHaveText("None");
+
+        await card.getByRole("switch", { name: "Enable MQTT" }).click({ force: true });
+        await card.getByRole("button", { name: "Save" }).click();
+        await expect(stateBadge).toHaveText("Off", { timeout: 3000 });
+    });
+});
+
+test.describe("F2 MQTT server alarm active", () => {
+    test.use({ scenario: "mqtt-warn" });
+    test("shows danger server alarm badge with text and shape", async ({ page, scenarioOrigin }) => {
+        await openRoute(page, scenarioOrigin, "network");
+        const card = page.locator('[data-card="n-mq"]');
+        const warnBadge = card.locator("dl.readouts div", { hasText: "Server alarm" }).locator(".badge");
+        await expect(warnBadge).toHaveText("Alarm");
+        await expect(warnBadge).toHaveAttribute("data-tone", "danger");
+        await expect(warnBadge).toHaveAttribute("data-shape", "diamond");
+    });
+});
+
+test.describe("F2 MQTT backoff with error code", () => {
+    test.use({ scenario: "mqtt-backoff" });
+    test("shows backoff danger badge, negative error code and fail counter", async ({ page, scenarioOrigin }) => {
+        await openRoute(page, scenarioOrigin, "network");
+        const card = page.locator('[data-card="n-mq"]');
+        const stateBadge = card.locator(".card-header .badge");
+        await expect(stateBadge).toHaveText("Backoff");
+        await expect(stateBadge).toHaveAttribute("data-tone", "danger");
+        await expect(stateBadge).toHaveAttribute("data-shape", "square");
+        await expect(card.locator("dl.readouts div", { hasText: "Last error" }).locator("dd")).toHaveText("-5");
+        await expect(card.locator("dl.readouts div", { hasText: "Publish OK / fail" }).locator("dd")).toHaveText("0 / 3");
     });
 });
 
@@ -494,7 +543,7 @@ test.describe("E-29 caps-change updates GNSS rates and invalidates unsupported d
         await openRoute(page, scenarioOrigin, "network");
         await page.getByLabel("APN").fill("long.apn.name");
         sendCaps?.();
-        await expect(page.getByText("Capabilities changed; unsupported draft cleared.")).toBeVisible();
+        await expect(page.locator('[data-card="n-fg"]').getByText("Capabilities changed; unsupported draft cleared.")).toBeVisible();
     });
 });
 

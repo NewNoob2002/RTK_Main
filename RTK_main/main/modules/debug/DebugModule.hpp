@@ -41,7 +41,7 @@ public:
     /** 单行事件文本上限，超长由 formatEvent 截断。 */
     static constexpr size_t kLineBytes = 192;
     /** 输出任务栈；上板 7 类全开、40 KB/s 负载下实测占用约 1.7 KB（HWM 2412/4096），取 2.5 KB 留约 0.86 KB（34%）余量。 */
-    static constexpr size_t kTaskStackBytes = 2560;
+    static constexpr size_t kTaskStackBytes = 2304;
     /**
      * 文本日志环容量（字节，Kconfig 默认 4096）：变长记录，容纳 GNSS 句子与十六进制转储。
      * 由启动期 boot_alloc 分配；容量不足时整条丢弃并计数（ADR-0009 §2.11）。

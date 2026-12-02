@@ -126,7 +126,7 @@ static uint32_t crc32_update(uint32_t crc, uint8_t byte)
  * @param  parser: 解析器实例（调用方保证非空）
  * @note   已收字节留在 parser->buf 中但不再被引用；无阻塞、ISR 安全
  */
-static void parser_clear(dev_proto_parser_t *parser)
+static void parser_clear(dev_proto_parse_state_t *parser)
 {
     parser->pos = 0U;
     parser->expect = 0U;
@@ -135,29 +135,30 @@ static void parser_clear(dev_proto_parser_t *parser)
 /**
  * @brief  同步阶段消费一个字节，负责 AA 44 18 的重叠匹配
  * @param  parser: 解析器实例，pos 表示已匹配的同步字节数
+ * @param  buf: 调用方提供的帧缓冲
  * @param  byte:   新收到的线路字节
  * @retval true  该字节已由同步阶段处理，调用方不要写入帧缓冲
- * @retval false 同步已完成，调用方应把该字节写入 parser->buf
+ * @retval false 同步已完成，调用方应把该字节写入 buf
  * @note   同步中途收到 0xAA 时保留为新帧首字节；无阻塞、ISR 安全
  */
-static bool parser_sync_byte(dev_proto_parser_t *parser, uint8_t byte)
+static bool parser_sync_byte(dev_proto_parse_state_t *parser, uint8_t *buf, uint8_t byte)
 {
     bool syncing = true;
 
     switch (parser->pos) {
     case DEV_PROTO_PRIV_SYNC_A:
         if (byte == DEV_PROTO_SYNC_A) {
-            parser->buf[DEV_PROTO_PRIV_SYNC_A] = byte;
+            buf[DEV_PROTO_PRIV_SYNC_A] = byte;
             parser->pos = DEV_PROTO_PRIV_SYNC_B;
         }
         break;
 
     case DEV_PROTO_PRIV_SYNC_B:
         if (byte == DEV_PROTO_SYNC_B) {
-            parser->buf[DEV_PROTO_PRIV_SYNC_B] = byte;
+            buf[DEV_PROTO_PRIV_SYNC_B] = byte;
             parser->pos = DEV_PROTO_PRIV_SYNC_C;
         } else if (byte == DEV_PROTO_SYNC_A) {
-            parser->buf[DEV_PROTO_PRIV_SYNC_A] = byte;
+            buf[DEV_PROTO_PRIV_SYNC_A] = byte;
         } else {
             parser->pos = 0U;
         }
@@ -165,10 +166,10 @@ static bool parser_sync_byte(dev_proto_parser_t *parser, uint8_t byte)
 
     case DEV_PROTO_PRIV_SYNC_C:
         if (byte == DEV_PROTO_SYNC_C) {
-            parser->buf[DEV_PROTO_PRIV_SYNC_C] = byte;
+            buf[DEV_PROTO_PRIV_SYNC_C] = byte;
             parser->pos++;
         } else if (byte == DEV_PROTO_SYNC_A) {
-            parser->buf[DEV_PROTO_PRIV_SYNC_A] = byte;
+            buf[DEV_PROTO_PRIV_SYNC_A] = byte;
             parser->pos = DEV_PROTO_PRIV_SYNC_B;
         } else {
             parser->pos = 0U;
@@ -185,27 +186,31 @@ static bool parser_sync_byte(dev_proto_parser_t *parser, uint8_t byte)
 /**
  * @brief  在头长字节与 payload 长度字段收完时做长度检查
  * @param  parser: 解析器实例
+ * @param  buf: 帧缓冲
+ * @param  capacity: 缓冲容量，至少容纳帧头和 CRC
  * @retval DEV_PROTO_PARSE_NONE    尚未到检查点，或长度合法
  * @retval DEV_PROTO_PARSE_LEN_ERR 头长字节 != 0x14 或 payload_len 超限；已计数并丢弃半帧
  * @note   检查点由 parser->pos 判定，其他位置直接返回 NONE；无阻塞、ISR 安全
  */
-static dev_proto_parse_result_t parser_check_lengths(dev_proto_parser_t *parser)
+static dev_proto_parse_result_t parser_check_lengths(dev_proto_parse_state_t *parser,
+                                                     const uint8_t *buf, size_t capacity)
 {
     if (parser->pos == DEV_PROTO_POS_HDR_LEN) {
-        if (parser->buf[DEV_PROTO_OFS_HDR_LEN] != (uint8_t)DEV_PROTO_HEADER_LEN) {
+        if (buf[DEV_PROTO_OFS_HDR_LEN] != (uint8_t)DEV_PROTO_HEADER_LEN) {
             parser->len_errors++;
             parser_clear(parser);
             return DEV_PROTO_PARSE_LEN_ERR;
         }
     } else if (parser->pos == DEV_PROTO_POS_MSG_LEN) {
-        uint16_t payload_len = read_u16_le(&parser->buf[DEV_PROTO_OFS_MSG_LEN]);
+        uint16_t payload_len = read_u16_le(&buf[DEV_PROTO_OFS_MSG_LEN]);
 
-        if (payload_len > DEV_PROTO_MAX_PAYLOAD) {
+        if ((payload_len > DEV_PROTO_MAX_PAYLOAD) ||
+            (payload_len > capacity - DEV_PROTO_HEADER_LEN - DEV_PROTO_CRC_LEN)) {
             parser->len_errors++;
             parser_clear(parser);
             return DEV_PROTO_PARSE_LEN_ERR;
         }
-        /* 20 + ≤256 + 4 ≤ 280，uint16_t 窄化安全 */
+        /* 20 + ≤1024 + 4 ≤ 1048，uint16_t 窄化安全 */
         parser->expect = (uint16_t)(DEV_PROTO_HEADER_LEN + payload_len + DEV_PROTO_CRC_LEN);
     } else {
         /* 其他位置无需检查。 */
@@ -216,13 +221,15 @@ static dev_proto_parse_result_t parser_check_lengths(dev_proto_parser_t *parser)
 /**
  * @brief  一帧收完时校验 CRC 并填充结果
  * @param  parser: 解析器实例
+ * @param  buf: 帧缓冲，包含帧头与 CRC
  * @param[out] frame: CRC 正确时填充；失败或未收完时不改动
  * @retval DEV_PROTO_PARSE_NONE    帧尚未收完
- * @retval DEV_PROTO_PARSE_FRAME   CRC 正确，frame 已填充（payload 指向 parser->buf）
+ * @retval DEV_PROTO_PARSE_FRAME   CRC 正确，frame 已填充（payload 指向 buf）
  * @retval DEV_PROTO_PARSE_CRC_ERR CRC 错误，已计数并丢弃半帧
  * @note   无论成功与否都会回到寻找 0xAA；无阻塞、ISR 安全
  */
-static dev_proto_parse_result_t parser_finish(dev_proto_parser_t *parser, dev_proto_frame_t *frame)
+static dev_proto_parse_result_t parser_finish(dev_proto_parse_state_t *parser, const uint8_t *buf,
+                                              dev_proto_frame_t *frame)
 {
     size_t crc_ofs = 0U;
     uint32_t crc_calc = 0U;
@@ -234,8 +241,8 @@ static dev_proto_parse_result_t parser_finish(dev_proto_parser_t *parser, dev_pr
 
     /* expect ≥ 20 + 4，无符号差非负 */
     crc_ofs = (size_t)(parser->expect - DEV_PROTO_CRC_LEN);
-    crc_calc = dev_proto_crc32(0U, parser->buf, crc_ofs);
-    crc_rx = read_u32_le(&parser->buf[crc_ofs]);
+    crc_calc = dev_proto_crc32(0U, buf, crc_ofs);
+    crc_rx = read_u32_le(&buf[crc_ofs]);
 
     if (crc_calc != crc_rx) {
         parser->crc_errors++;
@@ -243,14 +250,14 @@ static dev_proto_parse_result_t parser_finish(dev_proto_parser_t *parser, dev_pr
         return DEV_PROTO_PARSE_CRC_ERR;
     }
 
-    frame->msg_id = read_u16_le(&parser->buf[DEV_PROTO_OFS_MSG_ID]);
-    frame->sender = parser->buf[DEV_PROTO_OFS_SENDER];
-    frame->type = parser->buf[DEV_PROTO_OFS_TYPE];
-    frame->protocol = parser->buf[DEV_PROTO_OFS_PROTOCOL];
-    frame->interval = parser->buf[DEV_PROTO_OFS_INTERVAL];
-    /* payload 长度 ≤ 256，uint16_t 窄化安全 */
+    frame->msg_id = read_u16_le(&buf[DEV_PROTO_OFS_MSG_ID]);
+    frame->sender = buf[DEV_PROTO_OFS_SENDER];
+    frame->type = buf[DEV_PROTO_OFS_TYPE];
+    frame->protocol = buf[DEV_PROTO_OFS_PROTOCOL];
+    frame->interval = buf[DEV_PROTO_OFS_INTERVAL];
+    /* payload 长度 ≤ 1024，uint16_t 窄化安全 */
     frame->payload_len = (uint16_t)(crc_ofs - DEV_PROTO_HEADER_LEN);
-    frame->payload = &parser->buf[DEV_PROTO_HEADER_LEN];
+    frame->payload = &buf[DEV_PROTO_HEADER_LEN];
     parser_clear(parser);
     return DEV_PROTO_PARSE_FRAME;
 }
@@ -341,7 +348,7 @@ dev_proto_err_t dev_proto_frame_build(uint8_t *out, size_t out_size, uint16_t ms
         return DEV_PROTO_ERR_ARG;
     }
 
-    /* payload_len ≤ 256，size_t 加法不溢出 */
+    /* payload_len ≤ 1024，size_t 加法不溢出 */
     need = DEV_PROTO_HEADER_LEN + (size_t)payload_len + DEV_PROTO_CRC_LEN;
     if (out_size < need) {
         return DEV_PROTO_ERR_SPACE;
@@ -393,33 +400,47 @@ void dev_proto_parser_init(dev_proto_parser_t *parser)
 
 void dev_proto_parser_reset(dev_proto_parser_t *parser)
 {
-    if (parser == NULL) {
-        return;
+    if (parser != NULL) {
+        parser->pos = 0U;
+        parser->expect = 0U;
+    }
+}
+
+dev_proto_parse_result_t dev_proto_parse_byte(dev_proto_parse_state_t *state, uint8_t *buf,
+                                              size_t capacity, uint8_t byte,
+                                              dev_proto_frame_t *frame)
+{
+    if ((state == NULL) || (buf == NULL) || (frame == NULL) ||
+        (capacity < DEV_PROTO_HEADER_LEN + DEV_PROTO_CRC_LEN)) {
+        return DEV_PROTO_PARSE_NONE;
+    }
+    if (state->pos >= capacity) {
+        state->len_errors++;
+        parser_clear(state);
+        return DEV_PROTO_PARSE_LEN_ERR;
+    }
+    if (parser_sync_byte(state, buf, byte)) {
+        return DEV_PROTO_PARSE_NONE;
     }
 
-    parser_clear(parser);
+    buf[state->pos++] = byte;
+    const dev_proto_parse_result_t result = parser_check_lengths(state, buf, capacity);
+    return result == DEV_PROTO_PARSE_NONE ? parser_finish(state, buf, frame) : result;
 }
 
 dev_proto_parse_result_t dev_proto_parser_feed(dev_proto_parser_t *parser, uint8_t byte,
                                                dev_proto_frame_t *frame)
 {
-    dev_proto_parse_result_t result = DEV_PROTO_PARSE_NONE;
-
-    if ((parser == NULL) || (frame == NULL)) {
+    if (parser == NULL) {
         return DEV_PROTO_PARSE_NONE;
     }
-
-    if (parser_sync_byte(parser, byte)) {
-        return DEV_PROTO_PARSE_NONE;
-    }
-
-    parser->buf[parser->pos] = byte;
-    parser->pos++;
-
-    result = parser_check_lengths(parser);
-    if (result != DEV_PROTO_PARSE_NONE) {
-        return result;
-    }
-
-    return parser_finish(parser, frame);
+    dev_proto_parse_state_t state = {parser->pos, parser->expect, parser->crc_errors,
+                                     parser->len_errors};
+    const dev_proto_parse_result_t result =
+        dev_proto_parse_byte(&state, parser->buf, sizeof(parser->buf), byte, frame);
+    parser->pos = state.pos;
+    parser->expect = state.expect;
+    parser->crc_errors = state.crc_errors;
+    parser->len_errors = state.len_errors;
+    return result;
 }

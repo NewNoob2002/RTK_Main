@@ -108,7 +108,7 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_migration mqtt_persistence rtcm_concurrent_sources
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_migration mqtt_persistence rtcm_concurrent_sources
             early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
             device_name_unknown device_name_null_hw)
@@ -599,3 +599,22 @@ target_include_directories(indicator_engine_check PRIVATE
 target_compile_options(indicator_engine_check PRIVATE -fno-exceptions -fno-rtti
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
 add_test(NAME indicator_engine_check COMMAND indicator_engine_check)
+
+add_executable(fence_check FenceCheck.cpp
+    ${PROJ_ROOT}/main/data/AppData.cpp
+    ${PROJ_ROOT}/main/data/GnssOutput.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceWire.cpp
+    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+target_include_directories(fence_check BEFORE PRIVATE shim web_shim)
+target_include_directories(fence_check PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/link_core/private_include
+    ${PROJ_ROOT}/components/cli/include ${PROJ_ROOT}/components/gnss/include
+    ${PROJ_ROOT}/components/rtos/include ${PROJ_ROOT}/components/spp_server/include
+    ${PROJ_ROOT}/components/nvs_store/include)
+target_compile_definitions(fence_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1)
+target_compile_options(fence_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(fence_check PRIVATE main_pure main_nvs_shim main_rtos gnss)
+add_test(NAME fence_check COMMAND fence_check)

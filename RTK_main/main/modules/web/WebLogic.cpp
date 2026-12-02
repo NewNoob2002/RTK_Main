@@ -287,7 +287,74 @@ bool writeCorrectionGroup(web::JsonWriter &writer, const CorrectionWebStatus &co
            writer.writeUInt("drop", corr.drops) && writer.endNested();
 }
 
+/** @brief 编码 MQTT 状态组。 @param writer: JSON 编码器。 @param mqtt: 当前快照。 @retval 是否成功。 @note 仅 kLink 或单线程主机测试。 */
+bool writeMqttGroup(web::JsonWriter &writer, const MqttWebStatus &mqtt) noexcept
+{
+    return writer.beginNested("mqtt") && writer.writeString("state", mqttStateName(mqtt.state)) &&
+           writer.writeInt("err", mqtt.err) && writer.writeUInt("pub_ok", mqtt.pubOk) &&
+           writer.writeUInt("pub_fail", mqtt.pubFail) && writer.writeUInt("rx", mqtt.rx) &&
+           writer.writeUInt("warn", mqtt.warn) && writer.endNested();
+}
+
 } // namespace
+
+MqttWebState mqttWebState(mqtt::State state, bool enabled) noexcept
+{
+    switch (state) {
+    case mqtt::State::kIdle:
+        return enabled ? MqttWebState::kIdle : MqttWebState::kOff;
+    case mqtt::State::kConnecting:
+        return MqttWebState::kConnecting;
+    case mqtt::State::kOnline:
+        return MqttWebState::kOnline;
+    case mqtt::State::kBackoff:
+        return MqttWebState::kBackoff;
+    case mqtt::State::kClosing:
+        return MqttWebState::kClosing;
+    default:
+        return MqttWebState::kOff;
+    }
+}
+
+const char *mqttStateName(MqttWebState state) noexcept
+{
+    switch (state) {
+    case MqttWebState::kOff:
+        return "off";
+    case MqttWebState::kIdle:
+        return "idle";
+    case MqttWebState::kConnecting:
+        return "connecting";
+    case MqttWebState::kOnline:
+        return "online";
+    case MqttWebState::kBackoff:
+        return "backoff";
+    case MqttWebState::kClosing:
+        return "closing";
+    default:
+        return "off";
+    }
+}
+
+bool shouldSendMqttGroup(const std::optional<MqttWebStatus> &cur,
+                         const std::optional<MqttWebStatus> *prev, uint32_t elapsedMs) noexcept
+{
+    if (!cur.has_value()) {
+        return false;
+    }
+    if (prev == nullptr || !prev->has_value()) {
+        return true;
+    }
+    const auto &now = *cur;
+    const auto &last = **prev;
+    if (now == last) {
+        return false;
+    }
+    if (now.state != last.state || now.err != last.err || now.warn != last.warn) {
+        return true;
+    }
+    return elapsedMs >= kMqttCounterThrottleMs;
+}
 
 web::ErrorCode fromSettingsError(settings::Error error) noexcept
 {
@@ -435,15 +502,20 @@ size_t buildConfigFrame(const settings::Service &service, std::span<char> out) n
     return ok ? writer.finish(out) : 0U;
 }
 
-size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
-                        std::span<char> out) noexcept
+size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, std::span<char> out,
+                        uint32_t mqttElapsedMs, bool *mqttSent) noexcept
 {
+    if (mqttSent != nullptr) {
+        *mqttSent = false;
+    }
     const bool sendDev = (prev == nullptr) || (cur.dev != prev->dev);
     const bool sendGnss = (prev == nullptr) || (cur.gnss != prev->gnss);
     const bool sendBt = (prev == nullptr) || (cur.bt != prev->bt);
     const bool sendNet = cur.cellularSupported && (prev == nullptr || cur.net != prev->net);
     const bool sendCorr = cur.corr.has_value() && (prev == nullptr || cur.corr != prev->corr);
-    if (!sendDev && !sendGnss && !sendBt && !sendNet && !sendCorr) {
+    const bool sendMqtt =
+        shouldSendMqttGroup(cur.mqtt, prev != nullptr ? &prev->mqtt : nullptr, mqttElapsedMs);
+    if (!sendDev && !sendGnss && !sendBt && !sendNet && !sendCorr && !sendMqtt) {
         return 0U;
     }
     web::JsonWriter writer{};
@@ -471,7 +543,14 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
     if (ok && sendCorr) {
         ok = writeCorrectionGroup(writer, *cur.corr);
     }
-    return (ok && writer.endObject()) ? writer.finish(out) : 0U;
+    if (ok && sendMqtt) {
+        ok = writeMqttGroup(writer, *cur.mqtt);
+    }
+    const size_t len = (ok && writer.endObject()) ? writer.finish(out) : 0U;
+    if ((len > 0U) && (mqttSent != nullptr)) {
+        *mqttSent = sendMqtt;
+    }
+    return len;
 }
 
 size_t buildSatsFrame(const ::gnss::SatTable &table, uint32_t nowMs, std::span<char> out) noexcept

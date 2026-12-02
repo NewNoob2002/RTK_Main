@@ -162,7 +162,7 @@ Verdict judge(std::span<const uint8_t> frame) noexcept
         bad.total = static_cast<std::size_t>(payloadLen);
         return bad;
     }
-    // 20 + 256 + 4 = 280 = kMaxFrame，size_t 加法不溢出。
+    // 20 + 1024 + 4 = 1048 = kMaxFrame，size_t 加法不溢出。
     const std::size_t total = kHeaderLen + static_cast<std::size_t>(payloadLen) + kCrcLen;
     if (frame.size() < total) {
         verdict.need = total - frame.size();

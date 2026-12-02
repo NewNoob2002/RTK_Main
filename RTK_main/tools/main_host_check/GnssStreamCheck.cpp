@@ -855,9 +855,9 @@ void testNavGsvQuery() noexcept
     stepLink();
     CHECK(s_tx_count == start + 3U);
     const auto &record = s_tx_log[start + 2U];
-    CHECK(record.handle == 1U && !record.isStream && record.len > proto::kMaxFrame &&
-          record.len <= proto::kHeaderLen + 1024U + proto::kCrcLen);
-    if (record.len <= proto::kMaxFrame) {
+    CHECK(record.handle == 1U && !record.isStream && record.len > proto::kShortFrame &&
+          record.len <= proto::kMaxFrame);
+    if (record.len <= proto::kShortFrame) {
         return;
     }
     const auto wire = std::span{record.bytes}.first(record.len);

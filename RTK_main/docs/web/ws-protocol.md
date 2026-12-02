@@ -8,7 +8,7 @@
 - HTTP 路由：`GET /` 单页、`GET /ws` 升级；门户开启（ADR-0017 §2.3，W7）时系统探测路径与未知 GET 302 到
   `http://192.168.10.12/`，`GET /` 的 Host 非本机时 302 规范化，`/favicon.ico` 204，其余方法 404。`/ws` 协议不变。
 - `ws://192.168.10.12/ws`，文本帧，UTF-8，每帧一个 JSON 对象，单帧 ≤ 1024 B（超长：设备关闭连接，码 1009）。
-- JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr` 的数值为 uint32）、`true/false` 和协议列出的数组。
+- JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr` 与 `status.mqtt` 的计数为 uint32）、`true/false` 和协议列出的数组。
   不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
 - 协议键名固定为小写 ASCII + `.` `_`；未知键：设备忽略（向前兼容），网页忽略。诊断表的动态键是 BootArena 标签或 FreeRTOS 任务名。
 
@@ -19,7 +19,7 @@
 | `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
-| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular` 和 `corr`（见 §7） |
+| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）和 `mqtt`（见 §9） |
 | `diag` | 请求 `cmd diag` 成功 | `id`（回显）、`heap_8bit`、`heap_internal`、`arena`、`truncated`（有省略时为 `true`） |
 | `diag.tasks` | 请求 `cmd diag.tasks` 成功 | `id`（回显）、`task_count`、`tasks` |
 | `ack` | 普通命令应答或诊断失败 | `id`（回显）、`ok`、失败时 `err`（§5） |
@@ -160,3 +160,29 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 2026-12-01 Architect 签字：帧格式、订阅语义与节拍按 §8.1–8.4 冻结为协议 v1 的扩展，不升 `proto`。
 依据：主机检查普通与 ASan 236/236 PASS；真机 HIL-2 实测 `sats`/`pos` 各 1 Hz（间隔中位 1022 ms），最大帧 802 B / 321 B 低于 1024 B 上限；`tele.off` 后停止推送。
 后续改动（例如新增垂直精度或频点字段）须新增可选字段并保持旧网页可忽略。
+
+## 9 MQTT 状态组（F2，任务卡 F2 已授权，2026-12-02）
+
+具备蜂窝/MQTT 能力（`netConfig.available == true`，即蜂窝 `caps` 声明 `mqtt.enable`）的板型在 `status` 帧中发送只读 `mqtt` 分组，非蜂窝板省略该组。协议版本仍为 1，旧网页可忽略该组。
+
+```json
+{"t":"status","mqtt":{"state":"online","err":0,"pub_ok":12,"pub_fail":0,"rx":3,"warn":0}}
+```
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `state` | string | 链路状态：`off`（`mqtt.enable=false` 且空闲）、`idle`（已启用，等待 4G 就绪/配置完整或手动断开）、`connecting`（建链/订阅中）、`online`（已在线）、`backoff`（失败退避等待重连）、`closing`（正在断开） |
+| `err` | int32 | 最近一次错误码（`0` 表示无错误；非零为底层 AT/QMT/QSSL 错误码） |
+| `pub_ok` | uint32 | 累计发布成功次数（uint32 回绕） |
+| `pub_fail` | uint32 | 累计发布失败次数（uint32 回绕） |
+| `rx` | uint32 | 累计收到下行消息条数（uint32 回绕） |
+| `warn` | uint32 | 最近一次服务器旧版报警状态：`0` 无/未收到、`1` 报警中、`2` 已解除 |
+
+### 9.1 差分与节流
+
+`mqtt` 组完全复用现有 1 Hz `status` 节拍，不增加 WS 帧率：
+- 首次全量 `status` 必带 `mqtt` 组；
+- 之后任意关键字段（`state`、`err`、`warn`）变化时，在当拍 `status` 立即发送；
+- 仅计数器（`pub_ok`、`pub_fail`、`rx`）变化时，按距上次向该客户端发送 `mqtt` 组至少 **5 s** 节流（`kMqttCounterThrottleMs = 5000`）；未满 5 s 且关键字段未变时省略该组并保留上次实际发送基线，到期后补发。
+
+理由：`mqtt.interval` 最低可配为 1 s，且下行消息可能连续到达；按 ≥ 5 s 节流计数器可与默认 5 s 遥测周期匹配，避免每秒追加约 80–115 B 挤占 TX 邮箱，同时确保状态切换、错误码与服务器报警零延迟可见。

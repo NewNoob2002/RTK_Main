@@ -113,7 +113,7 @@ struct DeferredHook {
 
 /** 复用的应答缓冲与副作用结果（白名单变更、心跳、延迟应答）；链路任务独占，不跨任务共享。 */
 struct Reply {
-    std::array<uint8_t, proto::kMaxFrame> buf{};
+    std::array<uint8_t, proto::kShortFrame> buf{};
     size_t len = 0;
     bool whitelistChanged = false;                    // app 层需持久化白名单
     std::optional<proto::alarm::Heartbeat> heartbeat; // 收到 0x41 心跳

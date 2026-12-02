@@ -33,7 +33,7 @@
 
 // 回复信用按整帧预留；协议帧长一旦超过预留量，commit 会拒绝并永久占住该会话的预留，
 // 使会话再也不能恢复。在此处绑定两者，避免只改一侧。
-static_assert(proto::kMaxFrame <= SPP_SERVER_REPLY_RESERVE,
+static_assert(proto::kShortFrame <= SPP_SERVER_REPLY_RESERVE,
               "reply reserve must cover a full protocol frame");
 static_assert(fw::kAtomicUsable<TaskHandle_t>, "wake_task_ must be lock-free");
 static_assert(core::kSatCapGps == settings::const_bit::kGps &&
@@ -206,13 +206,15 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
     }
 }
 
-#if RTK_GNSS_ENABLED
+#if RTK_GNSS_ENABLED || defined(ESP_PLATFORM)
 constexpr size_t kMinimumReplyCapacityPercent = 125U;
 constexpr size_t kPercentScale = 100U;
 static_assert(SPP_SERVER_BOOT_REPLY_CAPACITY * kPercentScale >=
-                  DEV_PROTO_NAV_GSV_MAX_FRAME * kMinimumReplyCapacityPercent,
+                  proto::kMaxFrame * kMinimumReplyCapacityPercent,
               "启动应答环须为 0x0A 最大线路帧保留至少 25% 余量");
-static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes);
+#if RTK_GNSS_ENABLED
+static_assert(proto::kMaxFrame >= data::BaseRtcmRing::kMaxFrameBytes);
+#endif
 
 /**
  * @brief 预留完整 0x0A 应答的 SPP credit。
@@ -224,8 +226,8 @@ static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes)
 fw::Status reserveNavGsv(core::SessionHandle handle, core::ReplyCredit &credit) noexcept
 {
     spp_server_tx_token_t token{};
-    const auto status = rtos::fromEspErr(
-        spp_server_reply_reserve_bytes(handle, DEV_PROTO_NAV_GSV_MAX_FRAME, &token));
+    const auto status =
+        rtos::fromEspErr(spp_server_reply_reserve_bytes(handle, proto::kMaxFrame, &token));
     if (fw::isOk(status)) {
         credit = {token.generation, token.serial, token.capacity, token.slot, token.channel};
     }
@@ -947,6 +949,14 @@ void BtLinkModule::publishSessions() noexcept
     ctx().data.sessions.write(sessions);
 }
 
+void BtLinkModule::setFenceState(uint8_t state) noexcept
+{
+    if (alarm_) {
+        alarm_->setFence(state);
+        publishAlarmState();
+    }
+}
+
 void BtLinkModule::publishAlarmState() noexcept
 {
     if (alarm_.has_value()) {
@@ -1108,7 +1118,18 @@ fw::Result BtLinkModule::init() noexcept
         return fw::Result::kInvalidState;
     }
 #if RTK_GNSS_ENABLED
+#if !defined(ESP_PLATFORM)
     core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
+#endif
+#endif
+#if defined(ESP_PLATFORM)
+    core::navGsvReply() = {ctx().fence.navBuffer(), &reserveNavGsv};
+    core::navGsvReply().fenceContext = &ctx().fence;
+    core::navGsvReply().fence = [](void *context, const proto::FrameView &frame,
+                                   std::span<uint8_t> out, core::DeferredHook &deferred) noexcept {
+        // 上下文和回调同时由 kLink 启动配对。
+        return static_cast<FenceModule *>(context)->nav(frame, out, deferred);
+    };
 #endif
     service_.emplace(*transport_, link_manager_, router_, alarmService);
     spp_server_set_rx_wake_hook(&BtLinkModule::onRxWake, this);

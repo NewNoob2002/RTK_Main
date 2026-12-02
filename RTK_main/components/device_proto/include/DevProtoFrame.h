@@ -16,7 +16,7 @@ extern "C" {
 #define DEV_PROTO_SYNC_C      (0x18U)
 #define DEV_PROTO_HEADER_LEN  (20U)
 #define DEV_PROTO_CRC_LEN     (4U)
-#define DEV_PROTO_MAX_PAYLOAD (256U)
+#define DEV_PROTO_MAX_PAYLOAD (1024U)
 #define DEV_PROTO_MAX_FRAME   (DEV_PROTO_HEADER_LEN + DEV_PROTO_MAX_PAYLOAD + DEV_PROTO_CRC_LEN)
 
 /* 头部字段偏移 */
@@ -63,6 +63,27 @@ typedef enum {
     DEV_PROTO_PARSE_CRC_ERR,  /* 一帧收完但 CRC 错误，已丢弃 */
     DEV_PROTO_PARSE_LEN_ERR,  /* 头长字节 != 0x14 或 payload_len 超限，已丢弃 */
 } dev_proto_parse_result_t;
+
+/* 外供缓冲的解析进度；全零为初始状态。 */
+typedef struct {
+    uint16_t pos;
+    uint16_t expect;
+    uint32_t crc_errors;
+    uint32_t len_errors;
+} dev_proto_parse_state_t;
+
+/**
+ * @brief 使用调用方缓冲消费一个字节；容量决定该会话的帧上限。
+ * @param state: 全零起始的解析状态。
+ * @param buf: 帧缓冲；半帧和已完成的视图存续期间须保持地址不变。
+ * @param capacity: 帧缓冲的容量（含帧头与 CRC）。
+ * @param byte: 新收到的线路字节。
+ * @param frame: CRC 正确时填写视图。
+ * @retval 解析结果；单一所有者串行调用，ISR 安全。
+ */
+dev_proto_parse_result_t dev_proto_parse_byte(dev_proto_parse_state_t *state, uint8_t *buf,
+                                              size_t capacity, uint8_t byte,
+                                              dev_proto_frame_t *frame);
 
 /* 每会话一个实例，常驻。成员仅供实现使用，调用方只读两个错误计数。
  * 全零即为合法的初始状态（C++ 外观依赖这一点做 constexpr 值初始化）。 */

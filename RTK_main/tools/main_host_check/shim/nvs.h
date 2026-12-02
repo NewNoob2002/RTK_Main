@@ -14,6 +14,8 @@
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
 #endif
 
+#define ESP_ERR_NVS_INVALID_LENGTH 0x110C
+
 typedef uint32_t nvs_handle_t;
 
 typedef enum {
@@ -28,6 +30,8 @@ typedef struct {
 
 esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *stats);
 esp_err_t nvs_open(const char *name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle);
+esp_err_t nvs_open_from_partition(const char *part_name, const char *name, nvs_open_mode_t mode,
+                                  nvs_handle_t *out_handle);
 void nvs_close(nvs_handle_t handle);
 esp_err_t nvs_commit(nvs_handle_t handle);
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key);

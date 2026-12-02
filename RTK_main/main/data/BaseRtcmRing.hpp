@@ -1,4 +1,4 @@
-// 基站 RTCM 上行直推跨任务单生产单消费环形缓冲（4 KiB 静态存储，kIo 写 / spp_worker 读）。
+// 基站 RTCM 上行直推跨任务单生产单消费环形缓冲（2 KiB 静态存储，kIo 写 / spp_worker 读）。
 // 线程安全：通过注入的 LockOps 保护全部读写；不分配堆、不阻塞，非 ISR。
 #pragma once
 
@@ -14,12 +14,12 @@
 namespace app::data {
 
 /**
- * 4 KiB 按帧定界 RTCM3 环形缓冲：每条记录 2 B 小端长度 + 完整 RTCM3 线路帧。
+ * 2 KiB 按帧定界 RTCM3 环形缓冲：每条记录 2 B 小端长度 + 完整 RTCM3 线路帧。
  * 满时丢整帧并累计 dropFrames，绝不写入半帧，绝不阻塞生产者 kIo。
  */
 class BaseRtcmRing {
 public:
-    static constexpr size_t kCap = 4096U;
+    static constexpr size_t kCap = 2048U;
     static constexpr size_t kLenHeaderBytes = 2U;
     static constexpr size_t kMaxFrameBytes = 1029U;
     static constexpr size_t kByteShift = 8U;
