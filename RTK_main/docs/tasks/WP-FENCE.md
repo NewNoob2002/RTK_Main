@@ -73,7 +73,12 @@
 
 - **D7 改动记录**：
   - RAM 环形缓冲，16 条，每条 ≤ 16 B：`{t u32, src u8, op u8, slot u8, code u8, ver u32}`。
-  - `t` 取 GNSS UTC 秒（可用时）；否则取开机毫秒数，用标志位区分。
+  - 时间来源按 ADR-0026 §4 选取，记录里带 `ts_src`：
+    - `kGnss`：GNSS UTC；
+    - `kHost`：浏览器同步时间，本卡只实现 `TimeBase::setHostEpoch(epochMs)` 接口和主机测试，WS `time.sync` 在 F3 接入；
+    - `kCell`：4G 网络时间，枚举值预留，不实现；
+    - `kUptime`：开机毫秒数。
+  - 时间基准做成独立的纯 C++ `TimeBase`，供以后其他模块复用。不改接收机时间，也不参与判定。
   - 重启后清空；每槽最后写入方和 `ver` 随槽持久化。
 
 - **D8 蓝牙**：
@@ -98,9 +103,12 @@
   - `fence status`：当前所在围栏、各槽内外、`AlarmSource` 状态
   - `fence test <lat> <lon>`：只计算、不报警，用于 HIL 在无 RTK 时验证判定。
 
+- **D10a 报警档案**：
+  - `FenceStore` 实现 `getProfile()` / `setProfile(src, table, optional ifRev)`：`profile_rev` 持久化在 `meta`，记入改动记录（`op=profile`），冲突规则同 D3。
+  - 本卡只接控制台 `fence profile [get|set <type> <led> <beep> <motor>]`。网页（F3）和服务器（F4）直接调用同一接口。App 的蓝牙消息号只在 `phone_protocol.md` 中写“预留”，不实现。
 - **D11 能力**：
   - 蓝牙/0x40 的能力位按 `phone_protocol.md` 置位。
-  - 为 F3 预留：`FenceModule` 提供只读快照接口（`list()`、`get(slot, page)`、`log()`、`status()`），本卡不接 WS。
+  - 为 F3/F4 预留：`FenceModule` 提供只读快照接口（`list()`、`get(slot, page)`、`log()`、`status()`、`profile()`），写入统一经 D2 `submit()`（`FenceOp.kind` 含 `profile`），本卡不接 WS/MQTT。
 
 ## 4. 不做
 
@@ -123,7 +131,9 @@
   - NaN 拒绝；
   - CRC 损坏的槽在加载后为空；
   - “写槽后、写 meta 前掉电”恢复后 `set_ver` 单调不回退；
-  - 改动记录环形覆盖。
+  - 改动记录环形覆盖；
+  - `profile` 读写与 `ifRev` 冲突；
+  - `TimeBase` 来源优先级（GNSS > host > uptime）与重启失效。
 - **FenceGeo**：
   - 凸、凹、自交多边形；
   - 点在边上或顶点上的行为确定；
@@ -157,5 +167,5 @@
 - **合并**：仅在 HIL 通过后合并 main（记忆规则）。
 - **后续任务卡**：
   - F2：MQTT 在 Wi-Fi 模式运行 + 网页 MQTT 状态；
-  - F3：WV2-FENCE，网页围栏页 + WS 扩展，需 Web 预算批准与 ws-protocol 签字；
-  - F4：N3c，MQTT `fence.*` 与协议草案定稿。
+  - F3：WV2-FENCE，先做网页精简（terser + zopfli，约 −4.7 KB），再做网页围栏页、档案编辑、`time.sync` 和 WS 扩展；需 ws-protocol 签字；
+  - F4：N3c，MQTT `fence.*`、`alarm.profile.get/set` 与协议草案定稿。
