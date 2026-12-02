@@ -44,6 +44,14 @@ export interface StatusGroups {
         readonly rx?: Readonly<Partial<Record<"ntrip" | "phone", number>>>;
         readonly drop?: number;
     };
+    readonly mqtt?: {
+        readonly state?: string;
+        readonly err?: number;
+        readonly pub_ok?: number;
+        readonly pub_fail?: number;
+        readonly rx?: number;
+        readonly warn?: number;
+    };
 }
 
 export type CatalogRow = readonly [configured: number, defaultMs: number, applied: number, mask: number];
@@ -322,6 +330,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         const bt = objectValue(object.bt);
         const cellular = objectValue(object.cellular);
         const corr = objectValue(object.corr);
+        const mqtt = objectValue(object.mqtt);
         return {
             ...(dev && { dev: fields(dev, {
                 uptime_s: intValue, heap_free: intValue, heap_min: intValue, heap_largest: intValue,
@@ -343,6 +352,10 @@ export function decodeFrame(raw: unknown): DecodedFrame {
                     const rx = objectValue(value);
                     return rx && fields(rx, { ntrip: uintValue, phone: uintValue });
                 },
+            }) }),
+            ...(mqtt && { mqtt: fields(mqtt, {
+                state: stringValue, err: intValue, pub_ok: uintValue, pub_fail: uintValue, rx: uintValue,
+                warn: (value) => bounded(value, 2),
             }) }),
         };
     }
