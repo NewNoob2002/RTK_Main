@@ -1,0 +1,200 @@
+{
+  "cases": [
+    {
+      "schema": "fence.changed",
+      "valid": true,
+      "payload": {
+        "v": 1,
+        "evt": "fence.changed",
+        "scope": "slot",
+        "slot": 0,
+        "ver": 4,
+        "set_ver": 8,
+        "src": "web"
+      }
+    },
+    {
+      "schema": "fence.changed",
+      "valid": true,
+      "payload": {
+        "v": 1,
+        "evt": "fence.changed",
+        "scope": "set",
+        "set_ver": 9,
+        "src": "mqtt"
+      }
+    },
+    {
+      "schema": "fence.changed",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "evt": "fence.changed",
+        "scope": "slot",
+        "slot": 10,
+        "ver": 4,
+        "set_ver": 8,
+        "src": "web"
+      }
+    },
+    {
+      "schema": "fence.alarm",
+      "valid": true,
+      "payload": {
+        "v": 1,
+        "evt": "fence.alarm",
+        "slot": 0,
+        "ver": 4,
+        "type": 0,
+        "state": "enter",
+        "alarm": 1,
+        "position": {
+          "lat": -30,
+          "lon": 120
+        },
+        "ts": 1796173200000,
+        "ts_src": "gnss"
+      }
+    },
+    {
+      "schema": "fence.alarm",
+      "valid": true,
+      "payload": {
+        "v": 1,
+        "evt": "fence.alarm",
+        "slot": 0,
+        "ver": 4,
+        "type": 0,
+        "state": "exit",
+        "alarm": 0,
+        "position": {
+          "lat": -30,
+          "lon": 120
+        }
+      }
+    },
+    {
+      "schema": "fence.alarm",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "evt": "fence.alarm",
+        "slot": 0,
+        "ver": 4,
+        "type": 0,
+        "state": "exit",
+        "alarm": 0,
+        "position": {
+          "lat": -30,
+          "lon": 120
+        },
+        "ts": 1796173200000
+      }
+    },
+    {
+      "schema": "dev.boot",
+      "valid": true,
+      "payload": {
+        "v": 1,
+        "evt": "dev.boot",
+        "set_ver": 7,
+        "fw": "1.2.3",
+        "profile_rev": 0
+      }
+    },
+    {
+      "schema": "dev.boot",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "evt": "dev.boot",
+        "set_ver": 7
+      }
+    },
+    {
+      "schema": "net",
+      "valid": true,
+      "payload": {
+        "v": 1,
+        "evt": "net",
+        "since_ms": 60000
+      }
+    },
+    {
+      "schema": "net",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "evt": "net",
+        "since_ms": 59999
+      }
+    },
+    {
+      "schema": "online",
+      "valid": true,
+      "payload": {
+        "online": true
+      }
+    },
+    {
+      "schema": "online",
+      "valid": true,
+      "payload": {
+        "online": false
+      }
+    },
+    {
+      "schema": "online",
+      "valid": false,
+      "payload": {
+        "online": 0
+      }
+    },
+    {
+      "schema": "legacy.telemetry",
+      "valid": true,
+      "payload": {
+        "warn_status": "0",
+        "client_id": "1826M0056",
+        "fence_set_ver": 7
+      }
+    },
+    {
+      "schema": "legacy.telemetry",
+      "valid": false,
+      "payload": {
+        "warn_status": 0,
+        "client_id": "1826M0056"
+      }
+    },
+    {
+      "schema": "legacy.warning",
+      "valid": true,
+      "payload": {
+        "params": {
+          "warning": "1",
+          "warning_precision": "4.0"
+        }
+      }
+    },
+    {
+      "schema": "legacy.warning",
+      "valid": false,
+      "payload": {
+        "params": {
+          "warning": 1,
+          "warning_precision": "4.0"
+        }
+      }
+    },
+    {
+      "schema": "legacy.warning",
+      "valid": false,
+      "payload": {
+        "params": {
+          "warning": "1"
+        }
+      }
+    }
+  ]
+}

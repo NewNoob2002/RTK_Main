@@ -1,0 +1,1060 @@
+{
+  "cases": [
+    {
+      "case": "dev.caps-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1000,
+        "op": "dev.caps",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1000,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "fw": "1.2.3",
+          "proto": [
+            1
+          ],
+          "ops": [
+            {
+              "op": "dev.caps",
+              "ver": 1
+            },
+            {
+              "op": "dev.status",
+              "ver": 1
+            },
+            {
+              "op": "fence.list",
+              "ver": 1
+            },
+            {
+              "op": "fence.get",
+              "ver": 1
+            },
+            {
+              "op": "fence.put",
+              "ver": 1
+            },
+            {
+              "op": "fence.patch",
+              "ver": 1
+            },
+            {
+              "op": "fence.del",
+              "ver": 1
+            },
+            {
+              "op": "fence.sync.begin",
+              "ver": 1
+            },
+            {
+              "op": "fence.sync.commit",
+              "ver": 1
+            },
+            {
+              "op": "fence.sync.abort",
+              "ver": 1
+            },
+            {
+              "op": "alarm.profile.get",
+              "ver": 1
+            },
+            {
+              "op": "alarm.profile.set",
+              "ver": 1
+            }
+          ],
+          "limits": {
+            "max_down_bytes": 1500,
+            "max_up_bytes": 1024,
+            "slots": 10,
+            "max_points": 40,
+            "types": 16,
+            "max_inflight": 1,
+            "sounds": 2
+          }
+        }
+      }
+    },
+    {
+      "case": "dev.status-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1001,
+        "op": "dev.status",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1001,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "fixed",
+          "set_ver": 7,
+          "alarm": 0,
+          "profile_rev": 2
+        }
+      }
+    },
+    {
+      "case": "dev.caps-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1002,
+        "op": "dev.caps",
+        "args": []
+      },
+      "response": {
+        "v": 1,
+        "id": 1002,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "dev.status-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1003,
+        "op": "dev.status",
+        "args": []
+      },
+      "response": {
+        "v": 1,
+        "id": 1003,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "fence.list-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1004,
+        "op": "fence.list",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1004,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "set_ver": 7,
+          "items": [
+            {
+              "slot": 0,
+              "ver": 3,
+              "crc": 1010635253
+            },
+            {
+              "slot": 1,
+              "ver": 4
+            },
+            {
+              "slot": 2,
+              "ver": 0
+            },
+            {
+              "slot": 3,
+              "ver": 0
+            },
+            {
+              "slot": 4,
+              "ver": 0
+            },
+            {
+              "slot": 5,
+              "ver": 0
+            },
+            {
+              "slot": 6,
+              "ver": 0
+            },
+            {
+              "slot": 7,
+              "ver": 0
+            },
+            {
+              "slot": 8,
+              "ver": 0
+            },
+            {
+              "slot": 9,
+              "ver": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case": "fence.list-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1005,
+        "op": "fence.list",
+        "args": null
+      },
+      "response": {
+        "v": 1,
+        "id": 1005,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "fence.get-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1006,
+        "op": "fence.get",
+        "args": {
+          "slot": 0
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1006,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 0,
+          "ver": 3,
+          "set_ver": 7,
+          "page": 0,
+          "pages": 1,
+          "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+          "crc": 1010635253
+        }
+      },
+      "record": "f1-triangle"
+    },
+    {
+      "case": "fence.get-empty",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1007,
+        "op": "fence.get",
+        "args": {
+          "slot": 1
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1007,
+        "code": 32,
+        "msg": "NOT_FOUND",
+        "data": {}
+      },
+      "context": "槽 1 为空，保留 ver=4"
+    },
+    {
+      "case": "fence.put-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1008,
+        "op": "fence.put",
+        "args": {
+          "slot": 0,
+          "if_ver": 0,
+          "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+          "crc": 1010635253
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1008,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 0,
+          "ver": 1,
+          "set_ver": 1
+        }
+      },
+      "record": "f1-triangle"
+    },
+    {
+      "case": "fence.put-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1009,
+        "op": "fence.put",
+        "args": {
+          "slot": 0,
+          "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+          "crc": 1010635253
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1009,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "fence.put-crc-mismatch",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1010,
+        "op": "fence.put",
+        "args": {
+          "slot": 0,
+          "if_ver": 0,
+          "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+          "crc": 1010635252
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1010,
+        "code": 4,
+        "msg": "CRC_MISMATCH",
+        "data": {}
+      },
+      "context": "唯一差异为 CRC 值"
+    },
+    {
+      "case": "fence.patch-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1011,
+        "op": "fence.patch",
+        "args": {
+          "slot": 0,
+          "if_ver": 3,
+          "enable": 0
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1011,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 0,
+          "ver": 4,
+          "set_ver": 8
+        }
+      }
+    },
+    {
+      "case": "fence.patch-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1012,
+        "op": "fence.patch",
+        "args": {
+          "slot": 0,
+          "if_ver": 3
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1012,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "fence.patch-conflict",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1013,
+        "op": "fence.patch",
+        "args": {
+          "slot": 0,
+          "if_ver": 2,
+          "enable": 0
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1013,
+        "code": 9,
+        "msg": "VERSION_CONFLICT",
+        "data": {
+          "slot": 0,
+          "ver": 3,
+          "set_ver": 7
+        }
+      },
+      "context": "本地已把槽 0 写到 ver=3"
+    },
+    {
+      "case": "fence.del-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1014,
+        "op": "fence.del",
+        "args": {
+          "slot": 0,
+          "if_ver": 3
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1014,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 0,
+          "ver": 4,
+          "set_ver": 8
+        }
+      }
+    },
+    {
+      "case": "fence.del-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1015,
+        "op": "fence.del",
+        "args": {
+          "slot": 0
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1015,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "fence.sync.begin-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1016,
+        "op": "fence.sync.begin",
+        "args": {
+          "txn": 55,
+          "if_set_ver": 7,
+          "count": 1
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1016,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "txn": 55
+        }
+      }
+    },
+    {
+      "case": "fence.sync.begin-conflict",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1017,
+        "op": "fence.sync.begin",
+        "args": {
+          "txn": 55,
+          "if_set_ver": 7,
+          "count": 1
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1017,
+        "code": 9,
+        "msg": "VERSION_CONFLICT",
+        "data": {
+          "set_ver": 8
+        }
+      },
+      "context": "设备 set_ver=8"
+    },
+    {
+      "case": "fence.put-staged",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1018,
+        "op": "fence.put",
+        "args": {
+          "slot": 0,
+          "if_ver": 3,
+          "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+          "crc": 1010635253,
+          "txn": 55
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1018,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "txn": 55,
+          "slot": 0
+        }
+      },
+      "record": "f1-triangle",
+      "context": "事务 55 已开始，基准槽 0 的 ver=3"
+    },
+    {
+      "case": "fence.sync.commit-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1019,
+        "op": "fence.sync.commit",
+        "args": {
+          "txn": 55
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1019,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "set_ver": 9,
+          "items": [
+            {
+              "slot": 0,
+              "ver": 4
+            },
+            {
+              "slot": 2,
+              "ver": 5
+            }
+          ]
+        }
+      },
+      "context": "基准 set_ver=7，槽 0 替换、槽 2 清空，共两槽"
+    },
+    {
+      "case": "fence.sync.commit-expired",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1020,
+        "op": "fence.sync.commit",
+        "args": {
+          "txn": 55
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1020,
+        "code": 8,
+        "msg": "TXN_INVALID",
+        "data": {}
+      },
+      "context": "事务 55 已连续 60 s 没有进展"
+    },
+    {
+      "case": "fence.sync.abort-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1021,
+        "op": "fence.sync.abort",
+        "args": {
+          "txn": 55
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1021,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "txn": 55
+        }
+      },
+      "context": "事务 55 仍在暂存"
+    },
+    {
+      "case": "fence.sync.abort-unknown",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1022,
+        "op": "fence.sync.abort",
+        "args": {
+          "txn": 56
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1022,
+        "code": 8,
+        "msg": "TXN_INVALID",
+        "data": {}
+      },
+      "context": "设备没有事务 56"
+    },
+    {
+      "case": "alarm.profile.get-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1023,
+        "op": "alarm.profile.get",
+        "args": {
+          "type": 0
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1023,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "type": 0,
+          "profile_rev": 0,
+          "mode": 1,
+          "sound": 0,
+          "blink_ms": null,
+          "motor": 1
+        }
+      }
+    },
+    {
+      "case": "alarm.profile.get-bad-request",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1024,
+        "op": "alarm.profile.get",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1024,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "case": "alarm.profile.set-ok",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1025,
+        "op": "alarm.profile.set",
+        "args": {
+          "type": 0,
+          "if_profile_rev": 2,
+          "mode": 1,
+          "sound": 0,
+          "blink_ms": null,
+          "motor": 1
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1025,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "type": 0,
+          "profile_rev": 3
+        }
+      }
+    },
+    {
+      "case": "alarm.profile.set-conflict",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1026,
+        "op": "alarm.profile.set",
+        "args": {
+          "type": 0,
+          "if_profile_rev": 2,
+          "mode": 1,
+          "sound": 0,
+          "blink_ms": null,
+          "motor": 1
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1026,
+        "code": 9,
+        "msg": "VERSION_CONFLICT",
+        "data": {
+          "profile_rev": 3
+        }
+      },
+      "context": "当前全表 profile_rev=3"
+    },
+    {
+      "case": "dev.status-unsupported-version",
+      "request_valid": false,
+      "request": {
+        "v": 2,
+        "id": 1027,
+        "op": "dev.status",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1027,
+        "code": 2,
+        "msg": "UNSUPPORTED",
+        "data": {}
+      }
+    },
+    {
+      "case": "unknown-operation",
+      "request_valid": false,
+      "request": {
+        "v": 1,
+        "id": 1028,
+        "op": "cfg.future",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1028,
+        "code": 2,
+        "msg": "UNSUPPORTED",
+        "data": {}
+      }
+    },
+    {
+      "case": "dev.caps-extension",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1029,
+        "op": "dev.caps",
+        "args": {
+          "future_hint": {
+            "depth": 2
+          }
+        },
+        "future_hint": "ignored",
+        "ts": 1796173200000
+      },
+      "response": {
+        "v": 1,
+        "id": 1029,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "fw": "1.2.3",
+          "proto": [
+            1
+          ],
+          "ops": [
+            {
+              "op": "dev.caps",
+              "ver": 1
+            },
+            {
+              "op": "dev.status",
+              "ver": 1
+            },
+            {
+              "op": "fence.list",
+              "ver": 1
+            },
+            {
+              "op": "fence.get",
+              "ver": 1
+            },
+            {
+              "op": "fence.put",
+              "ver": 1
+            },
+            {
+              "op": "fence.patch",
+              "ver": 1
+            },
+            {
+              "op": "fence.del",
+              "ver": 1
+            },
+            {
+              "op": "fence.sync.begin",
+              "ver": 1
+            },
+            {
+              "op": "fence.sync.commit",
+              "ver": 1
+            },
+            {
+              "op": "fence.sync.abort",
+              "ver": 1
+            },
+            {
+              "op": "alarm.profile.get",
+              "ver": 1
+            },
+            {
+              "op": "alarm.profile.set",
+              "ver": 1
+            }
+          ],
+          "limits": {
+            "max_down_bytes": 1500,
+            "max_up_bytes": 1024,
+            "slots": 10,
+            "max_points": 40,
+            "types": 16,
+            "max_inflight": 1,
+            "sounds": 2
+          },
+          "future_hint": true
+        },
+        "future_hint": [
+          1
+        ]
+      }
+    },
+    {
+      "case": "dev.caps-paged-reader",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1030,
+        "op": "dev.caps",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1030,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "fw": "1.2.3",
+          "proto": [
+            1
+          ],
+          "ops": [
+            {
+              "op": "dev.caps",
+              "ver": 1
+            },
+            {
+              "op": "dev.status",
+              "ver": 1
+            },
+            {
+              "op": "fence.list",
+              "ver": 1
+            },
+            {
+              "op": "fence.get",
+              "ver": 1
+            }
+          ],
+          "limits": {
+            "max_down_bytes": 200,
+            "max_up_bytes": 340,
+            "slots": 10,
+            "max_points": 40,
+            "types": 16,
+            "max_inflight": 1
+          }
+        }
+      }
+    },
+    {
+      "case": "fence.get-paged-0",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1031,
+        "op": "fence.get",
+        "args": {
+          "slot": 2,
+          "page": 0
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1031,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 2,
+          "ver": 5,
+          "set_ver": 9,
+          "page": 0,
+          "pages": 5,
+          "rec": "5Zu05qCP5rWL5Yy655WMQQABAAECKA8AAAAAAAAAPcAAAAAAAABeQN2AXtsmAz3AKtSzBQMKXkBY3WWPhww9wOkvN+/GE15AnRYW/+YbPcDeRCsuDh1eQFtAI0PkMD3AteoIRp4lXkAiBswM+0o9wHj+zDxBLV5ALVXc54ZpPcDpLzfvxjNeQIjsUkfHiz3A",
+          "crc": 4165086506
+        }
+      },
+      "record": "max-40-utf8-type15",
+      "payload_limit": 340
+    },
+    {
+      "case": "fence.get-paged-1",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1032,
+        "op": "fence.get",
+        "args": {
+          "slot": 2,
+          "page": 1,
+          "if_ver": 5
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1032,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 2,
+          "ver": 5,
+          "set_ver": 9,
+          "page": 1,
+          "pages": 5,
+          "rec": "WXo6QAY5XkBbQCND5LA9wKqIJhzePF5AWa8w6fPXPcDJXyhJNj9eQAAAAAAAAD7AAAAAAABAXkCnUM8WDCg+wMlfKEk2P15Apb/cvBtPPsCqiCYc3jxeQHgTrbg4dD7AWXo6QAY5XkDTqiMYeZY+wOkvN+/GM15A3vkz8wS1PsB4/sw8QS1eQKW/3Lwbzz7A",
+          "crc": 4165086506
+        }
+      },
+      "record": "max-40-utf8-type15",
+      "payload_limit": 340
+    },
+    {
+      "case": "fence.get-paged-2",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1033,
+        "op": "fence.get",
+        "args": {
+          "slot": 2,
+          "page": 2,
+          "if_ver": 5
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1033,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 2,
+          "ver": 5,
+          "set_ver": 9,
+          "page": 2,
+          "pages": 5,
+          "rec": "teoIRp4lXkBj6ekAGeQ+wN5EKy4OHV5AqCKacHjzPsDpLzfvxhNeQCN/oSTZ/D7AKtSzBQMKXkAAAAAAAAA/wAAAAAAAAF5AI3+hJNn8PsDWK0z6/PVdQKgimnB48z7AF9DIEDnsXUBj6ekAGeQ+wCK71NHx4l1Apb/cvBvPPsBLFfe5YdpdQN75M/MEtT7A",
+          "crc": 4165086506
+        }
+      },
+      "record": "max-40-utf8-type15",
+      "payload_limit": 340
+    },
+    {
+      "case": "fence.get-paged-3",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1034,
+        "op": "fence.get",
+        "args": {
+          "slot": 2,
+          "page": 3,
+          "if_ver": 5
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1034,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 2,
+          "ver": 5,
+          "set_ver": 9,
+          "page": 3,
+          "pages": 5,
+          "rec": "iAEzw77SXUDTqiMYeZY+wBfQyBA5zF1AeBOtuDh0PsCnhcW/+cZdQKW/3LwbTz7AVnfZ4yHDXUCnUM8WDCg+wDeg17bJwF1AAAAAAAAAPsAAAAAAAMBdQFmvMOnz1z3AN6DXtsnAXUBbQCND5LA9wFZ32eMhw11AiOxSR8eLPcCnhcW/+cZdQC1V3OeGaT3A",
+          "crc": 4165086506
+        }
+      },
+      "record": "max-40-utf8-type15",
+      "payload_limit": 340
+    },
+    {
+      "case": "fence.get-paged-4",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1035,
+        "op": "fence.get",
+        "args": {
+          "slot": 2,
+          "page": 4,
+          "if_ver": 5
+        }
+      },
+      "response": {
+        "v": 1,
+        "id": 1035,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "slot": 2,
+          "ver": 5,
+          "set_ver": 9,
+          "page": 4,
+          "pages": 5,
+          "rec": "F9DIEDnMXUAiBswM+0o9wIgBM8O+0l1AW0AjQ+QwPcBLFfe5YdpdQJ0WFv/mGz3AIrvU0fHiXUBY3WWPhww9wBfQyBA57F1A3YBe2yYDPcDWK0z6/PVdQA==",
+          "crc": 4165086506
+        }
+      },
+      "record": "max-40-utf8-type15",
+      "payload_limit": 340
+    }
+  ],
+  "paged": [
+    {
+      "record": "max-40-utf8-type15",
+      "caps_case": "dev.caps-paged-reader",
+      "cases": [
+        "fence.get-paged-0",
+        "fence.get-paged-1",
+        "fence.get-paged-2",
+        "fence.get-paged-3",
+        "fence.get-paged-4"
+      ]
+    }
+  ]
+}

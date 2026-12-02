@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""校验 MQTT v1 的 Draft-07 Schema、消息向量、分页与围栏记录。"""
+
+import base64
+import binascii
+from collections import defaultdict
+import json
+import math
+from pathlib import Path
+import struct
+import sys
+import zlib
+
+from jsonschema import Draft7Validator
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT7
+
+
+MQTT = Path(__file__).resolve().parents[2] / "docs/protocol/mqtt"
+HEAD = 24
+POINT = struct.Struct("<dd")
+FLAGS = ("enable", "led_warn", "beep_warn", "motor_warn")
+PAGE_OVERHEAD = 148
+
+
+def require(condition, context):
+    if not condition:
+        raise ValueError(context)
+
+
+def unique_members(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"JSON 成员重复: {key}")
+        result[key] = value
+    return result
+
+
+def invalid_constant(token):
+    raise ValueError(f"非法 JSON 数值: {token}")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_members,
+                      parse_constant=invalid_constant)
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def schema_refs(node):
+    if isinstance(node, dict):
+        if "$ref" in node:
+            yield node["$ref"]
+        for value in node.values():
+            yield from schema_refs(value)
+    if isinstance(node, list):
+        for value in node:
+            yield from schema_refs(value)
+
+
+def load_schemas():
+    schemas = {path.stem: read_json(path) for path in sorted((MQTT / "schema").glob("*.json"))}
+    registry = Registry().with_resources(
+        (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
+    )
+    require(len(registry) == len(schemas), "Schema $id 重复")
+    for schema in schemas.values():
+        Draft7Validator.check_schema(schema)
+        for ref in schema_refs(schema):
+            registry.resolver(schema["$id"]).lookup(ref)
+    return schemas, registry
+
+
+def validate(schemas, registry, file, definition, payload, valid=True, case=""):
+    target = schemas[file]["$id"]
+    if definition:
+        target += "#/definitions/" + definition
+    validator = Draft7Validator({"$ref": target}, registry=registry)
+    error = next(validator.iter_errors(payload), None)
+    details = f" ({error.json_path}: {error.message})" if error is not None else ""
+    require((error is None) == valid, f"{case} {file}/{definition}: 预期 valid={valid}{details}")
+
+
+class RecordError(ValueError):
+    """解码失败时携带规范规定的应答代码。"""
+
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
+
+
+def record_require(condition, code, reason):
+    if not condition:
+        raise RecordError(code, reason)
+
+
+def from_base64(encoded):
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise RecordError(1, "base64") from error
+    record_require(base64.b64encode(raw).decode("ascii") == encoded, 1, "base64 规范形式")
+    return raw
+
+
+def quantize(value):
+    # 与 FenceGeo::quantize 一致，F1 存储用该精度识别重复闭合点。
+    return int(value * 10_000_000 + (-0.5 if value < 0 else 0.5))
+
+
+def decode_record(raw, crc):
+    record_require(len(raw) >= HEAD, 1, "记录头不完整")
+    count = raw[21]
+    record_require(len(raw) == HEAD + count * POINT.size, 1, "点数与长度不符")
+    record_require(zlib.crc32(raw) == crc, 4, "CRC32 不符")
+    record_require(3 <= count <= 40, 3, "点数越界")
+
+    name_bytes = raw[:16].rstrip(b"\0")
+    record_require(name_bytes and b"\0" not in name_bytes, 1, "名称为空或填充非法")
+    try:
+        name = name_bytes.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise RecordError(1, "名称 UTF-8 非法") from error
+    record_require(raw[23] == 0, 1, "保留字节非零")
+    record_require(max(raw[16:20]) <= 1 and raw[20] in (1, 2) and raw[22] < 16,
+                   3, "标记或类型越界")
+    points = []
+    for lat, lon in POINT.iter_unpack(raw[HEAD:]):
+        record_require(abs(lat) <= 90 and abs(lon) <= 180, 3, "坐标越界或非有限")
+        points.append({"lat": lat, "lon": lon})
+    first, last = points[0], points[-1]
+    record_require(any(quantize(first[key]) != quantize(last[key]) for key in first),
+                   3, "重复闭合点")
+    return {"name": name, **dict(zip(FLAGS, raw[16:20])), "warn_type": raw[20],
+            "type": raw[22], "points": points}
+
+
+def encode_record(view):
+    name = view["name"].encode("utf-8")
+    record_require(1 <= len(name) <= 16 and b"\0" not in name, 1, "名称长度或 NUL")
+    header = bytes([*(view[key] for key in FLAGS), view["warn_type"], len(view["points"]),
+                   view["type"], 0])
+    raw = name.ljust(16, b"\0") + header + b"".join(
+        POINT.pack(point["lat"], point["lon"]) for point in view["points"]
+    )
+    decode_record(raw, zlib.crc32(raw))
+    return raw
+
+
+def nav_frame_crc(payload, sender, kind):
+    header = struct.pack("<4sH6xH2xBB2x", b"\xaa\x44\x18\x14", 0x61,
+                         len(payload), sender, kind)
+    return zlib.crc32(header + payload)
+
+
+def check_records(vectors, schemas, registry):
+    require(vectors["valid"] and vectors["invalid"], "缺少二进制正例或反例")
+    records = {}
+    for vector in vectors["valid"]:
+        case = vector["case"]
+        require(case not in records, f"{case}: 重复")
+        validate(schemas, registry, "common", "record_b64", vector["rec"], case=case)
+        validate(schemas, registry, "common", "record_view", vector["view"], case=case)
+        raw = from_base64(vector["rec"])
+        require(raw == bytes.fromhex(vector["hex"]), f"{case}: hex/base64 不符")
+        view = decode_record(raw, vector["crc"])
+        require(view == vector["view"] and encode_record(vector["view"]) == raw
+                and encode_record(json.loads(compact(view))) == raw, f"{case}: JSON 往返")
+        if "nav_detail_hex" in vector:
+            nav = raw[:22] + b"\0\0" + raw[24:] + raw[24:40]
+            require(nav == bytes.fromhex(vector["nav_detail_hex"]), f"{case}: Nav 0x61 读回")
+        if "nav_set_frame_crc" in vector:
+            require(nav_frame_crc(raw, 0, 2) == vector["nav_set_frame_crc"], f"{case}: 0x61 写入帧 CRC")
+        if "nav_detail_frame_crc" in vector:
+            require(nav_frame_crc(nav, 1, 1) == vector["nav_detail_frame_crc"], f"{case}: 0x61 读回帧 CRC")
+        records[case] = raw
+    for vector in vectors["invalid"]:
+        try:
+            decode_record(from_base64(vector["rec"]), vector["crc"])
+        except RecordError as error:
+            require(error.code == vector["code"], f"{vector['case']}: 结果码 {error.code}")
+        else:
+            raise ValueError(f"{vector['case']}: 意外接受非法记录")
+    return records
+
+
+def check_pages(vectors, by_case, records):
+    paged_cases = set()
+    for group in vectors:
+        raw = records[group["record"]]
+        cases = group["cases"]
+        first = by_case[cases[0]]["response"]["data"]
+        expected_keys = ("slot", "ver", "set_ver", "pages", "crc")
+        rebuilt = bytearray()
+        caps_case = by_case[group["caps_case"]]
+        require(caps_case["request"]["op"] == "dev.caps" and caps_case["response"]["code"] == 0,
+                f"{group['record']}: 分页能力样例")
+        limit = caps_case["response"]["data"]["limits"]["max_up_bytes"]
+        chunk_size = 3 * ((limit - PAGE_OVERHEAD) // 4)
+        require(chunk_size > 0 and first["pages"] == len(cases) == math.ceil(len(raw) / chunk_size),
+                f"{group['record']}: 分页总数")
+        for page, case in enumerate(cases):
+            vector = by_case[case]
+            args = vector["request"]["args"]
+            data = vector["response"]["data"]
+            require(case not in paged_cases and vector["record"] == group["record"]
+                    and vector["response"]["code"] == 0 and vector["request"]["op"] == "fence.get",
+                    f"{case}: 分页向量不一致")
+            paged_cases.add(case)
+            require(tuple(data[key] for key in expected_keys) == tuple(first[key] for key in expected_keys)
+                    and data["page"] == args["page"] == page and data["slot"] == args["slot"]
+                    and (page == 0 or args["if_ver"] == data["ver"]), f"{case}: 分页标识")
+            require(vector["payload_limit"] == limit and len(compact(vector["response"])) <= limit,
+                    f"{case}: 分页超包")
+            start = page * chunk_size
+            chunk = from_base64(data["rec"])
+            require(chunk == raw[start:start + chunk_size], f"{case}: 分页字节边界")
+            rebuilt.extend(chunk)
+        decode_record(rebuilt, first["crc"])
+        require(rebuilt == raw, f"{group['record']}: 分页重组")
+    return paged_cases
+
+
+def check_operations(vectors, schemas, registry, records):
+    coverage = defaultdict(set)
+    definitions = schemas["operations"]["definitions"]
+    operations = {key.removesuffix(".request") for key in definitions if key.endswith(".request")}
+    require(operations == {key.removesuffix(".response") for key in definitions if key.endswith(".response")},
+            "操作请求和成功应答定义不配对")
+    by_case = {vector["case"]: vector for vector in vectors["cases"]}
+    require(len(by_case) == len(vectors["cases"]), "操作向量名称重复")
+    largest = {"v": 1, "id": 2**32 - 1, "code": 0, "msg": "ok", "data": {
+        "slot": 9, "ver": 2**32 - 1, "set_ver": 2**32 - 1, "crc": 2**32 - 1,
+        "rec": "", "page": 663, "pages": 664,
+    }}
+    require(len(compact(largest)) == PAGE_OVERHEAD, "分页信封上界")
+    paged_cases = check_pages(vectors["paged"], by_case, records)
+
+    for case, vector in by_case.items():
+        req, resp = vector["request"], vector["response"]
+        op, code = req["op"], resp["code"]
+        valid = vector["request_valid"]
+        require(resp["id"] == req["id"], f"{case}: 请求与应答 id 不同")
+        validate(schemas, registry, "operations", None, req, valid, case)
+        if op in operations:
+            validate(schemas, registry, "operations", op + ".request", req, valid, case)
+            coverage[op].add(code == 0)
+        require(valid or code in (1, 2, 3), f"{case}: 结构不合法的请求应失败")
+        if code == 0:
+            validate(schemas, registry, "operations", op + ".response", resp, case=case)
+        else:
+            validate(schemas, registry, "common", "error", resp, case=case)
+        if code == 9:
+            conflict = "profile" if op.startswith("alarm.") else "set" if op.startswith("fence.sync.") else "slot"
+            validate(schemas, registry, "operations", "conflict." + conflict, resp, case=case)
+
+        if op == "fence.put" and valid:
+            args = req["args"]
+            raw = from_base64(args["rec"])
+            if code == 4:
+                require(zlib.crc32(raw) != args["crc"], f"{case}: 应触发 CRC 错误")
+            if code == 0:
+                decode_record(raw, args["crc"])
+                require(raw == records[vector["record"]], f"{case}: 写入记录")
+                data = resp["data"]
+                require(data["slot"] == args["slot"] and data.get("txn") == args.get("txn"),
+                        f"{case}: 写入应答的槽或事务不符")
+        if op == "fence.get" and code == 0 and case not in paged_cases:
+            data = resp["data"]
+            raw = from_base64(data["rec"])
+            decode_record(raw, data["crc"])
+            require(data["slot"] == req["args"]["slot"] and data["page"] == 0 and data["pages"] == 1
+                    and raw == records[vector["record"]], f"{case}: 单页记录")
+        if op == "dev.caps" and code == 0:
+            data = resp["data"]
+            advertised = [entry["op"] for entry in data["ops"]]
+            require({"dev.caps", "dev.status"} <= set(advertised) <= operations
+                    and len(advertised) == len(set(advertised)), f"{case}: 样例 caps 操作")
+            if any(op.startswith("alarm.profile.") for op in advertised):
+                require("sounds" in data["limits"], f"{case}: 档案缺少 sounds 能力")
+            require(len(compact(resp)) <= data["limits"]["max_up_bytes"], f"{case}: caps 自身超包")
+    require(set(coverage) == operations and all(outcomes == {True, False} for outcomes in coverage.values()),
+            "每个操作均需成功与错误向量")
+    return len(operations)
+
+
+def check_messages(vectors, schemas, registry):
+    coverage = defaultdict(set)
+    for vector in vectors["cases"]:
+        definition, valid = vector["schema"], vector["valid"]
+        validate(schemas, registry, "messages", definition, vector["payload"], valid)
+        if definition not in {"online", "legacy.telemetry", "legacy.warning"}:
+            validate(schemas, registry, "messages", None, vector["payload"], valid)
+        coverage[definition].add(valid)
+    require(set(coverage) == set(schemas["messages"]["definitions"])
+            and all(outcomes == {True, False} for outcomes in coverage.values()), "上行/兼容消息覆盖不全")
+
+
+def main():
+    schemas, registry = load_schemas()
+    print(f"PASS {len(schemas)} Draft-07 Schema 及全部引用")
+    vector_files = {path.stem: read_json(path) for path in sorted((MQTT / "vectors").glob("*.json"))}
+    require(set(vector_files) == {"records", "operations", "messages"}, "向量文件清单有变化")
+
+    records = check_records(vector_files["records"], schemas, registry)
+    print(f"PASS {len(records)} 条二进制记录、{len(vector_files['records']['invalid'])} 个反例、JSON 往返、CRC32 与 Nav 0x61")
+    operation_vectors = vector_files["operations"]
+    operation_count = check_operations(operation_vectors, schemas, registry, records)
+    print(f"PASS {operation_count} 个操作、{len(operation_vectors['cases'])} 个向量、分页重组")
+    message_vectors = vector_files["messages"]
+    check_messages(message_vectors, schemas, registry)
+    print(f"PASS {len(message_vectors['cases'])} 个事件/在线状态/兼容消息向量")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,284 @@
+{
+  "valid": [
+    {
+      "case": "f1-triangle",
+      "source": "hil/f1f2:RTK_main/tools/main_host_check/FenceCheck.cpp kTriangle",
+      "view": {
+        "name": "A",
+        "enable": 1,
+        "led_warn": 1,
+        "beep_warn": 1,
+        "motor_warn": 0,
+        "warn_type": 1,
+        "type": 0,
+        "points": [
+          {
+            "lat": 0,
+            "lon": 0
+          },
+          {
+            "lat": 0,
+            "lon": 1
+          },
+          {
+            "lat": 1,
+            "lon": 0
+          }
+        ]
+      },
+      "hex": "410000000000000000000000000000000101010001030000000000000000000000000000000000000000000000000000000000000000f03f000000000000f03f0000000000000000",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+      "crc": 1010635253,
+      "nav_detail_hex": "410000000000000000000000000000000101010001030000000000000000000000000000000000000000000000000000000000000000f03f000000000000f03f000000000000000000000000000000000000000000000000",
+      "nav_set_frame_crc": 1240220060,
+      "nav_detail_frame_crc": 2340616883
+    },
+    {
+      "case": "max-40-utf8-type15",
+      "source": "v1 边界：16 字节 UTF-8、40 点、类型 15",
+      "view": {
+        "name": "围栏测区界A",
+        "enable": 0,
+        "led_warn": 1,
+        "beep_warn": 0,
+        "motor_warn": 1,
+        "warn_type": 2,
+        "type": 15,
+        "points": [
+          {
+            "lat": -29.0,
+            "lon": 120.0
+          },
+          {
+            "lat": -29.012311659404862,
+            "lon": 120.15643446504023
+          },
+          {
+            "lat": -29.048943483704846,
+            "lon": 120.30901699437494
+          },
+          {
+            "lat": -29.108993475811634,
+            "lon": 120.45399049973955
+          },
+          {
+            "lat": -29.190983005625053,
+            "lon": 120.58778525229248
+          },
+          {
+            "lat": -29.292893218813454,
+            "lon": 120.70710678118655
+          },
+          {
+            "lat": -29.412214747707527,
+            "lon": 120.80901699437494
+          },
+          {
+            "lat": -29.546009500260453,
+            "lon": 120.89100652418837
+          },
+          {
+            "lat": -29.690983005625053,
+            "lon": 120.95105651629515
+          },
+          {
+            "lat": -29.84356553495977,
+            "lon": 120.98768834059514
+          },
+          {
+            "lat": -30.0,
+            "lon": 121.0
+          },
+          {
+            "lat": -30.15643446504023,
+            "lon": 120.98768834059514
+          },
+          {
+            "lat": -30.309016994374947,
+            "lon": 120.95105651629515
+          },
+          {
+            "lat": -30.453990499739547,
+            "lon": 120.89100652418837
+          },
+          {
+            "lat": -30.587785252292473,
+            "lon": 120.80901699437494
+          },
+          {
+            "lat": -30.707106781186546,
+            "lon": 120.70710678118655
+          },
+          {
+            "lat": -30.809016994374947,
+            "lon": 120.58778525229248
+          },
+          {
+            "lat": -30.891006524188366,
+            "lon": 120.45399049973955
+          },
+          {
+            "lat": -30.951056516295154,
+            "lon": 120.30901699437494
+          },
+          {
+            "lat": -30.987688340595138,
+            "lon": 120.15643446504023
+          },
+          {
+            "lat": -31.0,
+            "lon": 120.0
+          },
+          {
+            "lat": -30.987688340595138,
+            "lon": 119.84356553495977
+          },
+          {
+            "lat": -30.951056516295154,
+            "lon": 119.69098300562506
+          },
+          {
+            "lat": -30.891006524188366,
+            "lon": 119.54600950026045
+          },
+          {
+            "lat": -30.809016994374947,
+            "lon": 119.41221474770752
+          },
+          {
+            "lat": -30.707106781186546,
+            "lon": 119.29289321881345
+          },
+          {
+            "lat": -30.587785252292473,
+            "lon": 119.19098300562506
+          },
+          {
+            "lat": -30.453990499739547,
+            "lon": 119.10899347581163
+          },
+          {
+            "lat": -30.309016994374947,
+            "lon": 119.04894348370485
+          },
+          {
+            "lat": -30.15643446504023,
+            "lon": 119.01231165940486
+          },
+          {
+            "lat": -30.0,
+            "lon": 119.0
+          },
+          {
+            "lat": -29.84356553495977,
+            "lon": 119.01231165940486
+          },
+          {
+            "lat": -29.690983005625053,
+            "lon": 119.04894348370485
+          },
+          {
+            "lat": -29.546009500260453,
+            "lon": 119.10899347581163
+          },
+          {
+            "lat": -29.412214747707527,
+            "lon": 119.19098300562506
+          },
+          {
+            "lat": -29.292893218813454,
+            "lon": 119.29289321881345
+          },
+          {
+            "lat": -29.190983005625053,
+            "lon": 119.41221474770752
+          },
+          {
+            "lat": -29.108993475811634,
+            "lon": 119.54600950026045
+          },
+          {
+            "lat": -29.048943483704846,
+            "lon": 119.69098300562506
+          },
+          {
+            "lat": -29.012311659404862,
+            "lon": 119.84356553495977
+          }
+        ]
+      },
+      "hex": "e59bb4e6a08fe6b58be58cbae7958c410001000102280f000000000000003dc00000000000005e40dd805edb26033dc02ad4b305030a5e4058dd658f870c3dc0e92f37efc6135e409d1616ffe61b3dc0de442b2e0e1d5e405b402343e4303dc0b5ea08469e255e402206cc0cfb4a3dc078fecc3c412d5e402d55dce786693dc0e92f37efc6335e4088ec5247c78b3dc0597a3a4006395e405b402343e4b03dc0aa88261cde3c5e4059af30e9f3d73dc0c95f2849363f5e400000000000003ec00000000000405e40a750cf160c283ec0c95f2849363f5e40a5bfdcbc1b4f3ec0aa88261cde3c5e407813adb838743ec0597a3a4006395e40d3aa231879963ec0e92f37efc6335e40def933f304b53ec078fecc3c412d5e40a5bfdcbc1bcf3ec0b5ea08469e255e4063e9e90019e43ec0de442b2e0e1d5e40a8229a7078f33ec0e92f37efc6135e40237fa124d9fc3ec02ad4b305030a5e400000000000003fc00000000000005e40237fa124d9fc3ec0d62b4cfafcf55d40a8229a7078f33ec017d0c81039ec5d4063e9e90019e43ec022bbd4d1f1e25d40a5bfdcbc1bcf3ec04b15f7b961da5d40def933f304b53ec0880133c3bed25d40d3aa231879963ec017d0c81039cc5d407813adb838743ec0a785c5bff9c65d40a5bfdcbc1b4f3ec05677d9e321c35d40a750cf160c283ec037a0d7b6c9c05d400000000000003ec00000000000c05d4059af30e9f3d73dc037a0d7b6c9c05d405b402343e4b03dc05677d9e321c35d4088ec5247c78b3dc0a785c5bff9c65d402d55dce786693dc017d0c81039cc5d402206cc0cfb4a3dc0880133c3bed25d405b402343e4303dc04b15f7b961da5d409d1616ffe61b3dc022bbd4d1f1e25d4058dd658f870c3dc017d0c81039ec5d40dd805edb26033dc0d62b4cfafcf55d40",
+      "rec": "5Zu05qCP5rWL5Yy655WMQQABAAECKA8AAAAAAAAAPcAAAAAAAABeQN2AXtsmAz3AKtSzBQMKXkBY3WWPhww9wOkvN+/GE15AnRYW/+YbPcDeRCsuDh1eQFtAI0PkMD3AteoIRp4lXkAiBswM+0o9wHj+zDxBLV5ALVXc54ZpPcDpLzfvxjNeQIjsUkfHiz3AWXo6QAY5XkBbQCND5LA9wKqIJhzePF5AWa8w6fPXPcDJXyhJNj9eQAAAAAAAAD7AAAAAAABAXkCnUM8WDCg+wMlfKEk2P15Apb/cvBtPPsCqiCYc3jxeQHgTrbg4dD7AWXo6QAY5XkDTqiMYeZY+wOkvN+/GM15A3vkz8wS1PsB4/sw8QS1eQKW/3Lwbzz7AteoIRp4lXkBj6ekAGeQ+wN5EKy4OHV5AqCKacHjzPsDpLzfvxhNeQCN/oSTZ/D7AKtSzBQMKXkAAAAAAAAA/wAAAAAAAAF5AI3+hJNn8PsDWK0z6/PVdQKgimnB48z7AF9DIEDnsXUBj6ekAGeQ+wCK71NHx4l1Apb/cvBvPPsBLFfe5YdpdQN75M/MEtT7AiAEzw77SXUDTqiMYeZY+wBfQyBA5zF1AeBOtuDh0PsCnhcW/+cZdQKW/3LwbTz7AVnfZ4yHDXUCnUM8WDCg+wDeg17bJwF1AAAAAAAAAPsAAAAAAAMBdQFmvMOnz1z3AN6DXtsnAXUBbQCND5LA9wFZ32eMhw11AiOxSR8eLPcCnhcW/+cZdQC1V3OeGaT3AF9DIEDnMXUAiBswM+0o9wIgBM8O+0l1AW0AjQ+QwPcBLFfe5YdpdQJ0WFv/mGz3AIrvU0fHiXUBY3WWPhww9wBfQyBA57F1A3YBe2yYDPcDWK0z6/PVdQA==",
+      "crc": 4165086506,
+      "nav_detail_hex": "e59bb4e6a08fe6b58be58cbae7958c4100010001022800000000000000003dc00000000000005e40dd805edb26033dc02ad4b305030a5e4058dd658f870c3dc0e92f37efc6135e409d1616ffe61b3dc0de442b2e0e1d5e405b402343e4303dc0b5ea08469e255e402206cc0cfb4a3dc078fecc3c412d5e402d55dce786693dc0e92f37efc6335e4088ec5247c78b3dc0597a3a4006395e405b402343e4b03dc0aa88261cde3c5e4059af30e9f3d73dc0c95f2849363f5e400000000000003ec00000000000405e40a750cf160c283ec0c95f2849363f5e40a5bfdcbc1b4f3ec0aa88261cde3c5e407813adb838743ec0597a3a4006395e40d3aa231879963ec0e92f37efc6335e40def933f304b53ec078fecc3c412d5e40a5bfdcbc1bcf3ec0b5ea08469e255e4063e9e90019e43ec0de442b2e0e1d5e40a8229a7078f33ec0e92f37efc6135e40237fa124d9fc3ec02ad4b305030a5e400000000000003fc00000000000005e40237fa124d9fc3ec0d62b4cfafcf55d40a8229a7078f33ec017d0c81039ec5d4063e9e90019e43ec022bbd4d1f1e25d40a5bfdcbc1bcf3ec04b15f7b961da5d40def933f304b53ec0880133c3bed25d40d3aa231879963ec017d0c81039cc5d407813adb838743ec0a785c5bff9c65d40a5bfdcbc1b4f3ec05677d9e321c35d40a750cf160c283ec037a0d7b6c9c05d400000000000003ec00000000000c05d4059af30e9f3d73dc037a0d7b6c9c05d405b402343e4b03dc05677d9e321c35d4088ec5247c78b3dc0a785c5bff9c65d402d55dce786693dc017d0c81039cc5d402206cc0cfb4a3dc0880133c3bed25d405b402343e4303dc04b15f7b961da5d409d1616ffe61b3dc022bbd4d1f1e25d4058dd658f870c3dc017d0c81039ec5d40dd805edb26033dc0d62b4cfafcf55d400000000000003dc00000000000005e40"
+    },
+    {
+      "case": "negative-zero",
+      "source": "JSON 视图须保留 IEEE-754 负零",
+      "view": {
+        "name": "A",
+        "enable": 1,
+        "led_warn": 1,
+        "beep_warn": 1,
+        "motor_warn": 0,
+        "warn_type": 1,
+        "type": 0,
+        "points": [
+          {
+            "lat": -0.0,
+            "lon": 0
+          },
+          {
+            "lat": 0,
+            "lon": 1
+          },
+          {
+            "lat": 1,
+            "lon": 0
+          }
+        ]
+      },
+      "hex": "410000000000000000000000000000000101010001030000000000000000008000000000000000000000000000000000000000000000f03f000000000000f03f0000000000000000",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+      "crc": 2250759158
+    }
+  ],
+  "invalid": [
+    {
+      "case": "bad-base64",
+      "rec": "%%%",
+      "crc": 0,
+      "code": 1
+    },
+    {
+      "case": "crc-mismatch",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+      "crc": 1010635252,
+      "code": 4
+    },
+    {
+      "case": "reserved-23",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+      "crc": 3009756902,
+      "code": 1
+    },
+    {
+      "case": "latitude-out-of-range",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAADAVkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAA",
+      "crc": 913968520,
+      "code": 3
+    },
+    {
+      "case": "length-mismatch",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAA=",
+      "crc": 832525314,
+      "code": 1
+    },
+    {
+      "case": "repeated-closing-point",
+      "rec": "QQAAAAAAAAAAAAAAAAAAAAEBAQABBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "crc": 2099797304,
+      "code": 3
+    }
+  ]
+}

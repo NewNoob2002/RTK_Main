@@ -1,0 +1,1466 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://rtk.invalid/mqtt/v1/operations.json",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/dev.caps.request"
+    },
+    {
+      "$ref": "#/definitions/dev.status.request"
+    },
+    {
+      "$ref": "#/definitions/fence.list.request"
+    },
+    {
+      "$ref": "#/definitions/fence.get.request"
+    },
+    {
+      "$ref": "#/definitions/fence.put.request"
+    },
+    {
+      "$ref": "#/definitions/fence.patch.request"
+    },
+    {
+      "$ref": "#/definitions/fence.del.request"
+    },
+    {
+      "$ref": "#/definitions/fence.sync.begin.request"
+    },
+    {
+      "$ref": "#/definitions/fence.sync.commit.request"
+    },
+    {
+      "$ref": "#/definitions/fence.sync.abort.request"
+    },
+    {
+      "$ref": "#/definitions/alarm.profile.get.request"
+    },
+    {
+      "$ref": "#/definitions/alarm.profile.set.request"
+    }
+  ],
+  "definitions": {
+    "dev.caps.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "dev.caps"
+            },
+            "args": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "dev.caps.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "fw",
+                "proto",
+                "ops",
+                "limits"
+              ],
+              "properties": {
+                "fw": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "proto": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "common.json#/definitions/version"
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "contains": {
+                    "type": "integer",
+                    "const": 1
+                  }
+                },
+                "ops": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "op",
+                      "ver"
+                    ],
+                    "properties": {
+                      "op": {
+                        "$ref": "common.json#/definitions/op_name"
+                      },
+                      "ver": {
+                        "$ref": "common.json#/definitions/version"
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "minItems": 2
+                },
+                "limits": {
+                  "type": "object",
+                  "required": [
+                    "max_down_bytes",
+                    "max_up_bytes",
+                    "slots",
+                    "max_points",
+                    "types",
+                    "max_inflight"
+                  ],
+                  "properties": {
+                    "max_down_bytes": {
+                      "$ref": "common.json#/definitions/version"
+                    },
+                    "max_up_bytes": {
+                      "$ref": "common.json#/definitions/version"
+                    },
+                    "slots": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10
+                    },
+                    "max_points": {
+                      "oneOf": [
+                        {
+                          "type": "integer",
+                          "const": 0
+                        },
+                        {
+                          "type": "integer",
+                          "minimum": 3,
+                          "maximum": 40
+                        }
+                      ]
+                    },
+                    "types": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 16
+                    },
+                    "max_inflight": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1
+                    },
+                    "sounds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 256
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "dev.status.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "dev.status"
+            },
+            "args": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "dev.status.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "net",
+                "fix",
+                "set_ver",
+                "alarm"
+              ],
+              "properties": {
+                "net": {
+                  "enum": [
+                    "online"
+                  ]
+                },
+                "fix": {
+                  "enum": [
+                    "none",
+                    "single",
+                    "dgps",
+                    "float",
+                    "fixed"
+                  ]
+                },
+                "set_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "alarm": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "profile_rev": {
+                  "$ref": "common.json#/definitions/u32"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.list.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.list"
+            },
+            "args": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.list.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "set_ver",
+                "items"
+              ],
+              "properties": {
+                "set_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "allOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "slot",
+                          "ver"
+                        ],
+                        "properties": {
+                          "slot": {
+                            "$ref": "common.json#/definitions/slot"
+                          },
+                          "ver": {
+                            "$ref": "common.json#/definitions/u32"
+                          },
+                          "crc": {
+                            "$ref": "common.json#/definitions/u32"
+                          }
+                        },
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "if": {
+                          "type": "object",
+                          "required": [
+                            "crc"
+                          ],
+                          "properties": {
+                            "crc": {
+                              "$ref": "common.json#/definitions/u32"
+                            }
+                          },
+                          "additionalProperties": true
+                        },
+                        "then": {
+                          "type": "object",
+                          "required": [
+                            "ver"
+                          ],
+                          "properties": {
+                            "ver": {
+                              "$ref": "common.json#/definitions/version"
+                            }
+                          },
+                          "additionalProperties": true
+                        }
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "maxItems": 10
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.get.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.get"
+            },
+            "args": {
+              "allOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "slot"
+                  ],
+                  "properties": {
+                    "slot": {
+                      "$ref": "common.json#/definitions/slot"
+                    },
+                    "page": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 663
+                    },
+                    "if_ver": {
+                      "$ref": "common.json#/definitions/version"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "if": {
+                    "type": "object",
+                    "required": [
+                      "page"
+                    ],
+                    "properties": {
+                      "page": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 663
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "then": {
+                    "type": "object",
+                    "required": [
+                      "if_ver"
+                    ],
+                    "properties": {
+                      "if_ver": {
+                        "$ref": "common.json#/definitions/version"
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.get.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "slot",
+                "ver",
+                "set_ver",
+                "crc",
+                "rec",
+                "page",
+                "pages"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "ver": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "set_ver": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "crc": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "rec": {
+                  "$ref": "common.json#/definitions/fragment_b64"
+                },
+                "page": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 663
+                },
+                "pages": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 664
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.put.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.put"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "slot",
+                "if_ver",
+                "crc",
+                "rec"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "if_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "crc": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "rec": {
+                  "$ref": "common.json#/definitions/record_b64"
+                },
+                "txn": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.put.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "oneOf": [
+                {
+                  "allOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "slot",
+                        "ver",
+                        "set_ver"
+                      ],
+                      "properties": {
+                        "slot": {
+                          "$ref": "common.json#/definitions/slot"
+                        },
+                        "ver": {
+                          "$ref": "common.json#/definitions/version"
+                        },
+                        "set_ver": {
+                          "$ref": "common.json#/definitions/version"
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "object",
+                      "not": {
+                        "type": "object",
+                        "required": [
+                          "txn"
+                        ],
+                        "properties": {
+                          "txn": true
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "slot",
+                    "txn"
+                  ],
+                  "properties": {
+                    "slot": {
+                      "$ref": "common.json#/definitions/slot"
+                    },
+                    "txn": {
+                      "$ref": "common.json#/definitions/version"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.patch.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.patch"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "slot",
+                "if_ver"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "if_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "name": {
+                  "$ref": "common.json#/definitions/name"
+                },
+                "enable": {
+                  "$ref": "common.json#/definitions/flag"
+                },
+                "led_warn": {
+                  "$ref": "common.json#/definitions/flag"
+                },
+                "beep_warn": {
+                  "$ref": "common.json#/definitions/flag"
+                },
+                "motor_warn": {
+                  "$ref": "common.json#/definitions/flag"
+                },
+                "warn_type": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2
+                },
+                "type": {
+                  "$ref": "common.json#/definitions/fence_type"
+                }
+              },
+              "additionalProperties": true,
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "$ref": "common.json#/definitions/name"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "enable"
+                  ],
+                  "properties": {
+                    "enable": {
+                      "$ref": "common.json#/definitions/flag"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "led_warn"
+                  ],
+                  "properties": {
+                    "led_warn": {
+                      "$ref": "common.json#/definitions/flag"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "beep_warn"
+                  ],
+                  "properties": {
+                    "beep_warn": {
+                      "$ref": "common.json#/definitions/flag"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "motor_warn"
+                  ],
+                  "properties": {
+                    "motor_warn": {
+                      "$ref": "common.json#/definitions/flag"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "warn_type"
+                  ],
+                  "properties": {
+                    "warn_type": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "$ref": "common.json#/definitions/fence_type"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.patch.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "slot",
+                "ver",
+                "set_ver"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "ver": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "set_ver": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.del.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.del"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "slot",
+                "if_ver"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "if_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.del.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "slot",
+                "ver",
+                "set_ver"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "ver": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "set_ver": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.sync.begin.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.sync.begin"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "txn",
+                "if_set_ver",
+                "count"
+              ],
+              "properties": {
+                "txn": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "if_set_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.sync.begin.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "txn"
+              ],
+              "properties": {
+                "txn": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.sync.commit.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.sync.commit"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "txn"
+              ],
+              "properties": {
+                "txn": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.sync.commit.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "set_ver",
+                "items"
+              ],
+              "properties": {
+                "set_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "slot",
+                      "ver"
+                    ],
+                    "properties": {
+                      "slot": {
+                        "$ref": "common.json#/definitions/slot"
+                      },
+                      "ver": {
+                        "$ref": "common.json#/definitions/version"
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "minItems": 0,
+                  "maxItems": 10
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.sync.abort.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "fence.sync.abort"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "txn"
+              ],
+              "properties": {
+                "txn": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "fence.sync.abort.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "txn"
+              ],
+              "properties": {
+                "txn": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.profile.get.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "alarm.profile.get"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "$ref": "common.json#/definitions/fence_type"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.profile.get.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "type",
+                "profile_rev",
+                "mode",
+                "sound",
+                "blink_ms",
+                "motor"
+              ],
+              "properties": {
+                "type": {
+                  "$ref": "common.json#/definitions/fence_type"
+                },
+                "profile_rev": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "sound": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "blink_ms": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "integer",
+                      "const": 0
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 2000
+                    }
+                  ]
+                },
+                "motor": {
+                  "$ref": "common.json#/definitions/flag"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.profile.set.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "alarm.profile.set"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "type",
+                "if_profile_rev",
+                "mode",
+                "sound",
+                "blink_ms",
+                "motor"
+              ],
+              "properties": {
+                "type": {
+                  "$ref": "common.json#/definitions/fence_type"
+                },
+                "if_profile_rev": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "sound": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "blink_ms": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "integer",
+                      "const": 0
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 2000
+                    }
+                  ]
+                },
+                "motor": {
+                  "$ref": "common.json#/definitions/flag"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.profile.set.response": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "type",
+                "profile_rev"
+              ],
+              "properties": {
+                "type": {
+                  "$ref": "common.json#/definitions/fence_type"
+                },
+                "profile_rev": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "conflict.slot": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/error"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 9
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "slot",
+                "ver",
+                "set_ver"
+              ],
+              "properties": {
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "ver": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "set_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "conflict.set": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/error"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 9
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "set_ver"
+              ],
+              "properties": {
+                "set_ver": {
+                  "$ref": "common.json#/definitions/u32"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "conflict.profile": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/error"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 9
+            },
+            "data": {
+              "type": "object",
+              "required": [
+                "profile_rev"
+              ],
+              "properties": {
+                "profile_rev": {
+                  "$ref": "common.json#/definitions/u32"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    }
+  }
+}
