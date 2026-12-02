@@ -38,7 +38,7 @@ struct FenceOp {
     uint8_t outputs{0xffU};
     uint8_t warnType{0xffU};
     uint8_t fenceType{0xffU};
-    std::span<const uint8_t> name{}; // patch 的可选新名称，或 kNoSlot 删除时的目标名称。
+    std::span<const uint8_t> name{}; // 指定槽的 patch 新名称，或 kNoSlot 修改/删除的目标名称。
 };
 
 struct FenceResult {
@@ -123,6 +123,8 @@ public:
     [[nodiscard]] size_t log(std::span<LogEntry> out) const noexcept;
     /** @brief 按定宽名称查找。 @param name: 已规范化名称。 @retval 槽号或 kNoSlot。 */
     [[nodiscard]] uint8_t find(const std::array<char, kNameBytes> &name) const noexcept;
+    /** @brief 按槽号找首个空槽。 @retval 槽号或 kNoSlot。 */
+    [[nodiscard]] uint8_t findFree() const noexcept;
 
 private:
     /** @brief 写入元数据。 @param ver: 全局版本。 @param profile: 档案快照。 @param slot: 更新槽号，可无。 @param slotVer: 更新的槽版本。 @retval 后端结果。 */

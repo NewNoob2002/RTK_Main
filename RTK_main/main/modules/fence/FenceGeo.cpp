@@ -18,16 +18,6 @@ struct Local {
     double y{};
 };
 
-/** @brief 从小端字节读取浮点值。 @param bytes: 8 字节。 @retval 解码值。 */
-double unpack(std::span<const uint8_t> bytes) noexcept
-{
-    uint64_t bits = 0U;
-    for (size_t i = 0; i < sizeof(bits); ++i) {
-        bits |= static_cast<uint64_t>(bytes[i]) << (8U * i);
-    }
-    return std::bit_cast<double>(bits);
-}
-
 /** @brief 读取已校验的定点坐标。 @param bytes: 坐标字节。 @param index: 点下标。 @retval 定点坐标。 */
 Point at(std::span<const uint8_t> bytes, size_t index) noexcept
 {
@@ -84,6 +74,15 @@ bool intersect(Local a, Local b, Local c, Local d) noexcept
 }
 } // namespace
 
+double readCoordinate(std::span<const uint8_t, 8> bytes) noexcept
+{
+    uint64_t bits = 0U;
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        bits |= static_cast<uint64_t>(bytes[i]) << (8U * i);
+    }
+    return std::bit_cast<double>(bits);
+}
+
 bool Box::contains(Point point) const noexcept
 {
     return point.lat >= min.lat && point.lat <= max.lat && point.lon >= min.lon &&
@@ -109,8 +108,9 @@ bool readPoint(std::span<const uint8_t> bytes, size_t index, Point &out) noexcep
     if (index >= bytes.size() / kPair) {
         return false;
     }
-    return quantize(unpack(bytes.subspan(index * kPair, kCoordinate)),
-                    unpack(bytes.subspan(index * kPair + kCoordinate, kCoordinate)), out);
+    const auto point = bytes.subspan(index * kPair);
+    return quantize(readCoordinate(point.first<kCoordinate>()),
+                    readCoordinate(point.subspan<kCoordinate, kCoordinate>()), out);
 }
 
 Box bounds(std::span<const uint8_t> bytes, size_t count) noexcept

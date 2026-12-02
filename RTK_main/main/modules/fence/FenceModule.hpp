@@ -67,6 +67,15 @@ private:
         std::atomic<bool> done{};
     };
 
+    struct NavDraft {
+        std::array<fence::Point, fence::kMaxPoints> points{};
+        std::array<char, fence::kNameBytes> name{};
+        uint8_t count{};
+        uint8_t enabled{};
+        uint8_t outputs{};
+        uint8_t warnType{};
+    };
+
     /** @brief 顺序执行请求并通知调用方。 @note 仅 kLink。 */
     void drain() noexcept;
     /** @brief 借用长应答缓冲末端。 @retval 一条持久化记录空间。 @note 仅 kLink。 */
@@ -81,6 +90,18 @@ private:
     /** @brief 选出优先报警并发布结果。 @param valid: 定位是否有效。 @param nowMs: 开机毫秒。 @note 仅 kLink。 */
     void publish(bool valid, uint32_t nowMs) noexcept;
 
+    /** @brief 提交写队列。 @param op: 请求，空指针表示待处理 Nav 写。 @param out: 业务结果。 @retval 投递和执行状态。 */
+    [[nodiscard]] fw::Status submitWrite(const fence::FenceOp *op,
+                                         fence::FenceResult &out) noexcept;
+    /** @brief 将当前定位追加到手工草稿。 @retval 有效定位已添加或与末点相同。 @note 仅 kLink。 */
+    [[nodiscard]] bool appendNavPoint() noexcept;
+    /** @brief 借用解析器帧直到延迟写完成或取消。 @param frame: 请求。 @param deferred: 延迟回调。 @retval 立即应答长度为零。 @note 仅 kLink。 */
+    [[nodiscard]] size_t deferNavWrite(const proto::FrameView &frame,
+                                       core::DeferredHook &deferred) noexcept;
+    /** @brief 在队列轮到 Nav 写时准备操作及暂存记录。 @param op: 输出操作。 @retval 输入有效时为真。 @note 仅 kLink。 */
+    [[nodiscard]] bool prepareNavWrite(fence::FenceOp &op) noexcept;
+    /** @brief 将手工草稿编码到工作区。 @retval 供本次写入借用的记录。 @note 仅 kLink。 */
+    [[nodiscard]] std::span<const uint8_t> encodeNavDraft() noexcept;
     /** @brief 执行延迟 Nav 写并组帧。 @param reply: 回复输出。 @note 仅 kLink 的延迟回复轮询。 */
     void finishNavWrite(core::Reply &reply) noexcept;
 
@@ -102,9 +123,11 @@ private:
     uint8_t nextSlot_{};
     bool dirty_{};
     fence::TimeBase time_{};
+    fence::FenceOp navOperation_{}; // 工作区借用仅在队列回调内有效，避免占用持久化调用栈。
     std::span<const uint8_t> navWritePayload_{};
     uint16_t navWriteId_{};
     bool alarmPlaying_{};
+    NavDraft navDraft_{}; // 仅 kLink；断开连接时保留草稿供同名重试。
 };
 
 /** @brief 提供围栏控制台命令。 @retval 静态表，启动期调用。 */

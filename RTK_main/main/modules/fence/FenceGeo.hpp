@@ -23,6 +23,8 @@ struct Box {
 
 enum class Inside : uint8_t { kUnknown, kOut, kIn, kUnsupported, kDeferred };
 
+/** @brief 读取小端 binary64 坐标。 @param bytes: 8 字节。 @retval 解码值。 */
+[[nodiscard]] double readCoordinate(std::span<const uint8_t, 8> bytes) noexcept;
 /** @brief 将 WGS84 坐标量化到 1e-7 度。 @param lat: 纬度。 @param lon: 经度。 @param out: 输出。 @retval 输入有效时为真。 */
 [[nodiscard]] bool quantize(double lat, double lon, Point &out) noexcept;
 /** @brief 读取记录中一点。 @param bytes: 坐标双精度小端字节。 @param index: 点下标。 @param out: 量化坐标。 @retval 记录字段有效时为真。 */
