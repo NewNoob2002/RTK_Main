@@ -459,7 +459,12 @@ void renderSentence(std::string_view sentence, std::span<const TraceField> field
             }
             return;
         }
-        renderField(out, cap, pos, sentence.substr(i + 1U, close - i - 1U), fields, ev);
+        // 不用 substr：-Os 下其越界分支不被消除，会拉入 __throw_out_of_range_fmt（G7b 禁止）。
+        // 此处 i < close < size，remove_prefix/remove_suffix 的前置条件已满足且不抛异常。
+        std::string_view key = sentence;
+        key.remove_suffix(sentence.size() - close);
+        key.remove_prefix(i + 1U);
+        renderField(out, cap, pos, key, fields, ev);
         i = close + 1U;
     }
 }
