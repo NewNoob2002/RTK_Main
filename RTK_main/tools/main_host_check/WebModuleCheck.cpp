@@ -1541,7 +1541,7 @@ void testHeapDiagnosticsAndFrameReserve()
 {
     resetHarness();
     constexpr std::array kFds{1011, 1012, 1013};
-    static_assert(app::WebModule::kTotalFrames == 10U);
+    static_assert(app::WebModule::kTotalFrames == 14U);
     for (const int fd : kFds) {
         assert(simulateIdfV61WsHandshake(fd) == ESP_OK);
         static_cast<void>(s_ctx.web.poll(s_nowMs));
@@ -1554,7 +1554,7 @@ void testHeapDiagnosticsAndFrameReserve()
     }
     s_httpd.sent.clear();
     s_nowMs += app::WebModule::kStatusPeriodMs;
-    static_cast<void>(s_ctx.web.poll(s_nowMs)); // 只占两槽，第三个客户端留待下一轮。
+    static_cast<void>(s_ctx.web.poll(s_nowMs)); // 三个客户端的 status 同轮入队。
     assert(simulateWsFrame(kFds[0], HTTPD_WS_TYPE_TEXT, true,
                            R"({"t":"unlock","id":1,"token":"123456"})") == ESP_OK);
     assert(simulateWsFrame(kFds[1], HTTPD_WS_TYPE_TEXT, true,
@@ -1566,16 +1566,19 @@ void testHeapDiagnosticsAndFrameReserve()
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     runPendingWork();
-    assert(s_httpd.sent.size() == 5U);
-    assert(s_httpd.sent[1].fd == kFds[0] && s_httpd.sent[2].fd == kFds[1]);
-    assert(s_httpd.sent[3].payload == R"({"t":"ack","id":1,"ok":true})");
-    assert(s_httpd.sent[4].payload == R"({"t":"ack","id":2,"ok":true})");
+    // 8 槽 TX 邮箱扣除 2 个控制预留后可容纳三个客户端的 status，同轮全部送出。
+    assert(s_httpd.sent.size() == 6U);
+    assert(s_httpd.sent[1].fd == kFds[0] && s_httpd.sent[2].fd == kFds[1] &&
+           s_httpd.sent[3].fd == kFds[2]);
+    assert(s_httpd.sent[4].payload == R"({"t":"ack","id":1,"ok":true})");
+    assert(s_httpd.sent[5].payload == R"({"t":"ack","id":2,"ok":true})");
 
     s_httpd.sent.clear();
     s_nowMs += app::WebModule::kStatusPeriodMs;
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     runPendingWork();
-    assert(s_httpd.sent.size() == 2U && s_httpd.sent[0].fd == kFds[2]);
+    assert(s_httpd.sent.size() == 3U && s_httpd.sent[0].fd == kFds[0] &&
+           s_httpd.sent[2].fd == kFds[2]);
 
     s_httpd.sent.clear();
     assert(simulateWsFrame(kFds[2], HTTPD_WS_TYPE_TEXT, true,
@@ -1671,7 +1674,7 @@ void testTelemetrySubscriptions()
     runPoll();
     assert(countTelemetry() == 0); // 状态节拍本身不发遥测。
     telemetryTick();
-    assert(s_webRuntime.txMailbox.freeSlots() == app::WebModule::kTxReservedCtrlSlots);
+    assert(s_webRuntime.txMailbox.freeSlots() == app::WebModule::kTxMailboxCap - 2U);
     command(kSecondFd, 3, "tele.off");
     command(kSecondFd, 4, "tele.off");
     runPendingWork();
@@ -1684,13 +1687,17 @@ void testTelemetrySubscriptions()
                R"({"t":"pos","fix":"fixed","age_ms":100,"lat":"-0.000000001")"));
 
     s_httpd.sent.clear();
-    command(kSecondFd, 5, "tele.off");
-    command(kSecondFd, 6, "tele.off");
+    // 用未排空的 ACK 占满非控制槽，只剩预留槽：本节拍跳过遥测（与邮箱容量无关）。
+    constexpr int kFillAcks =
+        static_cast<int>(app::WebModule::kTxMailboxCap - app::WebModule::kTxReservedCtrlSlots);
+    for (int i = 0; i < kFillAcks; ++i) {
+        command(kSecondFd, 100 + i, "tele.off");
+    }
     pollMs += kPeriod;
     runPoll();
-    telemetryTick(); // 两个控制槽已预留，本节拍跳过遥测。
+    telemetryTick(); // 只剩控制预留槽，本节拍跳过遥测。
     runPendingWork();
-    expectAck(kSecondFd, 6);
+    expectAck(kSecondFd, 100 + kFillAcks - 1);
     pollMs += 100U;
     runPoll(); // 排空后同一周期不补发。
     runPendingWork();
@@ -1724,7 +1731,12 @@ void testTelemetrySubscriptions()
         pollMs += kPeriod;
         runPoll();
         runPendingWork();
-        command(kSecondFd, id, "tele.off");
+        // 用 ACK 占满到仅剩一个非控制槽，验证 sats/pos 轮换。
+        constexpr size_t kOccupy =
+            app::WebModule::kTxMailboxCap - app::WebModule::kTxReservedCtrlSlots - 1U;
+        for (size_t k = 0; k < kOccupy; ++k) {
+            command(kSecondFd, (id * 10) + static_cast<int>(k), "tele.off");
+        }
         telemetryTick();
         runPendingWork();
     };
@@ -1750,7 +1762,7 @@ void testCompleteDiagArena()
         rtos::BootAllocEntry{.tag = "rtcm.pipe", .bytes = 4096U, .actualBytes = 4100U},
         rtos::BootAllocEntry{.tag = "gnss.app_ring", .bytes = 4096U, .actualBytes = 4100U},
         rtos::BootAllocEntry{.tag = "gnss.latest", .bytes = 6144U, .actualBytes = 6148U},
-        rtos::BootAllocEntry{.tag = "web.frames", .bytes = 10360U, .actualBytes = 10364U},
+        rtos::BootAllocEntry{.tag = "web.frames", .bytes = 14504U, .actualBytes = 14508U},
         rtos::BootAllocEntry{.tag = "web.ota", .bytes = 2048U, .actualBytes = 2052U},
         rtos::BootAllocEntry{.tag = "task.oled", .bytes = 3072U, .actualBytes = 3076U},
         rtos::BootAllocEntry{.tag = "oled.fb", .bytes = 1024U, .actualBytes = 1028U},

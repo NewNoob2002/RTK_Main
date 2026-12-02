@@ -152,7 +152,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 ### 8.4 发送节拍
 
 固件在每 1 s 的 `status` 推送之后再过半个周期（`kTelemetryOffsetMs` = 500 ms），向已订阅的连接推送 `sats` 和 `pos`，每个状态周期至多一次。
-错开的原因：TX 邮箱共 `kTxMailboxCap` = 4 槽、保留 `kTxReservedCtrlSlots` = 2 个控制帧槽，与 `status` 同节拍入队时只剩 1 槽，两种帧只能轮流发送（真机实测各 0.5 Hz，见 `docs/reports/WV2-HIL-2-telemetry.md`）。
+错开的原因（2026-12-02 起 `kTxMailboxCap` 扩为 8 槽，错开保留以分散突发）：原 TX 邮箱共 `kTxMailboxCap` = 4 槽、保留 `kTxReservedCtrlSlots` = 2 个控制帧槽，与 `status` 同节拍入队时只剩 1 槽，两种帧只能轮流发送（真机实测各 0.5 Hz，见 `docs/reports/WV2-HIL-2-telemetry.md`）。
 无订阅时不读取遥测快照或编码。每种帧每节拍至多编码一次，并复用缓冲给该节拍选中的订阅者。槽位不足时按连接和帧类型轮换，跳过本节拍余下的发送，无补发。
 
 ### 8.5 签字记录
