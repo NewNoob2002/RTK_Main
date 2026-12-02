@@ -268,7 +268,7 @@ auto triangleWith(const std::array<double, 6> &coords)
     return record;
 }
 
-/** @brief 校验全记录度分探测、符号和非法坐标。 */
+/** @brief 校验全记录度分探测、坐标边界和记录长度。 */
 void degreesMinutesCheck()
 {
     auto decimal = triangleWith({-0.6, 0.0, 0.6, -0.0, 90.0, -180.0});
@@ -291,14 +291,28 @@ void degreesMinutesCheck()
     assert((readPoint(mixedPoints, 1U, point) && point == Point{400000, -2000000}));
     assert((readPoint(mixedPoints, 2U, point) && point == Point{0, 1800000000}));
 
-    for (const double invalid : {60.0, 3160.0, 9000.1, std::numeric_limits<double>::infinity(),
+    auto boundary = triangleWith({9000.0, 18000.0, -9000.0, -18000.0, 0.0, 0.0});
+    assert(normalizeNavCoordinates(boundary));
+    assert(boundary == triangleWith({90.0, 180.0, -90.0, -180.0, 0.0, 0.0}));
+
+    constexpr double kInfinity = std::numeric_limits<double>::infinity();
+    for (const double invalid : {60.0, 3160.0, -3160.0, 9000.1, -9000.1, kInfinity, -kInfinity,
                                  std::numeric_limits<double>::quiet_NaN()}) {
         auto record = triangleWith({1.0, 12130.0, 2.0, 0.0, invalid, 1.0});
         assert(!normalizeNavCoordinates(record));
     }
-    auto nonFinite =
-        triangleWith({0.0, 0.0, 1.0, 0.0, std::numeric_limits<double>::infinity(), 1.0});
+    for (const double invalid : {18000.1, -18000.1}) {
+        auto record = triangleWith({1.0, 12130.0, 2.0, 0.0, 1.0, invalid});
+        assert(!normalizeNavCoordinates(record));
+    }
+    auto nonFinite = triangleWith({0.0, 0.0, 1.0, 0.0, kInfinity, 1.0});
     assert(!normalizeNavCoordinates(nonFinite));
+
+    auto wrongLength = kTriangle;
+    assert(!normalizeNavCoordinates(std::span{wrongLength}.first(kHeadBytes - 1U)));
+    assert(!normalizeNavCoordinates(std::span{wrongLength}.first(wrongLength.size() - 1U)));
+    wrongLength[21] = 2U;
+    assert(!normalizeNavCoordinates(wrongLength));
 }
 
 struct Transport final : core::Transport {
@@ -873,10 +887,10 @@ void navWriteCheck()
     set(kDetail, degreeMinutes, true, true);
     const uint8_t slot = module.store().find(name);
     assert(slot != kNoSlot && module.store().list()[slot].src == Src::kBt);
-    const auto version = module.store().list()[slot].ver;
+    const auto importVersion = module.store().list()[slot].ver;
     const auto invalidImport = triangleWith({3112.06, 12130.0, 3160.0, 12131.0, 3113.26, 12130.0});
     set(kDetail, invalidImport, false, true);
-    assert(module.store().list()[slot].ver == version);
+    assert(module.store().list()[slot].ver == importVersion);
 
     send(kDetail, proto::msg_type::kQuery, std::span{kTriangle}.first<kNameBytes>());
     const auto queried = std::span{transport.reply}.subspan(proto::kHeaderLen, 88U);
@@ -885,6 +899,12 @@ void navWriteCheck()
     assert(std::ranges::equal(queried.subspan(24U, 16U), queried.last(16U)));
     std::array<uint8_t, 3U * kPointBytes> importedPoints{};
     std::ranges::copy(queried.subspan(kHeadBytes, importedPoints.size()), importedPoints.begin());
+
+    FenceOp profile{Op::kPatch, Src::kConsole, slot};
+    profile.fenceType = 3U;
+    FenceResult result{};
+    assert(fw::isOk(module.submit(profile, result)) && result.code == Code::kOk);
+    const auto version = module.store().list()[slot].ver;
 
     std::array<uint8_t, 48> control{'A'};
     control[17] = 4U;
@@ -898,6 +918,9 @@ void navWriteCheck()
         invalid[field] = 3U;
         set(kControl, invalid, false, false);
     }
+    auto invalidWarn = control;
+    invalidWarn[18] = 0U;
+    set(kControl, invalidWarn, false, false);
     for (const uint8_t code : std::array<uint8_t, 2>{0U, 6U}) {
         auto invalid = control;
         invalid[17] = code;
@@ -916,9 +939,13 @@ void navWriteCheck()
     assert(fw::isOk(module.get(slot, record)));
     const std::array<uint8_t, 5> settings{0U, 0U, 1U, 0U, 2U};
     assert(std::ranges::equal(record.subspan(16U, settings.size()), settings));
+    assert(record[22] == 3U &&
+           std::ranges::equal(record.first(kNameBytes), std::span{kTriangle}.first(kNameBytes)));
     assert(std::ranges::equal(record.subspan(kHeadBytes), importedPoints));
     control[17] = 5U;
-    set(kControl, control, true, true);
+    set(kControl, std::span{control}.first(17U), false, false);
+    assert(module.store().find(name) == slot);
+    set(kControl, std::span{control}.first(18U), true, true);
     assert(module.store().find(name) == kNoSlot);
 
     const auto fix = [](size_t index, uint32_t age, bool valid) {
@@ -952,8 +979,25 @@ void navWriteCheck()
     fix(0U, 2000U, true);
     set(kControl, point, true, false);
     set(kControl, point, true, false); // 定点末点相同，仍成功。
+    link.onClose(handle);
+    link.onOpen(++handle, phoneAddr, s_now);
+
+    fix(kMaxPoints - 1U, 0U, true);
+    auto wrongPoint = point;
+    wrongPoint[0] = 'Z';
+    set(kControl, wrongPoint, false, false);
+    wrongPoint[0] = 0xffU;
+    set(kControl, wrongPoint, false, false);
+    wrongPoint[0] = 0U;
+    wrongPoint[kNameBytes - 1U] = 'A';
+    set(kControl, wrongPoint, false, false); // 首字节为零，但名称域非全零。
+
+    auto unnamedPoint = point;
+    std::ranges::fill(std::span{unnamedPoint}.first(kNameBytes), 0U);
+    fix(1U, 0U, true);
+    set(kControl, unnamedPoint, true, false); // 断连后以旧 App 的空名称续打。
     set(kControl, finish, false, false);
-    for (size_t index = 1U; index < kMaxPoints; ++index) {
+    for (size_t index = 2U; index < kMaxPoints; ++index) {
         fix(index, 0U, true);
         set(kControl, point, true, false);
     }
@@ -990,7 +1034,29 @@ void navWriteCheck()
     set(kControl, point, false, false);
     set(kControl, finish, false, false);
 
-    // 槽占满后仍能为已有名称开始，陌生名称则立即失败。
+    // 41 点度分记录含闭合点，归一后裁掉末点并经交叠工作区持久化。
+    std::array<uint8_t, kRecordBytes + kPointBytes> closedImport{};
+    std::ranges::copy(std::span{kTriangle}.first(kHeadBytes), closedImport.begin());
+    closedImport[21] = static_cast<uint8_t>(kMaxPoints + 1U); // 41 点可用一个字节表示。
+    const auto importPoints = std::span{closedImport}.subspan(kHeadBytes);
+    for (size_t index = 0U; index < kMaxPoints; ++index) {
+        const auto column = double(index < 20U ? index : 39U - index);
+        const auto bytes = importPoints.subspan(index * kPointBytes);
+        writeCoordinate(bytes.first<8>(), index < 20U ? 3100.0 : 3130.0);
+        writeCoordinate(bytes.subspan<8, 8>(), 12100.0 + column * 3.0);
+    }
+    std::ranges::copy(importPoints.first(kPointBytes), importPoints.last(kPointBytes).begin());
+    set(kDetail, closedImport, true, true);
+    assert(fw::isOk(module.get(slot, record)) && record.size() == kRecordBytes);
+    assert(record[21] == kMaxPoints && module.store().list()[slot].count == kMaxPoints);
+    for (size_t index = 0U; index < kMaxPoints; ++index) {
+        const auto column = int32_t(index < 20U ? index : 39U - index);
+        const Point expected{index < 20U ? 310000000 : 315000000, 1210000000 + column * 500000};
+        Point saved{};
+        assert(readPoint(record.subspan(kHeadBytes), index, saved) && saved == expected);
+    }
+
+    // 满槽时可重开同名草稿，失败的开始请求须保留当前草稿。
     auto incoming = kTriangle;
     while (module.store().findFree() != kNoSlot) {
         ++incoming[0];
@@ -998,8 +1064,31 @@ void navWriteCheck()
     }
     auto newStart = start;
     newStart[0] = 'Z';
-    set(kControl, newStart, false, false);
     set(kControl, start, true, false);
+    for (size_t index : {10U, 11U, 12U}) {
+        fix(index, 0U, true);
+        set(kControl, point, true, false);
+    }
+    auto restart = start;
+    restart[18] = 2U;
+    set(kControl, restart, true, false);
+    set(kControl, finish, false, false); // 二次开始已丢弃原来的三个点。
+    fix(0U, 0U, true);
+    set(kControl, point, true, false);
+    set(kControl, invalidStart, false, false);
+    fix(1U, 0U, true);
+    set(kControl, point, true, false);
+    set(kControl, newStart, false, false);
+    fix(20U, 0U, true);
+    set(kControl, point, true, false);
+    set(kControl, finish, true, true);
+    assert(fw::isOk(module.get(slot, record)) && record[20] == 2U && record[21] == 3U);
+    const std::array expected{Point{312000000, 1213000000}, Point{312000000, 1213001000},
+                              Point{312001000, 1213019000}};
+    for (size_t index = 0U; index < expected.size(); ++index) {
+        Point saved{};
+        assert(readPoint(record.subspan(kHeadBytes), index, saved) && saved == expected[index]);
+    }
     core::navGsvReply() = {};
 }
 

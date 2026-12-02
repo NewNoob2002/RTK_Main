@@ -77,3 +77,27 @@ OTA 槽剩余 321,488 B。按任务书的蓝牙模式实测低水位 41,844 B �
 | Nav App 2.0.0 真机、蓝牙模式最低堆、kLink 实际栈 HWM | **NOT_RUN**。按任务范围只运行主机和固件构建验证，未连接设备。 |
 
 固件构建、尺寸和 G7b 日志在 `builds/F1b-logs/`。冻结协议文档的 F1b 补充位于本报告。
+
+## Neon 评审 Low 项修复
+
+本轮以 `b39fe0c` 为基线，处理 [Neon 评审](WP-FENCE-F1b-review-neon.md) 的四项 Low。
+
+1. `FenceModule.cpp` 中，0x62 码 2 的 16 字节名称域全零时沿用旧客户端行为。其他载荷采用现有 Nav 名称校验，归一后的名称须等于当前草稿名。校验失败立即返回 `02 02`，草稿保持原样。
+2. `FenceCheck.cpp` 经真实 Nav 路由校验码 4 拒绝 `warn_type=0`，并从持久化记录核对合法修改保留原名称、顶点和 `record[22]=3`。
+3. `FenceCheck.cpp` 校验 0x61 的 680 B 度分记录经过工作区重叠搬移后，裁掉第 41 个闭合点并逐点回读剩余 40 点。码 5 接受 18 B、拒绝 17 B。草稿用例覆盖断连后继续加点、二次码 1 清空旧点、非法字段或满槽新名称的码 1 失败后保留草稿，以及码 2 名称匹配、全零兼容、不同名称、非法 UTF-8 和首字节为零但字段非全零。
+4. `FenceCheck.cpp` 增加纯度分转换的负半轴越界、东西经超限和双侧极点及反子午线精确值断言，并覆盖短头、截断点和声明点数与记录长度不符。
+
+| 命令或项目 | 结果 |
+| --- | --- |
+| `clang-format --style=file --dry-run --Werror`（两个改动的 C++ 文件）和 `git diff --check` | **PASS**。 |
+| `python3 -I tools/doc_check/doc_check.py --base b39fe0c` | **PASS**，检查 1 个生产函数，不合格 0 个。通过临时 PATH 入口直接调用本机缓存的 Lizard 1.26.0。 |
+| `sha256sum --quiet -c docs/frozen.sha256` | **PASS**，冻结输入一致。 |
+| 修复前构建并运行 `fence_check` | **FAIL（预期复现）**，新增的 0x62 应答断言在旧实现下失败。 |
+| `cmake --build builds/F1b-gates-main_host_check` 和同目录 `ctest --output-on-failure` | **PASS**，240/240。 |
+| `cmake --build builds/F1b-gates-main_host_check-asan` 和同目录 `ASAN_OPTIONS=detect_leaks=0 ctest --output-on-failure` | **PASS**，240/240，启用 ASan/UBSan。默认开启的 LeakSanitizer 因沙箱 ptrace 限制无法运行。 |
+| `IDF_COMPONENT_MANAGER=0 idf.py -B builds/F1b -DSDKCONFIG=builds/F1b/sdkconfig build` 及 `size` | **PASS**，构建零告警。相较本报告原 F1b 数据，Flash Code +92 B、镜像 +80 B（1,644,672 B，OTA 槽余 321,408 B），静态 DRAM 仍为 101,793 B。Xtensa 静态栈帧 `nav` 为 80 B、`appendNavPoint` 为 192 B。 |
+| 同一构建命令分别使用 `builds/F1b-trace-off`、`builds/F1b-nognss` 及各自 `sdkconfig` | **PASS**，两份构建均零告警。 |
+| `python3 -I tools/g7b_check/g7b_check.py --build builds/F1b` | **FAIL（基线遗留）**，与修复前 `builds/F1b-logs/g7b.log` 逐字节一致。 |
+| Nav App 2.0.0 真机联调、蓝牙模式最低堆、kLink 实际栈 HWM | **NOT_RUN**，本轮验证范围为主机测试与离线构建。 |
+
+日志位于 `builds/F1b-review-fix-logs/`。

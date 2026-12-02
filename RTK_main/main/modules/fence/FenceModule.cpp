@@ -284,7 +284,12 @@ size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payloa
         if (frame.msgId == kControl) {
             const auto code = navSetCode(frame.payload);
             if (code == NavSetCode::kPoint) {
-                return navResult(payload, appendNavPoint());
+                // 旧客户端可省略名称，但名称域的 16 字节必须全零。
+                const bool unnamed = std::ranges::all_of(frame.payload.first<kNameBytes>(),
+                                                         [](uint8_t byte) { return byte == 0U; });
+                const bool matches =
+                    unnamed || (navName(frame.payload, name) && name == navDraft_.name);
+                return navResult(payload, matches && appendNavPoint());
             }
             if (code != NavSetCode::kInvalid && navName(frame.payload, name)) {
                 if (code == NavSetCode::kStart) {
