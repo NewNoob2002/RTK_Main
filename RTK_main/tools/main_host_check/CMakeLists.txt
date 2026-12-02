@@ -599,3 +599,14 @@ target_include_directories(indicator_engine_check PRIVATE
 target_compile_options(indicator_engine_check PRIVATE -fno-exceptions -fno-rtti
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
 add_test(NAME indicator_engine_check COMMAND indicator_engine_check)
+
+add_executable(fence_check FenceCheck.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceWire.cpp
+    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+target_include_directories(fence_check PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/link_core/private_include)
+target_compile_options(fence_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(fence_check PRIVATE main_pure)
+add_test(NAME fence_check COMMAND fence_check)

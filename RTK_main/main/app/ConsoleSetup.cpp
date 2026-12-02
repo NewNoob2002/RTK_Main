@@ -273,6 +273,7 @@ bool registerCommandTables() noexcept
         kEnabled("ota") ? &otaCmds : nullptr,
         (kEnabled("net") || kEnabled("ntrip")) ? &netCmds : nullptr,
         kEnabled("ind") ? &indicatorCmds : nullptr,
+        kEnabled("fence") ? &fenceCmds : nullptr,
     };
     // 命令表地址在 init 后不可变；handler 经 phase 原子门控。
     size_t used = 0U;
@@ -325,6 +326,7 @@ bool registerVerbGroups() noexcept
                &netVerbs),
         kGroup("ntrip", "NTRIP connection status", &ntripVerbs),
         kGroup("ind", "indicator output status", &indicatorVerbs),
+        kGroup("fence", "local geofence store and alarms", &fenceVerbs),
     };
     for (const auto &group : kVerbGroups) {
         if (group.verbs == nullptr) {

@@ -151,8 +151,8 @@ static void testParseLengthErrors()
 
     s_parser = proto::FrameParser{};
     hdr = kFrameA;
-    hdr[12] = 0x01; // payloadLen = 257
-    hdr[13] = 0x01;
+    hdr[12] = static_cast<uint8_t>((proto::kMaxPayload + 1U) & 0xffU);
+    hdr[13] = static_cast<uint8_t>((proto::kMaxPayload + 1U) >> 8U);
     TEST_ASSERT_EQUAL_INT(
         1, test::feedAll(s_parser, std::span<const uint8_t>(hdr.data(), 20)).lengthErrors);
     TEST_ASSERT_EQUAL_UINT32(1, s_parser.lengthErrors());

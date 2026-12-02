@@ -50,6 +50,8 @@ public:
      * @note   启动前单线程，非 ISR；同步读 NVS，幂等。
      */
     [[nodiscard]] fw::Result init() noexcept;
+    /** @brief 启动围栏子模块的 kLink 执行入口。 @retval 启动结果。 @note 仅 kLink。 */
+    [[nodiscard]] fw::Result start() noexcept;
     /**
      * @brief  处理挂起的白名单保存（去抖与失败重试）
      * @param  nowMs: 当前时间（ms）

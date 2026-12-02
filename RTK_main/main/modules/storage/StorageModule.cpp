@@ -304,6 +304,15 @@ fw::Result StorageModule::init() noexcept
     publishNetConfig();
     loadNtripConfig();
     loadMqttConfig();
+#if defined(ESP_PLATFORM)
+    if (ctx().bootMode == board::BootMode::kNormal && ctx().bootConfig.userNvsReady &&
+        !ctx().bootConfig.safeDefaults) {
+        const auto result = ctx().fence.init();
+        if (!fw::isOk(result)) {
+            return result;
+        }
+    }
+#endif
     initialized_ = true;
     status_.btPairNext = bt_pair_next_;
     ctx().data.storeStatus.write(status_);
@@ -322,13 +331,32 @@ void StorageModule::markWhitelistDirty(std::span<const core::BtAddr> list, uint3
     ctx().data.storeStatus.write(status_);
 }
 
+/** @brief 启动围栏子模块。 @retval 启动结果。 @note 仅 kLink。 */
+fw::Result StorageModule::start() noexcept
+{
+#if defined(ESP_PLATFORM)
+    if (ctx().bootMode == board::BootMode::kNormal) {
+        return ctx().fence.start();
+    }
+#endif
+    return fw::Result::kOk;
+}
+
 /**
  * @brief 推进用户设置的去抖与写入重试。
+ * @param nowMs: 执行器时间戳。
  * @retval false 等待下一轮时钟推进。
  * @note 仅 kLink，写 NVS 可阻塞，非 ISR。
  */
-bool StorageModule::poll(uint32_t /*nowMs*/) noexcept
+bool StorageModule::poll(uint32_t nowMs) noexcept
 {
+#if defined(ESP_PLATFORM)
+    if (ctx().bootMode == board::BootMode::kNormal) {
+        ctx().fence.poll(nowMs);
+    }
+#else
+    static_cast<void>(nowMs);
+#endif
     if (!store::canStartWrite()) {
         return false;
     }

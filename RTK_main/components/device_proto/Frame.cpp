@@ -77,7 +77,7 @@ fw::Status buildFrame(std::span<uint8_t> out, uint16_t msgId, uint8_t sender, ui
     }
 
     size_t cOutLen = 0;
-    /* payload.size() ≤ kMaxPayload(256)，uint16_t 窄化安全 */
+    /* payload.size() ≤ kMaxPayload(1024)，uint16_t 窄化安全 */
     const dev_proto_err_t err =
         dev_proto_frame_build(out.data(), out.size(), msgId, sender, type, payload.data(),
                               static_cast<uint16_t>(payload.size()), &cOutLen);
@@ -89,15 +89,18 @@ fw::Status buildFrame(std::span<uint8_t> out, uint16_t msgId, uint8_t sender, ui
     return fw::Status::kOk;
 }
 
-void FrameParser::reset() noexcept
+void FrameParserState::reset() noexcept
 {
-    dev_proto_parser_reset(&parser_);
+    parser_.pos = 0U;
+    parser_.expect = 0U;
 }
 
-ParseResult FrameParser::feed(uint8_t byte, FrameView &frame) noexcept
+ParseResult FrameParserState::feed(std::span<uint8_t> buffer, uint8_t byte,
+                                   FrameView &frame) noexcept
 {
     dev_proto_frame_t cFrame{};
-    const ParseResult result = fromCResult(dev_proto_parser_feed(&parser_, byte, &cFrame));
+    const ParseResult result =
+        fromCResult(dev_proto_parse_byte(&parser_, buffer.data(), buffer.size(), byte, &cFrame));
 
     if (result != ParseResult::kFrame) {
         return result;

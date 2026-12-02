@@ -189,8 +189,7 @@ void LinkService::sendReply(SessionHandle handle, const ReplyCredit &credit,
                             uint16_t msgId) noexcept
 {
     const auto &gsv = navGsvReply();
-    const auto bytes =
-        (msgId == kNavGsvId && gsv.length != 0U) ? gsv.buffer.first(gsv.length) : reply_.bytes();
+    const auto bytes = (gsv.length != 0U) ? gsv.buffer.first(gsv.length) : reply_.bytes();
     const fw::Status status = transport_.supportsCredit()
                                   ? transport_.commitReply(credit, bytes)
                                   : transport_.write(handle, bytes, kWriteTimeoutMs);
@@ -217,12 +216,13 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
     ReplyCredit credit{};
     auto &gsv = navGsvReply();
     const SessionHandle handle = slot.handle;
-    const bool navGsv =
-        slot.frame.msgId == kNavGsvId && slot.frame.type == proto::msg_type::kQuery &&
+    const bool navLong =
+        (slot.frame.msgId == kNavGsvId || (slot.frame.msgId == 0x61U && gsv.fence)) &&
+        slot.frame.type == proto::msg_type::kQuery &&
         appKindFromSender(slot.frame.sender) == AppKind::kNav && gsv.reserve != nullptr;
     if (transport_.supportsCredit()) {
         const fw::Status status =
-            navGsv ? gsv.reserve(handle, credit) : transport_.reserveReply(handle, credit);
+            navLong ? gsv.reserve(handle, credit) : transport_.reserveReply(handle, credit);
         if (!isOk(status)) {
             if ((status == fw::Status::kTimeout) || (status == fw::Status::kNoSpace) ||
                 (status == fw::Status::kBusy)) {
@@ -249,7 +249,7 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
-    gsv.active = navGsv;
+    gsv.active = navLong;
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
     gsv.active = false;
     if (result == DispatchResult::kReply) {
@@ -297,17 +297,31 @@ size_t LinkService::onData(SessionHandle handle, std::span<const uint8_t> data,
     if (slot->pending) {
         return 0;
     }
+    static_assert(kMaxSessions == 2);
+    const auto sessionBuffer = [this, slot, handle]() noexcept {
+        const bool phone = link_.role(handle) == Role::kPhone;
+        const size_t offset = slot == &slots_.front() ? 0U
+                              : phone                 ? proto::kShortFrame
+                                                      : proto::kMaxFrame;
+        return std::span{frames_}.subspan(offset, phone ? proto::kMaxFrame : proto::kShortFrame);
+    };
+    auto buffer = sessionBuffer();
     size_t consumed = 0;
     for (const uint8_t byte : data) {
         ++consumed;
-        const proto::ParseResult parsed = slot->parser.feed(byte, slot->frame);
+        const proto::ParseResult parsed = slot->parser.feed(buffer, byte, slot->frame);
         if (parsed == proto::ParseResult::kCrcError) {
             traceProto(ProtoTrace::kBadCrc, handle, slot->parser.crcErrors());
         } else if (parsed == proto::ParseResult::kLengthError) {
             traceProto(ProtoTrace::kBadLength, handle, slot->parser.lengthErrors());
         } else if (parsed == proto::ParseResult::kFrame) {
+            if (slot->frame.payload.size() > proto::kShortPayload &&
+                appKindFromSender(slot->frame.sender) != AppKind::kNav) {
+                traceProto(ProtoTrace::kBadLength, handle, 1U);
+                continue;
+            }
             ++stats_.framesRx;
-            // msgId/type 扩宽无损，payload<=256；仅用于追踪摘要。
+            // msgId/type 扩宽无损，载荷最多 1024 B；仅用于追踪摘要。
             traceProto(ProtoTrace::kFrame, handle,
                        (static_cast<uint32_t>(slot->frame.msgId) << 8U) | slot->frame.type,
                        static_cast<uint32_t>(slot->frame.payload.size()));
@@ -319,6 +333,8 @@ size_t LinkService::onData(SessionHandle handle, std::span<const uint8_t> data,
             if (!slot->inUse) {
                 return data.size();
             }
+            // HELLO 可将本会话变成报警器；接下来的帧使用短容量。
+            buffer = sessionBuffer();
         }
     }
     return consumed;
