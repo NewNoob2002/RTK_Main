@@ -101,14 +101,18 @@ private:
 public:
     static constexpr size_t kMaxWsClients = 3U;
     static constexpr size_t kRxMailboxCap = 2U;
-    static constexpr size_t kTxMailboxCap = 4U;
+    // 8 槽（2026-12-02 FLASH1 后由 4 扩容，+4,144 B，仅 Wi-Fi 配置模式 BootArena）：全 -Os 后 WS 发送
+    // 排空变慢，4 槽时每秒一条命令的压力下 sats/pos 每分钟多丢约 4 帧。邮箱下标用掩码，容量须为 2 的幂。
+    static constexpr size_t kTxMailboxCap = 8U;
+    static_assert((kTxMailboxCap & (kTxMailboxCap - 1U)) == 0U,
+                  "TX mailbox capacity must be a power of 2");
     static constexpr size_t kTxReservedCtrlSlots = 2U; // 为 ACK 与后续 config/bye 留槽。
     static constexpr size_t kScratchFrames = 4U;
     static constexpr size_t kTotalFrames = kRxMailboxCap + kTxMailboxCap + kScratchFrames;
     static constexpr size_t kCtrlMailboxCap = 16U;
     static constexpr uint32_t kStatusPeriodMs = 1000U;
-    // 遥测相对状态推送错开半个周期：TX 邮箱仅 4 槽且预留 2 槽，同节拍发送时状态帧尚未排空，
-    // 单客户端只剩 1 槽，sats/pos 会被迫轮流发送（真机实测各 0.5 Hz）。
+    // 遥测相对状态推送错开半个周期：原 TX 邮箱 4 槽且预留 2 槽时，同节拍发送状态帧尚未排空，
+    // 单客户端只剩 1 槽，sats/pos 被迫轮流发送（真机实测各 0.5 Hz）；扩容后仍保留错开以分散突发。
     static constexpr uint32_t kTelemetryOffsetMs = kStatusPeriodMs / 2U;
 
     /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */

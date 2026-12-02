@@ -342,7 +342,8 @@ void testWifiAllocationPlan() noexcept
     CHECK(!buffers.netBlock.empty());
     CHECK(buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
-    CHECK(buffers.webFrames.size() == 10U);
+    CHECK(buffers.webFrames.size() == app::WebModule::kTotalFrames);
+    static_assert(app::WebModule::kTotalFrames == 14U);
     CHECK(buffers.webBlock.size() == sizeof(app::WebModule::Runtime));
     static_assert(sizeof(app::WebModule) <= 16U);
 #endif
