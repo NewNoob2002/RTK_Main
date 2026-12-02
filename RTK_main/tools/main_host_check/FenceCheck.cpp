@@ -215,10 +215,27 @@ void wireCheck()
     std::array<uint8_t, 48> deletion{'A'};
     deletion[17] = 5U;
     std::array<char, kNameBytes> name{};
-    assert(navName(deletion, true, name) && name[0] == 'A');
+    assert(navSetCode(deletion) == NavSetCode::kDelete && navName(deletion, name) &&
+           name[0] == 'A');
     checkFrame(0x62U, 0U, 2U, deletion, {0x20U, 0xeaU, 0x5eU, 0xb2U});
-    deletion[17] = 4U;
-    assert(!navName(deletion, true, name));
+
+    std::array<uint8_t, 48> patch{'A'};
+    patch[17] = 4U;
+    patch[18] = 2U;
+    patch[20] = 1U;
+    assert(navSetCode(patch) == NavSetCode::kPatch && navName(patch, name));
+    // 按手机协议 §1 手写帧头，CRC 独立用 zlib.crc32 计算。
+    constexpr std::array<uint8_t, 72> expectedPatch{
+        0xaaU, 0x44U, 0x18U, 0x14U, 0x62U, 0U,  0U, 0U, 0U,    0U,    0U,    0U,    0x30U, 0U, 0U,
+        0U,    0U,    2U,    0U,    0U,    'A', 0U, 0U, 0U,    0U,    0U,    0U,    0U,    0U, 0U,
+        0U,    0U,    0U,    0U,    0U,    0U,  0U, 4U, 2U,    0U,    1U,    0U,    0U,    0U, 0U,
+        0U,    0U,    0U,    0U,    0U,    0U,  0U, 0U, 0U,    0U,    0U,    0U,    0U,    0U, 0U,
+        0U,    0U,    0U,    0U,    0U,    0U,  0U, 0U, 0xfcU, 0x39U, 0xcdU, 0xc5U,
+    };
+    std::array<uint8_t, expectedPatch.size()> patchFrame{};
+    size_t patchLength{};
+    assert(fw::isOk(proto::buildFrame(patchFrame, 0x62U, 0U, 2U, patch, patchLength)));
+    assert(patchLength == expectedPatch.size() && patchFrame == expectedPatch);
 
     std::array<uint8_t, proto::kMaxPayload> payload{};
     payload.back() = 0x73U;
@@ -239,6 +256,49 @@ void wireCheck()
         }
     }
     assert(navComplete && alarm.lengthErrors() == 1U);
+}
+
+/** @brief 用指定的三对二进制坐标组装 Nav 导入样例。 @param coords: 纬经坐标交错排列。 @retval 三点记录。 */
+auto triangleWith(const std::array<double, 6> &coords)
+{
+    auto record = kTriangle;
+    for (size_t i = 0U; i < coords.size(); ++i) {
+        writeCoordinate(std::span{record}.subspan(kHeadBytes + i * 8U).first<8>(), coords[i]);
+    }
+    return record;
+}
+
+/** @brief 校验全记录度分探测、符号和非法坐标。 */
+void degreesMinutesCheck()
+{
+    auto decimal = triangleWith({-0.6, 0.0, 0.6, -0.0, 90.0, -180.0});
+    const auto expected = decimal;
+    assert(normalizeNavCoordinates(decimal) && decimal == expected);
+
+    auto degreesMinutes = triangleWith({3112.06, 12130.0, -3112.06, -12130.0, -0.6, 0.3});
+    assert(normalizeNavCoordinates(degreesMinutes));
+    Point point{};
+    const auto points = std::span{degreesMinutes}.subspan(kHeadBytes);
+    assert((readPoint(points, 0U, point) && point == Point{312010000, 1215000000}));
+    assert((readPoint(points, 1U, point) && point == Point{-312010000, -1215000000}));
+    assert((readPoint(points, 2U, point) && point == Point{-100000, 50000}));
+
+    // 仅最后一点的经度越界，前面貌似十进制度的值也必须转换。
+    auto mixed = triangleWith({31.2, 15.0, 2.4, -12.0, 0.0, 18000.0});
+    assert(normalizeNavCoordinates(mixed));
+    const auto mixedPoints = std::span{mixed}.subspan(kHeadBytes);
+    assert((readPoint(mixedPoints, 0U, point) && point == Point{5200000, 2500000}));
+    assert((readPoint(mixedPoints, 1U, point) && point == Point{400000, -2000000}));
+    assert((readPoint(mixedPoints, 2U, point) && point == Point{0, 1800000000}));
+
+    for (const double invalid : {60.0, 3160.0, 9000.1, std::numeric_limits<double>::infinity(),
+                                 std::numeric_limits<double>::quiet_NaN()}) {
+        auto record = triangleWith({1.0, 12130.0, 2.0, 0.0, invalid, 1.0});
+        assert(!normalizeNavCoordinates(record));
+    }
+    auto nonFinite =
+        triangleWith({0.0, 0.0, 1.0, 0.0, std::numeric_limits<double>::infinity(), 1.0});
+    assert(!normalizeNavCoordinates(nonFinite));
 }
 
 struct Transport final : core::Transport {
@@ -747,6 +807,202 @@ void moduleCheck()
     assert(module.store().list()[0].count == 0U);
 }
 
+/** @brief 经实际 Nav 路由验证导入、修改、删除及手工草稿的延迟写和断连重试。 */
+void navWriteCheck()
+{
+    auto &module = s_app.fence;
+    const core::BtAddr phoneAddr{{3U, 2U, 1U, 4U, 5U, 6U}};
+    Transport transport;
+    core::LinkManager manager;
+    manager.init(core::Policy::kConcurrent, {});
+    core::AlarmSource alarm;
+    core::DeviceInfo info;
+    core::services::AlarmService alarmService{alarm, manager, info};
+    core::services::PhoneCompatService phone;
+    core::CommandRouter router;
+    assert(fw::isOk(router.init(std::array{alarmService.table(), phone.table()})));
+    core::navGsvReply() = {
+        module.navBuffer(),
+        [](core::SessionHandle handle, core::ReplyCredit &credit) noexcept {
+            credit.generation = handle;
+            credit.capacity = proto::kMaxFrame;
+            return Status::kOk;
+        },
+        false,
+        0U,
+        &module,
+        [](void *ctx, const proto::FrameView &frame, std::span<uint8_t> payload,
+           core::DeferredHook &hook) noexcept {
+            // 测试将路由绑定到真实 FenceModule。
+            return static_cast<app::FenceModule *>(ctx)->nav(frame, payload, hook);
+        },
+    };
+    core::LinkService link{transport, manager, router, alarmService};
+    core::SessionHandle handle = 2U;
+    link.onOpen(handle, phoneAddr, s_now);
+
+    const auto send = [&](uint16_t id, uint8_t type, std::span<const uint8_t> payload,
+                          bool delayed = false) {
+        std::array<uint8_t, proto::kMaxFrame> wire{};
+        size_t len{};
+        assert(fw::isOk(proto::buildFrame(wire, id, 0U, type, payload, len)));
+        transport.length = 0U;
+        assert(link.onData(handle, std::span{wire}.first(len), s_now) == len);
+        assert(link.paused(handle) == delayed && (transport.length == 0U) == delayed);
+    };
+    const auto checkAck = [&](uint16_t id, bool ok) {
+        const uint8_t result = ok ? 1U : 2U;
+        assert(!link.paused(handle) && transport.receiver == handle);
+        assert(transport.length == proto::kHeaderLen + 2U + proto::kCrcLen);
+        assert(transport.reply[proto::kOfsMsgId] == id &&
+               transport.reply[proto::kOfsType] == proto::msg_type::kSetRes &&
+               transport.reply[proto::kHeaderLen] == result &&
+               transport.reply[proto::kHeaderLen + 1U] == result);
+    };
+    const auto set = [&](uint16_t id, std::span<const uint8_t> payload, bool ok, bool delayed) {
+        send(id, proto::msg_type::kSet, payload, delayed);
+        if (delayed) {
+            link.pollDeferred(s_now);
+        }
+        checkAck(id, ok);
+    };
+    constexpr uint16_t kDetail = 0x61U;
+    constexpr uint16_t kControl = 0x62U;
+    const std::array<char, kNameBytes> name{'A'};
+    const auto degreeMinutes = triangleWith({3112.06, 12130.0, 3112.06, 12131.0, 3113.26, 12130.0});
+    set(kDetail, degreeMinutes, true, true);
+    const uint8_t slot = module.store().find(name);
+    assert(slot != kNoSlot && module.store().list()[slot].src == Src::kBt);
+    const auto version = module.store().list()[slot].ver;
+    const auto invalidImport = triangleWith({3112.06, 12130.0, 3160.0, 12131.0, 3113.26, 12130.0});
+    set(kDetail, invalidImport, false, true);
+    assert(module.store().list()[slot].ver == version);
+
+    send(kDetail, proto::msg_type::kQuery, std::span{kTriangle}.first<kNameBytes>());
+    const auto queried = std::span{transport.reply}.subspan(proto::kHeaderLen, 88U);
+    assert(transport.length == proto::kHeaderLen + queried.size() + proto::kCrcLen);
+    assert(queried[21] == 3U && readCoordinate(queried.subspan<32, 8>()) == 121.5);
+    assert(std::ranges::equal(queried.subspan(24U, 16U), queried.last(16U)));
+    std::array<uint8_t, 3U * kPointBytes> importedPoints{};
+    std::ranges::copy(queried.subspan(kHeadBytes, importedPoints.size()), importedPoints.begin());
+
+    std::array<uint8_t, 48> control{'A'};
+    control[17] = 4U;
+    control[18] = 2U;
+    control[20] = 1U;
+    auto unknown = control;
+    unknown[0] = 'Z';
+    set(kControl, unknown, false, true);
+    for (size_t field : {16U, 18U, 19U, 20U, 21U}) {
+        auto invalid = control;
+        invalid[field] = 3U;
+        set(kControl, invalid, false, false);
+    }
+    for (const uint8_t code : std::array<uint8_t, 2>{0U, 6U}) {
+        auto invalid = control;
+        invalid[17] = code;
+        set(kControl, invalid, false, false);
+    }
+    set(kControl, std::span{control}.first(47U), false, false);
+    assert(module.store().list()[slot].ver == version);
+
+    send(kControl, proto::msg_type::kSet, control, true);
+    assert(module.store().list()[slot].flags & 1U);
+    link.pollDeferred(s_now);
+    checkAck(kControl, true);
+    assert(module.store().find(name) == slot && module.store().list()[slot].ver == version + 1U &&
+           module.store().list()[slot].src == Src::kBt);
+    std::span<uint8_t> record;
+    assert(fw::isOk(module.get(slot, record)));
+    const std::array<uint8_t, 5> settings{0U, 0U, 1U, 0U, 2U};
+    assert(std::ranges::equal(record.subspan(16U, settings.size()), settings));
+    assert(std::ranges::equal(record.subspan(kHeadBytes), importedPoints));
+    control[17] = 5U;
+    set(kControl, control, true, true);
+    assert(module.store().find(name) == kNoSlot);
+
+    const auto fix = [](size_t index, uint32_t age, bool valid) {
+        // 前二十点沿底边向东，后二十点沿顶边返回，避免首尾重合。
+        const auto column = int64_t(index < 20U ? index : 39U - index);
+        app::data::GnssFix sample{};
+        ++s_now;
+        sample.fix = {.valid = valid,
+                      .latE9 = 31200000000LL + (index < 20U ? 0LL : 100000LL),
+                      .lonE9 = 121300000000LL + column * 100000LL,
+                      .updateMs = s_now - age};
+        s_app.data.gnssFix.write(sample);
+    };
+    std::array<uint8_t, 48> start{'A'};
+    start[16] = start[17] = start[18] = start[19] = start[21] = 1U;
+    auto point = start;
+    point[17] = 2U;
+    std::ranges::fill(std::span{point}.subspan(32U), 0xffU); // 不应使用帧内坐标。
+    auto finish = start;
+    finish[17] = 3U;
+    fix(0U, 0U, true);
+    set(kControl, point, false, false); // 即使有定位，也须先开始。
+    auto invalidStart = start;
+    invalidStart[16] = 2U;
+    set(kControl, invalidStart, false, false);
+    set(kControl, start, true, false);
+    fix(0U, 0U, false);
+    set(kControl, point, false, false);
+    fix(0U, 2001U, true);
+    set(kControl, point, false, false);
+    fix(0U, 2000U, true);
+    set(kControl, point, true, false);
+    set(kControl, point, true, false); // 定点末点相同，仍成功。
+    set(kControl, finish, false, false);
+    for (size_t index = 1U; index < kMaxPoints; ++index) {
+        fix(index, 0U, true);
+        set(kControl, point, true, false);
+    }
+    fix(0U, 0U, true);
+    set(kControl, point, false, false);
+    auto wrongFinish = finish;
+    wrongFinish[0] = 'Z';
+    set(kControl, wrongFinish, false, false);
+    assert(module.store().find(name) == kNoSlot); // 开始和加点期间无持久化。
+
+    send(kControl, proto::msg_type::kSet, finish, true);
+    link.onClose(handle);
+    link.pollDeferred(s_now);
+    assert(transport.length == 0U && module.store().find(name) == kNoSlot);
+    link.onOpen(++handle, phoneAddr, s_now);
+    nvs_shim_set_write_fail(ESP_ERR_NO_MEM);
+    set(kControl, finish, false, true); // 重连后仍有草稿，NVS 失败可再次重试。
+    nvs_shim_set_write_fail(ESP_OK);
+    set(kDetail, kTriangle, true, true); // 同名槽可在草稿提交前出现。
+    assert(module.store().find(name) == slot);
+    set(kControl, finish, true, true);
+    assert(module.store().find(name) == slot && module.store().list()[slot].count == kMaxPoints &&
+           module.store().list()[slot].src == Src::kBt);
+    assert(fw::isOk(module.get(slot, record)) && record.size() == kRecordBytes);
+    const std::array<uint8_t, 6> draftSettings{1U, 1U, 0U, 1U, 1U, 40U};
+    assert(std::ranges::equal(record.subspan(16U, draftSettings.size()), draftSettings));
+    // 40 点跨越 workspace_ 与 scratch() 的交叠区，逐点验证搬移后的记录。
+    for (size_t index = 0U; index < kMaxPoints; ++index) {
+        const auto column = int32_t(index < 20U ? index : 39U - index);
+        const Point expected{312000000 + (index < 20U ? 0 : 1000), 1213000000 + column * 1000};
+        Point saved{};
+        assert(readPoint(record.subspan(kHeadBytes), index, saved) && saved == expected);
+    }
+    set(kControl, point, false, false);
+    set(kControl, finish, false, false);
+
+    // 槽占满后仍能为已有名称开始，陌生名称则立即失败。
+    auto incoming = kTriangle;
+    while (module.store().findFree() != kNoSlot) {
+        ++incoming[0];
+        set(kDetail, incoming, true, true);
+    }
+    auto newStart = start;
+    newStart[0] = 'Z';
+    set(kControl, newStart, false, false);
+    set(kControl, start, true, false);
+    core::navGsvReply() = {};
+}
+
 /** @brief 验证时间优先级和重启后退回 uptime。 */
 void timeCheck()
 {
@@ -769,11 +1025,13 @@ void timeCheck()
 int main()
 {
     wireCheck();
+    degreesMinutesCheck();
     linkCheck();
     storeCheck();
     validationCheck();
     failureCheck();
     geoCheck();
     moduleCheck();
+    navWriteCheck();
     timeCheck();
 }

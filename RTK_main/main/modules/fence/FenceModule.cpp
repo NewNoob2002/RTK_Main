@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+
 #include "app/PowerRequests.hpp"
 
 #include "AppContext.hpp"
@@ -14,6 +16,7 @@
 #include "modules/fence/FenceWire.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "proto/AlarmCodec.hpp"
+#include "proto/Bytes.hpp"
 #include "rtos/EspStatus.hpp"
 
 namespace app {
@@ -22,7 +25,7 @@ using namespace fence;
 
 constexpr uint16_t kList = 0x60U;
 constexpr uint16_t kDetail = 0x61U;
-constexpr uint16_t kDelete = 0x62U;
+constexpr uint16_t kControl = 0x62U;
 #if RTK_GNSS_ENABLED
 constexpr uint32_t kFixExpiryMs = 2000U;
 #endif
@@ -204,24 +207,40 @@ void FenceModule::drain() noexcept
 
 fw::Status FenceModule::submit(const FenceOp &op, FenceResult &out) noexcept
 {
+    return submitWrite(&op, out);
+}
+
+fw::Status FenceModule::submitWrite(const FenceOp *op, FenceResult &out) noexcept
+{
     const power::SettingAdmission admitted;
     if (!admitted.admitted()) {
         return fw::Status::kBusy;
     }
     struct Args {
-        const FenceOp &op;
+        const FenceOp *op;
         FenceResult &out;
     } args{op, out};
     return access(
         [](FenceModule &self, void *user) noexcept {
             // 回调与 Args 在同步 access 中成对绑定。
             const auto &a = *static_cast<Args *>(user);
+            const uint8_t slot = a.op != nullptr ? a.op->slot : kNoSlot;
             const store::WriteGuard guard;
             if (!guard.active()) {
-                a.out = {Code::kBusy, a.op.slot};
+                a.out = {Code::kBusy, slot};
                 return;
             }
-            a.out = self.store_.apply(a.op, self.scratch(), self.time_.stamp(uptime()));
+            if (a.op == nullptr && !self.prepareNavWrite(self.navOperation_)) {
+                a.out = {Code::kInvalid, kNoSlot};
+                return;
+            }
+            const auto &operation = a.op != nullptr ? *a.op : self.navOperation_;
+            const auto kind = operation.kind;
+            a.out = self.store_.apply(operation, self.scratch(), self.time_.stamp(uptime()));
+            if (a.op == nullptr) {
+                self.navOperation_.record = {};
+                self.navOperation_.name = {};
+            }
             if (a.out.code == Code::kIo) {
                 FW_LOGE(fw::TraceCat::kSys, "fence persistence failed slot=%u",
                         static_cast<unsigned>(a.out.slot));
@@ -234,7 +253,7 @@ fw::Status FenceModule::submit(const FenceOp &op, FenceResult &out) noexcept
             if (a.out.code == Code::kOk) {
                 self.dirty_ = true;
             }
-            if (a.out.code == Code::kOk && a.op.kind != Op::kProfile) {
+            if (a.out.code == Code::kOk && kind != Op::kProfile) {
                 self.status_.slots[a.out.slot] = {};
                 self.previous_[a.out.slot] = {};
                 if (a.out.selfCrossing) {
@@ -258,31 +277,36 @@ size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payloa
         return navList(store_.list(), payload);
     }
     std::array<char, kNameBytes> name{};
-    if (frame.type == proto::msg_type::kSet &&
-        (frame.msgId == kDetail ||
-         (frame.msgId == kDelete && navName(frame.payload, true, name))) &&
-        navWriteId_ == 0U) {
-        // LinkService 暂停本会话接收，借用解析器中的载荷至完成或取消。
-        navWritePayload_ = frame.payload;
-        navWriteId_ = frame.msgId;
-        deferred = {
-            this,
-            [](void *ctx, uint32_t, core::Reply &reply) noexcept {
-                // 回调与此 FenceModule 实例绑定。
-                static_cast<FenceModule *>(ctx)->finishNavWrite(reply);
-                return true;
-            },
-            [](void *ctx) noexcept {
-                // 断连或无法登记时释放借用，由同一个 kLink 任务执行。
-                auto &self = *static_cast<FenceModule *>(ctx);
-                self.navWritePayload_ = {};
-                self.navWriteId_ = 0U;
-            },
-        };
-        return 0U;
+    if (frame.type == proto::msg_type::kSet && navWriteId_ == 0U) {
+        if (frame.msgId == kDetail) {
+            return deferNavWrite(frame, deferred);
+        }
+        if (frame.msgId == kControl) {
+            const auto code = navSetCode(frame.payload);
+            if (code == NavSetCode::kPoint) {
+                return navResult(payload, appendNavPoint());
+            }
+            if (code != NavSetCode::kInvalid && navName(frame.payload, name)) {
+                if (code == NavSetCode::kStart) {
+                    if (store_.find(name) == kNoSlot && store_.findFree() == kNoSlot) {
+                        return navResult(payload, false);
+                    }
+                    navDraft_.name = name;
+                    navDraft_.count = 0U;
+                    navDraft_.enabled = frame.payload[16];
+                    navDraft_.warnType = frame.payload[18];
+                    navDraft_.outputs = navOutputs(frame.payload);
+                    return navResult(payload, true);
+                }
+                if (code != NavSetCode::kFinish ||
+                    (navDraft_.count >= 3U && navDraft_.name == name)) {
+                    return deferNavWrite(frame, deferred);
+                }
+            }
+        }
     }
     if (frame.msgId != kDetail || frame.type != proto::msg_type::kQuery ||
-        !navName(frame.payload, false, name)) {
+        !navName(frame.payload, name)) {
         return navResult(payload, false);
     }
     std::span<uint8_t> record;
@@ -290,19 +314,117 @@ size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payloa
                                                     : navResult(payload, false);
 }
 
+bool FenceModule::appendNavPoint() noexcept
+{
+#if RTK_GNSS_ENABLED
+    if (navDraft_.name[0] == '\0' || navDraft_.count == kMaxPoints) {
+        return false;
+    }
+    const auto fix = appContext().data.gnssFix.read().fix;
+    Point point{};
+    if (!fix.valid || rtos::nowMs() - fix.updateMs > kFixExpiryMs ||
+        !quantize(double(fix.latE9) * 1e-9, double(fix.lonE9) * 1e-9, point)) {
+        return false;
+    }
+    if (navDraft_.count == 0U || navDraft_.points[navDraft_.count - 1U] != point) {
+        navDraft_.points[navDraft_.count++] = point;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+size_t FenceModule::deferNavWrite(const proto::FrameView &frame,
+                                  core::DeferredHook &deferred) noexcept
+{
+    // LinkService 暂停本会话接收，借用解析器中的载荷至完成或取消。
+    navWritePayload_ = frame.payload;
+    navWriteId_ = frame.msgId;
+    deferred = {
+        this,
+        [](void *ctx, uint32_t, core::Reply &reply) noexcept {
+            // 回调与此 FenceModule 实例绑定。
+            static_cast<FenceModule *>(ctx)->finishNavWrite(reply);
+            return true;
+        },
+        [](void *ctx) noexcept {
+            // 释放解析器借用。草稿与连接无关，可在重连后继续或重试。
+            auto &self = *static_cast<FenceModule *>(ctx);
+            self.navWritePayload_ = {};
+            self.navWriteId_ = 0U;
+        },
+    };
+    return 0U;
+}
+
+bool FenceModule::prepareNavWrite(FenceOp &op) noexcept
+{
+    op = {Op::kPut, Src::kBt, kNoSlot};
+    if (navWriteId_ == kDetail) {
+        const auto input = navImport(navWritePayload_);
+        if (input.empty() || input.size() > kRecordBytes + kPointBytes) {
+            return false;
+        }
+        auto record = std::span{workspace_}.first(input.size());
+        std::memcpy(record.data(), input.data(), input.size());
+        if (!normalizeNavCoordinates(record)) {
+            return false;
+        }
+        op.record = record;
+        return true;
+    }
+    // 0x62 操作码已在登记延迟写之前校验。
+    const auto code = static_cast<NavSetCode>(navWritePayload_[kNavSetCodeOffset]);
+    if (code == NavSetCode::kFinish) {
+        op.record = encodeNavDraft();
+        return true;
+    }
+    // 按名修改/删除在写队列内寻址，前面的命令可能改名或复用槽。
+    op.name = navWritePayload_.first(kNameBytes);
+    if (code == NavSetCode::kPatch) {
+        op.kind = Op::kPatch;
+        op.enabled = navWritePayload_[16];
+        op.warnType = navWritePayload_[18];
+        op.outputs = navOutputs(navWritePayload_);
+    } else {
+        op.kind = Op::kDel;
+    }
+    return true;
+}
+
+std::span<const uint8_t> FenceModule::encodeNavDraft() noexcept
+{
+    // 前缀和 scratch 可能重叠；apply 先校验，再用 memmove 搬到持久化记录位置。
+    const auto record = std::span{workspace_}.first(kHeadBytes + navDraft_.count * kPointBytes);
+    proto::ByteWriter header{record.first<kHeadBytes>()};
+    header.fixedStr({navDraft_.name.data(), kNameBytes}, kNameBytes);
+    header.u8(navDraft_.enabled);
+    header.u8(navDraft_.outputs & 1U);
+    header.u8((navDraft_.outputs >> 2U) & 1U);
+    header.u8((navDraft_.outputs >> 1U) & 1U);
+    header.u8(navDraft_.warnType);
+    header.u8(navDraft_.count);
+    header.zeros(2U);
+    for (size_t i = 0U; i < navDraft_.count; ++i) {
+        const auto point = navDraft_.points[i];
+        auto bytes = record.subspan(kHeadBytes + i * kPointBytes);
+        writeCoordinate(bytes.first<8>(), double(point.lat) * 1e-7);
+        writeCoordinate(bytes.subspan<8, 8>(), double(point.lon) * 1e-7);
+    }
+    return record;
+}
+
 void FenceModule::finishNavWrite(core::Reply &reply) noexcept
 {
-    FenceOp operation{Op::kPut, Src::kBt, kNoSlot};
-    if (navWriteId_ == kDelete) {
-        // 查名与擦除同一队列操作执行，前面的命令可能改名或复用槽。
-        operation = {Op::kDel, Src::kBt, kNoSlot};
-        operation.name = navWritePayload_.first(kNameBytes);
-    } else {
-        operation.record = navImport(navWritePayload_);
-    }
     FenceResult result{};
-    const auto submitted = submit(operation, result);
-    const uint8_t code = fw::isOk(submitted) && result.code == Code::kOk ? 1U : 2U;
+    const auto submitted = submitWrite(nullptr, result);
+    const bool ok = fw::isOk(submitted) && result.code == Code::kOk;
+    if (ok && navWriteId_ == kControl && navSetCode(navWritePayload_) == NavSetCode::kFinish) {
+        navDraft_.name[0] = '\0';
+        navDraft_.count = 0U;
+    }
+    const uint8_t code = ok ? 1U : 2U;
     const std::array payload{code, code};
     if (!fw::isOk(proto::buildFrame(reply.buf, navWriteId_, proto::sender::kDevice,
                                     proto::msg_type::kSetRes, payload, reply.len))) {

@@ -1,4 +1,4 @@
-// host 替身：NVS 整数键的内存实现（仅 main_host_check / template_check 链接用）。
+// host 替身：NVS 整数及 blob 键的内存实现（仅主机测试链接）。
 // 非线程安全：测试场景按单线程顺序调用，够用；不参与固件。
 
 #include "NvsStore.h"
@@ -8,7 +8,8 @@
 #define SHIM_NVS_MAX_ENTRIES 32
 #define SHIM_NVS_MAX_NS      6
 #define SHIM_NVS_NAME_MAX    16
-#define SHIM_NVS_BLOB_MAX    160
+/* 围栏最大持久化记录：12 B 封装 + 24 B 记录头 + 40 点 × 16 B。 */
+#define SHIM_NVS_BLOB_MAX 676
 
 typedef struct {
     char key[SHIM_NVS_NAME_MAX];

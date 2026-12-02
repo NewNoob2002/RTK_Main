@@ -73,30 +73,26 @@ size_t inspect(std::span<const uint8_t> record, Slot &out, bool normalize,
     return kHeadBytes + count * kPointBytes;
 }
 
-/** @brief 读取并校验带 CRC 的槽。 @param backend: 存储接口。 @param slot: 槽号。 @param scratch: 外供缓冲。 @param record: 记录视图。 @param meta: 版本与写入方。 @retval 读取状态。 */
-fw::Status readSlot(Backend backend, uint8_t slot, std::span<uint8_t> scratch,
-                    std::span<uint8_t> &record, Slot &meta) noexcept
+/** @brief 校验带 CRC 的槽数据。 @param scratch: 外供缓冲。 @param length: IO 实际读取长度。 @param record: 记录视图。 @param ver: 槽版本。 @param src: 可选写入方输出。 @retval 校验结果。 */
+fw::Status decodeSlot(std::span<uint8_t> scratch, size_t length, std::span<uint8_t> &record,
+                      uint32_t &ver, Src *src) noexcept
 {
-    size_t length{};
-    const auto status = backend.read(backend.ctx, kKeys[slot], scratch, length);
-    if (!fw::isOk(status)) {
-        return status;
-    }
     if (length < kBlobHead || length > scratch.size()) {
         return fw::Status::kCorrupt;
     }
     proto::ByteReader reader{scratch.first(kBlobHead)};
-    meta.ver = reader.u32();
-    const uint8_t src = reader.u8();
+    ver = reader.u32();
+    const uint8_t source = reader.u8();
     reader.skip(3U);
     const uint32_t crc = reader.u32();
     record = scratch.subspan(kBlobHead, length - kBlobHead);
-    if (src > static_cast<uint8_t>(Src::kConsole) || meta.ver == 0U ||
-        crc != proto::crc32(record)) {
+    if (source > static_cast<uint8_t>(Src::kConsole) || ver == 0U || crc != proto::crc32(record)) {
         return fw::Status::kCorrupt;
     }
-    // 来源字节已检查枚举范围。
-    meta.src = static_cast<Src>(src);
+    if (src != nullptr) {
+        // 来源字节已检查枚举范围。
+        *src = static_cast<Src>(source);
+    }
     return fw::Status::kOk;
 }
 } // namespace
@@ -180,7 +176,11 @@ fw::Status FenceStore::load(Backend backend, std::span<uint8_t> scratch) noexcep
     for (uint8_t i = 0U; i < kSlots; ++i) {
         Slot meta{};
         std::span<uint8_t> record;
-        result = readSlot(backend, i, scratch, record, meta);
+        length = 0U;
+        result = backend.read(backend.ctx, kKeys[i], scratch, length);
+        if (fw::isOk(result)) {
+            result = decodeSlot(scratch, length, record, meta.ver, &meta.src);
+        }
         if (fw::isOk(result) && inspect(record, meta, false) != 0U && meta.ver >= slots_[i].ver) {
             slots_[i] = meta;
         } else if (result == fw::Status::kCorrupt || fw::isOk(result)) {
@@ -278,7 +278,8 @@ FenceResult FenceStore::apply(const FenceOp &op, std::span<uint8_t> scratch, Sta
     if (op.kind == Op::kProfile) {
         return setProfileEntry(op, stamp);
     }
-    if (op.kind == Op::kDel && op.slot == kNoSlot && !op.name.empty()) {
+    const bool byName = op.slot == kNoSlot && (op.kind == Op::kDel || op.kind == Op::kPatch);
+    if (byName) {
         std::array<char, kNameBytes> name{};
         if (!normalizeName(op.name, name)) {
             return result;
@@ -302,12 +303,7 @@ FenceResult FenceStore::apply(const FenceOp &op, std::span<uint8_t> scratch, Sta
         }
         const uint8_t named = find(next.name);
         if (op.slot == kNoSlot) {
-            result.slot = named;
-            for (uint8_t i = 0U; result.slot == kNoSlot && i < kSlots; ++i) {
-                if (slots_[i].count == 0U) {
-                    result.slot = i;
-                }
-            }
+            result.slot = named != kNoSlot ? named : findFree();
         } else if (named != kNoSlot && named != op.slot) {
             return result;
         }
@@ -360,7 +356,7 @@ FenceResult FenceStore::apply(const FenceOp &op, std::span<uint8_t> scratch, Sta
         if (op.fenceType != 0xffU) {
             record[22] = op.fenceType;
         }
-        if (!op.name.empty()) {
+        if (!byName && !op.name.empty()) {
             std::array<char, kNameBytes> name{};
             if (!normalizeName(op.name, name)) {
                 return result;
@@ -438,18 +434,33 @@ fw::Status FenceStore::get(uint8_t slot, std::span<uint8_t> scratch,
     if (!ready_) {
         return fw::Status::kIoError;
     }
-    Slot read{};
-    const auto status = readSlot(backend_, slot, scratch, record, read);
+    // 深层 NVS 读取完成后才进入解码，限制延迟写入所需的 kLink 栈深度。
+    size_t length{};
+    auto status = backend_.read(backend_.ctx, kKeys[slot], scratch, length);
+    uint32_t ver{};
+    if (fw::isOk(status)) {
+        status = decodeSlot(scratch, length, record, ver, nullptr);
+    }
     if (!fw::isOk(status)) {
         return status;
     }
-    return read.ver == slots_[slot].ver ? fw::Status::kOk : fw::Status::kCorrupt;
+    return ver == slots_[slot].ver ? fw::Status::kOk : fw::Status::kCorrupt;
 }
 
 uint8_t FenceStore::find(const std::array<char, kNameBytes> &name) const noexcept
 {
     for (uint8_t i = 0U; i < kSlots; ++i) {
         if (slots_[i].count != 0U && slots_[i].name == name) {
+            return i;
+        }
+    }
+    return kNoSlot;
+}
+
+uint8_t FenceStore::findFree() const noexcept
+{
+    for (uint8_t i = 0U; i < kSlots; ++i) {
+        if (slots_[i].count == 0U) {
             return i;
         }
     }
