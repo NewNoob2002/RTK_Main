@@ -31,8 +31,18 @@
 | 021 | 2.4.0.9 连不上 PointPerfect Flex；蜂鸣间隔/时长错；断网不恢复 | 见 006/010/017 | 固件 |
 | 022 | 各台特性一致（音调、闪烁规律） | 音调由自激蜂鸣器决定（2.7 vs 3 kHz） | 硬件+固件 |
 
-## 2. RTK_main 现状
-4G（EC600）未实现（需新 ADR，复用 ADR-0018）；围栏 0x60/0x61/0x62 为 `PhoneCompatService` 占位；蜂鸣器/马达/LED（GPIO13/15/23）只做安全关断。
+## 2. RTK_main 现状（2026-12-02 同步）
+- **已合入 `main`**：
+  - 4G（EC600U）：N1 链路恢复、N2 NTRIP + RTCM 来源仲裁 + Q1 GGA 有效门控（REQ-017）、N3a MQTT over TLS 1.2（EC600U 内置栈，编译期固定 CA）、N3b 服务器 `warning` 报警均已合入（ADR-0021）。
+  - 指示器（IND1）：LED/马达/蜂鸣器优先级与节奏调度已合入（GPIO 开关节奏，无 PWM 多音调）。
+  - 电源/充电待机（B2/B3/PW1）：已合入；网页 OTA 与回滚（O1–O3）、分区统一与旧配置迁移（C6/C7）、WebUI V2（WV2）已合入。
+- **已在 `hil/f1f2` 完成首轮 HIL、待收口合入**：
+  - WP-FENCE F1/F1b（10×40 点本地围栏持久化、偶奇判定、蓝牙 0x60/0x61/0x62、1024 B 帧、度分导入兼容，覆盖 REQ-004/009 本地侧）与 F2（Wi-Fi 模式 MQTT 与网页状态卡片）。
+- **尚未落地的主要需求缺口**：
+  - REQ-005 / 008 / 009 远程侧：S0 规范 v1 + JSON1 + S1 测试服务器 + F4 设备端 MQTT `fence.*`（见 `docs/tasks/WP-FENCE-SRV.md`）。
+  - REQ-006 长断网独立告警显示；REQ-010 / 022 多音调 PWM 与闪烁模式（WP-ALARM，需硬件定频蜂鸣器）。
+  - REQ-014 / 015：NTRIP over TLS、4G HTTPS、密码套件固化文档，以及运行期 CA 信任库更新。
+  - REQ-016（WP-BT-PAIR 完整按键配对与工厂策略）、REQ-018 / 019（远程可编程配置 API 与授权锁定）、REQ-021（PointPerfect Flex 实网联调）。
 
 ## 3. 拟定工作包（未排期）
 1. **WP-NET**：4G 连接状态机（PDP→socket→MQTT/NTRIP 分级重连）、TLS+CA 更新、GGA 有效性门控、PointPerfect Flex 联调、MQTT 配置/围栏 API 与文档 —— REQ-005/006/008/014/015/017/018/019/021。先出 ADR。

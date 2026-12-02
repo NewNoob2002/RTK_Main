@@ -26,7 +26,7 @@ RTK_Main/
 
 | 项 | 值 |
 | --- | --- |
-| 芯片 | ESP32 经典款（Xtensa LX6 双核），rev ≥ 3.1，8 MB Flash，不依赖 PSRAM |
+| 芯片 | ESP32 经典款（Xtensa LX6 双核），rev ≥ 3.1，4 MB Flash 分区布局（8 MB 板子兼容），不依赖 PSRAM |
 | 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；E1 只作测试板。新产品在 `BoardProfile.cpp` 配置表登记，产品级差异另立 ADR |
 | 产品识别 | GPIO35 上的 ID 分压，启动第一步读取并选择产品/版本配置，未知 ID 只进控制台（ADR-0015） |
 | GNSS | UART2 RX16/TX17；支持 Unicore UM980/UM982、u-blox、ComNav、Optisens CM680，启动时自动探测 |
@@ -41,9 +41,11 @@ RTK_Main/
 - **GNSS 管理**：探测接收机型号与波特率，下发输出计划，保存配置，切换工作模式（流动站 / 基站自测 / 固定基站），输出基站 RTCM（ADR-0010、0012、0014）。
 - **手机与报警器协议**：`docs/protocol/` 下的帧协议，兼容旧版手机 App（P1）。
 - **设置服务**：手机、控制台、网页共用一套设置注册表，经执行器异步命令总线处理（ADR-0018）。
-- **Wi-Fi 网页配置**：蓝牙与 Wi-Fi 按启动互斥。手机发 0x28 或控制台 `radio wifi` 后重启进入 SoftAP（SSID 与蓝牙名相同，`192.168.10.12`），带强制门户；网页协议见 `docs/web/ws-protocol.md`（ADR-0017）。
+- **4G / NTRIP / MQTT**：经 EC600U 蜂窝模组支持自动拨号恢复、NTRIP 差分拉流（带 Q1 GGA 门控与 RTCM 来源仲裁）及内置 TLS 1.2 MQTT 遥测/服务器报警（ADR-0021、0024）。
+- **Wi-Fi 网页配置与 OTA**：蓝牙与 Wi-Fi 按启动互斥。手机发 0x28、OLED 菜单或控制台 `radio wifi` 后重启进入 SoftAP（SSID 与蓝牙名相同，`192.168.10.12`），带强制门户、WebUI V2（TypeScript + Vite 单页 gzip）与流式网页 OTA + 回滚（ADR-0017、0019）。
+- **OLED 与指示器**：SH1106 OLED 30 fps 局部刷新 UI、电源键关机序列与充电待机、LED/马达/蜂鸣器优先级节奏调度（ADR-0015、0020）。
 - **控制台**：DEV / PRODUCTION / NONE 三档，按构建选择（ADR-0016）；支持追踪与分级日志（ADR-0009）。
-- **存储**：用户 NVS 与 `nvs_fac` 出厂分区（SN、板卡信息，`freset` 不清除），coredump 分区，`freset` / `factory erase`（ADR-0014）。
+- **存储**：4 MB 统一分区布局——`nvs`（出厂/系统与旧配置迁移）、`spiffs`（128 KB cfg NVS，含围栏命名空间）、`otadata`、双 1.875 MB OTA 槽、`coredump`（ADR-0014、0022）。
 
 ## 组件
 
@@ -55,6 +57,7 @@ RTK_Main/
 | `app_fw` | C++ | 应用框架：执行器、数据中心、FanoutRing、日志 |
 | `rtos` | C++ | FreeRTOS 封装与启动内存池 |
 | `gnss` | C++ | 接收机驱动类层次与控制器 |
+| `cellular` | C++ | EC600U AT 引擎、蜂窝链路状态机与 NTRIP 客户端 |
 | `settings` | C++ | 设置注册表与设置服务 |
 | `web_proto` | C++ | 网页 WebSocket JSON 协议 |
 | `cli` | C++ | 控制台 |
@@ -84,7 +87,7 @@ idf.py -B builds/prod -DSDKCONFIG=builds/prod/sdkconfig \
 | `configs/console-none.defaults` | 无控制台，关闭追踪 |
 | `configs/none-wifi.defaults` | 无控制台 + Wi-Fi 网页配置 |
 
-分区表 `partitions.csv`：两个 3 MB OTA 应用槽、`nvs`、`nvs_fac`、`coredump`。
+分区表 `partitions.csv`（ADR-0022 统一 4 MB 布局）：`nvs`（20 KB）、`otadata`（8 KB）、两个 1.875 MB OTA 应用槽（`app0`/`app1`，各 `0x1E0000`）、`spiffs`（128 KB，用作 cfg NVS）、`coredump`（64 KB）。
 
 ## 测试与门禁
 
@@ -116,7 +119,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 | `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0025（ADR-0001 在 `reference/c-v1/`） |
 | `RTK_main/docs/CODING-STYLE.md` | 编码规范 |
 | `RTK_main/docs/acceptance.md` | 门禁与 HIL 验收标准 |
-| `RTK_main/docs/protocol/` | 手机、报警器、测量协议 |
+| `RTK_main/docs/protocol/` | 手机、报警器、测量、MQTT 围栏协议 |
 | `RTK_main/docs/web/` | 网页 WebSocket 协议（`ws-protocol.md`）与 V2 架构、设计规范、测试计划 |
 | `RTK_main/docs/tasks/` | 进行中的任务卡 |
 | `RTK_main/docs/reports/` | 仍被引用的实施报告与裁决证据 |

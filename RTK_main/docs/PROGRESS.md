@@ -1,9 +1,9 @@
 # 开发进度与遗留事项
 
-截至 2026-12-01（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
+截至 2026-12-02（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
-已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
-或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
+已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批，2026-12-02 IND1/N3a 任务卡一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
+或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
 
 ## 1. 已完成系列
 
@@ -61,8 +61,11 @@
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
-| IRAM 优化 | UART ISR 入 IRAM 后剩余约 11.4 KB，用户要求后续优化 |
-| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（已合入 `47772e5`）→ N2 NTRIP+RTCM 来源仲裁（已合入 `7131787`）→ N3a MQTT 链路（已合入 `4381e3a`）；N3b 服务器 warning 报警（已合入 `30b3c2b`）；围栏见 ADR-0026（提议）/ WP-FENCE |
+| IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
+| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）；F2（Wi-Fi 模式 MQTT + 网页状态）与 WP-FENCE F1/F1b 在 `hil/f1f2` 待收口；N3c（蓝牙 0x33 接通 `mqtt.*`）待立卡 |
+| `hil/f1f2` 收口待办（明日分派） | 分支 `hil/f1f2`（`d496c35` + 本地堆/栈修复）已合入 F1+F1b、F2 与 `fix/g7b-substr`，F2 全部 6 项台架 HIL、Wi-Fi `kLink` 栈加固（496→1,312 B）及室外码 1/2/4 打点/进出围栏报警均通过（见 `hil/f1f2` 的 `docs/reports/F1F2-HIL.md`）。合入 `main` 前待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
+| WP-FENCE-SRV 与下一阶段 | 按 `docs/tasks/WP-FENCE-SRV.md` 推进：**S0 规范 v1**（分支 `feat/s0-mqtt-spec-v1`，起草中，另需 VPS 实测 EC600U MQTT 下行上限）→ **JSON1**（`web_proto` 零分配 JSON 解析器）→ **F3**（网页精简 + 围栏页 + 档案编辑 + `time.sync`）& **S1**（VPS 测试服务器 + 模拟器 + 一致性测试）→ **F4**（设备端 MQTT `fence.*`/`alarm.*`）→ **S2/S3**（联调与交接）。 |
+| Req-014 / Req-015（TLS + CA 更新，明日分派） | 当前仅 MQTT 走 EC600U TLS 1.2 且 CA 经 `CONFIG_RTK_MQTT_CA_PEM` 编译期写死。待规划：① NTRIP over TLS（`QSSLOPEN` + `ntrip.tls`）；② 运行期 CA 信任库上传/更新（优先 Wi-Fi 网页，按需补蓝牙/MQTT 通道，满足 Req-015）；③ 实测并文档化 EC600U 密码套件；④ 配合 N3c 在 Nav 增加 TLS 开关（`APP-07`）与失败原因展示（`APP-09`）。 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 ## 3. 待补的硬件验证（HIL）
@@ -78,13 +81,20 @@
 - B2：固件卡死时 10 s 硬关断 NOT_RUN；3V3/GPIO4/U3 波形未用仪表测；SGM41513 REG00–REG0B 位核对、`senseOnMv` 与硬关断时长校准、注入类项（按键毛刺、U3 30 s 未掉电回退、BT 拥塞、NVS 错误）未测；BT 关机时 SPP CLOSE 日志晚于 `device powered down` 约 0.49 s。
 - HB：关闭 Wi-Fi 的构建最小空闲堆 80,776 B，低于 81,920 B 预算，用户已接受（该构建不发布）。
 - 多张实现卡（C1–C4、P1、N1、G-baud*、Q1 门控、W1）的报告只有实现方结论 NOT_RUN，此后的整机 HIL 没有逐卡单独记录。
-- O2：Survey（手机网络 RTCM）场景按用户决定未在 P2 测（P2 少用 Survey，后续产品适配）；订阅为空时 spp_worker 仍约 15 次/s 调用拉取回调（10 min 9,354 次、0 字节），待优化。Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 约定，待反馈 App 开发。PSRAM 构建（CONFIG_SPIRAM=y）在 app_fw `kAtomicUsable` static_assert 失败（既有问题）。
+- O2：Survey（手机网络 RTCM）场景按用户决定未在 P2 测（P2 少用 Survey，后续产品适配）；原遗留“订阅为空时 spp_worker 15 次/s 空拉取”已在 O3（`9e270b5` 改由源通知置位 `pull_pending`）修复，2026-12-02 HIL 复测 Nav 期间仅 29 次 / 779 B。Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 约定，待反馈 App 开发。PSRAM 构建（`CONFIG_SPIRAM=y`）在 app_fw `kAtomicUsable` static_assert 失败（既有问题；P2 无 PSRAM）。
 - WV2：台架天线在室内，Satellites/Position 有星、有解时的真机显示未验证（仅 mock）；真实 Android/iOS 强制门户窗口未测；OTA 408 后浏览器重投风险未测；WebKit E2E 只在容器内手动跑过。
 - N2：各子卡 HIL 步骤未逐项执行；Survey 断开后设备 NTRIP 未自动恢复的现象（疑 0x12 写入 `ntrip.enable=0`）未复核。
+- `hil/f1f2`（F1+F1b+F2+G7b，详见 `hil/f1f2:docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）已通过；剩余室外项（Nav 码 1/2/4 打点与原始帧、40 点 `0x61` 导入栈/堆峰值、实走围栏 ≤1 s 报警、写槽断电恢复）为 `NOT_RUN`。
 
 ## 4. 未合入分支
 
-- `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
-- `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
-- `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
-- `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
+- **活跃未合入**：
+  - `hil/f1f2`（`d496c35`）：F1 + F1b + F2 + `fix/g7b-substr` 集成与 HIL 分支，待收口堆/栈告警后合入 `main`。
+  - `feat/wp-fence`（`3193038`）、`feat/f2-mqtt-wifi`（`869c7f8`）、`fix/g7b-substr`（`844b0d2`）：已合入 `hil/f1f2`，待整体进 `main` 后清理。
+  - `feat/s0-mqtt-spec-v1`：WP-FENCE-SRV S0 规范 v1（协议、JSON Schema、测试向量与自检脚本），起草中。
+- **历史存档分支**：
+  - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
+  - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
+  - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
+  - `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
+- **已合入 `main` 待清理的旧特性分支/工作树**：`feat/flash-opt`、`feat/ind1-indicators`、`feat/n2i-nav-sub`、`feat/n3a-mqtt`、`feat/n3b-warning`、`feat/web-txq`（代码均已在 `main`，可按需清理工作树与本地分支）。
