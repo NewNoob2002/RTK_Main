@@ -31,7 +31,7 @@
         "v": 1,
         "evt": "fence.changed",
         "scope": "slot",
-        "slot": 10,
+        "slot": 256,
         "ver": 4,
         "set_ver": 8,
         "src": "web"

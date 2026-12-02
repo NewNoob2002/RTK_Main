@@ -11,16 +11,25 @@ import struct
 import sys
 import zlib
 
-from jsonschema import Draft7Validator
-from referencing import Registry, Resource
-from referencing.jsonschema import DRAFT7
+try:
+    from jsonschema import Draft7Validator
+    from referencing import Registry, Resource
+except ModuleNotFoundError as error:
+    print(f"缺少 Python 模块 {error.name}。请从仓库根目录使用已安装 jsonschema 和 referencing 的环境，"
+          "或运行以下命令：\n"
+          "uv run --with jsonschema --with referencing python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py",
+          file=sys.stderr)
+    sys.exit(1)
 
 
 MQTT = Path(__file__).resolve().parents[2] / "docs/protocol/mqtt"
 HEAD = 24
 POINT = struct.Struct("<dd")
 FLAGS = ("enable", "led_warn", "beep_warn", "motor_warn")
-PAGE_OVERHEAD = 148
+MAX_POINTS = 255
+MAX_RECORD_BYTES = HEAD + MAX_POINTS * POINT.size
+MAX_PAGES = (MAX_RECORD_BYTES + 2) // 3
+PAGE_OVERHEAD = 152
 
 
 def require(condition, context):
@@ -116,7 +125,7 @@ def decode_record(raw, crc):
     count = raw[21]
     record_require(len(raw) == HEAD + count * POINT.size, 1, "点数与长度不符")
     record_require(zlib.crc32(raw) == crc, 4, "CRC32 不符")
-    record_require(3 <= count <= 40, 3, "点数越界")
+    record_require(3 <= count <= MAX_POINTS, 3, "点数越界")
 
     name_bytes = raw[:16].rstrip(b"\0")
     record_require(name_bytes and b"\0" not in name_bytes, 1, "名称为空或填充非法")
@@ -125,8 +134,7 @@ def decode_record(raw, crc):
     except UnicodeDecodeError as error:
         raise RecordError(1, "名称 UTF-8 非法") from error
     record_require(raw[23] == 0, 1, "保留字节非零")
-    record_require(max(raw[16:20]) <= 1 and raw[20] in (1, 2) and raw[22] < 16,
-                   3, "标记或类型越界")
+    record_require(max(raw[16:20]) <= 1 and raw[20] in (1, 2), 3, "标记越界")
     points = []
     for lat, lon in POINT.iter_unpack(raw[HEAD:]):
         record_require(abs(lat) <= 90 and abs(lon) <= 180, 3, "坐标越界或非有限")
@@ -148,6 +156,18 @@ def encode_record(view):
     )
     decode_record(raw, zlib.crc32(raw))
     return raw
+
+
+def check_wire_bounds(schemas, registry, seed):
+    view = decode_record(seed, zlib.crc32(seed))
+    view["type"] = 255
+    view["points"] = [{"lat": i / 10, "lon": i % 2} for i in range(MAX_POINTS)]
+    validate(schemas, registry, "common", "record_view", view, case="线格式上限")
+    raw = encode_record(view)
+    rec = base64.b64encode(raw).decode("ascii")
+    require(len(raw) == MAX_RECORD_BYTES and len(rec) == 5472, "线格式最大记录长度")
+    require(decode_record(raw, zlib.crc32(raw)) == view, "最大记录往返")
+    validate(schemas, registry, "common", "record_b64", rec, case="线格式上限")
 
 
 def nav_frame_crc(payload, sender, kind):
@@ -198,7 +218,12 @@ def check_pages(vectors, by_case, records):
         caps_case = by_case[group["caps_case"]]
         require(caps_case["request"]["op"] == "dev.caps" and caps_case["response"]["code"] == 0,
                 f"{group['record']}: 分页能力样例")
-        limit = caps_case["response"]["data"]["limits"]["max_up_bytes"]
+        caps = caps_case["response"]["data"]
+        limits = caps["limits"]
+        require(any(entry["op"] == "fence.get" for entry in caps["ops"])
+                and first["slot"] < limits["slots"] and raw[21] <= limits["max_points"]
+                and raw[22] < limits["types"], f"{group['record']}: 超出分页设备能力")
+        limit = limits["max_up_bytes"]
         chunk_size = 3 * ((limit - PAGE_OVERHEAD) // 4)
         require(chunk_size > 0 and first["pages"] == len(cases) == math.ceil(len(raw) / chunk_size),
                 f"{group['record']}: 分页总数")
@@ -233,10 +258,12 @@ def check_operations(vectors, schemas, registry, records):
     by_case = {vector["case"]: vector for vector in vectors["cases"]}
     require(len(by_case) == len(vectors["cases"]), "操作向量名称重复")
     largest = {"v": 1, "id": 2**32 - 1, "code": 0, "msg": "ok", "data": {
-        "slot": 9, "ver": 2**32 - 1, "set_ver": 2**32 - 1, "crc": 2**32 - 1,
-        "rec": "", "page": 663, "pages": 664,
+        "slot": 255, "ver": 2**32 - 1, "set_ver": 2**32 - 1, "crc": 2**32 - 1,
+        "rec": "", "page": MAX_PAGES - 1, "pages": MAX_PAGES,
     }}
     require(len(compact(largest)) == PAGE_OVERHEAD, "分页信封上界")
+    largest["data"]["rec"] = "AAAA"
+    validate(schemas, registry, "operations", "fence.get.response", largest, case="最大分页信封")
     paged_cases = check_pages(vectors["paged"], by_case, records)
 
     for case, vector in by_case.items():
@@ -307,6 +334,8 @@ def main():
 
     records = check_records(vector_files["records"], schemas, registry)
     print(f"PASS {len(records)} 条二进制记录、{len(vector_files['records']['invalid'])} 个反例、JSON 往返、CRC32 与 Nav 0x61")
+    check_wire_bounds(schemas, registry, records["f1-triangle"])
+    print("PASS 255 点、类型 255 记录的线格式上限")
     operation_vectors = vector_files["operations"]
     operation_count = check_operations(operation_vectors, schemas, registry, records)
     print(f"PASS {operation_count} 个操作、{len(operation_vectors['cases'])} 个向量、分页重组")

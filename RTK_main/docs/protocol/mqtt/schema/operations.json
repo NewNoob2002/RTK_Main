@@ -147,7 +147,7 @@
                     "slots": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 10
+                      "maximum": 256
                     },
                     "max_points": {
                       "oneOf": [
@@ -158,19 +158,18 @@
                         {
                           "type": "integer",
                           "minimum": 3,
-                          "maximum": 40
+                          "maximum": 255
                         }
                       ]
                     },
                     "types": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 16
+                      "maximum": 256
                     },
                     "max_inflight": {
                       "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1
+                      "minimum": 1
                     },
                     "sounds": {
                       "type": "integer",
@@ -377,7 +376,7 @@
                     ]
                   },
                   "minItems": 1,
-                  "maxItems": 10
+                  "maxItems": 256
                 }
               },
               "additionalProperties": true
@@ -417,7 +416,7 @@
                     "page": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 663
+                      "maximum": 1367
                     },
                     "if_ver": {
                       "$ref": "common.json#/definitions/version"
@@ -436,7 +435,7 @@
                       "page": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 663
+                        "maximum": 1367
                       }
                     },
                     "additionalProperties": true
@@ -507,12 +506,12 @@
                 "page": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 663
+                  "maximum": 1367
                 },
                 "pages": {
                   "type": "integer",
                   "minimum": 1,
-                  "maximum": 664
+                  "maximum": 1368
                 }
               },
               "additionalProperties": true
@@ -948,7 +947,7 @@
                 "count": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 10
+                  "maximum": 256
                 }
               },
               "additionalProperties": true
@@ -1069,7 +1068,7 @@
                     "additionalProperties": true
                   },
                   "minItems": 0,
-                  "maxItems": 10
+                  "maxItems": 256
                 }
               },
               "additionalProperties": true

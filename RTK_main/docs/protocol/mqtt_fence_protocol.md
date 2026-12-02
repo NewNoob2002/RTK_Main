@@ -75,9 +75,9 @@ Mosquitto 的 `pattern` 也匹配服务器账号，生产配置须让设备和�
 - 请求必含 `v/id/op/args`，应答必含 `v/id/code/msg/data`。空 `args` 或 `data` 用 `{}`。服务器按主题 SN 和 `id` 找到请求操作，再按对应的成功应答 Schema 解释 `data`。
 - 线路采用 UTF-8 JSON，无 BOM。对象重复键拒绝（包含转义后等价的键）。所有整数用十进制 JSON 整数，禁止引号包装、指数和小数写法，`id` 和 CRC 为无符号 32 位。绝对时间为 0 至 `2^53−1` 的整数。Schema 检查解析后的值，词法和状态约束由实现检查。
 - 不支持的 `v` 或 `op` 在信封可解析时回 `2`，应答使用设备支持的信封版本（v1 设备用 `1`）。坏请求若能可靠提取唯一合法 `id`，回 `1`，否则丢弃并计数。缺失或类型错误回 `1`，已识别数值字段越界回 `3`；下文已指定的业务码优先用于相应业务条件。
-- 一个 SN 同时只有一个服务器写入所有者，设备 v1.0 声明 `max_inflight:1`。服务器含跨进程恢复都须保持每设备的 ID 序列。达到 `4294967295` 后可回到 0，回绕前要确保无旧请求在途且新发送 ID 不与设备最近 8 个缓存项重叠。
+- 一个 SN 同时只有一个服务器写入所有者。每设备未结请求数不得超过其 `limits.max_inflight`。P2 的 caps 示例为 `max_inflight:1`。服务器含跨进程恢复都须保持每设备的 ID 序列。达到 `4294967295` 后可回到 0，回绕前要确保无旧请求在途且新发送 ID 不与设备最近 8 个缓存项重叠。
 - 设备在 RAM 中按完成顺序保留最近 8 个 ID 的完整终态应答（成功和错误），跨 MQTT 重连保留，重启或 SN 变更清空。缓存命中直接重发原应答。同一 ID 仍在执行时只执行一次，重复到达无需单独回复。被缓存的失败也是终态，重新发起业务操作需用新 ID。写入由存储任务串行执行，本地写入可使服务器前提失效。
-- 在同一在线会话内，应答超时每 10 秒用**同 ID、同负载**重发，最多 3 次（原发送加重发共 4 次，最迟 40 秒判定未确认）。收到有匹配 ID 的终态应答即停止。掉线或重试用尽时，已发出的写入标为结果未知，先重新对账，禁止盲目重放。设备可能已提交但应答丢失。尚未发布的离线草稿走 §6.3 的排队流程。读取可在对账时以新 ID 重发。
+- 在同一在线会话内，应答超时每 10 秒用**同 ID、同负载**重发，最多 3 次（原发送加重发共 4 次，最迟 40 秒判定未确认）。并发时，只有能保证该请求之后至多有 7 个其他 ID 的应答进入缓存，才可按原 ID 重试。收到有匹配 ID 的终态应答即停止。掉线、缓存可能已淘汰或重试用尽时，已发出的写入标为结果未知，先重新对账，禁止盲目重放。设备可能已提交但应答丢失。尚未发布的离线草稿走 §6.3 的排队流程。读取可在对账时以新 ID 重发。
 - MQTT PUBACK 只确认传输，应用提交以 `resp` 为准，或在应答缺失后读取状态确认。跨重启的抗重复依靠持久化版本前提和事务生命周期。
 
 | code | 名称 | 含义 |
@@ -104,7 +104,7 @@ Mosquitto 的 `pattern` 也匹配服务器账号，生产配置须让设备和�
 
 ### 4.1 围栏记录与 Nav 0x61
 
-F1/F1b 参照点为 `hil/f1f2@d496c35417fde28744acdc21d0a877cf56c6dddb` 的 `FenceStore.cpp`、`FenceWire.cpp` 和 `FenceGeo.cpp`。每条**存储记录**长 `24 + 16 × N` 字节，`N` 为 3–40，范围 72–664 B。槽号、版本、来源和 CRC 均为外部元数据。
+F1/F1b 参照点为 `hil/f1f2@d496c35417fde28744acdc21d0a877cf56c6dddb` 的 `FenceStore.cpp`、`FenceWire.cpp` 和 `FenceGeo.cpp`。每条**存储记录**长 `24 + 16 × N` 字节。线格式允许 3–255 点，即 72–4104 B，base64 最长 5472 字节。当前 P2 最多 40 点，即 664 B。槽号、版本、来源和 CRC 均为外部元数据。
 
 | 字节偏移（含两端） | 字节数 | 编码 | JSON 视图 |
 | --- | ---: | --- | --- |
@@ -114,8 +114,8 @@ F1/F1b 参照点为 `hil/f1f2@d496c35417fde28744acdc21d0a877cf56c6dddb` 的 `Fen
 | 18 | 1 | u8，蜂鸣 0/1 | `beep_warn` |
 | 19 | 1 | u8，振动 0/1 | `motor_warn` |
 | 20 | 1 | u8，1 区域内报警，2 区域外报警 | `warn_type` |
-| 21 | 1 | u8，点数 3–40 | `points.length` |
-| 22 | 1 | u8，档案类型 0–15，0 为默认类型 | `type` |
+| 21 | 1 | u8，线格式点数 3–255，设备限额见 `caps.limits.max_points` | `points.length` |
+| 22 | 1 | u8，线格式档案类型 0–255，0 为默认类型，设备限额见 `caps.limits.types` | `type` |
 | 23 | 1 | u8，保留，发送和接收均要求 0 | — |
 | `24+16n`–`31+16n` | 8 | 纬度，IEEE-754 binary64 小端，有限，−90 至 90 | `points[n].lat` |
 | `32+16n`–`39+16n` | 8 | 经度，IEEE-754 binary64 小端，有限，−180 至 180 | `points[n].lon` |
@@ -178,7 +178,7 @@ Schema 使用 [Draft-07](mqtt/schema/common.json)。下表每行的请求和成�
 
 所有报文示例（含 `id`、CRC 和业务错误上下文）见 [operations.json 向量](mqtt/vectors/operations.json)。示例中的省略号和 `?` 仅用于表格说明。
 
-- `dev.caps.limits` 必含 `max_down_bytes`、`max_up_bytes`、`slots`、`max_points`、`types`（可用类型个数，ID 自 0 起）和 `max_inflight`。支持档案操作时还须给 `sounds`（可用音型个数，ID 自 0 起）。围栏能力完整时为 10 槽、最多 40 点、16 类型；无围栏能力时相应容量可为 0。设备只能宣告其能完整接收和应答的操作。服务器按 caps 验证槽、点数、类型、音型及包长。收到网关或设备能力变化后重查，未确认前暂停写入。
+- `dev.caps.limits` 必含 `max_down_bytes`、`max_up_bytes`、`slots`（0–256）、`max_points`（0 或 3–255）、`types`（0–256）和 `max_inflight`（至少 1）。支持档案操作时还须给 `sounds`（可用音型个数，ID 自 0 起）。P2 完整围栏示例为 10 槽、最多 40 点、16 类型、1 个在途请求。槽索引和类型 ID 的线格式范围均为 0–255，实际允许范围分别由 `slot < slots` 和 `type < types` 决定。`fence.list.items` 须覆盖设备所有槽，`begin.count` 和 `commit.items` 不得超过设备槽数。服务器和设备都按 caps 验证有效点数、类型、音型、在途数及包长。设备只能宣告其能完整接收和应答的操作。收到网关或设备能力变化后重查，未确认前暂停写入。
 - `dev.status.net` 为 `"online"`，因为有应答即在线。离线看 §2 的在线主题。`fix` 为 `none/single/dgps/float/fixed`。`alarm` 为 0 正常、1 报警、2 无定位，与遥测同源；支持档案时应上报 `profile_rev`。
 - 槽前提匹配后，读取、修改或删除空槽回 `32`。因此过期前提优先回 `9`。有效 `put`、`patch` 的最终名称须在全套范围唯一，比较原始 UTF-8 字节。
 - 单槽写入和档案写入成功后才应答成功和公开新快照。存储发生错误回 `6`；尤其在 F1 两阶段提交遇到元数据写失败时，恢复可能确认槽写入已经发生。设备应隔离不确定的快照并按持久化意图恢复，服务器标记结果未知、重读，禁止依据 `6` 认定旧数据必然仍在。在事务批量提交中，恢复后只能呈现整套旧值或整套新值，详见 §6.4。
@@ -188,7 +188,7 @@ Schema 使用 [Draft-07](mqtt/schema/common.json)。下表每行的请求和成�
 ### 6.1 `fence.get` 分页
 
 - 首次请求 `page` 省略等同于 0，`if_ver` 可省略。同一记录后续请求带首页 `ver` 作 `if_ver`。版本变化回 `9` 并重新从页 0 开始；页越界回 `3`。
-- v1 成功回包使用紧凑序列化，`msg="ok"`，字段如 §5。最宽的必填十进制数字（包括 10 位 ID、页号最大 663、页数最大 664）下，空 `rec` 的必填应答占 148 B。页原始容量固定为 `3 * floor((max_up_bytes - 148) / 4)`。非正容量回 `10`。可选扩展仅在回包仍能放下时带上。记录能装入一页时照样返回 `page:0,pages:1`。
+- v1 成功回包使用紧凑序列化，`msg="ok"`，字段如 §5。线格式的最大记录为 4104 B，最小非零页原始容量为 3 B，故最多 1368 页。使用 10 位 ID、槽 255、页号 1367、页数 1368 和最宽的版本及 CRC 时，空 `rec` 的必填应答占 152 B。页原始容量固定为 `3 * floor((max_up_bytes - 152) / 4)`。非正容量回 `10`。可选扩展仅在回包仍能放下时带上。记录能装入一页时照样返回 `page:0,pages:1`。
 - 把整个记录按上述原始字节容量切片，每页独立 base64 编码，末页可以更短。每页 `crc` 为整条记录的 CRC。服务器核对连续 `page` 及 `slot/ver/set_ver/crc/pages` 一致，任一不一致就丢弃不完整记录并重新对账。按页解码、依序拼原始字节，最后校验长度、CRC 和字段。CRC 校验前不使用部分记录。
 
 ### 6.2 上线全量对账与冲突
@@ -317,10 +317,16 @@ sequenceDiagram
 
 先将 `mqtt/schema/` 的全部 JSON 文件按 `$id` 装入 Ajv Draft-07 实例，再按操作或主题选择定义。ID 中的 `rtk.invalid` 是离线标识。请求可直接用 `operations.json` 根定义验证全部已注册操作；应答按请求关联的操作选择定义；`messages.json` 根定义适用已注册事件，在线状态和兼容主题选各自定义。未知操作先按共同信封识别再回 `2`。Schema 允许未知字段。实际包长、词法重复键、UTF-8 字节长度、CRC、跨页、动态 caps、版本与事务状态由实现额外验证。
 
-在装有 Python 3.10+ 和 `jsonschema>=4.18` 的环境，从仓库根目录运行：
+在装有 Python 3.10+、`jsonschema>=4.18` 和 `referencing` 的环境，从仓库根目录运行以下命令。
 
 ```sh
 python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py
+```
+
+若系统 Python 缺少依赖，也可从仓库根目录用 `uv` 为本次运行提供依赖。
+
+```sh
+uv run --with jsonschema --with referencing python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py
 ```
 
 检查器验证三个 Schema 及引用，逐条匹配操作和事件向量的预期结果，并用 `zlib.crc32` 检查记录、JSON 往返、分片重组和 F1 Nav CRC。业务错误向量中的 `context` 用于设备或模拟器建立前置状态。`request_valid:true` 表示结构合法，即使业务应答失败。上线、持久化、ACL、计时和物理输出由 S1 模拟器及 S2/F4 HIL 验收。
@@ -376,7 +382,7 @@ function decode(rec: string, crc: number): View {
   check(raw.length >= 24 && raw.length === 24 + 16 * raw[21], 1);
   check(crc32(raw) === crc, 4);
   const count = raw[21];
-  check(count >= 3 && count <= 40, 3);
+  check(count >= 3 && count <= 255, 3);
   const nameField = raw.subarray(0, 16);
   const zero = nameField.indexOf(0);
   check(zero !== 0 && (zero < 0 || nameField.subarray(zero).every(b => b === 0)), 1);
@@ -386,8 +392,7 @@ function decode(rec: string, crc: number): View {
   check(raw[23] === 0, 1);
   const [enable, led_warn, beep_warn, motor_warn, warn_type] = raw.subarray(16, 21);
   const type = raw[22];
-  check(flags.every((_, i) => raw[16 + i] <= 1) &&
-    (warn_type === 1 || warn_type === 2) && type < 16, 3);
+  check(flags.every((_, i) => raw[16 + i] <= 1) && (warn_type === 1 || warn_type === 2), 3);
   const points = Array.from({ length: count }, (_, i) => ({
     lat: raw.readDoubleLE(24 + 16 * i), lon: raw.readDoubleLE(32 + 16 * i),
   }));
@@ -402,10 +407,10 @@ function encode(view: View): { rec: string; crc: number } {
   const name = Buffer.from(view.name, "utf8");
   check(name.length >= 1 && name.length <= 16 && !name.includes(0) &&
     utf8.decode(name) === view.name, 1);
-  check(view.points.length >= 3 && view.points.length <= 40, 3);
+  check(view.points.length >= 3 && view.points.length <= 255, 3);
   check(flags.every(key => view[key] === 0 || view[key] === 1) &&
     (view.warn_type === 1 || view.warn_type === 2) &&
-    Number.isInteger(view.type) && view.type >= 0 && view.type <= 15, 3);
+    Number.isInteger(view.type) && view.type >= 0 && view.type <= 255, 3);
   const raw = Buffer.alloc(24 + 16 * view.points.length);
   name.copy(raw);
   raw.set([...flags.map(key => view[key]), view.warn_type, view.points.length, view.type, 0], 16);

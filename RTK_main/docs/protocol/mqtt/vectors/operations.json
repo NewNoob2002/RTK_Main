@@ -870,18 +870,14 @@
               "ver": 1
             },
             {
-              "op": "fence.list",
-              "ver": 1
-            },
-            {
               "op": "fence.get",
               "ver": 1
             }
           ],
           "limits": {
             "max_down_bytes": 200,
-            "max_up_bytes": 340,
-            "slots": 10,
+            "max_up_bytes": 344,
+            "slots": 256,
             "max_points": 40,
             "types": 16,
             "max_inflight": 1
@@ -897,7 +893,7 @@
         "id": 1031,
         "op": "fence.get",
         "args": {
-          "slot": 2,
+          "slot": 255,
           "page": 0
         }
       },
@@ -907,7 +903,7 @@
         "code": 0,
         "msg": "ok",
         "data": {
-          "slot": 2,
+          "slot": 255,
           "ver": 5,
           "set_ver": 9,
           "page": 0,
@@ -917,7 +913,7 @@
         }
       },
       "record": "max-40-utf8-type15",
-      "payload_limit": 340
+      "payload_limit": 344
     },
     {
       "case": "fence.get-paged-1",
@@ -927,7 +923,7 @@
         "id": 1032,
         "op": "fence.get",
         "args": {
-          "slot": 2,
+          "slot": 255,
           "page": 1,
           "if_ver": 5
         }
@@ -938,7 +934,7 @@
         "code": 0,
         "msg": "ok",
         "data": {
-          "slot": 2,
+          "slot": 255,
           "ver": 5,
           "set_ver": 9,
           "page": 1,
@@ -948,7 +944,7 @@
         }
       },
       "record": "max-40-utf8-type15",
-      "payload_limit": 340
+      "payload_limit": 344
     },
     {
       "case": "fence.get-paged-2",
@@ -958,7 +954,7 @@
         "id": 1033,
         "op": "fence.get",
         "args": {
-          "slot": 2,
+          "slot": 255,
           "page": 2,
           "if_ver": 5
         }
@@ -969,7 +965,7 @@
         "code": 0,
         "msg": "ok",
         "data": {
-          "slot": 2,
+          "slot": 255,
           "ver": 5,
           "set_ver": 9,
           "page": 2,
@@ -979,7 +975,7 @@
         }
       },
       "record": "max-40-utf8-type15",
-      "payload_limit": 340
+      "payload_limit": 344
     },
     {
       "case": "fence.get-paged-3",
@@ -989,7 +985,7 @@
         "id": 1034,
         "op": "fence.get",
         "args": {
-          "slot": 2,
+          "slot": 255,
           "page": 3,
           "if_ver": 5
         }
@@ -1000,7 +996,7 @@
         "code": 0,
         "msg": "ok",
         "data": {
-          "slot": 2,
+          "slot": 255,
           "ver": 5,
           "set_ver": 9,
           "page": 3,
@@ -1010,7 +1006,7 @@
         }
       },
       "record": "max-40-utf8-type15",
-      "payload_limit": 340
+      "payload_limit": 344
     },
     {
       "case": "fence.get-paged-4",
@@ -1020,7 +1016,7 @@
         "id": 1035,
         "op": "fence.get",
         "args": {
-          "slot": 2,
+          "slot": 255,
           "page": 4,
           "if_ver": 5
         }
@@ -1031,7 +1027,7 @@
         "code": 0,
         "msg": "ok",
         "data": {
-          "slot": 2,
+          "slot": 255,
           "ver": 5,
           "set_ver": 9,
           "page": 4,
@@ -1041,7 +1037,59 @@
         }
       },
       "record": "max-40-utf8-type15",
-      "payload_limit": 340
+      "payload_limit": 344
+    },
+    {
+      "case": "dev.caps-wire-max",
+      "request_valid": true,
+      "request": {
+        "v": 1,
+        "id": 1036,
+        "op": "dev.caps",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 1036,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "fw": "1.2.3",
+          "proto": [
+            1
+          ],
+          "ops": [
+            {
+              "op": "dev.caps",
+              "ver": 1
+            },
+            {
+              "op": "dev.status",
+              "ver": 1
+            },
+            {
+              "op": "fence.list",
+              "ver": 1
+            },
+            {
+              "op": "fence.get",
+              "ver": 1
+            },
+            {
+              "op": "fence.put",
+              "ver": 1
+            }
+          ],
+          "limits": {
+            "max_down_bytes": 8192,
+            "max_up_bytes": 16384,
+            "slots": 256,
+            "max_points": 255,
+            "types": 256,
+            "max_inflight": 4
+          }
+        }
+      }
     }
   ],
   "paged": [

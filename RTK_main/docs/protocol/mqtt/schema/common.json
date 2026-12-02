@@ -29,12 +29,12 @@
     "slot": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 9
+      "maximum": 255
     },
     "fence_type": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 15
+      "maximum": 255
     },
     "flag": {
       "type": "integer",
@@ -70,13 +70,13 @@
     "record_b64": {
       "type": "string",
       "minLength": 96,
-      "maxLength": 888,
+      "maxLength": 5472,
       "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])"
     },
     "fragment_b64": {
       "type": "string",
       "minLength": 4,
-      "maxLength": 888,
+      "maxLength": 5472,
       "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])"
     },
     "record_view": {
@@ -121,7 +121,7 @@
             "$ref": "#/definitions/point"
           },
           "minItems": 3,
-          "maxItems": 40
+          "maxItems": 255
         }
       },
       "additionalProperties": true
