@@ -51,3 +51,17 @@ OLED 两个文件是 HIL 中追加的：全 `-Os` 时 `renderPageInto` 等内联
 - 有 RTK 固定解与高速率 RTCM（基站模式 RTCM 输出）时的对比：本次室内无定位。
 - 蓝牙 SPP 吞吐：本次无手机连接。
 - 压力用例下 sats/pos 多丢帧的根因。
+
+## 追加：WS 发送邮箱 4→8 槽（TXQ，2026-12-02，用户选方案 A）
+
+`kTxMailboxCap` 4→8（邮箱下标掩码要求 2 的幂；+4,144 B，仅 Wi-Fi 配置模式 BootArena）。HIL（`builds/TXQ-hil`，SoftAP OTA，app1 valid）：
+
+| 用例 | 4 槽 FLASH1 | 8 槽 |
+|---|---|---|
+| 每秒一条命令压力，sats/pos 每分钟帧数（5 轮） | 53～55 | 57～58（与 -O2 基线相同） |
+| ACK p50 / p95，丢失 | 28～47 / 96～196 ms，0 | 36～66 / 80～198 ms，0 |
+| 仅订阅（2 轮） | 58～59 | 59 |
+| heap free / min（Wi-Fi） | 77,676 / 58,588 B | 74,096 / 54,840 B，internal_budget PASS |
+| 栈 HWM link / oled | 448～592 / 480 B | 592 / 480 B |
+
+结论：压力用例丢帧回到基线水平，原“未验证”中的根因问题不再影响使用。
