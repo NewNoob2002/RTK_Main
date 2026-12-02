@@ -26,7 +26,7 @@ struct ServerWarningState {
  * @brief 根据最新 warning 快照与 MQTT 可用性决定指示动作
  * @param[in,out] state: 跟踪状态
  * @param warning: MqttClient 的 warning 快照
- * @param allowed: MQTT 处于启用态（未关闭、未手动停止、未关机、蓝牙模式）
+ * @param allowed: MQTT 处于启用态（未关闭、未手动停止、未低电锁定、未关机；蓝牙与 Wi-Fi 模式一致）
  * @retval kStart 新的 "1"
  * @retval kStop 新的 "2"，或不再允许且此前在播放
  * @retval kNone 无新消息或无需改变

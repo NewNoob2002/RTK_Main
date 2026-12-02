@@ -50,7 +50,7 @@
 - MQTT 在 `LinkFsm::configReady()` 后建链；PDP/注网恢复由 LinkFsm 负责，MQTT 层只处理 `+QMTSTAT`、`QMTOPEN/QMTCONN` 失败与超时，退避 1/2/4/8/16/32/60 s 封顶，成功后清零。
 - EC600U 的 MQTT `client_idx` 与 `QIOPEN connectID` 是否共享资源以手册为准；不得占用 NTRIP 使用的 connectID 0/1。
 - 同一时刻只有一条 AT 在途（`AtEngine` 队列深度 3）：遥测发布不得饿死 NTRIP 的 `QISEND`/`QIRD`；`QMTPUB` 失败只计数，不重排无界队列。关机（PW1 `kQuiesce`）时先 `QMTDISC`（或按手册的最短安全序列）再走现有 `QICLOSE → QPOWD`，总时长仍 ≤ 2 s。
-- 低电/Wi-Fi 配网模式/`net.enable=false` 下行为与 NTRIP 一致：不建链，已建链则断开。
+- 低电/Wi-Fi 配网模式/`net.enable=false` 下行为与 NTRIP 一致：不建链，已建链则断开。（注：其中“Wi-Fi 配网模式下不建链”已由 ADR-0026 §8 替代，Wi-Fi 模式下 MQTT 与 NTRIP 一样经 4G 运行。）
 
 ## 6. 代码位置（建议，可按现有结构调整并说明）
 

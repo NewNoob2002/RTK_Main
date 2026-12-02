@@ -1100,7 +1100,7 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
         rt.mqtt.reconnect();
     }
     const bool enabled = rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
-                         !rt.mqttManualStop && context_->radioMode == RadioMode::kBluetooth;
+                         !rt.mqttManualStop;
     const bool ready = rt.fsm.configReady() && !rt.shutdownFsmStarted;
     const auto sn = data.settingsSn.read();
     const uint8_t state = data.alarmState.read().state;
