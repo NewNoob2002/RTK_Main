@@ -40,9 +40,10 @@ size_t inspect(std::span<const uint8_t> record, Slot &out, bool normalize,
         return 0U;
     }
     size_t count = record[21];
-    if (count < 3U || count > kMaxPoints || record.size() != kHeadBytes + count * kPointBytes ||
-        record[16] > 1U || record[17] > 1U || record[18] > 1U || record[19] > 1U ||
-        (record[20] != 1U && record[20] != 2U) || (!legacy && record[22] >= kTypes)) {
+    if (count < 3U || count > kMaxPoints + (normalize ? 1U : 0U) ||
+        record.size() != kHeadBytes + count * kPointBytes || record[16] > 1U || record[17] > 1U ||
+        record[18] > 1U || record[19] > 1U || (record[20] != 1U && record[20] != 2U) ||
+        (!legacy && record[22] >= kTypes)) {
         return 0U;
     }
 
@@ -60,7 +61,7 @@ size_t inspect(std::span<const uint8_t> record, Slot &out, bool normalize,
     if (normalize && first == last) {
         --count;
     }
-    if (count < 3U) {
+    if (count < 3U || count > kMaxPoints) {
         return 0U;
     }
     out.box = bounds(points, count);
@@ -114,10 +115,8 @@ bool normalizeName(std::span<const uint8_t> input, std::array<char, kNameBytes> 
         if (width == 0U) {
             return false;
         }
-        if (width > end - pos) {
-            break; // 定宽尾部最多丢弃一个截断的 UTF-8 字符。
-        }
-        for (size_t i = 1U; i < width; ++i) {
+        const size_t available = std::min(width, end - pos);
+        for (size_t i = 1U; i < available; ++i) {
             const uint8_t value = input[pos + i];
             if (value < 0x80U || value > 0xbfU ||
                 (i == 1U &&
@@ -125,6 +124,10 @@ bool normalizeName(std::span<const uint8_t> input, std::array<char, kNameBytes> 
                   (lead == 0xf0U && value < 0x90U) || (lead == 0xf4U && value > 0x8fU)))) {
                 return false;
             }
+        }
+        if (available != width) {
+            // 只有 16 B 字段的硬边界允许丢弃残缺字符。
+            return end == out.size() && pos != 0U;
         }
         std::memcpy(out.data() + pos, input.data() + pos, width);
         pos += width;
@@ -227,7 +230,11 @@ FenceResult FenceStore::setProfile(Src src, const std::array<uint8_t, kTypes> &o
                                    std::optional<uint32_t> ifRev, Stamp stamp) noexcept
 {
     FenceResult result{Code::kInvalid, kNoSlot, profile_.rev, setVer_};
-    if (!ready_ || src > Src::kConsole || (src == Src::kMqtt && !ifRev)) {
+    if (src > Src::kConsole || (src == Src::kMqtt && !ifRev)) {
+        return result;
+    }
+    if (!ready_ || writesFrozen_) {
+        result.code = Code::kIo;
         return result;
     }
     if (ifRev && *ifRev != profile_.rev) {
@@ -264,14 +271,25 @@ FenceResult FenceStore::apply(const FenceOp &op, std::span<uint8_t> scratch, Sta
     if (op.src > Src::kConsole || op.kind > Op::kProfile || (op.src == Src::kMqtt && !op.ifVer)) {
         return result;
     }
-    if (!ready_) {
+    if (!ready_ || writesFrozen_) {
         result.code = Code::kIo;
         return result;
     }
     if (op.kind == Op::kProfile) {
         return setProfileEntry(op, stamp);
     }
-    if (scratch.size() < kBlobBytes || (op.kind != Op::kPut && op.slot >= kSlots)) {
+    if (op.kind == Op::kDel && op.slot == kNoSlot && !op.name.empty()) {
+        std::array<char, kNameBytes> name{};
+        if (!normalizeName(op.name, name)) {
+            return result;
+        }
+        result.slot = find(name);
+        if (result.slot == kNoSlot) {
+            result.code = Code::kNotFound;
+            return result;
+        }
+    }
+    if (scratch.size() < kBlobBytes || (op.kind != Op::kPut && result.slot >= kSlots)) {
         return result;
     }
 
@@ -383,9 +401,15 @@ FenceResult FenceStore::apply(const FenceOp &op, std::span<uint8_t> scratch, Sta
         status = backend_.write(backend_.ctx, kKeys[result.slot],
                                 scratch.first(kBlobHead + record.size()));
     }
-    if (!fw::isOk(status) || !fw::isOk(writeMeta(setVer_ + 1U, profile_, result.slot, next.ver))) {
-        // 槽可能已写入，保留旧 RAM 快照；下次启动根据 intent 恢复，不再接受变更。
-        ready_ = false;
+    if (!fw::isOk(status)) {
+        // 单键写失败时 RAM 索引不动；启动按槽版本识别未提交的 intent。
+        result.code = Code::kIo;
+        return result;
+    }
+    if (!fw::isOk(writeMeta(setVer_ + 1U, profile_, result.slot, next.ver))) {
+        // intent 必须留到重启恢复。仅失效已变动的槽，其余槽继续判定与读取。
+        writesFrozen_ = true;
+        slots_[result.slot].count = 0U;
         result.code = Code::kIo;
         return result;
     }

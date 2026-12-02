@@ -210,9 +210,11 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
 constexpr size_t kMinimumReplyCapacityPercent = 125U;
 constexpr size_t kPercentScale = 100U;
 static_assert(SPP_SERVER_BOOT_REPLY_CAPACITY * kPercentScale >=
-                  DEV_PROTO_NAV_GSV_MAX_FRAME * kMinimumReplyCapacityPercent,
+                  proto::kMaxFrame * kMinimumReplyCapacityPercent,
               "启动应答环须为 0x0A 最大线路帧保留至少 25% 余量");
-static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes);
+#if RTK_GNSS_ENABLED
+static_assert(proto::kMaxFrame >= data::BaseRtcmRing::kMaxFrameBytes);
+#endif
 
 /**
  * @brief 预留完整 0x0A 应答的 SPP credit。
@@ -224,8 +226,8 @@ static_assert(DEV_PROTO_NAV_GSV_MAX_FRAME >= data::BaseRtcmRing::kMaxFrameBytes)
 fw::Status reserveNavGsv(core::SessionHandle handle, core::ReplyCredit &credit) noexcept
 {
     spp_server_tx_token_t token{};
-    const auto status = rtos::fromEspErr(
-        spp_server_reply_reserve_bytes(handle, DEV_PROTO_NAV_GSV_MAX_FRAME, &token));
+    const auto status =
+        rtos::fromEspErr(spp_server_reply_reserve_bytes(handle, proto::kMaxFrame, &token));
     if (fw::isOk(status)) {
         credit = {token.generation, token.serial, token.capacity, token.slot, token.channel};
     }
@@ -1124,9 +1126,9 @@ fw::Result BtLinkModule::init() noexcept
     core::navGsvReply() = {ctx().fence.navBuffer(), &reserveNavGsv};
     core::navGsvReply().fenceContext = &ctx().fence;
     core::navGsvReply().fence = [](void *context, const proto::FrameView &frame,
-                                   std::span<uint8_t> out) noexcept {
+                                   std::span<uint8_t> out, core::DeferredHook &deferred) noexcept {
         // 上下文和回调同时由 kLink 启动配对。
-        return static_cast<FenceModule *>(context)->nav(frame, out);
+        return static_cast<FenceModule *>(context)->nav(frame, out, deferred);
     };
 #endif
     service_.emplace(*transport_, link_manager_, router_, alarmService);

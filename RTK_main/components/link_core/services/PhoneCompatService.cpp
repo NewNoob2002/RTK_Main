@@ -879,7 +879,10 @@ DispatchResult replyFence(const proto::FrameView &frame, Reply &reply) noexcept
     const auto wire = nav.active ? nav.buffer : std::span{reply.buf}.subspan(0U);
     const auto payload =
         wire.subspan(proto::kHeaderLen, wire.size() - proto::kHeaderLen - proto::kCrcLen);
-    const size_t len = nav.fence(nav.fenceContext, frame, payload);
+    const size_t len = nav.fence(nav.fenceContext, frame, payload, reply.deferred);
+    if (reply.deferred.poll != nullptr) {
+        return DispatchResult::kDeferred;
+    }
     if (len == 0U || len > payload.size()) {
         return build(frame, proto::responseType(frame.type), kFail, reply);
     }

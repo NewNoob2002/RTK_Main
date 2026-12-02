@@ -38,7 +38,7 @@ struct FenceOp {
     uint8_t outputs{0xffU};
     uint8_t warnType{0xffU};
     uint8_t fenceType{0xffU};
-    std::span<const uint8_t> name{}; // patch 的可选新名称。
+    std::span<const uint8_t> name{}; // patch 的可选新名称，或 kNoSlot 删除时的目标名称。
 };
 
 struct FenceResult {
@@ -141,5 +141,6 @@ private:
     uint8_t logHead_{};
     uint8_t logCount_{};
     bool ready_{};
+    bool writesFrozen_{};
 };
 } // namespace app::fence

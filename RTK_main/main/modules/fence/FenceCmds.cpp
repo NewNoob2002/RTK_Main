@@ -110,24 +110,37 @@ int list(void *, int argc, char **) noexcept
 int get(void *, int argc, char **argv) noexcept
 {
     struct Query {
-        std::array<uint8_t, kRecordBytes> data{};
+        std::array<uint8_t, kHeadBytes + 4U * kPointBytes> data{};
+        size_t offset{};
+        uint32_t version{};
         uint8_t slot{};
         fw::Status status{};
     } query;
     if (argc != 2 || !parseByte(argv[1], kSlots - 1U, query.slot)) {
         return cli::fail("usage: fence get <slot>");
     }
-    const auto status = appContext().fence.access(
-        [](FenceModule &module, void *user) noexcept {
-            // 回调与 Query 在同步 access 中成对绑定。
-            auto &out = *static_cast<Query *>(user);
-            std::span<uint8_t> record;
-            out.status = module.get(out.slot, record);
-            if (fw::isOk(out.status)) {
-                std::memcpy(out.data.data(), record.data(), record.size());
-            }
-        },
-        &query);
+    const auto readBatch = [&query]() noexcept {
+        return appContext().fence.access(
+            [](FenceModule &module, void *user) noexcept {
+                // 回调与 Query 在同步 access 中成对绑定。
+                auto &out = *static_cast<Query *>(user);
+                std::span<uint8_t> record;
+                out.status = module.get(out.slot, record);
+                const auto ver = module.store().list()[out.slot].ver;
+                if (out.offset == 0U) {
+                    out.version = ver;
+                } else if (ver != out.version) {
+                    out.status = fw::Status::kBusy;
+                }
+                if (fw::isOk(out.status)) {
+                    const size_t begin = out.offset * kPointBytes;
+                    const size_t size = std::min(out.data.size(), record.size() - begin);
+                    std::memcpy(out.data.data(), record.data() + begin, size);
+                }
+            },
+            &query);
+    };
+    auto status = readBatch();
     if (!fw::isOk(status) || !fw::isOk(query.status)) {
         return cli::fail("%s", fw::toString(fw::isOk(status) ? query.status : status));
     }
@@ -136,9 +149,18 @@ int get(void *, int argc, char **argv) noexcept
                    unsigned(query.slot), int(kNameBytes), reinterpret_cast<const char *>(r.data()),
                    unsigned(r[16]), unsigned(r[17]), unsigned(r[18]), unsigned(r[19]),
                    unsigned(r[20]), unsigned(r[22]));
-    for (size_t i = 0U; i < r[21]; ++i) {
+    const size_t count = r[21];
+    constexpr size_t kBatch = 4U;
+    for (size_t i = 0U; i < count; ++i) {
+        if (i != 0U && i % kBatch == 0U) {
+            query.offset = i;
+            status = readBatch();
+            if (!fw::isOk(status) || !fw::isOk(query.status)) {
+                return cli::fail("%s", fw::toString(fw::isOk(status) ? query.status : status));
+            }
+        }
         Point point{};
-        if (readPoint(std::span{r}.subspan(kHeadBytes), i, point)) {
+        if (readPoint(std::span{r}.subspan(kHeadBytes), i % kBatch, point)) {
 #if RTK_GNSS_ENABLED
             std::array<char, 16> lat{};
             std::array<char, 16> lon{};
@@ -155,16 +177,17 @@ int get(void *, int argc, char **argv) noexcept
 /** @brief 导入测试用记录，默认启用内区报警。 @param argc: 参数数。 @param argv: 参数数组。 @retval 控制台结果。 */
 int add(void *, int argc, char **argv) noexcept
 {
+    constexpr size_t kConsolePoints = 16U;
     uint8_t slot{};
     uint8_t type{};
-    if (argc < 7 || argc > int(kMaxPoints + 4U) || !parseByte(argv[1], kSlots - 1U, slot) ||
+    if (argc < 7 || argc > int(kConsolePoints + 4U) || !parseByte(argv[1], kSlots - 1U, slot) ||
         !parseByte(argv[3], kTypes - 1U, type)) {
-        return cli::fail("usage: fence add <slot> <name> <type> <lat,lon>...");
+        return cli::fail("usage: fence add <slot> <name> <type> <lat,lon>... (3-16 points)");
     }
-    std::array<uint8_t, kRecordBytes> record{};
+    std::array<uint8_t, kHeadBytes + kConsolePoints * kPointBytes> record{};
     std::memcpy(record.data(), argv[2], std::min(kNameBytes, std::strlen(argv[2])));
     record[16] = record[17] = record[18] = record[19] = record[20] = 1U;
-    // 参数范围已约束，3 至 40 点，窄化安全。
+    // 参数范围已约束，3 至 16 点，窄化安全。
     const auto count = static_cast<uint8_t>(argc - 4);
     record[21] = count;
     record[22] = type;

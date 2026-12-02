@@ -4,6 +4,7 @@
 
 #include <span>
 
+#include "core/Reply.hpp"
 #include "core/Transport.hpp"
 #include "proto/Frame.hpp"
 
@@ -20,7 +21,8 @@ struct NavGsvReply {
     bool active = false;
     size_t length = 0U;
     void *fenceContext = nullptr;
-    size_t (*fence)(void *, const proto::FrameView &, std::span<uint8_t>) noexcept = nullptr;
+    size_t (*fence)(void *, const proto::FrameView &, std::span<uint8_t>,
+                    DeferredHook &) noexcept = nullptr;
 };
 
 /**

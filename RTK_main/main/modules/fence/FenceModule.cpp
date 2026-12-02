@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "fw/Log.hpp"
 #include "modules/fence/FenceWire.hpp"
+#include "modules/storage/StoreWriteGate.hpp"
 #include "proto/AlarmCodec.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -22,38 +23,61 @@ using namespace fence;
 constexpr uint16_t kList = 0x60U;
 constexpr uint16_t kDetail = 0x61U;
 constexpr uint16_t kDelete = 0x62U;
+#if RTK_GNSS_ENABLED
 constexpr uint32_t kFixExpiryMs = 2000U;
+#endif
+constexpr uint32_t kAlarmRefreshMs = 25000U;
 constexpr auto kFenceSource = indicator::Source::kFenceFirst;
 
-/** @brief 从 NVS 读取有界 blob。 @param ctx: 已打开 NVS 句柄的地址。 @param key: 短键名。 @param out: 目标。 @param size: 成功字节数。 @retval IO 结果。 */
-fw::Status read(void *ctx, const char *key, std::span<uint8_t> out, size_t &size) noexcept
+/** @brief 打开单次操作的围栏命名空间。 @param mode: 读或写。 @param handle: 输出句柄。 @retval IDF 状态。 */
+esp_err_t open(nvs_open_mode_t mode, nvs_handle_t &handle) noexcept
 {
-    // 后端只绑定本模块内的 nvs_handle_t。
-    const auto handle = *static_cast<nvs_handle_t *>(ctx);
-    size = out.size();
-    const auto error = nvs_get_blob(handle, key, out.data(), &size);
+    return nvs_open_from_partition(NVS_STORE_CFG_PARTITION, NVS_STORE_FENCE_NAMESPACE, mode,
+                                   &handle);
+}
+
+/** @brief 从 NVS 读取有界 blob。 @param key: 短键名。 @param out: 目标。 @param size: 成功字节数。 @retval IO 结果。 */
+fw::Status read(void *, const char *key, std::span<uint8_t> out, size_t &size) noexcept
+{
+    nvs_handle_t handle{};
+    auto error = open(NVS_READONLY, handle);
+    if (error == ESP_OK) {
+        size = out.size();
+        error = nvs_get_blob(handle, key, out.data(), &size);
+        nvs_close(handle);
+    }
     if (error == ESP_ERR_NVS_INVALID_LENGTH) {
         return fw::Status::kCorrupt;
     }
     return error == ESP_ERR_NVS_NOT_FOUND ? fw::Status::kNotFound : rtos::fromEspErr(error);
 }
 
-/** @brief 写入并提交 blob。 @param ctx: NVS 句柄地址。 @param key: 短键名。 @param data: 序列化数据。 @retval IO 结果。 */
-fw::Status write(void *ctx, const char *key, std::span<const uint8_t> data) noexcept
+/** @brief 写入或擦除并提交一个键。 @param key: 短键名。 @param data: 写入内容，空表示擦除。 @retval IO 结果。 */
+fw::Status mutate(const char *key, std::span<const uint8_t> data) noexcept
 {
-    // 后端只绑定本模块内的 nvs_handle_t。
-    const auto handle = *static_cast<nvs_handle_t *>(ctx);
-    const auto error = nvs_set_blob(handle, key, data.data(), data.size());
-    return rtos::fromEspErr(error == ESP_OK ? nvs_commit(handle) : error);
+    nvs_handle_t handle{};
+    auto error = open(NVS_READWRITE, handle);
+    if (error == ESP_OK) {
+        error = data.empty() ? nvs_erase_key(handle, key)
+                             : nvs_set_blob(handle, key, data.data(), data.size());
+        if (error == ESP_OK) {
+            error = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    return rtos::fromEspErr(error);
 }
 
-/** @brief 擦除并提交单槽。 @param ctx: NVS 句柄地址。 @param key: 短键名。 @retval IO 结果。 */
-fw::Status erase(void *ctx, const char *key) noexcept
+/** @brief 写入并提交 blob。 @param key: 短键名。 @param data: 序列化数据。 @retval IO 结果。 */
+fw::Status write(void *, const char *key, std::span<const uint8_t> data) noexcept
 {
-    // 后端只绑定本模块内的 nvs_handle_t。
-    const auto handle = *static_cast<nvs_handle_t *>(ctx);
-    const auto error = nvs_erase_key(handle, key);
-    return rtos::fromEspErr(error == ESP_OK ? nvs_commit(handle) : error);
+    return mutate(key, data);
+}
+
+/** @brief 擦除并提交单槽。 @param key: 短键名。 @retval IO 结果。 */
+fw::Status erase(void *, const char *key) noexcept
+{
+    return mutate(key, {});
 }
 
 /** @brief 读取单调时钟。 @retval 时间戳，单位为毫秒。 */
@@ -63,6 +87,7 @@ uint64_t uptime() noexcept
     return static_cast<uint64_t>(esp_timer_get_time()) / 1000U;
 }
 
+#if RTK_GNSS_ENABLED
 /** @brief 将 GNSS UTC 转为 Unix 毫秒，日期未知时为 0。 @param utc: UTC 字段。 @retval 时间戳。 */
 uint64_t gnssEpoch(const gnss::UtcTime &utc) noexcept
 {
@@ -84,6 +109,8 @@ uint64_t gnssEpoch(const gnss::UtcTime &utc) noexcept
     return (days * 24U + utc.hour) * 3600000U + utc.minute * 60000U + utc.ms;
 }
 
+#endif
+
 /** @brief 生成 Nav 统一两字节操作结果。 @param payload: 至少两字节。 @param ok: 是否成功。 @retval 有效长度。 */
 size_t navResult(std::span<uint8_t> payload, bool ok) noexcept
 {
@@ -98,13 +125,7 @@ size_t navResult(std::span<uint8_t> payload, bool ok) noexcept
 
 fw::Result FenceModule::init() noexcept
 {
-    const auto error = nvs_open_from_partition(NVS_STORE_CFG_PARTITION, NVS_STORE_FENCE_NAMESPACE,
-                                               NVS_READWRITE, &nvs_);
-    if (error != ESP_OK) {
-        FW_LOGW(fw::TraceCat::kSys, "fence NVS open: %s", esp_err_to_name(error));
-        return fw::Result::kOk;
-    }
-    const auto loaded = store_.load({&nvs_, &read, &write, &erase}, scratch());
+    const auto loaded = store_.load({nullptr, &read, &write, &erase}, scratch());
     if (!fw::isOk(loaded)) {
         FW_LOGW(fw::TraceCat::kSys, "fence NVS load: %s", fw::toString(loaded));
     }
@@ -195,7 +216,21 @@ fw::Status FenceModule::submit(const FenceOp &op, FenceResult &out) noexcept
         [](FenceModule &self, void *user) noexcept {
             // 回调与 Args 在同步 access 中成对绑定。
             const auto &a = *static_cast<Args *>(user);
+            const store::WriteGuard guard;
+            if (!guard.active()) {
+                a.out = {Code::kBusy, a.op.slot};
+                return;
+            }
             a.out = self.store_.apply(a.op, self.scratch(), self.time_.stamp(uptime()));
+            if (a.out.code == Code::kIo) {
+                FW_LOGE(fw::TraceCat::kSys, "fence persistence failed slot=%u",
+                        static_cast<unsigned>(a.out.slot));
+                if (a.out.slot < kSlots && self.store_.list()[a.out.slot].count == 0U) {
+                    self.status_.slots[a.out.slot] = {};
+                    self.previous_[a.out.slot] = {};
+                    self.dirty_ = true;
+                }
+            }
             if (a.out.code == Code::kOk) {
                 self.dirty_ = true;
             }
@@ -216,32 +251,65 @@ fw::Status FenceModule::get(uint8_t slot, std::span<uint8_t> &record) noexcept
     return store_.get(slot, scratch(), record);
 }
 
-size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payload) noexcept
+size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payload,
+                        core::DeferredHook &deferred) noexcept
 {
     if (frame.msgId == kList && frame.type == proto::msg_type::kQuery) {
         return navList(store_.list(), payload);
     }
-    if (frame.msgId == kDetail && frame.type == proto::msg_type::kSet) {
-        FenceResult result{};
-        const FenceOp operation{Op::kPut, Src::kBt, kNoSlot, {}, navImport(frame.payload)};
-        const auto submitted = submit(operation, result);
-        return navResult(payload, fw::isOk(submitted) && result.code == Code::kOk);
-    }
-
-    const bool deleting = frame.msgId == kDelete && frame.type == proto::msg_type::kSet;
     std::array<char, kNameBytes> name{};
-    if ((!deleting && (frame.msgId != kDetail || frame.type != proto::msg_type::kQuery)) ||
-        !navName(frame.payload, deleting, name)) {
+    if (frame.type == proto::msg_type::kSet &&
+        (frame.msgId == kDetail ||
+         (frame.msgId == kDelete && navName(frame.payload, true, name))) &&
+        navWriteId_ == 0U) {
+        // LinkService 暂停本会话接收，借用解析器中的载荷至完成或取消。
+        navWritePayload_ = frame.payload;
+        navWriteId_ = frame.msgId;
+        deferred = {
+            this,
+            [](void *ctx, uint32_t, core::Reply &reply) noexcept {
+                // 回调与此 FenceModule 实例绑定。
+                static_cast<FenceModule *>(ctx)->finishNavWrite(reply);
+                return true;
+            },
+            [](void *ctx) noexcept {
+                // 断连或无法登记时释放借用，由同一个 kLink 任务执行。
+                auto &self = *static_cast<FenceModule *>(ctx);
+                self.navWritePayload_ = {};
+                self.navWriteId_ = 0U;
+            },
+        };
+        return 0U;
+    }
+    if (frame.msgId != kDetail || frame.type != proto::msg_type::kQuery ||
+        !navName(frame.payload, false, name)) {
         return navResult(payload, false);
     }
-    const auto slot = store_.find(name);
-    if (deleting) {
-        FenceResult result{};
-        const auto submitted = submit({Op::kDel, Src::kBt, slot}, result);
-        return navResult(payload, fw::isOk(submitted) && result.code == Code::kOk);
-    }
     std::span<uint8_t> record;
-    return fw::isOk(get(slot, record)) ? navDetail(record, payload) : navResult(payload, false);
+    return fw::isOk(get(store_.find(name), record)) ? navDetail(record, payload)
+                                                    : navResult(payload, false);
+}
+
+void FenceModule::finishNavWrite(core::Reply &reply) noexcept
+{
+    FenceOp operation{Op::kPut, Src::kBt, kNoSlot};
+    if (navWriteId_ == kDelete) {
+        // 查名与擦除同一队列操作执行，前面的命令可能改名或复用槽。
+        operation = {Op::kDel, Src::kBt, kNoSlot};
+        operation.name = navWritePayload_.first(kNameBytes);
+    } else {
+        operation.record = navImport(navWritePayload_);
+    }
+    FenceResult result{};
+    const auto submitted = submit(operation, result);
+    const uint8_t code = fw::isOk(submitted) && result.code == Code::kOk ? 1U : 2U;
+    const std::array payload{code, code};
+    if (!fw::isOk(proto::buildFrame(reply.buf, navWriteId_, proto::sender::kDevice,
+                                    proto::msg_type::kSetRes, payload, reply.len))) {
+        reply.len = 0U;
+    }
+    navWritePayload_ = {};
+    navWriteId_ = 0U;
 }
 
 /**
@@ -315,15 +383,19 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
             }
         }
     }
-    if (winner == kNoSlot && status_.alarmSlot != kNoSlot) {
-        indicator::stop(kFenceSource);
-    } else if (winner != kNoSlot && (winner != status_.alarmSlot || mask != alarmMask_ ||
-                                     winnerType != alarmType_ || nowMs - alarmStartMs_ >= 30000U)) {
+    if (winner == kNoSlot) {
+        if (status_.alarmSlot != kNoSlot) {
+            indicator::stop(kFenceSource);
+        }
+        alarmPlaying_ = false;
+    } else if (!alarmPlaying_ || winner != status_.alarmSlot || mask != alarmMask_ ||
+               winnerType != alarmType_ || nowMs - alarmStartMs_ >= kAlarmRefreshMs) {
         const auto result = indicator::play(kFenceSource,
                                             winnerType == 1U ? indicator::PatternId::kFenceEnter
                                                              : indicator::PatternId::kFenceExit,
                                             mask);
-        if (fw::isOk(result)) {
+        alarmPlaying_ = fw::isOk(result);
+        if (alarmPlaying_) {
             alarmMask_ = mask;
             alarmType_ = winnerType;
             alarmStartMs_ = nowMs;
@@ -336,7 +408,8 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
     if (appContext().radioMode == RadioMode::kBluetooth) {
         appContext().bt_link.setFenceState(status_.alarmState);
     } else {
-        appContext().data.alarmState.write({status_.alarmState, 0U, false});
+        const uint8_t level = status_.alarmState == proto::alarm::kStateAlert ? 2U : 0U;
+        appContext().data.alarmState.write({status_.alarmState, level, false});
     }
 }
 
@@ -347,6 +420,7 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
  */
 void FenceModule::update(uint32_t nowMs) noexcept
 {
+#if RTK_GNSS_ENABLED
     const auto fix = appContext().data.gnssFix.read().fix;
     nowMs = rtos::nowMs();
     const uint32_t age = nowMs - fix.updateMs;
@@ -360,7 +434,8 @@ void FenceModule::update(uint32_t nowMs) noexcept
     const bool fresh = fix.valid && age <= kFixExpiryMs;
     const bool newFix = fix.updateMs != fixMs_;
     const bool changedValidity = fresh == (status_.alarmState == proto::alarm::kStateNoFix);
-    const bool refreshAlarm = status_.alarmSlot != kNoSlot && nowMs - alarmStartMs_ >= 30000U;
+    const bool refreshAlarm = status_.alarmSlot != kNoSlot &&
+                              (!alarmPlaying_ || nowMs - alarmStartMs_ >= kAlarmRefreshMs);
     if (!newFix && !dirty_ && !changedValidity && !refreshAlarm) {
         return;
     }
@@ -383,6 +458,9 @@ void FenceModule::update(uint32_t nowMs) noexcept
     }
     fixMs_ = fix.updateMs;
     publish(valid, nowMs);
+#else
+    publish(false, nowMs);
+#endif
 }
 
 void FenceModule::poll(uint32_t nowMs) noexcept

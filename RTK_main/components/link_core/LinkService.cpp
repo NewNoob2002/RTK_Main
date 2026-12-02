@@ -271,6 +271,13 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
 
 bool LinkService::paused(SessionHandle handle) const noexcept
 {
+    // 围栏写的延迟回调借用当前帧。其他延迟服务可继续接收。
+    for (const auto &entry : deferred_) {
+        if (entry.active && entry.handle == handle &&
+            (entry.msgId == 0x61U || entry.msgId == 0x62U)) {
+            return true;
+        }
+    }
     for (const auto &slot : slots_) {
         if (slot.inUse && (slot.handle == handle)) {
             return slot.pending;
@@ -294,7 +301,7 @@ size_t LinkService::onData(SessionHandle handle, std::span<const uint8_t> data,
     if (slot == nullptr) {
         return data.size(); // 未知/已断开的尾部按契约丢弃
     }
-    if (slot->pending) {
+    if (paused(handle)) {
         return 0;
     }
     static_assert(kMaxSessions == 2);
@@ -332,6 +339,9 @@ size_t LinkService::onData(SessionHandle handle, std::span<const uint8_t> data,
             }
             if (!slot->inUse) {
                 return data.size();
+            }
+            if (paused(handle)) {
+                return consumed;
             }
             // HELLO 可将本会话变成报警器；接下来的帧使用短容量。
             buffer = sessionBuffer();

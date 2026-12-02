@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 
 #include "cli/Console.hpp"
+#include "core/Reply.hpp"
 #include "fw/Result.hpp"
 #include "modules/fence/FenceStore.hpp"
 #include "proto/Frame.hpp"
@@ -26,7 +27,7 @@ struct Status {
 
 class FenceModule {
 public:
-    /** @brief 打开围栏 NVS 并加载短索引。 @retval 模块启动结果；NVS 故障保留诊断。 */
+    /** @brief 从 cfg NVS 加载围栏短索引。 @retval 模块启动结果；NVS 故障保留诊断。 */
     [[nodiscard]] fw::Result init() noexcept;
     /** @brief 绑定当前 kLink 任务。 @retval 模块启动结果。 */
     [[nodiscard]] fw::Result start() noexcept;
@@ -55,8 +56,9 @@ public:
     {
         return workspace_;
     }
-    /** @brief 处理 Nav 围栏命令。 @param frame: 请求。 @param payload: 应答载荷。 @retval 载荷长度。 @note 仅 kLink。 */
-    [[nodiscard]] size_t nav(const proto::FrameView &frame, std::span<uint8_t> payload) noexcept;
+    /** @brief 处理 Nav 围栏命令。 @param frame: 请求。 @param payload: 应答载荷。 @param deferred: SET 延迟回复。 @retval 载荷长度。 @note 仅 kLink。 */
+    [[nodiscard]] size_t nav(const proto::FrameView &frame, std::span<uint8_t> payload,
+                             core::DeferredHook &deferred) noexcept;
 
 private:
     struct Request {
@@ -79,6 +81,9 @@ private:
     /** @brief 选出优先报警并发布结果。 @param valid: 定位是否有效。 @param nowMs: 开机毫秒。 @note 仅 kLink。 */
     void publish(bool valid, uint32_t nowMs) noexcept;
 
+    /** @brief 执行延迟 Nav 写并组帧。 @param reply: 回复输出。 @note 仅 kLink 的延迟回复轮询。 */
+    void finishNavWrite(core::Reply &reply) noexcept;
+
     std::array<uint8_t, proto::kMaxFrame> workspace_{};
     fence::FenceStore store_{};
     std::atomic<TaskHandle_t> owner_{};
@@ -97,7 +102,9 @@ private:
     uint8_t nextSlot_{};
     bool dirty_{};
     fence::TimeBase time_{};
-    uint32_t nvs_{};
+    std::span<const uint8_t> navWritePayload_{};
+    uint16_t navWriteId_{};
+    bool alarmPlaying_{};
 };
 
 /** @brief 提供围栏控制台命令。 @retval 静态表，启动期调用。 */

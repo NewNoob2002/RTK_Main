@@ -137,6 +137,7 @@ std::string_view cstrView(std::span<const char> buf) noexcept
     return std::string_view{buf.data(), len};
 }
 
+#if RTK_GNSS_ENABLED
 /**
  * @brief 复制短字符串到定长 char 数组并保证 NUL 结尾
  * @param src: 源文本视图
@@ -155,7 +156,6 @@ void copyBounded(std::string_view src, std::span<char> dst) noexcept
     dst[n] = '\0';
 }
 
-#if RTK_GNSS_ENABLED
 /**
  * @brief 采样网页所需的定位质量、卫星数和毫米精度。
  * @param position: GNSS 定位和精度快照。
@@ -1006,6 +1006,7 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
 
 void WebModule::pollTelemetryPush() noexcept
 {
+#if RTK_GNSS_ENABLED
     const size_t free = rt_->txMailbox.freeSlots();
     if (free <= kTxReservedCtrlSlots) {
         return;
@@ -1066,6 +1067,7 @@ void WebModule::pollTelemetryPush() noexcept
     };
     sendFrame(kSats, ctx().data.gnssSats, web_cfg::buildSatsFrame);
     sendFrame(kPos, ctx().data.gnssFix, web_cfg::buildPosFrame);
+#endif
 }
 
 bool WebModule::pollIdleExit(uint32_t nowMs) noexcept
