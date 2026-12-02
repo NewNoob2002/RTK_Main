@@ -53,6 +53,7 @@
 | TXQ WS 发送邮箱 | `kTxMailboxCap` 4→8（+4,144 B，仅 Wi-Fi 模式）。HIL 2026-12-02：压力用例 sats/pos 53～55→57～58 帧/分，heap min 54.8 KB PASS（`docs/reports/FLASH1-size-opt.md` 追加节） |
 | N3b 服务器 warning 报警 | MQTT 旧版 `warning` "1" → 指示器 `server-warning`（LED/马达/蜂鸣 500/500，优先级 4：高于精度/低电、低于围栏），重复 "1" 刷新，10 min 安全超时；"2"、MQTT 停用/断开、关机停止，断线期间的 "1" 不补播；`warn_status` 仍只反映本地。HIL 通过 2026-12-02（`docs/reports/N3b-server-warning.md`） | 0021 | 合入 `30b3c2b` |
 | WV2 | 网页 V2：TypeScript + Vite 重写（`main/web/app`，构建产物 `main/web/ui` 入库，固件仍由 `pack.py` 打包，gzip 硬上限 65,536 B，现 63,115 B）；侧栏分 Monitor/Configure/System 共 13 页、手机底栏；浅/深/跟随系统主题、中英文；Satellites（天空图、C/N₀）与 Position 页经新增 `tele.on/off` + `sats`/`pos` 帧（`ws-protocol.md` §8，2026-12-01 签字）；Correction 页 `status.corr`；修复 WS 被 httpd LRU 淘汰、连接看门狗；Vitest/Playwright 门禁 + `web_mock.py --scenario`。HIL-1（V1/V2 性能堆对比、OTA 防护）与 HIL-2（遥测 1 Hz、20 页巡检、task.link 余 656 B、最低堆 67,284 B）通过（报告 `docs/reports/WV2-HIL-1-smoke.md`、`WV2-HIL-2-telemetry.md`） | 0017 §8、0024 | 合入 `a9992fc` |
+| F1 + F1b + F2 + G7b | 本地电子围栏 10×40 点存储/判定/蓝牙 0x60/0x61/0x62 与度分导入兼容（F1/F1b）、Wi-Fi 模式 MQTT 全模式运行与网页 `status.mqtt` 卡片（F2）、`-Os` 下 `substr` 引出 `functexcept.o` 修复（`fix/g7b-substr` G7b PASS）、蓝牙堆回收 +4.3 KB 与 Wi-Fi `kLink` 栈加固（496→1,312 B）。2026-12-02 整机 HIL 通过 Wi-Fi OTA、F2 全 6 项（含 Wi-Fi `warning="1"/"2"` 报警）及室外码 1/2/4 打点/进出围栏报警（报告 `docs/reports/F1F2-HIL.md`、`WP-FENCE-F1.md`、`WP-FENCE-F1b.md`、`F2-mqtt-wifi.md`） | 0026 | 合入 `95993ff` |
 
 ## 2. 进行中与未开始
 
@@ -63,7 +64,7 @@
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
 | 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）；F2（Wi-Fi 模式 MQTT + 网页状态）与 WP-FENCE F1/F1b 在 `hil/f1f2` 待收口；N3c（蓝牙 0x33 接通 `mqtt.*`）待立卡 |
-| `hil/f1f2` 收口待办（明日分派） | 分支 `hil/f1f2`（`d496c35` + 本地堆/栈修复）已合入 F1+F1b、F2 与 `fix/g7b-substr`，F2 全部 6 项台架 HIL、Wi-Fi `kLink` 栈加固（496→1,312 B）及室外码 1/2/4 打点/进出围栏报警均通过（见 `hil/f1f2` 的 `docs/reports/F1F2-HIL.md`）。合入 `main` 前待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
+| F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
 | WP-FENCE-SRV 与下一阶段 | 按 `docs/tasks/WP-FENCE-SRV.md` 推进：**S0 规范 v1**（分支 `feat/s0-mqtt-spec-v1`，起草中，另需 VPS 实测 EC600U MQTT 下行上限）→ **JSON1**（`web_proto` 零分配 JSON 解析器）→ **F3**（网页精简 + 围栏页 + 档案编辑 + `time.sync`）& **S1**（VPS 测试服务器 + 模拟器 + 一致性测试）→ **F4**（设备端 MQTT `fence.*`/`alarm.*`）→ **S2/S3**（联调与交接）。 |
 | Req-014 / Req-015（TLS + CA 更新，明日分派） | 当前仅 MQTT 走 EC600U TLS 1.2 且 CA 经 `CONFIG_RTK_MQTT_CA_PEM` 编译期写死。待规划：① NTRIP over TLS（`QSSLOPEN` + `ntrip.tls`）；② 运行期 CA 信任库上传/更新（优先 Wi-Fi 网页，按需补蓝牙/MQTT 通道，满足 Req-015）；③ 实测并文档化 EC600U 密码套件；④ 配合 N3c 在 Nav 增加 TLS 开关（`APP-07`）与失败原因展示（`APP-09`）。 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
@@ -89,12 +90,10 @@
 ## 4. 未合入分支
 
 - **活跃未合入**：
-  - `hil/f1f2`（`d496c35`）：F1 + F1b + F2 + `fix/g7b-substr` 集成与 HIL 分支，待收口堆/栈告警后合入 `main`。
-  - `feat/wp-fence`（`3193038`）、`feat/f2-mqtt-wifi`（`869c7f8`）、`fix/g7b-substr`（`844b0d2`）：已合入 `hil/f1f2`，待整体进 `main` 后清理。
-  - `feat/s0-mqtt-spec-v1`：WP-FENCE-SRV S0 规范 v1（协议、JSON Schema、测试向量与自检脚本），起草中。
+  - `feat/s0-mqtt-spec-v1`（`e24a9ef`）：WP-FENCE-SRV S0 规范 v1（协议、JSON Schema、测试向量与自检脚本），Neon 复审通过，待审批冻结。
 - **历史存档分支**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
   - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
   - `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
-- **已合入 `main` 待清理的旧特性分支/工作树**：`feat/flash-opt`、`feat/ind1-indicators`、`feat/n2i-nav-sub`、`feat/n3a-mqtt`、`feat/n3b-warning`、`feat/web-txq`（代码均已在 `main`，可按需清理工作树与本地分支）。
+- **已合入 `main` 待清理的旧特性分支/工作树**：`hil/f1f2`、`feat/wp-fence`、`feat/f2-mqtt-wifi`、`fix/g7b-substr`、`feat/flash-opt`、`feat/ind1-indicators`、`feat/n2i-nav-sub`、`feat/n3a-mqtt`、`feat/n3b-warning`、`feat/web-txq`（代码均已在 `main`，可按需清理工作树与本地分支）。
