@@ -115,12 +115,14 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=esp_restart,--wrap=esp_panic_handler")
 
 # 全局 -Os（sdkconfig.defaults FLASH1）；实时数据路径恢复 -O2：GNSS 帧收发、RTCM 转发、
-# 蓝牙 SPP 数据转发、Web 推送/发送。其余单元按体积优化。
+# 蓝牙 SPP 数据转发、Web 推送/发送；OLED 渲染链在 -Os 下内联减少、调用栈加深约 200 B
+# （task.oled 3072 B 栈 HWM 480→272 B，2026-12-02 实测），一并保持 -O2。其余单元按体积优化。
 set_source_files_properties(
     modules/gnss/GnssModule.cpp modules/gnss/GnssModuleFrames.cpp
     modules/rtcm/RtcmForwarder.cpp modules/rtcm/RtcmModule.cpp
     modules/bt_link/BtLinkGnss.cpp modules/bt_link/BtLinkSessions.cpp modules/bt_link/BtLinkModule.cpp
     modules/web/WebModule.cpp modules/web/WebServer.cpp
+    modules/oled/OledModule.cpp modules/oled/OledRender.cpp
     PROPERTIES COMPILE_OPTIONS "-O2")
 
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/strict_warnings.cmake)
