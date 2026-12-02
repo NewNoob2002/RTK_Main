@@ -75,6 +75,7 @@
   - RAM 环形缓冲，16 条，每条 ≤ 16 B：`{t u32, src u8, op u8, slot u8, code u8, ver u32}`。
   - 时间来源按 ADR-0026 §4 选取，记录里带 `ts_src`：
     - `kGnss`：GNSS UTC；
+    - `kServer`：MQTT 请求包装的可选 `ts`，本卡只实现 `TimeBase::setServerEpoch(epochMs)` 接口和主机测试，MQTT 在 F4 接入；
     - `kHost`：浏览器同步时间，本卡只实现 `TimeBase::setHostEpoch(epochMs)` 接口和主机测试，WS `time.sync` 在 F3 接入；
     - `kCell`：4G 网络时间，枚举值预留，不实现；
     - `kUptime`：开机毫秒数。
@@ -133,7 +134,7 @@
   - “写槽后、写 meta 前掉电”恢复后 `set_ver` 单调不回退；
   - 改动记录环形覆盖；
   - `profile` 读写与 `ifRev` 冲突；
-  - `TimeBase` 来源优先级（GNSS > host > uptime）与重启失效。
+  - `TimeBase` 来源优先级（GNSS > server > host > uptime，高优先级覆盖低优先级、低优先级不覆盖高优先级）与重启失效。
 - **FenceGeo**：
   - 凸、凹、自交多边形；
   - 点在边上或顶点上的行为确定；
