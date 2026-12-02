@@ -18,7 +18,9 @@ inline constexpr uint8_t kSyncB = 0x44;
 inline constexpr uint8_t kSyncC = 0x18;
 inline constexpr size_t kHeaderLen = 20;
 inline constexpr size_t kCrcLen = 4;
-inline constexpr size_t kMaxPayload = 256;
+inline constexpr size_t kMaxPayload = 1024;
+inline constexpr size_t kShortPayload = 256;
+inline constexpr size_t kShortFrame = kHeaderLen + kShortPayload + kCrcLen;
 inline constexpr size_t kMaxFrame = kHeaderLen + kMaxPayload + kCrcLen;
 
 // 头部字段偏移
@@ -113,15 +115,16 @@ enum class ParseResult : uint8_t {
  *           回到寻找 0xAA（不回扫已收字节）。
  *         - 一帧收完：CRC 正确返回 kFrame 并填 frame；否则 kCrcError，crcErrors()+1。两者都回到寻找 0xAA。
  */
-class FrameParser {
+class FrameParserState {
 public:
-    constexpr FrameParser() noexcept = default;
+    constexpr FrameParserState() noexcept = default;
 
     /** @brief 丢弃半帧状态，保留错误计数；无阻塞、ISR 安全。 */
     void reset() noexcept;
 
     /**
      * @brief  喂入一个线路字节，凑满一帧时返回 kFrame 并填充 frame
+     * @param  buffer: 会话外供缓冲，半帧期间地址不变
      * @param  byte:  新收到的线路字节
      * @param[out] frame: 返回 kFrame 时填充；其他返回值不改动
      * @retval ParseResult::kNone        需要更多字节
@@ -130,7 +133,8 @@ public:
      * @retval ParseResult::kLengthError 头长字节 != 0x14 或 payload 长度超限，已丢弃
      * @note   返回 kFrame 时 frame.payload 指向解析器内部缓冲，有效期到下次 feed；无阻塞、ISR 安全
      */
-    [[nodiscard]] ParseResult feed(uint8_t byte, FrameView &frame) noexcept;
+    [[nodiscard]] ParseResult feed(std::span<uint8_t> buffer, uint8_t byte,
+                                   FrameView &frame) noexcept;
 
     /**
      * @brief  读取累计 CRC 错误帧数
@@ -150,7 +154,37 @@ public:
     }
 
 private:
-    dev_proto_parser_t parser_{}; // 全零即初始状态（C 头文件契约）
+    dev_proto_parse_state_t parser_{};
+};
+
+/** 拥有全长缓冲的独立解析器；用法同 FrameParserState，单一任务串行调用。 */
+class FrameParser {
+public:
+    /** @brief 消费一个字节。 @param byte: 线路字节。 @param frame: 成功时写帧视图。 @retval 解析结果。 */
+    [[nodiscard]] ParseResult feed(uint8_t byte, FrameView &frame) noexcept
+    {
+        return state_.feed(buffer_, byte, frame);
+    }
+
+    /** @brief 丢弃半帧，保留错误计数。 */
+    void reset() noexcept
+    {
+        state_.reset();
+    }
+    /** @brief 取得累计 CRC 错误。 @retval 错误数。 */
+    [[nodiscard]] uint32_t crcErrors() const noexcept
+    {
+        return state_.crcErrors();
+    }
+    /** @brief 取得累计长度错误。 @retval 错误数。 */
+    [[nodiscard]] uint32_t lengthErrors() const noexcept
+    {
+        return state_.lengthErrors();
+    }
+
+private:
+    FrameParserState state_{};
+    std::array<uint8_t, kMaxFrame> buffer_{};
 };
 
 // C++ 常量必须与 C 宏一致（两端共用同一线路格式）。

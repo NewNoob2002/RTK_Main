@@ -46,6 +46,9 @@ struct ModuleTestAccess;
 /** 链路模块（kLink 执行器）：SPP 事件、分流器、路由与统计的唯一所有者；仅链路任务使用。 */
 class BtLinkModule final {
 public:
+    /** @brief 写围栏报警状态并更新应用快照。 @param state: 0x40 状态。 @note 仅 kLink。 */
+    void setFenceState(uint8_t state) noexcept;
+
     constexpr BtLinkModule() noexcept = default;
     /**
      * @brief 记录所属上下文，不初始化硬件或 RTOS
@@ -634,8 +637,9 @@ private:
     uint32_t base_rtcm_frames_base_ = 0U;
     uint32_t base_rtcm_bytes_base_ = 0U;
     uint32_t base_rtcm_ring_drop_base_ = 0U;
-    // kLink 同步组装 0x0A 与基站 RTCM，SPP 提交返回前已复制整帧。
+#if !defined(ESP_PLATFORM)
     std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> tx_frame_scratch_{};
+#endif
 #endif
 };
 /**

@@ -599,3 +599,22 @@ target_include_directories(indicator_engine_check PRIVATE
 target_compile_options(indicator_engine_check PRIVATE -fno-exceptions -fno-rtti
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
 add_test(NAME indicator_engine_check COMMAND indicator_engine_check)
+
+add_executable(fence_check FenceCheck.cpp
+    ${PROJ_ROOT}/main/data/AppData.cpp
+    ${PROJ_ROOT}/main/data/GnssOutput.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceWire.cpp
+    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+target_include_directories(fence_check BEFORE PRIVATE shim web_shim)
+target_include_directories(fence_check PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/link_core/private_include
+    ${PROJ_ROOT}/components/cli/include ${PROJ_ROOT}/components/gnss/include
+    ${PROJ_ROOT}/components/rtos/include ${PROJ_ROOT}/components/spp_server/include
+    ${PROJ_ROOT}/components/nvs_store/include)
+target_compile_definitions(fence_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1)
+target_compile_options(fence_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(fence_check PRIVATE main_pure main_nvs_shim main_rtos gnss)
+add_test(NAME fence_check COMMAND fence_check)

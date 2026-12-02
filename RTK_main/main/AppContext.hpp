@@ -16,6 +16,7 @@
 #include "modules/gnss/RtcmPipe.hpp"
 #endif
 #include "module_list.inc"
+#include "modules/fence/FenceModule.hpp"
 #include "rtos/BootAlloc.hpp"
 #include "settings/Service.hpp"
 
@@ -125,6 +126,7 @@ struct AppContext {
      */
     void boot() noexcept;
     data::DataCenter data{};
+    FenceModule fence{}; // 与 StorageModule 共用 kLink 的生命周期及轮询。
 // X-macro 生成异构成员声明（全零默认初值落 .bss），constexpr 函数不能替代。
 #define MODULE_DEF(type, member, name, kind, executor, period, enable) type member{};
 #include "module_list.inc"

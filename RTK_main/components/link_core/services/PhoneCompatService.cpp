@@ -428,7 +428,7 @@ DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t
 [[gnu::noinline]] DispatchResult replySmallGsv(const PhoneCompatOps &ops,
                                                const proto::FrameView &frame, Reply &reply) noexcept
 {
-    std::array<uint8_t, proto::kMaxPayload> buf{};
+    std::array<uint8_t, proto::kShortPayload> buf{};
     const size_t len = ops.readLatestGsv(ops.ctx, buf);
     if ((len == 0U) || (len > buf.size())) {
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
@@ -871,6 +871,28 @@ DispatchResult handlePppOrThingsboard(void *self, const proto::FrameView &frame,
     return handleSurveyPpp(service, frame, reply);
 }
 
+/** @brief 同步组装 0x60/61/62 Nav 应答，长帧复用 0x0A 工作区。
+ * @param frame: 请求。 @param reply: 普通应答。 @retval 路由结果。 @note 仅 kLink。 */
+DispatchResult replyFence(const proto::FrameView &frame, Reply &reply) noexcept
+{
+    auto &nav = navGsvReply();
+    const auto wire = nav.active ? nav.buffer : std::span{reply.buf}.subspan(0U);
+    const auto payload =
+        wire.subspan(proto::kHeaderLen, wire.size() - proto::kHeaderLen - proto::kCrcLen);
+    const size_t len = nav.fence(nav.fenceContext, frame, payload, reply.deferred);
+    if (reply.deferred.poll != nullptr) {
+        return DispatchResult::kDeferred;
+    }
+    if (len == 0U || len > payload.size()) {
+        return build(frame, proto::responseType(frame.type), kFail, reply);
+    }
+    size_t &length = nav.active ? nav.length : reply.len;
+    const auto status =
+        proto::buildFrame(wire, frame.msgId, proto::sender::kDevice,
+                          proto::responseType(frame.type), payload.first(len), length);
+    return fw::isOk(status) ? DispatchResult::kReply : DispatchResult::kNoReply;
+}
+
 /**
  * @brief 0x60 Nav 电子围栏列表占位（query 1 B：[0]=0）。
  * @param frame: 请求帧。
@@ -885,6 +907,9 @@ DispatchResult handleFenceList(void *, const proto::FrameView &frame, uint32_t,
     }
     if (frame.type != proto::msg_type::kQuery) {
         return DispatchResult::kDenied;
+    }
+    if (navGsvReply().fence != nullptr) {
+        return replyFence(frame, reply);
     }
     const std::array<uint8_t, kFenceListReplyLen> payload{0U};
     return build(frame, proto::msg_type::kQueryRes, payload, reply);
@@ -901,6 +926,10 @@ DispatchResult handleFenceUnsupported(void *, const proto::FrameView &frame, uin
 {
     if (appKindFromSender(frame.sender) != AppKind::kNav) {
         return DispatchResult::kNoReply;
+    }
+    if (navGsvReply().fence != nullptr &&
+        (frame.type == proto::msg_type::kQuery || frame.type == proto::msg_type::kSet)) {
+        return replyFence(frame, reply);
     }
     if (frame.type == proto::msg_type::kQuery) {
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);

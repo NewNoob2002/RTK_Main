@@ -48,7 +48,7 @@ constexpr std::array<MsgSpec, kGnssMsgCount> kMsgSpecs = {{
  *  @param[out] reply 复用缓冲；成功时写 buf/len，失败时 len 置 0。
  *  @param msgId 请求的 msg_id。
  *  @param resType 应答帧的 type 字节。
- *  @param payload 应答负载（0..proto::kMaxPayload 字节）。
+ *  @param payload 应答负载（0..proto::kShortPayload 字节）。
  *  @retval DispatchResult::kReply 已组帧。
  *  @retval DispatchResult::kNoReply 负载超过 kMaxPayload 或编码失败。
  *  @note 不分配、不加锁；非 ISR 上下文调用。 */
@@ -70,7 +70,7 @@ inline DispatchResult replyBuildType(Reply &reply, uint16_t msgId, uint8_t resTy
  *  @param[out] reply 复用缓冲；成功时写 buf/len，失败时 len 置 0。
  *  @param msgId 请求的 msg_id。
  *  @param reqType 请求的 type。
- *  @param payload 应答负载（0..proto::kMaxPayload 字节）。
+ *  @param payload 应答负载（0..proto::kShortPayload 字节）。
  *  @retval DispatchResult::kReply 已组帧。
  *  @retval DispatchResult::kNoReply 负载超过 kMaxPayload 或编码失败。
  *  @note 不分配、不加锁；非 ISR 上下文调用。 */
@@ -259,7 +259,7 @@ DispatchResult GnssService::handleFrame(const proto::FrameView &frame, Reply &re
         return replyResult(reply, frame.msgId, frame.type, kResultFail);
     }
 
-    std::array<uint8_t, proto::kMaxPayload> buf{};
+    std::array<uint8_t, proto::kShortPayload> buf{};
     const GnssQueryResult q = query_fn_(query_ctx_, frame.msgId, buf);
     if (q.oversize) {
         ++query_oversize_;

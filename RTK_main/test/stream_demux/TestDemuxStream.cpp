@@ -515,7 +515,7 @@ static void testScenarioBluetoothProductAndRtcm3()
         &demux::rtcm3::kDecoder,
     };
     using BtStaticDemux = demux::StaticDemux<proto::demux_frame::kDecoder, demux::rtcm3::kDecoder>;
-    static_assert(BtStaticDemux::kBufSize == demux::rtcm3::kMaxFrame);
+    static_assert(BtStaticDemux::kBufSize == proto::kMaxFrame);
     static_assert(BtStaticDemux::indexOf<proto::demux_frame::kDecoder>() == 0U);
     static_assert(BtStaticDemux::indexOf<demux::rtcm3::kDecoder>() == 1U);
 

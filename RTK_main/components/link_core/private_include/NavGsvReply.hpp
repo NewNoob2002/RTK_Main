@@ -1,10 +1,12 @@
-// 0x0A Nav GSV 长应答的私有装配，供 LinkService 与手机路由共享。
+// 0x0A/0x61 Nav 长应答的私有装配，供 LinkService 与手机路由共享。
 // 启动期装配一次，运行时仅由同一个链路任务访问，非 ISR。
 #pragma once
 
 #include <span>
 
+#include "core/Reply.hpp"
 #include "core/Transport.hpp"
+#include "proto/Frame.hpp"
 
 namespace core {
 
@@ -15,9 +17,12 @@ struct NavGsvReply {
 
     std::span<uint8_t> buffer{};
     Reserve reserve = nullptr;
-    // 只在路由同步处理当前 0x0A 时借出 buffer。
+    // 只在路由同步处理当前 Nav 长应答 时借出 buffer。
     bool active = false;
     size_t length = 0U;
+    void *fenceContext = nullptr;
+    size_t (*fence)(void *, const proto::FrameView &, std::span<uint8_t>,
+                    DeferredHook &) noexcept = nullptr;
 };
 
 /**
