@@ -54,7 +54,8 @@
 | N3b 服务器 warning 报警 | MQTT 旧版 `warning` "1" → 指示器 `server-warning`（LED/马达/蜂鸣 500/500，优先级 4：高于精度/低电、低于围栏），重复 "1" 刷新，10 min 安全超时；"2"、MQTT 停用/断开、关机停止，断线期间的 "1" 不补播；`warn_status` 仍只反映本地。HIL 通过 2026-12-02（`docs/reports/N3b-server-warning.md`） | 0021 | 合入 `30b3c2b` |
 | WV2 | 网页 V2：TypeScript + Vite 重写（`main/web/app`，构建产物 `main/web/ui` 入库，固件仍由 `pack.py` 打包，gzip 硬上限 65,536 B，现 63,115 B）；侧栏分 Monitor/Configure/System 共 13 页、手机底栏；浅/深/跟随系统主题、中英文；Satellites（天空图、C/N₀）与 Position 页经新增 `tele.on/off` + `sats`/`pos` 帧（`ws-protocol.md` §8，2026-12-01 签字）；Correction 页 `status.corr`；修复 WS 被 httpd LRU 淘汰、连接看门狗；Vitest/Playwright 门禁 + `web_mock.py --scenario`。HIL-1（V1/V2 性能堆对比、OTA 防护）与 HIL-2（遥测 1 Hz、20 页巡检、task.link 余 656 B、最低堆 67,284 B）通过（报告 `docs/reports/WV2-HIL-1-smoke.md`、`WV2-HIL-2-telemetry.md`） | 0017 §8、0024 | 合入 `a9992fc` |
 | F1 + F1b + F2 + G7b | 本地电子围栏 10×40 点存储/判定/蓝牙 0x60/0x61/0x62 与度分导入兼容（F1/F1b）、Wi-Fi 模式 MQTT 全模式运行与网页 `status.mqtt` 卡片（F2）、`-Os` 下 `substr` 引出 `functexcept.o` 修复（`fix/g7b-substr` G7b PASS）、蓝牙堆回收 +4.3 KB 与 Wi-Fi `kLink` 栈加固（496→1,312 B）。2026-12-02 整机 HIL 通过 Wi-Fi OTA、F2 全 6 项（含 Wi-Fi `warning="1"/"2"` 报警）及室外码 1/2/4 打点/进出围栏报警（报告 `docs/reports/F1F2-HIL.md`、`WP-FENCE-F1.md`、`WP-FENCE-F1b.md`、`F2-mqtt-wifi.md`） | 0026 | 合入 `95993ff` |
-| WP-FENCE-SRV S0 | MQTT 围栏通信协议 v1.0 正式规范（`docs/protocol/mqtt_fence_protocol.md`）、3 个 Draft-07 Schema（`docs/protocol/mqtt/schema/*.json`）、12 操作 37 向量 + 18 消息向量 + 9 二进制记录向量（`docs/protocol/mqtt/vectors/*.json`）与自检脚本（`tools/mqtt_spec_check/check_spec.py`）；经 Codex（`gpt-6.2-sol`）与 Architect 交叉审批修订并冻结纳入 `docs/frozen.sha256`（报告 `docs/reports/WP-FENCE-SRV-S0.md`） | 0026 | 已冻结并合入 `main` |
+| WP-FENCE-SRV S0 | MQTT 围栏通信协议 v1.0 正式规范（`docs/protocol/mqtt_fence_protocol.md`）、3 个 Draft-07 Schema（`docs/protocol/mqtt/schema/*.json`）、12 操作 37 向量 + 18 消息向量 + 9 二进制记录向量（`docs/protocol/mqtt/vectors/*.json`）与自检脚本（`tools/mqtt_spec_check/check_spec.py`）；经 Codex（`gpt-6.2-sol`）与 Architect 交叉审批修订并冻结纳入 `docs/frozen.sha256`（报告 `docs/reports/WP-FENCE-SRV-S0.md`） | 0026 | 合入 `51a9e49` |
+| WP-FENCE-SRV S1 | `server/fence-test/`：TS 协议库（直载 S0 Schema）、S0 设备模拟器、双向一致性工具（测服 12/12、测设备 31/31）、`fence-svc`（REST/WS/SQLite/MQTT/单账户认证与打码）、Vite+Leaflet 前端（Playwright E2E 13/13）与 Docker+Caddy 自签 HTTPS 部署；2026-12-03 已部署至 VPS `https://34.150.68.236` 并通过真实 mosquitto TLS 1.2 + 真机 `1826M0056`（legacy-n3a）+ S0 模拟器 CRUD/WSS 闭环冒烟，容器内存 ~48 MiB（报告 `docs/reports/WP-FENCE-SRV-S1.md`） | 0026 | 合入 `27a7852` |
 
 ## 2. 进行中与未开始
 
@@ -66,7 +67,7 @@
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
 | 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）→ F2 Wi-Fi 模式 MQTT（`95993ff`）；N3c（蓝牙 0x33 接通 `mqtt.*`）待立卡 |
 | F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
-| WP-FENCE-SRV 与下一阶段 | 按 `docs/tasks/WP-FENCE-SRV.md` 推进：**S0 规范 v1**（**已冻结并合入 `main`**）→ **JSON1**（`web_proto` 零分配 JSON 解析器，进行中）& **S1**（VPS 测试服务器 + 模拟器 + 一致性测试，进行中）→ **F3**（网页精简 + 围栏页 + 档案编辑 + `time.sync`）→ **F4**（设备端 MQTT `fence.*`/`alarm.*`）→ **S2/S3**（联调与交接）。 |
+| WP-FENCE-SRV 与下一阶段 | 按 `docs/tasks/WP-FENCE-SRV.md` 推进：**S0 规范 v1**（已冻结合入 `51a9e49`）& **S1 测试服务器**（已合入 `27a7852` 并部署 VPS `https://34.150.68.236`）→ **JSON1**（`feat/json1-parser` `3f7e8e6`，离线全门禁 33/33 + G7b PASS，待上板 HIL 复测栈水位后合入 `main`）→ **F3**（网页精简 + 围栏页 + 档案编辑 + `time.sync`）& **F4**（设备端 MQTT `fence.*`/`alarm.*`）→ **S2/S3**（真机联调与交接）。 |
 | Req-014 / Req-015（TLS + CA 更新，明日分派） | 当前仅 MQTT 走 EC600U TLS 1.2 且 CA 经 `CONFIG_RTK_MQTT_CA_PEM` 编译期写死。待规划：① NTRIP over TLS（`QSSLOPEN` + `ntrip.tls`）；② 运行期 CA 信任库上传/更新（优先 Wi-Fi 网页，按需补蓝牙/MQTT 通道，满足 Req-015）；③ 实测并文档化 EC600U 密码套件；④ 配合 N3c 在 Nav 增加 TLS 开关（`APP-07`）与失败原因展示（`APP-09`）。 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
@@ -91,8 +92,7 @@
 ## 4. 未合入分支
 
 - **活跃未合入**：
-  - `feat/json1-parser`：JSON1 `web_proto` 零分配 JSON 解析器（启动中）。
-  - `feat/s1-fence-server`：WP-FENCE-SRV S1 测试服务器 + 前端 + 模拟器 + 一致性测试（启动中）。
+  - `feat/json1-parser`（`3f7e8e6`）：JSON1 `web_proto` 零分配 JSON 解析器，33/33 主机门禁 + G7b PASS，待 HIL 栈水位复测后合入。
 - **历史存档分支**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。

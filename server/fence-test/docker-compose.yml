@@ -17,6 +17,8 @@ services:
       DB_PATH: /data/fence.sqlite
     volumes:
       - fence-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     expose:
       - "8080"
     networks: [internal]

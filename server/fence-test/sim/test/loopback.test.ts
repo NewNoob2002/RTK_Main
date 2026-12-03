@@ -232,3 +232,33 @@ describe("离线排队 TTL", () => {
     expect(q.list("T1").map((i) => i.status)).toEqual(["expired", "discarded"]);
   });
 });
+
+describe("S0 §2.3 兼容旧版 N3a dev.caps", () => {
+  it("旧版 N3a 设备缺少 ops/limits/fw 时仍可对账 dev.status 且不发 fence.list", async () => {
+    const l = makeLoop();
+    const orig = l.dev.receive.bind(l.dev);
+    l.dev.receive = (raw: string) => {
+      const parsed = JSON.parse(raw) as { id: number; op: string };
+      if (parsed.op === "dev.caps") {
+        l.session.handleResponse(
+          JSON.stringify({
+            v: 1,
+            id: parsed.id,
+            code: 0,
+            msg: "ok",
+            data: { slots: 0, max_points: 0, types: 0, sounds: 0, proto: [1] },
+          }),
+        );
+        return;
+      }
+      orig(raw);
+    };
+    const r = await reconcile(l.client, { now: () => l.clock.now() });
+    expect(r.ok).toBe(true);
+    expect(r.baseline?.caps.fw).toBe("legacy-n3a");
+    expect(r.baseline?.caps.limits.slots).toBe(0);
+    expect(l.client.supports("dev.status")).toBe(true);
+    expect(l.client.supports("fence.list")).toBe(false);
+    expect(l.trace.some((t) => t.dir === "tx" && t.op === "fence.list")).toBe(false);
+  });
+});

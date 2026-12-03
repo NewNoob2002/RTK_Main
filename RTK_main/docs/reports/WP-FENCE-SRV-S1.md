@@ -51,14 +51,27 @@
 4. **前端无限重渲染**：未登录时 `/api/me` 的 401 反复触发 `onUnauthorized`，登录页被不断重建。`web/src/api.ts` 对 `/api/me` 不触发该回调。
 5. 其余：`conformance` 的 W-TXN-COMMIT 需暂存全部占用槽 + 2 个草稿槽（增量=count）；E2E 档案按数组下标访问；`fence.alarm` 判别字段为 `evt`。
 
-## 5. 已知限制与未验证项
+## 5. VPS 部署与真实 Mosquitto / Caddy 冒烟（2026-12-03）
 
-- **Docker / compose 未实际运行**：本机 `docker` 是 podman 仿真且 overlay 存储不可用，无法 build/up。`Dockerfile`、`docker-compose.yml`、`Caddyfile` 仅做了静态检查（compose YAML 可解析、`.env.example` 变量与 `src/config.ts` 对应），**镜像构建、Caddy 自签 HTTPS 与反代 WS 的实际表现未验证**，需在有 Docker 的机器或 VPS 上做一次 `docker compose up --build` 冒烟（也未做 VPS 部署，按任务要求）。
-- **无 Caddy/mosquitto 实测**：集成与 E2E 使用 aedes；未用真实 mosquitto（retained/LWT/QoS1 行为按 MQTT 3.1.1 一致，但未实测）。
-- **OSM 瓦片**：E2E 在线加载 OSM；围栏多边形与交互断言不依赖瓦片是否成功，瓦片内容未作断言。
-- **无真机 HIL**：模拟器按 S0 实现，固件 F4 之后需用 `conformance device` 对真机复测；`conformance device` 默认只读，`--write` 会写空闲槽（结束清理）。
-- **规模**：单进程、单账户、会话仅存内存；`MAX_DEVICES` 默认 1000 仅作保护，未做压测。
-- `server/m1d-hil/` 为工作树中他人的未跟踪目录，与本任务无关，未触碰。
+部署目标：VPS `34.150.68.236`（Ubuntu 24.04，Docker 29.1.3 + Docker Compose v2.40.3，路径 `~/rtk-fence-srv/server/fence-test`）。
+连接真实 mosquitto 2.0.18 TLS 1.2（`mqtts://34.150.68.236:8883`，专用账号 `fence-svc` + S0 §2.2 ACL，通过 `docker-compose.override.yml` 挂载 `/etc/mosquitto/certs/ca.crt` 至 `NODE_EXTRA_CA_CERTS` 验证信任链）。
+
+部署中发现并已修复提交至 `main` 的 3 项实战问题：
+1. `docker-compose.yml` 补充 `extra_hosts: ["host.docker.internal:host-gateway"]`（Linux Docker 宿主机解析）。
+2. `Caddyfile` 补充 `default_sni {$SITE_ADDRESS:localhost}`（解决纯 IP 访问无 TLS SNI 经 Docker NAT 时 `tlsv1 alert internal error`），并将 `X-Forwarded-Host` 由 `{host}` 改为 `{http.request.hostport}`（兼容非 443 端口同源校验）。
+3. `protocol/client.ts` `getCaps()` 兼容 S0 §2.3 旧版 N3a `dev.caps` 回复（实机 `1826M0056` 在线对账触发），并补回归单测（`sim/test/loopback.test.ts`，总单测增至 199 例）。
+
+| 实测项 | 结果 |
+| --- | --- |
+| `docker compose up -d --build`（`node:24-alpine` + `caddy:2-alpine`） | **PASS**（生产镜像 0 vulnerabilities，`fence-svc` healthy，总内存 47.97 MiB：Caddy 11.64 MiB + fence-svc 36.33 MiB） |
+| 公网 HTTPS 访问 `https://34.150.68.236`（`/healthz`、`/`、未登录 `/api/devices` 401） | **PASS**（`/healthz` 返回 `{"ok":true,"mqtt":true}`，`/` 200，未登录 401，安全头 CSP/HSTS/HttpOnly/SameSite=Strict/Secure 全部生效） |
+| 真实 mosquitto TLS 1.2 + 真机 `1826M0056`（N3a/F2 固件）上线对账 | **PASS**（识别为 `fw:"legacy-n3a"`、`slots_total:0`、`sync_state:"synced"`，零报错） |
+| 真实 mosquitto TLS 1.2 + S0 模拟器 `SIMVPS01` + Caddy `wss://34.150.68.236/ws` | **PASS**（同步 10 槽 / 2 个预置围栏；经公网 HTTPS 完成 `PUT`/`PATCH`/`DELETE` 往返闭环，WSS 实时收到 89 条推送；测后已清理临时 `SIMVPS01` 账号与进程） |
+
+### 剩余未验证项
+- **真机 S0/F4 HIL**：当前实机 `1826M0056` 为 N3a/F2 固件（仅基础查询）；待 F4 设备端 MQTT 围栏落地后用 `conformance device` 与 VPS 联合验收（S2）。
+- **公网口令提醒**：当前按用户 2026-12-02 决定使用 `admin`/`admin`，可通过编辑 VPS `~/rtk-fence-srv/server/fence-test/.env` 的 `ADMIN_PASSWORD` 后 `docker compose up -d` 随时修改。
+- **规模**：单进程、单账户、会话存内存；`MAX_DEVICES` 默认 1000，未做压测。
 
 ## 6. 复现命令
 

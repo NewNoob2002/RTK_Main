@@ -76,13 +76,30 @@ export class FenceClient {
     return normalize<T>(await this.session.request(op, args));
   }
 
-  /** 拉取 caps 并把 max_inflight / max_down_bytes 同步给会话。 */
+  /** 拉取 caps 并把 max_inflight / max_down_bytes 同步给会话；兼容 S0 §2.3 的旧版 N3a dev.caps 回复。 */
   async getCaps(): Promise<ApiResult<{ fw: string; proto: number[]; ops: Array<{ op: string; ver: number }>; limits: Caps["limits"] }>> {
     const r = await this.call<{ fw: string; proto: number[]; ops: Array<{ op: string; ver: number }>; limits: Caps["limits"] }>("dev.caps", {});
     if (r.kind === "ok") {
-      this.caps = { fw: r.data.fw, proto: r.data.proto, ops: Object.fromEntries(r.data.ops.map((o) => [o.op, o.ver])), limits: r.data.limits };
-      this.session.maxInflight = Math.max(1, r.data.limits.max_inflight);
-      this.session.maxDownBytes = r.data.limits.max_down_bytes;
+      const raw = r.data as Partial<{ fw: string; proto: number[]; ops: Array<{ op: string; ver: number }>; limits: Caps["limits"] }>;
+      const hasV1 = Array.isArray(raw.ops) && raw.limits !== undefined && typeof raw.limits === "object";
+      if (hasV1) {
+        this.caps = {
+          fw: typeof raw.fw === "string" ? raw.fw : "unknown",
+          proto: Array.isArray(raw.proto) ? raw.proto : [1],
+          ops: Object.fromEntries(raw.ops!.map((o) => [o.op, o.ver])),
+          limits: raw.limits!,
+        };
+      } else {
+        // S0 §2.3：旧版 N3a 设备只回 {slots,max_points,types,sounds,proto}，缺 ops/limits/fw；仅开放基础查询。
+        this.caps = {
+          fw: typeof raw.fw === "string" ? raw.fw : "legacy-n3a",
+          proto: Array.isArray(raw.proto) ? raw.proto : [1],
+          ops: { "dev.caps": 1, "dev.status": 1 },
+          limits: { max_down_bytes: 200, max_up_bytes: 1024, slots: 0, max_points: 0, types: 0, max_inflight: 1 },
+        };
+      }
+      this.session.maxInflight = Math.max(1, this.caps.limits.max_inflight);
+      this.session.maxDownBytes = this.caps.limits.max_down_bytes;
     }
     return r;
   }
