@@ -104,7 +104,7 @@ struct Modem {
         exchange("AT+QMTCFG=\"version\",2,4\r");
         exchange("AT+QMTCFG=\"session\",2,1\r");
         exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
-        exchange("AT+QMTCFG=\"dataformat\",2,0,1\r");
+        exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
         exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
         expect("AT+QMTCFG=\"willex\",2,1,1,1,\"p2/P2-001/online\",16\r");
         feed("\r\n> ");
@@ -134,7 +134,7 @@ struct Modem {
         tick();
     }
 
-    /** @brief 输入一个缓存下行。 @param topic: 主题。 @param json: 下行。 @param declared: 声明字节数。 */
+    /** @brief 输入一个缓存下行（dataformat=0,0 原始字节）。 @param topic: 主题。 @param json: 下行。 @param declared: 声明字节数。 */
     void rx(std::string_view topic, std::string_view json, size_t declared)
     {
         feed("+QMTRECV: 2,0\r\n");
@@ -142,12 +142,7 @@ struct Modem {
         expect("AT+QMTRECV=2,0\r");
         auto line =
             "+QMTRECV: 2,50,\"" + std::string{topic} + "\"," + std::to_string(declared) + ",\"";
-        constexpr std::string_view kHex = "0123456789ABCDEF";
-        for (const char c : json) {
-            const auto byte = static_cast<unsigned char>(c);
-            line += kHex[byte >> 4U];
-            line += kHex[byte & 15U];
-        }
+        line.append(json.data(), json.size());
         line += "\"\r\nOK\r\n";
         for (size_t offset = 0U; offset < line.size(); offset += 113U) {
             feed(std::string_view{line}.substr(offset, 113U));
@@ -589,7 +584,7 @@ void testJson()
         3U, codeOf(f.call(R"({"id":10,"op":"dev.status","v":1,"args":{},"ts":9007199254740992})")));
 }
 
-/** @brief 验证 UART 分块、大小边界、奇数 HEX、坏字符和随后的 OK。 */
+/** @brief 验证 UART 分块、大小边界（含内嵌换行/引号）、非法尾引号与随后的 OK。 */
 void testLongReceive()
 {
     Modem m;
@@ -603,7 +598,7 @@ void testLongReceive()
     unsigned txId = 4U;
     for (const size_t length : {512U, 1024U, 1500U, 1501U}) {
         const auto token = std::to_string(length);
-        auto json = "{\"id\":" + token + ",\"v\":1,\"op\":\"dev.status\",\"args\":{}}";
+        auto json = "{\"id\":" + token + ",\r\n\"v\":1,\"op\":\"dev.status\",\"args\":{}}";
         json.resize(length, ' ');
         m.rx("p2/P2-001/req", json, length);
         m.feed(">");
@@ -621,11 +616,14 @@ void testLongReceive()
     m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(txId) + ",0\r\n");
     m.tick();
     const auto dropBefore = m.mqtt.status().rxDropped;
-    for (const auto hex : {"A", "G1", "AA22"}) {
+    // 缺少闭合引号、尾部多余字符、非目标主题均安全丢弃并保持 AT 同步。
+    for (const auto *badLine : {"+QMTRECV: 2,1,\"p2/P2-001/req\",1,\"x\r\nOK\r\n",
+                                "+QMTRECV: 2,1,\"p2/P2-001/req\",1,\"x\"extra\r\nOK\r\n",
+                                "+QMTRECV: 2,1,\"p2/OTHER/req\",4,\"abcd\"\r\nOK\r\n"}) {
         m.feed("+QMTRECV: 2,0\r\n");
         m.tick();
         m.expect("AT+QMTRECV=2,0\r");
-        m.feed(std::string("+QMTRECV: 2,1,\"p2/P2-001/req\",1,\"") + hex + "\"\r\nOK\r\n");
+        m.feed(badLine);
         m.tick();
         TEST_ASSERT_FALSE(m.at.busy());
     }

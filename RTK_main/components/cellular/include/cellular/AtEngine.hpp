@@ -30,8 +30,8 @@ struct AtResponse final {
 
 /** 中间响应行回调（不含 CR/LF，不含终结行与 URC）。 */
 using AtLineFn = void (*)(void *ctx, std::string_view line) noexcept;
-/** 匹配前缀的响应分片，最后一片可为空，不含 CR/LF。禁止重入引擎。 */
-using AtLineChunkFn = void (*)(void *ctx, std::string_view chunk, bool endOfLine) noexcept;
+/** 匹配前缀的流式原始载荷头判定：返回紧随其后的定长原始字节数（0 表示尚未完整或非原始头）。禁止重入引擎。 */
+using AtHeaderRawFn = size_t (*)(void *ctx, std::string_view head) noexcept;
 /** 定长原始数据回调（rawPrefix 命中后紧随的 N 字节，可能分多块到达）。 */
 using AtRawFn = void (*)(void *ctx, std::span<const uint8_t> chunk) noexcept;
 /** 命令完成回调；回调内允许再次提交命令。 */
@@ -65,7 +65,8 @@ struct AtCommand final {
         matchPrefix{}; // 非空（≤kMatchPrefixBytes）：以该前缀开头的 URC 前缀行归本命令应答
     bool quietFirst =
         false; // true：发出前先等通道静默 kQuietMs（模块刚上电/波特率探测时隔离启动噪声）
-    AtLineChunkFn onLineChunk = nullptr; // 仅用于 matchPrefix 非空的响应，不调用 onLine。
+    AtHeaderRawFn onHeaderRaw =
+        nullptr; // 仅用于 matchPrefix 非空的响应；返回非零长度后由 onRaw 接收定长原始字节。
 };
 
 /** 端口配置：写出钩子与 URC 前缀表。 */
@@ -281,7 +282,7 @@ private:
         uint8_t len = 0U; // 不含 CR
         uint32_t timeoutMs = 0U;
         AtLineFn onLine = nullptr;
-        AtLineChunkFn onLineChunk = nullptr;
+        AtHeaderRawFn onHeaderRaw = nullptr;
         AtRawFn onRaw = nullptr;
         AtDoneFn onDone = nullptr;
         void *ctx = nullptr;
@@ -318,7 +319,6 @@ private:
     std::array<char, kLineBytes> line_{};
     size_t lineLen_ = 0U;
     bool overflow_ = false;
-    bool streaming_ = false;
     bool skipSpace_ = false;
     size_t rawRemaining_ = 0U;
     uint8_t timeouts_ = 0U;

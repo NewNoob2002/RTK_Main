@@ -35,7 +35,9 @@ constexpr uint32_t kUploadAtMs = 3500U;
 constexpr uint32_t kOfflineAtMs = 120U;
 constexpr uint32_t kCloseAtMs = 220U;
 constexpr uint32_t kCommandAtMs = 600U;
+constexpr uint32_t kReceiveAtMs = 1500U;
 constexpr uint32_t kPayloadAtMs = 1300U; // 等过模块 1 s 编辑超时，再允许通道重新同步。
+constexpr uint32_t kMaxRawRx = 16384U;   // 超长下行定长排空上限，防止异常长度长时间阻塞。
 constexpr std::string_view kRxPrefix = "+QMTRECV:";
 constexpr std::string_view kUploadPrefix = "+QFUPL:";
 
@@ -158,21 +160,6 @@ unsigned caChecksum(std::span<const uint8_t> data) noexcept
         sum ^= static_cast<unsigned>(data[i]) << (i % 2U == 0U ? 8U : 0U);
     }
     return sum;
-}
-
-/** @brief 取得单个 HEX 字符的四位值。 @param digit: 字符。 @retval 0..15，非法为 0xff。 */
-uint8_t hexValue(char digit) noexcept
-{
-    if (digit >= '0' && digit <= '9') {
-        return static_cast<uint8_t>(digit - '0'); // 区间已检查。
-    }
-    if (digit >= 'a' && digit <= 'f') {
-        return static_cast<uint8_t>(digit - 'a' + 10);
-    }
-    if (digit >= 'A' && digit <= 'F') {
-        return static_cast<uint8_t>(digit - 'A' + 10);
-    }
-    return 0xffU;
 }
 
 } // namespace
@@ -610,6 +597,17 @@ void Client::onLine(void *ctx, std::string_view line) noexcept
 {
     // submit 注册的上下文始终为本实例。
     auto &self = *static_cast<Client *>(ctx);
+    if (self.step_ == Action::kReceive && self.rxStarted_) {
+        if (!self.rxInvalid_ && !self.rxClosed_ && line == "\"" &&
+            self.rxCount_ == self.rxExpected_) {
+            self.rxClosed_ = true;
+            self.rxSize_ = std::min(self.rxCount_, static_cast<uint32_t>(self.wire_.size()));
+        } else {
+            self.rxSize_ = 0U;
+            self.rxInvalid_ = true;
+        }
+        return;
+    }
     if (self.step_ == Action::kCaList && line.starts_with("+QFLST:")) {
         auto rest = cellular::argsOf(line);
         const auto start = rest.find_first_not_of(' ');
@@ -635,71 +633,55 @@ void Client::onLine(void *ctx, std::string_view line) noexcept
     }
 }
 
-void Client::onChunk(void *ctx, std::string_view chunk, bool end) noexcept
+size_t Client::onHeaderRaw(void *ctx, std::string_view head) noexcept
 {
-    // 仅匹配 QMTRECV 数据行才注册分片回调，首片足够容纳有界 AT 头部。
+    // submit 注册的上下文始终为本实例。
     auto &self = *static_cast<Client *>(ctx);
-    if (self.step_ != Action::kReceive || self.rxInvalid_) {
-        return;
+    if (self.step_ != Action::kReceive || self.rxStarted_ || self.rxInvalid_ ||
+        !head.ends_with('"')) {
+        return 0U;
     }
-    if (self.rxSize_ != 0U) {
-        // 一个缓存槽只允许一条数据行。
-        self.rxSize_ = 0U;
+    auto rest = cellular::argsOf(head);
+    int32_t client{};
+    int32_t id{};
+    int32_t size{};
+    if (!integer(rest, client) || client != kClient || !integer(rest, id) || id < 0 ||
+        id > UINT16_MAX) {
+        return 0U;
+    }
+    const auto topic = quoted(rest);
+    if (topic.empty() || !integer(rest, size) || rest != "\"") {
+        return 0U;
+    }
+    self.rxStarted_ = true;
+    self.rxRequest_ = topic == field(self.requestTopic_);
+    if (size <= 0 || static_cast<uint32_t>(size) > kMaxRawRx) {
         self.rxInvalid_ = true;
+        return 0U;
+    }
+    self.rxExpected_ = static_cast<uint32_t>(size); // 已验证正值且不超上限。
+    if (!self.rxRequest_ && topic != field(self.warningTopic_)) {
+        self.rxInvalid_ = true; // 仍返回定长以排空非目标主题载荷，保持 AT 帧同步。
+    }
+    return self.rxExpected_;
+}
+
+void Client::onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept
+{
+    // submit 注册的上下文始终为本实例。
+    auto &self = *static_cast<Client *>(ctx);
+    if (self.step_ != Action::kReceive || !self.rxStarted_ || self.rxInvalid_) {
         return;
     }
-    if (!self.rxStarted_) {
-        auto rest = cellular::argsOf(chunk);
-        int32_t client{};
-        int32_t id{};
-        int32_t size{};
-        const bool header = integer(rest, client) && client == kClient && integer(rest, id) &&
-                            id >= 0 && id <= UINT16_MAX;
-        const auto topic = header ? quoted(rest) : std::string_view{};
-        self.rxRequest_ = topic == field(self.requestTopic_);
-        if ((!self.rxRequest_ && topic != field(self.warningTopic_)) || !integer(rest, size) ||
-            size <= 0) {
-            self.rxInvalid_ = true;
-            return;
-        }
-        self.rxExpected_ = static_cast<uint32_t>(size); // 已验证为正值。
-        self.rxStarted_ = true;
-        self.rxQuoted_ = rest.starts_with('"');
-        if (self.rxQuoted_) {
-            rest.remove_prefix(1U);
-        }
-        chunk = rest;
-    }
-    for (char ch : chunk) {
-        if (self.rxCount_ == self.rxExpected_ && self.rxQuoted_ && !self.rxClosed_ && ch == '"') {
-            self.rxClosed_ = true;
-            continue;
-        }
-        const uint8_t nibble = hexValue(ch);
-        if (self.rxCount_ >= self.rxExpected_ || nibble == 0xffU) {
-            self.rxInvalid_ = true;
-            return;
-        }
-        if (self.rxNibble_ == 0xffU) {
-            self.rxNibble_ = nibble;
-            continue;
-        }
-        // 两个已校验半字节组成原始字节。
-        const char byte = static_cast<char>((self.rxNibble_ << 4U) | nibble);
-        self.rxNibble_ = 0xffU;
+    for (uint8_t rawByte : chunk) {
+        // 原始 MQTT UTF-8 字节直接按字节存入缓冲。
+        const char byte = static_cast<char>(rawByte);
         if (self.rxCount_ < self.wire_.size()) {
             self.wire_[self.rxCount_] = byte;
         } else if (byte != ' ' && byte != '\t' && byte != '\r' && byte != '\n') {
             self.rxTailWhitespace_ = false;
         }
         ++self.rxCount_;
-    }
-    if (end) {
-        self.rxInvalid_ = self.rxCount_ != self.rxExpected_ || self.rxNibble_ != 0xffU ||
-                          (self.rxQuoted_ && !self.rxClosed_);
-        if (!self.rxInvalid_) {
-            self.rxSize_ = std::min(self.rxCount_, static_cast<uint32_t>(self.wire_.size()));
-        }
     }
 }
 
@@ -726,8 +708,9 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
                                          : step_ == Action::kOffline ? kOfflineAtMs
                                          : step_ == Action::kDisconnect || step_ == Action::kClose
                                              ? kCloseAtMs
-                                         : !payload.empty() ? kPayloadAtMs
-                                                            : kCommandAtMs,
+                                         : step_ == Action::kReceive ? kReceiveAtMs
+                                         : !payload.empty()          ? kPayloadAtMs
+                                                                     : kCommandAtMs,
                             .onLine = &Client::onLine,
                             .onDone = &Client::onDone,
                             .ctx = this,
@@ -735,11 +718,11 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
     if (step_ == Action::kReceive) {
         cmd.match = &receiveLine;
         cmd.matchPrefix = kRxPrefix;
-        cmd.onLineChunk = &Client::onChunk;
+        cmd.onHeaderRaw = &Client::onHeaderRaw;
+        cmd.onRaw = &Client::onRaw;
         rxSize_ = 0U;
         rxExpected_ = 0U;
         rxCount_ = 0U;
-        rxNibble_ = 0xffU;
         rxStarted_ = false;
         rxClosed_ = false;
         rxInvalid_ = false;
@@ -830,7 +813,8 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         text = "AT+QMTCFG=\"recv/mode\",2,1,1";
         break;
     case Action::kDataFormat:
-        text = "AT+QMTCFG=\"dataformat\",2,0,1";
+        // 使用原始文本模式配合 recv/mode 显式长度定长读取，避免 EC600U HEX 模式 ~1000 B 单行上限。
+        text = "AT+QMTCFG=\"dataformat\",2,0,0";
         break;
     case Action::kEditTimeout:
         text = "AT+QMTCFG=\"edit/timeout\",2,1,1";

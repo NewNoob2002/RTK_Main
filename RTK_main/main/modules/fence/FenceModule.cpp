@@ -91,10 +91,10 @@ uint64_t uptime() noexcept
 }
 
 #if RTK_GNSS_ENABLED
-/** @brief 将 GNSS UTC 转为 Unix 毫秒，日期未知时为 0。 @param utc: UTC 字段。 @retval 时间戳。 */
+/** @brief 将 GNSS UTC 转为 Unix 毫秒，日期未知或冷启动默认年份（2080）时为 0。 @param utc: UTC 字段。 @retval 时间戳。 */
 uint64_t gnssEpoch(const gnss::UtcTime &utc) noexcept
 {
-    if (utc.year < 2000U || utc.year > 2099U || utc.month == 0U || utc.month > 12U ||
+    if (utc.year < 2024U || utc.year >= 2080U || utc.month == 0U || utc.month > 12U ||
         utc.day == 0U || utc.day > 31U || utc.hour > 23U || utc.minute > 59U || utc.ms >= 60000U) {
         return 0U;
     }

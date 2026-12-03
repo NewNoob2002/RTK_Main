@@ -980,6 +980,22 @@ void mqttModuleCheck()
     assert(port.post(port.ctx, commit));
     module.poll(s_now);
     assert(commit.done.load() && commit.reply.code == 8U);
+    // CM680 室内冷启动默认年份 2080 不得覆盖服务器时间源；有效年份（如 2026）正常升级为 GNSS。
+    s_now = 135500U;
+    app::data::GnssFix coldUtc{};
+    coldUtc.fix = {.utc = {.year = 2080U, .month = 1U, .day = 6U}, .updateMs = s_now};
+    s_app.data.gnssFix.write(coldUtc);
+    module.poll(s_now);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(stamp.source == TimeSource::kServer);
+    s_now = 136000U;
+    app::data::GnssFix validUtc{};
+    validUtc.fix = {.utc = {.year = 2026U, .month = 12U, .day = 3U, .hour = 7U, .minute = 0U},
+                    .updateMs = s_now};
+    s_app.data.gnssFix.write(validUtc);
+    module.poll(s_now);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(stamp.source == TimeSource::kGnss);
 }
 
 /** @brief 用几组定点多边形检查边界、凹凸、自交和 180 度经线。 */

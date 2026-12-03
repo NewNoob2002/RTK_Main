@@ -162,8 +162,11 @@ private:
     /** @brief 中间响应回调。 @param ctx: Client 实例。 @param line: 响应行。 @note 仅 kNet。 */
     static void onLine(void *ctx, std::string_view line) noexcept;
 
-    /** @brief 解析并解码长行分片。 @param ctx: Client 实例。 @param chunk: 当前分片。 @param end: 行终点。 @note 仅 kNet。 */
-    static void onChunk(void *ctx, std::string_view chunk, bool end) noexcept;
+    /** @brief 解析 QMTRECV 原始载荷头部并返回定长字节数。 @param ctx: Client 实例。 @param head: 当前行头。 @retval 原始载荷字节数，0 表示尚未就绪。 @note 仅 kNet。 */
+    static size_t onHeaderRaw(void *ctx, std::string_view head) noexcept;
+
+    /** @brief 接收 QMTRECV 定长原始载荷分片。 @param ctx: Client 实例。 @param chunk: 原始字节分片。 @note 仅 kNet。 */
+    static void onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept;
 
     /** @brief 刷新设备版本并可选借出事件。 @param device: 当前状态。 @param stamp: 时钟输出。 @param evt: 可选事件输出。 @retval 更新的状态。 @note 仅 kNet。 */
     [[nodiscard]] DeviceState snapshot(DeviceState device, fence::Stamp &stamp,
@@ -210,9 +213,7 @@ private:
     uint32_t rxExpected_{};
     uint32_t rxCount_{};
     uint32_t rxSize_{};
-    uint8_t rxNibble_{0xffU};
     bool rxStarted_{};
-    bool rxQuoted_{};
     bool rxClosed_{};
     bool rxInvalid_{};
     bool rxTailWhitespace_{};
