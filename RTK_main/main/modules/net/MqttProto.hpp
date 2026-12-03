@@ -6,6 +6,8 @@
 #include <span>
 #include <string_view>
 
+#include "web_proto/JsonParser.hpp"
+
 namespace web {
 class JsonWriter;
 }
@@ -56,6 +58,10 @@ struct Warning {
 /** @brief 解码旧版 warning。 @param json: 线路 JSON。 @param now: 接收时刻。 @param out: 成功后更新的快照。 @retval 已解码。 @note 纯函数。 */
 [[nodiscard]] bool decodeWarning(std::string_view json, uint32_t now, Warning &out) noexcept;
 
+/** @brief 解码旧版 warning（调用方提供 token 暂存）。 @param json: 线路 JSON。 @param now: 接收时刻。 @param out: 成功后更新的快照。 @param tokens: 解析用 token 暂存，容量不足按失败处理。 @retval 已解码。 @note 纯函数；不占调用栈上的 token 数组。 */
+[[nodiscard]] bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
+                                 std::span<web::JsonToken> tokens) noexcept;
+
 /** @brief 编码旧版遥测。 @param w: 编码暂存。 @param out: 输出。 @param sn: 设备序列号。 @param gga: 门控后的定位行。 @param alarm: 当前报警值。 @retval 输出视图，空表示失败。 @note 纯函数。 */
 [[nodiscard]] std::string_view telemetry(web::JsonWriter &w, std::span<char> out,
                                          std::string_view sn, std::string_view gga,
@@ -87,6 +93,12 @@ public:
     /** @brief 当前正在执行的写请求。 @param id: 在途 id。 @retval 有在途写请求。 @note 仅 kNet。 */
     [[nodiscard]] bool activeWrite(uint32_t &id) const noexcept;
 
+    /** @brief 借出解析用 token 暂存。 @retval token 数组视图。 @note 仅 kNet；与 handle 互斥使用（同一接收回调内只走其一）。 */
+    [[nodiscard]] std::span<web::JsonToken> scratchTokens() noexcept
+    {
+        return tokens_;
+    }
+
     /** @brief 结算已接纳的写请求。 @param w: 编码暂存。 @param code: 协议结果码。 @retval 可直接发送的应答。 @note 仅 kNet。 */
     [[nodiscard]] std::string_view completeWrite(web::JsonWriter &w, uint8_t code) noexcept;
 
@@ -99,10 +111,18 @@ private:
         size_t size = 0U;
     };
 
-    /** @brief 编码并记录终态。 @param w: 编码暂存。 @param id: 请求 ID。 @param code: 结果码。 @param op: 已注册操作。 @param device: 运行快照。 @retval 缓存视图。 @note 仅 kNet。 */
-    [[nodiscard]] std::string_view cache(web::JsonWriter &w, uint32_t id, uint8_t code,
-                                         std::string_view op, DeviceState device) noexcept;
+    /** 应答 data 段的种类。 */
+    enum class Op : uint8_t { kOther, kCaps, kStatus };
 
+    // 请求 token 容量：200 B 下行载荷的典型请求不超过 32 个值；超出按 BAD_REQUEST 处理。
+    // 放在成员里而不是 kNet 栈上（栈余量仅约 700 B）。
+    static constexpr size_t kTokenCapacity = 32U;
+
+    /** @brief 编码并记录终态。 @param w: 编码暂存。 @param id: 请求 ID。 @param code: 结果码。 @param op: 应答 data 种类。 @param device: 运行快照。 @retval 缓存视图。 @note 仅 kNet。 */
+    [[nodiscard]] std::string_view cache(web::JsonWriter &w, uint32_t id, uint8_t code, Op op,
+                                         DeviceState device) noexcept;
+
+    std::array<web::JsonToken, kTokenCapacity> tokens_{};
     std::array<Entry, 8U> cache_{};
     size_t next_ = 0U;
     uint32_t writeId_ = 0U;

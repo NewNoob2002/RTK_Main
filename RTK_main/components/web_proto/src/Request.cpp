@@ -1,7 +1,10 @@
 // 解析浏览器请求帧：单层 JSON 对象、固定字段、无堆（docs/web/ws-protocol.md §3）。
 // parseRequest 由网页模块任务调用；不阻塞，非 ISR 安全；本文件不分配堆。
+// 词法、UTF-8 与重复键检查复用 web_proto/JsonParser.hpp 的流式扫描，本文件只做字段语义。
 // 按需诊断复用 cmd 的 name 字段（diag / diag.tasks），由业务层分派。
 #include "web_proto/Request.hpp"
+
+#include "web_proto/JsonParser.hpp"
 
 namespace web {
 namespace {
@@ -16,47 +19,6 @@ constexpr uint32_t kNegativeInt32Limit = 2147483648U;
 constexpr size_t kMinMemberBytes = 6;
 constexpr size_t kMaxMembers = kMaxFrameBytes / kMinMemberBytes + 1;
 
-// UTF-8 编码边界（RFC 3629）：首字节区间与续字节区间。
-constexpr unsigned char kAsciiMax = 0x7FU;
-constexpr unsigned char kUtf8ContinuationLow = 0x80U;
-constexpr unsigned char kUtf8ContinuationHigh = 0xBFU;
-constexpr unsigned char kTwoByteLeadLow = 0xC2U; // 0xC0/0xC1 是过长编码
-constexpr unsigned char kTwoByteLeadHigh = 0xDFU;
-constexpr unsigned char kThreeByteLeadLow = 0xE0U;
-constexpr unsigned char kThreeByteLeadHigh = 0xEFU;
-constexpr unsigned char kFourByteLeadLow = 0xF0U;
-constexpr unsigned char kFourByteLeadHigh = 0xF4U; // 0xF5 起超过 U+10FFFF
-constexpr unsigned char kSurrogateLead = 0xEDU;    // 排除 U+D800..U+DFFF
-constexpr unsigned char kSecondByteLowA0 = 0xA0U;
-constexpr unsigned char kSecondByteHigh9F = 0x9FU;
-constexpr unsigned char kSecondByteLow90 = 0x90U;
-constexpr unsigned char kSecondByteHigh8F = 0x8FU;
-constexpr size_t kUtf8ExtraOne = 1;
-constexpr size_t kUtf8ExtraTwo = 2;
-constexpr size_t kUtf8ExtraThree = 3;
-
-/**
- * @brief  判断字符是否为 JSON 允许的空白。
- * @param  c: 待判断字符。
- * @retval true  空格、制表符、CR 或 LF
- * @retval false 其余字符
- */
-bool isJsonSpace(char c) noexcept
-{
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-/**
- * @brief  判断字符是否为十进制数字。
- * @param  c: 待判断字符。
- * @retval true  '0'..'9'
- * @retval false 其余字符
- */
-bool isDigit(char c) noexcept
-{
-    return c >= '0' && c <= '9';
-}
-
 /**
  * @brief  判断字符是否属于协议 §1 的成员名字符集。
  * @param  c: 待判断字符。
@@ -69,117 +31,8 @@ bool isNameChar(char c) noexcept
 }
 
 /**
- * @brief  判断字节是否为 UTF-8 续字节（0x80..0xBF）。
- * @param  c: 待判断字节。
- * @retval true  续字节
- * @retval false 其余字节
- */
-bool isUtf8Continuation(char c) noexcept
-{
-    const auto byte = static_cast<unsigned char>(c);
-    return byte >= kUtf8ContinuationLow && byte <= kUtf8ContinuationHigh;
-}
-
-/**
- * @brief  按 UTF-8 首字节确定后续字节数与首续字节的允许区间。
- * @param  lead: 首字节（>= 0x80）。
- * @param[out] extra: 后续续字节数（1..3）；非法首字节时不写。
- * @param[out] low:  首续字节下界（默认 0x80，E0/F0 抬高）。
- * @param[out] high: 首续字节上界（默认 0xBF，ED/F4 压低）。
- * @retval true  合法首字节
- * @retval false 孤立续字节、0xC0/0xC1（过长编码）或 0xF5 以上（超过 U+10FFFF）
- */
-bool classifyUtf8Lead(unsigned char lead, size_t &extra, unsigned char &low,
-                      unsigned char &high) noexcept
-{
-    low = kUtf8ContinuationLow;
-    high = kUtf8ContinuationHigh;
-    if (lead >= kTwoByteLeadLow && lead <= kTwoByteLeadHigh) {
-        extra = kUtf8ExtraOne;
-        return true;
-    }
-    if (lead >= kThreeByteLeadLow && lead <= kThreeByteLeadHigh) {
-        extra = kUtf8ExtraTwo;
-        if (lead == kThreeByteLeadLow) {
-            low = kSecondByteLowA0;
-        }
-        if (lead == kSurrogateLead) {
-            high = kSecondByteHigh9F;
-        }
-        return true;
-    }
-    if (lead >= kFourByteLeadLow && lead <= kFourByteLeadHigh) {
-        extra = kUtf8ExtraThree;
-        if (lead == kFourByteLeadLow) {
-            low = kSecondByteLow90;
-        }
-        if (lead == kFourByteLeadHigh) {
-            high = kSecondByteHigh8F;
-        }
-        return true;
-    }
-    return false;
-}
-
-/**
- * @brief  校验从 pos 开始的整条多字节 UTF-8 序列。
- * @param  text:  整帧字节。
- * @param  pos:   首字节偏移（< text.size()）。
- * @param  extra: 后续续字节数。
- * @param  low:   首续字节下界。
- * @param  high:  首续字节上界。
- * @retval true  序列完整且编码合法
- * @retval false 截断、首续字节越界或后续续字节非法
- */
-bool isValidUtf8Sequence(std::span<const char> text, size_t pos, size_t extra, unsigned char low,
-                         unsigned char high) noexcept
-{
-    if (text.size() - pos - 1 < extra) {
-        return false;
-    }
-    const auto first = static_cast<unsigned char>(text[pos + 1]);
-    if (first < low || first > high) {
-        return false;
-    }
-    for (size_t i = 2; i <= extra; ++i) {
-        if (!isUtf8Continuation(text[pos + i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/**
- * @brief  校验整段字节是否为合法 UTF-8（协议 §1：帧为 UTF-8 文本）。
- * @param  text: 待校验字节。
- * @retval true  合法（含纯 ASCII）
- * @retval false 截断、过长编码、代理区码点或超过 U+10FFFF
- * @note   纯扫描，不分配堆；O(n)。
- */
-bool isValidUtf8(std::span<const char> text) noexcept
-{
-    size_t pos = 0;
-    while (pos < text.size()) {
-        const auto lead = static_cast<unsigned char>(text[pos]);
-        if (lead <= kAsciiMax) {
-            ++pos;
-            continue;
-        }
-        size_t extra = 0;
-        unsigned char low = kUtf8ContinuationLow;
-        unsigned char high = kUtf8ContinuationHigh;
-        if (!classifyUtf8Lead(lead, extra, low, high) ||
-            !isValidUtf8Sequence(text, pos, extra, low, high)) {
-            return false;
-        }
-        pos += extra + 1;
-    }
-    return true;
-}
-
-/**
  * @brief  判断整数原文是否在 int32 范围内（协议 §1：整数限 int32）。
- * @param  token: parseNumberToken 返回的数字原文（已含可选负号，无前导零）。
+ * @param  token: 数字原文（已含可选负号，已通过词法校验，无前导零）。
  * @retval true  可表示为 int32
  * @retval false 两侧越界
  * @note   不写输出；"-0" 视为 0（JSON 合法，未知字段无需特殊对待）。
@@ -195,7 +48,7 @@ bool isInt32Text(std::string_view token) noexcept
     const uint32_t limit = negative ? kNegativeInt32Limit : kPositiveInt32Limit;
     uint32_t magnitude = 0;
     for (; pos < token.size(); ++pos) {
-        // parseNumberToken 只产出数字，digit 范围 0..9。
+        // 调用方已排除小数与指数，此处只剩数字，digit 范围 0..9。
         const auto digit = static_cast<uint32_t>(token[pos] - '0');
         if (magnitude > (limit - digit) / kDecimalBase) {
             return false;
@@ -205,10 +58,26 @@ bool isInt32Text(std::string_view token) noexcept
     return true;
 }
 
+/**
+ * @brief  判断数字原文是否带小数或指数（本协议只接受整数）。
+ * @param  token: 数字原文。
+ * @retval true  含 `.`、`e` 或 `E`
+ * @retval false 纯整数
+ */
+bool hasFractionOrExponent(std::string_view token) noexcept
+{
+    for (const char c : token) {
+        if (c == '.' || c == 'e' || c == 'E') {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 /**
- * @brief  单帧解析器：一次扫描，字段视图指向输入帧或 Request 的解码缓冲。
+ * @brief  单帧解析器：流式扫描回调驱动，字段视图指向输入帧或 Request 的解码缓冲。
  * @note   只由 parseRequest 在网页模块任务内创建；不保存跨调用状态。
  */
 class Parser final {
@@ -218,7 +87,9 @@ public:
      * @param  frame: 待解析文本；调用期间必须保持有效且不变。
      * @param[out] out: 输出请求；解析期间由本对象独占写入。
      */
-    Parser(std::span<const char> frame, Request &out) noexcept : text_(frame), out_(&out) {}
+    Parser(std::span<const char> frame, Request &out) noexcept
+        : text_(frame.data(), frame.size()), out_(&out)
+    {}
 
     /**
      * @brief  解析整帧并校验字段组合。
@@ -234,7 +105,7 @@ public:
         if (text_.size() > kMaxFrameBytes) {
             return ErrorCode::kTooLong;
         }
-        // 先校验整体编码，后面的字符串扫描即可假定字节流是合法 UTF-8。
+        // 先校验整体编码，保持"非法 UTF-8 一律 kBadJson"的旧优先级。
         if (!isValidUtf8(text_)) {
             return ErrorCode::kBadJson;
         }
@@ -247,101 +118,88 @@ public:
 
 private:
     /**
-     * @brief  解析 `{...}` 与可选尾随空白。
-     * @retval kNone    结构完整
-     * @retval kBadJson 结构或成员名错误
-     * @note   内部方法；仅 parse 调用。
+     * @brief  扫描整帧并在成功后确认请求完整。
+     * @retval kNone    结构与字段完整
+     * @retval kBadJson 词法、结构、重复键或字段错误
+     * @retval kBadValue id 越界（回调中途报告，先于后续文法错误）
+     * @note   `\uXXXX` 保持被拒绝（allowUnicodeEscape=false），与旧协议一致。
      */
     [[nodiscard]] ErrorCode parseFrame() noexcept
     {
-        skipSpace();
-        if (!consume('{')) {
-            return ErrorCode::kBadJson;
+        const JsonOptions options{
+            .allowUnicodeEscape = false, .rejectDuplicateKeys = true, .maxDepth = 1};
+        const JsonParseStatus status = scanFlatObject(
+            text_, options, std::span<uint16_t>(nameStart_), &Parser::onMember, this);
+        if (status == JsonParseStatus::kAborted) {
+            return abortCode_;
         }
-        skipSpace();
-        if (!consume('}')) {
-            while (true) {
-                std::string_view name{};
-                const size_t nameStart = pos_;
-                if (!parseString(name) || !isProtocolName(name)) {
-                    return ErrorCode::kBadJson;
-                }
-                skipSpace();
-                if (!consume(':')) {
-                    return ErrorCode::kBadJson;
-                }
-                if (!rememberName(name, nameStart)) {
-                    return ErrorCode::kBadJson;
-                }
-                skipSpace();
-                const ErrorCode err = parseMember(name);
-                if (err != ErrorCode::kNone) {
-                    return err;
-                }
-                skipSpace();
-                if (consume(',')) {
-                    skipSpace();
-                    continue;
-                }
-                if (consume('}')) {
-                    break;
-                }
-                return ErrorCode::kBadJson;
-            }
-        }
-        skipSpace();
-        if (pos_ != text_.size()) {
+        if (status != JsonParseStatus::kOk) {
             return ErrorCode::kBadJson;
         }
         return finishRequest();
     }
 
     /**
-     * @brief  解析一个成员名对应的值。
-     * @param  name: 成员名原文（不含引号）。
-     * @retval kNone     已知字段已解析，或未知字段已跳过
-     * @retval kBadJson  类型不符、重复键或值语法错误
+     * @brief  scanFlatObject 的成员回调：校验成员名并分派到字段解析。
+     * @param  context: Parser 指针。
+     * @param  member: 已通过词法与重复检查的成员。
+     * @retval true  继续扫描
+     * @retval false 中止，错误码已记录在 abortCode_
+     */
+    static bool onMember(void *context, const JsonMember &member) noexcept
+    {
+        // context 由 parseFrame 传入，必为 Parser 指针。
+        auto *self = static_cast<Parser *>(context);
+        self->abortCode_ = self->handleMember(member);
+        return self->abortCode_ == ErrorCode::kNone;
+    }
+
+    /**
+     * @brief  处理一个成员：成员名字符集、已知字段与未知字段的标量规则。
+     * @param  member: 当前成员。
+     * @retval kNone     接受
+     * @retval kBadJson  非法成员名、类型不符、重复字段或未知字段不是 int32/字符串/布尔
      * @retval kBadValue id 越界
      */
-    [[nodiscard]] ErrorCode parseMember(std::string_view name) noexcept
+    [[nodiscard]] ErrorCode handleMember(const JsonMember &member) noexcept
     {
-        if (name == "t") {
-            return parseType();
-        }
-        if (name == "id") {
-            return parseId();
-        }
-        if (name == "key") {
-            return parseTextField(hasKey_, out_->key);
-        }
-        if (name == "value") {
-            return parseTextField(hasValue_, out_->value);
-        }
-        if (name == "name") {
-            return parseTextField(hasName_, out_->name);
-        }
-        if (name == "token") {
-            return parseTextField(hasToken_, out_->token);
-        }
-        if (!skipValue()) {
+        if (!isProtocolName(member.key)) {
             return ErrorCode::kBadJson;
         }
-        return ErrorCode::kNone;
+        if (member.key == "t") {
+            return parseType(member);
+        }
+        if (member.key == "id") {
+            return parseId(member);
+        }
+        if (member.key == "key") {
+            return parseTextField(member, hasKey_, out_->key);
+        }
+        if (member.key == "value") {
+            return parseTextField(member, hasValue_, out_->value);
+        }
+        if (member.key == "name") {
+            return parseTextField(member, hasName_, out_->name);
+        }
+        if (member.key == "token") {
+            return parseTextField(member, hasToken_, out_->token);
+        }
+        return skipUnknown(member) ? ErrorCode::kNone : ErrorCode::kBadJson;
     }
 
     /**
      * @brief  解析 `t` 字段并识别请求类型。
+     * @param  member: `t` 成员。
      * @retval kNone    已知类型
      * @retval kBadJson 非字符串、未知类型或重复字段
      */
-    [[nodiscard]] ErrorCode parseType() noexcept
+    [[nodiscard]] ErrorCode parseType(const JsonMember &member) noexcept
     {
         if (hasT_) {
             return ErrorCode::kBadJson;
         }
-        std::string_view raw{};
         std::string_view text{};
-        if (!parseString(raw) || !decode(raw, text)) {
+        if (!decodeText(member, text)) {
             return ErrorCode::kBadJson;
         }
         if (text == "set") {
@@ -359,30 +217,22 @@ private:
 
     /**
      * @brief  解析 `id` 字段（1..65535 的 JSON 整数）。
+     * @param  member: `id` 成员。
      * @retval kNone     范围内
-     * @retval kBadJson  不是整数、语法不完整（如 `01`、`-01`）或紧跟非法字符
+     * @retval kBadJson  不是整数、带小数/指数或重复字段（前导零由词法层先行拒绝）
      * @retval kBadValue 负值、0 或超过 65535
-     * @note   先确认数字语法完整，再按字段范围分类，使 `01` 与 `-01` 落到同一错误。
      */
-    [[nodiscard]] ErrorCode parseId() noexcept
+    [[nodiscard]] ErrorCode parseId(const JsonMember &member) noexcept
     {
-        if (hasId_) {
+        if (hasId_ || member.type != JsonType::kNumber || hasFractionOrExponent(member.value)) {
             return ErrorCode::kBadJson;
         }
-        std::string_view token{};
-        if (!parseNumberToken(token)) {
-            return ErrorCode::kBadJson;
-        }
-        // 数字后必须是分隔符/空白；否则是 "01"、"1x" 这类非法 JSON（前导零）。
-        if (!atValueEnd()) {
-            return ErrorCode::kBadJson;
-        }
-        if (token.front() == '-') {
+        if (member.value.front() == '-') {
             return ErrorCode::kBadValue;
         }
         uint32_t value = 0;
-        for (const char c : token) {
-            // 仅当字符是 '0'..'9' 时进入本函数；digit 范围 0..9。
+        for (const char c : member.value) {
+            // 词法层已保证只含 '0'..'9'；digit 范围 0..9。
             const uint32_t digit = static_cast<uint32_t>(c - '0');
             if (value > (kMaxRequestId - digit) / kDecimalBase) {
                 return ErrorCode::kBadValue;
@@ -400,19 +250,20 @@ private:
 
     /**
      * @brief  解析一个字符串字段并记录已出现。
+     * @param  member: 成员。
      * @param  seen: 该字段是否已出现的标志；成功后置 true。
      * @param[out] field: 输出视图；成功时指向输入帧或解码缓冲。
      * @retval kNone    成功
-     * @retval kBadJson 非字符串、重复字段或转义错误
+     * @retval kBadJson 非字符串、重复字段或解码缓冲不足
      */
-    [[nodiscard]] ErrorCode parseTextField(bool &seen, std::string_view &field) noexcept
+    [[nodiscard]] ErrorCode parseTextField(const JsonMember &member, bool &seen,
+                                           std::string_view &field) noexcept
     {
         if (seen) {
             return ErrorCode::kBadJson;
         }
-        std::string_view raw{};
         std::string_view text{};
-        if (!parseString(raw) || !decode(raw, text)) {
+        if (!decodeText(member, text)) {
             return ErrorCode::kBadJson;
         }
         field = text;
@@ -421,25 +272,25 @@ private:
     }
 
     /**
-     * @brief  跳过未知字段的标量值（字符串、int32 整数、true/false）。
-     * @retval true  语法正确的标量已消费
-     * @retval false 对象、数组、null、浮点、越界整数或语法错误
+     * @brief  判断未知字段的值是否可忽略（字符串、int32 整数、true/false）。
+     * @param  member: 未知成员。
+     * @retval true  可忽略
+     * @retval false 对象、数组、null、浮点、越界整数
      */
-    [[nodiscard]] bool skipValue() noexcept
+    [[nodiscard]] bool skipUnknown(const JsonMember &member) const noexcept
     {
-        if (pos_ >= text_.size()) {
+        switch (member.type) {
+        case JsonType::kString:
+        case JsonType::kBool:
+            return true;
+        case JsonType::kNumber:
+            return !hasFractionOrExponent(member.value) && isInt32Text(member.value);
+        case JsonType::kNull:
+        case JsonType::kObject:
+        case JsonType::kArray:
+        default:
             return false;
         }
-        const char c = text_[pos_];
-        if (c == '"') {
-            std::string_view raw{};
-            return parseString(raw);
-        }
-        if (c == '-' || isDigit(c)) {
-            std::string_view token{};
-            return parseNumberToken(token) && isInt32Text(token);
-        }
-        return consumeLiteral("true") || consumeLiteral("false");
     }
 
     /**
@@ -469,7 +320,7 @@ private:
      * @param  name: 成员名原文（不含引号）。
      * @retval true  合法
      * @retval false 空名、大写、转义符、空白或非 ASCII
-     * @note   成员名不允许转义，因此重复比较可以直接用原文。
+     * @note   成员名不允许转义，因此其原文即解码结果。
      */
     [[nodiscard]] bool isProtocolName(std::string_view name) const noexcept
     {
@@ -485,248 +336,28 @@ private:
     }
 
     /**
-     * @brief  记录已见成员名并拒绝重复。
-     * @param  name:      成员名原文。
-     * @param  nameStart: 该成员名左引号在帧内的偏移。
-     * @retval true  首次出现且表未满
-     * @retval false 重复或成员过多
-     * @note   只存偏移，容量由帧长上界给出（kMaxMembers），因此正常帧不可能因成员过多失败。
+     * @brief  取字符串成员的解码值；有转义时解码到 Request 的解码缓冲。
+     * @param  member: 成员（类型须为字符串）。
+     * @param[out] text: 输出视图；无转义时直接指向输入帧。
+     * @retval true  成功
+     * @retval false 非字符串或解码缓冲不足
      */
-    [[nodiscard]] bool rememberName(std::string_view name, size_t nameStart) noexcept
+    [[nodiscard]] bool decodeText(const JsonMember &member, std::string_view &text) noexcept
     {
-        for (size_t i = 0; i < nameCount_; ++i) {
-            const auto start = static_cast<size_t>(nameStart_[i]);
-            if (slice(start, name.size()) == name) {
-                return false;
-            }
-        }
-        if (nameCount_ >= nameStart_.size()) {
+        if (member.type != JsonType::kString) {
             return false;
         }
-        // nameStart + 1 <= kMaxFrameBytes，可放入 uint16_t。
-        nameStart_[nameCount_] = static_cast<uint16_t>(nameStart + 1);
-        ++nameCount_;
-        return true;
-    }
-
-    /**
-     * @brief  解析带引号的 JSON 字符串，返回引号之间的原文。
-     * @param[out] raw: 输出原文（未解码转义）。
-     * @retval true  找到结束引号且转义合法
-     * @retval false 未闭合、非法转义或含裸控制字符
-     * @note   只接受 `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t`；不支持 `\uXXXX`。
-     */
-    [[nodiscard]] bool parseString(std::string_view &raw) noexcept
-    {
-        if (pos_ >= text_.size() || text_[pos_] != '"') {
-            return false;
-        }
-        ++pos_;
-        const size_t start = pos_;
-        while (pos_ < text_.size()) {
-            const char c = text_[pos_];
-            if (c == '"') {
-                raw = slice(start, pos_ - start);
-                ++pos_;
-                return true;
-            }
-            if (c == '\\') {
-                if (pos_ + 1 >= text_.size()) {
-                    return false;
-                }
-                const char escaped = text_[pos_ + 1];
-                if (escaped != '"' && escaped != '\\' && escaped != '/' && escaped != 'b' &&
-                    escaped != 'f' && escaped != 'n' && escaped != 'r' && escaped != 't') {
-                    return false;
-                }
-                pos_ += 2;
-                continue;
-            }
-            // 裸控制字符在 JSON 字符串中非法。
-            if (static_cast<unsigned char>(c) < 0x20U) {
-                return false;
-            }
-            ++pos_;
-        }
-        return false;
-    }
-
-    /**
-     * @brief  解析 JSON 整数文本，拒绝小数与指数形式。
-     * @param[out] token: 输出数字原文（含可选负号）。
-     * @retval true  语法正确且已消费
-     * @retval false 前导零、缺少数字、浮点或非法起始字符
-     * @note   不限制数值大小，由调用方按字段范围检查。
-     */
-    [[nodiscard]] bool parseNumberToken(std::string_view &token) noexcept
-    {
-        const size_t start = pos_;
-        if (pos_ < text_.size() && text_[pos_] == '-') {
-            ++pos_;
-        }
-        if (pos_ >= text_.size()) {
-            return false;
-        }
-        if (text_[pos_] == '0') {
-            ++pos_;
-        } else if (text_[pos_] >= '1' && text_[pos_] <= '9') {
-            while (pos_ < text_.size() && isDigit(text_[pos_])) {
-                ++pos_;
-            }
-        } else {
-            return false;
-        }
-        if (pos_ < text_.size() &&
-            (text_[pos_] == '.' || text_[pos_] == 'e' || text_[pos_] == 'E')) {
-            return false;
-        }
-        token = slice(start, pos_ - start);
-        return true;
-    }
-
-    /**
-     * @brief  判断数字之后是否为合法分隔（空白、`,`、`}` 或帧尾）。
-     * @retval true  数字语法完整
-     * @retval false 紧跟其他字符（`01`、`1x` 等）
-     */
-    [[nodiscard]] bool atValueEnd() const noexcept
-    {
-        if (pos_ >= text_.size()) {
+        if (!member.valueEscaped) {
+            text = member.value;
             return true;
         }
-        const char c = text_[pos_];
-        return isJsonSpace(c) || c == ',' || c == '}';
-    }
-
-    /**
-     * @brief  把原文中的转义解码到 Request 的解码缓冲。
-     * @param  raw:   parseString 返回的原文。
-     * @param[out] text: 输出视图；无转义时直接指向 raw（即输入帧），有转义时指向内部缓冲。
-     * @retval true  解码完成
-     * @retval false 解码缓冲不足或转义非法
-     */
-    [[nodiscard]] bool decode(std::string_view raw, std::string_view &text) noexcept
-    {
-        text = raw;
-        if (raw.find('\\') == std::string_view::npos) {
-            return true;
-        }
-        const size_t begin = out_->decodedSize_;
-        for (size_t i = 0; i < raw.size(); ++i) {
-            char c = raw[i];
-            if (c == '\\') {
-                ++i;
-                if (i >= raw.size()) {
-                    return false;
-                }
-                switch (raw[i]) {
-                case '"':
-                    c = '"';
-                    break;
-                case '\\':
-                    c = '\\';
-                    break;
-                case '/':
-                    c = '/';
-                    break;
-                case 'b':
-                    c = '\b';
-                    break;
-                case 'f':
-                    c = '\f';
-                    break;
-                case 'n':
-                    c = '\n';
-                    break;
-                case 'r':
-                    c = '\r';
-                    break;
-                case 't':
-                    c = '\t';
-                    break;
-                default:
-                    return false;
-                }
-            }
-            if (out_->decodedSize_ >= Request::kDecodedCapacity) {
-                return false;
-            }
-            out_->decoded_[out_->decodedSize_] = c;
-            ++out_->decodedSize_;
-        }
-        // begin 与 decodedSize_ 都在缓冲容量内，直接取子视图，不走会抛异常的 substr。
-        const std::span<const char> decoded(out_->decoded_.data(), out_->decoded_.size());
-        const std::span<const char> part = decoded.subspan(begin, out_->decodedSize_ - begin);
-        text = std::string_view(part.data(), part.size());
-        return true;
-    }
-
-    /**
-     * @brief  跳过空白字符。
-     * @note   不阻塞；不越界。
-     */
-    void skipSpace() noexcept
-    {
-        while (pos_ < text_.size() && isJsonSpace(text_[pos_])) {
-            ++pos_;
-        }
-    }
-
-    /**
-     * @brief  若当前字符匹配则消费。
-     * @param  c: 期望字符。
-     * @retval true  已消费
-     * @retval false 不匹配或已到末尾
-     */
-    [[nodiscard]] bool consume(char c) noexcept
-    {
-        if (pos_ < text_.size() && text_[pos_] == c) {
-            ++pos_;
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * @brief  取输入帧的一段视图。
-     * @param  start:  起始偏移（调用方保证在帧内）。
-     * @param  length: 字节数（调用方保证 start + length <= 帧长）。
-     * @retval 指向输入帧的视图
-     * @note   不拷贝、不分配堆；使用指针加长度构造，避免 substr 的越界异常路径。
-     */
-    [[nodiscard]] std::string_view slice(size_t start, size_t length) const noexcept
-    {
-        const std::span<const char> part = text_.subspan(start, length);
-        return std::string_view(part.data(), part.size());
-    }
-
-    /**
-     * @brief  若剩余文本以给定字面量开头则消费。
-     * @param  literal: 期望字面量。
-     * @retval true  已消费
-     * @retval false 不匹配或剩余不足
-     */
-    [[nodiscard]] bool consumeLiteral(std::string_view literal) noexcept
-    {
-        if (!matchLiteral(literal)) {
+        const std::span<char> rest(out_->decoded_.data() + out_->decodedSize_,
+                                   Request::kDecodedCapacity - out_->decodedSize_);
+        if (!decodeJsonString(member.value, rest, text)) {
             return false;
         }
-        pos_ += literal.size();
+        out_->decodedSize_ += text.size();
         return true;
-    }
-
-    /**
-     * @brief  判断剩余文本是否以给定字面量开头。
-     * @param  literal: 字面量。
-     * @retval true  匹配
-     * @retval false 不匹配或剩余不足
-     */
-    [[nodiscard]] bool matchLiteral(std::string_view literal) const noexcept
-    {
-        if (text_.size() - pos_ < literal.size()) {
-            return false;
-        }
-        return slice(pos_, literal.size()) == literal;
     }
 
     /**
@@ -744,12 +375,11 @@ private:
         out_->decodedSize_ = 0;
     }
 
-    std::span<const char> text_;
+    std::string_view text_;
     Request *out_;
-    size_t pos_ = 0;
-    // 只保存成员名前引号之后的内容偏移；成员名无转义，可据此直接比较原文。
+    // 重复键检查的成员名偏移暂存；容量由帧长上界给出，正常帧不会因成员过多失败。
     std::array<uint16_t, kMaxMembers> nameStart_{};
-    size_t nameCount_ = 0;
+    ErrorCode abortCode_ = ErrorCode::kNone;
     bool hasT_ = false;
     bool hasId_ = false;
     bool hasKey_ = false;
