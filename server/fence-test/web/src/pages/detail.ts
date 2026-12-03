@@ -1,4 +1,5 @@
 import { api, onWs } from "../api.js";
+import { coordinateEditor } from "../coordinateEditor.js";
 import { badge, clear, fmtDateTime, h, toast } from "../dom.js";
 import { FenceMap, slotColor, type FenceShape, type Pt } from "../map.js";
 import { openConflict } from "./conflict.js";
@@ -6,6 +7,7 @@ import { syncBadge } from "./devices.js";
 
 const enc = new TextEncoder();
 const WARN_TYPES: Array<[number, string]> = [[1, "1 · 围栏内报警"], [2, "2 · 围栏外报警"]];
+const profileLabel = (type: number): string => `Alarm Profile ${type}`;
 
 interface Form {
   slot: number;
@@ -25,16 +27,18 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   let tab = "fences";
   let selected: number | null = null;
   let form: Form | null = null;
+  let coordinates: ReturnType<typeof coordinateEditor> | null = null;
+  let formEditor: HTMLElement | null = null;
   let map: FenceMap | undefined;
   const enc_sn = encodeURIComponent(sn);
 
   const head = h("div", { class: "card", test: "detail-head" });
   const side = h("div", { class: "grow" });
   const mapEl = h("div", { class: "map", test: "fence-map" });
-  const mapCard = h("div", { class: "grow card" }, h("h3", { text: "地图（OSM）" }), mapEl);
+  const mapCard = h("div", { class: "grow card fence-map-card" }, h("h3", { text: "地图（OSM）" }), mapEl);
   root.appendChild(h("div", {}, h("a", { href: "#/devices", text: "← 设备列表" })));
   root.appendChild(head);
-  root.appendChild(h("div", { class: "row" }, mapCard, side));
+  root.appendChild(h("div", { class: "row fence-detail" }, mapCard, side));
   map = new FenceMap(mapEl);
 
   const shapes = (): FenceShape[] => (d?.slots ?? []).filter((s: any) => s.occupied && s.view).map((s: any) => ({ slot: s.slot, name: s.view.name, points: s.view.points, enable: s.view.enable }));
@@ -67,7 +71,7 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   }
 
   function renderMap(fit: boolean): void {
-    map?.setFences(shapes(), selected, (slot) => selectSlot(slot));
+    map?.setFences(shapes().filter((shape) => shape.slot !== form?.slot), selected, form ? undefined : selectSlot);
     map?.setDevicePos(d.position ?? null, d.sn);
     if (fit) map?.fit(shapes(), d.position);
   }
@@ -82,19 +86,23 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
     const s = d.slots[slot];
     const v = s?.view;
     form = { slot, ver: s?.ver ?? 0, name: v?.name ?? "", enable: v?.enable ?? 1, led_warn: v?.led_warn ?? 1, beep_warn: v?.beep_warn ?? 1, motor_warn: v?.motor_warn ?? 1, warn_type: v?.warn_type ?? 1, type: v?.type ?? 0, points: v ? v.points.map((p: Pt) => ({ ...p })) : [] };
+    const draft = form;
+    coordinates = coordinateEditor(draft.points, d.caps.limits.max_points, (points) => {
+      draft.points = points;
+      map?.setEditPoints(points);
+    }, (points) => map?.fitPoints(points));
+    formEditor = editor(draft, coordinates.element);
     selected = slot;
     renderMap(false);
-    map?.startEdit(form.points, slotColor(slot), (pts) => {
-      if (form) form.points = pts;
-      const c = document.querySelector('[data-test="pt-count"]');
-      if (c) c.textContent = `${pts.length} 点`;
-    });
-    if (form.points.length) map?.fitPoints(form.points);
+    map?.startEdit(draft.points, slotColor(slot), coordinates.apply);
+    if (draft.points.length) map?.fitPoints(draft.points);
     tab = "fences";
     renderSide();
   }
   function stopEdit(): void {
     form = null;
+    coordinates = null;
+    formEditor = null;
     map?.stopEdit();
     renderMap(false);
     renderSide();
@@ -104,10 +112,14 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
     if (!form) return;
     const f = form;
     if (enc.encode(f.name).length === 0 || enc.encode(f.name).length > 16) return toast("名称需 1–16 字节（UTF-8）", "err");
-    if (f.points.length < 3) return toast("至少 3 个顶点（地图上单击添加）", "err");
+    const pointError = coordinates?.saveError();
+    if (pointError) return toast(pointError, "err");
+    if (f.points.length < 3) return toast("至少需要 3 个顶点", "err");
+    if (f.points.length > d.caps.limits.max_points) return toast(`最多允许 ${d.caps.limits.max_points} 个顶点`, "err");
+    if (f.type >= d.caps.limits.types) return toast("请选择设备支持的 Alarm Profile", "err");
     const { slot, ver, ...view } = f;
     const r = await api("PUT", `/api/devices/${enc_sn}/fences/${slot}`, { ...view, if_ver: ver });
-    handleWrite(r, () => stopEdit());
+    handleWrite(r, () => { if (form === f) stopEdit(); });
   }
 
   function handleWrite(r: { status: number; body: any }, ok?: () => void): void {
@@ -147,29 +159,35 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
           h("td", { text: s.occupied ? s.view?.name ?? "?" : "（空）" }),
           h("td", { text: `v${s.ver}` }),
           h("td", { text: s.occupied && s.view ? `${s.view.points.length} 点` : "" }),
+          h("td", { text: s.occupied && s.view ? profileLabel(s.view.type) : "" }),
           h("td", {}, h("button", { text: s.occupied ? "编辑" : "新建", test: `edit-${s.slot}`, onclick: () => startEdit(s.slot) }), " ", s.occupied ? h("button", { class: "danger", text: "删除", test: `del-${s.slot}`, onclick: () => void del(s.slot) }) : null, " ", s.occupied ? h("button", { text: "定位", onclick: () => { selectSlot(s.slot); map?.fitPoints(s.view.points); } }) : null),
         ),
       );
       (tb.lastChild as HTMLElement).querySelector(".sw")!.setAttribute("style", `background:${slotColor(s.slot)}`);
     }
-    box.appendChild(h("table", {}, h("thead", {}, h("tr", {}, ...["槽", "名称", "版本", "顶点", "操作"].map((t) => h("th", { text: t })))), tb));
-    if (form) box.appendChild(editor(form));
+    box.append(h("div", { class: "slot-table" }, h("table", {}, h("thead", {}, h("tr", {}, ...["槽", "名称", "版本", "顶点", "Type", "操作"].map((t) => h("th", { text: t })))), tb)));
+    if (formEditor) box.append(formEditor);
     return box;
   }
 
-  function editor(f: Form): HTMLElement {
+  function editor(f: Form, pointEditor: HTMLElement): HTMLElement {
     const bool = (k: "enable" | "led_warn" | "beep_warn" | "motor_warn", label: string): HTMLElement => h("label", { class: "inline" }, h("input", { type: "checkbox", checked: f[k] === 1, test: `f-${k}`, onchange: (e: Event) => (f[k] = (e.target as HTMLInputElement).checked ? 1 : 0) }), label);
     const nameBytes = h("span", { class: "muted", text: `${enc.encode(f.name).length}/16 B` });
+    const types = d.caps.limits.types as number;
+    const typeSelect = h("select", { test: "f-type", onchange: (e: Event) => (f.type = Number((e.target as HTMLSelectElement).value)) },
+      ...Array.from({ length: types }, (_, type) => h("option", { value: String(type), text: profileLabel(type) })),
+      f.type >= types ? h("option", { value: String(f.type), text: `${profileLabel(f.type)}（设备不支持）`, disabled: true }) : null);
+    typeSelect.value = String(f.type);
     return h(
       "div",
       { class: "card", test: "fence-editor" },
       h("h3", { text: `编辑槽 ${f.slot}（基于 v${f.ver}）` }),
       h("label", {}, "名称（≤16 字节）", h("input", { value: f.name, test: "f-name", oninput: (e: Event) => { f.name = (e.target as HTMLInputElement).value; nameBytes.textContent = `${enc.encode(f.name).length}/16 B`; } }), nameBytes),
       h("label", {}, "预警类型", h("select", { test: "f-warn_type", onchange: (e: Event) => (f.warn_type = Number((e.target as HTMLSelectElement).value)) }, ...WARN_TYPES.map(([v, t]) => h("option", { value: String(v), text: t, ...(f.warn_type === v ? { selected: "" } : {}) })))),
-      h("label", {}, "围栏类型 ID", h("input", { type: "number", value: String(f.type), min: 0, max: 255, test: "f-type", onchange: (e: Event) => (f.type = Number((e.target as HTMLInputElement).value)) })),
+      h("label", {}, "围栏 Type", typeSelect),
       h("div", {}, bool("enable", "启用"), bool("led_warn", "LED"), bool("beep_warn", "蜂鸣"), bool("motor_warn", "马达")),
-      h("p", { class: "muted" }, "在地图上单击添加顶点，拖动调整，双击删除。", " ", h("b", { test: "pt-count", text: `${f.points.length} 点` })),
-      h("div", {}, h("button", { class: "primary", text: "保存到设备", test: "f-save", onclick: () => void save() }), " ", h("button", { text: "清空顶点", onclick: () => { f.points = []; map?.setEditPoints([]); const c = document.querySelector('[data-test="pt-count"]'); if (c) c.textContent = "0 点"; } }), " ", h("button", { text: "取消", test: "f-cancel", onclick: stopEdit })),
+      pointEditor,
+      h("div", {}, h("button", { class: "primary", text: "保存到设备", test: "f-save", onclick: () => void save() }), " ", h("button", { text: "取消", test: "f-cancel", onclick: stopEdit })),
     );
   }
 
@@ -186,7 +204,7 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
         h(
           "div",
           { class: "card", test: `profile-${p.type}` },
-          h("h3", { text: `类型 ${p.type}（rev ${p.profile_rev}）` }),
+          h("h3", { text: `${profileLabel(p.type)}（rev ${p.profile_rev}）` }),
           h("label", {}, "mode", mode),
           h("label", {}, "sound", sound),
           h("label", {}, "blink_ms", blink),

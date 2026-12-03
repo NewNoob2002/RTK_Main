@@ -1,11 +1,9 @@
 // Leaflet 地图封装：围栏显示、顶点编辑、设备定位、冲突叠加对比。使用在线 OSM 瓦片。
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import type { PointView as Pt } from "../../protocol/record.js";
 
-export interface Pt {
-  lat: number;
-  lon: number;
-}
+export type { PointView as Pt } from "../../protocol/record.js";
 export interface FenceShape {
   slot: number;
   name: string;
@@ -24,13 +22,10 @@ export class FenceMap {
   private readonly editLayer = L.layerGroup();
   private readonly extra = L.layerGroup();
   private editPts: Pt[] = [];
-  private editOn: ((pts: Pt[]) => void) | undefined;
+  private editOn: ((pts: Pt[]) => boolean) | undefined;
   private editColor = "#dc2626";
   private clickHandler = (e: L.LeafletMouseEvent): void => {
-    if (!this.editOn) return;
-    this.editPts.push({ lat: round7(e.latlng.lat), lon: round7(e.latlng.lng) });
-    this.redrawEdit();
-    this.editOn(this.editPts.slice());
+    this.editOn?.([...this.editPts, mapPoint(e.latlng)]);
   };
 
   constructor(el: HTMLElement, center: Pt = { lat: 31.23, lon: 121.47 }, zoom = 13) {
@@ -62,6 +57,7 @@ export class FenceMap {
         opacity: sel ? 1 : 0.7,
         fillOpacity: sel ? 0.25 : 0.1,
         dashArray: f.enable ? undefined : "6 6",
+        interactive: !!onPick,
       });
       poly.bindTooltip(`#${f.slot} ${f.name}`, { sticky: true }); // 文本型 tooltip：Leaflet 对字符串默认当 HTML，故下面改为节点
       const tip = document.createElement("span");
@@ -86,11 +82,10 @@ export class FenceMap {
   }
 
   /** 进入编辑：点击地图加点；拖拽移点；双击顶点删除。 */
-  startEdit(points: Pt[], color: string, onChange: (pts: Pt[]) => void): void {
-    this.editPts = points.map((p) => ({ ...p }));
+  startEdit(points: Pt[], color: string, onChange: (pts: Pt[]) => boolean): void {
     this.editColor = color;
     this.editOn = onChange;
-    this.redrawEdit();
+    this.setEditPoints(points);
     this.map.getContainer().classList.add("editing");
   }
   stopEdit(): void {
@@ -100,17 +95,15 @@ export class FenceMap {
     this.map.getContainer().classList.remove("editing");
   }
   setEditPoints(points: Pt[]): void {
-    this.editPts = points.map((p) => ({ ...p }));
+    this.editPts = points;
     this.redrawEdit();
-    this.editOn?.(this.editPts.slice());
-  }
-  getEditPoints(): Pt[] {
-    return this.editPts.map((p) => ({ ...p }));
   }
   private redrawEdit(): void {
     this.editLayer.clearLayers();
     if (this.editPts.length >= 2) {
-      const shape = this.editPts.length >= 3 ? L.polygon(this.editPts.map(ll), { color: this.editColor, weight: 3, fillOpacity: 0.2, interactive: false }) : L.polyline(this.editPts.map(ll), { color: this.editColor, weight: 3, interactive: false });
+      const options = { color: this.editColor, className: "draft-shape", weight: 3, interactive: false };
+      const coords = this.editPts.map(ll);
+      const shape = this.editPts.length >= 3 ? L.polygon(coords, { ...options, fillOpacity: 0.2 }) : L.polyline(coords, options);
       shape.addTo(this.editLayer);
     }
     this.editPts.forEach((p, i) => {
@@ -119,19 +112,16 @@ export class FenceMap {
       const tip = document.createElement("span");
       tip.textContent = String(i + 1);
       m.bindTooltip(tip, { permanent: true, direction: "top", offset: [0, -8], className: "vtx-n" });
-      m.on("drag", (e) => {
-        const at = (e.target as L.Marker).getLatLng();
-        this.editPts[i] = { lat: round7(at.lat), lon: round7(at.lng) };
-      });
       m.on("dragend", () => {
-        this.redrawEdit();
-        this.editOn?.(this.editPts.slice());
+        const next = this.editPts.slice();
+        next[i] = mapPoint(m.getLatLng());
+        if (!this.editOn?.(next)) m.setLatLng(ll(p));
       });
       m.on("dblclick", (e) => {
         L.DomEvent.stopPropagation(e);
-        this.editPts.splice(i, 1);
-        this.redrawEdit();
-        this.editOn?.(this.editPts.slice());
+        const next = this.editPts.slice();
+        next.splice(i, 1);
+        this.editOn?.(next);
       });
       m.on("click", (e) => L.DomEvent.stopPropagation(e));
       m.addTo(this.editLayer);
@@ -165,3 +155,4 @@ export class FenceMap {
 }
 
 const round7 = (x: number): number => Math.round(x * 1e7) / 1e7;
+const mapPoint = (at: L.LatLng): Pt => ({ lat: round7(at.lat), lon: round7(at.wrap().lng) });

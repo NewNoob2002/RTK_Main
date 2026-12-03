@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { FenceMap, type Pt } from "../map.js";
 import { badge, h, toast } from "../dom.js";
 
-const FIELDS: Array<[string, string]> = [["name", "名称"], ["enable", "启用"], ["led_warn", "LED"], ["beep_warn", "蜂鸣"], ["motor_warn", "马达"], ["warn_type", "预警类型"], ["type", "类型"]];
+const FIELDS: Array<[string, string]> = [["name", "名称"], ["enable", "启用"], ["led_warn", "LED"], ["beep_warn", "蜂鸣"], ["motor_warn", "马达"], ["warn_type", "预警类型"], ["type", "Type / Alarm Profile"]];
 
 function mineView(c: any, theirsView: any): any | null {
   const m = c.mine;
