@@ -49,10 +49,12 @@
 - OTA 槽：`0x1e0000`，当前 `rtk_main.bin` 1,642,592 B（余 16% / ~323 KB）。
 
 **本卡 RAM 硬约束**：
-1. **静态 DRAM + `NetBlock`（`NetModule::Runtime`）+ `FenceModule` 合计净增量目标 ≤ 2,600 B，硬上限 ≤ 3,200 B**（确保 BT 空载 `min heap` 维持在 ≥ 42 KB，留足余量）。
+1. **静态 DRAM + `NetBlock`（`NetModule::Runtime`）+ `FenceModule` 合计净增量目标 ≤ 2,800 B，硬上限 ≤ 3,200 B**（确保 BT 空载 `min heap` 维持在 ≥ 42 KB，留足余量）。
 2. **`AtEngine::kLineBytes` 保持 512 B 不扩大**；通过流式分片回调逐块把 `+QMTRECV` HEX 直接解码进 `MqttClient::rx_`（1,500 B，相对基线 200 B 净增 1,300 B）。
-3. **8 槽幂等应答缓存禁止用 `8 × 1024 B` 暴力数组**：
-   - 采用紧凑结构化终态缓存（记录 `id`/`code`/`op` 及各操作必需的少量数值/版本/错误上下文）或定界小缓存池 + 单槽大载荷复用，确保 8 项缓存总 RAM ≤ 1,200 B，同时 100% 满足 S0 §3“最近 8 个终态 ID 精确重放原应答”（含 `fence.get` 在内若该槽随后变更或被重放，须保证语义一致并在报告中说明设计）。
+3. **8 槽幂等应答缓存按 S0 v1.0.1 §3 实现（零 Flash 耗损，禁止 `8 × 1024 B` 暴力数组）**：
+   - 采用 8 槽紧凑结构化终态缓存（覆盖全部写操作、错误/冲突与小读 `dev.caps`/`dev.status`/`fence.list`/`alarm.profile.get`，总占 ≤ 1,024 B）**加上** 1 份独立的大载荷 `fence.get` 最近应答缓冲（原始页 654 B + 元数据 ≤ 700 B，或整帧 ≤ 1,024 B，覆盖 `max_inflight=1` 的同 ID 在途重试）；
+   - 替换掉基线既有 `8 × 136 B = 1,088 B` 缓存数组后，缓存绝对占用 ≤ 2,100 B（相对基线净增量 ≤ +1,012 B）；
+   - 对 8 项窗口内已被更新的 `fence.get` 淘汰载荷缓冲的更早 `fence.get` ID：若槽 `ver` 未变则按 NVS 重建同页应答，若槽已变更则按当前状态重新求值（如 `if_ver` 不符回 `9`）。
 4. **栈帧约束**：所有大缓冲（JSON token、base64 解码暂存、664 B 围栏记录、`fence.sync` 事务状态）禁止放 `kNet`/`kLink` 栈上；`Requests::kTokenCapacity` 评估后按需设 32–48 槽（`fence.put` 走 base64，仅需 ~10 token，确认所有 S0 请求向量不超过容量）。
 5. **批量事务暂存零额外大 RAM**：`fence.sync` 暂存的最多 10 条 664 B 记录直接落 cfg NVS（`spiffs` 分区 128 KB），RAM 中只存事务元数据（`txn`、`ifSetVer`、`expectedCount`、`deadlineMs`、10 槽状态位图与 `ifVer`/名称摘要，≤ 300 B）。
 
