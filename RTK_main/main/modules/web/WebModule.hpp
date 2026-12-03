@@ -20,11 +20,13 @@
 #include "fw/Atomic.hpp"
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
+#include "modules/fence/FenceStore.hpp"
 #include "modules/web/WebDns.hpp"
 #include "modules/web/WebIdleTimer.hpp"
 #include "modules/web/WebLogic.hpp"
 #include "modules/web/WebMailbox.hpp"
 #include "web_proto/Request.hpp"
+#include "web_proto/Writer.hpp"
 
 namespace app {
 struct AppContext;
@@ -172,9 +174,12 @@ public:
         bool telemetryDue = false; ///< 本周期遥测尚未尝试；尝试后（含因槽位不足跳过）清除，不补发。
         size_t nextStatusClient = 0U;
         size_t nextTelemetryDelivery = 0U;
-        // 卫星表快照约 512 B、状态快照约 280 B：均放在运行态而非 kLink 栈上。
+        // 卫星表快照约 512 B、状态快照约 280 B、围栏应答编码器约 1,040 B 及日志暂存 192 B：
+        // 均放在 Wi-Fi 专属运行态而非 kLink 栈上，保障 kLink 余栈安全。
         ::gnss::SatTable teleSats{};
         web_cfg::StatusSnapshot scratchStatus{};
+        web::JsonWriter fenceWriter{};
+        std::array<fence::LogEntry, 16> fenceLogEntries{};
         uint32_t lastGgaCount = 0U;
         uint32_t lastGgaSampleMs = 0U;
         bool ggaSampleValid = false;

@@ -129,25 +129,33 @@ private:
     }
 };
 
+/** 围栏应答上下文：复用运行态编码器与日志暂存，避免在 kLink 栈上分配大缓冲。 */
+struct ReplyCtx {
+    web::JsonWriter &w;
+    std::span<LogEntry> logBuf;
+    std::span<char> out;
+};
+
 /** @brief 写入应答公共头。 @param w: 编码器。 @param type: 帧名。 @param id: 请求 ID。 @retval 是否成功。 */
 bool beginReply(web::JsonWriter &w, std::string_view type, uint16_t id) noexcept
 {
+    w.clear();
     return w.beginObject() && w.writeString("t", type) && w.writeUInt("id", id);
 }
 
-/** @brief 校准时间基并回显生效来源。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t timeSync(FenceModule &module, uint16_t id, const Args &args, std::span<char> out) noexcept
+/** @brief 校准时间基并回显生效来源。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t timeSync(FenceModule &module, uint16_t id, const Args &args, ReplyCtx &reply) noexcept
 {
     uint64_t epoch{};
     if (!args.read(Arg::kEpoch, epoch) || epoch < kMinEpochMs || epoch >= kEndEpochMs) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
     const auto stamp = module.setHostTime(epoch);
-    web::JsonWriter w{};
+    auto &w = reply.w;
     const bool ok = beginReply(w, "ack", id) && w.writeBool("ok", true) &&
                     w.writeString("ts_src", kTimes[static_cast<size_t>(stamp.source)]) &&
                     w.endObject();
-    return ok ? w.finish(out) : 0U;
+    return ok ? w.finish(reply.out) : 0U;
 }
 
 /** @brief 写入槽元数据，空槽保留墓碑版本与来源。 @param w: 编码器。 @param index: 槽号。 @param slot: 槽索引。 @retval 是否成功。 */
@@ -166,18 +174,18 @@ bool writeSlot(web::JsonWriter &w, uint32_t index, const Slot &slot) noexcept
            w.writeString("src", kSources[static_cast<size_t>(slot.src)]) && w.endNested();
 }
 
-/** @brief 读取一页槽索引。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t listFences(FenceModule &module, uint16_t id, const Args &args, std::span<char> out) noexcept
+/** @brief 读取一页槽索引。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t listFences(FenceModule &module, uint16_t id, const Args &args, ReplyCtx &reply) noexcept
 {
     uint32_t page{};
     if (args.has(Arg::kPage) && (!args.read(Arg::kPage, page) || page >= kListPages)) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
     const auto &store = module.store();
     if (!store.slotsReadable()) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, reply.out);
     }
-    web::JsonWriter w{};
+    auto &w = reply.w;
     bool ok = beginReply(w, "fence.list", id) && w.writeUInt("set_ver", store.setVer()) &&
               w.writeUInt("page", page) && w.writeUInt("pages", kListPages) &&
               w.beginArray("items");
@@ -185,17 +193,17 @@ size_t listFences(FenceModule &module, uint16_t id, const Args &args, std::span<
     for (auto i = first; ok && i < first + kSlotsPerPage && i < kSlots; ++i) {
         ok = writeSlot(w, i, store.list()[i]);
     }
-    return ok && w.endArray() && w.endObject() ? w.finish(out) : 0U;
+    return ok && w.endArray() && w.endObject() ? w.finish(reply.out) : 0U;
 }
 
-/** @brief 编码一页量化顶点。 @param id: 请求 ID。 @param index: 槽号。 @param slot: 槽索引。 @param page: 页号。 @param pages: 总页数。 @param record: 完整槽记录。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
+/** @brief 编码一页量化顶点。 @param id: 请求 ID。 @param index: 槽号。 @param slot: 槽索引。 @param page: 页号。 @param pages: 总页数。 @param record: 完整槽记录。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
 size_t writePoints(uint16_t id, uint8_t index, const Slot &slot, uint32_t page, uint32_t pages,
-                   std::span<const uint8_t> record, std::span<char> out) noexcept
+                   std::span<const uint8_t> record, ReplyCtx &reply) noexcept
 {
     if (record.size() != kHeadBytes + kPointBytes * slot.count) {
         return 0U;
     }
-    web::JsonWriter w{};
+    auto &w = reply.w;
     bool ok = beginReply(w, "fence.get", id) && w.writeUInt("slot", index) &&
               w.writeUInt("ver", slot.ver) && w.writeUInt("page", page) &&
               w.writeUInt("pages", pages) && w.beginArray("pts");
@@ -205,35 +213,35 @@ size_t writePoints(uint16_t id, uint8_t index, const Slot &slot, uint32_t page, 
         ok = readPoint(record.subspan(kHeadBytes), i, point) &&
              w.writeIntArray({}, std::array{point.lat, point.lon});
     }
-    return ok && w.endArray() && w.endObject() ? w.finish(out) : 0U;
+    return ok && w.endArray() && w.endObject() ? w.finish(reply.out) : 0U;
 }
 
-/** @brief 读取围栏顶点页，NVS 返回前不建立编码器。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t getFence(FenceModule &module, uint16_t id, const Args &args, std::span<char> out) noexcept
+/** @brief 读取围栏顶点页，NVS 返回前不使用编码器。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t getFence(FenceModule &module, uint16_t id, const Args &args, ReplyCtx &reply) noexcept
 {
     uint8_t index{};
     uint32_t page{};
     if (!args.read(Arg::kSlot, index) || index >= kSlots ||
         (args.has(Arg::kPage) && !args.read(Arg::kPage, page))) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
     const auto &store = module.store();
     if (!store.slotsReadable(index)) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, reply.out);
     }
     const auto &slot = store.list()[index];
     if (slot.count == 0U) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kNotFound, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kNotFound, reply.out);
     }
     const uint32_t pages = (slot.count + kPointsPerPage - 1U) / kPointsPerPage;
     if (page >= pages) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
     std::span<uint8_t> record{};
     if (!fw::isOk(module.get(index, record))) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, reply.out);
     }
-    return writePoints(id, index, slot, page, pages, record, out);
+    return writePoints(id, index, slot, page, pages, record, reply);
 }
 
 /** @brief 映射围栏业务错误。 @param code: 存储结果。 @retval 网页错误码。 */
@@ -256,20 +264,20 @@ ErrorCode editError(Code code) noexcept
     }
 }
 
-/** @brief 编码写入成功后的版本。 @param id: 请求 ID。 @param kind: 操作。 @param result: 已提交结果。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t writeEditAck(uint16_t id, Op kind, const FenceResult &result, std::span<char> out) noexcept
+/** @brief 编码写入成功后的版本。 @param id: 请求 ID。 @param kind: 操作。 @param result: 已提交结果。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t writeEditAck(uint16_t id, Op kind, const FenceResult &result, ReplyCtx &reply) noexcept
 {
-    web::JsonWriter w{};
+    auto &w = reply.w;
     const bool ok = beginReply(w, "ack", id) && w.writeBool("ok", true) &&
                     (kind == Op::kProfile ? w.writeUInt("rev", result.ver)
                                           : w.writeUInt("ver", result.ver) &&
                                                 w.writeUInt("set_ver", result.setVer)) &&
                     w.endObject();
-    return ok ? w.finish(out) : 0U;
+    return ok ? w.finish(reply.out) : 0U;
 }
 
-/** @brief 走围栏提交入口持久化并应答，kLink 同步消费写队列。 @param module: 围栏所有者。 @param id: 请求 ID。 @param op: 网页写操作。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t submitEdit(FenceModule &module, uint16_t id, const FenceOp &op, std::span<char> out) noexcept
+/** @brief 走围栏提交入口持久化并应答，kLink 同步消费写队列。 @param module: 围栏所有者。 @param id: 请求 ID。 @param op: 网页写操作。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t submitEdit(FenceModule &module, uint16_t id, const FenceOp &op, ReplyCtx &reply) noexcept
 {
     FenceResult result{};
     const auto status = module.submit(op, result);
@@ -277,9 +285,9 @@ size_t submitEdit(FenceModule &module, uint16_t id, const FenceOp &op, std::span
                        : status == fw::Status::kBusy ? ErrorCode::kBusy
                                                      : ErrorCode::kFailed;
     if (error != ErrorCode::kNone) {
-        return web_cfg::buildAckFrame(id, error, out);
+        return web_cfg::buildAckFrame(id, error, reply.out);
     }
-    return writeEditAck(id, op.kind, result, out);
+    return writeEditAck(id, op.kind, result, reply);
 }
 
 /** @brief 读取可选启用、报警方向和类型；缺省字段保留原值。 @param args: 参数。 @param[out] op: 写操作。 @retval 各字段有效。 */
@@ -316,38 +324,38 @@ bool readPatchOutputs(const Args &args, FenceOp &op) noexcept
     return true;
 }
 
-/** @brief 修改已有槽的属性。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t patchFence(FenceModule &module, uint16_t id, const Args &args, std::span<char> out) noexcept
+/** @brief 修改已有槽的属性。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t patchFence(FenceModule &module, uint16_t id, const Args &args, ReplyCtx &reply) noexcept
 {
     FenceOp op{.kind = Op::kPatch, .src = Src::kWeb};
     if (!args.read(Arg::kSlot, op.slot) || op.slot >= kSlots || !readPatchProperties(args, op) ||
         !readPatchOutputs(args, op)) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
     std::array<char, kNameBytes> nameBuffer{};
     if (args.has(Arg::kName)) {
         std::string_view name{};
         if (!args.readName(nameBuffer, name)) {
-            return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+            return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
         }
         // 存储按字节读取 UTF-8，submit 同步消费借用的视图。
         op.name = {reinterpret_cast<const uint8_t *>(name.data()), name.size()};
     }
     if (op.name.empty() && op.enabled == 0xffU && op.outputs == 0xffU && op.warnType == 0xffU &&
         op.fenceType == 0xffU) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
-    return submitEdit(module, id, op, out);
+    return submitEdit(module, id, op, reply);
 }
 
-/** @brief 删除已有槽，保留其墓碑版本。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t deleteFence(FenceModule &module, uint16_t id, const Args &args, std::span<char> out) noexcept
+/** @brief 删除已有槽，保留其墓碑版本。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t deleteFence(FenceModule &module, uint16_t id, const Args &args, ReplyCtx &reply) noexcept
 {
     FenceOp op{.kind = Op::kDel, .src = Src::kWeb};
     if (!args.read(Arg::kSlot, op.slot) || op.slot >= kSlots) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
-    return submitEdit(module, id, op, out);
+    return submitEdit(module, id, op, reply);
 }
 
 /** @brief 写入一条改动日志，将紧凑编码还原为 S0 结果码。 @param w: 编码器。 @param entry: 日志。 @retval 是否成功。 */
@@ -362,27 +370,26 @@ bool writeLogEntry(web::JsonWriter &w, const LogEntry &entry) noexcept
            w.writeUInt({}, code >= 10U ? code + 22U : code) && w.endArray();
 }
 
-/** @brief 读取最近 16 条改动日志。 @param module: 围栏所有者。 @param id: 请求 ID。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t fenceLog(FenceModule &module, uint16_t id, const Args &, std::span<char> out) noexcept
+/** @brief 读取最近 16 条改动日志。 @param module: 围栏所有者。 @param id: 请求 ID。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t fenceLog(FenceModule &module, uint16_t id, const Args &, ReplyCtx &reply) noexcept
 {
-    std::array<LogEntry, 16> entries{};
-    const auto count = module.store().log(entries);
-    web::JsonWriter w{};
+    const auto count = module.store().log(reply.logBuf);
+    auto &w = reply.w;
     bool ok = beginReply(w, "fence.log", id) && w.beginArray("items");
-    for (const auto &entry : std::span{entries}.first(count)) {
+    for (const auto &entry : reply.logBuf.first(count)) {
         ok = ok && writeLogEntry(w, entry);
     }
-    return ok && w.endArray() && w.endObject() ? w.finish(out) : 0U;
+    return ok && w.endArray() && w.endObject() ? w.finish(reply.out) : 0U;
 }
 
-/** @brief 读取报警档案全表。 @param module: 围栏所有者。 @param id: 请求 ID。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t getProfile(FenceModule &module, uint16_t id, const Args &, std::span<char> out) noexcept
+/** @brief 读取报警档案全表。 @param module: 围栏所有者。 @param id: 请求 ID。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t getProfile(FenceModule &module, uint16_t id, const Args &, ReplyCtx &reply) noexcept
 {
     if (!module.store().profileReadable()) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kFailed, reply.out);
     }
     const auto &profile = module.store().getProfile();
-    web::JsonWriter w{};
+    auto &w = reply.w;
     bool ok = beginReply(w, "alarm.profile", id) && w.writeUInt("rev", profile.rev) &&
               w.beginArray("items");
     for (const auto &entry : profile.entries) {
@@ -390,11 +397,11 @@ size_t getProfile(FenceModule &module, uint16_t id, const Args &, std::span<char
         const std::array<int32_t, 4> row{entry.mode, entry.sound, blink, entry.motor};
         ok = ok && w.writeIntArray({}, row);
     }
-    return ok && w.endArray() && w.endObject() ? w.finish(out) : 0U;
+    return ok && w.endArray() && w.endObject() ? w.finish(reply.out) : 0U;
 }
 
-/** @brief 更新一个报警档案。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param out: 帧缓冲。 @retval 帧长，失败时为零。 */
-size_t setProfile(FenceModule &module, uint16_t id, const Args &args, std::span<char> out) noexcept
+/** @brief 更新一个报警档案。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @retval 帧长，失败时为零。 */
+size_t setProfile(FenceModule &module, uint16_t id, const Args &args, ReplyCtx &reply) noexcept
 {
     FenceOp op{.kind = Op::kProfile, .src = Src::kWeb};
     auto &entry = op.profile.emplace();
@@ -405,16 +412,16 @@ size_t setProfile(FenceModule &module, uint16_t id, const Args &args, std::span<
         !args.read(Arg::kMotor, entry.motor) || entry.motor > 1U ||
         !args.read(Arg::kBlink, blink) ||
         (blink != -1 && blink != 0 && (blink < 100 || blink > 2000))) {
-        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, out);
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
     }
     // -1 映射为设备默认，0..2000 均可无损窄化。
     entry.blinkMs = blink == -1 ? kDefaultBlink : static_cast<uint16_t>(blink);
-    return submitEdit(module, id, op, out);
+    return submitEdit(module, id, op, reply);
 }
 
 struct Command {
     std::string_view name;
-    size_t (*handler)(FenceModule &, uint16_t, const Args &, std::span<char>) noexcept;
+    size_t (*handler)(FenceModule &, uint16_t, const Args &, ReplyCtx &) noexcept;
 };
 
 constexpr std::array kCommands{
@@ -442,7 +449,8 @@ bool WebModule::handleFenceCmd(ClientSlot &client, const web::Request &req) noex
         return true;
     }
     auto &buf = rt_->klinkEncodeFrame->data;
-    const size_t len = command->handler(ctx().fence, req.id, args, buf);
+    ReplyCtx reply{rt_->fenceWriter, rt_->fenceLogEntries, buf};
+    const size_t len = command->handler(ctx().fence, req.id, args, reply);
     if (len == 0U) {
         sendAck(client, req.id, ErrorCode::kFailed);
     } else if (!enqueueTx(client.fd, client.gen, std::span<const char>{buf}.first(len))) {
