@@ -567,7 +567,8 @@ endif()
 # 4G 纯逻辑（控制台 AT 邮箱 / 低电量门控，N1 复审 #7/#8/#9/#13）。
 add_executable(net_logic_check NetLogicCheck.cpp ${PROJ_ROOT}/main/modules/net/NetMailbox.cpp)
 target_include_directories(net_logic_check PRIVATE ${PROJ_ROOT}/main
-    ${PROJ_ROOT}/components/app_fw/include ${PROJ_ROOT}/components/cellular/include)
+    ${PROJ_ROOT}/components/app_fw/include ${PROJ_ROOT}/components/cellular/include
+    ${PROJ_ROOT}/components/web_proto/include)
 target_compile_options(net_logic_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror
     -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
     -Wimplicit-fallthrough -Wswitch-default -Wundef)

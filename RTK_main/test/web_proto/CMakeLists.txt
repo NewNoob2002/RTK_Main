@@ -38,7 +38,7 @@ target_compile_options(web_proto PRIVATE -fno-exceptions -fno-rtti)
 
 enable_testing()
 
-foreach(name test_web_proto_request test_web_proto_writer test_web_proto_error)
+foreach(name test_web_proto_request test_web_proto_writer test_web_proto_error test_web_proto_json)
     add_executable(${name} ${name}.cpp)
     target_link_libraries(${name} web_proto unity)
     target_compile_options(${name} PRIVATE ${PROJ_CXX_STRICT})

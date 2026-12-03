@@ -489,7 +489,7 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
             step_ = Action::kResponse;
             return;
         }
-    } else if (decodeWarning(json, now, warning_)) {
+    } else if (decodeWarning(json, now, warning_, requests_.scratchTokens())) {
         return;
     }
     ++status_.rxDropped;
