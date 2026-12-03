@@ -8,7 +8,7 @@
 - HTTP 路由：`GET /` 单页、`GET /ws` 升级；门户开启（ADR-0017 §2.3，W7）时系统探测路径与未知 GET 302 到
   `http://192.168.10.12/`，`GET /` 的 Host 非本机时 302 规范化，`/favicon.ico` 204，其余方法 404。`/ws` 协议不变。
 - `ws://192.168.10.12/ws`，文本帧，UTF-8，每帧一个 JSON 对象，单帧 ≤ 1024 B（超长：设备关闭连接，码 1009）。
-- JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr` 与 `status.mqtt` 的计数为 uint32）、`true/false` 和协议列出的数组。
+- JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr`、`status.mqtt` 与 `fence.*`/`alarm.profile.*` 版本号与日志时间为 uint32，`time.sync` 的 `epoch_ms` 为 uint64）、`true/false` 和协议列出的数组。
   不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
 - 协议键名固定为小写 ASCII + `.` `_`；未知键：设备忽略（向前兼容），网页忽略。诊断表的动态键是 BootArena 标签或 FreeRTOS 任务名。
 
@@ -19,9 +19,13 @@
 | `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
-| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）和 `mqtt`（见 §9） |
+| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）、`mqtt`（见 §9）和 `fence`（见 §10） |
 | `diag` | 请求 `cmd diag` 成功 | `id`（回显）、`heap_8bit`、`heap_internal`、`arena`、`truncated`（有省略时为 `true`） |
 | `diag.tasks` | 请求 `cmd diag.tasks` 成功 | `id`（回显）、`task_count`、`tasks` |
+| `fence.list` | 请求 `cmd fence.list` 成功 | `id`（回显）、`set_ver`、`page`、`pages`、`items`（见 §10.3） |
+| `fence.get` | 请求 `cmd fence.get` 成功 | `id`（回显）、`slot`、`ver`、`page`、`pages`、`pts`（见 §10.3） |
+| `fence.log` | 请求 `cmd fence.log` 成功 | `id`（回显）、`items`（见 §10.3） |
+| `alarm.profile` | 请求 `cmd alarm.profile.get` 成功 | `id`（回显）、`rev`、`items`（见 §10.4） |
 | `ack` | 普通命令应答或诊断失败 | `id`（回显）、`ok`、失败时 `err`（§5） |
 | `bye` | 设备即将重启 | `reason`（`exit`/`idle`/`freset`） |
 
@@ -51,6 +55,7 @@
 | `set` | `id`、`key`、`value`（字符串） | 改一个键；一次只处理一条，`ack` 之后再发下一条 |
 | `cmd` | `id`、`name` | `save`（GNSS 配置写模块 flash）、`exit`（回蓝牙模式重启）、`freset`（需解锁） |
 | `cmd` | `id`、`name` | `diag`（堆和 BootArena）、`diag.tasks`（任务栈）。只读，无需解锁，逐条等待同 ID 应答。发送背压时收到 `ack` / `busy` |
+| `cmd` | `id`、`name`、`args?` | `time.sync`、`fence.list`、`fence.get`、`fence.patch`、`fence.del`、`fence.log`、`alarm.profile.get`、`alarm.profile.set`（见 §10；无需解锁；`args` 为可选单层 JSON 对象） |
 | `unlock` | `id`、`token` | 工厂解锁，口令与控制台 `factory unlock` 相同；连接断开即失效 |
 
 `id`：1..65535 的整数，浏览器自增。
@@ -71,8 +76,8 @@
 
 ## 5 错误码 `err`
 
-`bad_json` `too_long` `unknown_key` `bad_value` `locked` `busy` `unsupported` `failed` `timeout`
-（`busy`/`unsupported`/`failed`/`timeout` 对应模块返回的 `fw::Result`；映射表在 W3 的 `web_proto` 中）。
+`bad_json` `too_long` `unknown_key` `bad_value` `locked` `busy` `unsupported` `failed` `timeout` `not_found` `dup_name`
+（`busy`/`unsupported`/`failed`/`timeout` 对应模块返回的 `fw::Result`；`not_found`/`dup_name` 对应围栏空槽与重名错误，见 §10；映射表在 W3 的 `web_proto` 中）。
 
 ## 6 示例
 
@@ -186,3 +191,126 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 - 仅计数器（`pub_ok`、`pub_fail`、`rx`）变化时，按距上次向该客户端发送 `mqtt` 组至少 **5 s** 节流（`kMqttCounterThrottleMs = 5000`）；未满 5 s 且关键字段未变时省略该组并保留上次实际发送基线，到期后补发。
 
 理由：`mqtt.interval` 最低可配为 1 s，且下行消息可能连续到达；按 ≥ 5 s 节流计数器可与默认 5 s 遥测周期匹配，避免每秒追加约 80–115 B 挤占 TX 邮箱，同时确保状态切换、错误码与服务器报警零延迟可见。
+
+## 10 电子围栏、报警档案与浏览器校时（F3b，Architect 签字 2026-12-03）
+
+依据：ADR-0026 §4、§5、§7。协议版本保持 1，旧网页可忽略新增能力、状态组与帧。全部上下行单帧仍受 1,024 B 硬上限约束。
+
+### 10.1 能力与 `status.fence`
+
+- 支持围栏的固件在 `hello.caps` 与 `caps` 中发布：
+  ```json
+  "fence":{"slots":10,"max_points":40,"types":16,"sounds":1}
+  ```
+  字段均为小写下划线整数，数值与 MQTT `dev.caps.limits` 同源。网页仅在 `caps.fence` 存在时显示 Configure 下的围栏入口（`#/fence`）。
+- 支持围栏的固件在现有 1 Hz `status` 中发布 `fence` 组（首次全量必带，后续仅任一字段变化时发送）：
+  ```json
+  {"t":"status","fence":{"set_ver":59,"profile_rev":2,"alarm":2,"slot":-1}}
+  ```
+  | 字段 | 类型 | 含义 |
+  |---|---|---|
+  | `set_ver` | uint32 | 当前围栏整套版本号（与 MQTT `fence_set_ver` 同源） |
+  | `profile_rev` | uint32 | 当前报警档案全表修订版（与 MQTT `profile_rev` 同源） |
+  | `alarm` | int32 | `0` 正常、`1` 报警中、`2` 无有效定位 |
+  | `slot` | int32 | 当前主报警槽索引 `0..slots-1`，无报警为 `-1` |
+
+  网页打开编辑表单时记录当前槽的 `ver`（或档案的 `rev`）；若编辑期间 `status.fence.set_ver` / `profile_rev` 变化并发现目标版本已变，页面弹出非阻塞提醒（如“已被外部修改，可覆盖保存或重新加载”）。按 ADR-0026 §3，本地网页写不强制前提，设备侧不因版本变化拒绝保存。
+
+### 10.2 浏览器校时 `cmd time.sync`
+
+- 请求（浏览器在 WS 建链收到 `hello` 后自动发送一次）：
+  ```json
+  {"t":"cmd","id":1,"name":"time.sync","args":{"epoch_ms":1796282500000}}
+  ```
+  `epoch_ms` 为 uint64 Unix 毫秒时间戳，有效范围 `[1704067200000, 3471292800000)`（2024-01-01 至 2080-01-01 前）。越界返回 `ack` / `bad_value`。
+- 应答：
+  ```json
+  {"t":"ack","id":1,"ok":true,"ts_src":"browser"}
+  ```
+  `ts_src` 为当前生效时间来源（`"uptime"|"cell"|"browser"|"server"|"gnss"`）。若设备已有更高优先级来源（GNSS 或服务器时间），命令仍返回 `ok:true` 且不降级，回显当前高优先级 `ts_src`。
+
+### 10.3 围栏读取、属性编辑、删除与改动记录
+
+全部命令均走 `t:"cmd"`，无需工厂解锁，参数放可选对象 `args`（仅允许一层标量成员）。`cmd` 含 `args` 时，`web_proto` 保留单层标量约束于非 `cmd` 帧；未知字段仍忽略。
+
+1. **槽列表 `fence.list`**（分页以保证最坏 10 槽含转义名称仍严格 `< 1024 B`）
+   - 请求：`{"t":"cmd","id":2,"name":"fence.list","args":{"page":0}}`（`args` 或 `page` 省略时等同 `page=0`；每页固定 5 槽，10 槽共 2 页）。
+   - 应答（`t:"fence.list"`）：
+     ```json
+     {"t":"fence.list","id":2,"set_ver":59,"page":0,"pages":2,"items":[
+       {"slot":0,"ver":3,"name":"ZoneA","en":1,"led":1,"beep":1,"motor":0,"warn":1,"type":0,"n":4,"src":"mqtt"},
+       {"slot":1,"ver":2,"n":0,"src":"web"}
+     ]}
+     ```
+     - 已占用槽包含：`slot`、`ver`（uint32）、`name`（UTF-8 字符串，1–16 字节）、`en`（0/1）、`led`/`beep`/`motor`（0/1）、`warn`（`1` 进栏 / `2` 出栏）、`type`（0..15）、`n`（顶点数 3..40）、`src`（`"boot"|"bt"|"mqtt"|"web"|"console"`）。
+     - 空槽仅含：`slot`、`ver`、`n:0`、`src`。
+     - `page >= pages` 返回 `ack` / `bad_value`；存储不可读返回 `ack` / `failed`。
+
+2. **多边形顶点分页读取 `fence.get`**（供离线 SVG 预览）
+   - 请求：`{"t":"cmd","id":3,"name":"fence.get","args":{"slot":0,"page":0}}`（`page` 省略等同 `0`；每页最多 16 点，40 点最多 3 页）。
+   - 应答（`t:"fence.get"`）：
+     ```json
+     {"t":"fence.get","id":3,"slot":0,"ver":3,"page":0,"pages":3,"pts":[[312304000,1214737000],[312304500,1214738000]]}
+     ```
+     - `pts` 中每点为 `[lat_e7, lon_e7]`（int32，单位 `1e-7°` WGS-84，与 `FenceGeo::Point` 量化一致，不用浮点）；16 点单帧最坏 ~490 B。
+     - 空槽返回 `ack` / `not_found`；槽号或页号越界返回 `ack` / `bad_value`。
+
+3. **属性编辑 `fence.patch`**（不修改顶点坐标，以 `Src::kWeb` 写入）
+   - 请求：
+     ```json
+     {"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":"ZoneA","en":1,"led":1,"beep":1,"motor":0,"warn":1,"type":0}}
+     ```
+     `slot` 必填，其余 7 个字段至少提供一个：
+     - `name`：字符串，UTF-8 1–16 字节，不可全空或含 NUL；重名返回 `ack` / `dup_name`。
+     - `en`、`led`、`beep`、`motor`：`0` 或 `1`。
+     - `warn`：`1`（进栏）或 `2`（出栏）。
+     - `type`：`0..types-1`。
+   - 应答：`{"t":"ack","id":4,"ok":true,"ver":4,"set_ver":60}`。
+   - 错误：空槽 `not_found`、重名 `dup_name`、参数非法 `bad_value`、写入关闭/忙 `busy`、持久化失败 `failed`。
+
+4. **删除槽 `fence.del`**（以 `Src::kWeb` 写入）
+   - 请求：`{"t":"cmd","id":5,"name":"fence.del","args":{"slot":0}}`。
+   - 应答：`{"t":"ack","id":5,"ok":true,"ver":5,"set_ver":61}`。空槽返回 `ack` / `not_found`。
+
+5. **改动记录 `fence.log`**（单帧返回最多 16 条，从最旧到最新）
+   - 请求：`{"t":"cmd","id":6,"name":"fence.log"}`。
+   - 应答（`t:"fence.log"`）：
+     ```json
+     {"t":"fence.log","id":6,"items":[[1796282431,"server","mqtt","put",9,14,0]]}
+     ```
+     每条为 7 元紧凑数组 `[t, ts_src, src, op, slot, ver, code]`（最坏 16 条 ~960 B，严格 ≤ 1,024 B）：
+     - `t`：uint32；当 `ts_src == "uptime"` 时为开机毫秒，其余来源为 Unix 秒。
+     - `ts_src`：`"uptime"|"cell"|"browser"|"server"|"gnss"`。
+     - `src`：`"boot"|"bt"|"mqtt"|"web"|"console"`。
+     - `op`：`"put"|"patch"|"del"|"profile"|"reject"`。
+     - `slot`：槽号 `0..9`（档案变更或整套操作为 `255`）。
+     - `ver`：变更后版本（uint32）。
+     - `code`：结果码（`0` 成功、`9` 版本冲突、`32` 空槽、`33` 重名等，与 S0 一致）。
+
+### 10.4 报警档案 `alarm.profile.get` / `alarm.profile.set`
+
+与 F4/S0 §4.2 语义完全一致；因本协议不使用 `null`，默认闪烁节奏编码为 `blink_ms = -1`（对应固件 `kDefaultBlink`）。
+
+1. **读取全表 `alarm.profile.get`**（16 类型一帧返回，~260 B）
+   - 请求：`{"t":"cmd","id":7,"name":"alarm.profile.get"}`。
+   - 应答（`t:"alarm.profile"`）：
+     ```json
+     {"t":"alarm.profile","id":7,"rev":2,"items":[[1,0,-1,1],[3,0,500,0]]}
+     ```
+     `items` 长度固定为 `caps.fence.types`（16），下标即 `type`，每项为 `[mode, sound, blink_ms, motor]`：
+     - `mode`：`0` 关闭全部、`1` 声光、`2` 仅声、`3` 仅光。
+     - `sound`：`0..sounds-1`（P2 当前仅 `0` 默认音型）。
+     - `blink_ms`：`-1` 设备默认节奏、`0` 常亮、`100..2000` 闪烁周期毫秒。
+     - `motor`：`0` 或 `1`（仅在 `mode != 0` 时生效）。
+
+2. **更新单个类型档案 `alarm.profile.set`**（以 `Src::kWeb` 写入）
+   - 请求：
+     ```json
+     {"t":"cmd","id":8,"name":"alarm.profile.set","args":{"type":0,"mode":1,"sound":0,"blink_ms":500,"motor":1}}
+     ```
+     5 个字段均必填且须符合上述范围，越界返回 `ack` / `bad_value`。
+   - 应答：`{"t":"ack","id":8,"ok":true,"rev":3}`。
+
+### 10.5 签字记录
+
+2026-12-03 Architect 签字：按 §10.1–10.4 冻结为 WS 协议 v1 的 F3b 扩展，不升 `proto`；与 ADR-0026 §4/§5/§7 及 F4 S0 v1.0.1 保持同源。
