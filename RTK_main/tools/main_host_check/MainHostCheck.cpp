@@ -3761,18 +3761,6 @@ void wifiMqttAllowed()
         unsigned pubMsgId = 0U;
     } modem;
 
-    const auto toHex = [](std::string_view text) {
-        constexpr std::string_view kHex = "0123456789ABCDEF";
-        std::string out;
-        out.reserve(text.size() * 2U);
-        for (const char ch : text) {
-            const auto byte = static_cast<unsigned char>(ch);
-            out.push_back(kHex[byte >> 4U]);
-            out.push_back(kHex[byte & 0x0FU]);
-        }
-        return out;
-    };
-
     // onUrc 需要访问 runtime，而 write 需要 modem；通过包装 struct 统一透传。
     struct HookCtx {
         Modem *modem;
@@ -3872,7 +3860,7 @@ void wifiMqttAllowed()
     constexpr std::string_view kWarnStart =
         R"({"params":{"warning":"1","warning_precision":"4.0"}})";
     modem.rxPayload = "\r\n+QMTRECV: 2,50,\"v1/devices/P2WIFI01\"," +
-                      std::to_string(kWarnStart.size()) + ",\"" + toHex(kWarnStart) +
+                      std::to_string(kWarnStart.size()) + ",\"" + std::string(kWarnStart) +
                       "\"\r\nOK\r\n";
     constexpr std::string_view kUrc = "+QMTRECV: 2,0\r\n";
     rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
@@ -3891,7 +3879,8 @@ void wifiMqttAllowed()
     constexpr std::string_view kWarnStop =
         R"({"params":{"warning":"2","warning_precision":"4.0"}})";
     modem.rxPayload = "\r\n+QMTRECV: 2,51,\"v1/devices/P2WIFI01\"," +
-                      std::to_string(kWarnStop.size()) + ",\"" + toHex(kWarnStop) + "\"\r\nOK\r\n";
+                      std::to_string(kWarnStop.size()) + ",\"" + std::string(kWarnStop) +
+                      "\"\r\nOK\r\n";
     rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
     for (int i = 0; i < 20 && rt.serverWarning.active; ++i) {
         tick();
@@ -3900,7 +3889,7 @@ void wifiMqttAllowed()
 
     // 再次激活后通过 kMqttDisconnect 手动停用：stepServerWarning 同步停止报警。
     modem.rxPayload = "\r\n+QMTRECV: 2,52,\"v1/devices/P2WIFI01\"," +
-                      std::to_string(kWarnStart.size()) + ",\"" + toHex(kWarnStart) +
+                      std::to_string(kWarnStart.size()) + ",\"" + std::string(kWarnStart) +
                       "\"\r\nOK\r\n";
     rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
     for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {

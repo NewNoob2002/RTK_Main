@@ -1105,13 +1105,18 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     const auto sn = data.settingsSn.read();
     const uint8_t state = data.alarmState.read().state;
     const uint8_t alarm = state <= 2U ? state : 0U;
+    bool netRtk = false;
 #if RTK_GNSS_ENABLED
     std::string_view gga;
-    std::array<uint8_t, data::kGnssMaxQueryBytes> ggaBuf{};
     const auto fix = mqttFix(data);
-    if (enabled && ready && !rt.engine.busy() && rt.mqtt.telemetryDue(nowMs) && fix != "none" &&
-        data.ggaAllowed()) {
+    const bool telemetryDue = enabled && ready && !rt.engine.busy() && rt.mqtt.telemetryDue(nowMs);
+    if (telemetryDue) {
+        const auto correction = data.rtcmSources.read().recentCorrection(nowMs);
+        netRtk = correction && correction->source == cellular::RtcmSource::kNtrip;
+    }
+    if (telemetryDue && fix != "none" && data.ggaAllowed()) {
         constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
+        auto ggaBuf = rt.mqtt.telemetryScratch().first<data::kGnssMaxQueryBytes>();
         const auto latest = context_->data.gnssLatest.query(kGga, ggaBuf);
         if (latest.ok && data.ggaAllowed()) {
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): NMEA 是只读文本字节。
@@ -1127,7 +1132,7 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
                   .sn = sn.data(),
                   .fw = appVersion(),
                   .gga = gga,
-                  .device = {fix, alarm},
+                  .device = {.fix = fix, .alarm = alarm, .netRtk = netRtk},
                   .ready = ready,
                   .enabled = enabled,
                   .configStable = !rt.mqttConfigPending});

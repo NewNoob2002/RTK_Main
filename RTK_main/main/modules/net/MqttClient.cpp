@@ -35,7 +35,9 @@ constexpr uint32_t kUploadAtMs = 3500U;
 constexpr uint32_t kOfflineAtMs = 120U;
 constexpr uint32_t kCloseAtMs = 220U;
 constexpr uint32_t kCommandAtMs = 600U;
+constexpr uint32_t kReceiveAtMs = 1500U;
 constexpr uint32_t kPayloadAtMs = 1300U; // 等过模块 1 s 编辑超时，再允许通道重新同步。
+constexpr uint32_t kMaxRawRx = 16384U;   // 超长下行定长排空上限，防止异常长度长时间阻塞。
 constexpr std::string_view kRxPrefix = "+QMTRECV:";
 constexpr std::string_view kUploadPrefix = "+QFUPL:";
 
@@ -89,6 +91,7 @@ std::string_view completionPrefix(Action action) noexcept
     case Action::kOnline:
     case Action::kBoot:
     case Action::kNet:
+    case Action::kEvent:
     case Action::kResponse:
     case Action::kTelemetry:
     case Action::kOffline:
@@ -159,29 +162,6 @@ unsigned caChecksum(std::span<const uint8_t> data) noexcept
     return sum;
 }
 
-/** @brief 把 hex QMT 数据解码到调用方缓冲。 @param hex: 模块输出。 @param out: 声明长度的输出缓冲。 @retval 字节数与内容有效。 @note 纯函数。 */
-bool decodeHex(std::string_view hex, std::span<char> out) noexcept
-{
-    if (hex.size() >= 2U && hex.front() == '"' && hex.back() == '"') {
-        hex = cellular::subview(hex, 1U, hex.size() - 2U);
-    }
-    if (hex.size() != out.size() * 2U) {
-        return false;
-    }
-    for (char &byte : out) {
-        unsigned value = 0U;
-        const auto pair = cellular::subview(hex, 0U, 2U);
-        const auto [end, error] = std::from_chars(pair.begin(), pair.end(), value, 16);
-        if (end != pair.end() || error != std::errc{}) {
-            return false;
-        }
-        // 两位十六进制最多为 255，保留原始字节模式。
-        byte = static_cast<char>(value);
-        hex.remove_prefix(2U);
-    }
-    return true;
-}
-
 } // namespace
 
 std::span<const std::string_view> Client::prefixes() noexcept
@@ -206,11 +186,28 @@ void Client::bindCa(const char *name, std::span<const uint8_t> ca) noexcept
 
 bool Client::telemetryDue(uint32_t now) const noexcept
 {
-    return step_ == Action::kRun && reached(now, telemetryAt_);
+    return step_ == Action::kRun && !requests_.pending() && reached(now, telemetryAt_);
+}
+
+DeviceState Client::snapshot(DeviceState device, fence::Stamp &stamp, Event *evt) const noexcept
+{
+    if (fence_.snapshot != nullptr) {
+        fence_.snapshot(fence_.ctx, device, stamp, evt);
+    }
+    return device;
+}
+
+void Client::closeFence() noexcept
+{
+    if (fenceSession_ && fence_.disconnect != nullptr) {
+        fence_.disconnect(fence_.ctx);
+    }
+    fenceSession_ = false;
 }
 
 void Client::clearSession(uint32_t now) noexcept
 {
+    closeFence();
     if (isPublish(step_) && (atPending_ || atDone_)) {
         ++status_.pubFail;
     }
@@ -240,7 +237,7 @@ void Client::backoff(uint32_t now, int32_t error) noexcept
 /** @brief 准备连接配置。 @param now: 单调毫秒。 @param in: 配置快照。 @retval 已准备。 @note 仅 kNet。 */
 bool Client::start(uint32_t now, const Inputs &in) noexcept
 {
-    if (status_.state == State::kBackoff && !reached(now, retryAt_)) {
+    if (requests_.pending() || (status_.state == State::kBackoff && !reached(now, retryAt_))) {
         return false;
     }
     if (in.sn.empty() || in.sn.size() > kMaxSnBytes || !atText(in.sn) ||
@@ -265,6 +262,7 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
 
 void Client::stop(uint32_t now) noexcept
 {
+    closeFence();
     if (status_.state == State::kClosing) {
         if (closingForError_) {
             // 用户停用或修改配置后，不能沿用故障恢复的 30 s 等待。
@@ -289,6 +287,10 @@ void Client::stop(uint32_t now) noexcept
 /** @brief 推进 MQTT 状态机。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 配置与快照。 @note 仅 kNet。 */
 void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
+    if (requests_.complete() && step_ == Action::kRun && connected_ && in.sn == field(clientSn_)) {
+        out_ = requests_.response(writer_, tx(), rx(), in.fw);
+        step_ = Action::kResponse;
+    }
     const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
     if (!in.ready) {
         clearSession(now);
@@ -334,7 +336,7 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         issue(at, now, in);
         return;
     }
-    if (!wasRunning) {
+    if (!wasRunning || requests_.pending()) {
         return; // 下一轮由调用方在到期时采样 GGA。
     }
     if (telemetryDue(now) && (slots_ == 0U || servedRx_)) {
@@ -345,7 +347,16 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         step_ = Action::kReceive;
         servedRx_ = true;
     } else {
-        return;
+        Event evt;
+        fence::Stamp stamp;
+        const auto device = snapshot(in.device, stamp, &evt);
+        static_cast<void>(device);
+        if (evt.kind == EventKind::kNone) {
+            return;
+        }
+        changedVersion_ = evt.kind == EventKind::kChanged ? evt.setVer : 0U;
+        out_ = event(writer_, tx(), evt, in.fw);
+        step_ = Action::kEvent;
     }
     issue(at, now, in);
 }
@@ -407,26 +418,37 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
             ++status_.connects;
         }
         break;
-    case Action::kOnline:
-        step_ = Action::kSubscribe;
-        return;
     case Action::kSubscribe:
+        if (success) {
+            fenceSession_ = true;
+            if (fence_.connected != nullptr) {
+                fence_.connected(fence_.ctx);
+            }
+            step_ = Action::kOnline;
+            return;
+        }
+        break;
+    case Action::kOnline:
         if (success) {
             status_.state = State::kOnline;
             status_.lastError = 0;
             attempts_ = 0U;
-            downSeconds_ =
-                down_ && now - downAt_ >= kRecoveryEventMs ? (now - downAt_) / kSecondMs : 0U;
+            downMs_ = down_ && now - downAt_ >= kRecoveryEventMs ? now - downAt_ : 0U;
             down_ = false;
             telemetryAt_ = now;
-            step_ = !bootSent_ ? Action::kBoot : downSeconds_ != 0U ? Action::kNet : Action::kRun;
+            step_ = !bootSent_ ? Action::kBoot : downMs_ != 0U ? Action::kNet : Action::kRun;
             return;
         }
         break;
     case Action::kBoot:
         bootSent_ = true;
-        step_ = downSeconds_ != 0U ? Action::kNet : Action::kRun;
+        step_ = downMs_ != 0U ? Action::kNet : Action::kRun;
         return;
+    case Action::kEvent:
+        if (success && changedVersion_ != 0U && fence_.ackChanged != nullptr) {
+            fence_.ackChanged(fence_.ctx, changedVersion_);
+        }
+        [[fallthrough]];
     case Action::kNet:
     case Action::kResponse:
     case Action::kTelemetry:
@@ -469,6 +491,7 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
         const auto next = static_cast<Action>(static_cast<unsigned>(step_) + 1U);
         step_ = step_ == Action::kCaDelete ? Action::kCaUpload : next;
     } else if (opened_) {
+        closeFence();
         status_.lastError = error;
         status_.state = State::kClosing;
         closingForError_ = true;
@@ -481,12 +504,24 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
 void Client::receive(uint32_t now, const Inputs &in) noexcept
 {
     ++status_.rxMsgs;
-    const std::string_view json{rx_.data(), rxSize_};
+    const std::string_view json{wire_.data(), rxSize_};
     step_ = Action::kRun;
     if (rxRequest_) {
-        out_ = requests_.handle(writer_, json, in.device);
-        if (!out_.empty()) {
+        fence::Stamp stamp;
+        const auto device = snapshot(in.device, stamp);
+        const bool oversized = rxExpected_ > kRxBytes;
+        if (oversized && !rxTailWhitespace_) {
+            // 缓冲外若含非空白字节，无法证明没有另一顶层 ID。
+            ++status_.rxDropped;
+            return;
+        }
+        const auto dispatch =
+            requests_.handle(json, rx(), fence_, device, response_.nowMs, oversized);
+        if (dispatch == Dispatch::kReply) {
+            out_ = requests_.response(writer_, tx(), rx(), in.fw);
             step_ = Action::kResponse;
+        }
+        if (dispatch != Dispatch::kDrop) {
             return;
         }
     } else if (decodeWarning(json, now, warning_, requests_.scratchTokens())) {
@@ -562,6 +597,17 @@ void Client::onLine(void *ctx, std::string_view line) noexcept
 {
     // submit 注册的上下文始终为本实例。
     auto &self = *static_cast<Client *>(ctx);
+    if (self.step_ == Action::kReceive && self.rxStarted_) {
+        if (!self.rxInvalid_ && !self.rxClosed_ && line == "\"" &&
+            self.rxCount_ == self.rxExpected_) {
+            self.rxClosed_ = true;
+            self.rxSize_ = std::min(self.rxCount_, static_cast<uint32_t>(self.wire_.size()));
+        } else {
+            self.rxSize_ = 0U;
+            self.rxInvalid_ = true;
+        }
+        return;
+    }
     if (self.step_ == Action::kCaList && line.starts_with("+QFLST:")) {
         auto rest = cellular::argsOf(line);
         const auto start = rest.find_first_not_of(' ');
@@ -584,25 +630,58 @@ void Client::onLine(void *ctx, std::string_view line) noexcept
                 ec == std::errc{} && end == rest.end() && checksum == caChecksum(self.ca_);
             self.caSize_ = static_cast<unsigned>(size); // 已排除负值。
         }
-    } else if (self.step_ == Action::kReceive && line.starts_with(kRxPrefix)) {
-        auto rest = cellular::argsOf(line);
-        int32_t client = 0;
-        int32_t id = 0;
-        int32_t size = 0;
-        if (!integer(rest, client) || client != kClient || !integer(rest, id) || id < 0 ||
-            id > UINT16_MAX) {
-            return;
+    }
+}
+
+size_t Client::onHeaderRaw(void *ctx, std::string_view head) noexcept
+{
+    // submit 注册的上下文始终为本实例。
+    auto &self = *static_cast<Client *>(ctx);
+    if (self.step_ != Action::kReceive || self.rxStarted_ || self.rxInvalid_ ||
+        !head.ends_with('"')) {
+        return 0U;
+    }
+    auto rest = cellular::argsOf(head);
+    int32_t client{};
+    int32_t id{};
+    int32_t size{};
+    if (!integer(rest, client) || client != kClient || !integer(rest, id) || id < 0 ||
+        id > UINT16_MAX) {
+        return 0U;
+    }
+    const auto topic = quoted(rest);
+    if (topic.empty() || !integer(rest, size) || rest != "\"") {
+        return 0U;
+    }
+    self.rxStarted_ = true;
+    self.rxRequest_ = topic == field(self.requestTopic_);
+    if (size <= 0 || static_cast<uint32_t>(size) > kMaxRawRx) {
+        self.rxInvalid_ = true;
+        return 0U;
+    }
+    self.rxExpected_ = static_cast<uint32_t>(size); // 已验证正值且不超上限。
+    if (!self.rxRequest_ && topic != field(self.warningTopic_)) {
+        self.rxInvalid_ = true; // 仍返回定长以排空非目标主题载荷，保持 AT 帧同步。
+    }
+    return self.rxExpected_;
+}
+
+void Client::onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept
+{
+    // submit 注册的上下文始终为本实例。
+    auto &self = *static_cast<Client *>(ctx);
+    if (self.step_ != Action::kReceive || !self.rxStarted_ || self.rxInvalid_) {
+        return;
+    }
+    for (uint8_t rawByte : chunk) {
+        // 原始 MQTT UTF-8 字节直接按字节存入缓冲。
+        const char byte = static_cast<char>(rawByte);
+        if (self.rxCount_ < self.wire_.size()) {
+            self.wire_[self.rxCount_] = byte;
+        } else if (byte != ' ' && byte != '\t' && byte != '\r' && byte != '\n') {
+            self.rxTailWhitespace_ = false;
         }
-        const auto topic = quoted(rest);
-        self.rxRequest_ = topic == field(self.requestTopic_);
-        if ((!self.rxRequest_ && topic != field(self.warningTopic_)) || !integer(rest, size) ||
-            size <= 0 || size > static_cast<int32_t>(self.rx_.size())) {
-            return;
-        }
-        const auto length = static_cast<size_t>(size); // 已验证正值且不超过 RX 缓冲。
-        if (decodeHex(rest, std::span{self.rx_}.first(length))) {
-            self.rxSize_ = length;
-        }
+        ++self.rxCount_;
     }
 }
 
@@ -629,8 +708,9 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
                                          : step_ == Action::kOffline ? kOfflineAtMs
                                          : step_ == Action::kDisconnect || step_ == Action::kClose
                                              ? kCloseAtMs
-                                         : !payload.empty() ? kPayloadAtMs
-                                                            : kCommandAtMs,
+                                         : step_ == Action::kReceive ? kReceiveAtMs
+                                         : !payload.empty()          ? kPayloadAtMs
+                                                                     : kCommandAtMs,
                             .onLine = &Client::onLine,
                             .onDone = &Client::onDone,
                             .ctx = this,
@@ -638,7 +718,15 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
     if (step_ == Action::kReceive) {
         cmd.match = &receiveLine;
         cmd.matchPrefix = kRxPrefix;
+        cmd.onHeaderRaw = &Client::onHeaderRaw;
+        cmd.onRaw = &Client::onRaw;
         rxSize_ = 0U;
+        rxExpected_ = 0U;
+        rxCount_ = 0U;
+        rxStarted_ = false;
+        rxClosed_ = false;
+        rxInvalid_ = false;
+        rxTailWhitespace_ = true;
     }
     if (step_ == Action::kCaList || step_ == Action::kCaUpload) {
         caSeen_ = false;
@@ -725,7 +813,8 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         text = "AT+QMTCFG=\"recv/mode\",2,1,1";
         break;
     case Action::kDataFormat:
-        text = "AT+QMTCFG=\"dataformat\",2,0,1";
+        // 使用原始文本模式配合 recv/mode 显式长度定长读取，避免 EC600U HEX 模式 ~1000 B 单行上限。
+        text = "AT+QMTCFG=\"dataformat\",2,0,0";
         break;
     case Action::kEditTimeout:
         text = "AT+QMTCFG=\"edit/timeout\",2,1,1";
@@ -758,16 +847,26 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
                 true);
         return;
     case Action::kBoot:
-    case Action::kNet:
+    case Action::kNet: {
+        Event evt;
+        const auto device = snapshot(in.device, evt.stamp);
+        evt.kind = step_ == Action::kBoot ? EventKind::kBoot : EventKind::kNet;
+        evt.setVer = device.setVer;
+        evt.ver = step_ == Action::kBoot ? device.profileRev : downMs_;
         std::snprintf(topic.data(), topic.size(), "p2/%s/evt", sn);
-        publish(
-            at, now, topic.data(),
-            event(writer_, tx_, step_ == Action::kBoot ? in.fw : std::string_view{}, downSeconds_),
-            1U);
+        publish(at, now, topic.data(), event(writer_, tx(), evt, in.fw), 1U);
         return;
-    case Action::kTelemetry:
-        publish(at, now, kTelemetryTopic, telemetry(writer_, tx_, sn, in.gga, in.device.alarm), 0U);
+    }
+    case Action::kEvent:
+        std::snprintf(topic.data(), topic.size(), "p2/%s/evt", sn);
+        publish(at, now, topic.data(), out_, 1U);
         return;
+    case Action::kTelemetry: {
+        fence::Stamp stamp;
+        const auto device = snapshot(in.device, stamp);
+        publish(at, now, kTelemetryTopic, telemetry(writer_, tx(), sn, in.gga, device), 0U);
+        return;
+    }
     case Action::kReceive: {
         const auto slot = static_cast<unsigned>(std::countr_zero(slots_));
         slots_ &= ~(1U << slot);

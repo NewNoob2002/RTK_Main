@@ -32,6 +32,7 @@
 #include "app/App.hpp"
 #include "app/BootBuffers.hpp"
 #include "app/BootReasons.hpp"
+#include "app/NetBlock.hpp"
 #include "board/BoardProfile.hpp"
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 #include "modules/web/WebOtaTransfer.hpp"
@@ -339,7 +340,7 @@ void testWifiAllocationPlan() noexcept
     auto ops = makeOps(ctx);
     app::BootBuffers buffers{};
     CHECK(app::allocateBootBuffers(buffers, &ops));
-    CHECK(!buffers.netBlock.empty());
+    CHECK(buffers.netBlock.size_bytes() == sizeof(app::NetBlock));
     CHECK(buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     CHECK(buffers.webFrames.size() == app::WebModule::kTotalFrames);
@@ -449,7 +450,7 @@ void testOledBootAllocationPlan() noexcept
         CHECK(app::allocateBootBuffers(buffers, &ops));
         CHECK(buffers.oledStack.size_bytes() == app::OledModule::kTaskStackBytes);
         CHECK(buffers.oledFb.size_bytes() == app::OledModule::kFrameBufferBytes);
-        CHECK(!buffers.netBlock.empty() &&
+        CHECK(buffers.netBlock.size_bytes() == sizeof(app::NetBlock) &&
               buffers.netStack.size_bytes() == app::AppContext::kNetStackBytes);
         const auto entries = app::s_app.bootArena.entries();
         for (size_t i = 0U; i < entries.size(); ++i) {

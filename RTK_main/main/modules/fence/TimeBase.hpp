@@ -26,7 +26,7 @@ private:
     /** @brief 采纳满足优先级及范围的时间。 @param src: 来源。 @param epochMs: Unix 毫秒。 @param uptimeMs: 开机毫秒。 */
     void update(TimeSource src, uint64_t epochMs, uint64_t uptimeMs) noexcept;
 
-    uint64_t offset_{};
+    int64_t offset_{};
     TimeSource source_{};
 };
 } // namespace app::fence

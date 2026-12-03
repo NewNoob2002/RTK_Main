@@ -51,10 +51,11 @@ enum class Action : uint8_t {
     kWill,
     kOpen,
     kConnect,
-    kOnline,
     kSubscribe,
+    kOnline,
     kBoot,
     kNet,
+    kEvent,
     kRun,
     kReceive,
     kResponse,
@@ -68,6 +69,12 @@ class Client final {
 public:
     /** @brief 绑定静态 CA 资源。 @param name: UFS 文件路径。 @param ca: 证书字节。 @note 启动期单线程。 */
     void bindCa(const char *name, std::span<const uint8_t> ca) noexcept;
+
+    /** @brief 绑定围栏执行器端口。 @param port: 跨任务端口。 @note 启动期单线程。 */
+    void bindFence(FencePort port) noexcept
+    {
+        fence_ = port;
+    }
 
     /** @brief 推进一次会话，仅在 AT 空闲时提交。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet，NTRIP 调度之后。 */
     void poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
@@ -93,6 +100,13 @@ public:
 
     /** @brief 是否到了遥测采样点。 @param now: 单调毫秒。 @retval 需要读取最新 GGA。 @note 仅 kNet。 */
     [[nodiscard]] bool telemetryDue(uint32_t now) const noexcept;
+
+    /** @brief 借用空闲接收区采样 GGA。 @retval 当前轮临时字节缓冲。 @note 仅 kNet；telemetryDue 为真且 AT 空闲时借用，poll 返回后失效。 */
+    [[nodiscard]] std::span<uint8_t> telemetryScratch() noexcept
+    {
+        // UART 层和 GNSS 查询都按原始字节访问。
+        return {reinterpret_cast<uint8_t *>(wire_.data()), kRxBytes};
+    }
 
     /** @brief 读取会话诊断。 @retval 无凭据状态。 @note 仅 kNet。 */
     [[nodiscard]] const Status &status() const noexcept
@@ -148,15 +162,40 @@ private:
     /** @brief 中间响应回调。 @param ctx: Client 实例。 @param line: 响应行。 @note 仅 kNet。 */
     static void onLine(void *ctx, std::string_view line) noexcept;
 
+    /** @brief 解析 QMTRECV 原始载荷头部并返回定长字节数。 @param ctx: Client 实例。 @param head: 当前行头。 @retval 原始载荷字节数，0 表示尚未就绪。 @note 仅 kNet。 */
+    static size_t onHeaderRaw(void *ctx, std::string_view head) noexcept;
+
+    /** @brief 接收 QMTRECV 定长原始载荷分片。 @param ctx: Client 实例。 @param chunk: 原始字节分片。 @note 仅 kNet。 */
+    static void onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept;
+
+    /** @brief 刷新设备版本并可选借出事件。 @param device: 当前状态。 @param stamp: 时钟输出。 @param evt: 可选事件输出。 @retval 更新的状态。 @note 仅 kNet。 */
+    [[nodiscard]] DeviceState snapshot(DeviceState device, fence::Stamp &stamp,
+                                       Event *evt = nullptr) const noexcept;
+
+    /** @brief 结束 MQTT 事务会话。 @note 仅 kNet，不等待 kLink。 */
+    void closeFence() noexcept;
+
     /** @brief AT 终结回调。 @param ctx: Client 实例。 @param response: 命令结果。 @note 仅 kNet。 */
     static void onDone(void *ctx, const cellular::AtResponse &response) noexcept;
 
-    std::array<char, kRxBytes> rx_{};
-    std::array<char, kTxBytes> tx_{};
+    /** @brief 借用正常下行接收区。 @retval 1500 B RX。 @note 仅 kNet，存储请求在途时由 kLink 借用。 */
+    [[nodiscard]] std::span<char> rx() noexcept
+    {
+        return std::span{wire_}.first<kRxBytes>();
+    }
+    /** @brief 借用应答发送区。 @retval 1024 B TX。 @note 仅 kNet，超包接收时可作为 RX 尾部。 */
+    [[nodiscard]] std::span<char> tx() noexcept
+    {
+        return std::span{wire_}.last<kTxBytes>();
+    }
+
+    // 接收和发送由会话状态机串行执行。超包借用空闲 TX 确认完整、唯一的 ID。
+    std::array<char, kRxBytes + kTxBytes> wire_{};
     std::array<char, kTopicBytes> requestTopic_{};
     std::array<char, kTopicBytes> warningTopic_{};
     std::array<char, kMaxSnBytes + 1U> clientSn_{};
     Requests requests_{};
+    FencePort fence_{};
     web::JsonWriter writer_{};
     Warning warning_{};
     Status status_{};
@@ -167,10 +206,17 @@ private:
     uint32_t resultAt_ = 0U;
     uint32_t telemetryAt_ = 0U;
     uint32_t downAt_ = 0U;
-    uint32_t downSeconds_ = 0U;
+    uint32_t downMs_ = 0U;
+    uint32_t changedVersion_{};
     uint32_t closeAt_ = 0U;
     cellular::AtResponse response_{};
-    size_t rxSize_ = 0U;
+    uint32_t rxExpected_{};
+    uint32_t rxCount_{};
+    uint32_t rxSize_{};
+    bool rxStarted_{};
+    bool rxClosed_{};
+    bool rxInvalid_{};
+    bool rxTailWhitespace_{};
     int32_t result_ = 0;
     unsigned msgId_ = 0U;
     unsigned nextId_ = 1U;
@@ -183,6 +229,7 @@ private:
     bool resultSeen_ = false;
     bool opened_ = false;
     bool connected_ = false;
+    bool fenceSession_ = false;
     bool bootSent_ = false;
     bool down_ = false;
     bool enabled_ = false;

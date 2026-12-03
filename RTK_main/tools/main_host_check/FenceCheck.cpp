@@ -14,6 +14,7 @@
 #include "esp_timer.h"
 #include "modules/fence/FenceWire.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
+#include "proto/Bytes.hpp"
 #include "proto/Frame.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -26,6 +27,7 @@ unsigned s_stopCalls{};
 app::indicator::PatternId s_pattern{};
 app::indicator::Mask s_mask{};
 bool s_failPlay{};
+app::indicator::PatternSpec s_custom{};
 } // namespace
 
 /** @brief 返回测试应用上下文。 @retval 静态实例。 */
@@ -46,6 +48,18 @@ fw::Status app::indicator::play(Source, PatternId pattern, Mask mask) noexcept
     ++s_playCalls;
     s_pattern = pattern;
     s_mask = mask;
+    return s_failPlay ? fw::Status::kNoSpace : fw::Status::kOk;
+}
+
+/** @brief 捕获自定义围栏节奏。 @param pattern: 轨道描述。 @retval 注入的结果。 */
+fw::Status app::indicator::play(Source, const PatternSpec &pattern) noexcept
+{
+    ++s_playCalls;
+    s_pattern = PatternId::kCustom;
+    s_custom = pattern;
+    s_mask = (pattern.led.enabled ? bit(Output::kLed) : 0U) |
+             (pattern.motor.enabled ? bit(Output::kMotor) : 0U) |
+             (pattern.beep.enabled ? bit(Output::kBeep) : 0U);
     return s_failPlay ? fw::Status::kNoSpace : fw::Status::kOk;
 }
 
@@ -104,11 +118,15 @@ namespace {
 using namespace app::fence;
 using fw::Status;
 
-constexpr std::array kKeys{"s0", "s1", "s2", "s3", "s4",   "s5",
-                           "s6", "s7", "s8", "s9", "meta", "pending"};
+constexpr std::array kKeys{"s0",      "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "meta",
+                           "pending", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"};
 struct Memory {
     std::array<std::array<uint8_t, kBlobBytes>, kKeys.size()> data{};
     std::array<size_t, kKeys.size()> sizes{};
+    size_t mutations{};
+    size_t cutAfter{std::numeric_limits<size_t>::max()};
+    bool failAfterMeta{};
+    bool eraseMissingIsError{};
     bool failMeta{};
     bool failSlotWrite{};
     bool failSlotErase{};
@@ -144,7 +162,8 @@ Backend backend(Memory &storage)
         [](void *ctx, const char *key, std::span<const uint8_t> data) noexcept {
             // 后端只绑定本测试中的 Memory。
             auto &mem = *static_cast<Memory *>(ctx);
-            if (mem.failMeta && std::string_view(key) == "meta") {
+            const bool meta = std::string_view(key) == "meta";
+            if (mem.mutations++ >= mem.cutAfter || (mem.failMeta && meta)) {
                 return Status::kIoError;
             }
             const auto index = indexOf(key);
@@ -154,15 +173,19 @@ Backend backend(Memory &storage)
             assert(data.size() <= kBlobBytes);
             mem.sizes[index] = data.size();
             std::memcpy(mem.data[index].data(), data.data(), data.size());
-            return Status::kOk;
+            return mem.failAfterMeta && meta ? Status::kIoError : Status::kOk;
         },
         [](void *ctx, const char *key) noexcept {
             // 后端只绑定本测试中的 Memory。
             auto &mem = *static_cast<Memory *>(ctx);
-            if (mem.failSlotErase) {
+            if (mem.mutations++ >= mem.cutAfter || mem.failSlotErase) {
                 return Status::kIoError;
             }
-            mem.sizes[indexOf(key)] = 0U;
+            auto &size = mem.sizes[indexOf(key)];
+            if (size == 0U && mem.eraseMissingIsError) {
+                return Status::kNotFound;
+            }
+            size = 0U;
             return Status::kOk;
         },
     };
@@ -617,7 +640,7 @@ void storeCheck()
     profile.outputs = 5U;
     assert(store.apply(profile, scratch, {}).ver == 1U);
     assert(store.apply(profile, scratch, {}).code == Code::kVersionConflict);
-    assert(store.getProfile().outputs[1] == 5U && store.setVer() == 3U);
+    assert(store.getProfile().entries[1].outputs() == 5U && store.setVer() == 3U);
 
     auto invalid = kTriangle;
     invalid[21] = 41U;
@@ -656,7 +679,7 @@ void storeCheck()
     memory.failMeta = false;
     assert(fw::isOk(store.load(backend(memory), scratch)));
     assert(store.setVer() == prior + 1U && store.list()[0].ver == 5U);
-    assert(store.getProfile().rev == 1U && store.getProfile().outputs[1] == 5U);
+    assert(store.getProfile().rev == 1U && store.getProfile().entries[1].outputs() == 5U);
 
     // 恢复后删除，模拟 erase 已落盘而 meta 写失败。
     memory.failMeta = true;
@@ -670,6 +693,309 @@ void storeCheck()
     assert(fw::isOk(store.load(backend(memory), scratch)));
     assert(store.list()[1].count == 0U && store.log(log) == 1U);
     assert(log[0].src == Src::kBoot && log[0].op == Op::kReject);
+}
+
+/** @brief 直接写入 v1 元数据，模拟升级前设备。 @param mem: 介质。 @param setVer: 围栏版本。 @param rev: 档案版本。 @param first: 槽 0 版本。 */
+void seedV1(Memory &mem, uint32_t setVer, uint32_t rev, uint32_t first)
+{
+    const auto meta = indexOf("meta");
+    proto::ByteWriter writer{mem.data[meta]};
+    writer.u8(1U);
+    writer.zeros(3U);
+    writer.u32(setVer);
+    writer.u32(rev);
+    for (uint8_t i = 0U; i < kTypes; ++i) {
+        writer.u8(i & kAllOutputs);
+    }
+    writer.u32(first);
+    writer.zeros(4U * (kSlots - 1U));
+    mem.sizes[meta] = writer.written().size();
+}
+
+/** @brief 验证 v1 档案迁移、闭合点规范化、v2 重载、查重和三种版本边界。 */
+void migrationCheck()
+{
+    Memory mem{};
+    seedV1(mem, 1U, 8U, 1U);
+    std::array<uint8_t, 1048U> scratch{};
+    std::array<uint8_t, 104U> closed{};
+    std::ranges::copy(kTriangle, closed.begin());
+    closed[21] = 5U;
+    std::ranges::copy(std::span{kTriangle}.subspan(kHeadBytes, kPointBytes), closed.begin() + 72U);
+    std::ranges::copy(std::span{kTriangle}.subspan(kHeadBytes, kPointBytes), closed.begin() + 88U);
+    proto::ByteWriter blob{mem.data[0]};
+    blob.u32(1U);
+    blob.u8(static_cast<uint8_t>(Src::kBt));
+    blob.zeros(3U);
+    blob.u32(proto::crc32(closed));
+    blob.bytes(closed);
+    mem.sizes[0] = blob.written().size();
+
+    FenceStore store;
+    assert(fw::isOk(store.load(backend(mem), scratch)));
+    assert(mem.data[indexOf("meta")][0] == 2U && mem.data[indexOf("meta")][1] == 0U);
+    assert(store.setVer() == 2U && store.list()[0].ver == 2U && store.list()[0].src == Src::kBt);
+    assert(store.list()[0].crc == proto::crc32(kTriangle));
+    std::span<uint8_t> record;
+    assert(fw::isOk(store.get(0U, scratch, record)) && std::ranges::equal(record, kTriangle));
+    assert(store.getProfile().rev == 8U);
+    constexpr std::array<uint8_t, 8U> kModes{0U, 3U, 0U, 3U, 2U, 1U, 2U, 1U};
+    for (size_t i = 0U; i < kTypes; ++i) {
+        const auto &entry = store.getProfile().entries[i];
+        assert(entry.mode == kModes[i % kModes.size()] && entry.sound == 0U &&
+               entry.blinkMs == kDefaultBlink && entry.motor == ((i >> 1U) & 1U));
+    }
+    FenceOp profile{Op::kProfile, Src::kMqtt, 3U, 8U};
+    profile.profile = AlarmProfileEntry{2U, 0U, 301U, 0U};
+    assert(store.apply(profile, scratch, {}).ver == 9U);
+    assert(fw::isOk(store.load(backend(mem), scratch)));
+    const auto &entry = store.getProfile().entries[3U];
+    assert(store.getProfile().rev == 9U && entry.mode == 2U && entry.blinkMs == 301U &&
+           entry.motor == 0U && store.setVer() == 2U);
+
+    assert(store.apply({Op::kPut, Src::kMqtt, 1U, 0U, kTriangle}, scratch, {}).code ==
+           Code::kDuplicateName);
+    auto other = kTriangle;
+    other[0] = 'B';
+    assert(store.apply({Op::kPut, Src::kConsole, 1U, {}, other}, scratch, {}).code == Code::kOk);
+    FenceOp rename{Op::kPatch, Src::kMqtt, 1U, 1U};
+    rename.name = std::span{kTriangle}.first(kNameBytes);
+    assert(store.apply(rename, scratch, {}).code == Code::kDuplicateName);
+
+    Memory exhausted{};
+    seedV1(exhausted, UINT32_MAX, UINT32_MAX, 0U);
+    assert(fw::isOk(store.load(backend(exhausted), scratch)));
+    assert(store.apply({Op::kPut, Src::kConsole, 0U, {}, kTriangle}, scratch, {}).code ==
+           Code::kRevisionExhausted);
+    profile.ifVer = UINT32_MAX;
+    assert(store.apply(profile, scratch, {}).code == Code::kRevisionExhausted);
+    assert(store.begin(20U, UINT32_MAX, 1U, 0U).code == Code::kOk);
+    assert(store.stage(20U, {Op::kPut, Src::kMqtt, 0U, 0U, kTriangle}, scratch, 0U).code ==
+           Code::kOk);
+    assert(store.commit(20U, scratch, 0U, {}).code == Code::kRevisionExhausted);
+
+    seedV1(exhausted, 0U, 0U, UINT32_MAX);
+    assert(fw::isOk(store.load(backend(exhausted), scratch)));
+    assert(store.list()[0].ver == UINT32_MAX && store.setVer() == UINT32_MAX);
+    assert(store.begin(21U, UINT32_MAX, 1U, 0U).code == Code::kOk);
+    assert(store.stage(21U, {Op::kPut, Src::kMqtt, 0U, UINT32_MAX, kTriangle}, scratch, 0U).code ==
+           Code::kRevisionExhausted);
+}
+
+/** @brief 在每个暂存和提交键边界断电，并模拟 meta 已写但返回失败。 */
+void batchCutCheck()
+{
+    constexpr auto kNoCut = std::numeric_limits<size_t>::max();
+    std::array<uint8_t, 1048U> scratch{};
+    const auto named = [](uint8_t name) {
+        auto bytes = kTriangle;
+        bytes[0] = name;
+        return bytes;
+    };
+    const auto old1 = named('B');
+    const auto new0 = named('C');
+    const auto new3 = named('D');
+    FenceStore store;
+    Memory old{};
+    old.eraseMissingIsError = true;
+    assert(fw::isOk(store.load(backend(old), scratch)));
+    assert(store.apply({Op::kPut, Src::kConsole, 0U, {}, kTriangle}, scratch, {}).code ==
+           Code::kOk);
+    assert(store.apply({Op::kPut, Src::kConsole, 1U, {}, old1}, scratch, {}).code == Code::kOk);
+
+    const FenceOp put0{Op::kPut, Src::kMqtt, 0U, 1U, new0};
+    const FenceOp put3{Op::kPut, Src::kMqtt, 3U, 0U, new3};
+    // 两个槽写入、八个未暂存键擦除、meta，共十一项修改。
+    for (size_t cut = 0U; cut <= 12U; ++cut) {
+        Memory active = old;
+        active.mutations = 0U;
+        active.cutAfter = cut;
+        active.failAfterMeta = cut == 12U;
+        assert(fw::isOk(store.load(backend(active), scratch)));
+        assert(store.begin(55U, 2U, 2U, 0U).code == Code::kOk);
+        const auto a = store.stage(55U, put0, scratch, 1U);
+        const auto b = store.stage(55U, put3, scratch, 2U);
+        assert(store.list()[0].name[0] == 'A' && store.list()[1].count == 3U &&
+               store.list()[3].count == 0U && store.setVer() == 2U);
+        if (a.code == Code::kOk && b.code == Code::kOk) {
+            const auto committed = store.commit(55U, scratch, 3U, {});
+            assert((committed.code == Code::kOk) == (cut == 11U));
+            if (cut == 12U) {
+                assert(!store.readable());
+            }
+        }
+        active.cutAfter = kNoCut;
+        active.failAfterMeta = false;
+        assert(fw::isOk(store.load(backend(active), scratch)));
+        std::span<uint8_t> record;
+        if (cut >= 11U) {
+            assert(store.setVer() == 5U && store.list()[0].ver == 2U && store.list()[1].ver == 2U &&
+                   store.list()[1].count == 0U && store.list()[3].ver == 1U);
+            assert(fw::isOk(store.get(0U, scratch, record)) && std::ranges::equal(record, new0));
+            assert(fw::isOk(store.get(3U, scratch, record)) && std::ranges::equal(record, new3));
+            assert(store.begin(56U, 5U, 0U, 10U).code == Code::kOk);
+            assert(store.commit(56U, scratch, 11U, {}).changed == 9U);
+            assert(fw::isOk(store.load(backend(active), scratch)));
+            assert(store.setVer() == 7U && store.list()[1].ver == 2U &&
+                   store.list()[0].count == 0U && store.list()[3].count == 0U);
+        } else {
+            assert(store.setVer() == 2U && store.list()[0].ver == 1U && store.list()[1].ver == 1U &&
+                   store.list()[3].count == 0U);
+            assert(fw::isOk(store.get(0U, scratch, record)) &&
+                   std::ranges::equal(record, kTriangle));
+            assert(fw::isOk(store.get(1U, scratch, record)) && std::ranges::equal(record, old1));
+        }
+        assert(store.abort(55U, 100U).code == Code::kTxnInvalid);
+    }
+}
+
+/** @brief 验证暂存不阻塞本地写、重试、超时、批内查重和数量前提。 */
+void batchRulesCheck()
+{
+    Memory mem{};
+    FenceStore store;
+    std::array<uint8_t, 1048U> scratch{};
+    assert(fw::isOk(store.load(backend(mem), scratch)));
+    const FenceOp put0{Op::kPut, Src::kMqtt, 0U, 0U, kTriangle};
+    const FenceOp put1{Op::kPut, Src::kMqtt, 1U, 0U, kTriangle};
+    assert(store.begin(1U, 0U, 2U, 0U).code == Code::kOk);
+    assert(store.begin(2U, 0U, 2U, 1U).code == Code::kBusy);
+    assert(store.stage(1U, put0, scratch, 100U).code == Code::kOk);
+    assert(store.stage(1U, put0, scratch, 101U).code == Code::kInvalid);
+    assert(store.commit(1U, scratch, 102U, {}).code == Code::kTxnCountMismatch);
+    assert(store.stage(1U, put1, scratch, 103U).code == Code::kOk);
+    assert(store.commit(1U, scratch, 104U, {}).code == Code::kDuplicateName);
+    assert(store.abort(1U, 105U).code == Code::kTxnInvalid);
+
+    assert(store.begin(2U, 0U, 1U, 1000U).code == Code::kOk);
+    assert(store.stage(2U, put0, scratch, 1100U).code == Code::kOk);
+    assert(store.stage(2U, put1, scratch, 1200U).code == Code::kTxnCountMismatch);
+    assert(store.apply({Op::kPut, Src::kConsole, 0U, {}, kTriangle}, scratch, {}).code ==
+           Code::kOk);
+    const auto conflict = store.commit(2U, scratch, 1300U, {});
+    assert(conflict.code == Code::kVersionConflict && conflict.setVer == 1U);
+    assert(store.abort(2U, 1400U).code == Code::kTxnInvalid);
+
+    assert(store.begin(3U, 1U, 2U, UINT32_MAX - 99U).code == Code::kOk);
+    assert(store.stage(3U, put1, scratch, 10U).code == Code::kOk);
+    assert(store.stage(3U, put1, scratch, 59999U).code == Code::kInvalid);
+    assert(store.commit(3U, scratch, 60009U, {}).code == Code::kTxnCountMismatch);
+    assert(store.commit(3U, scratch, 60010U, {}).code == Code::kTxnInvalid);
+    assert(store.begin(4U, 1U, 0U, 60011U).code == Code::kOk);
+    assert(store.abort(4U, 60012U).code == Code::kOk);
+    assert(store.abort(4U, 60013U).code == Code::kTxnInvalid);
+}
+
+/** @brief 验证真实 FenceModule 的异步执行、校时、事件、断线和报警周期。 */
+void mqttModuleCheck()
+{
+    using namespace app::mqtt;
+    // 独立于旧 Nav 用例留下的槽，测试事件队列的首次有效进出。
+    nvs_handle_t nvs{};
+    assert(nvs_open(NVS_STORE_FENCE_NAMESPACE, NVS_READWRITE, &nvs) == ESP_OK);
+    for (const char *key : kKeys) {
+        const auto status = nvs_erase_key(nvs, key);
+        assert(status == ESP_OK || status == ESP_ERR_NVS_NOT_FOUND);
+    }
+    assert(nvs_commit(nvs) == ESP_OK);
+    nvs_close(nvs);
+    s_app.radioMode = app::RadioMode::kWifiConfig;
+    s_app.data.init();
+    app::FenceModule module;
+    s_now = 130000U;
+    assert(fw::isOk(module.init()) && fw::isOk(module.start()));
+    auto port = module.mqttPort();
+    auto sample = [&](uint32_t now, int64_t latE9, bool valid) {
+        s_now = now;
+        app::data::GnssFix fix{};
+        fix.fix = {.valid = valid, .latE9 = latE9, .lonE9 = 100000000, .updateMs = now};
+        s_app.data.gnssFix.write(fix);
+        module.poll(now);
+    };
+    FenceResult result;
+    auto triangle = kTriangle;
+    triangle[0] = 'Z';
+    assert(
+        fw::isOk(module.submit({app::fence::Op::kPut, Src::kConsole, 8U, {}, triangle}, result)) &&
+        result.code == Code::kOk);
+    const auto v0 = result.setVer;
+    assert(
+        fw::isOk(module.submit({app::fence::Op::kPut, Src::kConsole, 8U, {}, triangle}, result)) &&
+        result.code == Code::kOk);
+    assert(result.setVer == v0 + 1U);
+    port.connected(port.ctx);
+    DeviceState state{};
+    Stamp stamp{};
+    Event event{};
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(event.kind == EventKind::kChanged && event.setVer == v0 + 1U && event.slot == 8U);
+    port.ackChanged(port.ctx, event.setVer);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(event.kind == EventKind::kNone);
+
+    Exchange edit;
+    edit.reply.op = app::mqtt::Op::kProfileSet;
+    edit.reply.slot = 0U;
+    edit.edit = {app::fence::Op::kProfile, Src::kMqtt, 0U, module.store().getProfile().rev};
+    edit.edit.profile = AlarmProfileEntry{3U, 0U, 101U, 0U};
+    edit.epoch = 1796173200000ULL;
+    edit.receivedMs = s_now;
+    edit.timePresent = true;
+    assert(port.post(port.ctx, edit) && !edit.done.load());
+    sample(131000U, 2000000000, true);
+    assert(edit.done.load() && edit.reply.code == 0U);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(stamp.source == TimeSource::kServer && stamp.ms == edit.epoch + 1000U);
+    sample(132000U, 2000000000, true);
+    sample(133000U, 100000000, true);
+    sample(134000U, 100000000, true);
+    assert(s_pattern == app::indicator::PatternId::kCustom && s_mask == 1U &&
+           s_custom.led.onMs == 50U && s_custom.led.offMs == 51U);
+    bool found = false;
+    for (unsigned i = 0U; i < kSlots; ++i) {
+        port.snapshot(port.ctx, state, stamp, &event);
+        if (event.kind == EventKind::kAlarm && event.slot == 8U) {
+            found = true;
+            assert(event.enter && event.alarm && event.stamp.source == TimeSource::kServer &&
+                   (event.position == Point{1000000, 1000000}));
+        }
+    }
+    assert(found);
+    sample(135000U, 100000000, false);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(event.kind == EventKind::kNone);
+
+    Exchange begin;
+    begin.reply.op = app::mqtt::Op::kBegin;
+    begin.txn = 99U;
+    begin.edit.ifVer = module.store().setVer();
+    assert(port.post(port.ctx, begin));
+    module.poll(s_now);
+    assert(begin.done.load() && begin.reply.code == 0U);
+    port.disconnect(port.ctx);
+    port.connected(port.ctx);
+    Exchange commit;
+    commit.reply.op = app::mqtt::Op::kCommit;
+    commit.txn = 99U;
+    assert(port.post(port.ctx, commit));
+    module.poll(s_now);
+    assert(commit.done.load() && commit.reply.code == 8U);
+    // CM680 室内冷启动默认年份 2080 不得覆盖服务器时间源；有效年份（如 2026）正常升级为 GNSS。
+    s_now = 135500U;
+    app::data::GnssFix coldUtc{};
+    coldUtc.fix = {.utc = {.year = 2080U, .month = 1U, .day = 6U}, .updateMs = s_now};
+    s_app.data.gnssFix.write(coldUtc);
+    module.poll(s_now);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(stamp.source == TimeSource::kServer);
+    s_now = 136000U;
+    app::data::GnssFix validUtc{};
+    validUtc.fix = {.utc = {.year = 2026U, .month = 12U, .day = 3U, .hour = 7U, .minute = 0U},
+                    .updateMs = s_now};
+    s_app.data.gnssFix.write(validUtc);
+    module.poll(s_now);
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(stamp.source == TimeSource::kGnss);
 }
 
 /** @brief 用几组定点多边形检查边界、凹凸、自交和 180 度经线。 */
@@ -1107,6 +1433,9 @@ void timeCheck()
     assert(time.stamp(1500U).ms == 400200U && time.stamp(1500U).source == TimeSource::kGnss);
     time = {};
     assert(time.stamp(12U).ms == 12U && time.stamp(12U).source == TimeSource::kUptime);
+    time.setServerEpoch(0U, 20U);
+    assert(time.stamp(19U).source == TimeSource::kUptime);
+    assert(time.stamp(21U).ms == 1U && time.stamp(21U).source == TimeSource::kServer);
 }
 } // namespace
 
@@ -1119,8 +1448,12 @@ int main()
     storeCheck();
     validationCheck();
     failureCheck();
+    migrationCheck();
+    batchCutCheck();
+    batchRulesCheck();
     geoCheck();
     moduleCheck();
     navWriteCheck();
+    mqttModuleCheck();
     timeCheck();
 }

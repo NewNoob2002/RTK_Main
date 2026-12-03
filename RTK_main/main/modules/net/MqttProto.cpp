@@ -1,7 +1,9 @@
-// MQTT N3a 线路 JSON；kNet 单线程，无分配。仅接收受限长度和嵌套深度的请求。
+// MQTT S0 信封、紧凑重放及兼容 JSON。仅 kNet 使用，无堆分配。
 #include "modules/net/MqttProto.hpp"
 
+#include <algorithm>
 #include <charconv>
+#include <cstring>
 
 #include "cellular/AtParse.hpp"
 #include "web_proto/JsonParser.hpp"
@@ -12,7 +14,20 @@ namespace {
 
 constexpr uint8_t kBadRequest = 1U;
 constexpr uint8_t kUnsupported = 2U;
+constexpr uint8_t kRange = 3U;
 constexpr uint8_t kBusy = 5U;
+constexpr uint8_t kStorage = 6U;
+constexpr uint8_t kConflict = 9U;
+constexpr uint8_t kTooLarge = 10U;
+constexpr size_t kLegacyRxBytes = 200U;
+constexpr std::array<std::string_view, 12U> kOps{
+    "dev.caps",          "dev.status",       "fence.list",        "fence.get",
+    "fence.put",         "fence.patch",      "fence.del",         "fence.sync.begin",
+    "fence.sync.commit", "fence.sync.abort", "alarm.profile.get", "alarm.profile.set"};
+constexpr std::array<std::string_view, 5U> kFix{"none", "single", "dgps", "float", "fixed"};
+constexpr std::string_view kBase64 =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 // 容器嵌套上限（顶层对象为第 1 层），与旧版扫描器一致。
 constexpr uint8_t kMaxJsonLevels = 6U;
 // 三参数 decodeWarning 的栈上 token 数（16 × 12 B = 192 B）；warning 报文通常不足 8 个值。
@@ -84,7 +99,7 @@ bool readPrecision(std::string_view text, float &out) noexcept
 bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
                    std::span<web::JsonToken> tokens) noexcept
 {
-    if (json.size() > kRxBytes) {
+    if (json.size() > kLegacyRxBytes) {
         return false;
     }
     web::JsonDoc doc;
@@ -112,7 +127,7 @@ bool decodeWarning(std::string_view json, uint32_t now, Warning &out) noexcept
 }
 
 std::string_view telemetry(web::JsonWriter &w, std::span<char> out, std::string_view sn,
-                           std::string_view gga, uint8_t alarm) noexcept
+                           std::string_view gga, DeviceState device) noexcept
 {
     while (!gga.empty() && (gga.back() == '\r' || gga.back() == '\n')) {
         gga.remove_suffix(1U);
@@ -120,129 +135,647 @@ std::string_view telemetry(web::JsonWriter &w, std::span<char> out, std::string_
     w.clear();
     constexpr std::array<std::string_view, 3U> kAlarm{"0", "1", "2"};
     if (w.beginObject() && (gga.empty() || w.writeString("gga", gga)) &&
-        w.writeString("warn_status", kAlarm[alarm < kAlarm.size() ? alarm : 0U]) &&
-        w.writeString("client_id", sn) && w.endObject()) {
+        w.writeString("warn_status", kAlarm[device.alarm < kAlarm.size() ? device.alarm : 0U]) &&
+        w.writeString("client_id", sn) && w.writeUInt("fence_set_ver", device.setVer) &&
+        w.writeUInt("profile_rev", device.profileRev) &&
+        (!device.netRtk || w.writeUInt("net_rtk", *device.netRtk ? 1U : 0U)) && w.endObject()) {
         return {out.data(), w.finish(out)};
     }
     return {};
 }
 
-std::string_view event(web::JsonWriter &w, std::span<char> out, std::string_view version,
-                       uint32_t downSeconds) noexcept
+namespace {
+/** @brief 解码规范 base64，允许原地向前写。 @param text: JSON 字符串的解码内容。 @param out: 原始字节缓冲。 @retval 解码字节数，0 表示失败。 */
+size_t decodeBase64(std::string_view text, std::span<char> out) noexcept
 {
-    w.clear();
-    if (w.beginObject() && w.writeUInt("v", 1U) &&
-        (version.empty() ? w.writeString("ev", "net") && w.writeUInt("since_s", downSeconds)
-                         : w.writeString("ev", "boot") && w.writeUInt("set_ver", 0U) &&
-                               w.writeString("fw", version)) &&
-        w.endObject()) {
-        return {out.data(), w.finish(out)};
+    if (text.empty() || text.size() % 4U != 0U) {
+        return 0U;
     }
-    return {};
-}
-
-/** @brief 校验请求并生成或重发缓存应答。 @param w: 编码暂存。 @param json: 线路 JSON。 @param device: 状态快照。 @param isWrite: 写操作分类。 @retval 应答，空表示丢弃或异步处理。 @note 仅 kNet。 */
-std::string_view Requests::handle(web::JsonWriter &w, std::string_view json, DeviceState device,
-                                  bool (*isWrite)(std::string_view) noexcept) noexcept
-{
-    if (json.size() > kRxBytes) {
-        return {};
-    }
-    // S0 §3：只要损坏点之前有唯一且合法的 u32 id 就能回 BAD_REQUEST，否则丢弃。
-    uint32_t id = 0U;
-    if (web::scanTopLevelId(json, kMaxJsonLevels, id) != web::JsonIdScan::kFound) {
-        return {};
-    }
-    for (const auto &entry : cache_) {
-        if (entry.size != 0U && entry.id == id) {
-            return {entry.json.data(), entry.size};
+    size_t written = 0U;
+    for (size_t i = 0U; i < text.size(); i += 4U) {
+        uint32_t bits = 0U;
+        uint8_t padding = 0U;
+        for (size_t j = 0U; j < 4U; ++j) {
+            const char c = text[i + j];
+            if (c == '=' && i + 4U == text.size() && j >= 2U) {
+                ++padding;
+                bits <<= 6U;
+            } else {
+                const size_t value = kBase64.find(c);
+                if (value == kBase64.npos || padding != 0U) {
+                    return 0U;
+                }
+                bits = (bits << 6U) | static_cast<uint32_t>(value); // 字母表只有 64 字节。
+            }
+        }
+        if ((padding == 1U && (bits & 0xffU) != 0U) || (padding == 2U && (bits & 0xffffU) != 0U) ||
+            written + 3U - padding > out.size()) {
+            return 0U;
+        }
+        for (unsigned j = 0U; j < 3U - padding; ++j) {
+            out[written++] = static_cast<char>((bits >> (16U - 8U * j)) & 0xffU);
         }
     }
-    if (writing_ && id == writeId_) {
+    return written;
+}
+
+/** @brief 编码单个原始页。 @param bytes: 页字节。 @param out: base64 缓冲。 @retval base64 视图。 */
+std::string_view encodeBase64(std::span<const char> bytes, std::span<char> out) noexcept
+{
+    if (out.size() < 4U * ((bytes.size() + 2U) / 3U)) {
         return {};
     }
-    // 严格解析：含重复键（含转义等价）、非法 UTF-8、孤立代理项、token 溢出一律按坏请求处理。
-    web::JsonDoc doc;
-    const web::JsonOptions options{.maxDepth = kMaxJsonLevels};
-    uint32_t version = 0U;
-    if (web::parseJson(json, tokens_, options, doc) != web::JsonParseStatus::kOk ||
-        !doc.isObject(doc.root()) || !doc.getUInt32("v", version) ||
-        !doc.isObject(doc.find("args")) || !doc.isString(doc.find("op"))) {
-        return cache(w, id, kBadRequest, Op::kOther, device);
+    size_t written = 0U;
+    for (size_t i = 0U; i < bytes.size(); i += 3U) {
+        const size_t remaining = bytes.size() - i;
+        uint32_t bits = 0U;
+        for (size_t j = 0U; j < 3U; ++j) {
+            bits <<= 8U;
+            if (j < remaining) {
+                bits |= static_cast<uint8_t>(bytes[i + j]); // 保留原始字节。
+            }
+        }
+        out[written++] = kBase64[bits >> 18U];
+        out[written++] = kBase64[(bits >> 12U) & 63U];
+        out[written++] = remaining >= 2U ? kBase64[(bits >> 6U) & 63U] : '=';
+        out[written++] = remaining >= 3U ? kBase64[bits & 63U] : '=';
     }
-    if (version != 1U) {
-        return cache(w, id, kUnsupported, Op::kOther, device);
+    return {out.data(), written};
+}
+
+/** @brief 读严格十进制整数并区分类型与范围。 @param doc: 请求。 @param index: 字段 token。 @param min: 下限。 @param max: 上限。 @param[out] value: 仅成功时更新。 @retval S0 错误码或 0。 */
+uint8_t number(const web::JsonDoc &doc, int32_t index, uint64_t min, uint64_t max,
+               uint64_t &value) noexcept
+{
+    web::JsonType type{};
+    if (!doc.typeOf(index, type) || type != web::JsonType::kNumber ||
+        doc.raw(index).find_first_of(".eE") != std::string_view::npos) {
+        return kBadRequest;
     }
-    const int32_t op = doc.find("op");
-    if (doc.equalsString(op, "dev.caps")) {
-        return cache(w, id, 0U, Op::kCaps, device);
+    return doc.readUInt64(index, value, min, max) ? 0U : kRange;
+}
+
+/** 逐字段读取；记录第一个错误，便于一次列出整个操作的类型契约。 */
+struct Args {
+    const web::JsonDoc &doc;
+    int32_t object;
+    uint8_t code{};
+
+    /** @brief 查找 args 的字段。 @param key: 键名。 @retval token 或 kJsonNoToken。 */
+    [[nodiscard]] int32_t at(std::string_view key) const noexcept
+    {
+        return doc.findChild(object, key);
     }
-    if (doc.equalsString(op, "dev.status")) {
-        return cache(w, id, 0U, Op::kStatus, device);
+
+    /** @brief 读取 u32 范围内的必需整数。 @param key: 键名。 @param max: 上限。 @param min: 下限。 @retval 数值，失败时为零并记录错误。 */
+    uint32_t u32(std::string_view key, uint32_t max = UINT32_MAX, uint32_t min = 0U) noexcept
+    {
+        uint64_t value{};
+        if (code == 0U) {
+            code = number(doc, at(key), min, max, value);
+        }
+        return static_cast<uint32_t>(value); // 上限为 u32。
     }
-    // 分类函数收到的是转义未展开的内部文本，与旧版一致。
-    if (isWrite == nullptr || !isWrite(doc.raw(op))) {
-        return cache(w, id, kUnsupported, Op::kOther, device);
+};
+
+/** @brief 解析 patch 的可变成员，名称解码到交换区。 @param args: 参数读取器。 @param req: 交换区。 @retval 线路状态。 */
+uint8_t patch(Args &args, Exchange &req) noexcept
+{
+    auto &op = req.edit;
+    const auto name = args.at("name");
+    if (name != web::kJsonNoToken) {
+        std::string_view decoded;
+        if (!args.doc.decodeString(name, req.name, decoded) || decoded.empty() ||
+            decoded.size() > fence::kNameBytes || decoded.find('\0') != decoded.npos) {
+            return kBadRequest;
+        }
+        std::memmove(req.name.data(), decoded.data(), decoded.size());
+        // 名称是定长 UTF-8 字节，不包含结尾 NUL。
+        op.name = {reinterpret_cast<const uint8_t *>(req.name.data()), decoded.size()};
     }
-    if (writing_) {
-        return cache(w, id, kBusy, Op::kOther, device);
+    if (args.at("enable") != web::kJsonNoToken) {
+        op.enabled = static_cast<uint8_t>(args.u32("enable", 1U));
     }
-    writeId_ = id;
-    writing_ = true;
-    return {};
+    if (args.at("warn_type") != web::kJsonNoToken) {
+        op.warnType = static_cast<uint8_t>(args.u32("warn_type", 2U, 1U));
+    }
+    if (args.at("type") != web::kJsonNoToken) {
+        op.fenceType = static_cast<uint8_t>(args.u32("type", fence::kTypes - 1U));
+    }
+    constexpr std::array<std::string_view, 3> kOutputs{"led_warn", "motor_warn", "beep_warn"};
+    op.outputFields = 0U;
+    for (size_t i = 0U; i < kOutputs.size(); ++i) {
+        if (args.at(kOutputs[i]) != web::kJsonNoToken) {
+            if (op.outputs == 0xffU) {
+                op.outputs = 0U;
+            }
+            // 下标和 0/1 值限定至三位输出掩码。
+            op.outputFields |= static_cast<uint8_t>(1U << i);
+            op.outputs |= static_cast<uint8_t>(args.u32(kOutputs[i], 1U) << i);
+        }
+    }
+    const bool changed = !op.name.empty() || op.enabled != 0xffU || op.warnType != 0xffU ||
+                         op.fenceType != 0xffU || op.outputFields != 0U;
+    return changed ? args.code : kBadRequest;
+}
+
+/** @brief 解析整份档案。 @param args: 参数读取器。 @param edit: 写入前提和档案输出。 */
+void profile(Args &args, fence::FenceOp &edit) noexcept
+{
+    edit.ifVer = args.u32("if_profile_rev");
+    auto &entry = edit.profile.emplace();
+    // 各字段范围由读取器检查，成功值均可窄化至相应字段。
+    entry.mode = static_cast<uint8_t>(args.u32("mode", 3U));
+    entry.sound = static_cast<uint8_t>(args.u32("sound", fence::kLimitsSounds - 1U));
+    if (!args.doc.isNull(args.at("blink_ms"))) {
+        entry.blinkMs = static_cast<uint16_t>(args.u32("blink_ms", 2000U));
+        if (args.code == 0U && entry.blinkMs != 0U && entry.blinkMs < 100U) {
+            args.code = kRange;
+        }
+    }
+    entry.motor = static_cast<uint8_t>(args.u32("motor", 1U));
+}
+
+/** @brief 解析已识别操作的参数。 @param doc: JSON 文档。 @param req: 共享交换区。 @param rx: 解码工作区，可覆盖消费完的输入。 @retval S0 状态。 */
+uint8_t decodeArgs(const web::JsonDoc &doc, Exchange &req, std::span<char> rx) noexcept
+{
+    const auto kind = req.reply.op;
+    auto &edit = req.edit;
+    Args args{doc, doc.find("args")};
+    if (kind == Op::kGet || kind == Op::kPut || kind == Op::kPatch || kind == Op::kDel) {
+        edit.slot = static_cast<uint8_t>(args.u32("slot", fence::kSlots - 1U));
+        if (kind != Op::kGet || args.at("if_ver") != web::kJsonNoToken) {
+            edit.ifVer = args.u32("if_ver");
+        }
+    } else if (kind == Op::kProfileGet || kind == Op::kProfileSet) {
+        edit.slot = static_cast<uint8_t>(args.u32("type", fence::kTypes - 1U));
+    }
+    req.reply.slot = edit.slot;
+    if (kind == Op::kBegin || kind == Op::kAbort || kind == Op::kCommit ||
+        (kind == Op::kPut && args.at("txn") != web::kJsonNoToken)) {
+        req.txn = args.u32("txn", UINT32_MAX, 1U);
+    }
+    if (args.code != 0U) {
+        return args.code;
+    }
+    switch (kind) {
+    case Op::kGet:
+        if (args.at("page") != web::kJsonNoToken) {
+            req.reply.page = static_cast<uint16_t>(args.u32("page", kMaxPage));
+        }
+        if (args.code == 0U && req.reply.page != 0U) {
+            if (!edit.ifVer) {
+                return kBadRequest;
+            }
+            if (*edit.ifVer == 0U) {
+                return kRange;
+            }
+        }
+        req.reply.hasIfVer = edit.ifVer.has_value();
+        break;
+    case Op::kPut: {
+        edit.kind = fence::Op::kPut;
+        req.reply.crcs[0] = args.u32("crc");
+        std::string_view text;
+        if (args.code == 0U && !doc.decodeString(args.at("rec"), rx, text)) {
+            return kBadRequest;
+        }
+        if (args.code == 0U) {
+            const auto size = decodeBase64(text, rx);
+            if (size == 0U) {
+                return kBadRequest;
+            }
+            // RX 中的 JSON 已消费，字节将借给 kLink 校验与写入。
+            edit.record = {reinterpret_cast<const uint8_t *>(rx.data()), size};
+        }
+        break;
+    }
+    case Op::kPatch:
+        edit.kind = fence::Op::kPatch;
+        return patch(args, req);
+    case Op::kDel:
+        edit.kind = fence::Op::kDel;
+        break;
+    case Op::kBegin:
+        edit.ifVer = args.u32("if_set_ver");
+        edit.slot = static_cast<uint8_t>(args.u32("count", fence::kSlots));
+        break;
+    case Op::kProfileSet:
+        edit.kind = fence::Op::kProfile;
+        profile(args, edit);
+        break;
+    default:
+        break;
+    }
+    return args.code;
+}
+
+/** @brief 构造协议错误文本。 @param code: 已映射到 S0 的状态。 @retval 固定消息。 */
+std::string_view message(uint8_t code) noexcept
+{
+    constexpr std::array<std::string_view, 11> kCommon{"ok",
+                                                       "BAD_REQUEST",
+                                                       "UNSUPPORTED",
+                                                       "OUT_OF_RANGE",
+                                                       "CRC_MISMATCH",
+                                                       "BUSY",
+                                                       "STORAGE_FAIL",
+                                                       "NOT_AUTHORIZED",
+                                                       "TXN_INVALID",
+                                                       "VERSION_CONFLICT",
+                                                       "PAYLOAD_TOO_LARGE"};
+    constexpr std::array<std::string_view, 4> kFence{"NOT_FOUND", "DUPLICATE_NAME",
+                                                     "REVISION_EXHAUSTED", "TXN_COUNT_MISMATCH"};
+    if (code < kCommon.size()) {
+        return kCommon[code];
+    }
+    return code >= 32U && code - 32U < kFence.size() ? kFence[code - 32U] : kCommon[6U];
+}
+
+/** @brief 序列化应答数组尾字段；每个对象仍由 JsonWriter 编码。 @param w: 编码器。 @param out: 已输出的含空字符串标记的信封。 @param size: 信封长度。 @param value: 对应应答。 @retval 更新后的长度。 */
+size_t appendItems(web::JsonWriter &w, std::span<char> out, size_t size,
+                   const Reply &value) noexcept
+{
+    // items/ops 始终是最后一个 data 成员，空串和两个收尾括号共占四字节。
+    if (size < 4U || out.size() - (size - 4U) < 4U) {
+        return 0U;
+    }
+    size -= 4U;
+    out[size++] = '[';
+    bool first = true;
+    const size_t count = value.op == Op::kCaps ? kOps.size() : fence::kSlots;
+    for (size_t i = 0U; i < count; ++i) {
+        if (value.op == Op::kCommit && (value.mask & (1U << i)) == 0U) {
+            continue;
+        }
+        if (out.size() - size <= 4U) {
+            return 0U;
+        }
+        if (!first) {
+            out[size++] = ',';
+        }
+        first = false;
+        w.clear();
+        // 槽号来自固定 10 项索引，窄化安全。
+        const bool fields = w.beginObject() &&
+                            (value.op == Op::kCaps
+                                 ? w.writeString("op", kOps[i]) && w.writeUInt("ver", 1U)
+                                 : w.writeUInt("slot", static_cast<uint32_t>(i)) &&
+                                       w.writeUInt("ver", value.versions[i]) &&
+                                       (value.op == Op::kCommit || (value.mask & (1U << i)) == 0U ||
+                                        w.writeUInt("crc", value.crcs[i]))) &&
+                            w.endObject();
+        const size_t item = fields ? w.finish(out.subspan(size, out.size() - size - 3U)) : 0U;
+        if (item == 0U) {
+            return 0U;
+        }
+        size += item;
+    }
+    std::memcpy(out.data() + size, "]}}", 3U);
+    return size + 3U;
+}
+
+/** @brief 写入完整能力字段。 @param w: 编码器。 @param fw: 固件版本。 @retval 字段写入成功。 */
+bool caps(web::JsonWriter &w, std::string_view fw) noexcept
+{
+    constexpr std::array<int32_t, 1> kProto{1};
+    return w.writeString("fw", fw) && w.writeIntArray("proto", kProto) && w.beginNested("limits") &&
+           w.writeUInt("max_down_bytes", kRxBytes) && w.writeUInt("max_up_bytes", kTxBytes) &&
+           w.writeUInt("slots", fence::kSlots) && w.writeUInt("max_points", fence::kMaxPoints) &&
+           w.writeUInt("types", fence::kTypes) && w.writeUInt("sounds", fence::kLimitsSounds) &&
+           w.writeUInt("max_inflight", 1U) && w.endNested() && w.writeString("ops", "");
+}
+
+/** @brief 写入普通成功或冲突字段。 @param w: 编码器。 @param r: 应答快照。 @param fw: 固件版本。 @param rec: 已编码的记录页。 @retval 字段写入成功。 */
+bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_view rec) noexcept
+{
+    const bool profileOp = r.op == Op::kProfileGet || r.op == Op::kProfileSet;
+    const bool setOp = r.op == Op::kBegin || r.op == Op::kCommit;
+    if (r.code == kConflict) {
+        return profileOp
+                   ? w.writeUInt("profile_rev", r.ver)
+                   : w.writeUInt("set_ver", r.setVer) &&
+                         (setOp || (w.writeUInt("slot", r.slot) && w.writeUInt("ver", r.ver)));
+    }
+    if (r.code != 0U) {
+        return true;
+    }
+    switch (r.op) {
+    case Op::kCaps:
+        return caps(w, fw);
+    case Op::kStatus:
+        return w.writeString("net", "online") && w.writeString("fix", kFix[r.fix]) &&
+               w.writeUInt("set_ver", r.setVer) && w.writeUInt("alarm", r.alarm) &&
+               w.writeUInt("profile_rev", r.ver);
+    case Op::kList:
+    case Op::kCommit:
+        return w.writeUInt("set_ver", r.setVer) && w.writeString("items", "");
+    case Op::kBegin:
+    case Op::kAbort:
+        return w.writeUInt("txn", r.ver);
+    case Op::kProfileGet:
+        return w.writeUInt("type", r.slot) && w.writeUInt("profile_rev", r.ver) &&
+               w.writeUInt("mode", r.profile.mode) && w.writeUInt("sound", r.profile.sound) &&
+               (r.profile.blinkMs == fence::kDefaultBlink
+                    ? w.writeString("blink_ms", "")
+                    : w.writeUInt("blink_ms", r.profile.blinkMs)) &&
+               w.writeUInt("motor", r.profile.motor);
+    case Op::kProfileSet:
+        return w.writeUInt("type", r.slot) && w.writeUInt("profile_rev", r.ver);
+    case Op::kPut:
+        if (r.mask != 0U) {
+            return w.writeUInt("txn", r.ver) && w.writeUInt("slot", r.slot);
+        }
+        [[fallthrough]];
+    case Op::kPatch:
+    case Op::kDel:
+    case Op::kGet:
+        return w.writeUInt("slot", r.slot) && w.writeUInt("ver", r.ver) &&
+               w.writeUInt("set_ver", r.setVer) &&
+               (r.op != Op::kGet || (w.writeUInt("crc", r.crcs[0]) && w.writeString("rec", rec) &&
+                                     w.writeUInt("page", r.page) && w.writeUInt("pages", r.pages)));
+    default:
+        return false;
+    }
+}
+
+/** @brief 用 JSON null 替换输出器生成的空字符串字段。 @param out: 输出。 @param size: 载荷长度。 @retval 替换后的载荷长度。 */
+size_t nullBlink(std::span<char> out, size_t size) noexcept
+{
+    constexpr std::string_view kField = "\"blink_ms\":";
+    auto position = std::string_view{out.data(), size}.find(kField);
+    if (position == std::string_view::npos || out.size() - size < 2U) {
+        return 0U;
+    }
+    position += kField.size();
+    std::memmove(out.data() + position + 4U, out.data() + position + 2U, size - position - 2U);
+    std::memcpy(out.data() + position, "null", 4U);
+    return size + 2U;
+}
+
+/** @brief 生成终态 JSON。 @param w: 编码暂存。 @param tx: 发送缓冲。 @param id: 请求 ID。 @param r: 终态快照。 @param fw: 固件版本。 @param rec: 已编码的页。 @retval 完整长度，失败为零。 */
+size_t encodeReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Reply &r,
+                   std::string_view fw, std::string_view rec) noexcept
+{
+    w.clear();
+    if (!w.beginObject() || !w.writeUInt("v", 1U) || !w.writeUInt("id", id) ||
+        !w.writeUInt("code", r.code) || !w.writeString("msg", message(r.code)) ||
+        !w.beginNested("data") || !data(w, r, fw, rec) || !w.endNested() || !w.endObject()) {
+        return 0U;
+    }
+    const size_t size = w.finish(tx);
+    if (r.code != 0U || size == 0U) {
+        return size;
+    }
+    switch (r.op) {
+    case Op::kCaps:
+    case Op::kList:
+    case Op::kCommit:
+        return appendItems(w, tx, size, r);
+    case Op::kProfileGet:
+        return r.profile.blinkMs == fence::kDefaultBlink ? nullBlink(tx, size) : size;
+    default:
+        return size;
+    }
+}
+
+/** @brief 去除 JsonWriter 为已校验数值添加的引号。 @param out: JSON。 @param size: 当前长度。 @param key: 固定字段名字。 @retval 更新后的长度。 */
+size_t unquoteNumber(std::span<char> out, size_t size, std::string_view key) noexcept
+{
+    const std::string_view json{out.data(), size};
+    const auto member = json.find(key);
+    if (member == json.npos) {
+        return 0U;
+    }
+    const size_t begin = member + key.size();
+    const auto end = json.find('"', begin + 1U);
+    if (end == json.npos) {
+        return 0U;
+    }
+    std::memmove(out.data() + begin, out.data() + begin + 1U, end - begin - 1U);
+    std::memmove(out.data() + end - 1U, out.data() + end + 1U, size - end - 1U);
+    return size - 2U;
+}
+
+/** @brief 以十进制度写入 1e-7 度定点位置。 @param w: 编码器。 @param key: 字段。 @param units: 定点量。 @retval 写入成功。 */
+bool coordinate(web::JsonWriter &w, std::string_view key, int32_t units) noexcept
+{
+    const int64_t magnitude = units < 0 ? -static_cast<int64_t>(units) : units;
+    std::array<char, 16U> buf{};
+    auto *first = buf.data();
+    if (units < 0) {
+        *first++ = '-';
+    }
+    auto *end = std::to_chars(first, buf.data() + buf.size(), magnitude / 10000000).ptr;
+    *end++ = '.';
+    for (int32_t place = 1000000; place != 0; place /= 10) {
+        *end++ = static_cast<char>('0' + (magnitude / place) % 10);
+    }
+    return w.writeString(key, {buf.data(), end});
+}
+} // namespace
+
+std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &value,
+                       std::string_view fw) noexcept
+{
+    constexpr std::array<std::string_view, 5U> kEvents{"", "fence.changed", "fence.alarm",
+                                                       "dev.boot", "net"};
+    constexpr std::array<std::string_view, 5U> kSources{"", "bt", "mqtt", "web", "console"};
+    constexpr std::array<std::string_view, 5U> kTimes{"", "", "browser", "server", "gnss"};
+    const auto timeSource = kTimes[static_cast<uint8_t>(value.stamp.source)];
+    const bool timed = !timeSource.empty() && value.stamp.ms <= kMaxEpoch;
+    w.clear();
+    bool ok = w.beginObject() && w.writeUInt("v", 1U) &&
+              w.writeString("evt", kEvents[static_cast<uint8_t>(value.kind)]);
+    if (timed) {
+        std::array<char, 16U> epoch{};
+        const auto end =
+            std::to_chars(epoch.data(), epoch.data() + epoch.size(), value.stamp.ms).ptr;
+        ok = ok && w.writeString("ts", {epoch.data(), end}) && w.writeString("ts_src", timeSource);
+    }
+    switch (value.kind) {
+    case EventKind::kChanged: {
+        const bool slot = value.slot != fence::kNoSlot;
+        ok = ok && w.writeString("scope", slot ? "slot" : "set") &&
+             w.writeUInt("set_ver", value.setVer) &&
+             w.writeString("src", kSources[static_cast<uint8_t>(value.source)]) &&
+             (!slot || (w.writeUInt("slot", value.slot) && w.writeUInt("ver", value.ver)));
+        break;
+    }
+    case EventKind::kAlarm:
+        ok = ok && w.writeUInt("slot", value.slot) && w.writeUInt("ver", value.ver) &&
+             w.writeUInt("type", value.type) &&
+             w.writeString("state", value.enter ? "enter" : "exit") &&
+             w.writeUInt("alarm", value.alarm ? 1U : 0U) && w.beginNested("position") &&
+             coordinate(w, "lat", value.position.lat) && coordinate(w, "lon", value.position.lon) &&
+             w.endNested();
+        break;
+    case EventKind::kBoot:
+        ok = ok && w.writeString("fw", fw) && w.writeUInt("set_ver", value.setVer) &&
+             w.writeUInt("profile_rev", value.ver);
+        break;
+    case EventKind::kNet:
+        ok = ok && w.writeUInt("since_ms", value.ver);
+        break;
+    default:
+        return {};
+    }
+    size_t size = ok && w.endObject() ? w.finish(out) : 0U;
+    if (size != 0U && timed) {
+        size = unquoteNumber(out, size, "\"ts\":");
+    }
+    if (size != 0U && value.kind == EventKind::kAlarm) {
+        size = unquoteNumber(out, size, "\"lat\":");
+        size = unquoteNumber(out, size, "\"lon\":");
+    }
+    return {out.data(), size};
+}
+
+Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort port,
+                          DeviceState device, uint32_t received, bool oversized) noexcept
+{
+    uint32_t id{};
+    if (web::scanTopLevelId(json, kMaxJsonLevels, id) != web::JsonIdScan::kFound || pending_) {
+        return Dispatch::kDrop;
+    }
+    exchange_.id = id;
+    exchange_.edit = {};
+    exchange_.edit.src = fence::Src::kMqtt;
+    exchange_.reply = {};
+    exchange_.txn = 0U;
+    exchange_.timePresent = false;
+    exchange_.replay = false;
+    exchange_.receivedMs = received;
+    exchange_.pageData = rx;
+    for (uint8_t i = 0U; i < cache_.size(); ++i) {
+        const auto &cached = cache_[i];
+        if (!cached.valid || cached.id != id) {
+            continue;
+        }
+        selected_ = i;
+        if (cached.reply.code != 0U || cached.reply.op != Op::kGet ||
+            (havePage_ && pageId_ == id)) {
+            return Dispatch::kReply;
+        }
+        // 只有最近的 get 保留原始页；按缓存中的原请求参数重读。
+        exchange_.reply = cached.reply;
+        exchange_.edit.slot = cached.reply.slot;
+        if (cached.reply.hasIfVer) {
+            exchange_.edit.ifVer = cached.reply.ver;
+        }
+        exchange_.replay = true;
+        break;
+    }
+    if (!exchange_.replay) {
+        web::JsonDoc doc;
+        uint64_t version{};
+        auto &reply = exchange_.reply;
+        if (oversized || json.size() > kRxBytes) {
+            reply.code = kTooLarge;
+        } else if (web::parseJson(json, tokens_, {.maxDepth = kMaxJsonLevels}, doc) !=
+                       web::JsonParseStatus::kOk ||
+                   !doc.isObject(doc.find("args")) || !doc.isString(doc.find("op"))) {
+            reply.code = kBadRequest;
+        } else {
+            reply.code = number(doc, doc.find("v"), 0U, UINT32_MAX, version);
+            if (reply.code == kRange || (reply.code == 0U && version != 1U)) {
+                reply.code = kUnsupported;
+            }
+            const auto opToken = doc.find("op");
+            for (uint8_t i = 0U; reply.code == 0U && i < kOps.size(); ++i) {
+                if (doc.equalsString(opToken, kOps[i])) {
+                    reply.op = static_cast<Op>(i); // 与注册表顺序一致。
+                    break;
+                }
+            }
+            if (reply.code == 0U && reply.op == Op::kUnknown) {
+                reply.code = kUnsupported;
+            }
+            const auto time = doc.find("ts");
+            if (reply.code == 0U && time != web::kJsonNoToken) {
+                reply.code = number(doc, time, 0U, kMaxEpoch, exchange_.epoch);
+                exchange_.timePresent = reply.code == 0U;
+            }
+            if (reply.code == 0U) {
+                reply.code = decodeArgs(doc, exchange_, rx);
+            }
+        }
+        if (reply.code != 0U) {
+            remember();
+            return Dispatch::kReply;
+        }
+        if (reply.op == Op::kCaps || reply.op == Op::kStatus) {
+            const auto fix = std::ranges::find(kFix, device.fix);
+            reply.fix = fix == kFix.end() ? 0U : static_cast<uint8_t>(fix - kFix.begin());
+            reply.alarm = device.alarm <= 2U ? device.alarm : 0U;
+            reply.ver = device.profileRev;
+            reply.setVer = device.setVer;
+            if (!exchange_.timePresent) {
+                remember();
+                return Dispatch::kReply;
+            }
+        }
+    }
+    exchange_.done.store(false, std::memory_order_relaxed);
+    if (port.post != nullptr && port.post(port.ctx, exchange_)) {
+        pending_ = true;
+        return Dispatch::kPending;
+    }
+    exchange_.reply.code = port.post != nullptr ? kBusy : kStorage;
+    remember();
+    return Dispatch::kReply;
+}
+
+bool Requests::complete() noexcept
+{
+    if (!pending_ || !exchange_.done.load(std::memory_order_acquire)) {
+        return false;
+    }
+    pending_ = false;
+    remember();
+    return true;
+}
+
+void Requests::remember() noexcept
+{
+    auto &r = exchange_.reply;
+    if (!exchange_.replay && r.op == Op::kGet && r.code == 0U) {
+        std::copy_n(exchange_.pageData.begin(), r.size, page_.begin());
+        havePage_ = true;
+        pageId_ = exchange_.id;
+    }
+    if (!exchange_.replay) {
+        selected_ = next_;
+        next_ = static_cast<uint8_t>((next_ + 1U) % cache_.size());
+    }
+    cache_[selected_] = {r, exchange_.id, true};
 }
 
 void Requests::clear() noexcept
 {
     for (auto &entry : cache_) {
-        entry.size = 0U;
+        entry.valid = false;
     }
     next_ = 0U;
-    writing_ = false;
+    havePage_ = false;
 }
 
-bool Requests::activeWrite(uint32_t &id) const noexcept
+std::string_view Requests::response(web::JsonWriter &w, std::span<char> tx, std::span<char> rx,
+                                    std::string_view fw) noexcept
 {
-    id = writeId_;
-    return writing_;
-}
-
-std::string_view Requests::completeWrite(web::JsonWriter &w, uint8_t code) noexcept
-{
-    if (!writing_) {
-        return {};
+    auto &entry = cache_[selected_];
+    auto &r = entry.reply;
+    std::string_view rec;
+    if (r.op == Op::kGet && r.code == 0U) {
+        rec = havePage_ && pageId_ == entry.id ? encodeBase64(std::span{page_}.first(r.size), rx)
+                                               : encodeBase64(rx.first(r.size), tx);
     }
-    writing_ = false;
-    return cache(w, writeId_, code, Op::kOther, {});
-}
-
-std::string_view Requests::cache(web::JsonWriter &w, uint32_t id, uint8_t code, Op op,
-                                 DeviceState device) noexcept
-{
-    auto &entry = cache_[next_];
-    w.clear();
-    constexpr std::array<std::string_view, 10U> kMessages{
-        "ok",   "BAD_REQUEST",  "UNSUPPORTED",    "OUT_OF_RANGE", "CRC_MISMATCH",
-        "BUSY", "STORAGE_FAIL", "NOT_AUTHORIZED", "TXN_INVALID",  "VERSION_CONFLICT"};
-    constexpr std::array<int32_t, 1U> kVersion{1};
-    const bool header = code < kMessages.size() && w.beginObject() && w.writeUInt("v", 1U) &&
-                        w.writeUInt("id", id) && w.writeUInt("code", code) &&
-                        w.writeString("msg", kMessages[code]) && w.beginNested("data");
-    const bool data = op == Op::kCaps ? w.writeUInt("slots", 0U) && w.writeUInt("max_points", 0U) &&
-                                            w.writeUInt("types", 0U) && w.writeUInt("sounds", 0U) &&
-                                            w.writeIntArray("proto", kVersion)
-                      : op == Op::kStatus
-                          ? w.writeString("net", "online") && w.writeString("fix", device.fix) &&
-                                w.writeUInt("set_ver", 0U) && w.writeUInt("alarm", device.alarm)
-                          : true;
-    entry.size = 0U;
-    if (!header || !data || !w.endNested() || !w.endObject()) {
-        return {};
+    size_t size = encodeReply(w, tx, entry.id, r, fw, rec);
+    if (size == 0U || (r.op == Op::kGet && r.code == 0U && rec.empty())) {
+        r.code = kTooLarge;
+        size = encodeReply(w, tx, entry.id, r, fw, {});
     }
-    entry.id = id;
-    entry.size = w.finish(entry.json);
-    next_ = (next_ + 1U) % cache_.size();
-    return {entry.json.data(), entry.size};
+    return {tx.data(), size};
 }
 
 } // namespace app::mqtt

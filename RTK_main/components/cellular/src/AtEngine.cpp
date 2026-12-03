@@ -56,6 +56,7 @@ void AtEngine::bind(const AtPort &port) noexcept
     port_ = port;
 }
 
+/** @brief 复制命令及其回调到有界队列。 @param cmd: 命令描述。 @param nowMs: 单调毫秒。 @retval 入队成功时为真。 @note 仅 kNet。 */
 bool AtEngine::submit(const AtCommand &cmd, uint32_t nowMs) noexcept
 {
     // QFUPL 直接使用 Flash 中的 PEM，QMTPUBEX 使用固定 MQTT 发送缓冲。
@@ -74,6 +75,7 @@ bool AtEngine::submit(const AtCommand &cmd, uint32_t nowMs) noexcept
     slot.text[slot.len] = '\r';
     slot.timeoutMs = cmd.timeoutMs;
     slot.onLine = cmd.onLine;
+    slot.onHeaderRaw = cmd.onHeaderRaw;
     slot.onRaw = cmd.onRaw;
     slot.onDone = cmd.onDone;
     slot.ctx = cmd.ctx;
@@ -316,6 +318,7 @@ void AtEngine::abortAll(uint32_t nowMs) noexcept
     }
 }
 
+/** @brief 取消命令并重置分帧。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void AtEngine::reset(uint32_t nowMs) noexcept
 {
     const bool inflight = state_ != State::kIdle;
@@ -334,6 +337,7 @@ void AtEngine::reset(uint32_t nowMs) noexcept
     quietDone_ = false;
 }
 
+/** @brief 清理断电后的命令和分帧。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void AtEngine::powerDown(uint32_t nowMs) noexcept
 {
     abortAll(nowMs);
@@ -519,6 +523,22 @@ void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
     if (lineLen_ < kLineBytes) {
         line_[lineLen_] = static_cast<char>(byte);
         ++lineLen_;
+        if (!overflow_ && (state_ == State::kWaitResponse) && (count_ != 0U)) {
+            const Slot &slot = queue_[head_];
+            if ((slot.onHeaderRaw != nullptr) && (slot.prefixLen != 0U) &&
+                (lineLen_ >= slot.prefixLen) &&
+                std::string_view{line_.data(), lineLen_}.starts_with(
+                    std::string_view{slot.prefix.data(), slot.prefixLen})) {
+                const size_t rawLen =
+                    slot.onHeaderRaw(slot.ctx, std::string_view{line_.data(), lineLen_});
+                if (rawLen != 0U) {
+                    rawRemaining_ = rawLen;
+                    state_ = State::kRaw;
+                    lineLen_ = 0U;
+                    ++stats_.lines;
+                }
+            }
+        }
     } else {
         overflow_ = true;
     }

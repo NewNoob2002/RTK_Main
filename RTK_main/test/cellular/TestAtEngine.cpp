@@ -587,11 +587,62 @@ void testParseQiactIpAndLine()
     TEST_ASSERT_FALSE(cellular::parseQiact("+CSQ: 20,0", cid, state, ip));
 }
 
+/** @brief 确认流式原始载荷头复用 kRaw 接收 512/1024/1500 B（含内嵌引号与换行），不吞同前缀 URC，且普通超长行仍截断。 */
+void testStreamedLines()
+{
+    static_assert(AtEngine::kLineBytes == 512U);
+    for (const size_t length : {512U, 1024U, 1500U}) {
+        Harness h;
+        setupHarness(h);
+        auto command = makeCmd(h, "AT+QMTRECV=2,0");
+        command.matchPrefix = "+QMTRECV:";
+        command.match = [](std::string_view line) noexcept { return line.find('"') != line.npos; };
+        command.onHeaderRaw = [](void *, std::string_view head) noexcept -> size_t {
+            constexpr std::string_view kTag = "+QMTRECV: 2,50,\"topic\",";
+            if (!head.starts_with(kTag) || !head.ends_with('"')) {
+                return 0U;
+            }
+            const auto num = head.substr(kTag.size(), head.size() - kTag.size() - 1U);
+            if (!num.ends_with(',')) {
+                return 0U;
+            }
+            int32_t value = 0;
+            return cellular::parseInt(num.substr(0U, num.size() - 1U), value) && value > 0
+                       ? static_cast<size_t>(value)
+                       : 0U;
+        };
+        command.onRaw = [](void *ctx, std::span<const uint8_t> chunk) noexcept {
+            auto &harness = *static_cast<Harness *>(ctx);
+            harness.raw.append(reinterpret_cast<const char *>(chunk.data()), chunk.size());
+        };
+        TEST_ASSERT_TRUE(h.engine.submit(command, 0U));
+        std::string payload(length, 'a');
+        payload[5] = '"';
+        payload[10] = '\r';
+        payload[11] = '\n';
+        const std::string line =
+            "+QMTRECV: 2,50,\"topic\"," + std::to_string(length) + ",\"" + payload + "\"";
+        const auto wire =
+            "+QMTRECV: 2,1\r\n" + line + "\r\n" + std::string(513U, 'x') + "\r\nOK\r\n";
+        for (size_t i = 0U; i < wire.size(); i += 73U) {
+            feedStr(h, std::string_view{wire}.substr(i, 73U), 1U);
+        }
+        TEST_ASSERT_TRUE(h.raw == payload);
+        TEST_ASSERT_EQUAL_UINT32(1U, h.lines.size());
+        TEST_ASSERT_EQUAL_STRING("\"", h.lines[0].c_str());
+        TEST_ASSERT_EQUAL_UINT32(1U, h.urcs.size());
+        TEST_ASSERT_EQUAL_UINT32(1U, h.engine.stats().overflow);
+        TEST_ASSERT_EQUAL_UINT32(1U, h.done.size());
+        TEST_ASSERT_EQUAL(AtResult::kOk, h.done[0].result);
+    }
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
 extern "C" void tearDown(void) {}
 
+/** @brief 运行 AT 引擎用例。 @retval Unity 状态。 */
 int main()
 {
     UNITY_BEGIN();
@@ -605,6 +656,7 @@ int main()
     RUN_TEST(testTimeoutAndChannelDead);
     RUN_TEST(testWriteFailureTimesOut);
     RUN_TEST(testOverlongLineDropped);
+    RUN_TEST(testStreamedLines);
     RUN_TEST(testTickWrapTimeout);
     RUN_TEST(testSamePrefixUrcNotTakenAsQueryReply);
     RUN_TEST(testDeadlineBoundaryUsesRxTimestamp);

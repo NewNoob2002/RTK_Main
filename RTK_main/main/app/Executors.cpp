@@ -249,6 +249,7 @@ const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBloc
     s_app.netBlock = block;
     s_app.netExecutor = &block->executor;
     s_app.net.bindRuntime(block->runtime);
+    block->runtime.mqtt.bindFence(s_app.fence.mqttPort());
     const auto initialized =
         s_app.netExecutor->init(kNetConfig, activeModules(), app::viewOf(block->storage, netStack));
     if (!fw::isOk(initialized) || !modulesReady(*s_app.netExecutor, kNetConfig.id)) {
