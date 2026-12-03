@@ -27,6 +27,10 @@ const char *toString(ErrorCode code) noexcept
         return "failed";
     case ErrorCode::kTimeout:
         return "timeout";
+    case ErrorCode::kNotFound:
+        return "not_found";
+    case ErrorCode::kDupName:
+        return "dup_name";
     default:
         return "failed";
     }

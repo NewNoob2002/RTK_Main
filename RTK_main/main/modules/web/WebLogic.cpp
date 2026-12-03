@@ -2,6 +2,8 @@
 // 仅 kLink 任务或主机测试单线程调用，不阻塞、不分配堆，非 ISR。
 #include "modules/web/WebLogic.hpp"
 
+#include "modules/fence/FenceStore.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -228,12 +230,19 @@ bool writeDomain(web::JsonWriter &writer, const settings::KeySpec &spec,
     }
 }
 
-/** @brief 写完整 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularSupported: 板型是否有 4G 承载。 @param cellularOnly: 只写 4G 设置能力。 @retval 是否成功。 */
+enum class CapsGroup : uint8_t { kMain, kCellular, kInitial };
+
+/** @brief 写 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularSupported: 板型是否有 4G 承载。 @param group: 本帧发布的能力组。 @retval 是否成功。 */
 bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
                const settings::GnssCaps &caps, bool gnssEnabled, bool cellularSupported,
-               bool cellularOnly = false) noexcept
+               CapsGroup group = CapsGroup::kMain) noexcept
 {
-    bool ok = writer.beginNested("caps");
+    const bool cellularOnly = group == CapsGroup::kCellular;
+    bool ok = writer.beginNested("caps") && writer.beginNested("fence") &&
+              writer.writeUInt("slots", fence::kSlots) &&
+              writer.writeUInt("max_points", fence::kMaxPoints) &&
+              writer.writeUInt("types", fence::kTypes) &&
+              writer.writeUInt("sounds", fence::kLimitsSounds) && writer.endNested();
     if (ok && !cellularOnly) {
         constexpr std::array<std::string_view, 2U> kTelemetry{"sats", "pos"};
         ok = writer.writeStringArray("tele", kTelemetry);
@@ -242,6 +251,9 @@ bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
             ok = writer.writeStringArray("corr.links",
                                          std::span{kLinks}.first(cellularSupported ? 2U : 1U));
         }
+    }
+    if (group == CapsGroup::kInitial) {
+        return ok && writer.endNested();
     }
     service.forEach([&](const settings::KeySpec &spec) noexcept {
         if (!ok || (spec.access & settings::access::kWeb) == 0U ||
@@ -294,6 +306,15 @@ bool writeMqttGroup(web::JsonWriter &writer, const MqttWebStatus &mqtt) noexcept
            writer.writeInt("err", mqtt.err) && writer.writeUInt("pub_ok", mqtt.pubOk) &&
            writer.writeUInt("pub_fail", mqtt.pubFail) && writer.writeUInt("rx", mqtt.rx) &&
            writer.writeUInt("warn", mqtt.warn) && writer.endNested();
+}
+
+/** @brief 编码围栏状态组。 @param writer: JSON 编码器。 @param fence: 围栏快照。 @retval 是否成功。 @note 仅 kLink 或单线程主机测试。 */
+bool writeFenceGroup(web::JsonWriter &writer, const FenceWebStatus &fence) noexcept
+{
+    return writer.beginNested("fence") && writer.writeUInt("set_ver", fence.setVer) &&
+           writer.writeUInt("profile_rev", fence.profileRev) &&
+           writer.writeUInt("alarm", fence.alarm) && writer.writeInt("slot", fence.slot) &&
+           writer.endNested();
 }
 
 } // namespace
@@ -381,17 +402,30 @@ web::ErrorCode fromSettingsError(settings::Error error) noexcept
 
 size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &service,
                        const settings::GnssCaps &caps, bool gnssEnabled, std::span<char> out,
-                       bool cellularSupported) noexcept
+                       bool cellularSupported, bool *capsDeferred) noexcept
 {
     web::JsonWriter writer{};
-    const bool ok =
-        writer.beginObject() && writer.writeString("t", "hello") &&
-        writer.writeInt("proto", kProtoVersion) && writer.writeString("board", snap.board) &&
-        writer.writeString("fw", snap.fw) && writer.writeString("bt_name", snap.btName) &&
-        writer.writeString("console", snap.console) &&
-        writer.writeBool("factory", snap.factoryUnlocked) &&
-        writeCaps(writer, service, caps, gnssEnabled, cellularSupported) && writer.endObject();
-    return ok ? writer.finish(out) : 0U;
+    const auto write = [&](CapsGroup group) noexcept {
+        return writer.beginObject() && writer.writeString("t", "hello") &&
+               writer.writeInt("proto", kProtoVersion) && writer.writeString("board", snap.board) &&
+               writer.writeString("fw", snap.fw) && writer.writeString("bt_name", snap.btName) &&
+               writer.writeString("console", snap.console) &&
+               writer.writeBool("factory", snap.factoryUnlocked) &&
+               writeCaps(writer, service, caps, gnssEnabled, cellularSupported, group) &&
+               writer.endObject();
+    };
+    const bool full = write(CapsGroup::kMain);
+    if (capsDeferred != nullptr) {
+        *capsDeferred = !full;
+    }
+    if (!full) {
+        // 最大 GNSS 取值域连同设备信息可超出一帧，随后用完整 caps 补齐。
+        writer.clear();
+        if (!write(CapsGroup::kInitial)) {
+            return 0U;
+        }
+    }
+    return writer.finish(out);
 }
 
 size_t buildGnssCatalogFrame(uint16_t id, const GnssStatus &st, const data::GnssOutConfig &config,
@@ -456,7 +490,8 @@ size_t buildCellularCapsFrame(const settings::Service &service, std::span<char> 
     web::JsonWriter writer{};
     const bool ok = writer.beginObject() && writer.writeString("t", "caps") &&
                     writer.writeBool("cellular", true) &&
-                    writeCaps(writer, service, {}, false, false, true) && writer.endObject();
+                    writeCaps(writer, service, {}, false, false, CapsGroup::kCellular) &&
+                    writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 
@@ -515,7 +550,8 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, s
     const bool sendCorr = cur.corr.has_value() && (prev == nullptr || cur.corr != prev->corr);
     const bool sendMqtt =
         shouldSendMqttGroup(cur.mqtt, prev != nullptr ? &prev->mqtt : nullptr, mqttElapsedMs);
-    if (!sendDev && !sendGnss && !sendBt && !sendNet && !sendCorr && !sendMqtt) {
+    const bool sendFence = prev == nullptr || cur.fence != prev->fence;
+    if (!sendDev && !sendGnss && !sendBt && !sendNet && !sendCorr && !sendMqtt && !sendFence) {
         return 0U;
     }
     web::JsonWriter writer{};
@@ -539,6 +575,9 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, s
              writer.writeString("ntrip", cellular::ntripStateName(net.ntrip)) &&
              writer.writeString("ip", net.ip[0] != '\0' ? boundedView(net.ip) : "--") &&
              writer.endNested();
+    }
+    if (ok && sendFence) {
+        ok = writeFenceGroup(writer, cur.fence);
     }
     if (ok && sendCorr) {
         ok = writeCorrectionGroup(writer, *cur.corr);

@@ -385,7 +385,7 @@ private:
 struct JsonMember {
     std::string_view key;            ///< 成员名内部文本（不含引号、转义未展开）。
     std::string_view value;          ///< 字符串为内部文本（转义未展开），其余为原文。
-    JsonType type = JsonType::kNull; ///< 值类型；容器不会出现（扁平扫描直接判语法错）。
+    JsonType type = JsonType::kNull; ///< 值类型；指定的例外字段可以是标量对象。
     bool keyEscaped = false;         ///< 成员名含转义。
     bool valueEscaped = false;       ///< 字符串值含转义。
 };
@@ -397,17 +397,20 @@ using JsonMemberFn = bool (*)(void *context, const JsonMember &member) noexcept;
  * @brief  流式扫描"单层标量对象"，不建 token 数组，供低栈场景（WS 请求）使用。
  * @param  text: 输入文本，至多 kMaxJsonInputBytes。
  * @param  options: 仅 allowUnicodeEscape 与 rejectDuplicateKeys 生效。
- * @param  keyScratch: 成员名偏移暂存，每个成员占一项；用于重复键检查，不足返回 kTokenOverflow。
+ * @param  keyScratch: 检查重复键时暂存成员名偏移，每个成员占一项，不足返回 kTokenOverflow。
  * @param  onMember: 每个成员（键与值均已通过词法校验、重复检查之后）调用一次。
  * @param  context: 透传给回调的不透明指针。
+ * @param  objectKey: 非空时仅该原文键允许标量对象；其内部支持 Unicode 转义，
+ *                    内部重复键和字段语义由调用方检查。
  * @retval kOk            成功
  * @retval kAborted       回调返回 false（回调自行记录原因）
- * @retval 其他           同 parseJson；值为对象或数组时返回 kSyntaxError
+ * @retval 其他           同 parseJson；未允许的对象或数组返回 kSyntaxError
  * @note   可重入；回调按成员出现顺序同步触发，因此回调可先于后续文法错误报告自己的错误。
  */
 [[nodiscard]] JsonParseStatus scanFlatObject(std::string_view text, const JsonOptions &options,
                                              std::span<uint16_t> keyScratch, JsonMemberFn onMember,
-                                             void *context) noexcept;
+                                             void *context,
+                                             std::string_view objectKey = {}) noexcept;
 
 /** scanTopLevelId 的结果。 */
 enum class JsonIdScan : uint8_t {

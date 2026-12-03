@@ -164,6 +164,7 @@ fw::Status FenceModule::access(void (*action)(FenceModule &, void *) noexcept, v
         return fw::Status::kBusy;
     }
     if (xTaskGetCurrentTaskHandle() == owner) {
+        // Web 和 Nav 在 kLink 上保留入队顺序，直接完成队列中的请求。
         drain();
     } else {
         const auto expiry = rtos::nowMs();
@@ -251,10 +252,11 @@ fw::Status FenceModule::submitWrite(const FenceOp *op, FenceResult &out) noexcep
                     self.dirty_ = true;
                 }
             }
-            if (a.out.code == Code::kOk) {
-                self.dirty_ = true;
+            if (a.out.code != Code::kOk) {
+                return;
             }
-            if (a.out.code == Code::kOk && kind != Op::kProfile) {
+            self.dirty_ = true;
+            if (kind != Op::kProfile) {
                 self.changed(a.out, operation.src, false);
                 self.status_.slots[a.out.slot] = {};
                 self.previous_[a.out.slot] = {};
@@ -263,8 +265,17 @@ fw::Status FenceModule::submitWrite(const FenceOp *op, FenceResult &out) noexcep
                             unsigned(a.out.slot));
                 }
             }
+            self.publishMqttSnapshot();
         },
         &args);
+}
+
+fence::Stamp FenceModule::setHostTime(uint64_t epochMs) noexcept
+{
+    const auto now = uptime();
+    time_.setHostEpoch(epochMs, now);
+    publishMqttSnapshot();
+    return time_.stamp(now);
 }
 
 bool FenceModule::MqttMailbox::push(const mqtt::Event &event) noexcept

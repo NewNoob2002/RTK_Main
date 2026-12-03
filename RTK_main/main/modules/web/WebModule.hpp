@@ -35,6 +35,7 @@ private:
     enum class SyncStage : uint8_t {
         kReady = 0,
         kSendHello,
+        kSendGnssCaps,
         kSendCellularCaps,
         kSendConfig,
         kSendStatus,
@@ -595,13 +596,19 @@ private:
     void handleUnlockReq(ClientSlot &client, const web::Request &req) noexcept;
 
     /**
-     * @brief 处理已解析的 `cmd` 请求（save / exit / freset）
+     * @brief 处理已解析的 `cmd` 请求
      * @param client: 请求来源客户端槽位
      * @param req: 解析后的请求
      * @param nowMs: 当前单调时间（ms）
      * @note 仅 kLink 任务调用。
      */
     void handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept;
+
+    /** @brief 分派围栏、报警档案和浏览器校时。 @param client: 请求会话。 @param req: 已解析请求。 @retval true 命令已处理。 @note 仅 kLink，NVS 可能阻塞。 */
+    [[nodiscard]] bool handleFenceCmd(ClientSlot &client, const web::Request &req) noexcept;
+
+    /** @brief 请求退出配置模式，必要时先持久化 GGA 门控。 @param client: 请求会话。 @param id: 请求 ID。 @param nowMs: 开机毫秒。 @note 仅 kLink。 */
+    void handleExitReq(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept;
 
     /** @brief 启动或加入 kNet 拉表。 @param client: 请求会话。 @param id: 请求 ID。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
     void startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept;
@@ -652,6 +659,9 @@ private:
      * @note 仅 kLink 任务调用。
      */
     void sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
+
+    /** @brief 采样 GNSS 与差分来源状态。 @param nowMs: 开机毫秒。 @param[out] snap: 状态快照。 @note 仅 kLink。 */
+    void sampleGnssStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
 
     /**
      * @brief 发送单条 `ack` 帧到指定客户端；邮箱满时保留在槽位 pendingAck 中重试，绝不丢弃

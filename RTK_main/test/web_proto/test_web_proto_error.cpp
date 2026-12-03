@@ -39,6 +39,8 @@ void testErrorStrings()
     TEST_ASSERT_EQUAL_STRING("unsupported", web::toString(web::ErrorCode::kUnsupported));
     TEST_ASSERT_EQUAL_STRING("failed", web::toString(web::ErrorCode::kFailed));
     TEST_ASSERT_EQUAL_STRING("timeout", web::toString(web::ErrorCode::kTimeout));
+    TEST_ASSERT_EQUAL_STRING("not_found", web::toString(web::ErrorCode::kNotFound));
+    TEST_ASSERT_EQUAL_STRING("dup_name", web::toString(web::ErrorCode::kDupName));
     TEST_ASSERT_EQUAL_STRING("ok", web::toString(web::ErrorCode::kNone));
 }
 

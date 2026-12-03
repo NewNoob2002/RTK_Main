@@ -46,6 +46,50 @@ void testParseCmdWithUnknownFieldsAndWhitespace()
     TEST_ASSERT_EQUAL(static_cast<int>(web::RequestType::kCmd), static_cast<int>(request.type));
     TEST_ASSERT_EQUAL_UINT16(8, request.id);
     TEST_ASSERT_EQUAL_STRING_LEN("save", request.name.data(), request.name.size());
+    TEST_ASSERT_TRUE(request.args.empty());
+}
+
+/** @brief 验证 args 在 t 之前仍可识别，且原文视图直接借用输入帧。 */
+void testCmdArgsBorrowFrame()
+{
+    constexpr std::string_view args = R"({ "epoch_ms":1796282500000,"name":"\u5357\"","on":true })";
+    const std::string frame = std::string(R"({"args":)") + std::string(args) +
+                              R"(,"id":23,"name":"time.sync","t":"cmd"})";
+    web::Request request;
+    TEST_ASSERT_EQUAL(static_cast<int>(web::ErrorCode::kNone),
+                      static_cast<int>(parse(frame, request)));
+    TEST_ASSERT_EQUAL_UINT16(23, request.id);
+    TEST_ASSERT_TRUE(request.args == args);
+    TEST_ASSERT_EQUAL_PTR(frame.data() + frame.find(args), request.args.data());
+    TEST_ASSERT_EQUAL(
+        static_cast<int>(web::ErrorCode::kBadJson),
+        static_cast<int>(parse(R"({"t":"cmd","id":1,"name":"x","args":{"x":null}})", request)));
+    TEST_ASSERT_TRUE(request.args.empty());
+    TEST_ASSERT_EQUAL(
+        static_cast<int>(web::ErrorCode::kNone),
+        static_cast<int>(parse(R"({"t":"cmd","id":1,"name":"x","args":{}})", request)));
+    TEST_ASSERT_TRUE(request.args == "{}");
+}
+
+/** @brief 锁定 cmd.args 是唯一允许的嵌套对象，并校验其中的标量和键名。 */
+void testCmdArgsRejectInvalidShape()
+{
+    for (std::string_view frame : {
+             R"({"t":"cmd","id":1,"name":"x","extra":{}})",
+             R"({"t":"set","id":1,"key":"x","value":"y","args":{}})",
+             R"({"t":"unlock","id":1,"token":"key","args":{}})",
+             R"({"t":"cmd","id":1,"name":"x","args":1})",
+             R"({"t":"cmd","id":1,"name":"x","args":[]})",
+             R"({"t":"cmd","id":1,"name":"x","args":{"a":{}}})",
+             R"({"t":"cmd","id":1,"name":"x","args":{"a":[]}})",
+             R"({"t":"cmd","id":1,"name":"x","args":{"a":1.5}})",
+             R"({"t":"cmd","id":1,"name":"x","args":{"a":1,"a":2}})",
+             R"({"t":"cmd","id":1,"name":"x","args":{"A":1}})",
+             R"({"t":"cmd","id":1,"name":"x","args":{"a":1,}})",
+             R"({"t":"cmd","id":1,"name":"x","args":{},"args":{}})",
+         }) {
+        assertError(frame, web::ErrorCode::kBadJson);
+    }
 }
 
 void testParseUnlockEscapedToken()
@@ -328,6 +372,8 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(testParseSetProtocolExample);
     RUN_TEST(testParseCmdWithUnknownFieldsAndWhitespace);
+    RUN_TEST(testCmdArgsBorrowFrame);
+    RUN_TEST(testCmdArgsRejectInvalidShape);
     RUN_TEST(testParseUnlockEscapedToken);
     RUN_TEST(testRejectNonObject);
     RUN_TEST(testFrameLengthBoundary);

@@ -128,6 +128,16 @@ struct MqttWebStatus {
     friend constexpr bool operator==(const MqttWebStatus &, const MqttWebStatus &) = default;
 };
 
+/** `status.fence` 分组快照。 */
+struct FenceWebStatus {
+    uint32_t setVer = 0U;
+    uint32_t profileRev = 0U;
+    uint8_t alarm = 2U;
+    int8_t slot = -1;
+
+    friend constexpr bool operator==(const FenceWebStatus &, const FenceWebStatus &) = default;
+};
+
 /** 完整 `status` 帧快照，各组可独立差分。 */
 struct StatusSnapshot {
     DevWebStatus dev{};
@@ -137,6 +147,7 @@ struct StatusSnapshot {
     bool cellularSupported = false;
     std::optional<CorrectionWebStatus> corr{};
     std::optional<MqttWebStatus> mqtt{};
+    FenceWebStatus fence{};
 };
 
 /**
@@ -193,13 +204,15 @@ struct StatusSnapshot {
  * @param gnssEnabled: GNSS 是否可用
  * @param[out] out: 输出缓冲（建议 >= web::kMaxJsonBytes）
  * @param cellularSupported: 板型是否具备蜂窝承载
+ * @param[out] capsDeferred: 完整能力需要后续独立帧时置 true
  * @retval >0 编码后的 JSON 字节数
  * @retval 0 缓冲不足或编码失败
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
  */
 [[nodiscard]] size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &service,
                                      const settings::GnssCaps &caps, bool gnssEnabled,
-                                     std::span<char> out, bool cellularSupported = false) noexcept;
+                                     std::span<char> out, bool cellularSupported = false,
+                                     bool *capsDeferred = nullptr) noexcept;
 
 /**
  * @brief 编码 `config` 文本帧（扁平配置键 + 嵌套 `gga_gate` 对象）

@@ -31,31 +31,50 @@ bool JsonWriter::beginObject() noexcept
     }
     depth_ = 1;
     memberCount_[depth_] = 0;
+    isArray_[depth_] = false;
     return true;
 }
 
 bool JsonWriter::beginNested(std::string_view key) noexcept
 {
-    if (depth_ == 0 || depth_ >= kMaxDepth) {
-        return fail();
-    }
-    if (!memberPrefix(key)) {
-        return false;
-    }
-    if (!append('{')) {
-        return false;
-    }
-    ++depth_;
-    memberCount_[depth_] = 0;
-    return true;
+    return beginContainer(key, false);
 }
 
 bool JsonWriter::endNested() noexcept
 {
-    if (depth_ <= 1U) {
+    return endContainer(false);
+}
+
+bool JsonWriter::beginArray(std::string_view key) noexcept
+{
+    return beginContainer(key, true);
+}
+
+bool JsonWriter::endArray() noexcept
+{
+    return endContainer(true);
+}
+
+bool JsonWriter::beginContainer(std::string_view key, bool array) noexcept
+{
+    if (depth_ >= kMaxDepth) {
         return fail();
     }
-    if (!append('}')) {
+    if (!memberPrefix(key) || !append(array ? '[' : '{')) {
+        return false;
+    }
+    ++depth_;
+    memberCount_[depth_] = 0;
+    isArray_[depth_] = array;
+    return true;
+}
+
+bool JsonWriter::endContainer(bool array) noexcept
+{
+    if (depth_ <= 1U || isArray_[depth_] != array) {
+        return fail();
+    }
+    if (!append(array ? ']' : '}')) {
         return false;
     }
     --depth_;
@@ -260,7 +279,11 @@ bool JsonWriter::memberPrefix(std::string_view key) noexcept
     if (memberCount_[depth_] > 0 && !append(',')) {
         return false;
     }
-    if (!appendEscaped(key) || !append(':')) {
+    if (isArray_[depth_]) {
+        if (!key.empty()) {
+            return fail();
+        }
+    } else if (!appendEscaped(key) || !append(':')) {
         return false;
     }
     ++memberCount_[depth_];
