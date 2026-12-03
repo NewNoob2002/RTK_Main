@@ -212,7 +212,7 @@ void WebModule::registerClient(int fd, uint32_t gen) noexcept
     // 清理同 fd 的历史残余槽位，避免 fd 复用后旧解锁/同步态串联。
     for (auto &slot : rt_->clients) {
         if (slot.active && (slot.fd == fd)) {
-            slot = ClientSlot{};
+            unregisterClient(slot.fd, slot.gen);
         }
     }
     for (auto &slot : rt_->clients) {
@@ -235,6 +235,10 @@ void WebModule::unregisterClient(int fd, uint32_t gen) noexcept
         return;
     }
     traceWeb(WebTrace::kWsDisconnect, static_cast<uint32_t>(fd), gen);
+    auto &draft = rt_->fenceDraft;
+    if (draft.fd == fd && draft.gen == gen) {
+        draft.pages = 0U;
+    }
     *slot = ClientSlot{};
 }
 

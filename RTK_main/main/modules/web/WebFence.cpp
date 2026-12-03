@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstring>
 
 #include "AppContext.hpp"
+#include "modules/fence/FenceWire.hpp"
 #include "web_proto/JsonParser.hpp"
 #include "web_proto/Writer.hpp"
 
@@ -17,6 +19,7 @@ using web::ErrorCode;
 
 constexpr uint32_t kSlotsPerPage = 5U;
 constexpr uint32_t kPointsPerPage = 16U;
+constexpr uint32_t kPutPages = (kMaxPoints + kPointsPerPage - 1U) / kPointsPerPage;
 constexpr uint32_t kListPages = (kSlots + kSlotsPerPage - 1U) / kSlotsPerPage;
 constexpr uint64_t kMinEpochMs = 1704067200000ULL;
 constexpr uint64_t kEndEpochMs = 3471292800000ULL;
@@ -38,7 +41,9 @@ enum class Arg : uint8_t {
     kType,
     kMode,
     kSound,
-    kBlink
+    kBlink,
+    kPages,
+    kPoints
 };
 
 /** @brief 判断名称是否为空或全为空白字符。 @param name: 已校验 UTF-8 的名称。 @retval 全为空白。 */
@@ -93,16 +98,20 @@ public:
     /** @brief 读取新名称。 @param scratch: 有转义时的解码缓冲。 @param[out] name: 名称视图。 @retval 名称有效。 */
     [[nodiscard]] bool readName(std::span<char> scratch, std::string_view &name) const noexcept
     {
-        const auto &field = fields_[static_cast<size_t>(Arg::kName)];
+        return readString(Arg::kName, scratch, name) && name.size() <= kNameBytes &&
+               name.find('\0') == std::string_view::npos && !blankName(name);
+    }
+
+    /** @brief 借用或解码字符串参数。 @param arg: 字段。 @param scratch: 解码缓冲。 @param[out] out: 字符串视图。 @retval 读取成功。 */
+    [[nodiscard]] bool readString(Arg arg, std::span<char> scratch,
+                                  std::string_view &out) const noexcept
+    {
+        const auto &field = fields_[static_cast<size_t>(arg)];
         if (field.type != web::JsonType::kString) {
             return false;
         }
-        name = field.value;
-        if (field.escaped && !web::decodeJsonString(field.value, scratch, name)) {
-            return false;
-        }
-        return name.size() <= kNameBytes && name.find('\0') == std::string_view::npos &&
-               !blankName(name);
+        out = field.value;
+        return !field.escaped || web::decodeJsonString(field.value, scratch, out);
     }
 
 private:
@@ -111,9 +120,9 @@ private:
         web::JsonType type = web::JsonType::kNull;
         bool escaped{};
     };
-    static constexpr std::array<std::string_view, static_cast<size_t>(Arg::kBlink) + 1U> kKeys{
-        "slot",  "page", "epoch_ms", "name", "en",    "led",     "beep",
-        "motor", "warn", "type",     "mode", "sound", "blink_ms"};
+    static constexpr std::array<std::string_view, static_cast<size_t>(Arg::kPoints) + 1U> kKeys{
+        "slot", "page", "epoch_ms", "name",  "en",       "led",   "beep", "motor",
+        "warn", "type", "mode",     "sound", "blink_ms", "pages", "pts"};
     std::array<Field, kKeys.size()> fields_{};
 
     /** @brief 保留协议字段；未知字段无需存储。 @param ctx: 参数对象。 @param member: 已校验成员。 @retval true 继续扫描。 */
@@ -290,6 +299,105 @@ size_t submitEdit(FenceModule &module, uint16_t id, const FenceOp &op, ReplyCtx 
     return writeEditAck(id, op.kind, result, reply);
 }
 
+/** @brief 写入首页必填元数据。 @param args: 参数。 @param record: 定长围栏记录。 @param scratch: 字符串解码缓冲。 @retval 元数据有效。 */
+[[nodiscard]] bool readPutHeader(const Args &args, std::span<uint8_t> record,
+                                 std::span<char> scratch) noexcept
+{
+    std::string_view name{};
+    if (!args.readName(scratch.first(kNameBytes), name)) {
+        return false;
+    }
+    std::ranges::fill(record.first(kHeadBytes), 0U);
+    std::memcpy(record.data(), name.data(), name.size());
+    return args.read(Arg::kEn, record[16]) && record[16] <= 1U &&
+           args.read(Arg::kLed, record[17]) && record[17] <= 1U &&
+           args.read(Arg::kBeep, record[18]) && record[18] <= 1U &&
+           args.read(Arg::kMotor, record[19]) && record[19] <= 1U &&
+           args.read(Arg::kWarn, record[20]) && (record[20] == 1U || record[20] == 2U) &&
+           args.read(Arg::kType, record[22]) && record[22] < kTypes;
+}
+
+/** @brief 解析一页定点顶点并追加到记录。 @param text: 解码后的紧凑顶点串。 @param record: 定长围栏记录，含已接收点数。 @retval 本页有效。 */
+[[nodiscard]] bool appendPutPoints(std::string_view text, std::span<uint8_t> record) noexcept
+{
+    constexpr int32_t kLatLimit = 900000000;
+    constexpr int32_t kLonLimit = 1800000000;
+    constexpr double kScale = 1e7;
+    auto &count = record[21];
+    const auto *cur = text.data();
+    const auto *end = cur + text.size();
+    for (uint32_t pageCount = 0U; pageCount < kPointsPerPage && count < kMaxPoints; ++pageCount) {
+        Point p{};
+        const auto lat = std::from_chars(cur, end, p.lat);
+        if (lat.ec != std::errc{} || lat.ptr == end || *lat.ptr != ',' || p.lat < -kLatLimit ||
+            p.lat > kLatLimit) {
+            return false;
+        }
+        const auto lon = std::from_chars(lat.ptr + 1, end, p.lon);
+        if (lon.ec != std::errc{} || (lon.ptr != end && *lon.ptr != ';') || p.lon < -kLonLimit ||
+            p.lon > kLonLimit) {
+            return false;
+        }
+        auto dst = record.subspan(kHeadBytes + count * kPointBytes);
+        writeCoordinate(dst.first<8>(), p.lat / kScale);
+        writeCoordinate(dst.subspan<8, 8>(), p.lon / kScale);
+        ++count;
+        if (lon.ptr == end) {
+            return true;
+        }
+        cur = lon.ptr + 1;
+    }
+    return false;
+}
+
+/** @brief 校验页序和参数，末页提交后清理草稿。 @param module: 围栏所有者。 @param id: 请求 ID。 @param args: 参数。 @param reply: 应答上下文。 @param draft: Wi-Fi 草稿。 @param fd: 连接描述符。 @param gen: 会话代际。 @retval 应答长度。 */
+[[gnu::noinline]] size_t putFence(FenceModule &module, uint16_t id, const Args &args,
+                                  ReplyCtx &reply, WebModule::Runtime::FenceDraft &draft, int fd,
+                                  uint32_t gen) noexcept
+{
+    const uint8_t previousPages = draft.pages;
+    draft.pages = 0U; // 仅成功接收非末页才保留草稿。
+    uint8_t slot{};
+    uint8_t page{};
+    uint8_t pages{};
+    if (!args.read(Arg::kSlot, slot) || slot >= kSlots || !args.read(Arg::kPages, pages) ||
+        pages == 0U || pages > kPutPages || !args.read(Arg::kPage, page) || page >= pages) {
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
+    }
+    if (page == 0U) {
+        if (!readPutHeader(args, draft.record, reply.out)) {
+            return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
+        }
+    } else if (fd != draft.fd || gen != draft.gen || slot != draft.slot || pages != previousPages ||
+               page != draft.nextPage || args.has(Arg::kName) || args.has(Arg::kEn) ||
+               args.has(Arg::kLed) || args.has(Arg::kBeep) || args.has(Arg::kMotor) ||
+               args.has(Arg::kWarn) || args.has(Arg::kType)) {
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
+    }
+    std::string_view pts{};
+    if (!args.readString(Arg::kPoints, reply.out, pts) || pts.empty() ||
+        !appendPutPoints(pts, draft.record)) {
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
+    }
+    if (page + 1U < pages) {
+        draft.fd = fd;
+        draft.gen = gen;
+        draft.slot = slot;
+        draft.pages = pages;
+        draft.nextPage = page + 1U; // 页号已校验，下一页最多为 2。
+        return web_cfg::buildAckFrame(id, ErrorCode::kNone, reply.out);
+    }
+    const auto count = draft.record[21];
+    const auto record = std::span{draft.record}.first(kHeadBytes + count * kPointBytes);
+    const auto points = record.subspan(kHeadBytes);
+    // 内部旧格式允许去掉重复闭合点，WS 协议要求显式拒绝。
+    if (count < 3U || std::ranges::equal(points.first(kPointBytes), points.last(kPointBytes))) {
+        return web_cfg::buildAckFrame(id, ErrorCode::kBadValue, reply.out);
+    }
+    return submitEdit(module, id,
+                      {.kind = Op::kPut, .src = Src::kWeb, .slot = slot, .record = record}, reply);
+}
+
 /** @brief 读取可选启用、报警方向和类型；缺省字段保留原值。 @param args: 参数。 @param[out] op: 写操作。 @retval 各字段有效。 */
 bool readPatchProperties(const Args &args, FenceOp &op) noexcept
 {
@@ -434,8 +542,9 @@ constexpr std::array kCommands{
 
 bool WebModule::handleFenceCmd(ClientSlot &client, const web::Request &req) noexcept
 {
+    const bool put = req.name == "fence.put";
     const auto command = std::ranges::find(kCommands, req.name, &Command::name);
-    if (command == kCommands.end()) {
+    if (!put && command == kCommands.end()) {
         return false;
     }
     // kLink 独占 TX 生产端，确认有应答空间后才允许持久化。
@@ -445,12 +554,17 @@ bool WebModule::handleFenceCmd(ClientSlot &client, const web::Request &req) noex
     }
     Args args{};
     if (!args.scan(req.args)) {
+        if (put) {
+            rt_->fenceDraft.pages = 0U;
+        }
         sendAck(client, req.id, ErrorCode::kBadJson);
         return true;
     }
     auto &buf = rt_->klinkEncodeFrame->data;
     ReplyCtx reply{rt_->fenceWriter, rt_->fenceLogEntries, buf};
-    const size_t len = command->handler(ctx().fence, req.id, args, reply);
+    const size_t len =
+        put ? putFence(ctx().fence, req.id, args, reply, rt_->fenceDraft, client.fd, client.gen)
+            : command->handler(ctx().fence, req.id, args, reply);
     if (len == 0U) {
         sendAck(client, req.id, ErrorCode::kFailed);
     } else if (!enqueueTx(client.fd, client.gen, std::span<const char>{buf}.first(len))) {

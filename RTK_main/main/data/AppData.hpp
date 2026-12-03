@@ -172,7 +172,7 @@ struct DataCenter {
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{1U};
     fw::Slot<NtripStatus> ntripStatus{};
-    fw::Slot<mqtt::Config> mqttConfig{}; // 含密码，仅存储与 kNet 内部消费
+    fw::Slot<mqtt::Config> mqttConfig{}; // 含密码，状态显示只取启用标志与服务器地址。
     fw::Slot<MqttPatch> mqttPatch{};
     fw::Slot<mqtt::Status> mqttStatus{};
     fw::Slot<mqtt::Warning> mqttWarning{};

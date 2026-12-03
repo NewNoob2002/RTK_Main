@@ -824,7 +824,8 @@ UiDecision UiController::buildActiveDecision(uint32_t nowMs, const ViewModel &vm
         !vm.keyHold.active && !holdOverlayActive_) {
         waitMs = std::min(waitMs, remainingMs(nowMs, lastActivityMs_ + kSubpageIdleTimeoutMs));
     }
-    if (page_ == OledPage::kSubDevice || (page_ == OledPage::kSubComm && vm.pairing.windowOpen)) {
+    if (page_ == OledPage::kSubDevice || page_ == OledPage::kSubNet ||
+        page_ == OledPage::kNetMqtt || (page_ == OledPage::kSubComm && vm.pairing.windowOpen)) {
         waitMs = std::min(waitMs, kMsPerSec - (nowMs % kMsPerSec));
     }
     if (powerOffConfirm_) {

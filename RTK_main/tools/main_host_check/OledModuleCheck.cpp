@@ -33,6 +33,15 @@ struct I2cDevice {
 namespace app {
 
 constinit AppContext s_app{};
+namespace {
+constinit std::optional<uint32_t> s_fence_version{};
+}
+
+/** @brief 主机测试桩：提供 kLink 已发布的围栏版本。 @retval 测试配置的版本。 */
+std::optional<uint32_t> FenceModule::publishedSetVersion() noexcept
+{
+    return s_fence_version;
+}
 
 /** @brief 主机测试桩：返回静态应用上下文引用。 @retval s_app 引用。 */
 AppContext &appContext() noexcept
@@ -652,6 +661,52 @@ void runNetViewModel() noexcept
     CHECK(!view.net.ntripConnected && !view.net.mqttConnected);
     CHECK(view.alarm->pending == alarm.pending &&
           std::string_view{view.alarm->fenceEnterName.data()} == "TEST FENCE");
+    CHECK(view.net.mqtt != nullptr && std::string_view{view.net.mqtt->state} == "OFF");
+    CHECK(view.net.mqtt->server[0] == '\0' && view.net.mqtt->lastTx[0] == '\0' &&
+          view.net.mqtt->fenceVer[0] == '\0');
+    CHECK(std::string_view{view.net.mqtt->lastRx.data()} == "0");
+
+    auto sys = data.systemStatus.read();
+    sanitizeCopy("RTK42", sys.sn);
+    data.systemStatus.write(sys);
+    mqtt::Config mqttConfig{.port = 65535U, .enable = true};
+    mqttConfig.host.fill('a');
+    mqttConfig.host.back() = '\0';
+    data.mqttConfig.write(mqttConfig);
+    s_fence_version = 0U;
+    const auto idle = ModuleTestAccess::view(s_app.oled, nowMs());
+    CHECK(std::string_view{idle.net.mqtt->state} == "IDLE");
+    CHECK(std::string_view{idle.net.mqtt->fenceVer.data()} == "v0");
+
+    s_fence_version = 4294967295U;
+    const std::array states{
+        std::pair{mqtt::State::kConnecting, "CONNECTING"},
+        std::pair{mqtt::State::kOnline, "ONLINE"},
+        std::pair{mqtt::State::kBackoff, "BACKOFF"},
+        std::pair{mqtt::State::kClosing, "CLOSING"},
+    };
+    s_time_us = 4000000LL;
+    for (const auto &[state, label] : states) {
+        data.mqttStatus.write({.state = state,
+                               .lastError = INT32_MIN,
+                               .pubOk = UINT32_MAX,
+                               .rxMsgs = UINT32_MAX,
+                               .lastPubMs = UINT32_MAX - 999U});
+        const auto current = ModuleTestAccess::view(s_app.oled, 4000U);
+        const auto &detail = *current.net.mqtt;
+        CHECK(std::string_view{detail.state} == label);
+        CHECK(current.net.mqttConnected == (state == mqtt::State::kOnline));
+        CHECK(std::string_view{current.sn.data()} == "RTK42");
+        CHECK(std::string_view{detail.server.data()}.size() == mqttConfig.host.size() - 1U + 6U);
+        CHECK(std::string_view{detail.server.data()}.ends_with("aaaa:65535"));
+        CHECK(std::string_view{detail.lastTx.data()} == "5s (4294967295)");
+        CHECK(std::string_view{detail.lastRx.data()} == "4294967295 E-2147483648");
+        CHECK(std::string_view{detail.fenceVer.data()} == "v4294967295");
+    }
+    data.mqttStatus.write({.pubOk = 1U, .lastPubMs = 4001U});
+    s_time_us = 4001000LL;
+    const auto justSent = ModuleTestAccess::view(s_app.oled, 4000U);
+    CHECK(std::string_view{justSent.net.mqtt->lastTx.data()} == "0s (1)");
 
     s_app.boardProfile = board::byId(board::BoardId::kE1DevKit);
     CHECK(!ModuleTestAccess::view(s_app.oled, nowMs()).net.supported);
