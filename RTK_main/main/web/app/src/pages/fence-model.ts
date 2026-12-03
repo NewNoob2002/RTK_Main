@@ -3,6 +3,8 @@ import type { FenceItem } from "../core/protocol";
 
 export const FENCE_SLOTS = 10;
 export const NO_SLOT = 255;
+export const FENCE_PAGE_POINTS = 16;
+export type FencePoint = readonly [lat: number, lon: number];
 const M_LAT = 110574;
 const M_LON = 111320;
 
@@ -16,6 +18,17 @@ export interface Projection {
 
 /** Returns the UTF-8 byte length that the firmware limits to 1–16. */
 export const utf8Len = (text: string): number => new TextEncoder().encode(text).length;
+
+/** Parses a decimal degree pair and quantizes it to the protocol's WGS-84 units. */
+export function parseVertex(lat: string, lon: string): FencePoint | undefined {
+    const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+    if (!decimal.test(lat.trim()) || !decimal.test(lon.trim())) return undefined;
+    const y = Number(lat);
+    const x = Number(lon);
+    if (Math.abs(y) > 90 || Math.abs(x) > 180) return undefined;
+    const e7 = (degrees: number) => Math.round(Math.abs(degrees) * 1e7) * Math.sign(degrees);
+    return [e7(y), e7(x)];
+}
 
 /** Picks the largest 1/2/5 × 10^k metre value not above the target. */
 export function niceMetres(target: number): number {

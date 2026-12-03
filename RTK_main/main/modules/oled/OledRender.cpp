@@ -1988,7 +1988,10 @@ void renderNetSummary(Canvas &canvas, const UiRenderState &state, const NetView 
     const std::array<SubListRow, kSubNetRows> rows{{
         makeRow(nullptr, "4G", viewOf(summary)),
         makeRow(nullptr, "NTRIP", net.ntripConnected ? "UP" : "--"),
-        makeRow(nullptr, "MQTT", net.mqttConnected ? "UP" : "--"),
+        makeRow(nullptr, "MQTT",
+                net.mqttConnected                                   ? "UP"
+                : net.mqtt != nullptr && net.mqtt->state != nullptr ? net.mqtt->state
+                                                                    : "--"),
         makeBackRow(),
     }};
     drawSubList(canvas, state, rows, true);
@@ -2059,21 +2062,27 @@ void renderNetNtrip(Canvas &canvas, const UiRenderState &state, const NetView &n
 }
 
 /**
- * @brief 绘制 N3 尚未接入的 MQTT 字段。
+ * @brief 绘制 MQTT 会话、收发和围栏版本。
  * @param canvas: 目标画布。
  * @param state: 列表滚动和焦点。
- * @param net: 预留会话连接状态。
+ * @param vm: MQTT 快照与设备 SN。
  * @note 仅渲染线程调用。
  */
-void renderNetMqtt(Canvas &canvas, const UiRenderState &state, const NetView &net) noexcept
+void renderNetMqtt(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
+    const auto *detail = vm.net.mqtt;
+    const auto sn = viewOf(vm.sn);
     const std::array<SubListRow, kNetMqttRows> rows{{
-        makeRow(nullptr, "MQTT STATE", net.mqttConnected ? "UP" : "--"),
-        makeRow(nullptr, "SERVER", "--"),
-        makeRow(nullptr, "DEVICE ID", "--"),
-        makeRow(nullptr, "LAST TX", "--"),
-        makeRow(nullptr, "LAST RX", "--"),
-        makeRow(nullptr, "FENCE VER", "--"),
+        makeRow(nullptr, "MQTT STATE",
+                detail != nullptr && detail->state != nullptr ? detail->state : "--"),
+        makeRow(nullptr, "SERVER",
+                detail != nullptr && detail->server[0] != '\0' ? viewOf(detail->server) : "--"),
+        makeRow(nullptr, "DEVICE ID", sn.empty() ? "--" : sn),
+        makeRow(nullptr, "LAST TX",
+                detail != nullptr && detail->lastTx[0] != '\0' ? viewOf(detail->lastTx) : "--"),
+        makeRow(nullptr, "LAST RX", detail != nullptr ? viewOf(detail->lastRx) : "--"),
+        makeRow(nullptr, "FENCE VER",
+                detail != nullptr && detail->fenceVer[0] != '\0' ? viewOf(detail->fenceVer) : "--"),
         makeBackRow(),
     }};
     drawSubList(canvas, state, rows, true);
@@ -2197,7 +2206,7 @@ void renderPageInto(Canvas &canvas, OledPage page, const UiRenderState &state,
         renderNetNtrip(canvas, state, vm.net);
         break;
     case OledPage::kNetMqtt:
-        renderNetMqtt(canvas, state, vm.net);
+        renderNetMqtt(canvas, state, vm);
         break;
     case OledPage::kAlarm:
         renderAlarm(canvas, state, *vm.alarm);

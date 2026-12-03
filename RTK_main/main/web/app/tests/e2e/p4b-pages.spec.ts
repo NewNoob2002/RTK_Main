@@ -321,6 +321,21 @@ test.describe("F2 MQTT status card (online / warn / backoff)", () => {
         await expect(card.locator("dl.readouts div", { hasText: "Received" }).locator("dd")).toHaveText("1");
         await expect(card.locator("dl.readouts div", { hasText: "Server alarm" }).locator("dd")).toHaveText("None");
 
+        for (const width of [1280, 360]) {
+            await page.setViewportSize({ width, height: 800 });
+            let previousY = -1;
+            for (const [left, right] of [
+                [card.locator(".toggle", { hasText: "Enable MQTT" }), card.locator(".toggle", { hasText: "TLS 1.2" })],
+                [card.getByLabel("Broker host"), card.getByLabel("Port", { exact: true })],
+                [card.getByLabel("Password"), card.getByLabel("Interval (s)")],
+            ] as const) {
+                const [a, b] = await Promise.all([left.boundingBox(), right.boundingBox()]);
+                expect(a!.y).toBeCloseTo(b!.y);
+                expect(a!.x).toBeLessThan(b!.x);
+                expect(a!.y).toBeGreaterThan(previousY);
+                previousY = a!.y;
+            }
+        }
         await card.getByRole("switch", { name: "Enable MQTT" }).click({ force: true });
         await card.getByRole("button", { name: "Save" }).click();
         await expect(stateBadge).toHaveText("Off", { timeout: 3000 });

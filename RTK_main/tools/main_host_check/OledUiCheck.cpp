@@ -2158,6 +2158,55 @@ void testNetCellularIpDisplay() noexcept
     CHECK(marquee.waitMs() == 1000U);
 }
 
+/** @brief 验证 MQTT 摘要和全部详情字段渲染，长服务器地址触发跑马灯。 */
+void testMqttDisplay() noexcept
+{
+    auto vm = makeHealthyVm();
+    MqttView detail{};
+    vm.net.mqtt = &detail;
+    ScreenBuff before{};
+    ScreenBuff after{};
+    UiRenderState state{.page = OledPage::kSubNet};
+    detail.state = "IDLE";
+    renderUi(state, vm, before);
+    vm.net.mqttConnected = true;
+    renderUi(state, vm, after);
+    CHECK(std::memcmp(before, after, sizeof(ScreenBuff)) != 0);
+
+    state.page = OledPage::kNetMqtt;
+    vm.sn.fill('\0');
+    const auto changed = [&] {
+        renderUi(state, vm, after);
+        CHECK(std::memcmp(before, after, sizeof(ScreenBuff)) != 0);
+        std::memcpy(before, after, sizeof(ScreenBuff));
+    };
+    renderUi(state, vm, before);
+    detail.state = "ONLINE";
+    changed();
+    sanitizeCopy("mqtt.example.long-server-name.test:8883", detail.server);
+    changed();
+    sanitizeCopy("RTK42", vm.sn);
+    changed();
+
+    state.subScrollY = 3 * kSubRowStepY;
+    renderUi(state, vm, before);
+    sanitizeCopy("5s (19)", detail.lastTx);
+    changed();
+    sanitizeCopy("8 E-1", detail.lastRx);
+    changed();
+    sanitizeCopy("v10", detail.fenceVer);
+    changed();
+
+    Marquee marquee{};
+    state.marquee = &marquee;
+    state.subScrollY = 0;
+    renderUi(state, vm, before);
+    CHECK(marquee.waitMs() == 1000U && !marquee.moving());
+    state.nowMs = 1300U;
+    changed();
+    CHECK(marquee.moving());
+}
+
 /** @brief 逐像素核对 SRC 行三个短文案的右对齐位置，并验证最长文案无需滚动。 */
 void testCorrectionSourceText() noexcept
 {
@@ -2229,6 +2278,7 @@ int main()
     testStatusBarText();
     testNetNavigation();
     testNetCellularIpDisplay();
+    testMqttDisplay();
     testCorrectionSourceText();
     testIccidMask();
     testAlarmPage();

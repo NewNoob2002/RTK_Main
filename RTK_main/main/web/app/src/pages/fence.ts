@@ -1,4 +1,4 @@
-// 电子围栏页（F3b，#/fence）：槽位列表、离线 SVG 预览、属性编辑/删除、报警档案、改动记录与外部修改提示。
+// 电子围栏页（#/fence）：槽位、坐标与离线预览、报警档案、改动记录与外部修改提示。
 import { Lifecycle } from "../core/lifecycle";
 import type { AlarmRow, FenceItem, FenceReply } from "../core/protocol";
 import type { RequestResult } from "../core/request-queue";
@@ -12,8 +12,10 @@ import { h } from "../ui/dom";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
-    FENCE_SLOTS, formatLogTime, formatSpan, NO_SLOT, project, slotChanged, utf8Len, validBlink,
+    FENCE_PAGE_POINTS, FENCE_SLOTS, formatLogTime, formatSpan, NO_SLOT, project, slotChanged, utf8Len, validBlink,
+    type FencePoint,
 } from "./fence-model";
+import { fenceVertices } from "./fence-vertices";
 import { actions, addCard, createPageHost, errorText, mono, muted, num, readoutList, stack, swapPanel, watch } from "./p4b-shared";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -70,6 +72,8 @@ export function fencePage(ctx: PageContext): ShellPage {
     let saving = false;
     let openToken = 0;
     let form: Form = { name: "", en: 0, warn: 1, type: 0, led: 0, beep: 0, motor: 0 };
+    let isNew = false;
+    let originalPoints: readonly FencePoint[] = [];
     let nameErr: string | undefined;
     let profile: readonly AlarmRow[] = [];
     let rev: number | undefined;
@@ -78,9 +82,13 @@ export function fencePage(ctx: PageContext): ShellPage {
     let pro: Pro = { type: 0, mode: 1, sound: 0, blink: -1, motor: 0 };
     let blinkMode = "default";
     let blinkMs = "500";
+    const modes = (["outOff", "fxM1", "fxM2", "fxM3"] as const).map(L);
+    const typeLabel = (i: number) => "#" + i + " · " + (modes[profile[i]?.[0] ?? -1] ?? "--");
+    const typeChoices = Array.from({ length: caps.types }, (_u, i) => ({ value: String(i), label: typeLabel(i) }));
 
     // ---- 槽位列表 ----
     const sum = readoutList([L("fxSetVer"), L("mqttW1"), L("fxMain")]);
+    sum.el.classList.add("fx-summary");
     const slotBody = h("div");
     let slotScope: Lifecycle | undefined;
     scope.add(() => slotScope?.dispose());
@@ -89,13 +97,13 @@ export function fencePage(ctx: PageContext): ShellPage {
         const s = new Lifecycle();
         const rows = items.map((it, i) => {
             const used = it !== undefined && it.n > 0;
-            if (!used) return [num(String(i)), muted(L("cfg_not_found")), "", "", "", "", "", num(String(it?.ver ?? 0)), mono(it?.src ?? "--"), ""];
-            const open = button({ label: L("fxView"), variant: sel === i ? "primary" : "secondary", onClick: () => { void openSlot(i); } });
+            const open = button({ label: L(used ? "fxView" : "fxNew"), variant: sel === i ? "primary" : "secondary", onClick: () => { void openSlot(i, true); } });
             s.add(open.destroy);
+            if (!used) return [num(String(i)), muted(L("cfg_not_found")), "", "", "", "", "", num(String(it?.ver ?? 0)), mono(it?.src ?? "--"), it ? open.el : ""];
             const outs = [it.led ? L("fxLed") : "", it.beep ? L("fxBeep") : "", it.motor ? L("fxMotor") : ""].filter(Boolean).join(" ") || "--";
             return [num(String(i)), h("strong", { text: it.name ?? "" }),
                 it.en ? L("fxOn") : "--",
-                it.warn === 2 ? L("fxOut") : L("fxIn"), num(String(it.type ?? 0)), outs, num(String(it.n)),
+                it.warn === 2 ? L("fxOut") : L("fxIn"), typeLabel(it.type ?? 0), outs, num(String(it.n)),
                 num(String(it.ver)), mono(it.src), open.el];
         });
         const tb = table({ label: L("fxSlots"), columns: [L("fxSlot"), L("fxName"), L("fxOn"), L("fxWarn"), L("fxType"),
@@ -129,7 +137,7 @@ export function fencePage(ctx: PageContext): ShellPage {
         knownSetVer = ver;
         renderSlots();
         renderStatus();
-        if (sel !== undefined && !saving && slotChanged(items[sel], baseVer)) showConflict();
+        if (sel !== undefined && !saving && !formBox.hidden && slotChanged(items[sel], baseVer)) showConflict();
         return true;
     }
 
@@ -137,12 +145,22 @@ export function fencePage(ctx: PageContext): ShellPage {
     const svg = sv("svg", { viewBox: "0 0 " + W + " " + H, class: "fx-svg", role: "img", "aria-label": L("fxPrev") }) as SVGSVGElement;
     const previewBody = h("div", { attrs: { class: "pb-s pb-form-pad" } });
     /** Draws the closed polygon, numbered vertices and scale bar offline. */
-    function drawPoly(pts: readonly (readonly [number, number])[]): void {
+    function drawPoly(draft: readonly (FencePoint | undefined)[]): void {
         svg.textContent = "";
+        const pts = draft.filter((p) => p !== undefined);
+        previewNote.hidden = pts.length > 0;
+        previewNote.textContent = L("fxPreviewEmpty");
+        svg.style.display = pts.length ? "" : "none";
+        if (pts.length === 0) return;
         const p = project(pts, W, H, 26);
-        if (!p.pts.length) return;
-        svg.appendChild(sv("polygon", { points: p.pts.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" "), class: "fx-poly" }));
-        p.pts.forEach((q, i) => {
+        const closed = pts.length >= 3 && pts.length === draft.length;
+        svg.appendChild(sv(closed ? "polygon" : "polyline", {
+            points: p.pts.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" "), class: closed ? "fx-poly" : "fx-line",
+        }));
+        let projected = 0;
+        draft.forEach((point, i) => {
+            if (!point) return;
+            const q = p.pts[projected++]!;
             svg.appendChild(sv("circle", { cx: q[0].toFixed(1), cy: q[1].toFixed(1), r: 2.5, class: "fx-v" }));
             svg.appendChild(sv("text", { x: (q[0] + 4).toFixed(1), y: (q[1] - 4).toFixed(1), class: "fx-n" }, String(i + 1)));
         });
@@ -167,17 +185,21 @@ export function fencePage(ctx: PageContext): ShellPage {
         () => { if (sel !== undefined) void openSlot(sel); }, () => { if (sel !== undefined && items[sel]) baseVer = items[sel]!.ver; });
     /** Shows the external-change banner for the open slot. */
     function showConflict(): void {
-        const gone = sel === undefined || !items[sel] || items[sel]!.n === 0;
+        const gone = sel === undefined || !items[sel] || (!isNew && items[sel]!.n === 0);
         conflict.update({ title: L("fxExt"), description: gone ? L("cfg_not_found") : L("fxExtD"), tone: "warn" });
         overBtn.el.hidden = gone;
         conflictBox.hidden = false;
     }
-    const nameFld = input({ label: L("fxName"), value: "", hint: L("fxNameB"), onChange: (v) => { form.name = v; nameErr = undefined; syncForm(); } });
+    const nameFld = input({ label: L("fxName"), value: "", hint: L("fxNameB"), onChange: (v) => {
+        form.name = v;
+        nameErr = undefined;
+        syncForm();
+    } });
     const enSw = toggleSwitch({ label: L("fxOn"), checked: false, onChange: (c) => { form.en = c ? 1 : 0; } });
     const warnSel = select({ label: L("fxWarn"), value: "1", choices: [{ value: "1", label: L("fxIn") }, { value: "2", label: L("fxOut") }],
         onChange: (v) => { form.warn = Number(v); } });
-    const typeSel = select({ label: L("fxType"), value: "0", onChange: (v) => { form.type = Number(v); },
-        choices: Array.from({ length: caps.types }, (_u, i) => ({ value: String(i), label: String(i) })) });
+    const typeSel = select({ label: L("fxType"), value: "0", choices: typeChoices,
+        onChange: (v) => { form.type = Number(v); } });
     const ledSw = toggleSwitch({ label: L("fxLed"), checked: false, onChange: (c) => { form.led = c ? 1 : 0; } });
     const beepSw = toggleSwitch({ label: L("fxBeep"), checked: false, onChange: (c) => { form.beep = c ? 1 : 0; } });
     const motorSw = toggleSwitch({ label: L("fxMotor"), checked: false, onChange: (c) => { form.motor = c ? 1 : 0; } });
@@ -187,11 +209,16 @@ export function fencePage(ctx: PageContext): ShellPage {
     const delBtn = button({ label: L("fxDel"), variant: "danger", onClick: () => delDlg.open() });
     host.overlays.appendChild(delDlg.el);
     for (const c of [nameFld, enSw, warnSel, typeSel, ledSw, beepSw, motorSw, saveBtn, delDlg, delBtn]) scope.add(c.destroy!);
-    const formBox = stack([conflictBox, nameFld.el, warnSel.el, typeSel.el, h("div", { attrs: { class: "fx-sw" } }, [enSw.el, ledSw.el, beepSw.el, motorSw.el]),
-        actions([saveBtn.el, delBtn.el])], true);
+    const selectedTitle = h("strong", { attrs: { tabindex: -1, class: "fx-selection" } });
+    const vertices = fenceVertices(lang, Math.min(caps.max_points, 40), drawPoly);
+    const formBox = h("fieldset", { attrs: { class: "fx-editor", hidden: true } }, [stack([
+        selectedTitle, conflictBox, nameFld.el, warnSel.el, typeSel.el, h("div", { attrs: { class: "fx-sw" } }, [enSw.el, ledSw.el, beepSw.el, motorSw.el]),
+        vertices.el, actions([saveBtn.el, delBtn.el]),
+    ])]);
+    const nameValid = () => form.name.trim() !== "" && !form.name.includes("\0") && utf8Len(form.name) <= 16;
     /** Pushes the form model into the controls. */
     function syncForm(): void {
-        nameFld.update({ value: form.name, error: nameErr ?? (utf8Len(form.name) >= 1 && utf8Len(form.name) <= 16 ? undefined : L("fxNameB")) });
+        nameFld.update({ value: form.name, error: nameErr });
         enSw.update({ checked: form.en === 1 });
         warnSel.update({ value: String(form.warn) });
         typeSel.update({ value: String(form.type) });
@@ -199,33 +226,31 @@ export function fencePage(ctx: PageContext): ShellPage {
         beepSw.update({ checked: form.beep === 1 });
         motorSw.update({ checked: form.motor === 1 });
     }
-    /** Shows or hides the editor and preview for the current selection. */
-    function showSlot(visible: boolean): void {
-        formBox.hidden = !visible;
-        svg.style.display = visible ? "" : "none";
-        previewNote.hidden = visible;
+    /** Hides the editor and preview when no complete slot has been loaded. */
+    function hideSlot(note = L("fxPick")): void {
+        formBox.hidden = true;
+        svg.style.display = "none";
+        previewNote.hidden = false;
+        previewNote.textContent = note;
     }
     /** Reads all polygon pages, records the slot version and fills the editor. */
-    async function openSlot(i: number): Promise<void> {
+    async function openSlot(i: number, focus = false): Promise<void> {
+        if (saving || !items[i]) return;
         const token = ++openToken;
         sel = i;
         conflictBox.hidden = true;
-        showSlot(true);
-        svg.textContent = "";
-        previewNote.hidden = false;
-        previewNote.textContent = "…";
+        hideSlot("…");
         renderSlots();
-        const pts: (readonly [number, number])[] = [];
-        let ver = -1;
-        for (let page = 0, pages = 1; page < pages; page++) {
+        const pts: FencePoint[] = [];
+        let ver = items[i]!.ver;
+        for (let page = 0, pages = items[i]!.n ? 1 : 0; page < pages; page++) {
             const { r, err } = await data("fence.get", { slot: i, page }, "fence.get");
             if (token !== openToken || !host.alive()) return;
-            if (!r || (page > 0 && r.ver !== ver)) {
-                if (err === "not_found") void loadList();
+            if (!r || r.slot !== i || r.page !== page || (page > 0 && (r.ver !== ver || r.pages !== pages))) {
                 sel = undefined;
-                showSlot(false);
-                previewNote.textContent = L("fxPick");
+                hideSlot();
                 renderSlots();
+                if (r || err === "not_found") void loadList();
                 return;
             }
             pages = r.pages;
@@ -235,28 +260,57 @@ export function fencePage(ctx: PageContext): ShellPage {
         if (items[i]?.ver !== ver) await loadList();
         if (token !== openToken || !host.alive()) return;
         const it = items[i];
-        if (!it || it.n === 0) { sel = undefined; showSlot(false); previewNote.textContent = L("cfg_not_found"); renderSlots(); return; }
+        if (!it || it.ver !== ver || it.n !== pts.length) {
+            sel = undefined;
+            hideSlot();
+            renderSlots();
+            return;
+        }
         baseVer = ver;
+        isNew = it.n === 0;
+        originalPoints = pts;
         form = { name: it.name || "", en: it.en || 0, warn: it.warn || 1, type: it.type || 0, led: it.led || 0, beep: it.beep || 0, motor: it.motor || 0 };
         nameErr = undefined;
-        previewNote.hidden = true;
+        selectedTitle.textContent = L(isNew ? "fxNew" : "fxSlot") + " #" + i;
+        delBtn.el.hidden = isNew;
+        vertices.reset(pts);
         syncForm();
-        drawPoly(pts);
+        formBox.hidden = false;
+        if (focus) selectedTitle.focus();
     }
-    /** Patches the open slot; the device never rejects on version, so this is an explicit overwrite. */
+    /** Sends each point page only after the previous one was acknowledged. */
+    async function putSlot(slot: number, pts: readonly FencePoint[], token: number): Promise<RequestResult> {
+        const pages = Math.ceil(pts.length / FENCE_PAGE_POINTS);
+        let res = await call("fence.put", { slot, page: 0, pages, ...form, pts: pts.slice(0, FENCE_PAGE_POINTS).join(";") });
+        for (let page = 1; page < pages && res.kind === "ok" && token === openToken && host.alive(); page++) {
+            const offset = page * FENCE_PAGE_POINTS;
+            res = await call("fence.put", { slot, page, pages, pts: pts.slice(offset, offset + FENCE_PAGE_POINTS).join(";") });
+        }
+        return res;
+    }
+    /** Saves metadata by patch unless a new polygon must be written. */
     async function saveSlot(): Promise<void> {
-        if (sel === undefined || saving) return;
-        if (utf8Len(form.name) < 1 || utf8Len(form.name) > 16) { syncForm(); return; }
-        saving = true;
+        if (sel === undefined || saving || !conflictBox.hidden) return;
+        if (!nameValid()) { nameErr = L("fxNameB"); syncForm(); return; }
+        const pts = vertices.read();
+        if (!pts) return;
+        const put = isNew || pts.join(";") !== originalPoints.join(";");
+        formBox.disabled = saving = true;
         saveBtn.update({ loading: true });
         const slot = sel;
-        const res = await call("fence.patch", { slot, ...form });
-        saving = false;
+        const token = openToken;
+        const res = await (put ? putSlot(slot, pts, token) : call("fence.patch", { slot, ...form }));
+        formBox.disabled = saving = false;
         if (!host.alive()) return;
         saveBtn.update({ loading: false });
+        if (token !== openToken) return;
         if (res.kind === "ok" && res.reply.t === "ack") {
-            baseVer = res.reply.ver || baseVer;
-            knownSetVer = res.reply.set_ver || knownSetVer;
+            baseVer = res.reply.ver ?? baseVer;
+            knownSetVer = res.reply.set_ver ?? knownSetVer;
+            isNew = false;
+            originalPoints = pts;
+            selectedTitle.textContent = L("fxSlot") + " #" + slot;
+            delBtn.el.hidden = false;
             conflictBox.hidden = true;
             host.notify(L("cfgSave") + ": " + t(lang, "saved"));
             await loadList();
@@ -269,17 +323,16 @@ export function fencePage(ctx: PageContext): ShellPage {
     }
     /** Deletes the open slot after confirmation. */
     async function deleteSlot(): Promise<void> {
-        if (sel === undefined) return;
+        if (sel === undefined || isNew || saving || !conflictBox.hidden) return;
         const slot = sel;
-        saving = true;
+        formBox.disabled = saving = true;
         const res = await call("fence.del", { slot });
-        saving = false;
+        formBox.disabled = saving = false;
         if (!host.alive()) return;
         if (res.kind === "ok") {
             sel = undefined;
             openToken++;
-            showSlot(false);
-            previewNote.textContent = L("fxPick");
+            hideSlot();
             host.notify(L("fxDel") + ": " + t(lang, "saved"));
         } else fail(res, L("fxDel"));
         await loadList();
@@ -287,10 +340,10 @@ export function fencePage(ctx: PageContext): ShellPage {
     }
 
     // ---- 报警档案 ----
-    const proTypeSel = select({ label: L("fxType"), value: "0", onChange: (v) => { pro.type = Number(v); fillPro(); },
-        choices: Array.from({ length: caps.types }, (_u, i) => ({ value: String(i), label: String(i) })) });
+    const proTypeSel = select({ label: L("fxType"), value: "0", choices: typeChoices,
+        onChange: (v) => { pro.type = Number(v); fillPro(); } });
     const proModeSel = select({ label: L("mode"), value: "1", onChange: (v) => { pro.mode = Number(v); },
-        choices: (["outOff", "fxM1", "fxM2", "fxM3"] as const).map((k, i) => ({ value: String(i), label: L(k) })) });
+        choices: modes.map((label, i) => ({ value: String(i), label })) });
     const proSoundSel = select({ label: L("fxSound"), value: "0", onChange: (v) => { pro.sound = Number(v); },
         choices: Array.from({ length: Math.max(caps.sounds, 1) }, (_u, i) => ({ value: String(i), label: String(i) })) });
     const blinkSel = select({ label: L("fxBlink"), value: "default", onChange: (v) => { blinkMode = v; syncPro(); },
@@ -329,6 +382,10 @@ export function fencePage(ctx: PageContext): ShellPage {
         const { r } = await data("alarm.profile.get", undefined, "alarm.profile");
         if (!r) return false;
         profile = r.items;
+        for (const field of [typeSel.el, proTypeSel.el]) {
+            field.querySelectorAll("option").forEach((option, i) => { option.textContent = typeLabel(i); });
+        }
+        renderSlots();
         const first = baseRev === undefined;
         const external = !first && !saving && r.rev !== baseRev;
         rev = knownRev = r.rev;
@@ -357,7 +414,8 @@ export function fencePage(ctx: PageContext): ShellPage {
             void loadLog();
         } else fail(res, L("cfgSave"));
     }
-    addCard(ctx, host.controls, "fx-sl", L("fxSlots"), "shield-check", stack([sum.el, slotBody]), { flush: true });
+    addCard(ctx, host.controls, "fx-sl", L("fxSlots"), "shield-check",
+        stack([sum.el, h("p", { attrs: { class: "muted fx-type-help" }, text: L("fxTypeHelp") }), slotBody]), { flush: true });
     const edit = h("div", { attrs: { class: "pb-two" } });
     addCard(ctx, edit, "fx-pv", L("fxPrev"), "map-pin", previewBody);
     addCard(ctx, edit, "fx-ed", L("fxEdit"), "sliders-horizontal", h("div", { attrs: { class: "pb-form-pad pb-s" } }, [formBox]));
@@ -390,7 +448,7 @@ export function fencePage(ctx: PageContext): ShellPage {
         openToken++;
         sel = undefined;
         baseRev = undefined;
-        showSlot(false);
+        hideSlot();
         void loadList();
         void loadProfile();
         void loadLog();
@@ -415,7 +473,7 @@ export function fencePage(ctx: PageContext): ShellPage {
     syncForm();
     syncPro();
     renderStatus();
-    showSlot(false);
+    hideSlot();
     if (store.get("conn").state === "online") loadAll();
     return host.finish();
 }

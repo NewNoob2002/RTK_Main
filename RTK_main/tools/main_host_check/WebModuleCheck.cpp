@@ -2931,17 +2931,17 @@ void fenceWebRound()
     runPendingWork();
 }
 
-/** @brief 通过真实 WS 接收、解析及发送路径执行一条命令。 @param request: 请求。 @retval 唯一命令应答。 */
-std::string fenceCommand(std::string_view request)
+/** @brief 通过真实 WS 接收、解析及发送路径执行一条命令。 @param request: 请求。 @param fd: WS 连接。 @retval 唯一命令应答。 */
+std::string fenceCommand(std::string_view request, int fd = kFenceFd)
 {
     const size_t before = s_httpd.sent.size();
-    assert(simulateWsFrame(kFenceFd, HTTPD_WS_TYPE_TEXT, true, request) == ESP_OK);
+    assert(simulateWsFrame(fd, HTTPD_WS_TYPE_TEXT, true, request) == ESP_OK);
     fenceWebRound();
     std::string response;
     for (size_t i = before; i < s_httpd.sent.size(); ++i) {
         const auto &payload = s_httpd.sent[i].payload;
         assert(payload.size() <= web::kMaxFrameBytes);
-        if (!payload.starts_with(R"({"t":"status")")) {
+        if (s_httpd.sent[i].fd == fd && !payload.starts_with(R"({"t":"status")")) {
             assert(response.empty());
             response = payload;
         }
@@ -3045,9 +3045,10 @@ void checkFencePoints()
            R"({"t":"ack","id":3,"ok":false,"err":"not_found"})");
 }
 
-/** @brief 检查 Web 写操作产生的 MQTT 事件，确认后推进邮箱。 @param port: 围栏端口。 @param slot: 槽号。 @param ver: 槽版本。 @param setVer: 整套版本。 */
+/** @brief 检查 Web 写操作产生的 MQTT 事件，确认后推进邮箱。 @param port: 围栏端口。 @param slot: 槽号。 @param ver: 槽版本。 @param setVer: 整套版本。 @param source: 当前校时来源。 */
 void checkWebFenceEvent(const app::mqtt::FencePort &port, uint8_t slot, uint32_t ver,
-                        uint32_t setVer)
+                        uint32_t setVer,
+                        app::fence::TimeSource source = app::fence::TimeSource::kHost)
 {
     app::mqtt::DeviceState state{};
     app::mqtt::Event event{};
@@ -3056,7 +3057,7 @@ void checkWebFenceEvent(const app::mqtt::FencePort &port, uint8_t slot, uint32_t
     assert(event.kind == app::mqtt::EventKind::kChanged && event.source == app::fence::Src::kWeb);
     assert(event.slot == slot && event.ver == ver && event.setVer == setVer &&
            state.setVer == setVer);
-    assert(stamp.source == app::fence::TimeSource::kHost);
+    assert(stamp.source == source);
     port.ackChanged(port.ctx, setVer);
 }
 
@@ -3227,7 +3228,135 @@ void checkFenceTimeAndAlarm(const app::mqtt::FencePort &port)
     }));
 }
 
-/** @brief 从 WS 握手到真实 Web、围栏、NVS、MQTT 邮箱验证 F3b 命令。 */
+/** @brief 组装 fence.put 帧。 @param slot: 槽号。 @param page: 页号。 @param pages: 总页数。 @param pts: 顶点串。 @param metadata: 首页元数据。 @retval 请求帧。 */
+std::string fencePutFrame(unsigned slot, unsigned page, unsigned pages, std::string_view pts,
+                          std::string_view metadata = {})
+{
+    std::string frame = R"({"t":"cmd","id":90,"name":"fence.put","args":{"slot":)";
+    frame += std::to_string(slot) + R"(,"page":)" + std::to_string(page) + R"(,"pages":)" +
+             std::to_string(pages) + R"(,"pts":")" + std::string{pts} + '"';
+    frame.append(metadata);
+    frame += "}}";
+    return frame;
+}
+
+/** @brief 验证 fence.put 单帧、跨页校验、NVS 版本推进和 MQTT 通知。 @param port: 围栏端口。 */
+void checkFencePut(const app::mqtt::FencePort &port)
+{
+    using namespace app::fence;
+    constexpr auto kMeta =
+        R"(,"name":"Zone\u5357","en":1,"led":0,"beep":1,"motor":1,"warn":2,"type":15)";
+    constexpr auto kTriangle = "312304000,-1214737000;312304500,-1214738000;312305000,-1214737000";
+    constexpr auto kOk = R"({"t":"ack","id":90,"ok":true})";
+    constexpr auto kBad = R"({"t":"ack","id":90,"ok":false,"err":"bad_value"})";
+    const auto single = fencePutFrame(5, 0, 1, kTriangle, kMeta);
+    assert(s_ctx.fence.publishedSetVersion() == 8U);
+    port.disconnect(port.ctx); // 清除前一用例中的边界事件。
+    port.connected(port.ctx);
+
+    assert(app::store::closeWritesForErase());
+    assert(fenceCommand(single) == R"({"t":"ack","id":90,"ok":false,"err":"busy"})");
+    app::store::reopenWrites();
+    nvs_shim_set_write_fail(ESP_FAIL);
+    assert(fenceCommand(single) == R"({"t":"ack","id":90,"ok":false,"err":"failed"})");
+    nvs_shim_set_write_fail(ESP_OK);
+    assert(s_ctx.fence.store().setVer() == 8U);
+
+    assert(fenceCommand(single) == R"({"t":"ack","id":90,"ok":true,"ver":1,"set_ver":9})");
+    checkWebFenceEvent(port, 5U, 1U, 9U, TimeSource::kGnss);
+    const auto listed =
+        fenceCommand(R"({"t":"cmd","id":91,"name":"fence.list","args":{"page":1}})");
+    assert(
+        listed.find(
+            R"({"slot":5,"ver":1,"name":"Zone南","en":1,"led":0,"beep":1,"motor":1,"warn":2,"type":15,"n":3,"src":"web"})") !=
+        std::string::npos);
+    assert(fenceCommand(fencePutFrame(6, 0, 1, kTriangle, kMeta)) ==
+           R"({"t":"ack","id":90,"ok":false,"err":"dup_name"})");
+
+    for (const auto pts : {"900000001,0;1,2;3,4", "1,-1800000001;1,2;3,4", "2147483648,0;1,2;3,4",
+                           "1,2;3,4;1,2", "1,2;3,4", "1,2;3,4;5,6;", "1,2; 3,4;5,6", ""}) {
+        assert(fenceCommand(fencePutFrame(5, 0, 1, pts, kMeta)) == kBad);
+    }
+    assert(fenceCommand(fencePutFrame(5, 0, 1, kTriangle)) == kBad);
+    assert(fenceCommand(fencePutFrame(5, 0, 4, kTriangle, kMeta)) == kBad);
+    assert(fenceCommand(fencePutFrame(10, 0, 1, kTriangle, kMeta)) == kBad);
+
+    std::array<std::string, 3U> pts{};
+    std::array<Point, kMaxPoints> expected{};
+    for (size_t i = 0U; i < expected.size(); ++i) {
+        // 每边 10 点，全部保持定点精度并覆盖负坐标。
+        constexpr int32_t kSide = 1000;
+        const int32_t delta = static_cast<int32_t>(i % 10U) * 100;
+        const std::array lat{0, delta, kSide, kSide - delta};
+        const std::array lon{delta, kSide, kSide - delta, 0};
+        const Point p{-890000000 + lat[i / 10U], -1790000000 + lon[i / 10U]};
+        expected[i] = p;
+        auto &page = pts[i / 16U];
+        if (!page.empty()) {
+            page += ';';
+        }
+        page += std::to_string(p.lat) + ',' + std::to_string(p.lon);
+    }
+    const auto first = fencePutFrame(5, 0, 3, pts[0], kMeta);
+    const auto second = fencePutFrame(5, 1, 3, pts[1]);
+    const auto last = fencePutFrame(5, 2, 3, pts[2]);
+    assert(fenceCommand(fencePutFrame(5, 0, 3, pts[0] + ";42,43", kMeta)) == kBad);
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(last) == kBad);
+    assert(fenceCommand(second) == kBad); // 乱序已丢弃草稿。
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(fencePutFrame(6, 1, 3, pts[1])) == kBad);
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(fencePutFrame(5, 1, 2, pts[1])) == kBad);
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(fencePutFrame(5, 1, 3, pts[1], kMeta)) == kBad);
+
+    constexpr int kOtherFd = kFenceFd + 1;
+    assert(simulateIdfV61WsHandshake(kOtherFd) == ESP_OK);
+    fenceWebRound();
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(second, kOtherFd) == kBad);
+    assert(fenceCommand(second) == kBad);
+    simulateWsClose(kOtherFd);
+
+    assert(fenceCommand(first) == kOk);
+    simulateWsClose(kFenceFd);
+    fenceWebRound();
+    assert(simulateIdfV61WsHandshake(kFenceFd) == ESP_OK);
+    fenceWebRound();
+    assert(fenceCommand(second) == kBad);
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(second) == kOk);
+    assert(fenceCommand(fencePutFrame(5, 2, 3, pts[2] + ";42,43")) == kBad);
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(second) == kOk);
+    const auto repeated = pts[2].substr(0U, pts[2].rfind(';')) + ";-890000000,-1790000000";
+    assert(fenceCommand(fencePutFrame(5, 2, 3, repeated)) == kBad);
+
+    assert(fenceCommand(first) == kOk);
+    assert(fenceCommand(second) == kOk);
+    assert(fenceCommand(first) == kOk); // 新首页覆盖已收到第二页的草稿。
+    assert(fenceCommand(second) == kOk);
+    assert(s_ctx.fence.store().setVer() == 9U && s_ctx.fence.store().list()[5].count == 3U);
+    app::mqtt::DeviceState device{};
+    app::mqtt::Event event{};
+    Stamp stamp{};
+    port.snapshot(port.ctx, device, stamp, &event);
+    assert(device.setVer == 9U && event.kind == app::mqtt::EventKind::kNone);
+    assert(fenceCommand(last) == R"({"t":"ack","id":90,"ok":true,"ver":2,"set_ver":10})");
+    assert(fenceCommand(last) == kBad);
+    assert(s_ctx.fence.publishedSetVersion() == 10U);
+    checkWebFenceEvent(port, 5U, 2U, 10U, TimeSource::kGnss);
+    std::span<uint8_t> stored{};
+    assert(fw::isOk(s_ctx.fence.get(5U, stored)));
+    assert(stored.size() == kHeadBytes + kMaxPoints * kPointBytes);
+    for (size_t i = 0U; i < expected.size(); ++i) {
+        Point actual{};
+        assert(readPoint(stored.subspan(kHeadBytes), i, actual) && actual == expected[i]);
+    }
+}
+
+/** @brief 从 WS 握手到真实 Web、围栏、NVS、MQTT 邮箱验证围栏命令。 */
 void testFenceWeb()
 {
     resetHarness();
@@ -3268,6 +3397,7 @@ void testFenceWeb()
     checkFenceWrites(port);
     checkFenceLogAndProfile(port);
     checkFenceTimeAndAlarm(port);
+    checkFencePut(port);
     s_ctx.web.stopBoot();
     s_ctx.web.unbindStorage();
     s_runFence = false;

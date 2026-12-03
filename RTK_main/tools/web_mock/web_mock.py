@@ -4,6 +4,7 @@
 import argparse
 import base64
 from contextlib import closing
+from dataclasses import dataclass
 import gzip
 import hashlib
 import http.client
@@ -94,9 +95,12 @@ FENCE_SCENARIOS = {
     "fence": "围栏：10 槽、40 点示例围栏、16 类报警档案与改动记录，支持 §10 全部命令。",
     "fence-ext": "同 fence；POST /mock/fence-ext 模拟 MQTT 外部修改槽 0（用于冲突提醒）。",
 }
-FENCE_CMDS = {"time.sync", "fence.list", "fence.get", "fence.patch", "fence.del", "fence.log",
+FENCE_CMDS = {"time.sync", "fence.list", "fence.get", "fence.put", "fence.patch", "fence.del", "fence.log",
               "alarm.profile.get", "alarm.profile.set"}
 FENCE_CAPS = {"slots": 10, "max_points": 40, "types": 16, "sounds": 1}
+FENCE_PAGE_POINTS = 16
+FENCE_METADATA_LIMITS = {"en": (0, 1), "led": (0, 1), "beep": (0, 1), "motor": (0, 1),
+                         "warn": (1, 2), "type": (0, FENCE_CAPS["types"] - 1)}
 FENCE_EPOCH_MIN = 1704067200000
 FENCE_EPOCH_MAX = 3471292800000
 SCENARIOS = {
@@ -205,6 +209,16 @@ def build_mock_firmware(
     buf[48 : 48 + len(ver_b)] = ver_b
     buf[80 : 80 + len(proj_b)] = proj_b
     return bytes(buf[:total_size])
+
+
+@dataclass
+class FencePutDraft:
+    """仅属于发起上传的 WebSocket，断开后随 handler 一并释放。"""
+
+    slot: int
+    pages: int
+    next_page: int
+    fence: dict
 
 
 class MockState:
@@ -366,6 +380,77 @@ class MockState:
             self.fence_set_ver += 1
             self.fence_note("mqtt", "patch", 0, self.fence_vers[0], 0)
 
+    @staticmethod
+    def fence_metadata(args: dict) -> dict:
+        """校验已给出的元数据字段。put 另要求字段齐全。"""
+        changes = {}
+        for key, (lo, hi) in FENCE_METADATA_LIMITS.items():
+            if key in args:
+                val = args[key]
+                if type(val) is not int or not lo <= val <= hi:
+                    raise ValueError(key)
+                changes[key] = val
+        if "name" in args:
+            name = args["name"]
+            if not isinstance(name, str) or not name.strip() or "\0" in name or len(name.encode("utf-8")) > 16:
+                raise ValueError("name")
+            changes["name"] = name
+        return changes
+
+    def fence_commit(self, slot: int, fence: dict, op: str) -> dict:
+        """在持锁期间写入完整记录并更新版本和改动日志。"""
+        name = fence["name"]
+        if any(f and i != slot and f["name"] == name for i, f in enumerate(self.fence_slots)):
+            self.fence_note("web", "reject", slot, self.fence_vers[slot], 33)
+            return {"ok": False, "err": "dup_name"}
+        self.fence_slots[slot] = {**fence, "src": "web"}
+        self.fence_vers[slot] += 1
+        self.fence_set_ver += 1
+        self.fence_note("web", op, slot, self.fence_vers[slot], 0)
+        return {"ok": True, "ver": self.fence_vers[slot], "set_ver": self.fence_set_ver}
+
+    def fence_put(self, args: object, draft: FencePutDraft | None) -> tuple[dict, FencePutDraft | None]:
+        """累积单连接分页，末页校验通过后一次写入。调用方持锁。"""
+        bad = {"ok": False, "err": "bad_value"}
+        if not isinstance(args, dict):
+            return bad, None
+        slot, page, pages, encoded = (args.get(k) for k in ("slot", "page", "pages", "pts"))
+        if (any(type(v) is not int for v in (slot, page, pages)) or
+                not 0 <= slot < FENCE_CAPS["slots"] or not 0 <= page < pages <= 3 or
+                not isinstance(encoded, str)):
+            return bad, None
+        points = []
+        pairs = encoded.split(";")
+        if not 1 <= len(pairs) <= FENCE_PAGE_POINTS:
+            return bad, None
+        for pair in pairs:
+            if re.fullmatch(r"-?[0-9]+,-?[0-9]+", pair) is None:
+                return bad, None
+            lat, lon = map(int, pair.split(","))
+            if abs(lat) > 900_000_000 or abs(lon) > 1_800_000_000:
+                return bad, None
+            points.append((lat, lon))
+        if page == 0:
+            try:
+                metadata = self.fence_metadata(args)
+            except ValueError:
+                return bad, None
+            if len(metadata) != len(FENCE_METADATA_LIMITS) + 1:
+                return bad, None
+            draft = FencePutDraft(slot, pages, 0, {**metadata, "pts": []})
+        if draft is None or (draft.slot, draft.next_page, draft.pages) != (slot, page, pages):
+            return bad, None
+        pts = draft.fence["pts"]
+        if len(pts) + len(points) > FENCE_CAPS["max_points"]:
+            return bad, None
+        pts.extend(points)
+        if page < pages - 1:
+            draft.next_page += 1
+            return {"ok": True}, draft
+        if len(pts) < 3 or pts[0] == pts[-1]:
+            return bad, None
+        return self.fence_commit(slot, draft.fence, "put"), None
+
     def fence_cmd(self, rid: int, name: str, args: object) -> dict:
         """处理 §10 的 8 条命令，返回应答帧。调用方持锁。"""
         a: dict = args if isinstance(args, dict) else {}
@@ -415,12 +500,13 @@ class MockState:
         if f is None:
             return err("not_found")
         if name == "fence.get":
-            pages = (len(f["pts"]) + 15) // 16
+            pages = (len(f["pts"]) + FENCE_PAGE_POINTS - 1) // FENCE_PAGE_POINTS
             page = num("page", 0, pages - 1)
             if page is None:
                 return err("bad_value")
+            offset = page * FENCE_PAGE_POINTS
             return {"t": "fence.get", "id": rid, "slot": slot_no, "ver": self.fence_vers[slot_no], "page": page,
-                    "pages": pages, "pts": [list(p) for p in f["pts"][page * 16:page * 16 + 16]]}
+                    "pages": pages, "pts": [list(p) for p in f["pts"][offset:offset + FENCE_PAGE_POINTS]]}
         if name == "fence.del":
             self.fence_slots[slot_no] = None
             self.fence_vers[slot_no] += 1
@@ -428,39 +514,13 @@ class MockState:
             self.fence_note("web", "del", slot_no, self.fence_vers[slot_no], 0)
             return ok(ver=self.fence_vers[slot_no], set_ver=self.fence_set_ver)
         if name == "fence.patch":
-            changes: dict[str, object] = {}
-            for key in ("en", "led", "beep", "motor"):
-                if key in a:
-                    v = num(key, 0, 1)
-                    if v is None:
-                        return err("bad_value")
-                    changes[key] = v
-            if "warn" in a:
-                v = num("warn", 1, 2)
-                if v is None:
-                    return err("bad_value")
-                changes["warn"] = v
-            if "type" in a:
-                v = num("type", 0, FENCE_CAPS["types"] - 1)
-                if v is None:
-                    return err("bad_value")
-                changes["type"] = v
-            if "name" in a:
-                text = a["name"]
-                if not isinstance(text, str) or not 1 <= len(text.encode("utf-8")) <= 16:
-                    return err("bad_value")
-                if any(g and i != slot_no and g["name"] == text for i, g in enumerate(self.fence_slots)):
-                    self.fence_note("web", "reject", slot_no, self.fence_vers[slot_no], 33)
-                    return err("dup_name")
-                changes["name"] = text
+            try:
+                changes = self.fence_metadata(a)
+            except ValueError:
+                return err("bad_value")
             if not changes:
                 return err("bad_value")
-            f.update(changes)
-            f["src"] = "web"
-            self.fence_vers[slot_no] += 1
-            self.fence_set_ver += 1
-            self.fence_note("web", "patch", slot_no, self.fence_vers[slot_no], 0)
-            return ok(ver=self.fence_vers[slot_no], set_ver=self.fence_set_ver)
+            return {"t": "ack", "id": rid, **self.fence_commit(slot_no, {**f, **changes}, "patch")}
         return err("unsupported")
 
     def caps(self) -> dict[str, object]:
@@ -775,6 +835,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
     last_corr: dict | None = None
     last_mqtt: dict | None = None
     last_mqtt_at: float = 0.0
+    fence_put_draft: FencePutDraft | None = None
 
     def log_message(self, fmt: str, *args) -> None:
         pass
@@ -1278,6 +1339,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 if should_close:
                     break
         finally:
+            self.fence_put_draft = None
             with self.state.lock:
                 self.state.ws_clients.discard(sock)
             stop_ev.set()
@@ -1484,10 +1546,17 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             bye_msg: dict | None = None
             should_close = False
             with self.state.lock:
+                if name == "fence.put" and (
+                    self.state.ota_busy or self.state.ota_rebooting or self.state.force_err is not None
+                ):
+                    self.fence_put_draft = None
                 if self.state.ota_busy or self.state.ota_rebooting:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "busy"}
                 elif self.state.force_err is not None:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
+                elif self.state.fence_on and name == "fence.put":
+                    result, self.fence_put_draft = self.state.fence_put(req.get("args"), self.fence_put_draft)
+                    ack_msg = {"t": "ack", "id": rid, **result}
                 elif self.state.fence_on and name in FENCE_CMDS:
                     ack_msg = self.state.fence_cmd(rid, name, req.get("args"))
                 elif name in ("tele.on", "tele.off") and self.state.scenario in TELEMETRY_SCENARIOS:
@@ -1972,6 +2041,68 @@ def check_telemetry(client: _WsClient, port: int, scenario: str) -> None:
     assert next_frame(client)["t"] == "status"
 
 
+def check_fence_put(client: _WsClient, port: int) -> None:
+    """在线验证 put 的分片隔离、校验、写入和读回。"""
+    ids = itertools.count(100)
+
+    def cmd(name: str, args: dict, reply: str = "ack", peer: _WsClient = client) -> dict:
+        rid = next(ids)
+        peer.send_json({"t": "cmd", "id": rid, "name": name, "args": args})
+        result = peer.recv_until(reply)
+        assert result.pop("id") == rid, result
+        return result
+
+    ok = {"t": "ack", "ok": True}
+    bad = {"t": "ack", "ok": False, "err": "bad_value"}
+    points = [[-900_000_000 + i, -1_800_000_000 + 2 * i] for i in range(40)]
+    encoded = [",".join(map(str, point)) for point in points]
+    first = {"slot": 1, "page": 0, "pages": 3, "name": "New zone", "en": 1, "led": 1, "beep": 0,
+             "motor": 1, "warn": 2, "type": 15, "pts": ";".join(encoded[:16])}
+    second = {"slot": 1, "page": 1, "pages": 3, "pts": ";".join(encoded[16:32])}
+    third = {"slot": 1, "page": 2, "pages": 3, "pts": ";".join(encoded[32:])}
+
+    assert cmd("fence.put", first) == ok
+    assert cmd("fence.get", {"slot": 1, "page": 0})["err"] == "not_found"
+    with closing(_WsClient("127.0.0.1", port)) as peer:
+        assert cmd("fence.put", second, peer=peer) == bad
+    assert cmd("fence.put", third) == bad
+    assert cmd("fence.put", second) == bad
+    with closing(_WsClient("127.0.0.1", port)) as peer:
+        assert cmd("fence.put", first, peer=peer) == ok
+    with closing(_WsClient("127.0.0.1", port)) as peer:
+        assert cmd("fence.put", second, peer=peer) == bad
+
+    assert cmd("fence.put", first) == ok
+    assert cmd("fence.put", {**first, "name": " "}) == bad
+    assert cmd("fence.put", second) == bad
+    assert cmd("fence.put", first) == ok
+    assert cmd("fence.put", {**second, "pages": 2}) == bad
+    assert cmd("fence.put", second) == bad
+    assert cmd("fence.put", first) == ok
+    assert cmd("fence.put", second) == ok
+    assert cmd("fence.put", {**third, "pts": ";".join(encoded[:9])}) == bad
+
+    assert cmd("fence.put", first) == ok
+    assert cmd("fence.put", second) == ok
+    assert cmd("fence.put", third) == {**ok, "ver": 1, "set_ver": 9}
+    readback = []
+    for page in range(3):
+        frame = cmd("fence.get", {"slot": 1, "page": page}, "fence.get")
+        assert (frame["ver"], frame["page"], frame["pages"]) == (1, page, 3)
+        readback.extend(frame["pts"])
+    assert readback == points
+    item = cmd("fence.list", {"page": 0}, "fence.list")["items"][1]
+    assert item == {"slot": 1, "ver": 1, "n": 40, "src": "web",
+                    **{key: first[key] for key in ("name", *FENCE_METADATA_LIMITS)}}
+
+    single = {**first, "pages": 1, "pts": "900000000,1800000000;1,1;2,2"}
+    for pts in ("1,2;3,4", "1,2;3,4;1,2", "900000001,0;1,1;2,2", "1.2,0;1,1;2,2", ";".join(encoded[:17])):
+        assert cmd("fence.put", {**single, "pts": pts}) == bad
+    assert cmd("fence.put", {**single, "name": "Field-A"}) == {"t": "ack", "ok": False, "err": "dup_name"}
+    assert cmd("fence.put", single) == {**ok, "ver": 2, "set_ver": 10}
+    assert cmd("fence.log", {}, "fence.log")["items"][-1][2:] == ["web", "put", 1, 2, 0]
+
+
 def check_scenario(
     scenario: str, port: int, packed_page: bytes, timed_delay: float, *, gnss_none: bool,
 ) -> None:
@@ -2142,6 +2273,8 @@ def check_scenario(
             client.send_json({"t": "cmd", "id": 11, "name": "fence.log"})
             log = client.recv_until("fence.log")
             assert log["id"] == 11 and 1 <= len(log["items"]) <= 16, log
+            if scenario == "fence":
+                check_fence_put(client, port)
             code, _, _ = http_request("POST", "/mock/fence-ext", b"")
             assert code == (204 if scenario == "fence-ext" else 404), (scenario, code)
         elif scenario == "gnss-fail":

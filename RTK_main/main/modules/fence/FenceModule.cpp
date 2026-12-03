@@ -299,6 +299,15 @@ mqtt::FencePort FenceModule::mqttPort() noexcept
     return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &snapshotMqtt};
 }
 
+std::optional<uint32_t> FenceModule::publishedSetVersion() noexcept
+{
+    taskENTER_CRITICAL(&queueMux_);
+    const auto version = mqtt_.setVer;
+    const bool readable = mqtt_.versionReadable;
+    taskEXIT_CRITICAL(&queueMux_);
+    return readable ? std::optional{version} : std::nullopt;
+}
+
 bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
 {
     // 所有 MQTT 回调由 mqttPort 绑定到本 FenceModule 实例。
@@ -386,10 +395,12 @@ void FenceModule::snapshotMqtt(void *ctx, mqtt::DeviceState &device, Stamp &stam
 void FenceModule::publishMqttSnapshot() noexcept
 {
     const auto stamp = time_.stamp(uptime());
+    const bool readable = store_.slotsReadable();
     taskENTER_CRITICAL(&queueMux_);
     mqtt_.stamp = stamp;
     mqtt_.setVer = store_.setVer();
     mqtt_.profileRev = store_.getProfile().rev;
+    mqtt_.versionReadable = readable;
     taskEXIT_CRITICAL(&queueMux_);
 }
 
