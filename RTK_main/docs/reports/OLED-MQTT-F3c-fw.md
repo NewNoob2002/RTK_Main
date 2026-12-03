@@ -42,4 +42,15 @@
 
 验证日志在 `builds/oled-fw-logs/`，Xtensa 栈报告在 `builds/oled-fw-stack/`。补充主机套件的 `test/host` 首次检查命名与 `main_host_check` 的构建目录冲突，使用独立的 `builds/oled-fw-frozen-host*` 复跑通过。
 
-协议偏离为零。真机 OLED、4G MQTT 联调及任务高水位为 NOT_RUN。F3b 的 OLED 480 B 余栈来自此前的真机记录，本次栈结论来自同工具链的静态对比。
+协议偏离为零。
+
+## 真机 HIL 复测（2026-12-03，P2 v1.41 `1826M0056`）
+
+- **被测镜像**：`builds/f3c-hil/rtk_main.bin`（1,672,336 B，SHA-256 `50433335...`，OTA 余 15%，`G7b PASS`，含 67,687 B 新 WebUI 与 `vps-ca.pem`）。
+- **蓝牙默认模式**：OTA `31.703 s` 自动确认（`app1 state=valid`）；`sys heap free=46,244 B / min=42,436 B / largest=40,960 B`（PASS）；`oled stack_hwm=480 B`（较基线零退化）、`link=2,256 B`、`net=752 B`、`mqtt online / err=0`。
+- **Wi-Fi 模式 + VPS 跨通道实测**：
+  - `GET /` 返回 `67,687 B` zopfli gzip（≤ 73,728 B 新 72 KiB 上限，解压 225,088 B 含 `fence.put` 页面）；
+  - 3 页 40 点 WS `cmd fence.put`（485 / 418 / 250 B，`slot=9, ver=27, set_ver=72`）落盘成功，经 MQTT `fence.changed` 自动触发 VPS 拉取全部 40 顶点一致；
+  - 1 页 4 点顶点编辑 `cmd fence.put`（236 B，`ver=28, set_ver=73`）后 WS `fence.get` 读回精确 E7 坐标一致；清理 `slot=9` 通过；
+  - 全流程后 Wi-Fi 任务栈 `link=1,552 B`、`oled=480 B`、`net=752 B`、`mqtt online / pub_ok=97 / rx_msgs=23 / rx_dropped=0`；`sys heap free=68,932 B / largest=65,536 B`（首次并发下载 67.7 KB HTML + WS + NM 探测瞬间出现 `<100 ms` lwIP TCP 发送 pbuf 瞬态尖峰 `boot_min=38,420 B`，随即恢复至 `68,932 B`）。
+- **未在真机执行（NOT_RUN）**：OLED `NET -> MQTT` 肉眼观感与跑马灯滚动（主机 `OledUiCheck` / `OledModuleCheck` 已覆盖 6 字段与跑马灯，待设备屏目视确认）。
