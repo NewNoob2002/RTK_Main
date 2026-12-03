@@ -1006,6 +1006,7 @@ UiDecision UiController::step(uint32_t nowMs, std::span<const uint32_t> shortKey
     bars_.update(nowMs, board::BatteryBarsInput{.pct = vm.batteryPct,
                                                 .usbPresent = vm.usbPresent,
                                                 .charging = isEffectiveCharging(vm),
+                                                .chargeFull = vm.chargeFull,
                                                 .simSession = vm.batterySimSession});
     if (vm.gnssEnabled && isGnssRunningLike(vm.gnssState)) {
         satsRoll_.update(vm.fixValid ? static_cast<int32_t>(vm.satsUsed) : 0, nowMs);

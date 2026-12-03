@@ -190,8 +190,9 @@ void updateChargerSample(ChargerInputStatus &last, fw::Status status, uint8_t ra
                                             std::optional<bool> statActive) noexcept;
 
 inline constexpr uint8_t kBatteryPctUnknown = 0xFFU;
-inline constexpr uint8_t kLowBatteryPct = 10U;         // %，电池低电关机判定阈值
-inline constexpr uint32_t kLowBatteryHoldMs = 120000U; // ms，电池 <10% 连续 2 分钟触发低电关机
+inline constexpr uint32_t kBatteryUnplugHoldMs = 60000U; // ms，拔 USB 后等待极化回落
+inline constexpr uint8_t kLowBatteryPct = 10U;           // %，电池低电关机判定阈值
+inline constexpr uint32_t kLowBatteryHoldMs = 120000U;   // ms，电池 <10% 连续 2 分钟触发低电关机
 // TODO(PW1-HIL): 电压低于硬件保护阈值时可立即触发低电关机（不等待 120 s）。
 // 来源：docs/tasks/PW1-shutdown-participants.md §B；需先在 CM680/F9P 实板测得保护截止电压与带载压降，实测前保持禁用。
 
@@ -202,6 +203,60 @@ inline constexpr uint32_t kLowBatteryHoldMs = 120000U; // ms，电池 <10% 连�
  * @note 纯函数，可跨任务或从 ISR 调用。
  */
 [[nodiscard]] uint8_t batteryPercent(uint32_t mv) noexcept;
+
+/** 充电状态来源，启动时按实际探测与板级配置选定。 */
+enum class ChargeDetectKind : uint8_t {
+    kUsbAdcOnly = 0,
+    kStatPin,
+    kI2cCharger,
+};
+
+/** 单次估算输入，rawPct 始终为带载 ADC 换算值或未知。 */
+struct BatteryEstimateInput {
+    uint32_t mv = 0U;
+    uint8_t rawPct = kBatteryPctUnknown;
+    bool usbPresent = false;
+    bool statActive = false;
+    std::optional<uint8_t> chrgStat{}; // 仅成功刷新 REG08 的一轮提供新值
+};
+
+/** 发布给显示和控制台的估算结果，PW1 单独使用原始百分比。 */
+struct BatteryEstimate {
+    uint16_t jumpMv = 0U;
+    uint8_t pct = kBatteryPctUnknown;
+    bool charging = false;
+    bool chargeFull = false;
+};
+
+/** 电量估算值类型，由 kLink 独占。 */
+class BatteryEstimator final {
+public:
+    /**
+     * @brief 更新充电状态及经过跃升补偿、限速的显示电量
+     * @param kind: 固定于本次启动的充电检测能力
+     * @param nowMs: 单调毫秒时钟，允许 uint32_t 回绕
+     * @param in: 本轮 USB、充电状态与电池采样
+     * @retval 本轮估算结果，ADC 无效时可报告电量未知
+     * @note 由调用方串行驱动，无堆分配，不阻塞；切换检测能力前应重置对象。
+     */
+    [[nodiscard]] BatteryEstimate update(ChargeDetectKind kind, uint32_t nowMs,
+                                         const BatteryEstimateInput &in) noexcept;
+
+private:
+    void updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
+                           const BatteryEstimateInput &in) noexcept;
+    [[nodiscard]] uint32_t compensatedMv(uint32_t nowMs, uint32_t mv) noexcept;
+
+    uint32_t edgeMs_ = 0U;
+    uint32_t stepMs_ = 0U;
+    uint32_t preMv_ = 0U;
+    std::optional<uint32_t> readySinceMs_{};
+    BatteryEstimate estimate_{};
+    uint8_t prePct_ = kBatteryPctUnknown;
+    bool usbPrev_ = false;
+    bool unplugHold_ = false;
+    bool captureJump_ = false;
+};
 
 /** 由 kLink 持有的低电持续计时器。 */
 class LowBatteryTimer final {
@@ -235,15 +290,15 @@ inline constexpr uint32_t kBatteryBarDownHoldMs = 30000U; // ms，降格需持�
 inline constexpr uint32_t kBatteryBarUpHoldMs =
     60000U; // ms，升格需持续时间（电压回弹更慢，需更久）
 // 充电时 ADC 读数含充电电压抬升（约 +100~200 mV，折合数十个百分点），拔出 USB 后需等其回落再采样。
-inline constexpr uint32_t kBatteryBarUnplugHoldMs = 60000U; // ms，拔 USB 后保持原格数时长
-inline constexpr uint32_t kBatteryBarChargeStepMs = 500U;   // ms，充电填充动画每步时长（<= 2 fps）
-inline constexpr uint32_t kBatteryBarBlinkHalfMs = 500U;    // ms，低电闪烁半周期（1 Hz）
+inline constexpr uint32_t kBatteryBarChargeStepMs = 500U; // ms，充电填充动画每步时长（<= 2 fps）
+inline constexpr uint32_t kBatteryBarBlinkHalfMs = 500U;  // ms，低电闪烁半周期（1 Hz）
 
 /** BatteryBars 的单次输入采样。 */
 struct BatteryBarsInput {
     uint8_t pct = kBatteryPctUnknown; // 0..100，未知为 kBatteryPctUnknown
     bool usbPresent = false;          // USB 输入在位
     bool charging = false;            // 有效充电态（充电芯片报告或无芯片时 USB 在位且未满）
+    bool chargeFull = false;          // USB 在位时由实际充电状态决定满电
     uint32_t simSession = 0U;         // power simbat 会话号；变化即立即重新定格
 };
 

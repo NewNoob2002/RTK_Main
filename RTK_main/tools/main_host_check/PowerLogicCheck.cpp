@@ -471,6 +471,151 @@ void testBatteryPercent() noexcept
     }
 }
 
+/**
+ * @brief 用旧电压表构造估算采样
+ * @param mv: ADC 电压（mV）
+ * @param usb: USB 在位
+ * @param stat: STAT 有效电平
+ * @param chrgStat: 本轮成功读取的 REG08 充电位
+ * @retval 估算输入
+ */
+BatteryEstimateInput estimateIn(uint32_t mv, bool usb, bool stat = false,
+                                std::optional<uint8_t> chrgStat = std::nullopt) noexcept
+{
+    return {.mv = mv,
+            .rawPct = batteryPercent(mv),
+            .usbPresent = usb,
+            .statActive = stat,
+            .chrgStat = chrgStat};
+}
+
+/** @brief 验证 REG08 的四种报告值、失读沿用与慢速升格。 */
+void testI2cBatteryEstimate() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kI2cCharger;
+    BatteryEstimator est{};
+    BatteryBars bars{};
+    const auto sample = [&](uint32_t nowMs, const BatteryEstimateInput &in) noexcept {
+        const BatteryEstimate out = est.update(kKind, nowMs, in);
+        bars.update(nowMs, {.pct = out.pct,
+                            .usbPresent = in.usbPresent,
+                            .charging = out.charging,
+                            .chargeFull = out.chargeFull});
+        return out;
+    };
+    CHECK(sample(0U, estimateIn(3627U, false)).pct == 39U);
+    const auto plugged = sample(2000U, estimateIn(4200U, true, false, 1U));
+    CHECK(plugged.pct == 39U && plugged.charging && !plugged.chargeFull);
+    CHECK(bars.view(2000U).bars == 2U && bars.view(2500U).bars == 3U);
+    CHECK(sample(4000U, estimateIn(4200U, true, false, 2U)).charging);
+    const auto missed = sample(6000U, estimateIn(4200U, true));
+    CHECK(missed.charging && !missed.chargeFull && missed.pct == 39U);
+    CHECK(sample(61999U, estimateIn(4200U, true)).pct == 39U);
+    CHECK(sample(62000U, estimateIn(4200U, true)).pct == 40U);
+    CHECK(bars.view(63000U).bars == 3U);
+    const auto idle = sample(64000U, estimateIn(4200U, true, true, 0U));
+    CHECK(!idle.charging && !idle.chargeFull && idle.pct == 40U);
+    const auto full = sample(66000U, estimateIn(4200U, true, false, 3U));
+    CHECK(!full.charging && full.chargeFull && full.pct == 100U);
+    CHECK(bars.view(66000U).bars == 5U && bars.nextWakeMs(66000U) == UINT32_MAX);
+    CHECK(sample(68000U, estimateIn(4200U, true)).chargeFull);
+    CHECK(!sample(68001U, estimateIn(4200U, false, false, 3U)).chargeFull);
+    const auto replug = sample(69000U, estimateIn(4200U, true));
+    CHECK(!replug.charging && !replug.chargeFull && replug.pct == 99U);
+}
+
+/** @brief 验证 STAT 连续去抖、门槛电压、反跳复位与时钟回绕。 */
+void testStatBatteryEstimate() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kStatPin;
+    constexpr uint32_t kStart = UINT32_MAX - 5000U;
+    BatteryEstimator est{};
+    CHECK(est.update(kKind, kStart - 1U, estimateIn(4120U, true, true)).charging);
+    CHECK(!est.update(kKind, kStart, estimateIn(4120U, true)).charging);
+    CHECK(!est.update(kKind, kStart + 9999U, estimateIn(4120U, true)).chargeFull);
+    CHECK(est.update(kKind, kStart + 10000U, estimateIn(4120U, true, true)).charging);
+    CHECK(!est.update(kKind, kStart + 10001U, estimateIn(4120U, true)).chargeFull);
+    CHECK(!est.update(kKind, kStart + 20000U, estimateIn(4120U, true)).chargeFull);
+    CHECK(!est.update(kKind, kStart + 20001U, estimateIn(4119U, true)).chargeFull);
+    CHECK(est.update(kKind, kStart + 20002U, estimateIn(4120U, true)).chargeFull);
+    CHECK(est.update(kKind, kStart + 20003U, estimateIn(4120U, true, true)).pct == 99U);
+    CHECK(!est.update(kKind, kStart + 20004U, estimateIn(4120U, false, true)).charging);
+}
+
+/** @brief 验证 USB+ADC 15 s 最大跃升、500 mV 上限、线性衰减及充电限速。 */
+void testUsbAdcJump() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+    BatteryEstimator est{};
+    CHECK(est.update(kKind, 0U, estimateIn(3600U, false)).pct == 30U);
+    const auto first = est.update(kKind, 1U, estimateIn(3950U, true));
+    CHECK(first.charging && !first.chargeFull && first.pct == 30U && first.jumpMv == 350U);
+    CHECK(est.update(kKind, 15000U, estimateIn(4000U, true)).jumpMv == 400U);
+    CHECK(est.update(kKind, 15001U, estimateIn(4200U, true)).jumpMv == 400U);
+    CHECK(est.update(kKind, 60001U, estimateIn(4000U, true)).pct == 30U);
+    CHECK(est.update(kKind, 120001U, estimateIn(4050U, true)).pct == 31U);
+    CHECK(est.update(kKind, 180001U, estimateIn(3900U, true)).pct == 31U);
+
+    BatteryEstimator capped{};
+    CHECK(capped.update(kKind, 0U, estimateIn(3600U, false)).pct == 30U);
+    CHECK(capped.update(kKind, 1U, estimateIn(4200U, true)).jumpMv == 500U);
+    BatteryEstimator boot{};
+    const auto bootUsb = boot.update(kKind, 0U, estimateIn(4200U, true));
+    CHECK(bootUsb.jumpMv == 180U && bootUsb.pct == batteryPercent(4020U));
+    BatteryEstimator high{};
+    const auto highUsb = high.update(kKind, 0U, estimateIn(4500U, true));
+    CHECK(highUsb.pct == 99U && highUsb.charging && !highUsb.chargeFull);
+}
+
+/** @brief 验证 15/25/40 分钟档边界与 CV 瞬断、无效样本复位。 */
+void testUsbAdcCv() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+    constexpr uint32_t kStart = UINT32_MAX - 7000U;
+    struct CvCase {
+        uint32_t preMv;
+        uint32_t minutes;
+    };
+    constexpr std::array<CvCase, 5U> kCases{
+        {{3600U, 40U}, {3750U, 25U}, {4049U, 25U}, {4050U, 15U}, {0U, 15U}}};
+    for (const auto &test : kCases) {
+        BatteryEstimator est{};
+        if (test.preMv != 0U) {
+            CHECK(est.update(kKind, kStart - 1U, estimateIn(test.preMv, false)).pct ==
+                  batteryPercent(test.preMv));
+        }
+        const auto cv = estimateIn(4180U, true);
+        const uint32_t dwell = test.minutes * 60000U;
+        CHECK(est.update(kKind, kStart, cv).charging);
+        CHECK(!est.update(kKind, kStart + dwell - 1U, cv).chargeFull);
+        CHECK(!est.update(kKind, kStart + dwell, estimateIn(4179U, true)).chargeFull);
+        CHECK(!est.update(kKind, kStart + dwell + 1U, cv).chargeFull);
+        CHECK(!est.update(kKind, kStart + dwell + 2U, {.usbPresent = true}).chargeFull);
+        const uint32_t resumed = kStart + dwell + 3U;
+        CHECK(est.update(kKind, resumed, cv).charging);
+        const auto almost = est.update(kKind, resumed + dwell - 1U, cv);
+        CHECK(almost.pct <= 99U && !almost.chargeFull && almost.charging);
+        const auto done = est.update(kKind, resumed + dwell, cv);
+        CHECK(done.pct == 100U && done.chargeFull && !done.charging);
+    }
+}
+
+/** @brief 验证拔电 60 s 保持、回绕、下降限速及放电回弹抑制。 */
+void testBatteryEstimateDischarge() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+    constexpr uint32_t kUnplug = UINT32_MAX - 30000U;
+    BatteryEstimator est{};
+    const auto plugged = est.update(kKind, kUnplug - 1U, estimateIn(4200U, true));
+    CHECK(est.update(kKind, kUnplug, estimateIn(3800U, false)).pct == plugged.pct);
+    CHECK(est.update(kKind, kUnplug + 59999U, estimateIn(3750U, false)).pct == plugged.pct);
+    CHECK(est.update(kKind, kUnplug + 60000U, estimateIn(3750U, false)).pct == 60U);
+    CHECK(est.update(kKind, kUnplug + 74999U, estimateIn(3670U, false)).pct == 60U);
+    CHECK(est.update(kKind, kUnplug + 75000U, estimateIn(3670U, false)).pct == 59U);
+    CHECK(est.update(kKind, kUnplug + 90000U, estimateIn(4000U, false)).pct == 59U);
+    CHECK(est.update(kKind, kUnplug + 90001U, estimateIn(3390U, false)).pct == 5U);
+}
+
 /** @brief 验证低电计时边界、USB 插入/样本失效复位及毫秒回绕。 */
 void testLowBatteryTimer() noexcept
 {
@@ -637,7 +782,7 @@ void testBatteryBarsRecoveryHysteresis() noexcept
     CHECK(top.view(70000U).bars == 5U);
 }
 
-/** @brief OL7：充电循环填充、充电期间冻结格数、充满 5 格常亮。 */
+/** @brief 电池格随估算值升格，只有明确满电标志结束充电动画。 */
 void testBatteryBarsCharging() noexcept
 {
     BatteryBars b{};
@@ -650,31 +795,31 @@ void testBatteryBarsCharging() noexcept
     CHECK(b.view(1500U).bars == 3U);
     CHECK(b.nextWakeMs(1100U) == 400U);
     CHECK(!b.view(500U).blinking);
-    // 充电抬升读数（90）不改变起点格数，也不计升格：断充后保持期内仍为起点格。
-    b.update(2000U, barsIn(90U, true, true));
-    b.update(400000U, barsIn(90U, true, true));
-    CHECK(b.view(400000U).bars == 3U + (400000U / 500U) % 3U);
+    b.update(3000U, barsIn(100U, true, true));
+    CHECK(b.view(3000U).bars == 3U && b.nextWakeMs(3000U) == 500U);
+    b.update(360000U, barsIn(60U, true, true));
+    CHECK(b.view(360000U).bars == 4U && b.view(360500U).bars == 5U);
     // 充满：5 格常亮，不再要求定时唤醒。
-    b.update(400500U, barsIn(100U, true, false));
+    b.update(400500U, {.pct = 100U, .usbPresent = true, .chargeFull = true});
     CHECK(b.view(400500U).bars == 5U && b.view(401000U).bars == 5U);
     CHECK(b.nextWakeMs(401000U) == UINT32_MAX);
-    // 满格时充电起点本身为 5：动画无需唤醒。
+    // 99% 仍以 4/5 格循环，等待截止。
     BatteryBars full{};
     full.update(0U, barsIn(95U, true, true));
-    CHECK(full.view(0U).bars == 5U && full.view(700U).bars == 5U);
-    CHECK(full.nextWakeMs(0U) == UINT32_MAX);
+    CHECK(full.view(0U).bars == 4U && full.view(700U).bars == 5U);
+    CHECK(full.nextWakeMs(0U) == 500U);
 }
 
 /** @brief OL7：拔 USB 后保持原格数 60 s 再按新样本重新定格（跳过滞回）。 */
 void testBatteryBarsUnplugHold() noexcept
 {
     BatteryBars b{};
-    b.update(0U, barsIn(95U, true, true)); // 充电中，5 格
+    b.update(0U, barsIn(95U, true, true)); // 充电中，4 格起点
     b.update(1000U, barsIn(70U, true, true));
     b.update(2000U, barsIn(70U, false, false)); // 拔出，充电抬升读数仍高
-    CHECK(b.view(2000U).bars == 5U);
+    CHECK(b.view(2000U).bars == 4U);
     b.update(61999U, barsIn(55U));
-    CHECK(b.view(61999U).bars == 5U);
+    CHECK(b.view(61999U).bars == 4U);
     CHECK(b.nextWakeMs(61999U) == 1U);
     b.update(62000U, barsIn(55U)); // 保持期满：直接定格为 3 格，不经 30 s 迟滞
     CHECK(b.view(62000U).bars == 3U);
@@ -775,6 +920,11 @@ int main()
     testChargeStandbyLongPressPowerOn();
     testUsbPresentAndChargerCache();
     testBatteryPercent();
+    testI2cBatteryEstimate();
+    testStatBatteryEstimate();
+    testUsbAdcJump();
+    testUsbAdcCv();
+    testBatteryEstimateDischarge();
     testLowBatteryTimer();
     testBatteryBarsLatchAndBoundaries();
     testBatteryBarsDischargeHysteresis();

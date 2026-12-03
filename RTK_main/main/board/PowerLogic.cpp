@@ -146,6 +146,172 @@ uint8_t batteryPercent(uint32_t mv) noexcept
     return kFullBatteryPct;
 }
 
+namespace {
+
+constexpr uint8_t kMaxChargingPct = 99U;
+constexpr uint32_t kMinuteMs = 60000U;
+constexpr uint32_t kDischargeStepMs = 15000U;
+constexpr uint32_t kStatDebounceMs = 10000U;
+constexpr uint32_t kStatFullMv = 4120U;
+constexpr uint32_t kCvMv = 4180U;
+constexpr uint32_t kJumpCaptureMs = 15000U;
+constexpr uint32_t kMaxJumpMv = 500U;
+constexpr uint16_t kBootJumpMv = 180U;
+
+} // namespace
+
+/**
+ * @brief 根据本板充电来源推进截止检测
+ * @param kind: 固定硬件能力
+ * @param nowMs: 单调毫秒时钟
+ * @param in: USB 已在位时的采样
+ * @note 由估算器串行调用，不阻塞。
+ */
+void BatteryEstimator::updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
+                                         const BatteryEstimateInput &in) noexcept
+{
+    if (kind == ChargeDetectKind::kI2cCharger) {
+        if (in.chrgStat.has_value()) {
+            estimate_.charging = *in.chrgStat == 1U || *in.chrgStat == 2U;
+            estimate_.chargeFull = *in.chrgStat == 3U;
+        }
+        return;
+    }
+    if (kind == ChargeDetectKind::kStatPin) {
+        if (in.statActive) {
+            readySinceMs_.reset();
+            estimate_.chargeFull = false;
+        } else {
+            if (!readySinceMs_) {
+                readySinceMs_ = nowMs;
+            }
+            if (nowMs - *readySinceMs_ >= kStatDebounceMs) {
+                // STAT 去抖单调饱和，长时间保持时也可等待电压门槛。
+                readySinceMs_ = nowMs - kStatDebounceMs;
+                estimate_.chargeFull |= in.rawPct != kBatteryPctUnknown && in.mv >= kStatFullMv;
+            }
+        }
+        estimate_.charging = in.statActive;
+        return;
+    }
+
+    if (!estimate_.chargeFull) {
+        if (in.rawPct == kBatteryPctUnknown || in.mv < kCvMv) {
+            readySinceMs_.reset();
+        } else {
+            if (!readySinceMs_) {
+                readySinceMs_ = nowMs;
+            }
+            // 未知基线包含带 USB 冷启动，此时按 15 分钟档。
+            const uint32_t minutes = prePct_ >= 90U ? 15U : (prePct_ >= 60U ? 25U : 40U);
+            estimate_.chargeFull = nowMs - *readySinceMs_ >= minutes * kMinuteMs;
+        }
+    }
+    estimate_.charging = !estimate_.chargeFull;
+}
+
+/**
+ * @brief 捕获插电跃升并计算扣除极化偏置后的电压
+ * @param nowMs: 单调毫秒时钟
+ * @param mv: 本轮有效 ADC 电压（mV）
+ * @retval 补偿电压（mV）
+ * @note 由 USB+ADC 档串行调用，不阻塞。
+ */
+uint32_t BatteryEstimator::compensatedMv(uint32_t nowMs, uint32_t mv) noexcept
+{
+    if (captureJump_) {
+        captureJump_ = nowMs - edgeMs_ < kJumpCaptureMs;
+        if (captureJump_ && mv > preMv_) {
+            // 先钳位到 500 mV，窄化安全。
+            const auto jumpMv = static_cast<uint16_t>(std::min(mv - preMv_, kMaxJumpMv));
+            estimate_.jumpMv = std::max(estimate_.jumpMv, jumpMv);
+        }
+    } else if (prePct_ == kBatteryPctUnknown && estimate_.jumpMv == 0U) {
+        estimate_.jumpMv = kBootJumpMv;
+        preMv_ = mv - std::min<uint32_t>(mv, kBootJumpMv);
+    }
+    uint32_t biasMv = estimate_.jumpMv;
+    // 偏置从观测到的跃升平台开始衰减。若平台已进入 CV，保留补偿至截止判满。
+    const uint32_t jumpTopMv = std::min(preMv_, kCvMv) + biasMv;
+    if (jumpTopMv < kCvMv && mv > jumpTopMv) {
+        biasMv = biasMv * (kCvMv - std::min(mv, kCvMv)) / (kCvMv - jumpTopMv);
+    }
+    return mv - std::min(mv, biasMv);
+}
+
+BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
+                                         const BatteryEstimateInput &in) noexcept
+{
+    if (in.usbPresent != usbPrev_) {
+        usbPrev_ = in.usbPresent;
+        edgeMs_ = nowMs;
+        stepMs_ = nowMs;
+        readySinceMs_.reset();
+        unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
+        prePct_ = estimate_.pct;
+        estimate_.charging = false;
+        estimate_.chargeFull = false;
+        estimate_.jumpMv = 0U;
+        captureJump_ =
+            kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent && prePct_ != kBatteryPctUnknown;
+    }
+
+    if (in.usbPresent) {
+        updateChargeState(kind, nowMs, in);
+        if (estimate_.chargeFull) {
+            estimate_.pct = kBatteryBarFullPct;
+            return estimate_;
+        }
+        if (estimate_.pct == kBatteryBarFullPct) {
+            // 芯片重新开始充电时，满电状态立即撤销。
+            estimate_.pct = kMaxChargingPct;
+            stepMs_ = nowMs;
+        }
+    } else if (unplugHold_) {
+        if (nowMs - edgeMs_ < kBatteryUnplugHoldMs) {
+            return estimate_;
+        }
+        unplugHold_ = false;
+        estimate_.pct = kBatteryPctUnknown;
+    }
+    if (in.rawPct == kBatteryPctUnknown) {
+        BatteryEstimate out = estimate_;
+        out.pct = kBatteryPctUnknown;
+        return out;
+    }
+
+    if (in.usbPresent) {
+        const uint8_t target = std::min(kind == ChargeDetectKind::kUsbAdcOnly
+                                            ? batteryPercent(compensatedMv(nowMs, in.mv))
+                                            : in.rawPct,
+                                        kMaxChargingPct);
+        if (estimate_.pct == kBatteryPctUnknown) {
+            estimate_.pct = target;
+            stepMs_ = nowMs;
+        } else if (nowMs - stepMs_ >= kMinuteMs) {
+            stepMs_ = nowMs;
+            if (target > estimate_.pct) {
+                ++estimate_.pct;
+            }
+        }
+    } else {
+        preMv_ = in.mv;
+        if (estimate_.pct == kBatteryPctUnknown) {
+            estimate_.pct = in.rawPct;
+            stepMs_ = nowMs;
+        } else if (in.rawPct < kLowBatteryPct) {
+            estimate_.pct = std::min(estimate_.pct, in.rawPct);
+            stepMs_ = nowMs;
+        } else if (nowMs - stepMs_ >= kDischargeStepMs) {
+            stepMs_ = nowMs;
+            if (in.rawPct < estimate_.pct) {
+                --estimate_.pct;
+            }
+        }
+    }
+    return estimate_;
+}
+
 bool LowBatteryTimer::isDue(uint32_t nowMs, bool onBattery, uint8_t pct, uint32_t holdMs) noexcept
 {
     if (!onBattery || pct >= kLowBatteryPct) {
@@ -202,10 +368,14 @@ void BatteryBars::update(uint32_t nowMs, const BatteryBarsInput &in) noexcept
     session_ = in.simSession;
     usbPrev_ = in.usbPresent;
 
-    const bool valid = in.pct != kBatteryPctUnknown;
-    pct_ = in.pct;
-    full_ = valid && in.pct >= kBatteryBarFullPct;
+    full_ = in.usbPresent ? in.chargeFull
+                          : (in.pct != kBatteryPctUnknown && in.pct >= kBatteryBarFullPct);
+    pct_ = full_ ? kBatteryBarFullPct : in.pct;
+    const bool valid = pct_ != kBatteryPctUnknown;
     charging_ = valid && in.charging && in.usbPresent && !full_;
+    const uint8_t latchPct =
+        charging_ ? std::min<uint8_t>(pct_, kBatteryBarStepPct * (kBatteryBarsMax - 1U) - 1U)
+                  : pct_;
     if (!valid) {
         latched_ = 0U;
         clearTimers();
@@ -213,7 +383,7 @@ void BatteryBars::update(uint32_t nowMs, const BatteryBarsInput &in) noexcept
         return;
     }
     if (latched_ == 0U || sessionChanged) {
-        latch(in.pct);
+        latch(latchPct);
         return;
     }
     if (unplugged) {
@@ -224,8 +394,8 @@ void BatteryBars::update(uint32_t nowMs, const BatteryBarsInput &in) noexcept
     if (holdActive_) {
         if (in.usbPresent) {
             holdActive_ = false; // 保持期内重新插入：回到充电/滞回逻辑
-        } else if ((nowMs - holdSinceMs_) >= kBatteryBarUnplugHoldMs) {
-            latch(in.pct);
+        } else if ((nowMs - holdSinceMs_) >= kBatteryUnplugHoldMs) {
+            latch(pct_);
             return;
         } else {
             return;
@@ -237,7 +407,12 @@ void BatteryBars::update(uint32_t nowMs, const BatteryBarsInput &in) noexcept
         return;
     }
     if (charging_) {
-        clearTimers(); // 充电电压抬升读数，冻结格数
+        // 只随估算值抬高起始格，留出最后一格做充电动画。
+        if (pct_ < kBatteryBarFullPct) {
+            latched_ = std::max(latched_, barsFromPct(latchPct));
+        }
+        latched_ = std::min<uint8_t>(latched_, kBatteryBarsMax - 1U);
+        clearTimers();
         return;
     }
     stepHysteresis(nowMs, in.pct);
@@ -328,7 +503,7 @@ uint32_t BatteryBars::nextWakeMs(uint32_t nowMs) const noexcept
         return wake;
     }
     if (holdActive_) {
-        wake = remain(holdSinceMs_, kBatteryBarUnplugHoldMs);
+        wake = remain(holdSinceMs_, kBatteryUnplugHoldMs);
     }
     if (downArmed_) {
         wake = std::min(wake, remain(downSinceMs_, kBatteryBarDownHoldMs));

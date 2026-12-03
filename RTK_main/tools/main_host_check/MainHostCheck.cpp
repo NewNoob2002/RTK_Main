@@ -109,6 +109,7 @@ bool s_use_host_task = false;
 std::array<int, 40U> s_gpioLevels{};
 unsigned s_gpio4Presses = 0U;
 bool s_chargerBusy = false;
+bool s_chargerReadFails = false;
 bool s_chargerReady = true;
 bool s_usbGpioConfigFails = false;
 fw::Status s_safeOutputsStatus = fw::Status::kOk;
@@ -345,13 +346,17 @@ void powerSaveBackoff()
     power::s_power_requests.releaseAction();
 }
 
-/** @brief 配置真实电源模块，GPIO、充电芯片和时间由主机提供。 @param mode: 本次运行档。 */
-void setupPower(app::board::BootMode mode)
+/**
+ * @brief 配置真实电源模块，GPIO、充电芯片和时间由主机提供
+ * @param mode: 本次运行档
+ * @param profile: 测试板表，空指针时使用产品板表
+ */
+void setupPower(app::board::BootMode mode, const app::board::Profile *profile = nullptr)
 {
     using namespace app;
     setup();
     auto &ctx = appContext();
-    ctx.boardProfile = board::byId(board::BoardId::kP2V141);
+    ctx.boardProfile = profile == nullptr ? board::byId(board::BoardId::kP2V141) : profile;
     ctx.bootMode = mode;
     s_gpioLevels[18] = 1;
     s_gpioLevels[27] = (s_chargerReg & board::kSgmReg08PgBit) != 0U ? 1 : 0;
@@ -1859,7 +1864,119 @@ void powerLowBattery()
     pollPower(2U, 100U);
     CHECK(ctx.data.powerStatus.read().shutdownStage == board::ShutdownStage::kSave);
     CHECK(!power::s_power_requests.canScheduleRestart());
-    CHECK(s_chargerReads == 0U);
+}
+
+/** @brief 即使 GPIO27 有效也按 2 s 轮询；REG08 忙和通信失败保留上次充电状态。 */
+void powerBatteryChargerPolling()
+{
+    using namespace app;
+    constexpr uint8_t kPg = board::kSgmReg08PgBit;
+    constexpr unsigned kShift = board::kSgmReg08ChrgShift;
+    s_batteryMv = 3600U;
+    s_chargerReg = 0U;
+    s_gpioLevels[25] = 1;
+    setupPower(board::BootMode::kNormal);
+    auto &pwr = appContext().data.powerStatus;
+    CHECK(s_chargerReads == 1U && pwr.read().batteryPct == 30U);
+
+    s_gpioLevels[27] = 1;
+    s_chargerReg = kPg | (2U << kShift);
+    s_batteryMv = 4200U;
+    pollPower(199U);
+    CHECK(s_chargerReads == 1U && pwr.read().batteryRawPct == 100U && pwr.read().batteryPct == 30U);
+    pollPower(1U);
+    const auto charging = pwr.read();
+    CHECK(s_chargerReads == 2U && charging.usbSource == board::UsbSource::kGpio);
+    CHECK(charging.chargeDetectKind == board::ChargeDetectKind::kI2cCharger);
+    CHECK(charging.charging && !charging.chargeFull && charging.batteryPct == 30U);
+
+    s_chargerBusy = true;
+    s_chargerReg = kPg | (3U << kShift);
+    pollPower(200U);
+    CHECK(s_chargerReads == 3U && pwr.read().charging && !pwr.read().chargeFull);
+    s_chargerBusy = false;
+    s_chargerReadFails = true;
+    pollPower(1U);
+    CHECK(s_chargerReads == 4U && !pwr.read().chargerOk && pwr.read().charging);
+    s_chargerReadFails = false;
+    pollPower(199U);
+    CHECK(s_chargerReads == 4U && !pwr.read().chargeFull);
+    pollPower(1U);
+    CHECK(s_chargerReads == 5U && pwr.read().chargeFull && pwr.read().batteryPct == 100U);
+
+    s_gpioLevels[27] = 0;
+    pollPower(1U);
+    s_gpioLevels[27] = 1;
+    pollPower(1U);
+    CHECK(s_chargerReads == 5U && !pwr.read().chargeFull && pwr.read().batteryPct == 99U);
+}
+
+/** @brief 无 IC 板按 USB+ADC 估算，拔电保持期间 PW1 从首个低电中值起满 120 s 关机。 */
+void powerBatteryUsbAdcSafety()
+{
+    using namespace app;
+    s_chargerReady = false;
+    s_chargerReg = 0U;
+    s_gpioLevels[2] = 1;
+    s_gpioLevels[25] = 1;
+    s_batteryMv = 3600U;
+    setupPower(board::BootMode::kNormal);
+    auto &pwr = appContext().data.powerStatus;
+    CHECK(pwr.read().chargeDetectKind == board::ChargeDetectKind::kUsbAdcOnly);
+    s_gpioLevels[27] = 1;
+    s_batteryMv = 4200U;
+    pollPower(121U);
+    const auto usb = pwr.read();
+    CHECK(usb.charging && !usb.chargeFull && usb.batteryPct == 30U);
+    CHECK(usb.chargeJumpMv == 500U && usb.batteryRawPct == 100U && s_chargerReads == 0U);
+
+    power::setSimulatedBatteryPct(100U);
+    pollPower(1U);
+    CHECK(pwr.read().chargeFull && !pwr.read().charging && pwr.read().batteryPct == 100U);
+    power::setSimulatedBatteryPct(39U);
+    pollPower(1U);
+    CHECK(!pwr.read().chargeFull && pwr.read().charging && pwr.read().batteryPct == 39U);
+    power::setSimulatedBatteryPct(board::kBatteryPctUnknown);
+    pollPower(21U);
+    const auto beforeUnplug = pwr.read();
+    CHECK(beforeUnplug.charging && beforeUnplug.batteryPct == 30U);
+
+    s_batteryMv = 3390U;
+    s_gpioLevels[27] = 0;
+    for (unsigned n = 0; n < 130U && pwr.read().batteryRawPct != 5U; ++n) {
+        pollPower(1U);
+    }
+    CHECK(pwr.read().batteryRawPct == 5U && pwr.read().batteryPct == beforeUnplug.batteryPct);
+    pollPower(1199U, 100U);
+    pollPower(1U, 99U);
+    CHECK(power::s_power_requests.canScheduleRestart());
+    pollPower(1U, 1U);
+    CHECK(pwr.read().lastShutdown == board::ShutdownReason::kLowBattery);
+}
+
+/** @brief 验证实装可靠低有效 STAT 的板型选择正确，STAT 停止后连续静默 10 s 才报满。 */
+void powerBatteryStatPin()
+{
+    using namespace app;
+    auto profile = *board::byId(board::BoardId::kP2V141);
+    profile.powerKey.chgStatReliable = true;
+    s_chargerReady = false;
+    s_chargerReg = board::kSgmReg08PgBit;
+    s_gpioLevels[2] = 0;
+    s_gpioLevels[25] = 1;
+    s_batteryMv = 4120U;
+    setupPower(board::BootMode::kNormal, &profile);
+    auto &pwr = appContext().data.powerStatus;
+    CHECK(pwr.read().chargeDetectKind == board::ChargeDetectKind::kStatPin);
+    CHECK(pwr.read().usbPresent && pwr.read().charging && !pwr.read().chargeFull);
+    s_gpioLevels[2] = 1;
+    pollPower(1U);
+    CHECK(!pwr.read().charging && !pwr.read().chargeFull);
+    pollPower(999U);
+    pollPower(1U, 9U);
+    CHECK(!pwr.read().chargeFull && s_chargerReads == 0U);
+    pollPower(1U, 1U);
+    CHECK(pwr.read().chargeFull && !pwr.read().charging && pwr.read().batteryPct == 100U);
 }
 
 /** @brief 验证运行期 ADC 失败清空电量、上报 0xFF，恢复后重新计满 120 s。 */
@@ -1910,10 +2027,10 @@ void powerLowBatteryInhibited(app::board::BootMode mode)
     pollPower(1215U, 100U);
     const auto snapshot = appContext().data.powerStatus.read();
     CHECK(snapshot.batteryPct == 5U && !snapshot.usbPresent);
-    CHECK(snapshot.usbSource == (unknownUsb ? board::UsbSource::kStat : board::UsbSource::kGpio));
+    CHECK(snapshot.usbSource == (unknownUsb ? board::UsbSource::kNone : board::UsbSource::kGpio));
     CHECK(snapshot.shutdownStage == board::ShutdownStage::kIdle);
     CHECK(power::s_power_requests.shutdownReason() == board::ShutdownReason::kNone);
-    CHECK(s_chargerReads == 0U && s_restarts == 0U);
+    CHECK((s_chargerReads == 0U) == unknownUsb && s_restarts == 0U);
 }
 
 /** @brief 验证新电量使用 20 点中值，可忽略组内单次电压尖峰。 */
@@ -1932,7 +2049,8 @@ void powerBatteryMedian()
     CHECK(powerStatus.read().batteryMv == 3390U);
     pollPower(1U);
     const auto filtered = powerStatus.read();
-    CHECK(filtered.batteryMv == 3750U && filtered.batteryPct == 60U);
+    CHECK(filtered.batteryMv == 3750U && filtered.batteryRawPct == 60U);
+    CHECK(filtered.batteryPct == 5U);
 }
 
 /** @brief 验证慢轮询的有效样本可维持低电计时，采样中断超期后重新起算。 */
@@ -4934,6 +5052,10 @@ fw::Status refreshInputStatus(ChargerInputStatus &last) noexcept
     if (s_chargerBusy) {
         return fw::Status::kBusy;
     }
+    if (s_chargerReadFails) {
+        last = {};
+        return fw::Status::kIoError;
+    }
     last = decodeSgmReg08(s_chargerReg);
     return fw::Status::kOk;
 }
@@ -5035,6 +5157,12 @@ int main(int argc, const char **raw_args)
         powerLogDrainAfterLongNetQuiesce();
     } else if (std::strcmp(argv[1], "power_low_battery") == 0) {
         powerLowBattery();
+    } else if (std::strcmp(argv[1], "power_battery_charger_polling") == 0) {
+        powerBatteryChargerPolling();
+    } else if (std::strcmp(argv[1], "power_battery_usb_adc_safety") == 0) {
+        powerBatteryUsbAdcSafety();
+    } else if (std::strcmp(argv[1], "power_battery_stat_pin") == 0) {
+        powerBatteryStatPin();
     } else if (std::strcmp(argv[1], "power_battery_read_failure") == 0) {
         powerBatteryReadFailure();
     } else if (std::strcmp(argv[1], "power_low_battery_unknown_usb") == 0) {

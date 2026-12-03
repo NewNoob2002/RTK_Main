@@ -142,6 +142,7 @@ void collectPowerStatus(const AppContext &app, oled::ViewModel &vm) noexcept
     vm.batteryMv = pwr.batteryMv;
     vm.usbPresent = pwr.usbPresent;
     vm.charging = pwr.charging;
+    vm.chargeFull = pwr.chargeFull;
     vm.usbSource = pwr.usbSource;
     vm.shutdownStage = pwr.shutdownStage;
     vm.shutdownReason = pwr.lastShutdown;

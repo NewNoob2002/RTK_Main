@@ -168,6 +168,7 @@ struct ViewModel {
     uint32_t batteryMv = 0U;
     bool usbPresent = false;
     bool charging = false;
+    bool chargeFull = false;
     board::UsbSource usbSource = board::UsbSource::kNone;
     board::ShutdownStage shutdownStage = board::ShutdownStage::kIdle;
     board::ShutdownReason shutdownReason = board::ShutdownReason::kNone;
@@ -838,7 +839,7 @@ void formatLabelValue(std::string_view label, std::string_view value, std::span<
 void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept;
 
 /**
- * @brief 判断当前是否应按“充电中”态渲染（有充电芯片看 IC 状态，无充电芯片按 USB 在位且未满电）
+ * @brief 使用电源模块按硬件能力判定的状态渲染充电
  * @param vm: 视图模型
  * @retval true 应显示充电闪电与充电流动动画
  * @retval false 非充电态（满电或仅电池）
@@ -846,10 +847,7 @@ void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept;
  */
 [[nodiscard]] constexpr bool isEffectiveCharging(const ViewModel &vm) noexcept
 {
-    constexpr uint8_t kFullBatteryPct = 100U;
-    const bool full =
-        (vm.batteryPct != board::kBatteryPctUnknown) && (vm.batteryPct >= kFullBatteryPct);
-    return vm.charging || (!vm.chargerPresent && vm.usbPresent && !full);
+    return vm.usbPresent && vm.charging && !vm.chargeFull;
 }
 
 /**

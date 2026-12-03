@@ -1434,21 +1434,20 @@ void renderSubDevice(Canvas &canvas, const UiRenderState &state, const ViewModel
  */
 void renderSubPower(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
-    const bool full =
-        (vm.batteryPct != board::kBatteryPctUnknown) && (vm.batteryPct >= kMaxPercent);
     const bool effChg = isEffectiveCharging(vm);
-    const char *cardSub = effChg ? "CHG" : (full ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
+    const char *cardSub =
+        effChg ? "CHG" : (vm.chargeFull ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
     std::array<char, kShortBufBytes> voltBuf{};
     formatBatteryVoltage(vm.batteryMv, voltBuf);
     // 主卡：16×16 电池 5 格 + 状态词 + 电压（不显示百分比数字，OL7）。
     drawSubMainCard(canvas, state, nullptr, cardSub, viewOf(voltBuf), true, vm);
     const char *chgState = "NO IC";
-    if (vm.charging) {
+    if (effChg) {
         chgState = "CHARGING";
     } else if (!vm.chargerPresent) {
-        chgState = vm.usbPresent ? (full ? "USB FULL" : "USB PWR") : "NO IC";
+        chgState = vm.usbPresent ? (vm.chargeFull ? "USB FULL" : "USB PWR") : "NO IC";
     } else {
-        chgState = full ? "FULL" : "IDLE";
+        chgState = vm.chargeFull ? "FULL" : "IDLE";
     }
     std::array<SubListRow, kSubPowerRowCount> rows{{
         makeRow(icons::kRowVolt7x8.data(), "VOLT", viewOf(voltBuf)),
@@ -1487,10 +1486,9 @@ void drawStandbyBattery(Canvas &canvas, const UiRenderState &state) noexcept
  */
 void renderChargeStandby(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
-    const bool full =
-        (vm.batteryPct != board::kBatteryPctUnknown) && (vm.batteryPct >= kMaxPercent);
-    const char *statusWord =
-        isEffectiveCharging(vm) ? "CHG" : (full ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
+    const char *statusWord = isEffectiveCharging(vm)
+                                 ? "CHG"
+                                 : (vm.chargeFull ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
     drawText(canvas, kStandbyStatusX, kStandbyStatusY, Font_6_8, statusWord);
     if (vm.batteryMv > 0U) {
         std::array<char, kShortBufBytes> voltBuf{};
