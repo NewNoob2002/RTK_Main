@@ -1,0 +1,40 @@
+# WP-FENCE-SRV S3 平台交接
+
+公司平台以冻结的 MQTT 围栏协议 **v1.0.1** 为接口契约。线路信封仍为 `v:1`。按 WP-FENCE-SRV 任务卡 §4 交付以下材料，保留仓库相对路径。`server/fence-test/` 的服务、前端及内部运维材料留在项目仓库。
+
+## 交接清单
+
+| 材料 | 用途 |
+| --- | --- |
+| [MQTT 围栏协议 v1.0.1](../../protocol/mqtt_fence_protocol.md) | 线路契约。版本历史见 §10，附录 A/B 提供 TypeScript 和语言无关伪代码，用于围栏二进制记录与 JSON 视图互转。 |
+| [common.json](../../protocol/mqtt/schema/common.json)、[operations.json](../../protocol/mqtt/schema/operations.json)、[messages.json](../../protocol/mqtt/schema/messages.json) | Draft-07 共有类型、操作信封与请求/应答、事件和兼容消息定义。按 `$id` 注册，离线解析 `$ref`。 |
+| [records.json](../../protocol/mqtt/vectors/records.json)、[operations.json](../../protocol/mqtt/vectors/operations.json)、[messages.json](../../protocol/mqtt/vectors/messages.json) | 编解码、CRC、分页、业务正反例、事件和旧版兼容向量。 |
+| [check_spec.py](../../../tools/mqtt_spec_check/check_spec.py) | 核对 Schema 与向量，检查记录编解码和分页重组。 |
+| [PLATFORM-GUIDE.md](PLATFORM-GUIDE.md) | 公司平台最小实现步骤。 |
+| [CONFORMANCE-GUIDE.md](CONFORMANCE-GUIDE.md) | Spec 自检、双向一致性测试和验收判据。独立 conformance 运行包可按需随附。 |
+| [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) | S2/F3b HIL 实测范围和后续验收项。 |
+
+## 导出与干净环境自检
+
+交付方从仓库根目录用已验收的 S3 提交导出，以下示例取当前 `HEAD`。
+
+```sh
+git archive --format=tar.gz --output=wp-fence-srv-s3.tar.gz HEAD \
+  RTK_main/docs/handoff/wp-fence-srv \
+  RTK_main/docs/frozen.sha256 \
+  RTK_main/docs/protocol/mqtt_fence_protocol.md RTK_main/docs/protocol/mqtt \
+  RTK_main/tools/mqtt_spec_check/check_spec.py \
+  RTK_main/docs/reports/WP-FENCE-SRV-HIL.md RTK_main/docs/reports/F3b-HIL.md
+```
+
+接收方解包至空目录并进入解包根目录。使用 Python 3.10+，在隔离环境准备 `jsonschema>=4.18` 与 `referencing`。以下步骤用冻结清单核对交接包中的 7 项线路契约，再运行检查器。
+
+```sh
+(
+  cd RTK_main || exit 1
+  awk '$2 == "docs/protocol/mqtt_fence_protocol.md" || $2 ~ /^docs\/protocol\/mqtt\/(schema|vectors)\//' \
+    docs/frozen.sha256 | sha256sum -c -
+) && python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py
+```
+
+通过标准为 7 项散列均 `OK`，检查器退出码 `0` 且打印 5 行 `PASS`。在完整项目工作树中执行 `(cd RTK_main && sha256sum -c docs/frozen.sha256)` 校验完整冻结清单。设备联调另按一致性指南执行。
