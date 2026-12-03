@@ -55,7 +55,7 @@
 | `set` | `id`、`key`、`value`（字符串） | 改一个键；一次只处理一条，`ack` 之后再发下一条 |
 | `cmd` | `id`、`name` | `save`（GNSS 配置写模块 flash）、`exit`（回蓝牙模式重启）、`freset`（需解锁） |
 | `cmd` | `id`、`name` | `diag`（堆和 BootArena）、`diag.tasks`（任务栈）。只读，无需解锁，逐条等待同 ID 应答。发送背压时收到 `ack` / `busy` |
-| `cmd` | `id`、`name`、`args?` | `time.sync`、`fence.list`、`fence.get`、`fence.patch`、`fence.del`、`fence.log`、`alarm.profile.get`、`alarm.profile.set`（见 §10；无需解锁；`args` 为可选单层 JSON 对象） |
+| `cmd` | `id`、`name`、`args?` | `time.sync`、`fence.list`、`fence.get`、`fence.put`、`fence.patch`、`fence.del`、`fence.log`、`alarm.profile.get`、`alarm.profile.set`（见 §10；无需解锁；`args` 为可选单层 JSON 对象） |
 | `unlock` | `id`、`token` | 工厂解锁，口令与控制台 `factory unlock` 相同；连接断开即失效 |
 
 `id`：1..65535 的整数，浏览器自增。
@@ -255,7 +255,27 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
      - `pts` 中每点为 `[lat_e7, lon_e7]`（int32，单位 `1e-7°` WGS-84，与 `FenceGeo::Point` 量化一致，不用浮点）；16 点单帧最坏 ~490 B。
      - 空槽返回 `ack` / `not_found`；槽号或页号越界返回 `ack` / `bad_value`。
 
-3. **属性编辑 `fence.patch`**（不修改顶点坐标，以 `Src::kWeb` 写入）
+3. **新建或整槽替换（含坐标编辑）`fence.put`**（以 `Src::kWeb` 写入，按页分片以严格保持单帧 ≤ 1,024 B）
+   - 请求（每页最多 16 点，40 点最多 3 页；3–16 点单页 `page=0,pages=1` 一帧完成）：
+     - 首页（`page == 0`）须带完整元数据与本页顶点：
+       ```json
+       {"t":"cmd","id":10,"name":"fence.put","args":{"slot":0,"page":0,"pages":3,"name":"ZoneA","en":1,"led":1,"beep":1,"motor":0,"warn":1,"type":0,"pts":"312304000,1214737000;312304500,1214738000"}}
+       ```
+     - 后续页（`1 <= page < pages`）仅带槽号、页序与本页顶点：
+       ```json
+       {"t":"cmd","id":11,"name":"fence.put","args":{"slot":0,"page":1,"pages":3,"pts":"312305000,1214739000;..."}}
+       ```
+     - 参数约束：
+       - `slot`：`0..slots-1`（可为空槽新建，或覆盖已有槽）。
+       - `pages`：`1..3`，`0 <= page < pages`；后续页必须与首页同连接、同 `slot`、同 `pages` 且 `page` 严格递增，否则回 `bad_value` 并丢弃草稿；收到新首页或连接断开时丢弃旧草稿。
+       - `pts`：以 `;` 分隔的 `lat_e7,lon_e7` 顶点串（每页 1–16 点，总点数 3–40；`lat_e7` ∈ `[-900000000, 900000000]`，`lon_e7` ∈ `[-1800000000, 1800000000]`；末点不可与首点重合）。
+       - `name`（UTF-8 1–16 字节非全空白无 NUL）、`en`/`led`/`beep`/`motor`（0/1）、`warn`（1 进栏 / 2 出栏）、`type`（`0..types-1`）。
+   - 应答：
+     - 中间页（`page < pages - 1`）成功回 `{"t":"ack","id":10,"ok":true}`；
+     - 末页（`page == pages - 1`）完成校验、持久化并触发 MQTT `fence.changed` 后回 `{"t":"ack","id":12,"ok":true,"ver":4,"set_ver":60}`。
+   - 错误：参数/坐标/顺序非法回 `bad_value`，重名回 `dup_name`，写门控关闭/忙回 `busy`，持久化失败回 `failed`。
+
+4. **属性编辑 `fence.patch`**（不修改顶点坐标，以 `Src::kWeb` 写入）
    - 请求：
      ```json
      {"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":"ZoneA","en":1,"led":1,"beep":1,"motor":0,"warn":1,"type":0}}
@@ -268,11 +288,11 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
    - 应答：`{"t":"ack","id":4,"ok":true,"ver":4,"set_ver":60}`。
    - 错误：空槽 `not_found`、重名 `dup_name`、参数非法 `bad_value`、写入关闭/忙 `busy`、持久化失败 `failed`。
 
-4. **删除槽 `fence.del`**（以 `Src::kWeb` 写入）
+5. **删除槽 `fence.del`**（以 `Src::kWeb` 写入）
    - 请求：`{"t":"cmd","id":5,"name":"fence.del","args":{"slot":0}}`。
    - 应答：`{"t":"ack","id":5,"ok":true,"ver":5,"set_ver":61}`。空槽返回 `ack` / `not_found`。
 
-5. **改动记录 `fence.log`**（单帧返回最多 16 条，从最旧到最新）
+6. **改动记录 `fence.log`**（单帧返回最多 16 条，从最旧到最新）
    - 请求：`{"t":"cmd","id":6,"name":"fence.log"}`。
    - 应答（`t:"fence.log"`）：
      ```json
