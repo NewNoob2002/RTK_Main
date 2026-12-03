@@ -515,12 +515,14 @@ void testI2cBatteryEstimate() noexcept
     CHECK(bars.view(63000U).bars == 3U);
     const auto idle = sample(64000U, estimateIn(4200U, true, true, 0U));
     CHECK(!idle.charging && !idle.chargeFull && idle.pct == 40U);
-    const auto full = sample(66000U, estimateIn(4200U, true, false, 3U));
+    // CHRG_STAT=0 且电池掉电时按放电限速缓降，不冻结在高位。
+    CHECK(sample(79000U, estimateIn(3600U, true, false, 0U)).pct == 39U);
+    const auto full = sample(81000U, estimateIn(4200U, true, false, 3U));
     CHECK(!full.charging && full.chargeFull && full.pct == 100U);
-    CHECK(bars.view(66000U).bars == 5U && bars.nextWakeMs(66000U) == UINT32_MAX);
-    CHECK(sample(68000U, estimateIn(4200U, true)).chargeFull);
-    CHECK(!sample(68001U, estimateIn(4200U, false, false, 3U)).chargeFull);
-    const auto replug = sample(69000U, estimateIn(4200U, true));
+    CHECK(bars.view(81000U).bars == 5U && bars.nextWakeMs(81000U) == UINT32_MAX);
+    CHECK(sample(83000U, estimateIn(4200U, true)).chargeFull);
+    CHECK(!sample(83001U, estimateIn(4200U, false, false, 3U)).chargeFull);
+    const auto replug = sample(84000U, estimateIn(4200U, true));
     CHECK(!replug.charging && !replug.chargeFull && replug.pct == 99U);
 }
 
@@ -565,6 +567,15 @@ void testUsbAdcJump() noexcept
     BatteryEstimator high{};
     const auto highUsb = high.update(kKind, 0U, estimateIn(4500U, true));
     CHECK(highUsb.pct == 99U && highUsb.charging && !highUsb.chargeFull);
+
+    // 拔电保持期内重插：有电池样本时用新基线算跃升；尚无电池样本时回退默认偏置 180 mV。
+    BatteryEstimator replug{};
+    CHECK(replug.update(kKind, 0U, estimateIn(3600U, false)).pct == 30U);
+    CHECK(replug.update(kKind, 1000U, estimateIn(3950U, true)).jumpMv == 350U);
+    CHECK(replug.update(kKind, 10000U, estimateIn(3960U, false)).pct == 30U);
+    CHECK(replug.update(kKind, 15000U, estimateIn(4100U, true)).jumpMv == 140U);
+    CHECK(replug.update(kKind, 20000U, {.usbPresent = false}).pct == 30U);
+    CHECK(replug.update(kKind, 21000U, estimateIn(4100U, true)).jumpMv == 180U);
 }
 
 /** @brief 验证 15/25/40 分钟档边界与 CV 瞬断、无效样本复位。 */

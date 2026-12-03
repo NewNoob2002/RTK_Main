@@ -387,6 +387,8 @@ PowerModule::PinLevels PowerModule::samplePins(uint32_t nowMs, bool forceCharger
             if (chargerReadOk_) {
                 lastChargerStatus_ = sample;
                 chrgStat = sample.chrgStat;
+            } else {
+                lastChargerStatus_ = {};
             }
         }
     }

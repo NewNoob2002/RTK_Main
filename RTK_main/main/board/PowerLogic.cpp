@@ -226,7 +226,7 @@ uint32_t BatteryEstimator::compensatedMv(uint32_t nowMs, uint32_t mv) noexcept
             const auto jumpMv = static_cast<uint16_t>(std::min(mv - preMv_, kMaxJumpMv));
             estimate_.jumpMv = std::max(estimate_.jumpMv, jumpMv);
         }
-    } else if (prePct_ == kBatteryPctUnknown && estimate_.jumpMv == 0U) {
+    } else if (preMv_ == 0U && estimate_.jumpMv == 0U) {
         estimate_.jumpMv = kBootJumpMv;
         preMv_ = mv - std::min<uint32_t>(mv, kBootJumpMv);
     }
@@ -249,11 +249,14 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
         readySinceMs_.reset();
         unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
         prePct_ = estimate_.pct;
+        if (!in.usbPresent) {
+            preMv_ = 0U;
+        }
         estimate_.charging = false;
         estimate_.chargeFull = false;
         estimate_.jumpMv = 0U;
-        captureJump_ =
-            kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent && prePct_ != kBatteryPctUnknown;
+        captureJump_ = kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent &&
+                       prePct_ != kBatteryPctUnknown && preMv_ != 0U;
     }
 
     if (in.usbPresent) {
@@ -268,6 +271,9 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
             stepMs_ = nowMs;
         }
     } else if (unplugHold_) {
+        if (in.rawPct != kBatteryPctUnknown) {
+            preMv_ = in.mv;
+        }
         if (nowMs - edgeMs_ < kBatteryUnplugHoldMs) {
             return estimate_;
         }
@@ -288,10 +294,20 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
         if (estimate_.pct == kBatteryPctUnknown) {
             estimate_.pct = target;
             stepMs_ = nowMs;
-        } else if (nowMs - stepMs_ >= kMinuteMs) {
+        } else if (estimate_.charging || kind == ChargeDetectKind::kUsbAdcOnly) {
+            if (nowMs - stepMs_ >= kMinuteMs) {
+                stepMs_ = nowMs;
+                if (target > estimate_.pct) {
+                    ++estimate_.pct;
+                }
+            }
+        } else if (in.rawPct < kLowBatteryPct) {
+            estimate_.pct = std::min(estimate_.pct, in.rawPct);
             stepMs_ = nowMs;
-            if (target > estimate_.pct) {
-                ++estimate_.pct;
+        } else if (nowMs - stepMs_ >= kDischargeStepMs) {
+            stepMs_ = nowMs;
+            if (target < estimate_.pct) {
+                --estimate_.pct;
             }
         }
     } else {
