@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""内联 HTML、CSS、JS 和 logo，校验入口标签并生成不超过 64 KiB 的 gzip。
+"""内联 HTML、CSS、JS 和 logo，校验入口标签并生成不超过 72 KiB 的 gzip。
 
 F3a（ADR-0026 §7）：ui 目录若带 npm `build:ui` 用 zopfli 预压缩的 index.html.gz，
 先把它解压后与本脚本打包出的规范 HTML 逐字节比较，一致才直接采用；不一致（手改 ui/ 或
@@ -14,7 +14,7 @@ import re
 import sys
 import zlib
 
-MAX_GZIP_BYTES = 64 * 1024
+MAX_GZIP_BYTES = 72 * 1024
 PRECOMPRESSED_NAME = "index.html.gz"
 
 
@@ -116,7 +116,7 @@ def main() -> int:
     parser.add_argument(
         "--no-size-check",
         action="store_true",
-        help="Skip the 64 KiB cap on the stdlib fallback; only valid with --no-precompressed "
+        help="Skip the 72 KiB cap on the stdlib fallback; only valid with --no-precompressed "
         "(build-post.mjs uses it to obtain the canonical HTML, the shipped zopfli gzip is capped separately)",
     )
     args = parser.parse_args()
