@@ -44,6 +44,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
                         "${web_ui_dir}/index.html"
                         "${web_ui_dir}/app.css"
                         "${web_ui_dir}/app.js"
+                        "${web_ui_dir}/index.html.gz"
                         "${web_ui_dir}/logo.png"
                 COMMENT "Packing and gzipping web UI (<= 64 KiB)"
                 VERBATIM)

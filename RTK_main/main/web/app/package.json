@@ -21,11 +21,13 @@
     "e2e": "npm run build && npm run build:gallery && playwright test"
   },
   "devDependencies": {
+    "@gfx/zopfli": "1.0.15",
     "@playwright/test": "1.49.1",
     "@types/node": "22.19.1",
     "@types/ws": "8.18.1",
     "acorn": "8.15.0",
     "happy-dom": "17.6.3",
+    "terser": "5.51.4",
     "typescript": "5.9.3",
     "vite": "6.4.1",
     "vitest": "3.2.4",
