@@ -16,6 +16,7 @@ constexpr size_t kMaxJsonBytes = 1024;
 
 /**
  * 逐字段构造 JSON 对象（根对象 + 最多两层嵌套），只输出完整帧。
+ * 写数组元素时沿用各写入方法，key 传空视图；对象成员仍传字段名。
  *
  * 使用约束：带可变状态，同一个对象只能由单个任务使用（典型为网页模块任务），
  * 不可在 ISR 中调用；不阻塞、不分配堆。任何写入失败都会置失败态，
@@ -41,8 +42,8 @@ public:
     [[nodiscard]] bool beginObject() noexcept;
 
     /**
-     * @brief  在当前对象内开始子对象（`"key":{`）。
-     * @param  key: 成员名。
+     * @brief  开始子对象。
+     * @param  key: 对象成员名，数组元素传空视图。
      * @retval true  成功
      * @retval false 未在对象内、达到深度上限、缓冲不足或已失败
      * @note   单任务使用，非 ISR 安全。
@@ -56,6 +57,12 @@ public:
      * @note   单任务使用，非 ISR 安全。
      */
     [[nodiscard]] bool endNested() noexcept;
+
+    /** @brief 开始数组。 @param key: 对象成员名，数组元素传空视图。 @retval 是否成功。 @note 单任务，非 ISR。 */
+    [[nodiscard]] bool beginArray(std::string_view key) noexcept;
+
+    /** @brief 结束最近一层数组。 @retval 是否成功。 @note 单任务，非 ISR。 */
+    [[nodiscard]] bool endArray() noexcept;
 
     /**
      * @brief  结束根对象（`}`）。
@@ -123,7 +130,13 @@ public:
                                      std::span<const int32_t> values) noexcept;
 
 private:
-    static constexpr size_t kMaxDepth = 3; // 根对象、caps 对象与闭区间
+    static constexpr size_t kMaxDepth = 3; // 根对象和两层子容器
+
+    /** @brief 打开下一层容器。 @param key: 字段名或空视图。 @param array: 是否为数组。 @retval 是否成功。 */
+    [[nodiscard]] bool beginContainer(std::string_view key, bool array) noexcept;
+
+    /** @brief 关闭当前嵌套容器。 @param array: 是否关闭数组。 @retval 是否成功。 */
+    [[nodiscard]] bool endContainer(bool array) noexcept;
 
     /**
      * @brief  追加一个字节到暂存。
@@ -190,6 +203,7 @@ private:
     std::array<char, kMaxJsonBytes> buffer_{};
     size_t size_ = 0;
     std::array<uint16_t, kMaxDepth + 1> memberCount_{};
+    std::array<bool, kMaxDepth + 1> isArray_{};
     size_t depth_ = 0;
     bool closed_ = false;
     bool failed_ = false;

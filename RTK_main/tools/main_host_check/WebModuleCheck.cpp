@@ -29,6 +29,7 @@
 #include "sdkconfig.h"
 
 #include "AppContext.hpp"
+#include "NvsStore.h"
 #include "app/SettingsBackend.hpp"
 #include "app/PowerRequests.hpp"
 #include "board/BoardProfile.hpp"
@@ -38,10 +39,13 @@
 #include "def/StorageDef.hpp"
 #include "modules/web/WebDiagnostics.hpp"
 #include "modules/web/WebModule.hpp"
+#include "modules/fence/FenceWire.hpp"
+#include "modules/storage/StoreWriteGate.hpp"
 #include "def/GnssSubDef.hpp"
 #include "settings/Registry.hpp"
 #include "rtos/EspStatus.hpp"
 #include "web_proto/Writer.hpp"
+#include "web_proto/JsonParser.hpp"
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 #include "esp_image_format.h"
 #include "modules/ota/OtaRuntime.hpp"
@@ -329,6 +333,8 @@ void resetHarness()
 
 namespace {
 StaticTask_t s_diagTask{};
+StaticTask_t s_fenceTask{};
+bool s_runFence = false;
 std::array<StackType_t, 4096U> s_diagStack{};
 bool s_diagSchedulerSuspended = false;
 constexpr size_t kMaxDiagNumber = 2147483647U;
@@ -439,10 +445,19 @@ int64_t esp_timer_get_time(void)
     return static_cast<int64_t>(s_nowMs) * 1000LL;
 }
 
-/** @brief 主机测试桩：单线程网页回归无当前 FreeRTOS 任务句柄。 @retval nullptr 总是。 */
+/** @brief 提供围栏集成测试的 kLink 所有者。 @retval 模拟任务句柄或空。 */
 TaskHandle_t xTaskGetCurrentTaskHandle(void)
 {
-    return nullptr;
+    return s_runFence ? &s_fenceTask : nullptr;
+}
+
+/** @brief 以主机替身访问围栏 NVS。 @param partition: 分区。 @param name: 命名空间。 @param mode: 模式。 @param out: 句柄。 @retval NVS 状态。 */
+esp_err_t nvs_open_from_partition(const char *partition, const char *name, nvs_open_mode_t mode,
+                                  nvs_handle_t *out)
+{
+    assert(std::string_view(partition) == NVS_STORE_CFG_PARTITION);
+    assert(std::string_view(name) == NVS_STORE_FENCE_NAMESPACE);
+    return nvs_open(name, mode, out);
 }
 
 esp_reset_reason_t esp_reset_reason(void)
@@ -1222,8 +1237,11 @@ esp_err_t gpio_config(const gpio_config_t *)
     return ESP_OK;
 }
 
-/** @brief 此替身未配置电池 ADC，无需等待首组采样。 */
-extern "C" void vTaskDelay(TickType_t /*ticks*/) {}
+/** @brief 围栏/Web 同在 kLink，禁止在线程内等待自身。 */
+extern "C" void vTaskDelay(TickType_t /*ticks*/)
+{
+    assert(!s_runFence);
+}
 
 namespace rtos {
 uint32_t nowMs() noexcept
@@ -1268,6 +1286,29 @@ AppContext &appContext() noexcept
 {
     return s_ctx;
 }
+
+/** @brief 确保围栏通过 Wi-Fi 模式发布报警状态。 */
+void BtLinkModule::setFenceState(uint8_t) noexcept
+{
+    assert(false);
+}
+
+namespace indicator {
+/** @brief 模拟默认围栏指示器。 @retval 成功。 */
+fw::Status play(Source, PatternId, Mask) noexcept
+{
+    return fw::Status::kOk;
+}
+
+/** @brief 模拟自定义围栏指示器。 @retval 成功。 */
+fw::Status play(Source, const PatternSpec &) noexcept
+{
+    return fw::Status::kOk;
+}
+
+/** @brief 模拟停止围栏指示。 */
+void stop(Source) noexcept {}
+} // namespace indicator
 
 /** @brief 模拟蓝牙静默只允许发生在 BT 模式。 @param paused: 暂停请求。 */
 void BtLinkModule::setPowerPaused(bool paused) noexcept
@@ -2879,6 +2920,404 @@ void testMqttStatusPushAndThrottle()
     s_ctx.web.unbindStorage();
 }
 
+constexpr int kFenceFd = 57;
+constexpr std::string_view kFenceCaps =
+    R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":1})";
+
+/** @brief 推进真实 kLink 网页模块与模拟 httpd。 */
+void fenceWebRound()
+{
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+}
+
+/** @brief 通过真实 WS 接收、解析及发送路径执行一条命令。 @param request: 请求。 @retval 唯一命令应答。 */
+std::string fenceCommand(std::string_view request)
+{
+    const size_t before = s_httpd.sent.size();
+    assert(simulateWsFrame(kFenceFd, HTTPD_WS_TYPE_TEXT, true, request) == ESP_OK);
+    fenceWebRound();
+    std::string response;
+    for (size_t i = before; i < s_httpd.sent.size(); ++i) {
+        const auto &payload = s_httpd.sent[i].payload;
+        assert(payload.size() <= web::kMaxFrameBytes);
+        if (!payload.starts_with(R"({"t":"status")")) {
+            assert(response.empty());
+            response = payload;
+        }
+    }
+    assert(!response.empty());
+    return response;
+}
+
+/** @brief 建立测试用 40 点多边形。 @param slot: 要写入的槽。 @param name: 16 字节定长名称。 */
+void seedWebFence(uint8_t slot, const std::array<char, app::fence::kNameBytes> &name)
+{
+    using namespace app::fence;
+    std::array<uint8_t, kRecordBytes> record{};
+    std::memcpy(record.data(), name.data(), name.size());
+    record[16] = record[17] = record[18] = record[19] = record[20] = 1U;
+    record[21] = kMaxPoints;
+    for (size_t i = 0; i < kMaxPoints; ++i) {
+        const double delta = double(i % 10U) * 0.01;
+        constexpr double kLat = -89.0;
+        constexpr double kLon = -179.0;
+        const std::array lat{kLat, kLat + delta, kLat + 0.1, kLat + 0.1 - delta};
+        const std::array lon{kLon + delta, kLon + 0.1, kLon + 0.1 - delta, kLon};
+        auto bytes = std::span{record}.subspan(kHeadBytes + i * kPointBytes);
+        writeCoordinate(bytes.first<8>(), lat[i / 10U]);
+        writeCoordinate(bytes.subspan<8, 8>(), lon[i / 10U]);
+    }
+    FenceResult result{};
+    assert(fw::isOk(s_ctx.fence.submit({Op::kPut, Src::kBt, slot, {}, record}, result)));
+    assert(result.code == Code::kOk);
+}
+
+/** @brief 验证五槽分页、精确 1024 B 和历史名称导致的不可编码页。 */
+void checkFenceListPages()
+{
+    using namespace app::fence;
+    auto name = std::array<char, kNameBytes>{};
+    for (uint8_t slot = 0U; slot < 5U; ++slot) {
+        name.fill(static_cast<char>(slot + 1U)); // 1..5 的每字节必须展开为六字节。
+        if (slot == 4U) {
+            // 一个 ASCII 和四个引号共减少 21 B，使整帧精确达到 1024 B。
+            name.front() = 'Z';
+            std::fill_n(name.begin() + 1, 4U, '"');
+        }
+        seedWebFence(slot, name);
+    }
+
+    const std::string exact = fenceCommand(R"({"t":"cmd","id":65535,"name":"fence.list"})");
+    assert(exact.size() == web::kMaxFrameBytes);
+    std::array<web::JsonToken, 80> tokens{};
+    web::JsonDoc doc{};
+    assert(web::parseJson(exact, tokens, {}, doc) == web::JsonParseStatus::kOk);
+    const auto items = doc.find("items");
+    assert(doc.childCount(items) == 5U && doc.raw(doc.find("page")) == "0" &&
+           doc.raw(doc.find("pages")) == "2" && doc.raw(doc.find("set_ver")) == "5");
+    auto item = doc.firstChild(items);
+    for (uint32_t i = 0U; i < 5U; ++i) {
+        uint32_t slot{};
+        assert(doc.readUInt32(doc.findChild(item, "slot"), slot) && slot == i);
+        assert(doc.raw(doc.findChild(item, "n")) == "40");
+        item = doc.nextSibling(item, items);
+    }
+    name.fill('\x05');
+    seedWebFence(4U, name);
+    assert(fenceCommand(R"({"t":"cmd","id":65535,"name":"fence.list"})") ==
+           R"({"t":"ack","id":65535,"ok":false,"err":"failed"})");
+    assert(
+        fenceCommand(R"({"t":"cmd","id":2,"name":"fence.list","args":{"page":1}})") ==
+        R"({"t":"fence.list","id":2,"set_ver":6,"page":1,"pages":2,"items":[{"slot":5,"ver":0,"n":0,"src":"boot"},{"slot":6,"ver":0,"n":0,"src":"boot"},{"slot":7,"ver":0,"n":0,"src":"boot"},{"slot":8,"ver":0,"n":0,"src":"boot"},{"slot":9,"ver":0,"n":0,"src":"boot"}]})");
+    assert(fenceCommand(R"({"t":"cmd","id":2,"name":"fence.list","args":{"page":2}})") ==
+           R"({"t":"ack","id":2,"ok":false,"err":"bad_value"})");
+}
+
+/** @brief 验证 40 个顶点按 16/16/8 返回，保持定点坐标值和顺序。 */
+void checkFencePoints()
+{
+    constexpr std::array<std::string_view, 3> kPages{
+        R"({"t":"cmd","id":3,"name":"fence.get","args":{"slot":0}})",
+        R"({"t":"cmd","id":3,"name":"fence.get","args":{"slot":0,"page":1}})",
+        R"({"t":"cmd","id":3,"name":"fence.get","args":{"slot":0,"page":2}})"};
+    constexpr std::array kFirstLat{"-890000000", "-889400000", "-889200000"};
+    constexpr std::array kFirstLon{"-1790000000", "-1789000000", "-1790000000"};
+    for (size_t page = 0; page < kPages.size(); ++page) {
+        const std::string frame = fenceCommand(kPages[page]);
+        std::array<web::JsonToken, 65> tokens{};
+        web::JsonDoc doc{};
+        assert(web::parseJson(frame, tokens, {}, doc) == web::JsonParseStatus::kOk);
+        assert(doc.equalsString(doc.find("t"), "fence.get") && doc.raw(doc.find("id")) == "3");
+        assert(doc.raw(doc.find("slot")) == "0" && doc.raw(doc.find("ver")) == "1" &&
+               doc.raw(doc.find("page")) == std::to_string(page) &&
+               doc.raw(doc.find("pages")) == "3");
+        const auto points = doc.find("pts");
+        assert(doc.childCount(points) == (page < 2U ? 16U : 8U));
+        const auto first = doc.firstChild(points);
+        const auto lat = doc.firstChild(first);
+        assert(doc.childCount(first) == 2U && doc.raw(lat) == kFirstLat[page] &&
+               doc.raw(doc.nextSibling(lat, first)) == kFirstLon[page]);
+    }
+    assert(fenceCommand(R"({"t":"cmd","id":3,"name":"fence.get","args":{"slot":0,"page":3}})") ==
+           R"({"t":"ack","id":3,"ok":false,"err":"bad_value"})");
+    assert(fenceCommand(R"({"t":"cmd","id":3,"name":"fence.get","args":{"slot":5}})") ==
+           R"({"t":"ack","id":3,"ok":false,"err":"not_found"})");
+}
+
+/** @brief 检查 Web 写操作产生的 MQTT 事件，确认后推进邮箱。 @param port: 围栏端口。 @param slot: 槽号。 @param ver: 槽版本。 @param setVer: 整套版本。 */
+void checkWebFenceEvent(const app::mqtt::FencePort &port, uint8_t slot, uint32_t ver,
+                        uint32_t setVer)
+{
+    app::mqtt::DeviceState state{};
+    app::mqtt::Event event{};
+    app::fence::Stamp stamp{};
+    port.snapshot(port.ctx, state, stamp, &event);
+    assert(event.kind == app::mqtt::EventKind::kChanged && event.source == app::fence::Src::kWeb);
+    assert(event.slot == slot && event.ver == ver && event.setVer == setVer &&
+           state.setVer == setVer);
+    assert(stamp.source == app::fence::TimeSource::kHost);
+    port.ackChanged(port.ctx, setVer);
+}
+
+/** @brief 验证围栏写入、冲突错误、写入门控以及 MQTT 槽位通知。 @param port: 围栏端口。 */
+void checkFenceWrites(const app::mqtt::FencePort &port)
+{
+    port.connected(port.ctx);
+    port.ackChanged(port.ctx, 6U); // 清除准备测试数据产生的通知。
+    assert(app::store::closeWritesForErase());
+    assert(fenceCommand(R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"en":0}})") ==
+           R"({"t":"ack","id":4,"ok":false,"err":"busy"})");
+    app::store::reopenWrites();
+    nvs_shim_set_write_fail(ESP_FAIL);
+    assert(fenceCommand(R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"en":0}})") ==
+           R"({"t":"ack","id":4,"ok":false,"err":"failed"})");
+    nvs_shim_set_write_fail(ESP_OK);
+    assert(s_ctx.fence.store().setVer() == 6U);
+
+    assert(
+        fenceCommand(
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":"A\"南","led":0,"motor":0,"warn":2,"type":15}})") ==
+        R"({"t":"ack","id":4,"ok":true,"ver":2,"set_ver":7})");
+    checkWebFenceEvent(port, 0U, 2U, 7U);
+    const auto listed = fenceCommand(R"({"t":"cmd","id":2,"name":"fence.list","args":{}})");
+    assert(
+        listed.find(
+            R"({"slot":0,"ver":2,"name":"A\"南","en":1,"led":0,"beep":1,"motor":0,"warn":2,"type":15,"n":40,"src":"web"})") !=
+        std::string::npos);
+    assert(fenceCommand(
+               R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":1,"name":"A\"\u5357"}})") ==
+           R"({"t":"ack","id":4,"ok":false,"err":"dup_name"})");
+    assert(fenceCommand(R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":9,"en":1}})") ==
+           R"({"t":"ack","id":4,"ok":false,"err":"not_found"})");
+    for (
+        std::string_view bad : {
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":"\u0000A"}})",
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":" \t "}})",
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":" \u3000 "}})",
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"name":"12345678901234567"}})",
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"en":true}})",
+            R"({"t":"cmd","id":4,"name":"fence.patch","args":{"slot":0,"future":1}})",
+        }) {
+        assert(fenceCommand(bad) == R"({"t":"ack","id":4,"ok":false,"err":"bad_value"})");
+    }
+    port.disconnect(port.ctx);
+    assert(fenceCommand(R"({"t":"cmd","id":5,"name":"fence.del","args":{"slot":4}})") ==
+           R"({"t":"ack","id":5,"ok":true,"ver":3,"set_ver":8})");
+    port.connected(port.ctx);
+    checkWebFenceEvent(port, 4U, 3U, 8U);
+    assert(fenceCommand(R"({"t":"cmd","id":5,"name":"fence.del","args":{"slot":4}})") ==
+           R"({"t":"ack","id":5,"ok":false,"err":"not_found"})");
+    const auto tombstone =
+        fenceCommand(R"({"t":"cmd","id":2,"name":"fence.list","args":{"page":0}})");
+    assert(tombstone.find(R"({"slot":4,"ver":3,"n":0,"src":"web"})") != std::string::npos);
+}
+
+/** @brief 读取整个档案并验证所选类型的四个字段。 @param rev: 档案修订版。 @param type: 要验证的类型。 @param expected: 预期记录。 */
+void checkFenceProfile(uint32_t rev, size_t type, std::string_view expected)
+{
+    const auto frame = fenceCommand(R"({"t":"cmd","id":7,"name":"alarm.profile.get"})");
+    std::array<web::JsonToken, 88> tokens{};
+    web::JsonDoc doc{};
+    assert(web::parseJson(frame, tokens, {}, doc) == web::JsonParseStatus::kOk);
+    assert(doc.equalsString(doc.find("t"), "alarm.profile") && doc.raw(doc.find("id")) == "7" &&
+           doc.raw(doc.find("rev")) == std::to_string(rev));
+    const auto items = doc.find("items");
+    assert(doc.childCount(items) == app::fence::kTypes);
+    auto row = doc.firstChild(items);
+    for (size_t i = 0U; i < type; ++i) {
+        row = doc.nextSibling(row, items);
+    }
+    assert(doc.raw(row) == expected);
+}
+
+/** @brief 验证 16 条日志容量、时间来源、写入方和最旧至最新顺序。 @param port: 围栏端口。 */
+void checkFenceLogAndProfile(const app::mqtt::FencePort &port)
+{
+    checkFenceProfile(0U, 15U, "[1,0,-1,1]");
+    assert(
+        fenceCommand(
+            R"({"t":"cmd","id":8,"name":"alarm.profile.set","args":{"type":15,"mode":3,"sound":0,"blink_ms":99,"motor":0}})") ==
+        R"({"t":"ack","id":8,"ok":false,"err":"bad_value"})");
+    for (uint32_t rev = 1U; rev <= 8U; ++rev) {
+        const auto response = fenceCommand(
+            R"({"t":"cmd","id":8,"name":"alarm.profile.set","args":{"type":15,"mode":3,"sound":0,"blink_ms":500,"motor":0}})");
+        assert(response == R"({"t":"ack","id":8,"ok":true,"rev":)" + std::to_string(rev) + "}");
+    }
+    checkFenceProfile(8U, 15U, "[3,0,500,0]");
+    app::mqtt::DeviceState state{};
+    app::fence::Stamp stamp{};
+    port.snapshot(port.ctx, state, stamp, nullptr);
+    assert(state.profileRev == 8U && state.setVer == 8U);
+
+    const auto frame = fenceCommand(R"({"t":"cmd","id":65535,"name":"fence.log"})");
+    std::array<web::JsonToken, 136> tokens{};
+    web::JsonDoc doc{};
+    assert(web::parseJson(frame, tokens, {}, doc) == web::JsonParseStatus::kOk);
+    const auto items = doc.find("items");
+    assert(doc.childCount(items) == 16U);
+    auto row = doc.firstChild(items);
+    assert(doc.raw(row) == R"([1796282500,"browser","bt","put",0,1,0])");
+    for (size_t i = 0; i < 6U; ++i) {
+        row = doc.nextSibling(row, items);
+    }
+    assert(doc.raw(row) == R"([1796282500,"browser","web","patch",0,2,0])");
+    for (size_t i = 6U; i < 15U; ++i) {
+        row = doc.nextSibling(row, items);
+    }
+    assert(doc.raw(row) == R"([1796282500,"browser","web","profile",255,8,0])");
+}
+
+/** @brief 验证服务器和 GNSS 校时优先级，以及同一定位下档案变更立即刷新报警。 @param port: 围栏端口。 */
+void checkFenceTimeAndAlarm(const app::mqtt::FencePort &port)
+{
+    constexpr auto kTimeSync =
+        R"({"t":"cmd","id":1,"name":"time.sync","args":{"epoch_ms":1796282500000}})";
+    app::mqtt::Exchange server{};
+    server.reply.op = app::mqtt::Op::kCaps;
+    server.timePresent = true;
+    server.receivedMs = s_nowMs;
+    server.epoch = 1796282504321ULL;
+    assert(port.post(port.ctx, server));
+    s_ctx.fence.poll(s_nowMs);
+    assert(server.done.load() && server.reply.code == 0U);
+    assert(fenceCommand(kTimeSync) == R"({"t":"ack","id":1,"ok":true,"ts_src":"server"})");
+
+    app::mqtt::Exchange conflict{};
+    conflict.reply.op = app::mqtt::Op::kProfileSet;
+    conflict.edit = {app::fence::Op::kProfile, app::fence::Src::kMqtt, 0U, 2U};
+    conflict.edit.profile.emplace();
+    assert(port.post(port.ctx, conflict));
+    s_ctx.fence.poll(s_nowMs);
+    assert(conflict.done.load() && conflict.reply.code == 9U);
+    const auto log = fenceCommand(R"({"t":"cmd","id":6,"name":"fence.log"})");
+    assert(log.ends_with(R"([1796282504,"server","mqtt","reject",255,8,9]]})"));
+
+    for (unsigned i = 0; i < 2U; ++i) {
+        s_nowMs += 100U;
+        app::data::GnssFix fix{};
+        fix.fix = {.valid = true,
+                   .utc = {.year = 2026, .month = 12, .day = 3},
+                   .latE9 = -88950000000LL,
+                   .lonE9 = -178950000000LL,
+                   .updateMs = s_nowMs};
+        s_ctx.data.gnssFix.write(fix);
+        s_ctx.fence.poll(s_nowMs);
+    }
+    assert(s_ctx.fence.status().alarmState == 1U && s_ctx.fence.status().alarmSlot == 1U);
+    assert(fenceCommand(kTimeSync) == R"({"t":"ack","id":1,"ok":true,"ts_src":"gnss"})");
+    assert(
+        fenceCommand(
+            R"({"t":"cmd","id":8,"name":"alarm.profile.set","args":{"type":0,"mode":0,"sound":0,"blink_ms":-1,"motor":1}})") ==
+        R"({"t":"ack","id":8,"ok":true,"rev":9})");
+    s_ctx.fence.poll(s_nowMs);
+    assert(s_ctx.fence.status().alarmState == 0U);
+    s_nowMs += 1000U;
+    s_httpd.sent.clear();
+    fenceWebRound();
+    assert(std::ranges::any_of(s_httpd.sent, [](const auto &frame) {
+        return frame.payload.find(R"("fence":{"set_ver":8,"profile_rev":9,"alarm":0,"slot":-1})") !=
+               std::string::npos;
+    }));
+    s_nowMs += 1000U;
+    s_httpd.sent.clear();
+    fenceWebRound();
+    assert(std::ranges::none_of(s_httpd.sent, [](const auto &frame) {
+        return frame.payload.find(R"("fence":)") != std::string::npos;
+    }));
+}
+
+/** @brief 从 WS 握手到真实 Web、围栏、NVS、MQTT 邮箱验证 F3b 命令。 */
+void testFenceWeb()
+{
+    resetHarness();
+    s_ctx.data.gnssFix.write({});
+    s_ctx.data.gnssCaps.write({});
+    s_runFence = true;
+    assert(fw::isOk(s_ctx.fence.init()) && fw::isOk(s_ctx.fence.start()));
+    s_ctx.fence.poll(s_nowMs);
+    assert(simulateIdfV61WsHandshake(kFenceFd) == ESP_OK);
+    fenceWebRound();
+    assert(s_httpd.sent.front().payload.find(kFenceCaps) != std::string::npos);
+    assert(s_httpd.sent.back().payload.find(
+               R"("fence":{"set_ver":0,"profile_rev":0,"alarm":2,"slot":-1})") !=
+           std::string::npos);
+    s_ctx.data.gnssCaps.write({.valid = true, .enabled = true});
+    fenceWebRound();
+    assert(s_httpd.sent.back().payload.starts_with(R"({"t":"caps")") &&
+           s_httpd.sent.back().payload.find(kFenceCaps) != std::string::npos);
+
+    for (std::string_view request : {
+             R"({"t":"cmd","id":1,"name":"time.sync","args":{"epoch_ms":1704067199999}})",
+             R"({"t":"cmd","id":1,"name":"time.sync","args":{"epoch_ms":3471292800000}})",
+             R"({"t":"cmd","id":1,"name":"time.sync","args":{"epoch_ms":"1796282500000"}})",
+         }) {
+        assert(fenceCommand(request) == R"({"t":"ack","id":1,"ok":false,"err":"bad_value"})");
+    }
+    assert(fenceCommand(
+               R"({"t":"cmd","id":1,"name":"time.sync","args":{"epoch_ms":1796282500000}})") ==
+           R"({"t":"ack","id":1,"ok":true,"ts_src":"browser"})");
+    auto port = s_ctx.fence.mqttPort();
+    app::mqtt::DeviceState state{};
+    app::fence::Stamp stamp{};
+    port.snapshot(port.ctx, state, stamp, nullptr);
+    assert(stamp.source == app::fence::TimeSource::kHost && stamp.ms == 1796282500000ULL);
+
+    checkFenceListPages();
+    checkFencePoints();
+    checkFenceWrites(port);
+    checkFenceLogAndProfile(port);
+    checkFenceTimeAndAlarm(port);
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+    s_runFence = false;
+}
+
+/** @brief 验证超限的完整 hello 按正常握手顺序补发 GNSS 能力。 */
+void testFenceDeferredCaps()
+{
+    resetHarness();
+    // 旧设置后端会把五组周期选项放进 caps，可以构造满载握手。
+    s_ctx.settings.bindBackend({});
+    settings::GnssCaps caps{.valid = true,
+                            .enabled = true,
+                            .pppSupported = true,
+                            .navRateHz = 20U,
+                            .navRatesHz = {1U, 2U, 5U, 10U, 20U},
+                            .navRateCount = 5U,
+                            .constMask = 0x1fU};
+    for (auto &domain : caps.outPeriods) {
+        for (size_t i = 0U; i < domain.values.size(); ++i) {
+            domain.values[i] = static_cast<uint16_t>(65000U + i);
+        }
+        domain.count = static_cast<uint8_t>(domain.values.size());
+        domain.supported = true;
+    }
+    s_ctx.data.gnssCaps.write(caps);
+    auto sys = s_ctx.data.systemStatus.read();
+    sys.deviceName.fill('"'); // 转义长度计入 hello 预算。
+    sys.deviceName.back() = '\0';
+    s_ctx.data.systemStatus.write(sys);
+    assert(simulateIdfV61WsHandshake(kFenceFd) == ESP_OK);
+    fenceWebRound();
+    assert(s_httpd.sent.size() == 4U);
+    const auto &hello = s_httpd.sent[0].payload;
+    const auto &fullCaps = s_httpd.sent[1].payload;
+    assert(hello.starts_with(R"({"t":"hello")") && hello.find(kFenceCaps) != std::string::npos);
+    assert(hello.find(R"("gnss.rate":)") == std::string::npos);
+    assert(fullCaps.starts_with(R"({"t":"caps")") &&
+           fullCaps.find(kFenceCaps) != std::string::npos &&
+           fullCaps.find(R"("gnss.rate":[1,2,5,10,20])") != std::string::npos);
+    assert(s_httpd.sent[2].payload.starts_with(R"({"t":"config")"));
+    assert(s_httpd.sent[3].payload.starts_with(R"({"t":"status")"));
+    for (const auto &frame : s_httpd.sent) {
+        assert(frame.payload.size() <= web::kMaxFrameBytes);
+    }
+    s_ctx.data.gnssCaps.write({});
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
 } // namespace
 
 /**
@@ -2902,6 +3341,8 @@ int main()
     testGnssCutoffRealBackend();
     testCellularStatusAndTable();
     testMqttStatusPushAndThrottle();
+    testFenceWeb();
+    testFenceDeferredCaps();
     testCaptivePortal();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     testOtaHttpContract();

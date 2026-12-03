@@ -20,6 +20,8 @@ enum class ErrorCode : uint8_t {
     kUnsupported,
     kFailed,
     kTimeout,
+    kNotFound,
+    kDupName,
 };
 
 /**

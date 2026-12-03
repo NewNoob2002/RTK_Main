@@ -39,6 +39,7 @@ struct Request final {
     std::string_view value{}; // set
     std::string_view name{};  // cmd
     std::string_view token{}; // unlock
+    std::string_view args{};  // cmd，借用含花括号的原帧切片
 
     /** 构造空请求；不访问硬件/RTOS。 */
     constexpr Request() noexcept = default;
@@ -58,12 +59,12 @@ private:
 // NOLINTEND(cppcoreguidelines-non-private-member-variables-in-classes)
 
 /**
- * @brief  解析一条浏览器请求帧（单层 JSON 对象）。
+ * @brief  解析一条浏览器请求帧（仅 cmd.args 可嵌套一层标量对象）。
  * @param  frame: 输入文本帧；长度超过 kMaxFrameBytes 直接返回 kTooLong。必须为合法 UTF-8。
  * @param[out] out: 解析结果；成功时字段有效，任何失败（含 kTooLong）都已清空。
  * @retval kNone       解析成功
  * @retval kTooLong    帧超过 1024 B
- * @retval kBadJson    语法错误、非对象、嵌套、浮点、重复键、字段类型不符、缺字段、未知 t、
+ * @retval kBadJson    语法错误、非对象、不允许的嵌套、浮点、重复键、字段类型不符、缺字段、未知 t、
  *                     成员名超出协议字符集（小写 ASCII/数字/`.`/`_`）、帧内非法 UTF-8
  * @retval kBadValue   id 不在 1..65535
  * @note   不阻塞、不分配堆；由网页模块任务调用，非 ISR 安全。字段视图的寿命约束见 Request 注释。

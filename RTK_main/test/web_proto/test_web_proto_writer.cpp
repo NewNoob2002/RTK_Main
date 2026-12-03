@@ -244,6 +244,31 @@ void testConfigGgaGateNestedObject()
         render(writer).c_str());
 }
 
+/** @brief 验证数组内嵌对象及混合标量数组，并拒绝错误闭合。 */
+void testStructuredArray()
+{
+    web::JsonWriter writer;
+    TEST_ASSERT_TRUE(writer.beginObject());
+    TEST_ASSERT_TRUE(writer.beginArray("items"));
+    TEST_ASSERT_TRUE(writer.beginNested({}));
+    TEST_ASSERT_TRUE(writer.writeUInt("slot", 8U));
+    TEST_ASSERT_TRUE(writer.endNested());
+    TEST_ASSERT_TRUE(writer.beginArray({}));
+    TEST_ASSERT_TRUE(writer.writeUInt({}, UINT32_MAX));
+    TEST_ASSERT_TRUE(writer.writeString({}, "web"));
+    TEST_ASSERT_TRUE(writer.writeInt({}, -1));
+    TEST_ASSERT_TRUE(writer.endArray());
+    TEST_ASSERT_TRUE(writer.endArray());
+    TEST_ASSERT_TRUE(writer.endObject());
+    TEST_ASSERT_EQUAL_STRING(R"({"items":[{"slot":8},[4294967295,"web",-1]]})",
+                             render(writer).c_str());
+    writer.clear();
+    TEST_ASSERT_TRUE(writer.beginObject());
+    TEST_ASSERT_TRUE(writer.beginArray("items"));
+    TEST_ASSERT_FALSE(writer.endNested());
+    TEST_ASSERT_FALSE(writer.endArray());
+}
+
 } // namespace
 
 void setUp() {}
@@ -266,5 +291,6 @@ int main(void)
     RUN_TEST(testExactCapacityWithEscaping);
     RUN_TEST(testClearReuse);
     RUN_TEST(testConfigGgaGateNestedObject);
+    RUN_TEST(testStructuredArray);
     return UNITY_END();
 }

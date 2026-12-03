@@ -265,6 +265,20 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
     snap.bt.whitelistCount = std::min(link.whitelistCount, kMaxAlarms);
     std::copy_n(link.whitelist.begin(), snap.bt.whitelistCount, snap.bt.whitelist.begin());
 
+    const auto &module = ctx().fence;
+    const auto status = module.status();
+    // 除 kNoSlot 外，槽号仅为 0..9，可以窄化为 int8_t。
+    snap.fence = {.setVer = module.store().setVer(),
+                  .profileRev = module.store().getProfile().rev,
+                  .alarm = status.alarmState,
+                  .slot = status.alarmSlot == fence::kNoSlot
+                              ? int8_t{-1}
+                              : static_cast<int8_t>(status.alarmSlot)};
+    sampleGnssStatus(nowMs, snap);
+}
+
+void WebModule::sampleGnssStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept
+{
 #if RTK_GNSS_ENABLED
     const auto gnss = ctx().data.gnssStatus.read();
     if (gnss.enabled) {
@@ -364,6 +378,7 @@ bool WebModule::hasPendingCtrlBeforeRx() const noexcept
             continue;
         }
         if ((slot.syncStage == SyncStage::kSendHello) ||
+            (slot.syncStage == SyncStage::kSendGnssCaps) ||
             (slot.syncStage == SyncStage::kSendConfig) || slot.pendingAck) {
             return true;
         }
@@ -383,6 +398,8 @@ bool WebModule::hasPendingAckOrBye() const noexcept
 
 bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
 {
+    const bool cellular = ctx().data.netConfig.read().available;
+    const auto next = cellular ? SyncStage::kSendCellularCaps : SyncStage::kSendConfig;
     if (slot.syncStage == SyncStage::kSendHello) {
         const auto sys = ctx().data.systemStatus.read();
         const web_cfg::HelloSnapshot hello{
@@ -394,14 +411,25 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
         };
         uint32_t version = 0U;
         const auto caps = ctx().data.gnssCaps.read(version);
-        const bool cellularSupported = ctx().data.netConfig.read().available;
+        bool capsDeferred = false;
         const size_t len = web_cfg::buildHelloFrame(hello, ctx().settings, caps, caps.enabled, out,
-                                                    cellularSupported);
+                                                    cellular, &capsDeferred);
         if (len == 0U || !enqueueTx(slot.fd, slot.gen, out.first(len))) {
             return false;
         }
-        slot.syncStage = cellularSupported ? SyncStage::kSendCellularCaps : SyncStage::kSendConfig;
+        slot.syncStage = capsDeferred ? SyncStage::kSendGnssCaps : next;
         slot.capsVersion = version;
+    }
+    if (slot.syncStage == SyncStage::kSendGnssCaps) {
+        uint32_t version = 0U;
+        const auto caps = ctx().data.gnssCaps.read(version);
+        const size_t len =
+            web_cfg::buildCapsFrame(ctx().settings, caps, caps.enabled, out, cellular);
+        if (len == 0U || !enqueueTx(slot.fd, slot.gen, out.first(len))) {
+            return false;
+        }
+        slot.capsVersion = version;
+        slot.syncStage = next;
     }
     if (slot.syncStage == SyncStage::kSendCellularCaps) {
         const size_t len = web_cfg::buildCellularCapsFrame(ctx().settings, out);
@@ -704,21 +732,7 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
         return;
     }
     if (req.name == "exit") {
-        if (rt_->pendingExit.fd >= 0 || rt_->pendingExit.local ||
-            !power::s_power_requests.canScheduleRestart()) {
-            sendAck(client, req.id, web::ErrorCode::kBusy);
-            return;
-        }
-#if RTK_GNSS_ENABLED
-        if (ctx().data.ggaGatePersist.load(std::memory_order_acquire) !=
-            data::GgaGatePersist::kClean) {
-            postMaintenance(client, req.id, settings::Owner::kGnss,
-                            static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate), RequestKind::kExit,
-                            nowMs);
-            return;
-        }
-#endif
-        rt_->pendingExit = {.fd = client.fd, .gen = client.gen, .reqId = req.id};
+        handleExitReq(client, req.id, nowMs);
         return;
     }
     if (req.name == "freset") {
@@ -730,7 +744,29 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
                         RequestKind::kFreset, nowMs);
         return;
     }
-    sendAck(client, req.id, web::ErrorCode::kUnsupported);
+    if (!handleFenceCmd(client, req)) {
+        sendAck(client, req.id, web::ErrorCode::kUnsupported);
+    }
+}
+
+void WebModule::handleExitReq(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
+{
+    if (rt_->pendingExit.fd >= 0 || rt_->pendingExit.local ||
+        !power::s_power_requests.canScheduleRestart()) {
+        sendAck(client, id, web::ErrorCode::kBusy);
+        return;
+    }
+#if RTK_GNSS_ENABLED
+    if (ctx().data.ggaGatePersist.load(std::memory_order_acquire) != data::GgaGatePersist::kClean) {
+        postMaintenance(client, id, settings::Owner::kGnss,
+                        static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate), RequestKind::kExit,
+                        nowMs);
+        return;
+    }
+#else
+    static_cast<void>(nowMs);
+#endif
+    rt_->pendingExit = {.fd = client.fd, .gen = client.gen, .reqId = id};
 }
 
 void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
