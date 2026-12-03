@@ -1,0 +1,117 @@
+# 围栏测试服务器（WP-FENCE-SRV · S1）
+
+按冻结的 **S0 v1.0** MQTT 围栏协议（`RTK_main/docs/protocol/mqtt_fence_protocol.md`，Schema/向量在
+`RTK_main/docs/protocol/mqtt/`）实现的测试用服务端 + 设备模拟器 + 双向一致性测试工具。**仅用于测试环境**，
+单账户、无多租户、无生产级加固。
+
+| 目录 | 内容 |
+|---|---|
+| `protocol/` | 纯 TS 协议库：严格 JSON、附录 A 二进制记录↔JSON 视图、CRC32、分页、Ajv(Draft-07) 直接加载 S0 Schema、`DeviceSession`（id/重试/幂等）、对账、冲突、离线队列(TTL)、批量事务状态机 |
+| `sim/` | S0 v1.0 设备模拟器：多 SN、10×40 槽、版本号、8 条幂等缓存、分页、60 s 事务超时、LWT/离线、本地改写与报警注入、故障注入；HTTP 控制口 |
+| `conformance/` | 双向一致性工具：`device`（测设备，本工具扮服务器，31 例）/ `server`（测服务器，本工具扮设备，12 例）；文本 + JSON 报告 |
+| `src/` | **fence-svc**：REST + WebSocket 推送、SQLite（Node 内置 `node:sqlite`）、MQTT 客户端、登录/会话/限速、凭证打码 |
+| `web/` | Vite + Leaflet（在线 OSM 瓦片）前端，无框架，全部用 `textContent` 渲染（防 XSS） |
+| `test/e2e/` | Playwright(系统 Chrome) 端到端脚本 |
+
+## 环境要求
+
+Node ≥ 22.13（开发使用 v26；`node:sqlite` 在 22.13+ 无需 flag）、npm。不需要编译原生依赖。
+
+## 快速开始（本机，无 Docker）
+
+```bash
+cd server/fence-test
+npm ci
+npm run build                      # tsc + vite build
+# 1) 需要一个 MQTT broker（mosquitto 或任意 3.1.1 broker）。仅联调可用 aedes：
+npm run broker                    # = node test/dev-broker.mjs（aedes，监听 127.0.0.1:1883）
+# 2) 服务端（默认 admin/admin，监听 8080，托管 web/dist）
+MQTT_URL=mqtt://127.0.0.1:1883 WEB_DIR=web/dist DB_PATH=data/fence.sqlite npm start
+# 3) 模拟 3 台设备（带演示围栏），可选 HTTP 控制口 7071
+npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 7071
+# 浏览器打开 http://127.0.0.1:8080 ，admin / admin 登录
+```
+
+开发前端热更新：`npm run dev:web`（Vite 代理 `/api`、`/ws` 到 8080）。
+
+## 配置（.env / 环境变量）
+
+见 `.env.example`。要点：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ADMIN_USER` / `ADMIN_PASSWORD` | admin / admin | 单账户；默认口令启动时告警，公网部署必须修改 |
+| `MQTT_URL` `MQTT_USERNAME` `MQTT_PASSWORD` | `mqtt://127.0.0.1:1883` | 订阅 `p2/+/resp` `p2/+/evt` `p2/+/online` 与 `v1/devices/me/telemetry` |
+| `COOKIE_SECURE` | false | HTTPS 部署置 true（compose 已设） |
+| `TRUST_PROXY` | false | 位于 Caddy 之后置 true，使登录限速/同源校验使用转发头 |
+| `LOGIN_MAX_FAILS` / `LOGIN_WINDOW_MS` | 5 / 10 min | 每 IP 失败次数超限 → 429 + `Retry-After` |
+| `OFFLINE_TTL_MS` | 300000 | 离线队列项 TTL（S0 默认 5 min） |
+| `RECONCILE_INTERVAL_MS` | 300000 | 周期性对账；0 关闭 |
+| `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
+| `FENCE_SPEC_DIR` | 自动查找 | S0 规范目录（含 `schema/` `vectors/`） |
+
+## Docker（Caddy 自签 HTTPS + fence-svc）
+
+```bash
+cd server/fence-test
+cp .env.example .env              # 改 ADMIN_PASSWORD、MQTT_URL 等
+docker compose up -d --build      # 构建上下文是仓库根目录（需拷入冻结的 S0 规范）
+# 可选：本地联调 broker
+docker compose --profile broker up -d mosquitto
+```
+
+访问 `https://<SITE_ADDRESS>:8443`。Caddy 使用 `tls internal`（自签），浏览器会提示证书不受信任；
+可导出 Caddy 根证书（`docker compose exec caddy cat /data/caddy/pki/authorities/local/root.crt`）并信任，或手动放行。
+SQLite 数据在卷 `fence-data`（`/data/fence.sqlite`）。
+
+## API 概览（除 `/healthz`、`/api/login` 外全部需要登录，否则 401）
+
+| | |
+|---|---|
+| `POST /api/login` `POST /api/logout` `GET /api/me` | HttpOnly + SameSite=Strict Cookie 会话 |
+| `GET /api/devices`、`GET /api/devices/:sn`、`.../fences` | 设备列表/详情（同步态、GGA、基线、队列数） |
+| `PUT/PATCH/DELETE /api/devices/:sn/fences/:slot` | 写围栏；`if_ver` 默认取服务器基线。200 成功 / 202 离线入队 / 409 冲突(code=9) / 422 设备拒绝 / 504 无应答 |
+| `POST /api/devices/:sn/batch` | 批量事务（begin→put(txn)*→commit） |
+| `GET /api/devices/:sn/profiles`、`PUT .../profiles/:type` | 报警档案 |
+| `GET /api/conflicts`、`POST /api/conflicts/:id/resolve` | 冲突对比；`action=use-device|overwrite` |
+| `GET/DELETE /api/queue` | 离线队列 |
+| `GET /api/events`、`GET /api/mqtt-log`、`/api/mqtt-log/export?format=json|ndjson|csv` | 事件、可筛选 MQTT 流水及导出（已打码） |
+| `POST /api/devices/:sn/op` | 管理员手动 op 诊断 |
+| `WS /ws` | 推送 device/log/event/queue/batch/broker（需 Cookie + 同源） |
+
+写操作的冲突语义：设备返回 `code=9` 时**不会覆盖设备**，保存冲突记录并返回 409，Web 弹出字段级对比，
+由用户选择“采用设备版本”或“以设备最新版本为前提覆盖”。
+
+## 测试
+
+```bash
+npm run typecheck
+npm test                 # vitest：协议向量、模拟器、集成(aedes+fence-svc+sim)、安全、一致性
+npm run build && npm run test:e2e     # Playwright + 系统 Chrome（CHROME_BIN 可覆盖路径）
+```
+
+### 一致性工具（对真实 broker/设备/服务器）
+
+```bash
+# 测设备：本工具扮服务器。默认只读；--write 才会写空闲槽（结束清理）；--slow 含 60 s 事务超时
+node dist/conformance/cli.js device --broker mqtt://host:1883 --sn <SN> [--write] [--slow] --json r.json --text r.txt
+# 测服务器：本工具扮设备（随机 SN，结束后重置），需与被测服务器共用 broker
+node dist/conformance/cli.js server --server-url https://host:8443 --user admin --password '***' \
+     --broker mqtt://host:1883 [--insecure] [--slow] --json r.json
+```
+
+退出码：全部通过/跳过 = 0，有失败 = 1。报告中的口令/Cookie 一律打码。
+
+### 模拟器控制口
+
+`--control-port 7071`（默认仅监听 127.0.0.1，可用 `SIM_CONTROL_TOKEN` 要求 Bearer）：
+`GET /sims`、`POST /sims/:sn/{offline,online,reboot,local-put,local-delete,alarm,position,profile,faults}`。
+例：`curl -XPOST localhost:7071/sims/SIM0001/offline -d '{}'`（模拟异常断线，触发 LWT）。
+
+## 安全说明
+
+- 仅单账户；默认口令必须修改。登录失败按 IP 限速；会话令牌随机 32 字节，仅存内存（重启后需重新登录）。
+- 全部 `/api/*`（含不存在路径）未登录 → 401；非 GET 请求校验同源 `Origin`；请求体 ≤256 KB 且必须 `application/json`。
+- 前端只用 `textContent`/属性赋值渲染设备数据；响应带 CSP（`script-src 'self'`）、`nosniff`、`X-Frame-Options: DENY`。
+- 日志、MQTT 流水、导出、`/api/config` 回显均经 `src/redact.ts` 打码；CSV 导出对 `=+-@` 开头单元格加前缀防公式注入。
+- 地图瓦片来自在线 OSM（`tile.openstreetmap.org`），需要外网。

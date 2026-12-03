@@ -1,0 +1,112 @@
+// 配置：全部来自环境变量（.env 由 loadDotEnv 读入，不覆盖已有环境）。
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { redactUrl } from "./redact.js";
+
+export interface Config {
+  host: string;
+  port: number;
+  adminUser: string;
+  adminPassword: string;
+  /** 会话有效期（ms） */
+  sessionTtlMs: number;
+  cookieSecure: boolean;
+  cookieName: string;
+  /** 登录限速：窗口内最多失败次数 / 窗口 ms */
+  loginMaxFails: number;
+  loginWindowMs: number;
+  mqttUrl: string;
+  mqttUsername?: string;
+  mqttPassword?: string;
+  mqttClientId: string;
+  dbPath: string;
+  webDir?: string;
+  /** 离线排队 TTL（ms） */
+  offlineTtlMs: number;
+  /** 周期对账间隔（ms，0 关闭） */
+  reconcileIntervalMs: number;
+  /** 事件触发的对账防抖（ms） */
+  reconcileDebounceMs: number;
+  maxDevices: number;
+  mqttLogKeep: number;
+  eventKeep: number;
+  /** 是否信任 X-Forwarded-For（置于 Caddy 之后） */
+  trustProxy: boolean;
+  /** 额外允许的 Origin（逗号分隔），默认仅同源 */
+  allowedOrigins: string[];
+  logLevel: "debug" | "info" | "warn" | "error";
+}
+
+export function loadDotEnv(file = ".env"): void {
+  const p = path.resolve(file);
+  if (!existsSync(p)) return;
+  for (const line of readFileSync(p, "utf8").split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m || line.trim().startsWith("#")) continue;
+    let val = m[2];
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+    if (process.env[m[1]] === undefined) process.env[m[1]] = val;
+  }
+}
+
+const num = (v: string | undefined, d: number): number => {
+  if (v === undefined || v === "") return d;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`环境变量取值不是数字：${v}`);
+  return n;
+};
+const bool = (v: string | undefined, d: boolean): boolean => (v === undefined || v === "" ? d : /^(1|true|yes|on)$/i.test(v));
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  return {
+    host: env.HOST ?? "0.0.0.0",
+    port: num(env.PORT, 8080),
+    adminUser: env.ADMIN_USER ?? "admin",
+    adminPassword: env.ADMIN_PASSWORD ?? "admin",
+    sessionTtlMs: num(env.SESSION_TTL_MS, 8 * 3600_000),
+    cookieSecure: bool(env.COOKIE_SECURE, false),
+    cookieName: env.COOKIE_NAME ?? "fsid",
+    loginMaxFails: num(env.LOGIN_MAX_FAILS, 5),
+    loginWindowMs: num(env.LOGIN_WINDOW_MS, 10 * 60_000),
+    mqttUrl: env.MQTT_URL ?? "mqtt://127.0.0.1:1883",
+    mqttUsername: env.MQTT_USERNAME || undefined,
+    mqttPassword: env.MQTT_PASSWORD || undefined,
+    mqttClientId: env.MQTT_CLIENT_ID ?? "fence-svc",
+    dbPath: env.DB_PATH ?? "data/fence.sqlite",
+    webDir: env.WEB_DIR || undefined,
+    offlineTtlMs: num(env.OFFLINE_TTL_MS, 300_000),
+    reconcileIntervalMs: num(env.RECONCILE_INTERVAL_MS, 300_000),
+    reconcileDebounceMs: num(env.RECONCILE_DEBOUNCE_MS, 300),
+    maxDevices: num(env.MAX_DEVICES, 1000),
+    mqttLogKeep: num(env.MQTT_LOG_KEEP, 50_000),
+    eventKeep: num(env.EVENT_KEEP, 20_000),
+    trustProxy: bool(env.TRUST_PROXY, false),
+    allowedOrigins: (env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    logLevel: (env.LOG_LEVEL as Config["logLevel"]) ?? "info",
+  };
+}
+
+/** 供 /api/config 与启动日志回显：所有凭证打码。 */
+export function publicConfig(c: Config): Record<string, unknown> {
+  return {
+    host: c.host,
+    port: c.port,
+    adminUser: c.adminUser,
+    adminPassword: "***",
+    defaultAdminPassword: c.adminPassword === "admin",
+    cookieSecure: c.cookieSecure,
+    loginMaxFails: c.loginMaxFails,
+    loginWindowMs: c.loginWindowMs,
+    mqttUrl: redactUrl(c.mqttUrl),
+    mqttUsername: c.mqttUsername ? c.mqttUsername.slice(0, 1) + "***" : null,
+    mqttPassword: c.mqttPassword ? "***" : null,
+    dbPath: c.dbPath,
+    offlineTtlMs: c.offlineTtlMs,
+    reconcileIntervalMs: c.reconcileIntervalMs,
+    trustProxy: c.trustProxy,
+  };
+}
+
+export function secretsOf(c: Config): string[] {
+  return [c.adminPassword, c.mqttPassword ?? ""].filter((s) => s.length >= 4);
+}
