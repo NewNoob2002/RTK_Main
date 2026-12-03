@@ -2,6 +2,7 @@
 import { bluetoothPage } from "./bluetooth";
 import type { PageMounter } from "./context";
 import { diagnosticsPage } from "./diagnostics";
+import { fencePage } from "./fence";
 import { gnssPage } from "./gnss";
 import { networkPage } from "./network";
 import { ntripPage } from "./ntrip";
@@ -15,6 +16,7 @@ export const mountB: PageMounter = (ctx) => {
         case "network": return networkPage(ctx);
         case "ntrip": return ntripPage(ctx);
         case "bluetooth": return bluetoothPage(ctx);
+        case "fence": return fencePage(ctx);
         case "diagnostics": return diagnosticsPage(ctx);
         default: return null;
     }

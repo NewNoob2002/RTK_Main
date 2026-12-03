@@ -15,6 +15,7 @@ const ROUTES = {
     // 差分页：新固件按 corr.links 显示（含仅蓝牙手簿的机型），旧固件退回 net.enable。
     ntrip: ["corr.links", "net.enable"],
     bluetooth: undefined,
+    fence: "fence",
     diagnostics: undefined,
     firmware: undefined,
     system: undefined,

@@ -113,7 +113,15 @@ def main() -> int:
         action="store_true",
         help=f"Ignore {PRECOMPRESSED_NAME} in --ui-dir (used by build-post.mjs to obtain the canonical HTML)",
     )
+    parser.add_argument(
+        "--no-size-check",
+        action="store_true",
+        help="Skip the 64 KiB cap on the stdlib fallback; only valid with --no-precompressed "
+        "(build-post.mjs uses it to obtain the canonical HTML, the shipped zopfli gzip is capped separately)",
+    )
     args = parser.parse_args()
+    if args.no_size_check and not args.no_precompressed:
+        parser.error("--no-size-check requires --no-precompressed")
 
     try:
         raw = pack_ui(args.ui_dir)
@@ -126,7 +134,7 @@ def main() -> int:
         f"raw={len(raw)} B, gzip={len(gz)} B / {MAX_GZIP_BYTES} B "
         f"({len(gz) * 100.0 / MAX_GZIP_BYTES:.1f}%), {source}"
     )
-    if len(gz) > MAX_GZIP_BYTES:
+    if len(gz) > MAX_GZIP_BYTES and not args.no_size_check:
         print(f"ERROR: gzip size {len(gz)} exceeds {MAX_GZIP_BYTES} B", file=sys.stderr)
         return 1
 

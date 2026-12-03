@@ -21,6 +21,7 @@ import "./styles/components.css";
 import "./styles/pages-a.css";
 import "./styles/pages-b.css";
 import "./styles/telemetry.css";
+import "./styles/fence.css";
 
 const store = new Store({
     get: (key) => window.localStorage.getItem(key),
