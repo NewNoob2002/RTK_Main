@@ -1,0 +1,20 @@
+# Caddy 反向代理：自签 HTTPS（tls internal），转发到 fence-svc（含 /ws WebSocket）。
+# 站点地址来自 .env 的 SITE_ADDRESS（域名或 IP；纯 IP 时 Caddy 也会签发内部证书）。
+{
+	# 内部 CA 证书仅用于测试；浏览器需信任 Caddy 根证书（见 README）或手动放行
+	local_certs
+}
+
+{$SITE_ADDRESS:localhost} {
+	tls internal
+	encode zstd gzip
+	reverse_proxy fence-svc:8080 {
+		# fence-svc 在 TRUST_PROXY=true 时据此取客户端 IP / 原始 Host（登录限速、同源校验）
+		header_up X-Forwarded-Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

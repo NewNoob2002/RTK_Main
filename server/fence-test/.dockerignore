@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/web/dist
+**/test-results
+**/data
+**/.env
+**/*.sqlite*
+.git
+ExternalSpeak
+RTK_main/**
+!RTK_main/docs/protocol/mqtt
+!RTK_main/docs/protocol/mqtt/**

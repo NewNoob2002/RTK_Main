@@ -1,0 +1,8 @@
+node_modules/
+dist/
+web/dist/
+*.sqlite*
+.env
+data/
+test-results/
+coverage/

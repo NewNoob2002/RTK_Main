@@ -1,0 +1,55 @@
+# 围栏测试服务器：Caddy（自签 HTTPS）+ fence-svc。
+#   cp .env.example .env && 编辑口令后：docker compose up -d --build
+# 构建上下文是仓库根目录（../..），以便拷入冻结的 S0 规范。
+# 自带一个可选 mosquitto（profile "broker"）仅用于本地联调；测试 VPS 上请指向已有 broker。
+services:
+  fence-svc:
+    build:
+      context: ../..
+      dockerfile: server/fence-test/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8080"
+      TRUST_PROXY: "true"
+      COOKIE_SECURE: "true"
+      DB_PATH: /data/fence.sqlite
+    volumes:
+      - fence-data:/data
+    expose:
+      - "8080"
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [fence-svc]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - "${HTTPS_PORT:-8443}:443"
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [internal]
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    profiles: [broker]
+    restart: unless-stopped
+    command: >
+      sh -c "printf 'listener 1883\nallow_anonymous true\n' > /tmp/m.conf && mosquitto -c /tmp/m.conf"
+    ports:
+      - "127.0.0.1:1883:1883"
+    networks: [internal]
+
+volumes:
+  fence-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  internal:
