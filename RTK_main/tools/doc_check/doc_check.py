@@ -165,7 +165,7 @@ class HeaderIndex:
         if comp not in self.by_comp:
             idx = collections.defaultdict(list)
             base = ROOT / comp
-            for p in base.rglob("*"):
+            for p in sorted(base.rglob("*")):
                 if p.suffix in HDR_SUFFIX and p.is_file():
                     rel = str(p.relative_to(ROOT))
                     for i, line in enumerate(lines_of(rel)):
@@ -194,19 +194,30 @@ def check_function(f, hdr_index):
         return []
     block = doc_block_before(lines, start - 1)
     if block is None or "@brief" not in block:
-        # 同名函数可能出现在组件内多个头文件；按与定义文件同目录、再按 rglob 顺序匹配，
-        # 避免文件系统遍历顺序不同导致误配到别的类的同名声明（如多个 init()）。
+        # 同名函数可能出现在组件内多个头文件（如 FenceGeo.hpp 与 FenceModule.hpp 的 locate()）；
+        # 按“同名头文件 → 同目录 → 其余目录”加路径字典序确定性排序，并优先选参数名匹配的声明
+        # （覆盖同文件重载与不同文件系统 rglob 顺序差异）。
         def_dir = os.path.dirname(path)
-        cands = sorted(hdr_index.get(component_of(path)).get(short, []),
-                       key=lambda c: os.path.dirname(c[0]) != def_dir)
+        def_stem = os.path.splitext(path)[0]
+        params = set(split_params(long_name))
+        cands = sorted(
+            hdr_index.get(component_of(path)).get(short, []),
+            key=lambda c: (os.path.splitext(c[0])[0] != def_stem, os.path.dirname(c[0]) != def_dir, c[0], c[1]),
+        )
+        fallback_block = None
         for hpath, i in cands:
             decl = " ".join(lines_of(hpath)[i : i + 4])
             hb = doc_block_before(lines_of(hpath), i)
             if hb and "@brief" in hb:
-                block = hb
-                break
+                if params.issubset(set(PARAM_TAG.findall(hb))):
+                    block = hb
+                    break
+                if fallback_block is None:
+                    fallback_block = hb
             if re.search(r"\boverride\b", decl.split(";")[0]):
                 return []
+        if block is None or "@brief" not in block:
+            block = fallback_block
     if re.search(r"\boverride\b", " ".join(lines[start - 1 : start + 2]).split("{")[0]):
         if block is None or "@brief" not in block:
             return []
