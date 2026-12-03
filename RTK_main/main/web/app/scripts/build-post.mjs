@@ -1,14 +1,20 @@
 // Vite HTML 改写为 pack.py 的严格输入格式。
 import { spawnSync } from "node:child_process";
-import { copyFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { gzipAsync } from "@gfx/zopfli";
 import { parse } from "acorn";
 import { appRoot, repoRoot } from "./paths.mjs";
 
 const ui = join(appRoot, "../ui");
 const checking = process.argv[2] === "--check";
 const dist = join(repoRoot, checking ? "builds/web-dist-check" : "builds/web-dist");
-const names = ["index.html", "app.css", "app.js"];
+const names = ["index.html", "app.css", "app.js", "index.html.gz"];
+const maxGzipBytes = 65536;
+// 固定迭代数使输出可复现；zopfli 为纯 WASM 实现，同输入同参数逐字节一致，gzip 头 mtime 恒为 0。
+const zopfliOptions = { numiterations: 100, blocksplitting: true, blocksplittingmax: 15 };
 const marker = "/*! GENERATED from main/web/app. 不要手改。 */";
 
 /** Rewrites one Vite link or entry and fails if its shape unexpectedly changes. */
@@ -49,12 +55,26 @@ if (process.argv[2] === "--copy-ui") {
     writeFileSync(cssPath, marker + "\n" + css);
     copyFileSync(join(ui, "logo.png"), join(dist, "logo.png"));
     const relativeDist = checking ? "builds/web-dist-check" : "builds/web-dist";
-    const gzip = relativeDist + "/index.html.gz";
-    const result = spawnSync("python3", ["tools/web_mock/pack.py", "--ui-dir", relativeDist, "--out", gzip],
+    // 由 pack.py 生成规范内联 HTML（HTML 内联逻辑只在 Python 实现一份）；
+    // --no-precompressed 避免读取上一次构建遗留的 index.html.gz。
+    const scratch = mkdtempSync(join(tmpdir(), "rtk-web-pack-"));
+    let raw;
+    try {
+        const rawPath = join(scratch, "index.raw.html");
+        const result = spawnSync("python3", ["tools/web_mock/pack.py", "--ui-dir", relativeDist,
+            "--out", join(scratch, "stdlib.html.gz"), "--out-html", rawPath, "--no-precompressed"],
         { cwd: repoRoot, stdio: "inherit" });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error("pack.py failed with status " + result.status);
-    const bytes = statSync(join(repoRoot, gzip)).size;
+        if (result.error) throw result.error;
+        if (result.status !== 0) throw new Error("pack.py failed with status " + result.status);
+        raw = readFileSync(rawPath);
+    } finally {
+        rmSync(scratch, { recursive: true, force: true });
+    }
+    // zopfli 生成标准 RFC 1952 gzip，浏览器照常解压；固件构建时 pack.py 会重新打包 ui/ 并逐字节核对它。
+    const gz = Buffer.from(await gzipAsync(raw, zopfliOptions));
+    if (!gunzipSync(gz).equals(raw)) throw new Error("zopfli gzip does not round-trip to the packed HTML");
     // P4 起阶段门禁改为 ADR-0017 §8 硬上限；49,152 B 目标由各阶段报告按增量验收
-    if (bytes > 65536) throw new Error("Page exceeds the ADR-0017 hard cap of 65,536 B gzip");
+    if (gz.length > maxGzipBytes) throw new Error("Page exceeds the ADR-0017 hard cap of 65,536 B gzip");
+    writeFileSync(join(dist, "index.html.gz"), gz);
+    console.log("zopfli: raw=" + raw.length + " B, gzip=" + gz.length + " B / " + maxGzipBytes + " B");
 }

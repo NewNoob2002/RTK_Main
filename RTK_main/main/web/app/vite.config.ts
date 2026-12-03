@@ -40,6 +40,15 @@ export default defineConfig(({ command, mode }) => {
             outDir: fileURLToPath(new URL(gallery ? "../../../builds/web-gallery" :
                 check ? "../../../builds/web-dist-check" : "../../../builds/web-dist", import.meta.url)),
             emptyOutDir: !check,
+            // F3a：JS 改用 terser 多遍压缩（比 esbuild 压缩再省约 2 KB gzip）；CSS 仍用 esbuild。
+            minify: "terser",
+            cssMinify: "esbuild",
+            terserOptions: {
+                ecma: 2017,
+                compress: { passes: 3 },
+                // ascii_only 保持内嵌双语词典的 Unicode 转义形式，不引入非 ASCII 字节。
+                format: { ascii_only: true, comments: false },
+            },
             sourcemap: false,
             cssCodeSplit: false,
             modulePreload: false,

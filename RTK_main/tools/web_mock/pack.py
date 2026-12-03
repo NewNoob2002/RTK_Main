@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""内联 HTML、CSS、JS 和 logo，校验入口标签并生成不超过 64 KiB 的 gzip。"""
+"""内联 HTML、CSS、JS 和 logo，校验入口标签并生成不超过 64 KiB 的 gzip。
+
+F3a（ADR-0026 §7）：ui 目录若带 npm `build:ui` 用 zopfli 预压缩的 index.html.gz，
+先把它解压后与本脚本打包出的规范 HTML 逐字节比较，一致才直接采用；不一致（手改 ui/ 或
+忘记重跑 build:ui）则告警并回退到标准库 gzip -9，绝不静默打包过期页面。仅用 Python 标准库。
+"""
 
 import argparse
 import base64
@@ -7,8 +12,10 @@ import gzip
 import pathlib
 import re
 import sys
+import zlib
 
 MAX_GZIP_BYTES = 64 * 1024
+PRECOMPRESSED_NAME = "index.html.gz"
 
 
 def pack_ui(ui_dir: pathlib.Path) -> bytes:
@@ -39,6 +46,47 @@ def pack_ui(ui_dir: pathlib.Path) -> bytes:
     return html.encode("utf-8")
 
 
+def choose_gzip(raw: bytes, ui_dir: pathlib.Path, use_precompressed: bool) -> tuple[bytes, str]:
+    """返回 (gzip 字节, 来源说明)；预压缩件校验不过时告警并回退标准库 gzip -9。"""
+    fallback = gzip.compress(raw, compresslevel=9, mtime=0)
+    pre_path = ui_dir / PRECOMPRESSED_NAME
+    if not use_precompressed:
+        return fallback, "source=stdlib (precompressed ignored)"
+    if not pre_path.is_file():
+        return fallback, "source=stdlib (no precompressed)"
+    try:
+        pre_gz = pre_path.read_bytes()
+    except OSError as exc:
+        print(f"WARNING: cannot read {pre_path}: {exc}; falling back to stdlib gzip -9", file=sys.stderr)
+        return fallback, "source=stdlib (fallback)"
+    try:
+        # gzip.decompress 对损坏或截断数据抛 OSError/EOFError/zlib.error。
+        inflated = gzip.decompress(pre_gz)
+    except (OSError, EOFError, zlib.error) as exc:
+        print(
+            f"WARNING: {pre_path} is not a valid gzip stream ({exc}); "
+            "falling back to stdlib gzip -9. Re-run `npm run build:ui` in main/web/app.",
+            file=sys.stderr,
+        )
+        return fallback, "source=stdlib (fallback)"
+    if inflated != raw:
+        print(
+            f"WARNING: {pre_path} does not match the packed HTML "
+            f"(precompressed {len(inflated)} B vs packed {len(raw)} B); stale ui/ files? "
+            "Falling back to stdlib gzip -9. Re-run `npm run build:ui` in main/web/app.",
+            file=sys.stderr,
+        )
+        return fallback, "source=stdlib (fallback)"
+    if len(pre_gz) > MAX_GZIP_BYTES:
+        print(
+            f"WARNING: {pre_path} is {len(pre_gz)} B (> {MAX_GZIP_BYTES} B); "
+            "falling back to stdlib gzip -9.",
+            file=sys.stderr,
+        )
+        return fallback, "source=stdlib (fallback)"
+    return pre_gz, "source=precompressed"
+
+
 def main() -> int:
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Pack and gzip web UI.")
@@ -60,6 +108,11 @@ def main() -> int:
         default=None,
         help="Optional output path for unpacked inlined HTML",
     )
+    parser.add_argument(
+        "--no-precompressed",
+        action="store_true",
+        help=f"Ignore {PRECOMPRESSED_NAME} in --ui-dir (used by build-post.mjs to obtain the canonical HTML)",
+    )
     args = parser.parse_args()
 
     try:
@@ -67,11 +120,11 @@ def main() -> int:
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    gz = gzip.compress(raw, compresslevel=9, mtime=0)
+    gz, source = choose_gzip(raw, args.ui_dir, not args.no_precompressed)
 
     print(
         f"raw={len(raw)} B, gzip={len(gz)} B / {MAX_GZIP_BYTES} B "
-        f"({len(gz) * 100.0 / MAX_GZIP_BYTES:.1f}%)"
+        f"({len(gz) * 100.0 / MAX_GZIP_BYTES:.1f}%), {source}"
     )
     if len(gz) > MAX_GZIP_BYTES:
         print(f"ERROR: gzip size {len(gz)} exceeds {MAX_GZIP_BYTES} B", file=sys.stderr)
