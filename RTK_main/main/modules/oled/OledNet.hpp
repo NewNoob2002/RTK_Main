@@ -21,6 +21,15 @@ struct NtripView {
     cellular::NtripError ntripError = cellular::NtripError::kNone;
 };
 
+struct MqttView {
+    static constexpr size_t kServerTextBytes = 71U; // 64 B 主机名 + ':' + 五位端口 + NUL
+    const char *state = nullptr;
+    std::array<char, kServerTextBytes> server{};
+    std::array<char, 24U> lastTx{};
+    std::array<char, 24U> lastRx{};
+    std::array<char, 12U> fenceVer{};
+};
+
 struct NetView {
     cellular::Phase phase = cellular::Phase::kOff;
     cellular::SimStatus sim = cellular::SimStatus::kUnknown;
@@ -35,11 +44,13 @@ struct NetView {
     bool mqttConnected = false;
     std::array<char, cellular::kImeiBytes> imei{};
     std::array<char, cellular::kIccidBytes> maskedIccid{};
-    const std::array<char, cellular::kIpBytes> *ip = nullptr;
-    const NtripView *ntrip = nullptr;
-    uint32_t arrowWaitMs = 0U;
+    // 复用指针对齐前的空隙，使新增 mqtt 指针不扩大 ViewModel。
     bool ntripRx = false;
     bool ntripTx = false;
+    const std::array<char, cellular::kIpBytes> *ip = nullptr;
+    const NtripView *ntrip = nullptr;
+    const MqttView *mqtt = nullptr;
+    uint32_t arrowWaitMs = 0U;
 };
 
 inline constexpr uint8_t kSignalBarCount = 4U;

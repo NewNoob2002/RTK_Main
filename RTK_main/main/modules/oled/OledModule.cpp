@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstdio>
 #include <cinttypes>
 #include <cstring>
@@ -48,6 +49,7 @@ constinit oled::ModalFrame s_modal_frame{};
 constinit oled::AlarmSnapshot s_alarm_snapshot{};
 constinit oled::Marquee s_marquee{};
 constinit oled::NtripView s_ntrip_view{};
+constinit oled::MqttView s_mqtt_view{};
 constinit std::array<char, cellular::kIpBytes> s_cellular_ip{};
 constinit board::Sh1106FlushResult s_last_flush{};
 constinit bool s_force_next_flush = false;
@@ -265,6 +267,83 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
                                         cfg.host.data(), static_cast<unsigned>(cfg.port)));
     }
     view.mount = cfg.mount;
+}
+
+/** @brief 选择 MQTT 会话状态文案。 @param state: 客户端状态。 @param enabled: MQTT 设置。 @retval 静态显示文本。 */
+[[nodiscard]] const char *mqttStateText(mqtt::State state, bool enabled) noexcept
+{
+    switch (state) {
+    case mqtt::State::kOnline:
+        return "ONLINE";
+    case mqtt::State::kConnecting:
+        return "CONNECTING";
+    case mqtt::State::kBackoff:
+        return "BACKOFF";
+    case mqtt::State::kIdle:
+        return enabled ? "IDLE" : "OFF";
+    case mqtt::State::kClosing:
+        return "CLOSING";
+    default:
+        return "OFF";
+    }
+}
+
+/** @brief 格式化服务器地址并返回启用设置。 @param data: 数据中心。 @retval MQTT 是否启用。 @note 仅 OLED 任务，配置快照独占栈帧。 */
+[[nodiscard, gnu::noinline]] bool collectMqttServer(const data::DataCenter &data) noexcept
+{
+    const auto cfg = data.mqttConfig.read();
+    auto &server = s_mqtt_view.server;
+    static_assert(oled::MqttView::kServerTextBytes >= std::tuple_size_v<decltype(cfg.host)> + 7U);
+    const std::string_view host{cfg.host.data(), std::ranges::find(cfg.host, '\0')};
+    server[0] = '\0';
+    if (!host.empty()) {
+        auto *end = std::ranges::copy(host, server.data()).out;
+        *end++ = ':';
+        *std::to_chars(end, server.data() + server.size() - 1U, cfg.port).ptr = '\0';
+    }
+    return cfg.enable;
+}
+
+/** @brief 读取 MQTT 和已发布的围栏版本并格式化到静态视图。 @param app: 应用上下文。 @param enabled: MQTT 设置。 @param[out] net: 显示视图。 @note 仅 OLED 任务或启动阶段首帧。 */
+[[gnu::noinline]] void collectMqttStatus(AppContext &app, bool enabled, oled::NetView &net) noexcept
+{
+    const auto status = app.data.mqttStatus.read();
+    auto &view = s_mqtt_view;
+    view.state = mqttStateText(status.state, enabled);
+    net.mqtt = &view;
+    net.mqttConnected = status.state == mqtt::State::kOnline;
+
+    // 输出缓冲容纳 uint32_t 的十位数字、int32_t 的符号及固定分隔符。
+    view.lastTx[0] = '\0';
+    if (status.pubOk != 0U) {
+        // 在读取状态后取时，覆盖 kNet 在本帧开始之后发布的快照。
+        const uint32_t ageMs = rtos::nowMs() - status.lastPubMs;
+        auto *end = view.lastTx.data() + view.lastTx.size() - 1U;
+        auto *cur = std::to_chars(view.lastTx.data(), end, ageMs / kMsPerSec).ptr;
+        *cur++ = 's';
+        *cur++ = ' ';
+        *cur++ = '(';
+        cur = std::to_chars(cur, end, status.pubOk).ptr;
+        *cur++ = ')';
+        *cur = '\0';
+    }
+
+    auto *rxEnd = view.lastRx.data() + view.lastRx.size() - 1U;
+    auto *rx = std::to_chars(view.lastRx.data(), rxEnd, status.rxMsgs).ptr;
+    if (status.lastError != 0) {
+        *rx++ = ' ';
+        *rx++ = 'E';
+        rx = std::to_chars(rx, rxEnd, status.lastError).ptr;
+    }
+    *rx = '\0';
+
+    view.fenceVer[0] = '\0';
+    if (const auto version = app.fence.publishedSetVersion()) {
+        view.fenceVer[0] = 'v';
+        *std::to_chars(view.fenceVer.data() + 1U, view.fenceVer.data() + view.fenceVer.size() - 1U,
+                       *version)
+             .ptr = '\0';
+    }
 }
 
 #if RTK_GNSS_ENABLED
@@ -540,6 +619,11 @@ void OledModule::collectViewModel(uint32_t nowMs, oled::ViewModel &vm) const noe
 {
     collectBaseViewModel(nowMs, vm);
     collectNetworkView(context_->data, vm);
+    if (vm.net.supported) {
+        // 配置和计数格式化分开返回，两个工作栈帧不重叠。
+        const bool enabled = collectMqttServer(context_->data);
+        collectMqttStatus(*context_, enabled, vm.net);
+    }
 }
 
 /**

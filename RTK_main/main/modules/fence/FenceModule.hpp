@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <optional>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -65,6 +66,9 @@ public:
 
     /** @brief 为 kNet 提供不阻塞的围栏端口。 @retval 生命周期与模块相同的端口。 @note 启动期绑定。 */
     [[nodiscard]] mqtt::FencePort mqttPort() noexcept;
+
+    /** @brief 读取已发布的围栏版本。 @retval 尚无可读版本时为空。 @note 任意任务可调用，临界区内只复制标量，非 ISR。 */
+    [[nodiscard]] std::optional<uint32_t> publishedSetVersion() noexcept;
 
 private:
     struct Request {
@@ -144,6 +148,7 @@ private:
         uint8_t head{};
         uint8_t count{};
         bool online{};
+        bool versionReadable{};
 
         /** @brief 队列尾部添加事件。 @param event: 事件。 @retval 有空闲项。 @note queueMux_ 内调用。 */
         [[nodiscard]] bool push(const mqtt::Event &event) noexcept;

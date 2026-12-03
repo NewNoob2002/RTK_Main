@@ -121,6 +121,16 @@ public:
 
     /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
     struct Runtime {
+        struct FenceDraft {
+            // page=0 重置记录头，后续页逐点覆盖旧坐标。
+            std::array<uint8_t, fence::kRecordBytes> record{};
+            int fd = 0;
+            uint32_t gen = 0U;
+            uint8_t pages = 0U; // 0 表示草稿无效。
+            uint8_t nextPage = 0U;
+            uint8_t slot = 0U;
+        };
+
         std::atomic<bool> powerPauseRequested{false};
         std::atomic<bool> powerPaused{false};
         std::atomic<bool> powerModeQueued{false};
@@ -180,6 +190,7 @@ public:
         web_cfg::StatusSnapshot scratchStatus{};
         web::JsonWriter fenceWriter{};
         std::array<fence::LogEntry, 16> fenceLogEntries{};
+        FenceDraft fenceDraft{};
         uint32_t lastGgaCount = 0U;
         uint32_t lastGgaSampleMs = 0U;
         bool ggaSampleValid = false;
