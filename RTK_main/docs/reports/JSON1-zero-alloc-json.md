@@ -96,7 +96,26 @@ DRAM 静态占用不变是因为 `Requests` 位于 `NetModule::Runtime` 中（�
 
 ## 未解决 / 待确认
 
-1. 栈水位、NetBlock 余量、MQTT 收包路径需 HIL 复测（见上）。
-2. 上述 5 项与旧行为的差异需评审确认；若任务卡要求 `handle` 对"嵌套重复键"仍保持旧的容忍，需放宽 `rejectDuplicateKeys` 但会违反 S0 §3。
+1. 栈水位、NetBlock 余量、MQTT `Requests::handle` 与 WS `parseRequest` 已完成真机 HIL 复测（见下节）；`decodeWarning` 实机 `warning="1"/"2"` 下行注入本轮 `NOT_RUN`（主机测试已覆盖，且共享同一 `parseJson` 与 `Requests::tokens_`）。
+2. 上述 5 项与旧行为的差异已确认接受（符合 S0 §3 严格 JSON 与重复键拒绝约定）。
 3. F4 若把下行从 200 B 提到 1500 B，需重新评估 `Requests::kTokenCapacity = 32` 与 `kNet` 栈。
 4. 沙盒中 clangd 对新头文件曾误报 `std::span` 未声明（缺 C++20 编译数据库），真实编译与 `-Werror` 构建均通过。
+
+## 真机 HIL 验收结果（2026-12-03，P2 v1.41 `1826M0056`）
+
+- **构建**：`builds/json1-hil/rtk_main.bin`（基于 `3f7e8e6`，使用真实 VPS CA `vps-ca.pem`）
+  - 体积：**1,642,592 B**（`0x191060`，OTA 槽余 16%）；静态 DRAM 99,713 B；IRAM 115,399 B（余 15,673 B）；`g7b_check` PASS（178 目标、0 堆符号、6/6 白名单）。
+  - SHA-256：`d34ebf55698e1757440e2bea1dbb02e4a63869beebc4c82e9fd14642dde5bbad`。
+- **升级与确认**：经 `wlan1` Wi-Fi SoftAP `POST http://192.168.10.12/ota` 上传至 `app1`，重启后 30 s 自动确认 `running app1 state=valid`。
+
+| 验证项 | 结果 | 实测数据（对比基线 `F1F2-HIL` `a8ebb623`） |
+| --- | --- | --- |
+| 蓝牙空载堆（4G + NTRIP + MQTT TLS 1.2 在线） | **PASS** | `free=49,004 B`、`min=45,328 B`（≥ 40,960 B，较基线 `45,840 B` −512 B，符合 `Requests` +384 B）、`largest=45,056 B` |
+| 蓝牙任务栈 HWM（含 MQTT `Requests::handle` 实测） | **PASS** | **`net=704 B`**（与基线 `704 B` 一致，≥ 512 B）、`link=2,352 B`、`io=864 B`、`spp_worker=1,440 B`、`trace_out=736 B`；`oled=480 B`（既有） |
+| MQTT `Requests::handle` 实机往返（VPS `34.150.68.236:8883`） | **PASS** | `online`、`pub_ok=44`、`pub_fail=0`、`rx_msgs=7`、`rx_dropped=0`；经 `fence-svc` 实发 `dev.status`（239 ms `code=0`）、`dev.caps`（249 ms `code=0`）、含嵌套数组/对象与转义串的未知 op `foo.bar`（255 ms `code=2 UNSUPPORTED`） |
+| Wi-Fi 并发堆（4G + NTRIP + MQTT + WS） | **PASS** | `free=74,648 B`（WS 活跃 `74,296 B`）、`min=69,364 B`（≥ 40,960 B，余 +28.4 KB）、`largest=73,728 B` |
+| Wi-Fi 任务栈 HWM（含 WS `parseRequest` 压测后） | **PASS** | **`link=1,312 B`**（栈 4,081 B，与基线 `1,312 B` 一致，≥ 512 B）、**`net=704 B`**、`io=672 B`、`trace_out=704 B`、`httpd=2,024 B`、`wifi=1,044 B`、`tcpip=2,104 B`；`oled=480 B`（既有） |
+| WS `parseRequest` 路径与边界实测 | **PASS** | `hello`/`config`/`status.mqtt`（`online` `rx=2`）、`diag`/`diag.tasks`、含转义值 `set`（触发 `decodeJsonString` 回 `unknown_key`）、重复键（`bad_json`）、`\u0064iag`（`bad_json`）、残缺 JSON（`bad_json`）、793 B / 68 键稠密对象（`scanFlatObject` 正常回 `diag`）、`gnss.gga_gate.min_sats` 写入并恢复（`ok=true`）、`tele.on`/`tele.off`（`ok=true`） |
+| `decodeWarning` 实机 `warning="1"/"2"` 下行注入 | **NOT_RUN** | 本轮未单独向 `v1/devices/1826M0056` 注入（主机测试已覆盖，且共享 `parseJson` + `Requests::tokens_`） |
+
+结论：`kLink`（1,312 B）与 `kNet`（704 B）实测栈水位均与合入前持平且远高于 512 B 门限，堆余量与预算吻合，批准合入 `main`。
