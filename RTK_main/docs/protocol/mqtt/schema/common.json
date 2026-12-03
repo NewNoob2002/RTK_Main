@@ -1,0 +1,214 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://rtk.invalid/mqtt/v1/common.json",
+  "$ref": "#/definitions/request",
+  "definitions": {
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "major": {
+      "type": "integer",
+      "const": 1
+    },
+    "utc_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "op_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+    },
+    "slot": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "fence_type": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "flag": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16,
+      "pattern": "^[^\\u0000]+(?![\\s\\S])"
+    },
+    "point": {
+      "type": "object",
+      "required": [
+        "lat",
+        "lon"
+      ],
+      "properties": {
+        "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        }
+      },
+      "additionalProperties": true
+    },
+    "record_b64": {
+      "type": "string",
+      "minLength": 96,
+      "maxLength": 5472,
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])"
+    },
+    "fragment_b64": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 5472,
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])"
+    },
+    "record_view": {
+      "type": "object",
+      "required": [
+        "name",
+        "enable",
+        "led_warn",
+        "beep_warn",
+        "motor_warn",
+        "warn_type",
+        "type",
+        "points"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "enable": {
+          "$ref": "#/definitions/flag"
+        },
+        "led_warn": {
+          "$ref": "#/definitions/flag"
+        },
+        "beep_warn": {
+          "$ref": "#/definitions/flag"
+        },
+        "motor_warn": {
+          "$ref": "#/definitions/flag"
+        },
+        "warn_type": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "type": {
+          "$ref": "#/definitions/fence_type"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/point"
+          },
+          "minItems": 3,
+          "maxItems": 255
+        }
+      },
+      "additionalProperties": true
+    },
+    "source": {
+      "enum": [
+        "bt",
+        "mqtt",
+        "web",
+        "console"
+      ]
+    },
+    "request": {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "op",
+        "args"
+      ],
+      "properties": {
+        "v": {
+          "$ref": "#/definitions/major"
+        },
+        "id": {
+          "$ref": "#/definitions/u32"
+        },
+        "op": {
+          "$ref": "#/definitions/op_name"
+        },
+        "args": {
+          "type": "object"
+        },
+        "ts": {
+          "$ref": "#/definitions/utc_ms"
+        }
+      },
+      "additionalProperties": true
+    },
+    "response": {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "code",
+        "msg",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "$ref": "#/definitions/major"
+        },
+        "id": {
+          "$ref": "#/definitions/u32"
+        },
+        "code": {
+          "$ref": "#/definitions/u32"
+        },
+        "msg": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "error": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    }
+  }
+}

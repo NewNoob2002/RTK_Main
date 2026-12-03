@@ -1,0 +1,391 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://rtk.invalid/mqtt/v1/messages.json",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/fence.changed"
+    },
+    {
+      "$ref": "#/definitions/fence.alarm"
+    },
+    {
+      "$ref": "#/definitions/dev.boot"
+    },
+    {
+      "$ref": "#/definitions/net"
+    }
+  ],
+  "definitions": {
+    "fence.changed": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "evt"
+          ],
+          "properties": {
+            "v": {
+              "$ref": "common.json#/definitions/major"
+            },
+            "evt": {
+              "type": "string",
+              "const": "fence.changed"
+            },
+            "ts": {
+              "$ref": "common.json#/definitions/utc_ms"
+            },
+            "ts_src": {
+              "enum": [
+                "gnss",
+                "server",
+                "browser"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "dependencies": {
+            "ts": [
+              "ts_src"
+            ],
+            "ts_src": [
+              "ts"
+            ]
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "set_ver",
+                "src",
+                "scope",
+                "slot",
+                "ver"
+              ],
+              "properties": {
+                "set_ver": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "src": {
+                  "$ref": "common.json#/definitions/source"
+                },
+                "scope": {
+                  "enum": [
+                    "slot"
+                  ]
+                },
+                "slot": {
+                  "$ref": "common.json#/definitions/slot"
+                },
+                "ver": {
+                  "$ref": "common.json#/definitions/version"
+                }
+              },
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "required": [
+                "set_ver",
+                "src",
+                "scope"
+              ],
+              "properties": {
+                "set_ver": {
+                  "$ref": "common.json#/definitions/version"
+                },
+                "src": {
+                  "enum": [
+                    "mqtt"
+                  ]
+                },
+                "scope": {
+                  "enum": [
+                    "set"
+                  ]
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        }
+      ]
+    },
+    "fence.alarm": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "evt"
+          ],
+          "properties": {
+            "v": {
+              "$ref": "common.json#/definitions/major"
+            },
+            "evt": {
+              "type": "string",
+              "const": "fence.alarm"
+            },
+            "ts": {
+              "$ref": "common.json#/definitions/utc_ms"
+            },
+            "ts_src": {
+              "enum": [
+                "gnss",
+                "server",
+                "browser"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "dependencies": {
+            "ts": [
+              "ts_src"
+            ],
+            "ts_src": [
+              "ts"
+            ]
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "slot",
+            "ver",
+            "type",
+            "state",
+            "alarm",
+            "position"
+          ],
+          "properties": {
+            "slot": {
+              "$ref": "common.json#/definitions/slot"
+            },
+            "ver": {
+              "$ref": "common.json#/definitions/version"
+            },
+            "type": {
+              "$ref": "common.json#/definitions/fence_type"
+            },
+            "state": {
+              "enum": [
+                "enter",
+                "exit"
+              ]
+            },
+            "alarm": {
+              "$ref": "common.json#/definitions/flag"
+            },
+            "position": {
+              "$ref": "common.json#/definitions/point"
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "dev.boot": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "evt"
+          ],
+          "properties": {
+            "v": {
+              "$ref": "common.json#/definitions/major"
+            },
+            "evt": {
+              "type": "string",
+              "const": "dev.boot"
+            },
+            "ts": {
+              "$ref": "common.json#/definitions/utc_ms"
+            },
+            "ts_src": {
+              "enum": [
+                "gnss",
+                "server",
+                "browser"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "dependencies": {
+            "ts": [
+              "ts_src"
+            ],
+            "ts_src": [
+              "ts"
+            ]
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "set_ver",
+            "fw"
+          ],
+          "properties": {
+            "set_ver": {
+              "$ref": "common.json#/definitions/u32"
+            },
+            "fw": {
+              "type": "string",
+              "minLength": 1
+            },
+            "profile_rev": {
+              "$ref": "common.json#/definitions/u32"
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "net": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "evt"
+          ],
+          "properties": {
+            "v": {
+              "$ref": "common.json#/definitions/major"
+            },
+            "evt": {
+              "type": "string",
+              "const": "net"
+            },
+            "ts": {
+              "$ref": "common.json#/definitions/utc_ms"
+            },
+            "ts_src": {
+              "enum": [
+                "gnss",
+                "server",
+                "browser"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "dependencies": {
+            "ts": [
+              "ts_src"
+            ],
+            "ts_src": [
+              "ts"
+            ]
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "since_ms"
+          ],
+          "properties": {
+            "since_ms": {
+              "type": "integer",
+              "minimum": 60000,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "online": {
+      "type": "object",
+      "required": [
+        "online"
+      ],
+      "properties": {
+        "online": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "legacy.telemetry": {
+      "type": "object",
+      "required": [
+        "warn_status",
+        "client_id"
+      ],
+      "properties": {
+        "warn_status": {
+          "enum": [
+            "0",
+            "1",
+            "2"
+          ]
+        },
+        "client_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gga": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]+(?![\\s\\S])"
+        },
+        "fence_set_ver": {
+          "$ref": "common.json#/definitions/u32"
+        },
+        "profile_rev": {
+          "$ref": "common.json#/definitions/u32"
+        },
+        "net_rtk": {
+          "$ref": "common.json#/definitions/flag"
+        }
+      },
+      "additionalProperties": true
+    },
+    "legacy.warning": {
+      "type": "object",
+      "required": [
+        "params"
+      ],
+      "properties": {
+        "params": {
+          "type": "object",
+          "required": [
+            "warning",
+            "warning_precision"
+          ],
+          "properties": {
+            "warning": {
+              "enum": [
+                "1",
+                "2"
+              ]
+            },
+            "warning_precision": {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?(?![\\s\\S])"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
