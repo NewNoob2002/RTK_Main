@@ -68,9 +68,9 @@ export function networkPage(ctx: PageContext): ShellPage {
     mqttInfo.values[3]!.appendChild(mqttWarnBadge.el);
     const mqtt = buildDraftForm(ctx, host, [
         ["mqtt.enable", t(lang, "mqttOn"), "switch"],
+        ["mqtt.tls", "TLS 1.2", "switch"],
         ["mqtt.host", t(lang, "mqttHost"), "text"],
         ["mqtt.port", t(lang, "ntripP"), "number"],
-        ["mqtt.tls", "TLS 1.2", "switch"],
         ["mqtt.pass", t(lang, "netPwd"), "password"],
         ["mqtt.interval", t(lang, "mqttEvery"), "number"],
     ], { enableLastKey: "mqtt.enable" });

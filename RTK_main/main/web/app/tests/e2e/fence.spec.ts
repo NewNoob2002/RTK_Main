@@ -26,6 +26,7 @@ test.describe("F3b fence page", () => {
         await expect.poll(() => sent.some((m) => /"name":"time.sync".*"epoch_ms":\d{13}/.test(m))).toBe(true);
         await expect(page.locator(".toast")).toHaveCount(0);
         await expect(row(page, 0)).toContainText("Field-A");
+        await expect(row(page, 0)).toContainText("#0 · Sound+LED");
         await expect(row(page, 3)).toContainText("Gate");
         await expect(row(page, 7)).toContainText("工地B");
         await expect(row(page, 1)).toContainText("Slot is empty");
@@ -41,6 +42,68 @@ test.describe("F3b fence page", () => {
         // 小屏仍无横向溢出
         await page.setViewportSize({ width: 360, height: 640 });
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    });
+
+    test("creates a fence and replaces its live polygon using sequential point pages", async ({ page, scenarioOrigin }) => {
+        const writes: Record<string, number | string>[] = [];
+        page.on("websocket", (ws) => ws.on("framesent", ({ payload }) => {
+            if (typeof payload !== "string") return;
+            const req = JSON.parse(payload) as { name?: string; args: Record<string, number | string> };
+            if (req.name === "fence.put") writes.push(req.args);
+        }));
+        await openFence(page, scenarioOrigin);
+        await row(page, 1).getByRole("button", { name: "New fence" }).click();
+        const ed = page.locator("[data-card=fx-ed]");
+        const svg = page.locator("svg.fx-svg");
+        const save = ed.getByRole("button", { name: "Save" });
+        await expect(ed.getByRole("button", { name: "Delete", exact: true })).toBeHidden();
+        await ed.getByLabel("Name").fill("New zone");
+        await ed.getByLabel("Latitude 1", { exact: true }).fill("39.9");
+        await ed.getByLabel("Longitude 1", { exact: true }).fill("116.4");
+        await ed.getByLabel("Latitude 2", { exact: true }).fill("39.91");
+        await ed.getByLabel("Longitude 2", { exact: true }).fill("116.4");
+        await ed.getByRole("button", { name: "Remove vertex 3" }).click();
+        await save.click();
+        await expect(ed).toContainText("Enter 3–40 vertices.");
+        await ed.getByRole("button", { name: "Add vertex" }).click();
+        await ed.getByLabel("Latitude 3", { exact: true }).fill("39.90000001");
+        const lon = ed.getByLabel("Longitude 3", { exact: true });
+        await lon.fill("116.4");
+        await save.click();
+        await expect(ed).toContainText("Remove the repeated last vertex.");
+        expect(writes).toHaveLength(0);
+        await lon.fill("116.42");
+        await expect(svg.locator("polygon")).toHaveCount(1);
+        await save.click();
+        await expect(row(page, 1)).toContainText("New zone");
+        expect(writes).toEqual([{
+            slot: 1, page: 0, pages: 1, name: "New zone", en: 0, warn: 1, type: 0, led: 0, beep: 0, motor: 0,
+            pts: "399000000,1164000000;399100000,1164000000;399000000,1164200000",
+        }]);
+
+        await ed.getByText("Paste coordinates", { exact: true }).click();
+        const paste = ed.getByRole("textbox", { name: "Paste coordinates" });
+        await paste.fill("39,116\nnot a point\n40,117");
+        await ed.getByRole("button", { name: "Replace vertices" }).click();
+        await expect(ed).toContainText("Enter 3–40 valid latitude,longitude pairs");
+        await expect(svg.locator("circle")).toHaveCount(3);
+        const coords = Array.from({ length: 33 }, (_, i) => "39." + String(900 + i) + ",116.4");
+        await paste.fill(coords.join("\n"));
+        await ed.getByRole("button", { name: "Replace vertices" }).click();
+        await expect(svg.locator("circle")).toHaveCount(33);
+        const last = ed.getByLabel("Longitude 33", { exact: true });
+        const before = await svg.locator("polygon").getAttribute("points");
+        await last.fill("116.42");
+        await expect(svg.locator("polygon")).not.toHaveAttribute("points", before!);
+        await save.click();
+        await expect(row(page, 1)).toContainText("33");
+        const pages = writes.slice(1);
+        expect(pages.map((p) => [p.page, p.pages, String(p.pts).split(";").length])).toEqual([[0, 3, 16], [1, 3, 16], [2, 3, 1]]);
+        expect(pages[0]).toMatchObject({ name: "New zone", warn: 1, type: 0 });
+        expect(pages[2]).toEqual({ slot: 1, page: 2, pages: 3, pts: "399320000,1164200000" });
+        await row(page, 1).getByRole("button", { name: "Open" }).click();
+        await expect(last).toHaveValue("116.4200000");
+        await expect(svg.locator("circle")).toHaveCount(33);
     });
 
     test("edits a slot, shows dup_name inline, then deletes only after confirmation", async ({ page, scenarioOrigin }) => {
@@ -77,7 +140,7 @@ test.describe("F3b fence page", () => {
     test("edits the alarm profile per type and lists the newest log rows first", async ({ page, scenarioOrigin }) => {
         await openFence(page, scenarioOrigin);
         const pro = page.locator("[data-card=fx-pr]");
-        await pro.getByLabel("Type").selectOption("4");
+        await pro.getByLabel("Type").selectOption("3");
         await pro.getByLabel("Mode").selectOption("3");
         await pro.getByLabel("Blink", { exact: true }).selectOption("custom");
         const ms = pro.getByLabel("Blink period (ms)");
@@ -91,9 +154,12 @@ test.describe("F3b fence page", () => {
         await pro.getByRole("button", { name: "Save" }).click();
         await expect(page.locator(".toast").last()).toContainText("Saved");
         await expect(pro).toContainText("4"); // 修订版从 3 到 4
+        await expect(row(page, 3)).toContainText("#3 · Light only");
+        await row(page, 3).getByRole("button", { name: "Open" }).click();
+        await expect(page.locator("[data-card=fx-ed] option:checked").filter({ hasText: "#3 · Light only" })).toHaveCount(1);
         // 切到别的类型再切回，设备值被带回表单
         await pro.getByLabel("Type").selectOption("2");
-        await pro.getByLabel("Type").selectOption("4");
+        await pro.getByLabel("Type").selectOption("3");
         await expect(pro.getByLabel("Mode")).toHaveValue("3");
         await expect(pro.getByLabel("Blink period (ms)")).toHaveValue("800");
         const log = page.locator("[data-card=fx-lg] tbody tr");

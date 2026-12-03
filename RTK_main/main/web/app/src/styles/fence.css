@@ -1,8 +1,55 @@
 .fx-svg{width:100%;max-width:420px;height:auto;background:var(--c-surface);border:1px solid var(--c-border);border-radius:8px}
 .fx-poly{fill:var(--c-primary);fill-opacity:.15;stroke:var(--c-primary);stroke-width:2;stroke-linejoin:round}
+.fx-line{fill:none;stroke:var(--c-primary);stroke-width:2;stroke-linejoin:round}
 .fx-v{fill:var(--c-primary)}
 .fx-n{fill:var(--c-text-muted);font-size:9px}
 .fx-bar{stroke:var(--c-text);stroke-width:2;fill:none}
 .fx-o span,.fx-sw>*{margin-right:var(--s-3)}
 [data-alarm="1"]{color:var(--c-warn)}
 [data-alarm="2"]{color:var(--c-danger)}
+
+.readouts.fx-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-gap: var(--s-2); gap: var(--s-2);
+    max-width: 520px;
+    padding: var(--s-3) var(--s-4) 0;
+}
+.fx-summary.readouts > div {
+    display: block;
+    padding: var(--s-2);
+    border: 0;
+    background: var(--c-surface-2);
+    border-radius: var(--radius-control);
+}
+.fx-summary.readouts dt { white-space: normal; }
+.fx-summary.readouts dd { text-align: left; font-weight: 650; }
+.fx-type-help { margin: 0 var(--s-4); }
+.fx-editor { min-width: 0; margin: 0; padding: 0; border: 0; }
+.fx-selection { scroll-margin-top: calc(var(--header-height) + var(--s-4)); }
+.fx-coords { grid-gap: var(--s-2); gap: var(--s-2); }
+.fx-coordinate-title { display: flex; align-items: baseline; justify-content: space-between; }
+.fx-point-count { margin-left: var(--s-2); white-space: nowrap; }
+.fx-vertices { max-height: 18rem; overflow: auto; padding: var(--s-1); }
+.fx-vertex {
+    display: grid;
+    grid-template-columns: 2ch minmax(0, 1fr) minmax(0, 1fr) var(--target-phone);
+    grid-gap: var(--s-1); gap: var(--s-1);
+    align-items: center;
+}
+.fx-columns { position: -webkit-sticky; position: sticky; top: 0; background: var(--c-surface); }
+.fx-vertex + .fx-vertex { margin-top: var(--s-2); }
+.fx-vertex input {
+    width: 100%;
+    padding: 0 var(--s-1);
+    font-size: var(--text-caption);
+    font-variant-numeric: var(--font-numbers);
+}
+.fx-coords .button { justify-self: start; }
+.fx-coords .button:disabled { opacity: var(--control-opacity); }
+.fx-coords details > div { margin-top: var(--s-2); }
+.fx-paste { padding: var(--s-2); resize: vertical; }
+
+@media (min-width: 1024px) {
+    [data-card="fx-pv"] { position: -webkit-sticky; position: sticky; top: calc(var(--header-height) + var(--s-4)); }
+}
