@@ -90,6 +90,15 @@ TABLE_SCENARIOS = {
     "table-timeout": "源表命令无应答。",
     "table-error": "源表失败，依次返回 failed、busy。",
 }
+FENCE_SCENARIOS = {
+    "fence": "围栏：10 槽、40 点示例围栏、16 类报警档案与改动记录，支持 §10 全部命令。",
+    "fence-ext": "同 fence；POST /mock/fence-ext 模拟 MQTT 外部修改槽 0（用于冲突提醒）。",
+}
+FENCE_CMDS = {"time.sync", "fence.list", "fence.get", "fence.patch", "fence.del", "fence.log",
+              "alarm.profile.get", "alarm.profile.set"}
+FENCE_CAPS = {"slots": 10, "max_points": 40, "types": 16, "sounds": 1}
+FENCE_EPOCH_MIN = 1704067200000
+FENCE_EPOCH_MAX = 3471292800000
 SCENARIOS = {
     "normal": "沿用默认模拟行为。",
     "none": "GNSS 无定位，遥测发送空卫星表与无定位解。",
@@ -123,6 +132,7 @@ SCENARIOS = {
     "ota-info-fail": "固件信息端点返回 500 flash。",
     "factory-locked": "解锁一律返回 bad_value。",
     "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
+    **FENCE_SCENARIOS,
 }
 CELLULAR_SCENARIOS = {
     "caps-change", "cell-offline", "cell-pending", "ntrip-fail", "corr-none",
@@ -298,6 +308,160 @@ class MockState:
         self.mqtt_pub_fail = 3 if scenario == "mqtt-backoff" else 0
         self.mqtt_rx = 2 if scenario == "mqtt-warn" else 1 if scenario == "mqtt-online" else 0
         self.mqtt_last_s: int | None = None
+        self.fence_on = scenario in FENCE_SCENARIOS
+        if self.fence_on:
+            self.init_fence()
+
+    # ---- 电子围栏（ws-protocol §10）：内存模型，调用方持锁 ----
+    def init_fence(self) -> None:
+        """建立 3 个已用槽（含 40 点围栏）、默认报警档案与启动期改动记录。"""
+        # 近似椭圆并带 3 瓣起伏，便于肉眼核对缩放与顶点序号。
+        ring = [(399000000 + round(8000 * (1 + 0.15 * math.cos(3 * math.tau * i / 40)) * math.sin(math.tau * i / 40)),
+                 1164000000 + round(12000 * (1 + 0.15 * math.cos(3 * math.tau * i / 40)) * math.cos(math.tau * i / 40)))
+                for i in range(40)]
+        self.fence_slots: list[dict | None] = [None] * 10
+        self.fence_vers = [0] * 10
+        self.fence_slots[0] = {"name": "Field-A", "en": 1, "led": 1, "beep": 1, "motor": 0,
+                               "warn": 2, "type": 0, "src": "mqtt", "pts": ring}
+        self.fence_slots[3] = {"name": "Gate", "en": 1, "led": 1, "beep": 0, "motor": 1, "warn": 1,
+                               "type": 3, "src": "web", "pts": [(399100000, 1164100000), (399100000, 1164110000),
+                                                                  (399110000, 1164110000), (399110000, 1164100000)]}
+        self.fence_slots[7] = {"name": "\u5de5\u5730\u0042", "en": 0, "led": 0, "beep": 1, "motor": 0,
+                               "warn": 2, "type": 15, "src": "boot", "pts": [
+                                   (399200000, 1164200000), (399200000, 1164230000), (399220000, 1164250000),
+                                   (399240000, 1164230000), (399240000, 1164200000)]}
+        self.fence_vers[0], self.fence_vers[3], self.fence_vers[7] = 3, 1, 2
+        self.fence_set_ver = 6
+        self.fence_rev = 3
+        self.fence_profile = [[1, 0, -1, 0] for _ in range(16)]
+        self.fence_time: int | None = None
+        self.fence_log: list[list] = [
+            [1200, "uptime", "boot", "put", 0, 1, 0], [1210, "uptime", "mqtt", "patch", 0, 3, 0],
+            [1500, "uptime", "web", "put", 3, 1, 0],
+        ]
+
+    def fence_status(self) -> dict:
+        """生成 status.fence；报警槽取首个启用槽，仅用于演示报警条。"""
+        slot = next((i for i, f in enumerate(self.fence_slots) if f and f["en"]), -1)
+        return {"set_ver": self.fence_set_ver, "profile_rev": self.fence_rev,
+                "alarm": 1 if slot >= 0 else 0, "slot": slot}
+
+    def fence_note(self, src: str, op: str, slot: int, ver: int, code: int) -> None:
+        """追加一条改动记录；校时后用 unix 秒，否则用 uptime 毫秒。最多保留 16 条。"""
+        if self.fence_time is None:
+            stamp: list = [int((time.monotonic() - self.start_time) * 1000), "uptime"]
+        else:
+            stamp = [int(time.time()), "browser"]
+        self.fence_log.append([*stamp, src, op, slot, ver, code])
+        del self.fence_log[:-16]
+
+    def fence_ext_change(self) -> None:
+        """模拟 MQTT 修改槽 0：改名、版本与 set_ver 递增并写入记录。"""
+        with self.lock:
+            slot = self.fence_slots[0]
+            if slot is None:
+                return
+            slot["name"], slot["src"] = "MQTT-Edit", "mqtt"
+            self.fence_vers[0] += 1
+            self.fence_set_ver += 1
+            self.fence_note("mqtt", "patch", 0, self.fence_vers[0], 0)
+
+    def fence_cmd(self, rid: int, name: str, args: object) -> dict:
+        """处理 §10 的 8 条命令，返回应答帧。调用方持锁。"""
+        a: dict = args if isinstance(args, dict) else {}
+        err = lambda e: {"t": "ack", "id": rid, "ok": False, "err": e}  # noqa: E731
+        ok = lambda **kw: {"t": "ack", "id": rid, "ok": True, **kw}  # noqa: E731
+        def num(key: str, lo: int, hi: int) -> int | None:
+            v = a.get(key)
+            return v if isinstance(v, int) and lo <= v <= hi else None
+        if name == "time.sync":
+            v = num("epoch_ms", FENCE_EPOCH_MIN, FENCE_EPOCH_MAX - 1)
+            if v is None:
+                return err("bad_value")
+            self.fence_time = v
+            return ok(ts_src="browser")
+        if name == "fence.log":
+            return {"t": "fence.log", "id": rid, "items": self.fence_log[-16:]}
+        if name == "alarm.profile.get":
+            return {"t": "alarm.profile", "id": rid, "rev": self.fence_rev, "items": self.fence_profile}
+        if name == "alarm.profile.set":
+            vals = (num("type", 0, 15), num("mode", 0, 3), num("sound", 0, FENCE_CAPS["sounds"] - 1),
+                    num("blink_ms", -1, 2000), num("motor", 0, 1))
+            if any(v is None for v in vals) or 0 < vals[3] < 100:
+                return err("bad_value")
+            self.fence_profile[vals[0]] = list(vals[1:])
+            self.fence_rev += 1
+            self.fence_note("web", "profile", 255, self.fence_rev, 0)
+            return ok(rev=self.fence_rev)
+        if name == "fence.list":
+            page = num("page", 0, 1)
+            if page is None:
+                return err("bad_value")
+            items = []
+            for i in range(page * 5, page * 5 + 5):
+                f = self.fence_slots[i]
+                if f is None:
+                    items.append({"slot": i, "ver": self.fence_vers[i], "n": 0, "src": "boot"})
+                else:
+                    items.append({"slot": i, "ver": self.fence_vers[i], "name": f["name"], "en": f["en"],
+                                  "led": f["led"], "beep": f["beep"], "motor": f["motor"], "warn": f["warn"],
+                                  "type": f["type"], "n": len(f["pts"]), "src": f["src"]})
+            return {"t": "fence.list", "id": rid, "set_ver": self.fence_set_ver, "page": page, "pages": 2,
+                    "items": items}
+        slot_no = num("slot", 0, 9)
+        if slot_no is None:
+            return err("bad_value")
+        f = self.fence_slots[slot_no]
+        if f is None:
+            return err("not_found")
+        if name == "fence.get":
+            pages = (len(f["pts"]) + 15) // 16
+            page = num("page", 0, pages - 1)
+            if page is None:
+                return err("bad_value")
+            return {"t": "fence.get", "id": rid, "slot": slot_no, "ver": self.fence_vers[slot_no], "page": page,
+                    "pages": pages, "pts": [list(p) for p in f["pts"][page * 16:page * 16 + 16]]}
+        if name == "fence.del":
+            self.fence_slots[slot_no] = None
+            self.fence_vers[slot_no] += 1
+            self.fence_set_ver += 1
+            self.fence_note("web", "del", slot_no, self.fence_vers[slot_no], 0)
+            return ok(ver=self.fence_vers[slot_no], set_ver=self.fence_set_ver)
+        if name == "fence.patch":
+            changes: dict[str, object] = {}
+            for key in ("en", "led", "beep", "motor"):
+                if key in a:
+                    v = num(key, 0, 1)
+                    if v is None:
+                        return err("bad_value")
+                    changes[key] = v
+            if "warn" in a:
+                v = num("warn", 1, 2)
+                if v is None:
+                    return err("bad_value")
+                changes["warn"] = v
+            if "type" in a:
+                v = num("type", 0, FENCE_CAPS["types"] - 1)
+                if v is None:
+                    return err("bad_value")
+                changes["type"] = v
+            if "name" in a:
+                text = a["name"]
+                if not isinstance(text, str) or not 1 <= len(text.encode("utf-8")) <= 16:
+                    return err("bad_value")
+                if any(g and i != slot_no and g["name"] == text for i, g in enumerate(self.fence_slots)):
+                    self.fence_note("web", "reject", slot_no, self.fence_vers[slot_no], 33)
+                    return err("dup_name")
+                changes["name"] = text
+            if not changes:
+                return err("bad_value")
+            f.update(changes)
+            f["src"] = "web"
+            self.fence_vers[slot_no] += 1
+            self.fence_set_ver += 1
+            self.fence_note("web", "patch", slot_no, self.fence_vers[slot_no], 0)
+            return ok(ver=self.fence_vers[slot_no], set_ver=self.fence_set_ver)
+        return err("unsupported")
 
     def caps(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -309,6 +473,8 @@ class MockState:
         }
         if self.scenario in TELEMETRY_SCENARIOS:
             result["tele"] = ["sats", "pos"]
+        if self.fence_on:
+            result["fence"] = dict(FENCE_CAPS)
         if self.gnss_none:
             return result
         result.update({
@@ -583,6 +749,16 @@ def _is_v1_req_value(v: object) -> bool:
     return isinstance(v, (str, bool)) or isinstance(v, int) and -(2**31) <= v < 2**31
 
 
+def _is_arg_value(v: object) -> bool:
+    """判断 cmd.args 内的标量；epoch_ms 超出 32 位，故放宽到 JSON 安全整数。"""
+    return isinstance(v, str) or (isinstance(v, int) and not isinstance(v, bool) and abs(v) <= 2**53)
+
+
+def _is_args(v: object) -> bool:
+    """cmd.args 必须是标量字典，键名受同一字符集约束。"""
+    return isinstance(v, dict) and all(re.fullmatch(r"[a-z0-9._]+", k) and _is_arg_value(x) for k, x in v.items())
+
+
 def ws_send_close(sock: socket.socket, lock: threading.Lock, code: int) -> None:
     with lock:
         ws_write_frame(sock, 0x8, struct.pack("!H", code), mask=False)
@@ -748,6 +924,12 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/mock/fence-ext" and self.state.scenario == "fence-ext":
+            self.state.fence_ext_change()
+            self.send_response(204, "No Content")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if path not in ("/ota", "/ota/rollback") or self.state.no_ota:
             self.send_response(404, "Not Found")
             self.send_header("Content-Length", "0")
@@ -1229,6 +1411,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 send_mqtt = critical or (now - self.last_mqtt_at >= 5.0)
             if send_mqtt:
                 msg["mqtt"] = mqtt
+        if self.state.fence_on:
+            with self.state.lock:
+                msg["fence"] = self.state.fence_status()
         ws_write_frame(sock, 0x1, ws_json_payload(msg))
         self.last_corr = corr
         if send_mqtt:
@@ -1254,7 +1439,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             return unlocked, False
 
         if not isinstance(req, dict) or not all(
-            re.fullmatch(r"[a-z0-9._]+", k) and (k == "id" or _is_v1_req_value(v))
+            re.fullmatch(r"[a-z0-9._]+", k) and (k == "id" or _is_v1_req_value(v) or (k == "args" and _is_args(v)))
             for k, v in req.items()
         ):
             ws_send_json(
@@ -1303,6 +1488,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "busy"}
                 elif self.state.force_err is not None:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": self.state.force_err}
+                elif self.state.fence_on and name in FENCE_CMDS:
+                    ack_msg = self.state.fence_cmd(rid, name, req.get("args"))
                 elif name in ("tele.on", "tele.off") and self.state.scenario in TELEMETRY_SCENARIOS:
                     ack_msg = {"t": "ack", "id": rid, "ok": True}
                 elif name == "gnss.catalog":
@@ -1925,6 +2112,38 @@ def check_scenario(
                 check_telemetry(client, port, scenario)
             elif scenario != "nofix":
                 assert client.recv_until("status")["gnss"]["hacc_mm"] == gnss["hacc_mm"]
+        elif scenario in FENCE_SCENARIOS:
+            assert hello["caps"]["fence"] == FENCE_CAPS, hello["caps"]
+            assert status["fence"] == {"set_ver": 6, "profile_rev": 3, "alarm": 1, "slot": 0}, status
+            fcmd = {"t": "cmd", "id": 1, "name": "time.sync", "args": {"epoch_ms": 1_800_000_000_000}}
+            client.send_json(fcmd)
+            expect_ack(1, ts_src="browser")
+            client.send_json({"t": "cmd", "id": 2, "name": "time.sync", "args": {"epoch_ms": 1}})
+            expect_ack(2, "bad_value")
+            client.send_json({"t": "cmd", "id": 3, "name": "fence.list", "args": {"page": 0}})
+            page0 = client.recv_until("fence.list")
+            assert page0["id"] == 3 and page0["pages"] == 2 and [i["slot"] for i in page0["items"]] == [0, 1, 2, 3, 4], page0
+            client.send_json({"t": "cmd", "id": 4, "name": "fence.get", "args": {"slot": 3, "page": 0}})
+            got = client.recv_until("fence.get")
+            assert got["id"] == 4 and got["slot"] == 3 and len(got["pts"]) == 4, got
+            client.send_json({"t": "cmd", "id": 5, "name": "fence.patch", "args": {"slot": 3, "name": "Field-A"}})
+            expect_ack(5, "dup_name")
+            client.send_json({"t": "cmd", "id": 6, "name": "fence.patch", "args": {"slot": 3, "name": "Gate-2", "type": 5}})
+            expect_ack(6, ver=2, set_ver=7)
+            client.send_json({"t": "cmd", "id": 7, "name": "fence.del", "args": {"slot": 3}})
+            expect_ack(7, ver=3, set_ver=8)
+            client.send_json({"t": "cmd", "id": 8, "name": "fence.del", "args": {"slot": 3}})
+            expect_ack(8, "not_found")
+            client.send_json({"t": "cmd", "id": 9, "name": "alarm.profile.set", "args": {"type": 2, "mode": 2, "sound": 0, "blink_ms": 300, "motor": 1}})
+            expect_ack(9, rev=4)
+            client.send_json({"t": "cmd", "id": 10, "name": "alarm.profile.get"})
+            prof = client.recv_until("alarm.profile")
+            assert prof["rev"] == 4 and prof["items"][2] == [2, 0, 300, 1] and len(prof["items"]) == 16, prof
+            client.send_json({"t": "cmd", "id": 11, "name": "fence.log"})
+            log = client.recv_until("fence.log")
+            assert log["id"] == 11 and 1 <= len(log["items"]) <= 16, log
+            code, _, _ = http_request("POST", "/mock/fence-ext", b"")
+            assert code == (204 if scenario == "fence-ext" else 404), (scenario, code)
         elif scenario == "gnss-fail":
             assert status["gnss"] == {"state": "failed"}
         elif scenario == "limited":

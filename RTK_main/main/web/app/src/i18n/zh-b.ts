@@ -13,6 +13,8 @@ export const zhB = {
     cfgPass: "已设置密码",
     cfgBad: "取值超范围。",
     cfg_bad_json: "格式错误",
+    cfg_not_found: "该槽为空",
+    cfg_dup_name: "名称已被占用",
     cfg_too_long: "单帧超长",
     cfg_unknown_key: "未知设置",
     cfg_bad_value: "取值无效",

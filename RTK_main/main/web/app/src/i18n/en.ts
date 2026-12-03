@@ -1,6 +1,7 @@
 // 英文词典定义界面文案键。
 import { enA } from "./en-a";
 import { enB } from "./en-b";
+import { enFence } from "./en-fence";
 import { enTelemetry } from "./en-telemetry";
 export const en = {
     title: "SingularXYZ RTK",
@@ -110,6 +111,7 @@ export const en = {
     ...enA,
     ...enB,
     ...enTelemetry,
+    ...enFence,
 } as const;
 export type MessageKey = keyof typeof en;
 

@@ -56,13 +56,14 @@ if (process.argv[2] === "--copy-ui") {
     copyFileSync(join(ui, "logo.png"), join(dist, "logo.png"));
     const relativeDist = checking ? "builds/web-dist-check" : "builds/web-dist";
     // 由 pack.py 生成规范内联 HTML（HTML 内联逻辑只在 Python 实现一份）；
-    // --no-precompressed 避免读取上一次构建遗留的 index.html.gz。
+    // --no-precompressed 避免读取上一次构建遗留的 index.html.gz；--no-size-check 只放过这份临时 stdlib gzip，
+    // 真正交付的 zopfli gzip 仍在下面按 maxGzipBytes 硬上限检查。
     const scratch = mkdtempSync(join(tmpdir(), "rtk-web-pack-"));
     let raw;
     try {
         const rawPath = join(scratch, "index.raw.html");
         const result = spawnSync("python3", ["tools/web_mock/pack.py", "--ui-dir", relativeDist,
-            "--out", join(scratch, "stdlib.html.gz"), "--out-html", rawPath, "--no-precompressed"],
+            "--out", join(scratch, "stdlib.html.gz"), "--out-html", rawPath, "--no-precompressed", "--no-size-check"],
         { cwd: repoRoot, stdio: "inherit" });
         if (result.error) throw result.error;
         if (result.status !== 0) throw new Error("pack.py failed with status " + result.status);
@@ -74,7 +75,7 @@ if (process.argv[2] === "--copy-ui") {
     const gz = Buffer.from(await gzipAsync(raw, zopfliOptions));
     if (!gunzipSync(gz).equals(raw)) throw new Error("zopfli gzip does not round-trip to the packed HTML");
     // P4 起阶段门禁改为 ADR-0017 §8 硬上限；49,152 B 目标由各阶段报告按增量验收
-    if (gz.length > maxGzipBytes) throw new Error("Page exceeds the ADR-0017 hard cap of 65,536 B gzip");
+    if (gz.length > maxGzipBytes) throw new Error("Page exceeds the ADR-0017 hard cap of 65,536 B gzip (" + gz.length + " B)");
     writeFileSync(join(dist, "index.html.gz"), gz);
     console.log("zopfli: raw=" + raw.length + " B, gzip=" + gz.length + " B / " + maxGzipBytes + " B");
 }

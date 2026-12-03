@@ -17,6 +17,8 @@ export const enB = {
     cfg_locked: "Locked",
     cfg_busy: "Busy",
     cfg_failed: "Rejected",
+    cfg_not_found: "Slot is empty",
+    cfg_dup_name: "Name already in use",
     cfg_timeout: "Timed out",
     cfg_disconnected: "Disconnected",
     cfg_queue_full: "Queue full",
