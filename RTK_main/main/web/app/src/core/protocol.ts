@@ -11,12 +11,13 @@ export type CapDomain =
     | readonly (number | string)[]
     | Readonly<{ min: number; max: number }>
     | Readonly<{ maxLen: number }>
+    | Readonly<{ slots: number; max_points: number; types: number; sounds: number }>
     | boolean;
 export type Caps = Readonly<Record<string, CapDomain>>;
 
 export type Request =
     | { readonly t: "set"; readonly key: string; readonly value: string }
-    | { readonly t: "cmd"; readonly name: string }
+    | { readonly t: "cmd"; readonly name: string; readonly args?: Readonly<Record<string, number | string>> }
     | { readonly t: "unlock"; readonly token: string };
 
 export interface Hello {
@@ -44,6 +45,7 @@ export interface StatusGroups {
         readonly rx?: Readonly<Partial<Record<"ntrip" | "phone", number>>>;
         readonly drop?: number;
     };
+    readonly fence?: Readonly<Partial<Record<"set_ver" | "profile_rev" | "alarm" | "slot", number>>>;
     readonly mqtt?: {
         readonly state?: string;
         readonly err?: number;
@@ -84,11 +86,29 @@ export type Pos = Readonly<{ t: "pos"; fix: FixType }> &
 type Counts = Readonly<Record<string, number>>;
 export type Reply =
     | { readonly t: "ack"; readonly id: number; readonly ok: boolean; readonly err?: string;
-        readonly mounts?: readonly string[]; readonly catalog?: Catalog }
+        readonly mounts?: readonly string[]; readonly catalog?: Catalog;
+        readonly ver?: number; readonly set_ver?: number; readonly rev?: number; readonly ts_src?: string }
     | { readonly t: "diag"; readonly id: number; readonly heap_8bit?: Counts; readonly heap_internal?: Counts;
         readonly arena?: Readonly<Record<string, number | Counts>>; readonly truncated?: boolean }
+    | FenceReply
     | { readonly t: "diag.tasks"; readonly id: number; readonly task_count?: number;
         readonly tasks?: Readonly<Record<string, Counts>> };
+/** 围栏槽位摘要；空槽只有 slot/ver/n/src。 */
+export interface FenceItem {
+    readonly slot: number; readonly ver: number; readonly n: number; readonly src: string;
+    readonly name?: string; readonly en?: number; readonly led?: number; readonly beep?: number;
+    readonly motor?: number; readonly warn?: number; readonly type?: number;
+}
+export type FenceLogRow = readonly [t: number, tsSrc: string, src: string, op: string,
+    slot: number, ver: number, code: number];
+export type AlarmRow = readonly [mode: number, sound: number, blinkMs: number, motor: number];
+export type FenceReply =
+    | { readonly t: "fence.list"; readonly id: number; readonly set_ver: number; readonly page: number;
+        readonly pages: number; readonly items: readonly FenceItem[] }
+    | { readonly t: "fence.get"; readonly id: number; readonly slot: number; readonly ver: number;
+        readonly page: number; readonly pages: number; readonly pts: readonly (readonly [number, number])[] }
+    | { readonly t: "fence.log"; readonly id: number; readonly items: readonly FenceLogRow[] }
+    | { readonly t: "alarm.profile"; readonly id: number; readonly rev: number; readonly items: readonly AlarmRow[] };
 export type Frame = Hello | Reply | Sats | Pos
     | { readonly t: "caps"; readonly cellular: boolean; readonly caps: Caps }
     | { readonly t: "config"; readonly values: Values }
@@ -278,6 +298,11 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         if (list) return list.map((entry) => intValue(entry) ?? stringValue(entry)).filter((entry) => entry !== undefined);
         const object = objectValue(value);
         if (!object) return undefined;
+        const fence = [object.slots, object.max_points, object.types, object.sounds].map(intValue);
+        if (fence.every((entry) => entry !== undefined)) {
+            const [slots, max_points, types, sounds] = fence as number[];
+            return { slots: slots!, max_points: max_points!, types: types!, sounds: sounds! };
+        }
         const maxLen = intValue(object.maxLen);
         const min = intValue(object.min);
         const max = intValue(object.max);
@@ -331,7 +356,12 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         const cellular = objectValue(object.cellular);
         const corr = objectValue(object.corr);
         const mqtt = objectValue(object.mqtt);
+        const fence = objectValue(object.fence);
         return {
+            ...(fence && { fence: fields(fence, {
+                set_ver: uintValue, profile_rev: uintValue, alarm: (value) => bounded(value, 2),
+                slot: (value) => { const n = intValue(value); return n !== undefined && n >= -1 && n <= 9 ? n : undefined; },
+            }) }),
             ...(dev && { dev: fields(dev, {
                 uptime_s: intValue, heap_free: intValue, heap_min: intValue, heap_largest: intValue,
                 heap_int_free: intValue, heap_int_min: intValue, reset: stringValue,
@@ -382,6 +412,49 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         return object && map(object, 16, intValue);
     }
 
+    /** 围栏回复必须整体合法，否则整帧丢弃以免界面显示半截数据。 */
+    function fenceReply(t: FenceReply["t"], id: number, object: Record<string, unknown>): FenceReply | undefined {
+        const page = uintValue(object.page);
+        const pages = uintValue(object.pages);
+        if (t === "fence.log") {
+            const items = limit(object.items, 16)?.map((row) => {
+                if (!Array.isArray(row) || row.length !== 7 || typeof row[1] !== "string" || typeof row[2] !== "string" ||
+                    typeof row[3] !== "string") return undefined;
+                const nums = [row[0], row[4], row[5], row[6]].map(uintValue);
+                return nums.every((n) => n !== undefined)
+                    ? [nums[0]!, row[1], row[2], row[3], nums[1]!, nums[2]!, nums[3]!] as const : undefined;
+            });
+            return items?.every((row) => row !== undefined) ? { t, id, items: items as FenceLogRow[] } : undefined;
+        }
+        if (t === "alarm.profile") {
+            const rev = uintValue(object.rev);
+            const items = limit(object.items, 16)?.map((row) => tuple(row, 4));
+            return rev !== undefined && items?.every((row) => row !== undefined)
+                ? { t, id, rev, items: items as unknown as AlarmRow[] } : undefined;
+        }
+        if (page === undefined || pages === undefined || pages < 1 || page >= pages) return undefined;
+        if (t === "fence.get") {
+            const slot = uintValue(object.slot);
+            const ver = uintValue(object.ver);
+            const pts = limit(object.pts, 16)?.map((row) => tuple(row, 2));
+            return slot !== undefined && ver !== undefined && pts?.every((row) => row !== undefined)
+                ? { t, id, slot, ver, page, pages, pts: pts as unknown as [number, number][] } : undefined;
+        }
+        const setVer = uintValue(object.set_ver);
+        const rows = limit(object.items, 5)?.map((row) => {
+            const item = objectValue(row);
+            if (!item) return undefined;
+            const read = fields(item, {
+                slot: uintValue, ver: uintValue, n: uintValue, src: stringValue, name: stringValue, en: uintValue,
+                led: uintValue, beep: uintValue, motor: uintValue, warn: uintValue, type: uintValue,
+            });
+            return read.slot !== undefined && read.ver !== undefined && read.n !== undefined && read.src !== undefined
+                ? read as FenceItem : undefined;
+        });
+        return setVer !== undefined && rows?.every((row) => row !== undefined)
+            ? { t, id, set_ver: setVer, page, pages, items: rows as FenceItem[] } : undefined;
+    }
+
     /** Dispatches a validated root object to its frame reader. */
     function frame(object: Record<string, unknown>): Frame | undefined {
         const t = object.t;
@@ -403,14 +476,22 @@ export function decodeFrame(raw: unknown): DecodedFrame {
             case "pos": return readPos(object);
             case "ack":
             case "diag":
-            case "diag.tasks": {
+            case "diag.tasks":
+            case "fence.list":
+            case "fence.get":
+            case "fence.log":
+            case "alarm.profile": {
                 const id = intValue(object.id);
                 if (id === undefined || id < 1 || id > MAX_REQUEST_ID) return undefined;
+                if (t === "fence.list" || t === "fence.get" || t === "fence.log" || t === "alarm.profile") {
+                    return fenceReply(t, id, object);
+                }
                 if (t === "ack") {
                     const ok = boolValue(object.ok);
                     if (ok === undefined) return undefined;
                     return { t, id, ok, ...fields(object, {
                         err: stringValue, mounts: (value) => strings(value, 15),
+                        ver: uintValue, set_ver: uintValue, rev: uintValue, ts_src: stringValue,
                     }), ...(ok && { catalog: catalog(object) }) };
                 }
                 if (t === "diag.tasks") {
@@ -435,7 +516,8 @@ export function decodeFrame(raw: unknown): DecodedFrame {
     const object = objectValue(parsed);
     if (!object || typeof object.t !== "string") return { dropped: 1, truncated };
     // 未知帧留给未来协议扩展，诊断统计只记录无效的已知帧。
-    const known = ["hello", "caps", "config", "status", "bye", "ack", "diag", "diag.tasks", "sats", "pos"];
+    const known = ["hello", "caps", "config", "status", "bye", "ack", "diag", "diag.tasks", "sats", "pos",
+        "fence.list", "fence.get", "fence.log", "alarm.profile"];
     const decoded = frame(object);
     return { frame: decoded, dropped: !decoded && known.includes(object.t) ? 1 : 0, truncated };
 }

@@ -31,6 +31,12 @@ export interface BatchHooks {
     readonly onApplied?: (index: number, request: Request, result: RequestResult) => void;
 }
 
+/** 只返回数据帧、不以 ack 完成的命令；alarm.profile.get 的回复类型是 alarm.profile。 */
+const DATA_REPLY: ReadonlyMap<string, string> = new Map([
+    ["diag", "diag"], ["diag.tasks", "diag.tasks"], ["fence.list", "fence.list"], ["fence.get", "fence.get"],
+    ["fence.log", "fence.log"], ["alarm.profile.get", "alarm.profile"],
+]);
+
 /** Returns the command name when this request is a command. */
 function command(request: Request): string | undefined {
     return request.t === "cmd" ? request.name : undefined;
@@ -183,8 +189,8 @@ export class RequestQueue {
         const isTable = this.table?.id === reply.id;
         const sent = isTable ? this.table : this.active;
         const name = sent && command(sent.request);
-        const matches = reply.t === "ack" ? !reply.ok || (name !== "diag" && name !== "diag.tasks")
-            : reply.t === name;
+        const dataType = name === undefined ? undefined : DATA_REPLY.get(name);
+        const matches = reply.t === "ack" ? !reply.ok || dataType === undefined : reply.t === (dataType ?? name);
         if (!sent || sent.id !== reply.id || !matches) {
             this.lateCount++;
             return;

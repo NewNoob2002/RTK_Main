@@ -486,6 +486,15 @@ target_compile_options(web_server_check PRIVATE -fno-exceptions -fno-rtti -Wall 
 target_link_libraries(web_server_check PRIVATE main_pure settings web_proto gnss Threads::Threads)
 add_test(NAME web_server_check COMMAND web_server_check)
 
+set(fence_host_sources
+    ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
+    ${PROJ_ROOT}/main/modules/indicator/IndicatorEngine.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceWire.cpp
+    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+
 foreach(portal_mode on off)
     set(web_target web_module_check)
     set(portal_def 1)
@@ -501,6 +510,7 @@ foreach(portal_mode on off)
         set(web_dns_src "")
     endif()
     add_executable(${web_target} WebModuleCheck.cpp
+        ${fence_host_sources}
         ${PROJ_ROOT}/main/app/SettingsBackend.cpp
         ${PROJ_ROOT}/main/board/PowerLogic.cpp
         ${PROJ_ROOT}/main/modules/power/PowerModule.cpp
@@ -509,6 +519,7 @@ foreach(portal_mode on off)
         ${PROJ_ROOT}/main/modules/web/WebServer.cpp
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
+        ${PROJ_ROOT}/main/modules/web/WebFence.cpp
         ${PROJ_ROOT}/main/modules/web/WebLogic.cpp
         ${PROJ_ROOT}/main/modules/web/WebIdleTimer.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp
@@ -551,7 +562,8 @@ foreach(portal_mode on off)
         -fno-rtti -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
         -Wimplicit-fallthrough)
     target_link_options(${web_target} PRIVATE -Wl,--gc-sections)
-    target_link_libraries(${web_target} PRIVATE main_pure settings web_proto gnss main_rtos)
+    target_link_libraries(${web_target} PRIVATE main_pure settings web_proto gnss main_rtos
+        main_nvs_shim)
     add_test(NAME ${web_target} COMMAND ${web_target})
 endforeach()
 
@@ -604,13 +616,7 @@ add_test(NAME indicator_engine_check COMMAND indicator_engine_check)
 add_executable(fence_check FenceCheck.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
-    ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
-    ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
-    ${PROJ_ROOT}/main/modules/indicator/IndicatorEngine.cpp
-    ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
-    ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
-    ${PROJ_ROOT}/main/modules/fence/FenceWire.cpp
-    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+    ${fence_host_sources})
 target_include_directories(fence_check BEFORE PRIVATE shim web_shim)
 target_include_directories(fence_check PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/link_core/private_include

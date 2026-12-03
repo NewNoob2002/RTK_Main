@@ -288,7 +288,7 @@ void testJsonFramesAndDiff()
     const size_t fullLen = buildStatusFrame(s1, nullptr, buf);
     assert(
         std::string_view(buf.data(), fullLen) ==
-        R"({"t":"status","dev":{"uptime_s":42,"heap_free":65536,"heap_min":50000,"heap_largest":32768,"heap_int_free":64000,"heap_int_min":48000,"reset":"software"},"gnss":{"state":"running","model":"CM680","fw":"1.2.3","fix":"fixed","sats":24,"hacc_mm":14,"hz":10},"bt":{"whitelist":["AA:BB:CC:DD:EE:01"]}})");
+        R"({"t":"status","dev":{"uptime_s":42,"heap_free":65536,"heap_min":50000,"heap_largest":32768,"heap_int_free":64000,"heap_int_min":48000,"reset":"software"},"gnss":{"state":"running","model":"CM680","fw":"1.2.3","fix":"fixed","sats":24,"hacc_mm":14,"hz":10},"bt":{"whitelist":["AA:BB:CC:DD:EE:01"]},"fence":{"set_ver":0,"profile_rev":0,"alarm":2,"slot":-1}})");
 
     // 无变化返回 0。
     assert(buildStatusFrame(s1, &s1, buf) == 0U);
@@ -622,13 +622,18 @@ void testCellularFrames()
     assert(gnssLen != 0U && gnssLen <= frame.size());
     assert(std::string_view(frame.data(), gnssLen).find(R"("corr.links":["bt","cell"])") !=
            std::string_view::npos);
+    bool capsDeferred = false;
     const auto hello = buildHelloFrame({.board = "P2",
                                         .fw = "01234567890123456789012345678901",
                                         .btName = "P2-0123456789012345",
                                         .console = "production"},
-                                       svc, caps, true, frame);
+                                       svc, caps, true, frame, false, &capsDeferred);
     assert(hello != 0U && hello <= frame.size());
+    assert(capsDeferred);
     assert(std::string_view(frame.data(), hello).find(R"("corr.links":["bt"])") !=
+           std::string_view::npos);
+    assert(std::string_view(frame.data(), hello)
+               .find(R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":1})") !=
            std::string_view::npos);
     // P2 蜂窝机型的 hello 同时声明 cell 链路，单独校验其帧长预算。
     const auto cellHello = buildHelloFrame({.board = "P2",
@@ -776,6 +781,7 @@ void testMqttFrames()
                                     .ntripBytes = UINT32_MAX,
                                     .phoneBytes = UINT32_MAX,
                                     .drops = UINT32_MAX};
+    snap.fence = {.setVer = UINT32_MAX, .profileRev = UINT32_MAX, .alarm = 2U, .slot = -1};
 
     // 非蜂窝/未提供 mqtt 时省略 mqtt 分组。
     bool mqttSent = true;

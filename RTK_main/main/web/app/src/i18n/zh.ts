@@ -2,6 +2,7 @@
 import type { GalleryKey, MessageKey } from "./en";
 import { zhA } from "./zh-a";
 import { zhB } from "./zh-b";
+import { zhFence } from "./zh-fence";
 import { zhTelemetry } from "./zh-telemetry";
 
 export const zh = {
@@ -112,6 +113,7 @@ export const zh = {
     ...zhA,
     ...zhB,
     ...zhTelemetry,
+    ...zhFence,
 } satisfies Record<MessageKey, string>;
 
 export const zhGallery = {

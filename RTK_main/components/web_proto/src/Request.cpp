@@ -1,4 +1,4 @@
-// 解析浏览器请求帧：单层 JSON 对象、固定字段、无堆（docs/web/ws-protocol.md §3）。
+// 解析浏览器请求帧：固定字段与可选的 cmd.args 标量对象，无堆（ws-protocol.md §3、§10）。
 // parseRequest 由网页模块任务调用；不阻塞，非 ISR 安全；本文件不分配堆。
 // 词法、UTF-8 与重复键检查复用 web_proto/JsonParser.hpp 的流式扫描，本文件只做字段语义。
 // 按需诊断复用 cmd 的 name 字段（diag / diag.tasks），由业务层分派。
@@ -128,15 +128,21 @@ private:
     {
         const JsonOptions options{
             .allowUnicodeEscape = false, .rejectDuplicateKeys = true, .maxDepth = 1};
-        const JsonParseStatus status = scanFlatObject(
-            text_, options, std::span<uint16_t>(nameStart_), &Parser::onMember, this);
+        const JsonParseStatus status =
+            scanFlatObject(text_, options, nameStart_, &Parser::onMember, this, "args");
         if (status == JsonParseStatus::kAborted) {
             return abortCode_;
         }
         if (status != JsonParseStatus::kOk) {
             return ErrorCode::kBadJson;
         }
-        return finishRequest();
+        const auto result = finishRequest();
+        if (result != ErrorCode::kNone || out_->args.empty()) {
+            return result;
+        }
+        // 外层已扫完，复用同一组键偏移来检查 args 内部。
+        const auto argsStatus = scanFlatObject(out_->args, JsonOptions{}, nameStart_, &onArg, this);
+        return argsStatus == JsonParseStatus::kOk ? ErrorCode::kNone : ErrorCode::kBadJson;
     }
 
     /**
@@ -152,6 +158,16 @@ private:
         auto *self = static_cast<Parser *>(context);
         self->abortCode_ = self->handleMember(member);
         return self->abortCode_ == ErrorCode::kNone;
+    }
+
+    /** @brief 校验 args 成员的名称和标量语法。 @param context: 当前解析器。 @param member: 已扫描的成员。 @retval 可接受时为真。 */
+    static bool onArg(void *context, const JsonMember &member) noexcept
+    {
+        // context 由 parseFrame 传入，必为 Parser 指针。
+        const auto *self = static_cast<Parser *>(context);
+        return self->isProtocolName(member.key) &&
+               (member.type == JsonType::kString || member.type == JsonType::kBool ||
+                (member.type == JsonType::kNumber && !hasFractionOrExponent(member.value)));
     }
 
     /**
@@ -183,6 +199,13 @@ private:
         }
         if (member.key == "token") {
             return parseTextField(member, hasToken_, out_->token);
+        }
+        if (member.key == "args") {
+            if (member.type == JsonType::kObject) {
+                out_->args = member.value;
+                return ErrorCode::kNone;
+            }
+            hasScalarArgs_ = true;
         }
         return skipUnknown(member) ? ErrorCode::kNone : ErrorCode::kBadJson;
     }
@@ -300,14 +323,14 @@ private:
      */
     [[nodiscard]] ErrorCode finishRequest() noexcept
     {
-        if (!hasT_ || !hasId_) {
+        if (!hasT_ || !hasId_ || (!out_->args.empty() && out_->type != RequestType::kCmd)) {
             return ErrorCode::kBadJson;
         }
         switch (out_->type) {
         case RequestType::kSet:
             return hasKey_ && hasValue_ ? ErrorCode::kNone : ErrorCode::kBadJson;
         case RequestType::kCmd:
-            return hasName_ ? ErrorCode::kNone : ErrorCode::kBadJson;
+            return hasName_ && !hasScalarArgs_ ? ErrorCode::kNone : ErrorCode::kBadJson;
         case RequestType::kUnlock:
             return hasToken_ ? ErrorCode::kNone : ErrorCode::kBadJson;
         default:
@@ -372,6 +395,7 @@ private:
         out_->value = {};
         out_->name = {};
         out_->token = {};
+        out_->args = {};
         out_->decodedSize_ = 0;
     }
 
@@ -386,6 +410,7 @@ private:
     bool hasValue_ = false;
     bool hasName_ = false;
     bool hasToken_ = false;
+    bool hasScalarArgs_ = false;
 };
 
 ErrorCode parseRequest(std::span<const char> frame, Request &out) noexcept

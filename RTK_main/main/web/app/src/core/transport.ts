@@ -2,6 +2,7 @@
 import type { Clock } from "./lifecycle";
 import { decodeFrame, type Frame } from "./protocol";
 import { RequestQueue } from "./request-queue";
+import { hasCap } from "./caps";
 import type { Store } from "./store";
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
@@ -195,6 +196,8 @@ export class Transport {
             this.online = true;
             this.requests.connect();
             this.store.beginSession(frame);
+            // 围栏固件需要浏览器时间做改动记录；静默发送，失败不打扰用户。
+            if (frame.caps && hasCap(frame.caps, "fence")) void this.requests.request({ t: "cmd", name: "time.sync", args: { epoch_ms: Date.now() } });
             return;
         }
         if (!this.online) return;
@@ -207,7 +210,11 @@ export class Transport {
             case "status": this.store.applyStatus(frame.groups); break;
             case "ack":
             case "diag":
-            case "diag.tasks": this.requests.receive(frame); break;
+            case "diag.tasks":
+            case "fence.list":
+            case "fence.get":
+            case "fence.log":
+            case "alarm.profile": this.requests.receive(frame); break;
             case "sats":
             case "pos": this.store.applyTelemetry(frame); break;
         }

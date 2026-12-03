@@ -22,6 +22,7 @@ const NAV = {
     network: ["network", "wifi"],
     ntrip: ["ntrip", "radio-tower"],
     bluetooth: ["bluetooth", "bluetooth"],
+    fence: ["fence", "shield-check"],
     diagnostics: ["diagnostics", "activity"],
     firmware: ["firmware", "download"],
     system: ["system", "sliders-horizontal"],
@@ -29,7 +30,7 @@ const NAV = {
 } satisfies Record<Route, [MessageKey, IconName]>;
 const GROUPS = [
     ["monitoring", ["overview", "satellites", "position"]],
-    ["configuration", ["gnss", "output", "network", "ntrip", "bluetooth"]],
+    ["configuration", ["gnss", "output", "network", "ntrip", "bluetooth", "fence"]],
     ["system", ["diagnostics", "firmware", "system"]],
 ] as const;
 const BOTTOM = ["overview", "gnss", "output", "ntrip"] as const;

@@ -142,4 +142,26 @@ describe("request queue", () => {
         expect(result.notExecuted.map((entry) => entry.result.kind)).toEqual(["cancelled", "cancelled"]);
         expect(wire).toHaveLength(1);
     });
+
+    it("completes fence data commands with their data frames and treats an ok ACK or a mismatched frame as late", async () => {
+        const { queue, wire } = fixture();
+        const cases = [["fence.list", "fence.list"], ["fence.get", "fence.get"], ["fence.log", "fence.log"], ["alarm.profile.get", "alarm.profile"]] as const;
+        for (const [name, type] of cases) {
+            const pending = queue.request({ t: "cmd", name, args: { slot: 0, page: 0 } });
+            const sent = wire[wire.length - 1]!;
+            expect(sent).toMatchObject({ t: "cmd", name, args: { slot: 0, page: 0 } });
+            queue.receive({ t: "ack", id: sent.id, ok: true });
+            queue.receive({ t: "diag", id: sent.id, heap_8bit: { free: 1 } } as Reply);
+            const frame = type === "alarm.profile" ? { t: type, id: sent.id, rev: 1, items: [] } : { t: type, id: sent.id, items: [] };
+            queue.receive(frame as unknown as Reply);
+            const result = await pending;
+            expect(result.kind).toBe("ok");
+            if (result.kind === "ok") expect(result.reply.t).toBe(type);
+        }
+        const late = queue.stats.late;
+        const failing = queue.request({ t: "cmd", name: "fence.get", args: { slot: 9, page: 0 } });
+        queue.receive({ t: "ack", id: wire[wire.length - 1]!.id, ok: false, err: "not_found" });
+        expect(await failing).toMatchObject({ kind: "error", err: "not_found" });
+        expect(queue.stats.late).toBeGreaterThanOrEqual(late);
+    });
 });

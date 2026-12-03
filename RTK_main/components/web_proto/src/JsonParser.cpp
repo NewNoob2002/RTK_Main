@@ -413,6 +413,20 @@ public:
         }
     }
 
+    /** @brief 扫描标量对象参数，允许完整 JSON 字符串转义。 @param[out] span: 对象的原文范围。 @retval 词法结果。 */
+    [[nodiscard]] JsonParseStatus scanObjectArgument(Span &span) noexcept
+    {
+        Lexer child(text_, true);
+        child.pos_ = pos_;
+        span.start = pos_;
+        if (!child.skipValue(1U, span.type)) {
+            return JsonParseStatus::kSyntaxError;
+        }
+        pos_ = child.pos_;
+        span.end = pos_;
+        return JsonParseStatus::kOk;
+    }
+
 private:
     /**
      * @brief  扫描数字（RFC 8259 文法）。
@@ -1059,8 +1073,8 @@ JsonParseStatus parseJson(std::string_view text, std::span<JsonToken> tokens,
 }
 
 JsonParseStatus scanFlatObject(std::string_view text, const JsonOptions &options,
-                               std::span<uint16_t> keyScratch, JsonMemberFn onMember,
-                               void *context) noexcept
+                               std::span<uint16_t> keyScratch, JsonMemberFn onMember, void *context,
+                               std::string_view objectKey) noexcept
 {
     if (text.size() > kMaxJsonInputBytes) {
         return JsonParseStatus::kSyntaxError;
@@ -1094,17 +1108,18 @@ JsonParseStatus scanFlatObject(std::string_view text, const JsonOptions &options
                         return JsonParseStatus::kDuplicateKey;
                     }
                 }
+                if (members >= keyScratch.size()) {
+                    return JsonParseStatus::kTokenOverflow;
+                }
+                keyScratch[members] = static_cast<uint16_t>(key.start); // 偏移 <= 65535
+                ++members;
             }
-            if (members >= keyScratch.size()) {
-                return JsonParseStatus::kTokenOverflow;
-            }
-            keyScratch[members] = static_cast<uint16_t>(key.start); // 偏移 <= 65535
-            ++members;
             Span value;
-            if (lexer.peek() == '{' || lexer.peek() == '[') {
-                return JsonParseStatus::kSyntaxError;
+            if (lexer.peek() == '{' && !objectKey.empty() && keyText == objectKey) {
+                status = lexer.scanObjectArgument(value);
+            } else {
+                status = lexer.scanScalar(value);
             }
-            status = lexer.scanScalar(value);
             if (status != JsonParseStatus::kOk) {
                 return status;
             }

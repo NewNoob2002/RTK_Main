@@ -17,6 +17,7 @@ export function catalogPeriods(catalog: Catalog, name: string): readonly number[
 function domainAllows(domain: CapDomain | undefined, value: string): boolean {
     if (domain === true) return true;
     if (!domain) return false;
+    if ("slots" in domain) return false;
     if ("maxLen" in domain) return value.length <= domain.maxLen;
     if ("min" in domain) {
         const number = decimalInteger(value);

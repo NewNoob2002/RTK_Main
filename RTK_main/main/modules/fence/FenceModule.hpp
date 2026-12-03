@@ -34,8 +34,10 @@ public:
     [[nodiscard]] fw::Result start() noexcept;
     /** @brief 处理挂起命令和新定位。 @param nowMs: 开机毫秒。 @note 仅 kLink。 */
     void poll(uint32_t nowMs) noexcept;
-    /** @brief 提交写操作并等待完成。 @param op: 请求。 @param out: 业务结果。 @retval 投递和执行状态。 @note 任务调用，可能阻塞。 */
+    /** @brief 提交写操作并等待完成。 @param op: 请求。 @param out: 业务结果。 @retval 投递和执行状态。 @note kLink 同步消费队列，其他任务可能阻塞，非 ISR。 */
     [[nodiscard]] fw::Status submit(const fence::FenceOp &op, fence::FenceResult &out) noexcept;
+    /** @brief 同步浏览器时钟并刷新 MQTT 快照。 @param epochMs: Unix 毫秒。 @retval 当前生效时间与来源。 @note 仅 kLink，非 ISR。 */
+    [[nodiscard]] fence::Stamp setHostTime(uint64_t epochMs) noexcept;
     /** @brief 串行读取状态或 NVS。 @param action: 同步访问回调。 @param user: 调用方数据，须存续到返回。 @retval 执行状态。 @note 任务调用，可能阻塞。 */
     [[nodiscard]] fw::Status access(void (*action)(FenceModule &, void *) noexcept,
                                     void *user) noexcept;
