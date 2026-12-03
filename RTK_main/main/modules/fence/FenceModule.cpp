@@ -68,7 +68,7 @@ fw::Status mutate(const char *key, std::span<const uint8_t> data) noexcept
         }
         nvs_close(handle);
     }
-    return rtos::fromEspErr(error);
+    return error == ESP_ERR_NVS_NOT_FOUND ? fw::Status::kNotFound : rtos::fromEspErr(error);
 }
 
 /** @brief 写入并提交 blob。 @param key: 短键名。 @param data: 序列化数据。 @retval IO 结果。 */
@@ -136,6 +136,7 @@ fw::Result FenceModule::init() noexcept
     if (store_.log(last) != 0U) {
         FW_LOGW(fw::TraceCat::kSys, "fence rejected invalid stored slots, see fence log");
     }
+    publishMqttSnapshot();
     return fw::Result::kOk;
 }
 
@@ -254,6 +255,7 @@ fw::Status FenceModule::submitWrite(const FenceOp *op, FenceResult &out) noexcep
                 self.dirty_ = true;
             }
             if (a.out.code == Code::kOk && kind != Op::kProfile) {
+                self.changed(a.out, operation.src, false);
                 self.status_.slots[a.out.slot] = {};
                 self.previous_[a.out.slot] = {};
                 if (a.out.selfCrossing) {
@@ -263,6 +265,236 @@ fw::Status FenceModule::submitWrite(const FenceOp *op, FenceResult &out) noexcep
             }
         },
         &args);
+}
+
+bool FenceModule::MqttMailbox::push(const mqtt::Event &event) noexcept
+{
+    if (!online || count >= events.size()) {
+        return false;
+    }
+    events[(head + count) % events.size()] = event;
+    ++count;
+    return true;
+}
+
+void FenceModule::MqttMailbox::pop() noexcept
+{
+    head = static_cast<uint8_t>((head + 1U) % events.size()); // 环只有四项。
+    --count;
+}
+
+mqtt::FencePort FenceModule::mqttPort() noexcept
+{
+    return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &snapshotMqtt};
+}
+
+bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
+{
+    // 所有 MQTT 回调由 mqttPort 绑定到本 FenceModule 实例。
+    auto &self = *static_cast<FenceModule *>(ctx);
+    if (self.owner_.load(std::memory_order_acquire) == nullptr) {
+        return false;
+    }
+    taskENTER_CRITICAL(&self.queueMux_);
+    const bool free = self.mqtt_.pending == nullptr;
+    if (free) {
+        self.mqtt_.pending = &req;
+        self.mqtt_.queuedSession = self.mqtt_.session;
+    }
+    taskEXIT_CRITICAL(&self.queueMux_);
+    return free;
+}
+
+void FenceModule::connectMqtt(void *ctx) noexcept
+{
+    auto &self = *static_cast<FenceModule *>(ctx);
+    taskENTER_CRITICAL(&self.queueMux_);
+    auto &mail = self.mqtt_;
+    mail.online = true;
+    if (mail.changed.kind != mqtt::EventKind::kNone && mail.push(mail.changed)) {
+        mail.changed.kind = mqtt::EventKind::kNone;
+    }
+    taskEXIT_CRITICAL(&self.queueMux_);
+}
+
+void FenceModule::disconnectMqtt(void *ctx) noexcept
+{
+    auto &self = *static_cast<FenceModule *>(ctx);
+    taskENTER_CRITICAL(&self.queueMux_);
+    auto &mail = self.mqtt_;
+    ++mail.session;
+    mail.online = false;
+    while (mail.count != 0U) {
+        const auto &event = mail.events[mail.head];
+        if (event.kind == mqtt::EventKind::kChanged &&
+            (mail.changed.kind == mqtt::EventKind::kNone || event.setVer > mail.changed.setVer)) {
+            mail.changed = event;
+        }
+        mail.pop();
+    }
+    taskEXIT_CRITICAL(&self.queueMux_);
+}
+
+void FenceModule::ackMqtt(void *ctx, uint32_t ver) noexcept
+{
+    auto &self = *static_cast<FenceModule *>(ctx);
+    taskENTER_CRITICAL(&self.queueMux_);
+    auto &mail = self.mqtt_;
+    if (mail.count != 0U && mail.events[mail.head].kind == mqtt::EventKind::kChanged &&
+        mail.events[mail.head].setVer == ver) {
+        mail.pop();
+    }
+    if (mail.changed.setVer == ver) {
+        mail.changed.kind = mqtt::EventKind::kNone;
+    }
+    taskEXIT_CRITICAL(&self.queueMux_);
+}
+
+void FenceModule::snapshotMqtt(void *ctx, mqtt::DeviceState &device, Stamp &stamp,
+                               mqtt::Event *event) noexcept
+{
+    auto &self = *static_cast<FenceModule *>(ctx);
+    taskENTER_CRITICAL(&self.queueMux_);
+    auto &mail = self.mqtt_;
+    device.setVer = mail.setVer;
+    device.profileRev = mail.profileRev;
+    stamp = mail.stamp;
+    if (event != nullptr) {
+        if (mail.count == 0U) {
+            *event = mail.changed;
+        } else {
+            *event = mail.events[mail.head];
+            if (event->kind != mqtt::EventKind::kChanged) {
+                mail.pop();
+            }
+        }
+    }
+    taskEXIT_CRITICAL(&self.queueMux_);
+}
+
+void FenceModule::publishMqttSnapshot() noexcept
+{
+    const auto stamp = time_.stamp(uptime());
+    taskENTER_CRITICAL(&queueMux_);
+    mqtt_.stamp = stamp;
+    mqtt_.setVer = store_.setVer();
+    mqtt_.profileRev = store_.getProfile().rev;
+    taskEXIT_CRITICAL(&queueMux_);
+}
+
+void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept
+{
+    const auto stamp = time_.stamp(uptime());
+    taskENTER_CRITICAL(&queueMux_);
+    const mqtt::Event event{.stamp = stamp,
+                            .ver = result.ver,
+                            .setVer = result.setVer,
+                            .slot = batch ? kNoSlot : result.slot,
+                            .source = source,
+                            .kind = mqtt::EventKind::kChanged};
+    if (mqtt_.changed.kind != mqtt::EventKind::kNone || !mqtt_.push(event)) {
+        mqtt_.changed = event;
+    }
+    mqtt_.setVer = result.setVer;
+    taskEXIT_CRITICAL(&queueMux_);
+}
+
+void FenceModule::boundary(uint8_t slot, bool enter, Point point, Stamp stamp) noexcept
+{
+    const auto &entry = store_.list()[slot];
+    const auto type = static_cast<uint8_t>(entry.type & 0x0fU); // 索引低半字节是档案类型。
+    const auto warn = entry.type >> 4U;
+    const auto &profile = store_.getProfile().entries[type];
+    const bool alarm = profile.mode != 0U && (entry.flags & 1U) != 0U &&
+                       ((enter && warn == 1U) || (!enter && warn == 2U));
+    taskENTER_CRITICAL(&queueMux_);
+    const bool accepted = mqtt_.push({.stamp = stamp,
+                                      .position = point,
+                                      .ver = entry.ver,
+                                      .slot = slot,
+                                      .type = type,
+                                      .kind = mqtt::EventKind::kAlarm,
+                                      .enter = enter,
+                                      .alarm = alarm});
+    // 已满时丢弃报警事件，保留覆盖后的围栏变更版本供重连对账。
+    static_cast<void>(accepted);
+    taskEXIT_CRITICAL(&queueMux_);
+}
+
+void FenceModule::serveMqtt(uint32_t nowMs) noexcept
+{
+    // 掉线与投递用同一临界区排序，NVS 操作全部在解锁后进行。
+    taskENTER_CRITICAL(&queueMux_);
+    auto *request = mqtt_.pending;
+    mqtt_.pending = nullptr;
+    const auto session = mqtt_.session;
+    const bool oldRequest = mqtt_.queuedSession != session;
+    taskEXIT_CRITICAL(&queueMux_);
+
+    const bool disconnected = mqtt_.servedSession != session;
+    if (request == nullptr && !store_.needsExpiry(nowMs, disconnected)) {
+        mqtt_.servedSession = session;
+        return;
+    }
+    const power::SettingAdmission admitted;
+    const store::WriteGuard guard;
+    if (guard.active()) {
+        store_.expire(nowMs, disconnected);
+        mqtt_.servedSession = session;
+    }
+    if (request == nullptr) {
+        return;
+    }
+    auto &r = request->reply;
+    if (oldRequest) {
+        const bool transaction = request->txn != 0U;
+        // 未执行的旧会话请求不能影响后续会话。
+        r.code = static_cast<uint8_t>(transaction ? Code::kTxnInvalid : Code::kBusy);
+    } else if (!admitted.admitted() || !guard.active()) {
+        r.code = static_cast<uint8_t>(Code::kBusy); // 关机写入门控已关闭。
+    } else {
+        const auto now = uptime();
+        const auto result = mqtt::execute(*request, store_, workspace_, nowMs, time_.stamp(now));
+        if (request->timePresent &&
+            (r.code == 0U || r.code == 5U || r.code == 6U || r.code >= 8U)) {
+            // 32 位接收时刻只用于求有界时差，UTC 偏移基于完整开机时钟。
+            const uint32_t age = nowMs - request->receivedMs;
+            if (now >= age) {
+                time_.setServerEpoch(request->epoch, now - age);
+            }
+        }
+        if (result.code == Code::kOk) {
+            if (r.op == mqtt::Op::kCommit && result.changed != 0U) {
+                for (size_t i = 0U; i < kSlots; ++i) {
+                    if ((result.changed & (1U << i)) != 0U) {
+                        status_.slots[i] = {};
+                        previous_[i] = {};
+                    }
+                }
+                changed(result, Src::kMqtt, true);
+                dirty_ = true;
+            } else if (r.op == mqtt::Op::kPatch || r.op == mqtt::Op::kDel ||
+                       (r.op == mqtt::Op::kPut && request->txn == 0U)) {
+                status_.slots[result.slot] = {};
+                previous_[result.slot] = {};
+                changed(result, Src::kMqtt, false);
+                dirty_ = true;
+            } else if (r.op == mqtt::Op::kProfileSet) {
+                dirty_ = true;
+            }
+        } else if (result.code == Code::kIo) {
+            dirty_ = true;
+            if (!store_.readable()) {
+                status_.slots.fill({});
+                previous_.fill({});
+            } else if (result.slot < kSlots && store_.list()[result.slot].count == 0U) {
+                status_.slots[result.slot] = {};
+                previous_[result.slot] = {};
+            }
+        }
+    }
+    publishMqttSnapshot();
+    request->done.store(true, std::memory_order_release);
 }
 
 fw::Status FenceModule::get(uint8_t slot, std::span<uint8_t> &record) noexcept
@@ -492,13 +724,15 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
     uint8_t winner{kNoSlot};
     uint8_t winnerType{};
     uint8_t mask{};
-    const auto profile = store_.getProfile();
-    if (valid) {
+    const auto &profile = store_.getProfile();
+    uint16_t blink = kDefaultBlink;
+    if (valid && store_.readable() && store_.profileReadable()) {
         for (uint8_t i = 0U; i < kSlots; ++i) {
             const auto &entry = store_.list()[i];
             const auto warn = entry.type >> 4U;
             const auto inside = status_.slots[i];
-            const auto profileMask = profile.outputs[entry.type & 0x0fU];
+            const auto &settings = profile.entries[entry.type & 0x0fU];
+            const auto profileMask = settings.outputs();
             const auto activeOutputs = (entry.flags >> 1U) & profileMask;
             if ((entry.flags & 1U) != 0U && profileMask != 0U &&
                 ((warn == 1U && inside == Inside::kIn) || (warn == 2U && inside == Inside::kOut)) &&
@@ -507,6 +741,7 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
                 // 档案、记录标志和报警类型都已验证在 u8 范围内。
                 winnerType = static_cast<uint8_t>(warn);
                 mask = static_cast<uint8_t>(activeOutputs);
+                blink = settings.blinkMs;
             }
         }
     }
@@ -516,15 +751,25 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
         }
         alarmPlaying_ = false;
     } else if (!alarmPlaying_ || winner != status_.alarmSlot || mask != alarmMask_ ||
-               winnerType != alarmType_ || nowMs - alarmStartMs_ >= kAlarmRefreshMs) {
-        const auto result = indicator::play(kFenceSource,
-                                            winnerType == 1U ? indicator::PatternId::kFenceEnter
-                                                             : indicator::PatternId::kFenceExit,
-                                            mask);
+               winnerType != alarmType_ || blink != alarmBlink_ ||
+               nowMs - alarmStartMs_ >= kAlarmRefreshMs) {
+        const auto pattern =
+            winnerType == 1U ? indicator::PatternId::kFenceEnter : indicator::PatternId::kFenceExit;
+        auto result = fw::Status::kInvalidArg;
+        if (blink == kDefaultBlink || (mask & 1U) == 0U) {
+            result = indicator::play(kFenceSource, pattern, mask);
+        } else if (const auto *base = indicator::defaultPattern(pattern); base != nullptr) {
+            auto spec = indicator::applyMask(*base, true, (mask & 4U) != 0U, (mask & 2U) != 0U);
+            // 0 表示常亮；闪烁周期 100..2000 ms，奇数的额外毫秒留给熄灭段。
+            spec.led.onMs = blink == 0U ? indicator::kMinPulseMs : blink / 2U;
+            spec.led.offMs = blink - blink / 2U;
+            result = indicator::play(kFenceSource, spec);
+        }
         alarmPlaying_ = fw::isOk(result);
         if (alarmPlaying_) {
             alarmMask_ = mask;
             alarmType_ = winnerType;
+            alarmBlink_ = blink;
             alarmStartMs_ = nowMs;
         }
     }
@@ -578,7 +823,15 @@ void FenceModule::update(uint32_t nowMs) noexcept
             const auto i = static_cast<uint8_t>((nextSlot_ + n) % kSlots);
             const auto here = locate(i, point, nowMs);
             if (here != Inside::kDeferred) {
+                const auto prior = status_.slots[i];
                 settle(status_.slots[i], previous_[i], here);
+                const auto settled = status_.slots[i];
+                if ((prior == Inside::kIn && settled == Inside::kOut) ||
+                    (prior == Inside::kOut && settled == Inside::kIn)) {
+                    const auto now = uptime();
+                    boundary(i, settled == Inside::kIn, point,
+                             time_.stamp(now >= age ? now - age : now));
+                }
             }
         }
         nextSlot_ = static_cast<uint8_t>((nextSlot_ + 1U) % kSlots);
@@ -593,6 +846,8 @@ void FenceModule::update(uint32_t nowMs) noexcept
 void FenceModule::poll(uint32_t nowMs) noexcept
 {
     drain();
+    serveMqtt(nowMs);
     update(nowMs);
+    publishMqttSnapshot();
 }
 } // namespace app

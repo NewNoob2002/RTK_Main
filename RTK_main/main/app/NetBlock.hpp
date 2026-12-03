@@ -23,6 +23,11 @@ struct NetBlock {
     NetModule::Runtime runtime{};
 };
 
+#if defined(ESP_PLATFORM)
+// 43138bc 的 NetBlock/FenceModule 分别为 7984/2192 B。其他静态段增量在 IDF size 中核对。
+static_assert(sizeof(NetBlock) + sizeof(FenceModule) <= 7984U + 2192U + 3200U);
+#endif
+
 /**
  * @brief 在外供内存上构造 NetBlock
  * @param mem: 启动期分配的内存，须不小于 sizeof(NetBlock) 且按 alignof(NetBlock) 对齐

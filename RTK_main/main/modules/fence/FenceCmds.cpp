@@ -34,6 +34,33 @@ bool parseByte(const char *text, uint8_t limit, uint8_t &out) noexcept
     return true;
 }
 
+/** @brief 取得控制台围栏错误文本。 @param code: 业务结果。 @retval 稳定的命令行错误名。 */
+const char *resultName(Code code) noexcept
+{
+    switch (code) {
+    case Code::kVersionConflict:
+        return "version_conflict";
+    case Code::kInvalid:
+        return "invalid";
+    case Code::kFull:
+        return "full";
+    case Code::kNotFound:
+        return "not_found";
+    case Code::kBusy:
+        return "busy";
+    case Code::kIo:
+        return "io_error";
+    case Code::kOutOfRange:
+        return "out_of_range";
+    case Code::kDuplicateName:
+        return "duplicate_name";
+    case Code::kRevisionExhausted:
+        return "revision_exhausted";
+    default:
+        return "invalid";
+    }
+}
+
 /** @brief 输出业务结果或 CLI 错误。 @param op: 变更操作。 @retval 控制台结果。 */
 int change(const FenceOp &op) noexcept
 {
@@ -42,10 +69,8 @@ int change(const FenceOp &op) noexcept
     if (!fw::isOk(status)) {
         return cli::fail("%s", fw::toString(status));
     }
-    constexpr std::array kCodes{"ok",   "version_conflict", "invalid", "full", "not_found",
-                                "busy", "io_error"};
     if (result.code != Code::kOk) {
-        return cli::fail("%s", kCodes[static_cast<size_t>(result.code)]);
+        return cli::fail("%s", resultName(result.code));
     }
     cli::outPrintf("slot=%u ver=%" PRIu32 " set_ver=%" PRIu32 "\n", unsigned(result.slot),
                    result.ver, result.setVer);
@@ -260,10 +285,11 @@ int log(void *, int argc, char **) noexcept
     constexpr std::array kOp{"put", "patch", "del", "profile", "reject"};
     constexpr std::array kTime{"uptime_ms", "cell_s", "host_s", "server_s", "gnss_s"};
     for (const auto &entry : std::span{snapshot.entries}.first(snapshot.count)) {
+        const unsigned packed = entry.result & 0x0fU;
+        const unsigned code = packed >= 10U ? packed + 22U : packed;
         cli::outPrintf("t=%" PRIu32 " ts_src=%s src=%s op=%s slot=%u code=%u ver=%" PRIu32 "\n",
                        entry.t, kTime[entry.result >> 4U], kWriter[static_cast<size_t>(entry.src)],
-                       kOp[static_cast<size_t>(entry.op)], unsigned(entry.slot),
-                       unsigned(entry.result & 0x0fU), entry.ver);
+                       kOp[static_cast<size_t>(entry.op)], unsigned(entry.slot), code, entry.ver);
     }
     return 0;
 }
@@ -346,21 +372,47 @@ int profile(void *, int argc, char **argv) noexcept
             return cli::fail("%s", fw::toString(result));
         }
         cli::outPrintf("profile_rev=%" PRIu32 "\n", snapshot.rev);
-        for (size_t i = 0; i < snapshot.outputs.size(); ++i) {
-            const unsigned mask = snapshot.outputs[i];
-            cli::outPrintf("type=%u led=%u beep=%u motor=%u\n", unsigned(i), mask & 1U,
-                           (mask >> 2U) & 1U, (mask >> 1U) & 1U);
+        for (size_t i = 0; i < snapshot.entries.size(); ++i) {
+            const auto &entry = snapshot.entries[i];
+            const unsigned mask = entry.outputs();
+            cli::outPrintf("type=%u led=%u beep=%u motor=%u mode=%u sound=%u blink_ms=",
+                           unsigned(i), mask & 1U, (mask >> 2U) & 1U, unsigned(entry.motor),
+                           unsigned(entry.mode), unsigned(entry.sound));
+            if (entry.blinkMs == kDefaultBlink) {
+                cli::outPrintf("null\n");
+            } else {
+                cli::outPrintf("%u\n", unsigned(entry.blinkMs));
+            }
         }
         return 0;
     }
     FenceOp op{Op::kProfile, Src::kConsole};
+    if (argc == 7 && std::strcmp(argv[1], "set") == 0) {
+        auto &entry = op.profile.emplace();
+        if (!parseByte(argv[2], kTypes - 1U, op.slot) || !parseByte(argv[3], 3U, entry.mode) ||
+            !parseByte(argv[4], kLimitsSounds - 1U, entry.sound) ||
+            !parseByte(argv[6], 1U, entry.motor)) {
+            return cli::fail("invalid profile");
+        }
+        if (std::strcmp(argv[5], "null") != 0) {
+            char *end{};
+            const auto blink = std::strtoul(argv[5], &end, 10);
+            if (argv[5][0] < '0' || argv[5][0] > '9' || *end != '\0' || blink > 2000U ||
+                (blink != 0U && blink < 100U)) {
+                return cli::fail("invalid blink_ms");
+            }
+            entry.blinkMs = static_cast<uint16_t>(blink); // 上界为 2000。
+        }
+        return change(op);
+    }
     uint8_t led{};
     uint8_t beep{};
     uint8_t motor{};
     if (argc != 6 || std::strcmp(argv[1], "set") != 0 ||
         !parseByte(argv[2], kTypes - 1U, op.slot) || !parseByte(argv[3], 1U, led) ||
         !parseByte(argv[4], 1U, beep) || !parseByte(argv[5], 1U, motor)) {
-        return cli::fail("usage: fence profile [get|set <type> <led> <beep> <motor>]");
+        return cli::fail(
+            "usage: fence profile [get|set <type> <led> <beep> <motor>|set <type> <mode> <sound> <blink_ms|null> <motor>]");
     }
     // 三个已校验的布尔值组成三位掩码。
     op.outputs = static_cast<uint8_t>(led | (beep << 2U) | (motor << 1U));
@@ -376,8 +428,10 @@ constexpr std::array kVerbs{
     cli::Verb{"log", nullptr, "show recent changes", &log},
     cli::Verb{"status", nullptr, "show fix and alarm", &status},
     cli::Verb{"test", "<lat> <lon>", "evaluate a point", &test},
-    cli::Verb{"profile", "[get|set <type> <led> <beep> <motor>]", "show or change profiles",
-              &profile},
+    cli::Verb{
+        "profile",
+        "[get|set <type> <led> <beep> <motor>|set <type> <mode> <sound> <blink_ms|null> <motor>]",
+        "show or change profiles", &profile},
 };
 
 /** @brief 分派围栏控制台命令。 @param ctx: 回调上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 控制台结果。 */

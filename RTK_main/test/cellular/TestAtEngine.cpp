@@ -587,11 +587,47 @@ void testParseQiactIpAndLine()
     TEST_ASSERT_FALSE(cellular::parseQiact("+CSQ: 20,0", cid, state, ip));
 }
 
+/** @brief 确认长行复用 512 字节且不吞相同前缀的 URC，以及无回调行仍截断。 */
+void testStreamedLines()
+{
+    static_assert(AtEngine::kLineBytes == 512U);
+    for (const size_t length : {512U, 1024U, 1500U}) {
+        Harness h;
+        setupHarness(h);
+        auto command = makeCmd(h, "AT+QMTRECV=2,0");
+        command.matchPrefix = "+QMTRECV:";
+        command.match = [](std::string_view line) noexcept { return line.find('"') != line.npos; };
+        command.onLineChunk = [](void *ctx, std::string_view chunk, bool end) noexcept {
+            auto &harness = *static_cast<Harness *>(ctx);
+            TEST_ASSERT_TRUE(chunk.size() <= AtEngine::kLineBytes);
+            harness.raw.append(chunk);
+            if (end) {
+                harness.raw += '|';
+            }
+        };
+        TEST_ASSERT_TRUE(h.engine.submit(command, 0U));
+        const std::string line = "+QMTRECV: 2,50,\"topic\"," + std::to_string(length) + ",\"" +
+                                 std::string(length * 2U, 'a') + "\"";
+        const auto wire =
+            "+QMTRECV: 2,1\r\n" + line + "\r\n" + std::string(513U, 'x') + "\r\nOK\r\n";
+        for (size_t i = 0U; i < wire.size(); i += 73U) {
+            feedStr(h, std::string_view{wire}.substr(i, 73U), 1U);
+        }
+        TEST_ASSERT_TRUE(h.raw == line + "|");
+        TEST_ASSERT_TRUE(h.lines.empty());
+        TEST_ASSERT_EQUAL_UINT32(1U, h.urcs.size());
+        TEST_ASSERT_EQUAL_UINT32(1U, h.engine.stats().overflow);
+        TEST_ASSERT_EQUAL_UINT32(1U, h.done.size());
+        TEST_ASSERT_EQUAL(AtResult::kOk, h.done[0].result);
+    }
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
 extern "C" void tearDown(void) {}
 
+/** @brief 运行 AT 引擎用例。 @retval Unity 状态。 */
 int main()
 {
     UNITY_BEGIN();
@@ -605,6 +641,7 @@ int main()
     RUN_TEST(testTimeoutAndChannelDead);
     RUN_TEST(testWriteFailureTimesOut);
     RUN_TEST(testOverlongLineDropped);
+    RUN_TEST(testStreamedLines);
     RUN_TEST(testTickWrapTimeout);
     RUN_TEST(testSamePrefixUrcNotTakenAsQueryReply);
     RUN_TEST(testDeadlineBoundaryUsesRxTimestamp);

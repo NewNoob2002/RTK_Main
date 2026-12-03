@@ -47,10 +47,27 @@ endforeach()
 
 add_subdirectory(${PROJ_ROOT}/components/app_fw app_fw_build)
 add_subdirectory(${PROJ_ROOT}/components/web_proto web_proto_build)
-add_executable(test_mqtt TestMqtt.cpp
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(MQTT_VECTORS ${PROJ_ROOT}/docs/protocol/mqtt/vectors)
+set(MQTT_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/MqttVectors.hpp)
+add_custom_command(OUTPUT ${MQTT_FIXTURE}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/GenerateMqttVectors.py
+            ${MQTT_VECTORS} ${MQTT_FIXTURE}
+    DEPENDS GenerateMqttVectors.py ${MQTT_VECTORS}/operations.json
+            ${MQTT_VECTORS}/messages.json ${MQTT_VECTORS}/records.json
+    VERBATIM)
+add_executable(test_mqtt TestMqtt.cpp ${MQTT_FIXTURE}
     ${PROJ_ROOT}/main/modules/net/MqttClient.cpp
-    ${PROJ_ROOT}/main/modules/net/MqttProto.cpp)
-target_include_directories(test_mqtt PRIVATE ${PROJ_ROOT}/main)
-target_compile_options(test_mqtt PRIVATE ${PROJ_CXX_STRICT})
+    ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
+    ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
+    ${PROJ_ROOT}/components/device_proto/Bytes.cpp
+    ${PROJ_ROOT}/components/device_proto/Frame.cpp
+    ${PROJ_ROOT}/components/device_proto/DevProtoFrame.c)
+target_include_directories(test_mqtt PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/device_proto/include ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_options(test_mqtt PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJ_CXX_STRICT}>")
 target_link_libraries(test_mqtt PRIVATE cellular unity web_proto)
 add_test(NAME test_mqtt COMMAND test_mqtt)

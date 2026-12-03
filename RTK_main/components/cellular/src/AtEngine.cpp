@@ -56,6 +56,7 @@ void AtEngine::bind(const AtPort &port) noexcept
     port_ = port;
 }
 
+/** @brief 复制命令及其回调到有界队列。 @param cmd: 命令描述。 @param nowMs: 单调毫秒。 @retval 入队成功时为真。 @note 仅 kNet。 */
 bool AtEngine::submit(const AtCommand &cmd, uint32_t nowMs) noexcept
 {
     // QFUPL 直接使用 Flash 中的 PEM，QMTPUBEX 使用固定 MQTT 发送缓冲。
@@ -74,6 +75,7 @@ bool AtEngine::submit(const AtCommand &cmd, uint32_t nowMs) noexcept
     slot.text[slot.len] = '\r';
     slot.timeoutMs = cmd.timeoutMs;
     slot.onLine = cmd.onLine;
+    slot.onLineChunk = cmd.onLineChunk;
     slot.onRaw = cmd.onRaw;
     slot.onDone = cmd.onDone;
     slot.ctx = cmd.ctx;
@@ -127,6 +129,7 @@ void AtEngine::enterQuiet(uint32_t nowMs, bool thenProbe) noexcept
     deadlineMs_ = nowMs + kQuietMaxMs;
     lineLen_ = 0U;
     overflow_ = false;
+    streaming_ = false;
     skipSpace_ = false;
 }
 
@@ -144,6 +147,7 @@ void AtEngine::sendFront(uint32_t nowMs) noexcept
     state_ = slot.payload.empty() ? State::kWaitResponse : State::kWaitPrompt;
     lineLen_ = 0U;
     overflow_ = false;
+    streaming_ = false;
     skipSpace_ = false;
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 缓冲按字节只读视图，别名规则允许
     const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(slot.text.data()),
@@ -170,6 +174,7 @@ void AtEngine::sendProbe(uint32_t nowMs) noexcept
     probeSeen_ = false;
     lineLen_ = 0U;
     overflow_ = false;
+    streaming_ = false;
     skipSpace_ = false;
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 静态字符串按字节只读视图
     const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(probe.cmd.data()),
@@ -267,6 +272,7 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
     state_ = State::kIdle;
     lineLen_ = 0U;
     overflow_ = false;
+    streaming_ = false;
     skipSpace_ = false;
     rawRemaining_ = 0U;
     if (result == AtResult::kTimeout) {
@@ -316,6 +322,7 @@ void AtEngine::abortAll(uint32_t nowMs) noexcept
     }
 }
 
+/** @brief 取消命令并重置分帧。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void AtEngine::reset(uint32_t nowMs) noexcept
 {
     const bool inflight = state_ != State::kIdle;
@@ -327,6 +334,7 @@ void AtEngine::reset(uint32_t nowMs) noexcept
     state_ = State::kIdle;
     lineLen_ = 0U;
     overflow_ = false;
+    streaming_ = false;
     skipSpace_ = false;
     rawRemaining_ = 0U;
     timeouts_ = 0U;
@@ -334,6 +342,7 @@ void AtEngine::reset(uint32_t nowMs) noexcept
     quietDone_ = false;
 }
 
+/** @brief 清理断电后的命令和分帧。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void AtEngine::powerDown(uint32_t nowMs) noexcept
 {
     abortAll(nowMs);
@@ -342,6 +351,7 @@ void AtEngine::powerDown(uint32_t nowMs) noexcept
     state_ = State::kIdle;
     lineLen_ = 0U;
     overflow_ = false;
+    streaming_ = false;
     skipSpace_ = false;
     rawRemaining_ = 0U;
     timeouts_ = 0U;
@@ -480,6 +490,22 @@ void AtEngine::feed(std::span<const uint8_t> bytes, uint32_t nowMs) noexcept
  */
 void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
 {
+    const bool delimiter = byte == '\r' || byte == '\n';
+    if (!overflow_ && (delimiter || lineLen_ == kLineBytes) && state_ == State::kWaitResponse &&
+        count_ != 0U) {
+        const auto &slot = queue_[head_];
+        const std::string_view chunk{line_.data(), lineLen_};
+        if (slot.onLineChunk != nullptr && slot.prefixLen != 0U &&
+            (streaming_ || belongsToFront(chunk))) {
+            slot.onLineChunk(slot.ctx, chunk, delimiter);
+            streaming_ = !delimiter;
+            lineLen_ = 0U;
+            if (delimiter) {
+                ++stats_.lines;
+                return;
+            }
+        }
+    }
     if (byte == '\n') {
         const bool dropped = overflow_;
         const size_t len = lineLen_;

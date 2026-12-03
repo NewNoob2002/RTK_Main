@@ -605,6 +605,8 @@ add_executable(fence_check FenceCheck.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
     ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
+    ${PROJ_ROOT}/main/modules/indicator/IndicatorEngine.cpp
     ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
     ${PROJ_ROOT}/main/modules/fence/FenceGeo.cpp
     ${PROJ_ROOT}/main/modules/fence/FenceWire.cpp

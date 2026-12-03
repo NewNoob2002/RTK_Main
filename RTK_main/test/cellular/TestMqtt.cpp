@@ -1,11 +1,17 @@
-// N3a 主机转录与 JSON 测试。单线程，用假 UART 与单调时钟推进 AT。
+// S0 主机转录、冻结向量和终态重放测试。单线程，用假 UART 与单调时钟推进 AT。
+#include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <cstring>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "MqttVectors.hpp"
 #include "modules/net/MqttClient.hpp"
+#include "proto/Bytes.hpp"
+#include "proto/Frame.hpp"
 #include "unity.h"
 
 namespace {
@@ -113,17 +119,17 @@ struct Modem {
     {
         exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
         exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-        expect("AT+QMTPUBEX=2,1,1,1,\"p2/P2-001/online\",15\r");
+        exchange("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
+                 "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
+        expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
         feed("\r\n>");
         expect(R"({"online":true})");
-        feed("OK\r\n+QMTPUBEX: 2,1,0\r\n");
+        feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
         tick();
-        exchange("AT+QMTSUB=2,2,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-                 "OK\r\n+QMTSUB: 2,2,0,1,1\r\n");
         TEST_ASSERT_EQUAL_INT(static_cast<int>(State::kOnline),
                               static_cast<int>(mqtt.status().state));
         feed("\r\n>");
-        expect(R"({"v":1,"ev":"boot","set_ver":0,"fw":"test"})");
+        expect(R"({"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0})");
         feed("OK\r\n+QMTPUBEX: 2,3,0\r\n");
         tick();
     }
@@ -143,7 +149,9 @@ struct Modem {
             line += kHex[byte & 15U];
         }
         line += "\"\r\nOK\r\n";
-        feed(line);
+        for (size_t offset = 0U; offset < line.size(); offset += 113U) {
+            feed(std::string_view{line}.substr(offset, 113U));
+        }
         tick();
     }
 };
@@ -186,7 +194,8 @@ void testTranscript()
 
     m.tick();
     m.feed("\r\n>");
-    m.expect(R"({"gga":"$GPGGA,1","warn_status":"1","client_id":"P2-001"})");
+    m.expect(
+        R"({"gga":"$GPGGA,1","warn_status":"1","client_id":"P2-001","fence_set_ver":0,"profile_rev":0})");
     m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
     m.tick();
 
@@ -199,7 +208,7 @@ void testTranscript()
     m.rx("p2/P2-001/req", kReq, kReq.size());
     m.feed("\r\n>");
     m.expect(
-        R"({"v":1,"id":42,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1}})");
+        R"({"v":1,"id":42,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})");
     m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
     m.tick();
 
@@ -276,14 +285,14 @@ void testRecoveryEvent()
     m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.expect("AT+QMTPUBEX=2,4,1,1,\"p2/P2-001/online\",15\r");
+    m.exchange("AT+QMTSUB=2,4,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
+               "OK\r\n+QMTSUB: 2,4,0,1,1\r\n");
+    m.expect("AT+QMTPUBEX=2,5,1,1,\"p2/P2-001/online\",15\r");
     m.feed("\r\n>");
-    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+    m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
     m.tick();
-    m.exchange("AT+QMTSUB=2,5,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-               "OK\r\n+QMTSUB: 2,5,0,1,1\r\n");
     m.feed("\r\n>");
-    m.expect(R"({"v":1,"ev":"net","since_s":60})");
+    TEST_ASSERT_TRUE(m.wire.back().starts_with(R"({"v":1,"evt":"net","since_ms":60)"));
     m.feed("OK\r\n+QMTPUBEX: 2,6,0\r\n");
     m.tick();
     TEST_ASSERT_EQUAL_UINT32(2U, m.mqtt.status().connects);
@@ -311,55 +320,510 @@ void testAtSharing()
     m.expect("AT+QIRD=0,4\r");
     m.feed("+QMTCONN: 2,0,0\r\n+QIRD: 4\r\nRTCM\r\nOK\r\n");
     m.tick();
-    m.expect("AT+QMTPUBEX=2,1,1,1,\"p2/P2-001/online\",15\r");
+    m.expect("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r");
 }
 
-/** @brief 核对无定位、转义、无效请求、幂等缓存和异步写 BUSY。 */
+using namespace app::mqtt;
+using app::fence::FenceStore;
+
+/** @brief 以词法等价之外的 JSON 语义比较测试期望。 @param a: 实际文档。 @param ai: token。 @param b: 期望文档。 @param bi: token。 @retval 相等。 */
+bool equalJson(const web::JsonDoc &a, int32_t ai, const web::JsonDoc &b, int32_t bi)
+{
+    web::JsonType ta{};
+    web::JsonType tb{};
+    if (!a.typeOf(ai, ta) || !b.typeOf(bi, tb) || ta != tb) {
+        return false;
+    }
+    if (ta == web::JsonType::kObject || ta == web::JsonType::kArray) {
+        if (a.childCount(ai) != b.childCount(bi)) {
+            return false;
+        }
+        int32_t j = b.firstChild(bi);
+        for (int32_t i = a.firstChild(ai); i != web::kJsonNoToken; i = a.nextSibling(i, ai)) {
+            if (ta == web::JsonType::kObject) {
+                j = b.findChild(bi, a.keyRaw(i));
+            }
+            if (!equalJson(a, i, b, j)) {
+                return false;
+            }
+            if (ta == web::JsonType::kArray) {
+                j = b.nextSibling(j, bi);
+            }
+        }
+        return true;
+    }
+    if (ta == web::JsonType::kNumber) {
+        return std::strtod(std::string(a.raw(ai)).c_str(), nullptr) ==
+               std::strtod(std::string(b.raw(bi)).c_str(), nullptr);
+    }
+    return a.raw(ai) == b.raw(bi);
+}
+
+/** @brief 解析并比较两个完整 JSON。 @param actual: 实际载荷。 @param expected: 期望载荷。 @param label: 用例名。 */
+void expectJson(std::string_view actual, std::string_view expected, std::string_view label)
+{
+    std::array<web::JsonToken, 128U> aTokens{};
+    std::array<web::JsonToken, 128U> bTokens{};
+    web::JsonDoc a;
+    web::JsonDoc b;
+    TEST_ASSERT_EQUAL(web::JsonParseStatus::kOk, web::parseJson(actual, aTokens, {}, a));
+    TEST_ASSERT_EQUAL(web::JsonParseStatus::kOk, web::parseJson(expected, bTokens, {}, b));
+    const auto diagnostic = std::string(label) + "\nactual: " + std::string(actual) +
+                            "\nexpected: " + std::string(expected);
+    TEST_ASSERT_TRUE_MESSAGE(equalJson(a, a.root(), b, b.root()), diagnostic.c_str());
+}
+
+/** @brief 向缓冲解码冻结十六进制样例。 @param hex: 成对字符。 @retval 字节。 */
+std::vector<uint8_t> unhex(std::string_view hex)
+{
+    constexpr std::string_view kHex = "0123456789abcdef";
+    std::vector<uint8_t> bytes;
+    for (size_t i = 0U; i < hex.size(); i += 2U) {
+        bytes.push_back(static_cast<uint8_t>((kHex.find(hex[i]) << 4U) | kHex.find(hex[i + 1U])));
+    }
+    return bytes;
+}
+
+struct Fixture {
+    struct Blob {
+        std::array<uint8_t, app::fence::kBlobBytes> bytes{};
+        size_t size{};
+    };
+    static constexpr size_t kMeta = 2U * app::fence::kSlots;
+    using Memory = std::array<Blob, kMeta + 2U>;
+    Memory keys{};
+    FenceStore store;
+    Requests requests;
+    web::JsonWriter writer;
+    std::array<uint8_t, 1048> scratch{};
+    std::array<char, kRxBytes> rx{};
+    std::array<char, kTxBytes> tx{};
+    Exchange *pending{};
+    uint32_t now{};
+    uint64_t epoch{};
+    bool accept = true;
+
+    /** @brief 映射持久化键到测试镜像。 @param key: 固件后端键。 @retval 介质下标。 */
+    static size_t index(std::string_view key)
+    {
+        if (key == "meta") {
+            return kMeta;
+        }
+        if (key == "pending") {
+            return kMeta + 1U;
+        }
+        TEST_ASSERT_TRUE(key.size() == 2U && (key[0] == 's' || key[0] == 't') && key[1] >= '0' &&
+                         key[1] <= '9');
+        return (key[0] == 's' ? 0U : app::fence::kSlots) + static_cast<size_t>(key[1] - '0');
+    }
+
+    /** @brief 原子写入测试介质中的单键。 @param dest: 目标。 @param payload: 数据。 */
+    static void save(Blob &dest, std::span<const uint8_t> payload)
+    {
+        TEST_ASSERT_TRUE(payload.size() <= dest.bytes.size());
+        std::ranges::copy(payload, dest.bytes.begin());
+        dest.size = payload.size();
+    }
+
+    /** @brief 将三角形槽和版本写入 v1 介质构造一个独立测试初态。 @param versions: 各槽版本，0 表示初始空槽。 @param mask: 占用槽位图。 @param profileRev: 报警档案版本。 */
+    void load(const std::array<uint32_t, app::fence::kSlots> &versions = {}, uint16_t mask = 0U,
+              uint32_t profileRev = 0U)
+    {
+        uint32_t setVer = 0U;
+        for (const auto ver : versions) {
+            setVer += ver;
+        }
+        std::array<uint8_t, 68U> meta{};
+        proto::ByteWriter writerMeta{meta};
+        writerMeta.u8(1U);
+        writerMeta.zeros(3U);
+        writerMeta.u32(setVer);
+        writerMeta.u32(profileRev);
+        for (size_t i = 0U; i < app::fence::kTypes; ++i) {
+            writerMeta.u8(7U);
+        }
+        for (size_t i = 0U; i < versions.size(); ++i) {
+            writerMeta.u32(versions[i]);
+            if ((mask & (1U << i)) == 0U) {
+                continue;
+            }
+            auto triangle = unhex(vectors::kRecords[0].hex);
+            triangle[0] = static_cast<uint8_t>('A' + i);
+            std::array<uint8_t, app::fence::kBlobBytes> blob{};
+            proto::ByteWriter payload{blob};
+            payload.u32(versions[i]);
+            payload.zeros(4U);
+            payload.u32(proto::crc32(triangle));
+            payload.bytes(triangle);
+            save(keys[i], payload.written());
+        }
+        save(keys[kMeta], meta);
+        const app::fence::Backend backend{
+            &keys,
+            [](void *ctx, const char *key, std::span<uint8_t> out, size_t &length) noexcept {
+                auto &mem = *static_cast<Memory *>(ctx);
+                const auto &src = mem[index(key)];
+                length = src.size;
+                if (length == 0U) {
+                    return fw::Status::kNotFound;
+                }
+                if (out.size() < length) {
+                    return fw::Status::kNoSpace;
+                }
+                std::copy_n(src.bytes.begin(), length, out.begin());
+                return fw::Status::kOk;
+            },
+            [](void *ctx, const char *key, std::span<const uint8_t> input) noexcept {
+                auto &mem = *static_cast<Memory *>(ctx);
+                save(mem[index(key)], input);
+                return fw::Status::kOk;
+            },
+            [](void *ctx, const char *key) noexcept {
+                auto &mem = *static_cast<Memory *>(ctx);
+                auto &size = mem[index(key)].size;
+                const bool existed = size != 0U;
+                size = 0U;
+                return existed ? fw::Status::kOk : fw::Status::kNotFound;
+            }};
+        TEST_ASSERT_TRUE(fw::isOk(store.load(backend, scratch)));
+    }
+
+    /** @brief 以生产端口接纳请求，延迟到显式 pump。 @param json: JSON。 @param state: 状态快照。 @retval 调度结果。 */
+    Dispatch dispatch(std::string_view json, DeviceState state = {"fixed", 0U})
+    {
+        if (!requests.pending() && json.size() <= rx.size()) {
+            if (!json.empty()) {
+                std::memcpy(rx.data(), json.data(), json.size());
+            }
+            json = {rx.data(), json.size()};
+        }
+        state.setVer = store.setVer();
+        state.profileRev = store.getProfile().rev;
+        return requests.handle(json, rx,
+                               {.ctx = this,
+                                .post =
+                                    [](void *ctx, Exchange &req) noexcept {
+                                        auto &self = *static_cast<Fixture *>(ctx);
+                                        if (!self.accept) {
+                                            return false;
+                                        }
+                                        self.pending = &req;
+                                        return true;
+                                    }},
+                               state, now, false);
+    }
+
+    /** @brief 模拟 kLink 完成交换。 */
+    void pump()
+    {
+        TEST_ASSERT_NOT_NULL(pending);
+        if (pending->timePresent) {
+            epoch = pending->epoch;
+        }
+        static_cast<void>(execute(*pending, store, scratch, now, {}));
+        pending->done.store(true, std::memory_order_release);
+        pending = nullptr;
+        TEST_ASSERT_TRUE(requests.complete());
+    }
+
+    /** @brief 取得完整应答。 @retval 复制后的载荷。 */
+    std::string response()
+    {
+        return std::string(requests.response(writer, tx, rx, "1.2.3"));
+    }
+
+    /** @brief 提交并执行一次协议请求。 @param json: 请求。 @param state: 设备状态。 @retval 完整应答，丢弃为空。 */
+    std::string call(std::string_view json, DeviceState state = {"fixed", 0U})
+    {
+        const auto action = dispatch(json, state);
+        if (action == Dispatch::kDrop) {
+            return {};
+        }
+        if (action == Dispatch::kPending) {
+            pump();
+        }
+        return response();
+    }
+};
+
+/** @brief 提取协议 code。 @param json: 应答。 @retval 结果码。 */
+uint32_t codeOf(std::string_view json)
+{
+    web::JsonDoc doc;
+    std::array<web::JsonToken, 128> tokens{};
+    uint32_t code{};
+    TEST_ASSERT_EQUAL(web::JsonParseStatus::kOk, web::parseJson(json, tokens, {}, doc));
+    TEST_ASSERT_TRUE(doc.getUInt32("code", code));
+    return code;
+}
+
+/** @brief 核对信封词法、范围、合法时戳和状态精确重放。 */
 void testJson()
 {
-    std::array<char, app::mqtt::kTxBytes> out{};
-    web::JsonWriter writer;
-    auto json = app::mqtt::telemetry(writer, out, "P2", {}, 0U);
-    TEST_ASSERT_TRUE(json == R"({"warn_status":"0","client_id":"P2"})");
-    json = app::mqtt::telemetry(writer, out, "P2", "$A\"\\\x01\r\n", 2U);
-    TEST_ASSERT_TRUE(json == R"({"gga":"$A\"\\\u0001","warn_status":"2","client_id":"P2"})");
-    app::mqtt::Requests req;
-    auto call = [&](std::string_view data, app::mqtt::DeviceState status = {}) {
-        return req.handle(writer, data, status);
-    };
-    const auto ping = R"({"id":4294967295,"op":"dev.status","v":1,"args":{}})";
-    const std::string fixed{call(ping, {"fixed", 1U})};
+    Fixture f;
+    f.load();
+    const auto ping =
+        R"({"id":4294967295,"op":"dev.status","v":1,"args":{},"ts":9007199254740991})";
+    const auto fixed = f.call(ping, {"fixed", 1U});
     TEST_ASSERT_TRUE(fixed.find("\"fix\":\"fixed\"") != fixed.npos);
-    TEST_ASSERT_TRUE(call(ping, {"none", 0U}) == fixed);
-    TEST_ASSERT_TRUE(call(R"({"id":1,"op":"no","v":1,"args":{}})").find("\"code\":2") != json.npos);
-    TEST_ASSERT_TRUE(call(R"({"id":2,"op":"dev.caps","v":2,"args":{}})").find("\"code\":2") !=
-                     json.npos);
-    TEST_ASSERT_TRUE(call(R"({"id":3,"op":"dev.caps","v":1})").find("\"code\":1") != json.npos);
-    TEST_ASSERT_TRUE(call(R"({"id":4,"op":)").find("\"code\":1") != json.npos);
-    TEST_ASSERT_TRUE(call(R"({"args":{"id":8})").empty());
-    TEST_ASSERT_TRUE(call(R"({"id":4,"id":5})").empty());
-    TEST_ASSERT_TRUE(call(R"({"id":00})").empty());
-    TEST_ASSERT_TRUE(call(std::string(app::mqtt::kRxBytes + 1U, ' ')).empty());
-    TEST_ASSERT_TRUE(call("{\"id\":6,\"v\":1,\"op\":\"bad\xff\",\"args\":{}}").find("\"code\":1") !=
-                     json.npos);
-    for (unsigned i = 10U; i < 18U; ++i) {
-        TEST_ASSERT_TRUE(
-            call("{\"id\":" + std::to_string(i) + ",\"v\":1,\"op\":\"dev.caps\",\"args\":{}}")
-                .find("\"proto\":[1]") != json.npos);
-    }
-    TEST_ASSERT_TRUE(call(ping).find("\"fix\":\"none\"") != json.npos);
+    TEST_ASSERT_EQUAL_UINT64(kMaxEpoch, f.epoch);
+    f.epoch = 0U;
+    TEST_ASSERT_TRUE(f.call(ping, {"none", 0U}) == fixed);
+    TEST_ASSERT_EQUAL_UINT64(0U, f.epoch);
+    TEST_ASSERT_EQUAL_UINT32(2U, codeOf(f.call(R"({"id":1,"op":"no","v":1,"args":{}})")));
+    TEST_ASSERT_EQUAL_UINT32(2U, codeOf(f.call(R"({"id":2,"op":"dev.caps","v":2,"args":{}})")));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call(R"({"id":3,"op":"dev.caps","v":1})")));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call(R"({"id":4,"op":)")));
+    TEST_ASSERT_TRUE(f.call(R"({"args":{"id":8})").empty());
+    TEST_ASSERT_TRUE(f.call(R"({"id":4,"\u0069d":5})").empty());
+    TEST_ASSERT_TRUE(f.call(R"({"id":00})").empty());
+    TEST_ASSERT_TRUE(f.call(std::string(kRxBytes + 1U, ' ')).empty());
+    TEST_ASSERT_EQUAL_UINT32(1U,
+                             codeOf(f.call("{\"id\":6,\"v\":1,\"op\":\"bad\xff\",\"args\":{}}")));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call(R"({"id":7,"op":"dev.caps","v":1e0,"args":{}})")));
+    TEST_ASSERT_EQUAL_UINT32(
+        3U, codeOf(f.call(R"({"id":8,"op":"fence.get","v":1,"args":{"slot":10}})")));
+    TEST_ASSERT_EQUAL_UINT32(
+        1U, codeOf(f.call(R"({"id":9,"op":"fence.get","v":1,"args":{"slot":0,"page":1}})")));
+    TEST_ASSERT_EQUAL_UINT32(
+        3U, codeOf(f.call(R"({"id":10,"op":"dev.status","v":1,"args":{},"ts":9007199254740992})")));
+}
 
-    const auto write = [](std::string_view op) noexcept { return op == "write"; };
-    constexpr auto first = R"({"id":30,"v":1,"op":"write","args":{}})";
-    constexpr auto second = R"({"id":31,"v":1,"op":"write","args":{}})";
-    TEST_ASSERT_TRUE(req.handle(writer, first, {}, write).empty());
-    uint32_t id = 0U;
-    TEST_ASSERT_TRUE(req.activeWrite(id));
-    TEST_ASSERT_EQUAL_UINT32(30U, id);
-    TEST_ASSERT_TRUE(req.handle(writer, first, {}, write).empty());
-    TEST_ASSERT_TRUE(req.handle(writer, second, {}, write).find("\"code\":5") != json.npos);
-    TEST_ASSERT_TRUE(req.completeWrite(writer, 0U).find("\"id\":30") != json.npos);
-    TEST_ASSERT_TRUE(req.handle(writer, first, {}, write).find("\"code\":0") != json.npos);
+/** @brief 验证 UART 分块、大小边界、奇数 HEX、坏字符和随后的 OK。 */
+void testLongReceive()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.connect();
+    m.tick();
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+    unsigned txId = 4U;
+    for (const size_t length : {512U, 1024U, 1500U, 1501U}) {
+        const auto token = std::to_string(length);
+        auto json = "{\"id\":" + token + ",\"v\":1,\"op\":\"dev.status\",\"args\":{}}";
+        json.resize(length, ' ');
+        m.rx("p2/P2-001/req", json, length);
+        m.feed(">");
+        TEST_ASSERT_TRUE(m.wire.back().find("\"id\":" + token) != std::string::npos);
+        TEST_ASSERT_EQUAL_UINT32(length > kRxBytes ? 10U : 0U, codeOf(m.wire.back()));
+        m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(txId++) + ",0\r\n");
+        m.tick();
+    }
+    // 超限时借用 TX 扫完整 JSON，ID 可以出现在 1500 B 之后。
+    const auto longJson = R"({"v":1,"op":"dev.status","args":{},"padding":")" +
+                          std::string(1500U, 'x') + R"(","id":1777})";
+    m.rx("p2/P2-001/req", longJson, longJson.size());
+    m.feed(">");
+    TEST_ASSERT_EQUAL_UINT32(10U, codeOf(m.wire.back()));
+    m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(txId) + ",0\r\n");
+    m.tick();
+    const auto dropBefore = m.mqtt.status().rxDropped;
+    for (const auto hex : {"A", "G1", "AA22"}) {
+        m.feed("+QMTRECV: 2,0\r\n");
+        m.tick();
+        m.expect("AT+QMTRECV=2,0\r");
+        m.feed(std::string("+QMTRECV: 2,1,\"p2/P2-001/req\",1,\"") + hex + "\"\r\nOK\r\n");
+        m.tick();
+        TEST_ASSERT_FALSE(m.at.busy());
+    }
+    m.rx("p2/P2-001/req", std::string(1501U, 'x'), 1501U);
+    const auto duplicate = R"({"id":17,"v":1,"op":"dev.status","args":{},"padding":")" +
+                           std::string(1500U, 'x') + R"(","\u0069d":18})";
+    m.rx("p2/P2-001/req", duplicate, duplicate.size());
+    TEST_ASSERT_EQUAL_UINT32(dropBefore + 5U, m.mqtt.status().rxDropped);
+    TEST_ASSERT_EQUAL_UINT32(0U, m.at.stats().overflow);
+    constexpr std::string_view kValid = R"({"id":2000,"v":1,"op":"dev.status","args":{}})";
+    m.rx("p2/P2-001/req", kValid, kValid.size());
+    m.feed(">");
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(m.wire.back()));
+}
+
+/** @brief 依据冻结业务上下文初始化存储并执行每个操作样例。 */
+void testOperationVectors()
+{
+    for (const auto &v : vectors::kOperations) {
+        Fixture f;
+        if (v.name == "dev.status-ok") {
+            f.load({3U, 4U}, 1U, 2U);
+        } else if (v.name == "fence.sync.commit-ok") {
+            f.load({3U, 0U, 4U}, 5U);
+        } else if (v.name == "fence.sync.begin-conflict") {
+            f.load({3U, 5U}, 1U);
+        } else if (v.name == "alarm.profile.set-ok" || v.name == "alarm.profile.set-conflict") {
+            f.load({}, 0U, v.name == "alarm.profile.set-ok" ? 2U : 3U);
+        } else if (v.name == "fence.list-ok" || v.name.starts_with("fence.get-") ||
+                   v.name.starts_with("fence.patch-") || v.name.starts_with("fence.del-") ||
+                   v.name.starts_with("fence.sync.") || v.name == "fence.put-staged") {
+            f.load({3U, 4U}, 1U);
+        } else {
+            f.load();
+        }
+        if (v.name == "fence.put-staged" || v.name == "fence.sync.commit-ok" ||
+            v.name == "fence.sync.commit-expired" || v.name == "fence.sync.abort-ok") {
+            TEST_ASSERT_EQUAL_UINT32(
+                0U,
+                codeOf(f.call(
+                    R"({"id":1,"v":1,"op":"fence.sync.begin","args":{"txn":55,"if_set_ver":7,"count":1}})")));
+            if (v.name == "fence.sync.commit-ok") {
+                TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(vectors::kOperations[18].request)));
+            } else if (v.name == "fence.sync.commit-expired") {
+                f.now = app::fence::kTxnIdleMs;
+            }
+        }
+        const auto actual = f.call(v.request);
+        if (v.name.starts_with("fence.get-paged-")) {
+            // 冻结的 256 槽/344 B 模型不属于 P2 caps；槽 255 在 P2 应回范围错误。
+            TEST_ASSERT_EQUAL_UINT32(3U, codeOf(actual));
+        } else if (v.name == "dev.caps-paged-reader" || v.name == "dev.caps-wire-max") {
+            const auto canonical = f.call(vectors::kOperations[0].request);
+            TEST_ASSERT_TRUE(actual.substr(actual.find("\"data\":")) ==
+                             canonical.substr(canonical.find("\"data\":")));
+        } else {
+            expectJson(actual, v.response, v.name);
+        }
+        if (v.name == "dev.caps-extension") {
+            TEST_ASSERT_EQUAL_UINT64(1796173200000ULL, f.epoch);
+        }
+    }
+}
+
+/** @brief 将记录向量经过固件的 put 解码及两个 get 页读回。 */
+void testRecordVectors()
+{
+    for (const auto &vector : vectors::kRecords) {
+        Fixture f;
+        f.load();
+        const auto put =
+            std::string(R"({"id":1,"v":1,"op":"fence.put","args":{"slot":0,"if_ver":0,"rec":")") +
+            std::string(vector.rec) + "\",\"crc\":" + std::to_string(vector.crc) + "}}";
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(vector.code, codeOf(f.call(put)), vector.name.data());
+        if (vector.code != 0U) {
+            TEST_ASSERT_EQUAL_UINT32(0U, f.store.setVer());
+            continue;
+        }
+        const auto bytes = unhex(vector.hex);
+        std::span<uint8_t> record;
+        TEST_ASSERT_TRUE(fw::isOk(f.store.get(0U, f.scratch, record)));
+        TEST_ASSERT_TRUE(std::ranges::equal(record, bytes));
+        const auto page0 = f.call(R"({"id":2,"v":1,"op":"fence.get","args":{"slot":0}})");
+        const auto start = page0.find("\"rec\":\"") + 7U;
+        TEST_ASSERT_TRUE(
+            page0.find(std::string(vector.rec.substr(0U, (kPageBytes / 3U) * 4U)), start) == start);
+        const bool paged = bytes.size() > kPageBytes;
+        const auto page1 =
+            f.call(R"({"id":3,"v":1,"op":"fence.get","args":{"slot":0,"page":1,"if_ver":1}})");
+        TEST_ASSERT_EQUAL_UINT32(paged ? 0U : 3U, codeOf(page1));
+        if (paged) {
+            TEST_ASSERT_TRUE(page1.find(vector.rec.substr((kPageBytes / 3U) * 4U)) != page1.npos);
+        }
+    }
+    Fixture f;
+    f.load();
+    for (const auto value : {"AB==", "AAB=", "--__", "AA A", "AA=A"}) {
+        const auto request =
+            std::string(
+                R"({"id":1,"v":1,"op":"fence.put","args":{"slot":0,"if_ver":0,"crc":0,"rec":")") +
+            value + "\"}}";
+        TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call(request)));
+        f.requests.clear();
+    }
+}
+
+/** @brief 按冻结消息向量核对设备编码及兼容下行。 */
+void testMessageVectors()
+{
+    web::JsonWriter writer;
+    std::array<char, kTxBytes> out{};
+    unsigned alarmCase = 0U;
+    for (const auto &v : vectors::kMessages) {
+        if (v.schema == "legacy.warning") {
+            Warning warning;
+            TEST_ASSERT_EQUAL(v.valid, decodeWarning(v.payload, 123U, warning));
+            if (v.valid) {
+                TEST_ASSERT_EQUAL_UINT8(1U, warning.value);
+                TEST_ASSERT_EQUAL_UINT32(123U, warning.receivedMs);
+            }
+        } else if (v.valid && v.schema == "fence.changed") {
+            Event value{.ver = 4U,
+                        .setVer = 8U,
+                        .slot = 0U,
+                        .source = app::fence::Src::kWeb,
+                        .kind = EventKind::kChanged};
+            if (v.payload.find("\"scope\":\"set\"") != v.payload.npos) {
+                value.setVer = 9U;
+                value.slot = app::fence::kNoSlot;
+                value.source = app::fence::Src::kMqtt;
+            }
+            expectJson(event(writer, out, value, "1.2.3"), v.payload, v.schema);
+        } else if (v.valid && v.schema == "fence.alarm") {
+            const bool enter = alarmCase++ == 0U;
+            Event value{.position = {-300000000, 1200000000},
+                        .ver = 4U,
+                        .slot = 0U,
+                        .kind = EventKind::kAlarm,
+                        .enter = enter,
+                        .alarm = enter};
+            if (enter) {
+                value.stamp = {1796173200000ULL, app::fence::TimeSource::kGnss};
+            }
+            expectJson(event(writer, out, value, "1.2.3"), v.payload, v.schema);
+        } else if (v.valid && v.schema == "dev.boot") {
+            expectJson(event(writer, out, {.setVer = 7U, .kind = EventKind::kBoot}, "1.2.3"),
+                       v.payload, v.schema);
+        } else if (v.valid && v.schema == "net") {
+            expectJson(event(writer, out, {.ver = 60000U, .kind = EventKind::kNet}, "1.2.3"),
+                       v.payload, v.schema);
+        } else if (v.valid && v.schema == "legacy.telemetry") {
+            expectJson(telemetry(writer, out, "1826M0056", {}, {"none", 0U, 7U, 2U}), v.payload,
+                       v.schema);
+        }
+    }
+}
+
+/** @brief 验证缓存消重、旧页重建、最近页保证及断线事务拒绝。 */
+void testCacheAndSession()
+{
+    Fixture f;
+    f.load({3U, 1U}, 3U);
+    constexpr auto first = R"({"id":30,"v":1,"op":"fence.get","args":{"slot":0,"if_ver":3}})";
+    constexpr auto second = R"({"id":31,"v":1,"op":"fence.get","args":{"slot":1}})";
+    constexpr auto patch0 =
+        R"({"id":32,"v":1,"op":"fence.patch","args":{"slot":0,"if_ver":3,"enable":0}})";
+    constexpr auto patch1 =
+        R"({"id":33,"v":1,"op":"fence.patch","args":{"slot":1,"if_ver":1,"enable":0}})";
+    TEST_ASSERT_EQUAL(Dispatch::kPending, f.dispatch(first));
+    TEST_ASSERT_EQUAL(Dispatch::kDrop, f.dispatch(first));
+    f.pump();
+    const auto old0 = f.response();
+    const auto old1 = f.call(second);
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(patch1)));
+    TEST_ASSERT_TRUE(f.call(first) == old0);  // 另一个槽推进 set_ver，原 get 页不变。
+    TEST_ASSERT_TRUE(f.call(second) == old1); // 较老页重建不会驱逐最新页。
+    const auto write = f.call(patch0);
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(write));
+    TEST_ASSERT_EQUAL_UINT32(9U, codeOf(f.call(first)));
+    TEST_ASSERT_TRUE(f.call(patch0) == write);
+    for (uint32_t i = 40U; i < 48U; ++i) {
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call("{\"id\":" + std::to_string(i) +
+                                                   ",\"v\":1,\"op\":\"dev.caps\",\"args\":{}}")));
+    }
+    TEST_ASSERT_EQUAL_UINT32(9U, codeOf(f.call(patch0)));
+    f.accept = false;
+    const auto busy = f.call(vectors::kOperations[4].request);
+    TEST_ASSERT_EQUAL_UINT32(5U, codeOf(busy));
+    f.accept = true;
+    TEST_ASSERT_TRUE(f.call(vectors::kOperations[4].request) == busy);
+
+    TEST_ASSERT_EQUAL_UINT32(
+        0U,
+        codeOf(f.call(
+            R"({"id":60,"v":1,"op":"fence.sync.begin","args":{"txn":12,"count":0,"if_set_ver":6}})")));
+    f.store.expire(f.now, true);
+    TEST_ASSERT_EQUAL_UINT32(
+        8U, codeOf(f.call(R"({"id":61,"v":1,"op":"fence.sync.commit","args":{"txn":12}})")));
 }
 
 } // namespace
@@ -371,7 +835,7 @@ void setUp() {}
 void tearDown() {}
 }
 
-/** @brief 运行 N3a 主机测试。 @retval Unity 状态。 */
+/** @brief 运行 MQTT 主机测试。 @retval Unity 状态。 */
 int main()
 {
     UNITY_BEGIN();
@@ -381,5 +845,10 @@ int main()
     RUN_TEST(testRecoveryEvent);
     RUN_TEST(testAtSharing);
     RUN_TEST(testJson);
+    RUN_TEST(testLongReceive);
+    RUN_TEST(testOperationVectors);
+    RUN_TEST(testRecordVectors);
+    RUN_TEST(testMessageVectors);
+    RUN_TEST(testCacheAndSession);
     return UNITY_END();
 }

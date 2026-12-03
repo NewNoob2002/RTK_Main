@@ -11,6 +11,7 @@
 #include "core/Reply.hpp"
 #include "fw/Result.hpp"
 #include "modules/fence/FenceStore.hpp"
+#include "modules/net/MqttFence.hpp"
 #include "proto/Frame.hpp"
 
 namespace app {
@@ -60,6 +61,9 @@ public:
     [[nodiscard]] size_t nav(const proto::FrameView &frame, std::span<uint8_t> payload,
                              core::DeferredHook &deferred) noexcept;
 
+    /** @brief 为 kNet 提供不阻塞的围栏端口。 @retval 生命周期与模块相同的端口。 @note 启动期绑定。 */
+    [[nodiscard]] mqtt::FencePort mqttPort() noexcept;
+
 private:
     struct Request {
         void (*action)(FenceModule &, void *) noexcept;
@@ -105,6 +109,46 @@ private:
     /** @brief 执行延迟 Nav 写并组帧。 @param reply: 回复输出。 @note 仅 kLink 的延迟回复轮询。 */
     void finishNavWrite(core::Reply &reply) noexcept;
 
+    /** @brief 处理 MQTT 请求、断线和事务到期。 @param nowMs: 单调毫秒。 @note 仅 kLink。 */
+    void serveMqtt(uint32_t nowMs) noexcept;
+    /** @brief 向存储任务投递 MQTT 请求。 @param ctx: 模块。 @param req: 保持到 done 的交换区。 @retval 成功投递。 @note 仅 kNet。 */
+    static bool postMqtt(void *ctx, mqtt::Exchange &req) noexcept;
+    /** @brief 开始保留在线事件。 @param ctx: 模块。 @note 仅 kNet。 */
+    static void connectMqtt(void *ctx) noexcept;
+    /** @brief 断线并合并变更通知。 @param ctx: 模块。 @note 仅 kNet。 */
+    static void disconnectMqtt(void *ctx) noexcept;
+    /** @brief 清除已确认的变更通知。 @param ctx: 模块。 @param ver: 已确认的整套版本。 @note 仅 kNet。 */
+    static void ackMqtt(void *ctx, uint32_t ver) noexcept;
+    /** @brief 复制 MQTT 状态。 @param ctx: 模块。 @param device: 设备状态。 @param stamp: 时钟。 @param event: 可选事件。 @note 仅 kNet。 */
+    static void snapshotMqtt(void *ctx, mqtt::DeviceState &device, fence::Stamp &stamp,
+                             mqtt::Event *event) noexcept;
+    /** @brief 记录最后一次围栏变更。 @param result: 成功结果。 @param source: 写入方。 @param batch: 是否整套提交。 @note 仅 kLink。 */
+    void changed(fence::FenceResult result, fence::Src source, bool batch) noexcept;
+    /** @brief 发布版本和时钟快照。 @note 仅 kLink；只锁定复制过程。 */
+    void publishMqttSnapshot() noexcept;
+    /** @brief 记录确定的进出栏边界变化。 @param slot: 槽。 @param enter: 是否进入。 @param point: 定位。 @param stamp: 定位时间。 @note 仅 kLink。 */
+    void boundary(uint8_t slot, bool enter, fence::Point point, fence::Stamp stamp) noexcept;
+
+    struct MqttMailbox {
+        mqtt::Exchange *pending{};
+        mqtt::Event changed{};
+        std::array<mqtt::Event, 4U> events{};
+        fence::Stamp stamp{};
+        uint32_t setVer{};
+        uint32_t profileRev{};
+        uint32_t session{};
+        uint32_t queuedSession{};
+        uint32_t servedSession{};
+        uint8_t head{};
+        uint8_t count{};
+        bool online{};
+
+        /** @brief 队列尾部添加事件。 @param event: 事件。 @retval 有空闲项。 @note queueMux_ 内调用。 */
+        [[nodiscard]] bool push(const mqtt::Event &event) noexcept;
+        /** @brief 移除已发布的队首。 @retval 无。 @note queueMux_ 内且队列非空。 */
+        void pop() noexcept;
+    };
+    MqttMailbox mqtt_{};
     std::array<uint8_t, proto::kMaxFrame> workspace_{};
     fence::FenceStore store_{};
     std::atomic<TaskHandle_t> owner_{};
@@ -120,6 +164,7 @@ private:
     uint8_t readCount_{};
     uint8_t alarmMask_{};
     uint8_t alarmType_{};
+    uint16_t alarmBlink_{fence::kDefaultBlink};
     uint8_t nextSlot_{};
     bool dirty_{};
     fence::TimeBase time_{};
