@@ -21,25 +21,26 @@
 | 1 | Thingsboard_status | 仅查询：MQTT 运行态（0 未连接 / 1 已连接；设置时忽略） |
 | 2–17 | Client_ID | 查询回 SN；设置时忽略（APP-06） |
 | 18–33 | Username | 查询回 SN；设置时忽略（APP-06） |
-| 34–49 | Pwd（16 B） | `mqtt.pass`；全 0 表示不修改（避免回读掩码覆盖密码），查询回全 0 |
-| 50–81 | Thingsboard_ip（32 B） | `mqtt.host`；超过 31 字节的地址只能走扩展字段 |
-| 82–85 | Thingsboard_port | `mqtt.port`（1–65535）；字节序按现有 0x12 NTRIP 端口实现，HIL 抓包确认 |
+| 34–49 | Pwd（16 B） | `mqtt.pass`（≤15 B）；全 0 表示不修改；查询回全 0（密码不回读） |
+| 50–81 | Thingsboard_ip（32 B） | `mqtt.host`（≤31 B）；全 0 表示不修改 |
+| 82–85 | Thingsboard_port（Long int） | `mqtt.port`（1–65535），按协议文档定义解析；联调有问题再抓包确认 |
 
-### 2.2 扩展字段（追加在偏移 86 之后，可选）
+- 旧版 86 B 布局与字段长度保持不变（用户 2026-12-04 确认地址 32 B、密码 16 B 够用）。
+- Web/控制台写入的超长地址（> 31 B）在 0x33 查询中回全 0，App 不修改该字段时原值不变。
+- TLS 开关（APP-07）、上报间隔（APP-08）、失败原因（APP-09）不在本卡扩展范围，仍走 Web/控制台。
+
+### 2.2 CA 扩展字段（追加在偏移 86 之后，可选，只用于 CA）
 
 | 偏移 | 长度 | 字段 | 说明 |
 | --- | --- | --- | --- |
 | 86 | 1 | ext_ver | =1；无此字节即旧 App，只处理 86 B |
-| 87 | 1 | flags | bit0 `tls`（APP-07）；bit1 `ca_custom`（1 = 使用已导入的自定义 CA，0 = 固件内置 CA）；其余位置 0 |
-| 88 | 2 | interval | `mqtt.interval` 秒，小端，0 = 不修改（APP-08） |
-| 90 | 64 | host_ext | 非空时覆盖偏移 50 的 32 B 地址，NUL 结尾 ≤63 |
-| 154 | 64 | pass_ext | 非空时覆盖偏移 34 的 16 B 密码，NUL 结尾 ≤63 |
-| 218 | 1 | fail_reason | 仅查询：0 无 / 1 无 4G / 2 DNS / 3 TLS 证书 / 4 认证失败 / 5 broker 拒绝 / 6 CA 缺失（APP-09） |
-| 219 | 1 | ca_state | 仅查询：0 未导入 / 1 已导入且有效 / 2 已导入但已过期或解析失败 |
+| 87 | 1 | ca_flags | bit0 `ca_custom`：1 = 使用已导入的自定义 CA，0 = 固件内置 CA；其余位置 0 |
+| 88 | 1 | ca_state | 仅查询：0 未导入 / 1 已导入且有效 / 2 已导入但已过期或解析失败；设置时忽略 |
 
-- 设置帧总长 218 B，查询应答总长 220 B，均远小于 1024 B 载荷上限。
-- **兼容**：查询帧载荷首字节为 `ext_ver=1` 时才回 220 B，否则回原 86 B，旧 App 不受影响。
+- 设置帧 88 B（ext_ver + ca_flags），查询应答 89 B。
+- **兼容**：查询帧载荷首字节为 `ext_ver=1` 时才回 89 B，否则回原 86 B，旧 App 不受影响；旧 App 的 86 B 设置不改变 `ca_custom`。
 - `ca_custom=1` 而 `ca_state≠1` 时设置失败（`02 02`），不改任何字段。
+- "App 打开了 CA 上传开关并导入文件"只是 App 界面状态，设备以 `ca_custom` + `ca_state` 表达，App 重装后可从设备读回。
 - 设置走 `postNetGroup` 组写（与 Web/控制台同一事务），等 NVS 提交后再应答（参照 0x33 Survey PPP 的 deferred 应答），不再写 86 B 占位记录；旧占位 NVS 键读后不再使用。
 
 ## 3. 第二部分（提案）：CA 证书分包上传 0x34
@@ -67,7 +68,7 @@
 
 ## 5. 验收
 
-- 主机单测：0x33 新旧两种长度的查询/设置、字段校验、`ca_custom` 前置条件、密码全 0 不修改；常规 + ASan/UBSan 全过。
+- 主机单测：0x33 新旧两种长度（86/88 B 设置，86/89 B 应答）的查询/设置、字段校验、`ca_custom` 前置条件、地址/密码全 0 不修改；常规 + ASan/UBSan 全过。
 - `idf.py build` 0 warning，`sha256sum -c docs/frozen.sha256` 通过。
-- HIL：Nav 2.0.0（旧 App）读写 0x33 后 MQTT 能连上 VPS 并在 Web 页面看到同一配置；扩展字段用脚本（`tools/hil/spp_*.py` 风格）验证 TLS/interval/长地址。
+- HIL：Nav 2.0.0（旧 App）读写 0x33 后 MQTT 能连上 VPS 并在 Web 页面看到同一配置；CA 扩展字段与 0x34 用脚本（`tools/hil/spp_*.py` 风格）验证。
 - 交付报告 `docs/reports/N3c-nav-iot-mqtt.md`，并更新 `docs/protocol/phone_protocol.md` 与 `NAV-APP-requests.md`。
