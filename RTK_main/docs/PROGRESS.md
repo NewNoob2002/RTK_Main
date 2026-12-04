@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-12-04（`main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
+截至 2026-12-04（`main` `414866d`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批，2026-12-02 IND1/N3a 任务卡一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）取回。仍被 ADR、工具或验收引用的报告保留在 `docs/reports/`。
@@ -62,12 +62,12 @@
 | F3b 网页围栏/档案/校时 | 签字冻结 `docs/web/ws-protocol.md` §10（`a16dd6a`）；固件侧（`3f7d6eb`）与前端 WebUI V2 + `web_mock`（`c4c7936`）双线并行落地：`caps.fence`、`status.fence`、`time.sync`、2 页 `fence.list`、3 页 40 点 `fence.get` 离线 SVG 预览、`fence.patch/del`（含 `dup_name`/`not_found` 与外部修改冲突横幅）、16 类型 `alarm.profile.get/set`、单帧 `fence.log`；`index.html.gz = 65,494 B / 65,536 B`（余 42 B，未调大上限）、Vitest 174/174、Playwright 119/119、主机常规/ASan 242/242、G7b PASS；2026-12-03 真机 HIL 实测全 8 条 WS 命令、Web↔MQTT 跨通道 ~2.5 s 自动同步、`ts_src="browser"` 时间戳及 `GET / 65,494 B` 通过；HIL 发现并修复 Wi-Fi 模式 `kLink` 余栈跌至 416 B（移出 `fenceWriter`/`fenceLogEntries` 至 `WebModule::Runtime` 并将仅 Wi-Fi 生效的 `kWifiLinkStackBytes` 扩至 5,120 B，蓝牙模式 +0 B），复测 Wi-Fi `kLink=1,312 B`、`heap min=49,032 B`、BT `heap min=42,680 B`（报告 `docs/reports/F3b-fw-web-fence.md`、`F3b-ui-web-fence.md`、`F3b-HIL.md`） | 0017、0026 | `a16dd6a`、`3f7d6eb`、`c4c7936`、`a42fd30`、合入 `420bf5a` |
 | WP-FENCE-SRV S3 + OLED MQTT + WebUI 72 KiB / 坐标编辑 | ① **S3 平台交接包与测试服坐标编辑**（`89192f5`）：`server/fence-test/web/` 新增与 Leaflet 双向联动的坐标列表编辑器（手动输入单点、批量粘贴 `lat,lon`、逐点编辑/删改顺序 + Type 联动报警档案，单测 210/210 + E2E 15/15 + 一致性 12/12 & 31/31）并已重新部署至 VPS `https://34.150.68.236`（`healthz mqtt:true`）；`docs/handoff/wp-fence-srv/` 完成不含测试服源码的 4 份平台交接文档；② **OLED MQTT 真实状态接入 + 固件 WS `cmd fence.put`**（`d215b6c`）：修复 `NET -> MQTT` 6 行全为 `--` 占位问题（静态 `s_mqtt_view`，`oled stack_hwm=480 B` 零退化）并实现 1–3 页分片 `fence.put`（Wi-Fi 专属草稿 +676 B，蓝牙态 +0 B）；③ **WebUI 排版优化 + 72 KiB 上限 + 新建与编辑坐标**（`7801651`）：gzip 硬上限按 ADR-0026 提至 **73,728 B**（`index.html.gz = 67,687 B`，余 6,041 B），修复 `#/fence` 顶部三列指标条与 `#<n> · 档案模式` 展示、修复 `#/network` MQTT 三行成对对齐，新增新建围栏与逐点/批量坐标编辑（Playwright 120/120）；2026-12-03 真机 HIL 通过 67,687 B 下发、3 页 40 点 `fence.put`→VPS 自动对账、1 页 4 点编辑读回，Wi-Fi `kLink=1,552 B`、`oled=480 B`、BT 堆 `min=42,436 B`（报告 `docs/reports/WP-FENCE-SRV-S3.md`、`OLED-MQTT-F3c-fw.md`、`Web-Fence-Polish.md`） | 0017、0020、0026 | `b5535df`、`89192f5`、`7e5cc5e` |
 | NW1 + N3c(一) + NW2 4G MQTT 优化与 Nav 接入 | ① **NW1 跨任务交接主动唤醒**（`08e706c`、`2827d77`）：`FenceModule::postMqtt` 投递后 `xTaskNotifyGive` 唤醒 kLink（Wi-Fi/4G 模式 kLink 空闲等待改 `ulTaskNotifyTake`），`serveMqtt` 完成后经 `NetModule::wake()` 唤醒 kNet，不改协议/QoS/AT 流程；Flash +224 B、DRAM +16 B、IRAM 0；2026-12-04 4G MQTT HIL 各 20 次 A/B，中位数 `fence.list` 326.7→250.5 ms、`fence.get` 309.4→238.9 ms、`fence.patch` 516.3→451.7 ms，P90 `fence.list` 666.5→279.9 ms（报告 `docs/reports/NW1-mqtt-handoff-wake.md`）。② **N3c 第一部分：蓝牙 0x33 Nav IoT 接通 `mqtt.*`**（`4e60196`、`8a6668a`）：保持旧 86 B 布局（host 32 B ≤31、pass 16 B ≤15、port u32 小端、全 0 保留原值、密码不回读），扩展 `@86 ext_ver=1`/`@87 ca_flags`/`@88 ca_state`（查询 `payload[0]=1` 回 89 B，设置接受 86/88/89 B，`ca_custom=1` 且无有效 CA 回 `02 02`）；组写经 `setNetGroup` 事务提交后延迟应答；`mqtt.{enable,host,port,pass}` 开放手机写，`tls`/`interval` 仍仅本地；移除 `tb_cfg` 占位；Flash +956 B、DRAM −80 B（报告 `docs/reports/N3c-nav-iot-mqtt.md`）。③ **NW2 MQTT 失败诊断**（`454de02`、`6eb468d`）：`mqtt status` 新增 `last_step`/`last_error`（按来源翻译，如 `open:5 network/TLS`、`conn:5 not authorized`）/`last_error_ms`/`fails`（6 封顶）/`backoff_ms`，`tls_error=n/a`（EC600U MQTT 手册无 QMTOPEN 握手错误查询）；状态机/退避/AT 顺序不变；Flash +1,764 B、静态 DRAM +0（对象 +8 B 被对齐吸收）、NetBlock +8 B（报告 `docs/reports/NW2-mqtt-status-diag.md`）。2026-12-04 N3c+NW2 联合 HIL（`hil/n3c-nw2`，omp gpt-6.2-sol 执行）：主机常规/ASan 各 385 项、两版构建 0 warning、frozen 168/168；错误 CA 实测 `+QMTOPEN: 2,5`→`open:5`、错误密码 `+QMTCONN: 2,0,5`→`conn:5`；0x33 86/89 B 查询与 86/88/89 B 设置、全 0 保留、CA 前置条件、非法帧、软件重启持久化均通过；围栏 list/get/patch 各 10 次全首发成功、`rx_dropped=0`、kNet 栈 HWM 最低 608 B（报告 `docs/reports/HIL-n3c-nw2.md`） | 0021、0026 | 合入 `ab12253`（NW1）、`67a519e`（N3c+NW2） |
+| N3d + N5 + N6 + N7 | ① **N3d MQTT 设备身份**（`ee6c65b`）：Client ID/Username 可配置（空或等于 SN 回退 SN），并入 `mqtt_v1` 166 B 单次写；顺带修复配置防抖阻塞 QMTCLOSE 致 `recv/mode` ERROR 无限退避（`e1e59b7`）；已知限制：Mosquitto 2.0.18 + MQTT 3.1.1 对越权订阅仍授 QoS1 并静默丢弃（`docs/reports/HIL-n3d.md` ④）。② **N5 卫星/基站消息**（`1485f28`）：UM980/982 SATSINFOA 3 s、BASEINFOA 5 s，F9P NAV-SAT 1 s（上限 3072 B，与 SATSINFOA 共用 latest 槽）；bench 为 CM680，新消息真机未测。③ **N6 NVS 记录合并**（`e3d5366`）：`gnss/base_v1`、`gnss/cfg_v1`、`net/apn_v3`、`rtk/ntrip_v1` 单次写，删 `ntrip_cfg` 迁移（开发期不做旧格式兼容）。④ **N7 0x11 挂载点**（`414866d`）：上限 32、满 16 字符名、应答缓冲移出 kLink 栈（BT 路径栈帧 896→208 B）。 | 0021 | `ee6c65b`、`1485f28`、`e3d5366`、`414866d` |
 
 ## 2. 进行中与未开始
 
 | 项 | 状态 |
 | --- | --- |
-| N3d MQTT 设备身份 | 实现完成、HIL 待测（[实现报告](reports/N3d-mqtt-identity.md)） |
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
@@ -76,7 +76,7 @@
 | F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
 | N5 合入后 PHONE 堆低点排查 | N5（`hil/n5`，`docs/reports/HIL-n5.md`）HIL 堆预算记为 PASS（附记录）：BT 空闲低水位 41,344 B 达标；PHONE 会话建立后（启动后 51,749 ms，`spp=1`，4G/NTRIP 已连接）瞬时低点 32,992 B。未插桩对照 main 33,452 B / N5 33,016 B，差 436 B ≈ N5 常驻增量 416 B，低点为 main 既有问题，疑与上一行 ① SPP 建链瞬态尖峰同源，分配者待定位。 |
 | WP-FENCE-SRV 与下一阶段 | `docs/tasks/WP-FENCE-SRV.md` 全系列 **S0（`51a9e49`、`bc505fd`）→ S1（`27a7852`）→ JSON1（`a1b9133`）→ F3a（`376575c`）→ F4+S2（`1a412fd`）→ F3b（`420bf5a`）→ S3 交接包 + OLED MQTT + Web/Server 坐标编辑（`89192f5`、`7e5cc5e`）** 均已闭环合入 `main` → 下一步推进 **B4（电池电量估算与充电防跳格优化）** 与外场补测（室外 `fence.alarm` / LED 目视）。 |
-| B4 电池电量与充电防跳格 | 待立卡（用户 2026-12-03 排入下一步）：解决插上充电器端电压 IR 抬升 ≥4,150 mV 导致 OLED 从 2 格秒变满格问题；按硬件能力三档自适应：① 有 SGM41513 I2C 轮询 `REG08.CHRG_STAT`（仅 `3` 充饱判满）；② 有可靠 `CHG_STAT` 引脚去抖判满；③ 无充电芯片/悬空 `STAT`（如新 F9P 板）锁存插电前基线 + 扣除瞬间阶跃 + 恒压高电压时长判满 + 充电单调限速与放电防反弹。 |
+| B4 电池电量与充电防跳格 | 已实现未合入、HIL 未做：本地分支 `feat/b4-battery-soc`（仅本地，`40fa065` 实现 + `48541d8` 评审修复，2026-12-03；工作树已于 2026-12-04 移除，续做时 `git worktree add ../RTK_Main-b4 feat/b4-battery-soc`）。目标：解决插上充电器端电压 IR 抬升 ≥4,150 mV 导致 OLED 从 2 格秒变满格问题；按硬件能力三档自适应：① 有 SGM41513 I2C 轮询 `REG08.CHRG_STAT`（仅 `3` 充饱判满）；② 有可靠 `CHG_STAT` 引脚去抖判满；③ 无充电芯片/悬空 `STAT`（如新 F9P 板）锁存插电前基线 + 扣除瞬间阶跃 + 恒压高电压时长判满 + 充电单调限速与放电防反弹。 |
 | Req-014 / Req-015（TLS + CA 更新，明日分派） | 当前仅 MQTT 走 EC600U TLS 1.2 且 CA 经 `CONFIG_RTK_MQTT_CA_PEM` 编译期写死。待规划：① NTRIP over TLS（`QSSLOPEN` + `ntrip.tls`）。2026-12-04 探测现用 caster `47.103.96.216:8080`（`Server:Singular Point /1.0`，挂载点 `Office` 在源表内）：8080 只回明文 NTRIP 源表，TLS ClientHello 被以明文应答（`wrong version number`）；443/2101/2102/2105/8443 等端口 TCP 可连但不应答任何数据，判断为前端防火墙/负载均衡占位、无 TLS 服务。因此该 caster 目前不支持 TLS，此项须先由服务端提供 TLS 端口；② 运行期 CA 信任库上传/更新（优先 Wi-Fi 网页，按需补蓝牙/MQTT 通道，满足 Req-015）；③ 实测并文档化 EC600U 密码套件；④ 配合 N3c 在 Nav 增加 TLS 开关（`APP-07`）与失败原因展示（`APP-09`）。N3c 第一部分已在 0x33 预留 `ca_custom`/`ca_state`，固件侧 `ca_state` 暂恒为 0；NW2 已提供控制台失败步骤诊断。 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
@@ -102,10 +102,12 @@
 
 ## 4. 未合入分支
 
-- **活跃未合入**：（无；`feat/json1-parser` 已于 `a1b9133` 合入 `main`）
+- **活跃未合入**（2026-12-04 工作树已移除，分支保留）：
+  - `feat/b4-battery-soc`：B4 电池 SOC 估算，仅本地分支，待 HIL（见 §2 B4 行）。
+  - `fix/oled-chg-label`（`80560a4`，已推送 origin）：无 I2C 充电芯片板（RN9523）OLED Power 页 CHG 由 "NO IC" 改为 CHARGING/FULL/IDLE；host 246/246、构建 0 告警，待 RN9523 实板目视确认后合入。
 - **历史存档分支**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
   - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
   - `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
-- **已合入 `main` 待清理的旧特性分支/工作树**：（2026-12-03 已清理全部 21 个已合入工作树与对应本地分支）。2026-12-04 新合入待清理：`feat/nw1-handoff-wake`（工作树 `../RTK_Main-nw1`）、`feat/n3c-nav-iot`、`feat/nw2-mqtt-diag`（Paseo 工作树 `~/.paseo/worktrees/08lepp8y/{n3c,nw2}`）、`hil/n3c-nw2`（工作树 `../RTK_Main-hil-n3c-nw2`），均已推送 origin。
+- **已合入 `main` 待清理的旧特性分支/工作树**：无（2026-12-03 清理 21 个；2026-12-04 清理 `hil/n3d`、`hil/n5`、`hil/n6`、`hil/n7` 工作树与本地分支，origin 分支保留）。
