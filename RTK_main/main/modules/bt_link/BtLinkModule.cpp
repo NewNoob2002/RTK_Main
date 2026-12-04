@@ -18,6 +18,8 @@
 #include <cstdlib>
 #include <cinttypes>
 #include <cstring>
+#include <limits>
+#include <utility>
 #include "fw/Atomic.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
@@ -29,6 +31,7 @@
 #include "SppServerPeaks.h"
 #endif
 #include "proto/Frame.hpp"
+#include "proto/Bytes.hpp"
 #include "rtos/EspStatus.hpp"
 
 // 回复信用按整帧预留；协议帧长一旦超过预留量，commit 会拒绝并永久占住该会话的预留，
@@ -51,6 +54,20 @@ constexpr uint32_t kPhoneResetPollMs = 50U;
 constexpr size_t kSatTrackTextBuf = 24U;
 constexpr uint8_t kHexNibbleMask = 0x0FU;
 constexpr unsigned kHexHighShift = 4U;
+constexpr size_t kThingsboardPassOffset = 34U;
+constexpr size_t kThingsboardPassBytes = 16U;
+constexpr size_t kThingsboardHostOffset = 50U;
+constexpr size_t kThingsboardHostBytes = 32U;
+constexpr size_t kThingsboardPortOffset = 82U;
+constexpr size_t kThingsboardCaFlagsOffset = core::kPhoneThingsboardBytes + 1U;
+constexpr uint8_t kCaNotImported = 0U;
+constexpr uint8_t kCaValid = 1U;
+
+/** @brief 读取运行期 CA 状态。 @param context: 应用上下文。 @retval CA 状态。 @note 仅 kLink。 */
+uint8_t thingsboardCaState(const AppContext & /*context*/) noexcept
+{
+    return kCaNotImported;
+}
 
 /**
  * @brief 从板级配置、GNSS 探测快照与系统身份填充手机设备信息
@@ -292,7 +309,7 @@ std::optional<core::PhoneGsmInfo> BtLinkModule::onReadGsm(const void *ctx,
 }
 
 /** @brief 读取定长字段中的文本。 @param raw: 字段字节。 @retval 截止到首个 NUL 的视图。 */
-std::string_view gsmText(std::span<const uint8_t> raw) noexcept
+std::string_view phoneFieldText(std::span<const uint8_t> raw) noexcept
 {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 以 char 只读访问字节字段。
     const auto *text = reinterpret_cast<const char *>(raw.data());
@@ -339,11 +356,12 @@ bool BtLinkModule::onSetGsm(void *ctx, std::span<const uint8_t> raw, bool nav) n
     const std::array fields{
         toggle,
         settings::FieldWrite{KeyId::kNetAuth, kAuthValues[auth]},
-        settings::FieldWrite{KeyId::kNetApn, gsmText(raw.subspan(core::kPhoneGsmApnOffset,
-                                                                 core::kPhoneGsmApnBytes))},
-        settings::FieldWrite{KeyId::kNetUser, gsmText(raw.subspan(core::kPhoneGsmUserOffset,
-                                                                  core::kPhoneGsmCredentialBytes))},
-        settings::FieldWrite{KeyId::kNetPass, gsmText(pass)},
+        settings::FieldWrite{KeyId::kNetApn, phoneFieldText(raw.subspan(core::kPhoneGsmApnOffset,
+                                                                        core::kPhoneGsmApnBytes))},
+        settings::FieldWrite{
+            KeyId::kNetUser,
+            phoneFieldText(raw.subspan(core::kPhoneGsmUserOffset, core::kPhoneGsmCredentialBytes))},
+        settings::FieldWrite{KeyId::kNetPass, phoneFieldText(pass)},
     };
     const bool keepPass = std::ranges::all_of(pass, [](uint8_t byte) { return byte == 0U; });
     return self->context_->settings.setNetGroup(
@@ -464,22 +482,95 @@ bool BtLinkModule::onSetJsonServer(
            self->context_->storage.setPhoneJsonServer(cfg, nowMs);
 }
 
-core::PhoneThingsboardConfig BtLinkModule::onReadThingsboard(const void *ctx) noexcept
+core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noexcept
 {
-    const auto *self = static_cast<const BtLinkModule *>(ctx);
-    return ((self != nullptr) && (self->context_ != nullptr))
-               ? self->context_->storage.phoneThingsboard()
-               : core::PhoneThingsboardConfig{};
+    const auto &context = *static_cast<const BtLinkModule *>(ctx)->context_;
+    const auto &data = context.data;
+    const auto cfg = data.mqttConfig.read();
+    const auto sn = data.settingsSn.read();
+    const std::string_view host{cfg.host.data()};
+    core::PhoneThingsboardReply out{};
+    // 各字段固定宽度，总长 89 B，由应答数组一次提供。
+    proto::ByteWriter writer{out};
+    writer.u8(cfg.enable ? 1U : 0U);
+    writer.u8(data.mqttStatus.read().state == mqtt::State::kOnline ? 1U : 0U);
+    writer.fixedStr(sn.data(), core::kPhoneSnBytes);
+    writer.fixedStr(sn.data(), core::kPhoneSnBytes);
+    writer.zeros(kThingsboardPassBytes);
+    writer.fixedStr(host.size() < kThingsboardHostBytes ? host : std::string_view{},
+                    kThingsboardHostBytes);
+    writer.u32(cfg.port);
+    writer.u8(core::kPhoneThingsboardExtVersion);
+    writer.u8(cfg.caCustom ? core::kPhoneThingsboardCaCustom : 0U);
+    writer.u8(thingsboardCaState(context));
+    return out;
 }
 
-bool BtLinkModule::onSetThingsboard(
-    void *ctx, // NOLINT(misc-const-correctness): PhoneCompatOps 固定为 void *ctx
-    const core::PhoneThingsboardConfig &cfg, uint32_t nowMs) noexcept
+bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noexcept
 {
-    const auto *self = static_cast<const BtLinkModule *>(ctx);
-    const power::SettingAdmission admission;
-    return admission.admitted() && (self != nullptr) && (self->context_ != nullptr) &&
-           self->context_->storage.setPhoneThingsboard(cfg, nowMs);
+    const auto &self = *static_cast<const BtLinkModule *>(ctx);
+    auto &context = *self.context_;
+    const bool extended = raw.size() == core::kPhoneThingsboardSetBytes;
+    const uint8_t flags = extended ? raw[kThingsboardCaFlagsOffset] : 0U;
+    const bool caCustom = (flags & core::kPhoneThingsboardCaCustom) != 0U;
+    if (raw.front() > 1U || flags > core::kPhoneThingsboardCaCustom ||
+        (caCustom && thingsboardCaState(context) != kCaValid) ||
+        self.thingsboard_ticket_.seq != 0U) {
+        return false;
+    }
+
+    proto::ByteReader reader{raw.subspan(kThingsboardPortOffset)};
+    const uint32_t portNumber = reader.u32();
+    if (portNumber == 0U || portNumber > std::numeric_limits<uint16_t>::max()) {
+        return false;
+    }
+    std::array<char, 5U> port{}; // 65535 最多占 5 个十进制位。
+    const auto end = std::to_chars(port.begin(), port.end(), portNumber);
+
+    using settings::KeyId;
+    std::array<settings::FieldWrite, 4U> fields{{
+        {KeyId::kMqttEnable, raw.front() != 0U ? "1" : "0"},
+        {KeyId::kMqttPort, {port.data(), end.ptr}},
+    }};
+    size_t count = 2U;
+    const auto host = raw.subspan(kThingsboardHostOffset, kThingsboardHostBytes);
+    const auto pass = raw.subspan(kThingsboardPassOffset, kThingsboardPassBytes);
+    for (const auto &[key, bytes] :
+         std::array{std::pair{KeyId::kMqttHost, host}, std::pair{KeyId::kMqttPass, pass}}) {
+        if (std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0U; })) {
+            continue;
+        }
+        const auto value = phoneFieldText(bytes);
+        if (value.empty() || value.size() == bytes.size()) {
+            return false;
+        }
+        fields[count++] = {key, value};
+    }
+
+    if (context.settings.setNetGroup(std::span{fields}.first(count), settings::Caller::kPhone,
+                                     self.thingsboard_ticket_) != settings::Error::kOk) {
+        return false;
+    }
+    if (extended) {
+        // 此回调与 Storage 命令同属 kLink。组写令牌保留到完成或取消，执行前可补入 CA 字段。
+        auto patch = context.data.mqttPatch.read();
+        patch.mask |= kMqttCaCustomPatch;
+        patch.value.caCustom = caCustom;
+        context.data.mqttPatch.write(patch);
+    }
+    return true;
+}
+
+std::optional<bool> BtLinkModule::onThingsboardResult(const void *ctx) noexcept
+{
+    const auto &self = *static_cast<const BtLinkModule *>(ctx);
+    return pollTicket(self.context_->settings, self.thingsboard_ticket_);
+}
+
+void BtLinkModule::onCancelThingsboard(void *ctx) noexcept
+{
+    const auto &self = *static_cast<const BtLinkModule *>(ctx);
+    cancelTicket(self.context_->settings, self.thingsboard_ticket_);
 }
 
 bool BtLinkModule::onScheduleReset(void *ctx, bool factoryReset, bool reboot,
@@ -747,6 +838,8 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .setJsonServer = &BtLinkModule::onSetJsonServer,
         .readThingsboard = &BtLinkModule::onReadThingsboard,
         .setThingsboard = &BtLinkModule::onSetThingsboard,
+        .thingsboardResult = &BtLinkModule::onThingsboardResult,
+        .cancelThingsboard = &BtLinkModule::onCancelThingsboard,
         .scheduleReset = &BtLinkModule::onScheduleReset,
         .wifiConfigSupported = &BtLinkModule::onWifiConfigSupported,
         .scheduleWifiConfig = &BtLinkModule::onScheduleWifiConfig,
@@ -796,7 +889,7 @@ void BtLinkModule::syncDeviceSn() noexcept
 bool BtLinkModule::hasPendingTicket(bool localOnly) const noexcept
 {
     if ((height_ticket_.seq != 0U) || (snpn_ticket_.seq != 0U) || (ntrip_ticket_.seq != 0U) ||
-        (gsm_ticket_.seq != 0U)) {
+        (gsm_ticket_.seq != 0U) || (thingsboard_ticket_.seq != 0U)) {
         return true;
     }
     return !localOnly && ((ppp_ticket_.seq != 0U) || (sat_ticket_.seq != 0U));

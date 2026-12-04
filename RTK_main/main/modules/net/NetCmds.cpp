@@ -361,7 +361,19 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
     constexpr std::array<const char *, 5U> kStates{"idle", "connecting", "online", "backoff",
                                                    "closing"};
     cli::printKv("state", "%s", kStates[static_cast<size_t>(state.state)]);
-    cli::printKv("last_error", "%" PRId32, state.lastError);
+    const char *step = mqtt::stepName(state.lastStep);
+    cli::printKv("last_step", "%s", step);
+    if (state.lastStep == mqtt::Action::kIdle) {
+        cli::printKv("last_error", "0");
+    } else {
+        cli::printKv("last_error", "%s:%" PRId32 " %s", step, state.lastError,
+                     mqtt::errorText(state));
+    }
+    cli::printKv("last_error_ms", "%" PRIu32, state.lastErrorAt);
+    cli::printKv("fails", "%u", static_cast<unsigned>(state.fails));
+    cli::printKv("backoff_ms", "%" PRIu32, state.backoffRemainingMs);
+    // EC600U 的 QMT 接口未确认可查询握手错误，保持独立的不可用值。
+    cli::printKv("tls_error", "n/a");
     cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
     cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
     cli::printKv("interval_s", "%u", static_cast<unsigned>(cfg.interval));

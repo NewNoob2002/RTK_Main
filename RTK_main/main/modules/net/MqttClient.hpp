@@ -30,41 +30,6 @@ struct Inputs {
     bool configStable;
 };
 
-enum class Action : uint8_t {
-    kIdle,
-    kCaList,
-    kCaDelete,
-    kCaUpload,
-    kTlsVersion,
-    kTlsSecurity,
-    kTlsCa,
-    kTlsTime,
-    kTlsCheck,
-    kTlsSni,
-    kSsl,
-    kPdp,
-    kVersion,
-    kSession,
-    kRecvMode,
-    kDataFormat,
-    kEditTimeout,
-    kWill,
-    kOpen,
-    kConnect,
-    kSubscribe,
-    kOnline,
-    kBoot,
-    kNet,
-    kEvent,
-    kRun,
-    kReceive,
-    kResponse,
-    kTelemetry,
-    kOffline,
-    kDisconnect,
-    kClose,
-};
-
 class Client final {
 public:
     /** @brief 绑定静态 CA 资源。 @param name: UFS 文件路径。 @param ca: 证书字节。 @note 启动期单线程。 */
@@ -108,11 +73,8 @@ public:
         return {reinterpret_cast<uint8_t *>(wire_.data()), kRxBytes};
     }
 
-    /** @brief 读取会话诊断。 @retval 无凭据状态。 @note 仅 kNet。 */
-    [[nodiscard]] const Status &status() const noexcept
-    {
-        return status_;
-    }
+    /** @brief 读取会话诊断。 @param now: 单调毫秒。 @retval 无凭据状态。 @note 仅 kNet。 */
+    [[nodiscard]] Status status(uint32_t now) const noexcept;
 
     /** @brief 读取旧版报警下行。 @retval 最后一次有效值。 @note 仅 kNet。 */
     [[nodiscard]] const Warning &warning() const noexcept
@@ -147,11 +109,15 @@ private:
     void publish(cellular::AtEngine &at, uint32_t now, std::string_view topic,
                  std::string_view data, unsigned qos, bool retain = false) noexcept;
 
-    /** @brief 结算一条命令。 @param success: AT 和异步结果成功。 @param error: 数字诊断。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
-    void complete(bool success, int32_t error, uint32_t now, const Inputs &in) noexcept;
+    /** @brief 结算一条命令。 @param success: AT 和异步结果成功。 @param error: 数字诊断。 @param source: 诊断来源。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
+    void complete(bool success, int32_t error, ErrorSource source, uint32_t now,
+                  const Inputs &in) noexcept;
 
-    /** @brief 进入 MQTT 退避。 @param now: 单调毫秒。 @param error: 数字诊断。 @note 仅 kNet。 */
-    void backoff(uint32_t now, int32_t error) noexcept;
+    /** @brief 记录失败上下文。 @param step: 失败步骤。 @param error: 原始错误码。 @param source: 错误来源。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void recordFailure(Action step, int32_t error, ErrorSource source, uint32_t now) noexcept;
+
+    /** @brief 进入 MQTT 退避。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void backoff(uint32_t now) noexcept;
 
     /** @brief 记录断线并清除模块会话状态。 @param now: 单调毫秒。 @note 仅 kNet。 */
     void clearSession(uint32_t now) noexcept;
@@ -224,6 +190,7 @@ private:
     unsigned slots_ = 0U;
     unsigned caSize_ = 0U;
     Action step_ = Action::kIdle;
+    ErrorSource resultSource_ = ErrorSource::kResult;
     bool atPending_ = false;
     bool atDone_ = false;
     bool resultSeen_ = false;

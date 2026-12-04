@@ -222,11 +222,14 @@ private:
     /** @brief 手机 0x32 Nav 保存 JSON 服务器配置。 @param ctx: BtLinkModule 指针。 @param cfg: 42 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 */
     [[nodiscard]] static bool onSetJsonServer(void *ctx, const core::PhoneJsonServerConfig &cfg,
                                               uint32_t nowMs) noexcept;
-    /** @brief 手机 0x33 Nav 读取 Thingsboard 配置。 @param ctx: BtLinkModule 指针。 @retval 86 B 配置块。 */
-    [[nodiscard]] static core::PhoneThingsboardConfig onReadThingsboard(const void *ctx) noexcept;
-    /** @brief 手机 0x33 Nav 保存 Thingsboard 配置。 @param ctx: BtLinkModule 指针。 @param cfg: 86 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 */
-    [[nodiscard]] static bool onSetThingsboard(void *ctx, const core::PhoneThingsboardConfig &cfg,
-                                               uint32_t nowMs) noexcept;
+    /** @brief 编码 0x33 Nav 查询应答。 @param ctx: 蓝牙模块。 @retval 含 CA 扩展的 89 B 负载。 @note 仅 kLink。 */
+    [[nodiscard]] static core::PhoneThingsboardReply onReadThingsboard(const void *ctx) noexcept;
+    /** @brief 投递 0x33 Nav 组写。 @param ctx: 蓝牙模块。 @param raw: 已校验长度和版本的设置负载。 @retval true 已排队。 @note 仅 kLink。 */
+    [[nodiscard]] static bool onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noexcept;
+    /** @brief 查询 0x33 Nav 组写结果。 @param ctx: 蓝牙模块。 @retval 提交结果，待完成时为空。 @note 仅 kLink。 */
+    [[nodiscard]] static std::optional<bool> onThingsboardResult(const void *ctx) noexcept;
+    /** @brief 撤销 0x33 Nav 组写等待。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
+    static void onCancelThingsboard(void *ctx) noexcept;
     /** @brief 手机 0x1E 登记延迟恢复出厂或重启。 @param ctx: BtLinkModule 指针。 @param factoryReset: 是否擦除用户 NVS。 @param reboot: 是否重启。 @param nowMs: 当前时钟。 @retval true 已受理。 */
     [[nodiscard]] static bool onScheduleReset(void *ctx, bool factoryReset, bool reboot,
                                               uint32_t nowMs) noexcept;
@@ -602,6 +605,7 @@ private:
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
     mutable settings::Ticket height_ticket_{};
     mutable settings::Ticket ntrip_ticket_{};
+    mutable settings::Ticket thingsboard_ticket_{};
     mutable settings::Ticket gsm_ticket_{};
     uint32_t table_ticket_ = 0U;
     uint8_t table_waiters_ = 0U;

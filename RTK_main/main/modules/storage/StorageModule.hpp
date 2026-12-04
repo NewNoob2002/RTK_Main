@@ -145,16 +145,6 @@ public:
     [[nodiscard]] bool setPhoneJsonServer(const core::PhoneJsonServerConfig &cfg,
                                           uint32_t nowMs) noexcept;
 
-    /** @brief 读取当前 Thingsboard 配置（0x33 Nav）。 @retval 86 B 配置块。 @note 仅 kLink。 */
-    [[nodiscard]] core::PhoneThingsboardConfig phoneThingsboard() const noexcept
-    {
-        return phone_tb_;
-    }
-
-    /** @brief 登记 Thingsboard 配置（RAM+NVS 去抖）。 @param cfg: 86 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 @note 仅 kLink。 */
-    [[nodiscard]] bool setPhoneThingsboard(const core::PhoneThingsboardConfig &cfg,
-                                           uint32_t nowMs) noexcept;
-
     /** @brief 从 NVS 恢复天线高。 @param in: 小端字节。 @retval 加载结果。 @note 仅启动。 */
     [[nodiscard]] static fw::Result loadPhoneHeight(void *, std::span<const uint8_t> in) noexcept;
 
@@ -171,9 +161,6 @@ public:
 
     /** @brief 从 NVS 恢复 0x32 JSON 服务器配置。 @param in: 42 B 配置块。 @retval 加载结果。 @note 仅启动。 */
     [[nodiscard]] static fw::Result loadPhoneJsonSrv(void *, std::span<const uint8_t> in) noexcept;
-
-    /** @brief 从 NVS 恢复 0x33 Nav Thingsboard 配置。 @param in: 86 B 配置块。 @retval 加载结果。 @note 仅启动。 */
-    [[nodiscard]] static fw::Result loadPhoneTb(void *, std::span<const uint8_t> in) noexcept;
 
     /**
      * @brief 从 NVS 恢复下次蓝牙启动开配对窗口标志（S2）
@@ -237,8 +224,6 @@ private:
     DebouncedState phone_pn_state_{};
     core::PhoneJsonServerConfig phone_json_srv_{};
     DebouncedState phone_json_srv_state_{};
-    core::PhoneThingsboardConfig phone_tb_{};
-    DebouncedState phone_tb_state_{};
     /** @brief 排他擦除已确认的分区。 @param cmd: 擦除范围。 @param result: 返回操作结果。 @note 仅 kLink，可阻塞。 */
     void eraseForReset(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     friend struct ModuleTestAccess;

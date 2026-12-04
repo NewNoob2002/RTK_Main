@@ -27,13 +27,59 @@ struct Config {
     uint16_t interval = kDefaultIntervalS;
     bool tls = true;
     bool enable = false;
+    bool caCustom = false;
 };
 
 enum class State : uint8_t { kIdle, kConnecting, kOnline, kBackoff, kClosing };
 
+enum class Action : uint8_t {
+    kIdle,
+    kCaList,
+    kCaDelete,
+    kCaUpload,
+    kTlsVersion,
+    kTlsSecurity,
+    kTlsCa,
+    kTlsTime,
+    kTlsCheck,
+    kTlsSni,
+    kSsl,
+    kPdp,
+    kVersion,
+    kSession,
+    kRecvMode,
+    kDataFormat,
+    kEditTimeout,
+    kWill,
+    kOpen,
+    kConnect,
+    kSubscribe,
+    kOnline,
+    kBoot,
+    kNet,
+    kEvent,
+    kRun,
+    kReceive,
+    kResponse,
+    kTelemetry,
+    kOffline,
+    kDisconnect,
+    kClose,
+    kConfig,
+    kLinkLost,
+    kCount,
+};
+
+enum class ErrorSource : uint8_t { kLocal, kAt, kResult, kConnAck };
+
 struct Status {
     State state = State::kIdle;
+    Action lastStep = Action::kIdle;
+    ErrorSource lastErrorSource = ErrorSource::kLocal;
+    uint8_t fails = 0U; // 退避计数，饱和于现有退避档位上限。
     int32_t lastError = 0;
+    uint32_t lastErrorAt = 0U;
+    uint32_t backoffRemainingMs = 0U;
     uint32_t connects = 0U;
     uint32_t pubOk = 0U;
     uint32_t pubFail = 0U;
@@ -41,6 +87,12 @@ struct Status {
     uint32_t rxDropped = 0U;
     uint32_t lastPubMs = 0U;
 };
+
+/** @brief 获取失败步骤短名。 @param step: 操作。 @retval 静态文本。 @note 线程安全。 */
+[[nodiscard]] const char *stepName(Action step) noexcept;
+
+/** @brief 按步骤和来源解释原始错误码。 @param status: 诊断快照。 @retval 静态文本。 @note 线程安全。 */
+[[nodiscard]] const char *errorText(const Status &status) noexcept;
 
 struct Warning {
     uint32_t receivedMs = 0U;

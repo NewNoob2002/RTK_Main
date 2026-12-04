@@ -22,6 +22,7 @@ constexpr int32_t kResultTimeout = -101;
 constexpr int32_t kBadConfig = -102;
 constexpr int32_t kCaMismatch = -103;
 constexpr int32_t kUfsNotFound = 405;
+constexpr int32_t kSubRejected = 128;
 constexpr int32_t kReceiveSlots = 5;
 constexpr unsigned kBackoffMaxShift = 6U;
 constexpr uint32_t kSecondMs = 1000U;
@@ -40,6 +41,93 @@ constexpr uint32_t kPayloadAtMs = 1300U; // 等过模块 1 s 编辑超时，再�
 constexpr uint32_t kMaxRawRx = 16384U;   // 超长下行定长排空上限，防止异常长度长时间阻塞。
 constexpr std::string_view kRxPrefix = "+QMTRECV:";
 constexpr std::string_view kUploadPrefix = "+QFUPL:";
+
+// 按枚举显式绑定短名，共用短名的操作仍各占一个表项。
+constexpr auto kStepNames = [] {
+    std::array<const char *, static_cast<size_t>(Action::kCount)> names{};
+    const auto set = [&names](Action action, const char *name) {
+        // Action 的底层类型为 uint8_t，常量求值会拒绝越界写入。
+        names[static_cast<size_t>(action)] = name;
+    };
+    set(Action::kIdle, "none");
+    set(Action::kCaList, "ca_list");
+    set(Action::kCaDelete, "ca_delete");
+    set(Action::kCaUpload, "ca_upload");
+    set(Action::kTlsVersion, "ssl_cfg");
+    set(Action::kTlsSecurity, "ssl_cfg");
+    set(Action::kTlsCa, "ssl_cfg");
+    set(Action::kTlsTime, "ssl_cfg");
+    set(Action::kTlsCheck, "ssl_cfg");
+    set(Action::kTlsSni, "ssl_cfg");
+    set(Action::kSsl, "ssl_cfg");
+    set(Action::kPdp, "mqtt_cfg");
+    set(Action::kVersion, "mqtt_cfg");
+    set(Action::kSession, "mqtt_cfg");
+    set(Action::kRecvMode, "mqtt_cfg");
+    set(Action::kDataFormat, "mqtt_cfg");
+    set(Action::kEditTimeout, "mqtt_cfg");
+    set(Action::kWill, "will");
+    set(Action::kOpen, "open");
+    set(Action::kConnect, "conn");
+    set(Action::kSubscribe, "sub");
+    set(Action::kOnline, "pub");
+    set(Action::kBoot, "pub");
+    set(Action::kNet, "pub");
+    set(Action::kEvent, "pub");
+    set(Action::kRun, "run");
+    set(Action::kReceive, "recv");
+    set(Action::kResponse, "pub");
+    set(Action::kTelemetry, "pub");
+    set(Action::kOffline, "pub");
+    set(Action::kDisconnect, "disc");
+    set(Action::kClose, "close");
+    set(Action::kConfig, "config");
+    set(Action::kLinkLost, "link");
+    return names;
+}();
+static_assert(std::all_of(kStepNames.begin(), kStepNames.end(),
+                          [](const char *name) { return name != nullptr && *name != '\0'; }));
+
+struct ErrorText {
+    Action step;
+    ErrorSource source;
+    int32_t code;
+    const char *text;
+};
+
+// ECx00U&EGx00U MQTT Application Note v1.0 §3.3、表 4。QMT 结果与 CONNACK 使用各自的码表。
+constexpr ErrorText kErrorTexts[]{
+    {Action::kIdle, ErrorSource::kLocal, kAtFailure, "AT failed"},
+    {Action::kIdle, ErrorSource::kLocal, kResultTimeout, "result timeout"},
+    {Action::kIdle, ErrorSource::kLocal, kBadConfig, "invalid configuration"},
+    {Action::kIdle, ErrorSource::kLocal, kCaMismatch, "CA length/checksum mismatch"},
+    {Action::kOpen, ErrorSource::kResult, -1, "open failed"},
+    {Action::kOpen, ErrorSource::kResult, 1, "invalid parameter"},
+    {Action::kOpen, ErrorSource::kResult, 2, "client occupied"},
+    {Action::kOpen, ErrorSource::kResult, 3, "PDP activation failed"},
+    {Action::kOpen, ErrorSource::kResult, 4, "DNS failed"},
+    {Action::kOpen, ErrorSource::kResult, 5, "network/TLS"},
+    {Action::kConnect, ErrorSource::kResult, 1, "CONNECT retransmission"},
+    {Action::kConnect, ErrorSource::kResult, 2, "CONNECT send failed"},
+    {Action::kConnect, ErrorSource::kConnAck, 1, "protocol version rejected"},
+    {Action::kConnect, ErrorSource::kConnAck, 2, "client ID rejected"},
+    {Action::kConnect, ErrorSource::kConnAck, 3, "server unavailable"},
+    {Action::kConnect, ErrorSource::kConnAck, 4, "bad username/password"},
+    {Action::kConnect, ErrorSource::kConnAck, 5, "not authorized"},
+    {Action::kSubscribe, ErrorSource::kResult, 2, "SUBSCRIBE send failed"},
+    {Action::kSubscribe, ErrorSource::kResult, kSubRejected, "subscription QoS rejected"},
+    {Action::kOnline, ErrorSource::kResult, 2, "PUBLISH send failed"},
+    {Action::kDisconnect, ErrorSource::kResult, -1, "disconnect failed"},
+    {Action::kClose, ErrorSource::kResult, -1, "close failed"},
+    {Action::kLinkLost, ErrorSource::kResult, 1, "peer closed/reset"},
+    {Action::kLinkLost, ErrorSource::kResult, 2, "PINGREQ failed"},
+    {Action::kLinkLost, ErrorSource::kResult, 3, "CONNECT failed"},
+    {Action::kLinkLost, ErrorSource::kResult, 4, "CONNACK failed"},
+    {Action::kLinkLost, ErrorSource::kResult, 5, "server closed after disconnect"},
+    {Action::kLinkLost, ErrorSource::kResult, 6, "repeated send failure"},
+    {Action::kLinkLost, ErrorSource::kResult, 7, "link/server unavailable"},
+    {Action::kLinkLost, ErrorSource::kResult, 8, "client closed"},
+};
 
 /** @brief 检查回绕安全的截止时刻。 @param now: 当前毫秒。 @param at: 截止毫秒。 @retval 到期。 @note 纯函数。 */
 bool reached(uint32_t now, uint32_t at) noexcept
@@ -164,6 +252,30 @@ unsigned caChecksum(std::span<const uint8_t> data) noexcept
 
 } // namespace
 
+const char *stepName(Action step) noexcept
+{
+    // Action 的底层类型为 uint8_t，转成索引后检查范围。
+    const auto index = static_cast<size_t>(step);
+    return index < kStepNames.size() ? kStepNames[index] : "unknown";
+}
+
+const char *errorText(const Status &status) noexcept
+{
+    if (status.lastErrorSource == ErrorSource::kAt) {
+        return "AT error";
+    }
+    const auto step = status.lastErrorSource == ErrorSource::kLocal ? Action::kIdle
+                      : isPublish(status.lastStep)                  ? Action::kOnline
+                                                                    : status.lastStep;
+    for (const auto &item : kErrorTexts) {
+        if (item.step == step && item.source == status.lastErrorSource &&
+            item.code == status.lastError) {
+            return item.text;
+        }
+    }
+    return "unknown error";
+}
+
 std::span<const std::string_view> Client::prefixes() noexcept
 {
     static constexpr auto kPrefixes = [] {
@@ -187,6 +299,18 @@ void Client::bindCa(const char *name, std::span<const uint8_t> ca) noexcept
 bool Client::telemetryDue(uint32_t now) const noexcept
 {
     return step_ == Action::kRun && !requests_.pending() && reached(now, telemetryAt_);
+}
+
+Status Client::status(uint32_t now) const noexcept
+{
+    auto snapshot = status_;
+    // 关闭清理期间，当前失败已发生，退避计数将在清理后正式递增。
+    const auto fails = std::min(attempts_ + (closingForError_ ? 1U : 0U), kBackoffMaxShift);
+    snapshot.fails = static_cast<uint8_t>(fails); // 最大为 6。
+    if (snapshot.state == State::kBackoff && !reached(now, retryAt_)) {
+        snapshot.backoffRemainingMs = retryAt_ - now;
+    }
+    return snapshot;
 }
 
 DeviceState Client::snapshot(DeviceState device, fence::Stamp &stamp, Event *evt) const noexcept
@@ -223,9 +347,16 @@ void Client::clearSession(uint32_t now) noexcept
     resultSeen_ = false;
 }
 
-void Client::backoff(uint32_t now, int32_t error) noexcept
+void Client::recordFailure(Action step, int32_t error, ErrorSource source, uint32_t now) noexcept
 {
+    status_.lastStep = step;
     status_.lastError = error;
+    status_.lastErrorSource = source;
+    status_.lastErrorAt = now;
+}
+
+void Client::backoff(uint32_t now) noexcept
+{
     status_.state = State::kBackoff;
     const uint32_t delay =
         std::min(kSecondMs << std::min(attempts_, kBackoffMaxShift), kMaxRetryMs);
@@ -244,7 +375,8 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         in.sn.find_first_of("/+#") != in.sn.npos || in.config.host.back() != '\0' ||
         in.config.pass.back() != '\0' || !atText(field(in.config.host)) ||
         !atText(field(in.config.pass)) || (in.config.tls && (ca_.empty() || caName_ == nullptr))) {
-        backoff(now, kBadConfig);
+        recordFailure(Action::kConfig, kBadConfig, ErrorSource::kLocal, now);
+        backoff(now);
         return false;
     }
     if (in.sn != field(clientSn_)) {
@@ -376,12 +508,16 @@ void Client::advance(uint32_t now, const Inputs &in) noexcept
     const int32_t error = !atOk ? (response_.errorCode == 0 ? kAtFailure : response_.errorCode)
                           : resultSeen_ ? result_
                                         : kResultTimeout;
-    complete(success, error, now, in);
+    const auto source = !atOk && response_.errorCode != 0 ? ErrorSource::kAt
+                        : atOk && resultSeen_             ? resultSource_
+                                                          : ErrorSource::kLocal;
+    complete(success, error, source, now, in);
     resultSeen_ = false;
 }
 
 // NOLINTNEXTLINE(readability-function-size,readability-function-cognitive-complexity): 转录测试逐状态验证此表；保持各 AT 结果的转移规则集中。
-void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &in) noexcept
+void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t now,
+                      const Inputs &in) noexcept
 {
     if (isPublish(step_)) {
         if (success) {
@@ -389,7 +525,7 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
             status_.lastPubMs = now;
         } else {
             ++status_.pubFail;
-            status_.lastError = error;
+            recordFailure(step_, error, source, now);
         }
     }
     switch (step_) {
@@ -402,11 +538,12 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
         }
         break;
     case Action::kCaUpload:
-        success = success && caSeen_ && caSize_ == ca_.size();
-        caBad_ = !success;
-        if (!success && error == 0) {
+        if (success && (!caSeen_ || caSize_ != ca_.size())) {
+            success = false;
             error = kCaMismatch;
+            source = ErrorSource::kLocal;
         }
+        caBad_ = !success;
         break;
     case Action::kOpen:
         // 打开超时或占用：关闭同一 client_idx 后再重试。
@@ -431,7 +568,10 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
     case Action::kOnline:
         if (success) {
             status_.state = State::kOnline;
+            status_.lastStep = Action::kIdle;
             status_.lastError = 0;
+            status_.lastErrorSource = ErrorSource::kLocal;
+            status_.lastErrorAt = 0U;
             attempts_ = 0U;
             downMs_ = down_ && now - downAt_ >= kRecoveryEventMs ? now - downAt_ : 0U;
             down_ = false;
@@ -459,6 +599,9 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
             receive(now, in);
         } else {
             ++status_.rxDropped;
+            if (!success) {
+                recordFailure(step_, error, source, now);
+            }
             step_ = Action::kRun;
         }
         return;
@@ -467,16 +610,23 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
         step_ = success ? Action::kDisconnect : Action::kClose;
         return;
     case Action::kDisconnect:
+        // 清理故障只在没有已记录的原因时写入。
+        if (!success && status_.lastStep == Action::kIdle) {
+            recordFailure(step_, error, source, now);
+        }
         if (!success && connected_) {
             step_ = Action::kClose;
             return;
         }
         [[fallthrough]];
     case Action::kClose:
+        if (step_ == Action::kClose && !success && status_.lastStep == Action::kIdle) {
+            recordFailure(step_, error, source, now);
+        }
         clearSession(now);
         if (closingForError_) {
             closingForError_ = false;
-            backoff(now, status_.lastError);
+            backoff(now);
         } else {
             status_.state = State::kIdle;
             step_ = Action::kIdle;
@@ -490,14 +640,16 @@ void Client::complete(bool success, int32_t error, uint32_t now, const Inputs &i
         // 配置和打开阶段按 Action 声明顺序推进。
         const auto next = static_cast<Action>(static_cast<unsigned>(step_) + 1U);
         step_ = step_ == Action::kCaDelete ? Action::kCaUpload : next;
-    } else if (opened_) {
-        closeFence();
-        status_.lastError = error;
-        status_.state = State::kClosing;
-        closingForError_ = true;
-        step_ = Action::kClose;
     } else {
-        backoff(now, error);
+        recordFailure(step_, error, source, now);
+        if (opened_) {
+            closeFence();
+            status_.state = State::kClosing;
+            closingForError_ = true;
+            step_ = Action::kClose;
+        } else {
+            backoff(now);
+        }
     }
 }
 
@@ -536,15 +688,23 @@ void Client::onLinkLost(uint32_t now, int32_t code) noexcept
         return;
     }
     const bool graceful = status_.state == State::kClosing && !closingForError_;
-    const auto error = closingForError_ ? status_.lastError : code;
+    if (!graceful && !closingForError_) {
+        // 同批 URC 可能先报告命令失败，再报告链路关闭。
+        if (resultSeen_ && result_ != 0 &&
+            (atPending_ || (atDone_ && response_.result == cellular::AtResult::kOk))) {
+            recordFailure(step_, result_, resultSource_, now);
+        } else {
+            recordFailure(Action::kLinkLost, code, ErrorSource::kResult, now);
+        }
+    }
     clearSession(now);
-    closingForError_ = false;
     if (graceful) {
         status_.state = State::kIdle;
         step_ = Action::kIdle;
     } else {
-        backoff(now, error);
+        backoff(now);
     }
+    closingForError_ = false;
 }
 
 void Client::onUrc(std::string_view line, uint32_t now) noexcept
@@ -574,12 +734,12 @@ void Client::onUrc(std::string_view line, uint32_t now) noexcept
             return;
         }
     }
-    if (code == 0 && step_ == Action::kConnect && !integer(fields, code)) {
+    const bool connAck = code == 0 && step_ == Action::kConnect;
+    if (connAck && !integer(fields, code)) {
         return;
     }
     if (code == 0 && step_ == Action::kSubscribe) {
         // 两个订阅必须都获 QoS 1。
-        constexpr int32_t kSubRejected = 128;
         int32_t first = 0;
         int32_t other = 0;
         code = integer(fields, first) && integer(fields, other) && first == 1 && other == 1
@@ -590,6 +750,7 @@ void Client::onUrc(std::string_view line, uint32_t now) noexcept
         return; // 重传通知，继续等待最终结果。
     }
     result_ = code;
+    resultSource_ = connAck ? ErrorSource::kConnAck : ErrorSource::kResult;
     resultSeen_ = true;
 }
 
