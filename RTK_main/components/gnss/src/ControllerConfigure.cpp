@@ -285,10 +285,8 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
     const Model model = self.detected_.probe.model;
     const auto &plan = self.plan_;
     const size_t index = self.output_index_;
-    const bool legacyBestPos = !plan.catalogManaged && index == kOutputMsgCount &&
-                               receiver.family() == Family::kOptisens && model == Model::kCm680;
-    const size_t count = plan.catalogManaged ? kCatalogSlotCount : kOutputMsgCount;
-    if (index >= count && !legacyBestPos) {
+    const size_t count = plan.catalogManaged ? kCatalogSlotCount : kCatalogNonRtcmCount;
+    if (index >= count) {
         // 输出阶段完成：结果掩码留在 stats_，seq 自增供 main 判断“我请求的那次完成了”。
         self.state_ = State::kRunning;
         self.last_frame_ms_ = nowMs;
@@ -297,12 +295,22 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
         ++self.stats_.outputSeq;
         return Round::kAgain;
     }
+    const uint16_t id = catalogIdAt(index);
+    const auto msg = outputMsgForId(id);
+    const bool legacyBestPos = !plan.catalogManaged && id == kBestPosId &&
+                               receiver.family() == Family::kOptisens && model == Model::kCm680;
+    if (!plan.catalogManaged && msg == OutputMsg::kNone && !legacyBestPos) {
+        ++self.output_index_;
+        return Round::kAgain;
+    }
     const uint32_t bit = 1U << static_cast<uint32_t>(index); // 槽位均小于 32。
     const uint32_t periodMs = catalogPlanPeriod(plan, index);
     const bool rtcm = index >= kCatalogNonRtcmCount;
+    // F9P 的启动脚本只关闭 NMEA；显式关闭 NAV-SAT 要覆盖接收机已保存的值。
+    const bool bootNavSat = plan.catalogManaged && model == Model::kZedF9p && id == kNavSatId;
     // UM98x 的可选 BESTPOSB 只有在先前请求过开启时才尝试关闭。
-    const bool skipOff = !self.output_rerun_ || (index == catalogSlot(kBestPosId) &&
-                                                 model != Model::kCm680 && !plan.unlogBestPos);
+    const bool skipOff = (!self.output_rerun_ && !bootNavSat) ||
+                         (id == kBestPosId && model != Model::kCm680 && !plan.unlogBestPos);
     if ((rtcm && (plan.rtcmSlots & (1U << (index - kCatalogNonRtcmCount))) == 0U) ||
         (!rtcm && !legacyBestPos && periodMs == 0U && skipOff)) {
         ++self.output_index_;
@@ -311,15 +319,14 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
     self.output_cmd_.clear();
     fw::Status built = fw::Status::kNotSupported;
     if (plan.catalogManaged) {
-        const auto *desc = findMsg(receiver.catalog(model), catalogIdAt(index));
+        const auto *desc = findMsg(receiver.catalog(model), id);
         if (desc != nullptr) {
             built = receiver.buildCatalogOutput(*desc, periodMs, model, plan, self.output_cmd_);
         }
     } else if (legacyBestPos) {
         built = bestpos::buildOutput(plan.rateHz, self.output_cmd_);
     } else {
-        built = receiver.buildOutput(static_cast<OutputMsg>(index), periodMs, model, plan,
-                                     self.output_cmd_);
+        built = receiver.buildOutput(msg, periodMs, model, plan, self.output_cmd_);
     }
     if (built == fw::Status::kNotSupported) {
         // 型号不支持不是错误（ADR-0012 §2.5）：跳过并记入 unsupportedMask。

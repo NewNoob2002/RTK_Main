@@ -613,7 +613,8 @@ class MockState:
         rows.update({name: (0, OUTPUT_WHOLE) for name in ("GLL", "VTG", "ZDA")})
         rows["BESTPOSB"] = (500, (0, 500, 1000, 2000))
         if not self.caps_cm680:
-            rows["SATSINFOA"] = (0, OUTPUT_WHOLE)
+            rows["SATSINFOA"] = (3000, OUTPUT_WHOLE)
+            rows["BASEINFOA"] = (5000, OUTPUT_WHOLE)
         rows.update({f"RTCM{key}": (ms, OUTPUT_RTCM) for key, ms in OUTPUT_BASE.items()})
         return rows
 
@@ -2498,6 +2499,10 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         catalog = c.recv_until("ack")
         assert catalog["ok"] and catalog["rows"]["GSV"][:3] == [-1, 1000, 1000]
         assert ("SATSINFOA" in catalog["rows"]) != caps_cm680
+        assert ("BASEINFOA" in catalog["rows"]) != caps_cm680
+        if not caps_cm680:
+            assert catalog["rows"]["SATSINFOA"][:3] == [-1, 3000, 3000]
+            assert catalog["rows"]["BASEINFOA"][:3] == [-1, 5000, 5000]
         if caps_cm680:
             assert catalog["rows"]["GSA"][:3] == [-1, 500, 1000]
             c.send_json({"t": "set", "id": 3, "key": "gnss.out.gsa", "value": "0.5"})

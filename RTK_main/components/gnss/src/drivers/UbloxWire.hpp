@@ -20,6 +20,9 @@ inline constexpr uint8_t kIdAck = 0x01;
 inline constexpr uint8_t kIdNak = 0x00;
 inline constexpr uint8_t kClsMon = 0x0A;
 inline constexpr uint8_t kIdMonVer = 0x04;
+inline constexpr uint8_t kClsNav = 0x01U;
+inline constexpr uint8_t kIdNavSat = 0x35U;
+inline constexpr size_t kNavSatHeaderBytes = 8U; // 固定载荷头，后接卫星记录。
 inline constexpr uint8_t kClsSec = 0x27;
 inline constexpr uint8_t kIdSecUniqId = 0x03;
 // 配置层：RAM | BBR（ADR-0010 §2.4 不写模块 flash）
@@ -71,7 +74,9 @@ inline constexpr uint32_t kMsPerSecond = 1000U;
 inline constexpr uint32_t kHalfSecondMs = kMsPerSecond / 2U;
 
 // 键 ID（UBX-22008968 F9 HPG 1.32 Interface Description §6.9）
-inline constexpr uint32_t kKeyRateMeas = 0x30210001U;           // CFG-RATE-MEAS, U2
+inline constexpr uint32_t kKeyRateMeas = 0x30210001U; // CFG-RATE-MEAS, U2
+// UBXDOC-963802114-13124 §6.9.11：UART2 使用下一键 0x20910017。
+inline constexpr uint32_t kKeyMsgoutNavSatUart1 = 0x20910016U;
 inline constexpr uint32_t kKeyUart1InprotRtcm3x = 0x10730004U;  // CFG-UART1INPROT-RTCM3X, L
 inline constexpr uint32_t kKeyUart1OutprotNmea = 0x10740002U;   // CFG-UART1OUTPROT-NMEA, L
 inline constexpr uint32_t kKeyMsgoutDtmUart1 = 0x209100A7U;     // CFG-MSGOUT-NMEA_ID_DTM_UART1, U1

@@ -397,7 +397,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         if (!rows || !periods?.every((entry) => entry !== undefined)) return undefined;
         return {
             rows: map(rows, 64, (value, key) => {
-                if (!/^[A-Za-z0-9_]+$/.test(key)) return undefined;
+                if (!/^[A-Za-z0-9_-]+$/.test(key) || /\s/.test(key)) return undefined;
                 const row = tuple(value, 4);
                 return row as CatalogRow | undefined;
             }),

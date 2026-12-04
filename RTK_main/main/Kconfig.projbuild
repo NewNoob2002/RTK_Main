@@ -230,7 +230,7 @@ menu "RTK_main"
             int "GNSS App typed ring size (bytes, ADR-0011)"
             depends on RTK_GNSS_ENABLE
             range 1024 4096
-            default 3072
+            default 4096
             help
                 GNSS App 多读者环静态缓冲大小。最大单条载荷为容量减 3 B。
                 容量上限由 SPP 的四个 1024 B 在途槽决定。

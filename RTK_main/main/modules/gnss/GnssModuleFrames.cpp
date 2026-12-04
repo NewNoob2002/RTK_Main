@@ -283,7 +283,7 @@ void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint
     } else if (&decoder == &demux::ubx::kDecoder) {
         handleUbxFrame(frame, now);
     }
-    // ADR-0011 §5：6 类可订阅语句同步更新 6 KiB 最新帧缓存与 App 扇出环。
+    // 按接收机目录把原始帧交给最新帧缓存与 App 扇出环。
     publishAppFrame(cls, frame, now);
 }
 

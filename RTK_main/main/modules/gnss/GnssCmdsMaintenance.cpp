@@ -34,7 +34,7 @@ uint32_t factoryResetWaitMs() noexcept
         ::gnss::enabledReceivers().size() * GnssModule::kMaxBaudCandidates + 1U);
     constexpr uint32_t kIoWaitMs = rtos::kExecIdleWaitMs;
     constexpr uint32_t kBaseSteps = 3U; // 三家驱动的基础脚本最多三步，均使用 500 ms 应答上限。
-    constexpr uint32_t kConfigSteps = kBaseSteps + ::gnss::kOutputMsgCount;
+    constexpr uint32_t kConfigSteps = kBaseSteps + ::gnss::kCatalogNonRtcmCount;
     return ::gnss::kTimingBootMs +
            candidates * ::gnss::kTimingProbeRounds *
                (::gnss::kTimingProbeTimeoutMs + 2U * kIoWaitMs) +

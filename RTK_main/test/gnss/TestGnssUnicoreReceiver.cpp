@@ -259,9 +259,10 @@ static void testCm680Configuration()
     TEST_ASSERT_TRUE(textEquals(step.cmd.view(), "UNLOG COM1\r\n"));
 
     constexpr uint32_t kSatsInfoBit = 1U << static_cast<uint32_t>(OutputMsg::kSatsInfo);
+    constexpr uint32_t kBaseInfoBit = 1U << static_cast<uint32_t>(OutputMsg::kBaseInfo);
     constexpr uint32_t kGstBit = 1U << static_cast<uint32_t>(OutputMsg::kGst);
     constexpr uint32_t kGsvBit = 1U << static_cast<uint32_t>(OutputMsg::kGsv);
-    TEST_ASSERT_EQUAL_UINT32(driver.outputMask(Model::kUm980) & ~kSatsInfoBit,
+    TEST_ASSERT_EQUAL_UINT32(driver.outputMask(Model::kUm980) & ~(kSatsInfoBit | kBaseInfoBit),
                              driver.outputMask(Model::kCm680));
     TEST_ASSERT_BITS(kSatsInfoBit | kGstBit | kGsvBit, kGstBit | kGsvBit,
                      driver.outputMask(Model::kCm680));
@@ -295,6 +296,29 @@ void testCatalogBestPos()
         unknown.id = 1230U;
         TEST_ASSERT_TRUE(receiver.buildCatalogOutput(unknown, 1000U, model, plan, out) ==
                          fw::Status::kNotSupported);
+    }
+}
+
+/** @brief 验证 BASEINFOA 的周期与关闭命令，限定 UM980/UM982。 */
+static void testBaseInfoOutput()
+{
+    const auto &driver = unicoreDrv();
+    constexpr gnss::OutputPlan kPlan{.port = 2U};
+    for (const auto model : {gnss::Model::kUm980, gnss::Model::kUm982}) {
+        const auto &receiver = driver.forModel(model);
+        const auto *row = gnss::findMsg(receiver.catalog(model), 12U);
+        TEST_ASSERT_NOT_NULL(row);
+        gnss::CmdBuf cmd{};
+        TEST_ASSERT_TRUE(
+            fw::isOk(receiver.buildCatalogOutput(*row, row->defaultPeriodMs, model, kPlan, cmd)));
+        TEST_ASSERT_TRUE(textEquals(cmd.view(), "BASEINFOA COM2 5\r\n"));
+        TEST_ASSERT_TRUE(fw::isOk(receiver.buildCatalogOutput(*row, 0U, model, kPlan, cmd)));
+        TEST_ASSERT_TRUE(textEquals(cmd.view(), "UNLOG COM2 BASEINFOA\r\n"));
+    }
+    for (const auto model : {gnss::Model::kUm981, gnss::Model::kCm680}) {
+        gnss::CmdBuf cmd{};
+        TEST_ASSERT_EQUAL(fw::Status::kNotSupported,
+                          driver.buildOutput(gnss::OutputMsg::kBaseInfo, 5000U, model, kPlan, cmd));
     }
 }
 
@@ -1004,6 +1028,7 @@ int main(int, char **)
     RUN_TEST(testCoexistsWithNmea);
     RUN_TEST(testRealUm980CaptureThroughReceiverDecoders);
     RUN_TEST(testCatalogBestPos);
+    RUN_TEST(testBaseInfoOutput);
     RUN_TEST(testCaps);
     RUN_TEST(testForModelSplitsModels);
     RUN_TEST(testControllerDetectsModelDriver);

@@ -1,6 +1,7 @@
 // host 验证：GNSS 输出配置（gnss/out blob）、输出计划推导、最新句缓存与超限查询、订阅降采样与断连清空。
 // 线程：仅主机单线程测试运行，不依赖 FreeRTOS 或硬件。
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -94,7 +95,11 @@ void testOutputPlan() noexcept
     const auto cmPlan = makeOutputPlan(cfg, gn::Model::kCm680, 2U, 1U);
     CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kGga)) == 500U);
     CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kGsa)) == 500U);
-    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kSats)) == 0U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(kSats)) == 3000U);
+    CHECK(gn::catalogPlanPeriod(umPlan, gn::catalogSlot(gn::kBaseInfoId)) == 5000U);
+    const auto f9pPlan = makeOutputPlan(cfg, gn::Model::kZedF9p, 5U, 1U);
+    CHECK(gn::catalogPlanPeriod(f9pPlan, gn::catalogSlot(gn::kNavSatId)) == 1000U);
+    CHECK(gn::catalogPlanPeriod(f9pPlan, gn::catalogSlot(kGga)) == 200U);
     CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(kGsa)) == 1000U);
     CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(kGsv)) == 1000U);
     CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(gn::kBestPosId)) == 500U);
@@ -196,6 +201,28 @@ void testOutConfigAndNvsBlob() noexcept
     size_t readLen = 0U;
     CHECK(app::store::readBlob(kOutKey, readback, readLen) == ESP_OK);
     CHECK(readLen == len && readback == blob);
+
+    // N5 前保存的 v2 字节覆盖 SATSINFOA、BESTPOSB、GLL、VTG、ZDA 和 RTCM1005。
+    constexpr std::array<uint8_t, 30U> kLegacyV2{
+        0x02U, 0x06U, 0x02U, 0x00U, 0x00U, 0x00U, 0x08U, 0x40U, 0x1FU, 0x00U,
+        0x09U, 0x80U, 0x3EU, 0x00U, 0x0AU, 0x00U, 0x7DU, 0x00U, 0x0BU, 0x80U,
+        0x3EU, 0x00U, 0xEDU, 0x83U, 0x3EU, 0x00U, 0x0CU, 0x97U, 0x3BU, 0xD8U,
+    };
+    CHECK(fw::isOk(GnssOutConfig::decode(kLegacyV2, decoded)));
+    CHECK(decoded.period(kSats) == 0U && decoded.period(gnss::kBestPosId) == 500U);
+    CHECK(decoded.period(gnss::kGllId) == 1000U && decoded.period(gnss::kVtgId) == 2000U &&
+          decoded.period(gnss::kZdaId) == 1000U && decoded.period(1005U) == 1000U);
+    CHECK(!decoded.period(gnss::kBaseInfoId) && !decoded.period(gnss::kNavSatId));
+    CHECK(fw::isOk(decoded.encode(blob, len)) &&
+          std::ranges::equal(std::span{blob}.first(len), kLegacyV2));
+
+    const auto plan = app::data::makeOutputPlan(decoded, gnss::Model::kUm980, 1U, 2U);
+    CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(kSats)) == 0U);
+    CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(gnss::kBestPosId)) == 500U);
+    CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(gnss::kGllId)) == 1000U);
+    CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(gnss::kVtgId)) == 2000U);
+    CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(gnss::kZdaId)) == 1000U);
+    CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(gnss::kBaseInfoId)) == 5000U);
 }
 
 void testLatestCacheAndQueryCaps() noexcept

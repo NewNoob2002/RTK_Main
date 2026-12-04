@@ -42,10 +42,13 @@ public:
                                  ConfigStep &out) const noexcept override;
     [[nodiscard]] Ack classifyReply(const demux::Decoder &dec, std::span<const uint8_t> frame,
                                     std::span<const uint8_t> sent) const noexcept override;
+    /** @brief 识别 NAV-SAT 和 NMEA 类型。 @param dec: 校验帧的解码器。 @param frame: 完整帧。 @retval App 类型或 kNone。 @note 线程/ISR 安全。 */
+    [[nodiscard]] OutputMsg classifyFrame(const demux::Decoder &dec,
+                                          std::span<const uint8_t> frame) const noexcept override;
     /** "UBX cc-ii"（与 main 原 describe_frame() 文本一致）。 */
     size_t frameTag(const demux::Decoder &dec, std::span<const uint8_t> frame,
                     std::span<char> out) const noexcept override;
-    /** CFG-MSGOUT-NMEA_ID_*_UART1 支持的 5 类（GGA/RMC/GSA/GST/GSV）；SATSINFOA/HEADINGA 不支持。 */
+    /** CFG-MSGOUT 支持 GGA/RMC/GSA/GST/GSV 和 NAV-SAT。 */
     /** CFG-MSGOUT VALSET（单键），值 = 每历元次数 round(periodMs*rateHz/1000)；0 关闭。 */
     [[nodiscard]] fw::Status buildOutput(OutputMsg msg, uint32_t periodMs, Model model,
                                          const OutputPlan &plan,

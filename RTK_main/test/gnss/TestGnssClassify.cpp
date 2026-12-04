@@ -13,7 +13,10 @@
 #include "demux/decoders/UnicoreHash.hpp"
 #include "gnss/NullReceiver.hpp"
 #include "gnss/Receiver.hpp"
+#include "GoldenCatalogN5.hpp"
 #include "unity.h"
+
+#include <algorithm>
 
 #if defined(RTK_GNSS_DRV_UNICORE) && RTK_GNSS_DRV_UNICORE
 #include "gnss/drivers/UnicoreReceiver.hpp"
@@ -139,11 +142,14 @@ static void testVendorFrames()
 #if defined(RTK_GNSS_DRV_UNICORE) && RTK_GNSS_DRV_UNICORE
     const std::string_view heading =
         "#HEADINGA,97,GPS,FINE,2281,1,0,0,18,10;SOL_COMPUTED,12*12345678";
+    const std::string_view base = "#BASEINFOA,56,GPS,FINE,2190,1,0,0,18,153;00000000*12345678";
     const std::string_view other = "#VERSIONA,96,GPS*12345678";
     TEST_ASSERT_TRUE(classifiesAs(unicoreDrv(), demux::unicore_hash::kDecoder, sats,
                                   gnss::OutputMsg::kSatsInfo));
     TEST_ASSERT_TRUE(classifiesAs(unicoreDrv(), demux::unicore_hash::kDecoder, heading,
                                   gnss::OutputMsg::kHeading));
+    TEST_ASSERT_TRUE(classifiesAs(unicoreDrv(), demux::unicore_hash::kDecoder, base,
+                                  gnss::OutputMsg::kBaseInfo));
     TEST_ASSERT_TRUE(
         classifiesAs(unicoreDrv(), demux::unicore_hash::kDecoder, other, gnss::OutputMsg::kNone));
 #endif
@@ -191,7 +197,7 @@ static void testFrameTags()
         0, static_cast<uint32_t>(base.frameTag(demux::nmea::kDecoder, bytesOf(gga), tag)));
 }
 
-// 报文掩码：默认 GGA|RMC|GSA|GSV；Unicore 追加 SATSINFOA 与 GPGST，双天线型号再追加 HEADINGA。
+/** @brief 验证报文掩码按 App 类型分配，且独立于目录 ID。 */
 static void testOutputMasks()
 {
     TEST_ASSERT_EQUAL_UINT32(0, gnss::nullReceiver().outputMask(gnss::Model::kUm982));
@@ -199,19 +205,55 @@ static void testOutputMasks()
     {
         const uint32_t baseMask = (1U << 0) | (1U << 4) | (1U << 5) | (1U << 6); // GGA|RMC|GSA|GSV
         const uint32_t single = unicoreDrv().outputMask(gnss::Model::kUm980);
-        TEST_ASSERT_EQUAL_UINT32(baseMask | (1U << 1) | (1U << 3), single); // + kSatsInfo + kGst
+        TEST_ASSERT_EQUAL_UINT32(baseMask | (1U << 1) | (1U << 3) | (1U << 7), single);
         // HEADINGA 只在型号驱动上出现：调用方须先 forModel（ADR-0012 §2.8）。
         const uint32_t dual =
             unicoreDrv().forModel(gnss::Model::kUm982).outputMask(gnss::Model::kUm982);
-        TEST_ASSERT_EQUAL_UINT32(baseMask | (1U << 1) | (1U << 2) | (1U << 3), dual); // + kHeading
+        TEST_ASSERT_EQUAL_UINT32(single | (1U << 2), dual);
     }
 #endif
 #if defined(RTK_GNSS_DRV_UBLOX) && RTK_GNSS_DRV_UBLOX
     {
         const uint32_t baseMask = (1U << 0) | (1U << 4) | (1U << 5) | (1U << 6); // GGA|RMC|GSA|GSV
-        TEST_ASSERT_EQUAL_UINT32(baseMask | (1U << 3), ubloxDrv().outputMask(gnss::Model::kZedF9p));
+        TEST_ASSERT_EQUAL_UINT32(baseMask | (1U << 3) | (1U << 8),
+                                 ubloxDrv().outputMask(gnss::Model::kZedF9p));
     }
 #endif
+}
+
+/** @brief 验证 N5 目录黄金值及未新增报文的型号。 */
+static void testN5Catalog()
+{
+    using gnss::Model;
+    for (const auto model : {Model::kUm980, Model::kUm981, Model::kUm982, Model::kCm680,
+                             Model::kZedF9p, Model::kK803}) {
+        const auto *driver = gnss::receiverFor(gnss::familyOf(model));
+        if (driver == nullptr) {
+            continue;
+        }
+        const auto catalog = driver->forModel(model).catalog(model);
+        const bool n4 = model == Model::kUm980 || model == Model::kUm982;
+        for (const auto &expected :
+             {golden::kSatsInfoRow, golden::kBaseInfoRow, golden::kNavSatRow}) {
+            const auto *row = gnss::findMsg(catalog, expected.id);
+            const bool present =
+                expected.id == golden::kNavSatRow.id
+                    ? model == Model::kZedF9p
+                    : n4 || (expected.id == golden::kSatsInfoRow.id && model == Model::kUm981);
+            if (!present) {
+                TEST_ASSERT_NULL(row);
+                continue;
+            }
+            TEST_ASSERT_NOT_NULL(row);
+            TEST_ASSERT_TRUE(row->name == expected.name && row->cls == expected.cls);
+            TEST_ASSERT_TRUE(row->appType == expected.appType);
+            TEST_ASSERT_EQUAL_UINT16(model == Model::kUm981 ? 0U : expected.defaultPeriodMs,
+                                     row->defaultPeriodMs);
+            TEST_ASSERT_EQUAL_UINT16(expected.maxFrame, row->maxFrame);
+            TEST_ASSERT_EQUAL_UINT8(gnss::kSinkApp | gnss::kSinkLog, row->sinks);
+            TEST_ASSERT_TRUE(std::ranges::equal(golden::kN5Periods, row->periodsMs));
+        }
+    }
 }
 
 int main(int, char **)
@@ -221,5 +263,6 @@ int main(int, char **)
     RUN_TEST(testVendorFrames);
     RUN_TEST(testFrameTags);
     RUN_TEST(testOutputMasks);
+    RUN_TEST(testN5Catalog);
     return UNITY_END();
 }

@@ -1,4 +1,4 @@
-// GNSS App 数据通路（ADR-0011）：6 KiB 最新帧缓存、统一输出配置与输出计划、跨任务订阅状态。
+// GNSS App 数据通路（ADR-0011）：最新帧缓存、统一输出配置与输出计划、跨任务订阅状态。
 // 线程安全：GnssLatestCache 与 GnssAppSubState 通过注入的 LockOps 保护（DataCenter::mux）；classify/GnssOutConfig
 // 为纯函数/值对象。ISR 安全：否。
 #pragma once
@@ -19,14 +19,27 @@ namespace app::data {
 
 inline constexpr size_t kGnssAppMsgCount = core::services::kGnssMsgCount; // 6
 inline constexpr size_t kGnssMaxQueryBytes = 256U;
-// query() 仅拷贝 <= kGnssMaxQueryBytes 的帧；超长帧（HEADINGA/SATSINFOA）只存真实长度供 oversize 计数，无需 6 KiB 存储。
-inline constexpr size_t kGnssLatestTotalBytes = kGnssAppMsgCount * kGnssMaxQueryBytes; // 1536 B
+// 手机原有六类仍按 256 B 存正文，新的原始报文按各自帧长上限存正文。
+inline constexpr size_t kGnssLatestTypeCount = gnss::kOutputMsgCount;
+inline constexpr size_t kGnssLegacyLatestBytes = kGnssAppMsgCount * kGnssMaxQueryBytes;
+inline constexpr size_t kGnssLatestTotalBytes =
+    kGnssLegacyLatestBytes + gnss::kBaseInfoMaxFrame + gnss::kNavSatMaxFrame;
 inline constexpr uint8_t kGnssOutMaskAll = 0x3FU;
 
-inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestCaps = {256U, 4096U, 1024U,
-                                                                         256U, 256U,  256U};
-inline constexpr std::array<size_t, kGnssAppMsgCount> kGnssLatestOffsets = {0U,   256U,  512U,
-                                                                            768U, 1024U, 1280U};
+inline constexpr std::array<size_t, kGnssLatestTypeCount> kGnssLatestCaps = {
+    256U, 4096U, 1024U, 256U, 256U, 256U, 0U, gnss::kBaseInfoMaxFrame, gnss::kNavSatMaxFrame,
+};
+inline constexpr std::array<size_t, kGnssLatestTypeCount> kGnssLatestOffsets = {
+    0U,
+    256U,
+    512U,
+    768U,
+    1024U,
+    1280U,
+    kGnssLegacyLatestBytes,
+    kGnssLegacyLatestBytes,
+    kGnssLegacyLatestBytes + gnss::kBaseInfoMaxFrame,
+};
 
 /**
  * @brief 返回 typeIdx（0..5）对应的可读语句短名。线程/ISR 安全：是。
@@ -138,7 +151,7 @@ struct GnssLatestSlotStats {
     uint32_t queryOversize = 0;
 };
 
-/** 6 KiB 最新语句缓存（4*256 + 1024 + 4096），供 interval==0 单次查询读取。 */
+/** 按输出类型保存最新帧，供手机查询和原始帧读者使用。 */
 class GnssLatestCache {
 public:
     constexpr GnssLatestCache() noexcept = default;
@@ -157,17 +170,17 @@ public:
     }
 
     /**
-     * @brief 绑定外供 6 KiB 缓冲并清零长度与统计；buf 须非空且 ≥ kGnssLatestTotalBytes。线程安全：仅启动前。
+     * @brief 绑定外供缓冲并清零长度与统计。线程安全：仅启动前。
      * @param buf: 外供缓存，生命周期覆盖读写者
      * @retval kOk 缓存已绑定并清零统计
-     * @retval kInvalidArg 缓冲为空或不足 6 KiB
+     * @retval kInvalidArg 缓冲为空或不足 kGnssLatestTotalBytes
      * @note 仅启动前单线程调用；内部使用已绑定锁，非 ISR。
      */
     [[nodiscard]] fw::Status init(std::span<uint8_t> buf) noexcept;
 
     /**
      * @brief 写入最新一条帧；超每类上限时丢弃并计 oversizeDrops，返回 false。线程安全：是（非 ISR）。
-     * @param typeIdx: App 语句下标（0..5）
+     * @param typeIdx: OutputMsg 下标
      * @param frame: 完整帧字节
      * @retval true 最新帧已更新
      * @retval false 下标非法、帧为空、缓存未绑定或帧超容量
@@ -176,11 +189,11 @@ public:
     [[nodiscard]] bool update(uint8_t typeIdx, std::span<const uint8_t> frame) noexcept;
 
     /**
-     * @brief 读取 <=256 B 最新帧到 dst；超 256 B 时设 oversize=true 并计 queryOversize。线程安全：是（非 ISR）。
-     * @param typeIdx: App 语句下标（0..5）
+     * @brief 读取最新帧到 dst，旧手机语句保留 256 B 查询上限。线程安全：是（非 ISR）。
+     * @param typeIdx: OutputMsg 下标
      * @param[out] dst: 最新帧输出，失败不变
      * @retval ok=true 已复制最新帧
-     * @retval oversize=true 帧超过 256 B 或目标容量，目标不变
+     * @retval oversize=true 帧超过该类型的查询上限或目标容量，目标不变
      * @retval 空结果 下标非法、未初始化或无帧，目标不变
      * @note 内部加锁，跨任务安全，非 ISR。
      */
@@ -188,14 +201,14 @@ public:
                                                         std::span<uint8_t> dst) noexcept;
 
     /**
-     * @brief 读取 6 类缓存与丢弃统计快照。线程安全：是（非 ISR）。
+     * @brief 读取各类型的缓存与丢弃统计快照。线程安全：是（非 ISR）。
      * @retval 内部加锁复制的当前统计快照
      * @note 跨任务安全，内部加锁，非 ISR。
      */
-    [[nodiscard]] std::array<GnssLatestSlotStats, kGnssAppMsgCount> snapshot() const noexcept;
+    [[nodiscard]] std::array<GnssLatestSlotStats, kGnssLatestTypeCount> snapshot() const noexcept;
 
     /** @brief 复制缓存各类最大长度。 @retval 各类最大长度。 @note 任务安全，非 ISR。 */
-    [[nodiscard]] std::array<uint16_t, kGnssAppMsgCount> maxLengths() const noexcept;
+    [[nodiscard]] std::array<uint16_t, kGnssLatestTypeCount> maxLengths() const noexcept;
 
     /** @brief 清除缓存诊断峰值及超限计数。 @note 任务安全，非 ISR。 */
     void resetPeaks() noexcept;
@@ -203,11 +216,11 @@ public:
 private:
     fw::LockOps lock_{};
     std::span<uint8_t> buf_{};
-    std::array<uint16_t, kGnssAppMsgCount> max_lengths_{};
-    std::array<uint16_t, kGnssAppMsgCount> lengths_{};
-    std::array<uint32_t, kGnssAppMsgCount> updates_{};
-    std::array<uint32_t, kGnssAppMsgCount> oversize_drops_{};
-    std::array<uint32_t, kGnssAppMsgCount> query_oversize_{};
+    std::array<uint16_t, kGnssLatestTypeCount> max_lengths_{};
+    std::array<uint16_t, kGnssLatestTypeCount> lengths_{};
+    std::array<uint32_t, kGnssLatestTypeCount> updates_{};
+    std::array<uint32_t, kGnssLatestTypeCount> oversize_drops_{};
+    std::array<uint32_t, kGnssLatestTypeCount> query_oversize_{};
 };
 
 struct GnssAppSubSnapshot {

@@ -104,7 +104,8 @@ inline bool collectPlan(const gnss::Receiver &receiver, const golden::RoverCase 
     }
 
     const gnss::OutputPlan plan = planFrom(item);
-    for (size_t i = 0U; i < plan.periodMs.size(); ++i) {
+    // 老方言的黄金命令只覆盖旧类型，新增默认项由 N5 目录黄金值单独校验。
+    for (size_t i = 0U; i < gnss::kLegacyOutputMsgCount; ++i) {
         if (skipDisabled && (plan.periodMs[i] == 0U)) {
             // NMEA 驱动：开机首轮 Controller 跳过关闭项（基线脚本里也没有这条命令）。
             // u-blox 相反：基线用一条 VALSET 把 GA 置 0，所以关闭项也要比。

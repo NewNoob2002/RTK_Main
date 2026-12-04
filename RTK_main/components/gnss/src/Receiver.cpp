@@ -16,7 +16,7 @@ std::span<const uint8_t> Receiver::navRatesHz(Model /*model*/) const noexcept
     return {};
 }
 
-/** @brief 返回兼容输出选择器的周期域。 @param msg: 报文。 @param model: 型号。 @retval 静态周期域。 */
+/** @brief 返回 App 报文的周期域。 @param msg: 报文。 @param model: 型号。 @retval 静态周期域。 */
 std::span<const uint16_t> Receiver::outputPeriodsMs(OutputMsg msg, Model model) const noexcept
 {
     const auto *desc = findMsg(catalog(model), outputMsgId(msg));
@@ -31,11 +31,11 @@ std::span<const MsgDesc> Receiver::catalog(Model /*model*/) const noexcept
 fw::Status Receiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
                                         const OutputPlan &plan, CmdBuf &out) const noexcept
 {
-    if (desc.id == 0U || desc.id > kOutputMsgCount) {
+    const auto msg = outputMsgForId(desc.id);
+    if (msg == OutputMsg::kNone) {
         return fw::Status::kNotSupported;
     }
-    // 稳定 ID 的 1..7 与旧选择器一一对应。
-    return buildOutput(static_cast<OutputMsg>(desc.id - 1U), periodMs, model, plan, out);
+    return buildOutput(msg, periodMs, model, plan, out);
 }
 
 std::span<const MsgDesc> lg290pCatalog() noexcept
@@ -79,13 +79,14 @@ bool tagIs(std::span<const uint8_t> frame, const char *tag) noexcept
 
 } // namespace
 
-/** @brief 从目录导出旧报文能力掩码。 @param model: 型号。 @retval 旧选择器位图。 */
+/** @brief 从目录导出 App 报文能力掩码。 @param model: 型号。 @retval OutputMsg 位图。 */
 uint32_t Receiver::outputMask(Model model) const noexcept
 {
     uint32_t mask = 0U;
     for (const auto &desc : catalog(model)) {
-        if (desc.id > 0U && desc.id <= kOutputMsgCount) {
-            mask |= 1U << (desc.id - 1U);
+        const auto msg = outputMsgForId(desc.id);
+        if (msg != OutputMsg::kNone) {
+            mask |= 1U << static_cast<uint8_t>(msg);
         }
     }
     return mask;

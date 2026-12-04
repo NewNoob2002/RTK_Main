@@ -22,6 +22,7 @@ namespace {
 
 // MON-VER 探测应答与 ACK/NAK 都是 UBX 帧（matchProbe / classifyReply 均按 ubx 解码器判定）。
 constexpr std::array<const demux::Decoder *, 1> kDecoders{&demux::ubx::kDecoder};
+static_assert(kNavSatMaxFrame <= demux::ubx::kMaxFrame);
 
 /**
  * @brief 把 MON-VER 的文本项拷进定长缓冲（NUL 结尾，超长截断）。
@@ -285,6 +286,7 @@ std::span<const MsgDesc> UbloxReceiver::catalog(Model model) const noexcept
     static constexpr std::array<uint16_t, 4U> kTimed{0U, 200U, 500U, 1000U};
     static constexpr std::array<uint16_t, 3U> kGsa{0U, 1000U, 3000U};
     static constexpr std::array<uint16_t, 4U> kGsv{0U, 1000U, 4000U, 5000U};
+    static constexpr std::array<uint16_t, 6U> kNavSat{0U, 1000U, 2000U, 3000U, 5000U, 10000U};
     constexpr uint8_t kAppNmea = kSinkApp | kSinkLog | kSinkInternal;
     using detail::nmeaMsg;
     static constexpr std::array kCatalog{
@@ -296,6 +298,8 @@ std::span<const MsgDesc> UbloxReceiver::catalog(Model model) const noexcept
         nmeaMsg(kGllId, "GLL", 0U, kTimed),
         nmeaMsg(kVtgId, "VTG", 0U, kTimed),
         nmeaMsg(kZdaId, "ZDA", 0U, kTimed),
+        MsgDesc{kNavSatId, "NAV-SAT", MsgClass::kBinary, 1000U, kNavSat, kNavSatMaxFrame,
+                OutputMsg::kNavSat, kSinkApp | kSinkLog},
         detail::kRtcm1005,
         detail::kRtcm1230,
         detail::kRtcm1074,
@@ -399,6 +403,19 @@ Ack UbloxReceiver::classifyReply(const demux::Decoder &dec, std::span<const uint
     return frame[ublox::kIdOffset] == ublox::kIdAck ? Ack::kAck : Ack::kNack;
 }
 
+/** @brief 按 UBX 类和 ID 识别 NAV-SAT。 @param dec: 校验帧的解码器。 @param frame: 完整帧。 @retval App 类型或 kNone。 */
+OutputMsg UbloxReceiver::classifyFrame(const demux::Decoder &dec,
+                                       std::span<const uint8_t> frame) const noexcept
+{
+    constexpr size_t kMinFrame = ublox::kHeaderBytes + ublox::kNavSatHeaderBytes + ublox::kCrcBytes;
+    if (&dec == &demux::ubx::kDecoder && frame.size() >= kMinFrame &&
+        frame.size() <= kNavSatMaxFrame && frame[ublox::kClsOffset] == ublox::kClsNav &&
+        frame[ublox::kIdOffset] == ublox::kIdNavSat) {
+        return OutputMsg::kNavSat;
+    }
+    return Receiver::classifyFrame(dec, frame);
+}
+
 size_t UbloxReceiver::frameTag(const demux::Decoder &dec, std::span<const uint8_t> frame,
                                std::span<char> out) const noexcept
 {
@@ -414,7 +431,7 @@ size_t UbloxReceiver::frameTag(const demux::Decoder &dec, std::span<const uint8_
 fw::Status UbloxReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
                                              const OutputPlan &plan, CmdBuf &out) const noexcept
 {
-    if (desc.id <= kOutputMsgCount) {
+    if (outputMsgForId(desc.id) != OutputMsg::kNone) {
         return Receiver::buildCatalogOutput(desc, periodMs, model, plan, out);
     }
     constexpr std::array<uint32_t, 3U> kNmeaKeys{
@@ -461,8 +478,15 @@ fw::Status UbloxReceiver::buildOutput(OutputMsg msg, uint32_t periodMs, Model mo
     case OutputMsg::kGsv:
         key = ublox::kKeyMsgoutGsvUart1;
         break;
+    case OutputMsg::kNavSat:
+        if (model != Model::kZedF9p) {
+            return fw::Status::kNotSupported;
+        }
+        key = ublox::kKeyMsgoutNavSatUart1;
+        break;
     case OutputMsg::kSatsInfo:
     case OutputMsg::kHeading:
+    case OutputMsg::kBaseInfo:
         return fw::Status::kNotSupported;
     case OutputMsg::kNone:
     case OutputMsg::kCount:
@@ -475,7 +499,7 @@ fw::Status UbloxReceiver::buildOutput(OutputMsg msg, uint32_t periodMs, Model mo
         out.clear();
         return fw::Status::kInvalidArg;
     }
-    // UBX-22008968 §6.9.14：这些 NMEA UART2 项的 ID 紧随对应 UART1 项。
+    // 这些 MSGOUT 配置项的 UART2 ID 紧随对应 UART1 项。
     if (plan.useConfiguredPort && plan.port == 2U) {
         ++key;
     }
