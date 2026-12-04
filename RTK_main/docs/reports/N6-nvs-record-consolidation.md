@@ -95,4 +95,30 @@
 5. **[NOT_RUN] NTRIP 配置持久化与 0x12 读写**：通过 Web 与 App 0x12 读写主机、端口、挂载点、账号密码、开关、GGA 间隔及 `rtcm.source`，断电重启后核对全部字段保持且收流正常。
 6. **[NOT_RUN] Web 与 App 回归**：确认 Web 页面（输出配置、GNSS 设置、4G、NTRIP）与手机 App 0x09/0x12 读写字段与原有版本完全一致。
 
+## 8. 终审修复（响应 DeepSeek 初审与终审意见）
+
+DeepSeek 只读初审报告见 [N6-deepseek-review.md](N6-deepseek-review.md)（结论：**Approve**，无 High 级缺陷，提出 3 项 Low、4 项 Nit 与若干测试缺口）。按终审意见逐条处理如下：
+
+1. **L1（Low，死状态与冲刷命令）**：保持 GGA 门控同步整条写入（符合“一次操作一次 `writeBlob`”），删除 `AppData.hpp` 中 `GgaGatePersist` / `ggaGatePersist`、`GnssModuleCmds.cpp` 中 `kFlushGgaGate` 分支以及 `WebModule.hpp/.cpp` 中死守卫（`RequestKind::kExit`、`kExitFlushTimeoutMs`、`requestOledExit` / `handleExitReq` 中的 `ggaGatePersist` 检查）与对应测试。`GnssSubDef.hpp` 中保留枚举号 `18` 为保留位注释（不重编号），并新增对称的 `kGnssSaveFenceVerb = 253U`（与 `StorageModule::kSaveFence` 对称）供 `PowerModule::pollSaveFence(false)` 维持关机 `kSave` 阶段 `kIo` 队列队尾栅栏。
+2. **L2（Low，NTRIP 写前校验不对称）**：在 `StorageModule.cpp` 抽出 `validNtripRecord(const NtripRecord &)` 供 `saveNtrip()` 与 `loadNtripConfig()` 共用；写前非法直接返回 `ESP_ERR_INVALID_ARG`，经 `setNtripGroupCmd` 映射为 `fw::Result::kInvalidArg`（不触发写盘、不改快照）。
+3. **L3（Low，`commitApn` 错误码映射）**：在 `StoreKeys.hpp/.cpp` 导出 `store::mapStoreError(esp_err_t)`，`StorageModule::commitApn` 与 `setNtripGroupCmd` 均使用该函数，使 `ESP_ERR_INVALID_ARG` 正确返回 `fw::Result::kInvalidArg` 而非 `kIoError`。
+4. **N1（Nit，`StoreGroupReader::format` 标量解码保护）**：在 `StoreKeys.cpp` 中对 `fw::StoreType::kBlob` 显式跳过标量解码循环并增加 `width <= field.size()` 边界检查。
+5. **N2（Nit，`base_rtcm_override_` 读取加锁）**：在 `GnssModuleMode.cpp` 的 `cmdSetBase` 与 `catalogBaseConfig` 中与 `writeBaseConfig` 对称地持有 `OptionalMuxGuard` 原子读取 `base_cfg_` 和 `base_rtcm_override_`，并补充唯一运行期写者（`kIo`）注释。
+6. **N3（Nit，被拒记录 `config show` 显示区分）**：调整 `StoreGroupReader` 构造函数，记录缺失（`ESP_ERR_NVS_NOT_FOUND`）仍显示 `default`，记录存在但长度不符或校验失败时置为错误并在 `config show` 显示 `error`，与启动日志告警语义一致。
+7. **N4（0x12 主机截断）**：属 `docs/protocol/phone_protocol.md` 既有协议约定，未改动代码。
+8. **冻结文件说明补充**：`docs/frozen.sha256` 保持未改，待合入前统一重算。按 `AGENTS.md` `docs/**` 冻结范围口径，本次共修改 3 份冻结文档——`docs/adr/ADR-0014-runtime-config.md`、`docs/protocol/phone_protocol.md`（均在 `docs/frozen.sha256` 清单内）以及 `docs/adr/ADR-0010-gnss.md`（属 `docs/**` 范围、当前未列入 `docs/frozen.sha256`）。
+
+### 终审补充测试与复验结果
+
+- **补充主机测试**：
+  - `GnssStreamCheck.cpp` 链接真实 `ConfigCmds.cpp` / `StoreCatalog.cpp`，直接执行 `config gnss` 控制台命令并逐行比对完整文本输出（涵盖有效 `cfg_v1` + `base_v1` 含 `1 (base)`/`1 (fixed)` 枚举名与 `baud`，以及损坏 `cfg_v1` 显示 `error`）。
+  - `GnssResetCheck.cpp` 验证损坏与截断 `base_v1` 显示 `error`、缺失显示 `default`、`kGnssSaveFenceVerb` 栅栏行为，以及 T5 CM680 降速回写 `cfg_v1` 时保留已加载的自定义 `out` 覆盖表。
+  - `MainHostCheck.cpp` 补充 `commitApn` 与 `saveNtrip` 写前参数非法返回 `kInvalidArg`（0 次 `writeBlob`、快照不变）断言，并将 `powerNoReopen` 切换为校验 `kGnssSaveFenceVerb`。
+- **全量复验**：
+  - 主机常规 + ASan/UBSan：**PASS**，15/15 套（385/385 常规 + 385/385 ASan/UBSan 含 LSan）。
+  - Web：`npm run typecheck && npm test` **PASS**（Vite + zopfli `67802 B / 73728 B`，Vitest `19 passed (19)`、`179 passed (179)`）。
+  - ESP-IDF 构建（默认 + `CONFIG_RTK_TRACE_ENABLE=n`）与 G7b：**PASS**，0 告警，`G7b PASS`（0 堆符号）。终审清理死代码后 `rtk_main.bin` 进一步降至 `1,676,240 B`（`0x1993d0`，较基线 **-3,376 B**），Flash Code `1,188,344 B`（**-2,560 B**），Flash Data `317,056 B`（**-800 B**），DRAM `100,585 B`（**-16 B**），IRAM `115,399 B`（`0 B`）。
+  - 静态与冻结检查：`clang-format` **PASS**、`doc_check --base 8fd4aa7` **PASS**（`改动函数 51 个，不合格 0 个`）、`sha256sum -c docs/frozen.sha256` 仅 `ADR-0014` 与 `phone_protocol.md` 变更（166/168 OK，`docs/frozen.sha256` 未改）。
+  - HIL / 烧录 / 串口 / VPS：**NOT_RUN**。
+
 FINISHED
