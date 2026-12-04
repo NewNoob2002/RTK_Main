@@ -298,13 +298,20 @@ fw::Result GnssModule::saveBaseConfig(const GnssBaseConfig &cfg, bool rtcmOverri
  */
 void GnssModule::cmdSetBase(const fw::Command &cmd, fw::CommandResult &result) noexcept
 {
-    auto next = readBaseConfig();
+    GnssBaseConfig next{};
+    bool curRtcmOverride = false;
+    {
+        // 启动期单线程加载后，仅 kIo 写入 base_cfg_ / base_rtcm_override_；此处加锁与写侧保持对称。
+        const OptionalMuxGuard guard(ctx().data.mux, initialized_);
+        next = base_cfg_.has_value() ? *base_cfg_ : GnssBaseConfig::defaults();
+        curRtcmOverride = base_rtcm_override_;
+    }
     if (!decodeBasePatch(cmd, next)) {
         result.status = fw::Result::kInvalidArg;
         return;
     }
     const auto kind = static_cast<BasePatchKind>(cmd.args[0U]);
-    const bool rtcmOverride = base_rtcm_override_ || kind == BasePatchKind::kRtcm;
+    const bool rtcmOverride = curRtcmOverride || kind == BasePatchKind::kRtcm;
     result.status = saveBaseConfig(next, rtcmOverride);
     if (fw::isOk(result.status)) {
         writeBaseConfig(next, rtcmOverride);
@@ -348,7 +355,14 @@ void GnssModule::cmdMode(const fw::Command &cmd, uint32_t nowMs, fw::CommandResu
 GnssBaseConfig GnssModule::catalogBaseConfig() noexcept
 {
     constexpr uint32_t kMsPerSecond = 1000U;
-    auto cfg = readBaseConfig();
+    GnssBaseConfig cfg{};
+    bool rtcmOverride = false;
+    {
+        // 与 writeBaseConfig 对称加锁，原子读取基站配置和覆盖标志。
+        const OptionalMuxGuard guard(ctx().data.mux, initialized_);
+        cfg = base_cfg_.has_value() ? *base_cfg_ : GnssBaseConfig::defaults();
+        rtcmOverride = base_rtcm_override_;
+    }
     const auto model = controller().detected().probe.model;
     const auto catalog = data::outputCatalog(model);
     const bool hasRtcm = std::ranges::any_of(
@@ -361,7 +375,7 @@ GnssBaseConfig GnssModule::catalogBaseConfig() noexcept
         if (desc == nullptr) {
             cfg.rtcmOut[slot] = 0;
         } else if (out_cfg_.period(desc->id).has_value() ||
-                   (!base_rtcm_override_ && cfg.msm == GnssBaseConfig::kMsm4)) {
+                   (!rtcmOverride && cfg.msm == GnssBaseConfig::kMsm4)) {
             const uint32_t period =
                 data::resolveOutputPeriod(out_cfg_, *desc, model, ensureRoverCfg().rateHz);
             // RTCM 取值域均为 0 或 1..10 整秒，负数是既有基站配置的秒编码。

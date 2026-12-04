@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "esp_err.h"
+#include "fw/Result.hpp"
 #include "fw/StoreKey.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 
@@ -150,5 +151,14 @@ private:
  * @note 任意任务，NVS 内部同步，可阻塞，非 ISR。
  */
 [[nodiscard]] esp_err_t writeBlob(const fw::StoreKey &key, std::span<const uint8_t> data) noexcept;
+
+/**
+ * @brief 把 NVS 错误码映射成框架错误码。
+ * @param error: NVS 返回码。
+ * @retval kInvalidArg 参数错误。
+ * @retval kIoError 其他传入错误码。
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] fw::Result mapStoreError(esp_err_t error) noexcept;
 
 } // namespace app::store

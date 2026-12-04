@@ -230,6 +230,9 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp
     ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp
     ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
+    ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp
+    ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
+    ${PROJ_ROOT}/components/cli/src/Reply.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp
     ${PROJ_ROOT}/main/modules/debug/TraceText.cpp
@@ -249,7 +252,8 @@ target_compile_options(gnss_stream_check PRIVATE -ffunction-sections -fdata-sect
     -Wimplicit-fallthrough)
 target_link_options(gnss_stream_check PRIVATE -Wl,--gc-sections)
 target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1
-    CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
+    CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000
+    CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
     CONFIG_RTK_GNSS_DEFAULT_BAUD=115200 CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
 target_link_libraries(gnss_stream_check PRIVATE main_pure main_rtos main_nvs_shim gnss settings)
 add_test(NAME gnss_stream COMMAND gnss_stream_check)

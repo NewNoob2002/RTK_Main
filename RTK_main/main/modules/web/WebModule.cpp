@@ -45,7 +45,6 @@ namespace {
 
 constexpr uint32_t kSetTimeoutMs = 2000U;
 constexpr uint32_t kSaveTimeoutMs = 6000U;
-constexpr uint32_t kExitFlushTimeoutMs = 1500U;
 constexpr uint32_t kRebootSocketGraceMs = 100U;
 constexpr uint32_t kRebootMaxWaitMs = 500U;
 constexpr int64_t kUsPerSecond = 1000000;
@@ -557,22 +556,6 @@ bool WebModule::requestOledExit([[maybe_unused]] uint32_t nowMs) noexcept
         rt_->inflight.ticket.seq != 0U || !power::s_power_requests.canScheduleRestart()) {
         return false;
     }
-#if RTK_GNSS_ENABLED
-    if (ctx().data.ggaGatePersist.load(std::memory_order_acquire) != data::GgaGatePersist::kClean) {
-        const fw::Command cmd{.verb = static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate)};
-        settings::Ticket ticket{};
-        if (!fw::isOk(postSettingCommand(&ctx(), settings::Owner::kGnss, cmd,
-                                         settings::Caller::kWeb, ticket))) {
-            return false;
-        }
-        rt_->inflight = {.ticket = ticket,
-                         .fd = -1,
-                         .startedMs = nowMs,
-                         .kind = RequestKind::kExit,
-                         .local = true};
-        return true;
-    }
-#endif
     rt_->pendingExit.local = true;
     return true;
 }
@@ -755,21 +738,12 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
 
 void WebModule::handleExitReq(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
 {
+    static_cast<void>(nowMs);
     if (rt_->pendingExit.fd >= 0 || rt_->pendingExit.local ||
         !power::s_power_requests.canScheduleRestart()) {
         sendAck(client, id, web::ErrorCode::kBusy);
         return;
     }
-#if RTK_GNSS_ENABLED
-    if (ctx().data.ggaGatePersist.load(std::memory_order_acquire) != data::GgaGatePersist::kClean) {
-        postMaintenance(client, id, settings::Owner::kGnss,
-                        static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate), RequestKind::kExit,
-                        nowMs);
-        return;
-    }
-#else
-    static_cast<void>(nowMs);
-#endif
     rt_->pendingExit = {.fd = client.fd, .gen = client.gen, .reqId = id};
 }
 
@@ -902,39 +876,21 @@ void WebModule::pollInflight(uint32_t nowMs) noexcept
     if (request.ticket.seq == 0U) {
         return;
     }
-    if (request.kind == RequestKind::kExit && !power::s_power_requests.canScheduleRestart()) {
-        ctx().settings.cancel(request.ticket);
-        rt_->inflight = {};
-        if (auto *client = findClient(request.fd, request.gen); client != nullptr) {
-            sendAck(*client, request.reqId, web::ErrorCode::kBusy);
-        }
-        return;
-    }
     fw::CommandResult result{};
     const auto state = ctx().settings.poll(request.ticket, result);
     auto error = web::fromResult(result.status);
     if (state == settings::PollState::kPending) {
-        uint32_t timeout = kSetTimeoutMs;
-        if (request.kind == RequestKind::kSave) {
-            timeout = kSaveTimeoutMs;
-        } else if (request.kind == RequestKind::kExit) {
-            timeout = kExitFlushTimeoutMs;
-        }
+        const uint32_t timeout =
+            (request.kind == RequestKind::kSave) ? kSaveTimeoutMs : kSetTimeoutMs;
         if ((nowMs - request.startedMs) < timeout) {
             return;
         }
         ctx().settings.cancel(request.ticket);
-        error =
-            request.kind == RequestKind::kExit ? web::ErrorCode::kFailed : web::ErrorCode::kTimeout;
+        error = web::ErrorCode::kTimeout;
     } else if (state != settings::PollState::kDone) {
         error = web::ErrorCode::kFailed;
     }
     rt_->inflight = {};
-    if (request.kind == RequestKind::kExit && error == web::ErrorCode::kNone) {
-        rt_->pendingExit = {
-            .fd = request.fd, .gen = request.gen, .reqId = request.reqId, .local = request.local};
-        return;
-    }
     if (auto *client = findClient(request.fd, request.gen); client != nullptr) {
         sendAck(*client, request.reqId, error);
     }

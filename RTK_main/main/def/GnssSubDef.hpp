@@ -25,8 +25,11 @@ enum class GnssSubVerb : uint8_t {
     kPatchOutput = 15,
     kApplyGgaGate = 16,
     kSaveReceiver = 17,
-    kFlushGgaGate = 18,
+    // 18 保留（原 kFlushGgaGate，N6 起 GGA 门控同步落盘，不再需要冲刷命令）。
 };
+
+// 关机 kSave 阶段 kIo 队尾栅栏命令字（与 StorageModule::kSaveFence 对称，非对外协议值）。
+inline constexpr uint8_t kGnssSaveFenceVerb = 253U;
 
 inline constexpr uint8_t kOutputPatchBytes = 6U;
 

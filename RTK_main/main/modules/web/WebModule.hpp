@@ -67,7 +67,7 @@ private:
         bool pendingBye = false;
     };
 
-    enum class RequestKind : uint8_t { kSet, kSave, kExit, kFreset };
+    enum class RequestKind : uint8_t { kSet, kSave, kFreset };
 
     struct ExitRequest {
         int fd = -1;
@@ -83,7 +83,6 @@ private:
         uint16_t reqId = 0U;
         uint32_t startedMs = 0U;
         RequestKind kind = RequestKind::kSet;
-        bool local = false;
     };
 
     struct TableRequest {

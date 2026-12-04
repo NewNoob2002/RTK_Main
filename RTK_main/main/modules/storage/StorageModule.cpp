@@ -827,7 +827,16 @@ constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
                                        .maxSize = sizeof(NtripRecord),
                                        .help = "NTRIP settings"};
 
-/** @brief 保存完整记录，以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 */
+/** @brief 校验 NTRIP 持久化记录各字段范围与字符串结尾，读写路径共用。 @param record: 待校验记录。 @retval true 合法。 @note 纯函数。 */
+bool validNtripRecord(const NtripRecord &record) noexcept
+{
+    return record.enable <= 1U && record.interval <= cellular::kNtripMaxGgaSeconds &&
+           record.source <= static_cast<uint8_t>(cellular::RtcmSourceMode::kNtrip) &&
+           (record.portLo != 0U || record.portHi != 0U) && record.host.back() == '\0' &&
+           record.mount.back() == '\0' && record.user.back() == '\0' && record.pass.back() == '\0';
+}
+
+/** @brief 保存完整记录，写前对称校验并以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK、ESP_ERR_INVALID_ARG 或 NVS 错误。 */
 esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
 {
     const NtripRecord record{cfg.host,
@@ -839,6 +848,9 @@ esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
                              static_cast<uint8_t>(cfg.enable),
                              cfg.ggaIntervalS,
                              static_cast<uint8_t>(cfg.source)};
+    if (!validNtripRecord(record)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     const auto raw = std::bit_cast<std::array<uint8_t, sizeof(NtripRecord)>>(record);
     return store::writeBlob(kNtripRecordKey, raw);
 }
@@ -857,10 +869,7 @@ void StorageModule::loadNtripConfig() noexcept
         return;
     }
     const auto record = std::bit_cast<NtripRecord>(raw);
-    if (record.enable > 1U || record.interval > cellular::kNtripMaxGgaSeconds ||
-        record.source > 2U || (record.portLo == 0U && record.portHi == 0U) ||
-        record.host.back() != '\0' || record.mount.back() != '\0' || record.user.back() != '\0' ||
-        record.pass.back() != '\0') {
+    if (!validNtripRecord(record)) {
         return;
     }
     const cellular::NtripConfig cfg{
@@ -876,6 +885,12 @@ void StorageModule::loadNtripConfig() noexcept
     ctx().data.ntripConfig.write(cfg);
 }
 
+/**
+ * @brief 合并暂存补丁并单次提交 NTRIP 完整记录，成功后发布新快照。
+ * @param cmd: 携带事务令牌的设置命令。
+ * @param[out] result: 执行结果（kOk / kInvalidArg / kIoError / kTimeout / kInvalidState）。
+ * @note 仅 kLink 任务调用，写 NVS 可阻塞，非 ISR。
+ */
 void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
 {
     auto &data = ctx().data;
@@ -918,8 +933,9 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
     if ((patch.mask & 128U) != 0U) {
         cfg.source = value.source;
     }
-    if (saveNtrip(cfg) != ESP_OK) {
-        result.status = fw::Result::kIoError;
+    const esp_err_t saved = saveNtrip(cfg);
+    if (saved != ESP_OK) {
+        result.status = store::mapStoreError(saved);
         return;
     }
     data.ntripConfig.write(cfg);
@@ -970,8 +986,9 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noex
     }
     apn.configured = apn.configured || patch.mask != 0U;
     const bool enable = patch.hasEnable ? patch.enable : net_view_.enable;
-    if (net_store::save({.apn = apn, .enable = enable}) != ESP_OK) {
-        return fw::Result::kIoError;
+    const esp_err_t saved = net_store::save({.apn = apn, .enable = enable});
+    if (saved != ESP_OK) {
+        return store::mapStoreError(saved);
     }
     // Ready 只确认运行状态。新令牌确保旧 APN 的 Ready 不会清除当前待拨号状态。
     if (!enable) {

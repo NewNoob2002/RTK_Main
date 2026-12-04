@@ -117,9 +117,13 @@ void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) no
         result.status = fw::Result::kInvalidState;
         return;
     }
+    if (cmd.verb == kGnssSaveFenceVerb) {
+        result.status = cmd.argLen == 0U ? fw::Result::kOk : fw::Result::kInvalidArg;
+        return;
+    }
     const uint32_t now = rtos::nowMs();
     if (cmd.verb >= static_cast<uint8_t>(GnssSubVerb::kApplyRate) &&
-        cmd.verb <= static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate)) {
+        cmd.verb <= static_cast<uint8_t>(GnssSubVerb::kSaveReceiver)) {
         cmdSetting(cmd, now, result);
         return;
     }
@@ -178,18 +182,6 @@ void GnssModule::cmdSetting(const fw::Command &cmd, uint32_t nowMs,
                             fw::CommandResult &result) noexcept
 {
     const auto verb = static_cast<GnssSubVerb>(cmd.verb);
-    if (verb == GnssSubVerb::kFlushGgaGate) {
-        if (cmd.argLen != 0U) {
-            result.status = fw::Result::kInvalidArg;
-            return;
-        }
-        publishPendingNvs();
-        result.status = ctx().data.ggaGatePersist.load(std::memory_order_acquire) ==
-                                data::GgaGatePersist::kClean
-                            ? fw::Result::kOk
-                            : fw::Result::kIoError;
-        return;
-    }
     if (verb == GnssSubVerb::kApplyGgaGate) {
         cmdApplyGgaGate(cmd, result);
         return;

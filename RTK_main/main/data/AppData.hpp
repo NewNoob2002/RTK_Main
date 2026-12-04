@@ -105,14 +105,6 @@ private:
     std::optional<fw::Slot<T>> slot_{};
 };
 
-// 底层用 uint32_t：Xtensa LX6 无 8 位无锁原子 RMW，改成 1 字节会引入 libatomic 锁（CPP-008）。
-// NOLINTNEXTLINE(performance-enum-size): 无锁原子要求 32 位底层类型。
-enum class GgaGatePersist : uint32_t {
-    kClean = 0U,
-    kPending = 1U,
-    kFailed = 2U,
-};
-
 /** Web 完成 SoftAP 启动后发布的只读标识，用于 OLED COMM 页。 */
 struct WifiApSnapshot {
     std::array<char, kDeviceNameBuf> ssid{};
@@ -216,11 +208,8 @@ struct DataCenter {
     std::atomic<uint32_t> gnssBaudFailCount{0U}; // 启动切速失败计数（kIo 写，console 读）
     std::atomic<uint32_t> gnssRateHz{
         0U}; // 当前 GNSS 定位频率（Hz，kIo 写，kLink 读；0 表示未初始化）
-    std::atomic<GgaGatePersist> ggaGatePersist{
-        GgaGatePersist::kClean};             // GGA 门控 NVS 持久化状态（kIo 写，kLink 读）
     std::atomic<bool> gnssPendingNvs{false}; // GNSS 待落盘状态（kIo 写，kLink 关机等待读）
     static_assert(fw::kAtomicUsable<uint32_t>, "GNSS 切速失败计数原子须无锁");
-    static_assert(fw::kAtomicUsable<GgaGatePersist>, "GGA 门控持久化状态原子须无锁");
     static_assert(fw::kAtomicUsable<bool>, "GNSS 待落盘标志原子须无锁");
 
     /**

@@ -1586,7 +1586,7 @@ void powerNoReopen(bool timeout)
     constexpr auto kIo = id(ExecKind::kIo);
     constexpr auto kSetOut = static_cast<uint8_t>(GnssSubVerb::kSetOut);
     constexpr auto kSetGga = static_cast<uint8_t>(GnssSubVerb::kSetGgaGate);
-    constexpr auto kFlushGga = static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate);
+    constexpr auto kIoFence = kGnssSaveFenceVerb;
     constexpr auto kTrust = verb(LinkVerb::kWhitelistAdd);
     static constexpr fw::ModuleOps kLinkOps{
         nullptr, nullptr, nullptr,
@@ -1666,7 +1666,7 @@ void powerNoReopen(bool timeout)
     runExecutorRound(s_ioRound);
     CHECK(io.poll(gga, result) == rtos::PollState::kDone);
     CHECK(s_ioRound.count == (timeout ? 1U : 2U) && s_ioRound.verbs[0] == kSetGga);
-    CHECK(timeout || s_ioRound.verbs[1] == kFlushGga);
+    CHECK(timeout || s_ioRound.verbs[1] == kIoFence);
     s_gpioLevels[25] = 0;
     pollPower(35U);
     CHECK(s_gpio4Presses == 0U && s_restarts == 1U);
@@ -3582,6 +3582,24 @@ void netSettingsPersistence()
     CHECK(std::string_view{view.apn.data()} == "cmnet" && view.enable);
     CHECK(context.data.configRev.load(std::memory_order_acquire) == rev1);
 
+    // commitApn 参数校验失败返回 kInvalidArg（非 kIoError），不触发写盘也不发布快照。
+    {
+        ApnPatch badPatch{};
+        badPatch.token = 41U;
+        badPatch.mask = 8U;
+        badPatch.value.auth = 4U;
+        context.data.apnPatch.write(badPatch);
+        context.data.ntripToken.store(badPatch.token);
+        fw::Command groupCmd{.verb = verb(StorageVerb::kSetApnGroup),
+                             .argLen = sizeof(badPatch.token)};
+        std::memcpy(groupCmd.args.data(), &badPatch.token, sizeof(badPatch.token));
+        const auto writesBeforeBad = nvs_shim_blob_writes();
+        context.storage.onCommand(groupCmd, res);
+        CHECK(res.status == fw::Result::kInvalidArg && nvs_shim_blob_writes() == writesBeforeBad);
+        CHECK(context.data.configRev.load(std::memory_order_acquire) == rev1);
+        CHECK(std::string_view{context.data.netConfig.read().apn.data()} == "cmnet");
+    }
+
     // 清空密码 → passSet=false；safeDefaults/NVS 未就绪 → kInvalidState；无 kCellular 板 → kNotSupported。
     const uint32_t stale = view.enableToken;
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, {}), res);
@@ -5005,11 +5023,41 @@ void ntripRecordPersistence()
     std::memcpy(patch.value.pass.data(), "p1", 2U);
     patch.value.ggaIntervalS = 10U;
     patch.value.source = cellular::RtcmSourceMode::kNtrip;
+    // 写前对称校验：端口 0 / 间隔越界 / 非法来源 / 无 NUL 结尾一律回 kInvalidArg，不触发写盘。
+    fw::CommandResult result{};
+    {
+        auto invalidPatch = patch;
+        invalidPatch.token = 8U;
+        invalidPatch.value.port = 0U;
+        context.data.ntripPatch.write(invalidPatch);
+        context.data.ntripToken.store(invalidPatch.token);
+        fw::Command badCmd{.verb = verb(StorageVerb::kSetNtripGroup),
+                           .argLen = sizeof(invalidPatch.token)};
+        std::memcpy(badCmd.args.data(), &invalidPatch.token, sizeof(invalidPatch.token));
+        const auto beforeBad = nvs_shim_blob_writes();
+        context.storage.onCommand(badCmd, result);
+        CHECK(result.status == fw::Result::kInvalidArg && nvs_shim_blob_writes() == beforeBad);
+        CHECK(context.data.ntripConfig.read() == defaults);
+
+        invalidPatch.value.port = 2101U;
+        invalidPatch.value.ggaIntervalS = 61U;
+        context.data.ntripPatch.write(invalidPatch);
+        context.storage.onCommand(badCmd, result);
+        CHECK(result.status == fw::Result::kInvalidArg && nvs_shim_blob_writes() == beforeBad);
+        CHECK(context.data.ntripConfig.read() == defaults);
+
+        invalidPatch.value.ggaIntervalS = 10U;
+        invalidPatch.value.host.fill('a');
+        context.data.ntripPatch.write(invalidPatch);
+        context.storage.onCommand(badCmd, result);
+        CHECK(result.status == fw::Result::kInvalidArg && nvs_shim_blob_writes() == beforeBad);
+        CHECK(context.data.ntripConfig.read() == defaults);
+    }
+
     context.data.ntripPatch.write(patch);
     context.data.ntripToken.store(patch.token);
     fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
-    fw::CommandResult result{};
     nvs_shim_add_key_fail("ntrip_v1", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == defaults);

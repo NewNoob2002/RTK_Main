@@ -278,10 +278,9 @@ StoreGroupReader::StoreGroupReader(const StoreGroup &group, bool defaultsOnly) n
         return;
     }
     error_ = readBlob(*group_.record, bytes_, size_);
-    if (error_ == ESP_ERR_NVS_INVALID_LENGTH ||
-        (error_ == ESP_OK &&
-         (group_.validRecord == nullptr || !group_.validRecord(std::span{bytes_}.first(size_))))) {
-        error_ = ESP_ERR_NVS_NOT_FOUND;
+    if (error_ == ESP_OK &&
+        (group_.validRecord == nullptr || !group_.validRecord(std::span{bytes_}.first(size_)))) {
+        error_ = ESP_ERR_INVALID_ARG;
     }
 }
 
@@ -303,27 +302,26 @@ void StoreGroupReader::format(std::span<char, kKeyLineBytes> out, size_t index) 
         len = group_.fieldSize != nullptr ? group_.fieldSize(record, index, key.maxSize)
                                           : key.maxSize;
         const auto field = record.subspan(offset, len);
-        for (size_t i = 0U; i < valueWidth(key.type); ++i) {
-            value |= static_cast<uint32_t>(field[i]) << (kBitsPerByte * i);
+        if (key.type != fw::StoreType::kBlob) {
+            const size_t width = valueWidth(key.type);
+            if (width <= field.size()) {
+                for (size_t i = 0U; i < width; ++i) {
+                    value |= static_cast<uint32_t>(field[i]) << (kBitsPerByte * i);
+                }
+            }
         }
     }
     formatKeyLine(out, key, group_.valueName, error_, len, value);
 }
 
-} // namespace app::store
-
-namespace app {
-
-/**
- * @brief 把 NVS 错误码映射成框架错误码
- * @param error: NVS 返回码
- * @retval kInvalidArg 参数错误
- * @retval kIoError 其他传入错误码
- */
 fw::Result mapStoreError(esp_err_t error) noexcept
 {
     return (error == ESP_ERR_INVALID_ARG) ? fw::Result::kInvalidArg : fw::Result::kIoError;
 }
+
+} // namespace app::store
+
+namespace app {
 
 namespace {
 
@@ -426,7 +424,7 @@ fw::Result saveBlobKey(const fw::StoreKey &key) noexcept
         return fw::isOk(encoded) ? fw::Result::kInvalidArg : encoded;
     }
     const esp_err_t error = store::writeBlob(key, std::span<const uint8_t>{blob}.first(len));
-    return (error == ESP_OK) ? fw::Result::kOk : mapStoreError(error);
+    return (error == ESP_OK) ? fw::Result::kOk : store::mapStoreError(error);
 }
 
 /**
@@ -453,7 +451,7 @@ fw::Result saveValueKey(const fw::StoreKey &key) noexcept
         value |= static_cast<uint32_t>(bytes[index]) << (store::kBitsPerByte * index);
     }
     const esp_err_t error = store::writeValue(key, value);
-    return (error == ESP_OK) ? fw::Result::kOk : mapStoreError(error);
+    return (error == ESP_OK) ? fw::Result::kOk : store::mapStoreError(error);
 }
 
 StoreLoadCounts StorageModule::loadKeys(std::span<const fw::StoreKey> keys) noexcept

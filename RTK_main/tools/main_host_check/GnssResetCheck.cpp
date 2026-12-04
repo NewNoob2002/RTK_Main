@@ -987,7 +987,11 @@ void testBaseRecordRoundTrip(nvs_handle_t nvs)
     CHECK(nvs_set_blob(nvs, "base_v1", badBase.data(), badBase.size()) == ESP_OK);
     const store::StoreGroupReader badReader(baseGroup);
     CHECK(lineOf(badReader, gnss_store::kBaseModeKeyIdx) ==
-          "  mode           = default       GNSS work mode (0=rover, 1=base, 2=smartbase)");
+          "  mode           = error         GNSS work mode (0=rover, 1=base, 2=smartbase)");
+    CHECK(nvs_set_blob(nvs, "base_v1", saved.data(), saved.size() - 1U) == ESP_OK);
+    const store::StoreGroupReader shortReader(baseGroup);
+    CHECK(lineOf(shortReader, gnss_store::kBaseModeKeyIdx) ==
+          "  mode           = error         GNSS work mode (0=rover, 1=base, 2=smartbase)");
     CHECK(nvs_erase_key(nvs, "base_v1") == ESP_OK);
     CHECK(nvs_erase_key(nvs, "mode") == ESP_OK);
 }
@@ -1584,8 +1588,6 @@ void testGnssSettingsBusAndGgaPersist()
     CHECK(afterGate.enabled && afterGate.blocked && !s_context->gnss.ggaAllowed());
     CHECK(afterGate.minSats == beforeGate.minSats && afterGate.gateTrans == beforeGate.gateTrans);
     CHECK(s_context->data.configRev.load(std::memory_order_acquire) == rev);
-    CHECK(s_context->data.ggaGatePersist.load(std::memory_order_acquire) ==
-          app::data::GgaGatePersist::kClean);
     CHECK(getUserConfig(nvs)->ggaGate == 1U);
 
     s_context->bootConfig.safeDefaults = true;
@@ -1594,16 +1596,18 @@ void testGnssSettingsBusAndGgaPersist()
     expectDone(readonly, fw::Result::kInvalidState);
     s_context->bootConfig.safeDefaults = false;
 
-    // 控制台命令同样立即返回写入结果，退出时不再补写已提交的记录。
+    // 控制台命令同样立即返回写入结果；关机 kIo 队尾栅栏不触发额外写盘。
     const auto consoleGate = app::detail::packGnssGate(true, false, true, 9U);
     const auto writes = nvs_shim_blob_writes();
     s_context->gnss.onCommand(consoleGate, result);
     CHECK(fw::isOk(result.status) && nvs_shim_blob_writes() == writes + 1U);
     CHECK(getUserConfig(nvs)->ggaMinSats == 9U);
-    const auto flush =
-        post({.target = target, .verb = static_cast<uint8_t>(app::GnssSubVerb::kFlushGgaGate)});
+    const auto fence = post({.target = target, .verb = app::kGnssSaveFenceVerb});
     rtos::ExecutorTestAccess::drain(executor);
-    expectDone(flush, fw::Result::kOk);
+    expectDone(fence, fw::Result::kOk);
+    const auto badFence = post({.target = target, .verb = app::kGnssSaveFenceVerb, .argLen = 1U});
+    rtos::ExecutorTestAccess::drain(executor);
+    expectDone(badFence, fw::Result::kInvalidArg);
     CHECK(nvs_shim_blob_writes() == writes + 1U);
 
     // 未完成的频率设置被重探立即终止，重探后的输出计划使用旧配置。
@@ -1781,8 +1785,10 @@ void testGnssSettingsBusAndGgaPersist()
     CHECK(s_context->data.ggaGateStatus.read().minSats == 8U);
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
 
-    // T5：预存 20 Hz 但探测型号（CM680）最高支持 10 Hz → 回退到 10 Hz 且回写修正 NVS。
-    putUserRate(nvs, 20U);
+    // T5：预存 20 Hz + 自定义输出表，但探测型号（CM680）最高支持 10 Hz → 回退 10 Hz 且保留输出表。
+    auto customOut = app::data::GnssOutConfig::defaults();
+    CHECK(fw::isOk(customOut.set(gnss::outputMsgId(gnss::OutputMsg::kGga), 2000U)));
+    putUserConfig(nvs, userConfigFixture(customOut, 20U));
     CHECK(nvs_commit(nvs) == ESP_OK);
     bootP2TargetCase(15U, nvs, demux, pipe, 460800U, 0U, true, false);
     advance(3000U);
@@ -1790,6 +1796,7 @@ void testGnssSettingsBusAndGgaPersist()
     CHECK(s_context->data.gnssCaps.read().navRateHz == 10U);
     CHECK(s_context->data.gnssRateHz.load(std::memory_order_acquire) == 10U);
     CHECK(getUserConfig(nvs)->rate == 10U);
+    CHECK(s_context->data.gnssOutCfg.read() == customOut);
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
     nvs_close(nvs);
 }
