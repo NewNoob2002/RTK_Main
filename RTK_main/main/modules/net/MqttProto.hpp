@@ -66,6 +66,7 @@ enum class Action : uint8_t {
     kClose,
     kConfig,
     kLinkLost,
+    kCount,
 };
 
 enum class ErrorSource : uint8_t { kLocal, kAt, kResult, kConnAck };

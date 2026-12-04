@@ -4,9 +4,9 @@
 
 ## 实现
 
-- `MqttProto.hpp` 和 `MqttClient.*` 记录失败步骤、原始码、来源和单调毫秒。MQTT 结果码、代理返回的 CONNACK 码和 AT 错误码各有独立来源。因连接失败进入关闭清理时保留原故障。同批 URC 先报告命令失败再报告断链时，优先保留已收到的具体命令结果。收到 CA 上传的 `OK` 后，长度或校验不符记为本地错误 `-103`。
+- `MqttProto.hpp` 和 `MqttClient.*` 记录失败步骤、原始码、来源和单调毫秒。MQTT 结果码、代理返回的 CONNACK 码和 AT 错误码各有独立来源。`QMTDISC` 和 `QMTCLOSE` 失败时保留已记录的故障，包括停用或改配置缩短关闭预算的情况。同批 URC 先报告命令失败再报告断链时，优先保留已收到的具体命令结果。收到 CA 上传的 `OK` 后，长度或校验不符记为本地错误 `-103`。
 - `Status::fails` 复用现有退避计数，按既有上限饱和于 6。清理期间计入当前失败，清理结束后沿用原退避时长。`backoffRemainingMs` 按单调时钟和现有截止时间计算，支持 32 位回绕。控制台读取 kNet 的周期快照，通常每 500 ms 发布一次。`kOnline` 发布成功后，故障步骤、错误码、错误时间和失败计数归零。
-- `NetCmds.cpp` 输出 `last_step`、`last_error`、`last_error_ms`、`fails`、`backoff_ms` 和 `tls_error`。`last_error` 示例为 `open:5 network/TLS`、`conn:5 not authorized` 和 `ca_upload:-103 CA length/checksum mismatch`。说明来自 `constexpr` 表，由控制台直接格式化输出。`NetModule.cpp` 发布新故障时记录同一个步骤名和错误说明。
+- `NetCmds.cpp` 输出 `last_step`、`last_error`、`last_error_ms`、`fails`、`backoff_ms` 和 `tls_error`。`last_error` 示例为 `open:5 network/TLS`、`conn:5 not authorized` 和 `ca_upload:-103 CA length/checksum mismatch`。步骤短名按枚举显式填入 `constexpr` 表，编译期检查每项非空。控制台直接格式化错误说明。`NetModule.cpp` 发布新故障时记录同一个步骤名和错误说明。若前次快照仍在关闭清理，本次已进入退避，则补记一次采样时的剩余退避时间。
 - 转录用例逐条核对正常 TLS 建链、失败后的关闭和重试命令。状态转移、退避时长及 AT 序列沿用原实现。
 
 ## TLS 错误码
@@ -21,21 +21,23 @@
 
 | 项目 | 基线（B） | NW2（B） | 增量（B） |
 | --- | ---: | ---: | ---: |
-| Flash Code | 1,186,556 | 1,187,104 | +548 |
+| Flash Code | 1,186,556 | 1,187,120 | +564 |
 | Flash Data | 315,856 | 317,072 | +1,216 |
-| Flash Code + Data | 1,502,412 | 1,504,176 | +1,764 |
+| Flash Code + Data | 1,502,412 | 1,504,192 | +1,780 |
 | 静态 DRAM | 100,457 | 100,457 | 0 |
 | IRAM | 115,399 | 115,399 | 0 |
-| 应用镜像 | 1,673,136 | 1,674,896 | +1,760 |
+| 应用镜像 | 1,673,136 | 1,674,912 | +1,776 |
+
+`objdump` 和 DWARF 复核显示，`mqtt::Status` 从 32 B 增至 40 B，`app::s_app` 从 28,280 B 增至 28,288 B。后者增加的 8 B 由 `.dram0.data` 内原有的链接对齐间隙吸收，因此静态 DRAM 分段总量增量为 0 B。蜂窝板启动时经 `boot_alloc` 分配的 `NetBlock` 从 9,976 B 增至 9,984 B（+8 B）。步骤表位于 Flash `.rodata`。
 
 ## 验证
 
 | 检查 | 结果 |
 | --- | --- |
-| `test/cellular` 常规 + ASan/UBSan | PASS，6/6 CTest，覆盖 TLS `QMTOPEN` 结果 5、CONNACK 5、CA 上传校验和 CME 失败、关闭保留原故障、计数和跨回绕倒计时、上线清零、同批 CONNACK 与断链通知 |
+| `test/cellular` 常规 + ASan/UBSan | PASS，6/6 CTest，覆盖 TLS `QMTOPEN` 结果 5 与 CME 5 消歧、CONN 模组结果 2 与 CONNACK 2 消歧、CONNACK 5、CA 上传校验和 CME 失败、停用后关闭失败保留原故障、退避计数饱和与跨回绕倒计时、上线清零、同批 CONNACK 与断链通知、全部步骤短名和越界回退 |
 | `tools/main_host_check` 常规 + ASan/UBSan | PASS，244/244 CTest |
 | 其余项目主机测试常规 + ASan/UBSan | PASS，`host`、`app_fw`、`services`、`stream_demux`、`bt_reconnect`、`cli`、`gnss`（默认及全驱动）、`nvs_store`、`t13_host_check`、`web_proto`、`settings`、`ota` |
-| `idf.py build` 默认版和 trace-off 版 | PASS，编译和链接均 0 告警。首次配置各有 10 条与基线相同的 CMake 告警（CMP0225 和 ESP-IDF 组件私有 include 校验）。复跑 `idf.py build` 无告警 |
+| `idf.py build` 默认版和 trace-off 版 | PASS，审查修正后重新编译和链接，两个构建日志均 0 告警。首次配置各有 10 条与基线相同的 CMake 告警（CMP0225 和 ESP-IDF 组件私有 include 校验） |
 | `sha256sum -c docs/frozen.sha256` | PASS，168/168 |
 | `clang-format --style=file --dry-run --Werror` | PASS，所有改动的 C++ 文件 |
 | `python3 -I tools/doc_check/doc_check.py --base ab09d7d` | PASS，12 个改动函数 |

@@ -42,15 +42,51 @@ constexpr uint32_t kMaxRawRx = 16384U;   // 超长下行定长排空上限，防
 constexpr std::string_view kRxPrefix = "+QMTRECV:";
 constexpr std::string_view kUploadPrefix = "+QFUPL:";
 
-// 按 Action 的声明顺序排列；同一类配置或发布共用短名。
-constexpr std::array kStepNames{
-    "none",     "ca_list",  "ca_delete", "ca_upload", "ssl_cfg",  "ssl_cfg",  "ssl_cfg",
-    "ssl_cfg",  "ssl_cfg",  "ssl_cfg",   "ssl_cfg",   "mqtt_cfg", "mqtt_cfg", "mqtt_cfg",
-    "mqtt_cfg", "mqtt_cfg", "mqtt_cfg",  "will",      "open",     "conn",     "sub",
-    "pub",      "pub",      "pub",       "pub",       "run",      "recv",     "pub",
-    "pub",      "pub",      "disc",      "close",     "config",   "link",
-};
-static_assert(kStepNames.size() == static_cast<size_t>(Action::kLinkLost) + 1U);
+// 按枚举显式绑定短名，共用短名的操作仍各占一个表项。
+constexpr auto kStepNames = [] {
+    std::array<const char *, static_cast<size_t>(Action::kCount)> names{};
+    const auto set = [&names](Action action, const char *name) {
+        // Action 的底层类型为 uint8_t，常量求值会拒绝越界写入。
+        names[static_cast<size_t>(action)] = name;
+    };
+    set(Action::kIdle, "none");
+    set(Action::kCaList, "ca_list");
+    set(Action::kCaDelete, "ca_delete");
+    set(Action::kCaUpload, "ca_upload");
+    set(Action::kTlsVersion, "ssl_cfg");
+    set(Action::kTlsSecurity, "ssl_cfg");
+    set(Action::kTlsCa, "ssl_cfg");
+    set(Action::kTlsTime, "ssl_cfg");
+    set(Action::kTlsCheck, "ssl_cfg");
+    set(Action::kTlsSni, "ssl_cfg");
+    set(Action::kSsl, "ssl_cfg");
+    set(Action::kPdp, "mqtt_cfg");
+    set(Action::kVersion, "mqtt_cfg");
+    set(Action::kSession, "mqtt_cfg");
+    set(Action::kRecvMode, "mqtt_cfg");
+    set(Action::kDataFormat, "mqtt_cfg");
+    set(Action::kEditTimeout, "mqtt_cfg");
+    set(Action::kWill, "will");
+    set(Action::kOpen, "open");
+    set(Action::kConnect, "conn");
+    set(Action::kSubscribe, "sub");
+    set(Action::kOnline, "pub");
+    set(Action::kBoot, "pub");
+    set(Action::kNet, "pub");
+    set(Action::kEvent, "pub");
+    set(Action::kRun, "run");
+    set(Action::kReceive, "recv");
+    set(Action::kResponse, "pub");
+    set(Action::kTelemetry, "pub");
+    set(Action::kOffline, "pub");
+    set(Action::kDisconnect, "disc");
+    set(Action::kClose, "close");
+    set(Action::kConfig, "config");
+    set(Action::kLinkLost, "link");
+    return names;
+}();
+static_assert(std::all_of(kStepNames.begin(), kStepNames.end(),
+                          [](const char *name) { return name != nullptr && *name != '\0'; }));
 
 struct ErrorText {
     Action step;
@@ -574,7 +610,8 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         step_ = success ? Action::kDisconnect : Action::kClose;
         return;
     case Action::kDisconnect:
-        if (!success) {
+        // 清理故障只在没有已记录的原因时写入。
+        if (!success && status_.lastStep == Action::kIdle) {
             recordFailure(step_, error, source, now);
         }
         if (!success && connected_) {
@@ -583,7 +620,7 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         }
         [[fallthrough]];
     case Action::kClose:
-        if (step_ == Action::kClose && !success && !closingForError_) {
+        if (step_ == Action::kClose && !success && status_.lastStep == Action::kIdle) {
             recordFailure(step_, error, source, now);
         }
         clearSession(now);

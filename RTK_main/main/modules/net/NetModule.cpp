@@ -1192,7 +1192,10 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     const auto mqttStatus = rt.mqtt.status(nowMs);
     if (mqttStatus.lastStep != mqtt::Action::kIdle) {
         const auto priorMqtt = data.mqttStatus.read();
-        if (mqttStatus.lastErrorAt != priorMqtt.lastErrorAt ||
+        // 清理期间尚无退避倒计时，进入退避后补记当时的剩余时间。
+        const bool enteredBackoff =
+            priorMqtt.state == mqtt::State::kClosing && mqttStatus.state == mqtt::State::kBackoff;
+        if (enteredBackoff || mqttStatus.lastErrorAt != priorMqtt.lastErrorAt ||
             mqttStatus.lastStep != priorMqtt.lastStep ||
             mqttStatus.lastError != priorMqtt.lastError ||
             mqttStatus.lastErrorSource != priorMqtt.lastErrorSource) {

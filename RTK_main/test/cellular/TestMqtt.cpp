@@ -16,6 +16,7 @@
 
 namespace {
 using app::mqtt::Action;
+using app::mqtt::ErrorSource;
 using app::mqtt::State;
 
 struct Modem {
@@ -235,6 +236,7 @@ void testFailureDiagnostics()
     m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,5\r\n");
     status = m.mqtt.status(m.now);
     const auto connErrorAt = m.now;
+    TEST_ASSERT_EQUAL(State::kClosing, status.state);
     TEST_ASSERT_EQUAL(Action::kConnect, status.lastStep);
     TEST_ASSERT_EQUAL_INT32(5, status.lastError);
     TEST_ASSERT_EQUAL_STRING("conn", app::mqtt::stepName(status.lastStep));
@@ -244,6 +246,7 @@ void testFailureDiagnostics()
     TEST_ASSERT_EQUAL_UINT32(0U, status.backoffRemainingMs);
     m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,-1\r\n");
     status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(State::kBackoff, status.state);
     TEST_ASSERT_EQUAL(Action::kConnect, status.lastStep);
     TEST_ASSERT_EQUAL_INT32(5, status.lastError);
     TEST_ASSERT_EQUAL_UINT32(connErrorAt, status.lastErrorAt);
@@ -274,6 +277,105 @@ void testCaUploadAtFailure()
     TEST_ASSERT_EQUAL(Action::kCaUpload, status.lastStep);
     TEST_ASSERT_EQUAL_INT32(407, status.lastError);
     TEST_ASSERT_EQUAL_STRING("AT error", app::mqtt::errorText(status));
+}
+
+/** @brief OPEN 的 CME 码 5 与 QMTOPEN 结果 5 含义不同。 */
+void testOpenAtFailure()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "+CME ERROR: 5\r\n");
+    m.expect("AT+QMTCLOSE=2\r");
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(Action::kOpen, status.lastStep);
+    TEST_ASSERT_EQUAL(ErrorSource::kAt, status.lastErrorSource);
+    TEST_ASSERT_EQUAL_INT32(5, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("AT error", app::mqtt::errorText(status));
+}
+
+/** @brief 区分同码的模组结果和 CONNACK，停用后仍保留原始故障。 */
+void testConnFailureDuringStop()
+{
+    for (const bool connAck : {false, true}) {
+        Modem m;
+        m.tick();
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r",
+                   connAck ? "OK\r\n+QMTCONN: 2,0,2\r\n" : "OK\r\n+QMTCONN: 2,2\r\n");
+        const auto failure = m.mqtt.status(m.now);
+        TEST_ASSERT_EQUAL(Action::kConnect, failure.lastStep);
+        TEST_ASSERT_EQUAL_INT32(2, failure.lastError);
+        TEST_ASSERT_EQUAL(connAck ? ErrorSource::kConnAck : ErrorSource::kResult,
+                          failure.lastErrorSource);
+        TEST_ASSERT_EQUAL_STRING(connAck ? "client ID rejected" : "CONNECT send failed",
+                                 app::mqtt::errorText(failure));
+
+        m.enabled = false;
+        m.exchange("AT+QMTCLOSE=2\r", "OK\r\n");
+        const auto closing = m.mqtt.status(m.now);
+        TEST_ASSERT_EQUAL(State::kClosing, closing.state);
+        TEST_ASSERT_EQUAL_UINT8(0U, closing.fails);
+        m.feed("+QMTCLOSE: 2,-1\r\n");
+        m.tick();
+        const auto stopped = m.mqtt.status(m.now);
+        TEST_ASSERT_EQUAL(State::kIdle, stopped.state);
+        TEST_ASSERT_EQUAL(failure.lastStep, stopped.lastStep);
+        TEST_ASSERT_EQUAL_INT32(failure.lastError, stopped.lastError);
+        TEST_ASSERT_EQUAL(failure.lastErrorSource, stopped.lastErrorSource);
+        TEST_ASSERT_EQUAL_UINT32(failure.lastErrorAt, stopped.lastErrorAt);
+    }
+}
+
+/** @brief 核对全部动作短名与越界回退。 */
+void testStepNames()
+{
+    struct Expected {
+        Action action;
+        const char *name;
+    };
+    constexpr auto kExpected = std::to_array<Expected>({
+        {Action::kIdle, "none"},
+        {Action::kCaList, "ca_list"},
+        {Action::kCaDelete, "ca_delete"},
+        {Action::kCaUpload, "ca_upload"},
+        {Action::kTlsVersion, "ssl_cfg"},
+        {Action::kTlsSecurity, "ssl_cfg"},
+        {Action::kTlsCa, "ssl_cfg"},
+        {Action::kTlsTime, "ssl_cfg"},
+        {Action::kTlsCheck, "ssl_cfg"},
+        {Action::kTlsSni, "ssl_cfg"},
+        {Action::kSsl, "ssl_cfg"},
+        {Action::kPdp, "mqtt_cfg"},
+        {Action::kVersion, "mqtt_cfg"},
+        {Action::kSession, "mqtt_cfg"},
+        {Action::kRecvMode, "mqtt_cfg"},
+        {Action::kDataFormat, "mqtt_cfg"},
+        {Action::kEditTimeout, "mqtt_cfg"},
+        {Action::kWill, "will"},
+        {Action::kOpen, "open"},
+        {Action::kConnect, "conn"},
+        {Action::kSubscribe, "sub"},
+        {Action::kOnline, "pub"},
+        {Action::kBoot, "pub"},
+        {Action::kNet, "pub"},
+        {Action::kEvent, "pub"},
+        {Action::kRun, "run"},
+        {Action::kReceive, "recv"},
+        {Action::kResponse, "pub"},
+        {Action::kTelemetry, "pub"},
+        {Action::kOffline, "pub"},
+        {Action::kDisconnect, "disc"},
+        {Action::kClose, "close"},
+        {Action::kConfig, "config"},
+        {Action::kLinkLost, "link"},
+    });
+    static_assert(kExpected.size() == static_cast<size_t>(Action::kCount));
+    for (const auto &item : kExpected) {
+        TEST_ASSERT_EQUAL_STRING(item.name, app::mqtt::stepName(item.action));
+    }
+    TEST_ASSERT_EQUAL_STRING("unknown", app::mqtt::stepName(Action::kCount));
 }
 
 /** @brief 同批 CONNACK 和 QMTSTAT 优先保留更具体的 CONN 结果。 */
@@ -359,15 +461,26 @@ void testRecovery()
     Modem m;
     m.tick();
     constexpr std::array<uint32_t, 7U> kDelays{1000U, 2000U, 4000U, 8000U, 16000U, 32000U, 60000U};
+    unsigned failures = 0U;
     for (const auto delay : kDelays) {
         m.plainSetup();
         m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+        ++failures;
+        TEST_ASSERT_EQUAL_UINT(std::min(failures, 6U), m.mqtt.status(m.now).fails);
         const size_t count = m.wire.size();
         m.tick(delay - 1U);
         TEST_ASSERT_EQUAL_UINT(count, m.wire.size());
         m.tick();
         m.expect("AT+QMTCFG=\"ssl\",2,0\r");
     }
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,2\r\n");
+    TEST_ASSERT_EQUAL(State::kClosing, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT8(6U, m.mqtt.status(m.now).fails);
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+    TEST_ASSERT_EQUAL(State::kBackoff, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT8(6U, m.mqtt.status(m.now).fails);
+    m.tick(60000U);
     m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.ready = false;
@@ -953,6 +1066,9 @@ int main()
     RUN_TEST(testTls);
     RUN_TEST(testFailureDiagnostics);
     RUN_TEST(testCaUploadAtFailure);
+    RUN_TEST(testOpenAtFailure);
+    RUN_TEST(testConnFailureDuringStop);
+    RUN_TEST(testStepNames);
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
     RUN_TEST(testRecovery);
