@@ -48,7 +48,7 @@ inline constexpr size_t kLinkRxBufBytes = 512U;
 #if defined(CONFIG_RTK_GNSS_APP_RING_BYTES)
 inline constexpr size_t kGnssAppRingBytes = static_cast<size_t>(CONFIG_RTK_GNSS_APP_RING_BYTES);
 #else
-inline constexpr size_t kGnssAppRingBytes = 4096U;
+inline constexpr size_t kGnssAppRingBytes = 3072U;
 #endif
 
 #if defined(CONFIG_RTK_GNSS_TARGET_BAUD)

@@ -11,6 +11,14 @@
 #include "drivers/UbloxWire.hpp"
 
 namespace gnss::ublox {
+
+/** @brief 检查 NAV-SAT 的类和 ID。 @param frame: 经 UBX 分流器识别的帧。 @retval 匹配时返回 true。 */
+bool hasNavSatHeader(std::span<const uint8_t> frame) noexcept
+{
+    return frame.size() > kIdOffset && frame[kClsOffset] == kClsNav &&
+           frame[kIdOffset] == kIdNavSat;
+}
+
 namespace {
 
 constexpr size_t kHexDigitsPerByte = 2U;

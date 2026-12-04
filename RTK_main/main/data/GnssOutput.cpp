@@ -58,11 +58,9 @@ uint32_t epochMs(uint8_t rateHz) noexcept
     return kOneSecondMs / std::max(rateHz, uint8_t{1U});
 }
 
-/** @brief 返回实际保存正文的长度上限。 @param typeIdx: 已检查的 OutputMsg 下标。 @retval 字节数。 */
-size_t latestStoredCap(uint8_t typeIdx) noexcept
-{
-    return typeIdx < kGnssAppMsgCount ? kGnssMaxQueryBytes : kGnssLatestCaps[typeIdx];
-}
+constexpr auto kSatsInfoSlot = static_cast<uint8_t>(gnss::OutputMsg::kSatsInfo);
+constexpr auto kNavSatSlot = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
+static_assert(kGnssLatestOffsets[kSatsInfoSlot] == kGnssLatestOffsets[kNavSatSlot]);
 
 } // namespace
 
@@ -412,8 +410,13 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
         ++oversize_drops_[typeIdx];
         return false;
     }
-    // 旧手机查询超限时只需记录真实长度。
-    if (frame.size() <= latestStoredCap(typeIdx)) {
+    // 非零长度标记正文槽所属类型，长帧也使共享槽里另一类型的旧正文失效。
+    if (typeIdx == kSatsInfoSlot) {
+        lengths_[kNavSatSlot] = 0U;
+    } else if (typeIdx == kNavSatSlot) {
+        lengths_[kSatsInfoSlot] = 0U;
+    }
+    if (frame.size() <= kGnssMaxQueryBytes) {
         const auto slotDst = buf_.subspan(ofs, frame.size());
         std::memcpy(slotDst.data(), frame.data(), frame.size());
     }
@@ -421,6 +424,21 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
     max_lengths_[typeIdx] = std::max(max_lengths_[typeIdx], lengths_[typeIdx]);
     ++updates_[typeIdx];
     return true;
+}
+
+/** @brief 记录超长 NAV-SAT，保留共享槽的有效内容。 */
+void GnssLatestCache::noteNavSatOversize() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    ++oversize_drops_[kNavSatSlot];
+}
+
+/** @brief 使上一次接收机探测留下的共享帧失效。 */
+void GnssLatestCache::invalidateSharedFrames() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    lengths_[kSatsInfoSlot] = 0U;
+    lengths_[kNavSatSlot] = 0U;
 }
 
 core::services::GnssQueryResult GnssLatestCache::query(uint8_t typeIdx,
@@ -438,7 +456,7 @@ core::services::GnssQueryResult GnssLatestCache::query(uint8_t typeIdx,
     if (len == 0U) {
         return {};
     }
-    if ((len > latestStoredCap(typeIdx)) || (len > dst.size())) {
+    if ((len > kGnssMaxQueryBytes) || (len > dst.size())) {
         ++query_oversize_[typeIdx];
         return {.ok = false, .oversize = true, .len = 0U};
     }

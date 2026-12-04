@@ -42,4 +42,15 @@
 - **PASS 复跑验证**。普通主机与 ASan/UBSan 各通过 15 组构建和 385 个 CTest 用例，格式与函数文档门禁通过。ASan 沿用 `detect_leaks=0`，适配沙箱的 LeakSanitizer 限制。Web 类型检查、打包、177 项 Vitest、22 项 Playwright P4b 测试及默认/CM680 mock 自检均通过。ESP-IDF v6.1 的默认和关闭 trace 两次增量 `idf.py build` 日志均为 0 告警。
 - **FAIL 冻结哈希**。`sha256sum -c docs/frozen.sha256` 仍为 164/168，只报原实现的四个公共头，复审修复未增加差异项。清单保留原样。**NOT_RUN** 实机 HIL。
 
+### 堆预算修复
+
+- NAV-SAT 与 SATSINFOA 共用一个 256 B 正文槽。写入时在同一把锁内使另一类型的当前长度归零，重探时使两个类型的旧长度失效，两类峰值和丢弃统计独立。NAV-SAT 从 257 B 到 3072 B 仅记录长度和统计，原始帧经 App 环交付。BASEINFOA 保留独立 256 B 正文槽。
+- 核对 `BtLinkModule::onGnssQuery` 与 `GnssService::typeIndexOf`，手机只映射 `0x04`、`0x05`、`0x1F`、`0x21`、`0x22`、`0x23`。其中 `0x04` 为 GGA，`0x05` 为 SATSINFOA。NAV-SAT 和 BASEINFOA 没有手机查询路由。主机验证共享槽从 SATSINFOA 切至 NAV-SAT 及反向切换都无法跨类型读到旧正文。
+- App 环默认恢复 3072 B，单条载荷为 3069 B。NAV-SAT 按 `16 + 12 × numSvs` 计，门槛内最大合法帧为 3064 B（254 星），可完整通过环。3072 B 分类边界和 3073 B 拒绝均有测试，超过门槛的已校验 NAV-SAT 帧按类型计入 `latest_oversize`，分流区上限以上由分流器的通用超限统计记录。
+- **FAIL 常驻 RAM 约 300 B 目标**。相同 ESP-IDF v6.1 与台架配置重建后，`idf.py size` 的静态 DRAM 为 `f45ee02` 100377 B、合入 N3d 的 `ee6c65b` 100441 B、本镜像 100601 B。`rtk_main.map` 的 `app::s_app` 分别为 `0x6e30`、`0x6e70`、`0x6f10`，静态差异全部在该符号，`.bss` 均为 45296 B。启动时 App 环与 latest 从原 N5 的 4096 + 4868 B 降到 3072 + 1792 B，回收 4100 B。相对 `f45ee02`，启动缓冲多 256 B，静态多 224 B，合计 480 B。以 `ee6c65b` 隔离 N3d 后，N5 增量为 416 B，其中 160 B 是静态数据。此处为静态加显式启动缓冲的对比，运行期历史低水位见 HIL 报告。
+- 从 ELF 调试类型对比 `ee6c65b` 与本镜像，`DataCenter` 增加 136 B，其中 App 环控制对象增加 76 B、latest 控制对象增加 48 B。其余静态增长为 `GnssModule` 16 B 和 `BtLinkModule` 8 B。
+- **PASS 软件回归**。普通 CTest 与 ASan/UBSan 各 15 组、385 项通过，包含全 GNSS 驱动黄金目录、3064 B App 环整帧、3073 B 分流后丢弃和独立计数。沙箱内 ASan 沿用 `detect_leaks=0`。Web 类型检查、打包、179 项 Vitest、22 项 Playwright P4b 和两种 Web mock 自检通过。Playwright 首跑识别出合入 N3d 后两个同名 Username 输入，测试已将 4G 选择器限定在所属表单。默认与 trace-off 的 `idf.py build` 编译器告警均为 0，首次配置仍有现有的 CMake/SDK 配置告警。
+- **FAIL 冻结哈希**。`ab78424` 基线为 168/168。本轮获 Architect 授权只修改冻结头 `components/gnss/include/gnss/Catalog.hpp` 中的 `kNavSatMaxFrame` 和对应注释，复验 167/168，仅该头哈希失配。`docs/frozen.sha256` 原样保留，待 Architect 验收后重算。
+- **HIL 部分通过**。主台架 CM680 的 BT 空闲低水位为 41344 B，PHONE 采样后为 32992 B，距 40960 B 门槛差 7968 B。两次 OTA、CM680 BESTPOSB、PHONE 六类命令、GNSS UART、MQTT SN 和 8 条围栏恢复均完成。详见 [堆预算复测](HIL-n5.md#堆预算复测)。
+
 FINISHED

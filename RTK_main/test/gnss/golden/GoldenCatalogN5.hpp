@@ -24,7 +24,7 @@ inline constexpr CatalogRow kSatsInfoRow{
 inline constexpr CatalogRow kBaseInfoRow{
     12U, "BASEINFOA", gnss::MsgClass::kAsciiLog, gnss::OutputMsg::kBaseInfo, 5000U, 256U};
 inline constexpr CatalogRow kNavSatRow{
-    13U, "NAV-SAT", gnss::MsgClass::kBinary, gnss::OutputMsg::kNavSat, 1000U, 3076U};
+    13U, "NAV-SAT", gnss::MsgClass::kBinary, gnss::OutputMsg::kNavSat, 1000U, 3072U};
 inline constexpr std::array<uint16_t, 6U> kN5Periods{0U, 1000U, 2000U, 3000U, 5000U, 10000U};
 
 } // namespace golden

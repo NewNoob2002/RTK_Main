@@ -1581,6 +1581,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         "arena": {
                             "req": 20480, "actual": 21504,
                             "web": {"req": 8192, "actual": 8192},
+                            "gnss.app_ring": {"req": 3072, "actual": 3076},
+                            "gnss.latest": {"req": 1792, "actual": 1796},
                         },
                     }
                     if self.state.scenario == "diag-trunc":

@@ -19,11 +19,10 @@ namespace app::data {
 
 inline constexpr size_t kGnssAppMsgCount = core::services::kGnssMsgCount; // 6
 inline constexpr size_t kGnssMaxQueryBytes = 256U;
-// 手机原有六类仍按 256 B 存正文，新的原始报文按各自帧长上限存正文。
+// NAV-SAT 与 SATSINFOA 共用一个 256 B 正文槽；BASEINFOA 占独立槽。
 inline constexpr size_t kGnssLatestTypeCount = gnss::kOutputMsgCount;
 inline constexpr size_t kGnssLegacyLatestBytes = kGnssAppMsgCount * kGnssMaxQueryBytes;
-inline constexpr size_t kGnssLatestTotalBytes =
-    kGnssLegacyLatestBytes + gnss::kBaseInfoMaxFrame + gnss::kNavSatMaxFrame;
+inline constexpr size_t kGnssLatestTotalBytes = kGnssLegacyLatestBytes + gnss::kBaseInfoMaxFrame;
 inline constexpr uint8_t kGnssOutMaskAll = 0x3FU;
 
 inline constexpr std::array<size_t, kGnssLatestTypeCount> kGnssLatestCaps = {
@@ -38,7 +37,7 @@ inline constexpr std::array<size_t, kGnssLatestTypeCount> kGnssLatestOffsets = {
     1280U,
     kGnssLegacyLatestBytes,
     kGnssLegacyLatestBytes,
-    kGnssLegacyLatestBytes + gnss::kBaseInfoMaxFrame,
+    kGnssMaxQueryBytes,
 };
 
 /**
@@ -188,8 +187,14 @@ public:
      */
     [[nodiscard]] bool update(uint8_t typeIdx, std::span<const uint8_t> frame) noexcept;
 
+    /** @brief 记录分流或发布前丢弃的 NAV-SAT 超长帧。任务安全，非 ISR。 */
+    void noteNavSatOversize() noexcept;
+
+    /** @brief 重探接收机时使共享正文槽失效，保留诊断计数。任务安全，非 ISR。 */
+    void invalidateSharedFrames() noexcept;
+
     /**
-     * @brief 读取最新帧到 dst，旧手机语句保留 256 B 查询上限。线程安全：是（非 ISR）。
+     * @brief 复制最新帧正文到 dst，正文上限 256 B。线程安全：是（非 ISR）。
      * @param typeIdx: OutputMsg 下标
      * @param[out] dst: 最新帧输出，失败不变
      * @retval ok=true 已复制最新帧

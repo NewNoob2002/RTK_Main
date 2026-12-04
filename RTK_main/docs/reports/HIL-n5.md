@@ -32,4 +32,21 @@ P2 `1826M0056` 回到 `bt`，配对窗口关闭，20 条 GNSS 输出配置与测
 
 主机 `wlan0` 保持原连接，`wlan1` 恢复至本轮记录的 `P2-1825L0001`。证据 `baseline-network.log`、`final-network.log`、`final-network-compare.log`。
 
+## 堆预算复测
+
+2026-12-04 UTC+09:00，在同一台 P2 v1.41（SN `1826M0056`、CM680、GNSS UART 460800 baud）复测。证据位于 `/tmp/opencode/hil-n5-budget/`。最终未插桩镜像为 `RTK_main/builds/n5-budget-hil/rtk_main.bin`（1679072 B，SHA-256 `3131eb57c46805d8d8d53c4f9686eb12f6cbbbcd7bbbdd21c3945f3e015b28ba`）。
+
+| 阶段 | 内部 8 位堆 free / min / largest（B） | 低水位预算 |
+| --- | --- | --- |
+| 首槽 OTA 后，BT 空闲 | 45148 / 41652 / 40960 | PASS |
+| 双槽 OTA 后，PHONE 连接前的 BT 空闲 | 44680 / 41344 / 40960 | PASS，余 384 B |
+| 65.007 s PHONE 采样后 | 43228 / 32992 / 38912 | FAIL，差 7968 B |
+| 恢复后 BT 空闲 | 43232 / 32992 / 38912 | FAIL，同次启动的历史低水位 |
+
+- **FAIL 堆低水位**。与首次 N5 HIL 的 29224 B 相比，PHONE 后低水位提高 3768 B。最低相位出现在 51749 ms，PHONE 会话仍连接，采样时 SPP 在途数为 0，4G 和 NTRIP 处于已连接态。50 ms 采样只定位相位。当前证据没有定位造成该瞬时低点的分配调用。运行期实测 `gnss.app_ring` 3072 B、`gnss.latest` 1792 B。证据 `first-n5-console.log`、`after-phone-start.log`、`after-phone-end.log`、`final-console.log`、`metrics.json`。
+- **PASS 双槽 OTA**。同一镜像经 `wlan1` 写入 `app0` 和 `app1`，HTTP 200，分别耗时 27.11 s 和 30.64 s。最终运行和启动槽为 `app1`，两槽均为 `valid`。证据 `slot1-image.log`、`slot2-image.log`、`slot1-run.log`、`slot2-run.log`、`final-identity.log`。
+- **PASS CM680 BESTPOSB**。默认周期 0.5 s，收到 104 B 帧。控制台改为 1 s，真实 Web 改为 2 s 再关闭，控制台与网页在软件重启后读回关闭，随后恢复默认 `[-1,500,500]`。最终 20 条 GNSS 输出周期与台架原配置一致。第一次控制台抓取丢了 `software` 的末字符，复验以重启后的启动时间、配置和网页读回确认。证据 `bestpos-cli-set.log`、`bestpos-after-reboot.log`、`web-cm680-changes.jsonl`、`web-cm680-after-reboot.jsonl`、`web-cm680-restored.jsonl`。
+- **PASS PHONE 与 GNSS UART**。六类查询和订阅回执与原 HIL 基线一致。65.007 s 收到 585 行，协议 CRC、NMEA 校验错误与杂字节均为 0。76.429 s UART 窗口收到 83904 B、发送 76822 B，8N1 占用约为 RX 2.382%、TX 2.181%。FIFO 溢出、RX 缓冲满、分流超限、重同步、坏 NMEA 与 RTCM 管道丢弃的增量均为 0。UART 峰值 371/1536 B，App 环峰值 426/3072 B，无满环或覆盖。证据 `after-phone.jsonl`、`after-phone-start.log`、`after-phone-end.log`、`metrics.json`。
+- **PASS 恢复**。设备回到 `bt`，配对窗口关闭，MQTT 以 SN 作为 Client ID 和 Username 在线，控制台独立读回与 Broker 连接日志一致。8 条围栏的槽位、版本、CRC 与 SHA-256 全部一致，`set_ver=129`。`wlan0` 原连接保留，`wlan1` 恢复至 `P2-1825L0001`。证据 `final-identity.log`、`final-broker-sn.log`、`baseline-fence.jsonl`、`final-fence.jsonl`、`final-network-compare.log`。
+
 FINISHED

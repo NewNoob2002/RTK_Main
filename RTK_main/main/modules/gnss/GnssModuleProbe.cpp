@@ -517,8 +517,10 @@ void GnssModule::pollUbloxBoardSn(uint32_t nowMs) noexcept
     }
 }
 
+/** @brief 清除重探前的接收机状态和共享帧归属。仅 kIo。 */
 void GnssModule::resetOnReprobe() noexcept
 {
+    ctx().data.gnssLatest.invalidateSharedFrames();
     uniqid_polled_ = false;
     valset_tracker_.reset();
     rtcm_framer_.reset();

@@ -39,8 +39,8 @@ inline constexpr size_t kLegacyOutputMsgCount = static_cast<size_t>(OutputMsg::k
 
 // N4 §7.3.7 的固定字段按 ASCII 头、坐标和 CRC 预留空间。
 inline constexpr uint16_t kBaseInfoMaxFrame = 256U;
-// F9 HPG 1.51 §3.15.16.1：numSvs 为 U1，另有 8 B 载荷头和 8 B 帧开销。
-inline constexpr uint16_t kNavSatMaxFrame = 16U + 12U * UINT8_MAX;
+// F9 HPG 1.51 §3.15.16.1：16 + 12 × numSvs 字节；本机接收上限为 3072 B。
+inline constexpr uint16_t kNavSatMaxFrame = 3072U;
 
 /** @brief 取得 App 类型对应的稳定 ID。 @param msg: App 类型。 @retval 报文 ID；无效为 0。 @note 线程/ISR 安全。 */
 [[nodiscard]] constexpr uint16_t outputMsgId(OutputMsg msg) noexcept

@@ -409,8 +409,7 @@ OutputMsg UbloxReceiver::classifyFrame(const demux::Decoder &dec,
 {
     constexpr size_t kMinFrame = ublox::kHeaderBytes + ublox::kNavSatHeaderBytes + ublox::kCrcBytes;
     if (&dec == &demux::ubx::kDecoder && frame.size() >= kMinFrame &&
-        frame.size() <= kNavSatMaxFrame && frame[ublox::kClsOffset] == ublox::kClsNav &&
-        frame[ublox::kIdOffset] == ublox::kIdNavSat) {
+        frame.size() <= kNavSatMaxFrame && ublox::hasNavSatHeader(frame)) {
         return OutputMsg::kNavSat;
     }
     return Receiver::classifyFrame(dec, frame);

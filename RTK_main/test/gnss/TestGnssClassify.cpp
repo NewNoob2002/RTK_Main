@@ -171,10 +171,11 @@ static void testVendorFrames()
     TEST_ASSERT_TRUE(driver.classifyFrame(demux::nmea::kDecoder, kZeroSats) ==
                      gnss::OutputMsg::kNone);
 
-    std::array<uint8_t, 3077U> oversized{0xB5U, 0x62U, 0x01U, 0x35U, 0xFDU, 0x0BU};
-    oversized[oversized.size() - 2U] = 0x3EU;
-    oversized.back() = 0xEEU;
-    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, oversized) == gnss::OutputMsg::kNone);
+    // 分类只看尺寸和帧头，校验由分流器完成。
+    constexpr std::array<uint8_t, 3073U> kBoundary{0xB5U, 0x62U, 0x01U, 0x35U};
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, std::span{kBoundary}.first(3072U)) ==
+                     gnss::OutputMsg::kNavSat);
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, kBoundary) == gnss::OutputMsg::kNone);
 
     auto otherUbx = kZeroSats;
     otherUbx[3] = 0x07U; // NAV-PVT 与 NAV-SAT 同类，但 ID 不同。

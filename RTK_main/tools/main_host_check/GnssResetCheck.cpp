@@ -296,7 +296,7 @@ void advance(uint32_t ms)
     }
 }
 
-/** @brief 验证模拟串口原始帧完整到达两个 App sink。 @param type: 预期类型。 @param frame: 含校验的整帧。 */
+/** @brief 验证模拟串口原始帧到达 App 环，latest 按查询上限存正文。 @param type: 预期类型。 @param frame: 含校验的整帧。 */
 void verifyN5RawFrame(gnss::OutputMsg type, std::span<const uint8_t> frame)
 {
     auto &data = s_context->data;
@@ -309,16 +309,51 @@ void verifyN5RawFrame(gnss::OutputMsg type, std::span<const uint8_t> frame)
     s_rx.append(reinterpret_cast<const char *>(frame.data()), frame.size());
     advance(200U);
 
-    std::array<uint8_t, gnss::kNavSatMaxFrame> readback{};
+    std::array<uint8_t, app::data::kGnssMaxQueryBytes> readback{};
     const auto latest = data.gnssLatest.query(index, readback);
-    CHECK(latest.ok && latest.len == frame.size());
-    CHECK(std::ranges::equal(std::span{readback}.first(latest.len), frame));
+    if (frame.size() <= readback.size()) {
+        CHECK(latest.ok && latest.len == frame.size());
+        CHECK(std::ranges::equal(std::span{readback}.first(latest.len), frame));
+    } else {
+        CHECK(!latest.ok && latest.oversize && latest.len == 0U);
+        CHECK(data.gnssLatest.snapshot()[index].len == frame.size());
+    }
     fw::FanoutView view{};
     CHECK(fw::isOk(data.gnssAppRing.peek(reader, view)) && view.type == index);
     CHECK(view.first.size() + view.second.size() == frame.size());
     CHECK(std::ranges::equal(view.first, frame.first(view.first.size())));
     CHECK(std::ranges::equal(view.second, frame.subspan(view.first.size())));
     CHECK(fw::isOk(data.gnssAppRing.commit(view.lease)));
+    data.unbindGnssBuffers();
+}
+
+/** @brief 验证分流后的超长 NAV-SAT 只计丢弃，保留先前的缓存帧。 */
+void verifyOversizeNavSat()
+{
+    auto &data = s_context->data;
+    std::array<uint8_t, app::kGnssAppRingBytes> ringBuf{};
+    std::array<uint8_t, app::data::kGnssLatestTotalBytes> latestBuf{};
+    CHECK(fw::isOk(data.initGnssBuffers(ringBuf, latestBuf)));
+    constexpr auto kNav = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
+    uint8_t reader = 0U;
+    CHECK(fw::isOk(data.gnssAppRing.attach(1U << kNav, reader)));
+
+    constexpr std::array<uint8_t, 2U> kOldFrame{0xB5U, 0x62U};
+    CHECK(data.gnssLatest.update(kNav, kOldFrame));
+    std::array<uint8_t, 3073U> oversized{0xB5U, 0x62U, 0x01U, 0x35U, 0xF9U, 0x0BU};
+    uint8_t ckA = 0U;
+    uint8_t ckB = 0U;
+    for (const uint8_t byte : std::span{oversized}.subspan(2U, oversized.size() - 4U)) {
+        gnss::ublox::stepFletcher(byte, ckA, ckB);
+    }
+    oversized[oversized.size() - 2U] = ckA;
+    oversized.back() = ckB;
+    s_rx.append(reinterpret_cast<const char *>(oversized.data()), oversized.size());
+    advance(200U);
+    const auto stats = data.gnssLatest.snapshot()[kNav];
+    CHECK(stats.oversizeDrops == 1U && stats.updates == 1U && stats.len == kOldFrame.size());
+    fw::FanoutView view{};
+    CHECK(data.gnssAppRing.peek(reader, view) == fw::Result::kNotFound);
     data.unbindGnssBuffers();
 }
 
@@ -2351,18 +2386,19 @@ void testGnssF9pEndToEnd()
     CHECK(s_f9pLastNavSatEpochs == 1U);
     CHECK(s_context->data.gnssStatus.read().catalogPeriodMs[gnss::catalogSlot(gnss::kNavSatId)] ==
           1000U);
-    std::array<uint8_t, gnss::kNavSatMaxFrame> navSat{0xB5U, 0x62U, 0x01U, 0x35U, 0xFCU, 0x0BU};
+    // 最大合法帧：16 + 12 × 254 = 3064 B，适合 3072 B 环内的 3069 B 载荷。
+    std::array<uint8_t, 3064U> navSat{0xB5U, 0x62U, 0x01U, 0x35U, 0xF0U, 0x0BU};
     navSat[10] = 1U;
-    navSat[11] = UINT8_MAX;
+    navSat[11] = 254U;
     uint8_t ckA = 0U;
     uint8_t ckB = 0U;
     for (const uint8_t byte : std::span{navSat}.subspan(2U, navSat.size() - 4U)) {
-        ckA = static_cast<uint8_t>(ckA + byte); // UBX Fletcher 按 256 取模。
-        ckB = static_cast<uint8_t>(ckB + ckA);
+        gnss::ublox::stepFletcher(byte, ckA, ckB);
     }
     navSat[navSat.size() - 2U] = ckA;
     navSat.back() = ckB;
     verifyN5RawFrame(gnss::OutputMsg::kNavSat, navSat);
+    verifyOversizeNavSat();
     const auto caps132 = s_context->data.gnssCaps.read();
     CHECK((caps132.constMask & settings::const_bit::kSbas) != 0U);
     rtos::Executor executor{};

@@ -294,30 +294,50 @@ void testLatestCacheAndQueryCaps() noexcept
     constexpr uint8_t kBaseInfo = static_cast<uint8_t>(gnss::OutputMsg::kBaseInfo);
     constexpr uint8_t kNavSat = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
     static_assert(kBaseInfo == 7U && kNavSat == 8U);
-    struct RawSlot {
-        uint8_t type;
-        uint16_t cap;
-    };
-    constexpr std::array kRawSlots{RawSlot{kBaseInfo, 256U}, RawSlot{kNavSat, 3076U}};
-    static constexpr std::array<uint8_t, 3077U> kOversized{};
-    std::array<uint8_t, 3076U> raw{};
-    std::array<uint8_t, 3076U> readback{};
-    for (const auto [type, cap] : kRawSlots) {
-        raw.fill(type);
-        const auto frame = std::span{raw}.first(cap);
-        CHECK(cache.update(type, frame));
-        CHECK(!cache.update(type, std::span{kOversized}.first(cap + 1U)));
-        const auto shortQuery = cache.query(type, std::span{readback}.first(cap - 1U));
-        CHECK(!shortQuery.ok && shortQuery.oversize && shortQuery.len == 0U);
-        const auto result = cache.query(type, readback);
-        CHECK(result.ok && !result.oversize && result.len == cap);
-        CHECK(std::ranges::equal(frame, std::span{readback}.first(result.len)));
+    static_assert(app::data::kGnssLatestTotalBytes == 1792U);
+    std::array<uint8_t, 256U> base{};
+    base.fill('B');
+    CHECK(cache.update(kBaseInfo, base));
+    CHECK(!cache.update(kBaseInfo, gga));
+    CHECK(cache.query(kBaseInfo, std::span{queryBuf}.first(255U)).oversize);
 
-        const auto stats = cache.snapshot()[type];
-        CHECK(stats.cap == cap && stats.len == cap && stats.updates == 1U);
-        CHECK(stats.oversizeDrops == 1U && stats.queryOversize == 1U);
-        CHECK(cache.maxLengths()[type] == cap);
-    }
+    constexpr uint8_t kSatsInfo = static_cast<uint8_t>(gnss::OutputMsg::kSatsInfo);
+    constexpr std::array<uint8_t, 2U> kAscii{'#', 'S'};
+    constexpr std::array<uint8_t, 2U> kUbx{0xB5U, 0x62U};
+    CHECK(cache.update(kSatsInfo, kAscii));
+    CHECK(cache.update(kNavSat, kUbx));
+    CHECK(cache.query(kNavSat, queryBuf).len == kUbx.size() &&
+          std::ranges::equal(std::span{queryBuf}.first(kUbx.size()), kUbx));
+    CHECK(!cache.query(kSatsInfo, queryBuf).ok);
+    CHECK(cache.update(kSatsInfo, kAscii));
+    CHECK(cache.query(kSatsInfo, queryBuf).len == kAscii.size() &&
+          std::ranges::equal(std::span{queryBuf}.first(kAscii.size()), kAscii));
+    CHECK(!cache.query(kNavSat, queryBuf).ok);
+
+    std::array<uint8_t, 3073U> navSat{};
+    CHECK(!cache.update(kNavSat, navSat));
+    CHECK(cache.query(kSatsInfo, queryBuf).ok);
+    CHECK(cache.update(kNavSat, std::span{navSat}.first(3072U)));
+    CHECK(!cache.query(kSatsInfo, queryBuf).ok);
+    std::array<uint8_t, 3072U> readback{};
+    readback.fill(0xFFU);
+    const auto result = cache.query(kNavSat, readback);
+    CHECK(!result.ok && result.oversize && result.len == 0U);
+    CHECK(std::ranges::all_of(readback, [](uint8_t byte) { return byte == 0xFFU; }));
+    CHECK(cache.query(kBaseInfo, queryBuf).ok && queryBuf == base);
+    const auto stats = cache.snapshot();
+    CHECK(stats[kBaseInfo].len == 256U && stats[kBaseInfo].oversizeDrops == 1U);
+    CHECK(stats[kNavSat].cap == 3072U && stats[kNavSat].len == 3072U &&
+          stats[kNavSat].updates == 2U);
+    CHECK(stats[kNavSat].oversizeDrops == 1U && stats[kNavSat].queryOversize == 1U);
+    CHECK(stats[kSatsInfo].len == 0U && cache.maxLengths()[kNavSat] == 3072U);
+    cache.invalidateSharedFrames();
+    CHECK(!cache.query(kSatsInfo, queryBuf).ok && !cache.query(kNavSat, queryBuf).oversize);
+    CHECK(cache.snapshot()[kNavSat].len == 0U && cache.snapshot()[kNavSat].updates == 2U);
+    CHECK(cache.query(kBaseInfo, queryBuf).ok);
+    CHECK(core::services::GnssService::typeIndexOf(0x05U) == kSatsInfo);
+    CHECK(!core::services::GnssService::typeIndexOf(gnss::kNavSatId));
+    CHECK(!core::services::GnssService::typeIndexOf(gnss::kBaseInfoId));
 }
 
 void testSubscriptionAndAppRing() noexcept
