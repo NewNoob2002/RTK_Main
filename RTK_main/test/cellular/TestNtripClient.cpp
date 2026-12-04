@@ -179,26 +179,77 @@ void testSourcetableSplitAndEndMarker()
     TEST_ASSERT_EQUAL(cellular::NtripState::kIdle, client.state());
 }
 
+/** @brief 校验 0/1/15/16/32/33/40 条、过长跳过、顺序及 0x11 的每个字节。 */
 void testSourcetableLimitsAndOverlongName()
 {
+    constexpr std::array<size_t, 7U> sizes{0U, 1U, 15U, 16U, 32U, 33U, 40U};
+    constexpr std::string_view fullName = "ABCDEFGHIJKLMNOP";
     cellular::NtripClient client;
-    client.connect(true, false, 0U);
-    client.opened(0U);
-    std::string chunk = "SOURCETABLE 200 OK\r\n";
-    for (size_t i = 0U; i < 20U; ++i) {
-        chunk += "STR;";
-        if (i == 0U) {
-            chunk += "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        } else {
-            chunk += "M" + std::to_string(i);
+    for (const size_t size : sizes) {
+        client.connect(true, false, 0U);
+        client.opened(0U);
+        TEST_ASSERT_TRUE(client.receive(bytesOf("SOURCETABLE 200 OK\r\n"), 1U).empty());
+        std::vector<std::string> expected;
+        uint32_t skipped = 0U;
+        for (size_t i = 0U; i < size; ++i) {
+            std::string name = i == 0U ? std::string{fullName} : "M" + std::to_string(i);
+            if (i == 1U) {
+                name = fullName.substr(0U, 15U);
+            } else if (size == 40U && (i == 2U || i == 39U)) {
+                name = "ABCDEFGHIJKLMNOPQ";
+                ++skipped;
+            } else if (size == 40U && i == 3U) {
+                name = std::string(80U, 'X'); // 挂载点末尾已超出行前缀。
+                ++skipped;
+            }
+            if (name.size() <= 16U && expected.size() < 32U) {
+                expected.push_back(name);
+            }
+            const auto line = "STR;" + name + ";metadata that exceeds the parser line buffer\r\n";
+            TEST_ASSERT_TRUE(client.receive(bytesOf(line), 2U).empty());
         }
-        chunk += ";RTCM 3\r\n";
+        TEST_ASSERT_TRUE(client.receive(bytesOf("ENDSOURCETABLE\r\n"), 3U).empty());
+        TEST_ASSERT_TRUE(client.tableDone());
+        TEST_ASSERT_EQUAL_UINT32(size, client.tableMountCount());
+        TEST_ASSERT_EQUAL_UINT32(skipped, client.tableSkippedLong());
+        TEST_ASSERT_EQUAL_UINT32(expected.size(), client.mounts().size());
+
+        std::array<uint8_t, 516U> out{};
+        out.fill(0xFFU);
+        const auto len = cellular::encodeNtripMounts(client.mounts(), out);
+        TEST_ASSERT_EQUAL_UINT32(4U + 16U * expected.size(), len);
+        const std::array<uint8_t, 4U> prefix{1U, static_cast<uint8_t>(expected.size()), 0U, 0U};
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(prefix.data(), out.data(), prefix.size());
+        for (size_t i = 0U; i < expected.size(); ++i) {
+            expected[i].resize(16U, '\0');
+            TEST_ASSERT_EQUAL_MEMORY(expected[i].data(), out.data() + 4U + i * 16U, 16U);
+        }
     }
-    chunk += "ENDSOURCETABLE\r\n";
-    static_cast<void>(client.receive(bytesOf(chunk), 1U));
-    TEST_ASSERT_EQUAL_UINT8(cellular::kNtripMountCount, client.mountCache().count);
-    TEST_ASSERT_EQUAL_STRING("ABCDEFGHIJKLMNO", client.mountCache().names[0U].data());
-    TEST_ASSERT_EQUAL_UINT8('\0', client.mountCache().names[0U][15U]);
+    const auto &name = client.mounts().front();
+    const auto request = requestText(
+        {.host = "caster.example", .mount = std::string_view{name.data(), name.size()}});
+    TEST_ASSERT_TRUE(request.starts_with("GET /ABCDEFGHIJKLMNOP HTTP/1.1\r\n"));
+
+    // 含空白或不可见字符的条目不入缓存、不计入过长跳过，单独计入非法跳过。
+    client.connect(true, false, 4U);
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedLong());
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedInvalid());
+    client.opened(4U);
+    TEST_ASSERT_TRUE(
+        client
+            .receive(bytesOf("SOURCETABLE 200 OK\r\nSTR;AB CD;x\r\nSTR;BAD\x7f;x\r\n"
+                             "STR;ABCDEFGHIJKLMNOPQ;x\r\nSTR;GOOD1;x\r\nENDSOURCETABLE\r\n"),
+                     5U)
+            .empty());
+    TEST_ASSERT_TRUE(client.tableDone());
+    TEST_ASSERT_EQUAL_UINT32(4U, client.tableMountCount());
+    TEST_ASSERT_EQUAL_UINT32(1U, client.tableSkippedLong());
+    TEST_ASSERT_EQUAL_UINT32(2U, client.tableSkippedInvalid());
+    TEST_ASSERT_EQUAL_UINT32(1U, client.mounts().size());
+    TEST_ASSERT_EQUAL_STRING("GOOD1", client.mounts().front().data());
+    client.connect(true, false, 6U);
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedLong());
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedInvalid());
 }
 
 void testTableReplacementPublishesOnlyOnEnd()

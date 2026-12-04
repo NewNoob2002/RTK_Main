@@ -12,7 +12,6 @@ namespace {
 constexpr std::string_view kBase64Chars =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 constexpr size_t kPortTextBytes = 6U;
-constexpr size_t kMaxMountName = kNtripMountBytes - 1U;
 
 /**
  * @brief 判断文本能否直接写入 HTTP 请求（可见 ASCII，无空白）
@@ -167,6 +166,8 @@ void NtripClient::connect(bool table, bool changed, uint32_t nowMs) noexcept
     table_ = table;
     tableDone_ = false;
     tableMountCount_ = 0U;
+    tableSkippedLong_ = 0U;
+    tableSkippedInvalid_ = 0U;
     lastDataMs_ = nowMs;
     if (!table && !retry()) {
         fail(NtripError::kAuth);
@@ -266,12 +267,20 @@ void NtripClient::tableLine(std::string_view line, bool overflow) noexcept
         return;
     }
     line.remove_prefix(4U);
-    const size_t len = std::min({line.find(';'), line.size(), kMaxMountName});
-    line.remove_suffix(line.size() - len);
+    line = line.substr(0U, line.find(';'));
     if (line.empty()) {
         return;
     }
     ++tableMountCount_;
+    if (line.size() > kNtripMountBytes) {
+        ++tableSkippedLong_;
+        return;
+    }
+    if (!visible(line)) {
+        // 含空白或控制字符的挂载点名无法安全拼入 HTTP 请求行，跳过并单独计数。
+        ++tableSkippedInvalid_;
+        return;
+    }
     if (mounts_.count < kNtripMountCount) {
         auto &dst = mounts_.names[mounts_.count++];
         dst.fill('\0');

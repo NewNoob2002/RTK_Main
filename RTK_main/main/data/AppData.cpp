@@ -19,7 +19,6 @@ void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
     mqttPatch.bindLock(lock);
     mqttStatus.bindLock(lock);
     mqttWarning.bindLock(lock);
-    ntripMounts.bindLock(lock);
 }
 
 void DataCenter::init() noexcept

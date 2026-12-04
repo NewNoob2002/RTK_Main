@@ -176,28 +176,18 @@ void testPhoneStatusMapping()
     TEST_ASSERT_EQUAL_UINT8(0U, cellular::ntripPhoneStatus(cellular::NtripState::kError));
 }
 
-void testMountSerializationCapsAt15()
+/** @brief 检查容量上限和不足一字节时的原样返回。 */
+void testMountSerializationCapsAt32()
 {
-    cellular::NtripMounts mounts{};
-    for (size_t i = 0U; i < cellular::kNtripMountCount; ++i) {
-        std::memcpy(mounts.names[i].data(), "M", 1U);
-        mounts.names[i][1U] = static_cast<char>('0' + (i % 10U));
-    }
-    mounts.count = cellular::kNtripMountCount;
-    std::array<uint8_t, 256U> out{};
+    std::array<cellular::NtripMountName, 33U> mounts{};
+    std::array<uint8_t, 516U> out{};
     const size_t len = cellular::encodeNtripMounts(mounts, out);
-    TEST_ASSERT_EQUAL_UINT32(4U + (cellular::kNtripMountCount * 16U), static_cast<uint32_t>(len));
-    TEST_ASSERT_EQUAL_UINT8(1U, out[0U]);
-    TEST_ASSERT_EQUAL_UINT8(15U, out[1U]);
-    TEST_ASSERT_EQUAL_STRING("M0", reinterpret_cast<char *>(out.data() + 4U));
+    TEST_ASSERT_EQUAL_UINT32(516U, len);
+    TEST_ASSERT_EQUAL_UINT8(32U, out[1U]);
 
-    mounts.count = 20U; // 非法大值按 15 截断
-    const size_t clamped = cellular::encodeNtripMounts(mounts, out);
-    TEST_ASSERT_EQUAL_UINT8(15U, out[1U]);
-    TEST_ASSERT_EQUAL_UINT32(static_cast<uint32_t>(len), static_cast<uint32_t>(clamped));
-
-    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(cellular::encodeNtripMounts(
-                                     mounts, std::span<uint8_t>{out}.first(20U))));
+    out.fill(0xFFU);
+    TEST_ASSERT_EQUAL_UINT32(0U, cellular::encodeNtripMounts(mounts, std::span{out}.first(515U)));
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, out[0U]);
 }
 
 void testIpv4TextValidation()
@@ -228,7 +218,7 @@ int main()
     RUN_TEST(testEncodeQueryRoundTripAndStatus);
     RUN_TEST(testEncodeIpHostUsesBothFields);
     RUN_TEST(testPhoneStatusMapping);
-    RUN_TEST(testMountSerializationCapsAt15);
+    RUN_TEST(testMountSerializationCapsAt32);
     RUN_TEST(testIpv4TextValidation);
     return UNITY_END();
 }

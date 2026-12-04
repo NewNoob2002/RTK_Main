@@ -237,8 +237,12 @@ static_assert(SPP_SERVER_BOOT_REPLY_CAPACITY * kPercentScale >=
 static_assert(proto::kMaxFrame >= data::BaseRtcmRing::kMaxFrameBytes);
 #endif
 
+static_assert(cellular::kNtripMountReplyPrefix +
+                  (cellular::kNtripMountCount * cellular::kNtripMountBytes) <=
+              proto::kMaxPayload);
+
 /**
- * @brief 预留完整 0x0A 应答的 SPP credit。
+ * @brief 预留 Nav 长应答的 SPP credit。
  * @param handle: SPP 会话句柄。
  * @param[out] credit: 成功时填入复用的 SPP 凭证。
  * @retval 预留结果，无空间时由 LinkService 保留原请求。
@@ -456,10 +460,25 @@ size_t BtLinkModule::pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
     if (self.context_->net.tablePending(self.table_ticket_)) {
         return 0U;
     }
-    const auto result = self.context_->data.ntripMounts.read();
+    struct Payload {
+        std::span<uint8_t> out;
+        size_t length;
+    } payload{out, 0U};
+    // 取舍：在自旋锁内直接按定宽编码至多 516 B 字节拷贝（微秒级，无阻塞/无堆分配），
+    // 以换取不在 kLink 小栈上再放 513 B 的 NtripMounts 副本。
+    // 容量不足（如无 nav.reserve 构型下 out 仅 256 B）时 encodeNtripMounts 返回 0，
+    // 由下方回退为 4 B 空表 [1, 0, 0, 0] 并完成延迟应答，避免永久挂起。
+    const auto result = self.context_->net.readTable(
+        self.table_ticket_, rtos::spinLockOps(self.context_->data.mux), &payload,
+        [](void *context, const cellular::NtripMounts &mounts) noexcept {
+            auto &dst = *static_cast<Payload *>(context); // 回调上下文始终指向本次的 Payload。
+            dst.length =
+                cellular::encodeNtripMounts(std::span{mounts.names}.first(mounts.count), dst.out);
+        });
     cancelNtripMounts(ctx);
-    return cellular::encodeNtripMounts(
-        result.ticket == self.table_ticket_ ? result.mounts : cellular::NtripMounts{}, out);
+    return result == cellular::NtripError::kNone && payload.length != 0U
+               ? payload.length
+               : cellular::encodeNtripMounts({}, out);
 }
 
 /** @brief 释放一次延迟应答引用，另有等待者时仍共用同一结果。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */

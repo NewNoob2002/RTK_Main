@@ -306,7 +306,6 @@ void resetHarness()
     s_ctx.data.netConfig.write({});
     s_ctx.data.netStatus.write({});
     s_ctx.data.ntripConfig.write({});
-    s_ctx.data.ntripMounts.write({});
     app::SystemStatus sys{};
     std::snprintf(sys.sn.data(), sys.sn.size(), "%s", "B5F2");
     std::snprintf(sys.deviceName.data(), sys.deviceName.size(), "%s", "P2-B5F2");
@@ -2802,13 +2801,39 @@ void testCellularStatusAndTable()
     fetch(R"({"t":"cmd","id":72,"name":"ntrip.table"})");
     assert(saw(R"("id":72,"ok":false,"err":"busy")") && s_runtime.tableSeq.load() == 1U);
 
-    app::NtripTableResult result{.ticket = 1U};
-    result.mounts.count = 1U;
-    std::memcpy(result.mounts.names[0].data(), "Office", sizeof("Office"));
-    s_ctx.data.ntripMounts.write(result);
+    s_runtime.ntrip.connect(true, false, s_nowMs);
+    s_runtime.ntrip.opened(s_nowMs);
+    const auto feed = [](std::string_view line) {
+        const auto *bytes = reinterpret_cast<const uint8_t *>(line.data());
+        assert(s_runtime.ntrip.receive({bytes, line.size()}, s_nowMs).empty());
+    };
+    feed("SOURCETABLE 200 OK\r\n");
+    std::string expected = R"("id":71,"ok":true,"mounts":[)";
+    for (unsigned i = 10U; i < 42U; ++i) {
+        const std::string fullName = "CDEFGHIJKLMNOP" + std::to_string(i);
+        feed("STR;" + fullName + ";metadata\r\n");
+        expected += (i == 10U ? "\"" : ",\"") + fullName + "\"";
+    }
+    expected += ']';
+    feed("ENDSOURCETABLE\r\n");
+    assert(s_runtime.ntrip.tableDone());
+    s_runtime.tableResultTicket = 1U;
     s_runtime.tableSeq.store(2U);
     round();
-    assert(saw(R"("id":71,"ok":true,"mounts":["Office"])"));
+    assert(saw(expected));
+
+    cellular::NtripMounts escapedNames{.count = 32U};
+    for (auto &name : escapedNames.names) {
+        name.fill('\\');
+    }
+    std::array<char, web::kMaxFrameBytes> encoded{};
+    const auto packedSize = app::web_cfg::buildMountsAckFrame(72U, escapedNames, encoded);
+    std::string packed = R"({"t":"ack","id":72,"ok":true,"mounts_b64":")";
+    for (size_t i = 0U; i < 170U; ++i) {
+        packed += "XFxc";
+    }
+    packed += R"(XFw="})";
+    assert(std::string_view(encoded.data(), packedSize) == packed);
 
     link.csq = 99U;
     s_ctx.data.netStatus.write(link);

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string_view>
 
+#include "NavGsvReply.hpp"
 #include "PhoneCompatService.hpp"
 #include "core/LinkService.hpp"
 #include "core/services/DeviceService.hpp"
@@ -461,14 +462,17 @@ public:
         }
         ++reservedCount;
         credit.serial = ++nextSerial;
+        credit.capacity = proto::kShortFrame;
         return fw::Status::kOk;
     }
-    /** @brief 提交并记录报文。 @param bytes: 应答。 @retval kOk。 */
-    fw::Status commitReply(const core::ReplyCredit &,
+    /** @brief 提交并记录报文。 @param credit: 预留额度。 @param bytes: 应答。 @retval kOk。 */
+    fw::Status commitReply(const core::ReplyCredit &credit,
                            std::span<const uint8_t> bytes) noexcept override
     {
         TEST_ASSERT_TRUE(reservedCount > 0U);
+        TEST_ASSERT_TRUE(credit.capacity >= bytes.size());
         --reservedCount;
+        ++commits;
         len = bytes.size();
         std::copy(bytes.begin(), bytes.end(), frame.begin());
         return fw::Status::kOk;
@@ -485,8 +489,167 @@ public:
     size_t len = 0U;
     unsigned reservedCount = 0U;
     unsigned cancelCount = 0U;
+    unsigned commits = 0U;
     uint32_t nextSerial = 0U;
 };
+
+/** @brief 0x11 同步和延迟均使用长额度，连发后普通短应答不受工作区影响。 */
+void testMountpointsReuseLongReply()
+{
+    struct Source {
+        std::array<uint8_t, 516U> payload{1U, 32U, 0U, 0U};
+        bool deferred = false;
+        bool ready = false;
+        unsigned cancels = 0U;
+    } source;
+    for (size_t i = 4U; i < source.payload.size(); ++i) {
+        source.payload[i] = static_cast<uint8_t>('A' + i % 26U);
+    }
+    core::services::PhoneCompatService phone{
+        .ops = {
+            .ctx = &source,
+            .readNtripMounts = [](void *ctx, std::span<uint8_t> out) noexcept -> size_t {
+                const auto &state = *static_cast<const Source *>(ctx);
+                if (state.deferred) {
+                    return 0U;
+                }
+                TEST_ASSERT_TRUE(out.size() >= state.payload.size());
+                std::copy(state.payload.begin(), state.payload.end(), out.begin());
+                return state.payload.size();
+            },
+            .pollNtripMounts = [](void *ctx, std::span<uint8_t> out) noexcept -> size_t {
+                const auto &state = *static_cast<const Source *>(ctx);
+                if (!state.ready) {
+                    return 0U;
+                }
+                TEST_ASSERT_TRUE(out.size() >= state.payload.size());
+                std::copy(state.payload.begin(), state.payload.end(), out.begin());
+                return state.payload.size();
+            },
+            .cancelNtripMounts = [](void *ctx) noexcept { ++static_cast<Source *>(ctx)->cancels; },
+        }};
+    core::CommandRouter router{};
+    const std::array tables{phone.table()};
+    TEST_ASSERT_TRUE(fw::isOk(router.init(tables)));
+    core::LinkManager manager{};
+    manager.init(core::Policy::kConcurrent, {});
+    core::DeviceInfo info{};
+    core::AlarmSource alarmSource{};
+    core::services::AlarmService alarm(alarmSource, manager, info);
+    static ReplyTransport transport{};
+    std::array<uint8_t, proto::kMaxFrame> scratch{};
+    core::navGsvReply() = {scratch,
+                           [](core::SessionHandle handle, core::ReplyCredit &credit) noexcept {
+                               const auto status = transport.reserveReply(handle, credit);
+                               credit.capacity = proto::kMaxFrame;
+                               return status;
+                           }};
+    core::LinkService link(transport, manager, router, alarm);
+    constexpr core::SessionHandle kHandle = 1U;
+    link.onOpen(kHandle, {{1U, 2U, 3U, 4U, 5U, 6U}}, 0U);
+    const auto send = [&](uint16_t id, uint32_t now) {
+        std::array<uint8_t, proto::kShortFrame> wire{};
+        size_t len = 0U;
+        TEST_ASSERT_TRUE(fw::isOk(proto::buildFrame(wire, id, kNav, kQuery, {}, len)));
+        TEST_ASSERT_EQUAL_UINT(len, link.onData(kHandle, std::span{wire}.first(len), now));
+    };
+
+    send(kMountpoints, 1U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    checkReply(std::span{transport.frame}.first(transport.len), kMountpoints, kQueryRes,
+               source.payload);
+    source.deferred = true;
+    send(kMountpoints, 2U);
+    send(kMountpoints, 3U);
+    link.pollDeferred(4U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    source.ready = true;
+    link.pollDeferred(5U);
+    TEST_ASSERT_EQUAL_UINT(3U, transport.commits);
+    checkReply(std::span{transport.frame}.first(transport.len), kMountpoints, kQueryRes,
+               source.payload);
+
+    send(kReserved13, 6U);
+    TEST_ASSERT_EQUAL_UINT(4U, transport.commits);
+    checkReply(std::span{transport.frame}.first(transport.len), kReserved13, kQueryRes,
+               std::array<uint8_t, kReserved13Len>{});
+    send(kMountpoints, 7U);
+    link.onClose(kHandle);
+    TEST_ASSERT_EQUAL_UINT(1U, source.cancels);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    core::navGsvReply() = {};
+}
+
+/** @brief 未装配 nav.reserve 且应答超过短缓冲容量时，0x11 回 4 B 空表并结束延迟应答。 */
+void testMountpointsFallbackWithoutNavReserve()
+{
+    struct Source {
+        bool deferred = true;
+        bool ready = false;
+    } source;
+    core::services::PhoneCompatService phone{
+        .ops = {
+            .ctx = &source,
+            .readNtripMounts = [](void *ctx, std::span<uint8_t> out) noexcept -> size_t {
+                const auto &state = *static_cast<const Source *>(ctx);
+                if (state.deferred) {
+                    return 0U;
+                }
+                TEST_ASSERT_TRUE(out.size() < 516U);
+                return 516U; // 模拟超出短帧容量。
+            },
+            .pollNtripMounts = [](void *ctx, std::span<uint8_t> out) noexcept -> size_t {
+                const auto &state = *static_cast<const Source *>(ctx);
+                if (!state.ready) {
+                    return 0U;
+                }
+                TEST_ASSERT_TRUE(out.size() < 516U);
+                return 516U; // 容量不足时由服务回退 4 B 空表，不得挂起。
+            },
+        }};
+    core::CommandRouter router{};
+    const std::array tables{phone.table()};
+    TEST_ASSERT_TRUE(fw::isOk(router.init(tables)));
+    core::LinkManager manager{};
+    manager.init(core::Policy::kConcurrent, {});
+    core::DeviceInfo info{};
+    core::AlarmSource alarmSource{};
+    core::services::AlarmService alarm(alarmSource, manager, info);
+    ReplyTransport transport{};
+    core::navGsvReply() = {};
+    core::LinkService link(transport, manager, router, alarm);
+    constexpr core::SessionHandle kHandle = 1U;
+    link.onOpen(kHandle, {{1U, 2U, 3U, 4U, 5U, 6U}}, 0U);
+    const auto send = [&](uint16_t id, uint32_t now) {
+        std::array<uint8_t, proto::kShortFrame> wire{};
+        size_t len = 0U;
+        TEST_ASSERT_TRUE(fw::isOk(proto::buildFrame(wire, id, kNav, kQuery, {}, len)));
+        TEST_ASSERT_EQUAL_UINT(len, link.onData(kHandle, std::span{wire}.first(len), now));
+    };
+    constexpr std::array<uint8_t, 4U> kEmptyTable{1U, 0U, 0U, 0U};
+
+    // 延迟路径：就绪后超容回 4 B 空表并清除延迟条目。
+    send(kMountpoints, 1U);
+    link.pollDeferred(2U);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.commits);
+    source.ready = true;
+    link.pollDeferred(3U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    checkReply(std::span{transport.frame}.first(transport.len), kMountpoints, kQueryRes,
+               kEmptyTable);
+    link.pollDeferred(4U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+
+    // 同步路径：直接超容也回 4 B 空表。
+    source.deferred = false;
+    send(kMountpoints, 5U);
+    TEST_ASSERT_EQUAL_UINT(2U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    checkReply(std::span{transport.frame}.first(transport.len), kMountpoints, kQueryRes,
+               kEmptyTable);
+}
 
 /** @brief 验证通用延迟应答（0x33 PPP 与 0x06 卫星配置）正常回包及断开释放 credit。 */
 void testDeferredRepliesAndDisconnectCancel()
@@ -702,6 +865,8 @@ int main()
     RUN_TEST(testSharedMessagesBothApps);
     RUN_TEST(testNavOnlyMessagesBothApps);
     RUN_TEST(testMountpointsWaitForResult);
+    RUN_TEST(testMountpointsReuseLongReply);
+    RUN_TEST(testMountpointsFallbackWithoutNavReserve);
     RUN_TEST(testDualAppMessagesAndPppGate);
     RUN_TEST(testDeferredRepliesAndDisconnectCancel);
     RUN_TEST(testWifiControl);

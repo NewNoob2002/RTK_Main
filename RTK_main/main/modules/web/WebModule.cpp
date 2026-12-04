@@ -797,16 +797,20 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
         return;
     }
 
-    const auto result = ctx().data.ntripMounts.read();
-    if (result.ticket != request.ticket || result.error != cellular::NtripError::kNone) {
-        const auto error =
-            result.ticket == request.ticket && result.error == cellular::NtripError::kTimeout
-                ? web::ErrorCode::kTimeout
-                : web::ErrorCode::kFailed;
-        sendAck(*client, request.reqId, error);
+    rt_->scratchMounts = {};
+    const auto result =
+        ctx().net.readTable(request.ticket, rtos::spinLockOps(ctx().data.mux), &rt_->scratchMounts,
+                            [](void *context, const cellular::NtripMounts &cache) noexcept {
+                                *static_cast<cellular::NtripMounts *>(context) =
+                                    cache; // 上下文指向 Wi-Fi 运行态快照，避免占 kLink 栈。
+                            });
+    if (result != cellular::NtripError::kNone) {
+        sendAck(*client, request.reqId,
+                result == cellular::NtripError::kTimeout ? web::ErrorCode::kTimeout
+                                                         : web::ErrorCode::kFailed);
     } else {
         auto &out = rt_->klinkEncodeFrame->data;
-        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, result.mounts, out);
+        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, rt_->scratchMounts, out);
         if (len == 0U) {
             sendAck(*client, request.reqId, web::ErrorCode::kFailed);
         } else if (!enqueueTx(client->fd, client->gen, std::span<const char>{out}.first(len))) {

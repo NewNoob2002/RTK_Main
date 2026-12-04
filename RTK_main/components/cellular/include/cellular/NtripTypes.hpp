@@ -18,8 +18,9 @@ inline constexpr size_t kNtripNameBytes = 32U;
 inline constexpr size_t kNtripPhoneBytes = 112U;
 /** 手机 0x12 域名/用户名/密码/挂载点字段宽度。 */
 inline constexpr size_t kNtripPhoneFieldBytes = 16U;
-/** 挂载点缓存条数与单条最大字符数（含结尾 0）。 */
-inline constexpr size_t kNtripMountCount = 15U;
+/** 源表缓存保留的最大条数。 */
+inline constexpr size_t kNtripMountCount = 32U;
+/** 单条缓存和 0x11 字段均为 16 B。短名补 0，满 16 字符时没有结尾 0。 */
 inline constexpr size_t kNtripMountBytes = 16U;
 /** 手机 0x11 应答固定前缀长度（[0]=1 [1]=n 后两字节保留）。 */
 inline constexpr size_t kNtripMountReplyPrefix = 4U;
@@ -75,9 +76,11 @@ enum class NtripError : uint8_t {
     kResponse,
 };
 
-/** 挂载点缓存（15 × 16 B）。 */
+using NtripMountName = std::array<char, kNtripMountBytes>;
+
+/** 挂载点缓存（32 × 16 B），字段内容按宽度读取。 */
 struct NtripMounts final {
-    std::array<std::array<char, kNtripMountBytes>, kNtripMountCount> names{};
+    std::array<NtripMountName, kNtripMountCount> names{};
     uint8_t count = 0U;
 };
 
@@ -146,11 +149,12 @@ void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
 
 /**
  * @brief 把挂载点缓存编码为 0x11 应答（[0]=1 [1]=n，[4] 起 n×16 B）
- * @param mounts: 缓存
+ * @param mounts: 缓存中的有效定宽字段，至多编码前 32 条
  * @param[out] out: 输出缓冲（至少 4+n×16）
  * @retval 写入字节数；缓冲不足返回 0
  * @note 纯函数，线程/ISR 安全。
  */
-[[nodiscard]] size_t encodeNtripMounts(const NtripMounts &mounts, std::span<uint8_t> out) noexcept;
+[[nodiscard]] size_t encodeNtripMounts(std::span<const NtripMountName> mounts,
+                                       std::span<uint8_t> out) noexcept;
 
 } // namespace cellular

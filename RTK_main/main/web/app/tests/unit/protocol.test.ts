@@ -73,12 +73,41 @@ describe("protocol decoder", () => {
             .toEqual({ t: "ack", id: 1, ok: true, catalog: undefined });
     });
 
+    it("decodes a full source table whose escaped array would exceed the frame budget", () => {
+        const mounts = Array<string>(32).fill("\\".repeat(16));
+        const packed = btoa(mounts.join(""));
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: packed })).toMatchObject({
+            frame: { mounts }, truncated: 0,
+        });
+        const single = btoa("Office" + "\0".repeat(10));
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: single })).toMatchObject({
+            frame: { mounts: ["Office"] }, truncated: 0,
+        });
+        const allEmpty = btoa("\0".repeat(32 * 16));
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: allEmpty })).toMatchObject({
+            frame: { mounts: [] }, truncated: 0,
+        });
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: btoa("short") })).toMatchObject({
+            frame: { t: "ack", id: 1, ok: true },
+        });
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: "!!!!" }).frame).toEqual({
+            t: "ack", id: 1, ok: true,
+        });
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: "AA=A" }).frame).toEqual({
+            t: "ack", id: 1, ok: true,
+        });
+    });
+
     it("bounds whitelist and mount arrays and ignores the superseded draft satellite frame", () => {
         const whitelist = decode({ t: "status", bt: { whitelist: ["a", "b", "c", "d", "e"] } });
         expect(whitelist).toMatchObject({ frame: { groups: { bt: { whitelist: ["a", "b", "c", "d"] } } }, truncated: 1 });
-        const table = decode({ t: "ack", id: 1, ok: true, mounts: Array<string>(16).fill("m") });
-        expect(table.truncated).toBe(1);
-        expect(table.frame?.t === "ack" && table.frame.mounts).toHaveLength(15);
+        const mounts = Array.from({ length: 32 }, (_, i) => "M" + String(i).padStart(15, "0"));
+        expect(decode({ t: "ack", id: 1, ok: true, mounts })).toMatchObject({
+            frame: { mounts }, truncated: 0,
+        });
+        expect(decode({ t: "ack", id: 1, ok: true, mounts: [...mounts, "EXTRA"] })).toMatchObject({
+            frame: { mounts }, truncated: 1,
+        });
         expect(decode({ t: "ack", id: 1, ok: true, mounts: [] }).frame).toMatchObject({ mounts: [] });
         const sat = decode({ t: "sat", seq: 1, page: 0, pages: 1,
             rows: Array<readonly number[]>(33).fill([0, 1, 2, 3, 4, 1]) });

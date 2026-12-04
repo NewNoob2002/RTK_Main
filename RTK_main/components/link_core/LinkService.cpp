@@ -7,6 +7,7 @@
 #include "core/TraceCodes.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -90,11 +91,22 @@ void LinkService::pollDeferred(uint32_t nowMs) noexcept
         }
         auto credit = entry.credit;
         const bool reacquire = entry.hook.releaseCreditWhileWaiting && transport_.supportsCredit();
-        if (reacquire && !fw::isOk(transport_.reserveReply(entry.handle, credit))) {
-            continue;
+        auto &nav = navGsvReply();
+        const bool navLong = entry.msgId == kNavMountpointsId && nav.reserve != nullptr;
+        if (reacquire) {
+            const auto status = navLong ? nav.reserve(entry.handle, credit)
+                                        : transport_.reserveReply(entry.handle, credit);
+            if (!fw::isOk(status)) {
+                continue;
+            }
         }
         reply_.clear();
-        if (!entry.hook.poll(entry.hook.ctx, nowMs, reply_)) {
+        assert(!nav.active);
+        nav.active = navLong;
+        nav.length = 0U;
+        const bool ready = entry.hook.poll(entry.hook.ctx, nowMs, reply_);
+        nav.active = false;
+        if (!ready) {
             if (reacquire) {
                 transport_.cancelReply(credit);
             }
@@ -104,11 +116,12 @@ void LinkService::pollDeferred(uint32_t nowMs) noexcept
         const uint16_t msgId = entry.msgId;
         const bool hasCredit = entry.hasCredit || reacquire;
         entry = DeferredEntry{};
-        if (reply_.len > 0U) {
+        if (reply_.len > 0U || nav.length != 0U) {
             sendReply(handle, credit, msgId);
         } else if (hasCredit) {
             transport_.cancelReply(credit);
         }
+        nav.length = 0U;
     }
 }
 
@@ -216,10 +229,11 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
     ReplyCredit credit{};
     auto &gsv = navGsvReply();
     const SessionHandle handle = slot.handle;
-    const bool navLong =
-        (slot.frame.msgId == kNavGsvId || (slot.frame.msgId == 0x61U && gsv.fence)) &&
-        slot.frame.type == proto::msg_type::kQuery &&
-        appKindFromSender(slot.frame.sender) == AppKind::kNav && gsv.reserve != nullptr;
+    const bool navLong = (slot.frame.msgId == kNavGsvId || slot.frame.msgId == kNavMountpointsId ||
+                          (slot.frame.msgId == 0x61U && gsv.fence)) &&
+                         slot.frame.type == proto::msg_type::kQuery &&
+                         appKindFromSender(slot.frame.sender) == AppKind::kNav &&
+                         gsv.reserve != nullptr;
     if (transport_.supportsCredit()) {
         const fw::Status status =
             navLong ? gsv.reserve(handle, credit) : transport_.reserveReply(handle, credit);
@@ -249,6 +263,7 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
+    assert(!gsv.active);
     gsv.active = navLong;
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
     gsv.active = false;

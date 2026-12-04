@@ -383,12 +383,13 @@ it("suppresses all side effects after unmount and preserves NTRIP source table l
     expect(ntrip2.el.textContent).toContain("Loading");
 
     // 旧页已卸载不会发任何 announce，新页收到成功回包渲染选点下拉
-    emit({ t: "ack", id: tblReq.id, ok: true, mounts: ["Office", "Field"] });
+    const mounts = Array.from({ length: 32 }, (_, i) => "M" + String(i).padStart(15, "0"));
+    emit({ t: "ack", id: tblReq.id, ok: true, mounts });
     await Promise.resolve();
     await Promise.resolve();
     expect(announcements).toHaveLength(0);
-    expect(ntrip2.el.textContent).toContain("Office");
-    expect(ntrip2.el.textContent).toContain("Field");
+    const options = Array.from(ntrip2.el.querySelectorAll("option"), (option) => option.value);
+    expect(options.filter((option) => mounts.includes(option))).toEqual(mounts);
 
     // 源表查询中设备返回 err:"timeout" 走错误态而非本地 33 s 超时文案
     fetchBtn2.click();

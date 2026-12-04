@@ -17,6 +17,7 @@
 #include "sdkconfig.h"
 
 #include "app/RadioMode.hpp"
+#include "cellular/NtripTypes.hpp"
 #include "fw/Atomic.hpp"
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
@@ -183,9 +184,10 @@ public:
         bool telemetryDue = false; ///< 本周期遥测尚未尝试；尝试后（含因槽位不足跳过）清除，不补发。
         size_t nextStatusClient = 0U;
         size_t nextTelemetryDelivery = 0U;
-        // 卫星表快照约 512 B、状态快照约 280 B、围栏应答编码器约 1,040 B 及日志暂存 192 B：
+        // 卫星表快照约 512 B、源表快照约 513 B、状态快照约 280 B、围栏应答编码器约 1,040 B 及日志暂存 192 B：
         // 均放在 Wi-Fi 专属运行态而非 kLink 栈上，保障 kLink 余栈安全。
         ::gnss::SatTable teleSats{};
+        cellular::NtripMounts scratchMounts{};
         web_cfg::StatusSnapshot scratchStatus{};
         web::JsonWriter fenceWriter{};
         std::array<fence::LogEntry, 16> fenceLogEntries{};

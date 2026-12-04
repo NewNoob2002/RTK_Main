@@ -728,23 +728,77 @@ size_t buildAckFrame(uint16_t id, web::ErrorCode error, std::span<char> out) noe
     return (ok && writer.endObject()) ? writer.finish(out) : 0U;
 }
 
+/**
+ * @brief 把定宽挂载点字段编码成标准 Base64，供转义后超限的 Web 应答使用。
+ * @param names: 有效字段的只读字节，包含短名称的补零。
+ * @param[out] out: Base64 暂存。
+ * @retval 暂存内容视图，空间不足时为空。
+ * @note 仅 kLink。
+ */
+static std::string_view packMountNames(std::span<const std::byte> names,
+                                       std::span<char> out) noexcept
+{
+    constexpr std::string_view kAlphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    constexpr size_t kGroupInBytes = 3U;
+    constexpr size_t kGroupOutChars = 4U;
+    constexpr unsigned kByteShiftHigh = 16U;
+    constexpr unsigned kByteShiftMid = 8U;
+    constexpr unsigned kShift0 = 18U;
+    constexpr unsigned kShift1 = 12U;
+    constexpr unsigned kShift2 = 6U;
+    constexpr uint32_t kMask = 63U;
+    if (out.size() < ((names.size() + 2U) / kGroupInBytes) * kGroupOutChars) {
+        return {};
+    }
+    size_t used = 0U;
+    while (!names.empty()) {
+        const size_t count = std::min(names.size(), kGroupInBytes);
+        uint32_t value = std::to_integer<uint32_t>(names[0U]) << kByteShiftHigh;
+        if (count > 1U) {
+            value |= std::to_integer<uint32_t>(names[1U]) << kByteShiftMid;
+        }
+        if (count > 2U) {
+            value |= std::to_integer<uint32_t>(names[2U]);
+        }
+        out[used++] = kAlphabet[value >> kShift0];
+        out[used++] = kAlphabet[(value >> kShift1) & kMask];
+        out[used++] = count > 1U ? kAlphabet[(value >> kShift2) & kMask] : '=';
+        out[used++] = count > 2U ? kAlphabet[value & kMask] : '=';
+        names = names.subspan(count);
+    }
+    return {out.data(), used};
+}
+
 size_t buildMountsAckFrame(uint16_t id, const cellular::NtripMounts &mounts,
                            std::span<char> out) noexcept
 {
-    std::array<std::string_view, cellular::kNtripMountCount> names{};
-    size_t count = 0U;
-    for (const auto &entry :
-         std::span{mounts.names}.first(std::min<size_t>(mounts.count, mounts.names.size()))) {
+    const auto entries =
+        std::span{mounts.names}.first(std::min<size_t>(mounts.count, mounts.names.size()));
+    web::JsonWriter writer{};
+    const auto begin = [&] {
+        return writer.beginObject() && writer.writeString("t", "ack") &&
+               writer.writeInt("id", id) && writer.writeBool("ok", true);
+    };
+    bool ok = begin() && writer.beginArray("mounts");
+    for (const auto &entry : entries) {
+        if (!ok) {
+            break;
+        }
         const auto name = boundedView(entry);
         if (!name.empty() && cellular::validNtripText(name, entry.size())) {
-            names[count++] = name;
+            ok = writer.writeString("", name);
         }
     }
-    web::JsonWriter writer{};
-    const bool ok = writer.beginObject() && writer.writeString("t", "ack") &&
-                    writer.writeInt("id", id) && writer.writeBool("ok", true) &&
-                    writer.writeStringArray("mounts", std::span{names}.first(count)) &&
-                    writer.endObject();
+    if (ok && writer.endArray() && writer.endObject()) {
+        return writer.finish(out);
+    }
+
+    // 32 个含大量引号或反斜线的名称可能在 JSON 转义后超过 1024 B。定宽字段转为 Base64 最多 684 B。
+    const auto packed = packMountNames(std::as_bytes(entries), out);
+    writer.clear();
+    ok = !packed.empty() && begin() && writer.writeString("mounts_b64", packed) &&
+         writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 
