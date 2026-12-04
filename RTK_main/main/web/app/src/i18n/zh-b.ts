@@ -70,6 +70,8 @@ export const zhB = {
 
     mqttOn: "启用 MQTT",
     mqttHost: "Broker 地址",
+    mqttUser: "用户名",
+    mqttSnFallback: "留空则使用设备 SN",
     mqttPlain: "关闭 TLS 仅用于 1883 端口的明文联调。",
     mqttEvery: "周期（秒）",
     mqttOnline: "在线",
