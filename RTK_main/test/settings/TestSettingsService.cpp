@@ -274,7 +274,7 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(40U, count);
+    TEST_ASSERT_EQUAL_size_t(42U, count);
 }
 
 /**
@@ -378,6 +378,23 @@ void testNtripGroupValidation()
     TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(tls, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(interval, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL_size_t(4U, state.calls);
+
+    for (const auto key : {"mqtt.client_id", "mqtt.user"}) {
+        const auto *spec = settings::findKey(key);
+        TEST_ASSERT_NOT_NULL(spec);
+        TEST_ASSERT_EQUAL_PTR(spec, settings::keyAt(spec->id));
+        TEST_ASSERT_EQUAL(Error::kLocked, service.set(key, "subway1", Caller::kMqtt, ticket));
+        for (const auto caller : {Caller::kPhone, Caller::kWeb, Caller::kConsole}) {
+            TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "123456789012345", caller, ticket));
+            TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "", caller, ticket));
+        }
+        const auto calls = state.calls;
+        for (const auto value :
+             {"1234567890123456", "a b", "a\"b", "a\\b", "a;b", "a,b", "a\x7f"}) {
+            TEST_ASSERT_EQUAL(Error::kBadValue, service.set(key, value, Caller::kWeb, ticket));
+        }
+        TEST_ASSERT_EQUAL_size_t(calls, state.calls);
+    }
 }
 
 /**

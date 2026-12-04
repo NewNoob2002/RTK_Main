@@ -33,6 +33,7 @@
 #include "proto/Frame.hpp"
 #include "proto/Bytes.hpp"
 #include "rtos/EspStatus.hpp"
+#include "settings/MqttKeys.hpp"
 
 // 回复信用按整帧预留；协议帧长一旦超过预留量，commit 会拒绝并永久占住该会话的预留，
 // 使会话再也不能恢复。在此处绑定两者，避免只改一侧。
@@ -54,6 +55,9 @@ constexpr uint32_t kPhoneResetPollMs = 50U;
 constexpr size_t kSatTrackTextBuf = 24U;
 constexpr uint8_t kHexNibbleMask = 0x0FU;
 constexpr unsigned kHexHighShift = 4U;
+constexpr size_t kThingsboardClientIdOffset = 2U;
+constexpr size_t kThingsboardUserOffset = 18U;
+static_assert(mqtt::kIdentityBytes == core::kPhoneSnBytes);
 constexpr size_t kThingsboardPassOffset = 34U;
 constexpr size_t kThingsboardPassBytes = 16U;
 constexpr size_t kThingsboardHostOffset = 50U;
@@ -494,8 +498,8 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
     proto::ByteWriter writer{out};
     writer.u8(cfg.enable ? 1U : 0U);
     writer.u8(data.mqttStatus.read().state == mqtt::State::kOnline ? 1U : 0U);
-    writer.fixedStr(sn.data(), core::kPhoneSnBytes);
-    writer.fixedStr(sn.data(), core::kPhoneSnBytes);
+    writer.fixedStr(mqtt::identityOrSn(cfg.clientId, sn.data()), core::kPhoneSnBytes);
+    writer.fixedStr(mqtt::identityOrSn(cfg.user, sn.data()), core::kPhoneSnBytes);
     writer.zeros(kThingsboardPassBytes);
     writer.fixedStr(host.size() < kThingsboardHostBytes ? host : std::string_view{},
                     kThingsboardHostBytes);
@@ -528,15 +532,18 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
     const auto end = std::to_chars(port.begin(), port.end(), portNumber);
 
     using settings::KeyId;
-    std::array<settings::FieldWrite, 4U> fields{{
+    std::array<settings::FieldWrite, 6U> fields{{
         {KeyId::kMqttEnable, raw.front() != 0U ? "1" : "0"},
         {KeyId::kMqttPort, {port.data(), end.ptr}},
     }};
     size_t count = 2U;
+    const auto clientId = raw.subspan(kThingsboardClientIdOffset, core::kPhoneSnBytes);
+    const auto user = raw.subspan(kThingsboardUserOffset, core::kPhoneSnBytes);
     const auto host = raw.subspan(kThingsboardHostOffset, kThingsboardHostBytes);
     const auto pass = raw.subspan(kThingsboardPassOffset, kThingsboardPassBytes);
-    for (const auto &[key, bytes] :
-         std::array{std::pair{KeyId::kMqttHost, host}, std::pair{KeyId::kMqttPass, pass}}) {
+    for (const auto &[key, bytes] : std::array{
+             std::pair{KeyId::kMqttHost, host}, std::pair{KeyId::kMqttPass, pass},
+             std::pair{settings::kMqttClientId, clientId}, std::pair{settings::kMqttUser, user}}) {
         if (std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0U; })) {
             continue;
         }

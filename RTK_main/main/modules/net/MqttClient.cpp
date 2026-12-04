@@ -17,6 +17,10 @@ constexpr int32_t kClient = 2;
 constexpr std::string_view kTelemetryTopic = "v1/devices/me/telemetry";
 constexpr std::string_view kWillPayload = R"({"online":false})";
 constexpr std::string_view kOnlinePayload = R"({"online":true})";
+constexpr char kConnectFormat[] = "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"";
+// 3 个 %s 各占 2 字节。最长时两项均回落 16 B SN，另计 AT 引擎追加的 CR。
+static_assert(sizeof(kConnectFormat) - 6U + 2U * kMaxSnBytes + Config{}.pass.size() - 1U <=
+              cellular::AtEngine::kCmdBytes);
 constexpr int32_t kAtFailure = -100;
 constexpr int32_t kResultTimeout = -101;
 constexpr int32_t kBadConfig = -102;
@@ -233,6 +237,13 @@ std::string_view field(std::span<const char> text) noexcept
     return {text.begin(), end};
 }
 
+/** @brief 校验直接传入客户端的身份字段。 @param value: 固定宽度字段。 @retval 能安全放入 CONNECT。 @note 纯函数。 */
+[[nodiscard]] bool validIdentity(const Identity &value) noexcept
+{
+    const auto text = field(value);
+    return value.back() == '\0' && atText(text) && text.find(',') == text.npos;
+}
+
 /** @brief 转为 UART 字节视图。 @param text: 输入。 @retval 同一块数据的只读视图。 @note 纯函数。 */
 std::span<const uint8_t> bytes(std::string_view text) noexcept
 {
@@ -374,7 +385,8 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
     if (in.sn.empty() || in.sn.size() > kMaxSnBytes || !atText(in.sn) ||
         in.sn.find_first_of("/+#") != in.sn.npos || in.config.host.back() != '\0' ||
         in.config.pass.back() != '\0' || !atText(field(in.config.host)) ||
-        !atText(field(in.config.pass)) || (in.config.tls && (ca_.empty() || caName_ == nullptr))) {
+        !atText(field(in.config.pass)) || !validIdentity(in.config.clientId) ||
+        !validIdentity(in.config.user) || (in.config.tls && (ca_.empty() || caName_ == nullptr))) {
         recordFailure(Action::kConfig, kBadConfig, ErrorSource::kLocal, now);
         backoff(now);
         return false;
@@ -384,6 +396,8 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         std::copy(in.sn.begin(), in.sn.end(), clientSn_.begin());
         clientSn_[in.sn.size()] = '\0';
     }
+    clientId_ = in.config.clientId;
+    user_ = in.config.user;
     std::snprintf(requestTopic_.data(), requestTopic_.size(), "p2/%s/req", clientSn_.data());
     std::snprintf(warningTopic_.data(), warningTopic_.size(), "v1/devices/%s", clientSn_.data());
     status_.state = State::kConnecting;
@@ -446,7 +460,8 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     if (want && !in.configStable) {
         return;
     }
-    if (enabled_ && in.sn != field(clientSn_)) {
+    if (enabled_ &&
+        (in.sn != field(clientSn_) || in.config.clientId != clientId_ || in.config.user != user_)) {
         reconnect();
     }
     if (!want || !enabled_) {
@@ -991,9 +1006,8 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
                       static_cast<unsigned>(in.config.port));
         break;
     case Action::kConnect:
-        // SN 最多 16 字节，密码最多 63 字节，完整命令短于 AtEngine::kCmdBytes。
-        std::snprintf(cmd.data(), cmd.size(), "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"", sn, sn,
-                      in.config.pass.data());
+        std::snprintf(cmd.data(), cmd.size(), kConnectFormat, identityOrSn(clientId_, sn),
+                      identityOrSn(user_, sn), in.config.pass.data());
         break;
     case Action::kSubscribe:
         msgId_ = nextId_;

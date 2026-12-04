@@ -140,11 +140,11 @@ struct Modem {
         expect("AT+QMTOPEN=2,\"x\",8883\r");
     }
 
-    /** @brief 应答完整的 OPEN、CONN、上线与订阅。 */
-    void connect()
+    /** @brief 应答完整的 OPEN、CONN、上线与订阅。 @param conn: 预期 CONNECT 命令。 */
+    void connect(const char *conn = "AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r")
     {
         exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
-        exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+        exchange(conn, "OK\r\n+QMTCONN: 2,0,0\r\n");
         exchange("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
                  "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
         expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
@@ -176,6 +176,55 @@ struct Modem {
         tick();
     }
 };
+
+/** @brief 核对平台身份、SN 主题/遥测，以及单独修改任一身份后的断开与重连。 */
+void testConnectIdentity()
+{
+    for (const bool editClientId : {true, false}) {
+        Modem m;
+        std::copy_n("metro-unit-001", 15U, m.cfg.clientId.begin());
+        std::copy_n("subway1", 8U, m.cfg.user.begin());
+        std::copy_n("test-pass", 10U, m.cfg.pass.begin());
+        m.tick();
+        m.plainSetup();
+        m.connect("AT+QMTCONN=2,\"metro-unit-001\",\"subway1\",\"test-pass\"\r");
+        m.tick();
+        m.feed("\r\n>");
+        m.expect(
+            R"({"gga":"$GPGGA,1","warn_status":"1","client_id":"P2-001","fence_set_ver":0,"profile_rev":0})");
+        m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+        m.tick();
+
+        (editClientId ? m.cfg.clientId : m.cfg.user).fill('\0');
+        m.tick();
+        m.expect("AT+QMTPUBEX=2,4,1,1,\"p2/P2-001/online\",16\r");
+        m.feed("\r\n>");
+        m.expect(R"({"online":false})");
+        m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+        m.tick();
+        m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        m.expect(editClientId ? "AT+QMTCONN=2,\"P2-001\",\"subway1\",\"test-pass\"\r"
+                              : "AT+QMTCONN=2,\"metro-unit-001\",\"P2-001\",\"test-pass\"\r");
+    }
+}
+
+/** @brief 核对两项身份和密码同时取上限时，AT 命令完整发送。 */
+void testConnectIdentityMax()
+{
+    Modem m;
+    std::fill_n(m.cfg.clientId.begin(), 15U, 'i');
+    std::fill_n(m.cfg.user.begin(), 15U, 'u');
+    std::fill_n(m.cfg.pass.begin(), 63U, 'p');
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    const auto expected = "AT+QMTCONN=2,\"" + std::string(15U, 'i') + "\",\"" +
+                          std::string(15U, 'u') + "\",\"" + std::string(63U, 'p') + "\"\r";
+    TEST_ASSERT_TRUE(expected.size() <= cellular::AtEngine::kCmdBytes);
+    m.expect(expected.c_str());
+}
 
 /** @brief 核对 TLS、文件上传与已存在证书复用。 */
 void testTls()
@@ -1071,6 +1120,8 @@ int main()
     RUN_TEST(testStepNames);
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
+    RUN_TEST(testConnectIdentity);
+    RUN_TEST(testConnectIdentityMax);
     RUN_TEST(testRecovery);
     RUN_TEST(testRecoveryEvent);
     RUN_TEST(testAtSharing);

@@ -13,6 +13,7 @@
 #include "app/PowerRequests.hpp"
 
 #include "AppContext.hpp"
+#include "settings/MqttKeys.hpp"
 
 namespace app {
 namespace {
@@ -336,6 +337,10 @@ bool getNtripSetting(const data::DataCenter &data, KeyId key, Value &out) noexce
 bool getMqttSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
 {
     const auto cfg = data.mqttConfig.read();
+    if (key == settings::kMqttClientId || key == settings::kMqttUser) {
+        setText(key == settings::kMqttClientId ? cfg.clientId : cfg.user, out);
+        return true;
+    }
     switch (key) {
     case KeyId::kMqttEnable:
         out = {.kind = ValueKind::kBool, .boolVal = cfg.enable};
@@ -616,13 +621,24 @@ void stageApn(data::DataCenter &data, uint32_t token,
 void stageMqtt(data::DataCenter &data, uint32_t token,
                std::span<const settings::FieldWrite> fields) noexcept
 {
+    static_assert(mqtt::kIdentityBytes == settings::kMqttIdentityMaxBytes + 1U);
+    static_assert(kMqttClientIdPatch == 1U << (static_cast<unsigned>(settings::kMqttClientId) -
+                                               static_cast<unsigned>(KeyId::kMqttEnable)));
+    static_assert(kMqttUserPatch == 1U << (static_cast<unsigned>(settings::kMqttUser) -
+                                           static_cast<unsigned>(KeyId::kMqttEnable)));
     MqttPatch patch{.token = token};
     auto &cfg = patch.value;
     for (const auto &field : fields) {
         const auto text = field.value;
         const auto index =
             static_cast<unsigned>(field.id) - static_cast<unsigned>(KeyId::kMqttEnable);
-        patch.mask |= static_cast<uint8_t>(1U << index); // 组写校验只允许 6 个 MQTT 键。
+        patch.mask |= static_cast<uint16_t>(1U << index); // 组写校验只允许 8 个 MQTT 键。
+        if (field.id == settings::kMqttClientId || field.id == settings::kMqttUser) {
+            auto &identity = field.id == settings::kMqttClientId ? cfg.clientId : cfg.user;
+            std::copy(text.begin(), text.end(), identity.begin());
+            identity[text.size()] = '\0';
+            continue;
+        }
         switch (field.id) {
         case KeyId::kMqttEnable:
             cfg.enable = text == "1" || text == "true";

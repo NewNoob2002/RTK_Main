@@ -1,6 +1,7 @@
 // 设置键编译期注册表、值解析校验与命令编码器实现（ADR-0018 §2.3）。
 // 纯函数，无全局可变状态，不阻塞、不分配堆，线程/ISR 安全。
 #include "settings/Registry.hpp"
+#include "settings/MqttKeys.hpp"
 
 #include <algorithm>
 #include <array>
@@ -937,7 +938,7 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 }
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
-constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 20U> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 22U> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1038,6 +1039,12 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 20U> kRegistr
      &domainNtrip<KeyKind::kText, 0, 63>, PersistKind::kNvs, access::kStandardAll, true, true},
     {KeyId::kMqttInterval, "mqtt.interval", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kIntRange, 1, 3600>, PersistKind::kNvs, access::kLocalOnly},
+    {kMqttClientId, "mqtt.client_id", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kMqttUser, "mqtt.user", KeyKind::kText, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
+     access::kStandardAll},
 }};
 
 } // namespace
@@ -1130,6 +1137,9 @@ bool validRegisteredText(const KeySpec &spec, std::string_view value) noexcept
         }
         if (id == KeyId::kMqttPass) {
             return ch != '"' && ch != '\\' && ch != ';';
+        }
+        if (id == kMqttClientId || id == kMqttUser) {
+            return ch != '"' && ch != '\\' && ch != ';' && ch != ',';
         }
         return id > KeyId::kNetPass || (ch != '"' && ch != '\\');
     });

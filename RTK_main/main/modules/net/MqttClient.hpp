@@ -160,6 +160,8 @@ private:
     std::array<char, kTopicBytes> requestTopic_{};
     std::array<char, kTopicBytes> warningTopic_{};
     std::array<char, kMaxSnBytes + 1U> clientSn_{};
+    Identity clientId_{};
+    Identity user_{};
     Requests requests_{};
     FencePort fence_{};
     web::JsonWriter writer_{};

@@ -19,16 +19,27 @@ namespace app::mqtt {
 inline constexpr uint16_t kTlsPort = 8883U;
 inline constexpr uint16_t kDefaultIntervalS = 5U;
 inline constexpr uint16_t kMaxIntervalS = 3600U;
+inline constexpr size_t kIdentityBytes = 16U;
+
+using Identity = std::array<char, kIdentityBytes>;
 
 struct Config {
     std::array<char, 64U> host{};
     std::array<char, 64U> pass{};
+    Identity clientId{};
+    Identity user{};
     uint16_t port = kTlsPort;
     uint16_t interval = kDefaultIntervalS;
     bool tls = true;
     bool enable = false;
     bool caCustom = false;
 };
+
+/** @brief 解析 CONNECT 身份。 @param value: NUL 结尾的配置。 @param sn: NUL 结尾的设备 SN。 @retval 借用的有效身份。 @note 纯函数，线程/ISR 安全。 */
+[[nodiscard]] constexpr const char *identityOrSn(const Identity &value, const char *sn) noexcept
+{
+    return value.front() == '\0' ? sn : value.data();
+}
 
 enum class State : uint8_t { kIdle, kConnecting, kOnline, kBackoff, kClosing };
 
