@@ -48,7 +48,9 @@ struct ModuleTestAccess {
         auto &link = appContext().bt_link;
         const bool ntrip = BtLinkModule::onSetNtrip(&link, {}, nowMs);
         const bool json = BtLinkModule::onSetJsonServer(&link, {}, nowMs);
-        const bool tb = BtLinkModule::onSetThingsboard(&link, {}, nowMs);
+        std::array<uint8_t, core::kPhoneThingsboardBytes> mqtt{};
+        mqtt[82U] = 1U; // 合法端口，确保测试的是关门拒绝。
+        const bool tb = BtLinkModule::onSetThingsboard(&link, mqtt);
         return ntrip || json || tb;
     }
 

@@ -16,11 +16,15 @@ struct MqttRecord final {
     std::array<char, 64U> pass{};
     std::array<uint8_t, 2U> port{};
     std::array<uint8_t, 2U> interval{};
-    uint8_t tls = 0U;
+    uint8_t flags = 0U;
     uint8_t enable = 0U;
 };
 constexpr size_t kMqttRecordBytes = 134U;
 static_assert(sizeof(MqttRecord) == kMqttRecordBytes);
+// mqtt_v1 的 TLS 字节原值为 0/1，沿用 bit0，bit1 保存 CA 选择。
+constexpr uint8_t kTlsFlag = 1U;
+constexpr uint8_t kCaCustomFlag = 1U << 1U;
+constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag;
 
 constexpr fw::StoreKey kRecordKey{.ns = "rtk",
                                   .key = "mqtt_v1",
@@ -31,12 +35,15 @@ constexpr fw::StoreKey kRecordKey{.ns = "rtk",
 /** @brief 保存一次完整记录。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
 esp_err_t save(const mqtt::Config &cfg) noexcept
 {
+    // 两个标志位都在一个字节内。
+    const auto flags =
+        static_cast<uint8_t>((cfg.tls ? kTlsFlag : 0U) | (cfg.caCustom ? kCaCustomFlag : 0U));
     const MqttRecord record{
         cfg.host,
         cfg.pass,
         {static_cast<uint8_t>(cfg.port & 255U), static_cast<uint8_t>(cfg.port >> 8U)},
         {static_cast<uint8_t>(cfg.interval & 255U), static_cast<uint8_t>(cfg.interval >> 8U)},
-        static_cast<uint8_t>(cfg.tls),
+        flags,
         static_cast<uint8_t>(cfg.enable)};
     return store::writeBlob(kRecordKey, std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
 }
@@ -67,12 +74,18 @@ void StorageModule::loadMqttConfig() noexcept
     // 两个 uint8_t 分别是低字节和高字节，拼接后完整落在 uint16_t 内。
     const auto port = static_cast<uint16_t>(r.port[0] | (r.port[1] << 8U));
     const auto interval = static_cast<uint16_t>(r.interval[0] | (r.interval[1] << 8U));
-    if (r.tls > 1U || r.enable > 1U || port == 0U || interval == 0U ||
+    if ((r.flags & kKnownFlags) != r.flags || r.enable > 1U || port == 0U || interval == 0U ||
         interval > mqtt::kMaxIntervalS || !validField(settings::KeyId::kMqttHost, r.host) ||
         !validField(settings::KeyId::kMqttPass, r.pass)) {
         return;
     }
-    ctx().data.mqttConfig.write({r.host, r.pass, port, interval, r.tls != 0U, r.enable != 0U});
+    ctx().data.mqttConfig.write({.host = r.host,
+                                 .pass = r.pass,
+                                 .port = port,
+                                 .interval = interval,
+                                 .tls = (r.flags & kTlsFlag) != 0U,
+                                 .enable = r.enable != 0U,
+                                 .caCustom = (r.flags & kCaCustomFlag) != 0U});
 }
 
 /** @brief 合并配置补丁，NVS 提交成功后才发布。 @param cmd: 含令牌的命令。 @param result: 执行结果。 @note kLink，可等待 NVS。 */
@@ -111,6 +124,9 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     }
     if ((patch.mask & 32U) != 0U) {
         cfg.interval = v.interval;
+    }
+    if ((patch.mask & kMqttCaCustomPatch) != 0U) {
+        cfg.caCustom = v.caCustom;
     }
     result.status = fw::Result::kIoError;
     if (save(cfg) == ESP_OK) {

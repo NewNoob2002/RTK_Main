@@ -796,32 +796,66 @@ DispatchResult handleJsonServer(void *self, const proto::FrameView &frame, uint3
 }
 
 /**
- * @brief 0x33 Nav 分支：Thingsboard 配置（86 B RAM+NVS 存储占位）。
- * @param ops: 回调表。
- * @param frame: 请求帧。
- * @param nowMs: 去抖时间戳（ms）。
+ * @brief 获取 0x33 Nav 组写结果并生成应答。
+ * @param ctx: PhoneCompatService 实例。
  * @param[out] reply: 应答缓冲。
+ * @retval true 事务已完成并生成应答。
+ */
+bool pollThingsboardDeferred(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    const auto done = service.ops.thingsboardResult(service.ops.ctx);
+    if (!done.has_value()) {
+        return false;
+    }
+    service.thingsboardWaiting = false;
+    static_cast<void>(buildMsg(kPhonePppId, proto::msg_type::kSetRes, *done ? kOk : kFail, reply));
+    return true;
+}
+
+/** @brief 释放 0x33 Nav 组写等待。 @param ctx: PhoneCompatService 实例。 */
+void cancelThingsboardDeferred(void *ctx) noexcept
+{
+    auto &service = serviceOf(ctx);
+    service.thingsboardWaiting = false;
+    if (service.ops.cancelThingsboard != nullptr) {
+        service.ops.cancelThingsboard(service.ops.ctx);
+    }
+}
+
+/**
+ * @brief 0x33 Nav 分支：查询 MQTT 快照或等组写提交后回复。
+ * @param service: PhoneCompatService 实例。
+ * @param frame: 请求帧。
+ * @param[out] reply: 应答缓冲或延迟应答钩子。
  * @retval 路由分发结果。
  */
-DispatchResult handleThingsboard(const PhoneCompatOps &ops, const proto::FrameView &frame,
-                                 uint32_t nowMs, Reply &reply) noexcept
+DispatchResult handleThingsboard(PhoneCompatService &service, const proto::FrameView &frame,
+                                 Reply &reply) noexcept
 {
+    const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
-        const PhoneThingsboardConfig cfg = (ops.readThingsboard != nullptr)
-                                               ? ops.readThingsboard(ops.ctx)
-                                               : PhoneThingsboardConfig{};
-        return build(frame, proto::msg_type::kQueryRes, cfg, reply);
+        const bool extended =
+            !frame.payload.empty() && frame.payload.front() == kPhoneThingsboardExtVersion;
+        const auto cfg =
+            ops.readThingsboard != nullptr ? ops.readThingsboard(ops.ctx) : PhoneThingsboardReply{};
+        const auto payload = std::span{cfg}.first(extended ? cfg.size() : kPhoneThingsboardBytes);
+        return build(frame, proto::msg_type::kQueryRes, payload, reply);
     }
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
-    if ((frame.payload.size() < kPhoneThingsboardBytes) || (ops.setThingsboard == nullptr)) {
+    const auto raw = frame.payload;
+    const bool extended = raw.size() == kPhoneThingsboardSetBytes &&
+                          raw[kPhoneThingsboardBytes] == kPhoneThingsboardExtVersion;
+    if ((raw.size() != kPhoneThingsboardBytes && !extended) || service.thingsboardWaiting ||
+        ops.setThingsboard == nullptr || ops.thingsboardResult == nullptr ||
+        !ops.setThingsboard(ops.ctx, raw)) {
         return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }
-    PhoneThingsboardConfig cfg{};
-    std::copy_n(frame.payload.begin(), cfg.size(), cfg.begin());
-    const bool ok = ops.setThingsboard(ops.ctx, cfg, nowMs);
-    return build(frame, proto::msg_type::kSetRes, ok ? kOk : kFail, reply);
+    service.thingsboardWaiting = true;
+    reply.deferred = DeferredHook{&service, &pollThingsboardDeferred, &cancelThingsboardDeferred};
+    return DispatchResult::kDeferred;
 }
 
 /**
@@ -857,16 +891,15 @@ DispatchResult handleSurveyPpp(PhoneCompatService &service, const proto::FrameVi
  * @brief 0x33 入口：Nav 走 Thingsboard，Survey 走 PPP。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
- * @param nowMs: 当前单调时钟（ms）。
- * @param[out] reply: 应答缓冲。
+ * @param[out] reply: 应答缓冲或延迟应答钩子。
  * @retval 路由分发结果。
  */
-DispatchResult handlePppOrThingsboard(void *self, const proto::FrameView &frame, uint32_t nowMs,
+DispatchResult handlePppOrThingsboard(void *self, const proto::FrameView &frame, uint32_t,
                                       Reply &reply) noexcept
 {
     auto &service = serviceOf(self);
     if (appKindFromSender(frame.sender) == AppKind::kNav) {
-        return handleThingsboard(service.ops, frame, nowMs, reply);
+        return handleThingsboard(service, frame, reply);
     }
     return handleSurveyPpp(service, frame, reply);
 }

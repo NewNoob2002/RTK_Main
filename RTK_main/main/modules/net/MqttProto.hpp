@@ -27,6 +27,7 @@ struct Config {
     uint16_t interval = kDefaultIntervalS;
     bool tls = true;
     bool enable = false;
+    bool caCustom = false;
 };
 
 enum class State : uint8_t { kIdle, kConnecting, kOnline, kBackoff, kClosing };

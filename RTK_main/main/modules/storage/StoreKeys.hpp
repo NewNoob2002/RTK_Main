@@ -57,13 +57,6 @@ inline constexpr fw::StoreKey kPhoneJsonSrvKey{
     .maxSize = 42U,
     .help = "JSON server config blob (0x32 Nav)",
 };
-inline constexpr fw::StoreKey kPhoneTbKey{
-    .ns = "rtk",
-    .key = "tb_cfg",
-    .type = fw::StoreType::kBlob,
-    .maxSize = 86U,
-    .help = "Thingsboard config blob (0x33 Nav)",
-};
 inline constexpr fw::StoreKey kBtPairNextKey{
     .ns = "rtk",
     .key = "pair_next",
@@ -75,7 +68,7 @@ inline constexpr fw::StoreKey kBtPairNextKey{
 };
 static_assert(fw::valid(kPhoneHeightKey) && fw::valid(kPhonePppKey) && fw::valid(kPhoneSatCfgKey) &&
               fw::valid(kPhonePnKey) && fw::valid(kPhoneNtripKey) && fw::valid(kPhoneJsonSrvKey) &&
-              fw::valid(kPhoneTbKey) && fw::valid(kBtPairNextKey));
+              fw::valid(kBtPairNextKey));
 
 inline constexpr size_t kMaxBlobKeyBytes = 128U;
 inline constexpr size_t kKeyLineBytes = 132U;
