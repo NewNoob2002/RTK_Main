@@ -66,6 +66,7 @@ void BtLinkModule::SessionSink::onFrame(const demux::Decoder &decoder, uint8_t i
 #if RTK_GNSS_ENABLED
         owner_->onPhoneProductFrame(handle_, wire);
 #endif
+        owner_->maybePrewarmNavLte(handle_, wire);
         if (owner_->linkService().onData(handle_, wire, rtos::nowMs()) == 0U) {
             core::traceProto(core::ProtoTrace::kReplyError, handle_,
                              static_cast<uint32_t>(fw::Result::kBusy), 0U);
@@ -165,6 +166,7 @@ void BtLinkModule::sessionForget(core::SessionHandle handle) noexcept
     entry->drainPending = false;
     entry->rxOffset = entry->rxSize = 0;
     entry->demuxReady = false;
+    entry->navPrewarmed = false;
     if (entry->sink.has_value()) {
         entry->sink->bind(*this, 0);
     }
@@ -185,6 +187,7 @@ void BtLinkModule::sessionRecord(core::SessionHandle handle, const core::BtAddr 
         entry.addr = addr;
         entry.drainPending = false;
         entry.rxOffset = entry.rxSize = 0;
+        entry.navPrewarmed = false;
         if (!entry.sink.has_value()) {
             entry.sink.emplace();
         }
@@ -202,6 +205,22 @@ void BtLinkModule::sessionRecord(core::SessionHandle handle, const core::BtAddr 
     }
     FW_LOGW(fw::TraceCat::kLink, "session map full, 0x%04" PRIx32 " not tracked",
             handle & kHandleDisplayMask);
+}
+
+void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
+                                      std::span<const uint8_t> wire) noexcept
+{
+    auto *entry = sessionFind(handle);
+    if ((entry == nullptr) || entry->navPrewarmed || (context_ == nullptr) ||
+        (wire.size() <= proto::kOfsSender) || (link_manager_.role(handle) != core::Role::kPhone) ||
+        (core::appKindFromSender(wire[proto::kOfsSender]) != core::AppKind::kNav)) {
+        return;
+    }
+    entry->navPrewarmed = true;
+    const auto cfg = context_->data.netConfig.read();
+    if (cfg.available && !cfg.enable && cfg.navProbeAllowed && context_->net.present()) {
+        context_->net.requestNavProbe();
+    }
 }
 
 void BtLinkModule::initLinkManager() noexcept

@@ -283,6 +283,7 @@ private:
         std::optional<SessionSink> sink{};
         std::optional<SessionDemux> demux{};
         bool demuxReady = false;
+        bool navPrewarmed = false;
         // 分流器累计统计的上报基线，仅 kLink 读写；会话复用时归零。
         uint32_t seenResyncs = 0;
         uint32_t seenUnknown = 0;
@@ -450,6 +451,13 @@ private:
      * @note 仅启动期或 kLink 串行路径，非 ISR；不分配堆。
      */
     void applyRtcmReset() noexcept;
+    /**
+     * @brief PHONE 会话收到首帧 Nav 帧时非阻塞触发 4G 待机预热（每会话仅一次）
+     * @param handle: 来源会话句柄
+     * @param wire: 已通过分流校验的完整产品帧
+     * @note 仅 kLink，非 ISR，不阻塞，不分配堆；4G 开启、主动关闭、非蜂窝板或非 Nav/PHONE 时为空操作。
+     */
+    void maybePrewarmNavLte(core::SessionHandle handle, std::span<const uint8_t> wire) noexcept;
 #if RTK_GNSS_ENABLED
     /**
      * @brief 把 GNSS 定位状态同步到 DataCenter（供对端查询）
