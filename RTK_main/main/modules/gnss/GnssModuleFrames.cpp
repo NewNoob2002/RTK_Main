@@ -232,6 +232,12 @@ void GnssModule::handleUbxFrame(std::span<const uint8_t> frame, uint32_t nowMs) 
 /** @brief 分发接收机帧。 @param decoder: 帧来源。 @param frame: 已校验的帧。 @note 仅 kIo。 */
 void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint8_t> frame) noexcept
 {
+    if (&decoder == &demux::ubx::kDecoder && frame.size() > ::gnss::kNavSatMaxFrame &&
+        ::gnss::ublox::hasNavSatHeader(frame)) {
+        ctx().data.gnssLatest.noteNavSatOversize();
+        return;
+    }
+
     // 文本日志不经中断路径：本函数只由 kIo 任务的 feed() 调用（ADR-0009 §2.11）。
     std::array<char, kLogTagBytes> tag{};
     controller().receiver().frameTag(decoder, frame, tag);
@@ -283,7 +289,7 @@ void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint
     } else if (&decoder == &demux::ubx::kDecoder) {
         handleUbxFrame(frame, now);
     }
-    // ADR-0011 §5：6 类可订阅语句同步更新 6 KiB 最新帧缓存与 App 扇出环。
+    // 按接收机目录把原始帧交给最新帧缓存与 App 扇出环。
     publishAppFrame(cls, frame, now);
 }
 

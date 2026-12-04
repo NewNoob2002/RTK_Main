@@ -13,7 +13,7 @@
 namespace gnss::bestpos {
 
 extern const demux::Decoder kDecoder;
-inline constexpr uint32_t kOutputBit = 1U << kOutputMsgCount;
+inline constexpr uint32_t kOutputBit = 1U << catalogSlot(gnss::kBestPosId);
 inline constexpr size_t kAxisCount = 3U;
 
 struct Sample {

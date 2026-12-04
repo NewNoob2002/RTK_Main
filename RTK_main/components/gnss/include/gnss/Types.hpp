@@ -43,6 +43,8 @@ enum class OutputMsg : uint8_t {
     kRmc,         // $..RMC
     kGsa,         // $..GSA
     kGsv,         // $..GSV（卫星表来源；App 不直接订阅）
+    kBaseInfo,    // Unicore #BASEINFOA
+    kNavSat,      // u-blox UBX-NAV-SAT
     kCount,
 };
 

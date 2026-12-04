@@ -183,6 +183,7 @@ add_executable(gnss_output_check GnssOutputCheck.cpp
     ${PROJ_ROOT}/main/app/SettingsBackend.cpp
     ${PROJ_ROOT}/main/board/BoardCurrent.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
+    ${PROJ_ROOT}/main/data/AppData.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssBaseConfig.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssWorkMode.cpp

@@ -290,7 +290,7 @@ test.describe("E-12/E-15 Network 4G five states, net.enable last, CSQ 99, enable
         injectMode = "fail-first";
         seq = 0;
         await page.getByLabel("APN").fill("apn.fail");
-        await page.getByLabel("Username").fill("u1");
+        await cellFormCard.getByLabel("Username").fill("u1");
         await cellFormCard.getByRole("button", { name: "Save" }).click();
         await expect(page.getByText("Save failed")).toBeVisible();
         await expect(page.getByRole("heading", { name: "Failed or unknown", exact: true })).toBeVisible();

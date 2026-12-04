@@ -721,13 +721,21 @@ void testChunkedPull() noexcept
 /** @brief 验证 0x05 的快速订阅回执与未应用输出计划的拒绝行为。 */
 void testAppliedOutputSubscription() noexcept
 {
-    initTestApp(false);
+    initTestApp(false, gnss::Model::kUm982);
     pushOpen(1U, kPhoneAddr);
     stepLink();
     auto &data = app::appContext().data;
     auto status = data.gnssStatus.read();
     constexpr auto kSats = static_cast<size_t>(gnss::OutputMsg::kSatsInfo);
     constexpr uint16_t kId = 0x0005U;
+    status.rxPeriodMs[kSats] = 3000U;
+    const auto kBase = static_cast<uint8_t>(gnss::OutputMsg::kBaseInfo);
+    const auto kNav = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
+    status.supportedMask |= (1U << kBase) | (1U << kNav);
+    data.gnssStatus.write(status);
+    constexpr std::array<uint8_t, 3U> kUnsubscribed{0xB5U, 0x62U, 0x01U};
+    CHECK(fw::isOk(data.gnssAppRing.write(kBase, kUnsubscribed)));
+    CHECK(fw::isOk(data.gnssAppRing.write(kNav, kUnsubscribed)));
     proto::FrameParser parser{};
     proto::FrameView reply{};
     auto start = s_tx_count;

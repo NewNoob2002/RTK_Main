@@ -151,7 +151,8 @@ void printGnss(AppContext &app) noexcept
     const auto latest = app.data.gnssLatest.snapshot();
     const auto lengths = app.data.gnssLatest.maxLengths();
     const auto &demux = app.gnss.demuxMeasurement();
-    constexpr std::array kOutputNames{"GGA", "SATSINFOA", "HEADINGA", "GST", "RMC", "GSA", "GSV"};
+    constexpr std::array kOutputNames{"GGA", "SATSINFOA", "HEADINGA",  "GST",    "RMC",
+                                      "GSA", "GSV",       "BASEINFOA", "NAV-SAT"};
     constexpr std::array kDecoderNames{"NMEA", "UnicoreHash", "UnicoreBin",
                                        "UBX",  "RTCM3",       "BESTPOSB"};
     static_assert(kOutputNames.size() == ring.maxRecord.size());
@@ -170,7 +171,7 @@ void printGnss(AppContext &app) noexcept
     for (size_t i = 0U; i < kOutputNames.size(); ++i) {
         cli::outPrintf("  %s app_max=%u app_oversize=%" PRIu32 "\n", kOutputNames[i],
                        ring.maxRecord[i], ring.oversize[i]);
-        if (i < latest.size()) {
+        if (i < latest.size() && latest[i].cap != 0U) {
             cli::outPrintf(
                 "  %s latest_max=%u latest_oversize=%" PRIu32 " query_oversize=%" PRIu32 "\n",
                 kOutputNames[i], lengths[i], latest[i].oversizeDrops, latest[i].queryOversize);

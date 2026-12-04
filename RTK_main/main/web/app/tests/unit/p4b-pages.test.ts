@@ -280,6 +280,34 @@ it("refreshes catalog on cross-client config and same-content caps without dupli
     out.el.remove();
 });
 
+it.each([
+    ["UM982", "SATSINFOA", 3000],
+    ["UM982", "BASEINFOA", 5000],
+    ["ZED-F9P", "NAV-SAT", 1000],
+] as const)("shows and can turn off %s %s", async (model, name, period) => {
+    const { store, clock, transport, http, sent, emit } = harness();
+    const scope = new Lifecycle();
+    const out = mountB({ route: "output", supported: true, lang: "en", scope, announce: () => {}, store, clock, transport, http })!;
+    document.body.appendChild(out.el);
+    try {
+        emit({ t: "ack", id: sent[0]!.id, ok: true, model, periods: [0, period],
+            rows: { [name]: [-1, period, period, 3] } });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(out.el.textContent).toContain(period / 1000 + " s");
+        const select = Array.from(out.el.querySelectorAll("select"))
+            .find((control) => control.closest("tr")?.textContent?.includes(name));
+        expect(select).toBeDefined();
+        select!.value = "0";
+        select!.dispatchEvent(new Event("change"));
+        expect(sent.at(-1)).toMatchObject({ t: "set", key: "gnss.out." + name.toLowerCase(), value: "0" });
+    } finally {
+        scope.dispose();
+        out.el.remove();
+        transport.leave();
+    }
+});
+
 it("keeps newer draft on stale ACK, shows saveFailed with item lists on first failure, and wipes revoked password input", async () => {
     const { store, clock, transport, http, sent, emit } = harness();
     const scope = new Lifecycle();

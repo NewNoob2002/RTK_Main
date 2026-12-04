@@ -1174,6 +1174,26 @@ static void testBuildOutputStrictMultiple()
                                                           gnss::Model::kZedF9p, plan, cmd)));
 }
 
+/** @brief 验证 NAV-SAT 默认周期按历元换算，UART2 与关闭值使用各自的 VALSET 键值。 */
+static void testNavSatOutput()
+{
+    const auto &driver = ubloxDrv();
+    constexpr auto kModel = gnss::Model::kZedF9p;
+    const auto *row = gnss::findMsg(driver.catalog(kModel), 13U);
+    TEST_ASSERT_NOT_NULL(row);
+    gnss::OutputPlan plan{.port = 1U, .rateHz = 5U, .useConfiguredPort = true};
+    gnss::CmdBuf cmd{};
+    TEST_ASSERT_TRUE(
+        fw::isOk(driver.buildCatalogOutput(*row, row->defaultPeriodMs, kModel, plan, cmd)));
+    TEST_ASSERT_TRUE(hasItem(cmd, 0x20910016U, 5U, 1U));
+
+    plan.port = 2U;
+    TEST_ASSERT_TRUE(fw::isOk(driver.buildCatalogOutput(*row, 3000U, kModel, plan, cmd)));
+    TEST_ASSERT_TRUE(hasItem(cmd, 0x20910017U, 15U, 1U));
+    TEST_ASSERT_TRUE(fw::isOk(driver.buildCatalogOutput(*row, 0U, kModel, plan, cmd)));
+    TEST_ASSERT_TRUE(hasItem(cmd, 0x20910017U, 0U, 1U));
+}
+
 /** @brief 字节级验证 cmdConfigurePort 含 CFG-NMEA-HIGHPREC=1 与 CFG-NMEA-SVNUMBERING=1。 */
 static void testConfiguredPortNmeaHighPrecBytes()
 {
@@ -1402,6 +1422,7 @@ int main(int, char **)
     RUN_TEST(testSecUniqIdPollAndParse);
     RUN_TEST(testF9pNavRatesAndOutputPeriods);
     RUN_TEST(testBuildOutputStrictMultiple);
+    RUN_TEST(testNavSatOutput);
     RUN_TEST(testConfiguredPortNmeaHighPrecBytes);
     RUN_TEST(testF9pControllerPortConfigNakFallback);
     RUN_TEST(testF9pControllerPortConfigFallbackNakFails);

@@ -17,6 +17,9 @@ inline constexpr size_t kMaxExtractedValsetKeys = 16U;
 inline constexpr size_t kSecUniqIdHexChars = 10U;
 inline constexpr uint32_t kValsetResyncWindowMs = 300U;
 
+/** @brief 识别 NAV-SAT 帧头，供分类和超长统计复用。 @param frame: UBX 字节。 @retval 类和 ID 是否匹配。线程/ISR 安全。 */
+[[nodiscard]] bool hasNavSatHeader(std::span<const uint8_t> frame) noexcept;
+
 /** 唯一共享的 CFG-VALSET 载荷写入器：定长缓冲 + 写点下标（越界即失败，零堆分配）。 */
 struct ValsetWriter final {
     std::span<uint8_t> buf{};

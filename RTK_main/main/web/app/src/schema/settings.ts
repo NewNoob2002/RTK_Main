@@ -98,7 +98,7 @@ export function settingFor(key: string): Setting | undefined {
     if (Object.prototype.hasOwnProperty.call(SETTINGS, key)) {
         return SETTINGS[key as keyof typeof SETTINGS];
     }
-    return /^gnss\.out\.[a-z0-9_]+$/.test(key) && !/\s/.test(key) ? OUTPUT : undefined;
+    return /^gnss\.out\.[a-z0-9_-]+$/.test(key) && !/\s/.test(key) ? OUTPUT : undefined;
 }
 
 /** Parses ordinary decimal integers without accepting signs or leading zeroes. */

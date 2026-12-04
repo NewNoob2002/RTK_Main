@@ -162,10 +162,16 @@ struct OutputPlan {
 /** @brief 读取计划中报文周期。 @param plan: 输出计划。 @param slot: 槽位。 @retval 毫秒，越界返回 0。 @note 线程/ISR 安全。 */
 [[nodiscard]] constexpr uint32_t catalogPlanPeriod(const OutputPlan &plan, size_t slot) noexcept
 {
-    if (slot < plan.periodMs.size()) {
-        return plan.periodMs[slot];
+    const auto msg = outputMsgForId(catalogIdAt(slot));
+    if (msg != OutputMsg::kNone) {
+        return plan.periodMs[static_cast<size_t>(msg)];
     }
-    return slot < kCatalogSlotCount ? plan.extraPeriodMs[slot - kOutputMsgCount] : 0U;
+    if (slot >= kCatalogSlotCount) {
+        return 0U;
+    }
+    // 保留 8..11 的槽位，跳过 App 类型占用的 12..13，再接 RTCM。
+    const size_t appSlots = slot < kCatalogNonRtcmCount ? kLegacyOutputMsgCount : kOutputMsgCount;
+    return plan.extraPeriodMs[slot - appSlots];
 }
 
 /** 工作模式切换子动作（由上层 WorkMode 状态机分阶段请求）。 */

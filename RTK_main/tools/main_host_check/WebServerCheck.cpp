@@ -880,8 +880,19 @@ void testGnssCatalog()
     assert(size != 0U && json.starts_with(R"({"t":"ack","id":65535,"ok":true)"));
     assert(json.find(R"("GGA":[500,500,500,)") != std::string_view::npos);
     assert(json.find(R"("HEADINGA":)") != std::string_view::npos);
+    assert(json.find(R"("SATSINFOA":[-1,3000,0,)") != std::string_view::npos);
+    assert(json.find(R"("BASEINFOA":[-1,5000,0,)") != std::string_view::npos);
     assert(json.find(R"("RTCM1033":[-1,10000,0,)") != std::string_view::npos);
     assert(json.find(R"("periods":[0,)") != std::string_view::npos);
+
+    st = {};
+    st.model = gnss::Model::kZedF9p;
+    st.navRateHz = 5U;
+    st.catalogPeriodMs[gnss::catalogSlot(gnss::kNavSatId)] = 1000U;
+    const auto f9pSize = app::web_cfg::buildGnssCatalogFrame(1U, st, {}, buf);
+    const std::string_view f9pJson{buf.data(), f9pSize};
+    assert(f9pJson.find(R"("NAV-SAT":[-1,1000,1000,)") != std::string_view::npos);
+    assert(f9pJson.find(R"("BASEINFOA":)") == std::string_view::npos);
 }
 
 /** @brief 校验卫星帧的字节顺序、时间回绕、龄期饱和与上限。 */

@@ -1,4 +1,4 @@
-// GNSS App 数据通路辅助实现（ADR-0011）：6 KiB 最新帧缓存、GnssOutConfig 编解码、输出计划、订阅统计。
+// GNSS App 数据通路辅助实现（ADR-0011）：最新帧缓存、GnssOutConfig 编解码、输出计划、订阅统计。
 // 线程安全：GnssLatestCache 与 GnssAppSubState 使用注入锁；其余为纯函数。ISR 安全：否（带锁路径不可入 ISR）。
 
 #include "data/GnssOutput.hpp"
@@ -57,6 +57,10 @@ uint32_t epochMs(uint8_t rateHz) noexcept
 {
     return kOneSecondMs / std::max(rateHz, uint8_t{1U});
 }
+
+constexpr auto kSatsInfoSlot = static_cast<uint8_t>(gnss::OutputMsg::kSatsInfo);
+constexpr auto kNavSatSlot = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
+static_assert(kGnssLatestOffsets[kSatsInfoSlot] == kGnssLatestOffsets[kNavSatSlot]);
 
 } // namespace
 
@@ -360,10 +364,11 @@ gnss::OutputPlan makeOutputPlan(const GnssOutConfig &out, gnss::Model model, uin
             continue; // RTCM 由基站模式机开启。
         }
         const uint32_t periodMs = resolveOutputPeriod(out, desc, model, plan.rateHz);
-        if (slot < plan.periodMs.size()) {
-            plan.periodMs[slot] = periodMs;
+        const auto msg = gnss::outputMsgForId(desc.id);
+        if (msg != gnss::OutputMsg::kNone) {
+            plan.periodMs[static_cast<size_t>(msg)] = periodMs;
         } else {
-            plan.extraPeriodMs[slot - plan.periodMs.size()] = periodMs;
+            plan.extraPeriodMs[slot - gnss::kLegacyOutputMsgCount] = periodMs;
         }
     }
     return plan;
@@ -392,7 +397,7 @@ fw::Status GnssLatestCache::init(std::span<uint8_t> buf) noexcept
 
 bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) noexcept
 {
-    if ((typeIdx >= kGnssAppMsgCount) || frame.empty()) {
+    if ((typeIdx >= kGnssLatestTypeCount) || kGnssLatestCaps[typeIdx] == 0U || frame.empty()) {
         return false;
     }
     const size_t cap = kGnssLatestCaps[typeIdx];
@@ -405,7 +410,12 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
         ++oversize_drops_[typeIdx];
         return false;
     }
-    // 超过查询上限（256 B）的语句（如 HEADINGA/SATSINFOA）不复制正文，仅记真实长度供 query() 返回 oversize。
+    // 非零长度标记正文槽所属类型，长帧也使共享槽里另一类型的旧正文失效。
+    if (typeIdx == kSatsInfoSlot) {
+        lengths_[kNavSatSlot] = 0U;
+    } else if (typeIdx == kNavSatSlot) {
+        lengths_[kSatsInfoSlot] = 0U;
+    }
     if (frame.size() <= kGnssMaxQueryBytes) {
         const auto slotDst = buf_.subspan(ofs, frame.size());
         std::memcpy(slotDst.data(), frame.data(), frame.size());
@@ -416,10 +426,25 @@ bool GnssLatestCache::update(uint8_t typeIdx, std::span<const uint8_t> frame) no
     return true;
 }
 
+/** @brief 记录超长 NAV-SAT，保留共享槽的有效内容。 */
+void GnssLatestCache::noteNavSatOversize() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    ++oversize_drops_[kNavSatSlot];
+}
+
+/** @brief 使上一次接收机探测留下的共享帧失效。 */
+void GnssLatestCache::invalidateSharedFrames() noexcept
+{
+    const fw::LockGuard guard(lock_);
+    lengths_[kSatsInfoSlot] = 0U;
+    lengths_[kNavSatSlot] = 0U;
+}
+
 core::services::GnssQueryResult GnssLatestCache::query(uint8_t typeIdx,
                                                        std::span<uint8_t> dst) noexcept
 {
-    if (typeIdx >= kGnssAppMsgCount) {
+    if (typeIdx >= kGnssLatestTypeCount || kGnssLatestCaps[typeIdx] == 0U) {
         return {};
     }
     const size_t ofs = kGnssLatestOffsets[typeIdx];
@@ -440,7 +465,7 @@ core::services::GnssQueryResult GnssLatestCache::query(uint8_t typeIdx,
     return {.ok = true, .oversize = false, .len = len};
 }
 
-std::array<uint16_t, kGnssAppMsgCount> GnssLatestCache::maxLengths() const noexcept
+std::array<uint16_t, kGnssLatestTypeCount> GnssLatestCache::maxLengths() const noexcept
 {
     const fw::LockGuard guard(lock_);
     return max_lengths_;
@@ -454,11 +479,11 @@ void GnssLatestCache::resetPeaks() noexcept
     query_oversize_.fill(0U);
 }
 
-std::array<GnssLatestSlotStats, kGnssAppMsgCount> GnssLatestCache::snapshot() const noexcept
+std::array<GnssLatestSlotStats, kGnssLatestTypeCount> GnssLatestCache::snapshot() const noexcept
 {
-    std::array<GnssLatestSlotStats, kGnssAppMsgCount> out{};
+    std::array<GnssLatestSlotStats, kGnssLatestTypeCount> out{};
     const fw::LockGuard guard(lock_);
-    for (size_t i = 0; i < kGnssAppMsgCount; ++i) {
+    for (size_t i = 0; i < kGnssLatestTypeCount; ++i) {
         out[i].len = lengths_[i];
         out[i].cap = static_cast<uint16_t>(kGnssLatestCaps[i]);
         out[i].updates = updates_[i];

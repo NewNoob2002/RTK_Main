@@ -110,6 +110,7 @@ uint8_t s_f9pLastGgaEpochs = 0xFFU;
 unsigned s_f9pGgaWrites = 0U;
 uint8_t s_f9pLastGsvEpochs = 0xFFU;
 unsigned s_f9pGsvWrites = 0U;
+uint8_t s_f9pLastNavSatEpochs = 0xFFU;
 unsigned s_f9pHighPrecNaks = 0U;
 
 /** @brief 构造完整 UBX 帧并追加到模拟串口接收缓冲。 @param cls: 类别。 @param id: 编号。 @param payload: 载荷。 */
@@ -239,6 +240,9 @@ void handleF9pUartWrite(std::string_view bytes)
             s_f9pLastGsvEpochs = static_cast<uint8_t>(val);
             ++s_f9pGsvWrites;
         }
+        if ((keyCount == 1U) && findValsetKeyValue(raw, 0x20910016U, val)) {
+            s_f9pLastNavSatEpochs = static_cast<uint8_t>(val); // MSGOUT NAV-SAT 是 U1。
+        }
         const bool isSat = (keyCount > 0U) && (keys[0] == 0x201100A4U);
         if (isSat) {
             ++s_f9pSatValsets;
@@ -290,6 +294,67 @@ void advance(uint32_t ms)
         s_context->gnss.wait(0U);
         static_cast<void>(s_context->gnss.poll(s_now));
     }
+}
+
+/** @brief 验证模拟串口原始帧到达 App 环，latest 按查询上限存正文。 @param type: 预期类型。 @param frame: 含校验的整帧。 */
+void verifyN5RawFrame(gnss::OutputMsg type, std::span<const uint8_t> frame)
+{
+    auto &data = s_context->data;
+    std::array<uint8_t, app::kGnssAppRingBytes> ringBuf{};
+    std::array<uint8_t, app::data::kGnssLatestTotalBytes> latestBuf{};
+    CHECK(fw::isOk(data.initGnssBuffers(ringBuf, latestBuf)));
+    uint8_t reader = 0U;
+    const auto index = static_cast<uint8_t>(type);
+    CHECK(fw::isOk(data.gnssAppRing.attach(1U << index, reader)));
+    s_rx.append(reinterpret_cast<const char *>(frame.data()), frame.size());
+    advance(200U);
+
+    std::array<uint8_t, app::data::kGnssMaxQueryBytes> readback{};
+    const auto latest = data.gnssLatest.query(index, readback);
+    if (frame.size() <= readback.size()) {
+        CHECK(latest.ok && latest.len == frame.size());
+        CHECK(std::ranges::equal(std::span{readback}.first(latest.len), frame));
+    } else {
+        CHECK(!latest.ok && latest.oversize && latest.len == 0U);
+        CHECK(data.gnssLatest.snapshot()[index].len == frame.size());
+    }
+    fw::FanoutView view{};
+    CHECK(fw::isOk(data.gnssAppRing.peek(reader, view)) && view.type == index);
+    CHECK(view.first.size() + view.second.size() == frame.size());
+    CHECK(std::ranges::equal(view.first, frame.first(view.first.size())));
+    CHECK(std::ranges::equal(view.second, frame.subspan(view.first.size())));
+    CHECK(fw::isOk(data.gnssAppRing.commit(view.lease)));
+    data.unbindGnssBuffers();
+}
+
+/** @brief 验证分流后的超长 NAV-SAT 只计丢弃，保留先前的缓存帧。 */
+void verifyOversizeNavSat()
+{
+    auto &data = s_context->data;
+    std::array<uint8_t, app::kGnssAppRingBytes> ringBuf{};
+    std::array<uint8_t, app::data::kGnssLatestTotalBytes> latestBuf{};
+    CHECK(fw::isOk(data.initGnssBuffers(ringBuf, latestBuf)));
+    constexpr auto kNav = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
+    uint8_t reader = 0U;
+    CHECK(fw::isOk(data.gnssAppRing.attach(1U << kNav, reader)));
+
+    constexpr std::array<uint8_t, 2U> kOldFrame{0xB5U, 0x62U};
+    CHECK(data.gnssLatest.update(kNav, kOldFrame));
+    std::array<uint8_t, 3073U> oversized{0xB5U, 0x62U, 0x01U, 0x35U, 0xF9U, 0x0BU};
+    uint8_t ckA = 0U;
+    uint8_t ckB = 0U;
+    for (const uint8_t byte : std::span{oversized}.subspan(2U, oversized.size() - 4U)) {
+        gnss::ublox::stepFletcher(byte, ckA, ckB);
+    }
+    oversized[oversized.size() - 2U] = ckA;
+    oversized.back() = ckB;
+    s_rx.append(reinterpret_cast<const char *>(oversized.data()), oversized.size());
+    advance(200U);
+    const auto stats = data.gnssLatest.snapshot()[kNav];
+    CHECK(stats.oversizeDrops == 1U && stats.updates == 1U && stats.len == kOldFrame.size());
+    fw::FanoutView view{};
+    CHECK(data.gnssAppRing.peek(reader, view) == fw::Result::kNotFound);
+    data.unbindGnssBuffers();
 }
 
 fw::CommandResult command(uint8_t verb, std::span<const uint8_t> args = {})
@@ -559,6 +624,16 @@ void testGnssFactoryReset()
     startModule(nvs, 115200U, true);
     advance(3000U);
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
+    {
+        const auto status = s_context->data.gnssStatus.read();
+        CHECK(status.catalogPeriodMs[gnss::catalogSlot(2U)] == 3000U);
+        CHECK(status.catalogPeriodMs[gnss::catalogSlot(gnss::kBaseInfoId)] == 5000U);
+        constexpr std::string_view kBaseInfo =
+            "#BASEINFOA,56,GPS,FINE,2190,376748000,0,0,18,153;00000000,-2160493.199,"
+            "4383620.763,4084734.120,\"0000\",0*2edbd87a\r\n";
+        verifyN5RawFrame(gnss::OutputMsg::kBaseInfo,
+                         {reinterpret_cast<const uint8_t *>(kBaseInfo.data()), kBaseInfo.size()});
+    }
     // G-baud-save：启动从 460800 切到 115200 成功后发送一次 SAVECONFIG（在切速验证之后）。
     CHECK(s_hostBaud == 115200U && s_baudCommands == 1U && s_saveCommands == 1U &&
           s_saveAfterVerify);
@@ -1688,6 +1763,7 @@ static void bootF9pModule(size_t slot, nvs_handle_t nvs, std::span<uint8_t> demu
     s_f9pGgaWrites = 0U;
     s_f9pLastGsvEpochs = 0xFFU;
     s_f9pGsvWrites = 0U;
+    s_f9pLastNavSatEpochs = 0xFFU;
     s_f9pHighPrecNaks = 0U;
     s_f9pSatValsets = 0U;
     s_f9pTxLog.clear();
@@ -2207,6 +2283,11 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
 
     verifyF9pOutputTimeoutRollback(executor, nvs);
 
+    CHECK(fw::isOk(runSetting("gnss.out.nav-sat", "3", settings::Caller::kWeb, 1000U)));
+    CHECK(s_f9pLastNavSatEpochs == 15U); // 5 Hz 时每 15 历元输出一帧。
+    CHECK(fw::isOk(runSetting("gnss.out.nav-sat", "0", settings::Caller::kWeb, 1000U)));
+    CHECK(s_f9pLastNavSatEpochs == 0U);
+
     rtos::ExecutorTestAccess::bind(executor, nullptr);
     s_context->ioExecutor = nullptr;
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
@@ -2215,6 +2296,8 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(s_context->data.gnssStatus.read().state == gnss::State::kRunning);
     CHECK(s_f9pLastGgaEpochs == 5U && s_f9pLastGsvEpochs == 4U);
     CHECK(s_context->data.gnssOutCfg.read().period(kGga) == 500U);
+    CHECK(s_context->data.gnssOutCfg.read().period(gnss::kNavSatId) == 0U);
+    CHECK(s_f9pLastNavSatEpochs == 0U); // 冷启动也发送关闭值。
     CHECK(fw::isOk(s_context->gnss.stopBoot()));
 
     // 7. HPG 1.12 NMEA 高精度 VALSET NAK 降级：非致命回退至 3 键基础配置，正常进入 kRunning。
@@ -2300,6 +2383,22 @@ void testGnssF9pEndToEnd()
 
     // 场景 2：HPG 1.32 暴露 SBAS，验证稳定期/连发/回滚/RTCM 帧边界/超时满载排空
     bootF9pModule(1U, nvs, demux, pipe, "HPG 1.32");
+    CHECK(s_f9pLastNavSatEpochs == 1U);
+    CHECK(s_context->data.gnssStatus.read().catalogPeriodMs[gnss::catalogSlot(gnss::kNavSatId)] ==
+          1000U);
+    // 最大合法帧：16 + 12 × 254 = 3064 B，适合 3072 B 环内的 3069 B 载荷。
+    std::array<uint8_t, 3064U> navSat{0xB5U, 0x62U, 0x01U, 0x35U, 0xF0U, 0x0BU};
+    navSat[10] = 1U;
+    navSat[11] = 254U;
+    uint8_t ckA = 0U;
+    uint8_t ckB = 0U;
+    for (const uint8_t byte : std::span{navSat}.subspan(2U, navSat.size() - 4U)) {
+        gnss::ublox::stepFletcher(byte, ckA, ckB);
+    }
+    navSat[navSat.size() - 2U] = ckA;
+    navSat.back() = ckB;
+    verifyN5RawFrame(gnss::OutputMsg::kNavSat, navSat);
+    verifyOversizeNavSat();
     const auto caps132 = s_context->data.gnssCaps.read();
     CHECK((caps132.constMask & settings::const_bit::kSbas) != 0U);
     rtos::Executor executor{};

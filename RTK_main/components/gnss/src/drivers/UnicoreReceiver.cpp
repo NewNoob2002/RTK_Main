@@ -28,10 +28,11 @@ using unicore::kVersionTag;
 // $command 应答（classifyReply）与 #VERSIONA 探测应答（matchProbe）各需一个解码器，缺一则对应帧落入 unknown。
 constexpr std::array<const demux::Decoder *, 2> kDecoders{&unicore::kResponseDecoder,
                                                           &demux::unicore_hash::kDecoder};
+static_assert(kBaseInfoMaxFrame <= demux::unicore_hash::kMaxFrame);
 
 /** 报文名字（下标 = OutputMsg）：与大写常量同名，便于与手册/日志对照。 */
 constexpr std::array<const char *, kOutputMsgCount> kOutputNames = {
-    "GPGGA", "SATSINFOA", "HEADINGA", "GPGST", "GPRMC", "GPGSA", "GPGSV",
+    "GPGGA", "SATSINFOA", "HEADINGA", "GPGST", "GPRMC", "GPGSA", "GPGSV", "BASEINFOA", nullptr,
 };
 
 constexpr std::array<uint16_t, 10U> kTimed{0U,    50U,   100U,  200U,  500U,
@@ -47,10 +48,13 @@ template <Model ModelType> constexpr auto unicoreCatalog() noexcept
 {
     constexpr bool kCm = ModelType == Model::kCm680;
     constexpr bool kHeading = ModelType == Model::kUm982;
+    constexpr bool kBaseInfo = ModelType == Model::kUm980 || ModelType == Model::kUm982;
     constexpr size_t kCmCatalogSize = 20U;
     constexpr uint16_t kHalfSecond = 500U;
     constexpr uint16_t kOneSecond = 1000U;
-    std::array<MsgDesc, kCmCatalogSize + (kCm ? 0U : 1U) + (kHeading ? 1U : 0U)> rows{};
+    std::array<MsgDesc,
+               kCmCatalogSize + (kCm ? 0U : 1U) + (kHeading ? 1U : 0U) + (kBaseInfo ? 1U : 0U)>
+        rows{};
     size_t i = 0U;
     using detail::nmeaMsg;
     const auto timed =
@@ -76,11 +80,15 @@ template <Model ModelType> constexpr auto unicoreCatalog() noexcept
         rows[i++] = {outputMsgId(OutputMsg::kSatsInfo),
                      "SATSINFOA",
                      MsgClass::kAsciiLog,
-                     0U,
+                     kBaseInfo ? uint16_t{3000U} : uint16_t{0U},
                      kWholeSeconds,
                      4096U,
                      OutputMsg::kSatsInfo,
                      kAppLog};
+    }
+    if constexpr (kBaseInfo) {
+        rows[i++] = {kBaseInfoId,   "BASEINFOA",       MsgClass::kAsciiLog,  5000U,
+                     kWholeSeconds, kBaseInfoMaxFrame, OutputMsg::kBaseInfo, kAppLog};
     }
     if constexpr (kHeading) {
         rows[i++] = {outputMsgId(OutputMsg::kHeading),
@@ -102,6 +110,7 @@ template <Model ModelType> constexpr auto unicoreCatalog() noexcept
 }
 
 constexpr auto kUm980Catalog = unicoreCatalog<Model::kUm980>();
+constexpr auto kUm981Catalog = unicoreCatalog<Model::kUm981>();
 constexpr auto kUm982Catalog = unicoreCatalog<Model::kUm982>();
 constexpr auto kCm680Catalog = unicoreCatalog<Model::kCm680>();
 
@@ -326,6 +335,9 @@ OutputMsg UnicoreReceiver::classifyFrame(const demux::Decoder &dec,
     if (detail::startsWith(frame, "#HEADINGA,")) {
         return OutputMsg::kHeading;
     }
+    if (&dec == &demux::unicore_hash::kDecoder && detail::startsWith(frame, "#BASEINFOA,")) {
+        return OutputMsg::kBaseInfo;
+    }
     return Receiver::classifyFrame(dec, frame);
 }
 
@@ -355,10 +367,16 @@ std::span<const MsgDesc> UnicoreReceiver::catalog(Model model) const noexcept
     if (model == Model::kCm680) {
         return kCm680Catalog;
     }
+    if (model == Model::kUm981) {
+        return kUm981Catalog;
+    }
     if ((caps(model) & cap::kHeading) != 0U) {
         return kUm982Catalog;
     }
-    return kUm980Catalog;
+    // UM982 经家族驱动查询时，仍应提供两款接收机共有的报文。
+    return (model == Model::kUm980 || model == Model::kUm982)
+               ? std::span<const MsgDesc>{kUm980Catalog}
+               : std::span<const MsgDesc>{kUm981Catalog};
 }
 
 fw::Status UnicoreReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,
@@ -368,7 +386,7 @@ fw::Status UnicoreReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t per
     if (entry == nullptr) {
         return fw::Status::kNotSupported;
     }
-    if (entry->id <= kOutputMsgCount) {
+    if (outputMsgForId(entry->id) != OutputMsg::kNone) {
         return Receiver::buildCatalogOutput(*entry, periodMs, model, plan, out);
     }
     if (entry->id == kBestPosId && model == Model::kCm680) {
