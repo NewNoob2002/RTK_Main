@@ -74,7 +74,6 @@ struct Store {
     std::string_view gsv{};
     core::PhoneNtripConfig ntrip{};
     core::PhoneJsonServerConfig jsonSrv{};
-    core::PhoneThingsboardConfig tb{};
     unsigned resetCalls = 0U;
     bool lastFactory = false;
     bool lastReboot = false;
@@ -164,13 +163,6 @@ core::services::PhoneCompatOps makeOps(Store &store)
         .setJsonServer =
             [](void *ctx, const core::PhoneJsonServerConfig &cfg, uint32_t) noexcept {
                 static_cast<Store *>(ctx)->jsonSrv = cfg;
-                return true;
-            },
-        .readThingsboard =
-            [](const void *ctx) noexcept { return static_cast<const Store *>(ctx)->tb; },
-        .setThingsboard =
-            [](void *ctx, const core::PhoneThingsboardConfig &cfg, uint32_t) noexcept {
-                static_cast<Store *>(ctx)->tb = cfg;
                 return true;
             },
         .scheduleReset =
@@ -422,13 +414,9 @@ void testDualAppMessagesAndPppGate()
     f.expectReply(kSurvey, kSatTrack, kSet, std::span{expectedSat}.first(5U), kSetRes, kFail);
     TEST_ASSERT_EQUAL_UINT(0U, f.store.satRequests);
 
-    // 0x33 Nav = Thingsboard（86 B 回显）
-    core::PhoneThingsboardConfig tb{};
-    tb[0U] = 1U;
-    tb[2U] = 'C';
-    tb[82U] = 0xBBU;
-    f.expectReply(kNav, kPppOrTb, kSet, std::span{tb}.first(10U), kSetRes, kFail);
-    f.expectReply(kNav, kPppOrTb, kSet, tb, kSetRes, kOk);
+    // Nav 走 MQTT 分支，完整配置与延迟应答在 main_host_check 验证。
+    const std::array<uint8_t, core::kPhoneThingsboardBytes> tb{};
+    f.expectReply(kNav, kPppOrTb, kSet, tb, kSetRes, kFail);
     f.expectReply(kNav, kPppOrTb, kQuery, {}, kQueryRes, tb);
 
     // 0x33 Survey PPP 不支持（CM680）：query 恒回 0，set 直接回 02 02 且不发任何命令

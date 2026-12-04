@@ -2066,7 +2066,7 @@ void powerPhoneWhitelist(bool admitted)
     dirty(1U);
     link_round(tick);
     CHECK(s_link_manager.whitelist().size() == s_saved_count && !s_whitelist_pending);
-    CHECK(!ModuleTestAccess::phoneBlobWrites(s_clock));
+    CHECK(!ModuleTestAccess::writePhoneJsonServer(s_clock));
     CHECK(!appContext().storage.hasPendingWrites());
 }
 
@@ -3147,11 +3147,6 @@ void phoneNvsReadback()
     jsonSrv[0U] = 'j';
     jsonSrv[36U] = 1U;
     CHECK(storage.setPhoneJsonServer(jsonSrv, s_clock));
-    core::PhoneThingsboardConfig tb{};
-    tb[0U] = 1U;
-    tb[2U] = 't';
-    tb[85U] = 7U;
-    CHECK(storage.setPhoneThingsboard(tb, s_clock));
 
     s_clock += 499U;
     static_cast<void>(storage.poll(s_clock));
@@ -3167,7 +3162,6 @@ void phoneNvsReadback()
     // 清空内存值后通过 StoreCatalog 重新回读，验证全部手机键完整持久化。
     CHECK(storage.setPhoneHeight(core::AntennaHeight{}, s_clock));
     CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
-    CHECK(storage.setPhoneThingsboard(core::PhoneThingsboardConfig{}, s_clock));
     context.data.gnssSatTrack.write(std::nullopt);
     const auto loaded = storage.loadKeys(keys);
     CHECK(loaded.saved == keys.size() && loaded.failed == 0U);
@@ -3177,7 +3171,6 @@ void phoneNvsReadback()
     CHECK(context.data.gnssSatTrack.read() == satCfg);
     CHECK(storage.phoneSnPn() == snPn);
     CHECK(storage.phoneJsonServer() == jsonSrv);
-    CHECK(storage.phoneThingsboard() == tb);
 
     // 验证 0x1E 延迟 >=200 ms 才执行重启与恢复出厂（先让应答发出）。
     auto sys = context.data.systemStatus.read();
@@ -4323,6 +4316,304 @@ void phoneNtripQueryWriteback()
     CHECK(saved == cfg);
 }
 
+/** @brief 经 Nav 路由和 Storage 执行器验证 MQTT 线格式、兼容加载与组写结果。 */
+void phoneMqttConfig()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+
+    constexpr fw::StoreKey kMqttKey{.ns = "rtk",
+                                    .key = "mqtt_v1",
+                                    .type = fw::StoreType::kBlob,
+                                    .maxSize = 134U,
+                                    .help = "MQTT"};
+    constexpr fw::StoreKey kObsoleteKey{.ns = "rtk",
+                                        .key = "tb_cfg",
+                                        .type = fw::StoreType::kBlob,
+                                        .maxSize = 86U,
+                                        .help = "Legacy"};
+    std::array<uint8_t, 134U> legacyMqtt{};
+    std::memcpy(legacyMqtt.data(), "old-broker.example", 18U);
+    legacyMqtt[128U] = 0xB3U;
+    legacyMqtt[129U] = 0x22U; // 8883，小端。
+    legacyMqtt[130U] = 60U;
+    legacyMqtt[132U] = 1U; // 老记录的 TLS 字节没有 CA 标志。
+    std::array<uint8_t, 86U> obsolete{};
+    obsolete[0U] = 1U;
+    CHECK(store::writeBlob(kMqttKey, legacyMqtt) == ESP_OK);
+    CHECK(store::writeBlob(kObsoleteKey, obsolete) == ESP_OK);
+    CHECK(fw::isOk(context.storage.init()));
+    auto cfg = context.data.mqttConfig.read();
+    CHECK(!cfg.enable && cfg.tls && !cfg.caCustom && cfg.port == 8883U && cfg.interval == 60U);
+    CHECK(std::string_view{cfg.host.data()} == "old-broker.example");
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "mqtt_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    constexpr uint16_t kMsg = 0x33U;
+    constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
+    constexpr std::array<uint8_t, 2U> kFail{2U, 2U};
+    constexpr std::array<uint8_t, 1U> kExt{1U};
+    constexpr std::array<uint8_t, 1U> kUnknownExt{2U};
+    std::array<char, NVS_STORE_SN_MAX + 1U> sn{};
+    std::memcpy(sn.data(), "NAV123", 6U);
+    context.data.settingsSn.write(sn);
+    context.data.mqttStatus.write({.state = mqtt::State::kConnecting});
+
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        append(0U, kMsg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+    };
+    proto::FrameParser parser{};
+    const auto parse = [&](size_t index, uint8_t type) {
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == kMsg && frame.type == type);
+        return frame.payload;
+    };
+    const auto query = [&](std::span<const uint8_t> request, size_t len) {
+        const size_t index = s_write_calls;
+        send(proto::msg_type::kQuery, request);
+        CHECK(s_write_calls == index + 1U);
+        const auto reply = parse(index, proto::msg_type::kQueryRes);
+        CHECK(reply.size() == len);
+        return reply;
+    };
+    const auto set = [&](std::span<const uint8_t> payload, bool deferred, bool ok) {
+        const size_t index = s_write_calls;
+        send(proto::msg_type::kSet, payload);
+        if (deferred) {
+            CHECK(s_write_calls == index);
+            CHECK(context.bt_link.hasPendingSettings());
+            runExecutorRound(s_linkRound);
+            link_round(tick);
+            CHECK(!context.bt_link.hasPendingSettings());
+        }
+        CHECK(s_write_calls == index + 1U);
+        CHECK(std::ranges::equal(parse(index, proto::msg_type::kSetRes), ok ? kOk : kFail));
+    };
+
+    const auto initial = query({}, 86U);
+    CHECK(initial[0U] == 0U && initial[1U] == 0U && initial[82U] == 0xB3U &&
+          initial[83U] == 0x22U && initial[84U] == 0U && initial[85U] == 0U);
+    CHECK(query(kUnknownExt, 86U)[1U] == 0U);
+
+    constexpr std::string_view kHost = "12345678901234567890123.example"; // 31 B
+    constexpr std::string_view kPass = "syntheticpass15";
+    constexpr std::string_view kLongHost = "123456789012345678901234.example"; // 32 B
+    const std::array fields{settings::FieldWrite{settings::KeyId::kMqttHost, kLongHost}};
+    settings::Ticket ticket{};
+    std::array<uint8_t, 88U> update{};
+    update[0U] = 1U;
+    update[1U] = 0xFFU;
+    std::fill_n(update.begin() + 2, 32U, 'X');
+    std::memcpy(update.data() + 34U, kPass.data(), kPass.size());
+    std::memcpy(update.data() + 50U, kHost.data(), kHost.size());
+    update[82U] = update[83U] = 0xFFU; // 65535，小端。
+    update[86U] = 1U;
+
+    const size_t firstReply = s_write_calls;
+    send(proto::msg_type::kSet, std::span{update}.first(86U));
+    CHECK(s_write_calls == firstReply && context.bt_link.hasPendingSettings());
+    const auto firstToken = context.data.ntripToken.load();
+    CHECK(firstToken != 0U && firstToken == context.data.mqttPatch.read().token);
+    auto repeat = update;
+    repeat[0U] = 0U;
+    set(repeat, false, false);
+    CHECK(context.bt_link.hasPendingSettings() && context.data.ntripToken.load() == firstToken);
+    CHECK(context.settings.setNetGroup(fields, settings::Caller::kWeb, ticket) ==
+          settings::Error::kBusy);
+    CHECK(context.data.mqttPatch.read().token == firstToken);
+    runExecutorRound(s_linkRound);
+    link_round(tick);
+    CHECK(s_write_calls == firstReply + 2U && !context.bt_link.hasPendingSettings());
+    CHECK(std::ranges::equal(parse(firstReply + 1U, proto::msg_type::kSetRes), kOk));
+
+    cfg = context.data.mqttConfig.read();
+    CHECK(cfg.enable && cfg.tls && cfg.port == 65535U && cfg.interval == 60U);
+    CHECK(std::string_view{cfg.host.data()} == kHost && std::string_view{cfg.pass.data()} == kPass);
+
+    context.data.mqttStatus.write({.state = mqtt::State::kOnline});
+    const auto extended = query(kExt, 89U);
+    const auto allZero = [](auto bytes) {
+        return std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0U; });
+    };
+    constexpr std::array<uint8_t, 16U> kSn{'N', 'A', 'V', '1', '2', '3'};
+    CHECK(extended[0U] == 1U && extended[1U] == 1U);
+    CHECK(std::ranges::equal(extended.subspan(2U, 16U), kSn) &&
+          std::ranges::equal(extended.subspan(18U, 16U), kSn));
+    CHECK(allZero(extended.subspan(34U, 16U)) && extended[81U] == 0U);
+    CHECK(extended[86U] == 1U && extended[87U] == 0U && extended[88U] == 0U);
+    std::array<uint8_t, 89U> writeback{};
+    std::copy(extended.begin(), extended.end(), writeback.begin());
+    set(writeback, true, true);
+    writeback[88U] = 0xFFU;
+    set(writeback, true, true);
+    writeback[87U] = writeback[88U] = 1U;
+    set(writeback, false, false); // 请求中伪造的 CA 状态不能授权启用自定义 CA。
+    writeback[87U] = 0U;
+    writeback[86U] = 2U;
+    set(writeback, false, false);
+
+    auto invalid = update;
+    invalid[0U] = 0U; // 验证被拒的事务也不改变其他字段。
+    invalid[87U] = 1U;
+    set(invalid, false, false);
+    invalid = update;
+    invalid[0U] = 2U;
+    set(invalid, false, false);
+    invalid = update;
+    invalid[82U] = invalid[83U] = 0U;
+    set(invalid, false, false);
+    invalid[84U] = 1U;
+    set(invalid, false, false);
+    invalid = update;
+    invalid[50U] = '/';
+    set(invalid, false, false);
+    invalid = update;
+    invalid[34U] = ';';
+    set(invalid, false, false);
+    for (const size_t offset : {34U, 50U}) {
+        invalid = update;
+        invalid[offset] = 0U; // 字段剩余部分非零，不是保留现值的全零编码。
+        set(invalid, false, false);
+    }
+    invalid = update;
+    invalid[81U] = 'a';
+    set(invalid, false, false);
+    invalid = update;
+    invalid[49U] = 'b';
+    set(invalid, false, false);
+    invalid = update;
+    invalid[86U] = 2U;
+    set(invalid, false, false);
+    invalid = update;
+    invalid[87U] = 2U;
+    set(invalid, false, false);
+    set(std::span{update}.first(85U), false, false);
+    set(std::span{update}.first(87U), false, false);
+
+    for (const auto caller : {settings::Caller::kWeb, settings::Caller::kConsole}) {
+        CHECK(context.settings.setNetGroup(fields, caller, ticket) == settings::Error::kOk);
+        const auto pending = context.data.mqttPatch.read();
+        CHECK(pending.token == ticket.payloadToken &&
+              context.data.ntripToken.load() == pending.token);
+        set(repeat, false, false);
+        const auto retained = context.data.mqttPatch.read();
+        CHECK(context.data.ntripToken.load() == pending.token && retained.token == pending.token &&
+              retained.mask == pending.mask && retained.value.host == pending.value.host &&
+              retained.value.pass == pending.value.pass &&
+              retained.value.port == pending.value.port &&
+              retained.value.enable == pending.value.enable &&
+              retained.value.tls == pending.value.tls &&
+              retained.value.interval == pending.value.interval &&
+              retained.value.caCustom == pending.value.caCustom);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone &&
+              fw::isOk(result.status));
+    }
+    const auto stillOn = context.data.mqttConfig.read();
+    CHECK(stillOn.enable && std::string_view{stillOn.pass.data()} == kPass);
+
+    // 构造已有 CA 选择，验证旧 App 回写只修改基础字段，扩展帧可显式清除。
+    cfg = context.data.mqttConfig.read();
+    cfg.caCustom = true;
+    context.data.mqttConfig.write(cfg);
+    const auto masked = query({}, 86U);
+    CHECK(allZero(masked.subspan(34U, 48U)));
+    std::copy(masked.begin(), masked.end(), update.begin());
+    set(std::span{update}.first(86U), true, true);
+    CHECK(query(kExt, 89U)[87U] == 1U);
+    context.data.mqttConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.mqttConfig.read().caCustom);
+
+    update[0U] = 0U;
+    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    set(update, true, false);
+    CHECK(context.data.mqttConfig.read().enable && context.data.mqttConfig.read().caCustom);
+    nvs_shim_clear_key_fail();
+    set(update, true, true);
+
+    // 执行前断开应取消旧凭据，避免提交已经无应答会话的设置。
+    update[0U] = 1U;
+    const size_t replies = s_write_calls;
+    send(proto::msg_type::kSet, update);
+    CHECK(s_write_calls == replies && context.bt_link.hasPendingSettings());
+    event(SPP_SERVER_EVT_CLOSE, 1U);
+    link_round(tick);
+    CHECK(!context.bt_link.hasPendingSettings());
+    runExecutorRound(s_linkRound);
+    CHECK(!context.data.mqttConfig.read().enable && s_write_calls == replies);
+
+    context.data.mqttConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    cfg = context.data.mqttConfig.read();
+    CHECK(!cfg.enable && !cfg.caCustom && cfg.port == 65535U && cfg.tls && cfg.interval == 60U);
+    CHECK(std::string_view{cfg.host.data()} == kLongHost &&
+          std::string_view{cfg.pass.data()} == kPass);
+    std::array<uint8_t, 86U> actual{};
+    size_t used = 0U;
+    CHECK(store::readBlob(kObsoleteKey, actual, used) == ESP_OK && used == actual.size() &&
+          actual == obsolete);
+
+    open(1U, kPhone);
+    CHECK(context.data.netConfig.read().available && context.data.ntripToken.load() == 0U);
+    CHECK(power::s_power_requests.requestShutdown(board::BootMode::kNormal,
+                                                  board::ShutdownReason::kKey));
+    const auto nextToken = context.data.ntripNextToken.load();
+    set(update, false, false);
+    // 已过设置注册表并进入后端，SettingAdmission 拒绝后释放令牌，没有在途命令。
+    CHECK(context.data.ntripNextToken.load() == nextToken + 1U &&
+          context.data.ntripToken.load() == 0U && !context.bt_link.hasPendingSettings());
+    runExecutorRound(s_linkRound);
+    CHECK(!context.data.mqttConfig.read().enable);
+    power::s_power_requests.releaseAction();
+
+    legacyMqtt[132U] = 0x04U; // 其余字段有效，未知标志位使整组记录失效。
+    CHECK(store::writeBlob(kMqttKey, legacyMqtt) == ESP_OK);
+    context.data.mqttConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    cfg = context.data.mqttConfig.read();
+    CHECK(!cfg.enable && cfg.tls && !cfg.caCustom && cfg.port == mqtt::kTlsPort &&
+          cfg.interval == mqtt::kDefaultIntervalS && cfg.host[0U] == '\0');
+
+    context.boardProfile = board::byId(board::BoardId::kE1DevKit);
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(!context.data.netConfig.read().available);
+    const auto unavailableToken = context.data.ntripNextToken.load();
+    set(update, false, false);
+    CHECK(context.data.ntripNextToken.load() == unavailableToken &&
+          !context.bt_link.hasPendingSettings());
+}
+
 /** @brief 经真实手机路由与 kNet 拉表状态验证成功、失败、超时和重复刷新。 */
 void phoneNtripTable()
 {
@@ -5142,6 +5433,8 @@ int main(int argc, const char **raw_args)
         netLogWords();
     } else if (std::strcmp(argv[1], "phone_ntrip_query_writeback") == 0) {
         phoneNtripQueryWriteback();
+    } else if (std::strcmp(argv[1], "phone_mqtt_config") == 0) {
+        phoneMqttConfig();
     } else if (std::strcmp(argv[1], "phone_ntrip_table") == 0) {
         phoneNtripTable();
     } else if (std::strcmp(argv[1], "ntrip_table_reopen") == 0) {

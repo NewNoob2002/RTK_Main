@@ -87,7 +87,10 @@ struct NtripPatch {
     uint8_t mask = 0U;
 };
 
-/** kStorage 的 MQTT 凭据和事务暂存，仅 kStorage 写，kNet 读运行配置。 */
+// 低 6 位对应注册表中的 MQTT 键，第 6 位用于 Nav CA 选择。
+inline constexpr uint8_t kMqttCaCustomPatch = 1U << 6U;
+
+/** MQTT 组写暂存，经事务令牌移交到 kLink 的 Storage 命令。 */
 struct MqttPatch {
     mqtt::Config value{};
     uint32_t token = 0U;

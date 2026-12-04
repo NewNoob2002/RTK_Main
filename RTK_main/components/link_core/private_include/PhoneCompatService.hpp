@@ -34,6 +34,10 @@ inline constexpr size_t kPhoneSnPnBytes = kPhoneSnBytes + kPhonePnBytes;
 inline constexpr size_t kPhoneNtripBytes = 112U;
 inline constexpr size_t kPhoneJsonServerBytes = 42U;
 inline constexpr size_t kPhoneThingsboardBytes = 86U;
+inline constexpr size_t kPhoneThingsboardSetBytes = kPhoneThingsboardBytes + 2U;
+inline constexpr size_t kPhoneThingsboardReplyBytes = kPhoneThingsboardSetBytes + 1U;
+inline constexpr uint8_t kPhoneThingsboardExtVersion = 1U;
+inline constexpr uint8_t kPhoneThingsboardCaCustom = 1U;
 
 using AntennaHeight = std::array<uint8_t, kAntennaHeightBytes>;
 using SatConfigBlob = std::array<uint8_t, kSatConfigBlobBytes>;
@@ -41,7 +45,7 @@ using PhonePn = std::array<uint8_t, kPhonePnBytes>;
 using PhoneSnPn = std::array<uint8_t, kPhoneSnPnBytes>;
 using PhoneNtripConfig = std::array<uint8_t, kPhoneNtripBytes>;
 using PhoneJsonServerConfig = std::array<uint8_t, kPhoneJsonServerBytes>;
-using PhoneThingsboardConfig = std::array<uint8_t, kPhoneThingsboardBytes>;
+using PhoneThingsboardReply = std::array<uint8_t, kPhoneThingsboardReplyBytes>;
 
 /** Survey 0x06 截止角与星座开关配置（NVS 序列化固定 6 B；默认零初始化以保持 AppContext 在 .bss）。 */
 struct SatTrackConfig {
@@ -144,8 +148,10 @@ struct PhoneCompatOps {
     bool (*setNtrip)(void *, const PhoneNtripConfig &, uint32_t) noexcept = nullptr;
     PhoneJsonServerConfig (*readJsonServer)(const void *) noexcept = nullptr;
     bool (*setJsonServer)(void *, const PhoneJsonServerConfig &, uint32_t) noexcept = nullptr;
-    PhoneThingsboardConfig (*readThingsboard)(const void *) noexcept = nullptr;
-    bool (*setThingsboard)(void *, const PhoneThingsboardConfig &, uint32_t) noexcept = nullptr;
+    PhoneThingsboardReply (*readThingsboard)(const void *) noexcept = nullptr;
+    bool (*setThingsboard)(void *, std::span<const uint8_t>) noexcept = nullptr;
+    std::optional<bool> (*thingsboardResult)(const void *) noexcept = nullptr;
+    void (*cancelThingsboard)(void *) noexcept = nullptr;
     bool (*scheduleReset)(void *, bool, bool, uint32_t) noexcept = nullptr;
     bool (*wifiConfigSupported)(const void *) noexcept = nullptr;
     bool (*scheduleWifiConfig)(void *, uint32_t) noexcept = nullptr;
@@ -167,6 +173,7 @@ struct PhoneCompatService {
     bool heightWaiting = false;
     bool snPnWaiting = false;
     bool ntripWaiting = false;
+    bool thingsboardWaiting = false;
     bool gsmWaiting = false;
     bool gsmProbeWaiting = false;
     uint32_t gsmProbeSinceMs = 0U;

@@ -115,7 +115,6 @@ constexpr std::array kPhoneKeys{
     withLoader(store::kPhoneSatCfgKey, &StorageModule::loadPhoneSatCfg),
     withLoader(store::kPhonePnKey, &StorageModule::loadPhonePn),
     withLoader(store::kPhoneJsonSrvKey, &StorageModule::loadPhoneJsonSrv),
-    withLoader(store::kPhoneTbKey, &StorageModule::loadPhoneTb),
 };
 static_assert(fw::uniqueKeys(kPhoneKeys));
 

@@ -42,14 +42,11 @@ struct ModuleTestAccess {
     }
 
     static constexpr size_t kRxBudgetBytes = BtLinkModule::kRxBudgetBytes;
-    /** @brief 检查三个手机直写入口各自拒绝关门后的设置。 @param nowMs: 单调时钟。 @retval true 至少一项被受理。 */
-    static bool phoneBlobWrites(uint32_t nowMs) noexcept
+    /** @brief 尝试登记手机 JSON 服务器配置直写。 @param nowMs: 单调时钟。 @retval true 已登记。 */
+    static bool writePhoneJsonServer(uint32_t nowMs) noexcept
     {
         auto &link = appContext().bt_link;
-        const bool ntrip = BtLinkModule::onSetNtrip(&link, {}, nowMs);
-        const bool json = BtLinkModule::onSetJsonServer(&link, {}, nowMs);
-        const bool tb = BtLinkModule::onSetThingsboard(&link, {}, nowMs);
-        return ntrip || json || tb;
+        return BtLinkModule::onSetJsonServer(&link, {}, nowMs);
     }
 
     /** @brief 逐条交付日志，通过输出替身检查 pop 与交付的边界。 @retval true 已输出。 */
