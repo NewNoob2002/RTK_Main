@@ -61,6 +61,50 @@ const char *gnssBaseValueName(std::string_view key, uint32_t value) noexcept
 constexpr StoreValueName kGnssBaseNames = &gnssBaseValueName;
 
 /**
+ * @brief 显示 out 的原有 blob 长度，记录字段剩余空间用于定长补齐。
+ * @param bytes: 已校验的 cfg_v1。
+ * @param index: 控制台字段下标。
+ * @param width: 记录中的字段宽度。
+ * @retval 显示长度。
+ * @note 纯函数，线程安全。
+ */
+size_t gnssConfigFieldSize(std::span<const uint8_t> bytes, size_t index, size_t width) noexcept
+{
+    return index == gnss_store::kOutKeyIndex ? bytes[offsetof(gnss_store::ConfigRecord, outLen)]
+                                             : width;
+}
+constexpr StoreGroup kGnssConfigGroup{"gnss.config",
+                                      "GNSS user settings",
+                                      kGnssConfig,
+                                      nullptr,
+                                      &gnss_store::kConfigRecordKey,
+                                      &gnss_store::validConfigRecord,
+                                      kGnssConfig.size() - 1U,
+                                      &gnssConfigFieldSize};
+constexpr StoreGroup kGnssBaseGroup{
+    "gnss.base",     "GNSS work mode & base settings", kGnssBase,
+    kGnssBaseNames,  &gnss_store::kBaseRecordKey,      &gnss_store::validBaseRecord,
+    kGnssBase.size()};
+static_assert(sizeof(gnss_store::ConfigRecord) <= store::kMaxBlobKeyBytes &&
+              sizeof(gnss_store::BaseRecord) <= store::kMaxBlobKeyBytes);
+static_assert(offsetof(gnss_store::ConfigRecord, rate) == 0U &&
+              offsetof(gnss_store::ConfigRecord, gsv) == 1U &&
+              offsetof(gnss_store::ConfigRecord, out) == 2U &&
+              offsetof(gnss_store::ConfigRecord, ggaGate) == 2U + data::GnssOutConfig::kBlobBytes &&
+              offsetof(gnss_store::ConfigRecord, ggaMinSats) ==
+                  3U + data::GnssOutConfig::kBlobBytes);
+static_assert(offsetof(gnss_store::BaseRecord, mode) == 0U &&
+              offsetof(gnss_store::BaseRecord, baseType) == 1U &&
+              offsetof(gnss_store::BaseRecord, svyS) == 2U &&
+              offsetof(gnss_store::BaseRecord, svyAccCm) == 4U &&
+              offsetof(gnss_store::BaseRecord, svyToS) == 6U &&
+              offsetof(gnss_store::BaseRecord, fixLat) == 8U &&
+              offsetof(gnss_store::BaseRecord, fixLon) == 16U &&
+              offsetof(gnss_store::BaseRecord, fixHeight) == 24U &&
+              offsetof(gnss_store::BaseRecord, rtcmOut) == 28U &&
+              offsetof(gnss_store::BaseRecord, msm) == 42U);
+
+/**
  * @brief  gnss.cache 的数值显示名：family/model 存的是 gnss::Family/Model 枚举值
  * @param  key: 键名
  * @param  value: NVS 读出的数值
@@ -84,10 +128,9 @@ const char *gnssCacheValueName(std::string_view key, uint32_t value) noexcept
 }
 constexpr StoreValueName kGnssCacheNames = &gnssCacheValueName;
 #else
-constexpr std::span<const fw::StoreKey> kGnssConfig{};
-constexpr std::span<const fw::StoreKey> kGnssBase{};
+constexpr StoreGroup kGnssConfigGroup{"gnss.config", "GNSS user settings", {}};
+constexpr StoreGroup kGnssBaseGroup{"gnss.base", "GNSS work mode & base settings", {}};
 constexpr std::span<const fw::StoreKey> kGnssCache{};
-constexpr StoreValueName kGnssBaseNames = nullptr;
 constexpr StoreValueName kGnssCacheNames = nullptr;
 #endif
 
@@ -124,8 +167,8 @@ constexpr std::array kBtKeys{
 static_assert(fw::uniqueKeys(kBtKeys));
 
 constexpr std::array<StoreGroup, 6U> kCatalog{{
-    {"gnss.config", "GNSS user settings", kGnssConfig, nullptr},
-    {"gnss.base", "GNSS work mode & base settings", kGnssBase, kGnssBaseNames},
+    kGnssConfigGroup,
+    kGnssBaseGroup,
     {"gnss.cache", "last detected GNSS receiver (probe hint)", kGnssCache, kGnssCacheNames},
     {"phone", "phone protocol settings", kPhoneKeys, nullptr},
     {"bt", "Bluetooth startup settings", kBtKeys, nullptr},

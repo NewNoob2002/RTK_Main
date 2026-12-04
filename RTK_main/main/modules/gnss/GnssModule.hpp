@@ -275,101 +275,11 @@ public:
      * @note 仅 kIo 串行路径，不阻塞，非 ISR。
      */
     static fw::Result saveBaud(const void *obj, std::span<uint8_t> out, size_t &len) noexcept;
-    /**
-     * @brief 从 NVS 编码恢复定位频率
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param in: 1 字节小端值；多余字节忽略
-     * @retval kOk 已应用
-     * @retval kInvalidArg 输入不足或数值不合法
-     * @note 仅启动期加载或 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result loadRate(void *obj, std::span<const uint8_t> in) noexcept;
-    /**
-     * @brief 把定位频率编码供 NVS 保存
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param[out] out: 输出缓冲或结果
-     * @param[out] len: 成功为 1，失败不变
-     * @retval kOk 已写入并更新 len
-     * @retval kInvalidArg 输出不足，len 不变
-     * @note 仅 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result saveRate(const void *obj, std::span<uint8_t> out, size_t &len) noexcept;
-    /**
-     * @brief 从 NVS 编码恢复GSV 开关
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param in: 1 字节小端值；多余字节忽略
-     * @retval kOk 已应用
-     * @retval kInvalidArg 输入不足或数值不合法
-     * @note 仅启动期加载或 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result loadGsv(void *obj, std::span<const uint8_t> in) noexcept;
-    /**
-     * @brief 把GSV 开关编码供 NVS 保存
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param[out] out: 输出缓冲或结果
-     * @param[out] len: 成功为 1，失败不变
-     * @retval kOk 已写入并更新 len
-     * @retval kInvalidArg 输出不足，len 不变
-     * @note 仅 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result saveGsv(const void *obj, std::span<uint8_t> out, size_t &len) noexcept;
-    /**
-     * @brief 从 NVS 恢复统一输出配置
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param in: 输入字节视图
-     * @retval kOk 已恢复
-     * @retval kInvalidArg 编码非法；原配置非法时回填默认值
-     * @note 仅启动期加载或 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result loadOut(void *obj, std::span<const uint8_t> in) noexcept;
-    /**
-     * @brief 把有效输出配置或默认配置编码供 NVS 保存
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param[out] out: 输出缓冲或结果
-     * @param[out] len: 有效字节数输出
-     * @retval kOk 已写入 8 字节并设置 len
-     * @retval kNoSpace 输出不足，len 不变
-     * @note 仅 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result saveOut(const void *obj, std::span<uint8_t> out, size_t &len) noexcept;
-    /**
-     * @brief 从 NVS 编码恢复 GGA 质量门控开关
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param in: 1 字节值（0/1）
-     * @retval kOk 已应用
-     * @retval kInvalidArg 输入不足或数值越界
-     * @note 仅启动期加载或 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result loadGgaGate(void *obj, std::span<const uint8_t> in) noexcept;
-    /**
-     * @brief 把 GGA 质量门控开关编码供 NVS 保存
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param[out] out: 输出缓冲
-     * @param[out] len: 成功为 1，失败不变
-     * @retval kOk 已写入并更新 len
-     * @retval kInvalidArg 输出不足，len 不变
-     * @note 仅 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result saveGgaGate(const void *obj, std::span<uint8_t> out, size_t &len) noexcept;
-    /**
-     * @brief 从 NVS 编码恢复 GGA 质量门控最低卫星数
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param in: 1 字节值（0..40）
-     * @retval kOk 已应用
-     * @retval kInvalidArg 输入不足或数值越界
-     * @note 仅启动期加载或 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result loadGgaMinSats(void *obj, std::span<const uint8_t> in) noexcept;
-    /**
-     * @brief 把 GGA 质量门控最低卫星数编码供 NVS 保存
-     * @param obj: 未使用；通过 appContext().gnss 定位单例
-     * @param[out] out: 输出缓冲
-     * @param[out] len: 成功为 1，失败不变
-     * @retval kOk 已写入并更新 len
-     * @retval kInvalidArg 输出不足，len 不变
-     * @note 仅 kIo 串行路径，不阻塞，非 ISR。
-     */
-    static fw::Result saveGgaMinSats(const void *obj, std::span<uint8_t> out, size_t &len) noexcept;
+    /** @brief 加载完整 GNSS 用户记录。 @param in: 持久化字节。 @retval 加载结果。 @note 启动期单线程。 */
+    [[nodiscard]] static fw::Result loadConfigRecord(void *, std::span<const uint8_t> in) noexcept;
+    /** @brief 加载完整 GNSS 基站记录。 @param in: 持久化字节。 @retval 加载结果。 @note 启动期单线程。 */
+    [[nodiscard]] static fw::Result loadBaseRecord(void *, std::span<const uint8_t> in) noexcept;
+
     /**
      * @brief 查询当前 GGA 质量门控是否允许输出 GGA（蓝牙直传/查询与将来 4G NTRIP 共用）
      * @retval true 允许输出 GGA
@@ -379,60 +289,12 @@ public:
     [[nodiscard]] bool ggaAllowed() const noexcept;
 
     /**
-     * @brief 从 NVS 加载 gnss.base 组指定槽位的键值。
-     * @param slot: gnss_store::kBaseKeys 下标（0..9）。
-     * @param in: 小端标量或 blob 输入视图。
-     * @retval kOk: 加载成功；kInvalidArg: 槽位、长度或取值非法。
-     * @note 仅启动期或持锁上下文，不阻塞，非 ISR。
-     */
-    [[nodiscard]] static fw::Result loadBaseAt(size_t slot, std::span<const uint8_t> in) noexcept;
-
-    /**
-     * @brief 编码 gnss.base 组指定槽位供 NVS 持久化。
-     * @param slot: gnss_store::kBaseKeys 下标（0..9）。
-     * @param[out] out: 输出缓冲。
-     * @param[out] len: 写入字节数。
-     * @retval kOk: 写入成功；kNoSpace: 空间不足；kInvalidArg: 槽位非法。
-     * @note 仅 kIo 或持锁上下文，不阻塞，非 ISR。
-     */
-    [[nodiscard]] static fw::Result saveBaseAt(size_t slot, std::span<uint8_t> out,
-                                               size_t &len) noexcept;
-
-    /**
-     * @brief StoreKey NVS 加载静态包装回调（转发至 loadBaseAt）。
-     * @param obj: 未使用。
-     * @param in: 输入字节视图。
-     * @retval 同 loadBaseAt。
-     */
-    template <size_t Slot>
-    [[nodiscard]] static fw::Result loadBaseSlot(void *obj, std::span<const uint8_t> in) noexcept
-    {
-        static_cast<void>(obj);
-        return loadBaseAt(Slot, in);
-    }
-
-    /**
-     * @brief StoreKey NVS 保存静态包装回调（转发至 saveBaseAt）。
-     * @param obj: 未使用。
-     * @param[out] out: 输出缓冲。
-     * @param[out] len: 输出字节数。
-     * @retval 同 saveBaseAt。
-     */
-    template <size_t Slot>
-    [[nodiscard]] static fw::Result saveBaseSlot(const void *obj, std::span<uint8_t> out,
-                                                 size_t &len) noexcept
-    {
-        static_cast<void>(obj);
-        return saveBaseAt(Slot, out, len);
-    }
-
-    /**
      * @brief 跨任务安全读取 gnss.base 完整配置副本
      * @retval 当前生效的 gnss.base 配置副本
      */
     [[nodiscard]] GnssBaseConfig readBaseConfig() noexcept;
-    /** @brief 跨任务安全更新 gnss.base 配置（先拷贝或修改再提交）。 */
-    void writeBaseConfig(const GnssBaseConfig &cfg) noexcept;
+    /** @brief 更新基站配置快照。 @param cfg: 新配置。 @param rtcmOverride: 是否显式配置 RTCM。 @note 写入仅启动期或 kIo，读取有锁。 */
+    void writeBaseConfig(const GnssBaseConfig &cfg, bool rtcmOverride = true) noexcept;
 
 private:
     class DemuxSink final : public demux::Sink {
@@ -817,21 +679,15 @@ private:
      */
     void dispatchStandardCmd(const fw::Command &cmd, uint32_t nowMs,
                              fw::CommandResult &result) noexcept;
-    /** @brief 回填未从 NVS 加载的 gnss.base 默认配置项。 */
-    void initBaseDefaults() noexcept;
+    /** @brief 保存完整基站配置。 @param cfg: 待保存配置。 @param rtcmOverride: 是否显式配置 RTCM。 @retval 提交结果。 @note 仅 kIo，可阻塞。 */
+    [[nodiscard]] fw::Result saveBaseConfig(const GnssBaseConfig &cfg, bool rtcmOverride) noexcept;
+    /** @brief 保存完整 GNSS 用户配置。 @param rate: 定位频率。 @param gsv: GSV 开关。 @param out: 输出表。 @param gate: GGA 门控。 @retval 提交结果。 @note 仅 kIo，可阻塞。 */
+    [[nodiscard]] fw::Result saveUserConfig(uint8_t rate, bool gsv, const data::GnssOutConfig &out,
+                                            const ::gnss::GgaGateConfig &gate) noexcept;
+    /** @brief 保存当前 GNSS 用户配置。 @retval 提交结果。 @note 仅 kIo，可阻塞。 */
+    [[nodiscard]] fw::Result saveUserConfig() noexcept;
     /** @brief 驱动工作模式状态机并发布 gnssWorkMode 快照及 SAVECONFIG 请求。 */
     void pollWorkMode(uint32_t nowMs) noexcept;
-    /**
-     * @brief 懒构造返回底层 base_cfg_ 引用（外部须持有自旋锁或单线程期）
-     * @retval 已就位的 GnssBaseConfig 可写引用
-     */
-    GnssBaseConfig &ensureBaseCfg() noexcept
-    {
-        if (!base_cfg_.has_value()) {
-            base_cfg_.emplace();
-        }
-        return *base_cfg_;
-    }
     /**
      * @brief 把一个控制器动作落到 UART（上电/改波特率/下发报文）
      * @param act: 控制器给出的动作
@@ -885,7 +741,7 @@ private:
     std::optional<::gnss::RoverConfig> rover_cfg_{};
     data::GnssOutConfig out_cfg_{};
     std::optional<GnssBaseConfig> base_cfg_{};
-    uint16_t base_loaded_mask_ = 0U;
+    bool base_rtcm_override_ = false;
     std::optional<GnssWorkMode> work_mode_{};
     /** 待落地的变更：等控制器 outputSeq 前进后再决定写 NVS 还是回滚。 */
     enum class PendingApply : uint8_t {
@@ -957,33 +813,16 @@ private:
     [[nodiscard]] bool decodeGgaGateChange(const fw::Command &cmd,
                                            ::gnss::GgaGateConfig &next) const noexcept;
 
-    /** @brief 单键持久化后发布网页门控修改。 @param cmd: 门控命令。 @param[out] result: 执行结果。 @note 仅 kIo，写 NVS 可阻塞。 */
+    /** @brief 提交整条用户配置后发布 GGA 门控。 @param cmd: 门控命令。 @param[out] result: 执行结果。 @note 仅 kIo，可阻塞。 */
     void cmdApplyGgaGate(const fw::Command &cmd, fw::CommandResult &result) noexcept;
 
-    /** @brief 处理 GGA 质量门控配置命令并安排去抖落盘。 @param cmd: 门控配置命令。 @param nowMs: 当前时钟。 @param[out] result: 执行结果。 @note 仅 kIo。 */
-    void cmdSetGgaGate(const fw::Command &cmd, uint32_t nowMs, fw::CommandResult &result) noexcept;
-    /**
-     * @brief 推进 GGA 质量门控配置的去抖 NVS 保存与失败重试
-     * @param nowMs: 当前时钟（ms）
-     * @param forceImmediate: true 时跳过 500 ms 去抖与退避立即尝试写盘（供网页退出前确认持久化）
-     * @note 仅 kIo，写 NVS 可阻塞。
-     */
-    void tickGgaGateSave(uint32_t nowMs, bool forceImmediate) noexcept;
-
-    /** @brief 发布实际 GNSS 待写状态，包含 GGA 写入失败后的退避。 @note 仅 kIo，非 ISR。 */
+    /** @brief 发布实际 GNSS 待写状态。 @note 仅 kIo，非 ISR。 */
     void publishPendingNvs() noexcept;
     /** @brief 将 GGA 质量门控状态快照与放行原子标志发布到 DataCenter。 @note 仅 kIo 或启动初始化。 */
     void publishGgaGateStatus() noexcept;
 
     std::optional<::gnss::GgaQualityGate> gga_gate_{};
     ::gnss::GgaGateConfig gga_gate_cfg_{};
-    bool gga_gate_enabled_loaded_ = false;
-    bool gga_gate_min_sats_loaded_ = false;
-    bool gga_gate_save_pending_ = false;
-    uint32_t gga_gate_save_changed_ms_ = 0U;
-    uint32_t gga_gate_save_attempt_ms_ = 0U;
-    uint32_t gga_gate_save_retry_ms_ = 0U;
-    bool out_migration_pending_ = false;
     uint32_t applyTicketSeq_ = 0U;
     uint32_t maintenanceTicketSeq_ = 0U;
     uint32_t maintenanceTicketTarget_ = 0U;
@@ -1049,8 +888,7 @@ private:
     uint32_t step_retry_ = 0U;
     bool step_sent_once_ = false;
     bool manual_reprobe_ = false;
-    bool rate_loaded_ = false;
-    bool gsv_loaded_ = false;
+    bool user_config_loaded_ = false;
     bool initialized_ = false;
     bool uart_installed_ = false;
 #if defined(ESP_PLATFORM)

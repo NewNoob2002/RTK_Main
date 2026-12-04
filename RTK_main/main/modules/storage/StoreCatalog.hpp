@@ -23,6 +23,10 @@ struct StoreGroup {
     std::string_view title; // 一行说明
     std::span<const fw::StoreKey> keys;
     StoreValueName valueName = nullptr; // 可空：数值键不需要显示名
+    const fw::StoreKey *record = nullptr;
+    bool (*validRecord)(std::span<const uint8_t>) noexcept = nullptr;
+    size_t recordFields = 0U; // keys 的前 N 项是记录字段，其余仍是独立 NVS 键。
+    size_t (*fieldSize)(std::span<const uint8_t>, size_t, size_t) noexcept = nullptr;
 };
 
 /**

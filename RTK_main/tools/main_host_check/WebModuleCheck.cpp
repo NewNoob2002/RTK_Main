@@ -313,7 +313,6 @@ void resetHarness()
     sys.minFreeHeap = 75000U;
     s_ctx.data.systemStatus.write(sys);
     s_ctx.data.gnssRateHz.store(1U, std::memory_order_release);
-    s_ctx.data.ggaGatePersist.store(app::data::GgaGatePersist::kClean, std::memory_order_release);
     s_ctx.ioExecutor = &s_ioExec;
     app::bindSettings(s_ctx);
     s_ctx.web.bindContext(s_ctx);
@@ -1906,18 +1905,7 @@ void testIdleAbortAndExitGgaGate()
     runPendingWork();
     assert(s_rebootCalls == 0);
 
-    // 2. GGA 门控持久化处于 kFailed 且 ioExecutor 未运行 → cmd exit 必须回 failed 且留在配置模式！
-    s_httpd.sent.clear();
-    s_ctx.data.ggaGatePersist.store(app::data::GgaGatePersist::kFailed, std::memory_order_release);
-    assert(simulateWsFrame(1004, HTTPD_WS_TYPE_TEXT, true,
-                           R"({"t":"cmd","id":20,"name":"exit"})") == ESP_OK);
-    static_cast<void>(s_ctx.web.poll(s_nowMs));
-    runPendingWork();
-    assert(s_httpd.sent.size() == 1U &&
-           s_httpd.sent[0].payload == R"({"t":"ack","id":20,"ok":false,"err":"failed"})");
-    assert(s_rebootCalls == 0);
-
-    // 2b. 填满 TX 邮箱后再发请求；排空后下一轮必须补发暂存的 ACK（P2 #5）。
+    // 2. 填满 TX 邮箱后再发请求；排空后下一轮必须补发暂存的 ACK（P2 #5）。
     s_httpd.sent.clear();
     for (size_t i = 0; i < app::WebModule::kTxMailboxCap; ++i) {
         std::string req =
@@ -1935,10 +1923,8 @@ void testIdleAbortAndExitGgaGate()
     assert((s_httpd.sent.size() == app::WebModule::kTxMailboxCap + 1U) &&
            (s_httpd.sent.back().payload == R"({"t":"ack","id":38,"ok":true})"));
 
-    // 3. GGA 门控已持久化（kClean）→ cmd exit 回 ack ok + bye{reason:"exit"}，
-    //    并在 httpd 完成发送 + 100 ms 宽限后切回 kBluetooth。
+    // 3. cmd exit 回 ack ok + bye{reason:"exit"}，并在 httpd 完成发送 + 100 ms 宽限后切回 kBluetooth。
     s_httpd.sent.clear();
-    s_ctx.data.ggaGatePersist.store(app::data::GgaGatePersist::kClean, std::memory_order_release);
     assert(simulateWsFrame(1004, HTTPD_WS_TYPE_TEXT, true,
                            R"({"t":"cmd","id":21,"name":"exit"})") == ESP_OK);
     static_cast<void>(s_ctx.web.poll(s_nowMs));
@@ -1979,9 +1965,6 @@ void testOledExit()
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     runPendingWork();
     s_httpd.sent.clear();
-    s_ctx.data.ggaGatePersist.store(app::data::GgaGatePersist::kFailed, std::memory_order_release);
-    assert(!s_ctx.web.requestOledExit(s_nowMs)); // 替身未启动 Io 执行器，不能冲刷。
-    s_ctx.data.ggaGatePersist.store(app::data::GgaGatePersist::kClean, std::memory_order_release);
     assert(s_ctx.web.requestOledExit(s_nowMs));
     assert(!s_ctx.web.requestOledExit(s_nowMs));
     static_cast<void>(s_ctx.web.poll(s_nowMs));
