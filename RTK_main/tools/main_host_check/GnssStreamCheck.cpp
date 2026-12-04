@@ -14,14 +14,20 @@
 #include "proto/Frame.hpp"
 #include "proto/Bytes.hpp"
 #include "rtos/EspStatus.hpp"
+#include "modules/gnss/GnssKeys.hpp"
+#include "modules/storage/StoreCatalog.hpp"
+#include "modules/storage/StoreKeys.hpp"
+#include "nvs.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace app {
@@ -49,15 +55,16 @@ bool AppContext::awaitBoot(BootTask, bool) noexcept
     return true;
 }
 
-fw::Result GnssModule::loadBaseAt(size_t, std::span<const uint8_t>) noexcept
+/** @brief 隔离此测试未使用的基站配置加载。 @retval kOk。 */
+fw::Result GnssModule::loadBaseRecord(void *, std::span<const uint8_t>) noexcept
 {
     return fw::Result::kOk;
 }
 
-fw::Result GnssModule::saveBaseAt(size_t, std::span<uint8_t>, size_t &len) noexcept
+/** @brief 隔离此测试未使用的基站记录校验。 @retval true。 */
+bool gnss_store::validBaseRecord(std::span<const uint8_t>) noexcept
 {
-    len = 0U;
-    return fw::Result::kOk;
+    return true;
 }
 } // namespace app
 
@@ -1119,6 +1126,122 @@ esp_err_t nvs_store_erase_factory(void)
 
 } // extern "C"
 
+/** @brief 黄金对比 StoreCatalog 中 gnss.config 与 gnss.base 的控制台显示行。 */
+void testStoreCatalogGnssGolden()
+{
+    using namespace app;
+    nvs_handle_t nvs = 0U;
+    CHECK(nvs_open("gnss", NVS_READWRITE, &nvs) == ESP_OK);
+    CHECK(nvs_erase_all(nvs) == ESP_OK && nvs_commit(nvs) == ESP_OK);
+
+    const auto findGroup = [](std::string_view name) {
+        const auto it = std::ranges::find(storeCatalog(), name, &StoreGroup::name);
+        CHECK(it != storeCatalog().end());
+        return it;
+    };
+    const auto cfgGroup = findGroup("gnss.config");
+    const auto baseGroup = findGroup("gnss.base");
+    const auto formatLine = [](const store::StoreGroupReader &reader, size_t idx) {
+        std::array<char, store::kKeyLineBytes> buf{};
+        reader.format(buf, idx);
+        return std::string{buf.data()};
+    };
+
+    {
+        const store::StoreGroupReader defCfg(*cfgGroup);
+        CHECK(formatLine(defCfg, 0U) ==
+              "  rate           = default       GNSS position output rate (Hz: 1/2/5/10/20)");
+        CHECK(formatLine(defCfg, 2U) ==
+              "  out            = default       GNSS receiver output overrides (blob v2)");
+        CHECK(formatLine(defCfg, 5U) == "  baud           = default       GNSS receiver UART baud");
+    }
+
+    auto out = data::GnssOutConfig::defaults();
+    CHECK(fw::isOk(out.set(gnss::outputMsgId(gnss::OutputMsg::kGga), 5000U)));
+    gnss_store::ConfigRecord cfgRec{};
+    cfgRec.rate = 5U;
+    cfgRec.gsv = 0U;
+    cfgRec.ggaGate = 1U;
+    cfgRec.ggaMinSats = 12U;
+    size_t outLen = 0U;
+    CHECK(fw::isOk(out.encode(cfgRec.out, outLen)));
+    cfgRec.outLen = static_cast<uint8_t>(outLen);
+    const auto cfgBytes = std::bit_cast<std::array<uint8_t, sizeof(cfgRec)>>(cfgRec);
+    CHECK(nvs_set_blob(nvs, "cfg_v1", cfgBytes.data(), cfgBytes.size()) == ESP_OK);
+    CHECK(nvs_set_u32(nvs, "baud", 460800U) == ESP_OK);
+    CHECK(nvs_commit(nvs) == ESP_OK);
+
+    {
+        const store::StoreGroupReader savedCfg(*cfgGroup);
+        std::array<char, 32U> outBlobText{};
+        (void)std::snprintf(outBlobText.data(), outBlobText.size(), "blob(%zuB)", outLen);
+        std::array<char, store::kKeyLineBytes> wantOut{};
+        (void)std::snprintf(wantOut.data(), wantOut.size(), "  %-14s = %-12s  %s", "out",
+                            outBlobText.data(), "GNSS receiver output overrides (blob v2)");
+        CHECK(formatLine(savedCfg, 0U) ==
+              "  rate           = 5             GNSS position output rate (Hz: 1/2/5/10/20)");
+        CHECK(formatLine(savedCfg, 1U) ==
+              "  gsv            = 0             GSV satellite view output (0/1)");
+        CHECK(formatLine(savedCfg, 2U) == std::string{wantOut.data()});
+        CHECK(formatLine(savedCfg, 3U) ==
+              "  gga_gate       = 1             GGA quality gate enable (0/1)");
+        CHECK(formatLine(savedCfg, 4U) ==
+              "  gga_min_sats   = 12            GGA quality gate minimum satellites (0-40)");
+        CHECK(formatLine(savedCfg, 5U) ==
+              "  baud           = 460800        GNSS receiver UART baud");
+    }
+
+    // 损坏 cfg_v1 整组回退 (default)，独立的 gnss/baud 不受影响。
+    auto badCfg = cfgRec;
+    badCfg.rate = 3U;
+    const auto badBytes = std::bit_cast<std::array<uint8_t, sizeof(badCfg)>>(badCfg);
+    CHECK(nvs_set_blob(nvs, "cfg_v1", badBytes.data(), badBytes.size()) == ESP_OK);
+    {
+        const store::StoreGroupReader badReader(*cfgGroup);
+        CHECK(formatLine(badReader, 0U) ==
+              "  rate           = default       GNSS position output rate (Hz: 1/2/5/10/20)");
+        CHECK(formatLine(badReader, 5U) ==
+              "  baud           = 460800        GNSS receiver UART baud");
+    }
+
+    gnss_store::BaseRecord baseRec{};
+    baseRec.mode = static_cast<uint8_t>(WorkModeKind::kBase);
+    baseRec.baseType = static_cast<uint8_t>(BaseType::kFixed);
+    baseRec.svyS = {0x7BU, 0x00U};
+    baseRec.svyAccCm = {0xC2U, 0x01U};
+    baseRec.svyToS = {0x58U, 0x02U};
+    baseRec.msm = GnssBaseConfig::kMsm7;
+    size_t rtcmLen = 0U;
+    CHECK(GnssBaseConfig::defaults().encodeRtcmOut(baseRec.rtcmOut, rtcmLen));
+    const auto baseBytes = std::bit_cast<std::array<uint8_t, sizeof(baseRec)>>(baseRec);
+    CHECK(nvs_set_blob(nvs, "base_v1", baseBytes.data(), baseBytes.size()) == ESP_OK);
+    {
+        const store::StoreGroupReader savedBase(*baseGroup);
+        CHECK(formatLine(savedBase, 0U) ==
+              "  mode           = 1 (base)      GNSS work mode (0=rover, 1=base, 2=smartbase)");
+        CHECK(formatLine(savedBase, 1U) ==
+              "  base_type      = 1 (fixed)     Base position source (0=survey, 1=fixed)");
+        CHECK(formatLine(savedBase, 2U) ==
+              "  svy_s          = 123           Survey-in minimum duration (s)");
+        CHECK(formatLine(savedBase, 3U) ==
+              "  svy_acc_cm     = 450           Survey-in accuracy threshold (cm)");
+        CHECK(formatLine(savedBase, 4U) ==
+              "  svy_to_s       = 600           Survey-in total timeout (s)");
+        CHECK(formatLine(savedBase, 5U) ==
+              "  fix_lat        = blob(8B)      Fixed base latitude (int64 LE 1e-9 deg)");
+        CHECK(formatLine(savedBase, 6U) ==
+              "  fix_lon        = blob(8B)      Fixed base longitude (int64 LE 1e-9 deg)");
+        CHECK(formatLine(savedBase, 7U) ==
+              "  fix_h_mm       = blob(4B)      Fixed base ellipsoidal height (int32 LE mm)");
+        CHECK(formatLine(savedBase, 8U) ==
+              "  rtcm_out       = blob(14B)     Base RTCM3 output rates (14B blob v1)");
+        CHECK(formatLine(savedBase, 9U) ==
+              "  msm            = 7             Base MSM version (4 or 7)");
+    }
+    CHECK(nvs_erase_all(nvs) == ESP_OK && nvs_commit(nvs) == ESP_OK);
+    nvs_close(nvs);
+}
+
 int main()
 {
     testConnectImmediatePushAndReconnect();
@@ -1134,6 +1257,7 @@ int main()
     testOutputReconfiguration();
     testBaseRtcmChunkedPull();
     testNavGsvQuery();
+    testStoreCatalogGnssGolden();
     if (s_failures != 0) {
         std::fprintf(stderr, "GnssStreamCheck: %d failure(s)\n", s_failures);
         return 1;

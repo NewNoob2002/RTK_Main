@@ -24,6 +24,7 @@ static char s_ns_names[SHIM_NVS_MAX_NS][SHIM_NVS_NAME_MAX];
 static int s_ns_used[SHIM_NVS_MAX_NS];
 static shim_nvs_entry_t s_entries[SHIM_NVS_MAX_NS][SHIM_NVS_MAX_ENTRIES];
 static esp_err_t s_write_fail = ESP_OK;
+static unsigned s_blob_writes = 0U;
 /* 按键注入：每条规则对 key 的前 pass 次写入放行，之后返回 err。 */
 #define SHIM_NVS_KEY_RULES 2
 static struct {
@@ -153,6 +154,20 @@ static shim_nvs_entry_t *find_entry(nvs_handle_t handle, const char *key)
         }
     }
     return NULL;
+}
+
+/** @brief 清除指定测试命名空间。 @param handle: NVS 句柄。 @retval 擦除结果。 */
+esp_err_t nvs_erase_all(nvs_handle_t handle)
+{
+    if (s_write_fail != ESP_OK) {
+        return s_write_fail;
+    }
+    const int index = ns_index(handle);
+    if (index < 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(s_entries[index], 0, sizeof(s_entries[index]));
+    return ESP_OK;
 }
 
 /** @brief 删除测试命名空间中的键。 */
@@ -287,15 +302,25 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out_value, si
     }
     if (*length < entry->blob_len) {
         *length = entry->blob_len;
-        return ESP_ERR_INVALID_SIZE;
+        return ESP_ERR_NVS_INVALID_LENGTH;
     }
     memcpy(out_value, entry->blob, entry->blob_len);
     *length = entry->blob_len;
     return ESP_OK;
 }
 
+/** @brief 返回 Blob 写尝试次数。 @retval 次数。 */
+unsigned nvs_shim_blob_writes(void)
+{
+    return s_blob_writes;
+}
+
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
 {
+    ++s_blob_writes;
+    if (s_write_fail != ESP_OK) {
+        return s_write_fail;
+    }
     const int index = ns_index(handle);
     if ((index < 0) || (key == NULL) || (value == NULL) || (length > SHIM_NVS_BLOB_MAX)) {
         return ESP_ERR_INVALID_ARG;

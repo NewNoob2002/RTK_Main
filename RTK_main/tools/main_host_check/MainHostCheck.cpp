@@ -3538,18 +3538,24 @@ void netSettingsPersistence()
 
     const uint32_t rev0 = context.data.configRev.load(std::memory_order_acquire);
     fw::CommandResult res{};
+    auto writes = nvs_shim_blob_writes();
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "cmnet"), res);
-    CHECK(fw::isOk(res.status));
+    CHECK(fw::isOk(res.status) && nvs_shim_blob_writes() == writes + 1U);
     view = context.data.netConfig.read();
     CHECK(std::string_view{view.apn.data()} == "cmnet" && view.enableToken == 0U);
     CHECK(context.data.configRev.load(std::memory_order_acquire) == rev0 + 1U);
+    writes = nvs_shim_blob_writes();
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetUser, "u1"), res);
+    CHECK(fw::isOk(res.status) && nvs_shim_blob_writes() == writes + 1U);
+    writes = nvs_shim_blob_writes();
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, "secret"), res);
-    CHECK(fw::isOk(res.status));
+    CHECK(fw::isOk(res.status) && nvs_shim_blob_writes() == writes + 1U);
+    writes = nvs_shim_blob_writes();
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), res);
-    CHECK(fw::isOk(res.status));
+    CHECK(fw::isOk(res.status) && nvs_shim_blob_writes() == writes + 1U);
     view = context.data.netConfig.read();
     CHECK(view.enable && view.passSet && std::string_view{view.user.data()} == "u1");
+    CHECK(view.enableToken != 0U && net_store::loadEnable());
 
     // 非法输入：引号、反斜杠、超长、使能值越界 → kInvalidArg，视图与 configRev 不变。
     const uint32_t rev1 = context.data.configRev.load(std::memory_order_acquire);
@@ -3566,22 +3572,22 @@ void netSettingsPersistence()
     CHECK(std::string_view{context.data.netConfig.read().apn.data()} == "cmnet");
 
     // NVS 写失败：返回 kIoError，RAM 视图保持旧值，configRev 不递增（先提交后发布）。
-    // 文本键走 blob 写（按键注入），使能键走 u8 写（全局注入）。
-    nvs_shim_add_key_fail("apn_v2", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 0U);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "other"), res);
     CHECK(res.status == fw::Result::kIoError);
-    nvs_shim_clear_key_fail();
-    nvs_shim_set_write_fail(ESP_FAIL);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 0U), res);
     CHECK(res.status == fw::Result::kIoError);
-    nvs_shim_set_write_fail(ESP_OK);
+    nvs_shim_clear_key_fail();
     view = context.data.netConfig.read();
     CHECK(std::string_view{view.apn.data()} == "cmnet" && view.enable);
     CHECK(context.data.configRev.load(std::memory_order_acquire) == rev1);
 
     // 清空密码 → passSet=false；safeDefaults/NVS 未就绪 → kInvalidState；无 kCellular 板 → kNotSupported。
+    const uint32_t stale = view.enableToken;
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetPass, {}), res);
     CHECK(fw::isOk(res.status) && !context.data.netConfig.read().passSet);
+    view = context.data.netConfig.read();
+    CHECK(view.enableToken != 0U && view.enableToken != stale);
     context.bootConfig.safeDefaults = true;
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "x"), res);
     CHECK(res.status == fw::Result::kInvalidState);
@@ -3591,26 +3597,8 @@ void netSettingsPersistence()
     CHECK(res.status == fw::Result::kNotSupported);
     context.boardProfile = board::byId(board::BoardId::kP2V141);
 
-    CHECK(!net_store::loadEnable());
-    const uint32_t stale = view.enableToken;
-    static_cast<void>(context.storage.poll(s_clock));
-    CHECK(!net_store::loadEnable());
-    ModuleTestAccess::resetStorageForReboot();
-    loadEarlyConfig(context);
-    CHECK(!context.bootConfig.netEnable);
-    CHECK(fw::isOk(context.storage.init()));
-    CHECK(!context.data.netConfig.read().enable);
-    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), res);
-    view = context.data.netConfig.read();
-    CHECK(view.enableToken != 0U && view.enableToken != stale);
-    context.data.netReadyToken.store(stale);
-    static_cast<void>(context.storage.poll(s_clock));
-    CHECK(!net_store::loadEnable());
-    context.data.netReadyToken.store(view.enableToken);
-    static_cast<void>(context.storage.poll(s_clock));
+    // 拨号就绪前重启：apn_v3 已持久化 enable=1，重启后恢复已提交开关。
     CHECK(net_store::loadEnable());
-
-    // 启动期读取：新一轮启动读回已持久化值，无需再次等待 PDP 激活；BootConfig 读到 enable。
     ModuleTestAccess::resetStorageForReboot();
     context.data.init();
     loadEarlyConfig(context);
@@ -3620,9 +3608,57 @@ void netSettingsPersistence()
     CHECK(view.enable && !view.passSet && view.enableToken == 0U);
     CHECK(std::string_view{view.apn.data()} == "cmnet" &&
           std::string_view{view.user.data()} == "u1");
+
+    // 关闭后再开启：运行期保留 PDP 待就绪令牌，旧令牌不清除，匹配令牌清除且不重复写盘。
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 0U), res);
+    CHECK(fw::isOk(res.status) && !net_store::loadEnable());
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), res);
+    view = context.data.netConfig.read();
+    CHECK(fw::isOk(res.status) && net_store::loadEnable() && view.enableToken != 0U);
+    const uint32_t beforeReady = view.enableToken;
+    context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "cmnet"), res);
+    view = context.data.netConfig.read();
+    CHECK(view.enableToken != 0U && view.enableToken != beforeReady);
+    writes = nvs_shim_blob_writes();
+    context.data.netReadyToken.store(beforeReady);
+    static_cast<void>(context.storage.poll(s_clock));
+    CHECK(context.data.netConfig.read().enableToken == view.enableToken);
+    context.data.netReadyToken.store(view.enableToken);
+    static_cast<void>(context.storage.poll(s_clock));
+    CHECK(context.data.netConfig.read().enableToken == 0U && nvs_shim_blob_writes() == writes);
+
+    // 长度不符、字段越界或仅有旧键时均回退默认配置，不读取旧格式。
+    nvs_handle_t nvs = 0U;
+    CHECK(nvs_open("net", NVS_READWRITE, &nvs) == ESP_OK);
+    std::array<uint8_t, 99U> raw{};
+    size_t rawLen = raw.size();
+    CHECK(nvs_get_blob(nvs, "apn_v3", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
+    CHECK(nvs_set_blob(nvs, "apn_v3", raw.data(), raw.size() - 1U) == ESP_OK);
+    CHECK(!net_store::load().enable && !net_store::load().apn.configured);
+    auto badAuth = raw;
+    badAuth[96U] = 4U;
+    CHECK(nvs_set_blob(nvs, "apn_v3", badAuth.data(), badAuth.size()) == ESP_OK);
+    CHECK(!net_store::load().enable && !net_store::load().apn.configured);
+    auto badEnable = raw;
+    badEnable[97U] = 2U;
+    CHECK(nvs_set_blob(nvs, "apn_v3", badEnable.data(), badEnable.size()) == ESP_OK);
+    CHECK(!net_store::load().enable && !net_store::load().apn.configured);
+    auto badNul = raw;
+    badNul[31U] = 'a';
+    CHECK(nvs_set_blob(nvs, "apn_v3", badNul.data(), badNul.size()) == ESP_OK);
+    CHECK(!net_store::load().enable && !net_store::load().apn.configured);
+    CHECK(nvs_erase_key(nvs, "apn_v3") == ESP_OK);
+    CHECK(nvs_set_u8(nvs, "en", 1U) == ESP_OK);
+    CHECK(nvs_set_blob(nvs, "apn_v2", raw.data(), 97U) == ESP_OK);
+    CHECK(nvs_set_blob(nvs, "apn_v1", raw.data(), 96U) == ESP_OK);
+    const std::array<uint8_t, 6U> legacyApn{5U, 'c', 'm', 'n', 'e', 't'};
+    CHECK(nvs_set_blob(nvs, "apn", legacyApn.data(), legacyApn.size()) == ESP_OK);
+    CHECK(!net_store::loadEnable() && !net_store::load().apn.configured);
+    CHECK(nvs_erase_all(nvs) == ESP_OK);
+    nvs_close(nvs);
 }
 
-/** @brief 验证配网模式通过 Web 设置入口启停蜂窝，首次 PDP Ready 后才落盘。 */
+/** @brief 验证配网模式通过 Web 设置入口启停蜂窝，设置时单次落盘并保留运行期 PDP 待就绪状态。 */
 void wifiNetEnable()
 {
     using namespace app;
@@ -3712,22 +3748,29 @@ void wifiNetEnable()
     auto power = context.data.powerStatus.read();
     power.batteryPct = 9U;
     context.data.powerStatus.write(power);
+    auto writes = nvs_shim_blob_writes();
     enable("1");
+    CHECK(nvs_shim_blob_writes() == writes + 1U && net_store::loadEnable());
+    CHECK(context.data.netConfig.read().enableToken != 0U);
     tick();
-    CHECK(!modem.powered && !net_store::loadEnable());
+    CHECK(!modem.powered && context.data.netConfig.read().enableToken != 0U);
     power.batteryPct = 50U;
     context.data.powerStatus.write(power);
     tick();
-    CHECK(modem.powered && !net_store::loadEnable());
+    CHECK(modem.powered && context.data.netConfig.read().enableToken != 0U);
+    writes = nvs_shim_blob_writes();
     const uint32_t deadline = now + 30000U;
     while (!rt.fsm.configReady() && now < deadline) {
-        CHECK(!net_store::loadEnable());
+        CHECK(context.data.netConfig.read().enableToken != 0U);
         tick();
     }
     CHECK(rt.fsm.configReady() && context.data.netStatus.read().pdpUp && net_store::loadEnable());
+    CHECK(context.data.netConfig.read().enableToken == 0U && nvs_shim_blob_writes() == writes);
 
+    writes = nvs_shim_blob_writes();
     enable("0");
-    CHECK(!net_store::loadEnable());
+    CHECK(!net_store::loadEnable() && nvs_shim_blob_writes() == writes + 1U);
+    CHECK(context.data.netConfig.read().enableToken == 0U);
     const uint32_t offDeadline = now + 2020U;
     while (modem.powered && now < offDeadline) {
         tick();
@@ -4024,7 +4067,8 @@ void phoneGsmConfig()
     fw::CommandResult result{};
     CHECK(!net_store::loadEnable());
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetEnable, {}, 1U), result);
-    CHECK(fw::isOk(result.status) && !net_store::loadEnable());
+    CHECK(fw::isOk(result.status) && net_store::loadEnable() &&
+          context.data.netConfig.read().enableToken != 0U);
     context.storage.onCommand(
         makeNetCmd(StorageVerb::kSetNetApn, "abcdefghijklmnopqrstuvwxyz12345"), result);
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetUser, "0123456789abcdefghijklmnop"),
@@ -4067,8 +4111,9 @@ void phoneGsmConfig()
     };
     input[89] = 2U;
     input[92] = 1U;
+    const auto writesBefore09 = nvs_shim_blob_writes();
     apply(3U, true);
-    CHECK(!net_store::loadEnable());
+    CHECK(net_store::loadEnable() && nvs_shim_blob_writes() == writesBefore09 + 1U);
     CHECK(std::string_view{context.data.apnConfig.read().pass.data()} == "keep-me");
     auto view = context.data.netConfig.read();
     CHECK(std::string_view{view.apn.data()} == "new-apn" &&
@@ -4076,13 +4121,12 @@ void phoneGsmConfig()
     std::memcpy(input.data() + 72, "new-pass", 8);
     apply(4U, true);
     input[16] = 'x';
-    nvs_shim_add_key_fail("apn_v2", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 0U);
     apply(5U, false);
     nvs_shim_clear_key_fail();
     auto saved = context.data.netConfig.read();
     CHECK(saved.apn == view.apn && saved.user == view.user && saved.passSet);
-    ApnConfig persisted{};
-    net_store::loadApn(persisted);
+    const auto persisted = net_store::load().apn;
     CHECK(persisted.apn == view.apn && persisted.user == view.user &&
           std::string_view{persisted.pass.data()} == "new-pass");
     input[53] = '"';
@@ -4922,8 +4966,8 @@ void rtcmConcurrentSources()
     CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
 }
 
-/** @brief 验证旧组迁移保留原记录，且新记录优先。 */
-void ntripMigration()
+/** @brief 验证 NTRIP 仅读取 ntrip_v1，忽略旧 ntrip_cfg，且长度/字段非法时回默认、写失败不发布快照。 */
+void ntripRecordPersistence()
 {
     using namespace app;
     auto &context = appContext();
@@ -4932,28 +4976,35 @@ void ntripMigration()
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
+
+    // 仅存在旧键 rtk/ntrip_cfg 时不再迁移，保持默认值。
+    nvs_handle_t nvs = 0U;
+    CHECK(nvs_open("rtk", NVS_READWRITE, &nvs) == ESP_OK);
+    CHECK(nvs_erase_all(nvs) == ESP_OK);
     core::PhoneNtripConfig legacy{};
     legacy[1U] = 1U;
     std::memcpy(legacy.data() + 8U, "caster.example", 14U);
     std::memcpy(legacy.data() + 76U, "fake", 4U);
     legacy[56U] = 0x35U;
     legacy[57U] = 0x08U;
-    CHECK(store::writeBlob(store::kPhoneNtripKey, legacy) == ESP_OK);
+    CHECK(nvs_set_blob(nvs, "ntrip_cfg", legacy.data(), legacy.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
-    auto cfg = context.data.ntripConfig.read();
-    CHECK(cfg.enable && cfg.port == 2101U && std::string_view{cfg.host.data()} == "caster.example");
-    CHECK(std::string_view{cfg.pass.data()} == "fake");
-    core::PhoneNtripConfig preserved{};
-    size_t used = 0U;
-    CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK);
-    CHECK(used == legacy.size() && preserved == legacy);
+    const cellular::NtripConfig defaults{};
+    CHECK(context.data.ntripConfig.read() == defaults);
 
-    // 直接驱动执行器消费阶段，注入 NVS 错误检查事务全有或全无。
+    // 直接驱动执行器消费阶段，验证单次 writeBlob 与写失败不发布快照。
     NtripPatch patch{};
     patch.token = 7U;
-    patch.mask = 5U; // enable + port
+    patch.mask = 0xFFU;
+    patch.value.enable = true;
+    std::memcpy(patch.value.host.data(), "caster.example", 14U);
     patch.value.port = 2201U;
+    std::memcpy(patch.value.mount.data(), "RTCM3", 5U);
+    std::memcpy(patch.value.user.data(), "u1", 2U);
+    std::memcpy(patch.value.pass.data(), "p1", 2U);
+    patch.value.ggaIntervalS = 10U;
+    patch.value.source = cellular::RtcmSourceMode::kNtrip;
     context.data.ntripPatch.write(patch);
     context.data.ntripToken.store(patch.token);
     fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
@@ -4961,18 +5012,52 @@ void ntripMigration()
     fw::CommandResult result{};
     nvs_shim_add_key_fail("ntrip_v1", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
-    CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == cfg);
+    CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == defaults);
     nvs_shim_clear_key_fail();
+    const auto writes = nvs_shim_blob_writes();
     context.storage.onCommand(cmd, result);
-    CHECK(fw::isOk(result.status));
-    cfg = context.data.ntripConfig.read();
-    CHECK(!cfg.enable && cfg.port == 2201U &&
-          std::string_view{cfg.host.data()} == "caster.example");
+    CHECK(fw::isOk(result.status) && nvs_shim_blob_writes() == writes + 1U);
+    const auto cfg = context.data.ntripConfig.read();
+    CHECK(cfg.enable && cfg.port == 2201U && std::string_view{cfg.host.data()} == "caster.example");
+    CHECK(std::string_view{cfg.mount.data()} == "RTCM3" &&
+          std::string_view{cfg.pass.data()} == "p1");
 
+    // 往返重启恢复。
     ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == cfg);
-    CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK && preserved == legacy);
+
+    // 长度不符与字段越界均按无效处理，回到默认值。
+    std::array<uint8_t, 135U> raw{};
+    size_t rawLen = raw.size();
+    CHECK(nvs_get_blob(nvs, "ntrip_v1", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
+    CHECK(nvs_set_blob(nvs, "ntrip_v1", raw.data(), raw.size() - 1U) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == defaults);
+
+    for (const auto [offset, badByte] : std::array<std::pair<size_t, uint8_t>, 4U>{
+             {{132U, 2U}, {133U, 61U}, {134U, 3U}, {63U, 'x'}}}) {
+        auto corrupt = raw;
+        corrupt[offset] = badByte;
+        CHECK(nvs_set_blob(nvs, "ntrip_v1", corrupt.data(), corrupt.size()) == ESP_OK);
+        ModuleTestAccess::resetStorageForReboot();
+        context.data.ntripConfig.write(defaults);
+        CHECK(fw::isOk(context.storage.init()));
+        CHECK(context.data.ntripConfig.read() == defaults);
+    }
+    auto zeroPort = raw;
+    zeroPort[130U] = 0U;
+    zeroPort[131U] = 0U;
+    CHECK(nvs_set_blob(nvs, "ntrip_v1", zeroPort.data(), zeroPort.size()) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == defaults);
+    CHECK(nvs_erase_all(nvs) == ESP_OK);
+    nvs_close(nvs);
 }
 
 /** @brief 验证 MQTT 单记录持久化、写入失败、重新启动及秘密字段读回。 */
@@ -5537,8 +5622,8 @@ int main(int argc, const char **raw_args)
         rtcmConcurrentSources();
     } else if (std::strcmp(argv[1], "mqtt_persistence") == 0) {
         mqttPersistence();
-    } else if (std::strcmp(argv[1], "ntrip_migration") == 0) {
-        ntripMigration();
+    } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {
+        ntripRecordPersistence();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {
         wifiNetEnable();
     } else if (std::strcmp(argv[1], "wifi_mqtt_allowed") == 0) {
