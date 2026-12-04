@@ -541,6 +541,8 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
     const auto user = raw.subspan(kThingsboardUserOffset, core::kPhoneSnBytes);
     const auto host = raw.subspan(kThingsboardHostOffset, kThingsboardHostBytes);
     const auto pass = raw.subspan(kThingsboardPassOffset, kThingsboardPassBytes);
+    const auto sn = context.data.settingsSn.read();
+    const std::string_view snText{sn.data(), strnlen(sn.data(), sn.size())};
     for (const auto &[key, bytes] : std::array{
              std::pair{KeyId::kMqttHost, host}, std::pair{KeyId::kMqttPass, pass},
              std::pair{settings::kMqttClientId, clientId}, std::pair{settings::kMqttUser, user}}) {
@@ -548,10 +550,18 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
             continue;
         }
         const auto value = phoneFieldText(bytes);
-        if (value.empty() || value.size() == bytes.size()) {
+        if (value.empty()) {
             return false;
         }
-        fields[count++] = {key, value};
+        if (value.size() == bytes.size()) {
+            if ((key != settings::kMqttClientId && key != settings::kMqttUser) || value != snText) {
+                return false;
+            }
+            // 查询可用整个身份字段回传 SN，原样回写应恢复 SN 回落。
+            fields[count++] = {key, {}};
+        } else {
+            fields[count++] = {key, value};
+        }
     }
 
     if (context.settings.setNetGroup(std::span{fields}.first(count), settings::Caller::kPhone,

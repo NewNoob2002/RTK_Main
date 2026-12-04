@@ -10,7 +10,7 @@ App 版本：com.singularxyz.singularnav 2.0.0。设备侧已做的兼容写在�
 | APP-03 | 围栏删除 | 删除先发 0x62 码 4（停用）再发码 5 | 可保持现状；也可直接发码 5 | 建议 | F1b 已支持码 4 |
 | APP-04 | 围栏导入 | 导入文件为度分（ddmm.mmmm）坐标 | 统一发送十进制度；若保持度分，设备按“任一点越界则整条按度分解释”转换，全部在范围内的度分值会被误当十进制度 | 建议 | F1b 已兼容 |
 | APP-05 | 错误提示 | 设备失败只回 `02 02`，App 显示 “Device reported an error for …” | 设备侧将增加失败原因码（满槽、名称重复、定位无效、点数超限、存储失败），App 按原因码显示文案；原因码定义随协议补充一起给出 | 建议 | 待定协议扩展 |
-| APP-06 | IoT 设置 | 平台为设备签发 Client ID、Username 和 Password | 两项可编辑，按 0x33 字段限制各 ≤15 B；留空或填 SN 表示使用 SN | 必须 | N3d 支持读写，平台保证一机一号和 Client ID 在 broker 内唯一。0x33 全零表示保留现值，恢复默认时发送 SN |
+| APP-06 | IoT 设置 | 平台为设备签发 Client ID、Username 和 Password | 两项可编辑，自定义值各 ≤15 B，清空时发送 SN | 必须 | N3d 支持读写，平台保证一机一号和 Client ID 在 broker 内唯一。0x33 全零表示保留现值，16 B 身份字段等于本机 SN 时视为使用 SN |
 | APP-07 | IoT 设置 | 无 TLS 开关 | 增加 TLS 开关（默认开，端口联动 8883/1883） | 建议 | Web/控制台已支持 |
 | APP-08 | IoT 设置 | 无上报间隔 | 增加上报间隔 1–3600 s，默认 5 s | 建议 | Web/控制台已支持 |
 | APP-09 | IoT 状态 | 只有在线/离线 | 显示失败原因（无 4G、DNS、TLS 证书、认证失败、broker 拒绝） | 建议 | 0x33 已返回实际 MQTT 在线状态，失败原因待协议扩展 |
@@ -18,4 +18,4 @@ App 版本：com.singularxyz.singularnav 2.0.0。设备侧已做的兼容写在�
 
 N3c 已将 Nav 0x33 的开关、地址、端口和密码接入 Web/控制台共用的 MQTT 配置，基础布局仍为 86 B。查询始终掩码密码，地址和密码字段全零回写时保留现值。新版 App 可用显式版本字节查询 CA 状态。字段和应答格式见 [N3c 0x33 协议补充](N3c-nav-iot-mqtt.md#nav-0x33-协议补充)。
 
-N3d 中 App 回显设备查询返回的有效 Client ID 和 Username。未编辑的身份字段可按原值或全零回写。用户清空身份字段时，App 发送设备 SN 恢复默认。若设备 SN 长 16 B，需在 Web 或控制台清空配置，0x33 的写入文本最多 15 B。[N3d 任务卡](../tasks/N3d-mqtt-identity.md)
+N3d 中 App 回显设备查询返回的有效 Client ID 和 Username。未编辑的身份字段可按原值或全零回写。用户清空身份字段时，App 发送设备 SN 恢复默认。若 SN 占满 16 B，App 可原样发送这 16 B，无需补 NUL。设备在字段逐字节等于本机 SN 时使用 SN，其余无 NUL 的 16 B 身份字段使整帧返回 `02 02`。[N3d 任务卡](../tasks/N3d-mqtt-identity.md)

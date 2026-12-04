@@ -24,6 +24,7 @@ struct Modem {
     app::mqtt::Client mqtt;
     app::mqtt::Config cfg;
     std::vector<std::string> wire;
+    std::string_view sn = "P2-001";
     uint32_t now = 10U;
     bool ready = true;
     bool enabled = true;
@@ -61,7 +62,7 @@ struct Modem {
         at.poll(now);
         mqtt.poll(at, now,
                   {.config = cfg,
-                   .sn = "P2-001",
+                   .sn = sn,
                    .fw = "test",
                    .gga = "$GPGGA,1\r\n",
                    .device = {"fixed", 1U},
@@ -132,7 +133,8 @@ struct Modem {
         exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
         exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
         exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
-        expect("AT+QMTCFG=\"willex\",2,1,1,1,\"p2/P2-001/online\",16\r");
+        const auto will = "AT+QMTCFG=\"willex\",2,1,1,1,\"p2/" + std::string{sn} + "/online\",16\r";
+        expect(will.c_str());
         feed("\r\n> ");
         expect(R"({"online":false})");
         feed("\r\nOK\r\n");
@@ -210,20 +212,49 @@ void testConnectIdentity()
     }
 }
 
-/** @brief 核对两项身份和密码同时取上限时，AT 命令完整发送。 */
+/** @brief 核对满长自定义身份或满长 SN 与满长密码组合时，AT 命令完整发送。 */
 void testConnectIdentityMax()
 {
+    for (const bool useSn : {false, true}) {
+        Modem m;
+        if (useSn) {
+            m.sn = "0123456789ABCDEF";
+        } else {
+            std::fill_n(m.cfg.clientId.begin(), 15U, 'i');
+            std::fill_n(m.cfg.user.begin(), 15U, 'u');
+        }
+        std::fill_n(m.cfg.pass.begin(), 63U, 'p');
+        m.tick();
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        const auto clientId = useSn ? std::string{m.sn} : std::string(15U, 'i');
+        const auto user = useSn ? std::string{m.sn} : std::string(15U, 'u');
+        const auto expected = "AT+QMTCONN=2,\"" + clientId + "\",\"" + user + "\",\"" +
+                              std::string(63U, 'p') + "\"\r";
+        m.expect(expected.c_str());
+        TEST_ASSERT_EQUAL_UINT(useSn ? 117U : 115U, m.wire.back().size());
+    }
+}
+
+/** @brief 核对拒绝连接后在退避期间修改身份会立即以新身份重连。 */
+void testConnectIdentityDuringBackoff()
+{
     Modem m;
-    std::fill_n(m.cfg.clientId.begin(), 15U, 'i');
-    std::fill_n(m.cfg.user.begin(), 15U, 'u');
-    std::fill_n(m.cfg.pass.begin(), 63U, 'p');
     m.tick();
     m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
-    const auto expected = "AT+QMTCONN=2,\"" + std::string(15U, 'i') + "\",\"" +
-                          std::string(15U, 'u') + "\",\"" + std::string(63U, 'p') + "\"\r";
-    TEST_ASSERT_TRUE(expected.size() <= cellular::AtEngine::kCmdBytes);
-    m.expect(expected.c_str());
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,5\r\n");
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(State::kBackoff, status.state);
+    TEST_ASSERT_EQUAL_UINT32(1000U, status.backoffRemainingMs);
+
+    std::copy_n("new-id", 7U, m.cfg.clientId.begin());
+    std::copy_n("new-user", 9U, m.cfg.user.begin());
+    m.tick();
+    TEST_ASSERT_EQUAL(State::kConnecting, m.mqtt.status(m.now).state);
+    m.plainSetup();
+    m.connect("AT+QMTCONN=2,\"new-id\",\"new-user\",\"\"\r");
 }
 
 /** @brief 核对 TLS、文件上传与已存在证书复用。 */
@@ -1122,6 +1153,7 @@ int main()
     RUN_TEST(testTranscript);
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);
+    RUN_TEST(testConnectIdentityDuringBackoff);
     RUN_TEST(testRecovery);
     RUN_TEST(testRecoveryEvent);
     RUN_TEST(testAtSharing);

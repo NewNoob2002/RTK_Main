@@ -19,6 +19,7 @@ constexpr std::string_view kWillPayload = R"({"online":false})";
 constexpr std::string_view kOnlinePayload = R"({"online":true})";
 constexpr char kConnectFormat[] = "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"";
 // 3 个 %s 各占 2 字节。最长时两项均回落 16 B SN，另计 AT 引擎追加的 CR。
+static_assert(kIdentityBytes - 1U <= kMaxSnBytes);
 static_assert(sizeof(kConnectFormat) - 6U + 2U * kMaxSnBytes + Config{}.pass.size() - 1U <=
               cellular::AtEngine::kCmdBytes);
 constexpr int32_t kAtFailure = -100;

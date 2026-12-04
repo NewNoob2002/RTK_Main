@@ -33,6 +33,9 @@ struct Config {
     bool tls = true;
     bool enable = false;
     bool caCustom = false;
+
+    /** @brief 比较完整配置。 @param other: 待比较的配置。 @retval 所有字段均相等。 @note 纯函数，线程/ISR 安全。 */
+    bool operator==(const Config &other) const noexcept = default;
 };
 
 /** @brief 解析 CONNECT 身份。 @param value: NUL 结尾的配置。 @param sn: NUL 结尾的设备 SN。 @retval 借用的有效身份。 @note 纯函数，线程/ISR 安全。 */
