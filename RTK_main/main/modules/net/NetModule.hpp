@@ -312,14 +312,15 @@ public:
     /**
      * @brief 按完成序号访问一次共享源表。
      * @param ticket: 请求序号。
-     * @param lock: 与 DataCenter 相同的自旋锁操作。
+     * @param lock: 与 DataCenter 相同的自旋锁操作（按值传递）。
      * @param ctx: 传给 copy 的上下文。
-     * @param copy: 成功时在锁内复制源表，不得阻塞或保留引用。
+     * @param copy: 成功时在锁内读取或有界编码源表（BT 0x11 路径直接拷贝 ≤516 B 字节，微秒级，
+     *              以此避免在 kLink 栈上再放 513 B 快照副本），不得阻塞、分配堆或保留引用。
      * @retval 请求结果，序号失效时返回 kLink。
      * @note 可跨任务调用，非 ISR。
      */
-    [[nodiscard]] cellular::NtripError readTable(uint32_t ticket, const fw::LockOps &lock,
-                                                 void *ctx, TableCopy copy) noexcept
+    [[nodiscard]] cellular::NtripError readTable(uint32_t ticket, fw::LockOps lock, void *ctx,
+                                                 TableCopy copy) noexcept
     {
         if (rt_ == nullptr || ticket == 0U) {
             return cellular::NtripError::kLink;

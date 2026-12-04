@@ -1003,9 +1003,12 @@ void NetModule::finishTable(uint32_t ticket, cellular::NtripError error) noexcep
         auto status = context_->data.ntripStatus.read();
         status.tableMounts = rt.ntrip.tableMountCount();
         status.tableSkippedLong = rt.ntrip.tableSkippedLong();
+        status.tableSkippedInvalid = rt.ntrip.tableSkippedInvalid();
         context_->data.ntripStatus.write(status);
-        FW_LOGI(fw::TraceCat::kSys, "ntrip: table done mounts=%" PRIu32 " skipped_long=%" PRIu32,
-                status.tableMounts, status.tableSkippedLong);
+        FW_LOGI(fw::TraceCat::kSys,
+                "ntrip: table done mounts=%" PRIu32 " skipped_long=%" PRIu32
+                " skipped_invalid=%" PRIu32,
+                status.tableMounts, status.tableSkippedLong, status.tableSkippedInvalid);
     } else {
         FW_LOGW(fw::TraceCat::kSys, "ntrip: table failed error=%s",
                 cellular::ntripErrorName(error));
@@ -1199,6 +1202,7 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .lastGgaMs = rt.lastGga,
                             .tableMounts = prior.tableMounts,
                             .tableSkippedLong = prior.tableSkippedLong,
+                            .tableSkippedInvalid = prior.tableSkippedInvalid,
                             .state = rt.ntrip.state(),
                             .error = rt.ntrip.error(),
                             .valid = true,

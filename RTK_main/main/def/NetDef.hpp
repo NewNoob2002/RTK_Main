@@ -105,8 +105,9 @@ struct NtripStatus {
     uint32_t blocks = 0U;
     uint32_t lastDataMs = 0U;
     uint32_t lastGgaMs = 0U;
-    uint32_t tableMounts = 0U;      // 最近一次成功拉表的总条数
-    uint32_t tableSkippedLong = 0U; // 其中因名称过长跳过的条数
+    uint32_t tableMounts = 0U;         // 最近一次成功拉表的总条数
+    uint32_t tableSkippedLong = 0U;    // 其中因名称过长（>16 字符）跳过的条数
+    uint32_t tableSkippedInvalid = 0U; // 其中因名称含空白或不可见字符跳过的条数
     cellular::NtripState state = cellular::NtripState::kIdle;
     cellular::NtripError error = cellular::NtripError::kNone;
     bool valid = false;

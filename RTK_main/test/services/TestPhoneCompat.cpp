@@ -581,6 +581,76 @@ void testMountpointsReuseLongReply()
     core::navGsvReply() = {};
 }
 
+/** @brief 未装配 nav.reserve 且应答超过短缓冲容量时，0x11 回 4 B 空表并结束延迟应答。 */
+void testMountpointsFallbackWithoutNavReserve()
+{
+    struct Source {
+        bool deferred = true;
+        bool ready = false;
+    } source;
+    core::services::PhoneCompatService phone{
+        .ops = {
+            .ctx = &source,
+            .readNtripMounts = [](void *ctx, std::span<uint8_t> out) noexcept -> size_t {
+                const auto &state = *static_cast<const Source *>(ctx);
+                if (state.deferred) {
+                    return 0U;
+                }
+                TEST_ASSERT_TRUE(out.size() < 516U);
+                return 516U; // 模拟超出短帧容量。
+            },
+            .pollNtripMounts = [](void *ctx, std::span<uint8_t> out) noexcept -> size_t {
+                const auto &state = *static_cast<const Source *>(ctx);
+                if (!state.ready) {
+                    return 0U;
+                }
+                TEST_ASSERT_TRUE(out.size() < 516U);
+                return 516U; // 容量不足时由服务回退 4 B 空表，不得挂起。
+            },
+        }};
+    core::CommandRouter router{};
+    const std::array tables{phone.table()};
+    TEST_ASSERT_TRUE(fw::isOk(router.init(tables)));
+    core::LinkManager manager{};
+    manager.init(core::Policy::kConcurrent, {});
+    core::DeviceInfo info{};
+    core::AlarmSource alarmSource{};
+    core::services::AlarmService alarm(alarmSource, manager, info);
+    ReplyTransport transport{};
+    core::navGsvReply() = {};
+    core::LinkService link(transport, manager, router, alarm);
+    constexpr core::SessionHandle kHandle = 1U;
+    link.onOpen(kHandle, {{1U, 2U, 3U, 4U, 5U, 6U}}, 0U);
+    const auto send = [&](uint16_t id, uint32_t now) {
+        std::array<uint8_t, proto::kShortFrame> wire{};
+        size_t len = 0U;
+        TEST_ASSERT_TRUE(fw::isOk(proto::buildFrame(wire, id, kNav, kQuery, {}, len)));
+        TEST_ASSERT_EQUAL_UINT(len, link.onData(kHandle, std::span{wire}.first(len), now));
+    };
+    constexpr std::array<uint8_t, 4U> kEmptyTable{1U, 0U, 0U, 0U};
+
+    // 延迟路径：就绪后超容回 4 B 空表并清除延迟条目。
+    send(kMountpoints, 1U);
+    link.pollDeferred(2U);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.commits);
+    source.ready = true;
+    link.pollDeferred(3U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    checkReply(std::span{transport.frame}.first(transport.len), kMountpoints, kQueryRes,
+               kEmptyTable);
+    link.pollDeferred(4U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+
+    // 同步路径：直接超容也回 4 B 空表。
+    source.deferred = false;
+    send(kMountpoints, 5U);
+    TEST_ASSERT_EQUAL_UINT(2U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    checkReply(std::span{transport.frame}.first(transport.len), kMountpoints, kQueryRes,
+               kEmptyTable);
+}
+
 /** @brief 验证通用延迟应答（0x33 PPP 与 0x06 卫星配置）正常回包及断开释放 credit。 */
 void testDeferredRepliesAndDisconnectCancel()
 {
@@ -796,6 +866,7 @@ int main()
     RUN_TEST(testNavOnlyMessagesBothApps);
     RUN_TEST(testMountpointsWaitForResult);
     RUN_TEST(testMountpointsReuseLongReply);
+    RUN_TEST(testMountpointsFallbackWithoutNavReserve);
     RUN_TEST(testDualAppMessagesAndPppGate);
     RUN_TEST(testDeferredRepliesAndDisconnectCancel);
     RUN_TEST(testWifiControl);

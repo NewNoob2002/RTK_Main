@@ -7,6 +7,7 @@
 #include "core/TraceCodes.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -100,6 +101,7 @@ void LinkService::pollDeferred(uint32_t nowMs) noexcept
             }
         }
         reply_.clear();
+        assert(!nav.active);
         nav.active = navLong;
         nav.length = 0U;
         const bool ready = entry.hook.poll(entry.hook.ctx, nowMs, reply_);
@@ -261,6 +263,7 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
+    assert(!gsv.active);
     gsv.active = navLong;
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
     gsv.active = false;

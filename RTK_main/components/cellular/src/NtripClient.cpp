@@ -167,6 +167,7 @@ void NtripClient::connect(bool table, bool changed, uint32_t nowMs) noexcept
     tableDone_ = false;
     tableMountCount_ = 0U;
     tableSkippedLong_ = 0U;
+    tableSkippedInvalid_ = 0U;
     lastDataMs_ = nowMs;
     if (!table && !retry()) {
         fail(NtripError::kAuth);
@@ -275,7 +276,12 @@ void NtripClient::tableLine(std::string_view line, bool overflow) noexcept
         ++tableSkippedLong_;
         return;
     }
-    if (mounts_.count < kNtripMountCount && visible(line)) {
+    if (!visible(line)) {
+        // 含空白或控制字符的挂载点名无法安全拼入 HTTP 请求行，跳过并单独计数。
+        ++tableSkippedInvalid_;
+        return;
+    }
+    if (mounts_.count < kNtripMountCount) {
         auto &dst = mounts_.names[mounts_.count++];
         dst.fill('\0');
         std::copy(line.begin(), line.end(), dst.begin());

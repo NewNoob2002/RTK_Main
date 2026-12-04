@@ -58,7 +58,7 @@ constexpr size_t kSatOfsGal = 7U;
 constexpr size_t kSatOfsSbas = 8U;
 constexpr size_t kSatMinSetLen = 9U;
 constexpr size_t kSnPnReplyLen = 48U;
-constexpr size_t kMountpointReplyLen = 4U;
+constexpr size_t kMountpointHeaderBytes = 4U;
 constexpr size_t kNtripMinSetLen = 109U;
 constexpr size_t kReserved13ReplyLen = 132U;
 constexpr size_t kResetMinSetLen = 4U;
@@ -471,30 +471,32 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
     return replySmallGsv(ops, frame, reply);
 }
 
-/** @brief 取得并初始化 0x11 负载区。 @param wire: 当前应答帧缓冲。 @retval 可写负载。 @note 仅 kLink。 */
+/** @brief 取得并初始化 0x11 负载区（4 B 头部 [0]=1 [1..3]=0）。 @param wire: 当前应答帧缓冲。 @retval 可写负载。 @note 仅 kLink。 */
 std::span<uint8_t> mountpointPayload(std::span<uint8_t> wire) noexcept
 {
     const auto payload =
         wire.subspan(proto::kHeaderLen, wire.size() - proto::kHeaderLen - proto::kCrcLen);
-    std::fill_n(payload.begin(), kMountpointReplyLen, 0U);
+    std::fill_n(payload.begin(), kMountpointHeaderBytes, 0U);
     payload[0U] = 1U;
     return payload;
 }
 
 /**
- * @brief 完成 0x11 帧，负载已写在同一个帧缓冲的目标偏移。
+ * @brief 完成 0x11 帧，负载已写在同一个帧缓冲的目标偏移；容量不足时回退 4 B 空表 [1,0,0,0]。
  * @param wire: 当前帧缓冲。
  * @param payload: 当前帧可用负载区。
- * @param len: 已写入的负载长度。
+ * @param len: 已写入的负载长度；超过 payload 容量或小于 4 B 头部时回退 4 B 空表。
  * @param[out] reply: 短帧应答状态，使用长帧时由工作区记录长度。
  * @retval 路由分发结果。
  * @note 仅 kLink。
  */
-DispatchResult buildMountpoints(std::span<uint8_t> wire, std::span<const uint8_t> payload,
-                                size_t len, Reply &reply) noexcept
+DispatchResult buildMountpoints(std::span<uint8_t> wire, std::span<uint8_t> payload, size_t len,
+                                Reply &reply) noexcept
 {
-    if (len > payload.size()) {
-        return DispatchResult::kNoReply;
+    if (len < kMountpointHeaderBytes || len > payload.size()) {
+        std::fill_n(payload.begin(), kMountpointHeaderBytes, 0U);
+        payload[0U] = 1U;
+        len = kMountpointHeaderBytes;
     }
     auto &nav = navGsvReply();
     size_t &written = nav.active ? nav.length : reply.len;
@@ -503,7 +505,7 @@ DispatchResult buildMountpoints(std::span<uint8_t> wire, std::span<const uint8_t
     return fw::isOk(status) ? DispatchResult::kReply : DispatchResult::kNoReply;
 }
 
-/** @brief 轮询 0x11 结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
+/** @brief 轮询 0x11 结果；未配置长应答或缓冲不足时回 4 B 空表并结束延迟应答。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
 bool pollMountpoints(void *ctx, uint32_t, Reply &reply) noexcept
 {
     const auto &ops = serviceOf(ctx).ops;
@@ -511,7 +513,7 @@ bool pollMountpoints(void *ctx, uint32_t, Reply &reply) noexcept
     const auto wire = nav.active ? nav.buffer : std::span{reply.buf}.subspan(0U);
     const auto payload = mountpointPayload(wire);
     const size_t len = ops.pollNtripMounts != nullptr ? ops.pollNtripMounts(ops.ctx, payload)
-                                                      : kMountpointReplyLen;
+                                                      : kMountpointHeaderBytes;
     if (len == 0U) {
         return false;
     }
@@ -548,7 +550,7 @@ DispatchResult handleMountpoints(void *self, const proto::FrameView &frame, uint
     const auto payload = mountpointPayload(wire);
     const auto &ops = serviceOf(self).ops;
     const size_t size = ops.readNtripMounts != nullptr ? ops.readNtripMounts(ops.ctx, payload)
-                                                       : kMountpointReplyLen;
+                                                       : kMountpointHeaderBytes;
     if (size == 0U) {
         reply.deferred = DeferredHook{&serviceOf(self), &pollMountpoints, &cancelMountpoints, true};
         return DispatchResult::kDeferred;

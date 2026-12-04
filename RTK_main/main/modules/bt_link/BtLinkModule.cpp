@@ -464,6 +464,10 @@ size_t BtLinkModule::pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
         std::span<uint8_t> out;
         size_t length;
     } payload{out, 0U};
+    // 取舍：在自旋锁内直接按定宽编码至多 516 B 字节拷贝（微秒级，无阻塞/无堆分配），
+    // 以换取不在 kLink 小栈上再放 513 B 的 NtripMounts 副本。
+    // 容量不足（如无 nav.reserve 构型下 out 仅 256 B）时 encodeNtripMounts 返回 0，
+    // 由下方回退为 4 B 空表 [1, 0, 0, 0] 并完成延迟应答，避免永久挂起。
     const auto result = self.context_->net.readTable(
         self.table_ticket_, rtos::spinLockOps(self.context_->data.mux), &payload,
         [](void *context, const cellular::NtripMounts &mounts) noexcept {

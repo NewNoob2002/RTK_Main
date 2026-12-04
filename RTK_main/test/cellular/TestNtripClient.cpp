@@ -229,8 +229,27 @@ void testSourcetableLimitsAndOverlongName()
     const auto request = requestText(
         {.host = "caster.example", .mount = std::string_view{name.data(), name.size()}});
     TEST_ASSERT_TRUE(request.starts_with("GET /ABCDEFGHIJKLMNOP HTTP/1.1\r\n"));
+
+    // 含空白或不可见字符的条目不入缓存、不计入过长跳过，单独计入非法跳过。
     client.connect(true, false, 4U);
     TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedLong());
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedInvalid());
+    client.opened(4U);
+    TEST_ASSERT_TRUE(
+        client
+            .receive(bytesOf("SOURCETABLE 200 OK\r\nSTR;AB CD;x\r\nSTR;BAD\x7f;x\r\n"
+                             "STR;ABCDEFGHIJKLMNOPQ;x\r\nSTR;GOOD1;x\r\nENDSOURCETABLE\r\n"),
+                     5U)
+            .empty());
+    TEST_ASSERT_TRUE(client.tableDone());
+    TEST_ASSERT_EQUAL_UINT32(4U, client.tableMountCount());
+    TEST_ASSERT_EQUAL_UINT32(1U, client.tableSkippedLong());
+    TEST_ASSERT_EQUAL_UINT32(2U, client.tableSkippedInvalid());
+    TEST_ASSERT_EQUAL_UINT32(1U, client.mounts().size());
+    TEST_ASSERT_EQUAL_STRING("GOOD1", client.mounts().front().data());
+    client.connect(true, false, 6U);
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedLong());
+    TEST_ASSERT_EQUAL_UINT32(0U, client.tableSkippedInvalid());
 }
 
 void testTableReplacementPublishesOnlyOnEnd()

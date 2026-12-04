@@ -329,6 +329,7 @@ int cmdNtripStatus(void *, int argc, char **) noexcept
     cli::printKv("password", "%s", cfg.pass[0] != '\0' ? "***" : "--");
     cli::printKv("table_mounts", "%" PRIu32, status.tableMounts);
     cli::printKv("table_skipped_long", "%" PRIu32, status.tableSkippedLong);
+    cli::printKv("table_skipped_invalid", "%" PRIu32, status.tableSkippedInvalid);
     cli::printKv("rtcm", "%" PRIu32 " B / %" PRIu32 " blocks", status.bytes, status.blocks);
     if (status.blocks != 0U) {
         cli::printKv("age_ms", "%" PRIu32, rtos::nowMs() - status.lastDataMs);

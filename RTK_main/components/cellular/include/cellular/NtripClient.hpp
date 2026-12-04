@@ -205,16 +205,22 @@ public:
         return authFailures_;
     }
 
-    /** @brief 当前源表非空 STR 条数，包含过长和超出回包容量的项。 @retval 挂载点数量。 @note 仅 kNet。 */
+    /** @brief 当前源表非空 STR 条数，包含过长、含非可见字符及超出回包容量的项。 @retval 挂载点数量。 @note 仅 kNet。 */
     [[nodiscard]] uint32_t tableMountCount() const noexcept
     {
         return tableMountCount_;
     }
 
-    /** @brief 当前源表因名称过长跳过的条数。 @retval 跳过次数。 @note 仅 kNet。 */
+    /** @brief 当前源表因名称过长（>16 字符）跳过的条数。 @retval 跳过次数。 @note 仅 kNet。 */
     [[nodiscard]] uint32_t tableSkippedLong() const noexcept
     {
         return tableSkippedLong_;
+    }
+
+    /** @brief 当前源表因名称含空白或不可见字符跳过的条数。 @retval 跳过次数。 @note 仅 kNet。 */
+    [[nodiscard]] uint32_t tableSkippedInvalid() const noexcept
+    {
+        return tableSkippedInvalid_;
     }
 
 private:
@@ -246,6 +252,7 @@ private:
     bool ggaAvailable_ = false;
     uint32_t tableMountCount_ = 0U;
     uint32_t tableSkippedLong_ = 0U;
+    uint32_t tableSkippedInvalid_ = 0U;
 };
 
 /**

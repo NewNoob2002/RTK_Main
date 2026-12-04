@@ -4735,6 +4735,33 @@ void phoneNtripTable()
     link_round(tick);
     CHECK(s_write_calls == 4U);
     expect(3U, false);
+
+    // 未装配 nav.reserve（仅 256 B 短负载缓冲）且源表 >= 16 项时，回 4 B 空表并完成延迟应答，不得挂起。
+    query();
+    static_cast<void>(context.net.poll(tick));
+    rt.ntrip.opened(tick);
+    std::string wideTable = "SOURCETABLE 200 OK\r\n";
+    for (unsigned i = 0U; i < 16U; ++i) {
+        wideTable += "STR;M" + std::to_string(i) + ";x\r\n";
+    }
+    wideTable += "ENDSOURCETABLE\r\n";
+    static_cast<void>(rt.ntrip.receive(
+        {reinterpret_cast<const uint8_t *>(wideTable.data()), wideTable.size()}, tick));
+    static_cast<void>(context.net.poll(tick));
+    link_round(tick);
+    CHECK(s_write_calls == 5U);
+    expect(4U, false);
+
+    // 后续单条源表仍可正常返回，证明 table_waiters_ 已归零。
+    query();
+    static_cast<void>(context.net.poll(tick));
+    rt.ntrip.opened(tick);
+    static_cast<void>(
+        rt.ntrip.receive({reinterpret_cast<const uint8_t *>(kTable), sizeof(kTable) - 1U}, tick));
+    static_cast<void>(context.net.poll(tick));
+    link_round(tick);
+    CHECK(s_write_calls == 6U);
+    expect(5U, true);
 }
 
 /** @brief 用假 AT 应答跑真实 kNet，验证源表迟到关闭与串流恢复相互隔离。 */
@@ -4818,8 +4845,9 @@ void ntripTableReopen()
                 } else if (at.starts_with("AT+QIRD=1,")) {
                     m.reply =
                         std::exchange(m.tableReadable, false)
-                            ? "\r\n+QIRD: 85\r\nSOURCETABLE 200 OK\r\nSTR;ABCDEFGHIJKLMNOPQ;x\r\n"
-                              "STR;ABCDEFGHIJKLMNOP;x\r\nENDSOURCETABLE\r\n\r\nOK\r\n"
+                            ? "\r\n+QIRD: 101\r\nSOURCETABLE 200 OK\r\nSTR;ABCDEFGHIJKLMNOPQ;x\r\n"
+                              "STR;BAD NAME;x\r\nSTR;ABCDEFGHIJKLMNOP;x\r\nENDSOURCETABLE\r\n\r\n"
+                              "OK\r\n"
                             : "\r\n+QIRD: 0\r\n\r\nOK\r\n";
                 }
                 return true;
@@ -4851,7 +4879,10 @@ void ntripTableReopen()
     CHECK(modem.streamOpens == 1U && modem.streamRequests == 1U && rt.fsm.connOpen(0U));
     const uint32_t ticket = context.net.requestTable();
     CHECK(ticket != 0U);
+    // 表请求进行中再次调用 requestTable() 必须共享同一个在途序号。
+    CHECK(context.net.requestTable() == ticket);
     CHECK(until(2000U, [&] { return rt.fsm.connOpen(1U); }));
+    CHECK(context.net.requestTable() == ticket);
     CHECK(!streaming() && !rt.fsm.connOpen(0U));
     CHECK(until(2000U, [&] { return !context.net.tablePending(ticket); }));
     cellular::NtripMounts result{};
@@ -4863,10 +4894,12 @@ void ntripTableReopen()
     CHECK(result.count == 1U && (std::string_view{result.names[0U].data(),
                                                   result.names[0U].size()} == "ABCDEFGHIJKLMNOP"));
     CHECK(context.net.readTable(ticket + 2U, lock, &result, copy) == cellular::NtripError::kLink);
-    CHECK(context.data.ntripStatus.read().tableMounts == 2U);
+    CHECK(context.data.ntripStatus.read().tableMounts == 3U);
     CHECK(context.data.ntripStatus.read().tableSkippedLong == 1U);
+    CHECK(context.data.ntripStatus.read().tableSkippedInvalid == 1U);
     CHECK(until(2000U, streaming));
     CHECK(context.data.ntripStatus.read().tableSkippedLong == 1U);
+    CHECK(context.data.ntripStatus.read().tableSkippedInvalid == 1U);
     CHECK(modem.lateTableClose && modem.streamOpens == 2U && modem.streamRequests == 2U);
     CHECK(modem.tableOpens == 1U && modem.tableRequests == 1U && modem.closes == 2U);
     CHECK(rt.fsm.connOpen(0U) && !rt.fsm.connOpen(1U));
