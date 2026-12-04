@@ -1,11 +1,13 @@
 // MQTT 设置的独立 NVS 记录。启动期单线程读取，kLink 存储命令可等待 NVS；无堆分配。
 #include "modules/storage/StorageModule.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
 #include "AppContext.hpp"
 #include "modules/storage/StoreKeys.hpp"
+#include "settings/MqttKeys.hpp"
 #include "settings/Registry.hpp"
 
 namespace app {
@@ -18,8 +20,10 @@ struct MqttRecord final {
     std::array<uint8_t, 2U> interval{};
     uint8_t flags = 0U;
     uint8_t enable = 0U;
+    mqtt::Identity clientId{};
+    mqtt::Identity user{};
 };
-constexpr size_t kMqttRecordBytes = 134U;
+constexpr size_t kMqttRecordBytes = 166U;
 static_assert(sizeof(MqttRecord) == kMqttRecordBytes);
 // mqtt_v1 的 TLS 字节原值为 0/1，沿用 bit0，bit1 保存 CA 选择。
 constexpr uint8_t kTlsFlag = 1U;
@@ -44,27 +48,40 @@ esp_err_t save(const mqtt::Config &cfg) noexcept
         {static_cast<uint8_t>(cfg.port & 255U), static_cast<uint8_t>(cfg.port >> 8U)},
         {static_cast<uint8_t>(cfg.interval & 255U), static_cast<uint8_t>(cfg.interval >> 8U)},
         flags,
-        static_cast<uint8_t>(cfg.enable)};
+        static_cast<uint8_t>(cfg.enable),
+        cfg.clientId,
+        cfg.user};
     return store::writeBlob(kRecordKey, std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
 }
 
 /** @brief 校验 NVS 恢复的 AT 字段。 @param id: 注册键。 @param value: 含结尾 NUL 的记录字段。 @retval 可安全使用。 @note 纯函数。 */
-bool validField(settings::KeyId id, const std::array<char, 64U> &value) noexcept
+template <size_t N> bool validField(settings::KeyId id, const std::array<char, N> &value) noexcept
 {
     const auto *spec = settings::keyAt(id);
     return value.back() == '\0' && spec != nullptr &&
            settings::validRegisteredText(*spec, value.data());
 }
 
-} // namespace
-
-/** @brief 加载 MQTT 组记录，缺失或损坏时保留默认值。 @note 启动任务，可等待 NVS。 */
-void StorageModule::loadMqttConfig() noexcept
+/** @brief 校验身份记录的文本和零填充。 @param id: 注册键。 @param value: NVS 字段。 @retval 字段有效。 @note 纯函数。 */
+[[nodiscard]] bool validIdentityField(settings::KeyId id, const mqtt::Identity &value) noexcept
 {
-    if (!ctx().data.netConfig.read().available || !ctx().bootConfig.userNvsReady ||
-        ctx().bootConfig.safeDefaults) {
-        return;
+    const auto end = std::ranges::find(value, '\0');
+    return std::all_of(end, value.end(), [](char ch) { return ch == '\0'; }) &&
+           validField(id, value);
+}
+
+/** @brief 将显式 SN 归一化为空。 @param value: 已校验且以 NUL 结尾的身份。 @param sn: 当前 SN。 @retval 归一化后的身份。 @note 纯函数。 */
+[[nodiscard]] mqtt::Identity normalize(mqtt::Identity value, std::string_view sn) noexcept
+{
+    if (value.data() == sn) {
+        value.fill('\0');
     }
+    return value;
+}
+
+/** @brief 加载完整 MQTT 记录。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
+void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
+{
     std::array<uint8_t, sizeof(MqttRecord)> raw{};
     size_t used = 0U;
     if (store::readBlob(kRecordKey, raw, used) != ESP_OK || used != raw.size()) {
@@ -79,13 +96,33 @@ void StorageModule::loadMqttConfig() noexcept
         !validField(settings::KeyId::kMqttPass, r.pass)) {
         return;
     }
-    ctx().data.mqttConfig.write({.host = r.host,
-                                 .pass = r.pass,
-                                 .port = port,
-                                 .interval = interval,
-                                 .tls = (r.flags & kTlsFlag) != 0U,
-                                 .enable = r.enable != 0U,
-                                 .caCustom = (r.flags & kCaCustomFlag) != 0U});
+    cfg.host = r.host;
+    cfg.pass = r.pass;
+    cfg.port = port;
+    cfg.interval = interval;
+    cfg.tls = (r.flags & kTlsFlag) != 0U;
+    cfg.enable = r.enable != 0U;
+    cfg.caCustom = (r.flags & kCaCustomFlag) != 0U;
+    // 任一身份损坏时，两项均保留默认的 SN 回落。
+    if (validIdentityField(settings::kMqttClientId, r.clientId) &&
+        validIdentityField(settings::kMqttUser, r.user)) {
+        cfg.clientId = normalize(r.clientId, sn);
+        cfg.user = normalize(r.user, sn);
+    }
+}
+
+} // namespace
+
+/** @brief 加载 MQTT 组记录，缺失或损坏时保留默认值。 @note 启动任务，可等待 NVS。 */
+void StorageModule::loadMqttConfig() noexcept
+{
+    if (!ctx().data.netConfig.read().available || !ctx().bootConfig.userNvsReady ||
+        ctx().bootConfig.safeDefaults) {
+        return;
+    }
+    mqtt::Config cfg{};
+    loadRecord(cfg, sn_.data());
+    ctx().data.mqttConfig.write(cfg);
 }
 
 /** @brief 合并配置补丁，NVS 提交成功后才发布。 @param cmd: 含令牌的命令。 @param result: 执行结果。 @note kLink，可等待 NVS。 */
@@ -105,7 +142,8 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
         result.status = fw::Result::kTimeout;
         return;
     }
-    auto cfg = data.mqttConfig.read();
+    const auto previous = data.mqttConfig.read();
+    auto cfg = previous;
     const auto &v = patch.value;
     if ((patch.mask & 1U) != 0U) {
         cfg.enable = v.enable;
@@ -128,11 +166,19 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     if ((patch.mask & kMqttCaCustomPatch) != 0U) {
         cfg.caCustom = v.caCustom;
     }
-    result.status = fw::Result::kIoError;
-    if (save(cfg) == ESP_OK) {
-        data.mqttConfig.write(cfg);
-        result.status = fw::Result::kOk;
+    const auto sn = data.settingsSn.read();
+    if ((patch.mask & kMqttClientIdPatch) != 0U) {
+        cfg.clientId = normalize(v.clientId, sn.data());
     }
+    if ((patch.mask & kMqttUserPatch) != 0U) {
+        cfg.user = normalize(v.user, sn.data());
+    }
+    if (cfg != previous && save(cfg) != ESP_OK) {
+        result.status = fw::Result::kIoError;
+        return;
+    }
+    data.mqttConfig.write(cfg);
+    result.status = fw::Result::kOk;
 }
 
 } // namespace app

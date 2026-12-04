@@ -8,7 +8,8 @@
 
 - **协议**：MQTT 3.1.1，Clean Session = `true`，Keep Alive = `60 s`。
 - **传输**：**仅 TLS 1.2**（端口 `8883`，1883 仅隔离调试）。IP 直连证书须同时含 `DNS:<IP>`、`IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`（有 EKU 时含 `serverAuth`）；域名连接含 `DNS:<host>`。
-- **身份**：设备 `username = clientId = <SN>`（单主题段，禁 `/` `+` `#` NUL，预留 `me` 与服务账号名）+ 口令；服务器用独立账号与唯一 `clientId`。
+- **身份**：设备使用 `mqtt.client_id`、`mqtt.user` 和 `mqtt.pass` 连接。N3d 起平台可为设备分配 Client ID 和 Username（各 ≤15 B），两项各自留空或填写本机 SN 时使用 SN。平台保证 Client ID 在 broker 内唯一，每个 Username 只绑定一个设备 SN。服务器用独立账号与唯一 Client ID。
+- **主题标识**：业务主题、LWT 和遥测 `client_id` 使用登记 SN。SN 是单一主题段，禁 `/`、`+`、`#`、NUL，预留 `me` 和服务账号名。
 - **包长限制**：以整个 UTF-8 MQTT payload 字节数计，按 `dev.caps.limits` 执行（P2 实测：下行 ≤ `1500 B`，上行 ≤ `1024 B`，`max_inflight = 1`）。
 
 | 主题 | 方向 | QoS | Retain | 说明 |
@@ -360,7 +361,7 @@
 > `server/fence-test` 仅作联调与一致性验收参考，公司生产平台需按以下清单实现：
 
 ### 必须完成（上线前）
-1. **TLS 1.2 与 broker 安全**：broker 仅开 TLS 1.2（8883）、证书满足 §1 SAN 要求、按 `p2/%u/#` 严格 ACL 隔离、禁止 `req` retain；测试与生产独立 CA。
+1. **TLS 1.2 与 broker 安全**：broker 仅开 TLS 1.2（8883），证书满足 §1 SAN 要求，禁止 `req` retain，测试与生产使用独立 CA。用户名为 SN 时可用 `p2/%u/#` 模板。自定义账号按登记 SN 逐账号绑定 ACL，参见 [平台指南 §1](PLATFORM-GUIDE.md#1-配置-broker-和设备身份)。
 2. **账号、权限与审计**：多用户、RBAC（只读/编辑/管理员）、SSO、操作审计日志、登录限速、凭证进密钥管理（不落库/日志/导出）。
 3. **设备注册与凭证生命周期**：SN 白名单与合法性校验、broker 账号/ACL 自动签发与吊销、SN 复用/换板时清理镜像基线与离线队列。
 4. **生产持久化与多实例串行**：替换 SQLite 为生产库，分表存镜像/冲突/离线队列/事件/流水并设保留策略；多实例下保证单 SN 下发串行与 `id` 持久化单调递增。

@@ -4,7 +4,9 @@
 
 ## 1. 配置 broker 和设备身份
 
-使用 MQTT 3.1.1、TLS 1.2、Clean Session 和 60 s Keep Alive。校验证书信任链、有效期及连接地址。域名连接需要匹配的 `DNS:<主机名>` SAN。IP 直连按协议同时配置 `DNS:<IP 字符串>`、`IP:<IP>` 和 `keyUsage=critical,digitalSignature`，配置 EKU 时包含 `serverAuth`。部署方管理信任锚和轮换，测试与生产使用独立信任锚。设备用户名和 ClientID 使用登记 SN，平台用独立账号和唯一 ClientID。SN 为单一主题段，禁止 `/`、`+`、`#` 和 NUL，并预留 `me` 与服务账号名。
+使用 MQTT 3.1.1、TLS 1.2、Clean Session 和 60 s Keep Alive。校验证书信任链、有效期及连接地址。域名连接需要匹配的 `DNS:<主机名>` SAN。IP 直连按协议同时配置 `DNS:<IP 字符串>`、`IP:<IP>` 和 `keyUsage=critical,digitalSignature`，配置 EKU 时包含 `serverAuth`。部署方管理信任锚和轮换，测试与生产使用独立信任锚。
+
+N3d 起，平台可为每台设备分配 Client ID、Username 和密码。前两项各 ≤15 B，留空或填本机 SN 时各自使用 SN。Client ID 在同一 broker 内必须唯一，否则设备会互相挤下线。每个 Username 只绑定一个登记 SN，禁止共用设备账号。业务主题、LWT 和遥测 `client_id` 使用登记 SN。SN 为单一主题段，禁止 `/`、`+`、`#` 和 NUL，并预留 `me` 与服务账号名。平台用独立账号和唯一 Client ID。
 
 | 主题 | ACL 方向 | QoS | Retain |
 | --- | --- | --- | --- |
@@ -15,7 +17,21 @@
 | `v1/devices/me/telemetry` | 设备写，平台读（启用兼容时） | 0 | 否 |
 | `v1/devices/<SN>` | 平台写，设备只读自己的主题（启用兼容时） | 1 | 否 |
 
-设备注册保留遗嘱 `{"online":false}`，完成订阅后发布 `{"online":true}`，正常关闭前发布离线。平台重连后重新订阅。broker 应禁止或清理 `req` 的保留消息，旧 EC600U 接收接口无法把 RETAIN 标志传给设备应用。Mosquitto 可用规范 §2.2 的 `%u` 规则约束设备主题。平台另校验操作者的设备权限，凭证经安全配置持有，业务库、流水和日志中只保留打码信息。
+设备注册保留遗嘱 `{"online":false}`，完成订阅后发布 `{"online":true}`，正常关闭前发布离线。平台重连后重新订阅。broker 应禁止或清理 `req` 的保留消息，旧 EC600U 接收接口无法把 RETAIN 标志传给设备应用。平台另校验操作者的设备权限，凭证经安全配置持有，业务库、流水和日志中只保留打码信息。
+
+默认用户名为 SN 时，可使用冻结协议 §2.2 的 `p2/%u/#` 系列模板规则。签发自定义用户名时，为每个账号逐条授权登记 SN 下的主题。例如账号 `subway1` 绑定 SN `P2-001`。
+
+```text
+user subway1
+topic read p2/P2-001/req
+topic write p2/P2-001/resp
+topic write p2/P2-001/evt
+topic write p2/P2-001/online
+topic read v1/devices/P2-001
+topic write v1/devices/me/telemetry
+```
+
+最后两行用于兼容旧版上下行。Mosquitto 的全局 `pattern` 也适用于自定义账号。混合使用 SN 和自定义用户名时，可为全部设备逐账号绑定，确保每个账号只获得其登记 SN 的权限。遇到 `conn:5` 时，核对配置用户名（空值时使用 SN）、密码和 broker 上的账号状态。
 
 ## 2. 注册 Schema，协商会话能力
 

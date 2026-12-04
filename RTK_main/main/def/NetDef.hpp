@@ -87,14 +87,16 @@ struct NtripPatch {
     uint8_t mask = 0U;
 };
 
-// 低 6 位对应注册表中的 MQTT 键，第 6 位用于 Nav CA 选择。
-inline constexpr uint8_t kMqttCaCustomPatch = 1U << 6U;
+// 低 8 位对应注册表中的 MQTT 键，第 8 位用于 Nav CA 选择。
+inline constexpr uint16_t kMqttClientIdPatch = 1U << 6U;
+inline constexpr uint16_t kMqttUserPatch = 1U << 7U;
+inline constexpr uint16_t kMqttCaCustomPatch = 1U << 8U;
 
 /** MQTT 组写暂存，经事务令牌移交到 kLink 的 Storage 命令。 */
 struct MqttPatch {
     mqtt::Config value{};
     uint32_t token = 0U;
-    uint8_t mask = 0U;
+    uint16_t mask = 0U;
 };
 
 /** kNet 发布的源表结果，序号对应一次共享请求。 */

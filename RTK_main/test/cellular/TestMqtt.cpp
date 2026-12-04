@@ -24,9 +24,11 @@ struct Modem {
     app::mqtt::Client mqtt;
     app::mqtt::Config cfg;
     std::vector<std::string> wire;
+    std::string_view sn = "P2-001";
     uint32_t now = 10U;
     bool ready = true;
     bool enabled = true;
+    bool configStable = true;
 
     /** @brief 转录发送数据。 @param ctx: 假模块。 @param bytes: 数据。 @retval 成功。 */
     static bool write(void *ctx, std::span<const uint8_t> bytes) noexcept
@@ -61,13 +63,13 @@ struct Modem {
         at.poll(now);
         mqtt.poll(at, now,
                   {.config = cfg,
-                   .sn = "P2-001",
+                   .sn = sn,
                    .fw = "test",
                    .gga = "$GPGGA,1\r\n",
                    .device = {"fixed", 1U},
                    .ready = ready,
                    .enabled = enabled,
-                   .configStable = true});
+                   .configStable = configStable});
     }
 
     /** @brief 喂入任意 AT 字节。 @param text: 假模块输出。 */
@@ -132,7 +134,8 @@ struct Modem {
         exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
         exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
         exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
-        expect("AT+QMTCFG=\"willex\",2,1,1,1,\"p2/P2-001/online\",16\r");
+        const auto will = "AT+QMTCFG=\"willex\",2,1,1,1,\"p2/" + std::string{sn} + "/online\",16\r";
+        expect(will.c_str());
         feed("\r\n> ");
         expect(R"({"online":false})");
         feed("\r\nOK\r\n");
@@ -140,11 +143,11 @@ struct Modem {
         expect("AT+QMTOPEN=2,\"x\",8883\r");
     }
 
-    /** @brief 应答完整的 OPEN、CONN、上线与订阅。 */
-    void connect()
+    /** @brief 应答完整的 OPEN、CONN、上线与订阅。 @param conn: 预期 CONNECT 命令。 */
+    void connect(const char *conn = "AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r")
     {
         exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
-        exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+        exchange(conn, "OK\r\n+QMTCONN: 2,0,0\r\n");
         exchange("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
                  "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
         expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
@@ -176,6 +179,84 @@ struct Modem {
         tick();
     }
 };
+
+/** @brief 核对平台身份、SN 主题/遥测，以及单独修改任一身份后的断开与重连。 */
+void testConnectIdentity()
+{
+    for (const bool editClientId : {true, false}) {
+        Modem m;
+        std::copy_n("metro-unit-001", 15U, m.cfg.clientId.begin());
+        std::copy_n("subway1", 8U, m.cfg.user.begin());
+        std::copy_n("test-pass", 10U, m.cfg.pass.begin());
+        m.tick();
+        m.plainSetup();
+        m.connect("AT+QMTCONN=2,\"metro-unit-001\",\"subway1\",\"test-pass\"\r");
+        m.tick();
+        m.feed("\r\n>");
+        m.expect(
+            R"({"gga":"$GPGGA,1","warn_status":"1","client_id":"P2-001","fence_set_ver":0,"profile_rev":0})");
+        m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+        m.tick();
+
+        (editClientId ? m.cfg.clientId : m.cfg.user).fill('\0');
+        m.tick();
+        m.expect("AT+QMTPUBEX=2,4,1,1,\"p2/P2-001/online\",16\r");
+        m.feed("\r\n>");
+        m.expect(R"({"online":false})");
+        m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+        m.tick();
+        m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        m.expect(editClientId ? "AT+QMTCONN=2,\"P2-001\",\"subway1\",\"test-pass\"\r"
+                              : "AT+QMTCONN=2,\"metro-unit-001\",\"P2-001\",\"test-pass\"\r");
+    }
+}
+
+/** @brief 核对满长自定义身份或满长 SN 与满长密码组合时，AT 命令完整发送。 */
+void testConnectIdentityMax()
+{
+    for (const bool useSn : {false, true}) {
+        Modem m;
+        if (useSn) {
+            m.sn = "0123456789ABCDEF";
+        } else {
+            std::fill_n(m.cfg.clientId.begin(), 15U, 'i');
+            std::fill_n(m.cfg.user.begin(), 15U, 'u');
+        }
+        std::fill_n(m.cfg.pass.begin(), 63U, 'p');
+        m.tick();
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        const auto clientId = useSn ? std::string{m.sn} : std::string(15U, 'i');
+        const auto user = useSn ? std::string{m.sn} : std::string(15U, 'u');
+        const auto expected = "AT+QMTCONN=2,\"" + clientId + "\",\"" + user + "\",\"" +
+                              std::string(63U, 'p') + "\"\r";
+        m.expect(expected.c_str());
+        TEST_ASSERT_EQUAL_UINT(useSn ? 117U : 115U, m.wire.back().size());
+    }
+}
+
+/** @brief 核对拒绝连接后在退避期间修改身份会立即以新身份重连。 */
+void testConnectIdentityDuringBackoff()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,5\r\n");
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(State::kBackoff, status.state);
+    TEST_ASSERT_EQUAL_UINT32(1000U, status.backoffRemainingMs);
+
+    std::copy_n("new-id", 7U, m.cfg.clientId.begin());
+    std::copy_n("new-user", 9U, m.cfg.user.begin());
+    m.tick();
+    TEST_ASSERT_EQUAL(State::kConnecting, m.mqtt.status(m.now).state);
+    m.plainSetup();
+    m.connect("AT+QMTCONN=2,\"new-id\",\"new-user\",\"\"\r");
+}
 
 /** @brief 核对 TLS、文件上传与已存在证书复用。 */
 void testTls()
@@ -439,6 +520,68 @@ void testTranscript()
     m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
     TEST_ASSERT_FALSE(m.mqtt.needsClose());
     TEST_ASSERT_TRUE(m.now - shutdownAt < app::mqtt::kDisconnectBudgetMs);
+}
+
+/** @brief 连续配置写入不会压住旧连接的关闭，也不会在关闭确认前重配。 */
+void testReconnectWhileConfigUnstable()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.connect();
+    m.cfg.clientId.front() = 'a';
+    m.tick();
+    m.expect("AT+QMTPUBEX=2,4,1,1,\"p2/P2-001/online\",16\r");
+    m.feed(">");
+    m.feed("OK\r\n");
+
+    m.cfg.user.front() = 'b';
+    m.configStable = false;
+    m.tick(120U); // 离线发布的 URC 未在预算内到达。
+    m.expect("AT+QMTCLOSE=2\r");
+    m.feed("OK\r\n");
+    m.cfg.pass.front() = 'c';
+    m.mqtt.reconnect();
+    const size_t sent = m.wire.size();
+    m.tick(1000U); // 已超过关机预算，运行期仍等关闭 URC。
+    TEST_ASSERT_EQUAL(State::kClosing, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT(sent, m.wire.size());
+    m.feed("+QMTCLOSE: 2,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT(sent, m.wire.size());
+
+    m.configStable = true;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.expect("AT+QMTCONN=2,\"a\",\"b\",\"c\"\r");
+}
+
+/** @brief recv/mode 被旧模组会话占用时，先关闭再退避，随后恢复最新配置。 */
+void testConfigErrorClosesModemSlot()
+{
+    Modem m;
+    m.tick();
+    m.exchange("AT+QMTCFG=\"ssl\",2,0\r");
+    m.exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
+    m.exchange("AT+QMTCFG=\"version\",2,4\r");
+    m.exchange("AT+QMTCFG=\"session\",2,1\r");
+    m.exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r", "ERROR\r\n");
+    m.expect("AT+QMTCLOSE=2\r");
+    TEST_ASSERT_EQUAL(Action::kRecvMode, m.mqtt.status(m.now).lastStep);
+    TEST_ASSERT_EQUAL_INT32(-100, m.mqtt.status(m.now).lastError);
+
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n");
+    m.tick(1000U);
+    TEST_ASSERT_EQUAL(State::kClosing, m.mqtt.status(m.now).state);
+    m.feed("+QMTCLOSE: 2,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL(State::kBackoff, m.mqtt.status(m.now).state);
+    m.tick(1000U);
+    m.plainSetup();
+    m.connect();
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_INT32(0, m.mqtt.status(m.now).lastError);
 }
 
 /** @brief 验证全部已知 STAT 码与退避封顶，且 PDP 下线不发 MQTT AT。 */
@@ -1071,6 +1214,11 @@ int main()
     RUN_TEST(testStepNames);
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
+    RUN_TEST(testConnectIdentity);
+    RUN_TEST(testConnectIdentityMax);
+    RUN_TEST(testConnectIdentityDuringBackoff);
+    RUN_TEST(testReconnectWhileConfigUnstable);
+    RUN_TEST(testConfigErrorClosesModemSlot);
     RUN_TEST(testRecovery);
     RUN_TEST(testRecoveryEvent);
     RUN_TEST(testAtSharing);

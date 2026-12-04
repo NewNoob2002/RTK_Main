@@ -70,12 +70,12 @@ void testPublishedKeyIdsStable()
 }
 
 /**
- * @brief  校验注册表形状：34 项（含 net.* 与 gnss.cutoff）、键名唯一、keyAt 映射一致、未知键返回空
+ * @brief  校验 42 项注册表、键名唯一、keyAt 映射一致、未知键返回空。
  */
 void testRegistryShape()
 {
     const auto table = settings::keyTable();
-    TEST_ASSERT_EQUAL_size_t(40U, table.size());
+    TEST_ASSERT_EQUAL_size_t(42U, table.size());
     for (size_t i = 0U; i < table.size(); ++i) {
         if (i < static_cast<size_t>(settings::KeyId::kCount)) {
             TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(i), static_cast<uint8_t>(table[i].id));

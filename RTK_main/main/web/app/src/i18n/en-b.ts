@@ -68,6 +68,8 @@ export const enB = {
 
     mqttOn: "Enable MQTT",
     mqttHost: "Broker host",
+    mqttUser: "Username",
+    mqttSnFallback: "Leave blank to use the device SN",
     mqttPlain: "Keep TLS enabled except for plaintext testing on port 1883.",
     mqttEvery: "Interval (s)",
     mqttOnline: "Online",

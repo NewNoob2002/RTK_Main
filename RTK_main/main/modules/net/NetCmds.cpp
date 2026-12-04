@@ -357,6 +357,7 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
     }
     const auto &data = appContext().data;
     const auto cfg = data.mqttConfig.read();
+    const auto sn = data.settingsSn.read();
     const auto state = data.mqttStatus.read();
     constexpr std::array<const char *, 5U> kStates{"idle", "connecting", "online", "backoff",
                                                    "closing"};
@@ -375,6 +376,10 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
     // EC600U 的 QMT 接口未确认可查询握手错误，保持独立的不可用值。
     cli::printKv("tls_error", "n/a");
     cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
+    cli::printKv("client_id", "%s%s", mqtt::identityOrSn(cfg.clientId, sn.data()),
+                 cfg.clientId.front() == '\0' ? " (sn)" : "");
+    cli::printKv("user", "%s%s", mqtt::identityOrSn(cfg.user, sn.data()),
+                 cfg.user.front() == '\0' ? " (sn)" : "");
     cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
     cli::printKv("interval_s", "%u", static_cast<unsigned>(cfg.interval));
     cli::printKv("connects", "%" PRIu32, state.connects);
