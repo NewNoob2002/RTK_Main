@@ -7,12 +7,15 @@
 | 材料 | 用途 |
 | --- | --- |
 | [MQTT 围栏协议 v1.0.1](../../protocol/mqtt_fence_protocol.md) | 线路契约。版本历史见 §10，附录 A/B 提供 TypeScript 和语言无关伪代码，用于围栏二进制记录与 JSON 视图互转。 |
+| [MQTT-API-REFERENCE.md](MQTT-API-REFERENCE.md) | 面向后端对接的精简通信接口手册（12 项操作/事件 JSON 示例、预留 `cfg.ca.*` CA 管理接口、后端待实现需求清单）。 |
 | [common.json](../../protocol/mqtt/schema/common.json)、[operations.json](../../protocol/mqtt/schema/operations.json)、[messages.json](../../protocol/mqtt/schema/messages.json) | Draft-07 共有类型、操作信封与请求/应答、事件和兼容消息定义。按 `$id` 注册，离线解析 `$ref`。 |
 | [records.json](../../protocol/mqtt/vectors/records.json)、[operations.json](../../protocol/mqtt/vectors/operations.json)、[messages.json](../../protocol/mqtt/vectors/messages.json) | 编解码、CRC、分页、业务正反例、事件和旧版兼容向量。 |
 | [check_spec.py](../../../tools/mqtt_spec_check/check_spec.py) | 核对 Schema 与向量，检查记录编解码和分页重组。 |
 | [PLATFORM-GUIDE.md](PLATFORM-GUIDE.md) | 公司平台最小实现步骤。 |
 | [CONFORMANCE-GUIDE.md](CONFORMANCE-GUIDE.md) | Spec 自检、双向一致性测试和验收判据。独立 conformance 运行包可按需随附。 |
 | [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) | S2/F3b HIL 实测范围和后续验收项。 |
+| [sw-2026-12-04/README.md](../sw-2026-12-04/README.md) | 2026-12-04 测试固件 V3.1.0（`224f94d`）、升级步骤与 Nav App 适配说明。 |
+| [GAPS-AND-TODO.md](GAPS-AND-TODO.md) | 平台侧无法修改的部分、同事待完善/新增项、TLS 1.2 预留接口与上线自检清单。 |
 
 ## 导出与干净环境自检
 

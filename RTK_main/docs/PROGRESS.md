@@ -75,7 +75,7 @@
 | F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
 | WP-FENCE-SRV 与下一阶段 | `docs/tasks/WP-FENCE-SRV.md` 全系列 **S0（`51a9e49`、`bc505fd`）→ S1（`27a7852`）→ JSON1（`a1b9133`）→ F3a（`376575c`）→ F4+S2（`1a412fd`）→ F3b（`420bf5a`）→ S3 交接包 + OLED MQTT + Web/Server 坐标编辑（`89192f5`、`7e5cc5e`）** 均已闭环合入 `main` → 下一步推进 **B4（电池电量估算与充电防跳格优化）** 与外场补测（室外 `fence.alarm` / LED 目视）。 |
 | B4 电池电量与充电防跳格 | 待立卡（用户 2026-12-03 排入下一步）：解决插上充电器端电压 IR 抬升 ≥4,150 mV 导致 OLED 从 2 格秒变满格问题；按硬件能力三档自适应：① 有 SGM41513 I2C 轮询 `REG08.CHRG_STAT`（仅 `3` 充饱判满）；② 有可靠 `CHG_STAT` 引脚去抖判满；③ 无充电芯片/悬空 `STAT`（如新 F9P 板）锁存插电前基线 + 扣除瞬间阶跃 + 恒压高电压时长判满 + 充电单调限速与放电防反弹。 |
-| Req-014 / Req-015（TLS + CA 更新，明日分派） | 当前仅 MQTT 走 EC600U TLS 1.2 且 CA 经 `CONFIG_RTK_MQTT_CA_PEM` 编译期写死。待规划：① NTRIP over TLS（`QSSLOPEN` + `ntrip.tls`）；② 运行期 CA 信任库上传/更新（优先 Wi-Fi 网页，按需补蓝牙/MQTT 通道，满足 Req-015）；③ 实测并文档化 EC600U 密码套件；④ 配合 N3c 在 Nav 增加 TLS 开关（`APP-07`）与失败原因展示（`APP-09`）。N3c 第一部分已在 0x33 预留 `ca_custom`/`ca_state`，固件侧 `ca_state` 暂恒为 0；NW2 已提供控制台失败步骤诊断。 |
+| Req-014 / Req-015（TLS + CA 更新，明日分派） | 当前仅 MQTT 走 EC600U TLS 1.2 且 CA 经 `CONFIG_RTK_MQTT_CA_PEM` 编译期写死。待规划：① NTRIP over TLS（`QSSLOPEN` + `ntrip.tls`）。2026-12-04 探测现用 caster `47.103.96.216:8080`（`Server:Singular Point /1.0`，挂载点 `Office` 在源表内）：8080 只回明文 NTRIP 源表，TLS ClientHello 被以明文应答（`wrong version number`）；443/2101/2102/2105/8443 等端口 TCP 可连但不应答任何数据，判断为前端防火墙/负载均衡占位、无 TLS 服务。因此该 caster 目前不支持 TLS，此项须先由服务端提供 TLS 端口；② 运行期 CA 信任库上传/更新（优先 Wi-Fi 网页，按需补蓝牙/MQTT 通道，满足 Req-015）；③ 实测并文档化 EC600U 密码套件；④ 配合 N3c 在 Nav 增加 TLS 开关（`APP-07`）与失败原因展示（`APP-09`）。N3c 第一部分已在 0x33 预留 `ca_custom`/`ca_state`，固件侧 `ca_state` 暂恒为 0；NW2 已提供控制台失败步骤诊断。 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 ## 3. 待补的硬件验证（HIL）
@@ -96,7 +96,7 @@
 - N2：各子卡 HIL 步骤未逐项执行；Survey 断开后设备 NTRIP 未自动恢复的现象（疑 0x12 写入 `ntrip.enable=0`）未复核。
 - F1/F1b/F2（已合入 `main` `95993ff`，详见 `docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）及室外码 1/2/4 打点与进出报警均已通过；剩余未测项为码 1/2/4 原始帧字节抓取、40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测、写槽后/`meta` 前断电恢复。
 - NW1：蓝牙模式下的交接延迟与 40 点 `fence.put` 前后对比未测（仅 4G MQTT `fence.list/get/patch` A/B）。
-- N3c/NW2（`docs/reports/HIL-n3c-nw2.md`）：0x33 设置后**物理断电**重启保持未测（台架无可远控电源，仅软件重启通过）；未用真实 Nav App 联调（脚本经蓝牙驱动）；现场 MQTT 密码超过 0x33 密码字段 15 B 上限，App 无法设置该密码，只能经 Web/控制台，需告知 App；NW1 旧镜像 `last_error=5` 历史根因只复现了候选机制（CA 不匹配→`open:5`），原镜像无法确证。
+- N3c/NW2（`docs/reports/HIL-n3c-nw2.md`）：0x33 设置后物理断电重启保持、真实 Nav App 2.0.0 物联网平台页显示已于 2026-12-04 由用户人工确认通过；现场 MQTT 密码超过 0x33 密码字段 15 B 上限，App 无法设置该密码，只能经 Web/控制台，需告知 App；NW1 旧镜像 `last_error=5` 历史根因只复现了候选机制（CA 不匹配→`open:5`），原镜像无法确证。
 
 ## 4. 未合入分支
 
