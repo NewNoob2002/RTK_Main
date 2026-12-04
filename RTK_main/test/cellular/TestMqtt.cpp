@@ -15,6 +15,8 @@
 #include "unity.h"
 
 namespace {
+using app::mqtt::Action;
+using app::mqtt::ErrorSource;
 using app::mqtt::State;
 
 struct Modem {
@@ -97,6 +99,30 @@ struct Modem {
         protocolSetup();
     }
 
+    /** @brief 应答 CA 文件上传。 @param response: 上传后的校验结果。 */
+    void uploadCa(std::string_view response)
+    {
+        expect("AT+QFUPL=\"UFS:n3a.pem\",3,3,0\r");
+        feed("\r\nCON");
+        feed("NECT\r\n");
+        expect("CA\n");
+        feed(response);
+        tick();
+    }
+
+    /** @brief 核对 TLS 设置并推进到 QMTOPEN。 */
+    void tlsSetup()
+    {
+        exchange("AT+QSSLCFG=\"sslversion\",2,3\r");
+        exchange("AT+QSSLCFG=\"seclevel\",2,1\r");
+        exchange("AT+QSSLCFG=\"cacert\",2,\"UFS:n3a.pem\"\r");
+        exchange("AT+QSSLCFG=\"ignorelocaltime\",2,0\r");
+        exchange("AT+QSSLCFG=\"ignorecertitem\",2,0\r");
+        exchange("AT+QSSLCFG=\"sni\",2,1\r");
+        exchange("AT+QMTCFG=\"ssl\",2,1,2\r");
+        protocolSetup();
+    }
+
     /** @brief 核对 TLS 与明文共用的 QMT 配置。 */
     void protocolSetup()
     {
@@ -127,7 +153,7 @@ struct Modem {
         feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
         tick();
         TEST_ASSERT_EQUAL_INT(static_cast<int>(State::kOnline),
-                              static_cast<int>(mqtt.status().state));
+                              static_cast<int>(mqtt.status(now).state));
         feed("\r\n>");
         expect(R"({"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0})");
         feed("OK\r\n+QMTPUBEX: 2,3,0\r\n");
@@ -161,22 +187,211 @@ void testTls()
         m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r",
                    present ? "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n" : "+CME ERROR: 405\r\n");
         if (!present) {
-            m.expect("AT+QFUPL=\"UFS:n3a.pem\",3,3,0\r");
-            m.feed("\r\nCON");
-            m.feed("NECT\r\n");
-            m.expect("CA\n");
-            m.feed("\r\n+QFUPL: 3,4941\r\nOK\r\n");
-            m.tick();
+            m.uploadCa("\r\n+QFUPL: 3,4941\r\nOK\r\n");
         }
-        m.exchange("AT+QSSLCFG=\"sslversion\",2,3\r");
-        m.exchange("AT+QSSLCFG=\"seclevel\",2,1\r");
-        m.exchange("AT+QSSLCFG=\"cacert\",2,\"UFS:n3a.pem\"\r");
-        m.exchange("AT+QSSLCFG=\"ignorelocaltime\",2,0\r");
-        m.exchange("AT+QSSLCFG=\"ignorecertitem\",2,0\r");
-        m.exchange("AT+QSSLCFG=\"sni\",2,1\r");
-        m.exchange("AT+QMTCFG=\"ssl\",2,1,2\r");
-        m.protocolSetup();
+        m.tlsSetup();
     }
+}
+
+/** @brief 区分 CA、OPEN 与 CONN 失败，验证清理、退避及上线清零。 */
+void testFailureDiagnostics()
+{
+    Modem m;
+    m.cfg.tls = true;
+    m.now = UINT32_MAX - 500U; // 首轮退避跨越单调毫秒回绕。
+    m.tick();
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+CME ERROR: 405\r\n");
+    m.uploadCa("\r\n+QFUPL: 3,0000\r\nOK\r\n");
+    auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(Action::kCaUpload, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(-103, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("ca_upload", app::mqtt::stepName(status.lastStep));
+    TEST_ASSERT_EQUAL_STRING("CA length/checksum mismatch", app::mqtt::errorText(status));
+    TEST_ASSERT_EQUAL_UINT32(m.now, status.lastErrorAt);
+    TEST_ASSERT_EQUAL_UINT8(1U, status.fails);
+    TEST_ASSERT_EQUAL_UINT32(1000U, status.backoffRemainingMs);
+
+    m.tick(1000U);
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+CME ERROR: 405\r\n");
+    m.uploadCa("\r\n+QFUPL: 3,4941\r\nOK\r\n");
+    m.tlsSetup();
+    const auto commands = m.wire.size();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+    status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(Action::kOpen, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(5, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("open", app::mqtt::stepName(status.lastStep));
+    TEST_ASSERT_EQUAL_STRING("network/TLS", app::mqtt::errorText(status));
+    TEST_ASSERT_EQUAL_UINT32(m.now, status.lastErrorAt);
+    TEST_ASSERT_EQUAL_UINT8(2U, status.fails);
+    TEST_ASSERT_EQUAL_UINT32(2000U, status.backoffRemainingMs);
+    m.tick(1999U);
+    TEST_ASSERT_EQUAL_UINT(commands, m.wire.size());
+    TEST_ASSERT_EQUAL_UINT32(1U, m.mqtt.status(m.now).backoffRemainingMs);
+
+    m.tick();
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,5\r\n");
+    status = m.mqtt.status(m.now);
+    const auto connErrorAt = m.now;
+    TEST_ASSERT_EQUAL(State::kClosing, status.state);
+    TEST_ASSERT_EQUAL(Action::kConnect, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(5, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("conn", app::mqtt::stepName(status.lastStep));
+    TEST_ASSERT_EQUAL_STRING("not authorized", app::mqtt::errorText(status));
+    TEST_ASSERT_EQUAL_UINT32(connErrorAt, status.lastErrorAt);
+    TEST_ASSERT_EQUAL_UINT8(3U, status.fails);
+    TEST_ASSERT_EQUAL_UINT32(0U, status.backoffRemainingMs);
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,-1\r\n");
+    status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(State::kBackoff, status.state);
+    TEST_ASSERT_EQUAL(Action::kConnect, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(5, status.lastError);
+    TEST_ASSERT_EQUAL_UINT32(connErrorAt, status.lastErrorAt);
+    TEST_ASSERT_EQUAL_UINT8(3U, status.fails);
+    TEST_ASSERT_EQUAL_UINT32(4000U, status.backoffRemainingMs);
+
+    m.tick(4000U);
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetup();
+    m.connect();
+    status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(Action::kIdle, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(0, status.lastError);
+    TEST_ASSERT_EQUAL_UINT32(0U, status.lastErrorAt);
+    TEST_ASSERT_EQUAL_UINT8(0U, status.fails);
+    TEST_ASSERT_EQUAL_UINT32(0U, status.backoffRemainingMs);
+}
+
+/** @brief CA 上传命令的 CME 错误保留模组原码。 */
+void testCaUploadAtFailure()
+{
+    Modem m;
+    m.cfg.tls = true;
+    m.tick();
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+CME ERROR: 405\r\n");
+    m.exchange("AT+QFUPL=\"UFS:n3a.pem\",3,3,0\r", "+CME ERROR: 407\r\n");
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(Action::kCaUpload, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(407, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("AT error", app::mqtt::errorText(status));
+}
+
+/** @brief OPEN 的 CME 码 5 与 QMTOPEN 结果 5 含义不同。 */
+void testOpenAtFailure()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "+CME ERROR: 5\r\n");
+    m.expect("AT+QMTCLOSE=2\r");
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(Action::kOpen, status.lastStep);
+    TEST_ASSERT_EQUAL(ErrorSource::kAt, status.lastErrorSource);
+    TEST_ASSERT_EQUAL_INT32(5, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("AT error", app::mqtt::errorText(status));
+}
+
+/** @brief 区分同码的模组结果和 CONNACK，停用后仍保留原始故障。 */
+void testConnFailureDuringStop()
+{
+    for (const bool connAck : {false, true}) {
+        Modem m;
+        m.tick();
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r",
+                   connAck ? "OK\r\n+QMTCONN: 2,0,2\r\n" : "OK\r\n+QMTCONN: 2,2\r\n");
+        const auto failure = m.mqtt.status(m.now);
+        TEST_ASSERT_EQUAL(Action::kConnect, failure.lastStep);
+        TEST_ASSERT_EQUAL_INT32(2, failure.lastError);
+        TEST_ASSERT_EQUAL(connAck ? ErrorSource::kConnAck : ErrorSource::kResult,
+                          failure.lastErrorSource);
+        TEST_ASSERT_EQUAL_STRING(connAck ? "client ID rejected" : "CONNECT send failed",
+                                 app::mqtt::errorText(failure));
+
+        m.enabled = false;
+        m.exchange("AT+QMTCLOSE=2\r", "OK\r\n");
+        const auto closing = m.mqtt.status(m.now);
+        TEST_ASSERT_EQUAL(State::kClosing, closing.state);
+        TEST_ASSERT_EQUAL_UINT8(0U, closing.fails);
+        m.feed("+QMTCLOSE: 2,-1\r\n");
+        m.tick();
+        const auto stopped = m.mqtt.status(m.now);
+        TEST_ASSERT_EQUAL(State::kIdle, stopped.state);
+        TEST_ASSERT_EQUAL(failure.lastStep, stopped.lastStep);
+        TEST_ASSERT_EQUAL_INT32(failure.lastError, stopped.lastError);
+        TEST_ASSERT_EQUAL(failure.lastErrorSource, stopped.lastErrorSource);
+        TEST_ASSERT_EQUAL_UINT32(failure.lastErrorAt, stopped.lastErrorAt);
+    }
+}
+
+/** @brief 核对全部动作短名与越界回退。 */
+void testStepNames()
+{
+    struct Expected {
+        Action action;
+        const char *name;
+    };
+    constexpr auto kExpected = std::to_array<Expected>({
+        {Action::kIdle, "none"},
+        {Action::kCaList, "ca_list"},
+        {Action::kCaDelete, "ca_delete"},
+        {Action::kCaUpload, "ca_upload"},
+        {Action::kTlsVersion, "ssl_cfg"},
+        {Action::kTlsSecurity, "ssl_cfg"},
+        {Action::kTlsCa, "ssl_cfg"},
+        {Action::kTlsTime, "ssl_cfg"},
+        {Action::kTlsCheck, "ssl_cfg"},
+        {Action::kTlsSni, "ssl_cfg"},
+        {Action::kSsl, "ssl_cfg"},
+        {Action::kPdp, "mqtt_cfg"},
+        {Action::kVersion, "mqtt_cfg"},
+        {Action::kSession, "mqtt_cfg"},
+        {Action::kRecvMode, "mqtt_cfg"},
+        {Action::kDataFormat, "mqtt_cfg"},
+        {Action::kEditTimeout, "mqtt_cfg"},
+        {Action::kWill, "will"},
+        {Action::kOpen, "open"},
+        {Action::kConnect, "conn"},
+        {Action::kSubscribe, "sub"},
+        {Action::kOnline, "pub"},
+        {Action::kBoot, "pub"},
+        {Action::kNet, "pub"},
+        {Action::kEvent, "pub"},
+        {Action::kRun, "run"},
+        {Action::kReceive, "recv"},
+        {Action::kResponse, "pub"},
+        {Action::kTelemetry, "pub"},
+        {Action::kOffline, "pub"},
+        {Action::kDisconnect, "disc"},
+        {Action::kClose, "close"},
+        {Action::kConfig, "config"},
+        {Action::kLinkLost, "link"},
+    });
+    static_assert(kExpected.size() == static_cast<size_t>(Action::kCount));
+    for (const auto &item : kExpected) {
+        TEST_ASSERT_EQUAL_STRING(item.name, app::mqtt::stepName(item.action));
+    }
+    TEST_ASSERT_EQUAL_STRING("unknown", app::mqtt::stepName(Action::kCount));
+}
+
+/** @brief 同批 CONNACK 和 QMTSTAT 优先保留更具体的 CONN 结果。 */
+void testConnFailureWithLinkLost()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.expect("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r");
+    m.feed("OK\r\n+QMTCONN: 2,0,2\r\n+QMTSTAT: 2,1\r\n");
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(State::kBackoff, status.state);
+    TEST_ASSERT_EQUAL(Action::kConnect, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(2, status.lastError);
+    TEST_ASSERT_EQUAL_STRING("client ID rejected", app::mqtt::errorText(status));
 }
 
 /** @brief 验证完整线路与退化输入，包含关机前置。 */
@@ -211,7 +426,7 @@ void testTranscript()
     m.rx("p2/P2-001/req", std::string(400U, 'X'), 400U);
     constexpr std::string_view kNoId = "{\"op\": ";
     m.rx("p2/P2-001/req", kNoId, kNoId.size());
-    TEST_ASSERT_EQUAL_UINT32(3U, m.mqtt.status().rxDropped);
+    TEST_ASSERT_EQUAL_UINT32(3U, m.mqtt.status(m.now).rxDropped);
 
     const uint32_t shutdownAt = m.now;
     m.enabled = false;
@@ -236,7 +451,7 @@ void testRecovery()
         m.connect();
         m.feed("+QMTSTAT: 2," + std::to_string(code) + "\r\n");
         m.tick();
-        TEST_ASSERT_EQUAL_INT(code, m.mqtt.status().lastError);
+        TEST_ASSERT_EQUAL_INT(code, m.mqtt.status(m.now).lastError);
         const size_t count = m.wire.size();
         m.tick(998U);
         TEST_ASSERT_EQUAL_UINT(count, m.wire.size());
@@ -246,15 +461,26 @@ void testRecovery()
     Modem m;
     m.tick();
     constexpr std::array<uint32_t, 7U> kDelays{1000U, 2000U, 4000U, 8000U, 16000U, 32000U, 60000U};
+    unsigned failures = 0U;
     for (const auto delay : kDelays) {
         m.plainSetup();
         m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+        ++failures;
+        TEST_ASSERT_EQUAL_UINT(std::min(failures, 6U), m.mqtt.status(m.now).fails);
         const size_t count = m.wire.size();
         m.tick(delay - 1U);
         TEST_ASSERT_EQUAL_UINT(count, m.wire.size());
         m.tick();
         m.expect("AT+QMTCFG=\"ssl\",2,0\r");
     }
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,2\r\n");
+    TEST_ASSERT_EQUAL(State::kClosing, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT8(6U, m.mqtt.status(m.now).fails);
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+    TEST_ASSERT_EQUAL(State::kBackoff, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT8(6U, m.mqtt.status(m.now).fails);
+    m.tick(60000U);
     m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.ready = false;
@@ -290,7 +516,7 @@ void testRecoveryEvent()
     TEST_ASSERT_TRUE(m.wire.back().starts_with(R"({"v":1,"evt":"net","since_ms":60)"));
     m.feed("OK\r\n+QMTPUBEX: 2,6,0\r\n");
     m.tick();
-    TEST_ASSERT_EQUAL_UINT32(2U, m.mqtt.status().connects);
+    TEST_ASSERT_EQUAL_UINT32(2U, m.mqtt.status(m.now).connects);
 }
 
 /** @brief QMT 的在途命令不阻塞下一轮 NTRIP，OK 后同批 QMT URC 仍可见。 */
@@ -615,7 +841,7 @@ void testLongReceive()
     TEST_ASSERT_EQUAL_UINT32(10U, codeOf(m.wire.back()));
     m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(txId) + ",0\r\n");
     m.tick();
-    const auto dropBefore = m.mqtt.status().rxDropped;
+    const auto dropBefore = m.mqtt.status(m.now).rxDropped;
     // 缺少闭合引号、尾部多余字符、非目标主题均安全丢弃并保持 AT 同步。
     for (const auto *badLine : {"+QMTRECV: 2,1,\"p2/P2-001/req\",1,\"x\r\nOK\r\n",
                                 "+QMTRECV: 2,1,\"p2/P2-001/req\",1,\"x\"extra\r\nOK\r\n",
@@ -631,7 +857,7 @@ void testLongReceive()
     const auto duplicate = R"({"id":17,"v":1,"op":"dev.status","args":{},"padding":")" +
                            std::string(1500U, 'x') + R"(","\u0069d":18})";
     m.rx("p2/P2-001/req", duplicate, duplicate.size());
-    TEST_ASSERT_EQUAL_UINT32(dropBefore + 5U, m.mqtt.status().rxDropped);
+    TEST_ASSERT_EQUAL_UINT32(dropBefore + 5U, m.mqtt.status(m.now).rxDropped);
     TEST_ASSERT_EQUAL_UINT32(0U, m.at.stats().overflow);
     constexpr std::string_view kValid = R"({"id":2000,"v":1,"op":"dev.status","args":{}})";
     m.rx("p2/P2-001/req", kValid, kValid.size());
@@ -838,6 +1064,12 @@ int main()
 {
     UNITY_BEGIN();
     RUN_TEST(testTls);
+    RUN_TEST(testFailureDiagnostics);
+    RUN_TEST(testCaUploadAtFailure);
+    RUN_TEST(testOpenAtFailure);
+    RUN_TEST(testConnFailureDuringStop);
+    RUN_TEST(testStepNames);
+    RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
     RUN_TEST(testRecovery);
     RUN_TEST(testRecoveryEvent);

@@ -1161,6 +1161,7 @@ void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept
 #endif
 }
 
+/** @brief 发布网络快照并记录新故障。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void NetModule::publishStatus(uint32_t nowMs) noexcept
 {
     Runtime &rt = *rt_;
@@ -1188,7 +1189,24 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .valid = true,
                             .ggaSent = rt.ggaSent};
     data.ntripStatus.write(ntrip);
-    data.mqttStatus.write(rt.mqtt.status());
+    const auto mqttStatus = rt.mqtt.status(nowMs);
+    if (mqttStatus.lastStep != mqtt::Action::kIdle) {
+        const auto priorMqtt = data.mqttStatus.read();
+        // 清理期间尚无退避倒计时，进入退避后补记当时的剩余时间。
+        const bool enteredBackoff =
+            priorMqtt.state == mqtt::State::kClosing && mqttStatus.state == mqtt::State::kBackoff;
+        if (enteredBackoff || mqttStatus.lastErrorAt != priorMqtt.lastErrorAt ||
+            mqttStatus.lastStep != priorMqtt.lastStep ||
+            mqttStatus.lastError != priorMqtt.lastError ||
+            mqttStatus.lastErrorSource != priorMqtt.lastErrorSource) {
+            FW_LOGW(fw::TraceCat::kSys,
+                    "mqtt: step=%s code=%" PRId32 " reason=%s fails=%u backoff_ms=%" PRIu32,
+                    mqtt::stepName(mqttStatus.lastStep), mqttStatus.lastError,
+                    mqtt::errorText(mqttStatus), static_cast<unsigned>(mqttStatus.fails),
+                    mqttStatus.backoffRemainingMs);
+        }
+    }
+    data.mqttStatus.write(mqttStatus);
     data.mqttWarning.write(rt.mqtt.warning());
     if (prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
         prior.lastGgaMs != ntrip.lastGgaMs) {
