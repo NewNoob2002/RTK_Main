@@ -22,7 +22,7 @@ inline constexpr uint32_t kGnssDefaultSupportedMask = 0x3BU;
 /** 0x04/0x05/0x1F/0x21/0x22/0x23 单次查询（interval==0）回调结果。 */
 struct GnssQueryResult {
     bool ok = false;       // 是否存在可返回的缓存帧
-    bool oversize = false; // 缓存存在但长度超过 proto::kMaxPayload（256 B）
+    bool oversize = false; // 缓存存在但长度超过 proto::kMaxPayload（1024 B）
     size_t len = 0;        // ok==true 时的有效负载字节数（1..256）
 };
 

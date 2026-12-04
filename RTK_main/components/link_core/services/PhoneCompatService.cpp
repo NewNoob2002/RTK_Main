@@ -34,7 +34,6 @@ namespace {
 constexpr uint16_t kSnPnId = 0x08U;
 constexpr uint16_t kGsmInfoId = 0x09U;
 static_assert(kNavGsvId == DEV_PROTO_NAV_GSV_ID);
-constexpr uint16_t kMountpointId = 0x11U;
 constexpr uint16_t kNtripId = 0x12U;
 constexpr uint16_t kReserved13Id = 0x13U;
 constexpr uint16_t kOtaId = 0x1DU;
@@ -472,20 +471,51 @@ DispatchResult handleGsv(void *self, const proto::FrameView &frame, uint32_t, Re
     return replySmallGsv(ops, frame, reply);
 }
 
-constexpr size_t kMaxMountpointReply = 244U;
+/** @brief 取得并初始化 0x11 负载区。 @param wire: 当前应答帧缓冲。 @retval 可写负载。 @note 仅 kLink。 */
+std::span<uint8_t> mountpointPayload(std::span<uint8_t> wire) noexcept
+{
+    const auto payload =
+        wire.subspan(proto::kHeaderLen, wire.size() - proto::kHeaderLen - proto::kCrcLen);
+    std::fill_n(payload.begin(), kMountpointReplyLen, 0U);
+    payload[0U] = 1U;
+    return payload;
+}
+
+/**
+ * @brief 完成 0x11 帧，负载已写在同一个帧缓冲的目标偏移。
+ * @param wire: 当前帧缓冲。
+ * @param payload: 当前帧可用负载区。
+ * @param len: 已写入的负载长度。
+ * @param[out] reply: 短帧应答状态，使用长帧时由工作区记录长度。
+ * @retval 路由分发结果。
+ * @note 仅 kLink。
+ */
+DispatchResult buildMountpoints(std::span<uint8_t> wire, std::span<const uint8_t> payload,
+                                size_t len, Reply &reply) noexcept
+{
+    if (len > payload.size()) {
+        return DispatchResult::kNoReply;
+    }
+    auto &nav = navGsvReply();
+    size_t &written = nav.active ? nav.length : reply.len;
+    const auto status = proto::buildFrame(wire, kNavMountpointsId, proto::sender::kDevice,
+                                          proto::msg_type::kQueryRes, payload.first(len), written);
+    return fw::isOk(status) ? DispatchResult::kReply : DispatchResult::kNoReply;
+}
 
 /** @brief 轮询 0x11 结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
 bool pollMountpoints(void *ctx, uint32_t, Reply &reply) noexcept
 {
     const auto &ops = serviceOf(ctx).ops;
-    std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
+    const auto &nav = navGsvReply();
+    const auto wire = nav.active ? nav.buffer : std::span{reply.buf}.subspan(0U);
+    const auto payload = mountpointPayload(wire);
     const size_t len = ops.pollNtripMounts != nullptr ? ops.pollNtripMounts(ops.ctx, payload)
                                                       : kMountpointReplyLen;
     if (len == 0U) {
         return false;
     }
-    static_cast<void>(
-        buildMsg(kMountpointId, proto::msg_type::kQueryRes, std::span{payload}.first(len), reply));
+    static_cast<void>(buildMountpoints(wire, payload, len, reply));
     return true;
 }
 
@@ -513,7 +543,9 @@ DispatchResult handleMountpoints(void *self, const proto::FrameView &frame, uint
     if (frame.type != proto::msg_type::kQuery) {
         return DispatchResult::kDenied;
     }
-    std::array<uint8_t, kMaxMountpointReply> payload{1U, 0U, 0U, 0U};
+    const auto &nav = navGsvReply();
+    const auto wire = nav.active ? nav.buffer : std::span{reply.buf}.subspan(0U);
+    const auto payload = mountpointPayload(wire);
     const auto &ops = serviceOf(self).ops;
     const size_t size = ops.readNtripMounts != nullptr ? ops.readNtripMounts(ops.ctx, payload)
                                                        : kMountpointReplyLen;
@@ -521,7 +553,7 @@ DispatchResult handleMountpoints(void *self, const proto::FrameView &frame, uint
         reply.deferred = DeferredHook{&serviceOf(self), &pollMountpoints, &cancelMountpoints, true};
         return DispatchResult::kDeferred;
     }
-    return build(frame, proto::msg_type::kQueryRes, std::span{payload}.first(size), reply);
+    return buildMountpoints(wire, payload, size, reply);
 }
 
 /** @brief 回填组写实际保存结果。 @param ctx: 服务。 @param[out] reply: 应答。 @retval 是否完成。 */
@@ -1070,7 +1102,7 @@ RouteTable PhoneCompatService::table() noexcept
         {kSnPnId, kRolePhone, &handleSnPn},
         {kGsmInfoId, kRolePhone, &handleGsmInfo},
         {kNavGsvId, kRolePhone, &handleGsv},
-        {kMountpointId, kRolePhone, &handleMountpoints},
+        {kNavMountpointsId, kRolePhone, &handleMountpoints},
         {kNtripId, kRolePhone, &handleNtrip},
         {kReserved13Id, kRolePhone, &handleReserved13},
         {kOtaId, kRolePhone, &handleOta},

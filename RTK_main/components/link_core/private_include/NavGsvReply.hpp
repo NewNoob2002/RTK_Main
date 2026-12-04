@@ -1,4 +1,4 @@
-// 0x0A/0x61 Nav 长应答的私有装配，供 LinkService 与手机路由共享。
+// 0x0A/0x11/0x61 Nav 长应答的私有装配，供 LinkService 与手机路由共享。
 // 启动期装配一次，运行时仅由同一个链路任务访问，非 ISR。
 #pragma once
 
@@ -11,13 +11,14 @@
 namespace core {
 
 inline constexpr uint16_t kNavGsvId = 0x0AU;
+inline constexpr uint16_t kNavMountpointsId = 0x11U;
 
 struct NavGsvReply {
     using Reserve = fw::Status (*)(SessionHandle, ReplyCredit &) noexcept;
 
     std::span<uint8_t> buffer{};
     Reserve reserve = nullptr;
-    // 只在路由同步处理当前 Nav 长应答 时借出 buffer。
+    // 仅在当前 Nav 长应答的路由或轮询中借出，发送后即可复用。
     bool active = false;
     size_t length = 0U;
     void *fenceContext = nullptr;
