@@ -450,22 +450,22 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     if (atPending_) {
         return;
     }
-    if (status_.state == State::kClosing && !closingForError_ && reached(now, closeAt_)) {
+    if (!want && status_.state == State::kClosing && !closingForError_ && reached(now, closeAt_)) {
         clearSession(now);
         step_ = Action::kIdle;
         status_.state = State::kIdle;
     }
     const bool wasRunning = step_ == Action::kRun;
     advance(now, in);
-    // 去抖期间让在途操作结算，剩余旧配置先保持静默。
-    if (want && !in.configStable) {
+    // 设置去抖只阻止新会话和业务，旧会话仍须完成关闭。
+    if (want && !in.configStable && status_.state != State::kClosing) {
         return;
     }
     if (enabled_ &&
         (in.sn != field(clientSn_) || in.config.clientId != clientId_ || in.config.user != user_)) {
         reconnect();
     }
-    if (!want || !enabled_) {
+    if (!want || (!enabled_ && status_.state != State::kClosing)) {
         stop(now);
     }
     if (!want && status_.state != State::kClosing) {
@@ -658,7 +658,8 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         step_ = step_ == Action::kCaDelete ? Action::kCaUpload : next;
     } else {
         recordFailure(step_, error, source, now);
-        if (opened_) {
+        // QMTCFG 失败也可能是模组仍持有旧槽，先尝试关闭再退避。
+        if (opened_ || (step_ >= Action::kSsl && step_ <= Action::kWill)) {
             closeFence();
             status_.state = State::kClosing;
             closingForError_ = true;

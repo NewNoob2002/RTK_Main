@@ -28,6 +28,7 @@ struct Modem {
     uint32_t now = 10U;
     bool ready = true;
     bool enabled = true;
+    bool configStable = true;
 
     /** @brief 转录发送数据。 @param ctx: 假模块。 @param bytes: 数据。 @retval 成功。 */
     static bool write(void *ctx, std::span<const uint8_t> bytes) noexcept
@@ -68,7 +69,7 @@ struct Modem {
                    .device = {"fixed", 1U},
                    .ready = ready,
                    .enabled = enabled,
-                   .configStable = true});
+                   .configStable = configStable});
     }
 
     /** @brief 喂入任意 AT 字节。 @param text: 假模块输出。 */
@@ -519,6 +520,68 @@ void testTranscript()
     m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
     TEST_ASSERT_FALSE(m.mqtt.needsClose());
     TEST_ASSERT_TRUE(m.now - shutdownAt < app::mqtt::kDisconnectBudgetMs);
+}
+
+/** @brief 连续配置写入不会压住旧连接的关闭，也不会在关闭确认前重配。 */
+void testReconnectWhileConfigUnstable()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.connect();
+    m.cfg.clientId.front() = 'a';
+    m.tick();
+    m.expect("AT+QMTPUBEX=2,4,1,1,\"p2/P2-001/online\",16\r");
+    m.feed(">");
+    m.feed("OK\r\n");
+
+    m.cfg.user.front() = 'b';
+    m.configStable = false;
+    m.tick(120U); // 离线发布的 URC 未在预算内到达。
+    m.expect("AT+QMTCLOSE=2\r");
+    m.feed("OK\r\n");
+    m.cfg.pass.front() = 'c';
+    m.mqtt.reconnect();
+    const size_t sent = m.wire.size();
+    m.tick(1000U); // 已超过关机预算，运行期仍等关闭 URC。
+    TEST_ASSERT_EQUAL(State::kClosing, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT(sent, m.wire.size());
+    m.feed("+QMTCLOSE: 2,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT(sent, m.wire.size());
+
+    m.configStable = true;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.expect("AT+QMTCONN=2,\"a\",\"b\",\"c\"\r");
+}
+
+/** @brief recv/mode 被旧模组会话占用时，先关闭再退避，随后恢复最新配置。 */
+void testConfigErrorClosesModemSlot()
+{
+    Modem m;
+    m.tick();
+    m.exchange("AT+QMTCFG=\"ssl\",2,0\r");
+    m.exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
+    m.exchange("AT+QMTCFG=\"version\",2,4\r");
+    m.exchange("AT+QMTCFG=\"session\",2,1\r");
+    m.exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r", "ERROR\r\n");
+    m.expect("AT+QMTCLOSE=2\r");
+    TEST_ASSERT_EQUAL(Action::kRecvMode, m.mqtt.status(m.now).lastStep);
+    TEST_ASSERT_EQUAL_INT32(-100, m.mqtt.status(m.now).lastError);
+
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n");
+    m.tick(1000U);
+    TEST_ASSERT_EQUAL(State::kClosing, m.mqtt.status(m.now).state);
+    m.feed("+QMTCLOSE: 2,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL(State::kBackoff, m.mqtt.status(m.now).state);
+    m.tick(1000U);
+    m.plainSetup();
+    m.connect();
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    TEST_ASSERT_EQUAL_INT32(0, m.mqtt.status(m.now).lastError);
 }
 
 /** @brief 验证全部已知 STAT 码与退避封顶，且 PDP 下线不发 MQTT AT。 */
@@ -1154,6 +1217,8 @@ int main()
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);
     RUN_TEST(testConnectIdentityDuringBackoff);
+    RUN_TEST(testReconnectWhileConfigUnstable);
+    RUN_TEST(testConfigErrorClosesModemSlot);
     RUN_TEST(testRecovery);
     RUN_TEST(testRecoveryEvent);
     RUN_TEST(testAtSharing);
