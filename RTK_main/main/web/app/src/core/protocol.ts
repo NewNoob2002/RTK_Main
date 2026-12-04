@@ -5,6 +5,8 @@ export const MAX_FRAME_BYTES = 1024;
 export const MAX_REQUEST_ID = 65535;
 const MAX_STRING_LENGTH = 128;
 const MAX_PERIODS = 24;
+const MAX_MOUNTPOINTS = 32;
+const MOUNTPOINT_BYTES = 16;
 
 export type Values = Readonly<Record<string, SettingValue>>;
 export type CapDomain =
@@ -283,6 +285,44 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         return limit(value, max)?.map(stringValue).filter((entry) => entry !== undefined);
     }
 
+    const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    /** Decodes standard Base64 without DOM globals so core stays platform-independent. */
+    function decodeBase64(text: string): string | undefined {
+        if (text.length % 4 !== 0) return undefined;
+        let out = "";
+        for (let i = 0; i < text.length; i += 4) {
+            const a = BASE64.indexOf(text[i]!);
+            const b = BASE64.indexOf(text[i + 1]!);
+            const cPad = text[i + 2] === "=";
+            const dPad = text[i + 3] === "=";
+            const c = cPad ? 0 : BASE64.indexOf(text[i + 2]!);
+            const d = dPad ? 0 : BASE64.indexOf(text[i + 3]!);
+            if (a < 0 || b < 0 || c < 0 || d < 0 || (cPad && !dPad) || ((cPad || dPad) && i + 4 !== text.length)) {
+                return undefined;
+            }
+            const value = (a << 18) | (b << 12) | (c << 6) | d;
+            out += String.fromCharCode((value >> 16) & 0xff);
+            if (!cPad) out += String.fromCharCode((value >> 8) & 0xff);
+            if (!dPad) out += String.fromCharCode(value & 0xff);
+        }
+        return out;
+    }
+
+    /** Reads the fixed-width source table used when escaped JSON exceeds the frame budget. */
+    function packedMounts(value: unknown): string[] | undefined {
+        const maxBytes = MAX_MOUNTPOINTS * MOUNTPOINT_BYTES;
+        if (typeof value !== "string" || value.length > 4 * Math.ceil(maxBytes / 3)) return undefined;
+        const bytes = decodeBase64(value);
+        if (bytes === undefined || bytes.length > maxBytes || bytes.length % MOUNTPOINT_BYTES !== 0) return undefined;
+        const result: string[] = [];
+        for (let from = 0; from < bytes.length; from += MOUNTPOINT_BYTES) {
+            const name = bytes.slice(from, from + MOUNTPOINT_BYTES).split("\0", 1)[0]!;
+            if (/^[!-~]+$/.test(name)) result.push(name);
+        }
+        return result;
+    }
+
     /** Reads integer tuples atomically because their positions carry meaning. */
     function tuple(value: unknown, size: number): number[] | undefined {
         if (!Array.isArray(value) || value.length !== size) return undefined;
@@ -489,8 +529,9 @@ export function decodeFrame(raw: unknown): DecodedFrame {
                 if (t === "ack") {
                     const ok = boolValue(object.ok);
                     if (ok === undefined) return undefined;
-                    return { t, id, ok, ...fields(object, {
-                        err: stringValue, mounts: (value) => strings(value, 15),
+                    const mounts = strings(object.mounts, MAX_MOUNTPOINTS) ?? packedMounts(object.mounts_b64);
+                    return { t, id, ok, ...(mounts && { mounts }), ...fields(object, {
+                        err: stringValue,
                         ver: uintValue, set_ver: uintValue, rev: uintValue, ts_src: stringValue,
                     }), ...(ok && { catalog: catalog(object) }) };
                 }

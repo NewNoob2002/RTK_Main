@@ -823,16 +823,20 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
         return;
     }
 
-    const auto result = ctx().data.ntripMounts.read();
-    if (result.ticket != request.ticket || result.error != cellular::NtripError::kNone) {
-        const auto error =
-            result.ticket == request.ticket && result.error == cellular::NtripError::kTimeout
-                ? web::ErrorCode::kTimeout
-                : web::ErrorCode::kFailed;
-        sendAck(*client, request.reqId, error);
+    cellular::NtripMounts mounts{};
+    const auto result =
+        ctx().net.readTable(request.ticket, rtos::spinLockOps(ctx().data.mux), &mounts,
+                            [](void *context, const cellular::NtripMounts &cache) noexcept {
+                                *static_cast<cellular::NtripMounts *>(context) =
+                                    cache; // 上下文指向本次 Web 快照。
+                            });
+    if (result != cellular::NtripError::kNone) {
+        sendAck(*client, request.reqId,
+                result == cellular::NtripError::kTimeout ? web::ErrorCode::kTimeout
+                                                         : web::ErrorCode::kFailed);
     } else {
         auto &out = rt_->klinkEncodeFrame->data;
-        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, result.mounts, out);
+        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, mounts, out);
         if (len == 0U) {
             sendAck(*client, request.reqId, web::ErrorCode::kFailed);
         } else if (!enqueueTx(client->fd, client->gen, std::span<const char>{out}.first(len))) {
