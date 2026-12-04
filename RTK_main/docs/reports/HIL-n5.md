@@ -21,7 +21,7 @@ PASS。ESP-IDF v6.1 构建未插桩镜像 `RTK_main/builds/hil-n5/rtk_main.bin`�
 | ⑥ CM680 latest 统计和新报文缺席 | PASS | `sys bufs` 显示 SATSINFOA、BASEINFOA、NAV-SAT 的 `latest_max`、`latest_oversize`、`query_oversize` 均为 0，App 超限均为 0。latest 缓存由 1536 B 增至 4868 B，App 环由 3072 B 增至 4096 B。证据 `baseline-console.log`、`after-phone-start.log`、`after-phone-end.log`、`final-console.log`。 |
 | ⑦ 蓝牙 PHONE 六类命令与 `0x05` | PASS（CM680 兼容回归），NOT_RUN（SATSINFOA 正向订阅） | 升级前后应答类型、长度和结果码一致。Nav `0x05` 查询和 1 Hz 订阅都回 `02 02`，`0x1F` 同样回 `02 02`。GGA/GST/RMC 回有效 NMEA，GSA 回类型 3、`01 01`。四类订阅均返回 `01 01`。65.024 s 和 65.029 s 的同配置采样各收到 585 行，GGA/GST/RMC 各 65 行，GSA 65 簇、390 行。四类接收间隔中位数为 GGA 1001→1000 ms、GST 980→982 ms、RMC 986→994 ms、GSA 1000→981 ms，GSA 按簇首行计时。协议 CRC 错误、NMEA 校验错误、杂字节均为 0。证据 `baseline-phone.jsonl`、`after-phone.jsonl`、`metrics.json`。 |
 | ⑧ GNSS UART、丢帧与栈 | PASS | CM680 同开 NTRIP 和 PHONE 的 71.590 s 计数窗口，RX 79,488 B、TX 69,199 B，8N1 平均速率分别为 1,110.33 和 966.60 B/s，方向占用率分别为 2.410% 和 2.098%。GGA/RMC/GST 各增加 144 句，GSA 增加 432 句，GSV 增加 1368 句。FIFO 溢出、缓冲满、分流超限、重同步、坏 NMEA 与 RTCM 管道丢弃增量均为 0。UART 缓冲峰值 371/1536 B，App 环峰值 426/4096 B、全满与覆盖计数 0。GNSS 执行器 `io`（kIo）和 kLink 栈低水位余量为 672 和 1,664 B。证据 `after-phone-start.log`、`after-phone-end.log`、`metrics.json`。 |
-| ⑨ 内部堆预算 | FAIL | 升级前 BT 空闲 free/min/largest 为 45,280/41,940/40,960 B，预算 PASS。N5 首次 BT 启动后为 40,484/37,148/36,864 B，最低值低于 40,960 B。PHONE 采样后为 39,308/29,224/34,816 B，低水位相差 11,736 B。App 环和 latest 缓存合计多申请 4,356 B。证据 `baseline-console.log`、`first-n5-console.log`、`after-phone-end.log`、`metrics.json`。 |
+| ⑨ 内部堆预算 | PASS（附记录） | 以修复版 `b0337cf` 的 BT 空闲低水位 41,344 B 通过 40,960 B 门槛。PHONE 建连后的 32,992 B 瞬时低点另列待排查。首次 HIL 的历史数据保留用于对照，升级前 BT 空闲为 45,280/41,940/40,960 B，首次 N5 为 40,484/37,148/36,864 B，PHONE 后为 39,308/29,224/34,816 B，均按 free/min/largest 记录。修复版证据见下文堆预算复测。 |
 | ⑩ N3d MQTT 以 SN 在线 | PASS | 保留原 MQTT 设置。最终控制台 `state=online`，Client ID 和 Username 都为 `1826M0056 (sn)`，TLS 1.2、发布间隔 5 s，`pub_ok=18`、`rx_dropped=0`。Broker 在 17:09:32（UTC+09:00）确认两个身份字段均为 SN。证据 `final-console.log`、`final-broker-sn.log`。 |
 
 ## 台架恢复
@@ -40,13 +40,27 @@ P2 `1826M0056` 回到 `bt`，配对窗口关闭，20 条 GNSS 输出配置与测
 | --- | --- | --- |
 | 首槽 OTA 后，BT 空闲 | 45148 / 41652 / 40960 | PASS |
 | 双槽 OTA 后，PHONE 连接前的 BT 空闲 | 44680 / 41344 / 40960 | PASS，余 384 B |
-| 65.007 s PHONE 采样后 | 43228 / 32992 / 38912 | FAIL，差 7968 B |
-| 恢复后 BT 空闲 | 43232 / 32992 / 38912 | FAIL，同次启动的历史低水位 |
+| 65.007 s PHONE 采样后 | 43228 / 32992 / 38912 | 附记录，低于门槛 7968 B |
+| 恢复后 BT 空闲 | 43232 / 32992 / 38912 | 附记录，保留同次启动的历史低水位 |
 
-- **FAIL 堆低水位**。与首次 N5 HIL 的 29224 B 相比，PHONE 后低水位提高 3768 B。最低相位出现在 51749 ms，PHONE 会话仍连接，采样时 SPP 在途数为 0，4G 和 NTRIP 处于已连接态。50 ms 采样只定位相位。当前证据没有定位造成该瞬时低点的分配调用。运行期实测 `gnss.app_ring` 3072 B、`gnss.latest` 1792 B。证据 `first-n5-console.log`、`after-phone-start.log`、`after-phone-end.log`、`final-console.log`、`metrics.json`。
+- **PASS（附记录）堆预算**。按本次验收决定，采用 PHONE 接入前的 BT 空闲低水位 41,344 B。50 ms 相位记录显示 `spp=0` 时 `boot_min=41344`，建立 PHONE 会话后约 50.3–51.7 s 下降至 32,992 B，首次采到该值为启动后 51,749 ms。当时 `spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=3`，4G 与 NTRIP 已连接。相位说明下降发生在 PHONE 建连后，具体分配调用与归因待单独排查。运行期实测 `gnss.app_ring` 3072 B、`gnss.latest` 1792 B。N5 常驻 RAM 增量 416 B，含静态 160 B 与启动缓冲 256 B。证据 `after-phone-start.log`、`after-phone-end.log`、`metrics.json`。
 - **PASS 双槽 OTA**。同一镜像经 `wlan1` 写入 `app0` 和 `app1`，HTTP 200，分别耗时 27.11 s 和 30.64 s。最终运行和启动槽为 `app1`，两槽均为 `valid`。证据 `slot1-image.log`、`slot2-image.log`、`slot1-run.log`、`slot2-run.log`、`final-identity.log`。
 - **PASS CM680 BESTPOSB**。默认周期 0.5 s，收到 104 B 帧。控制台改为 1 s，真实 Web 改为 2 s 再关闭，控制台与网页在软件重启后读回关闭，随后恢复默认 `[-1,500,500]`。最终 20 条 GNSS 输出周期与台架原配置一致。第一次控制台抓取丢了 `software` 的末字符，复验以重启后的启动时间、配置和网页读回确认。证据 `bestpos-cli-set.log`、`bestpos-after-reboot.log`、`web-cm680-changes.jsonl`、`web-cm680-after-reboot.jsonl`、`web-cm680-restored.jsonl`。
 - **PASS PHONE 与 GNSS UART**。六类查询和订阅回执与原 HIL 基线一致。65.007 s 收到 585 行，协议 CRC、NMEA 校验错误与杂字节均为 0。76.429 s UART 窗口收到 83904 B、发送 76822 B，8N1 占用约为 RX 2.382%、TX 2.181%。FIFO 溢出、RX 缓冲满、分流超限、重同步、坏 NMEA 与 RTCM 管道丢弃的增量均为 0。UART 峰值 371/1536 B，App 环峰值 426/3072 B，无满环或覆盖。证据 `after-phone.jsonl`、`after-phone-start.log`、`after-phone-end.log`、`metrics.json`。
 - **PASS 恢复**。设备回到 `bt`，配对窗口关闭，MQTT 以 SN 作为 Client ID 和 Username 在线，控制台独立读回与 Broker 连接日志一致。8 条围栏的槽位、版本、CRC 与 SHA-256 全部一致，`set_ver=129`。`wlan0` 原连接保留，`wlan1` 恢复至 `P2-1825L0001`。证据 `final-identity.log`、`final-broker-sn.log`、`baseline-fence.jsonl`、`final-fence.jsonl`、`final-network-compare.log`。
+
+## PHONE 负载对照
+
+按更新后的要求，在同一台架完成一对样本后结束对照。两份未插桩镜像均在 OTA 重启后开始，4G、NTRIP 与 MQTT 均连接。两轮复用同一 65 s PHONE 六类查询和订阅脚本，堆相位采样间隔均为 50 ms。证据位于 `/tmp/opencode/hil-n5-phone-ab/`。
+
+| 镜像与运行槽 | PHONE 前 free/min/largest（B） | PHONE 后 free/min/largest（B） | 首次采到最终低水位的相位 |
+| --- | --- | --- | --- |
+| main `ee6c65b`，`app0` | 45112 / 41804 / 40960 | 43120 / 33452 / 38912 | 启动后 56903 ms，采样 free 33472 B |
+| N5 `b0337cf`，`app1` | 44652 / 41344 / 40960 | 42636 / 33016 / 38912 | 启动后 57186 ms，采样 free 37436 B |
+
+- 两个低点相位均为 `spp=1 roles=PHONE,- inflight=0 4g=7 ntrip=3`，接收各 585 行和 588 行，协议 CRC 错误和 NMEA 校验错误均为 0。N5 的 PHONE 后 `min` 比 main 低 436 B，比 416 B 常驻增量多 20 B；PHONE 前 `min` 已比 main 低 460 B。main 已出现同量级低点。一对样本来自不同 OTA 槽，无法判断这 20 B 差异是否稳定或由 N5 引起。两轮证据见 `main-1/` 和 `n5-1/` 下的 `heap-before.log`、`heap-after.log`、`bufs-after-repeat.log`、`phone.jsonl`。
+- `boot_min` 汇总各堆区域的历史最低空闲量。原复测的 51,749 ms 相位记录同时给出 `boot_min=32992` 与当次 `sampled_free=37412`。各区域的最低值可能在不同时间出现。 [ESP-IDF 堆内存分配文档](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/mem_alloc.html)
+- 收到停止指令后，确认已启动的第二次 main OTA 完成写入并在 `app1` 启动，随后取消该轮 PHONE 采样。后续对照及分配钩子台架试验未运行。瞬时低点的实际分配任务、调用方与可复现差值列为待排查。
+- **PASS 台架恢复**。从已确认的 N5 `app0` 启动，再将 `app1` 写回同一未插桩 `b0337cf` 镜像，HTTP 200。两次上传记录的 SHA-256 一致，最终运行与启动槽均为 `app1`，两槽均为 `valid`。恢复 BT、关闭配对窗口，控制台与 Broker 均确认 MQTT 以 SN 作为 Client ID 和 Username 在线。8 条围栏的槽位、版本、CRC 与 SHA-256 一致，`set_ver=129`。主机 Wi-Fi 连接与试验前一致。证据 `swap-n5/`、`restore-n5/`、`final-identity.log`、`final-config.log`、`final-mqtt.log`、`final-broker-sn.log`、两份 `*-fence-snapshot.json` 和 `network-compare.log`。
 
 FINISHED
