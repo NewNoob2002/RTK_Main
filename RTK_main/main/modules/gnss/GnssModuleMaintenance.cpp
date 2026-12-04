@@ -57,39 +57,19 @@ void logBootBaudSaveResult(uint32_t baud, MaintenanceResult result) noexcept
     }
 }
 
-/**
- * @brief 删除 GNSS 探测缓存与用户波特率覆盖键。
- * @retval 存储结果，键缺失视为成功。
- */
-fw::Result clearCacheAndUserBaud() noexcept
+/** @brief 清除 GNSS 配置及探测缓存。 @retval 存储结果。 @note 仅 kIo，可阻塞。 */
+fw::Result clearGnssSettings() noexcept
 {
     const store::WriteGuard guard;
     if (!guard.active()) {
-        return fw::Result::kBusy;
+        return fw::Result::kIoError;
     }
     nvs_handle_t handle = 0U;
     esp_err_t error = nvs_store_open_cfg("gnss", NVS_READWRITE, &handle);
     if (error != ESP_OK) {
         return fw::Result::kIoError;
     }
-    for (const auto &key : gnss_store::kCacheKeys) {
-        // 目录键直接引用 NUL 结尾字面量。
-        const esp_err_t erased = nvs_erase_key(
-            handle, key.key.data()); // NOLINT(bugprone-suspicious-stringview-data-usage)
-        if (erased != ESP_OK && erased != ESP_ERR_NVS_NOT_FOUND) {
-            error = erased;
-            break;
-        }
-    }
-    if (error == ESP_OK) {
-        // 擦除用户波特率覆盖，确保下次启动回到 RTK_GNSS_TARGET_BAUD。
-        const auto &baudKey = gnss_store::kConfigKeys.back();
-        const esp_err_t erased = nvs_erase_key(
-            handle, baudKey.key.data()); // NOLINT(bugprone-suspicious-stringview-data-usage)
-        if (erased != ESP_OK && erased != ESP_ERR_NVS_NOT_FOUND) {
-            error = erased;
-        }
-    }
+    error = nvs_erase_all(handle);
     if (error == ESP_OK) {
         error = nvs_commit(handle);
     }
@@ -192,20 +172,20 @@ void GnssModule::cmdBaud(const fw::Command &cmd, uint32_t nowMs, fw::CommandResu
     publishPendingNvs();
 }
 
+/** @brief 清除持久化配置后更新 GNSS 默认快照。 @retval 存储结果。 @note 仅 kIo，可阻塞。 */
 fw::Result GnssModule::resetStoredSettings() noexcept
 {
+    const auto cleared = clearGnssSettings();
+    if (!fw::isOk(cleared)) {
+        return cleared;
+    }
     auto &cfg = ensureRoverCfg();
     cfg.rateHz = static_cast<uint8_t>(CONFIG_RTK_GNSS_RATE_HZ);
     cfg.gsv = true;
     preferred_baud_ = 0U;
     out_cfg_ = data::GnssOutConfig::defaults();
-    out_migration_pending_ = false;
     ctx().data.gnssOutCfg.write(out_cfg_);
     gga_gate_cfg_ = ::gnss::GgaGateConfig::defaults();
-    gga_gate_enabled_loaded_ = true;
-    gga_gate_min_sats_loaded_ = true;
-    gga_gate_save_pending_ = false;
-    gga_gate_save_retry_ms_ = 0U;
     if (gga_gate_.has_value()) {
         gga_gate_->reset();
         static_cast<void>(gga_gate_->setConfig(gga_gate_cfg_));
@@ -219,21 +199,13 @@ fw::Result GnssModule::resetStoredSettings() noexcept
     controller().setOutputPlan(makePlan());
     resetFix();
     ctx().data.gnssSats.write(::gnss::SatTable{});
-    writeBaseConfig(GnssBaseConfig::defaults());
+    writeBaseConfig(GnssBaseConfig::defaults(), false);
     if (work_mode_.has_value()) {
         auto &wm = *work_mode_;
         wm.reset();
         ctx().data.gnssWorkMode.write(wm.status());
     }
-    // 仅保存 rate/gsv/out 缺省；gnss/baud 作为用户覆盖键一并擦除。
-    const auto saved = ctx().storage.saveKeys(
-        std::span{gnss_store::kConfigKeys}.first(gnss_store::kConfigKeys.size() - 1U));
-    const auto savedBase = ctx().storage.saveKeys(gnss_store::kBaseKeys);
-    const auto cleared = clearCacheAndUserBaud();
-    if (!fw::isOk(saved)) {
-        return saved;
-    }
-    return fw::isOk(savedBase) ? cleared : savedBase;
+    return fw::Result::kOk;
 }
 
 bool GnssModule::persistBaudAndSave(uint32_t baud) noexcept

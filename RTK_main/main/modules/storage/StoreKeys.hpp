@@ -2,6 +2,7 @@
 // 线程：NVS API 自带锁，可在任何任务调用（非 ISR）；StorageModule::loadKeys/saveKeys 与 config 命令共用。
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -43,13 +44,6 @@ inline constexpr fw::StoreKey kPhonePnKey{
     .maxSize = 16U,
     .help = "Device part number (0x08 Nav)",
 };
-inline constexpr fw::StoreKey kPhoneNtripKey{
-    .ns = "rtk",
-    .key = "ntrip_cfg",
-    .type = fw::StoreType::kBlob,
-    .maxSize = 112U,
-    .help = "NTRIP config blob (0x12)",
-};
 inline constexpr fw::StoreKey kPhoneJsonSrvKey{
     .ns = "rtk",
     .key = "json_srv",
@@ -67,8 +61,7 @@ inline constexpr fw::StoreKey kBtPairNextKey{
     .help = "Open BT pairing window on next BT boot (0/1)",
 };
 static_assert(fw::valid(kPhoneHeightKey) && fw::valid(kPhonePppKey) && fw::valid(kPhoneSatCfgKey) &&
-              fw::valid(kPhonePnKey) && fw::valid(kPhoneNtripKey) && fw::valid(kPhoneJsonSrvKey) &&
-              fw::valid(kBtPairNextKey));
+              fw::valid(kPhonePnKey) && fw::valid(kPhoneJsonSrvKey) && fw::valid(kBtPairNextKey));
 
 inline constexpr size_t kMaxBlobKeyBytes = 128U;
 inline constexpr size_t kKeyLineBytes = 132U;
@@ -83,6 +76,23 @@ inline constexpr size_t kKeyLineBytes = 132U;
  */
 void formatKey(std::span<char, kKeyLineBytes> out, const fw::StoreKey &key,
                StoreValueName valueName, bool defaultsOnly = false) noexcept;
+
+/** 一次读取整条记录，使一组控制台字段来自同一次持久化快照。 */
+class StoreGroupReader {
+public:
+    /** @brief 读取并校验分组记录。 @param group: 目录组。 @param defaultsOnly: 直接显示默认。 @note 任务上下文，可阻塞。 */
+    explicit StoreGroupReader(const StoreGroup &group, bool defaultsOnly = false) noexcept;
+
+    /** @brief 格式化组内一行。 @param[out] out: 行缓冲。 @param index: 字段下标。 @note 任务上下文，可阻塞。 */
+    void format(std::span<char, kKeyLineBytes> out, size_t index) const noexcept;
+
+private:
+    const StoreGroup &group_;
+    std::array<uint8_t, kMaxBlobKeyBytes> bytes_{};
+    size_t size_ = 0U;
+    esp_err_t error_;
+    bool defaultsOnly_;
+};
 
 /**
  * @brief 键的值宽度（字节）：u8/u16/u32 → 1/2/4；本轮不支持的类型返回 0。

@@ -94,9 +94,10 @@ void showGroup(const StoreGroup &group) noexcept
         cli::outPrintf("  (feature disabled in this build)\n");
         return;
     }
-    for (const fw::StoreKey &key : group.keys) {
+    const store::StoreGroupReader saved(group);
+    for (size_t index = 0U; index < group.keys.size(); ++index) {
         std::array<char, store::kKeyLineBytes> line{};
-        store::formatKey(line, key, group.valueName);
+        saved.format(line, index);
         cli::outPrintf("%s\n", line.data());
     }
 }

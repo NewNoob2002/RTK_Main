@@ -26,7 +26,7 @@
 #include "fw/Tlog.hpp"
 #include "gnss/Receiver.hpp"
 #include "modules/gnss/GnssKeys.hpp"
-#include "modules/storage/StorageModule.hpp"
+#include "modules/storage/StoreKeys.hpp"
 #include "rtos/EspStatus.hpp"
 
 namespace app {
@@ -35,7 +35,6 @@ using detail::isValidRateHz;
 using detail::kBaudMax;
 using detail::kBaudMin;
 using detail::readU32;
-using detail::traceGnssSub;
 using detail::writeU32;
 
 fw::Result GnssModule::loadFamily(void * /*obj*/, std::span<const uint8_t> in) noexcept
@@ -133,89 +132,92 @@ fw::Result GnssModule::saveUserBaud(const void *, std::span<uint8_t> out, size_t
     return fw::Result::kOk;
 }
 
-fw::Result GnssModule::loadRate(void * /*obj*/, std::span<const uint8_t> in) noexcept
+namespace {
+
+/**
+ * @brief 校验完整用户配置及输出表的长度和 CRC。
+ * @param bytes: 持久化字节。
+ * @param[out] record: 字节布局。
+ * @param[out] out: 已解码输出表。
+ * @retval true 整条记录有效。
+ * @note 纯函数，调用方仅在成功后发布结果。
+ */
+bool decodeConfigRecord(std::span<const uint8_t> bytes, gnss_store::ConfigRecord &record,
+                        data::GnssOutConfig &out) noexcept
 {
-    if (in.empty() || !isValidRateHz(in[0])) {
-        return fw::Result::kInvalidArg;
+    if (bytes.size() != sizeof(record)) {
+        return false;
     }
-    appContext().gnss.ensureRoverCfg().rateHz = in[0];
-    appContext().gnss.rate_loaded_ = true;
-    return fw::Result::kOk;
+    std::array<uint8_t, sizeof(record)> raw{};
+    std::ranges::copy(bytes, raw.begin());
+    record = std::bit_cast<gnss_store::ConfigRecord>(raw);
+    return isValidRateHz(record.rate) && record.gsv <= 1U && record.ggaGate <= 1U &&
+           record.ggaMinSats <= ::gnss::GgaGateConfig::kMaxMinSats &&
+           record.outLen <= record.out.size() &&
+           fw::isOk(data::GnssOutConfig::decode(std::span{record.out}.first(record.outLen), out));
 }
 
-fw::Result GnssModule::saveRate(const void * /*obj*/, std::span<uint8_t> out, size_t &len) noexcept
+} // namespace
+
+bool gnss_store::validConfigRecord(std::span<const uint8_t> bytes) noexcept
 {
-    if (out.empty()) {
-        return fw::Result::kInvalidArg;
-    }
-    const auto &gnss = appContext().gnss;
-    out[0] = (gnss.rate_loaded_ && gnss.rover_cfg_.has_value())
-                 ? gnss.rover_cfg_->rateHz
-                 : static_cast<uint8_t>(CONFIG_RTK_GNSS_RATE_HZ);
-    len = 1U;
-    return fw::Result::kOk;
+    ConfigRecord record{};
+    data::GnssOutConfig out{};
+    return decodeConfigRecord(bytes, record, out);
 }
 
-fw::Result GnssModule::loadGsv(void * /*obj*/, std::span<const uint8_t> in) noexcept
+fw::Result GnssModule::loadConfigRecord(void *, std::span<const uint8_t> in) noexcept
 {
-    if (in.empty() || (in[0] > 1U)) {
+    gnss_store::ConfigRecord record{};
+    data::GnssOutConfig out{};
+    if (!decodeConfigRecord(in, record, out)) {
         return fw::Result::kInvalidArg;
     }
-    appContext().gnss.ensureRoverCfg().gsv = (in[0] != 0U);
-    appContext().gnss.gsv_loaded_ = true;
-    return fw::Result::kOk;
-}
-
-fw::Result GnssModule::saveGsv(const void * /*obj*/, std::span<uint8_t> out, size_t &len) noexcept
-{
-    if (out.empty()) {
-        return fw::Result::kInvalidArg;
-    }
-    const auto &gnss = appContext().gnss;
-    out[0] =
-        (gnss.gsv_loaded_ && gnss.rover_cfg_.has_value()) ? (gnss.rover_cfg_->gsv ? 1U : 0U) : 1U;
-    len = 1U;
-    return fw::Result::kOk;
-}
-
-/** @brief 加载 v2 或一次性转换 v1。 @param in: NVS 字节。 @retval 读取结果。 */
-fw::Result GnssModule::loadOut(void * /*obj*/, std::span<const uint8_t> in) noexcept
-{
     auto &gnss = appContext().gnss;
-    gnss.out_cfg_ = {};
-    const auto &rover = gnss.ensureRoverCfg();
-    gnss.out_migration_pending_ = fw::isOk(
-        data::GnssOutConfig::migrate(in, gnss.rate_loaded_ ? rover.rateHz : CONFIG_RTK_GNSS_RATE_HZ,
-                                     !gnss.gsv_loaded_ || rover.gsv, gnss.out_cfg_));
-    if (gnss.out_migration_pending_) {
-        return fw::Result::kOk;
-    }
-    const auto decoded = data::GnssOutConfig::decode(in, gnss.out_cfg_);
-    if (!fw::isOk(decoded)) {
-        traceGnssSub(GnssSubTrace::kOutCfg, 0U, 1U);
-    }
-    return decoded;
+    auto &rover = gnss.ensureRoverCfg();
+    rover.rateHz = record.rate;
+    rover.gsv = record.gsv != 0U;
+    gnss.gga_gate_cfg_ = {.enabled = record.ggaGate != 0U, .minSats = record.ggaMinSats};
+    gnss.out_cfg_ = out;
+    gnss.user_config_loaded_ = true;
+    return fw::Result::kOk;
 }
 
-/** @brief 持久化当前覆盖表。 @param[out] out: NVS 字节缓冲。 @param[out] len: 编码长度。 @retval 写入结果。 */
-fw::Result GnssModule::saveOut(const void * /*obj*/, std::span<uint8_t> out, size_t &len) noexcept
+fw::Result GnssModule::saveUserConfig(uint8_t rate, bool gsv, const data::GnssOutConfig &out,
+                                      const ::gnss::GgaGateConfig &gate) noexcept
 {
-    return appContext().gnss.out_cfg_.encode(out, len);
+    gnss_store::ConfigRecord record{};
+    record.rate = rate;
+    record.gsv = gsv ? 1U : 0U;
+    record.ggaGate = gate.enabled ? 1U : 0U;
+    record.ggaMinSats = gate.minSats;
+    size_t len = 0U;
+    const auto encoded = out.encode(record.out, len);
+    if (!fw::isOk(encoded)) {
+        return encoded;
+    }
+    record.outLen = static_cast<uint8_t>(len); // 编码长度不超过 106 字节。
+    const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(record)>>(record);
+    return store::writeBlob(gnss_store::kConfigRecordKey, bytes) == ESP_OK ? fw::Result::kOk
+                                                                           : fw::Result::kIoError;
+}
+
+fw::Result GnssModule::saveUserConfig() noexcept
+{
+    const auto &rover = ensureRoverCfg();
+    return saveUserConfig(rover.rateHz, rover.gsv, out_cfg_, gga_gate_cfg_);
 }
 
 void GnssModule::publishGgaGateStatus() noexcept
 {
-    const auto st =
-        gga_gate_.has_value()
-            ? gga_gate_->stats()
-            : ::gnss::GgaGateStats{
-                  .enabled = gga_gate_cfg_.enabled,
-                  .blocked = false,
-                  .minSats = gga_gate_min_sats_loaded_ ? gga_gate_cfg_.minSats
-                                                       : ::gnss::GgaGateConfig::kDefaultMinSats,
-                  .ggaBlocked = 0U,
-                  .gateTrans = 0U,
-              };
+    const auto st = gga_gate_.has_value() ? gga_gate_->stats()
+                                          : ::gnss::GgaGateStats{
+                                                .enabled = gga_gate_cfg_.enabled,
+                                                .blocked = false,
+                                                .minSats = gga_gate_cfg_.minSats,
+                                                .ggaBlocked = 0U,
+                                                .gateTrans = 0U,
+                                            };
     ctx().data.ggaGateStatus.write({
         .enabled = st.enabled,
         .blocked = st.blocked,
@@ -224,65 +226,6 @@ void GnssModule::publishGgaGateStatus() noexcept
         .gateTrans = st.gateTrans,
     });
     ctx().data.ggaAllowedFlag.store(!st.enabled || !st.blocked, std::memory_order_release);
-}
-
-fw::Result GnssModule::loadGgaGate(void * /*obj*/, std::span<const uint8_t> in) noexcept
-{
-    if (in.empty() || (in[0] > 1U)) {
-        return fw::Result::kInvalidArg;
-    }
-    auto &gnss = appContext().gnss;
-    gnss.gga_gate_cfg_.enabled = (in[0] != 0U);
-    gnss.gga_gate_enabled_loaded_ = true;
-    if (gnss.gga_gate_.has_value()) {
-        if (!gnss.gga_gate_min_sats_loaded_) {
-            gnss.gga_gate_cfg_.minSats = ::gnss::GgaGateConfig::kDefaultMinSats;
-            gnss.gga_gate_min_sats_loaded_ = true;
-        }
-        static_cast<void>(gnss.gga_gate_->setConfig(gnss.gga_gate_cfg_));
-        gnss.publishGgaGateStatus();
-    }
-    return fw::Result::kOk;
-}
-
-fw::Result GnssModule::saveGgaGate(const void * /*obj*/, std::span<uint8_t> out,
-                                   size_t &len) noexcept
-{
-    if (out.empty()) {
-        return fw::Result::kInvalidArg;
-    }
-    const auto &gnss = appContext().gnss;
-    out[0] = (gnss.gga_gate_enabled_loaded_ && gnss.gga_gate_cfg_.enabled) ? 1U : 0U;
-    len = 1U;
-    return fw::Result::kOk;
-}
-
-fw::Result GnssModule::loadGgaMinSats(void * /*obj*/, std::span<const uint8_t> in) noexcept
-{
-    if (in.empty() || (in[0] > ::gnss::GgaGateConfig::kMaxMinSats)) {
-        return fw::Result::kInvalidArg;
-    }
-    auto &gnss = appContext().gnss;
-    gnss.gga_gate_cfg_.minSats = in[0];
-    gnss.gga_gate_min_sats_loaded_ = true;
-    if (gnss.gga_gate_.has_value()) {
-        static_cast<void>(gnss.gga_gate_->setConfig(gnss.gga_gate_cfg_));
-        gnss.publishGgaGateStatus();
-    }
-    return fw::Result::kOk;
-}
-
-fw::Result GnssModule::saveGgaMinSats(const void * /*obj*/, std::span<uint8_t> out,
-                                      size_t &len) noexcept
-{
-    if (out.empty()) {
-        return fw::Result::kInvalidArg;
-    }
-    const auto &gnss = appContext().gnss;
-    out[0] = gnss.gga_gate_min_sats_loaded_ ? gnss.gga_gate_cfg_.minSats
-                                            : ::gnss::GgaGateConfig::kDefaultMinSats;
-    len = 1U;
-    return fw::Result::kOk;
 }
 
 } // namespace app

@@ -34,7 +34,7 @@ constexpr bool validUserBaud(uint32_t baud) noexcept
     return false;
 }
 
-// 用户配置组 gnss.config：测量速率、GSV 开关、统一输出配置（gnss/out）、GGA 质量门控与波特率。
+// gnss.config 控制台字段，除 baud 外按 cfg_v1 的字节布局排列。
 inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
     {{.ns = "gnss",
       .key = "rate",
@@ -43,8 +43,7 @@ inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
       .flags = fw::store_flag::kConsole,
       .min = 1,
       .max = 20,
-      .help = "GNSS position output rate (Hz: 1/2/5/10/20)",
-      .binding = {.obj = nullptr, .load = &GnssModule::loadRate, .save = &GnssModule::saveRate}},
+      .help = "GNSS position output rate (Hz: 1/2/5/10/20)"},
      {.ns = "gnss",
       .key = "gsv",
       .type = fw::StoreType::kU8,
@@ -52,8 +51,7 @@ inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
       .flags = fw::store_flag::kConsole,
       .min = 0,
       .max = 1,
-      .help = "GSV satellite view output (0/1)",
-      .binding = {.obj = nullptr, .load = &GnssModule::loadGsv, .save = &GnssModule::saveGsv}},
+      .help = "GSV satellite view output (0/1)"},
      {.ns = "gnss",
       .key = "out",
       .type = fw::StoreType::kBlob,
@@ -61,8 +59,7 @@ inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 0,
-      .help = "GNSS receiver output overrides (blob v2)",
-      .binding = {.obj = nullptr, .load = &GnssModule::loadOut, .save = &GnssModule::saveOut}},
+      .help = "GNSS receiver output overrides (blob v2)"},
      {.ns = "gnss",
       .key = "gga_gate",
       .type = fw::StoreType::kU8,
@@ -70,10 +67,7 @@ inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 1,
-      .help = "GGA quality gate enable (0/1)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadGgaGate,
-                  .save = &GnssModule::saveGgaGate}},
+      .help = "GGA quality gate enable (0/1)"},
      {.ns = "gnss",
       .key = "gga_min_sats",
       .type = fw::StoreType::kU8,
@@ -81,10 +75,7 @@ inline constexpr std::array<fw::StoreKey, 6U> kConfigKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = ::gnss::GgaGateConfig::kMaxMinSats,
-      .help = "GGA quality gate minimum satellites (0-40)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadGgaMinSats,
-                  .save = &GnssModule::saveGgaMinSats}},
+      .help = "GGA quality gate minimum satellites (0-40)"},
      {.ns = "gnss",
       .key = "baud",
       .type = fw::StoreType::kU32,
@@ -139,7 +130,7 @@ inline constexpr size_t kBaseFixHMmKeyIdx = 7U;
 inline constexpr size_t kBaseRtcmOutKeyIdx = 8U;
 inline constexpr size_t kBaseMsmKeyIdx = 9U;
 
-// 工作模式与基站配置组 gnss.base（ADR-0014 §2.5/§2.6）。
+// gnss.base 控制台字段，按 base_v1 的字节布局排列。
 inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
     {{.ns = "gnss",
       .key = "mode",
@@ -148,10 +139,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole,
       .min = 0,
       .max = 2,
-      .help = "GNSS work mode (0=rover, 1=base, 2=smartbase)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseModeKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseModeKeyIdx>}},
+      .help = "GNSS work mode (0=rover, 1=base, 2=smartbase)"},
      {.ns = "gnss",
       .key = "base_type",
       .type = fw::StoreType::kU8,
@@ -159,10 +147,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole,
       .min = 0,
       .max = 1,
-      .help = "Base position source (0=survey, 1=fixed)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseTypeKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseTypeKeyIdx>}},
+      .help = "Base position source (0=survey, 1=fixed)"},
      {.ns = "gnss",
       .key = "svy_s",
       .type = fw::StoreType::kU16,
@@ -170,10 +155,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole,
       .min = GnssBaseConfig::kMinSvyS,
       .max = GnssBaseConfig::kMaxSvyS,
-      .help = "Survey-in minimum duration (s)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseSvySKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseSvySKeyIdx>}},
+      .help = "Survey-in minimum duration (s)"},
      {.ns = "gnss",
       .key = "svy_acc_cm",
       .type = fw::StoreType::kU16,
@@ -181,10 +163,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole,
       .min = GnssBaseConfig::kMinSvyAccCm,
       .max = GnssBaseConfig::kMaxSvyAccCm,
-      .help = "Survey-in accuracy threshold (cm)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseSvyAccCmKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseSvyAccCmKeyIdx>}},
+      .help = "Survey-in accuracy threshold (cm)"},
      {.ns = "gnss",
       .key = "svy_to_s",
       .type = fw::StoreType::kU16,
@@ -192,10 +171,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole,
       .min = GnssBaseConfig::kMinSvyToS,
       .max = GnssBaseConfig::kMaxSvyToS,
-      .help = "Survey-in total timeout (s)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseSvyToSKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseSvyToSKeyIdx>}},
+      .help = "Survey-in total timeout (s)"},
      {.ns = "gnss",
       .key = "fix_lat",
       .type = fw::StoreType::kBlob,
@@ -203,10 +179,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 0,
-      .help = "Fixed base latitude (int64 LE 1e-9 deg)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseFixLatKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseFixLatKeyIdx>}},
+      .help = "Fixed base latitude (int64 LE 1e-9 deg)"},
      {.ns = "gnss",
       .key = "fix_lon",
       .type = fw::StoreType::kBlob,
@@ -214,10 +187,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 0,
-      .help = "Fixed base longitude (int64 LE 1e-9 deg)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseFixLonKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseFixLonKeyIdx>}},
+      .help = "Fixed base longitude (int64 LE 1e-9 deg)"},
      {.ns = "gnss",
       .key = "fix_h_mm",
       .type = fw::StoreType::kBlob,
@@ -225,10 +195,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 0,
-      .help = "Fixed base ellipsoidal height (int32 LE mm)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseFixHMmKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseFixHMmKeyIdx>}},
+      .help = "Fixed base ellipsoidal height (int32 LE mm)"},
      {.ns = "gnss",
       .key = "rtcm_out",
       .type = fw::StoreType::kBlob,
@@ -236,10 +203,7 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole | fw::store_flag::kExport,
       .min = 0,
       .max = 0,
-      .help = "Base RTCM3 output rates (14B blob v1)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseRtcmOutKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseRtcmOutKeyIdx>}},
+      .help = "Base RTCM3 output rates (14B blob v1)"},
      {.ns = "gnss",
       .key = "msm",
       .type = fw::StoreType::kU8,
@@ -247,10 +211,58 @@ inline constexpr std::array<fw::StoreKey, 10U> kBaseKeys = {
       .flags = fw::store_flag::kConsole,
       .min = GnssBaseConfig::kMsm4,
       .max = GnssBaseConfig::kMsm7,
-      .help = "Base MSM version (4 or 7)",
-      .binding = {.obj = nullptr,
-                  .load = &GnssModule::loadBaseSlot<kBaseMsmKeyIdx>,
-                  .save = &GnssModule::saveBaseSlot<kBaseMsmKeyIdx>}}}};
+      .help = "Base MSM version (4 or 7)"}}};
+
+// 字段沿用控制台的字节编码；全部成员按字节对齐，不落盘 C++ 对象填充。
+struct BaseRecord {
+    uint8_t mode;
+    uint8_t baseType;
+    std::array<uint8_t, 2U> svyS;
+    std::array<uint8_t, 2U> svyAccCm;
+    std::array<uint8_t, 2U> svyToS;
+    std::array<uint8_t, GnssBaseConfig::kFixCoordBlobBytes> fixLat;
+    std::array<uint8_t, GnssBaseConfig::kFixCoordBlobBytes> fixLon;
+    std::array<uint8_t, GnssBaseConfig::kFixHeightBlobBytes> fixHeight;
+    std::array<uint8_t, GnssBaseConfig::kRtcmOutBlobBytes> rtcmOut;
+    uint8_t msm;
+    uint8_t rtcmOverride;
+};
+static_assert(sizeof(BaseRecord) == 44U);
+
+struct ConfigRecord {
+    uint8_t rate;
+    uint8_t gsv;
+    std::array<uint8_t, data::GnssOutConfig::kBlobBytes> out;
+    uint8_t ggaGate;
+    uint8_t ggaMinSats;
+    uint8_t outLen;
+};
+static_assert(sizeof(ConfigRecord) == 111U);
+
+inline constexpr fw::StoreKey kBaseRecordKey{
+    .ns = "gnss",
+    .key = "base_v1",
+    .type = fw::StoreType::kBlob,
+    .maxSize = sizeof(BaseRecord),
+    .help = "GNSS base settings",
+    .binding = {.load = &GnssModule::loadBaseRecord},
+};
+inline constexpr fw::StoreKey kConfigRecordKey{
+    .ns = "gnss",
+    .key = "cfg_v1",
+    .type = fw::StoreType::kBlob,
+    .maxSize = sizeof(ConfigRecord),
+    .help = "GNSS user settings",
+    .binding = {.load = &GnssModule::loadConfigRecord},
+};
+inline constexpr std::array kUserConfigKeys{kConfigRecordKey, kConfigKeys.back()};
+static_assert(fw::valid(kBaseRecordKey) && fw::valid(kConfigRecordKey));
+
+/** @brief 校验完整基站记录。 @param bytes: 记录。 @retval true 合法。 @note 纯函数。 */
+[[nodiscard]] bool validBaseRecord(std::span<const uint8_t> bytes) noexcept;
+
+/** @brief 校验完整用户配置记录。 @param bytes: 记录。 @retval true 合法。 @note 纯函数。 */
+[[nodiscard]] bool validConfigRecord(std::span<const uint8_t> bytes) noexcept;
 
 static_assert(std::ranges::all_of(kConfigKeys, fw::valid), "gnss.config 键必须合法");
 static_assert(std::ranges::all_of(kBaseKeys, fw::valid), "gnss.base 键必须合法");

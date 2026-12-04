@@ -124,7 +124,7 @@ void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) no
         return;
     }
     if (static_cast<GnssSubVerb>(cmd.verb) == GnssSubVerb::kSetGgaGate) {
-        cmdSetGgaGate(cmd, now, result);
+        cmdApplyGgaGate(cmd, result);
         return;
     }
     const bool restart = cmd.verb == static_cast<uint8_t>(GnssVerb::kProbe) ||
@@ -183,7 +183,6 @@ void GnssModule::cmdSetting(const fw::Command &cmd, uint32_t nowMs,
             result.status = fw::Result::kInvalidArg;
             return;
         }
-        tickGgaGateSave(nowMs, true);
         publishPendingNvs();
         result.status = ctx().data.ggaGatePersist.load(std::memory_order_acquire) ==
                                 data::GgaGatePersist::kClean
@@ -338,15 +337,12 @@ void GnssModule::cmdSetRate(const fw::Command &cmd, uint32_t nowMs,
     }
     if (st != ::gnss::State::kRunning && st != ::gnss::State::kMaintenance) {
         // 与 kSetOut 一致：kOff/kPowerUp/kProbing/kFailed 无运行中接收机，直接落盘，下次配置按新频率执行。
-        const uint8_t prevRate = ensureRoverCfg().rateHz;
-        ensureRoverCfg().rateHz = cmd.args[0];
-        const auto saveRes = ctx().storage.saveKeys(
-            std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kRateKeyIndex, 1U>());
-        if (!fw::isOk(saveRes)) {
-            ensureRoverCfg().rateHz = prevRate;
-            result.status = saveRes;
+        auto &rover = ensureRoverCfg();
+        result.status = saveUserConfig(cmd.args[0], rover.gsv, out_cfg_, gga_gate_cfg_);
+        if (!fw::isOk(result.status)) {
             return;
         }
+        rover.rateHz = cmd.args[0];
         controller().setOutputPlan(makePlan());
         last_apply_ = GnssApply::kOk;
         ++apply_seq_;
@@ -401,27 +397,23 @@ void GnssModule::applyOutputConfig(const data::GnssOutConfig &next, uint32_t now
             return;
         }
     }
-    const data::GnssOutConfig prev = out_cfg_;
-    out_cfg_ = next;
     if (st != ::gnss::State::kRunning && st != ::gnss::State::kMaintenance) {
-        // kOff/kPowerUp/kProbing/kFailed 无可下发的输出阶段：直接落盘，下次配置完成时按新表重算计划。
-        const fw::Result saveRes = ctx().storage.saveKeys(
-            std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kOutKeyIndex, 1U>());
-        if (!fw::isOk(saveRes)) {
-            out_cfg_ = prev;
-            result.status = saveRes;
+        // 此阶段没有可下发的接收机，提交后更新下次配置所用的输出表。
+        const auto &rover = ensureRoverCfg();
+        result.status = saveUserConfig(rover.rateHz, rover.gsv, next, gga_gate_cfg_);
+        if (!fw::isOk(result.status)) {
             return;
         }
-        out_migration_pending_ = false;
+        out_cfg_ = next;
         ctx().data.gnssOutCfg.write(out_cfg_);
         controller().setOutputPlan(makePlan());
         last_apply_ = GnssApply::kOk;
         ++apply_seq_;
         publishStatus(nowMs);
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
-        result.status = fw::Result::kOk;
         return;
     }
+    out_cfg_ = next;
     pending_apply_ = PendingApply::kOut;
     apply_deferred_ = controller().state() == ::gnss::State::kMaintenance;
     if (!apply_deferred_) {
@@ -483,9 +475,6 @@ bool GnssModule::decodeGgaGateChange(const fw::Command &cmd,
         return false;
     }
     next = gga_gate_cfg_;
-    if (!gga_gate_min_sats_loaded_) {
-        next.minSats = ::gnss::GgaGateConfig::kDefaultMinSats;
-    }
     if ((cmd.args[0] & kGgaGateFlagEnabled) != 0U) {
         if (cmd.args[1] > 1U) {
             return false;
@@ -507,93 +496,30 @@ void GnssModule::cmdApplyGgaGate(const fw::Command &cmd, fw::CommandResult &resu
         result.status = fw::Result::kInvalidState;
         return;
     }
+    // rate / out 正在试配时，整条记录只能由其完成路径提交。
+    if (pending_apply_ != PendingApply::kNone) {
+        result.status = fw::Result::kBusy;
+        return;
+    }
     ::gnss::GgaGateConfig next{};
-    const bool changeEnabled = cmd.args[0] == kGgaGateFlagEnabled;
-    if ((!changeEnabled && cmd.args[0] != kGgaGateFlagMinSats) || !gga_gate_.has_value() ||
-        !decodeGgaGateChange(cmd, next)) {
+    if (!gga_gate_.has_value() || !decodeGgaGateChange(cmd, next)) {
         result.status = fw::Result::kInvalidArg;
         return;
     }
-    // 在副本上应用配置，避免 NVS 写失败改变拦截状态或连续达标计数。
     auto gate = *gga_gate_;
     if (!gate.setConfig(next)) {
         result.status = fw::Result::kInvalidArg;
         return;
     }
-    const size_t key =
-        changeEnabled ? gnss_store::kGgaGateKeyIndex : gnss_store::kGgaMinSatsKeyIndex;
-    const uint32_t value = changeEnabled ? static_cast<uint32_t>(next.enabled) : next.minSats;
-    const esp_err_t error = store::writeValue(gnss_store::kConfigKeys[key], value);
-    if (error != ESP_OK) {
-        result.status = detail::toResult(rtos::fromEspErr(error));
+    const auto &rover = ensureRoverCfg();
+    result.status = saveUserConfig(rover.rateHz, rover.gsv, out_cfg_, next);
+    if (!fw::isOk(result.status)) {
         return;
     }
     gga_gate_cfg_ = next;
     *gga_gate_ = gate;
-    gga_gate_enabled_loaded_ = true;
-    gga_gate_min_sats_loaded_ = true;
     publishGgaGateStatus();
     ctx().data.configRev.fetch_add(1U, std::memory_order_release);
-    result.status = fw::Result::kOk;
-}
-
-void GnssModule::cmdSetGgaGate(const fw::Command &cmd, uint32_t nowMs,
-                               fw::CommandResult &result) noexcept
-{
-    ::gnss::GgaGateConfig next{};
-    if (!gga_gate_.has_value() || !decodeGgaGateChange(cmd, next) || !gga_gate_->setConfig(next)) {
-        result.status = fw::Result::kInvalidArg;
-        return;
-    }
-    gga_gate_cfg_ = next;
-    gga_gate_enabled_loaded_ = true;
-    gga_gate_min_sats_loaded_ = true;
-    publishGgaGateStatus();
-    gga_gate_save_pending_ = true;
-    gga_gate_save_changed_ms_ = nowMs;
-    gga_gate_save_retry_ms_ = 0U;
-    ctx().data.ggaGatePersist.store(data::GgaGatePersist::kPending, std::memory_order_release);
-    result.status = fw::Result::kOk;
-}
-
-void GnssModule::tickGgaGateSave(uint32_t nowMs, bool forceImmediate) noexcept
-{
-    constexpr uint32_t kGgaGateDebounceMs = 500U;
-    constexpr uint32_t kGgaGateRetryInitialMs = 1000U;
-    constexpr uint32_t kGgaGateRetryMaxMs = 30000U;
-    if (!gga_gate_save_pending_ || !store::canStartWrite()) {
-        return;
-    }
-    if (!forceImmediate) {
-        if ((nowMs - gga_gate_save_changed_ms_) < kGgaGateDebounceMs) {
-            return;
-        }
-        if ((gga_gate_save_retry_ms_ != 0U) &&
-            ((nowMs - gga_gate_save_attempt_ms_) < gga_gate_save_retry_ms_)) {
-            return;
-        }
-    }
-    if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults) {
-        gga_gate_save_pending_ = false;
-        ctx().data.ggaGatePersist.store(data::GgaGatePersist::kFailed, std::memory_order_release);
-        return;
-    }
-    const fw::Result res = ctx().storage.saveKeys(
-        std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kGgaGateKeyIndex, 2U>());
-    if (fw::isOk(res)) {
-        gga_gate_save_pending_ = false;
-        gga_gate_save_retry_ms_ = 0U;
-        ctx().data.ggaGatePersist.store(data::GgaGatePersist::kClean, std::memory_order_release);
-        ctx().data.configRev.fetch_add(1U, std::memory_order_release);
-    } else {
-        gga_gate_save_attempt_ms_ = nowMs;
-        gga_gate_save_retry_ms_ = (gga_gate_save_retry_ms_ == 0U)
-                                      ? kGgaGateRetryInitialMs
-                                      : std::min(gga_gate_save_retry_ms_ * 2U, kGgaGateRetryMaxMs);
-        ctx().data.ggaGatePersist.store(data::GgaGatePersist::kFailed, std::memory_order_release);
-        FW_LOGW(fw::TraceCat::kGnss, "<cfg> GGA gate save failed (%s), retry in %lu ms",
-                fw::toString(res), static_cast<unsigned long>(gga_gate_save_retry_ms_));
-    }
 }
 
 } // namespace app

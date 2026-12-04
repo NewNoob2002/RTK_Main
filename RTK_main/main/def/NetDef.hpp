@@ -15,7 +15,7 @@ namespace app {
 
 /**
  * net.* 设置的只读视图（kStorage 写、控制台/设置后端读）；密码不进入视图，只暴露是否已设置。
- * enable 表示当前运行期请求，enableToken 非零表示等待 PDP 激活后持久化。
+ * enable 表示已提交的开关，enableToken 非零表示等待 PDP 激活。
  */
 struct NetConfigView {
     bool enable = false;
@@ -59,7 +59,7 @@ inline constexpr size_t kNetTextMaxChars = cellular::LinkConfig::kFieldBytes - 1
 inline constexpr size_t kNetAtCmdBytes = 96U;
 inline constexpr size_t kNetAtRspBytes = 192U;
 
-inline constexpr uint8_t kAutoApnAuth = 0xFFU; // 旧记录沿用用户名选择认证。
+inline constexpr uint8_t kAutoApnAuth = 0xFFU; // 默认按用户名选择认证。
 
 /** APN 运行快照，含凭据。仅 StorageModule 写、kNet 读。 */
 struct ApnConfig {

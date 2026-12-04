@@ -1,8 +1,9 @@
-// net.* NVS 读写实现，见 NetStore.hpp。
+// 4G 开关、APN 和鉴权的单记录 NVS 读写。
+// 启动期读取，kLink 单写，NVS 可阻塞，均非 ISR。
 #include "modules/net/NetStore.hpp"
 
 #include <algorithm>
-#include <cstring>
+#include <bit>
 #include <span>
 
 #include "fw/StoreKey.hpp"
@@ -13,66 +14,35 @@ namespace {
 
 constexpr size_t kFieldMax = cellular::LinkConfig::kFieldBytes - 1U;
 
-inline constexpr fw::StoreKey kEnableKey{
-    .ns = "net",
-    .key = "en",
-    .type = fw::StoreType::kU8,
-    .maxSize = 1U,
-    .min = 0,
-    .max = 1,
-    .help = "4G enable (0/1)",
-};
-inline constexpr fw::StoreKey kApnKey{
-    .ns = "net", .key = "apn", .type = fw::StoreType::kBlob, .maxSize = 32U, .help = "4G APN"};
-inline constexpr fw::StoreKey kUserKey{
-    .ns = "net", .key = "usr", .type = fw::StoreType::kBlob, .maxSize = 32U, .help = "4G user"};
-inline constexpr fw::StoreKey kPassKey{
-    .ns = "net", .key = "pwd", .type = fw::StoreType::kBlob, .maxSize = 32U, .help = "4G password"};
-static_assert(fw::valid(kEnableKey) && fw::valid(kApnKey) && fw::valid(kUserKey) &&
-              fw::valid(kPassKey));
-
-/**
- * @brief 读取 [len][chars] 文本 blob
- * @param key: 持久化键
- * @param[out] dst: 目标字段（失败时清零）
- * @retval true 读到有效值
- * @note 仅启动期单线程；可阻塞于 NVS，非 ISR。
- */
-bool readText(const fw::StoreKey &key, Field &dst) noexcept
-{
-    std::array<uint8_t, cellular::LinkConfig::kFieldBytes> raw{};
-    size_t len = 0U;
-    dst.fill('\0');
-    if (store::readBlob(key, raw, len) != ESP_OK || len == 0U || raw[0] > kFieldMax ||
-        static_cast<size_t>(raw[0]) + 1U > len) {
-        return false;
-    }
-    const size_t n = raw[0];
-    const std::span<const uint8_t> body = std::span<const uint8_t>(raw).subspan(1U, n);
-    std::transform(body.begin(), body.end(), dst.begin(),
-                   [](uint8_t b) noexcept { return static_cast<char>(b); });
-    if (!validText(std::string_view(dst.data(), n))) {
-        dst.fill('\0');
-        return false;
-    }
-    return true;
-}
-
-// 版本由键名区分，固定三段 NUL 结尾文本，不序列化结构体填充。
-constexpr size_t kApnTextBytes = 3U * cellular::LinkConfig::kFieldBytes;
 constexpr uint8_t kMaxApnAuth = 3U;
-constexpr size_t kApnRecordBytes = kApnTextBytes + 1U;
-inline constexpr fw::StoreKey kApnRecord{.ns = "net",
-                                         .key = "apn_v2",
-                                         .type = fw::StoreType::kBlob,
-                                         .maxSize = kApnRecordBytes,
-                                         .help = "4G APN group"};
-constexpr fw::StoreKey kLegacyApnRecord{.ns = "net",
-                                        .key = "apn_v1",
-                                        .type = fw::StoreType::kBlob,
-                                        .maxSize = kApnTextBytes,
-                                        .help = "legacy 4G APN group"};
-static_assert(fw::valid(kApnRecord) && fw::valid(kLegacyApnRecord));
+
+struct ApnRecord {
+    Field apn;
+    Field user;
+    Field pass;
+    uint8_t auth;
+    uint8_t enable;
+    uint8_t configured;
+};
+static_assert(sizeof(ApnRecord) == 99U);
+
+constexpr fw::StoreKey kApnRecordKey{.ns = "net",
+                                     .key = "apn_v3",
+                                     .type = fw::StoreType::kBlob,
+                                     .maxSize = sizeof(ApnRecord),
+                                     .help = "4G settings"};
+static_assert(fw::valid(kApnRecordKey));
+
+/** @brief 校验文本和鉴权字节。 @param record: 4G 记录。 @retval true 合法。 @note 纯函数。 */
+bool validApn(const ApnRecord &record) noexcept
+{
+    for (const Field *field : {&record.apn, &record.user, &record.pass}) {
+        if (field->back() != '\0' || !validText(field->data())) {
+            return false;
+        }
+    }
+    return record.auth <= kMaxApnAuth || record.auth == kAutoApnAuth;
+}
 
 } // namespace
 
@@ -88,64 +58,43 @@ bool validText(std::string_view text) noexcept
     });
 }
 
+Config load() noexcept
+{
+    std::array<uint8_t, sizeof(ApnRecord)> raw{};
+    size_t len = 0U;
+    if (store::readBlob(kApnRecordKey, raw, len) != ESP_OK || len != raw.size()) {
+        return {};
+    }
+    const auto record = std::bit_cast<ApnRecord>(raw);
+    if (record.enable > 1U || record.configured > 1U || !validApn(record)) {
+        return {};
+    }
+    return {.apn = {.apn = record.apn,
+                    .user = record.user,
+                    .pass = record.pass,
+                    .configured = record.configured != 0U,
+                    .auth = record.auth},
+            .enable = record.enable != 0U};
+}
+
 bool loadEnable() noexcept
 {
-    uint32_t enable = 0U;
-    return store::readValue(kEnableKey, enable) == ESP_OK && enable == 1U;
+    return load().enable;
 }
 
-void loadApn(ApnConfig &out) noexcept
+esp_err_t save(const Config &cfg) noexcept
 {
-    out = {};
-    std::array<uint8_t, kApnRecordBytes> raw{};
-    size_t len = 0U;
-    const bool stored = store::readBlob(kApnRecord, raw, len) == ESP_OK && len == kApnRecordBytes &&
-                        (raw.back() <= kMaxApnAuth || raw.back() == kAutoApnAuth);
-    const bool legacy =
-        !stored && store::readBlob(kLegacyApnRecord, raw, len) == ESP_OK && len == kApnTextBytes;
-    if (stored || legacy) {
-        size_t offset = 0U;
-        for (Field *field : {&out.apn, &out.user, &out.pass}) {
-            std::memcpy(field->data(), std::span{raw}.subspan(offset).data(), field->size());
-            offset += field->size();
-            if (field->back() != '\0' || !validText(field->data())) {
-                offset = 0U;
-                break;
-            }
-        }
-        if (offset == kApnTextBytes) {
-            out.auth = stored ? raw.back() : kAutoApnAuth;
-            out.configured = true;
-            return;
-        }
-    }
-    const bool apn = readText(kApnKey, out.apn);
-    const bool user = readText(kUserKey, out.user);
-    const bool pass = readText(kPassKey, out.pass);
-    out.configured = apn || user || pass;
-}
-
-esp_err_t saveEnable(bool enable) noexcept
-{
-    return store::writeValue(kEnableKey, enable ? 1U : 0U);
-}
-
-esp_err_t saveApn(const ApnConfig &cfg) noexcept
-{
-    std::array<uint8_t, kApnRecordBytes> raw{};
-    size_t offset = 0U;
-    for (const Field *field : {&cfg.apn, &cfg.user, &cfg.pass}) {
-        if (field->back() != '\0' || !validText(field->data())) {
-            return ESP_ERR_INVALID_ARG;
-        }
-        std::memcpy(std::span{raw}.subspan(offset).data(), field->data(), field->size());
-        offset += field->size();
-    }
-    if (cfg.auth > kMaxApnAuth && cfg.auth != kAutoApnAuth) {
+    const ApnRecord record{cfg.apn.apn,
+                           cfg.apn.user,
+                           cfg.apn.pass,
+                           cfg.apn.auth,
+                           static_cast<uint8_t>(cfg.enable),
+                           static_cast<uint8_t>(cfg.apn.configured)};
+    if (!validApn(record)) {
         return ESP_ERR_INVALID_ARG;
     }
-    raw.back() = cfg.auth;
-    return store::writeBlob(kApnRecord, raw);
+    const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(record)>>(record);
+    return store::writeBlob(kApnRecordKey, bytes);
 }
 
 } // namespace app::net_store

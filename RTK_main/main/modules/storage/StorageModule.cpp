@@ -243,9 +243,10 @@ void StorageModule::loadKeyTables() noexcept
         if (!kBootVerbose && counts.failed == 0U) {
             continue;
         }
-        for (const fw::StoreKey &key : group.keys) {
+        const store::StoreGroupReader saved(group, boot.safeDefaults || !boot.userNvsReady);
+        for (size_t index = 0U; index < group.keys.size(); ++index) {
             std::array<char, store::kKeyLineBytes> line{};
-            store::formatKey(line, key, group.valueName, boot.safeDefaults || !boot.userNvsReady);
+            saved.format(line, index);
             FW_LOGI(fw::TraceCat::kStore, "%s", line.data());
         }
     }
@@ -261,12 +262,12 @@ StoreLoadCounts StorageModule::loadBootGroup(const StoreGroup &group) noexcept
         return boot.debugCounts;
     }
     if (group.name == "gnss.config" && !group.keys.empty()) {
-        // baud 是目录末项，已由 earlyConfig 读取。
-        const auto later = loadKeys(group.keys.first(group.keys.size() - 1U));
+        // baud 已由 earlyConfig 读取。
+        const auto later = loadKeys({group.record, 1U});
         return {later.saved + boot.baudCounts.saved, later.defaults + boot.baudCounts.defaults,
                 later.failed + boot.baudCounts.failed};
     }
-    return loadKeys(group.keys);
+    return group.record != nullptr ? loadKeys({group.record, 1U}) : loadKeys(group.keys);
 }
 
 /**
@@ -362,7 +363,7 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     }
     pollPhoneBlobs(rtos::nowMs());
     const uint32_t now = rtos::nowMs();
-    pollNetEnable(now);
+    pollNetEnable();
     if (!pending_ || (!powerSave_ && now - changed_ms_ < kDebounceMs) ||
         (attempted_ && now - attempt_ms_ < retry_ms_)) {
         return false;
@@ -818,6 +819,7 @@ struct NtripRecord {
     uint8_t interval;
     uint8_t source;
 };
+static_assert(sizeof(NtripRecord) == 135U);
 
 constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
                                        .key = "ntrip_v1",
@@ -849,37 +851,28 @@ void StorageModule::loadNtripConfig() noexcept
         ctx().bootConfig.safeDefaults) {
         return;
     }
-    cellular::NtripConfig cfg{};
     std::array<uint8_t, sizeof(NtripRecord)> raw{};
     size_t used = 0U;
-    const auto error = store::readBlob(kNtripRecordKey, raw, used);
-    if (error == ESP_OK && used == raw.size()) {
-        const auto record = std::bit_cast<NtripRecord>(raw);
-        if (record.enable > 1U || record.interval > cellular::kNtripMaxGgaSeconds ||
-            record.source > 2U || (record.portLo == 0U && record.portHi == 0U) ||
-            record.host.back() != '\0' || record.mount.back() != '\0' ||
-            record.user.back() != '\0' || record.pass.back() != '\0') {
-            return;
-        }
-        cfg = {.enable = record.enable != 0U,
-               .host = record.host,
-               .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
-               .mount = record.mount,
-               .user = record.user,
-               .pass = record.pass,
-               .ggaIntervalS = record.interval,
-               .source = static_cast<cellular::RtcmSourceMode>(record.source)};
-    } else if (error == ESP_ERR_NVS_NOT_FOUND) {
-        core::PhoneNtripConfig legacy{};
-        if (store::readBlob(store::kPhoneNtripKey, legacy, used) != ESP_OK ||
-            used != legacy.size() ||
-            cellular::decodeNtripPhoneConfig(legacy, cfg) != cellular::NtripPhoneError::kOk ||
-            saveNtrip(cfg) != ESP_OK) {
-            return; // 原始记录保持，下次启动可重试。
-        }
-    } else {
+    if (store::readBlob(kNtripRecordKey, raw, used) != ESP_OK || used != raw.size()) {
         return;
     }
+    const auto record = std::bit_cast<NtripRecord>(raw);
+    if (record.enable > 1U || record.interval > cellular::kNtripMaxGgaSeconds ||
+        record.source > 2U || (record.portLo == 0U && record.portHi == 0U) ||
+        record.host.back() != '\0' || record.mount.back() != '\0' || record.user.back() != '\0' ||
+        record.pass.back() != '\0') {
+        return;
+    }
+    const cellular::NtripConfig cfg{
+        .enable = record.enable != 0U,
+        .host = record.host,
+        .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
+        .mount = record.mount,
+        .user = record.user,
+        .pass = record.pass,
+        .ggaIntervalS = record.interval,
+        .source = static_cast<cellular::RtcmSourceMode>(record.source),
+    };
     ctx().data.ntripConfig.write(cfg);
 }
 
@@ -941,12 +934,11 @@ void StorageModule::publishNetConfig() noexcept
 {
     net_view_ = NetConfigView{};
     net_view_.available = board::hasFeature(board::current(), board::Feature::kCellular);
-    ApnConfig apn{};
-    if (ctx().bootConfig.userNvsReady && !ctx().bootConfig.safeDefaults) {
-        net_view_.enable = net_store::loadEnable();
-        net_store::loadApn(apn);
-    }
-    publishApn(apn);
+    const auto cfg = ctx().bootConfig.userNvsReady && !ctx().bootConfig.safeDefaults
+                         ? net_store::load()
+                         : net_store::Config{};
+    net_view_.enable = cfg.enable;
+    publishApn(cfg.apn);
 }
 
 /** @brief 发布已保存的 APN 和公开视图。 @param apn: 已提交设置。 @note 仅 kLink。 */
@@ -960,8 +952,8 @@ void StorageModule::publishApn(const ApnConfig &apn) noexcept
     ctx().data.netConfig.write(net_view_);
 }
 
-/** @brief 合并并一次提交 APN。 @param patch: 待写字段。 @retval 提交结果。 @note 仅 kLink。 */
-fw::Result StorageModule::commitApn(const ApnPatch &patch) noexcept
+/** @brief 一次提交 4G 开关和 APN。 @param patch: 待写字段。 @param navStandby: 关闭后允许 Nav 待机。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noexcept
 {
     auto apn = ctx().data.apnConfig.read();
     if ((patch.mask & 1U) != 0U) {
@@ -976,14 +968,26 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch) noexcept
     if ((patch.mask & 8U) != 0U) {
         apn.auth = patch.value.auth;
     }
-    apn.configured = true;
-    if (net_store::saveApn(apn) != ESP_OK) {
+    apn.configured = apn.configured || patch.mask != 0U;
+    const bool enable = patch.hasEnable ? patch.enable : net_view_.enable;
+    if (net_store::save({.apn = apn, .enable = enable}) != ESP_OK) {
         return fw::Result::kIoError;
     }
-    if (net_view_.enableToken != 0U) {
+    // Ready 只确认运行状态。新令牌确保旧 APN 的 Ready 不会清除当前待拨号状态。
+    if (!enable) {
+        net_view_.enableToken = 0U;
+    } else if (!net_view_.enable || (patch.mask != 0U && net_view_.enableToken != 0U)) {
         renewEnableToken();
     }
+    if (patch.hasEnable) {
+        net_view_.enable = enable;
+        net_view_.navProbeAllowed = navStandby;
+        ++net_view_.enableRevision;
+    }
     publishApn(apn);
+    if (patch.hasEnable) {
+        ctx().data.uiEvents.notifyWake();
+    }
     return fw::Result::kOk;
 }
 
@@ -1004,10 +1008,10 @@ fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
     if (patch.hasEnable && !patch.enable) {
         const bool navStandby = token == data.navDisableToken;
         data.navDisableToken = 0U;
-        return setNetEnable(false, navStandby);
+        // Nav 关闭请求只提交开关，保留现有 APN 和认证方式。
+        return commitApn({.hasEnable = true, .enable = false}, navStandby);
     }
-    const auto result = commitApn(patch);
-    return fw::isOk(result) && patch.hasEnable ? setNetEnable(true) : result;
+    return commitApn(patch);
 }
 
 /** @brief 为待确认启用分配新凭据，拒收旧 APN 或已取消请求的 Ready。 @note 仅 kLink。 */
@@ -1018,44 +1022,14 @@ void StorageModule::renewEnableToken() noexcept
         ++enable_seq_;
     }
     net_view_.enableToken = enable_seq_;
-    enable_write_failed_ = false;
 }
 
-/** @brief 设置运行期开关，开启等待 Ready，关闭先持久化。 @param enable: 请求状态。 @param navStandby: Nav 关闭后允许待机。 @retval 操作结果。 @note 仅 kLink。 */
-fw::Result StorageModule::setNetEnable(bool enable, bool navStandby) noexcept
+/** @brief 确认当前启用请求的 PDP 已就绪。 @note 仅 kLink。 */
+void StorageModule::pollNetEnable() noexcept
 {
-    if (!enable && net_store::saveEnable(false) != ESP_OK) {
-        return fw::Result::kIoError;
-    }
-    if (enable && !net_view_.enable) {
-        renewEnableToken();
-    } else if (!enable) {
-        net_view_.enableToken = 0U;
-    }
-    net_view_.enable = enable;
-    net_view_.navProbeAllowed = navStandby;
-    ++net_view_.enableRevision;
-    auto &data = ctx().data;
-    data.netConfig.write(net_view_);
-    data.configRev.fetch_add(1U, std::memory_order_release);
-    data.uiEvents.notifyWake();
-    return fw::Result::kOk;
-}
-
-/** @brief 持久化 kNet 已确认的启用请求，写入失败限频重试。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
-void StorageModule::pollNetEnable(uint32_t nowMs) noexcept
-{
-    constexpr uint32_t kRetryMs = 5000U;
     auto &data = ctx().data;
     if (net_view_.enableToken == 0U ||
-        data.netReadyToken.load(std::memory_order_acquire) != net_view_.enableToken ||
-        (enable_write_failed_ && nowMs - enable_retry_ms_ < kRetryMs)) {
-        return;
-    }
-    if (net_store::saveEnable(true) != ESP_OK) {
-        enable_write_failed_ = true;
-        enable_retry_ms_ = nowMs;
-        FW_LOGW(fw::TraceCat::kSys, "net: enable persistence failed");
+        data.netReadyToken.load(std::memory_order_acquire) != net_view_.enableToken) {
         return;
     }
     net_view_.enableToken = 0U;
@@ -1085,7 +1059,7 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
             result.status = fw::Result::kInvalidArg;
             return;
         }
-        result.status = setNetEnable(cmd.args[0] != 0U);
+        result.status = commitApn({.hasEnable = true, .enable = cmd.args[0] != 0U});
         return;
     }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图。
