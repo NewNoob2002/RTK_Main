@@ -89,7 +89,7 @@ main/web/app/
 - 每种下行 `t` 一个手写 decoder（无库），输出窄化类型；未知 `t` 与未知 status 组忽略（为 P5a 向前兼容）。
 - 字段类型不符按“缺失”处理；字符串长度上限 128。容器上限按设备真实上限校验，超出截断并计数：
   catalog `rows` 为**键值对象**（≤ 64 键）、`periods` ≤ 24（`WebLogic.cpp:314`）、`bt.whitelist` ≤ 4
-  （`core/Types.hpp:16 kMaxAlarms`）、`ntrip.table.mounts` ≤ 15（`ws-protocol.md:93`）、P5a `sat.rows` ≤ 32/页。
+  （`core/Types.hpp:16 kMaxAlarms`）、`ntrip.table` 最多 32 个挂载点（`ws-protocol.md`）、P5a `sat.rows` ≤ 32/页。
 - 空组 `{}` 是合法 status 组（表示该组全部字段不可用），按组替换覆盖旧值。
 - 设备字符串一律经 `textContent` 渲染（XSS 面为零的前提），见 `ui/dom.ts`。
 

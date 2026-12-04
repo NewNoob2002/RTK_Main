@@ -82,6 +82,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 - GGA 上行：取 **Q1 门控之后**的 GGA（ADR-0018 §2.6，满足 REQ-017），默认间隔 10 s，可配 0（不发）/1–60 s。
 - 收到的 RTCM 按块交给 §2.7 仲裁，不在 kNet 内解析 RTCM 帧（帧完整性由 GNSS 侧容错，统计字节/块数）。
 - 设置键（ADR-0018 注册表，归属 `Owner::kNet`）：`ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`（只写，读回打码）、`ntrip.gga_interval`；手机 0x12 的现有 112 B 占位映射到这些键（保持现有报文布局），0x11 返回最近一次 sourcetable。
+- N7：按源表顺序缓存前 32 个可用挂载点。名称最多 16 个 ASCII 字符，过长条目跳过并计数，源表总数仍包含这些条目和超出缓存容量的条目。Nav 0x11 每项固定 16 B，短名补零，满 16 字符时无结束符。含 4 B 前缀的最大负载为 516 B。Web 使用同一份源表缓存。
 - MQTT 调用方（`Caller::kMqtt`）对 `ntrip.*`、`net.*` 一律 `locked`（ADR-0018 §2.6）。
 
 ### 2.7 RTCM 来源仲裁
