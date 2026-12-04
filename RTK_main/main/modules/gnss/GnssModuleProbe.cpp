@@ -243,14 +243,10 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     }
     fw::Result saveRes = fw::Result::kIoError;
     if (landed && (stats.failedMask == 0U)) {
-        const auto keys = std::span{gnss_store::kConfigKeys};
-        saveRes = pending_apply_ == PendingApply::kRate
-                      ? ctx().storage.saveKeys(keys.subspan<gnss_store::kRateKeyIndex, 1U>())
-                      : ctx().storage.saveKeys(keys.subspan<gnss_store::kOutKeyIndex, 1U>());
+        saveRes = saveUserConfig();
     }
     if (fw::isOk(saveRes)) {
         if (pending_apply_ == PendingApply::kOut) {
-            out_migration_pending_ = false;
             ctx().data.gnssOutCfg.write(out_cfg_);
         }
         last_apply_ = GnssApply::kOk;
@@ -393,8 +389,7 @@ void GnssModule::persistRestoredRate() noexcept
     if (ctx().bootConfig.safeDefaults || !ctx().bootConfig.userNvsReady) {
         return;
     }
-    const fw::Result saveRes = ctx().storage.saveKeys(
-        std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kRateKeyIndex, 1U>());
+    const fw::Result saveRes = saveUserConfig();
     if (fw::isOk(saveRes)) {
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     } else {
@@ -416,16 +411,6 @@ void GnssModule::restoreSettingsForModel() noexcept
                 static_cast<unsigned>(rate), static_cast<unsigned>(restored));
         rate = restored;
         persistRestoredRate();
-    }
-    if (out_migration_pending_ && !ctx().bootConfig.safeDefaults && ctx().bootConfig.userNvsReady) {
-        const auto saved = ctx().storage.saveKeys(
-            std::span{gnss_store::kConfigKeys}.subspan<gnss_store::kOutKeyIndex, 1U>());
-        if (fw::isOk(saved)) {
-            out_migration_pending_ = false;
-        } else {
-            FW_LOGW(fw::TraceCat::kGnss, "<cfg> GNSS output v1 migration write failed (%s)",
-                    fw::toString(saved));
-        }
     }
 }
 

@@ -23,34 +23,32 @@ using Field = std::array<char, cellular::LinkConfig::kFieldBytes>;
  */
 [[nodiscard]] bool validText(std::string_view text) noexcept;
 
-/**
- * @brief 读取 APN 组记录，兼容此前分开保存的三个键
- * @param[out] out: 配置
- * @note 仅启动期单线程；可阻塞于 NVS，非 ISR。
- */
-void loadApn(ApnConfig &out) noexcept;
+/** 4G 配置的持久化视图。 */
+struct Config {
+    ApnConfig apn{};
+    bool enable = false;
+};
 
 /**
- * @brief 只读取 net.enable（启动早期，用于决定是否上电）
- * @retval true NVS 中存在且为 1；缺失/非法/读失败为 false
- * @note 仅启动期单线程；可阻塞于 NVS，非 ISR。
+ * @brief 读取整条 4G 配置。
+ * @retval 有效配置或默认值（关闭、APN 未配置）。
+ * @note 启动期单线程，可阻塞，非 ISR。
+ */
+[[nodiscard]] Config load() noexcept;
+
+/**
+ * @brief 启动早期读取 4G 开关，整条记录有效才采用开关。
+ * @retval true 开启；false 关闭、缺失或记录无效。
+ * @note 启动期单线程，可阻塞，非 ISR。
  */
 [[nodiscard]] bool loadEnable() noexcept;
 
 /**
- * @brief 写入 net.enable
- * @param enable: 使能
- * @retval ESP_OK 已提交到 NVS
- * @note 仅 StorageModule（kLink 任务）；可阻塞于 NVS，非 ISR。
+ * @brief 一次提交开关、APN 和鉴权。
+ * @param cfg: 待保存配置。
+ * @retval ESP_OK 已提交，其余为参数或 NVS 错误。
+ * @note 仅 StorageModule（kLink 任务），可阻塞，非 ISR。
  */
-[[nodiscard]] esp_err_t saveEnable(bool enable) noexcept;
-
-/**
- * @brief 一次提交全部 APN 字段
- * @param cfg: 已校验的 APN 配置
- * @retval ESP_OK 已提交到 NVS
- * @note 仅 StorageModule（kLink 任务）；可阻塞于 NVS，非 ISR。
- */
-[[nodiscard]] esp_err_t saveApn(const ApnConfig &cfg) noexcept;
+[[nodiscard]] esp_err_t save(const Config &cfg) noexcept;
 
 } // namespace app::net_store

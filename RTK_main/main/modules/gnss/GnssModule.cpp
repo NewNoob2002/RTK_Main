@@ -131,26 +131,15 @@ fw::Result GnssModule::initObjects() noexcept
     work_mode_.emplace();
     auto &gate = gga_gate_.emplace();
     // 成员默认零初始化以保证 AppContext 落入 .bss；未从 NVS 加载的项在此回填默认配置。
-    initBaseDefaults();
-    if (!gga_gate_enabled_loaded_) {
-        gga_gate_cfg_.enabled = false;
-        gga_gate_enabled_loaded_ = true;
-    }
-    if (!gga_gate_min_sats_loaded_) {
-        gga_gate_cfg_.minSats = ::gnss::GgaGateConfig::kDefaultMinSats;
-        gga_gate_min_sats_loaded_ = true;
+    auto &cfg = ensureRoverCfg();
+    if (!user_config_loaded_) {
+        cfg.rateHz = static_cast<uint8_t>(CONFIG_RTK_GNSS_RATE_HZ);
+        cfg.gsv = true;
+        gga_gate_cfg_ = ::gnss::GgaGateConfig::defaults();
     }
     static_cast<void>(gate.setConfig(gga_gate_cfg_));
     publishGgaGateStatus();
-    auto &cfg = ensureRoverCfg();
-    if (!rate_loaded_) {
-        cfg.rateHz = static_cast<uint8_t>(CONFIG_RTK_GNSS_RATE_HZ);
-        rate_loaded_ = true;
-    }
     ctx().data.gnssRateHz.store(cfg.rateHz, std::memory_order_release);
-    if (!gsv_loaded_) {
-        cfg.gsv = true;
-    }
     cfg.port = board::gnssReceiverPort();
     cfg.useConfiguredPort = true;
     return fw::Result::kOk;
@@ -405,7 +394,7 @@ void GnssModule::publishPendingNvs() noexcept
                               (controller().state() == ::gnss::State::kMaintenance ||
                                controller().stats().maintenanceSeq != completed_maintenance_seq_));
     const bool pendingNvs = (pending_apply_ != PendingApply::kNone) || (ppp_ticket_seq_ != 0U) ||
-                            (sat_ticket_seq_ != 0U) || gga_gate_save_pending_ || baudPending;
+                            (sat_ticket_seq_ != 0U) || baudPending;
     ctx().data.gnssPendingNvs.store(pendingNvs, std::memory_order_release);
 }
 
@@ -419,7 +408,6 @@ bool GnssModule::poll(uint32_t nowMs) noexcept
     if (valset_tracker_.pollTimeout(nowMs, timedOutKeys)) {
         logValsetIssue("timeout", timedOutKeys);
     }
-    tickGgaGateSave(nowMs, false);
     const bool seqBusy = pollPppAndSat(nowMs);
     const bool ctrlReady = !seqBusy && ensureRtcmFrameBoundary(nowMs);
     if (ctrlReady) {

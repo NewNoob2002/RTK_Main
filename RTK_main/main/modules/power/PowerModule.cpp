@@ -914,10 +914,9 @@ bool PowerModule::pollSaveFence(bool link) noexcept
         return linkFenceReached_;
     }
     if (!ioFenceReached_) {
-        // 在已获准的 kIo 设置命令之后冲刷，即使该命令是在关门时才入队。
+        // 在已获准的 kIo 设置命令之后插入空栅栏，确保关门时入队的命令已执行完毕。
         ioFenceReached_ =
-            reachedSaveFence(ctx().ioExecutor, ModuleKind::kGnss,
-                             static_cast<uint8_t>(GnssSubVerb::kFlushGgaGate), ioFence_);
+            reachedSaveFence(ctx().ioExecutor, ModuleKind::kGnss, kGnssSaveFenceVerb, ioFence_);
     }
     return ioFenceReached_;
 }

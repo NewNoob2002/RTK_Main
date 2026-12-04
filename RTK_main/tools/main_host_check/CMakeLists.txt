@@ -109,7 +109,7 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_migration mqtt_persistence rtcm_concurrent_sources
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence mqtt_persistence rtcm_concurrent_sources
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             phone_mqtt_config
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
@@ -230,6 +230,9 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp
     ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp
     ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
+    ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp
+    ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
+    ${PROJ_ROOT}/components/cli/src/Reply.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp
     ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp
     ${PROJ_ROOT}/main/modules/debug/TraceText.cpp
@@ -249,7 +252,8 @@ target_compile_options(gnss_stream_check PRIVATE -ffunction-sections -fdata-sect
     -Wimplicit-fallthrough)
 target_link_options(gnss_stream_check PRIVATE -Wl,--gc-sections)
 target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1
-    CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
+    CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000
+    CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
     CONFIG_RTK_GNSS_DEFAULT_BAUD=115200 CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
 target_link_libraries(gnss_stream_check PRIVATE main_pure main_rtos main_nvs_shim gnss settings)
 add_test(NAME gnss_stream COMMAND gnss_stream_check)

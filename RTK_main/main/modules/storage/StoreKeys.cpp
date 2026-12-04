@@ -210,32 +210,32 @@ esp_err_t writeBlob(const fw::StoreKey &key, std::span<const uint8_t> data) noex
     return error;
 }
 
-void formatKey(std::span<char, kKeyLineBytes> out, const fw::StoreKey &key,
-               StoreValueName valueName, bool defaultsOnly) noexcept
+namespace {
+
+/**
+ * @brief 把已读取的值格式化成原有控制台行。
+ * @param[out] out: 行缓冲。
+ * @param key: 字段描述。
+ * @param valueName: 可空的显示名钩子。
+ * @param error: 读取状态。
+ * @param len: Blob 实际长度。
+ * @param value: 标量值。
+ * @note 纯格式化，无 NVS 访问。
+ */
+void formatKeyLine(std::span<char, kKeyLineBytes> out, const fw::StoreKey &key,
+                   StoreValueName valueName, esp_err_t error, size_t len, uint32_t value) noexcept
 {
     constexpr size_t kValueTextBytes = 24U;
     constexpr int kNameWidth = 14;
     std::array<char, kValueTextBytes> text{};
-    esp_err_t error = ESP_OK;
-    if (defaultsOnly) {
-        error = ESP_ERR_NVS_NOT_FOUND;
-    } else if (key.type == fw::StoreType::kBlob) {
-        std::array<uint8_t, kMaxBlobKeyBytes> blob{};
-        size_t len = 0U;
-        error = readBlob(key, blob, len);
-        if (error == ESP_OK) {
-            (void)std::snprintf(text.data(), text.size(), "blob(%zuB)", len);
-        }
-    } else {
-        uint32_t value = 0U;
-        error = readValue(key, value);
-        if (error == ESP_OK) {
-            const char *name = (valueName != nullptr) ? valueName(key.key, value) : nullptr;
-            if (name == nullptr) {
-                (void)std::snprintf(text.data(), text.size(), "%" PRIu32, value);
-            } else {
-                (void)std::snprintf(text.data(), text.size(), "%" PRIu32 " (%s)", value, name);
-            }
+    if (error == ESP_OK && key.type == fw::StoreType::kBlob) {
+        (void)std::snprintf(text.data(), text.size(), "blob(%zuB)", len);
+    } else if (error == ESP_OK) {
+        const char *name = valueName != nullptr ? valueName(key.key, value) : nullptr;
+        if (name == nullptr) {
+            (void)std::snprintf(text.data(), text.size(), "%" PRIu32, value);
+        } else {
+            (void)std::snprintf(text.data(), text.size(), "%" PRIu32 " (%s)", value, name);
         }
     }
     if (error != ESP_OK) {
@@ -252,20 +252,76 @@ void formatKey(std::span<char, kKeyLineBytes> out, const fw::StoreKey &key,
                         key.help.empty() ? "" : key.help.data());
 }
 
-} // namespace app::store
+} // namespace
 
-namespace app {
+void formatKey(std::span<char, kKeyLineBytes> out, const fw::StoreKey &key,
+               StoreValueName valueName, bool defaultsOnly) noexcept
+{
+    size_t len = 0U;
+    uint32_t value = 0U;
+    esp_err_t error = ESP_ERR_NVS_NOT_FOUND;
+    if (!defaultsOnly) {
+        if (key.type == fw::StoreType::kBlob) {
+            std::array<uint8_t, kMaxBlobKeyBytes> blob{};
+            error = readBlob(key, blob, len);
+        } else {
+            error = readValue(key, value);
+        }
+    }
+    formatKeyLine(out, key, valueName, error, len, value);
+}
 
-/**
- * @brief 把 NVS 错误码映射成框架错误码
- * @param error: NVS 返回码
- * @retval kInvalidArg 参数错误
- * @retval kIoError 其他传入错误码
- */
+StoreGroupReader::StoreGroupReader(const StoreGroup &group, bool defaultsOnly) noexcept
+    : group_(group), error_(ESP_ERR_NVS_NOT_FOUND), defaultsOnly_(defaultsOnly)
+{
+    if (defaultsOnly_ || group_.record == nullptr) {
+        return;
+    }
+    error_ = readBlob(*group_.record, bytes_, size_);
+    if (error_ == ESP_OK &&
+        (group_.validRecord == nullptr || !group_.validRecord(std::span{bytes_}.first(size_)))) {
+        error_ = ESP_ERR_INVALID_ARG;
+    }
+}
+
+void StoreGroupReader::format(std::span<char, kKeyLineBytes> out, size_t index) const noexcept
+{
+    const auto &key = group_.keys[index];
+    if (index >= group_.recordFields) {
+        formatKey(out, key, group_.valueName, defaultsOnly_);
+        return;
+    }
+    size_t len = 0U;
+    uint32_t value = 0U;
+    if (error_ == ESP_OK) {
+        size_t offset = 0U;
+        for (const auto &field : group_.keys.first(index)) {
+            offset += field.maxSize;
+        }
+        const auto record = std::span{bytes_}.first(size_);
+        len = group_.fieldSize != nullptr ? group_.fieldSize(record, index, key.maxSize)
+                                          : key.maxSize;
+        const auto field = record.subspan(offset, len);
+        if (key.type != fw::StoreType::kBlob) {
+            const size_t width = valueWidth(key.type);
+            if (width <= field.size()) {
+                for (size_t i = 0U; i < width; ++i) {
+                    value |= static_cast<uint32_t>(field[i]) << (kBitsPerByte * i);
+                }
+            }
+        }
+    }
+    formatKeyLine(out, key, group_.valueName, error_, len, value);
+}
+
 fw::Result mapStoreError(esp_err_t error) noexcept
 {
     return (error == ESP_ERR_INVALID_ARG) ? fw::Result::kInvalidArg : fw::Result::kIoError;
 }
+
+} // namespace app::store
+
+namespace app {
 
 namespace {
 
@@ -368,7 +424,7 @@ fw::Result saveBlobKey(const fw::StoreKey &key) noexcept
         return fw::isOk(encoded) ? fw::Result::kInvalidArg : encoded;
     }
     const esp_err_t error = store::writeBlob(key, std::span<const uint8_t>{blob}.first(len));
-    return (error == ESP_OK) ? fw::Result::kOk : mapStoreError(error);
+    return (error == ESP_OK) ? fw::Result::kOk : store::mapStoreError(error);
 }
 
 /**
@@ -395,7 +451,7 @@ fw::Result saveValueKey(const fw::StoreKey &key) noexcept
         value |= static_cast<uint32_t>(bytes[index]) << (store::kBitsPerByte * index);
     }
     const esp_err_t error = store::writeValue(key, value);
-    return (error == ESP_OK) ? fw::Result::kOk : mapStoreError(error);
+    return (error == ESP_OK) ? fw::Result::kOk : store::mapStoreError(error);
 }
 
 StoreLoadCounts StorageModule::loadKeys(std::span<const fw::StoreKey> keys) noexcept

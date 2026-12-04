@@ -135,22 +135,24 @@ kOff --start--> kPowerUp(断电 powerOffMs → 上电 → 等 bootMs)
 6. **demux 容量**：`#SATSINFOA` 在多星时可达 3–4 KB，`unicore_hash::kMaxFrame` 由 1024 扩到 4096 并更新 `docs/frozen.sha256` 对应条目（与 `unicore_bin` 同为 4096 B，GNSS 分流器 RAM 不变）。
 7. **后续**（不在本节）：自定义 Hash 报文与惯导报文（GPINS/GPFPD/INSPVAXA 等，PDF 0x0D 中已有 ID 972–974）作为新表项接入同一机制；K803 暂不支持。
 
-### 2.10 NVS 存储目录（2026-11-12 补充）
+### 2.10 NVS 存储目录（2026-11-12 补充；N6 修订）
 
-命名空间与键名保持不变（旧数据可直接读出）。整数键由 `main/modules/storage/StoreCatalog.cpp` 按分组登记，
-`StoreKeys.cpp` 提供按类型的通用读写；功能关闭时该组为空表，不再用 `#if` 阶梯。SN 与白名单仍走冻结的 `nvs_store`（ADR-0003）。
+> **升级提示（N6）**：同一服务的 NVS 配置已合并为单条定长 blob 记录（单次 `writeBlob` 原子提交，不再兼容读取旧键或旧格式；记录长度或校验不符时按无效处理并回到默认值）。**升级前需擦除配置分区（工厂配置除外）**。
+
+`main/modules/storage/StoreCatalog.cpp` 按分组登记控制台展示字段与底层单条记录键，`StoreKeys.cpp` 通过 `StoreGroupReader` 一次读取整条记录并按原有字段行格式化；功能关闭时该组为空表，不再用 `#if` 阶梯。SN 与白名单仍走冻结的 `nvs_store`（ADR-0003）。
 
 | 分组 | 命名空间/键 | 类型 | 内容 | 写入方 |
 |---|---|---|---|---|
-| identity | `rtk/sn` | str ≤16 | 设备 SN | `factory sn` |
+| identity | `fac/sn`（迁移前 `rtk/sn`） | str ≤16 | 设备 SN（工厂分区） | `factory sn` |
 | link | `rtk/alarm_wl` | blob n×6 | 报警器白名单 | 配对 / 手机 0x44 / `factory wl-*`（去抖保存） |
-| gnss.config | `gnss/rate` | u8 | 定位输出频率 Hz | `gnss rate`（G-C 起：`gnss set`、手机 0x0D） |
-| gnss.config | `gnss/gsv` | u8 | 是否输出 GSV | 同上 |
+| gnss.config | `gnss/cfg_v1` | blob 111 B | 合并 `rate`、`gsv`、`out`（v2 + 长度）、`gga_gate`、`gga_min_sats` | `gnss rate`/`gnss out`/`config set`/Web |
+| gnss.config | `gnss/baud` | u32 | 用户波特率覆盖（保留单键，供启动早期读取与切速/探测路径独立读写） | `gnss baud` |
+| gnss.base | `gnss/base_v1` | blob 44 B | 合并 `mode`、`base_type`、`svy_s`、`svy_acc_cm`、`svy_to_s`、`fix_lat`、`fix_lon`、`fix_h_mm`、`rtcm_out`、`msm` 及 `rtcmOverride` | `gnss mode`/`gnss base`/`gnss out rtcm` |
 | gnss.cache | `gnss/family` `gnss/model` | u8 | 上次识别的模块，用于加快下次探测 | 探测成功后 |
-| gnss.cache | `gnss/baud` | u32 | 上次通信波特率 | 同上 |
+| gnss.cache | `gnss/cache_baud` | u32 | 上次通信波特率 | 同上 |
+| net（4G） | `net/apn_v3` | blob 99 B | 合并 APN/用户名/密码/认证方式、`enable`、`configured`（删除 `net/en`、`apn_v2`、`apn_v1` 及 `apn`/`usr`/`pwd` 散键） | `config set`/Web/手机 0x09 |
+| ntrip | `rtk/ntrip_v1` | blob 135 B | NTRIP 完整配置与 `rtcm.source`（删除旧 `rtk/ntrip_cfg` 迁移） | `config set`/Web/手机 0x12 |
 | debug | `dbg/mask` `dbg/report` | u32 / u16 | trace 类别掩码、周期报告间隔 | `debug save` |
-
-G-C 将新增 `gnss/out`（blob，逐报文输出表，手机 0x0D 设置后永久保存）。
 
 ## 3. 冻结接口（实现方不得修改）
 

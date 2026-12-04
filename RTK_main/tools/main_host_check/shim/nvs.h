@@ -34,6 +34,7 @@ esp_err_t nvs_open_from_partition(const char *part_name, const char *name, nvs_o
                                   nvs_handle_t *out_handle);
 void nvs_close(nvs_handle_t handle);
 esp_err_t nvs_commit(nvs_handle_t handle);
+esp_err_t nvs_erase_all(nvs_handle_t handle);
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key);
 
 esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *out_value);
@@ -52,3 +53,6 @@ void nvs_shim_set_write_fail(esp_err_t err);
 void nvs_shim_add_key_fail(const char *key, esp_err_t err, unsigned pass_count);
 /** @brief 清除全部按键注入规则。 */
 void nvs_shim_clear_key_fail(void);
+
+/** @brief 返回主机替身收到的 Blob 写请求次数。 */
+unsigned nvs_shim_blob_writes(void);

@@ -331,10 +331,9 @@ private:
     void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void dispatchSetting(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void publishApn(const ApnConfig &apn) noexcept;
-    [[nodiscard]] fw::Result setNetEnable(bool enable, bool navStandby = false) noexcept;
     void renewEnableToken() noexcept;
-    void pollNetEnable(uint32_t nowMs) noexcept;
-    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch) noexcept;
+    void pollNetEnable() noexcept;
+    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch, bool navStandby = false) noexcept;
     [[nodiscard]] fw::Result applyApnGroup(const fw::Command &cmd) noexcept;
     /**
      * @brief  同步把当前内存白名单写入 NVS（供 S2 命令与去抖共享）
@@ -355,8 +354,6 @@ private:
     }
 
     uint32_t enable_seq_ = 0U;
-    uint32_t enable_retry_ms_ = 0U;
-    bool enable_write_failed_ = false;
     NetConfigView net_view_{}; // net.* 视图的 kLink 本地副本（单写者）
 
     static constexpr uint32_t kRetryInitialMs = 1000;

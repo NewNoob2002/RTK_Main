@@ -95,10 +95,11 @@ gnss out default               # 恢复缺省
 
 - `gnss rate` 保留为 `gnss out` 定位类报文的快捷方式，帮助文本指向 `gnss out`。
 - NVS 与蓝牙协议里的 int8 编码不变（正数 = Hz，负数 = 周期秒数；`GnssService::intervalToPeriodMs`），只改控制台解析和显示。
+- **N6 存储修订**：`gnss.config` 的 `rate`/`gsv`/`out`/`gga_gate`/`gga_min_sats` 合并写入单条 `gnss/cfg_v1`（111 B，单次 `writeBlob` 提交），`gnss/baud` 因与启动早期读取和探测/切速路径耦合而保留独立单键；不再兼容旧散键，**升级前需擦除配置分区（工厂配置除外）**。
 
 ### 2.6 工作模式与基站
 
-- 模式：`rover`（缺省）/ `base` / `smartbase`，〔提议〕`gnss mode <...>` 设置并持久化（`gnss.base` 组）。
+- 模式：`rover`（缺省）/ `base` / `smartbase`，〔提议〕`gnss mode <...>` 设置并持久化（`gnss.base` 组；N6 起与其余基站参数一并写入单条 `gnss/base_v1` 44 B 记录，单次 `writeBlob` 提交，不再兼容旧 10 键，控制台 `config gnss` 仍按字段与枚举名显示；**升级前需擦除配置分区（工厂配置除外）**）。
 - 基站 RTCM 报文集合用户可选：1005/1006/1033、MSM4 或 MSM7（1074/1084/1094/1124 … 或 1077/1087/1097/1127 …）、1230、星历；
   存 `gnss.base`。输出去向（sink 枚举）第一阶段只有蓝牙 SPP。
 - 基站坐标：手工输入或测量（survey-in）。
