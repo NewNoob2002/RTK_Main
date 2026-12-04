@@ -93,7 +93,8 @@ foreach(policy concurrent preempt)
     target_compile_definitions(main_${policy} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096
         CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000)
     target_link_libraries(main_${policy} PRIVATE main_pure main_rtos main_nvs_shim settings)
-    target_link_options(main_${policy} PRIVATE -Wl,--wrap=ulTaskNotifyTake)
+    target_link_options(main_${policy} PRIVATE -Wl,--wrap=ulTaskNotifyTake
+        -Wl,--wrap=pthread_cond_timedwait)
     if(policy STREQUAL "preempt")
         target_compile_definitions(main_${policy} PRIVATE CONFIG_RTK_LINK_POLICY_PHONE_PREEMPT=1)
     endif()
@@ -109,7 +110,7 @@ foreach(policy concurrent preempt)
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
             rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_migration mqtt_persistence rtcm_concurrent_sources
-            early_config_0 early_config_2 early_config_3 early_config_nvs_failure
+            net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
             device_name_unknown device_name_null_hw)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})

@@ -40,6 +40,14 @@
 
 构建和门禁日志位于 `builds/nw1-logs/`。基线、默认版和 trace-off 版首次配置各有相同的 10 条 CMake 告警，涉及 `CMP0225` 和 SDK 组件私有 include 校验。Doxygen 门禁通过本机缓存的 lizard 1.26.1 运行。沙箱内 LeakSanitizer 附加线程返回 `EPERM`，已在沙箱外用同一批产物重跑并通过。
 
+## 复审后补充测试
+
+- `FenceCheck.cpp` 初始化 kLink 任务替身，断言首次 MQTT 投递将通知计数加一，邮箱占用时的拒绝保持计数。原完成回调继续通过 acquire 读取 `done`，用例核对首次完成恰好回调一次。
+- `MainHostCheck.cpp` 和 `CMakeLists.txt` 新增 `net_wake` 场景，在 concurrent 和 preempt 两种策略下运行。先调用未绑定运行态和已绑定但 UART 队列为空指针时的 `wake()`。随后用静态队列运行 `wait(2000U)`，在 POSIX 条件变量等待前、持有队列锁时发出同步信号。唤醒线程经同一把锁入队，等待线程消费唯一的事件后返回，UART 溢出计数为零。此用例覆盖宿主队列的阻塞与消费，ESP32 调度和实际唤醒延迟仍待 HIL。
+- 用普通构建逐个编译并运行六种变异。删除 `postMqtt` 的通知，`fence_check` 在通知计数断言失败。删除 `serveMqtt` 的回调或将其移到 `done.store` 前，`fence_check` 分别在回调次数和 `done` 断言失败。删除 `NetModule::wake()` 的入队调用、移除 `rt_` 空保护、把哨兵替换为 `UART_FIFO_OVF`，两种策略的 `net_wake` 分别因队列未消费、空指针崩溃、溢出计数递增而失败。逐项恢复源码后重建并通过全量回归。
+- `cmake --build` 和 `ctest --output-on-failure` 均通过。普通和 ASan/UBSan 各 370/370，其中 `tools/main_host_check` 各 244/244，其余套件含 GNSS 全驱动变体各 126/126。ASan/UBSan 沿用 `AGENTS.md` 的编译选项。沙箱内定向运行遇到 LeakSanitizer 附加限制，沙箱外全量运行保留泄漏检查，并设置 `UBSAN_OPTIONS=halt_on_error=1`。
+- `clang-format --style=file --dry-run --Werror`（两个改动的 C++ 文件）、`sha256sum -c docs/frozen.sha256`（168/168）及 `git diff --check` 均通过。
+
 ## 待 HIL（NOT_RUN）
 
 1. 在同一台支持 4G 的设备上，用同一个 broker、SIM、配置、客户端和围栏数据，分别运行 `363b229` 与 NW1 默认版。蓝牙和 Wi-Fi/4G 启动模式各做一组 A/B，等 MQTT 上线稳定后再采样。

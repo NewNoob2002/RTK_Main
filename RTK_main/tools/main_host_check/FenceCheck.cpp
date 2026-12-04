@@ -948,8 +948,15 @@ void mqttModuleCheck()
     edit.epoch = 1796173200000ULL;
     edit.receivedMs = s_now;
     edit.timePresent = true;
+    assert(pthread_mutex_init(&s_task.lock, nullptr) == 0);
+    assert(pthread_cond_init(&s_task.cond, nullptr) == 0);
+    s_task.notif = 0U;
+    s_task.started = true;
     s_mqtt_wake_request = &edit;
     assert(port.post(port.ctx, edit) && !edit.done.load());
+    assert(s_task.notif == 1U);
+    Exchange busy;
+    assert(!port.post(port.ctx, busy) && s_task.notif == 1U);
     assert(s_mqtt_wakes == 0U);
     sample(131000U, 2000000000, true);
     assert(edit.done.load() && edit.reply.code == 0U && s_mqtt_wakes == 1U);
@@ -1006,6 +1013,9 @@ void mqttModuleCheck()
     module.poll(s_now);
     port.snapshot(port.ctx, state, stamp, &event);
     assert(stamp.source == TimeSource::kGnss);
+    s_task.started = false;
+    assert(pthread_cond_destroy(&s_task.cond) == 0);
+    assert(pthread_mutex_destroy(&s_task.lock) == 0);
 }
 
 /** @brief 用几组定点多边形检查边界、凹凸、自交和 180 度经线。 */
