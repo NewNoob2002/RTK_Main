@@ -23,7 +23,7 @@
 | 事务与缓存 | 设备只有一个暂存事务，60 s 无进展释放，设备侧断线/重启丢暂存；终态缓存 8 条、重启清空，大载荷 `fence.get` 至少保证 `max_inflight` 条精确重放。 | 平台重连/重启后必须先对账再开新 `txn`，不得续用旧事务。 |
 | 时间 | 事件时间源优先级 GNSS > 服务器 > 浏览器；室内冷启动 UTC 已屏蔽（年份 <2024 或 ≥2080 视为无效）；v1 **不启用基于 `ts` 的防重放窗口**。 | 事件可能无 `ts`，用接收时间记录；防重放靠 TLS、Clean Session、`if_*` 前提与事务，不要依赖 `ts`。 |
 | 下行包长 | EC600U 原文收包（`dataformat=2,0,0`）实测 1,500 B 可达，仅验证 P2/F4 组合。 | 其他模组/旧固件以其 caps 为准；旧 HEX 模式 >471 B 会静默截断。 |
-| 传输与证书 | TLS 在 EC600U 模组内运行，仅 **TLS 1.2**；CA 由编译期 `CONFIG_RTK_MQTT_CA_PEM` 写入固件并上传模块 UFS，运行期**无法**更新 CA；设备身份为 username=ClientID=SN + 口令（设备侧 `mqtt.pass`）；当前设备只验证服务器，**未配置客户端证书**；IP 直连证书须同时含 `DNS:<IP>` 与 `IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`。 | 换 broker/CA 需重编固件或等待运行期 CA 更新特性（见 §4.3）；证书必须满足 SAN 要求，否则设备 `mqtt status` 显示 `last_step=open`、`last_error=open:5`。 |
+| 传输与证书 | TLS 在 EC600U 模组内运行，仅 **TLS 1.2**；CA 由编译期 `CONFIG_RTK_MQTT_CA_PEM` 写入固件并上传模块 UFS，运行期**无法**更新 CA；N3d 起设备可配置 Client ID 和 Username（各 ≤15 B，空值各自回落 SN）以及口令；当前设备只验证服务器，**未配置客户端证书**；IP 直连证书须同时含 `DNS:<IP>` 与 `IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`。 | 换 broker/CA 需重编固件或等待运行期 CA 更新特性（见 §4.3）；证书必须满足 SAN 要求，否则设备 `mqtt status` 显示 `last_step=open`、`last_error=open:5`。平台保证 Client ID 唯一且一账号绑定一台设备 SN。 |
 | 兼容通道 | 旧 `v1/devices/me/telemetry`、`v1/devices/<SN>` 仅 `warning` 下行与遥测，无信封。`client_id` 是自报 SN，不可用于鉴权。 | 迁移完成前保留 ACL，之后撤销。 |
 | 设备本地网页 | 设备 Wi-Fi 模式本地网页走 WS，不经 MQTT；其修改以 `src="web"` 触发 `fence.changed`。 | 平台把它当作另一个写入方，靠对账与 `code=9` 处理。 |
 
@@ -87,12 +87,12 @@
 
 ### 4.3 设备侧预留点（需固件配合，现状与方向）
 
-- 现状：`mqtt.tls`（默认开启）、`mqtt.host/port(8883)/pass`；CA 由 `CONFIG_RTK_MQTT_CA_PEM` 编译期嵌入，运行时按内容哈希上传模块 UFS 复用；只验证服务器。
+- 现状：`mqtt.tls`（默认开启）、`mqtt.host/port(8883)/pass`，N3d 增加 `mqtt.client_id` 和 `mqtt.user`；CA 由 `CONFIG_RTK_MQTT_CA_PEM` 编译期嵌入，运行时按内容哈希上传模块 UFS 复用；只验证服务器。
 - 预留方向（按固件路线图排期，**非本次交付**）：① 运行期上传/更新 CA（网页优先，其后蓝牙/MQTT）；② 客户端证书；③ 失败原因上报到平台/App（控制台诊断已在固件 V3.1.0 `224f94d` 落地，见下）；④ NTRIP over TLS。
 - 联调排错速查（固件 V3.1.0 起，控制台 `mqtt status`）：
   - `last_step` 为失败所在步骤（`open`/`conn`/`sub`/`pub` 等），`last_error` 带来源前缀；`fails` 为连续失败次数（封顶 6），`backoff_ms` 为距下次重试的剩余时间。
   - `open:5`：TCP/TLS 建链失败，常见于 CA 不匹配、SAN 缺失、证书过期或端口不通（HIL 用错误 CA 实测 `+QMTOPEN: 2,5`）。EC600U 不提供握手失败细节，`tls_error` 固定 `n/a`。
-  - `conn:5`：broker 拒绝认证，检查 `mqtt.pass` 与 broker 账号（HIL 用错误口令实测 `+QMTCONN: 2,0,5`）。
+  - `conn:5`：broker 拒绝认证，检查 `mqtt.pass`、配置用户名（空值时使用 SN）和 broker 上的账号状态（HIL 用错误口令实测 `+QMTCONN: 2,0,5`）。
   - 平台日志出现 `self-signed certificate in certificate chain` 表示**平台自己的 CA 未配置**（本轮 VPS 就是这样掉线的，修复为挂载 CA）。
 
 ## 5. 验收清单（同事上线前自检）

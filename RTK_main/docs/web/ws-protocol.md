@@ -95,6 +95,13 @@
 
 N3a 修订（Architect 已签字 2026-12-01，N3a HIL 通过）：蜂窝 `caps` 与 `config` 新增 `mqtt.enable`（默认 false）、`mqtt.host`（最多 63 字节）、`mqtt.port`（1–65535，默认 8883）、`mqtt.tls`（默认 true）、`mqtt.pass`（最多 63 字节，仅返回 `{"set":true|false}`）和 `mqtt.interval`（1–3600 s，默认 5）。页面在网络设置中提示关闭 TLS 仅用于 1883 明文联调。沿用协议版本 1 和现有 set/ack/config 帧。
 
+N3d 增加下列键。两项允许 0x21–0x7E 的可打印 ASCII，排除 `"`、`\`、`;` 和 `,`。写入本机 SN 后，`config` 返回归一化的空字符串。连接身份修改成功后触发重连，业务主题仍使用 SN。
+
+| 键 | `caps` 取值域 | `config` 默认值 | 用途 |
+| --- | --- | --- | --- |
+| `mqtt.client_id` | `{"maxLen":15}` | `""` | CONNECT Client ID，留空使用设备 SN |
+| `mqtt.user` | `{"maxLen":15}` | `""` | CONNECT Username，留空使用设备 SN |
+
 `set net.enable=1` 成功应答表示设备已受理运行时拨号。StorageModule 在当前请求的 PDP 就绪后才写入启用值。`set net.enable=0` 保存关闭并发起关槽、去激活和断电。APN 参数保存后按现有 1 秒合并窗口在线重拨。
 
 `status.cellular` 为当前链路状态，含 `phase`、`sim`、`csq`、`ip`、`ntrip` 和 `enable_pending`。CSQ 为 0–31，99 表示未知。无 IPv4 时 `ip` 为 `"--"`。`enable_pending` 表示启用请求仍待落盘。非蜂窝板省略该组。
