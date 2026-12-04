@@ -4748,7 +4748,7 @@ void ntripTableReopen()
     context.data.netConfig.write({.enable = true, .available = true});
     cellular::NtripConfig cfg{.enable = true};
     std::memcpy(cfg.host.data(), "caster.example", 14U);
-    std::memcpy(cfg.mount.data(), "Office", 6U);
+    std::memcpy(cfg.mount.data(), "ABCDEFGHIJKLMNOP", 16U);
     context.data.ntripConfig.write(cfg);
 
     NetModule::Runtime rt{};
@@ -4802,7 +4802,7 @@ void ntripTableReopen()
                 } else if (at.starts_with("AT+QISEND=")) {
                     m.sendOnTable = at.starts_with("AT+QISEND=1,");
                     m.reply = "\r\n> ";
-                } else if (at.starts_with("GET /Office ") && !m.sendOnTable) {
+                } else if (at.starts_with("GET /ABCDEFGHIJKLMNOP ") && !m.sendOnTable) {
                     ++m.streamRequests;
                     m.reply = "\r\nSEND OK\r\n";
                     m.urc = "\r\n+QIURC: \"recv\",0\r\n";
@@ -4816,10 +4816,11 @@ void ntripTableReopen()
                                   ? "\r\n+QIRD: 27\r\nHTTP/1.0 401 Unauthorized\r\n\r\nOK\r\n"
                                   : "\r\n+QIRD: 14\r\nICY 200 OK\r\n\r\n\r\nOK\r\n";
                 } else if (at.starts_with("AT+QIRD=1,")) {
-                    m.reply = std::exchange(m.tableReadable, false)
-                                  ? "\r\n+QIRD: 50\r\nSOURCETABLE 200 OK\r\nSTR;Office;x\r\n"
-                                    "ENDSOURCETABLE\r\n\r\nOK\r\n"
-                                  : "\r\n+QIRD: 0\r\n\r\nOK\r\n";
+                    m.reply =
+                        std::exchange(m.tableReadable, false)
+                            ? "\r\n+QIRD: 85\r\nSOURCETABLE 200 OK\r\nSTR;ABCDEFGHIJKLMNOPQ;x\r\n"
+                              "STR;ABCDEFGHIJKLMNOP;x\r\nENDSOURCETABLE\r\n\r\nOK\r\n"
+                            : "\r\n+QIRD: 0\r\n\r\nOK\r\n";
                 }
                 return true;
             },
@@ -4853,11 +4854,19 @@ void ntripTableReopen()
     CHECK(until(2000U, [&] { return rt.fsm.connOpen(1U); }));
     CHECK(!streaming() && !rt.fsm.connOpen(0U));
     CHECK(until(2000U, [&] { return !context.net.tablePending(ticket); }));
-    const auto result = context.data.ntripMounts.read();
-    CHECK(result.ticket == ticket && result.error == cellular::NtripError::kNone);
-    CHECK(result.mounts.count == 1U &&
-          std::string_view{result.mounts.names[0U].data()} == "Office");
+    cellular::NtripMounts result{};
+    const auto copy = [](void *out, const cellular::NtripMounts &mounts) noexcept {
+        *static_cast<cellular::NtripMounts *>(out) = mounts;
+    };
+    const auto lock = rtos::spinLockOps(context.data.mux);
+    CHECK(context.net.readTable(ticket, lock, &result, copy) == cellular::NtripError::kNone);
+    CHECK(result.count == 1U && (std::string_view{result.names[0U].data(),
+                                                  result.names[0U].size()} == "ABCDEFGHIJKLMNOP"));
+    CHECK(context.net.readTable(ticket + 2U, lock, &result, copy) == cellular::NtripError::kLink);
+    CHECK(context.data.ntripStatus.read().tableMounts == 2U);
+    CHECK(context.data.ntripStatus.read().tableSkippedLong == 1U);
     CHECK(until(2000U, streaming));
+    CHECK(context.data.ntripStatus.read().tableSkippedLong == 1U);
     CHECK(modem.lateTableClose && modem.streamOpens == 2U && modem.streamRequests == 2U);
     CHECK(modem.tableOpens == 1U && modem.tableRequests == 1U && modem.closes == 2U);
     CHECK(rt.fsm.connOpen(0U) && !rt.fsm.connOpen(1U));

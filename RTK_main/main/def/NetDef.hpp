@@ -99,19 +99,14 @@ struct MqttPatch {
     uint16_t mask = 0U;
 };
 
-/** kNet 发布的源表结果，序号对应一次共享请求。 */
-struct NtripTableResult {
-    cellular::NtripMounts mounts{};
-    cellular::NtripError error = cellular::NtripError::kNone;
-    uint32_t ticket = 0U;
-};
-
 /** kNet 单写的只读状态，不携带凭据。 */
 struct NtripStatus {
     uint32_t bytes = 0U;
     uint32_t blocks = 0U;
     uint32_t lastDataMs = 0U;
     uint32_t lastGgaMs = 0U;
+    uint32_t tableMounts = 0U;      // 最近一次成功拉表的总条数
+    uint32_t tableSkippedLong = 0U; // 其中因名称过长跳过的条数
     cellular::NtripState state = cellular::NtripState::kIdle;
     cellular::NtripError error = cellular::NtripError::kNone;
     bool valid = false;

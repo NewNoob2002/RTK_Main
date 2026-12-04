@@ -20,6 +20,7 @@
 #include "cli/Console.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Command.hpp"
+#include "fw/Lock.hpp"
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
 #include "modules/net/MqttClient.hpp"
@@ -93,6 +94,9 @@ public:
         bool shutdownFsmStarted = false;
         std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
         std::atomic<uint32_t> tableSeq{0U}; // 奇数为在途请求，偶数为已结束。
+        // data.mux 保护完成序号和结果。下一轮解析前先清序号，读者才可在锁内取唯一缓存。
+        uint32_t tableResultTicket = 0U;
+        cellular::NtripError tableResultError = cellular::NtripError::kNone;
         uint32_t tableSinceMs = 0U;
         uint32_t ntripConfigSince = 0U;
         uint32_t configRev = 0U;
@@ -301,6 +305,33 @@ public:
     {
         return ticket != 0U && rt_ != nullptr &&
                rt_->tableSeq.load(std::memory_order_acquire) == ticket;
+    }
+
+    using TableCopy = void (*)(void *, const cellular::NtripMounts &) noexcept;
+
+    /**
+     * @brief 按完成序号访问一次共享源表。
+     * @param ticket: 请求序号。
+     * @param lock: 与 DataCenter 相同的自旋锁操作。
+     * @param ctx: 传给 copy 的上下文。
+     * @param copy: 成功时在锁内复制源表，不得阻塞或保留引用。
+     * @retval 请求结果，序号失效时返回 kLink。
+     * @note 可跨任务调用，非 ISR。
+     */
+    [[nodiscard]] cellular::NtripError readTable(uint32_t ticket, const fw::LockOps &lock,
+                                                 void *ctx, TableCopy copy) noexcept
+    {
+        if (rt_ == nullptr || ticket == 0U) {
+            return cellular::NtripError::kLink;
+        }
+        const fw::LockGuard guard(lock);
+        if (rt_->tableResultTicket != ticket) {
+            return cellular::NtripError::kLink;
+        }
+        if (rt_->tableResultError == cellular::NtripError::kNone) {
+            copy(ctx, rt_->ntrip.mountCache());
+        }
+        return rt_->tableResultError;
     }
 
 private:

@@ -30,6 +30,7 @@
 #include "modules/net/NetLog.hpp"
 #include "modules/power/PowerModule.hpp"
 #include "rtos/EspStatus.hpp"
+#include "rtos/SpinLock.hpp"
 
 #if defined(ESP_PLATFORM)
 // 链接器符号指向 CMake 已确认长度的只读 PEM，元素布局与 Flash 中的字节一致。
@@ -992,16 +993,23 @@ bool NetModule::updateNtripConfig(uint32_t nowMs, uint32_t revision) noexcept
 void NetModule::finishTable(uint32_t ticket, cellular::NtripError error) noexcept
 {
     auto &rt = *rt_;
-    NtripTableResult result{.error = error, .ticket = ticket};
+    {
+        const auto lock = rtos::spinLockOps(context_->data.mux);
+        const fw::LockGuard guard(lock);
+        rt.tableResultError = error;
+        rt.tableResultTicket = ticket;
+    }
     if (error == cellular::NtripError::kNone) {
-        result.mounts = rt.ntrip.mountCache();
-        FW_LOGI(fw::TraceCat::kSys, "ntrip: table done mounts=%u",
-                static_cast<unsigned>(rt.ntrip.tableMountCount()));
+        auto status = context_->data.ntripStatus.read();
+        status.tableMounts = rt.ntrip.tableMountCount();
+        status.tableSkippedLong = rt.ntrip.tableSkippedLong();
+        context_->data.ntripStatus.write(status);
+        FW_LOGI(fw::TraceCat::kSys, "ntrip: table done mounts=%" PRIu32 " skipped_long=%" PRIu32,
+                status.tableMounts, status.tableSkippedLong);
     } else {
         FW_LOGW(fw::TraceCat::kSys, "ntrip: table failed error=%s",
                 cellular::ntripErrorName(error));
     }
-    context_->data.ntripMounts.write(result);
     stopNtrip();
     rt.tableActive = false;
     rt.tableSeq.store(ticket + 1U, std::memory_order_release);
@@ -1013,6 +1021,11 @@ void NetModule::pollTable(uint32_t nowMs, bool available, bool configChanged) no
     auto &rt = *rt_;
     const uint32_t ticket = rt.tableSeq.load(std::memory_order_acquire);
     if ((ticket & 1U) != 0U && !rt.tableActive) {
+        {
+            const auto lock = rtos::spinLockOps(context_->data.mux);
+            const fw::LockGuard guard(lock);
+            rt.tableResultTicket = 0U;
+        }
         // 沿用拉表期间暂停串流的约定，源表使用独立槽位隔离迟到 URC。
         stopNtrip();
         rt.tableActive = true;
@@ -1184,6 +1197,8 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .blocks = rt.ntrip.streamBlocks(),
                             .lastDataMs = rt.lastRtcm,
                             .lastGgaMs = rt.lastGga,
+                            .tableMounts = prior.tableMounts,
+                            .tableSkippedLong = prior.tableSkippedLong,
                             .state = rt.ntrip.state(),
                             .error = rt.ntrip.error(),
                             .valid = true,
