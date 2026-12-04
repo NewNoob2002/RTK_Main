@@ -75,6 +75,8 @@ CELLULAR_CAPS = {
     "rtcm.source": ["auto", "phone", "ntrip"],
     "mqtt.enable": [0, 1],
     "mqtt.host": {"maxLen": 63},
+    "mqtt.client_id": {"maxLen": 15},
+    "mqtt.user": {"maxLen": 15},
     "mqtt.port": {"min": 1, "max": 65535},
     "mqtt.tls": [0, 1],
     "mqtt.pass": {"maxLen": 63},
@@ -314,6 +316,7 @@ class MockState:
                 "ntrip.gga_interval": 5, "rtcm.source": "auto",
                 "mqtt.enable": mqtt_on,
                 "mqtt.host": "broker.example.test" if mqtt_on else "",
+                "mqtt.client_id": "", "mqtt.user": "",
                 "mqtt.port": 8883, "mqtt.tls": True,
                 "mqtt.pass": {"value": "", "set": mqtt_on},
                 "mqtt.interval": 5,
@@ -1844,6 +1847,11 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             if key in ("net.apn", "net.user", "net.pass") and ('"' in val or "\\" in val):
                 return False
             value = {"value": "", "set": bool(val)} if key.endswith(".pass") else val
+            if key in ("mqtt.client_id", "mqtt.user"):
+                if any(ch in val for ch in ('"', "\\", ";", ",")):
+                    return False
+                if val == self.state.config["factory.sn"]:
+                    value = ""
         else:
             if not re.fullmatch(r"0|[1-9][0-9]*", val) or not domain["min"] <= int(val) <= domain["max"]:
                 return False
@@ -2319,6 +2327,17 @@ def check_scenario(
             expect_ack(1)
             assert client.recv_until("config")["mqtt.enable"] is False
             assert client.recv_until("status")["mqtt"]["state"] == "off"
+            for rid, key in enumerate(("mqtt.client_id", "mqtt.user"), start=2):
+                assert cellular_frame["caps"][key] == {"maxLen": 15}
+                set_key(rid, key, "metro-unit-0001")
+                expect_ack(rid)
+                cfg = client.recv_until("config")
+                assert cfg[key] == "metro-unit-0001"
+                set_key(rid + 2, key, "bad,name")
+                expect_ack(rid + 2, "bad_value")
+                set_key(rid + 4, key, cfg["factory.sn"])
+                expect_ack(rid + 4)
+                assert client.recv_until("config")[key] == ""
         elif scenario == "mqtt-warn":
             assert status["mqtt"]["state"] == "online" and status["mqtt"]["warn"] == 1
         elif scenario == "mqtt-backoff":

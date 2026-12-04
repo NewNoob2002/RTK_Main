@@ -492,6 +492,7 @@ it("renders MQTT status badge, error code, publish/rx counters and server alarm 
             ...CELL_CAPS,
             "mqtt.enable": [0, 1], "mqtt.host": { maxLen: 63 }, "mqtt.port": { min: 1, max: 65535 },
             "mqtt.tls": [0, 1], "mqtt.pass": { maxLen: 63 }, "mqtt.interval": { min: 1, max: 3600 },
+            "mqtt.client_id": { maxLen: 15 }, "mqtt.user": { maxLen: 15 },
         },
     });
     emit({ t: "status", mqtt: { state: "online", err: 0, pub_ok: 12, pub_fail: 1, rx: 4, warn: 1 } });
@@ -501,6 +502,9 @@ it("renders MQTT status badge, error code, publish/rx counters and server alarm 
     document.body.appendChild(enPage.el);
     const mqttCard = enPage.el.querySelector<HTMLElement>('[data-card="n-mq"]')!;
     expect(mqttCard.hidden).toBe(false);
+    expect(mqttCard.textContent).toContain("Client ID");
+    expect(mqttCard.textContent).toContain("Username");
+    expect(mqttCard.textContent).toContain("Leave blank to use the device SN");
     const headerBadge = mqttCard.querySelector<HTMLElement>(".card-header .badge")!;
     expect(headerBadge.textContent).toBe("Online");
     expect(headerBadge.dataset.tone).toBe("primary");
@@ -524,6 +528,7 @@ it("renders MQTT status badge, error code, publish/rx counters and server alarm 
     const zhCard = zhPage.el.querySelector<HTMLElement>('[data-card="n-mq"]')!;
     expect(zhCard.textContent).toContain("退避重试");
     expect(zhCard.textContent).toContain("最后错误码");
+    expect(zhCard.textContent).toContain("留空则使用设备 SN");
     expect(zhCard.textContent).toContain("发布成功 / 失败");
     expect(zhCard.textContent).toContain("收到消息");
     expect(zhCard.textContent).toContain("服务器报警");

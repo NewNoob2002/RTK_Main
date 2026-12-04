@@ -19,8 +19,8 @@
 | --- | --- | --- |
 | 0 | Thingsboard_enable | `mqtt.enable`（0/1，其他值拒绝） |
 | 1 | Thingsboard_status | 仅查询：MQTT 运行态（0 未连接 / 1 已连接；设置时忽略） |
-| 2–17 | Client_ID | 查询回 SN；设置时忽略（APP-06） |
-| 18–33 | Username | 查询回 SN；设置时忽略（APP-06） |
+| 2–17 | Client_ID | N3c 首版查询回 SN；N3d 起按 [身份字段规则](N3d-mqtt-identity.md#3-改动) 读写 |
+| 18–33 | Username | N3c 首版查询回 SN；N3d 起按 [身份字段规则](N3d-mqtt-identity.md#3-改动) 读写 |
 | 34–49 | Pwd（16 B） | `mqtt.pass`（≤15 B）；全 0 表示不修改；查询回全 0（密码不回读） |
 | 50–81 | Thingsboard_ip（32 B） | `mqtt.host`（≤31 B）；全 0 表示不修改 |
 | 82–85 | Thingsboard_port（Long int） | `mqtt.port`（1–65535），按协议文档定义解析；联调有问题再抓包确认 |

@@ -71,6 +71,8 @@ export function networkPage(ctx: PageContext): ShellPage {
         ["mqtt.tls", "TLS 1.2", "switch"],
         ["mqtt.host", t(lang, "mqttHost"), "text"],
         ["mqtt.port", t(lang, "ntripP"), "number"],
+        ["mqtt.client_id", "Client ID", "text", { hint: t(lang, "mqttSnFallback") }],
+        ["mqtt.user", t(lang, "mqttUser"), "text", { hint: t(lang, "mqttSnFallback") }],
         ["mqtt.pass", t(lang, "netPwd"), "password"],
         ["mqtt.interval", t(lang, "mqttEvery"), "number"],
     ], { enableLastKey: "mqtt.enable" });

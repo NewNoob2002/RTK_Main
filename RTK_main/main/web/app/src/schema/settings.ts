@@ -25,6 +25,7 @@ const ASCII = /^[!-~]*$/;
 const MODEM_TEXT = /^(?!.*["\\])[!-~]*$/;
 const NTRIP_HOST = /^[0-9A-Za-z.-]*$/;
 const NTRIP_USER = /^(?!.*:)[!-~]*$/;
+const MQTT_IDENTITY = /^(?!.*["\\;,])[!-~]*$/;
 const BOOL = { kind: "boolean" } as const;
 const OUTPUT: Setting = {
     page: "output", cap: "catalog", clearBy: "catalog", unit: "ms",
@@ -78,6 +79,8 @@ export const SETTINGS = {
     "mqtt.host": config("mqtt.host", "network", text(63, NTRIP_HOST)),
     "mqtt.port": config("mqtt.port", "network", integer(1, 65535)),
     "mqtt.tls": config("mqtt.tls", "network", BOOL),
+    "mqtt.client_id": config("mqtt.client_id", "network", text(15, MQTT_IDENTITY)),
+    "mqtt.user": config("mqtt.user", "network", text(15, MQTT_IDENTITY)),
     "mqtt.pass": confirmedBy(config("mqtt.pass", "network", text(63, /^(?!.*["\\;])[!-~]*$/)), "ack"),
     "mqtt.interval": config("mqtt.interval", "network", integer(1, 3600), "s"),
     "ntrip.enable": config("ntrip.enable", "ntrip", BOOL),

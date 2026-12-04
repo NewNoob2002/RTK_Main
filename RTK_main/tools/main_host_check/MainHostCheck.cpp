@@ -4316,7 +4316,7 @@ void phoneNtripQueryWriteback()
     CHECK(saved == cfg);
 }
 
-/** @brief 经 Nav 路由和 Storage 执行器验证 MQTT 线格式、兼容加载与组写结果。 */
+/** @brief 经 Nav 路由和 Storage 执行器验证 MQTT 线格式、持久化与组写结果。 */
 void phoneMqttConfig()
 {
     using namespace app;
@@ -4328,22 +4328,22 @@ void phoneMqttConfig()
     constexpr fw::StoreKey kMqttKey{.ns = "rtk",
                                     .key = "mqtt_v1",
                                     .type = fw::StoreType::kBlob,
-                                    .maxSize = 134U,
+                                    .maxSize = 166U,
                                     .help = "MQTT"};
     constexpr fw::StoreKey kObsoleteKey{.ns = "rtk",
                                         .key = "tb_cfg",
                                         .type = fw::StoreType::kBlob,
                                         .maxSize = 86U,
                                         .help = "Legacy"};
-    std::array<uint8_t, 134U> legacyMqtt{};
-    std::memcpy(legacyMqtt.data(), "old-broker.example", 18U);
-    legacyMqtt[128U] = 0xB3U;
-    legacyMqtt[129U] = 0x22U; // 8883，小端。
-    legacyMqtt[130U] = 60U;
-    legacyMqtt[132U] = 1U; // 老记录的 TLS 字节没有 CA 标志。
+    std::array<uint8_t, 166U> seededMqtt{};
+    std::memcpy(seededMqtt.data(), "old-broker.example", 18U);
+    seededMqtt[128U] = 0xB3U;
+    seededMqtt[129U] = 0x22U; // 8883，小端。
+    seededMqtt[130U] = 60U;
+    seededMqtt[132U] = 1U; // 启用 TLS，使用默认 CA。
     std::array<uint8_t, 86U> obsolete{};
     obsolete[0U] = 1U;
-    CHECK(store::writeBlob(kMqttKey, legacyMqtt) == ESP_OK);
+    CHECK(store::writeBlob(kMqttKey, seededMqtt) == ESP_OK);
     CHECK(store::writeBlob(kObsoleteKey, obsolete) == ESP_OK);
     CHECK(fw::isOk(context.storage.init()));
     auto cfg = context.data.mqttConfig.read();
@@ -4371,8 +4371,10 @@ void phoneMqttConfig()
     constexpr std::array<uint8_t, 2U> kFail{2U, 2U};
     constexpr std::array<uint8_t, 1U> kExt{1U};
     constexpr std::array<uint8_t, 1U> kUnknownExt{2U};
+    constexpr std::array<uint8_t, NVS_STORE_SN_MAX> kSn{'N', 'A', 'V', '1', '2', '3', '4', '5',
+                                                        '6', '7', '8', '9', '0', '1', '2', '3'};
     std::array<char, NVS_STORE_SN_MAX + 1U> sn{};
-    std::memcpy(sn.data(), "NAV123", 6U);
+    std::memcpy(sn.data(), kSn.data(), kSn.size());
     context.data.settingsSn.write(sn);
     context.data.mqttStatus.write({.state = mqtt::State::kConnecting});
 
@@ -4418,18 +4420,24 @@ void phoneMqttConfig()
     const auto initial = query({}, 86U);
     CHECK(initial[0U] == 0U && initial[1U] == 0U && initial[82U] == 0xB3U &&
           initial[83U] == 0x22U && initial[84U] == 0U && initial[85U] == 0U);
+    CHECK(std::ranges::equal(initial.subspan(2U, 16U), kSn) &&
+          std::ranges::equal(initial.subspan(18U, 16U), kSn));
     CHECK(query(kUnknownExt, 86U)[1U] == 0U);
 
     constexpr std::string_view kHost = "12345678901234567890123.example"; // 31 B
+    constexpr std::string_view kInitialPass = "old-password";
     constexpr std::string_view kPass = "syntheticpass15";
     constexpr std::string_view kLongHost = "123456789012345678901234.example"; // 32 B
+    constexpr char kClientId[] = "metro-unit-0001";                            // 15 B
+    constexpr char kUser[] = "subway1";
     const std::array fields{settings::FieldWrite{settings::KeyId::kMqttHost, kLongHost}};
     settings::Ticket ticket{};
     std::array<uint8_t, 88U> update{};
     update[0U] = 1U;
     update[1U] = 0xFFU;
-    std::fill_n(update.begin() + 2, 32U, 'X');
-    std::memcpy(update.data() + 34U, kPass.data(), kPass.size());
+    std::memcpy(update.data() + 2U, kClientId, sizeof(kClientId));
+    std::memcpy(update.data() + 18U, kUser, sizeof(kUser));
+    std::memcpy(update.data() + 34U, kInitialPass.data(), kInitialPass.size());
     std::memcpy(update.data() + 50U, kHost.data(), kHost.size());
     update[82U] = update[83U] = 0xFFU; // 65535，小端。
     update[86U] = 1U;
@@ -4453,22 +4461,53 @@ void phoneMqttConfig()
 
     cfg = context.data.mqttConfig.read();
     CHECK(cfg.enable && cfg.tls && cfg.port == 65535U && cfg.interval == 60U);
-    CHECK(std::string_view{cfg.host.data()} == kHost && std::string_view{cfg.pass.data()} == kPass);
+    CHECK(std::string_view{cfg.host.data()} == kHost &&
+          std::string_view{cfg.pass.data()} == kInitialPass);
+    CHECK(std::string_view{cfg.clientId.data()} == kClientId &&
+          std::string_view{cfg.user.data()} == kUser);
+
+    auto passwordOnly = update;
+    std::fill(passwordOnly.begin() + 2, passwordOnly.begin() + 82, 0U);
+    std::memcpy(passwordOnly.data() + 34U, kPass.data(), kPass.size());
+    set(passwordOnly, true, true); // 两个身份字段全零，仅更新密码。
+    const auto withNewPassword = context.data.mqttConfig.read();
+    CHECK(std::string_view{withNewPassword.pass.data()} == kPass &&
+          withNewPassword.clientId == cfg.clientId && withNewPassword.user == cfg.user);
+    for (const size_t offset : {2U, 18U}) {
+        auto invalid = update;
+        invalid[0U] = 0U;
+        std::copy(kSn.begin(), kSn.end(), invalid.begin() + offset);
+        invalid[offset + kSn.size() - 1U] = 'X'; // 满长且与本机 SN 相差一个字节。
+        set(invalid, false, false);
+    }
+    auto invalidIdentity = update;
+    invalidIdentity[0U] = 0U;
+    invalidIdentity[18U] = ',';
+    set(invalidIdentity, false, false);
+    CHECK(context.data.mqttConfig.read() == withNewPassword);
 
     context.data.mqttStatus.write({.state = mqtt::State::kOnline});
     const auto extended = query(kExt, 89U);
     const auto allZero = [](auto bytes) {
         return std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0U; });
     };
-    constexpr std::array<uint8_t, 16U> kSn{'N', 'A', 'V', '1', '2', '3'};
     CHECK(extended[0U] == 1U && extended[1U] == 1U);
-    CHECK(std::ranges::equal(extended.subspan(2U, 16U), kSn) &&
-          std::ranges::equal(extended.subspan(18U, 16U), kSn));
+    CHECK(std::ranges::equal(extended.subspan(2U, 32U), std::span{update}.subspan(2U, 32U)));
     CHECK(allZero(extended.subspan(34U, 16U)) && extended[81U] == 0U);
     CHECK(extended[86U] == 1U && extended[87U] == 0U && extended[88U] == 0U);
     std::array<uint8_t, 89U> writeback{};
     std::copy(extended.begin(), extended.end(), writeback.begin());
+    std::copy(kSn.begin(), kSn.end(), writeback.begin() + 2);
+    std::copy(kSn.begin(), kSn.end(), writeback.begin() + 18);
     set(writeback, true, true);
+    const auto cleared = context.data.mqttConfig.read();
+    CHECK(cleared.clientId == mqtt::Identity{} && cleared.user == mqtt::Identity{});
+    const auto fallback = query(kExt, 89U);
+    CHECK(std::ranges::equal(fallback.subspan(2U, 16U), kSn) &&
+          std::ranges::equal(fallback.subspan(18U, 16U), kSn));
+    std::copy(fallback.begin(), fallback.end(), writeback.begin());
+    set(writeback, true, true); // 直接回写查询所得的 16 B SN。
+    CHECK(context.data.mqttConfig.read() == cleared);
     writeback[88U] = 0xFFU;
     set(writeback, true, true);
     writeback[87U] = writeback[88U] = 1U;
@@ -4495,7 +4534,7 @@ void phoneMqttConfig()
     invalid = update;
     invalid[34U] = ';';
     set(invalid, false, false);
-    for (const size_t offset : {34U, 50U}) {
+    for (const size_t offset : {2U, 18U, 34U, 50U}) {
         invalid = update;
         invalid[offset] = 0U; // 字段剩余部分非零，不是保留现值的全零编码。
         set(invalid, false, false);
@@ -4503,7 +4542,7 @@ void phoneMqttConfig()
     invalid = update;
     invalid[81U] = 'a';
     set(invalid, false, false);
-    invalid = update;
+    invalid = passwordOnly;
     invalid[49U] = 'b';
     set(invalid, false, false);
     invalid = update;
@@ -4545,14 +4584,17 @@ void phoneMqttConfig()
     const auto masked = query({}, 86U);
     CHECK(allZero(masked.subspan(34U, 48U)));
     std::copy(masked.begin(), masked.end(), update.begin());
+    update[82U] = 0xFEU; // 旧 App 修改端口，同时保留已有 CA 选择。
     set(std::span{update}.first(86U), true, true);
     CHECK(query(kExt, 89U)[87U] == 1U);
+    std::fill_n(update.begin() + 2, 32U, 0U); // 后续只修改基础字段和 CA 选择。
     context.data.mqttConfig.write({});
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
-    CHECK(context.data.mqttConfig.read().caCustom);
+    CHECK(context.data.mqttConfig.read().caCustom && context.data.mqttConfig.read().port == 65534U);
 
     update[0U] = 0U;
+    update[82U] = 0xFFU;
     nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
     set(update, true, false);
     CHECK(context.data.mqttConfig.read().enable && context.data.mqttConfig.read().caCustom);
@@ -4595,8 +4637,8 @@ void phoneMqttConfig()
     CHECK(!context.data.mqttConfig.read().enable);
     power::s_power_requests.releaseAction();
 
-    legacyMqtt[132U] = 0x04U; // 其余字段有效，未知标志位使整组记录失效。
-    CHECK(store::writeBlob(kMqttKey, legacyMqtt) == ESP_OK);
+    seededMqtt[132U] = 0x04U; // 其余字段有效，未知标志位使整组记录失效。
+    CHECK(store::writeBlob(kMqttKey, seededMqtt) == ESP_OK);
     context.data.mqttConfig.write({});
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
@@ -4933,7 +4975,7 @@ void ntripMigration()
     CHECK(store::readBlob(store::kPhoneNtripKey, preserved, used) == ESP_OK && preserved == legacy);
 }
 
-/** @brief 验证 MQTT 组持久化、失败回滚、重新启动及秘密字段读回。 */
+/** @brief 验证 MQTT 单记录持久化、写入失败、重新启动及秘密字段读回。 */
 void mqttPersistence()
 {
     using namespace app;
@@ -4980,6 +5022,82 @@ void mqttPersistence()
     settings::Value masked{};
     CHECK(context.settings.get("mqtt.pass", masked) && masked.secretSet &&
           masked.fullTextView().empty());
+
+    constexpr fw::StoreKey kMqttKey{.ns = "rtk",
+                                    .key = "mqtt_v1",
+                                    .type = fw::StoreType::kBlob,
+                                    .maxSize = 166U,
+                                    .help = "MQTT"};
+    CHECK(cfg.clientId == mqtt::Identity{} && cfg.user == mqtt::Identity{});
+    const auto rebootMqtt = [&context]() {
+        context.data.mqttConfig.write({});
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+        return context.data.mqttConfig.read();
+    };
+    patch.mask = kMqttClientIdPatch | kMqttUserPatch;
+    std::memcpy(patch.value.clientId.data(), "metro-unit-001", 15U);
+    std::memcpy(patch.value.user.data(), "subway1", 8U);
+    context.data.mqttPatch.write(patch);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status)); // 仅修改身份也写入同一条 mqtt_v1。
+    const auto restored = rebootMqtt();
+    CHECK(restored.clientId == patch.value.clientId && restored.user == patch.value.user);
+    CHECK(restored.host == cfg.host && restored.pass == cfg.pass && restored.port == cfg.port);
+    settings::Value value{};
+    CHECK(context.settings.get("mqtt.client_id", value) &&
+          value.fullTextView() == "metro-unit-001");
+    CHECK(context.settings.get("mqtt.user", value) && value.fullTextView() == "subway1");
+
+    std::array<uint8_t, 166U> record{};
+    size_t used = 0U;
+    CHECK(store::readBlob(kMqttKey, record, used) == ESP_OK && used == record.size());
+    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status)); // 配置相同时无需写 NVS。
+    patch.mask |= 4U;
+    patch.value.port = 8883U;
+    patch.value.user = {};
+    context.data.mqttPatch.write(patch);
+    uint32_t untouchedRev = 0U;
+    static_cast<void>(context.data.mqttConfig.read(untouchedRev));
+    context.storage.onCommand(cmd, result);
+    uint32_t afterRev = 0U;
+    CHECK(context.data.mqttConfig.read(afterRev) == restored);
+    CHECK(result.status == fw::Result::kIoError && afterRev == untouchedRev);
+    nvs_shim_clear_key_fail();
+    std::array<uint8_t, 166U> afterFailure{};
+    CHECK(store::readBlob(kMqttKey, afterFailure, used) == ESP_OK && used == afterFailure.size() &&
+          afterFailure == record);
+    CHECK(rebootMqtt() == restored);
+
+    constexpr size_t kClientIdOffset = 134U;
+    constexpr size_t kUserOffset = 150U;
+    auto explicitSn = record;
+    std::fill_n(explicitSn.begin() + kClientIdOffset, 16U, 0U);
+    std::memcpy(explicitSn.data() + kClientIdOffset, "TEST", 4U);
+    CHECK(store::writeBlob(kMqttKey, explicitSn) == ESP_OK);
+    auto normalized = restored;
+    normalized.clientId = {};
+    CHECK(rebootMqtt() == normalized);
+
+    CHECK(store::writeBlob(kMqttKey, std::span{record}.first(record.size() - 1U)) == ESP_OK);
+    CHECK(rebootMqtt() == defaults);
+    auto fallback = restored;
+    fallback.clientId = {};
+    fallback.user = {};
+    for (unsigned corruption = 0U; corruption < 3U; ++corruption) {
+        auto invalid = record;
+        if (corruption == 0U) {
+            invalid[kUserOffset] = ',';
+        } else if (corruption == 1U) {
+            std::fill_n(invalid.begin() + kClientIdOffset, 16U, 'X'); // Client ID 缺少 NUL。
+        } else {
+            invalid[kUserOffset + 10U] = 'X'; // Username 的 NUL 后有非零填充。
+        }
+        CHECK(store::writeBlob(kMqttKey, invalid) == ESP_OK);
+        CHECK(rebootMqtt() == fallback);
+    }
 }
 
 /**

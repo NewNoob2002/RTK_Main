@@ -20,6 +20,7 @@
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
 #include "def/StorageDef.hpp"
+#include "settings/MqttKeys.hpp"
 #include "web_proto/Writer.hpp"
 
 namespace {
@@ -607,6 +608,13 @@ void testCellularFrames()
                      return false;
                  }
                  out = {.kind = settings::ValueKind::kString, .secretSet = true};
+                 if (id == settings::kMqttClientId || id == settings::kMqttUser) {
+                     const std::string_view identity =
+                         id == settings::kMqttClientId ? "metro-unit-0001" : "subway1";
+                     std::copy(identity.begin(), identity.end(), out.text.begin());
+                     // 两个测试值均不超过 15 B。
+                     out.textLen = static_cast<uint8_t>(identity.size());
+                 }
                  return true;
              },
          .gnssCaps = [](void *ctx) noexcept { return *static_cast<settings::GnssCaps *>(ctx); },
@@ -616,6 +624,8 @@ void testCellularFrames()
     assert(capsLen != 0U && capsLen <= frame.size());
     const std::string_view capsText{frame.data(), capsLen};
     assert(capsText.find("\"ntrip.host\":{\"maxLen\":63}") != std::string_view::npos);
+    assert(capsText.find(R"("mqtt.client_id":{"maxLen":15})") != std::string_view::npos);
+    assert(capsText.find(R"("mqtt.user":{"maxLen":15})") != std::string_view::npos);
     assert(capsText.find("\"rtcm.source\":[\"auto\",\"phone\",\"ntrip\"]") !=
            std::string_view::npos);
     const auto gnssLen = buildCapsFrame(svc, caps, true, frame, true);
@@ -649,6 +659,8 @@ void testCellularFrames()
     const std::string_view configText{frame.data(), config};
     assert(configText.find("\"ntrip.pass\":{\"value\":\"\",\"set\":true}") !=
            std::string_view::npos);
+    assert(configText.find(R"("mqtt.client_id":"metro-unit-0001")") != std::string_view::npos);
+    assert(configText.find(R"("mqtt.user":"subway1")") != std::string_view::npos);
     const auto status = buildStatusFrame({.cellularSupported = true}, nullptr, frame);
     assert(status != 0U);
     const std::string_view statusText{frame.data(), status};
