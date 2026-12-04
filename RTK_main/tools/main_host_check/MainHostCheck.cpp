@@ -4456,6 +4456,20 @@ void navLteSessionPrewarm()
     CHECK(!rt.mailbox.takeNavProbe());
     closeSession(1U);
 
+    // 4b. 同会话内门控先不满足、后满足（如配置变化）：仅触发一次，后续帧不再触发。
+    cfg = baseCfg;
+    cfg.enable = true;
+    context.data.netConfig.write(cfg);
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    context.data.netConfig.write(baseCfg);
+    send(0U, 0x01U);
+    CHECK(rt.mailbox.takeNavProbe());
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
     context.data.netConfig.write(baseCfg);
 
     // 5. Nav 首帧（非 0x09 命令 0x02）触发一次预热，进入 kStandby 采样；同会话第二帧不再触发。

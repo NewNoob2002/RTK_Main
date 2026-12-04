@@ -286,14 +286,15 @@ bool phoneSimReady(const NetConfigView &cfg, const cellular::LinkSnapshot &snap)
 std::optional<core::PhoneGsmInfo> BtLinkModule::onReadGsm(const void *ctx,
                                                           core::GsmReadMode mode) noexcept
 {
-    auto &context = *static_cast<const BtLinkModule *>(ctx)->context_;
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    auto &context = *self->context_;
     const auto &data = context.data;
     const auto cfg = data.netConfig.read();
     const auto snap = data.netStatus.read();
     core::PhoneGsmInfo out{};
     constexpr uint8_t kMaxCsq = 31U;
     constexpr size_t kPdpOffset = 3U;
-    if (cfg.available && !cfg.enable && cfg.navProbeAllowed && context.net.present()) {
+    if (self->navProbeGated(cfg)) {
         if (mode == core::GsmReadMode::kProbe) {
             context.net.requestNavProbe();
         }

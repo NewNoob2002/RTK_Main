@@ -348,7 +348,7 @@ void cancelGsmDeferred(void *ctx) noexcept
     }
 }
 
-// 短于 Nav 约 2.57 s 的重发间隔，让 Nav 收下首查应答（ms）。
+// 短于 Nav 约 2.57 s 的重发间隔，让 Nav 收下首查应答；到时仍未采样则按 kSnapshot 回当前快照（ms）。
 constexpr uint32_t kGsmProbeWaitMs = 2400U;
 
 /** @brief 轮询 Nav 0x09 首次检测。 @param ctx: 服务。 @param nowMs: 单调毫秒。 @param[out] reply: 应答。 @retval 是否完成。 */

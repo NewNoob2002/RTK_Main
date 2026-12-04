@@ -43,6 +43,7 @@ namespace app {
 struct AppContext;
 struct GnssStatus;
 struct ModuleTestAccess;
+struct NetConfigView;
 /** 链路模块（kLink 执行器）：SPP 事件、分流器、路由与统计的唯一所有者；仅链路任务使用。 */
 class BtLinkModule final {
 public:
@@ -452,10 +453,19 @@ private:
      */
     void applyRtcmReset() noexcept;
     /**
-     * @brief PHONE 会话收到首帧 Nav 帧时非阻塞触发 4G 待机预热（每会话仅一次）
+     * @brief 判断当前是否满足 Nav 4G 待机探测门控（0x09 与首帧预热共用）
+     * @param cfg: 当前 4G 配置视图
+     * @retval true 蜂窝可用、4G 未启用、允许 Nav 探测且 NetModule 已在位
+     * @retval false 任一门控条件不满足
+     * @note 仅 kLink，非 ISR，不阻塞，不分配堆。
+     */
+    [[nodiscard]] bool navProbeGated(const NetConfigView &cfg) const noexcept;
+    /**
+     * @brief PHONE 会话收到 Nav 帧时在门控通过后非阻塞触发 4G 待机预热（每会话仅一次）
      * @param handle: 来源会话句柄
      * @param wire: 已通过分流校验的完整产品帧
-     * @note 仅 kLink，非 ISR，不阻塞，不分配堆；4G 开启、主动关闭、非蜂窝板或非 Nav/PHONE 时为空操作。
+     * @note 仅 kLink，非 ISR，不阻塞，不分配堆；门控不满足时不置位，后续帧配置变化后仍可触发；
+     *       门控通过并投递后即置位，NetModule 冷却期（QPOWD 后）拒绝的请求不重试，属已知限制。
      */
     void maybePrewarmNavLte(core::SessionHandle handle, std::span<const uint8_t> wire) noexcept;
 #if RTK_GNSS_ENABLED

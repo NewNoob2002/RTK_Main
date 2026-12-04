@@ -207,6 +207,12 @@ void BtLinkModule::sessionRecord(core::SessionHandle handle, const core::BtAddr 
             handle & kHandleDisplayMask);
 }
 
+bool BtLinkModule::navProbeGated(const NetConfigView &cfg) const noexcept
+{
+    return (context_ != nullptr) && cfg.available && !cfg.enable && cfg.navProbeAllowed &&
+           context_->net.present();
+}
+
 void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
                                       std::span<const uint8_t> wire) noexcept
 {
@@ -216,11 +222,13 @@ void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
         (core::appKindFromSender(wire[proto::kOfsSender]) != core::AppKind::kNav)) {
         return;
     }
-    entry->navPrewarmed = true;
     const auto cfg = context_->data.netConfig.read();
-    if (cfg.available && !cfg.enable && cfg.navProbeAllowed && context_->net.present()) {
-        context_->net.requestNavProbe();
+    if (!navProbeGated(cfg)) {
+        return;
     }
+    // 门控通过后再置位，允许会话中配置变为可探测后触发一次；NetModule 冷却期（QPOWD 后）拒绝的请求不重试，为已知限制。
+    entry->navPrewarmed = true;
+    context_->net.requestNavProbe();
 }
 
 void BtLinkModule::initLinkManager() noexcept
