@@ -294,8 +294,9 @@ void FenceModule::MqttMailbox::pop() noexcept
     --count;
 }
 
-mqtt::FencePort FenceModule::mqttPort() noexcept
+mqtt::FencePort FenceModule::mqttPort(void (*wakeNet)() noexcept) noexcept
 {
+    wakeNet_ = wakeNet;
     return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &snapshotMqtt};
 }
 
@@ -312,7 +313,8 @@ bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
 {
     // 所有 MQTT 回调由 mqttPort 绑定到本 FenceModule 实例。
     auto &self = *static_cast<FenceModule *>(ctx);
-    if (self.owner_.load(std::memory_order_acquire) == nullptr) {
+    const auto owner = self.owner_.load(std::memory_order_acquire);
+    if (owner == nullptr) {
         return false;
     }
     taskENTER_CRITICAL(&self.queueMux_);
@@ -322,6 +324,9 @@ bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
         self.mqtt_.queuedSession = self.mqtt_.session;
     }
     taskEXIT_CRITICAL(&self.queueMux_);
+    if (free) {
+        static_cast<void>(xTaskNotifyGive(owner));
+    }
     return free;
 }
 
@@ -517,6 +522,9 @@ void FenceModule::serveMqtt(uint32_t nowMs) noexcept
     }
     publishMqttSnapshot();
     request->done.store(true, std::memory_order_release);
+    if (wakeNet_ != nullptr) {
+        wakeNet_();
+    }
 }
 
 fw::Status FenceModule::get(uint8_t slot, std::span<uint8_t> &record) noexcept

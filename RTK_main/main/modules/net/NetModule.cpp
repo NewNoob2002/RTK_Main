@@ -1205,6 +1205,11 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     rt.published = true;
 }
 
+void NetModule::wake() noexcept
+{
+    wakeQueue(rt_ != nullptr ? rt_->uartQueue : nullptr);
+}
+
 void NetModule::wait(uint32_t maxMs) noexcept
 {
     if (!initialized_ || rt_ == nullptr || rt_->uartQueue == nullptr) {

@@ -65,6 +65,13 @@ struct PowerWaitClock {
     unsigned waits = 0U;
 };
 thread_local PowerWaitClock *s_power_wait_clock = nullptr;
+
+struct UartWaitProbe {
+    pthread_cond_t *cond;
+    std::binary_semaphore entered{0};
+};
+thread_local UartWaitProbe *s_uart_wait_probe = nullptr;
+
 uint32_t s_write_delay = 0U;
 std::array<size_t, 2> s_tx_used{};
 std::array<bool, 2> s_tx_reserved{};
@@ -2496,6 +2503,22 @@ extern "C" uint32_t __wrap_ulTaskNotifyTake(BaseType_t clearOnExit, TickType_t t
     return 0U;
 }
 
+extern "C" int __real_pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *lock,
+                                             const timespec *deadline);
+
+/** @brief 确认 UART 队列为空且即将阻塞，此时等待线程仍持有队列锁。
+ * @param cond: 等待的条件变量。 @param lock: 关联的互斥锁。 @param deadline: 截止时刻。
+ * @retval 原始等待结果。
+ */
+extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *lock,
+                                             const timespec *deadline)
+{
+    if (s_uart_wait_probe != nullptr && s_uart_wait_probe->cond == cond) {
+        std::exchange(s_uart_wait_probe, nullptr)->entered.release();
+    }
+    return __real_pthread_cond_timedwait(cond, lock, deadline);
+}
+
 extern "C" {
 void fake_log(const char *, const char *, const char *, ...) {}
 const char *esp_err_to_name(esp_err_t err)
@@ -2867,6 +2890,12 @@ void rxWakeLevelRecheck()
     fake_current_task = &s_host_task;
     s_use_host_task = true;
     CHECK(s_rx_wake_fn != nullptr);
+
+    // 模拟先于 wait 到达的 MQTT 通知，此时 SPP 没有事件或数据可读。
+    xTaskNotifyGive(&s_host_task);
+    const auto prepostedAt = std::chrono::steady_clock::now();
+    appContext().bt_link.wait(500U);
+    CHECK(std::chrono::steady_clock::now() - prepostedAt < std::chrono::milliseconds(250));
 
     std::thread waker([] {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -3901,6 +3930,38 @@ void wifiMqttAllowed()
     CHECK(fw::isOk(cmdRes.status));
     tick();
     CHECK(!rt.serverWarning.active);
+}
+
+/** @brief 验证未绑定 UART 时可安全唤醒，绑定后唤醒事件能打断等待。 */
+void netWake()
+{
+    using namespace app;
+    auto &net = appContext().net;
+    net.wake();
+    NetModule::Runtime rt{};
+    ModuleTestAccess::bindNet(rt);
+    net.wake();
+
+    constexpr unsigned kQueueLength = 2U;
+    std::array<uint8_t, kQueueLength * sizeof(uart_event_t)> storage{};
+    StaticQueue_t queue{};
+    rt.uartQueue = xQueueCreateStatic(kQueueLength, sizeof(uart_event_t), storage.data(), &queue);
+    CHECK(rt.uartQueue != nullptr);
+    if (rt.uartQueue == nullptr) {
+        return;
+    }
+
+    UartWaitProbe wait{.cond = &queue.cond};
+    std::thread waiter([&] {
+        s_uart_wait_probe = &wait;
+        net.wait(2000U);
+    });
+    CHECK(wait.entered.try_acquire_for(std::chrono::seconds(2)));
+    net.wake();
+    waiter.join();
+    CHECK(queue.head == 1U && queue.count == 0U);
+    CHECK(rt.uartOverflows == 0U);
+    vQueueDelete(&queue);
 }
 
 /** @brief 截获生产路径使用的 4G 日志，核对阶段、SIM 和注册状态短文本。 */
@@ -5075,6 +5136,8 @@ int main(int argc, const char **raw_args)
         wifiMqttAllowed();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
+    } else if (std::strcmp(argv[1], "net_wake") == 0) {
+        netWake();
     } else if (std::strcmp(argv[1], "net_log_words") == 0) {
         netLogWords();
     } else if (std::strcmp(argv[1], "phone_ntrip_query_writeback") == 0) {

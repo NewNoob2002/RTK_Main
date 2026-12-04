@@ -64,8 +64,8 @@ public:
     [[nodiscard]] size_t nav(const proto::FrameView &frame, std::span<uint8_t> payload,
                              core::DeferredHook &deferred) noexcept;
 
-    /** @brief 为 kNet 提供不阻塞的围栏端口。 @retval 生命周期与模块相同的端口。 @note 启动期绑定。 */
-    [[nodiscard]] mqtt::FencePort mqttPort() noexcept;
+    /** @brief 为 kNet 提供不阻塞的围栏端口。 @param wakeNet: 完成请求后从 kLink 唤醒 kNet 的非阻塞回调，可为空。 @retval 生命周期与模块相同的端口。 @note 仅启动期绑定，非 ISR。 */
+    [[nodiscard]] mqtt::FencePort mqttPort(void (*wakeNet)() noexcept = nullptr) noexcept;
 
     /** @brief 读取已发布的围栏版本。 @retval 尚无可读版本时为空。 @note 任意任务可调用，临界区内只复制标量，非 ISR。 */
     [[nodiscard]] std::optional<uint32_t> publishedSetVersion() noexcept;
@@ -156,6 +156,7 @@ private:
         void pop() noexcept;
     };
     MqttMailbox mqtt_{};
+    void (*wakeNet_)() noexcept = nullptr; // 启动期绑定，运行中只读。
     std::array<uint8_t, proto::kMaxFrame> workspace_{};
     fence::FenceStore store_{};
     std::atomic<TaskHandle_t> owner_{};

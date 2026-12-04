@@ -182,6 +182,9 @@ public:
      */
     void wait(uint32_t maxMs) noexcept;
 
+    /** @brief 唤醒等待 UART 事件的 kNet。 @note 运行期从 kLink 调用，不阻塞，非 ISR。 */
+    void wake() noexcept;
+
     /**
      * @brief 非阻塞驱动：电源策略、关机序列、AT 邮箱、UART 收发、状态机与快照发布
      * @param nowMs: 当前单调时钟毫秒
