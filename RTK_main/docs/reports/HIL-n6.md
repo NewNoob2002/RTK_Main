@@ -54,12 +54,32 @@
 | 场景 4：4G 拨号与关闭重启（4B / 4C） | 162 / 468 / 630 | 28 / 48,356 / 48,384 | `s4b-reboot-boot.log`、`s4c-disable-boot.log` |
 | 场景 5：追加 `rtk/ntrip_v1` | 162 / 468 / 630 | 35 / 48,349 / 48,384 | `s5-console-boot.log` |
 | 场景 6：Web + 蓝牙配对并写入 `cfg_v1` / `apn_v3` / `ntrip_v1` | 167 / 463 / 630 | 41 / 48,343 / 48,384 | `s6-bt-reboot-boot.log`、`s6-bt-disable-boot.log` |
+| 台架恢复后重启（GNSS 默认 + 4G `ctnet` + NTRIP 关闭） | 167 / 463 / 630 | 32 / 48,352 / 48,384 | `bench-restore-boot.log` |
 
-运行期内部 8 位堆（`sys mem`）：擦除后 BT 空闲 `free=48,020 B / min=44,200 B / largest=43,008 B`；全流程结束恢复后 `free=46,000 B / min=42,032 B / largest=40,960 B`（均满足 `internal_budget PASS`，`min >= 40,960 B`、`largest >= 32,768 B`）。
+运行期内部 8 位堆（`sys mem`）：擦除后 BT 空闲 `free=48,020 B / min=44,200 B / largest=43,008 B`；全流程恢复且 4G 在线后 `free=47,076 B / min=43,572 B / largest=43,008 B`（均满足 `internal_budget PASS`，`min >= 40,960 B`、`largest >= 32,768 B`）。
 
 ## 5. 缺陷与台架收尾
 
 - **固件缺陷**：本轮实测未发现 N6 存储合并相关的固件缺陷。
-- **台架收尾**：P2 `1826M0056` 最终运行 `app1`（`app0`/`app1` 均为同一 N6 镜像且 `valid`），无线模式 `bt`，蓝牙配对窗口已关闭（`bt pair close`），GNSS UART 已恢复 `460800 baud`（`state running`），SN/PN 与测试前完全一致（`1826M0056` / `1322190301032`）；主机 `wlan0` 保持原连接（`YanFa_WiFi_5G`），`wlan1` 已断开。证据：`final-console.log`、`final-network.log`。
+- **台架恢复（供下一项 N7 HIL 使用）**：
+  - 镜像与无线：P2 `1826M0056` 运行 `app1`（`app0`/`app1` 均为同一 N6 镜像且 `valid`），无线模式 `bt`，蓝牙配对窗口已关闭，SN/PN 与测试前一致（`1826M0056` / `1322190301032`）；主机 `wlan0` 保持 `YanFa_WiFi_5G`，`wlan1` 已断开。
+  - GNSS：`gnss freset yes` 后重启恢复全部默认（`gnss.config`、`gnss.base` 均为 `default`），CM680 自动运行于 `460800 baud`（`state running`、`cache_baud=460800`、`gga_gate=off min_sats=8`、`BESTPOSB=0.5s`）。
+  - NTRIP：已关闭并清空测试配置（`ntrip.enable=0`、`state=idle`、`server=:2101`、`rtcm.source=auto`）。
+  - 4G（按擦除前 `baseline-console.log` 基线恢复并确认拨号有 IP；注：`s1-pre-erase.log` 系升至 N6 尚未擦除旧键时采集，N6 不读旧 `apn_v2`，原基线为 `ctnet` / 空用户 / 空密码 / `auth=0`）：
+    ```text
+    [net]
+      config         enable=1 apn="ctnet" user=empty pass=empty auth=0
+      phase          ready
+      sim            ready
+      imei           867951076726757
+      csq            16
+      reg            home
+      pdp            up
+      ip             10.210.182.60
+      link           baud=460800 channel=ok
+      recovery       level=L0 count=0 backoff_ms=0
+      conn0/1/2      state=idle fails=0
+    ```
+  - 证据：`final-console.log`、`final-network.log`、`bench-restore-set.log`、`bench-restore-boot.log`、`bench-restore-final.log`。
 
 FINISHED
