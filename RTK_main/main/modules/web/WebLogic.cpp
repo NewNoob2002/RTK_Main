@@ -775,29 +775,30 @@ size_t buildMountsAckFrame(uint16_t id, const cellular::NtripMounts &mounts,
 {
     const auto entries =
         std::span{mounts.names}.first(std::min<size_t>(mounts.count, mounts.names.size()));
-    std::array<std::string_view, cellular::kNtripMountCount> names{};
-    size_t count = 0U;
-    for (const auto &entry : entries) {
-        const auto name = boundedView(entry);
-        if (!name.empty() && cellular::validNtripText(name, entry.size())) {
-            names[count++] = name;
-        }
-    }
     web::JsonWriter writer{};
     const auto begin = [&] {
         return writer.beginObject() && writer.writeString("t", "ack") &&
                writer.writeInt("id", id) && writer.writeBool("ok", true);
     };
-    if (begin() && writer.writeStringArray("mounts", std::span{names}.first(count)) &&
-        writer.endObject()) {
+    bool ok = begin() && writer.beginArray("mounts");
+    for (const auto &entry : entries) {
+        if (!ok) {
+            break;
+        }
+        const auto name = boundedView(entry);
+        if (!name.empty() && cellular::validNtripText(name, entry.size())) {
+            ok = writer.writeString("", name);
+        }
+    }
+    if (ok && writer.endArray() && writer.endObject()) {
         return writer.finish(out);
     }
 
     // 32 个含大量引号或反斜线的名称可能在 JSON 转义后超过 1024 B。定宽字段转为 Base64 最多 684 B。
     const auto packed = packMountNames(std::as_bytes(entries), out);
     writer.clear();
-    const bool ok = !packed.empty() && begin() && writer.writeString("mounts_b64", packed) &&
-                    writer.endObject();
+    ok = !packed.empty() && begin() && writer.writeString("mounts_b64", packed) &&
+         writer.endObject();
     return ok ? writer.finish(out) : 0U;
 }
 

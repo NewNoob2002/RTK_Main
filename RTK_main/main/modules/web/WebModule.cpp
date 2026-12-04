@@ -823,12 +823,12 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
         return;
     }
 
-    cellular::NtripMounts mounts{};
+    rt_->scratchMounts = {};
     const auto result =
-        ctx().net.readTable(request.ticket, rtos::spinLockOps(ctx().data.mux), &mounts,
+        ctx().net.readTable(request.ticket, rtos::spinLockOps(ctx().data.mux), &rt_->scratchMounts,
                             [](void *context, const cellular::NtripMounts &cache) noexcept {
                                 *static_cast<cellular::NtripMounts *>(context) =
-                                    cache; // 上下文指向本次 Web 快照。
+                                    cache; // 上下文指向 Wi-Fi 运行态快照，避免占 kLink 栈。
                             });
     if (result != cellular::NtripError::kNone) {
         sendAck(*client, request.reqId,
@@ -836,7 +836,7 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
                                                          : web::ErrorCode::kFailed);
     } else {
         auto &out = rt_->klinkEncodeFrame->data;
-        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, mounts, out);
+        const size_t len = web_cfg::buildMountsAckFrame(request.reqId, rt_->scratchMounts, out);
         if (len == 0U) {
             sendAck(*client, request.reqId, web::ErrorCode::kFailed);
         } else if (!enqueueTx(client->fd, client->gen, std::span<const char>{out}.first(len))) {

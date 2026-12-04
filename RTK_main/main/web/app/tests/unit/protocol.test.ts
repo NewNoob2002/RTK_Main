@@ -83,6 +83,10 @@ describe("protocol decoder", () => {
         expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: single })).toMatchObject({
             frame: { mounts: ["Office"] }, truncated: 0,
         });
+        const allEmpty = btoa("\0".repeat(32 * 16));
+        expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: allEmpty })).toMatchObject({
+            frame: { mounts: [] }, truncated: 0,
+        });
         expect(decode({ t: "ack", id: 1, ok: true, mounts_b64: btoa("short") })).toMatchObject({
             frame: { t: "ack", id: 1, ok: true },
         });
