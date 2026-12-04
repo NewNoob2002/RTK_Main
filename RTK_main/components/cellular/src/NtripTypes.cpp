@@ -260,21 +260,20 @@ uint8_t ntripPhoneStatus(NtripState state) noexcept
     return (state == NtripState::kStreaming) ? 1U : 0U;
 }
 
-size_t encodeNtripMounts(const NtripMounts &mounts, std::span<uint8_t> out) noexcept
+size_t encodeNtripMounts(std::span<const NtripMountName> mounts, std::span<uint8_t> out) noexcept
 {
-    const uint8_t count = std::min<uint8_t>(mounts.count, kNtripMountCount);
-    const size_t need = kNtripMountReplyPrefix + (static_cast<size_t>(count) * kNtripMountBytes);
+    const size_t count = std::min(mounts.size(), kNtripMountCount);
+    const size_t need = kNtripMountReplyPrefix + (count * kNtripMountBytes);
     if (out.size() < need) {
         return 0U;
     }
-    std::fill_n(out.begin(), need, 0U);
+    std::fill_n(out.begin(), kNtripMountReplyPrefix, 0U);
     out[0U] = 1U;
-    out[1U] = count;
-    for (size_t i = 0U; i < count; ++i) {
-        const auto &name = mounts.names[i];
-        std::copy_n(name.begin(), name.size(),
-                    out.begin() + static_cast<std::ptrdiff_t>(kNtripMountReplyPrefix +
-                                                              (i * kNtripMountBytes)));
+    out[1U] = static_cast<uint8_t>(count); // count 已限制为最多 32。
+    auto dst = out.subspan(kNtripMountReplyPrefix);
+    for (const auto &name : mounts.first(count)) {
+        std::copy(name.begin(), name.end(), dst.begin());
+        dst = dst.subspan(name.size());
     }
     return need;
 }
