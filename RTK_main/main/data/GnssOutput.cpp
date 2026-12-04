@@ -465,7 +465,7 @@ std::array<GnssLatestSlotStats, kGnssLatestTypeCount> GnssLatestCache::snapshot(
 {
     std::array<GnssLatestSlotStats, kGnssLatestTypeCount> out{};
     const fw::LockGuard guard(lock_);
-    for (size_t i = 0; i < kGnssAppMsgCount; ++i) {
+    for (size_t i = 0; i < kGnssLatestTypeCount; ++i) {
         out[i].len = lengths_[i];
         out[i].cap = static_cast<uint16_t>(kGnssLatestCaps[i]);
         out[i].updates = updates_[i];

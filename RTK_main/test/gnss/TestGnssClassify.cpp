@@ -2,6 +2,8 @@
 // classify_gnss_sentence() 判定一致，frameTag() 必须与 main 原 describe_frame() 的文本一致。
 // 逐条用例的内联期望值来自基线 main/data/GnssOutput.cpp 与 main/modules/gnss/GnssModule.cpp 的实现。
 // 线程/ISR 安全：本文件只调用纯函数。
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -15,8 +17,6 @@
 #include "gnss/Receiver.hpp"
 #include "GoldenCatalogN5.hpp"
 #include "unity.h"
-
-#include <algorithm>
 
 #if defined(RTK_GNSS_DRV_UNICORE) && RTK_GNSS_DRV_UNICORE
 #include "gnss/drivers/UnicoreReceiver.hpp"
@@ -134,7 +134,7 @@ static void testNmeaClassification()
     }
 }
 
-// 厂家私有帧：只有 Unicore 认 #SATSINFOA / #HEADINGA，其余驱动一律 kNone。
+/** @brief 验证厂家私有报文类型以及 NAV-SAT 的长度和帧头边界。 */
 static void testVendorFrames()
 {
     const std::string_view sats = "#SATSINFOA,97,GPS,FINE,2281,1,0,0,18,10;10,20,30*12345678";
@@ -151,11 +151,37 @@ static void testVendorFrames()
     TEST_ASSERT_TRUE(classifiesAs(unicoreDrv(), demux::unicore_hash::kDecoder, base,
                                   gnss::OutputMsg::kBaseInfo));
     TEST_ASSERT_TRUE(
+        classifiesAs(unicoreDrv(), demux::nmea::kDecoder, base, gnss::OutputMsg::kNone));
+    TEST_ASSERT_TRUE(
         classifiesAs(unicoreDrv(), demux::unicore_hash::kDecoder, other, gnss::OutputMsg::kNone));
 #endif
 #if defined(RTK_GNSS_DRV_UBLOX) && RTK_GNSS_DRV_UBLOX
     TEST_ASSERT_TRUE(
         classifiesAs(ubloxDrv(), demux::unicore_hash::kDecoder, sats, gnss::OutputMsg::kNone));
+    const auto &driver = ubloxDrv();
+    const auto &ubx = demux::ubx::kDecoder;
+    constexpr std::array<uint8_t, 16U> kZeroSats{
+        0xB5U, 0x62U, 0x01U, 0x35U, 0x08U, 0U, 0U, 0U, 0U, 0U, 1U, 0U, 0U, 0U, 0x3FU, 0xA7U,
+    };
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, kZeroSats) == gnss::OutputMsg::kNavSat);
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, std::span{kZeroSats}.first(15U)) ==
+                     gnss::OutputMsg::kNone);
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, std::span{kZeroSats}.first(3U)) ==
+                     gnss::OutputMsg::kNone);
+    TEST_ASSERT_TRUE(driver.classifyFrame(demux::nmea::kDecoder, kZeroSats) ==
+                     gnss::OutputMsg::kNone);
+
+    std::array<uint8_t, 3077U> oversized{0xB5U, 0x62U, 0x01U, 0x35U, 0xFDU, 0x0BU};
+    oversized[oversized.size() - 2U] = 0x3EU;
+    oversized.back() = 0xEEU;
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, oversized) == gnss::OutputMsg::kNone);
+
+    auto otherUbx = kZeroSats;
+    otherUbx[3] = 0x07U; // NAV-PVT 与 NAV-SAT 同类，但 ID 不同。
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, otherUbx) == gnss::OutputMsg::kNone);
+    otherUbx = kZeroSats;
+    otherUbx[2] = 0x0AU; // class 不同，保留相同 ID。
+    TEST_ASSERT_TRUE(driver.classifyFrame(ubx, otherUbx) == gnss::OutputMsg::kNone);
 #endif
     // 未识别驱动（NullReceiver）对所有帧都是 kNone，保证探测失败后不会误投数据。
     TEST_ASSERT_TRUE(
@@ -256,6 +282,25 @@ static void testN5Catalog()
     }
 }
 
+/** @brief 验证直接从 Unicore 家族驱动查询 UM982 的兼容目录。 */
+static void testUnicoreFamilyCatalog()
+{
+#if defined(RTK_GNSS_DRV_UNICORE) && RTK_GNSS_DRV_UNICORE
+    const auto &driver = unicoreDrv();
+    constexpr auto kModel = gnss::Model::kUm982;
+    const auto catalog = driver.catalog(kModel);
+    const auto *sats = gnss::findMsg(catalog, golden::kSatsInfoRow.id);
+    const auto *base = gnss::findMsg(catalog, golden::kBaseInfoRow.id);
+    TEST_ASSERT_NOT_NULL(sats);
+    TEST_ASSERT_NOT_NULL(base);
+    TEST_ASSERT_EQUAL_UINT16(3000U, sats->defaultPeriodMs);
+    TEST_ASSERT_EQUAL_UINT16(5000U, base->defaultPeriodMs);
+    constexpr auto kHeadingId = gnss::outputMsgId(gnss::OutputMsg::kHeading);
+    TEST_ASSERT_NULL(gnss::findMsg(catalog, kHeadingId));
+    TEST_ASSERT_NOT_NULL(gnss::findMsg(driver.forModel(kModel).catalog(kModel), kHeadingId));
+#endif
+}
+
 int main(int, char **)
 {
     UNITY_BEGIN();
@@ -264,5 +309,6 @@ int main(int, char **)
     RUN_TEST(testFrameTags);
     RUN_TEST(testOutputMasks);
     RUN_TEST(testN5Catalog);
+    RUN_TEST(testUnicoreFamilyCatalog);
     return UNITY_END();
 }

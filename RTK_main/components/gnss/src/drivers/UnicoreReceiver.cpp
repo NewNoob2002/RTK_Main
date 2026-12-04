@@ -373,8 +373,10 @@ std::span<const MsgDesc> UnicoreReceiver::catalog(Model model) const noexcept
     if ((caps(model) & cap::kHeading) != 0U) {
         return kUm982Catalog;
     }
-    return model == Model::kUm980 ? std::span<const MsgDesc>{kUm980Catalog}
-                                  : std::span<const MsgDesc>{kUm981Catalog};
+    // UM982 经家族驱动查询时，仍应提供两款接收机共有的报文。
+    return (model == Model::kUm980 || model == Model::kUm982)
+               ? std::span<const MsgDesc>{kUm980Catalog}
+               : std::span<const MsgDesc>{kUm981Catalog};
 }
 
 fw::Status UnicoreReceiver::buildCatalogOutput(const MsgDesc &desc, uint32_t periodMs, Model model,

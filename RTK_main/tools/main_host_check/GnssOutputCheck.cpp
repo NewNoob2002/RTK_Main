@@ -105,6 +105,18 @@ void testOutputPlan() noexcept
     CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(gn::kBestPosId)) == 500U);
     CHECK(gn::catalogPlanPeriod(cmPlan, gn::catalogSlot(1005U)) == 0U);
 
+    // RTCM 槽紧随非 RTCM 目录，首末项都通过控制器使用的周期访问器读回。
+    constexpr size_t kFirstRtcmSlot = gn::catalogSlot(1005U);
+    constexpr size_t kLastRtcmSlot = gn::catalogSlot(1127U);
+    static_assert(kFirstRtcmSlot == gn::kCatalogNonRtcmCount);
+    static_assert(kLastRtcmSlot == gn::kCatalogSlotCount - 1U);
+    auto rtcmPlan = cmPlan;
+    rtcmPlan.extraPeriodMs[kFirstRtcmSlot - gn::kOutputMsgCount] = 1000U;
+    rtcmPlan.extraPeriodMs[kLastRtcmSlot - gn::kOutputMsgCount] = 5000U;
+    CHECK(gn::catalogPlanPeriod(rtcmPlan, kFirstRtcmSlot) == 1000U);
+    CHECK(gn::catalogPlanPeriod(rtcmPlan, kLastRtcmSlot) == 5000U);
+    CHECK(gn::catalogPlanPeriod(rtcmPlan, gn::catalogSlot(gn::kBestPosId)) == 500U);
+
     CHECK(fw::isOk(cfg.set(kSats, 3000U)));
     CHECK(fw::isOk(cfg.set(kGsv, 0U)));
     CHECK(cfg.ignored(um) == 0U && cfg.ignored(cm) == 1U);
@@ -225,6 +237,7 @@ void testOutConfigAndNvsBlob() noexcept
     CHECK(gnss::catalogPlanPeriod(plan, gnss::catalogSlot(gnss::kBaseInfoId)) == 5000U);
 }
 
+/** @brief 验证旧手机查询限制、原始帧容量及各槽的超限统计。 */
 void testLatestCacheAndQueryCaps() noexcept
 {
     app::data::GnssLatestCache cache{};
@@ -267,6 +280,44 @@ void testLatestCacheAndQueryCaps() noexcept
     satsOver.fill(static_cast<uint8_t>('S'));
     CHECK(!cache.update(1U, satsOver));
     CHECK(cache.snapshot()[1].oversizeDrops == 1U);
+
+    constexpr uint8_t kGsv = static_cast<uint8_t>(gnss::OutputMsg::kGsv);
+    static_assert(kGsv == 6U);
+    CHECK(!cache.update(kGsv, std::span{gga}.first(1U)));
+    CHECK(!cache.update(kGsv, gga));
+    const auto gsv = cache.query(kGsv, queryBuf);
+    CHECK(!gsv.ok && !gsv.oversize && gsv.len == 0U);
+    const auto gsvStats = cache.snapshot()[kGsv];
+    CHECK(gsvStats.cap == 0U && gsvStats.len == 0U && gsvStats.updates == 0U);
+    CHECK(gsvStats.oversizeDrops == 0U && gsvStats.queryOversize == 0U);
+
+    constexpr uint8_t kBaseInfo = static_cast<uint8_t>(gnss::OutputMsg::kBaseInfo);
+    constexpr uint8_t kNavSat = static_cast<uint8_t>(gnss::OutputMsg::kNavSat);
+    static_assert(kBaseInfo == 7U && kNavSat == 8U);
+    struct RawSlot {
+        uint8_t type;
+        uint16_t cap;
+    };
+    constexpr std::array kRawSlots{RawSlot{kBaseInfo, 256U}, RawSlot{kNavSat, 3076U}};
+    static constexpr std::array<uint8_t, 3077U> kOversized{};
+    std::array<uint8_t, 3076U> raw{};
+    std::array<uint8_t, 3076U> readback{};
+    for (const auto [type, cap] : kRawSlots) {
+        raw.fill(type);
+        const auto frame = std::span{raw}.first(cap);
+        CHECK(cache.update(type, frame));
+        CHECK(!cache.update(type, std::span{kOversized}.first(cap + 1U)));
+        const auto shortQuery = cache.query(type, std::span{readback}.first(cap - 1U));
+        CHECK(!shortQuery.ok && shortQuery.oversize && shortQuery.len == 0U);
+        const auto result = cache.query(type, readback);
+        CHECK(result.ok && !result.oversize && result.len == cap);
+        CHECK(std::ranges::equal(frame, std::span{readback}.first(result.len)));
+
+        const auto stats = cache.snapshot()[type];
+        CHECK(stats.cap == cap && stats.len == cap && stats.updates == 1U);
+        CHECK(stats.oversizeDrops == 1U && stats.queryOversize == 1U);
+        CHECK(cache.maxLengths()[type] == cap);
+    }
 }
 
 void testSubscriptionAndAppRing() noexcept

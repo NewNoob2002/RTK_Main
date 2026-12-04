@@ -34,4 +34,12 @@
 
 - **NOT_RUN**。待验证 UM982 与 ZED-F9P 上电实际输出、`gnss out` 调整和关闭、手机 `0x05`、真实 Web 输出页、UM982 串口占用及启动期内存、掉电重启后配置，以及 CM680 与 UM981 的实机回归。此任务仅运行本地构建、主机测试和 loopback Web 测试。
 
+## 复审修复
+
+- `GnssLatestCache::snapshot()` 按 `kGnssLatestTypeCount` 遍历。长度、峰值长度、更新次数、写入超限、查询超限与容量数组均为 9 项。`SystemBufferPeaks` 已核对，`sys bufs` 现在会为 BASEINFOA 和 NAV-SAT 输出 `latest_max`、`latest_oversize`、`query_oversize`。测试验证 6 号 GSV 槽拒绝读写，7、8 号槽完整读回各自的 256 B 和 3076 B 上限帧，超限写入保留原帧，短读缓冲返回超限，两项计数分别递增。
+- Unicore 家族驱动直接查询 UM982 时走 UM980/UM982 共用目录，包含默认 3000 ms 的 SATSINFOA 和 5000 ms 的 BASEINFOA。`forModel(kUm982)` 选出的双天线目录仍提供 HEADINGA。两种入口都已加入测试。
+- 新增 NAV-SAT 分类测试，覆盖短帧、16 B 零星帧、3077 B 超长帧、错误解码器及其他 UBX class/ID。另测 BASEINFOA 的解码器限制，以及 RTCM1005、RTCM1127 首末槽的非零周期写入和读回。修复前的主机测试分别复现了新增类型统计遗漏及 UM982 家族目录回退。
+- **PASS 复跑验证**。普通主机与 ASan/UBSan 各通过 15 组构建和 385 个 CTest 用例，格式与函数文档门禁通过。ASan 沿用 `detect_leaks=0`，适配沙箱的 LeakSanitizer 限制。Web 类型检查、打包、177 项 Vitest、22 项 Playwright P4b 测试及默认/CM680 mock 自检均通过。ESP-IDF v6.1 的默认和关闭 trace 两次增量 `idf.py build` 日志均为 0 告警。
+- **FAIL 冻结哈希**。`sha256sum -c docs/frozen.sha256` 仍为 164/168，只报原实现的四个公共头，复审修复未增加差异项。清单保留原样。**NOT_RUN** 实机 HIL。
+
 FINISHED
