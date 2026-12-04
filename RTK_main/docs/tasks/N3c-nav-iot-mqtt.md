@@ -37,7 +37,7 @@
 | 87 | 1 | ca_flags | bit0 `ca_custom`：1 = 使用已导入的自定义 CA，0 = 固件内置 CA；其余位置 0 |
 | 88 | 1 | ca_state | 仅查询：0 未导入 / 1 已导入且有效 / 2 已导入但已过期或解析失败；设置时忽略 |
 
-- 设置帧 88 B（ext_ver + ca_flags），查询应答 89 B。
+- 扩展设置帧可为 88 B（ext_ver + ca_flags）或直接回传 89 B 查询应答。设置时忽略偏移 88 的 `ca_state`，以设备实际证书状态为准。
 - **兼容**：查询帧载荷首字节为 `ext_ver=1` 时才回 89 B，否则回原 86 B，旧 App 不受影响；旧 App 的 86 B 设置不改变 `ca_custom`。
 - `ca_custom=1` 而 `ca_state≠1` 时设置失败（`02 02`），不改任何字段。
 - "App 打开了 CA 上传开关并导入文件"只是 App 界面状态，设备以 `ca_custom` + `ca_state` 表达，App 重装后可从设备读回。
@@ -68,7 +68,7 @@
 
 ## 5. 验收
 
-- 主机单测：0x33 新旧两种长度（86/88 B 设置，86/89 B 应答）的查询/设置、字段校验、`ca_custom` 前置条件、地址/密码全 0 不修改；常规 + ASan/UBSan 全过。
+- 主机单测：0x33 查询和设置（86/88/89 B 设置，86/89 B 应答）、字段校验、`ca_custom` 前置条件、地址/密码全 0 不修改；常规 + ASan/UBSan 全过。
 - `idf.py build` 0 warning，`sha256sum -c docs/frozen.sha256` 通过。
 - HIL：Nav 2.0.0（旧 App）读写 0x33 后 MQTT 能连上 VPS 并在 Web 页面看到同一配置；CA 扩展字段与 0x34 用脚本（`tools/hil/spp_*.py` 风格）验证。
 - 交付报告 `docs/reports/N3c-nav-iot-mqtt.md`，并更新 `docs/protocol/phone_protocol.md` 与 `NAV-APP-requests.md`。

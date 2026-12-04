@@ -308,7 +308,7 @@ void testNetKeysPermissionsAndPost()
     // net.* 读回由 SettingsBackend 实现（见 tools/main_host_check 的 NetSettingsCheck）。
 }
 
-/** @brief APP 组写全部校验后只投递一次，网页长主机名沿用同一路径。 */
+/** @brief 验证组写校验、长主机名和 MQTT 配置的手机权限。 */
 void testNtripGroupValidation()
 {
     using settings::Caller;
@@ -363,6 +363,21 @@ void testNtripGroupValidation()
     const std::array mixed{mqttWrites.front(), writes.front()};
     TEST_ASSERT_EQUAL(Error::kUnknownKey, service.setNetGroup(mixed, Caller::kWeb, ticket));
     TEST_ASSERT_EQUAL_size_t(3U, state.calls);
+
+    const std::array phoneMqttWrites{settings::FieldWrite{KeyId::kMqttEnable, "1"},
+                                     settings::FieldWrite{KeyId::kMqttHost, "broker.example"},
+                                     settings::FieldWrite{KeyId::kMqttPort, "8883"},
+                                     settings::FieldWrite{KeyId::kMqttPass, "fake"}};
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(phoneMqttWrites, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(4U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(4U, state.fieldCount);
+    TEST_ASSERT_EQUAL(Error::kLocked, service.set("mqtt.tls", "1", Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL(Error::kLocked, service.set("mqtt.interval", "5", Caller::kPhone, ticket));
+    const std::array tls{settings::FieldWrite{KeyId::kMqttTls, "1"}};
+    const std::array interval{settings::FieldWrite{KeyId::kMqttInterval, "5"}};
+    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(tls, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(interval, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(4U, state.calls);
 }
 
 /**

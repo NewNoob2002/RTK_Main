@@ -846,15 +846,19 @@ DispatchResult handleThingsboard(PhoneCompatService &service, const proto::Frame
         return DispatchResult::kDenied;
     }
     const auto raw = frame.payload;
-    const bool extended = raw.size() == kPhoneThingsboardSetBytes &&
-                          raw[kPhoneThingsboardBytes] == kPhoneThingsboardExtVersion;
+    const bool extended =
+        (raw.size() == kPhoneThingsboardSetBytes || raw.size() == kPhoneThingsboardReplyBytes) &&
+        raw[kPhoneThingsboardBytes] == kPhoneThingsboardExtVersion;
     if ((raw.size() != kPhoneThingsboardBytes && !extended) || service.thingsboardWaiting ||
         ops.setThingsboard == nullptr || ops.thingsboardResult == nullptr ||
-        !ops.setThingsboard(ops.ctx, raw)) {
+        !ops.setThingsboard(ops.ctx,
+                            raw.first(extended ? kPhoneThingsboardSetBytes : raw.size()))) {
         return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }
     service.thingsboardWaiting = true;
-    reply.deferred = DeferredHook{&service, &pollThingsboardDeferred, &cancelThingsboardDeferred};
+    // 等待提交时释放预留额度，使同一会话的重复 SET 能立即进入路由并得到拒绝应答。
+    reply.deferred =
+        DeferredHook{&service, &pollThingsboardDeferred, &cancelThingsboardDeferred, true};
     return DispatchResult::kDeferred;
 }
 
