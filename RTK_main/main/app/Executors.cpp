@@ -147,9 +147,9 @@ constexpr rtos::ExecutorConfig kLinkConfig{
                 (app::s_app.radioMode == app::RadioMode::kBluetooth)) {
                 app::s_app.bt_link.wait(maxMs);
             } else if (maxMs != 0U) {
-                // 没有 SPP 可唤醒执行器，按执行器给出的空闲等待间隔处理命令、按键与存储工作。
+                // 无 SPP 时仍让 MQTT 投递打断空闲等待，保留板级等待上限。
                 const TickType_t ticks = pdMS_TO_TICKS(maxMs);
-                vTaskDelay(ticks == 0U ? 1U : ticks);
+                static_cast<void>(ulTaskNotifyTake(pdTRUE, ticks == 0U ? 1U : ticks));
             }
         },
     .waitCtx = nullptr,
@@ -249,7 +249,7 @@ const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBloc
     s_app.netBlock = block;
     s_app.netExecutor = &block->executor;
     s_app.net.bindRuntime(block->runtime);
-    block->runtime.mqtt.bindFence(s_app.fence.mqttPort());
+    block->runtime.mqtt.bindFence(s_app.fence.mqttPort([]() noexcept { s_app.net.wake(); }));
     const auto initialized =
         s_app.netExecutor->init(kNetConfig, activeModules(), app::viewOf(block->storage, netStack));
     if (!fw::isOk(initialized) || !modulesReady(*s_app.netExecutor, kNetConfig.id)) {

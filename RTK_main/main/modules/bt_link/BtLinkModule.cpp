@@ -1195,9 +1195,9 @@ void BtLinkModule::wait(uint32_t maxMs) noexcept
         return;
     }
     wake_task_.store(xTaskGetCurrentTaskHandle(), std::memory_order_release);
-    // 先清旧边缘通知，再查队列与水平状态；若仍空闲则复查后阻塞。
-    static_cast<void>(ulTaskNotifyTake(pdTRUE, 0U));
-    if (!pollAndCheckReady(rtos::nowMs()) && (maxMs > 0U)) {
+    // 保留进入等待前的 MQTT 唤醒，同时检查 SPP 队列与水平状态。
+    const bool notified = ulTaskNotifyTake(pdTRUE, 0U) != 0U;
+    if (!pollAndCheckReady(rtos::nowMs()) && !notified && (maxMs > 0U)) {
         if (!pollAndCheckReady(rtos::nowMs())) {
             // 防御性收窄等待上限至 50 ms（独立于当前 kLink idleWaitMs=20 配置，避免未来调大空闲等待时拖慢轮询）。
             const bool fastPoll = (pending_reset_ != PendingReset::kNone) || hasPendingTicket();

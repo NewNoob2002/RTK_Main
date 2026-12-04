@@ -2868,6 +2868,12 @@ void rxWakeLevelRecheck()
     s_use_host_task = true;
     CHECK(s_rx_wake_fn != nullptr);
 
+    // 模拟先于 wait 到达的 MQTT 通知，此时 SPP 没有事件或数据可读。
+    xTaskNotifyGive(&s_host_task);
+    const auto prepostedAt = std::chrono::steady_clock::now();
+    appContext().bt_link.wait(500U);
+    CHECK(std::chrono::steady_clock::now() - prepostedAt < std::chrono::milliseconds(250));
+
     std::thread waker([] {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         append(0U, 1U, proto::sender::kApp, proto::msg_type::kQuery);

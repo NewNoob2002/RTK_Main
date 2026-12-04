@@ -21,6 +21,8 @@
 namespace {
 constinit app::AppContext s_app{};
 constinit StaticTask_t s_task{};
+app::mqtt::Exchange *s_mqtt_wake_request{};
+unsigned s_mqtt_wakes{};
 uint32_t s_now{};
 unsigned s_playCalls{};
 unsigned s_stopCalls{};
@@ -904,7 +906,12 @@ void mqttModuleCheck()
     app::FenceModule module;
     s_now = 130000U;
     assert(fw::isOk(module.init()) && fw::isOk(module.start()));
-    auto port = module.mqttPort();
+    auto port = module.mqttPort([]() noexcept {
+        if (s_mqtt_wake_request != nullptr) {
+            assert(s_mqtt_wake_request->done.load(std::memory_order_acquire));
+        }
+        ++s_mqtt_wakes;
+    });
     auto sample = [&](uint32_t now, int64_t latE9, bool valid) {
         s_now = now;
         app::data::GnssFix fix{};
@@ -941,9 +948,12 @@ void mqttModuleCheck()
     edit.epoch = 1796173200000ULL;
     edit.receivedMs = s_now;
     edit.timePresent = true;
+    s_mqtt_wake_request = &edit;
     assert(port.post(port.ctx, edit) && !edit.done.load());
+    assert(s_mqtt_wakes == 0U);
     sample(131000U, 2000000000, true);
-    assert(edit.done.load() && edit.reply.code == 0U);
+    assert(edit.done.load() && edit.reply.code == 0U && s_mqtt_wakes == 1U);
+    s_mqtt_wake_request = nullptr;
     port.snapshot(port.ctx, state, stamp, &event);
     assert(stamp.source == TimeSource::kServer && stamp.ms == edit.epoch + 1000U);
     sample(132000U, 2000000000, true);
