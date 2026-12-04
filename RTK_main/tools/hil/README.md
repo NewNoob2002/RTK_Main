@@ -4,9 +4,9 @@
 
 ## 1. 环境与前置条件
 
-- **Python 环境**：Python 3 标准库 + `pyserial`（使用 ESP-IDF 自带 Python 环境，无需额外安装依赖）：
+- **Python 环境**：Python 3 标准库 + `pyserial`（先 `. "$IDF_PATH"/export.sh`，用 IDF 环境里的 `python`，无需额外安装依赖）：
   ```sh
-  ~/.espressif/python_env/idf6.1_py3.14_env/bin/python tools/hil/spp_rtcm_mix.py --help
+  python tools/hil/spp_rtcm_mix.py --help
   ```
 - **主机蓝牙**：Linux BlueZ，Python 需支持 `socket.AF_BLUETOOTH` / `socket.BTPROTO_RFCOMM`。测试主机蓝牙 MAC **不得**位于设备报警器白名单内，确保设备将其识别为 `PHONE` 角色。
 - **串口独占**：运行前请关闭 `idf.py monitor`、minicom 等占用 `/dev/ttyACM0` 的工具；若串口被占用，脚本会直接报错提示并退出。
@@ -19,22 +19,22 @@
    ```
 2. **RTCM-only 历元模式**（1 Hz 真实基站混合历元：`1005` 19 B + `1074/1084/1094/1124` 各 100–400 B + `1230` 8 B）：
    ```sh
-   ~/.espressif/python_env/idf6.1_py3.14_env/bin/python tools/hil/spp_rtcm_mix.py \
+   python tools/hil/spp_rtcm_mix.py \
        --addr F8:B3:B7:25:D8:B2 --serial /dev/ttyACM0 --product off --epoch-hz 1 --duration 15
    ```
 3. **RTCM 突发 + 产品请求混合负载**（`--burst` 每历元一次性写出整组，模拟 NTRIP 突发；`--product cycle` 交错发 `0x07` SET/QUERY 与 `0x01` QUERY）：
    ```sh
-   ~/.espressif/python_env/idf6.1_py3.14_env/bin/python tools/hil/spp_rtcm_mix.py \
+   python tools/hil/spp_rtcm_mix.py \
        --addr F8:B3:B7:25:D8:B2 --serial /dev/ttyACM0 --epoch-hz 1 --burst --product cycle --duration 20
    ```
 4. **恒定速率模式**（按 `--rtcm-rate` 均匀发送）：
    ```sh
-   ~/.espressif/python_env/idf6.1_py3.14_env/bin/python tools/hil/spp_rtcm_mix.py \
+   python tools/hil/spp_rtcm_mix.py \
        --addr F8:B3:B7:25:D8:B2 --serial /dev/ttyACM0 --rtcm-rate 5000 --product cycle --duration 15
    ```
 5. **吞吐与溢出拐点扫描（`--scan`）**：依次以 `2k / 5k / 10k / 20k / 40k B/s` 各跑 `--duration` 秒，输出吞吐/丢弃汇总表与 JSON 摘要：
    ```sh
-   ~/.espressif/python_env/idf6.1_py3.14_env/bin/python tools/hil/spp_rtcm_mix.py \
+   python tools/hil/spp_rtcm_mix.py \
        --addr F8:B3:B7:25:D8:B2 --serial /dev/ttyACM0 --scan --duration 10 --product cycle --json-out scan.json
    ```
 
@@ -78,7 +78,7 @@
 
 ```sh
 python3 -I tools/hil/web_load.py --selftest
-~/.espressif/python_env/idf6.1_py3.13_env/bin/python -I tools/hil/web_load.py \
+python -I tools/hil/web_load.py \
     --duration 600 --json-out builds/h1-logs/p2-baseline.json
 ```
 
@@ -107,7 +107,7 @@ python3 -I tools/hil/web_load.py --selftest
 结束时恢复原值。
 
 ```sh
-P=~/.espressif/python_env/idf6.1_py3.14_env/bin/python
+P=python
 $P -u -I tools/hil/spp_sv3_phone.py <MAC> [--sn <SN>] [--ppp-supported]
 $P -u -I tools/hil/spp_sv3_phone.py <MAC> --persist state.json   # 保留测试值
 # 重启设备后：

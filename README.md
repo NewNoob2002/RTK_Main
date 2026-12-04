@@ -69,11 +69,11 @@ RTK_Main/
 
 ## 构建
 
-环境：ESP-IDF v6.1（`~/esp/esp-idf`），GCC 15.2。除 `idf.py` 默认的 `build/` 外，构建目录一律放在 `RTK_main/builds/<名称>/`。
+环境：ESP-IDF v6.1（`IDF_PATH` 指向本机检出），GCC 15.2。除 `idf.py` 默认的 `build/` 外，构建目录一律放在 `RTK_main/builds/<名称>/`。
 
 ```sh
 cd RTK_main
-. ~/esp/esp-idf/export.sh
+. "$IDF_PATH"/export.sh
 idf.py -B builds/dev build                       # 默认 DEV 档
 
 # 发布档：叠加 configs/ 下的文件，并用单独的 sdkconfig
@@ -148,6 +148,6 @@ Architect 复跑门禁并在受影响的产品板上做台架验收后合入。�
 
 ```sh
 cd ExternalSpeak
-. ~/esp/esp-idf/export.sh
+. "$IDF_PATH"/export.sh
 idf.py build
 ```

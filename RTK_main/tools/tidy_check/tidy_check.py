@@ -14,7 +14,7 @@ gnss 是纯组件，IDF 只启用树内默认驱动，ComNav 不在 ESP 数据�
 覆盖率自检：components/**、main/** 和 test/nvs_store/** 下全部 .c/.cpp 必须有 job（排除组件内 test/ 与生成物），
 或登记在 EXCLUDED 表（附理由），否则退出码 2。
 
-用法（先 . ~/esp/esp-idf/export.sh，并已构建 builds/host、idf.py build 与 test/gnss）：
+用法（先 . "$IDF_PATH"/export.sh，并已构建 builds/host、idf.py build 与 test/gnss）：
   python3 -I tools/tidy_check/tidy_check.py [--host-build builds/host] [--idf-build build]
       [--gnss-build builds/gnss] [--nvs-build builds/qa-nvs-store]
       [--test-app-build builds/rtk_pure-esp32] [--jobs N]

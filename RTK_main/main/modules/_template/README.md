@@ -118,7 +118,7 @@
 
 ```sh
 # 1. 目标固件零告警构建与堆/异常门禁
-. ~/esp/esp-idf/export.sh >/dev/null
+. "$IDF_PATH"/export.sh >/dev/null
 IDF_COMPONENT_MANAGER=0 idf.py -B builds/r6 build
 python3 -I tools/g7b_check/g7b_check.py --build builds/r6
 
