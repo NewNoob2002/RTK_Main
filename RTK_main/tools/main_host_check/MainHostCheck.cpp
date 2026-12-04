@@ -4306,6 +4306,249 @@ void phoneGsmConfig()
     CHECK(!context.data.netConfig.read().navProbeAllowed && !modem.powered);
 }
 
+/** @brief N8：验证 Nav 会话首帧预热（含各门控与新会话重触发）及 0x09 2400 ms 首等窗口。 */
+void navLteSessionPrewarm()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    const std::array whitelist{kAlarm};
+    setup(whitelist);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(fw::isOk(context.net.init()) && !context.net.present());
+
+    uint32_t tick = s_clock;
+    const auto closeSession = [&](uint32_t handle) {
+        spp_server_evt_t evt{};
+        evt.type = SPP_SERVER_EVT_CLOSE;
+        evt.handle = handle;
+        app::handleEvent(evt, s_clock);
+        const size_t idx = handle - 1U;
+        s_input_size[idx] = 0U;
+        s_input_offset[idx] = 0U;
+    };
+    const auto send = [&](size_t session, uint16_t msg, uint8_t sender = proto::sender::kApp,
+                          uint8_t type = proto::msg_type::kQuery,
+                          std::span<const uint8_t> payload = {}) {
+        append(session, msg, sender, type, payload);
+        dirty(session);
+        link_round(tick);
+    };
+    const auto decodeReply = [&](size_t index, uint16_t msg, uint8_t type) {
+        CHECK(s_write_calls > index);
+        proto::FrameParser parser{};
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == msg && frame.type == type);
+        core::PhoneGsmInfo out{};
+        if (frame.payload.size() == out.size()) {
+            std::ranges::copy(frame.payload, out.begin());
+        }
+        return out;
+    };
+
+    // 1. Net 未在位时，Nav 首帧不得崩溃或投递。
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    CHECK(s_write_calls == 1U);
+    closeSession(1U);
+
+    // 接入假 EC600U，保持出厂状态（available=true, enable=false, navProbeAllowed=true）。
+    NetModule::Runtime rt{};
+    ModuleTestAccess::bindNet(rt);
+    struct Modem {
+        std::string_view reply{};
+        size_t powerOns = 0U;
+        size_t dialCount = 0U;
+        bool powered = false;
+        bool respondAt = true;
+    } modem;
+    rt.engine.bind(
+        {.ctx = &modem, .write = +[](void *raw, std::span<const uint8_t> bytes) noexcept {
+             auto &m = *static_cast<Modem *>(raw);
+             if (!m.respondAt) {
+                 m.reply = {};
+                 return true;
+             }
+             const std::string_view at{std::bit_cast<const char *>(bytes.data()), bytes.size()};
+             m.reply = "\r\nOK\r\n";
+             if (at.starts_with("AT+CPIN?")) {
+                 m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+             } else if (at.starts_with("AT+CSQ")) {
+                 m.reply = "\r\n+CSQ: 23,99\r\nOK\r\n";
+             } else if (at.starts_with("AT+CEREG?")) {
+                 m.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+             } else if (at.starts_with("AT+QIACT=1")) {
+                 ++m.dialCount;
+             } else if (at.starts_with("AT+QPOWD=1")) {
+                 m.reply = "\r\nOK\r\nPOWERED DOWN\r\n";
+             }
+             return true;
+         }});
+    rt.fsm.bind(rt.engine,
+                {.ctx = &modem,
+                 .setPower =
+                     +[](void *raw, bool on) noexcept {
+                         auto &m = *static_cast<Modem *>(raw);
+                         m.powered = on;
+                         if (on) {
+                             ++m.powerOns;
+                         }
+                         return true;
+                     }},
+                {});
+
+    uint32_t netNow = 10000U;
+    const auto pollNet = [&] {
+        const auto reply = std::exchange(modem.reply, {});
+        rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, netNow);
+        static_cast<void>(context.net.poll(netNow));
+    };
+    const auto runNet = [&](uint32_t duration) {
+        for (uint32_t elapsed = 0U; elapsed < duration; elapsed += 20U) {
+            netNow += 20U;
+            pollNet();
+        }
+    };
+    pollNet();
+    CHECK(!modem.powered);
+
+    // 2. Survey sender（非 0x00）不触发预热。
+    open(1U, kPhone);
+    send(0U, 0x02U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    // 3. 报警器会话不触发预热。
+    open(1U, kAlarm);
+    send(0U, 0x40U, proto::sender::kAlarm);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    // 4. 4G 开启、navProbeAllowed=false、!available 均不触发预热。
+    const auto baseCfg = context.data.netConfig.read();
+    CHECK(baseCfg.available && !baseCfg.enable && baseCfg.navProbeAllowed);
+    auto cfg = baseCfg;
+    cfg.enable = true;
+    context.data.netConfig.write(cfg);
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    cfg = baseCfg;
+    cfg.navProbeAllowed = false;
+    context.data.netConfig.write(cfg);
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    cfg = baseCfg;
+    cfg.available = false;
+    context.data.netConfig.write(cfg);
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    // 4b. 同会话内门控先不满足、后满足（如配置变化）：仅触发一次，后续帧不再触发。
+    cfg = baseCfg;
+    cfg.enable = true;
+    context.data.netConfig.write(cfg);
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    context.data.netConfig.write(baseCfg);
+    send(0U, 0x01U);
+    CHECK(rt.mailbox.takeNavProbe());
+    send(0U, 0x02U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    context.data.netConfig.write(baseCfg);
+
+    // 5. Nav 首帧（非 0x09 命令 0x02）触发一次预热，进入 kStandby 采样；同会话第二帧不再触发。
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    // 配对窗口内第二台未知设备（Role::kPending）发 sender=0x00 也不触发。
+    s_link_manager.pairOpen(s_clock);
+    open(2U, core::BtAddr{{9U, 9U, 9U, 9U, 9U, 9U}});
+    CHECK(s_link_manager.role(2U) == core::Role::kPending);
+    CHECK(rt.mailbox.takeNavProbe()); // 首帧已投递。
+    send(1U, 0x02U);                  // Pending 会话被拒且不投递。
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(2U);
+    // 同会话第二帧（0x01）不再触发。
+    send(0U, 0x01U);
+    CHECK(!rt.mailbox.takeNavProbe());
+    closeSession(1U);
+
+    // 6. 新会话再次触发预热并实际拉起 EC600U 进入 kStandby；随后 0x09 立即带值返回。
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    pollNet();
+    runNet(4000U);
+    CHECK(modem.powered && modem.powerOns == 1U && modem.dialCount == 0U);
+    CHECK(rt.fsm.phase() == cellular::Phase::kStandby &&
+          context.data.netStatus.read().standbySampled);
+    const size_t gsmReplyIdx = s_write_calls;
+    send(0U, 0x09U);
+    const auto readyGsm = decodeReply(gsmReplyIdx, 0x09U, proto::msg_type::kQueryRes);
+    CHECK(readyGsm[1U] == 23U && readyGsm[2U] == 1U && readyGsm[3U] == 0U && readyGsm[92U] == 0U);
+    closeSession(1U);
+
+    // 7. 5 分钟待机到期断电后，静默窗内重连受 kNavProbeQuietMs 合并；超过静默窗+冷却后新会话再次上电。
+    netNow += 5U * 60U * 1000U;
+    pollNet();
+    CHECK(!rt.standby);
+    runNet(2020U);
+    CHECK(!modem.powered && rt.fsm.phase() == cellular::Phase::kOff);
+    // 刚收到一次探测（置 lastNavProbeMs=netNow），2000 ms 内重连被静默窗合并。
+    rt.lastNavProbeMs = netNow;
+    rt.navProbeSeen = true;
+    netNow += 2000U;
+    open(1U, kPhone);
+    send(0U, 0x02U);
+    pollNet();
+    CHECK(modem.powerOns == 1U && !modem.powered);
+    closeSession(1U);
+
+    // 跨过静默窗与断电冷却，测试 0x09 2400 ms 超时回快照与 2400 ms 前采样完成带值应答。
+    netNow += 6000U;
+    modem.respondAt = false;
+    open(1U, kPhone);
+    const size_t timeoutIdx = s_write_calls;
+    send(0U, 0x09U);
+    CHECK(s_write_calls == timeoutIdx); // 首次未采样进入等待。
+    pollNet();
+    CHECK(modem.powerOns == 2U && modem.powered);
+    s_clock += 2399U;
+    link_round(tick);
+    CHECK(s_write_calls == timeoutIdx); // 2399 ms 仍未超时。
+    s_clock += 1U;
+    link_round(tick);
+    const auto timeoutGsm = decodeReply(timeoutIdx, 0x09U, proto::msg_type::kQueryRes);
+    CHECK(timeoutGsm[1U] == 0U && timeoutGsm[2U] == 0U);
+
+    // 再次发起 0x09 并在 2400 ms 前完成采样：带值应答。
+    modem.respondAt = true;
+    const size_t sampledIdx = s_write_calls;
+    send(0U, 0x09U);
+    CHECK(s_write_calls == sampledIdx);
+    s_clock += 2000U;
+    runNet(4000U);
+    CHECK(context.data.netStatus.read().standbySampled);
+    link_round(tick);
+    const auto sampledGsm = decodeReply(sampledIdx, 0x09U, proto::msg_type::kQueryRes);
+    CHECK(sampledGsm[1U] == 23U && sampledGsm[2U] == 1U && sampledGsm[3U] == 0U);
+    closeSession(1U);
+}
+
 /** @brief Nav 原样提交 0x12 查询负载后，从 NVS 重载配置核对 16 字节密码。 */
 void phoneNtripQueryWriteback()
 {
@@ -5734,6 +5977,8 @@ int main(int argc, const char **raw_args)
         ntripTableReopen();
     } else if (std::strcmp(argv[1], "phone_gsm_config") == 0) {
         phoneGsmConfig();
+    } else if (std::strcmp(argv[1], "nav_lte_prewarm") == 0) {
+        navLteSessionPrewarm();
     } else if (std::strcmp(argv[1], "early_config_0") == 0) {
         earlyConfig(0U, true);
     } else if (std::strcmp(argv[1], "early_config_2") == 0) {

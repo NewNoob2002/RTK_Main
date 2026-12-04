@@ -858,6 +858,104 @@ void testF9pSatMaskCapsAndSbasGate()
     TEST_ASSERT_EQUAL_UINT8(1U, f132.store.sat.sbas);
 }
 
+/** @brief 覆盖 N8：Nav 0x09 首次检测在 2400 ms 内采样完成即带值应答、超时回快照，Survey 不触发探测。 */
+void testGsmProbeWaitWindow()
+{
+    struct Probe {
+        bool sampled = false;
+        unsigned probeCalls = 0U;
+        unsigned waitCalls = 0U;
+        unsigned snapshotCalls = 0U;
+        core::PhoneGsmInfo snapshot{};
+        core::PhoneGsmInfo ready{};
+    } probe;
+    probe.ready[1U] = 23U;
+    probe.ready[2U] = 1U;
+    probe.ready[core::kPhoneGsmPassOffset] = 's'; // 应答必须清零密码段。
+    probe.snapshot[core::kPhoneGsmPassOffset] = 'p';
+
+    core::services::PhoneCompatService phone{
+        .ops = {
+            .ctx = &probe,
+            .readGsm = [](const void *ctx,
+                          core::GsmReadMode mode) noexcept -> std::optional<core::PhoneGsmInfo> {
+                auto &state = *const_cast<Probe *>(static_cast<const Probe *>(ctx));
+                if (mode == core::GsmReadMode::kProbe) {
+                    ++state.probeCalls;
+                    return state.sampled ? std::optional{state.ready} : std::nullopt;
+                }
+                if (mode == core::GsmReadMode::kWait) {
+                    ++state.waitCalls;
+                    return state.sampled ? std::optional{state.ready} : std::nullopt;
+                }
+                ++state.snapshotCalls;
+                return state.sampled ? state.ready : state.snapshot;
+            },
+        }};
+    core::CommandRouter router{};
+    const std::array tables{phone.table()};
+    TEST_ASSERT_TRUE(fw::isOk(router.init(tables)));
+    core::LinkManager manager{};
+    manager.init(core::Policy::kConcurrent, {});
+    core::DeviceInfo info{};
+    core::AlarmSource alarmSource{};
+    core::services::AlarmService alarm(alarmSource, manager, info);
+    ReplyTransport transport{};
+    core::LinkService link(transport, manager, router, alarm);
+    constexpr core::SessionHandle kHandle = 1U;
+    link.onOpen(kHandle, {{1U, 2U, 3U, 4U, 5U, 6U}}, 0U);
+
+    const auto sendQuery = [&](uint8_t sender, uint32_t now) {
+        std::array<uint8_t, proto::kShortFrame> wire{};
+        size_t len = 0U;
+        TEST_ASSERT_TRUE(fw::isOk(proto::buildFrame(wire, kGsmInfo, sender, kQuery, {}, len)));
+        TEST_ASSERT_EQUAL_UINT(len, link.onData(kHandle, std::span{wire}.first(len), now));
+    };
+
+    core::PhoneGsmInfo wantReady = probe.ready;
+    wantReady[core::kPhoneGsmPassOffset] = 0U;
+    core::PhoneGsmInfo wantSnapshot = probe.snapshot;
+    wantSnapshot[core::kPhoneGsmPassOffset] = 0U;
+
+    // 1. Survey 0x09 直接走快照，不进入 kProbe 或延迟等待。
+    sendQuery(kSurvey, 100U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, probe.probeCalls);
+    TEST_ASSERT_EQUAL_UINT(1U, probe.snapshotCalls);
+    checkReply(std::span{transport.frame}.first(transport.len), kGsmInfo, kQueryRes, wantSnapshot);
+
+    // 2. Nav 0x09 首次未采样：释放等待期 credit；2399 ms 前采样完成即带值应答。
+    sendQuery(kNav, 1000U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
+    TEST_ASSERT_EQUAL_UINT(1U, probe.probeCalls);
+    TEST_ASSERT_TRUE(phone.gsmProbeWaiting);
+    link.pollDeferred(3399U);
+    TEST_ASSERT_EQUAL_UINT(1U, transport.commits);
+    TEST_ASSERT_EQUAL_UINT(1U, probe.waitCalls);
+    probe.sampled = true;
+    link.pollDeferred(3399U);
+    TEST_ASSERT_EQUAL_UINT(2U, transport.commits);
+    TEST_ASSERT_FALSE(phone.gsmProbeWaiting);
+    checkReply(std::span{transport.frame}.first(transport.len), kGsmInfo, kQueryRes, wantReady);
+
+    // 3. 跨时钟回绕且超时未采样：2399 ms 仍等待，满 2400 ms 回快照并清除等待标志。
+    probe.sampled = false;
+    const uint32_t wrapStart = UINT32_MAX - 100U;
+    sendQuery(kNav, wrapStart);
+    TEST_ASSERT_TRUE(phone.gsmProbeWaiting);
+    // 等待期间收到重发查询立即回快照，不影响首次等待条目。
+    sendQuery(kNav, wrapStart + 1000U);
+    TEST_ASSERT_EQUAL_UINT(3U, transport.commits);
+    checkReply(std::span{transport.frame}.first(transport.len), kGsmInfo, kQueryRes, wantSnapshot);
+    link.pollDeferred(wrapStart + 2399U);
+    TEST_ASSERT_EQUAL_UINT(3U, transport.commits);
+    link.pollDeferred(wrapStart + 2400U);
+    TEST_ASSERT_EQUAL_UINT(4U, transport.commits);
+    TEST_ASSERT_FALSE(phone.gsmProbeWaiting);
+    checkReply(std::span{transport.frame}.first(transport.len), kGsmInfo, kQueryRes, wantSnapshot);
+}
+
 /** @brief 执行手机兼容路由与延迟应答主机测试。 @retval Unity 结果。 */
 int main()
 {
@@ -871,5 +969,6 @@ int main()
     RUN_TEST(testDeferredRepliesAndDisconnectCancel);
     RUN_TEST(testWifiControl);
     RUN_TEST(testF9pSatMaskCapsAndSbasGate);
+    RUN_TEST(testGsmProbeWaitWindow);
     return UNITY_END();
 }

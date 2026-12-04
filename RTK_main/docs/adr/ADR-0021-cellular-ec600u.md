@@ -75,6 +75,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 - 健康巡检：Ready 状态每 30 s 查 `AT+CSQ` 与 `AT+CEREG?`（顺带确认 AT 通道活着），结果发布到 DataCenter。
 - APN：`net.apn` 为空时不发 `QICSGP`，用模块/运营商自动 APN；非空时 `AT+QICSGP=1,1,"apn","user","pass",<auth>`。
 - 所有退避与超时常量集中在一个 `constexpr` 表，主机测试逐级覆盖。
+- **Nav 待机与会话预热（N2f / N8）**：Nav 通过 0x09 SET 关闭 4G，或在重启后保存关闭且允许 Nav 探测（`navProbeAllowed=true`）时，4G 可进入最多 5 min 的 `standby`（释放原有 PDP、仅周期采样 SIM/CSQ，不激活 PDP）；待机不延长 5 min 窗口，断电冷却期与 `kNavProbeQuietMs = 5 s` 静默窗内拒绝重复唤醒；控制台/网页/OLED/Survey 主动关闭、`net power off` 或低电策略不允许时保持断电。N8 起，PHONE 会话收到满足门控的 Nav 帧（`appKindFromSender(sender) == AppKind::kNav`）即在 kLink 非阻塞投递一次 `requestNavProbe()` 预热待机（每会话门控通过后仅一次，4G 开启为空操作，断开重连按新会话受静默窗合并再触发；Survey/报警器不触发），同时 0x09 首查等待上限由 5000 ms 缩短至 2400 ms（短于 Nav 约 2.57 s 重发间隔），超时回快照；已知连上后约 6 s 内即打开 LTE 页首屏仍可能错一次，且 5 min 待机窗口自 Nav 会话首帧起算，连接后超过 5 min 才打开 LTE 页首屏仍为快照。
 
 ### 2.6 NTRIP 客户端（N2）
 

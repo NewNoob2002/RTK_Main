@@ -66,6 +66,7 @@ void BtLinkModule::SessionSink::onFrame(const demux::Decoder &decoder, uint8_t i
 #if RTK_GNSS_ENABLED
         owner_->onPhoneProductFrame(handle_, wire);
 #endif
+        owner_->maybePrewarmNavLte(handle_, wire);
         if (owner_->linkService().onData(handle_, wire, rtos::nowMs()) == 0U) {
             core::traceProto(core::ProtoTrace::kReplyError, handle_,
                              static_cast<uint32_t>(fw::Result::kBusy), 0U);
@@ -165,6 +166,7 @@ void BtLinkModule::sessionForget(core::SessionHandle handle) noexcept
     entry->drainPending = false;
     entry->rxOffset = entry->rxSize = 0;
     entry->demuxReady = false;
+    entry->navPrewarmed = false;
     if (entry->sink.has_value()) {
         entry->sink->bind(*this, 0);
     }
@@ -185,6 +187,7 @@ void BtLinkModule::sessionRecord(core::SessionHandle handle, const core::BtAddr 
         entry.addr = addr;
         entry.drainPending = false;
         entry.rxOffset = entry.rxSize = 0;
+        entry.navPrewarmed = false;
         if (!entry.sink.has_value()) {
             entry.sink.emplace();
         }
@@ -202,6 +205,30 @@ void BtLinkModule::sessionRecord(core::SessionHandle handle, const core::BtAddr 
     }
     FW_LOGW(fw::TraceCat::kLink, "session map full, 0x%04" PRIx32 " not tracked",
             handle & kHandleDisplayMask);
+}
+
+bool BtLinkModule::navProbeGated(const NetConfigView &cfg) const noexcept
+{
+    return (context_ != nullptr) && cfg.available && !cfg.enable && cfg.navProbeAllowed &&
+           context_->net.present();
+}
+
+void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
+                                      std::span<const uint8_t> wire) noexcept
+{
+    auto *entry = sessionFind(handle);
+    if ((entry == nullptr) || entry->navPrewarmed || (context_ == nullptr) ||
+        (wire.size() <= proto::kOfsSender) || (link_manager_.role(handle) != core::Role::kPhone) ||
+        (core::appKindFromSender(wire[proto::kOfsSender]) != core::AppKind::kNav)) {
+        return;
+    }
+    const auto cfg = context_->data.netConfig.read();
+    if (!navProbeGated(cfg)) {
+        return;
+    }
+    // 门控通过后再置位，允许会话中配置变为可探测后触发一次；NetModule 冷却期（QPOWD 后）拒绝的请求不重试，为已知限制。
+    entry->navPrewarmed = true;
+    context_->net.requestNavProbe();
 }
 
 void BtLinkModule::initLinkManager() noexcept
