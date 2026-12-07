@@ -18,6 +18,7 @@ RTK_Main/
 │   ├── tools/                门禁脚本、HIL 工具、网页离线 mock
 │   ├── docs/                 ADR、编码规范、验收标准、协议、进度
 │   └── reference/            只读参考实现，不参与构建
+├── server/fence-test/        MQTT 围栏联调测试服、S0 协议库、设备模拟器与前端
 ├── ExternalSpeak/            外接功放 I2S 测试固件（独立工程）
 └── .github/workflows/        CI 门禁
 ```
@@ -41,7 +42,7 @@ RTK_Main/
 - **GNSS 管理**：探测接收机型号与波特率，下发输出计划，保存配置，切换工作模式（流动站 / 基站自测 / 固定基站），输出基站 RTCM（ADR-0010、0012、0014）。
 - **手机与报警器协议**：`docs/protocol/` 下的帧协议，兼容旧版手机 App（P1）。
 - **设置服务**：手机、控制台、网页共用一套设置注册表，经执行器异步命令总线处理（ADR-0018）。
-- **4G / NTRIP / MQTT**：经 EC600U 蜂窝模组支持自动拨号恢复、NTRIP 差分拉流（带 Q1 GGA 门控与 RTCM 来源仲裁）及内置 TLS 1.2 MQTT 遥测/服务器报警（ADR-0021、0024）。
+- **4G / NTRIP / MQTT 与电子围栏**：经 EC600U 蜂窝模组支持自动拨号恢复、NTRIP 差分拉流（带 Q1 GGA 门控与 RTCM 来源仲裁）及内置 TLS 1.2 MQTT 遥测/服务器报警；支持 10×40 点本地电子围栏与 16 类报警档案，蓝牙 0x60–0x62、网页与 MQTT 协议（v1.0.1）多写者原子同步（ADR-0021、0024、0026）。
 - **Wi-Fi 网页配置与 OTA**：蓝牙与 Wi-Fi 按启动互斥。手机发 0x28、OLED 菜单或控制台 `radio wifi` 后重启进入 SoftAP（SSID 与蓝牙名相同，`192.168.10.12`），带强制门户、WebUI V2（TypeScript + Vite 单页 gzip）与流式网页 OTA + 回滚（ADR-0017、0019）。
 - **OLED 与指示器**：SH1106 OLED 30 fps 局部刷新 UI、电源键关机序列与充电待机、LED/马达/蜂鸣器优先级节奏调度（ADR-0015、0020）。
 - **控制台**：DEV / PRODUCTION / NONE 三档，按构建选择（ADR-0016）；支持追踪与分级日志（ADR-0009）。
@@ -116,7 +117,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 | --- | --- |
 | `RTK_main/AGENTS.md` | 工程事实、组件依赖、冻结文件、命令、代理协作规则 |
 | `RTK_main/docs/PROGRESS.md` | 已完成系列、进行中项目、待补 HIL |
-| `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0025（ADR-0001 在 `reference/c-v1/`） |
+| `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0026（ADR-0001 在 `reference/c-v1/`） |
 | `RTK_main/docs/CODING-STYLE.md` | 编码规范 |
 | `RTK_main/docs/acceptance.md` | 门禁与 HIL 验收标准 |
 | `RTK_main/docs/protocol/` | 手机、报警器、测量、MQTT 围栏协议 |

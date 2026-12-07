@@ -1,21 +1,20 @@
 # P2 RTK 设备软件对接手册
 
-固件 V3.1.0 · 2026-12-04 · 适用硬件 P2 v1.41（ESP32 4 MB Flash + EC600U 4G）
+固件 V3.1.1（随附）+ `main@3eab26d` 进度 · 2026-12-08 · 适用硬件 P2 v1.41（ESP32 4 MB Flash + EC600U 4G）
 
-本手册分三部分：第一部分是 Nav App 需要修改或确认的事项，第二部分是设备与服务器之间的 MQTT 接口，附录是随附测试固件的升级与验证方法。
+本手册包含 Nav App 对接要求、设备与服务器之间的 MQTT 接口，以及 CA 证书上传与校验的通信设计（第三部分）。上一版为 `docs/handoff/sw-2026-12-04/P2-software-handoff-V3.1.0.md` 及其 V3.1.1 整机 OTA 修订。
 
 ## 0. 随附测试固件
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `V3.1.0`（源码 `main@224f94d`，ESP-IDF v6.1） |
+| 版本 | `V3.1.1`（基于 `224f94d`，仅调整固件版本号，ESP-IDF v6.1） |
 | 内置 MQTT CA | 测试 VPS 自签 CA，`CN=RTK MQTT Test CA`，有效期至 2036-11-22。只能连接测试 VPS `34.150.68.236:8883`，连生产 broker 需换 CA 重新编译 |
-| 镜像大小 | 1,809,302 B |
+| 镜像大小 | 1,809,424 B |
 
 | 文件 | 用途 | SHA-256 |
 | --- | --- | --- |
-| `rtk_main-V3.1.0-224f94d-ota.bin` | 网页 OTA 上传，也是串口烧录的应用镜像 | `65ce4225…1fc5a77b`（完整值见 `SHA256SUMS`） |
-| `serial/bootloader.bin` 等 3 个文件 | 串口烧录新板或补 bootloader | 见 `SHA256SUMS` |
+| `rtk_main-V3.1.1-224f94d-ota.bin` | 整机网页 OTA 应用镜像 | `01e8b6dd…dc96de56`（完整值见 `SHA256SUMS`） |
 | `builtin-mqtt-ca.pem` | 固件内置的 CA，用于 broker 侧核对证书链 | 见 `SHA256SUMS` |
 
 本版相对上一交付的变化：
@@ -25,6 +24,24 @@
 | 蓝牙 0x33（Nav“物联网平台”页）接入设备真实 MQTT 配置，增加 CA 扩展字节 | App |
 | MQTT 请求响应加快，中位数 `fence.list` 327→251 ms、`fence.get` 309→239 ms、`fence.patch` 516→452 ms，协议不变 | 平台 |
 | 控制台 `mqtt status` 可区分建链/TLS 失败（`open:5`）与认证失败（`conn:5`） | 平台联调排错 |
+
+### 0.1 `main` 已完成、尚未打包的内容（截至 `3eab26d`）
+
+下列特性已合入 `main` 并通过各自 HIL，但不在随附的 V3.1.1 镜像中。联调需要这些特性时，由固件组从 `main` 另出测试镜像。
+
+| 项 | 内容 | 对联调的影响 | 记录 |
+| --- | --- | --- | --- |
+| N3d MQTT 身份 | 新增 `mqtt.client_id`、`mqtt.user`，各 0–15 B 可见 ASCII，留空或填 SN 即用 SN；网页、控制台、0x33 共用校验 | 平台可给设备分配独立账号；业务主题、LWT、遥测 `client_id` 仍用 SN。App 侧仍按 APP-06 只读显示 | `docs/reports/N3d-mqtt-identity.md`、`HIL-n3d.md` |
+| N5 GNSS 报文 | UM980/982 `SATSINFOA`、`BASEINFOA`，F9P `UBX-NAV-SAT` 输出 | 不涉及 MQTT 协议 | `docs/reports/N5-gnss-sats-base-msgs.md` |
+| N6 配置记录合并 | GNSS、4G、NTRIP、MQTT 配置各存一条定长记录 | **测试阶段不兼容旧格式**：从 V3.1.1 升级后 MQTT 地址、口令等回到默认值，需重新配置 | `docs/reports/N6-nvs-record-consolidation.md` |
+| N7 NTRIP 挂载点 | 0x11 源表上限 15→32，支持满 16 字符名 | 仅 App/网页 | `docs/reports/N7-ntrip-mount-limit.md` |
+| N8 Nav LTE 预热 | Nav 会话首帧预热 4G 探测，0x09 首等 2.4 s | 仅 App | `docs/reports/N8-nav-lte-prewarm.md` |
+
+### 0.2 CA 证书现状与后续变化
+
+- **随附 V3.1.1 与当前 `main`**：只有一份 MQTT CA，在编译期由 `CONFIG_RTK_MQTT_CA_PEM` 嵌入应用镜像（`main/CMakeLists.txt:87-105`），仓库默认值 `main/modules/net/certs/test-ca.pem` 是开发用 CA，交接与 HIL 镜像构建时改指向测试 VPS 的 CA（即包内 `builtin-mqtt-ca.pem`）。MQTT 拨号后，`MqttClient` 把这份 PEM 按内容哈希上传到 EC600U 模组文件系统 `UFS:n3a_<SHA-256 前 16 位>.pem`（已存在则复用），再用 `AT+QSSLCFG="cacert"` 绑定。TLS 握手在模组内完成。
+- **尚未实现**：蓝牙 0x34、网页、MQTT `cfg.ca.*` 三个上传入口都还没有固件代码。0x33 的 `ca_state` 恒为 0，`ca_custom=1` 一律回 `02 02`。NTRIP 和 HTTP 目前没有 TLS 客户端。
+- **后续变化**：客户固件和后续测试固件**不再内置 CA**，三类服务器（MQTT / NTRIP / HTTP）的 CA 都经第三部分的上传接口导入设备。没有 CA 时 TLS 连接不启动，设备报“未导入 CA”。联调前须先完成 CA 上传。
 
 ---
 
@@ -38,27 +55,29 @@
 | --- | --- | --- | --- |
 | APP-01 | 必须 | 围栏名称限制 16 个 UTF-8 字节（中文约 5 字），输入时提示 | 超长截断或拒绝 |
 | APP-02 | 必须 | 导出 JSON 去掉末项后的多余逗号（当前标准解析器报 `Illegal trailing comma`） | — |
-| APP-06 | 必须 | 物联网平台页 Client_ID / Username 可编辑，各 ≤15 B；留空或填 SN 表示使用 SN | N3d 起两项可读写，平台保证一机一号 |
+| APP-06 | 必须 | 物联网平台页 Client_ID / Username 改为只读，显示设备 SN | 固件在 MQTT CONNECT 中发送设备 SN 作为 Client ID 和 Username |
 | APP-11 | 必须 | 密码输入限制 15 B；超长时提示“请在网页配置中设置” | 超长回 `02 02` |
-| APP-12 | 建议 | 0x33 查询改发 `01`，取 89 B 应答，按 `ca_state` 显示 CA 状态 | 本版 `ca_state` 恒为 0 |
+| APP-12 | 建议 | 按 1.2 协商查询布局，读取 `ca_state` 显示 CA 状态 | 本版 `ca_state` 恒为 0 |
 | APP-03 | 建议 | 删除围栏可直接发码 5，不必先发码 4 | 码 4、码 5 都支持 |
 | APP-04 | 建议 | 导入围栏统一发十进制度 | 已兼容度分，但存在误判 |
 | APP-05 | 建议 | 按失败原因码显示文案 | 原因码随后续协议扩展给出 |
 | APP-07 | 建议 | TLS 开关（默认开，端口 8883/1883 联动） | 网页/控制台已支持，需扩展 0x33 |
 | APP-08 | 建议 | 上报间隔 1–3600 s，默认 5 s | 同上 |
-| APP-09 | 建议 | 显示 MQTT 失败原因（无 4G、建链/TLS 失败、认证失败） | 设备已能区分，传输方式待定 |
+| APP-09 | 建议 | 通过 0x33 v2 显示 MQTT 连接状态和失败原因 | 状态码及显示文案见 1.2，V3.1.1 尚未实现 v2 |
 | APP-10 | 建议 | 进入围栏页、从后台回到前台时重新查询围栏 | 服务器可经 MQTT 远程改围栏，App 缓存可能过期；每次查询都返回最新数据 |
 
 ## 1.2 物联网平台页：0x33
 
-0x33 已接入设备真实的 MQTT 配置，与网页、控制台共用一份。旧 86 B 布局不变，新增 3 个扩展字节。
+V3.1.1 的 0x33 与网页、控制台共用 MQTT 配置，支持 86 B 基本布局及 89 B v1 扩展。
+
+**APP-06**：Client ID 标识 Broker 上的 MQTT 会话，Username 用于 Broker 账号认证。固件将设备 SN 同时作为 Client ID 与 Username，并使用已配置的密码发起 MQTT CONNECT。平台按 SN 注册设备、设置账号密码并配置 `p2/<SN>/#` 的主题权限。App 从 0x33 回包读取两个字段并只读展示。设备侧保留旧设置布局以兼容旧 App，字段值由设备自身的 SN 决定。
 
 | 偏移 | 字节数 | 字段 | 查询应答 | 设置 |
 | --- | ---: | --- | --- | --- |
 | 0 | 1 | enable | 当前开关 | 0 或 1 |
 | 1 | 1 | status | MQTT 在线为 1，其余为 0 | 忽略 |
-| 2 | 16 | Client_ID | 有效 CONNECT Client ID，留空回 SN，补零 | N3d 起写 `mqtt.client_id`（≤15 B），全零保留，写 SN 恢复默认 |
-| 18 | 16 | Username | 有效 CONNECT Username，留空回 SN，补零 | N3d 起写 `mqtt.user`（≤15 B），全零保留，写 SN 恢复默认 |
+| 2 | 16 | Client_ID | 设备 SN，补零 | 忽略 |
+| 18 | 16 | Username | 设备 SN，补零 | 忽略 |
 | 34 | 16 | Pwd | 全零（不回读密码） | 最多 15 B，NUL 结尾；全零表示不修改 |
 | 50 | 32 | ip | broker 地址，补零；超过 31 B 时回全零 | 最多 31 B，NUL 结尾；全零表示不修改 |
 | 82 | 4 | port | 小端 u32，如 8883 = `B3 22 00 00` | 小端 u32，1–65535 |
@@ -68,34 +87,68 @@
 
 - **查询**：空载荷回 86 B（兼容 2.0.0）；载荷首字节为 `01` 时回 89 B。
 - **设置**：接受 86、88、89 B。86 B 设置不改动 `ca_custom`。写入 Flash 成功后回 `01 01`；任一字段非法回 `02 02`，整组不生效。
-- Client ID、Username、地址和密码字段可整栏填零以保留原值，或填以 NUL 结尾的有效字符串。首字节为 0 而后面还有非零字节时，整帧拒绝。Client ID 或 Username 的 16 B 字段逐字节等于本机 SN 时视为使用 SN，其余满 16 B 无 NUL 的身份值使整帧拒绝。
+- 地址栏、密码栏只能整栏全零（不修改），或是以 NUL 结尾的有效字符串。首字节为 0 而后面还有非零字节，整帧拒绝。
 - `ca_custom=1` 要求设备已导入有效 CA。本版还没有 CA 上传通道，所以一律回 `02 02`。
 - TLS 开关和上报间隔目前只能在网页或控制台设置。
-- N3c 已用 Nav 2.0.0 真机确认物联网平台页显示及配置断电保持，N3d 身份字段待 HIL。
+- 已用 Nav 2.0.0 真机确认：物联网平台页显示正常，设置后拔电重启配置保持。
+
+
+### APP-09 MQTT 状态扩展（0x33 v2，待实现）
+
+`QUERY` 负载为单字节 `02` 时，支持 v2 的设备返回 91 B。偏移 0–85 沿用基本布局，偏移 86 的 `ext_ver` 为 `02`，偏移 87–88 沿用 v1 的 CA 字段，末尾追加以下两个 `u8`。空查询与 `01` 查询仍分别返回 86 B、89 B，SET 仍沿用当前布局及 `01 01` / `02 02` 应答。App 仅在应答长度为 91 B 且 `ext_ver=02` 时读取新字段。收到 86 B 时可再用 `01` 查询 CA，MQTT 只显示原在线标志。
+
+| 偏移 | 字段 | 含义 |
+| ---: | --- | --- |
+| 89 | `mqtt_state` | 当前连接状态 |
+| 90 | `mqtt_error` | 当前可显示的失败原因 |
+
+| `mqtt_state` | App 文案 | 设备判定 |
+| --- | --- | --- |
+| `0x00` | 已关闭 | MQTT 开关关闭 |
+| `0x01` | 等待 4G 网络 | MQTT 已开启，蜂窝数据会话未就绪 |
+| `0x02` | 正在连接 | 正在建立 MQTT 连接 |
+| `0x03` | 在线 | MQTT 会话在线 |
+| `0x04` | 连接失败，等待重试 | 最近一次连接失败，处于重试等待 |
+| `0x05` | 正在断开 | 正在关闭 MQTT 会话 |
+
+| `mqtt_error` | App 文案 | 设备判定 |
+| --- | --- | --- |
+| `0x00` | — | 当前无失败原因或尚未判定 |
+| `0x01` | 4G 数据未就绪 | 蜂窝数据会话未就绪 |
+| `0x02` | Broker 建链或 TLS 失败 | TCP/TLS 建链或 TLS 配置阶段失败 |
+| `0x03` | Broker 认证失败 | CONNACK 4 或 5，用户名/密码错误或未授权 |
+| `0x04` | Broker 拒绝连接 | CONNACK 1、2 或 3，协议版本、Client ID 或服务可用性问题 |
+| `0x05` | MQTT 连接异常 | 其他连接、订阅或会话异常 |
+
+开关关闭或恢复在线后，错误码为 `0x00`。App 在物联网平台页同时显示状态和非零失败原因，未知码显示「状态未知」或「连接异常」。0x33 返回的是设备状态，不是配置写入结果，也不透传模组原始错误码。
 
 ## 1.3 进入网页配置：0x28
 
 SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi 网页配置模式，热点 `P2-<SN>`，地址 `192.168.10.12`。查询回 `[0]=0`（蓝牙模式下恒为 0），`[1..4]` 为 SoftAP IP。App 可据此提示用户连接热点，进行网页 OTA 升级。
 
-## 1.4 待确认：分包上传 CA（草案，未实现）
+## 1.4 分包上传 CA：0x34
 
-为支持客户私有 broker，计划新增蓝牙消息分包上传 CA（PEM 最大 4,096 B，单帧载荷上限 1,024 B）。暂定消息号 0x34。
+为支持客户私有服务器，新增蓝牙消息分包上传 CA（PEM 最大 4,096 B，单帧载荷上限 1,024 B）。已确认使用消息号 `0x34`。随附 V3.1.1 与当前 `main` 均未实现该消息。
 
-| 子命令 | 负载 | 说明 |
+本版相对 V3.1.1 手册的修订：每条子命令首个参数增加 `target`，一套消息管理三类服务器的 CA；结果码与网页、MQTT 通道统一（见 3.4）。
+
+| 子命令（载荷首字节） | 负载（小端） | 应答 |
 | --- | --- | --- |
-| `0x00` INFO | 查询 | 回 `ca_state`、SHA-256、到期时间、CN |
-| `0x01` BEGIN | 总长 u16（≤4096）+ CRC32 | 开始会话 |
-| `0x02` DATA | 偏移 u16 + 长度 u16（≤512）+ 数据 | 顺序写入 |
-| `0x03` END | — | 校验 CRC 与 PEM 后写入 Flash |
-| `0x04` DELETE | — | 删除自定义 CA，回到内置 CA |
+| `0x00` INFO（查询） | `target u8` | `result u8` + `ca_state u8` + `size u16` + `sha256[32]` + `not_after`（`year u16`、`month u8`、`day u8`）+ `cn_len u8` + Subject CN（≤64 B，UTF-8） |
+| `0x01` BEGIN（设置） | `target u8` + `total_len u16`（1–4096）+ `crc32 u32`（整份 PEM，IEEE 802.3） | `result u8` |
+| `0x02` DATA（设置） | `offset u16` + `len u16`（1–512）+ 数据 | `result u8` |
+| `0x03` END（设置） | — | `result u8` + `sha256[32]`（成功时） |
+| `0x04` DELETE（设置） | `target u8` | `result u8` |
 
-会话 30 s 无数据或蓝牙断开即作废。上传成功后，App 再用 0x33 设置 `ca_custom=1`。
+- `target`：`0x01` MQTT、`0x02` NTRIP、`0x03` HTTP。
+- `ca_state`：`0` 未导入，`1` 有效，`2` 已过期或尚未生效，`3` 设备时间未知、无法判断有效期。
+- 同一时刻只允许一个上传会话。BEGIN 后 30 s 无 DATA 或蓝牙断开，会话作废，已存证书不变。
+- END 依次校验长度、CRC32、PEM 解析和 CA 属性（3.3），全部通过后原子写入 Flash 并替换旧证书，失败时旧证书保持不变。
+- 设备不内置 CA 后，0x33 的 `ca_custom` 只保留兼容含义：MQTT 目标已导入有效 CA 时为 1。App 以 INFO 的 `ca_state` 为准显示证书状态。
 
 ## 1.5 请 App 回复
 
-1. 0x34 是否可用作分包上传 CA 的消息号，是否与 App 现有消息冲突。
-2. MQTT 失败原因（APP-09）是否需要经 0x33 扩展返回，App 打算怎样展示。
-3. APP-01、APP-02、APP-06、APP-11 四项必须修改的排期。
+请同步 APP-01、APP-02、APP-06、APP-11 四项必改需求的排期。
 
 ---
 
@@ -105,7 +158,8 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 - **协议**：MQTT 3.1.1，Clean Session = `true`，Keep Alive = `60 s`。
 - **传输**：仅 TLS 1.2（端口 `8883`；1883 仅限隔离调试）。IP 直连时证书须同时含 `DNS:<IP>`、`IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`（有 EKU 时含 `serverAuth`）；域名连接须含 `DNS:<host>`。
-- **身份**：默认使用 SN 和配置口令。N3d 起可配置平台分配的 Client ID 和 Username（各 ≤15 B，留空或填本机 SN 时使用 SN）。每个 Client ID 在 broker 内唯一，每个 Username 只绑定一个 SN 的 ACL。服务器用独立账号与唯一 Client ID。业务主题、LWT 和遥测 `client_id` 使用登记 SN。
+- **身份**：V3.1.1 固定 `username = clientId = <SN>`（单主题段，禁 `/` `+` `#` NUL，预留 `me` 与服务账号名）+ 口令。`main` 的 N3d 起可经网页或控制台配置 Client ID 和 Username（各 ≤15 B，留空或填 SN 时用 SN），平台须保证 Client ID 在 broker 内唯一、一个 Username 只授权一个登记 SN。业务主题、LWT 和遥测 `client_id` 始终用 SN。服务器用独立账号与唯一 `clientId`。
+- **CA**：服务器证书链须能被设备已导入的 CA 验证。后续固件不内置 CA，导入方式见第三部分。
 - **包长**：按整个 UTF-8 payload 字节数计，以 `dev.caps.limits` 为准（P2：下行 ≤ `1500 B`，上行 ≤ `1024 B`，`max_inflight = 1`）。
 
 | 主题 | 方向 | QoS | Retain | 说明 |
@@ -178,7 +232,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 {"v":1,"id":1001,"op":"dev.caps","args":{},"ts":1796282400000}
 // resp
 {"v":1,"id":1001,"code":0,"msg":"ok","data":{
-  "fw":"3.1.0","proto":[1],
+  "fw":"V3.1.1","proto":[1],
   "ops":[{"op":"dev.caps","ver":1},{"op":"dev.status","ver":1},
          {"op":"fence.list","ver":1},{"op":"fence.get","ver":1},
          {"op":"fence.put","ver":1},{"op":"fence.patch","ver":1},
@@ -359,7 +413,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 {"v":1,"evt":"fence.changed","scope":"slot","slot":0,"ver":4,"set_ver":8,"src":"web","ts":1796282431387,"ts_src":"server"}
 {"v":1,"evt":"fence.changed","scope":"set","set_ver":9,"src":"mqtt"}
 {"v":1,"evt":"fence.alarm","slot":0,"ver":4,"type":0,"state":"enter","alarm":1,"position":{"lat":31.23,"lon":121.47},"ts":1796282435000,"ts_src":"gnss"}
-{"v":1,"evt":"dev.boot","fw":"3.1.0","set_ver":8,"profile_rev":2}
+{"v":1,"evt":"dev.boot","fw":"V3.1.1","set_ver":8,"profile_rev":2}
 {"v":1,"evt":"net","since_ms":65000}
 ```
 
@@ -376,32 +430,40 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 - `v1/devices/me/telemetry`（设备 → 平台，QoS 0）：`{"gga":"$GPGGA,...","warn_status":"0","client_id":"<SN>","fence_set_ver":7,"profile_rev":2,"net_rtk":1}`。`warn_status` 为字符串 `"0"` 正常 / `"1"` 报警 / `"2"` 无定位；`client_id` 为自报 SN，不可用于鉴权；`net_rtk` 为 4G RTK 差分状态。
 - `v1/devices/<SN>`（平台 → 设备，QoS 1）：`{"params":{"warning":"1","warning_precision":"4.0"}}`。`warning` 为 `"1"` 触发 / `"2"` 解除服务端报警。
 
-## 2.6 预留：CA 证书管理（规划中，未启用）
+## 2.6 CA 证书管理：`cfg.ca.*`（设计定稿，固件未实现）
 
-目前 CA 在编译时写入固件。为支持客户私有 broker 和证书轮换，预留以下接口；固件实现并在 `dev.caps.ops` 中宣告后才可使用。
+平台远程查询和更换设备 CA。固件实现后在 `dev.caps.ops` 宣告 `cfg.ca.get`、`cfg.ca.set`、`cfg.ca.reset`，未宣告前平台不得调用（设备回 `UNSUPPORTED`）。校验规则、存储与结果码与蓝牙、网页通道相同，见第三部分。
 
 ```json
 {"v":1,"id":2001,"op":"cfg.ca.get","args":{"target":"mqtt"}}
-{"v":1,"id":2001,"code":0,"msg":"ok","data":{"target":"mqtt","source":"builtin","sha256":"<hex>","size":1284,"pending_sha256":null}}
-{"v":1,"id":2002,"op":"cfg.ca.set","args":{"target":"mqtt","sha256":"<hex>","page":0,"pages":2,"pem_b64":"<chunk>"}}
-{"v":1,"id":2002,"code":0,"msg":"ok","data":{"target":"mqtt","sha256":"<hex>","staged":true,"applied":false}}
-{"v":1,"id":2003,"op":"cfg.ca.reset","args":{"target":"mqtt"}}
+{"v":1,"id":2001,"code":0,"msg":"ok","data":{"target":"mqtt","state":"valid","sha256":"<hex>","size":1284,"not_after":"2036-11-22","cn":"RTK MQTT Test CA","pending_sha256":null}}
+{"v":1,"id":2002,"op":"cfg.ca.set","args":{"target":"mqtt","sha256":"<hex>","size":1284,"page":0,"pages":2,"pem_b64":"<chunk>"}}
+{"v":1,"id":2002,"code":0,"msg":"ok","data":{"target":"mqtt","sha256":"<hex>","staged":false,"applied":false}}
+{"v":1,"id":2003,"op":"cfg.ca.set","args":{"target":"mqtt","sha256":"<hex>","size":1284,"page":1,"pages":2,"pem_b64":"<chunk>"}}
+{"v":1,"id":2003,"code":0,"msg":"ok","data":{"target":"mqtt","sha256":"<hex>","staged":true,"applied":false}}
+{"v":1,"id":2004,"op":"cfg.ca.reset","args":{"target":"ntrip"}}
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `target` | 证书用途，预留 `mqtt`（以后可扩展 `ntrip`） |
-| `source` | 当前 CA 来源：`builtin` 固件内置 / `nvs` 客户自定义 |
-| `sha256` / `size` | PEM 内容的 SHA-256（小写十六进制）与字节数（1–4096） |
-| `pending_sha256` | 暂存待验证的新 CA 摘要，无则 `null` |
-| `page` / `pages` / `pem_b64` | 分片页号、总页数、当前分片 base64 |
-| `staged` / `applied` | 已收齐暂存 / 重连验证通过并已生效（失败自动回滚旧 CA） |
+| `target` | `mqtt`、`ntrip`、`http` |
+| `state` | `none` 未导入 / `valid` 有效 / `expired` 过期或未生效 / `time_unknown` 设备时间未知 |
+| `sha256` / `size` | 整份 PEM 的 SHA-256（小写十六进制）与字节数（1–4096）。`set` 每页都带同一组值，作为会话标识 |
+| `not_after` / `cn` | 第一张证书的到期日（UTC）与 Subject CN |
+| `page` / `pages` / `pem_b64` | 页号从 0 起、总页数、本页 base64。每页解码后 ≤768 B，整条请求须 ≤1500 B |
+| `pending_sha256` | 仅 `mqtt`：已暂存、等待重连验证的新 CA 摘要，无则 `null` |
+| `staged` / `applied` | 收齐并通过 3.3 校验后 `staged=true`；新 CA 重连成功后 `applied=true`，以 `dev.ca` 事件通知 |
+
+- **`mqtt` 目标两段提交**：远程换 MQTT CA 若出错，设备会失联，所以收齐后先暂存，断开并用新 CA 重连。重连成功则新 CA 生效并删除旧 CA；60 s 内失败则回滚旧 CA 重连，并上报 `{"v":1,"evt":"dev.ca","target":"mqtt","sha256":"<hex>","applied":false,"reason":"tls"}`。
+- **`ntrip` / `http` 目标**：收齐校验后直接替换，`applied=true`。
+- 页必须按序发送；页号不连续、`sha256` 与进行中会话不同或 60 s 内没有下一页，会话作废并回对应结果码。`cfg.ca.reset` 删除该目标的 CA；删除 `mqtt` CA 后 MQTT 下次重连会失败，平台界面须二次确认。
+- 平台只能读取摘要和元数据，设备不回传 PEM 内容。
 
 ## 2.7 平台需要实现的事项
 
 上线前必须完成：
 
-1. **TLS 与 broker 安全**：broker 只开 TLS 1.2（8883），证书满足 2.1 的 SAN 要求。用户名为 SN 时可用 `p2/%u/#` 模板，自定义用户名按登记 SN 绑定逐账号 ACL。禁止 `req` retain，测试与生产使用不同 CA，并把生产 CA 文件交给固件组（当前换 CA 需重新编译固件）。
+1. **TLS 与 broker 安全**：broker 只开 TLS 1.2（8883），证书满足 2.1 的 SAN 要求；按 `p2/%u/#` 做严格 ACL 隔离；禁止 `req` retain；测试与生产使用不同 CA。V3.1.1 与当前 `main` 换 CA 仍需重新编译固件；上传接口实现后，生产 CA 经第三部分的接口导入，不再随固件发布。
 2. **账号、权限与审计**：多用户、RBAC（只读/编辑/管理员）、SSO、操作审计、登录限速；凭证进密钥管理，不落库、不进日志、不可导出。
 3. **设备注册与凭证**：SN 白名单与合法性校验；broker 账号与 ACL 自动签发、吊销；SN 复用或换板时清理镜像基线与离线队列。
 4. **持久化与多实例**：使用生产数据库，分表存镜像、冲突、离线队列、事件、流水并设保留期；多实例下保证单 SN 串行下发、`id` 持久化单调递增。
@@ -410,59 +472,124 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 建议：批量替换事务 UI（设备宣告 `fence.sync.*` 时开放）、多边形前置校验（3–40 点、首尾重合、跨日界线）、报警档案编辑与业务类型名映射、`fence.alarm` 地图高亮与事件时间线、多设备分组下发。
 
-以下由设备决定，平台不能改：P2 硬件上限（10 槽 / 40 点 / 16 档案 / 1 音型 / 下行 1500 B / 上行 1024 B / `max_inflight=1`）、版本号由设备分配、EC600U 仅支持 TLS 1.2、运行期 CA 更新与双向 TLS（见 2.6）。
+以下由设备决定，平台不能改：P2 硬件上限（10 槽 / 40 点 / 16 档案 / 1 音型 / 下行 1500 B / 上行 1024 B / `max_inflight=1`）、版本号由设备分配、EC600U 仅支持 TLS 1.2、双向 TLS（未实现）。运行期 CA 更新见 2.6 与第三部分。
 
 ---
 
-# 附录 测试固件升级与验证
+# 第三部分 CA 证书上传与校验（设计定稿，固件待实现）
 
-升级前在 `firmware/` 目录核对摘要：`sha256sum -c SHA256SUMS`。下文命令都在该目录执行。
+本部分是固件、App 与平台三方共用的约定。第一部分 1.4（蓝牙 0x34）和第二部分 2.6（MQTT `cfg.ca.*`）只描述各自的报文格式，存储、校验和结果码以本部分为准。
 
-## A.1 网页 OTA（推荐，保留全部配置）
+## 3.1 目标与原则
 
-1. 让设备进入 Wi-Fi 网页配置模式，任选一种：Nav App 发蓝牙 0x28 SET（负载 `[0]=1`）；或在 USB 串口控制台（2 Mbaud）执行 `radio wifi`。
-2. 手机或电脑连接热点 `P2-<SN>`，默认口令 `12345678`，打开 `http://192.168.10.12/`。
-3. 进入“系统 → 固件”页，选择 `rtk_main-V3.1.0-224f94d-ota.bin`。页面显示“当前版本 → 新版本”，确认后上传，约 20 s 完成。
-4. 设备回 `{"ok":true,"ver":"V3.1.0",...}` 后自动重启。新固件正常运行 30 s 后才确认有效；这 30 s 内若崩溃、看门狗复位或掉电，会自动回到旧版本。
-5. 热点 300 s 无人连接，或在网页点“退出”，设备回到蓝牙模式。
+- 客户固件和后续测试固件**不预编译任何 CA**。设备出厂没有 CA，按部署的服务器导入。
+- 一台设备最多保存三份 CA，分别对应 MQTT、NTRIP、HTTP 三类服务器，互不覆盖。
+- 三个上传入口（蓝牙 0x34、网页、MQTT `cfg.ca.*`）共用一套校验和存储，任一入口写入的证书其余入口都能读到摘要。
+- 证书只是信任锚，不是机密，但设备不回传 PEM 原文，日志只打印 SHA-256 前 8 字节。
 
-也可以用命令行上传：
+## 3.2 存储位置
+
+上传的 CA 存在 **cfg 配置分区**（分区表中标签为 `spiffs`、偏移 `0x3D0000`、128 KB，实际按 NVS 格式使用）的独立命名空间 `ca` 中。不覆盖编译进固件的 CA，也不新增分区。
+
+| 键 | 内容 |
+| --- | --- |
+| `ca/mqtt` | 单条 blob：`ver u8`、`rsv u8`、`size u16`、`sha256[32]`、`not_after u32`（Unix 秒）、PEM 原文（≤4096 B）。整条 ≤4136 B |
+| `ca/ntrip` | 同上 |
+| `ca/http` | 同上 |
+| `ca/mqtt_new` | 仅 MQTT 远程两段提交期间的暂存证书，生效或回滚后删除 |
+
+选择理由：
+
+| 方案 | 结论 | 原因 |
+| --- | --- | --- |
+| 覆盖固件内置 CA | 否 | 内置 CA 位于 OTA 应用分区的镜像内，改写会破坏镜像校验，下次 OTA 也会被覆盖；客户固件不再内置 CA |
+| 新建证书专用分区 | 否 | 4 MB Flash 已分配到 `0x400000`，布局与旧 P2 固件共用（ADR-0022）。分区表不能经 OTA 更新，整机设备只能 OTA，新分区无法下发 |
+| cfg 分区独立命名空间 | **采用** | 分区已存在，与系统 NVS 隔离，OTA 不影响。NVS 单键写入是原子的，写新值成功后才失效旧值，掉电不会留下半份证书。cfg 共 4,032 个条目，三份 4 KB 证书约占 400 个（约 10%） |
+
+各类证书的生效方式：
+
+- **MQTT**：沿用现有流程。MQTT 拨号后，`MqttClient` 比对模组内 `UFS:n3a_<SHA-256 前 16 位>.pem`，不存在则删除旧文件、`AT+QFUPL` 上传、`AT+QSSLCFG="cacert"` 绑定。证书来源由编译期常量改为 `ca/mqtt`。
+- **NTRIP / HTTP**：现有固件没有对应的 TLS 客户端，本期只实现存储、查询和删除，供以后 NTRIP over TLS（EC600U SSL 通道）或 HTTP 客户端使用。
+
+## 3.3 校验流程
+
+三个入口在写 Flash 前按以下顺序校验，任一步失败即返回对应结果码（3.4），已存证书保持不变。
+
+1. `target` 是 `mqtt`、`ntrip`、`http` 之一。
+2. 总长 1–4,096 B。
+3. 传输完整性：蓝牙比对 BEGIN 声明的 CRC32；MQTT 比对请求声明的 SHA-256；网页若带 `X-Ca-Sha256` 头则比对 SHA-256。
+4. PEM 解析：内容只含 `-----BEGIN CERTIFICATE-----` 块，用 mbedTLS 逐张解析 X.509，1–4 张。
+5. CA 属性：每张证书须含 `basicConstraints CA:TRUE`。误传服务器自身的叶子证书在这一步拒绝。
+6. 有效期：设备时间已知（GNSS、平台 `ts` 或浏览器校时）时，`notBefore ≤ 当前时间 ≤ notAfter`，否则拒绝。时间未知时允许写入，状态记为 `time_unknown`，取得时间后重新判断。
+7. 原子写入 `ca/<target>`，更新运行态摘要，MQTT 目标触发重连（远程通道见 2.6 两段提交）。
+
+EC600U 对多证书 PEM 文件的支持尚未经 HIL 确认，确认前测试只用单张根 CA。
+
+## 3.4 结果码（三个通道统一）
+
+| 含义 | 0x34 `result` | 网页 `err`（HTTP 状态） | MQTT `code` |
+| --- | ---: | --- | --- |
+| 成功 | 0 | —（200） | `0` OK |
+| 另一上传会话进行中 | 1 | `busy`（409） | `5` BUSY |
+| 长度为 0 或超过 4,096 B | 2 | `size`（413） | `3` OUT_OF_RANGE |
+| 偏移或页号不连续、会话不存在或超时 | 3 | — | `8` TXN_INVALID |
+| CRC32 或 SHA-256 不符 | 4 | `digest`（400） | `4` CRC_MISMATCH |
+| 不是 PEM 证书或 X.509 解析失败 | 5 | `not_pem`（400） | `36` CA_PARSE_FAIL（新增） |
+| 证书不是 CA | 6 | `not_ca`（400） | `37` CA_NOT_CA（新增） |
+| 已过期或尚未生效 | 7 | `expired`（400） | `38` CA_EXPIRED（新增） |
+| 写 Flash 失败 | 8 | `storage`（500） | `6` STORAGE_FAIL |
+| `target` 非法 | 9 | `target`（400） | `1` BAD_REQUEST |
+| 查询或删除的目标未导入 | 10 | `not_found`（404） | `32` NOT_FOUND |
+
+## 3.5 网页接口（Wi-Fi 配置模式）
+
+设备进入 Wi-Fi 网页配置模式（0x28 或控制台 `radio wifi`）后，在 `http://192.168.10.12/` 提供以下接口，网页“系统 → 证书”页调用同一组接口。
 
 ```sh
-curl --data-binary @rtk_main-V3.1.0-224f94d-ota.bin \
-     -H 'Content-Type: application/octet-stream' http://192.168.10.12/ota
-curl http://192.168.10.12/ota/info    # 查看两个固件槽的版本
+# 查询
+curl 'http://192.168.10.12/ca/info?target=mqtt'
+# {"ok":true,"target":"mqtt","state":"valid","size":1284,"sha256":"<hex>","not_after":"2036-11-22","cn":"RTK MQTT Test CA"}
+
+# 上传：请求体为 PEM 原文，X-Ca-Sha256 可选
+curl --data-binary @ca.pem -H 'Content-Type: application/x-pem-file' \
+     -H "X-Ca-Sha256: $(sha256sum ca.pem | cut -d' ' -f1)" \
+     'http://192.168.10.12/ca?target=mqtt'
+# 失败示例 {"ok":false,"err":"not_ca","code":6}
+
+# 删除
+curl -X POST 'http://192.168.10.12/ca/delete?target=mqtt'
 ```
 
-设备允许降级，不比较版本号。自动回滚需要新版 bootloader：从未用 A.2 串口刷过本版 bootloader 的旧板子，OTA 照常可用，但新固件启动失败时不会自动回退。
+未导入时 `/ca/info` 返回 `{"ok":true,"target":"mqtt","state":"none"}`。`code` 与 0x34 的 `result` 相同。
 
-## A.2 串口烧录（新板、救砖或补 bootloader）
+## 3.6 待决事项
 
-只写下面四个区域。**不要**整片擦除，也不要从 0x0 写合并镜像，否则会清掉设备里的 SN、MQTT/NTRIP 配置和围栏。
-
-```sh
-python -m esptool --chip esp32 -p <串口> -b 460800 \
-  --before default-reset --after hard-reset \
-  write-flash --flash-mode dio --flash-size 4MB --flash-freq 80m \
-  0x1000  serial/bootloader.bin \
-  0x8000  serial/partition-table.bin \
-  0xe000  serial/ota_data_initial.bin \
-  0x10000 rtk_main-V3.1.0-224f94d-ota.bin
-```
-
-## A.3 升级后验证
-
-| 检查 | 方法 | 期望 |
+| 事项 | 建议 | 决定人 |
 | --- | --- | --- |
-| 版本 | 蓝牙 0x01 查询固件版本，或网页“系统 → 固件” | `V3.1.0` |
-| 配置保留 | Nav“物联网平台”页 | 开关、地址、端口与升级前一致，密码栏为空（设备不回读密码） |
-| MQTT 在线 | Nav 物联网平台页状态，或控制台 `mqtt status` | 在线（`state=online`） |
-| 围栏 | Nav 围栏页，或平台 `fence.list` | 条数与升级前一致 |
+| 恢复出厂是否清除 `ca` 命名空间 | 保留。证书属于部署配置，清除后设备无法连回服务器；需要时用 DELETE 单独删除 | 固件组 |
+| 测试证书来源 | 测试 VPS 继续用现有自签 CA，经上传接口导入，不再编进镜像 | 固件组 + 平台 |
+| `cfg.ca.*` 新增错误码 36–38 | 写入 MQTT 协议冻结版本前与平台确认 | 平台 |
+| App 证书页交互 | 选择文件 → 0x34 上传 → INFO 回显 CN 与到期日 | App |
 
-MQTT 连不上时，看控制台 `mqtt status`：
+## 3.7 交接分工与测试
 
-| 输出 | 含义 | 处理 |
+**平台（本次交接）**
+
+1. 现有联调继续使用 V3.1.1 内置测试 CA，broker 证书满足 2.1 的 SAN 要求。
+2. 平台实现 `cfg.ca.get/set/reset` 的下发与界面：文件选择、本地预检（PEM、CA:TRUE、有效期、≤4,096 B）、按 768 B 分页、两段提交状态与 `dev.ca` 事件展示。设备宣告前用 mock 设备验证。
+3. 准备以下测试证书，固件实现后三个通道用同一组文件验证：
+
+| 文件 | 生成方式 | 期望结果 |
 | --- | --- | --- |
-| `last_error=open:5` | TCP/TLS 建链失败 | 核对 broker 地址、端口；服务器证书须由固件内置 CA 签发，IP 直连须含 `IP:<IP>` 与 `DNS:<IP>` SAN。本测试固件只信任测试 VPS 的 CA |
-| `last_error=conn:5` | broker 拒绝认证 | 核对密码与 broker 账号。用户名为配置值，空值时使用 SN |
-| `fails`、`backoff_ms` | 连续失败次数（封顶 6）、距下次重试的剩余时间 | 等待重试，或改正配置后重启 |
+| `ca-valid.pem` | `openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj '/CN=P2 Test CA' -addext basicConstraints=critical,CA:TRUE -keyout ca.key -out ca-valid.pem` | 0 成功 |
+| `ca-expired.pem` | 同上，把 `-days 3650` 换成 `-not_before 20200101000000Z -not_after 20210101000000Z` | 7 过期 |
+| `leaf.pem` | `openssl req -x509 -CA ca-valid.pem -CAkey ca.key -newkey rsa:2048 -nodes -days 365 -subj '/CN=broker' -addext basicConstraints=critical,CA:FALSE -keyout leaf.key -out leaf.pem` | 6 不是 CA |
+| `big.pem` | 拼接多张证书使总长 >4,096 B | 2 长度 |
+| `garbage.pem` | 任意文本 | 5 非 PEM |
+
+**固件组（后续实现）**
+
+1. Kconfig `RTK_MQTT_CA_PEM` 默认改为空，空值时不嵌入 CA；TLS 开启且未导入 CA 时，`mqtt status` 显示未导入 CA，不拨 TLS。
+2. 新增 CA 存储模块（`ca` 命名空间、3.3 校验、运行态摘要），`MqttClient::bindCa` 改从存储取证书。
+3. 依次实现网页接口、蓝牙 0x34、MQTT `cfg.ca.*`，0x33 的 `ca_state` 与 `ca_custom` 改为实际值。
+4. HIL：三通道各用 3.7 的五个证书文件验证结果码；MQTT 导入有效 CA 后连上测试 VPS；导入错误 CA 后 `open:5`；远程两段提交回滚；掉电与 OTA 后证书保留。
