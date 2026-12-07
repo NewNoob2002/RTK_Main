@@ -1,6 +1,7 @@
 // 配置：全部来自环境变量（.env 由 loadDotEnv 读入，不覆盖已有环境）。
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { isMqttTlsUrl } from "./mqttTls.js";
 import { redactUrl } from "./redact.js";
 
 export interface Config {
@@ -19,6 +20,12 @@ export interface Config {
   mqttUsername?: string;
   mqttPassword?: string;
   mqttClientId: string;
+  /** TLS（仅 mqtts:// 生效）：CA 文件、双向认证客户端证书/私钥、服务器名覆盖、校验开关；最低版本固定 TLS 1.2。 */
+  mqttCaFile?: string;
+  mqttCertFile?: string;
+  mqttKeyFile?: string;
+  mqttServername?: string;
+  mqttRejectUnauthorized: boolean;
   dbPath: string;
   webDir?: string;
   /** 离线排队 TTL（ms） */
@@ -72,6 +79,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mqttUsername: env.MQTT_USERNAME || undefined,
     mqttPassword: env.MQTT_PASSWORD || undefined,
     mqttClientId: env.MQTT_CLIENT_ID ?? "fence-svc",
+    mqttCaFile: env.MQTT_CA_FILE || undefined,
+    mqttCertFile: env.MQTT_CERT_FILE || undefined,
+    mqttKeyFile: env.MQTT_KEY_FILE || undefined,
+    mqttServername: env.MQTT_TLS_SERVERNAME || undefined,
+    mqttRejectUnauthorized: bool(env.MQTT_TLS_REJECT_UNAUTHORIZED, true),
     dbPath: env.DB_PATH ?? "data/fence.sqlite",
     webDir: env.WEB_DIR || undefined,
     offlineTtlMs: num(env.OFFLINE_TTL_MS, 300_000),
@@ -100,6 +112,14 @@ export function publicConfig(c: Config): Record<string, unknown> {
     mqttUrl: redactUrl(c.mqttUrl),
     mqttUsername: c.mqttUsername ? c.mqttUsername.slice(0, 1) + "***" : null,
     mqttPassword: c.mqttPassword ? "***" : null,
+    mqttTls: {
+      enabled: isMqttTlsUrl(c.mqttUrl),
+      caFile: c.mqttCaFile ?? null,
+      clientCert: !!c.mqttCertFile,
+      servername: c.mqttServername ?? null,
+      rejectUnauthorized: c.mqttRejectUnauthorized,
+      minVersion: "TLSv1.2",
+    },
     dbPath: c.dbPath,
     offlineTtlMs: c.offlineTtlMs,
     reconcileIntervalMs: c.reconcileIntervalMs,

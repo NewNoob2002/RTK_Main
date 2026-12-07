@@ -42,6 +42,7 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 |---|---|---|
 | `ADMIN_USER` / `ADMIN_PASSWORD` | admin / admin | 单账户；默认口令启动时告警，公网部署必须修改 |
 | `MQTT_URL` `MQTT_USERNAME` `MQTT_PASSWORD` | `mqtt://127.0.0.1:1883` | 订阅 `p2/+/resp` `p2/+/evt` `p2/+/online` 与 `v1/devices/me/telemetry` |
+| `MQTT_CA_FILE` `MQTT_CERT_FILE` `MQTT_KEY_FILE` `MQTT_TLS_SERVERNAME` `MQTT_TLS_REJECT_UNAUTHORIZED` | 空 / `true` | TLS 1.2 预留（`mqtts://` 或 `wss://` 时生效，最低版本固定 `TLSv1.2`；客户端证书/私钥须成对配置） |
 | `COOKIE_SECURE` | false | HTTPS 部署置 true（compose 已设） |
 | `TRUST_PROXY` | false | 位于 Caddy 之后置 true，使登录限速/同源校验使用转发头 |
 | `LOGIN_MAX_FAILS` / `LOGIN_WINDOW_MS` | 5 / 10 min | 每 IP 失败次数超限 → 429 + `Retry-After` |

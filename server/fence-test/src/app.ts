@@ -10,6 +10,7 @@ import { createHttp } from "./http.js";
 import { Logger } from "./log.js";
 import { DeviceManager } from "./manager.js";
 import { MqttBridge } from "./mqttBridge.js";
+import { mqttTlsOptions } from "./mqttTls.js";
 import { WsHub } from "./ws.js";
 
 export interface App {
@@ -29,6 +30,8 @@ export async function startApp(cfg: Config, opts: { log?: Logger; schemas?: Sche
   const log = opts.log ?? new Logger(cfg.logLevel, secrets);
   if (opts.log) opts.log.setSecrets(secrets);
   if (cfg.adminPassword === "admin") log.warn("管理员口令仍为默认值 admin，部署前请在 .env 设置 ADMIN_PASSWORD");
+  // 先校验并加载 TLS 证书，失败时在打开 SQLite 前立即退出，避免泄漏数据库连接。
+  const tls = mqttTlsOptions(cfg);
   const schemas = opts.schemas ?? new Schemas();
   const db = new Db(cfg.dbPath, { mqttLog: cfg.mqttLogKeep, events: cfg.eventKeep });
   const auth = new Auth(cfg);
@@ -40,6 +43,7 @@ export async function startApp(cfg: Config, opts: { log?: Logger; schemas?: Sche
     username: cfg.mqttUsername,
     password: cfg.mqttPassword,
     clientId: cfg.mqttClientId,
+    tls,
     log,
     onMessage: (t, p, q, r) => manager.handleMessage(t, p, q, r),
     onState: (up) => {

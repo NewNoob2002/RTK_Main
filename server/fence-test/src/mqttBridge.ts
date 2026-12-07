@@ -4,12 +4,14 @@ import { SERVER_SUBS } from "../protocol/topics.js";
 import type { Publisher } from "../protocol/session.js";
 import { redactUrl } from "./redact.js";
 import type { Logger } from "./log.js";
+import type { MqttTlsOptions } from "./mqttTls.js";
 
 export interface BridgeOptions {
   url: string;
   username?: string;
   password?: string;
   clientId: string;
+  tls?: MqttTlsOptions;
   log: Logger;
   onMessage: (topic: string, payload: Buffer, qos: 0 | 1 | 2, retain: boolean) => void;
   onState: (connected: boolean) => void;
@@ -29,6 +31,7 @@ export class MqttBridge implements Publisher {
       reconnectPeriod: 2000,
       connectTimeout: 10_000,
       keepalive: 30,
+      ...(this.o.tls ?? {}),
     });
     this.client = c;
     c.on("connect", () => {
