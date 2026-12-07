@@ -155,6 +155,10 @@ std::string_view s_ca_body{};
 enum class CaWire { kNormal, kTrickle, kStall, kLost };
 CaWire s_ca_wire = CaWire::kNormal;
 size_t s_ca_total = 0; ///< 当前请求的正文总长，故障在首片之后注入。
+constexpr int kCaSocket = 1002;
+constexpr long kCaDefaultReceiveWaitMs = 5000L;
+long s_ca_receive_wait_ms = kCaDefaultReceiveWaitMs;
+uint32_t s_ca_trickle_step_ms = 4000U;
 const char *s_ca_sha = nullptr;
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
@@ -708,14 +712,19 @@ int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 {
     if (std::string_view{r->uri}.starts_with("/ca?")) {
         if (s_ca_wire == CaWire::kStall && s_ca_body.size() < s_ca_total) {
-            s_nowMs += 5000U; // httpd recv_wait_timeout 到期。
+            s_nowMs += static_cast<uint32_t>(s_ca_receive_wait_ms);
             return HTTPD_SOCK_ERR_TIMEOUT;
         }
         if (s_ca_wire == CaWire::kLost && s_ca_body.size() < s_ca_total) {
             return -1 /* HTTPD_SOCK_ERR_FAIL */;
         }
         if (s_ca_wire == CaWire::kTrickle) {
-            s_nowMs += 4000U; // 每次都在单次 recv 超时内，但总时长不断累积。
+            const auto wait = static_cast<uint32_t>(s_ca_receive_wait_ms);
+            if (s_ca_trickle_step_ms >= wait) {
+                s_nowMs += wait;
+                return HTTPD_SOCK_ERR_TIMEOUT;
+            }
+            s_nowMs += s_ca_trickle_step_ms;
             len = 1U;
         }
         const auto part = s_ca_body.substr(0, std::min(len, size_t{97}));
@@ -1003,7 +1012,7 @@ int lwip_socket(int /*domain*/, int /*type*/, int /*protocol*/)
 
 /**
  * @brief 模拟设置 lwIP 套接字选项
- * @param s: 套接字描述符（未使用）
+ * @param s: 套接字描述符
  * @param level: 选项层级（未使用）
  * @param optname: 选项名（未使用）
  * @param optval: 选项值（未使用）
@@ -1011,30 +1020,42 @@ int lwip_socket(int /*domain*/, int /*type*/, int /*protocol*/)
  * @retval 0 始终成功
  * @note 主机测试桩。
  */
-int lwip_setsockopt(int /*s*/, int /*level*/, int optname, const void *optval, socklen_t optlen)
+int lwip_setsockopt(int s, int /*level*/, int optname, const void *optval, socklen_t optlen)
 {
+    if (s == kCaSocket && optname == SO_RCVTIMEO) {
+        assert(optlen == sizeof(timeval));
+        const auto &wait = *static_cast<const timeval *>(optval);
+        s_ca_receive_wait_ms = wait.tv_sec * 1000L + wait.tv_usec / 1000L;
+        return 0;
+    }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (optname == SO_RCVTIMEO) {
         assert(optlen == sizeof(timeval));
         s_ota.receiveWaitS = static_cast<const timeval *>(optval)->tv_sec;
     }
-#else
-    static_cast<void>(optname);
-    static_cast<void>(optval);
-    static_cast<void>(optlen);
 #endif
     return 0;
 }
 
-#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-/** @brief 返回模拟的接收等待选项。 @param optname: 选项名。 @param optval: 输出值。 @param optlen: 输出容量。 @retval 0 已读取。 */
-int lwip_getsockopt(int, int, int optname, void *optval, socklen_t *optlen)
+/** @brief 返回模拟的接收等待选项。 @param s: 套接字描述符。 @param optname: 选项名。
+ * @param optval: 输出值。 @param optlen: 输出容量。 @retval 0 已读取。 */
+int lwip_getsockopt(int s, int, int optname, void *optval, socklen_t *optlen)
 {
     assert(optname == SO_RCVTIMEO && *optlen == sizeof(timeval));
+    if (s == kCaSocket) {
+        *static_cast<timeval *>(optval) = {.tv_sec = s_ca_receive_wait_ms / 1000L,
+                                           .tv_usec = (s_ca_receive_wait_ms % 1000L) * 1000L};
+        return 0;
+    }
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     *static_cast<timeval *>(optval) = {.tv_sec = s_ota.receiveWaitS, .tv_usec = 0};
     return 0;
+#else
+    return -1;
+#endif
 }
 
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 /** @brief 记录原始 HTTP 回包或模拟发送窗口已满。 @param dataptr: 数据。 @param size: 长度。 @param flags: 发送标志。 @retval 完整发送的字节数，或 -1。 */
 ssize_t lwip_send(int, const void *dataptr, size_t size, int flags)
 {
@@ -3510,6 +3531,8 @@ void testCaHttpContract()
         req.method = method;
         req.uri = url;
         req.handle = &s_httpd;
+        req.sockfd = kCaSocket;
+        s_ca_receive_wait_ms = kCaDefaultReceiveWaitMs;
         req.user_ctx = route->user_ctx;
         req.content_len = body.size();
         lastRet = route->handler(&req);
@@ -3533,22 +3556,47 @@ void testCaHttpContract()
     error("404 Not Found", "not_found", 10);
     call("/ca/info?target=ftp", HTTP_GET);
     error("400 Bad Request", "target", 9);
-    call("/ca?target=http&target=mqtt", HTTP_POST, ca_fixture::kValid);
+    constexpr auto kBadTarget = "/ca?target=http&target=mqtt";
+    call(kBadTarget, HTTP_POST, std::string(ca::kMaxPem, 'x'));
     error("400 Bad Request", "target", 9);
+    assert(lastRet == ESP_OK && unread == 0U && s_ca_receive_wait_ms == kCaDefaultReceiveWaitMs);
+    // 停传和每片耗时 600 ms 的慢传都必须在 1500 ms 内结束，随后可处理下一条请求。
+    s_ca_trickle_step_ms = 600U;
+    for (const auto wire : {CaWire::kStall, CaWire::kTrickle}) {
+        s_ca_wire = wire;
+        const auto before = s_nowMs;
+        call(kBadTarget, HTTP_POST, ca_fixture::kValid);
+        error("400 Bad Request", "target", 9);
+        assert(lastRet == ESP_FAIL && unread > 0U && s_nowMs - before <= 1500U);
+        s_ca_wire = CaWire::kNormal;
+        call(kInfo, HTTP_GET);
+        assert(lastRet == ESP_OK && s_httpd.lastRespStatus == "200 OK" &&
+               s_httpd.lastRespBody == kNone);
+    }
+    s_ca_trickle_step_ms = 4000U;
     call(kPost, HTTP_POST);
     error("413 Payload Too Large", "size", 2);
     call(kPost, HTTP_POST, std::string(ca::kMaxPem + 1U, 'x'));
     error("413 Payload Too Large", "size", 2);
-    // 提前拒绝：小正文被排空并保持连接；超过排空上限的正文应答后关闭连接。
-    assert(lastRet == ESP_OK && unread == 0U);
-    call(kPost, HTTP_POST, std::string(3U * ca::kMaxPem, 'x'));
-    error("413 Payload Too Large", "size", 2);
-    assert(lastRet == ESP_FAIL && unread == 3U * ca::kMaxPem);
-    assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
+    assert(lastRet == ESP_FAIL && unread == ca::kMaxPem + 1U);
+    // busy 不能读取竞争请求的正文，也不能释放原上传的事务。
+    const auto phoneBody = ca_fixture::kValid;
+    assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, phoneBody.size(), s_nowMs) ==
+           ca::Result::kOk);
+    s_ca_wire = CaWire::kStall;
+    const auto busyStarted = s_nowMs;
     call(kPost, HTTP_POST, ca_fixture::kValid);
     error("409 Conflict", "busy", 1);
-    assert(lastRet == ESP_OK && unread == 0U);
-    ca::cancel(ca::Owner::kPhone);
+    assert(lastRet == ESP_FAIL && unread == ca_fixture::kValid.size() && s_nowMs == busyStarted);
+    s_ca_wire = CaWire::kNormal;
+    const void *phoneData = phoneBody.data();
+    const std::span phoneBytes{static_cast<const uint8_t *>(phoneData), phoneBody.size()};
+    assert(ca::append(ca::Owner::kPhone, 0U, phoneBytes, s_nowMs) == ca::Result::kOk);
+    assert(ca::seal(ca::Owner::kPhone, s_nowMs) == ca::Result::kOk);
+    ca::Info phoneMeta{};
+    assert(ca::finish(ca::time(), {}, nullptr, phoneMeta) == ca::Result::kOk);
+    assert(phoneMeta.state == ca::State::kValid &&
+           ca::erase(ca::Target::kNtrip) == ca::Result::kOk);
     call(kPost, HTTP_POST, "invalid PEM");
     error("400 Bad Request", "not_pem", 5);
     call(kPost, HTTP_POST, ca_fixture::kLeaf);
@@ -3558,6 +3606,12 @@ void testCaHttpContract()
     call(kPost, HTTP_POST, ca_fixture::kValid, "wrong size");
     error("400 Bad Request", "digest", 4);
     assert(lastRet == ESP_OK && unread == 0U); // 摘要头格式错误：正文已排空。
+    s_ca_wire = CaWire::kStall;
+    const auto badHeaderStarted = s_nowMs;
+    call(kPost, HTTP_POST, ca_fixture::kValid, "wrong size");
+    error("400 Bad Request", "digest", 4);
+    assert(lastRet == ESP_FAIL && unread > 0U && s_nowMs - badHeaderStarted <= 1500U);
+    s_ca_wire = CaWire::kNormal;
     const std::string wrongHash(64U, '0');
     call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
     error("400 Bad Request", "digest", 4);
