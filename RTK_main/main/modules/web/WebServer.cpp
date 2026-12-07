@@ -58,6 +58,8 @@ constexpr uint32_t kMinIdleExitS = 60U;
 constexpr uint32_t kMaxIdleExitS = 3600U;
 constexpr uint8_t kMaxStations = 2U;
 constexpr uint16_t kMaxHttpSockets = 3U;
+// 默认 4096 B 栈在 CA 证书 X.509 解析后最坏仅余 264 B（HIL B16）；仅 Wi-Fi 模式生效，蓝牙 +0 B。
+constexpr size_t kHttpdStackBytes = 5120U;
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 constexpr uint16_t kBaseUriHandlers = 9U; // 基础 3 条，加 CA 3 条及 OTA 3 条。
 #else
@@ -747,6 +749,7 @@ fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
 fw::Result WebModule::startHttpd() noexcept
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = kHttpdStackBytes;
     cfg.core_id = 0; // ADR-0017 §2.3：固定 core 0，与 core 1 的 kLink 隔离。
     cfg.max_open_sockets = kMaxHttpSockets;
     cfg.max_uri_handlers = kMaxUriHandlers;

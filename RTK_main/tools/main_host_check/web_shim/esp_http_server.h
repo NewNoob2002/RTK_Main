@@ -39,6 +39,7 @@ typedef enum {
     HTTPD_500_INTERNAL_SERVER_ERROR = 0,
     HTTPD_400_BAD_REQUEST,
     HTTPD_404_NOT_FOUND,
+    HTTPD_408_REQ_TIMEOUT,
     HTTPD_ERR_CODE_MAX,
 } httpd_err_code_t;
 
@@ -48,6 +49,7 @@ typedef esp_err_t (*httpd_err_handler_func_t)(httpd_req_t *req, httpd_err_code_t
 #define ESP_ERR_HTTPD_RESP_SEND 0xb006
 
 typedef struct {
+    size_t stack_size;
     int core_id;
     uint16_t max_open_sockets;
     uint16_t max_uri_handlers;
@@ -57,7 +59,7 @@ typedef struct {
     httpd_free_ctx_fn_t global_user_ctx_free_fn;
 } httpd_config_t;
 
-#define HTTPD_DEFAULT_CONFIG() {0, 7, 8, false, NULL, NULL, NULL}
+#define HTTPD_DEFAULT_CONFIG() {4096U, 0, 7, 8, false, NULL, NULL, NULL}
 
 typedef struct httpd_uri {
     const char *uri;

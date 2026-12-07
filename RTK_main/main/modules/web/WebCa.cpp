@@ -277,6 +277,27 @@ esp_err_t respondTimeout(httpd_req_t *req) noexcept
                            : error;
 }
 
+/** @brief 判断是否为 CA 上传路由。 @param req: HTTP 请求。 @retval 是 POST /ca 或 /ca?...。 */
+bool isCaUploadRequest(const httpd_req_t &req) noexcept
+{
+    if (req.method != HTTP_POST) {
+        return false;
+    }
+    const std::string_view uri{&req.uri[0]};
+    return uri == "/ca" || uri.starts_with("/ca?");
+}
+
+/** @brief 统一处理请求解析期 408 超时，使零字节正文停顿也返回 CA JSON。
+ * @param req: HTTP 请求。 @param error: HTTPD 错误码。
+ * @retval 非 ESP_OK，通知 httpd 关闭半开连接，避免重试读死循环。 @note 仅 httpd。 */
+esp_err_t handleTimeoutError(httpd_req_t *req, httpd_err_code_t error) noexcept
+{
+    // 返回非 ESP_OK 触发 httpd 关闭连接，保持与 IDF 默认 408 语义一致。
+    const esp_err_t sent =
+        isCaUploadRequest(*req) ? respondTimeout(req) : httpd_resp_send_err(req, error, nullptr);
+    return sent != ESP_OK ? sent : ESP_FAIL;
+}
+
 /** @brief 查询摘要。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。 */
 esp_err_t handleInfo(httpd_req_t *req) noexcept
 {
@@ -353,6 +374,9 @@ esp_err_t registerCaHandlers(httpd_handle_t server,
         route.uri = "/ca/delete";
         route.handler = &handleDelete;
         result = httpd_register_uri_handler(server, &route);
+    }
+    if (result == ESP_OK) {
+        result = httpd_register_err_handler(server, HTTPD_408_REQ_TIMEOUT, &handleTimeoutError);
     }
     return result;
 }

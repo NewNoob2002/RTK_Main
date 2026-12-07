@@ -75,6 +75,7 @@ struct MockHttpdState {
     httpd_config_t config{};
     std::vector<httpd_uri_t> uris{};
     httpd_err_handler_func_t err404Handler = nullptr;
+    httpd_err_handler_func_t err408Handler = nullptr;
     bool running = false;
     bool failStop = false;
     bool failQueueWorkOnce = false;
@@ -641,6 +642,7 @@ esp_err_t httpd_stop(httpd_handle_t /*handle*/)
     s_httpd.running = false;
     s_httpd.uris.clear();
     s_httpd.err404Handler = nullptr;
+    s_httpd.err408Handler = nullptr;
     // 严格复现 IDF v6.1 httpd_main.c:612-618：global_user_ctx_free_fn 为空则断言失败（真实硬件会 free 静态对象）。
     if (s_httpd.config.global_user_ctx != nullptr) {
         assert(s_httpd.config.global_user_ctx_free_fn != nullptr);
@@ -680,6 +682,8 @@ esp_err_t httpd_register_err_handler(httpd_handle_t /*handle*/, httpd_err_code_t
     if (error == HTTPD_404_NOT_FOUND) {
         s_httpd.err404Handler = handler_fn;
         s_httpd.callOrder.emplace_back("httpd_register_err");
+    } else if (error == HTTPD_408_REQ_TIMEOUT) {
+        s_httpd.err408Handler = handler_fn;
     }
     return ESP_OK;
 }
@@ -3684,6 +3688,36 @@ void testCaHttpContract()
         assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
         ca::cancel(ca::Owner::kPhone);
     }
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    // B16 / B17b：校验 httpd 5120 B 栈与解析期 408 处理器（仅 POST /ca 返回 CA JSON，其余回默认 408）。
+    assert(s_httpd.config.stack_size == 5120U);
+    assert(s_httpd.err408Handler != nullptr);
+    auto check408 = [](httpd_method_t method, const char *uri, bool expectCaJson) {
+        s_httpd.lastRespStatus.clear();
+        s_httpd.lastRespType.clear();
+        s_httpd.lastRespBody.clear();
+        s_httpd.lastRespErrCode = -1;
+        httpd_req_t req{};
+        req.handle = &s_httpd;
+        req.method = method;
+        req.uri = uri;
+        assert(s_httpd.err408Handler(&req, HTTPD_408_REQ_TIMEOUT) == ESP_FAIL);
+        if (expectCaJson) {
+            assert(s_httpd.lastRespErrCode == -1);
+            assert(s_httpd.lastRespStatus == "408 Request Timeout");
+            assert(s_httpd.lastRespType == "application/json");
+            assert(s_httpd.lastRespBody == R"({"ok":false,"err":"timeout","code":3})");
+        } else {
+            assert(s_httpd.lastRespErrCode == static_cast<int>(HTTPD_408_REQ_TIMEOUT));
+        }
+    };
+    check408(HTTP_POST, kPost, true);
+    check408(HTTP_POST, "/ca", true);
+    check408(HTTP_POST, kDelete, false);
+    check408(HTTP_GET, kPost, false);
+    check408(HTTP_POST, "/ota", false);
+    check408(HTTP_GET, "", false);
     call(kInfo, HTTP_GET);
     assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
     call(kDelete, HTTP_POST);
