@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "modules/ca/CaDiag.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "rtos/EspStatus.hpp"
 #include "web_proto/Writer.hpp"
@@ -200,7 +201,11 @@ Received receive(httpd_req_t *req) noexcept
         }
         offset += size;
     }
-    return {ca::seal(ca::Owner::kHttp, rtos::nowMs()), Wire::kClean};
+    const auto sealed = ca::seal(ca::Owner::kHttp, rtos::nowMs());
+#if defined(RTK_CA_DIAG)
+    ca::diag::noteStack(ca::diag::samples.httpdStackFree); // httpd 任务栈高水位（sys tasks 也会列出 httpd）
+#endif
+    return {sealed, Wire::kClean};
 }
 
 /** @brief 排空未读正文，使提前拒绝后的应答能被浏览器完整读到。 @param req: HTTP 请求。

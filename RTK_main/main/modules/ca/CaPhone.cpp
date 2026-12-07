@@ -3,6 +3,7 @@
 #include "modules/ca/CaPhone.hpp"
 
 #if defined(ESP_PLATFORM)
+#include "modules/ca/CaDiag.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #endif
@@ -38,6 +39,9 @@ constexpr size_t kWorkerStackBytes = 4096U;
 void worker(void *) noexcept
 {
     servicePhoneWork();
+#if defined(RTK_CA_DIAG)
+    diag::noteStack(diag::samples.workerStackFree); // 自删除前的栈高水位
+#endif
     vTaskDelete(nullptr);
 }
 #endif

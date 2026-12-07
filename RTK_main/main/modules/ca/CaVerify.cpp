@@ -15,6 +15,7 @@
 #include <openssl/x509v3.h>
 #endif
 
+#include "modules/ca/CaDiag.hpp"
 #include "proto/Frame.hpp"
 #include "web_proto/JsonParser.hpp"
 
@@ -272,6 +273,9 @@ Result verify(std::span<uint8_t> pem, Epoch now, std::optional<uint32_t> crc, co
     if (expected != nullptr && cert.info.hash != *expected) {
         return Result::kDigest;
     }
+#if defined(RTK_CA_DIAG)
+    const diag::HeapProbe probe; // 采样 parseChain 前后内部堆，供 HIL 核对 mbedTLS 峰值
+#endif
     const auto result = parseChain(pem, cert);
     if (result != Result::kOk) {
         return result;
