@@ -18,6 +18,7 @@
 #include "app/PowerRequests.hpp"
 #include "cli/Out.hpp"
 #include "fw/Log.hpp"
+#include "modules/ca/CaCmds.hpp"
 #include "modules/net/NetModule.hpp"
 #include "modules/oled/OledCmds.hpp"
 #include "modules/ota/OtaCmds.hpp"
@@ -274,6 +275,7 @@ bool registerCommandTables() noexcept
         (kEnabled("net") || kEnabled("ntrip")) ? &netCmds : nullptr,
         kEnabled("ind") ? &indicatorCmds : nullptr,
         kEnabled("fence") ? &fenceCmds : nullptr,
+        kEnabled("ca") ? &ca::commands : nullptr,
     };
     // 命令表地址在 init 后不可变；handler 经 phase 原子门控。
     size_t used = 0U;
@@ -327,6 +329,7 @@ bool registerVerbGroups() noexcept
         kGroup("ntrip", "NTRIP connection status", &ntripVerbs),
         kGroup("ind", "indicator output status", &indicatorVerbs),
         kGroup("fence", "local geofence store and alarms", &fenceVerbs),
+        kGroup("ca", "imported certificate status", &ca::verbs),
     };
     for (const auto &group : kVerbGroups) {
         if (group.verbs == nullptr) {

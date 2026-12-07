@@ -10,6 +10,10 @@
 #include "modules/net/MqttProto.hpp"
 #include "web_proto/Writer.hpp"
 
+namespace app::ca {
+enum class Result : uint8_t;
+}
+
 namespace app::mqtt {
 
 inline constexpr uint32_t kRecoveryEventMs = 60000U;
@@ -30,10 +34,23 @@ struct Inputs {
     bool configStable;
 };
 
+struct CaSource {
+    using Acquire = ca::Result (*)(uint32_t, std::span<const uint8_t> &) noexcept;
+    using Release = void (*)() noexcept;
+    Acquire acquire{};
+    Release release{};
+    uint32_t revision{};
+    uint16_t size{};
+};
+
 class Client final {
 public:
-    /** @brief 绑定静态 CA 资源。 @param name: UFS 文件路径。 @param ca: 证书字节。 @note 启动期单线程。 */
+    /** @brief 绑定 Flash 中的 CA。 @param name: UFS 文件路径。 @param ca: 只读证书字节。
+     * @note 启动或 kNet；AT 空闲时改绑，路径和证书保持到下一次改绑。 */
     void bindCa(const char *name, std::span<const uint8_t> ca) noexcept;
+    /** @brief 绑定按需读取的 CA。 @param name: UFS 文件路径。 @param source: 按版本借用的来源。
+     * @note 启动或 kNet；AT 空闲时改绑，路径保持到下一次改绑。 */
+    void bindCa(const char *name, CaSource source) noexcept;
 
     /** @brief 绑定围栏执行器端口。 @param port: 跨任务端口。 @note 启动期单线程。 */
     void bindFence(FencePort port) noexcept
@@ -100,6 +117,12 @@ private:
 
     /** @brief 提交当前状态对应的命令。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 在 UFS 缓存未命中后借用并上传证书。 @param at: AT 引擎。 @param now: 单调毫秒。
+     * @note 仅 kNet。 */
+    void uploadCa(cellular::AtEngine &at, uint32_t now) noexcept;
+    /** @brief 归还上传缓冲。 @note 仅 kNet，AT 不再访问载荷后调用。 */
+    void releaseCa() noexcept;
 
     /** @brief 提交一条 AT。 @param at: 共享引擎。 @param now: 单调毫秒。 @param text: 命令。 @param payload: 提示符数据。 @note 仅 kNet。 */
     void submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
@@ -168,7 +191,8 @@ private:
     Warning warning_{};
     Status status_{};
     const char *caName_ = nullptr;
-    std::span<const uint8_t> ca_{};
+    std::span<const uint8_t> embeddedCa_{};
+    CaSource caSource_{};
     std::string_view out_{};
     uint32_t retryAt_ = 0U;
     uint32_t resultAt_ = 0U;
@@ -191,6 +215,7 @@ private:
     unsigned attempts_ = 0U;
     unsigned slots_ = 0U;
     unsigned caSize_ = 0U;
+    unsigned caChecksum_{};
     Action step_ = Action::kIdle;
     ErrorSource resultSource_ = ErrorSource::kResult;
     bool atPending_ = false;
@@ -204,6 +229,7 @@ private:
     bool enabled_ = false;
     bool caSeen_ = false;
     bool caBad_ = false;
+    bool caBorrowed_{};
     bool rxRequest_ = false;
     bool servedRx_ = false;
     bool closingForError_ = false;

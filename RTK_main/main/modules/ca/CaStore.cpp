@@ -1,0 +1,449 @@
+// CA 独立 NVS 命名空间与单一事务缓冲。任意任务可查摘要，非实时任务独占 NVS 写。
+// 堆档位：第 3 档。证书配置、启动读取和 UFS 缓存未命中共用一个限量暂存区。
+#include "modules/ca/CaStore.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+
+#include "NvsStore.h"
+#include "fw/Log.hpp"
+#include "modules/ca/CaVerify.hpp"
+#include "modules/storage/StoreWriteGate.hpp"
+#include "nvs.h"
+#include "proto/Bytes.hpp"
+#include "rtos/CriticalSection.hpp"
+
+namespace app::ca {
+namespace {
+constexpr auto kNamespace = "ca";
+constexpr uint8_t kVersion = 1;
+constexpr int32_t kPhoneTimeoutMs = 30000;
+constexpr std::array kTargets{Target::kMqtt, Target::kNtrip, Target::kHttp};
+constexpr std::array kKeys{"", "mqtt", "ntrip", "http"};
+
+struct Slot {
+    Certificate cert{};
+    Result result{};
+};
+
+struct Upload {
+    uint8_t *data{};
+    Owner owner{};
+    Target target{};
+    size_t total{};
+    size_t used{};
+    uint32_t lastMs{};
+    bool sealed{};
+};
+
+constinit portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+constinit std::array<Slot, kTargets.size()> s_slots{};
+constinit Upload s_upload{};
+constinit Epoch s_time{};
+constinit uint32_t s_mqtt_revision{};
+
+/** @brief 验证目标编号。 @param target: CA 目标。 @retval 合法目标时为真。 */
+bool valid(Target target) noexcept
+{
+    return target >= Target::kMqtt && target <= Target::kHttp;
+}
+
+/** @brief 找到目标缓存。 @param target: 已验证目标。 @retval 对应缓存。 @note 持 s_mux。 */
+Slot &slotFor(Target target) noexcept
+{
+    return s_slots[static_cast<size_t>(target) - 1U];
+}
+
+/** @brief 发布操作结果。 @param target: 已验证目标。 @param slot: 新摘要及状态。 @note 持 s_mux。 */
+void publish(Target target, const Slot &slot) noexcept
+{
+    slotFor(target) = slot;
+    if (target == Target::kMqtt) {
+        ++s_mqtt_revision;
+    }
+}
+
+/** @brief 抢占全局事务所有权。 @param owner: 新所有者。 @retval 是否抢占成功。 @note 非 ISR。 */
+bool claim(Owner owner) noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    if (s_upload.owner != Owner::kNone) {
+        return false;
+    }
+    s_upload.owner = owner;
+    return true;
+}
+
+/** @brief 结束独占事务，先在锁外释放缓冲。 @param bytes: 已摘下的缓冲或空指针。 @note 非 ISR。 */
+void release(uint8_t *bytes) noexcept
+{
+    std::free(bytes);
+    const rtos::CriticalSection lock{s_mux};
+    s_upload = {};
+}
+
+/** @brief 独占并分配事务缓冲。 @param upload: 上传元数据。 @retval 分配结果。 @note 非实时配置路径。 */
+Result allocate(Upload upload) noexcept
+{
+    if (!claim(upload.owner)) {
+        return Result::kBusy;
+    }
+    // 记录头和 PEM 复用缓冲，最后一字节供解析器补 NUL。占位期间只有分配方能发布缓冲。
+    upload.data = static_cast<uint8_t *>(std::malloc(kBlobSize + 1U));
+    const rtos::CriticalSection lock{s_mux};
+    s_upload = upload.data != nullptr ? upload : Upload{};
+    return s_upload.data != nullptr ? Result::kOk : Result::kStorage;
+}
+
+/** @brief 取得独占记录缓冲。 @param bytes: 事务所拥有的分配。 @retval 记录和 NUL 哨兵。 */
+std::span<uint8_t, kBlobSize + 1U> buffer(uint8_t *bytes) noexcept
+{
+    return std::span<uint8_t, kBlobSize + 1U>{bytes, kBlobSize + 1U};
+}
+
+/** @brief 检查缓存中的 MQTT 证书。 @retval 当前状态。 @note 持 s_mux。 */
+State mqttStateLocked() noexcept
+{
+    const auto &slot = slotFor(Target::kMqtt);
+    return slot.result == Result::kOk ? stateOf(slot.cert, s_time) : State::kExpired;
+}
+
+/** @brief 以指定模式打开 CA 命名空间。 @param mode: 读写模式。
+ * @param[out] handle: NVS 句柄。 @retval IDF 状态。 */
+esp_err_t open(nvs_open_mode_t mode, nvs_handle_t &handle) noexcept
+{
+    return nvs_store_open_cfg(kNamespace, mode, &handle);
+}
+
+/** @brief 将存储错误映射到 CA 结果。 @param error: IDF 状态。 @retval CA 结果。 */
+Result fromNvs(esp_err_t error) noexcept
+{
+    if (error == ESP_OK) {
+        return Result::kOk;
+    }
+    return error == ESP_ERR_NVS_NOT_FOUND ? Result::kNotFound : Result::kStorage;
+}
+
+/** @brief 读取并解码单条记录。 @param target: 已验证目标。 @param[out] blob: 记录缓冲。
+ * @param[out] meta: 记录头元数据。 @param[out] pem: 指向 blob 的 PEM。 @retval 读取结果。 */
+Result read(Target target, std::span<uint8_t, kBlobSize> blob, Info &meta,
+            std::span<const uint8_t> &pem) noexcept
+{
+    nvs_handle_t handle{};
+    auto error = open(NVS_READONLY, handle);
+    size_t size = blob.size();
+    if (error == ESP_OK) {
+        error = nvs_get_blob(handle, nameOf(target), blob.data(), &size);
+        nvs_close(handle);
+    }
+    if (error != ESP_OK) {
+        return fromNvs(error);
+    }
+    proto::ByteReader reader{blob.first(size)};
+    if (reader.u8() != kVersion || reader.u8() != 0U) {
+        return Result::kStorage;
+    }
+    meta.size = reader.u16();
+    const auto hash = reader.take(meta.hash.size());
+    meta.notAfter = reader.u32();
+    if (!reader.ok() || meta.size == 0U || meta.size != reader.remaining()) {
+        return Result::kStorage;
+    }
+    std::ranges::copy(hash, meta.hash.begin());
+    pem = reader.take(meta.size);
+    return Result::kOk;
+}
+
+/** @brief 写入或擦除单条 NVS 记录。 @param target: 已验证目标。
+ * @param blob: 完整记录，空表示擦除。 @retval NVS 操作结果。 @note 非实时任务。 */
+Result persist(Target target, std::span<const uint8_t> blob) noexcept
+{
+    const store::WriteGuard guard;
+    if (!guard.active()) {
+        return Result::kStorage;
+    }
+    nvs_handle_t handle{};
+    auto error = open(NVS_READWRITE, handle);
+    if (error == ESP_OK) {
+        error = blob.empty() ? nvs_erase_key(handle, nameOf(target))
+                             : nvs_set_blob(handle, nameOf(target), blob.data(), blob.size());
+        if (error == ESP_OK) {
+            error = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    return fromNvs(error);
+}
+
+/** @brief 产生上传结束日志。 @param target: CA 目标。 @param hash: 已持久化摘要。
+ * @note 非实时任务，只输出摘要前缀。 */
+void logImport(Target target, const Hash &hash) noexcept
+{
+    constexpr int kPrefixChars = 16;
+    const auto hex = hexOf(hash);
+    FW_LOGI(fw::TraceCat::kSys, "ca: %s imported sha256=%.*s", nameOf(target), kPrefixChars,
+            hex.data());
+}
+} // namespace
+
+Target targetOf(std::string_view name) noexcept
+{
+    for (const auto target : kTargets) {
+        if (name == nameOf(target)) {
+            return target;
+        }
+    }
+    return Target::kInvalid;
+}
+
+const char *nameOf(Target target) noexcept
+{
+    return kKeys[valid(target) ? static_cast<size_t>(target) : 0U];
+}
+
+const char *nameOf(Result result) noexcept
+{
+    constexpr std::array kNames{"ok",      "busy",    "size",     "transaction",
+                                "digest",  "not_pem", "not_ca",   "expired",
+                                "storage", "target",  "not_found"};
+    return kNames[static_cast<size_t>(result)];
+}
+
+const char *nameOf(State state) noexcept
+{
+    constexpr std::array kNames{"none", "valid", "expired", "time_unknown"};
+    return kNames[static_cast<size_t>(state)];
+}
+
+HexHash hexOf(const Hash &hash) noexcept
+{
+    constexpr std::string_view kDigits = "0123456789abcdef";
+    constexpr unsigned kNibbleBits = 4;
+    constexpr unsigned kNibbleMask = 0xFU;
+    HexHash out{};
+    for (size_t i = 0; i < hash.size(); ++i) {
+        out[i * 2U] = kDigits[hash[i] >> kNibbleBits];
+        out[i * 2U + 1U] = kDigits[hash[i] & kNibbleMask];
+    }
+    return out;
+}
+
+void setTime(Epoch now) noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    s_time = now;
+}
+
+Epoch time() noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    return s_time;
+}
+
+void load() noexcept
+{
+    constexpr auto kOwner = Owner::kLoad;
+    const auto allocation = allocate({.owner = kOwner});
+    if (allocation == Result::kBusy) {
+        return;
+    }
+    for (const auto target : kTargets) {
+        Slot slot{};
+        Info meta{};
+        std::span<const uint8_t> pem;
+        auto result = allocation;
+        if (allocation == Result::kOk) {
+            result = read(target, buffer(s_upload.data).first<kBlobSize>(), meta, pem);
+        }
+        if (result == Result::kOk) {
+            const auto parsed = verify(buffer(s_upload.data).subspan(kHeaderSize, pem.size() + 1U),
+                                       {}, {}, &meta.hash, slot.cert);
+            if (parsed != Result::kOk || meta.notAfter != slot.cert.info.notAfter) {
+                slot = {.result = Result::kStorage};
+            }
+        } else if (result != Result::kNotFound) {
+            slot.result = result;
+        }
+        const rtos::CriticalSection lock{s_mux};
+        publish(target, slot);
+    }
+    if (allocation == Result::kOk) {
+        cancel(kOwner);
+    }
+}
+
+Result info(Target target, Epoch now, Info &out) noexcept
+{
+    if (!valid(target)) {
+        return Result::kTarget;
+    }
+    const rtos::CriticalSection lock{s_mux};
+    const auto &slot = slotFor(target);
+    out = slot.cert.info;
+    out.state = stateOf(slot.cert, now);
+    return slot.result;
+}
+
+State mqttState() noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    return mqttStateLocked();
+}
+
+MqttCa mqttCa() noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    const auto &meta = slotFor(Target::kMqtt).cert.info;
+    return {meta.hash, s_mqtt_revision, meta.size, mqttStateLocked()};
+}
+
+Result acquireMqttPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept
+{
+    constexpr auto kOwner = Owner::kMqtt;
+    auto result = allocate({.owner = kOwner});
+    if (result != Result::kOk) {
+        return result;
+    }
+    Info meta{};
+    std::span<const uint8_t> bytes;
+    result = read(Target::kMqtt, buffer(s_upload.data).first<kBlobSize>(), meta, bytes);
+    if (result == Result::kOk) {
+        const rtos::CriticalSection lock{s_mux};
+        const auto &cached = slotFor(Target::kMqtt).cert.info;
+        if (revision != s_mqtt_revision || !usable(mqttStateLocked()) || cached.hash != meta.hash ||
+            cached.size != meta.size) {
+            result = Result::kStorage;
+        }
+    }
+    if (result == Result::kOk) {
+        pem = bytes;
+    } else {
+        releaseMqttPem();
+    }
+    return result;
+}
+
+void releaseMqttPem() noexcept
+{
+    cancel(Owner::kMqtt);
+}
+
+Result begin(Owner owner, Target target, size_t total, uint32_t nowMs) noexcept
+{
+    if (!valid(target)) {
+        return Result::kTarget;
+    }
+    if (total == 0U || total > kMaxPem) {
+        return Result::kSize;
+    }
+    expire(nowMs);
+    return allocate({.owner = owner, .target = target, .total = total, .lastMs = nowMs});
+}
+
+Result append(Owner owner, size_t offset, std::span<const uint8_t> bytes, uint32_t nowMs) noexcept
+{
+    expire(nowMs);
+    const rtos::CriticalSection lock{s_mux};
+    if (s_upload.owner != owner || s_upload.data == nullptr || s_upload.sealed ||
+        offset != s_upload.used || bytes.empty() || bytes.size() > s_upload.total - s_upload.used) {
+        return Result::kTransaction;
+    }
+    std::ranges::copy(bytes, buffer(s_upload.data).subspan(kHeaderSize + offset).begin());
+    s_upload.used += bytes.size();
+    s_upload.lastMs = nowMs;
+    return Result::kOk;
+}
+
+Result seal(Owner owner, uint32_t nowMs) noexcept
+{
+    expire(nowMs);
+    const rtos::CriticalSection lock{s_mux};
+    if (s_upload.owner != owner || s_upload.data == nullptr || s_upload.sealed ||
+        s_upload.total != s_upload.used) {
+        return Result::kTransaction;
+    }
+    s_upload.sealed = true;
+    return Result::kOk;
+}
+
+Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &out) noexcept
+{
+    Upload upload{};
+    {
+        const rtos::CriticalSection lock{s_mux};
+        upload = s_upload;
+    }
+    Slot slot{};
+    const auto blob = buffer(upload.data);
+    auto result = verify(blob.subspan(kHeaderSize, upload.total + 1U), now, crc, hash, slot.cert);
+    if (result == Result::kOk) {
+        const auto &meta = slot.cert.info;
+        proto::ByteWriter header{blob.first<kHeaderSize>()};
+        header.u8(kVersion);
+        header.u8(0);
+        header.u16(meta.size);
+        header.bytes(meta.hash);
+        header.u32(meta.notAfter);
+        result = persist(upload.target, blob.first(kHeaderSize + meta.size));
+    }
+    if (result == Result::kOk) {
+        const rtos::CriticalSection lock{s_mux};
+        publish(upload.target, slot);
+        out = slot.cert.info;
+    }
+    cancel(upload.owner, true);
+    if (result == Result::kOk) {
+        logImport(upload.target, out.hash);
+    }
+    return result;
+}
+
+void cancel(Owner owner, bool sealed) noexcept
+{
+    uint8_t *bytes{};
+    {
+        const rtos::CriticalSection lock{s_mux};
+        if (s_upload.owner == owner && (sealed || !s_upload.sealed)) {
+            bytes = std::exchange(s_upload.data, nullptr);
+        }
+    }
+    if (bytes != nullptr) {
+        release(bytes);
+    }
+}
+
+void expire(uint32_t nowMs) noexcept
+{
+    uint8_t *bytes{};
+    {
+        const rtos::CriticalSection lock{s_mux};
+        // 30 s 小于半周期。跨任务的较早快照不能令较新的分片超时。
+        if (s_upload.owner == Owner::kPhone && !s_upload.sealed &&
+            static_cast<int32_t>(nowMs - s_upload.lastMs) >= kPhoneTimeoutMs) {
+            bytes = std::exchange(s_upload.data, nullptr);
+        }
+    }
+    if (bytes != nullptr) {
+        release(bytes);
+    }
+}
+
+Result erase(Target target) noexcept
+{
+    if (!valid(target)) {
+        return Result::kTarget;
+    }
+    if (!claim(Owner::kDelete)) {
+        return Result::kBusy;
+    }
+    const auto result = persist(target, {});
+    const rtos::CriticalSection lock{s_mux};
+    if (result == Result::kOk) {
+        publish(target, {});
+    }
+    s_upload = {};
+    return result;
+}
+
+} // namespace app::ca

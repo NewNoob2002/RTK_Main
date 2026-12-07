@@ -13,6 +13,7 @@
 #include "def/IndicatorDef.hpp"
 #include "esp_timer.h"
 #include "fw/Log.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "modules/fence/FenceWire.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "proto/AlarmCodec.hpp"
@@ -407,6 +408,11 @@ void FenceModule::publishMqttSnapshot() noexcept
     mqtt_.profileRev = store_.getProfile().rev;
     mqtt_.versionReadable = readable;
     taskEXIT_CRITICAL(&queueMux_);
+    constexpr uint64_t kMillisPerSecond = 1000U;
+    // uint64_t 毫秒除以 1000 后必定可用 int64_t 表示秒。
+    ca::setTime(stamp.source == TimeSource::kUptime
+                    ? ca::Epoch{}
+                    : ca::Epoch{static_cast<int64_t>(stamp.ms / kMillisPerSecond)});
 }
 
 void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept

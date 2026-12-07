@@ -86,10 +86,13 @@ public:
         cellular::NtripClient ntrip{};
         mqtt::Client mqtt{};
         uint32_t mqttRev = 0U;
+        uint32_t mqttCaRev = 0U;
         uint32_t mqttChangedAt = 0U;
         uint32_t mqttQuiesceAt = 0U;
         bool mqttConfigPending = false;
         bool mqttManualStop = false;
+        bool mqttCaBound = false;
+        bool mqttCaUsable = false;
         net::ServerWarningState serverWarning{}; ///< N3b：服务器 warning → 指示报警跟踪
         bool shutdownFsmStarted = false;
         std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
@@ -339,6 +342,7 @@ private:
     /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
     void pollNtrip(uint32_t nowMs) noexcept;
     void pollMqtt(uint32_t nowMs) noexcept;
+    void refreshMqttCa() noexcept;
     /** @brief 执行服务器报警指示动作。 @param action: stepServerWarning 结果。 @note 仅 kNet，不阻塞。 */
     void applyServerWarning(net::ServerWarningAction action) noexcept;
     void pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept;
