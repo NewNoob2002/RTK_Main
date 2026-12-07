@@ -15,6 +15,7 @@
 #if defined(ESP_PLATFORM)
 #include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
 #endif
+#include "modules/system/UartIsrCore.hpp" // UART 中断绑 core1，避免 core0 射频临界区触发 FIFO 溢出
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -529,9 +530,9 @@ fw::Result NetModule::initUart() noexcept
         return toResult(rtos::fromEspErr(err));
     }
     QueueHandle_t queue = nullptr;
-    err = uart_driver_install(port, static_cast<int>(kUartRxBufBytes),
-                              static_cast<int>(kUartTxBufBytes), kUartQueueLen, &queue,
-                              kUartIntrFlags);
+    err = uart_core::installOnCore1(port, static_cast<int>(kUartRxBufBytes),
+                                    static_cast<int>(kUartTxBufBytes), kUartQueueLen, &queue,
+                                    kUartIntrFlags);
     if (err != ESP_OK) {
         return toResult(rtos::fromEspErr(err));
     }
