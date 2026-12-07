@@ -20,7 +20,9 @@ import struct
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME_BYTES = 1024
@@ -43,6 +45,166 @@ OTA_ERR_HTTP: dict[str, int] = {
     "aborted": 503,
     "flash": 500,
 }
+
+CA_TARGETS = ("mqtt", "ntrip", "http")
+CA_MAX_BYTES = 4096
+CA_MAX_CERTS = 4
+CA_ERR_HTTP: dict[str, int] = {
+    "busy": 409,
+    "size": 413,
+    "digest": 400,
+    "not_pem": 400,
+    "not_ca": 400,
+    "expired": 400,
+    "storage": 500,
+    "target": 400,
+    "not_found": 404,
+}
+CA_ERR_CODE = {
+    "busy": 1, "size": 2, "digest": 4, "not_pem": 5, "not_ca": 6,
+    "expired": 7, "storage": 8, "target": 9, "not_found": 10,
+}
+
+
+def _der_at(data: bytes, pos: int) -> tuple[int, bytes, int]:
+    """读取一个 DER TLV，拒绝不定长与非法的越界长度。"""
+    if pos + 2 > len(data):
+        raise ValueError("short header")
+    tag = data[pos]
+    first = data[pos + 1]
+    pos += 2
+    if first < 0x80:
+        length = first
+    elif first == 0x80:
+        raise ValueError("indefinite length")
+    else:
+        count = first & 0x7F
+        if count > 4 or pos + count > len(data):
+            raise ValueError("bad length")
+        length = int.from_bytes(data[pos:pos + count], "big")
+        pos += count
+    if pos + length > len(data):
+        raise ValueError("truncated value")
+    return tag, data[pos:pos + length], pos + length
+
+
+def _der_items(value: bytes) -> list[tuple[int, bytes]]:
+    """按顺序拆出一个 DER 构造值的全部子项。"""
+    items: list[tuple[int, bytes]] = []
+    pos = 0
+    while pos < len(value):
+        tag, body, pos = _der_at(value, pos)
+        items.append((tag, body))
+    return items
+
+
+def _der_oid(value: bytes) -> str:
+    """把 OID 内容字节解码为点分数字，仅用于匹配标准扩展。"""
+    if not value:
+        return ""
+    parts = [value[0] // 40, value[0] % 40]
+    acc = 0
+    for byte in value[1:]:
+        acc = (acc << 7) | (byte & 0x7F)
+        if not byte & 0x80:
+            parts.append(acc)
+            acc = 0
+    return ".".join(str(part) for part in parts)
+
+
+def _der_name_cn(name: bytes) -> str:
+    """取 subject 中最后一个 CN，兼容 UTF8/Printable/IA5 字符串。"""
+    found = ""
+    try:
+        for tag, rdn in _der_items(name):
+            if tag != 0x31:
+                continue
+            for _, attribute in _der_items(rdn):
+                parts = _der_items(attribute)
+                if len(parts) != 2 or parts[0][0] != 0x06:
+                    continue
+                if _der_oid(parts[0][1]) == "2.5.4.3" and parts[1][0] in (0x0C, 0x13, 0x16):
+                    found = parts[1][1].decode("utf-8", "replace")
+    except ValueError:
+        return ""
+    return found
+
+
+def _der_time(tag: int, value: bytes) -> datetime | None:
+    """解析 UTCTime/GeneralizedTime 的 UTC 形式；其他形式视为不可判定。"""
+    try:
+        text = value.decode("ascii").strip()
+        if tag == 0x17:
+            for fmt in ("%y%m%d%H%M%SZ", "%y%m%d%H%MZ"):
+                try:
+                    parsed = datetime.strptime(text, fmt)
+                except ValueError:
+                    continue
+                return parsed.replace(tzinfo=timezone.utc) if parsed.year >= 1970 else None
+        if tag == 0x18:
+            return datetime.strptime(text, "%Y%m%d%H%M%SZ").replace(tzinfo=timezone.utc)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return None
+
+
+def _der_is_ca(extensions: bytes) -> bool:
+    """仅接受 basicConstraints 明确 cA=TRUE 的证书。"""
+    try:
+        outer = _der_items(extensions)
+        if len(outer) != 1 or outer[0][0] != 0x30:
+            return False
+        for tag, extension in _der_items(outer[0][1]):
+            if tag != 0x30:
+                continue
+            parts = _der_items(extension)
+            if len(parts) < 2 or parts[0][0] != 0x06 or _der_oid(parts[0][1]) != "2.5.29.19":
+                continue
+            index = 1
+            if parts[index][0] == 0x01:
+                index += 1
+            if index >= len(parts) or parts[index][0] != 0x04:
+                return False
+            inner_tag, inner, _ = _der_at(parts[index][1], 0)
+            if inner_tag != 0x30:
+                return False
+            fields = _der_items(inner)
+            return bool(fields and fields[0][0] == 0x01 and fields[0][1] != b"\x00")
+    except (ValueError, IndexError):
+        return False
+    return False
+
+
+def _parse_ca_cert(der: bytes) -> dict | None:
+    """取出 CN、有效期与 CA 标志；结构异常时返回 None。"""
+    try:
+        tag, cert, _ = _der_at(der, 0)
+        if tag != 0x30:
+            return None
+        parts = _der_items(cert)
+        if not parts or parts[0][0] != 0x30:
+            return None
+        fields = _der_items(parts[0][1])
+        index = 1 if fields and fields[0][0] == 0xA0 else 0
+        if len(fields) < index + 5:
+            return None
+        validity = _der_items(fields[index + 3][1])
+        if len(validity) != 2:
+            return None
+        not_before = _der_time(validity[0][0], validity[0][1])
+        not_after = _der_time(validity[1][0], validity[1][1])
+        extensions = b""
+        for tag2, body in fields[index + 5:]:
+            if tag2 == 0xA3:
+                extensions = body
+        return {
+            "cn": _der_name_cn(fields[index + 4][1]),
+            "not_before": not_before,
+            "not_after": not_after,
+            "ca": _der_is_ca(extensions) if extensions else False,
+        }
+    except (ValueError, IndexError):
+        return None
 WS_ERRORS = (
     "bad_json", "too_long", "unknown_key", "bad_value", "locked",
     "busy", "unsupported", "failed", "timeout",
@@ -235,6 +397,9 @@ class MockState:
         ota_slow_kbps: float = 0.0,
         ota_max: int = OTA_DEFAULT_MAX,
         no_ota: bool = False,
+        ca_busy: bool = False,
+        ca_storage: bool = False,
+        ca_time_known: bool = True,
         scenario: str = "normal",
         scenario_key: str = "gnss.rate",
         scenario_delay_s: float | None = None,
@@ -286,6 +451,10 @@ class MockState:
         self.ota_total_timeout_s: float = OTA_TOTAL_TIMEOUT_S
         self.ota_drain_timeout_s: float = OTA_DRAIN_TIMEOUT_S
         self.no_ota: bool = no_ota
+        self.ca_slots: dict[str, dict | None] = {target: None for target in CA_TARGETS}
+        self.ca_busy: bool = ca_busy
+        self.ca_storage: bool = ca_storage
+        self.ca_time_known: bool = ca_time_known
         self.ws_clients: set[socket.socket] = set()
         self.whitelist = ["AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"]
         self.config: dict[str, object] = {
@@ -328,6 +497,19 @@ class MockState:
         self.fence_on = scenario in FENCE_SCENARIOS
         if self.fence_on:
             self.init_fence()
+
+    def ca_view(self, target: str) -> dict:
+        """返回单个 CA 槽的公开摘要，绝不暴露 PEM。"""
+        slot = self.ca_slots[target]
+        if slot is None:
+            return {"ok": True, "target": target, "state": "none"}
+        state = "time_unknown"
+        if self.ca_time_known:
+            state = "expired" if time.time() > slot["not_after_ts"] else "valid"
+        return {
+            "ok": True, "target": target, "state": state, "size": slot["size"],
+            "sha256": slot["sha256"], "not_after": slot["not_after"], "cn": slot["cn"],
+        }
 
     # ---- 电子围栏（ws-protocol §10）：内存模型，调用方持锁 ----
     def init_fence(self) -> None:
@@ -871,6 +1053,122 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.wfile.flush()
 
+    def _send_ca_error(self, err: str, close: bool = False) -> None:
+        self._send_json(CA_ERR_HTTP[err], {"ok": False, "err": err, "code": CA_ERR_CODE[err]},
+                        close=close)
+
+    def _ca_target(self) -> str | None:
+        """校验 target 查询参数，非法时直接应答错误并返回 None。"""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        target = query.get("target", [""])[0]
+        if target not in CA_TARGETS:
+            self._send_ca_error("target")
+            return None
+        return target
+
+    def _handle_ca_info(self) -> None:
+        target = self._ca_target()
+        if target is None:
+            return
+        with self.state.lock:
+            self._send_json(200, self.state.ca_view(target))
+
+    def _handle_ca_delete(self) -> None:
+        target = self._ca_target()
+        if target is None:
+            return
+        with self.state.lock:
+            if self.state.ca_slots[target] is None:
+                self._send_ca_error("not_found")
+                return
+            self.state.ca_slots[target] = None
+        self._send_json(200, {"ok": True})
+
+    def _handle_ca_post(self) -> None:
+        target = self._ca_target()
+        if target is None:
+            return
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int((raw_length or "").strip())
+        except ValueError:
+            length = -1
+        if length < 1 or length > CA_MAX_BYTES:
+            drained = length == 0 or (0 < length <= 256 * 1024 and
+                                      self._drain_small_body(length))
+            self._send_ca_error("size", close=not drained)
+            return
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self._send_ca_error("size", close=True)
+            return
+        digest = (self.headers.get("X-Ca-Sha256") or "").strip().lower()
+        actual = hashlib.sha256(body).hexdigest()
+        if digest and digest != actual:
+            self._send_ca_error("digest")
+            return
+        with self.state.lock:
+            busy = self.state.ca_busy
+        if busy:
+            self._send_ca_error("busy")
+            return
+        certificates = self._parse_ca_bundle(body)
+        if certificates is None:
+            self._send_ca_error("not_pem")
+            return
+        if any(not cert["ca"] for cert in certificates):
+            self._send_ca_error("not_ca")
+            return
+        if any(cert["not_before"] is None or cert["not_after"] is None for cert in certificates):
+            self._send_ca_error("not_pem")
+            return
+        now = datetime.now(timezone.utc)
+        with self.state.lock:
+            time_known = self.state.ca_time_known
+        if time_known and any(now < cert["not_before"] or now > cert["not_after"]
+                              for cert in certificates):
+            self._send_ca_error("expired")
+            return
+        if self.state.ca_storage:
+            self._send_ca_error("storage")
+            return
+        first = certificates[0]
+        slot = {
+            "pem": body,
+            "sha256": actual,
+            "size": len(body),
+            "cn": first["cn"],
+            "not_after": first["not_after"].strftime("%Y-%m-%d"),
+            "not_after_ts": first["not_after"].timestamp(),
+            "state": "time_unknown",
+        }
+        with self.state.lock:
+            self.state.ca_slots[target] = slot
+        self._send_json(200, {"ok": True})
+
+    @staticmethod
+    def _parse_ca_bundle(body: bytes) -> list[dict] | None:
+        """逐个解析 PEM 证书块；数量、Base64 或 DER 异常时返回 None。"""
+        begin = b"-----BEGIN CERTIFICATE-----"
+        end = b"-----END CERTIFICATE-----"
+        blocks = re.findall(re.escape(begin) + rb"[\s\S]*?" + re.escape(end), body)
+        if not blocks or len(blocks) > CA_MAX_CERTS:
+            return None
+        if body.count(begin) != len(blocks) or body.count(end) != len(blocks):
+            return None
+        certificates: list[dict] = []
+        for block in blocks:
+            payload = block[len(begin):-len(end)]
+            try:
+                der = base64.b64decode(re.sub(rb"\s+", b"", payload), validate=True)
+            except ValueError:
+                return None
+            parsed = _parse_ca_cert(der)
+            if parsed is None:
+                return None
+            certificates.append(parsed)
+        return certificates
+
     def _read_body_chunk(self, want: int, idle_timeout_s: float) -> tuple[bytes, bool]:
         """在空闲时限内读取一段请求体，返回 (chunk, timed_out)。"""
         old_timeout = self.connection.gettimeout()
@@ -927,6 +1225,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/ws":
             self._handle_ws()
+            return
+        if path == "/ca/info":
+            self._handle_ca_info()
             return
         if path == "/ota/info":
             if self.state.scenario == "ota-info-fail" and not self.state.no_ota:
@@ -989,6 +1290,12 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/ca":
+            self._handle_ca_post()
+            return
+        if path == "/ca/delete":
+            self._handle_ca_delete()
+            return
         if path == "/mock/fence-ext" and self.state.scenario == "fence-ext":
             self.state.fence_ext_change()
             self.send_response(204, "No Content")
@@ -3214,6 +3521,11 @@ def main() -> int:
         action="store_true",
         help="Return 404 for /ota/info and /ota (simulate legacy firmware)",
     )
+    parser.add_argument("--ca-busy", action="store_true", help="POST /ca returns 409 busy")
+    parser.add_argument("--ca-storage", action="store_true",
+                        help="POST /ca validates, then returns 500 storage")
+    parser.add_argument("--ca-time-unknown", action="store_true",
+                        help="Treat device time as unknown so expired CAs are accepted")
     args = parser.parse_args()
     if args.list_scenarios:
         for name, description in SCENARIOS.items():
@@ -3247,6 +3559,9 @@ def main() -> int:
         ota_slow_kbps=args.ota_slow_kbps,
         ota_max=args.ota_max,
         no_ota=args.no_ota,
+        ca_busy=args.ca_busy,
+        ca_storage=args.ca_storage,
+        ca_time_known=not args.ca_time_unknown,
         scenario=args.scenario,
         scenario_key=args.scenario_key,
         scenario_delay_s=args.scenario_delay_s,

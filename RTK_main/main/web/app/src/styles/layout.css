@@ -142,7 +142,7 @@
     align-items: center;
 }
 .page-head-fill > .page-head-end { margin-left: auto; }
-.device-controls { min-width: 0; border: 0; margin: 0; padding: 0; }
+.device-controls, .fieldset-reset { min-width: 0; border: 0; margin: 0; padding: 0; }
 .page-stack, .preferences {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

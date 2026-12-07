@@ -10,9 +10,10 @@ import { controlId, listen, type Component } from "./shared";
 export type Tone = "neutral" | "primary" | "info" | "warn" | "danger";
 export type Shape = "dot" | "ring" | "square" | "diamond" | "dash" | "check";
 export interface BadgeState { text: string; tone?: Tone; shape?: Shape; }
+export type BadgeControl = Required<Pick<Component<HTMLSpanElement, BadgeState>, "el" | "update">>;
 
 /** Shows a status using text, semantic color and a distinct mark. */
-export function badge(state: BadgeState): Required<Pick<Component<HTMLSpanElement, BadgeState>, "el" | "update">> {
+export function badge(state: BadgeState): BadgeControl {
     const mark = h("span", { attrs: { class: "badge-mark", "aria-hidden": "true" } }, [icon("check")]);
     const label = h("span");
     const el = h("span", { attrs: { class: "badge" } }, [mark, label]);

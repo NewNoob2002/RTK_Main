@@ -33,3 +33,29 @@
     font-family: var(--font-mono);
     overflow-wrap: break-word;
 }
+
+/* 证书摘要：窄屏可换行，复制按钮独占一行。 */
+.cert-hash {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: var(--s-3);
+}
+.cert-hash > span {
+    margin-bottom: var(--s-1);
+    color: var(--c-text-muted);
+    font-size: 12px;
+}
+.cert-sha {
+    padding: var(--s-1) 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    overflow-wrap: break-word;
+    word-break: break-all;
+}
+.cert-hash .button {
+    align-self: flex-start;
+    margin-top: var(--s-1);
+}
+.muted[data-tone="danger"] {
+    color: var(--c-danger);
+}
