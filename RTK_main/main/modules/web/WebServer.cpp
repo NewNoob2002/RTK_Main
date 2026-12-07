@@ -796,7 +796,8 @@ fw::Result WebModule::startHttpd() noexcept
 
 esp_err_t WebModule::registerHttpAddons() noexcept
 {
-    auto err = registerCaHandlers(rt_->httpd);
+    auto err = registerCaHandlers(rt_->httpd,
+                                  std::span{rt_->httpdTxFrame->data}.first<kCaHttpScratchBytes>());
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (err == ESP_OK) {
         err = registerOtaHandlers();

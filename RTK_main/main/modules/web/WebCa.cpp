@@ -15,8 +15,6 @@ namespace {
 using ca::Result;
 
 constexpr auto kShaHeader = "X-Ca-Sha256";
-constexpr size_t kReplyBytes = 512;
-constexpr size_t kChunkBytes = 512;
 // 单次上传的总时长上限：4 KiB 正文在 SoftAP 上不到 1 s，宽限给弱信号手机。
 constexpr int32_t kUploadBudgetMs = 15000;
 // 提前拒绝时单独限制排空耗时与字节数，避免占住唯一的 httpd 任务。
@@ -139,10 +137,18 @@ const char *statusOf(Result result) noexcept
     }
 }
 
-/** @brief 发送结果 JSON。 @param req: HTTP 请求。 @param target: 已验证目标。
- * @param result: 业务结果。 @param meta: 可选摘要。 @retval HTTPD 发送结果。 @note 仅 httpd。 */
-esp_err_t respond(httpd_req_t *req, ca::Target target, Result result,
-                  const ca::Info *meta = nullptr) noexcept
+/** @brief 取得 HTTPD 独占工作区。 @param req: CA 路由请求。 @retval 收发共用缓冲。 */
+std::span<char, kCaHttpScratchBytes> scratch(const httpd_req_t &req) noexcept
+{
+    return std::span<char, kCaHttpScratchBytes>{static_cast<char *>(req.user_ctx),
+                                                kCaHttpScratchBytes};
+}
+
+/** @brief 编码结果 JSON。 @param body: 输出缓冲。 @param target: 已验证目标。
+ * @param result: 业务结果。 @param meta: 可选摘要。 @retval 已写字节数，失败时为零。
+ * @note 仅 httpd，写入器栈帧在进入发送路径前释放。 */
+[[gnu::noinline]] size_t encode(std::span<char> body, ca::Target target, Result result,
+                                const ca::Info *meta) noexcept
 {
     web::JsonWriter out{};
     const bool ok = result == Result::kOk;
@@ -152,8 +158,16 @@ esp_err_t respond(httpd_req_t *req, ca::Target target, Result result,
                            : out.writeString("err", ca::nameOf(result)) &&
                                  out.writeUInt("code", static_cast<uint8_t>(result))) &&
                        out.endObject();
-    std::array<char, kReplyBytes> body{};
-    const auto size = wrote ? out.finish(body) : 0U;
+    return wrote ? out.finish(body) : 0U;
+}
+
+/** @brief 发送结果 JSON。 @param req: HTTP 请求。 @param target: 已验证目标。
+ * @param result: 业务结果。 @param meta: 可选摘要。 @retval HTTPD 发送结果。 @note 仅 httpd。 */
+esp_err_t respond(httpd_req_t *req, ca::Target target, Result result,
+                  const ca::Info *meta = nullptr) noexcept
+{
+    const auto body = scratch(*req);
+    const auto size = encode(body, target, result, meta);
     if (size == 0U) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "CA response encoding");
     }
@@ -161,7 +175,7 @@ esp_err_t respond(httpd_req_t *req, ca::Target target, Result result,
     if (error == ESP_OK) {
         error = httpd_resp_set_type(req, "application/json");
     }
-    // 输出长度不超过 kReplyBytes。
+    // 输出长度不超过 HTTPD 工作区容量，发送返回后才能复用该缓冲。
     return error == ESP_OK ? httpd_resp_send(req, body.data(), static_cast<ssize_t>(size)) : error;
 }
 
@@ -177,7 +191,7 @@ struct Received {
  * 限制，防止慢速上传独占唯一上传槽并阻塞蓝牙、MQTT 与删除。 */
 Received receive(httpd_req_t *req) noexcept
 {
-    std::array<char, kChunkBytes> chunk{};
+    const auto chunk = scratch(*req);
     const auto started = rtos::nowMs();
     for (size_t offset = 0; offset < req->content_len;) {
         if (static_cast<int32_t>(rtos::nowMs() - started) >= kUploadBudgetMs) {
@@ -226,7 +240,7 @@ bool drain(httpd_req_t *req) noexcept
     if (fd < 0 || lwip_getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &previous, &previousSize) != 0) {
         return false;
     }
-    std::array<char, kChunkBytes> chunk{};
+    const auto chunk = scratch(*req);
     constexpr uint32_t kMsPerSecond = 1000U;
     constexpr uint32_t kUsPerMs = 1000U;
     for (size_t offset = 0; offset < req->content_len;) {
@@ -318,9 +332,11 @@ esp_err_t handleDelete(httpd_req_t *req) noexcept
 }
 } // namespace
 
-esp_err_t registerCaHandlers(httpd_handle_t server) noexcept
+esp_err_t registerCaHandlers(httpd_handle_t server,
+                             std::span<char, kCaHttpScratchBytes> workspace) noexcept
 {
     httpd_uri_t route{};
+    route.user_ctx = workspace.data();
     route.uri = "/ca/info";
     route.method = HTTP_GET;
     route.handler = &handleInfo;

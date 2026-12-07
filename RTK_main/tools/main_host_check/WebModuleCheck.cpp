@@ -3511,7 +3511,7 @@ void testFenceDeferredCaps()
     s_ctx.web.unbindStorage();
 }
 
-/** @brief 经真实注册的 HTTP 路由验证 CA 状态码、元数据和失败后旧证书。 */
+/** @brief 经真实 HTTP 路由验证 CA 契约、超时后的再次成功导入和旧证书保留。 */
 void testCaHttpContract()
 {
     namespace ca = app::ca;
@@ -3642,6 +3642,19 @@ void testCaHttpContract()
         s_ca_wire = CaWire::kNormal;
         assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
         ca::cancel(ca::Owner::kPhone); // 槽位已释放，蓝牙事务可立即开始。
+        call(kInfo, HTTP_GET);
+        assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+        const auto chain = std::string{ca_fixture::kValid} + std::string{ca_fixture::kValid};
+        call(kPost, HTTP_POST, chain);
+        assert(lastRet == ESP_OK && s_httpd.lastRespStatus == "200 OK");
+        const auto imported = s_httpd.lastRespBody;
+        const auto prefix = std::string{R"({"ok":true,"target":"mqtt","state":"valid","size":)"} +
+                            std::to_string(chain.size()) + ',';
+        assert(imported.starts_with(prefix));
+        call(kInfo, HTTP_GET);
+        assert(s_httpd.lastRespBody == imported);
+        call(kPost, HTTP_POST, ca_fixture::kValid, ca_fixture::kValidSha);
+        assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
     }
     {
         s_httpd.lastRespStatus.clear();
