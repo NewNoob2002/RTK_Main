@@ -35,7 +35,7 @@ constinit Result s_result{};
 constexpr size_t kWorkerStackBytes = 4096U;
 
 /** @brief 执行一次证书作业后自删除。 @param arg: 未使用。 @note core 0 非实时任务。 */
-void worker([[maybe_unused]] void *arg) noexcept
+void worker(void *) noexcept
 {
     servicePhoneWork();
     vTaskDelete(nullptr);

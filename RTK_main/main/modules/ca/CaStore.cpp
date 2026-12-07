@@ -3,7 +3,7 @@
 #include "modules/ca/CaStore.hpp"
 
 #include <algorithm>
-#include <cstdlib>
+#include <new>
 #include <utility>
 
 #include "NvsStore.h"
@@ -78,7 +78,7 @@ bool claim(Owner owner) noexcept
 /** @brief 结束独占事务，先在锁外释放缓冲。 @param bytes: 已摘下的缓冲或空指针。 @note 非 ISR。 */
 void release(uint8_t *bytes) noexcept
 {
-    std::free(bytes);
+    delete[] bytes;
     const rtos::CriticalSection lock{s_mux};
     s_upload = {};
 }
@@ -90,7 +90,7 @@ Result allocate(Upload upload) noexcept
         return Result::kBusy;
     }
     // 记录头和 PEM 复用缓冲，最后一字节供解析器补 NUL。占位期间只有分配方能发布缓冲。
-    upload.data = static_cast<uint8_t *>(std::malloc(kBlobSize + 1U));
+    upload.data = new (std::nothrow) uint8_t[kBlobSize + 1U];
     const rtos::CriticalSection lock{s_mux};
     s_upload = upload.data != nullptr ? upload : Upload{};
     return s_upload.data != nullptr ? Result::kOk : Result::kStorage;
