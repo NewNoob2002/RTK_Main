@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-12-07（`main` `2e7790a`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
+截至 2026-12-07（`main` `8f6cd86`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批，2026-12-02 IND1/N3a 任务卡一批，2026-12-07 F2–F4/JSON1/NW1–NW2/N3c–N8/WV2 任务卡、中间评审报告与旧版 sw-2026-12-04 交接手册一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）、`git show 2e7790a:RTK_main/docs/<路径>`（2026-12-07 批）取回。仍被 ADR、工具、交接手册或验收引用的报告保留在 `docs/reports/`。
@@ -65,6 +65,7 @@
 | N3d + N5 + N6 + N7 | ① **N3d MQTT 设备身份**（`ee6c65b`）：Client ID/Username 可配置（空或等于 SN 回退 SN），并入 `mqtt_v1` 166 B 单次写；顺带修复配置防抖阻塞 QMTCLOSE 致 `recv/mode` ERROR 无限退避（`e1e59b7`）；已知限制：Mosquitto 2.0.18 + MQTT 3.1.1 对越权订阅仍授 QoS1 并静默丢弃（`docs/reports/HIL-n3d.md` ④）。② **N5 卫星/基站消息**（`1485f28`）：UM980/982 SATSINFOA 3 s、BASEINFOA 5 s，F9P NAV-SAT 1 s（上限 3072 B，与 SATSINFOA 共用 latest 槽）；bench 为 CM680，新消息真机未测。③ **N6 NVS 记录合并**（`e3d5366`）：`gnss/base_v1`、`gnss/cfg_v1`、`net/apn_v3`、`rtk/ntrip_v1` 单次写，删 `ntrip_cfg` 迁移（开发期不做旧格式兼容）。④ **N7 0x11 挂载点**（`414866d`）：上限 32、满 16 字符名、应答缓冲移出 kLink 栈（BT 路径栈帧 896→208 B）。 | 0021 | `ee6c65b`、`1485f28`、`e3d5366`、`414866d` |
 | N8 Nav LTE 预热 | 4G 关闭且允许 Nav 探测时，PHONE 会话首个 Nav 帧即触发 4G 待机预热（每会话一次，与 0x09 同一门控）；首个 0x09 等待 5 s→2.4 s（早于 Nav ~2.6–3 s 重发）。出厂态连接 ≥10 s 后进 LTE 页首屏即 READY/26；已知限制：连接后 ≤3 s 立即进 LTE 页首屏仍为 NOT_INSERTED/0，重入正常。Survey 不触发未真机测（主机配对失败，主机测试替代）。`docs/reports/HIL-n8.md` | — | `727bc8b` |
 | UART ISR 绑 core1 | 新增 `app::uart_core::installOnCore1`（`main/modules/system/UartIsrCore.hpp`），将 GNSS 与 4G 串口的 `uart_driver_install` 移至 core1 临时启动任务执行（自删除后由 Idle 回收，零常驻 DRAM），使 UART ISR 远离 core0 的蓝牙/Wi-Fi 长临界区。P2 v1.41 HIL 通过：空闲 62 min、蓝牙 PHONE 负载 15 min、网页负载 15 min 均 GNSS/4G `fifo_ovf=0`（对比原 `main` 空闲 10 min 即出现 GNSS 1 / 4G 3 次溢出）；全量主机/ASan/9 档 IDF 0 warning/G7b 通过 | — | `0ed3634`、合入 `2e7790a` |
+| CA1 + CA2 运行期 CA 证书上传与管理 | ① **CA1 固件核心**（`035cbd1`）：Kconfig `RTK_MQTT_CA_PEM` 默认改空、`main/modules/ca/` 独立 NVS `spiffs/ca` 存储（`mqtt`/`ntrip`/`http`，预留 `mqtt_new`）与 7 步 mbedTLS X.509 校验、`MqttClient` 按内容哈希动态加载 `UFS:n3a_<16hex>.pem`（无 CA 拒拨 TLS 并报 `no CA imported`）、网页 HTTP `/ca/info` `/ca` `/ca/delete`、蓝牙 `0x34` 五子命令与 `0x33` 真实状态、DEV/PROD `ca` 控制台命令；静态 DRAM `+608 B`、IRAM `+0 B`。② **CA2 WebUI + Mock + 测试工具**（`0d3cde8`）：WebUI V2 `#/system/certs`（纯 TS SHA-256、明文 HTTP 复制降级、全串行请求，`index.html.gz = 72,733 B / 73,728 B`）、`web_mock.py` 3 端点与 `tools/hil/ca_test_tool.py`。③ **集成复审与两轮 HIL 修复**（`integ/ca1-ca2` `70559e7`～`562d441`）：消除首轮 4 类栈溢出/堆损坏崩溃（`ca_load` 迁至 4 KiB core0 任务、按槽长度独立分配、MQTT QFUPL 去 `issue` 栈帧、`httpd` 栈扩至 `5120 B`）、注册 `HTTPD_408_REQ_TIMEOUT` 统一 `POST /ca` 零字节 stall 为 CA JSON 408、`0x34 DATA` 非法中止事务同步冻结 `phone_protocol.md`（`137c1dd`）；主机常规/ASan 253/253、6 档 IDF 0 warning、G7b/frozen/doc/format PASS、0 新增 tidy；P2 v1.41 二轮 HIL 确认多槽冷启动/EC600U 2–4 证链 MQTT/verify-http 20/20/WS 并发/C6/0x33 通过，终轮 B16/B17b 与人工项（E1–E10、D2/D3）经用户确认回归完成（报告 `docs/reports/CA1-fw-core.md`、`CA2-webui.md`、`HIL-ca1-ca2.md`） | 0017、0021 | `035cbd1`、`0d3cde8`、`562d441`、合入 `8f6cd86` |
 
 ## 2. 进行中与未开始
 
@@ -74,12 +75,12 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
-| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）→ F2 Wi-Fi 模式 MQTT（`95993ff`）→ NW1 交接唤醒（`ab12253`）→ N3c 第一部分（0x33 接通 `mqtt.*` + CA 扩展字段）与 NW2 失败诊断（`67a519e`）→ N3d/N5–N8（`ee6c65b`～`727bc8b`）。CA 证书上传通信与存储方案已在 `docs/handoff/sw-2026-12-08/P2-software-handoff.md` 定稿，已开启 CA1（固件核心+网页 HTTP+蓝牙 0x34）与 CA2（WebUI 证书页+mock/HIL 工具）并行开发 |
+| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）→ F2 Wi-Fi 模式 MQTT（`95993ff`）→ NW1 交接唤醒（`ab12253`）→ N3c 第一部分（0x33 接通 `mqtt.*` + CA 扩展字段）与 NW2 失败诊断（`67a519e`）→ N3d/N5–N8（`ee6c65b`～`727bc8b`）→ CA1+CA2 运行期 CA 存储/网页/蓝牙 0x34 上传（合入 `8f6cd86`）。后续剩余 CA3（MQTT `cfg.ca.*` 远程两段提交与回滚）及 NTRIP over TLS |
 | F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
 | N5 合入后 PHONE 堆低点排查 | N5（`hil/n5`，`docs/reports/HIL-n5.md`）HIL 堆预算记为 PASS（附记录）：BT 空闲低水位 41,344 B 达标；PHONE 会话建立后（启动后 51,749 ms，`spp=1`，4G/NTRIP 已连接）瞬时低点 32,992 B。未插桩对照 main 33,452 B / N5 33,016 B，差 436 B ≈ N5 常驻增量 416 B，低点为 main 既有问题，疑与上一行 ① SPP 建链瞬态尖峰同源，分配者待定位。 |
 | WP-FENCE-SRV 与下一阶段 | `docs/tasks/WP-FENCE-SRV.md` 全系列 **S0（`51a9e49`、`bc505fd`）→ S1（`27a7852`）→ JSON1（`a1b9133`）→ F3a（`376575c`）→ F4+S2（`1a412fd`）→ F3b（`420bf5a`）→ S3 交接包 + OLED MQTT + Web/Server 坐标编辑（`89192f5`、`7e5cc5e`）** 均已闭环合入 `main` → 下一步推进 **B4（电池电量估算与充电防跳格优化）** 与外场补测（室外 `fence.alarm` / LED 目视）。 |
 | B4 电池电量与充电防跳格 | 已实现未合入、HIL 未做：本地分支 `feat/b4-battery-soc`（仅本地，`40fa065` 实现 + `48541d8` 评审修复，2026-12-03；工作树已于 2026-12-04 移除，续做时 `git worktree add ../RTK_Main-b4 feat/b4-battery-soc`）。目标：解决插上充电器端电压 IR 抬升 ≥4,150 mV 导致 OLED 从 2 格秒变满格问题；按硬件能力三档自适应：① 有 SGM41513 I2C 轮询 `REG08.CHRG_STAT`（仅 `3` 充饱判满）；② 有可靠 `CHG_STAT` 引脚去抖判满；③ 无充电芯片/悬空 `STAT`（如新 F9P 板）锁存插电前基线 + 扣除瞬间阶跃 + 恒压高电压时长判满 + 充电单调限速与放电防反弹。 |
-| Req-014 / Req-015（TLS + CA 更新，进行中） | 交接手册 `docs/handoff/sw-2026-12-08/P2-software-handoff.md` 第三部分已定稿 CA 存储（cfg 分区 `ca` 命名空间 `mqtt`/`ntrip`/`http`/`mqtt_new`）、7 步校验与三通道统一结果码。**进行中**：`CA1-fw-core.md`（Kconfig 默认空 CA、`main/modules/ca/` 存储与 X.509 校验、`MqttClient` 动态加载、网页 `/ca*` HTTP 接口、蓝牙 `0x34` + `0x33` 真实状态）与 `CA2-webui.md`（WebUI V2 证书页、`web_mock.py` 与测试证书脚本）并行实施；完成后跟进 CA3（MQTT `cfg.ca.*` 远程两段提交与回滚，待平台确认错误码 36–38）。NTRIP over TLS 仍等待测试 caster `47.103.96.216` 开放 TLS 端口 |
+| Req-014 / Req-015（TLS + CA 更新） | **CA1+CA2 已合入 `main`（`8f6cd86`）**：完成 cfg 分区 `ca` 命名空间存储、7 步 X.509 校验、`MqttClient` 动态加载、网页 `/ca*` + WebUI `#/system/certs` 与蓝牙 `0x34`/`0x33`（`docs/reports/HIL-ca1-ca2.md`）。**未开始**：CA3（MQTT `cfg.ca.*` 远程两段提交与回滚，待平台确认错误码 36–38）、NTRIP over TLS（待测试 caster `47.103.96.216` 开放 TLS 端口）、4G HTTPS 客户端消费 `ca/http` 及密码套件固化文档 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 ## 3. 待补的硬件验证（HIL）
@@ -101,6 +102,7 @@
 - F1/F1b/F2（已合入 `main` `95993ff`，详见 `docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）及室外码 1/2/4 打点与进出报警均已通过；剩余未测项为码 1/2/4 原始帧字节抓取、40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测、写槽后/`meta` 前断电恢复。
 - NW1：蓝牙模式下的交接延迟与 40 点 `fence.put` 前后对比未测（仅 4G MQTT `fence.list/get/patch` A/B）。
 - N3c/NW2（`docs/reports/HIL-n3c-nw2.md`）：0x33 设置后物理断电重启保持、真实 Nav App 2.0.0 物联网平台页显示已于 2026-12-04 由用户人工确认通过；现场 MQTT 密码超过 0x33 密码字段 15 B 上限，App 无法设置该密码，只能经 Web/控制台，需告知 App；NW1 旧镜像 `last_error=5` 历史根因只复现了候选机制（CA 不匹配→`open:5`），原镜像无法确证。
+- CA1+CA2（`docs/reports/HIL-ca1-ca2.md`，合入 `8f6cd86`）：二轮 HIL 已实测通过多槽冷启动/EC600U 2–4 证链/verify-http 20/20/WS 并发/C6/0x33，B16/B17b 修复后终轮与 E1–E10/D2/D3 人工项经用户确认回归完成（终轮串口日志未落盘）；D4（`freset` 保留 `ca`）、D5（双次 OTA 切槽）、C4（BT 室内无时钟过期拒收）及 `production` 只读补测未执行；G3 BT 上传期 `largest=31,744 B`（距 32,768 B 差 1,024 B，叠加 BT 既有堆债务）。
 
 ## 4. 未合入分支
 
@@ -112,4 +114,4 @@
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
   - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
   - `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
-- **已合入 `main` 待清理的旧特性分支/工作树**：无（2026-12-03 清理 21 个；2026-12-04 清理 `hil/n3d`、`hil/n5`、`hil/n6`、`hil/n7`；2026-12-07 合入并清理 `spike/uart-isr-core1` 及其工作树，origin 远程分支保留）。
+- **已合入 `main` 待清理的旧特性分支/工作树**：`feat/ca1-fw-core`、`feat/ca2-webui`、`integ/ca1-ca2` 及 `review-ca1-ca2` 工作树（`8f6cd86` 已合入 `main`，待确认后清理）；此前已清理 21 个旧分支及 `hil/n3d`～`hil/n7`、`spike/uart-isr-core1`。

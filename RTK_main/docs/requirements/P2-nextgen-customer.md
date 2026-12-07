@@ -37,8 +37,8 @@
   - 电子围栏（WP-FENCE）：F1/F1b（10×40 点本地围栏、蓝牙 0x60/0x61/0x62）、S0 冻结协议 v1.0.1、S1 联调测试服（`server/fence-test/`）、JSON1 零分配 JSON 解析、F4+S2 MQTT 围栏原子同步、F3a/F3b 网页围栏/档案/校时、S3 平台交接包与坐标编辑均已闭环合入（ADR-0026，覆盖 REQ-004/005/008/009）。
   - 指示器（IND1）：LED/马达/蜂鸣器优先级与节奏调度已合入（GPIO 开关节奏，无 PWM 多音调）。
   - 电源/充电待机（B2/B3/PW1）：已合入；网页 OTA 与回滚（O1–O3）、分区统一与旧配置迁移（C6/C7）、WebUI V2（WV2）已合入。
+  - 运行期 CA 信任库上传与管理（REQ-015 CA1+CA2，合入 `8f6cd86`）：Kconfig 默认空 CA、`spiffs/ca` 存储与 7 步 X.509 校验、`MqttClient` 动态加载、网页 `/ca*` + WebUI `#/system/certs`、蓝牙 `0x34`/`0x33` 均已合入并完成 HIL 回归（`docs/reports/HIL-ca1-ca2.md`）。
 - **进行中**：
-  - REQ-015 运行期 CA 信任库上传与校验：方案已在 `docs/handoff/sw-2026-12-08/P2-software-handoff.md` 第三部分定稿，已开启 `CA1-fw-core.md`（固件存储/X.509 校验/MQTT 动态加载/网页 HTTP/蓝牙 0x34）与 `CA2-webui.md`（WebUI 证书页与 mock/测试工具）并行开发。
   - B4 电池电量估算与充电防跳格（`feat/b4-battery-soc` 已实现待 HIL）。
 - **尚未落地的主要需求缺口**：
   - REQ-006 长断网独立告警显示；REQ-010 / 022 多音调 PWM 与闪烁模式（WP-ALARM，需硬件定频蜂鸣器）。
