@@ -59,6 +59,8 @@ export function certs(ctx: PageContext): ShellPage {
     let pending: CaTarget | undefined;
     let deleting: CaTarget | undefined;
     let disposed = false;
+    let refreshing = false;
+    let refreshAgain = false;
 
     const result = alert({ title: "", tone: "info" });
     result.el.hidden = true;
@@ -214,9 +216,29 @@ export function certs(ctx: PageContext): ShellPage {
         renderSlot(target);
     }
 
-    /** Refreshes all three independent targets after a session or operation change. */
+    /**
+     * Refreshes the three targets strictly one after another. The device HTTP server only keeps
+     * three sockets open and the WebSocket already holds one, so parallel reads could evict it.
+     * Overlapping triggers (connection + operation + hello events) join the running pass and
+     * request a single follow-up pass instead of stacking requests.
+     */
     async function refreshAll(): Promise<void> {
-        await Promise.all(CA_TARGETS.map((target) => load(target)));
+        if (refreshing) {
+            refreshAgain = true;
+            return;
+        }
+        refreshing = true;
+        try {
+            do {
+                refreshAgain = false;
+                for (const target of CA_TARGETS) {
+                    if (disposed || !deviceReady(ctx)) break;
+                    await load(target);
+                }
+            } while (refreshAgain && !disposed);
+        } finally {
+            refreshing = false;
+        }
     }
 
     /** Checks size and the PEM armor before any bytes leave the browser. */
