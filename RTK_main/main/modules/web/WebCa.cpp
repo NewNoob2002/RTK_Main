@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "lwip/sockets.h"
 #include "modules/ca/CaDiag.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "rtos/EspStatus.hpp"
@@ -18,9 +19,8 @@ constexpr size_t kReplyBytes = 512;
 constexpr size_t kChunkBytes = 512;
 // 单次上传的总时长上限：4 KiB 正文在 SoftAP 上不到 1 s，宽限给弱信号手机。
 constexpr int32_t kUploadBudgetMs = 15000;
-// 提前拒绝时最多排空的未读正文。合法 PEM 不超过 kMaxPem，留一倍余量即可覆盖常见误传，
-// 更大的正文不值得占用 httpd 任务读完，直接关连接。
-constexpr size_t kDrainBytes = 2U * ca::kMaxPem;
+// 提前拒绝时单独限制排空耗时与字节数，避免占住唯一的 httpd 任务。
+constexpr uint32_t kDrainBudgetMs = 1500U;
 constexpr auto kOk = "200 OK";
 constexpr auto kBadRequest = "400 Bad Request";
 constexpr auto kStorageError = "500 Internal Server Error";
@@ -209,17 +209,38 @@ Received receive(httpd_req_t *req) noexcept
     return {sealed, Wire::kClean};
 }
 
-/** @brief 排空未读正文，使提前拒绝后的应答能被浏览器完整读到。 @param req: HTTP 请求。
- * @retval 正文已读完，可保持连接。 @note 仅 httpd，受 kDrainBytes 与 kUploadBudgetMs 约束。 */
+/** @brief 限时排空未读正文，使提前拒绝后的应答能被浏览器完整读到。 @param req: HTTP 请求。
+ * @retval 正文已读完且接收超时已恢复，可保持连接。 @note 仅 httpd，失败时须关闭连接。 */
 bool drain(httpd_req_t *req) noexcept
 {
-    if (req->content_len > kDrainBytes) {
+    if (req->content_len == 0U) {
+        return true;
+    }
+    if (req->content_len > ca::kMaxPem) {
+        return false;
+    }
+    const auto started = rtos::nowMs();
+    const int fd = httpd_req_to_sockfd(req);
+    timeval previous{};
+    socklen_t previousSize = sizeof(previous);
+    if (fd < 0 || lwip_getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &previous, &previousSize) != 0) {
         return false;
     }
     std::array<char, kChunkBytes> chunk{};
-    const auto started = rtos::nowMs();
+    constexpr uint32_t kMsPerSecond = 1000U;
+    constexpr uint32_t kUsPerMs = 1000U;
     for (size_t offset = 0; offset < req->content_len;) {
-        if (static_cast<int32_t>(rtos::nowMs() - started) >= kUploadBudgetMs) {
+        const auto elapsed = rtos::nowMs() - started;
+        if (elapsed >= kDrainBudgetMs) {
+            return false;
+        }
+        const auto remaining = kDrainBudgetMs - elapsed;
+        const timeval wait{
+            .tv_sec = static_cast<decltype(timeval::tv_sec)>(remaining / kMsPerSecond),
+            .tv_usec =
+                static_cast<decltype(timeval::tv_usec)>((remaining % kMsPerSecond) * kUsPerMs),
+        };
+        if (lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait)) != 0) {
             return false;
         }
         const int n =
@@ -229,7 +250,7 @@ bool drain(httpd_req_t *req) noexcept
         }
         offset += static_cast<size_t>(n);
     }
-    return true;
+    return lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &previous, previousSize) == 0;
 }
 
 /** @brief 上传超时应答。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。
@@ -262,8 +283,8 @@ esp_err_t handlePost(httpd_req_t *req) noexcept
     const auto target = requestTarget(*req);
     auto result = ca::begin(kOwner, target, req->content_len, rtos::nowMs());
     if (result != Result::kOk) {
-        // 正文尚未读取：能排空就保持连接，否则应答后关闭，避免未读数据触发 RST 吞掉应答。
-        const bool drained = drain(req);
+        // 有进行中的 CA 事务时立即应答并关闭，避免等待被拒正文耽误它。
+        const bool drained = result != Result::kBusy && drain(req);
         const auto sent = respond(req, target, result);
         return sent == ESP_OK && !drained ? ESP_FAIL : sent;
     }
