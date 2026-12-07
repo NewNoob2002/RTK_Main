@@ -223,7 +223,7 @@ sender 不是 0x00，或固件未接入 CA 模块时不回复（kDenied）。`pa
 | END | 3 | SET 0x02 | `03`，恰 1 B | type 0x03；成功为 `00` 加 32 B SHA-256（共 33 B），失败为 1 B 结果码；延迟应答 |
 | DELETE | 4 | SET 0x02 | `04 <target>`，恰 2 B | type 0x03，1 B 结果码；延迟应答 |
 
-`target`：1 = MQTT，2 = NTRIP，3 = HTTP；0 或大于 3 回结果码 9。`total` 为 PEM 总字节数，1..4096；`crc32` 为 PEM 字节的 IEEE（zlib）CRC32。DATA 的 `offset` 必须与已收字节数连续，否则回结果码 3。事务空闲 30 s 超时失效，其后的 DATA 回结果码 3。事务进行中再发 BEGIN，或已有 END/DELETE 作业未完成时再发任何 SET，回结果码 1（busy）。子命令未知或长度不符回结果码 3；INFO 的目标无效回 1 B 结果码 9。会话关闭会取消排队中的 END/DELETE，已完成但未回出的应答丢弃。
+`target`：1 = MQTT，2 = NTRIP，3 = HTTP；0 或大于 3 回结果码 9。`total` 为 PEM 总字节数，1..4096；`crc32` 为 PEM 字节的 IEEE（zlib）CRC32。DATA 的 `offset` 必须与已收字节数连续、`size` 为 1..512 且等于剩余字节数、帧长与 `size` 相符且累计不超过 `total`；任一不满足（`offset` 不连续、`size=0`、`size>512`、帧长不符或累计超 `total`）回结果码 3，并立即中止未封存事务，此后可立即重新 `BEGIN`。事务空闲 30 s 超时失效，其后的 DATA 回结果码 3。事务进行中再发 BEGIN，或已有 END/DELETE 作业未完成时再发任何 SET，回结果码 1（busy）。子命令未知或长度不符回结果码 3；INFO 的目标无效回 1 B 结果码 9。会话关闭会取消排队中的 END/DELETE，已完成但未回出的应答丢弃。
 
 结果码（1 B）：0 成功，1 忙，2 大小非法（0 或超过 4096），3 事务/格式错误，4 摘要（CRC32）不符，5 不是 PEM 或证书数超过 4，6 不是 CA（BasicConstraints CA 须为真），7 已过期，8 存储失败，9 目标无效，10 未找到（DELETE 空槽）。
 
@@ -249,4 +249,4 @@ INFO 成功应答（type 0x01，最大 105 B，QUERY 目标无效时只回 1 B �
 
 not_after 饱和：固件保存与展示的 `not_after` 是 32 位 Unix 秒。链内最早到期晚于 2106-02-07 06:28:15 UTC 时，`not_after` 饱和为 `0xFFFFFFFF`，不会因此拒绝证书，状态仍按 64 位到期时间判定。0x34 INFO 不直接下发该 u32，而是把它换算成偏移 36..39 的年/月/日，因此饱和值在线上表现为 2106、2、7；WebUI 与 HTTP `not_after` 同样显示 `2106-02-07`。
 
-HTTP `/api/ca` 与 WebUI 证书页的接口不在本协议文档范围内。
+HTTP `/ca` 与 WebUI 证书页的接口不在本协议文档范围内。
