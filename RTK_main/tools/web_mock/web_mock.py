@@ -128,7 +128,8 @@ def _der_name_cn(name: bytes) -> str:
                     found = parts[1][1].decode("utf-8", "replace")
     except ValueError:
         return ""
-    return found
+    # 与固件一致：控制字符替换为空格，避免 JSON 转义撑大应答。
+    return "".join(" " if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in found)
 
 
 def _der_time(tag: int, value: bytes) -> datetime | None:
