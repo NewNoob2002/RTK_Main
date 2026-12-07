@@ -194,16 +194,20 @@ Result beginPhone(proto::ByteReader &reader, uint32_t nowMs) noexcept
     return result;
 }
 
-/** @brief 收取数据分片。 @param reader: DATA 参数。 @param nowMs: 单调毫秒。
- * @retval 事务结果。 @note 仅 kLink。 */
+/** @brief 收取数据分片，拒绝无效分片并中止未封存上传。 @param reader: DATA 参数。
+ * @param nowMs: 单调毫秒。 @retval 事务结果。 @note 仅 kLink。 */
 Result appendPhone(proto::ByteReader &reader, uint32_t nowMs) noexcept
 {
     const auto offset = reader.u16();
     const auto size = reader.u16();
-    if (!reader.ok() || size == 0U || size > kMaxFragment || size != reader.remaining()) {
-        return Result::kTransaction;
+    auto result = Result::kTransaction;
+    if (reader.ok() && size != 0U && size <= kMaxFragment && size == reader.remaining()) {
+        result = append(Owner::kPhone, offset, reader.take(size), nowMs);
     }
-    return append(Owner::kPhone, offset, reader.take(size), nowMs);
+    if (result == Result::kTransaction) {
+        cancel(Owner::kPhone);
+    }
+    return result;
 }
 } // namespace
 

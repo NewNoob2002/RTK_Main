@@ -4796,7 +4796,7 @@ void phoneCa()
     begin.u16(static_cast<uint16_t>(pem.size())); // 夹具小于 u16 上限。
     begin.u32(proto::crc32(pem));
     const auto data = [&](size_t offset, std::span<const uint8_t> bytes, uint8_t code) {
-        std::array<uint8_t, 517> packet{};
+        std::array<uint8_t, 518> packet{};
         proto::ByteWriter out{packet};
         out.u8(2);
         // 夹具偏移和分片长度均小于 u16 上限。
@@ -4811,7 +4811,21 @@ void phoneCa()
     set(del, 10, true);
     set(start, 0);
     set(start, 1);
-    data(1U, pem.first(3U), 3);
+    constexpr std::array<uint8_t, 3> kOldData{1, 2, 3};
+    data(0U, kOldData, 0);
+    data(4U, pem.first(3U), 3); // 偏移不连续
+    set(start, 0);
+    data(3U, pem.first(3U), 3); // 新事务不能继承旧偏移
+    set(start, 0);
+    data(0U, {}, 3); // 空片
+    set(start, 0);
+    data(0U, pem.first(513U), 3); // 超过分片上限
+    set(start, 0);
+    data(0U, pem.first(512U), 0);
+    data(512U, pem.last(pem.size() - 511U), 3); // 超过声明总长
+    set(start, 0);
+    set(std::array<uint8_t, 6>{2, 0, 0, 2, 0, 1}, 3); // len 与帧内字节数不符
+    set(start, 0);
     data(0U, pem.first(3U), 0);
     s_clock += 30000U;
     link_round(tick);
