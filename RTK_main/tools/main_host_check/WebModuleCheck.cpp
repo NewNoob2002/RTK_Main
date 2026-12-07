@@ -3576,9 +3576,17 @@ void testCaHttpContract()
     s_ca_trickle_step_ms = 4000U;
     call(kPost, HTTP_POST);
     error("413 Payload Too Large", "size", 2);
+    // 略超 4 KiB 且在 8 KiB 排空上限内的被拒正文先排空再回 413，避免客户端遇到 TCP RST。
     call(kPost, HTTP_POST, std::string(ca::kMaxPem + 1U, 'x'));
     error("413 Payload Too Large", "size", 2);
-    assert(lastRet == ESP_FAIL && unread == ca::kMaxPem + 1U);
+    assert(lastRet == ESP_OK && unread == 0U && s_ca_receive_wait_ms == kCaDefaultReceiveWaitMs);
+    call(kPost, HTTP_POST, std::string(ca::kMaxPem * 2U, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(lastRet == ESP_OK && unread == 0U && s_ca_receive_wait_ms == kCaDefaultReceiveWaitMs);
+    // 超过 8 KiB 排空上限的请求不再读取正文，回复 413 后关闭连接。
+    call(kPost, HTTP_POST, std::string(ca::kMaxPem * 2U + 1U, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(lastRet == ESP_FAIL && unread == ca::kMaxPem * 2U + 1U);
     // busy 不能读取竞争请求的正文，也不能释放原上传的事务。
     const auto phoneBody = ca_fixture::kValid;
     assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, phoneBody.size(), s_nowMs) ==

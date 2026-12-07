@@ -18,7 +18,9 @@ constexpr auto kShaHeader = "X-Ca-Sha256";
 // 单次上传的总时长上限：4 KiB 正文在 SoftAP 上不到 1 s，宽限给弱信号手机。
 constexpr int32_t kUploadBudgetMs = 15000;
 // 提前拒绝时单独限制排空耗时与字节数，避免占住唯一的 httpd 任务。
+// 8 KiB（2 * kMaxPem）覆盖常规略超限证书（如 4.2 KiB 4 证链），确保客户端稳定读到 413 JSON。
 constexpr uint32_t kDrainBudgetMs = 1500U;
+constexpr size_t kMaxDrainBytes = ca::kMaxPem * 2U;
 constexpr auto kOk = "200 OK";
 constexpr auto kBadRequest = "400 Bad Request";
 constexpr auto kStorageError = "500 Internal Server Error";
@@ -215,12 +217,7 @@ Received receive(httpd_req_t *req) noexcept
         }
         offset += size;
     }
-    const auto sealed = ca::seal(ca::Owner::kHttp, rtos::nowMs());
-#if defined(RTK_CA_DIAG)
-    ca::diag::noteStack(
-        ca::diag::s_samples.httpdStackFree); // httpd 任务栈高水位（sys tasks 也会列出 httpd）
-#endif
-    return {sealed, Wire::kClean};
+    return {ca::seal(ca::Owner::kHttp, rtos::nowMs()), Wire::kClean};
 }
 
 /** @brief 限时排空未读正文，使提前拒绝后的应答能被浏览器完整读到。 @param req: HTTP 请求。
@@ -230,7 +227,7 @@ bool drain(httpd_req_t *req) noexcept
     if (req->content_len == 0U) {
         return true;
     }
-    if (req->content_len > ca::kMaxPem) {
+    if (req->content_len > kMaxDrainBytes) {
         return false;
     }
     const auto started = rtos::nowMs();
@@ -321,7 +318,12 @@ esp_err_t handlePost(httpd_req_t *req) noexcept
     }
     ca::Info meta{};
     result = ca::finish(ca::time(), {}, digest == Result::kOk ? &hash : nullptr, meta);
-    return respond(req, target, result, &meta);
+    const auto sent = respond(req, target, result, &meta);
+#if defined(RTK_CA_DIAG)
+    // 在 mbedTLS 解析、NVS 落盘与 JSON 应答全部结束后采样，反映真实 httpd 栈高水位。
+    ca::diag::noteStack(ca::diag::s_samples.httpdStackFree);
+#endif
+    return sent;
 }
 
 /** @brief 删除指定证书。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。 */

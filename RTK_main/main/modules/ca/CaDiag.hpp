@@ -22,7 +22,7 @@ inline constexpr uint32_t kUnset = UINT32_MAX;
 /** @brief 各采样点的最小值/最近值；单写者字，读者仅控制台，宽松序即可。 */
 struct Samples {
     std::atomic<uint32_t> workerStackFree{kUnset}; ///< BT 作业任务栈剩余最小值（B）
-    std::atomic<uint32_t> httpdStackFree{kUnset};  ///< httpd 任务在 seal 之后的栈剩余最小值（B）
+    std::atomic<uint32_t> httpdStackFree{kUnset};  ///< httpd 完成 CA 上传处理后的栈剩余最小值（B）
     std::atomic<uint32_t> parseHeapBefore{kUnset}; ///< 最近一次解析前内部堆空闲（B）
     std::atomic<uint32_t> parseHeapAfter{kUnset};  ///< 最近一次解析后内部堆空闲（B）
     std::atomic<uint32_t> parseHeapPeak{0};        ///< 单次解析内部堆占用峰值估计的最大值（B）
