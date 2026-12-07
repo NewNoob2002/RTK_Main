@@ -156,6 +156,9 @@ function caAccepted(value: Record<string, unknown>): CaAccepted | undefined {
 }
 
 export class HttpClient<Body> {
+    private caBusy = false;
+    private readonly caWaiters: (() => boolean)[] = [];
+
     /** Binds same-origin OTA requests to the host's XHR factory. */
     constructor(private readonly createXhr: () => XhrPort<Body>, private readonly clock: Clock) {}
 
@@ -176,21 +179,52 @@ export class HttpClient<Body> {
 
     /** Reads one target's CA metadata without exposing the stored PEM. */
     getCaInfo(target: CaTarget): Promise<HttpResult<CaInfo>> {
-        return this.exchange("GET", "/ca/info?target=" + target, INFO_MS, (value) => caInfo(target, value));
+        return this.enqueueCa(() =>
+            this.exchange("GET", "/ca/info?target=" + target, INFO_MS, (value) => caInfo(target, value)));
     }
 
     /** Uploads one PEM bundle with an optional digest the receiver can verify. */
     uploadCa(target: CaTarget, pem: Body, digest: string): Promise<HttpResult<CaAccepted>> {
-        return this.exchange("POST", "/ca?target=" + target, CA_MS, caAccepted, {
+        return this.enqueueCa(() => this.exchange("POST", "/ca?target=" + target, CA_MS, caAccepted, {
             file: pem, onProgress: () => {}, headers: {
                 "Content-Type": "application/x-pem-file", "X-Ca-Sha256": digest,
             },
-        });
+        }));
     }
 
     /** Deletes one target's stored CA after the caller confirms. */
     deleteCa(target: CaTarget): Promise<HttpResult<CaAccepted>> {
-        return this.exchange("POST", "/ca/delete?target=" + target, INFO_MS, caAccepted);
+        return this.enqueueCa(() => this.exchange("POST", "/ca/delete?target=" + target, INFO_MS, caAccepted));
+    }
+
+    /** Serializes CA HTTP requests so at most one CA XHR is in flight per client. */
+    private enqueueCa<T>(task: () => Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            this.caWaiters.push(() => {
+                let result: Promise<T>;
+                try {
+                    result = task();
+                } catch (error) {
+                    reject(error);
+                    return false;
+                }
+                result.then(
+                    (value) => { resolve(value); this.caBusy = false; this.drainCa(); },
+                    (error: unknown) => { reject(error); this.caBusy = false; this.drainCa(); },
+                );
+                return true;
+            });
+            if (!this.caBusy) this.drainCa();
+        });
+    }
+
+    /** Dispatches queued CA requests strictly one at a time without recursion. */
+    private drainCa(): void {
+        while (!this.caBusy && this.caWaiters.length > 0) {
+            this.caBusy = true;
+            const next = this.caWaiters.shift()!;
+            if (!next()) this.caBusy = false;
+        }
     }
 
     /** Runs one XHR and settles all completion paths exactly once. */

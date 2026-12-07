@@ -119,3 +119,83 @@ it("reads CA metadata, uploads with a digest header, and keeps rejection codes",
     signal("load");
     expect(await none).toEqual({ kind: "ok", value: { target: "http", state: "none" } });
 });
+
+it("serializes concurrent CA HTTP requests to at most one in flight and recovers after errors", async () => {
+    const clock = new ManualClock();
+    interface FakeReq {
+        method: string;
+        path: string;
+        finish: (type: "load" | "error" | "timeout", status?: number, body?: string) => void;
+    }
+    const active: FakeReq[] = [];
+    const started: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let throwNext = false;
+
+    const client = new HttpClient<string>(() => {
+        if (throwNext) {
+            throwNext = false;
+            throw new Error("xhr-factory-failed");
+        }
+        const listeners = new Map<string, () => void>();
+        let method = "";
+        let path = "";
+        const xhr: XhrPort<string> & { status: number; responseText: string } = {
+            status: 0, responseText: "", timeout: 0,
+            upload: { addEventListener: () => {} },
+            open: (m, p) => { method = m; path = p; },
+            setRequestHeader: () => {},
+            addEventListener: (type, listener) => { listeners.set(type, listener); },
+            send: () => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                started.push(method + " " + path);
+                const req: FakeReq = {
+                    method, path,
+                    finish: (type, status = 200, body = "") => {
+                        inFlight -= 1;
+                        xhr.status = status;
+                        xhr.responseText = body;
+                        listeners.get(type)?.();
+                    },
+                };
+                active.push(req);
+            },
+            abort: () => {},
+        };
+        return xhr;
+    }, clock);
+
+    const p1 = client.getCaInfo("mqtt");
+    const p2 = client.uploadCa("ntrip", "pem", "ab".repeat(32));
+    const p3 = client.deleteCa("http");
+    const p4 = client.getCaInfo("http");
+
+    expect(active).toHaveLength(1);
+    expect(inFlight).toBe(1);
+    expect(started).toEqual(["GET /ca/info?target=mqtt"]);
+
+    // First request fails with network error; queue must still advance to uploadCa.
+    active.shift()!.finish("error");
+    expect(await p1).toEqual({ kind: "error", err: "disconnected" });
+    expect(active).toHaveLength(1);
+    expect(started).toEqual(["GET /ca/info?target=mqtt", "POST /ca?target=ntrip"]);
+
+    // Next XHR creation throws synchronously inside exchange (handled as disconnected error) and advances to p4.
+    throwNext = true;
+    active.shift()!.finish("load", 200, '{"ok":true}');
+    expect(await p2).toEqual({ kind: "ok", value: { accepted: true } });
+    expect(await p3).toEqual({ kind: "error", err: "disconnected" });
+
+    expect(active).toHaveLength(1);
+    expect(started).toEqual([
+        "GET /ca/info?target=mqtt",
+        "POST /ca?target=ntrip",
+        "GET /ca/info?target=http",
+    ]);
+    active.shift()!.finish("load", 200, '{"ok":true,"target":"http","state":"none"}');
+    expect(await p4).toEqual({ kind: "ok", value: { target: "http", state: "none" } });
+    expect(inFlight).toBe(0);
+    expect(maxInFlight).toBe(1);
+});

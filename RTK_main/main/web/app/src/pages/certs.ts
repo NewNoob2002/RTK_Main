@@ -1,5 +1,7 @@
 // 证书页：三个目标各自独立，HTTP 操作不占用 WS 队列但受在线与独占状态约束。
-import { CA_TARGETS, sha256Hex, type CaInfo, type CaState, type CaTarget, type HttpResult } from "../core/http";
+import {
+    CA_TARGETS, sha256Hex, type CaAccepted, type CaInfo, type CaState, type CaTarget, type HttpResult,
+} from "../core/http";
 import { t } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { button, type ButtonControl } from "../ui/components/controls";
@@ -59,8 +61,9 @@ export function certs(ctx: PageContext): ShellPage {
     let pending: CaTarget | undefined;
     let deleting: CaTarget | undefined;
     let disposed = false;
-    let refreshing = false;
+    let busy = false;
     let refreshAgain = false;
+    const waiters: (() => void)[] = [];
 
     const result = alert({ title: "", tone: "info" });
     result.el.hidden = true;
@@ -197,15 +200,51 @@ export function certs(ctx: PageContext): ShellPage {
         for (const target of CA_TARGETS) renderSlot(target);
     }
 
+    /**
+     * Runs one CA HTTP workflow at a time so reads, uploads and deletes never overlap on the
+     * device's 3-socket HTTP server, then triggers at most one coalesced refresh pass afterwards.
+     */
+    function runExclusive(task: () => Promise<void>): Promise<void> {
+        const execute = async (): Promise<void> => {
+            try {
+                await task();
+            } finally {
+                const next = waiters.shift();
+                if (next) {
+                    next();
+                } else {
+                    busy = false;
+                    if (refreshAgain) {
+                        refreshAgain = false;
+                        if (!disposed && deviceReady(ctx)) void refreshAll();
+                    }
+                }
+            }
+        };
+        if (!busy) {
+            busy = true;
+            return execute();
+        }
+        return new Promise<void>((resolve) => {
+            waiters.push(() => { void execute().then(resolve); });
+        });
+    }
+
     /** Reads one target without exposing the stored PEM. */
     async function load(target: CaTarget): Promise<void> {
         const current = state[target];
         if (!deviceReady(ctx)) return;
         current.loading = true;
         renderSlot(target);
-        const response = await http.getCaInfo(target);
+        let response: HttpResult<CaInfo>;
+        try {
+            response = await http.getCaInfo(target);
+        } catch {
+            response = { kind: "error", err: "disconnected" };
+        } finally {
+            current.loading = false;
+        }
         if (disposed) return;
-        current.loading = false;
         if (response.kind === "ok") {
             current.info = response.value;
             current.error = "";
@@ -217,28 +256,25 @@ export function certs(ctx: PageContext): ShellPage {
     }
 
     /**
-     * Refreshes the three targets strictly one after another. The device HTTP server only keeps
-     * three sockets open and the WebSocket already holds one, so parallel reads could evict it.
-     * Overlapping triggers (connection + operation + hello events) join the running pass and
-     * request a single follow-up pass instead of stacking requests.
+     * Refreshes the three targets strictly one after another. Overlapping triggers (connection +
+     * operation + hello events) and triggers during an active upload/delete coalesce into a single
+     * follow-up pass instead of stacking or overlapping requests.
      */
     async function refreshAll(): Promise<void> {
-        if (refreshing) {
+        if (busy || pending !== undefined) {
             refreshAgain = true;
             return;
         }
-        refreshing = true;
-        try {
-            do {
-                refreshAgain = false;
-                for (const target of CA_TARGETS) {
-                    if (disposed || !deviceReady(ctx)) break;
-                    await load(target);
+        await runExclusive(async () => {
+            for (const target of CA_TARGETS) {
+                if (disposed || !deviceReady(ctx)) break;
+                if (pending !== undefined || waiters.length > 0) {
+                    refreshAgain = true;
+                    break;
                 }
-            } while (refreshAgain && !disposed);
-        } finally {
-            refreshing = false;
-        }
+                await load(target);
+            }
+        });
     }
 
     /** Checks size and the PEM armor before any bytes leave the browser. */
@@ -297,21 +333,32 @@ export function certs(ctx: PageContext): ShellPage {
         pending = target;
         current.localError = undefined;
         render();
-        const response = await http.uploadCa(target, chosen.blob, chosen.sha);
-        if (disposed) return;
-        pending = undefined;
-        if (response.kind === "ok") {
-            current.chosen = undefined;
-            slot.picker.value = "";
-            result.update({ title: t(lang, "caUploaded") + " · " + t(lang, TARGET_LABEL[target]), tone: "primary" });
-            result.el.hidden = false;
-            announce(t(lang, "caUploaded"));
-            await load(target);
-        } else {
-            result.update({ title: explain(response), tone: "danger" });
-            result.el.hidden = false;
-        }
-        render();
+        await runExclusive(async () => {
+            try {
+                if (disposed || !deviceReady(ctx) || state[target].chosen !== chosen) return;
+                let response: HttpResult<CaAccepted>;
+                try {
+                    response = await http.uploadCa(target, chosen.blob, chosen.sha);
+                } catch {
+                    response = { kind: "error", err: "disconnected" };
+                }
+                if (disposed) return;
+                if (response.kind === "ok") {
+                    current.chosen = undefined;
+                    slot.picker.value = "";
+                    result.update({ title: t(lang, "caUploaded") + " · " + t(lang, TARGET_LABEL[target]), tone: "primary" });
+                    result.el.hidden = false;
+                    announce(t(lang, "caUploaded"));
+                    await load(target);
+                } else {
+                    result.update({ title: explain(response), tone: "danger" });
+                    result.el.hidden = false;
+                }
+            } finally {
+                pending = undefined;
+                if (!disposed) render();
+            }
+        });
     }
 
     /** Opens the single confirmation dialog for the requested target. */
@@ -326,21 +373,33 @@ export function certs(ctx: PageContext): ShellPage {
         const target = deleting;
         deleting = undefined;
         if (!target || pending !== undefined || !deviceReady(ctx)) return;
+        const session = store.get("hello");
         pending = target;
         render();
-        const response = await http.deleteCa(target);
-        if (disposed) return;
-        pending = undefined;
-        if (response.kind === "ok") {
-            state[target].info = { target, state: "none" };
-            result.update({ title: t(lang, "caDeleted") + " · " + t(lang, TARGET_LABEL[target]), tone: "primary" });
-            result.el.hidden = false;
-            announce(t(lang, "caDeleted"));
-        } else {
-            result.update({ title: explain(response), tone: "danger" });
-            result.el.hidden = false;
-        }
-        render();
+        await runExclusive(async () => {
+            try {
+                if (disposed || !deviceReady(ctx) || store.get("hello") !== session) return;
+                let response: HttpResult<CaAccepted>;
+                try {
+                    response = await http.deleteCa(target);
+                } catch {
+                    response = { kind: "error", err: "disconnected" };
+                }
+                if (disposed) return;
+                if (response.kind === "ok") {
+                    state[target].info = { target, state: "none" };
+                    result.update({ title: t(lang, "caDeleted") + " · " + t(lang, TARGET_LABEL[target]), tone: "primary" });
+                    result.el.hidden = false;
+                    announce(t(lang, "caDeleted"));
+                } else {
+                    result.update({ title: explain(response), tone: "danger" });
+                    result.el.hidden = false;
+                }
+            } finally {
+                pending = undefined;
+                if (!disposed) render();
+            }
+        });
     }
 
     render();
