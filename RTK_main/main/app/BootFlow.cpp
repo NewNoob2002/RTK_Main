@@ -21,7 +21,6 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "freertos/task.h"
 #if defined(CONFIG_SPIRAM)
 #include "esp_psram.h"
@@ -338,7 +337,7 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 #endif
 }
 
-/** @brief 在临时任务栈校验启动证书。 @param arg: 完成信号量，由启动任务持有。 */
+/** @brief 在临时任务栈校验启动证书。 @param arg: 等待完成的启动任务句柄。 */
 void loadCaTask(void *arg) noexcept
 {
     app::ca::load();
@@ -346,7 +345,7 @@ void loadCaTask(void *arg) noexcept
     FW_LOGI(fw::TraceCat::kSys, "ca_load stack_hwm=%u B",
             static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
 #endif
-    (void)xSemaphoreGive(static_cast<SemaphoreHandle_t>(arg));
+    xTaskNotifyGive(static_cast<TaskHandle_t>(arg));
     vTaskDelete(nullptr);
 }
 
@@ -358,13 +357,14 @@ void loadCaTask(void *arg) noexcept
 app::BootResult stepStorage(app::BootCtx &ctx) noexcept
 {
     if (fw::isOk(app::appContext().storage.init())) {
-        // 与蓝牙证书作业使用相同的栈预算，避免 mbedTLS 与启动框架共用 main 栈。
+        // 与蓝牙证书作业同用 4 KiB 栈并显式绑核 core 0（同 main 任务），避免 mbedTLS 共用 main 栈，
+        // 且用任务通知代替栈上信号量消除 SMP 销毁竞态。
         constexpr uint32_t kCaStackBytes = 4096U;
-        StaticSemaphore_t doneStorage{};
-        const auto done = xSemaphoreCreateBinaryStatic(&doneStorage);
-        if (xTaskCreate(&loadCaTask, "ca_load", kCaStackBytes, done, tskIDLE_PRIORITY + 1U,
-                        nullptr) == pdPASS) {
-            (void)xSemaphoreTake(done, portMAX_DELAY);
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+        if (xTaskCreatePinnedToCore(&loadCaTask, "ca_load", kCaStackBytes,
+                                    xTaskGetCurrentTaskHandle(), tskIDLE_PRIORITY + 1U, nullptr,
+                                    0) == pdPASS) {
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         } else {
             FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
         }
