@@ -73,6 +73,11 @@ void testVerify()
     assert(meta.state == State::kValid && meta.notAfter == 0xFFFFFFFFU);
     const auto farDate = dateOf(meta.notAfter);
     assert(farDate.year == 2106 && farDate.month == 2 && farDate.day == 7);
+    // CN 含控制字符时展示名被净化，保证 JSON 应答不会因转义膨胀而超限。
+    assert(put(Target::kNtrip, ca_fixture::kCtrlCn, now, meta) == Result::kOk);
+    assert(meta.cn[0] != '\0' && std::ranges::all_of(std::string_view{meta.cn.data()}, [](char ch) {
+        return static_cast<unsigned char>(ch) >= 0x20U;
+    }));
     // 链内展示到期日取最早者，与生效判断一致。
     const auto mixed = std::string{ca_fixture::kFarFuture} + ca_fixture::kValid.data();
     assert(put(Target::kNtrip, mixed, now, meta) == Result::kOk);

@@ -65,4 +65,18 @@ inline std::span<const uint8_t> bytes(std::string_view text) noexcept
     // uint8_t 与 char 在测试平台上均为单字节类型。
     return {reinterpret_cast<const uint8_t *>(text.data()), text.size()};
 }
+// CN 为 60 个 0x01–0x1F 控制字符的有效 CA：JSON 逐字转义为 \u00XX 会撑破 512 B 应答缓冲。
+inline constexpr std::string_view kCtrlCn = R"(-----BEGIN CERTIFICATE-----
+MIIB0TCCAXigAwIBAgIUVwBSBjDMhvyzDSPo75befCsCFhgwCgYIKoZIzj0EAwIw
+RzFFMEMGA1UEAww8AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwECAwQF
+BgcICQoLDA0ODxAREhMUFRYXGBkaGxwdMB4XDTI2MTIwNzA2NTYxNFoXDTM2MTIw
+NDA2NTYxNFowRzFFMEMGA1UEAww8AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob
+HB0eHwECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdMFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEOZwNV02lkHD1G7WHnCiy+50qz9HEy0LctzE11JE2kysYAtXY
+2hoALy+4nDNP+3ahkQ/n5mdyDvHb/46bcvyitqNCMEAwHQYDVR0OBBYEFNAo35a5
+caImkhkkcExVBM0f9hEOMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIE
+MAoGCCqGSM49BAMCA0cAMEQCIDUlfsQbWMZuuTxCU9Ii1RGrnWtHz8D2Hmv5wjNF
+FZCGAiByNoEHOH5zhUwJYktEXGUMnGtB6Wr22geZzH7sgxnnmg==
+-----END CERTIFICATE-----
+)";
 } // namespace ca_fixture

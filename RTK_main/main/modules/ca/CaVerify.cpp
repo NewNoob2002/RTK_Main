@@ -51,6 +51,13 @@ void copyName(std::string_view name, std::span<char> cn) noexcept
         std::memcpy(cn.data(), name.data(), name.size());
     }
     cn[name.size()] = '\0';
+    // 控制字符在 JSON 中展开为 6 字节 \u00XX，64 B CN 可撑破 512 B 应答缓冲而变成 500，
+    // 且对展示无意义，统一替换为空格。
+    for (char &ch : cn.first(name.size())) {
+        if (static_cast<unsigned char>(ch) < 0x20U || ch == 0x7F) {
+            ch = ' ';
+        }
+    }
 }
 
 #if defined(ESP_PLATFORM)
