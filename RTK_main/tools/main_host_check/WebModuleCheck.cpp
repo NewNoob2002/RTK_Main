@@ -151,6 +151,10 @@ rtos::Executor s_ioExec{};
 app::WebModule::Runtime s_webRuntime{};
 std::array<app::web_cfg::WebFrame, app::WebModule::kTotalFrames> s_webFrames{};
 std::string_view s_ca_body{};
+/** @brief CA 上传的传输层故障注入：慢速、停顿、断线。 */
+enum class CaWire { kNormal, kTrickle, kStall, kLost };
+CaWire s_ca_wire = CaWire::kNormal;
+size_t s_ca_total = 0; ///< 当前请求的正文总长，故障在首片之后注入。
 const char *s_ca_sha = nullptr;
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
@@ -703,6 +707,17 @@ int httpd_req_to_sockfd(httpd_req_t *r)
 int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 {
     if (std::string_view{r->uri}.starts_with("/ca?")) {
+        if (s_ca_wire == CaWire::kStall && s_ca_body.size() < s_ca_total) {
+            s_nowMs += 5000U; // httpd recv_wait_timeout 到期。
+            return HTTPD_SOCK_ERR_TIMEOUT;
+        }
+        if (s_ca_wire == CaWire::kLost && s_ca_body.size() < s_ca_total) {
+            return -1 /* HTTPD_SOCK_ERR_FAIL */;
+        }
+        if (s_ca_wire == CaWire::kTrickle) {
+            s_nowMs += 4000U; // 每次都在单次 recv 超时内，但总时长不断累积。
+            len = 1U;
+        }
         const auto part = s_ca_body.substr(0, std::min(len, size_t{97}));
         std::ranges::copy(part, buf);
         s_ca_body.remove_prefix(part.size());
@@ -3487,6 +3502,7 @@ void testCaHttpContract()
             findUri(std::string_view{url}.substr(0, std::string_view{url}.find('?')));
         assert(route != nullptr && route->method == method);
         s_ca_body = body;
+        s_ca_total = body.size();
         s_ca_sha = sha;
         httpd_req_t req{};
         req.method = method;
@@ -3546,6 +3562,37 @@ void testCaHttpContract()
     assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
     call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
     error("400 Bad Request", "digest", 4);
+    // 传输层故障：停顿和慢速都以 408 timeout 结束并释放上传槽；断线不应答也不误报 digest。
+    for (const auto wire : {CaWire::kStall, CaWire::kTrickle}) {
+        s_ca_wire = wire;
+        const auto before = s_nowMs;
+        call(kPost, HTTP_POST, ca_fixture::kValid);
+        assert(s_nowMs - before < 20000U);
+        error("408 Request Timeout", "timeout", 3);
+        s_ca_wire = CaWire::kNormal;
+        assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
+        ca::cancel(ca::Owner::kPhone); // 槽位已释放，蓝牙事务可立即开始。
+    }
+    {
+        s_httpd.lastRespStatus.clear();
+        s_httpd.lastRespBody.clear();
+        s_ca_wire = CaWire::kLost;
+        const auto *route = findUri("/ca");
+        s_ca_body = ca_fixture::kValid;
+        s_ca_total = s_ca_body.size();
+        httpd_req_t req{};
+        req.method = HTTP_POST;
+        req.uri = kPost;
+        req.handle = &s_httpd;
+        req.user_ctx = route->user_ctx;
+        req.content_len = s_ca_body.size();
+        assert(route->handler(&req) == ESP_FAIL);
+        assert(s_httpd.lastRespStatus.empty() && s_httpd.lastRespBody.empty());
+        s_ca_wire = CaWire::kNormal;
+        s_ca_body = {};
+        assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
+        ca::cancel(ca::Owner::kPhone);
+    }
     call(kInfo, HTTP_GET);
     assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
     call(kDelete, HTTP_POST);

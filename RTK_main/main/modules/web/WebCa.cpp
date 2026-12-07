@@ -15,6 +15,8 @@ using ca::Result;
 constexpr auto kShaHeader = "X-Ca-Sha256";
 constexpr size_t kReplyBytes = 512;
 constexpr size_t kChunkBytes = 512;
+// 单次上传的总时长上限：4 KiB 正文在 SoftAP 上不到 1 s，宽限给弱信号手机。
+constexpr int32_t kUploadBudgetMs = 15000;
 constexpr auto kOk = "200 OK";
 constexpr auto kBadRequest = "400 Bad Request";
 constexpr auto kStorageError = "500 Internal Server Error";
@@ -159,16 +161,31 @@ esp_err_t respond(httpd_req_t *req, ca::Target target, Result result,
     return error == ESP_OK ? httpd_resp_send(req, body.data(), static_cast<ssize_t>(size)) : error;
 }
 
+/** @brief 正文接收的传输层结局，与证书事务结果分开，避免把断线误报成摘要错误。 */
+enum class Wire : uint8_t { kClean, kTimeout, kLost };
+struct Received {
+    Result result{Result::kOk};
+    Wire wire{Wire::kClean};
+};
+
 /** @brief 读取并追加完整正文。 @param req: HTTP 请求。 @retval 传输或事务结果。
- * @note 仅 httpd，可能阻塞。 */
-Result receive(httpd_req_t *req) noexcept
+ * @note 仅 httpd，可能阻塞。单次 recv 由 httpd recv_wait_timeout 约束，总时长受 kUploadBudgetMs
+ * 限制，防止慢速上传独占唯一上传槽并阻塞蓝牙、MQTT 与删除。 */
+Received receive(httpd_req_t *req) noexcept
 {
     std::array<char, kChunkBytes> chunk{};
+    const auto started = rtos::nowMs();
     for (size_t offset = 0; offset < req->content_len;) {
+        if (static_cast<int32_t>(rtos::nowMs() - started) >= kUploadBudgetMs) {
+            return {Result::kTransaction, Wire::kTimeout};
+        }
         const auto want = std::min(chunk.size(), req->content_len - offset);
         const int n = httpd_req_recv(req, chunk.data(), want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            return {Result::kTransaction, Wire::kTimeout};
+        }
         if (n <= 0) {
-            return Result::kDigest;
+            return {Result::kTransaction, Wire::kLost};
         }
         // HTTPD 的正返回值不会超过 want。
         const auto size = static_cast<size_t>(n);
@@ -176,11 +193,24 @@ Result receive(httpd_req_t *req) noexcept
         const std::span bytes{static_cast<const uint8_t *>(body), size};
         const auto result = ca::append(ca::Owner::kHttp, offset, bytes, rtos::nowMs());
         if (result != Result::kOk) {
-            return result;
+            return {result, Wire::kClean};
         }
         offset += size;
     }
-    return ca::seal(ca::Owner::kHttp, rtos::nowMs());
+    return {ca::seal(ca::Owner::kHttp, rtos::nowMs()), Wire::kClean};
+}
+
+/** @brief 上传超时应答。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。
+ * 错误名沿用 WebUI 已有的 timeout 文案，数字码复用事务错误 3。 */
+esp_err_t respondTimeout(httpd_req_t *req) noexcept
+{
+    constexpr std::string_view kBody = R"({"ok":false,"err":"timeout","code":3})";
+    auto error = httpd_resp_set_status(req, "408 Request Timeout");
+    if (error == ESP_OK) {
+        error = httpd_resp_set_type(req, "application/json");
+    }
+    return error == ESP_OK ? httpd_resp_send(req, kBody.data(), static_cast<ssize_t>(kBody.size()))
+                           : error;
 }
 
 /** @brief 查询摘要。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。 */
@@ -205,10 +235,15 @@ esp_err_t handlePost(httpd_req_t *req) noexcept
     }
     ca::Hash hash{};
     const auto digest = expectedHash(req, hash);
-    result = digest == Result::kDigest ? digest : receive(req);
+    const auto received = digest == Result::kDigest ? Received{digest, Wire::kClean} : receive(req);
+    result = received.result;
     if (result != Result::kOk) {
         ca::cancel(kOwner);
-        const auto sent = respond(req, target, result);
+        if (received.wire == Wire::kLost) {
+            return ESP_FAIL; // 对端已断开，无处可答；释放上传槽后让 httpd 关闭连接。
+        }
+        const auto sent = received.wire == Wire::kTimeout ? respondTimeout(req)
+                                                          : respond(req, target, result);
         return sent == ESP_OK ? ESP_FAIL : sent;
     }
     ca::Info meta{};
