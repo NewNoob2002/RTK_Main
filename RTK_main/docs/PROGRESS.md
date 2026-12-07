@@ -114,4 +114,4 @@
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
   - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
   - `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
-- **已合入 `main` 待清理的旧特性分支/工作树**：`feat/ca1-fw-core`、`feat/ca2-webui`、`integ/ca1-ca2` 及 `review-ca1-ca2` 工作树（`8f6cd86` 已合入 `main`，待确认后清理）；此前已清理 21 个旧分支及 `hil/n3d`～`hil/n7`、`spike/uart-isr-core1`。
+- **已合入 `main` 待清理的旧特性分支/工作树**：无（2026-12-03 清理 21 个；2026-12-04 清理 `hil/n3d`～`hil/n7`；2026-12-07 清理 `spike/uart-isr-core1` 及 `feat/ca1-fw-core`、`feat/ca2-webui`、`integ/ca1-ca2`、`NewNoob2002/review-ca1-ca2` 4 个 CA 工作树与本地分支）。
