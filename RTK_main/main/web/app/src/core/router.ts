@@ -19,6 +19,7 @@ const ROUTES = {
     diagnostics: undefined,
     firmware: undefined,
     system: undefined,
+    "system/certs": undefined,
     "system/factory": undefined,
 } as const;
 export type Route = keyof typeof ROUTES;

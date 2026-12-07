@@ -8,6 +8,7 @@
 
 #include "cellular/AtParse.hpp"
 #include "cellular/LinkFsm.hpp"
+#include "modules/ca/CaStore.hpp"
 
 namespace app::mqtt {
 namespace {
@@ -26,6 +27,9 @@ constexpr int32_t kAtFailure = -100;
 constexpr int32_t kResultTimeout = -101;
 constexpr int32_t kBadConfig = -102;
 constexpr int32_t kCaMismatch = -103;
+constexpr int32_t kNoCa = -104;
+constexpr int32_t kCaBusy = -105;
+constexpr int32_t kCaStorage = -106;
 constexpr int32_t kUfsNotFound = 405;
 constexpr int32_t kSubRejected = 128;
 constexpr int32_t kReceiveSlots = 5;
@@ -106,6 +110,9 @@ constexpr ErrorText kErrorTexts[]{
     {Action::kIdle, ErrorSource::kLocal, kResultTimeout, "result timeout"},
     {Action::kIdle, ErrorSource::kLocal, kBadConfig, "invalid configuration"},
     {Action::kIdle, ErrorSource::kLocal, kCaMismatch, "CA length/checksum mismatch"},
+    {Action::kIdle, ErrorSource::kLocal, kNoCa, "no CA imported"},
+    {Action::kIdle, ErrorSource::kLocal, kCaBusy, "CA storage busy"},
+    {Action::kIdle, ErrorSource::kLocal, kCaStorage, "CA read failed"},
     {Action::kOpen, ErrorSource::kResult, -1, "open failed"},
     {Action::kOpen, ErrorSource::kResult, 1, "invalid parameter"},
     {Action::kOpen, ErrorSource::kResult, 2, "client occupied"},
@@ -305,7 +312,23 @@ std::span<const std::string_view> Client::prefixes() noexcept
 void Client::bindCa(const char *name, std::span<const uint8_t> ca) noexcept
 {
     caName_ = name;
-    ca_ = ca;
+    embeddedCa_ = ca;
+    caSource_ = {};
+}
+
+void Client::bindCa(const char *name, CaSource source) noexcept
+{
+    caName_ = name;
+    embeddedCa_ = {};
+    caSource_ = source;
+}
+
+void Client::releaseCa() noexcept
+{
+    if (caBorrowed_) {
+        caBorrowed_ = false;
+        caSource_.release();
+    }
 }
 
 bool Client::telemetryDue(uint32_t now) const noexcept
@@ -343,6 +366,9 @@ void Client::closeFence() noexcept
 
 void Client::clearSession(uint32_t now) noexcept
 {
+    if (!atPending_) {
+        releaseCa();
+    }
     closeFence();
     if (isPublish(step_) && (atPending_ || atDone_)) {
         ++status_.pubFail;
@@ -387,8 +413,13 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         in.sn.find_first_of("/+#") != in.sn.npos || in.config.host.back() != '\0' ||
         in.config.pass.back() != '\0' || !atText(field(in.config.host)) ||
         !atText(field(in.config.pass)) || !validIdentity(in.config.clientId) ||
-        !validIdentity(in.config.user) || (in.config.tls && (ca_.empty() || caName_ == nullptr))) {
+        !validIdentity(in.config.user)) {
         recordFailure(Action::kConfig, kBadConfig, ErrorSource::kLocal, now);
+        backoff(now);
+        return false;
+    }
+    if (in.config.tls && (caName_ == nullptr || (embeddedCa_.empty() && caSource_.size == 0U))) {
+        recordFailure(Action::kConfig, kNoCa, ErrorSource::kLocal, now);
         backoff(now);
         return false;
     }
@@ -480,6 +511,11 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     if (step_ == Action::kIdle && !start(now, in)) {
         return;
     }
+    if (step_ == Action::kCaUpload) {
+        // CA 读取及 AT 提交不需要普通命令分派器的格式化工作区。
+        uploadCa(at, now);
+        return;
+    }
     if (step_ != Action::kRun) {
         issue(at, now, in);
         return;
@@ -544,17 +580,18 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
             recordFailure(step_, error, source, now);
         }
     }
+    const auto expectedCaSize = embeddedCa_.empty() ? caSource_.size : embeddedCa_.size();
     switch (step_) {
     case Action::kCaList:
         if (success || response_.result == cellular::AtResult::kError || error == kUfsNotFound) {
-            step_ = !caSeen_                           ? Action::kCaUpload
-                    : caSize_ == ca_.size() && !caBad_ ? Action::kTlsVersion
-                                                       : Action::kCaDelete;
+            step_ = !caSeen_                               ? Action::kCaUpload
+                    : caSize_ == expectedCaSize && !caBad_ ? Action::kTlsVersion
+                                                           : Action::kCaDelete;
             return;
         }
         break;
     case Action::kCaUpload:
-        if (success && (!caSeen_ || caSize_ != ca_.size())) {
+        if (success && (!caSeen_ || caSize_ != expectedCaSize)) {
             success = false;
             error = kCaMismatch;
             source = ErrorSource::kLocal;
@@ -804,8 +841,7 @@ void Client::onLine(void *ctx, std::string_view line) noexcept
         if (integer(rest, size) && size >= 0 && !rest.empty()) {
             unsigned checksum = 0U;
             const auto [end, ec] = std::from_chars(rest.begin(), rest.end(), checksum, 16);
-            self.caSeen_ =
-                ec == std::errc{} && end == rest.end() && checksum == caChecksum(self.ca_);
+            self.caSeen_ = ec == std::errc{} && end == rest.end() && checksum == self.caChecksum_;
             self.caSize_ = static_cast<unsigned>(size); // 已排除负值。
         }
     }
@@ -868,6 +904,7 @@ void Client::onDone(void *ctx, const cellular::AtResponse &response) noexcept
 {
     // submit 注册的上下文始终为本实例。
     auto &self = *static_cast<Client *>(ctx);
+    self.releaseCa();
     self.atPending_ = false;
     if (self.step_ == Action::kIdle) {
         return; // PDP 或 QMTSTAT 已撤销此操作。
@@ -910,8 +947,11 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
         caSeen_ = false;
         caSize_ = 0U;
     }
-    atPending_ = at.submit(cmd, now);
-    if (!atPending_) {
+    // 写命令失败时，submit 可在返回前同步调用 onDone。
+    atPending_ = true;
+    if (!at.submit(cmd, now)) {
+        atPending_ = false;
+        releaseCa();
         response_ = {.result = cellular::AtResult::kError, .nowMs = now};
         atDone_ = true;
     }
@@ -936,6 +976,26 @@ void Client::publish(cellular::AtEngine &at, uint32_t now, std::string_view topi
     submit(at, now, cmd.data(), bytes(data));
 }
 
+void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
+{
+    auto pem = embeddedCa_;
+    if (caSource_.acquire != nullptr) {
+        const auto result = caSource_.acquire(caSource_.revision, pem);
+        if (result != ca::Result::kOk) {
+            recordFailure(Action::kCaUpload, result == ca::Result::kBusy ? kCaBusy : kCaStorage,
+                          ErrorSource::kLocal, now);
+            backoff(now);
+            return;
+        }
+        caBorrowed_ = true;
+    }
+    caChecksum_ = caChecksum(pem);
+    // AT 提交同步复制命令，本阶段没有在途 MQTT JSON 正文。
+    const auto cmd = tx().first(cellular::AtEngine::kCmdBytes);
+    std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", caName_, pem.size());
+    submit(at, now, cmd.data(), pem);
+}
+
 // NOLINTNEXTLINE(readability-function-size): AT 命令表平铺，与手册及转录逐条对应。
 void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
@@ -947,19 +1007,12 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
     switch (step_) {
     case Action::kCaList:
     case Action::kCaDelete:
-    case Action::kCaUpload:
-    case Action::kTlsCa: {
-        if (step_ == Action::kCaList || step_ == Action::kCaDelete) {
-            std::snprintf(cmd.data(), cmd.size(), "%s=\"%s\"",
-                          step_ == Action::kCaList ? "AT+QFLST" : "AT+QFDEL", caName_);
-        } else if (step_ == Action::kCaUpload) {
-            std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", caName_, ca_.size());
-            payload = ca_;
-        } else {
-            std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",2,\"%s\"", caName_);
-        }
+        std::snprintf(cmd.data(), cmd.size(), "%s=\"%s\"",
+                      step_ == Action::kCaList ? "AT+QFLST" : "AT+QFDEL", caName_);
         break;
-    }
+    case Action::kTlsCa:
+        std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",2,\"%s\"", caName_);
+        break;
     case Action::kTlsVersion:
         text = "AT+QSSLCFG=\"sslversion\",2,3";
         break;

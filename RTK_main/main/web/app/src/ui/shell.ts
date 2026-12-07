@@ -26,12 +26,13 @@ const NAV = {
     diagnostics: ["diagnostics", "activity"],
     firmware: ["firmware", "download"],
     system: ["system", "sliders-horizontal"],
+    "system/certs": ["caNav", "shield-check"],
     "system/factory": ["factory", "shield-check"],
 } satisfies Record<Route, [MessageKey, IconName]>;
 const GROUPS = [
     ["monitoring", ["overview", "satellites", "position"]],
     ["configuration", ["gnss", "output", "network", "ntrip", "bluetooth", "fence"]],
-    ["system", ["diagnostics", "firmware", "system"]],
+    ["system", ["diagnostics", "firmware", "system", "system/certs"]],
 ] as const;
 const BOTTOM = ["overview", "gnss", "output", "ntrip"] as const;
 const THEME_CYCLE: readonly Theme[] = ["system", "light", "dark"];

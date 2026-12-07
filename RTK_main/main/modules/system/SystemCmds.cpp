@@ -30,6 +30,7 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "modules/ca/CaDiag.hpp"
 #include "app/PowerRequests.hpp"
 #include "cli/Out.hpp"
 #include "fw/Trace.hpp"
@@ -311,6 +312,27 @@ void printTaskRow(const char *label, TaskHandle_t handle) noexcept
     cli::printKv(label, "core=%-3s prio=%-2u stack_hwm=%lu B", coreBuf.data(), prio, hwmBytes);
 }
 
+#if defined(RTK_CA_DIAG)
+/** @brief 打印 CA 路径的只读采样（未触发过则显示 n/a）。 @note 仅 console REPL 任务。 */
+void printCaDiag() noexcept
+{
+    const auto show = [](const char *label, uint32_t value, const char *unit) {
+        if (value == app::ca::diag::kUnset) {
+            cli::printKv(label, "n/a");
+        } else {
+            cli::printKv(label, "%" PRIu32 " %s", value, unit);
+        }
+    };
+    const auto &s = app::ca::diag::s_samples;
+    show("ca_worker_stack_free_min", s.workerStackFree.load(std::memory_order_relaxed), "B");
+    show("ca_httpd_stack_free_min", s.httpdStackFree.load(std::memory_order_relaxed), "B");
+    show("ca_parse_heap_before", s.parseHeapBefore.load(std::memory_order_relaxed), "B");
+    show("ca_parse_heap_after", s.parseHeapAfter.load(std::memory_order_relaxed), "B");
+    cli::printKv("ca_parse_heap_peak", "%" PRIu32 " B (conservative upper estimate)",
+                 s.parseHeapPeak.load(std::memory_order_relaxed));
+}
+#endif
+
 /**
  * @brief 打印任务栈余量及 OLED 单核 CPU 占用估算。
  * @param argc: 命令参数个数（含动词）
@@ -347,10 +369,20 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     printTaskRow("BTC_TASK", xTaskGetHandle("BTC_TASK"));
     printTaskRow("btController", xTaskGetHandle("btController"));
     printTaskRow("hciT", xTaskGetHandle("hciT"));
+#if defined(RTK_CA_DIAG)
+    // HTTP/Wi-Fi 配置模式任务（名称取自 IDF：httpd_main.c、tcpip.c、wifi、event loop）。
+    printTaskRow("httpd", xTaskGetHandle("httpd"));
+    printTaskRow("tiT", xTaskGetHandle("tiT"));
+    printTaskRow("wifi", xTaskGetHandle("wifi"));
+    printTaskRow("sys_evt", xTaskGetHandle("sys_evt"));
+#endif
     printTaskRow("Tmr Svc", xTaskGetHandle("Tmr Svc"));
     printTaskRow("esp_timer", xTaskGetHandle("esp_timer"));
     printTaskRow("ipc0", xTaskGetHandle("ipc0"));
     printTaskRow("ipc1", xTaskGetHandle("ipc1"));
+#if defined(RTK_CA_DIAG)
+    printCaDiag();
+#endif
     printTaskRow("idle0", xTaskGetIdleTaskHandleForCore(0));
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     printTaskRow("idle1", xTaskGetIdleTaskHandleForCore(1));

@@ -5,6 +5,7 @@ import { icon, type IconName } from "../icons";
 import { controlId, controlState, listen, type Component, type ControlState } from "./shared";
 
 type ButtonState = ControlState & { loading?: boolean };
+export type ButtonControl = Required<Component<HTMLButtonElement, ButtonState>>;
 interface ButtonOptions extends ButtonState {
     label: string;
     variant?: "primary" | "secondary" | "ghost" | "danger";
@@ -14,7 +15,7 @@ interface ButtonOptions extends ButtonState {
 }
 
 /** Creates a labeled action with optional loading feedback. */
-export function button(options: ButtonOptions): Required<Component<HTMLButtonElement, ButtonState>> {
+export function button(options: ButtonOptions): ButtonControl {
     const scope = new Lifecycle();
     const glyph = options.icon && icon(options.icon);
     const spinner = h("span", { attrs: { class: "spinner", "aria-hidden": "true", hidden: true } });

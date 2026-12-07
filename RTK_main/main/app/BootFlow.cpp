@@ -20,6 +20,8 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #if defined(CONFIG_SPIRAM)
 #include "esp_psram.h"
 #endif
@@ -33,6 +35,7 @@
 #include "board/BoardProfile.hpp"
 #include "board/BoardStartup.hpp"
 #include "core/Types.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "modules/ota/OtaRuntime.hpp"
 #include "modules/storage/LegacyMigration.hpp"
 #include "support/ConsoleSupport.hpp"
@@ -334,6 +337,18 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 #endif
 }
 
+/** @brief 在临时任务栈校验启动证书。 @param arg: 等待完成的启动任务句柄。 */
+void loadCaTask(void *arg) noexcept
+{
+    app::ca::load();
+#if defined(CONFIG_RTK_CONSOLE_PROFILE_DEV)
+    FW_LOGI(fw::TraceCat::kSys, "ca_load stack_hwm=%u B",
+            static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+#endif
+    xTaskNotifyGive(static_cast<TaskHandle_t>(arg));
+    vTaskDelete(nullptr);
+}
+
 /**
  * @brief  启动步骤：加载 NVS/SN；必须先于 BT 初始化，执行器再次 init 时为幂等
  * @param  ctx: 启动上下文（写 reason）
@@ -342,6 +357,17 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 app::BootResult stepStorage(app::BootCtx &ctx) noexcept
 {
     if (fw::isOk(app::appContext().storage.init())) {
+        // 与蓝牙证书作业同用 4 KiB 栈并显式绑核 core 0（同 main 任务），避免 mbedTLS 共用 main 栈，
+        // 且用任务通知代替栈上信号量消除 SMP 销毁竞态。
+        constexpr uint32_t kCaStackBytes = 4096U;
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+        if (xTaskCreatePinnedToCore(&loadCaTask, "ca_load", kCaStackBytes,
+                                    xTaskGetCurrentTaskHandle(), tskIDLE_PRIORITY + 1U, nullptr,
+                                    0) == pdPASS) {
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        } else {
+            FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
+        }
         return app::BootResult::kOk;
     }
     ctx.reason = app::boot_reason::kStorageInit;

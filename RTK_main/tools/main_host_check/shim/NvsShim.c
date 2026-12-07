@@ -8,8 +8,8 @@
 #define SHIM_NVS_MAX_ENTRIES 32
 #define SHIM_NVS_MAX_NS      6
 #define SHIM_NVS_NAME_MAX    16
-/* 围栏最大持久化记录：12 B 封装 + 24 B 记录头 + 40 点 × 16 B。 */
-#define SHIM_NVS_BLOB_MAX 676
+/* CA 的最大持久化记录：40 B 报头 + 4096 B PEM。 */
+#define SHIM_NVS_BLOB_MAX 4136
 
 typedef struct {
     char key[SHIM_NVS_NAME_MAX];

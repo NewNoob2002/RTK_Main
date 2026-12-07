@@ -59,7 +59,28 @@ target_include_directories(main_pure PRIVATE ${PROJ_ROOT}/components/link_core/p
     ${PROJ_ROOT}/components/cli/include)
 target_link_libraries(main_pure PUBLIC stream_demux cellular web_proto)
 target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+add_library(main_ca STATIC
+    ${PROJ_ROOT}/main/modules/ca/CaStore.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaVerify.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaPhone.cpp)
+target_include_directories(main_ca BEFORE PRIVATE shim)
+target_include_directories(main_ca PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/nvs_store/include ${PROJ_ROOT}/components/rtos/include)
+target_compile_options(main_ca PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(main_ca PUBLIC main_pure main_rtos OpenSSL::Crypto)
 enable_testing()
+add_executable(ca_check CaCheck.cpp ${PROJ_ROOT}/test/nvs_store/FakeNvs.c
+    ${PROJ_ROOT}/components/nvs_store/NvsStore.c)
+target_include_directories(ca_check PRIVATE ${PROJ_ROOT}/main ${PROJ_ROOT}/test/nvs_store
+    ${PROJ_ROOT}/components/nvs_store/include ${PROJ_ROOT}/components/nvs_store/boot_include)
+# FakeNvs 自带 C 日志统计。保留 main_pure 中的真实 C++ 日志实现。
+target_compile_definitions(ca_check PRIVATE $<$<COMPILE_LANGUAGE:C>:fw_log_c=ca_check_log_c>)
+target_compile_options(ca_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(ca_check PRIVATE main_ca)
+add_test(NAME ca_check COMMAND ca_check)
+
 # 同一真实组合根分别编译两种 Kconfig 分支，产品不增加测试开关或可替换调度框架。
 foreach(policy concurrent preempt)
     add_executable(main_${policy} MainHostCheck.cpp ${PROJ_ROOT}/main/modules/rtcm/RtcmForwarder.cpp
@@ -92,7 +113,7 @@ foreach(policy concurrent preempt)
     # host 检查不跑 Kconfig：给出与 main/Kconfig.projbuild 默认值一致的文本日志环容量（ADR-0009 §2.11）。
     target_compile_definitions(main_${policy} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096
         CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000)
-    target_link_libraries(main_${policy} PRIVATE main_pure main_rtos main_nvs_shim settings)
+    target_link_libraries(main_${policy} PRIVATE main_ca main_nvs_shim settings)
     target_link_options(main_${policy} PRIVATE -Wl,--wrap=ulTaskNotifyTake
         -Wl,--wrap=pthread_cond_timedwait)
     if(policy STREQUAL "preempt")
@@ -111,7 +132,7 @@ foreach(policy concurrent preempt)
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
             rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence mqtt_persistence rtcm_concurrent_sources
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
-            phone_mqtt_config
+            phone_mqtt_config phone_ca mqtt_ca
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
             device_name_unknown device_name_null_hw)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})
@@ -174,7 +195,7 @@ target_include_directories(template_check PRIVATE ../t13_host_check/shim/inc
 target_compile_options(template_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow
     -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough)
 target_compile_definitions(template_check PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096)
-target_link_libraries(template_check PRIVATE main_pure main_nvs_shim settings)
+target_link_libraries(template_check PRIVATE main_ca main_nvs_shim settings)
 add_test(NAME template_module COMMAND template_check template_module)
 
 add_executable(gnss_output_check GnssOutputCheck.cpp
@@ -255,7 +276,7 @@ target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1
     CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000
     CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
     CONFIG_RTK_GNSS_DEFAULT_BAUD=115200 CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
-target_link_libraries(gnss_stream_check PRIVATE main_pure main_rtos main_nvs_shim gnss settings)
+target_link_libraries(gnss_stream_check PRIVATE main_ca main_nvs_shim gnss settings)
 add_test(NAME gnss_stream COMMAND gnss_stream_check)
 
 add_executable(gnss_mode_check GnssModeCheck.cpp
@@ -286,6 +307,7 @@ foreach(features on gnss_off trace_off all_off)
         ${PROJ_ROOT}/main/app/BootBuffers.cpp
         ${PROJ_ROOT}/main/app/BootSteps.cpp
         ${PROJ_ROOT}/main/app/ConsoleSetup.cpp
+        ${PROJ_ROOT}/main/modules/ca/CaCmds.cpp
         ${PROJ_ROOT}/main/board/BoardCurrent.cpp
         ${PROJ_ROOT}/main/board/BoardProfile.cpp
         ${PROJ_ROOT}/components/rtos/BootAlloc.cpp
@@ -316,7 +338,8 @@ foreach(features on gnss_off trace_off all_off)
     if(features STREQUAL "on")
         target_sources(${boot_target} PRIVATE
             ${PROJ_ROOT}/main/modules/web/WebServer.cpp
-            ${PROJ_ROOT}/main/modules/web/WebOta.cpp)
+            ${PROJ_ROOT}/main/modules/web/WebOta.cpp
+            ${PROJ_ROOT}/main/modules/web/WebCa.cpp)
         target_include_directories(${boot_target} BEFORE PRIVATE web_shim)
         target_include_directories(${boot_target} PRIVATE ${PROJ_ROOT}/components/web_proto/include)
         target_compile_definitions(${boot_target} PRIVATE CONFIG_RTK_WIFI_CONFIG_ENABLE=1
@@ -328,7 +351,7 @@ foreach(features on gnss_off trace_off all_off)
     if(features STREQUAL "trace_off" OR features STREQUAL "all_off")
         target_compile_definitions(${boot_target} PRIVATE FW_TRACE_ENABLED=0)
     endif()
-    target_link_libraries(${boot_target} PRIVATE main_pure main_rtos main_nvs_shim)
+    target_link_libraries(${boot_target} PRIVATE main_ca main_nvs_shim)
     add_test(NAME boot_alloc_${features} COMMAND ${boot_target})
 endforeach()
 
@@ -524,6 +547,7 @@ foreach(portal_mode on off)
         ${web_dns_src}
         ${web_ota_src}
         ${PROJ_ROOT}/main/modules/web/WebServer.cpp
+        ${PROJ_ROOT}/main/modules/web/WebCa.cpp
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
         ${PROJ_ROOT}/main/modules/web/WebFence.cpp
@@ -569,8 +593,7 @@ foreach(portal_mode on off)
         -fno-rtti -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
         -Wimplicit-fallthrough)
     target_link_options(${web_target} PRIVATE -Wl,--gc-sections)
-    target_link_libraries(${web_target} PRIVATE main_pure settings web_proto gnss main_rtos
-        main_nvs_shim)
+    target_link_libraries(${web_target} PRIVATE main_ca settings gnss main_nvs_shim)
     add_test(NAME ${web_target} COMMAND ${web_target})
 endforeach()
 
@@ -632,5 +655,5 @@ target_include_directories(fence_check PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/nvs_store/include)
 target_compile_definitions(fence_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1)
 target_compile_options(fence_check PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wshadow)
-target_link_libraries(fence_check PRIVATE main_pure main_nvs_shim main_rtos gnss)
+target_link_libraries(fence_check PRIVATE main_ca main_nvs_shim gnss)
 add_test(NAME fence_check COMMAND fence_check)

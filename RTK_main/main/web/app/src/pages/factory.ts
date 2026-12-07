@@ -52,7 +52,7 @@ export function factory(ctx: PageContext) {
     const reset = button({ label: t(lang, "facReset"), variant: "danger",
         onClick: () => { session = store.get("hello"); confirmation.open(); } });
 
-    const accessFields = h("fieldset", { attrs: { class: "device-controls page-stack" } }, [
+    const accessFields = h("fieldset", { attrs: { class: "fieldset-reset page-stack" } }, [
         token.el, h("div", { attrs: { class: "pb-a" } }, [unlock.el]),
     ]);
     const serialFields = h("div", { attrs: { class: "page-stack" } }, [

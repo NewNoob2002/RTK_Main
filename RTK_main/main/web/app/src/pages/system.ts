@@ -12,7 +12,11 @@ import type { PageContext } from "./context";
 import { OVERVIEW_CARDS } from "./overview";
 
 /** Builds an in-place readout with labels and safe text values. */
-export function readouts(labels: readonly string[]) {
+export interface Readout {
+    el: HTMLElement;
+    update(items: readonly (string | null | undefined)[]): void;
+}
+export function readouts(labels: readonly string[]): Readout {
     const values = labels.map(() => h("dd"));
     return {
         el: h("dl", { attrs: { class: "readouts" } }, labels.map((label, index) =>

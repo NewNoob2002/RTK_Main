@@ -29,6 +29,7 @@
 #include "sdkconfig.h"
 
 #include "AppContext.hpp"
+#include "CaFixtures.hpp"
 #include "NvsStore.h"
 #include "app/SettingsBackend.hpp"
 #include "app/PowerRequests.hpp"
@@ -37,6 +38,7 @@
 #include "board/Charger.hpp"
 #include "driver/gpio.h"
 #include "def/StorageDef.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "modules/web/WebDiagnostics.hpp"
 #include "modules/web/WebModule.hpp"
 #include "modules/fence/FenceWire.hpp"
@@ -73,6 +75,7 @@ struct MockHttpdState {
     httpd_config_t config{};
     std::vector<httpd_uri_t> uris{};
     httpd_err_handler_func_t err404Handler = nullptr;
+    httpd_err_handler_func_t err408Handler = nullptr;
     bool running = false;
     bool failStop = false;
     bool failQueueWorkOnce = false;
@@ -148,6 +151,16 @@ app::AppContext s_ctx{};
 rtos::Executor s_ioExec{};
 app::WebModule::Runtime s_webRuntime{};
 std::array<app::web_cfg::WebFrame, app::WebModule::kTotalFrames> s_webFrames{};
+std::string_view s_ca_body{};
+/** @brief CA 上传的传输层故障注入：慢速、停顿、断线。 */
+enum class CaWire { kNormal, kTrickle, kStall, kLost };
+CaWire s_ca_wire = CaWire::kNormal;
+size_t s_ca_total = 0; ///< 当前请求的正文总长，故障在首片之后注入。
+constexpr int kCaSocket = 1002;
+constexpr long kCaDefaultReceiveWaitMs = 5000L;
+long s_ca_receive_wait_ms = kCaDefaultReceiveWaitMs;
+uint32_t s_ca_trickle_step_ms = 4000U;
+const char *s_ca_sha = nullptr;
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 struct MockOtaState {
@@ -629,6 +642,7 @@ esp_err_t httpd_stop(httpd_handle_t /*handle*/)
     s_httpd.running = false;
     s_httpd.uris.clear();
     s_httpd.err404Handler = nullptr;
+    s_httpd.err408Handler = nullptr;
     // 严格复现 IDF v6.1 httpd_main.c:612-618：global_user_ctx_free_fn 为空则断言失败（真实硬件会 free 静态对象）。
     if (s_httpd.config.global_user_ctx != nullptr) {
         assert(s_httpd.config.global_user_ctx_free_fn != nullptr);
@@ -668,6 +682,8 @@ esp_err_t httpd_register_err_handler(httpd_handle_t /*handle*/, httpd_err_code_t
     if (error == HTTPD_404_NOT_FOUND) {
         s_httpd.err404Handler = handler_fn;
         s_httpd.callOrder.emplace_back("httpd_register_err");
+    } else if (error == HTTPD_408_REQ_TIMEOUT) {
+        s_httpd.err408Handler = handler_fn;
     }
     return ESP_OK;
 }
@@ -694,10 +710,33 @@ int httpd_req_to_sockfd(httpd_req_t *r)
     return r->sockfd;
 }
 
-#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-/** @brief 模拟本次 HTTP 接收并触发注入事件。 @param buf: 输出数据。 @param len: 最大字节数。 @retval 字节数或 HTTPD_SOCK_ERR_TIMEOUT。 */
-int httpd_req_recv(httpd_req_t *, char *buf, size_t len)
+/** @brief 模拟 HTTP 正文分片。 @param r: 请求。 @param buf: 输出。 @param len: 上限。
+ * @retval 接收字节数或错误。 */
+int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 {
+    if (std::string_view{r->uri}.starts_with("/ca?")) {
+        if (s_ca_wire == CaWire::kStall && s_ca_body.size() < s_ca_total) {
+            s_nowMs += static_cast<uint32_t>(s_ca_receive_wait_ms);
+            return HTTPD_SOCK_ERR_TIMEOUT;
+        }
+        if (s_ca_wire == CaWire::kLost && s_ca_body.size() < s_ca_total) {
+            return -1 /* HTTPD_SOCK_ERR_FAIL */;
+        }
+        if (s_ca_wire == CaWire::kTrickle) {
+            const auto wait = static_cast<uint32_t>(s_ca_receive_wait_ms);
+            if (s_ca_trickle_step_ms >= wait) {
+                s_nowMs += wait;
+                return HTTPD_SOCK_ERR_TIMEOUT;
+            }
+            s_nowMs += s_ca_trickle_step_ms;
+            len = 1U;
+        }
+        const auto part = s_ca_body.substr(0, std::min(len, size_t{97}));
+        std::ranges::copy(part, buf);
+        s_ca_body.remove_prefix(part.size());
+        return static_cast<int>(part.size());
+    }
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     ++s_ota.received;
     if (s_ota.body.empty() && s_ota.onReceive != nullptr) {
         const auto event = std::exchange(s_ota.onReceive, nullptr);
@@ -712,8 +751,12 @@ int httpd_req_recv(httpd_req_t *, char *buf, size_t len)
     }
     s_ota.body = s_ota.body.subspan(part.size());
     return static_cast<int>(part.size());
+#else
+    return HTTPD_SOCK_ERR_TIMEOUT;
+#endif
 }
 
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 /** @brief 提供测试运行镜像描述符。 @retval 静态描述符。 */
 const esp_app_desc_t *esp_app_get_description()
 {
@@ -820,6 +863,9 @@ esp_err_t esp_image_get_metadata(const esp_partition_pos_t *pos, esp_image_metad
     }
     if (field == "Content-Length") {
         return r.content_length;
+    }
+    if (field == "X-Ca-Sha256") {
+        return s_ca_sha;
     }
     return field == "Content-Type" ? r.content_type : nullptr;
 }
@@ -970,7 +1016,7 @@ int lwip_socket(int /*domain*/, int /*type*/, int /*protocol*/)
 
 /**
  * @brief 模拟设置 lwIP 套接字选项
- * @param s: 套接字描述符（未使用）
+ * @param s: 套接字描述符
  * @param level: 选项层级（未使用）
  * @param optname: 选项名（未使用）
  * @param optval: 选项值（未使用）
@@ -978,30 +1024,42 @@ int lwip_socket(int /*domain*/, int /*type*/, int /*protocol*/)
  * @retval 0 始终成功
  * @note 主机测试桩。
  */
-int lwip_setsockopt(int /*s*/, int /*level*/, int optname, const void *optval, socklen_t optlen)
+int lwip_setsockopt(int s, int /*level*/, int optname, const void *optval, socklen_t optlen)
 {
+    if (s == kCaSocket && optname == SO_RCVTIMEO) {
+        assert(optlen == sizeof(timeval));
+        const auto &wait = *static_cast<const timeval *>(optval);
+        s_ca_receive_wait_ms = wait.tv_sec * 1000L + wait.tv_usec / 1000L;
+        return 0;
+    }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (optname == SO_RCVTIMEO) {
         assert(optlen == sizeof(timeval));
         s_ota.receiveWaitS = static_cast<const timeval *>(optval)->tv_sec;
     }
-#else
-    static_cast<void>(optname);
-    static_cast<void>(optval);
-    static_cast<void>(optlen);
 #endif
     return 0;
 }
 
-#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-/** @brief 返回模拟的接收等待选项。 @param optname: 选项名。 @param optval: 输出值。 @param optlen: 输出容量。 @retval 0 已读取。 */
-int lwip_getsockopt(int, int, int optname, void *optval, socklen_t *optlen)
+/** @brief 返回模拟的接收等待选项。 @param s: 套接字描述符。 @param optname: 选项名。
+ * @param optval: 输出值。 @param optlen: 输出容量。 @retval 0 已读取。 */
+int lwip_getsockopt(int s, int, int optname, void *optval, socklen_t *optlen)
 {
     assert(optname == SO_RCVTIMEO && *optlen == sizeof(timeval));
+    if (s == kCaSocket) {
+        *static_cast<timeval *>(optval) = {.tv_sec = s_ca_receive_wait_ms / 1000L,
+                                           .tv_usec = (s_ca_receive_wait_ms % 1000L) * 1000L};
+        return 0;
+    }
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     *static_cast<timeval *>(optval) = {.tv_sec = s_ota.receiveWaitS, .tv_usec = 0};
     return 0;
+#else
+    return -1;
+#endif
 }
 
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 /** @brief 记录原始 HTTP 回包或模拟发送窗口已满。 @param dataptr: 数据。 @param size: 长度。 @param flags: 发送标志。 @retval 完整发送的字节数，或 -1。 */
 ssize_t lwip_send(int, const void *dataptr, size_t size, int flags)
 {
@@ -2217,9 +2275,9 @@ void testCaptivePortal()
     assert(std::string_view{static_cast<const char *>(s_httpd.captivePortalUriPtr)} ==
            "http://192.168.10.12/");
 
-    // 2. 3 基础 + 3 OTA + 7 探测，另留 2 个余量。
-    assert(s_httpd.uris.size() == 13U);
-    assert(s_httpd.config.max_uri_handlers == 15U);
+    // 2. 3 基础 + 3 CA + 3 OTA + 7 探测，另留 2 个余量。
+    assert(s_httpd.uris.size() == 16U);
+    assert(s_httpd.config.max_uri_handlers == 18U);
     assert(s_httpd.err404Handler != nullptr);
 
     // 3. 全部 7 个系统探测路径均回 302 Found + Location + Cache-Control: no-store + 空体。
@@ -2384,8 +2442,8 @@ void testCaptivePortal()
     // Kconfig 关闭门户：不设 option 114、不开 DNS、不注册探测路径与 404 处理器（未知路径回默认 404）。
     assert(s_httpd.dhcpsOptionCalls == 0);
     assert((s_httpd.dnsSocketCalls == 0) && !s_httpd.dnsOpen);
-    assert(s_httpd.uris.size() == 3U);
-    assert(s_httpd.config.max_uri_handlers == 5U);
+    assert(s_httpd.uris.size() == 6U);
+    assert(s_httpd.config.max_uri_handlers == 8U);
     assert(findUri("/ota") == nullptr && findUri("/ota/info") == nullptr);
     assert(s_httpd.err404Handler == nullptr);
     assert(findUri("/generate_204") == nullptr);
@@ -2414,6 +2472,7 @@ void testCaptivePortal()
     assert(uri != nullptr && uri->method == HTTP_POST);
     httpd_req_t req{};
     req.handle = &s_httpd;
+    req.uri = uri->uri;
     req.user_ctx = uri->user_ctx;
     req.sockfd = 1001;
     req.method = HTTP_POST;
@@ -3456,6 +3515,221 @@ void testFenceDeferredCaps()
     s_ctx.web.unbindStorage();
 }
 
+/** @brief 经真实 HTTP 路由验证 CA 契约、超时后的再次成功导入和旧证书保留。 */
+void testCaHttpContract()
+{
+    namespace ca = app::ca;
+    resetHarness();
+    ca::setTime(ca_fixture::kNow);
+    esp_err_t lastRet = ESP_OK;
+    size_t unread = 0;
+    const auto call = [&](const char *url, httpd_method_t method, std::string_view body = {},
+                          const char *sha = nullptr) {
+        const auto *route =
+            findUri(std::string_view{url}.substr(0, std::string_view{url}.find('?')));
+        assert(route != nullptr && route->method == method);
+        s_ca_body = body;
+        s_ca_total = body.size();
+        s_ca_sha = sha;
+        httpd_req_t req{};
+        req.method = method;
+        req.uri = url;
+        req.handle = &s_httpd;
+        req.sockfd = kCaSocket;
+        s_ca_receive_wait_ms = kCaDefaultReceiveWaitMs;
+        req.user_ctx = route->user_ctx;
+        req.content_len = body.size();
+        lastRet = route->handler(&req);
+        assert(s_httpd.lastRespType == "application/json");
+        unread = s_ca_body.size();
+        s_ca_body = {};
+        s_ca_sha = nullptr;
+    };
+    const auto error = [](std::string_view status, std::string_view name, int code) {
+        assert(s_httpd.lastRespStatus == status);
+        assert(s_httpd.lastRespBody == "{\"ok\":false,\"err\":\"" + std::string{name} +
+                                           "\",\"code\":" + std::to_string(code) + "}");
+    };
+    constexpr auto kInfo = "/ca/info?target=mqtt";
+    constexpr auto kPost = "/ca?target=mqtt";
+    constexpr auto kDelete = "/ca/delete?target=mqtt";
+    constexpr auto kNone = R"({"ok":true,"target":"mqtt","state":"none"})";
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == kNone);
+    call(kDelete, HTTP_POST);
+    error("404 Not Found", "not_found", 10);
+    call("/ca/info?target=ftp", HTTP_GET);
+    error("400 Bad Request", "target", 9);
+    constexpr auto kBadTarget = "/ca?target=http&target=mqtt";
+    call(kBadTarget, HTTP_POST, std::string(ca::kMaxPem, 'x'));
+    error("400 Bad Request", "target", 9);
+    assert(lastRet == ESP_OK && unread == 0U && s_ca_receive_wait_ms == kCaDefaultReceiveWaitMs);
+    // 停传和每片耗时 600 ms 的慢传都必须在 1500 ms 内结束，随后可处理下一条请求。
+    s_ca_trickle_step_ms = 600U;
+    for (const auto wire : {CaWire::kStall, CaWire::kTrickle}) {
+        s_ca_wire = wire;
+        const auto before = s_nowMs;
+        call(kBadTarget, HTTP_POST, ca_fixture::kValid);
+        error("400 Bad Request", "target", 9);
+        assert(lastRet == ESP_FAIL && unread > 0U && s_nowMs - before <= 1500U);
+        s_ca_wire = CaWire::kNormal;
+        call(kInfo, HTTP_GET);
+        assert(lastRet == ESP_OK && s_httpd.lastRespStatus == "200 OK" &&
+               s_httpd.lastRespBody == kNone);
+    }
+    s_ca_trickle_step_ms = 4000U;
+    call(kPost, HTTP_POST);
+    error("413 Payload Too Large", "size", 2);
+    // 略超 4 KiB 且在 8 KiB 排空上限内的被拒正文先排空再回 413，避免客户端遇到 TCP RST。
+    call(kPost, HTTP_POST, std::string(ca::kMaxPem + 1U, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(lastRet == ESP_OK && unread == 0U && s_ca_receive_wait_ms == kCaDefaultReceiveWaitMs);
+    call(kPost, HTTP_POST, std::string(ca::kMaxPem * 2U, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(lastRet == ESP_OK && unread == 0U && s_ca_receive_wait_ms == kCaDefaultReceiveWaitMs);
+    // 超过 8 KiB 排空上限的请求不再读取正文，回复 413 后关闭连接。
+    call(kPost, HTTP_POST, std::string(ca::kMaxPem * 2U + 1U, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(lastRet == ESP_FAIL && unread == ca::kMaxPem * 2U + 1U);
+    // busy 不能读取竞争请求的正文，也不能释放原上传的事务。
+    const auto phoneBody = ca_fixture::kValid;
+    assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, phoneBody.size(), s_nowMs) ==
+           ca::Result::kOk);
+    s_ca_wire = CaWire::kStall;
+    const auto busyStarted = s_nowMs;
+    call(kPost, HTTP_POST, ca_fixture::kValid);
+    error("409 Conflict", "busy", 1);
+    assert(lastRet == ESP_FAIL && unread == ca_fixture::kValid.size() && s_nowMs == busyStarted);
+    s_ca_wire = CaWire::kNormal;
+    const void *phoneData = phoneBody.data();
+    const std::span phoneBytes{static_cast<const uint8_t *>(phoneData), phoneBody.size()};
+    assert(ca::append(ca::Owner::kPhone, 0U, phoneBytes, s_nowMs) == ca::Result::kOk);
+    assert(ca::seal(ca::Owner::kPhone, s_nowMs) == ca::Result::kOk);
+    ca::Info phoneMeta{};
+    assert(ca::finish(ca::time(), {}, nullptr, phoneMeta) == ca::Result::kOk);
+    assert(phoneMeta.state == ca::State::kValid &&
+           ca::erase(ca::Target::kNtrip) == ca::Result::kOk);
+    call(kPost, HTTP_POST, "invalid PEM");
+    error("400 Bad Request", "not_pem", 5);
+    call(kPost, HTTP_POST, ca_fixture::kLeaf);
+    error("400 Bad Request", "not_ca", 6);
+    call(kPost, HTTP_POST, ca_fixture::kExpired);
+    error("400 Bad Request", "expired", 7);
+    call(kPost, HTTP_POST, ca_fixture::kValid, "wrong size");
+    error("400 Bad Request", "digest", 4);
+    assert(lastRet == ESP_OK && unread == 0U); // 摘要头格式错误：正文已排空。
+    s_ca_wire = CaWire::kStall;
+    const auto badHeaderStarted = s_nowMs;
+    call(kPost, HTTP_POST, ca_fixture::kValid, "wrong size");
+    error("400 Bad Request", "digest", 4);
+    assert(lastRet == ESP_FAIL && unread > 0U && s_nowMs - badHeaderStarted <= 1500U);
+    s_ca_wire = CaWire::kNormal;
+    const std::string wrongHash(64U, '0');
+    call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
+    error("400 Bad Request", "digest", 4);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    call(kPost, HTTP_POST, ca_fixture::kValid);
+    error("500 Internal Server Error", "storage", 8);
+    nvs_shim_set_write_fail(ESP_OK);
+    call(kPost, HTTP_POST, ca_fixture::kValid, ca_fixture::kValidSha);
+    const auto expected =
+        std::string{R"({"ok":true,"target":"mqtt","state":"valid","size":554,"sha256":")"} +
+        ca_fixture::kValidSha + R"(","not_after":"2027-12-07","cn":"CA1 valid"})";
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
+    error("400 Bad Request", "digest", 4);
+    // CN 全为控制字符：展示名被净化，应答仍是完整 200 JSON 而不是 500。
+    call(kPost, HTTP_POST, ca_fixture::kCtrlCn);
+    assert(s_httpd.lastRespStatus == "200 OK" &&
+           s_httpd.lastRespBody.starts_with(R"({"ok":true,)") &&
+           s_httpd.lastRespBody.find("\\u00") == std::string::npos);
+    call(kPost, HTTP_POST, ca_fixture::kValid, ca_fixture::kValidSha);
+    // 传输层故障：停顿和慢速都以 408 timeout 结束并释放上传槽；断线不应答也不误报 digest。
+    for (const auto wire : {CaWire::kStall, CaWire::kTrickle}) {
+        s_ca_wire = wire;
+        const auto before = s_nowMs;
+        call(kPost, HTTP_POST, ca_fixture::kValid);
+        assert(s_nowMs - before < 20000U);
+        error("408 Request Timeout", "timeout", 3);
+        s_ca_wire = CaWire::kNormal;
+        assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
+        ca::cancel(ca::Owner::kPhone); // 槽位已释放，蓝牙事务可立即开始。
+        call(kInfo, HTTP_GET);
+        assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+        const auto chain = std::string{ca_fixture::kValid} + std::string{ca_fixture::kValid};
+        call(kPost, HTTP_POST, chain);
+        assert(lastRet == ESP_OK && s_httpd.lastRespStatus == "200 OK");
+        const auto imported = s_httpd.lastRespBody;
+        const auto prefix = std::string{R"({"ok":true,"target":"mqtt","state":"valid","size":)"} +
+                            std::to_string(chain.size()) + ',';
+        assert(imported.starts_with(prefix));
+        call(kInfo, HTTP_GET);
+        assert(s_httpd.lastRespBody == imported);
+        call(kPost, HTTP_POST, ca_fixture::kValid, ca_fixture::kValidSha);
+        assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    }
+    {
+        s_httpd.lastRespStatus.clear();
+        s_httpd.lastRespBody.clear();
+        s_ca_wire = CaWire::kLost;
+        const auto *route = findUri("/ca");
+        s_ca_body = ca_fixture::kValid;
+        s_ca_total = s_ca_body.size();
+        httpd_req_t req{};
+        req.method = HTTP_POST;
+        req.uri = kPost;
+        req.handle = &s_httpd;
+        req.user_ctx = route->user_ctx;
+        req.content_len = s_ca_body.size();
+        assert(route->handler(&req) == ESP_FAIL);
+        assert(s_httpd.lastRespStatus.empty() && s_httpd.lastRespBody.empty());
+        s_ca_wire = CaWire::kNormal;
+        s_ca_body = {};
+        assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
+        ca::cancel(ca::Owner::kPhone);
+    }
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    // B16 / B17b：校验 httpd 5120 B 栈与解析期 408 处理器（仅 POST /ca 返回 CA JSON，其余回默认 408）。
+    assert(s_httpd.config.stack_size == 5120U);
+    assert(s_httpd.err408Handler != nullptr);
+    auto check408 = [](httpd_method_t method, const char *uri, bool expectCaJson) {
+        s_httpd.lastRespStatus.clear();
+        s_httpd.lastRespType.clear();
+        s_httpd.lastRespBody.clear();
+        s_httpd.lastRespErrCode = -1;
+        httpd_req_t req{};
+        req.handle = &s_httpd;
+        req.method = method;
+        req.uri = uri;
+        assert(s_httpd.err408Handler(&req, HTTPD_408_REQ_TIMEOUT) == ESP_FAIL);
+        if (expectCaJson) {
+            assert(s_httpd.lastRespErrCode == -1);
+            assert(s_httpd.lastRespStatus == "408 Request Timeout");
+            assert(s_httpd.lastRespType == "application/json");
+            assert(s_httpd.lastRespBody == R"({"ok":false,"err":"timeout","code":3})");
+        } else {
+            assert(s_httpd.lastRespErrCode == static_cast<int>(HTTPD_408_REQ_TIMEOUT));
+        }
+    };
+    check408(HTTP_POST, kPost, true);
+    check408(HTTP_POST, "/ca", true);
+    check408(HTTP_POST, kDelete, false);
+    check408(HTTP_GET, kPost, false);
+    check408(HTTP_POST, "/ota", false);
+    check408(HTTP_GET, "", false);
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    call(kDelete, HTTP_POST);
+    assert(s_httpd.lastRespStatus == "200 OK" &&
+           s_httpd.lastRespBody == R"({"ok":true,"target":"mqtt"})");
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == kNone);
+    ca::setTime({});
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
 } // namespace
 
 /**
@@ -3482,6 +3756,7 @@ int main()
     testFenceWeb();
     testFenceDeferredCaps();
     testCaptivePortal();
+    testCaHttpContract();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     testOtaHttpContract();
     testOtaQuiesceAndWebBusy();

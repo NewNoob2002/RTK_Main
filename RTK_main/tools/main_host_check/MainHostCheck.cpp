@@ -21,6 +21,7 @@ extern "C" {
 }
 
 #include "AppTestAdapter.hpp"
+#include "CaFixtures.hpp"
 #include "driver/uart.h"
 #include "app/PowerRequests.hpp"
 #include "app/SettingsBackend.hpp"
@@ -30,6 +31,9 @@ extern "C" {
 #include "board/Charger.hpp"
 #include "driver/gpio.h"
 #include "def/GnssSubDef.hpp"
+#include "modules/ca/CaPhone.hpp"
+#include "modules/ca/CaStore.hpp"
+#include "proto/Bytes.hpp"
 #include "modules/debug/TraceText.hpp"
 #include "modules/debug/DebugKeys.hpp"
 #include "modules/gnss/RtcmPipe.hpp"
@@ -3796,8 +3800,8 @@ void wifiNetEnable()
     CHECK(!modem.powered && !modem.pdpUp);
 }
 
-/** @brief 验证 Wi-Fi 模式下 MQTT 可正常建链在线，且服务器 warning 在 Wi-Fi 模式下生效并在停用时停止。 */
-void wifiMqttAllowed()
+/** @brief 验证 Wi-Fi 模式下的 MQTT 会话。 @param tls: 验证 TLS CA 更新与重连。 */
+void wifiMqttAllowed(bool tls = false)
 {
     using namespace app;
     auto &context = appContext();
@@ -3819,8 +3823,8 @@ void wifiMqttAllowed()
 
     mqtt::Config mqttCfg{};
     std::memcpy(mqttCfg.host.data(), "broker.test", sizeof("broker.test"));
-    mqttCfg.port = 1883U;
-    mqttCfg.tls = false;
+    mqttCfg.port = tls ? 8883U : 1883U;
+    mqttCfg.tls = tls;
     mqttCfg.enable = true;
     mqttCfg.interval = 60U;
     context.data.mqttConfig.write(mqttCfg);
@@ -3841,6 +3845,14 @@ void wifiMqttAllowed()
         bool pdpUp = false;
         bool expectingPayload = false;
         bool expectingWill = false;
+        bool expectingCa = false;
+        bool caCacheHit = false;
+        std::string caPath{};
+        std::string boundCa{};
+        std::string caUploadCmd{};
+        std::string uploadedCa{};
+        unsigned uploads = 0U;
+        unsigned opens = 0U;
         unsigned pubMsgId = 0U;
     } modem;
 
@@ -3856,6 +3868,19 @@ void wifiMqttAllowed()
                  auto &sim = *static_cast<HookCtx *>(raw)->modem;
                  const std::string_view cmd{std::bit_cast<const char *>(bytes.data()),
                                             bytes.size()};
+                 if (sim.expectingCa) {
+                     sim.expectingCa = false;
+                     sim.uploadedCa = cmd;
+                     unsigned checksum = 0U;
+                     for (size_t i = 0; i < bytes.size(); ++i) {
+                         checksum ^= static_cast<unsigned>(bytes[i]) << (i % 2U == 0U ? 8U : 0U);
+                     }
+                     std::array<char, 64> reply{};
+                     std::snprintf(reply.data(), reply.size(), "\r\n+QFUPL: %zu,%04x\r\nOK\r\n",
+                                   bytes.size(), checksum);
+                     sim.reply = reply.data();
+                     return true;
+                 }
                  if (sim.expectingWill) {
                      sim.expectingWill = false;
                      sim.reply = "\r\nOK\r\n";
@@ -3876,10 +3901,26 @@ void wifiMqttAllowed()
                      sim.pdpUp = true;
                  } else if (cmd.starts_with("AT+QIACT?") && sim.pdpUp) {
                      sim.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+                 } else if (cmd.starts_with("AT+QFLST=")) {
+                     sim.caPath = cmd;
+                     if (sim.caCacheHit) {
+                         const auto path = cmd.substr(sizeof("AT+QFLST=\"") - 1U);
+                         sim.reply = "\r\n+QFLST: \"" +
+                                     std::string{path.substr(0U, path.size() - 1U)} + "," +
+                                     std::to_string(sim.uploadedCa.size()) + "\r\nOK\r\n";
+                     }
+                 } else if (cmd.starts_with("AT+QFUPL=")) {
+                     ++sim.uploads;
+                     sim.caUploadCmd = cmd;
+                     sim.expectingCa = true;
+                     sim.reply = "\r\nCONNECT\r\n";
+                 } else if (cmd.starts_with("AT+QSSLCFG=\"cacert\"")) {
+                     sim.boundCa = cmd;
                  } else if (cmd.starts_with("AT+QMTCFG=\"willex\"")) {
                      sim.expectingWill = true;
                      sim.reply = "\r\n>";
                  } else if (cmd.starts_with("AT+QMTOPEN=")) {
+                     ++sim.opens;
                      sim.reply = "\r\nOK\r\n+QMTOPEN: 2,0\r\n";
                  } else if (cmd.starts_with("AT+QMTCONN=")) {
                      sim.reply = "\r\nOK\r\n+QMTCONN: 2,0,0\r\n";
@@ -3930,6 +3971,78 @@ void wifiMqttAllowed()
         }
         static_cast<void>(context.net.poll(s_clock));
     };
+
+    if (tls) {
+        const auto noCa = [&] {
+            const auto status = context.data.mqttStatus.read();
+            return status.state == mqtt::State::kBackoff &&
+                   std::string_view{mqtt::errorText(status)} == "no CA imported";
+        };
+        const auto runUntil = [&](auto ready) {
+            const uint32_t deadline = s_clock + 60000U;
+            while (!ready() && s_clock < deadline) {
+                tick();
+            }
+            CHECK(ready());
+        };
+        runUntil(noCa);
+        CHECK(modem.opens == 0U && modem.caPath.empty());
+        ca::setTime(ca_fixture::kNow);
+        const auto import = [&](std::string_view pem) {
+            constexpr auto kOwner = ca::Owner::kHttp;
+            CHECK(ca::begin(kOwner, ca::Target::kMqtt, pem.size(), s_clock) == ca::Result::kOk);
+            CHECK(ca::append(kOwner, 0U, ca_fixture::bytes(pem), s_clock) == ca::Result::kOk);
+            CHECK(ca::seal(kOwner, s_clock) == ca::Result::kOk);
+            ca::Info meta{};
+            CHECK(ca::finish(ca::time(), {}, nullptr, meta) == ca::Result::kOk);
+            return "UFS:n3a_" + std::string{ca::hexOf(meta.hash).data(), 16U} + ".pem";
+        };
+        const auto online = [&] {
+            return context.data.mqttStatus.read().state == mqtt::State::kOnline;
+        };
+        const auto checkCa = [&](std::string_view path, std::string_view pem, unsigned opens) {
+            runUntil([&] { return modem.opens == opens && online(); });
+            CHECK(modem.caPath == "AT+QFLST=\"" + std::string{path} + "\"\r");
+            CHECK(modem.boundCa == "AT+QSSLCFG=\"cacert\",2,\"" + std::string{path} + "\"\r");
+            CHECK(modem.uploadedCa == pem);
+        };
+        CHECK(import(ca_fixture::kValid) == "UFS:n3a_97f8b56f34d00ce4.pem");
+        constexpr auto kPhoneOwner = ca::Owner::kPhone;
+        CHECK(ca::begin(kPhoneOwner, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kOk);
+        runUntil([&] {
+            const auto status = context.data.mqttStatus.read();
+            return std::string_view{mqtt::errorText(status)} == "CA storage busy";
+        });
+        CHECK(modem.uploads == 0U);
+        ca::cancel(kPhoneOwner);
+        runUntil([&] { return modem.expectingCa; });
+        CHECK(ca::begin(kPhoneOwner, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kBusy);
+        modem.reply.clear(); // 取消仍在等待 CONNECT 的 QFUPL，模块尚未收到 PEM。
+        modem.expectingCa = false;
+        rt.engine.reset(s_clock);
+        CHECK(ca::begin(kPhoneOwner, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kOk);
+        ca::cancel(kPhoneOwner);
+        checkCa("UFS:n3a_97f8b56f34d00ce4.pem", ca_fixture::kValid, 1U);
+        CHECK(modem.uploads == 2U);
+        const auto changed = std::string{ca_fixture::kValid} + std::string{ca_fixture::kValid} +
+                             std::string{ca_fixture::kValid};
+        const auto nextPath = import(changed);
+        CHECK(nextPath != "UFS:n3a_97f8b56f34d00ce4.pem");
+        checkCa(nextPath, changed, 2U);
+        CHECK(modem.caUploadCmd ==
+              "AT+QFUPL=\"" + nextPath + "\"," + std::to_string(changed.size()) + ",3,0\r");
+        CHECK(modem.uploads == 3U);
+        modem.caCacheHit = true;
+        CHECK(ca::begin(kPhoneOwner, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kOk);
+        rt.mqtt.reconnect();
+        checkCa(nextPath, changed, 3U);
+        CHECK(modem.uploads == 3U);
+        ca::cancel(kPhoneOwner);
+        CHECK(ca::erase(ca::Target::kMqtt) == ca::Result::kOk);
+        runUntil(noCa);
+        CHECK(modem.opens == 3U);
+        return;
+    }
 
     const uint32_t onlineDeadline = s_clock + 60000U;
     while (context.data.mqttStatus.read().state != mqtt::State::kOnline &&
@@ -4621,6 +4734,147 @@ void phoneNtripQueryWriteback()
     CHECK(saved == cfg);
 }
 
+/** @brief 经 PHONE 路由验证上传事务、延期提交和 MQTT CA 扩展状态。 */
+void phoneCa()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    ca::setTime(ca_fixture::kNow);
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    proto::FrameParser parser{};
+    const auto send = [&](uint8_t type, std::span<const uint8_t> payload,
+                          uint16_t id = ca::kPhoneCaId) {
+        const auto startOffset = s_input_size[0];
+        append(0U, id, proto::sender::kApp, type, payload);
+        dirty(0U);
+        // 最大 DATA 分片加协议头后超过单轮 RX 预算。
+        const auto wireSize = s_input_size[0] - startOffset;
+        for (size_t consumed = 0; consumed < wireSize; consumed += kRxBudgetBytes) {
+            link_round(tick);
+        }
+    };
+    const auto reply = [&](size_t index, uint16_t id, uint8_t type) {
+        CHECK(s_write_calls == index + 1U);
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == id && frame.type == type);
+        return frame.payload;
+    };
+    const auto set = [&](std::span<const uint8_t> payload, uint8_t code, bool deferred = false) {
+        const size_t index = s_write_calls;
+        send(proto::msg_type::kSet, payload);
+        if (deferred) {
+            CHECK(s_write_calls == index);
+            ca::servicePhoneWork();
+            link_round(tick);
+        }
+        const auto result = reply(index, ca::kPhoneCaId, proto::msg_type::kSetRes);
+        CHECK(!result.empty() && result.front() == code);
+        return result;
+    };
+    const auto query = [&](uint16_t id, std::span<const uint8_t> request) {
+        const size_t index = s_write_calls;
+        send(proto::msg_type::kQuery, request, id);
+        return reply(index, id, proto::msg_type::kQueryRes);
+    };
+    const std::array<uint8_t, 2> infoRequest{0, 1};
+    const std::array<uint8_t, 2> del{4, 1};
+    const std::array<uint8_t, 1> end{3};
+    const std::array<uint8_t, 1> ext{1};
+    const auto pem = ca_fixture::bytes(ca_fixture::kValid);
+    std::array<uint8_t, 8> start{};
+    proto::ByteWriter begin{start};
+    begin.u8(1);
+    begin.u8(1);
+    begin.u16(static_cast<uint16_t>(pem.size())); // 夹具小于 u16 上限。
+    begin.u32(proto::crc32(pem));
+    const auto data = [&](size_t offset, std::span<const uint8_t> bytes, uint8_t code) {
+        std::array<uint8_t, 518> packet{};
+        proto::ByteWriter out{packet};
+        out.u8(2);
+        // 夹具偏移和分片长度均小于 u16 上限。
+        out.u16(static_cast<uint16_t>(offset));
+        out.u16(static_cast<uint16_t>(bytes.size()));
+        out.bytes(bytes);
+        set(out.written(), code);
+    };
+    const auto none = query(ca::kPhoneCaId, infoRequest);
+    CHECK(none.size() == 41U && std::ranges::all_of(none, [](uint8_t v) { return v == 0U; }));
+    CHECK(query(ca::kPhoneCaId, std::array<uint8_t, 2>{0, 0}).front() == 9U);
+    set(del, 10, true);
+    set(start, 0);
+    set(start, 1);
+    constexpr std::array<uint8_t, 3> kOldData{1, 2, 3};
+    data(0U, kOldData, 0);
+    data(4U, pem.first(3U), 3); // 偏移不连续
+    set(start, 0);
+    data(3U, pem.first(3U), 3); // 新事务不能继承旧偏移
+    set(start, 0);
+    data(0U, {}, 3); // 空片
+    set(start, 0);
+    data(0U, pem.first(513U), 3); // 超过分片上限
+    set(start, 0);
+    data(0U, pem.first(512U), 0);
+    data(512U, pem.last(pem.size() - 511U), 3); // 超过声明总长
+    set(start, 0);
+    set(std::array<uint8_t, 6>{2, 0, 0, 2, 0, 1}, 3); // len 与帧内字节数不符
+    set(start, 0);
+    data(0U, pem.first(3U), 0);
+    s_clock += 30000U;
+    link_round(tick);
+    data(3U, pem.subspan(3U, 3U), 3);
+
+    set(start, 0);
+    data(0U, pem.first(512U), 0);
+    event(SPP_SERVER_EVT_CLOSE, 1U);
+    link_round(tick);
+    open(1U, kPhone);
+    data(512U, pem.subspan(512U), 3);
+
+    set(start, 0);
+    data(0U, pem.first(512U), 0);
+    data(512U, pem.subspan(512U), 0);
+    const auto beforeClose = s_write_calls;
+    send(proto::msg_type::kSet, end);
+    CHECK(s_write_calls == beforeClose);
+    event(SPP_SERVER_EVT_CLOSE, 1U);
+    link_round(tick);
+    open(1U, kPhone);
+    set(del, 1); // 被取消的工作任务退出前，不接收下一会话的后台命令。
+    ca::servicePhoneWork();
+    const auto abandoned = query(ca::kPhoneCaId, infoRequest);
+    CHECK(abandoned.size() == 41U &&
+          std::ranges::all_of(abandoned, [](uint8_t v) { return v == 0U; }));
+
+    set(start, 0);
+    data(0U, pem.first(512U), 0);
+    data(512U, pem.subspan(512U), 0);
+    const auto written = set(end, 0, true);
+    ca::Hash hash{};
+    CHECK(written.size() == 1U + hash.size());
+    std::ranges::copy(written.subspan(1U), hash.begin());
+    CHECK(std::string_view{ca::hexOf(hash).data()} == ca_fixture::kValidSha);
+    proto::ByteReader meta{query(ca::kPhoneCaId, infoRequest)};
+    CHECK(meta.u8() == 0U && meta.u8() == 1U && meta.u16() == pem.size());
+    CHECK(std::ranges::equal(meta.take(hash.size()), hash));
+    CHECK(meta.u16() == 2027U && meta.u8() == 12U && meta.u8() == 7U);
+    constexpr std::string_view kCn = "CA1 valid";
+    CHECK(meta.u8() == kCn.size() && meta.remaining() == kCn.size());
+    CHECK(std::ranges::equal(meta.take(kCn.size()), ca_fixture::bytes(kCn)));
+    const auto extended = query(0x33U, ext);
+    CHECK(extended.size() == 89U && extended[87U] == 1U && extended[88U] == 1U);
+    set(del, 0, true);
+    const auto deleted = query(0x33U, ext);
+    CHECK(deleted.size() == 89U && deleted[87U] == 0U && deleted[88U] == 0U);
+}
+
 /** @brief 经 Nav 路由和 Storage 执行器验证 MQTT 线格式、持久化与组写结果。 */
 void phoneMqttConfig()
 {
@@ -4891,7 +5145,7 @@ void phoneMqttConfig()
     std::copy(masked.begin(), masked.end(), update.begin());
     update[82U] = 0xFEU; // 旧 App 修改端口，同时保留已有 CA 选择。
     set(std::span{update}.first(86U), true, true);
-    CHECK(query(kExt, 89U)[87U] == 1U);
+    CHECK(query(kExt, 89U)[87U] == 0U);       // 查询兼容标志由实际证书决定。
     std::fill_n(update.begin() + 2, 32U, 0U); // 后续只修改基础字段和 CA 选择。
     context.data.mqttConfig.write({});
     ModuleTestAccess::resetStorageForReboot();
@@ -5961,6 +6215,8 @@ int main(int argc, const char **raw_args)
         wifiNetEnable();
     } else if (std::strcmp(argv[1], "wifi_mqtt_allowed") == 0) {
         wifiMqttAllowed();
+    } else if (std::strcmp(argv[1], "mqtt_ca") == 0) {
+        wifiMqttAllowed(true);
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
     } else if (std::strcmp(argv[1], "net_wake") == 0) {
@@ -5971,6 +6227,8 @@ int main(int argc, const char **raw_args)
         phoneNtripQueryWriteback();
     } else if (std::strcmp(argv[1], "phone_mqtt_config") == 0) {
         phoneMqttConfig();
+    } else if (std::strcmp(argv[1], "phone_ca") == 0) {
+        phoneCa();
     } else if (std::strcmp(argv[1], "phone_ntrip_table") == 0) {
         phoneNtripTable();
     } else if (std::strcmp(argv[1], "ntrip_table_reopen") == 0) {

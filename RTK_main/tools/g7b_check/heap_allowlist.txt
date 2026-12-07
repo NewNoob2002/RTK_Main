@@ -2,3 +2,4 @@
 # 格式：<仓库相对源文件路径> # <档位与理由>
 components/rtos/BootAlloc.cpp # 第2档（启动期一次性内部8-bit堆分配与回滚，BootArena::seal()后禁止再分配）
 main/modules/web/WebOta.cpp # 第3档（ESP-IDF esp_ota_begin 间接分配单个 OTA 会话，失败报 flash；end/abort 回收，自有代码不分配）
+main/modules/ca/CaStore.cpp # 第3档（非实时单会话 4137 B 暂存，启动读取/提交/超时/断线/AT 结束即回收，锁外分配和释放）

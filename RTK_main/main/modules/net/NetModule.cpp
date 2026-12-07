@@ -2,11 +2,12 @@
 // net.* 持久化由 StorageModule 负责，kNet 读取设置快照并发布拨号结果。
 // 线程：init 启动前单线程；wait/poll/onCommand 仅 kNet 执行器任务；
 //       shutdownBegin/shutdownIsDone/shutdownTimeout/submitAt 可跨任务（仅原子量与单写者缓冲）。
-// 堆档位：启动期一次性（uart_driver_install 在 init 内分配 RX 环形缓冲与事件队列）；运行期无堆分配。
+// 堆档位：UART 启动期分配；MQTT UFS 缓存未命中时经 CA 模块限量借用证书。
 #include "modules/net/NetModule.hpp"
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstdio>
 #include <cstring>
 #include <span>
 
@@ -28,12 +29,13 @@
 #include "def/IndicatorDef.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Log.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "modules/net/NetLog.hpp"
 #include "modules/power/PowerModule.hpp"
 #include "rtos/EspStatus.hpp"
 #include "rtos/SpinLock.hpp"
 
-#if defined(ESP_PLATFORM)
+#if defined(RTK_MQTT_CA_EMBEDDED) && RTK_MQTT_CA_EMBEDDED
 // 链接器符号指向 CMake 已确认长度的只读 PEM，元素布局与 Flash 中的字节一致。
 extern "C" const std::array<uint8_t, RTK_MQTT_CA_SIZE>
     kMqttCaStart asm("_binary_rtk_mqtt_ca_start");
@@ -55,6 +57,9 @@ constexpr uint32_t kMqttPollMs = 50U;
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
 constexpr uint32_t kNavProbeQuietMs = 5000U; // LTE 页连续查询在退出待机后不能立即重新上电。
 using Field = net_store::Field;
+
+// kNet 独占，AT 空闲后才能修改路径。
+constinit std::array<char, 32U> s_mqtt_ca_path{};
 
 /** @brief 映射为 MQTT 定位字段。 @param data: 定位发布槽。 @retval 固定协议值。 @note kNet 读快照。 */
 std::string_view mqttFix(const data::DataCenter &data) noexcept
@@ -475,9 +480,7 @@ fw::Result NetModule::init() noexcept
     rt_->enabled = context_->bootConfig.netEnable;
     static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
     static_cast<void>(context_->data.mqttConfig.read(rt_->mqttRev));
-#if defined(ESP_PLATFORM)
-    rt_->mqtt.bindCa("UFS:n3a_" RTK_MQTT_CA_ID ".pem", kMqttCaStart);
-#endif
+    refreshMqttCa();
     const fw::Result uartResult = initUart();
     if (!fw::isOk(uartResult)) {
         return uartResult;
@@ -575,6 +578,9 @@ fw::Result NetModule::initFailed(fw::Result cause) noexcept
 fw::Status NetModule::stopBoot() noexcept
 {
     static_cast<void>(cutPower());
+    if (initialized_) {
+        rt_->engine.powerDown(rtos::nowMs());
+    }
     if (rt_ != nullptr && rt_->uartInstalled) {
         static_cast<void>(uart_driver_delete(static_cast<uart_port_t>(uartPort_)));
         rt_->uartInstalled = false;
@@ -1100,11 +1106,44 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     sendNtrip(nowMs, cfg);
 }
 
+/** @brief 按存储版本和时钟变化刷新 CA 元数据。 @note 启动或 kNet，AT 空闲后改绑。 */
+void NetModule::refreshMqttCa() noexcept
+{
+    auto &rt = *rt_;
+    const auto meta = ca::mqttCa();
+    const bool usable = ca::usable(meta.state);
+    if (rt.engine.busy() ||
+        (rt.mqttCaBound && rt.mqttCaRev == meta.revision && rt.mqttCaUsable == usable)) {
+        return;
+    }
+    rt.mqttCaRev = meta.revision;
+    rt.mqttCaUsable = usable;
+    rt.mqttCaBound = true;
+    rt.mqtt.bindCa(nullptr, std::span<const uint8_t>{});
+    if (usable) {
+        constexpr int kHashPrefixChars = 16;
+        const auto hex = ca::hexOf(meta.hash);
+        std::snprintf(s_mqtt_ca_path.data(), s_mqtt_ca_path.size(), "UFS:n3a_%.*s.pem",
+                      kHashPrefixChars, hex.data());
+        rt.mqtt.bindCa(s_mqtt_ca_path.data(), {.acquire = &ca::acquireMqttPem,
+                                               .release = &ca::releaseMqttPem,
+                                               .revision = meta.revision,
+                                               .size = meta.size});
+    }
+#if defined(RTK_MQTT_CA_EMBEDDED) && RTK_MQTT_CA_EMBEDDED
+    if (meta.state == ca::State::kNone) {
+        rt.mqtt.bindCa("UFS:n3a_" RTK_MQTT_CA_ID ".pem", kMqttCaStart);
+    }
+#endif
+    rt.mqtt.reconnect();
+}
+
 /** @brief 读取配置与快照并推进 MQTT，安排在已有 LTE/NTRIP 命令之后。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void NetModule::pollMqtt(uint32_t nowMs) noexcept
 {
     auto &rt = *rt_;
     const auto &data = context_->data;
+    refreshMqttCa();
     uint32_t revision = 0U;
     const auto cfg = data.mqttConfig.read(revision);
     if (revision != rt.mqttRev) {

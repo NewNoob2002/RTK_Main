@@ -230,6 +230,13 @@ struct RouterFixture {
         checkReply(reply.bytes(), msg, resType, out);
     }
 
+    void expectDenied(uint8_t sender, uint16_t msg, uint8_t req, std::span<const uint8_t> in = {})
+    {
+        const proto::FrameView frame{.msgId = msg, .sender = sender, .type = req, .payload = in};
+        TEST_ASSERT_TRUE(router.handle(core::Role::kPhone, frame, 0U, reply) ==
+                         core::DispatchResult::kDenied);
+    }
+
     void expectNoReply(uint8_t sender, uint16_t msg, uint8_t req, std::span<const uint8_t> in = {})
     {
         const proto::FrameView frame{.msgId = msg, .sender = sender, .type = req, .payload = in};
@@ -288,10 +295,12 @@ void testSharedMessagesBothApps()
         f.expectReply(sender, kHandNet, kSet, {}, kSetRes, kZero2);
         f.expectReply(sender, kBaseInfo, kSet, {}, kSetRes, kOk);
 
-        // 0x30/0x34/0x36 仍不回复
-        for (const uint16_t msg : std::array<uint16_t, 3U>{0x30U, 0x34U, 0x36U}) {
+        // 0x30/0x36 仍不回复；0x34 已由 CA1 登记为 Nav 证书命令，未接入 ca 回调（本夹具）或
+        // 非 Nav 发送方时由 handler 拒绝（kDenied），不再是“未登记”的 kNoReply。
+        for (const uint16_t msg : std::array<uint16_t, 2U>{0x30U, 0x36U}) {
             f.expectNoReply(sender, msg, kQuery);
         }
+        f.expectDenied(sender, 0x34U, kQuery);
     }
 
     // 0x24 非法天线高（越界/负值/Inf/NaN/短包）

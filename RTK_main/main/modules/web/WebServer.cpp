@@ -33,6 +33,7 @@
 #include "def/SystemDef.hpp"
 #include "fw/Log.hpp"
 #include "fw/Trace.hpp"
+#include "modules/web/WebCa.hpp"
 #include "rtos/EspStatus.hpp"
 
 #if !defined(CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT) ||                                         \
@@ -57,10 +58,12 @@ constexpr uint32_t kMinIdleExitS = 60U;
 constexpr uint32_t kMaxIdleExitS = 3600U;
 constexpr uint8_t kMaxStations = 2U;
 constexpr uint16_t kMaxHttpSockets = 3U;
+// 默认 4096 B 栈在 CA 证书 X.509 解析后最坏仅余 264 B（HIL B16）；仅 Wi-Fi 模式生效，蓝牙 +0 B。
+constexpr size_t kHttpdStackBytes = 5120U;
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-constexpr uint16_t kBaseUriHandlers = 6U; // /, /favicon.ico, /ws, /ota/info, /ota, /ota/rollback
+constexpr uint16_t kBaseUriHandlers = 9U; // 基础 3 条，加 CA 3 条及 OTA 3 条。
 #else
-constexpr uint16_t kBaseUriHandlers = 3U; // /, /favicon.ico, /ws
+constexpr uint16_t kBaseUriHandlers = 6U; // 基础 3 条，加 CA 3 条。
 #endif
 constexpr uint16_t kUriHandlerMargin = 2U;
 constexpr uint32_t kMsPerSecond = 1000U;
@@ -746,6 +749,7 @@ fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
 fw::Result WebModule::startHttpd() noexcept
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = kHttpdStackBytes;
     cfg.core_id = 0; // ADR-0017 §2.3：固定 core 0，与 core 1 的 kLink 隔离。
     cfg.max_open_sockets = kMaxHttpSockets;
     cfg.max_uri_handlers = kMaxUriHandlers;
@@ -789,6 +793,14 @@ fw::Result WebModule::startHttpd() noexcept
             return failInit("URI register", err);
         }
     }
+    err = registerHttpAddons();
+    return err == ESP_OK ? fw::Result::kOk : failInit("URI register", err);
+}
+
+esp_err_t WebModule::registerHttpAddons() noexcept
+{
+    auto err = registerCaHandlers(rt_->httpd,
+                                  std::span{rt_->httpdTxFrame->data}.first<kCaHttpScratchBytes>());
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (err == ESP_OK) {
         err = registerOtaHandlers();
@@ -800,10 +812,7 @@ fw::Result WebModule::startHttpd() noexcept
                                             &WebModule::handleNotFound);
     }
 #endif
-    if (err != ESP_OK) {
-        return failInit("URI register", err);
-    }
-    return fw::Result::kOk;
+    return err;
 }
 
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
