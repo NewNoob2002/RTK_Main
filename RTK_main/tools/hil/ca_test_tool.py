@@ -76,6 +76,9 @@ class Http:
                 return error.code, json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 return error.code, {"raw": raw.decode("utf-8", "replace")}
+        except (urllib.error.URLError, OSError) as error:
+            # 传输异常转为可判定结果，避免单条用例中断后续断言。
+            return 0, {"transport_error": repr(error)}
 
 
 def verify(base: str, directory: pathlib.Path) -> int:
