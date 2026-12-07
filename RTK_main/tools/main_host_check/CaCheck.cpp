@@ -1,0 +1,149 @@
+// 主机 OpenSSL 证书校验和真实 NvsStore freset 回归，不访问硬件。
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <string>
+
+#include "CaFixtures.hpp"
+#include "NvsStore.h"
+#include "modules/ca/CaStore.hpp"
+#include "nvs.h"
+#include "proto/Bytes.hpp"
+#include "proto/Frame.hpp"
+
+namespace rtos {
+/** @brief 提供写门禁的固定单调时间。 @retval 测试时间。 */
+uint32_t nowMs() noexcept
+{
+    return 100U;
+}
+} // namespace rtos
+
+namespace {
+using namespace app::ca;
+using ca_fixture::bytes;
+constexpr uint32_t kTick = 100U;
+
+/** @brief 模拟 HTTP 原始 PEM 导入。 @param target: 目标。 @param pem: 完整 PEM。
+ * @param now: UTC 秒。 @param[out] out: 提交摘要。 @param badCrc: 注入错误 CRC。
+ * @param hash: 可选期望摘要。 @retval 导入结果。 */
+Result put(Target target, std::string_view pem, Epoch now, Info &out, bool badCrc = false,
+           const Hash *hash = nullptr)
+{
+    constexpr auto kOwner = Owner::kHttp;
+    const auto result = begin(kOwner, target, pem.size(), kTick);
+    if (result != Result::kOk) {
+        return result;
+    }
+    assert(append(kOwner, 0, bytes(pem), kTick) == Result::kOk);
+    assert(seal(kOwner, kTick) == Result::kOk);
+    const auto crc = proto::crc32(bytes(pem)) ^ unsigned { badCrc };
+    return finish(now, crc, hash, out);
+}
+
+/** @brief 检查校验顺序、拒绝路径和 CA 链全员日期。 */
+void testVerify()
+{
+    const Epoch now = ca_fixture::kNow;
+    Info meta{};
+    const Hash zero{};
+    assert(put(Target::kInvalid, {}, now, meta) == Result::kTarget);
+    assert(put(Target::kNtrip, {}, now, meta) == Result::kSize);
+    const std::string oversized(kMaxPem + 1U, 'x');
+    assert(put(Target::kNtrip, oversized, now, meta) == Result::kSize);
+    assert(put(Target::kNtrip, "garbage", now, meta, true) == Result::kDigest);
+    assert(put(Target::kNtrip, ca_fixture::kValid, now, meta, false, &zero) == Result::kDigest);
+    assert(put(Target::kNtrip, "garbage", now, meta) == Result::kNotPem);
+    assert(put(Target::kNtrip, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+               now, meta) == Result::kNotPem);
+    assert(put(Target::kNtrip, ca_fixture::kLeaf, now, meta) == Result::kNotCa);
+    assert(put(Target::kNtrip, ca_fixture::kExpired, now, meta) == Result::kExpired);
+    const auto chain = std::string{ca_fixture::kValid};
+    assert(put(Target::kNtrip, chain + ca_fixture::kLeaf.data(), now, meta) == Result::kNotCa);
+    assert(put(Target::kNtrip, chain + ca_fixture::kExpired.data(), now, meta) == Result::kExpired);
+    assert(put(Target::kNtrip, chain + chain + chain + chain + chain, now, meta) ==
+           Result::kNotPem);
+    assert(put(Target::kNtrip, chain + ca_fixture::kExpired.data(), {}, meta) == Result::kOk);
+    assert(meta.state == State::kTimeUnknown && std::string_view{meta.cn.data()} == "CA1 valid");
+    assert(info(Target::kNtrip, now, meta) == Result::kOk && meta.state == State::kExpired);
+    assert(put(Target::kNtrip, chain + chain, now, meta) == Result::kOk);
+    assert(meta.state == State::kValid && meta.size == chain.size() * 2U);
+    assert(put(Target::kNtrip, chain + "trailing", now, meta) == Result::kNotPem);
+    assert(put(Target::kNtrip, std::string_view{chain}.substr(0, chain.size() - 1U), now, meta) ==
+           Result::kOk);
+}
+
+/** @brief 验证单一上传所有权、NVS 固定格式与恢复出厂时保留三份证书。 */
+void testStorage()
+{
+    const Epoch now = ca_fixture::kNow;
+    Info meta{};
+    assert(begin(Owner::kPhone, Target::kMqtt, 1U, kTick) == Result::kOk);
+    assert(put(Target::kMqtt, ca_fixture::kValid, now, meta) == Result::kBusy);
+    assert(erase(Target::kNtrip) == Result::kBusy);
+    cancel(Owner::kPhone);
+    assert(put(Target::kMqtt, ca_fixture::kValid, now, meta) == Result::kOk);
+    const auto mqtt = meta;
+    assert(std::string_view{hexOf(mqtt.hash).data()} == ca_fixture::kValidSha);
+    std::span<const uint8_t> borrowed;
+    const auto revision = mqttCa().revision;
+    setTime(now);
+    assert(begin(Owner::kPhone, Target::kMqtt, 1U, kTick) == Result::kOk);
+    assert(acquireMqttPem(revision, borrowed) == Result::kBusy);
+    // 较早的 HTTP 时间快照不能取消刚创建的蓝牙上传。
+    expire(kTick - 1U);
+    assert(acquireMqttPem(revision, borrowed) == Result::kBusy);
+    expire(kTick + 30000U);
+    assert(acquireMqttPem(revision, borrowed) == Result::kOk);
+    assert(std::ranges::equal(borrowed, bytes(ca_fixture::kValid)));
+    assert(begin(Owner::kPhone, Target::kHttp, 1U, kTick) == Result::kBusy);
+    assert(put(Target::kMqtt, ca_fixture::kValid, now, meta) == Result::kBusy);
+    assert(erase(Target::kMqtt) == Result::kBusy);
+    releaseMqttPem();
+    assert(acquireMqttPem(revision + 1U, borrowed) == Result::kStorage);
+    assert(acquireMqttPem(revision, borrowed) == Result::kOk);
+    releaseMqttPem();
+    assert(put(Target::kNtrip, ca_fixture::kExpired, {}, meta) == Result::kOk);
+    assert(meta.state == State::kTimeUnknown && meta.hash != mqtt.hash);
+    const auto ntrip = meta;
+    const auto httpPem = std::string{ca_fixture::kValid} + "\n";
+    assert(put(Target::kHttp, httpPem, now, meta) == Result::kOk);
+    const auto http = meta;
+    assert(http.hash != mqtt.hash && http.hash != ntrip.hash);
+
+    nvs_handle_t handle{};
+    assert(nvs_store_open_cfg("ca", NVS_READONLY, &handle) == ESP_OK);
+    std::array<uint8_t, kBlobSize> raw{};
+    size_t size = raw.size();
+    assert(nvs_get_blob(handle, "mqtt", raw.data(), &size) == ESP_OK);
+    nvs_close(handle);
+    proto::ByteReader in{std::span{raw}.first(size)};
+    assert(in.u8() == 1U && in.u8() == 0U && in.u16() == mqtt.size);
+    assert(std::ranges::equal(in.take(mqtt.hash.size()), mqtt.hash));
+    assert(in.u32() == mqtt.notAfter);
+    assert(std::ranges::equal(in.take(in.remaining()), bytes(ca_fixture::kValid)));
+
+    assert(nvs_store_erase_user() == ESP_OK);
+    load();
+    assert(info(Target::kMqtt, now, meta) == Result::kOk && meta.state == State::kValid &&
+           meta.hash == mqtt.hash);
+    assert(info(Target::kNtrip, now, meta) == Result::kOk && meta.state == State::kExpired &&
+           meta.hash == ntrip.hash);
+    assert(info(Target::kHttp, now, meta) == Result::kOk && meta.state == State::kValid &&
+           meta.hash == http.hash);
+    assert(erase(Target::kMqtt) == Result::kOk);
+    assert(erase(Target::kMqtt) == Result::kNotFound);
+    assert(info(Target::kMqtt, now, meta) == Result::kOk && meta.state == State::kNone);
+    assert(info(Target::kHttp, now, meta) == Result::kOk && meta.hash == http.hash);
+}
+} // namespace
+
+/** @brief 运行 CA 主机回归。 @retval 0 全部通过。 */
+int main()
+{
+    assert(nvs_store_init() == ESP_OK);
+    load();
+    testVerify();
+    testStorage();
+    return 0;
+}

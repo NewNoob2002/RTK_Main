@@ -4,6 +4,7 @@
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
 #include "AppContext.hpp"
 #include "app/PowerRequests.hpp"
+#include "modules/ca/CaStore.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -295,6 +296,10 @@ void BtLinkModule::handleClose(core::SessionHandle handle) noexcept
     if (wasPaused || (unconsumed > 0U)) {
         core::traceLink(core::LinkTrace::kCloseCancel, handle, static_cast<uint32_t>(unconsumed),
                         wasPaused ? 1U : 0U);
+    }
+    // CA 上传属于 PHONE 链路，与 GNSS 流是否启用无关。
+    if (link_manager_.role(handle) == core::Role::kPhone) {
+        ca::cancel(ca::Owner::kPhone);
     }
     linkService().onClose(handle);
     sessionForget(handle);

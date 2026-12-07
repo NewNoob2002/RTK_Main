@@ -33,6 +33,7 @@
 #include "def/SystemDef.hpp"
 #include "fw/Log.hpp"
 #include "fw/Trace.hpp"
+#include "modules/web/WebCa.hpp"
 #include "rtos/EspStatus.hpp"
 
 #if !defined(CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT) ||                                         \
@@ -58,9 +59,9 @@ constexpr uint32_t kMaxIdleExitS = 3600U;
 constexpr uint8_t kMaxStations = 2U;
 constexpr uint16_t kMaxHttpSockets = 3U;
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-constexpr uint16_t kBaseUriHandlers = 6U; // /, /favicon.ico, /ws, /ota/info, /ota, /ota/rollback
+constexpr uint16_t kBaseUriHandlers = 9U; // 基础 3 条，加 CA 3 条及 OTA 3 条。
 #else
-constexpr uint16_t kBaseUriHandlers = 3U; // /, /favicon.ico, /ws
+constexpr uint16_t kBaseUriHandlers = 6U; // 基础 3 条，加 CA 3 条。
 #endif
 constexpr uint16_t kUriHandlerMargin = 2U;
 constexpr uint32_t kMsPerSecond = 1000U;
@@ -789,6 +790,13 @@ fw::Result WebModule::startHttpd() noexcept
             return failInit("URI register", err);
         }
     }
+    err = registerHttpAddons();
+    return err == ESP_OK ? fw::Result::kOk : failInit("URI register", err);
+}
+
+esp_err_t WebModule::registerHttpAddons() noexcept
+{
+    auto err = registerCaHandlers(rt_->httpd);
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (err == ESP_OK) {
         err = registerOtaHandlers();
@@ -800,10 +808,7 @@ fw::Result WebModule::startHttpd() noexcept
                                             &WebModule::handleNotFound);
     }
 #endif
-    if (err != ESP_OK) {
-        return failInit("URI register", err);
-    }
-    return fw::Result::kOk;
+    return err;
 }
 
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL

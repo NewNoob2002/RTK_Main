@@ -45,6 +45,7 @@ constexpr uint16_t kHandNetId = 0x27U;
 constexpr uint16_t kWifiCtlId = 0x28U;
 constexpr uint16_t kBaseInfoId = 0x29U;
 constexpr uint16_t kJsonServerId = 0x32U;
+constexpr uint16_t kCaId = 0x34U;
 constexpr uint16_t kFenceListId = 0x60U;
 constexpr uint16_t kFenceDetailId = 0x61U;
 constexpr uint16_t kFenceEditId = 0x62U;
@@ -75,7 +76,7 @@ constexpr size_t kWifiOfsIp = 1U;
 constexpr uint8_t kWifiOpen = 1U;
 // SoftAP 固定地址，与 main/modules/web/WebServer.cpp:55 的 192.168.10.12/24 保持一致。
 constexpr std::array<uint8_t, 4U> kWifiApIp{192U, 168U, 10U, 12U};
-constexpr size_t kRouteCount = 19U;
+constexpr size_t kRouteCount = 20U;
 
 constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
 constexpr std::array<uint8_t, 2U> kNtripFail{1U, 0U};
@@ -943,6 +944,18 @@ DispatchResult handlePppOrThingsboard(void *self, const proto::FrameView &frame,
     return handleSurveyPpp(service, frame, reply);
 }
 
+/** @brief 分派 Nav 证书命令。 @param self: PhoneCompatService 实例。 @param frame: 请求帧。
+ * @param nowMs: 单调时钟。 @param[out] reply: 应答或延迟应答钩子。 @retval 路由结果。 */
+DispatchResult handleCa(void *self, const proto::FrameView &frame, uint32_t nowMs,
+                        Reply &reply) noexcept
+{
+    const auto &ops = serviceOf(self).ops;
+    if (appKindFromSender(frame.sender) != AppKind::kNav || ops.ca == nullptr) {
+        return DispatchResult::kDenied;
+    }
+    return ops.ca(ops.ctx, frame, nowMs, reply);
+}
+
 /** @brief 同步组装 0x60/61/62 Nav 应答，长帧复用 0x0A 工作区。
  * @param frame: 请求。 @param reply: 普通应答。 @retval 路由结果。 @note 仅 kLink。 */
 DispatchResult replyFence(const proto::FrameView &frame, Reply &reply) noexcept
@@ -1118,6 +1131,7 @@ RouteTable PhoneCompatService::table() noexcept
         {kBaseInfoId, kRolePhone, &handleBaseInfo},
         {kJsonServerId, kRolePhone, &handleJsonServer},
         {kPhonePppId, kRolePhone, &handlePppOrThingsboard},
+        {kCaId, kRolePhone, &handleCa},
         {kFenceListId, kRolePhone, &handleFenceList},
         {kFenceDetailId, kRolePhone, &handleFenceUnsupported},
         {kFenceEditId, kRolePhone, &handleFenceUnsupported},

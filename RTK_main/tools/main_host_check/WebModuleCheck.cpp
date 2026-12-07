@@ -29,6 +29,7 @@
 #include "sdkconfig.h"
 
 #include "AppContext.hpp"
+#include "CaFixtures.hpp"
 #include "NvsStore.h"
 #include "app/SettingsBackend.hpp"
 #include "app/PowerRequests.hpp"
@@ -37,6 +38,7 @@
 #include "board/Charger.hpp"
 #include "driver/gpio.h"
 #include "def/StorageDef.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "modules/web/WebDiagnostics.hpp"
 #include "modules/web/WebModule.hpp"
 #include "modules/fence/FenceWire.hpp"
@@ -148,6 +150,8 @@ app::AppContext s_ctx{};
 rtos::Executor s_ioExec{};
 app::WebModule::Runtime s_webRuntime{};
 std::array<app::web_cfg::WebFrame, app::WebModule::kTotalFrames> s_webFrames{};
+std::string_view s_ca_body{};
+const char *s_ca_sha = nullptr;
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 struct MockOtaState {
@@ -694,10 +698,17 @@ int httpd_req_to_sockfd(httpd_req_t *r)
     return r->sockfd;
 }
 
-#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-/** @brief 模拟本次 HTTP 接收并触发注入事件。 @param buf: 输出数据。 @param len: 最大字节数。 @retval 字节数或 HTTPD_SOCK_ERR_TIMEOUT。 */
-int httpd_req_recv(httpd_req_t *, char *buf, size_t len)
+/** @brief 模拟 HTTP 正文分片。 @param r: 请求。 @param buf: 输出。 @param len: 上限。
+ * @retval 接收字节数或错误。 */
+int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 {
+    if (std::string_view{r->uri}.starts_with("/ca?")) {
+        const auto part = s_ca_body.substr(0, std::min(len, size_t{97}));
+        std::ranges::copy(part, buf);
+        s_ca_body.remove_prefix(part.size());
+        return static_cast<int>(part.size());
+    }
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     ++s_ota.received;
     if (s_ota.body.empty() && s_ota.onReceive != nullptr) {
         const auto event = std::exchange(s_ota.onReceive, nullptr);
@@ -712,8 +723,12 @@ int httpd_req_recv(httpd_req_t *, char *buf, size_t len)
     }
     s_ota.body = s_ota.body.subspan(part.size());
     return static_cast<int>(part.size());
+#else
+    return HTTPD_SOCK_ERR_TIMEOUT;
+#endif
 }
 
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 /** @brief 提供测试运行镜像描述符。 @retval 静态描述符。 */
 const esp_app_desc_t *esp_app_get_description()
 {
@@ -820,6 +835,9 @@ esp_err_t esp_image_get_metadata(const esp_partition_pos_t *pos, esp_image_metad
     }
     if (field == "Content-Length") {
         return r.content_length;
+    }
+    if (field == "X-Ca-Sha256") {
+        return s_ca_sha;
     }
     return field == "Content-Type" ? r.content_type : nullptr;
 }
@@ -2217,9 +2235,9 @@ void testCaptivePortal()
     assert(std::string_view{static_cast<const char *>(s_httpd.captivePortalUriPtr)} ==
            "http://192.168.10.12/");
 
-    // 2. 3 基础 + 3 OTA + 7 探测，另留 2 个余量。
-    assert(s_httpd.uris.size() == 13U);
-    assert(s_httpd.config.max_uri_handlers == 15U);
+    // 2. 3 基础 + 3 CA + 3 OTA + 7 探测，另留 2 个余量。
+    assert(s_httpd.uris.size() == 16U);
+    assert(s_httpd.config.max_uri_handlers == 18U);
     assert(s_httpd.err404Handler != nullptr);
 
     // 3. 全部 7 个系统探测路径均回 302 Found + Location + Cache-Control: no-store + 空体。
@@ -2384,8 +2402,8 @@ void testCaptivePortal()
     // Kconfig 关闭门户：不设 option 114、不开 DNS、不注册探测路径与 404 处理器（未知路径回默认 404）。
     assert(s_httpd.dhcpsOptionCalls == 0);
     assert((s_httpd.dnsSocketCalls == 0) && !s_httpd.dnsOpen);
-    assert(s_httpd.uris.size() == 3U);
-    assert(s_httpd.config.max_uri_handlers == 5U);
+    assert(s_httpd.uris.size() == 6U);
+    assert(s_httpd.config.max_uri_handlers == 8U);
     assert(findUri("/ota") == nullptr && findUri("/ota/info") == nullptr);
     assert(s_httpd.err404Handler == nullptr);
     assert(findUri("/generate_204") == nullptr);
@@ -2414,6 +2432,7 @@ void testCaptivePortal()
     assert(uri != nullptr && uri->method == HTTP_POST);
     httpd_req_t req{};
     req.handle = &s_httpd;
+    req.uri = uri->uri;
     req.user_ctx = uri->user_ctx;
     req.sockfd = 1001;
     req.method = HTTP_POST;
@@ -3456,6 +3475,89 @@ void testFenceDeferredCaps()
     s_ctx.web.unbindStorage();
 }
 
+/** @brief 经真实注册的 HTTP 路由验证 CA 状态码、元数据和失败后旧证书。 */
+void testCaHttpContract()
+{
+    namespace ca = app::ca;
+    resetHarness();
+    ca::setTime(ca_fixture::kNow);
+    const auto call = [&](const char *url, httpd_method_t method, std::string_view body = {},
+                          const char *sha = nullptr) {
+        const auto *route =
+            findUri(std::string_view{url}.substr(0, std::string_view{url}.find('?')));
+        assert(route != nullptr && route->method == method);
+        s_ca_body = body;
+        s_ca_sha = sha;
+        httpd_req_t req{};
+        req.method = method;
+        req.uri = url;
+        req.handle = &s_httpd;
+        req.user_ctx = route->user_ctx;
+        req.content_len = body.size();
+        static_cast<void>(route->handler(&req));
+        assert(s_httpd.lastRespType == "application/json");
+        s_ca_body = {};
+        s_ca_sha = nullptr;
+    };
+    const auto error = [](std::string_view status, std::string_view name, int code) {
+        assert(s_httpd.lastRespStatus == status);
+        assert(s_httpd.lastRespBody == "{\"ok\":false,\"err\":\"" + std::string{name} +
+                                           "\",\"code\":" + std::to_string(code) + "}");
+    };
+    constexpr auto kInfo = "/ca/info?target=mqtt";
+    constexpr auto kPost = "/ca?target=mqtt";
+    constexpr auto kDelete = "/ca/delete?target=mqtt";
+    constexpr auto kNone = R"({"ok":true,"target":"mqtt","state":"none"})";
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == kNone);
+    call(kDelete, HTTP_POST);
+    error("404 Not Found", "not_found", 10);
+    call("/ca/info?target=ftp", HTTP_GET);
+    error("400 Bad Request", "target", 9);
+    call("/ca?target=http&target=mqtt", HTTP_POST, ca_fixture::kValid);
+    error("400 Bad Request", "target", 9);
+    call(kPost, HTTP_POST);
+    error("413 Payload Too Large", "size", 2);
+    call(kPost, HTTP_POST, std::string(ca::kMaxPem + 1U, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
+    call(kPost, HTTP_POST, ca_fixture::kValid);
+    error("409 Conflict", "busy", 1);
+    ca::cancel(ca::Owner::kPhone);
+    call(kPost, HTTP_POST, "invalid PEM");
+    error("400 Bad Request", "not_pem", 5);
+    call(kPost, HTTP_POST, ca_fixture::kLeaf);
+    error("400 Bad Request", "not_ca", 6);
+    call(kPost, HTTP_POST, ca_fixture::kExpired);
+    error("400 Bad Request", "expired", 7);
+    call(kPost, HTTP_POST, ca_fixture::kValid, "wrong size");
+    error("400 Bad Request", "digest", 4);
+    const std::string wrongHash(64U, '0');
+    call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
+    error("400 Bad Request", "digest", 4);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    call(kPost, HTTP_POST, ca_fixture::kValid);
+    error("500 Internal Server Error", "storage", 8);
+    nvs_shim_set_write_fail(ESP_OK);
+    call(kPost, HTTP_POST, ca_fixture::kValid, ca_fixture::kValidSha);
+    const auto expected =
+        std::string{R"({"ok":true,"target":"mqtt","state":"valid","size":554,"sha256":")"} +
+        ca_fixture::kValidSha + R"(","not_after":"2027-12-07","cn":"CA1 valid"})";
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
+    error("400 Bad Request", "digest", 4);
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == expected);
+    call(kDelete, HTTP_POST);
+    assert(s_httpd.lastRespStatus == "200 OK" &&
+           s_httpd.lastRespBody == R"({"ok":true,"target":"mqtt"})");
+    call(kInfo, HTTP_GET);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody == kNone);
+    ca::setTime({});
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+}
+
 } // namespace
 
 /**
@@ -3482,6 +3584,7 @@ int main()
     testFenceWeb();
     testFenceDeferredCaps();
     testCaptivePortal();
+    testCaHttpContract();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     testOtaHttpContract();
     testOtaQuiesceAndWebBusy();

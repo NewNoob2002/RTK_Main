@@ -21,6 +21,7 @@
 #include "cli/Console.hpp"
 #include "cli/Out.hpp"
 #include "def/NetStatusText.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "support/ConsoleSupport.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -384,6 +385,15 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
     cli::printKv("user", "%s%s", mqtt::identityOrSn(cfg.user, sn.data()),
                  cfg.user.front() == '\0' ? " (sn)" : "");
     cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
+    if (cfg.tls) {
+        const auto caState = ca::mqttState();
+#if defined(RTK_MQTT_CA_EMBEDDED) && RTK_MQTT_CA_EMBEDDED
+        const char *emptyCa = "embedded";
+#else
+        const char *emptyCa = "no CA imported";
+#endif
+        cli::printKv("ca", "%s", caState == ca::State::kNone ? emptyCa : ca::nameOf(caState));
+    }
     cli::printKv("interval_s", "%u", static_cast<unsigned>(cfg.interval));
     cli::printKv("connects", "%" PRIu32, state.connects);
     cli::printKv("pub_ok", "%" PRIu32, state.pubOk);

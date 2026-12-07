@@ -152,6 +152,7 @@ struct PhoneCompatOps {
     bool (*setThingsboard)(void *, std::span<const uint8_t>) noexcept = nullptr;
     std::optional<bool> (*thingsboardResult)(const void *) noexcept = nullptr;
     void (*cancelThingsboard)(void *) noexcept = nullptr;
+    DispatchResult (*ca)(void *, const proto::FrameView &, uint32_t, Reply &) noexcept = nullptr;
     bool (*scheduleReset)(void *, bool, bool, uint32_t) noexcept = nullptr;
     bool (*wifiConfigSupported)(const void *) noexcept = nullptr;
     bool (*scheduleWifiConfig)(void *, uint32_t) noexcept = nullptr;

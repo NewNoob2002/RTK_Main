@@ -60,6 +60,7 @@ using namespace std::string_view_literals;
         repl ? "mqtt"sv : kDisabled,
         repl ? "ind"sv : kDisabled,
         repl ? "fence"sv : kDisabled,
+        repl ? "ca"sv : kDisabled,
     };
 }
 
@@ -94,6 +95,7 @@ using namespace std::string_view_literals;
         repl ? "ntrip"sv : kDisabled,
         repl ? "ind"sv : kDisabled,
         repl ? "fence"sv : kDisabled,
+        repl ? "ca"sv : kDisabled,
     };
 }
 

@@ -374,12 +374,18 @@ private:
     [[nodiscard]] fw::Result startSoftApWifi(std::string_view ssid) noexcept;
 
     /**
-     * @brief 启动 esp_http_server（core 0，max_open_sockets=3）并注册 /、/favicon.ico、/ws 及门户路由
+     * @brief 启动 esp_http_server（core 0，max_open_sockets=3）并注册 HTTP 路由
      * @retval fw::Result::kOk httpd 已启动
      * @retval 其他 IDF 错误映射结果
      * @note 仅启动任务调用，可阻塞，非 ISR。
      */
     [[nodiscard]] fw::Result startHttpd() noexcept;
+
+    /** @brief 注册 CA 及启用的 OTA、门户路由。
+     * @retval ESP_OK 全部注册成功。
+     * @retval 其他 首个 IDF 注册错误。
+     * @note 仅启动任务调用，非 ISR。 */
+    [[nodiscard]] esp_err_t registerHttpAddons() noexcept;
 
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     /**

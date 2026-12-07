@@ -33,6 +33,7 @@
 #include "board/BoardProfile.hpp"
 #include "board/BoardStartup.hpp"
 #include "core/Types.hpp"
+#include "modules/ca/CaStore.hpp"
 #include "modules/ota/OtaRuntime.hpp"
 #include "modules/storage/LegacyMigration.hpp"
 #include "support/ConsoleSupport.hpp"
@@ -342,6 +343,7 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 app::BootResult stepStorage(app::BootCtx &ctx) noexcept
 {
     if (fw::isOk(app::appContext().storage.init())) {
+        app::ca::load();
         return app::BootResult::kOk;
     }
     ctx.reason = app::boot_reason::kStorageInit;

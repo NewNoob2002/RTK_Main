@@ -11,6 +11,7 @@
 #include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
 #include "app/PowerRequests.hpp"
+#include "modules/ca/CaPhone.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -64,14 +65,6 @@ constexpr size_t kThingsboardHostOffset = 50U;
 constexpr size_t kThingsboardHostBytes = 32U;
 constexpr size_t kThingsboardPortOffset = 82U;
 constexpr size_t kThingsboardCaFlagsOffset = core::kPhoneThingsboardBytes + 1U;
-constexpr uint8_t kCaNotImported = 0U;
-constexpr uint8_t kCaValid = 1U;
-
-/** @brief 读取运行期 CA 状态。 @param context: 应用上下文。 @retval CA 状态。 @note 仅 kLink。 */
-uint8_t thingsboardCaState(const AppContext & /*context*/) noexcept
-{
-    return kCaNotImported;
-}
 
 /**
  * @brief 从板级配置、GNSS 探测快照与系统身份填充手机设备信息
@@ -525,8 +518,9 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
                     kThingsboardHostBytes);
     writer.u32(cfg.port);
     writer.u8(core::kPhoneThingsboardExtVersion);
-    writer.u8(cfg.caCustom ? core::kPhoneThingsboardCaCustom : 0U);
-    writer.u8(thingsboardCaState(context));
+    const auto caState = ca::mqttState();
+    writer.u8(ca::usable(caState) ? core::kPhoneThingsboardCaCustom : 0U);
+    writer.u8(static_cast<uint8_t>(caState));
     return out;
 }
 
@@ -538,8 +532,7 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
     const uint8_t flags = extended ? raw[kThingsboardCaFlagsOffset] : 0U;
     const bool caCustom = (flags & core::kPhoneThingsboardCaCustom) != 0U;
     if (raw.front() > 1U || flags > core::kPhoneThingsboardCaCustom ||
-        (caCustom && thingsboardCaState(context) != kCaValid) ||
-        self.thingsboard_ticket_.seq != 0U) {
+        (caCustom && !ca::usable(ca::mqttState())) || self.thingsboard_ticket_.seq != 0U) {
         return false;
     }
 
@@ -877,6 +870,7 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .setThingsboard = &BtLinkModule::onSetThingsboard,
         .thingsboardResult = &BtLinkModule::onThingsboardResult,
         .cancelThingsboard = &BtLinkModule::onCancelThingsboard,
+        .ca = &ca::phone,
         .scheduleReset = &BtLinkModule::onScheduleReset,
         .wifiConfigSupported = &BtLinkModule::onWifiConfigSupported,
         .scheduleWifiConfig = &BtLinkModule::onScheduleWifiConfig,
@@ -1355,6 +1349,7 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
     }
     collectWhitelistDirty();
     const uint32_t now = rtos::nowMs();
+    ca::expire(now);
     applyPowerScanMode(now);
 #if RTK_GNSS_ENABLED
     syncGnssInfo(now);
