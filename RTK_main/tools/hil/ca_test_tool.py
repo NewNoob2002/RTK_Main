@@ -14,6 +14,8 @@ import urllib.request
 TARGETS = ("mqtt", "ntrip", "http")
 VALID = "ca-valid.pem"
 EXPIRED = "ca-expired.pem"
+# 设备时间未同步时有效 CA 的状态为 time_unknown，同样表示已导入。
+LIVE_STATES = ("valid", "time_unknown")
 LEAF = "leaf.pem"
 BIG = "big.pem"
 GARBAGE = "garbage.pem"
@@ -111,7 +113,7 @@ def verify(base: str, directory: pathlib.Path) -> int:
     status, reply = upload("mqtt", valid, digest)
     check("valid mqtt upload", status == 200 and reply.get("ok") is True, (status, reply))
     status, info = client.call("GET", "/ca/info?target=mqtt")
-    check("valid mqtt info", status == 200 and info.get("state") == "valid", (status, info))
+    check("valid mqtt info", status == 200 and info.get("state") in LIVE_STATES, (status, info))
     check("info size", info.get("size") == len(valid), info.get("size"))
     check("info sha256", info.get("sha256") == digest, info.get("sha256"))
     check("info cn", info.get("cn") == "P2 Test CA", info.get("cn"))
@@ -121,7 +123,7 @@ def verify(base: str, directory: pathlib.Path) -> int:
     status, reply = upload("ntrip", valid)
     check("valid ntrip upload without digest", status == 200 and reply.get("ok") is True, (status, reply))
     status, info = client.call("GET", "/ca/info?target=ntrip")
-    check("ntrip independent", status == 200 and info.get("state") == "valid", (status, info))
+    check("ntrip independent", status == 200 and info.get("state") in LIVE_STATES, (status, info))
     status, reply = client.call("POST", "/ca/delete?target=ntrip")
     check("ntrip delete", status == 200 and reply.get("ok") is True, (status, reply))
     status, info = client.call("GET", "/ca/info?target=ntrip")
@@ -134,8 +136,14 @@ def verify(base: str, directory: pathlib.Path) -> int:
           and invalid.get("code") == 10, (status, invalid))
 
     status, reply = upload("http", expired)
-    check("expired rejected", status == 400 and reply.get("err") == "expired"
-          and reply.get("code") == 7, (status, reply))
+    if status == 200 and reply.get("state") == "time_unknown":
+        # 设备时间未同步时固件按设计接收过期 CA（状态 time_unknown），此时无法判定过期拒绝。
+        print("SKIP expired rejected: device time unsynced (CA accepted as time_unknown); "
+              "sync time (NTP/GNSS) and rerun this case")
+        client.call("POST", "/ca/delete?target=http")
+    else:
+        check("expired rejected", status == 400 and reply.get("err") == "expired"
+              and reply.get("code") == 7, (status, reply))
     status, reply = upload("http", leaf)
     check("leaf rejected", status == 400 and reply.get("err") == "not_ca"
           and reply.get("code") == 6, (status, reply))
