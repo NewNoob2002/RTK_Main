@@ -205,6 +205,7 @@ size_t pemBlockSize(std::string_view text) noexcept
 Result parseChain(std::span<uint8_t> bytes, Certificate &cert) noexcept
 {
     // 字节视图用于寻找 PEM 标记，最后一字节只用于原地补 NUL。
+    bytes.back() = 0U;
     const void *input = bytes.data();
     const std::string_view text{static_cast<const char *>(input), bytes.size() - 1U};
     size_t pos = text.find_first_not_of(kWhitespace);

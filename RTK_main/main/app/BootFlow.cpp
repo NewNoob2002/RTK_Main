@@ -20,6 +20,9 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #if defined(CONFIG_SPIRAM)
 #include "esp_psram.h"
 #endif
@@ -335,6 +338,18 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 #endif
 }
 
+/** @brief 在临时任务栈校验启动证书。 @param arg: 完成信号量，由启动任务持有。 */
+void loadCaTask(void *arg) noexcept
+{
+    app::ca::load();
+#if defined(CONFIG_RTK_CONSOLE_PROFILE_DEV)
+    FW_LOGI(fw::TraceCat::kSys, "ca_load stack_hwm=%u B",
+            static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+#endif
+    (void)xSemaphoreGive(static_cast<SemaphoreHandle_t>(arg));
+    vTaskDelete(nullptr);
+}
+
 /**
  * @brief  启动步骤：加载 NVS/SN；必须先于 BT 初始化，执行器再次 init 时为幂等
  * @param  ctx: 启动上下文（写 reason）
@@ -343,7 +358,16 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 app::BootResult stepStorage(app::BootCtx &ctx) noexcept
 {
     if (fw::isOk(app::appContext().storage.init())) {
-        app::ca::load();
+        // 与蓝牙证书作业使用相同的栈预算，避免 mbedTLS 与启动框架共用 main 栈。
+        constexpr uint32_t kCaStackBytes = 4096U;
+        StaticSemaphore_t doneStorage{};
+        const auto done = xSemaphoreCreateBinaryStatic(&doneStorage);
+        if (xTaskCreate(&loadCaTask, "ca_load", kCaStackBytes, done, tskIDLE_PRIORITY + 1U,
+                        nullptr) == pdPASS) {
+            (void)xSemaphoreTake(done, portMAX_DELAY);
+        } else {
+            FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
+        }
         return app::BootResult::kOk;
     }
     ctx.reason = app::boot_reason::kStorageInit;

@@ -89,7 +89,7 @@ void testVerify()
            Result::kOk);
 }
 
-/** @brief 验证单一上传所有权、NVS 固定格式与恢复出厂时保留三份证书。 */
+/** @brief 验证上传所有权、固定记录格式和多个不同长度证书槽的启动加载。 */
 void testStorage()
 {
     const Epoch now = ca_fixture::kNow;
@@ -122,7 +122,10 @@ void testStorage()
     assert(put(Target::kNtrip, ca_fixture::kExpired, {}, meta) == Result::kOk);
     assert(meta.state == State::kTimeUnknown && meta.hash != mqtt.hash);
     const auto ntrip = meta;
-    const auto httpPem = std::string{ca_fixture::kValid} + "\n";
+    // FakeNvs 支持 2561 B 的记录；本槽大于四证书槽以覆盖不同的暂存区长度。
+    constexpr size_t kHttpFixtureBytes = 2500U;
+    const auto httpPem = std::string{ca_fixture::kValid} +
+                         std::string(kHttpFixtureBytes - ca_fixture::kValid.size(), '\n');
     assert(put(Target::kHttp, httpPem, now, meta) == Result::kOk);
     const auto http = meta;
     assert(http.hash != mqtt.hash && http.hash != ntrip.hash);
@@ -139,14 +142,38 @@ void testStorage()
     assert(in.u32() == mqtt.notAfter);
     assert(std::ranges::equal(in.take(in.remaining()), bytes(ca_fixture::kValid)));
 
+    // 模拟 HIL 的四证书链，最后一块没有换行，必须在记录边界补 NUL。
+    std::string chain;
+    for (size_t i = 0U; i < 4U; ++i) {
+        chain += ca_fixture::kValid;
+    }
+    chain.pop_back();
+    assert(put(Target::kMqtt, chain, now, meta) == Result::kOk);
+    const auto chainMeta = meta;
+    const auto beforeLoad = mqttCa().revision;
     assert(nvs_store_erase_user() == ESP_OK);
     load();
     assert(info(Target::kMqtt, now, meta) == Result::kOk && meta.state == State::kValid &&
-           meta.hash == mqtt.hash);
+           meta.hash == chainMeta.hash && meta.size == chain.size());
+    const auto loaded = mqttCa();
+    assert(loaded.revision == beforeLoad + 1U);
+    assert(acquireMqttPem(loaded.revision, borrowed) == Result::kOk);
+    assert(std::ranges::equal(borrowed, bytes(chain)));
+    releaseMqttPem();
     assert(info(Target::kNtrip, now, meta) == Result::kOk && meta.state == State::kExpired &&
            meta.hash == ntrip.hash);
     assert(info(Target::kHttp, now, meta) == Result::kOk && meta.state == State::kValid &&
            meta.hash == http.hash);
+    // 中间槽的损坏记录不能影响两侧正常槽，也不能保留旧摘要。
+    const std::array<uint8_t, kHeaderSize + 1U> truncated{1U, 0U, 2U};
+    assert(nvs_store_open_cfg("ca", NVS_READWRITE, &handle) == ESP_OK);
+    assert(nvs_set_blob(handle, "ntrip", truncated.data(), truncated.size()) == ESP_OK);
+    assert(nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+    load();
+    assert(info(Target::kNtrip, now, meta) == Result::kStorage && meta.state == State::kNone);
+    assert(info(Target::kMqtt, now, meta) == Result::kOk && meta.hash == chainMeta.hash);
+    assert(info(Target::kHttp, now, meta) == Result::kOk && meta.hash == http.hash);
     assert(erase(Target::kMqtt) == Result::kOk);
     assert(erase(Target::kMqtt) == Result::kNotFound);
     assert(info(Target::kMqtt, now, meta) == Result::kOk && meta.state == State::kNone);

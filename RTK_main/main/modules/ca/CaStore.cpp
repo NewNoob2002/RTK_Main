@@ -83,23 +83,23 @@ void release(const uint8_t *bytes) noexcept
     s_upload = {};
 }
 
-/** @brief 独占并分配事务缓冲。 @param upload: 上传元数据。 @retval 分配结果。 @note 非实时配置路径。 */
+/** @brief 独占并按 PEM 长度分配事务缓冲。 @param upload: 上传元数据及长度。 @retval 分配结果。 */
 Result allocate(Upload upload) noexcept
 {
     if (!claim(upload.owner)) {
         return Result::kBusy;
     }
     // 记录头和 PEM 复用缓冲，最后一字节供解析器补 NUL。占位期间只有分配方能发布缓冲。
-    upload.data = new (std::nothrow) uint8_t[kBlobSize + 1U];
+    upload.data = new (std::nothrow) uint8_t[kHeaderSize + upload.total + 1U];
     const rtos::CriticalSection lock{s_mux};
     s_upload = upload.data != nullptr ? upload : Upload{};
     return s_upload.data != nullptr ? Result::kOk : Result::kStorage;
 }
 
-/** @brief 取得独占记录缓冲。 @param bytes: 事务所拥有的分配。 @retval 记录和 NUL 哨兵。 */
-std::span<uint8_t, kBlobSize + 1U> buffer(uint8_t *bytes) noexcept
+/** @brief 取得独占记录缓冲。 @param upload: 已分配的事务。 @retval 记录和 NUL 哨兵。 */
+std::span<uint8_t> buffer(const Upload &upload) noexcept
 {
-    return std::span<uint8_t, kBlobSize + 1U>{bytes, kBlobSize + 1U};
+    return {upload.data, kHeaderSize + upload.total + 1U};
 }
 
 /** @brief 检查缓存中的 MQTT 证书。 @retval 当前状态。 @note 持 s_mux。 */
@@ -125,20 +125,17 @@ Result fromNvs(esp_err_t error) noexcept
     return error == ESP_ERR_NVS_NOT_FOUND ? Result::kNotFound : Result::kStorage;
 }
 
-/** @brief 读取并解码单条记录。 @param target: 已验证目标。 @param[out] blob: 记录缓冲。
- * @param[out] meta: 记录头元数据。 @param[out] pem: 指向 blob 的 PEM。 @retval 读取结果。 */
-Result read(Target target, std::span<uint8_t, kBlobSize> blob, Info &meta,
-            std::span<const uint8_t> &pem) noexcept
+/** @brief 读取并解码单条记录。 @param handle: NVS 句柄。 @param target: 已验证目标。
+ * @param[out] blob: 记录缓冲。 @param[out] meta: 记录头元数据。 @retval 读取结果。 */
+Result read(nvs_handle_t handle, Target target, std::span<uint8_t> blob, Info &meta) noexcept
 {
-    nvs_handle_t handle{};
-    auto error = open(NVS_READONLY, handle);
     size_t size = blob.size();
-    if (error == ESP_OK) {
-        error = nvs_get_blob(handle, nameOf(target), blob.data(), &size);
-        nvs_close(handle);
-    }
+    const auto error = nvs_get_blob(handle, nameOf(target), blob.data(), &size);
     if (error != ESP_OK) {
         return fromNvs(error);
+    }
+    if (size > blob.size()) {
+        return Result::kStorage;
     }
     proto::ByteReader reader{blob.first(size)};
     if (reader.u8() != kVersion || reader.u8() != 0U) {
@@ -151,8 +148,36 @@ Result read(Target target, std::span<uint8_t, kBlobSize> blob, Info &meta,
         return Result::kStorage;
     }
     std::ranges::copy(hash, meta.hash.begin());
-    pem = reader.take(meta.size);
     return Result::kOk;
+}
+
+/** @brief 独立加载一个持久化槽，暂存区随本槽释放。 @param handle: 只读 NVS 句柄。
+ * @param target: 已验证目标。 @retval 校验后的槽摘要。 @note 启动证书任务。 */
+Slot loadSlot(nvs_handle_t handle, Target target) noexcept
+{
+    size_t size{};
+    const auto error = nvs_get_blob(handle, nameOf(target), nullptr, &size);
+    if (error != ESP_OK) {
+        return {.result = fromNvs(error)};
+    }
+    if (size <= kHeaderSize || size > kBlobSize) {
+        return {.result = Result::kStorage};
+    }
+    auto *const bytes = new (std::nothrow) uint8_t[size + 1U];
+    if (bytes == nullptr) {
+        return {.result = Result::kStorage};
+    }
+    Info meta{};
+    Slot slot{};
+    const std::span blob{bytes, size + 1U};
+    if (read(handle, target, blob.first(size), meta) != Result::kOk ||
+        verify(blob.subspan(kHeaderSize, meta.size + 1U), {}, {}, &meta.hash, slot.cert) !=
+            Result::kOk ||
+        meta.notAfter != slot.cert.info.notAfter) {
+        slot = {.result = Result::kStorage};
+    }
+    delete[] bytes;
+    return slot;
 }
 
 /** @brief 写入或擦除单条 NVS 记录。 @param target: 已验证目标。
@@ -243,34 +268,20 @@ Epoch time() noexcept
 
 void load() noexcept
 {
-    constexpr auto kOwner = Owner::kLoad;
-    const auto allocation = allocate({.owner = kOwner});
-    if (allocation == Result::kBusy) {
+    if (!claim(Owner::kLoad)) {
         return;
     }
+    nvs_handle_t handle{};
+    const auto result = fromNvs(open(NVS_READONLY, handle));
     for (const auto target : kTargets) {
-        Slot slot{};
-        Info meta{};
-        std::span<const uint8_t> pem;
-        auto result = allocation;
-        if (allocation == Result::kOk) {
-            result = read(target, buffer(s_upload.data).first<kBlobSize>(), meta, pem);
-        }
-        if (result == Result::kOk) {
-            const auto parsed = verify(buffer(s_upload.data).subspan(kHeaderSize, pem.size() + 1U),
-                                       {}, {}, &meta.hash, slot.cert);
-            if (parsed != Result::kOk || meta.notAfter != slot.cert.info.notAfter) {
-                slot = {.result = Result::kStorage};
-            }
-        } else if (result != Result::kNotFound) {
-            slot.result = result;
-        }
+        const auto slot = result == Result::kOk ? loadSlot(handle, target) : Slot{.result = result};
         const rtos::CriticalSection lock{s_mux};
-        publish(target, slot);
+        publish(target, slot.result == Result::kNotFound ? Slot{} : slot);
     }
-    if (allocation == Result::kOk) {
-        cancel(kOwner);
+    if (result == Result::kOk) {
+        nvs_close(handle);
     }
+    release(nullptr);
 }
 
 Result info(Target target, Epoch now, Info &out) noexcept
@@ -301,13 +312,18 @@ MqttCa mqttCa() noexcept
 Result acquireMqttPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept
 {
     constexpr auto kOwner = Owner::kMqtt;
-    auto result = allocate({.owner = kOwner});
+    auto result = allocate({.owner = kOwner, .total = mqttCa().size});
     if (result != Result::kOk) {
         return result;
     }
     Info meta{};
-    std::span<const uint8_t> bytes;
-    result = read(Target::kMqtt, buffer(s_upload.data).first<kBlobSize>(), meta, bytes);
+    const auto blob = buffer(s_upload);
+    nvs_handle_t handle{};
+    result = fromNvs(open(NVS_READONLY, handle));
+    if (result == Result::kOk) {
+        result = read(handle, Target::kMqtt, blob.first(blob.size() - 1U), meta);
+        nvs_close(handle);
+    }
     if (result == Result::kOk) {
         const rtos::CriticalSection lock{s_mux};
         const auto &cached = slotFor(Target::kMqtt).cert.info;
@@ -317,7 +333,7 @@ Result acquireMqttPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept
         }
     }
     if (result == Result::kOk) {
-        pem = bytes;
+        pem = blob.subspan(kHeaderSize, meta.size);
     } else {
         releaseMqttPem();
     }
@@ -349,7 +365,7 @@ Result append(Owner owner, size_t offset, std::span<const uint8_t> bytes, uint32
         offset != s_upload.used || bytes.empty() || bytes.size() > s_upload.total - s_upload.used) {
         return Result::kTransaction;
     }
-    std::ranges::copy(bytes, buffer(s_upload.data).subspan(kHeaderSize + offset).begin());
+    std::ranges::copy(bytes, buffer(s_upload).subspan(kHeaderSize + offset).begin());
     s_upload.used += bytes.size();
     s_upload.lastMs = nowMs;
     return Result::kOk;
@@ -375,7 +391,7 @@ Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &ou
         upload = s_upload;
     }
     Slot slot{};
-    const auto blob = buffer(upload.data);
+    const auto blob = buffer(upload);
     auto result = verify(blob.subspan(kHeaderSize, upload.total + 1U), now, crc, hash, slot.cert);
     if (result == Result::kOk) {
         const auto &meta = slot.cert.info;
