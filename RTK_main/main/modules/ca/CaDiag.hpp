@@ -9,7 +9,7 @@
 #endif
 
 #if defined(ESP_PLATFORM) && defined(CONFIG_RTK_CONSOLE_PROFILE_DEV)
-#define RTK_CA_DIAG 1
+#define RTK_CA_DIAG
 #include <atomic>
 
 #include "esp_heap_caps.h"
@@ -28,7 +28,7 @@ struct Samples {
     std::atomic<uint32_t> parseHeapPeak{0};        ///< 单次解析内部堆占用峰值估计的最大值（B）
 };
 
-inline constinit Samples samples{};
+inline constinit Samples s_samples{};
 
 /** @brief 记录当前任务栈剩余的历史最小值。 @param slot: 目标采样槽。 @note 任意任务。 */
 inline void noteStack(std::atomic<uint32_t> &slot) noexcept
@@ -52,12 +52,12 @@ public:
         const auto after = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
         const auto low =
             static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
-        samples.parseHeapBefore.store(before_, std::memory_order_relaxed);
-        samples.parseHeapAfter.store(after, std::memory_order_relaxed);
+        s_samples.parseHeapBefore.store(before_, std::memory_order_relaxed);
+        s_samples.parseHeapAfter.store(after, std::memory_order_relaxed);
         const uint32_t peak = before_ > low ? before_ - low : 0U;
-        auto old = samples.parseHeapPeak.load(std::memory_order_relaxed);
-        while (peak > old &&
-               !samples.parseHeapPeak.compare_exchange_weak(old, peak, std::memory_order_relaxed)) {
+        auto old = s_samples.parseHeapPeak.load(std::memory_order_relaxed);
+        while (peak > old && !s_samples.parseHeapPeak.compare_exchange_weak(
+                                 old, peak, std::memory_order_relaxed)) {
         }
     }
 

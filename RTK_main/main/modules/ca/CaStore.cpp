@@ -76,7 +76,7 @@ bool claim(Owner owner) noexcept
 }
 
 /** @brief 结束独占事务，先在锁外释放缓冲。 @param bytes: 已摘下的缓冲或空指针。 @note 非 ISR。 */
-void release(uint8_t *bytes) noexcept
+void release(const uint8_t *bytes) noexcept
 {
     delete[] bytes;
     const rtos::CriticalSection lock{s_mux};

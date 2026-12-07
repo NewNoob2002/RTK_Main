@@ -40,7 +40,7 @@ void worker(void *) noexcept
 {
     servicePhoneWork();
 #if defined(RTK_CA_DIAG)
-    diag::noteStack(diag::samples.workerStackFree); // 自删除前的栈高水位
+    diag::noteStack(diag::s_samples.workerStackFree); // 自删除前的栈高水位
 #endif
     vTaskDelete(nullptr);
 }
