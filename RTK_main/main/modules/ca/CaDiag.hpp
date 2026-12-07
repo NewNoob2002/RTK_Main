@@ -42,13 +42,16 @@ inline void noteStack(std::atomic<uint32_t> &slot) noexcept
 /** @brief 解析前后的内部堆采样，峰值取 before 与全局最低水位之差（下界估计）。 */
 class HeapProbe {
 public:
+    /** @brief 记录解析前的内部堆空闲。 @note 任意非 ISR 任务。 */
     HeapProbe() noexcept : before_(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) {}
     HeapProbe(const HeapProbe &) = delete;
     HeapProbe &operator=(const HeapProbe &) = delete;
+    /** @brief 记录解析后的空闲与峰值估计。 @note 任意非 ISR 任务。 */
     ~HeapProbe()
     {
         const auto after = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-        const auto low = static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+        const auto low =
+            static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
         samples.parseHeapBefore.store(before_, std::memory_order_relaxed);
         samples.parseHeapAfter.store(after, std::memory_order_relaxed);
         const uint32_t peak = before_ > low ? before_ - low : 0U;

@@ -203,7 +203,8 @@ Received receive(httpd_req_t *req) noexcept
     }
     const auto sealed = ca::seal(ca::Owner::kHttp, rtos::nowMs());
 #if defined(RTK_CA_DIAG)
-    ca::diag::noteStack(ca::diag::samples.httpdStackFree); // httpd 任务栈高水位（sys tasks 也会列出 httpd）
+    ca::diag::noteStack(
+        ca::diag::samples.httpdStackFree); // httpd 任务栈高水位（sys tasks 也会列出 httpd）
 #endif
     return {sealed, Wire::kClean};
 }

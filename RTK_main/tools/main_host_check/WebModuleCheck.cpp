@@ -3574,7 +3574,8 @@ void testCaHttpContract()
     error("400 Bad Request", "digest", 4);
     // CN 全为控制字符：展示名被净化，应答仍是完整 200 JSON 而不是 500。
     call(kPost, HTTP_POST, ca_fixture::kCtrlCn);
-    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespBody.starts_with(R"({"ok":true,)") &&
+    assert(s_httpd.lastRespStatus == "200 OK" &&
+           s_httpd.lastRespBody.starts_with(R"({"ok":true,)") &&
            s_httpd.lastRespBody.find("\\u00") == std::string::npos);
     call(kPost, HTTP_POST, ca_fixture::kValid, ca_fixture::kValidSha);
     // 传输层故障：停顿和慢速都以 408 timeout 结束并释放上传槽；断线不应答也不误报 digest。
