@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   host:
-    name: host tests, format, doc_check, frozen
+    name: host tests, WebUI certs, format, doc_check, frozen
     runs-on: ubuntu-24.04
     container: archlinux:latest
     defaults:
@@ -25,7 +25,7 @@ jobs:
       - name: Install toolchain
         working-directory: /
         run: |
-          pacman -Syu --noconfirm --needed base-devel git cmake ninja clang python uv
+          pacman -Syu --noconfirm --needed base-devel git cmake ninja clang python uv nodejs npm
           uv tool install lizard==1.26.1
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # 主机测试只用到 IDF 里的 Unity 源码（test/*/CMakeLists.txt 按 $IDF_PATH/components/unity/unity/src 找）；
@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Install WebUI dependencies
+        run: npm ci --prefix main/web/app
       - name: Resolve doc_check base
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"

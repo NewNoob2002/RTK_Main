@@ -66,6 +66,11 @@ host_suite_asan() {
         -DCMAKE_EXE_LINKER_FLAGS="$ASAN_C" "$@"
 }
 
+# 证书单测只需要 WebUI 已安装的开发依赖，不生成固件内嵌资源。
+webui_certs() (
+    cd main/web/app && node_modules/.bin/vitest run --configLoader runner tests/unit/certs.test.ts
+)
+
 # 0 warning 判定：构建成功且日志里没有 warning:。
 idf_build() {
     local out=$1
@@ -98,6 +103,7 @@ done
 GNSS_ALL=(-DRTK_GNSS_DRV_COMNAV=ON -DRTK_GNSS_DRV_UBLOX=ON)
 gate G2-gnss-all host_suite test/gnss "$PREFIX-gnss-all" "${GNSS_ALL[@]}"
 gate G2b-gnss-all-asan host_suite_asan test/gnss "$PREFIX-gnss-all-asan" "${GNSS_ALL[@]}"
+gate G2-webui-certs webui_certs
 
 gate G5-format fmt_check
 gate G6-doc_check python3 -I tools/doc_check/doc_check.py --base "$BASE"
