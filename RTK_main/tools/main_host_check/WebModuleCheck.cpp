@@ -3496,6 +3496,8 @@ void testCaHttpContract()
     namespace ca = app::ca;
     resetHarness();
     ca::setTime(ca_fixture::kNow);
+    esp_err_t lastRet = ESP_OK;
+    size_t unread = 0;
     const auto call = [&](const char *url, httpd_method_t method, std::string_view body = {},
                           const char *sha = nullptr) {
         const auto *route =
@@ -3510,8 +3512,9 @@ void testCaHttpContract()
         req.handle = &s_httpd;
         req.user_ctx = route->user_ctx;
         req.content_len = body.size();
-        static_cast<void>(route->handler(&req));
+        lastRet = route->handler(&req);
         assert(s_httpd.lastRespType == "application/json");
+        unread = s_ca_body.size();
         s_ca_body = {};
         s_ca_sha = nullptr;
     };
@@ -3536,9 +3539,15 @@ void testCaHttpContract()
     error("413 Payload Too Large", "size", 2);
     call(kPost, HTTP_POST, std::string(ca::kMaxPem + 1U, 'x'));
     error("413 Payload Too Large", "size", 2);
+    // 提前拒绝：小正文被排空并保持连接；超过排空上限的正文应答后关闭连接。
+    assert(lastRet == ESP_OK && unread == 0U);
+    call(kPost, HTTP_POST, std::string(3U * ca::kMaxPem, 'x'));
+    error("413 Payload Too Large", "size", 2);
+    assert(lastRet == ESP_FAIL && unread == 3U * ca::kMaxPem);
     assert(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1, s_nowMs) == ca::Result::kOk);
     call(kPost, HTTP_POST, ca_fixture::kValid);
     error("409 Conflict", "busy", 1);
+    assert(lastRet == ESP_OK && unread == 0U);
     ca::cancel(ca::Owner::kPhone);
     call(kPost, HTTP_POST, "invalid PEM");
     error("400 Bad Request", "not_pem", 5);
@@ -3548,6 +3557,7 @@ void testCaHttpContract()
     error("400 Bad Request", "expired", 7);
     call(kPost, HTTP_POST, ca_fixture::kValid, "wrong size");
     error("400 Bad Request", "digest", 4);
+    assert(lastRet == ESP_OK && unread == 0U); // 摘要头格式错误：正文已排空。
     const std::string wrongHash(64U, '0');
     call(kPost, HTTP_POST, ca_fixture::kValid, wrongHash.c_str());
     error("400 Bad Request", "digest", 4);

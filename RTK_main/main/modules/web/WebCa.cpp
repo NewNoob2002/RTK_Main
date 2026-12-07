@@ -17,6 +17,9 @@ constexpr size_t kReplyBytes = 512;
 constexpr size_t kChunkBytes = 512;
 // 单次上传的总时长上限：4 KiB 正文在 SoftAP 上不到 1 s，宽限给弱信号手机。
 constexpr int32_t kUploadBudgetMs = 15000;
+// 提前拒绝时最多排空的未读正文。合法 PEM 不超过 kMaxPem，留一倍余量即可覆盖常见误传，
+// 更大的正文不值得占用 httpd 任务读完，直接关连接。
+constexpr size_t kDrainBytes = 2U * ca::kMaxPem;
 constexpr auto kOk = "200 OK";
 constexpr auto kBadRequest = "400 Bad Request";
 constexpr auto kStorageError = "500 Internal Server Error";
@@ -200,6 +203,29 @@ Received receive(httpd_req_t *req) noexcept
     return {ca::seal(ca::Owner::kHttp, rtos::nowMs()), Wire::kClean};
 }
 
+/** @brief 排空未读正文，使提前拒绝后的应答能被浏览器完整读到。 @param req: HTTP 请求。
+ * @retval 正文已读完，可保持连接。 @note 仅 httpd，受 kDrainBytes 与 kUploadBudgetMs 约束。 */
+bool drain(httpd_req_t *req) noexcept
+{
+    if (req->content_len > kDrainBytes) {
+        return false;
+    }
+    std::array<char, kChunkBytes> chunk{};
+    const auto started = rtos::nowMs();
+    for (size_t offset = 0; offset < req->content_len;) {
+        if (static_cast<int32_t>(rtos::nowMs() - started) >= kUploadBudgetMs) {
+            return false;
+        }
+        const int n =
+            httpd_req_recv(req, chunk.data(), std::min(chunk.size(), req->content_len - offset));
+        if (n <= 0) {
+            return false;
+        }
+        offset += static_cast<size_t>(n);
+    }
+    return true;
+}
+
 /** @brief 上传超时应答。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。
  * 错误名沿用 WebUI 已有的 timeout 文案，数字码复用事务错误 3。 */
 esp_err_t respondTimeout(httpd_req_t *req) noexcept
@@ -230,20 +256,26 @@ esp_err_t handlePost(httpd_req_t *req) noexcept
     const auto target = requestTarget(*req);
     auto result = ca::begin(kOwner, target, req->content_len, rtos::nowMs());
     if (result != Result::kOk) {
+        // 正文尚未读取：能排空就保持连接，否则应答后关闭，避免未读数据触发 RST 吞掉应答。
+        const bool drained = drain(req);
         const auto sent = respond(req, target, result);
-        return sent == ESP_OK && req->content_len != 0U ? ESP_FAIL : sent;
+        return sent == ESP_OK && !drained ? ESP_FAIL : sent;
     }
     ca::Hash hash{};
     const auto digest = expectedHash(req, hash);
-    const auto received = digest == Result::kDigest ? Received{digest, Wire::kClean} : receive(req);
+    const bool headerBad = digest == Result::kDigest;
+    const auto received = headerBad ? Received{digest, Wire::kClean} : receive(req);
     result = received.result;
     if (result != Result::kOk) {
         ca::cancel(kOwner);
+        if (headerBad && drain(req)) {
+            return respond(req, target, result); // 正文已排空，连接可复用。
+        }
         if (received.wire == Wire::kLost) {
             return ESP_FAIL; // 对端已断开，无处可答；释放上传槽后让 httpd 关闭连接。
         }
-        const auto sent = received.wire == Wire::kTimeout ? respondTimeout(req)
-                                                          : respond(req, target, result);
+        const auto sent =
+            received.wire == Wire::kTimeout ? respondTimeout(req) : respond(req, target, result);
         return sent == ESP_OK ? ESP_FAIL : sent;
     }
     ca::Info meta{};
