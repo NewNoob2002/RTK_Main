@@ -401,7 +401,7 @@ Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &ou
 
 void cancel(Owner owner, bool sealed) noexcept
 {
-    uint8_t *bytes{};
+    const uint8_t *bytes{};
     {
         const rtos::CriticalSection lock{s_mux};
         if (s_upload.owner == owner && (sealed || !s_upload.sealed)) {
@@ -415,7 +415,7 @@ void cancel(Owner owner, bool sealed) noexcept
 
 void expire(uint32_t nowMs) noexcept
 {
-    uint8_t *bytes{};
+    const uint8_t *bytes{};
     {
         const rtos::CriticalSection lock{s_mux};
         // 30 s 小于半周期。跨任务的较早快照不能令较新的分片超时。
