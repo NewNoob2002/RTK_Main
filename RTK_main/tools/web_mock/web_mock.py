@@ -48,6 +48,7 @@ OTA_ERR_HTTP: dict[str, int] = {
 
 CA_TARGETS = ("mqtt", "ntrip", "http")
 CA_MAX_BYTES = 4096
+CA_DISPLAY_MAX = datetime(2106, 2, 7, 6, 28, 15, tzinfo=timezone.utc)  # 0xFFFFFFFF
 CA_MAX_CERTS = 4
 CA_ERR_HTTP: dict[str, int] = {
     "busy": 409,
@@ -1102,9 +1103,11 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         if len(body) != length:
             self._send_ca_error("size", close=True)
             return
-        digest = (self.headers.get("X-Ca-Sha256") or "").strip().lower()
+        # 与固件一致：头存在但为空或不是 64 位十六进制即判摘要错误，仅完全缺失才视为未提供。
+        raw_digest = self.headers.get("X-Ca-Sha256")
+        digest = (raw_digest or "").strip().lower()
         actual = hashlib.sha256(body).hexdigest()
-        if digest and digest != actual:
+        if raw_digest is not None and (not re.fullmatch(r"[0-9a-f]{64}", digest) or digest != actual):
             self._send_ca_error("digest")
             return
         with self.state.lock:
@@ -1132,19 +1135,23 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         if self.state.ca_storage:
             self._send_ca_error("storage")
             return
-        first = certificates[0]
+        # 与固件一致：展示到期日取链内最早者，并饱和到 32 位 Unix 秒上限（2106-02-07）；
+        # 有效期判断仍用真实时间戳。
+        earliest = min(cert["not_after"] for cert in certificates)
+        display = min(earliest, CA_DISPLAY_MAX)
         slot = {
             "pem": body,
             "sha256": actual,
             "size": len(body),
-            "cn": first["cn"],
-            "not_after": first["not_after"].strftime("%Y-%m-%d"),
-            "not_after_ts": first["not_after"].timestamp(),
+            "cn": certificates[0]["cn"],
+            "not_after": display.strftime("%Y-%m-%d"),
+            "not_after_ts": earliest.timestamp(),
             "state": "time_unknown",
         }
         with self.state.lock:
             self.state.ca_slots[target] = slot
-        self._send_json(200, {"ok": True})
+            view = self.state.ca_view(target)
+        self._send_json(200, view)
 
     @staticmethod
     def _parse_ca_bundle(body: bytes) -> list[dict] | None:

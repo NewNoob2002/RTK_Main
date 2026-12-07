@@ -68,6 +68,17 @@ void testVerify()
     assert(info(Target::kNtrip, now, meta) == Result::kOk && meta.state == State::kExpired);
     assert(put(Target::kNtrip, chain + chain, now, meta) == Result::kOk);
     assert(meta.state == State::kValid && meta.size == chain.size() * 2U);
+    // 到期日晚于 2106 的合法 CA 不得被拒；展示用到期日饱和到 32 位上限，有效期仍按 64 位判断。
+    assert(put(Target::kNtrip, ca_fixture::kFarFuture, now, meta) == Result::kOk);
+    assert(meta.state == State::kValid && meta.notAfter == 0xFFFFFFFFU);
+    const auto farDate = dateOf(meta.notAfter);
+    assert(farDate.year == 2106 && farDate.month == 2 && farDate.day == 7);
+    // 链内展示到期日取最早者，与生效判断一致。
+    const auto mixed = std::string{ca_fixture::kFarFuture} + ca_fixture::kValid.data();
+    assert(put(Target::kNtrip, mixed, now, meta) == Result::kOk);
+    assert(put(Target::kNtrip, chain, now, meta) == Result::kOk);
+    const auto validAfter = meta.notAfter;
+    assert(put(Target::kNtrip, mixed, now, meta) == Result::kOk && meta.notAfter == validAfter);
     assert(put(Target::kNtrip, chain + "trailing", now, meta) == Result::kNotPem);
     assert(put(Target::kNtrip, std::string_view{chain}.substr(0, chain.size() - 1U), now, meta) ==
            Result::kOk);

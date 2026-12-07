@@ -217,10 +217,6 @@ Result parseChain(std::span<uint8_t> bytes, Certificate &cert) noexcept
             return Result::kNotPem;
         }
         if (count == 1U) {
-            if (part.through < 0 || part.through > std::numeric_limits<uint32_t>::max()) {
-                return Result::kNotPem; // 持久化格式的到期字段仅能表示无符号 32 位 Unix 秒。
-            }
-            cert.info.notAfter = static_cast<uint32_t>(part.through);
             cert.from = part.from;
             cert.through = part.through;
         } else {
@@ -233,6 +229,10 @@ Result parseChain(std::span<uint8_t> bytes, Certificate &cert) noexcept
     if (count == 0U) {
         return Result::kNotPem;
     }
+    // 持久化的到期字段仅能表示无符号 32 位 Unix 秒（至 2106-02-07）。更晚的合法到期日（如
+    // 9999-12-31 的长期根证书）饱和到上限，仅影响展示；有效期判断使用 64 位 through。
+    cert.info.notAfter = static_cast<uint32_t>(
+        std::clamp<int64_t>(cert.through, 0, std::numeric_limits<uint32_t>::max()));
     return allCa ? Result::kOk : Result::kNotCa;
 }
 } // namespace

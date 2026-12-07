@@ -42,6 +42,18 @@ AgNJADBGAiEArNRndFnfN6G08jYQTqUeyaWNJOqp8u7vhz69yFNz6xwCIQCZtUa5
 H92fC+YR6093T9uO3BXc9M0MPnEYmgWe0CqhHg==
 -----END CERTIFICATE-----
 )";
+// 到期日 9999-12-31 的 CA，超过 32 位 Unix 秒上限（2106-02-07）。
+inline constexpr std::string_view kFarFuture = R"(-----BEGIN CERTIFICATE-----
+MIIBazCCARCgAwIBAgIUdQr3sdYVajiAFCIqNAxS/wS+xFEwCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHQ0ExIGZhcjAgFw0yNjEyMDcwNDI1NDNaGA85OTk5MTIzMTIz
+NTk1OVowEjEQMA4GA1UEAwwHQ0ExIGZhcjBZMBMGByqGSM49AgEGCCqGSM49AwEH
+A0IABMoqh4/sUqwPVB46NnEzaj60htLxZS8KYS1kx2egJqjBNEZhuLouk4WVBmlf
+vvysZSXnF2yuuOm2GBlnfFtEG+SjQjBAMB0GA1UdDgQWBBTD7t+eolwZzYE8WSUi
+BN4jc/CSNDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggqhkjO
+PQQDAgNJADBGAiEA6SQQq5evKPhLzdoOOENHhlgU4KFk1C6Je066uVf5k5gCIQCo
+NEbruflLyIdgEPiP3PryGvt8bCjXZ3CdPUiYZ1fs5Q==
+-----END CERTIFICATE-----
+)";
 inline constexpr auto kNow =
     std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::sys_days{std::chrono::year{2026} / 12 / 9}.time_since_epoch())
