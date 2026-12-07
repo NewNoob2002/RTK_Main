@@ -511,6 +511,11 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     if (step_ == Action::kIdle && !start(now, in)) {
         return;
     }
+    if (step_ == Action::kCaUpload) {
+        // CA 读取及 AT 提交不需要普通命令分派器的格式化工作区。
+        uploadCa(at, now);
+        return;
+    }
     if (step_ != Action::kRun) {
         issue(at, now, in);
         return;
@@ -985,7 +990,8 @@ void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
         caBorrowed_ = true;
     }
     caChecksum_ = caChecksum(pem);
-    std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
+    // AT 提交同步复制命令，本阶段没有在途 MQTT JSON 正文。
+    const auto cmd = tx().first(cellular::AtEngine::kCmdBytes);
     std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", caName_, pem.size());
     submit(at, now, cmd.data(), pem);
 }
@@ -999,9 +1005,6 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
     std::string_view text;
     std::span<const uint8_t> payload{};
     switch (step_) {
-    case Action::kCaUpload:
-        uploadCa(at, now);
-        return;
     case Action::kCaList:
     case Action::kCaDelete:
         std::snprintf(cmd.data(), cmd.size(), "%s=\"%s\"",

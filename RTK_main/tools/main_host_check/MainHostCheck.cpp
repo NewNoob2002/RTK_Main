@@ -3849,6 +3849,7 @@ void wifiMqttAllowed(bool tls = false)
         bool caCacheHit = false;
         std::string caPath{};
         std::string boundCa{};
+        std::string caUploadCmd{};
         std::string uploadedCa{};
         unsigned uploads = 0U;
         unsigned opens = 0U;
@@ -3910,6 +3911,7 @@ void wifiMqttAllowed(bool tls = false)
                      }
                  } else if (cmd.starts_with("AT+QFUPL=")) {
                      ++sim.uploads;
+                     sim.caUploadCmd = cmd;
                      sim.expectingCa = true;
                      sim.reply = "\r\nCONNECT\r\n";
                  } else if (cmd.starts_with("AT+QSSLCFG=\"cacert\"")) {
@@ -4022,10 +4024,13 @@ void wifiMqttAllowed(bool tls = false)
         ca::cancel(kPhoneOwner);
         checkCa("UFS:n3a_97f8b56f34d00ce4.pem", ca_fixture::kValid, 1U);
         CHECK(modem.uploads == 2U);
-        const auto changed = std::string{ca_fixture::kValid} + "\n";
+        const auto changed = std::string{ca_fixture::kValid} + std::string{ca_fixture::kValid} +
+                             std::string{ca_fixture::kValid};
         const auto nextPath = import(changed);
         CHECK(nextPath != "UFS:n3a_97f8b56f34d00ce4.pem");
         checkCa(nextPath, changed, 2U);
+        CHECK(modem.caUploadCmd ==
+              "AT+QFUPL=\"" + nextPath + "\"," + std::to_string(changed.size()) + ",3,0\r");
         CHECK(modem.uploads == 3U);
         modem.caCacheHit = true;
         CHECK(ca::begin(kPhoneOwner, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kOk);
