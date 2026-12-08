@@ -171,6 +171,10 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     if ((patch.mask & kMqttTbPatch) != 0U) {
         cfg.tb = v.tb;
     }
+    if ((patch.mask & kMqttTbPatch) == 0U && cfg.host != previous.host) {
+        // 自动识别的 ThingsBoard 模式只属于原服务器；换服务器后重新识别。
+        cfg.tb = false;
+    }
     const auto sn = data.settingsSn.read();
     if ((patch.mask & kMqttClientIdPatch) != 0U) {
         cfg.clientId = normalize(v.clientId, sn.data());
@@ -183,6 +187,27 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
         return;
     }
     data.mqttConfig.write(cfg);
+    result.status = fw::Result::kOk;
+}
+
+/** @brief 持久化自动识别的 ThingsBoard 模式。 @param cmd: 无参数命令。 @param result: 执行结果。 @note kLink，可等待 NVS。 */
+void StorageModule::setMqttTbCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    auto &data = ctx().data;
+    if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults ||
+        !data.netConfig.read().available || cmd.argLen != 0U) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    auto cfg = data.mqttConfig.read();
+    if (!cfg.tb) {
+        cfg.tb = true;
+        if (save(cfg) != ESP_OK) {
+            result.status = fw::Result::kIoError;
+            return;
+        }
+        data.mqttConfig.write(cfg);
+    }
     result.status = fw::Result::kOk;
 }
 

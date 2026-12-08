@@ -98,6 +98,15 @@ public:
         }
     }
 
+    /** @brief 取出一次自动识别结果。 @retval true 旧主题订阅被拒，已改走 ThingsBoard，需持久化 mqtt.tb=1。
+     * @note 仅 kNet；读后清除，持久化失败时本次运行仍按自动识别结果工作。 */
+    [[nodiscard]] bool takeTbLearned() noexcept
+    {
+        const bool learned = tbLearned_;
+        tbLearned_ = false;
+        return learned;
+    }
+
     /** @brief 是否到了遥测采样点。 @param now: 单调毫秒。 @retval 需要读取最新 GGA。 @note 仅 kNet。 */
     [[nodiscard]] bool telemetryDue(uint32_t now) const noexcept;
 
@@ -131,6 +140,8 @@ private:
     [[nodiscard]] bool pollCaSettlement(uint32_t now, bool sessionAllowed, bool ready) noexcept;
     /** @brief 进入在线态并安排 boot/net/run 后续步骤。 @param now: 单调毫秒。 */
     void enterOnline(uint32_t now) noexcept;
+    /** @brief 本次会话应否走 ThingsBoard：显式配置，或同一服务器已自动识别。 */
+    [[nodiscard]] bool wantTb(const Config &config) const noexcept;
     /** @brief 记录候选失败。 @param reason: 线路原因。 @param reset: 需隔离未完成通知。 */
     void abortCa(const char *reason, bool reset = false) noexcept;
     /** @brief 发送工作任务结算请求。 @param apply: 是否提升。 */
@@ -243,6 +254,10 @@ private:
     bool caEventPending_{};
     bool sessionTls_{};
     bool sessionTb_{};
+    // 自动识别只对识别时的服务器有效，换服务器后回到配置值。
+    bool autoTb_{};
+    bool tbLearned_{};
+    uint32_t autoTbServer_{}; // 识别时服务器地址与端口的 FNV-1a 摘要，省去整串拷贝
     web::JsonWriter writer_{};
     Warning warning_{};
     Status status_{};

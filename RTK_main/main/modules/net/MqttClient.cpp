@@ -275,6 +275,25 @@ unsigned caChecksum(std::span<const uint8_t> data) noexcept
     return sum;
 }
 
+/** @brief 服务器地址与端口摘要。 @param config: MQTT 配置。 @retval FNV-1a 32 位值。 */
+[[nodiscard]] uint32_t serverDigest(const Config &config) noexcept
+{
+    uint32_t hash = 2166136261U;
+    const auto mix = [&hash](uint8_t byte) {
+        hash ^= byte;
+        hash *= 16777619U;
+    };
+    for (const char c : config.host) {
+        if (c == '\0') {
+            break;
+        }
+        mix(static_cast<uint8_t>(c));
+    }
+    mix(static_cast<uint8_t>(config.port));
+    mix(static_cast<uint8_t>(config.port >> 8U));
+    return hash;
+}
+
 } // namespace
 
 const char *stepName(Action step) noexcept
@@ -645,10 +664,10 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         std::copy(in.sn.begin(), in.sn.end(), clientSn_.begin());
         clientSn_[in.sn.size()] = '\0';
     }
-    if (sessionTb_ != in.config.tb) {
+    if (sessionTb_ != wantTb(in.config)) {
         // 两种传输的请求编号来源不同，切换后清除跨模式重放。
         requests_.clear();
-        sessionTb_ = in.config.tb;
+        sessionTb_ = wantTb(in.config);
     }
     clientId_ = in.config.clientId;
     user_ = in.config.user;
@@ -659,6 +678,11 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
     enabled_ = true;
     step_ = in.config.tls ? Action::kCaList : Action::kSsl;
     return true;
+}
+
+bool Client::wantTb(const Config &config) const noexcept
+{
+    return config.tb || (autoTb_ && serverDigest(config) == autoTbServer_);
 }
 
 void Client::stop(uint32_t now) noexcept
@@ -691,7 +715,7 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
     const bool sameSession = want && enabled_ && in.configStable && in.sn == field(clientSn_) &&
                              in.config.clientId == clientId_ && in.config.user == user_ &&
-                             in.config.tb == sessionTb_;
+                             wantTb(in.config) == sessionTb_;
     if (requests_.complete()) {
         const bool reply = in.ready && sameSession && connected_ && step_ == Action::kRun;
         if (const auto command = requests_.caWrite()) {
@@ -734,7 +758,7 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         return;
     }
     if (enabled_ && (in.sn != field(clientSn_) || in.config.clientId != clientId_ ||
-                     in.config.user != user_ || in.config.tb != sessionTb_)) {
+                     in.config.user != user_ || wantTb(in.config) != sessionTb_)) {
         reconnect();
     }
     if (!want || (!enabled_ && status_.state != State::kClosing)) {
@@ -875,6 +899,12 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         }
         break;
     case Action::kSubscribe:
+        if (!success && !sessionTb_ && error == kSubRejected && caPhase_ == CaPhase::kIdle) {
+            // 新版 ThingsBoard 拒绝旧主题（SUBACK 0x80）：本服务器改走 TB，退避后重连生效。
+            autoTb_ = true;
+            tbLearned_ = !in.config.tb;
+            autoTbServer_ = serverDigest(in.config);
+        }
         if (success) {
             if (caPhase_ == CaPhase::kTrial) {
                 settleCa(true);
@@ -1011,7 +1041,7 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
         const bool secure = sessionTls_ && enabled_ && in.enabled && in.config.enable &&
                             in.config.tls && in.configStable && in.sn == field(clientSn_) &&
                             in.config.clientId == clientId_ && in.config.user == user_ &&
-                            in.config.tb == sessionTb_;
+                            wantTb(in.config) == sessionTb_;
         const auto workspace = sessionTb_ ? std::span<char>{wire_} : rx();
         const auto rid = sessionTb_ ? std::optional{rpcRid_} : std::nullopt;
         const auto dispatch = requests_.handle(json, workspace, fence_, device, response_.nowMs,

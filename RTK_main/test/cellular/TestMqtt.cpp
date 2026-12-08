@@ -187,6 +187,60 @@ struct Modem {
     }
 };
 
+/** @brief 旧主题订阅被拒后自动改走 ThingsBoard，且只对识别时的服务器有效。 */
+void testThingsBoardAutoDetect()
+{
+    Modem m;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    m.exchange("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
+               "OK\r\n+QMTSUB: 2,1,0,128,1\r\n");
+    TEST_ASSERT_TRUE(m.mqtt.takeTbLearned());
+    TEST_ASSERT_FALSE(m.mqtt.takeTbLearned());
+    m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+    const auto waitSetup = [&m] {
+        for (int i = 0; i < 70 && m.wire.back() != "AT+QMTCFG=\"ssl\",2,0\r"; ++i) {
+            m.tick(1000U);
+        }
+    };
+    waitSetup();
+    // 配置值仍为 0，本会话按自动识别走 TB：无遗嘱、订阅 RPC 与共享属性。
+    m.cfg.tb = true;
+    m.plainSetup();
+    m.cfg.tb = false;
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    m.exchange("AT+QMTSUB=2,2,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
+               "OK\r\n+QMTSUB: 2,2,0,1,1\r\n");
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,3,1,0,\"v1/devices/me/telemetry\","));
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,3,0\r\n");
+    m.tick();
+
+    // 换到另一台服务器后回到配置值，重新按旧主题订阅。
+    m.cfg.host[0] = 'y';
+    for (int i = 0; i < 70 && m.wire.back() != "AT+QMTCFG=\"ssl\",2,0\r"; ++i) {
+        if (m.wire.back() == "AT+QMTDISC=2\r") {
+            m.feed("OK\r\n+QMTDISC: 2,0\r\n");
+        } else if (m.wire.back() == "AT+QMTCLOSE=2\r") {
+            m.feed("OK\r\n+QMTCLOSE: 2,0\r\n");
+        }
+        m.tick(1000U);
+    }
+    m.exchange("AT+QMTCFG=\"ssl\",2,0\r");
+    m.exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
+    m.exchange("AT+QMTCFG=\"version\",2,4\r");
+    m.exchange("AT+QMTCFG=\"session\",2,1\r");
+    m.exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
+    m.exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
+    m.exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTCFG=\"willex\""));
+    TEST_ASSERT_FALSE(m.mqtt.takeTbLearned());
+}
+
 /** @brief 核对平台身份、SN 主题/遥测，以及单独修改任一身份后的断开与重连。 */
 void testConnectIdentity()
 {
@@ -1741,6 +1795,7 @@ int main()
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
     RUN_TEST(testThingsBoard);
+    RUN_TEST(testThingsBoardAutoDetect);
     RUN_TEST(testThingsBoardCaRotation);
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);

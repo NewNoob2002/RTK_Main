@@ -28,6 +28,7 @@
 #include "cellular/Policy.hpp"
 #include "def/IndicatorDef.hpp"
 #include "def/NetDef.hpp"
+#include "def/StorageDef.hpp"
 #include "fw/Log.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "modules/net/NetLog.hpp"
@@ -1198,7 +1199,40 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     if (rt.mqtt.caResetRequired() && rt.fsm.requestReset(nowMs)) {
         rt.mqtt.caResetStarted(nowMs);
     }
+    if (rt.mqtt.takeTbLearned()) {
+        FW_LOGI(fw::TraceCat::kSys, "mqtt: legacy topics rejected, switching to thingsboard");
+        rt.mqttTbSave = true;
+    }
+    saveLearnedTb();
     applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), enabled));
+}
+
+void NetModule::saveLearnedTb() noexcept
+{
+    auto &rt = *rt_;
+    auto *executor = context_->linkExecutor;
+    if (!rt.mqttTbSave || executor == nullptr) {
+        return;
+    }
+    if (rt.mqttTbTicket.seq == 0U) {
+        // 投递失败（队列满）时凭据保持为空，下一轮重试。
+        const fw::Command cmd{.target = id(ModuleKind::kStorage),
+                              .verb = verb(StorageVerb::kSetMqttTb)};
+        static_cast<void>(executor->post(cmd, rtos::Caller::kInternal, rt.mqttTbTicket));
+        return;
+    }
+    fw::CommandResult result{};
+    const auto state = executor->poll(rt.mqttTbTicket, result);
+    if (state == rtos::PollState::kPending) {
+        return;
+    }
+    rt.mqttTbTicket = {};
+    rt.mqttTbSave = false;
+    if (state != rtos::PollState::kDone || !fw::isOk(result.status)) {
+        // 不反复重试 NVS；本次运行仍按自动识别结果工作，下次启动会再识别。
+        FW_LOGW(fw::TraceCat::kSys, "mqtt: save mqtt.tb failed (%u)",
+                static_cast<unsigned>(result.status));
+    }
 }
 
 void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept
