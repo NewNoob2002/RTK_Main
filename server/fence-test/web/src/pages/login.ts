@@ -23,11 +23,12 @@ export function loginPage(root: HTMLElement, onOk: () => void): () => void {
         err.style.display = "";
       },
     },
-    h("h2", { text: "围栏测试服务器 · 登录" }),
-    h("label", {}, "用户名", user),
-    h("label", {}, "口令", pass),
+    h("h2", { text: "RTK P2 测试控制台 · 登录" }),
+    h("p", { class: "muted", text: "统一管理围栏、MQTT 接入、NTRIP 上游转接与 HTTP(S) 证书验证" }),
+    h("label", { style: "width:100%;margin-right:0" }, "用户名", user),
+    h("label", { style: "width:100%;margin-right:0" }, "口令", pass),
     err,
-    h("div", {}, btn),
+    h("div", { style: "margin-top:8px" }, btn),
   );
   root.appendChild(form);
   user.focus();

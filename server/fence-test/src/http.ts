@@ -141,6 +141,31 @@ export function createHttp(deps: HttpDeps): Server {
   const { cfg, auth, manager, db, log } = deps;
   const webRoot = cfg.webDir ? path.resolve(cfg.webDir) : undefined;
 
+  async function proxyLab(subpath: string, method: string, body?: unknown): Promise<{ status: number; contentType: string; bytes: Buffer; disposition?: string }> {
+    if (!cfg.certLabUrl) throw new StatusError(503, { error: "cert-lab-not-configured" });
+    const headers: Record<string, string> = {};
+    if (cfg.certLabAuth) headers.Authorization = "Basic " + Buffer.from(cfg.certLabAuth, "utf8").toString("base64");
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let r: Response;
+    try {
+      r = await fetch(`${cfg.certLabUrl}${subpath}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(12_000),
+      });
+    } catch (e) {
+      throw new StatusError(502, { error: "cert-lab-unreachable", message: e instanceof Error ? e.message : String(e) });
+    }
+    const bytes = Buffer.from(await r.arrayBuffer());
+    return {
+      status: r.status,
+      contentType: r.headers.get("content-type") ?? "application/json",
+      bytes,
+      disposition: r.headers.get("content-disposition") ?? undefined,
+    };
+  }
+
   async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const method = req.method ?? "GET";
     const p = url.pathname;
@@ -172,6 +197,53 @@ export function createHttp(deps: HttpDeps): Server {
       return send(res, 200, { ok: true }, { "Set-Cookie": auth.clearCookie() });
     }
     if (p === "/api/config" && method === "GET") return send(res, 200, { ...publicConfig(cfg), mqttConnected: deps.mqttConnected() });
+    if (p === "/api/mqtt/overview" && method === "GET") {
+      return send(res, 200, {
+        mqttConnected: deps.mqttConnected(),
+        config: publicConfig(cfg),
+        devices: manager.list(),
+        recentLogs: db.queryLog({ limit: 30 }),
+      });
+    }
+    if (p === "/api/lab/status" && method === "GET") {
+      if (!cfg.certLabUrl) return send(res, 200, { configured: false });
+      const r = await proxyLab("/api/status", "GET");
+      const parsed = JSON.parse(r.bytes.toString("utf8"));
+      return send(res, r.status, { configured: true, ...parsed });
+    }
+    if ((m = /^\/api\/lab\/service\/([a-z0-9_]+)$/.exec(p)) && method === "POST") {
+      const b = obj(await readJson(req));
+      const r = await proxyLab(`/api/service/${m[1]}`, "POST", b);
+      res.writeHead(r.status, { "Content-Type": r.contentType, "Cache-Control": "no-store", "Content-Length": r.bytes.length });
+      return void res.end(r.bytes);
+    }
+    if (p === "/api/lab/ntrip/upstream" && method === "POST") {
+      const b = obj(await readJson(req));
+      const r = await proxyLab("/api/ntrip/upstream", "POST", b);
+      res.writeHead(r.status, { "Content-Type": r.contentType, "Cache-Control": "no-store", "Content-Length": r.bytes.length });
+      return void res.end(r.bytes);
+    }
+    if (p === "/api/lab/ntrip/test-upstream" && method === "POST") {
+      const r = await proxyLab("/api/ntrip/test-upstream", "POST", {});
+      res.writeHead(r.status, { "Content-Type": r.contentType, "Cache-Control": "no-store", "Content-Length": r.bytes.length });
+      return void res.end(r.bytes);
+    }
+    if (p === "/api/lab/events/clear" && method === "POST") {
+      const r = await proxyLab("/api/events/clear", "POST", {});
+      res.writeHead(r.status, { "Content-Type": r.contentType, "Cache-Control": "no-store", "Content-Length": r.bytes.length });
+      return void res.end(r.bytes);
+    }
+    if ((m = /^\/api\/lab\/ca\/(ntrip|http|rogue)$/.exec(p)) && method === "GET") {
+      const r = await proxyLab(`/api/ca/${m[1]}`, "GET");
+      const hdrs: Record<string, string | number> = {
+        "Content-Type": r.contentType,
+        "Cache-Control": "no-store",
+        "Content-Length": r.bytes.length,
+      };
+      if (r.disposition) hdrs["Content-Disposition"] = r.disposition;
+      res.writeHead(r.status, hdrs);
+      return void res.end(r.bytes);
+    }
     if (p === "/api/ca/inspect" && method === "POST") {
       const b = obj(await readJson(req));
       if (typeof b.pem !== "string") throw new InputError("pem 必须是字符串");

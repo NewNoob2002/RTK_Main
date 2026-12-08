@@ -41,6 +41,9 @@ export interface Config {
   trustProxy: boolean;
   /** 额外允许的 Origin（逗号分隔），默认仅同源 */
   allowedOrigins: string[];
+  /** 可选：本机/宿主机 rtk-cert-lab 管理 API 地址与 Basic 凭据（user:pass） */
+  certLabUrl?: string;
+  certLabAuth?: string;
   logLevel: "debug" | "info" | "warn" | "error";
 }
 
@@ -94,6 +97,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     eventKeep: num(env.EVENT_KEEP, 20_000),
     trustProxy: bool(env.TRUST_PROXY, false),
     allowedOrigins: (env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    certLabUrl: env.CERT_LAB_URL ? env.CERT_LAB_URL.replace(/\/+$/, "") : undefined,
+    certLabAuth: env.CERT_LAB_AUTH || undefined,
     logLevel: (env.LOG_LEVEL as Config["logLevel"]) ?? "info",
   };
 }
@@ -124,9 +129,11 @@ export function publicConfig(c: Config): Record<string, unknown> {
     offlineTtlMs: c.offlineTtlMs,
     reconcileIntervalMs: c.reconcileIntervalMs,
     trustProxy: c.trustProxy,
+    certLabConfigured: !!c.certLabUrl,
   };
 }
 
 export function secretsOf(c: Config): string[] {
-  return [c.adminPassword, c.mqttPassword ?? ""].filter((s) => s.length >= 4);
+  const labPass = c.certLabAuth?.includes(":") ? c.certLabAuth.split(":", 2)[1] : "";
+  return [c.adminPassword, c.mqttPassword ?? "", c.certLabAuth ?? "", labPass].filter((s) => s.length >= 4);
 }

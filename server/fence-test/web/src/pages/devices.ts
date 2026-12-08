@@ -54,8 +54,8 @@ export function devicesPage(root: HTMLElement): () => void {
     h(
       "div",
       { class: "card" },
-      h("h2", {}, "设备列表 ", info, " ", h("button", { text: "刷新", onclick: () => void load(), test: "refresh" })),
-      h("table", {}, h("thead", {}, h("tr", {}, ...head.map((t) => h("th", { text: t })))), body),
+      h("div", { class: "card-head" }, h("h2", {}, "设备列表 ", info), h("button", { class: "primary sm", text: "刷新", onclick: () => void load(), test: "refresh" })),
+      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...head.map((t) => h("th", { text: t })))), body)),
     ),
   );
   void load();
