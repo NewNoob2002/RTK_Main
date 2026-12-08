@@ -201,6 +201,10 @@ struct Warning {
 [[nodiscard]] bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
                                  std::span<web::JsonToken> tokens, bool tb = false) noexcept;
 
+/** @brief 解码 TB 规则链的 RPC genAlarm（{"method":"genAlarm","params":{"warning":"1"}}）。 @param json: RPC JSON。 @param now: 接收时刻。 @param out: 成功后更新的快照。 @param tokens: 解析用 token 暂存。 @retval 已解码；warning_precision 可选。 @note 纯函数。 */
+[[nodiscard]] bool decodeGenAlarm(std::string_view json, uint32_t now, Warning &out,
+                                  std::span<web::JsonToken> tokens) noexcept;
+
 /** @brief 编码兼容遥测。 @param w: 编码暂存。 @param out: 输出。 @param sn: SN。 @param gga: 门控后 NMEA。 @param device: 状态及版本。 @retval 输出视图。 @note 纯函数。 */
 [[nodiscard]] std::string_view telemetry(web::JsonWriter &w, std::span<char> out,
                                          std::string_view sn, std::string_view gga,

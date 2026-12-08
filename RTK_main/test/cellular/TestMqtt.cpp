@@ -886,6 +886,28 @@ void testThingsBoard()
     m.rx("v1/devices/me/rpc/request/4294967295", kShort, kShort.size());
     reply("4294967295", R"({"v":1,"id":4294967295,"code":3,"msg":"OUT_OF_RANGE","data":{}})");
 
+    // TB 规则链 genAlarm：warning_precision 可选，应答 code=0 并更新 warning 快照。
+    constexpr std::string_view kGenAlarm = R"({"method":"genAlarm","params":{"warning":"1"}})";
+    m.rx("v1/devices/me/rpc/request/9", kGenAlarm, kGenAlarm.size());
+    reply("9", R"({"v":1,"id":9,"code":0,"msg":"ok","data":{}})");
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 0.0F);
+    constexpr std::string_view kGenClear =
+        R"({"method":"genAlarm","params":{"warning":"2","warning_precision":"1.5"}})";
+    m.rx("v1/devices/me/rpc/request/10", kGenClear, kGenClear.size());
+    reply("10", R"({"v":1,"id":10,"code":0,"msg":"ok","data":{}})");
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 1.5F);
+    // 非法 warning 不改快照，按 S0 未知 op 应答。
+    constexpr std::string_view kGenBad = R"({"method":"genAlarm","params":{"warning":"3"}})";
+    m.rx("v1/devices/me/rpc/request/11", kGenBad, kGenBad.size());
+    reply("11", R"({"v":1,"id":11,"code":2,"msg":"UNSUPPORTED","data":{}})");
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    // 属性推送同样允许缺少精度。
+    constexpr std::string_view kAttrOnly = R"({"warning":"1"})";
+    m.rx("v1/devices/me/attributes", kAttrOnly, kAttrOnly.size());
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+
     app::mqtt::Exchange *pending = nullptr;
     m.mqtt.bindFence({.ctx = &pending, .post = [](void *ctx, app::mqtt::Exchange &req) noexcept {
                           // 端口上下文是此测试借出的交换区指针槽。
