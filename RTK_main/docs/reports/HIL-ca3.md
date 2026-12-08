@@ -15,8 +15,8 @@
 | H2 MQTT 成功轮换 | PASS | PASS | 旧根 → 过渡链 → 新根。末页 `staged=true,applied=false`，随后 `online:true`、`dev.ca(applied=true)`，复位后读回对应 SHA 且 `pending_sha256=null`。 |
 | H3 错链回滚 | PASS（修复后） | PASS（修复后） | 首轮：允许 TLS 会话恢复时错误提交无关根（CA3-HIL-01）。修复后在会话恢复 relay 上复测通过，见 §6。禁止会话恢复的诊断对照中，两模式均 TLS 拒绝并回退。见 CA3-HIL-01。 |
 | H4 错 SAN 回滚 | PASS | PASS | 端点试连一次切到新根签发、SAN 错误的叶证书，设备拒绝；恢复正常证书后旧 CA 上线并报 `reason=tls`。 |
-| H5 超时及 UFS 恢复 | PARTIAL | PARTIAL | 试连黑洞触发 `reason=timeout` 并保留旧 CA。旧 UFS 文件人为缺失未执行。 |
-| H6 末页应答、暂存及提交边界 | PARTIAL | PARTIAL | 丢末页 PUBACK 后应答失败回滚。临界点通过控制台以复位近似，正式槽按预期对账。真实断电待执行。 |
+| H5 超时及 UFS 恢复 | PASS | PASS | 试连黑洞触发 `reason=timeout` 并保留旧 CA；旧 UFS 文件缺失后可重传恢复，见 §7。 |
+| H6 末页应答、暂存及提交边界 | PASS | PASS | 丢末页 PUBACK 后应答失败回滚。暂存后、提交后两个边界都做了真实断电，复电后对账正确，见 §8。 |
 | H7 围栏、NTRIP 与删除后本地恢复 | PASS | PASS | MQTT 读写、删除和测试槽清理通过，同时 NTRIP 维持出流。远程删除后用主机 BT `0x34` 或 Web `/ca` 恢复并实际 TLS 重连。 |
 | H8 资源 | PASS（修复后） | PASS | `sys tasks`、`sys heap`，含 CA1/CA2 对照，详见 §3。首轮 BT 栈 136 B（CA3-HIL-02），修复后复测见 §6。 |
 
@@ -102,4 +102,35 @@
 
 结论：CA3-HIL-01、CA3-HIL-02 均已关闭。H5（UFS 缺失）和 H6（真实断电）仍为 PARTIAL，原因与限制同 §1，不阻塞合入；后续如需补测，要人工拔电，并且需要一个允许 QFDEL 的探测固件。
 
-FINISHED: 12/16 PASS, 0 FAIL, 4 PARTIAL, 0 NOT_RUN（修复后；PARTIAL 为 H5、H6 两模式）
+## 7. H5 旧 UFS 文件缺失补测（2026-12-08，主代理执行）
+
+方法：
+- 刷临时探测固件（DEV 加白名单 `AT+QFLST`/`AT+QFDEL` 的 `UFS:` 前缀，sha256 `e3611ad0…79ee`）。该改动未进入源码，测完已经 OTA 回 DEV 固件 `e5d46267…`。
+- 在 VPS 端用 `timeout` 故障让试连黑洞。试连期间（PUBACK 后约 20 s），把旧正式 CA 的模组文件 `UFS:n3a_98289bd511407d77.pem` 删掉，并用 `QFLST` 确认已删除（`CME ERROR 405`）。
+- 脚本 `builds/ca3-hil-logs/rerun-fix/h5-ufs.sh`，日志 `{bt,wifi}-h5u-*`。
+
+| 模式 | 终态事件 | 旧链恢复 |
+| --- | --- | --- |
+| BT | `applied=false reason=timeout`（CLI 78 s） | UFS 文件重建（579 B），MQTT `online`，`ca info` 仍为旧根 `98289bd5…`，NTRIP `streaming`，`cfg.ca.get` 对账通过 |
+| Wi-Fi | `applied=false reason=timeout`（75 s） | 同 BT |
+
+结论：H5 两模式均 PASS。
+
+## 8. H6 真实断电补测（2026-12-08，开发者人工断电，主代理核对）
+
+方法：
+- 脚本 `builds/ca3-hil-logs/rerun-fix/h6-power.sh`，日志 `{bt,wifi}-h6p-*`。断电方式是拔 USB 并断开板载电池，保持 ≥10 s。
+- **暂存后（before）**：VPS 用 `before-commit-reset` 扣下末页 PUBACK，设备回到 `staged=true,applied=false` 后，在设备约 20 s 自行回滚之前断电。
+- **提交后（after）**：等到 `dev.ca applied=true` 后再断电。
+- 卡在写正式槽的那一瞬间断电，人工无法做到，由主机测试覆盖。
+
+| 模式 | 边界 | 断电证据 | 复电后 |
+| --- | --- | --- | --- |
+| BT | 暂存后 | 中继无 `ca_event`，复电 `reset_reason=poweron` | 旧根 `98289bd5…`，`pending_sha256=null`，重新上线 |
+| BT | 提交后 | 断电前已收到 `dev.ca applied=true`；复电 `poweron` | 新根 `e6b8b0fe…`，`pending_sha256=null`（这一档的中继日志因 SSH 断开未取到） |
+| Wi-Fi | 暂存后 | 中继在暂存后 3 s 记录 `online False`（遗嘱消息），无 `ca_event`；复电 `poweron` | 旧根 `98289bd5…`，`pending_sha256=null`，重新上线 |
+| Wi-Fi | 提交后 | `ca_event True` 后 9 s 记录 `online False`；复电 `poweron` | 新根 `e6b8b0fe…`，`pending_sha256=null`，重新上线 |
+
+结论：H6 两模式均 PASS。设备当前的 MQTT CA 是 overlap 链 `e6b8b0fe…`。
+
+FINISHED: 16/16 PASS, 0 FAIL, 0 PARTIAL, 0 NOT_RUN（修复后，含 §7 H5、§8 H6 补测）
