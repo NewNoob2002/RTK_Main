@@ -9,7 +9,7 @@
 | `protocol/` | 纯 TS 协议库：严格 JSON、附录 A 二进制记录↔JSON 视图、CRC32、分页、Ajv(Draft-07) 直接加载 S0 Schema、`DeviceSession`（id/重试/幂等）、对账、冲突、离线队列(TTL)、批量事务状态机 |
 | `sim/` | S0 v1.0 设备模拟器：多 SN、10×40 槽、版本号、8 条幂等缓存、分页、60 s 事务超时、LWT/离线、本地改写与报警注入、故障注入；HTTP 控制口 |
 | `conformance/` | 双向一致性工具：`device`（测设备，本工具扮服务器，31 例）/ `server`（测服务器，本工具扮设备，12 例）；文本 + JSON 报告 |
-| `src/` | **fence-svc**：REST + WebSocket 推送、SQLite（Node 内置 `node:sqlite`）、MQTT 客户端、登录/会话/限速、凭证打码 |
+| `src/` | **fence-svc**：REST + WebSocket 推送、SQLite（Node 内置 `node:sqlite`）、MQTT / ThingsBoard 传输、登录/会话/限速、凭证打码 |
 | `web/` | Vite + Leaflet（在线 OSM 瓦片）前端，无框架，全部用 `textContent` 渲染（防 XSS） |
 | `test/e2e/` | Playwright(系统 Chrome) 端到端脚本 |
 
@@ -41,6 +41,10 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `ADMIN_USER` / `ADMIN_PASSWORD` | admin / admin | 单账户；默认口令启动时告警，公网部署必须修改 |
+| `TRANSPORT` | `mqtt` | `mqtt` 连接 broker，`tb` 使用 ThingsBoard CE REST 和 WebSocket |
+| `TB_URL` | 空 | `tb` 必填，ThingsBoard HTTP(S) 基础地址，例如 `https://tb.example.com` |
+| `TB_USERNAME` / `TB_PASSWORD` | 空 | `tb` 必填，使用有权读设备及发送 RPC 的 ThingsBoard 租户账号；通过环境变量或本地 `.env` 注入 |
+| `TB_DEVICES` | 空 | `tb` 可选，`SN=设备 UUID` 的逗号列表；留空时每次连接读取租户设备列表，以设备名作为 SN |
 | `MQTT_URL` `MQTT_USERNAME` `MQTT_PASSWORD` | `mqtt://127.0.0.1:1883` | 订阅 `p2/+/resp` `p2/+/evt` `p2/+/online` 与 `v1/devices/me/telemetry` |
 | `MQTT_CA_FILE` `MQTT_CERT_FILE` `MQTT_KEY_FILE` `MQTT_TLS_SERVERNAME` `MQTT_TLS_REJECT_UNAUTHORIZED` | 空 / `true` | TLS 1.2 预留（`mqtts://` 或 `wss://` 时生效，最低版本固定 `TLSv1.2`；客户端证书/私钥须成对配置） |
 | `COOKIE_SECURE` | false | HTTPS 部署置 true（compose 已设） |
@@ -50,6 +54,10 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `RECONCILE_INTERVAL_MS` | 300000 | 周期性对账；0 关闭 |
 | `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
 | `FENCE_SPEC_DIR` | 自动查找 | S0 规范目录（含 `schema/` `vectors/`） |
+
+ThingsBoard 模式要求设备启用 `mqtt.tb=1`，并将 `active` 保存在 `SERVER_SCOPE`（ThingsBoard 默认设置）。服务通过 REST 登录取得 JWT，收到 HTTP 401 后重新登录。双向 RPC 的 HTTP 408/504 进入 S0 超时重试，`active=false` 触发现有离线处理。WebSocket 重连会重新订阅最新 `evt`、围栏遥测和 `active`。未配置 `TB_DEVICES` 时会订阅租户内名称符合 S0 SN 格式的设备，指定映射可限定联调范围。跨网络联调请使用 HTTPS，以便保护 JWT 和登录凭证。
+
+接口参考：[ThingsBoard CE REST API](https://thingsboard.io/docs/reference/rest-api/)、[WebSocket API](https://thingsboard.io/docs/reference/websocket-api/)、[Connectivity Status](https://thingsboard.io/docs/user-guide/connectivity-status/)。
 
 ## Docker（Caddy 自签 HTTPS + fence-svc）
 
@@ -89,7 +97,7 @@ SQLite 数据在卷 `fence-data`（`/data/fence.sqlite`）。
 
 ```bash
 npm run typecheck
-npm test                 # vitest：协议向量、模拟器、集成(aedes+fence-svc+sim)、安全、一致性
+npm test                 # vitest：协议向量、模拟器、MQTT 集成、ThingsBoard HTTP/WS mock、安全、一致性
 npm run build && npm run test:e2e     # Playwright + 系统 Chrome（CHROME_BIN 可覆盖路径）
 ```
 
