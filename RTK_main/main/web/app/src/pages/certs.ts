@@ -12,6 +12,7 @@ import { listen } from "../ui/components/shared";
 import { h } from "../ui/dom";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
+import { copyButton } from "./p4b-shared";
 import { deviceReady, readouts, type Readout } from "./system";
 
 const CA_MAX = 4096;
@@ -43,6 +44,7 @@ interface Slot {
     hash: HTMLElement;
     hashRow: HTMLElement;
     note: HTMLElement;
+    chosenSha: HTMLElement;
     status: BadgeControl;
     upload: ButtonControl;
     remove: ButtonControl;
@@ -108,29 +110,32 @@ export function certs(ctx: PageContext): ShellPage {
     function buildSlot(target: CaTarget): Slot {
         const fields = readouts([t(lang, "caCn"), t(lang, "caNotAfter"), t(lang, "caSize")]);
         const hash = h("code", { attrs: { class: "cert-sha" } });
-        const copy = button({ label: t(lang, "caCopy"), variant: "ghost",
-            onClick: () => copyHash(hash) });
+        const copy = copyButton(ctx, () => hash.textContent ?? "", false);
         const hashRow = h("div", { attrs: { class: "cert-hash" } },
             [h("span", { text: t(lang, "caSha") }), hash, copy.el]);
         const picker = h("input", { attrs: {
             type: "file", accept: ".pem,.crt,.cer", class: "control", "aria-label": t(lang, "caChoose"),
         } });
         const note = h("p", { attrs: { class: "muted" } });
+        const chosenSha = h("code", { attrs: { class: "cert-sha", hidden: true } });
         const status = badge({ text: t(lang, "loading") });
         const upload = button({ label: t(lang, "caUpload"), variant: "primary", icon: "upload",
             onClick: () => { void uploadCa(target); } });
         const removeButton = button({ label: t(lang, "caDelete"), variant: "danger",
             onClick: () => confirmDelete(target) });
+        const jump = target !== "http" && h("a", {
+            text: t(lang, target === "mqtt" ? "network" : "ntrip") + " →",
+            attrs: { class: "button button-ghost", href: target === "mqtt" ? "#/network" : "#/ntrip" },
+        });
         const body = h("div", { attrs: { class: "page-stack" } }, [
             fields.el, hashRow, h("label", { attrs: { class: "field" } },
-                [t(lang, "caChoose"), picker]), note,
+                [t(lang, "caChoose"), picker]), note, chosenSha,
             target === "mqtt" && h("p", { text: t(lang, "caDeleteMqtt"), attrs: { class: "muted" } }),
-            h("div", { attrs: { class: "pb-a" } }, [upload.el, removeButton.el]),
+            h("div", { attrs: { class: "pb-a" } }, [upload.el, removeButton.el, jump]),
         ]);
         const panel = card({ title: t(lang, TARGET_LABEL[target]), icon: "shield-check",
             status: status.el, body, memory: { store, id: "ca-" + target } });
-        scope.add(copy.destroy);
-        return { el: panel.el, picker, fields, hash, hashRow, note, status, upload,
+        return { el: panel.el, picker, fields, hash, hashRow, note, chosenSha, status, upload,
             remove: removeButton, destroy: panel.destroy };
     }
 
@@ -141,29 +146,6 @@ export function certs(ctx: PageContext): ShellPage {
         const base = named ? t(lang, named) : error.err;
         if (error.code !== undefined) return base + " (" + error.err + " · " + error.code + ")";
         return error.status ? base + " (HTTP " + error.status + ")" : base + " (" + error.err + ")";
-    }
-
-    /** Copies the visible digest after the device reports one. */
-    function copyHash(node: HTMLElement): void {
-        const value = node.textContent ?? "";
-        if (!value) return;
-        if (!navigator.clipboard) {
-            legacyCopy(value);
-            return;
-        }
-        void navigator.clipboard.writeText(value).then(
-            () => announce(t(lang, "caCopied")), () => legacyCopy(value));
-    }
-
-    /** Copies through a temporary textarea when the Clipboard API is unavailable. */
-    function legacyCopy(value: string): void {
-        const area = h("textarea", { attrs: { class: "visually-hidden", readonly: "", tabindex: "-1" } });
-        area.value = value;
-        document.body.appendChild(area);
-        area.select();
-        const copied = typeof document.execCommand === "function" && document.execCommand("copy");
-        area.remove();
-        if (copied) announce(t(lang, "caCopied"));
     }
 
     /** Reads only the summary when the device reports an installed or stale CA. */
@@ -183,11 +165,15 @@ export function certs(ctx: PageContext): ShellPage {
             info.size >= 1024 ? (info.size / 1024).toFixed(1) + " KB" : info.size + " B"]);
         slot.hash.textContent = info?.sha256 ?? "";
         slot.hashRow.hidden = !info?.sha256;
+        const same = Boolean(current.chosen && info?.sha256 &&
+            current.chosen.sha.toLowerCase() === info.sha256.toLowerCase());
         slot.note.textContent = current.localError ? t(lang, current.localError) :
             current.chosen ? current.chosen.name + " · " + (current.chosen.size >= 1024
                 ? (current.chosen.size / 1024).toFixed(1) + " KB" : current.chosen.size + " B") +
-                " · " + t(lang, "caFileReady") : current.error;
-        slot.note.dataset.tone = current.localError || current.error ? "danger" : "neutral";
+                " · " + t(lang, same ? "caSameSha" : "caFileReady") : current.error;
+        slot.note.dataset.tone = current.localError || current.error ? "danger" : same ? "warn" : "neutral";
+        slot.chosenSha.textContent = current.chosen?.sha ?? "";
+        slot.chosenSha.hidden = !current.chosen;
         slot.picker.disabled = !ready || pending !== undefined;
         slot.upload.update({ disabled: !ready || pending !== undefined || !current.chosen,
             pending: pending === target });

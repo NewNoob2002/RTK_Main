@@ -6,13 +6,14 @@ body {
     color: var(--c-text);
     font: var(--text-body)/1.5 var(--font-body);
     overflow-wrap: break-word;
+    -webkit-font-smoothing: antialiased;
 }
 button, input, select { color: inherit; font: inherit; }
 a { color: var(--c-primary); }
 a:hover { color: var(--c-primary-hover); }
 h1, h2, h3, p, dl, dd { margin: 0; }
-h1 { font-size: var(--text-title); font-weight: 650; line-height: 1.25; }
-h2 { font-size: var(--text-card); font-weight: 650; line-height: 1.35; }
+h1 { font-size: var(--text-title); font-weight: 700; letter-spacing: -.015em; line-height: 1.25; }
+h2 { font-size: var(--text-card); font-weight: 650; letter-spacing: -.01em; line-height: 1.35; }
 h3 { font-size: var(--text-body); font-weight: 600; }
 :focus { outline: var(--focus-width) solid var(--c-focus); outline-offset: var(--focus-offset); }
 h1:focus { outline: none; }

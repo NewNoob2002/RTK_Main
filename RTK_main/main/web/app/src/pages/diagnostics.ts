@@ -1,11 +1,12 @@
 // Diagnostics 页面：常驻 status.dev、前端计数与 cmd diag / diag.tasks 快照（FM-68–71、E-18）。
 import type { Lifecycle } from "../core/lifecycle";
 import { t } from "../i18n";
+import { buildDiagReport, fileStamp, safeTag } from "../services/config-backup";
 import { queryDiagnostic, type DiagReply, type DiagTasksReply } from "../services/config-service";
 import { button } from "../ui/components/controls";
 import { errorState, loadingState, table } from "../ui/components/display";
 import { alert } from "../ui/components/feedback";
-import { h } from "../ui/dom";
+import { downloadJson, h } from "../ui/dom";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
@@ -19,6 +20,25 @@ const HEAP_METRICS = "free,allocated,min,largest,free_blocks,allocated_blocks,to
 export function diagnosticsPage(ctx: PageContext): ShellPage {
     const { lang, scope, store, transport } = ctx;
     const host = createPageHost(ctx);
+    let lastDiag: DiagReply | undefined;
+    let lastTasks: DiagTasksReply | undefined;
+
+    const exportBtn = button({ label: t(lang, "diagExp"), icon: "download", onClick: () => {
+        const hello = store.get("hello");
+        const report = buildDiagReport({
+            hello,
+            conn: store.get("conn"),
+            status: store.get("status"),
+            config: store.get("config"),
+            caps: store.get("caps"),
+            frontend: { transport: transport.stats, requests: transport.requests.stats },
+            diag: lastDiag,
+            tasks: lastTasks,
+        });
+        downloadJson("rtk-diag-" + safeTag(hello?.bt_name) + "-" + fileStamp() + ".json", report);
+        host.notify(t(lang, "diagExpOk"));
+    } });
+    scope.add(exportBtn.destroy);
 
     const fr = t(lang, "diagFr");
     const mn = t(lang, "diagMn");
@@ -84,6 +104,7 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
     host.controls.appendChild(topGrid);
 
     diagCard("d-hp", t(lang, "diagHp"), "diag", (reply, body) => {
+        lastDiag = reply;
         if (reply.truncated) body.appendChild(alert({ title: t(lang, "diagTr"), description: t(lang, "diagTrD"), tone: "warn" }).el);
         const fmt = (v: number | undefined, i: number) => typeof v !== "number" ? "--" : i < 4 ? formatKb(v) : String(v);
         body.appendChild(table({
@@ -104,6 +125,7 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
         }
     });
     diagCard("d-tk", t(lang, "diagTk"), "diag.tasks", (reply, body) => {
+        lastTasks = reply;
         body.appendChild(h("p", { text: t(lang, "diagTk") + ": " + (reply.task_count ?? "--"), attrs: { class: "pb-n muted" } }));
         const bytes = (v: number | undefined) => typeof v === "number" ? v + " B" : "--";
         body.appendChild(table({
@@ -125,5 +147,5 @@ export function diagnosticsPage(ctx: PageContext): ShellPage {
 
     watch(ctx, ["status", "conn", "config", "pending", "caps"], syncCounters);
     syncCounters();
-    return host.finish();
+    return host.finish(h("div", { attrs: { class: "page-head-end" } }, [exportBtn.el]));
 }

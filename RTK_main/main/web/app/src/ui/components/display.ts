@@ -177,9 +177,14 @@ function statePanel(kind: StateKind, options: { lang: Language; title?: string; 
     } as const;
     const [label, glyph] = styles[kind];
     const action = options.retry && button({ label: t(options.lang, "retry"), onClick: options.retry });
+    const skel = kind === "loading" && h("div", { attrs: { class: "skel-group", "aria-hidden": "true" } }, [
+        h("span", { attrs: { class: "skel skel-lg" } }),
+        h("span", { attrs: { class: "skel skel-md" } }),
+        h("span", { attrs: { class: "skel skel-sm" } }),
+    ]);
     return { el: h("section", { attrs: { class: "state-panel", "aria-busy": kind === "loading" ? "true" : undefined } }, [
         icon(glyph), h("h2", { text: options.title ?? t(options.lang, label) }),
-        h("p", { text: options.description }), action && action.el,
+        h("p", { text: options.description }), skel, action && action.el,
     ]), destroy: action ? action.destroy : undefined };
 }
 

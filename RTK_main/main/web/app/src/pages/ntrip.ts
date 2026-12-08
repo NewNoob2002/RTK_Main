@@ -12,7 +12,7 @@ import { correctionView, formatCorrAge } from "../ui/receiver-status";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
 import {
-    addCard, buildDraftForm, createPageHost, errorText, formatKb, muted, readoutList, stack, swapPanel, watch,
+    addCard, buildDraftForm, buildProfileBar, createPageHost, errorText, formatKb, muted, readoutList, stack, swapPanel, watch,
 } from "./p4b-shared";
 
 const NTRIP_KEYS = [
@@ -139,8 +139,11 @@ export function ntripPage(ctx: PageContext): ShellPage {
     liveList.values[7]!.classList.add("pb-m");
 
     const split = h("div", { attrs: { class: "pb-split" } });
-    const clientCard = addCard(ctx, split, "t-fg", t(lang, "ntripClient"), "radio-tower", form.el,
-        { meta: t(lang, "ntripOver4g"), flush: true }).el;
+    const certLink = h("a", { text: t(lang, "caNav") + " →", attrs: { class: "button button-ghost", href: "#/system/certs" } });
+    const ntripProfiles = buildProfileBar(ctx, host, "ntrip");
+    const clientCard = addCard(ctx, split, "t-fg", t(lang, "ntripClient"), "radio-tower",
+        h("div", {}, [ntripProfiles, form.el]),
+        { meta: t(lang, "ntripOver4g"), actions: certLink, flush: true }).el;
     addCard(ctx, split, "t-st", t(lang, "ntripLive"), "activity", liveList.el, { status: liveStatus.el });
     host.controls.appendChild(split);
 

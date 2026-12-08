@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it } from "vitest";
-import type { CaAccepted, CaInfo, CaTarget, HttpClient, HttpResult } from "../../src/core/http";
+import { sha256Hex, type CaAccepted, type CaInfo, type CaTarget, type HttpClient, type HttpResult } from "../../src/core/http";
 import { Lifecycle } from "../../src/core/lifecycle";
 import type { Route } from "../../src/core/router";
 import { Store } from "../../src/core/store";
@@ -354,5 +354,26 @@ it("releases the lock and advances queued requests after rejections and HTTP err
     expect(m.inFlight()).toBe(0);
     expect(del.disabled).toBe(false);
     expect(m.maxInFlight()).toBe(1);
+    m.scope.dispose();
+});
+
+it("previews the selected PEM SHA-256, flags an identical installed CA, and links to protocol pages", async () => {
+    const m = mount();
+    await settle();
+    const expectedSha = sha256Hex(new TextEncoder().encode(VALID_PEM));
+    m.queue.shift()!.resolveOk({ state: "valid", cn: "MQTT CA", size: 512, sha256: expectedSha });
+    await settle();
+    m.queue.shift()!.resolveOk({ state: "none" });
+    await settle();
+    m.queue.shift()!.resolveOk({ state: "none" });
+    await settle();
+
+    await choosePem(m.page.el, "mqtt");
+    const mqttCard = m.page.el.querySelector<HTMLElement>('[data-card="ca-mqtt"]')!;
+    const codes = Array.from(mqttCard.querySelectorAll<HTMLElement>("code.cert-sha")).map((el) => el.textContent);
+    expect(codes).toEqual([expectedSha, expectedSha]);
+    expect(mqttCard.textContent).toContain("Same as installed");
+    expect(mqttCard.querySelector<HTMLAnchorElement>('a[href="#/network"]')).not.toBeNull();
+    expect(m.page.el.querySelector<HTMLAnchorElement>('[data-card="ca-ntrip"] a[href="#/ntrip"]')).not.toBeNull();
     m.scope.dispose();
 });

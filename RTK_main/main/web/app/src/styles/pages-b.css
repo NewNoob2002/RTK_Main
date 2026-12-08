@@ -24,11 +24,14 @@
     flex-wrap: wrap;
     align-items: center;
     padding: 12px 16px;
+    background: var(--c-surface-footer);
     border-bottom: var(--line) solid var(--c-divider);
 }
 .pb-toolbar > * { margin: 2px 8px 2px 0; }
 .pb-toolbar-end { margin-left: auto; margin-right: 0; }
 .pb-toolbar-label { font-size: 13px; color: var(--c-text-muted); }
+.pb-tpl-pick { min-height: 34px; }
+.pb-tpl-name { width: 150px; min-height: 34px; }
 .pb-split, .pb-two {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

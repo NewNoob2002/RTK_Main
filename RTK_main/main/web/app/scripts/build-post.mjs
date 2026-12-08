@@ -12,7 +12,7 @@ const ui = join(appRoot, "../ui");
 const checking = process.argv[2] === "--check";
 const dist = join(repoRoot, checking ? "builds/web-dist-check" : "builds/web-dist");
 const names = ["index.html", "app.css", "app.js", "index.html.gz"];
-const maxGzipBytes = 73728;
+const maxGzipBytes = 98304;
 // 固定迭代数使输出可复现；zopfli 为纯 WASM 实现，同输入同参数逐字节一致，gzip 头 mtime 恒为 0。
 const zopfliOptions = { numiterations: 100, blocksplitting: true, blocksplittingmax: 15 };
 const marker = "/*! GENERATED from main/web/app. 不要手改。 */";

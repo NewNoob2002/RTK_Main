@@ -12,11 +12,12 @@ import {
     isSecretSet, orderEnableLast, runSerialBatch, subscribeFormSave,
     type SerialBatchItem, type SerialBatchReport,
 } from "../services/config-service";
+import { deleteProfile, loadProfiles, PROFILE_KEYS, saveProfile, type ProfileKind } from "../services/profiles";
 import { button, input, select, stepper, toggleSwitch, type Choice } from "../ui/components/controls";
 import { badge, card, saveState, type BadgeState, type Tone } from "../ui/components/display";
 import { alert, toast } from "../ui/components/feedback";
 import { listen, type Component } from "../ui/components/shared";
-import { h } from "../ui/dom";
+import { copyText, h } from "../ui/dom";
 import type { IconName } from "../ui/icons";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
@@ -46,7 +47,22 @@ export function watch(
     for (const s of slices) ctx.scope.add(ctx.store.subscribe(s, fn));
 }
 
-/** Creates a collapsible card with memory and mounts it into the target container. */
+/** Builds a compact ghost copy button with temporary visual confirmation. */
+export function copyButton(ctx: PageContext, read: () => string, disabled = true) {
+    let timer: number | undefined;
+    const label = t(ctx.lang, "caCopy");
+    const done = t(ctx.lang, "copied");
+    const btn = button({ label, variant: "ghost", disabled, onClick: () => copyText(read(), () => {
+        ctx.announce(done);
+        btn.el.textContent = done;
+        if (timer !== undefined) ctx.clock.clear(timer);
+        timer = ctx.clock.set(1500, () => { timer = undefined; btn.el.textContent = label; });
+    }) });
+    ctx.scope.add(() => { if (timer !== undefined) ctx.clock.clear(timer); btn.destroy(); });
+    return btn;
+}
+
+/** Builds a collapsible card with memory and mounts it into the target container. */
 export function addCard(
     ctx: PageContext, target: HTMLElement, id: string, title: string, icon: IconName, body: Node,
     extra: { status?: Node; actions?: Node; meta?: string | Node; footer?: Node; flush?: boolean } = {},
@@ -511,4 +527,77 @@ export function buildDraftForm(
         el: h("div", {}, [body, saveBar]),
         sync,
     };
+}
+
+/** Builds a localStorage-backed server template toolbar (never saving passwords). */
+export function buildProfileBar(ctx: PageContext, host: PageHost, kind: ProfileKind): HTMLElement {
+    const { lang, scope, store } = ctx;
+    const keys = PROFILE_KEYS[kind];
+    let profiles = loadProfiles(kind);
+    let selected = "";
+
+    const picker = h("select", { attrs: { class: "control pb-tpl-pick", "aria-label": t(lang, "tplPick") } });
+    const nameInput = h("input", { attrs: {
+        type: "text", class: "control pb-tpl-name", maxlength: "32",
+        placeholder: t(lang, "tplName"), "aria-label": t(lang, "tplName"),
+    } });
+    const saveBtn = button({ label: t(lang, "tplSave"), onClick: () => {
+        const name = nameInput.value.trim();
+        if (!name) return;
+        const cfg = store.get("config");
+        const drafts = store.get("drafts");
+        const snap: Record<string, string> = {};
+        for (const k of keys) {
+            const d = drafts[k];
+            if (d && !d.invalidated) { snap[k] = d.value; continue; }
+            const c = cfg[k];
+            if (typeof c === "boolean") snap[k] = c ? "1" : "0";
+            else if (typeof c === "number" || typeof c === "string") snap[k] = String(c);
+        }
+        profiles = saveProfile(kind, name, snap);
+        selected = name.slice(0, 32);
+        render();
+        host.notify(t(lang, "tplSaved"));
+    } });
+    const delBtn = button({ label: t(lang, "tplDel"), variant: "danger", disabled: true, onClick: () => {
+        if (!selected) return;
+        profiles = deleteProfile(kind, selected);
+        selected = "";
+        nameInput.value = "";
+        render();
+        host.notify(t(lang, "tplDeleted"));
+    } });
+    scope.add(saveBtn.destroy);
+    scope.add(delBtn.destroy);
+
+    /** Refreshes the template dropdown and action availability. */
+    function render(): void {
+        picker.textContent = "";
+        const head = t(lang, "tplPick") + (profiles.length ? " (" + profiles.length + ")" : "");
+        picker.appendChild(h("option", { text: head, attrs: { value: "" } }));
+        for (const p of profiles) picker.appendChild(h("option", { text: p.name, attrs: { value: p.name } }));
+        picker.value = selected;
+        delBtn.update({ disabled: !selected });
+        saveBtn.update({ disabled: !nameInput.value.trim() });
+    }
+
+    listen(scope, picker, "change", () => {
+        selected = picker.value;
+        const hit = profiles.find((p) => p.name === selected);
+        if (hit) {
+            nameInput.value = hit.name;
+            const cfg = store.get("config");
+            for (const [k, v] of Object.entries(hit.values)) {
+                const c = cfg[k];
+                const cur = typeof c === "boolean" ? (c ? "1" : "0") : c !== undefined && typeof c !== "object" ? String(c) : "";
+                if (v === cur) store.discardDraft(k);
+                else store.editDraft(k, v);
+            }
+            host.notify(t(lang, "tplApplied"));
+        }
+        render();
+    });
+    listen(scope, nameInput, "input", () => { saveBtn.update({ disabled: !nameInput.value.trim() }); });
+    render();
+    return h("div", { attrs: { class: "pb-toolbar" } }, [picker, nameInput, saveBtn.el, delBtn.el]);
 }
