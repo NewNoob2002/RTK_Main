@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-12-07（`main` `8f6cd86`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
+截至 2026-12-08（V3.1.2 含 CA1–CA3 与 0x33 v2/v3 已合入 `main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，验收标准见 `docs/acceptance.md`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批，2026-12-02 IND1/N3a 任务卡一批，2026-12-07 F2–F4/JSON1/NW1–NW2/N3c–N8/WV2 任务卡、中间评审报告与旧版 sw-2026-12-04 交接手册一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）、`git show 2e7790a:RTK_main/docs/<路径>`（2026-12-07 批）取回。仍被 ADR、工具、交接手册或验收引用的报告保留在 `docs/reports/`。
@@ -75,7 +75,7 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
-| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）→ F2 Wi-Fi 模式 MQTT（`95993ff`）→ NW1 交接唤醒（`ab12253`）→ N3c 第一部分（0x33 接通 `mqtt.*` + CA 扩展字段）与 NW2 失败诊断（`67a519e`）→ N3d/N5–N8（`ee6c65b`～`727bc8b`）→ CA1+CA2 运行期 CA 存储/网页/蓝牙 0x34 上传（合入 `8f6cd86`）→ CA3 MQTT `cfg.ca.*` 远程两段提交与回滚（合入 `2608e66`，实机 HIL 16/16 PASS，见 `docs/reports/HIL-ca3.md`；待平台联调）。后续剩余 NTRIP over TLS |
+| 4G | ADR-0021 已批准（2026-11-26）：N1 驱动+链路（`47772e5`）→ N2 NTRIP+RTCM 来源仲裁（`7131787`）→ N3a MQTT 链路（`4381e3a`）→ N3b 服务器 warning 报警（`30b3c2b`）→ F2 Wi-Fi 模式 MQTT（`95993ff`）→ NW1 交接唤醒（`ab12253`）→ N3c 第一部分（0x33 接通 `mqtt.*` + CA 扩展字段）与 NW2 失败诊断（`67a519e`）→ N3d/N5–N8（`ee6c65b`～`727bc8b`）→ CA1+CA2 运行期 CA 存储/网页/蓝牙 0x34 上传（合入 `8f6cd86`）→ CA3 MQTT `cfg.ca.*` 远程两段提交与回滚（合入 `2608e66`，实机 HIL 16/16 PASS，见 `docs/reports/HIL-ca3.md`）→ **V3.1.2 + 0x33 v2/v3**（APP-07 TLS 开关、APP-08 上报间隔、APP-09 MQTT 状态与失败原因，46/46 门禁及 P2+EC600U 真机 HIL 12/12 PASS，见 `docs/reports/HIL-v312-0x33v3.md` 与 `docs/reports/P2-handoff-v311.md` 末节；待平台与 App 联调）。后续剩余 NTRIP over TLS |
 | F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
 | N5 合入后 PHONE 堆低点排查 | N5（`hil/n5`，`docs/reports/HIL-n5.md`）HIL 堆预算记为 PASS（附记录）：BT 空闲低水位 41,344 B 达标；PHONE 会话建立后（启动后 51,749 ms，`spp=1`，4G/NTRIP 已连接）瞬时低点 32,992 B。未插桩对照 main 33,452 B / N5 33,016 B，差 436 B ≈ N5 常驻增量 416 B，低点为 main 既有问题，疑与上一行 ① SPP 建链瞬态尖峰同源，分配者待定位。 |
 | WP-FENCE-SRV 与下一阶段 | `docs/tasks/WP-FENCE-SRV.md` 全系列 **S0（`51a9e49`、`bc505fd`）→ S1（`27a7852`）→ JSON1（`a1b9133`）→ F3a（`376575c`）→ F4+S2（`1a412fd`）→ F3b（`420bf5a`）→ S3 交接包 + OLED MQTT + Web/Server 坐标编辑（`89192f5`、`7e5cc5e`）** 均已闭环合入 `main` → 下一步推进 **B4（电池电量估算与充电防跳格优化）** 与外场补测（室外 `fence.alarm` / LED 目视）。 |

@@ -371,13 +371,16 @@ void testNtripGroupValidation()
     TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(phoneMqttWrites, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL_size_t(4U, state.calls);
     TEST_ASSERT_EQUAL_size_t(4U, state.fieldCount);
-    TEST_ASSERT_EQUAL(Error::kLocked, service.set("mqtt.tls", "1", Caller::kPhone, ticket));
-    TEST_ASSERT_EQUAL(Error::kLocked, service.set("mqtt.interval", "5", Caller::kPhone, ticket));
+    // 0x33 v3 允许 Nav App 写 TLS 与上报间隔；MQTT 远程通道仍不可写。
     const std::array tls{settings::FieldWrite{KeyId::kMqttTls, "1"}};
     const std::array interval{settings::FieldWrite{KeyId::kMqttInterval, "5"}};
-    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(tls, Caller::kPhone, ticket));
-    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(interval, Caller::kPhone, ticket));
+    const std::array badInterval{settings::FieldWrite{KeyId::kMqttInterval, "0"}};
+    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(tls, Caller::kMqtt, ticket));
+    TEST_ASSERT_EQUAL(Error::kBadValue, service.setNetGroup(badInterval, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL_size_t(4U, state.calls);
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(tls, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(interval, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(6U, state.calls);
 
     for (const auto key : {"mqtt.client_id", "mqtt.user"}) {
         const auto *spec = settings::findKey(key);

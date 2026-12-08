@@ -26,10 +26,6 @@ static_assert(sizeof(kConnectFormat) - 6U + 2U * kMaxSnBytes + Config{}.pass.siz
 constexpr int32_t kAtFailure = -100;
 constexpr int32_t kResultTimeout = -101;
 constexpr int32_t kBadConfig = -102;
-constexpr int32_t kCaMismatch = -103;
-constexpr int32_t kNoCa = -104;
-constexpr int32_t kCaBusy = -105;
-constexpr int32_t kCaStorage = -106;
 constexpr int32_t kUfsNotFound = 405;
 constexpr int32_t kSubRejected = 128;
 constexpr int32_t kReceiveSlots = 5;

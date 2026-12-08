@@ -965,6 +965,90 @@ void testGsmProbeWaitWindow()
     checkReply(std::span{transport.frame}.first(transport.len), kGsmInfo, kQueryRes, wantSnapshot);
 }
 
+/** @brief 验证 Nav 0x33 v0–v3 查询截断、ext_ver 回填与 SET 长度版本校验。 */
+void testThingsboardVersions()
+{
+    struct TbState {
+        core::PhoneThingsboardReply reply{};
+        size_t lastSetLen = 0U;
+        unsigned setCalls = 0U;
+    } tb{};
+    for (size_t i = 0U; i < tb.reply.size(); ++i) {
+        tb.reply[i] = static_cast<uint8_t>(i + 1U); // 逐字节非零，验证截断与版本改写。
+    }
+    RouterFixture f{};
+    f.phone.ops.ctx = &tb;
+    f.phone.ops.readThingsboard = [](const void *ctx) noexcept {
+        return static_cast<const TbState *>(ctx)->reply;
+    };
+    f.phone.ops.setThingsboard = [](void *ctx, std::span<const uint8_t> raw) noexcept {
+        auto &state = *static_cast<TbState *>(ctx);
+        ++state.setCalls;
+        state.lastSetLen = raw.size();
+        return true;
+    };
+    f.phone.ops.thingsboardResult = [](const void *) noexcept -> std::optional<bool> {
+        return std::nullopt;
+    };
+
+    // 查询：空/0 → 86 B，1 → 89 B，2 → 91 B，3/更高 → 94 B，ext_ver 填实际版本。
+    f.expectReply(kNav, kPppOrTb, kQuery, {}, kQueryRes,
+                  std::span{tb.reply}.first(core::kPhoneThingsboardBytes));
+    f.expectReply(kNav, kPppOrTb, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes,
+                  std::span{tb.reply}.first(core::kPhoneThingsboardBytes));
+    struct QueryCase {
+        uint8_t reqVer;
+        uint8_t wantVer;
+        size_t wantLen;
+    };
+    for (const auto item : std::array<QueryCase, 4U>{{{1U, 1U, core::kPhoneThingsboardV1Bytes},
+                                                      {2U, 2U, core::kPhoneThingsboardV2Bytes},
+                                                      {3U, 3U, core::kPhoneThingsboardV3Bytes},
+                                                      {9U, 3U, core::kPhoneThingsboardV3Bytes}}}) {
+        auto expected = tb.reply;
+        expected[core::kPhoneThingsboardBytes] = item.wantVer;
+        f.expectReply(kNav, kPppOrTb, kQuery, std::array<uint8_t, 1U>{item.reqVer}, kQueryRes,
+                      std::span{expected}.first(item.wantLen));
+    }
+
+    // SET：仅接受长度与 ext_ver 匹配的 86/88/89/91/94 B，且 v1/v2 裁成 88 B、v3 保留 94 B。
+    const auto expectAccepted = [&](std::span<const uint8_t> payload, size_t wantLen) {
+        const proto::FrameView frame{
+            .msgId = kPppOrTb, .sender = kNav, .type = kSet, .payload = payload};
+        TEST_ASSERT_TRUE(f.router.handle(core::Role::kPhone, frame, 0U, f.reply) ==
+                         core::DispatchResult::kDeferred);
+        TEST_ASSERT_EQUAL_UINT(wantLen, tb.lastSetLen);
+        f.phone.thingsboardWaiting = false;
+    };
+    auto buf = tb.reply;
+    expectAccepted(std::span{buf}.first(core::kPhoneThingsboardBytes),
+                   core::kPhoneThingsboardBytes);
+    buf[core::kPhoneThingsboardBytes] = 1U;
+    expectAccepted(std::span{buf}.first(core::kPhoneThingsboardSetBytes),
+                   core::kPhoneThingsboardSetBytes);
+    expectAccepted(std::span{buf}.first(core::kPhoneThingsboardV1Bytes),
+                   core::kPhoneThingsboardSetBytes);
+    buf[core::kPhoneThingsboardBytes] = 2U;
+    expectAccepted(std::span{buf}.first(core::kPhoneThingsboardV2Bytes),
+                   core::kPhoneThingsboardSetBytes);
+    buf[core::kPhoneThingsboardBytes] = 3U;
+    expectAccepted(std::span{buf}.first(core::kPhoneThingsboardV3Bytes),
+                   core::kPhoneThingsboardV3Bytes);
+    TEST_ASSERT_EQUAL_UINT(5U, tb.setCalls);
+
+    // 长度与版本不匹配或未知长度均拒绝，不触发回调。
+    buf[core::kPhoneThingsboardBytes] = 2U;
+    f.expectReply(kNav, kPppOrTb, kSet, std::span{buf}.first(core::kPhoneThingsboardV3Bytes),
+                  kSetRes, kFail);
+    buf[core::kPhoneThingsboardBytes] = 3U;
+    f.expectReply(kNav, kPppOrTb, kSet, std::span{buf}.first(core::kPhoneThingsboardV2Bytes),
+                  kSetRes, kFail);
+    f.expectReply(kNav, kPppOrTb, kSet, std::span{buf}.first(core::kPhoneThingsboardV1Bytes),
+                  kSetRes, kFail);
+    f.expectReply(kNav, kPppOrTb, kSet, std::span{buf}.first(93U), kSetRes, kFail);
+    TEST_ASSERT_EQUAL_UINT(5U, tb.setCalls);
+}
+
 /** @brief 执行手机兼容路由与延迟应答主机测试。 @retval Unity 结果。 */
 int main()
 {
@@ -979,5 +1063,6 @@ int main()
     RUN_TEST(testWifiControl);
     RUN_TEST(testF9pSatMaskCapsAndSbasGate);
     RUN_TEST(testGsmProbeWaitWindow);
+    RUN_TEST(testThingsboardVersions);
     return UNITY_END();
 }

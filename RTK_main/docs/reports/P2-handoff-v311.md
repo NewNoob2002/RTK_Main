@@ -33,3 +33,20 @@
 - **PASS** 本机 OpenSSL 4.1.1 实测 3.7 中有效 CA、过期 CA、叶子证书三条生成命令，叶子证书 `openssl verify` 通过且 `CA:FALSE`。
 - **PASS** PDF 交接包 `builds/handoff-1208/RTK-P2-handoff-2026-12-08.zip`（SHA-256 `b3da7f21…d6ee2e`）：`uv run --with weasyprint --with markdown` 执行 `builds/handoff-1208/render.py` 生成 A4 15 页手册，字体全部内嵌；附 V3.1.1 固件与测试 CA，`sha256sum -c` 通过。
 - **NOT_RUN** EC600U 对多证书 PEM 的支持未经 HIL 确认。
+
+## 2026-12-08 V3.1.2 交接包（CA1–CA3）
+
+用户确认：0x33 v2（APP-09）本次不实现，手册中标为协议预留；版本号定为 `V3.1.2`。分支 `release/v3.1.2`，`02539b7` 在 `main@75b8b7b` 上只改 `RTK_FW_VERSION` 并重算该文件冻结哈希。手册 `docs/handoff/sw-2026-12-08/P2-software-handoff.md` 改为随附 V3.1.2：§0 变化表与升级/首次导入 CA 步骤、§0.2 CA 与 Nav 接口现状、APP-06 按 N3d 改为可编辑身份、新增 APP-13 证书页、0x33 v2 标注未实现、`dev.caps` 15 项与 `dev.ca` 事件、§3.7 CA3 已完成。
+
+- **PASS** `idf.py -B builds/rel-v312/idf build`（默认 DEV 档，`CONFIG_RTK_MQTT_CA_PEM=""`），0 warning，镜像 1,722,896 B；`esptool image-info` 版本 `V3.1.2`、校验和与验证哈希有效（`builds/rel-v312/build.log`、`image-info.log`）。
+- **PASS** 交接包 `builds/rel-v312/RTK-P2-handoff-V3.1.2.zip`（SHA-256 `32959d3b…5e69628b`）：手册 PDF 15 页、CA3 平台确认清单 PDF、OTA 镜像 `f99a20d7…2d7f8b26`、测试 VPS CA（与 V3.1.1 包逐字节一致）；解包 `sha256sum -c` 通过，镜像与构建产物 `cmp` 一致。
+- **NOT_RUN** 主机测试与完整门禁（相对已过门禁的 `75b8b7b` 仅版本字符串变化）；台架整机 OTA 升级到 V3.1.2、导入 CA 后上线与 `dev.caps` 15 项核对，待用户执行后再发出。
+
+## 2026-12-08 V3.1.2 补充：0x33 v2/v3（TLS 开关、上报间隔与 MQTT 状态/原因码）
+
+按用户确认的方案在 `release/v3.1.2` 上补齐蓝牙 `0x33` v2（91 B，APP-09 MQTT 状态与失败原因）与 v3（94 B，APP-07 TLS 开关与 APP-08 上报间隔），放开 `mqtt.tls`/`mqtt.interval` 的手机写权限，保持 86/88/89/91 B 兼容，并同步更新 `docs/protocol/phone_protocol.md`（已重算该文件冻结哈希）与 `docs/handoff/sw-2026-12-08/P2-software-handoff.md`。
+
+- **PASS** `tools/ci/run_gates.sh --prefix v312-0x33 --skip-tidy`（46/46 PASS）：冻结校验、`test/services`（含新增 0x33 v0–v3 路由测试）、`test/settings`、`test/cellular`（含 `testPhoneStatus`）、`tools/main_host_check`（253/253，普通 + ASan/UBSan）、其余全部主机套件、格式检查、`doc_check`、全部 9 份 ESP-IDF 目标构建（0 warning）、`g7b_check` 与 `no-cli-deps`。
+- **PASS（改动范围）** `clang-tidy` 对 `PhoneCompatService.cpp`（0 错误）与 `MqttProto.hpp::phoneStatus()`（0 错误）无新增告警；全仓 `G5b-tidy` 仍含与本次无关的既有告警。
+- **PASS** 新 V3.1.2 镜像 `builds/v312-0x33-idf/rtk_main.bin`（1,723,584 B，SHA-256 `6375baca…ae3d792b`，`CONFIG_RTK_CONSOLE_PROFILE_DEV=y`，`CONFIG_RTK_MQTT_CA_PEM=""`，`esptool image-info` 版本 `V3.1.2` 有效）；交接包 `builds/rel-v312/RTK-P2-handoff-V3.1.2.zip`（SHA-256 `97660bbf…cafb23f9`，含 16 页手册 PDF、CA3 平台确认清单 PDF、`rtk_main-V3.1.2-ota.bin`、`test-vps-mqtt-ca.pem` 与 `SHA256SUMS`）解包校验与逐字节 `cmp` 均通过。
+- **PASS** 真机台架 HIL（P2 v1.41 `1826M0056` + EC600U，见 `docs/reports/HIL-v312-0x33v3.md`）：SoftAP OTA 升级到 `V3.1.2`（17.79 s）；蓝牙 SPP 验证 `0x33` v0/v1/v2/v3/future 查询、v3 单帧切 TLS+端口+间隔、`0xFF`/0 保持、v2 回写兼容、5 项负向拒收、`interval_s=10` 实测周期 `[10023, 10005, 10040] ms`、`sys reboot` 重启保持、错账号 `conn:5` → `mqtt_state=4, mqtt_error=3`、`enable=0` 清零及原配置恢复（5 s 周期 `[5022, 5007] ms`）。物理拔电断电与真实 Nav App 界面未测；本地改动尚未 `git commit`/`push`，待确认后提交。
