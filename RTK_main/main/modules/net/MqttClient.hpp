@@ -127,8 +127,10 @@ private:
     [[nodiscard]] bool pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept;
     /** @brief 推进候选回滚前的关闭与清理阶段。 @param now: 单调毫秒。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
     [[nodiscard]] bool pollCaAbort(uint32_t now, bool ready) noexcept;
-    /** @brief 轮询候选提交或丢弃工作任务结果。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
-    [[nodiscard]] bool pollCaSettlement(bool sessionAllowed, bool ready) noexcept;
+    /** @brief 轮询候选提交或丢弃工作任务结果。 @param now: 单调毫秒。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollCaSettlement(uint32_t now, bool sessionAllowed, bool ready) noexcept;
+    /** @brief 进入在线态并安排 boot/net/run 后续步骤。 @param now: 单调毫秒。 */
+    void enterOnline(uint32_t now) noexcept;
     /** @brief 记录候选失败。 @param reason: 线路原因。 @param reset: 需隔离未完成通知。 */
     void abortCa(const char *reason, bool reset = false) noexcept;
     /** @brief 发送工作任务结算请求。 @param apply: 是否提升。 */

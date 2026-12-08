@@ -438,7 +438,21 @@ bool Client::pollCaAbort(uint32_t now, bool ready) noexcept
     return true;
 }
 
-bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
+void Client::enterOnline(uint32_t now) noexcept
+{
+    status_.state = State::kOnline;
+    status_.lastStep = Action::kIdle;
+    status_.lastError = 0;
+    status_.lastErrorSource = ErrorSource::kLocal;
+    status_.lastErrorAt = 0U;
+    attempts_ = 0U;
+    downMs_ = down_ && now - downAt_ >= kRecoveryEventMs ? now - downAt_ : 0U;
+    down_ = false;
+    telemetryAt_ = now;
+    step_ = !bootSent_ ? Action::kBoot : downMs_ != 0U ? Action::kNet : Action::kRun;
+}
+
+bool Client::pollCaSettlement(uint32_t now, bool sessionAllowed, bool ready) noexcept
 {
     const auto &work = requests_.settlement();
     if (!work.done.load(std::memory_order_acquire)) {
@@ -463,7 +477,12 @@ bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
         if (fence_.connected != nullptr) {
             fence_.connected(fence_.ctx);
         }
-        step_ = Action::kOnline;
+        // TB 不发布 p2/<SN>/online；试连转正后直接进入在线态。
+        if (sessionTb_) {
+            enterOnline(now);
+        } else {
+            step_ = Action::kOnline;
+        }
     } else {
         reconnect();
     }
@@ -498,7 +517,7 @@ bool Client::pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept
         return pollCaAbort(now, ready);
     }
     if (caPhase_ == CaPhase::kApply || caPhase_ == CaPhase::kDiscard) {
-        return pollCaSettlement(sessionAllowed, ready);
+        return pollCaSettlement(now, sessionAllowed, ready);
     }
     return false;
 }
@@ -876,16 +895,7 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         [[fallthrough]];
     case Action::kOnline:
         if (success) {
-            status_.state = State::kOnline;
-            status_.lastStep = Action::kIdle;
-            status_.lastError = 0;
-            status_.lastErrorSource = ErrorSource::kLocal;
-            status_.lastErrorAt = 0U;
-            attempts_ = 0U;
-            downMs_ = down_ && now - downAt_ >= kRecoveryEventMs ? now - downAt_ : 0U;
-            down_ = false;
-            telemetryAt_ = now;
-            step_ = !bootSent_ ? Action::kBoot : downMs_ != 0U ? Action::kNet : Action::kRun;
+            enterOnline(now);
             return;
         }
         break;

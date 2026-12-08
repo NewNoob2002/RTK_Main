@@ -912,6 +912,72 @@ void testThingsBoard()
     m.plainSetup();
 }
 
+/** @brief TB + TLS 下 cfg.ca.set 试连转正后不发布 p2/<SN>/online，直接以 TB 遥测上报 dev.ca。 */
+void testThingsBoardCaRotation()
+{
+    RotationStore::staged = false;
+    RotationStore::applying = nullptr;
+    RotationStore::writes = 0U;
+    Modem m;
+    m.mqtt.bindCaPort(RotationStore::kPort);
+    m.cfg.tls = true;
+    m.cfg.tb = true;
+    m.tick();
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    m.exchange("AT+QMTSUB=2,1,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
+               "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
+    m.tick();
+    m.tick();
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+    constexpr std::string_view request =
+        R"({"method":"cfg.ca.set","params":{"v":1,"id":42,"op":"cfg.ca.set","args":{"target":"mqtt","size":3,"page":0,"pages":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","pem_b64":"Q0EK"}}})";
+    m.rx("v1/devices/me/rpc/request/9", request, request.size());
+    m.tick();
+    m.feed("\r\n>");
+    m.feed("OK\r\n+QMTPUBEX: 2,3,0\r\n");
+    m.tick();
+    m.tick();
+    m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
+    m.exchange("AT+QFLST=\"UFS:n3a_trial.pem\"\r", "+QFLST: \"UFS:n3a_trial.pem\",3\r\nOK\r\n");
+    m.exchange("AT+QFDEL=\"UFS:n3a_trial.pem\"\r");
+    m.expect("AT+QFUPL=\"UFS:n3a_trial.pem\",3,3,0\r");
+    m.feed("\r\nCONNECT\r\n");
+    m.expect("CA\n");
+    m.feed("\r\n+QFUPL: 3,4941\r\nOK\r\n");
+    m.tick();
+    m.tlsSetup("UFS:n3a_trial.pem");
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    m.exchange("AT+QMTSUB=2,4,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
+               "OK\r\n+QMTSUB: 2,4,0,1,1\r\n");
+    TEST_ASSERT_NOT_NULL(RotationStore::applying);
+    RotationStore::staged = false;
+    RotationStore::applying->done.store(true, std::memory_order_release);
+    m.tick();
+    TEST_ASSERT_TRUE(m.mqtt.adoptCa(app::ca::Hash{}));
+    m.wire.clear();
+    for (int i = 0; i < 4; ++i) {
+        m.tick();
+    }
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    for (const auto &w : m.wire) {
+        TEST_ASSERT_NULL(std::strstr(w.c_str(), "p2/P2-001"));
+    }
+    TEST_ASSERT_FALSE(m.wire.empty());
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,5,1,0,\"v1/devices/me/telemetry\","));
+    m.feed(">");
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"({"evt":{"v":1,"evt":"dev.ca")"));
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("applied":true)"));
+    TEST_ASSERT_EQUAL_UINT(1U, RotationStore::writes);
+}
+
 /** @brief 连续配置写入不会压住旧连接的关闭，也不会在关闭确认前重配。 */
 void testReconnectWhileConfigUnstable()
 {
@@ -1653,6 +1719,7 @@ int main()
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
     RUN_TEST(testThingsBoard);
+    RUN_TEST(testThingsBoardCaRotation);
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);
     RUN_TEST(testConnectIdentityDuringBackoff);
