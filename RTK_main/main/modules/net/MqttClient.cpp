@@ -986,6 +986,19 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
     ++status_.rxMsgs;
     const std::string_view json{wire_.data(), rxSize_};
     step_ = Action::kRun;
+    if (rxRequest_ && sessionTb_ && !requests_.pending() &&
+        decodeGenAlarm(json, now, warning_, requests_.scratchTokens())) {
+        // TB 规则链的告警 RPC 不属于 S0 op；更新 warning 快照，由 NetModule 驱动指示报警。
+        const auto out = tx();
+        const int size =
+            std::snprintf(out.data(), out.size(),
+                          R"({"v":1,"id":%s,"code":0,"msg":"ok","data":{}})", rpcRidText_.data());
+        if (size > 0 && static_cast<size_t>(size) < out.size()) {
+            out_ = {out.data(), static_cast<size_t>(size)};
+            step_ = Action::kResponse;
+        }
+        return;
+    }
     if (rxRequest_) {
         fence::Stamp stamp;
         const auto device = snapshot(in.device, stamp);

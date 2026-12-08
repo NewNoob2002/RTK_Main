@@ -96,6 +96,33 @@ bool readPrecision(std::string_view text, float &out) noexcept
     return true;
 }
 
+/**
+ * @brief  从 JSON 对象读取 warning 与可选精度。
+ * @param  doc: 已解析视图。
+ * @param  params: 含 warning 字段的对象 token。
+ * @param  now: 接收时刻。
+ * @param  optionalPrecision: true 时允许缺少 warning_precision（TB 规则链只下发 warning）。
+ * @param[out] out: 成功后更新的快照，失败不改动。
+ * @retval 已解码。
+ * @note   纯函数；精度只用于显示，缺省为 0。
+ */
+bool readWarning(const web::JsonDoc &doc, int32_t params, uint32_t now, bool optionalPrecision,
+                 Warning &out) noexcept
+{
+    const int32_t warning = doc.findChild(params, "warning");
+    const int32_t precision = doc.findChild(params, "warning_precision");
+    Warning next{.receivedMs = now, .present = true};
+    next.value = doc.equalsString(warning, "1") ? 1U : doc.equalsString(warning, "2") ? 2U : 0U;
+    const bool precisionOk =
+        (optionalPrecision && precision == web::kJsonNoToken) ||
+        (doc.isString(precision) && readPrecision(doc.raw(precision), next.precision));
+    if (!doc.isObject(params) || next.value == 0U || !precisionOk) {
+        return false;
+    }
+    out = next;
+    return true;
+}
+
 } // namespace
 
 /**
@@ -119,17 +146,22 @@ bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
     if (web::parseJson(json, tokens, options, doc) != web::JsonParseStatus::kOk) {
         return false;
     }
-    const int32_t params = tb ? doc.root() : doc.find("params");
-    const int32_t warning = doc.findChild(params, "warning");
-    const int32_t precision = doc.findChild(params, "warning_precision");
-    Warning next{.receivedMs = now, .present = true};
-    next.value = doc.equalsString(warning, "1") ? 1U : doc.equalsString(warning, "2") ? 2U : 0U;
-    if (!doc.isObject(params) || next.value == 0U || !doc.isString(precision) ||
-        !readPrecision(doc.raw(precision), next.precision)) {
+    return readWarning(doc, tb ? doc.root() : doc.find("params"), now, tb, out);
+}
+
+bool decodeGenAlarm(std::string_view json, uint32_t now, Warning &out,
+                    std::span<web::JsonToken> tokens) noexcept
+{
+    if (json.size() > kRxBytes) {
         return false;
     }
-    out = next;
-    return true;
+    web::JsonDoc doc;
+    const web::JsonOptions options{.maxDepth = kMaxJsonLevels};
+    if (web::parseJson(json, tokens, options, doc) != web::JsonParseStatus::kOk ||
+        !doc.equalsString(doc.find("method"), "genAlarm")) {
+        return false;
+    }
+    return readWarning(doc, doc.find("params"), now, true, out);
 }
 
 bool decodeWarning(std::string_view json, uint32_t now, Warning &out) noexcept
