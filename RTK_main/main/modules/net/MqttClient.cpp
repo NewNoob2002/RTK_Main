@@ -50,6 +50,8 @@ constexpr uint32_t kPayloadAtMs = 1300U; // 等过模块 1 s 编辑超时，再�
 constexpr uint32_t kMaxRawRx = 16384U;   // 超长下行定长排空上限，防止异常长度长时间阻塞。
 constexpr std::string_view kRxPrefix = "+QMTRECV:";
 constexpr std::string_view kUploadPrefix = "+QFUPL:";
+// 模组试连文件可覆盖复用，与正式 CA 的 UFS 文件隔离。
+constexpr const char *kTrialCaPath = "UFS:n3a_trial.pem";
 
 // 按枚举显式绑定短名，共用短名的操作仍各占一个表项。
 constexpr auto kStepNames = [] {
@@ -68,6 +70,7 @@ constexpr auto kStepNames = [] {
     set(Action::kTlsTime, "ssl_cfg");
     set(Action::kTlsCheck, "ssl_cfg");
     set(Action::kTlsSni, "ssl_cfg");
+    set(Action::kTlsSessionCache, "ssl_cfg");
     set(Action::kSsl, "ssl_cfg");
     set(Action::kPdp, "mqtt_cfg");
     set(Action::kVersion, "mqtt_cfg");
@@ -323,6 +326,194 @@ void Client::bindCa(const char *name, CaSource source) noexcept
     caSource_ = source;
 }
 
+bool Client::blocksCaRefresh() const noexcept
+{
+    return caPhase_ != CaPhase::kIdle || requests_.pending();
+}
+
+bool Client::adoptCa(const ca::Hash &hash) noexcept
+{
+    const bool adopted = adoptedCa_ && connected_ && enabled_ && trialHash_ == hash;
+    adoptedCa_ = false;
+    return adopted;
+}
+
+void Client::caResetStarted(uint32_t now) noexcept
+{
+    clearSession(now);
+    status_.state = State::kIdle;
+    step_ = Action::kIdle;
+    enabled_ = false;
+    caResetRequired_ = false;
+}
+
+const char *Client::caPath() const noexcept
+{
+    return trialBound_ ? kTrialCaPath : caName_;
+}
+
+void Client::caReply(CaCommand command, bool replyAllowed) noexcept
+{
+    if (command == CaCommand::kReset) {
+        if (replyAllowed) {
+            caPhase_ = CaPhase::kResetReply;
+        } else {
+            reconnect();
+        }
+        return;
+    }
+    if (const auto pending = caPort_.candidate()) {
+        trialHash_ = pending->hash;
+        trialSize_ = pending->size;
+        caPhase_ = CaPhase::kReply;
+        if (!replyAllowed || !ca::usable(pending->state)) {
+            abortCa("aborted");
+        }
+    }
+}
+
+void Client::caReplyPublished(bool success, uint32_t now) noexcept
+{
+    if (caPhase_ == CaPhase::kResetReply) {
+        caPhase_ = CaPhase::kIdle;
+        reconnect();
+    } else if (caPhase_ == CaPhase::kReply) {
+        if (!success) {
+            abortCa("mqtt");
+            return;
+        }
+        caDeadline_ = now + kCaTimeoutMs;
+        caPhase_ = CaPhase::kTrial;
+        stop(now);
+    }
+}
+
+void Client::abortCa(const char *reason, bool reset) noexcept
+{
+    caReason_ = reason;
+    caResetRequired_ = reset;
+    caPhase_ = CaPhase::kAbort;
+}
+
+void Client::settleCa(bool apply) noexcept
+{
+    caPhase_ = apply ? CaPhase::kApply : CaPhase::kDiscard;
+    auto &work = requests_.settlement();
+    work.request = {.command = apply ? CaCommand::kApply : CaCommand::kDiscard};
+    if (!caPort_.request(work)) {
+        work.done.store(true, std::memory_order_release);
+    }
+}
+
+bool Client::pollCaAbort(uint32_t now, bool ready) noexcept
+{
+    if (atPending_) {
+        return true;
+    }
+    if (ready && (trialBound_ || status_.state == State::kClosing) && opened_) {
+        if (step_ != Action::kClose) {
+            atDone_ = false;
+            resultSeen_ = false;
+            step_ = Action::kClose;
+            status_.state = State::kClosing;
+        }
+        return false;
+    }
+    const bool hadTrial = trialBound_;
+    trialBound_ = false;
+    if (hadTrial && step_ != Action::kIdle) {
+        clearSession(now);
+        step_ = Action::kIdle;
+        status_.state = State::kIdle;
+    }
+    if (caPort_.candidate()) {
+        settleCa(false);
+    } else {
+        caPhase_ = CaPhase::kIdle;
+        caEventPending_ = true;
+    }
+    return true;
+}
+
+bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
+{
+    const auto &work = requests_.settlement();
+    if (!work.done.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (caPhase_ == CaPhase::kDiscard) {
+        caPhase_ = CaPhase::kIdle;
+        caEventPending_ = true;
+        return false;
+    }
+    if (work.result != ca::Result::kOk) {
+        abortCa("storage");
+        return true;
+    }
+    caPhase_ = CaPhase::kIdle;
+    trialBound_ = false;
+    caReason_ = nullptr;
+    caEventPending_ = true;
+    adoptedCa_ = ready && sessionAllowed && connected_;
+    if (adoptedCa_) {
+        fenceSession_ = true;
+        if (fence_.connected != nullptr) {
+            fence_.connected(fence_.ctx);
+        }
+        step_ = Action::kOnline;
+    } else {
+        reconnect();
+    }
+    return true;
+}
+
+bool Client::pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept
+{
+    const bool live = ready && sessionAllowed && connected_;
+    if (caPort_.expire != nullptr) {
+        caPort_.expire(now, !live);
+    }
+    if (caPhase_ == CaPhase::kResetReply && !live) {
+        caPhase_ = CaPhase::kIdle;
+        reconnect();
+    } else if (caPhase_ == CaPhase::kReply && !live) {
+        abortCa("aborted");
+    } else if (caPhase_ == CaPhase::kTrial) {
+        const bool expired = reached(now, caDeadline_);
+        if (expired || !ready || !sessionAllowed) {
+            // 同一个 client_idx 上没有可区分试连的 OPEN/CONN 序号。
+            const bool uncorrelated = step_ == Action::kOpen || step_ == Action::kConnect ||
+                                      step_ == Action::kClose || step_ == Action::kDisconnect;
+            abortCa(expired ? "timeout" : "aborted",
+                    ready && uncorrelated && (atPending_ || atDone_));
+        }
+    }
+    if (caResetRequired_) {
+        return true;
+    }
+    if (caPhase_ == CaPhase::kAbort) {
+        return pollCaAbort(now, ready);
+    }
+    if (caPhase_ == CaPhase::kApply || caPhase_ == CaPhase::kDiscard) {
+        return pollCaSettlement(sessionAllowed, ready);
+    }
+    return false;
+}
+
+std::string_view Client::caEvent() noexcept
+{
+    const auto hex = ca::hexOf(trialHash_);
+    const auto out = tx();
+    writer_.clear();
+    const bool ok = writer_.beginObject() && writer_.writeUInt("v", 1U) &&
+                    writer_.writeString("evt", "dev.ca") && writer_.writeString("target", "mqtt") &&
+                    writer_.writeString("sha256", hex.data()) &&
+                    writer_.writeBool("applied", caReason_ == nullptr) &&
+                    (caReason_ == nullptr || writer_.writeString("reason", caReason_)) &&
+                    writer_.endObject();
+    return {out.data(), ok ? writer_.finish(out) : 0U};
+}
+
 void Client::releaseCa() noexcept
 {
     if (caBorrowed_) {
@@ -378,6 +569,7 @@ void Client::clearSession(uint32_t now) noexcept
         down_ = true;
     }
     connected_ = false;
+    sessionTls_ = false;
     opened_ = false;
     slots_ = 0U;
     out_ = {};
@@ -418,13 +610,16 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         backoff(now);
         return false;
     }
-    if (in.config.tls && (caName_ == nullptr || (embeddedCa_.empty() && caSource_.size == 0U))) {
+    trialBound_ = caPhase_ == CaPhase::kTrial;
+    if (in.config.tls &&
+        (caPath() == nullptr || (!trialBound_ && embeddedCa_.empty() && caSource_.size == 0U))) {
         recordFailure(Action::kConfig, kNoCa, ErrorSource::kLocal, now);
         backoff(now);
         return false;
     }
     if (in.sn != field(clientSn_)) {
         requests_.clear();
+        caEventPending_ = false;
         std::copy(in.sn.begin(), in.sn.end(), clientSn_.begin());
         clientSn_[in.sn.size()] = '\0';
     }
@@ -433,6 +628,7 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
     std::snprintf(requestTopic_.data(), requestTopic_.size(), "p2/%s/req", clientSn_.data());
     std::snprintf(warningTopic_.data(), warningTopic_.size(), "v1/devices/%s", clientSn_.data());
     status_.state = State::kConnecting;
+    startTls_ = in.config.tls;
     enabled_ = true;
     step_ = in.config.tls ? Action::kCaList : Action::kSsl;
     return true;
@@ -465,29 +661,46 @@ void Client::stop(uint32_t now) noexcept
 /** @brief 推进 MQTT 状态机。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 配置与快照。 @note 仅 kNet。 */
 void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
-    if (requests_.complete() && step_ == Action::kRun && connected_ && in.sn == field(clientSn_)) {
-        out_ = requests_.response(writer_, tx(), rx(), in.fw);
-        step_ = Action::kResponse;
-    }
     const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
+    const bool sameSession = want && enabled_ && in.configStable && in.sn == field(clientSn_) &&
+                             in.config.clientId == clientId_ && in.config.user == user_;
+    if (requests_.complete()) {
+        const bool reply = in.ready && sameSession && connected_ && step_ == Action::kRun;
+        if (const auto command = requests_.caWrite()) {
+            caReply(*command, reply && sessionTls_);
+        }
+        if (reply && caPhase_ != CaPhase::kAbort) {
+            out_ = requests_.response(writer_, tx(), rx(), in.fw);
+            step_ = Action::kResponse;
+        }
+    }
     if (!in.ready) {
         clearSession(now);
         step_ = Action::kIdle;
         status_.state = State::kIdle;
         enabled_ = false;
         closingForError_ = false;
+        static_cast<void>(pollCa(now, false, false));
+        return;
+    }
+    if (pollCa(now, sameSession && in.config.tls, true)) {
         return;
     }
     if (atPending_) {
         return;
     }
-    if (!want && status_.state == State::kClosing && !closingForError_ && reached(now, closeAt_)) {
+    if (!want && status_.state == State::kClosing && !closingForError_ &&
+        caPhase_ == CaPhase::kIdle && reached(now, closeAt_)) {
         clearSession(now);
         step_ = Action::kIdle;
         status_.state = State::kIdle;
     }
     const bool wasRunning = step_ == Action::kRun;
     advance(now, in);
+    if (caResetRequired_ || caPhase_ == CaPhase::kApply ||
+        (caPhase_ == CaPhase::kAbort && step_ != Action::kClose)) {
+        return;
+    }
     // 设置去抖只阻止新会话和业务，旧会话仍须完成关闭。
     if (want && !in.configStable && status_.state != State::kClosing) {
         return;
@@ -523,7 +736,12 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     if (!wasRunning || requests_.pending()) {
         return; // 下一轮由调用方在到期时采样 GGA。
     }
-    if (telemetryDue(now) && (slots_ == 0U || servedRx_)) {
+    if (caEventPending_ && sessionTls_) {
+        caEventPending_ = false;
+        changedVersion_ = 0U;
+        out_ = caEvent();
+        step_ = Action::kEvent;
+    } else if (telemetryDue(now) && (slots_ == 0U || servedRx_)) {
         step_ = Action::kTelemetry;
         servedRx_ = false;
         telemetryAt_ = now + static_cast<uint32_t>(in.config.interval) * kSecondMs;
@@ -580,13 +798,32 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
             recordFailure(step_, error, source, now);
         }
     }
-    const auto expectedCaSize = embeddedCa_.empty() ? caSource_.size : embeddedCa_.size();
+    if (!success && (caPhase_ == CaPhase::kTrial || caPhase_ == CaPhase::kAbort)) {
+        const bool ambiguous = step_ == Action::kClose ||
+                               ((step_ == Action::kOpen || step_ == Action::kConnect) &&
+                                !resultSeen_ && response_.result != cellular::AtResult::kError);
+        if (ambiguous) {
+            recordFailure(step_, error, source, now);
+            const char *reason = caPhase_ == CaPhase::kAbort ? caReason_
+                                 : error == kResultTimeout   ? "timeout"
+                                                             : "mqtt";
+            abortCa(reason, true);
+            return;
+        }
+        if (step_ == Action::kDisconnect && !resultSeen_) {
+            step_ = Action::kClose;
+            return;
+        }
+    }
+    const auto expectedCaSize = trialBound_           ? trialSize_
+                                : embeddedCa_.empty() ? caSource_.size
+                                                      : embeddedCa_.size();
     switch (step_) {
     case Action::kCaList:
         if (success || response_.result == cellular::AtResult::kError || error == kUfsNotFound) {
-            step_ = !caSeen_                               ? Action::kCaUpload
-                    : caSize_ == expectedCaSize && !caBad_ ? Action::kTlsVersion
-                                                           : Action::kCaDelete;
+            step_ = !caSeen_                                               ? Action::kCaUpload
+                    : caSize_ == expectedCaSize && !caBad_ && !trialBound_ ? Action::kTlsVersion
+                                                                           : Action::kCaDelete;
             return;
         }
         break;
@@ -605,11 +842,16 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
     case Action::kConnect:
         if (success) {
             connected_ = true;
+            sessionTls_ = startTls_;
             ++status_.connects;
         }
         break;
     case Action::kSubscribe:
         if (success) {
+            if (caPhase_ == CaPhase::kTrial) {
+                settleCa(true);
+                return;
+            }
             fenceSession_ = true;
             if (fence_.connected != nullptr) {
                 fence_.connected(fence_.ctx);
@@ -643,9 +885,12 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         }
         [[fallthrough]];
     case Action::kNet:
-    case Action::kResponse:
     case Action::kTelemetry:
         step_ = Action::kRun;
+        return;
+    case Action::kResponse:
+        step_ = Action::kRun;
+        caReplyPublished(success, now);
         return;
     case Action::kReceive:
         if (success && rxSize_ != 0U) {
@@ -695,6 +940,11 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         step_ = step_ == Action::kCaDelete ? Action::kCaUpload : next;
     } else {
         recordFailure(step_, error, source, now);
+        if (caPhase_ == CaPhase::kTrial) {
+            const bool tlsFailure = step_ >= Action::kTlsVersion && step_ <= Action::kOpen;
+            const bool storageFailure = step_ <= Action::kCaUpload;
+            abortCa(tlsFailure ? "tls" : storageFailure ? "storage" : "mqtt");
+        }
         // QMTCFG 失败也可能是模组仍持有旧槽，先尝试关闭再退避。
         if (opened_ || (step_ >= Action::kSsl && step_ <= Action::kWill)) {
             closeFence();
@@ -721,8 +971,11 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
             ++status_.rxDropped;
             return;
         }
-        const auto dispatch =
-            requests_.handle(json, rx(), fence_, device, response_.nowMs, oversized);
+        const bool secure = sessionTls_ && enabled_ && in.enabled && in.config.enable &&
+                            in.config.tls && in.configStable && in.sn == field(clientSn_) &&
+                            in.config.clientId == clientId_ && in.config.user == user_;
+        const auto dispatch = requests_.handle(json, rx(), fence_, device, response_.nowMs,
+                                               oversized, caPort_, secure);
         if (dispatch == Dispatch::kReply) {
             out_ = requests_.response(writer_, tx(), rx(), in.fw);
             step_ = Action::kResponse;
@@ -750,6 +1003,11 @@ void Client::onLinkLost(uint32_t now, int32_t code) noexcept
         } else {
             recordFailure(Action::kLinkLost, code, ErrorSource::kResult, now);
         }
+    }
+    if (caPhase_ == CaPhase::kTrial && !graceful) {
+        const bool ambiguous = (step_ == Action::kOpen || step_ == Action::kConnect) &&
+                               !resultSeen_ && (atPending_ || atDone_);
+        abortCa("mqtt", ambiguous);
     }
     clearSession(now);
     if (graceful) {
@@ -831,7 +1089,7 @@ void Client::onLine(void *ctx, std::string_view line) noexcept
         }
         rest.remove_prefix(start);
         int32_t size = 0;
-        if (quoted(rest) == self.caName_ && integer(rest, size) && size >= 0) {
+        if (quoted(rest) == self.caPath() && integer(rest, size) && size >= 0) {
             self.caSeen_ = true;
             self.caSize_ = static_cast<unsigned>(size); // 已排除负值。
         }
@@ -978,8 +1236,8 @@ void Client::publish(cellular::AtEngine &at, uint32_t now, std::string_view topi
 
 void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
 {
-    auto pem = embeddedCa_;
-    if (caSource_.acquire != nullptr) {
+    auto pem = trialBound_ ? caPort_.pem() : embeddedCa_;
+    if (!trialBound_ && caSource_.acquire != nullptr) {
         const auto result = caSource_.acquire(caSource_.revision, pem);
         if (result != ca::Result::kOk) {
             recordFailure(Action::kCaUpload, result == ca::Result::kBusy ? kCaBusy : kCaStorage,
@@ -989,10 +1247,14 @@ void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
         }
         caBorrowed_ = true;
     }
+    if (pem.empty() && trialBound_) {
+        abortCa("storage");
+        return;
+    }
     caChecksum_ = caChecksum(pem);
     // AT 提交同步复制命令，本阶段没有在途 MQTT JSON 正文。
     const auto cmd = tx().first(cellular::AtEngine::kCmdBytes);
-    std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", caName_, pem.size());
+    std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", caPath(), pem.size());
     submit(at, now, cmd.data(), pem);
 }
 
@@ -1008,10 +1270,10 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
     case Action::kCaList:
     case Action::kCaDelete:
         std::snprintf(cmd.data(), cmd.size(), "%s=\"%s\"",
-                      step_ == Action::kCaList ? "AT+QFLST" : "AT+QFDEL", caName_);
+                      step_ == Action::kCaList ? "AT+QFLST" : "AT+QFDEL", caPath());
         break;
     case Action::kTlsCa:
-        std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",2,\"%s\"", caName_);
+        std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",2,\"%s\"", caPath());
         break;
     case Action::kTlsVersion:
         text = "AT+QSSLCFG=\"sslversion\",2,3";
@@ -1027,6 +1289,11 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         break;
     case Action::kTlsSni:
         text = "AT+QSSLCFG=\"sni\",2,1";
+        break;
+    case Action::kTlsSessionCache:
+        // EC600U 默认开启 SSL 会话缓存，复用旧 TLS 会话会跳过服务端证书链校验，
+        // 每次 TLS 打开前（含常规连接与候选试连）均显式禁用，强制完整握手。
+        text = "AT+QSSLCFG=\"session_cache\",2,0";
         break;
     case Action::kSsl:
         text = in.config.tls ? "AT+QMTCFG=\"ssl\",2,1,2" : "AT+QMTCFG=\"ssl\",2,0";

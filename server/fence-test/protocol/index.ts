@@ -12,3 +12,4 @@ export * from "./client.js";
 export * from "./sync.js";
 export * from "./txn.js";
 export * from "./offlineQueue.js";
+export * from "./ca3.js";

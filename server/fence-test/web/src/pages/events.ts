@@ -28,7 +28,7 @@ export function eventsPage(root: HTMLElement): () => void {
       { class: "card" },
       h("h2", { text: "事件" }),
       h("label", {}, "SN", h("input", { test: "ev-sn", oninput: (e: Event) => (sn = (e.target as HTMLInputElement).value) })),
-      h("label", {}, "类型", h("input", { test: "ev-kind", placeholder: "fence.alarm / conflict / online …", oninput: (e: Event) => (kind = (e.target as HTMLInputElement).value) })),
+      h("label", {}, "类型", h("input", { test: "ev-kind", placeholder: "fence.alarm / dev.ca / conflict / online …", oninput: (e: Event) => (kind = (e.target as HTMLInputElement).value) })),
       h("button", { class: "primary", text: "查询", onclick: () => void load() }),
       h("table", {}, h("thead", {}, h("tr", {}, ...["时间", "SN", "类型", "数据"].map((t) => h("th", { text: t })))), body),
     ),

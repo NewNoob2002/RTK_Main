@@ -1,14 +1,35 @@
 // 测设备：本工具扮演 S0 服务器，经 MQTT 对真实设备（或模拟器）执行协议用例。
 // 只读/安全用例默认运行；会改变设备状态的用例需 --write（仅使用空闲槽并在结束时清理）。
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32 } from "../protocol/crc32.js";
+import { CA3_OPS, CA3_TARGETS } from "../protocol/codes.js";
+import { inspectCaPem, sha256Hex } from "../protocol/ca3.js";
 import { encodeRecord, toBase64, type RecordView } from "../protocol/record.js";
 import { parseStrict } from "../protocol/json.js";
 import type { Schemas } from "../protocol/schemas.js";
 import { describe, type ApiResult } from "../protocol/client.js";
 import { assert, eq, Skip, type CaseDef } from "./runner.js";
 import type { ServerSide } from "./serverSide.js";
+
+function generateTestCerts(): { caPem: string; leafPem: string } | null {
+  const dir = mkdtempSync(path.join(tmpdir(), "fence-ca3-cf-"));
+  try {
+    const caKey = path.join(dir, "ca.key");
+    const caCert = path.join(dir, "ca.pem");
+    const leafKey = path.join(dir, "leaf.key");
+    const leafCert = path.join(dir, "leaf.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365", "-subj", "/CN=FenceTest CA3 Conformance", "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", caKey, "-out", caCert], { stdio: "pipe" });
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365", "-subj", "/CN=leaf.invalid", "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", leafKey, "-out", leafCert], { stdio: "pipe" });
+    return { caPem: readFileSync(caCert, "utf8"), leafPem: readFileSync(leafCert, "utf8") };
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const view = (name: string, o: Partial<RecordView> = {}): RecordView => ({
   name,
@@ -558,6 +579,102 @@ export function deviceSuite(s: ServerSide, o: DeviceSuiteOptions): CaseDef[] {
         const stale = await f.profileSet(type, cur.profile_rev, next);
         code(stale, 9, "过期 if_profile_rev");
         if (stale.kind === "error") eq(stale.data.profile_rev, cur.profile_rev + 1, "冲突 data.profile_rev");
+      },
+    },
+    {
+      id: "CA-GET-READ",
+      title: "CA3 cfg.ca.get：三目标元数据符合 ca3.json（未宣告 CA3 时跳过）",
+      ref: "CA3 README",
+      async run() {
+        if (!CA3_OPS.every((op) => f.supports(op))) throw new Skip("设备未宣告全部 cfg.ca.* 操作");
+        const states: string[] = [];
+        for (const t of CA3_TARGETS) {
+          const d = ok(await f.caGet(t), `cfg.ca.get(${t})`);
+          eq(d.target, t, "target");
+          if (t === "mqtt") assert("pending_sha256" in d && d.pending_sha256 === null, "mqtt get 须返回 pending_sha256:null");
+          else assert(!("pending_sha256" in d), `${t} 不应含 pending_sha256`);
+          states.push(`${t}=${d.state}`);
+        }
+        return states.join(" ");
+      },
+    },
+    {
+      id: "CA-BAD-TARGET",
+      title: "CA3 非法 target → code 1 BAD_REQUEST",
+      ref: "CA3 README",
+      async run() {
+        if (!CA3_OPS.every((op) => f.supports(op))) throw new Skip("设备未宣告 CA3");
+        const id = s.session.allocId();
+        const r = await s.raw(JSON.stringify({ v: 1, id, op: "cfg.ca.get", args: { target: "ftp" } }), id);
+        eq(r.json?.code, 1, "非法 target");
+      },
+    },
+    {
+      id: "W-CA-ERRORS",
+      title: "CA3 负向校验：错页序(8)、非 PEM(64)、SHA-256 不符(4)、叶子证书(65)、超长(3)",
+      ref: "CA3 README / vectors.json",
+      mutates: true,
+      async run() {
+        if (!CA3_OPS.every((op) => f.supports(op))) throw new Skip("设备未宣告 CA3");
+        const certs = generateTestCerts();
+        if (!certs) throw new Skip("本机缺少 openssl，无法生成测试证书");
+        const aBytes = new TextEncoder().encode("a");
+        const aHash = sha256Hex(aBytes);
+        // 1) 首片 page=1 → 8 TXN_INVALID
+        code(await f.caSetPage({ target: "http", sha256: aHash, size: 1000, page: 1, pages: 2, pem_b64: toBase64(new Uint8Array(232)) }), 8, "首片 page=1");
+        // 2) 1 B 非 PEM → 64 CA_PARSE_FAIL
+        code(await f.caSetPage({ target: "http", sha256: aHash, size: 1, page: 0, pages: 1, pem_b64: toBase64(aBytes) }), 64, "1 B 非 PEM");
+        // 3) SHA-256 不符 → 4 CRC_MISMATCH
+        const wrongHash = "0".repeat(64);
+        code(await f.caSetPage({ target: "http", sha256: wrongHash, size: 1, page: 0, pages: 1, pem_b64: toBase64(aBytes) }), 4, "SHA-256 不符");
+        // 4) 叶子证书 CA:FALSE → 65 CA_NOT_CA
+        const leafUp = await f.caUpload("http", certs.leafPem);
+        code(leafUp.result, 65, "叶子证书");
+        // 5) size=4097 → 3 OUT_OF_RANGE
+        const id = s.session.allocId();
+        const over = await s.raw(JSON.stringify({ v: 1, id, op: "cfg.ca.set", args: { target: "http", sha256: aHash, size: 4097, page: 0, pages: 6, pem_b64: "YQ==" } }), id);
+        eq(over.json?.code, 3, "size=4097");
+        return "5 项负向错误码全匹配";
+      },
+    },
+    {
+      id: "W-CA-HTTP-LIFECYCLE",
+      title: "CA3 http 槽全生命周期：多页 cfg.ca.set → applied=true → get 对账 → reset → 空槽 32",
+      ref: "CA3 README",
+      mutates: true,
+      async run() {
+        if (!CA3_OPS.every((op) => f.supports(op))) throw new Skip("设备未宣告 CA3");
+        const before = ok(await f.caGet("http"), "cfg.ca.get(http)");
+        if (before.state !== "none") throw new Skip("http CA 槽非空，为避免覆盖现有证书跳过");
+        const certs = generateTestCerts();
+        if (!certs) throw new Skip("本机缺少 openssl，无法生成测试证书");
+        const expectMeta = inspectCaPem(certs.caPem);
+        assert(expectMeta.ok && expectMeta.pages >= 2, "测试 CA 应 ≥2 页");
+        try {
+          const pages: Array<{ staged: boolean; applied: boolean }> = [];
+          const up = await f.caUpload("http", certs.caPem, {
+            onPage: ({ result }) => {
+              if (result.kind === "ok") pages.push({ staged: result.data.staged, applied: result.data.applied });
+            },
+          });
+          const fin = ok(up.result, "cfg.ca.set(http)");
+          eq(fin.staged, false, "http 末页 staged");
+          eq(fin.applied, true, "http 末页 applied");
+          eq(fin.sha256, expectMeta.sha256, "返回 sha256");
+          eq(pages[0].staged, false, "首页 staged");
+          eq(pages[0].applied, false, "首页 applied");
+          const got = ok(await f.caGet("http"), "cfg.ca.get(http)");
+          eq(got.sha256, expectMeta.sha256, "读回 sha256");
+          eq(got.size, expectMeta.size, "读回 size");
+          eq(got.not_after, expectMeta.not_after, "读回 not_after");
+          eq(got.cn, expectMeta.cn, "读回 cn");
+          const del = ok(await f.caReset("http"), "cfg.ca.reset(http)");
+          eq(del.target, "http", "reset target");
+          code(await f.caReset("http"), 32, "空槽 reset");
+          return `${up.pages} 页上传/对账/删除通过`;
+        } finally {
+          await f.caReset("http").catch(() => undefined);
+        }
       },
     },
     {

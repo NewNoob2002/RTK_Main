@@ -7,6 +7,7 @@ from collections import defaultdict
 import json
 import math
 from pathlib import Path
+from hashlib import sha256
 import struct
 import sys
 import zlib
@@ -71,7 +72,8 @@ def schema_refs(node):
 
 
 def load_schemas():
-    schemas = {path.stem: read_json(path) for path in sorted((MQTT / "schema").glob("*.json"))}
+    paths = sorted((MQTT / "schema").glob("*.json")) + [MQTT / "ca3/ca3.json"]
+    schemas = {path.stem: read_json(path) for path in paths}
     registry = Registry().with_resources(
         (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
     )
@@ -358,6 +360,38 @@ def check_messages(vectors, schemas, registry):
             and all(outcomes == {True, False} for outcomes in coverage.values()), "上行/兼容消息覆盖不全")
 
 
+def check_ca3(schemas, registry):
+    vectors = read_json(MQTT / "ca3/vectors.json")
+    for vector in vectors["cases"]:
+        case = vector["name"]
+        request, response = vector["request"], vector["response"]
+        valid = vector.get("valid_request", True)
+        validate(schemas, registry, "ca3", "request", request, valid, case)
+        require(request["id"] == response["id"], f"{case}: 应答 ID")
+        require(len(compact(request)) <= 1500 and len(compact(response)) <= 1024, f"{case}: 超包")
+        if valid and request["op"] == "cfg.ca.set":
+            args = request["args"]
+            raw = base64.b64decode(args["pem_b64"], validate=True)
+            require(args["pages"] == (args["size"] + 767) // 768, f"{case}: 页数")
+            require(args["page"] < args["pages"], f"{case}: 页号")
+            require(len(raw) == min(768, args["size"] - 768 * args["page"]), f"{case}: 页长")
+            require(base64.b64encode(raw).decode("ascii") == args["pem_b64"], f"{case}: 填充")
+            if args["pages"] == 1:
+                require(sha256(raw).hexdigest() == args["sha256"], f"{case}: 摘要")
+        if response["code"] == 0:
+            definition = request["op"].split(".")[-1] + "_response"
+            validate(schemas, registry, "ca3", definition, response, case=case)
+            require(response["data"]["target"] == request["args"]["target"], f"{case}: 目标")
+        else:
+            validate(schemas, registry, "common", "error", response, case=case)
+
+    for vector in vectors["messages"]:
+        payload = vector["payload"]
+        validate(schemas, registry, "ca3", vector["schema"], payload, vector.get("valid", True))
+        require(len(compact(payload)) <= 1024, "CA3 上行超包")
+    return len(vectors["cases"]) + len(vectors["messages"])
+
+
 def main():
     schemas, registry = load_schemas()
     print(f"PASS {len(schemas)} Draft-07 Schema 及全部引用")
@@ -374,6 +408,7 @@ def main():
     message_vectors = vector_files["messages"]
     check_messages(message_vectors, schemas, registry)
     print(f"PASS {len(message_vectors['cases'])} 个事件/在线状态/兼容消息向量")
+    print(f"PASS {check_ca3(schemas, registry)} 个 CA3 扩展向量")
 
 
 if __name__ == "__main__":

@@ -41,10 +41,14 @@ export class Schemas {
       const schema = parseStrict(readFileSync(path.join(dir, f), "utf8")).value as object;
       this.ajv.addSchema(schema);
     }
+    const ca3Schema = path.join(this.specDir, "ca3", "ca3.json");
+    if (existsSync(ca3Schema)) {
+      this.ajv.addSchema(parseStrict(readFileSync(ca3Schema, "utf8")).value as object);
+    }
   }
 
-  /** file: common | operations | messages；definition 省略则校验根 Schema。 */
-  validator(file: "common" | "operations" | "messages", definition?: string): ValidateFunction {
+  /** file: common | operations | messages | ca3；definition 省略则校验根 Schema。 */
+  validator(file: "common" | "operations" | "messages" | "ca3", definition?: string): ValidateFunction {
     const key = `${file}#${definition ?? ""}`;
     let v = this.cache.get(key);
     if (!v) {
@@ -56,22 +60,35 @@ export class Schemas {
     return v;
   }
 
-  check(file: "common" | "operations" | "messages", definition: string | undefined, value: unknown): SchemaError[] {
+  check(file: "common" | "operations" | "messages" | "ca3", definition: string | undefined, value: unknown): SchemaError[] {
     const v = this.validator(file, definition);
     if (v(value)) return [];
     return (v.errors ?? []).map((e: ErrorObject) => ({ path: e.instancePath, message: `${e.keyword}: ${e.message ?? ""}` }));
   }
 
-  /** 应答校验：成功应答用 `<op>.response`，错误应答用 common#error；码 9 另校验冲突形态。 */
+  /** 应答校验：成功应答用 `<op>.response`（或 CA3 扩展定义），错误应答用 common#error；码 9 另校验冲突形态。 */
   checkResponse(op: string, resp: unknown): SchemaError[] {
     const code = (resp as { code?: unknown } | null)?.code;
-    if (code === 0) return this.check("operations", `${op}.response`, resp);
+    if (code === 0) {
+      if (op === "cfg.ca.get") return this.check("ca3", "get_response", resp);
+      if (op === "cfg.ca.set") return this.check("ca3", "set_response", resp);
+      if (op === "cfg.ca.reset") return this.check("ca3", "reset_response", resp);
+      return this.check("operations", `${op}.response`, resp);
+    }
     const errs = this.check("common", "error", resp);
     if (code === 9) {
       const kind = op.startsWith("alarm.") ? "profile" : op.startsWith("fence.sync.") ? "set" : "slot";
       errs.push(...this.check("operations", `conflict.${kind}`, resp));
     }
     return errs;
+  }
+
+  /** 事件载荷校验：S0 messages 联合 + CA3 dev.ca 扩展事件。 */
+  checkEvent(evt: unknown): SchemaError[] {
+    if (typeof evt === "object" && evt !== null && (evt as { evt?: unknown }).evt === "dev.ca") {
+      return this.check("ca3", "event", evt);
+    }
+    return this.check("messages", undefined, evt);
   }
 
   hasOperation(op: string): boolean {

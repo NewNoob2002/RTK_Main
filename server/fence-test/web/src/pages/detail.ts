@@ -2,6 +2,7 @@ import { api, onWs } from "../api.js";
 import { coordinateEditor } from "../coordinateEditor.js";
 import { badge, clear, fmtDateTime, h, toast } from "../dom.js";
 import { FenceMap, slotColor, type FenceShape, type Pt } from "../map.js";
+import { createCaState, renderCaPanel } from "./ca.js";
 import { openConflict } from "./conflict.js";
 import { syncBadge } from "./devices.js";
 
@@ -30,6 +31,7 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   let coordinates: ReturnType<typeof coordinateEditor> | null = null;
   let formEditor: HTMLElement | null = null;
   let map: FenceMap | undefined;
+  const caState = createCaState();
   const enc_sn = encodeURIComponent(sn);
 
   const head = h("div", { class: "card", test: "detail-head" });
@@ -246,8 +248,17 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   function renderSide(): void {
     clear(side);
     if (!d) return;
-    const tabs = h("div", { class: "tabs" }, ...[["fences", "围栏（10 槽）"], ["profiles", "报警档案"], ["queue", "队列"], ["events", "事件"]].map(([k, t]) => h("button", { text: t, class: tab === k ? "active" : "", test: `tab-${k}`, onclick: () => { tab = k; renderSide(); } })));
-    const content = tab === "fences" ? fencesTab() : tab === "profiles" ? profilesTab() : tab === "queue" ? queueTab() : eventsTab();
+    const tabs = h("div", { class: "tabs" }, ...[["fences", "围栏（10 槽）"], ["profiles", "报警档案"], ["ca", "CA 证书 (CA3)"], ["queue", "队列"], ["events", "事件"]].map(([k, t]) => h("button", { text: t, class: tab === k ? "active" : "", test: `tab-${k}`, onclick: () => { tab = k; renderSide(); } })));
+    const content =
+      tab === "fences"
+        ? fencesTab()
+        : tab === "profiles"
+          ? profilesTab()
+          : tab === "ca"
+            ? renderCaPanel(sn, !!d.ca3_supported, !!d.online, caState, renderSide)
+            : tab === "queue"
+              ? queueTab()
+              : eventsTab();
     side.append(h("div", { class: "card" }, tabs, content));
   }
 
@@ -255,6 +266,11 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   const off = onWs((m) => {
     if (m.t === "device" && m.device?.sn === sn && !form) void load();
     else if (m.t === "queue" || m.t === "batch") void load();
+    else if (m.t === "ca" && m.sn === sn && m.event) {
+      caState.caEvents.unshift({ ts: Date.now(), data: m.event });
+      caState.caEvents = caState.caEvents.slice(0, 20);
+      if (tab === "ca") renderSide();
+    }
   });
   return () => {
     off();

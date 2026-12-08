@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "web_proto/JsonParser.hpp"
+#include "modules/net/MqttCa.hpp"
 #include "modules/net/MqttFence.hpp"
 
 namespace web {
@@ -57,6 +58,7 @@ enum class Action : uint8_t {
     kTlsTime,
     kTlsCheck,
     kTlsSni,
+    kTlsSessionCache,
     kSsl,
     kPdp,
     kVersion,
@@ -135,12 +137,20 @@ enum class Dispatch : uint8_t { kDrop, kPending, kReply };
 
 class Requests final {
 public:
-    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 帧超限且 ID 可从完整前缀提取。 @retval 调度结果。 @note 仅 kNet。 */
+    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @return 调度结果。 @note 仅 kNet。 */
     [[nodiscard]] Dispatch handle(std::string_view json, std::span<char> rx, FencePort port,
-                                  DeviceState device, uint32_t received, bool oversized) noexcept;
+                                  DeviceState device, uint32_t received, bool oversized,
+                                  CaPort caPort = {}, bool secure = false) noexcept;
 
     /** @brief 查询并记录完成的存储请求。 @retval 已有新终态。 @note 仅 kNet；完成前保持 RX 不变。 */
     [[nodiscard]] bool complete() noexcept;
+    /** @brief 查询新完成的 CA 请求。 @return 仅当本次 complete 完成 CA 写入时返回命令。 */
+    [[nodiscard]] std::optional<CaCommand> caWrite() const noexcept;
+    /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 仅在试连结算期间调用，期间不会处理新请求。 */
+    [[nodiscard]] CaWork &settlement() noexcept
+    {
+        return caWork_;
+    }
     /** @brief 序列号切换时失效所有缓存。 @note 仅 kNet，交换区空闲时调用。 */
     void clear() noexcept;
     /** @brief 判断存储是否仍借用 RX。 @retval 请求在途。 @note 仅 kNet。 */
@@ -159,28 +169,38 @@ public:
 
 private:
     struct Entry {
-        Reply reply{};
+        union {
+            Reply reply{};
+            ca::Info ca;
+        };
         uint32_t id{};
         bool valid{};
+        Op caOp{Op::kUnknown};
+        ca::Target caTarget{};
+        bool caFinal{};
     };
     static constexpr size_t kTokenCapacity = 32U;
     static constexpr size_t kCacheEntries = 8U;
-    static_assert(sizeof(std::array<Entry, kCacheEntries>) <= 1024U);
-    static_assert(sizeof(std::array<Entry, kCacheEntries>) + kPageBytes + sizeof(uint32_t) <=
-                  2100U);
+    static_assert(sizeof(std::array<Entry, kCacheEntries>) <= 960U);
 
     /** @brief 将当前交换结果加入完成顺序缓存。 @note 仅 kNet，交换区已归还。 */
     void remember() noexcept;
+
+    /** @brief 构造已完成的 CA 应答。 @note kNet，证书作业已交还。 */
+    void finishCaReply() noexcept;
 
     std::array<web::JsonToken, kTokenCapacity> tokens_{};
     std::array<Entry, kCacheEntries> cache_{};
     std::array<char, kPageBytes> page_{};
     Exchange exchange_{};
+    CaWork caWork_{};
     uint32_t pageId_{};
     uint8_t next_{};
     uint8_t selected_{};
     bool havePage_{};
     bool pending_{};
+    bool caPending_{};
+    bool caCompleted_{};
 };
 
 } // namespace app::mqtt

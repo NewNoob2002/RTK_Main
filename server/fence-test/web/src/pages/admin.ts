@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { h, toast } from "../dom.js";
 
-const OPS = ["dev.caps", "dev.status", "fence.list", "fence.get", "fence.put", "fence.patch", "fence.del", "fence.sync.begin", "fence.sync.commit", "fence.sync.abort", "alarm.profile.get", "alarm.profile.set"];
+const OPS = ["dev.caps", "dev.status", "fence.list", "fence.get", "fence.put", "fence.patch", "fence.del", "fence.sync.begin", "fence.sync.commit", "fence.sync.abort", "alarm.profile.get", "alarm.profile.set", "cfg.ca.get", "cfg.ca.set", "cfg.ca.reset"];
 
 export function adminPage(root: HTMLElement): () => void {
   const sn = h("input", { test: "op-sn", placeholder: "设备 SN" });

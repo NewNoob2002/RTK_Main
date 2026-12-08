@@ -36,6 +36,9 @@ enum class Op : uint8_t {
     kAbort,
     kProfileGet,
     kProfileSet,
+    kCaGet,
+    kCaSet,
+    kCaReset,
     kUnknown
 };
 enum class EventKind : uint8_t { kNone, kChanged, kAlarm, kBoot, kNet };

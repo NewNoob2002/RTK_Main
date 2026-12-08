@@ -5,8 +5,10 @@
 #include <string>
 
 #include "CaFixtures.hpp"
+#include "FakeNvs.h"
 #include "NvsStore.h"
 #include "modules/ca/CaStore.hpp"
+#include "modules/net/MqttCa.hpp"
 #include "nvs.h"
 #include "proto/Bytes.hpp"
 #include "proto/Frame.hpp"
@@ -179,6 +181,135 @@ void testStorage()
     assert(info(Target::kMqtt, now, meta) == Result::kOk && meta.state == State::kNone);
     assert(info(Target::kHttp, now, meta) == Result::kOk && meta.hash == http.hash);
 }
+
+/** @brief 走 CA3 端口逐页上传。 @param port: 存储端口。 @param work: 完整请求及完成结果。 @param pem: PEM 字节。 */
+void sendCa(app::mqtt::CaPort port, app::mqtt::CaWork &work, std::string_view pem)
+{
+    for (size_t offset = 0; offset < pem.size(); offset += app::mqtt::kCaPageBytes) {
+        work.request.page = static_cast<uint8_t>(offset / app::mqtt::kCaPageBytes);
+        work.request.data = bytes(pem.substr(offset, app::mqtt::kCaPageBytes));
+        const bool final = offset + work.request.data.size() == pem.size();
+        assert(port.request(work) == final);
+        if (!final) {
+            assert(work.result == Result::kOk);
+        }
+    }
+    assert(work.done.load(std::memory_order_acquire));
+}
+
+/** @brief 验证跨通道互斥、暂存隔离、正式写失败和引导只信任正式槽。 */
+void testRotationStorage()
+{
+    using namespace app::mqtt;
+    const auto port = caPort();
+    const auto now = ca_fixture::kNow;
+    Info old{};
+    assert(put(Target::kMqtt, ca_fixture::kValid, now, old) == Result::kOk);
+    for (const size_t size : {768U, 769U, 4096U}) {
+        const auto revision = mqttCa().revision;
+        const auto pem =
+            std::string{ca_fixture::kValid} + std::string(size - ca_fixture::kValid.size(), '\n');
+        Info direct{};
+        assert(put(Target::kHttp, pem, now, direct) == Result::kOk);
+        CaWork work;
+        work.request = {.hash = direct.hash,
+                        .received = kTick,
+                        .size = static_cast<uint16_t>(size),
+                        .command = CaCommand::kSet,
+                        .target = Target::kMqtt};
+        sendCa(port, work, pem);
+        assert(work.result == Result::kOk);
+        assert(mqttCa().hash == old.hash && mqttCa().revision == revision);
+        const auto pending = candidate();
+        assert(pending && pending->hash == direct.hash &&
+               std::ranges::equal(candidatePem(), bytes(pem)));
+        Info active{};
+        CaWork query;
+        query.request = {.command = CaCommand::kGet, .target = Target::kMqtt};
+        query.query = &active;
+        assert(!port.request(query) && query.result == Result::kOk);
+        assert(active.hash == old.hash);
+        assert(erase(Target::kNtrip) == Result::kBusy);
+        if (size == 768U) {
+            dropCandidate(); // 模拟掉电丢失 RAM，保留实际暂存键供启动清除。
+            load();
+            assert(!candidate() && mqttCa().hash == old.hash);
+            nvs_handle_t handle{};
+            size_t len = 0U;
+            assert(nvs_store_open_cfg("ca", NVS_READONLY, &handle) == ESP_OK);
+            assert(nvs_get_blob(handle, "mqtt_new", nullptr, &len) == ESP_ERR_NVS_NOT_FOUND);
+            nvs_close(handle);
+        } else {
+            if (size == 769U) {
+                fake_nvs_fail_key_write("mqtt");
+            }
+            work.request.command = CaCommand::kApply;
+            assert(port.request(work) && work.done.load(std::memory_order_acquire));
+            const bool applied = size == 4096U;
+            assert(work.result == (applied ? Result::kOk : Result::kStorage));
+            const auto &expected = applied ? direct.hash : old.hash;
+            assert(!candidate() && mqttCa().hash == expected);
+            load();
+            assert(mqttCa().hash == expected);
+        }
+    }
+    const auto active = mqttCa().hash;
+    for (const auto target : {Target::kNtrip, Target::kHttp}) {
+        CaWork work;
+        work.request = {.hash = old.hash,
+                        .received = kTick,
+                        .size = static_cast<uint16_t>(ca_fixture::kValid.size()),
+                        .command = CaCommand::kSet,
+                        .target = target};
+        sendCa(port, work, ca_fixture::kValid);
+        assert(work.result == Result::kOk);
+        Info infoAfter{};
+        assert(info(target, now, infoAfter) == Result::kOk && infoAfter.hash == old.hash);
+        assert(!candidate() && mqttCa().hash == active);
+        work.request.command = CaCommand::kReset;
+        assert(port.request(work) && work.result == Result::kOk);
+        work.query = &infoAfter;
+        work.request.command = CaCommand::kGet;
+        assert(!port.request(work) && work.result == Result::kOk &&
+               infoAfter.state == State::kNone);
+        work.request.command = CaCommand::kReset;
+        assert(port.request(work) && work.result == Result::kNotFound);
+    }
+}
+
+/** @brief 验证断线、错序及恰好 60 秒无进展都废弃上传。 */
+void testRemoteUploadExpiry()
+{
+    using namespace app::mqtt;
+    const auto port = caPort();
+    constexpr std::array<uint8_t, kCaPageBytes> page{};
+    CaWork work;
+    work.request = {.data = page,
+                    .received = kTick,
+                    .size = 769U,
+                    .command = CaCommand::kSet,
+                    .target = Target::kHttp};
+    for (const bool disconnected : {true, false}) {
+        work.request.page = 0U;
+        work.request.data = page;
+        assert(!port.request(work) && work.result == Result::kOk);
+        port.expire(kTick + kCaTimeoutMs - 1U, disconnected);
+        if (!disconnected) {
+            assert(erase(Target::kNtrip) == Result::kBusy);
+            port.expire(kTick + kCaTimeoutMs, false);
+        }
+        work.request.page = 1U;
+        work.request.data = std::span{page}.first(1U);
+        assert(!port.request(work) && work.result == Result::kTransaction);
+    }
+    work.request.page = 0U;
+    work.request.data = page;
+    assert(!port.request(work) && work.result == Result::kOk);
+    assert(!port.request(work) && work.result == Result::kTransaction);
+    work.request.size = 1U;
+    sendCa(port, work, "a");
+    assert(work.result == Result::kDigest);
+}
 } // namespace
 
 /** @brief 运行 CA 主机回归。 @retval 0 全部通过。 */
@@ -188,5 +319,7 @@ int main()
     load();
     testVerify();
     testStorage();
+    testRotationStorage();
+    testRemoteUploadExpiry();
     return 0;
 }

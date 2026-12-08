@@ -19,6 +19,8 @@ import { parseP2Topic, topics, SN_RE } from "../protocol/topics.js";
 import { realClock, type Clock } from "../protocol/clock.js";
 import type { Schemas } from "../protocol/schemas.js";
 import type { Args } from "../protocol/envelope.js";
+import { CA3_OPS, CA3_TARGETS, type Ca3Target } from "../protocol/codes.js";
+import { inspectCaPem, isCaTarget } from "../protocol/ca3.js";
 
 export type SyncState = "unknown" | "syncing" | "synced" | "stale" | "conflict" | "offline" | "error";
 export interface Reply {
@@ -337,7 +339,7 @@ export class DeviceManager {
 
   private onEvt(dev: Dev, topic: string, qos: number, text: string): void {
     const v = this.parseJson(text);
-    const errs = v ? this.schemas.check("messages", undefined, v) : [{ path: "", message: "非 JSON 对象" }];
+    const errs = v ? this.schemas.checkEvent(v) : [{ path: "", message: "非 JSON 对象" }];
     this.logRx(dev.sn, topic, qos, text, errs.length ? `事件 Schema 不符：${errs[0].path} ${errs[0].message}` : undefined);
     if (errs.length || !v) {
       this.record("evt.invalid", dev.sn, { reason: errs[0]?.message ?? "invalid", payload: this.clip(text) });
@@ -362,6 +364,9 @@ export class DeviceManager {
         this.persist(dev, { lat: pos.lat, lon: pos.lon });
         break;
       }
+      case "dev.ca":
+        this.emit({ t: "ca", sn: dev.sn, event: v });
+        break;
     }
     this.touch(dev.sn);
   }
@@ -496,9 +501,20 @@ export class DeviceManager {
     const b = d.baseline;
     return { sn, set_ver: b?.set_ver ?? null, limits: b?.caps.limits ?? null, baseline_at: b?.at ?? null, slots: b ? b.slots.map((s) => this.slotJson(s)) : [], profiles: b ? Object.values(b.profiles) : [], profile_rev: b?.profile_rev ?? null };
   }
+  private ca3Supported(d: Dev): boolean {
+    const ops = d.baseline?.caps.ops;
+    return !!ops && CA3_OPS.every((op) => ops[op] === 1);
+  }
   detail(sn: string): Record<string, unknown> {
     const d = this.need(sn);
-    return { ...this.summary(d), caps: d.baseline?.caps ?? null, ...this.fences(sn), queue: this.queue.list(sn).slice(-50), conflicts: this.conflicts(sn, "open") };
+    return {
+      ...this.summary(d),
+      caps: d.baseline?.caps ?? null,
+      ca3_supported: this.ca3Supported(d),
+      ...this.fences(sn),
+      queue: this.queue.list(sn).slice(-50),
+      conflicts: this.conflicts(sn, "open"),
+    };
   }
 
   conflicts(sn?: string, status?: string): Array<Record<string, unknown>> {
@@ -771,6 +787,121 @@ export class DeviceManager {
   }
   discardQueued(qid: number): boolean {
     return this.queue.discard(qid);
+  }
+
+  // ------------------------------------------------------------------ CA3 远程证书联调
+
+  private mapCaReply<T>(r: ApiResult<T>, extra: Record<string, unknown> = {}): Reply {
+    if (r.kind === "ok") return { status: 200, body: { ok: true, result: r.data, schema_errors: r.schemaErrors, ...extra } };
+    if (r.kind === "error") return { status: 422, body: { error: "device", code: r.code, msg: r.msg, data: r.data, schema_errors: r.schemaErrors, ...extra } };
+    if (r.kind === "unknown") return { status: 504, body: { error: "unknown", reason: r.reason, hint: "CA3 请求结果未知，请在设备恢复在线后用新 ID 查 cfg.ca.get 对账", ...extra } };
+    return { status: 503, body: { error: "rejected", reason: r.reason, ...extra } };
+  }
+
+  async caGet(sn: string, target?: string): Promise<Reply> {
+    const d = this.need(sn);
+    if (target !== undefined && !isCaTarget(target)) {
+      return { status: 400, body: { error: "invalid", message: "target 必须是 mqtt、ntrip 或 http" } };
+    }
+    if (!d.online) return { status: 409, body: { error: "offline", message: "设备离线，无法查询 CA" } };
+    return this.withLock(d, async () => {
+      if (target) {
+        const r = await d.client.caGet(target);
+        return this.mapCaReply(r, { target, supported: this.ca3Supported(d) });
+      }
+      const targets: Record<string, unknown> = {};
+      for (const t of CA3_TARGETS) {
+        const r = await d.client.caGet(t);
+        if (r.kind === "ok") targets[t] = { ok: true, data: r.data, schema_errors: r.schemaErrors };
+        else if (r.kind === "error") targets[t] = { ok: false, code: r.code, msg: r.msg, data: r.data, schema_errors: r.schemaErrors };
+        else targets[t] = { ok: false, error: r.kind, reason: r.reason };
+      }
+      return { status: 200, body: { ok: true, supported: this.ca3Supported(d), targets } };
+    });
+  }
+
+  async caUpload(
+    sn: string,
+    target: string,
+    body: { pem?: unknown; skip_precheck?: unknown; sha256_override?: unknown },
+  ): Promise<Reply> {
+    const d = this.need(sn);
+    if (!isCaTarget(target)) return { status: 400, body: { error: "invalid", message: "target 必须是 mqtt、ntrip 或 http" } };
+    if (typeof body.pem !== "string" || body.pem.length === 0) {
+      return { status: 400, body: { error: "invalid", message: "pem 必须是非空字符串" } };
+    }
+    const skipPrecheck = body.skip_precheck === true;
+    const shaOverride = body.sha256_override;
+    if (shaOverride !== undefined && (typeof shaOverride !== "string" || !/^[0-9a-f]{64}$/.test(shaOverride))) {
+      return { status: 400, body: { error: "invalid", message: "sha256_override 必须是 64 位小写十六进制" } };
+    }
+    const inspect = inspectCaPem(body.pem, new Date(this.clock.now()));
+    if (inspect.size < 1 || inspect.size > 4096) {
+      return { status: 400, body: { error: "invalid", message: inspect.reason ?? "PEM 长度超限", inspect } };
+    }
+    if (!skipPrecheck && !inspect.ok) {
+      return { status: 400, body: { error: "precheck-failed", code: inspect.code, message: inspect.reason, inspect } };
+    }
+    if (!d.online) return { status: 409, body: { error: "offline", message: "设备离线，CA3 上传要求活动 TLS 会话，不支持离线排队" } };
+    return this.withLock(d, async () => {
+      const t0 = this.clock.now();
+      const pageLogs: Array<{ page: number; pages: number; kind: string; code?: number; msg?: string }> = [];
+      const res = await d.client.caUpload(target as Ca3Target, body.pem as string, {
+        sha256Override: shaOverride as string | undefined,
+        onPage: ({ page, pages, result }) => {
+          pageLogs.push({
+            page,
+            pages,
+            kind: result.kind,
+            ...(result.kind === "ok" ? { code: 0 } : result.kind === "error" ? { code: result.code, msg: result.msg } : {}),
+          });
+        },
+      });
+      const ms = this.clock.now() - t0;
+      const r = res.result;
+      this.record("ca.upload", sn, {
+        target,
+        sha256: res.sha256,
+        size: res.size,
+        pages: res.pages,
+        sent_pages: res.sentPages,
+        ok: r.kind === "ok",
+        ...(r.kind === "ok"
+          ? { staged: r.data.staged, applied: r.data.applied }
+          : r.kind === "error"
+            ? { code: r.code, msg: r.msg }
+            : { reason: r.reason }),
+        ms,
+      });
+      return this.mapCaReply(res.result, {
+        target,
+        sha256: res.sha256,
+        size: res.size,
+        pages: res.pages,
+        sent_pages: res.sentPages,
+        page_logs: pageLogs,
+        inspect,
+        ms,
+      });
+    });
+  }
+
+  async caReset(sn: string, target: string): Promise<Reply> {
+    const d = this.need(sn);
+    if (!isCaTarget(target)) return { status: 400, body: { error: "invalid", message: "target 必须是 mqtt、ntrip 或 http" } };
+    if (!d.online) return { status: 409, body: { error: "offline", message: "设备离线，无法删除 CA" } };
+    return this.withLock(d, async () => {
+      const t0 = this.clock.now();
+      const r = await d.client.caReset(target);
+      const ms = this.clock.now() - t0;
+      this.record("ca.reset", sn, {
+        target,
+        ok: r.kind === "ok",
+        ...(r.kind === "error" ? { code: r.code, msg: r.msg } : r.kind !== "ok" ? { reason: r.reason } : {}),
+        ms,
+      });
+      return this.mapCaReply(r, { target, ms });
+    });
   }
 
   // ------------------------------------------------------------------ 管理员手动 op（诊断）

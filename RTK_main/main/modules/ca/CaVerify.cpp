@@ -290,16 +290,4 @@ Result verify(std::span<uint8_t> pem, Epoch now, std::optional<uint32_t> crc, co
     return cert.info.state == State::kExpired ? Result::kExpired : Result::kOk;
 }
 
-Date dateOf(uint32_t seconds) noexcept
-{
-    const std::time_t timestamp = seconds;
-    std::tm date{};
-    if (gmtime_r(&timestamp, &date) == nullptr) {
-        return {};
-    }
-    // uint32_t Unix 秒对应 1970–2106，年月日均可无损窄化。
-    return {static_cast<uint16_t>(date.tm_year + kTmYearOffset),
-            static_cast<uint8_t>(date.tm_mon + 1), static_cast<uint8_t>(date.tm_mday)};
-}
-
 } // namespace app::ca

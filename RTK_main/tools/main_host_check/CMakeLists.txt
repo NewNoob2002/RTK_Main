@@ -63,6 +63,8 @@ target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(main_ca STATIC
     ${PROJ_ROOT}/main/modules/ca/CaStore.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaMqtt.cpp
     ${PROJ_ROOT}/main/modules/ca/CaVerify.cpp
     ${PROJ_ROOT}/main/modules/ca/CaPhone.cpp)
 target_include_directories(main_ca BEFORE PRIVATE shim)

@@ -325,6 +325,7 @@ void printCaDiag() noexcept
     };
     const auto &s = app::ca::diag::s_samples;
     show("ca_worker_stack_free_min", s.workerStackFree.load(std::memory_order_relaxed), "B");
+    show("ca_mqtt_stack_free_min", s.mqttWorkerStackFree.load(std::memory_order_relaxed), "B");
     show("ca_httpd_stack_free_min", s.httpdStackFree.load(std::memory_order_relaxed), "B");
     show("ca_parse_heap_before", s.parseHeapBefore.load(std::memory_order_relaxed), "B");
     show("ca_parse_heap_after", s.parseHeapAfter.load(std::memory_order_relaxed), "B");

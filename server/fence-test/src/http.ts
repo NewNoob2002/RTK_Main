@@ -10,6 +10,7 @@ import { HttpError, type DeviceManager, type Reply } from "./manager.js";
 import type { Logger } from "./log.js";
 import { InputError, int, optU32, parseSlot } from "./input.js";
 import { SN_RE } from "../protocol/topics.js";
+import { inspectCaPem } from "../protocol/ca3.js";
 import { redactValue } from "./redact.js";
 
 const MAX_BODY = 256 * 1024;
@@ -171,6 +172,12 @@ export function createHttp(deps: HttpDeps): Server {
       return send(res, 200, { ok: true }, { "Set-Cookie": auth.clearCookie() });
     }
     if (p === "/api/config" && method === "GET") return send(res, 200, { ...publicConfig(cfg), mqttConnected: deps.mqttConnected() });
+    if (p === "/api/ca/inspect" && method === "POST") {
+      const b = obj(await readJson(req));
+      if (typeof b.pem !== "string") throw new InputError("pem 必须是字符串");
+      const now = b.time_unknown === true ? null : new Date();
+      return send(res, 200, inspectCaPem(b.pem, now));
+    }
     if (p === "/api/devices" && method === "GET") return send(res, 200, { devices: manager.list(), mqtt_connected: deps.mqttConnected() });
 
     if ((m = /^\/api\/devices\/([^/]+)(?:\/(.*))?$/.exec(p))) {
@@ -218,6 +225,20 @@ export function createHttp(deps: HttpDeps): Server {
       }
       if (rest === "reconcile" && method === "POST") return reply((await manager.reconcileNow(dsn, "manual")) as Reply);
       if (rest === "reset" && method === "POST") return reply(await manager.resetDevice(dsn));
+      if (rest === "ca" && method === "GET") {
+        const target = url.searchParams.get("target") ?? undefined;
+        return reply(await manager.caGet(dsn, target));
+      }
+      if ((fm = /^ca\/([^/]+)$/.exec(rest))) {
+        const target = decodeURIComponent(fm[1]);
+        if (method === "POST") {
+          const b = obj(await readJson(req));
+          return reply(await manager.caUpload(dsn, target, b));
+        }
+        if (method === "DELETE") {
+          return reply(await manager.caReset(dsn, target));
+        }
+      }
       if (rest === "op" && method === "POST") {
         const b = obj(await readJson(req));
         return reply(await manager.manualOp(dsn, b.op, b.args));
