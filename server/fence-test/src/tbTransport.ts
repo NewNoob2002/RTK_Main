@@ -279,7 +279,8 @@ export class TbTransport implements Transport {
   }
 
   private async rpc(sn: string, id: string, payload: string): Promise<void> {
-    const signal = AbortSignal.any([this.socketSignal!, AbortSignal.timeout(IO_TIMEOUT_MS)]);
+    // HTTP 等待要比 TB 侧 RPC 超时略长，否则临界时刻到达的设备应答会被本地中止丢弃。
+    const signal = AbortSignal.any([this.socketSignal!, AbortSignal.timeout(PROTO.RESP_TIMEOUT_MS + 2_000)]);
     try {
       const env = JSON.parse(payload) as Request;
       const r = await this.authorized(`/api/rpc/twoway/${id}`, signal, {
