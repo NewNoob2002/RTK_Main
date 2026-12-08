@@ -12,6 +12,9 @@ const RECONNECT_MS = 2_000;
 const HEARTBEAT_MS = 30_000;
 const NUMERIC_KEYS = ["fence_set_ver", "profile_rev", "net_rtk"];
 const TELEMETRY_KEYS = ["gga", "warn_status", ...NUMERIC_KEYS];
+// active 只在设备不活跃超时（默认 10 分钟）后才变 false；MQTT 断开会立即刷新 lastDisconnectTime，
+// 两者结合才能及时进入离线队列（TB 4.4.1 实测：断线 30 s 后 active 仍为 true）。
+const STATE_KEYS = ["active", "lastConnectTime", "lastDisconnectTime"];
 
 interface Point { ts: number; value: unknown }
 
@@ -166,7 +169,7 @@ export class TbTransport implements Transport {
   private subscribe(ws: WebSocket, token: string, signal: AbortSignal): void {
     const closed = new AbortController();
     this.socketSignal = AbortSignal.any([signal, closed.signal]);
-    const subs = new Map<number, { sn: string; active: boolean; latest: Map<string, Point> }>();
+    const subs = new Map<number, { sn: string; active: boolean; online?: boolean; latest: Map<string, Point> }>();
     const cmds = [...this.devices].flatMap(([sn, entityId], index) => {
       const entity = { entityType: "DEVICE", entityId };
       const activeId = index * 2 + 1;
@@ -174,7 +177,7 @@ export class TbTransport implements Transport {
       subs.set(activeId, { sn, active: true, latest: new Map() });
       subs.set(telemetryId, { sn, active: false, latest: new Map() });
       return [
-        { ...entity, cmdId: activeId, type: "ATTRIBUTES", scope: "SERVER_SCOPE", keys: "active" },
+        { ...entity, cmdId: activeId, type: "ATTRIBUTES", scope: "SERVER_SCOPE", keys: STATE_KEYS.join(",") },
         { ...entity, cmdId: telemetryId, type: "TIMESERIES", scope: "LATEST_TELEMETRY", keys: ["evt", ...TELEMETRY_KEYS].join(",") },
       ];
     });
@@ -223,15 +226,28 @@ export class TbTransport implements Transport {
       this.setConnected(true);
       if (!isObject(update.data)) return;
       if (sub.active) {
-        const active = latest(update.data.active);
-        if (!active || active.ts < (sub.latest.get("active")?.ts ?? 0)) return;
-        if (active.value !== true && active.value !== false && active.value !== "true" && active.value !== "false") return;
-        sub.latest.set("active", active);
-        this.emit(topics.online(sub.sn), JSON.stringify({ online: active.value === true || active.value === "true" }), true);
+        const online = this.online(sub.latest, update.data);
+        if (online === undefined || online === sub.online) return;
+        sub.online = online;
+        this.emit(topics.online(sub.sn), JSON.stringify({ online }), true);
       } else {
         this.telemetry(sub.sn, sub.latest, update.data);
       }
     });
+  }
+
+  // 合并服务端属性增量，返回在线状态；active 未知时返回 undefined。
+  private online(cache: Map<string, Point>, data: Record<string, unknown>): boolean | undefined {
+    for (const key of STATE_KEYS) {
+      const p = latest(data[key]);
+      if (p && p.ts >= (cache.get(key)?.ts ?? 0)) cache.set(key, p);
+    }
+    const active = cache.get("active")?.value;
+    if (active !== true && active !== false && active !== "true" && active !== "false") return undefined;
+    if (active === false || active === "false") return false;
+    const up = Number(cache.get("lastConnectTime")?.value ?? 0);
+    const down = Number(cache.get("lastDisconnectTime")?.value ?? 0);
+    return !(Number.isFinite(up) && Number.isFinite(down) && down > up);
   }
 
   private emit(topic: string, payload: string, retain = false): void {

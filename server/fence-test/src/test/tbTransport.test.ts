@@ -89,7 +89,7 @@ describe("ThingsBoard transport", () => {
     expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
       authCmd: { cmdId: 0, token: JWT.token },
       cmds: [
-        { cmdId: 1, type: "ATTRIBUTES", entityType: "DEVICE", entityId: DEVICE, keys: "active", scope: "SERVER_SCOPE" },
+        { cmdId: 1, type: "ATTRIBUTES", entityType: "DEVICE", entityId: DEVICE, keys: "active,lastConnectTime,lastDisconnectTime", scope: "SERVER_SCOPE" },
         { cmdId: 2, type: "TIMESERIES", entityType: "DEVICE", entityId: DEVICE, scope: "LATEST_TELEMETRY", keys: "evt,gga,warn_status,fence_set_ver,profile_rev,net_rtk" },
       ],
     });
@@ -181,6 +181,16 @@ describe("ThingsBoard transport", () => {
     expect(onMessage).toHaveBeenLastCalledWith(topics.online(SN), Buffer.from('{"online":false}'), 1, true);
     ws.update(1, { active: [[2, "true"]] });
     expect(onMessage).toHaveBeenLastCalledWith(topics.online(SN), Buffer.from('{"online":false}'), 1, true);
+  });
+
+  it("reports offline as soon as TB records a disconnect, before active times out", async () => {
+    const { onMessage } = start();
+    const ws = await open();
+    const online = () => onMessage.mock.calls.filter(([topic]) => topic === topics.online(SN)).map(([, v]) => v.toString());
+    ws.update(1, { lastConnectTime: [[10, 1000]] });
+    ws.update(1, { lastDisconnectTime: [[11, 1100]] });
+    ws.update(1, { lastConnectTime: [[12, 1200]] });
+    expect(online()).toEqual(['{"online":true}', '{"online":false}', '{"online":true}']);
   });
 
   it("discovers device names as SNs and renews subscriptions after disconnect", async () => {
