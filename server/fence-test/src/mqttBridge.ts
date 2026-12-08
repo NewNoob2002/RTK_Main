@@ -1,23 +1,19 @@
 // MQTT 客户端封装（server-sim）：连接、订阅平台主题集、发布、断线重连。URL 凭证不入日志。
 import mqtt, { type MqttClient } from "mqtt";
 import { SERVER_SUBS } from "../protocol/topics.js";
-import type { Publisher } from "../protocol/session.js";
 import { redactUrl } from "./redact.js";
-import type { Logger } from "./log.js";
 import type { MqttTlsOptions } from "./mqttTls.js";
+import type { Transport, TransportCallbacks } from "./transport.js";
 
-export interface BridgeOptions {
+export interface BridgeOptions extends TransportCallbacks {
   url: string;
   username?: string;
   password?: string;
   clientId: string;
   tls?: MqttTlsOptions;
-  log: Logger;
-  onMessage: (topic: string, payload: Buffer, qos: 0 | 1 | 2, retain: boolean) => void;
-  onState: (connected: boolean) => void;
 }
 
-export class MqttBridge implements Publisher {
+export class MqttBridge implements Transport {
   private client?: MqttClient;
   connected = false;
   constructor(private readonly o: BridgeOptions) {}

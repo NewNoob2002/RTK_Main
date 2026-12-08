@@ -285,7 +285,7 @@ export class DeviceManager {
         d.session.setOnline(false);
         if (d.online) {
           d.online = false;
-          this.setSync(d, "offline", "与 MQTT broker 的连接断开");
+          this.setSync(d, "offline", this.cfg.tb ? "与 ThingsBoard 的连接断开" : "与 MQTT broker 的连接断开");
           this.persist(d);
         }
       }
