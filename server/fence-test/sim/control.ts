@@ -34,6 +34,7 @@ export function startControl(fleet: SimFleet, port: number, host = "127.0.0.1", 
         case "position": fleet.position(sn, body.lat as number, body.lon as number, body.fix as never); break;
         case "profile": fleet.localProfile(sn, body.type as number, body.profile as never); break;
         case "faults": fleet.faults(sn, body as never); break;
+        case "ca": fleet.caConfig(sn, body as never); break;
         default: return send(404, { error: "unknown action" });
       }
       send(200, fleet.summary(sn));

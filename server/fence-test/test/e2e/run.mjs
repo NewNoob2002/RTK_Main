@@ -1,6 +1,7 @@
 // 端到端：进程内 aedes broker + fence-svc（托管 web/dist）+ 模拟器；Playwright 驱动系统 Chrome。
 // 需先 npm run build:server && npm run build:web。浏览器：CHROME_BIN 或 /usr/sbin/google-chrome-stable。
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -54,7 +55,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "fence-e2e-"));
 const cfg = loadConfig({ PORT: "0", HOST: "127.0.0.1", MQTT_URL: brokerUrl, DB_PATH: path.join(dir, "e2e.sqlite"), WEB_DIR: path.join(root, "web/dist"), RECONCILE_DEBOUNCE_MS: "20", RECONCILE_INTERVAL_MS: "0", LOG_LEVEL: "warn" });
 const app = await startApp(cfg);
 const SN = "E2E00001";
-const fleet = new SimFleet({ url: brokerUrl, sns: [SN], seed: true, telemetryMs: 0, device: { maxPoints: 6 } });
+const fleet = new SimFleet({ url: brokerUrl, sns: [SN], seed: true, telemetryMs: 0, device: { maxPoints: 6, ca3: { enabled: true } } });
 await fleet.start();
 const base = `http://127.0.0.1:${app.port}`;
 const dev = () => fleet.get(SN).device;
@@ -237,6 +238,24 @@ try {
     await t("p0-mode").selectOption("2");
     await t("p0-save").click();
     await until(() => dev().profiles[0]?.mode === 2, 10000, "设备档案 mode=2");
+  });
+  await step("CA3 证书面板：查询、本地预检、分片下发 http CA 与删除", async () => {
+    const caKey = path.join(dir, "e2e-ca.key");
+    const caPemPath = path.join(dir, "e2e-ca.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365", "-subj", "/CN=E2E CA3 Test", "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", caKey, "-out", caPemPath], { stdio: "pipe" });
+    const caPem = readFileSync(caPemPath, "utf8");
+    await t("tab-ca").click();
+    await t("ca-refresh").waitFor();
+    await t("ca-refresh").click();
+    await until(async () => (await t("ca-row-http").innerText()).includes("none"), 8000, "查询 http=none");
+    await t("ca-target").selectOption("http");
+    await t("ca-pem").fill(caPem);
+    await t("ca-inspect").click();
+    await until(async () => (await t("ca-output").innerText()).includes("E2E CA3 Test"), 5000, "本地预检输出");
+    await t("ca-upload").click();
+    await until(async () => (await t("ca-row-http").innerText()).includes("E2E CA3 Test"), 10000, "http CA 生效");
+    await t("ca-reset-http").click();
+    await until(async () => (await t("ca-row-http").innerText()).includes("none"), 10000, "http CA 删除后恢复 none");
   });
   await step("MQTT 流水：可见 + 筛选 + 导出", async () => {
     await t("nav-log").click();

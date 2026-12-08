@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <cstdio>
+#include <memory>
 
 #include "cellular/AtParse.hpp"
 #include "web_proto/JsonParser.hpp"
@@ -19,11 +21,19 @@ constexpr uint8_t kBusy = 5U;
 constexpr uint8_t kStorage = 6U;
 constexpr uint8_t kConflict = 9U;
 constexpr uint8_t kTooLarge = 10U;
+constexpr uint8_t kUnauthorized = 7U;
+constexpr uint8_t kTxnInvalid = 8U;
+constexpr uint8_t kCaParseFail = 64U;
+constexpr uint8_t kCaNotCa = 65U;
+constexpr uint8_t kCaExpired = 66U;
 constexpr size_t kLegacyRxBytes = 200U;
-constexpr std::array<std::string_view, 12U> kOps{
+constexpr size_t kBaseOpCount = 12U;
+constexpr std::array<std::string_view, 15U> kOps{
     "dev.caps",          "dev.status",       "fence.list",        "fence.get",
     "fence.put",         "fence.patch",      "fence.del",         "fence.sync.begin",
-    "fence.sync.commit", "fence.sync.abort", "alarm.profile.get", "alarm.profile.set"};
+    "fence.sync.commit", "fence.sync.abort", "alarm.profile.get", "alarm.profile.set",
+    "cfg.ca.get",        "cfg.ca.set",       "cfg.ca.reset"};
+static_assert(kOps.size() == static_cast<size_t>(Op::kUnknown));
 constexpr std::array<std::string_view, 5U> kFix{"none", "single", "dgps", "float", "fixed"};
 constexpr std::string_view kBase64 =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -238,6 +248,103 @@ struct Args {
     }
 };
 
+/** @brief 判断 CA3 操作。 @param op: 已识别的操作。 @return 属于 CA3 时为真。 */
+bool isCa(Op op) noexcept
+{
+    return op >= Op::kCaGet && op <= Op::kCaReset;
+}
+
+/** @brief 将小写十六进制字符转为半字节。 @param ch: 已校验为 [0-9a-f] 的字符。 @return 0..15。 */
+uint8_t hexNibble(char ch) noexcept
+{
+    constexpr uint8_t kHexLetterBase = 10U;
+    // 调用前已由 find_first_not_of 校验范围，差值必落在 0..15。
+    return static_cast<uint8_t>(ch <= '9' ? ch - '0' : ch - 'a' + kHexLetterBase);
+}
+
+/** @brief 解析并原位解码 CA3 分片。 @param doc: JSON 文档。 @param rx: 可覆盖的输入缓冲。 @param op: CA3 操作。 @param req: 请求输出。 @return 线路结果码。 */
+uint8_t decodeCa(const web::JsonDoc &doc, std::span<char> rx, Op op, CaRequest &req) noexcept
+{
+    Args args{doc, doc.find("args")};
+    std::array<char, ca::HexHash{}.size()> str{};
+    std::string_view decoded;
+    if (!doc.decodeString(args.at("target"), str, decoded)) {
+        return kBadRequest;
+    }
+    req.target = ca::targetOf(decoded);
+    if (req.target == ca::Target::kInvalid) {
+        return kBadRequest;
+    }
+    req.command = op == Op::kCaGet   ? CaCommand::kGet
+                  : op == Op::kCaSet ? CaCommand::kSet
+                                     : CaCommand::kReset;
+    if (op != Op::kCaSet) {
+        return 0U;
+    }
+
+    constexpr size_t kMaxPages = (ca::kMaxPem + kCaPageBytes - 1U) / kCaPageBytes;
+    req.size = static_cast<uint16_t>(args.u32("size", ca::kMaxPem, 1U));
+    req.page = static_cast<uint8_t>(args.u32("page", kMaxPages - 1U));
+    const auto pages = args.u32("pages", kMaxPages, 1U);
+    if (args.code != 0U) {
+        return args.code;
+    }
+    if (req.page >= pages || pages != (req.size + kCaPageBytes - 1U) / kCaPageBytes) {
+        return kTxnInvalid;
+    }
+    if (!doc.decodeString(args.at("sha256"), str, decoded) ||
+        decoded.size() != req.hash.size() * 2U ||
+        decoded.find_first_not_of("0123456789abcdef") != decoded.npos) {
+        return kBadRequest;
+    }
+    constexpr uint8_t kHexShift = 4U;
+    for (size_t i = 0U; i < req.hash.size(); ++i) {
+        // 半字节拼接结果为 0..255，窄化安全。
+        req.hash[i] = static_cast<uint8_t>((hexNibble(decoded[i * 2U]) << kHexShift) |
+                                           hexNibble(decoded[(i * 2U) + 1U]));
+    }
+    if (!doc.decodeString(args.at("pem_b64"), rx, decoded)) {
+        return kBadRequest;
+    }
+    const auto size = decodeBase64(decoded, rx.first(kCaPageBytes));
+    if (size != std::min(kCaPageBytes, req.size - req.page * kCaPageBytes)) {
+        return kBadRequest;
+    }
+    // char 与 uint8_t 按字节表示等价，rx 缓冲由上层在本次处理期保持有效，零拷贝复用避免 768 B 栈帧。
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    req.data = {reinterpret_cast<const uint8_t *>(rx.data()), size};
+    return 0U;
+}
+
+/** @brief 映射 CA 存储结果。 @param result: CA 结果。 @return 线路错误码。 */
+uint8_t caCode(ca::Result result) noexcept
+{
+    switch (result) {
+    case ca::Result::kOk:
+        return 0U;
+    case ca::Result::kBusy:
+        return kBusy;
+    case ca::Result::kSize:
+        return kRange;
+    case ca::Result::kTransaction:
+        return kTxnInvalid;
+    case ca::Result::kDigest:
+        return 4U;
+    case ca::Result::kNotPem:
+        return kCaParseFail;
+    case ca::Result::kNotCa:
+        return kCaNotCa;
+    case ca::Result::kExpired:
+        return kCaExpired;
+    case ca::Result::kNotFound:
+        return 32U;
+    case ca::Result::kTarget:
+        return kBadRequest;
+    default:
+        return kStorage;
+    }
+}
+
 /** @brief 解析 patch 的可变成员，名称解码到交换区。 @param args: 参数读取器。 @param req: 交换区。 @retval 线路状态。 */
 uint8_t patch(Args &args, Exchange &req) noexcept
 {
@@ -386,6 +493,10 @@ std::string_view message(uint8_t code) noexcept
                                                        "PAYLOAD_TOO_LARGE"};
     constexpr std::array<std::string_view, 4> kFence{"NOT_FOUND", "DUPLICATE_NAME",
                                                      "REVISION_EXHAUSTED", "TXN_COUNT_MISMATCH"};
+    constexpr std::array<std::string_view, 3U> kCa{"CA_PARSE_FAIL", "CA_NOT_CA", "CA_EXPIRED"};
+    if (code >= kCaParseFail && code <= kCaExpired) {
+        return kCa[code - kCaParseFail];
+    }
     if (code < kCommon.size()) {
         return kCommon[code];
     }
@@ -403,7 +514,8 @@ size_t appendItems(web::JsonWriter &w, std::span<char> out, size_t size,
     size -= 4U;
     out[size++] = '[';
     bool first = true;
-    const size_t count = value.op == Op::kCaps ? kOps.size() : fence::kSlots;
+    const size_t count =
+        value.op == Op::kCaps ? (value.mask != 0U ? kOps.size() : kBaseOpCount) : fence::kSlots;
     for (size_t i = 0U; i < count; ++i) {
         if (value.op == Op::kCommit && (value.mask & (1U << i)) == 0U) {
             continue;
@@ -494,23 +606,59 @@ bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_v
                w.writeUInt("set_ver", r.setVer) &&
                (r.op != Op::kGet || (w.writeUInt("crc", r.crcs[0]) && w.writeString("rec", rec) &&
                                      w.writeUInt("page", r.page) && w.writeUInt("pages", r.pages)));
+    case Op::kCaReset:
+        return w.writeString("target", ca::nameOf(static_cast<ca::Target>(r.slot)));
     default:
         return false;
     }
 }
 
-/** @brief 用 JSON null 替换输出器生成的空字符串字段。 @param out: 输出。 @param size: 载荷长度。 @retval 替换后的载荷长度。 */
-size_t nullBlink(std::span<char> out, size_t size) noexcept
+/** @brief 用 JSON null 替换输出器生成的空字符串。 @param out: 输出。 @param size: 载荷长度。 @param field: 含引号与冒号的字段名。 @return 替换后的长度。 */
+size_t nullField(std::span<char> out, size_t size, std::string_view field) noexcept
 {
-    constexpr std::string_view kField = "\"blink_ms\":";
-    auto position = std::string_view{out.data(), size}.find(kField);
+    auto position = std::string_view{out.data(), size}.find(field);
     if (position == std::string_view::npos || out.size() - size < 2U) {
         return 0U;
     }
-    position += kField.size();
+    position += field.size();
     std::memmove(out.data() + position + 4U, out.data() + position + 2U, size - position - 2U);
     std::memcpy(out.data() + position, "null", 4U);
     return size + 2U;
+}
+
+/** @brief 编码 CA3 查询或分片结果。 @param w: 编码器。 @param tx: 发送缓冲。 @param id: 请求 ID。 @param op: 查询或分片。 @param target: CA 目标。 @param meta: 缓存的元数据。 @param final: 是否末页。 @return 载荷长度。 */
+size_t encodeCaReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, Op op, ca::Target target,
+                     const ca::Info &meta, bool final) noexcept
+{
+    w.clear();
+    bool ok = w.beginObject() && w.writeUInt("v", 1U) && w.writeUInt("id", id) &&
+              w.writeUInt("code", 0U) && w.writeString("msg", "ok") && w.beginNested("data") &&
+              w.writeString("target", ca::nameOf(target));
+    const bool mqtt = target == ca::Target::kMqtt;
+    if (op == Op::kCaSet) {
+        const auto hash = ca::hexOf(meta.hash);
+        ok = ok && w.writeString("sha256", hash.data()) && w.writeBool("staged", final && mqtt) &&
+             w.writeBool("applied", final && !mqtt);
+    } else {
+        ok = ok && w.writeString("state", ca::nameOf(meta.state));
+        if (meta.state != ca::State::kNone) {
+            const auto hash = ca::hexOf(meta.hash);
+            const auto date = ca::dateOf(meta.notAfter);
+            std::array<char, 16U> deadline{};
+            std::snprintf(deadline.data(), deadline.size(), "%04u-%02u-%02u",
+                          static_cast<unsigned>(date.year), static_cast<unsigned>(date.month),
+                          static_cast<unsigned>(date.day));
+            ok = ok && w.writeString("sha256", hash.data()) && w.writeUInt("size", meta.size) &&
+                 w.writeString("not_after", deadline.data()) && w.writeString("cn", meta.cn.data());
+        }
+        if (mqtt) {
+            // 候选存在时状态机独占收发，查询只可能发生在结算前或结算后。
+            ok = ok && w.writeString("pending_sha256", "");
+        }
+    }
+    const auto size = ok && w.endNested() && w.endObject() ? w.finish(tx) : 0U;
+    return size != 0U && op == Op::kCaGet && mqtt ? nullField(tx, size, "\"pending_sha256\":")
+                                                  : size;
 }
 
 /** @brief 生成终态 JSON。 @param w: 编码暂存。 @param tx: 发送缓冲。 @param id: 请求 ID。 @param r: 终态快照。 @param fw: 固件版本。 @param rec: 已编码的页。 @retval 完整长度，失败为零。 */
@@ -533,7 +681,8 @@ size_t encodeReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Re
     case Op::kCommit:
         return appendItems(w, tx, size, r);
     case Op::kProfileGet:
-        return r.profile.blinkMs == fence::kDefaultBlink ? nullBlink(tx, size) : size;
+        return r.profile.blinkMs == fence::kDefaultBlink ? nullField(tx, size, "\"blink_ms\":")
+                                                         : size;
     default:
         return size;
     }
@@ -632,7 +781,8 @@ std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &val
 }
 
 Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort port,
-                          DeviceState device, uint32_t received, bool oversized) noexcept
+                          DeviceState device, uint32_t received, bool oversized, CaPort caPort,
+                          bool secure) noexcept
 {
     uint32_t id{};
     if (web::scanTopLevelId(json, kMaxJsonLevels, id) != web::JsonIdScan::kFound || pending_) {
@@ -653,6 +803,9 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
             continue;
         }
         selected_ = i;
+        if (cached.caOp != Op::kUnknown) {
+            return Dispatch::kReply;
+        }
         if (cached.reply.code != 0U || cached.reply.op != Op::kGet ||
             (havePage_ && pageId_ == id)) {
             return Dispatch::kReply;
@@ -688,7 +841,8 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
                     break;
                 }
             }
-            if (reply.code == 0U && reply.op == Op::kUnknown) {
+            if (reply.code == 0U &&
+                (reply.op == Op::kUnknown || (isCa(reply.op) && caPort.request == nullptr))) {
                 reply.code = kUnsupported;
             }
             const auto time = doc.find("ts");
@@ -696,11 +850,34 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
                 reply.code = number(doc, time, 0U, kMaxEpoch, exchange_.epoch);
                 exchange_.timePresent = reply.code == 0U;
             }
-            if (reply.code == 0U) {
+            if (reply.code == 0U && isCa(reply.op)) {
+                if (reply.op != Op::kCaGet && !secure) {
+                    reply.code = kUnauthorized;
+                } else {
+                    caWork_.request = {.received = received};
+                    reply.code = decodeCa(doc, rx, reply.op, caWork_.request);
+                    if (reply.code == kTxnInvalid && caPort.expire != nullptr) {
+                        caPort.expire(received, true);
+                    }
+                }
+            } else if (reply.code == 0U) {
                 reply.code = decodeArgs(doc, exchange_, rx);
             }
         }
         if (reply.code != 0U) {
+            remember();
+            return Dispatch::kReply;
+        }
+        if (isCa(reply.op)) {
+            if (reply.op == Op::kCaGet) {
+                caWork_.query = std::construct_at(&cache_[next_].ca);
+            }
+            caPending_ = caPort.request(caWork_);
+            pending_ = caPending_;
+            if (pending_) {
+                return Dispatch::kPending;
+            }
+            finishCaReply();
             remember();
             return Dispatch::kReply;
         }
@@ -710,6 +887,7 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
             reply.alarm = device.alarm <= 2U ? device.alarm : 0U;
             reply.ver = device.profileRev;
             reply.setVer = device.setVer;
+            reply.mask = caPort.request != nullptr ? 1U : 0U;
             if (!exchange_.timePresent) {
                 remember();
                 return Dispatch::kReply;
@@ -728,12 +906,38 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
 
 bool Requests::complete() noexcept
 {
-    if (!pending_ || !exchange_.done.load(std::memory_order_acquire)) {
+    caCompleted_ = false;
+    if (!pending_ ||
+        !(caPending_ ? caWork_.done : exchange_.done).load(std::memory_order_acquire)) {
         return false;
     }
     pending_ = false;
+    if (caPending_) {
+        caPending_ = false;
+        caCompleted_ = true;
+        finishCaReply();
+    }
     remember();
     return true;
+}
+
+std::optional<CaCommand> Requests::caWrite() const noexcept
+{
+    if (caCompleted_ && caWork_.result == ca::Result::kOk &&
+        caWork_.request.target == ca::Target::kMqtt) {
+        return caWork_.request.command;
+    }
+    return {};
+}
+
+void Requests::finishCaReply() noexcept
+{
+    auto &reply = exchange_.reply;
+    reply.code = caCode(caWork_.result);
+    if (reply.op == Op::kCaGet && caWork_.result == ca::Result::kNotFound) {
+        reply.code = 0U;
+    }
+    reply.slot = static_cast<uint8_t>(caWork_.request.target);
 }
 
 void Requests::remember() noexcept
@@ -748,7 +952,21 @@ void Requests::remember() noexcept
         selected_ = next_;
         next_ = static_cast<uint8_t>((next_ + 1U) % cache_.size());
     }
-    cache_[selected_] = {r, exchange_.id, true};
+    auto &entry = cache_[selected_];
+    entry.id = exchange_.id;
+    entry.valid = true;
+    entry.caOp = Op::kUnknown;
+    if (r.code == 0U && (r.op == Op::kCaGet || r.op == Op::kCaSet)) {
+        entry.caOp = r.op;
+        const auto &req = caWork_.request;
+        entry.caTarget = req.target;
+        if (r.op == Op::kCaSet) {
+            entry.caFinal = req.page * kCaPageBytes + req.data.size() == req.size;
+            std::construct_at(&entry.ca)->hash = req.hash;
+        }
+    } else {
+        std::construct_at(&entry.reply, r);
+    }
 }
 
 void Requests::clear() noexcept
@@ -764,6 +982,15 @@ std::string_view Requests::response(web::JsonWriter &w, std::span<char> tx, std:
                                     std::string_view fw) noexcept
 {
     auto &entry = cache_[selected_];
+    if (entry.caOp != Op::kUnknown) {
+        const auto size =
+            encodeCaReply(w, tx, entry.id, entry.caOp, entry.caTarget, entry.ca, entry.caFinal);
+        if (size != 0U) {
+            return {tx.data(), size};
+        }
+        entry.caOp = Op::kUnknown;
+        std::construct_at(&entry.reply, Reply{.code = kTooLarge});
+    }
     auto &r = entry.reply;
     std::string_view rec;
     if (r.op == Op::kGet && r.code == 0U) {

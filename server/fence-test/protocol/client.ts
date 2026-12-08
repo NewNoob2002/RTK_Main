@@ -1,11 +1,12 @@
 // 类型化的 S0 操作客户端：把 DeviceSession.request 的 Outcome 归一为 ApiResult，
 // 并封装 fence.get 分页拉取与 CRC 复核。服务器、一致性工具、集成测试共用。
-import { Code } from "./codes.js";
+import { Code, type Ca3Target } from "./codes.js";
 import type { Args } from "./envelope.js";
 import type { DeviceSession, Outcome } from "./session.js";
 import { decodeRecord, fromBase64, toBase64, type RecordView } from "./record.js";
 import { joinPages } from "./paging.js";
 import { crc32 } from "./crc32.js";
+import { splitCaPem, type CaMetadata, type CaResetResult, type CaSetPageArgs, type CaSetResult } from "./ca3.js";
 
 export type ApiResult<T> =
   | { kind: "ok"; data: T; attempts: number; schemaErrors: string[] }
@@ -137,6 +138,39 @@ export class FenceClient {
   }
   profileSet(type: number, ifRev: number, p: { mode: number; sound: number; blink_ms: number | null; motor: number }) {
     return this.call<{ type: number; profile_rev: number }>("alarm.profile.set", { type, if_profile_rev: ifRev, ...p });
+  }
+  caGet(target: Ca3Target) {
+    return this.call<CaMetadata>("cfg.ca.get", { target });
+  }
+  caSetPage(args: CaSetPageArgs) {
+    return this.call<CaSetResult>("cfg.ca.set", args as unknown as Args);
+  }
+  caReset(target: Ca3Target) {
+    return this.call<CaResetResult>("cfg.ca.reset", { target });
+  }
+
+  /** 按 CA3 协议逐页串行上传 PEM（每页等待前页 code=0 应答后再发下一页）。 */
+  async caUpload(
+    target: Ca3Target,
+    pem: Uint8Array | string,
+    opts?: {
+      sha256Override?: string;
+      onPage?: (p: { page: number; pages: number; result: ApiResult<CaSetResult> }) => void;
+    },
+  ): Promise<{ sha256: string; size: number; pages: number; sentPages: number; result: ApiResult<CaSetResult> }> {
+    const split = splitCaPem(pem, target);
+    const sha256 = opts?.sha256Override ?? split.sha256;
+    let last: ApiResult<CaSetResult> = { kind: "rejected", reason: "无分页" };
+    let sentPages = 0;
+    for (const p of split.pages) {
+      const pageArgs: CaSetPageArgs = opts?.sha256Override ? { ...p, sha256 } : p;
+      const r = await this.caSetPage(pageArgs);
+      sentPages++;
+      opts?.onPage?.({ page: p.page, pages: p.pages, result: r });
+      last = r;
+      if (r.kind !== "ok") break;
+    }
+    return { sha256, size: split.size, pages: split.pages.length, sentPages, result: last };
   }
 
   /** 读取槽内完整记录（自动分页，page≥1 带 if_ver 防止中途被改写；复核 CRC 与记录规则）。 */

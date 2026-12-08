@@ -76,9 +76,11 @@ SQLite 数据在卷 `fence-data`（`/data/fence.sqlite`）。
 | `GET /api/devices/:sn/profiles`、`PUT .../profiles/:type` | 报警档案 |
 | `GET /api/conflicts`、`POST /api/conflicts/:id/resolve` | 冲突对比；`action=use-device|overwrite` |
 | `GET/DELETE /api/queue` | 离线队列 |
-| `GET /api/events`、`GET /api/mqtt-log`、`/api/mqtt-log/export?format=json|ndjson|csv` | 事件、可筛选 MQTT 流水及导出（已打码） |
-| `POST /api/devices/:sn/op` | 管理员手动 op 诊断 |
-| `WS /ws` | 推送 device/log/event/queue/batch/broker（需 Cookie + 同源） |
+| `GET /api/events`、`GET /api/mqtt-log`、`/api/mqtt-log/export?format=json|ndjson|csv` | 事件（含 CA3 `dev.ca`）、可筛选 MQTT 流水及导出（已打码） |
+| `POST /api/ca/inspect` | 本地 X.509 CA PEM 链预检（不触达设备） |
+| `GET /api/devices/:sn/ca[?target=...]`、`POST/DELETE .../ca/:target` | CA3 远程查询、768 B 分片下发（支持 `skip_precheck` / `sha256_override` 负向联调）与删除 |
+| `POST /api/devices/:sn/op` | 管理员手动 op 诊断（含 `cfg.ca.*`） |
+| `WS /ws` | 推送 device/log/event/queue/batch/ca/broker（需 Cookie + 同源） |
 
 写操作的冲突语义：设备返回 `code=9` 时**不会覆盖设备**，保存冲突记录并返回 409，Web 弹出字段级对比，
 由用户选择“采用设备版本”或“以设备最新版本为前提覆盖”。
@@ -94,20 +96,24 @@ npm run build && npm run test:e2e     # Playwright + 系统 Chrome（CHROME_BIN 
 ### 一致性工具（对真实 broker/设备/服务器）
 
 ```bash
-# 测设备：本工具扮服务器。默认只读；--write 才会写空闲槽（结束清理）；--slow 含 60 s 事务超时
-node dist/conformance/cli.js device --broker mqtt://host:1883 --sn <SN> [--write] [--slow] --json r.json --text r.txt
+# 测设备：本工具扮服务器。默认只读；--write 才会写空闲槽（含 CA3 http 槽并在结束清理）；--slow 含 60 s 事务超时
+node dist/conformance/cli.js device --broker mqtts://host:8883 --ca ca.pem --sn <SN> [--write] [--slow] --json r.json --text r.txt
 # 测服务器：本工具扮设备（随机 SN，结束后重置），需与被测服务器共用 broker
 node dist/conformance/cli.js server --server-url https://host:8443 --user admin --password '***' \
      --broker mqtt://host:1883 [--insecure] [--slow] --json r.json
+# CA3 直连联调（查询 / 768 B 分片轮换并等待 dev.ca 事件 + 自动对账 / 删除）
+node dist/conformance/cli.js ca3 get   --broker mqtts://host:8883 --ca ca.pem --sn <SN> [--target all|mqtt|ntrip|http]
+node dist/conformance/cli.js ca3 set   --broker mqtts://host:8883 --ca ca.pem --sn <SN> --target mqtt --pem new-ca.pem [--wait-event 75] [--skip-precheck]
+node dist/conformance/cli.js ca3 reset --broker mqtts://host:8883 --ca ca.pem --sn <SN> --target http
 ```
 
 退出码：全部通过/跳过 = 0，有失败 = 1。报告中的口令/Cookie 一律打码。
 
 ### 模拟器控制口
 
-`--control-port 7071`（默认仅监听 127.0.0.1，可用 `SIM_CONTROL_TOKEN` 要求 Bearer）：
-`GET /sims`、`POST /sims/:sn/{offline,online,reboot,local-put,local-delete,alarm,position,profile,faults}`。
-例：`curl -XPOST localhost:7071/sims/SIM0001/offline -d '{}'`（模拟异常断线，触发 LWT）。
+`--control-port 7071`（默认仅监听 127.0.0.1，可用 `SIM_CONTROL_TOKEN` 要求 Bearer；加 `--ca3 [--ca3-mqtt-pem file]` 启用 CA3 模拟）：
+`GET /sims`、`POST /sims/:sn/{offline,online,reboot,local-put,local-delete,alarm,position,profile,faults,ca}`。
+例：`curl -XPOST localhost:7071/sims/SIM0001/ca -d '{"trialOutcome":"tls"}'`（让下次 MQTT 试连触发 `tls` 回滚并上报 `dev.ca`）。
 
 ## 安全说明
 

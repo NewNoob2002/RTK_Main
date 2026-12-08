@@ -47,12 +47,18 @@ interface Field {
   /** 字符串长度（码点数）范围 */
   smin?: number;
   smax?: number;
+  /** 允许的字符串枚举 */
+  values?: readonly string[];
+  /** 字符串正则格式 */
+  pattern?: RegExp;
 }
 const U32: Field = { kind: "int", min: 0, max: U32_MAX };
 const VER: Field = { kind: "int", min: 1, max: U32_MAX };
 const SLOT: Field = { kind: "int", min: 0, max: 255 };
 const FLAG: Field = { kind: "int", min: 0, max: 1 };
 const TYPE: Field = { kind: "int", min: 0, max: 255 };
+const CA_TARGET: Field = { kind: "str", values: ["mqtt", "ntrip", "http"] };
+const CA_SHA256: Field = { kind: "str", smin: 64, smax: 64, pattern: /^[0-9a-f]{64}$/ };
 
 interface OpSpec {
   required: Record<string, Field>;
@@ -91,9 +97,21 @@ export const ARG_SPECS: Record<string, OpSpec> = {
       motor: FLAG,
     },
   },
+  "cfg.ca.get": { required: { target: CA_TARGET } },
+  "cfg.ca.set": {
+    required: {
+      target: CA_TARGET,
+      sha256: CA_SHA256,
+      size: { kind: "int", min: 1, max: 4096 },
+      page: { kind: "int", min: 0, max: 5 },
+      pages: { kind: "int", min: 1, max: 6 },
+      pem_b64: { kind: "bin", smin: 4, smax: 1024 },
+    },
+  },
+  "cfg.ca.reset": { required: { target: CA_TARGET } },
 };
 const PATCH_FIELDS = ["name", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "type"];
-const INT_NAMES = new Set(["v", "id", "ts", "code", "slot", "page", "pages", "if_ver", "ver", "set_ver", "crc", "txn", "if_set_ver", "count", "type", "if_profile_rev", "profile_rev", "mode", "sound", "blink_ms", "motor", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "alarm", "since_ms"]);
+const INT_NAMES = new Set(["v", "id", "ts", "code", "slot", "page", "pages", "if_ver", "ver", "set_ver", "crc", "txn", "if_set_ver", "count", "type", "if_profile_rev", "profile_rev", "mode", "sound", "blink_ms", "motor", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "alarm", "since_ms", "size"]);
 const B64_SHAPE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
 
 export interface ArgFault {
@@ -119,6 +137,8 @@ function checkField(name: string, f: Field, v: unknown, floats: Set<string>): Ar
   }
   const n = [...v].length;
   if (n < (f.smin ?? 0) || n > (f.smax ?? Infinity) || v.includes("\u0000")) return { code: Code.BAD_REQUEST, reason: `${name} 长度或内容非法` };
+  if (f.values && !f.values.includes(v)) return { code: Code.BAD_REQUEST, reason: `${name} 取值非法` };
+  if (f.pattern && !f.pattern.test(v)) return { code: Code.BAD_REQUEST, reason: `${name} 格式非法` };
   return null;
 }
 

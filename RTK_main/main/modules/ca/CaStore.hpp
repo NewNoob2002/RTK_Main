@@ -34,7 +34,7 @@ enum class Result : uint8_t {
     kTarget,
     kNotFound,
 };
-enum class Owner : uint8_t { kNone, kHttp, kPhone, kDelete, kLoad, kMqtt };
+enum class Owner : uint8_t { kNone, kHttp, kPhone, kDelete, kLoad, kMqtt, kRemote };
 
 struct Info {
     Hash hash{};
@@ -84,6 +84,14 @@ void load() noexcept;
 [[nodiscard]] State mqttState() noexcept;
 /** @brief 读取 MQTT 文件元数据及版本。 @retval 同一版本的快照。 @note 仅 kNet 或启动任务。 */
 [[nodiscard]] MqttCa mqttCa() noexcept;
+/** @brief 读取待试连证书摘要。 @return 无候选时为空。 @note 任意任务，非 ISR。 */
+[[nodiscard]] std::optional<MqttCa> candidate() noexcept;
+/** @brief 借用已暂存的 PEM。 @return 直到结算前可用于 AT 上传的字节。 @note 仅 kNet；试连结束后须等 AT 释放。 */
+[[nodiscard]] std::span<const uint8_t> candidatePem() noexcept;
+/** @brief 结算暂存证书并释放上传事务。 @param apply 是否写入正式槽。 @return 提升结果；清理失败由启动恢复。 @note 仅证书工作任务，AT 已释放借用。 */
+[[nodiscard]] Result settleCandidate(bool apply) noexcept;
+/** @brief 放弃 RAM 中的候选。 @note 无法创建清理任务时使用，启动时擦除暂存键。 */
+void dropCandidate() noexcept;
 /** @brief 判断已导入的证书能否用作信任锚。 @param state: 当前状态。 @retval 可用。 */
 [[nodiscard]] constexpr bool usable(State state) noexcept
 {
@@ -104,7 +112,7 @@ void releaseMqttPem() noexcept;
 /** @brief 保留完整事务以便在非实时任务验证和持久化。 @param owner: HTTP 或蓝牙。
  * @param nowMs: 单调时间。 @retval 事务结果。 @note 非 ISR。 */
 [[nodiscard]] Result seal(Owner owner, uint32_t nowMs) noexcept;
-/** @brief 验证并提交封存事务。 @param now: 可靠 Unix 秒。 @param crc: 可选传输 CRC32。
+/** @brief 验证封存事务并持久化；远程 MQTT 目标只写暂存槽。 @param now: 可靠 Unix 秒。 @param crc: 可选传输 CRC32。
  * @param hash: 可选预期 SHA-256。 @param[out] out: 已提交摘要。 @retval 提交结果。
  * @note 调用方独占封存事务，非实时任务，可能阻塞。 */
 [[nodiscard]] Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash,

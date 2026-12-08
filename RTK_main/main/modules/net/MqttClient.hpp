@@ -58,6 +58,23 @@ public:
         fence_ = port;
     }
 
+    /** @brief 绑定 CA3 存储端口。 @param port: 证书操作。 @note 启动期。 */
+    void bindCaPort(CaPort port) noexcept
+    {
+        caPort_ = port;
+    }
+    /** @brief 当前是否应推迟正式槽改绑。 @return 在途操作仍需要原绑定。 */
+    [[nodiscard]] bool blocksCaRefresh() const noexcept;
+    /** @brief 检查已验证会话能否沿用。 @param hash: 新正式槽的完整摘要。 @return 本次改绑无需重连。 */
+    [[nodiscard]] bool adoptCa(const ca::Hash &hash) noexcept;
+    /** @brief 检查是否需要物理复位以隔离未结算的 QMT 通知。 @return 需要复位。 */
+    [[nodiscard]] bool caResetRequired() const noexcept
+    {
+        return caResetRequired_;
+    }
+    /** @brief 通知已启动物理复位。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void caResetStarted(uint32_t now) noexcept;
+
     /** @brief 推进一次会话，仅在 AT 空闲时提交。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet，NTRIP 调度之后。 */
     void poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
 
@@ -103,6 +120,27 @@ public:
     [[nodiscard]] static std::span<const std::string_view> prefixes() noexcept;
 
 private:
+    enum class CaPhase : uint8_t { kIdle, kReply, kResetReply, kTrial, kApply, kAbort, kDiscard };
+
+    /** @brief 推进证书专有状态。 @param now: 单调毫秒。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept;
+    /** @brief 推进候选回滚前的关闭与清理阶段。 @param now: 单调毫秒。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollCaAbort(uint32_t now, bool ready) noexcept;
+    /** @brief 轮询候选提交或丢弃工作任务结果。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollCaSettlement(bool sessionAllowed, bool ready) noexcept;
+    /** @brief 记录候选失败。 @param reason: 线路原因。 @param reset: 需隔离未完成通知。 */
+    void abortCa(const char *reason, bool reset = false) noexcept;
+    /** @brief 发送工作任务结算请求。 @param apply: 是否提升。 */
+    void settleCa(bool apply) noexcept;
+    /** @brief 新完成的 CA 写请求处理。 @param command: 末页或删除。 @param replyAllowed: 当前会话可发应答。 */
+    void caReply(CaCommand command, bool replyAllowed) noexcept;
+    /** @brief 结算旧会话的应答。 @param success: 匹配的 QoS 1 发布成功。 @param now: 单调毫秒。 */
+    void caReplyPublished(bool success, uint32_t now) noexcept;
+    /** @brief 获取本次连接要使用的信任文件。 @return 借用文件名。 */
+    [[nodiscard]] const char *caPath() const noexcept;
+    /** @brief 编码候选结算通知。 @return TX 缓冲中的通知。 */
+    [[nodiscard]] std::string_view caEvent() noexcept;
+
     /** @brief 验证配置并准备连接。 @param now: 单调毫秒。 @param in: 准入输入。 @retval 可以发第一条命令。 @note 仅 kNet。 */
     [[nodiscard]] bool start(uint32_t now, const Inputs &in) noexcept;
 
@@ -187,6 +225,17 @@ private:
     Identity user_{};
     Requests requests_{};
     FencePort fence_{};
+    CaPort caPort_{};
+    ca::Hash trialHash_{};
+    const char *caReason_{};
+    uint32_t caDeadline_{};
+    uint16_t trialSize_{};
+    CaPhase caPhase_{};
+    bool trialBound_{};
+    bool adoptedCa_{};
+    bool caResetRequired_{};
+    bool caEventPending_{};
+    bool sessionTls_{};
     web::JsonWriter writer_{};
     Warning warning_{};
     Status status_{};
@@ -227,6 +276,7 @@ private:
     bool bootSent_ = false;
     bool down_ = false;
     bool enabled_ = false;
+    bool startTls_{};
     bool caSeen_ = false;
     bool caBad_ = false;
     bool caBorrowed_{};

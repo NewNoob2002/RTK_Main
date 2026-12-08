@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { decodeRecord, type RecordView } from "../protocol/record.js";
+import type { Ca3Reason, Ca3Target } from "../protocol/codes.js";
 import { MqttSim, type MqttSimOptions } from "./mqttSim.js";
 import type { ProfileState, SimOptions, SimSnapshot, Source } from "./device.js";
 
@@ -119,6 +120,16 @@ export class SimFleet {
       faults: d.faults,
       limits: d.limits,
       ops: d.ops,
+      ca: {
+        tlsVerified: d.caTlsVerified,
+        timeKnown: d.caTimeKnown,
+        trialOutcome: d.caTrialOutcome,
+        slots: {
+          mqtt: d.caSlots.mqtt ? { sha256: d.caSlots.mqtt.sha256, size: d.caSlots.mqtt.size, cn: d.caSlots.mqtt.cn, not_after: d.caSlots.mqtt.not_after } : null,
+          ntrip: d.caSlots.ntrip ? { sha256: d.caSlots.ntrip.sha256, size: d.caSlots.ntrip.size, cn: d.caSlots.ntrip.cn, not_after: d.caSlots.ntrip.not_after } : null,
+          http: d.caSlots.http ? { sha256: d.caSlots.http.sha256, size: d.caSlots.http.size, cn: d.caSlots.http.cn, not_after: d.caSlots.http.not_after } : null,
+        },
+      },
       slots: d.slots.map((x, slot) => ({ slot, ver: x.ver, crc: x.crc, view: x.raw ? decodeRecord(x.raw, x.crc!) : null })),
     };
   }
@@ -145,6 +156,25 @@ export class SimFleet {
     const d = this.get(sn).device;
     if (f.dropRequests !== undefined) d.faults.dropRequests = f.dropRequests;
     if (f.dropResponses !== undefined) d.faults.dropResponses = f.dropResponses;
+  }
+  caConfig(
+    sn: string,
+    c: {
+      tlsVerified?: boolean;
+      timeKnown?: boolean;
+      trialOutcome?: "apply" | Ca3Reason;
+      set?: { target: Ca3Target; pem: string };
+      del?: Ca3Target;
+      settle?: "apply" | Ca3Reason | true;
+    },
+  ): void {
+    const d = this.get(sn).device;
+    if (c.tlsVerified !== undefined) d.caTlsVerified = c.tlsVerified;
+    if (c.timeKnown !== undefined) d.caTimeKnown = c.timeKnown;
+    if (c.trialOutcome !== undefined) d.caTrialOutcome = c.trialOutcome;
+    if (c.set) d.localSetCa(c.set.target, c.set.pem);
+    if (c.del) d.localDeleteCa(c.del);
+    if (c.settle !== undefined) d.settleCaTrial(c.settle === true ? undefined : c.settle);
   }
   reboot(sn: string): void {
     this.get(sn).device.reboot(true);

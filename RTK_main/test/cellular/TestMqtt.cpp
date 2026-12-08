@@ -113,14 +113,16 @@ struct Modem {
     }
 
     /** @brief 核对 TLS 设置并推进到 QMTOPEN。 */
-    void tlsSetup()
+    void tlsSetup(std::string_view caPath = "UFS:n3a.pem")
     {
         exchange("AT+QSSLCFG=\"sslversion\",2,3\r");
         exchange("AT+QSSLCFG=\"seclevel\",2,1\r");
-        exchange("AT+QSSLCFG=\"cacert\",2,\"UFS:n3a.pem\"\r");
+        const auto caCommand = "AT+QSSLCFG=\"cacert\",2,\"" + std::string{caPath} + "\"\r";
+        exchange(caCommand.c_str());
         exchange("AT+QSSLCFG=\"ignorelocaltime\",2,0\r");
         exchange("AT+QSSLCFG=\"ignorecertitem\",2,0\r");
         exchange("AT+QSSLCFG=\"sni\",2,1\r");
+        exchange("AT+QSSLCFG=\"session_cache\",2,0\r");
         exchange("AT+QMTCFG=\"ssl\",2,1,2\r");
         protocolSetup();
     }
@@ -271,6 +273,241 @@ void testTls()
             m.uploadCa("\r\n+QFUPL: 3,4941\r\nOK\r\n");
         }
         m.tlsSetup();
+    }
+}
+
+// 转录测试控制持久化确认时刻。真实 PEM、互斥和 NVS 由 CaCheck 覆盖。
+struct RotationStore {
+    static inline bool staged = false;
+    static inline app::mqtt::CaWork *applying = nullptr;
+    static inline unsigned writes = 0U;
+    static constexpr std::array<uint8_t, 3> kPem{'C', 'A', '\n'};
+
+    /** @brief 保存作业至转录确认点。 @param work: 交换区。 @return 是否待完成。 */
+    static bool request(app::mqtt::CaWork &work) noexcept
+    {
+        using app::ca::Result;
+        using app::mqtt::CaCommand;
+        work.result = Result::kOk;
+        work.done.store(true, std::memory_order_release);
+        switch (work.request.command) {
+        case CaCommand::kSet:
+            ++writes;
+            staged = true;
+            return true;
+        case CaCommand::kApply:
+            applying = &work;
+            work.done.store(false, std::memory_order_relaxed);
+            return true;
+        case CaCommand::kDiscard:
+            staged = false;
+            return true;
+        case CaCommand::kGet:
+            work.result = Result::kNotFound;
+            return false;
+        default:
+            return false;
+        }
+    }
+
+    /** @brief 报告候选摘要。 @return 当前候选。 */
+    static std::optional<app::ca::MqttCa> candidate() noexcept
+    {
+        if (!staged) {
+            return {};
+        }
+        return app::ca::MqttCa{.size = kPem.size(), .state = app::ca::State::kValid};
+    }
+
+    /** @brief 借用试连用的假 PEM。 @return 证书字节。 */
+    static std::span<const uint8_t> pem() noexcept
+    {
+        return kPem;
+    }
+
+    static constexpr app::mqtt::CaPort kPort{&request, nullptr, &candidate, &pem};
+};
+
+/** @brief 验证应答确认、试连、正式写入门槛，以及旧 OPEN 结果隔离。 */
+void testCaRotation()
+{
+    enum class Outcome {
+        kResponseLost,
+        kTimeout,
+        kSessionCacheFailed,
+        kBadCa,
+        kStorageFailed,
+        kApplied
+    };
+    for (const auto outcome :
+         {Outcome::kResponseLost, Outcome::kTimeout, Outcome::kSessionCacheFailed, Outcome::kBadCa,
+          Outcome::kStorageFailed, Outcome::kApplied}) {
+        RotationStore::staged = false;
+        RotationStore::applying = nullptr;
+        RotationStore::writes = 0U;
+        Modem m;
+        m.mqtt.bindCaPort(RotationStore::kPort);
+        m.cfg.tls = true;
+        m.tick();
+        m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+        m.tlsSetup();
+        m.connect();
+        m.tick();
+        m.feed(">");
+        m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+        m.tick();
+        constexpr std::string_view request =
+            R"({"v":1,"id":42,"op":"cfg.ca.set","args":{"target":"mqtt","size":3,"page":0,"pages":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","pem_b64":"Q0EK"}})";
+        m.rx("p2/P2-001/req", request, request.size());
+        m.tick();
+        TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), "\"p2/P2-001/resp\""));
+        m.feed("\r\n>");
+        TEST_ASSERT_NOT_NULL(
+            std::strstr(m.wire.back().c_str(), R"("staged":true,"applied":false)"));
+        m.feed("OK\r\n+QMTPUBEX: 2,99,0\r\n");
+        const auto beforeAck = m.wire.size();
+        m.tick();
+        TEST_ASSERT_EQUAL_UINT64(beforeAck, m.wire.size());
+        if (outcome == Outcome::kResponseLost) {
+            m.tick(25000U);
+            m.tick();
+            m.tick();
+            TEST_ASSERT_FALSE(RotationStore::staged);
+            TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+            TEST_ASSERT_NULL(RotationStore::applying);
+            continue;
+        }
+        m.feed("+QMTPUBEX: 2,4,0\r\n");
+        m.tick();
+        m.expect("AT+QMTPUBEX=2,5,1,1,\"p2/P2-001/online\",16\r");
+        m.feed("\r\n>");
+        m.expect(R"({"online":false})");
+        m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
+        m.tick();
+        m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
+        m.exchange("AT+QFLST=\"UFS:n3a_trial.pem\"\r", "+QFLST: \"UFS:n3a_trial.pem\",3\r\nOK\r\n");
+        m.exchange("AT+QFDEL=\"UFS:n3a_trial.pem\"\r");
+        m.expect("AT+QFUPL=\"UFS:n3a_trial.pem\",3,3,0\r");
+        m.feed("\r\nCONNECT\r\n");
+        m.expect("CA\n");
+        m.feed("\r\n+QFUPL: 3,4941\r\nOK\r\n");
+        m.tick();
+        if (outcome == Outcome::kSessionCacheFailed) {
+            m.exchange("AT+QSSLCFG=\"sslversion\",2,3\r");
+            m.exchange("AT+QSSLCFG=\"seclevel\",2,1\r");
+            m.exchange("AT+QSSLCFG=\"cacert\",2,\"UFS:n3a_trial.pem\"\r");
+            m.exchange("AT+QSSLCFG=\"ignorelocaltime\",2,0\r");
+            m.exchange("AT+QSSLCFG=\"ignorecertitem\",2,0\r");
+            m.exchange("AT+QSSLCFG=\"sni\",2,1\r");
+            m.exchange("AT+QSSLCFG=\"session_cache\",2,0\r", "\r\nERROR\r\n");
+            TEST_ASSERT_EQUAL(Action::kTlsSessionCache, m.mqtt.status(m.now).lastStep);
+            m.tick();
+            m.tick(1000U);
+            TEST_ASSERT_FALSE(RotationStore::staged);
+            TEST_ASSERT_NULL(RotationStore::applying);
+            m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+            m.tlsSetup();
+            m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+            m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+            m.exchange("AT+QMTSUB=2,6,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
+                       "OK\r\n+QMTSUB: 2,6,0,1,1\r\n");
+            m.expect("AT+QMTPUBEX=2,7,1,1,\"p2/P2-001/online\",15\r");
+            m.feed(">");
+            m.feed("OK\r\n+QMTPUBEX: 2,7,0\r\n");
+            m.tick();
+            m.tick();
+            TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), "\"p2/P2-001/evt\""));
+            m.feed(">");
+            TEST_ASSERT_NOT_NULL(
+                std::strstr(m.wire.back().c_str(), R"("applied":false,"reason":"tls")"));
+            continue;
+        }
+        m.tlsSetup("UFS:n3a_trial.pem");
+        if (outcome == Outcome::kTimeout) {
+            m.exchange("AT+QMTOPEN=2,\"x\",8883\r");
+            m.tick(60000U);
+            TEST_ASSERT_TRUE(m.mqtt.caResetRequired());
+            m.mqtt.caResetStarted(m.now);
+            m.ready = false;
+            m.feed("+QMTOPEN: 2,0\r\n");
+            m.tick();
+            m.tick();
+            TEST_ASSERT_FALSE(RotationStore::staged);
+            TEST_ASSERT_NULL(RotationStore::applying);
+            m.ready = true;
+            m.tick();
+            m.expect("AT+QFLST=\"UFS:n3a.pem\"\r");
+            continue;
+        }
+        if (outcome == Outcome::kBadCa) {
+            m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+            m.tick();
+            m.tick(1000U);
+            TEST_ASSERT_FALSE(RotationStore::staged);
+            TEST_ASSERT_NULL(RotationStore::applying);
+            m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+CME ERROR: 405\r\n");
+            m.uploadCa("\r\n+QFUPL: 3,4941\r\nOK\r\n");
+            m.tlsSetup();
+            m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+            m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+            m.exchange("AT+QMTSUB=2,6,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
+                       "OK\r\n+QMTSUB: 2,6,0,1,1\r\n");
+            m.expect("AT+QMTPUBEX=2,7,1,1,\"p2/P2-001/online\",15\r");
+            m.feed(">");
+            m.feed("OK\r\n+QMTPUBEX: 2,7,0\r\n");
+            m.tick();
+            m.tick();
+            TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), "\"p2/P2-001/evt\""));
+            m.feed(">");
+            TEST_ASSERT_NOT_NULL(
+                std::strstr(m.wire.back().c_str(), R"("applied":false,"reason":"tls")"));
+            continue;
+        }
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+        m.exchange("AT+QMTSUB=2,6,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
+                   "OK\r\n+QMTSUB: 2,6,0,1,1\r\n");
+        TEST_ASSERT_NOT_NULL(RotationStore::applying);
+        const auto pending = m.wire.size();
+        m.tick();
+        TEST_ASSERT_EQUAL_UINT64(pending, m.wire.size());
+        RotationStore::staged = false;
+        if (outcome == Outcome::kStorageFailed) {
+            RotationStore::applying->result = app::ca::Result::kStorage;
+        }
+        RotationStore::applying->done.store(true, std::memory_order_release);
+        m.tick();
+        if (outcome == Outcome::kStorageFailed) {
+            m.tick();
+            m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+            m.tick();
+            m.tick();
+            m.expect("AT+QFLST=\"UFS:n3a.pem\"\r");
+            continue;
+        }
+        TEST_ASSERT_TRUE(m.mqtt.adoptCa(app::ca::Hash{}));
+        m.tick();
+        m.expect("AT+QMTPUBEX=2,7,1,1,\"p2/P2-001/online\",15\r");
+        m.feed("\r\n>");
+        m.expect(R"({"online":true})");
+        m.feed("OK\r\n+QMTPUBEX: 2,7,0\r\n");
+        m.tick();
+        m.tick();
+        TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), "\"p2/P2-001/evt\""));
+        m.feed("\r\n>");
+        TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("evt":"dev.ca")"));
+        TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("applied":true)"));
+        m.feed("OK\r\n+QMTPUBEX: 2,8,0\r\n");
+        m.tick();
+        m.tick();
+        m.feed(">");
+        m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+        m.tick();
+        m.rx("p2/P2-001/req", request, request.size());
+        m.feed("\r\n>");
+        TEST_ASSERT_NOT_NULL(
+            std::strstr(m.wire.back().c_str(), R"("staged":true,"applied":false)"));
+        TEST_ASSERT_EQUAL_UINT(1U, RotationStore::writes);
     }
 }
 
@@ -427,6 +664,7 @@ void testStepNames()
         {Action::kTlsTime, "ssl_cfg"},
         {Action::kTlsCheck, "ssl_cfg"},
         {Action::kTlsSni, "ssl_cfg"},
+        {Action::kTlsSessionCache, "ssl_cfg"},
         {Action::kSsl, "ssl_cfg"},
         {Action::kPdp, "mqtt_cfg"},
         {Action::kVersion, "mqtt_cfg"},
@@ -921,6 +1159,51 @@ uint32_t codeOf(std::string_view json)
     return code;
 }
 
+/** @brief 验证 CA3 能力宣告、空槽、TLS 权限及请求长度与分片边界。 */
+void testCaProtocol()
+{
+    using namespace app::mqtt;
+    Requests requests;
+    web::JsonWriter writer;
+    std::array<char, kRxBytes> rx{};
+    std::array<char, kTxBytes> tx{};
+    const auto reply = [&](std::string_view input, bool secure, CaPort port) {
+        const auto size = std::min(input.size(), rx.size());
+        std::copy_n(input.begin(), size, rx.begin());
+        TEST_ASSERT_EQUAL(Dispatch::kReply,
+                          requests.handle({rx.data(), size}, rx, {}, {}, 1U,
+                                          input.size() > rx.size(), port, secure));
+        return std::string{requests.response(writer, tx, rx, "test")};
+    };
+    constexpr std::string_view kGet =
+        R"({"v":1,"id":1,"op":"cfg.ca.get","args":{"target":"mqtt"}})";
+    TEST_ASSERT_EQUAL_UINT(2U, codeOf(reply(kGet, true, {})));
+    requests.clear();
+    auto input = std::string{kGet};
+    input.resize(1500U, ' ');
+    TEST_ASSERT_TRUE(
+        reply(input, false, RotationStore::kPort)
+            .ends_with(R"("data":{"target":"mqtt","state":"none","pending_sha256":null}})"));
+    input = std::string{kGet};
+    input[input.find("\"id\":1") + 5U] = '2';
+    input.resize(1501U, ' ');
+    TEST_ASSERT_EQUAL_UINT(10U, codeOf(reply(input, false, RotationStore::kPort)));
+    TEST_ASSERT_EQUAL_UINT(
+        7U, codeOf(reply(R"({"v":1,"id":3,"op":"cfg.ca.reset","args":{"target":"ntrip"}})", false,
+                         RotationStore::kPort)));
+    const auto set = [](unsigned id, unsigned bytes, std::string_view b64) {
+        return R"({"v":1,"op":"cfg.ca.set","args":{"target":"http","page":0,"sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","size":)" +
+               std::to_string(bytes) + ",\"pages\":" + std::to_string((bytes + 767U) / 768U) +
+               ",\"pem_b64\":\"" + std::string{b64} + "\"},\"id\":" + std::to_string(id) + "}";
+    };
+    TEST_ASSERT_EQUAL_UINT(3U, codeOf(reply(set(4U, 4097U, "YQ=="), true, RotationStore::kPort)));
+    TEST_ASSERT_EQUAL_UINT(1U, codeOf(reply(set(5U, 1U, "YR=="), true, RotationStore::kPort)));
+    TEST_ASSERT_EQUAL_UINT(7U, codeOf(reply(set(6U, 1U, "YQ=="), false, RotationStore::kPort)));
+    const auto caps =
+        reply(R"({"v":1,"id":7,"op":"dev.caps","args":{}})", false, RotationStore::kPort);
+    TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("op":"cfg.ca.reset","ver":1)"));
+}
+
 /** @brief 核对信封词法、范围、合法时戳和状态精确重放。 */
 void testJson()
 {
@@ -1207,6 +1490,8 @@ int main()
 {
     UNITY_BEGIN();
     RUN_TEST(testTls);
+    RUN_TEST(testCaProtocol);
+    RUN_TEST(testCaRotation);
     RUN_TEST(testFailureDiagnostics);
     RUN_TEST(testCaUploadAtFailure);
     RUN_TEST(testOpenAtFailure);

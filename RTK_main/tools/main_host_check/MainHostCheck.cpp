@@ -3852,6 +3852,7 @@ void wifiMqttAllowed(bool tls = false)
         std::string caUploadCmd{};
         std::string uploadedCa{};
         unsigned uploads = 0U;
+        unsigned sessionCacheDisabled = 0U;
         unsigned opens = 0U;
         unsigned pubMsgId = 0U;
     } modem;
@@ -3916,6 +3917,8 @@ void wifiMqttAllowed(bool tls = false)
                      sim.reply = "\r\nCONNECT\r\n";
                  } else if (cmd.starts_with("AT+QSSLCFG=\"cacert\"")) {
                      sim.boundCa = cmd;
+                 } else if (cmd == "AT+QSSLCFG=\"session_cache\",2,0\r") {
+                     ++sim.sessionCacheDisabled;
                  } else if (cmd.starts_with("AT+QMTCFG=\"willex\"")) {
                      sim.expectingWill = true;
                      sim.reply = "\r\n>";
@@ -4004,6 +4007,7 @@ void wifiMqttAllowed(bool tls = false)
             runUntil([&] { return modem.opens == opens && online(); });
             CHECK(modem.caPath == "AT+QFLST=\"" + std::string{path} + "\"\r");
             CHECK(modem.boundCa == "AT+QSSLCFG=\"cacert\",2,\"" + std::string{path} + "\"\r");
+            CHECK(modem.sessionCacheDisabled == opens);
             CHECK(modem.uploadedCa == pem);
         };
         CHECK(import(ca_fixture::kValid) == "UFS:n3a_97f8b56f34d00ce4.pem");
@@ -4051,6 +4055,7 @@ void wifiMqttAllowed(bool tls = false)
     }
     CHECK(context.radioMode == RadioMode::kWifiConfig);
     CHECK(context.data.mqttStatus.read().state == mqtt::State::kOnline);
+    CHECK(modem.sessionCacheDisabled == 0U);
 
     // Wi-Fi 模式下收到服务器 warning="1"：stepServerWarning 启动并保持活跃。
     constexpr std::string_view kWarnStart =

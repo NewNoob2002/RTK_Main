@@ -410,9 +410,9 @@ void FenceModule::publishMqttSnapshot() noexcept
     taskEXIT_CRITICAL(&queueMux_);
     constexpr uint64_t kMillisPerSecond = 1000U;
     // uint64_t 毫秒除以 1000 后必定可用 int64_t 表示秒。
-    ca::setTime(stamp.source == TimeSource::kUptime
-                    ? ca::Epoch{}
-                    : ca::Epoch{static_cast<int64_t>(stamp.ms / kMillisPerSecond)});
+    ca::setTime(stamp.source == TimeSource::kGnss
+                    ? ca::Epoch{static_cast<int64_t>(stamp.ms / kMillisPerSecond)}
+                    : ca::Epoch{});
 }
 
 void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept

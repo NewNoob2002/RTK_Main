@@ -43,6 +43,30 @@ describe("测设备：对参考模拟器全量通过", () => {
     expect(r.results.find((x) => x.id === "W-CLEANUP")?.status).toBe("pass");
     expect(JSON.parse(JSON.stringify(r)).spec).toBe("S0 v1.0");
   }, 120_000);
+
+  it("启用 CA3 的模拟器全量通过含 CA-GET-READ / W-CA-ERRORS / W-CA-HTTP-LIFECYCLE", async () => {
+    const sn = "CFCA3001";
+    const f = new SimFleet({ url: broker.url, sns: [sn], seed: true, device: { ca3: { enabled: true } } });
+    await f.start();
+    try {
+      const schemas = new Schemas();
+      const s = new ServerSide(broker.url, sn, schemas);
+      await s.start();
+      try {
+        const results = await runCases(deviceSuite(s, { schemas, specDir: resolveSpecDir() }), { slow: false, write: true });
+        const r = buildReport("device", { sn }, Date.now(), results);
+        const txt = toText(r);
+        expect(r.summary.fail, txt).toBe(0);
+        for (const id of ["CA-GET-READ", "CA-BAD-TARGET", "W-CA-ERRORS", "W-CA-HTTP-LIFECYCLE"]) {
+          expect(r.results.find((x) => x.id === id)?.status, txt).toBe("pass");
+        }
+      } finally {
+        await s.stop();
+      }
+    } finally {
+      await f.stop();
+    }
+  }, 120_000);
 });
 
 describe("测设备：能检出缺陷设备（变异）", () => {

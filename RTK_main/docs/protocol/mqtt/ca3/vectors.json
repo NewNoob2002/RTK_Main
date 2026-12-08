@@ -1,0 +1,53 @@
+{
+  "cases": [
+    {
+      "name": "get-empty-mqtt",
+      "request": {"v": 1, "id": 1, "op": "cfg.ca.get", "args": {"target": "mqtt"}},
+      "response": {"v": 1, "id": 1, "code": 0, "msg": "ok", "data": {"target": "mqtt", "state": "none", "pending_sha256": null}}
+    },
+    {
+      "name": "reset-http",
+      "request": {"v": 1, "id": 2, "op": "cfg.ca.reset", "args": {"target": "http"}},
+      "response": {"v": 1, "id": 2, "code": 0, "msg": "ok", "data": {"target": "http"}}
+    },
+    {
+      "name": "reset-plaintext",
+      "request": {"v": 1, "id": 3, "op": "cfg.ca.reset", "args": {"target": "ntrip"}},
+      "response": {"v": 1, "id": 3, "code": 7, "msg": "NOT_AUTHORIZED", "data": {}}
+    },
+    {
+      "name": "one-byte-not-pem",
+      "request": {"v": 1, "id": 4, "op": "cfg.ca.set", "args": {"target": "http", "size": 1, "page": 0, "pages": 1, "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", "pem_b64": "YQ=="}},
+      "response": {"v": 1, "id": 4, "code": 64, "msg": "CA_PARSE_FAIL", "data": {}}
+    },
+    {
+      "name": "size-out-of-range",
+      "valid_request": false,
+      "request": {"v": 1, "id": 5, "op": "cfg.ca.set", "args": {"target": "http", "size": 4097, "page": 0, "pages": 6, "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", "pem_b64": "YQ=="}},
+      "response": {"v": 1, "id": 5, "code": 3, "msg": "OUT_OF_RANGE", "data": {}}
+    }
+  ],
+  "messages": [
+    {
+      "schema": "set_response",
+      "payload": {"v": 1, "id": 6, "code": 0, "msg": "ok", "data": {"target": "mqtt", "sha256": "97f8b56f34d00ce4354f7336d5e00c8a10e77470a12b5b6b8b878513309ab92d", "staged": true, "applied": false}}
+    },
+    {
+      "schema": "set_response",
+      "payload": {"v": 1, "id": 7, "code": 0, "msg": "ok", "data": {"target": "ntrip", "sha256": "97f8b56f34d00ce4354f7336d5e00c8a10e77470a12b5b6b8b878513309ab92d", "staged": false, "applied": true}}
+    },
+    {
+      "schema": "event",
+      "payload": {"v": 1, "evt": "dev.ca", "target": "mqtt", "sha256": "97f8b56f34d00ce4354f7336d5e00c8a10e77470a12b5b6b8b878513309ab92d", "applied": true}
+    },
+    {
+      "schema": "event",
+      "payload": {"v": 1, "evt": "dev.ca", "target": "mqtt", "sha256": "97f8b56f34d00ce4354f7336d5e00c8a10e77470a12b5b6b8b878513309ab92d", "applied": false, "reason": "tls"}
+    },
+    {
+      "schema": "event",
+      "valid": false,
+      "payload": {"v": 1, "evt": "dev.ca", "target": "mqtt", "sha256": "97f8b56f34d00ce4354f7336d5e00c8a10e77470a12b5b6b8b878513309ab92d", "applied": false}
+    }
+  ]
+}

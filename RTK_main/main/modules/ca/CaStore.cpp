@@ -20,7 +20,6 @@ constexpr auto kNamespace = "ca";
 constexpr uint8_t kVersion = 1;
 constexpr int32_t kPhoneTimeoutMs = 30000;
 constexpr std::array kTargets{Target::kMqtt, Target::kNtrip, Target::kHttp};
-constexpr std::array kKeys{"", "mqtt", "ntrip", "http"};
 
 struct Slot {
     Certificate cert{};
@@ -42,6 +41,7 @@ constinit std::array<Slot, kTargets.size()> s_slots{};
 constinit Upload s_upload{};
 constinit Epoch s_time{};
 constinit uint32_t s_mqtt_revision{};
+constinit Slot s_candidate{};
 
 /** @brief 验证目标编号。 @param target: CA 目标。 @retval 合法目标时为真。 */
 bool valid(Target target) noexcept
@@ -180,9 +180,9 @@ Slot loadSlot(nvs_handle_t handle, Target target) noexcept
     return slot;
 }
 
-/** @brief 写入或擦除单条 NVS 记录。 @param target: 已验证目标。
- * @param blob: 完整记录，空表示擦除。 @retval NVS 操作结果。 @note 非实时任务。 */
-Result persist(Target target, std::span<const uint8_t> blob) noexcept
+/** @brief 写入或擦除单条 NVS 记录。 @param key: 正式槽或暂存槽键。
+ * @param blob: 完整记录，空表示擦除。 @return NVS 操作结果。 @note 非实时任务。 */
+Result persist(const char *key, std::span<const uint8_t> blob) noexcept
 {
     const store::WriteGuard guard;
     if (!guard.active()) {
@@ -191,8 +191,8 @@ Result persist(Target target, std::span<const uint8_t> blob) noexcept
     nvs_handle_t handle{};
     auto error = open(NVS_READWRITE, handle);
     if (error == ESP_OK) {
-        error = blob.empty() ? nvs_erase_key(handle, nameOf(target))
-                             : nvs_set_blob(handle, nameOf(target), blob.data(), blob.size());
+        error = blob.empty() ? nvs_erase_key(handle, key)
+                             : nvs_set_blob(handle, key, blob.data(), blob.size());
         if (error == ESP_OK) {
             error = nvs_commit(handle);
         }
@@ -212,46 +212,12 @@ void logImport(Target target, const Hash &hash) noexcept
 }
 } // namespace
 
-Target targetOf(std::string_view name) noexcept
-{
-    for (const auto target : kTargets) {
-        if (name == nameOf(target)) {
-            return target;
-        }
-    }
-    return Target::kInvalid;
-}
-
-const char *nameOf(Target target) noexcept
-{
-    return kKeys[valid(target) ? static_cast<size_t>(target) : 0U];
-}
-
 const char *nameOf(Result result) noexcept
 {
     constexpr std::array kNames{"ok",      "busy",    "size",     "transaction",
                                 "digest",  "not_pem", "not_ca",   "expired",
                                 "storage", "target",  "not_found"};
     return kNames[static_cast<size_t>(result)];
-}
-
-const char *nameOf(State state) noexcept
-{
-    constexpr std::array kNames{"none", "valid", "expired", "time_unknown"};
-    return kNames[static_cast<size_t>(state)];
-}
-
-HexHash hexOf(const Hash &hash) noexcept
-{
-    constexpr std::string_view kDigits = "0123456789abcdef";
-    constexpr unsigned kNibbleBits = 4;
-    constexpr unsigned kNibbleMask = 0xFU;
-    HexHash out{};
-    for (size_t i = 0; i < hash.size(); ++i) {
-        out[i * 2U] = kDigits[hash[i] >> kNibbleBits];
-        out[i * 2U + 1U] = kDigits[hash[i] & kNibbleMask];
-    }
-    return out;
 }
 
 void setTime(Epoch now) noexcept
@@ -281,6 +247,10 @@ void load() noexcept
     if (result == Result::kOk) {
         nvs_close(handle);
     }
+    // 正式槽是启动时唯一信任来源。
+    constexpr const char *kMqttNewKeyName = "mqtt_new";
+    static_assert(std::string_view{kMqttNewKeyName} == kMqttNewKey);
+    static_cast<void>(persist(kMqttNewKeyName, {}));
     release(nullptr);
 }
 
@@ -307,6 +277,69 @@ MqttCa mqttCa() noexcept
     const rtos::CriticalSection lock{s_mux};
     const auto &meta = slotFor(Target::kMqtt).cert.info;
     return {meta.hash, s_mqtt_revision, meta.size, mqttStateLocked()};
+}
+
+std::optional<MqttCa> candidate() noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    const auto &info = s_candidate.cert.info;
+    if (info.size == 0U) {
+        return {};
+    }
+    return MqttCa{info.hash, s_mqtt_revision, info.size, stateOf(s_candidate.cert, s_time)};
+}
+
+std::span<const uint8_t> candidatePem() noexcept
+{
+    const rtos::CriticalSection lock{s_mux};
+    if (s_candidate.cert.info.size == 0U) {
+        return {};
+    }
+    return buffer(s_upload).subspan(kHeaderSize, s_upload.total);
+}
+
+Result settleCandidate(bool apply) noexcept
+{
+    std::span<const uint8_t> blob;
+    Slot slot;
+    bool eligible{};
+    {
+        const rtos::CriticalSection lock{s_mux};
+        if (s_candidate.cert.info.size == 0U) {
+            return Result::kTransaction;
+        }
+        slot = s_candidate;
+        blob = buffer(s_upload).first(kHeaderSize + s_upload.total);
+        eligible = usable(stateOf(slot.cert, s_time));
+    }
+    auto result = Result::kOk;
+    if (apply) {
+        result = eligible ? persist(nameOf(Target::kMqtt), blob) : Result::kExpired;
+    }
+    constexpr const char *kMqttNewKeyName = "mqtt_new";
+    static_assert(std::string_view{kMqttNewKeyName} == kMqttNewKey);
+    static_cast<void>(persist(kMqttNewKeyName, {}));
+    {
+        const rtos::CriticalSection lock{s_mux};
+        if (apply && result == Result::kOk) {
+            publish(Target::kMqtt, slot);
+        }
+        s_candidate = {};
+    }
+    cancel(Owner::kRemote, true);
+    if (apply && result == Result::kOk) {
+        logImport(Target::kMqtt, slot.cert.info.hash);
+    }
+    return result;
+}
+
+void dropCandidate() noexcept
+{
+    {
+        const rtos::CriticalSection lock{s_mux};
+        s_candidate = {};
+    }
+    cancel(Owner::kRemote, true);
 }
 
 Result acquireMqttPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept
@@ -390,6 +423,7 @@ Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &ou
         const rtos::CriticalSection lock{s_mux};
         upload = s_upload;
     }
+    const bool stage = upload.owner == Owner::kRemote && upload.target == Target::kMqtt;
     Slot slot{};
     const auto blob = buffer(upload);
     auto result = verify(blob.subspan(kHeaderSize, upload.total + 1U), now, crc, hash, slot.cert);
@@ -401,12 +435,22 @@ Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &ou
         header.u16(meta.size);
         header.bytes(meta.hash);
         header.u32(meta.notAfter);
-        result = persist(upload.target, blob.first(kHeaderSize + meta.size));
+        constexpr const char *kMqttNewKeyName = "mqtt_new";
+        static_assert(std::string_view{kMqttNewKeyName} == kMqttNewKey);
+        result = persist(stage ? kMqttNewKeyName : nameOf(upload.target),
+                         blob.first(kHeaderSize + meta.size));
     }
     if (result == Result::kOk) {
         const rtos::CriticalSection lock{s_mux};
-        publish(upload.target, slot);
+        if (stage) {
+            s_candidate = slot;
+        } else {
+            publish(upload.target, slot);
+        }
         out = slot.cert.info;
+    }
+    if (stage && result == Result::kOk) {
+        return result;
     }
     cancel(upload.owner, true);
     if (result == Result::kOk) {
@@ -453,7 +497,7 @@ Result erase(Target target) noexcept
     if (!claim(Owner::kDelete)) {
         return Result::kBusy;
     }
-    const auto result = persist(target, {});
+    const auto result = persist(nameOf(target), {});
     const rtos::CriticalSection lock{s_mux};
     if (result == Result::kOk) {
         publish(target, {});

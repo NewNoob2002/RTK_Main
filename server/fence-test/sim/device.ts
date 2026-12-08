@@ -1,13 +1,14 @@
 // S0 v1.0 设备模拟器核心：纯状态机，无 I/O。请求字节进、应答/事件载荷出。
 // 覆盖：多槽（默认 10×40 点）、槽/整套/档案三类版本、8 条幂等缓存（跨 MQTT 重连保留，重启清空）、
 // 分页读、批量事务（单事务、60 s 无进展超时、断线丢弃）、本地改写与报警注入、故障注入。
-import { Code, codeName, OPS, PROTO } from "../protocol/codes.js";
+import { CA3_OPS, Code, codeName, OPS, PROTO, type Ca3Reason, type Ca3Target } from "../protocol/codes.js";
 import { realClock, type Clock } from "../protocol/clock.js";
 import { crc32 } from "../protocol/crc32.js";
 import { buildResponse, parseRequest, U32_MAX, type Args, type Request } from "../protocol/envelope.js";
 import { pageCapacity, pageCount, sliceRecord } from "../protocol/paging.js";
 import { RecordError, decodeRecord, encodeRecord, fromBase64, nameKey, toBase64, type RecordView } from "../protocol/record.js";
 import { stringifyWire } from "../protocol/json.js";
+import { caPageCount, inspectCaPem, sha256Hex, toPemBytes, type CaMetadata, type CaState } from "../protocol/ca3.js";
 
 export type OutChannel = "resp" | "evt";
 export interface Out {
@@ -28,11 +29,33 @@ export interface ProfileState {
   blink_ms: number | null;
   motor: number;
 }
+export interface SimCaSlot {
+  raw: Uint8Array;
+  sha256: string;
+  size: number;
+  cn: string;
+  not_after: string;
+}
+export interface SimCaOptions {
+  /** 开启 CA3（自动在 caps.ops 中宣告 cfg.ca.get/set/reset） */
+  enabled?: boolean;
+  /** 当前 MQTT 会话是否通过 TLS 证书校验（默认 true；false 时 set/reset 返回 7 NOT_AUTHORIZED） */
+  tlsVerified?: boolean;
+  /** 设备是否有可靠 GNSS UTC 时钟（默认 true；false 时跳过有效期拒收并报 time_unknown） */
+  timeKnown?: boolean;
+  /** MQTT 候选试连结算结果：apply 成功提交，或任意失败原因回滚并上报 dev.ca */
+  trialOutcome?: "apply" | Ca3Reason;
+  /** MQTT 候选暂存后自动结算延时（ms）；默认 0（下一 tick 结算）；null 表示手动调用 settleCaTrial() */
+  trialAutoSettleMs?: number | null;
+  /** 预置三类目标 CA（例如为 MQTT 预置初始 CA 以支持远程轮换） */
+  initial?: Partial<Record<Ca3Target, Uint8Array | string>>;
+}
 export interface SimSnapshot {
   set_ver: number;
   profile_rev: number;
   slots: Array<{ ver: number; rec?: string; crc?: number }>;
   profiles: ProfileState[];
+  ca?: Partial<Record<Ca3Target, string>>;
 }
 
 export interface SimOptions {
@@ -46,12 +69,24 @@ export interface SimOptions {
   maxUpBytes?: number;
   maxInflight?: number;
   sounds?: number;
-  /** 宣告的操作集合；默认全部 12 个 */
+  /** 宣告的操作集合；默认全部 12 个（启用 ca3 时自动追加 cfg.ca.*） */
   ops?: readonly string[];
+  /** CA3 扩展配置；传 true 使用默认配置 */
+  ca3?: boolean | SimCaOptions;
   fix?: FixName;
   snapshot?: SimSnapshot;
   /** 故障注入：可改写即将发出的应答对象（返回 undefined 表示不改） */
   mutateResponse?: (op: string, resp: Record<string, unknown>) => Record<string, unknown> | undefined;
+}
+
+interface CaUpload {
+  target: Ca3Target;
+  sha256: string;
+  size: number;
+  pages: number;
+  nextPage: number;
+  chunks: Uint8Array[];
+  lastProgress: number;
 }
 
 interface Txn {
@@ -99,6 +134,15 @@ export class SimDevice {
   /** 当前报警状态（0 无、1/2 对应 warn_type） */
   alarm = 0;
   private txn: Txn | null = null;
+  /** CA3 存储槽、在途上传与 MQTT 候选暂存 */
+  caSlots: Record<Ca3Target, SimCaSlot | null> = { mqtt: null, ntrip: null, http: null };
+  caTlsVerified = true;
+  caTimeKnown = true;
+  caTrialOutcome: "apply" | Ca3Reason = "apply";
+  caTrialAutoSettleMs: number | null = 0;
+  private caUpload: CaUpload | null = null;
+  private caCandidate: SimCaSlot | null = null;
+  private caTrialTimer: unknown;
   /** 8 条终态应答缓存（按完成顺序，最旧在前） */
   private idCache: Array<{ id: number; payload: string }> = [];
   /** 故障注入计数器 */
@@ -122,21 +166,41 @@ export class SimDevice {
       max_inflight: opts.maxInflight ?? 1,
       sounds: opts.sounds ?? 2,
     };
-    this.ops = opts.ops ? [...opts.ops] : [...OPS];
+    const caCfg: SimCaOptions = opts.ca3 === true ? { enabled: true } : opts.ca3 || {};
+    const baseOps = opts.ops ? [...opts.ops] : [...OPS];
+    if (caCfg.enabled) {
+      for (const op of CA3_OPS) if (!baseOps.includes(op)) baseOps.push(op);
+    }
+    this.ops = baseOps;
+    this.caTlsVerified = caCfg.tlsVerified ?? true;
+    this.caTimeKnown = caCfg.timeKnown ?? true;
+    this.caTrialOutcome = caCfg.trialOutcome ?? "apply";
+    this.caTrialAutoSettleMs = caCfg.trialAutoSettleMs === undefined ? 0 : caCfg.trialAutoSettleMs;
     this.fix = opts.fix ?? "fixed";
     this.slots = Array.from({ length: slots }, () => ({ ver: 0 }));
     this.profiles = Array.from({ length: this.limits.types }, () => ({ ...DEFAULT_PROFILE }));
+    if (caCfg.initial) {
+      for (const t of ["mqtt", "ntrip", "http"] as const) {
+        const p = caCfg.initial[t];
+        if (p !== undefined) this.localSetCa(t, p);
+      }
+    }
     if (opts.snapshot) this.restore(opts.snapshot);
   }
 
   // ------------------------------------------------------------ 持久化 / 重启 / 断线
 
   snapshot(): SimSnapshot {
+    const ca: Partial<Record<Ca3Target, string>> = {};
+    for (const t of ["mqtt", "ntrip", "http"] as const) {
+      if (this.caSlots[t]) ca[t] = toBase64(this.caSlots[t]!.raw);
+    }
     return {
       set_ver: this.setVer,
       profile_rev: this.profileRev,
       slots: this.slots.map((s) => ({ ver: s.ver, ...(s.raw ? { rec: toBase64(s.raw), crc: s.crc } : {}) })),
       profiles: this.profiles.map((p) => ({ ...p })),
+      ...(Object.keys(ca).length ? { ca } : {}),
     };
   }
   restore(s: SimSnapshot): void {
@@ -148,18 +212,27 @@ export class SimDevice {
       return x.rec ? { ver: x.ver, raw: fromBase64(x.rec), crc: x.crc } : { ver: x.ver };
     });
     this.profiles = Array.from({ length: this.limits.types }, (_, i) => ({ ...(s.profiles[i] ?? DEFAULT_PROFILE) }));
+    if (s.ca) {
+      for (const t of ["mqtt", "ntrip", "http"] as const) {
+        this.caSlots[t] = null;
+        if (s.ca[t]) this.localSetCa(t, fromBase64(s.ca[t]!));
+      }
+    }
   }
 
-  /** 设备重启：清幂等缓存与暂存，持久数据保留；可选发 dev.boot。 */
+  /** 设备重启：清幂等缓存、暂存事务与未提交的 CA 候选，持久数据保留；可选发 dev.boot。 */
   reboot(announce = true): void {
     this.idCache = [];
     this.txn = null;
+    this.caUpload = null;
+    this.clearCaCandidate();
     this.alarm = 0;
     if (announce) this.emitBoot();
   }
   /** 设备侧 MQTT 断线：暂存丢弃，幂等缓存保留。 */
   mqttDisconnected(): void {
     this.txn = null;
+    this.caUpload = null;
   }
 
   // ------------------------------------------------------------ 请求入口
@@ -261,6 +334,12 @@ export class SimDevice {
         return this.opProfileGet(a);
       case "alarm.profile.set":
         return this.opProfileSet(a);
+      case "cfg.ca.get":
+        return this.opCaGet(a);
+      case "cfg.ca.set":
+        return this.opCaSet(a);
+      case "cfg.ca.reset":
+        return this.opCaReset(a);
       default:
         throw new OpError(Code.UNSUPPORTED);
     }
@@ -488,6 +567,161 @@ export class SimDevice {
     this.profiles[type] = { mode: a.mode as number, sound: a.sound as number, blink_ms: a.blink_ms as number | null, motor: a.motor as number };
     this.profileRev += 1;
     return { type, profile_rev: this.profileRev };
+  }
+
+  // ------------------------------------------------------------ CA3 证书管理
+
+  private clearCaCandidate(): void {
+    if (this.caTrialTimer !== undefined) {
+      this.clock.clearTimeout(this.caTrialTimer);
+      this.caTrialTimer = undefined;
+    }
+    this.caCandidate = null;
+  }
+
+  private expireCaUpload(): void {
+    if (this.caUpload && this.clock.now() - this.caUpload.lastProgress >= PROTO.CA_IDLE_MS) {
+      this.caUpload = null;
+    }
+  }
+
+  private caSlotState(slot: SimCaSlot | null): CaState {
+    if (!slot) return "none";
+    if (!this.caTimeKnown) return "time_unknown";
+    const info = inspectCaPem(slot.raw, new Date(this.clock.now()));
+    return info.ok ? "valid" : "expired";
+  }
+
+  private caMeta(target: Ca3Target): CaMetadata {
+    const slot = this.caSlots[target];
+    const state = this.caSlotState(slot);
+    const out: CaMetadata = { target, state };
+    if (slot) {
+      out.sha256 = slot.sha256;
+      out.size = slot.size;
+      out.not_after = slot.not_after;
+      out.cn = slot.cn;
+    }
+    if (target === "mqtt") out.pending_sha256 = null;
+    return out;
+  }
+
+  /** 本地导入 CA（等价 Web/蓝牙 写入，支持模拟初始 MQTT CA）。 */
+  localSetCa(target: Ca3Target, pem: Uint8Array | string): CaMetadata {
+    const raw = toPemBytes(pem);
+    const check = inspectCaPem(raw, this.caTimeKnown ? new Date(this.clock.now()) : null);
+    if (!check.ok) throw new OpError(check.code, {}, check.reason);
+    this.caSlots[target] = { raw: new Uint8Array(raw), sha256: check.sha256, size: check.size, cn: check.cn ?? "", not_after: check.not_after! };
+    return this.caMeta(target);
+  }
+
+  localDeleteCa(target: Ca3Target): void {
+    this.caSlots[target] = null;
+  }
+
+  /** 结算暂存的 MQTT 候选证书：提交或回滚，并发送 dev.ca 事件。 */
+  settleCaTrial(outcome: "apply" | Ca3Reason = this.caTrialOutcome): boolean {
+    if (!this.caCandidate) return false;
+    const cand = this.caCandidate;
+    this.clearCaCandidate();
+    if (outcome === "apply") {
+      this.caSlots.mqtt = cand;
+      this.emitEvt({ v: 1, evt: "dev.ca", target: "mqtt", sha256: cand.sha256, applied: true });
+    } else {
+      this.emitEvt({ v: 1, evt: "dev.ca", target: "mqtt", sha256: cand.sha256, applied: false, reason: outcome });
+    }
+    return true;
+  }
+
+  private opCaGet(a: Args): Record<string, unknown> {
+    return this.caMeta(a.target as Ca3Target) as unknown as Record<string, unknown>;
+  }
+
+  private opCaSet(a: Args): Record<string, unknown> {
+    if (!this.caTlsVerified) throw new OpError(Code.NOT_AUTHORIZED, {}, "未通过 TLS 证书校验");
+    if (this.caCandidate) throw new OpError(Code.BUSY, {}, "MQTT 候选试连进行中");
+    const target = a.target as Ca3Target;
+    const sha256 = a.sha256 as string;
+    const size = a.size as number;
+    const page = a.page as number;
+    const pages = a.pages as number;
+    if (page >= pages || pages !== caPageCount(size)) {
+      this.caUpload = null;
+      throw new OpError(Code.TXN_INVALID, {}, "页数或页号与总长不匹配");
+    }
+    let chunk: Uint8Array;
+    try {
+      chunk = fromBase64(a.pem_b64 as string);
+    } catch {
+      this.caUpload = null;
+      throw new OpError(Code.BAD_REQUEST, {}, "pem_b64 非法");
+    }
+    const expectedLen = Math.min(PROTO.CA_CHUNK_BYTES, size - page * PROTO.CA_CHUNK_BYTES);
+    if (chunk.length !== expectedLen) {
+      this.caUpload = null;
+      throw new OpError(Code.BAD_REQUEST, {}, "分片长度与协议规定不符");
+    }
+
+    this.expireCaUpload();
+    if (!this.caUpload) {
+      if (page !== 0) throw new OpError(Code.TXN_INVALID, {}, "首片必须为第 0 页");
+      if (target === "mqtt") {
+        const curState = this.caSlotState(this.caSlots.mqtt);
+        if (curState !== "valid" && curState !== "time_unknown") {
+          throw new OpError(Code.NOT_FOUND, {}, "MQTT 远程轮换要求已有可用自定义 CA");
+        }
+      }
+      this.caUpload = { target, sha256, size, pages, nextPage: 0, chunks: [], lastProgress: this.clock.now() };
+    } else if (
+      this.caUpload.target !== target ||
+      this.caUpload.sha256 !== sha256 ||
+      this.caUpload.size !== size ||
+      this.caUpload.pages !== pages ||
+      this.caUpload.nextPage !== page
+    ) {
+      this.caUpload = null;
+      throw new OpError(Code.TXN_INVALID, {}, "上传会话参数或页序不符");
+    }
+
+    this.caUpload.chunks.push(chunk);
+    this.caUpload.nextPage = page + 1;
+    this.caUpload.lastProgress = this.clock.now();
+    if (this.caUpload.nextPage < pages) {
+      return { target, sha256, staged: false, applied: false };
+    }
+
+    const full = new Uint8Array(size);
+    let off = 0;
+    for (const c of this.caUpload.chunks) {
+      full.set(c, off);
+      off += c.length;
+    }
+    this.caUpload = null;
+    if (sha256Hex(full) !== sha256) throw new OpError(Code.CRC_MISMATCH, {}, "完整 PEM SHA-256 不符");
+    const check = inspectCaPem(full, this.caTimeKnown ? new Date(this.clock.now()) : null);
+    if (!check.ok) throw new OpError(check.code, {}, check.reason);
+    const slot: SimCaSlot = { raw: full, sha256: check.sha256, size: check.size, cn: check.cn ?? "", not_after: check.not_after! };
+    if (target === "mqtt") {
+      this.caCandidate = slot;
+      if (this.caTrialAutoSettleMs !== null) {
+        this.caTrialTimer = this.clock.setTimeout(() => {
+          this.caTrialTimer = undefined;
+          this.settleCaTrial();
+        }, this.caTrialAutoSettleMs);
+      }
+      return { target, sha256, staged: true, applied: false };
+    }
+    this.caSlots[target] = slot;
+    return { target, sha256, staged: false, applied: true };
+  }
+
+  private opCaReset(a: Args): Record<string, unknown> {
+    if (!this.caTlsVerified) throw new OpError(Code.NOT_AUTHORIZED, {}, "未通过 TLS 证书校验");
+    if (this.caCandidate) throw new OpError(Code.BUSY, {}, "MQTT 候选试连进行中");
+    const target = a.target as Ca3Target;
+    if (!this.caSlots[target]) throw new OpError(Code.NOT_FOUND, {}, "目标槽为空");
+    this.caSlots[target] = null;
+    return { target };
   }
 
   // ------------------------------------------------------------ 事件与本地操作

@@ -9,7 +9,8 @@
 #include "nvs_flash.h"
 #include "NvsStore.h"
 
-enum { NVS_FAKE_KEYS = 4, NVS_FAKE_BLOB_BYTES = 2561, NVS_FAKE_KEY_BYTES = 16 };
+/* CA 槽包含最多 4096 字节 PEM 和 40 字节记录头。 */
+enum { NVS_FAKE_KEYS = 4, NVS_FAKE_BLOB_BYTES = 4136, NVS_FAKE_KEY_BYTES = 16 };
 
 typedef struct {
     char key[NVS_FAKE_KEY_BYTES];

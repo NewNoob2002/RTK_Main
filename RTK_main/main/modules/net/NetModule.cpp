@@ -480,6 +480,7 @@ fw::Result NetModule::init() noexcept
     rt_->enabled = context_->bootConfig.netEnable;
     static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
     static_cast<void>(context_->data.mqttConfig.read(rt_->mqttRev));
+    rt_->mqtt.bindCaPort(mqtt::caPort());
     refreshMqttCa();
     const fw::Result uartResult = initUart();
     if (!fw::isOk(uartResult)) {
@@ -1112,7 +1113,7 @@ void NetModule::refreshMqttCa() noexcept
     auto &rt = *rt_;
     const auto meta = ca::mqttCa();
     const bool usable = ca::usable(meta.state);
-    if (rt.engine.busy() ||
+    if (rt.engine.busy() || rt.mqtt.blocksCaRefresh() ||
         (rt.mqttCaBound && rt.mqttCaRev == meta.revision && rt.mqttCaUsable == usable)) {
         return;
     }
@@ -1135,7 +1136,9 @@ void NetModule::refreshMqttCa() noexcept
         rt.mqtt.bindCa("UFS:n3a_" RTK_MQTT_CA_ID ".pem", kMqttCaStart);
     }
 #endif
-    rt.mqtt.reconnect();
+    if (!rt.mqtt.adoptCa(meta.hash) || !usable) {
+        rt.mqtt.reconnect();
+    }
 }
 
 /** @brief 读取配置与快照并推进 MQTT，安排在已有 LTE/NTRIP 命令之后。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
@@ -1192,6 +1195,9 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
                   .ready = ready,
                   .enabled = enabled,
                   .configStable = !rt.mqttConfigPending});
+    if (rt.mqtt.caResetRequired() && rt.fsm.requestReset(nowMs)) {
+        rt.mqtt.caResetStarted(nowMs);
+    }
     applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), enabled));
 }
 

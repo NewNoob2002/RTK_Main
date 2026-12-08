@@ -4,6 +4,15 @@ import { FenceClient } from "../protocol/client.js";
 import { DeviceSession, type TraceEntry } from "../protocol/session.js";
 import { Schemas } from "../protocol/schemas.js";
 import { topics } from "../protocol/topics.js";
+import { mqttTlsOptions } from "../src/mqttTls.js";
+
+export interface ServerSideTls {
+  caFile?: string;
+  certFile?: string;
+  keyFile?: string;
+  servername?: string;
+  rejectUnauthorized?: boolean;
+}
 
 export interface Captured {
   at: number;
@@ -25,12 +34,23 @@ export class ServerSide {
     readonly url: string,
     readonly sn: string,
     readonly schemas: Schemas,
-    private readonly creds: { username?: string; password?: string } = {},
+    private readonly creds: { username?: string; password?: string; tls?: ServerSideTls } = {},
     private readonly respTimeoutMs = 10_000,
   ) {}
 
   async start(): Promise<void> {
-    this.client = mqtt.connect(this.url, { clientId: `conformance-${Math.random().toString(16).slice(2, 10)}`, clean: true, reconnectPeriod: 0, connectTimeout: 8000, ...this.creds });
+    const { tls, ...auth } = this.creds;
+    const tlsOpts = tls
+      ? mqttTlsOptions({
+          mqttUrl: this.url,
+          mqttCaFile: tls.caFile,
+          mqttCertFile: tls.certFile,
+          mqttKeyFile: tls.keyFile,
+          mqttServername: tls.servername,
+          mqttRejectUnauthorized: tls.rejectUnauthorized ?? true,
+        })
+      : undefined;
+    this.client = mqtt.connect(this.url, { clientId: `conformance-${Math.random().toString(16).slice(2, 10)}`, clean: true, reconnectPeriod: 0, connectTimeout: 8000, ...auth, ...(tlsOpts ?? {}) });
     this.session = new DeviceSession({
       sn: this.sn,
       schemas: this.schemas,
@@ -58,7 +78,10 @@ export class ServerSide {
           w(cap);
         } else this.session.handleResponse(payload);
       } else if (t === topics.evt(this.sn)) this.events.push(cap);
-      else if (t === topics.online(this.sn)) this.online.push(cap);
+      else if (t === topics.online(this.sn)) {
+        this.online.push(cap);
+        if (typeof json?.online === "boolean") this.session.setOnline(json.online);
+      }
     });
     await new Promise<void>((res, rej) => {
       this.client.once("connect", () => res());
@@ -94,6 +117,16 @@ export class ServerSide {
     for (;;) {
       const hit = this.events.slice(from).find((e) => e.json && pred(e.json));
       if (hit) return hit.json;
+      if (Date.now() - t0 > ms) return undefined;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
+  async waitOnline(want: boolean, ms = 10_000, from = 0): Promise<Captured | undefined> {
+    const t0 = Date.now();
+    for (;;) {
+      const hit = this.online.slice(from).find((e) => e.json?.online === want);
+      if (hit) return hit;
       if (Date.now() - t0 > ms) return undefined;
       await new Promise((r) => setTimeout(r, 25));
     }
