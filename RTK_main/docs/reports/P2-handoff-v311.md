@@ -33,3 +33,11 @@
 - **PASS** 本机 OpenSSL 4.1.1 实测 3.7 中有效 CA、过期 CA、叶子证书三条生成命令，叶子证书 `openssl verify` 通过且 `CA:FALSE`。
 - **PASS** PDF 交接包 `builds/handoff-1208/RTK-P2-handoff-2026-12-08.zip`（SHA-256 `b3da7f21…d6ee2e`）：`uv run --with weasyprint --with markdown` 执行 `builds/handoff-1208/render.py` 生成 A4 15 页手册，字体全部内嵌；附 V3.1.1 固件与测试 CA，`sha256sum -c` 通过。
 - **NOT_RUN** EC600U 对多证书 PEM 的支持未经 HIL 确认。
+
+## 2026-12-08 V3.1.2 交接包（CA1–CA3）
+
+用户确认：0x33 v2（APP-09）本次不实现，手册中标为协议预留；版本号定为 `V3.1.2`。分支 `release/v3.1.2`，`02539b7` 在 `main@75b8b7b` 上只改 `RTK_FW_VERSION` 并重算该文件冻结哈希。手册 `docs/handoff/sw-2026-12-08/P2-software-handoff.md` 改为随附 V3.1.2：§0 变化表与升级/首次导入 CA 步骤、§0.2 CA 与 Nav 接口现状、APP-06 按 N3d 改为可编辑身份、新增 APP-13 证书页、0x33 v2 标注未实现、`dev.caps` 15 项与 `dev.ca` 事件、§3.7 CA3 已完成。
+
+- **PASS** `idf.py -B builds/rel-v312/idf build`（默认 DEV 档，`CONFIG_RTK_MQTT_CA_PEM=""`），0 warning，镜像 1,722,896 B；`esptool image-info` 版本 `V3.1.2`、校验和与验证哈希有效（`builds/rel-v312/build.log`、`image-info.log`）。
+- **PASS** 交接包 `builds/rel-v312/RTK-P2-handoff-V3.1.2.zip`（SHA-256 `32959d3b…5e69628b`）：手册 PDF 15 页、CA3 平台确认清单 PDF、OTA 镜像 `f99a20d7…2d7f8b26`、测试 VPS CA（与 V3.1.1 包逐字节一致）；解包 `sha256sum -c` 通过，镜像与构建产物 `cmp` 一致。
+- **NOT_RUN** 主机测试与完整门禁（相对已过门禁的 `75b8b7b` 仅版本字符串变化）；台架整机 OTA 升级到 V3.1.2、导入 CA 后上线与 `dev.caps` 15 项核对，待用户执行后再发出。
