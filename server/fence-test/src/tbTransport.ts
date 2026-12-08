@@ -39,6 +39,8 @@ export class TbTransport implements Transport {
   private token?: Promise<string>;
   private devices: ReadonlyMap<string, string>;
   private readonly lastEvents = new Map<string, { ts: number; payloads: Set<string> }>();
+  // 启动时刻（TB 服务器毫秒）。TB 订阅首帧会推送历史最新 evt，早于启动的事件只作基线，不再上报。
+  private since = 0;
 
   constructor(private readonly cfg: TbConfig, private readonly o: TransportCallbacks) {
     this.devices = cfg.devices;
@@ -47,6 +49,7 @@ export class TbTransport implements Transport {
   start(): void {
     if (this.run) return;
     this.run = new AbortController();
+    this.since = Date.now();
     void this.connect(this.run.signal);
   }
 
@@ -103,6 +106,8 @@ export class TbTransport implements Transport {
   }
 
   private async authorized(path: string, signal: AbortSignal, body?: unknown): Promise<Response> {
+    // stop() 可能落在分页拉取间隙，此时 this.run 已清空。
+    signal.throwIfAborted();
     const send = async (pending: Promise<string>): Promise<Response> => {
       const token = await pending;
       signal.throwIfAborted();
@@ -259,6 +264,7 @@ export class TbTransport implements Transport {
       if (typeof value !== "string" && !isObject(value)) continue;
       const payload = typeof value === "string" ? value : JSON.stringify(value);
       let last = this.lastEvents.get(sn);
+      if (!last && ts < this.since) continue;
       if (last && ts < last.ts) continue;
       if (!last || ts > last.ts) {
         last = { ts, payloads: new Set() };

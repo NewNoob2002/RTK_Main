@@ -167,8 +167,9 @@ describe("ThingsBoard transport", () => {
     const ws = await open();
     expect(onMessage).toHaveBeenCalledWith(topics.online(SN), Buffer.from('{"online":true}'), 1, true);
     const evt = { v: 1, evt: "dev.boot", ts: 12, fw: "test" };
-    ws.update(2, { evt: [[4, evt], [5, JSON.stringify(evt)]] });
-    ws.update(2, { evt: [[5, JSON.stringify(evt)]] });
+    const t = Date.now() + 1000;
+    ws.update(2, { evt: [[t, evt], [t + 1, JSON.stringify(evt)]] });
+    ws.update(2, { evt: [[t + 1, JSON.stringify(evt)]] });
     const events = onMessage.mock.calls.filter(([topic]) => topic === topics.evt(SN));
     expect(events.map(([, value]) => JSON.parse(value.toString()))).toEqual([evt, evt]);
     ws.update(2, { warn_status: [[1, "2"]], gga: [[1, "$GPGGA,TEST"]], client_id: [[1, "other-device"]] });
@@ -181,6 +182,18 @@ describe("ThingsBoard transport", () => {
     expect(onMessage).toHaveBeenLastCalledWith(topics.online(SN), Buffer.from('{"online":false}'), 1, true);
     ws.update(1, { active: [[2, "true"]] });
     expect(onMessage).toHaveBeenLastCalledWith(topics.online(SN), Buffer.from('{"online":false}'), 1, true);
+  });
+
+  it("does not replay the latest evt TB stored before the service started", async () => {
+    const { onMessage } = start();
+    const ws = await open();
+    const events = () => onMessage.mock.calls.filter(([topic]) => topic === topics.evt(SN)).map(([, v]) => JSON.parse(v.toString()));
+    const old = { v: 1, evt: "fence.alarm", ts: 1 };
+    ws.update(2, { evt: [[Date.now() - 86_400_000, old]] });
+    expect(events()).toEqual([]);
+    const fresh = { v: 1, evt: "dev.boot", ts: 2 };
+    ws.update(2, { evt: [[Date.now() + 1000, fresh]] });
+    expect(events()).toEqual([fresh]);
   });
 
   it("reports offline as soon as TB records a disconnect, before active times out", async () => {
