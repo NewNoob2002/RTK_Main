@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 
@@ -126,8 +127,10 @@ private:
     [[nodiscard]] bool pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept;
     /** @brief 推进候选回滚前的关闭与清理阶段。 @param now: 单调毫秒。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
     [[nodiscard]] bool pollCaAbort(uint32_t now, bool ready) noexcept;
-    /** @brief 轮询候选提交或丢弃工作任务结果。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
-    [[nodiscard]] bool pollCaSettlement(bool sessionAllowed, bool ready) noexcept;
+    /** @brief 轮询候选提交或丢弃工作任务结果。 @param now: 单调毫秒。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollCaSettlement(uint32_t now, bool sessionAllowed, bool ready) noexcept;
+    /** @brief 进入在线态并安排 boot/net/run 后续步骤。 @param now: 单调毫秒。 */
+    void enterOnline(uint32_t now) noexcept;
     /** @brief 记录候选失败。 @param reason: 线路原因。 @param reset: 需隔离未完成通知。 */
     void abortCa(const char *reason, bool reset = false) noexcept;
     /** @brief 发送工作任务结算请求。 @param apply: 是否提升。 */
@@ -183,6 +186,9 @@ private:
     /** @brief 记录断线并清除模块会话状态。 @param now: 单调毫秒。 @note 仅 kNet。 */
     void clearSession(uint32_t now) noexcept;
 
+    /** @brief 发布 S0 事件，按会话模式包装。 @param at: 共享引擎。 @param now: 单调毫秒。 @param data: TX 中的事件。 @note 仅 kNet。 */
+    void publishEvent(cellular::AtEngine &at, uint32_t now, std::string_view data) noexcept;
+
     /** @brief 消费有效 QMTRECV 响应。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void receive(uint32_t now, const Inputs &in) noexcept;
 
@@ -236,6 +242,7 @@ private:
     bool caResetRequired_{};
     bool caEventPending_{};
     bool sessionTls_{};
+    bool sessionTb_{};
     web::JsonWriter writer_{};
     Warning warning_{};
     Status status_{};
@@ -251,6 +258,10 @@ private:
     uint32_t changedVersion_{};
     uint32_t closeAt_ = 0U;
     cellular::AtResponse response_{};
+    // 仅在读取下一条请求时覆盖；在途请求独占 RX，直至应答发出。
+    static constexpr size_t kRpcRidTextBytes = std::numeric_limits<uint32_t>::digits10 + 2U;
+    std::array<char, kRpcRidTextBytes> rpcRidText_{};
+    uint32_t rpcRid_{};
     uint32_t rxExpected_{};
     uint32_t rxCount_{};
     uint32_t rxSize_{};

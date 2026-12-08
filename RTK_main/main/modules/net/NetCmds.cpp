@@ -384,6 +384,7 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
                  cfg.clientId.front() == '\0' ? " (sn)" : "");
     cli::printKv("user", "%s%s", mqtt::identityOrSn(cfg.user, sn.data()),
                  cfg.user.front() == '\0' ? " (sn)" : "");
+    cli::printKv("mode", "%s", cfg.tb ? "thingsboard" : "p2");
     cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
     if (cfg.tls) {
         const auto caState = ca::mqttState();

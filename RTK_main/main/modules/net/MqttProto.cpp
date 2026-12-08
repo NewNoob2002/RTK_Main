@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstring>
 #include <cstdio>
+#include <limits>
 #include <memory>
 
 #include "cellular/AtParse.hpp"
@@ -103,13 +104,14 @@ bool readPrecision(std::string_view text, float &out) noexcept
  * @param  now: 接收时刻。
  * @param  out: 成功后更新的快照，失败不改动。
  * @param  tokens: 解析用 token 暂存，容量不足按失败处理。
+ * @param  tb: 接受顶层共享属性。
  * @retval 已解码。
  * @note   纯函数；token 数组由调用方提供，不占本函数栈。
  */
 bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
-                   std::span<web::JsonToken> tokens) noexcept
+                   std::span<web::JsonToken> tokens, bool tb) noexcept
 {
-    if (json.size() > kLegacyRxBytes) {
+    if (json.size() > (tb ? kRxBytes : kLegacyRxBytes)) {
         return false;
     }
     web::JsonDoc doc;
@@ -117,7 +119,7 @@ bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
     if (web::parseJson(json, tokens, options, doc) != web::JsonParseStatus::kOk) {
         return false;
     }
-    const int32_t params = doc.findChild(doc.root(), "params");
+    const int32_t params = tb ? doc.root() : doc.find("params");
     const int32_t warning = doc.findChild(params, "warning");
     const int32_t precision = doc.findChild(params, "warning_precision");
     Warning next{.receivedMs = now, .present = true};
@@ -262,10 +264,11 @@ uint8_t hexNibble(char ch) noexcept
     return static_cast<uint8_t>(ch <= '9' ? ch - '0' : ch - 'a' + kHexLetterBase);
 }
 
-/** @brief 解析并原位解码 CA3 分片。 @param doc: JSON 文档。 @param rx: 可覆盖的输入缓冲。 @param op: CA3 操作。 @param req: 请求输出。 @return 线路结果码。 */
-uint8_t decodeCa(const web::JsonDoc &doc, std::span<char> rx, Op op, CaRequest &req) noexcept
+/** @brief 解析并原位解码 CA3 分片。 @param doc: JSON 文档。 @param object: 参数对象 token。 @param rx: 可覆盖的输入缓冲。 @param op: CA3 操作。 @param req: 请求输出。 @return 线路结果码。 */
+uint8_t decodeCa(const web::JsonDoc &doc, int32_t object, std::span<char> rx, Op op,
+                 CaRequest &req) noexcept
 {
-    Args args{doc, doc.find("args")};
+    Args args{doc, object};
     std::array<char, ca::HexHash{}.size()> str{};
     std::string_view decoded;
     if (!doc.decodeString(args.at("target"), str, decoded)) {
@@ -403,12 +406,13 @@ void profile(Args &args, fence::FenceOp &edit) noexcept
     entry.motor = static_cast<uint8_t>(args.u32("motor", 1U));
 }
 
-/** @brief 解析已识别操作的参数。 @param doc: JSON 文档。 @param req: 共享交换区。 @param rx: 解码工作区，可覆盖消费完的输入。 @retval S0 状态。 */
-uint8_t decodeArgs(const web::JsonDoc &doc, Exchange &req, std::span<char> rx) noexcept
+/** @brief 解析已识别操作的参数。 @param doc: JSON 文档。 @param object: 参数对象 token，缺省时视为空对象。 @param req: 共享交换区。 @param rx: 解码工作区，可覆盖消费完的输入。 @retval S0 状态。 */
+uint8_t decodeArgs(const web::JsonDoc &doc, int32_t object, Exchange &req,
+                   std::span<char> rx) noexcept
 {
     const auto kind = req.reply.op;
     auto &edit = req.edit;
-    Args args{doc, doc.find("args")};
+    Args args{doc, object};
     if (kind == Op::kGet || kind == Op::kPut || kind == Op::kPatch || kind == Op::kDel) {
         edit.slot = static_cast<uint8_t>(args.u32("slot", fence::kSlots - 1U));
         if (kind != Op::kGet || args.at("if_ver") != web::kJsonNoToken) {
@@ -706,6 +710,95 @@ size_t unquoteNumber(std::span<char> out, size_t size, std::string_view key) noe
     return size - 2U;
 }
 
+struct RpcEnvelope {
+    uint32_t id{};
+    int32_t envelope{web::kJsonNoToken};
+    int32_t op{web::kJsonNoToken};
+    int32_t args{web::kJsonNoToken};
+    uint8_t error{};
+};
+
+/** @brief 比较 RPC method 与 S0 op。 @param doc: 已校验文档。 @param method: 方法 token。 @param op: 操作 token。 @param scratch: 不与输入重叠的缓冲。 @retval 两个字符串等价。 @note 仅 kNet。 */
+[[nodiscard]] bool sameMethod(const web::JsonDoc &doc, int32_t method, int32_t op,
+                              std::span<char> scratch) noexcept
+{
+    if (!doc.isString(op)) {
+        return false;
+    }
+    const auto left = doc.raw(method);
+    const auto right = doc.raw(op);
+    if (left == right) {
+        return true;
+    }
+    // 解码较短的原文，确保工作区只需容纳至多半个 RPC 载荷。
+    std::string_view decoded;
+    return left.size() <= right.size()
+               ? doc.decodeString(method, scratch, decoded) && doc.equalsString(op, decoded)
+               : doc.decodeString(op, scratch, decoded) && doc.equalsString(method, decoded);
+}
+
+/** @brief 把 TB 外层映射到 S0 字段视图。 @param json: RPC JSON。 @param wire: RX 与 TX 的连续缓冲，输入在其前缀。 @param tokens: token 工作区。 @param rid: 外层请求编号。 @param oversized: 输入超出 RPC 工作区上限。 @param doc: 供 S0 解码使用的已解析视图。 @retval 映射后的信封或线路错误。 @note 仅 kNet。 */
+[[nodiscard]] RpcEnvelope decodeRpc(std::string_view json, std::span<char> wire,
+                                    std::span<web::JsonToken> tokens, uint32_t rid, bool oversized,
+                                    web::JsonDoc &doc) noexcept
+{
+    if (oversized) {
+        return {.id = rid, .error = kTooLarge};
+    }
+    const web::JsonOptions opts{.maxDepth = kMaxJsonLevels + 1U};
+    if (web::parseJson(json, tokens, opts, doc) != web::JsonParseStatus::kOk) {
+        return {.id = rid, .error = kBadRequest};
+    }
+    const auto method = doc.find("method");
+    const auto params = doc.find("params");
+    if (!doc.isString(method)) {
+        return {.id = rid, .error = kBadRequest};
+    }
+    const auto version = doc.findChild(params, "v");
+    const auto idToken = doc.findChild(params, "id");
+    if (version == web::kJsonNoToken || idToken == web::kJsonNoToken) {
+        const auto args = doc.isObject(params) ? params : web::kJsonNoToken;
+        // 计算合成信封的长度，仍沿用 S0 的 1500 B 请求上限。
+        constexpr std::string_view kEnvelope = R"({"v":1,"id":,"op":"","args":})";
+        std::array<char, std::numeric_limits<uint32_t>::digits10 + 1U> digits{};
+        const auto ridText = std::to_chars(digits.begin(), digits.end(), rid);
+        const auto size = kEnvelope.size() + std::string_view{digits.data(), ridText.ptr}.size() +
+                          doc.raw(method).size() +
+                          (args == web::kJsonNoToken ? 2U : doc.raw(args).size());
+        return {.id = rid,
+                .op = method,
+                .args = args,
+                .error = size > kRxBytes ? kTooLarge : uint8_t{0U}};
+    }
+    uint32_t id{};
+    if (!doc.readUInt32(idToken, id)) {
+        return {.id = rid, .error = kBadRequest};
+    }
+    const auto op = doc.findChild(params, "op");
+    const auto args = doc.findChild(params, "args");
+    if (!sameMethod(doc, method, op, wire.subspan(json.size()))) {
+        return {.id = id, .error = kBadRequest};
+    }
+    return {.id = id,
+            .envelope = params,
+            .op = op,
+            .args = args,
+            .error = doc.raw(params).size() > kRxBytes ? kTooLarge : uint8_t{0U}};
+}
+
+/** @brief 解析旧版 S0 请求。 @param json: 原始请求。 @param tokens: token 工作区。 @param oversized: 包超限。 @param doc: 解析结果。 @retval S0 状态。 @note 仅 kNet。 */
+[[nodiscard]] uint8_t parseS0(std::string_view json, std::span<web::JsonToken> tokens,
+                              bool oversized, web::JsonDoc &doc) noexcept
+{
+    if (oversized || json.size() > kRxBytes) {
+        return kTooLarge;
+    }
+    return web::parseJson(json, tokens, {.maxDepth = kMaxJsonLevels}, doc) ==
+                   web::JsonParseStatus::kOk
+               ? 0U
+               : kBadRequest;
+}
+
 /** @brief 以十进制度写入 1e-7 度定点位置。 @param w: 编码器。 @param key: 字段。 @param units: 定点量。 @retval 写入成功。 */
 bool coordinate(web::JsonWriter &w, std::string_view key, int32_t units) noexcept
 {
@@ -780,12 +873,62 @@ std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &val
     return {out.data(), size};
 }
 
+bool Requests::selectCached(uint32_t id) noexcept
+{
+    for (size_t i = 0U; i < cache_.size(); ++i) {
+        const auto &cached = cache_[i];
+        if (!cached.valid || cached.id != id) {
+            continue;
+        }
+        selected_ = static_cast<uint8_t>(i); // 缓存只有 kCacheEntries 项。
+        if (cached.caOp != Op::kUnknown) {
+            return true;
+        }
+        if (cached.reply.code != 0U || cached.reply.op != Op::kGet ||
+            (havePage_ && pageId_ == id)) {
+            return true;
+        }
+        // 只有最近的 get 保留原始页；按缓存中的原请求参数重读。
+        exchange_.reply = cached.reply;
+        exchange_.edit.slot = cached.reply.slot;
+        if (cached.reply.hasIfVer) {
+            exchange_.edit.ifVer = cached.reply.ver;
+        }
+        exchange_.replay = true;
+        return false;
+    }
+    return false;
+}
+
 Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort port,
                           DeviceState device, uint32_t received, bool oversized, CaPort caPort,
-                          bool secure) noexcept
+                          bool secure, std::optional<uint32_t> rid) noexcept
 {
+    if (pending_) {
+        return Dispatch::kDrop;
+    }
+    rpcError_ = 0U;
     uint32_t id{};
-    if (web::scanTopLevelId(json, kMaxJsonLevels, id) != web::JsonIdScan::kFound || pending_) {
+    web::JsonDoc doc;
+    int32_t envelope = 0;
+    int32_t opToken = web::kJsonNoToken;
+    int32_t argsToken = web::kJsonNoToken;
+    bool synthetic = false;
+    if (rid) {
+        const auto rpc = decodeRpc(json, rx, tokens_, *rid, oversized, doc);
+        if (rpc.error != 0U) {
+            // 传输层错误不占用 S0 的终态缓存，修正后的请求仍可用原 ID。
+            rpcErrorId_ = rpc.id;
+            rpcError_ = rpc.error;
+            return Dispatch::kReply;
+        }
+        id = rpc.id;
+        envelope = rpc.envelope;
+        opToken = rpc.op;
+        argsToken = rpc.args;
+        synthetic = envelope == web::kJsonNoToken;
+        rx = rx.first(kRxBytes);
+    } else if (web::scanTopLevelId(json, kMaxJsonLevels, id) != web::JsonIdScan::kFound) {
         return Dispatch::kDrop;
     }
     exchange_.id = id;
@@ -797,44 +940,28 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
     exchange_.replay = false;
     exchange_.receivedMs = received;
     exchange_.pageData = rx;
-    for (uint8_t i = 0U; i < cache_.size(); ++i) {
-        const auto &cached = cache_[i];
-        if (!cached.valid || cached.id != id) {
-            continue;
-        }
-        selected_ = i;
-        if (cached.caOp != Op::kUnknown) {
-            return Dispatch::kReply;
-        }
-        if (cached.reply.code != 0U || cached.reply.op != Op::kGet ||
-            (havePage_ && pageId_ == id)) {
-            return Dispatch::kReply;
-        }
-        // 只有最近的 get 保留原始页；按缓存中的原请求参数重读。
-        exchange_.reply = cached.reply;
-        exchange_.edit.slot = cached.reply.slot;
-        if (cached.reply.hasIfVer) {
-            exchange_.edit.ifVer = cached.reply.ver;
-        }
-        exchange_.replay = true;
-        break;
+    if (selectCached(id)) {
+        return Dispatch::kReply;
     }
     if (!exchange_.replay) {
-        web::JsonDoc doc;
-        uint64_t version{};
         auto &reply = exchange_.reply;
-        if (oversized || json.size() > kRxBytes) {
-            reply.code = kTooLarge;
-        } else if (web::parseJson(json, tokens_, {.maxDepth = kMaxJsonLevels}, doc) !=
-                       web::JsonParseStatus::kOk ||
-                   !doc.isObject(doc.find("args")) || !doc.isString(doc.find("op"))) {
+        if (!rid) {
+            reply.code = parseS0(json, std::span{tokens_}.first<kTokenCapacity>(), oversized, doc);
+            opToken = doc.find("op");
+            argsToken = doc.find("args");
+        }
+        if (reply.code == 0U &&
+            ((!synthetic && !doc.isObject(argsToken)) || !doc.isString(opToken))) {
             reply.code = kBadRequest;
-        } else {
-            reply.code = number(doc, doc.find("v"), 0U, UINT32_MAX, version);
-            if (reply.code == kRange || (reply.code == 0U && version != 1U)) {
-                reply.code = kUnsupported;
+        }
+        if (reply.code == 0U) {
+            uint64_t version = 1U;
+            if (!synthetic) {
+                reply.code = number(doc, doc.findChild(envelope, "v"), 0U, UINT32_MAX, version);
+                if (reply.code == kRange || (reply.code == 0U && version != 1U)) {
+                    reply.code = kUnsupported;
+                }
             }
-            const auto opToken = doc.find("op");
             for (uint8_t i = 0U; reply.code == 0U && i < kOps.size(); ++i) {
                 if (doc.equalsString(opToken, kOps[i])) {
                     reply.op = static_cast<Op>(i); // 与注册表顺序一致。
@@ -845,7 +972,7 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
                 (reply.op == Op::kUnknown || (isCa(reply.op) && caPort.request == nullptr))) {
                 reply.code = kUnsupported;
             }
-            const auto time = doc.find("ts");
+            const auto time = doc.findChild(envelope, "ts");
             if (reply.code == 0U && time != web::kJsonNoToken) {
                 reply.code = number(doc, time, 0U, kMaxEpoch, exchange_.epoch);
                 exchange_.timePresent = reply.code == 0U;
@@ -855,13 +982,13 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
                     reply.code = kUnauthorized;
                 } else {
                     caWork_.request = {.received = received};
-                    reply.code = decodeCa(doc, rx, reply.op, caWork_.request);
+                    reply.code = decodeCa(doc, argsToken, rx, reply.op, caWork_.request);
                     if (reply.code == kTxnInvalid && caPort.expire != nullptr) {
                         caPort.expire(received, true);
                     }
                 }
             } else if (reply.code == 0U) {
-                reply.code = decodeArgs(doc, exchange_, rx);
+                reply.code = decodeArgs(doc, argsToken, exchange_, rx);
             }
         }
         if (reply.code != 0U) {
@@ -981,6 +1108,10 @@ void Requests::clear() noexcept
 std::string_view Requests::response(web::JsonWriter &w, std::span<char> tx, std::span<char> rx,
                                     std::string_view fw) noexcept
 {
+    if (rpcError_ != 0U) {
+        const auto size = encodeReply(w, tx, rpcErrorId_, Reply{.code = rpcError_}, fw, {});
+        return {tx.data(), size};
+    }
     auto &entry = cache_[selected_];
     if (entry.caOp != Op::kUnknown) {
         const auto size =

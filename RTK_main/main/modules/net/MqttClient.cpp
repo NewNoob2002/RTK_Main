@@ -16,6 +16,13 @@ namespace {
 // QMT 使用手册定义的 client_idx 与 SSL context，编号 2 与 NTRIP 的 QIOPEN 0/1 错开。
 constexpr int32_t kClient = 2;
 constexpr std::string_view kTelemetryTopic = "v1/devices/me/telemetry";
+constexpr std::string_view kRpcRequestPrefix = "v1/devices/me/rpc/request/";
+constexpr std::string_view kRpcSubscription = "v1/devices/me/rpc/request/+";
+constexpr std::string_view kAttributesTopic = "v1/devices/me/attributes";
+constexpr std::string_view kEventWrapper = R"({"evt":)";
+// 为外层 method 和 params 预留空间，尾部仍能解码较短的 method/op 原文。
+constexpr size_t kRpcRxBytes = kRxBytes + 160U;
+static_assert((kRxBytes + kTxBytes - kRpcRxBytes) * 2U >= kRpcRxBytes);
 constexpr std::string_view kWillPayload = R"({"online":false})";
 constexpr std::string_view kOnlinePayload = R"({"online":true})";
 constexpr char kConnectFormat[] = "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"";
@@ -431,7 +438,21 @@ bool Client::pollCaAbort(uint32_t now, bool ready) noexcept
     return true;
 }
 
-bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
+void Client::enterOnline(uint32_t now) noexcept
+{
+    status_.state = State::kOnline;
+    status_.lastStep = Action::kIdle;
+    status_.lastError = 0;
+    status_.lastErrorSource = ErrorSource::kLocal;
+    status_.lastErrorAt = 0U;
+    attempts_ = 0U;
+    downMs_ = down_ && now - downAt_ >= kRecoveryEventMs ? now - downAt_ : 0U;
+    down_ = false;
+    telemetryAt_ = now;
+    step_ = !bootSent_ ? Action::kBoot : downMs_ != 0U ? Action::kNet : Action::kRun;
+}
+
+bool Client::pollCaSettlement(uint32_t now, bool sessionAllowed, bool ready) noexcept
 {
     const auto &work = requests_.settlement();
     if (!work.done.load(std::memory_order_acquire)) {
@@ -456,7 +477,12 @@ bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
         if (fence_.connected != nullptr) {
             fence_.connected(fence_.ctx);
         }
-        step_ = Action::kOnline;
+        // TB 不发布 p2/<SN>/online；试连转正后直接进入在线态。
+        if (sessionTb_) {
+            enterOnline(now);
+        } else {
+            step_ = Action::kOnline;
+        }
     } else {
         reconnect();
     }
@@ -491,7 +517,7 @@ bool Client::pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept
         return pollCaAbort(now, ready);
     }
     if (caPhase_ == CaPhase::kApply || caPhase_ == CaPhase::kDiscard) {
-        return pollCaSettlement(sessionAllowed, ready);
+        return pollCaSettlement(now, sessionAllowed, ready);
     }
     return false;
 }
@@ -619,6 +645,11 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         std::copy(in.sn.begin(), in.sn.end(), clientSn_.begin());
         clientSn_[in.sn.size()] = '\0';
     }
+    if (sessionTb_ != in.config.tb) {
+        // 两种传输的请求编号来源不同，切换后清除跨模式重放。
+        requests_.clear();
+        sessionTb_ = in.config.tb;
+    }
     clientId_ = in.config.clientId;
     user_ = in.config.user;
     std::snprintf(requestTopic_.data(), requestTopic_.size(), "p2/%s/req", clientSn_.data());
@@ -642,7 +673,7 @@ void Client::stop(uint32_t now) noexcept
         return;
     }
     if (needsClose()) {
-        step_ = connected_ ? Action::kOffline : Action::kClose;
+        step_ = !connected_ ? Action::kClose : sessionTb_ ? Action::kDisconnect : Action::kOffline;
         atDone_ = false;
         resultSeen_ = false;
         status_.state = State::kClosing;
@@ -659,7 +690,8 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
 {
     const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
     const bool sameSession = want && enabled_ && in.configStable && in.sn == field(clientSn_) &&
-                             in.config.clientId == clientId_ && in.config.user == user_;
+                             in.config.clientId == clientId_ && in.config.user == user_ &&
+                             in.config.tb == sessionTb_;
     if (requests_.complete()) {
         const bool reply = in.ready && sameSession && connected_ && step_ == Action::kRun;
         if (const auto command = requests_.caWrite()) {
@@ -701,8 +733,8 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     if (want && !in.configStable && status_.state != State::kClosing) {
         return;
     }
-    if (enabled_ &&
-        (in.sn != field(clientSn_) || in.config.clientId != clientId_ || in.config.user != user_)) {
+    if (enabled_ && (in.sn != field(clientSn_) || in.config.clientId != clientId_ ||
+                     in.config.user != user_ || in.config.tb != sessionTb_)) {
         reconnect();
     }
     if (!want || (!enabled_ && status_.state != State::kClosing)) {
@@ -852,22 +884,18 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
             if (fence_.connected != nullptr) {
                 fence_.connected(fence_.ctx);
             }
-            step_ = Action::kOnline;
-            return;
+            if (!sessionTb_) {
+                step_ = Action::kOnline;
+                return;
+            }
+        } else {
+            break;
         }
-        break;
+        // TB 订阅成功即上线。
+        [[fallthrough]];
     case Action::kOnline:
         if (success) {
-            status_.state = State::kOnline;
-            status_.lastStep = Action::kIdle;
-            status_.lastError = 0;
-            status_.lastErrorSource = ErrorSource::kLocal;
-            status_.lastErrorAt = 0U;
-            attempts_ = 0U;
-            downMs_ = down_ && now - downAt_ >= kRecoveryEventMs ? now - downAt_ : 0U;
-            down_ = false;
-            telemetryAt_ = now;
-            step_ = !bootSent_ ? Action::kBoot : downMs_ != 0U ? Action::kNet : Action::kRun;
+            enterOnline(now);
             return;
         }
         break;
@@ -961,17 +989,20 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
     if (rxRequest_) {
         fence::Stamp stamp;
         const auto device = snapshot(in.device, stamp);
-        const bool oversized = rxExpected_ > kRxBytes;
-        if (oversized && !rxTailWhitespace_) {
+        const bool oversized = rxExpected_ > (sessionTb_ ? kRpcRxBytes : kRxBytes);
+        if (!sessionTb_ && oversized && !rxTailWhitespace_) {
             // 缓冲外若含非空白字节，无法证明没有另一顶层 ID。
             ++status_.rxDropped;
             return;
         }
         const bool secure = sessionTls_ && enabled_ && in.enabled && in.config.enable &&
                             in.config.tls && in.configStable && in.sn == field(clientSn_) &&
-                            in.config.clientId == clientId_ && in.config.user == user_;
-        const auto dispatch = requests_.handle(json, rx(), fence_, device, response_.nowMs,
-                                               oversized, caPort_, secure);
+                            in.config.clientId == clientId_ && in.config.user == user_ &&
+                            in.config.tb == sessionTb_;
+        const auto workspace = sessionTb_ ? std::span<char>{wire_} : rx();
+        const auto rid = sessionTb_ ? std::optional{rpcRid_} : std::nullopt;
+        const auto dispatch = requests_.handle(json, workspace, fence_, device, response_.nowMs,
+                                               oversized, caPort_, secure, rid);
         if (dispatch == Dispatch::kReply) {
             out_ = requests_.response(writer_, tx(), rx(), in.fw);
             step_ = Action::kResponse;
@@ -979,7 +1010,8 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
         if (dispatch != Dispatch::kDrop) {
             return;
         }
-    } else if (decodeWarning(json, now, warning_, requests_.scratchTokens())) {
+    } else if (decodeWarning(json, now, warning_, requests_.scratchTokens(), sessionTb_) ||
+               sessionTb_) {
         return;
     }
     ++status_.rxDropped;
@@ -1122,13 +1154,32 @@ size_t Client::onHeaderRaw(void *ctx, std::string_view head) noexcept
         return 0U;
     }
     self.rxStarted_ = true;
-    self.rxRequest_ = topic == field(self.requestTopic_);
+    auto attributes = field(self.warningTopic_);
+    if (self.sessionTb_) {
+        auto suffix = topic;
+        self.rxRequest_ = false;
+        if (suffix.starts_with(kRpcRequestPrefix)) {
+            suffix.remove_prefix(kRpcRequestPrefix.size());
+            if (!suffix.empty() && suffix.size() < self.rpcRidText_.size()) {
+                const auto [end, error] =
+                    std::from_chars(suffix.begin(), suffix.end(), self.rpcRid_);
+                self.rxRequest_ = error == std::errc{} && end == suffix.end();
+                if (self.rxRequest_) {
+                    std::ranges::copy(suffix, self.rpcRidText_.begin());
+                    self.rpcRidText_[suffix.size()] = '\0';
+                }
+            }
+        }
+        attributes = kAttributesTopic;
+    } else {
+        self.rxRequest_ = topic == field(self.requestTopic_);
+    }
     if (size <= 0 || static_cast<uint32_t>(size) > kMaxRawRx) {
         self.rxInvalid_ = true;
         return 0U;
     }
     self.rxExpected_ = static_cast<uint32_t>(size); // 已验证正值且不超上限。
-    if (!self.rxRequest_ && topic != field(self.warningTopic_)) {
+    if (!self.rxRequest_ && topic != attributes) {
         self.rxInvalid_ = true; // 仍返回定长以排空非目标主题载荷，保持 AT 帧同步。
     }
     return self.rxExpected_;
@@ -1254,6 +1305,28 @@ void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
     submit(at, now, cmd.data(), pem);
 }
 
+void Client::publishEvent(cellular::AtEngine &at, uint32_t now, std::string_view data) noexcept
+{
+    if (sessionTb_) {
+        const auto out = tx();
+        if (!data.empty() && data.size() < out.size() - kEventWrapper.size()) {
+            // 原事件已经编码在 TX 起点，右移后可原地添加外层对象。
+            const auto end = kEventWrapper.size() + data.size();
+            std::ranges::copy_backward(data, out.first(end).end());
+            std::ranges::copy(kEventWrapper, out.begin());
+            out[end] = '}';
+            data = {out.data(), end + 1U};
+        } else {
+            data = {};
+        }
+        publish(at, now, kTelemetryTopic, data, 1U);
+        return;
+    }
+    std::array<char, kTopicBytes> topic{};
+    std::snprintf(topic.data(), topic.size(), "p2/%s/evt", clientSn_.data());
+    publish(at, now, topic.data(), data, 1U);
+}
+
 // NOLINTNEXTLINE(readability-function-size): AT 命令表平铺，与手册及转录逐条对应。
 void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
@@ -1314,6 +1387,11 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         text = "AT+QMTCFG=\"edit/timeout\",2,1,1";
         break;
     case Action::kWill:
+        if (sessionTb_) {
+            // 同一模组槽可能留有 P2 遗嘱；将 Will 标志清零且不传正文。
+            text = "AT+QMTCFG=\"will\",2,0";
+            break;
+        }
         std::snprintf(cmd.data(), cmd.size(), "AT+QMTCFG=\"willex\",2,1,1,1,\"p2/%s/online\",%zu",
                       sn, kWillPayload.size());
         payload = bytes(kWillPayload);
@@ -1331,7 +1409,8 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         msgId_ = nextId_;
         nextId_ = nextId_ == UINT16_MAX ? 1U : nextId_ + 1U;
         std::snprintf(cmd.data(), cmd.size(), "AT+QMTSUB=2,%u,\"%s\",1,\"%s\",1", msgId_,
-                      warningTopic_.data(), requestTopic_.data());
+                      sessionTb_ ? kRpcSubscription.data() : warningTopic_.data(),
+                      sessionTb_ ? kAttributesTopic.data() : requestTopic_.data());
         break;
     case Action::kOnline:
     case Action::kOffline:
@@ -1346,13 +1425,11 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         evt.kind = step_ == Action::kBoot ? EventKind::kBoot : EventKind::kNet;
         evt.setVer = device.setVer;
         evt.ver = step_ == Action::kBoot ? device.profileRev : downMs_;
-        std::snprintf(topic.data(), topic.size(), "p2/%s/evt", sn);
-        publish(at, now, topic.data(), event(writer_, tx(), evt, in.fw), 1U);
+        publishEvent(at, now, event(writer_, tx(), evt, in.fw));
         return;
     }
     case Action::kEvent:
-        std::snprintf(topic.data(), topic.size(), "p2/%s/evt", sn);
-        publish(at, now, topic.data(), out_, 1U);
+        publishEvent(at, now, out_);
         return;
     case Action::kTelemetry: {
         fence::Stamp stamp;
@@ -1367,7 +1444,12 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         break;
     }
     case Action::kResponse:
-        std::snprintf(topic.data(), topic.size(), "p2/%s/resp", sn);
+        if (sessionTb_) {
+            std::snprintf(topic.data(), topic.size(), "v1/devices/me/rpc/response/%s",
+                          rpcRidText_.data());
+        } else {
+            std::snprintf(topic.data(), topic.size(), "p2/%s/resp", sn);
+        }
         publish(at, now, topic.data(), out_, 1U);
         return;
     case Action::kDisconnect:
