@@ -583,6 +583,49 @@ void testFailureDiagnostics()
     TEST_ASSERT_EQUAL_UINT32(0U, status.backoffRemainingMs);
 }
 
+/** @brief Nav 0x33 v2 状态码只按步骤与来源折算，不透传模组原始码。 */
+void testPhoneStatus()
+{
+    using app::mqtt::ErrorSource;
+    using app::mqtt::State;
+    const auto check = [](app::mqtt::Status status, bool enabled, uint8_t state, uint8_t error) {
+        const auto out = app::mqtt::phoneStatus(status, enabled);
+        TEST_ASSERT_EQUAL_UINT8(state, out.state);
+        TEST_ASSERT_EQUAL_UINT8(error, out.error);
+    };
+    const app::mqtt::Status backoff{.state = State::kBackoff,
+                                    .lastStep = Action::kOpen,
+                                    .lastErrorSource = ErrorSource::kResult,
+                                    .lastError = 3};
+    check(backoff, false, 0U, 0U);
+    check(backoff, true, 4U, 1U); // PDP 激活失败。
+    auto status = backoff;
+    status.lastError = 5;
+    check(status, true, 4U, 2U);
+    status.lastStep = Action::kTlsCa;
+    status.lastErrorSource = ErrorSource::kAt;
+    check(status, true, 4U, 2U);
+    status.lastStep = Action::kCaUpload;
+    status.lastErrorSource = ErrorSource::kLocal;
+    status.lastError = -104;
+    check(status, true, 4U, 2U);
+    status.lastStep = Action::kConnect;
+    status.lastErrorSource = ErrorSource::kConnAck;
+    status.lastError = 4;
+    check(status, true, 4U, 3U);
+    status.lastError = 2;
+    check(status, true, 4U, 4U);
+    status.lastStep = Action::kLinkLost;
+    status.lastErrorSource = ErrorSource::kResult;
+    status.lastError = 1;
+    status.state = State::kClosing;
+    check(status, true, 5U, 5U);
+    status.state = State::kOnline;
+    check(status, true, 3U, 0U);
+    check({}, true, 1U, 0U);
+    check({.state = State::kConnecting}, true, 2U, 0U);
+}
+
 /** @brief CA 上传命令的 CME 错误保留模组原码。 */
 void testCaUploadAtFailure()
 {
@@ -1493,6 +1536,7 @@ int main()
     RUN_TEST(testCaProtocol);
     RUN_TEST(testCaRotation);
     RUN_TEST(testFailureDiagnostics);
+    RUN_TEST(testPhoneStatus);
     RUN_TEST(testCaUploadAtFailure);
     RUN_TEST(testOpenAtFailure);
     RUN_TEST(testConnFailureDuringStop);

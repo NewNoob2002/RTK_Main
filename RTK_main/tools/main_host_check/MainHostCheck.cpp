@@ -4704,6 +4704,9 @@ void phoneNtripQueryWriteback()
     open(1U, kPhone);
     uint32_t tick = s_clock;
     const auto send = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        if (s_input_offset[0U] == s_input_size[0U]) {
+            s_input_offset[0U] = s_input_size[0U] = 0U;
+        }
         append(0U, kMsg, proto::sender::kApp, type, payload);
         dirty(0U);
         link_round(tick);
@@ -4934,7 +4937,9 @@ void phoneMqttConfig()
     constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
     constexpr std::array<uint8_t, 2U> kFail{2U, 2U};
     constexpr std::array<uint8_t, 1U> kExt{1U};
-    constexpr std::array<uint8_t, 1U> kUnknownExt{2U};
+    constexpr std::array<uint8_t, 1U> kV2{2U};
+    constexpr std::array<uint8_t, 1U> kV3{3U};
+    constexpr std::array<uint8_t, 1U> kFutureExt{9U};
     constexpr std::array<uint8_t, NVS_STORE_SN_MAX> kSn{'N', 'A', 'V', '1', '2', '3', '4', '5',
                                                         '6', '7', '8', '9', '0', '1', '2', '3'};
     std::array<char, NVS_STORE_SN_MAX + 1U> sn{};
@@ -4945,6 +4950,9 @@ void phoneMqttConfig()
     open(1U, kPhone);
     uint32_t tick = s_clock;
     const auto send = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        if (s_input_offset[0U] == s_input_size[0U]) {
+            s_input_offset[0U] = s_input_size[0U] = 0U;
+        }
         append(0U, kMsg, proto::sender::kApp, type, payload);
         dirty(0U);
         link_round(tick);
@@ -4986,7 +4994,9 @@ void phoneMqttConfig()
           initial[83U] == 0x22U && initial[84U] == 0U && initial[85U] == 0U);
     CHECK(std::ranges::equal(initial.subspan(2U, 16U), kSn) &&
           std::ranges::equal(initial.subspan(18U, 16U), kSn));
-    CHECK(query(kUnknownExt, 86U)[1U] == 0U);
+    const auto connecting = query(kV2, 91U);
+    CHECK(connecting[1U] == 0U && connecting[86U] == 2U && connecting[89U] == 0U &&
+          connecting[90U] == 0U); // MQTT 关闭时状态和原因均为 0。
 
     constexpr std::string_view kHost = "12345678901234567890123.example"; // 31 B
     constexpr std::string_view kInitialPass = "old-password";
@@ -5117,6 +5127,66 @@ void phoneMqttConfig()
     set(invalid, false, false);
     set(std::span{update}.first(85U), false, false);
     set(std::span{update}.first(87U), false, false);
+
+    // v2 附带折算后的状态；v3 附带 TLS 与间隔，并与基础字段同组提交。
+    CHECK(query(kV2, 91U)[89U] == 3U);
+    context.data.mqttStatus.write({.state = mqtt::State::kBackoff,
+                                   .lastStep = mqtt::Action::kConnect,
+                                   .lastErrorSource = mqtt::ErrorSource::kConnAck,
+                                   .lastError = 5});
+    std::array<uint8_t, 91U> v2Write{};
+    {
+        const auto v2 = query(kV2, 91U);
+        CHECK(v2[86U] == 2U && v2[89U] == 4U && v2[90U] == 3U);
+        std::copy(v2.begin(), v2.end(), v2Write.begin());
+    }
+    std::array<uint8_t, 94U> v3Write{};
+    {
+        const auto v3 = query(kV3, 94U);
+        CHECK(v3[86U] == 3U && v3[89U] == 4U && v3[90U] == 3U && v3[91U] == 1U && v3[92U] == 60U &&
+              v3[93U] == 0U);
+        std::copy(v3.begin(), v3.end(), v3Write.begin());
+    }
+    CHECK(std::ranges::equal(std::span{v3Write}.first(86U), std::span{v2Write}.first(86U)));
+    CHECK(std::ranges::equal(std::span{v3Write}.subspan(87U, 4U),
+                             std::span{v2Write}.subspan(87U, 4U)));
+    CHECK(query(kFutureExt, 94U)[86U] == 3U);
+    const auto beforeV2 = context.data.mqttConfig.read();
+    set(v2Write, true, true); // v2 回写只含基础字段与 CA 选择。
+    CHECK(context.data.mqttConfig.read() == beforeV2);
+    v3Write[82U] = 0x5BU; // 1883，小端。
+    v3Write[83U] = 0x07U;
+    v3Write[91U] = 0U;
+    v3Write[92U] = 0x2CU; // 300 s，小端。
+    v3Write[93U] = 0x01U;
+    set(v3Write, true, true);
+    cfg = context.data.mqttConfig.read();
+    CHECK(cfg.enable && !cfg.tls && cfg.port == 1883U && cfg.interval == 300U);
+    v3Write[91U] = 0xFFU; // 保持 TLS 与间隔，仅改端口。
+    v3Write[92U] = v3Write[93U] = 0U;
+    v3Write[82U] = v3Write[83U] = 0xFFU;
+    set(v3Write, true, true);
+    cfg = context.data.mqttConfig.read();
+    CHECK(!cfg.tls && cfg.port == 65535U && cfg.interval == 300U);
+    const auto beforeBad = cfg;
+    auto badV3 = v3Write;
+    badV3[91U] = 2U;
+    set(badV3, false, false);
+    badV3 = v3Write;
+    badV3[92U] = 0x11U; // 3601 s。
+    badV3[93U] = 0x0EU;
+    set(badV3, false, false);
+    badV3 = v3Write;
+    badV3[86U] = 2U;
+    set(badV3, false, false);
+    set(std::span{v3Write}.first(93U), false, false);
+    CHECK(context.data.mqttConfig.read() == beforeBad);
+    v3Write[91U] = 1U;
+    v3Write[92U] = 60U;
+    set(v3Write, true, true);
+    cfg = context.data.mqttConfig.read();
+    CHECK(cfg.tls && cfg.interval == 60U && cfg.port == 65535U);
+    context.data.mqttStatus.write({.state = mqtt::State::kOnline});
 
     for (const auto caller : {settings::Caller::kWeb, settings::Caller::kConsole}) {
         CHECK(context.settings.setNetGroup(fields, caller, ticket) == settings::Error::kOk);

@@ -871,24 +871,40 @@ DispatchResult handleThingsboard(PhoneCompatService &service, const proto::Frame
 {
     const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
-        const bool extended =
-            !frame.payload.empty() && frame.payload.front() == kPhoneThingsboardExtVersion;
-        const auto cfg =
+        // 查询负载为请求的扩展版本：空/00 → 86 B，01 → 89 B，02 → 91 B，≥03 → 94 B。
+        const uint8_t version =
+            frame.payload.empty()
+                ? 0U
+                : std::min<uint8_t>(frame.payload.front(), kPhoneThingsboardMaxVersion);
+        static constexpr std::array<size_t, kPhoneThingsboardMaxVersion + 1U> kSizes{
+            kPhoneThingsboardBytes, kPhoneThingsboardV1Bytes, kPhoneThingsboardV2Bytes,
+            kPhoneThingsboardV3Bytes};
+        auto cfg =
             ops.readThingsboard != nullptr ? ops.readThingsboard(ops.ctx) : PhoneThingsboardReply{};
-        const auto payload = std::span{cfg}.first(extended ? cfg.size() : kPhoneThingsboardBytes);
-        return build(frame, proto::msg_type::kQueryRes, payload, reply);
+        cfg[kPhoneThingsboardBytes] = version;
+        return build(frame, proto::msg_type::kQueryRes, std::span{cfg}.first(kSizes[version]),
+                     reply);
     }
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
     const auto raw = frame.payload;
-    const bool extended =
-        (raw.size() == kPhoneThingsboardSetBytes || raw.size() == kPhoneThingsboardReplyBytes) &&
-        raw[kPhoneThingsboardBytes] == kPhoneThingsboardExtVersion;
-    if ((raw.size() != kPhoneThingsboardBytes && !extended) || service.thingsboardWaiting ||
-        ops.setThingsboard == nullptr || ops.thingsboardResult == nullptr ||
-        !ops.setThingsboard(ops.ctx,
-                            raw.first(extended ? kPhoneThingsboardSetBytes : raw.size()))) {
+    // 回写查询结果时长度与 ext_ver 必须匹配；v1/v2 只取前 88 B，v3 带 TLS 与间隔。
+    const uint8_t ext = raw.size() > kPhoneThingsboardBytes ? raw[kPhoneThingsboardBytes] : 0U;
+    const bool v1Set =
+        (raw.size() == kPhoneThingsboardSetBytes || raw.size() == kPhoneThingsboardV1Bytes) &&
+        ext == kPhoneThingsboardExtVersion;
+    const bool v2Set = raw.size() == kPhoneThingsboardV2Bytes && ext == 2U;
+    size_t accepted = 0U;
+    if (raw.size() == kPhoneThingsboardBytes) {
+        accepted = raw.size();
+    } else if (v1Set || v2Set) {
+        accepted = kPhoneThingsboardSetBytes;
+    } else if (raw.size() == kPhoneThingsboardV3Bytes && ext == kPhoneThingsboardMaxVersion) {
+        accepted = kPhoneThingsboardV3Bytes;
+    }
+    if (accepted == 0U || service.thingsboardWaiting || ops.setThingsboard == nullptr ||
+        ops.thingsboardResult == nullptr || !ops.setThingsboard(ops.ctx, raw.first(accepted))) {
         return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }
     service.thingsboardWaiting = true;

@@ -35,8 +35,12 @@ inline constexpr size_t kPhoneNtripBytes = 112U;
 inline constexpr size_t kPhoneJsonServerBytes = 42U;
 inline constexpr size_t kPhoneThingsboardBytes = 86U;
 inline constexpr size_t kPhoneThingsboardSetBytes = kPhoneThingsboardBytes + 2U;
-inline constexpr size_t kPhoneThingsboardReplyBytes = kPhoneThingsboardSetBytes + 1U;
+inline constexpr size_t kPhoneThingsboardV1Bytes = kPhoneThingsboardSetBytes + 1U; // + ca_state
+inline constexpr size_t kPhoneThingsboardV2Bytes = kPhoneThingsboardV1Bytes + 2U;  // + 状态/原因
+inline constexpr size_t kPhoneThingsboardV3Bytes = kPhoneThingsboardV2Bytes + 3U;  // + tls/间隔
+inline constexpr size_t kPhoneThingsboardReplyBytes = kPhoneThingsboardV3Bytes;
 inline constexpr uint8_t kPhoneThingsboardExtVersion = 1U;
+inline constexpr uint8_t kPhoneThingsboardMaxVersion = 3U;
 inline constexpr uint8_t kPhoneThingsboardCaCustom = 1U;
 
 using AntennaHeight = std::array<uint8_t, kAntennaHeightBytes>;

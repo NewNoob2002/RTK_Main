@@ -65,6 +65,42 @@ constexpr size_t kThingsboardHostOffset = 50U;
 constexpr size_t kThingsboardHostBytes = 32U;
 constexpr size_t kThingsboardPortOffset = 82U;
 constexpr size_t kThingsboardCaFlagsOffset = core::kPhoneThingsboardBytes + 1U;
+constexpr size_t kThingsboardTlsOffset = core::kPhoneThingsboardV2Bytes;
+constexpr size_t kThingsboardIntervalOffset = kThingsboardTlsOffset + 1U;
+constexpr size_t kThingsboardDecimalBufBytes = 5U; // 65535 / 3600 最多占 5 个十进制位。
+constexpr size_t kThingsboardMaxFields = 8U;
+constexpr uint8_t kThingsboardTlsKeep = 0xFFU;
+constexpr uint16_t kThingsboardIntervalKeep = 0U;
+constexpr uint16_t kThingsboardIntervalMax = 3600U;
+
+/**
+ * @brief 解析 0x33 v3 尾部的 TLS 开关与上报间隔并追加到组写列表。
+ * @param raw: 完整 v3 设置负载。
+ * @param[out] interval: 十进制间隔文本缓冲（调用方保活至组写完成）。
+ * @param[out] fields: 目标组写字段数组。
+ * @param[in,out] count: 已填充字段数。
+ * @retval 字段均合法时返回 true。
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] bool appendThingsboardV3(
+    std::span<const uint8_t> raw, std::array<char, kThingsboardDecimalBufBytes> &interval,
+    std::array<settings::FieldWrite, kThingsboardMaxFields> &fields, size_t &count) noexcept
+{
+    const uint8_t tls = raw[kThingsboardTlsOffset];
+    proto::ByteReader tail{raw.subspan(kThingsboardIntervalOffset)};
+    const uint16_t seconds = tail.u16();
+    if ((tls > 1U && tls != kThingsboardTlsKeep) || seconds > kThingsboardIntervalMax) {
+        return false;
+    }
+    if (tls != kThingsboardTlsKeep) {
+        fields[count++] = {settings::KeyId::kMqttTls, tls != 0U ? "1" : "0"};
+    }
+    if (seconds != kThingsboardIntervalKeep) {
+        const auto last = std::to_chars(interval.begin(), interval.end(), seconds);
+        fields[count++] = {settings::KeyId::kMqttInterval, {interval.data(), last.ptr}};
+    }
+    return true;
+}
 
 /**
  * @brief 从板级配置、GNSS 探测快照与系统身份填充手机设备信息
@@ -504,13 +540,14 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
     const auto &context = *static_cast<const BtLinkModule *>(ctx)->context_;
     const auto &data = context.data;
     const auto cfg = data.mqttConfig.read();
+    const auto mqttStatus = data.mqttStatus.read();
     const auto sn = data.settingsSn.read();
     const std::string_view host{cfg.host.data()};
     core::PhoneThingsboardReply out{};
-    // 各字段固定宽度，总长 89 B，由应答数组一次提供。
+    // 各字段固定宽度，按 v3 填满 94 B；PhoneCompat 按查询版本截断并改写 ext_ver。
     proto::ByteWriter writer{out};
     writer.u8(cfg.enable ? 1U : 0U);
-    writer.u8(data.mqttStatus.read().state == mqtt::State::kOnline ? 1U : 0U);
+    writer.u8(mqttStatus.state == mqtt::State::kOnline ? 1U : 0U);
     writer.fixedStr(mqtt::identityOrSn(cfg.clientId, sn.data()), core::kPhoneSnBytes);
     writer.fixedStr(mqtt::identityOrSn(cfg.user, sn.data()), core::kPhoneSnBytes);
     writer.zeros(kThingsboardPassBytes);
@@ -521,6 +558,11 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
     const auto caState = ca::mqttState();
     writer.u8(ca::usable(caState) ? core::kPhoneThingsboardCaCustom : 0U);
     writer.u8(static_cast<uint8_t>(caState));
+    const auto status = mqtt::phoneStatus(mqttStatus, cfg.enable);
+    writer.u8(status.state);
+    writer.u8(status.error);
+    writer.u8(cfg.tls ? 1U : 0U);
+    writer.u16(cfg.interval);
     return out;
 }
 
@@ -528,7 +570,8 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
 {
     const auto &self = *static_cast<const BtLinkModule *>(ctx);
     auto &context = *self.context_;
-    const bool extended = raw.size() == core::kPhoneThingsboardSetBytes;
+    const bool extended = raw.size() >= core::kPhoneThingsboardSetBytes;
+    const bool v3 = raw.size() == core::kPhoneThingsboardV3Bytes;
     const uint8_t flags = extended ? raw[kThingsboardCaFlagsOffset] : 0U;
     const bool caCustom = (flags & core::kPhoneThingsboardCaCustom) != 0U;
     if (raw.front() > 1U || flags > core::kPhoneThingsboardCaCustom ||
@@ -541,15 +584,20 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
     if (portNumber == 0U || portNumber > std::numeric_limits<uint16_t>::max()) {
         return false;
     }
-    std::array<char, 5U> port{}; // 65535 最多占 5 个十进制位。
+    std::array<char, kThingsboardDecimalBufBytes> port{};
     const auto end = std::to_chars(port.begin(), port.end(), portNumber);
 
     using settings::KeyId;
-    std::array<settings::FieldWrite, 6U> fields{{
+    std::array<settings::FieldWrite, kThingsboardMaxFields> fields{{
         {KeyId::kMqttEnable, raw.front() != 0U ? "1" : "0"},
         {KeyId::kMqttPort, {port.data(), end.ptr}},
     }};
     size_t count = 2U;
+    // v3：tls 0xFF、interval 0 表示保持；与其他字段同组提交，避免端口与 TLS 分两次生效。
+    std::array<char, kThingsboardDecimalBufBytes> interval{};
+    if (v3 && !appendThingsboardV3(raw, interval, fields, count)) {
+        return false;
+    }
     const auto clientId = raw.subspan(kThingsboardClientIdOffset, core::kPhoneSnBytes);
     const auto user = raw.subspan(kThingsboardUserOffset, core::kPhoneSnBytes);
     const auto host = raw.subspan(kThingsboardHostOffset, kThingsboardHostBytes);
