@@ -534,6 +534,20 @@ it("renders MQTT status badge, error code, publish/rx counters and server alarm 
     expect(zhCard.textContent).toContain("收到消息");
     expect(zhCard.textContent).toContain("服务器报警");
     expect(zhCard.textContent).toContain("已解除");
+    expect(zhCard.querySelector<HTMLAnchorElement>('a[href="#/system/certs"]')).not.toBeNull();
+
+    // TLS ↔ port mismatch advisory hint (TLS on 1883 / plaintext on 8883) without mutating inputs.
+    store.editDraft("mqtt.tls", "1");
+    store.editDraft("mqtt.port", "1883");
+    const warnEl = zhCard.querySelector<HTMLElement>('p.muted[data-tone="warn"]')!;
+    expect(warnEl.hidden).toBe(false);
+    expect(warnEl.textContent).toContain("8883");
+    store.editDraft("mqtt.tls", "0");
+    store.editDraft("mqtt.port", "8883");
+    expect(warnEl.hidden).toBe(false);
+    expect(warnEl.textContent).toContain("1883");
+    store.editDraft("mqtt.port", "1883");
+    expect(warnEl.hidden).toBe(true);
     zhScope.dispose();
     zhPage.el.remove();
 });

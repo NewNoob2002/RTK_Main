@@ -2,14 +2,20 @@
 import type { RequestResult } from "../core/request-queue";
 import { t } from "../i18n";
 import type { MessageKey } from "../i18n/en";
+import {
+    exportConfigSnapshot, fileStamp, planConfigImport, safeTag, type ConfigDiffItem,
+} from "../services/config-backup";
+import { runSerialBatch } from "../services/config-service";
 import { button } from "../ui/components/controls";
-import { card } from "../ui/components/display";
+import { card, saveState, table } from "../ui/components/display";
 import { alert } from "../ui/components/feedback";
 import { dialog } from "../ui/components/overlays";
-import { h } from "../ui/dom";
+import { listen } from "../ui/components/shared";
+import { downloadJson, h } from "../ui/dom";
 import { languagePicker, themePicker } from "../ui/preferences";
 import type { PageContext } from "./context";
 import { OVERVIEW_CARDS } from "./overview";
+import { copyButton, mono } from "./p4b-shared";
 
 /** Builds an in-place readout with labels and safe text values. */
 export interface Readout {
@@ -56,7 +62,7 @@ export function system(ctx: PageContext) {
     const language = languagePicker(store, lang);
     const layoutResult = h("p", { attrs: { class: "muted", hidden: true } });
     const reset = button({ label: t(lang, "resetCards"), icon: "refresh-cw", onClick: () => {
-        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-maintenance",
+        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-backup", "system-maintenance",
             "firmware-info", "firmware-update", "factory-access", "factory-maintenance",
             "g-rx", "g-rt", "g-cn", "g-cu", "o-gt", "o-ct", "o-rt", "n-wf", "n-un", "n-st", "n-fg",
             "t-fg", "t-st", "b-wl", "b-pr", "d-rn", "d-fe", "d-hp", "d-tk"]) {
@@ -95,10 +101,131 @@ export function system(ctx: PageContext) {
         confirmation.open();
     } });
     const controls = h("fieldset", { attrs: { class: "device-controls" } }, [action.el]);
+    let copyVal = "";
+    const copyBtn = copyButton(ctx, () => copyVal);
+
+    // 配置导出 / 导入对比与串行应用（纯前端，排除密码与序列号）。
+    let pendingDiff: readonly ConfigDiffItem[] = [];
+    let applyingImport = false;
+    let importReader: FileReader | undefined;
+    const importSummary = h("p", { attrs: { class: "muted", hidden: true } });
+    const importPreview = h("div", { attrs: { class: "page-stack", hidden: true } });
+    const importResult = saveState({ lang, kind: "saved" });
+    importResult.el.hidden = true;
+    const exportBtn = button({ label: t(lang, "cfgExport"), icon: "download", disabled: true, onClick: () => {
+        const hello = store.get("hello");
+        const snap = exportConfigSnapshot(hello, store.get("config"));
+        const sn = store.get("config")["factory.sn"];
+        const tag = safeTag(typeof sn === "string" && sn ? sn : hello?.bt_name);
+        downloadJson("rtk-config-" + tag + "-" + fileStamp() + ".json", snap);
+        announce(t(lang, "cfgExported"));
+    } });
+    const importInput = h("input", { attrs: {
+        type: "file", accept: ".json,application/json", class: "control", "aria-label": t(lang, "cfgImport"),
+    } });
+    const applyBtn = button({ label: t(lang, "cfgApply"), variant: "primary", disabled: true, onClick: () => { void applyImport(); } });
+    const cancelImportBtn = button({ label: t(lang, "cancel"), variant: "ghost", disabled: true, onClick: () => {
+        pendingDiff = [];
+        importInput.value = "";
+        importSummary.hidden = true;
+        importPreview.hidden = true;
+        importPreview.textContent = "";
+        importResult.el.hidden = true;
+        renderBackup();
+    } });
+
+    /** Refreshes export/import controls against live connection and diff state. */
+    function renderBackup(): void {
+        const ready = deviceReady(ctx);
+        exportBtn.update({ disabled: !ready || Object.keys(store.get("config")).length === 0 });
+        importInput.disabled = !ready || applyingImport;
+        applyBtn.update({ disabled: !ready || applyingImport || pendingDiff.length === 0, loading: applyingImport });
+        cancelImportBtn.update({ disabled: applyingImport || (pendingDiff.length === 0 && importSummary.hidden) });
+    }
+
+    /** Applies the validated configuration diff serially via the shared request queue. */
+    async function applyImport(): Promise<void> {
+        if (applyingImport || !deviceReady(ctx) || pendingDiff.length === 0) return;
+        applyingImport = true;
+        importResult.el.hidden = false;
+        importResult.update({ lang, kind: "saving" });
+        renderBackup();
+        const report = await runSerialBatch(ctx.transport.requests, pendingDiff.map((d) => d.item));
+        if (disposed) return;
+        applyingImport = false;
+        const ok = report.failedOrUnknown.length === 0 && report.notExecuted.length === 0;
+        const kind = ok ? "saved" : report.hasUnknown || report.applied.length > 0 ? "partial" : "saveFailed";
+        importResult.update({
+            lang,
+            kind,
+            applied: report.applied.map((a) => a.item.label),
+            failedUnknown: report.failedOrUnknown.map((f) => f.item.label + ": " + requestMessage(lang, f.result)),
+            notRun: report.notExecuted.map((n) => n.label),
+        });
+        if (ok) {
+            pendingDiff = [];
+            importInput.value = "";
+            importPreview.hidden = true;
+            importPreview.textContent = "";
+        }
+        announce(t(lang, ok ? "saved" : "partial"));
+        renderBackup();
+    }
+
+    listen(scope, importInput, "change", () => {
+        importReader?.abort();
+        pendingDiff = [];
+        importPreview.textContent = "";
+        importPreview.hidden = true;
+        importResult.el.hidden = true;
+        const file = importInput.files?.[0];
+        if (!file) { importSummary.hidden = true; renderBackup(); return; }
+        const reader = new FileReader();
+        importReader = reader;
+        reader.onloadend = () => {
+            if (disposed || importReader !== reader) return;
+            importReader = undefined;
+            const text = typeof reader.result === "string" ? reader.result : "";
+            const plan = planConfigImport(text, store.get("config"), store.get("caps"));
+            importSummary.hidden = false;
+            if (plan.kind === "error") {
+                importSummary.textContent = t(lang, "cfgImportBad");
+                importSummary.dataset.tone = "danger";
+            } else {
+                pendingDiff = plan.changes;
+                importSummary.dataset.tone = "neutral";
+                importSummary.textContent = plan.changes.length === 0
+                    ? t(lang, "cfgImportNone") + " (" + plan.unchanged + " / " + plan.skipped + ")"
+                    : plan.changes.length + " / " + plan.unchanged + " / " + plan.skipped + " (" + t(lang, "cfgImportSummary") + ")";
+                if (plan.changes.length > 0) {
+                    importPreview.appendChild(table({
+                        label: t(lang, "cfgBackup"),
+                        columns: [t(lang, "cfgKey"), t(lang, "cfgCur"), t(lang, "cfgNew")],
+                        rows: plan.changes.map((c) => [mono(c.key), mono(c.from || "--"), mono(c.to)]),
+                        empty: t(lang, "noData"),
+                    }).el);
+                    importPreview.hidden = false;
+                }
+            }
+            renderBackup();
+        };
+        reader.readAsText(file);
+    });
+
+    const backupBody = h("div", { attrs: { class: "page-stack" } }, [
+        h("p", { text: t(lang, "cfgBackupNote"), attrs: { class: "muted" } }),
+        h("div", { attrs: { class: "pb-a" } }, [exportBtn.el]),
+        h("label", { attrs: { class: "field" } }, [t(lang, "cfgImport"), importInput]),
+        importSummary,
+        importPreview,
+        h("div", { attrs: { class: "pb-a" } }, [applyBtn.el, cancelImportBtn.el]),
+        importResult.el,
+    ]);
     const panels = [
-        card({ title: t(lang, "device"), icon: "cpu", body: data.el, memory: { store, id: "system-device" } }),
+        card({ title: t(lang, "device"), icon: "cpu", actions: copyBtn.el, body: data.el, memory: { store, id: "system-device" } }),
         card({ title: t(lang, "preferences"), icon: "sliders-horizontal", body: h("div", { attrs: { class: "preferences" } },
             [theme.el, language.el, reset.el, layoutResult]), memory: { store, id: "system-preferences" } }),
+        card({ title: t(lang, "cfgBackup"), icon: "download", body: backupBody, memory: { store, id: "system-backup" } }),
         card({ title: t(lang, "maintenance"), icon: "shield-check", body: h("div", { attrs: { class: "page-stack" } }, [
             h("div", { attrs: { class: "pb-a" } }, [
                 h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
@@ -107,25 +234,29 @@ export function system(ctx: PageContext) {
             result.el,
         ]), memory: { store, id: "system-maintenance" } }),
     ];
-    for (const component of [...panels, theme, language, reset, confirmation, action]) {
+    for (const component of [...panels, theme, language, reset, confirmation, action, exportBtn, applyBtn, cancelImportBtn]) {
         if (component.destroy) scope.add(component.destroy);
     }
-    scope.add(() => { disposed = true; });
+    scope.add(() => { importReader?.abort(); disposed = true; });
 
     /** Updates device fields and cancels a dialog when its session is unavailable. */
     function render(): void {
         const hello = store.get("hello");
         const serial = store.get("conn").state === "online" ? store.get("config")["factory.sn"] : undefined;
         data.update([hello?.board, hello?.fw, typeof serial === "string" ? serial : undefined, hello?.bt_name, hello?.console]);
+        copyVal = typeof serial === "string" && serial ? serial : hello?.bt_name ?? "";
+        copyBtn.update({ disabled: !copyVal });
+        renderBackup();
         if (!deviceReady(ctx) || hello !== session) confirmation.close();
     }
     scope.add(store.subscribe("ui", (ui) => theme.update({ value: ui.theme })));
-    for (const slice of ["hello", "config", "conn", "op"] as const) scope.add(store.subscribe(slice, render));
+    for (const slice of ["hello", "config", "conn", "op", "caps"] as const) scope.add(store.subscribe(slice, render));
     render();
     return {
         el: h("div", { attrs: { class: "page-stack" } }, [
             h("div", { attrs: { class: "pb-two" } }, [panels[0]!.el, panels[1]!.el]),
             panels[2]!.el,
+            panels[3]!.el,
             confirmation.el,
         ]),
         controls,

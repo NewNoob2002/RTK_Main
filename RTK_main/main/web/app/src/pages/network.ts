@@ -1,14 +1,32 @@
 // Network 页面：Wi-Fi 热点只读信息与按 caps 显示的 4G 状态、MQTT 状态及带保存条表单（FM-47–51、FM-53–57）。
 import type { Language } from "../core/store";
 import { t } from "../i18n";
-import { capOptions, formatCsq } from "../services/config-service";
+import type { MessageKey } from "../i18n/en";
+import { capOptions, configBool, configString, formatCsq } from "../services/config-service";
 import { badge, type BadgeState } from "../ui/components/display";
 import { h } from "../ui/dom";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
-import { addCard, buildDraftForm, capOn, createPageHost, headerBadge, muted, readoutList, setTexts, stateBadge, watch } from "./p4b-shared";
+import {
+    addCard, buildDraftForm, buildProfileBar, capOn, copyButton, createPageHost, headerBadge, muted, readoutList,
+    setTexts, stateBadge, watch,
+} from "./p4b-shared";
 
 const AUTH = ["NONE", "PAP", "CHAP", "PAP/CHAP"] as const;
+const MQTT_ERR: Readonly<Record<string, MessageKey>> = {
+    "-1": "mqttE_1", "-100": "mqttE_100", "-101": "mqttE_101", "-102": "mqttE_102",
+    "-103": "mqttE_103", "-104": "mqttE_104", "-105": "mqttE_105", "-106": "mqttE_106",
+    "1": "mqttE1", "2": "mqttE2", "3": "mqttE3", "4": "mqttE4", "5": "mqttE5",
+    "6": "mqttE6", "7": "mqttE7", "8": "mqttE8", "128": "mqttE128",
+};
+
+/** Formats firmware status.mqtt.err with a localized human-readable explanation. */
+export function formatMqttErr(lang: Language, err: number | undefined): string | undefined {
+    if (err === undefined) return undefined;
+    if (err === 0) return "0 · " + t(lang, "mqttW0");
+    const key = Object.prototype.hasOwnProperty.call(MQTT_ERR, String(err)) ? MQTT_ERR[String(err)] : undefined;
+    return key ? err + " · " + t(lang, key) : String(err);
+}
 
 /** Maps an MQTT link state string to a semantic badge with distinct tone, shape and text. */
 function mqttBadgeState(lang: Language, value: string | undefined): BadgeState {
@@ -44,10 +62,13 @@ export function networkPage(ctx: PageContext): ShellPage {
     const phaseBadge = headerBadge();
     const pendBadge = badge({ text: t(lang, "enablePending"), tone: "warn", shape: "ring" });
     pendBadge.el.hidden = true;
+    let cellIp = "";
+    const copyIpBtn = copyButton(ctx, () => cellIp);
+    copyIpBtn.el.hidden = true;
     const cellInfo = readoutList([t(lang, "netPh"), "SIM", "CSQ", "IP"]);
     cellInfo.values[3]!.classList.add("pb-m");
     const cellStatCard = addCard(ctx, topGrid, "n-st", t(lang, "cellular"), "signal", cellInfo.el,
-        { status: phaseBadge.el, actions: pendBadge.el });
+        { status: phaseBadge.el, actions: h("div", { attrs: { class: "pb-a" } }, [pendBadge.el, copyIpBtn.el]) });
     host.controls.appendChild(topGrid);
 
     const cellForm = buildDraftForm(ctx, host, [
@@ -76,9 +97,12 @@ export function networkPage(ctx: PageContext): ShellPage {
         ["mqtt.pass", t(lang, "netPwd"), "password"],
         ["mqtt.interval", t(lang, "mqttEvery"), "number"],
     ], { enableLastKey: "mqtt.enable" });
+    const mqttPortHint = h("p", { attrs: { class: "muted", "data-tone": "warn", hidden: true } });
+    const mqttCertLink = h("a", { text: t(lang, "caNav") + " →", attrs: { class: "button button-ghost", href: "#/system/certs" } });
+    const mqttProfiles = buildProfileBar(ctx, host, "mqtt");
     const mqttCard = addCard(ctx, host.controls, "n-mq", "MQTT", "signal",
-        h("div", {}, [h("div", { attrs: { class: "pb-s pb-form-pad" } }, [mqttInfo.el, muted(t(lang, "mqttPlain"))]), mqtt.el]),
-        { status: mqttBadge.el, flush: true });
+        h("div", {}, [h("div", { attrs: { class: "pb-s pb-form-pad" } }, [mqttInfo.el, muted(t(lang, "mqttPlain")), mqttPortHint]), mqttProfiles, mqtt.el]),
+        { status: mqttBadge.el, actions: mqttCertLink, flush: true });
 
     /** Updates read-only SoftAP info, cellular visibility and 4G/MQTT live status. */
     function sync(): void {
@@ -94,19 +118,31 @@ export function networkPage(ctx: PageContext): ShellPage {
         const c = st.cellular;
         phaseBadge.update(stateBadge(lang, c?.phase, "ready"));
         pendBadge.el.hidden = c?.enable_pending !== true;
+        cellIp = c?.ip && c.ip !== "--" ? c.ip : "";
+        copyIpBtn.el.hidden = !cellIp;
+        copyIpBtn.update({ disabled: !cellIp });
         setTexts(cellInfo.values, [c?.phase, c?.sim, formatCsq(c?.csq), c?.ip]);
         if (!hasMqtt) return;
         const m = st.mqtt;
         mqttBadge.update(mqttBadgeState(lang, m?.state));
         setTexts(mqttInfo.values.slice(0, 3), [
-            m?.err,
+            formatMqttErr(lang, m?.err),
             m?.pub_ok !== undefined || m?.pub_fail !== undefined ? (m?.pub_ok ?? 0) + " / " + (m?.pub_fail ?? 0) : undefined,
             m?.rx,
         ]);
         mqttWarnBadge.update(mqttWarnState(lang, m?.warn));
+        const cfg = store.get("config");
+        const drafts = store.get("drafts");
+        const td = drafts["mqtt.tls"];
+        const pd = drafts["mqtt.port"];
+        const tlsOn = td && !td.invalidated ? td.value === "1" : configBool(cfg["mqtt.tls"]) === true;
+        const port = pd && !pd.invalidated ? pd.value : configString(cfg["mqtt.port"]) ?? "";
+        const warnKey = tlsOn && port === "1883" ? "mqttPortTls" : !tlsOn && port === "8883" ? "mqttPortPlain" : "";
+        mqttPortHint.hidden = !warnKey;
+        if (warnKey) mqttPortHint.textContent = t(lang, warnKey);
     }
 
-    watch(ctx, ["hello", "caps", "status", "conn"], sync);
+    watch(ctx, ["hello", "caps", "status", "conn", "config", "drafts"], sync);
     sync();
     return host.finish();
 }

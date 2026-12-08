@@ -1,4 +1,4 @@
-.fx-svg{width:100%;max-width:420px;height:auto;background:var(--c-surface);border:1px solid var(--c-border);border-radius:8px}
+.fx-svg{width:100%;max-width:420px;height:auto;background:var(--c-surface-footer);border:1px solid var(--c-border);border-radius:8px}
 .fx-poly{fill:var(--c-primary);fill-opacity:.15;stroke:var(--c-primary);stroke-width:2;stroke-linejoin:round}
 .fx-line{fill:none;stroke:var(--c-primary);stroke-width:2;stroke-linejoin:round}
 .fx-v{fill:var(--c-primary)}
