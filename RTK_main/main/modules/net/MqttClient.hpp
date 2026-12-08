@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 
@@ -183,6 +184,9 @@ private:
     /** @brief 记录断线并清除模块会话状态。 @param now: 单调毫秒。 @note 仅 kNet。 */
     void clearSession(uint32_t now) noexcept;
 
+    /** @brief 发布 S0 事件，按会话模式包装。 @param at: 共享引擎。 @param now: 单调毫秒。 @param data: TX 中的事件。 @note 仅 kNet。 */
+    void publishEvent(cellular::AtEngine &at, uint32_t now, std::string_view data) noexcept;
+
     /** @brief 消费有效 QMTRECV 响应。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void receive(uint32_t now, const Inputs &in) noexcept;
 
@@ -236,6 +240,7 @@ private:
     bool caResetRequired_{};
     bool caEventPending_{};
     bool sessionTls_{};
+    bool sessionTb_{};
     web::JsonWriter writer_{};
     Warning warning_{};
     Status status_{};
@@ -251,6 +256,10 @@ private:
     uint32_t changedVersion_{};
     uint32_t closeAt_ = 0U;
     cellular::AtResponse response_{};
+    // 仅在读取下一条请求时覆盖；在途请求独占 RX，直至应答发出。
+    static constexpr size_t kRpcRidTextBytes = std::numeric_limits<uint32_t>::digits10 + 2U;
+    std::array<char, kRpcRidTextBytes> rpcRidText_{};
+    uint32_t rpcRid_{};
     uint32_t rxExpected_{};
     uint32_t rxCount_{};
     uint32_t rxSize_{};

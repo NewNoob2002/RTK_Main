@@ -5271,7 +5271,7 @@ void phoneMqttConfig()
     CHECK(!context.data.mqttConfig.read().enable);
     power::s_power_requests.releaseAction();
 
-    seededMqtt[132U] = 0x04U; // 其余字段有效，未知标志位使整组记录失效。
+    seededMqtt[132U] = 0x08U; // 其余字段有效，未知标志位使整组记录失效。
     CHECK(store::writeBlob(kMqttKey, seededMqtt) == ESP_OK);
     context.data.mqttConfig.write({});
     ModuleTestAccess::resetStorageForReboot();
@@ -5735,11 +5735,13 @@ void mqttPersistence()
     CHECK(fw::isOk(context.storage.init()));
     bindSettings(context);
     const auto defaults = context.data.mqttConfig.read();
-    CHECK(!defaults.enable && defaults.tls && defaults.port == 8883U && defaults.interval == 5U);
+    CHECK(!defaults.enable && defaults.tls && !defaults.tb && defaults.port == 8883U &&
+          defaults.interval == 5U);
 
     MqttPatch patch{};
     patch.token = 9U;
-    patch.mask = 63U; // 事务同时覆盖全部六个 MQTT 设置。
+    patch.mask = 63U | kMqttTbPatch;
+    patch.value.tb = true;
     patch.value.enable = true;
     patch.value.tls = false;
     patch.value.port = 1883U;
@@ -5764,9 +5766,11 @@ void mqttPersistence()
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
     const auto cfg = context.data.mqttConfig.read();
-    CHECK(cfg.enable && !cfg.tls && cfg.port == patch.value.port && cfg.interval == 3600U);
+    CHECK(cfg.enable && !cfg.tls && cfg.tb && cfg.port == patch.value.port &&
+          cfg.interval == 3600U);
     CHECK(cfg.host == patch.value.host && cfg.pass == patch.value.pass);
     settings::Value masked{};
+    CHECK(context.settings.get("mqtt.tb", masked) && masked.boolVal);
     CHECK(context.settings.get("mqtt.pass", masked) && masked.secretSet &&
           masked.fullTextView().empty());
 

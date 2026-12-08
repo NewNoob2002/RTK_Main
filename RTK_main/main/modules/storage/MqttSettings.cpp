@@ -28,7 +28,8 @@ static_assert(sizeof(MqttRecord) == kMqttRecordBytes);
 // mqtt_v1 的 TLS 字节原值为 0/1，沿用 bit0，bit1 保存 CA 选择。
 constexpr uint8_t kTlsFlag = 1U;
 constexpr uint8_t kCaCustomFlag = 1U << 1U;
-constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag;
+constexpr uint8_t kTbFlag = 1U << 2U;
+constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag | kTbFlag;
 
 constexpr fw::StoreKey kRecordKey{.ns = "rtk",
                                   .key = "mqtt_v1",
@@ -39,9 +40,9 @@ constexpr fw::StoreKey kRecordKey{.ns = "rtk",
 /** @brief 保存一次完整记录。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
 esp_err_t save(const mqtt::Config &cfg) noexcept
 {
-    // 两个标志位都在一个字节内。
-    const auto flags =
-        static_cast<uint8_t>((cfg.tls ? kTlsFlag : 0U) | (cfg.caCustom ? kCaCustomFlag : 0U));
+    // 三个标志位均在一个字节内。
+    const auto flags = static_cast<uint8_t>(
+        (cfg.tls ? kTlsFlag : 0U) | (cfg.caCustom ? kCaCustomFlag : 0U) | (cfg.tb ? kTbFlag : 0U));
     const MqttRecord record{
         cfg.host,
         cfg.pass,
@@ -103,6 +104,7 @@ void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
     cfg.tls = (r.flags & kTlsFlag) != 0U;
     cfg.enable = r.enable != 0U;
     cfg.caCustom = (r.flags & kCaCustomFlag) != 0U;
+    cfg.tb = (r.flags & kTbFlag) != 0U;
     // 任一身份损坏时，两项均保留默认的 SN 回落。
     if (validIdentityField(settings::kMqttClientId, r.clientId) &&
         validIdentityField(settings::kMqttUser, r.user)) {
@@ -165,6 +167,9 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     }
     if ((patch.mask & kMqttCaCustomPatch) != 0U) {
         cfg.caCustom = v.caCustom;
+    }
+    if ((patch.mask & kMqttTbPatch) != 0U) {
+        cfg.tb = v.tb;
     }
     const auto sn = data.settingsSn.read();
     if ((patch.mask & kMqttClientIdPatch) != 0U) {

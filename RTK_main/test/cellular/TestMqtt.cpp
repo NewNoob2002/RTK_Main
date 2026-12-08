@@ -136,6 +136,11 @@ struct Modem {
         exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
         exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
         exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
+        if (cfg.tb) {
+            exchange("AT+QMTCFG=\"will\",2,0\r");
+            expect("AT+QMTOPEN=2,\"x\",8883\r");
+            return;
+        }
         const auto will = "AT+QMTCFG=\"willex\",2,1,1,1,\"p2/" + std::string{sn} + "/online\",16\r";
         expect(will.c_str());
         feed("\r\n> ");
@@ -801,6 +806,110 @@ void testTranscript()
     m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
     TEST_ASSERT_FALSE(m.mqtt.needsClose());
     TEST_ASSERT_TRUE(m.now - shutdownAt < app::mqtt::kDisconnectBudgetMs);
+}
+
+/** @brief 核对 TB 的订阅、保活、共享属性、RPC 信封与应答路由。 */
+void testThingsBoard()
+{
+    Modem m;
+    m.cfg.tb = true;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    m.exchange("AT+QMTSUB=2,1,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
+               "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    constexpr char kBoot[] =
+        R"({"evt":{"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0}})";
+    const auto bootCmd = "AT+QMTPUBEX=2,2,1,0,\"v1/devices/me/telemetry\"," +
+                         std::to_string(sizeof(kBoot) - 1U) + "\r";
+    m.expect(bootCmd.c_str());
+    m.feed(">");
+    m.expect(kBoot);
+    m.feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
+    m.tick();
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,0,0,0,\"v1/devices/me/telemetry\","));
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+
+    constexpr std::string_view kAttrs = R"({"warning":"2","warning_precision":"4.0","other":3})";
+    m.rx("v1/devices/me/attributes", kAttrs, kAttrs.size());
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 4.0F);
+    constexpr std::string_view kUnrelated = R"({"color":"blue"})";
+    m.rx("v1/devices/me/attributes", kUnrelated, kUnrelated.size());
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    TEST_ASSERT_EQUAL_UINT32(0U, m.mqtt.status(m.now).rxDropped);
+
+    constexpr std::string_view kFull =
+        R"({"method":"dev.status","params":{"v":1,"id":4242,"op":"dev.status","args":{}}})";
+    for (const auto topic : {"v1/devices/me/rpc/request/", "v1/devices/me/rpc/request/-1",
+                             "v1/devices/me/rpc/request/4294967296",
+                             "v1/devices/me/rpc/request/7/extra", "p2/P2-001/req"}) {
+        m.rx(topic, kFull, kFull.size());
+    }
+    TEST_ASSERT_EQUAL_UINT32(5U, m.mqtt.status(m.now).rxDropped);
+
+    constexpr char kStatus[] =
+        R"({"v":1,"id":4242,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})";
+    unsigned mid = 3U;
+    const auto reply = [&](std::string_view rid, const char *payload) {
+        const auto prefix = "AT+QMTPUBEX=2," + std::to_string(mid) +
+                            ",1,0,\"v1/devices/me/rpc/response/" + std::string{rid} + "\",";
+        m.expect((prefix + std::to_string(std::string_view{payload}.size()) + "\r").c_str());
+        m.feed(">");
+        m.expect(payload);
+        m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(mid++) + ",0\r\n");
+        m.tick();
+    };
+    m.rx("v1/devices/me/rpc/request/0", kFull, kFull.size());
+    reply("0", kStatus);
+    constexpr std::string_view kMismatch =
+        R"({"method":"dev.caps","params":{"v":1,"id":4242,"op":"dev.status","args":{}}})";
+    m.rx("v1/devices/me/rpc/request/1", kMismatch, kMismatch.size());
+    reply("1", R"({"v":1,"id":4242,"code":1,"msg":"BAD_REQUEST","data":{}})");
+    constexpr std::string_view kEscaped =
+        R"({"method":"de\u0076.status","params":{"v":1,"id":4242,"op":"dev.st\u0061tus","args":{}}})";
+    m.rx("v1/devices/me/rpc/request/002", kEscaped, kEscaped.size());
+    reply("002", kStatus);
+    constexpr std::string_view kNoParams = R"({"method":"dev.status"})";
+    m.rx("v1/devices/me/rpc/request/0", kNoParams, kNoParams.size());
+    reply(
+        "0",
+        R"({"v":1,"id":0,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})");
+
+    // 非信封 params 成为 S0 args，校验错误仍由现有 S0 路径产生。
+    constexpr std::string_view kShort = R"({"method":"fence.get","params":{"slot":255}})";
+    m.rx("v1/devices/me/rpc/request/4294967295", kShort, kShort.size());
+    reply("4294967295", R"({"v":1,"id":4294967295,"code":3,"msg":"OUT_OF_RANGE","data":{}})");
+
+    app::mqtt::Exchange *pending = nullptr;
+    m.mqtt.bindFence({.ctx = &pending, .post = [](void *ctx, app::mqtt::Exchange &req) noexcept {
+                          // 端口上下文是此测试借出的交换区指针槽。
+                          *static_cast<app::mqtt::Exchange **>(ctx) = &req;
+                          return true;
+                      }});
+    constexpr std::string_view kDelayed =
+        R"({"method":"dev.status","params":{"v":1,"id":81,"op":"dev.status","args":{},"ts":15}})";
+    m.rx("v1/devices/me/rpc/request/5", kDelayed, kDelayed.size());
+    TEST_ASSERT_NOT_NULL(pending);
+    TEST_ASSERT_EQUAL_UINT32(81U, pending->id);
+    m.feed("+QMTRECV: 2,1\r\n");
+    m.tick();
+    m.expect("AT+QMTRECV=2,0\r");
+    pending->done.store(true, std::memory_order_release);
+    m.tick();
+    reply(
+        "5",
+        R"({"v":1,"id":81,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})");
+
+    m.cfg.tb = false;
+    m.tick();
+    m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
+    m.plainSetup();
 }
 
 /** @brief 连续配置写入不会压住旧连接的关闭，也不会在关闭确认前重配。 */
@@ -1543,6 +1652,7 @@ int main()
     RUN_TEST(testStepNames);
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
+    RUN_TEST(testThingsBoard);
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);
     RUN_TEST(testConnectIdentityDuringBackoff);
