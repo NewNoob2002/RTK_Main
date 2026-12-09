@@ -10,6 +10,16 @@
 
 namespace app::detail {
 
+/**
+ * @brief 分派 Flash coredump 诊断命令，缺省打印摘要
+ * @param argc: 参数个数，含 coredump 动词
+ * @param argv: 参数数组
+ * @retval 0 执行成功
+ * @retval 非零 参数或执行错误，已输出 ERR
+ * @note 仅 DEV 的 console REPL 任务调用，可阻塞，非 ISR。
+ */
+int cmdCoreDump(void * /*ctx*/, int argc, char **argv) noexcept;
+
 /** 1 KiB 的字节数。 */
 inline constexpr uint64_t kBytesPerKib = 1024ULL;
 /** 十分之一单位换算（打印时避免小数点）。 */
