@@ -41,6 +41,20 @@ struct ModuleTestAccess {
         net.initialized_ = true;
     }
 
+    /**
+     * @brief 把 kNet 的 AT 引擎改接到测试 modem，URC 钩子与前缀表保持生产实现。
+     * @param net: 已 init 的 kNet 模块。 @param write: 测试 modem 写出钩子。
+     */
+    static void bindNetModem(NetModule &net, cellular::AtWriteFn write) noexcept
+    {
+        cellular::AtPort port;
+        port.ctx = &net;
+        port.write = write;
+        port.onUrc = &NetModule::urcHook;
+        port.urcPrefixes = NetModule::urcPrefixes();
+        net.rt_->engine.bind(port);
+    }
+
     static constexpr size_t kRxBudgetBytes = BtLinkModule::kRxBudgetBytes;
     /** @brief 尝试登记手机 JSON 服务器配置直写。 @param nowMs: 单调时钟。 @retval true 已登记。 */
     static bool writePhoneJsonServer(uint32_t nowMs) noexcept

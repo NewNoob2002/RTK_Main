@@ -168,6 +168,8 @@ struct DataCenter {
     fw::Slot<MqttPatch> mqttPatch{};
     fw::Slot<mqtt::Status> mqttStatus{};
     fw::Slot<mqtt::Warning> mqttWarning{};
+    fw::Slot<http::Status> httpStatus{};       // HTTPS 探测状态（kNet 单写）
+    fw::Slot<HttpProbeRequest> httpRequest{};  // 探测请求（控制台写，kNet 读）
     fw::Slot<NetConfigView> netConfig{};       // net.* 设置只读视图（kStorage 单写，密码不入视图）
     fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。

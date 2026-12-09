@@ -424,7 +424,112 @@ int cmdMqtt(void *ctx, int argc, char **argv) noexcept
     return cli::dispatch(verbs, ctx, argc, argv, "status");
 }
 
-constexpr std::array<cli::Cmd, 3U> kNetCmds{{
+/** @brief 打印 HTTPS 证书探测状态（所有档位）；不输出 URL、查询串或凭据。 @param argc: 参数数量。 @retval 0 已输出。 @note 仅控制台。 */
+int cmdHttpStatus(void *, int argc, char **) noexcept
+{
+    if (argc != 1) {
+        return cli::fail("usage: http status");
+    }
+    const auto &self = appContext();
+    if (!self.net.present()) {
+        cli::printKv("state", "4G 未启用（板型不含 4G，或启动/无线模式排除 4G）");
+        return 0;
+    }
+    const auto status = self.data.httpStatus.read();
+    constexpr std::array<const char *, 4U> kStates{"idle", "running", "ok", "failed"};
+    const auto state = static_cast<size_t>(status.state);
+    cli::printKv("state", "%s", state < kStates.size() ? kStates[state] : "?");
+    cli::printKv("step", "%s", http::Probe::stepName(status.step));
+    cli::printKv("err", "%s(%" PRId32 ")", http::Probe::errorName(status.error), status.error);
+    cli::printKv("http_code", "%" PRIu32, status.httpCode);
+    cli::printKv("content_len", "%" PRIu32, status.contentLen);
+    cli::printKv("elapsed_ms", "%" PRIu32, status.elapsedMs);
+    cli::printKv("ca_state", "%s", ca::nameOf(status.caState));
+    cli::printKv("ca_sha256", "%s",
+                 status.caHashPrefix[0] != '\0' ? status.caHashPrefix.data() : "--");
+    if (status.bodyPreview[0] != '\0') {
+        cli::printKv("body", "%s", status.bodyPreview.data());
+    }
+    return 0;
+}
+
+/**
+ * @brief http probe <https://url> [--read]：DEV 发起一次 HTTPS 证书探测
+ * @param argc: 参数个数（含动词）
+ * @param argv: 参数数组（<url> [--read]）
+ * @retval 0 探测已启动（结果见 http status）
+ * @retval 非零 参数错误，或被 kNet 立即拒绝（已输出 ERR http <reason>）
+ * @note 仅 console REPL 任务，非 ISR；不回显 URL，避免泄露查询串中的凭据。
+ */
+int cmdHttpProbe(void * /*ctx*/, int argc, char **argv) noexcept
+{
+    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+        return cli::fail("http probe: DEV console only");
+    } else {
+        if (argc < 2 || argc > 3 || argv == nullptr) {
+            return cli::fail("usage: http probe <https://url> [--read]");
+        }
+        const std::span<char *> args(argv, static_cast<size_t>(argc));
+        const std::string_view url{args[1]};
+        const bool readBody = argc == 3;
+        if (readBody && std::string_view{args[2]} != "--read") {
+            return cli::fail("usage: http probe <https://url> [--read]");
+        }
+        auto &context = appContext();
+        auto *executor = context.netExecutor;
+        if (executor == nullptr || !context.net.present()) {
+            return cli::fail("http probe: net module not running");
+        }
+        if (url.size() > http::kMaxUrlBytes) {
+            return cli::fail("http probe: bad_url");
+        }
+        static uint32_t s_token = 0U; // 仅 console REPL 任务访问；0 保留为“无请求”
+        ++s_token;
+        if (s_token == 0U) {
+            s_token = 1U;
+        }
+        HttpProbeRequest request{};
+        std::memcpy(request.url.data(), url.data(), url.size());
+        request.token = s_token;
+        request.readBody = readBody;
+        context.data.httpRequest.write(request);
+        fw::Command command{};
+        command.target = id(ModuleKind::kNet);
+        command.verb = verb(NetVerb::kHttpProbe);
+        command.argLen = sizeof(uint32_t);
+        for (size_t i = 0U; i < sizeof(uint32_t); ++i) {
+            command.args[i] = static_cast<uint8_t>(s_token >> (8U * i)); // 小端，逐字节截取
+        }
+        fw::CommandResult result{};
+        if (!submitRawTo(*executor, ModuleKind::kNet, "net not running", command, result)) {
+            return cli::kCmdFail;
+        }
+        if (result.status != fw::Result::kOk) {
+            // detail 带 Probe 的拒绝原因（bad_url/no_ca/not_ready/busy 等）。
+            if (result.detail != 0) {
+                return cli::fail("http %s", http::Probe::errorName(result.detail));
+            }
+            return cli::fail("http probe failed: status=%d", static_cast<int>(result.status));
+        }
+        return 0;
+    }
+}
+
+/** @brief 分派 HTTPS 探测控制台动词。 @param ctx: 控制台。 @param argc: 参数数量。 @param argv: 参数。 @retval 命令状态。 @note 仅控制台。 */
+int cmdHttp(void *ctx, int argc, char **argv) noexcept
+{
+    static constexpr std::array<cli::Verb, 3U> kVerbs{{
+        {"status", nullptr, "显示 HTTPS 证书探测状态", &cmdHttpStatus},
+        {"probe", "<https://url> [--read]", "DEV: 用 ca/http 证书探测一次 HTTPS 请求",
+         &cmdHttpProbe},
+        {"abort", nullptr, "DEV: 中止进行中的 HTTPS 探测",
+         &cmdConnectionControl<NetVerb::kHttpAbort>},
+    }};
+    const auto verbs = std::span{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 3U : 1U);
+    return cli::dispatch(verbs, ctx, argc, argv, "status");
+}
+
+constexpr std::array<cli::Cmd, 4U> kNetCmds{{
     {"net",
      kConsoleProfile == ConsoleProfile::kDev
          ? "net [status|power <on|off>|reset|at <AT cmd>]: 4G link status and DEV tools"
@@ -438,6 +543,10 @@ constexpr std::array<cli::Cmd, 3U> kNetCmds{{
     {"mqtt", "显示 MQTT 链路和旧版 warning（mqtt.tls=false 仅用于 1883 明文联调）",
      kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect]" : "[status]", &cmdMqtt,
      nullptr},
+    {"http", "显示 HTTPS 证书探测状态（DEV 可发起探测）",
+     kConsoleProfile == ConsoleProfile::kDev ? "[status|probe <https://url> [--read]|abort]"
+                                             : "[status]",
+     &cmdHttp, nullptr},
 }};
 
 } // namespace

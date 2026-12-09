@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 #include "cellular/AtParse.hpp"
 
@@ -155,6 +157,21 @@ bool validUrl(std::string_view url) noexcept
         url, [](char c) { return c >= '!' && c <= '~' && c != '"' && c != '\\' && c != ';'; });
 }
 
+using HexText = std::array<char, kHashPrefixChars + 1U>;
+using HashBytes = std::array<uint8_t, kHashPrefixChars / 2U>;
+
+/** @brief 展开摘要前缀为十六进制文本。 @param hash: 摘要前 8 字节。 @retval 16 位小写十六进制加结尾 NUL。 @note 纯函数。 */
+HexText hexPrefix(const HashBytes &hash) noexcept
+{
+    constexpr std::string_view kDigits = "0123456789abcdef";
+    HexText out{};
+    for (size_t i = 0U; i < hash.size(); ++i) {
+        out[i * 2U] = kDigits[hash[i] >> 4U];
+        out[i * 2U + 1U] = kDigits[hash[i] & 0x0FU];
+    }
+    return out;
+}
+
 /** @brief 格式化 UFS 证书路径。 @param out: 输出缓冲。 @param hex: 摘要前缀十六进制。 @note 纯函数。 */
 void formatPath(std::span<char> out, const char *hex) noexcept
 {
@@ -163,22 +180,37 @@ void formatPath(std::span<char> out, const char *hex) noexcept
 
 } // namespace
 
-void Probe::bindCa(const CaSource &source) noexcept
+bool Probe::bindScratch(std::span<uint8_t> mem) noexcept
 {
-    Bound bound{.acquire = source.acquire,
+    if (active() || mem.size() < kScratchBytes ||
+        (std::bit_cast<std::uintptr_t>(mem.data()) % alignof(Work)) != 0U) {
+        return false;
+    }
+    // Work 可平凡析构，原位构造后由 held_ 约束其生命周期。
+    work_ = ::new (static_cast<void *>(mem.data())) Work{};
+    held_ = false;
+    return true;
+}
+
+void Probe::releaseScratch() noexcept
+{
+    if (!active()) {
+        held_ = false;
+    }
+}
+
+bool Probe::bindCa(const CaSource &source) noexcept
+{
+    if (active()) {
+        return false;
+    }
+    ca_ = Bound{.acquire = source.acquire,
                 .release = source.release,
                 .revision = source.revision,
                 .size = source.size,
                 .state = source.state};
-    const auto hex = ca::hexOf(source.hash);
-    std::copy_n(hex.begin(), kHashPrefixChars, bound.hex.begin());
-    if (active()) {
-        pending_ = bound;
-        hasPending_ = true;
-        return;
-    }
-    ca_ = bound;
-    hasPending_ = false;
+    std::copy_n(source.hash.begin(), ca_.hash.size(), ca_.hash.begin());
+    return true;
 }
 
 int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool readBody) noexcept
@@ -186,40 +218,26 @@ int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool read
     if (active()) {
         return kBusy;
     }
-    if (hasPending_) {
-        ca_ = pending_;
-        hasPending_ = false;
-    }
-    startMs_ = nowMs;
     elapsedMs_ = 0U;
-    timerMs_ = nowMs;
-    busySinceMs_ = 0U;
     httpCode_ = 0U;
     contentLen_ = 0U;
     error_ = kOk;
-    atCode_ = 0;
-    urcErr_ = 0;
-    listSize_ = -1;
-    checksum_ = 0U;
-    previewLen_ = 0U;
-    preview_ = {};
     step_ = Step::kIdle;
     failStep_ = Step::kIdle;
-    atResult_ = cellular::AtResult::kOk;
-    readBody_ = readBody;
-    atBusy_ = false;
-    atDone_ = false;
-    borrowed_ = false;
-    failing_ = false;
-    reachedHttp_ = false;
-    waiting_ = false;
-    urcSeen_ = false;
-    busyWaiting_ = false;
-    uploadOk_ = false;
-    readStarted_ = false;
+    held_ = false;
+    if (work_ != nullptr) {
+        *work_ = Work{};
+        work_->startMs = nowMs;
+        work_->timerMs = nowMs;
+        work_->listSize = -1;
+        work_->atResult = cellular::AtResult::kOk;
+        work_->readBody = readBody;
+    }
     int32_t code = kOk;
     if (!validUrl(url)) {
         code = kBadUrl;
+    } else if (work_ == nullptr) {
+        code = kNotReady;
     } else if (!ready) {
         code = kNotReady;
     } else if (ca_.state == ca::State::kNone || ca_.size == 0U) {
@@ -232,10 +250,11 @@ int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool read
         state_ = State::kFailed;
         return code;
     }
-    // validUrl 已保证长度 <= 192，可放入 uint8_t 与 url_。
-    urlLen_ = static_cast<uint8_t>(url.size());
-    std::copy(url.begin(), url.end(), url_.begin());
-    url_[url.size()] = '\0';
+    // validUrl 已保证长度 <= 192，可放入 uint8_t 与 buf。
+    work_->urlLen = static_cast<uint8_t>(url.size());
+    std::copy(url.begin(), url.end(), work_->buf.begin());
+    work_->buf[url.size()] = '\0';
+    held_ = true;
     state_ = State::kRunning;
     step_ = Step::kCaList;
     return kOk;
@@ -255,23 +274,24 @@ void Probe::poll(cellular::AtEngine &at, uint32_t nowMs, bool ready) noexcept
     if (!active()) {
         return;
     }
-    if (atDone_) {
+    if (work_->atDone) {
         handleDone(nowMs);
     }
-    if (!failing_) {
+    if (!work_->failing) {
         if (!ready) {
             fail(step_, kLinkLost);
-        } else if (!atBusy_) {
-            if (waiting_) {
+        } else if (!work_->atBusy) {
+            if (work_->waiting) {
                 pollWait(nowMs);
             }
             // URC 到达后同一拍直接推进到下一步（如 kGet -> kRead），避免多等一个 poll 周期。
-            if (active() && !failing_ && !waiting_ && reached(nowMs, timerMs_) && !at.busy()) {
+            if (active() && !work_->failing && !work_->waiting && reached(nowMs, work_->timerMs) &&
+                !at.busy()) {
                 issue(at, nowMs);
             }
         }
     }
-    if (failing_) {
+    if (work_->failing) {
         settle(at, nowMs, ready);
     }
 }
@@ -285,18 +305,18 @@ bool Probe::onUrc(std::string_view line, uint32_t nowMs) noexcept
         return false;
     }
     const bool expected = (isGet && step_ == Step::kGet) || (isRead && step_ == Step::kRead);
-    if (!active() || failing_ || urcSeen_ || !expected) {
+    if (!active() || work_->failing || work_->urcSeen || !expected) {
         return true;
     }
     auto args = cellular::argsOf(line);
     int32_t err = 0;
     if (!integer(args, err)) {
-        urcErr_ = kBadResponse;
-        urcSeen_ = true;
+        work_->urcErr = kBadResponse;
+        work_->urcSeen = true;
         return true;
     }
-    urcErr_ = err;
-    urcSeen_ = true;
+    work_->urcErr = err;
+    work_->urcSeen = true;
     int32_t code = 0;
     int32_t length = 0;
     if (isGet && err == 0 && integer(args, code) && code >= 0) {
@@ -316,10 +336,12 @@ Status Probe::status(uint32_t nowMs) const noexcept
     out.error = error_;
     out.httpCode = httpCode_;
     out.contentLen = contentLen_;
-    out.elapsedMs = state_ == State::kRunning ? nowMs - startMs_ : elapsedMs_;
+    out.elapsedMs = state_ == State::kRunning ? nowMs - work_->startMs : elapsedMs_;
     out.caState = ca_.state;
-    out.caHashPrefix = ca_.hex;
-    out.bodyPreview = preview_;
+    out.caHashPrefix = hexPrefix(ca_.hash);
+    if (held_ && work_->previewOn) {
+        std::copy_n(work_->buf.begin(), out.bodyPreview.size(), out.bodyPreview.begin());
+    }
     return out;
 }
 
@@ -360,10 +382,11 @@ void Probe::onLine(void *ctx, std::string_view line) noexcept
         }
         rest.remove_prefix(start);
         std::array<char, 40> path{};
-        formatPath(path, self.ca_.hex.data());
+        const auto hex = hexPrefix(self.ca_.hash);
+        formatPath(path, hex.data());
         int32_t size = 0;
         if (quoted(rest) == path.data() && integer(rest, size) && size >= 0) {
-            self.listSize_ = size;
+            self.work_->listSize = size;
         }
     } else if (self.step_ == Step::kCaUpload && line.starts_with(kUploadPrefix)) {
         auto rest = cellular::argsOf(line);
@@ -371,16 +394,21 @@ void Probe::onLine(void *ctx, std::string_view line) noexcept
         if (integer(rest, size) && size >= 0) {
             unsigned checksum = 0U;
             const auto trimmed = rest.find_first_not_of(' ');
-            const auto hex = trimmed == rest.npos ? std::string_view{} : rest.substr(trimmed);
+            // 不用 substr：其越界分支会引入 std::__throw_out_of_range_fmt（g7b 异常符号白名单禁止）。
+            auto hex = std::string_view{};
+            if (trimmed != rest.npos) {
+                hex = rest;
+                hex.remove_prefix(trimmed);
+            }
             const auto [end, ec] =
                 std::from_chars(hex.data(), hex.data() + hex.size(), checksum, 16);
-            self.uploadOk_ = ec == std::errc{} && end == hex.data() + hex.size() && !hex.empty() &&
-                             static_cast<uint32_t>(size) == self.ca_.size &&
-                             checksum == self.checksum_;
+            self.work_->uploadOk = ec == std::errc{} && end == hex.data() + hex.size() &&
+                                   !hex.empty() && static_cast<uint32_t>(size) == self.ca_.size &&
+                                   checksum == self.work_->checksum;
         }
     } else if (self.step_ == Step::kRead) {
-        if (!self.readStarted_) {
-            self.readStarted_ = line == "CONNECT";
+        if (!self.work_->readStarted) {
+            self.work_->readStarted = line == "CONNECT";
         } else {
             self.captureBody(line);
         }
@@ -390,10 +418,10 @@ void Probe::onLine(void *ctx, std::string_view line) noexcept
 void Probe::onDone(void *ctx, const cellular::AtResponse &rsp) noexcept
 {
     auto &self = *static_cast<Probe *>(ctx);
-    self.atBusy_ = false;
-    self.atDone_ = true;
-    self.atResult_ = rsp.result;
-    self.atCode_ = rsp.errorCode;
+    self.work_->atBusy = false;
+    self.work_->atDone = true;
+    self.work_->atResult = rsp.result;
+    self.work_->atCode = rsp.errorCode;
     // PEM 仅在 QFUPL 在途期间被借用，AT 一结束（无论成败）立即归还。
     self.releaseCa();
 }
@@ -402,50 +430,50 @@ void Probe::onDone(void *ctx, const cellular::AtResponse &rsp) noexcept
 void Probe::captureBody(std::string_view line) noexcept
 {
     // 预览按行以 '\n' 拼接，截断到 64 B，不可见字节替换为 '.' 保持日志安全。
-    if (previewLen_ >= kPreviewBytes) {
+    if (work_->previewLen >= kPreviewBytes) {
         return;
     }
-    if (previewLen_ > 0U) {
-        preview_[previewLen_++] = '\n';
+    if (work_->previewLen > 0U) {
+        work_->buf[work_->previewLen++] = '\n';
     }
     for (const char c : line) {
-        if (previewLen_ >= kPreviewBytes) {
+        if (work_->previewLen >= kPreviewBytes) {
             break;
         }
-        preview_[previewLen_++] = (c >= ' ' && c <= '~') ? c : '.';
+        work_->buf[work_->previewLen++] = (c >= ' ' && c <= '~') ? c : '.';
     }
-    preview_[previewLen_] = '\0';
+    work_->buf[work_->previewLen] = '\0';
 }
 
 /** @brief 处理已完成的 AT 命令并推进状态机。 @param nowMs: 当前毫秒。 @retval 无。 @note 仅在 poll() 中调用。 */
 void Probe::handleDone(uint32_t nowMs) noexcept
 {
-    atDone_ = false;
-    if (failing_) {
+    work_->atDone = false;
+    if (work_->failing) {
         return;
     }
     const bool tolerant = step_ == Step::kCaList || step_ == Step::kCaDelete;
-    if (atResult_ != cellular::AtResult::kOk && !tolerant) {
-        if (atResult_ == cellular::AtResult::kTimeout) {
+    if (work_->atResult != cellular::AtResult::kOk && !tolerant) {
+        if (work_->atResult == cellular::AtResult::kTimeout) {
             fail(step_, kAtTimeout);
-        } else if (atResult_ == cellular::AtResult::kCmeError && atCode_ > 0) {
-            fail(step_, atCode_);
+        } else if (work_->atResult == cellular::AtResult::kCmeError && work_->atCode > 0) {
+            fail(step_, work_->atCode);
         } else {
             fail(step_, kAtFailed);
         }
         return;
     }
-    if (tolerant &&
-        (atResult_ == cellular::AtResult::kTimeout || atResult_ == cellular::AtResult::kAborted)) {
-        fail(step_, atResult_ == cellular::AtResult::kTimeout ? kAtTimeout : kAtFailed);
+    if (tolerant && (work_->atResult == cellular::AtResult::kTimeout ||
+                     work_->atResult == cellular::AtResult::kAborted)) {
+        fail(step_, work_->atResult == cellular::AtResult::kTimeout ? kAtTimeout : kAtFailed);
         return;
     }
     switch (step_) {
     case Step::kCaList:
         // 查询失败（ERROR/405）与未命中都按文件不存在处理，随后上传会暴露真实故障。
-        if (atResult_ == cellular::AtResult::kOk && listSize_ >= 0) {
-            advance(static_cast<uint32_t>(listSize_) == ca_.size ? Step::kTlsVersion
-                                                                 : Step::kCaDelete);
+        if (work_->atResult == cellular::AtResult::kOk && work_->listSize >= 0) {
+            advance(static_cast<uint32_t>(work_->listSize) == ca_.size ? Step::kTlsVersion
+                                                                       : Step::kCaDelete);
         } else {
             advance(Step::kCaUpload);
         }
@@ -454,19 +482,19 @@ void Probe::handleDone(uint32_t nowMs) noexcept
         advance(Step::kCaUpload);
         break;
     case Step::kCaUpload:
-        if (uploadOk_) {
+        if (work_->uploadOk) {
             advance(Step::kTlsVersion);
         } else {
             fail(step_, kCaMismatch);
         }
         break;
     case Step::kGet:
-        waiting_ = true;
-        timerMs_ = nowMs + kGetResultMs;
+        work_->waiting = true;
+        work_->timerMs = nowMs + kGetResultMs;
         break;
     case Step::kRead:
-        waiting_ = true;
-        timerMs_ = nowMs + kReadResultMs;
+        work_->waiting = true;
+        work_->timerMs = nowMs + kReadResultMs;
         break;
     case Step::kUrl:
         advance(Step::kGet);
@@ -496,18 +524,18 @@ void Probe::handleDone(uint32_t nowMs) noexcept
 /** @brief 等待异步结果 URC 或超时。 @param nowMs: 当前毫秒。 @retval 无。 @note URC 先于超时处理。 */
 void Probe::pollWait(uint32_t nowMs) noexcept
 {
-    if (urcSeen_) {
-        urcSeen_ = false;
-        waiting_ = false;
-        if (urcErr_ != 0) {
-            fail(step_, urcErr_);
-        } else if (step_ == Step::kGet && readBody_ && contentLen_ != 0U) {
+    if (work_->urcSeen) {
+        work_->urcSeen = false;
+        work_->waiting = false;
+        if (work_->urcErr != 0) {
+            fail(step_, work_->urcErr);
+        } else if (step_ == Step::kGet && work_->readBody && contentLen_ != 0U) {
             advance(Step::kRead);
         } else {
             finish(State::kOk, nowMs);
         }
-    } else if (reached(nowMs, timerMs_)) {
-        waiting_ = false;
+    } else if (reached(nowMs, work_->timerMs)) {
+        work_->waiting = false;
         fail(step_, kResultTimeout);
     }
 }
@@ -515,11 +543,11 @@ void Probe::pollWait(uint32_t nowMs) noexcept
 /** @brief 失败收尾：归还 CA、按需发送 AT+QHTTPSTOP 后终态。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @param ready: 链路是否就绪。 @retval 无。 @note 不覆盖已记录的错误。 */
 void Probe::settle(cellular::AtEngine &at, uint32_t nowMs, bool ready) noexcept
 {
-    if (atBusy_) {
+    if (work_->atBusy) {
         return;
     }
     releaseCa();
-    if (step_ != Step::kStop && reachedHttp_ && ready) {
+    if (step_ != Step::kStop && work_->reachedHttp && ready) {
         if (at.busy()) {
             return;
         }
@@ -534,14 +562,14 @@ void Probe::settle(cellular::AtEngine &at, uint32_t nowMs, bool ready) noexcept
 /** @brief 记录首个失败原因并进入清理阶段。 @param step: 失败步骤。 @param error: 错误码。 @retval 无。 @note 已在失败中则忽略，AT 在途时延后归还 CA。 */
 void Probe::fail(Step step, int32_t error) noexcept
 {
-    if (failing_) {
+    if (work_->failing) {
         return;
     }
-    failing_ = true;
+    work_->failing = true;
     error_ = error;
     failStep_ = step;
-    waiting_ = false;
-    if (!atBusy_) {
+    work_->waiting = false;
+    if (!work_->atBusy) {
         releaseCa();
     }
 }
@@ -551,8 +579,8 @@ void Probe::finish(State state, uint32_t nowMs) noexcept
 {
     releaseCa();
     state_ = state;
-    elapsedMs_ = nowMs - startMs_;
-    waiting_ = false;
+    elapsedMs_ = nowMs - work_->startMs;
+    work_->waiting = false;
     if (state == State::kOk) {
         step_ = Step::kDone;
     }
@@ -560,8 +588,8 @@ void Probe::finish(State state, uint32_t nowMs) noexcept
 
 void Probe::releaseCa() noexcept
 {
-    if (borrowed_) {
-        borrowed_ = false;
+    if (work_->borrowed) {
+        work_->borrowed = false;
         if (ca_.release != nullptr) {
             ca_.release();
         }
@@ -573,10 +601,10 @@ void Probe::advance(Step next) noexcept
 {
     step_ = next;
     if (next >= Step::kUrl) {
-        reachedHttp_ = true;
+        work_->reachedHttp = true;
     }
-    // 新步骤立即可发：startMs_ 不晚于任何后续 now，回绕比较恒已到期。
-    timerMs_ = startMs_;
+    // 新步骤立即可发：work_->startMs 不晚于任何后续 now，回绕比较恒已到期。
+    work_->timerMs = work_->startMs;
 }
 
 /** @brief 向 AT 引擎提交一条命令。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @param text: 命令文本。 @param payload: CONNECT 后载荷，可为空。 @param timeoutMs: 命令超时毫秒。 @retval 无。 @note 提交失败直接记失败。 */
@@ -589,11 +617,11 @@ void Probe::submit(cellular::AtEngine &at, uint32_t nowMs, std::string_view text
                             .onDone = &Probe::onDone,
                             .ctx = this,
                             .payload = payload};
-    atBusy_ = true;
-    atDone_ = false;
+    work_->atBusy = true;
+    work_->atDone = false;
     // 提交同步复制命令文本；写失败时 onDone 可能在 submit 内同步触发。
     if (!at.submit(cmd, nowMs)) {
-        atBusy_ = false;
+        work_->atBusy = false;
         fail(step_, kAtFailed);
     }
 }
@@ -608,14 +636,14 @@ void Probe::issueUpload(cellular::AtEngine &at, uint32_t nowMs) noexcept
     }
     const auto result = ca_.acquire(ca_.revision, pem);
     if (result == ca::Result::kBusy) {
-        if (!busyWaiting_) {
-            busyWaiting_ = true;
-            busySinceMs_ = nowMs;
+        if (!work_->busyWaiting) {
+            work_->busyWaiting = true;
+            work_->busySinceMs = nowMs;
         }
-        if (reached(nowMs, busySinceMs_ + kCaBusyBudgetMs)) {
+        if (reached(nowMs, work_->busySinceMs + kCaBusyBudgetMs)) {
             fail(step_, kCaBusy);
         } else {
-            timerMs_ = nowMs + kCaBusyRetryMs;
+            work_->timerMs = nowMs + kCaBusyRetryMs;
         }
         return;
     }
@@ -623,17 +651,18 @@ void Probe::issueUpload(cellular::AtEngine &at, uint32_t nowMs) noexcept
         fail(step_, kCaStorage);
         return;
     }
-    borrowed_ = true;
-    busyWaiting_ = false;
+    work_->borrowed = true;
+    work_->busyWaiting = false;
     if (pem.size() != ca_.size) {
         fail(step_, kCaStorage);
         return;
     }
-    checksum_ = fileChecksum(pem);
-    uploadOk_ = false;
+    work_->checksum = fileChecksum(pem);
+    work_->uploadOk = false;
     std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
     std::array<char, 40> path{};
-    formatPath(path, ca_.hex.data());
+    const auto hex = hexPrefix(ca_.hash);
+    formatPath(path, hex.data());
     std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", path.data(), pem.size());
     submit(at, nowMs, cmd.data(), pem, kUploadAtMs);
 }
@@ -643,13 +672,14 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
 {
     std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
     std::array<char, 40> path{};
-    formatPath(path, ca_.hex.data());
+    const auto hex = hexPrefix(ca_.hash);
+    formatPath(path, hex.data());
     std::string_view text;
     std::span<const uint8_t> payload{};
     uint32_t timeoutMs = kConfigAtMs;
     switch (step_) {
     case Step::kCaList:
-        listSize_ = -1;
+        work_->listSize = -1;
         std::snprintf(cmd.data(), cmd.size(), "AT+QFLST=\"%s\"", path.data());
         timeoutMs = kListAtMs;
         break;
@@ -692,8 +722,9 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         text = "AT+QHTTPCFG=\"responseheader\",0";
         break;
     case Step::kUrl:
-        std::snprintf(cmd.data(), cmd.size(), "AT+QHTTPURL=%u,10", static_cast<unsigned>(urlLen_));
-        payload = bytes({url_.data(), urlLen_});
+        std::snprintf(cmd.data(), cmd.size(), "AT+QHTTPURL=%u,10",
+                      static_cast<unsigned>(work_->urlLen));
+        payload = bytes({work_->buf.data(), work_->urlLen});
         timeoutMs = kUrlAtMs;
         break;
     case Step::kGet:
@@ -702,9 +733,10 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         break;
     case Step::kRead:
         text = "AT+QHTTPREAD=10";
-        previewLen_ = 0U;
-        preview_ = {};
-        readStarted_ = false;
+        work_->previewLen = 0U;
+        work_->buf[0] = '\0';
+        work_->previewOn = true;
+        work_->readStarted = false;
         timeoutMs = kReadAtMs;
         break;
     case Step::kIdle:

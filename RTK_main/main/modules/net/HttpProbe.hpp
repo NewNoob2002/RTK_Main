@@ -87,14 +87,43 @@ struct Status {
 
 class Probe final {
 public:
+    /** 暂存区大小（B）：探测的瞬态状态与 URL/预览借用外部缓冲，不占 NetBlock 静态预算。 */
+    static constexpr size_t kScratchBytes = 256U;
+
+    /** @brief 绑定暂存区。 @param mem: 至少 kScratchBytes、按 4 字节对齐的可写内存。
+     * @retval 绑定成功。 @note 仅 kNet 启动期调用一次；探测持有期间（holdsScratch()）调用方不得使用该内存。 */
+    [[nodiscard]] bool bindScratch(std::span<uint8_t> mem) noexcept;
+
+    /** @brief 暂存区是否被探测占用。 @retval 占用中。
+     * @note start() 成功后保持占用（含终态，便于读取预览），直到 releaseScratch()。 */
+    [[nodiscard]] bool holdsScratch() const noexcept
+    {
+        return held_;
+    }
+
+    /** @brief 归还暂存区。 @note 仅 kNet；探测在途时忽略。归还后快照不再带响应体预览。 */
+    void releaseScratch() noexcept;
+
     /** @brief 绑定 CA 来源。 @param source: 借用来源与元数据。
-     * @note 仅 kNet；空闲时立即生效，探测在途时暂存并在下次 start() 生效。 */
-    void bindCa(const CaSource &source) noexcept;
+     * @retval 已绑定。 @note 仅 kNet；探测在途时拒绝（返回 false），由调用方空闲后重试。 */
+    [[nodiscard]] bool bindCa(const CaSource &source) noexcept;
+
+    /** @brief 已绑定 CA 的版本。 @retval 版本号，未绑定为 0。 */
+    [[nodiscard]] uint32_t caRevision() const noexcept
+    {
+        return ca_.revision;
+    }
+
+    /** @brief 已绑定 CA 的状态。 @retval 状态，未绑定为 kNone。 */
+    [[nodiscard]] ca::State caState() const noexcept
+    {
+        return ca_.state;
+    }
 
     /** @brief 启动一次探测。 @param url: 以 https:// 开头的地址，函数内复制。
      * @param nowMs: 单调毫秒。 @param ready: 蜂窝数据链路是否可用。 @param readBody: 成功后是否读取响应体摘要。
      * @retval 0 已启动；负数为 kBadUrl/kBusy/kNotReady/kNoCa/kCaExpired。
-     * @note 仅 kNet；失败时除 kBusy 外会记录为 kFailed 终态，kBusy 不覆盖在途探测。 */
+     * @note 仅 kNet；未绑定暂存区返回 kNotReady；失败时除 kBusy 外会记录为 kFailed 终态，kBusy 不覆盖在途探测。 */
     [[nodiscard]] int32_t start(std::string_view url, uint32_t nowMs, bool ready,
                                 bool readBody) noexcept;
 
@@ -127,15 +156,43 @@ public:
     [[nodiscard]] static const char *errorName(int32_t code) noexcept;
 
 private:
-    /** 紧凑的已绑定 CA，hex 为摘要前 16 位十六进制。 */
+    /** 紧凑的已绑定 CA，hash 为摘要前 8 字节（十六进制 16 位由 hexPrefix() 展开）。 */
     struct Bound {
         CaSource::Acquire acquire{};
         CaSource::Release release{};
         uint32_t revision{};
         uint16_t size{};
         ca::State state{};
-        std::array<char, kHashPrefixChars + 1U> hex{};
+        std::array<uint8_t, kHashPrefixChars / 2U> hash{};
     };
+
+    /** 在途探测的瞬态状态，放在借用的暂存区；buf 先存 URL，URL 发出后复用为响应体预览。 */
+    struct Work {
+        uint32_t startMs{};
+        uint32_t timerMs{};
+        uint32_t busySinceMs{};
+        int32_t atCode{};
+        int32_t urcErr{};
+        int32_t listSize{};
+        uint16_t checksum{};
+        uint8_t urlLen{};
+        uint8_t previewLen{};
+        cellular::AtResult atResult{};
+        bool readBody{};
+        bool atBusy{};
+        bool atDone{};
+        bool borrowed{};
+        bool failing{};
+        bool reachedHttp{};
+        bool waiting{};
+        bool urcSeen{};
+        bool busyWaiting{};
+        bool uploadOk{};
+        bool readStarted{};
+        bool previewOn{}; ///< buf 已转作响应体预览
+        std::array<char, kMaxUrlBytes + 1U> buf{};
+    };
+    static_assert(sizeof(Work) <= kScratchBytes, "Work 须放进暂存区");
 
     static void onLine(void *ctx, std::string_view line) noexcept;
     static void onDone(void *ctx, const cellular::AtResponse &rsp) noexcept;
@@ -154,40 +211,18 @@ private:
     void captureBody(std::string_view line) noexcept;
 
     Bound ca_{};
-    Bound pending_{};
-    std::array<char, kMaxUrlBytes + 1U> url_{};
-    std::array<char, kPreviewBytes + 1U> preview_{};
-    uint32_t startMs_{};
+    Work *work_{}; ///< 指向借用的暂存区；仅 held_ 为真时内容有效
     uint32_t elapsedMs_{};
-    uint32_t timerMs_{};
-    uint32_t busySinceMs_{};
     uint32_t httpCode_{};
     uint32_t contentLen_{};
     int32_t error_{};
-    int32_t atCode_{};
-    int32_t urcErr_{};
-    int32_t listSize_{};
-    uint16_t checksum_{};
-    uint8_t urlLen_{};
-    uint8_t previewLen_{};
     State state_{};
     Step step_{};
     Step failStep_{};
-    cellular::AtResult atResult_{};
-    bool readBody_{};
-    bool hasPending_{};
-    bool atBusy_{};
-    bool atDone_{};
-    bool borrowed_{};
-    bool failing_{};
-    bool reachedHttp_{};
-    bool waiting_{};
-    bool urcSeen_{};
-    bool busyWaiting_{};
-    bool uploadOk_{};
-    bool readStarted_{};
+    bool held_{};
 };
 
-static_assert(sizeof(Probe) <= 416U, "HttpProbe 嵌入 NetBlock，静态 RAM 预算 416 B");
+static_assert(sizeof(Probe) <= 64U,
+              "HttpProbe 嵌入 NetBlock，常驻状态预算 64 B（瞬态借用 NetModule 暂存区）");
 
 } // namespace app::http

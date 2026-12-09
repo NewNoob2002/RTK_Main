@@ -120,6 +120,7 @@ unsigned xorSum(const std::string &data)
 struct Modem {
     cellular::AtEngine at;
     Probe probe;
+    alignas(4) std::array<uint8_t, Probe::kScratchBytes> scratch{};
     std::vector<std::string> wire;
     uint32_t now = 1000U;
     bool ready = true;
@@ -146,7 +147,8 @@ struct Modem {
         port.onUrc = &Modem::urc;
         port.urcPrefixes = std::span<const std::string_view>{urcTable()};
         at.bind(port);
-        probe.bindCa(makeSource());
+        TEST_ASSERT_TRUE(probe.bindScratch(scratch));
+        TEST_ASSERT_TRUE(probe.bindCa(makeSource()));
     }
 
     void tick(uint32_t dt = 10U)
@@ -274,22 +276,26 @@ void testPreconditions()
     TEST_ASSERT_EQUAL_INT(app::http::kNotReady, m.probe.status(m.now).error);
 
     Probe none;
+    TEST_ASSERT_EQUAL_INT(app::http::kNotReady,
+                          none.start(kUrl, m.now, true, false)); // 未绑定暂存区
+    alignas(4) std::array<uint8_t, Probe::kScratchBytes> noneMem{};
+    TEST_ASSERT_TRUE(none.bindScratch(noneMem));
     TEST_ASSERT_EQUAL_INT(app::http::kNoCa, none.start(kUrl, m.now, true, false));
     auto empty = makeSource();
     empty.size = 0U;
-    none.bindCa(empty);
+    TEST_ASSERT_TRUE(none.bindCa(empty));
     TEST_ASSERT_EQUAL_INT(app::http::kNoCa, none.start(kUrl, m.now, true, false));
     auto unknown = makeSource();
     unknown.state = app::ca::State::kNone;
-    none.bindCa(unknown);
+    TEST_ASSERT_TRUE(none.bindCa(unknown));
     TEST_ASSERT_EQUAL_INT(app::http::kNoCa, none.start(kUrl, m.now, true, false));
     auto expired = makeSource();
     expired.state = app::ca::State::kExpired;
-    none.bindCa(expired);
+    TEST_ASSERT_TRUE(none.bindCa(expired));
     TEST_ASSERT_EQUAL_INT(app::http::kCaExpired, none.start(kUrl, m.now, true, false));
     auto timeUnknown = makeSource();
     timeUnknown.state = app::ca::State::kTimeUnknown;
-    none.bindCa(timeUnknown);
+    TEST_ASSERT_TRUE(none.bindCa(timeUnknown));
     TEST_ASSERT_EQUAL_INT(0, none.start(kUrl, m.now, true, false));
 
     // 在途时再次 start 返回 busy，且不破坏在途探测。
@@ -631,17 +637,19 @@ void testUrlStepErrorStopsHttp()
     TEST_ASSERT_EQUAL_INT(3002, st.error); // QHTTPSTOP 的失败不覆盖原因
 }
 
-void testBindCaWhileActiveIsDeferred()
+void testBindCaWhileActiveIsRejected()
 {
     Modem m;
     TEST_ASSERT_EQUAL_INT(0, m.probe.start(kUrl, m.now, true, false));
-    m.probe.bindCa(makeSource(0x22U));
+    // 在途探测持有 CA 借用，重绑定必须被拒绝，且不改变其摘要。
+    TEST_ASSERT_FALSE(m.probe.bindCa(makeSource(0x22U)));
     TEST_ASSERT_EQUAL_STRING(hexPrefix().c_str(), m.probe.status(m.now).caHashPrefix.data());
     m.expect("AT+QFLST=\"" + caPath() + "\"");
     m.probe.abort(m.now);
     m.feed("\r\nOK\r\n");
     m.tick();
     TEST_ASSERT_FALSE(m.probe.active());
+    TEST_ASSERT_TRUE(m.probe.bindCa(makeSource(0x22U)));
     TEST_ASSERT_EQUAL_INT(0, m.probe.start(kUrl, m.now, true, false));
     TEST_ASSERT_EQUAL_STRING(hexPrefix(0x22U).c_str(), m.probe.status(m.now).caHashPrefix.data());
     m.expect("AT+QFLST=\"" + caPath(0x22U) + "\"");
@@ -691,7 +699,7 @@ int main()
     RUN_TEST(testResultTimeoutSendsStop);
     RUN_TEST(testAtErrorAndTimeoutRecovery);
     RUN_TEST(testUrlStepErrorStopsHttp);
-    RUN_TEST(testBindCaWhileActiveIsDeferred);
+    RUN_TEST(testBindCaWhileActiveIsRejected);
     RUN_TEST(testNames);
     return UNITY_END();
 }

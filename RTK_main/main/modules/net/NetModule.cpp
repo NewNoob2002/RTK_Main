@@ -88,6 +88,31 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
     return "none";
 }
 
+// kNet 独占：MQTT 与 HTTP 探测前缀合并后的 URC 表，init 填充后只读，须与 AtEngine 同寿命。
+constinit std::array<std::string_view, 24U> s_urc_prefixes{};
+constinit size_t s_urc_prefix_count = 0U;
+
+/**
+ * @brief HTTP 探测借用 ca/http 的 PEM
+ * @param revision: 列表查询使用的版本
+ * @param[out] pem: 借用的 PEM
+ * @retval 借用结果
+ * @note 仅 kNet，可阻塞于 NVS；须经 releaseHttpPem 归还。
+ */
+ca::Result acquireHttpPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept
+{
+    return ca::acquirePem(ca::Target::kHttp, ca::Owner::kHttpProbe, revision, pem);
+}
+
+/**
+ * @brief 归还 HTTP 探测借用的 PEM
+ * @note 仅 kNet；只释放属于 kHttpProbe 的事务缓冲。
+ */
+void releaseHttpPem() noexcept
+{
+    ca::releasePem(ca::Owner::kHttpProbe);
+}
+
 /**
  * @brief 把框架状态码映射为模块结果码
  * @param s: 框架状态码
@@ -261,6 +286,27 @@ bool NetModule::writeHook(void *ctx, std::span<const uint8_t> bytes) noexcept
 }
 
 /**
+ * @brief 合并 MQTT（含 LTE/NTRIP）与 HTTP 探测的 URC 前缀
+ * @retval 静态合并表视图，生命周期为整个程序
+ * @note 仅启动期 kNet 调用；表容量按两组前缀之和预留，超出的前缀会被丢弃。
+ */
+std::span<const std::string_view> NetModule::urcPrefixes() noexcept
+{
+    s_urc_prefix_count = 0U;
+    for (const auto prefix : mqtt::Client::prefixes()) {
+        if (s_urc_prefix_count < s_urc_prefixes.size()) {
+            s_urc_prefixes[s_urc_prefix_count++] = prefix;
+        }
+    }
+    for (const auto prefix : http::Probe::prefixes()) {
+        if (s_urc_prefix_count < s_urc_prefixes.size()) {
+            s_urc_prefixes[s_urc_prefix_count++] = prefix;
+        }
+    }
+    return std::span<const std::string_view>{s_urc_prefixes}.first(s_urc_prefix_count);
+}
+
+/**
  * @brief AtEngine URC 钩子：转发给 LinkFsm
  * @param ctx: 回调上下文指针
  * @param line: 一行文本（不含换行）
@@ -272,6 +318,8 @@ void NetModule::urcHook(void *ctx, std::string_view line) noexcept
     const uint32_t now = rtos::nowMs();
     if (line.starts_with("+QMT")) {
         self->rt_->mqtt.onUrc(line, now);
+    } else if (line.starts_with("+QHTTP")) {
+        self->rt_->httpProbe.onUrc(line, now);
     } else {
         self->rt_->fsm.onUrc(line, now);
     }
@@ -483,6 +531,9 @@ fw::Result NetModule::init() noexcept
     static_cast<void>(context_->data.mqttConfig.read(rt_->mqttRev));
     rt_->mqtt.bindCaPort(mqtt::caPort());
     refreshMqttCa();
+    if (!rt_->httpProbe.bindScratch(rt_->ntripTx)) {
+        return fw::Result::kInvalidState;
+    }
     const fw::Result uartResult = initUart();
     if (!fw::isOk(uartResult)) {
         return uartResult;
@@ -491,7 +542,7 @@ fw::Result NetModule::init() noexcept
     port.ctx = this;
     port.write = &NetModule::writeHook;
     port.onUrc = &NetModule::urcHook;
-    port.urcPrefixes = mqtt::Client::prefixes();
+    port.urcPrefixes = urcPrefixes();
     rt_->engine.bind(port);
     rt_->engine.setDeadThreshold(cellular::kPolicy.deadTimeouts);
     cellular::LinkHooks hooks;
@@ -669,6 +720,22 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
     case verb(NetVerb::kNtripTable):
         static_cast<void>(requestTable());
         break;
+    case verb(NetVerb::kHttpProbe): {
+        // args[0..3] 为小端请求令牌，与 data.httpRequest 的 token 配对，避免读到过期请求。
+        uint32_t token = 0U;
+        if (cmd.argLen >= sizeof(token)) {
+            token = static_cast<uint32_t>(cmd.args[0]) |
+                    (static_cast<uint32_t>(cmd.args[1]) << 8U) |
+                    (static_cast<uint32_t>(cmd.args[2]) << 16U) |
+                    (static_cast<uint32_t>(cmd.args[3]) << 24U);
+        }
+        startHttpProbe(now, token, res);
+        break;
+    }
+    case verb(NetVerb::kHttpAbort):
+        rt_->httpProbe.abort(now);
+        publishHttp(now, true);
+        break;
     default:
         res.status = fw::Result::kNotSupported;
         break;
@@ -732,6 +799,8 @@ void NetModule::serviceCutCleanup(uint32_t nowMs) noexcept
     if (!rt.cutCleanupPending.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
+    // 先标记中止：powerDown 以 kAborted 结算在途 QFUPL 时 onDone 会归还借用的 CA。
+    rt.httpProbe.abort(nowMs);
     rt.engine.powerDown(nowMs);
     if (rt.uartInstalled) {
         static_cast<void>(uart_flush_input(static_cast<uart_port_t>(uartPort_)));
@@ -757,6 +826,8 @@ void NetModule::serviceShutdown(uint32_t nowMs) noexcept
             deadline = nowMs + cellular::kShutdownTotalMs;
         }
         rt.shutdownDeadlineMs = deadline;
+        // 探测不参与关机排队：立即中止并归还 CA（AT 在途时由 onDone 归还），不占用关机预算。
+        rt.httpProbe.abort(nowMs);
         // MQTT 使用同一个绝对截止，最多占 400 ms，给 LTE 关闭保留剩余预算。
         const auto left = static_cast<int32_t>(deadline - nowMs);
         rt.mqttQuiesceAt =
@@ -783,6 +854,7 @@ void NetModule::serviceShutdown(uint32_t nowMs) noexcept
             rt.pwrenFault.store(false, std::memory_order_release);
             rt.shutdownDone.store(true, std::memory_order_release);
             // 硬切成功后同样结算引擎在途命令并清空接收残留，下次上电从干净状态开始（r4 R2）。
+            rt.httpProbe.abort(nowMs);
             rt.engine.powerDown(nowMs);
             if (rt.uartInstalled) {
                 static_cast<void>(uart_flush_input(static_cast<uart_port_t>(uartPort_)));
@@ -933,7 +1005,8 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
 {
     auto &rt = *rt_;
     const uint8_t slot = rt.ntripSlot;
-    if (rt.txSlot != kNoNtripSlot || !rt.fsm.connOpen(slot)) {
+    // ntripTx 与 httpProbe 的暂存区共用：探测期间暂停 NTRIP 发送，终态后恢复。
+    if (rt.txSlot != kNoNtripSlot || rt.httpProbe.holdsScratch() || !rt.fsm.connOpen(slot)) {
         return;
     }
     if (!rt.requestSent) {
@@ -1207,6 +1280,106 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), enabled));
 }
 
+/** @brief 按 ca/http 版本与状态刷新探测器的 CA 绑定。 @note 仅 kNet 或启动；在途探测由 Probe 暂存，下次启动前生效。 */
+void NetModule::refreshHttpCa() noexcept
+{
+    auto &rt = *rt_;
+    const auto meta = ca::slotCa(ca::Target::kHttp);
+    if (rt.httpCaBound && rt.httpProbe.caRevision() == meta.revision &&
+        rt.httpProbe.caState() == meta.state) {
+        return;
+    }
+    // 在途探测持有旧 CA 借用，bindCa 会拒绝；下一轮 poll 再重试。
+    rt.httpCaBound = rt.httpProbe.bindCa({.acquire = &acquireHttpPem,
+                                          .release = &releaseHttpPem,
+                                          .revision = meta.revision,
+                                          .hash = meta.hash,
+                                          .size = meta.size,
+                                          .state = meta.state}) ||
+                     rt.httpCaBound;
+}
+
+/** @brief 蜂窝链路是否允许 HTTPS 探测。 @retval true 4G 使能、未低电/关机且配置就绪。 @note 仅 kNet。 */
+bool NetModule::httpReady() const noexcept
+{
+    const auto &rt = *rt_;
+    return rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
+           rt.fsm.configReady() && !rt.shutdownFsmStarted;
+}
+
+/** @brief 推进 HTTPS 探测并发布状态，安排在 MQTT 之后。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+void NetModule::pollHttpProbe(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    refreshHttpCa();
+    rt.httpProbe.poll(rt.engine, nowMs, httpReady());
+    publishHttp(nowMs, false);
+}
+
+/** @brief 发布探测状态；终态切换时记一条日志。 @param nowMs: 单调毫秒。 @param force: 忽略周期立即发布。 @note 仅 kNet；日志不含 URL 与查询串。 */
+void NetModule::publishHttp(uint32_t nowMs, bool force) noexcept
+{
+    auto &rt = *rt_;
+    const auto status = rt.httpProbe.status(nowMs);
+    const bool changed = status.state != rt.httpState;
+    const bool periodic =
+        status.state == http::State::kRunning && (nowMs - rt.httpPublishMs) >= kPublishPeriodMs;
+    if (!force && !changed && !periodic) {
+        return;
+    }
+    if (changed && (status.state == http::State::kOk || status.state == http::State::kFailed)) {
+        FW_LOGI(fw::TraceCat::kSys,
+                "http: %s step=%s err=%s(%" PRId32 ") code=%" PRIu32 " elapsed_ms=%" PRIu32,
+                status.state == http::State::kOk ? "ok" : "failed",
+                http::Probe::stepName(status.step), http::Probe::errorName(status.error),
+                status.error, status.httpCode, status.elapsedMs);
+    }
+    rt.httpState = status.state;
+    rt.httpPublishMs = nowMs;
+    context_->data.httpStatus.write(status);
+    if (status.state != http::State::kRunning) {
+        // 终态已发布（含预览），归还借用的 ntripTx，NTRIP 请求/GGA 发送得以恢复。
+        rt.httpProbe.releaseScratch();
+    }
+}
+
+/** @brief 处理 kHttpProbe 命令：读取请求槽并启动探测。 @param nowMs: 单调毫秒。 @param token: 命令携带的请求令牌。 @param[out] res: 命令结果。 @note 仅 kNet；失败原因经 data.httpStatus 同步给控制台。 */
+void NetModule::startHttpProbe(uint32_t nowMs, uint32_t token, fw::CommandResult &res) noexcept
+{
+    auto &rt = *rt_;
+    const auto req = context_->data.httpRequest.read();
+    if (req.token != token) {
+        res.status = fw::Result::kInvalidState; // 请求已被后续命令覆盖
+        return;
+    }
+    if (rt.txSlot != kNoNtripSlot) {
+        res.status = fw::Result::kBusy; // ntripTx 正被在途 NTRIP 发送占用
+        res.detail = http::kBusy;
+        return;
+    }
+    refreshHttpCa();
+    // 重置“已发布状态”，使本次立即失败（bad_url/no_ca 等）也会触发终态日志与发布。
+    rt.httpState = http::State::kIdle;
+    const std::string_view url{req.url.data(), ::strnlen(req.url.data(), req.url.size())};
+    const int32_t rc = rt.httpProbe.start(url, nowMs, httpReady(), req.readBody);
+    publishHttp(nowMs, true);
+    res.detail = rc;
+    if (rc == http::kOk) {
+        return;
+    }
+    switch (rc) {
+    case http::kBadUrl:
+        res.status = fw::Result::kInvalidArg;
+        break;
+    case http::kBusy:
+        res.status = fw::Result::kBusy;
+        break;
+    default:
+        res.status = fw::Result::kInvalidState;
+        break;
+    }
+}
+
 void NetModule::saveLearnedTb() noexcept
 {
     auto &rt = *rt_;
@@ -1341,6 +1514,10 @@ void NetModule::wait(uint32_t maxMs) noexcept
         // 网络异步等待期间 AT 引擎没有期限，仍要推进 MQTT 退避和定时发布。
         timeout = std::min(timeout, kMqttPollMs);
     }
+    if (rt.httpProbe.active()) {
+        // HTTP 探测的等待型步骤没有 AT 期限，仍须按固定节拍推进。
+        timeout = std::min(timeout, kMqttPollMs);
+    }
     if (rt.standby) {
         // 与 updatePolicy 一样用有符号差值处理毫秒回绕。
         const auto left = static_cast<int32_t>(rt.standbyUntilMs - now);
@@ -1411,6 +1588,7 @@ bool NetModule::poll(uint32_t nowMs) noexcept
         pollNtrip(nowMs);
     }
     pollMqtt(nowMs);
+    pollHttpProbe(nowMs);
     if (rt.shutdownStarted && !rt.shutdownFsmStarted) {
         serviceShutdown(nowMs);
     }
