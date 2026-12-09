@@ -7,6 +7,7 @@
 #include <array>
 #include <cinttypes>
 #include <cstdint>
+#include <cstdio>
 #include <span>
 #include <string_view>
 
@@ -26,23 +27,59 @@ namespace {
 constexpr size_t kChunkBytes = 192U;
 constexpr size_t kEncodedBytes = 256U;
 constexpr size_t kShaBytes = 32U;
+constexpr size_t kErrTextBytes = 12U; // "0x" + 8 位十六进制 + NUL，留一字节余量
 // 非末行取完整 base64 编码组；额外一字节先容纳编码器 NUL，再用作换行。
 constinit std::array<unsigned char, kChunkBytes> s_chunk{};
 constinit std::array<unsigned char, kEncodedBytes + 1U> s_encoded{};
+constinit std::array<char, kErrTextBytes> s_err_text{};
+
+/**
+ * @brief 返回 coredump 相关错误码的名字，未知码以十六进制显示
+ * @param err: ESP-IDF 错误码
+ * @return 名字或 "0x…" 文本；后者存放在 s_err_text，下次调用前有效
+ * @note sdkconfig.defaults 关闭了 CONFIG_ESP_ERR_TO_NAME_LOOKUP，esp_err_to_name 对任何码（含 ESP_OK）都只返回
+ *       "UNKNOWN ERROR"，HIL 无法区分校验结果，故在此列出本命令会遇到的码。仅 console REPL 任务调用。
+ */
+const char *errName(esp_err_t err) noexcept
+{
+    switch (err) {
+    case ESP_OK:
+        return "ESP_OK";
+    case ESP_FAIL:
+        return "ESP_FAIL";
+    case ESP_ERR_NO_MEM:
+        return "ESP_ERR_NO_MEM";
+    case ESP_ERR_INVALID_ARG:
+        return "ESP_ERR_INVALID_ARG";
+    case ESP_ERR_INVALID_STATE:
+        return "ESP_ERR_INVALID_STATE";
+    case ESP_ERR_INVALID_SIZE:
+        return "ESP_ERR_INVALID_SIZE";
+    case ESP_ERR_NOT_FOUND:
+        return "ESP_ERR_NOT_FOUND";
+    case ESP_ERR_NOT_SUPPORTED:
+        return "ESP_ERR_NOT_SUPPORTED";
+    case ESP_ERR_INVALID_CRC:
+        return "ESP_ERR_INVALID_CRC";
+    default:
+        (void)std::snprintf(s_err_text.data(), s_err_text.size(), "0x%" PRIx32,
+                            static_cast<uint32_t>(err));
+        return s_err_text.data();
+    }
+}
 
 /**
  * @brief 打印校验通过的 ELF coredump 崩溃摘要
- * @retval 0 已输出摘要，或当前镜像格式无摘要 API
+ * @retval 0 已输出摘要
  * @retval 非零 IDF 解析失败，已输出 ERR
  * @note 仅 console REPL 任务，可阻塞，非 ISR。
  */
 int printSummary() noexcept
 {
-#if defined(CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF)
     esp_core_dump_summary_t summary{};
     const esp_err_t err = esp_core_dump_get_summary(&summary);
     if (err != ESP_OK) {
-        return cli::fail("coredump summary: %s", esp_err_to_name(err));
+        return cli::fail("coredump summary: %s", errName(err));
     }
     // IDF 的任务名是固定 16 字节，按数组长度打印以覆盖未终止的名字。
     const std::span<const char> taskName{summary.exc_task};
@@ -60,7 +97,6 @@ int printSummary() noexcept
     for (const uint32_t pc : pcs.first(depth)) {
         cli::outPrintf("0x%08" PRIx32 "\n", pc);
     }
-#endif
 #endif
     return 0;
 }
@@ -84,7 +120,7 @@ int cmdInfo(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     // IDF 校验会先减去尾部 SHA-256，损坏的过短长度会导致无符号下溢。
     if ((image == ESP_OK) && (size < sizeof(uint32_t) + kShaBytes)) {
         cli::outPrintf("present=yes size=%zu image_check=skipped (invalid size)\n", size);
-        return cli::fail("coredump check: %s", esp_err_to_name(ESP_ERR_INVALID_SIZE));
+        return cli::fail("coredump check: %s", errName(ESP_ERR_INVALID_SIZE));
     }
     const esp_err_t check = esp_core_dump_image_check();
     const char *present = "unknown";
@@ -93,12 +129,12 @@ int cmdInfo(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     } else if (image == ESP_ERR_NOT_FOUND) {
         present = "no";
     }
-    cli::outPrintf("present=%s size=%zu image_check=%s\n", present, size, esp_err_to_name(check));
+    cli::outPrintf("present=%s size=%zu image_check=%s\n", present, size, errName(check));
     if ((image == ESP_ERR_NOT_FOUND) && (check == ESP_ERR_NOT_FOUND)) {
         return 0;
     }
     if ((image != ESP_OK) || (check != ESP_OK)) {
-        return cli::fail("coredump image: %s", esp_err_to_name(image != ESP_OK ? image : check));
+        return cli::fail("coredump image: %s", errName(image != ESP_OK ? image : check));
     }
     return printSummary();
 }
@@ -119,7 +155,7 @@ int streamDump(const esp_partition_t &partition, size_t size, psa_hash_operation
         const size_t length = std::min(s_chunk.size(), size - offset);
         const esp_err_t read = esp_partition_read(&partition, offset, s_chunk.data(), length);
         if (read != ESP_OK) {
-            return cli::fail("coredump read at %zu: %s", offset, esp_err_to_name(read));
+            return cli::fail("coredump read at %zu: %s", offset, errName(read));
         }
         const psa_status_t hashed = psa_hash_update(&hash, s_chunk.data(), length);
         if (hashed != PSA_SUCCESS) {
@@ -174,7 +210,7 @@ int cmdDump(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     size_t size = 0U;
     const esp_err_t err = esp_core_dump_image_get(&address, &size);
     if (err != ESP_OK) {
-        return cli::fail("coredump image: %s", esp_err_to_name(err));
+        return cli::fail("coredump image: %s", errName(err));
     }
     const auto *partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
                                                      ESP_PARTITION_SUBTYPE_DATA_COREDUMP, nullptr);
@@ -225,7 +261,7 @@ int cmdErase(void * /*ctx*/, int argc, char **argv) noexcept
         return cli::fail("usage: sys coredump erase yes");
     }
     const esp_err_t err = esp_core_dump_image_erase();
-    return err == ESP_OK ? 0 : cli::fail("coredump erase: %s", esp_err_to_name(err));
+    return err == ESP_OK ? 0 : cli::fail("coredump erase: %s", errName(err));
 }
 
 constexpr std::array kCoreDumpVerbs{
