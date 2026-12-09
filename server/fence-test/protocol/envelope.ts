@@ -3,6 +3,34 @@
 import { Code, codeName } from "./codes.js";
 import { isObject, parseStrict, JsonError, stringifyWire } from "./json.js";
 
+export type BinaryFlag = 0 | 1;
+export type FixName = "none" | "single" | "dgps" | "float" | "fixed";
+export interface TelemetryHealth {
+  soc?: number;
+  charging?: BinaryFlag;
+  csq?: number;
+  net_rtk?: BinaryFlag;
+}
+export interface DeviceHealth extends TelemetryHealth {
+  uptime_s?: number;
+  remote_alarm?: BinaryFlag;
+}
+export interface TelemetryV11 extends TelemetryHealth {
+  v: 1;
+  fix: FixName;
+  alarm: 0 | 1 | 2;
+  set_ver: number;
+  profile_rev: number;
+  lat?: number;
+  lon?: number;
+  alt_m?: number;
+  sats?: number;
+  gga?: string;
+}
+export interface RemoteAlarmState {
+  active: BinaryFlag;
+}
+
 export type Args = Record<string, unknown>;
 export interface Request {
   v: 1;
@@ -97,6 +125,8 @@ export const ARG_SPECS: Record<string, OpSpec> = {
       motor: FLAG,
     },
   },
+  "alarm.profile.list": { required: {} },
+  "alarm.remote": { required: { active: FLAG } },
   "cfg.ca.get": { required: { target: CA_TARGET } },
   "cfg.ca.set": {
     required: {
@@ -111,7 +141,7 @@ export const ARG_SPECS: Record<string, OpSpec> = {
   "cfg.ca.reset": { required: { target: CA_TARGET } },
 };
 const PATCH_FIELDS = ["name", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "type"];
-const INT_NAMES = new Set(["v", "id", "ts", "code", "slot", "page", "pages", "if_ver", "ver", "set_ver", "crc", "txn", "if_set_ver", "count", "type", "if_profile_rev", "profile_rev", "mode", "sound", "blink_ms", "motor", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "alarm", "since_ms", "size"]);
+const INT_NAMES = new Set(["v", "id", "ts", "code", "slot", "page", "pages", "if_ver", "ver", "set_ver", "crc", "txn", "if_set_ver", "count", "type", "if_profile_rev", "profile_rev", "mode", "sound", "blink_ms", "motor", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "alarm", "since_ms", "size", "active", "soc", "charging", "csq", "uptime_s", "net_rtk", "remote_alarm", "sats"]);
 const B64_SHAPE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
 
 export interface ArgFault {

@@ -12,7 +12,7 @@ let fleet: SimFleet;
 const SN = "CF000001";
 beforeAll(async () => {
   broker = await startBroker();
-  fleet = new SimFleet({ url: broker.url, sns: [SN], seed: true });
+  fleet = new SimFleet({ url: broker.url, sns: [SN], seed: true, telemetryMs: 150 });
   await fleet.start();
 });
 afterAll(async () => {
@@ -40,13 +40,15 @@ describe("测设备：对参考模拟器全量通过", () => {
     const txt = toText(r);
     expect(r.summary.fail, txt).toBe(0);
     expect(r.summary.passed).toBeGreaterThanOrEqual(20);
-    expect(r.results.find((x) => x.id === "W-CLEANUP")?.status).toBe("pass");
+    for (const id of ["W-CLEANUP", "D-V11-STATUS", "D-V11-PROFILES", "D-V11-TELEMETRY", "W-V11-REMOTE"]) {
+      expect(r.results.find((x) => x.id === id)?.status, txt).toBe("pass");
+    }
     expect(JSON.parse(JSON.stringify(r)).spec).toBe("S0 v1.0");
   }, 120_000);
 
   it("启用 CA3 的模拟器全量通过含 CA-GET-READ / W-CA-ERRORS / W-CA-HTTP-LIFECYCLE", async () => {
     const sn = "CFCA3001";
-    const f = new SimFleet({ url: broker.url, sns: [sn], seed: true, device: { ca3: { enabled: true } } });
+    const f = new SimFleet({ url: broker.url, sns: [sn], seed: true, telemetryMs: 150, device: { ca3: { enabled: true } } });
     await f.start();
     try {
       const schemas = new Schemas();
@@ -71,7 +73,7 @@ describe("测设备：对参考模拟器全量通过", () => {
 
 describe("测设备：能检出缺陷设备（变异）", () => {
   const bad = async (sn: string, mutate: (op: string, r: Record<string, unknown>) => Record<string, unknown> | undefined) => {
-    const f = new SimFleet({ url: broker.url, sns: [sn], seed: true, device: { mutateResponse: mutate } });
+    const f = new SimFleet({ url: broker.url, sns: [sn], seed: true, telemetryMs: 150, device: { mutateResponse: mutate } });
     await f.start();
     try {
       const schemas = new Schemas();

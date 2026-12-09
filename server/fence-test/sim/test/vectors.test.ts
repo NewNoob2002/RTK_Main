@@ -1,3 +1,4 @@
+import { OPS } from "../../protocol/codes.js";
 // 以 S0 v1.0 全部 operations 向量重放 SimDevice：构造向量声明的前置状态，发送向量请求，
 // 应答须与向量逐字节等价（JSON 相等），并通过 Schema。同时覆盖 8 条幂等缓存等设备侧规则。
 import { describe, expect, it } from "vitest";
@@ -105,7 +106,7 @@ describe("SimDevice 重放 S0 operations 向量", () => {
       const { opts, pre } = setup(c.case);
       const clock = new ManualClock();
       const out: Out[] = [];
-      const dev = new SimDevice({ sn: "V", clock, fw: "1.2.3", ...opts }, (o) => out.push(o));
+      const dev = new SimDevice({ sn: "V", clock, fw: "1.2.3", ops: OPS, ...opts }, (o) => out.push(o));
       pre?.(dev, clock);
       out.length = 0;
       const reqText = JSON.stringify(c.request);
@@ -261,7 +262,7 @@ describe("设备侧补充规则", () => {
   });
   it("遥测通过 legacy.telemetry Schema，GGA 校验和正确", () => {
     const { dev } = mk();
-    const t = dev.telemetry();
+    const t = dev.legacyTelemetry();
     expect(schemas.check("messages", "legacy.telemetry", t)).toEqual([]);
     const g = t.gga as string;
     let x = 0;

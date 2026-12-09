@@ -79,6 +79,12 @@ export const CA3_ALLOWED_ERRORS: Record<Ca3OpName, readonly number[]> = {
   "cfg.ca.reset": [1, 2, 5, 6, 7, 10, 32],
 };
 
+export const V11_OPS = ["alarm.profile.list", "alarm.remote"] as const;
+export const V11_ALLOWED_ERRORS: Record<(typeof V11_OPS)[number], readonly number[]> = {
+  "alarm.profile.list": [1, 2, 6, 7, 10],
+  "alarm.remote": [1, 2, 3, 5, 7, 10],
+};
+
 /** 协议常量。 */
 export const PROTO = {
   /** 应答超时（§3）：10 s 后同 ID 重发 */

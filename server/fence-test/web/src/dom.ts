@@ -71,11 +71,24 @@ export function toast(msg: string, kind: "ok" | "err" | "warn" = "ok"): void {
     box = h("div", { id: "toasts" });
     document.body.appendChild(box);
   }
-  const t = h("div", { class: `toast ${kind}`, text: msg, test: "toast" });
+  const t = h("div", { class: `toast ${kind}`, role: kind === "err" ? "alert" : "status", text: msg, test: "toast" });
   box.appendChild(t);
   setTimeout(() => t.remove(), kind === "err" ? 8000 : 3500);
 }
 
 export function badge(text: string, kind: string): HTMLElement {
   return h("span", { class: `badge ${kind}`, text });
+}
+
+/** 合并短时间内的推送，避免重复绘制。 */
+export function debounce(run: () => void, ms = 120): (() => void) & { cancel: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    if (timer !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      run();
+    }, ms);
+  };
+  return Object.assign(schedule, { cancel: () => { clearTimeout(timer); timer = undefined; } });
 }

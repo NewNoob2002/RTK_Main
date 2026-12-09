@@ -3,23 +3,22 @@
 import type { Config } from "./config.js";
 import type { Db, DeviceRow } from "./db.js";
 import type { Logger } from "./log.js";
-import { FIX_NAME, parseGga } from "./gga.js";
+import { applyLegacyTelemetry, applyTelemetry, decodeTelemetry, mergeHealth, telemetryColumns, type DeviceTelemetryState } from "./deviceTelemetry.js";
 import { redactText } from "./redact.js";
 import { inputMessage, parseProfile, parseView, type ProfileInput } from "./input.js";
 import { DeviceSession, type Publisher, type TraceEntry } from "../protocol/session.js";
-import { FenceClient, type ApiResult } from "../protocol/client.js";
-import { reconcile, type Baseline, type SlotBase } from "../protocol/sync.js";
+import { FenceClient, describe, type ApiResult, type StatusData } from "../protocol/client.js";
+import { readProfiles, reconcile, type Baseline, type SlotBase } from "../protocol/sync.js";
 import { PlanError, planBatch, runBatch } from "../protocol/txn.js";
 import { OfflineQueue, type QueueItem } from "../protocol/offlineQueue.js";
 import { decodeRecord, encodeRecord, fromBase64, toBase64, type RecordView } from "../protocol/record.js";
 import { crc32 } from "../protocol/crc32.js";
-import { describe } from "../protocol/client.js";
-import { parseObject } from "../protocol/envelope.js";
+import { parseObject, type BinaryFlag, type DeviceHealth, type TelemetryV11 } from "../protocol/envelope.js";
 import { parseP2Topic, topics, SN_RE } from "../protocol/topics.js";
 import { realClock, type Clock } from "../protocol/clock.js";
 import type { Schemas } from "../protocol/schemas.js";
 import type { Args } from "../protocol/envelope.js";
-import { CA3_OPS, CA3_TARGETS, type Ca3Target } from "../protocol/codes.js";
+import { CA3_OPS, CA3_TARGETS, Code, V11_OPS, type Ca3Target } from "../protocol/codes.js";
 import { inspectCaPem, isCaTarget } from "../protocol/ca3.js";
 
 export type SyncState = "unknown" | "syncing" | "synced" | "stale" | "conflict" | "offline" | "error";
@@ -29,7 +28,7 @@ export interface Reply {
 }
 export type Emit = (msg: Record<string, unknown>) => void;
 
-interface Dev {
+interface Dev extends DeviceTelemetryState {
   sn: string;
   session: DeviceSession;
   client: FenceClient;
@@ -41,13 +40,9 @@ interface Dev {
   lastSeen: number;
   firstSeen: number;
   fw?: string;
-  fix?: string;
-  alarm?: number;
-  lat?: number;
-  lon?: number;
-  gga?: string;
+  standardSeen: boolean;
   lock: Promise<unknown>;
-  queued?: Promise<Reply | void>;
+  queued?: Promise<Reply>;
   timer?: unknown;
   txnSeq: number;
 }
@@ -165,6 +160,9 @@ export class DeviceManager {
       lat: row?.lat ?? undefined,
       lon: row?.lon ?? undefined,
       gga: row?.gga ?? undefined,
+      telemetry: row?.telemetry_json ? JSON.parse(row.telemetry_json) as TelemetryV11 : undefined,
+      health: row?.health_json ? JSON.parse(row.health_json) as DeviceHealth : {},
+      standardSeen: false,
       lock: Promise.resolve(),
       txnSeq: (Math.floor(now / 1000) >>> 0) || 1,
     } as Dev;
@@ -230,6 +228,7 @@ export class DeviceManager {
 
   private summary(d: Dev): Record<string, unknown> {
     const b = d.baseline;
+    const ops = d.client.caps?.ops ?? b?.caps.ops ?? {};
     return {
       sn: d.sn,
       online: d.online,
@@ -242,6 +241,13 @@ export class DeviceManager {
       alarm: d.alarm ?? null,
       position: d.lat !== undefined && d.lon !== undefined ? { lat: d.lat, lon: d.lon } : null,
       gga: d.gga ?? null,
+      telemetry: d.telemetry ?? null,
+      health: d.health,
+      capabilities: {
+        supportsProfileList: ops["alarm.profile.list"] === 1,
+        supportsRemoteAlarm: ops["alarm.remote"] === 1,
+        supportsCa3: this.ca3Supported(d),
+      },
       sync_state: d.syncState,
       sync_note: d.syncNote,
       last_sync_at: d.lastSyncAt ?? null,
@@ -283,6 +289,8 @@ export class DeviceManager {
     if (!up) {
       for (const d of this.devs.values()) {
         d.session.setOnline(false);
+        d.client.caps = undefined;
+        d.standardSeen = false;
         if (d.online) {
           d.online = false;
           this.setSync(d, "offline", this.cfg.tb ? "与 ThingsBoard 的连接断开" : "与 MQTT broker 的连接断开");
@@ -295,12 +303,13 @@ export class DeviceManager {
     return this.brokerUp;
   }
 
-  handleMessage(topic: string, payload: Buffer, qos: number, _retain: boolean): void {
+  handleMessage(topic: string, payload: Buffer, qos: number, retain: boolean): void {
     const text = payload.toString("utf8");
     try {
-      if (topic === topics.legacyTelemetry) return this.onTelemetry(text, qos);
+      if (topic === topics.legacyTelemetry) return this.onLegacyTelemetry(text, qos);
       const p = parseP2Topic(topic);
-      if (!p) return;
+      if (!p || p.kind === "req") return;
+      if (p.kind === "telemetry") return this.onStandardTelemetry(p.sn, topic, payload, qos, retain);
       const dev = this.ensure(p.sn);
       if (!dev) return void this.log.warn(`设备数已达上限或 SN 非法，忽略 ${p.sn}`);
       dev.lastSeen = this.clock.now();
@@ -328,6 +337,8 @@ export class DeviceManager {
     dev.session.setOnline(on);
     this.record("online", dev.sn, { online: on });
     if (!on) {
+      dev.standardSeen = false;
+      dev.client.caps = undefined;
       this.setSync(dev, "offline", "设备离线");
       this.persist(dev);
     } else {
@@ -358,6 +369,7 @@ export class DeviceManager {
         this.scheduleReconcile(dev.sn, "dev.boot");
         break;
       case "fence.alarm": {
+        if (dev.telemetry) break;
         const pos = v.position as { lat: number; lon: number };
         dev.lat = pos.lat;
         dev.lon = pos.lon;
@@ -371,32 +383,58 @@ export class DeviceManager {
     this.touch(dev.sn);
   }
 
-  private onTelemetry(text: string, qos: number): void {
+  private onStandardTelemetry(sn: string, topic: string, payload: Buffer, qos: number, retain: boolean): void {
+    const t = decodeTelemetry(payload, retain, this.schemas);
+    this.logRx(sn, topic, qos, payload.toString("utf8"), typeof t === "string" ? t : undefined);
+    if (typeof t === "string") return;
+    const d = this.ensure(sn);
+    if (!d) return;
+    d.standardSeen = true;
+    d.lastSeen = this.clock.now();
+    applyTelemetry(d, t);
+    this.persistTelemetry(d);
+    this.checkTelemetryDrift(d, t.set_ver, t.profile_rev);
+    this.touch(sn);
+  }
+
+  private saveStatus(d: Dev, status: StatusData): void {
+    mergeHealth(d.health, status);
+    d.fix = status.fix;
+    d.alarm = status.alarm;
+    d.lastSeen = this.clock.now();
+    this.db.updateDevice(d.sn, { last_seen: d.lastSeen, fix: d.fix, alarm: d.alarm, health_json: JSON.stringify(d.health) });
+  }
+
+  private persistTelemetry(d: Dev): void {
+    this.db.updateDevice(d.sn, { last_seen: d.lastSeen, ...telemetryColumns(d) });
+  }
+
+  private onLegacyTelemetry(text: string, qos: number): void {
     const v = this.parseJson(text);
     const sn = typeof v?.client_id === "string" ? v.client_id : null;
     const errs = v ? this.schemas.check("messages", "legacy.telemetry", v) : [{ path: "", message: "非 JSON 对象" }];
     this.logRx(sn, topics.legacyTelemetry, qos, text, errs.length ? `遥测 Schema 不符：${errs[0].message}` : undefined);
     if (errs.length || !v || !sn) return;
     const dev = this.ensure(sn);
-    if (!dev) return;
+    if (!dev || dev.standardSeen) return;
+    if (dev.telemetry && (!dev.client.caps || V11_OPS.some((op) => dev.client.supports(op)))) return;
     dev.lastSeen = this.clock.now();
-    dev.alarm = Number(v.warn_status);
-    if (typeof v.gga === "string") {
-      const g = parseGga(v.gga);
-      if (g) {
-        dev.lat = g.lat;
-        dev.lon = g.lon;
-        dev.gga = v.gga;
-        dev.fix = FIX_NAME[g.quality] ?? String(g.quality);
-      }
-    }
-    this.db.updateDevice(sn, { last_seen: dev.lastSeen, alarm: dev.alarm, lat: dev.lat ?? null, lon: dev.lon ?? null, gga: dev.gga ?? null, fix: dev.fix ?? null });
-    const b = dev.baseline;
-    if (dev.online && b && ((typeof v.fence_set_ver === "number" && v.fence_set_ver !== b.set_ver) || (typeof v.profile_rev === "number" && b.profile_rev !== undefined && v.profile_rev !== b.profile_rev))) {
-      this.markStale(dev, "遥测中的 fence_set_ver/profile_rev 与基线不一致");
-      this.scheduleReconcile(sn, "telemetry");
-    }
+    applyLegacyTelemetry(dev, v);
+    this.persistTelemetry(dev);
+    this.checkTelemetryDrift(dev, v.fence_set_ver, v.profile_rev);
     this.touch(sn);
+  }
+
+  private checkTelemetryDrift(d: Dev, setVer: unknown, profileRev: unknown): void {
+    const b = d.baseline;
+    if (!d.online || !b) return;
+    const setDrift = typeof setVer === "number" && setVer !== b.set_ver;
+    const profileDrift = typeof profileRev === "number" && profileRev !== b.profile_rev &&
+      (b.caps.ops["alarm.profile.list"] === 1 || b.caps.ops["alarm.profile.get"] === 1);
+    if (setDrift || profileDrift) {
+      this.markStale(d, "遥测中的 set_ver/profile_rev 与基线不一致");
+      this.scheduleReconcile(d.sn, "telemetry");
+    }
   }
 
   private markStale(d: Dev, note: string): void {
@@ -421,15 +459,16 @@ export class DeviceManager {
   }
 
   /** 公开对账：合并并发请求（排队中的对账只保留一个）。 */
-  reconcileNow(sn: string, reason = "manual"): Promise<Reply | void> {
+  reconcileNow(sn: string, reason = "manual"): Promise<Reply> {
     const d = this.need(sn);
     if (d.queued) return d.queued;
     const p = this.withLock(d, async () => {
       d.queued = undefined;
       await this.reconcileLocked(d, reason);
+      return this.replyState(d);
     });
     d.queued = p;
-    return p.then(() => this.replyState(d));
+    return p;
   }
   private replyState(d: Dev): Reply {
     return { status: 200, body: { ok: d.syncState !== "error" && d.syncState !== "offline", sync_state: d.syncState, sync_note: d.syncNote, device: this.summary(d) } };
@@ -457,7 +496,8 @@ export class DeviceManager {
     }
     this.setSync(d, "syncing", reason);
     const prev = d.baseline;
-    const r = await reconcile(d.client, { prev, now: () => this.clock.now() });
+    const opts = { now: () => this.clock.now(), onStatus: (status: StatusData) => this.saveStatus(d, status) };
+    const r = await reconcile(d.client, { ...opts, prev, observedProfileRev: reason === "telemetry" ? d.telemetry?.profile_rev : undefined });
     if (!r.ok || !r.baseline) {
       const state: SyncState = d.online ? "error" : "offline";
       this.setSync(d, state, r.error ?? "对账失败");
@@ -470,7 +510,7 @@ export class DeviceManager {
       this.queue.discardAll(d.sn, "设备 set_ver 倒退，视为 SN 复用/重置");
       this.db.dismissConflicts(d.sn);
       this.record("sn-reset", d.sn, { prev_set_ver: prev.set_ver, set_ver: base.set_ver });
-      base = (await reconcile(d.client, { now: () => this.clock.now() })).baseline ?? base;
+      base = (await reconcile(d.client, opts)).baseline ?? base;
     }
     d.baseline = base;
     d.fw = base.caps.fw;
@@ -502,7 +542,7 @@ export class DeviceManager {
     return { sn, set_ver: b?.set_ver ?? null, limits: b?.caps.limits ?? null, baseline_at: b?.at ?? null, slots: b ? b.slots.map((s) => this.slotJson(s)) : [], profiles: b ? Object.values(b.profiles) : [], profile_rev: b?.profile_rev ?? null };
   }
   private ca3Supported(d: Dev): boolean {
-    const ops = d.baseline?.caps.ops;
+    const ops = d.client.caps?.ops ?? d.baseline?.caps.ops;
     return !!ops && CA3_OPS.every((op) => ops[op] === 1);
   }
   detail(sn: string): Record<string, unknown> {
@@ -704,6 +744,54 @@ export class DeviceManager {
     return [...desired].map(([slot, raw]) => ({ slot, ...decodeRecord(raw, crc32(raw)) }));
   }
 
+  async setRemoteAlarm(sn: string, active: BinaryFlag): Promise<Reply> {
+    const d = this.need(sn);
+    return this.withLock(d, async () => {
+      if (!d.online) return { status: 409, body: { error: "offline", message: "设备离线" } };
+      if (!d.client.supports("alarm.remote")) return { status: 422, body: { error: "unsupported", code: Code.UNSUPPORTED, message: "设备未宣告 alarm.remote" } };
+      const r = await d.client.remoteAlarm(active);
+      if (r.kind !== "ok") {
+        if (r.kind === "unknown" || r.kind === "rejected") this.scheduleReconcile(sn, "alarm.remote");
+        return this.operationFailure(r);
+      }
+      mergeHealth(d.health, { remote_alarm: r.data.active });
+      d.lastSeen = this.clock.now();
+      this.db.updateDevice(sn, { last_seen: d.lastSeen, health_json: JSON.stringify(d.health) });
+      this.record("alarm.remote", sn, { active: r.data.active });
+      this.touch(sn);
+      return { status: 200, body: { ok: true, active: r.data.active } };
+    });
+  }
+
+  profiles(sn: string): { profile_rev: number | null; profiles: Baseline["profiles"][number][] } {
+    const b = this.need(sn).baseline;
+    return { profile_rev: b?.profile_rev ?? null, profiles: Object.values(b?.profiles ?? {}) };
+  }
+
+  async refreshProfiles(sn: string): Promise<Reply> {
+    const d = this.need(sn);
+    return this.withLock(d, async () => {
+      if (!d.online) return { status: 409, body: { error: "offline", message: "设备离线" } };
+      const b = d.baseline;
+      if (!b || !d.client.caps) return { status: 409, body: { error: "no-baseline", message: "请先完成设备对账" } };
+      if (!d.client.supports("alarm.profile.list") && !d.client.supports("alarm.profile.get")) {
+        return { status: 422, body: { error: "unsupported", code: Code.UNSUPPORTED, message: "设备未宣告档案读取操作" } };
+      }
+      const r = await readProfiles(d.client);
+      if (r.kind !== "ok") return this.operationFailure(r);
+      d.baseline = { ...b, ...r.data };
+      d.lastSeen = this.clock.now();
+      this.persist(d);
+      this.touch(sn);
+      return { status: 200, body: { ok: true, ...this.profiles(sn) } };
+    });
+  }
+
+  private operationFailure(r: Exclude<ApiResult<unknown>, { kind: "ok" }>): Reply {
+    if (r.kind === "error") return { status: 422, body: { error: "device", code: r.code, msg: r.msg, data: r.data } };
+    return { status: r.kind === "unknown" ? 504 : 503, body: { error: r.kind, message: r.reason } };
+  }
+
   async setProfile(sn: string, type: number, body: unknown, ifRev?: number): Promise<Reply> {
     const d = this.need(sn);
     try {
@@ -775,7 +863,11 @@ export class DeviceManager {
       this.queue.discardAll(sn, "管理员重置设备");
       this.db.dismissConflicts(sn);
       d.baseline = undefined;
-      this.persist(d, { baseline_json: null });
+      d.telemetry = undefined;
+      d.health = {};
+      d.standardSeen = false;
+      d.lat = d.lon = d.gga = d.fix = d.alarm = undefined;
+      this.persist(d, telemetryColumns(d));
       this.record("sn-reset", sn, { by: "admin" });
       await this.refreshLocked(d, "reset");
     });

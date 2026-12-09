@@ -3,6 +3,7 @@ import mqtt, { type MqttClient } from "mqtt";
 import { FenceClient } from "../protocol/client.js";
 import { DeviceSession, type TraceEntry } from "../protocol/session.js";
 import { Schemas } from "../protocol/schemas.js";
+import { parseObject } from "../protocol/envelope.js";
 import { topics } from "../protocol/topics.js";
 import { mqttTlsOptions } from "../src/mqttTls.js";
 
@@ -28,6 +29,7 @@ export class ServerSide {
   readonly events: Captured[] = [];
   readonly online: Captured[] = [];
   readonly trace: TraceEntry[] = [];
+  telemetry?: Captured & { qos: number; retain: boolean };
   private readonly rawWaiters = new Map<number, (c: Captured) => void>();
 
   constructor(
@@ -61,7 +63,7 @@ export class ServerSide {
       trace: (e) => this.trace.push(e),
     });
     this.fence = new FenceClient(this.session);
-    this.client.on("message", (t, payload) => {
+    this.client.on("message", (t, payload, packet) => {
       const text = payload.toString("utf8");
       let json: any;
       try {
@@ -77,6 +79,8 @@ export class ServerSide {
           this.rawWaiters.delete(rid!);
           w(cap);
         } else this.session.handleResponse(payload);
+      } else if (t === topics.telemetry(this.sn)) {
+        this.telemetry = { ...cap, json: parseObject(payload).payload, qos: packet.qos, retain: packet.retain };
       } else if (t === topics.evt(this.sn)) this.events.push(cap);
       else if (t === topics.online(this.sn)) {
         this.online.push(cap);
@@ -88,7 +92,12 @@ export class ServerSide {
       this.client.once("error", rej);
     });
     await new Promise<void>((res, rej) =>
-      this.client.subscribe([topics.resp(this.sn), topics.evt(this.sn), topics.online(this.sn)], { qos: 1 }, (e) => (e ? rej(e) : res())),
+      this.client.subscribe({
+        [topics.resp(this.sn)]: { qos: 1 },
+        [topics.evt(this.sn)]: { qos: 1 },
+        [topics.online(this.sn)]: { qos: 1 },
+        [topics.telemetry(this.sn)]: { qos: 1 },
+      }, (e) => (e ? rej(e) : res())),
     );
     // 保留的 online 消息在订阅后立即到达
     await new Promise((r) => setTimeout(r, 300));
@@ -130,6 +139,12 @@ export class ServerSide {
       if (Date.now() - t0 > ms) return undefined;
       await new Promise((r) => setTimeout(r, 25));
     }
+  }
+
+  async waitTelemetry(ms = 12_000): Promise<ServerSide["telemetry"]> {
+    const deadline = Date.now() + ms;
+    while (!this.telemetry && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    return this.telemetry;
   }
 
   async stop(): Promise<void> {

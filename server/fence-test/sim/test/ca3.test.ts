@@ -57,7 +57,7 @@ function makeHarness(ca3Opts: Parameters<typeof SimDevice.prototype.restore> ext
 describe("SimDevice CA3", () => {
   it("未启用 CA3 的旧设备返回 2 UNSUPPORTED", () => {
     const outs: Out[] = [];
-    const dev = new SimDevice({ sn: "LEGACY01" }, (o) => outs.push(o));
+    const dev = new SimDevice({ sn: "LEGACY01", ca3: false }, (o) => outs.push(o));
     dev.receive(JSON.stringify({ v: 1, id: 1, op: "cfg.ca.get", args: { target: "mqtt" } }));
     expect(JSON.parse(outs[0].payload).code).toBe(Code.UNSUPPORTED);
   });

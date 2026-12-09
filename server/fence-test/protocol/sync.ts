@@ -1,8 +1,9 @@
 // 对账（S0 v1.0 §6.2）：caps → list → 比较 set_ver 与逐槽 ver/crc（含墓碑版本）→ 拉取变化槽（分页）
 // → 再 list 确认期间未变（否则重算）；档案经 dev.status.profile_rev 对账。
 // fence.changed / 遥测里的 fence_set_ver / profile_rev 只触发对账，本身不当作数据。
-import type { ApiResult, FenceClient, Profile, SlotItem, SlotRecord, Caps } from "./client.js";
+import type { ApiResult, FenceClient, Profile, SlotItem, SlotRecord, Caps, StatusData } from "./client.js";
 import { describe } from "./client.js";
+import { Code } from "./codes.js";
 import type { RecordView } from "./record.js";
 
 export interface SlotBase {
@@ -44,6 +45,8 @@ function sameItem(a: SlotItem, b: SlotItem): boolean {
 export interface ReconcileOptions {
   prev?: Baseline;
   now?: () => number;
+  onStatus?: (status: StatusData) => void;
+  observedProfileRev?: number;
   /** 重算上限，防止设备持续被本地改写时死循环 */
   maxRounds?: number;
 }
@@ -100,26 +103,26 @@ export async function reconcile(client: FenceClient, opt: ReconcileOptions = {})
     }
     if (!stable) return fail("设备持续变化，对账未能稳定");
   }
-  const profiles: Record<number, Profile> = {};
+  let profiles: Record<number, Profile> = {};
   let profileChanged = false;
   if (client.supports("dev.status")) {
     const st = await client.status();
     if (st.kind !== "ok") return fail(`dev.status 失败：${describe(st)}`);
+    opt.onStatus?.(st.data);
     profileRev = st.data.profile_rev;
     if (!hasFence) setVer = st.data.set_ver;
-    if (profileRev !== undefined && client.supports("alarm.profile.get")) {
-      const reuse = prev?.profile_rev === profileRev;
-      if (reuse) Object.assign(profiles, prev!.profiles);
-      else {
-        profileChanged = true;
-        const types = Math.min(caps.limits.types, 32);
-        for (let t = 0; t < types; t++) {
-          const p = await client.profileGet(t);
-          if (p.kind === "ok") profiles[t] = p.data;
-          else if (p.kind === "error" && p.code === 9) return fail("档案拉取期间变化");
-          else return fail(`alarm.profile.get(${t}) 失败：${describe(p)}`);
-        }
-      }
+  }
+  if (client.supports("alarm.profile.list") || client.supports("alarm.profile.get")) {
+    const reuse = profileRev !== undefined && prev?.profile_rev === profileRev &&
+      (opt.observedProfileRev === undefined || opt.observedProfileRev === profileRev) &&
+      Object.keys(prev.profiles).length === caps.limits.types;
+    if (reuse) profiles = prev.profiles;
+    else {
+      const p = await readProfiles(client);
+      if (p.kind !== "ok") return fail(`报警档案拉取失败：${describe(p)}`);
+      profileRev = p.data.profile_rev ?? profileRev;
+      profiles = p.data.profiles;
+      profileChanged = true;
     }
   }
   const baseline: Baseline = { caps, set_ver: setVer, slots: slotsOut, profile_rev: profileRev, profiles, at: now() };
@@ -129,6 +132,33 @@ export async function reconcile(client: FenceClient, opt: ReconcileOptions = {})
     return !o || o.ver !== s.ver || o.crc !== s.crc;
   }).map((s) => s.slot);
   return { ok: true, baseline, changedSlots: changed, setVerChanged: prev?.set_ver !== setVer, profileChanged, steps };
+}
+
+export async function readProfiles(client: FenceClient): Promise<ApiResult<{ profile_rev?: number; profiles: Record<number, Profile> }>> {
+  if (client.supports("alarm.profile.list")) {
+    const r = await client.profileList();
+    if (r.kind === "ok") {
+      const { profile_rev, items } = r.data;
+      const profiles = Object.fromEntries(items.map((p) => [p.type, { ...p, profile_rev }]));
+      return { ...r, data: { profile_rev, profiles } };
+    }
+    if (r.kind !== "error" || r.code !== Code.UNSUPPORTED || !client.supports("alarm.profile.get")) return r;
+  }
+  const profiles: Record<number, Profile> = {};
+  let profile_rev: number | undefined;
+  let attempts = 0;
+  if (!client.supports("alarm.profile.get") || !client.caps) return { kind: "rejected", reason: "设备未宣告档案读取操作" };
+  for (let type = 0; type < client.caps.limits.types; type++) {
+    const r = await client.profileGet(type);
+    if (r.kind !== "ok") return r;
+    if (r.schemaErrors.length || r.data.type !== type || (profile_rev !== undefined && profile_rev !== r.data.profile_rev)) {
+      return { kind: "rejected", reason: "档案应答非法或拉取期间修订号变化" };
+    }
+    profiles[type] = r.data;
+    profile_rev = r.data.profile_rev;
+    attempts += r.attempts;
+  }
+  return { kind: "ok", data: { profile_rev, profiles }, attempts, schemaErrors: [] };
 }
 
 export function slotBase(b: Baseline, slot: number): SlotBase | undefined {

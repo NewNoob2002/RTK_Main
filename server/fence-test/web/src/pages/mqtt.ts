@@ -37,7 +37,7 @@ export function mqttPage(root: HTMLElement): () => void {
       kpi("Broker 连接", badge(ov.mqttConnected ? "已连接" : "已断开", ov.mqttConnected ? "ok" : "err"), String(cfg.mqttUrl ?? "—")),
       kpi("在线设备", `${onlineCnt} / ${devices.length}`, "实时跟踪 p2/<SN>/online"),
       kpi("TLS 传输", badge(tlsInfo.enabled ? `TLS 1.2 (${tlsInfo.rejectUnauthorized ? "严验 CA" : "跳过验链"})` : "明文 TCP", tlsInfo.enabled ? "ok" : "warn"), tlsInfo.servername ? `SNI: ${tlsInfo.servername}` : "IP / 默认 SNI"),
-      kpi("最近报文", `${(ov.recentLogs ?? []).length} 条`, "协议 v1.0.1 + CA3 cfg.ca.*"),
+      kpi("最近报文", `${(ov.recentLogs ?? []).length} 条`, "协议 v1.0.1 / v1.1 · CA3"),
     );
 
     clear(portWrap);
@@ -53,8 +53,8 @@ export function mqttPage(root: HTMLElement): () => void {
       ["设备连接地址（TLS）", `${host}:8883`],
       ["明文调试端口（仅隔离）", `${host}:1883`],
       ["协议与心跳", "MQTT 3.1.1 · Clean Session=true · Keep Alive 60 s"],
-      ["主题规范", "p2/<SN>/req · p2/<SN>/resp · p2/<SN>/evt · p2/<SN>/online"],
-      ["身份规则", "默认 Client ID = Username = <SN>（可经 0x33/网页配置 ≤15 B）"],
+      ["主题规范", "p2/<SN>/req · p2/<SN>/resp · p2/<SN>/evt · p2/<SN>/online · p2/<SN>/telemetry"],
+      ["身份规则", "Client ID 和 Username 缺省使用 SN。网页或控制台支持 0–63 B 可见 ASCII。蓝牙 0x33 支持 15 B 加 NUL 或完整 16 B SN。"],
       ["CA 策略（V3.1.2）", "设备不内置 CA，首次启用 TLS 须经网页 /ca 或蓝牙 0x34 导入 CA"],
     ];
     for (const [k, v] of items) {

@@ -1,6 +1,6 @@
 // 设备详情页的 CA3 远程证书联调面板：查询三目标、本地预检、768 B 分片下发（支持负向测试）、删除与 dev.ca 事件跟踪。
 import { api } from "../api.js";
-import { badge, clear, fmtDateTime, h, toast } from "../dom.js";
+import { badge, fmtDateTime, h, toast } from "../dom.js";
 
 const TARGETS = ["mqtt", "ntrip", "http"] as const;
 
@@ -37,6 +37,7 @@ function stateBadge(state: string | undefined): HTMLElement {
 export function renderCaPanel(sn: string, supported: boolean, online: boolean, st: CaPanelState, rerender: () => void): HTMLElement {
   const encSn = encodeURIComponent(sn);
   const box = h("div", { test: "ca-panel" });
+  const action = { "data-ca-action": "", disabled: !supported || !online };
 
   const refreshAll = async (): Promise<void> => {
     const r = await api("GET", `/api/devices/${encSn}/ca`);
@@ -97,7 +98,7 @@ export function renderCaPanel(sn: string, supported: boolean, online: boolean, s
       "div",
       { class: "row" },
       h("div", { class: "grow" }, badge(supported ? "已宣告 CA3 (cfg.ca.*)" : "未宣告 CA3", supported ? "ok" : "mut"), " ", h("span", { class: "muted", text: online ? "活动会话在线，可按需查询/下发" : "设备离线（CA3 不支持离线排队）" })),
-      h("button", { class: "primary", text: "查询三目标 (cfg.ca.get)", test: "ca-refresh", onclick: () => void refreshAll() }),
+      h("button", { class: "primary", text: "查询三目标 (cfg.ca.get)", ...action, test: "ca-refresh", onclick: () => void refreshAll() }),
     ),
   );
 
@@ -118,7 +119,7 @@ export function renderCaPanel(sn: string, supported: boolean, online: boolean, s
         h("td", { class: "mono", text: data?.not_after ?? "—" }),
         h("td", { class: "mono", text: data?.size !== undefined ? `${data.size} B` : "—" }),
         h("td", { class: "mono", text: sha, title: data?.sha256 ?? "" }),
-        h("td", {}, h("button", { class: "danger", text: "删除", test: `ca-reset-${t}`, onclick: () => void resetTarget(t) })),
+        h("td", {}, h("button", { class: "danger", text: "删除", ...action, test: `ca-reset-${t}`, onclick: () => void resetTarget(t) })),
       ),
     );
   }
@@ -178,21 +179,23 @@ export function renderCaPanel(sn: string, supported: boolean, online: boolean, s
         {},
         h("button", { text: "本地预检", test: "ca-inspect", onclick: () => void inspectPem() }),
         " ",
-        h("button", { class: "primary", text: "分片下发 (cfg.ca.set)", test: "ca-upload", onclick: () => void uploadPem() }),
+        h("button", { class: "primary", text: "分片下发 (cfg.ca.set)", ...action, test: "ca-upload", onclick: () => void uploadPem() }),
       ),
     ),
   );
 
-  // 最近 dev.ca 事件
-  if (st.caEvents.length) {
-    const evBody = h("tbody", { test: "ca-events" });
-    clear(evBody);
-    for (const e of st.caEvents.slice(0, 10)) {
-      evBody.appendChild(h("tr", {}, h("td", { text: fmtDateTime(e.ts) }), h("td", {}, badge(e.data.applied ? "applied" : `rollback:${String(e.data.reason ?? "")}`, e.data.applied ? "ok" : "err")), h("td", { class: "mono", text: JSON.stringify(e.data) })));
-    }
-    box.append(h("div", { class: "card" }, h("h3", { text: "最近 dev.ca 事件" }), h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "时间" }), h("th", { text: "结果" }), h("th", { text: "载荷" }))), evBody)));
-  }
+  const evBody = h("tbody", { test: "ca-events" });
+  updateCaEvents(evBody, st.caEvents);
+  box.append(h("section", { class: "card" }, h("h3", { text: "最近 dev.ca 事件" }),
+    h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "时间" }), h("th", { text: "结果" }), h("th", { text: "载荷" }))), evBody))));
 
   box.append(h("div", { class: "card" }, h("h3", { text: "联调输出" }), h("pre", { class: "mono", test: "ca-output", text: st.output })));
   return box;
+}
+
+export function updateCaEvents(body: HTMLElement, events: CaPanelState["caEvents"]): void {
+  body.replaceChildren(...events.slice(0, 10).map((e) => h("tr", {},
+    h("td", { text: fmtDateTime(e.ts) }),
+    h("td", {}, badge(e.data.applied ? "applied" : `rollback:${String(e.data.reason ?? "")}`, e.data.applied ? "ok" : "err")),
+    h("td", { class: "mono", text: JSON.stringify(e.data) }))));
 }

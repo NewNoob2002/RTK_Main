@@ -14,6 +14,8 @@ import { httpLabPage } from "./pages/httpLab.js";
 
 const app = document.getElementById("app")!;
 let cleanup: (() => void) | undefined;
+let cleanupShell: (() => void) | undefined;
+let routeGeneration = 0;
 let authed = false;
 
 function initTheme(): void {
@@ -44,12 +46,12 @@ setOnUnauthorized(() => {
 function shell(active: string): HTMLElement {
   const dot = h("span", { class: "wsdot" + (wsState.connected ? " on" : ""), test: "ws-dot" });
   const wsText = h("span", { text: wsState.connected ? "实时已连" : "实时断开" });
-  onWsState(() => {
+  cleanupShell = onWsState(() => {
     dot.classList.toggle("on", wsState.connected);
     wsText.textContent = wsState.connected ? "实时已连" : "实时断开";
   });
   const link = (href: string, text: string, key: string) =>
-    h("a", { href, text, class: active === key ? "active" : "", test: `nav-${key}` });
+    h("a", { href, text, class: active === key ? "active" : "", "aria-current": active === key ? "page" : undefined, test: `nav-${key}` });
 
   const curTheme = document.documentElement.getAttribute("data-theme");
   const isDark = curTheme === "dark" || (!curTheme && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -71,34 +73,34 @@ function shell(active: string): HTMLElement {
   });
 
   const view = h("main", { id: "view" });
-  const top = h(
-    "header",
-    { class: "top" },
-    h("div", { class: "brand" }, h("span", { class: "brand-mark" }), h("h1", { text: "RTK P2 测试控制台" })),
-    h(
-      "nav",
-      {},
+  const top = h("header", { class: "top" },
+    h("a", { href: "#/devices", class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), h("h1", { text: "RTK P2 控制台" })),
+    h("div", { class: "top-actions" }, h("span", { class: "ws-pill", role: "status" }, dot, wsText), themeBtn, out));
+  const nav = h("nav", { class: "console-nav", "aria-label": "主导航" },
+    h("div", { class: "nav-group" }, h("span", { text: "设备监控" }),
       link("#/devices", "设备与围栏", "devices"),
+      link("#/events", "事件", "events"),
+      link("#/log", "MQTT 流水", "log")),
+    h("div", { class: "nav-group" }, h("span", { text: "接入与诊断" }),
       link("#/mqtt", "MQTT 接入", "mqtt"),
       link("#/ntrip", "NTRIP 转接", "ntrip"),
       link("#/http-lab", "HTTP(S) 与证书", "http-lab"),
-      link("#/log", "MQTT 流水", "log"),
-      link("#/events", "事件", "events"),
-      link("#/admin", "管理员诊断", "admin"),
-    ),
-    h("div", { class: "top-actions" }, h("span", { class: "ws-pill" }, dot, wsText), themeBtn, out),
-  );
+      link("#/admin", "管理员诊断", "admin")));
   clear(app);
-  append(app, [top, view]);
+  append(app, [top, h("div", { class: "console-layout" }, nav, view)]);
   return view;
 }
 
 async function route(): Promise<void> {
+  const generation = ++routeGeneration;
   cleanup?.();
   cleanup = undefined;
+  cleanupShell?.();
+  cleanupShell = undefined;
   const hash = location.hash.replace(/^#/, "") || "/devices";
   if (!authed) {
     const me = await api("GET", "/api/me");
+    if (generation !== routeGeneration) return;
     authed = me.status === 200;
   }
   if (!authed) {

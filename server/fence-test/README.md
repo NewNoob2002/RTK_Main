@@ -1,14 +1,14 @@
 # 围栏测试服务器（WP-FENCE-SRV · S1）
 
-按冻结的 **S0 v1.0** MQTT 围栏协议（`RTK_main/docs/protocol/mqtt_fence_protocol.md`，Schema/向量在
-`RTK_main/docs/protocol/mqtt/`）实现的测试用服务端 + 设备模拟器 + 双向一致性测试工具。**仅用于测试环境**，
+测试用服务端、设备模拟器和双向一致性工具，支持 **S0 v1.0.1** 基础协议、**CA3** 和 **v1.1** 扩展（`RTK_main/docs/protocol/mqtt_fence_protocol.md`，Schema/向量在
+`RTK_main/docs/protocol/mqtt/`）。**仅用于测试环境**，
 单账户、无多租户、无生产级加固。
 
 | 目录 | 内容 |
 |---|---|
-| `protocol/` | 纯 TS 协议库：严格 JSON、附录 A 二进制记录↔JSON 视图、CRC32、分页、Ajv(Draft-07) 直接加载 S0 Schema、`DeviceSession`（id/重试/幂等）、对账、冲突、离线队列(TTL)、批量事务状态机 |
-| `sim/` | S0 v1.0 设备模拟器：多 SN、10×40 槽、版本号、8 条幂等缓存、分页、60 s 事务超时、LWT/离线、本地改写与报警注入、故障注入；HTTP 控制口 |
-| `conformance/` | 双向一致性工具：`device`（测设备，本工具扮服务器，31 例）/ `server`（测服务器，本工具扮设备，12 例）；文本 + JSON 报告 |
+| `protocol/` | 纯 TS 协议库：严格 JSON、附录 A 二进制记录↔JSON 视图、CRC32、分页、Ajv(Draft-07) 直接加载 S0、CA3 和 v1.1 Schema、`DeviceSession`（id/重试/幂等）、对账、冲突、离线队列(TTL)、批量事务状态机 |
+| `sim/` | MQTT v1.1 设备模拟器：多 SN、10×40 槽、版本号、8 条幂等缓存、分页、60 s 事务超时、LWT/离线、本地改写与报警注入、故障注入；HTTP 控制口 |
+| `conformance/` | 双向一致性工具：`device`（测设备，本工具扮服务器）/ `server`（测服务器，本工具扮设备）；文本 + JSON 报告 |
 | `src/` | **fence-svc**：REST + WebSocket 推送、SQLite（Node 内置 `node:sqlite`）、MQTT / ThingsBoard 传输、登录/会话/限速、凭证打码 |
 | `web/` | Vite + Leaflet（在线 OSM 瓦片）前端，无框架，全部用 `textContent` 渲染（防 XSS） |
 | `test/e2e/` | Playwright(系统 Chrome) 端到端脚本 |
@@ -45,7 +45,7 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `TB_URL` | 空 | `tb` 必填，ThingsBoard HTTP(S) 基础地址，例如 `https://tb.example.com` |
 | `TB_USERNAME` / `TB_PASSWORD` | 空 | `tb` 必填，使用有权读设备及发送 RPC 的 ThingsBoard 租户账号；通过环境变量或本地 `.env` 注入 |
 | `TB_DEVICES` | 空 | `tb` 可选，`SN=设备 UUID` 的逗号列表；留空时每次连接读取租户设备列表，以设备名作为 SN |
-| `MQTT_URL` `MQTT_USERNAME` `MQTT_PASSWORD` | `mqtt://127.0.0.1:1883` | 订阅 `p2/+/resp` `p2/+/evt` `p2/+/online` 与 `v1/devices/me/telemetry` |
+| `MQTT_URL` `MQTT_USERNAME` `MQTT_PASSWORD` | `mqtt://127.0.0.1:1883` | 订阅 `p2/+/resp` `p2/+/evt` `p2/+/online`、`p2/+/telemetry` 与旧版 `v1/devices/me/telemetry` |
 | `MQTT_CA_FILE` `MQTT_CERT_FILE` `MQTT_KEY_FILE` `MQTT_TLS_SERVERNAME` `MQTT_TLS_REJECT_UNAUTHORIZED` | 空 / `true` | TLS 1.2 预留（`mqtts://` 或 `wss://` 时生效，最低版本固定 `TLSv1.2`；客户端证书/私钥须成对配置） |
 | `COOKIE_SECURE` | false | HTTPS 部署置 true（compose 已设） |
 | `TRUST_PROXY` | false | 位于 Caddy 之后置 true，使登录限速/同源校验使用转发头 |
@@ -53,7 +53,7 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `OFFLINE_TTL_MS` | 300000 | 离线队列项 TTL（S0 默认 5 min） |
 | `RECONCILE_INTERVAL_MS` | 300000 | 周期性对账；0 关闭 |
 | `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
-| `FENCE_SPEC_DIR` | 自动查找 | S0 规范目录（含 `schema/` `vectors/`） |
+| `FENCE_SPEC_DIR` | 自动查找 | 协议目录（含 `schema/`、`vectors/`、`ca3/` 和 `v1_1/`） |
 
 ThingsBoard 模式要求设备启用 `mqtt.tb=1`，并将 `active` 保存在 `SERVER_SCOPE`（ThingsBoard 默认设置）。服务通过 REST 登录取得 JWT，收到 HTTP 401 后重新登录。双向 RPC 的 HTTP 408/504 进入 S0 超时重试，`active=false` 触发现有离线处理。WebSocket 重连会重新订阅最新 `evt`、围栏遥测和 `active`。未配置 `TB_DEVICES` 时会订阅租户内名称符合 S0 SN 格式的设备，指定映射可限定联调范围。跨网络联调请使用 HTTPS，以便保护 JWT 和登录凭证。
 
@@ -64,7 +64,7 @@ ThingsBoard 模式要求设备启用 `mqtt.tb=1`，并将 `active` 保存在 `SE
 ```bash
 cd server/fence-test
 cp .env.example .env              # 改 ADMIN_PASSWORD、MQTT_URL 等
-docker compose up -d --build      # 构建上下文是仓库根目录（需拷入冻结的 S0 规范）
+docker compose up -d --build      # 构建上下文是仓库根目录（需拷入 MQTT Schema 和向量）
 # 可选：本地联调 broker
 docker compose --profile broker up -d mosquitto
 ```
@@ -78,10 +78,12 @@ SQLite 数据在卷 `fence-data`（`/data/fence.sqlite`）。
 | | |
 |---|---|
 | `POST /api/login` `POST /api/logout` `GET /api/me` | HttpOnly + SameSite=Strict Cookie 会话 |
-| `GET /api/devices`、`GET /api/devices/:sn`、`.../fences` | 设备列表/详情（同步态、GGA、基线、队列数） |
+| `GET /api/devices`、`GET /api/devices/:sn`、`.../fences` | 设备列表/详情，含结构化 `telemetry`、`health`、`capabilities` 和同步状态 |
 | `PUT/PATCH/DELETE /api/devices/:sn/fences/:slot` | 写围栏；`if_ver` 默认取服务器基线。200 成功 / 202 离线入队 / 409 冲突(code=9) / 422 设备拒绝 / 504 无应答 |
 | `POST /api/devices/:sn/batch` | 批量事务（begin→put(txn)*→commit） |
-| `GET /api/devices/:sn/profiles`、`PUT .../profiles/:type` | 报警档案 |
+| `GET /api/devices/:sn/profiles`、`PUT .../profiles/:type` | 读取缓存档案或按修订号修改单项 |
+| `POST /api/devices/:sn/profiles/refresh` | 用 `alarm.profile.list` 一次读取全表，旧设备逐项读取 |
+| `POST /api/devices/:sn/remote-alarm` | `{"active": 0}` 停止或 `{"active": 1}` 启动。设备需在线且宣告 `alarm.remote` |
 | `GET /api/conflicts`、`POST /api/conflicts/:id/resolve` | 冲突对比；`action=use-device|overwrite` |
 | `GET/DELETE /api/queue` | 离线队列 |
 | `GET /api/events`、`GET /api/mqtt-log`、`/api/mqtt-log/export?format=json|ndjson|csv` | 事件（含 CA3 `dev.ca`）、可筛选 MQTT 流水及导出（已打码） |
@@ -104,7 +106,7 @@ npm run build && npm run test:e2e     # Playwright + 系统 Chrome（CHROME_BIN 
 ### 一致性工具（对真实 broker/设备/服务器）
 
 ```bash
-# 测设备：本工具扮服务器。默认只读；--write 才会写空闲槽（含 CA3 http 槽并在结束清理）；--slow 含 60 s 事务超时
+# 测设备：本工具扮服务器。默认只读；--write 才会写空闲槽（含 CA3 http 槽与远程报警，用例结束时恢复）；--slow 含 60 s 事务超时
 node dist/conformance/cli.js device --broker mqtts://host:8883 --ca ca.pem --sn <SN> [--write] [--slow] --json r.json --text r.txt
 # 测服务器：本工具扮设备（随机 SN，结束后重置），需与被测服务器共用 broker
 node dist/conformance/cli.js server --server-url https://host:8443 --user admin --password '***' \
@@ -119,7 +121,7 @@ node dist/conformance/cli.js ca3 reset --broker mqtts://host:8883 --ca ca.pem --
 
 ### 模拟器控制口
 
-`--control-port 7071`（默认仅监听 127.0.0.1，可用 `SIM_CONTROL_TOKEN` 要求 Bearer；加 `--ca3 [--ca3-mqtt-pem file]` 启用 CA3 模拟）：
+`--control-port 7071`（默认仅监听 127.0.0.1，可用 `SIM_CONTROL_TOKEN` 要求 Bearer；默认模拟 17 项操作并每 5 秒发布标准遥测。`--legacy` 模拟 12 项操作，搭配 `--ca3` 模拟 15 项。`--ca3-mqtt-pem file` 可预置 MQTT CA）：
 `GET /sims`、`POST /sims/:sn/{offline,online,reboot,local-put,local-delete,alarm,position,profile,faults,ca}`。
 例：`curl -XPOST localhost:7071/sims/SIM0001/ca -d '{"trialOutcome":"tls"}'`（让下次 MQTT 试连触发 `tls` 回滚并上报 `dev.ca`）。
 

@@ -23,6 +23,9 @@ describe("测服务器：对 fence-svc 全量通过", () => {
       console.log(txt);
       expect(r.summary.fail, txt).toBe(0);
       expect(r.summary.passed).toBeGreaterThanOrEqual(10);
+      for (const id of ["S-V11-PROFILES", "S-V11-TELEMETRY", "S-V11-REMOTE"]) {
+        expect(r.results.find((x) => x.id === id)?.status, txt).toBe("pass");
+      }
     } finally {
       await suite.stop();
     }

@@ -1,7 +1,7 @@
 // 类型化的 S0 操作客户端：把 DeviceSession.request 的 Outcome 归一为 ApiResult，
 // 并封装 fence.get 分页拉取与 CRC 复核。服务器、一致性工具、集成测试共用。
 import { Code, type Ca3Target } from "./codes.js";
-import type { Args } from "./envelope.js";
+import type { Args, BinaryFlag, DeviceHealth, FixName, RemoteAlarmState } from "./envelope.js";
 import type { DeviceSession, Outcome } from "./session.js";
 import { decodeRecord, fromBase64, toBase64, type RecordView } from "./record.js";
 import { joinPages } from "./paging.js";
@@ -29,20 +29,26 @@ export interface ListData {
   set_ver: number;
   items: SlotItem[];
 }
-export interface StatusData {
-  net: string;
-  fix: string;
+export interface StatusData extends DeviceHealth {
+  net: "online";
+  fix: FixName;
   set_ver: number;
-  alarm: number;
+  alarm: 0 | 1 | 2;
   profile_rev?: number;
 }
-export interface Profile {
+export interface ProfileItem {
   type: number;
-  profile_rev: number;
   mode: number;
   sound: number;
   blink_ms: number | null;
   motor: number;
+}
+export interface Profile extends ProfileItem {
+  profile_rev: number;
+}
+export interface ProfileListData {
+  profile_rev: number;
+  items: ProfileItem[];
 }
 export interface SlotRecord {
   slot: number;
@@ -84,6 +90,7 @@ export class FenceClient {
       const raw = r.data as Partial<{ fw: string; proto: number[]; ops: Array<{ op: string; ver: number }>; limits: Caps["limits"] }>;
       const hasV1 = Array.isArray(raw.ops) && raw.limits !== undefined && typeof raw.limits === "object";
       if (hasV1) {
+        if (r.schemaErrors.length) return { kind: "rejected", reason: r.schemaErrors[0] };
         this.caps = {
           fw: typeof raw.fw === "string" ? raw.fw : "unknown",
           proto: Array.isArray(raw.proto) ? raw.proto : [1],
@@ -101,14 +108,22 @@ export class FenceClient {
       }
       this.session.maxInflight = Math.max(1, this.caps.limits.max_inflight);
       this.session.maxDownBytes = this.caps.limits.max_down_bytes;
+      this.session.maxUpBytes = this.caps.limits.max_up_bytes;
     }
     return r;
   }
   supports(op: string): boolean {
     return this.caps?.ops[op] === 1;
   }
-  status() {
-    return this.call<StatusData>("dev.status", {});
+  async status(): Promise<ApiResult<StatusData>> {
+    const r = await this.call<StatusData>("dev.status", {});
+    if (r.kind === "ok") {
+      if (r.schemaErrors.length) return { kind: "rejected", reason: r.schemaErrors[0] };
+      if ((this.supports("alarm.profile.list") || this.supports("alarm.remote")) && r.data.profile_rev === undefined) {
+        return { kind: "rejected", reason: "v1.1 dev.status 缺少 profile_rev" };
+      }
+    }
+    return r;
   }
   list() {
     return this.call<ListData>("fence.list", {});
@@ -135,6 +150,24 @@ export class FenceClient {
   }
   profileGet(type: number) {
     return this.call<Profile>("alarm.profile.get", { type });
+  }
+  async profileList(): Promise<ApiResult<ProfileListData>> {
+    const r = await this.call<ProfileListData>("alarm.profile.list", {});
+    if (r.kind === "ok") {
+      if (r.schemaErrors.length) return { kind: "rejected", reason: r.schemaErrors[0] };
+      const { items } = r.data;
+      if (!Array.isArray(items) || items.length === 0 || (this.caps && items.length !== this.caps.limits.types) || items.some((p, i) => p?.type !== i)) {
+        return { kind: "rejected", reason: "档案列表不完整或 type 顺序非法" };
+      }
+    }
+    return r;
+  }
+  async remoteAlarm(active: BinaryFlag): Promise<ApiResult<RemoteAlarmState>> {
+    const r = await this.call<RemoteAlarmState>("alarm.remote", { active });
+    if (r.kind === "ok" && (r.schemaErrors.length || r.data.active !== active)) {
+      return { kind: "rejected", reason: "远程报警应答与请求不符" };
+    }
+    return r;
   }
   profileSet(type: number, ifRev: number, p: { mode: number; sound: number; blink_ms: number | null; motor: number }) {
     return this.call<{ type: number; profile_rev: number }>("alarm.profile.set", { type, if_profile_rev: ifRev, ...p });

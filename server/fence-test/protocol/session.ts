@@ -1,6 +1,6 @@
 // 单设备请求会话（S0 v1.0 §3）：ID 持久递增分配、在途数受 caps.max_inflight 约束、
 // 10 s 同 ID 同载荷重发（最多 3 次）、最终无应答 → 结果未知（须对账）、设备离线 → 未知。
-import { PROTO } from "./codes.js";
+import { PROTO, V11_OPS } from "./codes.js";
 import { realClock, type Clock } from "./clock.js";
 import { buildRequest, parseResponse, type Args, type Response } from "./envelope.js";
 import type { Schemas } from "./schemas.js";
@@ -67,6 +67,7 @@ export class DeviceSession {
   private online = true;
   maxInflight: number;
   maxDownBytes: number | undefined;
+  maxUpBytes: number | undefined;
   private readonly opts: SessionOptions;
 
   constructor(opts: SessionOptions) {
@@ -171,7 +172,12 @@ export class DeviceSession {
       return false;
     }
     const schemaErrors = this.opts.schemas?.checkResponse(p.op, r).map((e) => `${e.path || "/"} ${e.message}`) ?? [];
-    this.trace({ dir: "rx", topic: topics.resp(this.sn), id: r.id, op: p.op, code: r.code, bytes: byteLength(text), payload: text, note: schemaErrors.length ? `Schema 不符：${schemaErrors[0]}` : undefined });
+    const size = typeof bytes === "string" ? byteLength(bytes) : bytes.length;
+    if (V11_OPS.some((op) => op === p.op)) {
+      const limit = Math.min(1024, this.maxUpBytes ?? 1024);
+      if (size > limit) schemaErrors.push(`应答超过 ${limit} B`);
+    }
+    this.trace({ dir: "rx", topic: topics.resp(this.sn), id: r.id, op: p.op, code: r.code, bytes: size, payload: text, note: schemaErrors.length ? `应答校验失败：${schemaErrors[0]}` : undefined });
     this.finish(p, { kind: "response", resp: r, attempts: p.attempts, schemaErrors });
     return true;
   }

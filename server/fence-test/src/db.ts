@@ -16,6 +16,8 @@ export interface DeviceRow {
   lat: number | null;
   lon: number | null;
   gga: string | null;
+  telemetry_json: string | null;
+  health_json: string | null;
   next_id: number;
   sync_state: string;
   sync_note: string | null;
@@ -104,6 +106,9 @@ export class Db {
     this.sqlite = new DatabaseSync(file);
     this.sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;");
     this.sqlite.exec(SCHEMA);
+    const columns = this.sqlite.prepare("PRAGMA table_info(devices)").all();
+    if (!columns.some((c) => c.name === "telemetry_json")) this.sqlite.exec("ALTER TABLE devices ADD COLUMN telemetry_json TEXT");
+    if (!columns.some((c) => c.name === "health_json")) this.sqlite.exec("ALTER TABLE devices ADD COLUMN health_json TEXT");
   }
 
   private st(sql: string): StatementSync {
@@ -132,7 +137,7 @@ export class Db {
   updateDevice(sn: string, patch: Partial<Omit<DeviceRow, "sn" | "first_seen">>): void {
     const cols = Object.keys(patch) as Array<keyof typeof patch>;
     if (!cols.length) return;
-    const ok = new Set(["last_seen", "online", "fw", "set_ver", "profile_rev", "fix", "alarm", "lat", "lon", "gga", "next_id", "sync_state", "sync_note", "last_sync_at", "baseline_json"]);
+    const ok = new Set(["last_seen", "online", "fw", "set_ver", "profile_rev", "fix", "alarm", "lat", "lon", "gga", "telemetry_json", "health_json", "next_id", "sync_state", "sync_note", "last_sync_at", "baseline_json"]);
     for (const c of cols) if (!ok.has(c)) throw new Error(`非法列 ${c}`);
     const sql = `UPDATE devices SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE sn = ?`;
     this.st(sql).run(...(cols.map((c) => patch[c] ?? null) as Array<string | number | null>), sn);

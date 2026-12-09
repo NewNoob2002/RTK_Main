@@ -1,0 +1,14 @@
+# 构建上下文为仓库根目录。
+**
+!server/fence-test/package.json
+!server/fence-test/package-lock.json
+!server/fence-test/tsconfig.json
+!server/fence-test/tsconfig.build.json
+!server/fence-test/protocol/**
+!server/fence-test/src/**
+!server/fence-test/sim/**
+!server/fence-test/conformance/**
+!server/fence-test/web/index.html
+!server/fence-test/web/vite.config.ts
+!server/fence-test/web/src/**
+!RTK_main/docs/protocol/mqtt/**

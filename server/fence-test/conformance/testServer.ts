@@ -144,7 +144,7 @@ export function serverSuite(o: ServerSuiteOptions): ServerSuite {
     },
     {
       id: "S-REQ-SCHEMA",
-      title: "服务器下发的每条请求均通过 S0 Schema，v=1，id 为严格递增 u32",
+      title: "服务器下发的每条请求均通过对应 Schema，v=1，id 为严格递增 u32",
       ref: "S0 §3 / Schema",
       async run() {
         const all = reqs();
@@ -152,13 +152,71 @@ export function serverSuite(o: ServerSuiteOptions): ServerSuite {
         let last = -1;
         for (const s of all) {
           eq(s.json.v, 1, `v（${s.raw.slice(0, 80)}）`);
-          const errs = o.schemas.check("operations", `${s.json.op}.request`, s.json);
+          const errs = o.schemas.checkRequest(s.json.op, s.json);
           assert(errs.length === 0, `${s.json.op} 请求 Schema 不符：${errs[0]?.message}（${s.raw.slice(0, 100)}）`);
           assert(Number.isInteger(s.json.id) && s.json.id >= 0 && s.json.id <= 0xffffffff, `id 非 u32：${s.json.id}`);
           // 重发允许同 id；其余必须严格递增
           assert(s.json.id >= last, `id 回退：${last} → ${s.json.id}`);
           last = s.json.id;
         }
+      },
+    },
+    {
+      id: "S-V11-PROFILES",
+      title: "刷新档案仅下发一次 alarm.profile.list，并返回全部档案",
+      ref: "v1.1 §2.1",
+      async run() {
+        const d = await synced();
+        assert(d.capabilities?.supportsProfileList && d.capabilities?.supportsRemoteAlarm && d.capabilities?.supportsCa3, "缺少设备能力摘要");
+        const from = seen.length;
+        const r = await rest.req("POST", `/api/devices/${sn}/profiles/refresh`);
+        eq(r.status, 200, "档案刷新 HTTP");
+        eq(r.body.profiles.length, 16, "档案数");
+        eq(reqs(from).map((x) => x.json.op), ["alarm.profile.list"], "刷新使用单次请求");
+        eq(o.schemas.checkRequest("alarm.profile.list", reqs(from)[0].json), [], "下行 Schema");
+      },
+    },
+    {
+      id: "S-V11-TELEMETRY",
+      title: "结构化遥测进入设备详情、健康摘要和设备列表",
+      ref: "v1.1 §§3–4",
+      async run() {
+        await synced();
+        sim.publishTelemetry();
+        const d = await until(async () => {
+          const detailData = await detail();
+          return detailData?.telemetry?.sats === 12 && detailData;
+        }, 5000, "结构化遥测入库");
+        eq(d.position, dev().position, "坐标");
+        eq(d.health.soc, dev().soc, "电量");
+        eq(d.health.csq, dev().csq, "信号");
+        eq(d.health.remote_alarm, 0, "dev.status 远程报警字段");
+        assert(Number.isInteger(d.health.uptime_s), "没有 dev.status uptime_s");
+        const fleet = await rest.req("GET", "/api/devices");
+        eq(fleet.body.devices.find((x: any) => x.sn === sn).telemetry, d.telemetry, "总览遥测");
+      },
+    },
+    {
+      id: "S-V11-REMOTE",
+      title: "远程报警 REST 校验、下发及状态更新",
+      ref: "v1.1 §2.2",
+      mutates: true,
+      async run() {
+        await synced();
+        const path = `/api/devices/${sn}/remote-alarm`;
+        const from = seen.length;
+        eq((await rest.req("POST", path, { active: "1" })).status, 400, "禁止字符串 active");
+        eq(reqs(from, "alarm.remote").length, 0, "非法输入不下发");
+        try {
+          const start = await rest.req("POST", path, { active: 1 });
+          eq(start.status, 200, "启动 HTTP");
+          eq(start.body.active, 1, "启动应答");
+          eq((await detail()).health.remote_alarm, 1, "报警激活状态");
+          eq(o.schemas.checkRequest("alarm.remote", reqs(from, "alarm.remote")[0].json), [], "下行 Schema");
+        } finally {
+          eq((await rest.req("POST", path, { active: 0 })).status, 200, "停止 HTTP");
+        }
+        eq((await detail()).health.remote_alarm, 0, "报警停止状态");
       },
     },
     {

@@ -106,11 +106,35 @@ try {
     await t(`dev-${SN}`).locator("a").click();
     await t("fence-map").waitFor();
     await until(async () => /31\.23/.test(await t("gga-pos").innerText()), 15000, "GGA 位置显示");
-    await t("slot-0").waitFor();
     await page.waitForSelector(".leaflet-container");
     await until(async () => (await page.locator(".leaflet-interactive").count()) > 0, 5000, "地图上有围栏多边形");
     await page.screenshot({ path: path.join(shots, "02-detail.png") });
   });
+  await step("v1.1 远程报警与档案批量刷新", async () => {
+    await t("remote-start").click();
+    await until(async () => (await t("remote-start").isDisabled()) && (await t("remote-stop").isEnabled()), 8000, "远程报警启动确认");
+    await t("remote-stop").click();
+    await until(async () => (await t("remote-start").isEnabled()) && (await t("remote-stop").isDisabled()), 8000, "远程报警停止确认");
+    await t("tab-profiles").click();
+    const [r] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/profiles/refresh") && response.request().method() === "POST"),
+      t("profiles-refresh").click(),
+    ]);
+    eq(r.status(), 200, "档案刷新 HTTP");
+    await until(() => t("profiles-refresh").isEnabled(), 8000, "档案刷新完成");
+    eq(await page.locator('[data-test^="profile-"]').count(), 16, "显示全部报警档案");
+    const before = await t("p15-blink").inputValue();
+    const draft = before === "420" ? "421" : "420";
+    await t("p15-blink").fill(draft);
+    await t("p15-blink").focus();
+    fleet.get(SN).publishTelemetry();
+    await page.waitForTimeout(250);
+    eq(await t("p15-blink").inputValue(), draft, "遥测推送保留档案草稿");
+    eq(await t("p15-blink").evaluate((el) => el === document.activeElement), true, "遥测推送保留焦点");
+    await t("tab-fences").click();
+    await t("slot-0").waitFor();
+  });
+
   await step("在空槽新建围栏：地图点 3 点并保存 → 设备落盘", async () => {
     const empty = (await dev().slots.map((s, i) => (s.raw ? -1 : i)).filter((i) => i >= 0))[0];
     await t(`edit-${empty}`).click();
@@ -209,6 +233,7 @@ try {
   });
   await step("code=9 冲突：设备本地先改写 → 保存触发对比界面 → 采用设备版本", async () => {
     await page.reload();
+    await t("tab-fences").click();
     await t("slot-0").waitFor();
     await t("edit-0").click();
     await t("f-name").fill("mine-0");
@@ -231,6 +256,18 @@ try {
     await until(async () => (await t("slot-3").innerText()).includes(xss), 10000, "名称原样显示为文本");
     eq(await page.locator("svg[onload]").count(), 0, "页面中不应出现带 onload 的 svg 元素");
     eq(dialogs, 0, "未弹出对话框");
+  });
+  await step("整套围栏同步保留槽位并更新选定档案", async () => {
+    await t("batch-open").click();
+    const editor = t("batch-json");
+    const fences = JSON.parse(await editor.inputValue());
+    const current = fences.find((f) => f.slot === 0);
+    current.type = 3;
+    await editor.fill(JSON.stringify(fences));
+    await t("batch-save").click();
+    await until(() => decodeRecord(dev().slots[0].raw, dev().slots[0].crc).type === 3, 10000, "设备接收整套围栏");
+    await until(async () => (await t("slot-0").innerText()).includes("Alarm Profile 3"), 10000, "界面显示整套同步结果");
+    eq(dev().slots.filter((slot) => slot.raw).length, fences.length, "保留清单内的槽");
   });
   await step("报警档案编辑", async () => {
     await t("tab-profiles").click();
@@ -284,6 +321,19 @@ try {
     await t("op-send").click();
     await until(async () => (await t("op-result").innerText()).includes('"outcome": "response"'), 10000, "操作结果");
     await page.screenshot({ path: path.join(shots, "06-admin.png") });
+  });
+  await step("窄屏设备总览筛选及实时日志", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await t("nav-devices").click();
+    await page.getByRole("searchbox", { name: "搜索设备" }).fill("不存在");
+    await t(`dev-${SN}`).waitFor({ state: "detached" });
+    await page.getByRole("searchbox", { name: "搜索设备" }).fill(SN);
+    await t(`dev-${SN}`).locator("a").click();
+    await t("tab-events").click();
+    await until(async () => (await t("dev-log").locator("tr").count()) > 0, 8000, "详情日志");
+    fleet.alarm(SN, { slot: 0, state: "enter" });
+    await until(async () => (await t("dev-events").locator("tr").first().innerText()).includes("fence.alarm"), 8000, "实时围栏报警事件");
+    eq(await page.evaluate(() => document.documentElement.scrollWidth), 390, "窄屏无页面级横向溢出");
   });
   await step("退出后 API 401、回登录页", async () => {
     await t("logout").click();

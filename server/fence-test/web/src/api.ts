@@ -15,8 +15,14 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
     (init.headers as Record<string, string>)["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
   }
-  const r = await fetch(path, init);
-  const text = await r.text();
+  let r: Response;
+  let text: string;
+  try {
+    r = await fetch(path, init);
+    text = await r.text();
+  } catch {
+    return { status: 0, body: { error: "network", message: "无法连接服务器" } as T };
+  }
   let parsed: any = undefined;
   try {
     parsed = text ? JSON.parse(text) : undefined;

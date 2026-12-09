@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32 } from "../protocol/crc32.js";
-import { CA3_OPS, CA3_TARGETS } from "../protocol/codes.js";
+import { CA3_OPS, CA3_TARGETS, V11_OPS } from "../protocol/codes.js";
 import { inspectCaPem, sha256Hex } from "../protocol/ca3.js";
 import { encodeRecord, toBase64, type RecordView } from "../protocol/record.js";
 import { parseStrict } from "../protocol/json.js";
@@ -143,6 +143,75 @@ export function deviceSuite(s: ServerSide, o: DeviceSuiteOptions): CaseDef[] {
         const st = ok(await f.status(), "dev.status");
         assert([0, 1, 2].includes(st.alarm), "alarm 取值 0/1/2");
         return `net=${st.net} fix=${st.fix} set_ver=${st.set_ver}`;
+      },
+    },
+    {
+      id: "D-V11-STATUS",
+      title: "v1.1 dev.status 包含 profile_rev，健康字段符合扩展 Schema",
+      ref: "v1.1 §3",
+      async run() {
+        if (!V11_OPS.some((op) => f.supports(op))) throw new Skip("设备未声明 v1.1 操作");
+        const st = ok(await f.status(), "dev.status");
+        assert(st.profile_rev !== undefined, "v1.1 dev.status 须包含 profile_rev");
+      },
+    },
+    {
+      id: "D-V11-PROFILES",
+      title: "alarm.profile.list 单包、完整、升序，与逐项结果一致",
+      ref: "v1.1 §2.1",
+      async run() {
+        if (!f.supports("alarm.profile.list")) throw new Skip("设备未声明 alarm.profile.list");
+        const from = s.trace.length;
+        const list = ok(await f.profileList(), "alarm.profile.list");
+        eq(list.items.length, f.caps!.limits.types, "档案数");
+        const response = s.trace.slice(from).find((t) => t.dir === "rx" && t.op === "alarm.profile.list");
+        assert(response?.bytes && response.bytes <= Math.min(1024, f.caps!.limits.max_up_bytes), "档案应答超过单包上限");
+        if (f.supports("alarm.profile.get")) {
+          const single = ok(await f.profileGet(0), "alarm.profile.get");
+          eq(single.profile_rev, list.profile_rev, "档案全表修订号");
+          for (const key of ["type", "mode", "sound", "blink_ms", "motor"] as const) {
+            eq(single[key], list.items[0][key], `档案 0 ${key}`);
+          }
+        }
+      },
+    },
+    {
+      id: "D-V11-TELEMETRY",
+      title: "p2/<SN>/telemetry 遵守主题、包长、QoS 及 Schema",
+      ref: "v1.1 §4",
+      async run() {
+        if (!V11_OPS.some((op) => f.supports(op))) throw new Skip("设备未声明 v1.1 操作");
+        const t = await s.waitTelemetry();
+        assert(t, "12 秒内未收到结构化遥测，请确认设备遥测间隔");
+        eq(t.qos, 0, "遥测 QoS");
+        eq(t.retain, false, "遥测不会保留");
+        assert(Buffer.byteLength(t.text) <= 1024, "遥测超过 1024 B");
+        const errs = o.schemas.check("v1_1", "telemetry", t.json ?? null);
+        assert(errs.length === 0, `遥测 Schema 不符：${errs[0]?.message}`);
+      },
+    },
+    {
+      id: "W-V11-REMOTE",
+      title: "alarm.remote 严格校验 active，启动后停止并查询状态",
+      ref: "v1.1 §2.2",
+      mutates: true,
+      async run() {
+        if (!f.supports("alarm.remote")) throw new Skip("设备未声明 alarm.remote");
+        if (ok(await f.status(), "dev.status").remote_alarm === 1) throw new Skip("设备已有远程报警");
+        for (const [value, expected] of [['"1"', 1], ["1.0", 1], ["2", 3]] as const) {
+          const id = s.session.allocId();
+          const bad = await s.raw(`{"v":1,"id":${id},"op":"alarm.remote","args":{"active":${value}}}`, id);
+          eq(bad.json.code, expected, `active=${value} 错误码`);
+        }
+        try {
+          eq(ok(await f.remoteAlarm(1), "启动远程报警").active, 1, "启动应答");
+          const active = ok(await f.status(), "dev.status").remote_alarm;
+          if (active !== undefined) eq(active, 1, "状态为已启动");
+        } finally {
+          eq(ok(await f.remoteAlarm(0), "停止远程报警").active, 0, "停止应答");
+        }
+        const active = ok(await f.status(), "dev.status").remote_alarm;
+        if (active !== undefined) eq(active, 0, "状态为已停止");
       },
     },
     {

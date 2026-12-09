@@ -1,4 +1,4 @@
-# fence-svc 镜像。构建上下文必须是仓库根目录（需要拷入冻结的 S0 规范目录）：
+# fence-svc 镜像。构建上下文必须是仓库根目录（需要拷入 MQTT Schema 与向量）：
 #   docker build -f server/fence-test/Dockerfile -t fence-svc .
 # 运行时使用 Node 内置 node:sqlite，无需编译原生依赖。
 FROM node:24-alpine AS build
@@ -20,7 +20,7 @@ COPY --from=build /build/node_modules ./node_modules
 COPY --from=build /build/dist ./dist
 COPY --from=build /build/web/dist ./web/dist
 COPY --from=build /build/package.json ./package.json
-# 冻结的 S0 v1.0 Schema / 向量（只读拷贝，Ajv 直接加载）
+# S0、CA3 与 v1.1 Schema/向量（只读拷贝，运行时直接加载）
 COPY RTK_main/docs/protocol/mqtt /app/spec
 RUN mkdir -p /data && chown node:node /data
 USER node

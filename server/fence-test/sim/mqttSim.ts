@@ -1,5 +1,5 @@
 // 把 SimDevice 接到真实 MQTT broker：订阅 p2/<SN>/req，向 resp/evt 发布，
-// 在线状态用保留消息 + LWT（S0 §2）；可选兼容遥测（QoS0）。
+// 在线状态用保留消息 + LWT（S0 §2）；结构化/兼容遥测（QoS0）。
 import mqtt, { type MqttClient, type IClientOptions } from "mqtt";
 import { topics } from "../protocol/topics.js";
 import { SimDevice, type SimOptions, type Out } from "./device.js";
@@ -9,7 +9,7 @@ export interface MqttSimOptions {
   username?: string;
   password?: string;
   device: SimOptions;
-  /** 兼容遥测周期（ms），0/缺省不发 */
+  /** 周期遥测间隔（ms），0/缺省不发 */
   telemetryMs?: number;
   /** 重连间隔 */
   reconnectMs?: number;
@@ -62,6 +62,7 @@ export class MqttSim {
       username: this.opts.username,
       password: this.opts.password,
       clean: true,
+      keepalive: 60,
       reconnectPeriod: this.opts.reconnectMs ?? 1000,
       connectTimeout: 5000,
       will: { topic: topics.online(sn), payload: Buffer.from(JSON.stringify({ online: false })), qos: 1, retain: true },
@@ -120,7 +121,11 @@ export class MqttSim {
   }
   publishTelemetry(): void {
     if (!this.client || !this.connected) return;
-    this.client.publish(topics.legacyTelemetry, JSON.stringify(this.device.telemetry()), { qos: 0, retain: false });
+    const standard = this.device.usesStandardTelemetry;
+    const topic = standard ? topics.telemetry(this.sn) : topics.legacyTelemetry;
+    const payload = JSON.stringify(standard ? this.device.telemetry() : this.device.legacyTelemetry());
+    if (Buffer.byteLength(payload) > this.device.limits.max_up_bytes) return;
+    this.client.publish(topic, payload, { qos: 0, retain: false });
     this.published.telemetry++;
   }
 

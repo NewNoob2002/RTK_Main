@@ -1,5 +1,6 @@
-import { api, onWs } from "../api.js";
-import { clear, fmtDateTime, h, badge } from "../dom.js";
+import { api, onWs, onWsState, wsState } from "../api.js";
+import { fmtDateTime, h, badge, toast, debounce } from "../dom.js";
+import { alarmBadges, battery, capabilityBadges, fixBadge, hasFenceAlarm, signal, type DeviceSummary } from "./deviceStatus.js";
 
 export const SYNC_LABEL: Record<string, [string, string]> = {
   unknown: ["未知", "mut"],
@@ -16,54 +17,83 @@ export const syncBadge = (s: string): HTMLElement => {
 };
 
 export function devicesPage(root: HTMLElement): () => void {
-  const devices = new Map<string, any>();
+  const devices = new Map<string, DeviceSummary>();
   const body = h("tbody", { test: "device-rows" });
   const info = h("span", { class: "muted" });
-  const render = (): void => {
-    clear(body);
-    const list = [...devices.values()].sort((a, b) => a.sn.localeCompare(b.sn));
-    for (const d of list) {
-      body.appendChild(
-        h(
-          "tr",
-          { test: `dev-${d.sn}` },
-          h("td", {}, h("a", { href: `#/devices/${encodeURIComponent(d.sn)}`, text: d.sn })),
-          h("td", {}, badge(d.online ? "在线" : "离线", d.online ? "ok" : "mut")),
-          h("td", { test: "sync" }, syncBadge(d.sync_state), " ", h("span", { class: "muted", text: d.sync_note ?? "" })),
-          h("td", { text: d.fw ?? "—" }),
-          h("td", { text: `${d.slots_used ?? 0}/${d.slots_total ?? 0}` }),
-          h("td", { text: d.set_ver ?? "—" }),
-          h("td", { class: "mono", text: d.position ? `${d.position.lat.toFixed(6)}, ${d.position.lon.toFixed(6)}` : "—" }),
-          h("td", { text: d.queue_pending ? `${d.queue_pending} 待发` : "—" }),
-          h("td", {}, d.conflicts_open ? badge(`${d.conflicts_open} 冲突`, "err") : "—"),
-          h("td", { text: fmtDateTime(d.last_seen) }),
-        ),
-      );
-    }
-    info.textContent = `共 ${list.length} 台`;
-  };
+  const online = h("strong");
+  const offline = h("strong");
+  const alarms = h("strong");
+  const search = h("input", { type: "search", placeholder: "搜索 SN 或固件", "aria-label": "搜索设备", oninput: () => render() });
+  const filter = h("select", { "aria-label": "筛选设备", onchange: () => render() },
+    ...[["all", "全部设备"], ["online", "仅在线"], ["offline", "仅离线"], ["alarm", "有报警"], ["v11", "支持 v1.1"]].map(([value, text]) => h("option", { value, text })));
+  const hasAlarm = (d: DeviceSummary) => d.online && (hasFenceAlarm(d) || d.health.remote_alarm === 1);
+  let alive = true;
+  let loading = false;
+
+  function render(): void {
+    const all = [...devices.values()];
+    const query = search.value.trim().toLowerCase();
+    const list = all.filter((d) => {
+      if (query && !`${d.sn} ${d.fw ?? ""}`.toLowerCase().includes(query)) return false;
+      if (filter.value === "online") return d.online;
+      if (filter.value === "offline") return !d.online;
+      if (filter.value === "alarm") return hasAlarm(d);
+      if (filter.value === "v11") return d.capabilities.supportsProfileList || d.capabilities.supportsRemoteAlarm || !!d.telemetry;
+      return true;
+    }).sort((a, b) => Number(b.online) - Number(a.online) || a.sn.localeCompare(b.sn));
+    const live = all.filter((d) => d.online).length;
+    online.textContent = String(live);
+    offline.textContent = String(all.length - live);
+    alarms.textContent = String(all.filter(hasAlarm).length);
+    info.textContent = `${list.length} / ${all.length} 台`;
+    const rows = list.map((d) => h("tr", { test: `dev-${d.sn}` },
+      h("td", {}, h("a", { href: `#/devices/${encodeURIComponent(d.sn)}`, class: "device-link mono", text: d.sn }),
+        h("div", { class: "badge-row" }, ...capabilityBadges(d)), h("small", { class: "muted", text: d.fw ?? "—" })),
+      h("td", {}, badge(d.online ? "在线" : "离线", d.online ? "ok" : "mut"),
+        h("div", { class: "badge-row", test: "sync", title: d.sync_note }, syncBadge(d.sync_state), d.conflicts_open > 0 && badge(`${d.conflicts_open} 冲突`, "err"))),
+      h("td", {}, fixBadge(d.fix), h("div", { class: "badge-row" }, d.health.net_rtk === undefined ? null : badge(d.health.net_rtk ? "网络 RTK" : "无网络差分", d.health.net_rtk ? "ok" : "mut"))),
+      h("td", {}, battery(d.health), h("div", {}, signal(d.health.csq))),
+      h("td", {}, h("div", { class: "badge-row" }, ...alarmBadges(d))),
+      h("td", { class: "mono" }, h("div", { text: `set ${d.telemetry?.set_ver ?? d.set_ver ?? "—"}` }), h("div", { text: `profile ${d.telemetry?.profile_rev ?? d.profile_rev ?? "—"}` })),
+      h("td", { class: "timestamp", text: fmtDateTime(d.last_seen) }),
+    ));
+    body.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "7", class: "empty", text: "没有符合条件的设备" }))]));
+  }
+
+  const renderSoon = debounce(render);
   const load = async (): Promise<void> => {
-    const r = await api("GET", "/api/devices");
-    if (r.status !== 200) return;
-    devices.clear();
-    for (const d of r.body.devices) devices.set(d.sn, d);
-    render();
+    if (loading) return;
+    loading = true;
+    try {
+      const r = await api<{ devices: DeviceSummary[] }>("GET", "/api/devices");
+      if (!alive) return;
+      if (r.status !== 200) return toast("读取设备列表失败", "err");
+      for (const d of r.body.devices) {
+        if ((devices.get(d.sn)?.last_seen ?? 0) <= d.last_seen) devices.set(d.sn, d);
+      }
+      render();
+    } finally {
+      loading = false;
+    }
   };
-  const head = ["SN", "在线", "同步状态", "固件", "槽占用", "set_ver", "GGA 位置", "离线队列", "冲突", "最后通信"];
-  root.appendChild(
-    h(
-      "div",
-      { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "设备列表 ", info), h("button", { class: "primary sm", text: "刷新", onclick: () => void load(), test: "refresh" })),
-      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...head.map((t) => h("th", { text: t })))), body)),
-    ),
+
+  const kpi = (label: string, value: HTMLElement) => h("div", { class: "fleet-kpi" }, h("span", { text: label }), value);
+  root.append(
+    h("div", { class: "page-head" }, h("h2", { text: "设备总览" }), h("button", { class: "sm", text: "刷新", onclick: () => void load(), test: "refresh" })),
+    h("div", { class: "fleet-metrics" }, kpi("在线设备", online), kpi("离线设备", offline), kpi("报警中", alarms)),
+    h("section", { class: "card" },
+      h("div", { class: "card-head" }, h("div", { class: "device-filters" }, search, filter), info),
+      h("div", { class: "table-wrap" }, h("table", { class: "fleet-table" },
+        h("thead", {}, h("tr", {}, ...["设备 / 协议", "连接 / 同步", "定位", "电量 / 4G", "报警", "修订号", "最近活跃"].map((text) => h("th", { text })))), body))),
   );
-  void load();
+  render();
   const off = onWs((m) => {
     if (m.t === "device" && m.device) {
       devices.set(m.device.sn, m.device);
-      render();
+      renderSoon();
     }
   });
-  return off;
+  const offState = onWsState(() => { if (wsState.connected) void load(); });
+  void load();
+  return () => { alive = false; off(); offState(); renderSoon.cancel(); };
 }

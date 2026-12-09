@@ -1,10 +1,10 @@
-// S0 v1.0 设备模拟器核心：纯状态机，无 I/O。请求字节进、应答/事件载荷出。
+// MQTT v1 设备模拟器核心：纯状态机，无 I/O。请求字节进、应答/事件载荷出。
 // 覆盖：多槽（默认 10×40 点）、槽/整套/档案三类版本、8 条幂等缓存（跨 MQTT 重连保留，重启清空）、
 // 分页读、批量事务（单事务、60 s 无进展超时、断线丢弃）、本地改写与报警注入、故障注入。
-import { CA3_OPS, Code, codeName, OPS, PROTO, type Ca3Reason, type Ca3Target } from "../protocol/codes.js";
+import { CA3_OPS, Code, codeName, OPS, PROTO, V11_OPS, type Ca3Reason, type Ca3Target } from "../protocol/codes.js";
 import { realClock, type Clock } from "../protocol/clock.js";
 import { crc32 } from "../protocol/crc32.js";
-import { buildResponse, parseRequest, U32_MAX, type Args, type Request } from "../protocol/envelope.js";
+import { buildResponse, parseRequest, U32_MAX, type Args, type BinaryFlag, type FixName, type Request, type TelemetryV11 } from "../protocol/envelope.js";
 import { pageCapacity, pageCount, sliceRecord } from "../protocol/paging.js";
 import { RecordError, decodeRecord, encodeRecord, fromBase64, nameKey, toBase64, type RecordView } from "../protocol/record.js";
 import { stringifyWire } from "../protocol/json.js";
@@ -16,7 +16,7 @@ export interface Out {
   payload: string;
 }
 export type Source = "bt" | "mqtt" | "web" | "console";
-export type FixName = "none" | "single" | "dgps" | "float" | "fixed";
+export type { FixName } from "../protocol/envelope.js";
 
 export interface SlotState {
   ver: number;
@@ -69,7 +69,7 @@ export interface SimOptions {
   maxUpBytes?: number;
   maxInflight?: number;
   sounds?: number;
-  /** 宣告的操作集合；默认全部 12 个（启用 ca3 时自动追加 cfg.ca.*） */
+  /** 自定义操作集合；省略时默认宣告全部 v1.1 操作。 */
   ops?: readonly string[];
   /** CA3 扩展配置；传 true 使用默认配置 */
   ca3?: boolean | SimCaOptions;
@@ -131,8 +131,13 @@ export class SimDevice {
   profiles: ProfileState[];
   fix: FixName;
   position: Position = { lat: 31.2304, lon: 121.4737 };
-  /** 当前报警状态（0 无、1/2 对应 warn_type） */
-  alarm = 0;
+  /** 综合围栏报警：0 正常、1 报警、2 无定位。 */
+  alarm: TelemetryV11["alarm"] = 0;
+  private bootAt: number;
+  private remoteAlarmUntil: number | undefined;
+  soc = 87;
+  charging: BinaryFlag = 0;
+  csq = 24;
   private txn: Txn | null = null;
   /** CA3 存储槽、在途上传与 MQTT 候选暂存 */
   caSlots: Record<Ca3Target, SimCaSlot | null> = { mqtt: null, ntrip: null, http: null };
@@ -154,6 +159,7 @@ export class SimDevice {
     this.sn = opts.sn;
     this.fw = opts.fw ?? "1.2.3";
     this.clock = opts.clock ?? realClock;
+    this.bootAt = this.clock.now();
     this.out = out;
     this.mutate = opts.mutateResponse;
     const slots = opts.slots ?? 10;
@@ -167,8 +173,8 @@ export class SimDevice {
       sounds: opts.sounds ?? 2,
     };
     const caCfg: SimCaOptions = opts.ca3 === true ? { enabled: true } : opts.ca3 || {};
-    const baseOps = opts.ops ? [...opts.ops] : [...OPS];
-    if (caCfg.enabled) {
+    const baseOps = opts.ops ? [...opts.ops] : [...OPS, ...V11_OPS];
+    if (caCfg.enabled ?? (opts.ops === undefined && opts.ca3 !== false)) {
       for (const op of CA3_OPS) if (!baseOps.includes(op)) baseOps.push(op);
     }
     this.ops = baseOps;
@@ -227,6 +233,8 @@ export class SimDevice {
     this.caUpload = null;
     this.clearCaCandidate();
     this.alarm = 0;
+    this.bootAt = this.clock.now();
+    this.remoteAlarmUntil = undefined;
     if (announce) this.emitBoot();
   }
   /** 设备侧 MQTT 断线：暂存丢弃，幂等缓存保留。 */
@@ -310,7 +318,15 @@ export class SimDevice {
       case "dev.caps":
         return { fw: this.fw, proto: [1], ops: this.ops.map((o) => ({ op: o, ver: 1 })), limits: this.capsLimits() };
       case "dev.status":
-        return { net: "online", fix: this.fix, set_ver: this.setVer, alarm: this.alarm, profile_rev: this.profileRev };
+        return {
+          net: "online", fix: this.fix, set_ver: this.setVer,
+          alarm: this.fix === "none" ? 2 : this.alarm, profile_rev: this.profileRev,
+          ...(this.usesStandardTelemetry ? {
+            ...this.telemetryHealth(),
+            uptime_s: Math.min(U32_MAX, Math.floor((this.clock.now() - this.bootAt) / 1000)),
+            remote_alarm: this.remoteAlarmUntil !== undefined && this.clock.now() < this.remoteAlarmUntil ? 1 : 0,
+          } : {}),
+        };
       case "fence.list":
         return {
           set_ver: this.setVer,
@@ -334,6 +350,11 @@ export class SimDevice {
         return this.opProfileGet(a);
       case "alarm.profile.set":
         return this.opProfileSet(a);
+      case "alarm.profile.list":
+        return { profile_rev: this.profileRev, items: this.profiles.map((p, type) => ({ type, ...p })) };
+      case "alarm.remote":
+        this.remoteAlarmUntil = a.active === 1 ? this.clock.now() + 600_000 : undefined;
+        return { active: a.active };
       case "cfg.ca.get":
         return this.opCaGet(a);
       case "cfg.ca.set":
@@ -761,11 +782,11 @@ export class SimDevice {
     this.profileRev += 1;
   }
   /** 注入围栏报警事件（同时更新 alarm 状态）。 */
-  injectAlarm(o: { slot: number; state: "enter" | "exit"; position?: Position; ts?: number; alarmLevel?: number }): void {
+  injectAlarm(o: { slot: number; state: "enter" | "exit"; position?: Position; ts?: number; alarmLevel?: TelemetryV11["alarm"] }): void {
     const s = this.slots[o.slot];
     if (!s?.raw) throw new Error("槽为空");
     const view = decodeRecord(s.raw, s.crc!);
-    const level = o.alarmLevel ?? view.warn_type;
+    const level = o.alarmLevel ?? 1;
     this.alarm = o.state === "enter" ? level : 0;
     if (o.position) this.position = o.position;
     const evt: Record<string, unknown> = {
@@ -785,7 +806,7 @@ export class SimDevice {
     this.emitEvt(evt);
   }
 
-  // ------------------------------------------------------------ 兼容遥测
+  // ------------------------------------------------------------ 周期遥测
 
   /** 生成 GGA 语句（带校验和）。 */
   gga(nowMs: number = this.clock.now()): string {
@@ -803,10 +824,26 @@ export class SimDevice {
     for (const c of body) x ^= c.charCodeAt(0);
     return `$${body}*${x.toString(16).toUpperCase().padStart(2, "0")}`;
   }
-  telemetry(): Record<string, unknown> {
+  get usesStandardTelemetry(): boolean {
+    return V11_OPS.some((op) => this.ops.includes(op));
+  }
+
+  private telemetryHealth() {
+    return { soc: this.soc, charging: this.charging, csq: this.csq, net_rtk: this.fix === "fixed" || this.fix === "float" ? 1 as const : 0 as const };
+  }
+
+  telemetry(): TelemetryV11 {
     return {
-      gga: this.gga(),
-      warn_status: String(this.alarm),
+      v: 1, fix: this.fix, alarm: this.fix === "none" ? 2 : this.alarm, set_ver: this.setVer, profile_rev: this.profileRev,
+      ...this.telemetryHealth(),
+      ...(this.fix === "none" ? {} : { ...this.position, alt_m: 50, sats: 12, gga: this.gga() }),
+    };
+  }
+
+  legacyTelemetry(): Record<string, unknown> {
+    return {
+      ...(this.fix === "none" ? {} : { gga: this.gga() }),
+      warn_status: String(this.fix === "none" ? 2 : this.alarm),
       client_id: this.sn,
       fence_set_ver: this.setVer,
       profile_rev: this.profileRev,

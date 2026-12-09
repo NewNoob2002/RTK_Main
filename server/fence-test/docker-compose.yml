@@ -1,6 +1,6 @@
 # 围栏测试服务器：Caddy（自签 HTTPS）+ fence-svc。
 #   cp .env.example .env && 编辑口令后：docker compose up -d --build
-# 构建上下文是仓库根目录（../..），以便拷入冻结的 S0 规范。
+# 构建上下文是仓库根目录（../..），以便拷入 S0、CA3 与 v1.1 规范。
 # 自带一个可选 mosquitto（profile "broker"）仅用于本地联调；测试 VPS 上请指向已有 broker。
 services:
   fence-svc:
