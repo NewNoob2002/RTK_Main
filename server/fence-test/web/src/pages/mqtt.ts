@@ -1,7 +1,15 @@
 // MQTT 接入总览页：Broker 连接状态、端口探测、接入参数与已连设备/近期报文。
-import { api, onWs } from "../api.js";
+import { api, onWs, onWsState, wsState } from "../api.js";
 import { badge, clear, fmtDateTime, h, toast } from "../dom.js";
 import { syncBadge } from "./devices.js";
+
+interface Subscriptions {
+  mode: "auto" | "allowlist";
+  active: Array<{ topic: string; qos: 0 | 1; source: "auto" | "device" | "custom"; sn?: string }>;
+}
+
+const SUBSCRIPTIONS = "/api/mqtt/subscriptions";
+const SOURCE_LABEL = { auto: "自动发现", device: "设备", custom: "自定义" };
 
 function copyText(text: string, label: string): void {
   if (navigator.clipboard?.writeText) {
@@ -20,8 +28,71 @@ export function mqttPage(root: HTMLElement): () => void {
   const devBody = h("tbody");
   const logBody = h("tbody");
   const portWrap = h("div", { class: "btn-group" });
+  const subRows = h("tbody", { test: "subscription-rows" });
+  const mode = h("select", { disabled: true, test: "discovery-mode", onchange: () => void saveMode() },
+    h("option", { value: "auto", text: "自动发现模式" }), h("option", { value: "allowlist", text: "白名单订阅模式" }));
+  const topic = h("input", { class: "mono", required: "", maxLength: 256, placeholder: "lab/+/status", test: "custom-topic" });
+  const qos = h("select", { test: "custom-qos" }, h("option", { value: "0", text: "0" }), h("option", { value: "1", text: "1" }));
+  const add = h("button", { class: "primary", text: "添加自定义观察主题", test: "custom-add" });
+  const subForm = h("form", { class: "subscription-form", onsubmit: async (e) => {
+    e.preventDefault();
+    add.disabled = true;
+    const r = await api("POST", SUBSCRIPTIONS, { topic: topic.value, qos: Number(qos.value) });
+    add.disabled = false;
+    if (!alive) return;
+    if (r.status !== 201) return toast(r.body?.message ?? "添加订阅失败", "err");
+    topic.value = "";
+    void loadSubscriptions();
+  } },
+  h("div", { class: "form-grid" }, h("label", {}, "Topic Filter", topic), h("label", {}, "QoS", qos)),
+  h("div", { class: "btn-group" }, add, h("a", { class: "btn sm", href: "#/log", text: "查看 MQTT 流水" })));
 
   let alive = true;
+  let subscriptionGeneration = 0;
+  let currentMode: Subscriptions["mode"] | undefined;
+  let savingMode = false;
+
+  function renderSubscriptions(state: Subscriptions): void {
+    ++subscriptionGeneration;
+    currentMode = state.mode;
+    mode.value = state.mode;
+    mode.disabled = savingMode;
+    const rows = state.active.map((s) => h("tr", {},
+      h("td", { class: "mono subscription-topic", text: s.topic }),
+      h("td", { text: String(s.qos) }),
+      h("td", {}, badge(SOURCE_LABEL[s.source], s.source === "custom" ? "pri" : "mut"),
+        s.sn && h("span", { class: "muted", text: ` ${s.sn}` })),
+      h("td", {}, s.source === "custom" && h("button", { class: "sm danger", text: "取消订阅", onclick: async (e) => {
+        const action = e.currentTarget as HTMLButtonElement;
+        action.disabled = true;
+        const r = await api("DELETE", SUBSCRIPTIONS, { topic: s.topic });
+        action.disabled = false;
+        if (!alive) return;
+        if (r.status !== 200) return toast(r.body?.message ?? "取消订阅失败", "err");
+        void loadSubscriptions();
+      } }))));
+    subRows.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "4", class: "empty", text: "暂无生效订阅" }))]));
+  }
+
+  async function loadSubscriptions(): Promise<void> {
+    const generation = ++subscriptionGeneration;
+    const r = await api<Subscriptions>("GET", SUBSCRIPTIONS);
+    if (!alive || generation !== subscriptionGeneration) return;
+    if (r.status !== 200) return toast("读取订阅列表失败", "err");
+    renderSubscriptions(r.body);
+  }
+
+  async function saveMode(): Promise<void> {
+    savingMode = mode.disabled = true;
+    const r = await api("PUT", `${SUBSCRIPTIONS}/mode`, { mode: mode.value });
+    savingMode = mode.disabled = false;
+    if (!alive) return;
+    if (r.status !== 200) {
+      if (currentMode) mode.value = currentMode;
+      return toast(r.body?.message ?? "切换设备发现模式失败", "err");
+    }
+    void loadSubscriptions();
+  }
 
   const render = (ov: any, lab: any): void => {
     const cfg = ov.config ?? {};
@@ -93,7 +164,7 @@ export function mqttPage(root: HTMLElement): () => void {
           "tr",
           {},
           h("td", { class: "mono", text: fmtDateTime(r.ts) }),
-          h("td", {}, badge(r.dir === "in" ? "上行" : "下行", r.dir === "in" ? "pri" : "mut")),
+          h("td", {}, badge(r.dir === "tx" ? "下行" : r.dir === "note" ? "状态" : "上行", r.dir === "in" || r.dir === "rx" ? "pri" : "mut")),
           h("td", { class: "mono", text: r.sn ?? "—" }),
           h("td", { class: "mono", text: r.op ?? r.topic ?? "—" }),
           h("td", {}, r.code !== null && r.code !== undefined ? badge(String(r.code), r.code === 0 ? "ok" : "err") : "—"),
@@ -124,6 +195,13 @@ export function mqttPage(root: HTMLElement): () => void {
       ),
     ),
     kpiWrap,
+    h("section", { class: "card" },
+      h("div", { class: "card-head" }, h("h3", { text: "订阅与设备发现管理" })),
+      h("label", {}, "设备发现模式", mode),
+      h("p", { class: "muted", text: "自动发现模式使用 p2/+/… 等通配主题发现设备。白名单模式仅同步已登记且启用监听的设备。自定义观察主题在两种模式下均生效。" }),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ...["主题", "QoS", "来源", "操作"].map((text) => h("th", { text })))), subRows)),
+      subForm),
     h(
       "div",
       { class: "card" },
@@ -149,13 +227,17 @@ export function mqttPage(root: HTMLElement): () => void {
   );
 
   void load();
+  void loadSubscriptions();
   const off = onWs((m) => {
-    if (m.t === "broker" || m.t === "device") void load();
+    if (m.t === "broker" || m.t === "device" || m.t === "device_deleted") void load();
+    if (m.t === "subscriptions") renderSubscriptions(m as unknown as Subscriptions);
   });
+  const offState = onWsState(() => { if (wsState.connected) void loadSubscriptions(); });
   const timer = setInterval(() => void load(), 8000);
   return () => {
     alive = false;
     off();
+    offState();
     clearInterval(timer);
   };
 }

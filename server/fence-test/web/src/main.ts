@@ -118,7 +118,7 @@ async function route(): Promise<void> {
   }
   connectWs();
   let m: RegExpExecArray | null;
-  if ((m = /^\/devices\/([^/]+)$/.exec(hash))) cleanup = detailPage(shell("devices"), decodeURIComponent(m[1]));
+  if ((m = /^\/devices\/([^/?]+)(\?tab=fences)?$/.exec(hash))) cleanup = detailPage(shell("devices"), decodeURIComponent(m[1]), m[2] ? "fences" : "overview");
   else if (hash === "/mqtt") cleanup = mqttPage(shell("mqtt"));
   else if (hash === "/ntrip") cleanup = ntripPage(shell("ntrip"));
   else if (hash === "/http-lab") cleanup = httpLabPage(shell("http-lab"));

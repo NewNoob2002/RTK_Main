@@ -19,7 +19,7 @@ export function logPage(root: HTMLElement): () => void {
       { test: "log-row" },
       h("td", { class: "mono", text: `${fmtDateTime(r.ts).slice(5)} ${fmtTime(r.ts).slice(9)}` }),
       h("td", { text: r.sn ?? "" }),
-      h("td", {}, badge(r.dir, r.dir === "tx" ? "pri" : r.dir === "rx" ? "ok" : "mut")),
+      h("td", {}, badge(r.dir, r.dir === "tx" ? "pri" : r.dir === "rx" || r.dir === "in" ? "ok" : "mut")),
       h("td", { class: "mono", text: r.topic }),
       h("td", { text: r.op ?? "" }),
       h("td", { text: r.msg_id ?? "" }),
@@ -51,7 +51,7 @@ export function logPage(root: HTMLElement): () => void {
     inputs[key] = i;
     return h("label", {}, label, i);
   };
-  const dir = h("select", { test: "flt-dir", onchange: (e: Event) => (f.dir = (e.target as HTMLSelectElement).value) }, ...[["", "全部"], ["tx", "发送 tx"], ["rx", "接收 rx"]].map(([v, t]) => h("option", { value: v, text: t })));
+  const dir = h("select", { test: "flt-dir", onchange: (e: Event) => (f.dir = (e.target as HTMLSelectElement).value) }, ...[["", "全部"], ["tx", "发送 tx"], ["rx", "协议接收 rx"], ["in", "自定义接收 in"]].map(([v, t]) => h("option", { value: v, text: t })));
   const exp = (fmt: string, text: string): HTMLElement => h("button", { text, test: `export-${fmt}`, onclick: () => (location.href = `/api/mqtt-log/export?${qs({ format: fmt })}`) });
   root.append(
     h(

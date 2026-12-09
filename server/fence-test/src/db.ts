@@ -5,6 +5,8 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 export interface DeviceRow {
   sn: string;
+  alias: string;
+  enabled: number;
   first_seen: number;
   last_seen: number;
   online: number;
@@ -23,6 +25,12 @@ export interface DeviceRow {
   sync_note: string | null;
   last_sync_at: number | null;
   baseline_json: string | null;
+}
+export type DiscoveryMode = "auto" | "allowlist";
+export interface CustomSubscription {
+  topic: string;
+  qos: 0 | 1;
+  created_at: number;
 }
 export interface EventRow {
   id: number;
@@ -69,6 +77,10 @@ export interface LogFilter {
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kv_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS custom_subscriptions (
+  topic TEXT PRIMARY KEY, qos INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS devices (
   sn TEXT PRIMARY KEY, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, online INTEGER NOT NULL DEFAULT 0,
   fw TEXT, set_ver INTEGER, profile_rev INTEGER, fix TEXT, alarm INTEGER, lat REAL, lon REAL, gga TEXT,
@@ -106,9 +118,17 @@ export class Db {
     this.sqlite = new DatabaseSync(file);
     this.sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;");
     this.sqlite.exec(SCHEMA);
-    const columns = this.sqlite.prepare("PRAGMA table_info(devices)").all();
-    if (!columns.some((c) => c.name === "telemetry_json")) this.sqlite.exec("ALTER TABLE devices ADD COLUMN telemetry_json TEXT");
-    if (!columns.some((c) => c.name === "health_json")) this.sqlite.exec("ALTER TABLE devices ADD COLUMN health_json TEXT");
+    this.transaction(() => {
+      const columns = new Set(this.st("PRAGMA table_info(devices)").all().map((c) => c.name));
+      for (const [name, type] of [
+        ["telemetry_json", "TEXT"],
+        ["health_json", "TEXT"],
+        ["alias", "TEXT NOT NULL DEFAULT ''"],
+        ["enabled", "INTEGER NOT NULL DEFAULT 1"],
+      ]) {
+        if (!columns.has(name)) this.sqlite.exec(`ALTER TABLE devices ADD COLUMN ${name} ${type}`);
+      }
+    });
   }
 
   private st(sql: string): StatementSync {
@@ -118,6 +138,17 @@ export class Db {
   }
   close(): void {
     this.sqlite.close();
+  }
+
+  private transaction(fn: () => void): void {
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      fn();
+      this.sqlite.exec("COMMIT");
+    } catch (e) {
+      this.sqlite.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   // ---- devices
@@ -131,7 +162,34 @@ export class Db {
     return (this.st("SELECT COUNT(*) AS n FROM devices").get() as { n: number }).n;
   }
   insertDevice(sn: string, now: number): void {
-    this.st("INSERT OR IGNORE INTO devices(sn, first_seen, last_seen) VALUES(?,?,?)").run(sn, now, now);
+    this.createDevice(sn, "", true, now);
+  }
+  createDevice(sn: string, alias = "", enabled = true, now = Date.now()): DeviceRow | undefined {
+    return this.st(`INSERT INTO devices(sn, alias, enabled, first_seen, last_seen) VALUES(?,?,?,?,?)
+      ON CONFLICT(sn) DO NOTHING RETURNING *`).get(sn, alias, Number(enabled), now, now) as unknown as DeviceRow | undefined;
+  }
+  updateDeviceMeta(sn: string, { alias, enabled }: { alias?: string; enabled?: boolean }): void {
+    this.st(`UPDATE devices SET alias = COALESCE(?, alias), enabled = COALESCE(?, enabled),
+      online = CASE WHEN ? = 0 THEN 0 ELSE online END WHERE sn = ?`).run(
+      alias ?? null, enabled === undefined ? null : Number(enabled), enabled === false ? 0 : null, sn,
+    );
+  }
+  deleteDevice(sn: string, { purgeLogs = false } = {}): void {
+    this.transaction(() => {
+      this.st("DELETE FROM conflicts WHERE sn = ?").run(sn);
+      this.st("DELETE FROM queue WHERE sn = ?").run(sn);
+      // 当前版本把围栏和档案存于设备基线，兼容仍有独立关联表的数据库。
+      for (const table of ["fences", "profiles", "offline_queue"]) {
+        if (this.st("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table)) {
+          this.st(`DELETE FROM ${table} WHERE sn = ?`).run(sn);
+        }
+      }
+      if (purgeLogs) {
+        this.st("DELETE FROM events WHERE sn = ?").run(sn);
+        this.st("DELETE FROM mqtt_log WHERE sn = ?").run(sn);
+      }
+      this.st("DELETE FROM devices WHERE sn = ?").run(sn);
+    });
   }
   /** 局部更新设备行；只允许白名单列。 */
   updateDevice(sn: string, patch: Partial<Omit<DeviceRow, "sn" | "first_seen">>): void {
@@ -141,6 +199,22 @@ export class Db {
     for (const c of cols) if (!ok.has(c)) throw new Error(`非法列 ${c}`);
     const sql = `UPDATE devices SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE sn = ?`;
     this.st(sql).run(...(cols.map((c) => patch[c] ?? null) as Array<string | number | null>), sn);
+  }
+
+  getDiscoveryMode(): DiscoveryMode {
+    return this.st("SELECT value FROM kv_settings WHERE key = 'discovery_mode'").get()?.value === "allowlist" ? "allowlist" : "auto";
+  }
+  setDiscoveryMode(mode: DiscoveryMode): void {
+    this.st("INSERT INTO kv_settings(key, value) VALUES('discovery_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(mode);
+  }
+  listCustomSubscriptions(): CustomSubscription[] {
+    return this.st("SELECT * FROM custom_subscriptions ORDER BY topic").all() as unknown as CustomSubscription[];
+  }
+  addCustomSubscription(topic: string, qos: 0 | 1, now: number): boolean {
+    return this.st("INSERT INTO custom_subscriptions(topic, qos, created_at) VALUES(?,?,?) ON CONFLICT(topic) DO NOTHING").run(topic, qos, now).changes !== 0;
+  }
+  removeCustomSubscription(topic: string): boolean {
+    return this.st("DELETE FROM custom_subscriptions WHERE topic = ?").run(topic).changes !== 0;
   }
 
   // ---- events

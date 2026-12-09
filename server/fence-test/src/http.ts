@@ -115,6 +115,19 @@ const obj = (v: unknown): Record<string, unknown> => {
   return v as Record<string, unknown>;
 };
 
+function deleteFlag(body: Record<string, unknown>, query: URLSearchParams, key: string): boolean | undefined {
+  const v = body[key];
+  if (v !== undefined) {
+    if (typeof v !== "boolean") throw new InputError(`${key} 必须为布尔值`);
+    return v;
+  }
+  const q = query.get(key);
+  if (q === null) return undefined;
+  if (q === "1" || q === "true") return true;
+  if (q === "0" || q === "false") return false;
+  throw new InputError(`${key} 必须为 0 或 1`);
+}
+
 const CSV_UNSAFE = /^[=+\-@\t\r]/;
 function csvCell(v: unknown): string {
   let s = v === null || v === undefined ? "" : String(v);
@@ -198,6 +211,7 @@ export function createHttp(deps: HttpDeps): Server {
       return v;
     };
     const reply = (r: Reply): void => send(res, r.status, r.body);
+    const subscriptionReply = ({ mode, active, custom }: ReturnType<DeviceManager["getSubscriptions"]>) => ({ mode, active, custom });
 
     if (p === "/api/me" && method === "GET") return send(res, 200, { user: sess.user });
     if (p === "/api/logout" && method === "POST") {
@@ -205,6 +219,23 @@ export function createHttp(deps: HttpDeps): Server {
       return send(res, 200, { ok: true }, { "Set-Cookie": auth.clearCookie() });
     }
     if (p === "/api/config" && method === "GET") return send(res, 200, { ...publicConfig(cfg), mqttConnected: deps.mqttConnected() });
+    if (p === "/api/mqtt/subscriptions") {
+      if (method === "GET") return send(res, 200, { ...subscriptionReply(manager.getSubscriptions()), mqttConnected: deps.mqttConnected() });
+      if (method === "POST") {
+        const { topic, qos } = obj(await readJson(req));
+        return send(res, 201, subscriptionReply(manager.addCustomSubscription(topic, qos)));
+      }
+      if (method === "DELETE") {
+        const value = await readJson(req);
+        const body = value === undefined ? {} : obj(value);
+        const topic = body.topic === undefined ? url.searchParams.get("topic") : body.topic;
+        return send(res, 200, subscriptionReply(manager.removeCustomSubscription(topic)));
+      }
+    }
+    if (p === "/api/mqtt/subscriptions/mode" && method === "PUT") {
+      const { mode } = obj(await readJson(req));
+      return send(res, 200, subscriptionReply(manager.setDiscoveryMode(mode)));
+    }
     if (p === "/api/mqtt/overview" && method === "GET") {
       return send(res, 200, {
         mqttConnected: deps.mqttConnected(),
@@ -259,11 +290,27 @@ export function createHttp(deps: HttpDeps): Server {
       return send(res, 200, inspectCaPem(b.pem, now));
     }
     if (p === "/api/devices" && method === "GET") return send(res, 200, { devices: manager.list(), mqtt_connected: deps.mqttConnected() });
+    if (p === "/api/devices" && method === "POST") {
+      const { sn, alias, enabled } = obj(await readJson(req));
+      return send(res, 201, { device: manager.createDevice(sn, alias, enabled) });
+    }
 
     if ((m = /^\/api\/devices\/([^/]+)(?:\/(.*))?$/.exec(p))) {
       const dsn = sn(m[1]);
       const rest = m[2] ?? "";
       if (rest === "" && method === "GET") return send(res, 200, manager.detail(dsn));
+      if (rest === "" && method === "PATCH") {
+        return send(res, 200, { device: manager.updateDevice(dsn, obj(await readJson(req))) });
+      }
+      if (rest === "" && method === "DELETE") {
+        const value = await readJson(req);
+        const body = value === undefined ? {} : obj(value);
+        manager.deleteDevice(dsn, {
+          purgeLogs: deleteFlag(body, url.searchParams, "purgeLogs"),
+          clearRetained: deleteFlag(body, url.searchParams, "clearRetained"),
+        });
+        return send(res, 200, { ok: true, sn: dsn });
+      }
       if (rest === "fences" && method === "GET") return send(res, 200, manager.fences(dsn));
       let fm: RegExpExecArray | null;
       if ((fm = /^fences\/(\d+)$/.exec(rest))) {

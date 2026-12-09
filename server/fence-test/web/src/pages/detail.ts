@@ -9,6 +9,7 @@ import { capabilityBadges, type DeviceSummary } from "./deviceStatus.js";
 import { deviceOverview } from "./overview.js";
 import { profilesPanel, type ProfileDraft } from "./profiles.js";
 import { deviceActivity } from "./deviceActivity.js";
+import { PROTO } from "../../../protocol/codes.js";
 
 const enc = new TextEncoder();
 const WARN_TYPES: Array<[number, string]> = [[1, "1 · 围栏内报警"], [2, "2 · 围栏外报警"]];
@@ -27,9 +28,9 @@ interface Form {
   points: Pt[];
 }
 
-export function detailPage(root: HTMLElement, sn: string): () => void {
+export function detailPage(root: HTMLElement, sn: string, initialTab = "overview"): () => void {
   let d: any;
-  let tab = "overview";
+  let tab = initialTab;
   let alive = true;
   let loadGeneration = 0;
   let latestSummary: DeviceSummary | undefined;
@@ -106,8 +107,8 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
 
   function renderLive(): void {
     if (!d) return;
-    online.replaceChildren(badge(d.online ? "在线" : "离线", d.online ? "ok" : "mut"), syncBadge(d.sync_state), ...capabilityBadges(d));
-    info.textContent = [d.fw, d.sync_note, fmtDateTime(d.last_seen)].filter(Boolean).join(" · ");
+    online.replaceChildren(d.enabled ? badge(d.online ? "在线" : "离线", d.online ? "ok" : "mut") : badge("已暂停", "warn"), syncBadge(d.sync_state), ...capabilityBadges(d));
+    info.textContent = [d.alias, d.fw, d.sync_note, fmtDateTime(d.last_seen)].filter(Boolean).join(" · ");
     setVersion.textContent = `set ${d.set_ver ?? "—"} · profile ${d.profile_rev ?? "—"}`;
     if (tab === "overview") overview.update(d);
     const posKey = JSON.stringify(d.position);
@@ -143,11 +144,11 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   }
 
   function startEdit(slot: number): void {
-    const s = d.slots[slot];
+    const s = d.slots.find((s: { slot: number }) => s.slot === slot);
     const v = s?.view;
     form = { slot, ver: s?.ver ?? 0, name: v?.name ?? "", enable: v?.enable ?? 1, led_warn: v?.led_warn ?? 1, beep_warn: v?.beep_warn ?? 1, motor_warn: v?.motor_warn ?? 1, warn_type: v?.warn_type ?? 1, type: v?.type ?? 0, points: v ? v.points.map((p: Pt) => ({ ...p })) : [] };
     const draft = form;
-    coordinates = coordinateEditor(draft.points, d.caps.limits.max_points, (points) => {
+    coordinates = coordinateEditor(draft.points, d.caps?.limits.max_points ?? PROTO.MAX_WIRE_POINTS, (points) => {
       draft.points = points;
       map?.setEditPoints(points);
     }, (points) => map?.fitPoints(points));
@@ -175,8 +176,9 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
     const pointError = coordinates?.saveError();
     if (pointError) return toast(pointError, "err");
     if (f.points.length < 3) return toast("至少需要 3 个顶点", "err");
-    if (f.points.length > d.caps.limits.max_points) return toast(`最多允许 ${d.caps.limits.max_points} 个顶点`, "err");
-    if (f.type >= d.caps.limits.types) return toast("请选择设备支持的 Alarm Profile", "err");
+    const maxPoints = d.caps?.limits.max_points ?? PROTO.MAX_WIRE_POINTS;
+    if (f.points.length > maxPoints) return toast(`最多允许 ${maxPoints} 个顶点`, "err");
+    if (!Number.isInteger(f.type) || f.type < 0 || f.type >= (d.caps?.limits.types ?? 256)) return toast("请选择设备支持的 Alarm Profile", "err");
     const { slot, ver, ...view } = f;
     const r = await api("PUT", `/api/devices/${enc_sn}/fences/${slot}`, { ...view, if_ver: ver });
     handleWrite(r, () => { if (form === f) stopEdit(); });
@@ -227,7 +229,13 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
       (tb.lastChild as HTMLElement).querySelector(".sw")!.setAttribute("style", `background:${slotColor(s.slot)}`);
     }
     box.append(h("div", { class: "slot-table" }, h("table", {}, h("thead", {}, h("tr", {}, ...["槽", "名称", "版本", "顶点", "Type", "操作"].map((t) => h("th", { text: t })))), tb)));
-    if (!d.slots.length) box.append(h("p", { class: "empty", text: "暂无已同步的围栏槽位" }));
+    if (!d.caps && !d.online && !formEditor) {
+      const slot = h("input", { type: "number", min: 0, max: 255, value: "0", required: "", test: "provision-slot" });
+      box.append(h("p", { class: "muted", text: "上线同步后，仅当目标槽版本仍为 0 时才会下发预配围栏。" }),
+        h("form", { onsubmit: (e) => { e.preventDefault(); startEdit(slot.valueAsNumber); } },
+          h("label", {}, "目标槽号", slot),
+          h("button", { text: "离线预配围栏", test: "provision-start" })));
+    } else if (!d.slots.length && !formEditor) box.append(h("p", { class: "empty", text: "暂无已同步的围栏槽位" }));
     if (formEditor) box.append(formEditor);
     if (["fence.sync.begin", "fence.sync.commit", "fence.sync.abort"].every((op) => d.caps?.ops[op] === 1)) {
       if (!batchDraft) {
@@ -259,21 +267,23 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
   function editor(f: Form, pointEditor: HTMLElement): HTMLElement {
     const bool = (k: "enable" | "led_warn" | "beep_warn" | "motor_warn", label: string): HTMLElement => h("label", { class: "inline" }, h("input", { type: "checkbox", checked: f[k] === 1, test: `f-${k}`, onchange: (e: Event) => (f[k] = (e.target as HTMLInputElement).checked ? 1 : 0) }), label);
     const nameBytes = h("span", { class: "muted", text: `${enc.encode(f.name).length}/16 B` });
-    const types = d.caps.limits.types as number;
-    const typeSelect = h("select", { test: "f-type", onchange: (e: Event) => (f.type = Number((e.target as HTMLSelectElement).value)) },
-      ...Array.from({ length: types }, (_, type) => h("option", { value: String(type), text: profileLabel(type) })),
-      f.type >= types ? h("option", { value: String(f.type), text: `${profileLabel(f.type)}（设备不支持）`, disabled: true }) : null);
-    typeSelect.value = String(f.type);
+    const types = d.caps?.limits.types as number | undefined;
+    const typeInput = types === undefined
+      ? h("input", { type: "number", min: 0, max: 255, test: "f-type", oninput: (e) => (f.type = (e.target as HTMLInputElement).valueAsNumber) })
+      : h("select", { test: "f-type", onchange: (e) => (f.type = Number((e.target as HTMLSelectElement).value)) },
+        ...Array.from({ length: types }, (_, type) => h("option", { value: String(type), text: profileLabel(type) })),
+        f.type >= types ? h("option", { value: String(f.type), text: `${profileLabel(f.type)}（设备不支持）`, disabled: true }) : null);
+    typeInput.value = String(f.type);
     return h(
       "div",
       { class: "card", test: "fence-editor" },
       h("h3", { text: `编辑槽 ${f.slot}（基于 v${f.ver}）` }),
       h("label", {}, "名称（≤16 字节）", h("input", { value: f.name, test: "f-name", oninput: (e: Event) => { f.name = (e.target as HTMLInputElement).value; nameBytes.textContent = `${enc.encode(f.name).length}/16 B`; } }), nameBytes),
       h("label", {}, "预警类型", h("select", { test: "f-warn_type", onchange: (e: Event) => (f.warn_type = Number((e.target as HTMLSelectElement).value)) }, ...WARN_TYPES.map(([v, t]) => h("option", { value: String(v), text: t, ...(f.warn_type === v ? { selected: "" } : {}) })))),
-      h("label", {}, "围栏 Type", typeSelect),
+      h("label", {}, "围栏 Type", typeInput),
       h("div", {}, bool("enable", "启用"), bool("led_warn", "LED"), bool("beep_warn", "蜂鸣"), bool("motor_warn", "马达")),
       pointEditor,
-      h("div", {}, h("button", { class: "primary", text: "保存到设备", test: "f-save", onclick: () => void save() }), " ", h("button", { text: "取消", test: "f-cancel", onclick: stopEdit })),
+      h("div", {}, h("button", { class: "primary", text: d.online ? "保存到设备" : "保存到离线队列", test: "f-save", onclick: () => void save() }), " ", h("button", { text: "取消", test: "f-cancel", onclick: stopEdit })),
     );
   }
 
@@ -284,7 +294,7 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
     if (!q.length) box.appendChild(h("p", { class: "muted", text: "无记录。" }));
     else
       box.appendChild(
-        h("table", {}, h("thead", {}, h("tr", {}, ...["#", "操作", "状态", "到期", ""].map((t) => h("th", { text: t })))), h("tbody", { test: "queue-rows" }, ...q.map((it) => h("tr", {}, h("td", { text: it.id ?? it.qid }), h("td", { text: `${it.op}${it.slot !== null && it.slot !== undefined ? ` 槽${it.slot}` : ""}` }), h("td", {}, badge(it.status, it.status === "pending" ? "warn" : it.status === "done" ? "ok" : "mut")), h("td", { text: fmtDateTime(it.expires_at) }), h("td", {}, it.status === "pending" ? h("button", { text: "丢弃", onclick: async () => { await api("DELETE", `/api/queue/${it.id ?? it.qid}`); void load(); } }) : null))))),
+        h("table", {}, h("thead", {}, h("tr", {}, ...["#", "操作", "状态", "到期", ""].map((t) => h("th", { text: t })))), h("tbody", { test: "queue-rows" }, ...q.map((it) => h("tr", {}, h("td", { text: it.qid }), h("td", { text: [it.intent.op, it.intent.args.slot === undefined ? "" : `槽 ${it.intent.args.slot}`].filter(Boolean).join(" ") }), h("td", {}, badge(it.status, it.status === "pending" ? "warn" : it.status === "done" ? "ok" : "mut")), h("td", { text: fmtDateTime(it.expires_at) }), h("td", {}, it.status === "pending" ? h("button", { text: "丢弃", onclick: async () => { await api("DELETE", `/api/queue/${it.qid}`); void load(); } }) : null))))),
       );
     return box;
   }
@@ -349,7 +359,8 @@ export function detailPage(root: HTMLElement, sn: string): () => void {
         d.capabilities.supportsCa3 !== next.capabilities.supportsCa3) refreshData();
       Object.assign(d, next);
       renderSummary();
-    } else if ((m.t === "queue" && m.item?.sn === sn) || (m.t === "batch" && m.sn === sn)) refreshData();
+    } else if (m.t === "device_deleted" && m.sn === sn) location.hash = "#/devices";
+    else if ((m.t === "queue" && m.item?.sn === sn) || (m.t === "batch" && m.sn === sn)) refreshData();
     else if (m.t === "ca" && m.sn === sn && m.event) {
       caState.caEvents.unshift({ ts: Date.now(), data: m.event });
       caState.caEvents = caState.caEvents.slice(0, 20);

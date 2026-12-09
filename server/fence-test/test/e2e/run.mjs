@@ -320,7 +320,84 @@ try {
     await t("op-name").fill("dev.status");
     await t("op-send").click();
     await until(async () => (await t("op-result").innerText()).includes('"outcome": "response"'), 10000, "操作结果");
+    eq(await page.locator("#ops option").count(), 17, "操作自动补全");
     await page.screenshot({ path: path.join(shots, "06-admin.png") });
+  });
+  const managed = "E2E-PREGISTERED";
+  const managedRow = t(`dev-${managed}`);
+  await step("设备总览新增离线设备并从详情预配围栏", async () => {
+    await t("nav-devices").click();
+    await t("device-create").click();
+    await t("device-create-sn").fill(managed);
+    await t("device-create-alias").fill("北门");
+    await t("device-create-save").click();
+    await managedRow.getByText("北门", { exact: true }).waitFor();
+    await t("device-provision").click();
+    await t("provision-slot").fill("4");
+    await t("provision-start").click();
+    await t("f-name").fill("预配围栏");
+    await t("paste-coordinates").fill("31.2,121.4\n31.2,121.41\n31.21,121.4");
+    await t("paste-add").click();
+    await t("f-save").click();
+    await t("fence-editor").waitFor({ state: "detached" });
+    await t("tab-queue").click();
+    await t("queue-rows").getByText("fence.put 槽 4").waitFor();
+  });
+  await step("设备总览编辑备注、按别名搜索、暂停与恢复监听", async () => {
+    await t("nav-devices").click();
+    await managedRow.getByRole("button", { name: "编辑别名" }).click();
+    await t("device-edit-alias").fill("北门备用机");
+    await t("device-dialog-save").click();
+    await managedRow.getByText("北门备用机", { exact: true }).waitFor();
+    const search = page.getByRole("searchbox", { name: "搜索设备" });
+    await search.fill("备用机");
+    await t(`dev-${SN}`).waitFor({ state: "detached" });
+    await managedRow.getByRole("button", { name: "暂停监听" }).click();
+    await managedRow.getByText("已暂停", { exact: true }).waitFor();
+    await search.fill("");
+    const filter = page.getByRole("combobox", { name: "筛选设备" });
+    await filter.selectOption("paused");
+    await t(`dev-${SN}`).waitFor({ state: "detached" });
+    await managedRow.getByRole("button", { name: "恢复监听" }).click();
+    await managedRow.waitFor({ state: "detached" });
+    await filter.selectOption("all");
+    await managedRow.getByRole("button", { name: "暂停监听" }).waitFor();
+  });
+  await step("MQTT 页切换订阅模式并实时增删自定义主题", async () => {
+    await t("manage-subscriptions").click();
+    const mode = t("discovery-mode");
+    const rows = t("subscription-rows");
+    await mode.selectOption("allowlist");
+    await rows.getByText(`p2/${managed}/online`, { exact: true }).waitFor();
+    await t("custom-topic").fill("lab/+/status");
+    await t("custom-qos").selectOption("1");
+    await t("custom-add").click();
+    const custom = rows.getByRole("row").filter({ hasText: "lab/+/status" });
+    await custom.getByText("自定义", { exact: true }).waitFor();
+    await custom.getByRole("button", { name: "取消订阅" }).click();
+    await custom.waitFor({ state: "detached" });
+    await mode.selectOption("auto");
+    await rows.getByText("p2/+/online", { exact: true }).waitFor();
+  });
+  await step("确认删除设备时，另一窗口通过 WebSocket 实时移除设备", async () => {
+    await t("nav-devices").click();
+    const observer = await ctx.newPage();
+    try {
+      await observer.goto(base + "/#/devices");
+      const peerRow = observer.locator(`[data-test="dev-${managed}"]`);
+      await peerRow.waitFor();
+      await observer.locator('[data-test="ws-dot"].on').waitFor();
+      await managedRow.getByRole("button", { name: "删除", exact: true }).click();
+      eq(await t("device-clear-retained").isChecked(), true, "默认清理 Broker 保留态");
+      eq(await t("device-purge-logs").isChecked(), false, "默认保留历史记录");
+      await t("device-purge-logs").check();
+      await t("device-dialog-save").click();
+      await managedRow.waitFor({ state: "detached" });
+      await peerRow.waitFor({ state: "detached" });
+      eq((await page.request.get(`${base}/api/devices/${managed}`)).status(), 404, "设备已删除");
+    } finally {
+      await observer.close();
+    }
   });
   await step("窄屏设备总览筛选及实时日志", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -342,8 +419,9 @@ try {
     eq(r.status(), 401, "退出后 /api/devices");
   });
   eq(pageErrors.length, 0, `页面脚本错误：${pageErrors.join(" | ")}`);
-} catch {
+} catch (error) {
   failed = true;
+  console.error(error);
   await page.screenshot({ path: path.join(shots, "failure.png") }).catch(() => undefined);
 } finally {
   await browser.close().catch(() => undefined);

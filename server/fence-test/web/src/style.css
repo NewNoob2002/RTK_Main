@@ -819,6 +819,13 @@ label.inline {
 .fleet-table { min-width: 830px; }
 .fleet-table td { padding-block: 10px; }
 .fleet-table td > .badge-row { margin-block: 3px; }
+.device-row-actions { min-width: 11rem; }
+.device-created:not(:empty) { margin-bottom: 14px; }
+.manage-device-dialog { width: min(28rem, calc(100% - 32px)); margin: auto; color: var(--fg); }
+.manage-device-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.manage-device-dialog .btn-group { margin-top: 12px; }
+.subscription-topic { overflow-wrap: anywhere; }
+.subscription-form { margin-top: 12px; }
 .device-link { font-weight: 650; overflow-wrap: anywhere; }
 .timestamp, .battery-reading, .signal-reading { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .battery-reading, .signal-reading { display: inline-flex; align-items: center; gap: 6px; }

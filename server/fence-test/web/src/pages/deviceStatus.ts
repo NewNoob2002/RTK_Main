@@ -3,6 +3,8 @@ import { badge, h } from "../dom.js";
 
 export interface DeviceSummary {
   sn: string;
+  alias: string;
+  enabled: boolean;
   online: boolean;
   fw: string | null;
   last_seen: number;

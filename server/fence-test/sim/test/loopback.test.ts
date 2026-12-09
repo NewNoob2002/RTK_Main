@@ -199,6 +199,20 @@ describe("离线排队 TTL", () => {
     const items = await q.drain("T1", l.client, base, refresh);
     expect(items[0].status).toBe("done");
   });
+  it("设备同时上线时，一台设备的慢应答不阻塞另一台设备的离线队列", async () => {
+    const first = await setup();
+    const second = await setup();
+    const q = new OfflineQueue(() => first.l.clock.now());
+    const intent = { op: "fence.patch", args: { slot: 0, if_ver: 1, enable: 0 } } as const;
+    q.enqueue("T1", intent);
+    q.enqueue("T2", intent);
+    first.l.dev.faults.dropResponses = 1;
+    const pending = q.drain("T1", first.l.client, first.base);
+    const sent = await q.drain("T2", second.l.client, second.base);
+    first.l.clock.advance(10_000);
+    expect((await pending)[0].status).toBe("done");
+    expect(sent[0]?.status).toBe("done");
+  });
   it("恰好到 TTL（now>=expires_at）→ expired 不发送", async () => {
     const { l, base } = await setup();
     const q = new OfflineQueue(() => l.clock.now());

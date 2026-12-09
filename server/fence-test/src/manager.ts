@@ -1,12 +1,13 @@
 // 设备管理器：每 SN 一个会话/客户端/基线；负责对账、写入（含冲突与离线排队）、批量事务、事件落库与推送。
 // 所有对同一设备的 MQTT 请求序列化到该设备的互斥链上，避免对账与写入交错。
 import type { Config } from "./config.js";
-import type { Db, DeviceRow } from "./db.js";
+import type { CustomSubscription, Db, DeviceRow, DiscoveryMode } from "./db.js";
+import type { Subscription, Transport } from "./transport.js";
 import type { Logger } from "./log.js";
 import { applyLegacyTelemetry, applyTelemetry, decodeTelemetry, mergeHealth, telemetryColumns, type DeviceTelemetryState } from "./deviceTelemetry.js";
 import { redactText } from "./redact.js";
 import { inputMessage, parseProfile, parseView, type ProfileInput } from "./input.js";
-import { DeviceSession, type Publisher, type TraceEntry } from "../protocol/session.js";
+import { DeviceSession, type TraceEntry } from "../protocol/session.js";
 import { FenceClient, describe, type ApiResult, type StatusData } from "../protocol/client.js";
 import { readProfiles, reconcile, type Baseline, type SlotBase } from "../protocol/sync.js";
 import { PlanError, planBatch, runBatch } from "../protocol/txn.js";
@@ -14,7 +15,7 @@ import { OfflineQueue, type QueueItem } from "../protocol/offlineQueue.js";
 import { decodeRecord, encodeRecord, fromBase64, toBase64, type RecordView } from "../protocol/record.js";
 import { crc32 } from "../protocol/crc32.js";
 import { parseObject, type BinaryFlag, type DeviceHealth, type TelemetryV11 } from "../protocol/envelope.js";
-import { parseP2Topic, topics, SN_RE } from "../protocol/topics.js";
+import { parseP2Topic, SERVER_SUBS, topics, SN_RE } from "../protocol/topics.js";
 import { realClock, type Clock } from "../protocol/clock.js";
 import type { Schemas } from "../protocol/schemas.js";
 import type { Args } from "../protocol/envelope.js";
@@ -30,6 +31,9 @@ export type Emit = (msg: Record<string, unknown>) => void;
 
 interface Dev extends DeviceTelemetryState {
   sn: string;
+  alias: string;
+  enabled: boolean;
+  resumeOnUplink: boolean;
   session: DeviceSession;
   client: FenceClient;
   baseline?: Baseline;
@@ -48,6 +52,41 @@ interface Dev extends DeviceTelemetryState {
 }
 
 const MAX_LOG_PAYLOAD = 16384;
+
+interface ActiveSubscription extends Subscription {
+  source: "auto" | "device" | "custom";
+  sn?: string;
+}
+
+function checkTopicFilter(topic: unknown): asserts topic is string {
+  if (typeof topic !== "string" || !topic || Buffer.byteLength(topic) > 256 || /[\p{White_Space}\p{Cc}\p{Cs}\uFEFF]/u.test(topic)) {
+    throw new HttpError(400, "invalid", "主题过滤器须为 1–256 字节且不含空白或控制字符");
+  }
+  const levels = topic.split("/");
+  if (levels.some((level, i) => /[+#]/.test(level) && level !== "+" && !(level === "#" && i === levels.length - 1))) {
+    throw new HttpError(400, "invalid", "+ 必须独占一层，# 必须独占最后一层");
+  }
+}
+
+function matchesFilter(filter: string, topic: string): boolean {
+  if (topic.startsWith("$") && !filter.startsWith("$")) return false;
+  const levels = topic.split("/");
+  const parts = filter.split("/");
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === "#") return true;
+    if (i >= levels.length || (parts[i] !== "+" && parts[i] !== levels[i])) return false;
+  }
+  return parts.length === levels.length;
+}
+
+function checkDeviceMeta(alias: unknown, enabled: unknown): asserts alias is string | undefined {
+  if (alias !== undefined && (typeof alias !== "string" || [...alias].length > 64)) {
+    throw new HttpError(400, "invalid", "别名须为最多 64 字符的字符串");
+  }
+  if (enabled !== undefined && typeof enabled !== "boolean") {
+    throw new HttpError(400, "invalid", "enabled 必须为布尔值");
+  }
+}
 
 function serializeBaseline(b: Baseline): unknown {
   return {
@@ -79,7 +118,10 @@ function deserializeBaseline(json: string): Baseline | undefined {
 export class DeviceManager {
   private readonly devs = new Map<string, Dev>();
   readonly queue: OfflineQueue;
-  private publisher: Publisher = { publish: () => undefined };
+  private publisher: Pick<Transport, "publish" | "subscribe" | "unsubscribe"> = { publish: () => undefined };
+  private mode: DiscoveryMode;
+  private custom: CustomSubscription[];
+  private desired = new Map<string, 0 | 1>();
   private brokerUp = false;
   private timers: unknown[] = [];
 
@@ -92,6 +134,8 @@ export class DeviceManager {
     private readonly secrets: string[] = [],
     private readonly clock: Clock = realClock,
   ) {
+    this.mode = db.getDiscoveryMode();
+    this.custom = db.listCustomSubscriptions();
     this.queue = new OfflineQueue(
       () => this.clock.now(),
       cfg.offlineTtlMs,
@@ -104,8 +148,10 @@ export class DeviceManager {
     );
   }
 
-  setPublisher(p: Publisher): void {
+  setPublisher(p: typeof this.publisher): void {
     this.publisher = p;
+    this.desired.clear();
+    this.refreshSubscriptions();
   }
 
   /** 启动：从库恢复设备、基线与排队；全部先置离线，等待 retained online 恢复。 */
@@ -114,10 +160,10 @@ export class DeviceManager {
     for (const row of this.db.allDevices()) {
       const dev = this.makeDev(row.sn, row);
       dev.online = false;
-      dev.session.setOnline(false);
       dev.syncState = "offline";
       this.devs.set(row.sn, dev);
     }
+    this.refreshSubscriptions();
     this.timers.push(
       setInterval(() => {
         this.queue.sweep();
@@ -137,31 +183,33 @@ export class DeviceManager {
   stop(): void {
     for (const t of this.timers) clearInterval(t as NodeJS.Timeout);
     for (const d of this.devs.values()) {
-      if (d.timer) clearTimeout(d.timer as NodeJS.Timeout);
-      d.session.dispose();
+      this.stopListening(d);
     }
   }
 
   // ------------------------------------------------------------------ 设备登记
 
-  private makeDev(sn: string, row?: DeviceRow): Dev {
+  private makeDev(sn: string, row: DeviceRow): Dev {
     const now = this.clock.now();
     const dev = {
       sn,
+      alias: row.alias,
+      enabled: row.enabled === 1,
+      resumeOnUplink: false,
       online: false,
-      syncState: (row?.sync_state as SyncState | undefined) ?? "unknown",
-      syncNote: row?.sync_note ?? "",
-      lastSyncAt: row?.last_sync_at ?? undefined,
-      lastSeen: row?.last_seen ?? now,
-      firstSeen: row?.first_seen ?? now,
-      fw: row?.fw ?? undefined,
-      fix: row?.fix ?? undefined,
-      alarm: row?.alarm ?? undefined,
-      lat: row?.lat ?? undefined,
-      lon: row?.lon ?? undefined,
-      gga: row?.gga ?? undefined,
-      telemetry: row?.telemetry_json ? JSON.parse(row.telemetry_json) as TelemetryV11 : undefined,
-      health: row?.health_json ? JSON.parse(row.health_json) as DeviceHealth : {},
+      syncState: row.sync_state as SyncState,
+      syncNote: row.enabled === 0 ? "已暂停监听" : row.sync_note ?? "",
+      lastSyncAt: row.last_sync_at ?? undefined,
+      lastSeen: row.last_seen,
+      firstSeen: row.first_seen,
+      fw: row.fw ?? undefined,
+      fix: row.fix ?? undefined,
+      alarm: row.alarm ?? undefined,
+      lat: row.lat ?? undefined,
+      lon: row.lon ?? undefined,
+      gga: row.gga ?? undefined,
+      telemetry: row.telemetry_json ? JSON.parse(row.telemetry_json) as TelemetryV11 : undefined,
+      health: row.health_json ? JSON.parse(row.health_json) as DeviceHealth : {},
       standardSeen: false,
       lock: Promise.resolve(),
       txnSeq: (Math.floor(now / 1000) >>> 0) || 1,
@@ -171,21 +219,23 @@ export class DeviceManager {
       publisher: { publish: (t, p, q) => this.publisher.publish(t, p, q) },
       clock: this.clock,
       schemas: this.schemas,
-      idStore: { load: () => row?.next_id ?? 1, save: (n) => this.db.updateDevice(sn, { next_id: n }) },
-      trace: (e) => this.logTrace(e),
+      idStore: { load: () => row.next_id, save: (n) => this.db.updateDevice(sn, { next_id: n }) },
+      trace: (e) => { if (this.devs.get(sn) === dev) this.logTrace(e); },
     });
+    dev.session.setOnline(false);
     dev.client = new FenceClient(dev.session);
-    if (row?.baseline_json) dev.baseline = deserializeBaseline(row.baseline_json);
+    if (row.baseline_json) dev.baseline = deserializeBaseline(row.baseline_json);
     return dev;
   }
 
   private ensure(sn: string): Dev | undefined {
     const known = this.devs.get(sn);
     if (known) return known;
-    if (!SN_RE.test(sn) || this.db.countDevices() >= this.cfg.maxDevices) return undefined;
+    if (this.mode !== "auto" || !SN_RE.test(sn) || this.db.countDevices() >= this.cfg.maxDevices) return undefined;
     this.db.insertDevice(sn, this.clock.now());
-    const dev = this.makeDev(sn);
-    dev.session.setOnline(false);
+    const row = this.db.getDevice(sn);
+    if (!row) return undefined;
+    const dev = this.makeDev(sn, row);
     this.devs.set(sn, dev);
     this.record("device", sn, { note: "首次发现设备" });
     return dev;
@@ -194,6 +244,121 @@ export class DeviceManager {
     const d = this.devs.get(sn);
     if (!d) throw new HttpError(404, "device-not-found", `设备 ${sn} 不存在`);
     return d;
+  }
+
+  createDevice(sn: unknown, alias: unknown = "", enabled: unknown = true): Record<string, unknown> {
+    if (typeof sn !== "string" || !SN_RE.test(sn)) throw new HttpError(400, "invalid", "SN 非法");
+    checkDeviceMeta(alias, enabled);
+    if (this.devs.has(sn) || this.db.getDevice(sn)) throw new HttpError(409, "device-exists", `设备 ${sn} 已存在`);
+    if (this.db.countDevices() >= this.cfg.maxDevices) throw new HttpError(409, "device-limit", "设备数量已达上限");
+    const row = this.db.createDevice(sn, alias, enabled === true, this.clock.now());
+    if (!row) throw new HttpError(409, "device-exists", `设备 ${sn} 已存在`);
+    const d = this.makeDev(sn, row);
+    d.syncState = "offline";
+    d.syncNote = d.enabled ? "" : "已暂停监听";
+    this.devs.set(sn, d);
+    this.refreshSubscriptions(true);
+    this.touch(sn);
+    return this.summary(d);
+  }
+
+  updateDevice(sn: string, { alias, enabled }: { alias?: unknown; enabled?: unknown }): Record<string, unknown> {
+    let d = this.need(sn);
+    checkDeviceMeta(alias, enabled);
+    this.db.updateDeviceMeta(sn, { alias, enabled: typeof enabled === "boolean" ? enabled : undefined });
+    if (alias !== undefined) d.alias = alias;
+    if (typeof enabled === "boolean" && enabled !== d.enabled) {
+      d.enabled = enabled;
+      d.syncNote = enabled ? "等待设备上线" : "已暂停监听";
+      if (!enabled) {
+        this.stopListening(d);
+        this.persist(d);
+        // 旧会话保持离线，即使管理员立即恢复监听，旧的异步操作也无法发出后续请求。
+        d = this.makeDev(sn, this.db.getDevice(sn)!);
+        this.devs.set(sn, d);
+      } else {
+        d.resumeOnUplink = true;
+        this.persist(d);
+      }
+      this.refreshSubscriptions(true);
+    }
+    this.touch(sn);
+    return this.summary(d);
+  }
+
+  deleteDevice(sn: string, { purgeLogs, clearRetained = true }: { purgeLogs?: boolean; clearRetained?: boolean } = {}): void {
+    const d = this.need(sn);
+    this.db.deleteDevice(sn, { purgeLogs });
+    this.devs.delete(sn);
+    this.queue.removeDevice(sn);
+    this.stopListening(d);
+    this.refreshSubscriptions(true);
+    if (clearRetained) this.publisher.publish(topics.online(sn), "", 1, true);
+    this.emit({ t: "device_deleted", sn });
+  }
+
+  private stopListening(d: Dev): void {
+    if (d.timer) clearTimeout(d.timer as NodeJS.Timeout);
+    d.timer = undefined;
+    d.online = false;
+    d.syncState = "offline";
+    d.session.setOnline(false);
+  }
+
+  getSubscriptions(): { mode: DiscoveryMode; active: ActiveSubscription[]; custom: CustomSubscription[]; deviceCount: number } {
+    const active: ActiveSubscription[] = [];
+    if (this.mode === "auto") {
+      active.push(...SERVER_SUBS.map((s): ActiveSubscription => ({ ...s, source: "auto" })));
+    } else {
+      for (const { sn, enabled } of this.devs.values()) {
+        if (!enabled) continue;
+        active.push(
+          { topic: topics.resp(sn), qos: 1, source: "device", sn },
+          { topic: topics.evt(sn), qos: 1, source: "device", sn },
+          { topic: topics.online(sn), qos: 1, source: "device", sn },
+          { topic: topics.telemetry(sn), qos: 0, source: "device", sn },
+        );
+      }
+    }
+    active.push(...this.custom.map(({ topic, qos }): ActiveSubscription => ({ topic, qos, source: "custom" })));
+    return { mode: this.mode, active, custom: this.custom, deviceCount: this.devs.size };
+  }
+
+  setDiscoveryMode(mode: unknown): ReturnType<DeviceManager["getSubscriptions"]> {
+    if (mode !== "auto" && mode !== "allowlist") throw new HttpError(400, "invalid", "mode 必须为 auto 或 allowlist");
+    this.db.setDiscoveryMode(mode);
+    this.mode = mode;
+    return this.refreshSubscriptions(true);
+  }
+
+  addCustomSubscription(topic: unknown, qos: unknown = 0): ReturnType<DeviceManager["getSubscriptions"]> {
+    checkTopicFilter(topic);
+    if (qos !== 0 && qos !== 1) throw new HttpError(400, "invalid", "qos 必须为 0 或 1");
+    if (!this.db.addCustomSubscription(topic, qos, this.clock.now())) throw new HttpError(409, "subscription-exists", "该观察主题已存在");
+    this.custom = this.db.listCustomSubscriptions();
+    return this.refreshSubscriptions(true);
+  }
+
+  removeCustomSubscription(topic: unknown): ReturnType<DeviceManager["getSubscriptions"]> {
+    checkTopicFilter(topic);
+    if (!this.db.removeCustomSubscription(topic)) throw new HttpError(404, "subscription-not-found", "该观察主题不存在");
+    this.custom = this.db.listCustomSubscriptions();
+    return this.refreshSubscriptions(true);
+  }
+
+  private refreshSubscriptions(broadcast = false): ReturnType<DeviceManager["getSubscriptions"]> {
+    const state = this.getSubscriptions();
+    const desired = new Map<string, 0 | 1>();
+    for (const { topic, qos } of state.active) {
+      if ((desired.get(topic) ?? -1) < qos) desired.set(topic, qos);
+    }
+    const removed = [...this.desired.keys()].filter((topic) => !desired.has(topic));
+    const added = [...desired].filter(([topic, qos]) => this.desired.get(topic) !== qos).map(([topic, qos]) => ({ topic, qos }));
+    this.desired = desired;
+    if (added.length) this.publisher.subscribe?.(added);
+    if (removed.length) this.publisher.unsubscribe?.(removed);
+    if (broadcast) this.emit({ t: "subscriptions", ...state });
+    return state;
   }
 
   // ------------------------------------------------------------------ 日志 / 事件 / 推送
@@ -217,8 +382,8 @@ export class DeviceManager {
   private clip(s: string): string {
     return redactText(s.length > MAX_LOG_PAYLOAD ? s.slice(0, MAX_LOG_PAYLOAD) + "…[截断]" : s, this.secrets);
   }
-  private logRx(sn: string | null, topic: string, qos: number, payload: string, note?: string, extra: { op?: string; code?: number } = {}): void {
-    const row = this.db.addLog({ ts: this.clock.now(), sn, dir: "rx", topic, qos, op: extra.op ?? null, msg_id: null, code: extra.code ?? null, bytes: Buffer.byteLength(payload), payload: this.clip(payload), note: note ?? null });
+  private logRx(sn: string | null, topic: string, qos: number, payload: string, note?: string, dir: "rx" | "in" = "rx"): void {
+    const row = this.db.addLog({ ts: this.clock.now(), sn, dir, topic, qos, op: null, msg_id: null, code: null, bytes: Buffer.byteLength(payload), payload: this.clip(payload), note: note ?? null });
     this.emit({ t: "log", row });
   }
   private record(kind: string, sn: string | null, data: Record<string, unknown>): void {
@@ -231,6 +396,8 @@ export class DeviceManager {
     const ops = d.client.caps?.ops ?? b?.caps.ops ?? {};
     return {
       sn: d.sn,
+      alias: d.alias,
+      enabled: d.enabled,
       online: d.online,
       first_seen: d.firstSeen,
       last_seen: d.lastSeen,
@@ -306,11 +473,27 @@ export class DeviceManager {
   handleMessage(topic: string, payload: Buffer, qos: number, retain: boolean): void {
     const text = payload.toString("utf8");
     try {
-      if (topic === topics.legacyTelemetry) return this.onLegacyTelemetry(text, qos);
       const p = parseP2Topic(topic);
+      // Broker 会将清除保留状态的空载荷发给现有订阅者，不能因此重新登记设备。
+      if (p?.kind === "online" && payload.length === 0) return;
+      const legacy = topic === topics.legacyTelemetry ? this.parseJson(text) : undefined;
+      const legacySn = typeof legacy?.client_id === "string" ? legacy.client_id : null;
+      const customSn = topic.startsWith("p2/") ? topic.split("/", 3)[1] : "";
+      const sn = p?.sn ?? legacySn ?? (SN_RE.test(customSn) ? customSn : null);
+      const known = sn ? this.devs.get(sn) : undefined;
+      if (known?.enabled === false) return;
+      if (this.custom.some(({ topic: filter }) => matchesFilter(filter, topic))) {
+        this.logRx(sn, topic, qos, text, "自定义观察主题", "in");
+      }
+      if (topic === topics.legacyTelemetry) {
+        if (this.mode === "auto") this.onLegacyTelemetry(legacy, legacySn, text, qos);
+        return;
+      }
       if (!p || p.kind === "req") return;
+      // 已删除设备的迟到应答没有关联会话，不应触发自动登记。
+      if (!known && (this.mode === "allowlist" || p.kind === "resp")) return;
       if (p.kind === "telemetry") return this.onStandardTelemetry(p.sn, topic, payload, qos, retain);
-      const dev = this.ensure(p.sn);
+      const dev = known ?? this.ensure(p.sn);
       if (!dev) return void this.log.warn(`设备数已达上限或 SN 非法，忽略 ${p.sn}`);
       dev.lastSeen = this.clock.now();
       if (p.kind === "resp") dev.session.handleResponse(payload);
@@ -332,6 +515,17 @@ export class DeviceManager {
     this.logRx(dev.sn, topic, qos, text, errs.length ? `online Schema 不符：${errs[0].message}` : undefined);
     if (errs.length || !v) return;
     const on = v.online === true;
+    dev.resumeOnUplink = false;
+    this.setOnline(dev, on);
+  }
+
+  private resumeFromUplink(dev: Dev): void {
+    if (!dev.resumeOnUplink) return;
+    dev.resumeOnUplink = false;
+    this.setOnline(dev, true);
+  }
+
+  private setOnline(dev: Dev, on: boolean): void {
     if (dev.online === on) return;
     dev.online = on;
     dev.session.setOnline(on);
@@ -356,6 +550,7 @@ export class DeviceManager {
       this.record("evt.invalid", dev.sn, { reason: errs[0]?.message ?? "invalid", payload: this.clip(text) });
       return;
     }
+    this.resumeFromUplink(dev);
     const kind = String(v.evt);
     this.record(kind, dev.sn, v);
     switch (kind) {
@@ -392,6 +587,7 @@ export class DeviceManager {
     d.standardSeen = true;
     d.lastSeen = this.clock.now();
     applyTelemetry(d, t);
+    this.resumeFromUplink(d);
     this.persistTelemetry(d);
     this.checkTelemetryDrift(d, t.set_ver, t.profile_rev);
     this.touch(sn);
@@ -409,14 +605,13 @@ export class DeviceManager {
     this.db.updateDevice(d.sn, { last_seen: d.lastSeen, ...telemetryColumns(d) });
   }
 
-  private onLegacyTelemetry(text: string, qos: number): void {
-    const v = this.parseJson(text);
-    const sn = typeof v?.client_id === "string" ? v.client_id : null;
+  private onLegacyTelemetry(v: Record<string, unknown> | undefined, sn: string | null, text: string, qos: number): void {
     const errs = v ? this.schemas.check("messages", "legacy.telemetry", v) : [{ path: "", message: "非 JSON 对象" }];
     this.logRx(sn, topics.legacyTelemetry, qos, text, errs.length ? `遥测 Schema 不符：${errs[0].message}` : undefined);
     if (errs.length || !v || !sn) return;
     const dev = this.ensure(sn);
     if (!dev || dev.standardSeen) return;
+    this.resumeFromUplink(dev);
     if (dev.telemetry && (!dev.client.caps || V11_OPS.some((op) => dev.client.supports(op)))) return;
     dev.lastSeen = this.clock.now();
     applyLegacyTelemetry(dev, v);
@@ -444,9 +639,17 @@ export class DeviceManager {
   // ------------------------------------------------------------------ 互斥与对账
 
   private withLock<T>(d: Dev, fn: () => Promise<T>): Promise<T> {
-    const run = d.lock.then(fn, fn);
+    const run = d.lock.then(() => {
+      this.assertCurrent(d);
+      return fn();
+    });
     d.lock = run.catch(() => undefined);
     return run;
+  }
+
+  private assertCurrent(d: Dev): void {
+    const current = this.need(d.sn);
+    if (current !== d) throw new HttpError(409, "session-changed", "设备会话已关闭");
   }
 
   scheduleReconcile(sn: string, reason: string, delayMs = this.cfg.reconcileDebounceMs): void {
@@ -454,7 +657,9 @@ export class DeviceManager {
     if (!d || !d.online || d.timer) return;
     d.timer = setTimeout(() => {
       d.timer = undefined;
-      void this.reconcileNow(sn, reason).catch((e) => this.log.error(`对账 ${sn} 失败`, e));
+      void this.reconcileNow(sn, reason).catch((e) => {
+        if (this.devs.get(sn) === d) this.log.error(`对账 ${sn} 失败`, e);
+      });
     }, delayMs);
   }
 
@@ -481,8 +686,12 @@ export class DeviceManager {
         d.sn,
         d.client,
         () => d.baseline,
-        async () => void (await this.refreshLocked(d, "queue")),
+        async () => {
+          if (this.devs.get(d.sn) === d) await this.refreshLocked(d, "queue");
+        },
+        () => this.devs.get(d.sn) === d && d.online,
       );
+      this.assertCurrent(d);
       if (d.baseline) await this.refreshLocked(d, "queue-done");
     }
     return ok;
@@ -490,14 +699,20 @@ export class DeviceManager {
 
   /** 仅对账（不处理队列）。 */
   private async refreshLocked(d: Dev, reason: string): Promise<boolean> {
+    this.assertCurrent(d);
+    if (!d.enabled) return false;
     if (!d.online) {
       this.setSync(d, "offline", "设备离线");
       return false;
     }
     this.setSync(d, "syncing", reason);
     const prev = d.baseline;
-    const opts = { now: () => this.clock.now(), onStatus: (status: StatusData) => this.saveStatus(d, status) };
+    const opts = {
+      now: () => this.clock.now(),
+      onStatus: (status: StatusData) => { if (this.devs.get(d.sn) === d) this.saveStatus(d, status); },
+    };
     const r = await reconcile(d.client, { ...opts, prev, observedProfileRev: reason === "telemetry" ? d.telemetry?.profile_rev : undefined });
+    this.assertCurrent(d);
     if (!r.ok || !r.baseline) {
       const state: SyncState = d.online ? "error" : "offline";
       this.setSync(d, state, r.error ?? "对账失败");
@@ -511,6 +726,7 @@ export class DeviceManager {
       this.db.dismissConflicts(d.sn);
       this.record("sn-reset", d.sn, { prev_set_ver: prev.set_ver, set_ver: base.set_ver });
       base = (await reconcile(d.client, opts)).baseline ?? base;
+      this.assertCurrent(d);
     }
     d.baseline = base;
     d.fw = base.caps.fw;
@@ -596,6 +812,7 @@ export class DeviceManager {
 
   /** 写后统一处理：成功→刷新基线；9→登记冲突；其余映射为 HTTP 回复。 */
   private async afterWrite(d: Dev, r: ApiResult<unknown>, what: { op: string; kind: "slot" | "profile" | "batch"; slot?: number; mine: Record<string, unknown> }): Promise<Reply> {
+    this.assertCurrent(d);
     const base = { op: what.op, slot: what.slot };
     if (r.kind === "ok") {
       this.record("write", d.sn, { ...base, ok: true, result: r.data as Record<string, unknown> });
@@ -636,7 +853,7 @@ export class DeviceManager {
       const view = parseView(body);
       const raw = encodeRecord(view);
       this.checkLimits(d, slot, view);
-      const ver = this.baseVer(d, slot, ifVer);
+      const ver = this.baseVer(d, slot, ifVer ?? (!d.online && !d.baseline ? 0 : undefined));
       if (!d.online) return this.enqueue(d, "fence.put", { slot, if_ver: ver, crc: crc32(raw), rec: toBase64(raw) });
       return await this.withLock(d, async () => {
         const r = await d.client.put(slot, ver, raw);
@@ -716,8 +933,9 @@ export class DeviceManager {
         }
         const res = await runBatch(d.client, plan, {
           allocTxn: () => (d.txnSeq = (d.txnSeq + 1) >>> 0),
-          onState: (s, detail) => this.emit({ t: "batch", sn: d.sn, state: s, detail }),
+          onState: (s, detail) => { if (this.devs.get(sn) === d) this.emit({ t: "batch", sn, state: s, detail }); },
         });
+        this.assertCurrent(d);
         this.record("batch", d.sn, { state: res.state, txn: res.txn, detail: res.detail, set_ver: res.set_ver, items: res.items, log: res.log });
         if (res.state === "committed") {
           await this.refreshLocked(d, "after batch");
@@ -750,6 +968,7 @@ export class DeviceManager {
       if (!d.online) return { status: 409, body: { error: "offline", message: "设备离线" } };
       if (!d.client.supports("alarm.remote")) return { status: 422, body: { error: "unsupported", code: Code.UNSUPPORTED, message: "设备未宣告 alarm.remote" } };
       const r = await d.client.remoteAlarm(active);
+      this.assertCurrent(d);
       if (r.kind !== "ok") {
         if (r.kind === "unknown" || r.kind === "rejected") this.scheduleReconcile(sn, "alarm.remote");
         return this.operationFailure(r);
@@ -778,6 +997,7 @@ export class DeviceManager {
         return { status: 422, body: { error: "unsupported", code: Code.UNSUPPORTED, message: "设备未宣告档案读取操作" } };
       }
       const r = await readProfiles(d.client);
+      this.assertCurrent(d);
       if (r.kind !== "ok") return this.operationFailure(r);
       d.baseline = { ...b, ...r.data };
       d.lastSeen = this.clock.now();
@@ -829,6 +1049,7 @@ export class DeviceManager {
     if (action !== "overwrite") return { status: 400, body: { error: "invalid", message: "action 必须为 use-device 或 overwrite" } };
     // 先对账取得最新前提
     await this.reconcileNow(d.sn, "resolve-conflict");
+    this.assertCurrent(d);
     const b = d.baseline;
     if (!b) return { status: 409, body: { error: "no-baseline" } };
     let reply: Reply;
@@ -844,6 +1065,7 @@ export class DeviceManager {
     } else {
       reply = await this.batch(d.sn, { fences: m.fences, if_set_ver: b.set_ver });
     }
+    this.assertCurrent(d);
     if (reply.status === 200 || reply.status === 202) {
       this.db.setConflictStatus(id, "resolved");
       this.record("conflict", d.sn, { id, resolved: "overwrite" });
@@ -949,6 +1171,7 @@ export class DeviceManager {
           });
         },
       });
+      this.assertCurrent(d);
       const ms = this.clock.now() - t0;
       const r = res.result;
       this.record("ca.upload", sn, {
@@ -985,6 +1208,7 @@ export class DeviceManager {
     return this.withLock(d, async () => {
       const t0 = this.clock.now();
       const r = await d.client.caReset(target);
+      this.assertCurrent(d);
       const ms = this.clock.now() - t0;
       this.record("ca.reset", sn, {
         target,
@@ -1005,6 +1229,7 @@ export class DeviceManager {
     return this.withLock(d, async () => {
       const t0 = this.clock.now();
       const o = await d.session.request(op, (args as Args) ?? {});
+      this.assertCurrent(d);
       const ms = this.clock.now() - t0;
       this.record("manual-op", sn, { op, args: (args as Args) ?? {}, outcome: o.kind, code: o.kind === "response" ? o.resp.code : null, ms });
       if (o.kind === "response" && o.resp.code === 0 && /^(fence\.(put|patch|del|sync)|alarm\.profile\.set)/.test(op)) this.scheduleReconcile(sn, "manual-op", 0);
