@@ -33,6 +33,17 @@ constexpr std::array<Probe, 2> kProbes{{
 }};
 
 /**
+ * @brief  判断命令是否使用整行 CONNECT 提示符（而非 '>'）请求定长数据
+ * @param  text: 不含 CR 的命令文本
+ * @retval true  AT+QFUPL= 或 AT+QHTTPURL=
+ * @note   纯函数；文件服务与 HTTP URL 输入均以整行 CONNECT 开启数据阶段。
+ */
+bool usesConnectPrompt(std::string_view text) noexcept
+{
+    return text.starts_with("AT+QFUPL=") || text.starts_with("AT+QHTTPURL=");
+}
+
+/**
  * @brief  tick 回绕安全的“已到期”判断
  * @param  nowMs:      当前毫秒
  * @param  deadlineMs: 截止毫秒
@@ -290,9 +301,10 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
         abortAll(nowMs);
         return;
     }
-    // QMT 的结果 URC 可紧随 OK 出现在同一个 UART 块。下一轮 poll()
-    // 再启动排队的 NTRIP 命令，让本批的异步结果先正常分发。
-    if (!std::string_view{done.text.data(), done.len}.starts_with("AT+QMT")) {
+    // QMT/QHTTP 的结果 URC（+QMT*/+QHTTPGET:/+QHTTPREAD:）可紧随 OK 出现在同一个 UART 块。
+    // 下一轮 poll() 再启动排队的命令，让本批的异步结果先正常分发。
+    const std::string_view doneText{done.text.data(), done.len};
+    if (!doneText.starts_with("AT+QMT") && !doneText.starts_with("AT+QHTTP")) {
         startFront(nowMs);
     }
 }
@@ -510,7 +522,7 @@ void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
     }
     if ((byte == '>') && (lineLen_ == 0U) && (state_ == State::kWaitPrompt)) {
         const Slot &slot = queue_[head_];
-        if (!std::string_view{slot.text.data(), slot.len}.starts_with("AT+QFUPL=")) {
+        if (!usesConnectPrompt(std::string_view{slot.text.data(), slot.len})) {
             state_ = State::kWaitResponse;
             skipSpace_ = true;
             if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
@@ -620,9 +632,9 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
     if (line == std::string_view{slot.text.data(), slot.len}) {
         return;
     }
-    // 文件服务用整行 CONNECT 请求定长数据，与 QISEND 的单字节提示符不同。
+    // 文件服务与 HTTP URL 输入用整行 CONNECT 请求定长数据，与 QISEND 的单字节提示符不同。
     if (state_ == State::kWaitPrompt && line == "CONNECT" &&
-        std::string_view{slot.text.data(), slot.len}.starts_with("AT+QFUPL=")) {
+        usesConnectPrompt(std::string_view{slot.text.data(), slot.len})) {
         state_ = State::kWaitResponse;
         if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
             ++stats_.writeFails;
@@ -632,8 +644,8 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
     }
     if ((line == kOk) || (line == kSendOk)) {
         const auto text = std::string_view{slot.text.data(), slot.len};
-        const bool missedPrompt = state_ == State::kWaitPrompt &&
-                                  (text.starts_with("AT+QMT") || text.starts_with("AT+QFUPL="));
+        const bool missedPrompt =
+            state_ == State::kWaitPrompt && (text.starts_with("AT+QMT") || usesConnectPrompt(text));
         finish(missedPrompt ? AtResult::kError : AtResult::kOk, 0, nowMs);
         return;
     }

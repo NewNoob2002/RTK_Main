@@ -637,6 +637,58 @@ void testStreamedLines()
     }
 }
 
+/** @brief QHTTPURL 与 QFUPL 一样经整行 CONNECT 提示符发送 payload，不响应 '>'。 */
+void testHttpUrlConnectPrompt()
+{
+    Harness h;
+    setupHarness(h);
+    const std::string_view url = "https://example.com/ca-probe";
+    const std::string_view text = "AT+QHTTPURL=28,10";
+    AtCommand cmd = makeCmd(h, text);
+    cmd.payload = {reinterpret_cast<const uint8_t *>(url.data()), url.size()};
+    TEST_ASSERT_TRUE(h.engine.submit(cmd, 0U));
+    TEST_ASSERT_EQUAL_STRING("AT+QHTTPURL=28,10\r", h.tx.c_str());
+    // '>' 不是该命令的提示符，不得提前写出 payload。
+    feedStr(h, "\r\n> ", 1U);
+    TEST_ASSERT_EQUAL_STRING("AT+QHTTPURL=28,10\r", h.tx.c_str());
+    feedStr(h, "\r\nCONNECT\r\n", 2U);
+    TEST_ASSERT_EQUAL_STRING("AT+QHTTPURL=28,10\rhttps://example.com/ca-probe", h.tx.c_str());
+    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(h.done.size()));
+    feedStr(h, "\r\nOK\r\n", 3U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(h.done.size()));
+    TEST_ASSERT_EQUAL(AtResult::kOk, h.done[0].result);
+    TEST_ASSERT_FALSE(h.engine.busy());
+}
+
+/** @brief 缺 CONNECT 直接收到 OK 判提示符丢失，payload 不发送。 */
+void testHttpUrlMissingConnectIsError()
+{
+    Harness h;
+    setupHarness(h);
+    const std::string_view url = "https://example.com/ca-probe";
+    AtCommand cmd = makeCmd(h, "AT+QHTTPURL=28,10");
+    cmd.payload = {reinterpret_cast<const uint8_t *>(url.data()), url.size()};
+    TEST_ASSERT_TRUE(h.engine.submit(cmd, 0U));
+    feedStr(h, "\r\nOK\r\n", 1U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(h.done.size()));
+    TEST_ASSERT_EQUAL(AtResult::kError, h.done[0].result);
+    TEST_ASSERT_EQUAL_STRING("AT+QHTTPURL=28,10\r", h.tx.c_str());
+}
+
+/** @brief QHTTP 命令完成后不在同批字节内启动排队命令，紧随 OK 的异步 URC 先分发。 */
+void testHttpGetDoesNotStartQueuedInSameBatch()
+{
+    Harness h;
+    setupHarness(h);
+    TEST_ASSERT_TRUE(h.engine.submit(makeCmd(h, "AT+QHTTPGET=30"), 0U));
+    TEST_ASSERT_TRUE(h.engine.submit(makeCmd(h, "AT+CSQ"), 0U));
+    feedStr(h, "\r\nOK\r\n\r\n+QHTTPGET: 0,200,15\r\n", 1U);
+    TEST_ASSERT_EQUAL_STRING("AT+QHTTPGET=30\r", h.tx.c_str());
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(h.done.size()));
+    h.engine.poll(2U);
+    TEST_ASSERT_EQUAL_STRING("AT+QHTTPGET=30\rAT+CSQ\r", h.tx.c_str());
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
@@ -676,5 +728,8 @@ int main()
     RUN_TEST(testSameChunkTailNotDeliveredToNextCommand);
     RUN_TEST(testRegQueryShapeRequiresNAndStat);
     RUN_TEST(testParseQiactIpAndLine);
+    RUN_TEST(testHttpUrlConnectPrompt);
+    RUN_TEST(testHttpUrlMissingConnectIsError);
+    RUN_TEST(testHttpGetDoesNotStartQueuedInSameBatch);
     return UNITY_END();
 }
