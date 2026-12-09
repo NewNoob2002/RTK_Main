@@ -447,17 +447,21 @@ constexpr std::array<cli::Verb, 1U> kLogVerbs{{
     {"level", "<tag|*> <E|W|I|N>", "set IDF log level (max INFO)", cmdLogLevel},
 }};
 
-constexpr std::array<cli::Verb, 7U> kSysVerbs{{
-    {"info", nullptr, "firmware, IDF, chip, MAC, SN and uptime", cmdSysInfo},
-    {"heap", nullptr, "internal RAM free, min and largest block", cmdSysHeap},
-    {"mem", nullptr, "static DRAM, BootArena, heap_caps and build sdkconfig fingerprint",
-     cmdSysMem},
-    {"bufs", "[reset]", "buffer peaks and heap low-water phases", detail::cmdSysBufs},
-    {"boot", nullptr, "boot step table: result, timing and heap", cmdSysBoot},
-    {"tasks", nullptr, "known task cores, priorities and stack HWM (incl. BT/system tasks)",
-     cmdSysTasks},
-    {"reboot", nullptr, "print OK, wait 100 ms and restart", cmdSysReboot},
-}};
+constexpr std::array kSysVerbs{
+    cli::Verb{"info", nullptr, "firmware, IDF, chip, MAC, SN and uptime", cmdSysInfo},
+    cli::Verb{"heap", nullptr, "internal RAM free, min and largest block", cmdSysHeap},
+    cli::Verb{"mem", nullptr, "static DRAM, BootArena, heap_caps and build sdkconfig fingerprint",
+              cmdSysMem},
+    cli::Verb{"bufs", "[reset]", "buffer peaks and heap low-water phases", detail::cmdSysBufs},
+    cli::Verb{"boot", nullptr, "boot step table: result, timing and heap", cmdSysBoot},
+    cli::Verb{"tasks", nullptr,
+              "known task cores, priorities and stack HWM (incl. BT/system tasks)", cmdSysTasks},
+    cli::Verb{"reboot", nullptr, "print OK, wait 100 ms and restart", cmdSysReboot},
+#if defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) && defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+    cli::Verb{"coredump", "[info|dump|erase yes]", "inspect, export or erase flash core dump",
+              detail::cmdCoreDump},
+#endif
+};
 
 /**
  * @brief 分派系统与链路状态子命令
@@ -506,8 +510,8 @@ constexpr std::array<cli::Cmd, 3U> kSystemCmds{{
      "[link|rtcm|gnss|sys|all]", cmdStatus, nullptr},
     {"log", "log level <tag|*> <E|W|I|N>: set IDF log level", "level <tag|*> <E|W|I|N>", cmdLog,
      nullptr},
-    {"sys", "sys <info|heap|mem|bufs|boot|tasks|reboot>: system diagnostics and reboot",
-     "<info|heap|mem|bufs|boot|tasks|reboot>", cmdSys, nullptr},
+    {"sys", "sys <verb>: system diagnostics and reboot (help sys for verbs)", "<verb>", cmdSys,
+     nullptr},
 }};
 
 } // namespace
