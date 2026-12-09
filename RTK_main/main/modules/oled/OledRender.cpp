@@ -1441,14 +1441,9 @@ void renderSubPower(Canvas &canvas, const UiRenderState &state, const ViewModel 
     formatBatteryVoltage(vm.batteryMv, voltBuf);
     // 主卡：16×16 电池 5 格 + 状态词 + 电压（不显示百分比数字，OL7）。
     drawSubMainCard(canvas, state, nullptr, cardSub, viewOf(voltBuf), true, vm);
-    const char *chgState = "NO IC";
-    if (effChg) {
-        chgState = "CHARGING";
-    } else if (!vm.chargerPresent) {
-        chgState = vm.usbPresent ? (vm.chargeFull ? "USB FULL" : "USB PWR") : "NO IC";
-    } else {
-        chgState = vm.chargeFull ? "FULL" : "IDLE";
-    }
+    // 有无 I2C 充电芯片（SGM41513 / RN9523）共用同一套文字，与主卡同一判定；
+    // 芯片探测失败只在自检页和启动日志体现，避免 RN9523 板显示 "NO IC" 误导用户。
+    const char *chgState = effChg ? "CHARGING" : (vm.chargeFull ? "FULL" : "IDLE");
     std::array<SubListRow, kSubPowerRowCount> rows{{
         makeRow(icons::kRowVolt7x8.data(), "VOLT", viewOf(voltBuf)),
         makeRow(icons::kRowBolt7x8.data(), "CHG", chgState),
