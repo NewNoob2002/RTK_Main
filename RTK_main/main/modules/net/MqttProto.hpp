@@ -20,7 +20,7 @@ namespace app::mqtt {
 inline constexpr uint16_t kTlsPort = 8883U;
 inline constexpr uint16_t kDefaultIntervalS = 5U;
 inline constexpr uint16_t kMaxIntervalS = 3600U;
-inline constexpr size_t kIdentityBytes = 16U;
+inline constexpr size_t kIdentityBytes = 64U;
 
 using Identity = std::array<char, kIdentityBytes>;
 
@@ -34,7 +34,6 @@ struct Config {
     bool tls = true;
     bool enable = false;
     bool caCustom = false;
-    bool tb = false;
 
     /** @brief 比较完整配置。 @param other: 待比较的配置。 @retval 所有字段均相等。 @note 纯函数，线程/ISR 安全。 */
     bool operator==(const Config &other) const noexcept = default;
@@ -64,6 +63,7 @@ enum class Action : uint8_t {
     kPdp,
     kVersion,
     kSession,
+    kKeepAlive,
     kRecvMode,
     kDataFormat,
     kEditTimeout,
@@ -194,21 +194,9 @@ struct Warning {
     bool present = false;
 };
 
-/** @brief 解码旧版 warning。 @param json: 线路 JSON。 @param now: 接收时刻。 @param out: 成功后更新的快照。 @retval 已解码。 @note 纯函数。 */
-[[nodiscard]] bool decodeWarning(std::string_view json, uint32_t now, Warning &out) noexcept;
-
-/** @brief 解码旧版 warning（调用方提供 token 暂存）。 @param json: 线路 JSON。 @param now: 接收时刻。 @param out: 成功后更新的快照。 @param tokens: 解析用 token 暂存，容量不足按失败处理。 @param tb: 接受顶层共享属性。 @retval 已解码。 @note 纯函数；不占调用栈上的 token 数组。 */
-[[nodiscard]] bool decodeWarning(std::string_view json, uint32_t now, Warning &out,
-                                 std::span<web::JsonToken> tokens, bool tb = false) noexcept;
-
-/** @brief 解码 TB 规则链的 RPC genAlarm（{"method":"genAlarm","params":{"warning":"1"}}）。 @param json: RPC JSON。 @param now: 接收时刻。 @param out: 成功后更新的快照。 @param tokens: 解析用 token 暂存。 @retval 已解码；warning_precision 可选。 @note 纯函数。 */
-[[nodiscard]] bool decodeGenAlarm(std::string_view json, uint32_t now, Warning &out,
-                                  std::span<web::JsonToken> tokens) noexcept;
-
-/** @brief 编码兼容遥测。 @param w: 编码暂存。 @param out: 输出。 @param sn: SN。 @param gga: 门控后 NMEA。 @param device: 状态及版本。 @retval 输出视图。 @note 纯函数。 */
+/** @brief 编码标准 v1.1 遥测（p2/<SN>/telemetry）。 @param w: 编码暂存。 @param out: 输出。 @param gga: 门控后 NMEA（可选）。 @param device: 状态、位置与运维快照。 @retval 输出视图。 @note 纯函数。 */
 [[nodiscard]] std::string_view telemetry(web::JsonWriter &w, std::span<char> out,
-                                         std::string_view sn, std::string_view gga,
-                                         DeviceState device) noexcept;
+                                         std::string_view gga, DeviceState device) noexcept;
 
 /** @brief 编码 S0 事件。 @param w: 编码暂存。 @param out: 输出。 @param value: 事件。 @param fw: 固件版本。 @retval 输出视图。 @note 单所有者。 */
 [[nodiscard]] std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &value,
@@ -218,16 +206,22 @@ enum class Dispatch : uint8_t { kDrop, kPending, kReply };
 
 class Requests final {
 public:
-    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区；TB 借出连续的 RX 与 TX，输入在其前缀。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @param rid: ThingsBoard RPC 编号，缺省为旧版请求。 @return 调度结果。 @note 仅 kNet。 */
+    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @return 调度结果。 @note 仅 kNet。 */
     [[nodiscard]] Dispatch handle(std::string_view json, std::span<char> rx, FencePort port,
                                   DeviceState device, uint32_t received, bool oversized,
-                                  CaPort caPort = {}, bool secure = false,
-                                  std::optional<uint32_t> rid = {}) noexcept;
+                                  CaPort caPort = {}, bool secure = false) noexcept;
 
     /** @brief 查询并记录完成的存储请求。 @retval 已有新终态。 @note 仅 kNet；完成前保持 RX 不变。 */
     [[nodiscard]] bool complete() noexcept;
     /** @brief 查询新完成的 CA 请求。 @return 仅当本次 complete 完成 CA 写入时返回命令。 */
     [[nodiscard]] std::optional<CaCommand> caWrite() const noexcept;
+    /** @brief 取出一次新执行的远程报警命令（重放缓存时不触发）。 @retval true 启动，false 停止，空表示无新命令。 @note 仅 kNet。 */
+    [[nodiscard]] std::optional<bool> takeRemoteAlarm() noexcept
+    {
+        const auto value = remoteAlarmEvent_;
+        remoteAlarmEvent_.reset();
+        return value;
+    }
     /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 仅在试连结算期间调用，期间不会处理新请求。 */
     [[nodiscard]] CaWork &settlement() noexcept
     {
@@ -239,11 +233,6 @@ public:
     [[nodiscard]] bool pending() const noexcept
     {
         return pending_;
-    }
-    /** @brief 借用解析用 token。 @retval token 缓冲。 @note 仅 kNet。 */
-    [[nodiscard]] std::span<web::JsonToken> scratchTokens() noexcept
-    {
-        return std::span{tokens_}.first<kTokenCapacity>();
     }
     /** @brief 编码最近 handle 或 complete 选中的应答。 @param w: 编码暂存。 @param tx: 发送缓冲。 @param rx: 编码暂存。 @param fw: 不变的固件版本。 @retval 完整应答。 @note 仅 kNet。 */
     [[nodiscard]] std::string_view response(web::JsonWriter &w, std::span<char> tx,
@@ -274,14 +263,12 @@ private:
     /** @brief 构造已完成的 CA 应答。 @note kNet，证书作业已交还。 */
     void finishCaReply() noexcept;
 
-    // TB 外层对象和 method 共占两个额外 token。
-    std::array<web::JsonToken, kTokenCapacity + 2U> tokens_{};
-    uint32_t rpcErrorId_{};
-    uint8_t rpcError_{};
+    std::array<web::JsonToken, kTokenCapacity> tokens_{};
     std::array<Entry, kCacheEntries> cache_{};
     std::array<char, kPageBytes> page_{};
     Exchange exchange_{};
     CaWork caWork_{};
+    std::optional<bool> remoteAlarmEvent_{};
     uint32_t pageId_{};
     uint8_t next_{};
     uint8_t selected_{};

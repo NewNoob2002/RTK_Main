@@ -91,7 +91,6 @@ struct NtripPatch {
 inline constexpr uint16_t kMqttClientIdPatch = 1U << 6U;
 inline constexpr uint16_t kMqttUserPatch = 1U << 7U;
 inline constexpr uint16_t kMqttCaCustomPatch = 1U << 8U;
-inline constexpr uint16_t kMqttTbPatch = 1U << 9U;
 
 /** MQTT 组写暂存，经事务令牌移交到 kLink 的 Storage 命令。 */
 struct MqttPatch {

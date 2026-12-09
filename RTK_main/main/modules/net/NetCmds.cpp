@@ -384,7 +384,6 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
                  cfg.clientId.front() == '\0' ? " (sn)" : "");
     cli::printKv("user", "%s%s", mqtt::identityOrSn(cfg.user, sn.data()),
                  cfg.user.front() == '\0' ? " (sn)" : "");
-    cli::printKv("mode", "%s", cfg.tb ? "thingsboard" : "p2");
     cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
     if (cfg.tls) {
         const auto caState = ca::mqttState();
@@ -404,8 +403,7 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
     cli::printKv("last_pub_ms", "%" PRIu32, state.lastPubMs);
     const auto warning = data.mqttWarning.read();
     if (warning.present) {
-        cli::printKv("warning", "%u precision=%.3f received_ms=%" PRIu32,
-                     static_cast<unsigned>(warning.value), static_cast<double>(warning.precision),
+        cli::printKv("remote_alarm", "%u received_ms=%" PRIu32, warning.value == 1U ? 1U : 0U,
                      warning.receivedMs);
     }
     return 0;
@@ -415,7 +413,7 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
 int cmdMqtt(void *ctx, int argc, char **argv) noexcept
 {
     static constexpr std::array<cli::Verb, 3U> kVerbs{{
-        {"status", nullptr, "显示 MQTT 链路和旧版 warning", &cmdMqttStatus},
+        {"status", nullptr, "显示 MQTT 链路和远程报警状态", &cmdMqttStatus},
         {"connect", nullptr, "恢复 MQTT 自动连接", &cmdConnectionControl<NetVerb::kMqttConnect>},
         {"disconnect", nullptr, "断开 MQTT 并暂停自动连接",
          &cmdConnectionControl<NetVerb::kMqttDisconnect>},
@@ -435,7 +433,7 @@ constexpr std::array<cli::Cmd, 3U> kNetCmds{{
     {"ntrip", "NTRIP connection status",
      kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect|table]" : "[status]",
      &cmdNtrip, nullptr},
-    {"mqtt", "显示 MQTT 链路和旧版 warning（mqtt.tls=false 仅用于 1883 明文联调）",
+    {"mqtt", "显示 MQTT 链路和远程报警状态（mqtt.tls=false 仅用于 1883 明文联调）",
      kConsoleProfile == ConsoleProfile::kDev ? "[status|connect|disconnect]" : "[status]", &cmdMqtt,
      nullptr},
 }};

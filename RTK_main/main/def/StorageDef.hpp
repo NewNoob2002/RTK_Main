@@ -25,7 +25,6 @@ enum class StorageVerb : uint8_t {
     kSetNtripGroup = 12U,
     kSetApnGroup = 13U,
     kSetMqttGroup = 14U,
-    kSetMqttTb = 15U, // kNet 自动识别 ThingsBoard 后置 mqtt.tb=1，无参数
 };
 
 /** kStore 追踪事件码（ADR-0009）；结果是 fw::Result 的数值，控制台按表解释。 */

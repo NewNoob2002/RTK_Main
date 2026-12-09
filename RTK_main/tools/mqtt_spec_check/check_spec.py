@@ -72,7 +72,7 @@ def schema_refs(node):
 
 
 def load_schemas():
-    paths = sorted((MQTT / "schema").glob("*.json")) + [MQTT / "ca3/ca3.json"]
+    paths = sorted((MQTT / "schema").glob("*.json")) + [MQTT / "ca3/ca3.json", MQTT / "v1_1/v1_1.json"]
     schemas = {path.stem: read_json(path) for path in paths}
     registry = Registry().with_resources(
         (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
@@ -392,6 +392,67 @@ def check_ca3(schemas, registry):
     return len(vectors["cases"]) + len(vectors["messages"])
 
 
+V1_1_ALLOWED_ERRORS = {
+    "alarm.profile.list": {1, 2, 6, 7, 10},
+    "alarm.remote": {1, 2, 3, 5, 7, 10},
+    "dev.status": {1, 2, 7, 10},
+}
+
+
+def check_v1_1(schemas, registry):
+    vectors = read_json(MQTT / "v1_1/vectors.json")
+    seen_cases = set()
+    op_coverage = defaultdict(set)
+    for vector in vectors["cases"]:
+        case = vector["name"]
+        require(case not in seen_cases, f"{case}: v1.1 向量名称重复")
+        seen_cases.add(case)
+        request, response = vector["request"], vector["response"]
+        op, code = request["op"], response["code"]
+        valid = vector.get("valid_request", True)
+        if op == "dev.status":
+            validate(schemas, registry, "operations", "dev.status.request", request, valid, case)
+        else:
+            validate(schemas, registry, "v1_1", "request", request, valid, case)
+            validate(schemas, registry, "v1_1", op + ".request", request, valid, case)
+        require(request["id"] == response["id"], f"{case}: 应答 ID")
+        require(len(compact(request)) <= 1500 and len(compact(response)) <= 1024, f"{case}: 超包")
+        require(valid or code in (1, 2, 3), f"{case}: 结构不合法的请求应失败")
+        op_coverage[op].add(code == 0)
+        if code == 0:
+            validate(schemas, registry, "v1_1", op + ".response", response, case=case)
+            if op == "dev.status":
+                validate(schemas, registry, "operations", "dev.status.response", response, case=case)
+            elif op == "alarm.profile.list":
+                types = [item["type"] for item in response["data"]["items"]]
+                require(types == list(range(len(types))), f"{case}: alarm.profile.list 类型须从 0 递增")
+            elif op == "alarm.remote":
+                require(response["data"]["active"] == request["args"]["active"],
+                        f"{case}: alarm.remote 回显 active 不符")
+        else:
+            validate(schemas, registry, "common", "error", response, case=case)
+            require(code in V1_1_ALLOWED_ERRORS[op], f"{case}: {op} 不允许返回错误码 {code}")
+
+    require(op_coverage["alarm.profile.list"] == {True, False}
+            and op_coverage["alarm.remote"] == {True, False}
+            and True in op_coverage["dev.status"], "v1.1 操作正反例覆盖不全")
+
+    msg_coverage = defaultdict(set)
+    for vector in vectors["messages"]:
+        case = vector.get("name", vector["schema"])
+        definition = vector["schema"]
+        valid = vector.get("valid", True)
+        payload = vector["payload"]
+        validate(schemas, registry, "v1_1", definition, payload, valid, case)
+        if valid:
+            require(len(compact(payload)) <= 1024, f"{case}: v1.1 上行超包")
+        msg_coverage[definition].add(valid)
+
+    require(msg_coverage["telemetry"] == {True, False}
+            and False in msg_coverage["dev.status.response"], "v1.1 消息正反例覆盖不全")
+    return len(vectors["cases"]) + len(vectors["messages"])
+
+
 def main():
     schemas, registry = load_schemas()
     print(f"PASS {len(schemas)} Draft-07 Schema 及全部引用")
@@ -409,6 +470,7 @@ def main():
     check_messages(message_vectors, schemas, registry)
     print(f"PASS {len(message_vectors['cases'])} 个事件/在线状态/兼容消息向量")
     print(f"PASS {check_ca3(schemas, registry)} 个 CA3 扩展向量")
+    print(f"PASS {check_v1_1(schemas, registry)} 个 v1.1 扩展向量")
 
 
 if __name__ == "__main__":

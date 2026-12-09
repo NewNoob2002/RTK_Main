@@ -74,9 +74,6 @@ void showLink() noexcept
         formatMac(link.whitelist[idx], macBuf);
         cli::printKv("  alarm", "%s", macBuf.data());
     }
-    if (data.netConfig.read().available) {
-        cli::printKv("mqtt.tb", "%u", data.mqttConfig.read().tb ? 1U : 0U);
-    }
     if (store.whitelistPending || (store.whitelistError != ESP_OK)) {
         cli::printKv("wl_sync", "%s, last error %s, failures %" PRIu32 ", retry %" PRIu32 " ms",
                      store.whitelistPending ? "pending" : "idle",

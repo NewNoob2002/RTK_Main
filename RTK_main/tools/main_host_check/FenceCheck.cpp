@@ -971,14 +971,38 @@ void mqttModuleCheck()
     bool found = false;
     for (unsigned i = 0U; i < kSlots; ++i) {
         port.snapshot(port.ctx, state, stamp, &event);
-        if (event.kind == EventKind::kAlarm && event.slot == 8U) {
-            found = true;
-            assert(event.enter && event.alarm && event.stamp.source == TimeSource::kServer &&
-                   (event.position == Point{1000000, 1000000}));
+        if (event.kind == EventKind::kAlarm) {
+            if (event.slot == 8U) {
+                found = true;
+                assert(event.enter && event.alarm && event.stamp.source == TimeSource::kServer &&
+                       (event.position == Point{1000000, 1000000}));
+            }
+            // 未确认前重复窥视应返回同一条报警，仅 ackAlarm 后出队。
+            Event again{};
+            port.snapshot(port.ctx, state, stamp, &again);
+            assert(again.kind == EventKind::kAlarm && again.seq == event.seq);
+            port.ackAlarm(port.ctx, event.seq);
         }
     }
     assert(found);
-    sample(135000U, 100000000, false);
+    // 离线期间从围栏内离开产生的报警保留在 8 槽环形队列中，重连后仍可取回并确认出队。
+    port.disconnect(port.ctx);
+    sample(135000U, 2000000000, true);
+    sample(136000U, 2000000000, true);
+    port.connected(port.ctx);
+    bool offlineExit = false;
+    for (unsigned i = 0U; i < 8U; ++i) {
+        port.snapshot(port.ctx, state, stamp, &event);
+        if (event.kind != EventKind::kAlarm) {
+            break;
+        }
+        if (event.slot == 8U && !event.enter) {
+            offlineExit = true;
+        }
+        port.ackAlarm(port.ctx, event.seq);
+    }
+    assert(offlineExit);
+    sample(137000U, 100000000, false);
     port.snapshot(port.ctx, state, stamp, &event);
     assert(event.kind == EventKind::kNone);
 

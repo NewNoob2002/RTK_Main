@@ -938,7 +938,7 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 }
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
-constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 23U> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 22U> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1045,9 +1045,6 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 23U> kRegistr
     {kMqttUser, "mqtt.user", KeyKind::kText, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
      access::kStandardAll},
-    // KeyId 的底层类型为 uint8_t，43 紧随已发布的 MQTT 身份键。
-    {static_cast<KeyId>(43U), "mqtt.tb", KeyKind::kBool, Owner::kNet, 0U, nullptr,
-     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kConsoleInternal},
 }};
 
 } // namespace

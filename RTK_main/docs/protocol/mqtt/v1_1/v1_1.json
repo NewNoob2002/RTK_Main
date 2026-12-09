@@ -1,0 +1,332 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://rtk.invalid/mqtt/v1/v1_1.json",
+  "definitions": {
+    "fix": {
+      "enum": [
+        "none",
+        "single",
+        "dgps",
+        "float",
+        "fixed"
+      ]
+    },
+    "alarm_state": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "soc": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "csq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 31
+    },
+    "blink_ms": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer",
+          "const": 0
+        },
+        {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        }
+      ]
+    },
+    "profile_item": {
+      "type": "object",
+      "required": [
+        "type",
+        "mode",
+        "sound",
+        "blink_ms",
+        "motor"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "common.json#/definitions/fence_type"
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "sound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "blink_ms": {
+          "$ref": "#/definitions/blink_ms"
+        },
+        "motor": {
+          "$ref": "common.json#/definitions/flag"
+        }
+      },
+      "additionalProperties": true
+    },
+    "success": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/response"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "msg",
+            "data"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "const": 0
+            },
+            "msg": {
+              "type": "string",
+              "const": "ok"
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "request": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/alarm.profile.list.request"
+        },
+        {
+          "$ref": "#/definitions/alarm.remote.request"
+        }
+      ]
+    },
+    "alarm.profile.list.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "alarm.profile.list"
+            },
+            "args": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.profile.list.response": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/success"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "required": [
+                "profile_rev",
+                "items"
+              ],
+              "properties": {
+                "profile_rev": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/profile_item"
+                  },
+                  "minItems": 1,
+                  "maxItems": 256
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.remote.request": {
+      "allOf": [
+        {
+          "$ref": "common.json#/definitions/request"
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "alarm.remote"
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "active"
+              ],
+              "properties": {
+                "active": {
+                  "$ref": "common.json#/definitions/flag"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "alarm.remote.response": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/success"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "required": [
+                "active"
+              ],
+              "properties": {
+                "active": {
+                  "$ref": "common.json#/definitions/flag"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "dev.status.response": {
+      "allOf": [
+        {
+          "$ref": "operations.json#/definitions/dev.status.response"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "soc": {
+                  "$ref": "#/definitions/soc"
+                },
+                "charging": {
+                  "$ref": "common.json#/definitions/flag"
+                },
+                "csq": {
+                  "$ref": "#/definitions/csq"
+                },
+                "uptime_s": {
+                  "$ref": "common.json#/definitions/u32"
+                },
+                "net_rtk": {
+                  "$ref": "common.json#/definitions/flag"
+                },
+                "remote_alarm": {
+                  "$ref": "common.json#/definitions/flag"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "telemetry": {
+      "type": "object",
+      "required": [
+        "v",
+        "fix",
+        "alarm",
+        "set_ver",
+        "profile_rev"
+      ],
+      "properties": {
+        "v": {
+          "$ref": "common.json#/definitions/major"
+        },
+        "fix": {
+          "$ref": "#/definitions/fix"
+        },
+        "alarm": {
+          "$ref": "#/definitions/alarm_state"
+        },
+        "set_ver": {
+          "$ref": "common.json#/definitions/u32"
+        },
+        "profile_rev": {
+          "$ref": "common.json#/definitions/u32"
+        },
+        "net_rtk": {
+          "$ref": "common.json#/definitions/flag"
+        },
+        "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "alt_m": {
+          "type": "number"
+        },
+        "sats": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "soc": {
+          "$ref": "#/definitions/soc"
+        },
+        "charging": {
+          "$ref": "common.json#/definitions/flag"
+        },
+        "csq": {
+          "$ref": "#/definitions/csq"
+        },
+        "gga": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]+(?![\\s\\S])"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

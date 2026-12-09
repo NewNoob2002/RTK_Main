@@ -64,15 +64,21 @@ bool AtEngine::submit(const AtCommand &cmd, uint32_t nowMs) noexcept
     const size_t payloadMax = cmd.text.starts_with("AT+QFUPL=")      ? kFileUploadMax
                               : cmd.text.starts_with("AT+QMTPUBEX=") ? kMqttPayloadMax
                                                                      : kMaxPayload;
-    if (dead_ || (count_ >= kQueueDepth) || cmd.text.empty() || (cmd.text.size() >= kCmdBytes) ||
+    const size_t maxCmdBytes = cmd.borrowedText ? kMaxBorrowedCmdBytes : kCmdBytes;
+    if (dead_ || (count_ >= kQueueDepth) || cmd.text.empty() || (cmd.text.size() >= maxCmdBytes) ||
         (cmd.payload.size() > payloadMax)) {
         return false;
     }
     Slot &slot = queue_[(head_ + count_) % kQueueDepth];
-    std::copy(cmd.text.begin(), cmd.text.end(), slot.text.begin());
-    // 文本长度已限制 < kCmdBytes(128)，窄化到 uint8_t 无损。
-    slot.len = static_cast<uint8_t>(cmd.text.size());
-    slot.text[slot.len] = '\r';
+    if (cmd.borrowedText) {
+        slot.borrowed = cmd.text.data();
+    } else {
+        slot.borrowed = nullptr;
+        std::copy(cmd.text.begin(), cmd.text.end(), slot.text.begin());
+        slot.text[cmd.text.size()] = '\r';
+    }
+    // 文本长度已限制 < maxCmdBytes(<=224)，窄化到 uint16_t 无损。
+    slot.len = static_cast<uint16_t>(cmd.text.size());
     slot.timeoutMs = cmd.timeoutMs;
     slot.onLine = cmd.onLine;
     slot.onHeaderRaw = cmd.onHeaderRaw;
@@ -133,6 +139,22 @@ void AtEngine::enterQuiet(uint32_t nowMs, bool thenProbe) noexcept
 }
 
 /**
+ * @brief 为借用的外部命令文本补写结尾 CR 后一次性写出到串口
+ * @param text: 外部持久命令文本（不含 CR）
+ * @param len: 文本长度（小于 kMaxBorrowedCmdBytes）
+ * @retval true 串口写出成功
+ * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
+ */
+bool AtEngine::writeBorrowed(const char *text, size_t len) noexcept
+{
+    std::array<char, kMaxBorrowedCmdBytes> buf{};
+    std::copy_n(text, len, buf.begin());
+    buf[len] = '\r';
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 缓冲按字节只读视图，别名规则允许
+    return port_.write(port_.ctx, {reinterpret_cast<const uint8_t *>(buf.data()), len + 1U});
+}
+
+/**
  * @brief 写出队首命令并起算超时（调用时状态为 kIdle 或刚结束静默）
  * @param nowMs: 当前毫秒时间戳
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
@@ -147,10 +169,19 @@ void AtEngine::sendFront(uint32_t nowMs) noexcept
     lineLen_ = 0U;
     overflow_ = false;
     skipSpace_ = false;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 缓冲按字节只读视图，别名规则允许
-    const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(slot.text.data()),
-                                         static_cast<size_t>(slot.len) + 1U};
-    if ((port_.write == nullptr) || !port_.write(port_.ctx, bytes)) {
+    bool wrote = false;
+    if (port_.write != nullptr) {
+        if (slot.borrowed != nullptr) {
+            wrote = writeBorrowed(slot.borrowed, slot.len);
+        } else {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 缓冲按字节只读视图，别名规则允许
+            const std::span<const uint8_t> bytes{
+                reinterpret_cast<const uint8_t *>(slot.text.data()),
+                static_cast<size_t>(slot.len) + 1U};
+            wrote = port_.write(port_.ctx, bytes);
+        }
+    }
+    if (!wrote) {
         ++stats_.writeFails;
         // 写失败视作未发出：按超时处理，让上层通过无响应计数走恢复路径。
         deadlineMs_ = nowMs;
@@ -283,6 +314,7 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
     if ((result == AtResult::kTimeout) && resyncEnabled_) {
         resync_ = true; // 迟到的终结行可能随后到达：下一条命令前先握手隔离
     }
+    const bool isQmt = slotText(done).starts_with("AT+QMT");
     if (done.onDone != nullptr) {
         done.onDone(done.ctx, AtResponse{result, code, nowMs, done.token});
     }
@@ -292,7 +324,7 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
     }
     // QMT 的结果 URC 可紧随 OK 出现在同一个 UART 块。下一轮 poll()
     // 再启动排队的 NTRIP 命令，让本批的异步结果先正常分发。
-    if (!std::string_view{done.text.data(), done.len}.starts_with("AT+QMT")) {
+    if (!isQmt) {
         startFront(nowMs);
     }
 }
@@ -510,7 +542,7 @@ void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
     }
     if ((byte == '>') && (lineLen_ == 0U) && (state_ == State::kWaitPrompt)) {
         const Slot &slot = queue_[head_];
-        if (!std::string_view{slot.text.data(), slot.len}.starts_with("AT+QFUPL=")) {
+        if (!slotText(slot).starts_with("AT+QFUPL=")) {
             state_ = State::kWaitResponse;
             skipSpace_ = true;
             if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
@@ -616,13 +648,13 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
         return;
     }
     const Slot &slot = queue_[head_];
+    const auto cmdText = slotText(slot);
     // 回显：与在途命令文本完全一致的行直接丢弃（ATE1 状态下）。
-    if (line == std::string_view{slot.text.data(), slot.len}) {
+    if (line == cmdText) {
         return;
     }
     // 文件服务用整行 CONNECT 请求定长数据，与 QISEND 的单字节提示符不同。
-    if (state_ == State::kWaitPrompt && line == "CONNECT" &&
-        std::string_view{slot.text.data(), slot.len}.starts_with("AT+QFUPL=")) {
+    if (state_ == State::kWaitPrompt && line == "CONNECT" && cmdText.starts_with("AT+QFUPL=")) {
         state_ = State::kWaitResponse;
         if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
             ++stats_.writeFails;
@@ -631,9 +663,9 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
         return;
     }
     if ((line == kOk) || (line == kSendOk)) {
-        const auto text = std::string_view{slot.text.data(), slot.len};
-        const bool missedPrompt = state_ == State::kWaitPrompt &&
-                                  (text.starts_with("AT+QMT") || text.starts_with("AT+QFUPL="));
+        const bool missedPrompt =
+            state_ == State::kWaitPrompt &&
+            (cmdText.starts_with("AT+QMT") || cmdText.starts_with("AT+QFUPL="));
         finish(missedPrompt ? AtResult::kError : AtResult::kOk, 0, nowMs);
         return;
     }

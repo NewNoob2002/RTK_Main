@@ -23,8 +23,9 @@
 | --- | --- | --- |
 | **不再内置 CA**：网页 `/ca*`（WebUI「系统 → 证书」）、蓝牙 `0x34` 上传与管理 `mqtt`/`ntrip`/`http` 三类 CA；未导入 CA 且开 TLS 时不拨号 | App、平台 | 0.1、1.4、第三部分 |
 | `0x33` v1–v3 扩展：返回真实 `ca_state`（0–3）与 `ca_custom` 校验；新增 v2 MQTT 状态与失败原因（91 B）、v3 TLS 开关与上报间隔（94 B，与基础字段同组提交） | App | 1.2 |
-| **MQTT `cfg.ca.get/set/reset` 与 `dev.ca` 事件**：平台远程查询与更换 CA，`mqtt` 目标两段暂存、60 s 试连、失败回滚；`dev.caps.ops` 由 12 项增至 15 项 | 平台 | 2.4、2.5、2.6 |
-| MQTT 身份可配置：`mqtt.client_id`、`mqtt.user` 各 0–15 B 可见 ASCII，留空或填 SN 即用 SN；网页、控制台、0x33 共用校验 | App、平台 | 1.2、2.1 |
+| **MQTT `cfg.ca.get/set/reset` 与 `dev.ca` 事件**：平台远程查询与更换 CA，`mqtt` 目标两段暂存、60 s 试连、失败回滚 | 平台 | 2.4、2.5、2.6 |
+| **MQTT v1.1 扩展**：仅标准 MQTT（移除 ThingsBoard `v1/devices/*`）；新增 `alarm.profile.list`、`alarm.remote`、`dev.status` 运维字段、`p2/<SN>/telemetry` 结构化遥测；`dev.caps.ops` 共 **17 项**；显式 Keep Alive = 60 s；`fence.alarm` 8 槽 RAM 环跨断线暂存并在 QoS 1 PUBACK 后出队 | 平台 | 2.1、2.4、2.5 |
+| MQTT 身份可配置：网页/控制台/NVS 支持 `mqtt.client_id`、`mqtt.user` 各 **0–63 B** 可见 ASCII（排除 `"` `\` `;` `,`），留空或填 SN 即用 SN；蓝牙 `0x33` 沿用 ≤15 B（或精确 16 B SN），配置 >16 B 时 `0x33` 查询回全零 | App、平台 | 1.2、2.1 |
 | 配置记录格式升级（从 V3.1.1 升级后 MQTT/4G/NTRIP 配置回默认，须重配；SN/PN 与已存 CA 保留） | 升级操作 | 0.1 |
 | `0x11` NTRIP 源表上限 15→32，支持满 16 字符挂载点名 | App | — |
 | Nav 会话首帧预热 4G 探测，`0x09` 首次等待上限缩至 2.4 s | App | — |
@@ -34,12 +35,12 @@
 1. OLED 或 Nav App（0x28）进入 Wi-Fi 配置模式，连接热点 `P2-<SN>`，浏览器打开 `http://192.168.10.12`，在 OTA 页上传 `rtk_main-V3.1.2-ota.bin`，重启后在首页核对版本为 `V3.1.2`。
 2. **升级配置变化**：从 V3.1.1 升级后 MQTT 地址、端口、口令、身份及 4G/NTRIP 配置回到默认值，需重新配置；SN/PN 与已存 CA 不受影响。
 3. 在「系统 → 证书」上传 `test-vps-mqtt-ca.pem`（目标 MQTT），或用 `curl --data-binary @test-vps-mqtt-ca.pem 'http://192.168.10.12/ca?target=mqtt'`（3.5），确认状态为有效、摘要与 `SHA256SUMS` 一致。
-4. 重新填写 MQTT 地址、端口 `8883`、口令（及平台分配的 Client ID / Username），开启 MQTT，退出配置模式回到蓝牙/4G 工作。通过 broker 上 `p2/<SN>/online` 确认上线；平台首个 `dev.caps` 应宣告 15 项操作、`fw="V3.1.2"`。
+4. 重新填写 MQTT 地址、端口 `8883`、口令（及平台分配的 Client ID / Username），开启 MQTT，退出配置模式回到蓝牙/4G 工作。通过 broker 上 `p2/<SN>/online` 确认上线；平台首个 `dev.caps` 应宣告 **17 项**操作（12 基础 + `alarm.profile.list` + `alarm.remote` + 3 CA3）、`fw="V3.1.2"`。
 
 ### 0.2 接口能力范围
 
 - **蓝牙 Nav 接口**：`0x33` 基本与 v1/v2/v3 扩展（含 APP-06 身份、APP-07 TLS 开关、APP-08 上报间隔、APP-09 MQTT 状态与失败原因、APP-12 CA 状态）、`0x34`（CA 分包上传/查询/删除）、`0x28`（切 Wi-Fi 网页配置）均已在 V3.1.2 就绪。
-- **MQTT 平台接口**：`dev.caps` 宣告全部 15 项操作（围栏、报警档案及 `cfg.ca.get/set/reset`）与 `dev.ca` 事件，支持 MQTT CA 远程两段提交与失败自动回滚。
+- **MQTT 平台接口**：纯标准 MQTT，设备仅订阅 `p2/<SN>/req`；`dev.caps` 宣告全部 **17 项**操作（围栏、报警档案含 `alarm.profile.list`、远程报警 `alarm.remote` 及 `cfg.ca.get/set/reset`）、`dev.ca` 事件、扩展 `dev.status`、`p2/<SN>/telemetry` 结构化遥测与 `fence.alarm` 8 槽可靠重传，支持 MQTT CA 远程两段提交与失败自动回滚。
 - **预留槽位**：`ca/ntrip` 与 `ca/http` 当前提供存储、查询和删除接口；NTRIP over TLS 与 4G HTTPS 客户端将在后续版本接入。
 
 ---
@@ -54,7 +55,7 @@
 | --- | --- | --- | --- |
 | APP-01 | 必须 | 围栏名称限制 16 个 UTF-8 字节（中文约 5 字），输入时提示 | 超长截断或拒绝 |
 | APP-02 | 必须 | 导出 JSON 去掉末项后的多余逗号（当前标准解析器报 `Illegal trailing comma`） | — |
-| APP-06 | 必须 | 物联网平台页 Client_ID / Username 回显设备查询值，可编辑，各 ≤15 B；用户清空时发送设备 SN | V3.1.2 支持读写；默认用 SN。平台保证一机一号、Client ID 在 broker 内唯一 |
+| APP-06 | 必须 | 物联网平台页 Client_ID / Username 回显设备查询值，可编辑，蓝牙 `0x33` 各 ≤15 B（更长请提示用网页配置）；用户清空时发送设备 SN | V3.1.2 网页/控制台支持 0–63 B，0x33 保持 ≤15 B（超 16 B 时回全零）；默认用 SN。平台保证一机一号、Client ID 在 broker 内唯一 |
 | APP-11 | 必须 | 密码输入限制 15 B；超长时提示“请在网页配置中设置” | 超长回 `02 02` |
 | APP-12 | 建议 | 按 1.2 协商查询布局，读取 `ca_state` 显示 CA 状态 | V3.1.2 返回真实 `ca_state`（0–3） |
 | APP-03 | 建议 | 删除围栏可直接发码 5，不必先发码 4 | 码 4、码 5 都支持 |
@@ -70,14 +71,14 @@
 
 V3.1.2 的 0x33 与网页、控制台共用 MQTT 配置，支持 86 B 基本布局及 v1（89 B）/ v2（91 B）/ v3（94 B）扩展。
 
-**APP-06**：Client ID 标识 Broker 上的 MQTT 会话，Username 用于 Broker 账号认证。默认二者均为设备 SN；平台为设备签发独立身份时，可经 0x33、网页或控制台写入。平台按 SN 注册设备、设置账号密码并配置 `p2/<SN>/#` 的主题权限（业务主题、LWT 始终用 SN）。App 回显查询返回的有效值；未编辑的身份字段可按原值或全零回写；用户清空时发送 SN 恢复默认。SN 占满 16 B 时可原样发送这 16 B（无需 NUL）；其余无 NUL 的满 16 B 身份值整帧回 `02 02`。
+**APP-06**：Client ID 标识 Broker 上的 MQTT 会话，Username 用于 Broker 账号认证。默认二者均为设备 SN；平台为设备签发独立身份时，可经网页、控制台（0–63 B 可见 ASCII，排除 `"` `\` `;` `,`）或蓝牙 `0x33`（≤15 B + NUL）写入。平台按 SN 注册设备、设置账号密码并配置 `p2/<SN>/#` 的主题权限（业务主题、LWT 始终用 SN）。App 回显查询返回的有效值；若设备经网页/控制台配置了超过 16 B 的身份，0x33 查询回全零（同 `ip` 超过 31 B 行为）；未编辑的身份字段可按原值或全零回写；用户清空时发送 SN 恢复默认。SN 占满 16 B 时可原样发送这 16 B（无需 NUL）；其余无 NUL 的满 16 B 身份值整帧回 `02 02`。
 
 | 偏移 | 字节数 | 字段 | 查询应答 | 设置 |
 | --- | ---: | --- | --- | --- |
 | 0 | 1 | enable | 当前开关 | 0 或 1 |
 | 1 | 1 | status | MQTT 在线为 1，其余为 0 | 忽略 |
-| 2 | 16 | Client_ID | 当前有效 Client ID（默认 SN），补零 | 最多 15 B，NUL 结尾；全零表示不修改；等于 SN 表示用 SN |
-| 18 | 16 | Username | 当前有效 Username（默认 SN），补零 | 同 Client_ID |
+| 2 | 16 | Client_ID | 当前有效 Client ID（默认 SN），补零；超过 16 B 时回全零 | 最多 15 B，NUL 结尾（或精确 16 B SN）；全零表示不修改；等于 SN 表示用 SN |
+| 18 | 16 | Username | 当前有效 Username（默认 SN），补零；超过 16 B 时回全零 | 同 Client_ID |
 | 34 | 16 | Pwd | 全零（不回读密码） | 最多 15 B，NUL 结尾；全零表示不修改 |
 | 50 | 32 | ip | broker 地址，补零；超过 31 B 时回全零 | 最多 31 B，NUL 结尾；全零表示不修改 |
 | 82 | 4 | port | 小端 u32，如 8883 = `B3 22 00 00` | 小端 u32，1–65535 |
@@ -151,24 +152,23 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 ---
 
-# 第二部分 MQTT 平台接口（v1.0.1）
+# 第二部分 MQTT 平台接口（v1.0.1 + CA3 + v1.1）
 
 ## 2.1 连接、TLS 与主题
 
-- **协议**：MQTT 3.1.1，Clean Session = `true`，Keep Alive = `60 s`。
+- **协议**：标准 MQTT 3.1.1，Clean Session = `true`，Keep Alive = `60 s`（固件显式下发 `AT+QMTCFG="keepalive",2,60`）。v1.1 固件已移除 ThingsBoard 兼容路径（`mqtt.tb` / `autoTb` / `genAlarm` 及 `v1/devices/*`）。
 - **传输**：仅 TLS 1.2（端口 `8883`；1883 仅限隔离调试）。IP 直连时证书须同时含 `DNS:<IP>`、`IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`（有 EKU 时含 `serverAuth`）；域名连接须含 `DNS:<host>`。
-- **身份**：默认 `username = clientId = <SN>`（单主题段，禁 `/` `+` `#` NUL，预留 `me` 与服务账号名）+ 口令。可经网页、控制台或 0x33 配置 Client ID 和 Username（各 ≤15 B，留空或填 SN 时用 SN），平台须保证 Client ID 在 broker 内唯一、一个 Username 只授权一个登记 SN。业务主题、LWT 和遥测 `client_id` 始终用 SN。服务器用独立账号与唯一 `clientId`。
+- **身份**：默认 `username = clientId = <SN>`（单主题段，禁 `/` `+` `#` NUL，预留 `me` 与服务账号名）+ 口令。经网页、控制台或 NVS 配置的 `mqtt.client_id` 与 `mqtt.user` 支持 **0–63 B** 可见 ASCII（`0x21..0x7E`，排除 `"` `\` `;` `,`），留空或填 SN 时用 SN（蓝牙 `0x33` 沿用 ≤15 B + NUL 或精确 16 B SN，配置 >16 B 时查询回全零）。平台须保证 Client ID 在 broker 内唯一、一个 Username 只授权一个登记 SN。业务主题与 LWT 始终用 SN。服务器用独立账号与唯一 `clientId`。
 - **CA**：服务器证书链须能被设备已导入的 CA 验证。V3.1.2 不内置 CA，首次导入见 0.1 与第三部分，远程轮换见 2.6。
 - **包长**：按整个 UTF-8 payload 字节数计，以 `dev.caps.limits` 为准（P2：下行 ≤ `1500 B`，上行 ≤ `1024 B`，`max_inflight = 1`）。
 
 | 主题 | 方向 | QoS | Retain | 说明 |
 | --- | --- | ---: | --- | --- |
-| `p2/<SN>/req` | 服务器 → 设备 | 1 | **否** | 下行请求（broker 须禁止/清理 retain） |
+| `p2/<SN>/req` | 服务器 → 设备 | 1 | **否** | 下行请求，设备**唯一订阅主题**（broker 须禁止/清理 retain） |
 | `p2/<SN>/resp` | 设备 → 服务器 | 1 | 否 | 上行应答 |
 | `p2/<SN>/evt` | 设备 → 服务器 | 1 | 否 | 设备事件 |
 | `p2/<SN>/online` | 设备/LWT → 服务器 | 1 | **是** | `{"online":true}` / LWT `{"online":false}` |
-| `v1/devices/me/telemetry` | 设备 → 服务器 | 0 | 否 | 旧版兼容遥测（仅供诊断，不可用于鉴权） |
-| `v1/devices/<SN>` | 服务器 → 设备 | 1 | 否 | 旧版兼容 `warning` 下行（无信封） |
+| `p2/<SN>/telemetry` | 设备 → 服务器 | 0 | 否 | v1.1 结构化周期遥测（见 2.5） |
 
 ## 2.2 公共信封、重试与错误码
 
@@ -225,7 +225,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 多边形隐式闭合，首末点按 `1e-7°` 量化后不得重合；P2 不支持经度跨度超过 180° 的多边形。
 
-## 2.4 操作接口（12 项 + 2.6 的 `cfg.ca.*` 3 项）
+## 2.4 操作接口（12 项基础 + 2 项 v1.1 + 2.6 的 `cfg.ca.*` 3 项，共 17 项）
 
 ### dev.caps：上线能力协商（必须先调用）
 
@@ -241,6 +241,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
          {"op":"fence.del","ver":1},{"op":"fence.sync.begin","ver":1},
          {"op":"fence.sync.commit","ver":1},{"op":"fence.sync.abort","ver":1},
          {"op":"alarm.profile.get","ver":1},{"op":"alarm.profile.set","ver":1},
+         {"op":"alarm.profile.list","ver":1},{"op":"alarm.remote","ver":1},
          {"op":"cfg.ca.get","ver":1},{"op":"cfg.ca.set","ver":1},
          {"op":"cfg.ca.reset","ver":1}],
   "limits":{"max_down_bytes":1500,"max_up_bytes":1024,"slots":10,
@@ -263,11 +264,13 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 若应答缺少 `ops`、`limits` 或 `fw`（旧固件），平台应关闭围栏与档案写入功能。
 
-### dev.status：设备状态快照
+### dev.status：设备状态快照（v1.1 向后兼容扩展）
 
 ```json
 {"v":1,"id":1002,"op":"dev.status","args":{}}
-{"v":1,"id":1002,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":12,"alarm":0,"profile_rev":2}}
+{"v":1,"id":1002,"code":0,"msg":"ok","data":{
+  "net":"online","fix":"fixed","set_ver":12,"alarm":0,"profile_rev":2,
+  "soc":87,"charging":0,"csq":24,"uptime_s":3605,"net_rtk":1,"remote_alarm":0}}
 ```
 
 | 字段 | 类型 | 说明 |
@@ -276,7 +279,13 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 | `fix` | string | GNSS 定位状态：`none` / `single` / `dgps` / `float` / `fixed` |
 | `set_ver` | u32 | 整套围栏修订号（单调递增，用于判断是否需要对账） |
 | `alarm` | int | 综合围栏报警状态：`0` 正常、`1` 报警、`2` 无定位 |
-| `profile_rev` | u32 | 报警档案全表修订号（支持档案时返回） |
+| `profile_rev` | u32 | 报警档案全表修订号（v1.1 始终返回） |
+| `soc` | int | （v1.1 可选）电池电量 `0..100`（未知时省略） |
+| `charging` | int | （v1.1 可选）充电状态 `0` / `1`（未知时省略） |
+| `csq` | int | （v1.1 可选）蜂窝信号强度 `0..31`（未知或 99 时省略） |
+| `uptime_s` | u32 | （v1.1 可选）设备开机运行秒数（未知时省略） |
+| `net_rtk` | int | （v1.1 可选）4G NTRIP RTK 差分状态 `0` / `1`（未知时省略） |
+| `remote_alarm` | int | （v1.1 可选）服务端远程报警激活状态 `0` / `1`（未知时省略） |
 
 ### fence.list：全部槽的目录与版本
 
@@ -409,7 +418,28 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 | `blink_ms` | int\|null | `null` 设备默认节奏、`0` 常亮、`100..2000` 闪烁周期 ms |
 | `motor` | int | 振动 `0/1`（实际输出与围栏记录的开关取交集） |
 
-## 2.5 设备事件与兼容消息
+### alarm.profile.list（v1.1）：一次读取全部报警档案
+
+```json
+{"v":1,"id":1018,"op":"alarm.profile.list","args":{}}
+{"v":1,"id":1018,"code":0,"msg":"ok","data":{"profile_rev":2,"items":[
+  {"type":0,"mode":1,"sound":0,"blink_ms":null,"motor":1},
+  {"type":1,"mode":2,"sound":0,"blink_ms":0,"motor":0}]}}
+```
+
+按 `type` 从 `0` 升序单包返回全部 `limits.types`（P2 为 16）条报警档案及 `profile_rev`，单包严格 ≤ 1024 B。允许错误码：`1`、`2`、`6`、`7`、`10`。
+
+### alarm.remote（v1.1）：服务端远程报警控制
+
+```json
+{"v":1,"id":1019,"op":"alarm.remote","args":{"active":1}}
+{"v":1,"id":1019,"code":0,"msg":"ok","data":{"active":1}}
+```
+
+- `active` 为严格整数 `0`（停止）或 `1`（激活）；缺失或非整数类型回 `1 BAD_REQUEST`，越界回 `3 OUT_OF_RANGE`。
+- 同 `id` 重试受设备 8 条 RAM 缓存幂等保护；每次新的 `active:1` 启动或刷新 10 分钟安全超时，收到 `active:0` 立即停止。允许错误码：`1`、`2`、`3`、`5`、`7`、`10`。
+
+## 2.5 设备事件、在线态与结构化遥测
 
 事件发到 `p2/<SN>/evt`（QoS 1，无 retain）。公共字段：`v`（固定 1）、`evt`；可选成对出现 `ts`（Unix ms UTC）与 `ts_src`（`gnss` / `server` / `browser`），设备没有可靠时间时两者都省略，平台记接收时间。
 
@@ -425,16 +455,21 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 | `evt` | 说明 |
 | --- | --- |
 | `fence.changed` | 围栏变更。`scope` 为 `slot`（附 `slot`/`ver`）或 `set`；`src` 为写入来源 `web`/`bt`/`mqtt`/`console`。平台据此幂等对账 |
-| `fence.alarm` | 进出报警，仅有效定位时触发。`state` 为 `enter`/`exit`，`alarm` 为该槽当前报警态，`position` 为 WGS-84 坐标 |
+| `fence.alarm` | 进出报警，仅有效定位时触发。`state` 为 `enter`/`exit`，`alarm` 为该槽当前报警态，`position` 为 WGS-84 坐标。设备在 RAM 维护 8 槽环形缓冲跨断线/重连（离线超 8 条覆盖最旧项），收到 QoS 1 PUBACK 后才出队 |
 | `dev.boot` | 开机首次订阅完成，附当前版本，提示平台核对 |
 | `net` | 断线 ≥60 s 后恢复，`since_ms` 为断线时长 |
 | `dev.ca` | MQTT CA 候选试连结束，`applied` 为是否生效；失败附 `reason`（`tls`/`mqtt`/`timeout`/`storage`/`aborted`），见 2.6 |
 
-兼容通道：
+在线态与结构化遥测：
 
-- `p2/<SN>/online`（retain）：`{"online":true}` 上线；`{"online":false}` 正常下线或 LWT。
-- `v1/devices/me/telemetry`（设备 → 平台，QoS 0）：`{"gga":"$GPGGA,...","warn_status":"0","client_id":"<SN>","fence_set_ver":7,"profile_rev":2,"net_rtk":1}`。`warn_status` 为字符串 `"0"` 正常 / `"1"` 报警 / `"2"` 无定位；`client_id` 为自报 SN，不可用于鉴权；`net_rtk` 为 4G RTK 差分状态。
-- `v1/devices/<SN>`（平台 → 设备，QoS 1）：`{"params":{"warning":"1","warning_precision":"4.0"}}`。`warning` 为 `"1"` 触发 / `"2"` 解除服务端报警。
+- `p2/<SN>/online`（QoS 1，retain）：`{"online":true}` 上线；`{"online":false}` 正常下线或 LWT。
+- `p2/<SN>/telemetry`（v1.1，设备 → 平台，QoS 0，非保留，按 `mqtt.interval` 上报，单包 ≤ 1024 B）：
+  ```json
+  {"v":1,"fix":"fixed","alarm":0,"set_ver":12,"profile_rev":2,"net_rtk":1,"lat":31.230416,"lon":121.473701,"alt_m":12.345,"sats":24,"soc":87,"charging":0,"csq":24,"gga":"$GNGGA,..."}
+  ```
+  - 必填：`v`（`1`）、`fix`（`none|single|dgps|float|fixed`）、`alarm`（`0` 正常 / `1` 报警 / `2` 无定位）、`set_ver`（u32）、`profile_rev`（u32）。
+  - 可选（无效或未知时省略）：`net_rtk`（`0|1`）、`lat`（`[-90,90]`）、`lon`（`[-180,180]`）、`alt_m`（海拔米）、`sats`（`0..255`）、`soc`（`0..100`）、`charging`（`0|1`）、`csq`（`0..31`）、`gga`（原始 NMEA GGA，有效且通过门控时上报）。
+- 旧版 ThingsBoard 通道 `v1/devices/me/telemetry` 与 `v1/devices/<SN>` 已在 v1.1 固件中移除，由 `p2/<SN>/telemetry` 与 `alarm.remote` 替代。
 
 ## 2.6 CA 证书管理：`cfg.ca.*`
 
@@ -469,14 +504,14 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 上线前必须完成：
 
-1. **TLS 与 broker 安全**：broker 只开 TLS 1.2（8883），证书满足 2.1 的 SAN 要求；按 `p2/%u/#` 做严格 ACL 隔离；禁止 `req` retain；测试与生产使用不同 CA。设备初始 CA 通过第三部分接口导入，后续远程轮换按 2.6 执行。
+1. **TLS 与 broker 安全**：broker 只开 TLS 1.2（8883），证书满足 2.1 的 SAN 要求；按登记 SN 做严格 ACL 隔离（设备只读 `p2/<SN>/req`，只写 `resp`/`evt`/`online`/`telemetry`）；禁止 `req` retain；测试与生产使用不同 CA。设备初始 CA 通过第三部分接口导入，后续远程轮换按 2.6 执行。
 2. **账号、权限与审计**：多用户、RBAC（只读/编辑/管理员）、SSO、操作审计、登录限速；凭证进密钥管理，不落库、不进日志、不可导出。
 3. **设备注册与凭证**：SN 白名单与合法性校验；broker 账号与 ACL 自动签发、吊销；SN 复用或换板时清理镜像基线与离线队列。
 4. **持久化与多实例**：使用生产数据库，分表存镜像、冲突、离线队列、事件、流水并设保留期；多实例下保证单 SN 串行下发、`id` 持久化单调递增。
-5. **协议闭环**：上线时 `dev.caps` → `fence.list` → 按需 `fence.get` 全量对账；定期对账并告警异常；`code=9` 冲突时保留草稿由用户确认，禁止自动覆盖；离线队列默认 300 s TTL，设备上线对账、核对前提后再下发。
+5. **协议闭环**：上线时 `dev.caps` → `dev.status` → `fence.list` → 按需 `fence.get` 全量对账（支持 `alarm.profile.list` 时优先单次拉取全表）；定期对账并告警异常；`code=9` 冲突时保留草稿由用户确认，禁止自动覆盖；离线队列默认 300 s TTL，设备上线对账、核对前提后再下发。
 6. **坐标系**：线路上固定 WGS-84。前端底图若为 GCJ-02/BD-09，须在前端双向转换。
 
-建议：批量替换事务 UI（设备宣告 `fence.sync.*` 时开放）、多边形前置校验（3–40 点、首尾重合、跨日界线）、报警档案编辑与业务类型名映射、`fence.alarm` 地图高亮与事件时间线、多设备分组下发。
+建议：批量替换事务 UI（设备宣告 `fence.sync.*` 时开放）、多边形前置校验（3–40 点、首尾重合、跨日界线）、报警档案编辑与业务类型名映射、`alarm.remote` 远程报警与 `p2/<SN>/telemetry` / 扩展 `dev.status` 监控、`fence.alarm` 地图高亮与事件时间线、多设备分组下发。
 
 以下由设备决定，平台不能改：P2 硬件上限（10 槽 / 40 点 / 16 档案 / 1 音型 / 下行 1500 B / 上行 1024 B / `max_inflight=1`）、版本号由设备分配、EC600U 仅支持 TLS 1.2、双向 TLS（未实现）。运行期 CA 更新见 2.6 与第三部分。
 

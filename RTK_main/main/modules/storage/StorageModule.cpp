@@ -1219,9 +1219,6 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
     case StorageVerb::kSetMqttGroup:
         setMqttGroupCmd(cmd, result);
         break;
-    case StorageVerb::kSetMqttTb:
-        setMqttTbCmd(cmd, result);
-        break;
     case StorageVerb::kSetNtripGroup:
         setNtripGroupCmd(cmd, result);
         break;

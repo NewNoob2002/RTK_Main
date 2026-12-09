@@ -279,26 +279,10 @@ fence::Stamp FenceModule::setHostTime(uint64_t epochMs) noexcept
     return time_.stamp(now);
 }
 
-bool FenceModule::MqttMailbox::push(const mqtt::Event &event) noexcept
-{
-    if (!online || count >= events.size()) {
-        return false;
-    }
-    events[(head + count) % events.size()] = event;
-    ++count;
-    return true;
-}
-
-void FenceModule::MqttMailbox::pop() noexcept
-{
-    head = static_cast<uint8_t>((head + 1U) % events.size()); // 环只有四项。
-    --count;
-}
-
 mqtt::FencePort FenceModule::mqttPort(void (*wakeNet)() noexcept) noexcept
 {
     wakeNet_ = wakeNet;
-    return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &snapshotMqtt};
+    return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &ackAlarmMqtt, &snapshotMqtt};
 }
 
 std::optional<uint32_t> FenceModule::publishedSetVersion() noexcept
@@ -335,11 +319,7 @@ void FenceModule::connectMqtt(void *ctx) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
     taskENTER_CRITICAL(&self.queueMux_);
-    auto &mail = self.mqtt_;
-    mail.online = true;
-    if (mail.changed.kind != mqtt::EventKind::kNone && mail.push(mail.changed)) {
-        mail.changed.kind = mqtt::EventKind::kNone;
-    }
+    self.mqtt_.online = true;
     taskEXIT_CRITICAL(&self.queueMux_);
 }
 
@@ -347,17 +327,8 @@ void FenceModule::disconnectMqtt(void *ctx) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
     taskENTER_CRITICAL(&self.queueMux_);
-    auto &mail = self.mqtt_;
-    ++mail.session;
-    mail.online = false;
-    while (mail.count != 0U) {
-        const auto &event = mail.events[mail.head];
-        if (event.kind == mqtt::EventKind::kChanged &&
-            (mail.changed.kind == mqtt::EventKind::kNone || event.setVer > mail.changed.setVer)) {
-            mail.changed = event;
-        }
-        mail.pop();
-    }
+    ++self.mqtt_.session;
+    self.mqtt_.online = false;
     taskEXIT_CRITICAL(&self.queueMux_);
 }
 
@@ -366,12 +337,19 @@ void FenceModule::ackMqtt(void *ctx, uint32_t ver) noexcept
     auto &self = *static_cast<FenceModule *>(ctx);
     taskENTER_CRITICAL(&self.queueMux_);
     auto &mail = self.mqtt_;
-    if (mail.count != 0U && mail.events[mail.head].kind == mqtt::EventKind::kChanged &&
-        mail.events[mail.head].setVer == ver) {
-        mail.pop();
+    if (mail.changed.pending && mail.changed.setVer == ver) {
+        mail.changed.pending = false;
     }
-    if (mail.changed.setVer == ver) {
-        mail.changed.kind = mqtt::EventKind::kNone;
+    taskEXIT_CRITICAL(&self.queueMux_);
+}
+
+void FenceModule::ackAlarmMqtt(void *ctx, uint32_t seq) noexcept
+{
+    auto &self = *static_cast<FenceModule *>(ctx);
+    taskENTER_CRITICAL(&self.queueMux_);
+    auto &mail = self.mqtt_;
+    if (mail.count != 0U && mail.events[mail.head].seq == seq) {
+        mail.pop();
     }
     taskEXIT_CRITICAL(&self.queueMux_);
 }
@@ -386,13 +364,26 @@ void FenceModule::snapshotMqtt(void *ctx, mqtt::DeviceState &device, Stamp &stam
     device.profileRev = mail.profileRev;
     stamp = mail.stamp;
     if (event != nullptr) {
-        if (mail.count == 0U) {
-            *event = mail.changed;
+        if (mail.changed.pending) {
+            *event = {.stamp = {mail.changed.ms, mail.changed.timeSource},
+                      .ver = mail.changed.ver,
+                      .setVer = mail.changed.setVer,
+                      .slot = mail.changed.slot,
+                      .source = mail.changed.source,
+                      .kind = mqtt::EventKind::kChanged};
+        } else if (mail.count != 0U) {
+            const auto &e = mail.events[mail.head];
+            *event = {.stamp = {e.ms, e.timeSource},
+                      .position = e.position,
+                      .ver = e.ver,
+                      .seq = e.seq,
+                      .slot = e.slot,
+                      .type = e.type,
+                      .kind = mqtt::EventKind::kAlarm,
+                      .enter = (e.flags & 1U) != 0U,
+                      .alarm = (e.flags & 2U) != 0U};
         } else {
-            *event = mail.events[mail.head];
-            if (event->kind != mqtt::EventKind::kChanged) {
-                mail.pop();
-            }
+            *event = {};
         }
     }
     taskEXIT_CRITICAL(&self.queueMux_);
@@ -419,15 +410,13 @@ void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept
 {
     const auto stamp = time_.stamp(uptime());
     taskENTER_CRITICAL(&queueMux_);
-    const mqtt::Event event{.stamp = stamp,
-                            .ver = result.ver,
-                            .setVer = result.setVer,
-                            .slot = batch ? kNoSlot : result.slot,
-                            .source = source,
-                            .kind = mqtt::EventKind::kChanged};
-    if (mqtt_.changed.kind != mqtt::EventKind::kNone || !mqtt_.push(event)) {
-        mqtt_.changed = event;
-    }
+    mqtt_.changed = {.ms = stamp.ms,
+                     .ver = result.ver,
+                     .setVer = result.setVer,
+                     .slot = batch ? kNoSlot : result.slot,
+                     .source = source,
+                     .timeSource = stamp.source,
+                     .pending = true};
     mqtt_.setVer = result.setVer;
     taskEXIT_CRITICAL(&queueMux_);
 }
@@ -440,17 +429,15 @@ void FenceModule::boundary(uint8_t slot, bool enter, Point point, Stamp stamp) n
     const auto &profile = store_.getProfile().entries[type];
     const bool alarm = profile.mode != 0U && (entry.flags & 1U) != 0U &&
                        ((enter && warn == 1U) || (!enter && warn == 2U));
+    const auto flags = static_cast<uint8_t>((enter ? 1U : 0U) | (alarm ? 2U : 0U));
     taskENTER_CRITICAL(&queueMux_);
-    const bool accepted = mqtt_.push({.stamp = stamp,
-                                      .position = point,
-                                      .ver = entry.ver,
-                                      .slot = slot,
-                                      .type = type,
-                                      .kind = mqtt::EventKind::kAlarm,
-                                      .enter = enter,
-                                      .alarm = alarm});
-    // 已满时丢弃报警事件，保留覆盖后的围栏变更版本供重连对账。
-    static_cast<void>(accepted);
+    mqtt_.pushAlarm({.ms = stamp.ms,
+                     .position = point,
+                     .ver = entry.ver,
+                     .slot = slot,
+                     .type = type,
+                     .timeSource = stamp.source,
+                     .flags = flags});
     taskEXIT_CRITICAL(&queueMux_);
 }
 

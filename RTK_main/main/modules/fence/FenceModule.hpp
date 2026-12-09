@@ -125,6 +125,8 @@ private:
     static void disconnectMqtt(void *ctx) noexcept;
     /** @brief 清除已确认的变更通知。 @param ctx: 模块。 @param ver: 已确认的整套版本。 @note 仅 kNet。 */
     static void ackMqtt(void *ctx, uint32_t ver) noexcept;
+    /** @brief 清除已确认的进出栏报警事件。 @param ctx: 模块。 @param seq: 已确认的报警序号。 @note 仅 kNet。 */
+    static void ackAlarmMqtt(void *ctx, uint32_t seq) noexcept;
     /** @brief 复制 MQTT 状态。 @param ctx: 模块。 @param device: 设备状态。 @param stamp: 时钟。 @param event: 可选事件。 @note 仅 kNet。 */
     static void snapshotMqtt(void *ctx, mqtt::DeviceState &device, fence::Stamp &stamp,
                              mqtt::Event *event) noexcept;
@@ -135,25 +137,58 @@ private:
     /** @brief 记录确定的进出栏边界变化。 @param slot: 槽。 @param enter: 是否进入。 @param point: 定位。 @param stamp: 定位时间。 @note 仅 kLink。 */
     void boundary(uint8_t slot, bool enter, fence::Point point, fence::Stamp stamp) noexcept;
 
+    struct ChangedEntry {
+        uint64_t ms{};
+        uint32_t ver{};
+        uint32_t setVer{};
+        uint8_t slot{fence::kNoSlot};
+        fence::Src source{};
+        fence::TimeSource timeSource{};
+        bool pending{};
+    };
+    struct AlarmEntry {
+        uint64_t ms{};
+        fence::Point position{};
+        uint32_t ver{};
+        uint32_t seq{};
+        uint8_t slot{fence::kNoSlot};
+        uint8_t type{};
+        fence::TimeSource timeSource{};
+        uint8_t flags{}; // bit0: enter, bit1: alarm
+    };
     struct MqttMailbox {
         mqtt::Exchange *pending{};
-        mqtt::Event changed{};
-        std::array<mqtt::Event, 4U> events{};
+        ChangedEntry changed{};
+        std::array<AlarmEntry, 8U> events{};
         fence::Stamp stamp{};
         uint32_t setVer{};
         uint32_t profileRev{};
         uint32_t session{};
         uint32_t queuedSession{};
         uint32_t servedSession{};
+        uint32_t nextAlarmSeq{1U};
         uint8_t head{};
         uint8_t count{};
         bool online{};
         bool versionReadable{};
 
-        /** @brief 队列尾部添加事件。 @param event: 事件。 @retval 有空闲项。 @note queueMux_ 内调用。 */
-        [[nodiscard]] bool push(const mqtt::Event &event) noexcept;
-        /** @brief 移除已发布的队首。 @retval 无。 @note queueMux_ 内且队列非空。 */
-        void pop() noexcept;
+        /** @brief 队列尾部添加报警事件；满时覆盖最旧条目以保留离线期间最近事件。 @param entry: 报警条目。 */
+        void pushAlarm(AlarmEntry entry) noexcept
+        {
+            entry.seq = nextAlarmSeq;
+            nextAlarmSeq = nextAlarmSeq == UINT32_MAX ? 1U : nextAlarmSeq + 1U;
+            if (count >= events.size()) {
+                pop();
+            }
+            events[(head + count) % events.size()] = entry;
+            ++count;
+        }
+        /** @brief 移除已确认发布的队首报警事件。 @note queueMux_ 内且队列非空。 */
+        void pop() noexcept
+        {
+            head = static_cast<uint8_t>((head + 1U) % events.size()); // 环只有八项。
+            --count;
+        }
     };
     MqttMailbox mqtt_{};
     void (*wakeNet_)() noexcept = nullptr; // 启动期绑定，运行中只读。

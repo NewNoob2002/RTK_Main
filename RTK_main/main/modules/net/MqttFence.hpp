@@ -17,7 +17,32 @@ struct DeviceState {
     uint32_t setVer{};
     uint32_t profileRev{};
     std::optional<bool> netRtk{};
+    // v1.1 结构化遥测与状态扩展（无效或未知时省略）。
+    bool posValid{};
+    int32_t latE7{};
+    int32_t lonE7{};
+    int32_t altMm{};
+    uint8_t sats{};
+    std::optional<uint8_t> soc{};
+    std::optional<bool> charging{};
+    std::optional<uint8_t> csq{};
+    std::optional<uint32_t> uptimeS{};
+    std::optional<bool> remoteAlarm{};
 };
+
+/**
+ * @brief 判定 1e-7 度定点经纬度是否落在 v1.1 协议范围内
+ * @param latE7: 纬度，合法范围 [-900000000, 900000000]
+ * @param lonE7: 经度，合法范围 [-1800000000, 1800000000]
+ * @retval true 两者均在范围内
+ * @note 纯函数；越界位置不得写入遥测。
+ */
+[[nodiscard]] constexpr bool positionInRange(int32_t latE7, int32_t lonE7) noexcept
+{
+    constexpr int32_t kMaxLatE7 = 900000000;
+    constexpr int32_t kMaxLonE7 = 1800000000;
+    return latE7 >= -kMaxLatE7 && latE7 <= kMaxLatE7 && lonE7 >= -kMaxLonE7 && lonE7 <= kMaxLonE7;
+}
 
 inline constexpr uint32_t kMaxPage = 1367U;
 inline constexpr size_t kPageBytes = 3U * ((kTxBytes - 152U) / 4U);
@@ -36,6 +61,8 @@ enum class Op : uint8_t {
     kAbort,
     kProfileGet,
     kProfileSet,
+    kProfileList,
+    kAlarmRemote,
     kCaGet,
     kCaSet,
     kCaReset,
@@ -48,6 +75,7 @@ struct Event {
     fence::Point position{};
     uint32_t ver{};
     uint32_t setVer{};
+    uint32_t seq{};
     uint8_t slot{fence::kNoSlot};
     uint8_t type{};
     fence::Src source{};
@@ -56,9 +84,33 @@ struct Event {
     bool alarm{};
 };
 
-struct Reply {
+/** 紧凑报警档案项（4 B），复用 Reply 联合体以零增量缓存全表应答。 */
+struct CompactProfile {
+    uint16_t blinkMs{};
+    uint8_t mode{};
+    uint8_t soundMotor{}; // bit0..6: sound, bit7: motor
+};
+static_assert(sizeof(CompactProfile) == 4U);
+
+/** dev.status 的可选运维字段，复用 Reply 联合体。 */
+struct StatusExtra {
+    uint32_t uptimeS{};
+    uint8_t soc{0xFFU};
+    uint8_t csq{0xFFU};
+    uint8_t flags{}; // bit0:uptime bit1:hasChg bit2:chg bit3:hasRtk bit4:rtk bit5:hasRem bit6:rem
+};
+
+struct SlotSummary {
     std::array<uint32_t, fence::kSlots> versions{};
     std::array<uint32_t, fence::kSlots> crcs{};
+};
+
+struct Reply {
+    union {
+        SlotSummary slots{};
+        std::array<CompactProfile, fence::kTypes> profiles;
+        StatusExtra status;
+    };
     uint32_t setVer{};
     uint32_t ver{};
     uint16_t mask{};
@@ -98,7 +150,9 @@ struct FencePort {
     void (*disconnect)(void *) noexcept {};
     /** @brief 确认已发布的变更通知。 @note kNet；只清除相同版本。 @retval 无。 */
     void (*ackChanged)(void *, uint32_t) noexcept {};
-    /** @brief 复制当前版本、时钟与下一条事件。 @note kNet；仅在请求事件时出队。 @retval 无。 */
+    /** @brief 确认已发布的进出栏报警事件。 @note kNet；仅在 QoS 1 PUBACK 后弹出队首。 @retval 无。 */
+    void (*ackAlarm)(void *, uint32_t) noexcept {};
+    /** @brief 复制当前版本、时钟与下一条事件。 @note kNet；仅窥视队首，不提前出队。 @retval 无。 */
     void (*snapshot)(void *, DeviceState &, fence::Stamp &, Event *) noexcept {};
 };
 

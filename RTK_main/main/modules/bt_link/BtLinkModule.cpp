@@ -58,7 +58,7 @@ constexpr uint8_t kHexNibbleMask = 0x0FU;
 constexpr unsigned kHexHighShift = 4U;
 constexpr size_t kThingsboardClientIdOffset = 2U;
 constexpr size_t kThingsboardUserOffset = 18U;
-static_assert(mqtt::kIdentityBytes == core::kPhoneSnBytes);
+static_assert(mqtt::kIdentityBytes >= core::kPhoneSnBytes);
 constexpr size_t kThingsboardPassOffset = 34U;
 constexpr size_t kThingsboardPassBytes = 16U;
 constexpr size_t kThingsboardHostOffset = 50U;
@@ -548,8 +548,12 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
     proto::ByteWriter writer{out};
     writer.u8(cfg.enable ? 1U : 0U);
     writer.u8(mqttStatus.state == mqtt::State::kOnline ? 1U : 0U);
-    writer.fixedStr(mqtt::identityOrSn(cfg.clientId, sn.data()), core::kPhoneSnBytes);
-    writer.fixedStr(mqtt::identityOrSn(cfg.user, sn.data()), core::kPhoneSnBytes);
+    const std::string_view clientId{mqtt::identityOrSn(cfg.clientId, sn.data())};
+    const std::string_view user{mqtt::identityOrSn(cfg.user, sn.data())};
+    writer.fixedStr(clientId.size() <= core::kPhoneSnBytes ? clientId : std::string_view{},
+                    core::kPhoneSnBytes);
+    writer.fixedStr(user.size() <= core::kPhoneSnBytes ? user : std::string_view{},
+                    core::kPhoneSnBytes);
     writer.zeros(kThingsboardPassBytes);
     writer.fixedStr(host.size() < kThingsboardHostBytes ? host : std::string_view{},
                     kThingsboardHostBytes);

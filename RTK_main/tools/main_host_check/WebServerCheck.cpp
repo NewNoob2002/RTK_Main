@@ -624,8 +624,8 @@ void testCellularFrames()
     assert(capsLen != 0U && capsLen <= frame.size());
     const std::string_view capsText{frame.data(), capsLen};
     assert(capsText.find("\"ntrip.host\":{\"maxLen\":63}") != std::string_view::npos);
-    assert(capsText.find(R"("mqtt.client_id":{"maxLen":15})") != std::string_view::npos);
-    assert(capsText.find(R"("mqtt.user":{"maxLen":15})") != std::string_view::npos);
+    assert(capsText.find(R"("mqtt.client_id":{"maxLen":63})") != std::string_view::npos);
+    assert(capsText.find(R"("mqtt.user":{"maxLen":63})") != std::string_view::npos);
     assert(capsText.find("\"rtcm.source\":[\"auto\",\"phone\",\"ntrip\"]") !=
            std::string_view::npos);
     const auto gnssLen = buildCapsFrame(svc, caps, true, frame, true);
