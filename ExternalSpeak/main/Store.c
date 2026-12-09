@@ -1,0 +1,95 @@
+// 持久化外置喇叭目标与音量。
+// 仅由正常模式控制任务调用；不自动擦除 NVS 分区。
+#include "Store.h"
+
+#include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+#define STORE_NAMESPACE "extspk"
+#define STORE_TARGET    "target"
+#define STORE_VOLUME    "volume"
+
+static const char *const s_tag = "store";
+static nvs_handle_t s_handle;
+static bool s_ready;
+
+/**
+ * @brief 记录 NVS 错误
+ * @param err: SDK 返回值
+ * @param operation: 操作名称
+ * @retval true 成功
+ * @retval false 失败
+ */
+static bool checked(esp_err_t err, const char *operation)
+{
+    if (err != ESP_OK) {
+        ESP_LOGW(s_tag, "%s: %s", operation, esp_err_to_name(err));
+    }
+    return err == ESP_OK;
+}
+
+void store_init(void)
+{
+    s_ready = checked(nvs_flash_init(), "NVS init") &&
+              checked(nvs_open(STORE_NAMESPACE, NVS_READWRITE, &s_handle), "extspk open");
+}
+
+bool store_load_target(uint8_t addr[PEER_RC_ADDR_LEN])
+{
+    if (!s_ready) {
+        return false;
+    }
+    size_t length = PEER_RC_ADDR_LEN;
+    const esp_err_t err = nvs_get_blob(s_handle, STORE_TARGET, addr, &length);
+    if (err == ESP_ERR_NVS_NOT_FOUND || !checked(err, "target read")) {
+        return false;
+    }
+    if (length != PEER_RC_ADDR_LEN) {
+        ESP_LOGW(s_tag, "invalid saved target length %zu", length);
+        return false;
+    }
+    return true;
+}
+
+bool store_save_target(const uint8_t addr[PEER_RC_ADDR_LEN])
+{
+    if (!s_ready) {
+        ESP_LOGW(s_tag, "NVS unavailable");
+        return false;
+    }
+    const esp_err_t err = (addr == NULL)
+                              ? nvs_erase_key(s_handle, STORE_TARGET)
+                              : nvs_set_blob(s_handle, STORE_TARGET, addr, PEER_RC_ADDR_LEN);
+    if (addr == NULL && err == ESP_ERR_NVS_NOT_FOUND) {
+        return true;
+    }
+    return checked(err, "target update") && checked(nvs_commit(s_handle), "target commit");
+}
+
+uint8_t store_load_volume(void)
+{
+    if (!s_ready) {
+        return STORE_DEFAULT_VOLUME;
+    }
+    uint8_t volume = STORE_DEFAULT_VOLUME;
+    const esp_err_t err = nvs_get_u8(s_handle, STORE_VOLUME, &volume);
+    if (err == ESP_ERR_NVS_NOT_FOUND || !checked(err, "volume read")) {
+        return STORE_DEFAULT_VOLUME;
+    }
+    if (volume > 100U) {
+        ESP_LOGW(s_tag, "invalid saved volume %u", (unsigned)volume);
+        return STORE_DEFAULT_VOLUME;
+    }
+    return volume;
+}
+
+bool store_save_volume(uint8_t volume)
+{
+    if (!s_ready) {
+        ESP_LOGW(s_tag, "NVS unavailable");
+        return false;
+    }
+    return checked(nvs_set_u8(s_handle, STORE_VOLUME, volume), "volume update") &&
+           checked(nvs_commit(s_handle), "volume commit");
+}
