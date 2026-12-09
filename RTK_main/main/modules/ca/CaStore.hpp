@@ -34,7 +34,7 @@ enum class Result : uint8_t {
     kTarget,
     kNotFound,
 };
-enum class Owner : uint8_t { kNone, kHttp, kPhone, kDelete, kLoad, kMqtt, kRemote };
+enum class Owner : uint8_t { kNone, kHttp, kPhone, kDelete, kLoad, kMqtt, kRemote, kHttpProbe };
 
 struct Info {
     Hash hash{};
@@ -50,12 +50,13 @@ struct Date {
     uint8_t day{};
 };
 
-struct MqttCa {
+struct SlotCa {
     Hash hash{};
     uint32_t revision{};
     uint16_t size{};
     State state{};
 };
+using MqttCa = SlotCa;
 
 /** @brief 解析目标键。 @param name: 目标键。 @retval 对应目标或 kInvalid。 */
 [[nodiscard]] Target targetOf(std::string_view name) noexcept;
@@ -82,8 +83,14 @@ void load() noexcept;
 [[nodiscard]] Result info(Target target, Epoch now, Info &out) noexcept;
 /** @brief 查询 MQTT CA 状态。 @retval 当前状态。 @note 任意任务，非 ISR。 */
 [[nodiscard]] State mqttState() noexcept;
+/** @brief 查询指定目标 CA 的可用状态。 @param target: CA 目标。
+ * @retval 当前状态；槽读取失败视为过期，非法目标为 kNone。 @note 任意任务，非 ISR。 */
+[[nodiscard]] State slotState(Target target) noexcept;
 /** @brief 读取 MQTT 文件元数据及版本。 @retval 同一版本的快照。 @note 仅 kNet 或启动任务。 */
 [[nodiscard]] MqttCa mqttCa() noexcept;
+/** @brief 读取指定目标的文件元数据及版本。 @param target: CA 目标。
+ * @retval 同一临界区内的快照，非法目标为空快照。 @note 任意任务，非 ISR。 */
+[[nodiscard]] SlotCa slotCa(Target target) noexcept;
 /** @brief 读取待试连证书摘要。 @return 无候选时为空。 @note 任意任务，非 ISR。 */
 [[nodiscard]] std::optional<MqttCa> candidate() noexcept;
 /** @brief 借用已暂存的 PEM。 @return 直到结算前可用于 AT 上传的字节。 @note 仅 kNet；试连结束后须等 AT 释放。 */
@@ -102,6 +109,17 @@ void dropCandidate() noexcept;
 [[nodiscard]] Result acquireMqttPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept;
 /** @brief 结束 MQTT 对事务缓冲的借用。 @note 仅 kNet，AT 不再读取 PEM 后调用。 */
 void releaseMqttPem() noexcept;
+/** @brief 独占事务缓冲并读出匹配版本的指定目标 PEM。 @param target: CA 目标。
+ * @param owner: 借用方，仅 kMqtt 或 kHttpProbe。 @param revision: 查询快照使用的版本。
+ * @param[out] pem: 借用的 PEM，成功后须经 releasePem 归还。
+ * @retval kOk 成功；kTarget 目标或借用方非法；kNotFound 空槽；kExpired 证书不可用；
+ * kTransaction 版本已变；kBusy 事务缓冲被占用；kStorage 持久化记录与缓存不符。
+ * @note 仅 kNet，可阻塞于 NVS；占用时立即返回 kBusy，由调用方退避重试。 */
+[[nodiscard]] Result acquirePem(Target target, Owner owner, uint32_t revision,
+                                std::span<const uint8_t> &pem) noexcept;
+/** @brief 结束借用，仅释放属于 owner 的事务缓冲。 @param owner: 借用方，仅 kMqtt 或 kHttpProbe。
+ * @note 仅 kNet，AT 不再读取 PEM 后调用；其他所有者的事务不受影响。 */
+void releasePem(Owner owner) noexcept;
 /** @brief 创建上传事务。 @param owner: HTTP 或蓝牙。 @param target: CA 目标。
  * @param total: 期望字节数。 @param nowMs: 单调时间。 @retval 创建结果。 @note 非实时配置命令。 */
 [[nodiscard]] Result begin(Owner owner, Target target, size_t total, uint32_t nowMs) noexcept;
