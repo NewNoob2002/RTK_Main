@@ -511,12 +511,12 @@ void testI2cBatteryEstimate() noexcept
     const auto missed = sample(6000U, estimateIn(4200U, true));
     CHECK(missed.charging && !missed.chargeFull && missed.pct == 39U);
     CHECK(sample(61999U, estimateIn(4200U, true)).pct == 39U);
-    CHECK(sample(62000U, estimateIn(4200U, true)).pct == 40U);
-    CHECK(bars.view(63000U).bars == 3U);
+    // 充电中冻结显示值，不按带载电压上涨。
+    CHECK(sample(62000U, estimateIn(4200U, true)).pct == 39U);
     const auto idle = sample(64000U, estimateIn(4200U, true, true, 0U));
-    CHECK(!idle.charging && !idle.chargeFull && idle.pct == 40U);
+    CHECK(!idle.charging && !idle.chargeFull && idle.pct == 39U);
     // CHRG_STAT=0 且电池掉电时按放电限速缓降，不冻结在高位。
-    CHECK(sample(79000U, estimateIn(3600U, true, false, 0U)).pct == 39U);
+    CHECK(sample(79000U, estimateIn(3600U, true, false, 0U)).pct == 38U);
     const auto full = sample(81000U, estimateIn(4200U, true, false, 3U));
     CHECK(!full.charging && full.chargeFull && full.pct == 100U);
     CHECK(bars.view(81000U).bars == 5U && bars.nextWakeMs(81000U) == UINT32_MAX);
@@ -526,21 +526,35 @@ void testI2cBatteryEstimate() noexcept
     CHECK(!replug.charging && !replug.chargeFull && replug.pct == 99U);
 }
 
-/** @brief 验证 REG08 档扣除插电跃升：充电时不虚涨，拔电保持结束后不跳格（HIL 2026-12-09 P2）。 */
+/** @brief 验证 REG08 档充电中冻结显示值，拔电后向上对齐或逐级下降（HIL 2026-12-09 P2）。 */
 void testI2cChargeNoFakeRise() noexcept
 {
     constexpr auto kKind = ChargeDetectKind::kI2cCharger;
     BatteryEstimator est{};
-    CHECK(est.update(kKind, 0U, estimateIn(4050U, false)).pct == 90U);
-    // 实测插电后带载 ADC 跳到 4,252 mV，原始换算为 100%；7 分钟内显示应保持插电前电量。
-    for (uint32_t t = 2000U; t <= 422000U; t += 10000U) {
-        const auto out = est.update(kKind, t, estimateIn(4252U, true, false, 2U));
-        CHECK(out.charging && out.pct == 90U);
+    const uint8_t before = batteryPercent(3988U);
+    CHECK(est.update(kKind, 0U, estimateIn(3988U, false)).pct == before);
+    // HIL 2026-12-09：插电后带载 ADC 从 4,166 mV 爬到 4,196 mV（超过 CV 门槛），充电中显示值保持不动。
+    for (uint32_t t = 2000U; t <= 362000U; t += 10000U) {
+        const uint32_t mv = t < 120000U ? 4166U : 4196U;
+        const auto out = est.update(kKind, t, estimateIn(mv, true, false, 2U));
+        CHECK(out.charging && out.pct == before);
     }
-    CHECK(est.update(kKind, 430000U, estimateIn(4042U, false)).pct == 90U);
-    CHECK(est.update(kKind, 489999U, estimateIn(4042U, false)).pct == 90U);
-    CHECK(est.update(kKind, 490000U, estimateIn(4042U, false)).pct == batteryPercent(4042U));
-    CHECK(batteryPercent(4042U) == 89U);
+    // 拔电后读数高于显示值：保持 60 s 后向上对齐。
+    CHECK(est.update(kKind, 370000U, estimateIn(4004U, false)).pct == before);
+    CHECK(est.update(kKind, 430000U, estimateIn(4004U, false)).pct == batteryPercent(4004U));
+
+    // 读数低于显示值：保持 60 s 后每 15 s 只降 1%，不整段跳回。
+    BatteryEstimator down{};
+    CHECK(down.update(kKind, 0U, estimateIn(4050U, false)).pct == 90U);
+    CHECK(down.update(kKind, 2000U, estimateIn(4252U, true, false, 2U)).pct == 90U);
+    CHECK(down.update(kKind, 10000U, estimateIn(4000U, false)).pct == 90U);
+    CHECK(down.update(kKind, 69999U, estimateIn(4000U, false)).pct == 90U);
+    CHECK(down.update(kKind, 70000U, estimateIn(4000U, false)).pct == 89U);
+    CHECK(down.update(kKind, 84999U, estimateIn(4000U, false)).pct == 89U);
+    CHECK(down.update(kKind, 85000U, estimateIn(4000U, false)).pct == 88U);
+
+    // 芯片判满（CHRG_STAT=3）后显示 100%。
+    CHECK(down.update(kKind, 110000U, estimateIn(4200U, true, false, 3U)).pct == 100U);
 }
 
 /** @brief 验证 STAT 连续去抖、门槛电压、反跳复位与时钟回绕。 */
@@ -637,10 +651,13 @@ void testBatteryEstimateDischarge() noexcept
     const auto plugged = est.update(kKind, kUnplug - 1U, estimateIn(4200U, true));
     CHECK(est.update(kKind, kUnplug, estimateIn(3800U, false)).pct == plugged.pct);
     CHECK(est.update(kKind, kUnplug + 59999U, estimateIn(3750U, false)).pct == plugged.pct);
-    CHECK(est.update(kKind, kUnplug + 60000U, estimateIn(3750U, false)).pct == 60U);
-    CHECK(est.update(kKind, kUnplug + 74999U, estimateIn(3670U, false)).pct == 60U);
-    CHECK(est.update(kKind, kUnplug + 75000U, estimateIn(3670U, false)).pct == 59U);
-    CHECK(est.update(kKind, kUnplug + 90000U, estimateIn(4000U, false)).pct == 59U);
+    // 保持结束后读数低于显示值：不整段跳回，每 15 s 降 1%。
+    const auto first = static_cast<uint8_t>(plugged.pct - 1U);
+    CHECK(est.update(kKind, kUnplug + 60000U, estimateIn(3750U, false)).pct == first);
+    CHECK(est.update(kKind, kUnplug + 74999U, estimateIn(3670U, false)).pct == first);
+    CHECK(est.update(kKind, kUnplug + 75000U, estimateIn(3670U, false)).pct == first - 1U);
+    // 放电回弹到高于显示值的读数也不回升。
+    CHECK(est.update(kKind, kUnplug + 90000U, estimateIn(4150U, false)).pct == first - 1U);
     CHECK(est.update(kKind, kUnplug + 90001U, estimateIn(3390U, false)).pct == 5U);
 }
 
