@@ -1434,22 +1434,16 @@ void renderSubDevice(Canvas &canvas, const UiRenderState &state, const ViewModel
  */
 void renderSubPower(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
-    const bool full =
-        (vm.batteryPct != board::kBatteryPctUnknown) && (vm.batteryPct >= kMaxPercent);
     const bool effChg = isEffectiveCharging(vm);
-    const char *cardSub = effChg ? "CHG" : (full ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
+    const char *cardSub =
+        effChg ? "CHG" : (vm.chargeFull ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
     std::array<char, kShortBufBytes> voltBuf{};
     formatBatteryVoltage(vm.batteryMv, voltBuf);
     // 主卡：16×16 电池 5 格 + 状态词 + 电压（不显示百分比数字，OL7）。
     drawSubMainCard(canvas, state, nullptr, cardSub, viewOf(voltBuf), true, vm);
-    const char *chgState = "NO IC";
-    if (vm.charging) {
-        chgState = "CHARGING";
-    } else if (!vm.chargerPresent) {
-        chgState = vm.usbPresent ? (full ? "USB FULL" : "USB PWR") : "NO IC";
-    } else {
-        chgState = full ? "FULL" : "IDLE";
-    }
+    // 有无 I2C 充电芯片（SGM41513 / RN9523）共用同一套文字，与主卡同一判定；
+    // 芯片探测失败只在自检页和启动日志体现，避免 RN9523 板显示 "NO IC" 误导用户。
+    const char *chgState = effChg ? "CHARGING" : (vm.chargeFull ? "FULL" : "IDLE");
     std::array<SubListRow, kSubPowerRowCount> rows{{
         makeRow(icons::kRowVolt7x8.data(), "VOLT", viewOf(voltBuf)),
         makeRow(icons::kRowBolt7x8.data(), "CHG", chgState),
@@ -1487,10 +1481,9 @@ void drawStandbyBattery(Canvas &canvas, const UiRenderState &state) noexcept
  */
 void renderChargeStandby(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
-    const bool full =
-        (vm.batteryPct != board::kBatteryPctUnknown) && (vm.batteryPct >= kMaxPercent);
-    const char *statusWord =
-        isEffectiveCharging(vm) ? "CHG" : (full ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
+    const char *statusWord = isEffectiveCharging(vm)
+                                 ? "CHG"
+                                 : (vm.chargeFull ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
     drawText(canvas, kStandbyStatusX, kStandbyStatusY, Font_6_8, statusWord);
     if (vm.batteryMv > 0U) {
         std::array<char, kShortBufBytes> voltBuf{};

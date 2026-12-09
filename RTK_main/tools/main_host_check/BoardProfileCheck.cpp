@@ -136,7 +136,7 @@ void checkProfiles() noexcept
     CHECK(std::string_view{productName(p2)} == "P2");
     CHECK(p2->gnss.receiverPort == 1U && p2->gnss.powerGpio == -1);
     CHECK(p2->powerKey.keyDetectGpio == 18 && p2->powerKey.usbDetectGpio == 27 &&
-          p2->powerKey.chgStatGpio == 2);
+          p2->powerKey.chgStatGpio == 2 && !p2->powerKey.chgStatReliable);
     CHECK(p2->powerKey.keyActiveLow && !p2->powerKey.usbActiveLow && p2->powerKey.chgActiveLow);
     CHECK(p2->charger.i2cPort == 0 && p2->charger.sdaGpio == 21 && p2->charger.sclGpio == 22);
     CHECK(p2->charger.addr == 0x1AU && p2->charger.reg02 == 0x34U && p2->charger.reg03 == 0xAAU);

@@ -43,7 +43,8 @@ constexpr std::array kProfiles{
                          .chgStatGpio = 2,
                          .keyActiveLow = true,
                          .usbActiveLow = false,
-                         .chgActiveLow = true},
+                         .chgActiveLow = true,
+                         .chgStatReliable = false}, // 无 SGM41513 的 P2 板上 STAT 悬空
             .charger = {.i2cPort = 0,
                         .sdaGpio = 21,
                         .sclGpio = 22,

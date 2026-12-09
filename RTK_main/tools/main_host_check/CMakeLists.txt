@@ -122,7 +122,8 @@ foreach(policy concurrent preempt)
         target_compile_definitions(main_${policy} PRIVATE CONFIG_RTK_LINK_POLICY_PHONE_PREEMPT=1)
     endif()
     foreach(scenario policy_failure debug_cat_names credit_window save_recovery storage_backoff power_save_backoff power_standby power_short_key_ui power_oled_usb_final_flush power_oled_usb_final_timeout power_oled_usb_absent_no_wait power_oled_usb_already_flushed power_oled_usb_log_rebusy power_oled_usb_wake_on_flush power_oled_usb_wake_on_deadline power_shutdown_degraded_masks power_no_reopen power_fence_timeout power_log_drain power_log_drain_after_long_net power_low_battery power_busy_at_cut power_phone_whitelist_closed power_phone_whitelist_admitted power_timeout_recovery power_bt_pause rx_fairness rx_fast_partial rx_tick_budget rx_wake_level_recheck rx_512_partial_and_pause_isolation rtcm_pipe_direct_and_io_stats lifecycle_application
-        power_battery_read_failure power_low_battery_unknown_usb power_low_battery_standby
+        power_battery_read_failure power_battery_charger_polling power_battery_usb_adc_safety
+        power_battery_stat_pin power_low_battery_unknown_usb power_low_battery_standby
         power_battery_median power_battery_freshness power_oled_usb_preempt_before_deadline
         power_oled_usb_preempt_across_deadline
         power_oled_battery_final_flush power_oled_battery_final_timeout power_long_key_no_oled

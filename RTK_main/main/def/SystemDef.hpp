@@ -82,17 +82,22 @@ struct SystemMode {
 
 /** 电源按键与关机管理状态快照（kLink 更新，console、蓝牙与 OLED 只读）。 */
 struct PowerSnapshot {
-    bool active = false;
-    bool keyPressed = false;
-    bool u3On = false;
-    bool usbPresent = false;
-    bool charging = false;
+    // 供电标志共用一字节，给估算诊断留出空间并保持 OLED 快照大小。
+    bool active : 1 = false;
+    bool keyPressed : 1 = false;
+    bool u3On : 1 = false;
+    bool usbPresent : 1 = false;
+    bool charging : 1 = false;
+    bool chargeFull : 1 = false;
     board::UsbSource usbSource = board::UsbSource::kNone;
     bool batteryAdcReady = false;
     bool chargerPresent = false;
     bool chargerOk = false;
     uint8_t chargerReg08 = 0U;
     uint8_t batteryPct = board::kBatteryPctUnknown;
+    uint8_t batteryRawPct = board::kBatteryPctUnknown;
+    board::ChargeDetectKind chargeDetectKind = board::ChargeDetectKind::kUsbAdcOnly;
+    uint16_t chargeJumpMv = 0U;
     uint32_t batteryMv = 0U;
     board::BootMode bootMode = board::BootMode::kNormal;
     board::PowerOnReason powerOn = board::PowerOnReason::kUnknown;
