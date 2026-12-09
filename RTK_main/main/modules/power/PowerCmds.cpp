@@ -50,6 +50,31 @@ int cmdPowerStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     } else {
         cli::printKv("charger", "reg08=n/a");
     }
+    const char *detect = "usb_adc";
+    switch (snap.chargeDetectKind) {
+    case board::ChargeDetectKind::kI2cCharger:
+        detect = "i2c";
+        break;
+    case board::ChargeDetectKind::kStatPin:
+        detect = "stat";
+        break;
+    case board::ChargeDetectKind::kUsbAdcOnly:
+    default:
+        break;
+    }
+    if (snap.batteryRawPct == board::kBatteryPctUnknown) {
+        cli::printKv("battery_raw_pct", "n/a");
+    } else {
+        cli::printKv("battery_raw_pct", "%u", static_cast<unsigned>(snap.batteryRawPct));
+    }
+    if (snap.chargerOk) {
+        cli::printKv("chrg_stat", "%u",
+                     static_cast<unsigned>(board::decodeSgmReg08(snap.chargerReg08).chrgStat));
+    } else {
+        cli::printKv("chrg_stat", "n/a");
+    }
+    cli::printKv("battery_est", "charge_detect=%s charge_full=%u chg_dv_mv=%u", detect,
+                 snap.chargeFull ? 1U : 0U, static_cast<unsigned>(snap.chargeJumpMv));
     cli::printKv("key_count", "short=%" PRIu32 " long=%" PRIu32, snap.shortPresses,
                  snap.longPresses);
     cli::printKv("shutdown", "stage=%s last=%s", board::shutdownStageName(snap.shutdownStage),

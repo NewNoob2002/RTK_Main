@@ -52,6 +52,7 @@ struct PowerKey {
     bool keyActiveLow = true;
     bool usbActiveLow = true;
     bool chgActiveLow = true;
+    bool chgStatReliable = false;
 };
 
 struct ChargerPins {

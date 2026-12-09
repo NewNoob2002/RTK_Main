@@ -171,10 +171,9 @@ private:
         bool u3On = false;
         bool usbPresent = false;
         bool usbKnown = false;
-        bool charging = false;
+        bool statActive = false;
         board::UsbSource usbSource = board::UsbSource::kNone;
-        bool chargerOk = false;
-        uint8_t chargerReg08 = 0U;
+        std::optional<uint8_t> chrgStat{};
     };
 
     /**
@@ -196,9 +195,9 @@ private:
     [[nodiscard]] bool configureInputPins() noexcept;
 
     /**
-     * @brief 读取按键、U3、STAT，并在 GPIO27 不可用时按 200 ms 节流刷新 REG08
+     * @brief 读取按键、U3、可靠 STAT，并对在线芯片每 2 s 刷新 REG08
      * @param nowMs: 当前单调时间（ms）
-     * @param forceChargerRead: true 时需要 I2C 回退则忽略 200 ms 节流
+     * @param forceChargerRead: 启动或关机需要即时样本时跳过节流
      * @retval 本轮采样结果
      * @note 仅启动任务或 kLink 调用，非 ISR。
      */
@@ -229,6 +228,16 @@ private:
      * @note 仅 kLink 在 pollBattery 中调用，非 ISR。
      */
     [[nodiscard]] bool pollBatteryAdc(uint32_t nowMs, bool &fresh) noexcept;
+    /**
+     * @brief 用本轮采样更新显示估算，模拟会话直接覆盖发布值
+     * @param nowMs: 当前单调时间（ms）
+     * @param pins: 本轮 USB 与充电状态
+     * @param fresh: 当前 ADC 数据可用于估算
+     * @param simPct: 模拟百分比，未启用时为 kBatteryPctUnknown
+     * @note 启动任务或 kLink 串行调用，非 ISR。
+     */
+    void updateBatteryEstimate(uint32_t nowMs, const PinLevels &pins, bool fresh,
+                               uint8_t simPct = board::kBatteryPctUnknown) noexcept;
     /**
      * @brief 用每轮至多一个样本更新电量，并经 B2 仲裁提交持续低电关机
      * @param nowMs: 当前单调时间（ms）
@@ -513,6 +522,7 @@ private:
     uint32_t lastChargerPollMs_ = 0U;
     bool chargerSampled_ = false;
     bool chargerRetry_ = false;
+    bool chargerReadOk_ = false;
     board::ChargerInputStatus lastChargerStatus_{};
     bool usbGpioAvailable_ = false;
     bool statGpioAvailable_ = false;
@@ -523,7 +533,10 @@ private:
     uint32_t lastBatteryBatchMs_ = 0U;
     uint32_t lastBatterySampleMs_ = 0U;
     uint32_t batteryMv_ = 0U;
-    uint8_t batteryPct_ = board::kBatteryPctUnknown;
+    uint8_t batteryRawPct_ = board::kBatteryPctUnknown;
+    board::ChargeDetectKind chargeDetectKind_ = board::ChargeDetectKind::kUsbAdcOnly;
+    board::BatteryEstimator batteryEstimator_{};
+    board::BatteryEstimate batteryEstimate_{};
     uint32_t simSession_ = 0U; // 已消费的模拟电量会话代号
     bool simActive_ = false;   // 上一轮读数是否来自模拟
     board::LowBatteryTimer lowBattery_{};

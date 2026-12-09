@@ -372,7 +372,7 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
 }
 
 /**
- * @brief 启动时按 GPIO27、在线 REG08、STAT 的顺序读取 USB 在位
+ * @brief 启动时按 GPIO27、在线 REG08、可靠 STAT 的顺序读取 USB 在位
  * @param key: 已配置的检测引脚与有效电平，不可用引脚的编号小于 0
  * @retval 首个可用来源的 USB 在位样本
  * @note 仅启动任务调用，I2C 传输最多等待 10 ms，非 ISR。
@@ -384,8 +384,9 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
     if (!gpio.has_value() && charger::isReady() && !fw::isOk(charger::refreshInputStatus(i2c))) {
         i2c = {};
     }
-    const auto stat = !gpio.has_value() && !i2c.ok ? readInputPin(key.chgStatGpio, key.chgActiveLow)
-                                                   : std::nullopt;
+    const auto stat = !gpio.has_value() && !i2c.ok && key.chgStatReliable
+                          ? readInputPin(key.chgStatGpio, key.chgActiveLow)
+                          : std::nullopt;
     return decideUsbPresent(gpio, i2c, stat);
 }
 
@@ -534,7 +535,9 @@ fw::Status startupPower(const PowerHold &hold, const PowerKey &key, const Charge
     }
     PowerKey usbPins = key;
     usbPins.usbDetectGpio = configureBootInput(key.usbDetectGpio);
-    usbPins.chgStatGpio = configureBootInput(key.chgStatGpio);
+    if (key.chgStatReliable) {
+        usbPins.chgStatGpio = configureBootInput(key.chgStatGpio);
+    }
     const UsbDetection firstUsb = readBootUsb(usbPins);
     const bool senseHigh = initialMv >= hold.senseOnMv;
     const UsbDetection usb = waitForBootUsb(

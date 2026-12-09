@@ -333,6 +333,7 @@ void testControllerNavigationAndShutdown() noexcept
     const auto oneKey = [](uint32_t t) noexcept { return std::array<uint32_t, 1U>{t}; };
 
     ViewModel vm = makeHealthyVm();
+    vm.charging = false;
     UiController ctrl{};
     ctrl.reset(board::BootMode::kNormal, 0U);
     CHECK(ctrl.page() == OledPage::kSystemCheck);
@@ -1218,6 +1219,7 @@ void testStandbyRingAndChargeAnim() noexcept
     // 充满后停止动画，恢复 200 ms 静止轮询且 0 像素变化。
     vm.batteryPct = 100U;
     vm.charging = false;
+    vm.chargeFull = true;
     static_cast<void>(ui.step(1000U, {}, vm));
     dec = ui.step(1300U, {}, vm); // 等待 NumberRoll 完成
     CHECK(!dec.animating && dec.nextWaitMs == kWaitForEvent);
@@ -1343,11 +1345,14 @@ void testNoChargerUsbIndicator() noexcept
     CHECK(!isEffectiveCharging(vm));
     renderPage(OledPage::kDialplate, vm, fbBat);
     vm.usbPresent = true;
+    vm.charging = true;
     CHECK(isEffectiveCharging(vm));
     renderPage(OledPage::kDialplate, vm, fbUsb);
     // 状态栏充电/USB 图标位（page 0, x=95..99）在 USB 插入后必须变化。
     CHECK(!regionEqual(fbBat, fbUsb, 0U, 95U, 100U));
     vm.batteryPct = 100U;
+    CHECK(isEffectiveCharging(vm));
+    vm.chargeFull = true;
     CHECK(!isEffectiveCharging(vm));
     renderPage(OledPage::kDialplate, vm, fbUsbFull);
     CHECK(!regionEqual(fbBat, fbUsbFull, 0U, 95U, 100U));
@@ -1355,6 +1360,7 @@ void testNoChargerUsbIndicator() noexcept
 
     // 电源子页：无充电芯片但 USB 在位时主卡显示 USB 插头且 CHG 文案区别于无 USB。
     vm.batteryPct = 78U;
+    vm.chargeFull = false;
     ScreenBuff pwrBat{};
     ScreenBuff pwrUsb{};
     vm.usbPresent = false;

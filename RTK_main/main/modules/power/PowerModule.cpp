@@ -43,7 +43,7 @@ constexpr uint32_t kNetQuiesceMaxWaitMs = 2000U; // ms，4G 优雅关机总上�
 constexpr uint32_t kWifiQuiesceWaitMs = 5500U;   // ms，覆盖 HTTP socket 默认 5 s 超时
 constexpr uint32_t kRestartWaitMs = 150U;        // ms，异步日志和 UART 排空上限
 constexpr uint32_t kOledFinalFlushMaxMs = 30U;   // ms，USB 关机终帧 I2C 刷出等待上限（OL2）
-constexpr uint32_t kChargerPollPeriodMs = 200U;  // ms，运行期 SGM41513 I2C 采样周期
+constexpr uint32_t kChargerPollPeriodMs = 2000U; // ms，运行期 SGM41513 I2C 采样周期
 constexpr uint32_t kBatteryPeriodMs = 1000U;     // ms，组间最短等待时间
 constexpr uint32_t kBootBatterySpacingMs = 5U;   // ms，旧 P2 首组组内采样间隔
 constexpr uint32_t kBatteryFreshMs = 2000U;      // ms，超期旧读数不用于低电关机
@@ -162,7 +162,9 @@ constinit size_t s_extra_participant_count = 0U;
 {
     return (lhs.active == rhs.active) && (lhs.keyPressed == rhs.keyPressed) &&
            (lhs.u3On == rhs.u3On) && (lhs.usbPresent == rhs.usbPresent) &&
-           (lhs.charging == rhs.charging) && (lhs.usbSource == rhs.usbSource) &&
+           (lhs.charging == rhs.charging) && (lhs.chargeFull == rhs.chargeFull) &&
+           (lhs.usbSource == rhs.usbSource) && (lhs.chargeDetectKind == rhs.chargeDetectKind) &&
+           (lhs.batteryRawPct == rhs.batteryRawPct) && (lhs.chargeJumpMv == rhs.chargeJumpMv) &&
            (lhs.batteryAdcReady == rhs.batteryAdcReady) &&
            (lhs.chargerPresent == rhs.chargerPresent) && (lhs.chargerOk == rhs.chargerOk) &&
            (lhs.chargerReg08 == rhs.chargerReg08) && (lhs.batteryMv == rhs.batteryMv) &&
@@ -293,7 +295,8 @@ bool PowerModule::configureInputPins() noexcept
         return false;
     }
     usbGpioAvailable_ = configure(profile.powerKey.usbDetectGpio, false);
-    statGpioAvailable_ = configure(profile.powerKey.chgStatGpio, false);
+    statGpioAvailable_ =
+        profile.powerKey.chgStatReliable && configure(profile.powerKey.chgStatGpio, false);
     return true;
 }
 
@@ -312,6 +315,10 @@ fw::Result PowerModule::init() noexcept
     power::setSimulatedBatteryPct(board::kBatteryPctUnknown);
     simSession_ = power::simulatedBatterySession().session;
     simActive_ = false;
+    batteryEstimator_ = {};
+    batteryEstimate_ = {};
+    batteryRawPct_ = board::kBatteryPctUnknown;
+    chargeDetectKind_ = board::ChargeDetectKind::kUsbAdcOnly;
     shortPresses_ = 0U;
     longPresses_ = 0U;
     shutdownSm_ = board::ShutdownSm{};
@@ -329,20 +336,27 @@ fw::Result PowerModule::init() noexcept
     ctx().data.uiEvents.updateKeyHold(false, 0U, keySm_.longPressMs(), false);
     chargerSampled_ = false;
     chargerRetry_ = false;
+    chargerReadOk_ = false;
     lastChargerStatus_ = board::ChargerInputStatus{};
+    if (board::charger::isReady()) {
+        chargeDetectKind_ = board::ChargeDetectKind::kI2cCharger;
+    } else if (statGpioAvailable_) {
+        chargeDetectKind_ = board::ChargeDetectKind::kStatPin;
+    }
     active_ = true;
     initBattery(profile.batteryAdcGpio);
-    const PinLevels pins = samplePins(rtos::nowMs(), true);
+    const uint32_t nowMs = rtos::nowMs();
+    const PinLevels pins = samplePins(nowMs, true);
+    updateBatteryEstimate(nowMs, pins, true);
     publishSnapshot(pins, true);
-    // 在线与否由启动探测决定；GPIO27 可用时无需额外读 REG08。
     const char *const charger = board::charger::isReady() ? "ok" : "absent";
-    if (batteryPct_ == board::kBatteryPctUnknown) {
+    if (batteryEstimate_.pct == board::kBatteryPctUnknown) {
         FW_LOGI(fw::TraceCat::kSys, "charger=%s usb=%u src=%s bat=n/a n/a", charger,
                 pins.usbPresent ? 1U : 0U, board::usbSourceName(pins.usbSource));
     } else {
         FW_LOGI(fw::TraceCat::kSys, "charger=%s usb=%u src=%s bat=%" PRIu32 "mV %u%%", charger,
                 pins.usbPresent ? 1U : 0U, board::usbSourceName(pins.usbSource), batteryMv_,
-                static_cast<unsigned>(batteryPct_));
+                static_cast<unsigned>(batteryEstimate_.pct));
     }
     return fw::Result::kOk;
 }
@@ -358,32 +372,39 @@ PowerModule::PinLevels PowerModule::samplePins(uint32_t nowMs, bool forceCharger
                           ? std::optional{readPinActive(profile.powerKey.chgStatGpio,
                                                         profile.powerKey.chgActiveLow)}
                           : std::nullopt;
-    if (!gpioUsb.has_value() && board::charger::isReady() &&
+    std::optional<uint8_t> chrgStat{};
+    if (chargeDetectKind_ == board::ChargeDetectKind::kI2cCharger &&
         (forceChargerRead || (shutdownSm_.stage() != board::ShutdownStage::kQuiesce &&
                               (chargerRetry_ || !chargerSampled_ ||
                                nowMs - lastChargerPollMs_ >= kChargerPollPeriodMs)))) {
-        const auto status = board::charger::refreshInputStatus(lastChargerStatus_);
+        board::ChargerInputStatus sample{};
+        const auto status = board::charger::refreshInputStatus(sample);
         chargerRetry_ = status == fw::Status::kBusy;
         if (!chargerRetry_) {
             lastChargerPollMs_ = nowMs;
             chargerSampled_ = true;
+            chargerReadOk_ = fw::isOk(status);
+            if (chargerReadOk_) {
+                lastChargerStatus_ = sample;
+                chrgStat = sample.chrgStat;
+            } else {
+                lastChargerStatus_ = {};
+            }
         }
     }
     const board::UsbDetection usb = board::decideUsbPresent(gpioUsb, lastChargerStatus_, stat);
     const bool fresh =
-        chargerSampled_ && !chargerRetry_ && nowMs - lastChargerPollMs_ < kChargerPollPeriodMs;
+        chargerReadOk_ && !chargerRetry_ && nowMs - lastChargerPollMs_ < kChargerPollPeriodMs;
     return PinLevels{
         .keyPressed = readPinActive(profile.powerKey.keyDetectGpio, profile.powerKey.keyActiveLow),
         .u3On = readPinActive(profile.powerHold.senseGpio, false),
         .usbPresent = usb.present,
         // STAT 高也可能是充满；REG08 缓存遇到争用时不能用于断电决策。
-        .usbKnown = gpioUsb.has_value() || (fresh && lastChargerStatus_.ok) ||
-                    (usb.source == board::UsbSource::kStat && usb.present),
-        // 无充电 IC 的板（F9P 板）STAT GPIO2 悬空可读成有效电平；无 USB 输入时不可能充电。
-        .charging = stat.value_or(false) && usb.present,
+        .usbKnown =
+            gpioUsb.has_value() || fresh || (usb.source == board::UsbSource::kStat && usb.present),
+        .statActive = stat.value_or(false),
         .usbSource = usb.source,
-        .chargerOk = lastChargerStatus_.ok,
-        .chargerReg08 = lastChargerStatus_.rawReg08,
+        .chrgStat = chrgStat,
     };
 }
 
@@ -392,7 +413,7 @@ void PowerModule::initBattery(int gpio) noexcept
     batterySampleCount_ = 0U;
     lastBatterySampleMs_ = 0U;
     batteryMv_ = 0U;
-    batteryPct_ = board::kBatteryPctUnknown;
+    batteryRawPct_ = board::kBatteryPctUnknown;
     lowBattery_ = {};
     const auto status = board::initBatteryAdc(gpio);
     batteryAdcReady_ = fw::isOk(status);
@@ -421,7 +442,7 @@ fw::Status PowerModule::takeBatterySample(uint32_t nowMs) noexcept
     if (!fw::isOk(status)) {
         batterySampleCount_ = 0U;
         batteryMv_ = 0U;
-        batteryPct_ = board::kBatteryPctUnknown;
+        batteryRawPct_ = board::kBatteryPctUnknown;
         return status;
     }
     lastBatterySampleMs_ = nowMs;
@@ -431,7 +452,7 @@ fw::Status PowerModule::takeBatterySample(uint32_t nowMs) noexcept
         batteryMv_ =
             (batterySamples_[kBatterySamples / 2U - 1U] + batterySamples_[kBatterySamples / 2U]) /
             2U;
-        batteryPct_ = board::batteryPercent(batteryMv_);
+        batteryRawPct_ = board::batteryPercent(batteryMv_);
         batterySampleCount_ = 0U;
     }
     return fw::Status::kOk;
@@ -445,7 +466,7 @@ bool PowerModule::pollBatteryAdc(uint32_t nowMs, bool &fresh) noexcept
     // 在本轮采样前检查间隔，避免将轮询中断跨过的时间计入连续低电。
     fresh = nowMs - lastBatterySampleMs_ < kBatteryFreshMs;
     if (nowMs - lastBatteryBatchMs_ >= kBatteryPeriodMs) {
-        const bool wasValid = batteryPct_ != board::kBatteryPctUnknown;
+        const bool wasValid = batteryRawPct_ != board::kBatteryPctUnknown;
         const auto status = takeBatterySample(nowMs);
         if (batterySampleCount_ == 0U) {
             lastBatteryBatchMs_ = nowMs;
@@ -455,6 +476,25 @@ bool PowerModule::pollBatteryAdc(uint32_t nowMs, bool &fresh) noexcept
         }
     }
     return true;
+}
+
+void PowerModule::updateBatteryEstimate(uint32_t nowMs, const PinLevels &pins, bool fresh,
+                                        uint8_t simPct) noexcept
+{
+    batteryEstimate_ =
+        batteryEstimator_.update(chargeDetectKind_, nowMs,
+                                 {.mv = batteryMv_,
+                                  .rawPct = fresh ? batteryRawPct_ : board::kBatteryPctUnknown,
+                                  .usbPresent = pins.usbPresent,
+                                  .statActive = pins.statActive,
+                                  .chrgStat = pins.chrgStat});
+    if (simPct != board::kBatteryPctUnknown) {
+        batteryEstimate_.pct = simPct;
+        batteryEstimate_.chargeFull = pins.usbPresent && simPct == board::kBatteryBarFullPct;
+        batteryEstimate_.charging = pins.usbPresent && !batteryEstimate_.chargeFull &&
+                                    (batteryEstimate_.charging ||
+                                     chargeDetectKind_ == board::ChargeDetectKind::kUsbAdcOnly);
+    }
 }
 
 void PowerModule::pollBattery(uint32_t nowMs, const PinLevels &pins) noexcept
@@ -467,7 +507,10 @@ void PowerModule::pollBattery(uint32_t nowMs, const PinLevels &pins) noexcept
         if (simActive_) {
             // 模拟读数不得带入真实 ADC 路径：丢弃并让真实采样重新开始。
             simActive_ = false;
-            batteryPct_ = board::kBatteryPctUnknown;
+            if (!pins.usbPresent) {
+                batteryEstimator_ = {};
+            }
+            batteryRawPct_ = board::kBatteryPctUnknown;
             batteryMv_ = 0U;
             batterySampleCount_ = 0U;
             lastBatteryBatchMs_ = nowMs - kBatteryPeriodMs;
@@ -477,13 +520,15 @@ void PowerModule::pollBattery(uint32_t nowMs, const PinLevels &pins) noexcept
     bool fresh = false;
     if (sim.pct != board::kBatteryPctUnknown) {
         simActive_ = true;
-        batteryPct_ = sim.pct;
+        batteryRawPct_ = board::kBatteryPctUnknown;
         batteryMv_ = 0U;
         lastBatterySampleMs_ = nowMs;
         fresh = true;
     } else if (!pollBatteryAdc(nowMs, fresh)) {
+        updateBatteryEstimate(nowMs, pins, false);
         return;
     }
+    updateBatteryEstimate(nowMs, pins, fresh, sim.pct);
     const bool onBattery = pins.usbKnown && !pins.usbPresent;
     if (ctx().bootMode != board::BootMode::kNormal ||
         !power::s_power_requests.canScheduleRestart()) {
@@ -496,10 +541,11 @@ void PowerModule::pollBattery(uint32_t nowMs, const PinLevels &pins) noexcept
 #else
         board::kLowBatteryHoldMs;
 #endif
-    if (lowBattery_.isDue(nowMs, onBattery && fresh, batteryPct_, kHoldMs) &&
+    const uint8_t lowBatteryPct = simActive_ ? sim.pct : batteryRawPct_;
+    if (lowBattery_.isDue(nowMs, onBattery && fresh, lowBatteryPct, kHoldMs) &&
         power::requestShutdown(board::ShutdownReason::kLowBattery)) {
         FW_LOGW(fw::TraceCat::kSys, "<battery> low battery shutdown at %" PRIu32 " mV (%u%%)",
-                batteryMv_, static_cast<unsigned>(batteryPct_));
+                batteryMv_, static_cast<unsigned>(lowBatteryPct));
         lowBattery_ = {};
     }
 }
@@ -1289,7 +1335,7 @@ void PowerModule::stepShutdown(uint32_t nowMs, PinLevels &pins) noexcept
     if (quiesceDone) {
         recordStageTimeouts(board::ShutdownStage::kQuiesce);
         logStageTimeout(board::ShutdownStage::kQuiesce);
-        pins = samplePins(nowMs, true);
+        pins = samplePins(nowMs, !usbGpioAvailable_);
         // 刷新 REG08 与 UART 排空均在 GPIO4 首沿开始计时之前。
         nowMs = rtos::nowMs();
         shutdownNowMs_ = nowMs;
@@ -1483,13 +1529,17 @@ void PowerModule::publishSnapshot(const PinLevels &pins, bool force) noexcept
         .keyPressed = pins.keyPressed,
         .u3On = pins.u3On,
         .usbPresent = pins.usbPresent,
-        .charging = pins.charging,
+        .charging = pins.usbPresent && batteryEstimate_.charging,
+        .chargeFull = pins.usbPresent && batteryEstimate_.chargeFull,
         .usbSource = pins.usbSource,
         .batteryAdcReady = batteryAdcReady_,
         .chargerPresent = board::charger::isReady(),
-        .chargerOk = pins.chargerOk,
-        .chargerReg08 = pins.chargerReg08,
-        .batteryPct = batteryPct_,
+        .chargerOk = chargerReadOk_,
+        .chargerReg08 = lastChargerStatus_.rawReg08,
+        .batteryPct = batteryEstimate_.pct,
+        .batteryRawPct = batteryRawPct_,
+        .chargeDetectKind = chargeDetectKind_,
+        .chargeJumpMv = batteryEstimate_.jumpMv,
         .batteryMv = batteryMv_,
         .bootMode = ctx().bootMode,
         .powerOn = ctx().powerOnReason,
@@ -1515,13 +1565,17 @@ void PowerModule::publishSnapshot(const PinLevels &pins, bool force) noexcept
                    (next.shutdownDegradedMask != lastSnapshot_.shutdownDegradedMask) ||
                    (next.shutdownDoneCount != lastSnapshot_.shutdownDoneCount) ||
                    (next.shutdownTotalCount != lastSnapshot_.shutdownTotalCount));
-    const bool powerSupplyChanged = !force && ((next.usbPresent != lastSnapshot_.usbPresent) ||
-                                               (next.charging != lastSnapshot_.charging));
+    const bool powerDisplayChanged =
+        !force && ((next.usbPresent != lastSnapshot_.usbPresent) ||
+                   (next.charging != lastSnapshot_.charging) ||
+                   (next.chargeFull != lastSnapshot_.chargeFull) ||
+                   (next.batteryPct != lastSnapshot_.batteryPct) ||
+                   (next.batterySimSession != lastSnapshot_.batterySimSession));
     if (force || !snapshotEqual(next, lastSnapshot_)) {
         lastSnapshot_ = next;
         ctx().data.powerStatus.write(next);
         // 必须在 powerStatus 写入完成后再唤醒 UI，避免多核/抢占下 OLED 读到旧关机/供电状态（ROL1-03）。
-        if (shutdownProgressChanged || powerSupplyChanged) {
+        if (shutdownProgressChanged || powerDisplayChanged) {
             ctx().data.uiEvents.notifyWake();
         }
     }
@@ -1653,7 +1707,7 @@ bool PowerModule::poll(uint32_t nowMs) noexcept
     const bool cutSenseFell = shutdownSm_.stage() == board::ShutdownStage::kCutPower &&
                               lastSnapshot_.u3On &&
                               !readPinActive(board::current().powerHold.senseGpio, false);
-    PinLevels pins = samplePins(nowMs, cutSenseFell);
+    PinLevels pins = samplePins(nowMs, cutSenseFell && !usbGpioAvailable_);
     const auto event = keySm_.poll(nowMs, pins.keyPressed);
     handleKeyPoll(nowMs, event, pins.keyPressed);
 
