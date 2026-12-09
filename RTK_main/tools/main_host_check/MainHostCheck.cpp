@@ -2061,7 +2061,8 @@ void powerBatteryMedian()
     pollPower(1U);
     const auto filtered = powerStatus.read();
     CHECK(filtered.batteryMv == 3750U && filtered.batteryRawPct == 60U);
-    CHECK(filtered.batteryPct == 5U);
+    // 默认带 USB 冷启动：显示值扣除 180 mV 默认插电偏置，且不随中值跳到 60% 而跃升。
+    CHECK(filtered.batteryPct == board::batteryPercent(3390U - 180U));
 }
 
 /** @brief 验证慢轮询的有效样本可维持低电计时，采样中断超期后重新起算。 */

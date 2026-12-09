@@ -526,6 +526,23 @@ void testI2cBatteryEstimate() noexcept
     CHECK(!replug.charging && !replug.chargeFull && replug.pct == 99U);
 }
 
+/** @brief 验证 REG08 档扣除插电跃升：充电时不虚涨，拔电保持结束后不跳格（HIL 2026-12-09 P2）。 */
+void testI2cChargeNoFakeRise() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kI2cCharger;
+    BatteryEstimator est{};
+    CHECK(est.update(kKind, 0U, estimateIn(4050U, false)).pct == 90U);
+    // 实测插电后带载 ADC 跳到 4,252 mV，原始换算为 100%；7 分钟内显示应保持插电前电量。
+    for (uint32_t t = 2000U; t <= 422000U; t += 10000U) {
+        const auto out = est.update(kKind, t, estimateIn(4252U, true, false, 2U));
+        CHECK(out.charging && out.pct == 90U);
+    }
+    CHECK(est.update(kKind, 430000U, estimateIn(4042U, false)).pct == 90U);
+    CHECK(est.update(kKind, 489999U, estimateIn(4042U, false)).pct == 90U);
+    CHECK(est.update(kKind, 490000U, estimateIn(4042U, false)).pct == batteryPercent(4042U));
+    CHECK(batteryPercent(4042U) == 89U);
+}
+
 /** @brief 验证 STAT 连续去抖、门槛电压、反跳复位与时钟回绕。 */
 void testStatBatteryEstimate() noexcept
 {
@@ -932,6 +949,7 @@ int main()
     testUsbPresentAndChargerCache();
     testBatteryPercent();
     testI2cBatteryEstimate();
+    testI2cChargeNoFakeRise();
     testStatBatteryEstimate();
     testUsbAdcJump();
     testUsbAdcCv();

@@ -215,7 +215,7 @@ void BatteryEstimator::updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
  * @param nowMs: 单调毫秒时钟
  * @param mv: 本轮有效 ADC 电压（mV）
  * @retval 补偿电压（mV）
- * @note 由 USB+ADC 档串行调用，不阻塞。
+ * @note 由估算器在 USB 在位时串行调用，所有充电来源共用，不阻塞。
  */
 uint32_t BatteryEstimator::compensatedMv(uint32_t nowMs, uint32_t mv) noexcept
 {
@@ -255,8 +255,9 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
         estimate_.charging = false;
         estimate_.chargeFull = false;
         estimate_.jumpMv = 0U;
-        captureJump_ = kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent &&
-                       prePct_ != kBatteryPctUnknown && preMv_ != 0U;
+        // 所有充电来源都扣除插电跃升：带载 ADC 在充电时读到的是充电器端电压，直接换算会让显示每分钟
+        // 虚涨 1%，拔电后再跳回（HIL 2026-12-09，P2 SGM41513：4,050→4,252 mV，89%→95% 后回落 89%）。
+        captureJump_ = in.usbPresent && prePct_ != kBatteryPctUnknown && preMv_ != 0U;
     }
 
     if (in.usbPresent) {
@@ -287,10 +288,8 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
     }
 
     if (in.usbPresent) {
-        const uint8_t target = std::min(kind == ChargeDetectKind::kUsbAdcOnly
-                                            ? batteryPercent(compensatedMv(nowMs, in.mv))
-                                            : in.rawPct,
-                                        kMaxChargingPct);
+        const uint8_t target =
+            std::min(batteryPercent(compensatedMv(nowMs, in.mv)), kMaxChargingPct);
         if (estimate_.pct == kBatteryPctUnknown) {
             estimate_.pct = target;
             stepMs_ = nowMs;
