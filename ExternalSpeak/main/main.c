@@ -1,22 +1,16 @@
 /*
- * ExternalSpeak - I2S 功放（MAX98357A 类，带 SD 使能脚）声压 / 续航测试固件
- * 引脚: LRC(WS)=GPIO25, BCLK=GPIO26, DIN=GPIO22, SD=GPIO21
- * 串口 115200，回车结束，支持回显与退格；输入 help 查看命令：
- *   f <hz>                 连续单音 (50..16000 Hz)
- *   v <0-100>              数字音量百分比 (100 = 0 dBFS 满幅)
- *   s | b | a | d | t      扫频 / 蜂鸣 / 警笛 / 双音 / 恢复连续单音
- *   w                      切换波形 正弦/方波
- *   p <duty> [period_s] [b|a|d|t]
- *                          周期报警：每 period_s 秒(默认 10)内响 duty% 时间，
- *                          其余时间 SD 关断功放；用于测 20%/50% 等占空比下的续航
- *   p                      查看周期报警运行状态
- *   last                   上一次运行记录（掉电前最后一次写入 NVS 的数据）
- *   st                     当前状态
- *   on | off | x           SD 使能 / 关断（off/x 同时停止任何播放与周期报警）
- * 开机静音: SD 保持低电平，收到播放命令才打开功放
+ * ExternalSpeak E0 板级验证固件（P2_BUZZER V1.0，ESP32-WROOM-32E）
  *
- * 续航测试流程：满电 -> p 20 10 -> 电池耗尽 -> 充电/外接供电后上电，
- * 开机日志或 last 命令给出运行时长（NVS 每 60 s 保存一次，误差 < 60 s）。
+ * 引脚（ADR-0027 硬件事实）：
+ *   I2S  BCLK=26 LRCLK=27 DIN=22 → MAX98357A；SD_MODE=21（低 = 关断）
+ *   HFP6291_EN=23 升压使能（R253 下拉）；INN_DAC=25 本版不用，保持高阻
+ *   I2C  SDA=32 SCL=33（外部 4.7k 上拉）→ SGM41513 0x1A
+ *   ADC  ON_OFF_ADC=36（U3 OUT，50k/100k 分压）、BAT_V_ADC=39（R217/R218 100k/100k）
+ *   USB_Detec=34（nPG，低 = 输入电源正常）、PWR_CHG=35（STAT，低 = 充电中），R236/R237 10k 上拉
+ *   TELL_MCU_KEY=16 → Q16 拉低 U3 KEY，只能“模拟按键”，读不到 S2
+ *
+ * 串口 115200（CH340E），回车结束，输入 help 查看命令。
+ * 出声时序：升压使能 → 等待稳定 → SD_MODE 拉高；停止时反序。上电默认全部关断。
  * Assisted-by: Claude Code (claude-opus-5-5)
  */
 #include <ctype.h>
@@ -25,103 +19,105 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/uart.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
-#define PIN_I2S_WS   GPIO_NUM_25
-#define PIN_I2S_BCLK GPIO_NUM_26
-#define PIN_I2S_DOUT GPIO_NUM_22
-#define PIN_AMP_SD   GPIO_NUM_21
+#define PIN_I2S_BCLK  GPIO_NUM_26
+#define PIN_I2S_WS    GPIO_NUM_27
+#define PIN_I2S_DOUT  GPIO_NUM_22
+#define PIN_AMP_SD    GPIO_NUM_21
+#define PIN_BOOST_EN  GPIO_NUM_23
+#define PIN_I2C_SDA   GPIO_NUM_32
+#define PIN_I2C_SCL   GPIO_NUM_33
+#define PIN_USB_NPG   GPIO_NUM_34
+#define PIN_CHG_STAT  GPIO_NUM_35
+#define PIN_KEY_EMU   GPIO_NUM_16
+
+#define ADC_CH_ONOFF  ADC_CHANNEL_0 /* GPIO36 */
+#define ADC_CH_BAT    ADC_CHANNEL_3 /* GPIO39 */
+/* 分压还原系数（×1000）：BAT 100k/100k → ×2；ON_OFF 50k 上 / 100k 下 → ×1.5 */
+#define BAT_SCALE_X1000   2000
+#define ONOFF_SCALE_X1000 1500
+/* U3 OUT 判高阈值（分压前的 OUT 电压，mV） */
+#define ONOFF_HIGH_MV 1500
+
+#define CHG_ADDR       0x1AU
+#define CHG_REG_COUNT  0x0CU /* REG00..REG0B */
+#define I2C_TIMEOUT_MS 20
 
 #define SAMPLE_RATE   44100U
 #define FRAME_SAMPLES 256U
 #define CONSOLE_UART  UART_NUM_0
-
-#define PERIOD_DEFAULT_S 10U
-#define PERIOD_MAX_S     3600U
-/* NVS 保存间隔：决定掉电后记录的最大误差；每分钟一次，20 h 约 1200 次写，NVS 自带磨损均衡 */
-#define STATS_INTERVAL_S 60U
-
-#define NVS_NS      "extspk"
-#define NVS_KEY_RUN "run"
-#define RUN_MAGIC   0x52554E31U /* "RUN1"，结构变化时更换以丢弃旧记录 */
+/* 升压使能到开功放的等待：HFP6291 软启动，实测前取保守值 */
+#define BOOST_SETTLE_MS 10U
+#define WATCH_POLL_MS   20U
+#define KEY_MAX_MS      10000L
 
 typedef enum { MODE_TONE, MODE_SWEEP, MODE_BEEP, MODE_SIREN, MODE_DUAL } play_mode_t;
 
-/* 周期报警运行记录，整体以 blob 写入 NVS */
-typedef struct {
-    uint32_t magic;
-    uint32_t period_s;
-    uint32_t elapsed_s; /* 从开始周期报警到最后一次保存的时长 */
-    uint32_t on_s;      /* 其中功放实际发声的累计时长 */
-    uint32_t cycles;    /* 已开始的发声周期数 */
-    uint8_t duty;
-    uint8_t volume;     /* 百分比 */
-    uint8_t mode;       /* play_mode_t */
-    uint8_t square;
-} run_rec_t;
+static const char *TAG = "e0";
 
-static const char *TAG = "ext_spk";
 static i2s_chan_handle_t s_tx;
+static i2c_master_bus_handle_t s_i2c_bus;
+static i2c_master_dev_handle_t s_chg;
+static bool s_chg_ok;
+static adc_oneshot_unit_handle_t s_adc;
+static adc_cali_handle_t s_cali;
 
-/* 由控制任务写、音频任务读；32 位对齐写在 ESP32 上原子，测试固件可接受 */
+/* 控制任务写、音频任务读；32 位对齐写在 ESP32 上原子，测试固件可接受 */
 static volatile float s_freq_hz = 1000.0f;
 static volatile float s_volume = 0.3f; /* 首次出声默认 30%，避免过响 */
 static volatile play_mode_t s_mode = MODE_TONE;
-static volatile bool s_square = false;
-static volatile bool s_playing = false; /* false 时音频任务不产生波形 */
+static volatile bool s_square;
+static volatile bool s_playing;
+static volatile uint32_t s_mon_ms; /* 0 = 不周期打印 */
 
-/* 周期报警配置：多字段需一致读取，用临界区保护 */
-static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
-static bool s_pa_active = false;
-static uint32_t s_pa_period_s = PERIOD_DEFAULT_S;
-static uint8_t s_pa_duty = 0U;
-static int64_t s_pa_start_us = 0;
-static uint32_t s_pa_gen = 0U; /* 每次重新开始加 1，音频任务据此重置计数 */
+static bool s_amp_on;
+static bool s_boost_on;
 
-/* 运行统计：音频任务写，统计/控制任务读 */
-static volatile uint32_t s_stat_cycles = 0U;
-static volatile uint64_t s_stat_on_samples = 0U; /* 64 位读写非原子，读时进临界区 */
+/* ---------- 功放电源 ---------- */
 
-static run_rec_t s_prev_run;   /* 开机时从 NVS 读到的上一次记录 */
-static bool s_prev_valid = false;
-static bool s_amp_on = false;
-
-static const char *mode_name(play_mode_t m)
+static void boost_set(bool on)
 {
-    switch (m) {
-    case MODE_SWEEP:
-        return "sweep";
-    case MODE_BEEP:
-        return "beep";
-    case MODE_SIREN:
-        return "siren";
-    case MODE_DUAL:
-        return "dual";
-    default:
-        return "tone";
-    }
+    gpio_set_level(PIN_BOOST_EN, on ? 1 : 0);
+    s_boost_on = on;
 }
 
-static void fmt_hms(uint32_t s, char *out, size_t n)
-{
-    snprintf(out, n, "%02" PRIu32 ":%02" PRIu32 ":%02" PRIu32, s / 3600U, (s / 60U) % 60U, s % 60U);
-}
-
-static void amp_set(bool on, bool verbose)
+static void amp_sd_set(bool on)
 {
     gpio_set_level(PIN_AMP_SD, on ? 1 : 0);
     s_amp_on = on;
-    if (verbose) {
-        ESP_LOGI(TAG, "amp %s", on ? "ON" : "OFF(shutdown)");
+}
+
+/* 出声上电：先升压再开功放，减少开启瞬间欠压与爆音 */
+static void audio_power_on(void)
+{
+    if (!s_boost_on) {
+        boost_set(true);
+        vTaskDelay(pdMS_TO_TICKS(BOOST_SETTLE_MS));
     }
+    amp_sd_set(true);
+}
+
+/* 静音：升压关断后电池仍经电感/二极管到 VCC_5V，必须同时拉低 SD_MODE 才真正关功放 */
+static void audio_power_off(void)
+{
+    s_playing = false;
+    amp_sd_set(false);
+    boost_set(false);
 }
 
 static void i2s_init(void)
@@ -146,200 +142,26 @@ static void i2s_init(void)
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
 }
 
-/* ---------- 周期报警状态 ---------- */
-
-static void pa_snapshot(bool *active, uint32_t *period_s, uint8_t *duty, int64_t *start_us, uint32_t *gen)
-{
-    portENTER_CRITICAL(&s_cfg_mux);
-    *active = s_pa_active;
-    *period_s = s_pa_period_s;
-    *duty = s_pa_duty;
-    *start_us = s_pa_start_us;
-    *gen = s_pa_gen;
-    portEXIT_CRITICAL(&s_cfg_mux);
-}
-
-static uint32_t stat_on_seconds(void)
-{
-    portENTER_CRITICAL(&s_cfg_mux);
-    uint64_t on = s_stat_on_samples;
-    portEXIT_CRITICAL(&s_cfg_mux);
-    return (uint32_t)(on / SAMPLE_RATE);
-}
-
-static void run_rec_fill(run_rec_t *r)
-{
-    bool active;
-    uint32_t period_s;
-    uint8_t duty;
-    int64_t start_us;
-    uint32_t gen;
-    pa_snapshot(&active, &period_s, &duty, &start_us, &gen);
-    memset(r, 0, sizeof(*r));
-    r->magic = RUN_MAGIC;
-    r->period_s = period_s;
-    r->duty = duty;
-    r->elapsed_s = (uint32_t)((esp_timer_get_time() - start_us) / 1000000LL);
-    r->on_s = stat_on_seconds();
-    r->cycles = s_stat_cycles;
-    r->volume = (uint8_t)lroundf(s_volume * 100.0f);
-    r->mode = (uint8_t)s_mode;
-    r->square = s_square ? 1U : 0U;
-}
-
-static void run_rec_print(const char *title, const run_rec_t *r)
-{
-    char el[16];
-    char on[16];
-    fmt_hms(r->elapsed_s, el, sizeof(el));
-    fmt_hms(r->on_s, on, sizeof(on));
-    ESP_LOGI(TAG, "%s: duty %u%% period %" PRIu32 " s %s/%s vol %u%% | run %s (%" PRIu32 " s) on %s cycles %" PRIu32,
-             title, r->duty, r->period_s, mode_name((play_mode_t)r->mode), r->square ? "square" : "sine", r->volume,
-             el, r->elapsed_s, on, r->cycles);
-}
-
-static void run_rec_save(const run_rec_t *r)
-{
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "nvs_open: %s", esp_err_to_name(err));
-        return;
-    }
-    err = nvs_set_blob(h, NVS_KEY_RUN, r, sizeof(*r));
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
-    }
-    nvs_close(h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "nvs save: %s", esp_err_to_name(err));
-    }
-}
-
-static void run_rec_load(void)
-{
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
-        return; /* 首次上电命名空间不存在 */
-    }
-    size_t len = sizeof(s_prev_run);
-    esp_err_t err = nvs_get_blob(h, NVS_KEY_RUN, &s_prev_run, &len);
-    nvs_close(h);
-    s_prev_valid = (err == ESP_OK) && (len == sizeof(s_prev_run)) && (s_prev_run.magic == RUN_MAGIC);
-}
-
-static void pa_start(uint8_t duty, uint32_t period_s, play_mode_t mode)
-{
-    s_mode = mode;
-    s_stat_cycles = 0U;
-    portENTER_CRITICAL(&s_cfg_mux);
-    s_stat_on_samples = 0U;
-    s_pa_duty = duty;
-    s_pa_period_s = period_s;
-    s_pa_start_us = esp_timer_get_time();
-    s_pa_gen++;
-    s_pa_active = true;
-    portEXIT_CRITICAL(&s_cfg_mux);
-    s_playing = true;
-
-    const uint32_t on_ms = period_s * 10U * duty; /* period_s*1000*duty/100 */
-    ESP_LOGI(TAG, "periodic start: duty %u%% period %" PRIu32 " s (on %" PRIu32 ".%03" PRIu32 " s / off %" PRIu32
-             ".%03" PRIu32 " s) %s vol %.0f%%",
-             duty, period_s, on_ms / 1000U, on_ms % 1000U, (period_s * 1000U - on_ms) / 1000U,
-             (period_s * 1000U - on_ms) % 1000U, mode_name(mode), s_volume * 100.0f);
-
-    run_rec_t r;
-    run_rec_fill(&r);
-    run_rec_save(&r); /* 立即覆盖旧记录，避免本次运行不足 60 s 就掉电时误读上一次数据 */
-}
-
-/* 停止周期报警并保存最终记录；返回是否原本在运行 */
-static bool pa_stop(void)
-{
-    bool was;
-    portENTER_CRITICAL(&s_cfg_mux);
-    was = s_pa_active;
-    portEXIT_CRITICAL(&s_cfg_mux);
-    if (!was) {
-        return false;
-    }
-    run_rec_t r;
-    run_rec_fill(&r);
-    portENTER_CRITICAL(&s_cfg_mux);
-    s_pa_active = false;
-    portEXIT_CRITICAL(&s_cfg_mux);
-    run_rec_save(&r);
-    run_rec_print("periodic stop", &r);
-    return true;
-}
-
-/* 切到普通播放模式（非周期） */
-static void play_mode(play_mode_t mode)
-{
-    (void)pa_stop();
-    s_mode = mode;
-    s_playing = true;
-    amp_set(true, true);
-}
-
 /* ---------- 音频 ---------- */
 
 static void audio_task(void *arg)
 {
     (void)arg;
     static int16_t buf[FRAME_SAMPLES * 2U];
-    float phase = 0.0f;
     const float two_pi = 6.28318530718f;
     const float sweep_pts[] = {200, 300, 500, 800, 1000, 1500, 2000, 2700, 3000, 4000, 5000, 6000, 8000};
     const size_t n_pts = sizeof(sweep_pts) / sizeof(sweep_pts[0]);
-    uint32_t samples = 0U; /* 当前模式（或当前发声段）内的样本计数，用于节奏 */
+    float phase = 0.0f;
+    uint32_t samples = 0U;
     size_t sweep_idx = 0U;
     play_mode_t last_mode = MODE_TONE;
-    uint32_t last_gen = 0U;
-    bool pa_was_on = false;
 
     for (;;) {
-        bool pa_active;
-        uint32_t period_s;
-        uint8_t duty;
-        int64_t start_us;
-        uint32_t gen;
-        pa_snapshot(&pa_active, &period_s, &duty, &start_us, &gen);
-
-        if (pa_active) {
-            if (gen != last_gen) {
-                last_gen = gen;
-                pa_was_on = false;
-            }
-            const int64_t period_us = (int64_t)period_s * 1000000LL;
-            const int64_t on_us = period_us * duty / 100;
-            const int64_t t = (esp_timer_get_time() - start_us) % period_us;
-            const bool on = t < on_us;
-            if (on && !pa_was_on) {
-                samples = 0U; /* 每个发声段从图案起点开始 */
-                sweep_idx = 0U;
-                phase = 0.0f;
-                s_stat_cycles = s_stat_cycles + 1U;
-                amp_set(true, false);
-            } else if (!on && pa_was_on) {
-                amp_set(false, false);
-            }
-            pa_was_on = on;
-            if (!on) {
-                /* 静默段不写 I2S：auto_clear 让 DMA 输出 0，功放已关断，CPU 空闲省电 */
-                vTaskDelay(pdMS_TO_TICKS(10));
-                continue;
-            }
-        } else if (pa_was_on) {
-            pa_was_on = false; /* 周期报警被停止，后续由命令决定功放状态 */
-        }
-
         if (!s_playing) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-
-        play_mode_t mode = s_mode;
+        const play_mode_t mode = s_mode;
         if (mode != last_mode) {
             samples = 0U;
             sweep_idx = 0U;
@@ -365,11 +187,9 @@ static void audio_task(void *arg)
             freq = 1200.0f + 2000.0f * (float)(samples % SAMPLE_RATE) / (float)SAMPLE_RATE;
         } else if (mode == MODE_DUAL) {
             freq = ((samples / (SAMPLE_RATE / 4U)) % 2U == 0U) ? 2700.0f : 1800.0f;
-        } else {
-            /* MODE_TONE */
         }
-        const bool square = s_square;
 
+        const bool square = s_square;
         const float amp = gate ? (s_volume * 32767.0f) : 0.0f;
         const float step = two_pi * freq / (float)SAMPLE_RATE;
         for (size_t i = 0; i < FRAME_SAMPLES; i++) {
@@ -377,47 +197,341 @@ static void audio_task(void *arg)
             if (square) {
                 sv = (sv >= 0.0f) ? 1.0f : -1.0f;
             }
-            int16_t v = (int16_t)(amp * sv);
+            const int16_t v = (int16_t)(amp * sv);
             buf[2U * i] = v;      /* L */
-            buf[2U * i + 1U] = v; /* R：MAX98357A 默认 (L+R)/2，两路相同 */
+            buf[2U * i + 1U] = v; /* R：MAX98357A SD_MODE 中间电平时输出 (L+R)/2，两路相同 */
             phase += step;
             if (phase >= two_pi) {
                 phase -= two_pi;
             }
         }
         samples += FRAME_SAMPLES;
-        if (pa_active) {
-            portENTER_CRITICAL(&s_cfg_mux);
-            s_stat_on_samples += FRAME_SAMPLES;
-            portEXIT_CRITICAL(&s_cfg_mux);
-        }
 
         size_t written = 0;
-        esp_err_t err = i2s_channel_write(s_tx, buf, sizeof(buf), &written, pdMS_TO_TICKS(100));
+        const esp_err_t err = i2s_channel_write(s_tx, buf, sizeof(buf), &written, pdMS_TO_TICKS(100));
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "i2s write err %s", esp_err_to_name(err));
+            ESP_LOGW(TAG, "i2s write: %s", esp_err_to_name(err));
         }
     }
 }
 
-/* 周期报警运行时每 STATS_INTERVAL_S 打印并保存一次；NVS 写放在独立任务，避免阻塞音频 */
-static void stats_task(void *arg)
+static void play_mode(play_mode_t mode)
+{
+    s_mode = mode;
+    audio_power_on();
+    s_playing = true;
+}
+
+/* 阻塞式提示音：拔掉 USB 后看不到串口，靠声音判断事件发生；结束后回到关断态 */
+static void beep(int count, uint32_t on_ms)
+{
+    const float saved_freq = s_freq_hz;
+    const float saved_vol = s_volume;
+    s_freq_hz = 2000.0f;
+    s_volume = 0.3f;
+    for (int i = 0; i < count; i++) {
+        play_mode(MODE_TONE);
+        vTaskDelay(pdMS_TO_TICKS(on_ms));
+        s_playing = false;
+        vTaskDelay(pdMS_TO_TICKS(150));
+    }
+    audio_power_off();
+    s_freq_hz = saved_freq;
+    s_volume = saved_vol;
+}
+
+/* ---------- ADC ---------- */
+
+static void adc_init(void)
+{
+    const adc_oneshot_unit_init_cfg_t unit_cfg = {.unit_id = ADC_UNIT_1};
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_cfg, &s_adc));
+    const adc_oneshot_chan_cfg_t ch_cfg = {.atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12};
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(s_adc, ADC_CH_ONOFF, &ch_cfg));
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(s_adc, ADC_CH_BAT, &ch_cfg));
+
+    const adc_cali_line_fitting_config_t cali_cfg = {
+        .unit_id = ADC_UNIT_1,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_12,
+    };
+    const esp_err_t err = adc_cali_create_scheme_line_fitting(&cali_cfg, &s_cali);
+    if (err != ESP_OK) {
+        /* eFuse 无校准值时退化为粗略换算，读数仅供参考 */
+        s_cali = NULL;
+        ESP_LOGW(TAG, "adc cali unavailable: %s", esp_err_to_name(err));
+    }
+}
+
+/* 多次采样平均后换算引脚电压 mV；失败返回 -1 */
+static int adc_pin_mv(adc_channel_t ch)
+{
+    int sum = 0;
+    const int n = 8;
+    for (int i = 0; i < n; i++) {
+        int raw = 0;
+        if (adc_oneshot_read(s_adc, ch, &raw) != ESP_OK) {
+            return -1;
+        }
+        sum += raw;
+    }
+    const int raw = sum / n;
+    if (s_cali != NULL) {
+        int mv = 0;
+        if (adc_cali_raw_to_voltage(s_cali, raw, &mv) == ESP_OK) {
+            return mv;
+        }
+    }
+    return raw * 3100 / 4095; /* 12 dB 衰减满量程约 3.1 V */
+}
+
+static int scaled_mv(int pin_mv, int scale_x1000)
+{
+    return (pin_mv < 0) ? -1 : (pin_mv * scale_x1000 / 1000);
+}
+
+/* ---------- SGM41513 ---------- */
+
+static esp_err_t chg_read(uint8_t reg, uint8_t *val)
+{
+    return i2c_master_transmit_receive(s_chg, &reg, 1, val, 1, I2C_TIMEOUT_MS);
+}
+
+static esp_err_t chg_write(uint8_t reg, uint8_t val)
+{
+    const uint8_t tx[2] = {reg, val};
+    return i2c_master_transmit(s_chg, tx, sizeof(tx), I2C_TIMEOUT_MS);
+}
+
+static void i2c_init(void)
+{
+    const i2c_master_bus_config_t bus_cfg = {
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = PIN_I2C_SDA,
+        .scl_io_num = PIN_I2C_SCL,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = false, /* 板上 R266/R267 4.7k */
+    };
+    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &s_i2c_bus));
+
+    const esp_err_t probe = i2c_master_probe(s_i2c_bus, CHG_ADDR, I2C_TIMEOUT_MS);
+    if (probe != ESP_OK) {
+        ESP_LOGE(TAG, "SGM41513 @0x%02X probe failed: %s", CHG_ADDR, esp_err_to_name(probe));
+        return;
+    }
+    const i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = CHG_ADDR,
+        .scl_speed_hz = 100000,
+    };
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_chg));
+    s_chg_ok = true;
+}
+
+static void i2c_scan(void)
+{
+    int found = 0;
+    for (uint8_t a = 0x08U; a < 0x78U; a++) {
+        if (i2c_master_probe(s_i2c_bus, a, I2C_TIMEOUT_MS) == ESP_OK) {
+            printf("  found 0x%02X\n", a);
+            found++;
+        }
+    }
+    printf("  %d device(s)\n", found);
+}
+
+/* REG08/REG09 解码按 BQ25601 兼容位定义（SGM41513 规格书同构），实板读数核对 */
+static void chg_decode(uint8_t r08, uint8_t r09, uint8_t r0b)
+{
+    static const char *const vbus[] = {"none", "SDP", "CDP", "DCP", "rsv", "unknown", "nonstd", "OTG"};
+    static const char *const chrg[] = {"not charging", "pre-charge", "fast charging", "done"};
+    printf("  REG08: VBUS=%s CHRG=%s PG=%u THERM=%u VSYS=%u\n", vbus[(r08 >> 5) & 7U], chrg[(r08 >> 3) & 3U],
+           (r08 >> 2) & 1U, (r08 >> 1) & 1U, r08 & 1U);
+    printf("  REG09: WD=%u BOOST=%u CHRG_FAULT=%u BAT=%u NTC=%u\n", (r09 >> 7) & 1U, (r09 >> 6) & 1U,
+           (r09 >> 4) & 3U, (r09 >> 3) & 1U, r09 & 7U);
+    printf("  REG0B: PN=%u DEV_REV=%u\n", (r0b >> 3) & 0xFU, r0b & 3U);
+}
+
+static void chg_dump(void)
+{
+    if (!s_chg_ok) {
+        ESP_LOGW(TAG, "charger not present");
+        return;
+    }
+    uint8_t r[CHG_REG_COUNT];
+    for (uint8_t i = 0; i < CHG_REG_COUNT; i++) {
+        const esp_err_t err = chg_read(i, &r[i]);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "read REG%02X: %s", i, esp_err_to_name(err));
+            return;
+        }
+    }
+    printf("  ");
+    for (uint8_t i = 0; i < CHG_REG_COUNT; i++) {
+        printf("%02X:%02X ", i, r[i]);
+    }
+    printf("\n");
+    /* REG09 故障位读清，上面已读一次；再读一次得到当前状态 */
+    uint8_t r09_now = r[9];
+    (void)chg_read(9, &r09_now);
+    chg_decode(r[8], r09_now, r[0x0B]);
+}
+
+/* ---------- 掉电保留事件日志（NVS 环形缓冲） ----------
+ * 测 U3 按键时 USB 必须拔掉，串口不可用；事件写入 NVS，重新插上后用 log 命令读出。
+ * 每条事件写一次 flash，仅用于 E0 测试。 */
+
+typedef enum { EV_BOOT = 1, EV_U3OUT, EV_NPG, EV_STAT, EV_KEY } ev_type_t;
+
+typedef struct {
+    uint32_t boot;  /* 第几次启动 */
+    uint32_t t_ms;  /* 本次启动后的毫秒数 */
+    uint16_t vbat;  /* mV */
+    uint8_t type;   /* ev_type_t */
+    uint8_t val;    /* 电平 / 复位原因 / 按键长度(100 ms 单位) */
+} ev_t;
+
+#define EV_CAP 64U
+
+static nvs_handle_t s_nvs;
+static bool s_nvs_ok;
+static uint32_t s_boot_no;
+static struct {
+    uint32_t head; /* 下一个写入位置的累计序号 */
+    ev_t ev[EV_CAP];
+} s_evlog;
+
+static void evlog_save(void)
+{
+    if (!s_nvs_ok) {
+        return;
+    }
+    esp_err_t err = nvs_set_blob(s_nvs, "evlog", &s_evlog, sizeof(s_evlog));
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "evlog save: %s", esp_err_to_name(err));
+    }
+}
+
+static void evlog_add(ev_type_t type, uint8_t val)
+{
+    const int vbat = scaled_mv(adc_pin_mv(ADC_CH_BAT), BAT_SCALE_X1000);
+    ev_t *e = &s_evlog.ev[s_evlog.head % EV_CAP];
+    e->boot = s_boot_no;
+    e->t_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    e->vbat = (vbat < 0) ? 0U : (uint16_t)vbat;
+    e->type = (uint8_t)type;
+    e->val = val;
+    s_evlog.head++;
+    evlog_save();
+}
+
+static void evlog_init(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        (void)nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (err == ESP_OK) {
+        err = nvs_open("e0", NVS_READWRITE, &s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nvs unavailable: %s", esp_err_to_name(err));
+        return;
+    }
+    s_nvs_ok = true;
+    size_t len = sizeof(s_evlog);
+    if (nvs_get_blob(s_nvs, "evlog", &s_evlog, &len) != ESP_OK || len != sizeof(s_evlog)) {
+        memset(&s_evlog, 0, sizeof(s_evlog));
+    }
+    uint32_t boot = 0;
+    (void)nvs_get_u32(s_nvs, "boot", &boot);
+    s_boot_no = boot + 1U;
+    if (nvs_set_u32(s_nvs, "boot", s_boot_no) != ESP_OK) {
+        ESP_LOGW(TAG, "boot counter not saved");
+    }
+}
+
+static void evlog_dump(void)
+{
+    static const char *const names[] = {"?", "BOOT", "U3OUT", "nPG", "STAT", "KEY"};
+    const uint32_t n = (s_evlog.head < EV_CAP) ? s_evlog.head : EV_CAP;
+    printf("  %" PRIu32 " event(s), current boot #%" PRIu32 "\n", n, s_boot_no);
+    for (uint32_t i = s_evlog.head - n; i != s_evlog.head; i++) {
+        const ev_t *e = &s_evlog.ev[i % EV_CAP];
+        const char *name = (e->type < sizeof(names) / sizeof(names[0])) ? names[e->type] : "?";
+        printf("  boot#%-3" PRIu32 " %8" PRIu32 " ms  %-5s val=%-3u VBAT=%u mV\n", e->boot, e->t_ms, name, e->val,
+               e->vbat);
+    }
+}
+
+/* ---------- 状态 ---------- */
+
+static void print_power(void)
+{
+    const int bat_pin = adc_pin_mv(ADC_CH_BAT);
+    const int onoff_pin = adc_pin_mv(ADC_CH_ONOFF);
+    const int onoff = scaled_mv(onoff_pin, ONOFF_SCALE_X1000);
+    printf("  VBAT %d mV (pin %d) | U3 OUT %d mV (pin %d) %s | nPG=%d(%s) STAT=%d(%s) | boost %s amp %s\n",
+           scaled_mv(bat_pin, BAT_SCALE_X1000), bat_pin, onoff, onoff_pin, onoff >= ONOFF_HIGH_MV ? "HIGH" : "LOW",
+           gpio_get_level(PIN_USB_NPG), gpio_get_level(PIN_USB_NPG) == 0 ? "power good" : "no input",
+           gpio_get_level(PIN_CHG_STAT), gpio_get_level(PIN_CHG_STAT) == 0 ? "charging" : "idle/done",
+           s_boost_on ? "ON" : "OFF", s_amp_on ? "ON" : "OFF");
+}
+
+/* 20 ms 轮询 U3 OUT / nPG / STAT，边沿带时间戳打印，用于实测 U3 短按、长按与插拔行为；
+ * s_mon_ms 非 0 时另外周期打印一次完整电源状态 */
+static void watch_task(void *arg)
 {
     (void)arg;
-    TickType_t last = xTaskGetTickCount();
+    int last_onoff = -1;
+    int last_npg = -1;
+    int last_stat = -1;
+    int64_t last_mon_us = 0;
     for (;;) {
-        vTaskDelayUntil(&last, pdMS_TO_TICKS(STATS_INTERVAL_S * 1000U));
-        bool active;
-        portENTER_CRITICAL(&s_cfg_mux);
-        active = s_pa_active;
-        portEXIT_CRITICAL(&s_cfg_mux);
-        if (!active) {
-            continue;
+        const int onoff_mv = scaled_mv(adc_pin_mv(ADC_CH_ONOFF), ONOFF_SCALE_X1000);
+        const int onoff = (onoff_mv >= ONOFF_HIGH_MV) ? 1 : 0;
+        const int npg = gpio_get_level(PIN_USB_NPG);
+        const int stat = gpio_get_level(PIN_CHG_STAT);
+        const int64_t now_us = esp_timer_get_time();
+        const uint32_t t_ms = (uint32_t)(now_us / 1000);
+        if (onoff != last_onoff) {
+            if (last_onoff >= 0) {
+                ESP_LOGI(TAG, "[%" PRIu32 " ms] U3 OUT -> %s (%d mV)", t_ms, onoff ? "HIGH" : "LOW", onoff_mv);
+                evlog_add(EV_U3OUT, (uint8_t)onoff);
+                /* 变低：一长声；变高：三短声 */
+                if (onoff) {
+                    beep(3, 100);
+                } else {
+                    beep(1, 600);
+                }
+            }
+            last_onoff = onoff;
         }
-        run_rec_t r;
-        run_rec_fill(&r);
-        run_rec_save(&r);
-        run_rec_print("periodic", &r);
+        if (npg != last_npg) {
+            if (last_npg >= 0) {
+                ESP_LOGI(TAG, "[%" PRIu32 " ms] nPG -> %d (%s)", t_ms, npg, npg == 0 ? "USB in" : "USB out");
+                evlog_add(EV_NPG, (uint8_t)npg);
+            }
+            last_npg = npg;
+        }
+        if (stat != last_stat) {
+            if (last_stat >= 0) {
+                ESP_LOGI(TAG, "[%" PRIu32 " ms] STAT -> %d (%s)", t_ms, stat, stat == 0 ? "charging" : "not charging");
+                evlog_add(EV_STAT, (uint8_t)stat);
+            }
+            last_stat = stat;
+        }
+        const uint32_t mon = s_mon_ms;
+        if (mon != 0U && (now_us - last_mon_us) >= (int64_t)mon * 1000) {
+            last_mon_us = now_us;
+            print_power();
+        }
+        vTaskDelay(pdMS_TO_TICKS(WATCH_POLL_MS));
     }
 }
 
@@ -426,48 +540,35 @@ static void stats_task(void *arg)
 static void print_help(void)
 {
     printf("\n"
-           "commands:\n"
-           "  f <hz>                     continuous tone 50..16000 Hz\n"
-           "  v <0-100>                  volume %% (100 = 0 dBFS)\n"
-           "  s | b | a | d | t          sweep | beep 2.7k | siren | dual 2.7k/1.8k | tone\n"
-           "  w                          toggle sine/square\n"
-           "  p <duty> [period_s] [b|a|d|t]\n"
-           "                             periodic alarm: sound duty%% of each period\n"
-           "                             (default period %u s, sound siren), amp off rest\n"
-           "                             e.g. p 20 | p 50 10 b | p 100 (full-time)\n"
-           "  p                          periodic status\n"
-           "  last                       record of previous run (saved every %u s)\n"
-           "  st                         current status\n"
-           "  on | off | x               amp enable | stop everything & shutdown amp\n"
-           "  help | ?                   this help\n\n",
-           PERIOD_DEFAULT_S, STATS_INTERVAL_S);
+           "audio:\n"
+           "  f <hz>             tone 50..16000 Hz (boost on -> amp on)\n"
+           "  v <0-100>          volume %% (100 = 0 dBFS)\n"
+           "  s|b|a|d|t          sweep | beep 2.7k | siren | dual 2.7k/1.8k | tone\n"
+           "  w                  toggle sine/square\n"
+           "  x                  stop: amp SD low, boost off\n"
+           "  amp on|off         SD_MODE (GPIO21) only\n"
+           "  boost on|off       HFP6291_EN (GPIO23) only\n"
+           "  mute               stop samples, keep amp/boost state (idle current)\n"
+           "power:\n"
+           "  pw                 VBAT / U3 OUT / nPG / STAT\n"
+           "  mon <ms>|off       periodic pw print (edges always logged)\n"
+           "  chg                SGM41513 REG00..0B dump + decode\n"
+           "  chg w <reg> <val>  write register (hex)\n"
+           "  scan               I2C bus scan\n"
+           "  key <ms>           hold GPIO16 high <ms> (emulate S2 press on U3 KEY)\n"
+           "  pwroff             key 4000 (soft power-off; U3 threshold ~3 s)\n"
+           "  autokey <s> <ms>   after <s> seconds (unplug USB meanwhile) beep 2x then key <ms>\n"
+           "  log | log clr      power-loss-safe event log (NVS)\n"
+           "  help | ?\n\n");
 }
 
-static void print_status(void)
-{
-    bool active;
-    uint32_t period_s;
-    uint8_t duty;
-    int64_t start_us;
-    uint32_t gen;
-    pa_snapshot(&active, &period_s, &duty, &start_us, &gen);
-    ESP_LOGI(TAG, "status: amp %s, %s, mode %s, %s, freq %.0f Hz, vol %.0f%%, periodic %s", s_amp_on ? "ON" : "OFF",
-             s_playing ? "playing" : "idle", mode_name(s_mode), s_square ? "square" : "sine", s_freq_hz,
-             s_volume * 100.0f, active ? "running" : "off");
-    if (active) {
-        run_rec_t r;
-        run_rec_fill(&r);
-        run_rec_print("periodic", &r);
-    }
-}
-
-static bool parse_long(const char *s, long lo, long hi, long *out)
+static bool parse_long(const char *s, int base, long lo, long hi, long *out)
 {
     if (s == NULL || *s == '\0') {
         return false;
     }
     char *end = NULL;
-    long v = strtol(s, &end, 10);
+    const long v = strtol(s, &end, base);
     if (*end != '\0' || v < lo || v > hi) {
         return false;
     }
@@ -475,57 +576,30 @@ static bool parse_long(const char *s, long lo, long hi, long *out)
     return true;
 }
 
-static bool parse_sound(const char *s, play_mode_t *out)
+static void key_press(long ms)
 {
-    if (strcmp(s, "b") == 0) {
-        *out = MODE_BEEP;
-    } else if (strcmp(s, "a") == 0) {
-        *out = MODE_SIREN;
-    } else if (strcmp(s, "d") == 0) {
-        *out = MODE_DUAL;
-    } else if (strcmp(s, "t") == 0) {
-        *out = MODE_TONE;
-    } else {
-        return false;
-    }
-    return true;
+    ESP_LOGI(TAG, "GPIO16 high for %ld ms (U3 KEY pulled low)", ms);
+    evlog_add(EV_KEY, (uint8_t)((ms / 100) > 255 ? 255 : (ms / 100)));
+    gpio_set_level(PIN_KEY_EMU, 1);
+    vTaskDelay(pdMS_TO_TICKS((uint32_t)ms));
+    gpio_set_level(PIN_KEY_EMU, 0);
+    ESP_LOGI(TAG, "GPIO16 released");
 }
 
-static void cmd_periodic(int argc, char **argv)
+static bool parse_onoff(int argc, char **argv, bool *on)
 {
-    if (argc == 1) {
-        bool active;
-        uint32_t period_s;
-        uint8_t duty;
-        int64_t start_us;
-        uint32_t gen;
-        pa_snapshot(&active, &period_s, &duty, &start_us, &gen);
-        if (!active) {
-            ESP_LOGI(TAG, "periodic off. usage: p <duty 1-100> [period_s 1-%u] [b|a|d|t]", PERIOD_MAX_S);
-            return;
-        }
-        run_rec_t r;
-        run_rec_fill(&r);
-        run_rec_print("periodic", &r);
-        return;
+    if (argc < 2) {
+        return false;
     }
-    long duty;
-    long period = PERIOD_DEFAULT_S;
-    play_mode_t mode = MODE_SIREN;
-    if (!parse_long(argv[1], 1, 100, &duty)) {
-        ESP_LOGW(TAG, "duty must be 1..100");
-        return;
+    if (strcmp(argv[1], "on") == 0) {
+        *on = true;
+        return true;
     }
-    if (argc >= 3 && !parse_long(argv[2], 1, PERIOD_MAX_S, &period)) {
-        ESP_LOGW(TAG, "period must be 1..%u s", PERIOD_MAX_S);
-        return;
+    if (strcmp(argv[1], "off") == 0) {
+        *on = false;
+        return true;
     }
-    if (argc >= 4 && !parse_sound(argv[3], &mode)) {
-        ESP_LOGW(TAG, "sound must be b|a|d|t");
-        return;
-    }
-    (void)pa_stop();
-    pa_start((uint8_t)duty, (uint32_t)period, mode);
+    return false;
 }
 
 static void handle_cmd(char *line)
@@ -543,9 +617,10 @@ static void handle_cmd(char *line)
     }
     const char *cmd = argv[0];
     long val;
+    bool on;
 
     if (strcmp(cmd, "f") == 0) {
-        if (argc < 2 || !parse_long(argv[1], 50, 16000, &val)) {
+        if (argc < 2 || !parse_long(argv[1], 10, 50, 16000, &val)) {
             ESP_LOGW(TAG, "usage: f <50..16000>");
             return;
         }
@@ -553,12 +628,12 @@ static void handle_cmd(char *line)
         play_mode(MODE_TONE);
         ESP_LOGI(TAG, "tone %ld Hz", val);
     } else if (strcmp(cmd, "v") == 0) {
-        if (argc < 2 || !parse_long(argv[1], 0, 100, &val)) {
+        if (argc < 2 || !parse_long(argv[1], 10, 0, 100, &val)) {
             ESP_LOGW(TAG, "usage: v <0..100>");
             return;
         }
         s_volume = (float)val / 100.0f;
-        ESP_LOGI(TAG, "volume %ld%% (%.1f dBFS)", val, val > 0 ? 20.0f * log10f((float)val / 100.0f) : -INFINITY);
+        ESP_LOGI(TAG, "volume %ld%%", val);
     } else if (strcmp(cmd, "s") == 0) {
         play_mode(MODE_SWEEP);
     } else if (strcmp(cmd, "b") == 0) {
@@ -569,29 +644,93 @@ static void handle_cmd(char *line)
         ESP_LOGI(TAG, "siren 1200->3200 Hz");
     } else if (strcmp(cmd, "d") == 0) {
         play_mode(MODE_DUAL);
-        ESP_LOGI(TAG, "dual tone 2700/1800 Hz");
+        ESP_LOGI(TAG, "dual 2700/1800 Hz");
     } else if (strcmp(cmd, "t") == 0) {
         play_mode(MODE_TONE);
         ESP_LOGI(TAG, "tone %.0f Hz", s_freq_hz);
     } else if (strcmp(cmd, "w") == 0) {
         s_square = !s_square;
         ESP_LOGI(TAG, "wave %s", s_square ? "square" : "sine");
-    } else if (strcmp(cmd, "p") == 0) {
-        cmd_periodic(argc, argv);
-    } else if (strcmp(cmd, "last") == 0) {
-        if (s_prev_valid) {
-            run_rec_print("last run", &s_prev_run);
-        } else {
-            ESP_LOGI(TAG, "no previous run record");
-        }
-    } else if (strcmp(cmd, "st") == 0 || strcmp(cmd, "status") == 0) {
-        print_status();
-    } else if (strcmp(cmd, "on") == 0) {
-        amp_set(true, true);
-    } else if (strcmp(cmd, "off") == 0 || strcmp(cmd, "x") == 0) {
-        (void)pa_stop();
+    } else if (strcmp(cmd, "x") == 0) {
+        audio_power_off();
+        ESP_LOGI(TAG, "stopped: amp OFF, boost OFF");
+    } else if (strcmp(cmd, "mute") == 0) {
         s_playing = false;
-        amp_set(false, true);
+        ESP_LOGI(TAG, "samples stopped (amp %s, boost %s)", s_amp_on ? "ON" : "OFF", s_boost_on ? "ON" : "OFF");
+    } else if (strcmp(cmd, "amp") == 0) {
+        if (!parse_onoff(argc, argv, &on)) {
+            ESP_LOGW(TAG, "usage: amp on|off");
+            return;
+        }
+        amp_sd_set(on);
+        ESP_LOGI(TAG, "SD_MODE %s", on ? "HIGH" : "LOW");
+    } else if (strcmp(cmd, "boost") == 0) {
+        if (!parse_onoff(argc, argv, &on)) {
+            ESP_LOGW(TAG, "usage: boost on|off");
+            return;
+        }
+        boost_set(on);
+        ESP_LOGI(TAG, "HFP6291_EN %s", on ? "HIGH" : "LOW");
+    } else if (strcmp(cmd, "pw") == 0) {
+        print_power();
+    } else if (strcmp(cmd, "mon") == 0) {
+        if (argc >= 2 && strcmp(argv[1], "off") == 0) {
+            s_mon_ms = 0U;
+        } else if (argc >= 2 && parse_long(argv[1], 10, 100, 60000, &val)) {
+            s_mon_ms = (uint32_t)val;
+        } else {
+            ESP_LOGW(TAG, "usage: mon <100..60000>|off");
+            return;
+        }
+        ESP_LOGI(TAG, "monitor %s", s_mon_ms != 0U ? "on" : "off");
+    } else if (strcmp(cmd, "chg") == 0) {
+        if (argc == 1) {
+            chg_dump();
+            return;
+        }
+        long reg;
+        if (argc == 4 && strcmp(argv[1], "w") == 0 && parse_long(argv[2], 16, 0, CHG_REG_COUNT - 1, &reg) &&
+            parse_long(argv[3], 16, 0, 0xFF, &val)) {
+            if (!s_chg_ok) {
+                ESP_LOGW(TAG, "charger not present");
+                return;
+            }
+            const esp_err_t err = chg_write((uint8_t)reg, (uint8_t)val);
+            uint8_t rb = 0;
+            const esp_err_t rerr = chg_read((uint8_t)reg, &rb);
+            ESP_LOGI(TAG, "REG%02lX <- %02lX: %s, readback %02X (%s)", reg, val, esp_err_to_name(err), rb,
+                     esp_err_to_name(rerr));
+            return;
+        }
+        ESP_LOGW(TAG, "usage: chg | chg w <reg hex> <val hex>");
+    } else if (strcmp(cmd, "scan") == 0) {
+        i2c_scan();
+    } else if (strcmp(cmd, "key") == 0) {
+        if (argc < 2 || !parse_long(argv[1], 10, 10, KEY_MAX_MS, &val)) {
+            ESP_LOGW(TAG, "usage: key <10..%ld ms>", KEY_MAX_MS);
+            return;
+        }
+        key_press(val);
+    } else if (strcmp(cmd, "autokey") == 0) {
+        long delay_s;
+        if (argc < 3 || !parse_long(argv[1], 10, 1, 120, &delay_s) || !parse_long(argv[2], 10, 10, KEY_MAX_MS, &val)) {
+            ESP_LOGW(TAG, "usage: autokey <1..120 s> <10..%ld ms>", KEY_MAX_MS);
+            return;
+        }
+        ESP_LOGI(TAG, "key %ld ms in %ld s", val, delay_s);
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)delay_s * 1000U));
+        beep(2, 100);
+        key_press(val);
+    } else if (strcmp(cmd, "log") == 0) {
+        if (argc >= 2 && strcmp(argv[1], "clr") == 0) {
+            memset(&s_evlog, 0, sizeof(s_evlog));
+            evlog_save();
+            ESP_LOGI(TAG, "event log cleared");
+        } else {
+            evlog_dump();
+        }
+    } else if (strcmp(cmd, "pwroff") == 0) {
+        key_press(4000);
     } else if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0 || strcmp(cmd, "h") == 0) {
         print_help();
     } else {
@@ -627,37 +766,42 @@ static void console_task(void *arg)
                 line[len++] = (char)ch;
                 uart_write_bytes(CONSOLE_UART, &ch, 1); /* 回显 */
             }
-            /* 超长字符直接忽略，不回显 */
         }
     }
 }
 
 void app_main(void)
 {
-    const gpio_config_t sd_cfg = {
-        .pin_bit_mask = 1ULL << PIN_AMP_SD,
+    /* 先把功放、升压、按键模拟置为安全态，再初始化其他外设 */
+    const gpio_config_t out_cfg = {
+        .pin_bit_mask = (1ULL << PIN_AMP_SD) | (1ULL << PIN_BOOST_EN) | (1ULL << PIN_KEY_EMU),
         .mode = GPIO_MODE_OUTPUT,
     };
-    ESP_ERROR_CHECK(gpio_config(&sd_cfg));
-    amp_set(false, false); /* I2S 时钟稳定前保持关断，减少上电爆音 */
+    ESP_ERROR_CHECK(gpio_config(&out_cfg));
+    amp_sd_set(false);
+    boost_set(false);
+    gpio_set_level(PIN_KEY_EMU, 0);
 
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-    run_rec_load();
+    /* GPIO34/35 仅输入且无内部上拉，板上 10k 上拉 */
+    const gpio_config_t in_cfg = {
+        .pin_bit_mask = (1ULL << PIN_USB_NPG) | (1ULL << PIN_CHG_STAT),
+        .mode = GPIO_MODE_INPUT,
+    };
+    ESP_ERROR_CHECK(gpio_config(&in_cfg));
 
     ESP_ERROR_CHECK(uart_driver_install(CONSOLE_UART, 256, 0, 0, NULL, 0));
+    adc_init();
+    evlog_init();
+    i2c_init();
     i2s_init();
 
     xTaskCreate(audio_task, "audio", 4096, NULL, 10, NULL);
-    xTaskCreate(stats_task, "stats", 3072, NULL, 4, NULL);
+    xTaskCreate(watch_task, "watch", 3072, NULL, 4, NULL);
     xTaskCreate(console_task, "console", 4096, NULL, 5, NULL);
 
-    ESP_LOGI(TAG, "ready (muted, amp OFF). type help");
-    if (s_prev_valid) {
-        run_rec_print("last run", &s_prev_run);
-    }
+    evlog_add(EV_BOOT, (uint8_t)esp_reset_reason());
+    ESP_LOGI(TAG, "E0 ready boot #%" PRIu32 " (amp OFF, boost OFF). type help", s_boot_no);
+    print_power();
+    chg_dump();
+    beep(2, 100); /* 开机提示：两短声 */
 }
