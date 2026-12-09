@@ -278,10 +278,12 @@ unsigned caChecksum(std::span<const uint8_t> data) noexcept
 /** @brief 服务器地址与端口摘要。 @param config: MQTT 配置。 @retval FNV-1a 32 位值。 */
 [[nodiscard]] uint32_t serverDigest(const Config &config) noexcept
 {
-    uint32_t hash = 2166136261U;
+    constexpr uint32_t kFnvOffset = 2166136261U; // FNV-1a 32 位标准参数
+    constexpr uint32_t kFnvPrime = 16777619U;
+    uint32_t hash = kFnvOffset;
     const auto mix = [&hash](uint8_t byte) {
         hash ^= byte;
-        hash *= 16777619U;
+        hash *= kFnvPrime;
     };
     for (const char c : config.host) {
         if (c == '\0') {
@@ -680,6 +682,7 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
     return true;
 }
 
+/** @brief 判断本次会话是否用 ThingsBoard 主题。 @param config: 配置快照。 @retval 显式 mqtt.tb，或同一服务器已自动识别为 ThingsBoard。 */
 bool Client::wantTb(const Config &config) const noexcept
 {
     return config.tb || (autoTb_ && serverDigest(config) == autoTbServer_);
