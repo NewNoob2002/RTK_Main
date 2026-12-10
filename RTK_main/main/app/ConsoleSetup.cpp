@@ -272,7 +272,8 @@ bool registerCommandTables() noexcept
         kEnabled("oled") ? &oledCmds : nullptr,
         kEnabled("radio") ? &radioCmds : nullptr,
         kEnabled("ota") ? &otaCmds : nullptr,
-        (kEnabled("net") || kEnabled("ntrip")) ? &netCmds : nullptr,
+        (kEnabled("net") || kEnabled("ntrip") || kEnabled("mqtt") || kEnabled("http")) ? &netCmds
+                                                                                       : nullptr,
         kEnabled("ind") ? &indicatorCmds : nullptr,
         kEnabled("fence") ? &fenceCmds : nullptr,
         kEnabled("ca") ? &ca::commands : nullptr,
