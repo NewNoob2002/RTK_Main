@@ -1,6 +1,7 @@
 # Nav App 蓝牙协议更新说明（`0x33` MQTT 错误码完善 & `0x32` HTTP(S) TLS/CA 与状态扩展）
 
-适用固件：基于 `RTK_main`（P2 v1.41 + EC600U 4G） · 更新日期：2026-12-10  
+适用固件：`V3.1.4`（基于 `RTK_main`，P2 v1.41 + EC600U 4G，DEV 控制台档） · 更新日期：2026-12-10  
+测试 OTA 镜像：`rtk_main-V3.1.4-ota.bin`（1,645,584 B，SHA-256 `8321c4686f8b290968afc87b337fdd703ff38c5d016fe5875f174dc7d30e400a`）  
 协议基线：[phone_protocol.md](../../protocol/phone_protocol.md) · 前序手册：[P2-software-handoff.md](../sw-2026-12-08/P2-software-handoff.md)
 
 帧格式、`sender = 0x00`（Nav）、`type`（`0x00` QUERY / `0x01` QUERY_RES / `0x02` SET / `0x03` SET_RES）及 CRC-32 均保持不变。
