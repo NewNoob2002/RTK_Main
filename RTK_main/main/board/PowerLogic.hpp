@@ -231,6 +231,12 @@ struct BatteryEstimate {
 /** 电量估算值类型，由 kLink 独占。 */
 class BatteryEstimator final {
 public:
+    /** 供静态组合根全零落 .bss 的构造标记；使用前须经默认构造或赋值重置。 */
+    struct ZeroInit {};
+
+    constexpr BatteryEstimator() noexcept = default;
+    /** @brief 全零静态占位构造（仅用于 AppContext 落 .bss，init() 中按默认构造重置）。 */
+    explicit constexpr BatteryEstimator(ZeroInit) noexcept : estimate_{.pct = 0U}, prePct_{0U} {}
     /**
      * @brief 更新充电状态及经过跃升补偿、限速的显示电量
      * @param kind: 固定于本次启动的充电检测能力
@@ -444,6 +450,9 @@ template <typename Clock, typename Wait, typename ReadUsb>
  */
 class PowerKeySm final {
 public:
+    /** 供静态组合根全零落 .bss 的构造标记；使用前须经 reset() 设置阈值。 */
+    struct ZeroInit {};
+
     /**
      * @brief 构造按键状态机
      * @param longPressMs: 长按触发阈值（ms），小于消抖时长时按消抖时长处理
@@ -452,6 +461,8 @@ public:
     constexpr explicit PowerKeySm(uint32_t longPressMs = kDefaultLongPressMs) noexcept
         : longPressMs_(longPressMs < kKeyDebounceMs ? kKeyDebounceMs : longPressMs)
     {}
+    /** @brief 全零静态占位构造（仅用于 AppContext 落 .bss，init() 中经 reset() 初始化）。 */
+    constexpr explicit PowerKeySm(ZeroInit) noexcept : longPressMs_(0U) {}
 
     /**
      * @brief 重置内部状态并更新长按阈值

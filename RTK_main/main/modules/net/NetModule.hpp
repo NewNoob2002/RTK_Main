@@ -429,8 +429,9 @@ private:
     std::atomic<bool> present_{false};
     bool initialized_ = false;
     bool shutdownRegistered_ = false;
-    int uartPort_ = -1;
-    int pwrenGpio_ = -1;
+    bool pinsConfigured_ = false; // init() 写入有效引脚后置 true，全零初值保 s_app 落 .bss。
+    int uartPort_ = 0;
+    int pwrenGpio_ = 0;
 };
 
 /**

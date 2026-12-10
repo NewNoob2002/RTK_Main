@@ -120,6 +120,10 @@ size_t navResult(std::span<uint8_t> payload, bool ok) noexcept
 
 fw::Result FenceModule::init() noexcept
 {
+    portMUX_INITIALIZE(&queueMux_);
+    status_.alarmSlot = fence::kNoSlot;
+    mqtt_.nextAlarmSeq = 1U;
+    alarmBlink_ = fence::kDefaultBlink;
     const auto loaded = store_.load({nullptr, &read, &write, &erase}, scratch());
     if (!fw::isOk(loaded)) {
         FW_LOGW(fw::TraceCat::kSys, "fence NVS load: %s", fw::toString(loaded));

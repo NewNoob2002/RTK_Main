@@ -621,15 +621,16 @@ private:
 #endif
     core::services::PhoneCompatService phone_compat_{};
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
-    mutable settings::Ticket height_ticket_{};
-    mutable settings::Ticket ntrip_ticket_{};
-    mutable settings::Ticket thingsboard_ticket_{};
-    mutable settings::Ticket gsm_ticket_{};
+    // seq == 0 即无效凭据，显式全零初值避免拖累 AppContext 落入 .data。
+    mutable settings::Ticket height_ticket_{.seq = 0U, .slot = 0U};
+    mutable settings::Ticket ntrip_ticket_{.seq = 0U, .slot = 0U};
+    mutable settings::Ticket thingsboard_ticket_{.seq = 0U, .slot = 0U};
+    mutable settings::Ticket gsm_ticket_{.seq = 0U, .slot = 0U};
     uint32_t table_ticket_ = 0U;
     uint8_t table_waiters_ = 0U;
-    mutable settings::Ticket ppp_ticket_{};
-    mutable settings::Ticket sat_ticket_{};
-    mutable settings::Ticket snpn_ticket_{};
+    mutable settings::Ticket ppp_ticket_{.seq = 0U, .slot = 0U};
+    mutable settings::Ticket sat_ticket_{.seq = 0U, .slot = 0U};
+    mutable settings::Ticket snpn_ticket_{.seq = 0U, .slot = 0U};
     bool powerPaused_ = false;
     /** @brief 按请求投递或轮询扫描模式，失败时限频重试。 @param nowMs: 单调时钟。 @note 仅 kLink。 */
     void applyPowerScanMode(uint32_t nowMs) noexcept;
