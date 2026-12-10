@@ -129,7 +129,9 @@ public:
         cellular::Phase lastPhase = cellular::Phase::kOff;
         http::State httpState = http::State::kIdle; ///< 上次发布的探测状态，用于识别终态切换
         uint8_t ntripSlot = kNoNtripSlot;           // 当前解析器所属的槽位
-        uint8_t txSlot = kNoNtripSlot;              // 仍持有共享 ntripTx 的槽位
+        // 优先关闭窗口截止，单位 64 ms 的低 16 位 tick，按有符号差回绕安全比较；0 表示无窗口。
+        uint16_t mqttCaCloseDeadline = 0U;
+        uint8_t txSlot = kNoNtripSlot; // 仍持有共享 ntripTx 的槽位
         bool enabled = false;
         bool standby = false;
         bool navProbeSeen = false;
@@ -137,6 +139,7 @@ public:
         bool mqttManualStop = false;
         bool mqttCaBound = false;
         bool mqttCaUsable = false;
+        bool mqttCaActual = false; ///< 已绑定的 TLS 实际具备可用 CA（含内嵌回退）
         bool httpCaBound = false;
         bool shutdownFsmStarted = false;
         bool configPending = false;
@@ -358,7 +361,15 @@ private:
     void pollNtrip(uint32_t nowMs) noexcept;
     void pollMqtt(uint32_t nowMs) noexcept;
     void refreshMqttCa() noexcept;
-    /** @brief 推进 4G 网络 UTC 采样并发布新样本，安排在 MQTT 之后、HTTPS 探测之前。 @param nowMs: 单调毫秒。 @note 仅 kNet；noinline 以免增大 pollMqtt 栈帧（kNet 3 KB 栈预算）。 */
+    /**
+     * @brief 观察 TLS 绑定失效并在 AT 空闲窗口抢先推进 MQTT 关闭。
+     * @param nowMs: 单调毫秒。
+     * @retval true 本轮已提前执行 pollMqtt，调用方不得重复推进。
+     * @note 仅 kNet；须在 LinkFsm 轮询之前调用，使持续 QIRD 不会占满 AT 通道；
+     *       优先窗口有 5 s 上限，明文 MQTT 不受影响；noinline 以免增大 poll/pollMqtt 栈帧。
+     */
+    [[gnu::noinline]] bool serviceMqttCaClose(uint32_t nowMs) noexcept;
+    /** @brief 推进 4G 网络 UTC 采样并发布新样本，安排在 MQTT 之后、HTTPS 探测之前。 @param nowMs: 单调毫秒。 @note 仅 kNet；noinline 使其栈帧独立于外层 NetModule::poll()，避免内联进 poll 增大其栈帧（kNet 3 KB 栈预算）。 */
     [[gnu::noinline]] void pollCellTime(uint32_t nowMs) noexcept;
     /** @brief 按 ca/http 版本与状态刷新探测器的 CA 绑定。 @note 仅 kNet 或启动，在途探测只暂存。 */
     void refreshHttpCa() noexcept;

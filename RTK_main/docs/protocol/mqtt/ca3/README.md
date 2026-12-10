@@ -7,7 +7,7 @@
 - `cfg.ca.set` 的成功应答带 `data.target`、`data.sha256`、`data.staged`、`data.applied`。非末页两标记均为 `false`。MQTT 末页暂存成功为 `true/false`，NTRIP 和 HTTP 末页持久化成功为 `false/true`。NTRIP 和 HTTP 的成功表示存储提交。
 - `cfg.ca.reset` 以相同的 `args` 删除目标，成功的 `data` 返回 `target`。空槽返回 `32 NOT_FOUND`。删除自定义 MQTT CA 后，后续连接沿用固件配置，有预装 CA 的构建可重新使用预装 CA，其余 TLS 构建需本地导入证书才能恢复。MQTT 目标必须已有可用的自定义 CA 才可从平台轮换。
 
-所有 `set` 和 `reset` 仅接受于已通过证书校验的活动 TLS 会话。生产 broker 应禁止保留请求并限制写入角色。设备证书时钟使用 GNSS UTC，缺失时槽状态可为 `time_unknown`。MQTT 候选试连仍由模组执行服务端证书校验。请求 `ts` 用于既有协议语义。
+所有 `set` 和 `reset` 仅接受于已通过证书校验的活动 TLS 会话。生产 broker 应禁止保留请求并限制写入角色。设备证书时钟优先使用 GNSS UTC；室内无 GNSS 时回退到 4G 网络时间（EC600U `AT+QLTS`），样本 24 h 内有效，与 GNSS 相差超过 300 s 时以 GNSS 为准并告警。两者都缺失时槽状态可为 `time_unknown`；已判定过期的证书在时间源丢失后保持 `expired`，不会回到 `time_unknown`。MQTT 候选试连仍由模组执行服务端证书校验。请求 `ts` 用于既有协议语义。
 
 ## MQTT 提交与对账
 

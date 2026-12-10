@@ -1030,12 +1030,6 @@ void mqttModuleCheck()
     module.poll(s_now);
     port.snapshot(port.ctx, state, stamp, &event);
     assert(stamp.source == TimeSource::kServer);
-    assert(!app::ca::time().has_value());
-    s_app.data.cellTime.write(
-        {.epochMs = 1796874153000U, .anchorUptimeMs = s_now, .seq = 1U, .valid = true});
-    module.poll(s_now);
-    assert(app::ca::time() == 1796874153);
-    assert(s_app.data.caTime.read().source == CaTimeSource::kCell);
     port.snapshot(port.ctx, state, stamp, &event);
     assert(stamp.source == TimeSource::kServer);
     s_now = 136000U;
@@ -1046,10 +1040,6 @@ void mqttModuleCheck()
     module.poll(s_now);
     port.snapshot(port.ctx, state, stamp, &event);
     assert(stamp.source == TimeSource::kGnss);
-    const auto decision = s_app.data.caTime.read();
-    assert(decision.source == CaTimeSource::kGnss && decision.hasCell && decision.conflict);
-    assert(app::ca::time() == int64_t(stamp.ms / 1000U));
-    s_app.data.cellTime.write({});
     s_task.started = false;
     assert(pthread_cond_destroy(&s_task.cond) == 0);
     assert(pthread_mutex_destroy(&s_task.lock) == 0);
@@ -1495,63 +1485,6 @@ void timeCheck()
     assert(time.stamp(21U).ms == 1U && time.stamp(21U).source == TimeSource::kServer);
 }
 
-/** @brief 验证共享公历转换的年份、闰日和时分秒边界。 @note 仅主机测试。 */
-void utcCheck()
-{
-    assert(utcToEpochMs(2024U, 1U, 1U, 0U, 0U, 0U) == 1704067200000U);
-    assert(utcToEpochMs(2024U, 2U, 29U, 0U, 0U, 0U) == 1709164800000U);
-    assert(utcToEpochMs(2079U, 12U, 31U, 23U, 59U, 59U, 999U) == 3471292799999U);
-    assert(utcToEpochMs(2023U, 12U, 31U, 23U, 59U, 59U) == 0U);
-    assert(utcToEpochMs(2080U, 1U, 1U, 0U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2025U, 2U, 29U, 0U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 4U, 31U, 0U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 1U, 0U, 0U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 0U, 1U, 0U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 13U, 1U, 0U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 1U, 1U, 24U, 0U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 1U, 1U, 0U, 60U, 0U) == 0U);
-    assert(utcToEpochMs(2026U, 1U, 1U, 0U, 0U, 60U) == 0U);
-    assert(utcToEpochMs(2026U, 1U, 1U, 0U, 0U, 0U, 1000U) == 0U);
-}
-
-/** @brief 验证 CA 校期的来源优先级、冲突阈值和 64 位样本时间。 @note 仅主机测试。 */
-void caTimeCheck()
-{
-    constexpr uint64_t kTickWrap = uint64_t{1} << 32U;
-    constexpr CellTimeSample kCell{1796874153000U, kTickWrap - 500U, 1U, true};
-    constexpr uint64_t kNow = kTickWrap + 2000U;
-    constexpr uint64_t kCellNow = kCell.epochMs + 2500U;
-    const auto cellOnly = arbitrateCaTime({}, kCell, kNow);
-    assert(cellOnly.epochSec == 1796874155 && cellOnly.source == CaTimeSource::kCell);
-    assert(cellOnly.hasCell && cellOnly.cellAgeSec == 2U && !cellOnly.conflict);
-
-    const auto within =
-        arbitrateCaTime({kCellNow + kCaTimeConflictMs, TimeSource::kGnss}, kCell, kNow);
-    assert(within.epochSec == 1796874455 && within.source == CaTimeSource::kGnss);
-    assert(within.hasCell && within.cellAgeSec == 2U && !within.conflict);
-    assert(arbitrateCaTime({kCellNow + kCaTimeConflictMs + 1U, TimeSource::kGnss}, kCell, kNow)
-               .conflict);
-    assert(arbitrateCaTime({kCellNow - kCaTimeConflictMs - 1U, TimeSource::kGnss}, kCell, kNow)
-               .conflict);
-
-    constexpr uint64_t kExpires = kCell.anchorUptimeMs + kCellTimeTtlMs;
-    const auto ttlEdge = arbitrateCaTime({}, kCell, kExpires);
-    assert(ttlEdge.hasCell && ttlEdge.cellAgeSec == 86400U);
-    const auto expired = arbitrateCaTime({}, kCell, kExpires + 1U);
-    assert(!expired.hasCell && !expired.epochSec && expired.source == CaTimeSource::kNone);
-    const auto gnssOnly = arbitrateCaTime({kCellNow, TimeSource::kGnss}, kCell, kExpires + 1U);
-    assert(gnssOnly.epochSec == 1796874155 && gnssOnly.source == CaTimeSource::kGnss);
-    assert(!gnssOnly.hasCell && !gnssOnly.conflict);
-    assert(!arbitrateCaTime({}, kCell, kCell.anchorUptimeMs - 1U).hasCell);
-    assert(!arbitrateCaTime({}, {.valid = true}, kNow).hasCell);
-
-    for (const auto source :
-         {TimeSource::kUptime, TimeSource::kCell, TimeSource::kServer, TimeSource::kHost}) {
-        const auto untrusted = arbitrateCaTime({kCellNow, source}, {}, kNow);
-        assert(!untrusted.epochSec && untrusted.source == CaTimeSource::kNone);
-        assert(arbitrateCaTime({kCellNow, source}, kCell, kNow).source == CaTimeSource::kCell);
-    }
-}
 } // namespace
 
 /** @brief CTest 入口。 @retval 0 所有断言通过。 @note 仅主机测试。 */
@@ -1571,6 +1504,4 @@ int main()
     navWriteCheck();
     mqttModuleCheck();
     timeCheck();
-    utcCheck();
-    caTimeCheck();
 }

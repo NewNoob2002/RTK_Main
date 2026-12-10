@@ -78,6 +78,7 @@ idf_component_register(
          "data/GnssOutput.cpp"
          "support/ConsoleSupport.cpp"
          "support/ResetReason.cpp"
+         "support/UtcTime.cpp"
          ${module_sources}
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../components/link_core/private_include" "../components/gnss/private_include"

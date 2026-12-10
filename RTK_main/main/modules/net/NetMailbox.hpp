@@ -39,9 +39,7 @@ public:
     /**
      * @brief 判断 AT 命令是否被禁止
      * @param text: AT 命令文本（已去前导空格）
-     * @retval true 禁止：含 ';'/控制字符/非 ASCII，或不在白名单内（白名单：AT、ATI、AT+QGMR、AT+GSN、
-     *              AT+QCCID、AT+CSQ、AT+CREG?/CEREG?/CGREG?、AT+COPS?、AT+CPIN?、AT+QNWINFO、
-     *              AT+QENG="servingcell"、AT+CGDCONT?、AT+QIACT?、AT+QISTATE?、AT+CFUN?、AT+CFUN=0|1|4）
+     * @retval true 禁止：含 ';'/控制字符/非 ASCII，或不在白名单内（白名单唯一真源为 NetMailbox.cpp，此处不再重复枚举）
      * @note 纯函数，大小写不敏感，线程/ISR 安全。
      */
     [[nodiscard]] static bool forbidden(std::string_view text) noexcept;

@@ -66,6 +66,8 @@ add_library(main_ca STATIC
     ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp
     ${PROJ_ROOT}/main/modules/ca/CaMqtt.cpp
     ${PROJ_ROOT}/main/modules/ca/CaVerify.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaTime.cpp
+    ${PROJ_ROOT}/main/support/UtcTime.cpp
     ${PROJ_ROOT}/main/modules/ca/CaPhone.cpp)
 target_include_directories(main_ca BEFORE PRIVATE shim)
 target_include_directories(main_ca PRIVATE ${PROJ_ROOT}/main
@@ -101,7 +103,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/modules/net/NetModule.cpp ${PROJ_ROOT}/main/modules/net/NetMailbox.cpp
         ${PROJ_ROOT}/main/modules/net/MqttClient.cpp ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
         ${PROJ_ROOT}/main/modules/net/HttpProbe.cpp
-        ${PROJ_ROOT}/main/modules/net/CellTime.cpp ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp
+        ${PROJ_ROOT}/main/modules/net/CellTime.cpp
         # storage 的通用键表引用 DebugModule 的绑定函数，因此链接真实的 debug 模块。
         ${PROJ_ROOT}/main/modules/debug/DebugModule.cpp ${PROJ_ROOT}/main/modules/debug/DebugModuleLog.cpp ${PROJ_ROOT}/main/modules/debug/TraceText.cpp ${PROJ_ROOT}/main/modules/debug/TraceTextValues.cpp
         ${PROJ_ROOT}/components/spp_server/SppTransport.cpp)
@@ -137,7 +139,7 @@ foreach(policy concurrent preempt)
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
             rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence mqtt_persistence rtcm_concurrent_sources
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
-            phone_mqtt_config phone_ca mqtt_ca http_probe_net
+            phone_mqtt_config phone_ca mqtt_ca mqtt_ca_stream_tls mqtt_ca_stream_plain http_probe_net
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
             device_name_unknown device_name_null_hw)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})

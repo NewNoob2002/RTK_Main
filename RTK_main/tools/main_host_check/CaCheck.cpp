@@ -8,10 +8,13 @@
 #include "FakeNvs.h"
 #include "NvsStore.h"
 #include "modules/ca/CaStore.hpp"
+#include "modules/ca/CaTime.hpp"
+#include "modules/ca/CaVerify.hpp"
 #include "modules/net/MqttCa.hpp"
 #include "nvs.h"
 #include "proto/Bytes.hpp"
 #include "proto/Frame.hpp"
+#include "support/UtcTime.hpp"
 
 namespace rtos {
 /** @brief 提供写门禁的固定单调时间。 @retval 测试时间。 */
@@ -23,6 +26,10 @@ uint32_t nowMs() noexcept
 
 namespace {
 using namespace app::ca;
+using app::CaTimeSource;
+using app::CellTimeSample;
+using app::kCaTimeConflictMs;
+using app::kCellTimeTtlMs;
 using ca_fixture::bytes;
 constexpr uint32_t kTick = 100U;
 
@@ -371,6 +378,101 @@ void testSlotSnapshots()
            slotCa(Target::kNtrip).revision == ntripRev + 1U);
 }
 
+/** @brief 验证过期证书在失去可信时间后不会回落为 time_unknown（P1-1）。 */
+void testExpiredSticky()
+{
+    const Epoch now = ca_fixture::kNow;
+    Info meta{};
+    resetSlots({});
+    // 冷启动：从未判定过期，保持 time_unknown 且可用。
+    assert(put(Target::kMqtt, ca_fixture::kExpired, {}, meta) == Result::kOk);
+    assert(slotState(Target::kMqtt) == State::kTimeUnknown && usable(slotState(Target::kMqtt)));
+    assert(slotCa(Target::kMqtt).state == State::kTimeUnknown);
+    // 授时判过期：不可用。
+    setTime(now);
+    assert(slotState(Target::kMqtt) == State::kExpired && !usable(slotState(Target::kMqtt)));
+    // 失去时源（如 24 h 蜂窝 TTL 到期）：仍保持过期，不复活。
+    setTime({});
+    assert(slotState(Target::kMqtt) == State::kExpired && !usable(slotState(Target::kMqtt)));
+    assert(slotCa(Target::kMqtt).state == State::kExpired && mqttState() == State::kExpired);
+    assert(info(Target::kMqtt, {}, meta) == Result::kOk && meta.state == State::kExpired);
+    // 错误 NITZ 误判后，收到落在有效期内的新时间应恢复 valid，并在再次失去时源后继续可用。
+    std::array<uint8_t, ca_fixture::kExpired.size() + 1U> pem{};
+    std::copy(ca_fixture::kExpired.begin(), ca_fixture::kExpired.end(), pem.begin());
+    Certificate cert{};
+    assert(verify(pem, {}, {}, nullptr, cert) == Result::kOk);
+    setTime((cert.from + cert.through) / 2);
+    assert(slotState(Target::kMqtt) == State::kValid);
+    setTime({});
+    assert(slotState(Target::kMqtt) == State::kTimeUnknown);
+    // 替换证书后旧证书的过期记忆被清除。
+    setTime(now);
+    assert(slotState(Target::kMqtt) == State::kExpired);
+    assert(put(Target::kMqtt, ca_fixture::kValid, now, meta) == Result::kOk);
+    setTime({});
+    assert(slotState(Target::kMqtt) == State::kTimeUnknown);
+    // 删除后为空槽，再次导入过期证书同样从头判定。
+    setTime(now);
+    assert(erase(Target::kMqtt) == Result::kOk && slotState(Target::kMqtt) == State::kNone);
+    setTime({});
+    assert(slotState(Target::kMqtt) == State::kNone);
+    assert(put(Target::kMqtt, ca_fixture::kExpired, {}, meta) == Result::kOk);
+    assert(slotState(Target::kMqtt) == State::kTimeUnknown);
+    resetSlots(now);
+}
+
+/** @brief 验证共享公历转换的年份、闰日和时分秒边界。 @note 仅主机测试。 */
+void utcCheck()
+{
+    assert(app::utcToEpochMs(2024U, 1U, 1U, 0U, 0U, 0U) == 1704067200000U);
+    assert(app::utcToEpochMs(2024U, 2U, 29U, 0U, 0U, 0U) == 1709164800000U);
+    assert(app::utcToEpochMs(2079U, 12U, 31U, 23U, 59U, 59U, 999U) == 3471292799999U);
+    assert(app::utcToEpochMs(2023U, 12U, 31U, 23U, 59U, 59U) == 0U);
+    assert(app::utcToEpochMs(2080U, 1U, 1U, 0U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2025U, 2U, 29U, 0U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 4U, 31U, 0U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 1U, 0U, 0U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 0U, 1U, 0U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 13U, 1U, 0U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 1U, 1U, 24U, 0U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 1U, 1U, 0U, 60U, 0U) == 0U);
+    assert(app::utcToEpochMs(2026U, 1U, 1U, 0U, 0U, 60U) == 0U);
+    assert(app::utcToEpochMs(2026U, 1U, 1U, 0U, 0U, 0U, 1000U) == 0U);
+}
+
+/** @brief 验证 CA 校期的来源优先级、冲突阈值和 64 位样本时间。 @note 仅主机测试。 */
+void caTimeCheck()
+{
+    constexpr uint64_t kTickWrap = uint64_t{1} << 32U;
+    constexpr CellTimeSample kCell{1796874153000U, kTickWrap - 500U, 1U, true};
+    constexpr uint64_t kNow = kTickWrap + 2000U;
+    constexpr uint64_t kCellNow = kCell.epochMs + 2500U;
+    const auto cellOnly = app::ca::arbitrateCaTime({}, kCell, kNow);
+    assert(cellOnly.epochSec == 1796874155 && cellOnly.source == CaTimeSource::kCell);
+    assert(cellOnly.hasCell && cellOnly.cellAgeSec == 2U && !cellOnly.conflict);
+
+    const auto within = app::ca::arbitrateCaTime(kCellNow + kCaTimeConflictMs, kCell, kNow);
+    assert(within.epochSec == 1796874455 && within.source == CaTimeSource::kGnss);
+    assert(within.hasCell && within.cellAgeSec == 2U && !within.conflict);
+    assert(app::ca::arbitrateCaTime(kCellNow + kCaTimeConflictMs + 1U, kCell, kNow).conflict);
+    assert(app::ca::arbitrateCaTime(kCellNow - kCaTimeConflictMs - 1U, kCell, kNow).conflict);
+
+    constexpr uint64_t kExpires = kCell.anchorUptimeMs + kCellTimeTtlMs;
+    const auto ttlEdge = app::ca::arbitrateCaTime({}, kCell, kExpires);
+    assert(ttlEdge.hasCell && ttlEdge.cellAgeSec == 86400U);
+    const auto expired = app::ca::arbitrateCaTime({}, kCell, kExpires + 1U);
+    assert(!expired.hasCell && !expired.epochSec && expired.source == CaTimeSource::kNone);
+    const auto gnssOnly = app::ca::arbitrateCaTime(kCellNow, kCell, kExpires + 1U);
+    assert(gnssOnly.epochSec == 1796874155 && gnssOnly.source == CaTimeSource::kGnss);
+    assert(!gnssOnly.hasCell && !gnssOnly.conflict);
+    assert(!app::ca::arbitrateCaTime({}, kCell, kCell.anchorUptimeMs - 1U).hasCell);
+    assert(!app::ca::arbitrateCaTime({}, {.valid = true}, kNow).hasCell);
+
+    // 无 GNSS 且无有效 cell 样本时没有可信来源。
+    const auto none = app::ca::arbitrateCaTime({}, {}, kNow);
+    assert(!none.epochSec && none.source == CaTimeSource::kNone);
+}
+
 /** @brief 验证 HTTP 探测借用的内容、互斥、所有者隔离及各类拒绝结果。 */
 void testAcquirePem()
 {
@@ -466,6 +568,9 @@ int main()
     testRotationStorage();
     testRemoteUploadExpiry();
     testSlotSnapshots();
+    testExpiredSticky();
+    utcCheck();
+    caTimeCheck();
     testAcquirePem();
     return 0;
 }

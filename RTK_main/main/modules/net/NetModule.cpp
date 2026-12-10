@@ -15,7 +15,7 @@
 #include "driver/uart.h"
 #if defined(ESP_PLATFORM)
 #include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
-#include "esp_timer.h"      // pollCellTime 取 64 位单调开机毫秒，与 FenceModule::uptime() 同源
+#include "esp_timer.h"      // pollCellTime 取 64 位单调开机毫秒，与 SystemModule 的 CA 时间仲裁同源
 #endif
 #include "modules/system/UartIsrCore.hpp" // UART 中断绑 core1，避免 core0 射频临界区触发 FIFO 溢出
 #include "freertos/FreeRTOS.h"
@@ -1237,9 +1237,32 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     sendNtrip(nowMs, cfg);
 }
 
+namespace {
+/** @brief 内嵌 CA 构建下自定义槽为空时仍视为具备 CA。 @param state: CA 槽状态。 @retval 实际可用于 TLS。 @note 纯函数。 */
+[[nodiscard]] bool mqttCaActual(ca::State state) noexcept
+{
+#if defined(RTK_MQTT_CA_EMBEDDED) && RTK_MQTT_CA_EMBEDDED
+    if (state == ca::State::kNone) {
+        return true;
+    }
+#endif
+    return ca::usable(state);
+}
+
+constexpr unsigned kMqttCaCloseTickShift = 6U;    ///< 窗口 tick = 64 ms
+constexpr uint16_t kMqttCaCloseWindowTicks = 80U; ///< 约 5.1 s，防止异常卡死
+
+/** @brief 把单调毫秒折成窗口 tick。 @param nowMs: 单调毫秒。 @retval 16 位 tick。 @note 纯函数。 */
+[[nodiscard]] uint16_t mqttCaCloseTick(uint32_t nowMs) noexcept
+{
+    return static_cast<uint16_t>(nowMs >> kMqttCaCloseTickShift);
+}
+} // namespace
+
 /**
  * @brief 按存储版本和时钟变化刷新 CA 元数据
- * @note 启动或 kNet，AT 空闲后改绑。证书由可用变为不可用（如 time_unknown 到 expired）时只在该边沿记一条日志。
+ * @note 启动或 kNet，AT 空闲后改绑。仅 TLS 会话需因 CA 变化重连，明文 MQTT 只更新绑定；
+ *       失效日志由 serviceMqttCaClose 在边沿记录，不依赖 AT 空闲。
  */
 void NetModule::refreshMqttCa() noexcept
 {
@@ -1250,12 +1273,9 @@ void NetModule::refreshMqttCa() noexcept
         (rt.mqttCaBound && rt.mqttCaRev == meta.revision && rt.mqttCaUsable == usable)) {
         return;
     }
-    if (rt.mqttCaBound && rt.mqttCaUsable && !usable) {
-        FW_LOGW(fw::TraceCat::kSys, "mqtt: ca became unusable (%s), disconnecting",
-                ca::nameOf(meta.state));
-    }
     rt.mqttCaRev = meta.revision;
     rt.mqttCaUsable = usable;
+    rt.mqttCaActual = mqttCaActual(meta.state);
     rt.mqttCaBound = true;
     rt.mqtt.bindCa(nullptr, std::span<const uint8_t>{});
     if (usable) {
@@ -1273,9 +1293,47 @@ void NetModule::refreshMqttCa() noexcept
         rt.mqtt.bindCa("UFS:n3a_" RTK_MQTT_CA_ID ".pem", kMqttCaStart);
     }
 #endif
-    if (!rt.mqtt.adoptCa(meta.hash) || !usable) {
+    const bool adopted = rt.mqtt.adoptCa(meta.hash);
+    if (rt.mqtt.tlsActive() && (!adopted || !rt.mqttCaActual)) {
         rt.mqtt.reconnect();
     }
+}
+
+/**
+ * @brief 观察 TLS 绑定失效并在 AT 空闲窗口抢先推进 MQTT 关闭
+ * @param nowMs: 单调毫秒。
+ * @retval true 本轮已提前执行 pollMqtt，调用方不得重复推进。
+ * @note 仅 kNet，在 LinkFsm 轮询之前调用。持续非空 QIRD 会让 LinkFsm 在每次应答后立即排队下一次读，
+ *       使 pollMqtt 之后永远看不到 AT 空闲；这里在引擎刚结算、尚未被 LinkFsm 再占用时先推进 MQTT。
+ *       只有 TLS 会话实际失去可用 CA 才记日志并进入优先窗口，明文 MQTT 不受影响。
+ */
+bool NetModule::serviceMqttCaClose(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    const auto meta = ca::mqttCa();
+    if (rt.mqttCaCloseDeadline == 0U && rt.mqttCaBound && rt.mqttCaActual &&
+        !mqttCaActual(meta.state) && rt.mqtt.tlsActive()) {
+        // 实际 CA 可用性只在失效边沿清零，之后由 refreshMqttCa 重新绑定时恢复；0 保留给“无窗口”。
+        rt.mqttCaActual = false;
+        rt.mqttCaCloseDeadline =
+            static_cast<uint16_t>((mqttCaCloseTick(nowMs) + kMqttCaCloseWindowTicks) | 1U);
+        FW_LOGW(fw::TraceCat::kSys, "mqtt: tls ca became unusable (%s), closing session",
+                ca::nameOf(meta.state));
+    }
+    if (rt.mqttCaCloseDeadline == 0U) {
+        return false;
+    }
+    // 回绕安全的有界窗口：会话已关闭或超时即恢复正常 NTRIP 读流。
+    if (!rt.mqtt.tlsActive() ||
+        static_cast<int16_t>(mqttCaCloseTick(nowMs) - rt.mqttCaCloseDeadline) >= 0) {
+        rt.mqttCaCloseDeadline = 0U;
+        return false;
+    }
+    if (rt.engine.busy()) {
+        return false;
+    }
+    pollMqtt(nowMs);
+    return true;
 }
 
 /** @brief 读取配置与快照并推进 MQTT，安排在已有 LTE/NTRIP 命令之后。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
@@ -1335,7 +1393,7 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
  * @brief 推进 EC600U UTC 采样，取得新样本后发布到 DataCenter 并记日志
  * @param nowMs: 32 位单调开机毫秒。
  * @note 仅 kNet，不分配堆。驻网且未被表格或 HTTPS 探测独占 AT 通道时才排队 AT+QLTS=1；
- *       取样锚点用与 FenceModule::uptime() 一致的 64 位开机毫秒。
+ *       样本锚点在 OK 响应结算当下按 64 位开机毫秒锁定（与 SystemModule 的 uptimeMs64 同源）。
  */
 void NetModule::pollCellTime(uint32_t nowMs) noexcept
 {
@@ -1343,15 +1401,15 @@ void NetModule::pollCellTime(uint32_t nowMs) noexcept
     const bool ready = rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
                        !rt.shutdownFsmStarted && rt.fsm.configReady();
     const bool blocked = rt.tableActive || rt.httpProbe.active();
-    rt.cellTime.poll(rt.engine, nowMs, ready, blocked);
 #if defined(ESP_PLATFORM)
     // esp_timer_get_time 返回非负开机微秒。
     const auto uptimeMs = static_cast<uint64_t>(esp_timer_get_time()) / 1000ULL;
 #else
     const auto uptimeMs = static_cast<uint64_t>(nowMs);
 #endif
-    fence::CellTimeSample sample{};
-    if (rt.cellTime.takeSample(uptimeMs, sample)) {
+    rt.cellTime.poll(rt.engine, nowMs, uptimeMs, ready, blocked);
+    CellTimeSample sample{};
+    if (rt.cellTime.takeSample(sample)) {
         context_->data.cellTime.write(sample);
         const uint64_t epochSec = sample.epochMs / 1000U; // 与 PRIu64 同型，主机与固件格式一致
         FW_LOGI(fw::TraceCat::kSys, "net: cell utc synced seq=%" PRIu32 " epoch_s=%" PRIu64,
@@ -1628,6 +1686,8 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     const bool backlog = drainUart(nowMs);
     rt.engine.poll(nowMs);
     applyConfig();
+    // CA 失效优先关闭：先给 MQTT 一个 AT 空闲窗口，再让 LinkFsm 续排下一次 QIRD。
+    const bool mqttPolled = serviceMqttCaClose(nowMs);
     if (!rt.shutdownStarted || rt.shutdownFsmStarted) {
         rt.fsm.poll(nowMs);
     }
@@ -1638,7 +1698,9 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     if (!rt.shutdownStarted || rt.shutdownFsmStarted) {
         pollNtrip(nowMs);
     }
-    pollMqtt(nowMs);
+    if (!mqttPolled) {
+        pollMqtt(nowMs);
+    }
     pollCellTime(nowMs);
     pollHttpProbe(nowMs);
     if (rt.shutdownStarted && !rt.shutdownFsmStarted) {

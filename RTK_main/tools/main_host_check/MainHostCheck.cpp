@@ -3920,7 +3920,7 @@ void wifiNetEnable()
 }
 
 /** @brief 验证 Wi-Fi 模式下的 MQTT 会话。 @param tls: 验证 TLS CA 更新与重连。 */
-void wifiMqttAllowed(bool tls = false)
+void wifiMqttAllowed(bool tls = false, bool stream = false)
 {
     using namespace app;
     auto &context = appContext();
@@ -3947,6 +3947,13 @@ void wifiMqttAllowed(bool tls = false)
     mqttCfg.enable = true;
     mqttCfg.interval = 60U;
     context.data.mqttConfig.write(mqttCfg);
+    if (stream) {
+        // 持续 NTRIP 读流：QIRD 应答永远非空，AT 引擎在 LinkFsm 轮询之后几乎总被占用。
+        cellular::NtripConfig ntripCfg{.enable = true};
+        std::memcpy(ntripCfg.host.data(), "caster.example", 14U);
+        std::memcpy(ntripCfg.mount.data(), "ABCDEFGHIJKLMNOP", 16U);
+        context.data.ntripConfig.write(ntripCfg);
+    }
 
     auto power = context.data.powerStatus.read();
     power.batteryPct = 80U;
@@ -3959,6 +3966,7 @@ void wifiMqttAllowed(bool tls = false)
 
     struct Modem {
         std::string reply{};
+        std::string urc{};
         std::string rxPayload{};
         bool powered = false;
         bool pdpUp = false;
@@ -3973,7 +3981,11 @@ void wifiMqttAllowed(bool tls = false)
         unsigned uploads = 0U;
         unsigned sessionCacheDisabled = 0U;
         unsigned opens = 0U;
+        unsigned discs = 0U;
+        unsigned qirds = 0U;
         unsigned pubMsgId = 0U;
+        bool expectingNtripReq = false;
+        bool flood = false;
     } modem;
 
     // onUrc 需要访问 runtime，而 write 需要 modem；通过包装 struct 统一透传。
@@ -4004,6 +4016,12 @@ void wifiMqttAllowed(bool tls = false)
                  if (sim.expectingWill) {
                      sim.expectingWill = false;
                      sim.reply = "\r\nOK\r\n";
+                     return true;
+                 }
+                 if (sim.expectingNtripReq) {
+                     sim.expectingNtripReq = false;
+                     sim.reply = "\r\nSEND OK\r\n";
+                     sim.urc = "\r\n+QIURC: \"recv\",0\r\n";
                      return true;
                  }
                  if (sim.expectingPayload) {
@@ -4059,9 +4077,25 @@ void wifiMqttAllowed(bool tls = false)
                  } else if (cmd.starts_with("AT+QMTRECV=")) {
                      sim.reply = sim.rxPayload;
                  } else if (cmd.starts_with("AT+QMTDISC=")) {
+                     ++sim.discs;
                      sim.reply = "\r\nOK\r\n+QMTDISC: 2,0\r\n";
                  } else if (cmd.starts_with("AT+QMTCLOSE=")) {
                      sim.reply = "\r\nOK\r\n+QMTCLOSE: 2,0\r\n";
+                 } else if (cmd.starts_with("AT+QIOPEN=1,0,")) {
+                     sim.urc = "\r\n+QIOPEN: 0,0\r\n";
+                 } else if (cmd.starts_with("AT+QISEND=0,")) {
+                     sim.expectingNtripReq = true;
+                     sim.reply = "\r\n> ";
+                 } else if (cmd.starts_with("AT+QIRD=0,")) {
+                     // 永远非空：每次读取后 recvPending 保持置位，LinkFsm 立即排队下一次 QIRD。
+                     ++sim.qirds;
+                     if (sim.qirds == 1U) {
+                         sim.reply = "\r\n+QIRD: 14\r\nICY 200 OK\r\n\r\n\r\nOK\r\n";
+                     } else if (sim.flood) {
+                         sim.reply = "\r\n+QIRD: 4\r\nabcd\r\nOK\r\n";
+                     } else {
+                         sim.reply = "\r\n+QIRD: 0\r\n\r\nOK\r\n";
+                     }
                  }
                  return true;
              },
@@ -4091,8 +4125,57 @@ void wifiMqttAllowed(bool tls = false)
             const auto reply = std::exchange(modem.reply, {});
             rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, s_clock);
         }
+        if (!modem.urc.empty()) {
+            const auto urc = std::exchange(modem.urc, {});
+            rt.engine.feed({std::bit_cast<const uint8_t *>(urc.data()), urc.size()}, s_clock);
+        }
         static_cast<void>(context.net.poll(s_clock));
     };
+
+    if (stream) {
+        // 持续非空 QIRD 下 CA 变为过期：TLS 会话必须被关闭；明文会话不受影响。
+        const auto online = [&] {
+            return context.data.mqttStatus.read().state == mqtt::State::kOnline;
+        };
+        const auto runUntil = [&](auto ready, uint32_t ms) {
+            const uint32_t deadline = s_clock + ms;
+            while (!ready() && s_clock < deadline) {
+                tick();
+            }
+            return ready();
+        };
+        ca::setTime(ca_fixture::kNow);
+        if (tls) {
+            constexpr auto kOwner = ca::Owner::kHttp;
+            const std::string_view pem = ca_fixture::kValid;
+            CHECK(ca::begin(kOwner, ca::Target::kMqtt, pem.size(), s_clock) == ca::Result::kOk);
+            CHECK(ca::append(kOwner, 0U, ca_fixture::bytes(pem), s_clock) == ca::Result::kOk);
+            CHECK(ca::seal(kOwner, s_clock) == ca::Result::kOk);
+            ca::Info meta{};
+            CHECK(ca::finish(ca::time(), {}, nullptr, meta) == ca::Result::kOk);
+        }
+        // 先让 MQTT 在空闲链路上完成建链，再放开持续非空读流。
+        CHECK(runUntil(online, 60000U));
+        CHECK(rt.ntrip.state() == cellular::NtripState::kStreaming || modem.qirds > 0U);
+        modem.flood = true;
+        modem.urc = "\r\n+QIURC: \"recv\",0\r\n";
+        CHECK(runUntil([&] { return modem.qirds > 20U; }, 20000U));
+        CHECK(online() && modem.discs == 0U);
+        // 把时钟推过证书有效期上沿；CA 在有效期内曾被判定可用，之后变为过期。
+        ca::setTime(ca_fixture::kNow + 100LL * 365LL * 86400LL);
+        const unsigned before = modem.qirds;
+        if (tls) {
+            CHECK(runUntil([&] { return modem.discs > 0U; }, 15000U));
+            CHECK(!online());
+        } else {
+            CHECK(!runUntil([&] { return modem.discs > 0U; }, 15000U));
+            CHECK(online());
+        }
+        // 关闭窗口之后 NTRIP 读流继续推进，不会被优先关闭标记卡死。
+        CHECK(runUntil([&] { return modem.qirds > before + 20U; }, 20000U));
+        CHECK(rt.mqttCaCloseDeadline == 0U);
+        return;
+    }
 
     if (tls) {
         const auto noCa = [&] {
@@ -6630,6 +6713,10 @@ int main(int argc, const char **raw_args)
         wifiMqttAllowed();
     } else if (std::strcmp(argv[1], "mqtt_ca") == 0) {
         wifiMqttAllowed(true);
+    } else if (std::strcmp(argv[1], "mqtt_ca_stream_tls") == 0) {
+        wifiMqttAllowed(true, true);
+    } else if (std::strcmp(argv[1], "mqtt_ca_stream_plain") == 0) {
+        wifiMqttAllowed(false, true);
     } else if (std::strcmp(argv[1], "http_probe_net") == 0) {
         httpProbeThroughNet();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {

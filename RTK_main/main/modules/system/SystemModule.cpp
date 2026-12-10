@@ -1,7 +1,11 @@
 // 系统模块实现：prepare() 解析 SN 并生成设备名，startBt() 初始化蓝牙，poll() 发布系统与执行器状态。
 // prepare()/startBt() 由启动任务调用；poll() 在 kLink 任务；蓝牙/NVS/日志调用可阻塞，非 ISR 安全。
 #include "modules/system/SystemModule.hpp"
+#include "modules/ca/CaStore.hpp"
+#include "modules/ca/CaTime.hpp"
 #include "modules/system/SystemMemory.hpp"
+#include "rtos/EspStatus.hpp"
+#include "support/UtcTime.hpp"
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
 #include <cstdio>
@@ -10,6 +14,7 @@
 #include "esp_system.h"
 #include "SppServer.h"
 #if defined(ESP_PLATFORM)
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "modules/ota/OtaRuntime.hpp"
 #endif
@@ -22,6 +27,21 @@ constexpr size_t kMacSnLowByte = 5;
 constexpr uint8_t kNibbleMask = 0x0F;
 constexpr unsigned kNibbleShift = 4;
 constexpr size_t kDeviceNameMax = kDeviceNameBuf - 1U;
+#if RTK_GNSS_ENABLED
+constexpr uint32_t kFixExpiryMs = 2000U; ///< 与围栏一致：定位超过 2 s 不再作为授时锚点
+#endif
+
+/** @brief 取 64 位单调开机毫秒。 @retval 开机毫秒，不回绕。 @note 线程安全，非 ISR。 */
+uint64_t uptimeMs64() noexcept
+{
+#if defined(ESP_PLATFORM)
+    // esp_timer_get_time 返回非负开机微秒。
+    return static_cast<uint64_t>(esp_timer_get_time()) / 1000U;
+#else
+    // 主机检查没有 esp_timer；32 位毫秒足够覆盖单次测试。
+    return rtos::nowMs();
+#endif
+}
 } // namespace
 bool deriveSnFromMac(std::span<const uint8_t, core::kAddrLen> mac,
                      std::span<char, NVS_STORE_SN_MAX + 1U> out) noexcept
@@ -108,6 +128,47 @@ void SystemModule::prepare() noexcept
     ctx().data.systemStatus.write(status_);
 }
 
+void SystemModule::updateGnssAnchor() noexcept
+{
+#if RTK_GNSS_ENABLED
+    const auto fix = ctx().data.gnssFix.read().fix;
+    const uint32_t age = rtos::nowMs() - fix.updateMs;
+    if (fix.updateMs == 0U || fix.updateMs == gnssFixMs_ || age > kFixExpiryMs ||
+        fix.utc.ms >= 60000U) {
+        return;
+    }
+    const uint64_t epoch = utcToEpochMs(fix.utc.year, fix.utc.month, fix.utc.day, fix.utc.hour,
+                                        fix.utc.minute, static_cast<uint8_t>(fix.utc.ms / 1000U),
+                                        static_cast<uint16_t>(fix.utc.ms % 1000U));
+    const uint64_t current = uptimeMs64();
+    if (epoch != 0U && current >= age) {
+        gnssFixMs_ = fix.updateMs;
+        gnssEpochMs_ = epoch;
+        gnssAnchorUptimeMs_ = current - age;
+        gnssAnchored_ = true;
+    }
+#endif
+}
+
+void SystemModule::publishCaTime() noexcept
+{
+    updateGnssAnchor();
+    // 先读 cell 再取开机毫秒：kNet 并发写入的新锚点不会晚于本轮采样时刻。
+    const auto cell = ctx().data.cellTime.read();
+    const uint64_t nowUptime = uptimeMs64();
+    std::optional<uint64_t> gnssNow{};
+    if (gnssAnchored_ && nowUptime >= gnssAnchorUptimeMs_) {
+        gnssNow = gnssEpochMs_ + (nowUptime - gnssAnchorUptimeMs_);
+    }
+    const auto decision = ca::arbitrateCaTime(gnssNow, cell, nowUptime);
+    ca::setTime(decision.epochSec);
+    ctx().data.caTime.write(decision);
+    if (decision.conflict && cell.seq != warnedCellSeq_) {
+        warnedCellSeq_ = cell.seq;
+        FW_LOGW(fw::TraceCat::kSys, "time: gnss/cell conflict >300s, using gnss");
+    }
+}
+
 bool SystemModule::poll(uint32_t /*nowMs*/) noexcept
 {
 #if defined(ESP_PLATFORM)
@@ -138,6 +199,7 @@ bool SystemModule::poll(uint32_t /*nowMs*/) noexcept
         ctx().data.ioExecStats.write(ctx().ioExecutor->stats());
     }
 #endif
+    publishCaTime();
     return false;
 }
 } // namespace app

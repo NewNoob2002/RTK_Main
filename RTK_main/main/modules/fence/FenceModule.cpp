@@ -13,12 +13,12 @@
 #include "def/IndicatorDef.hpp"
 #include "esp_timer.h"
 #include "fw/Log.hpp"
-#include "modules/ca/CaStore.hpp"
 #include "modules/fence/FenceWire.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "proto/AlarmCodec.hpp"
 #include "proto/Bytes.hpp"
 #include "rtos/EspStatus.hpp"
+#include "support/UtcTime.hpp"
 
 namespace app {
 namespace {
@@ -391,14 +391,6 @@ void FenceModule::publishMqttSnapshot() noexcept
     mqtt_.profileRev = store_.getProfile().rev;
     mqtt_.versionReadable = readable;
     taskEXIT_CRITICAL(&queueMux_);
-    const auto cell = appContext().data.cellTime.read();
-    const auto decision = arbitrateCaTime(stamp, cell, nowUptime);
-    ca::setTime(decision.epochSec);
-    appContext().data.caTime.write(decision);
-    if (decision.conflict && cell.seq != warnedCellSeq_) {
-        warnedCellSeq_ = cell.seq;
-        FW_LOGW(fw::TraceCat::kSys, "time: gnss/cell conflict >300s, using gnss");
-    }
 }
 
 void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept

@@ -47,7 +47,7 @@ endforeach()
 
 add_executable(test_cell_time TestCellTime.cpp
     ${PROJ_ROOT}/main/modules/net/CellTime.cpp
-    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+    ${PROJ_ROOT}/main/support/UtcTime.cpp)
 target_include_directories(test_cell_time PRIVATE ${PROJ_ROOT}/main)
 target_compile_options(test_cell_time PRIVATE ${PROJ_CXX_STRICT})
 target_link_libraries(test_cell_time PRIVATE cellular unity)

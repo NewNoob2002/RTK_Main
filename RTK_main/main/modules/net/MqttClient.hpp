@@ -92,6 +92,16 @@ public:
         return opened_ || step_ == Action::kOpen || step_ == Action::kClose;
     }
 
+    /**
+     * @brief 当前是否存在依赖 CA 的 TLS 会话（含建链、在线与关闭中）。
+     * @retval true 配置为 TLS 且状态机不在空闲态；明文 MQTT 与未启动会话返回 false。
+     * @note 仅 kNet；用于区分“实际 TLS 绑定失效”与明文会话的 CA 变化。
+     */
+    [[nodiscard]] bool tlsActive() const noexcept
+    {
+        return startTls_ && status_.state != State::kIdle;
+    }
+
     /** @brief 请求断开旧配置并重新建链。 @note 仅 kNet。 */
     void reconnect() noexcept
     {

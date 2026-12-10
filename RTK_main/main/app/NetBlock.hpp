@@ -1,5 +1,5 @@
 // 4G 运行态块（ADR-0021 §2.1 / N1 裁决 #11）：执行器、控制存储与 NetModule 运行态合为一块，
-// 仅在“kNormal 启动且板型有 4G”时由启动期 boot_alloc 一次性分配（BootBuffers.cpp:91-92，含 Wi-Fi 配网模式）；其余情况零静态 RAM。
+// 仅在“kNormal 启动、板型有 4G 且蜂窝 UART 有效”时由启动期 boot_alloc 一次性分配（BootBuffers.cpp:91-92，含 Wi-Fi 配网模式）；其余情况零静态 RAM。
 #pragma once
 
 #include <cstddef>

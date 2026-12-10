@@ -6,6 +6,7 @@
 
 #include "cellular/AtEngine.hpp"
 #include "cellular/AtParse.hpp"
+#include "support/UtcTime.hpp"
 
 namespace app::net {
 namespace {
@@ -77,26 +78,34 @@ std::optional<uint64_t> parseQltsUtcMs(std::string_view line) noexcept
         return std::nullopt;
     }
     // 除年份外均为两位数，窄化到 uint8_t 无损；日期范围由共用转换函数校验。
-    const auto epochMs = fence::utcToEpochMs(
-        year, static_cast<uint8_t>(month), static_cast<uint8_t>(day), static_cast<uint8_t>(hour),
-        static_cast<uint8_t>(minute), static_cast<uint8_t>(second));
+    const auto epochMs = utcToEpochMs(year, static_cast<uint8_t>(month), static_cast<uint8_t>(day),
+                                      static_cast<uint8_t>(hour), static_cast<uint8_t>(minute),
+                                      static_cast<uint8_t>(second));
     return epochMs == 0U ? std::nullopt : std::optional<uint64_t>{epochMs};
 }
 
 void CellTimeSync::reset() noexcept
 {
-    candidateMs_ = 0U;
-    lastEpochMs_ = 0U;
+    epochMs_ = 0U;
+    anchorUptimeMs_ = 0U;
+    baseMs_ = 0U;
     dueAt_ = 0U;
     fails_ = 0U;
+    qltsLines_ = 0U;
     pending_ = false;
     wasReady_ = false;
     candidateValid_ = false;
     hasPendingSample_ = false;
 }
 
-void CellTimeSync::poll(cellular::AtEngine &at, uint32_t nowMs, bool ready, bool blocked) noexcept
+void CellTimeSync::poll(cellular::AtEngine &at, uint32_t nowMs, uint64_t nowUptimeMs, bool ready,
+                        bool blocked) noexcept
 {
+    // 已完成待取的样本锚点不得被后续轮询覆盖。
+    if (!hasPendingSample_) {
+        baseMs_ = nowMs;
+        anchorUptimeMs_ = nowUptimeMs;
+    }
     if (!ready) {
         wasReady_ = false;
         return;
@@ -116,7 +125,12 @@ void CellTimeSync::poll(cellular::AtEngine &at, uint32_t nowMs, bool ready, bool
         return;
     }
 
+    // 新查询开始前未被取走的旧样本作废，并为本次查询重新锁定时钟对应关系。
+    hasPendingSample_ = false;
+    baseMs_ = nowMs;
+    anchorUptimeMs_ = nowUptimeMs;
     candidateValid_ = false;
+    qltsLines_ = 0U;
     pending_ = at.submit({.text = "AT+QLTS=1",
                           .timeoutMs = kCommandTimeoutMs,
                           .onLine = &onLine,
@@ -126,12 +140,12 @@ void CellTimeSync::poll(cellular::AtEngine &at, uint32_t nowMs, bool ready, bool
                          nowMs);
 }
 
-bool CellTimeSync::takeSample(uint64_t nowUptimeMs, fence::CellTimeSample &out) noexcept
+bool CellTimeSync::takeSample(CellTimeSample &out) noexcept
 {
     if (!hasPendingSample_) {
         return false;
     }
-    out = {.epochMs = lastEpochMs_, .anchorUptimeMs = nowUptimeMs, .seq = seq_, .valid = true};
+    out = {.epochMs = epochMs_, .anchorUptimeMs = anchorUptimeMs_, .seq = seq_, .valid = true};
     hasPendingSample_ = false;
     return true;
 }
@@ -141,9 +155,12 @@ void CellTimeSync::onLine(void *ctx, std::string_view line) noexcept
     // ctx 来自本对象提交的 AT 命令。
     auto &self = *static_cast<CellTimeSync *>(ctx);
     if (self.pending_ && line.starts_with(kQltsPrefix)) {
+        if (self.qltsLines_ < 2U) {
+            ++self.qltsLines_;
+        }
         const auto epochMs = parseQltsUtcMs(line);
         self.candidateValid_ = epochMs.has_value();
-        self.candidateMs_ = epochMs.value_or(0U);
+        self.epochMs_ = epochMs.value_or(0U);
     }
 }
 
@@ -155,9 +172,12 @@ void CellTimeSync::onDone(void *ctx, const cellular::AtResponse &rsp) noexcept
         return;
     }
     self.pending_ = false;
-    if (rsp.result == cellular::AtResult::kOk && self.candidateValid_) {
+    // 多行 +QLTS 无法确认哪一行属于本次查询，丢弃并按失败退避。
+    if (rsp.result == cellular::AtResult::kOk && self.candidateValid_ && self.qltsLines_ == 1U) {
         self.hasPendingSample_ = true;
-        self.lastEpochMs_ = self.candidateMs_;
+        // 响应在上一次 poll 之后到达，用 32 位有符号差换算，回绕后 64 位仍单调。
+        const auto sinceBase = static_cast<int32_t>(rsp.nowMs - self.baseMs_);
+        self.anchorUptimeMs_ += static_cast<uint64_t>(int64_t{sinceBase});
         ++self.seq_;
         self.fails_ = 0U;
         self.dueAt_ = rsp.nowMs + kRefreshMs;

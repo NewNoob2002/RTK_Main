@@ -71,7 +71,8 @@ using MqttCa = SlotCa;
 /** @brief 分解 UTC 时间。 @param seconds: Unix 秒。 @retval UTC 日期。 */
 [[nodiscard]] Date dateOf(uint32_t seconds) noexcept;
 
-/** @brief 更新证书校验时钟。 @param now: 围栏发布的可靠 Unix 秒，未知时为空。 @note 仅 kLink。 */
+/** @brief 更新证书校验时钟。 @param now: SystemModule 仲裁的可靠 Unix 秒，未知时为空。
+ * @note 仅 kLink。有时间时刷新各槽的过期粘滞标记；失去时源时，已判过期的证书保持 kExpired，不回落 kTimeUnknown。 */
 void setTime(Epoch now) noexcept;
 /** @brief 读取证书校验时钟。 @retval 可靠 Unix 秒。 @note 任意任务，非 ISR。 */
 [[nodiscard]] Epoch time() noexcept;

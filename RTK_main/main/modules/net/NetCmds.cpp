@@ -23,7 +23,7 @@
 #include "cli/Console.hpp"
 #include "cli/Out.hpp"
 #include "def/NetStatusText.hpp"
-#include "modules/fence/TimeBase.hpp"
+#include "def/TimeDef.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "support/ConsoleSupport.hpp"
 #include "rtos/EspStatus.hpp"
@@ -55,7 +55,7 @@ const char *connStateName(uint8_t state) noexcept
  * @retval 指向 out 的 C 字符串；无有效时间或转换失败时为 "none"（静态）
  * @note 仅 console REPL 任务，零堆，非 ISR。
  */
-const char *formatCaUtc(const fence::CaTimeDecision &decision, std::array<char, 24U> &out) noexcept
+const char *formatCaUtc(const CaTimeDecision &decision, std::array<char, 24U> &out) noexcept
 {
     if (!decision.epochSec.has_value()) {
         return "none";
@@ -95,9 +95,9 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         const auto caTime = self.data.caTime.read();
         std::array<char, 24U> iso{};
         const char *source = "none";
-        if (caTime.source == fence::CaTimeSource::kGnss) {
+        if (caTime.source == CaTimeSource::kGnss) {
             source = "gnss";
-        } else if (caTime.source == fence::CaTimeSource::kCell) {
+        } else if (caTime.source == CaTimeSource::kCell) {
             source = "cell";
         }
         std::array<char, 16U> age{};

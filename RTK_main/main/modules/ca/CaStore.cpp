@@ -24,6 +24,8 @@ constexpr std::array kTargets{Target::kMqtt, Target::kNtrip, Target::kHttp};
 struct Slot {
     Certificate cert{};
     Result result{};
+    /// 曾在可信时间下判定过期；仅运行态 RAM，不写 NVS。可信时间丢失后据此保持过期，防止回落 time_unknown 复活。
+    bool expiredSticky{};
 };
 
 struct Upload {
@@ -61,11 +63,28 @@ uint32_t &revisionFor(Target target) noexcept
     return s_revisions[static_cast<size_t>(target) - 1U];
 }
 
+/** @brief 按可信时间刷新槽位的过期粘滞标记。 @param slot: 目标槽位。 @param now: 可信 UTC 秒，空表示失去时源。
+ * @note 持 s_mux。有时间时：晚于 through 置位，处于有效期内清除；失去时源时保持原值。 */
+void refreshSticky(Slot &slot, Epoch now) noexcept
+{
+    if (!now || slot.cert.info.size == 0U) {
+        return;
+    }
+    if (*now > slot.cert.through) {
+        slot.expiredSticky = true;
+    } else if (stateOf(slot.cert, now) == State::kValid) {
+        slot.expiredSticky = false;
+    }
+}
+
 /** @brief 发布操作结果，只递增该目标的修订号。 @param target: 已验证目标。
  * @param slot: 新摘要及状态。 @note 持 s_mux。 */
 void publish(Target target, const Slot &slot) noexcept
 {
-    slotFor(target) = slot;
+    auto &dst = slotFor(target);
+    dst = slot;
+    dst.expiredSticky = false; // 新证书从头判定，不继承旧证书的过期记忆
+    refreshSticky(dst, s_time);
     ++revisionFor(target);
 }
 
@@ -107,12 +126,20 @@ std::span<uint8_t> buffer(const Upload &upload) noexcept
     return {upload.data, kHeaderSize + upload.total + 1U};
 }
 
+/** @brief 计算槽位证书状态，失去时源时已知过期的证书保持过期。 @param slot: 槽位。 @param now: 可信 UTC 秒。
+ * @retval 证书状态。 @note 持 s_mux。 */
+State stateWithSticky(const Slot &slot, Epoch now) noexcept
+{
+    const auto state = stateOf(slot.cert, now);
+    return state == State::kTimeUnknown && slot.expiredSticky ? State::kExpired : state;
+}
+
 /** @brief 检查缓存中的目标证书。 @param target: 已验证目标。 @retval 当前状态，读取失败视为过期。
  * @note 持 s_mux。 */
 State slotStateLocked(Target target) noexcept
 {
     const auto &slot = slotFor(target);
-    return slot.result == Result::kOk ? stateOf(slot.cert, s_time) : State::kExpired;
+    return slot.result == Result::kOk ? stateWithSticky(slot, s_time) : State::kExpired;
 }
 
 /** @brief 以指定模式打开 CA 命名空间。 @param mode: 读写模式。
@@ -230,6 +257,9 @@ void setTime(Epoch now) noexcept
 {
     const rtos::CriticalSection lock{s_mux};
     s_time = now;
+    for (auto &slot : s_slots) {
+        refreshSticky(slot, now);
+    }
 }
 
 Epoch time() noexcept
@@ -268,7 +298,7 @@ Result info(Target target, Epoch now, Info &out) noexcept
     const rtos::CriticalSection lock{s_mux};
     const auto &slot = slotFor(target);
     out = slot.cert.info;
-    out.state = stateOf(slot.cert, now);
+    out.state = stateWithSticky(slot, now);
     return slot.result;
 }
 

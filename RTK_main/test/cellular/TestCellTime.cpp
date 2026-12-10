@@ -5,11 +5,12 @@
 #include <limits>
 
 #include "cellular/AtEngine.hpp"
+#include "def/TimeDef.hpp"
 #include "modules/net/CellTime.hpp"
 #include "unity.h"
 
 namespace {
-using app::fence::CellTimeSample;
+using app::CellTimeSample;
 using app::net::CellTimeSync;
 using app::net::parseQltsUtcMs;
 using cellular::AtEngine;
@@ -26,6 +27,8 @@ struct Harness {
     std::array<char, AtEngine::kCmdBytes> lastTx{};
     size_t lastSize{};
     unsigned writes{};
+    uint64_t uptimeBase{uint64_t{1} << 32U}; ///< 32 位 tick 对应的 64 位基准，回绕时累加 2^32。
+    uint32_t lastNow{};
 };
 
 /** @brief 记录命令。 @param ctx: 测试对象。 @param bytes: 引擎写出的字节。 @retval 写出成功。 @note 仅主机测试。 */
@@ -58,6 +61,16 @@ void expectTx(const Harness &h, std::string_view expected)
 {
     const std::string_view actual{h.lastTx.data(), h.lastSize};
     TEST_ASSERT_TRUE(actual == expected);
+}
+
+/** @brief 以单调的 64 位开机时间驱动采样器。 @param h: 测试对象。 @param now: 32 位开机毫秒，回绕时自动进位。 @param ready: 已驻网。 @param blocked: AT 被独占。 @note 仅主机测试。 */
+void poll(Harness &h, uint32_t now, bool ready, bool blocked)
+{
+    if (now < h.lastNow && h.lastNow - now > (uint32_t{1} << 31U)) {
+        h.uptimeBase += uint64_t{1} << 32U;
+    }
+    h.lastNow = now;
+    h.sync.poll(h.engine, now, h.uptimeBase + now, ready, blocked);
 }
 
 /** @brief 校验实机格式、可选元数据和公历边界。 @note 仅主机测试。 */
@@ -106,35 +119,35 @@ void testFirstQueryAndRefresh()
 {
     Harness h;
     bind(h);
-    h.sync.poll(h.engine, 99U, false, false);
+    poll(h, 99U, false, false);
     TEST_ASSERT_EQUAL_UINT(0U, h.writes);
-    h.sync.poll(h.engine, 100U, true, false);
+    poll(h, 100U, true, false);
     TEST_ASSERT_TRUE(h.sync.active());
     expectTx(h, "AT+QLTS=1\r");
-    h.sync.poll(h.engine, 101U, true, false);
+    poll(h, 101U, true, false);
     TEST_ASSERT_EQUAL_UINT(1U, h.writes);
 
     feed(h, "+QLTS: \"2026/12/10,03:42:33+32,0\"\r\n", 110U);
     TEST_ASSERT_EQUAL_UINT32(0U, h.engine.stats().urcs);
     CellTimeSample sample{};
-    TEST_ASSERT_FALSE(h.sync.takeSample(110U, sample));
+    TEST_ASSERT_FALSE(h.sync.takeSample(sample));
     feed(h, "OK\r\n", 120U);
     TEST_ASSERT_FALSE(h.sync.active());
-    constexpr uint64_t kAnchor = (uint64_t{1} << 32U) + 120U;
-    TEST_ASSERT_TRUE(h.sync.takeSample(kAnchor, sample));
+    constexpr uint64_t kAnchor = (uint64_t{1} << 32U) + 120U; // OK 响应结算时刻，而非取样时刻
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
     TEST_ASSERT_TRUE(sample.valid);
     TEST_ASSERT_EQUAL_UINT64(kEpochMs, sample.epochMs);
     TEST_ASSERT_EQUAL_UINT64(kAnchor, sample.anchorUptimeMs);
     TEST_ASSERT_EQUAL_UINT32(1U, sample.seq);
-    TEST_ASSERT_FALSE(h.sync.takeSample(kAnchor + 1U, sample));
+    TEST_ASSERT_FALSE(h.sync.takeSample(sample));
 
     constexpr uint32_t kRefresh = 120U + CellTimeSync::kRefreshMs;
-    h.sync.poll(h.engine, kRefresh - 1U, true, false);
+    poll(h, kRefresh - 1U, true, false);
     TEST_ASSERT_EQUAL_UINT(1U, h.writes);
-    h.sync.poll(h.engine, kRefresh, true, false);
+    poll(h, kRefresh, true, false);
     TEST_ASSERT_EQUAL_UINT(2U, h.writes);
     feed(h, kReply, kRefresh + 10U);
-    TEST_ASSERT_TRUE(h.sync.takeSample(kRefresh + 10U, sample));
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
     TEST_ASSERT_EQUAL_UINT32(2U, sample.seq);
 }
 
@@ -145,15 +158,15 @@ void testRetry()
     bind(h);
     constexpr uint32_t kStart = std::numeric_limits<uint32_t>::max() - 100U;
     constexpr uint32_t kEmptyDone = kStart + 20U;
-    h.sync.poll(h.engine, kStart, true, false);
+    poll(h, kStart, true, false);
     feed(h, "+QLTS: \"\"\r\nOK\r\n", kEmptyDone);
     CellTimeSample sample{};
-    TEST_ASSERT_FALSE(h.sync.takeSample(kEmptyDone, sample));
+    TEST_ASSERT_FALSE(h.sync.takeSample(sample));
 
     constexpr uint32_t kFastRetry = kEmptyDone + CellTimeSync::kRetryFastMs;
-    h.sync.poll(h.engine, kFastRetry - 1U, true, false);
+    poll(h, kFastRetry - 1U, true, false);
     TEST_ASSERT_EQUAL_UINT(1U, h.writes);
-    h.sync.poll(h.engine, kFastRetry, true, false);
+    poll(h, kFastRetry, true, false);
     TEST_ASSERT_EQUAL_UINT(2U, h.writes);
     feed(h, "+QLTS: \"2026/12/10,03:42:33+32,0\"\r\n", kFastRetry + 1U);
     constexpr uint32_t kTimeout = kFastRetry + CellTimeSync::kCommandTimeoutMs;
@@ -162,15 +175,15 @@ void testRetry()
     h.engine.poll(kTimeout);
     TEST_ASSERT_EQUAL_UINT32(1U, h.engine.stats().timeouts);
     TEST_ASSERT_FALSE(h.sync.active());
-    TEST_ASSERT_FALSE(h.sync.takeSample(kTimeout, sample));
+    TEST_ASSERT_FALSE(h.sync.takeSample(sample));
 
     constexpr uint32_t kSlowRetry = kTimeout + CellTimeSync::kRetrySlowMs;
-    h.sync.poll(h.engine, kSlowRetry - 1U, true, false);
+    poll(h, kSlowRetry - 1U, true, false);
     TEST_ASSERT_EQUAL_UINT(2U, h.writes);
-    h.sync.poll(h.engine, kSlowRetry, true, false);
+    poll(h, kSlowRetry, true, false);
     TEST_ASSERT_EQUAL_UINT(3U, h.writes);
     feed(h, kReply, kSlowRetry + 1U);
-    TEST_ASSERT_TRUE(h.sync.takeSample(kSlowRetry + 1U, sample));
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
     TEST_ASSERT_EQUAL_UINT32(1U, sample.seq);
 }
 
@@ -179,31 +192,31 @@ void testReconnectAndReset()
 {
     Harness h;
     bind(h);
-    h.sync.poll(h.engine, 100U, true, false);
+    poll(h, 100U, true, false);
     feed(h, kReply, 110U);
-    h.sync.poll(h.engine, 120U, false, false);
+    poll(h, 120U, false, false);
     CellTimeSample sample{};
-    TEST_ASSERT_TRUE(h.sync.takeSample(120U, sample));
-    h.sync.poll(h.engine, 130U, true, true);
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
+    poll(h, 130U, true, true);
     TEST_ASSERT_FALSE(h.sync.active());
     TEST_ASSERT_EQUAL_UINT(1U, h.writes);
-    h.sync.poll(h.engine, 140U, true, false);
+    poll(h, 140U, true, false);
     TEST_ASSERT_TRUE(h.sync.active());
     TEST_ASSERT_EQUAL_UINT(2U, h.writes);
     feed(h, kReply, 150U);
 
-    h.sync.poll(h.engine, 151U, false, false);
-    h.sync.poll(h.engine, 152U, true, false);
+    poll(h, 151U, false, false);
+    poll(h, 152U, true, false);
     TEST_ASSERT_TRUE(h.sync.active());
     feed(h, "+QLTS: \"2026/12/10,03:42:33+32,0\"\r\n", 155U);
     h.engine.powerDown(160U);
     h.sync.reset();
     TEST_ASSERT_FALSE(h.sync.active());
-    TEST_ASSERT_FALSE(h.sync.takeSample(160U, sample));
-    h.sync.poll(h.engine, 200U, true, false);
+    TEST_ASSERT_FALSE(h.sync.takeSample(sample));
+    poll(h, 200U, true, false);
     expectTx(h, "AT+QLTS=1\r");
     feed(h, kReply, 210U);
-    TEST_ASSERT_TRUE(h.sync.takeSample(210U, sample));
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
     TEST_ASSERT_EQUAL_UINT32(3U, sample.seq);
 }
 
@@ -217,18 +230,18 @@ void testBusyQueue()
     constexpr cellular::AtCommand kQird{.text = "AT+QIRD=0,512",
                                         .timeoutMs = CellTimeSync::kStarveMs + 1000U};
     TEST_ASSERT_TRUE(h.engine.submit(kQird, kDue));
-    h.sync.poll(h.engine, kDue, true, false);
-    h.sync.poll(h.engine, kStarved - 1U, true, false);
+    poll(h, kDue, true, false);
+    poll(h, kStarved - 1U, true, false);
     TEST_ASSERT_FALSE(h.sync.active());
     for (size_t index = 1U; index < AtEngine::kQueueDepth; ++index) {
         TEST_ASSERT_TRUE(h.engine.submit(kQird, kStarved - 1U));
     }
-    h.sync.poll(h.engine, kStarved, true, false);
+    poll(h, kStarved, true, false);
     TEST_ASSERT_FALSE(h.sync.active());
 
     feed(h, "OK\r\n", kStarved + 1U);
     TEST_ASSERT_TRUE(h.engine.busy());
-    h.sync.poll(h.engine, kStarved + 1U, true, false);
+    poll(h, kStarved + 1U, true, false);
     TEST_ASSERT_TRUE(h.sync.active());
     expectTx(h, "AT+QIRD=0,512\r");
     feed(h, "OK\r\n", kStarved + 2U);
@@ -237,6 +250,53 @@ void testBusyQueue()
     TEST_ASSERT_EQUAL_UINT(4U, h.writes);
     feed(h, kReply, kStarved + 4U);
     TEST_ASSERT_FALSE(h.sync.active());
+}
+
+/** @brief 同一次查询出现多条 +QLTS 行时视为歧义，丢弃样本并按快速退避重试。 @note 仅主机测试。 */
+void testAmbiguousLines()
+{
+    Harness h;
+    bind(h);
+    poll(h, 100U, true, false);
+    feed(h, "+QLTS: \"2026/12/10,03:42:33+32,0\"\r\n", 105U);
+    feed(h, "+QLTS: \"2026/12/10,03:42:34+32,0\"\r\n", 106U);
+    feed(h, "OK\r\n", 110U);
+    CellTimeSample sample{};
+    TEST_ASSERT_FALSE(h.sync.active());
+    TEST_ASSERT_FALSE(h.sync.takeSample(sample));
+    constexpr uint32_t kRetry = 110U + CellTimeSync::kRetryFastMs;
+    poll(h, kRetry - 1U, true, false);
+    TEST_ASSERT_EQUAL_UINT(1U, h.writes);
+    poll(h, kRetry, true, false);
+    TEST_ASSERT_EQUAL_UINT(2U, h.writes);
+    // 无关行照常忽略，不计入歧义。
+    feed(h, "+CSQ: 20,99\r\n", kRetry + 1U);
+    feed(h, kReply, kRetry + 2U);
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
+    TEST_ASSERT_EQUAL_UINT32(1U, sample.seq);
+    TEST_ASSERT_EQUAL_UINT64(kEpochMs, sample.epochMs);
+}
+
+/** @brief 锚点在 OK 响应当下按 64 位开机毫秒锁定，晚取样不改变锚点，且跨 49.7 天回绕正确。 @note 仅主机测试。 */
+void testAnchorLockedAtResponse()
+{
+    Harness h;
+    bind(h);
+    // 开机已超过 2^32 ms（约 49.7 天），tick 即将回绕。
+    h.uptimeBase = uint64_t{3} << 32U;
+    constexpr uint32_t kStart = std::numeric_limits<uint32_t>::max() - 50U;
+    poll(h, kStart, true, false);
+    const uint64_t startUptime = h.uptimeBase + kStart;
+    // 响应在 32 位回绕之后到达；锚点必须是 64 位的 startUptime + 80。
+    constexpr uint32_t kDone = kStart + 80U;
+    feed(h, kReply, kDone);
+    // 后续 poll 推进了 tick，但不得影响已锁定的锚点。
+    poll(h, kDone + 5000U, false, false);
+    CellTimeSample sample{};
+    TEST_ASSERT_TRUE(h.sync.takeSample(sample));
+    TEST_ASSERT_EQUAL_UINT64(startUptime + 80U, sample.anchorUptimeMs);
+    TEST_ASSERT_TRUE(sample.anchorUptimeMs > (uint64_t{3} << 32U));
+    TEST_ASSERT_EQUAL_UINT64(kEpochMs, sample.epochMs);
 }
 } // namespace
 
@@ -255,5 +315,7 @@ int main()
     RUN_TEST(testRetry);
     RUN_TEST(testReconnectAndReset);
     RUN_TEST(testBusyQueue);
+    RUN_TEST(testAmbiguousLines);
+    RUN_TEST(testAnchorLockedAtResponse);
     return UNITY_END();
 }

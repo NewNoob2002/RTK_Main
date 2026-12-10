@@ -6,7 +6,7 @@
 #include <optional>
 #include <string_view>
 
-#include "modules/fence/TimeBase.hpp"
+#include "def/TimeDef.hpp"
 
 namespace cellular {
 class AtEngine;
@@ -42,21 +42,23 @@ public:
      * @brief 在驻网且到期时提交 AT+QLTS=1，繁忙超过饥饿上限时尝试排队。
      * @param at: 持有命令及回调的 AT 引擎。
      * @param nowMs: 当前 32 位单调开机毫秒。
+     * @param nowUptimeMs: 与 nowMs 同一时刻的 64 位单调开机毫秒。
      * @param ready: 蜂窝链路已驻网并可查询。
      * @param blocked: 当前操作独占 AT 通道。
-     * @note 仅 kNet；本对象地址须保持有效，直到在途或排队的命令结束。
+     * @note 仅 kNet；本对象地址须保持有效，直到在途或排队的命令结束。每次调用无条件刷新
+     *       32/64 位时钟对应关系，响应到达时据此换算锚点，该关系对 49.7 天回绕保持正确。
      */
-    void poll(cellular::AtEngine &at, uint32_t nowMs, bool ready, bool blocked) noexcept;
+    void poll(cellular::AtEngine &at, uint32_t nowMs, uint64_t nowUptimeMs, bool ready,
+              bool blocked) noexcept;
 
     /**
      * @brief 取走最新完成的网络时间样本。
-     * @param nowUptimeMs: 取样时的 64 位单调开机毫秒。
-     * @param[out] out: 有新样本时写入样本，其他情况保持原值。
+     * @param[out] out: 有新样本时写入已带锚点的样本，其他情况保持原值。
      * @retval true 取得一份新样本。
      * @retval false 当前没有新样本。
-     * @note 仅 kNet；收到查询结果后在同一轮取样以建立开机时钟锚点。
+     * @note 仅 kNet；锚点已在收到成功 OK 响应时锁定，与取样时刻无关。
      */
-    [[nodiscard]] bool takeSample(uint64_t nowUptimeMs, fence::CellTimeSample &out) noexcept;
+    [[nodiscard]] bool takeSample(CellTimeSample &out) noexcept;
 
     /** @brief 查询本命令是否已排队或在途。 @retval 有未完成的查询时为真。 @note 仅 kNet。 */
     [[nodiscard]] bool active() const noexcept
@@ -70,17 +72,20 @@ private:
     /** @brief 提交有效样本或设置重试间隔。 @param ctx: 查询调度器。 @param rsp: 引擎完成结果。 @note 仅 kNet。 */
     static void onDone(void *ctx, const cellular::AtResponse &rsp) noexcept;
 
-    uint64_t candidateMs_{};
-    uint64_t lastEpochMs_{};
+    uint64_t epochMs_{};        ///< 本次查询的候选值，成功后即为待取样本的 UTC。
+    uint64_t anchorUptimeMs_{}; ///< 空闲时随 poll 跟踪 64 位开机毫秒；OK 结算时就地换算为锚点。
+    uint32_t baseMs_{};         ///< 最近一次 poll 的 32 位开机毫秒，与 anchorUptimeMs_ 同一时刻。
     uint32_t dueAt_{};
     uint32_t seq_{};
-    uint8_t fails_{};
-    bool pending_{};
-    bool wasReady_{};
-    bool candidateValid_{};
-    bool hasPendingSample_{};
+    // 位域合并计数与标志，使对象保持 32 字节（NetBlock 静态预算已无余量）。
+    uint8_t fails_ : 2 {};     ///< 连续失败次数，第二次后饱和。
+    uint8_t qltsLines_ : 2 {}; ///< 本次查询收到的 +QLTS 行数，饱和于 2，超过 1 行视为歧义。
+    uint8_t pending_ : 1 {};
+    uint8_t wasReady_ : 1 {};
+    uint8_t candidateValid_ : 1 {};
+    uint8_t hasPendingSample_ : 1 {};
 };
 
-static_assert(sizeof(CellTimeSync) <= 48U);
+static_assert(sizeof(CellTimeSync) <= 32U);
 
 } // namespace app::net

@@ -66,9 +66,27 @@ private:
         return *context_;
     }
 
+    /**
+     * @brief 仲裁 CA 校期可信时间，更新证书存储时钟并发布 caTime 快照
+     * @note 仅 kLink；本模块是 ca::setTime 与 data.caTime 的唯一写者。先读 cell 样本再取
+     *       64 位开机毫秒，避免 kNet 并发写入的新锚点晚于采样时刻。不分配，非 ISR。
+     */
+    void publishCaTime() noexcept;
+
+    /**
+     * @brief 刷新 GNSS UTC 锚点（仅在新定位且未过期时更新）
+     * @note 仅 kLink；沿用围栏 TimeBase 的外推语义：锚点保留，按开机毫秒推进。
+     */
+    void updateGnssAnchor() noexcept;
+
     AppContext *context_ = nullptr;
     SystemStatus status_{};
     bool lowHeapWarned_ = false;
+    bool gnssAnchored_ = false;        ///< 已有 GNSS UTC 锚点
+    uint32_t gnssFixMs_ = 0U;          ///< 已消费的最后一次定位更新时间
+    uint32_t warnedCellSeq_ = 0U;      ///< 已就冲突告警过的 cell 样本序号
+    uint64_t gnssEpochMs_ = 0U;        ///< 锚点处的 GNSS Unix 毫秒
+    uint64_t gnssAnchorUptimeMs_ = 0U; ///< 锚点处的 64 位开机毫秒
 };
 /**
  * @brief 从蓝牙 MAC 尾两字节派生四位十六进制 SN

@@ -149,6 +149,21 @@ void testReplyPrefix()
     uint32_t token = 0U;
     CHECK(box.take(cmd, token, prefix));
     CHECK(prefix == "+CEREG:");
+    // 蜂窝时间只读命令经 take() 后的应答前缀。
+    const struct {
+        const char *at;
+        const char *expect;
+    } timeCmds[] = {{"AT+QLTS=1", "+QLTS:"},
+                    {"AT+QLTS=2", "+QLTS:"},
+                    {"AT+CCLK?", "+CCLK:"},
+                    {"AT+CTZU?", "+CTZU:"}};
+    for (const auto &item : timeCmds) {
+        NetMailbox timeBox;
+        CHECK(timeBox.submit(item.at) == fw::Status::kOk);
+        CHECK(timeBox.take(cmd, token, prefix));
+        CHECK(cmd == item.at);
+        CHECK(prefix == item.expect);
+    }
 }
 
 void testMailboxLifecycle()

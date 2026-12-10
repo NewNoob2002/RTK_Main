@@ -34,7 +34,7 @@
 #include "def/RtcmDef.hpp"
 #include "def/StorageDef.hpp"
 #include "def/SystemDef.hpp"
-#include "modules/fence/TimeBase.hpp"
+#include "def/TimeDef.hpp"
 #include "modules/rtcm/RtcmForwarder.hpp"
 #include "PhoneCompatService.hpp"
 
@@ -156,8 +156,8 @@ struct DataCenter {
     fw::Slot<SystemMode> systemMode{};
     fw::Slot<PowerSnapshot> powerStatus{};
     fw::Slot<OledStatus> oledStatus{};
-    fw::Slot<fence::CellTimeSample> cellTime{};    // kNet 单写，kLink 和控制台只读。
-    fw::Slot<fence::CaTimeDecision> caTime{};      // kLink 单写，控制台只读。
+    fw::Slot<CellTimeSample> cellTime{};           // kNet 单写，kLink 和控制台只读。
+    fw::Slot<CaTimeDecision> caTime{};             // kLink 单写，控制台只读。
     fw::Slot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
     fw::Slot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
     fw::Slot<NtripPatch> ntripPatch{};
