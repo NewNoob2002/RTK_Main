@@ -4224,6 +4224,198 @@ void wifiMqttAllowed(bool tls = false)
     CHECK(!rt.serverWarning.active);
 }
 
+/** @brief 验证 HTTPS 证书探测经 kNet 命令、URC 分发与 DataCenter 状态的完整链路。 */
+void httpProbeThroughNet()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    CHECK(fw::isOk(context.storage.init()));
+
+    NetConfigView netCfg = context.data.netConfig.read();
+    netCfg.available = true;
+    netCfg.enable = true;
+    netCfg.enableRevision = 1U;
+    context.data.netConfig.write(netCfg);
+    auto power = context.data.powerStatus.read();
+    power.batteryPct = 80U;
+    context.data.powerStatus.write(power);
+
+    NetModule::Runtime rt{};
+    context.net.bindContext(context);
+    context.net.bindRuntime(rt);
+    CHECK(fw::isOk(context.net.init()) && context.net.present() && rt.uartInstalled);
+
+    struct Modem {
+        std::string reply{};
+        std::string uploadedCa{};
+        std::string url{};
+        bool pdpUp = false;
+        bool expectingCa = false;
+        bool expectingUrl = false;
+        bool holdGet = false; // true：QHTTPGET 只回 OK，不给结果 URC
+        bool getSent = false;
+        unsigned uploads = 0U;
+        unsigned stops = 0U;
+    };
+    static Modem s_modem{};
+    s_modem = {};
+    ModuleTestAccess::bindNetModem(
+        context.net, +[](void *, std::span<const uint8_t> bytes) noexcept {
+            auto &sim = s_modem;
+            const std::string_view cmd{std::bit_cast<const char *>(bytes.data()), bytes.size()};
+            if (sim.expectingCa) {
+                sim.expectingCa = false;
+                sim.uploadedCa = cmd;
+                unsigned checksum = 0U;
+                for (size_t i = 0; i < bytes.size(); ++i) {
+                    checksum ^= static_cast<unsigned>(bytes[i]) << (i % 2U == 0U ? 8U : 0U);
+                }
+                std::array<char, 64> reply{};
+                std::snprintf(reply.data(), reply.size(), "\r\n+QFUPL: %zu,%04x\r\nOK\r\n",
+                              bytes.size(), checksum);
+                sim.reply = reply.data();
+                return true;
+            }
+            if (sim.expectingUrl) {
+                sim.expectingUrl = false;
+                sim.url = cmd;
+                sim.reply = "\r\nOK\r\n";
+                return true;
+            }
+            sim.reply = "\r\nOK\r\n";
+            if (cmd.starts_with("AT+CPIN?")) {
+                sim.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+            } else if (cmd.starts_with("AT+CEREG?") || cmd.starts_with("AT+CREG?")) {
+                sim.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+            } else if (cmd.starts_with("AT+QIACT=1")) {
+                sim.pdpUp = true;
+            } else if (cmd.starts_with("AT+QIACT?") && sim.pdpUp) {
+                sim.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+            } else if (cmd.starts_with("AT+QFLST=")) {
+                sim.reply = "\r\n+CME ERROR: 405\r\n";
+            } else if (cmd.starts_with("AT+QFUPL=")) {
+                ++sim.uploads;
+                sim.expectingCa = true;
+                sim.reply = "\r\nCONNECT\r\n";
+            } else if (cmd.starts_with("AT+QHTTPURL=")) {
+                sim.expectingUrl = true;
+                sim.reply = "\r\nCONNECT\r\n";
+            } else if (cmd.starts_with("AT+QHTTPGET=")) {
+                sim.getSent = true;
+                sim.reply = sim.holdGet ? "\r\nOK\r\n" : "\r\nOK\r\n\r\n+QHTTPGET: 0,200,15\r\n";
+            } else if (cmd.starts_with("AT+QHTTPSTOP")) {
+                ++sim.stops;
+            }
+            return true;
+        });
+    rt.fsm.bind(rt.engine,
+                {.ctx = &s_modem, .setPower = +[](void *, bool) noexcept { return true; }}, {});
+
+    s_clock = 1000U;
+    const auto tick = [&] {
+        s_clock += 50U;
+        if (!s_modem.reply.empty()) {
+            const auto reply = std::exchange(s_modem.reply, {});
+            rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, s_clock);
+        }
+        static_cast<void>(context.net.poll(s_clock));
+    };
+    const auto runUntil = [&](auto done) {
+        const uint32_t deadline = s_clock + 60000U;
+        while (!done() && s_clock < deadline) {
+            tick();
+        }
+        CHECK(done());
+    };
+    const auto status = [&] { return context.data.httpStatus.read(); };
+    uint32_t token = 0U;
+    // 与控制台一致：先写请求槽，再用小端令牌投递命令。
+    const auto probe = [&](std::string_view url, bool readBody, uint32_t cmdToken) {
+        HttpProbeRequest req{};
+        std::memcpy(req.url.data(), url.data(), url.size());
+        req.token = token;
+        req.readBody = readBody;
+        context.data.httpRequest.write(req);
+        fw::Command cmd{};
+        cmd.verb = static_cast<uint8_t>(NetVerb::kHttpProbe);
+        cmd.argLen = sizeof(cmdToken);
+        for (size_t i = 0U; i < sizeof(cmdToken); ++i) {
+            cmd.args[i] = static_cast<uint8_t>(cmdToken >> (8U * i));
+        }
+        fw::CommandResult res{};
+        context.net.onCommand(cmd, res);
+        return res;
+    };
+    const auto nextToken = [&] { return ++token; };
+    constexpr std::string_view kUrl = "https://example.com/ca-probe";
+
+    runUntil([&] { return rt.fsm.configReady(); });
+    CHECK(status().state == http::State::kIdle);
+
+    // 无 CA：命令被同步拒绝，原因经 httpStatus 暴露。
+    auto res = probe(kUrl, false, nextToken());
+    CHECK(res.status == fw::Result::kInvalidState && res.detail == http::kNoCa);
+    CHECK(status().state == http::State::kFailed && status().error == http::kNoCa);
+
+    ca::setTime(ca_fixture::kNow);
+    constexpr auto kOwner = ca::Owner::kHttp;
+    CHECK(ca::begin(kOwner, ca::Target::kHttp, ca_fixture::kValid.size(), s_clock) ==
+          ca::Result::kOk);
+    CHECK(ca::append(kOwner, 0U, ca_fixture::bytes(ca_fixture::kValid), s_clock) ==
+          ca::Result::kOk);
+    CHECK(ca::seal(kOwner, s_clock) == ca::Result::kOk);
+    ca::Info meta{};
+    CHECK(ca::finish(ca::time(), {}, nullptr, meta) == ca::Result::kOk);
+    tick(); // refreshHttpCa 在 poll 中绑定新版本
+
+    // URL 非法 / 令牌过期。
+    res = probe("http://example.com/", false, nextToken());
+    CHECK(res.status == fw::Result::kInvalidArg && res.detail == http::kBadUrl);
+    CHECK(status().state == http::State::kFailed && status().error == http::kBadUrl);
+    nextToken();
+    res = probe(kUrl, false, token - 1U);
+    CHECK(res.status == fw::Result::kInvalidState && res.detail == 0);
+
+    // 成功路径：QHTTPGET 结果 URC 经 NetModule 的 URC 钩子路由到探测器。
+    res = probe(kUrl, false, nextToken());
+    CHECK(res.status == fw::Result::kOk);
+    CHECK(status().state == http::State::kRunning);
+    CHECK(probe(kUrl, false, nextToken()).status == fw::Result::kBusy);
+    CHECK(status().state == http::State::kRunning); // 拒绝重复启动不破坏在途探测
+    runUntil([&] { return status().state != http::State::kRunning; });
+    const auto done = status();
+    CHECK(done.state == http::State::kOk && done.httpCode == 200U && done.contentLen == 15U);
+    CHECK(done.step == http::Step::kDone && done.error == 0);
+    CHECK(s_modem.uploads == 1U && s_modem.uploadedCa == ca_fixture::kValid);
+    CHECK(s_modem.url == kUrl);
+    const auto hashHex = ca::hexOf(meta.hash); // 持有数组，避免 string_view 悬空
+    const std::string_view expectedHash{hashHex.data(), 16U};
+    CHECK(std::string_view{done.caHashPrefix.data()} == expectedHash);
+    // 借用的 CA 事务缓冲已归还，其他所有者可立即开始上传。
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kOk);
+    ca::cancel(ca::Owner::kPhone);
+
+    // 中止：结果 URC 不来，kHttpAbort 立即进入失败并清理会话、归还 CA。
+    s_modem.holdGet = true;
+    s_modem.getSent = false;
+    res = probe(kUrl, false, nextToken());
+    CHECK(res.status == fw::Result::kOk);
+    runUntil([&] { return s_modem.getSent; });
+    CHECK(status().state == http::State::kRunning);
+    fw::CommandResult abortRes{};
+    context.net.onCommand({.verb = static_cast<uint8_t>(NetVerb::kHttpAbort)}, abortRes);
+    CHECK(abortRes.status == fw::Result::kOk);
+    runUntil([&] { return !rt.httpProbe.active(); });
+    CHECK(status().state == http::State::kFailed);
+    CHECK(s_modem.stops == 1U);
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 1U, s_clock) == ca::Result::kOk);
+    ca::cancel(ca::Owner::kPhone);
+}
+
 /** @brief 验证未绑定 UART 时可安全唤醒，绑定后唤醒事件能打断等待。 */
 void netWake()
 {
@@ -6438,6 +6630,8 @@ int main(int argc, const char **raw_args)
         wifiMqttAllowed();
     } else if (std::strcmp(argv[1], "mqtt_ca") == 0) {
         wifiMqttAllowed(true);
+    } else if (std::strcmp(argv[1], "http_probe_net") == 0) {
+        httpProbeThroughNet();
     } else if (std::strcmp(argv[1], "net_settings_persistence") == 0) {
         netSettingsPersistence();
     } else if (std::strcmp(argv[1], "net_wake") == 0) {

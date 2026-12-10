@@ -40,7 +40,7 @@ constinit portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 constinit std::array<Slot, kTargets.size()> s_slots{};
 constinit Upload s_upload{};
 constinit Epoch s_time{};
-constinit uint32_t s_mqtt_revision{};
+constinit std::array<uint32_t, kTargets.size()> s_revisions{};
 constinit Slot s_candidate{};
 
 /** @brief 验证目标编号。 @param target: CA 目标。 @retval 合法目标时为真。 */
@@ -55,13 +55,18 @@ Slot &slotFor(Target target) noexcept
     return s_slots[static_cast<size_t>(target) - 1U];
 }
 
-/** @brief 发布操作结果。 @param target: 已验证目标。 @param slot: 新摘要及状态。 @note 持 s_mux。 */
+/** @brief 找到目标修订号。 @param target: 已验证目标。 @retval 修订号引用。 @note 持 s_mux。 */
+uint32_t &revisionFor(Target target) noexcept
+{
+    return s_revisions[static_cast<size_t>(target) - 1U];
+}
+
+/** @brief 发布操作结果，只递增该目标的修订号。 @param target: 已验证目标。
+ * @param slot: 新摘要及状态。 @note 持 s_mux。 */
 void publish(Target target, const Slot &slot) noexcept
 {
     slotFor(target) = slot;
-    if (target == Target::kMqtt) {
-        ++s_mqtt_revision;
-    }
+    ++revisionFor(target);
 }
 
 /** @brief 抢占全局事务所有权。 @param owner: 新所有者。 @retval 是否抢占成功。 @note 非 ISR。 */
@@ -102,10 +107,11 @@ std::span<uint8_t> buffer(const Upload &upload) noexcept
     return {upload.data, kHeaderSize + upload.total + 1U};
 }
 
-/** @brief 检查缓存中的 MQTT 证书。 @retval 当前状态。 @note 持 s_mux。 */
-State mqttStateLocked() noexcept
+/** @brief 检查缓存中的目标证书。 @param target: 已验证目标。 @retval 当前状态，读取失败视为过期。
+ * @note 持 s_mux。 */
+State slotStateLocked(Target target) noexcept
 {
-    const auto &slot = slotFor(Target::kMqtt);
+    const auto &slot = slotFor(target);
     return slot.result == Result::kOk ? stateOf(slot.cert, s_time) : State::kExpired;
 }
 
@@ -268,15 +274,31 @@ Result info(Target target, Epoch now, Info &out) noexcept
 
 State mqttState() noexcept
 {
+    return slotState(Target::kMqtt);
+}
+
+State slotState(Target target) noexcept
+{
+    if (!valid(target)) {
+        return State::kNone;
+    }
     const rtos::CriticalSection lock{s_mux};
-    return mqttStateLocked();
+    return slotStateLocked(target);
 }
 
 MqttCa mqttCa() noexcept
 {
+    return slotCa(Target::kMqtt);
+}
+
+SlotCa slotCa(Target target) noexcept
+{
+    if (!valid(target)) {
+        return {};
+    }
     const rtos::CriticalSection lock{s_mux};
-    const auto &meta = slotFor(Target::kMqtt).cert.info;
-    return {meta.hash, s_mqtt_revision, meta.size, mqttStateLocked()};
+    const auto &meta = slotFor(target).cert.info;
+    return {meta.hash, revisionFor(target), meta.size, slotStateLocked(target)};
 }
 
 std::optional<MqttCa> candidate() noexcept
@@ -286,7 +308,8 @@ std::optional<MqttCa> candidate() noexcept
     if (info.size == 0U) {
         return {};
     }
-    return MqttCa{info.hash, s_mqtt_revision, info.size, stateOf(s_candidate.cert, s_time)};
+    return MqttCa{info.hash, revisionFor(Target::kMqtt), info.size,
+                  stateOf(s_candidate.cert, s_time)};
 }
 
 std::span<const uint8_t> candidatePem() noexcept
@@ -344,38 +367,80 @@ void dropCandidate() noexcept
 
 Result acquireMqttPem(uint32_t revision, std::span<const uint8_t> &pem) noexcept
 {
-    constexpr auto kOwner = Owner::kMqtt;
-    auto result = allocate({.owner = kOwner, .total = mqttCa().size});
+    return acquirePem(Target::kMqtt, Owner::kMqtt, revision, pem);
+}
+
+void releaseMqttPem() noexcept
+{
+    releasePem(Owner::kMqtt);
+}
+
+Result acquirePem(Target target, Owner owner, uint32_t revision,
+                  std::span<const uint8_t> &pem) noexcept
+{
+    if (!valid(target) || !(owner == Owner::kMqtt || owner == Owner::kHttpProbe)) {
+        return Result::kTarget;
+    }
+    // 先在同一临界区取得缓存快照，空槽、过期和版本冲突不占用事务缓冲。
+    Hash hash{};
+    size_t size{};
+    {
+        const rtos::CriticalSection lock{s_mux};
+        const auto &slot = slotFor(target);
+        if (slot.result != Result::kOk || slot.cert.info.size == 0U) {
+            return Result::kNotFound;
+        }
+        if (!usable(slotStateLocked(target))) {
+            return Result::kExpired;
+        }
+        if (revisionFor(target) != revision) {
+            return Result::kTransaction;
+        }
+        hash = slot.cert.info.hash;
+        size = slot.cert.info.size;
+    }
+    auto result = allocate({.owner = owner, .total = size});
     if (result != Result::kOk) {
         return result;
     }
+    // 快照与占用缓冲之间可能有其他通道换证，占用后版本不变即保证记录不再被改写。
+    {
+        const rtos::CriticalSection lock{s_mux};
+        if (revisionFor(target) != revision) {
+            result = Result::kTransaction;
+        }
+    }
     Info meta{};
     const auto blob = buffer(s_upload);
-    nvs_handle_t handle{};
-    result = fromNvs(open(NVS_READONLY, handle));
     if (result == Result::kOk) {
-        result = read(handle, Target::kMqtt, blob.first(blob.size() - 1U), meta);
-        nvs_close(handle);
+        nvs_handle_t handle{};
+        result = fromNvs(open(NVS_READONLY, handle));
+        if (result == Result::kOk) {
+            result = read(handle, target, blob.first(blob.size() - 1U), meta);
+            nvs_close(handle);
+        }
     }
     if (result == Result::kOk) {
         const rtos::CriticalSection lock{s_mux};
-        const auto &cached = slotFor(Target::kMqtt).cert.info;
-        if (revision != s_mqtt_revision || !usable(mqttStateLocked()) || cached.hash != meta.hash ||
-            cached.size != meta.size) {
+        if (!usable(slotStateLocked(target))) {
+            result = Result::kExpired;
+        } else if (hash != meta.hash || size != meta.size) {
             result = Result::kStorage;
         }
     }
     if (result == Result::kOk) {
         pem = blob.subspan(kHeaderSize, meta.size);
     } else {
-        releaseMqttPem();
+        releasePem(owner);
     }
     return result;
 }
 
-void releaseMqttPem() noexcept
+void releasePem(Owner owner) noexcept
 {
-    cancel(Owner::kMqtt);
+    if (owner == Owner::kMqtt || owner == Owner::kHttpProbe) {
+        cancel(owner);
+    }
 }
 
 Result begin(Owner owner, Target target, size_t total, uint32_t nowMs) noexcept

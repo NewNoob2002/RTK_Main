@@ -33,6 +33,17 @@ constexpr std::array<Probe, 2> kProbes{{
 }};
 
 /**
+ * @brief  判断命令是否使用整行 CONNECT 提示符（而非 '>'）请求定长数据
+ * @param  text: 不含 CR 的命令文本
+ * @retval true  AT+QFUPL= 或 AT+QHTTPURL=
+ * @note   纯函数；文件服务与 HTTP URL 输入均以整行 CONNECT 开启数据阶段。
+ */
+bool usesConnectPrompt(std::string_view text) noexcept
+{
+    return text.starts_with("AT+QFUPL=") || text.starts_with("AT+QHTTPURL=");
+}
+
+/**
  * @brief  tick 回绕安全的“已到期”判断
  * @param  nowMs:      当前毫秒
  * @param  deadlineMs: 截止毫秒
@@ -314,7 +325,8 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
     if ((result == AtResult::kTimeout) && resyncEnabled_) {
         resync_ = true; // 迟到的终结行可能随后到达：下一条命令前先握手隔离
     }
-    const bool isQmt = slotText(done).starts_with("AT+QMT");
+    const auto doneText = slotText(done);
+    const bool deferStart = doneText.starts_with("AT+QMT") || doneText.starts_with("AT+QHTTP");
     if (done.onDone != nullptr) {
         done.onDone(done.ctx, AtResponse{result, code, nowMs, done.token});
     }
@@ -322,9 +334,9 @@ void AtEngine::finish(AtResult result, int32_t code, uint32_t nowMs) noexcept
         abortAll(nowMs);
         return;
     }
-    // QMT 的结果 URC 可紧随 OK 出现在同一个 UART 块。下一轮 poll()
-    // 再启动排队的 NTRIP 命令，让本批的异步结果先正常分发。
-    if (!isQmt) {
+    // QMT/QHTTP 的结果 URC（+QMT*/+QHTTPGET:/+QHTTPREAD:）可紧随 OK 出现在同一个 UART 块。
+    // 下一轮 poll() 再启动排队的命令，让本批的异步结果先正常分发。
+    if (!deferStart) {
         startFront(nowMs);
     }
 }
@@ -542,7 +554,7 @@ void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
     }
     if ((byte == '>') && (lineLen_ == 0U) && (state_ == State::kWaitPrompt)) {
         const Slot &slot = queue_[head_];
-        if (!slotText(slot).starts_with("AT+QFUPL=")) {
+        if (!usesConnectPrompt(slotText(slot))) {
             state_ = State::kWaitResponse;
             skipSpace_ = true;
             if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
@@ -653,8 +665,8 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
     if (line == cmdText) {
         return;
     }
-    // 文件服务用整行 CONNECT 请求定长数据，与 QISEND 的单字节提示符不同。
-    if (state_ == State::kWaitPrompt && line == "CONNECT" && cmdText.starts_with("AT+QFUPL=")) {
+    // 文件服务与 HTTP URL 输入用整行 CONNECT 请求定长数据，与 QISEND 的单字节提示符不同。
+    if (state_ == State::kWaitPrompt && line == "CONNECT" && usesConnectPrompt(cmdText)) {
         state_ = State::kWaitResponse;
         if ((port_.write == nullptr) || !port_.write(port_.ctx, slot.payload)) {
             ++stats_.writeFails;
@@ -665,7 +677,7 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
     if ((line == kOk) || (line == kSendOk)) {
         const bool missedPrompt =
             state_ == State::kWaitPrompt &&
-            (cmdText.starts_with("AT+QMT") || cmdText.starts_with("AT+QFUPL="));
+            (cmdText.starts_with("AT+QMT") || usesConnectPrompt(cmdText));
         finish(missedPrompt ? AtResult::kError : AtResult::kOk, 0, nowMs);
         return;
     }
@@ -690,6 +702,14 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
         slot.onLine(slot.ctx, line);
     }
     if (!slot.rawPrefix.empty() && line.starts_with(slot.rawPrefix)) {
+        // AT+QHTTPREAD 等无长度后缀的 CONNECT 行：按调用方已知的 rawMax 定长消费原始字节，隔离正文中的 OK/URC。
+        if (slot.rawPrefix == "CONNECT" && line == "CONNECT") {
+            if (slot.rawMax > 0U) {
+                rawRemaining_ = slot.rawMax;
+                state_ = State::kRaw;
+            }
+            return;
+        }
         int32_t rawLen = 0;
         if (!parseInt(subview(line, slot.rawPrefix.size()), rawLen) || (rawLen < 0) ||
             (static_cast<size_t>(rawLen) > slot.rawMax)) {

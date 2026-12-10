@@ -23,6 +23,7 @@
 #include "fw/Lock.hpp"
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
+#include "modules/net/HttpProbe.hpp"
 #include "modules/net/MqttClient.hpp"
 #include "modules/net/ServerWarning.hpp"
 #include "modules/net/NetMailbox.hpp"
@@ -71,70 +72,81 @@ public:
 
     using AtState = NetMailbox::State;
 
+    static_assert(cellular::kNtripRequestBytes >= http::Probe::kScratchBytes,
+                  "ntripTx 须容纳 httpProbe 暂存区");
+
     /** kNet 运行态：启动期为蜂窝板的正常启动预留（NetBlock）。 */
     struct Runtime {
+        // 布局：大对象在前，随后 4 字节字段，最后是 1 字节标志，避免散落的 bool 产生对齐空洞。
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
-        bool enabled = false;
+        cellular::NtripClient ntrip{};
+        mqtt::Client mqtt{};
+        http::Probe httpProbe{}; ///< CA4：HTTPS 证书探测，仅 kNet 访问；URL/预览借用 ntripTx
+        NetMailbox mailbox{};
+        NetPowerGate gate{};
+        alignas(uint32_t) std::array<
+            uint8_t,
+            cellular::
+                kNtripRequestBytes> ntripTx{}; ///< NTRIP 发送缓冲；空闲时借给 httpProbe 作暂存
+        std::array<uint8_t, kRxChunkBytes> rxChunk{};
         uint32_t apnRev = 0U;
         uint32_t enableRevision = 0U;
         uint32_t standbyUntilMs = 0U;
         uint32_t lastNavProbeMs = 0U;
-        bool standby = false;
-        bool navProbeSeen = false;
-        cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
-        cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
-        cellular::NtripClient ntrip{};
-        mqtt::Client mqtt{};
         uint32_t mqttRev = 0U;
         uint32_t mqttCaRev = 0U;
         uint32_t mqttChangedAt = 0U;
         uint32_t mqttQuiesceAt = 0U;
-        bool mqttConfigPending = false;
-        bool mqttManualStop = false;
-        bool mqttCaBound = false;
-        bool mqttCaUsable = false;
+        uint32_t httpPublishMs = 0U;             ///< 最近一次发布 httpStatus 的时刻
         net::ServerWarningState serverWarning{}; ///< 远程报警 → 指示报警跟踪
-        bool shutdownFsmStarted = false;
-        std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
-        std::atomic<uint32_t> tableSeq{0U}; // 奇数为在途请求，偶数为已结束。
+        std::atomic<uint32_t> tableSeq{0U};      // 奇数为在途请求，偶数为已结束。
         // data.mux 保护完成序号和结果。下一轮解析前先清序号，读者才可在锁内取唯一缓存。
         uint32_t tableResultTicket = 0U;
-        cellular::NtripError tableResultError = cellular::NtripError::kNone;
         uint32_t tableSinceMs = 0U;
         uint32_t ntripConfigSince = 0U;
         uint32_t configRev = 0U;
         uint32_t lastRtcm = 0U;
         uint32_t lastGga = 0U;
-        bool configPending = false;
-        uint8_t ntripSlot = kNoNtripSlot; // 当前解析器所属的槽位
-        bool tableActive = false;
-        bool manualStop = false;
-        uint8_t txSlot = kNoNtripSlot; // 仍持有共享 ntripTx 的槽位
-        bool requestSent = false;
-        bool ggaSent = false;
-        NetMailbox mailbox{};
-        NetPowerGate gate{};
-        std::array<uint8_t, kRxChunkBytes> rxChunk{};
         void *uartQueue = nullptr; // QueueHandle_t，头文件不引入 FreeRTOS
         uint32_t uartOverflows = 0U;
         uint32_t shutdownDeadlineMs = 0U; // kNet 记录的 PW1 绝对截止时刻
         uint32_t lastPublishMs = 0U;
+        // 跨任务原子量：kLink（PW1）写 shutdownReq/StartMs，kNet 写 shutdownDone/phaseMirror。
+        std::atomic<uint32_t> shutdownDeadline{0U}; // PW1 传入的绝对截止时刻（0=未指定）
+        std::atomic<bool> shutdownReq{false};
+        std::atomic<bool> shutdownDone{false};
+        std::atomic<bool> pwrenFault{false}; // 最近一次拉低 PWREN 的 GPIO 调用失败
+        std::atomic<bool> cutCleanupPending{
+            false}; // PW1 硬切已成功：kNet 须在消费任何 RX 前先做断电清理（r5 F2）
+        std::atomic<bool> forceCutReq{false}; // PW1 硬切请求（onTimeout 由 PowerModule 任务置位）
+        std::atomic<uint8_t> phaseMirror{static_cast<uint8_t>(cellular::Phase::kOff)};
+        cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
+        cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
+        cellular::NtripError tableResultError = cellular::NtripError::kNone;
         cellular::Phase lastPhase = cellular::Phase::kOff;
+        http::State httpState = http::State::kIdle; ///< 上次发布的探测状态，用于识别终态切换
+        uint8_t ntripSlot = kNoNtripSlot;           // 当前解析器所属的槽位
+        uint8_t txSlot = kNoNtripSlot;              // 仍持有共享 ntripTx 的槽位
+        bool enabled = false;
+        bool standby = false;
+        bool navProbeSeen = false;
+        bool mqttConfigPending = false;
+        bool mqttManualStop = false;
+        bool mqttCaBound = false;
+        bool mqttCaUsable = false;
+        bool httpCaBound = false;
+        bool shutdownFsmStarted = false;
+        bool configPending = false;
+        bool tableActive = false;
+        bool manualStop = false;
+        bool requestSent = false;
+        bool ggaSent = false;
         bool uartInstalled = false;
         bool forcedOn = false; // DEV net power on
         bool devOff = false;   // DEV net power off
         bool shutdownStarted = false;
         bool published = false;
-        // 跨任务原子量：kLink（PW1）写 shutdownReq/StartMs，kNet 写 shutdownDone/phaseMirror。
-        std::atomic<bool> shutdownReq{false};
-        std::atomic<bool> shutdownDone{false};
-        std::atomic<uint32_t> shutdownDeadline{0U}; // PW1 传入的绝对截止时刻（0=未指定）
-        std::atomic<bool> pwrenFault{false};        // 最近一次拉低 PWREN 的 GPIO 调用失败
-        std::atomic<bool> cutCleanupPending{
-            false}; // PW1 硬切已成功：kNet 须在消费任何 RX 前先做断电清理（r5 F2）
-        std::atomic<bool> forceCutReq{false}; // PW1 硬切请求（onTimeout 由 PowerModule 任务置位）
-        std::atomic<uint8_t> phaseMirror{static_cast<uint8_t>(cellular::Phase::kOff)};
     };
 
     constexpr NetModule() noexcept = default;
@@ -344,6 +356,16 @@ private:
     void pollNtrip(uint32_t nowMs) noexcept;
     void pollMqtt(uint32_t nowMs) noexcept;
     void refreshMqttCa() noexcept;
+    /** @brief 按 ca/http 版本与状态刷新探测器的 CA 绑定。 @note 仅 kNet 或启动，在途探测只暂存。 */
+    void refreshHttpCa() noexcept;
+    /** @brief 蜂窝链路是否允许 HTTPS 探测。 @retval 可发起或继续。 @note 仅 kNet。 */
+    [[nodiscard]] bool httpReady() const noexcept;
+    /** @brief 推进 HTTPS 探测并发布状态，安排在 MQTT 之后。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+    void pollHttpProbe(uint32_t nowMs) noexcept;
+    /** @brief 发布探测状态；终态切换时记一条日志。 @param nowMs: 单调毫秒。 @param force: 忽略周期立即发布。 @note 仅 kNet。 */
+    void publishHttp(uint32_t nowMs, bool force) noexcept;
+    /** @brief 处理 kHttpProbe 命令。 @param nowMs: 单调毫秒。 @param token: 命令携带的请求令牌。 @param[out] res: 命令结果。 @note 仅 kNet。 */
+    void startHttpProbe(uint32_t nowMs, uint32_t token, fw::CommandResult &res) noexcept;
     /** @brief 执行服务器报警指示动作。 @param action: stepServerWarning 结果。 @note 仅 kNet，不阻塞。 */
     void applyServerWarning(net::ServerWarningAction action) noexcept;
     void pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept;
@@ -358,6 +380,8 @@ private:
     static bool baudHook(void *ctx, uint32_t baud) noexcept;
     static bool writeHook(void *ctx, std::span<const uint8_t> bytes) noexcept;
     static void urcHook(void *ctx, std::string_view line) noexcept;
+    /** @brief 合并 LTE/NTRIP/MQTT/HTTP 的 URC 前缀表。 @retval 静态表视图。 @note 仅启动期 kNet。 */
+    [[nodiscard]] static std::span<const std::string_view> urcPrefixes() noexcept;
     static void connOpened(void *ctx, uint8_t id, bool ok) noexcept;
     static void connClosed(void *ctx, uint8_t id) noexcept;
     static void connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept;

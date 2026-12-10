@@ -72,3 +72,12 @@ target_compile_options(test_mqtt PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${PROJ_CXX_STRICT}>")
 target_link_libraries(test_mqtt PRIVATE cellular unity web_proto)
 add_test(NAME test_mqtt COMMAND test_mqtt)
+
+add_executable(test_http_probe TestHttpProbe.cpp
+    ${PROJ_ROOT}/main/modules/net/HttpProbe.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp)
+target_include_directories(test_http_probe PRIVATE ${PROJ_ROOT}/main)
+target_compile_options(test_http_probe PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJ_CXX_STRICT}>")
+target_link_libraries(test_http_probe PRIVATE cellular unity)
+add_test(NAME test_http_probe COMMAND test_http_probe)

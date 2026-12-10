@@ -9,6 +9,7 @@
 
 #include "cellular/LinkFsm.hpp"
 #include "cellular/NtripTypes.hpp"
+#include "modules/net/HttpProbe.hpp"
 #include "modules/net/MqttProto.hpp"
 
 namespace app {
@@ -39,6 +40,8 @@ enum class NetVerb : uint8_t {
     kNtripTable,
     kMqttConnect,
     kMqttDisconnect,
+    kHttpProbe, // DEV：http probe，参数经 DataCenter 的 httpRequest 槽传递
+    kHttpAbort, // DEV：http abort
 };
 
 /**
@@ -97,6 +100,13 @@ struct MqttPatch {
     mqtt::Config value{};
     uint32_t token = 0U;
     uint16_t mask = 0U;
+};
+
+/** 控制台（未来蓝牙通道）经 DataCenter 交给 kNet 的 HTTPS 探测请求；token 与 NetVerb::kHttpProbe 配对。 */
+struct HttpProbeRequest {
+    std::array<char, http::kMaxUrlBytes + 1U> url{};
+    uint32_t token{};
+    bool readBody{};
 };
 
 /** kNet 单写的只读状态，不携带凭据。 */

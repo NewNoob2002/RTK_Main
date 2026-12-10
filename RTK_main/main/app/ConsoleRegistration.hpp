@@ -58,6 +58,7 @@ using namespace std::string_view_literals;
         repl ? "net"sv : kDisabled,
         repl ? "ntrip"sv : kDisabled,
         repl ? "mqtt"sv : kDisabled,
+        repl ? "http"sv : kDisabled,
         repl ? "ind"sv : kDisabled,
         repl ? "fence"sv : kDisabled,
         repl ? "ca"sv : kDisabled,

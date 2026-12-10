@@ -118,7 +118,7 @@ void testStorage()
     assert(put(Target::kMqtt, ca_fixture::kValid, now, meta) == Result::kBusy);
     assert(erase(Target::kMqtt) == Result::kBusy);
     releaseMqttPem();
-    assert(acquireMqttPem(revision + 1U, borrowed) == Result::kStorage);
+    assert(acquireMqttPem(revision + 1U, borrowed) == Result::kTransaction);
     assert(acquireMqttPem(revision, borrowed) == Result::kOk);
     releaseMqttPem();
     assert(put(Target::kNtrip, ca_fixture::kExpired, {}, meta) == Result::kOk);
@@ -310,6 +310,150 @@ void testRemoteUploadExpiry()
     sendCa(port, work, "a");
     assert(work.result == Result::kDigest);
 }
+
+/** @brief 清空三个目标槽并校验空槽快照。 @param now: 可靠 UTC 秒。 */
+void resetSlots(Epoch now)
+{
+    setTime(now);
+    for (const auto target : {Target::kMqtt, Target::kNtrip, Target::kHttp}) {
+        const auto result = erase(target);
+        assert(result == Result::kOk || result == Result::kNotFound);
+        const auto empty = slotCa(target);
+        assert(empty.size == 0U && empty.state == State::kNone &&
+               slotState(target) == State::kNone);
+    }
+}
+
+/** @brief 验证三目标的快照、修订号隔离及非法目标处理。 */
+void testSlotSnapshots()
+{
+    const Epoch now = ca_fixture::kNow;
+    Info meta{};
+    resetSlots(now);
+    assert(slotCa(Target::kInvalid).size == 0U && slotCa(Target::kInvalid).revision == 0U &&
+           slotState(Target::kInvalid) == State::kNone);
+    const auto mqttRev = slotCa(Target::kMqtt).revision;
+    const auto ntripRev = slotCa(Target::kNtrip).revision;
+    const auto httpRev = slotCa(Target::kHttp).revision;
+    assert(put(Target::kHttp, ca_fixture::kValid, now, meta) == Result::kOk);
+    const auto http = meta;
+    assert(slotCa(Target::kHttp).revision == httpRev + 1U &&
+           slotCa(Target::kHttp).hash == http.hash && slotCa(Target::kHttp).size == http.size &&
+           slotCa(Target::kHttp).state == State::kValid &&
+           slotState(Target::kHttp) == State::kValid);
+    assert(slotCa(Target::kMqtt).revision == mqttRev &&
+           slotCa(Target::kNtrip).revision == ntripRev);
+    assert(slotCa(Target::kMqtt).state == State::kNone && slotCa(Target::kNtrip).size == 0U);
+    // 其他目标换证不得改变 HTTP 槽的内容及修订号。
+    assert(put(Target::kMqtt, ca_fixture::kFarFuture, now, meta) == Result::kOk);
+    const auto mqtt = meta;
+    assert(put(Target::kNtrip, std::string{ca_fixture::kValid} + ca_fixture::kFarFuture.data(), now,
+               meta) == Result::kOk);
+    const auto ntrip = meta;
+    assert(mqtt.hash != http.hash && ntrip.hash != http.hash && ntrip.hash != mqtt.hash);
+    assert(slotCa(Target::kHttp).revision == httpRev + 1U &&
+           slotCa(Target::kHttp).hash == http.hash);
+    assert(slotCa(Target::kMqtt).revision == mqttRev + 1U &&
+           slotCa(Target::kMqtt).hash == mqtt.hash);
+    assert(slotCa(Target::kNtrip).revision == ntripRev + 1U &&
+           slotCa(Target::kNtrip).hash == ntrip.hash);
+    assert(mqttCa().revision == slotCa(Target::kMqtt).revision && mqttState() == State::kValid);
+    // 导入过期证书仅在无可靠时间时成功；时间恢复后槽状态转为过期，修订号仍随发布递增。
+    assert(put(Target::kHttp, ca_fixture::kExpired, {}, meta) == Result::kOk);
+    assert(slotCa(Target::kHttp).revision == httpRev + 2U &&
+           slotState(Target::kHttp) == State::kExpired);
+    assert(slotState(Target::kMqtt) == State::kValid && slotState(Target::kNtrip) == State::kValid);
+    // 删除后空槽的修订号再次递增，另两个目标保持不变。
+    assert(erase(Target::kHttp) == Result::kOk);
+    assert(slotCa(Target::kHttp).revision == httpRev + 3U && slotCa(Target::kHttp).size == 0U &&
+           slotState(Target::kHttp) == State::kNone);
+    assert(slotCa(Target::kMqtt).revision == mqttRev + 1U &&
+           slotCa(Target::kNtrip).revision == ntripRev + 1U);
+}
+
+/** @brief 验证 HTTP 探测借用的内容、互斥、所有者隔离及各类拒绝结果。 */
+void testAcquirePem()
+{
+    using ca_fixture::kFarFuture;
+    using ca_fixture::kValid;
+    const Epoch now = ca_fixture::kNow;
+    Info meta{};
+    std::span<const uint8_t> pem;
+    resetSlots(now);
+    constexpr auto kProbe = Owner::kHttpProbe;
+    assert(acquirePem(Target::kHttp, kProbe, 0U, pem) == Result::kNotFound);
+    assert(put(Target::kMqtt, kValid, now, meta) == Result::kOk);
+    assert(put(Target::kHttp, kFarFuture, now, meta) == Result::kOk);
+    const auto http = slotCa(Target::kHttp);
+    const auto mqtt = slotCa(Target::kMqtt);
+    // 非法目标或借用方不触碰事务缓冲。
+    assert(acquirePem(Target::kInvalid, kProbe, 0U, pem) == Result::kTarget);
+    assert(acquirePem(Target::kHttp, Owner::kHttp, http.revision, pem) == Result::kTarget);
+    assert(acquirePem(Target::kHttp, Owner::kNone, http.revision, pem) == Result::kTarget);
+    assert(begin(Owner::kPhone, Target::kNtrip, 1U, kTick) == Result::kOk);
+    cancel(Owner::kPhone);
+    // 修订号过期不占用缓冲。
+    assert(acquirePem(Target::kHttp, kProbe, http.revision + 1U, pem) == Result::kTransaction);
+    assert(begin(Owner::kPhone, Target::kNtrip, 1U, kTick) == Result::kOk);
+    cancel(Owner::kPhone);
+
+    assert(acquirePem(Target::kHttp, kProbe, http.revision, pem) == Result::kOk);
+    assert(std::ranges::equal(pem, bytes(kFarFuture)));
+    // 借用期间所有其他通道均被拒绝。
+    assert(acquireMqttPem(mqtt.revision, pem) == Result::kBusy);
+    assert(begin(Owner::kHttp, Target::kHttp, 1U, kTick) == Result::kBusy);
+    assert(begin(Owner::kPhone, Target::kNtrip, 1U, kTick) == Result::kBusy);
+    assert(erase(Target::kHttp) == Result::kBusy);
+    // 错误的所有者不得释放探测借用，也不得影响其内容。
+    releasePem(Owner::kMqtt);
+    releaseMqttPem();
+    releasePem(Owner::kHttp);
+    releasePem(Owner::kNone);
+    assert(begin(Owner::kHttp, Target::kHttp, 1U, kTick) == Result::kBusy);
+    std::span<const uint8_t> again;
+    assert(acquirePem(Target::kHttp, kProbe, http.revision, again) == Result::kBusy);
+    releasePem(kProbe);
+    // 释放后 MQTT 借用与 HTTP 探测都可复用同一缓冲，且各取自己的 PEM。
+    assert(acquireMqttPem(mqtt.revision, pem) == Result::kOk);
+    assert(std::ranges::equal(pem, bytes(kValid)));
+    assert(acquirePem(Target::kHttp, kProbe, http.revision, again) == Result::kBusy);
+    releasePem(kProbe);
+    assert(begin(Owner::kHttp, Target::kHttp, 1U, kTick) == Result::kBusy);
+    releaseMqttPem();
+    assert(acquirePem(Target::kHttp, kProbe, http.revision, pem) == Result::kOk);
+    releasePem(kProbe);
+    releasePem(kProbe);
+    assert(begin(Owner::kHttp, Target::kHttp, 1U, kTick) == Result::kOk);
+    cancel(Owner::kHttp);
+    // 版本冲突：换证后旧修订号失效。
+    assert(put(Target::kHttp, kValid, now, meta) == Result::kOk);
+    assert(acquirePem(Target::kHttp, kProbe, http.revision, pem) == Result::kTransaction);
+    const auto fresh = slotCa(Target::kHttp);
+    assert(fresh.revision == http.revision + 1U);
+    assert(acquirePem(Target::kHttp, kProbe, fresh.revision, pem) == Result::kOk);
+    assert(std::ranges::equal(pem, bytes(kValid)));
+    releasePem(kProbe);
+    // 过期证书不可借用。
+    assert(put(Target::kHttp, ca_fixture::kExpired, {}, meta) == Result::kOk);
+    assert(acquirePem(Target::kHttp, kProbe, slotCa(Target::kHttp).revision, pem) ==
+           Result::kExpired);
+    assert(begin(Owner::kPhone, Target::kNtrip, 1U, kTick) == Result::kOk);
+    cancel(Owner::kPhone);
+    // 删除后空槽返回未找到。
+    assert(erase(Target::kHttp) == Result::kOk);
+    assert(acquirePem(Target::kHttp, kProbe, slotCa(Target::kHttp).revision, pem) ==
+           Result::kNotFound);
+    // 缓存有效但持久化记录缺失时拒绝并释放缓冲。
+    assert(put(Target::kHttp, kValid, now, meta) == Result::kOk);
+    nvs_handle_t handle{};
+    assert(nvs_store_open_cfg("ca", NVS_READWRITE, &handle) == ESP_OK);
+    assert(nvs_erase_key(handle, "http") == ESP_OK && nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+    assert(acquirePem(Target::kHttp, kProbe, slotCa(Target::kHttp).revision, pem) ==
+           Result::kNotFound);
+    assert(begin(Owner::kPhone, Target::kNtrip, 1U, kTick) == Result::kOk);
+    cancel(Owner::kPhone);
+}
 } // namespace
 
 /** @brief 运行 CA 主机回归。 @retval 0 全部通过。 */
@@ -321,5 +465,7 @@ int main()
     testStorage();
     testRotationStorage();
     testRemoteUploadExpiry();
+    testSlotSnapshots();
+    testAcquirePem();
     return 0;
 }
