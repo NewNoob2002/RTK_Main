@@ -512,10 +512,13 @@ static void process_event(link_event_t *event, uint32_t now)
         if (idx == s_scan_count && s_scan_count < LINK_SCAN_MAX_DEVICES) {
             memset(&s_scan_entries[idx], 0, sizeof(s_scan_entries[idx]));
             memcpy(s_scan_entries[idx].mac, event->addr, PEER_RC_ADDR_LEN);
+            s_scan_entries[idx].rssi = event->rssi;
             ++s_scan_count;
         }
         if (idx < s_scan_count) {
-            s_scan_entries[idx].rssi = event->rssi;
+            if (event->rssi != -127) {
+                s_scan_entries[idx].rssi = event->rssi;
+            }
             if (event->length > 0U) {
                 size_t n = event->length;
                 if (n > DBG1_SCAN_NAME_MAX) {
