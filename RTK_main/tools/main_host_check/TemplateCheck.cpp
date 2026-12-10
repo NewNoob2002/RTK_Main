@@ -481,6 +481,11 @@ esp_err_t nvs_store_get_alarms(uint8_t (*)[NVS_STORE_ADDR_LEN], size_t, size_t *
 }
 }
 
+namespace app {
+/** @brief 本测试不链接 NetModule，空实现 wake 替身。 */
+void NetModule::wake() noexcept {}
+} // namespace app
+
 int main(int argc, const char **raw_args)
 {
     const std::span<const char *> argv{raw_args,

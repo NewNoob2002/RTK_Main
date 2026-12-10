@@ -471,6 +471,19 @@ fw::Result StorageModule::loadPhoneJsonSrv(void *, std::span<const uint8_t> in) 
     return fw::Result::kOk;
 }
 
+fw::Result StorageModule::loadPhoneJsonExt(void *, std::span<const uint8_t> in) noexcept
+{
+    if (in.size() != core::kPhoneJsonServerExtStoreBytes ||
+        in[0U] != core::kPhoneJsonServerExtVersion || in[1U] > 1U ||
+        in[2U] > core::kPhoneJsonServerCaCustom) {
+        return fw::Result::kInvalidArg;
+    }
+    auto &storage = appContext().storage;
+    std::copy(in.begin(), in.end(), storage.phone_json_ext_.begin());
+    storage.phone_json_ext_state_.known = true;
+    return fw::Result::kOk;
+}
+
 fw::Result StorageModule::loadBtPairNext(void * /*obj*/, std::span<const uint8_t> in) noexcept
 {
     if (in.size() != 1U || in.front() > 1U) {
@@ -555,6 +568,8 @@ void StorageModule::pollPhoneBlobs(uint32_t nowMs) noexcept
     pollPhoneBlob(store::kPhonePnKey, phone_pn_, phone_pn_state_, nowMs, "pn");
     pollPhoneBlob(store::kPhoneJsonSrvKey, phone_json_srv_, phone_json_srv_state_, nowMs,
                   "json server");
+    pollPhoneBlob(store::kPhoneJsonExtKey, phone_json_ext_, phone_json_ext_state_, nowMs,
+                  "json server ext");
 }
 
 bool StorageModule::setPhoneHeight(const core::AntennaHeight &height, uint32_t nowMs) noexcept
@@ -582,6 +597,12 @@ bool StorageModule::setPhoneJsonServer(const core::PhoneJsonServerConfig &cfg,
     return setPhoneBlob(phone_json_srv_, phone_json_srv_state_, cfg, nowMs);
 }
 
+bool StorageModule::setPhoneJsonServerExt(const core::PhoneJsonServerExt &ext,
+                                          uint32_t nowMs) noexcept
+{
+    return setPhoneBlob(phone_json_ext_, phone_json_ext_state_, ext, nowMs);
+}
+
 esp_err_t StorageModule::flushWhitelist(uint32_t nowMs) noexcept
 {
     if (!store::canStartWrite()) {
@@ -597,7 +618,7 @@ esp_err_t StorageModule::flushWhitelist(uint32_t nowMs) noexcept
 bool StorageModule::hasPendingWrites() const noexcept
 {
     return pending_ || phone_height_state_.pending || phone_pn_state_.pending ||
-           phone_json_srv_state_.pending;
+           phone_json_srv_state_.pending || phone_json_ext_state_.pending;
 }
 
 void StorageModule::expeditePendingWrites() noexcept
@@ -607,6 +628,7 @@ void StorageModule::expeditePendingWrites() noexcept
     phone_height_state_.retryMs = 0U;
     phone_pn_state_.retryMs = 0U;
     phone_json_srv_state_.retryMs = 0U;
+    phone_json_ext_state_.retryMs = 0U;
 }
 
 void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
@@ -640,6 +662,9 @@ void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
     }
     if (phone_json_srv_state_.pending) {
         appendItem("phone.json_srv");
+    }
+    if (phone_json_ext_state_.pending) {
+        appendItem("phone.json_ext");
     }
     if (pos == 0U) {
         appendItem("none");

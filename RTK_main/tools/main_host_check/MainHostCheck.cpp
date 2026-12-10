@@ -3270,6 +3270,8 @@ void phoneNvsReadback()
     jsonSrv[0U] = 'j';
     jsonSrv[36U] = 1U;
     CHECK(storage.setPhoneJsonServer(jsonSrv, s_clock));
+    const core::PhoneJsonServerExt jsonExt{core::kPhoneJsonServerExtVersion, 1U, 0U, 0U};
+    CHECK(storage.setPhoneJsonServerExt(jsonExt, s_clock));
 
     s_clock += 499U;
     static_cast<void>(storage.poll(s_clock));
@@ -3285,6 +3287,7 @@ void phoneNvsReadback()
     // 清空内存值后通过 StoreCatalog 重新回读，验证全部手机键完整持久化。
     CHECK(storage.setPhoneHeight(core::AntennaHeight{}, s_clock));
     CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
+    CHECK(storage.setPhoneJsonServerExt(core::PhoneJsonServerExt{}, s_clock));
     context.data.gnssSatTrack.write(std::nullopt);
     const auto loaded = storage.loadKeys(keys);
     CHECK(loaded.saved == keys.size() && loaded.failed == 0U);
@@ -3294,6 +3297,7 @@ void phoneNvsReadback()
     CHECK(context.data.gnssSatTrack.read() == satCfg);
     CHECK(storage.phoneSnPn() == snPn);
     CHECK(storage.phoneJsonServer() == jsonSrv);
+    CHECK(storage.phoneJsonServerExt() == jsonExt);
 
     // 验证 0x1E 延迟 >=200 ms 才执行重启与恢复出厂（先让应答发出）。
     auto sys = context.data.systemStatus.read();
@@ -5137,6 +5141,317 @@ void phoneNtripQueryWriteback()
     CHECK(saved == cfg);
 }
 
+/** @brief 验证 Nav 0x32 v0/v1 配置持久化、TLS/CA 开关与状态、参数校验及连接测试错误码。 */
+void phoneHttpServerV1()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    CHECK(fw::isOk(context.storage.init()));
+
+    NetConfigView netCfg = context.data.netConfig.read();
+    netCfg.available = true;
+    netCfg.enable = true;
+    netCfg.enableRevision = 1U;
+    context.data.netConfig.write(netCfg);
+    auto power = context.data.powerStatus.read();
+    power.batteryPct = 80U;
+    context.data.powerStatus.write(power);
+
+    NetModule::Runtime rt{};
+    context.net.bindContext(context);
+    context.net.bindRuntime(rt);
+
+    struct Modem {
+        std::string reply{};
+        std::string url{};
+        std::string getReply{"\r\nOK\r\n\r\n+QHTTPGET: 0,200,15\r\n"};
+        bool pdpUp = false;
+        bool expectingCa = false;
+        bool expectingUrl = false;
+        bool sawSecLevel0 = false;
+        bool sawSecLevel1 = false;
+        bool sawSslCtx = false;
+        unsigned stops = 0U;
+    };
+    static Modem s_modem{};
+    s_modem = {};
+
+    static constexpr auto kNetOps = fw::makeOps<NetModule>();
+    static const std::array kNetModules{
+        fw::Module{"net", id(ModuleKind::kNet), id(ExecKind::kNet), 0U, &context.net, &kNetOps}};
+    static constinit rtos::Executor sNetExec{};
+    static constinit rtos::ExecutorStorage<4096, 4> sNetStorage{};
+    const rtos::ExecutorConfig netExecCfg{.name = "http32_net",
+                                          .id = id(ExecKind::kNet),
+                                          .yieldTicks = 0U,
+                                          .wait = &waitExecutorRound,
+                                          .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sNetExec.init(netExecCfg, kNetModules, viewOf(sNetStorage))));
+    CHECK(context.net.present() && rt.uartInstalled);
+    ModuleTestAccess::bindNetModem(
+        context.net, +[](void *, std::span<const uint8_t> bytes) noexcept {
+            auto &sim = s_modem;
+            const std::string_view cmd{std::bit_cast<const char *>(bytes.data()), bytes.size()};
+            if (sim.expectingCa) {
+                sim.expectingCa = false;
+                unsigned checksum = 0U;
+                for (size_t i = 0U; i < bytes.size(); ++i) {
+                    checksum ^= static_cast<unsigned>(bytes[i]) << (i % 2U == 0U ? 8U : 0U);
+                }
+                std::array<char, 64> reply{};
+                std::snprintf(reply.data(), reply.size(), "\r\n+QFUPL: %zu,%04x\r\nOK\r\n",
+                              bytes.size(), checksum);
+                sim.reply = reply.data();
+                return true;
+            }
+            if (sim.expectingUrl) {
+                sim.expectingUrl = false;
+                sim.url = cmd;
+                sim.reply = "\r\nOK\r\n";
+                return true;
+            }
+            sim.reply = "\r\nOK\r\n";
+            if (cmd.starts_with("AT+CPIN?")) {
+                sim.reply = "\r\n+CPIN: READY\r\nOK\r\n";
+            } else if (cmd.starts_with("AT+CEREG?") || cmd.starts_with("AT+CREG?")) {
+                sim.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
+            } else if (cmd.starts_with("AT+QIACT=1")) {
+                sim.pdpUp = true;
+            } else if (cmd.starts_with("AT+QIACT?") && sim.pdpUp) {
+                sim.reply = "\r\n+QIACT: 1,1,1,\"10.0.0.2\"\r\nOK\r\n";
+            } else if (cmd.starts_with("AT+QFLST=")) {
+                sim.reply = "\r\n+CME ERROR: 405\r\n";
+            } else if (cmd.starts_with("AT+QFUPL=")) {
+                sim.expectingCa = true;
+                sim.reply = "\r\nCONNECT\r\n";
+            } else if (cmd.starts_with("AT+QSSLCFG=\"seclevel\",3,0")) {
+                sim.sawSecLevel0 = true;
+            } else if (cmd.starts_with("AT+QSSLCFG=\"seclevel\",3,1")) {
+                sim.sawSecLevel1 = true;
+            } else if (cmd.starts_with("AT+QHTTPCFG=\"sslctxid\",3")) {
+                sim.sawSslCtx = true;
+            } else if (cmd.starts_with("AT+QHTTPURL=")) {
+                sim.expectingUrl = true;
+                sim.reply = "\r\nCONNECT\r\n";
+            } else if (cmd.starts_with("AT+QHTTPGET=")) {
+                sim.reply = sim.getReply;
+            } else if (cmd.starts_with("AT+QHTTPSTOP")) {
+                ++sim.stops;
+            }
+            return true;
+        });
+    rt.fsm.bind(rt.engine,
+                {.ctx = &s_modem, .setPower = +[](void *, bool) noexcept { return true; }}, {});
+    CHECK(fw::isOk(sNetExec.start()));
+    s_linkRound.ready.acquire();
+    context.netExecutor = &sNetExec;
+    s_clock = 1000U;
+
+    const auto netTick = [&] {
+        s_clock += 50U;
+        if (!s_modem.reply.empty()) {
+            const auto reply = std::exchange(s_modem.reply, {});
+            rt.engine.feed({std::bit_cast<const uint8_t *>(reply.data()), reply.size()}, s_clock);
+        }
+        runExecutorRound(s_linkRound);
+    };
+    const auto runNetUntil = [&](auto done) {
+        const uint32_t deadline = s_clock + 60000U;
+        while (!done() && s_clock < deadline) {
+            netTick();
+        }
+        CHECK(done());
+    };
+    runNetUntil([&] { return rt.fsm.configReady(); });
+
+    open(1U, kPhone);
+    uint32_t linkTick = s_clock;
+    constexpr uint16_t kMsg = 0x32U;
+    constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
+    constexpr std::array<uint8_t, 2U> kFail{2U, 2U};
+    constexpr std::array<uint8_t, 1U> kV1{1U};
+    const auto send = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        if (s_input_offset[0U] == s_input_size[0U]) {
+            s_input_offset[0U] = s_input_size[0U] = 0U;
+        }
+        append(0U, kMsg, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(linkTick);
+    };
+    proto::FrameParser parser{};
+    const auto parse = [&](size_t index, uint8_t type) {
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t byte : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(byte, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == kMsg && frame.type == type);
+        return frame.payload;
+    };
+    const auto query = [&](std::span<const uint8_t> req, size_t len) {
+        const size_t index = s_write_calls;
+        send(proto::msg_type::kQuery, req);
+        CHECK(s_write_calls == index + 1U);
+        const auto reply = parse(index, proto::msg_type::kQueryRes);
+        CHECK(reply.size() == len);
+        return reply;
+    };
+    const auto set = [&](std::span<const uint8_t> payload, bool deferred, bool ok) {
+        const size_t index = s_write_calls;
+        send(proto::msg_type::kSet, payload);
+        if (deferred) {
+            CHECK(s_write_calls == index);
+            netTick();
+            link_round(linkTick);
+        }
+        CHECK(s_write_calls == index + 1U);
+        CHECK(std::ranges::equal(parse(index, proto::msg_type::kSetRes), ok ? kOk : kFail));
+    };
+
+    // v0 42 B 与 v1 52 B 初始查询。
+    CHECK(query({}, 42U).size() == 42U);
+    {
+        const auto initV1 = query(kV1, 52U);
+        CHECK(initV1[42U] == 1U && initV1[43U] == 0U && initV1[44U] == 0U && initV1[45U] == 0U &&
+              initV1[46U] == 0U && initV1[47U] == 0U && initV1[48U] == 0U && initV1[49U] == 0U &&
+              initV1[50U] == 0U && initV1[51U] == 0U);
+    }
+
+    // 含首尾空格的 host、越界端口、非法 tls/ca/action 均被拒绝并报告 conn_error=6。
+    std::array<uint8_t, 52U> cfg{};
+    cfg[42U] = 1U;
+    std::memcpy(cfg.data(), " api.example.com", 16U);
+    cfg[32U] = 0xBBU;
+    cfg[33U] = 0x01U; // 443
+    cfg[43U] = 1U;
+    set(cfg, false, false);
+    CHECK(query(kV1, 52U)[48U] == http::kPhoneErrBadConfig);
+
+    std::fill_n(cfg.begin(), 32U, 0U);
+    std::memcpy(cfg.data(), "api.example.com ", 16U);
+    set(cfg, false, false);
+    CHECK(query(kV1, 52U)[48U] == http::kPhoneErrBadConfig);
+
+    // 未导入 ca/http 时勾选 ca_custom=1 拒绝并报告 conn_error=7。
+    std::fill_n(cfg.begin(), 32U, 0U);
+    std::memcpy(cfg.data(), "api.example.com", 15U);
+    cfg[43U] = 1U;
+    cfg[45U] = 1U;
+    set(cfg, false, false);
+    {
+        const auto noCa = query(kV1, 52U);
+        CHECK(noCa[48U] == http::kPhoneErrNoCa);
+    }
+
+    // 合法配置（TLS=1, CA=0, port=8443）保存并经 NVS 重启回读。
+    cfg[32U] = 0xFBU;
+    cfg[33U] = 0x20U; // 8443
+    cfg[45U] = 0U;
+    cfg[51U] = 0U;
+    set(cfg, false, true);
+    {
+        const auto saved = query(kV1, 52U);
+        CHECK(saved[43U] == 1U && saved[45U] == 0U && saved[48U] == http::kPhoneErrNone);
+    }
+    context.storage.expeditePendingWrites();
+    static_cast<void>(context.storage.poll(s_clock));
+    CHECK(!context.storage.hasPendingWrites());
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    context.data.netConfig.write(netCfg);
+    {
+        const auto reloaded = query(kV1, 52U);
+        const std::string_view hostText{std::bit_cast<const char *>(reloaded.data())};
+        CHECK(hostText == "api.example.com");
+        CHECK(reloaded[32U] == 0xFBU && reloaded[33U] == 0x20U && reloaded[43U] == 1U &&
+              reloaded[45U] == 0U);
+    }
+
+    // action=1：TLS=1 且不使用自定义 CA（seclevel=0）发起 HTTPS 连接测试成功。
+    cfg[51U] = 1U;
+    set(cfg, true, true);
+    runNetUntil([&] { return context.data.httpStatus.read().state != http::State::kRunning; });
+    CHECK(s_modem.sawSecLevel0 && !s_modem.sawSecLevel1 && s_modem.sawSslCtx);
+    CHECK(s_modem.url == "https://api.example.com:8443/");
+    {
+        const auto okTls = query(kV1, 52U);
+        CHECK(okTls[43U] == 1U && okTls[44U] == http::kPhoneTlsConnected && okTls[45U] == 0U &&
+              okTls[47U] == http::kPhoneConnOk && okTls[48U] == http::kPhoneErrNone &&
+              okTls[49U] == 200U && okTls[50U] == 0U);
+    }
+
+    // 导入 ca/http 后开启 ca_custom=1 发起严格 TLS+CA 测试，覆盖 HTTP 401 与 TLS 732 失败。
+    ca::setTime(ca_fixture::kNow);
+    CHECK(ca::begin(ca::Owner::kHttp, ca::Target::kHttp, ca_fixture::kValid.size(), s_clock) ==
+          ca::Result::kOk);
+    CHECK(ca::append(ca::Owner::kHttp, 0U, ca_fixture::bytes(ca_fixture::kValid), s_clock) ==
+          ca::Result::kOk);
+    CHECK(ca::seal(ca::Owner::kHttp, s_clock) == ca::Result::kOk);
+    ca::Info meta{};
+    CHECK(ca::finish(ca::time(), {}, nullptr, meta) == ca::Result::kOk);
+    netTick();
+
+    s_modem.sawSecLevel0 = s_modem.sawSecLevel1 = s_modem.sawSslCtx = false;
+    s_modem.getReply = "\r\nOK\r\n\r\n+QHTTPGET: 0,401,0\r\n";
+    cfg[45U] = 1U;
+    cfg[51U] = 1U;
+    set(cfg, true, true);
+    runNetUntil([&] { return context.data.httpStatus.read().state != http::State::kRunning; });
+    CHECK(s_modem.sawSecLevel1 && !s_modem.sawSecLevel0);
+    {
+        const auto authFail = query(kV1, 52U);
+        CHECK(authFail[44U] == http::kPhoneTlsConnected && authFail[45U] == 1U &&
+              authFail[46U] == static_cast<uint8_t>(ca::State::kValid) &&
+              authFail[47U] == http::kPhoneConnFailed && authFail[48U] == http::kPhoneErrAuth &&
+              authFail[49U] == 0x91U && authFail[50U] == 0x01U); // 401 LE
+    }
+
+    s_modem.getReply = "\r\nOK\r\n\r\n+QHTTPGET: 732\r\n";
+    set(cfg, true, true);
+    runNetUntil([&] { return context.data.httpStatus.read().state != http::State::kRunning; });
+    {
+        const auto tlsFail = query(kV1, 52U);
+        CHECK(tlsFail[44U] == http::kPhoneTlsFailed && tlsFail[47U] == http::kPhoneConnFailed &&
+              tlsFail[48U] == http::kPhoneErrLinkOrTls && tlsFail[49U] == 0U && tlsFail[50U] == 0U);
+    }
+
+    // 明文 HTTP（tls=0, ca=0, port=80）跳过 SSL 配置并返回 http_code=200。
+    s_modem.sawSecLevel0 = s_modem.sawSecLevel1 = s_modem.sawSslCtx = false;
+    s_modem.getReply = "\r\nOK\r\n\r\n+QHTTPGET: 0,200,4\r\n";
+    cfg[32U] = 80U;
+    cfg[33U] = 0U;
+    cfg[43U] = 0U;
+    cfg[45U] = 0U;
+    cfg[51U] = 1U;
+    set(cfg, true, true);
+    runNetUntil([&] { return context.data.httpStatus.read().state != http::State::kRunning; });
+    CHECK(!s_modem.sawSslCtx && s_modem.url == "http://api.example.com:80/");
+    {
+        const auto plainOk = query(kV1, 52U);
+        CHECK(plainOk[43U] == 0U && plainOk[44U] == http::kPhoneTlsIdle &&
+              plainOk[47U] == http::kPhoneConnOk && plainOk[48U] == http::kPhoneErrNone &&
+              plainOk[49U] == 200U && plainOk[50U] == 0U);
+    }
+
+    // action=2 中止在途连接测试。
+    s_modem.getReply = "\r\nOK\r\n";
+    set(cfg, true, true);
+    runNetUntil([&] { return context.data.httpStatus.read().state == http::State::kRunning; });
+    std::array<uint8_t, 52U> abortReq{};
+    abortReq[42U] = 1U;
+    abortReq[43U] = 0xFFU;
+    abortReq[45U] = 0xFFU;
+    abortReq[51U] = 2U;
+    set(abortReq, true, true);
+    runNetUntil([&] { return !rt.httpProbe.active(); });
+    CHECK(query(kV1, 52U)[48U] == http::kPhoneErrBusyOrAborted);
+
+    context.netExecutor = nullptr;
+}
+
 /** @brief 经 PHONE 路由验证上传事务、延期提交和 MQTT CA 扩展状态。 */
 void phoneCa()
 {
@@ -5629,6 +5944,44 @@ void phoneMqttConfig()
     CHECK(context.data.mqttConfig.read().enable && context.data.mqttConfig.read().caCustom);
     nvs_shim_clear_key_fail();
     set(update, true, true);
+
+    // 验证首尾空格/非法参数在 0x33 SET 拒绝后通过 mqtt_error=6 暴露，缺失 CA 通过 mqtt_error=7 暴露，
+    // 且在 MQTT 处于关闭态时也可见；下一次成功提交或上线后自动清零。
+    update[0U] = 0U;
+    update[82U] = 0xFFU;
+    set(update, true, true);
+    CHECK(!context.data.mqttConfig.read().enable);
+    CHECK(query(kV3, 94U)[90U] == mqtt::kPhoneErrNone);
+
+    auto spaceHost = v3Write;
+    spaceHost[0U] = 1U;
+    std::fill_n(spaceHost.begin() + 2, 80U, 0U);
+    constexpr std::string_view kSpacedHost = "broker.example ";
+    std::memcpy(spaceHost.data() + 50U, kSpacedHost.data(), kSpacedHost.size());
+    spaceHost[87U] = 0U;
+    set(spaceHost, false, false);
+    const auto afterSpace = query(kV3, 94U);
+    CHECK(afterSpace[89U] == mqtt::kPhoneStateOff && afterSpace[90U] == mqtt::kPhoneErrBadConfig);
+
+    auto leadSpaceUser = spaceHost;
+    std::fill_n(leadSpaceUser.begin() + 50, 32U, 0U);
+    constexpr std::string_view kLeadUser = " user1";
+    std::memcpy(leadSpaceUser.data() + 18U, kLeadUser.data(), kLeadUser.size());
+    set(leadSpaceUser, false, false);
+    CHECK(query(kV3, 94U)[90U] == mqtt::kPhoneErrBadConfig);
+
+    auto noCaSet = v3Write;
+    noCaSet[0U] = 1U;
+    std::fill_n(noCaSet.begin() + 2, 80U, 0U);
+    noCaSet[87U] = 1U;
+    set(noCaSet, false, false);
+    CHECK(query(kV3, 94U)[90U] == mqtt::kPhoneErrNoCa);
+
+    set(std::span{v3Write}.first(93U), false, false);
+    CHECK(query(kV3, 94U)[90U] == mqtt::kPhoneErrBadConfig);
+
+    set(update, true, true);
+    CHECK(query(kV3, 94U)[90U] == mqtt::kPhoneErrNone);
 
     // 执行前断开应取消旧凭据，避免提交已经无应答会话的设置。
     update[0U] = 1U;
@@ -6729,6 +7082,8 @@ int main(int argc, const char **raw_args)
         phoneNtripQueryWriteback();
     } else if (std::strcmp(argv[1], "phone_mqtt_config") == 0) {
         phoneMqttConfig();
+    } else if (std::strcmp(argv[1], "phone_http_server_v1") == 0) {
+        phoneHttpServerV1();
     } else if (std::strcmp(argv[1], "phone_ca") == 0) {
         phoneCa();
     } else if (std::strcmp(argv[1], "phone_ntrip_table") == 0) {

@@ -1036,7 +1036,13 @@ void testThingsboardVersions()
                    core::kPhoneThingsboardV3Bytes);
     TEST_ASSERT_EQUAL_UINT(5U, tb.setCalls);
 
-    // 长度与版本不匹配或未知长度均拒绝，不触发回调。
+    // 长度与版本不匹配或未知长度均拒绝，不触发回调并上报错误码 6。
+    uint8_t lastTbErr = 0U;
+    f.phone.ops.recordThingsboardError = [](void *ctx, uint8_t code) noexcept {
+        // 用独立静态指针或扩展上下文记录；此处直接在 TbState 中追加字段不便修改原结构，改在下方单独测。
+        static_cast<void>(ctx);
+        static_cast<void>(code);
+    };
     buf[core::kPhoneThingsboardBytes] = 2U;
     f.expectReply(kNav, kPppOrTb, kSet, std::span{buf}.first(core::kPhoneThingsboardV3Bytes),
                   kSetRes, kFail);
@@ -1047,6 +1053,102 @@ void testThingsboardVersions()
                   kSetRes, kFail);
     f.expectReply(kNav, kPppOrTb, kSet, std::span{buf}.first(93U), kSetRes, kFail);
     TEST_ASSERT_EQUAL_UINT(5U, tb.setCalls);
+    static_cast<void>(lastTbErr);
+}
+
+/** @brief 验证 Nav 0x32 v0/v1 查询、精简/完整 SET、延迟动作以及 0x32/0x33 帧级错误回调。 */
+void testJsonServerV1AndErrorCallbacks()
+{
+    struct State {
+        core::PhoneJsonServerReply reply{};
+        size_t lastSetLen = 0U;
+        unsigned setCalls = 0U;
+        unsigned cancels = 0U;
+        bool wantDeferred = false;
+        std::optional<bool> asyncDone{};
+        uint8_t lastJsonErr = 0U;
+        uint8_t lastTbErr = 0U;
+    } st{};
+    for (size_t i = 0U; i < st.reply.size(); ++i) {
+        st.reply[i] = static_cast<uint8_t>(i + 1U);
+    }
+    st.reply[core::kPhoneJsonServerBytes] = core::kPhoneJsonServerExtVersion;
+
+    RouterFixture f{};
+    f.phone.ops.ctx = &st;
+    f.phone.ops.readJsonServerV1 = [](const void *ctx) noexcept {
+        return static_cast<const State *>(ctx)->reply;
+    };
+    f.phone.ops.setJsonServerV1 = [](void *ctx, std::span<const uint8_t> raw, uint32_t,
+                                     bool &deferred) noexcept {
+        auto &s = *static_cast<State *>(ctx);
+        ++s.setCalls;
+        s.lastSetLen = raw.size();
+        deferred = s.wantDeferred;
+        return true;
+    };
+    f.phone.ops.jsonServerResult = [](const void *ctx) noexcept {
+        return static_cast<const State *>(ctx)->asyncDone;
+    };
+    f.phone.ops.cancelJsonServer = [](void *ctx) noexcept { ++static_cast<State *>(ctx)->cancels; };
+    f.phone.ops.recordJsonServerError = [](void *ctx, uint8_t code) noexcept {
+        static_cast<State *>(ctx)->lastJsonErr = code;
+    };
+    f.phone.ops.recordThingsboardError = [](void *ctx, uint8_t code) noexcept {
+        static_cast<State *>(ctx)->lastTbErr = code;
+    };
+
+    // 0x32 查询：空/0 → 42 B，1/9 → 52 B（ext_ver = 1）。
+    f.expectReply(kNav, kJsonServer, kQuery, {}, kQueryRes,
+                  std::span{st.reply}.first(core::kPhoneJsonServerBytes));
+    f.expectReply(kNav, kJsonServer, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes,
+                  std::span{st.reply}.first(core::kPhoneJsonServerBytes));
+    auto wantV1 = st.reply;
+    wantV1[core::kPhoneJsonServerBytes] = 1U;
+    f.expectReply(kNav, kJsonServer, kQuery, std::array<uint8_t, 1U>{1U}, kQueryRes, wantV1);
+    f.expectReply(kNav, kJsonServer, kQuery, std::array<uint8_t, 1U>{9U}, kQueryRes, wantV1);
+
+    // 0x32 SET：38..42 B 旧版、46 B v1 精简、52 B v1 同步保存均受理。
+    auto buf = wantV1;
+    f.expectReply(kNav, kJsonServer, kSet, std::span{buf}.first(38U), kSetRes, kOk);
+    TEST_ASSERT_EQUAL_UINT(38U, st.lastSetLen);
+    f.expectReply(kNav, kJsonServer, kSet, std::span{buf}.first(core::kPhoneJsonServerBytes),
+                  kSetRes, kOk);
+    TEST_ASSERT_EQUAL_UINT(core::kPhoneJsonServerBytes, st.lastSetLen);
+    f.expectReply(kNav, kJsonServer, kSet,
+                  std::span{buf}.first(core::kPhoneJsonServerSetCompactBytes), kSetRes, kOk);
+    TEST_ASSERT_EQUAL_UINT(core::kPhoneJsonServerSetCompactBytes, st.lastSetLen);
+    f.expectReply(kNav, kJsonServer, kSet, buf, kSetRes, kOk);
+    TEST_ASSERT_EQUAL_UINT(core::kPhoneJsonServerV1Bytes, st.lastSetLen);
+    TEST_ASSERT_EQUAL_UINT(4U, st.setCalls);
+
+    // 0x32 SET 延迟动作（action=1/2）与并发忙保护及取消。
+    st.wantDeferred = true;
+    const proto::FrameView deferredFrame{
+        .msgId = kJsonServer, .sender = kNav, .type = kSet, .payload = buf};
+    TEST_ASSERT_TRUE(f.router.handle(core::Role::kPhone, deferredFrame, 10U, f.reply) ==
+                     core::DispatchResult::kDeferred);
+    const auto deferredHook = f.reply.deferred;
+    TEST_ASSERT_TRUE(f.phone.jsonServerWaiting);
+    f.expectReply(kNav, kJsonServer, kSet, buf, kSetRes, kFail);
+    TEST_ASSERT_EQUAL_UINT8(10U, st.lastJsonErr);
+    deferredHook.cancel(deferredHook.ctx);
+    TEST_ASSERT_FALSE(f.phone.jsonServerWaiting);
+    TEST_ASSERT_EQUAL_UINT(1U, st.cancels);
+
+    // 0x32 SET 非法长度或 ext_ver 不匹配触发错误码 6。
+    st.lastJsonErr = 0U;
+    buf[core::kPhoneJsonServerBytes] = 2U;
+    f.expectReply(kNav, kJsonServer, kSet, buf, kSetRes, kFail);
+    TEST_ASSERT_EQUAL_UINT8(6U, st.lastJsonErr);
+    st.lastJsonErr = 0U;
+    f.expectReply(kNav, kJsonServer, kSet, std::span{buf}.first(43U), kSetRes, kFail);
+    TEST_ASSERT_EQUAL_UINT8(6U, st.lastJsonErr);
+
+    // 0x33 SET 非法长度触发 recordThingsboardError(6)。
+    std::array<uint8_t, 50U> badTb{};
+    f.expectReply(kNav, kPppOrTb, kSet, badTb, kSetRes, kFail);
+    TEST_ASSERT_EQUAL_UINT8(6U, st.lastTbErr);
 }
 
 /** @brief 执行手机兼容路由与延迟应答主机测试。 @retval Unity 结果。 */
@@ -1064,5 +1166,6 @@ int main()
     RUN_TEST(testF9pSatMaskCapsAndSbasGate);
     RUN_TEST(testGsmProbeWaitWindow);
     RUN_TEST(testThingsboardVersions);
+    RUN_TEST(testJsonServerV1AndErrorCallbacks);
     return UNITY_END();
 }

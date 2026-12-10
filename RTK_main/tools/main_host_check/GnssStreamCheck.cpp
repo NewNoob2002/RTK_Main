@@ -1278,6 +1278,11 @@ void testStoreCatalogGnssGolden()
     nvs_close(nvs);
 }
 
+namespace app {
+/** @brief 本测试不链接 NetModule，空实现 wake 替身。 */
+void NetModule::wake() noexcept {}
+} // namespace app
+
 int main()
 {
     testConnectImmediatePushAndReconnect();

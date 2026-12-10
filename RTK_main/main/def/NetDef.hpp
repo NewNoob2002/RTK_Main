@@ -102,11 +102,13 @@ struct MqttPatch {
     uint16_t mask = 0U;
 };
 
-/** 控制台（未来蓝牙通道）经 DataCenter 交给 kNet 的 HTTPS 探测请求；token 与 NetVerb::kHttpProbe 配对。 */
+/** 控制台或蓝牙 0x32 经 DataCenter 交给 kNet 的 HTTP(S) 探测请求；token 与 NetVerb::kHttpProbe 配对。 */
 struct HttpProbeRequest {
     std::array<char, http::kMaxUrlBytes + 1U> url{};
     uint32_t token{};
     bool readBody{};
+    bool tls{true};
+    bool useCa{true};
 };
 
 /** kNet 单写的只读状态，不携带凭据。 */

@@ -525,22 +525,24 @@ int cmdHttpProbe(void * /*ctx*/, int argc, char **argv) noexcept
         if (url.size() > http::kMaxUrlBytes) {
             return cli::fail("http probe: bad_url");
         }
-        static uint32_t s_token = 0U; // 仅 console REPL 任务访问；0 保留为“无请求”
-        ++s_token;
-        if (s_token == 0U) {
-            s_token = 1U;
+        uint32_t token =
+            context.data.httpRequestToken.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+        if (token == 0U) {
+            token = context.data.httpRequestToken.fetch_add(1U, std::memory_order_acq_rel) + 1U;
         }
         HttpProbeRequest request{};
         std::memcpy(request.url.data(), url.data(), url.size());
-        request.token = s_token;
+        request.token = token;
         request.readBody = readBody;
+        request.tls = true;
+        request.useCa = true;
         context.data.httpRequest.write(request);
         fw::Command command{};
         command.target = id(ModuleKind::kNet);
         command.verb = verb(NetVerb::kHttpProbe);
         command.argLen = sizeof(uint32_t);
         for (size_t i = 0U; i < sizeof(uint32_t); ++i) {
-            command.args[i] = static_cast<uint8_t>(s_token >> (8U * i)); // 小端，逐字节截取
+            command.args[i] = static_cast<uint8_t>(token >> (8U * i)); // 小端，逐字节截取
         }
         fw::CommandResult result{};
         if (!submitRawTo(*executor, ModuleKind::kNet, "net not running", command, result)) {

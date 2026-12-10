@@ -111,35 +111,41 @@ struct Status {
 /** @brief 按步骤和来源解释原始错误码。 @param status: 诊断快照。 @retval 静态文本。 @note 线程安全。 */
 [[nodiscard]] const char *errorText(const Status &status) noexcept;
 
+inline constexpr int32_t kBadConfig = -102;
 inline constexpr int32_t kCaMismatch = -103;
 inline constexpr int32_t kNoCa = -104;
 inline constexpr int32_t kCaBusy = -105;
 inline constexpr int32_t kCaStorage = -106;
 
+inline constexpr uint8_t kPhoneStateOff = 0U;
+inline constexpr uint8_t kPhoneStateWaitNet = 1U;
+inline constexpr uint8_t kPhoneStateConnecting = 2U;
+inline constexpr uint8_t kPhoneStateOnline = 3U;
+inline constexpr uint8_t kPhoneStateBackoff = 4U;
+inline constexpr uint8_t kPhoneStateClosing = 5U;
+
+inline constexpr uint8_t kPhoneErrNone = 0U;
+inline constexpr uint8_t kPhoneErrNet = 1U;
+inline constexpr uint8_t kPhoneErrLinkOrTls = 2U;
+inline constexpr uint8_t kPhoneErrAuth = 3U;
+inline constexpr uint8_t kPhoneErrRejected = 4U;
+inline constexpr uint8_t kPhoneErrOther = 5U;
+inline constexpr uint8_t kPhoneErrBadConfig = 6U;
+inline constexpr uint8_t kPhoneErrNoCa = 7U;
+
 /** Nav 0x33 v2 的状态与失败原因码（docs/protocol/phone_protocol.md），不透传模组原始码。 */
 struct PhoneStatus {
     uint8_t state = 0U; // 0 关闭，1 等待 4G，2 连接中，3 在线，4 退避，5 断开中
-    uint8_t error = 0U; // 0 无，1 4G 数据，2 建链/TLS，3 认证，4 拒绝，5 其他
+    uint8_t error = 0U; // 0 无，1 4G，2 建链/TLS，3 认证，4 拒绝，5 其他，6 配置无效，7 无/过期 CA
 };
 
 /** @brief 把诊断快照折算为 Nav 状态码。 @param status: 诊断快照。 @param enabled: mqtt.enable。
  * @retval 状态与原因码；关闭或在线时原因为 0。 @note 纯函数，线程安全。 */
 [[nodiscard]] inline constexpr PhoneStatus phoneStatus(const Status &status, bool enabled) noexcept
 {
-    constexpr uint8_t kStateOff = 0U;
-    constexpr uint8_t kStateWaitNet = 1U;
-    constexpr uint8_t kStateConnecting = 2U;
-    constexpr uint8_t kStateOnline = 3U;
-    constexpr uint8_t kStateBackoff = 4U;
-    constexpr uint8_t kStateClosing = 5U;
-    constexpr uint8_t kErrNone = 0U;
-    constexpr uint8_t kErrNet = 1U;
-    constexpr uint8_t kErrLinkOrTls = 2U;
-    constexpr uint8_t kErrAuth = 3U;
-    constexpr uint8_t kErrRejected = 4U;
-    constexpr uint8_t kErrOther = 5U;
     constexpr int32_t kConnAckBadUser = 4;
     constexpr int32_t kConnAckNotAuth = 5;
+    constexpr int32_t kOpenBadParam = 1;
     constexpr int32_t kOpenPdpFailed = 3;
 
     if (!enabled) {
@@ -149,21 +155,21 @@ struct PhoneStatus {
     switch (status.state) {
     case State::kIdle:
         // 已开启但会话未启动：kNet 只在 4G 配置就绪后才驱动 MQTT。
-        out.state = kStateWaitNet;
+        out.state = kPhoneStateWaitNet;
         break;
     case State::kConnecting:
-        out.state = kStateConnecting;
+        out.state = kPhoneStateConnecting;
         break;
     case State::kOnline:
-        return {.state = kStateOnline, .error = kErrNone};
+        return {.state = kPhoneStateOnline, .error = kPhoneErrNone};
     case State::kBackoff:
-        out.state = kStateBackoff;
+        out.state = kPhoneStateBackoff;
         break;
     case State::kClosing:
-        out.state = kStateClosing;
+        out.state = kPhoneStateClosing;
         break;
     default:
-        out.state = kStateOff;
+        out.state = kPhoneStateOff;
         break;
     }
     if (status.lastStep == Action::kIdle) {
@@ -171,18 +177,24 @@ struct PhoneStatus {
     }
     const auto step = status.lastStep;
     const auto code = status.lastError;
-    const bool localCaError =
-        status.lastErrorSource == ErrorSource::kLocal &&
-        (code == kCaMismatch || code == kNoCa || code == kCaBusy || code == kCaStorage);
+    const bool localCaIoError = status.lastErrorSource == ErrorSource::kLocal &&
+                                (code == kCaMismatch || code == kCaBusy || code == kCaStorage);
     if (status.lastErrorSource == ErrorSource::kConnAck) {
-        out.error = (code == kConnAckBadUser || code == kConnAckNotAuth) ? kErrAuth : kErrRejected;
+        out.error = (code == kConnAckBadUser || code == kConnAckNotAuth) ? kPhoneErrAuth
+                                                                         : kPhoneErrRejected;
+    } else if ((status.lastErrorSource == ErrorSource::kLocal && code == kBadConfig) ||
+               (step == Action::kOpen && status.lastErrorSource == ErrorSource::kResult &&
+                code == kOpenBadParam)) {
+        out.error = kPhoneErrBadConfig;
+    } else if (status.lastErrorSource == ErrorSource::kLocal && code == kNoCa) {
+        out.error = kPhoneErrNoCa;
     } else if (step == Action::kOpen && status.lastErrorSource == ErrorSource::kResult &&
                code == kOpenPdpFailed) {
-        out.error = kErrNet; // QMTOPEN 3：PDP 激活失败。
-    } else if (localCaError || (step >= Action::kCaList && step <= Action::kOpen)) {
-        out.error = kErrLinkOrTls; // CA 上传、SSL 配置与 QMTOPEN 阶段。
+        out.error = kPhoneErrNet; // QMTOPEN 3：PDP 激活失败。
+    } else if (localCaIoError || (step >= Action::kCaList && step <= Action::kOpen)) {
+        out.error = kPhoneErrLinkOrTls; // CA 上传、SSL 配置与 QMTOPEN 阶段。
     } else {
-        out.error = kErrOther;
+        out.error = kPhoneErrOther;
     }
     return out;
 }

@@ -52,6 +52,13 @@ inline constexpr fw::StoreKey kPhoneJsonSrvKey{
     .maxSize = 42U,
     .help = "JSON server config blob (0x32 Nav)",
 };
+inline constexpr fw::StoreKey kPhoneJsonExtKey{
+    .ns = "rtk",
+    .key = "json_ext",
+    .type = fw::StoreType::kBlob,
+    .maxSize = 4U,
+    .help = "JSON/HTTP server TLS and CA flags (0x32 v1 Nav)",
+};
 inline constexpr fw::StoreKey kBtPairNextKey{
     .ns = "rtk",
     .key = "pair_next",
@@ -62,7 +69,8 @@ inline constexpr fw::StoreKey kBtPairNextKey{
     .help = "Open BT pairing window on next BT boot (0/1)",
 };
 static_assert(fw::valid(kPhoneHeightKey) && fw::valid(kPhonePppKey) && fw::valid(kPhoneSatCfgKey) &&
-              fw::valid(kPhonePnKey) && fw::valid(kPhoneJsonSrvKey) && fw::valid(kBtPairNextKey));
+              fw::valid(kPhonePnKey) && fw::valid(kPhoneJsonSrvKey) &&
+              fw::valid(kPhoneJsonExtKey) && fw::valid(kBtPairNextKey));
 
 inline constexpr size_t kMaxBlobKeyBytes = 128U;
 inline constexpr size_t kKeyLineBytes = 132U;

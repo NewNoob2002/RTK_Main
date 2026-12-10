@@ -79,9 +79,9 @@
 
 ---
 
-## 5. Nav App 蓝牙报文预留约定（待 CA4-5 与软件同事对齐）
+## 5. Nav App 蓝牙报文对接（0x32 v1 与 0x34）
 
-- **证书传输（复用 `0x34`）**：`0x34` 已完整支持 `target = http` 的分包上传、摘要查询（`INFO`）与删除（`DELETE`），结果码与状态枚举（`0=none / 1=valid / 2=expired / 3=time_unknown`）与 `mqtt` 一致。
-- **配置与状态回报（预留，对照 `0x33`）**：
-  - 固件在 DataCenter 提供与通道无关的只读结构 `HttpProbeStatus`（含 `state`、`step`、`err`、`httpCode`、`caState`、`elapsedMs`）和命令动词，供后续蓝牙报文层按 `0x33` 风格映射为紧凑二进制状态码与失败原因（不透传原始模组错误码细节）。
-  - 具体报文编号（是否沿用 `0x32` 占位或扩展新报文）、URL/认证字段布局及响应长度待与软件同事协商定稿。
+- **证书传输（复用 `0x34`）**：`0x34` 已完整支持 `target = 0x03 (http)` 的分包上传、摘要查询（`INFO`）与删除（`DELETE`），结果码与状态枚举（`0=none / 1=valid / 2=expired / 3=time_unknown`）与 `mqtt` 一致。
+- **配置、TLS/CA 开关与状态回报（已接入 `0x32` v1，见 [phone_protocol.md](phone_protocol.md)）**：
+  - 在保留 `0x32` 原 42 B（v0）旧版布局的基础上，通过 `QUERY` 首字节 `0x01` 协商 52 B（`ext_ver=1`）扩展帧，新增 `tls_enable`（0/1）、`tls_state`（0..3）、`ca_flags`（bit0=`ca_custom`）、`ca_state`（0..3）、`conn_state`（0..5）、`conn_error`（0..10）、`http_code`（u16 LE）与 `action`（0 保存 / 1 连接测试 / 2 中止）。
+  - `HttpProbe` 同步支持三种运行模式：TLS+CA 严格校验证书（`tls=1, useCa=1`，控制台默认）、TLS 不校验证书（`tls=1, useCa=0`，`seclevel=0`）及明文 HTTP（`tls=0`，跳过 SSL 配置），状态经 `http::phoneStatus()` 统一折算回报给 App。
