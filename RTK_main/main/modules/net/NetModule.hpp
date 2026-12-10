@@ -94,9 +94,7 @@ public:
         bool mqttManualStop = false;
         bool mqttCaBound = false;
         bool mqttCaUsable = false;
-        bool mqttTbSave = false;                 ///< 自动识别到 ThingsBoard，待持久化 mqtt.tb=1
-        rtos::Ticket mqttTbTicket{};             ///< 持久化命令凭据，seq 为 0 表示尚未投递
-        net::ServerWarningState serverWarning{}; ///< N3b：服务器 warning → 指示报警跟踪
+        net::ServerWarningState serverWarning{}; ///< 远程报警 → 指示报警跟踪
         bool shutdownFsmStarted = false;
         std::array<uint8_t, cellular::kNtripRequestBytes> ntripTx{};
         std::atomic<uint32_t> tableSeq{0U}; // 奇数为在途请求，偶数为已结束。
@@ -348,8 +346,6 @@ private:
     void refreshMqttCa() noexcept;
     /** @brief 执行服务器报警指示动作。 @param action: stepServerWarning 结果。 @note 仅 kNet，不阻塞。 */
     void applyServerWarning(net::ServerWarningAction action) noexcept;
-    /** @brief 把自动识别的 ThingsBoard 模式交给 kLink 存储。 @note 仅 kNet，不阻塞。 */
-    void saveLearnedTb() noexcept;
     void pollTable(uint32_t nowMs, bool available, bool configChanged) noexcept;
     void finishTable(uint32_t ticket, cellular::NtripError error) noexcept;
     /** @brief 合并设置变更并重启会话。 @param nowMs: 单调毫秒。 @param revision: 快照版本。 @retval 是否可使用新的快照。 @note 仅 kNet。 */

@@ -1,12 +1,12 @@
 # 交接补充：已测总结、平台不可改项、同事待完善/新增与 TLS 1.2 预留
 
-适用基线：冻结协议 **v1.0.1**、设备 P2 v1.41（F4 + F3c 固件）、测试服务 `server/fence-test`。详细 HIL 证据与未测项见 [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md)。本文汇总四件事：**已测到什么程度**、哪些东西平台侧**改不了**、同事**要补什么**、**TLS 1.2 怎么接**。
+适用基线：冻结协议 **v1.0.1** + **CA3** + **v1.1** 扩展、设备 P2 v1.41、测试服务 `server/fence-test`。详细 HIL 证据与未测项见 [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md)。本文汇总四件事：**已测到什么程度**、哪些东西平台侧**改不了**、同事**要补什么**、**TLS 1.2 与 CA 管理怎么接**。
 
 ## 1. 当前已测范围总结（MQTT 电子围栏服务端 + 真机联调）
 
 | 维度 | 已验证内容 | 结论与证据 |
 | --- | --- | --- |
-| 协议与契约（S0） | 冻结协议 v1.0.1、3 份 Draft-07 Schema、编解码/CRC/分页/操作/事件/兼容向量 | `frozen.sha256` 168/168 项 `OK`；`check_spec.py` 5/5 组 `PASS`。 |
+| 协议与契约（S0 + CA3 + v1.1） | 冻结协议 v1.0.1、5 份 Draft-07 Schema（基础 3 份 + `ca3.json` + `v1_1.json`）、编解码/CRC/分页/操作/事件/CA3/v1.1 向量 | `frozen.sha256` 168/168 项 `OK`；`check_spec.py` 7/7 组 `PASS`。 |
 | 测试服务与一致性（S1/S3） | `fence-svc`（REST/WS/SQLite/离线队列/冲突/批量事务）、前端地图与逐点坐标编辑（含批量粘贴 `lat,lon`、Alarm Profile 0–15 映射）、TLS 1.2 选项预留 | Vitest 9 个测试文件 **214/214 PASS**（含 `mqttTls` 单测、`server` 12/12、`device` 31/31）；`typecheck`、`build` PASS；Playwright E2E 15/15 PASS（S3）。 |
 | 真机 VPS TLS 1.2 联调（S2/F4） | P2 v1.41（ESP32 + CM680 + EC600U）连 VPS `mqtts://...:8883`（TLS 1.2）：全部 12 项操作、40 点 `fence.put`（~975 B）+ 2 页 `fence.get`（664 B，CRC 一致）、600–1,500 B 下行阶梯（1,500 B 约 262 ms，`rx_dropped=0`）、两轮整套双组切组、`code=9/32/33`、报警档案、2080 室内时间屏蔽 | **PASS**（蓝牙/Wi-Fi 堆与栈均在预算内），见 `WP-FENCE-SRV-HIL.md`。 |
 | 跨通道互通（F3b/F3c） | 设备本地 Wi-Fi Web/WS 分页 `fence.put`（3 页 40 点与 1 页 4 点）、`patch`/`del` 触发 `fence.changed src="web"`，VPS 自动对账拉回 40 顶点一致 | **PASS**，见 `F3b-HIL.md`、`OLED-MQTT-F3c-fw.md`。 |
@@ -20,11 +20,11 @@
 | 容量上限 | P2：10 槽、每槽 ≤40 点、16 个 Type（= Alarm Profile 0–15）、1 个音型（`sound=0`）、`max_inflight=1`、下行 ≤1,500 B、上行 ≤1,024 B。名称 ≤16 UTF-8 字节，规范化后全套唯一。 | 一律读 `dev.caps.limits` 校验，不得硬编码；UI 对超限提示而不是尝试下发。 |
 | 记录格式 | 记录 `24 + 16×N` 字节，坐标量化 `1e-7°`（WGS-84 十进制度），首尾量化后不得重合，经度跨度 >180° 的多边形不支持（设备按局部 ENU 判定）。 | 编码前量化并去除重复闭合点；跨日界线围栏拆分或拒绝。 |
 | 版本归属 | 槽 `ver`、整套 `set_ver`、`profile_rev` 均由设备生成并持久化，溢出回 `34`。本地（网页/蓝牙/控制台）改动优先，服务器写必须带 `if_*` 前提，冲突回 `9`。 | 禁止平台自增版本或自动换前提重试；`9` 后拉设备值，由用户确认再重提。 |
-| 事务与缓存 | 设备只有一个暂存事务，60 s 无进展释放，设备侧断线/重启丢暂存；终态缓存 8 条、重启清空，大载荷 `fence.get` 至少保证 `max_inflight` 条精确重放。 | 平台重连/重启后必须先对账再开新 `txn`，不得续用旧事务。 |
+| 事务与缓存 | 设备只有一个暂存事务，60 s 无进展释放，设备侧断线/重启丢暂存；终态缓存 8 条、重启清空，大载荷 `fence.get` 至少保证 `max_inflight` 条精确重放；`fence.alarm` 在 RAM 维护 8 槽环形缓冲跨断线暂存（超 8 条覆盖最旧项），QoS 1 PUBACK 后出队；`alarm.remote` 激活具备 10 分钟安全超时。 | 平台重连/重启后必须先对账再开新 `txn`，不得续用旧事务。 |
 | 时间 | 事件时间源优先级 GNSS > 服务器 > 浏览器；室内冷启动 UTC 已屏蔽（年份 <2024 或 ≥2080 视为无效）；v1 **不启用基于 `ts` 的防重放窗口**。 | 事件可能无 `ts`，用接收时间记录；防重放靠 TLS、Clean Session、`if_*` 前提与事务，不要依赖 `ts`。 |
 | 下行包长 | EC600U 原文收包（`dataformat=2,0,0`）实测 1,500 B 可达，仅验证 P2/F4 组合。 | 其他模组/旧固件以其 caps 为准；旧 HEX 模式 >471 B 会静默截断。 |
-| 传输与证书 | TLS 在 EC600U 模组内运行，仅 **TLS 1.2**；CA 由编译期 `CONFIG_RTK_MQTT_CA_PEM` 写入固件并上传模块 UFS，运行期**无法**更新 CA；N3d 起设备可配置 Client ID 和 Username（各 ≤15 B，空值各自回落 SN）以及口令；当前设备只验证服务器，**未配置客户端证书**；IP 直连证书须同时含 `DNS:<IP>` 与 `IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`。 | 换 broker/CA 需重编固件或等待运行期 CA 更新特性（见 §4.3）；证书必须满足 SAN 要求，否则设备 `mqtt status` 显示 `last_step=open`、`last_error=open:5`。平台保证 Client ID 唯一且一账号绑定一台设备 SN。 |
-| 兼容通道 | 旧 `v1/devices/me/telemetry`、`v1/devices/<SN>` 仅 `warning` 下行与遥测，无信封。`client_id` 是自报 SN，不可用于鉴权。 | 迁移完成前保留 ACL，之后撤销。 |
+| 传输与证书 | TLS 在 EC600U 模组内运行，仅 **TLS 1.2**，Keep Alive = `60 s`；设备不再内置 CA，首次连接前经网页 `/ca` 或蓝牙 `0x34` 导入，在线支持 CA3（`cfg.ca.get/set/reset`）远程轮换与失败自动回滚；v1.1 经网页/控制台/NVS 配置的 `mqtt.client_id` 与 `mqtt.user` 支持 0–63 B 可见 ASCII（空值回落 SN；蓝牙 `0x33` 沿用 ≤15 B 或精确 16 B SN，超 16 B 回全零）；当前设备只验证服务器，**未配置客户端证书**；IP 直连证书须同时含 `DNS:<IP>` 与 `IP:<IP>` SAN 及 `keyUsage=critical,digitalSignature`。 | 证书必须满足 SAN 要求，否则设备 `mqtt status` 显示 `last_step=open`、`last_error=open:5`。平台保证 Client ID 唯一且一账号绑定一台设备 SN，并按 CA3 流程运维轮换。 |
+| 遥测与旧通道 | v1.1 仅使用标准 MQTT，已移除旧版 ThingsBoard `v1/devices/me/telemetry` 与 `v1/devices/<SN>`，改用 `p2/<SN>/telemetry`（QoS 0 结构化遥测）与 `alarm.remote`（标准信封操作）；设备仅订阅 `p2/<SN>/req`。 | 生产 ACL 放行 `p2/<SN>/telemetry`；仅在兼容未升级旧设备过渡期保留 `v1/devices/*` ACL，迁移后撤销。 |
 | 设备本地网页 | 设备 Wi-Fi 模式本地网页走 WS，不经 MQTT；其修改以 `src="web"` 触发 `fence.changed`。 | 平台把它当作另一个写入方，靠对账与 `code=9` 处理。 |
 
 ## 3. 同事需要完善与新增的内容
@@ -46,10 +46,11 @@
 
 - **批量替换 UI**：测试服务只提供 `POST /api/devices/:sn/batch` 与管理员手动 op，未做批量编辑界面；平台需要时按 PLATFORM-GUIDE §5 的事务流程实现，并只在设备宣告 `fence.sync.*` 时启用。
 - **多边形校验提示**：自交只告警（设备接受）、点数下限 3、首尾重合、经度跨度；与设备端 `validateRecord` 同口径提前拦截。
-- **报警档案编辑**：16 类型的 `mode/sound/blink_ms/motor`，`sound` 受 `limits.sounds` 约束，`blink_ms` 取 `null`、`0` 或 `100–2000`；展示 `profile_rev` 冲突。
+- **报警档案编辑**：16 类型的 `mode/sound/blink_ms/motor`，`sound` 受 `limits.sounds` 约束，`blink_ms` 取 `null`、`0` 或 `100–2000`；支持 `alarm.profile.list` 时单次拉取全表，展示 `profile_rev` 冲突。
+- **远程报警与结构化遥测**：接入 `alarm.remote`（严格整数 `active:0|1`，10 分钟安全超时）以及 `p2/<SN>/telemetry` 结构化遥测。
 - **`fence.alarm` 事件**：时间线、地图高亮、与围栏版本关联；设备无定位时不产生进出事件，不要补造。
 - **多设备与分组**：按项目/组织分组、批量下发（逐台串行，注意每台独立冲突）。
-- **设备健康**：`dev.status` 周期探测、`net` 事件（断线 ≥60 s）、`dev.boot` 重启次数、固件版本分布。
+- **设备健康**：`dev.status` 周期探测（含 v1.1 可选 `soc`/`charging`/`csq`/`uptime_s`/`net_rtk`/`remote_alarm`）、`p2/<SN>/telemetry`、`net` 事件（断线 ≥60 s）、`dev.boot` 重启次数、固件版本分布及 CA 有效期监控（`cfg.ca.get`）。
 - **国际化与无障碍**：测试前端仅中文；类型名（业务含义）由平台自定义映射到 Profile 0–15，设备不存业务名。
 - **自动化验收**：把 conformance 工具接入 CI，对目标 broker 与至少一台宣告完整能力的设备跑"测服务器/测设备"两个方向（见 [CONFORMANCE-GUIDE.md](CONFORMANCE-GUIDE.md)）。
 
@@ -57,20 +58,21 @@
 
 | 事项 | 现状 | 需求去向 |
 | --- | --- | --- |
-| 运行期 CA 信任库更新/轮换 | 仅编译期写死 | 固件 Req-014/015：网页/蓝牙/MQTT 通道上传 CA、按内容标识复用 |
+| 运行期 CA 信任库更新/轮换 | **已实现**（网页 `/ca`、蓝牙 `0x34`、MQTT CA3 `cfg.ca.get/set/reset` + `dev.ca`） | 平台按 CA3 规范对接远程查询与两段轮换 |
+| `APP-07/09` TLS 开关与失败原因展示 | **固件已实现**（蓝牙 `0x33` v2/v3） | Nav App 适配 `0x33` v2/v3 |
 | 客户端证书（mTLS） | 未实现 | 固件新增特性；服务器侧接口已预留（§4.2） |
 | 更多音型、业务可读 Type 名称 | 仅 `sound=0`，Type 仅编号 | 固件扩展 `limits.sounds`；Type 名由平台映射 |
 | 更大记录/更多点 | 40 点、1,500 B | 受模组 AT 与 RAM 限制，需固件评估 |
-| NTRIP over TLS、`APP-07/09` TLS 开关与失败原因展示 | 待规划 | 固件/App 路线图 |
+| NTRIP over TLS / 4G HTTPS | CA 存储槽 `ntrip`/`http` 已预留，客户端待接入 | 固件路线图 |
 
 ## 4. TLS 1.2 预留接口
 
 ### 4.1 broker 侧（平台）
 
-- 仅开放 **TLS 1.2**（设备不支持更高版本）；监听 8883，禁用明文 1883（仅隔离调试）。
-- 证书：服务器证书链须能被设备固件内置的 CA 验证；IP 直连同时含 `DNS:<IP>`、`IP:<IP>` SAN 与 `keyUsage=critical,digitalSignature`（含 EKU 时包含 `serverAuth`）；域名部署则含匹配的 `DNS:<主机名>`。
-- 测试与生产使用**独立信任锚**，CA 私钥留部署侧；换 CA 前须先让设备固件获得新 CA（目前需重编固件）。
-- ACL 仍按 `p2/<SN>/#` 隔离；平台账号读写 `p2/+/#`；禁止或清理 `req` 保留消息。
+- 仅开放 **TLS 1.2**（设备不支持更高版本）；监听 8883，禁用明文 1883（仅隔离调试）；Keep Alive 兼容 60 s。
+- 证书：服务器证书链须能被设备已导入的 CA 验证（设备不再内置 CA，首次经网页 `/ca` 或蓝牙 `0x34` 导入）；IP 直连同时含 `DNS:<IP>`、`IP:<IP>` SAN 与 `keyUsage=critical,digitalSignature`（含 EKU 时包含 `serverAuth`）；域名部署则含匹配的 `DNS:<主机名>`。
+- 测试与生产使用**独立信任锚**，CA 私钥留部署侧；换 CA 时在过渡期让 broker/链路与设备通过 CA3（`cfg.ca.set` 两段提交与 60 s 试连）平滑切换。
+- ACL 按登记 SN 隔离（`req` 只读、`resp`/`evt`/`online`/`telemetry` 只写）；平台账号读写 `p2/+/#`；禁止或清理 `req` 保留消息。
 
 ### 4.2 测试服务 fence-svc（已落地的预留接口，可作为同事实现参考）
 
@@ -85,10 +87,10 @@
 
 代码位置：`server/fence-test/src/mqttTls.ts`（选项生成，含单元测试）、`src/mqttBridge.ts`（传入 `mqtt.connect`）、`.env.example`。启动时证书文件读取失败或证书/私钥不成对即报错退出，避免静默降级。VPS 当前用 `docker-compose.override.yml` 把 `/etc/mosquitto/certs/ca.crt` 挂入容器并设 `NODE_EXTRA_CA_CERTS`；改用 `MQTT_CA_FILE` 可等价替换。
 
-### 4.3 设备侧预留点（需固件配合，现状与方向）
+### 4.3 设备侧状态与后续方向
 
-- 现状：`mqtt.tls`（默认开启）、`mqtt.host/port(8883)/pass`，N3d 增加 `mqtt.client_id` 和 `mqtt.user`；CA 由 `CONFIG_RTK_MQTT_CA_PEM` 编译期嵌入，运行时按内容哈希上传模块 UFS 复用；只验证服务器。
-- 预留方向（按固件路线图排期，**非本次交付**）：① 运行期上传/更新 CA（网页优先，其后蓝牙/MQTT）；② 客户端证书；③ 失败原因上报到平台/App（控制台诊断已在固件 V3.1.0 `224f94d` 落地，见下）；④ NTRIP over TLS。
+- 现状：`mqtt.tls`（默认开启）、`mqtt.host/port(8883)/pass`、Keep Alive 显式 60 s、`mqtt.client_id` 与 `mqtt.user` 支持 0–63 B（网页/控制台/NVS，空值回落 SN；蓝牙 `0x33` 沿用 ≤15 B 或精确 16 B SN）；CA 不再编译期内置，经网页 `/ca`、蓝牙 `0x34` 或 MQTT CA3 `cfg.ca.*` 管理，运行时按 SHA-256 哈希上传模块 UFS 复用；当前只验证服务器；蓝牙 `0x33` v2/v3 已上报连接状态与失败原因。
+- 后续路线图（按排期，非当前交付）：① 客户端证书（mTLS）；② NTRIP over TLS 与 4G HTTPS 客户端（CA 存储槽已就绪）。
 - 联调排错速查（固件 V3.1.0 起，控制台 `mqtt status`）：
   - `last_step` 为失败所在步骤（`open`/`conn`/`sub`/`pub` 等），`last_error` 带来源前缀；`fails` 为连续失败次数（封顶 6），`backoff_ms` 为距下次重试的剩余时间。
   - `open:5`：TCP/TLS 建链失败，常见于 CA 不匹配、SAN 缺失、证书过期或端口不通（HIL 用错误 CA 实测 `+QMTOPEN: 2,5`）。EC600U 不提供握手失败细节，`tls_error` 固定 `n/a`。

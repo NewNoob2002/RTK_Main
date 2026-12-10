@@ -337,11 +337,6 @@ bool getNtripSetting(const data::DataCenter &data, KeyId key, Value &out) noexce
 bool getMqttSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
 {
     const auto cfg = data.mqttConfig.read();
-    const auto *spec = settings::keyAt(key);
-    if (spec != nullptr && spec->name == "mqtt.tb") {
-        out = {.kind = ValueKind::kBool, .boolVal = cfg.tb};
-        return true;
-    }
     if (key == settings::kMqttClientId || key == settings::kMqttUser) {
         setText(key == settings::kMqttClientId ? cfg.clientId : cfg.user, out);
         return true;
@@ -637,12 +632,6 @@ void stageMqtt(data::DataCenter &data, uint32_t token,
         const auto text = field.value;
         const auto index =
             static_cast<unsigned>(field.id) - static_cast<unsigned>(KeyId::kMqttEnable);
-        const auto *spec = settings::keyAt(field.id);
-        if (spec != nullptr && spec->name == "mqtt.tb") {
-            patch.mask |= kMqttTbPatch;
-            cfg.tb = text == "1" || text == "true";
-            continue;
-        }
         patch.mask |= static_cast<uint16_t>(1U << index); // 组写校验已限制键编号。
         if (field.id == settings::kMqttClientId || field.id == settings::kMqttUser) {
             auto &identity = field.id == settings::kMqttClientId ? cfg.clientId : cfg.user;

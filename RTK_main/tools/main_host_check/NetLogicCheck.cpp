@@ -341,9 +341,24 @@ void testServerWarning()
     CHECK(app::net::stepServerWarning(st, w, false) == ServerWarningAction::kNone); // 禁用时不启动
 }
 
+/** @brief 遥测经纬度范围守卫：边界值合法，越界一律拒绝。 */
+void testPositionRange()
+{
+    using app::mqtt::positionInRange;
+    CHECK(positionInRange(0, 0));
+    CHECK(positionInRange(900000000, 1800000000));
+    CHECK(positionInRange(-900000000, -1800000000));
+    CHECK(!positionInRange(900000001, 0));
+    CHECK(!positionInRange(-900000001, 0));
+    CHECK(!positionInRange(0, 1800000001));
+    CHECK(!positionInRange(0, -1800000001));
+    CHECK(!positionInRange(2000000000, 2000000000));
+}
+
 int main()
 {
     testServerWarning();
+    testPositionRange();
     testForbiddenList();
     testReplyPrefix();
     testMailboxCancelCompleteRace();

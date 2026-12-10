@@ -10,6 +10,6 @@ namespace settings {
 static_assert(static_cast<unsigned>(KeyId::kMqttInterval) == 40U);
 inline constexpr auto kMqttClientId = static_cast<KeyId>(41U);
 inline constexpr auto kMqttUser = static_cast<KeyId>(42U);
-inline constexpr int32_t kMqttIdentityMaxBytes = 15;
+inline constexpr int32_t kMqttIdentityMaxBytes = 63;
 
 } // namespace settings

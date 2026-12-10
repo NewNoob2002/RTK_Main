@@ -67,6 +67,8 @@ struct AtCommand final {
         false; // true：发出前先等通道静默 kQuietMs（模块刚上电/波特率探测时隔离启动噪声）
     AtHeaderRawFn onHeaderRaw =
         nullptr; // 仅用于 matchPrefix 非空的响应；返回非零长度后由 onRaw 接收定长原始字节。
+    bool borrowedText =
+        false; // true：借用外部持久命令文本（最多 kMaxBorrowedCmdBytes），须保持有效至 onDone。
 };
 
 /** 端口配置：写出钩子与 URC 前缀表。 */
@@ -96,8 +98,10 @@ class AtEngine final {
 public:
     /** 行缓冲容量（含全部有效字符，超长行丢弃）。 */
     static constexpr size_t kLineBytes = 512U;
-    /** 单条命令文本容量（含结尾 CR 占位）。 */
+    /** 单条命令文本槽容量（含结尾 CR 占位）。 */
     static constexpr size_t kCmdBytes = 128U;
+    /** 借用外部缓冲时的命令文本上限（含结尾 CR 占位；覆盖 63 B ClientID/Username/Password 的 QMTCONN）。 */
+    static constexpr size_t kMaxBorrowedCmdBytes = 224U;
     /** 命令队列深度（含在途命令）。 */
     static constexpr size_t kQueueDepth = 3U;
     /** 提示符数据与单次 QISEND 上限。 */
@@ -276,10 +280,10 @@ private:
         kQuiet, // 等待接收通道静默 kQuietMs：期间所有字节丢弃，静默后发探针（或直接发命令）
     };
 
-    /** 队列槽：命令文本副本与回调。 */
+    /** 队列槽：命令文本副本（或外部借用指针）与回调。 */
     struct Slot final {
         std::array<char, kCmdBytes> text{};
-        uint8_t len = 0U; // 不含 CR
+        const char *borrowed = nullptr; // 非空时指向调用方持久文本，len 仍不含 CR
         uint32_t timeoutMs = 0U;
         AtLineFn onLine = nullptr;
         AtHeaderRawFn onHeaderRaw = nullptr;
@@ -292,9 +296,17 @@ private:
         AtMatchFn match = nullptr;
         uint32_t token = 0U;
         std::array<char, kMatchPrefixBytes> prefix{};
+        uint16_t len = 0U; // 不含 CR
         uint8_t prefixLen = 0U;
         bool quietFirst = false;
     };
+
+    /** @brief 返回队列槽对应的命令文本视图（优先借用缓冲）。 @param slot: 队列槽。 @retval 不含结尾 CR 的命令文本。 */
+    [[nodiscard]] static std::string_view slotText(const Slot &slot) noexcept
+    {
+        return {slot.borrowed != nullptr ? slot.borrowed : slot.text.data(), slot.len};
+    }
+    [[nodiscard]] bool writeBorrowed(const char *text, size_t len) noexcept;
 
     void startFront(uint32_t nowMs) noexcept;
     void enterQuiet(uint32_t nowMs, bool thenProbe) noexcept;

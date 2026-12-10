@@ -4176,11 +4176,11 @@ void wifiMqttAllowed(bool tls = false)
     CHECK(context.data.mqttStatus.read().state == mqtt::State::kOnline);
     CHECK(modem.sessionCacheDisabled == 0U);
 
-    // Wi-Fi 模式下收到服务器 warning="1"：stepServerWarning 启动并保持活跃。
-    constexpr std::string_view kWarnStart =
-        R"({"params":{"warning":"1","warning_precision":"4.0"}})";
-    modem.rxPayload = "\r\n+QMTRECV: 2,50,\"v1/devices/P2WIFI01\"," +
-                      std::to_string(kWarnStart.size()) + ",\"" + std::string(kWarnStart) +
+    // Wi-Fi 模式下收到标准 S0 alarm.remote active=1：stepServerWarning 启动并保持活跃。
+    constexpr std::string_view kWarnStart1 =
+        R"({"v":1,"id":101,"op":"alarm.remote","args":{"active":1}})";
+    modem.rxPayload = "\r\n+QMTRECV: 2,50,\"p2/P2WIFI01/req\"," +
+                      std::to_string(kWarnStart1.size()) + ",\"" + std::string(kWarnStart1) +
                       "\"\r\nOK\r\n";
     constexpr std::string_view kUrc = "+QMTRECV: 2,0\r\n";
     rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
@@ -4195,12 +4195,11 @@ void wifiMqttAllowed(bool tls = false)
     }
     CHECK(rt.serverWarning.active);
 
-    // 收到 warning="2" 后正常停止报警。
+    // 收到 active=0 后正常停止报警。
     constexpr std::string_view kWarnStop =
-        R"({"params":{"warning":"2","warning_precision":"4.0"}})";
-    modem.rxPayload = "\r\n+QMTRECV: 2,51,\"v1/devices/P2WIFI01\"," +
-                      std::to_string(kWarnStop.size()) + ",\"" + std::string(kWarnStop) +
-                      "\"\r\nOK\r\n";
+        R"({"v":1,"id":102,"op":"alarm.remote","args":{"active":0}})";
+    modem.rxPayload = "\r\n+QMTRECV: 2,51,\"p2/P2WIFI01/req\"," + std::to_string(kWarnStop.size()) +
+                      ",\"" + std::string(kWarnStop) + "\"\r\nOK\r\n";
     rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
     for (int i = 0; i < 20 && rt.serverWarning.active; ++i) {
         tick();
@@ -4208,8 +4207,10 @@ void wifiMqttAllowed(bool tls = false)
     CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active);
 
     // 再次激活后通过 kMqttDisconnect 手动停用：stepServerWarning 同步停止报警。
-    modem.rxPayload = "\r\n+QMTRECV: 2,52,\"v1/devices/P2WIFI01\"," +
-                      std::to_string(kWarnStart.size()) + ",\"" + std::string(kWarnStart) +
+    constexpr std::string_view kWarnStart2 =
+        R"({"v":1,"id":103,"op":"alarm.remote","args":{"active":1}})";
+    modem.rxPayload = "\r\n+QMTRECV: 2,52,\"p2/P2WIFI01/req\"," +
+                      std::to_string(kWarnStart2.size()) + ",\"" + std::string(kWarnStart2) +
                       "\"\r\nOK\r\n";
     rt.engine.feed({std::bit_cast<const uint8_t *>(kUrc.data()), kUrc.size()}, s_clock);
     for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {
@@ -5854,13 +5855,11 @@ void mqttPersistence()
     CHECK(fw::isOk(context.storage.init()));
     bindSettings(context);
     const auto defaults = context.data.mqttConfig.read();
-    CHECK(!defaults.enable && defaults.tls && !defaults.tb && defaults.port == 8883U &&
-          defaults.interval == 5U);
+    CHECK(!defaults.enable && defaults.tls && defaults.port == 8883U && defaults.interval == 5U);
 
     MqttPatch patch{};
     patch.token = 9U;
-    patch.mask = 63U | kMqttTbPatch;
-    patch.value.tb = true;
+    patch.mask = 63U;
     patch.value.enable = true;
     patch.value.tls = false;
     patch.value.port = 1883U;
@@ -5885,18 +5884,17 @@ void mqttPersistence()
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
     const auto cfg = context.data.mqttConfig.read();
-    CHECK(cfg.enable && !cfg.tls && cfg.tb && cfg.port == patch.value.port &&
-          cfg.interval == 3600U);
+    CHECK(cfg.enable && !cfg.tls && cfg.port == patch.value.port && cfg.interval == 3600U);
     CHECK(cfg.host == patch.value.host && cfg.pass == patch.value.pass);
     settings::Value masked{};
-    CHECK(context.settings.get("mqtt.tb", masked) && masked.boolVal);
+    CHECK(!context.settings.get("mqtt.tb", masked));
     CHECK(context.settings.get("mqtt.pass", masked) && masked.secretSet &&
           masked.fullTextView().empty());
 
     constexpr fw::StoreKey kMqttKey{.ns = "rtk",
                                     .key = "mqtt_v1",
                                     .type = fw::StoreType::kBlob,
-                                    .maxSize = 166U,
+                                    .maxSize = 262U,
                                     .help = "MQTT"};
     CHECK(cfg.clientId == mqtt::Identity{} && cfg.user == mqtt::Identity{});
     const auto rebootMqtt = [&context]() {
@@ -5906,8 +5904,11 @@ void mqttPersistence()
         return context.data.mqttConfig.read();
     };
     patch.mask = kMqttClientIdPatch | kMqttUserPatch;
-    std::memcpy(patch.value.clientId.data(), "metro-unit-001", 15U);
-    std::memcpy(patch.value.user.data(), "subway1", 8U);
+    constexpr std::string_view kLongId =
+        "tenant-01-rtk-device-550e8400-e29b-41d4-a716-446655440000";
+    constexpr std::string_view kLongUser = "device-auth-user-0123456789abcdef";
+    std::copy(kLongId.begin(), kLongId.end(), patch.value.clientId.begin());
+    std::copy(kLongUser.begin(), kLongUser.end(), patch.value.user.begin());
     context.data.mqttPatch.write(patch);
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status)); // 仅修改身份也写入同一条 mqtt_v1。
@@ -5915,11 +5916,10 @@ void mqttPersistence()
     CHECK(restored.clientId == patch.value.clientId && restored.user == patch.value.user);
     CHECK(restored.host == cfg.host && restored.pass == cfg.pass && restored.port == cfg.port);
     settings::Value value{};
-    CHECK(context.settings.get("mqtt.client_id", value) &&
-          value.fullTextView() == "metro-unit-001");
-    CHECK(context.settings.get("mqtt.user", value) && value.fullTextView() == "subway1");
+    CHECK(context.settings.get("mqtt.client_id", value) && value.fullTextView() == kLongId);
+    CHECK(context.settings.get("mqtt.user", value) && value.fullTextView() == kLongUser);
 
-    std::array<uint8_t, 166U> record{};
+    std::array<uint8_t, 262U> record{};
     size_t used = 0U;
     CHECK(store::readBlob(kMqttKey, record, used) == ESP_OK && used == record.size());
     nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
@@ -5936,15 +5936,28 @@ void mqttPersistence()
     CHECK(context.data.mqttConfig.read(afterRev) == restored);
     CHECK(result.status == fw::Result::kIoError && afterRev == untouchedRev);
     nvs_shim_clear_key_fail();
-    std::array<uint8_t, 166U> afterFailure{};
+    std::array<uint8_t, 262U> afterFailure{};
     CHECK(store::readBlob(kMqttKey, afterFailure, used) == ESP_OK && used == afterFailure.size() &&
           afterFailure == record);
     CHECK(rebootMqtt() == restored);
 
+    // 验证旧版 166 B 记录（含已废弃的 tb 标志 bit2）可平滑迁移且保留全部有效配置。
+    std::array<uint8_t, 166U> legacy{};
+    std::copy_n(record.begin(), 134U, legacy.begin());
+    legacy[132U] |= 1U << 2U; // 旧版 kTbFlag，迁移时忽略。
+    std::memcpy(legacy.data() + 134U, "legacy-id", 10U);
+    std::memcpy(legacy.data() + 150U, "legacy-user", 12U);
+    CHECK(store::writeBlob(kMqttKey, legacy) == ESP_OK);
+    const auto migrated = rebootMqtt();
+    CHECK(migrated.enable == restored.enable && migrated.tls == restored.tls &&
+          migrated.port == restored.port && migrated.host == restored.host &&
+          std::string_view{migrated.clientId.data()} == "legacy-id" &&
+          std::string_view{migrated.user.data()} == "legacy-user");
+
     constexpr size_t kClientIdOffset = 134U;
-    constexpr size_t kUserOffset = 150U;
+    constexpr size_t kUserOffset = 198U;
     auto explicitSn = record;
-    std::fill_n(explicitSn.begin() + kClientIdOffset, 16U, 0U);
+    std::fill_n(explicitSn.begin() + kClientIdOffset, 64U, 0U);
     std::memcpy(explicitSn.data() + kClientIdOffset, "TEST", 4U);
     CHECK(store::writeBlob(kMqttKey, explicitSn) == ESP_OK);
     auto normalized = restored;
@@ -5961,9 +5974,9 @@ void mqttPersistence()
         if (corruption == 0U) {
             invalid[kUserOffset] = ',';
         } else if (corruption == 1U) {
-            std::fill_n(invalid.begin() + kClientIdOffset, 16U, 'X'); // Client ID 缺少 NUL。
+            std::fill_n(invalid.begin() + kClientIdOffset, 64U, 'X'); // Client ID 缺少 NUL。
         } else {
-            invalid[kUserOffset + 10U] = 'X'; // Username 的 NUL 后有非零填充。
+            invalid[kUserOffset + 50U] = 'X'; // Username 的 NUL 后有非零填充。
         }
         CHECK(store::writeBlob(kMqttKey, invalid) == ESP_OK);
         CHECK(rebootMqtt() == fallback);

@@ -62,6 +62,20 @@ using Field = net_store::Field;
 // kNet 独占，AT 空闲后才能修改路径。
 constinit std::array<char, 32U> s_mqtt_ca_path{};
 
+static_assert(mqtt::kRemoteAlarmTimeoutMs == indicator::kMaxDurationMs,
+              "远程报警标志超时须与指示引擎安全超时一致");
+
+#if RTK_GNSS_ENABLED
+/** @brief 把 1e-9 度定点坐标四舍五入为 1e-7 度。 @param e9: 原始定点坐标。 @retval 1e-7 度定点值。 @note 纯函数。 */
+int32_t roundE9ToE7(int64_t e9) noexcept
+{
+    constexpr int64_t kHalf = 50;
+    constexpr int64_t kScale = 100;
+    // 纬经度范围 [-180e9, 180e9]，除 100 后恒落在 int32_t 内。
+    return static_cast<int32_t>((e9 >= 0 ? (e9 + kHalf) : (e9 - kHalf)) / kScale);
+}
+#endif
+
 /** @brief 映射为 MQTT 定位字段。 @param data: 定位发布槽。 @retval 固定协议值。 @note kNet 读快照。 */
 std::string_view mqttFix(const data::DataCenter &data) noexcept
 {
@@ -86,6 +100,43 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
     static_cast<void>(data);
 #endif
     return "none";
+}
+
+/** @brief 汇总 MQTT 上行所需的设备状态快照（noinline 避免中间快照在 pollMqtt 栈帧中跨 poll 常驻）。 */
+[[gnu::noinline]] mqtt::DeviceState readMqttDeviceState(const data::DataCenter &data,
+                                                        uint32_t nowMs) noexcept
+{
+    const uint8_t state = data.alarmState.read().state;
+    const uint8_t alarm = state <= 2U ? state : 0U;
+    const auto power = data.powerStatus.read();
+    const auto netSnap = data.netStatus.read();
+    const auto correction = data.rtcmSources.read().recentCorrection(nowMs);
+    const bool netRtk = correction && correction->source == cellular::RtcmSource::kNtrip;
+    mqtt::DeviceState device{
+        .fix = mqttFix(data),
+        .alarm = alarm,
+        .netRtk = netRtk,
+        .soc = power.batteryPct <= 100U ? std::optional{power.batteryPct} : std::nullopt,
+        .charging = power.active ? std::optional{static_cast<bool>(power.charging)} : std::nullopt,
+        .csq = netSnap.csq <= 31U ? std::optional{netSnap.csq} : std::nullopt,
+        .uptimeS = nowMs / 1000U,
+    };
+#if RTK_GNSS_ENABLED
+    const auto gnssFix = data.gnssFix.read().fix;
+    if (gnssFix.valid && device.fix != "none" && data.ggaAllowed()) {
+        const int32_t latE7 = roundE9ToE7(gnssFix.latE9);
+        const int32_t lonE7 = roundE9ToE7(gnssFix.lonE9);
+        // 越界坐标会违反 v1.1 范围约束，保持 posValid=false 而不是发出非法包。
+        if (mqtt::positionInRange(latE7, lonE7)) {
+            device.posValid = true;
+            device.latE7 = latE7;
+            device.lonE7 = lonE7;
+            device.altMm = gnssFix.altMm;
+            device.sats = gnssFix.satsUsed;
+        }
+    }
+#endif
+    return device;
 }
 
 /**
@@ -1163,18 +1214,11 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
                          !rt.mqttManualStop;
     const bool ready = rt.fsm.configReady() && !rt.shutdownFsmStarted;
     const auto sn = data.settingsSn.read();
-    const uint8_t state = data.alarmState.read().state;
-    const uint8_t alarm = state <= 2U ? state : 0U;
-    bool netRtk = false;
+    const auto device = readMqttDeviceState(data, nowMs);
 #if RTK_GNSS_ENABLED
     std::string_view gga;
-    const auto fix = mqttFix(data);
     const bool telemetryDue = enabled && ready && !rt.engine.busy() && rt.mqtt.telemetryDue(nowMs);
-    if (telemetryDue) {
-        const auto correction = data.rtcmSources.read().recentCorrection(nowMs);
-        netRtk = correction && correction->source == cellular::RtcmSource::kNtrip;
-    }
-    if (telemetryDue && fix != "none" && data.ggaAllowed()) {
+    if (telemetryDue && device.fix != "none" && data.ggaAllowed()) {
         constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
         auto ggaBuf = rt.mqtt.telemetryScratch().first<data::kGnssMaxQueryBytes>();
         const auto latest = context_->data.gnssLatest.query(kGga, ggaBuf);
@@ -1185,54 +1229,21 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     }
 #else
     const std::string_view gga;
-    const auto fix = mqttFix(data);
 #endif
     rt.mqtt.poll(rt.engine, nowMs,
                  {.config = cfg,
                   .sn = sn.data(),
                   .fw = appVersion(),
                   .gga = gga,
-                  .device = {.fix = fix, .alarm = alarm, .netRtk = netRtk},
+                  .device = device,
                   .ready = ready,
                   .enabled = enabled,
                   .configStable = !rt.mqttConfigPending});
     if (rt.mqtt.caResetRequired() && rt.fsm.requestReset(nowMs)) {
         rt.mqtt.caResetStarted(nowMs);
     }
-    if (rt.mqtt.takeTbLearned()) {
-        FW_LOGI(fw::TraceCat::kSys, "mqtt: legacy topics rejected, switching to thingsboard");
-        rt.mqttTbSave = true;
-    }
-    saveLearnedTb();
-    applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), enabled));
-}
-
-void NetModule::saveLearnedTb() noexcept
-{
-    auto &rt = *rt_;
-    auto *executor = context_->linkExecutor;
-    if (!rt.mqttTbSave || executor == nullptr) {
-        return;
-    }
-    if (rt.mqttTbTicket.seq == 0U) {
-        // 投递失败（队列满）时凭据保持为空，下一轮重试。
-        const fw::Command cmd{.target = id(ModuleKind::kStorage),
-                              .verb = verb(StorageVerb::kSetMqttTb)};
-        static_cast<void>(executor->post(cmd, rtos::Caller::kInternal, rt.mqttTbTicket));
-        return;
-    }
-    fw::CommandResult result{};
-    const auto state = executor->poll(rt.mqttTbTicket, result);
-    if (state == rtos::PollState::kPending) {
-        return;
-    }
-    rt.mqttTbTicket = {};
-    rt.mqttTbSave = false;
-    if (state != rtos::PollState::kDone || !fw::isOk(result.status)) {
-        // 不反复重试 NVS；本次运行仍按自动识别结果工作，下次启动会再识别。
-        FW_LOGW(fw::TraceCat::kSys, "mqtt: save mqtt.tb failed (%u)",
-                static_cast<unsigned>(result.status));
-    }
+    const bool mqttAllowed = enabled && cfg.enable && cfg.host.front() != '\0';
+    applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), mqttAllowed));
 }
 
 void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept

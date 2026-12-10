@@ -1,0 +1,437 @@
+{
+  "cases": [
+    {
+      "name": "profile-list-ok-16",
+      "request": {
+        "v": 1,
+        "id": 3001,
+        "op": "alarm.profile.list",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 3001,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "profile_rev": 2,
+          "items": [
+            {"type": 0, "mode": 1, "sound": 0, "blink_ms": null, "motor": 1},
+            {"type": 1, "mode": 2, "sound": 0, "blink_ms": 0, "motor": 0},
+            {"type": 2, "mode": 3, "sound": 0, "blink_ms": 500, "motor": 1},
+            {"type": 3, "mode": 0, "sound": 0, "blink_ms": null, "motor": 0},
+            {"type": 4, "mode": 1, "sound": 0, "blink_ms": 100, "motor": 1},
+            {"type": 5, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1},
+            {"type": 6, "mode": 1, "sound": 0, "blink_ms": null, "motor": 1},
+            {"type": 7, "mode": 1, "sound": 0, "blink_ms": null, "motor": 1},
+            {"type": 8, "mode": 1, "sound": 0, "blink_ms": null, "motor": 1},
+            {"type": 9, "mode": 1, "sound": 0, "blink_ms": null, "motor": 1},
+            {"type": 10, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1},
+            {"type": 11, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1},
+            {"type": 12, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1},
+            {"type": 13, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1},
+            {"type": 14, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1},
+            {"type": 15, "mode": 1, "sound": 0, "blink_ms": 2000, "motor": 1}
+          ]
+        }
+      }
+    },
+    {
+      "name": "profile-list-storage-fail",
+      "request": {
+        "v": 1,
+        "id": 3002,
+        "op": "alarm.profile.list",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 3002,
+        "code": 6,
+        "msg": "STORAGE_FAIL",
+        "data": {}
+      }
+    },
+    {
+      "name": "remote-alarm-on",
+      "request": {
+        "v": 1,
+        "id": 3003,
+        "op": "alarm.remote",
+        "args": {"active": 1},
+        "ts": 1796282400000
+      },
+      "response": {
+        "v": 1,
+        "id": 3003,
+        "code": 0,
+        "msg": "ok",
+        "data": {"active": 1}
+      }
+    },
+    {
+      "name": "remote-alarm-off",
+      "request": {
+        "v": 1,
+        "id": 3004,
+        "op": "alarm.remote",
+        "args": {"active": 0}
+      },
+      "response": {
+        "v": 1,
+        "id": 3004,
+        "code": 0,
+        "msg": "ok",
+        "data": {"active": 0}
+      }
+    },
+    {
+      "name": "remote-alarm-missing-active",
+      "valid_request": false,
+      "request": {
+        "v": 1,
+        "id": 3005,
+        "op": "alarm.remote",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 3005,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "name": "remote-alarm-string-active",
+      "valid_request": false,
+      "request": {
+        "v": 1,
+        "id": 3006,
+        "op": "alarm.remote",
+        "args": {"active": "1"}
+      },
+      "response": {
+        "v": 1,
+        "id": 3006,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "name": "remote-alarm-bool-active",
+      "valid_request": false,
+      "request": {
+        "v": 1,
+        "id": 3007,
+        "op": "alarm.remote",
+        "args": {"active": true}
+      },
+      "response": {
+        "v": 1,
+        "id": 3007,
+        "code": 1,
+        "msg": "BAD_REQUEST",
+        "data": {}
+      }
+    },
+    {
+      "name": "remote-alarm-out-of-range",
+      "valid_request": false,
+      "request": {
+        "v": 1,
+        "id": 3008,
+        "op": "alarm.remote",
+        "args": {"active": 2}
+      },
+      "response": {
+        "v": 1,
+        "id": 3008,
+        "code": 3,
+        "msg": "OUT_OF_RANGE",
+        "data": {}
+      }
+    },
+    {
+      "name": "remote-alarm-busy",
+      "request": {
+        "v": 1,
+        "id": 3009,
+        "op": "alarm.remote",
+        "args": {"active": 1}
+      },
+      "response": {
+        "v": 1,
+        "id": 3009,
+        "code": 5,
+        "msg": "BUSY",
+        "data": {}
+      }
+    },
+    {
+      "name": "dev-status-v1_1-full",
+      "request": {
+        "v": 1,
+        "id": 3010,
+        "op": "dev.status",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 3010,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "fixed",
+          "set_ver": 12,
+          "alarm": 0,
+          "profile_rev": 2,
+          "soc": 87,
+          "charging": 0,
+          "csq": 24,
+          "uptime_s": 3605,
+          "net_rtk": 1,
+          "remote_alarm": 0
+        }
+      }
+    },
+    {
+      "name": "dev-status-v1_1-minimal",
+      "request": {
+        "v": 1,
+        "id": 3011,
+        "op": "dev.status",
+        "args": {}
+      },
+      "response": {
+        "v": 1,
+        "id": 3011,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "none",
+          "set_ver": 0,
+          "alarm": 2,
+          "profile_rev": 0
+        }
+      }
+    }
+  ],
+  "messages": [
+    {
+      "name": "telemetry-full",
+      "schema": "telemetry",
+      "payload": {
+        "v": 1,
+        "fix": "fixed",
+        "alarm": 0,
+        "set_ver": 12,
+        "profile_rev": 2,
+        "net_rtk": 1,
+        "lat": 31.230416,
+        "lon": 121.473701,
+        "alt_m": 12.345,
+        "sats": 24,
+        "soc": 87,
+        "charging": 0,
+        "csq": 24,
+        "gga": "$GNGGA,081233.20,3113.82496,N,12128.42206,E,4,24,0.6,12.345,M,8.1,M,1.2,0000*5A"
+      }
+    },
+    {
+      "name": "telemetry-minimal",
+      "schema": "telemetry",
+      "payload": {
+        "v": 1,
+        "fix": "none",
+        "alarm": 2,
+        "set_ver": 0,
+        "profile_rev": 0
+      }
+    },
+    {
+      "name": "telemetry-missing-profile-rev",
+      "schema": "telemetry",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "fix": "none",
+        "alarm": 2,
+        "set_ver": 0
+      }
+    },
+    {
+      "name": "telemetry-soc-out-of-range",
+      "schema": "telemetry",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "fix": "single",
+        "alarm": 0,
+        "set_ver": 1,
+        "profile_rev": 0,
+        "soc": 101
+      }
+    },
+    {
+      "name": "telemetry-csq-99-rejected",
+      "schema": "telemetry",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "fix": "single",
+        "alarm": 0,
+        "set_ver": 1,
+        "profile_rev": 0,
+        "csq": 99
+      }
+    },
+    {
+      "name": "telemetry-lat-out-of-range",
+      "schema": "telemetry",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "fix": "fixed",
+        "alarm": 0,
+        "set_ver": 1,
+        "profile_rev": 0,
+        "lat": 90.1,
+        "lon": 121.0
+      }
+    },
+    {
+      "name": "telemetry-gga-with-crlf",
+      "schema": "telemetry",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "fix": "fixed",
+        "alarm": 0,
+        "set_ver": 1,
+        "profile_rev": 0,
+        "gga": "$GNGGA,081233.20*00\r\n"
+      }
+    },
+    {
+      "name": "telemetry-bad-version",
+      "schema": "telemetry",
+      "valid": false,
+      "payload": {
+        "v": 2,
+        "fix": "none",
+        "alarm": 2,
+        "set_ver": 0,
+        "profile_rev": 0
+      }
+    },
+    {
+      "name": "dev-status-soc-out-of-range",
+      "schema": "dev.status.response",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "id": 3020,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "fixed",
+          "set_ver": 1,
+          "alarm": 0,
+          "profile_rev": 1,
+          "soc": 101
+        }
+      }
+    },
+    {
+      "name": "dev-status-csq-99-rejected",
+      "schema": "dev.status.response",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "id": 3021,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "fixed",
+          "set_ver": 1,
+          "alarm": 0,
+          "profile_rev": 1,
+          "csq": 99
+        }
+      }
+    },
+    {
+      "name": "dev-status-bool-charging-rejected",
+      "schema": "dev.status.response",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "id": 3022,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "fixed",
+          "set_ver": 1,
+          "alarm": 0,
+          "profile_rev": 1,
+          "charging": true
+        }
+      }
+    },
+    {
+      "name": "dev-status-remote-alarm-out-of-range",
+      "schema": "dev.status.response",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "id": 3023,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "net": "online",
+          "fix": "fixed",
+          "set_ver": 1,
+          "alarm": 0,
+          "profile_rev": 1,
+          "remote_alarm": 2
+        }
+      }
+    },
+    {
+      "name": "profile-list-bad-blink-ms",
+      "schema": "alarm.profile.list.response",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "id": 3024,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "profile_rev": 1,
+          "items": [
+            {"type": 0, "mode": 1, "sound": 0, "blink_ms": 50, "motor": 1}
+          ]
+        }
+      }
+    },
+    {
+      "name": "remote-alarm-response-missing-active",
+      "schema": "alarm.remote.response",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "id": 3025,
+        "code": 0,
+        "msg": "ok",
+        "data": {}
+      }
+    }
+  ]
+}

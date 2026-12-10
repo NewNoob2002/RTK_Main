@@ -328,7 +328,6 @@ private:
     void loadMqttConfig() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
     void setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
-    void setMqttTbCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void dispatchSetting(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void publishApn(const ApnConfig &apn) noexcept;

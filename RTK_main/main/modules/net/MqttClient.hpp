@@ -19,6 +19,10 @@ namespace app::mqtt {
 
 inline constexpr uint32_t kRecoveryEventMs = 60000U;
 inline constexpr uint32_t kDisconnectBudgetMs = 400U;
+/** 事件 QoS 1 发布失败（未断链）后的重试间隔，避免紧循环重发。 */
+inline constexpr uint32_t kEventRetryMs = 2000U;
+/** 远程报警安全超时：与指示引擎 kServerWarning 的 kMaxDurationMs（10 min）一致，NetModule.cpp 有 static_assert。 */
+inline constexpr uint32_t kRemoteAlarmTimeoutMs = 600000U;
 inline constexpr size_t kMaxSnBytes = 16U;
 inline constexpr size_t kTopicBytes = 48U;
 
@@ -98,15 +102,6 @@ public:
         }
     }
 
-    /** @brief 取出一次自动识别结果。 @retval true 旧主题订阅被拒，已改走 ThingsBoard，需持久化 mqtt.tb=1。
-     * @note 仅 kNet；读后清除，持久化失败时本次运行仍按自动识别结果工作。 */
-    [[nodiscard]] bool takeTbLearned() noexcept
-    {
-        const bool learned = tbLearned_;
-        tbLearned_ = false;
-        return learned;
-    }
-
     /** @brief 是否到了遥测采样点。 @param now: 单调毫秒。 @retval 需要读取最新 GGA。 @note 仅 kNet。 */
     [[nodiscard]] bool telemetryDue(uint32_t now) const noexcept;
 
@@ -136,12 +131,10 @@ private:
     [[nodiscard]] bool pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept;
     /** @brief 推进候选回滚前的关闭与清理阶段。 @param now: 单调毫秒。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
     [[nodiscard]] bool pollCaAbort(uint32_t now, bool ready) noexcept;
-    /** @brief 轮询候选提交或丢弃工作任务结果。 @param now: 单调毫秒。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
-    [[nodiscard]] bool pollCaSettlement(uint32_t now, bool sessionAllowed, bool ready) noexcept;
+    /** @brief 轮询候选提交或丢弃工作任务结果。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollCaSettlement(bool sessionAllowed, bool ready) noexcept;
     /** @brief 进入在线态并安排 boot/net/run 后续步骤。 @param now: 单调毫秒。 */
     void enterOnline(uint32_t now) noexcept;
-    /** @brief 本次会话应否走 ThingsBoard：显式配置，或同一服务器已自动识别。 */
-    [[nodiscard]] bool wantTb(const Config &config) const noexcept;
     /** @brief 记录候选失败。 @param reason: 线路原因。 @param reset: 需隔离未完成通知。 */
     void abortCa(const char *reason, bool reset = false) noexcept;
     /** @brief 发送工作任务结算请求。 @param apply: 是否提升。 */
@@ -170,18 +163,31 @@ private:
     /** @brief 提交当前状态对应的命令。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
 
+    /** @brief 提交非发布类 AT 控制命令（noinline 避免与 publish 栈帧叠加）。 @note 仅 kNet。 */
+    [[gnu::noinline]] void issueControl(cellular::AtEngine &at, uint32_t now,
+                                        const Inputs &in) noexcept;
+
+    /** @brief 拉取并编码待发事件（noinline 避免 Event/DeviceState 跨 issue 常驻栈）。 @note 仅 kNet。 */
+    [[gnu::noinline]] bool preparePendingEvent(const Inputs &in) noexcept;
+
+    /** @brief 编码 dev.boot / net 事件到 TX 缓冲（noinline 压缩发布栈深）。 @note 仅 kNet。 */
+    [[gnu::noinline]] std::string_view formatBootOrNetEvent(const Inputs &in) noexcept;
+
+    /** @brief 编码周期遥测到 TX 缓冲（noinline 压缩发布栈深）。 @note 仅 kNet。 */
+    [[gnu::noinline]] std::string_view formatTelemetry(const Inputs &in) noexcept;
+
     /** @brief 在 UFS 缓存未命中后借用并上传证书。 @param at: AT 引擎。 @param now: 单调毫秒。
      * @note 仅 kNet。 */
     void uploadCa(cellular::AtEngine &at, uint32_t now) noexcept;
     /** @brief 归还上传缓冲。 @note 仅 kNet，AT 不再访问载荷后调用。 */
     void releaseCa() noexcept;
 
-    /** @brief 提交一条 AT。 @param at: 共享引擎。 @param now: 单调毫秒。 @param text: 命令。 @param payload: 提示符数据。 @note 仅 kNet。 */
+    /** @brief 提交一条 AT。 @param at: 共享引擎。 @param now: 单调毫秒。 @param text: 命令。 @param payload: 提示符数据。 @param borrowedText: 命令文本位于外部持久缓冲且可超 kCmdBytes。 @note 仅 kNet。 */
     void submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
-                std::span<const uint8_t> payload = {}) noexcept;
+                std::span<const uint8_t> payload = {}, bool borrowedText = false) noexcept;
 
-    /** @brief 生成并提交定长 PUBLISH。 @param at: 共享引擎。 @param now: 单调毫秒。 @param topic: 完整主题。 @param data: 静态载荷。 @param qos: QoS。 @param retain: 保留消息。 @note 仅 kNet。 */
-    void publish(cellular::AtEngine &at, uint32_t now, std::string_view topic,
+    /** @brief 生成并提交定长 PUBLISH。 @param at: 共享引擎。 @param now: 单调毫秒。 @param suffix: 主题后缀（p2/<sn>/<suffix>）。 @param data: 静态载荷。 @param qos: QoS。 @param retain: 保留消息。 @note 仅 kNet。 */
+    void publish(cellular::AtEngine &at, uint32_t now, std::string_view suffix,
                  std::string_view data, unsigned qos, bool retain = false) noexcept;
 
     /** @brief 结算一条命令。 @param success: AT 和异步结果成功。 @param error: 数字诊断。 @param source: 诊断来源。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
@@ -199,6 +205,12 @@ private:
 
     /** @brief 发布 S0 事件，按会话模式包装。 @param at: 共享引擎。 @param now: 单调毫秒。 @param data: TX 中的事件。 @note 仅 kNet。 */
     void publishEvent(cellular::AtEngine &at, uint32_t now, std::string_view data) noexcept;
+
+    /** @brief 记录一条 alarm.remote 下行。 @param now: 单调毫秒。 @param active: 是否开启。 @note 仅 kNet；receivedMs 与上一条严格不同，避免 stepServerWarning 漏判同毫秒连发。 */
+    void setWarning(uint32_t now, bool active) noexcept;
+
+    /** @brief 安全超时或 MQTT 停用时撤销远程报警标志。 @param now: 单调毫秒。 @param enabled: MQTT 是否允许运行。 @note 仅 kNet；保持 receivedMs 不变，故不会被判为新消息。 */
+    void expireWarning(uint32_t now, bool enabled) noexcept;
 
     /** @brief 消费有效 QMTRECV 响应。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void receive(uint32_t now, const Inputs &in) noexcept;
@@ -233,13 +245,11 @@ private:
         return std::span{wire_}.last<kTxBytes>();
     }
 
-    // 接收和发送由会话状态机串行执行。超包借用空闲 TX 确认完整、唯一的 ID。
+    /** @brief 接收和发送由会话状态机串行执行。超包借用空闲 TX 确认完整、唯一的 ID。 */
     std::array<char, kRxBytes + kTxBytes> wire_{};
     std::array<char, kTopicBytes> requestTopic_{};
-    std::array<char, kTopicBytes> warningTopic_{};
     std::array<char, kMaxSnBytes + 1U> clientSn_{};
-    Identity clientId_{};
-    Identity user_{};
+    uint64_t identityHash_{};
     Requests requests_{};
     FencePort fence_{};
     CaPort caPort_{};
@@ -252,12 +262,8 @@ private:
     bool adoptedCa_{};
     bool caResetRequired_{};
     bool caEventPending_{};
+    bool eventBackoff_{}; ///< eventRetryAt_ 有效：事件发布失败后等待重试。
     bool sessionTls_{};
-    bool sessionTb_{};
-    // 自动识别只对识别时的服务器有效，换服务器后回到配置值。
-    bool autoTb_{};
-    bool tbLearned_{};
-    uint32_t autoTbServer_{}; // 识别时服务器地址与端口的 FNV-1a 摘要，省去整串拷贝
     web::JsonWriter writer_{};
     Warning warning_{};
     Status status_{};
@@ -266,17 +272,15 @@ private:
     CaSource caSource_{};
     std::string_view out_{};
     uint32_t retryAt_ = 0U;
+    uint32_t eventRetryAt_ = 0U;
     uint32_t resultAt_ = 0U;
     uint32_t telemetryAt_ = 0U;
     uint32_t downAt_ = 0U;
     uint32_t downMs_ = 0U;
-    uint32_t changedVersion_{};
+    EventKind eventKind_{EventKind::kNone};
+    uint32_t eventKey_{};
     uint32_t closeAt_ = 0U;
     cellular::AtResponse response_{};
-    // 仅在读取下一条请求时覆盖；在途请求独占 RX，直至应答发出。
-    static constexpr size_t kRpcRidTextBytes = std::numeric_limits<uint32_t>::digits10 + 2U;
-    std::array<char, kRpcRidTextBytes> rpcRidText_{};
-    uint32_t rpcRid_{};
     uint32_t rxExpected_{};
     uint32_t rxCount_{};
     uint32_t rxSize_{};
@@ -306,7 +310,6 @@ private:
     bool caSeen_ = false;
     bool caBad_ = false;
     bool caBorrowed_{};
-    bool rxRequest_ = false;
     bool servedRx_ = false;
     bool closingForError_ = false;
 };

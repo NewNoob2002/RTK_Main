@@ -493,7 +493,7 @@ it("renders MQTT status badge, error code, publish/rx counters and server alarm 
             ...CELL_CAPS,
             "mqtt.enable": [0, 1], "mqtt.host": { maxLen: 63 }, "mqtt.port": { min: 1, max: 65535 },
             "mqtt.tls": [0, 1], "mqtt.pass": { maxLen: 63 }, "mqtt.interval": { min: 1, max: 3600 },
-            "mqtt.client_id": { maxLen: 15 }, "mqtt.user": { maxLen: 15 },
+            "mqtt.client_id": { maxLen: 63 }, "mqtt.user": { maxLen: 63 },
         },
     });
     emit({ t: "status", mqtt: { state: "online", err: 0, pub_ok: 12, pub_fail: 1, rx: 4, warn: 1 } });

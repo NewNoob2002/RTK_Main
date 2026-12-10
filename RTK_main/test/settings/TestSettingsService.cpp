@@ -274,7 +274,7 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(43U, count);
+    TEST_ASSERT_EQUAL_size_t(42U, count);
 }
 
 /**
@@ -382,6 +382,8 @@ void testNtripGroupValidation()
     TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(interval, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL_size_t(6U, state.calls);
 
+    std::array<char, 64U> longId{};
+    longId.fill('i');
     for (const auto key : {"mqtt.client_id", "mqtt.user"}) {
         const auto *spec = settings::findKey(key);
         TEST_ASSERT_NOT_NULL(spec);
@@ -391,17 +393,18 @@ void testNtripGroupValidation()
             TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "123456789012345", caller, ticket));
             TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "", caller, ticket));
         }
+        TEST_ASSERT_EQUAL(Error::kOk, service.set(key, {longId.data(), longId.size() - 1U},
+                                                  Caller::kWeb, ticket));
         const auto calls = state.calls;
-        for (const auto value :
-             {"1234567890123456", "a b", "a\"b", "a\\b", "a;b", "a,b", "a\x7f"}) {
+        TEST_ASSERT_EQUAL(Error::kBadValue,
+                          service.set(key, {longId.data(), longId.size()}, Caller::kWeb, ticket));
+        for (const auto value : {"a b", "a\"b", "a\\b", "a;b", "a,b", "a\x7f"}) {
             TEST_ASSERT_EQUAL(Error::kBadValue, service.set(key, value, Caller::kWeb, ticket));
         }
         TEST_ASSERT_EQUAL_size_t(calls, state.calls);
     }
-    TEST_ASSERT_EQUAL(Error::kLocked, service.set("mqtt.tb", "1", Caller::kWeb, ticket));
-    TEST_ASSERT_EQUAL(Error::kLocked, service.set("mqtt.tb", "1", Caller::kPhone, ticket));
-    TEST_ASSERT_EQUAL(Error::kBadValue, service.set("mqtt.tb", "2", Caller::kConsole, ticket));
-    TEST_ASSERT_EQUAL(Error::kOk, service.set("mqtt.tb", "1", Caller::kConsole, ticket));
+    TEST_ASSERT_NULL(settings::findKey("mqtt.tb"));
+    TEST_ASSERT_EQUAL(Error::kUnknownKey, service.set("mqtt.tb", "1", Caller::kConsole, ticket));
 }
 
 /**

@@ -13,6 +13,19 @@
 namespace app {
 namespace {
 
+struct LegacyMqttRecord final {
+    std::array<char, 64U> host{};
+    std::array<char, 64U> pass{};
+    std::array<uint8_t, 2U> port{};
+    std::array<uint8_t, 2U> interval{};
+    uint8_t flags = 0U;
+    uint8_t enable = 0U;
+    std::array<char, 16U> clientId{};
+    std::array<char, 16U> user{};
+};
+constexpr size_t kLegacyMqttRecordBytes = 166U;
+static_assert(sizeof(LegacyMqttRecord) == kLegacyMqttRecordBytes);
+
 struct MqttRecord final {
     std::array<char, 64U> host{};
     std::array<char, 64U> pass{};
@@ -23,13 +36,14 @@ struct MqttRecord final {
     mqtt::Identity clientId{};
     mqtt::Identity user{};
 };
-constexpr size_t kMqttRecordBytes = 166U;
+constexpr size_t kMqttRecordBytes = 262U;
 static_assert(sizeof(MqttRecord) == kMqttRecordBytes);
-// mqtt_v1 的 TLS 字节原值为 0/1，沿用 bit0，bit1 保存 CA 选择。
+// mqtt_v1 的 TLS 字节原值为 0/1，沿用 bit0，bit1 保存 CA 选择；旧版 bit2（tb）读取迁移时忽略。
 constexpr uint8_t kTlsFlag = 1U;
 constexpr uint8_t kCaCustomFlag = 1U << 1U;
-constexpr uint8_t kTbFlag = 1U << 2U;
-constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag | kTbFlag;
+constexpr uint8_t kLegacyTbFlag = 1U << 2U;
+constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag;
+constexpr uint8_t kLegacyKnownFlags = kKnownFlags | kLegacyTbFlag;
 
 constexpr fw::StoreKey kRecordKey{.ns = "rtk",
                                   .key = "mqtt_v1",
@@ -40,9 +54,8 @@ constexpr fw::StoreKey kRecordKey{.ns = "rtk",
 /** @brief 保存一次完整记录。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
 esp_err_t save(const mqtt::Config &cfg) noexcept
 {
-    // 三个标志位均在一个字节内。
-    const auto flags = static_cast<uint8_t>(
-        (cfg.tls ? kTlsFlag : 0U) | (cfg.caCustom ? kCaCustomFlag : 0U) | (cfg.tb ? kTbFlag : 0U));
+    const auto flags =
+        static_cast<uint8_t>((cfg.tls ? kTlsFlag : 0U) | (cfg.caCustom ? kCaCustomFlag : 0U));
     const MqttRecord record{
         cfg.host,
         cfg.pass,
@@ -64,7 +77,8 @@ template <size_t N> bool validField(settings::KeyId id, const std::array<char, N
 }
 
 /** @brief 校验身份记录的文本和零填充。 @param id: 注册键。 @param value: NVS 字段。 @retval 字段有效。 @note 纯函数。 */
-[[nodiscard]] bool validIdentityField(settings::KeyId id, const mqtt::Identity &value) noexcept
+template <size_t N>
+[[nodiscard]] bool validIdentityField(settings::KeyId id, const std::array<char, N> &value) noexcept
 {
     const auto end = std::ranges::find(value, '\0');
     return std::all_of(end, value.end(), [](char ch) { return ch == '\0'; }) &&
@@ -80,19 +94,14 @@ template <size_t N> bool validField(settings::KeyId id, const std::array<char, N
     return value;
 }
 
-/** @brief 加载完整 MQTT 记录。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
-void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
+/** @brief 解析并应用一条 NVS 记录。 @param r: 新版或迁移后的记录。 @param flagMask: 允许的标志位。 @param sn: 本机 SN。 @param[out] cfg: 输出配置。 @note 纯函数。 */
+void applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
+                 mqtt::Config &cfg) noexcept
 {
-    std::array<uint8_t, sizeof(MqttRecord)> raw{};
-    size_t used = 0U;
-    if (store::readBlob(kRecordKey, raw, used) != ESP_OK || used != raw.size()) {
-        return;
-    }
-    const auto r = std::bit_cast<MqttRecord>(raw);
     // 两个 uint8_t 分别是低字节和高字节，拼接后完整落在 uint16_t 内。
     const auto port = static_cast<uint16_t>(r.port[0] | (r.port[1] << 8U));
     const auto interval = static_cast<uint16_t>(r.interval[0] | (r.interval[1] << 8U));
-    if ((r.flags & kKnownFlags) != r.flags || r.enable > 1U || port == 0U || interval == 0U ||
+    if ((r.flags & flagMask) != r.flags || r.enable > 1U || port == 0U || interval == 0U ||
         interval > mqtt::kMaxIntervalS || !validField(settings::KeyId::kMqttHost, r.host) ||
         !validField(settings::KeyId::kMqttPass, r.pass)) {
         return;
@@ -104,12 +113,42 @@ void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
     cfg.tls = (r.flags & kTlsFlag) != 0U;
     cfg.enable = r.enable != 0U;
     cfg.caCustom = (r.flags & kCaCustomFlag) != 0U;
-    cfg.tb = (r.flags & kTbFlag) != 0U;
     // 任一身份损坏时，两项均保留默认的 SN 回落。
     if (validIdentityField(settings::kMqttClientId, r.clientId) &&
         validIdentityField(settings::kMqttUser, r.user)) {
         cfg.clientId = normalize(r.clientId, sn);
         cfg.user = normalize(r.user, sn);
+    }
+}
+
+/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
+void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
+{
+    std::array<uint8_t, sizeof(MqttRecord)> raw{};
+    size_t used = 0U;
+    if (store::readBlob(kRecordKey, raw, used) != ESP_OK) {
+        return;
+    }
+    if (used == sizeof(MqttRecord)) {
+        applyRecord(std::bit_cast<MqttRecord>(raw), kKnownFlags, sn, cfg);
+        return;
+    }
+    if (used == sizeof(LegacyMqttRecord)) {
+        std::array<uint8_t, sizeof(LegacyMqttRecord)> legacyRaw{};
+        std::copy_n(raw.begin(), legacyRaw.size(), legacyRaw.begin());
+        const auto legacy = std::bit_cast<LegacyMqttRecord>(legacyRaw);
+        MqttRecord upgraded{.host = legacy.host,
+                            .pass = legacy.pass,
+                            .port = legacy.port,
+                            .interval = legacy.interval,
+                            .flags = legacy.flags,
+                            .enable = legacy.enable};
+        if (validIdentityField(settings::kMqttClientId, legacy.clientId) &&
+            validIdentityField(settings::kMqttUser, legacy.user)) {
+            std::copy(legacy.clientId.begin(), legacy.clientId.end(), upgraded.clientId.begin());
+            std::copy(legacy.user.begin(), legacy.user.end(), upgraded.user.begin());
+        }
+        applyRecord(upgraded, kLegacyKnownFlags, sn, cfg);
     }
 }
 
@@ -168,13 +207,6 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     if ((patch.mask & kMqttCaCustomPatch) != 0U) {
         cfg.caCustom = v.caCustom;
     }
-    if ((patch.mask & kMqttTbPatch) != 0U) {
-        cfg.tb = v.tb;
-    }
-    if ((patch.mask & kMqttTbPatch) == 0U && cfg.host != previous.host) {
-        // 自动识别的 ThingsBoard 模式只属于原服务器；换服务器后重新识别。
-        cfg.tb = false;
-    }
     const auto sn = data.settingsSn.read();
     if ((patch.mask & kMqttClientIdPatch) != 0U) {
         cfg.clientId = normalize(v.clientId, sn.data());
@@ -187,27 +219,6 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
         return;
     }
     data.mqttConfig.write(cfg);
-    result.status = fw::Result::kOk;
-}
-
-/** @brief 持久化自动识别的 ThingsBoard 模式。 @param cmd: 无参数命令。 @param result: 执行结果。 @note kLink，可等待 NVS。 */
-void StorageModule::setMqttTbCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
-{
-    auto &data = ctx().data;
-    if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults ||
-        !data.netConfig.read().available || cmd.argLen != 0U) {
-        result.status = fw::Result::kInvalidState;
-        return;
-    }
-    auto cfg = data.mqttConfig.read();
-    if (!cfg.tb) {
-        cfg.tb = true;
-        if (save(cfg) != ESP_OK) {
-            result.status = fw::Result::kIoError;
-            return;
-        }
-        data.mqttConfig.write(cfg);
-    }
     result.status = fw::Result::kOk;
 }
 

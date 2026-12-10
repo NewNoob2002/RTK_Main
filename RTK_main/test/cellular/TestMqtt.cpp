@@ -10,6 +10,7 @@
 
 #include "MqttVectors.hpp"
 #include "modules/net/MqttClient.hpp"
+#include "modules/net/ServerWarning.hpp"
 #include "proto/Bytes.hpp"
 #include "proto/Frame.hpp"
 #include "unity.h"
@@ -133,14 +134,10 @@ struct Modem {
         exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
         exchange("AT+QMTCFG=\"version\",2,4\r");
         exchange("AT+QMTCFG=\"session\",2,1\r");
+        exchange("AT+QMTCFG=\"keepalive\",2,60\r");
         exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
         exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
         exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
-        if (cfg.tb) {
-            exchange("AT+QMTCFG=\"will\",2,0\r");
-            expect("AT+QMTOPEN=2,\"x\",8883\r");
-            return;
-        }
         const auto will = "AT+QMTCFG=\"willex\",2,1,1,1,\"p2/" + std::string{sn} + "/online\",16\r";
         expect(will.c_str());
         feed("\r\n> ");
@@ -155,8 +152,7 @@ struct Modem {
     {
         exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
         exchange(conn, "OK\r\n+QMTCONN: 2,0,0\r\n");
-        exchange("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-                 "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
+        exchange("AT+QMTSUB=2,1,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,1,0,1\r\n");
         expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
         feed("\r\n>");
         expect(R"({"online":true})");
@@ -170,11 +166,11 @@ struct Modem {
         tick();
     }
 
-    /** @brief 输入一个缓存下行（dataformat=0,0 原始字节）。 @param topic: 主题。 @param json: 下行。 @param declared: 声明字节数。 */
-    void rx(std::string_view topic, std::string_view json, size_t declared)
+    /** @brief 输入一个缓存下行（dataformat=0,0 原始字节）。 @param topic: 主题。 @param json: 下行。 @param declared: 声明字节数。 @param dt: 每次推进的毫秒数，0 表示全程同一毫秒。 */
+    void rx(std::string_view topic, std::string_view json, size_t declared, uint32_t dt = 1U)
     {
         feed("+QMTRECV: 2,0\r\n");
-        tick();
+        tick(dt);
         expect("AT+QMTRECV=2,0\r");
         auto line =
             "+QMTRECV: 2,50,\"" + std::string{topic} + "\"," + std::to_string(declared) + ",\"";
@@ -183,62 +179,31 @@ struct Modem {
         for (size_t offset = 0U; offset < line.size(); offset += 113U) {
             feed(std::string_view{line}.substr(offset, 113U));
         }
-        tick();
+        tick(dt);
     }
 };
 
-/** @brief 旧主题订阅被拒后自动改走 ThingsBoard，且只对识别时的服务器有效。 */
-void testThingsBoardAutoDetect()
+/** @brief 订阅被拒时只走正常退避重连，始终保持标准 p2/<SN>/req 主题，不切换模式。 */
+void testSubscribeRejectedStaysStandard()
 {
     Modem m;
     m.tick();
     m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.exchange("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-               "OK\r\n+QMTSUB: 2,1,0,128,1\r\n");
-    TEST_ASSERT_TRUE(m.mqtt.takeTbLearned());
-    TEST_ASSERT_FALSE(m.mqtt.takeTbLearned());
+    m.exchange("AT+QMTSUB=2,1,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,1,0,128\r\n");
     m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
-    const auto waitSetup = [&m] {
-        for (int i = 0; i < 70 && m.wire.back() != "AT+QMTCFG=\"ssl\",2,0\r"; ++i) {
-            m.tick(1000U);
-        }
-    };
-    waitSetup();
-    // 配置值仍为 0，本会话按自动识别走 TB：无遗嘱、订阅 RPC 与共享属性。
-    m.cfg.tb = true;
+    const auto status = m.mqtt.status(m.now);
+    TEST_ASSERT_EQUAL(State::kBackoff, status.state);
+    TEST_ASSERT_EQUAL(Action::kSubscribe, status.lastStep);
+    TEST_ASSERT_EQUAL_INT32(128, status.lastError);
+
+    m.tick(1000U);
     m.plainSetup();
-    m.cfg.tb = false;
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.exchange("AT+QMTSUB=2,2,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
-               "OK\r\n+QMTSUB: 2,2,0,1,1\r\n");
-    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
-    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,3,1,0,\"v1/devices/me/telemetry\","));
-    m.feed(">");
-    m.feed("OK\r\n+QMTPUBEX: 2,3,0\r\n");
-    m.tick();
-
-    // 换到另一台服务器后回到配置值，重新按旧主题订阅。
-    m.cfg.host[0] = 'y';
-    for (int i = 0; i < 70 && m.wire.back() != "AT+QMTCFG=\"ssl\",2,0\r"; ++i) {
-        if (m.wire.back() == "AT+QMTDISC=2\r") {
-            m.feed("OK\r\n+QMTDISC: 2,0\r\n");
-        } else if (m.wire.back() == "AT+QMTCLOSE=2\r") {
-            m.feed("OK\r\n+QMTCLOSE: 2,0\r\n");
-        }
-        m.tick(1000U);
-    }
-    m.exchange("AT+QMTCFG=\"ssl\",2,0\r");
-    m.exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
-    m.exchange("AT+QMTCFG=\"version\",2,4\r");
-    m.exchange("AT+QMTCFG=\"session\",2,1\r");
-    m.exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r");
-    m.exchange("AT+QMTCFG=\"dataformat\",2,0,0\r");
-    m.exchange("AT+QMTCFG=\"edit/timeout\",2,1,1\r");
-    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTCFG=\"willex\""));
-    TEST_ASSERT_FALSE(m.mqtt.takeTbLearned());
+    m.exchange("AT+QMTSUB=2,2,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,2,0,1\r\n");
+    m.expect("AT+QMTPUBEX=2,3,1,1,\"p2/P2-001/online\",15\r");
 }
 
 /** @brief 核对平台身份、SN 主题/遥测，以及单独修改任一身份后的断开与重连。 */
@@ -253,9 +218,9 @@ void testConnectIdentity()
         m.plainSetup();
         m.connect("AT+QMTCONN=2,\"metro-unit-001\",\"subway1\",\"test-pass\"\r");
         m.tick();
+        TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,0,0,0,\"p2/P2-001/telemetry\","));
         m.feed("\r\n>");
-        m.expect(
-            R"({"gga":"$GPGGA,1","warn_status":"1","client_id":"P2-001","fence_set_ver":0,"profile_rev":0})");
+        m.expect(R"({"v":1,"fix":"fixed","alarm":1,"set_ver":0,"profile_rev":0,"gga":"$GPGGA,1"})");
         m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
         m.tick();
 
@@ -274,7 +239,7 @@ void testConnectIdentity()
     }
 }
 
-/** @brief 核对满长自定义身份或满长 SN 与满长密码组合时，AT 命令完整发送。 */
+/** @brief 核对满长 63 B 自定义身份或满长 SN 与满长密码组合时，AT 命令完整发送。 */
 void testConnectIdentityMax()
 {
     for (const bool useSn : {false, true}) {
@@ -282,19 +247,19 @@ void testConnectIdentityMax()
         if (useSn) {
             m.sn = "0123456789ABCDEF";
         } else {
-            std::fill_n(m.cfg.clientId.begin(), 15U, 'i');
-            std::fill_n(m.cfg.user.begin(), 15U, 'u');
+            std::fill_n(m.cfg.clientId.begin(), 63U, 'i');
+            std::fill_n(m.cfg.user.begin(), 63U, 'u');
         }
         std::fill_n(m.cfg.pass.begin(), 63U, 'p');
         m.tick();
         m.plainSetup();
         m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
-        const auto clientId = useSn ? std::string{m.sn} : std::string(15U, 'i');
-        const auto user = useSn ? std::string{m.sn} : std::string(15U, 'u');
+        const auto clientId = useSn ? std::string{m.sn} : std::string(63U, 'i');
+        const auto user = useSn ? std::string{m.sn} : std::string(63U, 'u');
         const auto expected = "AT+QMTCONN=2,\"" + clientId + "\",\"" + user + "\",\"" +
                               std::string(63U, 'p') + "\"\r";
         m.expect(expected.c_str());
-        TEST_ASSERT_EQUAL_UINT(useSn ? 117U : 115U, m.wire.back().size());
+        TEST_ASSERT_EQUAL_UINT(useSn ? 117U : 211U, m.wire.back().size());
     }
 }
 
@@ -468,8 +433,7 @@ void testCaRotation()
             m.tlsSetup();
             m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
             m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-            m.exchange("AT+QMTSUB=2,6,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-                       "OK\r\n+QMTSUB: 2,6,0,1,1\r\n");
+            m.exchange("AT+QMTSUB=2,6,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,6,0,1\r\n");
             m.expect("AT+QMTPUBEX=2,7,1,1,\"p2/P2-001/online\",15\r");
             m.feed(">");
             m.feed("OK\r\n+QMTPUBEX: 2,7,0\r\n");
@@ -509,8 +473,7 @@ void testCaRotation()
             m.tlsSetup();
             m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
             m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-            m.exchange("AT+QMTSUB=2,6,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-                       "OK\r\n+QMTSUB: 2,6,0,1,1\r\n");
+            m.exchange("AT+QMTSUB=2,6,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,6,0,1\r\n");
             m.expect("AT+QMTPUBEX=2,7,1,1,\"p2/P2-001/online\",15\r");
             m.feed(">");
             m.feed("OK\r\n+QMTPUBEX: 2,7,0\r\n");
@@ -524,8 +487,7 @@ void testCaRotation()
         }
         m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
         m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-        m.exchange("AT+QMTSUB=2,6,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-                   "OK\r\n+QMTSUB: 2,6,0,1,1\r\n");
+        m.exchange("AT+QMTSUB=2,6,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,6,0,1\r\n");
         TEST_ASSERT_NOT_NULL(RotationStore::applying);
         const auto pending = m.wire.size();
         m.tick();
@@ -771,6 +733,7 @@ void testStepNames()
         {Action::kPdp, "mqtt_cfg"},
         {Action::kVersion, "mqtt_cfg"},
         {Action::kSession, "mqtt_cfg"},
+        {Action::kKeepAlive, "mqtt_cfg"},
         {Action::kRecvMode, "mqtt_cfg"},
         {Action::kDataFormat, "mqtt_cfg"},
         {Action::kEditTimeout, "mqtt_cfg"},
@@ -825,22 +788,26 @@ void testTranscript()
 
     m.tick();
     m.feed("\r\n>");
-    m.expect(
-        R"({"gga":"$GPGGA,1","warn_status":"1","client_id":"P2-001","fence_set_ver":0,"profile_rev":0})");
+    m.expect(R"({"v":1,"fix":"fixed","alarm":1,"set_ver":0,"profile_rev":0,"gga":"$GPGGA,1"})");
     m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
     m.tick();
 
-    constexpr std::string_view kWarn = R"({"params":{"warning":"2","warning_precision":"4.0"}})";
-    m.rx("v1/devices/P2-001", kWarn, kWarn.size());
-    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
-    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 4.0F);
+    // 标准 S0 alarm.remote 控制远程报警，并在 dev.status 反映 remote_alarm。
+    constexpr std::string_view kRemoteOn =
+        R"({"v":1,"id":40,"op":"alarm.remote","args":{"active":1}})";
+    m.rx("p2/P2-001/req", kRemoteOn, kRemoteOn.size());
+    m.feed("\r\n>");
+    m.expect(R"({"v":1,"id":40,"code":0,"msg":"ok","data":{"active":1}})");
+    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
 
     constexpr std::string_view kReq = R"({"v":1,"id":42,"op":"dev.status","args":{}})";
     m.rx("p2/P2-001/req", kReq, kReq.size());
     m.feed("\r\n>");
     m.expect(
-        R"({"v":1,"id":42,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})");
-    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+        R"({"v":1,"id":42,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0,"remote_alarm":1}})");
+    m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
     m.tick();
 
     m.rx("p2/P2-001/req", kReq, kReq.size() + 1U);
@@ -852,206 +819,209 @@ void testTranscript()
     const uint32_t shutdownAt = m.now;
     m.enabled = false;
     m.tick();
-    m.expect("AT+QMTPUBEX=2,5,1,1,\"p2/P2-001/online\",16\r");
+    m.expect("AT+QMTPUBEX=2,6,1,1,\"p2/P2-001/online\",16\r");
     m.feed("\r\n>");
     m.expect(R"({"online":false})");
-    m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
+    m.feed("OK\r\n+QMTPUBEX: 2,6,0\r\n");
     m.tick();
     m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
     TEST_ASSERT_FALSE(m.mqtt.needsClose());
     TEST_ASSERT_TRUE(m.now - shutdownAt < app::mqtt::kDisconnectBudgetMs);
 }
 
-/** @brief 核对 TB 的订阅、保活、共享属性、RPC 信封与应答路由。 */
-void testThingsBoard()
+/** @brief 验证 fence.alarm 仅在 QoS 1 PUBACK 后确认出队，发包失败时保留重试。 */
+void testReliableAlarmEventAck()
 {
+    struct Queue {
+        app::mqtt::Event alarm{.position = {312304160, 1214737010},
+                               .ver = 4U,
+                               .seq = 7U,
+                               .slot = 0U,
+                               .type = 1U,
+                               .kind = app::mqtt::EventKind::kAlarm,
+                               .enter = true,
+                               .alarm = true};
+        bool pending{true};
+        uint32_t ackedSeq{};
+    } q;
     Modem m;
-    m.cfg.tb = true;
+    m.mqtt.bindFence({.ctx = &q,
+                      .ackAlarm =
+                          [](void *ctx, uint32_t seq) noexcept {
+                              auto &s = *static_cast<Queue *>(ctx);
+                              if (s.pending && s.alarm.seq == seq) {
+                                  s.pending = false;
+                                  s.ackedSeq = seq;
+                              }
+                          },
+                      .snapshot =
+                          [](void *ctx, app::mqtt::DeviceState &, app::fence::Stamp &,
+                             app::mqtt::Event *evt) noexcept {
+                              auto &s = *static_cast<Queue *>(ctx);
+                              if (evt != nullptr && s.pending) {
+                                  *evt = s.alarm;
+                              }
+                          }});
     m.tick();
     m.plainSetup();
-    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
-    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.exchange("AT+QMTSUB=2,1,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
-               "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
-    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
-    constexpr char kBoot[] =
-        R"({"evt":{"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0}})";
-    const auto bootCmd = "AT+QMTPUBEX=2,2,1,0,\"v1/devices/me/telemetry\"," +
-                         std::to_string(sizeof(kBoot) - 1U) + "\r";
-    m.expect(bootCmd.c_str());
-    m.feed(">");
-    m.expect(kBoot);
-    m.feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
+    m.connect();
+    // 先消费掉首次遥测。
     m.tick();
-    m.tick();
-    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,0,0,0,\"v1/devices/me/telemetry\","));
     m.feed(">");
     m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
     m.tick();
 
-    constexpr std::string_view kAttrs = R"({"warning":"2","warning_precision":"4.0","other":3})";
-    m.rx("v1/devices/me/attributes", kAttrs, kAttrs.size());
-    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
-    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 4.0F);
-    constexpr std::string_view kUnrelated = R"({"color":"blue"})";
-    m.rx("v1/devices/me/attributes", kUnrelated, kUnrelated.size());
-    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
-    TEST_ASSERT_EQUAL_UINT32(0U, m.mqtt.status(m.now).rxDropped);
+    // 首次发布 fence.alarm 失败：不得调用 ackAlarm，事件留队重试。
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,4,1,0,\"p2/P2-001/evt\","));
+    m.feed(">");
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("evt":"fence.alarm")"));
+    m.feed("OK\r\n+QMTPUBEX: 2,4,2\r\n");
+    m.tick();
+    TEST_ASSERT_TRUE(q.pending);
+    TEST_ASSERT_EQUAL_UINT32(0U, q.ackedSeq);
 
-    constexpr std::string_view kFull =
-        R"({"method":"dev.status","params":{"v":1,"id":4242,"op":"dev.status","args":{}}})";
-    for (const auto topic : {"v1/devices/me/rpc/request/", "v1/devices/me/rpc/request/-1",
-                             "v1/devices/me/rpc/request/4294967296",
-                             "v1/devices/me/rpc/request/7/extra", "p2/P2-001/req"}) {
-        m.rx(topic, kFull, kFull.size());
+    // 失败后在退避期内不得紧循环重发：推进不足 kEventRetryMs 时不出现新的 QMTPUBEX。
+    const size_t sentBefore = m.wire.size();
+    for (uint32_t elapsed = 0U; elapsed + 100U < app::mqtt::kEventRetryMs; elapsed += 100U) {
+        m.tick(100U);
     }
-    TEST_ASSERT_EQUAL_UINT32(5U, m.mqtt.status(m.now).rxDropped);
+    TEST_ASSERT_EQUAL_UINT32(sentBefore, m.wire.size());
+    TEST_ASSERT_TRUE(q.pending);
 
-    constexpr char kStatus[] =
-        R"({"v":1,"id":4242,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})";
-    unsigned mid = 3U;
-    const auto reply = [&](std::string_view rid, const char *payload) {
-        const auto prefix = "AT+QMTPUBEX=2," + std::to_string(mid) +
-                            ",1,0,\"v1/devices/me/rpc/response/" + std::string{rid} + "\",";
-        m.expect((prefix + std::to_string(std::string_view{payload}.size()) + "\r").c_str());
-        m.feed(">");
-        m.expect(payload);
-        m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(mid++) + ",0\r\n");
-        m.tick();
-    };
-    m.rx("v1/devices/me/rpc/request/0", kFull, kFull.size());
-    reply("0", kStatus);
-    constexpr std::string_view kMismatch =
-        R"({"method":"dev.caps","params":{"v":1,"id":4242,"op":"dev.status","args":{}}})";
-    m.rx("v1/devices/me/rpc/request/1", kMismatch, kMismatch.size());
-    reply("1", R"({"v":1,"id":4242,"code":1,"msg":"BAD_REQUEST","data":{}})");
-    constexpr std::string_view kEscaped =
-        R"({"method":"de\u0076.status","params":{"v":1,"id":4242,"op":"dev.st\u0061tus","args":{}}})";
-    m.rx("v1/devices/me/rpc/request/002", kEscaped, kEscaped.size());
-    reply("002", kStatus);
-    constexpr std::string_view kNoParams = R"({"method":"dev.status"})";
-    m.rx("v1/devices/me/rpc/request/0", kNoParams, kNoParams.size());
-    reply(
-        "0",
-        R"({"v":1,"id":0,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})");
-
-    // 非信封 params 成为 S0 args，校验错误仍由现有 S0 路径产生。
-    constexpr std::string_view kShort = R"({"method":"fence.get","params":{"slot":255}})";
-    m.rx("v1/devices/me/rpc/request/4294967295", kShort, kShort.size());
-    reply("4294967295", R"({"v":1,"id":4294967295,"code":3,"msg":"OUT_OF_RANGE","data":{}})");
-
-    // TB 规则链 genAlarm：warning_precision 可选，应答 code=0 并更新 warning 快照。
-    constexpr std::string_view kGenAlarm = R"({"method":"genAlarm","params":{"warning":"1"}})";
-    m.rx("v1/devices/me/rpc/request/9", kGenAlarm, kGenAlarm.size());
-    reply("9", R"({"v":1,"id":9,"code":0,"msg":"ok","data":{}})");
-    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
-    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 0.0F);
-    constexpr std::string_view kGenClear =
-        R"({"method":"genAlarm","params":{"warning":"2","warning_precision":"1.5"}})";
-    m.rx("v1/devices/me/rpc/request/10", kGenClear, kGenClear.size());
-    reply("10", R"({"v":1,"id":10,"code":0,"msg":"ok","data":{}})");
-    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
-    TEST_ASSERT_TRUE(m.mqtt.warning().precision == 1.5F);
-    // 非法 warning 不改快照，按 S0 未知 op 应答。
-    constexpr std::string_view kGenBad = R"({"method":"genAlarm","params":{"warning":"3"}})";
-    m.rx("v1/devices/me/rpc/request/11", kGenBad, kGenBad.size());
-    reply("11", R"({"v":1,"id":11,"code":2,"msg":"UNSUPPORTED","data":{}})");
-    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
-    // 属性推送同样允许缺少精度。
-    constexpr std::string_view kAttrOnly = R"({"warning":"1"})";
-    m.rx("v1/devices/me/attributes", kAttrOnly, kAttrOnly.size());
-    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
-
-    app::mqtt::Exchange *pending = nullptr;
-    m.mqtt.bindFence({.ctx = &pending, .post = [](void *ctx, app::mqtt::Exchange &req) noexcept {
-                          // 端口上下文是此测试借出的交换区指针槽。
-                          *static_cast<app::mqtt::Exchange **>(ctx) = &req;
-                          return true;
-                      }});
-    constexpr std::string_view kDelayed =
-        R"({"method":"dev.status","params":{"v":1,"id":81,"op":"dev.status","args":{},"ts":15}})";
-    m.rx("v1/devices/me/rpc/request/5", kDelayed, kDelayed.size());
-    TEST_ASSERT_NOT_NULL(pending);
-    TEST_ASSERT_EQUAL_UINT32(81U, pending->id);
-    m.feed("+QMTRECV: 2,1\r\n");
+    // 退避到期后再次发送成功：PUBACK 后调用 ackAlarm 弹出。
+    m.tick(100U);
     m.tick();
-    m.expect("AT+QMTRECV=2,0\r");
-    pending->done.store(true, std::memory_order_release);
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,5,1,0,\"p2/P2-001/evt\","));
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
     m.tick();
-    reply(
-        "5",
-        R"({"v":1,"id":81,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0}})");
-
-    m.cfg.tb = false;
-    m.tick();
-    m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
-    m.plainSetup();
+    TEST_ASSERT_FALSE(q.pending);
+    TEST_ASSERT_EQUAL_UINT32(7U, q.ackedSeq);
 }
 
-/** @brief TB + TLS 下 cfg.ca.set 试连转正后不发布 p2/<SN>/online，直接以 TB 遥测上报 dev.ca。 */
-void testThingsBoardCaRotation()
+/** @brief 远程报警标志：active:1 上报、10 min 安全超时清零、同毫秒连发时间戳严格变化、停用后清零。 */
+void testRemoteAlarmFlag()
 {
-    RotationStore::staged = false;
-    RotationStore::applying = nullptr;
-    RotationStore::writes = 0U;
+    constexpr std::string_view kOn1 = R"({"v":1,"id":40,"op":"alarm.remote","args":{"active":1}})";
+    constexpr std::string_view kOff = R"({"v":1,"id":41,"op":"alarm.remote","args":{"active":0}})";
+    constexpr std::string_view kOn2 = R"({"v":1,"id":42,"op":"alarm.remote","args":{"active":1}})";
+    constexpr std::string_view kOn3 = R"({"v":1,"id":45,"op":"alarm.remote","args":{"active":1}})";
+    constexpr std::string_view kStatus = R"({"v":1,"id":43,"op":"dev.status","args":{}})";
+    constexpr std::string_view kStatusAfter = R"({"v":1,"id":44,"op":"dev.status","args":{}})";
     Modem m;
-    m.mqtt.bindCaPort(RotationStore::kPort);
-    m.cfg.tls = true;
-    m.cfg.tb = true;
+    m.cfg.interval = 3600U; // 遥测间隔远大于安全超时，避免干扰计时。
     m.tick();
-    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
-    m.tlsSetup();
-    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
-    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.exchange("AT+QMTSUB=2,1,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
-               "OK\r\n+QMTSUB: 2,1,0,1,1\r\n");
-    m.feed(">");
-    m.feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
-    m.tick();
+    m.plainSetup();
+    m.connect();
     m.tick();
     m.feed(">");
     m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
     m.tick();
-    constexpr std::string_view request =
-        R"({"method":"cfg.ca.set","params":{"v":1,"id":42,"op":"cfg.ca.set","args":{"target":"mqtt","size":3,"page":0,"pages":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","pem_b64":"Q0EK"}}})";
-    m.rx("v1/devices/me/rpc/request/9", request, request.size());
-    m.tick();
+
+    // ① active:1 → dev.status 报 remote_alarm:1。
+    m.rx("p2/P2-001/req", kOn1, kOn1.size());
     m.feed("\r\n>");
-    m.feed("OK\r\n+QMTPUBEX: 2,3,0\r\n");
+    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
     m.tick();
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+    const uint32_t onAt = m.mqtt.warning().receivedMs;
+    m.rx("p2/P2-001/req", kStatus, kStatus.size());
+    m.feed("\r\n>");
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("remote_alarm":1)"));
+    m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
     m.tick();
-    m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
-    m.exchange("AT+QFLST=\"UFS:n3a_trial.pem\"\r", "+QFLST: \"UFS:n3a_trial.pem\",3\r\nOK\r\n");
-    m.exchange("AT+QFDEL=\"UFS:n3a_trial.pem\"\r");
-    m.expect("AT+QFUPL=\"UFS:n3a_trial.pem\",3,3,0\r");
-    m.feed("\r\nCONNECT\r\n");
-    m.expect("CA\n");
-    m.feed("\r\n+QFUPL: 3,4941\r\nOK\r\n");
+
+    // ② 超过安全超时仍无刷新 → remote_alarm 回到 0；刷新时间戳不变，不会被判为新消息。
+    m.tick(app::mqtt::kRemoteAlarmTimeoutMs - 1000U);
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+    m.tick(1000U);
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    TEST_ASSERT_EQUAL_UINT32(onAt, m.mqtt.warning().receivedMs);
+    m.rx("p2/P2-001/req", kStatusAfter, kStatusAfter.size());
+    m.feed("\r\n>");
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("remote_alarm":0)"));
+    m.feed("OK\r\n+QMTPUBEX: 2,6,0\r\n");
     m.tick();
-    m.tlsSetup("UFS:n3a_trial.pem");
+
+    // ③ 同一毫秒内先开后关（不同 id）：receivedMs 必须严格变化，stepServerWarning 才不漏判。
+    m.rx("p2/P2-001/req", kOn2, kOn2.size());
+    m.feed("\r\n>");
+    m.feed("OK\r\n+QMTPUBEX: 2,7,0\r\n");
+    m.tick(0U);
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+    const uint32_t first = m.mqtt.warning().receivedMs;
+    m.rx("p2/P2-001/req", kOff, kOff.size(), 0U);
+    m.feed("\r\n>");
+    m.feed("OK\r\n+QMTPUBEX: 2,8,0\r\n");
+    m.tick(0U);
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    TEST_ASSERT_NOT_EQUAL_UINT32(first, m.mqtt.warning().receivedMs);
+    app::net::ServerWarningState tracker{};
+    TEST_ASSERT_EQUAL(app::net::ServerWarningAction::kStart,
+                      app::net::stepServerWarning(
+                          tracker, {.receivedMs = first, .value = 1U, .present = true}, true));
+    TEST_ASSERT_EQUAL(app::net::ServerWarningAction::kStop,
+                      app::net::stepServerWarning(tracker, m.mqtt.warning(), true));
+
+    // ④ 重新开启后通过 mqtt.enable=0 / 清空 host / 停用链路关闭：remote_alarm 均立即清零。
+    m.rx("p2/P2-001/req", kOn3, kOn3.size());
+    m.feed("\r\n>");
+    m.feed("OK\r\n+QMTPUBEX: 2,9,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+    m.cfg.enable = false;
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    m.cfg.enable = true;
+    m.enabled = false;
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    m.enabled = true;
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+}
+
+/** @brief dev.boot 发布失败且 TCP 未断时，经 2 s 退避后自动补发。 */
+void testBootPublishRetryBackoff()
+{
+    Modem m;
+    m.cfg.interval = 3600U;
+    m.tick();
+    m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.exchange("AT+QMTSUB=2,4,\"v1/devices/me/rpc/request/+\",1,\"v1/devices/me/attributes\",1\r",
-               "OK\r\n+QMTSUB: 2,4,0,1,1\r\n");
-    TEST_ASSERT_NOT_NULL(RotationStore::applying);
-    RotationStore::staged = false;
-    RotationStore::applying->done.store(true, std::memory_order_release);
-    m.tick();
-    TEST_ASSERT_TRUE(m.mqtt.adoptCa(app::ca::Hash{}));
-    m.wire.clear();
-    for (int i = 0; i < 4; ++i) {
-        m.tick();
-    }
-    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
-    for (const auto &w : m.wire) {
-        TEST_ASSERT_NULL(std::strstr(w.c_str(), "p2/P2-001"));
-    }
-    TEST_ASSERT_FALSE(m.wire.empty());
-    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,5,1,0,\"v1/devices/me/telemetry\","));
+    m.exchange("AT+QMTSUB=2,1,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,1,0,1\r\n");
+    m.expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
     m.feed(">");
-    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"({"evt":{"v":1,"evt":"dev.ca")"));
-    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("applied":true)"));
-    TEST_ASSERT_EQUAL_UINT(1U, RotationStore::writes);
+    m.expect(R"({"online":true})");
+    m.feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
+    m.tick();
+    // 首次 dev.boot 发布返回失败（非 0），TCP 保持在线。
+    m.expect("AT+QMTPUBEX=2,3,1,0,\"p2/P2-001/evt\",64\r");
+    m.feed(">");
+    m.expect(R"({"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0})");
+    m.feed("OK\r\n+QMTPUBEX: 2,3,2\r\n");
+    m.tick();
+    m.tick();
+    // 首次遥测仍正常发送（未被退避阻塞）。
+    m.expect("AT+QMTPUBEX=2,0,0,0,\"p2/P2-001/telemetry\",76\r");
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+    const size_t beforeRetry = m.wire.size();
+    m.tick(1000U);
+    TEST_ASSERT_EQUAL_UINT(beforeRetry, m.wire.size());
+    // 2 s 退避到期后自动补发 dev.boot，成功后不再重复发送。
+    m.tick(1500U);
+    m.expect("AT+QMTPUBEX=2,4,1,0,\"p2/P2-001/evt\",64\r");
+    m.feed(">");
+    m.expect(R"({"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0})");
+    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+    m.tick();
+    const size_t afterOk = m.wire.size();
+    m.tick(3000U);
+    TEST_ASSERT_EQUAL_UINT(afterOk, m.wire.size());
 }
 
 /** @brief 连续配置写入不会压住旧连接的关闭，也不会在关闭确认前重配。 */
@@ -1098,6 +1068,7 @@ void testConfigErrorClosesModemSlot()
     m.exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
     m.exchange("AT+QMTCFG=\"version\",2,4\r");
     m.exchange("AT+QMTCFG=\"session\",2,1\r");
+    m.exchange("AT+QMTCFG=\"keepalive\",2,60\r");
     m.exchange("AT+QMTCFG=\"recv/mode\",2,1,1\r", "ERROR\r\n");
     m.expect("AT+QMTCLOSE=2\r");
     TEST_ASSERT_EQUAL(Action::kRecvMode, m.mqtt.status(m.now).lastStep);
@@ -1181,8 +1152,7 @@ void testRecoveryEvent()
     m.plainSetup();
     m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
     m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
-    m.exchange("AT+QMTSUB=2,4,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r",
-               "OK\r\n+QMTSUB: 2,4,0,1,1\r\n");
+    m.exchange("AT+QMTSUB=2,4,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,4,0,1\r\n");
     m.expect("AT+QMTPUBEX=2,5,1,1,\"p2/P2-001/online\",15\r");
     m.feed("\r\n>");
     m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
@@ -1216,7 +1186,7 @@ void testAtSharing()
     m.expect("AT+QIRD=0,4\r");
     m.feed("+QMTCONN: 2,0,0\r\n+QIRD: 4\r\nRTCM\r\nOK\r\n");
     m.tick();
-    m.expect("AT+QMTSUB=2,1,\"v1/devices/P2-001\",1,\"p2/P2-001/req\",1\r");
+    m.expect("AT+QMTSUB=2,1,\"p2/P2-001/req\",1\r");
 }
 
 using namespace app::mqtt;
@@ -1621,7 +1591,11 @@ void testOperationVectors()
         if (v.name.starts_with("fence.get-paged-")) {
             // 冻结的 256 槽/344 B 模型不属于 P2 caps；槽 255 在 P2 应回范围错误。
             TEST_ASSERT_EQUAL_UINT32(3U, codeOf(actual));
-        } else if (v.name == "dev.caps-paged-reader" || v.name == "dev.caps-wire-max") {
+        } else if (v.name == "dev.caps-ok" || v.name == "dev.caps-extension" ||
+                   v.name == "dev.caps-paged-reader" || v.name == "dev.caps-wire-max") {
+            TEST_ASSERT_EQUAL_UINT32(0U, codeOf(actual));
+            TEST_ASSERT_NOT_NULL(std::strstr(actual.c_str(), R"("op":"alarm.profile.list")"));
+            TEST_ASSERT_NOT_NULL(std::strstr(actual.c_str(), R"("op":"alarm.remote")"));
             const auto canonical = f.call(vectors::kOperations[0].request);
             TEST_ASSERT_TRUE(actual.substr(actual.find("\"data\":")) ==
                              canonical.substr(canonical.find("\"data\":")));
@@ -1676,21 +1650,14 @@ void testRecordVectors()
     }
 }
 
-/** @brief 按冻结消息向量核对设备编码及兼容下行。 */
+/** @brief 按冻结事件向量核对设备编码，并验证 v1.1 结构化遥测与扩展操作。 */
 void testMessageVectors()
 {
     web::JsonWriter writer;
     std::array<char, kTxBytes> out{};
     unsigned alarmCase = 0U;
     for (const auto &v : vectors::kMessages) {
-        if (v.schema == "legacy.warning") {
-            Warning warning;
-            TEST_ASSERT_EQUAL(v.valid, decodeWarning(v.payload, 123U, warning));
-            if (v.valid) {
-                TEST_ASSERT_EQUAL_UINT8(1U, warning.value);
-                TEST_ASSERT_EQUAL_UINT32(123U, warning.receivedMs);
-            }
-        } else if (v.valid && v.schema == "fence.changed") {
+        if (v.valid && v.schema == "fence.changed") {
             Event value{.ver = 4U,
                         .setVer = 8U,
                         .slot = 0U,
@@ -1720,11 +1687,89 @@ void testMessageVectors()
         } else if (v.valid && v.schema == "net") {
             expectJson(event(writer, out, {.ver = 60000U, .kind = EventKind::kNet}, "1.2.3"),
                        v.payload, v.schema);
-        } else if (v.valid && v.schema == "legacy.telemetry") {
-            expectJson(telemetry(writer, out, "1826M0056", {}, {"none", 0U, 7U, 2U}), v.payload,
-                       v.schema);
         }
     }
+}
+
+/** @brief 核对 v1.1 结构化遥测、dev.status 健康字段、alarm.profile.list 与 alarm.remote。 */
+void testV11Extensions()
+{
+    web::JsonWriter writer;
+    std::array<char, kTxBytes> out{};
+    const DeviceState full{.fix = "fixed",
+                           .alarm = 1U,
+                           .setVer = 7U,
+                           .profileRev = 2U,
+                           .netRtk = true,
+                           .posValid = true,
+                           .latE7 = 312304160,
+                           .lonE7 = -1214737010,
+                           .altMm = -3500,
+                           .sats = 18U,
+                           .soc = 85U,
+                           .charging = false,
+                           .csq = 24U,
+                           .uptimeS = 3600U,
+                           .remoteAlarm = true};
+    expectJson(
+        telemetry(writer, out, "$GPGGA,1\r\n", full),
+        R"({"v":1,"fix":"fixed","alarm":1,"set_ver":7,"profile_rev":2,"net_rtk":1,"lat":31.2304160,"lon":-121.4737010,"alt_m":-3.500,"sats":18,"soc":85,"charging":0,"csq":24,"gga":"$GPGGA,1"})",
+        "v11-telemetry-full");
+    expectJson(telemetry(writer, out, {}, {"none", 2U, 0U, 0U}),
+               R"({"v":1,"fix":"none","alarm":2,"set_ver":0,"profile_rev":0})",
+               "v11-telemetry-minimal");
+
+    Fixture f;
+    f.load();
+    expectJson(
+        f.call(R"({"v":1,"id":500,"op":"dev.status","args":{}})", full),
+        R"({"v":1,"id":500,"code":0,"msg":"ok","data":{"net":"online","fix":"fixed","set_ver":0,"alarm":1,"profile_rev":0,"soc":85,"charging":0,"csq":24,"uptime_s":3600,"net_rtk":1,"remote_alarm":1}})",
+        "v11-status-health");
+
+    // 写入全部 16 条档案（含最宽 4 位 blink_ms），验证 alarm.profile.list 单包 <=1024 B。
+    for (uint32_t i = 0U; i < app::fence::kTypes; ++i) {
+        const std::string blink = i == 0U ? "null" : i == 1U ? "0" : "2000";
+        const std::string setReq =
+            R"({"v":1,"id":)" + std::to_string(600U + i) +
+            R"(,"op":"alarm.profile.set","args":{"type":)" + std::to_string(i) +
+            R"(,"if_profile_rev":)" + std::to_string(i) + R"(,"mode":)" + std::to_string(i % 4U) +
+            R"(,"sound":0,"blink_ms":)" + blink + R"(,"motor":)" + std::to_string(i % 2U) + "}}";
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(setReq)));
+    }
+    const auto listResp = f.call(R"({"v":1,"id":4294967295,"op":"alarm.profile.list","args":{}})");
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(listResp));
+    TEST_ASSERT_TRUE(listResp.size() <= kTxBytes);
+    TEST_ASSERT_NOT_NULL(std::strstr(listResp.c_str(), R"("profile_rev":16)"));
+    TEST_ASSERT_NOT_NULL(std::strstr(listResp.c_str(),
+                                     R"({"type":0,"mode":0,"sound":0,"blink_ms":null,"motor":0})"));
+    TEST_ASSERT_NOT_NULL(
+        std::strstr(listResp.c_str(), R"({"type":1,"mode":1,"sound":0,"blink_ms":0,"motor":1})"));
+    TEST_ASSERT_NOT_NULL(std::strstr(
+        listResp.c_str(), R"({"type":15,"mode":3,"sound":0,"blink_ms":2000,"motor":1})"));
+    // 缓存重放返回完全一致的 16 条档案。
+    TEST_ASSERT_TRUE(f.call(R"({"v":1,"id":4294967295,"op":"alarm.profile.list","args":{}})") ==
+                     listResp);
+
+    // alarm.remote：合法开/关、同 ID 幂等重放不重复触发、非法参数回 1/3、带 ts 走 kLink 校时。
+    expectJson(f.call(R"({"v":1,"id":700,"op":"alarm.remote","args":{"active":1}})"),
+               R"({"v":1,"id":700,"code":0,"msg":"ok","data":{"active":1}})", "alarm-remote-on");
+    const auto onEvt = f.requests.takeRemoteAlarm();
+    TEST_ASSERT_TRUE(onEvt.has_value() && *onEvt);
+    expectJson(f.call(R"({"v":1,"id":700,"op":"alarm.remote","args":{"active":1}})"),
+               R"({"v":1,"id":700,"code":0,"msg":"ok","data":{"active":1}})",
+               "alarm-remote-replay");
+    TEST_ASSERT_FALSE(f.requests.takeRemoteAlarm().has_value());
+    expectJson(
+        f.call(R"({"v":1,"id":701,"op":"alarm.remote","args":{"active":0},"ts":1796282400000})"),
+        R"({"v":1,"id":701,"code":0,"msg":"ok","data":{"active":0}})", "alarm-remote-off");
+    const auto offEvt = f.requests.takeRemoteAlarm();
+    TEST_ASSERT_TRUE(offEvt.has_value() && !*offEvt);
+    TEST_ASSERT_EQUAL_UINT64(1796282400000ULL, f.epoch);
+    TEST_ASSERT_EQUAL_UINT32(1U,
+                             codeOf(f.call(R"({"v":1,"id":702,"op":"alarm.remote","args":{}})")));
+    TEST_ASSERT_EQUAL_UINT32(
+        3U, codeOf(f.call(R"({"v":1,"id":703,"op":"alarm.remote","args":{"active":2}})")));
+    TEST_ASSERT_FALSE(f.requests.takeRemoteAlarm().has_value());
 }
 
 /** @brief 验证缓存消重、旧页重建、最近页保证及断线事务拒绝。 */
@@ -1794,9 +1839,10 @@ int main()
     RUN_TEST(testStepNames);
     RUN_TEST(testConnFailureWithLinkLost);
     RUN_TEST(testTranscript);
-    RUN_TEST(testThingsBoard);
-    RUN_TEST(testThingsBoardAutoDetect);
-    RUN_TEST(testThingsBoardCaRotation);
+    RUN_TEST(testSubscribeRejectedStaysStandard);
+    RUN_TEST(testReliableAlarmEventAck);
+    RUN_TEST(testRemoteAlarmFlag);
+    RUN_TEST(testBootPublishRetryBackoff);
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);
     RUN_TEST(testConnectIdentityDuringBackoff);
@@ -1810,6 +1856,7 @@ int main()
     RUN_TEST(testOperationVectors);
     RUN_TEST(testRecordVectors);
     RUN_TEST(testMessageVectors);
+    RUN_TEST(testV11Extensions);
     RUN_TEST(testCacheAndSession);
     return UNITY_END();
 }

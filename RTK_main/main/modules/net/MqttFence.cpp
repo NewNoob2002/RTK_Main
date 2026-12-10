@@ -46,7 +46,7 @@ FenceResult getPage(Exchange &req, const FenceStore &store, std::span<uint8_t> s
     // 页数和页长分别受定义的最大页数及单包大小限制。
     reply.pages = static_cast<uint16_t>(pages);
     reply.size = static_cast<uint16_t>(page.size());
-    reply.crcs[0] = slot.crc;
+    reply.slots.crcs[0] = slot.crc;
     return result;
 }
 
@@ -56,11 +56,24 @@ void list(Reply &reply, const FenceStore &store) noexcept
     reply.mask = 0U;
     for (size_t i = 0U; i < kSlots; ++i) {
         const auto &slot = store.list()[i];
-        reply.versions[i] = slot.ver;
+        reply.slots.versions[i] = slot.ver;
         if (slot.count != 0U) {
             reply.mask |= static_cast<uint16_t>(1U << i); // 仅 10 槽。
-            reply.crcs[i] = slot.crc;
+            reply.slots.crcs[i] = slot.crc;
         }
+    }
+}
+
+/** @brief 压缩复制全部 16 条报警档案。 @param reply: 输出。 @param store: 存储。 */
+void listProfiles(Reply &reply, const FenceStore &store) noexcept
+{
+    const auto &table = store.getProfile();
+    for (size_t i = 0U; i < kTypes; ++i) {
+        const auto &entry = table.entries[i];
+        // sound 上限远小于 127，motor 为 0/1，压缩进单字节无损。
+        const uint8_t soundMotor =
+            static_cast<uint8_t>((entry.sound & 0x7fU) | (entry.motor != 0U ? 0x80U : 0U));
+        reply.profiles[i] = {entry.blinkMs, entry.mode, soundMotor};
     }
 }
 } // namespace
@@ -71,11 +84,11 @@ FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch
     auto &r = req.reply;
     const auto &op = req.edit;
     FenceResult result{Code::kOk, op.slot, 0U, store.setVer()};
-    if (r.op == Op::kCaps || r.op == Op::kStatus) {
+    if (r.op == Op::kCaps || r.op == Op::kStatus || r.op == Op::kAlarmRemote) {
         return result;
     }
     if (r.op == Op::kPut) {
-        result.code = validateRecord(op.record, r.crcs[0]);
+        result.code = validateRecord(op.record, r.slots.crcs[0]);
         if (result.code != Code::kOk) {
             // 失效的线路记录不能用于校时，即使存储当前不可访问。
             r.code = static_cast<uint8_t>(result.code);
@@ -84,7 +97,7 @@ FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch
     }
     if (!store.readable() || (r.op == Op::kList && !store.slotsReadable()) ||
         (r.op == Op::kGet && !store.slotsReadable(op.slot)) ||
-        (r.op == Op::kProfileGet && !store.profileReadable())) {
+        ((r.op == Op::kProfileGet || r.op == Op::kProfileList) && !store.profileReadable())) {
         r.code = static_cast<uint8_t>(Code::kIo);
         return {Code::kIo};
     }
@@ -129,6 +142,10 @@ FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch
         break;
     case Op::kProfileGet:
         r.profile = store.getProfile().entries[op.slot];
+        result.ver = store.getProfile().rev;
+        break;
+    case Op::kProfileList:
+        listProfiles(r, store);
         result.ver = store.getProfile().rev;
         break;
     default:
