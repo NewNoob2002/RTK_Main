@@ -132,7 +132,7 @@ private:
                              mqtt::Event *event) noexcept;
     /** @brief 记录最后一次围栏变更。 @param result: 成功结果。 @param source: 写入方。 @param batch: 是否整套提交。 @note 仅 kLink。 */
     void changed(fence::FenceResult result, fence::Src source, bool batch) noexcept;
-    /** @brief 发布版本和时钟快照。 @note 仅 kLink；只锁定复制过程。 */
+    /** @brief 发布 MQTT 版本及时间快照，更新 CA 的可信校期时间。 @note 启动期及 kLink；快照在各自的锁内复制。 */
     void publishMqttSnapshot() noexcept;
     /** @brief 记录确定的进出栏边界变化。 @param slot: 槽。 @param enter: 是否进入。 @param point: 定位。 @param stamp: 定位时间。 @note 仅 kLink。 */
     void boundary(uint8_t slot, bool enter, fence::Point point, fence::Stamp stamp) noexcept;
@@ -201,6 +201,7 @@ private:
     std::array<fence::Inside, fence::kSlots> previous_{};
     std::array<uint16_t, fence::kSlots> readTimes_{};
     uint32_t lastReadMs_{};
+    uint32_t warnedCellSeq_ = 0U;
     uint32_t fixMs_{};
     uint32_t alarmStartMs_{};
     uint8_t readHead_{};

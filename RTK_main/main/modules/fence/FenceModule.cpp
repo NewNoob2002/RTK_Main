@@ -92,25 +92,16 @@ uint64_t uptime() noexcept
 }
 
 #if RTK_GNSS_ENABLED
-/** @brief 将 GNSS UTC 转为 Unix 毫秒，日期未知或冷启动默认年份（2080）时为 0。 @param utc: UTC 字段。 @retval 时间戳。 */
+/** @brief 将 GNSS UTC 转为 Unix 毫秒。 @param utc: UTC 字段。 @retval 非法或未知的 UTC 返回 0。 @note 纯函数，线程及 ISR 安全。 */
 uint64_t gnssEpoch(const gnss::UtcTime &utc) noexcept
 {
-    if (utc.year < 2024U || utc.year >= 2080U || utc.month == 0U || utc.month > 12U ||
-        utc.day == 0U || utc.day > 31U || utc.hour > 23U || utc.minute > 59U || utc.ms >= 60000U) {
+    if (utc.ms >= 60000U) {
         return 0U;
     }
-    constexpr std::array<uint8_t, 12> kDays{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    const uint32_t month = utc.month - 1U;
-    const bool leap = utc.year % 4U == 0U;
-    if (utc.day > kDays[month] + (month == 1U && leap ? 1U : 0U)) {
-        return 0U;
-    }
-    // 1970–2099 的闰年不含被排除的世纪年份。
-    uint64_t days = 365U * (utc.year - 1970U) + (utc.year - 1969U) / 4U + utc.day - 1U;
-    for (size_t i = 0; i < month; ++i) {
-        days += kDays[i] + (i == 1U && leap ? 1U : 0U);
-    }
-    return (days * 24U + utc.hour) * 3600000U + utc.minute * 60000U + utc.ms;
+    // 已校验分钟内毫秒，拆出的秒数至多 59，余数至多 999。
+    return utcToEpochMs(utc.year, utc.month, utc.day, utc.hour, utc.minute,
+                        static_cast<uint8_t>(utc.ms / 1000U),
+                        static_cast<uint16_t>(utc.ms % 1000U));
 }
 
 #endif
@@ -391,7 +382,8 @@ void FenceModule::snapshotMqtt(void *ctx, mqtt::DeviceState &device, Stamp &stam
 
 void FenceModule::publishMqttSnapshot() noexcept
 {
-    const auto stamp = time_.stamp(uptime());
+    const uint64_t nowUptime = uptime();
+    const auto stamp = time_.stamp(nowUptime);
     const bool readable = store_.slotsReadable();
     taskENTER_CRITICAL(&queueMux_);
     mqtt_.stamp = stamp;
@@ -399,11 +391,14 @@ void FenceModule::publishMqttSnapshot() noexcept
     mqtt_.profileRev = store_.getProfile().rev;
     mqtt_.versionReadable = readable;
     taskEXIT_CRITICAL(&queueMux_);
-    constexpr uint64_t kMillisPerSecond = 1000U;
-    // uint64_t 毫秒除以 1000 后必定可用 int64_t 表示秒。
-    ca::setTime(stamp.source == TimeSource::kGnss
-                    ? ca::Epoch{static_cast<int64_t>(stamp.ms / kMillisPerSecond)}
-                    : ca::Epoch{});
+    const auto cell = appContext().data.cellTime.read();
+    const auto decision = arbitrateCaTime(stamp, cell, nowUptime);
+    ca::setTime(decision.epochSec);
+    appContext().data.caTime.write(decision);
+    if (decision.conflict && cell.seq != warnedCellSeq_) {
+        warnedCellSeq_ = cell.seq;
+        FW_LOGW(fw::TraceCat::kSys, "time: gnss/cell conflict >300s, using gnss");
+    }
 }
 
 void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept

@@ -5,9 +5,10 @@
 #include <new>
 
 namespace app::data {
-/** @brief 绑定蜂窝相关主题。 @param lock: DataCenter 共用锁。 @note 启动任务单线程。 */
 void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
 {
+    cellTime.bindLock(lock);
+    caTime.bindLock(lock);
     netStatus.bindLock(lock);
     netConfig.bindLock(lock);
     ntripConfig.bindLock(lock);

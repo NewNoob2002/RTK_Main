@@ -34,6 +34,7 @@
 #include "def/RtcmDef.hpp"
 #include "def/StorageDef.hpp"
 #include "def/SystemDef.hpp"
+#include "modules/fence/TimeBase.hpp"
 #include "modules/rtcm/RtcmForwarder.hpp"
 #include "PhoneCompatService.hpp"
 
@@ -113,6 +114,7 @@ struct WifiApSnapshot {
 
 /** 跨任务共享的主题集合；init() 绑定同一把锁后各 Slot 支持跨任务读写，非 ISR。 */
 struct DataCenter {
+    /** @brief 绑定蜂窝和 CA 时间主题。 @param lock: DataCenter 共用锁。 @note 启动任务单线程。 */
     void bindNetSlots(const fw::LockOps &lock) noexcept;
 
     /**
@@ -154,6 +156,8 @@ struct DataCenter {
     fw::Slot<SystemMode> systemMode{};
     fw::Slot<PowerSnapshot> powerStatus{};
     fw::Slot<OledStatus> oledStatus{};
+    fw::Slot<fence::CellTimeSample> cellTime{};    // kNet 单写，kLink 和控制台只读。
+    fw::Slot<fence::CaTimeDecision> caTime{};      // kLink 单写，控制台只读。
     fw::Slot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
     fw::Slot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
     fw::Slot<NtripPatch> ntripPatch{};

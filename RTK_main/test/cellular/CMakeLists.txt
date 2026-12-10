@@ -45,6 +45,14 @@ foreach(name test_at_engine test_link_fsm test_ntrip_client test_ntrip_types tes
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
 
+add_executable(test_cell_time TestCellTime.cpp
+    ${PROJ_ROOT}/main/modules/net/CellTime.cpp
+    ${PROJ_ROOT}/main/modules/fence/TimeBase.cpp)
+target_include_directories(test_cell_time PRIVATE ${PROJ_ROOT}/main)
+target_compile_options(test_cell_time PRIVATE ${PROJ_CXX_STRICT})
+target_link_libraries(test_cell_time PRIVATE cellular unity)
+add_test(NAME test_cell_time COMMAND test_cell_time)
+
 add_subdirectory(${PROJ_ROOT}/components/app_fw app_fw_build)
 add_subdirectory(${PROJ_ROOT}/components/web_proto web_proto_build)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
