@@ -1,4 +1,4 @@
-# RTK_main 门禁（RTK_main/docs/acceptance.md §1）。实际逻辑在 RTK_main/tools/ci/run_gates.sh，本地与 CI 共用。
+# RTK_main 门禁。实际逻辑在 RTK_main/tools/ci/run_gates.sh，本地与 CI 共用。
 # host 作业用 Arch 容器，使工具链与开发机（CachyOS：GCC 16、clang-format 23、CMake 4）一致，避免格式门禁因版本差异误报；
 # idf 作业用官方 ESP-IDF v6.1 镜像。G5b clang-tidy 依赖本机 clang 版本，只在本地 run_gates.sh 跑。
 name: gates

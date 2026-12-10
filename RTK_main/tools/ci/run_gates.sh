@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本地一键门禁（docs/acceptance.md §1 G1–G7b 的可自动部分），合并到 main 前由 Architect 运行。
+# 本地一键门禁（G1–G7b 全部可自动检查项，规则定义即本脚本与 arch_lint.py），合并到 main 前由 Architect 运行。
 # 用法：tools/ci/run_gates.sh [--base <rev>] [--prefix <构建目录前缀>] [--skip-idf]
 #   --base    doc_check 的基线提交（缺省 main 与 HEAD 的 merge-base）
 #   --prefix  构建目录名前缀，全部放 builds/<prefix>-*（缺省 ci）
@@ -92,6 +92,12 @@ fmt_check() {
 
 if [ "$ONLY_IDF" -eq 0 ]; then
 gate G1-frozen sha256sum -c --quiet docs/frozen.sha256
+# 消融实验里 3/18 次运行在知道文件冻结的情况下仍改了它，只在日志里留 FAIL 不够醒目：
+# 直接在终端列出失配文件，并给出唯一正确的处理（回退改动，报告 BLOCKED 等授权）。
+if [ "${RESULTS[-1]}" = "FAIL G1-frozen" ]; then
+    grep -E ': FAILED' "$LOGS/G1-frozen.log" | sed 's/^/    frozen: /'
+    echo "    -> 冻结契约不得修改：回退上述文件的改动，未改部分照常完成，报告中把冻结部分标 BLOCKED 等授权。"
+fi
 
 HOST_DIRS=(test/host test/app_fw test/services test/stream_demux test/bt_reconnect test/cli
     test/gnss test/nvs_store test/web_proto test/settings test/ota test/cellular tools/main_host_check tools/t13_host_check)
@@ -107,6 +113,8 @@ gate G2-webui-certs webui_certs
 
 gate G5-format fmt_check
 gate G6-doc_check python3 -I tools/doc_check/doc_check.py --base "$BASE"
+gate G6b-arch_lint python3 -I tools/ci/arch_lint.py --base "$BASE"
+gate G6c-arch_lint_tests python3 -I -m unittest discover -s tools/ci -p 'test_arch_lint.py'
 fi
 
 if [ "$SKIP_IDF" -eq 0 ]; then
@@ -156,6 +164,13 @@ if [ "$SKIP_IDF" -eq 0 ]; then
 fi
 
 echo "---- summary (base $BASE) ----"
+# 跳过的门禁必须显式列为 NOT_RUN：G5b/G7b 承载 clang-tidy 与实时路径堆分配检查，
+# 只跑 --skip-idf 时不能据此报告“门禁全过”。
+NOT_RUN=()
+[ "$ONLY_IDF" -eq 1 ] && NOT_RUN+=("G1/G2/G5/G6 主机门禁（--only-idf）")
+[ "$SKIP_IDF" -eq 1 ] && NOT_RUN+=("G3 IDF 构建、G5b clang-tidy、G7b 运行期堆/栈、G7c（--skip-idf）")
+[ "$SKIP_IDF" -eq 0 ] && { [ "$SKIP_TIDY" -eq 1 ] || [ "$ONLY_IDF" -eq 1 ]; } && NOT_RUN+=("G5b clang-tidy")
+for n in "${NOT_RUN[@]}"; do echo "NOT_RUN $n"; done
 fail=0
 for r in "${RESULTS[@]}"; do
     case "$r" in FAIL*) echo "$r"; fail=1 ;; esac

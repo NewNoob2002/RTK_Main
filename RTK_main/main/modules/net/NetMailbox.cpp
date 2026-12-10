@@ -86,7 +86,7 @@ bool NetMailbox::forbidden(std::string_view text) noexcept
     // 白名单：只放行已批准的只读诊断命令及单参数 CFUN 故障注入（裁决 r3 I8）。
     // 整串大小写不敏感精确匹配；其余一律拒绝（含 AT+CMEE?/AT+CSCS?，它们是 AtEngine 重同步探针，
     // 调试入口不得发出同形命令，否则迟到应答可冒充探针）。
-    static constexpr std::array<std::string_view, 24U> kAllowed{"AT",
+    static constexpr std::array<std::string_view, 25U> kAllowed{"AT",
                                                                 "ATI",
                                                                 "AT+QGMR",
                                                                 "AT+GSN",
@@ -109,6 +109,7 @@ bool NetMailbox::forbidden(std::string_view text) noexcept
                                                                 "AT+CFUN?",
                                                                 "AT+CFUN=0",
                                                                 "AT+CFUN=1",
+                                                                "AT+QSSLCFG=?",
                                                                 "AT+CFUN=4"};
     return std::none_of(kAllowed.begin(), kAllowed.end(), [text](std::string_view name) {
         return (text.size() == name.size()) && startsWithNoCase(text, name);

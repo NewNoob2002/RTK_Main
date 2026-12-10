@@ -4,7 +4,7 @@
 - **执行代理**：`omp-gpt`（`omp / magpie/codex/gpt-6.2-sol`）
 - **分支 / 工作树**：`feat/ca1-fw-core`
 - **权威规范**：`docs/handoff/sw-2026-12-08/P2-software-handoff.md`（§0.2、§1.2、§1.4、§3.1–§3.7）
-- **工程规则**：严格遵守 `RTK_main/AGENTS.md`、`docs/CODING-STYLE.md`、`docs/frozen.sha256`（冻结文件一字节不改）。
+- **工程规则**：严格遵守 `RTK_main/AGENTS.md`、`tools/ci/run_gates.sh` 门禁、`docs/frozen.sha256`（冻结文件一字节不改）。
 - **边界分工**：本卡只改固件 C/C++/CMake/Kconfig 与主机 C++ 测试，**禁止修改** `main/web/app/**`、`main/web/ui/**`、`tools/web_mock/**`（由并行任务卡 `CA2-webui.md` 独占）。MQTT 远程 `cfg.ca.*` 两段提交留在后续 `CA3`。
 
 ## 1. 目标与范围
@@ -90,4 +90,4 @@
 2. **IDF 构建**：
    - 默认构建（空 `RTK_MQTT_CA_PEM`）、`trace-off`、`wifi-off`、`production`、`console-none`、`none-wifi` 全部 0 warning。
    - 记录 Flash 增量、静态 DRAM 增量与 `NetBlock`/`FenceModule` 尺寸。
-3. **交付报告**：撰写 `RTK_main/docs/reports/CA1-fw-core.md`，按 `AGENTS.md` §7 记录改动清单、内存对比、全部命令执行结果（`PASS/FAIL/NOT_RUN`）及任何设计取舍。
+3. **交付报告**：撰写 `RTK_main/docs/reports/CA1-fw-core.md`，按 `AGENTS.md` §3 记录改动清单、内存对比、全部命令执行结果（`PASS/FAIL/NOT_RUN`）及任何设计取舍。

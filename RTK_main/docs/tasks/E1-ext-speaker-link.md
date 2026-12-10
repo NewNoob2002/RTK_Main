@@ -8,7 +8,7 @@
 - **目标**：把 `ExternalSpeak/` 从 E0 板级测试固件改成可用的 v1 报警器固件：作为 SPP 客户端连上 P2 RTK，
   按 0x40 的 `level` 发声，每秒回 0x41 心跳；断链后重连，断链持续 10 s 本地报警。v2 报文（0xB1–0xB6）**不在本卡**（E2）。
 
-## 0. 授权范围（覆盖 `RTK_main/AGENTS.md` §6 中“不得修改 ../ExternalSpeak”一条，仅限本卡）
+## 0. 授权范围（按 `RTK_main/AGENTS.md` §3，本卡授权修改 `../ExternalSpeak`）
 
 - **允许修改/新增**：`ExternalSpeak/**`；新增 `RTK_main/docs/reports/E1-ext-speaker-link.md`（交付报告）。
 - **只读引用**：`RTK_main/components/{stream_demux,app_fw,device_proto,bt_reconnect}`（经 `EXTRA_COMPONENT_DIRS` 复用，**不改**）、

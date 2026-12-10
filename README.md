@@ -66,7 +66,7 @@ RTK_Main/
 | `spp_server` | C 驱动 + C++ 适配 | 经典蓝牙 SPP 多会话 |
 | `nvs_store` | C | NVS 与出厂分区存储 |
 
-依赖方向见 `RTK_main/AGENTS.md` §3。
+依赖方向由 `RTK_main/tools/ci/arch_lint.py` 的 `ALLOWED_COMPONENT_DEPS` 强制。
 
 ## 构建
 
@@ -98,7 +98,7 @@ tools/ci/run_gates.sh               # 本地一键门禁，合入 main 前运行
 tools/ci/run_gates.sh --skip-idf    # 只跑主机检查
 ```
 
-门禁项（G1–G8）及通过标准见 `RTK_main/docs/acceptance.md`，包括：主机单元测试（含 ASan/UBSan）、0 warning 目标构建、
+门禁项（G1–G8）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`，包括：主机单元测试（含 ASan/UBSan）、0 warning 目标构建、
 esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时检查（`tools/g7b_check`）、文档检查（`tools/doc_check`）。
 GitHub Actions（`.github/workflows/gates.yml`）分主机和 ESP-IDF 两个作业运行同一脚本。
 
@@ -109,17 +109,16 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 ```
 
 硬件在环工具（SPP 压测、RTCM 混合流、手机设置、网页负载）见 `RTK_main/tools/hil/README.md`。
-网页源码在 `RTK_main/main/web/app`（TypeScript + Vite，仅开发期需要 npm），`npm run build:ui` 生成入库的 `main/web/ui`；用 `tools/web_mock/web_mock.py --scenario <名>` 离线调试。烧录与串口操作须经授权（`AGENTS.md` §6）。
+网页源码在 `RTK_main/main/web/app`（TypeScript + Vite，仅开发期需要 npm），`npm run build:ui` 生成入库的 `main/web/ui`；用 `tools/web_mock/web_mock.py --scenario <名>` 离线调试。烧录与串口操作须经授权（`AGENTS.md` §3）。
 
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| `RTK_main/AGENTS.md` | 工程事实、组件依赖、冻结文件、命令、代理协作规则 |
+| `RTK_main/AGENTS.md` | 代理须知：硬件边界、冻结契约、无法自动检查的判断规则、授权 |
 | `RTK_main/docs/PROGRESS.md` | 已完成系列、进行中项目、待补 HIL |
 | `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0026（ADR-0001 在 `reference/c-v1/`） |
-| `RTK_main/docs/CODING-STYLE.md` | 编码规范 |
-| `RTK_main/docs/acceptance.md` | 门禁与 HIL 验收标准 |
+| `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（依赖表、禁用特性、命名、日志通道） |
 | `RTK_main/docs/protocol/` | 手机、报警器、测量、MQTT 围栏协议 |
 | `RTK_main/docs/web/` | 网页 WebSocket 协议（`ws-protocol.md`）与 V2 架构、设计规范、测试计划 |
 | `RTK_main/docs/tasks/` | 进行中的任务卡 |
@@ -132,7 +131,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 ## 开发流程
 
 新功能不直接在 `main` 上开发：每张任务卡一个特性分支（或 worktree），由实现代理完成后交叉评审，
-Architect 复跑门禁并在受影响的产品板上做台架验收后合入。任务卡与报告格式见 `RTK_main/AGENTS.md` §6、§7。
+Architect 复跑门禁并在受影响的产品板上做台架验收后合入。报告逐项标明 `PASS / FAIL / NOT_RUN / BLOCKED`。
 
 ## ExternalSpeak
 
