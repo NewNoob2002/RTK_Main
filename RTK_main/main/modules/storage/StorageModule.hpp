@@ -354,7 +354,8 @@ private:
     }
 
     uint32_t enable_seq_ = 0U;
-    NetConfigView net_view_{}; // net.* 视图的 kLink 本地副本（单写者）
+    // init() 恢复 navProbeAllowed=true，显式零初值保 AppContext 落 .bss。
+    NetConfigView net_view_{.navProbeAllowed = false}; // net.* 视图的 kLink 本地副本（单写者）
 
     static constexpr uint32_t kRetryInitialMs = 1000;
     AppContext *context_ = nullptr;
@@ -366,7 +367,8 @@ private:
     uint32_t attempt_ms_ = 0;
     uint32_t retry_ms_ = 0U;
     StoreStatus status_{};
-    LinkStatus whitelist_{};
+    // init() 恢复 policyFromConfig()，显式零初值保 AppContext 落 .bss。
+    LinkStatus whitelist_{.policy = core::Policy::kConcurrent};
     std::array<char, NVS_STORE_SN_MAX + 1U> sn_{};
     bool bt_pair_next_ = false;
 };

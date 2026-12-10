@@ -281,6 +281,8 @@ fw::Result StorageModule::init() noexcept
         return fw::Result::kOk;
     }
     retry_ms_ = kRetryInitialMs;
+    whitelist_.policy = policyFromConfig();
+    net_view_.navProbeAllowed = true;
     logNvsUsage();
     loadSn();
     if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults) {

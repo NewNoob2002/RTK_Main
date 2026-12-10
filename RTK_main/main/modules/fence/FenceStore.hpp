@@ -114,6 +114,16 @@ static_assert(sizeof(LogEntry) == 12U);
 struct Profile {
     std::array<AlarmProfileEntry, kTypes> entries{};
     uint32_t rev{};
+
+    /** @brief 返回全零占位档案表（供 AppContext 静态落 .bss，load() 会重建默认表）。 @retval 全零 Profile。 */
+    [[nodiscard]] static constexpr Profile zero() noexcept
+    {
+        Profile out{};
+        for (auto &entry : out.entries) {
+            entry = {.mode = 0U, .sound = 0U, .blinkMs = 0U, .motor = 0U};
+        }
+        return out;
+    }
 };
 
 struct Backend {
@@ -135,6 +145,14 @@ struct Backend {
 
 class FenceStore {
 public:
+    /** 供静态组合根全零落 .bss 的构造标记；load() 会以默认构造整体重置。 */
+    struct ZeroInit {};
+
+    constexpr FenceStore() noexcept = default;
+    /** @brief 全零静态占位构造（仅用于 AppContext 落 .bss，使用前须经 load() 初始化）。 */
+    explicit constexpr FenceStore(ZeroInit) noexcept : profile_{Profile::zero()}, uncertainSlot_{0U}
+    {}
+
     /** @brief 从 NVS 重建 RAM 索引。 @param backend: 持久化接口。 @param scratch: 一条槽记录的共用缓冲。 @retval 恢复结果。 */
     [[nodiscard]] fw::Status load(Backend backend, std::span<uint8_t> scratch) noexcept;
 

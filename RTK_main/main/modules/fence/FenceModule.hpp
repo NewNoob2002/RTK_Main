@@ -141,7 +141,7 @@ private:
         uint64_t ms{};
         uint32_t ver{};
         uint32_t setVer{};
-        uint8_t slot{fence::kNoSlot};
+        uint8_t slot{}; // pushAlarm 总是写入有效槽号，全零初值保 s_app 落 .bss。
         fence::Src source{};
         fence::TimeSource timeSource{};
         bool pending{};
@@ -151,7 +151,7 @@ private:
         fence::Point position{};
         uint32_t ver{};
         uint32_t seq{};
-        uint8_t slot{fence::kNoSlot};
+        uint8_t slot{}; // pushAlarm 总是写入有效槽号，全零初值保 s_app 落 .bss。
         uint8_t type{};
         fence::TimeSource timeSource{};
         uint8_t flags{}; // bit0: enter, bit1: alarm
@@ -166,7 +166,7 @@ private:
         uint32_t session{};
         uint32_t queuedSession{};
         uint32_t servedSession{};
-        uint32_t nextAlarmSeq{1U};
+        uint32_t nextAlarmSeq{}; // init()/pushAlarm 保证从 1 起递增，全零初值保 s_app 落 .bss。
         uint8_t head{};
         uint8_t count{};
         bool online{};
@@ -175,6 +175,9 @@ private:
         /** @brief 队列尾部添加报警事件；满时覆盖最旧条目以保留离线期间最近事件。 @param entry: 报警条目。 */
         void pushAlarm(AlarmEntry entry) noexcept
         {
+            if (nextAlarmSeq == 0U) {
+                nextAlarmSeq = 1U;
+            }
             entry.seq = nextAlarmSeq;
             nextAlarmSeq = nextAlarmSeq == UINT32_MAX ? 1U : nextAlarmSeq + 1U;
             if (count >= events.size()) {
@@ -193,11 +196,11 @@ private:
     MqttMailbox mqtt_{};
     void (*wakeNet_)() noexcept = nullptr; // 启动期绑定，运行中只读。
     std::array<uint8_t, proto::kMaxFrame> workspace_{};
-    fence::FenceStore store_{};
+    fence::FenceStore store_{fence::FenceStore::ZeroInit{}};
     std::atomic<TaskHandle_t> owner_{};
-    portMUX_TYPE queueMux_ = portMUX_INITIALIZER_UNLOCKED;
+    portMUX_TYPE queueMux_{}; // init() 中 portMUX_INITIALIZE，全零初值保 s_app 落 .bss。
     std::array<Request *, 4> queue_{};
-    fence::Status status_{};
+    fence::Status status_{.alarmSlot = 0U}; // init() 置 kNoSlot，全零初值保 s_app 落 .bss。
     std::array<fence::Inside, fence::kSlots> previous_{};
     std::array<uint16_t, fence::kSlots> readTimes_{};
     uint32_t lastReadMs_{};
@@ -207,11 +210,13 @@ private:
     uint8_t readCount_{};
     uint8_t alarmMask_{};
     uint8_t alarmType_{};
-    uint16_t alarmBlink_{fence::kDefaultBlink};
+    uint16_t alarmBlink_{0U}; // init() 置 kDefaultBlink，全零初值保 s_app 落 .bss。
     uint8_t nextSlot_{};
     bool dirty_{};
     fence::TimeBase time_{};
-    fence::FenceOp navOperation_{}; // 工作区借用仅在队列回调内有效，避免占用持久化调用栈。
+    // 工作区借用仅在队列回调内有效，避免占用持久化调用栈；全零初值保 s_app 落 .bss。
+    fence::FenceOp navOperation_{
+        .enabled = 0U, .outputs = 0U, .warnType = 0U, .fenceType = 0U, .outputFields = 0U};
     std::span<const uint8_t> navWritePayload_{};
     uint16_t navWriteId_{};
     bool alarmPlaying_{};

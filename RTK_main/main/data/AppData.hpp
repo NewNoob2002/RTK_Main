@@ -57,15 +57,16 @@ public:
         slot_->bindLock(lock);
     }
     /**
-     * @brief 更新已构造槽，未构造时忽略
+     * @brief 更新槽内容；未绑定锁前自动原地构造（与 fw::Slot 单测行为一致）
      * @param value: 待转换或写入的值
      * @note 绑定后支持跨任务调用，内部加锁，非 ISR。
      */
     void write(const T &value) noexcept
     {
-        if (slot_.has_value()) {
-            slot_->write(value);
+        if (!slot_.has_value()) {
+            slot_.emplace();
         }
+        slot_->write(value);
     }
     /**
      * @brief 读取槽快照，未构造时返回零初值
@@ -154,27 +155,27 @@ struct DataCenter {
     fw::Slot<rtos::ExecStats> execStats{};
     fw::Slot<SystemStatus> systemStatus{};
     fw::Slot<SystemMode> systemMode{};
-    fw::Slot<PowerSnapshot> powerStatus{};
+    ZeroInitSlot<PowerSnapshot> powerStatus{};
     fw::Slot<OledStatus> oledStatus{};
-    fw::Slot<CellTimeSample> cellTime{};           // kNet 单写，kLink 和控制台只读。
-    fw::Slot<CaTimeDecision> caTime{};             // kLink 单写，控制台只读。
-    fw::Slot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
-    fw::Slot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
-    fw::Slot<NtripPatch> ntripPatch{};
-    fw::Slot<ApnConfig> apnConfig{};
-    fw::Slot<ApnPatch> apnPatch{};
+    fw::Slot<CellTimeSample> cellTime{};               // kNet 单写，kLink 和控制台只读。
+    fw::Slot<CaTimeDecision> caTime{};                 // kLink 单写，控制台只读。
+    ZeroInitSlot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
+    ZeroInitSlot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
+    ZeroInitSlot<NtripPatch> ntripPatch{};
+    ZeroInitSlot<ApnConfig> apnConfig{};
+    ZeroInitSlot<ApnPatch> apnPatch{};
     std::atomic<uint32_t> netReadyToken{0U}; // kNet 发布 Ready 对应的启用请求。
     uint32_t navDisableToken = 0U;           // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
     std::atomic<uint32_t> ntripToken{0U};
-    std::atomic<uint32_t> ntripNextToken{1U};
+    std::atomic<uint32_t> ntripNextToken{0U}; // init() 置 1，全零初值保 s_app 落 .bss。
     fw::Slot<NtripStatus> ntripStatus{};
-    fw::Slot<mqtt::Config> mqttConfig{}; // 含密码，状态显示只取启用标志与服务器地址。
-    fw::Slot<MqttPatch> mqttPatch{};
+    ZeroInitSlot<mqtt::Config> mqttConfig{}; // 含密码，状态显示只取启用标志与服务器地址。
+    ZeroInitSlot<MqttPatch> mqttPatch{};
     fw::Slot<mqtt::Status> mqttStatus{};
     fw::Slot<mqtt::Warning> mqttWarning{};
-    fw::Slot<http::Status> httpStatus{};       // HTTPS 探测状态（kNet 单写）
-    fw::Slot<HttpProbeRequest> httpRequest{};  // 探测请求（控制台写，kNet 读）
-    fw::Slot<NetConfigView> netConfig{};       // net.* 设置只读视图（kStorage 单写，密码不入视图）
+    ZeroInitSlot<http::Status> httpStatus{};      // HTTPS 探测状态（kNet 单写）
+    ZeroInitSlot<HttpProbeRequest> httpRequest{}; // 探测请求（控制台写，kNet 读）
+    ZeroInitSlot<NetConfigView> netConfig{};   // net.* 设置只读视图（kStorage 单写，密码不入视图）
     fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。
     UiEventBus uiEvents{};
@@ -189,11 +190,11 @@ struct DataCenter {
     fw::Slot<core::PhonePn> phonePn{};                            // 设备 PN 16 B 定长字段。
 #if RTK_GNSS_ENABLED
     fw::Slot<rtos::ExecStats> ioExecStats{};
-    fw::Slot<GnssStatus> gnssStatus{};
+    ZeroInitSlot<GnssStatus> gnssStatus{};
     fw::Slot<std::array<char, 16U>>
         gnssBoardSn{}; // GNSS 板卡序列号（UBX-SEC-UNIQID，kIo 写，kLink 读）
     ZeroInitSlot<GnssFix> gnssFix{};
-    fw::Slot<GnssAccuracy> gnssAccuracy{};
+    ZeroInitSlot<GnssAccuracy> gnssAccuracy{};
     ZeroInitSlot<gnss::SatTable> gnssSats{};
     fw::Slot<GnssOutConfig> gnssOutCfg{};
     fw::Slot<GnssReadback> gnssReadback{};
@@ -206,8 +207,8 @@ struct DataCenter {
     ZeroInitSlot<GnssWorkModeStatus> gnssWorkMode{};
     BaseRtcmRing baseRtcmRing{};
     fw::Slot<GgaGateStatus> ggaGateStatus{};
-    std::atomic<bool> ggaAllowedFlag{true};
-    std::atomic<uint32_t> gatedGgaMs{0U}; // kIo 写，kNet 读；发布顺序晚于缓存。
+    std::atomic<bool> ggaAllowedFlag{false}; // init() 置 true，全零初值保 s_app 落 .bss。
+    std::atomic<uint32_t> gatedGgaMs{0U};    // kIo 写，kNet 读；发布顺序晚于缓存。
     static_assert(fw::kAtomicUsable<bool>, "GGA 质量门控放行标志原子须无锁");
     std::atomic<bool> phoneStreamReady{false};
     std::atomic<uint32_t> gnssBaudFailCount{0U}; // 启动切速失败计数（kIo 写，console 读）

@@ -28,6 +28,7 @@ void DataCenter::init() noexcept
 {
     /* 启动前初始化自旋锁，并将所有主题绑定到上下文持有的同一把锁。 */
     portMUX_INITIALIZE(&mux);
+    ntripNextToken.store(1U, std::memory_order_release);
 #if RTK_GNSS_ENABLED
     portMUX_INITIALIZE(&gnssRingMux);
 #endif

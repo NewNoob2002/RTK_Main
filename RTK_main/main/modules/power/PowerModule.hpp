@@ -490,11 +490,12 @@ private:
     bool active_ = false;
     bool keyDriveHigh_ = false;
     bool forcePowerOffFired_ = false;
-    board::PowerKeySm keySm_{};
+    // 以下成员显式全零初值保 AppContext 落 .bss，PowerModule::init() 中重置为运行默认值。
+    board::PowerKeySm keySm_{board::PowerKeySm::ZeroInit{}};
     board::ShutdownSm shutdownSm_{};
     board::StandbyWakeSm standbyWake_{};
-    rtos::Ticket linkFence_{};
-    rtos::Ticket ioFence_{};
+    rtos::Ticket linkFence_{.seq = 0U, .slot = 0U};
+    rtos::Ticket ioFence_{.seq = 0U, .slot = 0U};
     bool linkFenceReached_ = false;
     bool ioFenceReached_ = false;
     bool restartPending_ = false;
@@ -533,14 +534,14 @@ private:
     uint32_t lastBatteryBatchMs_ = 0U;
     uint32_t lastBatterySampleMs_ = 0U;
     uint32_t batteryMv_ = 0U;
-    uint8_t batteryRawPct_ = board::kBatteryPctUnknown;
+    uint8_t batteryRawPct_ = 0U;
     board::ChargeDetectKind chargeDetectKind_ = board::ChargeDetectKind::kUsbAdcOnly;
-    board::BatteryEstimator batteryEstimator_{};
-    board::BatteryEstimate batteryEstimate_{};
+    board::BatteryEstimator batteryEstimator_{board::BatteryEstimator::ZeroInit{}};
+    board::BatteryEstimate batteryEstimate_{.pct = 0U};
     uint32_t simSession_ = 0U; // 已消费的模拟电量会话代号
     bool simActive_ = false;   // 上一轮读数是否来自模拟
     board::LowBatteryTimer lowBattery_{};
-    PowerSnapshot lastSnapshot_{};
+    PowerSnapshot lastSnapshot_{.batteryPct = 0U, .batteryRawPct = 0U};
 };
 
 /**

@@ -252,7 +252,7 @@ bool NetModule::powerHook(void *ctx, bool on) noexcept
 {
     const auto *self = static_cast<const NetModule *>(ctx);
     bool ok = true;
-    if (self->pwrenGpio_ >= 0) {
+    if (self->pinsConfigured_ && self->pwrenGpio_ >= 0) {
         // 引脚号来自板级表，已核实为输出 GPIO；on 对应高电平（PWRKEY 已硬件接地）。
         ok = setPwren(self->pwrenGpio_, on);
         if ((self->rt_ != nullptr) && !on) {
@@ -553,7 +553,7 @@ void NetModule::shutdownTimeout(void *ctx) noexcept
  */
 bool NetModule::cutPower() const noexcept
 {
-    if (pwrenGpio_ < 0) {
+    if (!pinsConfigured_ || pwrenGpio_ < 0) {
         return true;
     }
     const esp_err_t err = gpio_set_level(static_cast<gpio_num_t>(pwrenGpio_), 0U);
@@ -579,6 +579,7 @@ fw::Result NetModule::init() noexcept
     }
     uartPort_ = profile.cellular.uart;
     pwrenGpio_ = profile.cellular.pwrenGpio;
+    pinsConfigured_ = true;
     rt_->enabled = context_->bootConfig.netEnable;
     static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
     static_cast<void>(context_->data.mqttConfig.read(rt_->mqttRev));
