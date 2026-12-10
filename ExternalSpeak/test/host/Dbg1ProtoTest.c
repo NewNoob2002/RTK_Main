@@ -1,0 +1,180 @@
+// ExternalSpeak DBG1 协议编解码与流式复用主机测试。
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "Dbg1Proto.h"
+
+typedef struct {
+    dbg1_frame_t frames[4];
+    size_t frame_count;
+    uint8_t bypass[128];
+    size_t bypass_len;
+} capture_t;
+
+static void on_frame(const dbg1_frame_t *frame, void *raw_ctx)
+{
+    capture_t *cap = (capture_t *)raw_ctx;
+    assert(cap->frame_count < 4U);
+    cap->frames[cap->frame_count++] = *frame;
+}
+
+static void on_bypass(uint8_t byte, void *raw_ctx)
+{
+    capture_t *cap = (capture_t *)raw_ctx;
+    assert(cap->bypass_len < sizeof(cap->bypass));
+    cap->bypass[cap->bypass_len++] = byte;
+}
+
+static void test_golden_hello_and_multiplex(void)
+{
+    // 与 DeviceTool core/protocol/dbg1/dbg1_test.go 完全一致的 HELLO 黄金向量。
+    static const uint8_t golden_hello[] = {
+        0x44, 0x42, 0x47, 0x31, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x90, 0x75, 0xdf, 0x32,
+    };
+    const uint32_t crc = dbg1_crc32(golden_hello, 16U);
+    assert(crc == 0x32DF7590UL);
+
+    dbg1_parser_t parser;
+    dbg1_parser_init(&parser);
+    capture_t cap = {0};
+
+    const char *prefix = "status\r\nDBGx";
+    const char *suffix = "help\r\n";
+    dbg1_parser_feed(&parser, (const uint8_t *)prefix, strlen(prefix), on_frame, on_bypass, &cap);
+    dbg1_parser_feed(&parser, golden_hello, sizeof(golden_hello), on_frame, on_bypass, &cap);
+    dbg1_parser_feed(&parser, (const uint8_t *)suffix, strlen(suffix), on_frame, on_bypass, &cap);
+
+    assert(cap.frame_count == 1U);
+    assert(cap.frames[0].command == DBG1_CMD_HELLO);
+    assert(cap.frames[0].flags == DBG1_FLAG_REQUEST);
+    assert(cap.frames[0].sequence == 1U);
+    assert(cap.frames[0].length == 0U);
+
+    const char *want_bypass = "status\r\nDBGxhelp\r\n";
+    assert(cap.bypass_len == strlen(want_bypass));
+    assert(memcmp(cap.bypass, want_bypass, cap.bypass_len) == 0);
+}
+
+static void test_hello_response_and_product_id(void)
+{
+    uint8_t body[64];
+    const uint32_t caps = DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ | DBG1_CAP_REBOOT;
+    const size_t body_len = dbg1_encode_hello(body, sizeof(body), caps, "extspeaker");
+    assert(body_len == 21U);
+    assert(body[0] == 1U && body[1] == 0U);
+    assert(body[2] == 0U && body[3] == 1U); // MaxPayload = 256
+    assert(body[10] == 10U);
+    assert(memcmp(body + 11, "extspeaker", 10U) == 0);
+
+    uint8_t frame[DBG1_MAX_FRAME];
+    const size_t frame_len =
+        dbg1_encode_response(frame, sizeof(frame), DBG1_CMD_HELLO, 7U, DBG1_STATUS_OK, body, body_len);
+    assert(frame_len == DBG1_HEADER_SIZE + 2U + body_len + DBG1_CRC_SIZE);
+
+    dbg1_parser_t parser;
+    dbg1_parser_init(&parser);
+    capture_t cap = {0};
+    dbg1_parser_feed(&parser, frame, frame_len, on_frame, on_bypass, &cap);
+    assert(cap.frame_count == 1U);
+    assert(cap.bypass_len == 0U);
+    assert(cap.frames[0].command == DBG1_CMD_HELLO);
+    assert(cap.frames[0].flags == DBG1_FLAG_RESPONSE);
+    assert(cap.frames[0].sequence == 7U);
+    assert(cap.frames[0].length == 23U);
+}
+
+static void test_telemetry_config_and_scan_pagination(void)
+{
+    dbg1_telemetry_snapshot_t snap = {
+        .uptime_ms = 12345U,
+        .reset_cause = 3U,
+        .mode = 0U,
+        .tone = 2U,
+        .test_tone = 1U,
+        .volume = 75U,
+        .audio_ready = true,
+        .on_mv = 3300,
+        .battery_mv = 4120,
+        .battery_pct = 96U,
+        .usb_present = true,
+        .charging = true,
+        .has_bt_identity = true,
+        .local_mac = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33},
+        .local_name = "P2SPK-112233",
+        .spp_connected = true,
+        .rc_state = 3U,
+        .has_target = true,
+        .seen_status = true,
+        .target_mac = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60},
+        .attempts = 4U,
+        .sdp_queries = 2U,
+        .failures = 1U,
+        .connects = 2U,
+        .disconnects = 1U,
+        .next_attempt_ms = 0U,
+        .last_status_age_ms = 250U,
+        .control_drops = 0U,
+        .firmware_version = "1.0.0",
+        .scanning = true,
+        .scan_count = 2U,
+    };
+    uint8_t tel[DBG1_MAX_PAYLOAD];
+    const size_t tel_len = dbg1_encode_telemetry(tel, sizeof(tel), &snap);
+    assert(tel_len > 0U && tel_len <= DBG1_MAX_PAYLOAD - 2U);
+
+    // 校验 TLV 结构完整闭合。
+    size_t pos = 0U;
+    unsigned tag_count = 0U;
+    while (pos < tel_len) {
+        assert(pos + 2U <= tel_len);
+        const uint8_t tag = tel[pos];
+        const uint8_t vlen = tel[pos + 1U];
+        assert(pos + 2U + vlen <= tel_len);
+        if (tag == DBG1_TAG_SPEAKER_STATE) {
+            assert(vlen == 5U);
+        } else if (tag == DBG1_TAG_POWER_STATUS) {
+            assert(vlen == 10U);
+        } else if (tag == DBG1_TAG_BT_LINK) {
+            assert(vlen == 44U);
+        } else if (tag == DBG1_TAG_SCAN_STATE) {
+            assert(vlen == 2U);
+        }
+        pos += 2U + vlen;
+        ++tag_count;
+    }
+    assert(tag_count == 8U);
+
+    uint8_t cfg[64];
+    const size_t cfg_len = dbg1_encode_config_list(cfg, sizeof(cfg), 0U, 75U, 60U);
+    assert(cfg_len == 2U + 22U + 12U);
+    assert(cfg[0] == 1U && cfg[1] == 1U);
+
+    dbg1_scan_entry_t entries[2] = {
+        {.mac = {1, 2, 3, 4, 5, 6}, .rssi = -55, .name = "RTK-BASE-01"},
+        {.mac = {6, 5, 4, 3, 2, 1}, .rssi = -70, .name = "RTK-ROVER-02"},
+    };
+    uint8_t page[32];
+    const size_t p1 = dbg1_encode_scan_results(page, sizeof(page), true, entries, 2U, 0U);
+    assert(p1 > 3U);
+    assert(page[0] == 1U && page[1] == 2U && page[2] == 1U);
+    const size_t p2 = dbg1_encode_scan_results(page, sizeof(page), true, entries, 2U, 1U);
+    assert(p2 > 3U);
+    assert(page[2] == 1U);
+
+    const uint8_t zero[6] = {0};
+    const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    assert(!dbg1_valid_mac(zero));
+    assert(!dbg1_valid_mac(bcast));
+    assert(dbg1_valid_mac(entries[0].mac));
+}
+
+int main(void)
+{
+    test_golden_hello_and_multiplex();
+    test_hello_response_and_product_id();
+    test_telemetry_config_and_scan_pagination();
+    printf("Dbg1ProtoTest PASS\n");
+    return 0;
+}

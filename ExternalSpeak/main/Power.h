@@ -50,6 +50,16 @@ void power_print(power_status_t status);
 void power_dump_charger(void);
 
 /**
+ * @brief 读取充电器连续寄存器（0x00～0x0B）
+ * @param start_reg: 起始寄存器地址
+ * @param length: 读取字节数（1..12）
+ * @param out: 输出缓冲
+ * @retval true 全部读取成功
+ * @retval false 参数越界或 I2C 失败
+ */
+bool power_read_charger_regs(uint8_t start_reg, uint8_t length, uint8_t *out);
+
+/**
  * @brief 拉高 KEY_EMU 至少 4 s，随后释放
  * @retval true KEY_EMU 已拉高并释放
  * @retval false GPIO 操作失败

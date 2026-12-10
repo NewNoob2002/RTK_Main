@@ -250,6 +250,20 @@ void power_dump_charger(void)
     }
 }
 
+bool power_read_charger_regs(uint8_t start_reg, uint8_t length, uint8_t *out)
+{
+    if (s_charger == NULL || out == NULL || length == 0U ||
+        (unsigned)start_reg + (unsigned)length > 0x0CU) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < length; ++i) {
+        if (!read_reg((uint8_t)(start_reg + i), &out[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool power_press_off(void)
 {
     if (!s_key_ready || !checked(gpio_set_level(PIN_KEY_EMU, 1), "KEY_EMU high")) {

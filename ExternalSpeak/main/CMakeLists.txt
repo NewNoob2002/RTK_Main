@@ -1,9 +1,9 @@
 idf_component_register(
-    SRCS "main.c" "AlarmLogic.c" "Audio.c" "Console.c" "Link.c" "Power.c" "Store.c"
+    SRCS "main.c" "AlarmLogic.c" "Audio.c" "Console.c" "Dbg1Proto.c" "Link.c" "Power.c" "Store.c"
          "ReconnectBridge.cpp"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES bt bt_reconnect device_proto esp_adc esp_driver_gpio esp_driver_i2c
-                  esp_driver_i2s esp_driver_uart esp_hw_support esp_timer nvs_flash)
+    PRIV_REQUIRES app_update bt bt_reconnect device_proto esp_adc esp_app_format esp_driver_gpio
+                  esp_driver_i2c esp_driver_i2s esp_driver_uart esp_hw_support esp_timer nvs_flash)
 
 set_target_properties(${COMPONENT_LIB} PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON

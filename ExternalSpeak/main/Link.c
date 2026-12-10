@@ -40,6 +40,8 @@ typedef enum {
     EVENT_CONGESTION,
     EVENT_PIN,
     EVENT_CONFIRM,
+    EVENT_GAP_DISC_RES,
+    EVENT_GAP_DISC_STATE,
 } event_type_t;
 
 typedef struct {
@@ -49,6 +51,7 @@ typedef struct {
     esp_spp_status_t status;
     uint8_t addr[PEER_RC_ADDR_LEN];
     uint8_t scn;
+    int8_t rssi;
     bool flag;
     size_t length;
     uint8_t data[DATA_CHUNK];
@@ -79,6 +82,12 @@ static bool s_congested;
 static transport_t s_transport;
 static alarm_logic_t s_logic;
 static dev_proto_parser_t s_parser;
+static bool s_has_local_mac;
+static uint8_t s_local_mac[PEER_RC_ADDR_LEN];
+static char s_local_name[DBG1_BT_NAME_MAX + 1U];
+static bool s_scanning;
+static uint8_t s_scan_count;
+static dbg1_scan_entry_t s_scan_entries[LINK_SCAN_MAX_DEVICES];
 
 /**
  * @brief 获取单调时钟低 32 位
@@ -188,8 +197,44 @@ static void spp_callback(esp_spp_cb_event_t type, esp_spp_cb_param_t *param)
     post_event(&event);
 }
 
+static void extract_gap_name(const esp_bt_gap_cb_param_t *param, uint8_t *out, size_t cap,
+                             size_t *out_len, int8_t *out_rssi)
+{
+    *out_len = 0U;
+    *out_rssi = -127;
+    for (int i = 0; i < param->disc_res.num_prop; ++i) {
+        const esp_bt_gap_dev_prop_t *prop = &param->disc_res.prop[i];
+        if (prop->type == ESP_BT_GAP_DEV_PROP_RSSI && prop->val != NULL) {
+            *out_rssi = *(const int8_t *)prop->val;
+        } else if (prop->type == ESP_BT_GAP_DEV_PROP_BDNAME && prop->val != NULL && prop->len > 0) {
+            size_t n = (size_t)prop->len;
+            if (n > cap) {
+                n = cap;
+            }
+            memcpy(out, prop->val, n);
+            *out_len = n;
+        } else if (prop->type == ESP_BT_GAP_DEV_PROP_EIR && prop->val != NULL && *out_len == 0U) {
+            uint8_t eir_len = 0U;
+            uint8_t *eir_name = esp_bt_gap_resolve_eir_data(
+                (uint8_t *)prop->val, ESP_BT_EIR_TYPE_CMPL_LOCAL_NAME, &eir_len);
+            if (eir_name == NULL) {
+                eir_name = esp_bt_gap_resolve_eir_data(
+                    (uint8_t *)prop->val, ESP_BT_EIR_TYPE_SHORT_LOCAL_NAME, &eir_len);
+            }
+            if (eir_name != NULL && eir_len > 0U) {
+                size_t n = (size_t)eir_len;
+                if (n > cap) {
+                    n = cap;
+                }
+                memcpy(out, eir_name, n);
+                *out_len = n;
+            }
+        }
+    }
+}
+
 /**
- * @brief 将底层配对请求转交控制任务决定
+ * @brief 将底层配对与扫描事件转交控制任务处理
  * @param type: SDK 事件类型
  * @param param: 仅在回调内有效的事件数据
  */
@@ -205,6 +250,15 @@ static void gap_callback(esp_bt_gap_cb_event_t type, esp_bt_gap_cb_param_t *para
     case ESP_BT_GAP_CFM_REQ_EVT:
         event.type = EVENT_CONFIRM;
         memcpy(event.addr, param->cfm_req.bda, sizeof(event.addr));
+        break;
+    case ESP_BT_GAP_DISC_RES_EVT:
+        event.type = EVENT_GAP_DISC_RES;
+        memcpy(event.addr, param->disc_res.bda, sizeof(event.addr));
+        extract_gap_name(param, event.data, DBG1_SCAN_NAME_MAX, &event.length, &event.rssi);
+        break;
+    case ESP_BT_GAP_DISC_STATE_CHANGED_EVT:
+        event.type = EVENT_GAP_DISC_STATE;
+        event.flag = param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STARTED;
         break;
     default:
         return;
@@ -444,6 +498,35 @@ static void process_event(link_event_t *event, uint32_t now)
         checked(esp_bt_gap_ssp_confirm_reply(event->addr, matches_target(event->addr)),
                 "SSP confirm");
         break;
+    case EVENT_GAP_DISC_STATE:
+        s_scanning = event->flag;
+        break;
+    case EVENT_GAP_DISC_RES: {
+        size_t idx = s_scan_count;
+        for (size_t i = 0U; i < s_scan_count; ++i) {
+            if (memcmp(s_scan_entries[i].mac, event->addr, PEER_RC_ADDR_LEN) == 0) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx == s_scan_count && s_scan_count < LINK_SCAN_MAX_DEVICES) {
+            memset(&s_scan_entries[idx], 0, sizeof(s_scan_entries[idx]));
+            memcpy(s_scan_entries[idx].mac, event->addr, PEER_RC_ADDR_LEN);
+            ++s_scan_count;
+        }
+        if (idx < s_scan_count) {
+            s_scan_entries[idx].rssi = event->rssi;
+            if (event->length > 0U) {
+                size_t n = event->length;
+                if (n > DBG1_SCAN_NAME_MAX) {
+                    n = DBG1_SCAN_NAME_MAX;
+                }
+                memcpy(s_scan_entries[idx].name, event->data, n);
+                s_scan_entries[idx].name[n] = '\0';
+            }
+        }
+        break;
+    }
     default:
         break;
     }
@@ -499,9 +582,9 @@ static void send_heartbeat(uint32_t now, power_status_t power, bool sounding)
  */
 static void poll_reconnect(uint32_t now)
 {
-    if (!s_ready || s_boot_wait) {
-        // RTK 的旧 ACL 最长约 5 s 才释放，复位后的首连留出余量。
-        if (!s_ready || now < BOOT_HOLDOFF_MS) {
+    if (!s_ready || s_scanning || s_boot_wait) {
+        // RTK 的旧 ACL 最长约 5 s 才释放，复位后的首连留出余量；扫描期间暂停重连。
+        if (!s_ready || s_scanning || now < BOOT_HOLDOFF_MS) {
             return;
         }
         s_boot_wait = false;
@@ -570,6 +653,9 @@ void link_init(const uint8_t target[PEER_RC_ADDR_LEN])
     char name[sizeof("P2SPK-XXXXXX")];
     snprintf(name, sizeof(name), "P2SPK-%02X%02X%02X", (unsigned)addr[3], (unsigned)addr[4],
              (unsigned)addr[5]);
+    memcpy(s_local_mac, addr, sizeof(s_local_mac));
+    s_has_local_mac = true;
+    snprintf(s_local_name, sizeof(s_local_name), "%s", name);
     esp_bt_io_cap_t capability = ESP_BT_IO_CAP_NONE;
     if (!checked(
             esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &capability, sizeof(capability)),
@@ -585,6 +671,9 @@ void link_init(const uint8_t target[PEER_RC_ADDR_LEN])
 
 void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
 {
+    if (s_scanning) {
+        link_scan_stop();
+    }
     if ((target == NULL && !peer_rc_has_target()) || (target != NULL && matches_target(target))) {
         return;
     }
@@ -637,6 +726,9 @@ alarm_tone_t link_poll(power_status_t power, alarm_tone_t test_tone, bool audio_
 
 void link_stop(void)
 {
+    if (s_scanning) {
+        link_scan_stop();
+    }
     const uint32_t now = now_ms();
     s_stopped = true;
     s_attempt_current = false;
@@ -673,4 +765,93 @@ void link_print_status(void)
     } else {
         printf("0x40 none\n");
     }
+}
+
+void link_get_status(link_status_snapshot_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->has_local_mac = s_has_local_mac;
+    if (s_has_local_mac) {
+        memcpy(out->local_mac, s_local_mac, sizeof(out->local_mac));
+        snprintf(out->local_name, sizeof(out->local_name), "%s", s_local_name);
+    }
+    out->spp_connected = s_handle != 0U;
+    out->scanning = s_scanning;
+    out->scan_count = s_scan_count;
+    if (s_queue != NULL) {
+        const uint32_t now = now_ms();
+        peer_rc_status_t status = {0};
+        peer_rc_get_status(now, &status);
+        out->rc_state = (uint8_t)status.state;
+        out->has_target = status.has_target;
+        if (status.has_target) {
+            memcpy(out->target_mac, status.target, sizeof(out->target_mac));
+        }
+        out->attempts = status.attempts;
+        out->sdp_queries = status.sdp_queries;
+        out->failures = status.failures;
+        out->connects = status.connects;
+        out->disconnects = status.disconnects;
+        out->next_attempt_ms = status.next_attempt_in_ms;
+        out->seen_status = s_logic.seen_status;
+        if (s_logic.seen_status) {
+            out->last_status_age_ms = now - s_logic.last_status_ms;
+        }
+    }
+    portENTER_CRITICAL(&s_overflow_lock);
+    out->control_drops = s_control_drops;
+    portEXIT_CRITICAL(&s_overflow_lock);
+}
+
+bool link_scan_start(uint8_t duration_s)
+{
+    if (!s_ready || s_stopped) {
+        return false;
+    }
+    if (s_scanning) {
+        (void)esp_bt_gap_cancel_discovery();
+        s_scanning = false;
+    }
+    if (duration_s < 2U) {
+        duration_s = 2U;
+    } else if (duration_s > 15U) {
+        duration_s = 15U;
+    }
+    // GAP 扫描时长单位为 1.28 s，有效范围 1..48（这里限制在 2..12）。
+    uint8_t inq_len = (uint8_t)(((unsigned)duration_s * 100U + 127U) / 128U);
+    if (inq_len < 1U) {
+        inq_len = 1U;
+    } else if (inq_len > 12U) {
+        inq_len = 12U;
+    }
+    s_scan_count = 0U;
+    if (!checked(esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, inq_len, 0),
+                 "GAP discovery start")) {
+        return false;
+    }
+    s_scanning = true;
+    return true;
+}
+
+void link_scan_stop(void)
+{
+    if (s_ready && s_scanning) {
+        (void)checked(esp_bt_gap_cancel_discovery(), "GAP discovery cancel");
+    }
+    s_scanning = false;
+}
+
+uint8_t link_scan_results(bool *scanning, dbg1_scan_entry_t *out, uint8_t max_count)
+{
+    if (scanning != NULL) {
+        *scanning = s_scanning;
+    }
+    if (out != NULL && max_count > 0U && s_scan_count > 0U) {
+        const uint8_t copy_n = s_scan_count < max_count ? s_scan_count : max_count;
+        memcpy(out, s_scan_entries, (size_t)copy_n * sizeof(dbg1_scan_entry_t));
+    }
+    return s_scan_count;
 }

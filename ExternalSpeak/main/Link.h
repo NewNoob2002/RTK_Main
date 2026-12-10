@@ -3,8 +3,32 @@
 #pragma once
 
 #include "AlarmLogic.h"
+#include "Dbg1Proto.h"
 #include "Power.h"
 #include "ReconnectBridge.h"
+
+#define LINK_SCAN_MAX_DEVICES 16U
+
+typedef struct {
+    bool has_local_mac;
+    uint8_t local_mac[PEER_RC_ADDR_LEN];
+    char local_name[DBG1_BT_NAME_MAX + 1U];
+    bool spp_connected;
+    uint8_t rc_state;
+    bool has_target;
+    uint8_t target_mac[PEER_RC_ADDR_LEN];
+    bool seen_status;
+    uint32_t last_status_age_ms;
+    uint32_t attempts;
+    uint32_t sdp_queries;
+    uint32_t failures;
+    uint32_t connects;
+    uint32_t disconnects;
+    uint32_t next_attempt_ms;
+    uint32_t control_drops;
+    bool scanning;
+    uint8_t scan_count;
+} link_status_snapshot_t;
 
 /**
  * @brief 初始化经典蓝牙与重连策略
@@ -35,3 +59,15 @@ void link_stop(void);
 
 /** @brief 打印链路、目标、统计与最近 0x40 @note 仅控制任务 */
 void link_print_status(void);
+
+/** @brief 读取结构化蓝牙身份、SPP 链路与扫描状态快照 @note 仅控制任务 */
+void link_get_status(link_status_snapshot_t *out);
+
+/** @brief 启动经典蓝牙 GAP 扫描（2..15 秒） @retval true 已提交启动 @note 仅控制任务 */
+bool link_scan_start(uint8_t duration_s);
+
+/** @brief 停止经典蓝牙 GAP 扫描 @note 仅控制任务 */
+void link_scan_stop(void);
+
+/** @brief 复制当前蓝牙扫描结果，返回总条数 @note 仅控制任务 */
+uint8_t link_scan_results(bool *scanning, dbg1_scan_entry_t *out, uint8_t max_count);

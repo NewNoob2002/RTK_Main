@@ -7,11 +7,14 @@
 
 #include "Audio.h"
 #include "Console.h"
+#include "Dbg1Proto.h"
 #include "Link.h"
 #include "Power.h"
 #include "Store.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -32,6 +35,10 @@ static alarm_tone_t s_test_tone;
 static alarm_tone_t s_tone;
 static bool s_audio_ready;
 static uint8_t s_volume = STORE_DEFAULT_VOLUME;
+static bool s_stream_telemetry;
+static uint16_t s_stream_period_ms;
+static TickType_t s_stream_last_tick;
+static uint32_t s_evt_sequence;
 
 /**
  * @brief 检查固定形式的 MAC 字符串并转换成蓝牙地址
@@ -168,6 +175,366 @@ static void handle_command(const char *line)
     }
 }
 
+static void fill_telemetry_snapshot(dbg1_telemetry_snapshot_t *snap)
+{
+    memset(snap, 0, sizeof(*snap));
+    snap->uptime_ms = (uint32_t)((uint64_t)esp_timer_get_time() / 1000ULL);
+    snap->reset_cause = (uint32_t)esp_reset_reason();
+    snap->mode = (uint8_t)s_mode;
+    snap->tone = (uint8_t)s_tone;
+    snap->test_tone = (uint8_t)s_test_tone;
+    snap->volume = s_volume;
+    snap->audio_ready = s_audio_ready;
+    snap->on_mv = s_power.on_mv;
+    snap->battery_mv = s_power.battery_mv;
+    snap->battery_pct = s_power.battery_pct;
+    snap->usb_present = s_power.usb_present;
+    snap->charging = s_power.charging;
+
+    link_status_snapshot_t link = {0};
+    link_get_status(&link);
+    snap->has_bt_identity = link.has_local_mac;
+    if (link.has_local_mac) {
+        memcpy(snap->local_mac, link.local_mac, sizeof(snap->local_mac));
+        snprintf(snap->local_name, sizeof(snap->local_name), "%s", link.local_name);
+    }
+    snap->spp_connected = link.spp_connected;
+    snap->rc_state = link.rc_state;
+    snap->has_target = link.has_target;
+    snap->seen_status = link.seen_status;
+    memcpy(snap->target_mac, link.target_mac, sizeof(snap->target_mac));
+    snap->attempts = link.attempts;
+    snap->sdp_queries = link.sdp_queries;
+    snap->failures = link.failures;
+    snap->connects = link.connects;
+    snap->disconnects = link.disconnects;
+    snap->next_attempt_ms = link.next_attempt_ms;
+    snap->last_status_age_ms = link.last_status_age_ms;
+    snap->control_drops = link.control_drops;
+    snap->scanning = link.scanning;
+    snap->scan_count = link.scan_count;
+    const esp_app_desc_t *desc = esp_app_get_description();
+    snap->firmware_version = (desc != NULL) ? desc->version : "";
+}
+
+static void send_dbg1_reply(uint8_t cmd, uint32_t seq, uint16_t status, const uint8_t *body,
+                            size_t body_len)
+{
+    uint8_t frame[DBG1_MAX_FRAME];
+    const size_t n = dbg1_encode_response(frame, sizeof(frame), cmd, seq, status, body, body_len);
+    if (n > 0U) {
+        console_write_raw(frame, n);
+    }
+}
+
+static uint16_t read_u16_le(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t read_u32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void write_u16_le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+}
+
+static void write_u32_le(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+    p[2] = (uint8_t)((v >> 16) & 0xFFU);
+    p[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void handle_dbg1(const dbg1_frame_t *frame)
+{
+    if (frame == NULL || frame->flags != DBG1_FLAG_REQUEST) {
+        return;
+    }
+    uint8_t body[DBG1_MAX_PAYLOAD - 2U];
+    switch (frame->command) {
+    case DBG1_CMD_HELLO: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        const uint32_t caps =
+            DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ | DBG1_CAP_REBOOT;
+        const size_t n = dbg1_encode_hello(body, sizeof(body), caps, "extspeaker");
+        send_dbg1_reply(frame->command, frame->sequence,
+                        n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+        return;
+    }
+    case DBG1_CMD_TELEMETRY_GET: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        s_power = power_read();
+        dbg1_telemetry_snapshot_t snap;
+        fill_telemetry_snapshot(&snap);
+        const size_t n = dbg1_encode_telemetry(body, sizeof(body), &snap);
+        send_dbg1_reply(frame->command, frame->sequence,
+                        n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+        return;
+    }
+    case DBG1_CMD_STREAM_SET: {
+        if (frame->length != 6U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        const uint16_t period = read_u16_le(frame->payload);
+        const uint32_t mask = read_u32_le(frame->payload + 2);
+        if ((period != 0U && (period < 100U || period > 5000U)) || (mask & ~3UL) != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OUT_OF_RANGE, NULL, 0U);
+            return;
+        }
+        s_stream_telemetry = (mask & DBG1_CAP_TELEMETRY) != 0U && period != 0U;
+        s_stream_period_ms = period;
+        s_stream_last_tick = xTaskGetTickCount();
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_CONFIG_LIST: {
+        if (frame->length != 1U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        const size_t n = dbg1_encode_config_list(body, sizeof(body), frame->payload[0], s_volume,
+                                                 STORE_DEFAULT_VOLUME);
+        send_dbg1_reply(frame->command, frame->sequence,
+                        n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+        return;
+    }
+    case DBG1_CMD_CONFIG_GET: {
+        if (frame->length != 2U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (read_u16_le(frame->payload) != DBG1_CONFIG_KEY_VOLUME) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_UNKNOWN_KEY, NULL, 0U);
+            return;
+        }
+        write_u32_le(body, (uint32_t)s_volume);
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, body, 4U);
+        return;
+    }
+    case DBG1_CMD_CONFIG_SET: {
+        if (frame->length != 6U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        if (read_u16_le(frame->payload) != DBG1_CONFIG_KEY_VOLUME) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_UNKNOWN_KEY, NULL, 0U);
+            return;
+        }
+        const int32_t val = (int32_t)read_u32_le(frame->payload + 2);
+        if (val < 0 || val > 100) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OUT_OF_RANGE, NULL, 0U);
+            return;
+        }
+        if (!store_save_volume((uint8_t)val)) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
+            return;
+        }
+        s_volume = (uint8_t)val;
+        write_u32_le(body, (uint32_t)s_volume);
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, body, 4U);
+        return;
+    }
+    case DBG1_CMD_CONFIG_RESET: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        if (!store_save_volume(STORE_DEFAULT_VOLUME)) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
+            return;
+        }
+        s_volume = STORE_DEFAULT_VOLUME;
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_UNLOCK: {
+        if (frame->length == 0U || frame->payload[0] == 0U ||
+            frame->length != (uint16_t)(1U + frame->payload[0])) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        write_u16_le(body, 60U);
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, body, 2U);
+        return;
+    }
+    case DBG1_CMD_REG_READ: {
+        if (frame->length != 3U || frame->payload[0] != 0U || frame->payload[2] < 1U ||
+            frame->payload[2] > 12U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OUT_OF_RANGE, NULL, 0U);
+            return;
+        }
+        if (!power_read_charger_regs(frame->payload[1], frame->payload[2], body)) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, body, frame->payload[2]);
+        return;
+    }
+    case DBG1_CMD_REBOOT: {
+        if (frame->length != 1U || frame->payload[0] != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        console_flush_tx(100U);
+        vTaskDelay(pdMS_TO_TICKS(30U));
+        esp_restart();
+        return;
+    }
+    case DBG1_CMD_BT_SCAN_START: {
+        if (frame->length > 1U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        const uint8_t dur = (frame->length == 1U) ? frame->payload[0] : 8U;
+        const uint16_t st = link_scan_start(dur) ? DBG1_STATUS_OK : DBG1_STATUS_DEVICE_ERROR;
+        send_dbg1_reply(frame->command, frame->sequence, st, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_BT_SCAN_STOP: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        link_scan_stop();
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_BT_SCAN_LIST: {
+        if (frame->length > 1U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        const uint8_t start = (frame->length == 1U) ? frame->payload[0] : 0U;
+        bool scanning = false;
+        dbg1_scan_entry_t entries[LINK_SCAN_MAX_DEVICES];
+        const uint8_t total = link_scan_results(&scanning, entries, LINK_SCAN_MAX_DEVICES);
+        const size_t n =
+            dbg1_encode_scan_results(body, sizeof(body), scanning, entries, total, start);
+        send_dbg1_reply(frame->command, frame->sequence,
+                        n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+        return;
+    }
+    case DBG1_CMD_BT_PAIR: {
+        if (frame->length != PEER_RC_ADDR_LEN || !dbg1_valid_mac(frame->payload)) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OUT_OF_RANGE, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        if (!store_save_target(frame->payload)) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
+            return;
+        }
+        link_set_target(frame->payload);
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_BT_UNPAIR: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        if (!store_save_target(NULL)) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
+            return;
+        }
+        link_set_target(NULL);
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_TEST_TONE: {
+        if (frame->length != 1U || frame->payload[0] > (uint8_t)ALARM_TONE_LOST) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OUT_OF_RANGE, NULL, 0U);
+            return;
+        }
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        s_test_tone = (alarm_tone_t)frame->payload[0];
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        return;
+    }
+    case DBG1_CMD_POWER_OFF: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        if (s_mode == MODE_CHARGE) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
+        console_flush_tx(100U);
+        switch_off();
+        return;
+    }
+    default:
+        send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_UNKNOWN_COMMAND, NULL, 0U);
+        return;
+    }
+}
+
+static void poll_dbg1_stream(TickType_t now)
+{
+    if (!s_stream_telemetry || s_stream_period_ms < 100U) {
+        return;
+    }
+    if (now - s_stream_last_tick < pdMS_TO_TICKS(s_stream_period_ms)) {
+        return;
+    }
+    s_stream_last_tick = now;
+    uint8_t body[DBG1_MAX_PAYLOAD];
+    uint8_t frame[DBG1_MAX_FRAME];
+    dbg1_telemetry_snapshot_t snap;
+    fill_telemetry_snapshot(&snap);
+    const size_t body_len = dbg1_encode_telemetry(body, sizeof(body), &snap);
+    if (body_len == 0U) {
+        return;
+    }
+    const size_t frame_len = dbg1_encode_event(frame, sizeof(frame), DBG1_CMD_EVT_TELEMETRY,
+                                               ++s_evt_sequence, body, body_len);
+    if (frame_len > 0U) {
+        console_write_raw(frame, frame_len);
+    }
+}
+
 /**
  * @brief 启动模式对应的外设并周期处理链路和电源事件
  * @param unused: 未使用
@@ -221,7 +588,8 @@ static void control_task(void *unused)
                 low_count = 0;
             }
         }
-        console_poll(handle_command);
+        console_poll(handle_command, handle_dbg1);
+        poll_dbg1_stream(now);
         if (s_mode == MODE_NORMAL) {
             const alarm_tone_t tone =
                 link_poll(s_power, s_test_tone, s_audio_ready && s_volume > 0);
