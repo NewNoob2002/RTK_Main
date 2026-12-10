@@ -739,6 +739,112 @@ void testNames()
     TEST_ASSERT_EQUAL_STRING("unknown", Probe::errorName(-999));
 }
 
+void testPlainHttpMode()
+{
+    Modem m;
+    auto src = makeSource();
+    src.state = app::ca::State::kNone;
+    src.size = 0U;
+    TEST_ASSERT_TRUE(m.probe.bindCa(src));
+    constexpr std::string_view kPlainUrl = "http://example.com:8080/";
+    TEST_ASSERT_EQUAL_INT(app::http::kBadUrl,
+                          m.probe.start(kUrl, m.now, true, false, false, false));
+    TEST_ASSERT_EQUAL_INT(0, m.probe.start(kPlainUrl, m.now, true, false, false, false));
+    m.exchange("AT+QHTTPCFG=\"contextid\",1");
+    m.exchange("AT+QHTTPCFG=\"responseheader\",0");
+    m.expect("AT+QHTTPURL=" + std::to_string(kPlainUrl.size()) + ",10");
+    m.feed("\r\nCONNECT\r\n");
+    m.feed("\r\nOK\r\n");
+    m.exchange("AT+QHTTPGET=30");
+    m.feed("\r\n+QHTTPGET: 0,200,12\r\n");
+    m.tick();
+    const auto st = m.probe.status(m.now);
+    TEST_ASSERT_EQUAL(State::kOk, st.state);
+    TEST_ASSERT_FALSE(st.tls);
+    TEST_ASSERT_FALSE(st.useCa);
+    TEST_ASSERT_EQUAL_UINT32(200U, st.httpCode);
+    TEST_ASSERT_EQUAL_INT(0, g_ca.acquires);
+}
+
+void testTlsWithoutCaMode()
+{
+    Modem m;
+    auto src = makeSource();
+    src.state = app::ca::State::kNone;
+    src.size = 0U;
+    TEST_ASSERT_TRUE(m.probe.bindCa(src));
+    TEST_ASSERT_EQUAL_INT(0, m.probe.start(kUrl, m.now, true, false, true, false));
+    m.exchange("AT+QSSLCFG=\"sslversion\",3,3");
+    m.exchange("AT+QSSLCFG=\"seclevel\",3,0");
+    m.exchange("AT+QSSLCFG=\"sni\",3,1");
+    m.exchange("AT+QSSLCFG=\"session_cache\",3,0");
+    m.exchange("AT+QHTTPCFG=\"contextid\",1");
+    m.exchange("AT+QHTTPCFG=\"sslctxid\",3");
+    m.exchange("AT+QHTTPCFG=\"responseheader\",0");
+    m.expect("AT+QHTTPURL=" + std::to_string(kUrlLen) + ",10");
+    m.feed("\r\nCONNECT\r\n");
+    m.feed("\r\nOK\r\n");
+    m.exchange("AT+QHTTPGET=30");
+    m.feed("\r\n+QHTTPGET: 0,200,5\r\n");
+    m.tick();
+    const auto st = m.probe.status(m.now);
+    TEST_ASSERT_EQUAL(State::kOk, st.state);
+    TEST_ASSERT_TRUE(st.tls);
+    TEST_ASSERT_FALSE(st.useCa);
+    TEST_ASSERT_EQUAL_UINT32(200U, st.httpCode);
+    TEST_ASSERT_EQUAL_INT(0, g_ca.acquires);
+}
+
+void testPhoneStatusMapping()
+{
+    using namespace app::http;
+    const auto check = [](const Status &st, bool netEnabled, bool netReady, uint8_t tlsState,
+                          uint8_t connState, uint8_t connError, uint16_t httpCode) {
+        const auto out = phoneStatus(st, netEnabled, netReady);
+        TEST_ASSERT_EQUAL_UINT8(tlsState, out.tlsState);
+        TEST_ASSERT_EQUAL_UINT8(connState, out.connState);
+        TEST_ASSERT_EQUAL_UINT8(connError, out.connError);
+        TEST_ASSERT_EQUAL_UINT16(httpCode, out.httpCode);
+    };
+    check(Status{}, false, false, kPhoneTlsIdle, kPhoneConnIdle, kPhoneErrNone, 0U);
+    check(Status{}, true, false, kPhoneTlsIdle, kPhoneConnWaitNet, kPhoneErrNone, 0U);
+    check(Status{}, true, true, kPhoneTlsIdle, kPhoneConnIdle, kPhoneErrNone, 0U);
+    check(Status{.state = State::kRunning, .step = Step::kGet, .tls = true}, true, true,
+          kPhoneTlsHandshaking, kPhoneConnRunning, kPhoneErrNone, 0U);
+    check(Status{.state = State::kRunning, .step = Step::kRead, .httpCode = 200U, .tls = true},
+          true, true, kPhoneTlsConnected, kPhoneConnRunning, kPhoneErrNone, 200U);
+    check(Status{.state = State::kRunning, .step = Step::kStop, .tls = true}, true, true,
+          kPhoneTlsIdle, kPhoneConnClosing, kPhoneErrNone, 0U);
+    check(Status{.state = State::kOk, .httpCode = 200U, .tls = true}, true, true,
+          kPhoneTlsConnected, kPhoneConnOk, kPhoneErrNone, 200U);
+    check(Status{.state = State::kOk, .httpCode = 200U, .tls = false}, true, true, kPhoneTlsIdle,
+          kPhoneConnOk, kPhoneErrNone, 200U);
+    check(Status{.state = State::kOk, .httpCode = 401U, .tls = true}, true, true,
+          kPhoneTlsConnected, kPhoneConnFailed, kPhoneErrAuth, 401U);
+    check(Status{.state = State::kOk, .httpCode = 404U, .tls = true}, true, true,
+          kPhoneTlsConnected, kPhoneConnFailed, kPhoneErrRejected, 404U);
+    check(Status{.state = State::kOk, .httpCode = 502U, .tls = true}, true, true,
+          kPhoneTlsConnected, kPhoneConnFailed, kPhoneErrServer, 502U);
+    check(Status{.state = State::kFailed, .step = Step::kIdle, .error = kNotReady, .tls = true},
+          true, false, kPhoneTlsIdle, kPhoneConnWaitNet, kPhoneErrNet, 0U);
+    check(Status{.state = State::kFailed, .step = Step::kIdle, .error = kNoCa, .tls = true}, true,
+          true, kPhoneTlsFailed, kPhoneConnFailed, kPhoneErrNoCa, 0U);
+    check(Status{.state = State::kFailed, .step = Step::kIdle, .error = kBadUrl, .tls = true}, true,
+          true, kPhoneTlsIdle, kPhoneConnFailed, kPhoneErrBadConfig, 0U);
+    check(Status{.state = State::kFailed, .step = Step::kGet, .error = 732, .tls = true}, true,
+          true, kPhoneTlsFailed, kPhoneConnFailed, kPhoneErrLinkOrTls, 0U);
+    check(Status{.state = State::kFailed, .step = Step::kGet, .error = kResultTimeout, .tls = true},
+          true, true, kPhoneTlsIdle, kPhoneConnFailed, kPhoneErrTimeout, 0U);
+    check(Status{.state = State::kFailed, .step = Step::kGet, .error = kAborted, .tls = true}, true,
+          true, kPhoneTlsIdle, kPhoneConnFailed, kPhoneErrBusyOrAborted, 0U);
+    check(Status{.state = State::kFailed,
+                 .step = Step::kRead,
+                 .error = 703,
+                 .httpCode = 200U,
+                 .tls = true},
+          true, true, kPhoneTlsConnected, kPhoneConnFailed, kPhoneErrBusyOrAborted, 200U);
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
@@ -774,5 +880,8 @@ int main()
     RUN_TEST(testUrlStepErrorStopsHttp);
     RUN_TEST(testBindCaWhileActiveIsRejected);
     RUN_TEST(testNames);
+    RUN_TEST(testPlainHttpMode);
+    RUN_TEST(testTlsWithoutCaMode);
+    RUN_TEST(testPhoneStatusMapping);
     return UNITY_END();
 }

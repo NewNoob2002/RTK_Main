@@ -1499,7 +1499,8 @@ void NetModule::startHttpProbe(uint32_t nowMs, uint32_t token, fw::CommandResult
     // 重置“已发布状态”，使本次立即失败（bad_url/no_ca 等）也会触发终态日志与发布。
     rt.httpState = http::State::kIdle;
     const std::string_view url{req.url.data(), ::strnlen(req.url.data(), req.url.size())};
-    const int32_t rc = rt.httpProbe.start(url, nowMs, httpReady(), req.readBody);
+    const int32_t rc =
+        rt.httpProbe.start(url, nowMs, httpReady(), req.readBody, req.tls, req.useCa);
     publishHttp(nowMs, true);
     res.detail = rc;
     if (rc == http::kOk) {

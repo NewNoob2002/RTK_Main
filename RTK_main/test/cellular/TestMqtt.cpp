@@ -628,8 +628,16 @@ void testPhoneStatus()
     check(status, true, 4U, 2U);
     status.lastStep = Action::kCaUpload;
     status.lastErrorSource = ErrorSource::kLocal;
-    status.lastError = -104;
-    check(status, true, 4U, 2U);
+    status.lastError = app::mqtt::kCaMismatch;
+    check(status, true, 4U, app::mqtt::kPhoneErrLinkOrTls);
+    status.lastError = app::mqtt::kNoCa;
+    check(status, true, 4U, app::mqtt::kPhoneErrNoCa);
+    status.lastError = app::mqtt::kBadConfig;
+    check(status, true, 4U, app::mqtt::kPhoneErrBadConfig);
+    status.lastStep = Action::kOpen;
+    status.lastErrorSource = ErrorSource::kResult;
+    status.lastError = 1; // QMTOPEN invalid parameter
+    check(status, true, 4U, app::mqtt::kPhoneErrBadConfig);
     status.lastStep = Action::kConnect;
     status.lastErrorSource = ErrorSource::kConnAck;
     status.lastError = 4;

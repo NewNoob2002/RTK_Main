@@ -223,7 +223,18 @@ private:
     /** @brief 手机 0x32 Nav 保存 JSON 服务器配置。 @param ctx: BtLinkModule 指针。 @param cfg: 42 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 */
     [[nodiscard]] static bool onSetJsonServer(void *ctx, const core::PhoneJsonServerConfig &cfg,
                                               uint32_t nowMs) noexcept;
-    /** @brief 编码 0x33 Nav 查询应答。 @param ctx: 蓝牙模块。 @retval 含 CA 扩展的 89 B 负载。 @note 仅 kLink。 */
+    /** @brief 手机 0x32 v1 读取配置与 HTTP(S)/TLS/CA 状态。 @param ctx: BtLinkModule 指针。 @retval 52 B 应答负载。 @note 仅 kLink。 */
+    [[nodiscard]] static core::PhoneJsonServerReply onReadJsonServerV1(const void *ctx) noexcept;
+    /** @brief 手机 0x32 v0/v1 保存配置并按需触发 HTTP(S) 连接测试或中止。 @param ctx: BtLinkModule 指针。 @param raw: 校验后负载。 @param nowMs: 去抖起点。 @param[out] deferred: true 表示需等待 kNet 异步结果。 @retval true 已受理。 @note 仅 kLink。 */
+    [[nodiscard]] static bool onSetJsonServerV1(void *ctx, std::span<const uint8_t> raw,
+                                                uint32_t nowMs, bool &deferred) noexcept;
+    /** @brief 查询 0x32 v1 异步动作结果。 @param ctx: BtLinkModule 指针。 @retval 完成时返回成败。 @note 仅 kLink。 */
+    [[nodiscard]] static std::optional<bool> onJsonServerResult(const void *ctx) noexcept;
+    /** @brief 撤销 0x32 v1 异步等待。 @param ctx: BtLinkModule 指针。 @note 仅 kLink。 */
+    static void onCancelJsonServer(void *ctx) noexcept;
+    /** @brief 记录 0x32 帧级拒绝错误码。 @param ctx: BtLinkModule 指针。 @param code: 0x32 conn_error 码。 @note 仅 kLink。 */
+    static void onRecordJsonServerError(void *ctx, uint8_t code) noexcept;
+    /** @brief 编码 0x33 Nav 查询应答。 @param ctx: 蓝牙模块。 @retval 含 CA/状态/TLS 扩展的 94 B 负载。 @note 仅 kLink。 */
     [[nodiscard]] static core::PhoneThingsboardReply onReadThingsboard(const void *ctx) noexcept;
     /** @brief 投递 0x33 Nav 组写。 @param ctx: 蓝牙模块。 @param raw: 已校验长度和版本的设置负载。 @retval true 已排队。 @note 仅 kLink。 */
     [[nodiscard]] static bool onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noexcept;
@@ -231,6 +242,8 @@ private:
     [[nodiscard]] static std::optional<bool> onThingsboardResult(const void *ctx) noexcept;
     /** @brief 撤销 0x33 Nav 组写等待。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
     static void onCancelThingsboard(void *ctx) noexcept;
+    /** @brief 记录 0x33 帧级拒绝错误码。 @param ctx: 蓝牙模块。 @param code: 0x33 mqtt_error 码。 @note 仅 kLink。 */
+    static void onRecordThingsboardError(void *ctx, uint8_t code) noexcept;
     /** @brief 手机 0x1E 登记延迟恢复出厂或重启。 @param ctx: BtLinkModule 指针。 @param factoryReset: 是否擦除用户 NVS。 @param reboot: 是否重启。 @param nowMs: 当前时钟。 @retval true 已受理。 */
     [[nodiscard]] static bool onScheduleReset(void *ctx, bool factoryReset, bool reboot,
                                               uint32_t nowMs) noexcept;
@@ -620,11 +633,26 @@ private:
     size_t pull_size_ = 0U;
 #endif
     core::services::PhoneCompatService phone_compat_{};
+    struct ThingsboardSetErr {
+        uint8_t code = 0U;
+        uint8_t step = 0U;
+        bool wasOnline = false;
+        uint32_t errorAt = 0U;
+        uint32_t connects = 0U;
+        int32_t error = 0;
+    };
+    struct JsonServerSetErr {
+        uint8_t code = 0U;
+        uint32_t httpVersion = 0U;
+    };
     // PhoneCompatOps 异步设置凭据，仅 kLink 读写；poll 回调仅读 const void*，此处按逻辑状态管理。
     // seq == 0 即无效凭据，显式全零初值避免拖累 AppContext 落入 .data。
     mutable settings::Ticket height_ticket_{.seq = 0U, .slot = 0U};
     mutable settings::Ticket ntrip_ticket_{.seq = 0U, .slot = 0U};
     mutable settings::Ticket thingsboard_ticket_{.seq = 0U, .slot = 0U};
+    mutable rtos::Ticket json_http_ticket_{.seq = 0U, .slot = 0U};
+    mutable ThingsboardSetErr thingsboard_set_err_{};
+    mutable JsonServerSetErr json_set_err_{};
     mutable settings::Ticket gsm_ticket_{.seq = 0U, .slot = 0U};
     uint32_t table_ticket_ = 0U;
     uint8_t table_waiters_ = 0U;

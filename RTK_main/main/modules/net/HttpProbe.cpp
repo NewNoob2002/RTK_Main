@@ -28,6 +28,7 @@ constexpr uint32_t kGetResultMs = 35000U;
 constexpr uint32_t kReadResultMs = 12000U;
 constexpr uint32_t kCaBusyBudgetMs = 3000U;
 constexpr uint32_t kCaBusyRetryMs = 200U;
+constexpr std::string_view kHttpPrefix = "http://";
 constexpr std::string_view kHttpsPrefix = "https://";
 constexpr std::string_view kGetPrefix = "+QHTTPGET:";
 constexpr std::string_view kReadPrefix = "+QHTTPREAD:";
@@ -147,11 +148,11 @@ uint16_t fileChecksum(std::span<const uint8_t> data) noexcept
     return static_cast<uint16_t>(sum);
 }
 
-/** @brief 校验 URL 是否可安全放入 AT 数据阶段。 @param url: 候选 URL。 @retval 合法。 @note 纯函数。 */
-bool validUrl(std::string_view url) noexcept
+/** @brief 校验 URL 是否可安全放入 AT 数据阶段。 @param url: 候选 URL。 @param tls: true 要求 https://，false 要求 http://。 @retval 合法。 @note 纯函数。 */
+bool validUrl(std::string_view url, bool tls) noexcept
 {
-    if (!url.starts_with(kHttpsPrefix) || url.size() <= kHttpsPrefix.size() ||
-        url.size() > kMaxUrlBytes) {
+    const std::string_view prefix = tls ? kHttpsPrefix : kHttpPrefix;
+    if (!url.starts_with(prefix) || url.size() <= prefix.size() || url.size() > kMaxUrlBytes) {
         return false;
     }
     return std::ranges::all_of(
@@ -189,14 +190,14 @@ bool Probe::bindScratch(std::span<uint8_t> mem) noexcept
     }
     // Work 可平凡析构，原位构造后由 held_ 约束其生命周期。
     work_ = ::new (static_cast<void *>(mem.data())) Work{};
-    held_ = false;
+    flags_ &= static_cast<uint8_t>(~kFlagHeld);
     return true;
 }
 
 void Probe::releaseScratch() noexcept
 {
     if (!active()) {
-        held_ = false;
+        flags_ &= static_cast<uint8_t>(~kFlagHeld);
     }
 }
 
@@ -214,18 +215,20 @@ bool Probe::bindCa(const CaSource &source) noexcept
     return true;
 }
 
-int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool readBody) noexcept
+int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool readBody, bool tls,
+                     bool useCa) noexcept
 {
     if (active()) {
         return kBusy;
     }
+    const bool effectiveCa = tls && useCa;
     elapsedMs_ = 0U;
     httpCode_ = 0U;
     contentLen_ = 0U;
     error_ = kOk;
     step_ = Step::kIdle;
     failStep_ = Step::kIdle;
-    held_ = false;
+    flags_ = static_cast<uint8_t>((tls ? kFlagTls : 0U) | (effectiveCa ? kFlagUseCa : 0U));
     if (work_ != nullptr) {
         *work_ = Work{};
         work_->startMs = nowMs;
@@ -233,17 +236,19 @@ int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool read
         work_->listSize = -1;
         work_->atResult = cellular::AtResult::kOk;
         work_->readBody = readBody;
+        work_->tls = tls;
+        work_->useCa = effectiveCa;
     }
     int32_t code = kOk;
-    if (!validUrl(url)) {
+    if (!validUrl(url, tls)) {
         code = kBadUrl;
     } else if (work_ == nullptr) {
         code = kNotReady;
     } else if (!ready) {
         code = kNotReady;
-    } else if (ca_.state == ca::State::kNone || ca_.size == 0U) {
+    } else if (effectiveCa && (ca_.state == ca::State::kNone || ca_.size == 0U)) {
         code = kNoCa;
-    } else if (!ca::usable(ca_.state)) {
+    } else if (effectiveCa && !ca::usable(ca_.state)) {
         code = kCaExpired;
     }
     if (code != kOk) {
@@ -255,9 +260,15 @@ int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool read
     work_->urlLen = static_cast<uint8_t>(url.size());
     std::copy(url.begin(), url.end(), work_->buf.begin());
     work_->buf[url.size()] = '\0';
-    held_ = true;
+    flags_ |= kFlagHeld;
     state_ = State::kRunning;
-    step_ = Step::kCaList;
+    if (!tls) {
+        step_ = Step::kHttpPdp;
+    } else if (!effectiveCa) {
+        step_ = Step::kTlsVersion;
+    } else {
+        step_ = Step::kCaList;
+    }
     return kOk;
 }
 
@@ -341,8 +352,10 @@ Status Probe::status(uint32_t nowMs) const noexcept
     out.contentLen = contentLen_;
     out.elapsedMs = state_ == State::kRunning ? nowMs - work_->startMs : elapsedMs_;
     out.caState = ca_.state;
+    out.tls = (flags_ & kFlagTls) != 0U;
+    out.useCa = (flags_ & kFlagUseCa) != 0U;
     out.caHashPrefix = hexPrefix(ca_.hash);
-    if (held_ && work_->previewOn) {
+    if ((flags_ & kFlagHeld) != 0U && work_->previewOn) {
         std::copy_n(work_->buf.begin(), out.bodyPreview.size(), out.bodyPreview.begin());
     }
     return out;
@@ -504,14 +517,18 @@ void Probe::handleDone(uint32_t nowMs) noexcept
     case Step::kUrl:
         advance(Step::kGet);
         break;
-    case Step::kTlsVersion:
     case Step::kTlsSecurity:
+        advance(work_->useCa ? Step::kTlsCa : Step::kTlsSni);
+        break;
+    case Step::kHttpPdp:
+        advance(work_->tls ? Step::kHttpSsl : Step::kHttpHeader);
+        break;
+    case Step::kTlsVersion:
     case Step::kTlsCa:
     case Step::kTlsTime:
     case Step::kTlsCheck:
     case Step::kTlsSni:
     case Step::kTlsSessionCache:
-    case Step::kHttpPdp:
     case Step::kHttpSsl:
     case Step::kHttpHeader:
         // 枚举按执行顺序排列，下一步即值加一。
@@ -703,7 +720,7 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         text = "AT+QSSLCFG=\"sslversion\",3,3";
         break;
     case Step::kTlsSecurity:
-        text = "AT+QSSLCFG=\"seclevel\",3,1";
+        text = work_->useCa ? "AT+QSSLCFG=\"seclevel\",3,1" : "AT+QSSLCFG=\"seclevel\",3,0";
         break;
     case Step::kTlsCa:
         std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",3,\"%s\"", path.data());

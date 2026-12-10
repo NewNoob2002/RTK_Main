@@ -81,9 +81,142 @@ struct Status {
     uint32_t contentLen{};
     uint32_t elapsedMs{};
     ca::State caState{};
+    bool tls{true};
+    bool useCa{true};
     std::array<char, kHashPrefixChars + 1U> caHashPrefix{};
     std::array<char, kPreviewBytes + 1U> bodyPreview{};
 };
+
+inline constexpr uint8_t kPhoneTlsIdle = 0U;
+inline constexpr uint8_t kPhoneTlsHandshaking = 1U;
+inline constexpr uint8_t kPhoneTlsConnected = 2U;
+inline constexpr uint8_t kPhoneTlsFailed = 3U;
+
+inline constexpr uint8_t kPhoneConnIdle = 0U;
+inline constexpr uint8_t kPhoneConnWaitNet = 1U;
+inline constexpr uint8_t kPhoneConnRunning = 2U;
+inline constexpr uint8_t kPhoneConnOk = 3U;
+inline constexpr uint8_t kPhoneConnFailed = 4U;
+inline constexpr uint8_t kPhoneConnClosing = 5U;
+
+inline constexpr uint8_t kPhoneErrNone = 0U;
+inline constexpr uint8_t kPhoneErrNet = 1U;
+inline constexpr uint8_t kPhoneErrLinkOrTls = 2U;
+inline constexpr uint8_t kPhoneErrAuth = 3U;
+inline constexpr uint8_t kPhoneErrRejected = 4U;
+inline constexpr uint8_t kPhoneErrOther = 5U;
+inline constexpr uint8_t kPhoneErrBadConfig = 6U;
+inline constexpr uint8_t kPhoneErrNoCa = 7U;
+inline constexpr uint8_t kPhoneErrTimeout = 8U;
+inline constexpr uint8_t kPhoneErrServer = 9U;
+inline constexpr uint8_t kPhoneErrBusyOrAborted = 10U;
+
+/** Nav 0x32 v1 的 TLS/连接状态与错误码（docs/protocol/phone_protocol.md），不透传模组原始码。 */
+struct PhoneStatus {
+    uint8_t tlsState = kPhoneTlsIdle;
+    uint8_t connState = kPhoneConnIdle;
+    uint8_t connError = kPhoneErrNone;
+    uint16_t httpCode = 0U;
+};
+
+/** @brief 把 HTTP(S) 探测快照折算为 Nav 0x32 v1 状态与错误码。
+ * @param status: 探测状态快照。
+ * @param netEnabled: 4G 开关是否启用。
+ * @param netReady: 4G PDP 数据会话是否就绪。
+ * @retval TLS 状态、连接状态、错误码及 HTTP 状态码。
+ * @note 纯函数，线程/ISR 安全。 */
+[[nodiscard]] inline constexpr PhoneStatus phoneStatus(const Status &status, bool netEnabled,
+                                                       bool netReady) noexcept
+{
+    constexpr uint32_t kMaxHttpCode = 65535U;
+    constexpr uint16_t kHttpBadRequest = 400U;
+    constexpr uint16_t kHttpUnauthorized = 401U;
+    constexpr uint16_t kHttpForbidden = 403U;
+    constexpr uint16_t kHttpServerError = 500U;
+    constexpr int32_t kModTimeout = 702;
+    constexpr int32_t kModBusy = 703;
+    constexpr int32_t kModUrlError = 711;
+    constexpr int32_t kModDnsError = 714;
+    constexpr int32_t kModConnectError = 716;
+    constexpr int32_t kModSocketClosed = 719;
+    constexpr int32_t kModReadTimeout = 722;
+    constexpr int32_t kModRespTimeout = 728;
+
+    const auto httpCode = static_cast<uint16_t>(
+        status.httpCode <= kMaxHttpCode ? status.httpCode : kMaxHttpCode); // 已夹紧到 uint16_t。
+    PhoneStatus out{};
+    out.httpCode = httpCode;
+
+    switch (status.state) {
+    case State::kIdle:
+        out.connState = (netEnabled && !netReady) ? kPhoneConnWaitNet : kPhoneConnIdle;
+        return out;
+    case State::kRunning:
+        out.connState = status.step == Step::kStop ? kPhoneConnClosing : kPhoneConnRunning;
+        if (status.tls) {
+            if (status.step == Step::kRead || httpCode != 0U) {
+                out.tlsState = kPhoneTlsConnected;
+            } else if (status.step != Step::kStop) {
+                out.tlsState = kPhoneTlsHandshaking;
+            }
+        }
+        return out;
+    case State::kOk:
+        out.tlsState = status.tls ? kPhoneTlsConnected : kPhoneTlsIdle;
+        if (httpCode == kHttpUnauthorized || httpCode == kHttpForbidden) {
+            out.connState = kPhoneConnFailed;
+            out.connError = kPhoneErrAuth;
+        } else if (httpCode >= kHttpBadRequest && httpCode < kHttpServerError) {
+            out.connState = kPhoneConnFailed;
+            out.connError = kPhoneErrRejected;
+        } else if (httpCode >= kHttpServerError) {
+            out.connState = kPhoneConnFailed;
+            out.connError = kPhoneErrServer;
+        } else {
+            out.connState = kPhoneConnOk;
+            out.connError = kPhoneErrNone;
+        }
+        return out;
+    case State::kFailed:
+        break;
+    default:
+        return out;
+    }
+
+    const int32_t err = status.error;
+    out.connState = err == kNotReady ? kPhoneConnWaitNet : kPhoneConnFailed;
+    if (err == kBadUrl) {
+        out.connError = kPhoneErrBadConfig;
+    } else if (err == kNoCa || err == kCaExpired) {
+        out.connError = kPhoneErrNoCa;
+    } else if (err == kNotReady || err == kLinkLost) {
+        out.connError = kPhoneErrNet;
+    } else if (err == kBusy || err == kModBusy || err == kAborted) {
+        out.connError = kPhoneErrBusyOrAborted;
+    } else if (err == kAtTimeout || err == kResultTimeout || err == kModTimeout ||
+               err == kModReadTimeout || err == kModRespTimeout) {
+        out.connError = kPhoneErrTimeout;
+    } else if (err == kModUrlError) {
+        out.connError = kPhoneErrRejected;
+    } else if (err == kCaMismatch || err == kCaBusy || err == kCaStorage || err == kModDnsError ||
+               err == kModConnectError || err == kModSocketClosed ||
+               (status.step >= Step::kCaList && status.step <= Step::kTlsSessionCache) ||
+               status.step == Step::kHttpSsl ||
+               (status.tls && status.step == Step::kGet && err > 0)) {
+        out.connError = kPhoneErrLinkOrTls;
+    } else {
+        out.connError = kPhoneErrOther;
+    }
+
+    if (status.tls) {
+        if (httpCode != 0U) {
+            out.tlsState = kPhoneTlsConnected;
+        } else if (out.connError == kPhoneErrNoCa || out.connError == kPhoneErrLinkOrTls) {
+            out.tlsState = kPhoneTlsFailed;
+        }
+    }
+    return out;
+}
 
 class Probe final {
 public:
@@ -98,7 +231,7 @@ public:
      * @note start() 成功后保持占用（含终态，便于读取预览），直到 releaseScratch()。 */
     [[nodiscard]] bool holdsScratch() const noexcept
     {
-        return held_;
+        return (flags_ & kFlagHeld) != 0U;
     }
 
     /** @brief 归还暂存区。 @note 仅 kNet；探测在途时忽略。归还后快照不再带响应体预览。 */
@@ -120,12 +253,14 @@ public:
         return ca_.state;
     }
 
-    /** @brief 启动一次探测。 @param url: 以 https:// 开头的地址，函数内复制。
+    /** @brief 启动一次探测。 @param url: 以 https://（tls=true）或 http://（tls=false）开头的地址，函数内复制。
      * @param nowMs: 单调毫秒。 @param ready: 蜂窝数据链路是否可用。 @param readBody: 成功后是否读取响应体摘要。
+     * @param tls: true 启用 TLS 1.2（HTTPS），false 使用明文 HTTP。
+     * @param useCa: tls=true 时是否校验 ca/http 自定义 CA（false 时以 seclevel=0 建链）。
      * @retval 0 已启动；负数为 kBadUrl/kBusy/kNotReady/kNoCa/kCaExpired。
      * @note 仅 kNet；未绑定暂存区返回 kNotReady；失败时除 kBusy 外会记录为 kFailed 终态，kBusy 不覆盖在途探测。 */
-    [[nodiscard]] int32_t start(std::string_view url, uint32_t nowMs, bool ready,
-                                bool readBody) noexcept;
+    [[nodiscard]] int32_t start(std::string_view url, uint32_t nowMs, bool ready, bool readBody,
+                                bool tls = true, bool useCa = true) noexcept;
 
     /** @brief 中止在途探测。 @param nowMs: 单调毫秒。
      * @note 仅 kNet；立即归还已借用的 CA（若无在途 AT），清理步骤由后续 poll 完成。 */
@@ -179,6 +314,8 @@ private:
         uint8_t previewLen{};
         cellular::AtResult atResult{};
         bool readBody{};
+        bool tls{};
+        bool useCa{};
         bool atBusy{};
         bool atDone{};
         bool borrowed{};
@@ -211,8 +348,12 @@ private:
     void pollWait(uint32_t nowMs) noexcept;
     void captureRaw(std::span<const uint8_t> chunk) noexcept;
 
+    static constexpr uint8_t kFlagHeld = 1U << 0U;
+    static constexpr uint8_t kFlagTls = 1U << 1U;
+    static constexpr uint8_t kFlagUseCa = 1U << 2U;
+
     Bound ca_{};
-    Work *work_{}; ///< 指向借用的暂存区；仅 held_ 为真时内容有效
+    Work *work_{}; ///< 指向借用的暂存区；仅 held 标志为真时内容有效
     uint32_t elapsedMs_{};
     uint32_t httpCode_{};
     uint32_t contentLen_{};
@@ -220,7 +361,7 @@ private:
     State state_{};
     Step step_{};
     Step failStep_{};
-    bool held_{};
+    uint8_t flags_{kFlagTls | kFlagUseCa};
 };
 
 static_assert(sizeof(Probe) <= 64U,

@@ -799,21 +799,71 @@ DispatchResult handleBaseInfo(void *, const proto::FrameView &frame, uint32_t,
 }
 
 /**
- * @brief 0x32 Nav JSON 服务器配置（42 B RAM+NVS 存储占位）。
+ * @brief 获取 0x32 Nav 异步连接测试/中止结果并生成应答。
+ * @param ctx: PhoneCompatService 实例。
+ * @param[out] reply: 应答缓冲。
+ * @retval true 事务已完成并生成应答。
+ */
+bool pollJsonServerDeferred(void *ctx, uint32_t, Reply &reply) noexcept
+{
+    auto &service = serviceOf(ctx);
+    if (service.ops.jsonServerResult == nullptr) {
+        service.jsonServerWaiting = false;
+        static_cast<void>(buildMsg(kJsonServerId, proto::msg_type::kSetRes, kFail, reply));
+        return true;
+    }
+    const auto done = service.ops.jsonServerResult(service.ops.ctx);
+    if (!done.has_value()) {
+        return false;
+    }
+    service.jsonServerWaiting = false;
+    static_cast<void>(
+        buildMsg(kJsonServerId, proto::msg_type::kSetRes, *done ? kOk : kFail, reply));
+    return true;
+}
+
+/** @brief 释放 0x32 Nav 异步操作等待。 @param ctx: PhoneCompatService 实例。 */
+void cancelJsonServerDeferred(void *ctx) noexcept
+{
+    auto &service = serviceOf(ctx);
+    service.jsonServerWaiting = false;
+    if (service.ops.cancelJsonServer != nullptr) {
+        service.ops.cancelJsonServer(service.ops.ctx);
+    }
+}
+
+/**
+ * @brief 0x32 Nav HTTP(S)/JSON 服务器配置与状态查询（v0 42 B 兼容 + v1 52 B 扩展）。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param nowMs: 去抖时间戳（ms）。
- * @param[out] reply: 应答缓冲。
+ * @param[out] reply: 应答缓冲或延迟应答钩子。
  * @retval 路由分发结果。
  */
 DispatchResult handleJsonServer(void *self, const proto::FrameView &frame, uint32_t nowMs,
                                 Reply &reply) noexcept
 {
+    constexpr uint8_t kErrBadConfig = 6U;
+    constexpr uint8_t kErrBusy = 10U;
     if (appKindFromSender(frame.sender) != AppKind::kNav) {
         return DispatchResult::kNoReply;
     }
-    const auto &ops = serviceOf(self).ops;
+    auto &service = serviceOf(self);
+    const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
+        const uint8_t version =
+            frame.payload.empty()
+                ? 0U
+                : std::min<uint8_t>(frame.payload.front(), kPhoneJsonServerMaxVersion);
+        if (ops.readJsonServerV1 != nullptr) {
+            auto cfg = ops.readJsonServerV1(ops.ctx);
+            if (version == 0U) {
+                return build(frame, proto::msg_type::kQueryRes,
+                             std::span{cfg}.first(kPhoneJsonServerBytes), reply);
+            }
+            cfg[kPhoneJsonServerBytes] = version;
+            return build(frame, proto::msg_type::kQueryRes, cfg, reply);
+        }
         const PhoneJsonServerConfig cfg =
             (ops.readJsonServer != nullptr) ? ops.readJsonServer(ops.ctx) : PhoneJsonServerConfig{};
         return build(frame, proto::msg_type::kQueryRes, cfg, reply);
@@ -821,12 +871,51 @@ DispatchResult handleJsonServer(void *self, const proto::FrameView &frame, uint3
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
-    if ((frame.payload.size() < kJsonServerMinSetLen) || (ops.setJsonServer == nullptr)) {
+    const auto raw = frame.payload;
+    const bool legacySet =
+        raw.size() >= kJsonServerMinSetLen && raw.size() <= kPhoneJsonServerBytes;
+    const bool v1Set =
+        (raw.size() == kPhoneJsonServerSetCompactBytes || raw.size() == kPhoneJsonServerV1Bytes) &&
+        raw[kPhoneJsonServerBytes] == kPhoneJsonServerExtVersion;
+    if (!legacySet && !v1Set) {
+        if (ops.recordJsonServerError != nullptr) {
+            ops.recordJsonServerError(ops.ctx, kErrBadConfig);
+        }
+        return build(frame, proto::msg_type::kSetRes, kFail, reply);
+    }
+    if (v1Set) {
+        if (service.jsonServerWaiting) {
+            if (ops.recordJsonServerError != nullptr) {
+                ops.recordJsonServerError(ops.ctx, kErrBusy);
+            }
+            return build(frame, proto::msg_type::kSetRes, kFail, reply);
+        }
+        if (ops.setJsonServerV1 == nullptr) {
+            return build(frame, proto::msg_type::kSetRes, kFail, reply);
+        }
+        bool deferred = false;
+        if (!ops.setJsonServerV1(ops.ctx, raw, nowMs, deferred)) {
+            return build(frame, proto::msg_type::kSetRes, kFail, reply);
+        }
+        if (deferred && ops.jsonServerResult != nullptr) {
+            service.jsonServerWaiting = true;
+            reply.deferred =
+                DeferredHook{&service, &pollJsonServerDeferred, &cancelJsonServerDeferred, true};
+            return DispatchResult::kDeferred;
+        }
+        return build(frame, proto::msg_type::kSetRes, kOk, reply);
+    }
+    if (ops.setJsonServerV1 != nullptr) {
+        bool deferred = false;
+        const bool ok = ops.setJsonServerV1(ops.ctx, raw, nowMs, deferred);
+        return build(frame, proto::msg_type::kSetRes, ok ? kOk : kFail, reply);
+    }
+    if (ops.setJsonServer == nullptr) {
         return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }
     PhoneJsonServerConfig cfg{};
-    const size_t copyLen = std::min(frame.payload.size(), cfg.size());
-    std::copy_n(frame.payload.begin(), copyLen, cfg.begin());
+    const size_t copyLen = std::min(raw.size(), cfg.size());
+    std::copy_n(raw.begin(), copyLen, cfg.begin());
     const bool ok = ops.setJsonServer(ops.ctx, cfg, nowMs);
     return build(frame, proto::msg_type::kSetRes, ok ? kOk : kFail, reply);
 }
@@ -869,6 +958,7 @@ void cancelThingsboardDeferred(void *ctx) noexcept
 DispatchResult handleThingsboard(PhoneCompatService &service, const proto::FrameView &frame,
                                  Reply &reply) noexcept
 {
+    constexpr uint8_t kErrBadConfig = 6U;
     const auto &ops = service.ops;
     if (frame.type == proto::msg_type::kQuery) {
         // 查询负载为请求的扩展版本：空/00 → 86 B，01 → 89 B，02 → 91 B，≥03 → 94 B。
@@ -903,7 +993,13 @@ DispatchResult handleThingsboard(PhoneCompatService &service, const proto::Frame
     } else if (raw.size() == kPhoneThingsboardV3Bytes && ext == kPhoneThingsboardMaxVersion) {
         accepted = kPhoneThingsboardV3Bytes;
     }
-    if (accepted == 0U || service.thingsboardWaiting || ops.setThingsboard == nullptr ||
+    if (accepted == 0U) {
+        if (ops.recordThingsboardError != nullptr) {
+            ops.recordThingsboardError(ops.ctx, kErrBadConfig);
+        }
+        return build(frame, proto::msg_type::kSetRes, kFail, reply);
+    }
+    if (service.thingsboardWaiting || ops.setThingsboard == nullptr ||
         ops.thingsboardResult == nullptr || !ops.setThingsboard(ops.ctx, raw.first(accepted))) {
         return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }

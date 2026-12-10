@@ -33,6 +33,19 @@ inline constexpr size_t kPhonePnBytes = 16U;
 inline constexpr size_t kPhoneSnPnBytes = kPhoneSnBytes + kPhonePnBytes;
 inline constexpr size_t kPhoneNtripBytes = 112U;
 inline constexpr size_t kPhoneJsonServerBytes = 42U;
+inline constexpr size_t kPhoneJsonServerExtStoreBytes = 4U;
+inline constexpr size_t kPhoneJsonServerSetCompactBytes =
+    kPhoneJsonServerBytes + 4U; // + ext_ver/tls_enable/tls_state/ca_flags
+inline constexpr size_t kPhoneJsonServerV1Bytes =
+    kPhoneJsonServerBytes + 10U; // + ca_state/conn_state/conn_error/http_code(2)/action
+inline constexpr size_t kPhoneJsonServerReplyBytes = kPhoneJsonServerV1Bytes;
+inline constexpr uint8_t kPhoneJsonServerExtVersion = 1U;
+inline constexpr uint8_t kPhoneJsonServerMaxVersion = 1U;
+inline constexpr uint8_t kPhoneJsonServerCaCustom = 1U;
+inline constexpr uint8_t kPhoneJsonServerKeep = 0xFFU;
+inline constexpr uint8_t kPhoneJsonServerActionSave = 0U;
+inline constexpr uint8_t kPhoneJsonServerActionProbe = 1U;
+inline constexpr uint8_t kPhoneJsonServerActionAbort = 2U;
 inline constexpr size_t kPhoneThingsboardBytes = 86U;
 inline constexpr size_t kPhoneThingsboardSetBytes = kPhoneThingsboardBytes + 2U;
 inline constexpr size_t kPhoneThingsboardV1Bytes = kPhoneThingsboardSetBytes + 1U; // + ca_state
@@ -49,6 +62,8 @@ using PhonePn = std::array<uint8_t, kPhonePnBytes>;
 using PhoneSnPn = std::array<uint8_t, kPhoneSnPnBytes>;
 using PhoneNtripConfig = std::array<uint8_t, kPhoneNtripBytes>;
 using PhoneJsonServerConfig = std::array<uint8_t, kPhoneJsonServerBytes>;
+using PhoneJsonServerExt = std::array<uint8_t, kPhoneJsonServerExtStoreBytes>;
+using PhoneJsonServerReply = std::array<uint8_t, kPhoneJsonServerReplyBytes>;
 using PhoneThingsboardReply = std::array<uint8_t, kPhoneThingsboardReplyBytes>;
 
 /** Survey 0x06 截止角与星座开关配置（NVS 序列化固定 6 B；默认零初始化以保持 AppContext 在 .bss）。 */
@@ -152,10 +167,16 @@ struct PhoneCompatOps {
     bool (*setNtrip)(void *, const PhoneNtripConfig &, uint32_t) noexcept = nullptr;
     PhoneJsonServerConfig (*readJsonServer)(const void *) noexcept = nullptr;
     bool (*setJsonServer)(void *, const PhoneJsonServerConfig &, uint32_t) noexcept = nullptr;
+    PhoneJsonServerReply (*readJsonServerV1)(const void *) noexcept = nullptr;
+    bool (*setJsonServerV1)(void *, std::span<const uint8_t>, uint32_t, bool &) noexcept = nullptr;
+    std::optional<bool> (*jsonServerResult)(const void *) noexcept = nullptr;
+    void (*cancelJsonServer)(void *) noexcept = nullptr;
+    void (*recordJsonServerError)(void *, uint8_t) noexcept = nullptr;
     PhoneThingsboardReply (*readThingsboard)(const void *) noexcept = nullptr;
     bool (*setThingsboard)(void *, std::span<const uint8_t>) noexcept = nullptr;
     std::optional<bool> (*thingsboardResult)(const void *) noexcept = nullptr;
     void (*cancelThingsboard)(void *) noexcept = nullptr;
+    void (*recordThingsboardError)(void *, uint8_t) noexcept = nullptr;
     DispatchResult (*ca)(void *, const proto::FrameView &, uint32_t, Reply &) noexcept = nullptr;
     bool (*scheduleReset)(void *, bool, bool, uint32_t) noexcept = nullptr;
     bool (*wifiConfigSupported)(const void *) noexcept = nullptr;
@@ -178,6 +199,7 @@ struct PhoneCompatService {
     bool heightWaiting = false;
     bool snPnWaiting = false;
     bool ntripWaiting = false;
+    bool jsonServerWaiting = false;
     bool thingsboardWaiting = false;
     bool gsmWaiting = false;
     bool gsmProbeWaiting = false;

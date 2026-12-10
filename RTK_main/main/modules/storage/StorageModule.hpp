@@ -145,6 +145,16 @@ public:
     [[nodiscard]] bool setPhoneJsonServer(const core::PhoneJsonServerConfig &cfg,
                                           uint32_t nowMs) noexcept;
 
+    /** @brief 读取当前 0x32 v1 扩展配置（[0]=ver [1]=tls_enable [2]=ca_flags [3]=0）。 @retval 4 B 配置块。 @note 仅 kLink。 */
+    [[nodiscard]] core::PhoneJsonServerExt phoneJsonServerExt() const noexcept
+    {
+        return phone_json_ext_;
+    }
+
+    /** @brief 登记 0x32 v1 扩展配置（RAM+NVS 去抖）。 @param ext: 4 B 扩展配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 @note 仅 kLink。 */
+    [[nodiscard]] bool setPhoneJsonServerExt(const core::PhoneJsonServerExt &ext,
+                                             uint32_t nowMs) noexcept;
+
     /** @brief 从 NVS 恢复天线高。 @param in: 小端字节。 @retval 加载结果。 @note 仅启动。 */
     [[nodiscard]] static fw::Result loadPhoneHeight(void *, std::span<const uint8_t> in) noexcept;
 
@@ -161,6 +171,9 @@ public:
 
     /** @brief 从 NVS 恢复 0x32 JSON 服务器配置。 @param in: 42 B 配置块。 @retval 加载结果。 @note 仅启动。 */
     [[nodiscard]] static fw::Result loadPhoneJsonSrv(void *, std::span<const uint8_t> in) noexcept;
+
+    /** @brief 从 NVS 恢复 0x32 v1 TLS/CA 扩展配置。 @param in: 4 B 配置块。 @retval 加载结果。 @note 仅启动。 */
+    [[nodiscard]] static fw::Result loadPhoneJsonExt(void *, std::span<const uint8_t> in) noexcept;
 
     /**
      * @brief 从 NVS 恢复下次蓝牙启动开配对窗口标志（S2）
@@ -224,6 +237,8 @@ private:
     DebouncedState phone_pn_state_{};
     core::PhoneJsonServerConfig phone_json_srv_{};
     DebouncedState phone_json_srv_state_{};
+    core::PhoneJsonServerExt phone_json_ext_{};
+    DebouncedState phone_json_ext_state_{};
     /** @brief 排他擦除已确认的分区。 @param cmd: 擦除范围。 @param result: 返回操作结果。 @note 仅 kLink，可阻塞。 */
     void eraseForReset(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     friend struct ModuleTestAccess;
