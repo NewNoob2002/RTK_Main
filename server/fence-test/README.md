@@ -132,3 +132,14 @@ node dist/conformance/cli.js ca3 reset --broker mqtts://host:8883 --ca ca.pem --
 - 前端只用 `textContent`/属性赋值渲染设备数据；响应带 CSP（`script-src 'self'`）、`nosniff`、`X-Frame-Options: DENY`。
 - 日志、MQTT 流水、导出、`/api/config` 回显均经 `src/redact.ts` 打码；CSV 导出对 `=+-@` 开头单元格加前缀防公式注入。
 - 地图瓦片来自在线 OSM（`tile.openstreetmap.org`），需要外网。
+
+## 已知问题与待改进
+
+### 1. Broker 保留 `online:true` 未被 LWT 覆盖时，周期对账失联不会将设备降级为离线
+
+- **现象**：设备已实际离线或切到其他 broker，但页面仍显示“在线 + 同步失败”，周期对账（默认 `RECONCILE_INTERVAL_MS=300000` 每 5 分钟触发一次）反复记录 `dev.caps 失败：unknown: 重发 3 次后仍无应答`。
+- **根因**：
+  1. `src/manager.ts` 的 `d.online` 目前完全被动依赖 broker 下发的 `p2/<SN>/online` retained/LWT 载荷；当周期/手动 `reconcile` 因 `dev.caps` 重发 3 次无应答失败时，仅将 `sync_state` 置为 `"error"`，不会触发“探测失联降级”（对照协议 `RTK_main/docs/protocol/mqtt_fence_protocol.md` §2.1“保留在线态是探测提示，业务可用性以同会话 `dev.caps` 可达为准”）。
+  2. 当 broker 侧因 ACL 变更/热重载（例如先撤销客户端权限再断开设备）拒绝该连接的离线发布与 LWT 遗嘱时，broker 会保留旧的 `{"online":true}`，从而使该状态持续存在。
+- **临时处置**：使用具写权限的管理员账号向 broker 发布一条 retained 离线消息 `p2/<SN>/online` = `{"online":false}`（QoS 1、retain），服务会立即切为 `offline`。
+- **后续改进方向**：在 `manager.ts` 对账超时失联路径增加“探测失联降级”——当 `dev.caps` 3 次重试无应答且超过阈值无上行（`last_seen` 过期）时自动置 `online = false` 并设 `resumeOnUplink = true`，设备一旦恢复任意上行或 `online:true` 即自动恢复在线并重新对账。
