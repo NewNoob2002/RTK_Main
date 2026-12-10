@@ -813,23 +813,30 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
             step_ = Action::kBoot;
         } else if (downMs_ != 0U) {
             step_ = Action::kNet;
-        } else {
-            Event evt;
-            fence::Stamp stamp;
-            const auto device = snapshot(in.device, stamp, &evt);
-            static_cast<void>(device);
-            if (evt.kind == EventKind::kNone) {
-                return;
-            }
-            eventKind_ = evt.kind;
-            eventKey_ = evt.kind == EventKind::kChanged ? evt.setVer
-                        : evt.kind == EventKind::kAlarm ? evt.seq
-                                                        : 0U;
-            out_ = event(writer_, tx(), evt, in.fw);
+        } else if (preparePendingEvent(in)) {
             step_ = Action::kEvent;
+        } else {
+            return;
         }
     }
     issue(at, now, in);
+}
+
+bool Client::preparePendingEvent(const Inputs &in) noexcept
+{
+    Event evt;
+    fence::Stamp stamp;
+    const auto device = snapshot(in.device, stamp, &evt);
+    static_cast<void>(device);
+    if (evt.kind == EventKind::kNone) {
+        return false;
+    }
+    eventKind_ = evt.kind;
+    eventKey_ = evt.kind == EventKind::kChanged ? evt.setVer
+                : evt.kind == EventKind::kAlarm ? evt.seq
+                                                : 0U;
+    out_ = event(writer_, tx(), evt, in.fw);
+    return true;
 }
 
 void Client::advance(uint32_t now, const Inputs &in) noexcept
@@ -1301,7 +1308,7 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
     }
 }
 
-void Client::publish(cellular::AtEngine &at, uint32_t now, std::string_view topic,
+void Client::publish(cellular::AtEngine &at, uint32_t now, std::string_view suffix,
                      std::string_view data, unsigned qos, bool retain) noexcept
 {
     if (data.empty() || data.size() > kTxBytes) {
@@ -1314,9 +1321,10 @@ void Client::publish(cellular::AtEngine &at, uint32_t now, std::string_view topi
         nextId_ = nextId_ == UINT16_MAX ? 1U : nextId_ + 1U;
     }
     std::array<char, kPublishCmdBytes> cmd{};
-    // 主题来自固定字面量或已截到 48 字节的设备主题。
-    std::snprintf(cmd.data(), cmd.size(), "AT+QMTPUBEX=2,%u,%u,%u,\"%.*s\",%zu", msgId_, qos,
-                  retain ? 1U : 0U, static_cast<int>(topic.size()), topic.data(), data.size());
+    // 主题固定为 p2/<sn>/<suffix>（<=48 B），直接拼装避免独立 topic 栈缓冲。
+    std::snprintf(cmd.data(), cmd.size(), "AT+QMTPUBEX=2,%u,%u,%u,\"p2/%s/%.*s\",%zu", msgId_, qos,
+                  retain ? 1U : 0U, clientSn_.data(), static_cast<int>(suffix.size()),
+                  suffix.data(), data.size());
     submit(at, now, cmd.data(), bytes(data));
 }
 
@@ -1346,17 +1354,58 @@ void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
 
 void Client::publishEvent(cellular::AtEngine &at, uint32_t now, std::string_view data) noexcept
 {
-    std::array<char, kTopicBytes> topic{};
-    std::snprintf(topic.data(), topic.size(), "p2/%s/evt", clientSn_.data());
-    publish(at, now, topic.data(), data, 1U);
+    publish(at, now, "evt", data, 1U);
+}
+
+std::string_view Client::formatBootOrNetEvent(const Inputs &in) noexcept
+{
+    Event evt;
+    const auto device = snapshot(in.device, evt.stamp);
+    evt.kind = step_ == Action::kBoot ? EventKind::kBoot : EventKind::kNet;
+    evt.setVer = device.setVer;
+    evt.ver = step_ == Action::kBoot ? device.profileRev : downMs_;
+    return event(writer_, tx(), evt, in.fw);
+}
+
+std::string_view Client::formatTelemetry(const Inputs &in) noexcept
+{
+    fence::Stamp stamp;
+    const auto device = snapshot(in.device, stamp);
+    return telemetry(writer_, tx(), in.gga, device);
+}
+
+void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
+{
+    switch (step_) {
+    case Action::kOnline:
+    case Action::kOffline:
+        publish(at, now, "online", step_ == Action::kOnline ? kOnlinePayload : kWillPayload, 1U,
+                true);
+        return;
+    case Action::kBoot:
+    case Action::kNet:
+        publishEvent(at, now, formatBootOrNetEvent(in));
+        return;
+    case Action::kEvent:
+        publishEvent(at, now, out_);
+        return;
+    case Action::kTelemetry:
+        publish(at, now, "telemetry", formatTelemetry(in), 0U);
+        return;
+    case Action::kResponse:
+        publish(at, now, "resp", out_, 1U);
+        return;
+    default:
+        issueControl(at, now, in);
+        return;
+    }
 }
 
 // NOLINTNEXTLINE(readability-function-size): AT 命令表平铺，与手册及转录逐条对应。
-void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
+void Client::issueControl(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
     const auto *sn = clientSn_.data();
     std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
-    std::array<char, kTopicBytes> topic{};
     std::string_view text;
     std::span<const uint8_t> payload{};
     switch (step_) {
@@ -1440,42 +1489,12 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
         std::snprintf(cmd.data(), cmd.size(), "AT+QMTSUB=2,%u,\"%s\",1", msgId_,
                       requestTopic_.data());
         break;
-    case Action::kOnline:
-    case Action::kOffline:
-        std::snprintf(topic.data(), topic.size(), "p2/%s/online", sn);
-        publish(at, now, topic.data(), step_ == Action::kOnline ? kOnlinePayload : kWillPayload, 1U,
-                true);
-        return;
-    case Action::kBoot:
-    case Action::kNet: {
-        Event evt;
-        const auto device = snapshot(in.device, evt.stamp);
-        evt.kind = step_ == Action::kBoot ? EventKind::kBoot : EventKind::kNet;
-        evt.setVer = device.setVer;
-        evt.ver = step_ == Action::kBoot ? device.profileRev : downMs_;
-        publishEvent(at, now, event(writer_, tx(), evt, in.fw));
-        return;
-    }
-    case Action::kEvent:
-        publishEvent(at, now, out_);
-        return;
-    case Action::kTelemetry: {
-        fence::Stamp stamp;
-        const auto device = snapshot(in.device, stamp);
-        std::snprintf(topic.data(), topic.size(), "p2/%s/telemetry", sn);
-        publish(at, now, topic.data(), telemetry(writer_, tx(), in.gga, device), 0U);
-        return;
-    }
     case Action::kReceive: {
         const auto slot = static_cast<unsigned>(std::countr_zero(slots_));
         slots_ &= ~(1U << slot);
         std::snprintf(cmd.data(), cmd.size(), "AT+QMTRECV=2,%u", slot);
         break;
     }
-    case Action::kResponse:
-        std::snprintf(topic.data(), topic.size(), "p2/%s/resp", sn);
-        publish(at, now, topic.data(), out_, 1U);
-        return;
     case Action::kDisconnect:
         text = "AT+QMTDISC=2";
         break;

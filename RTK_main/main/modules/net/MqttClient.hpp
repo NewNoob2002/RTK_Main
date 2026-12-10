@@ -163,6 +163,19 @@ private:
     /** @brief 提交当前状态对应的命令。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
 
+    /** @brief 提交非发布类 AT 控制命令（noinline 避免与 publish 栈帧叠加）。 @note 仅 kNet。 */
+    [[gnu::noinline]] void issueControl(cellular::AtEngine &at, uint32_t now,
+                                        const Inputs &in) noexcept;
+
+    /** @brief 拉取并编码待发事件（noinline 避免 Event/DeviceState 跨 issue 常驻栈）。 @note 仅 kNet。 */
+    [[gnu::noinline]] bool preparePendingEvent(const Inputs &in) noexcept;
+
+    /** @brief 编码 dev.boot / net 事件到 TX 缓冲（noinline 压缩发布栈深）。 @note 仅 kNet。 */
+    [[gnu::noinline]] std::string_view formatBootOrNetEvent(const Inputs &in) noexcept;
+
+    /** @brief 编码周期遥测到 TX 缓冲（noinline 压缩发布栈深）。 @note 仅 kNet。 */
+    [[gnu::noinline]] std::string_view formatTelemetry(const Inputs &in) noexcept;
+
     /** @brief 在 UFS 缓存未命中后借用并上传证书。 @param at: AT 引擎。 @param now: 单调毫秒。
      * @note 仅 kNet。 */
     void uploadCa(cellular::AtEngine &at, uint32_t now) noexcept;
@@ -173,8 +186,8 @@ private:
     void submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
                 std::span<const uint8_t> payload = {}, bool borrowedText = false) noexcept;
 
-    /** @brief 生成并提交定长 PUBLISH。 @param at: 共享引擎。 @param now: 单调毫秒。 @param topic: 完整主题。 @param data: 静态载荷。 @param qos: QoS。 @param retain: 保留消息。 @note 仅 kNet。 */
-    void publish(cellular::AtEngine &at, uint32_t now, std::string_view topic,
+    /** @brief 生成并提交定长 PUBLISH。 @param at: 共享引擎。 @param now: 单调毫秒。 @param suffix: 主题后缀（p2/<sn>/<suffix>）。 @param data: 静态载荷。 @param qos: QoS。 @param retain: 保留消息。 @note 仅 kNet。 */
+    void publish(cellular::AtEngine &at, uint32_t now, std::string_view suffix,
                  std::string_view data, unsigned qos, bool retain = false) noexcept;
 
     /** @brief 结算一条命令。 @param success: AT 和异步结果成功。 @param error: 数字诊断。 @param source: 诊断来源。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */

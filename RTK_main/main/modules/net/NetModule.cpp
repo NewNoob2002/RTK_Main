@@ -102,6 +102,43 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
     return "none";
 }
 
+/** @brief 汇总 MQTT 上行所需的设备状态快照（noinline 避免中间快照在 pollMqtt 栈帧中跨 poll 常驻）。 */
+[[gnu::noinline]] mqtt::DeviceState readMqttDeviceState(const data::DataCenter &data,
+                                                        uint32_t nowMs) noexcept
+{
+    const uint8_t state = data.alarmState.read().state;
+    const uint8_t alarm = state <= 2U ? state : 0U;
+    const auto power = data.powerStatus.read();
+    const auto netSnap = data.netStatus.read();
+    const auto correction = data.rtcmSources.read().recentCorrection(nowMs);
+    const bool netRtk = correction && correction->source == cellular::RtcmSource::kNtrip;
+    mqtt::DeviceState device{
+        .fix = mqttFix(data),
+        .alarm = alarm,
+        .netRtk = netRtk,
+        .soc = power.batteryPct <= 100U ? std::optional{power.batteryPct} : std::nullopt,
+        .charging = power.active ? std::optional{static_cast<bool>(power.charging)} : std::nullopt,
+        .csq = netSnap.csq <= 31U ? std::optional{netSnap.csq} : std::nullopt,
+        .uptimeS = nowMs / 1000U,
+    };
+#if RTK_GNSS_ENABLED
+    const auto gnssFix = data.gnssFix.read().fix;
+    if (gnssFix.valid && device.fix != "none" && data.ggaAllowed()) {
+        const int32_t latE7 = roundE9ToE7(gnssFix.latE9);
+        const int32_t lonE7 = roundE9ToE7(gnssFix.lonE9);
+        // 越界坐标会违反 v1.1 范围约束，保持 posValid=false 而不是发出非法包。
+        if (mqtt::positionInRange(latE7, lonE7)) {
+            device.posValid = true;
+            device.latE7 = latE7;
+            device.lonE7 = lonE7;
+            device.altMm = gnssFix.altMm;
+            device.sats = gnssFix.satsUsed;
+        }
+    }
+#endif
+    return device;
+}
+
 /**
  * @brief 把框架状态码映射为模块结果码
  * @param s: 框架状态码
@@ -1177,36 +1214,9 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
                          !rt.mqttManualStop;
     const bool ready = rt.fsm.configReady() && !rt.shutdownFsmStarted;
     const auto sn = data.settingsSn.read();
-    const uint8_t state = data.alarmState.read().state;
-    const uint8_t alarm = state <= 2U ? state : 0U;
-    const auto power = data.powerStatus.read();
-    const auto netSnap = data.netStatus.read();
-    const auto correction = data.rtcmSources.read().recentCorrection(nowMs);
-    const bool netRtk = correction && correction->source == cellular::RtcmSource::kNtrip;
-    mqtt::DeviceState device{
-        .fix = mqttFix(data),
-        .alarm = alarm,
-        .netRtk = netRtk,
-        .soc = power.batteryPct <= 100U ? std::optional{power.batteryPct} : std::nullopt,
-        .charging = power.active ? std::optional{static_cast<bool>(power.charging)} : std::nullopt,
-        .csq = netSnap.csq <= 31U ? std::optional{netSnap.csq} : std::nullopt,
-        .uptimeS = nowMs / 1000U,
-    };
+    const auto device = readMqttDeviceState(data, nowMs);
 #if RTK_GNSS_ENABLED
     std::string_view gga;
-    const auto gnssFix = data.gnssFix.read().fix;
-    if (gnssFix.valid && device.fix != "none" && data.ggaAllowed()) {
-        const int32_t latE7 = roundE9ToE7(gnssFix.latE9);
-        const int32_t lonE7 = roundE9ToE7(gnssFix.lonE9);
-        // 越界坐标会违反 v1.1 范围约束，保持 posValid=false 而不是发出非法包。
-        if (mqtt::positionInRange(latE7, lonE7)) {
-            device.posValid = true;
-            device.latE7 = latE7;
-            device.lonE7 = lonE7;
-            device.altMm = gnssFix.altMm;
-            device.sats = gnssFix.satsUsed;
-        }
-    }
     const bool telemetryDue = enabled && ready && !rt.engine.busy() && rt.mqtt.telemetryDue(nowMs);
     if (telemetryDue && device.fix != "none" && data.ggaAllowed()) {
         constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
