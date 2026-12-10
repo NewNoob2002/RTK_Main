@@ -10,6 +10,11 @@
 namespace app::fence {
 namespace {
 constexpr double kScale = 1e7;
+constexpr double kHalf = 0.5;
+// 经度跨度 180° 的定点值。
+constexpr int64_t kHalfTurnE7 = 1800000000LL;
+// 共线判定的相对容差。
+constexpr double kEdgeTolerance = 1e-9;
 constexpr double kRad = std::numbers::pi / 180.0;
 constexpr double kMetersPerUnit = 6378137.0 * kRad / kScale;
 
@@ -36,8 +41,12 @@ double eastScale(int32_t lat) noexcept
 {
     const double radians = double(lat) * (kRad / kScale);
     const double square = radians * radians;
-    const double factor =
-        1.0 - square * (0.5 - square * (1.0 / 24.0 - square * (1.0 / 720.0 - square / 40320.0)));
+    // cos 泰勒展开系数 1/2!、1/4!、1/6!、1/8!。
+    constexpr double kC2 = 1.0 / 2.0;
+    constexpr double kC4 = 1.0 / 24.0;
+    constexpr double kC6 = 1.0 / 720.0;
+    constexpr double kC8 = 1.0 / 40320.0;
+    const double factor = 1.0 - square * (kC2 - square * (kC4 - square * (kC6 - square * kC8)));
     return factor * kMetersPerUnit;
 }
 
@@ -57,7 +66,7 @@ double area(Local a, Local b, Local p) noexcept
 /** @brief 判断点是否在闭线段上。 @param a: 起点。 @param b: 终点。 @param p: 测试点。 @param cross: 有向面积。 @retval 在线段上为真。 */
 bool onEdge(Local a, Local b, Local p, double cross) noexcept
 {
-    const double tolerance = 1e-9 * (std::abs(b.x - a.x) + std::abs(b.y - a.y) + 1.0);
+    const double tolerance = kEdgeTolerance * (std::abs(b.x - a.x) + std::abs(b.y - a.y) + 1.0);
     return std::abs(cross) <= tolerance && p.x >= std::min(a.x, b.x) && p.x <= std::max(a.x, b.x) &&
            p.y >= std::min(a.y, b.y) && p.y <= std::max(a.y, b.y);
 }
@@ -91,19 +100,19 @@ bool Box::contains(Point point) const noexcept
 
 bool quantize(double lat, double lon, Point &out) noexcept
 {
-    if (!std::isfinite(lat) || !std::isfinite(lon) || std::abs(lat) > 90.0 ||
-        std::abs(lon) > 180.0) {
+    if (!std::isfinite(lat) || !std::isfinite(lon) || std::abs(lat) > kMaxLatDeg ||
+        std::abs(lon) > kMaxLonDeg) {
         return false;
     }
     // 经纬度范围已校验，四舍五入后均可由 int32_t 表示。
-    out = {static_cast<int32_t>(lat * kScale + (lat < 0.0 ? -0.5 : 0.5)),
-           static_cast<int32_t>(lon * kScale + (lon < 0.0 ? -0.5 : 0.5))};
+    out = {static_cast<int32_t>(lat * kScale + (lat < 0.0 ? -kHalf : kHalf)),
+           static_cast<int32_t>(lon * kScale + (lon < 0.0 ? -kHalf : kHalf))};
     return true;
 }
 
 bool readPoint(std::span<const uint8_t> bytes, size_t index, Point &out) noexcept
 {
-    constexpr size_t kCoordinate = sizeof(double);
+    constexpr size_t kCoordinate = kCoordBytes;
     constexpr size_t kPair = 2U * kCoordinate;
     if (index >= bytes.size() / kPair) {
         return false;
@@ -127,7 +136,7 @@ Box bounds(std::span<const uint8_t> bytes, size_t count) noexcept
 
 bool crossesMeridian(const Box &box) noexcept
 {
-    return static_cast<int64_t>(box.max.lon) - box.min.lon > 1800000000LL;
+    return static_cast<int64_t>(box.max.lon) - box.min.lon > kHalfTurnE7;
 }
 
 Inside locate(std::span<const uint8_t> bytes, size_t count, const Box &box, Point point) noexcept
@@ -135,7 +144,7 @@ Inside locate(std::span<const uint8_t> bytes, size_t count, const Box &box, Poin
     if (crossesMeridian(box)) {
         return Inside::kUnsupported;
     }
-    if (count < 3U || !box.contains(point)) {
+    if (count < kMinPoints || !box.contains(point)) {
         return Inside::kOut;
     }
     const Point origin = at(bytes, 0U);

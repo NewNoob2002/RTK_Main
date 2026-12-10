@@ -99,10 +99,32 @@ private:
     [[nodiscard]] fence::Inside locate(uint8_t slot, fence::Point point, uint32_t nowMs) noexcept;
     /** @brief 选出优先报警并发布结果。 @param valid: 定位是否有效。 @param nowMs: 开机毫秒。 @note 仅 kLink。 */
     void publish(bool valid, uint32_t nowMs) noexcept;
+    /** @brief 选出的报警：槽位、报警类型、输出掩码与闪烁周期。 */
+    struct Alarm {
+        uint8_t slot{fence::kNoSlot};
+        uint8_t type{};
+        uint8_t mask{};
+        uint16_t blink{fence::kDefaultBlink};
+    };
+    /** @brief 按报警类型优先级选出当前报警。 @param valid: 定位有效。 @retval 报警，无则 slot 为 kNoSlot。 */
+    [[nodiscard]] Alarm selectAlarm(bool valid) const noexcept;
+    /** @brief 播放报警提示并记录播放参数。 @param alarm: 选中的报警。 @param nowMs: 单调毫秒。 @note 仅 kLink。 */
+    void playAlarm(const Alarm &alarm, uint32_t nowMs) noexcept;
+    /** @brief 用新定位轮询各槽内外状态并记录越界。 @param point: 定位。 @param nowMs: 单调毫秒。 @param age: 定位龄期。 @note 仅 kLink。 */
+    void evaluateSlots(fence::Point point, uint32_t nowMs, uint32_t age) noexcept;
 
     /** @brief 提交写队列。 @param op: 请求，空指针表示待处理 Nav 写。 @param out: 业务结果。 @retval 投递和执行状态。 */
     [[nodiscard]] fw::Status submitWrite(const fence::FenceOp *op,
                                          fence::FenceResult &out) noexcept;
+    /** @brief 在写队列内执行一次写入并刷新状态。 @param op: 请求，空指针表示待处理 Nav 写。 @retval 业务结果。 @note 仅 kLink，access 回调内调用。 */
+    [[nodiscard]] fence::FenceResult runWrite(const fence::FenceOp *op) noexcept;
+    /** @brief 清除槽位判定状态并标记待发布。 @param slot: 已校验槽位。 @note 仅 kLink。 */
+    void resetSlotState(uint8_t slot) noexcept;
+    /** @brief 槽位写入成功后通知变更并复位判定。 @param out: 存储结果。 @param source: 来源。 @note 仅 kLink。 */
+    void recordSlotWrite(const fence::FenceResult &out, fence::Src source) noexcept;
+    /** @brief 处理 0x62 SET 控制帧。 @param frame: 请求。 @param payload: 应答区。 @param deferred: 延迟回调。 @retval 应答长度，延迟写为零。 @note 仅 kLink。 */
+    [[nodiscard]] size_t navControl(const proto::FrameView &frame, std::span<uint8_t> payload,
+                                    core::DeferredHook &deferred) noexcept;
     /** @brief 将当前定位追加到手工草稿。 @retval 有效定位已添加或与末点相同。 @note 仅 kLink。 */
     [[nodiscard]] bool appendNavPoint() noexcept;
     /** @brief 借用解析器帧直到延迟写完成或取消。 @param frame: 请求。 @param deferred: 延迟回调。 @retval 立即应答长度为零。 @note 仅 kLink。 */
@@ -117,6 +139,10 @@ private:
 
     /** @brief 处理 MQTT 请求、断线和事务到期。 @param nowMs: 单调毫秒。 @note 仅 kLink。 */
     void serveMqtt(uint32_t nowMs) noexcept;
+    /** @brief 执行已准入的 MQTT 请求并刷新时间与槽位状态。 @param request: 请求。 @param nowMs: 开机毫秒。 @note 仅 kLink，写门控内调用。 */
+    void executeMqtt(mqtt::Exchange &request, uint32_t nowMs) noexcept;
+    /** @brief 处理成功的 MQTT 写入结果。 @param request: 请求。 @param result: 存储结果。 @note 仅 kLink。 */
+    void applyMqttOk(const mqtt::Exchange &request, const fence::FenceResult &result) noexcept;
     /** @brief 向存储任务投递 MQTT 请求。 @param ctx: 模块。 @param req: 保持到 done 的交换区。 @retval 成功投递。 @note 仅 kNet。 */
     static bool postMqtt(void *ctx, mqtt::Exchange &req) noexcept;
     /** @brief 开始保留在线事件。 @param ctx: 模块。 @note 仅 kNet。 */

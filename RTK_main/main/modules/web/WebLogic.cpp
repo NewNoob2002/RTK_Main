@@ -232,6 +232,31 @@ bool writeDomain(web::JsonWriter &writer, const settings::KeySpec &spec,
 
 enum class CapsGroup : uint8_t { kMain, kCellular, kInitial };
 
+/** @brief 编码单个设置项的能力描述。 @param writer: JSON 编码器。 @param service: 设置服务。 @param spec: 键规格。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularOnly: 仅输出蜂窝分组。 @retval 是否成功。 */
+bool writeSettingCap(web::JsonWriter &writer, const settings::Service &service,
+                     const settings::KeySpec &spec, const settings::GnssCaps &caps,
+                     bool gnssEnabled, bool cellularOnly) noexcept
+{
+    if ((spec.access & settings::access::kWeb) == 0U ||
+        (spec.encode == nullptr && spec.owner != settings::Owner::kNet)) {
+        return true;
+    }
+    const bool isCellular = spec.id >= settings::KeyId::kNetEnable;
+    if (isCellular != cellularOnly) {
+        return true;
+    }
+    settings::Domain domain{};
+    if (isCellular) {
+        settings::Value value{};
+        if (!service.domain(spec.id, domain) || !domain.supported || !service.get(spec.id, value)) {
+            return true;
+        }
+    } else {
+        spec.domain(caps, gnssEnabled, domain);
+    }
+    return !domain.supported || writeDomain(writer, spec, domain);
+}
+
 /** @brief 写 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularSupported: 板型是否有 4G 承载。 @param group: 本帧发布的能力组。 @retval 是否成功。 */
 bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
                const settings::GnssCaps &caps, bool gnssEnabled, bool cellularSupported,
@@ -256,28 +281,8 @@ bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
         return ok && writer.endNested();
     }
     service.forEach([&](const settings::KeySpec &spec) noexcept {
-        if (!ok || (spec.access & settings::access::kWeb) == 0U ||
-            (spec.encode == nullptr && spec.owner != settings::Owner::kNet)) {
-            return;
-        }
-        const bool isCellular = spec.id >= settings::KeyId::kNetEnable;
-        if (isCellular != cellularOnly) {
-            return;
-        }
-        settings::Domain domain{};
-        if (isCellular) {
-            if (!service.domain(spec.id, domain) || !domain.supported) {
-                return;
-            }
-            settings::Value value{};
-            if (!service.get(spec.id, value)) {
-                return;
-            }
-        } else {
-            spec.domain(caps, gnssEnabled, domain);
-        }
-        if (domain.supported) {
-            ok = writeDomain(writer, spec, domain);
+        if (ok) {
+            ok = writeSettingCap(writer, service, spec, caps, gnssEnabled, cellularOnly);
         }
     });
     return ok && writer.endNested();
@@ -537,57 +542,77 @@ size_t buildConfigFrame(const settings::Service &service, std::span<char> out) n
     return ok ? writer.finish(out) : 0U;
 }
 
+namespace {
+
+/** @brief 编码蜂窝网络状态组。 @param writer: JSON 编码器。 @param net: 蜂窝状态快照。 @retval 是否成功。 */
+bool writeCellularGroup(web::JsonWriter &writer, const CellularWebStatus &net) noexcept
+{
+    return writer.beginNested("cellular") &&
+           writer.writeString("phase", net_status::phaseName(net.phase)) &&
+           writer.writeString("sim", net_status::simName(net.sim)) &&
+           writer.writeInt("csq", net.csq) &&
+           writer.writeBool("enable_pending", net.enablePending) &&
+           writer.writeString("ntrip", cellular::ntripStateName(net.ntrip)) &&
+           writer.writeString("ip", net.ip[0] != '\0' ? boundedView(net.ip) : "--") &&
+           writer.endNested();
+}
+
+struct StatusDiff {
+    bool dev{};
+    bool gnss{};
+    bool bt{};
+    bool net{};
+    bool corr{};
+    bool mqtt{};
+    bool fence{};
+    /** @brief 是否存在任一需要下发的分组。 @retval 至少一个分组需要下发。 */
+    [[nodiscard]] bool any() const noexcept
+    {
+        return dev || gnss || bt || net || corr || mqtt || fence;
+    }
+};
+
+/** @brief 计算当前与上一次状态快照之间需要下发的分组集合。 @param cur: 当前快照。 @param prev: 上次快照，空表示首帧全量。 @param mqttElapsedMs: 距上次 MQTT 推送耗时。 @retval 各分组下发标志。 */
+StatusDiff diffStatus(const StatusSnapshot &cur, const StatusSnapshot *prev,
+                      uint32_t mqttElapsedMs) noexcept
+{
+    return {
+        .dev = (prev == nullptr) || (cur.dev != prev->dev),
+        .gnss = (prev == nullptr) || (cur.gnss != prev->gnss),
+        .bt = (prev == nullptr) || (cur.bt != prev->bt),
+        .net = cur.cellularSupported && (prev == nullptr || cur.net != prev->net),
+        .corr = cur.corr.has_value() && (prev == nullptr || cur.corr != prev->corr),
+        .mqtt =
+            cur.mqtt.has_value() &&
+            shouldSendMqttGroup(cur.mqtt, prev != nullptr ? &prev->mqtt : nullptr, mqttElapsedMs),
+        .fence = (prev == nullptr) || (cur.fence != prev->fence),
+    };
+}
+
+} // namespace
+
 size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, std::span<char> out,
                         uint32_t mqttElapsedMs, bool *mqttSent) noexcept
 {
     if (mqttSent != nullptr) {
         *mqttSent = false;
     }
-    const bool sendDev = (prev == nullptr) || (cur.dev != prev->dev);
-    const bool sendGnss = (prev == nullptr) || (cur.gnss != prev->gnss);
-    const bool sendBt = (prev == nullptr) || (cur.bt != prev->bt);
-    const bool sendNet = cur.cellularSupported && (prev == nullptr || cur.net != prev->net);
-    const bool sendCorr = cur.corr.has_value() && (prev == nullptr || cur.corr != prev->corr);
-    const bool sendMqtt =
-        shouldSendMqttGroup(cur.mqtt, prev != nullptr ? &prev->mqtt : nullptr, mqttElapsedMs);
-    const bool sendFence = prev == nullptr || cur.fence != prev->fence;
-    if (!sendDev && !sendGnss && !sendBt && !sendNet && !sendCorr && !sendMqtt && !sendFence) {
+    const StatusDiff send = diffStatus(cur, prev, mqttElapsedMs);
+    if (!send.any()) {
         return 0U;
     }
     web::JsonWriter writer{};
     bool ok = writer.beginObject() && writer.writeString("t", "status");
-    if (ok && sendDev) {
-        ok = writeDevGroup(writer, cur.dev);
-    }
-    if (ok && sendGnss) {
-        ok = writeGnssGroup(writer, cur.gnss);
-    }
-    if (ok && sendBt) {
-        ok = writeBtGroup(writer, cur.bt);
-    }
-    if (ok && sendNet) {
-        const auto &net = cur.net;
-        ok = writer.beginNested("cellular") &&
-             writer.writeString("phase", net_status::phaseName(net.phase)) &&
-             writer.writeString("sim", net_status::simName(net.sim)) &&
-             writer.writeInt("csq", net.csq) &&
-             writer.writeBool("enable_pending", net.enablePending) &&
-             writer.writeString("ntrip", cellular::ntripStateName(net.ntrip)) &&
-             writer.writeString("ip", net.ip[0] != '\0' ? boundedView(net.ip) : "--") &&
-             writer.endNested();
-    }
-    if (ok && sendFence) {
-        ok = writeFenceGroup(writer, cur.fence);
-    }
-    if (ok && sendCorr) {
-        ok = writeCorrectionGroup(writer, *cur.corr);
-    }
-    if (ok && sendMqtt) {
-        ok = writeMqttGroup(writer, *cur.mqtt);
-    }
+    ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
+    ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
+    ok = ok && (!send.bt || writeBtGroup(writer, cur.bt));
+    ok = ok && (!send.net || writeCellularGroup(writer, cur.net));
+    ok = ok && (!send.fence || writeFenceGroup(writer, cur.fence));
+    ok = ok && (!send.corr || !cur.corr.has_value() || writeCorrectionGroup(writer, *cur.corr));
+    ok = ok && (!send.mqtt || !cur.mqtt.has_value() || writeMqttGroup(writer, *cur.mqtt));
     const size_t len = (ok && writer.endObject()) ? writer.finish(out) : 0U;
     if ((len > 0U) && (mqttSent != nullptr)) {
-        *mqttSent = sendMqtt;
+        *mqttSent = send.mqtt;
     }
     return len;
 }
@@ -620,22 +645,25 @@ size_t buildSatsFrame(const ::gnss::SatTable &table, uint32_t nowMs, std::span<c
     constexpr std::string_view kSuffix = "\"}";
     size_t pos = headerLen - kSuffix.size();
     std::memcpy(out.data(), header.data(), pos);
+    constexpr uint8_t kLowNibbleMask = 0x0FU;
     for (const auto &sat : std::span{table.sats}.first(count)) {
-        // 星座限于低 4 位；仰角与方位角低字节按模 256 转换，保留各自的线上位模式。
+        // 星座限于低 4 位，与使用位组合成单字节。
+        const uint8_t sys = static_cast<uint8_t>(sat.system) & kLowNibbleMask;
+        // sys 与使用位均在 uint8_t 范围内。
+        const auto sysFlags = static_cast<uint8_t>(sys | (sat.used ? 0x80U : 0U));
         const std::array<uint8_t, 6U> bytes{
-            static_cast<uint8_t>((static_cast<uint8_t>(sat.system) & 0x0FU) |
-                                 (sat.used ? 0x80U : 0U)),
+            sysFlags,
             sat.prn,
-            static_cast<uint8_t>(sat.elevDeg),
-            static_cast<uint8_t>(sat.azimDeg >> 8U),
-            static_cast<uint8_t>(sat.azimDeg),
+            static_cast<uint8_t>(sat.elevDeg),       // 按模 256 保留线上补码位模式
+            static_cast<uint8_t>(sat.azimDeg >> 8U), // 方位角高字节，已右移 8 位
+            static_cast<uint8_t>(sat.azimDeg),       // 方位角低字节，按模 256 截取
             sat.snrDbhz};
         for (const uint8_t byte : bytes) {
             out[pos++] = kHex[byte >> 4U];
-            out[pos++] = kHex[byte & 0x0FU];
+            out[pos++] = kHex[byte & kLowNibbleMask];
         }
     }
-    std::memcpy(out.data() + pos, kSuffix.data(), kSuffix.size());
+    std::ranges::copy(kSuffix, out.subspan(pos).begin());
     return frameLen;
 }
 
@@ -644,34 +672,29 @@ namespace {
 /** @brief 将数值写入固定宽度的十进制字段，左侧补零。 @param value: 能以该宽度表示的非负数。 @param[out] out: 数字缓冲。 */
 void writePaddedDecimal(uint32_t value, std::span<char> out) noexcept
 {
+    constexpr uint32_t kDecimalBase = 10U;
     for (auto digit = out.rbegin(); digit != out.rend(); ++digit) {
-        *digit = static_cast<char>('0' + value % 10U); // 单个 ASCII 数字可无损转换。
-        value /= 10U;
+        *digit = static_cast<char>('0' + value % kDecimalBase); // 单个 ASCII 数字可无损转换。
+        value /= kDecimalBase;
     }
 }
 
 /** @brief 写十进制度，保留符号与 9 位小数。 @param writer: JSON 编码器。 @param key: 字段名。 @param degreesE9: 定点经纬度。 @retval 是否成功。 */
 bool writeCoordinate(web::JsonWriter &writer, std::string_view key, int64_t degreesE9) noexcept
 {
-    constexpr uint32_t kScale = 1'000'000'000U;
-    constexpr size_t kFractionDigits = 9U;
-    std::array<char, sizeof("-9223372036.854775808") - 1U> text{};
+    constexpr uint64_t kScale = 1'000'000'000ULL;
+    std::array<char, sizeof("-9223372036.854775808")> text{};
     // 用无符号模运算取幅值，INT64_MIN 也不会发生有符号溢出。
     const auto bits = static_cast<uint64_t>(degreesE9);
     const auto magnitude = degreesE9 < 0 ? 0U - bits : bits;
-    char *whole = text.data();
-    if (degreesE9 < 0) {
-        *whole++ = '-';
-    }
-    char *const dotBound = text.end() - kFractionDigits - 1U;
-    const auto [dot, error] = std::to_chars(whole, dotBound, magnitude / kScale);
-    if (error != std::errc{}) {
+    const int written =
+        std::snprintf(text.data(), text.size(), "%s%llu.%09llu", degreesE9 < 0 ? "-" : "",
+                      static_cast<unsigned long long>(magnitude / kScale),
+                      static_cast<unsigned long long>(magnitude % kScale));
+    if (written <= 0 || static_cast<size_t>(written) >= text.size()) {
         return false;
     }
-    *dot = '.';
-    // 余数小于 kScale，可无损转为 uint32_t。
-    writePaddedDecimal(static_cast<uint32_t>(magnitude % kScale), {dot + 1, kFractionDigits});
-    return writer.writeString(key, {text.data(), dot + 1 + kFractionDigits});
+    return writer.writeString(key, {text.data(), static_cast<size_t>(written)});
 }
 
 /** @brief 仅写出有值的 16 位遥测字段。 @param writer: JSON 编码器。 @param key: 字段名。 @param value: 快照值或未知标记。 @retval 是否成功。 */
@@ -700,18 +723,25 @@ size_t buildPosFrame(const data::GnssFix &position, uint32_t nowMs, std::span<ch
                  writer.writeUInt("speed_mmps", fix.speedMmps) &&
                  writer.writeUInt("course_cdeg", fix.courseCdeg);
         }
-        char utc[] = "00:00:00.000";
+        constexpr size_t kUtcLen = 12U;
+        constexpr size_t kMinuteOffset = 3U;
+        constexpr size_t kSecondOffset = 6U;
+        constexpr size_t kMsOffset = 9U;
+        constexpr size_t kMsDigits = 3U;
+        std::array<char, kUtcLen> utc{'0', '0', ':', '0', '0', ':', '0', '0', '.', '0', '0', '0'};
         constexpr uint32_t kMsPerSec = 1000U;
-        writePaddedDecimal(fix.utc.hour, {utc, 2U});
-        writePaddedDecimal(fix.utc.minute, {utc + 3, 2U});
-        writePaddedDecimal(fix.utc.ms / kMsPerSec, {utc + 6, 2U});
-        writePaddedDecimal(fix.utc.ms % kMsPerSec, {utc + 9, 3U});
+        const std::span<char> utcSpan{utc};
+        writePaddedDecimal(fix.utc.hour, utcSpan.first(2U));
+        writePaddedDecimal(fix.utc.minute, utcSpan.subspan(kMinuteOffset, 2U));
+        writePaddedDecimal(fix.utc.ms / kMsPerSec, utcSpan.subspan(kSecondOffset, 2U));
+        writePaddedDecimal(fix.utc.ms % kMsPerSec, utcSpan.subspan(kMsOffset, kMsDigits));
         ok = ok && writer.writeUInt("sats", fix.satsUsed) &&
              writeKnownU16(writer, "hdop", fix.hdopX100) &&
              writeKnownU16(writer, "pdop", fix.pdopX100) &&
              writeKnownU16(writer, "vdop", fix.vdopX100) &&
              writeKnownU16(writer, "diff_age_ds", fix.diffAgeDs) &&
-             writeKnownU16(writer, "station", fix.diffStation) && writer.writeString("utc", utc);
+             writeKnownU16(writer, "station", fix.diffStation) &&
+             writer.writeString("utc", {utc.data(), utc.size()});
     }
     return ok && writer.endObject() ? writer.finish(out) : 0U;
 }

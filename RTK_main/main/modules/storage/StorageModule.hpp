@@ -348,6 +348,9 @@ private:
     void publishApn(const ApnConfig &apn) noexcept;
     void renewEnableToken() noexcept;
     void pollNetEnable() noexcept;
+    /** @brief 记录白名单写入结果并发布状态。 @param error: NVS 写入结果。 @param count: 写入条数。
+     * @note 仅 kLink，poll 内调用。 */
+    void recordWhitelistSave(esp_err_t error, size_t count) noexcept;
     [[nodiscard]] fw::Result commitApn(const ApnPatch &patch, bool navStandby = false) noexcept;
     [[nodiscard]] fw::Result applyApnGroup(const fw::Command &cmd) noexcept;
     /**

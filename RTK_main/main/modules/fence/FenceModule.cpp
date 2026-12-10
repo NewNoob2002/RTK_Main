@@ -29,6 +29,8 @@ constexpr uint16_t kDetail = 0x61U;
 constexpr uint16_t kControl = 0x62U;
 #if RTK_GNSS_ENABLED
 constexpr uint32_t kFixExpiryMs = 2000U;
+// 跨任务提交的最长等待；超时仍在队列中的请求被撤回。
+constexpr uint32_t kSubmitWaitMs = 2000U;
 #endif
 constexpr uint32_t kAlarmRefreshMs = 25000U;
 constexpr auto kFenceSource = indicator::Source::kFenceFirst;
@@ -84,24 +86,33 @@ fw::Status erase(void *, const char *key) noexcept
     return mutate(key, {});
 }
 
+/** @brief 判断 MQTT 结果是否已进入执行，可用其请求时刻校准 UTC。 @param code: 线路结果码。 @retval 可用时为真。 */
+bool acceptedTime(uint8_t code) noexcept
+{
+    const auto value = static_cast<Code>(code);
+    return value == Code::kOk || value == Code::kBusy || value == Code::kIo ||
+           value >= Code::kTxnInvalid;
+}
+
 /** @brief 读取单调时钟。 @retval 时间戳，单位为毫秒。 */
 uint64_t uptime() noexcept
 {
     // esp_timer_get_time 返回非负开机微秒。
-    return static_cast<uint64_t>(esp_timer_get_time()) / 1000U;
+    return static_cast<uint64_t>(esp_timer_get_time()) / kUsPerMsec;
 }
 
 #if RTK_GNSS_ENABLED
 /** @brief 将 GNSS UTC 转为 Unix 毫秒。 @param utc: UTC 字段。 @retval 非法或未知的 UTC 返回 0。 @note 纯函数，线程及 ISR 安全。 */
 uint64_t gnssEpoch(const gnss::UtcTime &utc) noexcept
 {
-    if (utc.ms >= 60000U) {
+    if (utc.ms >= kMsPerMin) {
         return 0U;
     }
     // 已校验分钟内毫秒，拆出的秒数至多 59，余数至多 999。
-    return utcToEpochMs(utc.year, utc.month, utc.day, utc.hour, utc.minute,
-                        static_cast<uint8_t>(utc.ms / 1000U),
-                        static_cast<uint16_t>(utc.ms % 1000U));
+    const auto sec = static_cast<uint8_t>(utc.ms / kMsPerSec);
+    // 同上，余数小于 1000，u16 足够表示。
+    const auto msec = static_cast<uint16_t>(utc.ms % kMsPerSec);
+    return utcToEpochMs(utc.year, utc.month, utc.day, utc.hour, utc.minute, sec, msec);
 }
 
 #endif
@@ -165,12 +176,12 @@ fw::Status FenceModule::access(void (*action)(FenceModule &, void *) noexcept, v
     } else {
         const auto expiry = rtos::nowMs();
         while (!request.done.load(std::memory_order_acquire)) {
-            if (rtos::nowMs() - expiry > 2000U) {
+            if (rtos::nowMs() - expiry > kSubmitWaitMs) {
                 taskENTER_CRITICAL(&queueMux_);
                 const auto queued = std::find(queue_.begin(), queue_.end(), &request);
                 const bool cancelled = queued != queue_.end();
                 if (cancelled) {
-                    std::move(queued + 1, queue_.end(), queued);
+                    std::move(std::next(queued), queue_.end(), queued);
                     queue_.back() = nullptr;
                 }
                 taskEXIT_CRITICAL(&queueMux_);
@@ -191,7 +202,7 @@ void FenceModule::drain() noexcept
         taskENTER_CRITICAL(&queueMux_);
         auto *request = queue_.front();
         if (request != nullptr) {
-            std::move(queue_.begin() + 1, queue_.end(), queue_.begin());
+            std::move(std::next(queue_.begin()), queue_.end(), queue_.begin());
             queue_.back() = nullptr;
         }
         taskEXIT_CRITICAL(&queueMux_);
@@ -216,54 +227,66 @@ fw::Status FenceModule::submitWrite(const FenceOp *op, FenceResult &out) noexcep
     }
     struct Args {
         const FenceOp *op;
-        FenceResult &out;
-    } args{op, out};
+        FenceResult *out;
+    } args{op, &out};
     return access(
         [](FenceModule &self, void *user) noexcept {
             // 回调与 Args 在同步 access 中成对绑定。
             const auto &a = *static_cast<Args *>(user);
-            const uint8_t slot = a.op != nullptr ? a.op->slot : kNoSlot;
-            const store::WriteGuard guard;
-            if (!guard.active()) {
-                a.out = {Code::kBusy, slot};
-                return;
-            }
-            if (a.op == nullptr && !self.prepareNavWrite(self.navOperation_)) {
-                a.out = {Code::kInvalid, kNoSlot};
-                return;
-            }
-            const auto &operation = a.op != nullptr ? *a.op : self.navOperation_;
-            const auto kind = operation.kind;
-            a.out = self.store_.apply(operation, self.scratch(), self.time_.stamp(uptime()));
-            if (a.op == nullptr) {
-                self.navOperation_.record = {};
-                self.navOperation_.name = {};
-            }
-            if (a.out.code == Code::kIo) {
-                FW_LOGE(fw::TraceCat::kSys, "fence persistence failed slot=%u",
-                        static_cast<unsigned>(a.out.slot));
-                if (a.out.slot < kSlots && self.store_.list()[a.out.slot].count == 0U) {
-                    self.status_.slots[a.out.slot] = {};
-                    self.previous_[a.out.slot] = {};
-                    self.dirty_ = true;
-                }
-            }
-            if (a.out.code != Code::kOk) {
-                return;
-            }
-            self.dirty_ = true;
-            if (kind != Op::kProfile) {
-                self.changed(a.out, operation.src, false);
-                self.status_.slots[a.out.slot] = {};
-                self.previous_[a.out.slot] = {};
-                if (a.out.selfCrossing) {
-                    FW_LOGW(fw::TraceCat::kSys, "fence self intersection slot=%u",
-                            unsigned(a.out.slot));
-                }
-            }
-            self.publishMqttSnapshot();
+            *a.out = self.runWrite(a.op);
         },
         &args);
+}
+
+FenceResult FenceModule::runWrite(const FenceOp *op) noexcept
+{
+    const store::WriteGuard guard;
+    if (!guard.active()) {
+        return {Code::kBusy, op != nullptr ? op->slot : kNoSlot};
+    }
+    if (op == nullptr && !prepareNavWrite(navOperation_)) {
+        return {Code::kInvalid, kNoSlot};
+    }
+    const auto &operation = op != nullptr ? *op : navOperation_;
+    const auto kind = operation.kind;
+    const auto source = operation.src;
+    const FenceResult out = store_.apply(operation, scratch(), time_.stamp(uptime()));
+    if (op == nullptr) {
+        navOperation_.record = {};
+        navOperation_.name = {};
+    }
+    if (out.code == Code::kIo) {
+        FW_LOGE(fw::TraceCat::kSys, "fence persistence failed slot=%u",
+                static_cast<unsigned>(out.slot));
+        if (out.slot < kSlots && store_.list()[out.slot].count == 0U) {
+            resetSlotState(out.slot);
+        }
+    }
+    if (out.code != Code::kOk) {
+        return out;
+    }
+    dirty_ = true;
+    if (kind != Op::kProfile) {
+        recordSlotWrite(out, source);
+    }
+    publishMqttSnapshot();
+    return out;
+}
+
+void FenceModule::recordSlotWrite(const FenceResult &out, Src source) noexcept
+{
+    changed(out, source, false);
+    resetSlotState(out.slot);
+    if (out.selfCrossing) {
+        FW_LOGW(fw::TraceCat::kSys, "fence self intersection slot=%u", unsigned(out.slot));
+    }
+}
+
+void FenceModule::resetSlotState(uint8_t slot) noexcept
+{
+    status_.slots[slot] = {};
+    previous_[slot] = {};
+    dirty_ = true;
 }
 
 fence::Stamp FenceModule::setHostTime(uint64_t epochMs) noexcept
@@ -415,7 +438,7 @@ void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept
 void FenceModule::boundary(uint8_t slot, bool enter, Point point, Stamp stamp) noexcept
 {
     const auto &entry = store_.list()[slot];
-    const auto type = static_cast<uint8_t>(entry.type & 0x0fU); // 索引低半字节是档案类型。
+    const auto type = static_cast<uint8_t>(entry.type & kLowNibble); // 索引低半字节是档案类型。
     const auto warn = entry.type >> 4U;
     const auto &profile = store_.getProfile().entries[type];
     const bool alarm = profile.mode != 0U && (entry.flags & 1U) != 0U &&
@@ -464,50 +487,60 @@ void FenceModule::serveMqtt(uint32_t nowMs) noexcept
     } else if (!admitted.admitted() || !guard.active()) {
         r.code = static_cast<uint8_t>(Code::kBusy); // 关机写入门控已关闭。
     } else {
-        const auto now = uptime();
-        const auto result = mqtt::execute(*request, store_, workspace_, nowMs, time_.stamp(now));
-        if (request->timePresent &&
-            (r.code == 0U || r.code == 5U || r.code == 6U || r.code >= 8U)) {
-            // 32 位接收时刻只用于求有界时差，UTC 偏移基于完整开机时钟。
-            const uint32_t age = nowMs - request->receivedMs;
-            if (now >= age) {
-                time_.setServerEpoch(request->epoch, now - age);
-            }
-        }
-        if (result.code == Code::kOk) {
-            if (r.op == mqtt::Op::kCommit && result.changed != 0U) {
-                for (size_t i = 0U; i < kSlots; ++i) {
-                    if ((result.changed & (1U << i)) != 0U) {
-                        status_.slots[i] = {};
-                        previous_[i] = {};
-                    }
-                }
-                changed(result, Src::kMqtt, true);
-                dirty_ = true;
-            } else if (r.op == mqtt::Op::kPatch || r.op == mqtt::Op::kDel ||
-                       (r.op == mqtt::Op::kPut && request->txn == 0U)) {
-                status_.slots[result.slot] = {};
-                previous_[result.slot] = {};
-                changed(result, Src::kMqtt, false);
-                dirty_ = true;
-            } else if (r.op == mqtt::Op::kProfileSet) {
-                dirty_ = true;
-            }
-        } else if (result.code == Code::kIo) {
-            dirty_ = true;
-            if (!store_.readable()) {
-                status_.slots.fill({});
-                previous_.fill({});
-            } else if (result.slot < kSlots && store_.list()[result.slot].count == 0U) {
-                status_.slots[result.slot] = {};
-                previous_[result.slot] = {};
-            }
-        }
+        executeMqtt(*request, nowMs);
     }
     publishMqttSnapshot();
     request->done.store(true, std::memory_order_release);
     if (wakeNet_ != nullptr) {
         wakeNet_();
+    }
+}
+
+void FenceModule::executeMqtt(mqtt::Exchange &request, uint32_t nowMs) noexcept
+{
+    const auto now = uptime();
+    const auto result = mqtt::execute(request, store_, workspace_, nowMs, time_.stamp(now));
+    if (request.timePresent && acceptedTime(request.reply.code)) {
+        // 32 位接收时刻只用于求有界时差，UTC 偏移基于完整开机时钟。
+        const uint32_t age = nowMs - request.receivedMs;
+        if (now >= age) {
+            time_.setServerEpoch(request.epoch, now - age);
+        }
+    }
+    if (result.code == Code::kOk) {
+        applyMqttOk(request, result);
+    } else if (result.code == Code::kIo) {
+        dirty_ = true;
+        if (!store_.readable()) {
+            status_.slots.fill({});
+            previous_.fill({});
+        } else if (result.slot < kSlots && store_.list()[result.slot].count == 0U) {
+            status_.slots[result.slot] = {};
+            previous_[result.slot] = {};
+        }
+    }
+}
+
+void FenceModule::applyMqttOk(const mqtt::Exchange &request, const FenceResult &result) noexcept
+{
+    const auto op = request.reply.op;
+    if (op == mqtt::Op::kCommit && result.changed != 0U) {
+        for (size_t i = 0U; i < kSlots; ++i) {
+            if ((result.changed & (1U << i)) != 0U) {
+                status_.slots[i] = {};
+                previous_[i] = {};
+            }
+        }
+        changed(result, Src::kMqtt, true);
+        dirty_ = true;
+    } else if (op == mqtt::Op::kPatch || op == mqtt::Op::kDel ||
+               (op == mqtt::Op::kPut && request.txn == 0U)) {
+        status_.slots[result.slot] = {};
+        previous_[result.slot] = {};
+        changed(result, Src::kMqtt, false);
+        dirty_ = true;
+    } else if (op == mqtt::Op::kProfileSet) {
+        dirty_ = true;
     }
 }
 
@@ -522,40 +555,15 @@ size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payloa
     if (frame.msgId == kList && frame.type == proto::msg_type::kQuery) {
         return navList(store_.list(), payload);
     }
-    std::array<char, kNameBytes> name{};
     if (frame.type == proto::msg_type::kSet && navWriteId_ == 0U) {
         if (frame.msgId == kDetail) {
             return deferNavWrite(frame, deferred);
         }
         if (frame.msgId == kControl) {
-            const auto code = navSetCode(frame.payload);
-            if (code == NavSetCode::kPoint) {
-                // 旧客户端可省略名称，但名称域的 16 字节必须全零。
-                const bool unnamed = std::ranges::all_of(frame.payload.first<kNameBytes>(),
-                                                         [](uint8_t byte) { return byte == 0U; });
-                const bool matches =
-                    unnamed || (navName(frame.payload, name) && name == navDraft_.name);
-                return navResult(payload, matches && appendNavPoint());
-            }
-            if (code != NavSetCode::kInvalid && navName(frame.payload, name)) {
-                if (code == NavSetCode::kStart) {
-                    if (store_.find(name) == kNoSlot && store_.findFree() == kNoSlot) {
-                        return navResult(payload, false);
-                    }
-                    navDraft_.name = name;
-                    navDraft_.count = 0U;
-                    navDraft_.enabled = frame.payload[16];
-                    navDraft_.warnType = frame.payload[18];
-                    navDraft_.outputs = navOutputs(frame.payload);
-                    return navResult(payload, true);
-                }
-                if (code != NavSetCode::kFinish ||
-                    (navDraft_.count >= 3U && navDraft_.name == name)) {
-                    return deferNavWrite(frame, deferred);
-                }
-            }
+            return navControl(frame, payload, deferred);
         }
     }
+    std::array<char, kNameBytes> name{};
     if (frame.msgId != kDetail || frame.type != proto::msg_type::kQuery ||
         !navName(frame.payload, name)) {
         return navResult(payload, false);
@@ -563,6 +571,39 @@ size_t FenceModule::nav(const proto::FrameView &frame, std::span<uint8_t> payloa
     std::span<uint8_t> record;
     return fw::isOk(get(store_.find(name), record)) ? navDetail(record, payload)
                                                     : navResult(payload, false);
+}
+
+size_t FenceModule::navControl(const proto::FrameView &frame, std::span<uint8_t> payload,
+                               core::DeferredHook &deferred) noexcept
+{
+    std::array<char, kNameBytes> name{};
+    const auto code = navSetCode(frame.payload);
+    if (code == NavSetCode::kPoint) {
+        // 旧客户端可省略名称，但名称域的 16 字节必须全零。
+        const bool unnamed = std::ranges::all_of(frame.payload.first<kNameBytes>(),
+                                                 [](uint8_t byte) { return byte == 0U; });
+        const bool matches = unnamed || (navName(frame.payload, name) && name == navDraft_.name);
+        return navResult(payload, matches && appendNavPoint());
+    }
+    if (code == NavSetCode::kInvalid || !navName(frame.payload, name)) {
+        return navResult(payload, false);
+    }
+    if (code == NavSetCode::kStart) {
+        if (store_.find(name) == kNoSlot && store_.findFree() == kNoSlot) {
+            return navResult(payload, false);
+        }
+        navDraft_.name = name;
+        navDraft_.count = 0U;
+        navDraft_.enabled = frame.payload[navset::kEnabled];
+        navDraft_.warnType = frame.payload[navset::kWarn];
+        navDraft_.outputs = navOutputs(frame.payload);
+        return navResult(payload, true);
+    }
+    if (code != NavSetCode::kFinish || (navDraft_.count >= kMinPoints && navDraft_.name == name)) {
+        return deferNavWrite(frame, deferred);
+    }
+    // 控制帧不是 0x61 查询，未命中的分支统一回失败。
+    return navResult(payload, false);
 }
 
 bool FenceModule::appendNavPoint() noexcept
@@ -574,7 +615,7 @@ bool FenceModule::appendNavPoint() noexcept
     const auto fix = appContext().data.gnssFix.read().fix;
     Point point{};
     if (!fix.valid || rtos::nowMs() - fix.updateMs > kFixExpiryMs ||
-        !quantize(double(fix.latE9) * 1e-9, double(fix.lonE9) * 1e-9, point)) {
+        !quantize(double(fix.latE9) * kE9ToDeg, double(fix.lonE9) * kE9ToDeg, point)) {
         return false;
     }
     if (navDraft_.count == 0U || navDraft_.points[navDraft_.count - 1U] != point) {
@@ -617,7 +658,7 @@ bool FenceModule::prepareNavWrite(FenceOp &op) noexcept
         if (input.empty() || input.size() > kRecordBytes + kPointBytes) {
             return false;
         }
-        auto record = std::span{workspace_}.first(input.size());
+        const auto record = std::span{workspace_}.first(input.size());
         std::memcpy(record.data(), input.data(), input.size());
         if (!normalizeNavCoordinates(record)) {
             return false;
@@ -635,8 +676,8 @@ bool FenceModule::prepareNavWrite(FenceOp &op) noexcept
     op.name = navWritePayload_.first(kNameBytes);
     if (code == NavSetCode::kPatch) {
         op.kind = Op::kPatch;
-        op.enabled = navWritePayload_[16];
-        op.warnType = navWritePayload_[18];
+        op.enabled = navWritePayload_[navset::kEnabled];
+        op.warnType = navWritePayload_[navset::kWarn];
         op.outputs = navOutputs(navWritePayload_);
     } else {
         op.kind = Op::kDel;
@@ -659,9 +700,9 @@ std::span<const uint8_t> FenceModule::encodeNavDraft() noexcept
     header.zeros(2U);
     for (size_t i = 0U; i < navDraft_.count; ++i) {
         const auto point = navDraft_.points[i];
-        auto bytes = record.subspan(kHeadBytes + i * kPointBytes);
-        writeCoordinate(bytes.first<8>(), double(point.lat) * 1e-7);
-        writeCoordinate(bytes.subspan<8, 8>(), double(point.lon) * 1e-7);
+        const auto bytes = record.subspan(kHeadBytes + i * kPointBytes);
+        writeCoordinate(bytes.first<kCoordBytes>(), double(point.lat) * kE7ToDeg);
+        writeCoordinate(bytes.subspan<kCoordBytes, kCoordBytes>(), double(point.lon) * kE7ToDeg);
     }
     return record;
 }
@@ -705,13 +746,14 @@ Inside FenceModule::locate(uint8_t slot, Point point, uint32_t nowMs) noexcept
     if (!meta.box.contains(point)) {
         return Inside::kOut;
     }
-    if (nowMs - lastReadMs_ >= 1000U) {
+    if (nowMs - lastReadMs_ >= kMsPerSec) {
         readCount_ = 0U;
     }
     // 相邻读相差不足一秒时，十项跨度小于 10 秒；可用低 16 位计算差值。
     const auto lowMs = static_cast<uint16_t>(nowMs & UINT16_MAX);
-    if (readCount_ == readTimes_.size() &&
-        static_cast<uint16_t>(lowMs - readTimes_[readHead_]) < 1000U) {
+    // 同上，16 位无符号差值衡量 10 秒内间隔。
+    const auto deltaMs = static_cast<uint16_t>(lowMs - readTimes_[readHead_]);
+    if (readCount_ == readTimes_.size() && deltaMs < kMsPerSec) {
         return Inside::kDeferred;
     }
     readTimes_[readHead_] = lowMs;
@@ -733,59 +775,75 @@ Inside FenceModule::locate(uint8_t slot, Point point, uint32_t nowMs) noexcept
                             : Inside::kUnknown;
 }
 
-void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
+FenceModule::Alarm FenceModule::selectAlarm(bool valid) const noexcept
 {
-    uint8_t winner{kNoSlot};
-    uint8_t winnerType{};
-    uint8_t mask{};
+    Alarm alarm{};
+    if (!valid || !store_.readable() || !store_.profileReadable()) {
+        return alarm;
+    }
     const auto &profile = store_.getProfile();
-    uint16_t blink = kDefaultBlink;
-    if (valid && store_.readable() && store_.profileReadable()) {
-        for (uint8_t i = 0U; i < kSlots; ++i) {
-            const auto &entry = store_.list()[i];
-            const auto warn = entry.type >> 4U;
-            const auto inside = status_.slots[i];
-            const auto &settings = profile.entries[entry.type & 0x0fU];
-            const auto profileMask = settings.outputs();
-            const auto activeOutputs = (entry.flags >> 1U) & profileMask;
-            if ((entry.flags & 1U) != 0U && profileMask != 0U &&
-                ((warn == 1U && inside == Inside::kIn) || (warn == 2U && inside == Inside::kOut)) &&
-                (winner == kNoSlot || warn < winnerType)) {
-                winner = i;
-                // 档案、记录标志和报警类型都已验证在 u8 范围内。
-                winnerType = static_cast<uint8_t>(warn);
-                mask = static_cast<uint8_t>(activeOutputs);
-                blink = settings.blinkMs;
-            }
+    for (uint8_t i = 0U; i < kSlots; ++i) {
+        const auto &entry = store_.list()[i];
+        const auto warn = entry.type >> kNibbleBits;
+        const auto inside = status_.slots[i];
+        const auto &settings = profile.entries[entry.type & kLowNibble];
+        const auto profileMask = settings.outputs();
+        const auto activeOutputs = (entry.flags >> kFlagLedBit) & profileMask;
+        const bool triggered = (warn == kWarnEnter && inside == Inside::kIn) ||
+                               (warn == kWarnExit && inside == Inside::kOut);
+        if ((entry.flags & 1U) != 0U && profileMask != 0U && triggered &&
+            (alarm.slot == kNoSlot || warn < alarm.type)) {
+            // 档案、记录标志和报警类型都已验证在 u8 范围内。
+            alarm = {i, static_cast<uint8_t>(warn), static_cast<uint8_t>(activeOutputs),
+                     settings.blinkMs};
         }
     }
+    return alarm;
+}
+
+void FenceModule::playAlarm(const Alarm &alarm, uint32_t nowMs) noexcept
+{
+    const auto pattern = alarm.type == kWarnEnter ? indicator::PatternId::kFenceEnter
+                                                  : indicator::PatternId::kFenceExit;
+    const uint8_t mask = alarm.mask;
+    const uint16_t blink = alarm.blink;
+    auto result = fw::Status::kInvalidArg;
+    // 掩码位与 Slot::flags 的输出位一一对应（右移 kFlagLedBit 后）：bit0 LED、bit1 马达、bit2 蜂鸣。
+    constexpr uint8_t kLedBit = 1U;
+    constexpr uint8_t kMotorBit = 1U << (kFlagMotorBit - kFlagLedBit);
+    constexpr uint8_t kBeepBit = 1U << (kFlagBeepBit - kFlagLedBit);
+    if (blink == kDefaultBlink || (mask & kLedBit) == 0U) {
+        result = indicator::play(kFenceSource, pattern, mask);
+    } else if (const auto *base = indicator::defaultPattern(pattern); base != nullptr) {
+        auto spec =
+            indicator::applyMask(*base, true, (mask & kBeepBit) != 0U, (mask & kMotorBit) != 0U);
+        // 0 表示常亮；闪烁周期 100..2000 ms，奇数的额外毫秒留给熄灭段。
+        spec.led.onMs = blink == 0U ? indicator::kMinPulseMs : blink / 2U;
+        spec.led.offMs = blink - blink / 2U;
+        result = indicator::play(kFenceSource, spec);
+    }
+    alarmPlaying_ = fw::isOk(result);
+    if (alarmPlaying_) {
+        alarmMask_ = mask;
+        alarmType_ = alarm.type;
+        alarmBlink_ = blink;
+        alarmStartMs_ = nowMs;
+    }
+}
+
+void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
+{
+    const Alarm alarm = selectAlarm(valid);
+    const uint8_t winner = alarm.slot;
     if (winner == kNoSlot) {
         if (status_.alarmSlot != kNoSlot) {
             indicator::stop(kFenceSource);
         }
         alarmPlaying_ = false;
-    } else if (!alarmPlaying_ || winner != status_.alarmSlot || mask != alarmMask_ ||
-               winnerType != alarmType_ || blink != alarmBlink_ ||
+    } else if (!alarmPlaying_ || winner != status_.alarmSlot || alarm.mask != alarmMask_ ||
+               alarm.type != alarmType_ || alarm.blink != alarmBlink_ ||
                nowMs - alarmStartMs_ >= kAlarmRefreshMs) {
-        const auto pattern =
-            winnerType == 1U ? indicator::PatternId::kFenceEnter : indicator::PatternId::kFenceExit;
-        auto result = fw::Status::kInvalidArg;
-        if (blink == kDefaultBlink || (mask & 1U) == 0U) {
-            result = indicator::play(kFenceSource, pattern, mask);
-        } else if (const auto *base = indicator::defaultPattern(pattern); base != nullptr) {
-            auto spec = indicator::applyMask(*base, true, (mask & 4U) != 0U, (mask & 2U) != 0U);
-            // 0 表示常亮；闪烁周期 100..2000 ms，奇数的额外毫秒留给熄灭段。
-            spec.led.onMs = blink == 0U ? indicator::kMinPulseMs : blink / 2U;
-            spec.led.offMs = blink - blink / 2U;
-            result = indicator::play(kFenceSource, spec);
-        }
-        alarmPlaying_ = fw::isOk(result);
-        if (alarmPlaying_) {
-            alarmMask_ = mask;
-            alarmType_ = winnerType;
-            alarmBlink_ = blink;
-            alarmStartMs_ = nowMs;
-        }
+        playAlarm(alarm, nowMs);
     }
     status_.alarmSlot = winner;
     status_.alarmState = !valid              ? proto::alarm::kStateNoFix
@@ -827,34 +885,41 @@ void FenceModule::update(uint32_t nowMs) noexcept
     }
     dirty_ = false;
     Point point{};
-    const bool valid = fresh && quantize(double(fix.latE9) * 1e-9, double(fix.lonE9) * 1e-9, point);
+    const bool valid =
+        fresh && quantize(double(fix.latE9) * kE9ToDeg, double(fix.lonE9) * kE9ToDeg, point);
     if (!valid) {
         status_.slots.fill(Inside::kUnknown);
         previous_.fill(Inside::kUnknown);
     } else if (newFix) {
-        for (size_t n = 0; n < kSlots; ++n) {
-            // 轮换首槽，读限额不足时不让后槽永久饥饿。
-            const auto i = static_cast<uint8_t>((nextSlot_ + n) % kSlots);
-            const auto here = locate(i, point, nowMs);
-            if (here != Inside::kDeferred) {
-                const auto prior = status_.slots[i];
-                settle(status_.slots[i], previous_[i], here);
-                const auto settled = status_.slots[i];
-                if ((prior == Inside::kIn && settled == Inside::kOut) ||
-                    (prior == Inside::kOut && settled == Inside::kIn)) {
-                    const auto now = uptime();
-                    boundary(i, settled == Inside::kIn, point,
-                             time_.stamp(now >= age ? now - age : now));
-                }
-            }
-        }
-        nextSlot_ = static_cast<uint8_t>((nextSlot_ + 1U) % kSlots);
+        evaluateSlots(point, nowMs, age);
     }
     fixMs_ = fix.updateMs;
     publish(valid, nowMs);
 #else
     publish(false, nowMs);
 #endif
+}
+
+void FenceModule::evaluateSlots(Point point, uint32_t nowMs, uint32_t age) noexcept
+{
+    for (size_t n = 0; n < kSlots; ++n) {
+        // 轮换首槽，读限额不足时不让后槽永久饥饿。
+        const auto i = static_cast<uint8_t>((nextSlot_ + n) % kSlots);
+        const auto here = locate(i, point, nowMs);
+        if (here == Inside::kDeferred) {
+            continue;
+        }
+        const auto prior = status_.slots[i];
+        settle(status_.slots[i], previous_[i], here);
+        const auto settled = status_.slots[i];
+        if ((prior == Inside::kIn && settled == Inside::kOut) ||
+            (prior == Inside::kOut && settled == Inside::kIn)) {
+            const auto now = uptime();
+            boundary(i, settled == Inside::kIn, point, time_.stamp(now >= age ? now - age : now));
+        }
+    }
+    // 槽位总数 kSlots 在 uint8_t 范围内，取模结果安全。
+    nextSlot_ = static_cast<uint8_t>((nextSlot_ + 1U) % kSlots);
 }
 
 void FenceModule::poll(uint32_t nowMs) noexcept

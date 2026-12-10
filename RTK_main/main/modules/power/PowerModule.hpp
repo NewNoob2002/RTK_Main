@@ -485,6 +485,8 @@ private:
      * @note 仅 init 或 kLink 调用，不阻塞，非 ISR。
      */
     void publishSnapshot(const PinLevels &pins, bool force) noexcept;
+    /** @brief 打印初始化时的充电器/电池状态。 @param pins: 初始采样。 @note 仅 init 调用。 */
+    void logInitState(const PinLevels &pins) const noexcept;
 
     AppContext *context_ = nullptr;
     bool active_ = false;

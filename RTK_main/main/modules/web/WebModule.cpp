@@ -11,7 +11,6 @@
 #endif
 
 #include <algorithm>
-#include <memory>
 #include <new>
 #include <type_traits>
 #include <cstring>
@@ -209,7 +208,7 @@ WebModule::ClientSlot *WebModule::findClient(int fd, uint32_t gen) noexcept
 void WebModule::registerClient(int fd, uint32_t gen) noexcept
 {
     // 清理同 fd 的历史残余槽位，避免 fd 复用后旧解锁/同步态串联。
-    for (auto &slot : rt_->clients) {
+    for (const auto &slot : rt_->clients) {
         if (slot.active && (slot.fd == fd)) {
             unregisterClient(slot.fd, slot.gen);
         }
@@ -1037,22 +1036,13 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
     }
 }
 
-void WebModule::pollTelemetryPush() noexcept
+void WebModule::selectTelemetryTargets(
+    size_t budget, std::array<std::array<bool, kMaxWsClients>, 2U> &targets) noexcept
 {
 #if RTK_GNSS_ENABLED
-    const size_t free = rt_->txMailbox.freeSlots();
-    if (free <= kTxReservedCtrlSlots) {
-        return;
-    }
-
-    constexpr size_t kSats = 0U;
-    constexpr size_t kPos = 1U;
     constexpr size_t kFrameKinds = 2U;
     constexpr size_t kDeliveries = kMaxWsClients * kFrameKinds;
-    std::array<std::array<bool, kMaxWsClients>, kFrameKinds> targets{};
-    size_t budget = free - kTxReservedCtrlSlots;
     const size_t first = rt_->nextTelemetryDelivery;
-    // kLink 是唯一生产者。按客户端和帧类型轮换，再按类型集中编码与发送。
     for (size_t offset = 0U; offset < kDeliveries && budget > 0U; ++offset) {
         const size_t delivery = (first + offset) % kDeliveries;
         const size_t client = delivery / kFrameKinds;
@@ -1064,6 +1054,25 @@ void WebModule::pollTelemetryPush() noexcept
         rt_->nextTelemetryDelivery = (delivery + 1U) % kDeliveries;
         --budget;
     }
+#else
+    static_cast<void>(budget);
+    static_cast<void>(targets);
+#endif
+}
+
+void WebModule::pollTelemetryPush() noexcept
+{
+#if RTK_GNSS_ENABLED
+    const size_t free = rt_->txMailbox.freeSlots();
+    if (free <= kTxReservedCtrlSlots) {
+        return;
+    }
+
+    constexpr size_t kSats = 0U;
+    constexpr size_t kPos = 1U;
+    constexpr size_t kFrameKinds = 2U;
+    std::array<std::array<bool, kMaxWsClients>, kFrameKinds> targets{};
+    selectTelemetryTargets(free - kTxReservedCtrlSlots, targets);
 
     // 卫星表经 prvalue 直接构造进运行态（保证复制消除），不在 kLink 栈上落 512 B 临时对象。
     data::GnssFix posSnapshot{};
@@ -1072,7 +1081,8 @@ void WebModule::pollTelemetryPush() noexcept
         if constexpr (std::is_same_v<T, ::gnss::SatTable>) {
             // new 表达式以同类型 prvalue 初始化时 C++17 保证复制消除；construct_at 会物化栈上临时量。
             static_assert(std::is_trivially_destructible_v<::gnss::SatTable>);
-            auto *table = ::new (static_cast<void *>(&rt_->teleSats))::gnss::SatTable(slot.read());
+            const auto *table =
+                ::new (static_cast<void *>(&rt_->teleSats))::gnss::SatTable(slot.read());
             return *table;
         } else {
             posSnapshot = slot.read();

@@ -17,6 +17,8 @@ namespace core {
 
 inline constexpr uint16_t kNavGsvId = 0x0AU;
 inline constexpr uint16_t kNavMountpointsId = 0x11U;
+inline constexpr uint16_t kNavFenceDetailId = 0x61U;
+inline constexpr uint16_t kNavFenceEditId = 0x62U;
 
 struct NavGsvReply {
     using Reserve = fw::Status (*)(SessionHandle, ReplyCredit &) noexcept;

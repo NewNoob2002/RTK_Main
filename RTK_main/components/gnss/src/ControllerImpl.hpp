@@ -208,6 +208,8 @@ struct ControllerImpl {
     static Round configNoReply(Controller &self, uint32_t nowMs, Action &out) noexcept;
     static Round configSwitchBaud(Controller &self, uint32_t nowMs, Action &out) noexcept;
     static Round configResync(Controller &self, uint32_t nowMs, Action &out) noexcept;
+    static fw::Status outputBuild(Controller &self, uint16_t id, uint32_t periodMs,
+                                  bool legacyBestPos) noexcept;
     static Round outputSend(Controller &self, uint32_t nowMs, Action &out) noexcept;
     static Round outputAwait(Controller &self, uint32_t nowMs, Action &out) noexcept;
     static Round outputResync(Controller &self, uint32_t nowMs, Action &out) noexcept;

@@ -119,6 +119,90 @@ struct PhoneStatus {
     uint16_t httpCode = 0U;
 };
 
+namespace phone_detail {
+inline constexpr uint32_t kMaxHttpCode = 65535U;
+inline constexpr uint16_t kHttpBadRequest = 400U;
+inline constexpr uint16_t kHttpUnauthorized = 401U;
+inline constexpr uint16_t kHttpForbidden = 403U;
+inline constexpr uint16_t kHttpServerError = 500U;
+// EC600U QHTTP 模组错误码（Quectel HTTP(S) AT 手册）。
+inline constexpr int32_t kModTimeout = 702;
+inline constexpr int32_t kModBusy = 703;
+inline constexpr int32_t kModUrlError = 711;
+inline constexpr int32_t kModDnsError = 714;
+inline constexpr int32_t kModConnectError = 716;
+inline constexpr int32_t kModSocketClosed = 719;
+inline constexpr int32_t kModReadTimeout = 722;
+inline constexpr int32_t kModRespTimeout = 728;
+
+/** @brief 运行中探测的连接/TLS 状态。 @param status: 快照。 @param httpCode: 已夹紧的 HTTP 码。
+ * @param[in,out] out: 输出。 @note 纯函数。 */
+inline constexpr void runningStatus(const Status &status, uint16_t httpCode,
+                                    PhoneStatus &out) noexcept
+{
+    out.connState = status.step == Step::kStop ? kPhoneConnClosing : kPhoneConnRunning;
+    if (!status.tls) {
+        return;
+    }
+    if (status.step == Step::kRead || httpCode != 0U) {
+        out.tlsState = kPhoneTlsConnected;
+    } else if (status.step != Step::kStop) {
+        out.tlsState = kPhoneTlsHandshaking;
+    }
+}
+
+/** @brief 已完成探测按 HTTP 码分类。 @param httpCode: 已夹紧的 HTTP 码。 @param[in,out] out: 输出。 @note 纯函数。 */
+inline constexpr void okStatus(uint16_t httpCode, PhoneStatus &out) noexcept
+{
+    out.connState = kPhoneConnFailed;
+    if (httpCode == kHttpUnauthorized || httpCode == kHttpForbidden) {
+        out.connError = kPhoneErrAuth;
+    } else if (httpCode >= kHttpBadRequest && httpCode < kHttpServerError) {
+        out.connError = kPhoneErrRejected;
+    } else if (httpCode >= kHttpServerError) {
+        out.connError = kPhoneErrServer;
+    } else {
+        out.connState = kPhoneConnOk;
+        out.connError = kPhoneErrNone;
+    }
+}
+
+/** @brief 链路/TLS 类失败判定。 @param status: 快照。 @param err: 错误码。 @retval 属于链路或 TLS 失败。 @note 纯函数。 */
+[[nodiscard]] inline constexpr bool linkOrTlsError(const Status &status, int32_t err) noexcept
+{
+    return err == kCaMismatch || err == kCaBusy || err == kCaStorage || err == kModDnsError ||
+           err == kModConnectError || err == kModSocketClosed ||
+           (status.step >= Step::kCaList && status.step <= Step::kTlsSessionCache) ||
+           status.step == Step::kHttpSsl || (status.tls && status.step == Step::kGet && err > 0);
+}
+
+/** @brief 失败探测的 0x32 错误码。 @param status: 快照。 @retval 错误码。 @note 纯函数。 */
+[[nodiscard]] inline constexpr uint8_t failedError(const Status &status) noexcept
+{
+    const int32_t err = status.error;
+    if (err == kBadUrl) {
+        return kPhoneErrBadConfig;
+    }
+    if (err == kNoCa || err == kCaExpired) {
+        return kPhoneErrNoCa;
+    }
+    if (err == kNotReady || err == kLinkLost) {
+        return kPhoneErrNet;
+    }
+    if (err == kBusy || err == kModBusy || err == kAborted) {
+        return kPhoneErrBusyOrAborted;
+    }
+    if (err == kAtTimeout || err == kResultTimeout || err == kModTimeout ||
+        err == kModReadTimeout || err == kModRespTimeout) {
+        return kPhoneErrTimeout;
+    }
+    if (err == kModUrlError) {
+        return kPhoneErrRejected;
+    }
+    return linkOrTlsError(status, err) ? kPhoneErrLinkOrTls : kPhoneErrOther;
+}
+} // namespace phone_detail
+
 /** @brief 把 HTTP(S) 探测快照折算为 Nav 0x32 v1 状态与错误码。
  * @param status: 探测状态快照。
  * @param netEnabled: 4G 开关是否启用。
@@ -128,20 +212,7 @@ struct PhoneStatus {
 [[nodiscard]] inline constexpr PhoneStatus phoneStatus(const Status &status, bool netEnabled,
                                                        bool netReady) noexcept
 {
-    constexpr uint32_t kMaxHttpCode = 65535U;
-    constexpr uint16_t kHttpBadRequest = 400U;
-    constexpr uint16_t kHttpUnauthorized = 401U;
-    constexpr uint16_t kHttpForbidden = 403U;
-    constexpr uint16_t kHttpServerError = 500U;
-    constexpr int32_t kModTimeout = 702;
-    constexpr int32_t kModBusy = 703;
-    constexpr int32_t kModUrlError = 711;
-    constexpr int32_t kModDnsError = 714;
-    constexpr int32_t kModConnectError = 716;
-    constexpr int32_t kModSocketClosed = 719;
-    constexpr int32_t kModReadTimeout = 722;
-    constexpr int32_t kModRespTimeout = 728;
-
+    using phone_detail::kMaxHttpCode;
     const auto httpCode = static_cast<uint16_t>(
         status.httpCode <= kMaxHttpCode ? status.httpCode : kMaxHttpCode); // 已夹紧到 uint16_t。
     PhoneStatus out{};
@@ -152,30 +223,11 @@ struct PhoneStatus {
         out.connState = (netEnabled && !netReady) ? kPhoneConnWaitNet : kPhoneConnIdle;
         return out;
     case State::kRunning:
-        out.connState = status.step == Step::kStop ? kPhoneConnClosing : kPhoneConnRunning;
-        if (status.tls) {
-            if (status.step == Step::kRead || httpCode != 0U) {
-                out.tlsState = kPhoneTlsConnected;
-            } else if (status.step != Step::kStop) {
-                out.tlsState = kPhoneTlsHandshaking;
-            }
-        }
+        phone_detail::runningStatus(status, httpCode, out);
         return out;
     case State::kOk:
         out.tlsState = status.tls ? kPhoneTlsConnected : kPhoneTlsIdle;
-        if (httpCode == kHttpUnauthorized || httpCode == kHttpForbidden) {
-            out.connState = kPhoneConnFailed;
-            out.connError = kPhoneErrAuth;
-        } else if (httpCode >= kHttpBadRequest && httpCode < kHttpServerError) {
-            out.connState = kPhoneConnFailed;
-            out.connError = kPhoneErrRejected;
-        } else if (httpCode >= kHttpServerError) {
-            out.connState = kPhoneConnFailed;
-            out.connError = kPhoneErrServer;
-        } else {
-            out.connState = kPhoneConnOk;
-            out.connError = kPhoneErrNone;
-        }
+        phone_detail::okStatus(httpCode, out);
         return out;
     case State::kFailed:
         break;
@@ -183,31 +235,8 @@ struct PhoneStatus {
         return out;
     }
 
-    const int32_t err = status.error;
-    out.connState = err == kNotReady ? kPhoneConnWaitNet : kPhoneConnFailed;
-    if (err == kBadUrl) {
-        out.connError = kPhoneErrBadConfig;
-    } else if (err == kNoCa || err == kCaExpired) {
-        out.connError = kPhoneErrNoCa;
-    } else if (err == kNotReady || err == kLinkLost) {
-        out.connError = kPhoneErrNet;
-    } else if (err == kBusy || err == kModBusy || err == kAborted) {
-        out.connError = kPhoneErrBusyOrAborted;
-    } else if (err == kAtTimeout || err == kResultTimeout || err == kModTimeout ||
-               err == kModReadTimeout || err == kModRespTimeout) {
-        out.connError = kPhoneErrTimeout;
-    } else if (err == kModUrlError) {
-        out.connError = kPhoneErrRejected;
-    } else if (err == kCaMismatch || err == kCaBusy || err == kCaStorage || err == kModDnsError ||
-               err == kModConnectError || err == kModSocketClosed ||
-               (status.step >= Step::kCaList && status.step <= Step::kTlsSessionCache) ||
-               status.step == Step::kHttpSsl ||
-               (status.tls && status.step == Step::kGet && err > 0)) {
-        out.connError = kPhoneErrLinkOrTls;
-    } else {
-        out.connError = kPhoneErrOther;
-    }
-
+    out.connState = status.error == kNotReady ? kPhoneConnWaitNet : kPhoneConnFailed;
+    out.connError = phone_detail::failedError(status);
     if (status.tls) {
         if (httpCode != 0U) {
             out.tlsState = kPhoneTlsConnected;
@@ -334,6 +363,8 @@ private:
     static void onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept;
     static void onDone(void *ctx, const cellular::AtResponse &rsp) noexcept;
 
+    /** @brief 处理 AT 失败或容错超时。 @retval true 已因失败结束。 @note 仅 poll()。 */
+    [[nodiscard]] bool handleAtError() noexcept;
     void handleDone(uint32_t nowMs) noexcept;
     void settle(cellular::AtEngine &at, uint32_t nowMs, bool ready) noexcept;
     void fail(Step step, int32_t error) noexcept;

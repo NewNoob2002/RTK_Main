@@ -96,9 +96,10 @@ public:
     void format(std::span<char, kKeyLineBytes> out, size_t index) const noexcept;
 
 private:
-    const StoreGroup &group_;
+    const StoreGroup *group_; // 构造时绑定，生命周期由调用方保证长于本对象。
     std::array<uint8_t, kMaxBlobKeyBytes> bytes_{};
     size_t size_ = 0U;
+    // NOLINTNEXTLINE(cppcoreguidelines-use-default-member-init): ESP_ERR_NVS_NOT_FOUND 在 nvs.h，头文件不引入 C 接口。
     esp_err_t error_;
     bool defaultsOnly_;
 };

@@ -110,37 +110,10 @@ static_assert(static_cast<uint8_t>(GnssSubVerb::kReadback) <
                   static_cast<uint8_t>(GnssMaintenanceVerb::kSave),
               "GnssSubVerb::kReadback must not overlap GnssMaintenanceVerb");
 
-/** @brief 派发 kIo 命令，PPP/星座序列运行期间独占串口（允许 kProbe/kReset 打断）。 @param cmd: 请求。 @param[out] result: 受理结果。 */
-void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) noexcept
+/** @brief 序列空闲后派发维护、模式与常规命令。 @param cmd: 请求。 @param nowMs: 当前单调时间（ms）。 @param restart: 是否为探测/复位命令。 @param[out] result: 受理结果。 */
+void GnssModule::dispatchIdleCmd(const fw::Command &cmd, uint32_t nowMs, bool restart,
+                                 fw::CommandResult &result) noexcept
 {
-    if (!initialized_) {
-        result.status = fw::Result::kInvalidState;
-        return;
-    }
-    if (cmd.verb == kGnssSaveFenceVerb) {
-        result.status = cmd.argLen == 0U ? fw::Result::kOk : fw::Result::kInvalidArg;
-        return;
-    }
-    const uint32_t now = rtos::nowMs();
-    if (cmd.verb >= static_cast<uint8_t>(GnssSubVerb::kApplyRate) &&
-        cmd.verb <= static_cast<uint8_t>(GnssSubVerb::kSaveReceiver)) {
-        cmdSetting(cmd, now, result);
-        return;
-    }
-    if (static_cast<GnssSubVerb>(cmd.verb) == GnssSubVerb::kSetGgaGate) {
-        cmdApplyGgaGate(cmd, result);
-        return;
-    }
-    const bool restart = cmd.verb == static_cast<uint8_t>(GnssVerb::kProbe) ||
-                         cmd.verb == static_cast<uint8_t>(GnssVerb::kReset);
-    if (restart && (ppp_seq_.active() || sat_seq_.active())) {
-        dispatchStandardCmd(cmd, now, result);
-        return;
-    }
-    if (ppp_seq_.active() || sat_seq_.active()) {
-        result.status = fw::Result::kBusy;
-        return;
-    }
     if (static_cast<GnssSubVerb>(cmd.verb) == GnssSubVerb::kApplyPpp) {
         cmdApplyPpp(cmd, result);
         return;
@@ -153,11 +126,11 @@ void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) no
     if (maintenanceVerb == GnssMaintenanceVerb::kSave ||
         maintenanceVerb == GnssMaintenanceVerb::kFactoryReset ||
         maintenanceVerb == GnssMaintenanceVerb::kBaud) {
-        cmdMaintenance(cmd, now, result);
+        cmdMaintenance(cmd, nowMs, result);
         return;
     }
     if (static_cast<GnssSubVerb>(cmd.verb) == GnssSubVerb::kMode) {
-        cmdMode(cmd, now, result);
+        cmdMode(cmd, nowMs, result);
         return;
     }
     if (static_cast<GnssSubVerb>(cmd.verb) == GnssSubVerb::kSetBase) {
@@ -165,17 +138,52 @@ void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) no
         return;
     }
     if (restart && (applyTicketSeq_ != 0U || maintenanceTicketSeq_ != 0U)) {
-        dispatchStandardCmd(cmd, now, result);
+        dispatchStandardCmd(cmd, nowMs, result);
         return;
     }
-    if (baud_deferred_ || (controller().state() == ::gnss::State::kMaintenance &&
-                           (active_maintenance_ != ::gnss::Maintenance::kSave ||
-                            (cmd.verb != static_cast<uint8_t>(GnssVerb::kSetRate) &&
-                             cmd.verb != static_cast<uint8_t>(GnssSubVerb::kSetOut))))) {
+    const bool allowDuringSave = active_maintenance_ == ::gnss::Maintenance::kSave &&
+                                 (static_cast<GnssVerb>(cmd.verb) == GnssVerb::kSetRate ||
+                                  static_cast<GnssSubVerb>(cmd.verb) == GnssSubVerb::kSetOut);
+    if (baud_deferred_ ||
+        (controller().state() == ::gnss::State::kMaintenance && !allowDuringSave)) {
         result.status = fw::Result::kBusy;
         return;
     }
-    dispatchStandardCmd(cmd, now, result);
+    dispatchStandardCmd(cmd, nowMs, result);
+}
+
+/** @brief 派发 kIo 命令，PPP/星座序列运行期间独占串口（允许 kProbe/kReset 打断）。 @param cmd: 请求。 @param[out] result: 受理结果。 */
+void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    if (!initialized_) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    if (cmd.verb == kGnssSaveFenceVerb) {
+        result.status = cmd.argLen == 0U ? fw::Result::kOk : fw::Result::kInvalidArg;
+        return;
+    }
+    const uint32_t now = rtos::nowMs();
+    const auto subVerb = static_cast<GnssSubVerb>(cmd.verb);
+    if (subVerb >= GnssSubVerb::kApplyRate && subVerb <= GnssSubVerb::kSaveReceiver) {
+        cmdSetting(cmd, now, result);
+        return;
+    }
+    if (subVerb == GnssSubVerb::kSetGgaGate) {
+        cmdApplyGgaGate(cmd, result);
+        return;
+    }
+    const auto verb = static_cast<GnssVerb>(cmd.verb);
+    const bool restart = verb == GnssVerb::kProbe || verb == GnssVerb::kReset;
+    if (ppp_seq_.active() || sat_seq_.active()) {
+        if (restart) {
+            dispatchStandardCmd(cmd, now, result);
+        } else {
+            result.status = fw::Result::kBusy;
+        }
+        return;
+    }
+    dispatchIdleCmd(cmd, now, restart, result);
 }
 
 void GnssModule::cmdSetting(const fw::Command &cmd, uint32_t nowMs,
@@ -509,7 +517,7 @@ void GnssModule::cmdApplyGgaGate(const fw::Command &cmd, fw::CommandResult &resu
         return;
     }
     gga_gate_cfg_ = next;
-    *gga_gate_ = gate;
+    gga_gate_ = gate;
     publishGgaGateStatus();
     ctx().data.configRev.fetch_add(1U, std::memory_order_release);
 }

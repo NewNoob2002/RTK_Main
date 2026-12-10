@@ -87,22 +87,41 @@ constexpr StoreGroup kGnssBaseGroup{
     kGnssBase.size()};
 static_assert(sizeof(gnss_store::ConfigRecord) <= store::kMaxBlobKeyBytes &&
               sizeof(gnss_store::BaseRecord) <= store::kMaxBlobKeyBytes);
-static_assert(offsetof(gnss_store::ConfigRecord, rate) == 0U &&
-              offsetof(gnss_store::ConfigRecord, gsv) == 1U &&
-              offsetof(gnss_store::ConfigRecord, out) == 2U &&
-              offsetof(gnss_store::ConfigRecord, ggaGate) == 2U + data::GnssOutConfig::kBlobBytes &&
-              offsetof(gnss_store::ConfigRecord, ggaMinSats) ==
-                  3U + data::GnssOutConfig::kBlobBytes);
-static_assert(offsetof(gnss_store::BaseRecord, mode) == 0U &&
-              offsetof(gnss_store::BaseRecord, baseType) == 1U &&
-              offsetof(gnss_store::BaseRecord, svyS) == 2U &&
-              offsetof(gnss_store::BaseRecord, svyAccCm) == 4U &&
-              offsetof(gnss_store::BaseRecord, svyToS) == 6U &&
-              offsetof(gnss_store::BaseRecord, fixLat) == 8U &&
-              offsetof(gnss_store::BaseRecord, fixLon) == 16U &&
-              offsetof(gnss_store::BaseRecord, fixHeight) == 24U &&
-              offsetof(gnss_store::BaseRecord, rtcmOut) == 28U &&
-              offsetof(gnss_store::BaseRecord, msm) == 42U);
+/** @brief 校验落盘记录相邻字段紧密排列（无填充）。 @param prevOffset: 前字段偏移。 @param prevSize: 前字段字节数。 @param offset: 当前字段偏移。 @retval 无填充返回 true。 */
+[[nodiscard]] constexpr bool packedAfter(size_t prevOffset, size_t prevSize, size_t offset) noexcept
+{
+    return offset == prevOffset + prevSize;
+}
+using gnss_store::BaseRecord;
+using gnss_store::ConfigRecord;
+static_assert(offsetof(ConfigRecord, rate) == 0U &&
+              packedAfter(offsetof(ConfigRecord, rate), sizeof(ConfigRecord::rate),
+                          offsetof(ConfigRecord, gsv)) &&
+              packedAfter(offsetof(ConfigRecord, gsv), sizeof(ConfigRecord::gsv),
+                          offsetof(ConfigRecord, out)) &&
+              packedAfter(offsetof(ConfigRecord, out), data::GnssOutConfig::kBlobBytes,
+                          offsetof(ConfigRecord, ggaGate)) &&
+              packedAfter(offsetof(ConfigRecord, ggaGate), sizeof(ConfigRecord::ggaGate),
+                          offsetof(ConfigRecord, ggaMinSats)));
+static_assert(offsetof(BaseRecord, mode) == 0U &&
+              packedAfter(offsetof(BaseRecord, mode), sizeof(BaseRecord::mode),
+                          offsetof(BaseRecord, baseType)) &&
+              packedAfter(offsetof(BaseRecord, baseType), sizeof(BaseRecord::baseType),
+                          offsetof(BaseRecord, svyS)) &&
+              packedAfter(offsetof(BaseRecord, svyS), sizeof(BaseRecord::svyS),
+                          offsetof(BaseRecord, svyAccCm)) &&
+              packedAfter(offsetof(BaseRecord, svyAccCm), sizeof(BaseRecord::svyAccCm),
+                          offsetof(BaseRecord, svyToS)) &&
+              packedAfter(offsetof(BaseRecord, svyToS), sizeof(BaseRecord::svyToS),
+                          offsetof(BaseRecord, fixLat)) &&
+              packedAfter(offsetof(BaseRecord, fixLat), sizeof(BaseRecord::fixLat),
+                          offsetof(BaseRecord, fixLon)) &&
+              packedAfter(offsetof(BaseRecord, fixLon), sizeof(BaseRecord::fixLon),
+                          offsetof(BaseRecord, fixHeight)) &&
+              packedAfter(offsetof(BaseRecord, fixHeight), sizeof(BaseRecord::fixHeight),
+                          offsetof(BaseRecord, rtcmOut)) &&
+              packedAfter(offsetof(BaseRecord, rtcmOut), sizeof(BaseRecord::rtcmOut),
+                          offsetof(BaseRecord, msm)));
 
 /**
  * @brief  gnss.cache 的数值显示名：family/model 存的是 gnss::Family/Model 枚举值

@@ -271,6 +271,31 @@ ControllerImpl::Round ControllerImpl::onOutput(Controller &self, uint32_t nowMs,
 }
 
 /**
+ * @brief 生成一条输出配置命令到 output_cmd_。
+ * @param self: 控制器。 @param id: 目录消息编号。 @param periodMs: 周期（0 为关闭）。
+ * @param legacyBestPos: 走 CM680 旧 BESTPOS 路径。
+ * @retval 构建结果；kNotSupported 表示型号不支持。
+ */
+fw::Status ControllerImpl::outputBuild(Controller &self, uint16_t id, uint32_t periodMs,
+                                       bool legacyBestPos) noexcept
+{
+    const auto &receiver = *self.detected_.receiver;
+    const Model model = self.detected_.probe.model;
+    const auto &plan = self.plan_;
+    self.output_cmd_.clear();
+    if (plan.catalogManaged) {
+        const auto *desc = findMsg(receiver.catalog(model), id);
+        return desc != nullptr
+                   ? receiver.buildCatalogOutput(*desc, periodMs, model, plan, self.output_cmd_)
+                   : fw::Status::kNotSupported;
+    }
+    if (legacyBestPos) {
+        return bestpos::buildOutput(plan.rateHz, self.output_cmd_);
+    }
+    return receiver.buildOutput(outputMsgForId(id), periodMs, model, plan, self.output_cmd_);
+}
+
+/**
  * @brief 下发下一条输出配置；列表跑完回到 kRunning 并自增 outputSeq。
  * @param self: 控制器。
  * @param nowMs: 当前时间。
@@ -316,18 +341,7 @@ ControllerImpl::Round ControllerImpl::outputSend(Controller &self, uint32_t nowM
         ++self.output_index_;
         return Round::kAgain;
     }
-    self.output_cmd_.clear();
-    fw::Status built = fw::Status::kNotSupported;
-    if (plan.catalogManaged) {
-        const auto *desc = findMsg(receiver.catalog(model), id);
-        if (desc != nullptr) {
-            built = receiver.buildCatalogOutput(*desc, periodMs, model, plan, self.output_cmd_);
-        }
-    } else if (legacyBestPos) {
-        built = bestpos::buildOutput(plan.rateHz, self.output_cmd_);
-    } else {
-        built = receiver.buildOutput(msg, periodMs, model, plan, self.output_cmd_);
-    }
+    const fw::Status built = outputBuild(self, id, periodMs, legacyBestPos);
     if (built == fw::Status::kNotSupported) {
         // 型号不支持不是错误（ADR-0012 §2.5）：跳过并记入 unsupportedMask。
         self.stats_.unsupportedMask |= bit;

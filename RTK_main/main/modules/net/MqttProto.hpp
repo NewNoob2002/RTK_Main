@@ -264,7 +264,18 @@ private:
     };
     static constexpr size_t kTokenCapacity = 32U;
     static constexpr size_t kCacheEntries = 8U;
-    static_assert(sizeof(std::array<Entry, kCacheEntries>) <= 960U);
+    static constexpr size_t kCacheBudgetBytes = 960U;
+    static_assert(sizeof(std::array<Entry, kCacheEntries>) <= kCacheBudgetBytes);
+
+    /** @brief 解析标准 S0 下行 JSON 信封与参数。 @param json: 原始 JSON。 @param rx: 可覆盖解码工作区。 @param received: 收到时刻。 @param oversized: 包超限。 @param caPort: CA 端口。 @param secure: TLS 会话。 */
+    void parseIncoming(std::string_view json, std::span<char> rx, uint32_t received, bool oversized,
+                       const CaPort &caPort, bool secure) noexcept;
+
+    /** @brief 派发已解码的 CA3 请求。 @param caPort: CA 端口。 @retval 派发结果。 */
+    [[nodiscard]] Dispatch dispatchCaRequest(const CaPort &caPort) noexcept;
+
+    /** @brief 尝试直接在 kNet 侧完成本地即时应答（caps/status/无时间戳 remote）。 @param device: 设备状态。 @param caPort: CA 端口。 @retval true 已记入缓存可直接应答。 */
+    [[nodiscard]] bool tryLocalReply(const DeviceState &device, const CaPort &caPort) noexcept;
 
     /** @brief 选择缓存应答或准备重读缓存页。 @param id: S0 请求编号。 @retval 已可直接应答。 @note 仅 kNet，交换区已初始化。 */
     [[nodiscard]] bool selectCached(uint32_t id) noexcept;

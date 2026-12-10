@@ -57,7 +57,7 @@ enum class ShutdownStage : uint8_t {
     kCutPower,
 };
 
-/** 关机序列已完成里程碑位掩码（CODING-STYLE 规则 3，供 OLED 关机进度页只读消费）。 */
+/** 关机序列已完成里程碑位掩码（供 OLED 关机进度页只读消费）。 */
 enum class ShutdownDoneBit : uint8_t {
     kAnnounced = 1U << 0U,       ///< 已进入关机流程（kAnnounce）
     kSaveFences = 1U << 1U,      ///< kLink / kIo 队尾保存栅栏已到达
@@ -252,6 +252,11 @@ private:
     void updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
                            const BatteryEstimateInput &in) noexcept;
     [[nodiscard]] uint32_t compensatedMv(uint32_t nowMs, uint32_t mv) noexcept;
+    void updateStatPin(uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
+    void updateAdcCutoff(uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
+    void onUsbEdge(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
+    void stepUsb(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
+    void stepDischarge(uint32_t nowMs, uint8_t rawPct, uint8_t target) noexcept;
 
     uint32_t edgeMs_ = 0U;
     uint32_t stepMs_ = 0U;

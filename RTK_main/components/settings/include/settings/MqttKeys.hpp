@@ -7,9 +7,10 @@
 namespace settings {
 
 // KeyId 的底层类型为 uint8_t，追加编号 41 和 42 保持已有编号不变。
-static_assert(static_cast<unsigned>(KeyId::kMqttInterval) == 40U);
-inline constexpr auto kMqttClientId = static_cast<KeyId>(41U);
-inline constexpr auto kMqttUser = static_cast<KeyId>(42U);
+inline constexpr unsigned kMqttIntervalRaw = 40U;
+static_assert(static_cast<unsigned>(KeyId::kMqttInterval) == kMqttIntervalRaw);
+inline constexpr auto kMqttClientId = static_cast<KeyId>(kMqttIntervalRaw + 1U);
+inline constexpr auto kMqttUser = static_cast<KeyId>(kMqttIntervalRaw + 2U);
 inline constexpr int32_t kMqttIdentityMaxBytes = 63;
 
 } // namespace settings

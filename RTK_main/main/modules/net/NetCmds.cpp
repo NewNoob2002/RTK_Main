@@ -48,6 +48,8 @@ const char *connStateName(uint8_t state) noexcept
     return (state < kNames.size()) ? kNames[state] : "?";
 }
 
+constexpr size_t kIsoUtcBytes = 24U; // "YYYY-MM-DDTHH:MM:SSZ\0" 含余量
+
 /**
  * @brief 把 CA 可信时间格式化为 ISO-8601 UTC 文本
  * @param decision: kLink 仲裁后的 CA 时间快照
@@ -55,7 +57,8 @@ const char *connStateName(uint8_t state) noexcept
  * @retval 指向 out 的 C 字符串；无有效时间或转换失败时为 "none"（静态）
  * @note 仅 console REPL 任务，零堆，非 ISR。
  */
-const char *formatCaUtc(const CaTimeDecision &decision, std::array<char, 24U> &out) noexcept
+const char *formatCaUtc(const CaTimeDecision &decision,
+                        std::array<char, kIsoUtcBytes> &out) noexcept
 {
     if (!decision.epochSec.has_value()) {
         return "none";
@@ -68,6 +71,26 @@ const char *formatCaUtc(const CaTimeDecision &decision, std::array<char, 24U> &o
         return "none";
     }
     return out.data();
+}
+
+/** @brief 打印 CA 校期时间与来源状态行。 @param caTime: kLink 仲裁后的 CA 时间快照。 @note 仅 console REPL 任务。 */
+void printCaTimeStatus(const CaTimeDecision &caTime) noexcept
+{
+    std::array<char, kIsoUtcBytes> iso{};
+    const char *source = "none";
+    if (caTime.source == CaTimeSource::kGnss) {
+        source = "gnss";
+    } else if (caTime.source == CaTimeSource::kCell) {
+        source = "cell";
+    }
+    std::array<char, 16U> age{};
+    if (caTime.hasCell) {
+        static_cast<void>(snprintf(age.data(), age.size(), "%" PRIu32 "s", caTime.cellAgeSec));
+    } else {
+        static_cast<void>(snprintf(age.data(), age.size(), "n/a"));
+    }
+    cli::printKv("ca_time", "%s src=%s cell_age=%s%s", formatCaUtc(caTime, iso), source, age.data(),
+                 caTime.conflict ? " conflict=1" : "");
 }
 
 /**
@@ -91,24 +114,7 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
                  cfg.passSet ? "set" : "empty", static_cast<unsigned>(cfg.auth),
                  cfg.enableToken != 0U ? " (pending PDP)" : "");
     // CA 校期时间由 kLink 仲裁（GNSS 优先，其次 24 h 内 4G 网络时间），与 4G 是否在位无关，只读。
-    {
-        const auto caTime = self.data.caTime.read();
-        std::array<char, 24U> iso{};
-        const char *source = "none";
-        if (caTime.source == CaTimeSource::kGnss) {
-            source = "gnss";
-        } else if (caTime.source == CaTimeSource::kCell) {
-            source = "cell";
-        }
-        std::array<char, 16U> age{};
-        if (caTime.hasCell) {
-            static_cast<void>(snprintf(age.data(), age.size(), "%" PRIu32 "s", caTime.cellAgeSec));
-        } else {
-            static_cast<void>(snprintf(age.data(), age.size(), "n/a"));
-        }
-        cli::printKv("ca_time", "%s src=%s cell_age=%s%s", formatCaUtc(caTime, iso), source,
-                     age.data(), caTime.conflict ? " conflict=1" : "");
-    }
+    printCaTimeStatus(self.data.caTime.read());
     if (!self.net.present()) {
         if (!board::hasFeature(board::current(), board::Feature::kCellular)) {
             cli::printKv("present", "no (board without cellular)");
@@ -508,12 +514,13 @@ int cmdHttpProbe(void * /*ctx*/, int argc, char **argv) noexcept
     if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
         return cli::fail("http probe: DEV console only");
     } else {
-        if (argc < 2 || argc > 3 || argv == nullptr) {
+        constexpr int kHttpProbeMaxArgs = 3;
+        if (argc < 2 || argc > kHttpProbeMaxArgs || argv == nullptr) {
             return cli::fail("usage: http probe <https://url> [--read]");
         }
         const std::span<char *> args(argv, static_cast<size_t>(argc));
         const std::string_view url{args[1]};
-        const bool readBody = argc == 3;
+        const bool readBody = argc == kHttpProbeMaxArgs;
         if (readBody && std::string_view{args[2]} != "--read") {
             return cli::fail("usage: http probe <https://url> [--read]");
         }

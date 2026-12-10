@@ -15,6 +15,15 @@ enum class NavSetCode : uint8_t {
     kDelete = 5
 };
 inline constexpr size_t kNavSetCodeOffset = 17U;
+// 0x62 SET 载荷（48 B）的设置字段偏移，与持久化记录头不同。
+namespace navset {
+inline constexpr size_t kBytes = 48U;
+inline constexpr size_t kEnabled = 16U;
+inline constexpr size_t kWarn = 18U;
+inline constexpr size_t kLed = 19U;
+inline constexpr size_t kBeep = 20U;
+inline constexpr size_t kMotor = 21U;
+} // namespace navset
 
 /** @brief 编码 Nav 列表。 @param slots: 槽快照。 @param out: 线载荷缓冲。 @retval 编码后的长度。 */
 [[nodiscard]] size_t navList(std::span<const Slot> slots, std::span<uint8_t> out) noexcept;

@@ -8,6 +8,18 @@
 
 namespace app::fence {
 
+// 定点坐标为 1e-7 度；GNSS 输入为 1e-9 度。
+inline constexpr unsigned kE7Digits = 7U;
+inline constexpr double kE7ToDeg = 1e-7;
+inline constexpr unsigned kE9Digits = 9U;
+inline constexpr double kE9ToDeg = 1e-9;
+inline constexpr double kMaxLatDeg = 90.0;
+inline constexpr double kMaxLonDeg = 180.0;
+// 合法多边形的最少顶点数。
+inline constexpr size_t kMinPoints = 3U;
+// 每个坐标为小端 binary64。
+inline constexpr size_t kCoordBytes = sizeof(double);
+
 struct Point {
     int32_t lat{};
     int32_t lon{};

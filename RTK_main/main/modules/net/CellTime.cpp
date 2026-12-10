@@ -2,7 +2,7 @@
 // 纯解析无共享状态；调度与回调在 kNet 串行执行，无堆分配。
 #include "modules/net/CellTime.hpp"
 
-#include <charconv>
+#include <limits>
 
 #include "cellular/AtEngine.hpp"
 #include "cellular/AtParse.hpp"
@@ -13,6 +13,17 @@ namespace {
 constexpr std::string_view kQltsPrefix = "+QLTS:";
 constexpr std::string_view kWhitespace = " \t\r\n\v\f";
 constexpr size_t kDateTimeLength = 19U;
+constexpr size_t kTzOffsetLen = 3U;
+constexpr size_t kYearSepPos = 4U;
+constexpr size_t kMonthOffset = 5U;
+constexpr size_t kMonthSepPos = 7U;
+constexpr size_t kDayOffset = 8U;
+constexpr size_t kDateSepPos = 10U;
+constexpr size_t kHourOffset = 11U;
+constexpr size_t kHourSepPos = 13U;
+constexpr size_t kMinuteOffset = 14U;
+constexpr size_t kMinuteSepPos = 16U;
+constexpr size_t kSecondOffset = 17U;
 
 /**
  * @brief 读取固定宽度的无符号十进制字段。
@@ -23,9 +34,23 @@ constexpr size_t kDateTimeLength = 19U;
  */
 bool readDecimal(std::string_view digits, uint16_t &value) noexcept
 {
-    const auto *end = digits.data() + digits.size();
-    const auto result = std::from_chars(digits.data(), end, value);
-    return result.ec == std::errc{} && result.ptr == end;
+    if (digits.empty()) {
+        return false;
+    }
+    constexpr uint32_t kDecimalBase = 10U;
+    uint32_t acc = 0U;
+    for (const char ch : digits) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        acc = acc * kDecimalBase + static_cast<uint32_t>(ch - '0');
+        if (acc > std::numeric_limits<uint16_t>::max()) {
+            return false;
+        }
+    }
+    // 已校验不超过 uint16_t 上限。
+    value = static_cast<uint16_t>(acc);
+    return true;
 }
 
 /**
@@ -39,11 +64,11 @@ bool validSuffix(std::string_view suffix) noexcept
     if (suffix.starts_with('+') || suffix.starts_with('-')) {
         constexpr uint16_t kMaxQuarterHours = 14U * 4U;
         uint16_t offset{};
-        if (suffix.size() < 3U || !readDecimal(cellular::subview(suffix, 1U, 2U), offset) ||
-            offset > kMaxQuarterHours) {
+        if (suffix.size() < kTzOffsetLen ||
+            !readDecimal(cellular::subview(suffix, 1U, 2U), offset) || offset > kMaxQuarterHours) {
             return false;
         }
-        suffix.remove_prefix(3U);
+        suffix.remove_prefix(kTzOffsetLen);
     }
     return suffix.empty() ||
            (suffix.size() == 2U && suffix[0] == ',' && suffix[1] >= '0' && suffix[1] <= '9');
@@ -63,18 +88,19 @@ std::optional<uint64_t> parseQltsUtcMs(std::string_view line) noexcept
         return std::nullopt;
     }
     const auto utc = cellular::subview(line, first + 1U, last - first - 1U);
-    if (utc.size() < kDateTimeLength || utc[4] != '/' || utc[7] != '/' || utc[10] != ',' ||
-        utc[13] != ':' || utc[16] != ':' || !validSuffix(cellular::subview(utc, kDateTimeLength))) {
+    if (utc.size() < kDateTimeLength || utc[kYearSepPos] != '/' || utc[kMonthSepPos] != '/' ||
+        utc[kDateSepPos] != ',' || utc[kHourSepPos] != ':' || utc[kMinuteSepPos] != ':' ||
+        !validSuffix(cellular::subview(utc, kDateTimeLength))) {
         return std::nullopt;
     }
 
     uint16_t year{}, month{}, day{}, hour{}, minute{}, second{};
     if (!readDecimal(cellular::subview(utc, 0U, 4U), year) ||
-        !readDecimal(cellular::subview(utc, 5U, 2U), month) ||
-        !readDecimal(cellular::subview(utc, 8U, 2U), day) ||
-        !readDecimal(cellular::subview(utc, 11U, 2U), hour) ||
-        !readDecimal(cellular::subview(utc, 14U, 2U), minute) ||
-        !readDecimal(cellular::subview(utc, 17U, 2U), second)) {
+        !readDecimal(cellular::subview(utc, kMonthOffset, 2U), month) ||
+        !readDecimal(cellular::subview(utc, kDayOffset, 2U), day) ||
+        !readDecimal(cellular::subview(utc, kHourOffset, 2U), hour) ||
+        !readDecimal(cellular::subview(utc, kMinuteOffset, 2U), minute) ||
+        !readDecimal(cellular::subview(utc, kSecondOffset, 2U), second)) {
         return std::nullopt;
     }
     // 除年份外均为两位数，窄化到 uint8_t 无损；日期范围由共用转换函数校验。

@@ -292,15 +292,18 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
 /** @brief 格式化服务器地址并返回启用设置。 @param data: 数据中心。 @retval MQTT 是否启用。 @note 仅 OLED 任务，配置快照独占栈帧。 */
 [[nodiscard, gnu::noinline]] bool collectMqttServer(const data::DataCenter &data) noexcept
 {
+    constexpr size_t kPortSuffixBytes = 7U; // ":65535\0"
     const auto cfg = data.mqttConfig.read();
     auto &server = s_mqtt_view.server;
-    static_assert(oled::MqttView::kServerTextBytes >= std::tuple_size_v<decltype(cfg.host)> + 7U);
-    const std::string_view host{cfg.host.data(), std::ranges::find(cfg.host, '\0')};
+    static_assert(oled::MqttView::kServerTextBytes >=
+                  std::tuple_size_v<decltype(cfg.host)> + kPortSuffixBytes);
+    const size_t hostLen = strnlen(cfg.host.data(), cfg.host.size());
     server[0] = '\0';
-    if (!host.empty()) {
-        auto *end = std::ranges::copy(host, server.data()).out;
-        *end++ = ':';
-        *std::to_chars(end, server.data() + server.size() - 1U, cfg.port).ptr = '\0';
+    if (hostLen != 0U) {
+        // hostLen 不超过 cfg.host 固定数组上限，转 int 安全。
+        static_cast<void>(std::snprintf(server.data(), server.size(), "%.*s:%u",
+                                        static_cast<int>(hostLen), cfg.host.data(),
+                                        static_cast<unsigned>(cfg.port)));
     }
     return cfg.enable;
 }
@@ -319,31 +322,24 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
     if (status.pubOk != 0U) {
         // 在读取状态后取时，覆盖 kNet 在本帧开始之后发布的快照。
         const uint32_t ageMs = rtos::nowMs() - status.lastPubMs;
-        auto *end = view.lastTx.data() + view.lastTx.size() - 1U;
-        auto *cur = std::to_chars(view.lastTx.data(), end, ageMs / kMsPerSec).ptr;
-        *cur++ = 's';
-        *cur++ = ' ';
-        *cur++ = '(';
-        cur = std::to_chars(cur, end, status.pubOk).ptr;
-        *cur++ = ')';
-        *cur = '\0';
+        static_cast<void>(std::snprintf(view.lastTx.data(), view.lastTx.size(), "%lus (%lu)",
+                                        static_cast<unsigned long>(ageMs / kMsPerSec),
+                                        static_cast<unsigned long>(status.pubOk)));
     }
 
-    auto *rxEnd = view.lastRx.data() + view.lastRx.size() - 1U;
-    auto *rx = std::to_chars(view.lastRx.data(), rxEnd, status.rxMsgs).ptr;
     if (status.lastError != 0) {
-        *rx++ = ' ';
-        *rx++ = 'E';
-        rx = std::to_chars(rx, rxEnd, status.lastError).ptr;
+        static_cast<void>(std::snprintf(view.lastRx.data(), view.lastRx.size(), "%lu E%ld",
+                                        static_cast<unsigned long>(status.rxMsgs),
+                                        static_cast<long>(status.lastError)));
+    } else {
+        static_cast<void>(std::snprintf(view.lastRx.data(), view.lastRx.size(), "%lu",
+                                        static_cast<unsigned long>(status.rxMsgs)));
     }
-    *rx = '\0';
 
     view.fenceVer[0] = '\0';
     if (const auto version = app.fence.publishedSetVersion()) {
-        view.fenceVer[0] = 'v';
-        *std::to_chars(view.fenceVer.data() + 1U, view.fenceVer.data() + view.fenceVer.size() - 1U,
-                       *version)
-             .ptr = '\0';
+        static_cast<void>(std::snprintf(view.fenceVer.data(), view.fenceVer.size(), "v%lu",
+                                        static_cast<unsigned long>(*version)));
     }
 }
 

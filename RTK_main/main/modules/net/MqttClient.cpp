@@ -17,11 +17,12 @@ namespace {
 constexpr int32_t kClient = 2;
 constexpr std::string_view kWillPayload = R"({"online":false})";
 constexpr std::string_view kOnlinePayload = R"({"online":true})";
-constexpr char kConnectFormat[] = "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"";
-// 3 个 %s 各占 2 字节。最长时两项身份均达 63 B、密码达 63 B，另计 AT 引擎追加的 CR。
+constexpr std::string_view kConnectFormat = "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"";
+constexpr size_t kConnectPlaceholdersBytes = 6U; // 3 个 %s 各占 2 字节。
+// 最长时两项身份均达 63 B、密码达 63 B，另计 AT 引擎追加的 CR。
 static_assert(kIdentityBytes - 1U >= kMaxSnBytes);
-static_assert(sizeof(kConnectFormat) - 6U + 2U * (kIdentityBytes - 1U) + Config{}.pass.size() -
-                  1U <=
+static_assert(kConnectFormat.size() + 1U - kConnectPlaceholdersBytes + 2U * (kIdentityBytes - 1U) +
+                  Config{}.pass.size() - 1U <=
               cellular::AtEngine::kMaxBorrowedCmdBytes);
 constexpr size_t kPublishCmdBytes = 96U;
 constexpr int32_t kAtFailure = -100;
@@ -105,7 +106,7 @@ struct ErrorText {
 };
 
 // ECx00U&EGx00U MQTT Application Note v1.0 §3.3、表 4。QMT 结果与 CONNACK 使用各自的码表。
-constexpr ErrorText kErrorTexts[]{
+constexpr auto kErrorTexts = std::to_array<ErrorText>({
     {Action::kIdle, ErrorSource::kLocal, kAtFailure, "AT failed"},
     {Action::kIdle, ErrorSource::kLocal, kResultTimeout, "result timeout"},
     {Action::kIdle, ErrorSource::kLocal, kBadConfig, "invalid configuration"},
@@ -139,7 +140,7 @@ constexpr ErrorText kErrorTexts[]{
     {Action::kLinkLost, ErrorSource::kResult, 6, "repeated send failure"},
     {Action::kLinkLost, ErrorSource::kResult, 7, "link/server unavailable"},
     {Action::kLinkLost, ErrorSource::kResult, 8, "client closed"},
-};
+});
 
 /** @brief 检查回绕安全的截止时刻。 @param now: 当前毫秒。 @param at: 截止毫秒。 @retval 到期。 @note 纯函数。 */
 bool reached(uint32_t now, uint32_t at) noexcept
@@ -255,14 +256,17 @@ std::string_view field(std::span<const char> text) noexcept
 /** @brief 计算客户端身份配置摘要，用于无副本检测会话变更。 @param clientId: 客户端 ID。 @param user: 用户名。 @retval 64 位 FNV-1a 摘要。 @note 纯函数。 */
 [[nodiscard]] uint64_t identityHash(const Identity &clientId, const Identity &user) noexcept
 {
-    uint64_t hash = 14695981039346656037ULL;
+    constexpr uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
+    constexpr uint64_t kFnvPrime = 1099511628211ULL;
+    constexpr uint64_t kFieldSep = 0xFFU;
+    uint64_t hash = kFnvOffsetBasis;
     const auto mix = [&hash](std::string_view text) {
-        for (char c : text) {
+        for (const char c : text) {
             hash ^= static_cast<uint8_t>(c);
-            hash *= 1099511628211ULL;
+            hash *= kFnvPrime;
         }
-        hash ^= 0xFFU;
-        hash *= 1099511628211ULL;
+        hash ^= kFieldSep;
+        hash *= kFnvPrime;
     };
     mix(field(clientId));
     mix(field(user));
@@ -706,25 +710,94 @@ void Client::stop(uint32_t now) noexcept
     }
 }
 
+void Client::handleCompletedRequest(uint32_t now, bool ready, bool sameSession,
+                                    std::string_view fw) noexcept
+{
+    if (!requests_.complete()) {
+        return;
+    }
+    if (const auto remote = requests_.takeRemoteAlarm()) {
+        setWarning(now, *remote);
+    }
+    const bool reply = ready && sameSession && connected_ && step_ == Action::kRun;
+    if (const auto command = requests_.caWrite()) {
+        caReply(*command, reply && sessionTls_);
+    }
+    if (reply && caPhase_ != CaPhase::kAbort) {
+        out_ = requests_.response(writer_, tx(), rx(), fw);
+        step_ = Action::kResponse;
+    }
+}
+
+bool Client::selectRunningAction(uint32_t now, const Inputs &in) noexcept
+{
+    if (caEventPending_ && sessionTls_) {
+        caEventPending_ = false;
+        eventKind_ = EventKind::kNone;
+        eventKey_ = 0U;
+        out_ = caEvent();
+        step_ = Action::kEvent;
+        return true;
+    }
+    if (telemetryDue(now) && (slots_ == 0U || servedRx_)) {
+        step_ = Action::kTelemetry;
+        servedRx_ = false;
+        telemetryAt_ = now + static_cast<uint32_t>(in.config.interval) * kSecondMs;
+        return true;
+    }
+    if (slots_ != 0U) {
+        step_ = Action::kReceive;
+        servedRx_ = true;
+        return true;
+    }
+    if (eventBackoff_ && reached(now, eventRetryAt_)) {
+        eventBackoff_ = false; // 及时清标记，避免时钟回绕半周期后误判仍在退避。
+    }
+    if (eventBackoff_) {
+        return false;
+    }
+    if (!bootSent_) {
+        step_ = Action::kBoot;
+    } else if (downMs_ != 0U) {
+        step_ = Action::kNet;
+    } else if (preparePendingEvent(in)) {
+        step_ = Action::kEvent;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool Client::reconcileSession(uint32_t now, const Inputs &in, bool want, bool idMatch) noexcept
+{
+    if (caResetRequired_ || caPhase_ == CaPhase::kApply ||
+        (caPhase_ == CaPhase::kAbort && step_ != Action::kClose) ||
+        (want && !in.configStable && status_.state != State::kClosing)) {
+        return false;
+    }
+    if (enabled_ && !idMatch) {
+        reconnect();
+    }
+    if (!want || (!enabled_ && status_.state != State::kClosing)) {
+        stop(now);
+    }
+    if (!want && status_.state != State::kClosing) {
+        status_.state = State::kIdle;
+        attempts_ = 0U;
+        enabled_ = false;
+        return false;
+    }
+    return true;
+}
+
 /** @brief 推进 MQTT 状态机。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 配置与快照。 @note 仅 kNet。 */
 void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
     const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
-    const bool sameSession = want && enabled_ && in.configStable && in.sn == field(clientSn_) &&
-                             identityHash(in.config.clientId, in.config.user) == identityHash_;
-    if (requests_.complete()) {
-        if (const auto remote = requests_.takeRemoteAlarm()) {
-            setWarning(now, *remote);
-        }
-        const bool reply = in.ready && sameSession && connected_ && step_ == Action::kRun;
-        if (const auto command = requests_.caWrite()) {
-            caReply(*command, reply && sessionTls_);
-        }
-        if (reply && caPhase_ != CaPhase::kAbort) {
-            out_ = requests_.response(writer_, tx(), rx(), in.fw);
-            step_ = Action::kResponse;
-        }
-    }
+    const bool idMatch = in.sn == field(clientSn_) &&
+                         identityHash(in.config.clientId, in.config.user) == identityHash_;
+    const bool sameSession = want && enabled_ && in.configStable && idMatch;
+    handleCompletedRequest(now, in.ready, sameSession, in.fw);
     expireWarning(now, want);
     if (!in.ready) {
         clearSession(now);
@@ -735,10 +808,7 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         static_cast<void>(pollCa(now, false, false));
         return;
     }
-    if (pollCa(now, sameSession && in.config.tls, true)) {
-        return;
-    }
-    if (atPending_) {
+    if (pollCa(now, sameSession && in.config.tls, true) || atPending_) {
         return;
     }
     if (!want && status_.state == State::kClosing && !closingForError_ &&
@@ -749,31 +819,8 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     }
     const bool wasRunning = step_ == Action::kRun;
     advance(now, in);
-    if (caResetRequired_ || caPhase_ == CaPhase::kApply ||
-        (caPhase_ == CaPhase::kAbort && step_ != Action::kClose)) {
-        return;
-    }
-    // 设置去抖只阻止新会话和业务，旧会话仍须完成关闭。
-    if (want && !in.configStable && status_.state != State::kClosing) {
-        return;
-    }
-    if (enabled_ && (in.sn != field(clientSn_) ||
-                     identityHash(in.config.clientId, in.config.user) != identityHash_)) {
-        reconnect();
-    }
-    if (!want || (!enabled_ && status_.state != State::kClosing)) {
-        stop(now);
-    }
-    if (!want && status_.state != State::kClosing) {
-        status_.state = State::kIdle;
-        attempts_ = 0U;
-        enabled_ = false;
-        return;
-    }
-    if (atDone_ || at.busy() || at.dead()) {
-        return;
-    }
-    if (step_ == Action::kIdle && !start(now, in)) {
+    if (!reconcileSession(now, in, want, idMatch) || atDone_ || at.busy() || at.dead() ||
+        (step_ == Action::kIdle && !start(now, in))) {
         return;
     }
     if (step_ == Action::kCaUpload) {
@@ -785,40 +832,9 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         issue(at, now, in);
         return;
     }
-    if (!wasRunning || requests_.pending()) {
-        return; // 下一轮由调用方在到期时采样 GGA。
+    if (wasRunning && !requests_.pending() && selectRunningAction(now, in)) {
+        issue(at, now, in);
     }
-    if (caEventPending_ && sessionTls_) {
-        caEventPending_ = false;
-        eventKind_ = EventKind::kNone;
-        eventKey_ = 0U;
-        out_ = caEvent();
-        step_ = Action::kEvent;
-    } else if (telemetryDue(now) && (slots_ == 0U || servedRx_)) {
-        step_ = Action::kTelemetry;
-        servedRx_ = false;
-        telemetryAt_ = now + static_cast<uint32_t>(in.config.interval) * kSecondMs;
-    } else if (slots_ != 0U) {
-        step_ = Action::kReceive;
-        servedRx_ = true;
-    } else {
-        if (eventBackoff_ && reached(now, eventRetryAt_)) {
-            eventBackoff_ = false; // 及时清标记，避免时钟回绕半周期后误判仍在退避。
-        }
-        if (eventBackoff_) {
-            return;
-        }
-        if (!bootSent_) {
-            step_ = Action::kBoot;
-        } else if (downMs_ != 0U) {
-            step_ = Action::kNet;
-        } else if (preparePendingEvent(in)) {
-            step_ = Action::kEvent;
-        } else {
-            return;
-        }
-    }
-    issue(at, now, in);
 }
 
 bool Client::preparePendingEvent(const Inputs &in) noexcept
@@ -1114,6 +1130,25 @@ void Client::onLinkLost(uint32_t now, int32_t code) noexcept
     closingForError_ = false;
 }
 
+bool Client::parseCompletionUrc(std::string_view &fields, int32_t &code,
+                                bool &connAck) const noexcept
+{
+    const bool packetStep = isPublish(step_) || step_ == Action::kSubscribe;
+    if (packetStep && (code != static_cast<int32_t>(msgId_) || !integer(fields, code))) {
+        return false;
+    }
+    connAck = code == 0 && step_ == Action::kConnect;
+    if (connAck && !integer(fields, code)) {
+        return false;
+    }
+    if (code == 0 && step_ == Action::kSubscribe) {
+        // 标准请求主题必须获 QoS 1。
+        int32_t granted = 0;
+        code = integer(fields, granted) && granted == 1 ? 0 : kSubRejected;
+    }
+    return !(packetStep && code == 1); // code == 1 为重传通知，继续等待最终结果。
+}
+
 void Client::onUrc(std::string_view line, uint32_t now) noexcept
 {
     int32_t client = 0;
@@ -1136,22 +1171,9 @@ void Client::onUrc(std::string_view line, uint32_t now) noexcept
     if (prefix.empty() || !line.starts_with(prefix) || (!atPending_ && !atDone_)) {
         return;
     }
-    if (isPublish(step_) || step_ == Action::kSubscribe) {
-        if (code != static_cast<int32_t>(msgId_) || !integer(fields, code)) {
-            return;
-        }
-    }
-    const bool connAck = code == 0 && step_ == Action::kConnect;
-    if (connAck && !integer(fields, code)) {
+    bool connAck = false;
+    if (!parseCompletionUrc(fields, code, connAck)) {
         return;
-    }
-    if (code == 0 && step_ == Action::kSubscribe) {
-        // 标准请求主题必须获 QoS 1。
-        int32_t granted = 0;
-        code = integer(fields, granted) && granted == 1 ? 0 : kSubRejected;
-    }
-    if ((isPublish(step_) || step_ == Action::kSubscribe) && code == 1) {
-        return; // 重传通知，继续等待最终结果。
     }
     result_ = code;
     resultSource_ = connAck ? ErrorSource::kConnAck : ErrorSource::kResult;
@@ -1236,7 +1258,7 @@ void Client::onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept
     if (self.step_ != Action::kReceive || !self.rxStarted_ || self.rxInvalid_) {
         return;
     }
-    for (uint8_t rawByte : chunk) {
+    for (const uint8_t rawByte : chunk) {
         // 原始 MQTT UTF-8 字节直接按字节存入缓冲。
         const char byte = static_cast<char>(rawByte);
         if (self.rxCount_ < self.wire_.size()) {
@@ -1475,7 +1497,7 @@ void Client::issueControl(cellular::AtEngine &at, uint32_t now, const Inputs &in
     case Action::kConnect: {
         // CONNECT 期间发送区空闲，直接借用以支持 63 B ClientID/Username/Password（最长 206 B）。
         const auto buf = tx().first(cellular::AtEngine::kMaxBorrowedCmdBytes);
-        const int n = std::snprintf(buf.data(), buf.size(), kConnectFormat,
+        const int n = std::snprintf(buf.data(), buf.size(), "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"",
                                     identityOrSn(in.config.clientId, sn),
                                     identityOrSn(in.config.user, sn), in.config.pass.data());
         const size_t len = n > 0 ? std::min(static_cast<size_t>(n), buf.size() - 1U) : 0U;

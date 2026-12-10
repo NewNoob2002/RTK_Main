@@ -6,6 +6,10 @@
 
 namespace app {
 
+inline constexpr uint32_t kMsPerSec = 1000U;
+inline constexpr uint32_t kUsPerMsec = 1000U;
+inline constexpr uint32_t kMsPerMin = 60U * kMsPerSec;
+
 /**
  * @brief 将公历 UTC 转为 Unix Epoch 毫秒。
  * @param year: 年 [2024, 2080)。

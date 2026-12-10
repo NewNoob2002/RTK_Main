@@ -119,6 +119,7 @@ public:
     [[nodiscard]] std::span<uint8_t> telemetryScratch() noexcept
     {
         // UART 层和 GNSS 查询都按原始字节访问。
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 缓冲的字节视图，别名规则允许。
         return {reinterpret_cast<uint8_t *>(wire_.data()), kRxBytes};
     }
 
@@ -177,6 +178,21 @@ private:
      * @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     [[gnu::noinline]] void issueControl(cellular::AtEngine &at, uint32_t now,
                                         const Inputs &in) noexcept;
+
+    /** @brief 处理已完成的下行请求并准备响应发布。 @param now: 单调毫秒。 @param ready: 承载就绪。 @param sameSession: 属于当前会话。 @param fw: 固件版本。 */
+    void handleCompletedRequest(uint32_t now, bool ready, bool sameSession,
+                                std::string_view fw) noexcept;
+
+    /** @brief 推进会话启停、重连与关闭状态检查。 @param now: 单调毫秒。 @param in: 当前输入。 @param want: 目标启用态。 @param idMatch: 身份未变。 @retval true 本轮可继续下发 AT。 */
+    [[nodiscard]] bool reconcileSession(uint32_t now, const Inputs &in, bool want,
+                                        bool idMatch) noexcept;
+
+    /** @brief 在在线运行态挑选下一条待发业务动作。 @param now: 单调毫秒。 @param in: 当前输入。 @retval true 已设置 step_ 需立即发送。 */
+    [[nodiscard]] bool selectRunningAction(uint32_t now, const Inputs &in) noexcept;
+
+    /** @brief 解析完成类 URC 的结果码与 CONNACK 标记。 @param[in,out] fields: 剩余参数视图。 @param[in,out] code: 输入首个字段，输出最终码。 @param[out] connAck: 是否为 CONNACK 码。 @retval true 结果有效可写入终态。 */
+    [[nodiscard]] bool parseCompletionUrc(std::string_view &fields, int32_t &code,
+                                          bool &connAck) const noexcept;
 
     /** @brief 拉取并编码待发事件（noinline 避免 Event/DeviceState 跨 issue 常驻栈）。
      * @param in: 当前输入。 @retval true 已有待发事件写入 TX 缓冲。 @note 仅 kNet。 */

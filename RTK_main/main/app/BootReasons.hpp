@@ -1,4 +1,4 @@
-// 启动降级原因常量表（CODING-STYLE §5.x 规则 2）：所有 setDegradedReason/abort/步骤失败原因只引用这里的常量。
+// 启动降级原因常量表：所有 setDegradedReason/abort/步骤失败原因只引用这里的常量。
 // 字符串内容即 `sys mem`/`sys boot` 显示的诊断文本，修改即改变对外诊断输出；均为静态存储，可跨任务长期引用。
 #pragma once
 

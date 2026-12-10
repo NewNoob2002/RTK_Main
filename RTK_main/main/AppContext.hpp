@@ -60,7 +60,7 @@ enum class BootPhase : uint32_t { kStarting = 0, kRunning, kConsoleOnly, kStoppi
 static_assert(fw::kAtomicUsable<BootPhase>, "启动相位原子须无锁");
 static_assert(fw::kAtomicUsable<uint32_t>, "启动屏障掩码原子须无锁");
 
-/** 启动屏障任务位（CODING-STYLE 规则 3）：bootArrived/bootStopped/launched 掩码的各位；bit31 保留给看门狗诊断。 */
+/** 启动屏障任务位：bootArrived/bootStopped/launched 掩码的各位；bit31 保留给看门狗诊断。 */
 enum class BootTask : uint8_t {
     kLink = 1U << 0U,  ///< link 执行器任务
     kIo = 1U << 1U,    ///< io 执行器任务（GNSS）

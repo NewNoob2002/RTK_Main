@@ -186,9 +186,8 @@ void AtEngine::sendFront(uint32_t nowMs) noexcept
             wrote = writeBorrowed(slot.borrowed, slot.len);
         } else {
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 缓冲按字节只读视图，别名规则允许
-            const std::span<const uint8_t> bytes{
-                reinterpret_cast<const uint8_t *>(slot.text.data()),
-                static_cast<size_t>(slot.len) + 1U};
+            const auto *raw = reinterpret_cast<const uint8_t *>(slot.text.data());
+            const std::span<const uint8_t> bytes{raw, static_cast<size_t>(slot.len) + 1U};
             wrote = port_.write(port_.ctx, bytes);
         }
     }
@@ -568,23 +567,33 @@ void AtEngine::onByte(uint8_t byte, uint32_t nowMs) noexcept
         line_[lineLen_] = static_cast<char>(byte);
         ++lineLen_;
         if (!overflow_ && (state_ == State::kWaitResponse) && (count_ != 0U)) {
-            const Slot &slot = queue_[head_];
-            if ((slot.onHeaderRaw != nullptr) && (slot.prefixLen != 0U) &&
-                (lineLen_ >= slot.prefixLen) &&
-                std::string_view{line_.data(), lineLen_}.starts_with(
-                    std::string_view{slot.prefix.data(), slot.prefixLen})) {
-                const size_t rawLen =
-                    slot.onHeaderRaw(slot.ctx, std::string_view{line_.data(), lineLen_});
-                if (rawLen != 0U) {
-                    rawRemaining_ = rawLen;
-                    state_ = State::kRaw;
-                    lineLen_ = 0U;
-                    ++stats_.lines;
-                }
-            }
+            checkRawHeader();
         }
     } else {
         overflow_ = true;
+    }
+}
+
+/**
+ * @brief 当前行命中队首命令的原始数据头时切换到 kRaw
+ * @note 仅 onByte 在 kWaitResponse 且队列非空时调用；不分配堆。
+ */
+void AtEngine::checkRawHeader() noexcept
+{
+    const Slot &slot = queue_[head_];
+    if ((slot.onHeaderRaw == nullptr) || (slot.prefixLen == 0U) || (lineLen_ < slot.prefixLen)) {
+        return;
+    }
+    const std::string_view line{line_.data(), lineLen_};
+    if (!line.starts_with(std::string_view{slot.prefix.data(), slot.prefixLen})) {
+        return;
+    }
+    const size_t rawLen = slot.onHeaderRaw(slot.ctx, line);
+    if (rawLen != 0U) {
+        rawRemaining_ = rawLen;
+        state_ = State::kRaw;
+        lineLen_ = 0U;
+        ++stats_.lines;
     }
 }
 

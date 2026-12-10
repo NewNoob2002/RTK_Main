@@ -37,6 +37,14 @@ constexpr size_t kHexDigits = 4;
 constexpr uint32_t kHexBase = 16U;
 constexpr uint32_t kHexLetterOffset = 10U;
 
+// UTF-8 编码器：各长度的首字节标记、续字节载荷位宽与掩码（RFC 3629）。
+constexpr uint32_t kUtf8TwoByteMark = 0xC0U;
+constexpr uint32_t kUtf8ThreeByteMark = 0xE0U;
+constexpr uint32_t kUtf8FourByteMark = 0xF0U;
+constexpr uint32_t kUtf8ContinuationBits = 6U;
+constexpr uint32_t kUtf8ContinuationMask = 0x3FU;
+constexpr size_t kUtf8ThreeBytes = 3U;
+constexpr size_t kUtf8FourBytes = 4U;
 constexpr unsigned kMaxControl = 0x20U; // 小于该值的裸字节在字符串内非法
 constexpr uint64_t kDecimalBase = 10U;
 constexpr uint64_t kInt32NegativeMagnitude = 2147483648ULL;
@@ -75,6 +83,7 @@ bool isDigit(char c) noexcept
  */
 std::string_view slice(std::string_view text, size_t start, size_t end) noexcept
 {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): 调用方保证区间在文本内，见 @param。
     return std::string_view(text.data() + start, end - start);
 }
 
@@ -104,7 +113,7 @@ size_t utf8Length(std::string_view text, size_t pos) noexcept
             // 其余三字节首字节的第二字节范围就是通用续字节范围。
         }
     } else if (lead >= kFourByteLeadLow && lead <= kFourByteLeadHigh) {
-        extra = 3;
+        extra = kUtf8ThreeBytes;
         if (lead == kFourByteLeadLow) {
             secondLow = kOverlongFourSecondLow;
         } else if (lead == kOutOfRangeLead) {
@@ -366,32 +375,16 @@ public:
      */
     [[nodiscard]] bool skipValue(uint8_t levelsLeft, JsonType &type) noexcept
     {
-        uint32_t objectBits = 0;
-        uint8_t depth = 0;
-        bool first = true;
+        SkipState st{levelsLeft};
         for (;;) {
             skipSpace();
             const char c = peek();
             if (c == '{' || c == '[') {
-                if (depth >= levelsLeft || depth >= kMaxJsonDepth) {
+                const Step step = openContainer(c == '{', st, type);
+                if (step == Step::kFail) {
                     return false;
                 }
-                const bool isObject = c == '{';
-                if (first) {
-                    type = isObject ? JsonType::kObject : JsonType::kArray;
-                    first = false;
-                }
-                ++pos_;
-                skipSpace();
-                if (peek() == (isObject ? '}' : ']')) {
-                    ++pos_; // 空容器本身就是完整值
-                } else {
-                    objectBits = (objectBits << 1U) | (isObject ? 1U : 0U);
-                    ++depth;
-                    Span key;
-                    if (isObject && scanKey(key) != JsonParseStatus::kOk) {
-                        return false;
-                    }
+                if (step == Step::kDescend) {
                     continue;
                 }
             } else {
@@ -399,18 +392,58 @@ public:
                 if (scanScalar(span) != JsonParseStatus::kOk) {
                     return false;
                 }
-                if (first) {
+                if (st.first) {
                     type = span.type;
-                    first = false;
+                    st.first = false;
                 }
             }
-            if (!finishValue(objectBits, depth)) {
+            if (!finishValue(st.objectBits, st.depth)) {
                 return false;
             }
-            if (depth == 0) {
+            if (st.depth == 0) {
                 return true;
             }
         }
+    }
+
+    /** skipValue 的显式栈状态。 */
+    struct SkipState {
+        uint8_t levelsLeft = 0;
+        uint32_t objectBits = 0;
+        uint8_t depth = 0;
+        bool first = true;
+    };
+    enum class Step : uint8_t { kFail, kDescend, kValueDone };
+
+    /**
+     * @brief  打开一个容器：空容器即为完整值，否则压栈并（对象）读出首个键。
+     * @param  isObject: '{' 为 true，'[' 为 false；游标在开括号上。
+     * @param[in,out] st: 显式栈状态。
+     * @param[out] type: 首个值的类型。
+     * @retval kFail 超深或键非法；kDescend 已进入容器；kValueDone 空容器已完整。
+     */
+    [[nodiscard]] Step openContainer(bool isObject, SkipState &st, JsonType &type) noexcept
+    {
+        if (st.depth >= st.levelsLeft || st.depth >= kMaxJsonDepth) {
+            return Step::kFail;
+        }
+        if (st.first) {
+            type = isObject ? JsonType::kObject : JsonType::kArray;
+            st.first = false;
+        }
+        ++pos_;
+        skipSpace();
+        if (peek() == (isObject ? '}' : ']')) {
+            ++pos_; // 空容器本身就是完整值
+            return Step::kValueDone;
+        }
+        st.objectBits = (st.objectBits << 1U) | (isObject ? 1U : 0U);
+        ++st.depth;
+        Span key;
+        if (isObject && scanKey(key) != JsonParseStatus::kOk) {
+            return Step::kFail;
+        }
+        return Step::kDescend;
     }
 
     /** @brief 扫描标量对象参数，允许完整 JSON 字符串转义。 @param[out] span: 对象的原文范围。 @retval 词法结果。 */
@@ -682,24 +715,30 @@ private:
     void encode(uint32_t cp) noexcept
     {
         // 以下 static_cast 均为 UTF-8 位域拆分，值已被掩码或范围分支限定在 0..255。
-        if (cp < 0x80U) {
+        const auto cont = [cp](uint32_t shift) noexcept {
+            return static_cast<unsigned char>(kContinuationLow |
+                                              ((cp >> shift) & kUtf8ContinuationMask));
+        };
+        constexpr uint32_t kBits = kUtf8ContinuationBits;
+        if (cp < kContinuationLow) {
             pending_[0] = static_cast<unsigned char>(cp);
             pendingLen_ = 1;
         } else if (cp < 0x800U) {
-            pending_[0] = static_cast<unsigned char>(0xC0U | (cp >> 6U));
-            pending_[1] = static_cast<unsigned char>(0x80U | (cp & 0x3FU));
+            pending_[0] = static_cast<unsigned char>(kUtf8TwoByteMark | (cp >> kBits));
+            pending_[1] = cont(0U);
             pendingLen_ = 2;
         } else if (cp < kSupplementaryBase) {
-            pending_[0] = static_cast<unsigned char>(0xE0U | (cp >> 12U));
-            pending_[1] = static_cast<unsigned char>(0x80U | ((cp >> 6U) & 0x3FU));
-            pending_[2] = static_cast<unsigned char>(0x80U | (cp & 0x3FU));
-            pendingLen_ = 3;
+            pending_[0] = static_cast<unsigned char>(kUtf8ThreeByteMark | (cp >> (2U * kBits)));
+            pending_[1] = cont(kBits);
+            pending_[2] = cont(0U);
+            pendingLen_ = kUtf8ThreeBytes;
         } else {
-            pending_[0] = static_cast<unsigned char>(0xF0U | (cp >> 18U));
-            pending_[1] = static_cast<unsigned char>(0x80U | ((cp >> 12U) & 0x3FU));
-            pending_[2] = static_cast<unsigned char>(0x80U | ((cp >> 6U) & 0x3FU));
-            pending_[3] = static_cast<unsigned char>(0x80U | (cp & 0x3FU));
-            pendingLen_ = 4;
+            pending_[0] =
+                static_cast<unsigned char>(kUtf8FourByteMark | (cp >> (kUtf8ThreeBytes * kBits)));
+            pending_[1] = cont(2U * kBits);
+            pending_[2] = cont(kBits);
+            pending_[kUtf8FourBytes - 1U] = cont(0U);
+            pendingLen_ = kUtf8FourBytes;
         }
     }
 
@@ -1072,6 +1111,56 @@ JsonParseStatus parseJson(std::string_view text, std::span<JsonToken> tokens,
     return JsonParseStatus::kOk;
 }
 
+namespace {
+/**
+ * @brief  检查成员名是否与已出现的成员重复。
+ * @param  text: 输入文本。 @param seen: 已出现成员名的起始偏移。 @param key: 当前成员名范围。
+ * @param  keyText: 当前成员名原文。
+ * @retval kOk 未重复；kDuplicateKey 重复。
+ */
+JsonParseStatus recordFlatKey(std::string_view text, std::span<const uint16_t> seen,
+                              const Span &key, std::string_view keyText) noexcept
+{
+    for (const uint16_t start : seen) {
+        const size_t end = findStringEnd(text, start);
+        // 成员名是否含转义需重新判断：扫描反斜杠即可。
+        const std::string_view other = slice(text, start, end);
+        const bool otherEscaped = other.find('\\') != std::string_view::npos;
+        if (sameString(other, otherEscaped, keyText, key.escaped)) {
+            return JsonParseStatus::kDuplicateKey;
+        }
+    }
+    return JsonParseStatus::kOk;
+}
+
+/**
+ * @brief  扫描成员值并回调。
+ * @param  lexer: 游标在值开头。 @param text: 输入文本。 @param key: 成员名范围。 @param keyText: 成员名原文。
+ * @param  asObject: 按对象参数扫描。 @param onMember: 回调。 @param context: 回调上下文。
+ * @retval 词法结果；回调拒绝时为 kAborted。
+ */
+JsonParseStatus scanFlatMember(Lexer &lexer, std::string_view text, const Span &key,
+                               std::string_view keyText, bool asObject, JsonMemberFn onMember,
+                               void *context) noexcept
+{
+    Span value;
+    const JsonParseStatus status =
+        asObject ? lexer.scanObjectArgument(value) : lexer.scanScalar(value);
+    if (status != JsonParseStatus::kOk) {
+        return status;
+    }
+    if (value.type != JsonType::kString && !lexer.atValueEnd()) {
+        return JsonParseStatus::kSyntaxError;
+    }
+    const JsonMember member{.key = keyText,
+                            .value = slice(text, value.start, value.end),
+                            .type = value.type,
+                            .keyEscaped = key.escaped,
+                            .valueEscaped = value.escaped};
+    return onMember(context, member) ? JsonParseStatus::kOk : JsonParseStatus::kAborted;
+}
+} // namespace
+
 JsonParseStatus scanFlatObject(std::string_view text, const JsonOptions &options,
                                std::span<uint16_t> keyScratch, JsonMemberFn onMember, void *context,
                                std::string_view objectKey) noexcept
@@ -1089,62 +1178,42 @@ JsonParseStatus scanFlatObject(std::string_view text, const JsonOptions &options
     size_t members = 0;
     if (lexer.peek() == '}') {
         lexer.advance();
-    } else {
-        for (;;) {
-            Span key;
-            JsonParseStatus status = lexer.scanKey(key);
-            if (status != JsonParseStatus::kOk) {
-                return status;
-            }
-            const std::string_view keyText = slice(text, key.start, key.end);
-            if (options.rejectDuplicateKeys) {
-                for (size_t i = 0; i < members; ++i) {
-                    const size_t start = keyScratch[i];
-                    const size_t end = findStringEnd(text, start);
-                    // 成员名是否含转义需重新判断：扫描反斜杠即可。
-                    const std::string_view other = slice(text, start, end);
-                    const bool otherEscaped = other.find('\\') != std::string_view::npos;
-                    if (sameString(other, otherEscaped, keyText, key.escaped)) {
-                        return JsonParseStatus::kDuplicateKey;
-                    }
-                }
-                if (members >= keyScratch.size()) {
-                    return JsonParseStatus::kTokenOverflow;
-                }
-                keyScratch[members] = static_cast<uint16_t>(key.start); // 偏移 <= 65535
-                ++members;
-            }
-            Span value;
-            if (lexer.peek() == '{' && !objectKey.empty() && keyText == objectKey) {
-                status = lexer.scanObjectArgument(value);
-            } else {
-                status = lexer.scanScalar(value);
-            }
-            if (status != JsonParseStatus::kOk) {
-                return status;
-            }
-            if (value.type != JsonType::kString && !lexer.atValueEnd()) {
-                return JsonParseStatus::kSyntaxError;
-            }
-            const JsonMember member{.key = keyText,
-                                    .value = slice(text, value.start, value.end),
-                                    .type = value.type,
-                                    .keyEscaped = key.escaped,
-                                    .valueEscaped = value.escaped};
-            if (!onMember(context, member)) {
-                return JsonParseStatus::kAborted;
-            }
-            lexer.skipSpace();
-            const char c = lexer.peek();
-            lexer.advance();
-            if (c == '}') {
-                break;
-            }
-            if (c != ',') {
-                return JsonParseStatus::kSyntaxError;
-            }
-            lexer.skipSpace();
+        lexer.skipSpace();
+        return lexer.atEnd() ? JsonParseStatus::kOk : JsonParseStatus::kSyntaxError;
+    }
+    for (;;) {
+        Span key;
+        JsonParseStatus status = lexer.scanKey(key);
+        if (status != JsonParseStatus::kOk) {
+            return status;
         }
+        const std::string_view keyText = slice(text, key.start, key.end);
+        if (options.rejectDuplicateKeys) {
+            status = recordFlatKey(text, keyScratch.first(members), key, keyText);
+            if (status != JsonParseStatus::kOk) {
+                return status;
+            }
+            if (members >= keyScratch.size()) {
+                return JsonParseStatus::kTokenOverflow;
+            }
+            keyScratch[members] = static_cast<uint16_t>(key.start); // 偏移 <= 65535
+            ++members;
+        }
+        const bool asObject = lexer.peek() == '{' && !objectKey.empty() && keyText == objectKey;
+        status = scanFlatMember(lexer, text, key, keyText, asObject, onMember, context);
+        if (status != JsonParseStatus::kOk) {
+            return status;
+        }
+        lexer.skipSpace();
+        const char c = lexer.peek();
+        lexer.advance();
+        if (c == '}') {
+            break;
+        }
+        if (c != ',') {
+            return JsonParseStatus::kSyntaxError;
+        }
+        lexer.skipSpace();
     }
     lexer.skipSpace();
     return lexer.atEnd() ? JsonParseStatus::kOk : JsonParseStatus::kSyntaxError;

@@ -157,6 +157,16 @@ constexpr uint32_t kCvMv = 4180U;
 constexpr uint32_t kJumpCaptureMs = 15000U;
 constexpr uint32_t kMaxJumpMv = 500U;
 constexpr uint16_t kBootJumpMv = 180U;
+// SGM41513 REG08 CHRG_STAT：1 预充，2 快充，3 充电终止。
+constexpr uint8_t kChrgStatPre = 1U;
+constexpr uint8_t kChrgStatFast = 2U;
+constexpr uint8_t kChrgStatDone = 3U;
+// ADC 截止判满：插电前电量越高，CV 段保持时间越短。
+constexpr uint8_t kCutoffHighPct = 90U;
+constexpr uint8_t kCutoffMidPct = 60U;
+constexpr uint32_t kCutoffHighMin = 15U;
+constexpr uint32_t kCutoffMidMin = 25U;
+constexpr uint32_t kCutoffLowMin = 40U;
 
 } // namespace
 
@@ -172,42 +182,65 @@ void BatteryEstimator::updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
 {
     if (kind == ChargeDetectKind::kI2cCharger) {
         if (in.chrgStat.has_value()) {
-            estimate_.charging = *in.chrgStat == 1U || *in.chrgStat == 2U;
-            estimate_.chargeFull = *in.chrgStat == 3U;
+            estimate_.charging = *in.chrgStat == kChrgStatPre || *in.chrgStat == kChrgStatFast;
+            estimate_.chargeFull = *in.chrgStat == kChrgStatDone;
         }
         return;
     }
     if (kind == ChargeDetectKind::kStatPin) {
-        if (in.statActive) {
-            readySinceMs_.reset();
-            estimate_.chargeFull = false;
-        } else {
-            if (!readySinceMs_) {
-                readySinceMs_ = nowMs;
-            }
-            if (nowMs - *readySinceMs_ >= kStatDebounceMs) {
-                // STAT 去抖单调饱和，长时间保持时也可等待电压门槛。
-                readySinceMs_ = nowMs - kStatDebounceMs;
-                estimate_.chargeFull |= in.rawPct != kBatteryPctUnknown && in.mv >= kStatFullMv;
-            }
-        }
-        estimate_.charging = in.statActive;
+        updateStatPin(nowMs, in);
         return;
     }
-
     if (!estimate_.chargeFull) {
-        if (in.rawPct == kBatteryPctUnknown || in.mv < kCvMv) {
-            readySinceMs_.reset();
-        } else {
-            if (!readySinceMs_) {
-                readySinceMs_ = nowMs;
-            }
-            // 未知基线包含带 USB 冷启动，此时按 15 分钟档。
-            const uint32_t minutes = prePct_ >= 90U ? 15U : (prePct_ >= 60U ? 25U : 40U);
-            estimate_.chargeFull = nowMs - *readySinceMs_ >= minutes * kMinuteMs;
-        }
+        updateAdcCutoff(nowMs, in);
     }
     estimate_.charging = !estimate_.chargeFull;
+}
+
+/**
+ * @brief STAT 引脚来源：去抖后结合电压门槛判满
+ * @param nowMs: 单调毫秒时钟
+ * @param in: USB 已在位时的采样
+ * @note 仅 updateChargeState 调用。
+ */
+void BatteryEstimator::updateStatPin(uint32_t nowMs, const BatteryEstimateInput &in) noexcept
+{
+    if (in.statActive) {
+        readySinceMs_.reset();
+        estimate_.chargeFull = false;
+    } else {
+        if (!readySinceMs_) {
+            readySinceMs_ = nowMs;
+        }
+        if (nowMs - *readySinceMs_ >= kStatDebounceMs) {
+            // STAT 去抖单调饱和，长时间保持时也可等待电压门槛。
+            readySinceMs_ = nowMs - kStatDebounceMs;
+            estimate_.chargeFull |= in.rawPct != kBatteryPctUnknown && in.mv >= kStatFullMv;
+        }
+    }
+    estimate_.charging = in.statActive;
+}
+
+/**
+ * @brief 仅 ADC 来源：电压保持在 CV 段达到时长后判满
+ * @param nowMs: 单调毫秒时钟
+ * @param in: USB 已在位时的采样
+ * @note 仅 updateChargeState 在未判满时调用。
+ */
+void BatteryEstimator::updateAdcCutoff(uint32_t nowMs, const BatteryEstimateInput &in) noexcept
+{
+    if (in.rawPct == kBatteryPctUnknown || in.mv < kCvMv) {
+        readySinceMs_.reset();
+        return;
+    }
+    if (!readySinceMs_) {
+        readySinceMs_ = nowMs;
+    }
+    // 未知基线包含带 USB 冷启动，此时按 15 分钟档。
+    const uint32_t minutes = prePct_ >= kCutoffHighPct  ? kCutoffHighMin
+                             : prePct_ >= kCutoffMidPct ? kCutoffMidMin
+                                                        : kCutoffLowMin;
+    estimate_.chargeFull = nowMs - *readySinceMs_ >= minutes * kMinuteMs;
 }
 
 /**
@@ -239,24 +272,83 @@ uint32_t BatteryEstimator::compensatedMv(uint32_t nowMs, uint32_t mv) noexcept
     return mv - std::min(mv, biasMv);
 }
 
+/**
+ * @brief USB 插拔沿：重置截止检测与跃升捕获
+ * @param kind: 固定硬件能力 @param nowMs: 单调毫秒时钟 @param in: 本轮采样
+ * @note 仅 update 在 usbPresent 变化时调用。
+ */
+void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
+                                 const BatteryEstimateInput &in) noexcept
+{
+    usbPrev_ = in.usbPresent;
+    edgeMs_ = nowMs;
+    stepMs_ = nowMs;
+    readySinceMs_.reset();
+    unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
+    prePct_ = estimate_.pct;
+    if (!in.usbPresent) {
+        preMv_ = 0U;
+    }
+    estimate_.charging = false;
+    estimate_.chargeFull = false;
+    estimate_.jumpMv = 0U;
+    captureJump_ = kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent &&
+                   prePct_ != kBatteryPctUnknown && preMv_ != 0U;
+}
+
+/**
+ * @brief 插电时推进显示电量
+ * @param kind: 固定硬件能力 @param nowMs: 单调毫秒时钟 @param in: 本轮有效采样
+ * @note 仅 update 在 USB 在位且 ADC 有效时调用。
+ */
+void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
+                               const BatteryEstimateInput &in) noexcept
+{
+    // 带充电状态的来源在充电时 ADC 读到的是充电器端电压（HIL 2026-12-09，P2 SGM41513：插电后 3,988→
+    // 4,196 mV，扣除插电跃升后仍随 CV 衰减 6 min 内虚涨 84%→90%），无法反映电量：充电中冻结显示值，
+    // 由芯片判满后显示 100%。冷启动带 USB 时没有插电前基线，按默认 180 mV 跃升估算初值。
+    const bool freezeWhileCharging = kind != ChargeDetectKind::kUsbAdcOnly;
+    const uint8_t target = std::min(batteryPercent(compensatedMv(nowMs, in.mv)), kMaxChargingPct);
+    if (estimate_.pct == kBatteryPctUnknown) {
+        estimate_.pct = target;
+        stepMs_ = nowMs;
+    } else if (estimate_.charging && freezeWhileCharging) {
+        stepMs_ = nowMs;
+    } else if (estimate_.charging || kind == ChargeDetectKind::kUsbAdcOnly) {
+        if (nowMs - stepMs_ >= kMinuteMs) {
+            stepMs_ = nowMs;
+            if (target > estimate_.pct) {
+                ++estimate_.pct;
+            }
+        }
+    } else {
+        stepDischarge(nowMs, in.rawPct, target);
+    }
+}
+
+/**
+ * @brief 放电方向推进显示电量：低电量直接跟随，否则每 15 s 至多降 1%
+ * @param nowMs: 单调毫秒时钟 @param rawPct: 本轮 ADC 电量 @param target: 目标电量
+ * @note 仅 update/stepUsb 调用。
+ */
+void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t rawPct, uint8_t target) noexcept
+{
+    if (rawPct < kLowBatteryPct) {
+        estimate_.pct = std::min(estimate_.pct, rawPct);
+        stepMs_ = nowMs;
+    } else if (nowMs - stepMs_ >= kDischargeStepMs) {
+        stepMs_ = nowMs;
+        if (target < estimate_.pct) {
+            --estimate_.pct;
+        }
+    }
+}
+
 BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
                                          const BatteryEstimateInput &in) noexcept
 {
     if (in.usbPresent != usbPrev_) {
-        usbPrev_ = in.usbPresent;
-        edgeMs_ = nowMs;
-        stepMs_ = nowMs;
-        readySinceMs_.reset();
-        unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
-        prePct_ = estimate_.pct;
-        if (!in.usbPresent) {
-            preMv_ = 0U;
-        }
-        estimate_.charging = false;
-        estimate_.chargeFull = false;
-        estimate_.jumpMv = 0U;
-        captureJump_ = kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent &&
-                       prePct_ != kBatteryPctUnknown && preMv_ != 0U;
+        onUsbEdge(kind, nowMs, in);
     }
 
     if (in.usbPresent) {
@@ -290,46 +382,14 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
     }
 
     if (in.usbPresent) {
-        // 带充电状态的来源在充电时 ADC 读到的是充电器端电压（HIL 2026-12-09，P2 SGM41513：插电后 3,988→
-        // 4,196 mV，扣除插电跃升后仍随 CV 衰减 6 min 内虚涨 84%→90%），无法反映电量：充电中冻结显示值，
-        // 由芯片判满后显示 100%。冷启动带 USB 时没有插电前基线，按默认 180 mV 跃升估算初值。
-        const bool freezeWhileCharging = kind != ChargeDetectKind::kUsbAdcOnly;
-        const uint8_t target =
-            std::min(batteryPercent(compensatedMv(nowMs, in.mv)), kMaxChargingPct);
-        if (estimate_.pct == kBatteryPctUnknown) {
-            estimate_.pct = target;
-            stepMs_ = nowMs;
-        } else if (estimate_.charging && freezeWhileCharging) {
-            stepMs_ = nowMs;
-        } else if (estimate_.charging || kind == ChargeDetectKind::kUsbAdcOnly) {
-            if (nowMs - stepMs_ >= kMinuteMs) {
-                stepMs_ = nowMs;
-                if (target > estimate_.pct) {
-                    ++estimate_.pct;
-                }
-            }
-        } else if (in.rawPct < kLowBatteryPct) {
-            estimate_.pct = std::min(estimate_.pct, in.rawPct);
-            stepMs_ = nowMs;
-        } else if (nowMs - stepMs_ >= kDischargeStepMs) {
-            stepMs_ = nowMs;
-            if (target < estimate_.pct) {
-                --estimate_.pct;
-            }
-        }
+        stepUsb(kind, nowMs, in);
     } else {
         preMv_ = in.mv;
         if (estimate_.pct == kBatteryPctUnknown) {
             estimate_.pct = in.rawPct;
             stepMs_ = nowMs;
-        } else if (in.rawPct < kLowBatteryPct) {
-            estimate_.pct = std::min(estimate_.pct, in.rawPct);
-            stepMs_ = nowMs;
-        } else if (nowMs - stepMs_ >= kDischargeStepMs) {
-            stepMs_ = nowMs;
-            if (in.rawPct < estimate_.pct) {
-                --estimate_.pct;
-            }
+        } else {
+            stepDischarge(nowMs, in.rawPct, in.rawPct);
         }
     }
     return estimate_;

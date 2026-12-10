@@ -642,6 +642,148 @@ core::PhoneJsonServerReply BtLinkModule::onReadJsonServerV1(const void *ctx) noe
     return out;
 }
 
+namespace {
+
+struct JsonServerV1Parsed {
+    core::PhoneJsonServerConfig base{};
+    uint8_t action{0U};
+    uint8_t tlsEnable{0U};
+    uint8_t caFlags{0U};
+    uint8_t errCode{0U};
+};
+
+/** @brief 校验并解析 0x32 v1 扩展写入载荷。 @param context: 应用上下文。 @param raw: 手机写入载荷。 @retval 解析结果，errCode 非零表示失败码。 */
+JsonServerV1Parsed parseJsonServerV1(const AppContext &context,
+                                     std::span<const uint8_t> raw) noexcept
+{
+    JsonServerV1Parsed out{};
+    out.base = context.storage.phoneJsonServer();
+    const auto savedExt = context.storage.phoneJsonServerExt();
+    const bool extValid = savedExt[0U] == core::kPhoneJsonServerExtVersion;
+    out.tlsEnable = extValid && savedExt[1U] <= 1U ? savedExt[1U] : 0U;
+    out.caFlags = extValid && savedExt[2U] <= core::kPhoneJsonServerCaCustom ? savedExt[2U] : 0U;
+
+    out.action = raw.size() == core::kPhoneJsonServerV1Bytes ? raw[kJsonActionOffset]
+                                                             : core::kPhoneJsonServerActionSave;
+    const uint8_t tlsRaw = raw[kJsonTlsEnableOffset];
+    const uint8_t caRaw = raw[kJsonCaFlagsOffset];
+    if (out.action > core::kPhoneJsonServerActionAbort ||
+        (tlsRaw > 1U && tlsRaw != core::kPhoneJsonServerKeep) ||
+        (caRaw > core::kPhoneJsonServerCaCustom && caRaw != core::kPhoneJsonServerKeep)) {
+        out.errCode = http::kPhoneErrBadConfig;
+        return out;
+    }
+    if (tlsRaw <= 1U) {
+        out.tlsEnable = tlsRaw;
+    }
+    if (caRaw <= core::kPhoneJsonServerCaCustom) {
+        out.caFlags = caRaw;
+    }
+
+    const auto hostRaw = raw.subspan(0U, kJsonHostBytes);
+    if (!std::ranges::all_of(hostRaw, [](uint8_t byte) { return byte == 0U; })) {
+        const auto hostText = phoneFieldText(hostRaw);
+        if (hostText.size() == kJsonHostBytes || !validJsonHost(hostText)) {
+            out.errCode = http::kPhoneErrBadConfig;
+            return out;
+        }
+        std::fill_n(out.base.begin(), kJsonHostBytes, 0U);
+        std::memcpy(out.base.data(), hostText.data(), hostText.size());
+    }
+    const uint32_t portRaw = proto::ByteReader{raw.subspan(kJsonPortOffset)}.u32();
+    if (portRaw > std::numeric_limits<uint16_t>::max()) {
+        out.errCode = http::kPhoneErrBadConfig;
+        return out;
+    }
+    if (portRaw != 0U) {
+        proto::ByteWriter portWriter{
+            std::span{out.base}.subspan(kJsonPortOffset, sizeof(uint32_t))};
+        portWriter.u32(portRaw);
+    }
+    std::copy_n(raw.subspan(kJsonLegacyTailOffset, kJsonLegacyTailBytes).begin(),
+                kJsonLegacyTailBytes, std::span{out.base}.subspan(kJsonLegacyTailOffset).begin());
+    const bool caCustom = (out.caFlags & core::kPhoneJsonServerCaCustom) != 0U;
+    if (out.action != core::kPhoneJsonServerActionAbort && caCustom &&
+        !ca::usable(ca::slotCa(ca::Target::kHttp).state)) {
+        out.errCode = http::kPhoneErrNoCa;
+    }
+    return out;
+}
+
+/** @brief 校验 0x32 动作前提条件（探活主机/端口、4G 承载及在途令牌）。 @param context: 应用上下文。 @param parsed: 已解析参数。 @param busy: 已有在途请求。 @retval 0 表示通过，否则为手机错误码。 */
+uint8_t checkJsonServerAction(const AppContext &context, const JsonServerV1Parsed &parsed,
+                              bool busy) noexcept
+{
+    if (parsed.action == core::kPhoneJsonServerActionProbe) {
+        const auto host = phoneFieldText(std::span{parsed.base}.first(kJsonHostBytes));
+        const uint32_t port =
+            proto::ByteReader{std::span{parsed.base}.subspan(kJsonPortOffset)}.u32();
+        if (!validJsonHost(host) || port == 0U || port > std::numeric_limits<uint16_t>::max()) {
+            return http::kPhoneErrBadConfig;
+        }
+        if (context.netExecutor == nullptr || !context.net.present()) {
+            return http::kPhoneErrNet;
+        }
+        return busy ? http::kPhoneErrBusyOrAborted : 0U;
+    }
+    if (parsed.action == core::kPhoneJsonServerActionAbort && busy) {
+        return http::kPhoneErrBusyOrAborted;
+    }
+    return 0U;
+}
+
+/** @brief 派发 0x32 探活或中止命令到 kNet。 @param context: 应用上下文。 @param parsed: 已解析参数。 @param ticket: 输出异步令牌。 @param[out] errCode: 失败错误码。 @param[out] deferred: 是否转延迟应答。 @retval 派发成功。 */
+bool dispatchJsonServerNetAction(AppContext &context, const JsonServerV1Parsed &parsed,
+                                 rtos::Ticket &ticket, uint8_t &errCode, bool &deferred) noexcept
+{
+    fw::Command cmd{};
+    cmd.target = id(ModuleKind::kNet);
+    if (parsed.action == core::kPhoneJsonServerActionAbort) {
+        if (context.netExecutor == nullptr || !context.net.present()) {
+            return true;
+        }
+        cmd.verb = verb(NetVerb::kHttpAbort);
+    } else {
+        uint32_t token =
+            context.data.httpRequestToken.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+        if (token == 0U) {
+            token = context.data.httpRequestToken.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+        }
+        const auto host = phoneFieldText(std::span{parsed.base}.first(kJsonHostBytes));
+        const uint32_t port =
+            proto::ByteReader{std::span{parsed.base}.subspan(kJsonPortOffset)}.u32();
+        HttpProbeRequest req{};
+        // host 长度上限为 kJsonHostBytes，转 int 安全。
+        const int n = std::snprintf(req.url.data(), req.url.size(), "%s://%.*s:%" PRIu32 "/",
+                                    parsed.tlsEnable != 0U ? "https" : "http",
+                                    static_cast<int>(host.size()), host.data(), port);
+        if (n <= 0 || static_cast<size_t>(n) >= req.url.size()) {
+            errCode = http::kPhoneErrBadConfig;
+            return false;
+        }
+        req.token = token;
+        req.readBody = false;
+        req.tls = parsed.tlsEnable != 0U;
+        req.useCa = (parsed.caFlags & core::kPhoneJsonServerCaCustom) != 0U;
+        context.data.httpRequest.write(req);
+        cmd.verb = verb(NetVerb::kHttpProbe);
+        cmd.argLen = sizeof(uint32_t);
+        for (size_t i = 0U; i < sizeof(uint32_t); ++i) {
+            cmd.args[i] = static_cast<uint8_t>(token >> (8U * i)); // 小端，逐字节截取
+        }
+    }
+    const auto postRes = context.netExecutor->post(cmd, rtos::Caller::kPhone, ticket);
+    if (postRes != fw::Result::kOk) {
+        errCode = postRes == fw::Result::kBusy ? http::kPhoneErrBusyOrAborted : http::kPhoneErrNet;
+        return false;
+    }
+    context.net.wake();
+    deferred = true;
+    return true;
+}
+
+} // namespace
+
 bool BtLinkModule::onSetJsonServerV1(void *ctx, std::span<const uint8_t> raw, uint32_t nowMs,
                                      bool &deferred) noexcept
 {
@@ -664,154 +806,33 @@ bool BtLinkModule::onSetJsonServerV1(void *ctx, std::span<const uint8_t> raw, ui
         return true;
     }
 
-    auto base = context.storage.phoneJsonServer();
-    const auto savedExt = context.storage.phoneJsonServerExt();
-    const bool extValid = savedExt[0U] == core::kPhoneJsonServerExtVersion;
-    uint8_t tlsEnable = extValid && savedExt[1U] <= 1U ? savedExt[1U] : 0U;
-    uint8_t caFlags =
-        extValid && savedExt[2U] <= core::kPhoneJsonServerCaCustom ? savedExt[2U] : 0U;
-
-    const uint8_t action = raw.size() == core::kPhoneJsonServerV1Bytes
-                               ? raw[kJsonActionOffset]
-                               : core::kPhoneJsonServerActionSave;
-    if (action > core::kPhoneJsonServerActionAbort) {
-        onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
+    const auto parsed = parseJsonServerV1(context, raw);
+    if (parsed.errCode != 0U) {
+        onRecordJsonServerError(ctx, parsed.errCode);
         return false;
     }
-    const uint8_t tlsRaw = raw[kJsonTlsEnableOffset];
-    if (tlsRaw <= 1U) {
-        tlsEnable = tlsRaw;
-    } else if (tlsRaw != core::kPhoneJsonServerKeep) {
-        onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
+    if (const uint8_t err =
+            checkJsonServerAction(context, parsed, self->json_http_ticket_.seq != 0U);
+        err != 0U) {
+        onRecordJsonServerError(ctx, err);
         return false;
     }
-    const uint8_t caRaw = raw[kJsonCaFlagsOffset];
-    if (caRaw <= core::kPhoneJsonServerCaCustom) {
-        caFlags = caRaw;
-    } else if (caRaw != core::kPhoneJsonServerKeep) {
-        onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
-        return false;
-    }
-
-    const auto hostRaw = raw.subspan(0U, kJsonHostBytes);
-    const bool keepHost = std::ranges::all_of(hostRaw, [](uint8_t byte) { return byte == 0U; });
-    if (!keepHost) {
-        const auto hostText = phoneFieldText(hostRaw);
-        if (hostText.size() == kJsonHostBytes || !validJsonHost(hostText)) {
-            onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
-            return false;
-        }
-        std::fill_n(base.begin(), kJsonHostBytes, 0U);
-        std::memcpy(base.data(), hostText.data(), hostText.size());
-    }
-    proto::ByteReader portReader{raw.subspan(kJsonPortOffset)};
-    const uint32_t portRaw = portReader.u32();
-    if (portRaw > std::numeric_limits<uint16_t>::max()) {
-        onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
-        return false;
-    }
-    if (portRaw != 0U) {
-        proto::ByteWriter portWriter{std::span{base}.subspan(kJsonPortOffset, sizeof(uint32_t))};
-        portWriter.u32(portRaw);
-    }
-    std::copy_n(raw.subspan(kJsonLegacyTailOffset, kJsonLegacyTailBytes).begin(),
-                kJsonLegacyTailBytes, std::span{base}.subspan(kJsonLegacyTailOffset).begin());
-
-    const bool caCustom = (caFlags & core::kPhoneJsonServerCaCustom) != 0U;
-    if (action != core::kPhoneJsonServerActionAbort && caCustom &&
-        !ca::usable(ca::slotCa(ca::Target::kHttp).state)) {
-        onRecordJsonServerError(ctx, http::kPhoneErrNoCa);
-        return false;
-    }
-
-    const auto effectiveHost = phoneFieldText(std::span{base}.first(kJsonHostBytes));
-    const uint32_t effectivePort =
-        proto::ByteReader{std::span{base}.subspan(kJsonPortOffset)}.u32();
-    if (action == core::kPhoneJsonServerActionProbe) {
-        if (!validJsonHost(effectiveHost) || effectivePort == 0U ||
-            effectivePort > std::numeric_limits<uint16_t>::max()) {
-            onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
-            return false;
-        }
-        if (context.netExecutor == nullptr || !context.net.present()) {
-            onRecordJsonServerError(ctx, http::kPhoneErrNet);
-            return false;
-        }
-        if (self->json_http_ticket_.seq != 0U) {
-            onRecordJsonServerError(ctx, http::kPhoneErrBusyOrAborted);
-            return false;
-        }
-    } else if (action == core::kPhoneJsonServerActionAbort && self->json_http_ticket_.seq != 0U) {
-        onRecordJsonServerError(ctx, http::kPhoneErrBusyOrAborted);
-        return false;
-    }
-
-    const core::PhoneJsonServerExt nextExt{core::kPhoneJsonServerExtVersion, tlsEnable, caFlags,
-                                           0U};
-    if (!context.storage.setPhoneJsonServer(base, nowMs) ||
+    const core::PhoneJsonServerExt nextExt{core::kPhoneJsonServerExtVersion, parsed.tlsEnable,
+                                           parsed.caFlags, 0U};
+    if (!context.storage.setPhoneJsonServer(parsed.base, nowMs) ||
         !context.storage.setPhoneJsonServerExt(nextExt, nowMs)) {
         onRecordJsonServerError(ctx, http::kPhoneErrOther);
         return false;
     }
     self->json_set_err_ = {};
-
-    if (action == core::kPhoneJsonServerActionSave) {
+    if (parsed.action == core::kPhoneJsonServerActionSave) {
         return true;
     }
-    if (action == core::kPhoneJsonServerActionAbort) {
-        if (context.netExecutor == nullptr || !context.net.present()) {
-            return true;
-        }
-        fw::Command cmd{};
-        cmd.target = id(ModuleKind::kNet);
-        cmd.verb = verb(NetVerb::kHttpAbort);
-        const auto postRes =
-            context.netExecutor->post(cmd, rtos::Caller::kPhone, self->json_http_ticket_);
-        if (postRes != fw::Result::kOk) {
-            onRecordJsonServerError(ctx, postRes == fw::Result::kBusy ? http::kPhoneErrBusyOrAborted
-                                                                      : http::kPhoneErrNet);
-            return false;
-        }
-        context.net.wake();
-        deferred = true;
-        return true;
-    }
-
-    uint32_t token = context.data.httpRequestToken.fetch_add(1U, std::memory_order_acq_rel) + 1U;
-    if (token == 0U) {
-        token = context.data.httpRequestToken.fetch_add(1U, std::memory_order_acq_rel) + 1U;
-    }
-    HttpProbeRequest req{};
-    const int n =
-        std::snprintf(req.url.data(), req.url.size(), "%s://%.*s:%" PRIu32 "/",
-                      tlsEnable != 0U ? "https" : "http", static_cast<int>(effectiveHost.size()),
-                      effectiveHost.data(), effectivePort);
-    if (n <= 0 || static_cast<size_t>(n) >= req.url.size()) {
-        onRecordJsonServerError(ctx, http::kPhoneErrBadConfig);
+    uint8_t errCode = 0U;
+    if (!dispatchJsonServerNetAction(context, parsed, self->json_http_ticket_, errCode, deferred)) {
+        onRecordJsonServerError(ctx, errCode);
         return false;
     }
-    req.token = token;
-    req.readBody = false;
-    req.tls = tlsEnable != 0U;
-    req.useCa = caCustom;
-    context.data.httpRequest.write(req);
-
-    fw::Command cmd{};
-    cmd.target = id(ModuleKind::kNet);
-    cmd.verb = verb(NetVerb::kHttpProbe);
-    cmd.argLen = sizeof(uint32_t);
-    for (size_t i = 0U; i < sizeof(uint32_t); ++i) {
-        cmd.args[i] = static_cast<uint8_t>(token >> (8U * i)); // 小端，逐字节截取
-    }
-    const auto postRes =
-        context.netExecutor->post(cmd, rtos::Caller::kPhone, self->json_http_ticket_);
-    if (postRes != fw::Result::kOk) {
-        onRecordJsonServerError(ctx, postRes == fw::Result::kBusy ? http::kPhoneErrBusyOrAborted
-                                                                  : http::kPhoneErrNet);
-        return false;
-    }
-    context.net.wake();
-    deferred = true;
     return true;
 }
 
@@ -921,6 +942,42 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
     return out;
 }
 
+namespace {
+
+/** @brief 校验并追加 ThingsBoard 文本字段（主机、密码、身份）。 @param raw: 手机写入载荷。 @param snText: 设备 SN。 @param[in,out] fields: 待写字段表。 @param[in,out] count: 已写入条数。 @retval 格式合法。 */
+bool appendThingsboardTextFields(std::span<const uint8_t> raw, std::string_view snText,
+                                 std::span<settings::FieldWrite> fields, size_t &count) noexcept
+{
+    using settings::KeyId;
+    const auto clientId = raw.subspan(kThingsboardClientIdOffset, core::kPhoneSnBytes);
+    const auto user = raw.subspan(kThingsboardUserOffset, core::kPhoneSnBytes);
+    const auto host = raw.subspan(kThingsboardHostOffset, kThingsboardHostBytes);
+    const auto pass = raw.subspan(kThingsboardPassOffset, kThingsboardPassBytes);
+    for (const auto &[key, bytes] : std::array{
+             std::pair{KeyId::kMqttHost, host}, std::pair{KeyId::kMqttPass, pass},
+             std::pair{settings::kMqttClientId, clientId}, std::pair{settings::kMqttUser, user}}) {
+        if (std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0U; })) {
+            continue;
+        }
+        const auto value = phoneFieldText(bytes);
+        if (value.empty()) {
+            return false;
+        }
+        if (value.size() == bytes.size()) {
+            if ((key != settings::kMqttClientId && key != settings::kMqttUser) || value != snText) {
+                return false;
+            }
+            // 查询可用整个身份字段回传 SN，原样回写应恢复 SN 回落。
+            fields[count++] = {key, {}};
+        } else {
+            fields[count++] = {key, value};
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noexcept
 {
     const auto &self = *static_cast<const BtLinkModule *>(ctx);
@@ -941,8 +998,7 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
         return false;
     }
 
-    proto::ByteReader reader{raw.subspan(kThingsboardPortOffset)};
-    const uint32_t portNumber = reader.u32();
+    const uint32_t portNumber = proto::ByteReader{raw.subspan(kThingsboardPortOffset)}.u32();
     if (portNumber == 0U || portNumber > std::numeric_limits<uint16_t>::max()) {
         onRecordThingsboardError(ctx, mqtt::kPhoneErrBadConfig);
         return false;
@@ -958,37 +1014,12 @@ bool BtLinkModule::onSetThingsboard(void *ctx, std::span<const uint8_t> raw) noe
     size_t count = 2U;
     // v3：tls 0xFF、interval 0 表示保持；与其他字段同组提交，避免端口与 TLS 分两次生效。
     std::array<char, kThingsboardDecimalBufBytes> interval{};
-    if (v3 && !appendThingsboardV3(raw, interval, fields, count)) {
-        onRecordThingsboardError(ctx, mqtt::kPhoneErrBadConfig);
-        return false;
-    }
-    const auto clientId = raw.subspan(kThingsboardClientIdOffset, core::kPhoneSnBytes);
-    const auto user = raw.subspan(kThingsboardUserOffset, core::kPhoneSnBytes);
-    const auto host = raw.subspan(kThingsboardHostOffset, kThingsboardHostBytes);
-    const auto pass = raw.subspan(kThingsboardPassOffset, kThingsboardPassBytes);
     const auto sn = context.data.settingsSn.read();
     const std::string_view snText{sn.data(), strnlen(sn.data(), sn.size())};
-    for (const auto &[key, bytes] : std::array{
-             std::pair{KeyId::kMqttHost, host}, std::pair{KeyId::kMqttPass, pass},
-             std::pair{settings::kMqttClientId, clientId}, std::pair{settings::kMqttUser, user}}) {
-        if (std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0U; })) {
-            continue;
-        }
-        const auto value = phoneFieldText(bytes);
-        if (value.empty()) {
-            onRecordThingsboardError(ctx, mqtt::kPhoneErrBadConfig);
-            return false;
-        }
-        if (value.size() == bytes.size()) {
-            if ((key != settings::kMqttClientId && key != settings::kMqttUser) || value != snText) {
-                onRecordThingsboardError(ctx, mqtt::kPhoneErrBadConfig);
-                return false;
-            }
-            // 查询可用整个身份字段回传 SN，原样回写应恢复 SN 回落。
-            fields[count++] = {key, {}};
-        } else {
-            fields[count++] = {key, value};
-        }
+    if ((v3 && !appendThingsboardV3(raw, interval, fields, count)) ||
+        !appendThingsboardTextFields(raw, snText, fields, count)) {
+        onRecordThingsboardError(ctx, mqtt::kPhoneErrBadConfig);
+        return false;
     }
 
     const auto err = context.settings.setNetGroup(
@@ -1638,6 +1669,24 @@ core::LinkService &BtLinkModule::linkService() noexcept
     return *service_;
 }
 
+void BtLinkModule::configureNavGsvReply() noexcept
+{
+#if RTK_GNSS_ENABLED
+#if !defined(ESP_PLATFORM)
+    core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
+#endif
+#endif
+#if defined(ESP_PLATFORM)
+    core::navGsvReply() = {ctx().fence.navBuffer(), &reserveNavGsv};
+    core::navGsvReply().fenceContext = &ctx().fence;
+    core::navGsvReply().fence = [](void *context, const proto::FrameView &frame,
+                                   std::span<uint8_t> out, core::DeferredHook &deferred) noexcept {
+        // 上下文和回调同时由 kLink 启动配对。
+        return static_cast<FenceModule *>(context)->nav(frame, out, deferred);
+    };
+#endif
+}
+
 /**
  * @brief  原地构造手机与报警器链路服务并安装接收唤醒钩子
  * @retval fw::Result::kOk 成功；其他为失败原因（已记 E 级日志）
@@ -1645,13 +1694,10 @@ core::LinkService &BtLinkModule::linkService() noexcept
  */
 fw::Result BtLinkModule::init() noexcept
 {
-    if (context_ == nullptr) {
+    if (context_ == nullptr || !ctx().data.systemStatus.read().btReady) {
         return fw::Result::kInvalidState;
     }
     const auto system = ctx().data.systemStatus.read();
-    if (!system.btReady) {
-        return fw::Result::kInvalidState;
-    }
     /* 从持久化快照恢复策略，再按依赖顺序原地构造服务。 */
     initLinkManager();
     auto &alarm = alarm_.emplace();
@@ -1686,25 +1732,12 @@ fw::Result BtLinkModule::init() noexcept
         FW_LOGE(fw::TraceCat::kLink, "command router init failed: %s", toString(routeStatus));
         return fw::Result::kInvalidState;
     }
-    transport_.emplace();
-    if (!transport_->supportsCredit()) {
+    auto &transport = transport_.emplace();
+    if (!transport.supportsCredit()) {
         return fw::Result::kInvalidState;
     }
-#if RTK_GNSS_ENABLED
-#if !defined(ESP_PLATFORM)
-    core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
-#endif
-#endif
-#if defined(ESP_PLATFORM)
-    core::navGsvReply() = {ctx().fence.navBuffer(), &reserveNavGsv};
-    core::navGsvReply().fenceContext = &ctx().fence;
-    core::navGsvReply().fence = [](void *context, const proto::FrameView &frame,
-                                   std::span<uint8_t> out, core::DeferredHook &deferred) noexcept {
-        // 上下文和回调同时由 kLink 启动配对。
-        return static_cast<FenceModule *>(context)->nav(frame, out, deferred);
-    };
-#endif
-    service_.emplace(*transport_, link_manager_, router_, alarmService);
+    configureNavGsvReply();
+    service_.emplace(transport, link_manager_, router_, alarmService);
     spp_server_set_rx_wake_hook(&BtLinkModule::onRxWake, this);
     if (ctx().storage.consumeBtPairNext()) {
         link_manager_.pairOpen(rtos::nowMs());

@@ -227,7 +227,9 @@ struct BaseRecord {
     uint8_t msm;
     uint8_t rtcmOverride;
 };
-static_assert(sizeof(BaseRecord) == 44U);
+// 落盘布局字节数：改动即改变 NVS 记录格式。
+inline constexpr size_t kBaseRecordBytes = 44U;
+static_assert(sizeof(BaseRecord) == kBaseRecordBytes);
 
 struct ConfigRecord {
     uint8_t rate;
@@ -237,7 +239,8 @@ struct ConfigRecord {
     uint8_t ggaMinSats;
     uint8_t outLen;
 };
-static_assert(sizeof(ConfigRecord) == 111U);
+inline constexpr size_t kConfigRecordBytes = 111U;
+static_assert(sizeof(ConfigRecord) == kConfigRecordBytes);
 
 inline constexpr fw::StoreKey kBaseRecordKey{
     .ns = "gnss",

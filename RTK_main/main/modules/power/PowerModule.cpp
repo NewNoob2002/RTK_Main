@@ -349,6 +349,12 @@ fw::Result PowerModule::init() noexcept
     const PinLevels pins = samplePins(nowMs, true);
     updateBatteryEstimate(nowMs, pins, true);
     publishSnapshot(pins, true);
+    logInitState(pins);
+    return fw::Result::kOk;
+}
+
+void PowerModule::logInitState(const PinLevels &pins) const noexcept
+{
     const char *const charger = board::charger::isReady() ? "ok" : "absent";
     if (batteryEstimate_.pct == board::kBatteryPctUnknown) {
         FW_LOGI(fw::TraceCat::kSys, "charger=%s usb=%u src=%s bat=n/a n/a", charger,
@@ -358,7 +364,6 @@ fw::Result PowerModule::init() noexcept
                 pins.usbPresent ? 1U : 0U, board::usbSourceName(pins.usbSource), batteryMv_,
                 static_cast<unsigned>(batteryEstimate_.pct));
     }
-    return fw::Result::kOk;
 }
 
 PowerModule::PinLevels PowerModule::samplePins(uint32_t nowMs, bool forceChargerRead) noexcept

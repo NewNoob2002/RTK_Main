@@ -1,4 +1,4 @@
-# 源文件名规范（docs/CODING-STYLE.md §3.1）：C/C++ 文件用 PascalCase，而 Kconfig 开关、测试目标名仍为 snake_case。
+# 源文件名规范：C/C++ 文件用 PascalCase，而 Kconfig 开关、测试目标名仍为 snake_case。
 # rtk_pascal_case(<out> <snake>)：把 snake_case 名（如 unicore_hash、test_link_service）转换为 PascalCase 文件主名。
 include_guard(GLOBAL)
 

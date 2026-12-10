@@ -18,14 +18,23 @@ namespace app {
 namespace {
 using namespace fence;
 
+using Args = std::span<char *const>;
+constexpr int kDecimal = 10;
+
+/** @brief 把 REPL 参数包成定长视图。 @param argc: 参数数。 @param argv: 参数数组。 @retval 参数视图。 */
+Args argsOf(int argc, char **argv) noexcept
+{
+    return {argv, static_cast<size_t>(argc)};
+}
+
 /** @brief 解析非负十进制字节。 @param text: 参数。 @param limit: 最大允许值。 @param out: 输出。 @retval 合法时为真。 */
 bool parseByte(const char *text, uint8_t limit, uint8_t &out) noexcept
 {
     char *end{};
-    if (text[0] < '0' || text[0] > '9') {
+    if (*text < '0' || *text > '9') {
         return false;
     }
-    const auto value = std::strtoul(text, &end, 10);
+    const auto value = std::strtoul(text, &end, kDecimal);
     if (*end != '\0' || value > limit) {
         return false;
     }
@@ -83,12 +92,13 @@ bool parsePoint(const char *lat, const char *lon, Point &out) noexcept
 #if RTK_GNSS_ENABLED
     int64_t latE9{};
     int64_t lonE9{};
-    if (!parseScaledDecimal(lat, 9U, latE9) || !parseScaledDecimal(lon, 9U, lonE9) ||
-        latE9 < -90000000000LL || latE9 > 90000000000LL || lonE9 < -180000000000LL ||
-        lonE9 > 180000000000LL) {
+    constexpr int64_t kMaxLatE9 = 90'000'000'000LL;
+    constexpr int64_t kMaxLonE9 = 180'000'000'000LL;
+    if (!parseScaledDecimal(lat, kE9Digits, latE9) || !parseScaledDecimal(lon, kE9Digits, lonE9) ||
+        latE9 < -kMaxLatE9 || latE9 > kMaxLatE9 || lonE9 < -kMaxLonE9 || lonE9 > kMaxLonE9) {
         return false;
     }
-    return quantize(double(latE9) * 1e-9, double(lonE9) * 1e-9, out);
+    return quantize(double(latE9) * kE9ToDeg, double(lonE9) * kE9ToDeg, out);
 #else
     char *a{};
     char *b{};
@@ -131,6 +141,30 @@ int list(void *, int argc, char **) noexcept
     return 0;
 }
 
+/** @brief 输出一个顶点。 @param point: 定点坐标。 */
+void printPoint(const Point &point) noexcept
+{
+#if RTK_GNSS_ENABLED
+    std::array<char, 16> lat{};
+    std::array<char, 16> lon{};
+    cli::outPrintf("%s,%s\n", formatScaledInt(point.lat, kE7Digits, lat),
+                   formatScaledInt(point.lon, kE7Digits, lon));
+#else
+    cli::outPrintf("%.7f,%.7f\n", double(point.lat) * kE7ToDeg, double(point.lon) * kE7ToDeg);
+#endif
+}
+
+/** @brief 输出记录头。 @param slot: 槽号。 @param r: 记录头字节。 */
+void printHead(uint8_t slot, std::span<const uint8_t> r) noexcept
+{
+    std::array<char, kNameBytes> name{};
+    std::memcpy(name.data(), r.data(), kNameBytes);
+    cli::outPrintf("slot=%u name=%.*s enabled=%u led=%u beep=%u motor=%u warn=%u type=%u\n",
+                   unsigned(slot), int(kNameBytes), name.data(), unsigned(r[rec::kEnabled]),
+                   unsigned(r[rec::kLed]), unsigned(r[rec::kBeep]), unsigned(r[rec::kMotor]),
+                   unsigned(r[rec::kWarn]), unsigned(r[rec::kType]));
+}
+
 /** @brief 显示指定记录。 @param argc: 参数数。 @param argv: 参数数组。 @retval 控制台结果。 */
 int get(void *, int argc, char **argv) noexcept
 {
@@ -141,11 +175,13 @@ int get(void *, int argc, char **argv) noexcept
         uint8_t slot{};
         fw::Status status{};
     } query;
-    if (argc != 2 || !parseByte(argv[1], kSlots - 1U, query.slot)) {
+    const Args args = argsOf(argc, argv);
+    if (args.size() != 2U || !parseByte(args[1], kSlots - 1U, query.slot)) {
         return cli::fail("usage: fence get <slot>");
     }
+    // 返回 kOk 表示批次已读到 query.data，否则为失败原因。
     const auto readBatch = [&query]() noexcept {
-        return appContext().fence.access(
+        const auto status = appContext().fence.access(
             [](FenceModule &module, void *user) noexcept {
                 // 回调与 Query 在同步 access 中成对绑定。
                 auto &out = *static_cast<Query *>(user);
@@ -160,40 +196,31 @@ int get(void *, int argc, char **argv) noexcept
                 if (fw::isOk(out.status)) {
                     const size_t begin = out.offset * kPointBytes;
                     const size_t size = std::min(out.data.size(), record.size() - begin);
-                    std::memcpy(out.data.data(), record.data() + begin, size);
+                    std::memcpy(out.data.data(), record.subspan(begin).data(), size);
                 }
             },
             &query);
+        return fw::isOk(status) ? query.status : status;
     };
     auto status = readBatch();
-    if (!fw::isOk(status) || !fw::isOk(query.status)) {
-        return cli::fail("%s", fw::toString(fw::isOk(status) ? query.status : status));
+    if (!fw::isOk(status)) {
+        return cli::fail("%s", fw::toString(status));
     }
     const auto &r = query.data;
-    cli::outPrintf("slot=%u name=%.*s enabled=%u led=%u beep=%u motor=%u warn=%u type=%u\n",
-                   unsigned(query.slot), int(kNameBytes), reinterpret_cast<const char *>(r.data()),
-                   unsigned(r[16]), unsigned(r[17]), unsigned(r[18]), unsigned(r[19]),
-                   unsigned(r[20]), unsigned(r[22]));
-    const size_t count = r[21];
+    printHead(query.slot, r);
+    const size_t count = r[rec::kCount];
     constexpr size_t kBatch = 4U;
     for (size_t i = 0U; i < count; ++i) {
         if (i != 0U && i % kBatch == 0U) {
             query.offset = i;
             status = readBatch();
-            if (!fw::isOk(status) || !fw::isOk(query.status)) {
-                return cli::fail("%s", fw::toString(fw::isOk(status) ? query.status : status));
+            if (!fw::isOk(status)) {
+                return cli::fail("%s", fw::toString(status));
             }
         }
         Point point{};
         if (readPoint(std::span{r}.subspan(kHeadBytes), i % kBatch, point)) {
-#if RTK_GNSS_ENABLED
-            std::array<char, 16> lat{};
-            std::array<char, 16> lon{};
-            cli::outPrintf("%s,%s\n", formatScaledInt(point.lat, 7U, lat),
-                           formatScaledInt(point.lon, 7U, lon));
-#else
-            cli::outPrintf("%.7f,%.7f\n", double(point.lat) * 1e-7, double(point.lon) * 1e-7);
-#endif
+            printPoint(point);
         }
     }
     return 0;
@@ -203,35 +230,40 @@ int get(void *, int argc, char **argv) noexcept
 int add(void *, int argc, char **argv) noexcept
 {
     constexpr size_t kConsolePoints = 16U;
+    // add <slot> <name> <type> 之后才是顶点。
+    constexpr size_t kFixedArgs = 4U;
+    constexpr size_t kTypeArg = kFixedArgs - 1U;
     uint8_t slot{};
     uint8_t type{};
-    if (argc < 7 || argc > int(kConsolePoints + 4U) || !parseByte(argv[1], kSlots - 1U, slot) ||
-        !parseByte(argv[3], kTypes - 1U, type)) {
+    const Args args = argsOf(argc, argv);
+    if (args.size() < kFixedArgs + kMinPoints || args.size() > kConsolePoints + kFixedArgs ||
+        !parseByte(args[1], kSlots - 1U, slot) || !parseByte(args[kTypeArg], kTypes - 1U, type)) {
         return cli::fail("usage: fence add <slot> <name> <type> <lat,lon>... (3-16 points)");
     }
     std::array<uint8_t, kHeadBytes + kConsolePoints * kPointBytes> record{};
-    std::memcpy(record.data(), argv[2], std::min(kNameBytes, std::strlen(argv[2])));
-    record[16] = record[17] = record[18] = record[19] = record[20] = 1U;
+    std::memcpy(record.data(), args[2], std::min(kNameBytes, std::strlen(args[2])));
+    record[rec::kEnabled] = record[rec::kLed] = record[rec::kBeep] = record[rec::kMotor] =
+        record[rec::kWarn] = 1U;
     // 参数范围已约束，3 至 16 点，窄化安全。
-    const auto count = static_cast<uint8_t>(argc - 4);
-    record[21] = count;
-    record[22] = type;
+    const auto count = static_cast<uint8_t>(args.size() - kFixedArgs);
+    record[rec::kCount] = count;
+    record[rec::kType] = type;
     for (size_t i = 0; i < count; ++i) {
-        char *const arg = argv[4U + i];
+        char *const arg = args[kFixedArgs + i];
         char *const comma = std::strchr(arg, ',');
         Point point{};
         if (comma == nullptr) {
             return cli::fail("expected lat,lon");
         }
         *comma = '\0';
-        const bool valid = parsePoint(arg, comma + 1, point);
+        const bool valid = parsePoint(arg, std::next(comma), point);
         *comma = ',';
         if (!valid) {
             return cli::fail("invalid point");
         }
-        auto bytes = std::span{record}.subspan(kHeadBytes + i * kPointBytes);
-        writeCoordinate(bytes.first<8>(), double(point.lat) * 1e-7);
-        writeCoordinate(bytes.subspan<8, 8>(), double(point.lon) * 1e-7);
+        const auto bytes = std::span{record}.subspan(kHeadBytes + i * kPointBytes);
+        writeCoordinate(bytes.first<kCoordBytes>(), double(point.lat) * kE7ToDeg);
+        writeCoordinate(bytes.subspan<kCoordBytes, kCoordBytes>(), double(point.lon) * kE7ToDeg);
     }
     return change({Op::kPut,
                    Src::kConsole,
@@ -244,7 +276,8 @@ int add(void *, int argc, char **argv) noexcept
 int del(void *, int argc, char **argv) noexcept
 {
     uint8_t slot{};
-    if (argc != 2 || !parseByte(argv[1], kSlots - 1U, slot)) {
+    const Args args = argsOf(argc, argv);
+    if (args.size() != 2U || !parseByte(args[1], kSlots - 1U, slot)) {
         return cli::fail("usage: fence del <slot>");
     }
     return change({Op::kDel, Src::kConsole, slot});
@@ -253,9 +286,11 @@ int del(void *, int argc, char **argv) noexcept
 /** @brief 修改槽的启用状态。 @param argc: 参数数。 @param argv: 参数数组。 @retval 控制台结果。 */
 int enable(void *, int argc, char **argv) noexcept
 {
+    constexpr size_t kArgs = 3U;
     FenceOp op{Op::kPatch, Src::kConsole};
-    if (argc != 3 || !parseByte(argv[1], kSlots - 1U, op.slot) ||
-        !parseByte(argv[2], 1U, op.enabled)) {
+    const Args args = argsOf(argc, argv);
+    if (args.size() != kArgs || !parseByte(args[1], kSlots - 1U, op.slot) ||
+        !parseByte(args[2], 1U, op.enabled)) {
         return cli::fail("usage: fence enable <slot> 0|1");
     }
     return change(op);
@@ -285,11 +320,11 @@ int log(void *, int argc, char **) noexcept
     constexpr std::array kOp{"put", "patch", "del", "profile", "reject"};
     constexpr std::array kTime{"uptime_ms", "cell_s", "host_s", "server_s", "gnss_s"};
     for (const auto &entry : std::span{snapshot.entries}.first(snapshot.count)) {
-        const unsigned packed = entry.result & 0x0fU;
-        const unsigned code = packed >= 10U ? packed + 22U : packed;
+        const unsigned code = logCode(entry.result);
         cli::outPrintf("t=%" PRIu32 " ts_src=%s src=%s op=%s slot=%u code=%u ver=%" PRIu32 "\n",
-                       entry.t, kTime[entry.result >> 4U], kWriter[static_cast<size_t>(entry.src)],
-                       kOp[static_cast<size_t>(entry.op)], unsigned(entry.slot), code, entry.ver);
+                       entry.t, kTime[entry.result >> kNibbleBits],
+                       kWriter[static_cast<size_t>(entry.src)], kOp[static_cast<size_t>(entry.op)],
+                       unsigned(entry.slot), code, entry.ver);
     }
     return 0;
 }
@@ -330,7 +365,9 @@ int test(void *, int argc, char **argv) noexcept
         Point point{};
         std::array<Inside, kSlots> slots{};
     } query;
-    if (argc != 3 || !parsePoint(argv[1], argv[2], query.point)) {
+    constexpr size_t kArgs = 3U;
+    const Args args = argsOf(argc, argv);
+    if (args.size() != kArgs || !parsePoint(args[1], args[2], query.point)) {
         return cli::fail("usage: fence test <lat> <lon>");
     }
     const auto result = appContext().fence.access(
@@ -357,60 +394,89 @@ int test(void *, int argc, char **argv) noexcept
     return 0;
 }
 
+/** @brief 打印全部报警档案。 @retval 控制台结果。 */
+int printProfile() noexcept
+{
+    Profile snapshot{};
+    const auto result = appContext().fence.access(
+        [](FenceModule &module, void *user) noexcept {
+            // 回调仅接收本次调用提供的档案快照。
+            *static_cast<Profile *>(user) = module.store().getProfile();
+        },
+        &snapshot);
+    if (!fw::isOk(result)) {
+        return cli::fail("%s", fw::toString(result));
+    }
+    cli::outPrintf("profile_rev=%" PRIu32 "\n", snapshot.rev);
+    for (size_t i = 0; i < snapshot.entries.size(); ++i) {
+        const auto &entry = snapshot.entries[i];
+        const unsigned mask = entry.outputs();
+        cli::outPrintf("type=%u led=%u beep=%u motor=%u mode=%u sound=%u blink_ms=", unsigned(i),
+                       mask & 1U, (mask >> 2U) & 1U, unsigned(entry.motor), unsigned(entry.mode),
+                       unsigned(entry.sound));
+        if (entry.blinkMs == kDefaultBlink) {
+            cli::outPrintf("null\n");
+        } else {
+            cli::outPrintf("%u\n", unsigned(entry.blinkMs));
+        }
+    }
+    return 0;
+}
+
+/** @brief 解析 blink_ms 文本。 @param text: 数字或 null。 @param[out] out: 周期。 @retval 合法时为真。 */
+bool parseBlink(const char *text, uint16_t &out) noexcept
+{
+    if (std::strcmp(text, "null") == 0) {
+        return true;
+    }
+    char *end{};
+    const auto blink = std::strtoul(text, &end, kDecimal);
+    if (*text < '0' || *text > '9' || *end != '\0' || blink > kBlinkMaxMs ||
+        (blink != 0U && blink < kBlinkMinMs)) {
+        return false;
+    }
+    out = static_cast<uint16_t>(blink); // 上界为 kBlinkMaxMs。
+    return true;
+}
+
 /** @brief 读取或设置档案输出掩码。 @param argc: 参数数。 @param argv: 参数数组。 @retval 控制台结果。 */
 int profile(void *, int argc, char **argv) noexcept
 {
-    if (argc == 1 || (argc == 2 && std::strcmp(argv[1], "get") == 0)) {
-        Profile snapshot{};
-        const auto result = appContext().fence.access(
-            [](FenceModule &module, void *user) noexcept {
-                // 回调仅接收本次调用提供的档案快照。
-                *static_cast<Profile *>(user) = module.store().getProfile();
-            },
-            &snapshot);
-        if (!fw::isOk(result)) {
-            return cli::fail("%s", fw::toString(result));
-        }
-        cli::outPrintf("profile_rev=%" PRIu32 "\n", snapshot.rev);
-        for (size_t i = 0; i < snapshot.entries.size(); ++i) {
-            const auto &entry = snapshot.entries[i];
-            const unsigned mask = entry.outputs();
-            cli::outPrintf("type=%u led=%u beep=%u motor=%u mode=%u sound=%u blink_ms=",
-                           unsigned(i), mask & 1U, (mask >> 2U) & 1U, unsigned(entry.motor),
-                           unsigned(entry.mode), unsigned(entry.sound));
-            if (entry.blinkMs == kDefaultBlink) {
-                cli::outPrintf("null\n");
-            } else {
-                cli::outPrintf("%u\n", unsigned(entry.blinkMs));
-            }
-        }
-        return 0;
+    // profile set <type> <mode> <sound> <blink_ms|null> <motor>
+    constexpr size_t kFullArgs = 7U;
+    // profile set <type> <led> <beep> <motor>
+    constexpr size_t kMaskArgs = 6U;
+    // 参数下标：args[0] 为 profile，其后依次为 verb、type 与三至四个取值。
+    constexpr size_t kVerb = 1U;
+    constexpr size_t kType = 2U;
+    constexpr size_t kA3 = 3U;
+    constexpr size_t kA4 = 4U;
+    constexpr size_t kA5 = 5U;
+    constexpr size_t kA6 = 6U;
+    const Args args = argsOf(argc, argv);
+    if (args.size() == 1U || (args.size() == 2U && std::strcmp(args[kVerb], "get") == 0)) {
+        return printProfile();
     }
     FenceOp op{Op::kProfile, Src::kConsole};
-    if (argc == 7 && std::strcmp(argv[1], "set") == 0) {
+    if (args.size() == kFullArgs && std::strcmp(args[kVerb], "set") == 0) {
         auto &entry = op.profile.emplace();
-        if (!parseByte(argv[2], kTypes - 1U, op.slot) || !parseByte(argv[3], 3U, entry.mode) ||
-            !parseByte(argv[4], kLimitsSounds - 1U, entry.sound) ||
-            !parseByte(argv[6], 1U, entry.motor)) {
+        if (!parseByte(args[kType], kTypes - 1U, op.slot) ||
+            !parseByte(args[kA3], kMaxMode, entry.mode) ||
+            !parseByte(args[kA4], kLimitsSounds - 1U, entry.sound) ||
+            !parseByte(args[kA6], 1U, entry.motor)) {
             return cli::fail("invalid profile");
         }
-        if (std::strcmp(argv[5], "null") != 0) {
-            char *end{};
-            const auto blink = std::strtoul(argv[5], &end, 10);
-            if (argv[5][0] < '0' || argv[5][0] > '9' || *end != '\0' || blink > 2000U ||
-                (blink != 0U && blink < 100U)) {
-                return cli::fail("invalid blink_ms");
-            }
-            entry.blinkMs = static_cast<uint16_t>(blink); // 上界为 2000。
+        if (!parseBlink(args[kA5], entry.blinkMs)) {
+            return cli::fail("invalid blink_ms");
         }
         return change(op);
     }
     uint8_t led{};
     uint8_t beep{};
     uint8_t motor{};
-    if (argc != 6 || std::strcmp(argv[1], "set") != 0 ||
-        !parseByte(argv[2], kTypes - 1U, op.slot) || !parseByte(argv[3], 1U, led) ||
-        !parseByte(argv[4], 1U, beep) || !parseByte(argv[5], 1U, motor)) {
+    if (args.size() != kMaskArgs || std::strcmp(args[kVerb], "set") != 0 ||
+        !parseByte(args[kType], kTypes - 1U, op.slot) || !parseByte(args[kA3], 1U, led) ||
+        !parseByte(args[kA4], 1U, beep) || !parseByte(args[kA5], 1U, motor)) {
         return cli::fail(
             "usage: fence profile [get|set <type> <led> <beep> <motor>|set <type> <mode> <sound> <blink_ms|null> <motor>]");
     }

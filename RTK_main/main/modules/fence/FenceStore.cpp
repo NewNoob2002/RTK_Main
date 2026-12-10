@@ -18,6 +18,11 @@ constexpr std::array kKeys{
     std::array{"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"},
 };
 constexpr size_t kBlobHead = kBlobBytes - kRecordBytes;
+constexpr size_t kBlobPadBytes = 3U; // 槽头 u8 来源后的保留字节，凑齐 u32 对齐。
+// pending intent：set u32 + ver u32 + slot u8 + delete u8，v2 起追加 bank u8。
+constexpr size_t kPendingV1Bytes = 10U;
+constexpr size_t kPendingBytes = kPendingV1Bytes + 1U;
+constexpr size_t kMetaHeadBytes = 4U; // layout、bank 与 2 B 保留。
 constexpr size_t kMetaV1Size = 12U + kTypes + 4U * kSlots;
 constexpr size_t kMetaSize = 12U + 5U * kTypes + 4U * kSlots;
 constexpr uint8_t kLayout = 2U;
@@ -38,9 +43,9 @@ AlarmProfileEntry fromMask(uint8_t mask) noexcept
 /** @brief 校验可用报警档案取值。 @param entry: 档案。 @retval 字段有效时为真。 */
 bool validProfile(const AlarmProfileEntry &entry) noexcept
 {
-    return entry.mode <= 3U && entry.sound < kLimitsSounds && entry.motor <= 1U &&
+    return entry.mode <= kMaxMode && entry.sound < kLimitsSounds && entry.motor <= 1U &&
            (entry.blinkMs == kDefaultBlink || entry.blinkMs == 0U ||
-            (entry.blinkMs >= 100U && entry.blinkMs <= 2000U));
+            (entry.blinkMs >= kBlinkMinMs && entry.blinkMs <= kBlinkMaxMs));
 }
 
 /** @brief 比较名称的严格 UTF-8 及 NUL 填充。 @param name: 定宽线字段。 @retval 无截断或非零填充时为真。 */
@@ -58,24 +63,58 @@ fw::Status writeSlot(Backend backend, const char *key, std::span<uint8_t> scratc
     proto::ByteWriter header{scratch.first(kBlobHead)};
     header.u32(slot.ver);
     header.u8(static_cast<uint8_t>(slot.src)); // 来源枚举按底层字节存储。
-    header.zeros(3U);
+    header.zeros(kBlobPadBytes);
     header.u32(slot.crc);
     return backend.write(backend.ctx, key, scratch.first(kBlobHead + record.size()));
 }
 
+// RFC 3629 严格 UTF-8：首字节区间与续字节区间，排除过长编码、代理区与 U+10FFFF 以上。
+namespace utf8 {
+constexpr uint8_t kAsciiEnd = 0x80U;
+constexpr uint8_t kLead2Min = 0xc2U;
+constexpr uint8_t kLead2Max = 0xdfU;
+constexpr uint8_t kLead3Min = 0xe0U;
+constexpr uint8_t kLead3Max = 0xefU;
+constexpr uint8_t kLead4Min = 0xf0U;
+constexpr uint8_t kLead4Max = 0xf4U;
+constexpr uint8_t kContMin = 0x80U;
+constexpr uint8_t kContMax = 0xbfU;
+constexpr uint8_t kSurrogateLead = 0xedU;
+constexpr uint8_t kSurrogateContMax = 0x9fU;
+constexpr uint8_t kLead3MinCont = 0xa0U;
+constexpr uint8_t kLead4MinCont = 0x90U;
+constexpr uint8_t kLead4MaxCont = 0x8fU;
+constexpr size_t kMaxWidth = 4U;
+} // namespace utf8
+
 /** @brief UTF-8 首字节长度。 @param lead: 首字节。 @retval 字节数，非法为零。 */
 size_t utf8Width(uint8_t lead) noexcept
 {
-    if (lead < 0x80U) {
+    if (lead < utf8::kAsciiEnd) {
         return 1U;
     }
-    if (lead >= 0xc2U && lead <= 0xdfU) {
+    if (lead >= utf8::kLead2Min && lead <= utf8::kLead2Max) {
         return 2U;
     }
-    if (lead >= 0xe0U && lead <= 0xefU) {
-        return 3U;
+    if (lead >= utf8::kLead3Min && lead <= utf8::kLead3Max) {
+        return utf8::kMaxWidth - 1U;
     }
-    return lead >= 0xf0U && lead <= 0xf4U ? 4U : 0U;
+    return lead >= utf8::kLead4Min && lead <= utf8::kLead4Max ? utf8::kMaxWidth : 0U;
+}
+
+/** @brief 校验续字节。 @param lead: 首字节。 @param index: 续字节序号（从 1 起）。 @param value: 续字节。 @retval 合法时为真。 */
+bool validContinuation(uint8_t lead, size_t index, uint8_t value) noexcept
+{
+    if (value < utf8::kContMin || value > utf8::kContMax) {
+        return false;
+    }
+    if (index != 1U) {
+        return true;
+    }
+    return !((lead == utf8::kLead3Min && value < utf8::kLead3MinCont) ||
+             (lead == utf8::kSurrogateLead && value > utf8::kSurrogateContMax) ||
+             (lead == utf8::kLead4Min && value < utf8::kLead4MinCont) ||
+             (lead == utf8::kLead4Max && value > utf8::kLead4MaxCont));
 }
 
 /** @brief 校验记录并提取元数据。 @param record: 头部和坐标。 @param out: 校验成功时填充。 @param normalize: 是否允许尾随首点去重。 @param legacy: 是否忽略旧 App 保留字节。 @retval 持久化大小，无效为零。 */
@@ -85,11 +124,12 @@ size_t inspect(std::span<const uint8_t> record, Slot &out, bool normalize,
     if (record.size() < kHeadBytes || !normalizeName(record.first(kNameBytes), out.name)) {
         return 0U;
     }
-    size_t count = record[21];
-    if (count < 3U || count > kMaxPoints + (normalize ? 1U : 0U) ||
-        record.size() != kHeadBytes + count * kPointBytes || record[16] > 1U || record[17] > 1U ||
-        record[18] > 1U || record[19] > 1U || (record[20] != 1U && record[20] != 2U) ||
-        (!legacy && record[22] >= kTypes)) {
+    size_t count = record[rec::kCount];
+    if (count < kMinPoints || count > kMaxPoints + (normalize ? 1U : 0U) ||
+        record.size() != kHeadBytes + count * kPointBytes || record[rec::kEnabled] > 1U ||
+        record[rec::kLed] > 1U || record[rec::kBeep] > 1U || record[rec::kMotor] > 1U ||
+        (record[rec::kWarn] != 1U && record[rec::kWarn] != 2U) ||
+        (!legacy && record[rec::kType] >= kTypes)) {
         return 0U;
     }
 
@@ -104,23 +144,26 @@ size_t inspect(std::span<const uint8_t> record, Slot &out, bool normalize,
             return 0U;
         }
     }
-    while (normalize && first == last && count >= 3U) {
+    while (normalize && first == last && count >= kMinPoints) {
         --count;
         if (!readPoint(points, count - 1U, last)) {
             return 0U;
         }
     }
-    if (count < 3U || count > kMaxPoints) {
+    if (count < kMinPoints || count > kMaxPoints) {
         return 0U;
     }
     out.box = bounds(points, count);
     out.crc = proto::crc32(record.first(kHeadBytes + count * kPointBytes));
-    // 点数和位域已检查，窄化安全。
+    // 点数已校验在 kMaxPoints 内，窄化安全。
     out.count = static_cast<uint8_t>(count);
-    out.flags = static_cast<uint8_t>(record[16] | (record[17] << 1U) | (record[19] << 2U) |
-                                     (record[18] << 3U));
-    out.type = static_cast<uint8_t>((static_cast<unsigned>(record[20]) << 4U) |
-                                    (legacy ? 0U : record[22]));
+    // 四个标志位位于 bit 0..3，按位或结果在 uint8_t 范围内。
+    out.flags = static_cast<uint8_t>(
+        (record[rec::kEnabled] << kFlagEnabledBit) | (record[rec::kLed] << kFlagLedBit) |
+        (record[rec::kMotor] << kFlagMotorBit) | (record[rec::kBeep] << kFlagBeepBit));
+    // 高低半字节各 4 位，组合结果在 uint8_t 范围内。
+    out.type = static_cast<uint8_t>((static_cast<unsigned>(record[rec::kWarn]) << kNibbleBits) |
+                                    (legacy ? 0U : record[rec::kType]));
     return kHeadBytes + count * kPointBytes;
 }
 
@@ -134,7 +177,7 @@ fw::Status decodeSlot(std::span<uint8_t> scratch, size_t length, std::span<uint8
     proto::ByteReader reader{scratch.first(kBlobHead)};
     ver = reader.u32();
     const uint8_t source = reader.u8();
-    reader.skip(3U);
+    reader.skip(kBlobPadBytes);
     const uint32_t crc = reader.u32();
     record = scratch.subspan(kBlobHead, length - kBlobHead);
     if (source > static_cast<uint8_t>(Src::kConsole) || ver == 0U || crc != proto::crc32(record)) {
@@ -164,11 +207,7 @@ bool normalizeName(std::span<const uint8_t> input, std::array<char, kNameBytes> 
         }
         const size_t available = std::min(width, end - pos);
         for (size_t i = 1U; i < available; ++i) {
-            const uint8_t value = input[pos + i];
-            if (value < 0x80U || value > 0xbfU ||
-                (i == 1U &&
-                 ((lead == 0xe0U && value < 0xa0U) || (lead == 0xedU && value > 0x9fU) ||
-                  (lead == 0xf0U && value < 0x90U) || (lead == 0xf4U && value > 0x8fU)))) {
+            if (!validContinuation(lead, i, input[pos + i])) {
                 return false;
             }
         }
@@ -176,7 +215,7 @@ bool normalizeName(std::span<const uint8_t> input, std::array<char, kNameBytes> 
             // 只有 16 B 字段的硬边界允许丢弃残缺字符。
             return end == out.size() && pos != 0U;
         }
-        std::memcpy(out.data() + pos, input.data() + pos, width);
+        std::memcpy(std::span{out}.subspan(pos).data(), input.subspan(pos).data(), width);
         pos += width;
     }
     return pos != 0U;
@@ -185,13 +224,14 @@ bool normalizeName(std::span<const uint8_t> input, std::array<char, kNameBytes> 
 /** @brief 按 S0 顺序校验线记录。 @param record: 原始字节。 @param crc: 请求 CRC。 @retval 业务状态。 @note 纯函数。 */
 Code validateRecord(std::span<const uint8_t> record, uint32_t crc) noexcept
 {
-    if (record.size() < kHeadBytes || record.size() != kHeadBytes + kPointBytes * record[21]) {
+    if (record.size() < kHeadBytes ||
+        record.size() != kHeadBytes + kPointBytes * record[rec::kCount]) {
         return Code::kInvalid;
     }
     if (proto::crc32(record) != crc) {
         return Code::kCrcMismatch;
     }
-    if (record[23] != 0U || !canonicalName(record.first(kNameBytes))) {
+    if (record[rec::kReserved] != 0U || !canonicalName(record.first(kNameBytes))) {
         return Code::kInvalid;
     }
     Slot candidate{};
@@ -209,83 +249,22 @@ fw::Status FenceStore::load(Backend backend, std::span<uint8_t> scratch) noexcep
     if (scratch.size() < kBlobBytes || !backend.read || !backend.write || !backend.erase) {
         return fw::Status::kInvalidArg;
     }
-    size_t length{};
-    auto result = backend.read(backend.ctx, kMeta, scratch, length);
-    const bool legacy = fw::isOk(result) && length == kMetaV1Size && scratch[0] == 1U;
-    if (legacy || (fw::isOk(result) && length == kMetaSize && scratch[0] == kLayout &&
-                   scratch[1] < kKeys.size())) {
-        bank_ = legacy ? 0U : scratch[1];
-        proto::ByteReader reader{scratch.first(length)};
-        reader.skip(4U);
-        setVer_ = reader.u32();
-        profile_.rev = reader.u32();
-        for (auto &entry : profile_.entries) {
-            if (legacy) {
-                entry = fromMask(reader.u8());
-            } else {
-                entry = {reader.u8(), reader.u8(), reader.u16(), reader.u8()};
-                if (!validProfile(entry)) {
-                    return fw::Status::kCorrupt;
-                }
-            }
-        }
-        for (auto &slot : slots_) {
-            slot.ver = reader.u32();
-        }
-    } else if (result != fw::Status::kNotFound) {
-        return fw::isOk(result) ? fw::Status::kCorrupt : result;
+    bool legacy{};
+    auto result = loadMeta(scratch, legacy);
+    if (!fw::isOk(result)) {
+        return result;
     }
-
     const uint32_t diskSetVer = setVer_;
-    uint32_t pendingSet{};
-    uint32_t pendingVer{};
-    uint8_t pendingSlot{kNoSlot};
-    bool pendingDelete{};
-    result = backend.read(backend.ctx, kPending, scratch, length);
-    if (fw::isOk(result) && (length == 10U || length == 11U)) {
-        proto::ByteReader reader{scratch.first(length)};
-        pendingSet = reader.u32();
-        pendingVer = reader.u32();
-        pendingSlot = reader.u8();
-        pendingDelete = reader.u8() != 0U;
-        if ((length == 10U ? 0U : reader.u8()) != bank_) {
-            pendingSlot = kNoSlot;
-        }
-    } else if (result != fw::Status::kNotFound) {
-        return fw::isOk(result) ? fw::Status::kCorrupt : result;
+    PendingIntent pending{};
+    result = loadPending(scratch, pending);
+    if (!fw::isOk(result)) {
+        return result;
     }
-
-    uint64_t sum{};
     uint16_t closures{};
-    for (uint8_t i = 0U; i < kSlots; ++i) {
-        Slot meta{};
-        std::span<uint8_t> record;
-        length = 0U;
-        result = backend.read(backend.ctx, kKeys[bank_][i], scratch, length);
-        if (fw::isOk(result)) {
-            result = decodeSlot(scratch, length, record, meta.ver, &meta.src);
-        }
-        if (fw::isOk(result) && inspect(record, meta, true) != 0U && meta.ver >= slots_[i].ver) {
-            slots_[i] = meta;
-            if (record[21] != meta.count) {
-                closures |= slotBit(i);
-            }
-        } else if (result == fw::Status::kCorrupt || fw::isOk(result)) {
-            append({}, Src::kBoot, Op::kReject, {Code::kInvalid, i, slots_[i].ver, setVer_});
-        } else if (result != fw::Status::kNotFound) {
-            return result;
-        }
-        // intent 先于槽写入；只有实际槽变更与 intent 匹配，才恢复全局版本。
-        if (pendingSlot == i && pendingSet > setVer_ &&
-            ((pendingDelete && result == fw::Status::kNotFound) ||
-             (!pendingDelete && slots_[i].count != 0U && slots_[i].ver == pendingVer))) {
-            slots_[i].ver = pendingVer;
-            setVer_ = pendingSet;
-        }
-        sum += slots_[i].ver;
+    result = loadSlots(scratch, pending, closures);
+    if (!fw::isOk(result)) {
+        return result;
     }
-    // 各槽持久化累计版本是全局版本的保守下界，饱和避免回绕。
-    setVer_ = std::max(setVer_, static_cast<uint32_t>(std::min<uint64_t>(sum, UINT32_MAX)));
     if (legacy || setVer_ != diskSetVer) {
         // 新 intent 可覆盖旧 intent 前，必须先把本次恢复出的删除版本持久化。
         const auto repaired = writeMeta(setVer_, profile_, bank_, 0U);
@@ -297,6 +276,99 @@ fw::Status FenceStore::load(Backend backend, std::span<uint8_t> scratch) noexcep
     const auto migrated = migrateClosures(closures, scratch);
     ready_ = fw::isOk(migrated);
     return migrated;
+}
+
+/** @brief 读取 meta 索引。 @param scratch: 工作区。 @param[out] legacy: 是否 v1 布局。 @retval 未找到视为空表并返回成功。 */
+fw::Status FenceStore::loadMeta(std::span<uint8_t> scratch, bool &legacy) noexcept
+{
+    size_t length{};
+    const auto result = backend_.read(backend_.ctx, kMeta, scratch, length);
+    legacy = fw::isOk(result) && length == kMetaV1Size && scratch[0] == 1U;
+    if (!legacy && !(fw::isOk(result) && length == kMetaSize && scratch[0] == kLayout &&
+                     scratch[1] < kKeys.size())) {
+        if (result == fw::Status::kNotFound) {
+            return fw::Status::kOk;
+        }
+        return fw::isOk(result) ? fw::Status::kCorrupt : result;
+    }
+    bank_ = legacy ? 0U : scratch[1];
+    proto::ByteReader reader{scratch.first(length)};
+    reader.skip(kMetaHeadBytes);
+    setVer_ = reader.u32();
+    profile_.rev = reader.u32();
+    for (auto &entry : profile_.entries) {
+        if (legacy) {
+            entry = fromMask(reader.u8());
+        } else {
+            entry = {reader.u8(), reader.u8(), reader.u16(), reader.u8()};
+            if (!validProfile(entry)) {
+                return fw::Status::kCorrupt;
+            }
+        }
+    }
+    for (auto &slot : slots_) {
+        slot.ver = reader.u32();
+    }
+    return fw::Status::kOk;
+}
+
+/** @brief 读取单槽写入意图。 @param scratch: 工作区。 @param[out] pending: 意图，非当前组时槽位为 kNoSlot。 @retval 未找到视为无意图。 */
+fw::Status FenceStore::loadPending(std::span<uint8_t> scratch, PendingIntent &pending) noexcept
+{
+    size_t length{};
+    const auto result = backend_.read(backend_.ctx, kPending, scratch, length);
+    if (!fw::isOk(result)) {
+        return result == fw::Status::kNotFound ? fw::Status::kOk : result;
+    }
+    if (length != kPendingV1Bytes && length != kPendingBytes) {
+        return fw::Status::kCorrupt;
+    }
+    proto::ByteReader reader{scratch.first(length)};
+    pending.set = reader.u32();
+    pending.ver = reader.u32();
+    pending.slot = reader.u8();
+    pending.erase = reader.u8() != 0U;
+    if ((length == kPendingV1Bytes ? 0U : reader.u8()) != bank_) {
+        pending.slot = kNoSlot;
+    }
+    return fw::Status::kOk;
+}
+
+/** @brief 恢复各槽元数据并应用写入意图。 @param scratch: 工作区。 @param pending: 写入意图。 @param[out] closures: 带尾随闭合点的槽位图。 @retval 恢复状态。 */
+fw::Status FenceStore::loadSlots(std::span<uint8_t> scratch, const PendingIntent &pending,
+                                 uint16_t &closures) noexcept
+{
+    uint64_t sum{};
+    for (uint8_t i = 0U; i < kSlots; ++i) {
+        Slot meta{};
+        std::span<uint8_t> record;
+        size_t length{};
+        auto result = backend_.read(backend_.ctx, kKeys[bank_][i], scratch, length);
+        if (fw::isOk(result)) {
+            result = decodeSlot(scratch, length, record, meta.ver, &meta.src);
+        }
+        if (fw::isOk(result) && inspect(record, meta, true) != 0U && meta.ver >= slots_[i].ver) {
+            slots_[i] = meta;
+            if (record[rec::kCount] != meta.count) {
+                closures |= slotBit(i);
+            }
+        } else if (result == fw::Status::kCorrupt || fw::isOk(result)) {
+            append({}, Src::kBoot, Op::kReject, {Code::kInvalid, i, slots_[i].ver, setVer_});
+        } else if (result != fw::Status::kNotFound) {
+            return result;
+        }
+        // intent 先于槽写入；只有实际槽变更与 intent 匹配，才恢复全局版本。
+        if (pending.slot == i && pending.set > setVer_ &&
+            ((pending.erase && result == fw::Status::kNotFound) ||
+             (!pending.erase && slots_[i].count != 0U && slots_[i].ver == pending.ver))) {
+            slots_[i].ver = pending.ver;
+            setVer_ = pending.set;
+        }
+        sum += slots_[i].ver;
+    }
+    // 各槽持久化累计版本是全局版本的保守下界，饱和避免回绕。
+    setVer_ = std::max(setVer_, static_cast<uint32_t>(std::min<uint64_t>(sum, UINT32_MAX)));
+    return fw::Status::kOk;
 }
 
 /** @brief 通过单槽写入意图重写旧闭合点。 @param closures: 待修复槽位图。 @param scratch: 槽工作区。 @retval 迁移状态。 */
@@ -417,115 +489,159 @@ FenceResult FenceStore::apply(const FenceOp &op, std::span<uint8_t> scratch, Sta
         return setProfileEntry(op, stamp);
     }
     const bool byName = op.slot == kNoSlot && (op.kind == Op::kDel || op.kind == Op::kPatch);
-    if (byName) {
-        std::array<char, kNameBytes> name{};
-        if (!normalizeName(op.name, name)) {
-            return result;
-        }
-        result.slot = find(name);
-        if (result.slot == kNoSlot) {
-            result.code = Code::kNotFound;
-            return result;
-        }
-    }
-    if (scratch.size() < kBlobBytes || (op.kind != Op::kPut && result.slot >= kSlots)) {
+    if ((byName && !resolveByName(op, result)) || scratch.size() < kBlobBytes ||
+        (op.kind != Op::kPut && result.slot >= kSlots)) {
         return result;
     }
-
     auto record = scratch.subspan(kBlobHead);
     Slot next{};
-    if (op.kind == Op::kPut) {
-        const size_t length = inspect(op.record, next, true, op.src == Src::kBt);
-        if (length == 0U) {
-            return result;
-        }
-        const uint8_t named = find(next.name);
-        if (op.slot == kNoSlot) {
-            result.slot = named != kNoSlot ? named : findFree();
-        }
-        std::memmove(record.data(), op.record.data(), length);
-        record = record.first(length);
-        std::memcpy(record.data(), next.name.data(), kNameBytes);
-        record[21] = next.count;
-        record[22] = next.type & 0x0fU;
-        record[23] = 0U;
+    if (op.kind == Op::kPut && !stagePut(op, record, next, result)) {
+        return result;
     }
+    if (!checkTarget(op, next, stamp, result)) {
+        return result;
+    }
+    if (op.kind == Op::kPatch && !stagePatch(op, byName, scratch, record, next, result)) {
+        return result;
+    }
+    return persist(op, scratch, record, next, stamp, result);
+}
+
+/** @brief 按名称定位槽。 @param op: 请求。 @param result: 结果，填入槽位或错误码。 @retval 找到时为真。 */
+bool FenceStore::resolveByName(const FenceOp &op, FenceResult &result) const noexcept
+{
+    std::array<char, kNameBytes> name{};
+    if (!normalizeName(op.name, name)) {
+        return false;
+    }
+    result.slot = find(name);
+    if (result.slot == kNoSlot) {
+        result.code = Code::kNotFound;
+        return false;
+    }
+    return true;
+}
+
+/** @brief 校验并暂存 put 记录。 @param op: 请求。 @param record: 暂存区，成功时收窄为记录长度。 @param next: 元数据。 @param result: 结果。 @retval 记录有效时为真。 */
+bool FenceStore::stagePut(const FenceOp &op, std::span<uint8_t> &record, Slot &next,
+                          FenceResult &result) const noexcept
+{
+    const size_t length = inspect(op.record, next, true, op.src == Src::kBt);
+    if (length == 0U) {
+        return false;
+    }
+    if (op.slot == kNoSlot) {
+        const uint8_t named = find(next.name);
+        result.slot = named != kNoSlot ? named : findFree();
+    }
+    std::memmove(record.data(), op.record.data(), length);
+    record = record.first(length);
+    std::memcpy(record.data(), next.name.data(), kNameBytes);
+    record[rec::kCount] = next.count;
+    record[rec::kType] = next.type & kLowNibble;
+    record[rec::kReserved] = 0U;
+    return true;
+}
+
+/** @brief 检查目标槽版本、名称、存在性与版本余量。 @param op: 请求。 @param next: put 元数据。 @param stamp: 日志时间。 @param result: 结果。 @retval 可继续写入时为真。 */
+bool FenceStore::checkTarget(const FenceOp &op, const Slot &next, Stamp stamp,
+                             FenceResult &result) noexcept
+{
     if (result.slot >= kSlots) {
         result.code = result.slot == kNoSlot ? Code::kFull : Code::kInvalid;
-        return result;
+        return false;
     }
     const auto &old = slots_[result.slot];
     result.ver = old.ver;
     if (op.ifVer && *op.ifVer != old.ver) {
         result.code = Code::kVersionConflict;
         append(stamp, op.src, Op::kReject, result);
-        return result;
+        return false;
     }
     if (op.kind == Op::kPut) {
         const auto named = find(next.name);
         if (named != kNoSlot && named != result.slot) {
             result.code = Code::kDuplicateName;
-            return result;
+            return false;
         }
     }
     if (op.kind != Op::kPut && old.count == 0U) {
         result.code = Code::kNotFound;
-        return result;
+        return false;
     }
     if (old.ver == UINT32_MAX || setVer_ == UINT32_MAX) {
         result.code = Code::kRevisionExhausted;
-        return result;
+        return false;
     }
+    return true;
+}
 
-    if (op.kind == Op::kPatch) {
-        if (!fw::isOk(get(result.slot, scratch, record))) {
-            result.code = Code::kIo;
-            return result;
+namespace {
+/** @brief 把 patch 字段写入记录头。 @param op: 请求。 @param record: 已读出的记录。 @retval 字段合法时为真。 */
+bool patchFields(const FenceOp &op, std::span<uint8_t> record) noexcept
+{
+    if (op.enabled != kKeepField) {
+        record[rec::kEnabled] = op.enabled;
+    }
+    if (op.outputs != kKeepField) {
+        if (op.outputs > kAllOutputs) {
+            return false;
         }
-        if (op.enabled != 0xffU) {
-            record[16] = op.enabled;
+        if ((op.outputFields & 1U) != 0U) {
+            record[rec::kLed] = op.outputs & 1U;
         }
-        if (op.outputs != 0xffU) {
-            if (op.outputs > kAllOutputs) {
-                return result;
-            }
-            if ((op.outputFields & 1U) != 0U) {
-                record[17] = op.outputs & 1U;
-            }
-            if ((op.outputFields & 2U) != 0U) {
-                record[19] = (op.outputs >> 1U) & 1U;
-            }
-            if ((op.outputFields & 4U) != 0U) {
-                record[18] = (op.outputs >> 2U) & 1U;
-            }
+        if ((op.outputFields & 2U) != 0U) {
+            record[rec::kMotor] = (op.outputs >> 1U) & 1U;
         }
-        if (op.warnType != 0xffU) {
-            record[20] = op.warnType;
-        }
-        if (op.fenceType != 0xffU) {
-            record[22] = op.fenceType;
-        }
-        if (!byName && !op.name.empty()) {
-            std::array<char, kNameBytes> name{};
-            if (!normalizeName(op.name, name)) {
-                return result;
-            }
-            const auto named = find(name);
-            if (named != kNoSlot && named != result.slot) {
-                result.code = Code::kDuplicateName;
-                return result;
-            }
-            std::memcpy(record.data(), name.data(), kNameBytes);
-        }
-        if (inspect(record, next, false) == 0U) {
-            return result;
+        if ((op.outputFields & 4U) != 0U) {
+            record[rec::kBeep] = (op.outputs >> 2U) & 1U;
         }
     }
+    if (op.warnType != kKeepField) {
+        record[rec::kWarn] = op.warnType;
+    }
+    if (op.fenceType != kKeepField) {
+        record[rec::kType] = op.fenceType;
+    }
+    return true;
+}
+} // namespace
 
-    next.ver = old.ver + 1U;
+/** @brief 读出旧记录并应用 patch。 @param op: 请求。 @param byName: 已按名称定位。 @param scratch: 槽工作区。 @param record: 输出记录视图。 @param next: 新元数据。 @param result: 结果。 @retval 合法时为真。 */
+bool FenceStore::stagePatch(const FenceOp &op, bool byName, std::span<uint8_t> scratch,
+                            std::span<uint8_t> &record, Slot &next, FenceResult &result) noexcept
+{
+    if (!fw::isOk(get(result.slot, scratch, record))) {
+        result.code = Code::kIo;
+        return false;
+    }
+    if (!patchFields(op, record)) {
+        return false;
+    }
+    if (!byName && !op.name.empty()) {
+        std::array<char, kNameBytes> name{};
+        if (!normalizeName(op.name, name)) {
+            return false;
+        }
+        const auto named = find(name);
+        if (named != kNoSlot && named != result.slot) {
+            result.code = Code::kDuplicateName;
+            return false;
+        }
+        std::memcpy(record.data(), name.data(), kNameBytes);
+    }
+    return inspect(record, next, false) != 0U;
+}
+
+/** @brief 按 intent→槽→meta 顺序持久化单槽变更。 @param op: 请求。 @param scratch: 槽工作区。 @param record: 新记录。 @param next: 新元数据。 @param stamp: 日志时间。 @param result: 已定位结果。 @retval 业务结果。 */
+FenceResult FenceStore::persist(const FenceOp &op, std::span<uint8_t> scratch,
+                                std::span<const uint8_t> record, Slot &next, Stamp stamp,
+                                FenceResult result) noexcept
+{
+    next.ver = slots_[result.slot].ver + 1U;
     next.src = op.src;
     const bool deleting = op.kind == Op::kDel;
-    std::array<uint8_t, 11> intent{};
+    std::array<uint8_t, kPendingBytes> intent{};
     proto::ByteWriter writer{intent};
     writer.u32(setVer_ + 1U);
     writer.u32(next.ver);
@@ -645,12 +761,12 @@ FenceResult FenceStore::stage(uint32_t txn, const FenceOp &op, std::span<uint8_t
     }
     Slot next{};
     if (inspect(op.record, next, true) != op.record.size() || op.record.size() < kHeadBytes ||
-        op.record[23] != 0U || !canonicalName(op.record.first(kNameBytes))) {
+        op.record[rec::kReserved] != 0U || !canonicalName(op.record.first(kNameBytes))) {
         return {Code::kInvalid};
     }
     next.ver = ver + 1U;
     next.src = Src::kMqtt;
-    auto record = scratch.subspan(kBlobHead, op.record.size());
+    const auto record = scratch.subspan(kBlobHead, op.record.size());
     std::memmove(record.data(), op.record.data(), record.size());
     if (!fw::isOk(writeSlot(backend_, kKeys[bank_ ^ 1U][slot], scratch, record, next))) {
         return {Code::kIo};
@@ -659,6 +775,73 @@ FenceResult FenceStore::stage(uint32_t txn, const FenceOp &op, std::span<uint8_t
     txn_.staged |= bit;
     txn_.progressMs = now;
     return {};
+}
+
+/** @brief 求本次事务要改写的槽位图并检查重名与版本耗尽。 @param[out] changed: 槽位图。 @retval kOk 或拒绝原因。 */
+FenceResult FenceStore::changedSlots(uint16_t &changed) const noexcept
+{
+    changed = txn_.staged;
+    for (uint8_t i = 0U; i < kSlots; ++i) {
+        if ((txn_.staged & slotBit(i)) != 0U) {
+            for (uint8_t j = 0U; j < i; ++j) {
+                if ((txn_.staged & slotBit(j)) != 0U && txn_.names[i] == txn_.names[j]) {
+                    return {Code::kDuplicateName};
+                }
+            }
+        } else if (slots_[i].count != 0U) {
+            changed |= slotBit(i);
+        }
+        if ((changed & slotBit(i)) != 0U && slots_[i].ver == UINT32_MAX) {
+            return {Code::kRevisionExhausted};
+        }
+    }
+    return {};
+}
+
+/** @brief 擦除新组未暂存槽并复核暂存槽，紧凑索引写入 scratch 前部。 @param newBank: 新组号。 @param scratch: 工作区。 @retval 全部成功时为真。 */
+bool FenceStore::verifyStaged(uint8_t newBank, std::span<uint8_t> scratch) noexcept
+{
+    const auto blob = scratch.last(kBlobBytes);
+    for (uint8_t i = 0U; i < kSlots; ++i) {
+        const auto *key = kKeys[newBank][i];
+        if ((txn_.staged & slotBit(i)) == 0U) {
+            const auto erased = backend_.erase(backend_.ctx, key);
+            if (!fw::isOk(erased) && erased != fw::Status::kNotFound) {
+                return false;
+            }
+            continue;
+        }
+        Slot next{};
+        size_t length{};
+        std::span<uint8_t> record;
+        if (!fw::isOk(backend_.read(backend_.ctx, key, blob, length)) ||
+            !fw::isOk(decodeSlot(blob, length, record, next.ver, &next.src)) ||
+            inspect(record, next, false) == 0U || next.name != txn_.names[i] ||
+            next.ver != slots_[i].ver + 1U) {
+            return false;
+        }
+        std::memcpy(scratch.subspan(i * sizeof(SlotData)).data(),
+                    static_cast<const SlotData *>(&next), sizeof(SlotData));
+    }
+    return true;
+}
+
+/** @brief meta 提交后把复核过的索引装入内存槽，清空被删除槽。 @param scratch: verifyStaged 写入的紧凑索引。 @param changed: 槽位图。 */
+void FenceStore::adoptStaged(std::span<const uint8_t> scratch, uint16_t changed) noexcept
+{
+    for (uint8_t i = 0U; i < kSlots; ++i) {
+        auto &slot = slots_[i];
+        if ((txn_.staged & slotBit(i)) != 0U) {
+            std::memcpy(static_cast<SlotData *>(&slot),
+                        scratch.subspan(i * sizeof(SlotData)).data(), sizeof(SlotData));
+            slot.name = txn_.names[i];
+        } else if ((changed & slotBit(i)) != 0U) {
+            const uint32_t ver = slot.ver + 1U;
+            slot = {};
+            slot.ver = ver;
+            slot.src = Src::kMqtt;
+        }
+    }
 }
 
 /** @brief 以 meta 为唯一提交点切换整组。 @param txn: 事务号。 @param scratch: 记录与变更索引工作区。 @param now: 单调毫秒。 @param stamp: 日志时间。 @retval 业务结果和写入槽位图。 */
@@ -680,22 +863,10 @@ FenceResult FenceStore::commit(uint32_t txn, std::span<uint8_t> scratch, uint32_
     if (std::popcount(txn_.staged) != txn_.count) {
         return {Code::kTxnCountMismatch};
     }
-    uint16_t changed = txn_.staged;
-    for (uint8_t i = 0U; i < kSlots; ++i) {
-        if ((txn_.staged & slotBit(i)) != 0U) {
-            for (uint8_t j = 0U; j < i; ++j) {
-                if ((txn_.staged & slotBit(j)) != 0U && txn_.names[i] == txn_.names[j]) {
-                    discard();
-                    return {Code::kDuplicateName};
-                }
-            }
-        } else if (slots_[i].count != 0U) {
-            changed |= slotBit(i);
-        }
-        if ((changed & slotBit(i)) != 0U && slots_[i].ver == UINT32_MAX) {
-            discard();
-            return {Code::kRevisionExhausted};
-        }
+    uint16_t changed{};
+    if (const auto checked = changedSlots(changed); checked.code != Code::kOk) {
+        discard();
+        return checked;
     }
     // 位图只有十位，计数可用 u32 表示。
     const auto increments = static_cast<uint32_t>(std::popcount(changed));
@@ -710,31 +881,10 @@ FenceResult FenceStore::commit(uint32_t txn, std::span<uint8_t> scratch, uint32_
 
     // 暂存槽在翻转前全部读取复核；索引紧凑部分放在共用工作区，名称已存在事务里。
     const auto newBank = static_cast<uint8_t>(bank_ ^ 1U);
-    auto blob = scratch.last(kBlobBytes);
-    for (uint8_t i = 0U; i < kSlots; ++i) {
-        const auto *key = kKeys[newBank][i];
-        if ((txn_.staged & slotBit(i)) == 0U) {
-            const auto erased = backend_.erase(backend_.ctx, key);
-            if (!fw::isOk(erased) && erased != fw::Status::kNotFound) {
-                discard();
-                return {Code::kIo};
-            }
-            continue;
-        }
-        Slot next{};
-        size_t length{};
-        std::span<uint8_t> record;
-        if (!fw::isOk(backend_.read(backend_.ctx, key, blob, length)) ||
-            !fw::isOk(decodeSlot(blob, length, record, next.ver, &next.src)) ||
-            inspect(record, next, false) == 0U || next.name != txn_.names[i] ||
-            next.ver != slots_[i].ver + 1U) {
-            discard();
-            return {Code::kIo};
-        }
-        std::memcpy(scratch.data() + i * sizeof(SlotData), static_cast<const SlotData *>(&next),
-                    sizeof(SlotData));
+    if (!verifyStaged(newBank, scratch)) {
+        discard();
+        return {Code::kIo};
     }
-
     if (!fw::isOk(writeMeta(setVer_ + increments, profile_, newBank, changed))) {
         // 提交结果未知。保留两组供重启按 meta 恢复，当前会话停止公开围栏数据。
         txn_.id = 0U;
@@ -743,19 +893,7 @@ FenceResult FenceStore::commit(uint32_t txn, std::span<uint8_t> scratch, uint32_
         batchUncertain_ = true;
         return {Code::kIo};
     }
-    for (uint8_t i = 0U; i < kSlots; ++i) {
-        auto &slot = slots_[i];
-        if ((txn_.staged & slotBit(i)) != 0U) {
-            std::memcpy(static_cast<SlotData *>(&slot), scratch.data() + i * sizeof(SlotData),
-                        sizeof(SlotData));
-            slot.name = txn_.names[i];
-        } else if ((changed & slotBit(i)) != 0U) {
-            const uint32_t ver = slot.ver + 1U;
-            slot = {};
-            slot.ver = ver;
-            slot.src = Src::kMqtt;
-        }
-    }
+    adoptStaged(scratch, changed);
     bank_ = newBank;
     setVer_ += increments;
     txn_.id = 0U;
@@ -833,8 +971,7 @@ void FenceStore::append(Stamp stamp, Src src, Op op, FenceResult result) noexcep
                                              : std::min<uint64_t>(stamp.ms / 1000U, UINT32_MAX));
     const auto code = static_cast<unsigned>(result.code);
     // 高位线路结果 32..36 映射至日志低半字节的 10..14。
-    const auto flags = static_cast<uint8_t>((static_cast<unsigned>(stamp.source) << 4U) |
-                                            (code >= 32U ? code - 22U : code));
+    const auto flags = packLogResult(static_cast<unsigned>(stamp.source), code);
     log_[logHead_] = {t, result.ver, src, op, result.slot, flags};
     // 日志固定 16 条，下标和容量都能用 u8 表示。
     logHead_ = static_cast<uint8_t>((logHead_ + 1U) % log_.size());

@@ -406,6 +406,15 @@ private:
     void recordValsetTx(std::span<const uint8_t> bytes, uint32_t nowMs, uint32_t timeoutMs,
                         bool expectReply) noexcept;
     /**
+     * @brief  处理 NMEA 定位与 GST 精度帧并刷新快照
+     * @param  cls: 帧分类
+     * @param  frame: 已校验的 NMEA 完整帧字节
+     * @param  nowMs: 当前单调时钟（ms）
+     * @note   仅 kIo 调用；不分配堆、不阻塞。
+     */
+    void handleNmeaFrame(::gnss::OutputMsg cls, std::span<const uint8_t> frame,
+                         uint32_t nowMs) noexcept;
+    /**
      * @brief  处理 UBX 诊断与序列号帧（VALSET ACK/NAK 键日志与 SEC-UNIQID 板卡序列号）
      * @param  frame: 已校验的 UBX 完整帧字节
      * @param  nowMs: 当前单调时钟（ms）
@@ -671,6 +680,15 @@ private:
     void resetFix() noexcept;
     /** @brief BESTPOS 超时时回退至 GST 并刷新快照。 @param nowMs: 单调时钟。 @note 仅 kIo。 */
     void expireBestPos(uint32_t nowMs) noexcept;
+    /**
+     * @brief 序列空闲后派发维护、模式与常规命令
+     * @param cmd: 待执行指令
+     * @param nowMs: 当前单调时间（ms）
+     * @param restart: 是否为探测/复位打断命令
+     * @param result: 执行结果输出
+     */
+    void dispatchIdleCmd(const fw::Command &cmd, uint32_t nowMs, bool restart,
+                         fw::CommandResult &result) noexcept;
     /**
      * @brief 分派常规 GNSS 动词与扩展子命令
      * @param cmd: 待执行指令

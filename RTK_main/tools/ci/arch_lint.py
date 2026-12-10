@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# 静态架构与编码规则门禁：把 AGENTS.md / CODING-STYLE.md / acceptance.md(G6/G7) 中可机械检查的条款转为可执行检查。
+# 静态架构与编码规则门禁：把 AGENTS.md 与原 CODING-STYLE.md / acceptance.md 中可机械检查的条款转为可执行检查。
 # 由 run_gates.sh 或开发者本地调用，只读扫描仓库源码，不联网、不改文件。
-"""RTK_main 架构与编码规则机械门禁（替代 AGENTS.md / CODING-STYLE.md / G6 / G7 中的纯文字约束）。
+"""RTK_main 架构与编码规则机械门禁（把原 CODING-STYLE.md / G6 / G7 中的纯文字约束转为可执行检查）。
 
 检查项：
   A1  组件 CMake REQUIRES / PRIV_REQUIRES 必须符合允许依赖表（防越层依赖）

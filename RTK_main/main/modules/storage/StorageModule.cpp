@@ -390,6 +390,12 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     const esp_err_t error = nvs_store_set_alarms(
         reinterpret_cast<const uint8_t (*)[NVS_STORE_ADDR_LEN]>(raw.data()), len / core::kAddrLen);
     // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-avoid-c-arrays)
+    recordWhitelistSave(error, len / core::kAddrLen);
+    return false;
+}
+
+void StorageModule::recordWhitelistSave(esp_err_t error, size_t count) noexcept
+{
     /* 使用写入完成时间计算重试，保持失败倍增和状态发布顺序。 */
     attempt_ms_ = rtos::nowMs();
     status_.whitelistError = error;
@@ -399,7 +405,7 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
         retry_ms_ = kRetryInitialMs;
         status_.retryMs = 0;
         traceStore(StoreTrace::kSave, static_cast<uint32_t>(fw::Result::kOk),
-                   static_cast<uint32_t>(len / core::kAddrLen));
+                   static_cast<uint32_t>(count));
     } else {
         retry_ms_ = attempted_ ? std::min(retry_ms_ * 2U, kRetryMaxMs) : kRetryInitialMs;
         attempted_ = true;
@@ -413,7 +419,6 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     }
     status_.whitelistPending = pending_;
     ctx().data.storeStatus.write(status_);
-    return false;
 }
 
 fw::Result StorageModule::loadPhoneHeight(void *, std::span<const uint8_t> in) noexcept
@@ -846,7 +851,8 @@ struct NtripRecord {
     uint8_t interval;
     uint8_t source;
 };
-static_assert(sizeof(NtripRecord) == 135U);
+constexpr size_t kNtripRecordBytes = 135U; // 落盘布局字节数：改动即改变 NVS 记录格式。
+static_assert(sizeof(NtripRecord) == kNtripRecordBytes);
 
 constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
                                        .key = "ntrip_v1",

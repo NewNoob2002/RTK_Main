@@ -42,7 +42,7 @@ foreach(relative command_dispatcher.cpp ${REF_LEGACY_PREFIX}/core/command_dispat
     string(REPLACE "namespace proto = proto;\n" "" content "${content}")
     # 仅适配基础错误码；alarm::Status 仍为协议状态结构，golden 逻辑不变。
     string(REPLACE "const Status " "const fw::Status " content "${content}")
-    # 工程头文件已改为 PascalCase（CODING-STYLE §3.1）；退役 dispatcher 自身保留原名，其余工程头 include 同步转换。
+    # 工程头文件已改为 PascalCase；退役 dispatcher 自身保留原名，其余工程头 include 同步转换。
     string(REGEX MATCHALL "#include \"[a-z]+/[a-z0-9_]+\\.hpp\"" _incs "${content}")
     foreach(_inc IN LISTS _incs)
         string(REGEX REPLACE "#include \"([a-z]+)/([a-z0-9_]+)\\.hpp\"" "\\1;\\2" _parts "${_inc}")

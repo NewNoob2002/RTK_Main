@@ -669,6 +669,10 @@ private:
      */
     void pollStatusPush(uint32_t nowMs) noexcept;
 
+    /** @brief 按轮询预算挑选本轮遥测发送目标。 @param budget: 可用发送槽位配额。 @param[out] targets: 按帧类型与客户端标记的发送矩阵。 @note 仅 kLink。 */
+    void selectTelemetryTargets(size_t budget,
+                                std::array<std::array<bool, kMaxWsClients>, 2U> &targets) noexcept;
+
     /** @brief 在状态推送后按可用 TX 槽位向订阅客户端发送遥测。 @note 仅 kLink。 */
     void pollTelemetryPush() noexcept;
 

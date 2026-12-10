@@ -24,7 +24,8 @@ struct ApnRecord {
     uint8_t enable;
     uint8_t configured;
 };
-static_assert(sizeof(ApnRecord) == 99U);
+constexpr size_t kApnRecordBytes = 99U; // 落盘布局字节数：改动即改变 NVS 记录格式。
+static_assert(sizeof(ApnRecord) == kApnRecordBytes);
 
 constexpr fw::StoreKey kApnRecordKey{.ns = "net",
                                      .key = "apn_v3",

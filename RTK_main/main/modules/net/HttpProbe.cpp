@@ -35,13 +35,14 @@ constexpr std::string_view kReadPrefix = "+QHTTPREAD:";
 constexpr std::string_view kListPrefix = "+QFLST:";
 constexpr std::string_view kUploadPrefix = "+QFUPL:";
 constexpr std::array<std::string_view, 2> kUrcPrefixes{kGetPrefix, kReadPrefix};
+constexpr size_t kUfsPathBytes = 40U;
 
 struct StepName {
     Step step;
     const char *name;
 };
 
-constexpr StepName kStepNames[]{
+constexpr auto kStepNames = std::to_array<StepName>({
     {Step::kIdle, "idle"},
     {Step::kCaList, "ca_list"},
     {Step::kCaDelete, "ca_delete"},
@@ -61,7 +62,7 @@ constexpr StepName kStepNames[]{
     {Step::kRead, "read"},
     {Step::kStop, "stop"},
     {Step::kDone, "done"},
-};
+});
 
 struct ErrorText {
     int32_t code;
@@ -69,7 +70,7 @@ struct ErrorText {
 };
 
 // 本地码见 HttpProbe.hpp；7xx 为 EC600U HTTP(S) 手册 <err> 结果码，其余数值直接回报原码。
-constexpr ErrorText kErrorTexts[]{
+constexpr auto kErrorTexts = std::to_array<ErrorText>({
     {kOk, "ok"},
     {kBadUrl, "bad_url"},
     {kBusy, "busy"},
@@ -94,7 +95,7 @@ constexpr ErrorText kErrorTexts[]{
     {719, "http_socket_closed"},
     {722, "http_read_timeout"},
     {728, "http_response_timeout"},
-};
+});
 
 /** @brief 检查回绕安全的截止时刻。 @param now: 当前毫秒。 @param at: 截止毫秒。 @retval 已到期。 @note 纯函数。 */
 bool reached(uint32_t now, uint32_t at) noexcept
@@ -166,10 +167,11 @@ using HashBytes = std::array<uint8_t, kHashPrefixChars / 2U>;
 HexText hexPrefix(const HashBytes &hash) noexcept
 {
     constexpr std::string_view kDigits = "0123456789abcdef";
+    constexpr uint8_t kLowNibbleMask = 0x0FU;
     HexText out{};
     for (size_t i = 0U; i < hash.size(); ++i) {
         out[i * 2U] = kDigits[hash[i] >> 4U];
-        out[i * 2U + 1U] = kDigits[hash[i] & 0x0FU];
+        out[i * 2U + 1U] = kDigits[hash[i] & kLowNibbleMask];
     }
     return out;
 }
@@ -242,9 +244,7 @@ int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool read
     int32_t code = kOk;
     if (!validUrl(url, tls)) {
         code = kBadUrl;
-    } else if (work_ == nullptr) {
-        code = kNotReady;
-    } else if (!ready) {
+    } else if (work_ == nullptr || !ready) {
         code = kNotReady;
     } else if (effectiveCa && (ca_.state == ca::State::kNone || ca_.size == 0U)) {
         code = kNoCa;
@@ -389,7 +389,7 @@ const char *Probe::errorName(int32_t code) noexcept
 void Probe::onLine(void *ctx, std::string_view line) noexcept
 {
     // submit 注册的上下文始终为本实例。
-    auto &self = *static_cast<Probe *>(ctx);
+    const auto &self = *static_cast<const Probe *>(ctx);
     if (self.step_ == Step::kCaList && line.starts_with(kListPrefix)) {
         auto rest = cellular::argsOf(line);
         const auto start = rest.find_first_not_of(' ');
@@ -397,7 +397,7 @@ void Probe::onLine(void *ctx, std::string_view line) noexcept
             return;
         }
         rest.remove_prefix(start);
-        std::array<char, 40> path{};
+        std::array<char, kUfsPathBytes> path{};
         const auto hex = hexPrefix(self.ca_.hash);
         formatPath(path, hex.data());
         int32_t size = 0;
@@ -416,10 +416,9 @@ void Probe::onLine(void *ctx, std::string_view line) noexcept
                 hex = rest;
                 hex.remove_prefix(trimmed);
             }
-            const auto [end, ec] =
-                std::from_chars(hex.data(), hex.data() + hex.size(), checksum, 16);
-            self.work_->uploadOk = ec == std::errc{} && end == hex.data() + hex.size() &&
-                                   !hex.empty() && static_cast<uint32_t>(size) == self.ca_.size &&
+            const auto [end, ec] = std::from_chars(hex.begin(), hex.end(), checksum, 16);
+            self.work_->uploadOk = ec == std::errc{} && end == hex.end() && !hex.empty() &&
+                                   static_cast<uint32_t>(size) == self.ca_.size &&
                                    checksum == self.work_->checksum;
         }
     }
@@ -463,13 +462,9 @@ void Probe::captureRaw(std::span<const uint8_t> chunk) noexcept
     work_->buf[work_->previewLen] = '\0';
 }
 
-/** @brief 处理已完成的 AT 命令并推进状态机。 @param nowMs: 当前毫秒。 @retval 无。 @note 仅在 poll() 中调用。 */
-void Probe::handleDone(uint32_t nowMs) noexcept
+/** @brief 检查 AT 终态错误并触发失败。 @retval true 已因失败结束。 @note 仅 handleDone() 调用。 */
+bool Probe::handleAtError() noexcept
 {
-    work_->atDone = false;
-    if (work_->failing) {
-        return;
-    }
     const bool tolerant = step_ == Step::kCaList || step_ == Step::kCaDelete;
     if (work_->atResult != cellular::AtResult::kOk && !tolerant) {
         if (work_->atResult == cellular::AtResult::kTimeout) {
@@ -479,11 +474,21 @@ void Probe::handleDone(uint32_t nowMs) noexcept
         } else {
             fail(step_, kAtFailed);
         }
-        return;
+        return true;
     }
     if (tolerant && (work_->atResult == cellular::AtResult::kTimeout ||
                      work_->atResult == cellular::AtResult::kAborted)) {
         fail(step_, work_->atResult == cellular::AtResult::kTimeout ? kAtTimeout : kAtFailed);
+        return true;
+    }
+    return false;
+}
+
+/** @brief 处理已完成的 AT 命令并推进状态机。 @param nowMs: 当前毫秒。 @retval 无。 @note 仅在 poll() 中调用。 */
+void Probe::handleDone(uint32_t nowMs) noexcept
+{
+    work_->atDone = false;
+    if (work_->failing || handleAtError()) {
         return;
     }
     switch (step_) {
@@ -507,12 +512,9 @@ void Probe::handleDone(uint32_t nowMs) noexcept
         }
         break;
     case Step::kGet:
-        work_->waiting = true;
-        work_->timerMs = nowMs + kGetResultMs;
-        break;
     case Step::kRead:
         work_->waiting = true;
-        work_->timerMs = nowMs + kReadResultMs;
+        work_->timerMs = nowMs + (step_ == Step::kGet ? kGetResultMs : kReadResultMs);
         break;
     case Step::kUrl:
         advance(Step::kGet);
@@ -633,16 +635,16 @@ void Probe::advance(Step next) noexcept
 void Probe::submit(cellular::AtEngine &at, uint32_t nowMs, std::string_view text,
                    std::span<const uint8_t> payload, uint32_t timeoutMs, size_t rawBytes) noexcept
 {
-    cellular::AtCommand cmd{.text = text,
-                            .timeoutMs = timeoutMs,
-                            .onLine = &Probe::onLine,
-                            .onRaw = rawBytes > 0U ? &Probe::onRaw : nullptr,
-                            .onDone = &Probe::onDone,
-                            .ctx = this,
-                            .payload = payload,
-                            .rawPrefix =
-                                rawBytes > 0U ? std::string_view{"CONNECT"} : std::string_view{},
-                            .rawMax = rawBytes};
+    const cellular::AtCommand cmd{.text = text,
+                                  .timeoutMs = timeoutMs,
+                                  .onLine = &Probe::onLine,
+                                  .onRaw = rawBytes > 0U ? &Probe::onRaw : nullptr,
+                                  .onDone = &Probe::onDone,
+                                  .ctx = this,
+                                  .payload = payload,
+                                  .rawPrefix = rawBytes > 0U ? std::string_view{"CONNECT"}
+                                                             : std::string_view{},
+                                  .rawMax = rawBytes};
     work_->atBusy = true;
     work_->atDone = false;
     // 提交同步复制命令文本；写失败时 onDone 可能在 submit 内同步触发。
@@ -686,18 +688,54 @@ void Probe::issueUpload(cellular::AtEngine &at, uint32_t nowMs) noexcept
     work_->checksum = fileChecksum(pem);
     work_->uploadOk = false;
     std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
-    std::array<char, 40> path{};
+    std::array<char, kUfsPathBytes> path{};
     const auto hex = hexPrefix(ca_.hash);
     formatPath(path, hex.data());
     std::snprintf(cmd.data(), cmd.size(), "AT+QFUPL=\"%s\",%zu,3,0", path.data(), pem.size());
     submit(at, nowMs, cmd.data(), pem, kUploadAtMs);
 }
 
+namespace {
+
+/** @brief 返回固定配置步骤对应的静态 AT 命令文本。 @param step: 当前步骤。 @param useCa: 是否校验自定义 CA。 @retval 静态命令，非固定步骤返回空。 */
+std::string_view staticConfigCommand(Step step, bool useCa) noexcept
+{
+    switch (step) {
+    case Step::kTlsVersion:
+        return "AT+QSSLCFG=\"sslversion\",3,3";
+    case Step::kTlsSecurity:
+        return useCa ? "AT+QSSLCFG=\"seclevel\",3,1" : "AT+QSSLCFG=\"seclevel\",3,0";
+    case Step::kTlsTime:
+        return "AT+QSSLCFG=\"ignorelocaltime\",3,0";
+    case Step::kTlsCheck:
+        return "AT+QSSLCFG=\"ignorecertitem\",3,0";
+    case Step::kTlsSni:
+        return "AT+QSSLCFG=\"sni\",3,1";
+    case Step::kTlsSessionCache:
+        // EC600U 默认开启 SSL 会话缓存，复用旧会话会跳过服务端证书链校验；每次都显式禁用。
+        return "AT+QSSLCFG=\"session_cache\",3,0";
+    case Step::kHttpPdp:
+        return "AT+QHTTPCFG=\"contextid\",1";
+    case Step::kHttpSsl:
+        return "AT+QHTTPCFG=\"sslctxid\",3";
+    case Step::kHttpHeader:
+        return "AT+QHTTPCFG=\"responseheader\",0";
+    default:
+        return {};
+    }
+}
+
+} // namespace
+
 /** @brief 按当前步骤发出对应 AT 命令。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @retval 无。 @note 命令在栈上格式化。 */
 void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
 {
+    if (const auto fixed = staticConfigCommand(step_, work_->useCa); !fixed.empty()) {
+        submit(at, nowMs, fixed, {}, kConfigAtMs);
+        return;
+    }
     std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
-    std::array<char, 40> path{};
+    std::array<char, kUfsPathBytes> path{};
     const auto hex = hexPrefix(ca_.hash);
     formatPath(path, hex.data());
     std::string_view text;
@@ -716,36 +754,8 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
     case Step::kCaUpload:
         issueUpload(at, nowMs);
         return;
-    case Step::kTlsVersion:
-        text = "AT+QSSLCFG=\"sslversion\",3,3";
-        break;
-    case Step::kTlsSecurity:
-        text = work_->useCa ? "AT+QSSLCFG=\"seclevel\",3,1" : "AT+QSSLCFG=\"seclevel\",3,0";
-        break;
     case Step::kTlsCa:
         std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",3,\"%s\"", path.data());
-        break;
-    case Step::kTlsTime:
-        text = "AT+QSSLCFG=\"ignorelocaltime\",3,0";
-        break;
-    case Step::kTlsCheck:
-        text = "AT+QSSLCFG=\"ignorecertitem\",3,0";
-        break;
-    case Step::kTlsSni:
-        text = "AT+QSSLCFG=\"sni\",3,1";
-        break;
-    case Step::kTlsSessionCache:
-        // EC600U 默认开启 SSL 会话缓存，复用旧会话会跳过服务端证书链校验；每次都显式禁用。
-        text = "AT+QSSLCFG=\"session_cache\",3,0";
-        break;
-    case Step::kHttpPdp:
-        text = "AT+QHTTPCFG=\"contextid\",1";
-        break;
-    case Step::kHttpSsl:
-        text = "AT+QHTTPCFG=\"sslctxid\",3";
-        break;
-    case Step::kHttpHeader:
-        text = "AT+QHTTPCFG=\"responseheader\",0";
         break;
     case Step::kUrl:
         std::snprintf(cmd.data(), cmd.size(), "AT+QHTTPURL=%u,10",
@@ -758,12 +768,10 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         timeoutMs = kGetAtMs;
         break;
     case Step::kRead:
-        text = "AT+QHTTPREAD=10";
         work_->previewLen = 0U;
         work_->buf[0] = '\0';
         work_->previewOn = true;
-        timeoutMs = kReadAtMs;
-        submit(at, nowMs, text, payload, timeoutMs, contentLen_);
+        submit(at, nowMs, "AT+QHTTPREAD=10", {}, kReadAtMs, contentLen_);
         return;
     case Step::kIdle:
     case Step::kStop:
@@ -772,10 +780,7 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         fail(step_, kBadResponse);
         return;
     }
-    if (text.empty()) {
-        text = cmd.data();
-    }
-    submit(at, nowMs, text, payload, timeoutMs);
+    submit(at, nowMs, text.empty() ? std::string_view{cmd.data()} : text, payload, timeoutMs);
 }
 
 } // namespace app::http

@@ -21,13 +21,17 @@ struct NtripView {
     cellular::NtripError ntripError = cellular::NtripError::kNone;
 };
 
+// MQTT 收发时刻文本与围栏版本文本的缓冲字节数（含 NUL）。
+inline constexpr size_t kMqttTimeTextBytes = 24U;
+inline constexpr size_t kMqttVerTextBytes = 12U;
+
 struct MqttView {
     static constexpr size_t kServerTextBytes = 71U; // 64 B 主机名 + ':' + 五位端口 + NUL
     const char *state = nullptr;
     std::array<char, kServerTextBytes> server{};
-    std::array<char, 24U> lastTx{};
-    std::array<char, 24U> lastRx{};
-    std::array<char, 12U> fenceVer{};
+    std::array<char, kMqttTimeTextBytes> lastTx{};
+    std::array<char, kMqttTimeTextBytes> lastRx{};
+    std::array<char, kMqttVerTextBytes> fenceVer{};
 };
 
 struct NetView {

@@ -41,7 +41,7 @@ void TemplateModule::onCommand(const fw::Command &cmd, fw::CommandResult &result
         result.status = fw::Result::kInvalidState;
         return;
     }
-    // 每个动词一个具名处理函数，case 内不堆逻辑（CODING-STYLE §6）。
+    // 每个动词一个具名处理函数，case 内不堆逻辑。
     switch (static_cast<TemplateVerb>(cmd.verb)) {
     case TemplateVerb::kReset:
         result.status = cmd.argLen == 0U ? reset() : fw::Result::kInvalidArg;

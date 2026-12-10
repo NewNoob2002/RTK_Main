@@ -832,79 +832,80 @@ void cancelJsonServerDeferred(void *ctx) noexcept
     }
 }
 
+constexpr uint8_t kJsonServerErrBadConfig = 6U;
+constexpr uint8_t kJsonServerErrBusy = 10U;
+
 /**
- * @brief 0x32 Nav HTTP(S)/JSON 服务器配置与状态查询（v0 42 B 兼容 + v1 52 B 扩展）。
- * @param self: PhoneCompatService 实例。
- * @param frame: 请求帧。
- * @param nowMs: 去抖时间戳（ms）。
- * @param[out] reply: 应答缓冲或延迟应答钩子。
+ * @brief 0x32 查询：按请求版本返回 v0 42 B 或 v1 扩展配置。
+ * @param service: PhoneCompatService 实例。 @param frame: 请求帧。 @param[out] reply: 应答缓冲。
  * @retval 路由分发结果。
  */
-DispatchResult handleJsonServer(void *self, const proto::FrameView &frame, uint32_t nowMs,
-                                Reply &reply) noexcept
+DispatchResult queryJsonServer(const PhoneCompatService &service, const proto::FrameView &frame,
+                               Reply &reply) noexcept
 {
-    constexpr uint8_t kErrBadConfig = 6U;
-    constexpr uint8_t kErrBusy = 10U;
-    if (appKindFromSender(frame.sender) != AppKind::kNav) {
-        return DispatchResult::kNoReply;
-    }
-    auto &service = serviceOf(self);
     const auto &ops = service.ops;
-    if (frame.type == proto::msg_type::kQuery) {
-        const uint8_t version =
-            frame.payload.empty()
-                ? 0U
-                : std::min<uint8_t>(frame.payload.front(), kPhoneJsonServerMaxVersion);
-        if (ops.readJsonServerV1 != nullptr) {
-            auto cfg = ops.readJsonServerV1(ops.ctx);
-            if (version == 0U) {
-                return build(frame, proto::msg_type::kQueryRes,
-                             std::span{cfg}.first(kPhoneJsonServerBytes), reply);
-            }
-            cfg[kPhoneJsonServerBytes] = version;
-            return build(frame, proto::msg_type::kQueryRes, cfg, reply);
+    const uint8_t version = frame.payload.empty() ? 0U
+                                                  : std::min<uint8_t>(frame.payload.front(),
+                                                                      kPhoneJsonServerMaxVersion);
+    if (ops.readJsonServerV1 != nullptr) {
+        auto cfg = ops.readJsonServerV1(ops.ctx);
+        if (version == 0U) {
+            return build(frame, proto::msg_type::kQueryRes,
+                         std::span{cfg}.first(kPhoneJsonServerBytes), reply);
         }
-        const PhoneJsonServerConfig cfg =
-            (ops.readJsonServer != nullptr) ? ops.readJsonServer(ops.ctx) : PhoneJsonServerConfig{};
+        cfg[kPhoneJsonServerBytes] = version;
         return build(frame, proto::msg_type::kQueryRes, cfg, reply);
     }
-    if (frame.type != proto::msg_type::kSet) {
-        return DispatchResult::kDenied;
+    const PhoneJsonServerConfig cfg =
+        (ops.readJsonServer != nullptr) ? ops.readJsonServer(ops.ctx) : PhoneJsonServerConfig{};
+    return build(frame, proto::msg_type::kQueryRes, cfg, reply);
+}
+
+/** @brief 记录 0x32 设置错误码。 @param ops: 服务回调。 @param code: 错误码。 */
+void recordJsonServerError(const PhoneCompatOps &ops, uint8_t code) noexcept
+{
+    if (ops.recordJsonServerError != nullptr) {
+        ops.recordJsonServerError(ops.ctx, code);
     }
-    const auto raw = frame.payload;
-    const bool legacySet =
-        raw.size() >= kJsonServerMinSetLen && raw.size() <= kPhoneJsonServerBytes;
-    const bool v1Set =
-        (raw.size() == kPhoneJsonServerSetCompactBytes || raw.size() == kPhoneJsonServerV1Bytes) &&
-        raw[kPhoneJsonServerBytes] == kPhoneJsonServerExtVersion;
-    if (!legacySet && !v1Set) {
-        if (ops.recordJsonServerError != nullptr) {
-            ops.recordJsonServerError(ops.ctx, kErrBadConfig);
-        }
+}
+
+/**
+ * @brief 0x32 v1 设置：提交后可延迟到写入完成再应答。
+ * @param service: PhoneCompatService 实例。 @param frame: 请求帧。 @param nowMs: 去抖时间戳（ms）。
+ * @param[out] reply: 应答缓冲或延迟应答钩子。 @retval 路由分发结果。
+ */
+DispatchResult setJsonServerV1(PhoneCompatService &service, const proto::FrameView &frame,
+                               uint32_t nowMs, Reply &reply) noexcept
+{
+    const auto &ops = service.ops;
+    if (service.jsonServerWaiting) {
+        recordJsonServerError(ops, kJsonServerErrBusy);
         return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }
-    if (v1Set) {
-        if (service.jsonServerWaiting) {
-            if (ops.recordJsonServerError != nullptr) {
-                ops.recordJsonServerError(ops.ctx, kErrBusy);
-            }
-            return build(frame, proto::msg_type::kSetRes, kFail, reply);
-        }
-        if (ops.setJsonServerV1 == nullptr) {
-            return build(frame, proto::msg_type::kSetRes, kFail, reply);
-        }
-        bool deferred = false;
-        if (!ops.setJsonServerV1(ops.ctx, raw, nowMs, deferred)) {
-            return build(frame, proto::msg_type::kSetRes, kFail, reply);
-        }
-        if (deferred && ops.jsonServerResult != nullptr) {
-            service.jsonServerWaiting = true;
-            reply.deferred =
-                DeferredHook{&service, &pollJsonServerDeferred, &cancelJsonServerDeferred, true};
-            return DispatchResult::kDeferred;
-        }
-        return build(frame, proto::msg_type::kSetRes, kOk, reply);
+    bool deferred = false;
+    if (ops.setJsonServerV1 == nullptr ||
+        !ops.setJsonServerV1(ops.ctx, frame.payload, nowMs, deferred)) {
+        return build(frame, proto::msg_type::kSetRes, kFail, reply);
     }
+    if (deferred && ops.jsonServerResult != nullptr) {
+        service.jsonServerWaiting = true;
+        reply.deferred =
+            DeferredHook{&service, &pollJsonServerDeferred, &cancelJsonServerDeferred, true};
+        return DispatchResult::kDeferred;
+    }
+    return build(frame, proto::msg_type::kSetRes, kOk, reply);
+}
+
+/**
+ * @brief 0x32 v0 设置（不超过 42 B）：优先交给 v1 回调同步写入。
+ * @param service: PhoneCompatService 实例。 @param frame: 请求帧。 @param nowMs: 去抖时间戳（ms）。
+ * @param[out] reply: 应答缓冲。 @retval 路由分发结果。
+ */
+DispatchResult setJsonServerLegacy(const PhoneCompatService &service, const proto::FrameView &frame,
+                                   uint32_t nowMs, Reply &reply) noexcept
+{
+    const auto &ops = service.ops;
+    const auto raw = frame.payload;
     if (ops.setJsonServerV1 != nullptr) {
         bool deferred = false;
         const bool ok = ops.setJsonServerV1(ops.ctx, raw, nowMs, deferred);
@@ -918,6 +919,43 @@ DispatchResult handleJsonServer(void *self, const proto::FrameView &frame, uint3
     std::copy_n(raw.begin(), copyLen, cfg.begin());
     const bool ok = ops.setJsonServer(ops.ctx, cfg, nowMs);
     return build(frame, proto::msg_type::kSetRes, ok ? kOk : kFail, reply);
+}
+
+/**
+ * @brief 0x32 Nav HTTP(S)/JSON 服务器配置与状态查询（v0 42 B 兼容 + v1 52 B 扩展）。
+ * @param self: PhoneCompatService 实例。
+ * @param frame: 请求帧。
+ * @param nowMs: 去抖时间戳（ms）。
+ * @param[out] reply: 应答缓冲或延迟应答钩子。
+ * @retval 路由分发结果。
+ */
+DispatchResult handleJsonServer(void *self, const proto::FrameView &frame, uint32_t nowMs,
+                                Reply &reply) noexcept
+{
+    if (appKindFromSender(frame.sender) != AppKind::kNav) {
+        return DispatchResult::kNoReply;
+    }
+    auto &service = serviceOf(self);
+    if (frame.type == proto::msg_type::kQuery) {
+        return queryJsonServer(service, frame, reply);
+    }
+    if (frame.type != proto::msg_type::kSet) {
+        return DispatchResult::kDenied;
+    }
+    const auto raw = frame.payload;
+    const bool legacySet =
+        raw.size() >= kJsonServerMinSetLen && raw.size() <= kPhoneJsonServerBytes;
+    const bool v1Set =
+        (raw.size() == kPhoneJsonServerSetCompactBytes || raw.size() == kPhoneJsonServerV1Bytes) &&
+        raw[kPhoneJsonServerBytes] == kPhoneJsonServerExtVersion;
+    if (v1Set) {
+        return setJsonServerV1(service, frame, nowMs, reply);
+    }
+    if (legacySet) {
+        return setJsonServerLegacy(service, frame, nowMs, reply);
+    }
+    recordJsonServerError(service.ops, kJsonServerErrBadConfig);
+    return build(frame, proto::msg_type::kSetRes, kFail, reply);
 }
 
 /**

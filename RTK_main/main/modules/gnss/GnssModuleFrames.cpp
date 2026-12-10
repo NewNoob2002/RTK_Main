@@ -229,6 +229,28 @@ void GnssModule::handleUbxFrame(std::span<const uint8_t> frame, uint32_t nowMs) 
     }
 }
 
+/** @brief 处理 NMEA 定位与 GST 精度帧并刷新快照。 @param cls: 帧分类。 @param frame: 已校验帧。 @param nowMs: 当前单调时钟（ms）。 @note 仅 kIo。 */
+void GnssModule::handleNmeaFrame(::gnss::OutputMsg cls, std::span<const uint8_t> frame,
+                                 uint32_t nowMs) noexcept
+{
+    expireBestPos(nowMs);
+    const auto res = parser().feed(frame, nowMs);
+    if (res == ::gnss::NmeaResult::kAux && cls == ::gnss::OutputMsg::kGst) {
+        // kAux 表示 GST 形状和字段已由 NMEA 解析器验证。
+        const auto body = frame.subspan(1U, frame.size() - kNmeaOverhead);
+        if (!::gnss::parseGstAccuracy(body, gst_acc_mm_)) {
+            gst_acc_mm_.reset();
+        }
+    }
+    if ((res == ::gnss::NmeaResult::kFix) || (res == ::gnss::NmeaResult::kAux)) {
+        publishFix();
+    } else if (res == ::gnss::NmeaResult::kSatsReady) {
+        // GGA 触发卫星轮发布时已在同一次 feed() 中更新 fix_（G-A §4.1），须同步刷新定位槽。
+        publishFix();
+        ctx().data.gnssSats.write(parser().sats());
+    }
+}
+
 /** @brief 分发接收机帧。 @param decoder: 帧来源。 @param frame: 已校验的帧。 @note 仅 kIo。 */
 void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint8_t> frame) noexcept
 {
@@ -268,22 +290,7 @@ void GnssModule::handleFrame(const demux::Decoder &decoder, std::span<const uint
     const auto &receiver = controller().receiver();
     const auto cls = receiver.classifyFrame(decoder, frame);
     if (&decoder == &demux::nmea::kDecoder) {
-        expireBestPos(now);
-        const auto res = parser().feed(frame, now);
-        if (res == ::gnss::NmeaResult::kAux && cls == ::gnss::OutputMsg::kGst) {
-            // kAux 表示 GST 形状和字段已由 NMEA 解析器验证。
-            const auto body = frame.subspan(1U, frame.size() - kNmeaOverhead);
-            if (!::gnss::parseGstAccuracy(body, gst_acc_mm_)) {
-                gst_acc_mm_.reset();
-            }
-        }
-        if ((res == ::gnss::NmeaResult::kFix) || (res == ::gnss::NmeaResult::kAux)) {
-            publishFix();
-        } else if (res == ::gnss::NmeaResult::kSatsReady) {
-            // GGA 触发卫星轮发布时已在同一次 feed() 中更新 fix_（G-A §4.1），须同步刷新定位槽。
-            publishFix();
-            ctx().data.gnssSats.write(parser().sats());
-        }
+        handleNmeaFrame(cls, frame, now);
     } else if (&decoder == &demux::rtcm3::kDecoder) {
         handleRxRtcmFrame(frame);
     } else if (&decoder == &demux::ubx::kDecoder) {

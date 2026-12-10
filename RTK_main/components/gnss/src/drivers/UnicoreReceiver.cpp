@@ -44,7 +44,8 @@ constexpr uint8_t kAppNmea = kSinkApp | kSinkLog | kSinkInternal;
 constexpr uint8_t kAppLog = kSinkApp | kSinkLog;
 
 /** @brief 生成家族目录，双天线与 CM680 取各自已确认的行。 @param ModelType: 型号。 @retval 静态目录。 */
-template <Model ModelType> constexpr auto unicoreCatalog() noexcept
+template <Model ModelType>
+constexpr auto unicoreCatalog() noexcept // NOLINT(readability-function-size): 表定义，逐行目录。
 {
     constexpr bool kCm = ModelType == Model::kCm680;
     constexpr bool kHeading = ModelType == Model::kUm982;
@@ -52,6 +53,8 @@ template <Model ModelType> constexpr auto unicoreCatalog() noexcept
     constexpr size_t kCmCatalogSize = 20U;
     constexpr uint16_t kHalfSecond = 500U;
     constexpr uint16_t kOneSecond = 1000U;
+    constexpr uint16_t kSatsInfoPeriodMs = 3000U;
+    constexpr uint16_t kBaseInfoPeriodMs = 5000U;
     std::array<MsgDesc,
                kCmCatalogSize + (kCm ? 0U : 1U) + (kHeading ? 1U : 0U) + (kBaseInfo ? 1U : 0U)>
         rows{};
@@ -80,14 +83,14 @@ template <Model ModelType> constexpr auto unicoreCatalog() noexcept
         rows[i++] = {outputMsgId(OutputMsg::kSatsInfo),
                      "SATSINFOA",
                      MsgClass::kAsciiLog,
-                     kBaseInfo ? uint16_t{3000U} : uint16_t{0U},
+                     kBaseInfo ? kSatsInfoPeriodMs : uint16_t{0U},
                      kWholeSeconds,
                      4096U,
                      OutputMsg::kSatsInfo,
                      kAppLog};
     }
     if constexpr (kBaseInfo) {
-        rows[i++] = {kBaseInfoId,   "BASEINFOA",       MsgClass::kAsciiLog,  5000U,
+        rows[i++] = {kBaseInfoId,   "BASEINFOA",       MsgClass::kAsciiLog,  kBaseInfoPeriodMs,
                      kWholeSeconds, kBaseInfoMaxFrame, OutputMsg::kBaseInfo, kAppLog};
     }
     if constexpr (kHeading) {

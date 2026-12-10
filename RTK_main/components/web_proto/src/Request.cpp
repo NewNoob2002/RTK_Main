@@ -374,8 +374,7 @@ private:
             text = member.value;
             return true;
         }
-        const std::span<char> rest(out_->decoded_.data() + out_->decodedSize_,
-                                   Request::kDecodedCapacity - out_->decodedSize_);
+        const std::span<char> rest = std::span{out_->decoded_}.subspan(out_->decodedSize_);
         if (!decodeJsonString(member.value, rest, text)) {
             return false;
         }

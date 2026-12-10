@@ -29,6 +29,41 @@ bool actionsContain(const Actions &act, SessionHandle handle) noexcept
     return false;
 }
 
+/** @brief 追踪解析错误。 @param parsed: 解析结果（非完整帧）。 @param handle: 会话。 @param parser: 会话解析器。 */
+void traceParseError(proto::ParseResult parsed, SessionHandle handle,
+                     const proto::FrameParserState &parser) noexcept
+{
+    if (parsed == proto::ParseResult::kCrcError) {
+        traceProto(ProtoTrace::kBadCrc, handle, parser.crcErrors());
+    } else if (parsed == proto::ParseResult::kLengthError) {
+        traceProto(ProtoTrace::kBadLength, handle, parser.lengthErrors());
+    }
+}
+
+/** @brief 非 Nav 发送方的帧不得超过短帧载荷。 @param frame: 完整帧。 @retval 超出上限。 */
+bool oversizedForSender(const proto::FrameView &frame) noexcept
+{
+    return frame.payload.size() > proto::kShortPayload &&
+           appKindFromSender(frame.sender) != AppKind::kNav;
+}
+
+/** @brief 借出 Nav 长应答状态。 @param nav: 共享状态。 @param navLong: 本次是否走长应答。
+ *  @note 仅链路任务；不得嵌套借出。 */
+void borrowNav(NavGsvReply &nav, bool navLong) noexcept
+{
+    // NOLINTNEXTLINE(misc-static-assert): 误报，active 是运行期借出标志，不能编译期求值。
+    assert(!nav.active);
+    nav.active = navLong;
+}
+
+/** @brief 为延迟应答重新预留额度。 @param transport: 传输层。 @param nav: Nav 长应答状态。
+ *  @param navLong: 走长应答预留。 @param handle: 会话。 @param[out] credit: 额度。 @retval 预留结果。 */
+fw::Status reserveDeferred(Transport &transport, const NavGsvReply &nav, bool navLong,
+                           SessionHandle handle, ReplyCredit &credit) noexcept
+{
+    return navLong ? nav.reserve(handle, credit) : transport.reserveReply(handle, credit);
+}
+
 } // namespace
 
 LinkService::LinkService(Transport &transport, LinkManager &link, CommandRouter &router,
@@ -93,16 +128,12 @@ void LinkService::pollDeferred(uint32_t nowMs) noexcept
         const bool reacquire = entry.hook.releaseCreditWhileWaiting && transport_.supportsCredit();
         auto &nav = navGsvReply();
         const bool navLong = entry.msgId == kNavMountpointsId && nav.reserve != nullptr;
-        if (reacquire) {
-            const auto status = navLong ? nav.reserve(entry.handle, credit)
-                                        : transport_.reserveReply(entry.handle, credit);
-            if (!fw::isOk(status)) {
-                continue;
-            }
+        if (reacquire &&
+            !fw::isOk(reserveDeferred(transport_, nav, navLong, entry.handle, credit))) {
+            continue;
         }
         reply_.clear();
-        assert(!nav.active);
-        nav.active = navLong;
+        borrowNav(nav, navLong);
         nav.length = 0U;
         const bool ready = entry.hook.poll(entry.hook.ctx, nowMs, reply_);
         nav.active = false;
@@ -230,7 +261,7 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
     auto &gsv = navGsvReply();
     const SessionHandle handle = slot.handle;
     const bool navLong = (slot.frame.msgId == kNavGsvId || slot.frame.msgId == kNavMountpointsId ||
-                          (slot.frame.msgId == 0x61U && gsv.fence)) &&
+                          (slot.frame.msgId == kNavFenceDetailId && gsv.fence)) &&
                          slot.frame.type == proto::msg_type::kQuery &&
                          appKindFromSender(slot.frame.sender) == AppKind::kNav &&
                          gsv.reserve != nullptr;
@@ -263,8 +294,7 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
-    assert(!gsv.active);
-    gsv.active = navLong;
+    borrowNav(gsv, navLong);
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
     gsv.active = false;
     if (result == DispatchResult::kReply) {
@@ -289,7 +319,7 @@ bool LinkService::paused(SessionHandle handle) const noexcept
     // 围栏写的延迟回调借用当前帧。其他延迟服务可继续接收。
     for (const auto &entry : deferred_) {
         if (entry.active && entry.handle == handle &&
-            (entry.msgId == 0x61U || entry.msgId == 0x62U)) {
+            (entry.msgId == kNavFenceDetailId || entry.msgId == kNavFenceEditId)) {
             return true;
         }
     }
@@ -332,35 +362,32 @@ size_t LinkService::onData(SessionHandle handle, std::span<const uint8_t> data,
     for (const uint8_t byte : data) {
         ++consumed;
         const proto::ParseResult parsed = slot->parser.feed(buffer, byte, slot->frame);
-        if (parsed == proto::ParseResult::kCrcError) {
-            traceProto(ProtoTrace::kBadCrc, handle, slot->parser.crcErrors());
-        } else if (parsed == proto::ParseResult::kLengthError) {
-            traceProto(ProtoTrace::kBadLength, handle, slot->parser.lengthErrors());
-        } else if (parsed == proto::ParseResult::kFrame) {
-            if (slot->frame.payload.size() > proto::kShortPayload &&
-                appKindFromSender(slot->frame.sender) != AppKind::kNav) {
-                traceProto(ProtoTrace::kBadLength, handle, 1U);
-                continue;
-            }
-            ++stats_.framesRx;
-            // msgId/type 扩宽无损，载荷最多 1024 B；仅用于追踪摘要。
-            traceProto(ProtoTrace::kFrame, handle,
-                       (static_cast<uint32_t>(slot->frame.msgId) << 8U) | slot->frame.type,
-                       static_cast<uint32_t>(slot->frame.payload.size()));
-            slot->pending = true;
-            if (!dispatchPending(*slot, nowMs)) {
-                ++stats_.dispatchPauses;
-                return consumed;
-            }
-            if (!slot->inUse) {
-                return data.size();
-            }
-            if (paused(handle)) {
-                return consumed;
-            }
-            // HELLO 可将本会话变成报警器；接下来的帧使用短容量。
-            buffer = sessionBuffer();
+        if (parsed != proto::ParseResult::kFrame) {
+            traceParseError(parsed, handle, slot->parser);
+            continue;
         }
+        if (oversizedForSender(slot->frame)) {
+            traceProto(ProtoTrace::kBadLength, handle, 1U);
+            continue;
+        }
+        ++stats_.framesRx;
+        // msgId/type 扩宽无损，载荷最多 1024 B；仅用于追踪摘要。
+        traceProto(ProtoTrace::kFrame, handle,
+                   (static_cast<uint32_t>(slot->frame.msgId) << 8U) | slot->frame.type,
+                   static_cast<uint32_t>(slot->frame.payload.size()));
+        slot->pending = true;
+        if (!dispatchPending(*slot, nowMs)) {
+            ++stats_.dispatchPauses;
+            return consumed;
+        }
+        if (!slot->inUse) {
+            return data.size();
+        }
+        if (paused(handle)) {
+            return consumed;
+        }
+        // HELLO 可将本会话变成报警器；接下来的帧使用短容量。
+        buffer = sessionBuffer();
     }
     return consumed;
 }

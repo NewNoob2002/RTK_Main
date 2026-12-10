@@ -114,14 +114,17 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
     const auto netSnap = data.netStatus.read();
     const auto correction = data.rtcmSources.read().recentCorrection(nowMs);
     const bool netRtk = correction && correction->source == cellular::RtcmSource::kNtrip;
+    constexpr uint8_t kMaxBatteryPct = 100U;
+    constexpr uint8_t kMaxValidCsq = 31U;
+    constexpr uint32_t kMsPerSec = 1000U;
     mqtt::DeviceState device{
         .fix = mqttFix(data),
         .alarm = alarm,
         .netRtk = netRtk,
-        .soc = power.batteryPct <= 100U ? std::optional{power.batteryPct} : std::nullopt,
+        .soc = power.batteryPct <= kMaxBatteryPct ? std::optional{power.batteryPct} : std::nullopt,
         .charging = power.active ? std::optional{static_cast<bool>(power.charging)} : std::nullopt,
-        .csq = netSnap.csq <= 31U ? std::optional{netSnap.csq} : std::nullopt,
-        .uptimeS = nowMs / 1000U,
+        .csq = netSnap.csq <= kMaxValidCsq ? std::optional{netSnap.csq} : std::nullopt,
+        .uptimeS = nowMs / kMsPerSec,
     };
 #if RTK_GNSS_ENABLED
     const auto gnssFix = data.gnssFix.read().fix;
@@ -142,8 +145,22 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
 }
 
 // kNet 独占：MQTT 与 HTTP 探测前缀合并后的 URC 表，init 填充后只读，须与 AtEngine 同寿命。
-constinit std::array<std::string_view, 24U> s_urc_prefixes{};
+constexpr size_t kMaxUrcPrefixes = 24U;
+constinit std::array<std::string_view, kMaxUrcPrefixes> s_urc_prefixes{};
 constinit size_t s_urc_prefix_count = 0U;
+
+/** @brief 从命令参数区读取 4 字节小端无符号整数。 @param args: 参数字节。 @param len: 参数长度。 @retval 解码值，不足 4 字节返回 0。 */
+[[nodiscard]] uint32_t readCommandTokenLe32(std::span<const uint8_t> args, size_t len) noexcept
+{
+    constexpr size_t kByte3Index = 3U;
+    constexpr unsigned kByte3Shift = 24U;
+    if (len < sizeof(uint32_t) || args.size() < sizeof(uint32_t)) {
+        return 0U;
+    }
+    return static_cast<uint32_t>(args[0]) | (static_cast<uint32_t>(args[1]) << 8U) |
+           (static_cast<uint32_t>(args[2]) << 16U) |
+           (static_cast<uint32_t>(args[kByte3Index]) << kByte3Shift);
+}
 
 /**
  * @brief HTTP 探测借用 ca/http 的 PEM
@@ -775,18 +792,10 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
     case verb(NetVerb::kNtripTable):
         static_cast<void>(requestTable());
         break;
-    case verb(NetVerb::kHttpProbe): {
+    case verb(NetVerb::kHttpProbe):
         // args[0..3] 为小端请求令牌，与 data.httpRequest 的 token 配对，避免读到过期请求。
-        uint32_t token = 0U;
-        if (cmd.argLen >= sizeof(token)) {
-            token = static_cast<uint32_t>(cmd.args[0]) |
-                    (static_cast<uint32_t>(cmd.args[1]) << 8U) |
-                    (static_cast<uint32_t>(cmd.args[2]) << 16U) |
-                    (static_cast<uint32_t>(cmd.args[3]) << 24U);
-        }
-        startHttpProbe(now, token, res);
+        startHttpProbe(now, readCommandTokenLe32(cmd.args, cmd.argLen), res);
         break;
-    }
     case verb(NetVerb::kHttpAbort):
         rt_->httpProbe.abort(now);
         publishHttp(now, true);
@@ -1364,7 +1373,7 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     const bool telemetryDue = enabled && ready && !rt.engine.busy() && rt.mqtt.telemetryDue(nowMs);
     if (telemetryDue && device.fix != "none" && data.ggaAllowed()) {
         constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
-        auto ggaBuf = rt.mqtt.telemetryScratch().first<data::kGnssMaxQueryBytes>();
+        const auto ggaBuf = rt.mqtt.telemetryScratch().first<data::kGnssMaxQueryBytes>();
         const auto latest = context_->data.gnssLatest.query(kGga, ggaBuf);
         if (latest.ok && data.ggaAllowed()) {
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): NMEA 是只读文本字节。
@@ -1541,11 +1550,35 @@ void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept
 #endif
 }
 
+namespace {
+
+/** @brief 检测并记录新的 MQTT 步骤故障或退避日志。 @param prior: 上次发布快照。 @param current: 当前快照。 @note 仅 kNet。 */
+void logMqttFaultIfChanged(const mqtt::Status &prior, const mqtt::Status &current) noexcept
+{
+    if (current.lastStep == mqtt::Action::kIdle) {
+        return;
+    }
+    // 清理期间尚无退避倒计时，进入退避后补记当时的剩余时间。
+    const bool enteredBackoff =
+        prior.state == mqtt::State::kClosing && current.state == mqtt::State::kBackoff;
+    if (enteredBackoff || current.lastErrorAt != prior.lastErrorAt ||
+        current.lastStep != prior.lastStep || current.lastError != prior.lastError ||
+        current.lastErrorSource != prior.lastErrorSource) {
+        FW_LOGW(fw::TraceCat::kSys,
+                "mqtt: step=%s code=%" PRId32 " reason=%s fails=%u backoff_ms=%" PRIu32,
+                mqtt::stepName(current.lastStep), current.lastError, mqtt::errorText(current),
+                static_cast<unsigned>(current.fails), current.backoffRemainingMs);
+    }
+}
+
+} // namespace
+
 /** @brief 发布网络快照并记录新故障。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void NetModule::publishStatus(uint32_t nowMs) noexcept
 {
     Runtime &rt = *rt_;
     const cellular::Phase phase = rt.fsm.phase();
+    // Phase 枚举底层为 uint8_t，窄化安全。
     rt.phaseMirror.store(static_cast<uint8_t>(phase), std::memory_order_release);
     if (context_ == nullptr) {
         return;
@@ -1573,29 +1606,11 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .ggaSent = rt.ggaSent};
     data.ntripStatus.write(ntrip);
     const auto mqttStatus = rt.mqtt.status(nowMs);
-    if (mqttStatus.lastStep != mqtt::Action::kIdle) {
-        const auto priorMqtt = data.mqttStatus.read();
-        // 清理期间尚无退避倒计时，进入退避后补记当时的剩余时间。
-        const bool enteredBackoff =
-            priorMqtt.state == mqtt::State::kClosing && mqttStatus.state == mqtt::State::kBackoff;
-        if (enteredBackoff || mqttStatus.lastErrorAt != priorMqtt.lastErrorAt ||
-            mqttStatus.lastStep != priorMqtt.lastStep ||
-            mqttStatus.lastError != priorMqtt.lastError ||
-            mqttStatus.lastErrorSource != priorMqtt.lastErrorSource) {
-            FW_LOGW(fw::TraceCat::kSys,
-                    "mqtt: step=%s code=%" PRId32 " reason=%s fails=%u backoff_ms=%" PRIu32,
-                    mqtt::stepName(mqttStatus.lastStep), mqttStatus.lastError,
-                    mqtt::errorText(mqttStatus), static_cast<unsigned>(mqttStatus.fails),
-                    mqttStatus.backoffRemainingMs);
-        }
-    }
+    logMqttFaultIfChanged(data.mqttStatus.read(), mqttStatus);
     data.mqttStatus.write(mqttStatus);
     data.mqttWarning.write(rt.mqtt.warning());
-    if (prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
+    if (wakeOled || prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
         prior.lastGgaMs != ntrip.lastGgaMs) {
-        data.uiEvents.notifyWake();
-    }
-    if (wakeOled) {
         data.uiEvents.notifyWake();
     }
     if (phaseChanged || previous.sim != snap.sim || previous.reg != snap.reg) {

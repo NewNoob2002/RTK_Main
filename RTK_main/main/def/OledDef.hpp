@@ -159,7 +159,7 @@ struct OledStatus {
     [[nodiscard]] bool operator==(const OledStatus &) const noexcept = default;
 };
 
-/** UiEventBus 原子状态标志位（CODING-STYLE 规则 3）。 */
+/** UiEventBus 原子状态标志位。 */
 enum class UiBusFlag : uint8_t {
     kOledActive = 1U << 0U,           ///< OLED 刷新任务已启动在线
     kShutdownFinalFlushed = 1U << 1U, ///< USB 关机终帧（已关机/充电中）已刷出到 I2C

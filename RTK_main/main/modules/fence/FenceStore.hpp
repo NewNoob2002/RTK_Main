@@ -17,11 +17,34 @@ inline constexpr size_t kMaxPoints = 40U;
 inline constexpr size_t kNameBytes = 16U;
 inline constexpr size_t kHeadBytes = 24U;
 inline constexpr size_t kPointBytes = 16U;
+// 24 B 记录头字段偏移（落盘与线路格式共用，见 docs/protocol/phone_protocol.md）。
+namespace rec {
+inline constexpr size_t kEnabled = 16U;
+inline constexpr size_t kLed = 17U;
+inline constexpr size_t kBeep = 18U;
+inline constexpr size_t kMotor = 19U;
+inline constexpr size_t kWarn = 20U;
+inline constexpr size_t kCount = 21U;
+inline constexpr size_t kType = 22U;
+inline constexpr size_t kReserved = 23U;
+} // namespace rec
 inline constexpr size_t kRecordBytes = kHeadBytes + kMaxPoints * kPointBytes;
 inline constexpr size_t kBlobBytes = 12U + kRecordBytes;
 inline constexpr size_t kTypes = 16U;
 inline constexpr uint8_t kNoSlot = 0xffU;
+// patch 字段的“保持原值”标记。
+inline constexpr uint8_t kKeepField = 0xffU;
+// LogEntry 的压缩布局字节数（持久化格式）。
+inline constexpr size_t kLogEntryBytes = 12U;
 inline constexpr uint8_t kAllOutputs = 7U;
+// Slot::flags 位号：bit0 启用，bit1–3 依次为 LED、马达、蜂鸣。
+inline constexpr unsigned kFlagEnabledBit = 0U;
+inline constexpr unsigned kFlagLedBit = 1U;
+inline constexpr unsigned kFlagMotorBit = 2U;
+inline constexpr unsigned kFlagBeepBit = 3U;
+// Slot::type 高半字节的报警类型：1 进区报警，2 出区报警。
+inline constexpr unsigned kWarnEnter = 1U;
+inline constexpr unsigned kWarnExit = 2U;
 
 enum class Src : uint8_t { kBoot, kBt, kMqtt, kWeb, kConsole };
 enum class Op : uint8_t { kPut, kPatch, kDel, kProfile, kReject };
@@ -42,6 +65,10 @@ enum class Code : uint8_t {
 };
 
 inline constexpr uint8_t kLimitsSounds = 1U;
+// 报警档案 mode 上限与闪烁周期的有效区间（0 为常亮，kDefaultBlink 为设备默认）。
+inline constexpr uint8_t kMaxMode = 3U;
+inline constexpr uint16_t kBlinkMinMs = 100U;
+inline constexpr uint16_t kBlinkMaxMs = 2000U;
 inline constexpr uint16_t kDefaultBlink = UINT16_MAX;
 inline constexpr uint32_t kTxnIdleMs = 60000U;
 
@@ -69,10 +96,10 @@ struct FenceOp {
     std::optional<uint32_t> ifVer{};
     std::span<const uint8_t> record{};
     // patch 的 0xff 字段保持原值；profile 的 slot 表示档案类型。
-    uint8_t enabled{0xffU};
-    uint8_t outputs{0xffU};
-    uint8_t warnType{0xffU};
-    uint8_t fenceType{0xffU};
+    uint8_t enabled{kKeepField};
+    uint8_t outputs{kKeepField};
+    uint8_t warnType{kKeepField};
+    uint8_t fenceType{kKeepField};
     uint8_t outputFields{kAllOutputs}; // patch 要替换的输出位。
     std::optional<AlarmProfileEntry> profile{};
     std::span<const uint8_t> name{}; // 指定槽的 patch 新名称，或 kNoSlot 修改/删除的目标名称。
@@ -109,7 +136,30 @@ struct LogEntry {
     uint8_t slot{};
     uint8_t result{}; // 紧凑日志结果，与线路结果码独立。
 };
-static_assert(sizeof(LogEntry) == 12U);
+static_assert(sizeof(LogEntry) == kLogEntryBytes);
+
+// 半字节打包：Slot::type 为 warn<<4|type，LogEntry::result 为时间源<<4|压缩结果码。
+inline constexpr uint8_t kLowNibble = 0x0fU;
+inline constexpr unsigned kNibbleBits = 4U;
+// 线路结果码 32..36 在日志中压缩为 10..14。
+inline constexpr unsigned kWideCodeFirst = 32U;
+inline constexpr unsigned kPackedWideFirst = 10U;
+inline constexpr unsigned kWideCodeShift = kWideCodeFirst - kPackedWideFirst;
+
+/** @brief 压缩日志结果。 @param source: 时间源。 @param code: 线路结果码。 @retval 日志 result 字节。 */
+[[nodiscard]] constexpr uint8_t packLogResult(unsigned source, unsigned code) noexcept
+{
+    // 时间源与结果码都在半字节范围内。
+    return static_cast<uint8_t>((source << kNibbleBits) |
+                                (code >= kWideCodeFirst ? code - kWideCodeShift : code));
+}
+
+/** @brief 还原日志结果码。 @param result: 日志 result 字节。 @retval 线路结果码。 */
+[[nodiscard]] constexpr unsigned logCode(uint8_t result) noexcept
+{
+    const unsigned packed = result & kLowNibble;
+    return packed >= kPackedWideFirst ? packed + kWideCodeShift : packed;
+}
 
 struct Profile {
     std::array<AlarmProfileEntry, kTypes> entries{};
@@ -223,6 +273,36 @@ public:
     [[nodiscard]] uint8_t findFree() const noexcept;
 
 private:
+    struct PendingIntent {
+        uint32_t set{};
+        uint32_t ver{};
+        uint8_t slot{kNoSlot};
+        bool erase{};
+    };
+    /** @brief 读取 meta 索引。 @param scratch: 工作区。 @param[out] legacy: v1 布局。 @retval 恢复状态。 */
+    [[nodiscard]] fw::Status loadMeta(std::span<uint8_t> scratch, bool &legacy) noexcept;
+    /** @brief 读取写入意图。 @param scratch: 工作区。 @param[out] pending: 意图。 @retval 恢复状态。 */
+    [[nodiscard]] fw::Status loadPending(std::span<uint8_t> scratch,
+                                         PendingIntent &pending) noexcept;
+    /** @brief 恢复各槽元数据。 @param scratch: 工作区。 @param pending: 意图。 @param[out] closures: 闭合点槽位图。 @retval 恢复状态。 */
+    [[nodiscard]] fw::Status loadSlots(std::span<uint8_t> scratch, const PendingIntent &pending,
+                                       uint16_t &closures) noexcept;
+    /** @brief 按名称定位槽。 @param op: 请求。 @param result: 结果。 @retval 找到时为真。 */
+    [[nodiscard]] bool resolveByName(const FenceOp &op, FenceResult &result) const noexcept;
+    /** @brief 暂存 put 记录。 @param op: 请求。 @param record: 暂存区。 @param next: 元数据。 @param result: 结果。 @retval 有效时为真。 */
+    [[nodiscard]] bool stagePut(const FenceOp &op, std::span<uint8_t> &record, Slot &next,
+                                FenceResult &result) const noexcept;
+    /** @brief 检查目标槽。 @param op: 请求。 @param next: put 元数据。 @param stamp: 日志时间。 @param result: 结果。 @retval 可写时为真。 */
+    [[nodiscard]] bool checkTarget(const FenceOp &op, const Slot &next, Stamp stamp,
+                                   FenceResult &result) noexcept;
+    /** @brief 应用 patch。 @param op: 请求。 @param byName: 按名称定位。 @param scratch: 工作区。 @param record: 记录。 @param next: 元数据。 @param result: 结果。 @retval 合法时为真。 */
+    [[nodiscard]] bool stagePatch(const FenceOp &op, bool byName, std::span<uint8_t> scratch,
+                                  std::span<uint8_t> &record, Slot &next,
+                                  FenceResult &result) noexcept;
+    /** @brief 持久化单槽变更。 @param op: 请求。 @param scratch: 工作区。 @param record: 记录。 @param next: 元数据。 @param stamp: 日志时间。 @param result: 已定位结果。 @retval 业务结果。 */
+    [[nodiscard]] FenceResult persist(const FenceOp &op, std::span<uint8_t> scratch,
+                                      std::span<const uint8_t> record, Slot &next, Stamp stamp,
+                                      FenceResult result) noexcept;
     /** @brief 写入完整 meta。 @param ver: 新整套版本。 @param profile: 档案。 @param bank: 数据组。 @param changed: 版本递增位图。 @retval 持久化结果。 */
     [[nodiscard]] fw::Status writeMeta(uint32_t ver, const Profile &profile, uint8_t bank,
                                        uint16_t changed) noexcept;
@@ -234,6 +314,9 @@ private:
                                              std::span<uint8_t> scratch) noexcept;
     /** @brief 清理失效事务暂存。 @note 仅访问非激活组。 */
     void discard() noexcept;
+    [[nodiscard]] FenceResult changedSlots(uint16_t &changed) const noexcept;
+    [[nodiscard]] bool verifyStaged(uint8_t newBank, std::span<uint8_t> scratch) noexcept;
+    void adoptStaged(std::span<const uint8_t> scratch, uint16_t changed) noexcept;
     /** @brief 持久化档案项。 @param op: 变更。 @param stamp: 日志时间。 @retval 结果和档案版本。 */
     [[nodiscard]] FenceResult setProfileEntry(const FenceOp &op, Stamp stamp) noexcept;
     /** @brief 追加改动记录。 @param stamp: 时间。 @param src: 写入方。 @param op: 操作。 @param result: 结果。 */
@@ -248,7 +331,9 @@ private:
         uint16_t staged{};
         uint8_t count{};
     };
-    static_assert(sizeof(Transaction) <= 300U);
+    // 事务暂存的静态内存预算（FenceModule 静态段核对用）。
+    static constexpr size_t kTransactionBudgetBytes = 300U;
+    static_assert(sizeof(Transaction) <= kTransactionBudgetBytes);
     Transaction txn_{};
 
     Backend backend_{};

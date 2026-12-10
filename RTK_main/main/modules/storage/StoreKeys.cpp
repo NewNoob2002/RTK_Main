@@ -272,35 +272,35 @@ void formatKey(std::span<char, kKeyLineBytes> out, const fw::StoreKey &key,
 }
 
 StoreGroupReader::StoreGroupReader(const StoreGroup &group, bool defaultsOnly) noexcept
-    : group_(group), error_(ESP_ERR_NVS_NOT_FOUND), defaultsOnly_(defaultsOnly)
+    : group_(&group), error_(ESP_ERR_NVS_NOT_FOUND), defaultsOnly_(defaultsOnly)
 {
-    if (defaultsOnly_ || group_.record == nullptr) {
+    if (defaultsOnly_ || group_->record == nullptr) {
         return;
     }
-    error_ = readBlob(*group_.record, bytes_, size_);
+    error_ = readBlob(*group_->record, bytes_, size_);
     if (error_ == ESP_OK &&
-        (group_.validRecord == nullptr || !group_.validRecord(std::span{bytes_}.first(size_)))) {
+        (group_->validRecord == nullptr || !group_->validRecord(std::span{bytes_}.first(size_)))) {
         error_ = ESP_ERR_INVALID_ARG;
     }
 }
 
 void StoreGroupReader::format(std::span<char, kKeyLineBytes> out, size_t index) const noexcept
 {
-    const auto &key = group_.keys[index];
-    if (index >= group_.recordFields) {
-        formatKey(out, key, group_.valueName, defaultsOnly_);
+    const auto &key = group_->keys[index];
+    if (index >= group_->recordFields) {
+        formatKey(out, key, group_->valueName, defaultsOnly_);
         return;
     }
     size_t len = 0U;
     uint32_t value = 0U;
     if (error_ == ESP_OK) {
         size_t offset = 0U;
-        for (const auto &field : group_.keys.first(index)) {
+        for (const auto &field : group_->keys.first(index)) {
             offset += field.maxSize;
         }
         const auto record = std::span{bytes_}.first(size_);
-        len = group_.fieldSize != nullptr ? group_.fieldSize(record, index, key.maxSize)
-                                          : key.maxSize;
+        len = group_->fieldSize != nullptr ? group_->fieldSize(record, index, key.maxSize)
+                                           : key.maxSize;
         const auto field = record.subspan(offset, len);
         if (key.type != fw::StoreType::kBlob) {
             const size_t width = valueWidth(key.type);
@@ -311,7 +311,7 @@ void StoreGroupReader::format(std::span<char, kKeyLineBytes> out, size_t index) 
             }
         }
     }
-    formatKeyLine(out, key, group_.valueName, error_, len, value);
+    formatKeyLine(out, key, group_->valueName, error_, len, value);
 }
 
 fw::Result mapStoreError(esp_err_t error) noexcept

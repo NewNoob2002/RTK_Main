@@ -344,6 +344,9 @@ private:
     /** @brief 恢复链路策略和白名单，绑定配对与写入准入。 @note 仅启动，非 ISR。 */
     void initLinkManager() noexcept;
 
+    /** @brief 配置 Nav GSV 与围栏应答钩子。 @note 仅启动，非 ISR。 */
+    void configureNavGsvReply() noexcept;
+
     /** @brief 登记协议白名单写入至交给 Storage。 @param context: 当前模块实例。 @retval true 已获准。 @note 仅 kLink。 */
     [[nodiscard]] static bool admitWhitelistChange(void *context) noexcept;
     /**

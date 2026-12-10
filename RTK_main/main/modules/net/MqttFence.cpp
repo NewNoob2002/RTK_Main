@@ -76,31 +76,13 @@ void listProfiles(Reply &reply, const FenceStore &store) noexcept
         reply.profiles[i] = {entry.blinkMs, entry.mode, soundMotor};
     }
 }
-} // namespace
-
-FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch, uint32_t now,
-                    Stamp stamp) noexcept
+/** @brief 执行单条经前置校验的围栏存储操作。 @param req: 交换请求与应答缓冲。 @param store: 围栏存储。 @param scratch: 临时 IO 缓冲。 @param now: 单调毫秒。 @param stamp: 日志时间戳。 @retval 存储执行结果。 */
+FenceResult dispatchFenceOp(Exchange &req, FenceStore &store, std::span<uint8_t> scratch,
+                            uint32_t now, Stamp stamp) noexcept
 {
     auto &r = req.reply;
     const auto &op = req.edit;
     FenceResult result{Code::kOk, op.slot, 0U, store.setVer()};
-    if (r.op == Op::kCaps || r.op == Op::kStatus || r.op == Op::kAlarmRemote) {
-        return result;
-    }
-    if (r.op == Op::kPut) {
-        result.code = validateRecord(op.record, r.slots.crcs[0]);
-        if (result.code != Code::kOk) {
-            // 失效的线路记录不能用于校时，即使存储当前不可访问。
-            r.code = static_cast<uint8_t>(result.code);
-            return result;
-        }
-    }
-    if (!store.readable() || (r.op == Op::kList && !store.slotsReadable()) ||
-        (r.op == Op::kGet && !store.slotsReadable(op.slot)) ||
-        ((r.op == Op::kProfileGet || r.op == Op::kProfileList) && !store.profileReadable())) {
-        r.code = static_cast<uint8_t>(Code::kIo);
-        return {Code::kIo};
-    }
     switch (r.op) {
     case Op::kList:
         list(r, store);
@@ -126,6 +108,10 @@ FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch
         result = store.apply(op, scratch, stamp);
         break;
     case Op::kBegin:
+        if (!op.ifVer.has_value()) {
+            result.code = Code::kInvalid;
+            break;
+        }
         result = store.begin(req.txn, *op.ifVer, op.slot, now);
         result.ver = req.txn;
         break;
@@ -152,6 +138,36 @@ FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch
         result.code = Code::kInvalid;
         break;
     }
+    return result;
+}
+} // namespace
+
+FenceResult execute(Exchange &req, FenceStore &store, std::span<uint8_t> scratch, uint32_t now,
+                    Stamp stamp) noexcept
+{
+    auto &r = req.reply;
+    const auto &op = req.edit;
+    FenceResult result{Code::kOk, op.slot, 0U, store.setVer()};
+    if (r.op == Op::kCaps || r.op == Op::kStatus || r.op == Op::kAlarmRemote) {
+        return result;
+    }
+    if (r.op == Op::kPut) {
+        result.code = validateRecord(op.record, r.slots.crcs[0]);
+        if (result.code != Code::kOk) {
+            // 失效的线路记录不能用于校时，即使存储当前不可访问。
+            r.code = static_cast<uint8_t>(result.code);
+            return result;
+        }
+    }
+    if (!store.readable() || (r.op == Op::kList && !store.slotsReadable()) ||
+        (r.op == Op::kGet && !store.slotsReadable(op.slot)) ||
+        ((r.op == Op::kProfileGet || r.op == Op::kProfileList) && !store.profileReadable())) {
+        // Code 枚举底层为 uint8_t，窄化安全。
+        r.code = static_cast<uint8_t>(Code::kIo);
+        return {Code::kIo};
+    }
+    result = dispatchFenceOp(req, store, scratch, now, stamp);
+    // 枚举值均在 uint8_t 范围内。
     r.code = static_cast<uint8_t>(result.code == Code::kFull ? Code::kOutOfRange : result.code);
     r.ver = result.ver;
     r.setVer = result.setVer;

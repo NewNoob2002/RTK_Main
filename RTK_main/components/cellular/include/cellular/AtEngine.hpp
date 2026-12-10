@@ -317,6 +317,7 @@ private:
     void finish(AtResult result, int32_t code, uint32_t nowMs) noexcept;
     void abortAll(uint32_t nowMs) noexcept;
     void onByte(uint8_t byte, uint32_t nowMs) noexcept;
+    void checkRawHeader() noexcept;
     void handleLine(std::string_view line, uint32_t nowMs) noexcept;
     [[nodiscard]] bool isUrc(std::string_view line) const noexcept;
     [[nodiscard]] bool belongsToFront(std::string_view line) const noexcept;

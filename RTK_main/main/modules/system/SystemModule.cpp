@@ -27,8 +27,10 @@ constexpr size_t kMacSnLowByte = 5;
 constexpr uint8_t kNibbleMask = 0x0F;
 constexpr unsigned kNibbleShift = 4;
 constexpr size_t kDeviceNameMax = kDeviceNameBuf - 1U;
+constexpr uint64_t kUsPerMs = 1000U;
 #if RTK_GNSS_ENABLED
-constexpr uint32_t kFixExpiryMs = 2000U; ///< 与围栏一致：定位超过 2 s 不再作为授时锚点
+constexpr uint16_t kMsPerMinute = 60000U; // fix.utc.ms 为分内毫秒（含秒），超出即无效。
+constexpr uint32_t kFixExpiryMs = 2000U;  ///< 与围栏一致：定位超过 2 s 不再作为授时锚点
 #endif
 
 /** @brief 取 64 位单调开机毫秒。 @retval 开机毫秒，不回绕。 @note 线程安全，非 ISR。 */
@@ -36,7 +38,7 @@ uint64_t uptimeMs64() noexcept
 {
 #if defined(ESP_PLATFORM)
     // esp_timer_get_time 返回非负开机微秒。
-    return static_cast<uint64_t>(esp_timer_get_time()) / 1000U;
+    return static_cast<uint64_t>(esp_timer_get_time()) / kUsPerMs;
 #else
     // 主机检查没有 esp_timer；32 位毫秒足够覆盖单次测试。
     return rtos::nowMs();
@@ -134,7 +136,7 @@ void SystemModule::updateGnssAnchor() noexcept
     const auto fix = ctx().data.gnssFix.read().fix;
     const uint32_t age = rtos::nowMs() - fix.updateMs;
     if (fix.updateMs == 0U || fix.updateMs == gnssFixMs_ || age > kFixExpiryMs ||
-        fix.utc.ms >= 60000U) {
+        fix.utc.ms >= kMsPerMinute) {
         return;
     }
     const uint64_t epoch = utcToEpochMs(fix.utc.year, fix.utc.month, fix.utc.day, fix.utc.hour,

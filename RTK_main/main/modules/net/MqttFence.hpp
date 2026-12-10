@@ -92,11 +92,14 @@ struct CompactProfile {
 };
 static_assert(sizeof(CompactProfile) == 4U);
 
+// dev.status 中 soc/csq 未知时的线路取值。
+inline constexpr uint8_t kStatusUnknown = 0xFFU;
+
 /** dev.status 的可选运维字段，复用 Reply 联合体。 */
 struct StatusExtra {
     uint32_t uptimeS{};
-    uint8_t soc{0xFFU};
-    uint8_t csq{0xFFU};
+    uint8_t soc{kStatusUnknown};
+    uint8_t csq{kStatusUnknown};
     uint8_t flags{}; // bit0:uptime bit1:hasChg bit2:chg bit3:hasRtk bit4:rtk bit5:hasRem bit6:rem
 };
 
