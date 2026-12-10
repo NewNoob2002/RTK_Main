@@ -512,8 +512,19 @@ static void poll_reconnect(uint32_t now)
         // SDP 回调不带 MAC；上一操作收尾前不投递新的 SDK 操作。
         if (status.state == PEER_RC_STATE_DISCOVERING || status.state == PEER_RC_STATE_CONNECTING) {
             (void)peer_rc_poll(now);
+            peer_rc_get_status(now, &status);
         }
-        return;
+        // 回调丢失导致重连器超时进 BACKOFF，或换绑清回 IDLE 时，释放卡死的传输态。
+        if (s_transport != TRANSPORT_CLOSE &&
+            (status.state == PEER_RC_STATE_BACKOFF || status.state == PEER_RC_STATE_IDLE)) {
+            ESP_LOGW(s_tag, "transport %d reset on rc state %d", (int)s_transport,
+                     (int)status.state);
+            s_transport = TRANSPORT_IDLE;
+            s_operation_handle = 0U;
+            s_attempt_current = false;
+        } else {
+            return;
+        }
     }
     peer_rc_action_t action = {0};
     if (status.state == PEER_RC_STATE_IDLE) {
