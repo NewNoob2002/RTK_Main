@@ -29,6 +29,15 @@ export interface Reply {
 }
 export type Emit = (msg: Record<string, unknown>) => void;
 
+function parseStoredJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 interface Dev extends DeviceTelemetryState {
   sn: string;
   alias: string;
@@ -208,8 +217,8 @@ export class DeviceManager {
       lat: row.lat ?? undefined,
       lon: row.lon ?? undefined,
       gga: row.gga ?? undefined,
-      telemetry: row.telemetry_json ? JSON.parse(row.telemetry_json) as TelemetryV11 : undefined,
-      health: row.health_json ? JSON.parse(row.health_json) as DeviceHealth : {},
+      telemetry: parseStoredJson<TelemetryV11 | undefined>(row.telemetry_json, undefined),
+      health: parseStoredJson<DeviceHealth>(row.health_json, {}),
       standardSeen: false,
       lock: Promise.resolve(),
       txnSeq: (Math.floor(now / 1000) >>> 0) || 1,
@@ -850,6 +859,7 @@ export class DeviceManager {
   async putFence(sn: string, slot: number, body: unknown, ifVer?: number): Promise<Reply> {
     const d = this.need(sn);
     try {
+      if (!d.enabled) throw new HttpError(409, "device-disabled", "设备已暂停监听");
       const view = parseView(body);
       const raw = encodeRecord(view);
       this.checkLimits(d, slot, view);
@@ -867,6 +877,7 @@ export class DeviceManager {
   async patchFence(sn: string, slot: number, fields: Record<string, unknown>, ifVer?: number): Promise<Reply> {
     const d = this.need(sn);
     try {
+      if (!d.enabled) throw new HttpError(409, "device-disabled", "设备已暂停监听");
       const allowed = ["name", "enable", "led_warn", "beep_warn", "motor_warn", "warn_type", "type"];
       const args: Args = {};
       for (const [k, v] of Object.entries(fields)) {
@@ -889,6 +900,7 @@ export class DeviceManager {
   async deleteFence(sn: string, slot: number, ifVer?: number): Promise<Reply> {
     const d = this.need(sn);
     try {
+      if (!d.enabled) throw new HttpError(409, "device-disabled", "设备已暂停监听");
       this.checkLimits(d, slot);
       const ver = this.baseVer(d, slot, ifVer);
       if (!d.online) return this.enqueue(d, "fence.del", { slot, if_ver: ver });
@@ -905,6 +917,7 @@ export class DeviceManager {
   async batch(sn: string, body: { fences: Array<Record<string, unknown> & { slot: number }>; if_set_ver?: number }): Promise<Reply> {
     const d = this.need(sn);
     try {
+      if (!d.enabled) return { status: 409, body: { error: "device-disabled", message: "设备已暂停监听" } };
       if (!d.online) return { status: 409, body: { error: "offline", message: "批量事务要求设备在线，不支持离线排队" } };
       const desired = new Map<number, Uint8Array>();
       const views = new Map<number, RecordView>();
@@ -1015,6 +1028,7 @@ export class DeviceManager {
   async setProfile(sn: string, type: number, body: unknown, ifRev?: number): Promise<Reply> {
     const d = this.need(sn);
     try {
+      if (!d.enabled) throw new HttpError(409, "device-disabled", "设备已暂停监听");
       const p: ProfileInput = parseProfile(body);
       const lim = d.baseline?.caps.limits;
       if (lim && type >= lim.types) throw new HttpError(400, "invalid", `type ${type} 超出设备范围`);
@@ -1047,6 +1061,7 @@ export class DeviceManager {
       return { status: 200, body: { ok: true } };
     }
     if (action !== "overwrite") return { status: 400, body: { error: "invalid", message: "action 必须为 use-device 或 overwrite" } };
+    if (!d.enabled) return { status: 409, body: { error: "device-disabled", message: "设备已暂停监听" } };
     // 先对账取得最新前提
     await this.reconcileNow(d.sn, "resolve-conflict");
     this.assertCurrent(d);

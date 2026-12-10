@@ -2,7 +2,7 @@ import { api } from "../api.js";
 import { badge, h, toast } from "../dom.js";
 import { alarmBadges, battery, fixBadge, signal, type DeviceSummary } from "./deviceStatus.js";
 
-export function deviceOverview(path: string, refresh: () => void) {
+export function deviceOverview(path: string, refresh: () => void, isAlive: () => boolean = () => true) {
   const metrics = h("dl", { class: "health-grid" });
   const healthCard = h("section", { class: "card" }, h("h3", { text: "定位与健康" }), metrics);
   const gga = h("pre", { class: "mono" });
@@ -19,6 +19,7 @@ export function deviceOverview(path: string, refresh: () => void) {
     update(device);
     const r = await api("POST", `${path}/remote-alarm`, { active });
     busy = false;
+    if (!isAlive()) return;
     if (r.status === 200) {
       state.textContent = r.body.active === 1 ? "设备已确认启动" : "设备已确认停止";
       toast(state.textContent);

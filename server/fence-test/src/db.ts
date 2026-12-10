@@ -261,7 +261,15 @@ export class Db {
     this.st("INSERT INTO queue(qid, sn, item) VALUES(?,?,?) ON CONFLICT(qid) DO UPDATE SET item = excluded.item").run(qid, sn, JSON.stringify(item));
   }
   loadQueue(): unknown[] {
-    return (this.st("SELECT item FROM queue ORDER BY qid").all() as Array<{ item: string }>).map((r) => JSON.parse(r.item));
+    const out: unknown[] = [];
+    for (const r of this.st("SELECT item FROM queue ORDER BY qid").all() as Array<{ item: string }>) {
+      try {
+        out.push(JSON.parse(r.item));
+      } catch {
+        // 忽略损坏的持久化队列条目，避免阻断服务启动。
+      }
+    }
+    return out;
   }
   pruneQueue(keepQids: number[]): void {
     const keep = new Set(keepQids);

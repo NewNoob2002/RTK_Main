@@ -130,6 +130,10 @@ it("REST 可预登记、离线预配、停用与恢复设备，并删除关联�
     expect((await http.put(`${DEVICE}/fences/3`, demoView("preconfigured", 31.2, 121.4))).status).toBe(202);
     expect((await http.get(DEVICE)).body.queue).toMatchObject([{ intent: { op: "fence.put", args: { slot: 3, if_ver: 0 } }, status: "pending" }]);
     expect((await http.patch(DEVICE, { alias: "北门", enabled: false })).body.device).toMatchObject({ alias: "北门", enabled: false });
+    expect((await http.put(`${DEVICE}/fences/4`, demoView("blocked", 31.2, 121.4))).status).toBe(409);
+    expect((await http.patch(`${DEVICE}/fences/3`, { enable: 0 })).status).toBe(409);
+    expect((await http.del(`${DEVICE}/fences/3`)).status).toBe(409);
+    expect((await http.put(`${DEVICE}/profiles/0`, { mode: 1, sound: 0, blink_ms: 500, motor: 1 })).status).toBe(409);
     const before = (await http.get(DEVICE)).body;
     await new Promise<void>((resolve, reject) => publisher.publish(topics.online(SN), ONLINE, { qos: 1, retain: true }, (err) => err ? reject(err) : resolve()));
     // 同一条连接发出的后续观察报文充当屏障，确认服务端已处理先前的上行。

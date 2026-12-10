@@ -72,7 +72,7 @@ export function detailPage(root: HTMLElement, sn: string, initialTab = "overview
   const mapTitle = h("h3", { text: "实时位置与围栏" });
   const mapCard = h("section", { class: "card fence-map-card" }, h("div", { class: "card-head" }, mapTitle,
     h("button", { class: "sm", text: "定位到设备与围栏", onclick: () => map?.fit(shapes(), d?.position) })), mapEl);
-  const overview = deviceOverview(path, () => void load());
+  const overview = deviceOverview(path, () => void load(), () => alive);
   const workspace = h("div", { class: "device-workspace with-map" }, mapCard, side);
   root.append(head, conflicts, tabs, workspace);
   map = new FenceMap(mapEl);
@@ -206,7 +206,9 @@ export function detailPage(root: HTMLElement, sn: string, initialTab = "overview
 
   async function del(slot: number): Promise<void> {
     if (!confirm(`删除槽 ${slot}？`)) return;
-    const r = await api("DELETE", `/api/devices/${enc_sn}/fences/${slot}?if_ver=${d.slots[slot].ver}`);
+    const item = (d?.slots ?? []).find((s: { slot: number }) => s.slot === slot);
+    if (!item) return toast("槽信息未同步", "err");
+    const r = await api("DELETE", `/api/devices/${enc_sn}/fences/${slot}?if_ver=${item.ver}`);
     handleWrite(r);
   }
 
