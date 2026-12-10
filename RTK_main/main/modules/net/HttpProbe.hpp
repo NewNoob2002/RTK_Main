@@ -188,13 +188,13 @@ private:
         bool urcSeen{};
         bool busyWaiting{};
         bool uploadOk{};
-        bool readStarted{};
         bool previewOn{}; ///< buf 已转作响应体预览
         std::array<char, kMaxUrlBytes + 1U> buf{};
     };
     static_assert(sizeof(Work) <= kScratchBytes, "Work 须放进暂存区");
 
     static void onLine(void *ctx, std::string_view line) noexcept;
+    static void onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept;
     static void onDone(void *ctx, const cellular::AtResponse &rsp) noexcept;
 
     void handleDone(uint32_t nowMs) noexcept;
@@ -205,10 +205,11 @@ private:
     void advance(Step next) noexcept;
     void issue(cellular::AtEngine &at, uint32_t nowMs) noexcept;
     void submit(cellular::AtEngine &at, uint32_t nowMs, std::string_view text,
-                std::span<const uint8_t> payload, uint32_t timeoutMs) noexcept;
+                std::span<const uint8_t> payload, uint32_t timeoutMs,
+                size_t rawBytes = 0U) noexcept;
     void issueUpload(cellular::AtEngine &at, uint32_t nowMs) noexcept;
     void pollWait(uint32_t nowMs) noexcept;
-    void captureBody(std::string_view line) noexcept;
+    void captureRaw(std::span<const uint8_t> chunk) noexcept;
 
     Bound ca_{};
     Work *work_{}; ///< 指向借用的暂存区；仅 held_ 为真时内容有效

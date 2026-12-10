@@ -21,7 +21,8 @@ constexpr uint32_t kConfigAtMs = 600U;
 constexpr uint32_t kUploadAtMs = 3500U;
 constexpr uint32_t kUrlAtMs = 2000U;
 constexpr uint32_t kGetAtMs = 1000U;
-constexpr uint32_t kReadAtMs = 2000U;
+// AT+QHTTPREAD=10 需在返回 OK 前通过串口排空全部正文，命令超时必须覆盖读取预算。
+constexpr uint32_t kReadAtMs = 12000U;
 constexpr uint32_t kStopAtMs = 1000U;
 constexpr uint32_t kGetResultMs = 35000U;
 constexpr uint32_t kReadResultMs = 12000U;
@@ -305,7 +306,9 @@ bool Probe::onUrc(std::string_view line, uint32_t nowMs) noexcept
         return false;
     }
     const bool expected = (isGet && step_ == Step::kGet) || (isRead && step_ == Step::kRead);
-    if (!active() || work_->failing || work_->urcSeen || !expected) {
+    const bool cmdOk =
+        work_->waiting || (work_->atDone && work_->atResult == cellular::AtResult::kOk);
+    if (!active() || work_->failing || !cmdOk || work_->urcSeen || !expected) {
         return true;
     }
     auto args = cellular::argsOf(line);
@@ -406,12 +409,14 @@ void Probe::onLine(void *ctx, std::string_view line) noexcept
                                    !hex.empty() && static_cast<uint32_t>(size) == self.ca_.size &&
                                    checksum == self.work_->checksum;
         }
-    } else if (self.step_ == Step::kRead) {
-        if (!self.work_->readStarted) {
-            self.work_->readStarted = line == "CONNECT";
-        } else {
-            self.captureBody(line);
-        }
+    }
+}
+
+void Probe::onRaw(void *ctx, std::span<const uint8_t> chunk) noexcept
+{
+    auto &self = *static_cast<Probe *>(ctx);
+    if (self.step_ == Step::kRead) {
+        self.captureRaw(chunk);
     }
 }
 
@@ -426,21 +431,21 @@ void Probe::onDone(void *ctx, const cellular::AtResponse &rsp) noexcept
     self.releaseCa();
 }
 
-/** @brief 追加响应体行到预览缓冲，超过 64 B 截断。 @param line: 一行 AT 响应文本。 @retval 无。 @note 非可见字符替换为 '.'，绝不越界。 */
-void Probe::captureBody(std::string_view line) noexcept
+/** @brief 追加原始响应体字节到预览缓冲，超过 64 B 截断。 @param chunk: 原始字节分片。 @retval 无。 @note 过滤 '\r'，保留 '\n'，非可见字符替换为 '.'，绝不越界。 */
+void Probe::captureRaw(std::span<const uint8_t> chunk) noexcept
 {
-    // 预览按行以 '\n' 拼接，截断到 64 B，不可见字节替换为 '.' 保持日志安全。
     if (work_->previewLen >= kPreviewBytes) {
         return;
     }
-    if (work_->previewLen > 0U) {
-        work_->buf[work_->previewLen++] = '\n';
-    }
-    for (const char c : line) {
+    for (const uint8_t byte : chunk) {
         if (work_->previewLen >= kPreviewBytes) {
             break;
         }
-        work_->buf[work_->previewLen++] = (c >= ' ' && c <= '~') ? c : '.';
+        if (byte == '\r') {
+            continue;
+        }
+        const char c = static_cast<char>(byte);
+        work_->buf[work_->previewLen++] = (c == '\n' || (c >= ' ' && c <= '~')) ? c : '.';
     }
     work_->buf[work_->previewLen] = '\0';
 }
@@ -607,16 +612,21 @@ void Probe::advance(Step next) noexcept
     work_->timerMs = work_->startMs;
 }
 
-/** @brief 向 AT 引擎提交一条命令。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @param text: 命令文本。 @param payload: CONNECT 后载荷，可为空。 @param timeoutMs: 命令超时毫秒。 @retval 无。 @note 提交失败直接记失败。 */
+/** @brief 向 AT 引擎提交一条命令。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @param text: 命令文本。 @param payload: CONNECT 后载荷，可为空。 @param timeoutMs: 命令超时毫秒。 @param rawBytes: 非零时在 CONNECT 后按定长原始模式消费。 @retval 无。 @note 提交失败直接记失败。 */
 void Probe::submit(cellular::AtEngine &at, uint32_t nowMs, std::string_view text,
-                   std::span<const uint8_t> payload, uint32_t timeoutMs) noexcept
+                   std::span<const uint8_t> payload, uint32_t timeoutMs,
+                   size_t rawBytes) noexcept
 {
     cellular::AtCommand cmd{.text = text,
                             .timeoutMs = timeoutMs,
                             .onLine = &Probe::onLine,
+                            .onRaw = rawBytes > 0U ? &Probe::onRaw : nullptr,
                             .onDone = &Probe::onDone,
                             .ctx = this,
-                            .payload = payload};
+                            .payload = payload,
+                            .rawPrefix = rawBytes > 0U ? std::string_view{"CONNECT"}
+                                                       : std::string_view{},
+                            .rawMax = rawBytes};
     work_->atBusy = true;
     work_->atDone = false;
     // 提交同步复制命令文本；写失败时 onDone 可能在 submit 内同步触发。
@@ -736,9 +746,9 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         work_->previewLen = 0U;
         work_->buf[0] = '\0';
         work_->previewOn = true;
-        work_->readStarted = false;
         timeoutMs = kReadAtMs;
-        break;
+        submit(at, nowMs, text, payload, timeoutMs, contentLen_);
+        return;
     case Step::kIdle:
     case Step::kStop:
     case Step::kDone:

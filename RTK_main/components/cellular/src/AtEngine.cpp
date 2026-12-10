@@ -670,6 +670,14 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
         slot.onLine(slot.ctx, line);
     }
     if (!slot.rawPrefix.empty() && line.starts_with(slot.rawPrefix)) {
+        // AT+QHTTPREAD 等无长度后缀的 CONNECT 行：按调用方已知的 rawMax 定长消费原始字节，隔离正文中的 OK/URC。
+        if (slot.rawPrefix == "CONNECT" && line == "CONNECT") {
+            if (slot.rawMax > 0U) {
+                rawRemaining_ = slot.rawMax;
+                state_ = State::kRaw;
+            }
+            return;
+        }
         int32_t rawLen = 0;
         if (!parseInt(subview(line, slot.rawPrefix.size()), rawLen) || (rawLen < 0) ||
             (static_cast<size_t>(rawLen) > slot.rawMax)) {

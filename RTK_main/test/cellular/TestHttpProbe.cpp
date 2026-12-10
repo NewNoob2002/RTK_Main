@@ -21,11 +21,11 @@ using app::http::Step;
 constexpr std::string_view kUrl = "https://example.com/ca-probe";
 constexpr size_t kUrlLen = kUrl.size();
 
-// 与 AtEngine 默认 URC 前缀表合并后的前缀表（运行期一次性构造）。
-const std::array<std::string_view, 13> &urcTable()
+// 与 AtEngine 默认 URC 前缀表合并后的前缀表（额外加入 +QMTRECV: 验证正文隔离）。
+const std::array<std::string_view, 14> &urcTable()
 {
     static const auto table = [] {
-        std::array<std::string_view, 13> out{};
+        std::array<std::string_view, 14> out{};
         size_t n = 0U;
         for (const auto prefix : cellular::kUrcPrefixes) {
             out[n++] = prefix;
@@ -33,6 +33,7 @@ const std::array<std::string_view, 13> &urcTable()
         for (const auto prefix : Probe::prefixes()) {
             out[n++] = prefix;
         }
+        out[n++] = "+QMTRECV:";
         return out;
     }();
     return table;
@@ -122,6 +123,7 @@ struct Modem {
     Probe probe;
     alignas(4) std::array<uint8_t, Probe::kScratchBytes> scratch{};
     std::vector<std::string> wire;
+    std::vector<std::string> foreignUrcs;
     uint32_t now = 1000U;
     bool ready = true;
 
@@ -135,7 +137,9 @@ struct Modem {
     static void urc(void *ctx, std::string_view line) noexcept
     {
         auto &self = *static_cast<Modem *>(ctx);
-        (void)self.probe.onUrc(line, self.now);
+        if (!self.probe.onUrc(line, self.now)) {
+            self.foreignUrcs.emplace_back(line);
+        }
     }
 
     Modem()
@@ -457,10 +461,11 @@ void testReadBodyTruncated()
 {
     Modem m;
     m.runToGet(true);
-    m.feed("\r\n+QHTTPGET: 0,200,300\r\n");
-    m.expect("AT+QHTTPREAD=10");
     const std::string longLine(100U, 'x');
-    m.feed("\r\nCONNECT\r\n" + longLine + "\r\n" + longLine + "\r\nOK\r\n\r\n+QHTTPREAD: 0\r\n");
+    const std::string body = longLine + "\r\n" + longLine + "\r\n" + std::string(96U, 'y');
+    m.feed("\r\n+QHTTPGET: 0,200," + std::to_string(body.size()) + "\r\n");
+    m.expect("AT+QHTTPREAD=10");
+    m.feed("\r\nCONNECT\r\n" + body + "\r\nOK\r\n\r\n+QHTTPREAD: 0\r\n");
     m.tick();
     const auto st = m.probe.status(m.now);
     TEST_ASSERT_EQUAL(State::kOk, st.state);
@@ -468,6 +473,71 @@ void testReadBodyTruncated()
                              static_cast<uint32_t>(std::string_view{st.bodyPreview.data()}.size()));
     TEST_ASSERT_EQUAL_STRING(std::string(64U, 'x').c_str(), st.bodyPreview.data());
     TEST_ASSERT_EQUAL('\0', st.bodyPreview.back());
+}
+
+void testReadBodyIgnoresOkAndUrc()
+{
+    Modem m;
+    m.runToGet(true);
+    const std::string body = "top\r\nOK\r\n+QMTRECV: 2,0\r\nRDY\r\n+QHTTPREAD: 0\r\nend";
+    m.feed("\r\n+QHTTPGET: 0,200," + std::to_string(body.size()) + "\r\n");
+    m.expect("AT+QHTTPREAD=10");
+    m.feed("\r\nCONNECT\r\n" + body + "\r\nOK\r\n\r\n+QHTTPREAD: 0\r\n");
+    m.tick();
+    const auto st = m.probe.status(m.now);
+    TEST_ASSERT_EQUAL(State::kOk, st.state);
+    TEST_ASSERT_TRUE(m.foreignUrcs.empty());
+    TEST_ASSERT_EQUAL_STRING("top\nOK\n+QMTRECV: 2,0\nRDY\n+QHTTPREAD: 0\nend",
+                             st.bodyPreview.data());
+}
+
+void testReadSlowBodyWithin12sBudget()
+{
+    Modem m;
+    m.runToGet(true);
+    const std::string body = "slow-body";
+    m.feed("\r\n+QHTTPGET: 0,200," + std::to_string(body.size()) + "\r\n");
+    m.expect("AT+QHTTPREAD=10");
+    m.feed("\r\nCONNECT\r\n");
+    m.tick(5000U); // 超过旧版 2 s 命令超时，仍在 12 s 读取预算内。
+    m.feed(body + "\r\nOK\r\n\r\n+QHTTPREAD: 0\r\n");
+    m.tick();
+    const auto st = m.probe.status(m.now);
+    TEST_ASSERT_EQUAL(State::kOk, st.state);
+    TEST_ASSERT_EQUAL_STRING("slow-body", st.bodyPreview.data());
+}
+
+void testStaleUrcIgnoredBeforeGetOk()
+{
+    Modem m;
+    TEST_ASSERT_EQUAL_INT(0, m.probe.start(kUrl, m.now, true, false));
+    m.exchange("AT+QFLST=\"" + caPath() + "\"",
+               "\r\n+QFLST: \"" + caPath() + "\"," + std::to_string(g_ca.pem.size()) + "\r\nOK\r\n");
+    m.exchange("AT+QSSLCFG=\"sslversion\",3,3");
+    m.exchange("AT+QSSLCFG=\"seclevel\",3,1");
+    m.exchange("AT+QSSLCFG=\"cacert\",3,\"" + caPath() + "\"");
+    m.exchange("AT+QSSLCFG=\"ignorelocaltime\",3,0");
+    m.exchange("AT+QSSLCFG=\"ignorecertitem\",3,0");
+    m.exchange("AT+QSSLCFG=\"sni\",3,1");
+    m.exchange("AT+QSSLCFG=\"session_cache\",3,0");
+    m.exchange("AT+QHTTPCFG=\"contextid\",1");
+    m.exchange("AT+QHTTPCFG=\"sslctxid\",3");
+    m.exchange("AT+QHTTPCFG=\"responseheader\",0");
+    m.expect("AT+QHTTPURL=" + std::to_string(kUrlLen) + ",10");
+    m.feed("\r\nCONNECT\r\n");
+    m.feed("\r\nOK\r\n");
+    m.expect("AT+QHTTPGET=30");
+    // AT+QHTTPGET=30 尚未返回 OK 时收到上一轮迟到的 +QHTTPGET URC，必须忽略。
+    m.feed("\r\n+QHTTPGET: 0,200,99\r\n");
+    m.feed("\r\nOK\r\n");
+    m.tick();
+    TEST_ASSERT_TRUE(m.probe.active());
+    TEST_ASSERT_EQUAL_UINT32(0U, m.probe.status(m.now).httpCode);
+    // 真实本轮结果到达后正常结算。
+    m.feed("\r\n+QHTTPGET: 0,204,0\r\n");
+    m.tick();
+    TEST_ASSERT_EQUAL(State::kOk, m.probe.status(m.now).state);
+    TEST_ASSERT_EQUAL_UINT32(204U, m.probe.status(m.now).httpCode);
 }
 
 void testReadSkippedWhenEmptyBody()
@@ -484,7 +554,7 @@ void testReadErrorStopsHttp()
 {
     Modem m;
     m.runToGet(true);
-    m.feed("\r\n+QHTTPGET: 0,200,24\r\n");
+    m.feed("\r\n+QHTTPGET: 0,200,3\r\n");
     m.expect("AT+QHTTPREAD=10");
     m.feed("\r\nCONNECT\r\nabc\r\nOK\r\n\r\n+QHTTPREAD: 703\r\n");
     m.expect("AT+QHTTPSTOP");
@@ -690,6 +760,9 @@ int main()
     RUN_TEST(testTlsHandshakeFailureStopsHttp);
     RUN_TEST(testReadBodyPreview);
     RUN_TEST(testReadBodyTruncated);
+    RUN_TEST(testReadBodyIgnoresOkAndUrc);
+    RUN_TEST(testReadSlowBodyWithin12sBudget);
+    RUN_TEST(testStaleUrcIgnoredBeforeGetOk);
     RUN_TEST(testReadSkippedWhenEmptyBody);
     RUN_TEST(testReadErrorStopsHttp);
     RUN_TEST(testAbortDuringUploadDefersRelease);
