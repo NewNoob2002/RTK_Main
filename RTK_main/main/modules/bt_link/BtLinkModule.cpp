@@ -634,6 +634,7 @@ core::PhoneJsonServerReply BtLinkModule::onReadJsonServerV1(const void *ctx) noe
     writer.u8(tlsEnable);
     writer.u8(status.tlsState);
     writer.u8(caFlags);
+    // ca::State 底层类型为 uint8_t，转换无损。
     writer.u8(static_cast<uint8_t>(caState));
     writer.u8(status.connState);
     writer.u8(status.connError);
@@ -883,6 +884,7 @@ void BtLinkModule::onRecordThingsboardError(void *ctx, uint8_t code) noexcept
     const auto cfg = self->context_->data.mqttConfig.read();
     self->thingsboard_set_err_ = {
         .code = code,
+        // mqtt::Action 底层类型为 uint8_t，转换无损。
         .step = static_cast<uint8_t>(mqttStatus.lastStep),
         .wasOnline = cfg.enable && mqttStatus.state == mqtt::State::kOnline,
         .errorAt = mqttStatus.lastErrorAt,
@@ -918,6 +920,7 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
     writer.u8(core::kPhoneThingsboardExtVersion);
     const auto caState = ca::mqttState();
     writer.u8(ca::usable(caState) ? core::kPhoneThingsboardCaCustom : 0U);
+    // ca::State 底层类型为 uint8_t，转换无损。
     writer.u8(static_cast<uint8_t>(caState));
     auto status = mqtt::phoneStatus(mqttStatus, cfg.enable);
     if (self.thingsboard_set_err_.code != 0U) {
@@ -927,6 +930,7 @@ core::PhoneThingsboardReply BtLinkModule::onReadThingsboard(const void *ctx) noe
         const bool runtimeUpdated =
             mqttStatus.lastStep != mqtt::Action::kIdle &&
             (mqttStatus.lastErrorAt != self.thingsboard_set_err_.errorAt ||
+             // mqtt::Action 底层类型为 uint8_t，转换无损。
              static_cast<uint8_t>(mqttStatus.lastStep) != self.thingsboard_set_err_.step ||
              mqttStatus.lastError != self.thingsboard_set_err_.error);
         if (becameOnline || runtimeUpdated) {
@@ -1061,6 +1065,7 @@ std::optional<bool> BtLinkModule::onThingsboardResult(const void *ctx) noexcept
         self.thingsboard_set_err_ = {
             .code = res.status == fw::Result::kInvalidArg ? mqtt::kPhoneErrBadConfig
                                                           : mqtt::kPhoneErrOther,
+            // mqtt::Action 底层类型为 uint8_t，转换无损。
             .step = static_cast<uint8_t>(mqttStatus.lastStep),
             .wasOnline = cfg.enable && mqttStatus.state == mqtt::State::kOnline,
             .errorAt = mqttStatus.lastErrorAt,

@@ -192,6 +192,7 @@ bool Probe::bindScratch(std::span<uint8_t> mem) noexcept
     }
     // Work 可平凡析构，原位构造后由 held_ 约束其生命周期。
     work_ = ::new (static_cast<void *>(mem.data())) Work{};
+    // 按位取反清除 uint8_t 标志位，截断至低 8 位。
     flags_ &= static_cast<uint8_t>(~kFlagHeld);
     return true;
 }
@@ -199,6 +200,7 @@ bool Probe::bindScratch(std::span<uint8_t> mem) noexcept
 void Probe::releaseScratch() noexcept
 {
     if (!active()) {
+        // 按位取反清除 uint8_t 标志位，截断至低 8 位。
         flags_ &= static_cast<uint8_t>(~kFlagHeld);
     }
 }
@@ -230,6 +232,7 @@ int32_t Probe::start(std::string_view url, uint32_t nowMs, bool ready, bool read
     error_ = kOk;
     step_ = Step::kIdle;
     failStep_ = Step::kIdle;
+    // kFlagTls / kFlagUseCa 均为 uint8_t 标志位，按位或无溢出。
     flags_ = static_cast<uint8_t>((tls ? kFlagTls : 0U) | (effectiveCa ? kFlagUseCa : 0U));
     if (work_ != nullptr) {
         *work_ = Work{};

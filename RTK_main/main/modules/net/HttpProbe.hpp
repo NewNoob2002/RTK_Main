@@ -213,8 +213,9 @@ inline constexpr void okStatus(uint16_t httpCode, PhoneStatus &out) noexcept
                                                        bool netReady) noexcept
 {
     using phone_detail::kMaxHttpCode;
-    const auto httpCode = static_cast<uint16_t>(
-        status.httpCode <= kMaxHttpCode ? status.httpCode : kMaxHttpCode); // 已夹紧到 uint16_t。
+    const auto clamped = status.httpCode <= kMaxHttpCode ? status.httpCode : kMaxHttpCode;
+    // 已夹紧到 kMaxHttpCode（uint16_t 范围内），窄化安全。
+    const auto httpCode = static_cast<uint16_t>(clamped);
     PhoneStatus out{};
     out.httpCode = httpCode;
 
