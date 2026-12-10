@@ -511,8 +511,8 @@ void testStaleUrcIgnoredBeforeGetOk()
 {
     Modem m;
     TEST_ASSERT_EQUAL_INT(0, m.probe.start(kUrl, m.now, true, false));
-    m.exchange("AT+QFLST=\"" + caPath() + "\"",
-               "\r\n+QFLST: \"" + caPath() + "\"," + std::to_string(g_ca.pem.size()) + "\r\nOK\r\n");
+    m.exchange("AT+QFLST=\"" + caPath() + "\"", "\r\n+QFLST: \"" + caPath() + "\"," +
+                                                    std::to_string(g_ca.pem.size()) + "\r\nOK\r\n");
     m.exchange("AT+QSSLCFG=\"sslversion\",3,3");
     m.exchange("AT+QSSLCFG=\"seclevel\",3,1");
     m.exchange("AT+QSSLCFG=\"cacert\",3,\"" + caPath() + "\"");

@@ -102,7 +102,8 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
     return "none";
 }
 
-/** @brief 汇总 MQTT 上行所需的设备状态快照（noinline 避免中间快照在 pollMqtt 栈帧中跨 poll 常驻）。 */
+/** @brief 汇总 MQTT 上行所需的设备状态快照（noinline 避免中间快照在 pollMqtt 栈帧中跨 poll 常驻）。
+ * @param data: 数据中心快照源。 @param nowMs: 单调毫秒。 @retval 组装后的 MQTT 设备状态。 @note 仅 kNet。 */
 [[gnu::noinline]] mqtt::DeviceState readMqttDeviceState(const data::DataCenter &data,
                                                         uint32_t nowMs) noexcept
 {

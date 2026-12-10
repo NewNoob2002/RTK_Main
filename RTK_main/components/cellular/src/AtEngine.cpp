@@ -675,9 +675,8 @@ void AtEngine::handleLine(std::string_view line, uint32_t nowMs) noexcept
         return;
     }
     if ((line == kOk) || (line == kSendOk)) {
-        const bool missedPrompt =
-            state_ == State::kWaitPrompt &&
-            (cmdText.starts_with("AT+QMT") || usesConnectPrompt(cmdText));
+        const bool missedPrompt = state_ == State::kWaitPrompt &&
+                                  (cmdText.starts_with("AT+QMT") || usesConnectPrompt(cmdText));
         finish(missedPrompt ? AtResult::kError : AtResult::kOk, 0, nowMs);
         return;
     }

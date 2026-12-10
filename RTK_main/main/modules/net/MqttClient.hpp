@@ -163,17 +163,21 @@ private:
     /** @brief 提交当前状态对应的命令。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     void issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
 
-    /** @brief 提交非发布类 AT 控制命令（noinline 避免与 publish 栈帧叠加）。 @note 仅 kNet。 */
+    /** @brief 提交非发布类 AT 控制命令（noinline 避免与 publish 栈帧叠加）。
+     * @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet。 */
     [[gnu::noinline]] void issueControl(cellular::AtEngine &at, uint32_t now,
                                         const Inputs &in) noexcept;
 
-    /** @brief 拉取并编码待发事件（noinline 避免 Event/DeviceState 跨 issue 常驻栈）。 @note 仅 kNet。 */
+    /** @brief 拉取并编码待发事件（noinline 避免 Event/DeviceState 跨 issue 常驻栈）。
+     * @param in: 当前输入。 @retval true 已有待发事件写入 TX 缓冲。 @note 仅 kNet。 */
     [[gnu::noinline]] bool preparePendingEvent(const Inputs &in) noexcept;
 
-    /** @brief 编码 dev.boot / net 事件到 TX 缓冲（noinline 压缩发布栈深）。 @note 仅 kNet。 */
+    /** @brief 编码 dev.boot / net 事件到 TX 缓冲（noinline 压缩发布栈深）。
+     * @param in: 当前输入。 @retval 编码后的事件载荷视图。 @note 仅 kNet。 */
     [[gnu::noinline]] std::string_view formatBootOrNetEvent(const Inputs &in) noexcept;
 
-    /** @brief 编码周期遥测到 TX 缓冲（noinline 压缩发布栈深）。 @note 仅 kNet。 */
+    /** @brief 编码周期遥测到 TX 缓冲（noinline 压缩发布栈深）。
+     * @param in: 当前输入。 @retval 编码后的遥测载荷视图。 @note 仅 kNet。 */
     [[gnu::noinline]] std::string_view formatTelemetry(const Inputs &in) noexcept;
 
     /** @brief 在 UFS 缓存未命中后借用并上传证书。 @param at: AT 引擎。 @param now: 单调毫秒。

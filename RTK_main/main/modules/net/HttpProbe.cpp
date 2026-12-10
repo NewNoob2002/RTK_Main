@@ -614,8 +614,7 @@ void Probe::advance(Step next) noexcept
 
 /** @brief 向 AT 引擎提交一条命令。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @param text: 命令文本。 @param payload: CONNECT 后载荷，可为空。 @param timeoutMs: 命令超时毫秒。 @param rawBytes: 非零时在 CONNECT 后按定长原始模式消费。 @retval 无。 @note 提交失败直接记失败。 */
 void Probe::submit(cellular::AtEngine &at, uint32_t nowMs, std::string_view text,
-                   std::span<const uint8_t> payload, uint32_t timeoutMs,
-                   size_t rawBytes) noexcept
+                   std::span<const uint8_t> payload, uint32_t timeoutMs, size_t rawBytes) noexcept
 {
     cellular::AtCommand cmd{.text = text,
                             .timeoutMs = timeoutMs,
@@ -624,8 +623,8 @@ void Probe::submit(cellular::AtEngine &at, uint32_t nowMs, std::string_view text
                             .onDone = &Probe::onDone,
                             .ctx = this,
                             .payload = payload,
-                            .rawPrefix = rawBytes > 0U ? std::string_view{"CONNECT"}
-                                                       : std::string_view{},
+                            .rawPrefix =
+                                rawBytes > 0U ? std::string_view{"CONNECT"} : std::string_view{},
                             .rawMax = rawBytes};
     work_->atBusy = true;
     work_->atDone = false;
