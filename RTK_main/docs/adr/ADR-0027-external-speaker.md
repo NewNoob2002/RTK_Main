@@ -1,0 +1,118 @@
+# ADR-0027 外置喇叭报警器（ExternalSpeak）与报警器协议 v2
+
+- 状态：提议（2026-12-09，Architect 起草；用户已答复功放型号、会话数与协议调整，见“用户决定”）
+- 日期：2026-12-09
+- 范围：外置喇叭固件工程（`../ExternalSpeak/`）、报警器协议 v2（`docs/protocol/alarm_protocol.md`）、RTK 侧 v2 支持、与 rtk_main 的组件复用
+- 硬件：`P2_BUZZER_V1.0.pdf`（2026-11-26，ESP32-WROOM-32E）
+
+## 背景
+
+- RTK 已实现报警器协议 v1（0x40 状态 / 0x41 心跳，`DevProtoAlarm.h` 冻结），会话上限 2（手机 + 报警器），报警器白名单与配对窗口（`LinkManager`）。
+- 报警档案已随 ADR-0026 实现：每种报警类型有 `sound` 音型编号，但 `kLimitsSounds = 1`（`main/modules/fence/FenceStore.hpp:44`），尚无设备能播放多音型。
+- 旧 `ExternalSpeak/main/main.c`（git 中）是 MAX98357A 单机测试固件，引脚为 WS=25/BCLK=26/DIN=22/SD=21，与新板不符；工作区中该工程已删除，重新建立。
+- `test_apps/rtk_spp_peer` 已是一个模拟报警器的 SPP 客户端（心跳、回连、NVS 目标、复位后 5.5 s 首连推迟），可作为喇叭蓝牙部分的起点。
+
+## 硬件事实（P2_BUZZER V1.0）
+
+| ESP32 GPIO | 网络 | 用途 / 方向 |
+|---|---|---|
+| 26 | BCLK | I2S 位时钟，输出 |
+| 27 | LRCLK | I2S 字时钟，输出 |
+| 22 | DIN | I2S 数据，输出 |
+| 21 | SD_MODE | MAX98357A 关断（低 = 关断），输出 |
+| 23 | HFP6291_EN | 升压使能（R253 下拉），输出 |
+| 25 | INN_DAC | 方案二 NS4110B 的 DAC 输入；本版不用，保持高阻 |
+| 32 / 33 | I2C_SDA / I2C_SCL | SGM41513（地址 0x1A），R266/R267 4.7k 上拉 |
+| 36 | ON_OFF_ADC | U3 OUT 分压（50k/100k）：高 = 按键开机，低 = 仅 USB 供电（充电态） |
+| 39 | BAT_V_ADC | 电池电压 |
+| 34 | USB_Detec | SGM41513 nPG |
+| 35 | PWR_CHG | SGM41513 STAT |
+| 16 | TELL_MCU_KEY | 经 R264 驱动 Q16（2N7002）栅极，Q16 漏极拉低 U3 KEY；**仅输出** |
+| 1 / 3 | TXD0 / RXD0 | CH340E 串口与自动下载 |
+
+结论：
+
+1. **功放为 MAX98357A，走 I2S。** VCC_5V 必须保持 5 V（R244 不焊）；7 V 方案仅适用于 NS4110B。
+2. **ESP32 读不到 S2 按键。** S2 接 U3 KEY，GPIO16 只接 Q16 栅极（R84 10k 下拉），MOSFET 栅极与漏极绝缘，GPIO16 无法感知 KEY 电平。
+   GPIO16 的用途是“模拟按键”：拉高使 Q16 导通、KEY 接地，持续时长超过 U3 的长按阈值（注释 2.5 s）时 U3 翻转 OUT 完成软件关机。
+   ESP32 唯一能间接看到的是 U3 OUT 状态（GPIO36）：电池供电时 OUT 变低即 3V3 掉电，来不及处理；USB 在位时可看到 OUT 翻转。
+   短按是否改变 OUT 已在 E0 实测（见下节）。
+3. 关断升压（GPIO23 低）后电池电压仍经 L/D6 到 VCC_5V，静音省电必须同时拉低 SD_MODE。
+4. 无 LED。
+
+**硬件建议（下一版）**：把 KEY 网络经二极管（阴极接 KEY）接到一个空闲输入脚，内部/外部上拉到 3V3，按下读低（同 P2 主板 `powerKey.keyDetectGpio` 做法）；
+LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、13、14（避开 0/2/5/12/15）。
+
+## E0 板级实测（2026-12-09，CH340X 板，`ExternalSpeak` E0 固件）
+
+| 项 | 结果 |
+|---|---|
+| 串口芯片 | CH340E 第 6 脚是 TNOW 而非 DTR（原理图符号标错），空闲时自动下载电路把 IO0 拉低，上电恒进下载模式；换 CH340X 后正常。CH340X 打开串口时偶发复位 |
+| I2S + MAX98357A | 1 kHz、哔哔、双音、警笛、20%/60% 音量均正常；升压先开 10 ms 后拉高 SD_MODE，关闭反序，无复位；60% 音量 VBAT 4.21→4.17 V |
+| SGM41513 | 0x1A 唯一 I2C 设备，可读写；上电后 REG08 识别 CDP、快充；REG09 WD=1（I2C 看门狗超时，寄存器回默认），REG02=0xB4（≠ P2 的 0x34）。正式固件须喂狗或关看门狗，并写本板充电配置 |
+| BAT_V_ADC | 100k/100k 分压，×2 换算 4.21 V，与满电吻合 |
+| ON_OFF_ADC | U3 开 ≈ VBAT（4.2 V），关 ≈ 0.2 V |
+| nPG / STAT | 插 USB：nPG=0、STAT=0（充电）；拔 USB：两者变 1，与 REG08 一致 |
+| U3 关 + 拔 USB | ESP32 立即掉电（3V3 在 U3 之后，USB 在位时绕过 U3） |
+| S2 短按（关机态） | 开机 |
+| S2 短按（开机态） | 无反应，ESP32 也收不到 |
+| S2 长按 ≈3 s（开机态） | U3 硬件直接关断，ESP32 无预警、来不及记录或发 0xB5 |
+| GPIO16 拉高 3 s（开机态，USB 在位） | U3 OUT 在拉高后 3.0 s 变低，可软件关机；同一 3 s 时长前一次未触发，阈值接近 3 s，**固件取 4 s** |
+| GPIO16 拉高 0.3/1.5 s（U3 关机态，USB 在位） | 不能把 U3 开回来 |
+
+结论：
+
+1. 软件关机可行：先发 0xB5 关机通知、关功放与升压，再拉 GPIO16 ≥ 4 s。
+2. 用户长按 S2 关机时喇叭无法通知 RTK，RTK 侧按断链处理（喇叭不在线，不会本地报警）。下一版硬件把 KEY 接到 GPIO 后可在 U3 阈值前检测长按并先发 0xB5。
+3. USB 在位且 ON_OFF 低时 ESP32 仍运行，固件进入“仅充电”模式：不连蓝牙、不出声。
+
+## 用户决定（2026-12-09）
+
+1. 功放为 MAX98357A。
+2. 按键：TELL_MCU_KEY 不能读 S2（见上）；用户确认后续硬件增加按键检测，LED 后续加。
+3. 一台 RTK 同时最多连接 1 个喇叭和 1 部手机。
+4. 同意协议调整：按键事件降为预留、0x41 加供电标志、0x40 加档案音型、无按键配对流程。
+5. **报警来源**：喇叭与 RTK 断链时喇叭本地报警（参数由 RTK 经 0xB3 下发并存喇叭 NVS）；其他报警全部按 RTK 下发，RTK 无报警事件时喇叭不响。
+6. v2 新增报文 ID 从 0xB1 起（用户确认不与 App 厂商冲突）：0xB1 HELLO、0xB2 按键（预留）、0xB3 提示参数、0xB4 试响、0xB5 链路控制、0xB6 信息查询；0xB7–0xBF 预留。
+
+## 决策
+
+### 1. 工程位置与结构
+
+`RTK_Main/ExternalSpeak/` 为独立 ESP-IDF v6.1 工程，与 `RTK_main/test_apps/rtk_spp_peer` 相同方式用 `EXTRA_COMPONENT_DIRS` 引用 `../RTK_main/components/` 下的通用组件，不复制源码。
+模块：`audio`（I2S + 音型合成 + 功放电源时序）、`link`（SPP 客户端 + 协议 v2 + 重连）、`power`（电量、充电、开关机）、`store`（NVS：目标 RTK、0xB3 参数、统计）、`console`（串口调试）。
+
+### 2. 协议编解码
+
+- 新增冻结头 `components/device_proto/include/DevProtoAlarmV2.h`（C，无状态纯函数，两端共用），覆盖 0x40 v2、0x41 power_flags、0xB1、0xB3、0xB4、0xB5、0xB6；
+  `DevProtoAlarm.h` 不改，v1 编解码继续使用。
+- 主机单元测试覆盖每条报文的编码 / 解码 / 长度不足 / 多余字节忽略，以及 v1 解码器读 v2 0x40 的兼容性。
+
+### 3. 复用
+
+| 来源 | 方式 |
+|---|---|
+| `components/device_proto`、`stream_demux`、`bt_reconnect`、`app_fw` | 直接引用 |
+| `test_apps/rtk_spp_peer`（Peer.c、ReconnectBridge） | 复制为喇叭 `link` 模块起点，按 v2 改写 |
+| `main/board/PowerLogic`（电量平滑、充电状态） | 迁到 `components/power_logic`（纯 C++，主机可测），RTK 与喇叭共用；单独分支，需过门禁与 P2 回归 |
+| `main/board/Charger`（SGM41513） | 迁到 `components/sgm41513`（依赖 IDF i2c_master），同上 |
+| 旧 `ExternalSpeak/main/main.c` | 参考波形合成与 NVS 运行记录，引脚按新板 |
+
+### 4. 音型
+
+喇叭内置音型表（首版 ≥ 4 种：慢间断、快间断、连续、双音；0 号为默认），HELLO 上报 `tone_count`。
+RTK 把 `kLimitsSounds` 提到与喇叭音型表一致（另开卡，影响 MQTT `dev.caps.limits.sounds` 与网页档案编辑）。
+
+### 5. 分阶段
+
+1. **E0 板级验证（已完成，见上节）**（`/dev/ttyUSB0`）：I2S 出声、SD_MODE/升压时序与静态电流、SGM41513 通信、ADC（电池、ON_OFF）、GPIO16 软件关机、U3 短按/长按行为实测。
+2. **E1 v1 联调**：喇叭作为 SPP 客户端跑通 0x40/0x41，与 P2 主板联调回连。
+3. **E2 协议 v2**：`DevProtoAlarmV2.h` + 主机测试；两端实现 0xB1/0xB3/0xB4/0xB5、0x40 音型、断链本地报警与回连、配对流程。
+4. **E3 组件迁移**：PowerLogic / Charger 迁组件，喇叭接入电量与充电状态。
+5. **E4 低功耗**：功能全部完成后按官方文档调优。
+
+## 后果
+
+- RTK 侧新增冻结头与报警状态组装，不改现有冻结接口；v1 报警器仍可用。
+- 喇叭固件与 RTK 共享组件，组件改动需同时编过两个工程。
+- 按键静音在硬件改版前不可用。
