@@ -40,7 +40,7 @@ const MARK: Record<Status, string> = { pass: "PASS", fail: "FAIL", skip: "SKIP" 
 
 export function toText(r: Report): string {
   const lines: string[] = [];
-  lines.push(`S0 v1.0 一致性测试报告 — 模式：${r.mode === "device" ? "测设备 (test-device)" : "测服务器 (test-server)"}`);
+  lines.push(`MQTT v1 一致性测试报告（S0 / CA3 / v1.1） — 模式：${r.mode === "device" ? "测设备 (test-device)" : "测服务器 (test-server)"}`);
   lines.push(`开始：${r.startedAt}  耗时：${(r.durationMs / 1000).toFixed(1)} s`);
   lines.push(`目标：${JSON.stringify(r.target)}`);
   lines.push("-".repeat(78));

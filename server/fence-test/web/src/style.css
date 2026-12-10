@@ -82,9 +82,10 @@ a:hover {
 header.top {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 20px;
-  min-height: 54px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 22px;
+  min-height: 58px;
   background: var(--surface);
   border-bottom: 1px solid var(--bd);
   position: sticky;
@@ -97,8 +98,10 @@ header.top {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-right: 6px;
+  color: var(--fg);
 }
+
+.brand:hover { text-decoration: none; }
 
 .brand-mark {
   width: 10px;
@@ -114,36 +117,6 @@ header.top h1 {
   letter-spacing: -0.01em;
   margin: 0;
   white-space: nowrap;
-}
-
-header.top nav {
-  display: flex;
-  gap: 2px;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-header.top nav a {
-  padding: 6px 11px;
-  border-radius: 6px;
-  color: var(--mut);
-  font-weight: 500;
-  font-size: 13.5px;
-  text-decoration: none;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-header.top nav a:hover {
-  color: var(--fg);
-  background: var(--surface-alt);
-  text-decoration: none;
-}
-
-header.top nav a.active {
-  color: var(--pri);
-  background: var(--pri-soft);
-  font-weight: 600;
 }
 
 .top-actions {
@@ -810,4 +783,110 @@ label.inline {
 
 .fence-detail > .grow {
   min-width: min(100%, 300px);
+}
+
+/* 控制台导航与设备工作区 */
+.console-layout {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  min-height: calc(100dvh - 58px);
+}
+
+.console-layout > main { width: 100%; min-width: 0; }
+.console-nav {
+  position: sticky;
+  top: 58px;
+  align-self: start;
+  min-height: calc(100dvh - 58px);
+  padding: 20px 12px;
+  border-right: 1px solid var(--bd);
+  background: var(--surface);
+}
+
+.nav-group { display: grid; gap: 3px; margin-bottom: 18px; }
+.nav-group > span { padding: 0 10px 5px; color: var(--mut); font-size: 12px; }
+.nav-group a { display: block; padding: 7px 10px; border-radius: 6px; color: var(--fg); }
+.nav-group a:hover { background: var(--surface-alt); text-decoration: none; }
+.nav-group a.active { color: var(--pri); background: var(--pri-soft); font-weight: 650; }
+:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+
+.fleet-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.fleet-kpi { display: grid; gap: 5px; background: var(--surface); border: 1px solid var(--bd); border-radius: 10px; padding: 12px 16px; }
+.fleet-kpi > span { color: var(--mut); }
+.fleet-kpi strong { font-size: 23px; font-variant-numeric: tabular-nums; }
+.device-filters, .badge-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.device-filters input { min-width: 0; }
+.fleet-table { min-width: 830px; }
+.fleet-table td { padding-block: 10px; }
+.fleet-table td > .badge-row { margin-block: 3px; }
+.device-row-actions { min-width: 11rem; }
+.device-created:not(:empty) { margin-bottom: 14px; }
+.manage-device-dialog { width: min(28rem, calc(100% - 32px)); margin: auto; color: var(--fg); }
+.manage-device-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.manage-device-dialog .btn-group { margin-top: 12px; }
+.subscription-topic { overflow-wrap: anywhere; }
+.subscription-form { margin-top: 12px; }
+.device-link { font-weight: 650; overflow-wrap: anywhere; }
+.timestamp, .battery-reading, .signal-reading { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.battery-reading, .signal-reading { display: inline-flex; align-items: center; gap: 6px; }
+.battery-icon { display: inline-flex; position: relative; align-items: stretch; width: 17px; height: 10px; border: 1px solid var(--mut); border-radius: 2px; padding: 1px; }
+.battery-icon::after { position: absolute; inset: 2px -3px 2px auto; width: 2px; border-radius: 1px; background: var(--mut); content: ""; }
+.battery-icon i, .signal-bars i.on { background: var(--ok); }
+.charge { color: var(--warn); }
+.signal-bars { display: inline-flex; align-items: end; gap: 2px; }
+.signal-bars i { width: 3px; background: var(--bd-strong); border-radius: 1px; }
+.signal-bars i:nth-child(1) { height: 4px; }
+.signal-bars i:nth-child(2) { height: 7px; }
+.signal-bars i:nth-child(3) { height: 10px; }
+.signal-bars i:nth-child(4) { height: 13px; }
+.empty { color: var(--mut); padding: 20px 10px; text-align: center; }
+
+.device-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.device-header > div { min-width: 0; }
+.device-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.device-title h2 { margin: 4px 0; font-size: 24px; line-height: 1.3; overflow-wrap: anywhere; }
+.device-meta { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.back-link { font-size: 13px; }
+.conflict-strip { background: var(--err-soft); padding: 8px 12px; border-radius: 8px; margin-bottom: 10px; }
+.detail-tabs { margin-bottom: 14px; }
+.device-workspace.with-map { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.device-workspace [hidden], .conflict-strip[hidden] { display: none; }
+.device-workspace .map { height: clamp(360px, 56vh, 650px); }
+.detail-panel, .device-workspace .card { min-width: 0; }
+.device-workspace .slot-table { margin-bottom: 12px; overflow-x: auto; }
+.device-workspace .slot-table td:last-child { white-space: nowrap; }
+.device-workspace .slot-table td button { padding-inline: 6px; }
+.health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.health-grid > div { min-width: 0; padding: 9px; border-radius: 7px; background: var(--surface-alt); border: 1px solid var(--bd); }
+.health-grid dt { color: var(--mut); font-size: 12px; }
+.health-grid dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.gga { margin-top: 12px; }
+.gga summary, .activity-table summary { cursor: pointer; }
+.remote-card.alarming { border-color: var(--err); }
+.remote-card [role="status"] { display: block; margin-top: 6px; }
+.profile-table input[type="number"] { width: 95px; text-align: right; }
+.profile-table select { min-width: 80px; }
+.batch-editor { border-top: 1px solid var(--bd); margin-top: 10px; padding-top: 10px; }
+.batch-input { width: 100%; resize: vertical; }
+.activity-table { max-height: 580px; overflow: auto; }
+.activity-table pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-table th { position: sticky; top: 0; }
+
+@media (max-width: 1110px) {
+  .device-workspace.with-map { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .device-workspace .map { height: clamp(300px, 42vh, 450px); }
+}
+@media (max-width: 800px) {
+  .console-layout { grid-template-columns: minmax(0, 1fr); }
+  .console-nav { position: static; display: flex; gap: 10px; overflow-x: auto; min-height: auto; padding: 6px 10px; border-right: 0; border-bottom: 1px solid var(--bd); }
+  .nav-group { display: flex; flex: none; margin-bottom: 0; }
+  .nav-group > span { display: none; }
+  .nav-group a { white-space: nowrap; }
+}
+@media (max-width: 460px) {
+  header.top { padding-inline: 10px; }
+  .top-actions { gap: 4px; }
+  .fleet-metrics { gap: 6px; }
+  .fleet-kpi { padding-inline: 9px; }
+  .device-filters input { width: 100%; }
 }

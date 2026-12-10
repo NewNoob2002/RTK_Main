@@ -23,6 +23,8 @@ export function resolveSpecDir(explicit?: string): string {
   throw new Error(`找不到 S0 规范目录（尝试：${cands.join(", ")}）；请设置 FENCE_SPEC_DIR`);
 }
 
+type SchemaFile = "common" | "operations" | "messages" | "ca3" | "v1_1";
+
 export interface SchemaError {
   path: string;
   message: string;
@@ -45,10 +47,12 @@ export class Schemas {
     if (existsSync(ca3Schema)) {
       this.ajv.addSchema(parseStrict(readFileSync(ca3Schema, "utf8")).value as object);
     }
+    const v11Schema = path.join(this.specDir, "v1_1", "v1_1.json");
+    this.ajv.addSchema(parseStrict(readFileSync(v11Schema, "utf8")).value as object);
   }
 
-  /** file: common | operations | messages | ca3；definition 省略则校验根 Schema。 */
-  validator(file: "common" | "operations" | "messages" | "ca3", definition?: string): ValidateFunction {
+  /** file: common | operations | messages | ca3 | v1_1；definition 省略则校验根 Schema。 */
+  validator(file: SchemaFile, definition?: string): ValidateFunction {
     const key = `${file}#${definition ?? ""}`;
     let v = this.cache.get(key);
     if (!v) {
@@ -60,10 +64,20 @@ export class Schemas {
     return v;
   }
 
-  check(file: "common" | "operations" | "messages" | "ca3", definition: string | undefined, value: unknown): SchemaError[] {
+  check(file: SchemaFile, definition: string | undefined, value: unknown): SchemaError[] {
     const v = this.validator(file, definition);
     if (v(value)) return [];
     return (v.errors ?? []).map((e: ErrorObject) => ({ path: e.instancePath, message: `${e.keyword}: ${e.message ?? ""}` }));
+  }
+
+  private requestDefinition(op: string): [SchemaFile, string] {
+    if (op === "alarm.profile.list" || op === "alarm.remote") return ["v1_1", `${op}.request`];
+    if (op === "cfg.ca.get" || op === "cfg.ca.set" || op === "cfg.ca.reset") return ["ca3", "request"];
+    return ["operations", `${op}.request`];
+  }
+
+  checkRequest(op: string, req: unknown): SchemaError[] {
+    return this.check(...this.requestDefinition(op), req);
   }
 
   /** 应答校验：成功应答用 `<op>.response`（或 CA3 扩展定义），错误应答用 common#error；码 9 另校验冲突形态。 */
@@ -73,6 +87,9 @@ export class Schemas {
       if (op === "cfg.ca.get") return this.check("ca3", "get_response", resp);
       if (op === "cfg.ca.set") return this.check("ca3", "set_response", resp);
       if (op === "cfg.ca.reset") return this.check("ca3", "reset_response", resp);
+      if (op === "dev.status" || op === "alarm.profile.list" || op === "alarm.remote") {
+        return this.check("v1_1", `${op}.response`, resp);
+      }
       return this.check("operations", `${op}.response`, resp);
     }
     const errs = this.check("common", "error", resp);
@@ -93,7 +110,7 @@ export class Schemas {
 
   hasOperation(op: string): boolean {
     try {
-      this.validator("operations", `${op}.request`);
+      this.validator(...this.requestDefinition(op));
       return true;
     } catch {
       return false;

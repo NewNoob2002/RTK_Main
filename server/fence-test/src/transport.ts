@@ -10,6 +10,14 @@ export interface TransportCallbacks {
 
 export interface Transport extends Publisher {
   readonly connected: boolean;
+  publish(topic: string, payload: string, qos: 0 | 1, retain?: boolean): void;
+  subscribe?(topics: Subscription[]): void;
+  unsubscribe?(topics: string[]): void;
   start(): void;
   stop(): Promise<void>;
+}
+
+export interface Subscription {
+  topic: string;
+  qos: 0 | 1;
 }

@@ -162,7 +162,7 @@ export class TbTransport implements Transport {
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(url, { handshakeTimeout: IO_TIMEOUT_MS, maxPayload: 1024 * 1024 });
       this.socket = ws;
-      this.subscribe(ws, token, signal);
+      this.subscribeTelemetry(ws, token, signal);
     } catch {
       if (signal.aborted) return;
       this.token = undefined;
@@ -171,7 +171,7 @@ export class TbTransport implements Transport {
     }
   }
 
-  private subscribe(ws: WebSocket, token: string, signal: AbortSignal): void {
+  private subscribeTelemetry(ws: WebSocket, token: string, signal: AbortSignal): void {
     const closed = new AbortController();
     this.socketSignal = AbortSignal.any([signal, closed.signal]);
     const subs = new Map<number, { sn: string; active: boolean; online?: boolean; latest: Map<string, Point> }>();

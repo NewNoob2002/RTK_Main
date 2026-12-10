@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { startControl } from "./control.js";
+import { OPS } from "../protocol/codes.js";
 import { SimFleet } from "./fleet.js";
 
 const { values: v } = parseArgs({
@@ -19,6 +20,7 @@ const { values: v } = parseArgs({
     "control-host": { type: "string" },
     "state-dir": { type: "string" },
     seed: { type: "boolean" },
+    legacy: { type: "boolean" },
     ca3: { type: "boolean" },
     "ca3-mqtt-pem": { type: "string" },
     slots: { type: "string" },
@@ -29,7 +31,7 @@ const { values: v } = parseArgs({
 });
 
 if (v.help) {
-  console.log(`用法: sim --broker <url> [--sn A,B | --count N --prefix P] [--seed] [--ca3] [--ca3-mqtt-pem file]
+  console.log(`用法: sim --broker <url> [--sn A,B | --count N --prefix P] [--seed] [--legacy [--ca3]] [--ca3-mqtt-pem file]
           [--telemetry-ms 5000] [--control-port 7071] [--state-dir dir] [--slots 10] [--max-up-bytes 1024] [--max-down-bytes 1500]
 环境变量: MQTT_URL MQTT_USERNAME MQTT_PASSWORD SIM_CONTROL_TOKEN`);
   process.exit(0);
@@ -42,10 +44,11 @@ const fleet = new SimFleet({
   username: v.username ?? process.env.MQTT_USERNAME,
   password: v.password ?? process.env.MQTT_PASSWORD,
   sns,
-  telemetryMs: v["telemetry-ms"] ? Number(v["telemetry-ms"]) : 0,
+  telemetryMs: v["telemetry-ms"] ? Number(v["telemetry-ms"]) : 5000,
   stateDir: v["state-dir"],
   seed: v.seed,
   device: {
+    ops: v.legacy ? OPS : undefined,
     slots: v.slots ? Number(v.slots) : undefined,
     maxUpBytes: v["max-up-bytes"] ? Number(v["max-up-bytes"]) : undefined,
     maxDownBytes: v["max-down-bytes"] ? Number(v["max-down-bytes"]) : undefined,

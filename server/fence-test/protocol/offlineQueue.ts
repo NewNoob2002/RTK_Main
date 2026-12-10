@@ -31,7 +31,7 @@ export const WRITE_OPS = new Set(["fence.put", "fence.patch", "fence.del", "alar
 export class OfflineQueue {
   private items: QueueItem[] = [];
   private seq = 0;
-  private busy = false;
+  private readonly draining = new Set<string>();
   constructor(
     private readonly now: () => number = Date.now,
     private readonly ttlMs: number = PROTO.OFFLINE_TTL_MS,
@@ -63,6 +63,9 @@ export class OfflineQueue {
   /** 设备 SN 被复用/重新登记：该设备所有未完成条目丢弃。 */
   discardAll(sn: string, why: string): void {
     for (const i of this.items) if (i.sn === sn && (i.status === "pending" || i.status === "sending")) this.finish(i, "discarded", why);
+  }
+  removeDevice(sn: string): void {
+    this.items = this.items.filter((i) => i.sn !== sn);
   }
   /** 手动丢弃一条待处理意图。 */
   discard(qid: number, why = "用户丢弃"): boolean {
@@ -97,12 +100,13 @@ export class OfflineQueue {
    * 按序处理某设备的待发条目。getBaseline 应返回最新基线；每次写成功后调用 onWritten 让调用方刷新基线。
    * 返回本次处理的条目。
    */
-  async drain(sn: string, client: FenceClient, getBaseline: () => Baseline | undefined, onWritten?: () => Promise<void>): Promise<QueueItem[]> {
-    if (this.busy) return [];
-    this.busy = true;
+  async drain(sn: string, client: FenceClient, getBaseline: () => Baseline | undefined, onWritten?: () => Promise<void>, canSend = () => true): Promise<QueueItem[]> {
+    if (this.draining.has(sn)) return [];
+    this.draining.add(sn);
     const out: QueueItem[] = [];
     try {
       for (const item of this.items.filter((i) => i.sn === sn && i.status === "pending")) {
+        if (!canSend()) break;
         out.push(item);
         const t = this.now();
         if (t >= item.expires_at) {
@@ -122,6 +126,7 @@ export class OfflineQueue {
         item.status = "sending";
         this.onChange?.(item);
         const r = await this.send(client, item.intent);
+        if (!this.items.includes(item)) break;
         if (r.kind === "ok") {
           this.finish(item, "done", "已写入", r.data);
           await onWritten?.();
@@ -134,7 +139,7 @@ export class OfflineQueue {
         } else this.finish(item, "failed", describe(r));
       }
     } finally {
-      this.busy = false;
+      this.draining.delete(sn);
     }
     return out;
   }

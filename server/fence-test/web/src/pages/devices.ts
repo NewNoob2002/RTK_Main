@@ -1,5 +1,6 @@
-import { api, onWs } from "../api.js";
-import { clear, fmtDateTime, h, badge } from "../dom.js";
+import { api, onWs, onWsState, wsState } from "../api.js";
+import { fmtDateTime, h, badge, toast, debounce } from "../dom.js";
+import { alarmBadges, battery, capabilityBadges, fixBadge, hasFenceAlarm, signal, type DeviceSummary } from "./deviceStatus.js";
 
 export const SYNC_LABEL: Record<string, [string, string]> = {
   unknown: ["未知", "mut"],
@@ -16,54 +17,187 @@ export const syncBadge = (s: string): HTMLElement => {
 };
 
 export function devicesPage(root: HTMLElement): () => void {
-  const devices = new Map<string, any>();
+  const devices = new Map<string, DeviceSummary>();
   const body = h("tbody", { test: "device-rows" });
   const info = h("span", { class: "muted" });
-  const render = (): void => {
-    clear(body);
-    const list = [...devices.values()].sort((a, b) => a.sn.localeCompare(b.sn));
-    for (const d of list) {
-      body.appendChild(
-        h(
-          "tr",
-          { test: `dev-${d.sn}` },
-          h("td", {}, h("a", { href: `#/devices/${encodeURIComponent(d.sn)}`, text: d.sn })),
-          h("td", {}, badge(d.online ? "在线" : "离线", d.online ? "ok" : "mut")),
-          h("td", { test: "sync" }, syncBadge(d.sync_state), " ", h("span", { class: "muted", text: d.sync_note ?? "" })),
-          h("td", { text: d.fw ?? "—" }),
-          h("td", { text: `${d.slots_used ?? 0}/${d.slots_total ?? 0}` }),
-          h("td", { text: d.set_ver ?? "—" }),
-          h("td", { class: "mono", text: d.position ? `${d.position.lat.toFixed(6)}, ${d.position.lon.toFixed(6)}` : "—" }),
-          h("td", { text: d.queue_pending ? `${d.queue_pending} 待发` : "—" }),
-          h("td", {}, d.conflicts_open ? badge(`${d.conflicts_open} 冲突`, "err") : "—"),
-          h("td", { text: fmtDateTime(d.last_seen) }),
-        ),
-      );
+  const online = h("strong");
+  const offline = h("strong");
+  const alarms = h("strong");
+  const search = h("input", { type: "search", placeholder: "搜索 SN、别名或固件", "aria-label": "搜索设备", oninput: () => render() });
+  const filter = h("select", { "aria-label": "筛选设备", onchange: () => render() },
+    ...[["all", "全部设备"], ["online", "仅在线"], ["offline", "仅离线"], ["paused", "已暂停"], ["alarm", "有报警"], ["v11", "支持 v1.1"]].map(([value, text]) => h("option", { value, text })));
+  const hasAlarm = (d: DeviceSummary) => d.online && (hasFenceAlarm(d) || d.health.remote_alarm === 1);
+  let alive = true;
+  let changesDuringLoad: Set<string> | undefined;
+  const detail = (sn: string) => `#/devices/${encodeURIComponent(sn)}`;
+  const deviceApi = (sn: string) => `/api/devices/${encodeURIComponent(sn)}`;
+  const dialog = h("dialog", { class: "card manage-device-dialog", "aria-labelledby": "device-dialog-title" });
+  const created = h("div", { class: "btn-group device-created", role: "status" });
+  let createdSn: string | undefined;
+
+  function updateRow(sn: string, device?: DeviceSummary): void {
+    changesDuringLoad?.add(sn);
+    if (device) devices.set(sn, device);
+    else {
+      devices.delete(sn);
+      if (createdSn === sn) created.replaceChildren();
     }
-    info.textContent = `共 ${list.length} 台`;
-  };
+    renderSoon();
+  }
+
+  async function changeDevice(sn: string, patch: { alias?: string; enabled?: boolean }): Promise<boolean> {
+    const r = await api("PATCH", deviceApi(sn), patch);
+    if (!alive) return false;
+    if (r.status !== 200) {
+      toast(r.body?.message ?? "更新设备失败", "err");
+      return false;
+    }
+    updateRow(sn, r.body.device);
+    return true;
+  }
+
+  function openDialog(title: string, submitLabel: string, submit: () => Promise<boolean>, fields: HTMLElement[], danger = false): void {
+    const save = h("button", { class: danger ? "danger" : "primary", text: submitLabel, test: "device-dialog-save" });
+    const form = h("form", { onsubmit: async (e) => {
+      e.preventDefault();
+      save.disabled = true;
+      if (await submit() && dialog.contains(form)) dialog.close();
+      save.disabled = false;
+    } },
+    h("h3", { id: "device-dialog-title", text: title }), ...fields,
+    h("div", { class: "btn-group" }, save,
+      h("button", { type: "button", text: "取消", onclick: () => dialog.close() })));
+    dialog.replaceChildren(form);
+    dialog.showModal();
+  }
+
+  function editAlias(d: DeviceSummary): void {
+    const alias = h("input", { value: d.alias, maxLength: 64, autofocus: "", test: "device-edit-alias" });
+    openDialog(`编辑 ${d.sn} 的别名`, "保存别名", () => changeDevice(d.sn, { alias: alias.value }),
+      [h("label", {}, "别名 / 备注", alias)]);
+  }
+
+  function deleteDevice(d: DeviceSummary): void {
+    const retained = h("input", { type: "checkbox", checked: true, test: "device-clear-retained" });
+    const logs = h("input", { type: "checkbox", test: "device-purge-logs" });
+    openDialog(`删除设备 ${d.sn}？`, "确认删除", async () => {
+      const r = await api("DELETE", deviceApi(d.sn), { clearRetained: retained.checked, purgeLogs: logs.checked });
+      if (!alive) return false;
+      if (r.status !== 200) {
+        toast(r.body?.message ?? "删除设备失败", "err");
+        return false;
+      }
+      updateRow(d.sn);
+      return true;
+    }, [
+      h("p", { text: "将移除平台保存的围栏、报警档案、冲突与离线队列。" }),
+      h("label", { class: "inline" }, retained, "同时清理 Broker 保留状态"),
+      h("label", { class: "inline" }, logs, "清理历史日志"),
+    ], true);
+  }
+
+  function render(): void {
+    const all = [...devices.values()];
+    const query = search.value.trim().toLowerCase();
+    const list = all.filter((d) => {
+      if (query && !`${d.sn} ${d.alias} ${d.fw ?? ""}`.toLowerCase().includes(query)) return false;
+      if (filter.value === "online") return d.online;
+      if (filter.value === "offline") return !d.online;
+      if (filter.value === "paused") return !d.enabled;
+      if (filter.value === "alarm") return hasAlarm(d);
+      if (filter.value === "v11") return d.capabilities.supportsProfileList || d.capabilities.supportsRemoteAlarm || !!d.telemetry;
+      return true;
+    }).sort((a, b) => Number(b.online) - Number(a.online) || a.sn.localeCompare(b.sn));
+    const live = all.filter((d) => d.online).length;
+    online.textContent = String(live);
+    offline.textContent = String(all.length - live);
+    alarms.textContent = String(all.filter(hasAlarm).length);
+    info.textContent = `${list.length} / ${all.length} 台`;
+    const rows = list.map((d) => h("tr", { test: `dev-${d.sn}` },
+      h("td", {}, h("a", { href: detail(d.sn), class: "device-link mono", text: d.sn }),
+        d.alias && h("div", { class: "device-link", text: d.alias, test: "device-alias" }),
+        h("div", { class: "badge-row" }, ...capabilityBadges(d)), h("small", { class: "muted", text: d.fw ?? "—" })),
+      h("td", {}, d.enabled ? badge(d.online ? "在线" : "离线", d.online ? "ok" : "mut") : badge("已暂停", "warn"),
+        h("div", { class: "badge-row", test: "sync", title: d.sync_note }, syncBadge(d.sync_state), d.conflicts_open > 0 && badge(`${d.conflicts_open} 冲突`, "err"))),
+      h("td", {}, fixBadge(d.fix), h("div", { class: "badge-row" }, d.health.net_rtk === undefined ? null : badge(d.health.net_rtk ? "网络 RTK" : "无网络差分", d.health.net_rtk ? "ok" : "mut"))),
+      h("td", {}, battery(d.health), h("div", {}, signal(d.health.csq))),
+      h("td", {}, h("div", { class: "badge-row" }, ...alarmBadges(d))),
+      h("td", { class: "mono" }, h("div", { text: `set ${d.telemetry?.set_ver ?? d.set_ver ?? "—"}` }), h("div", { text: `profile ${d.telemetry?.profile_rev ?? d.profile_rev ?? "—"}` })),
+      h("td", { class: "timestamp", text: fmtDateTime(d.last_seen) }),
+      h("td", {}, h("div", { class: "btn-group device-row-actions" },
+        h("button", { class: "sm", text: "编辑别名", onclick: () => editAlias(d) }),
+        h("button", { class: "sm", text: d.enabled ? "暂停监听" : "恢复监听", onclick: () => void changeDevice(d.sn, { enabled: !d.enabled }) }),
+        h("button", { class: "sm danger", text: "删除", onclick: () => deleteDevice(d) }))),
+    ));
+    body.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "8", class: "empty", text: "没有符合条件的设备" }))]));
+  }
+
+  const renderSoon = debounce(render);
   const load = async (): Promise<void> => {
-    const r = await api("GET", "/api/devices");
-    if (r.status !== 200) return;
-    devices.clear();
-    for (const d of r.body.devices) devices.set(d.sn, d);
-    render();
-  };
-  const head = ["SN", "在线", "同步状态", "固件", "槽占用", "set_ver", "GGA 位置", "离线队列", "冲突", "最后通信"];
-  root.appendChild(
-    h(
-      "div",
-      { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "设备列表 ", info), h("button", { class: "primary sm", text: "刷新", onclick: () => void load(), test: "refresh" })),
-      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...head.map((t) => h("th", { text: t })))), body)),
-    ),
-  );
-  void load();
-  const off = onWs((m) => {
-    if (m.t === "device" && m.device) {
-      devices.set(m.device.sn, m.device);
+    const changed = new Set<string>();
+    changesDuringLoad = changed;
+    try {
+      const r = await api<{ devices: DeviceSummary[] }>("GET", "/api/devices");
+      if (!alive || changesDuringLoad !== changed) return;
+      if (r.status !== 200) return toast("读取设备列表失败", "err");
+      for (const sn of devices.keys()) if (!changed.has(sn)) devices.delete(sn);
+      for (const d of r.body.devices) {
+        if (!changed.has(d.sn)) devices.set(d.sn, d);
+      }
       render();
+    } finally {
+      if (changesDuringLoad === changed) changesDuringLoad = undefined;
     }
+  };
+
+  const sn = h("input", { required: "", maxLength: 64, class: "mono", test: "device-create-sn" });
+  const alias = h("input", { maxLength: 64, test: "device-create-alias" });
+  const enabled = h("input", { type: "checkbox", checked: true, test: "device-create-enabled" });
+  const submit = h("button", { class: "primary", text: "创建设备", test: "device-create-save" });
+  const form = h("form", { class: "card", hidden: "", test: "device-create-form", onsubmit: async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    const r = await api("POST", "/api/devices", { sn: sn.value, alias: alias.value, enabled: enabled.checked });
+    submit.disabled = false;
+    if (!alive) return;
+    if (r.status !== 201) return toast(r.body?.message ?? "创建设备失败", "err");
+    const d = r.body.device as DeviceSummary;
+    updateRow(d.sn, d);
+    createdSn = d.sn;
+    created.replaceChildren(h("span", { text: `已登记 ${d.sn}` }),
+      h("a", { class: "btn sm", href: `${detail(d.sn)}?tab=fences`, text: "进入详情预配围栏", test: "device-provision" }));
+    form.reset();
+    enabled.checked = true;
+    toggleCreate(false);
+  } },
+  h("div", { class: "form-grid" }, h("label", {}, "设备 SN", sn), h("label", {}, "别名 / 备注", alias)),
+  h("label", { class: "inline" }, enabled, "启用监听"),
+  h("div", { class: "btn-group" }, submit, h("button", { type: "button", text: "取消", onclick: () => toggleCreate(false) })));
+  const add = h("button", { class: "primary", text: "+ 添加设备", test: "device-create", "aria-expanded": "false", onclick: () => toggleCreate(form.hidden) });
+  function toggleCreate(show: boolean): void {
+    form.hidden = !show;
+    add.setAttribute("aria-expanded", String(show));
+    (show ? sn : add).focus();
+  }
+
+  const kpi = (label: string, value: HTMLElement) => h("div", { class: "fleet-kpi" }, h("span", { text: label }), value);
+  root.append(
+    h("div", { class: "page-head" }, h("h2", { text: "设备总览" }),
+      h("div", { class: "btn-group" }, add, h("a", { class: "btn sm", href: "#/mqtt", text: "MQTT 订阅管理", test: "manage-subscriptions" }),
+        h("button", { class: "sm", text: "刷新", onclick: () => void load(), test: "refresh" }))),
+    form, created, dialog,
+    h("div", { class: "fleet-metrics" }, kpi("在线设备", online), kpi("离线设备", offline), kpi("报警中", alarms)),
+    h("section", { class: "card" },
+      h("div", { class: "card-head" }, h("div", { class: "device-filters" }, search, filter), info),
+      h("div", { class: "table-wrap" }, h("table", { class: "fleet-table" },
+        h("thead", {}, h("tr", {}, ...["设备 / 协议", "连接 / 同步", "定位", "电量 / 4G", "报警", "修订号", "最近活跃", "操作"].map((text) => h("th", { text })))), body))),
+  );
+  render();
+  const off = onWs((m) => {
+    if (m.t === "device" && m.device) updateRow(m.device.sn, m.device);
+    if (m.t === "device_deleted") updateRow(m.sn);
   });
-  return off;
+  const offState = onWsState(() => { if (wsState.connected) void load(); });
+  void load();
+  return () => { alive = false; dialog.close(); off(); offState(); renderSoon.cancel(); };
 }

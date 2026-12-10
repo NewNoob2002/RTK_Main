@@ -29,7 +29,8 @@ export class FenceMap {
   };
 
   constructor(el: HTMLElement, center: Pt = { lat: 31.23, lon: 121.47 }, zoom = 13) {
-    this.map = L.map(el, { zoomControl: true, attributionControl: true }).setView(ll(center), zoom);
+    // Leaflet 的缩放动画会在图层卸载后触发回调，切页或实时删除设备时须避免这个竞态。
+    this.map = L.map(el, { zoomControl: true, attributionControl: true, zoomAnimation: false }).setView(ll(center), zoom);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>' }).addTo(this.map);
     this.shapes.addTo(this.map);
     this.extra.addTo(this.map);

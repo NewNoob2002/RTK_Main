@@ -10,6 +10,7 @@ import { Logger } from "../log.js";
 import { SimFleet } from "../../sim/fleet.js";
 
 export interface Broker {
+  instance: ReturnType<typeof createBroker>;
   url: string;
   port: number;
   close(): Promise<void>;
@@ -21,6 +22,7 @@ export async function startBroker(): Promise<Broker> {
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
   const port = (srv.address() as { port: number }).port;
   return {
+    instance: aedes,
     url: `mqtt://127.0.0.1:${port}`,
     port,
     close: () =>

@@ -9,6 +9,7 @@ import type { Db, MqttLogRow, LogFilter } from "./db.js";
 import { HttpError, type DeviceManager, type Reply } from "./manager.js";
 import type { Logger } from "./log.js";
 import { InputError, int, optU32, parseSlot } from "./input.js";
+import { parseStrict } from "../protocol/json.js";
 import { SN_RE } from "../protocol/topics.js";
 import { inspectCaPem } from "../protocol/ca3.js";
 import { redactValue } from "./redact.js";
@@ -85,7 +86,7 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(text);
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJson(req: IncomingMessage, integerField?: string): Promise<unknown> {
   const ct = (req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   const chunks: Buffer[] = [];
   let n = 0;
@@ -97,8 +98,15 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   if (n === 0) return undefined;
   if (ct !== "application/json") throw new StatusError(415, { error: "unsupported-media-type", message: "请求体必须是 application/json" });
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
+    const bytes = Buffer.concat(chunks);
+    if (integerField) {
+      const { value, floatPaths } = parseStrict(bytes);
+      if (floatPaths.includes(`/${integerField}`)) throw new InputError(`${integerField} 必须为整数`);
+      return value;
+    }
+    return JSON.parse(bytes.toString("utf8"));
+  } catch (e) {
+    if (e instanceof InputError) throw e;
     throw new StatusError(400, { error: "invalid-json" });
   }
 }
@@ -106,6 +114,19 @@ const obj = (v: unknown): Record<string, unknown> => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw new InputError("请求体必须是 JSON 对象");
   return v as Record<string, unknown>;
 };
+
+function deleteFlag(body: Record<string, unknown>, query: URLSearchParams, key: string): boolean | undefined {
+  const v = body[key];
+  if (v !== undefined) {
+    if (typeof v !== "boolean") throw new InputError(`${key} 必须为布尔值`);
+    return v;
+  }
+  const q = query.get(key);
+  if (q === null) return undefined;
+  if (q === "1" || q === "true") return true;
+  if (q === "0" || q === "false") return false;
+  throw new InputError(`${key} 必须为 0 或 1`);
+}
 
 const CSV_UNSAFE = /^[=+\-@\t\r]/;
 function csvCell(v: unknown): string {
@@ -190,6 +211,7 @@ export function createHttp(deps: HttpDeps): Server {
       return v;
     };
     const reply = (r: Reply): void => send(res, r.status, r.body);
+    const subscriptionReply = ({ mode, active, custom }: ReturnType<DeviceManager["getSubscriptions"]>) => ({ mode, active, custom });
 
     if (p === "/api/me" && method === "GET") return send(res, 200, { user: sess.user });
     if (p === "/api/logout" && method === "POST") {
@@ -197,6 +219,23 @@ export function createHttp(deps: HttpDeps): Server {
       return send(res, 200, { ok: true }, { "Set-Cookie": auth.clearCookie() });
     }
     if (p === "/api/config" && method === "GET") return send(res, 200, { ...publicConfig(cfg), mqttConnected: deps.mqttConnected() });
+    if (p === "/api/mqtt/subscriptions") {
+      if (method === "GET") return send(res, 200, { ...subscriptionReply(manager.getSubscriptions()), mqttConnected: deps.mqttConnected() });
+      if (method === "POST") {
+        const { topic, qos } = obj(await readJson(req));
+        return send(res, 201, subscriptionReply(manager.addCustomSubscription(topic, qos)));
+      }
+      if (method === "DELETE") {
+        const value = await readJson(req);
+        const body = value === undefined ? {} : obj(value);
+        const topic = body.topic === undefined ? url.searchParams.get("topic") : body.topic;
+        return send(res, 200, subscriptionReply(manager.removeCustomSubscription(topic)));
+      }
+    }
+    if (p === "/api/mqtt/subscriptions/mode" && method === "PUT") {
+      const { mode } = obj(await readJson(req));
+      return send(res, 200, subscriptionReply(manager.setDiscoveryMode(mode)));
+    }
     if (p === "/api/mqtt/overview" && method === "GET") {
       return send(res, 200, {
         mqttConnected: deps.mqttConnected(),
@@ -251,11 +290,27 @@ export function createHttp(deps: HttpDeps): Server {
       return send(res, 200, inspectCaPem(b.pem, now));
     }
     if (p === "/api/devices" && method === "GET") return send(res, 200, { devices: manager.list(), mqtt_connected: deps.mqttConnected() });
+    if (p === "/api/devices" && method === "POST") {
+      const { sn, alias, enabled } = obj(await readJson(req));
+      return send(res, 201, { device: manager.createDevice(sn, alias, enabled) });
+    }
 
     if ((m = /^\/api\/devices\/([^/]+)(?:\/(.*))?$/.exec(p))) {
       const dsn = sn(m[1]);
       const rest = m[2] ?? "";
       if (rest === "" && method === "GET") return send(res, 200, manager.detail(dsn));
+      if (rest === "" && method === "PATCH") {
+        return send(res, 200, { device: manager.updateDevice(dsn, obj(await readJson(req))) });
+      }
+      if (rest === "" && method === "DELETE") {
+        const value = await readJson(req);
+        const body = value === undefined ? {} : obj(value);
+        manager.deleteDevice(dsn, {
+          purgeLogs: deleteFlag(body, url.searchParams, "purgeLogs"),
+          clearRetained: deleteFlag(body, url.searchParams, "clearRetained"),
+        });
+        return send(res, 200, { ok: true, sn: dsn });
+      }
       if (rest === "fences" && method === "GET") return send(res, 200, manager.fences(dsn));
       let fm: RegExpExecArray | null;
       if ((fm = /^fences\/(\d+)$/.exec(rest))) {
@@ -286,16 +341,19 @@ export function createHttp(deps: HttpDeps): Server {
         });
         return reply(await manager.batch(dsn, { fences, if_set_ver: optU32(b.if_set_ver, "if_set_ver") }));
       }
-      if (rest === "profiles" && method === "GET") {
-        const f = manager.fences(dsn);
-        return send(res, 200, { profile_rev: f.profile_rev, profiles: f.profiles });
+      if (rest === "remote-alarm" && method === "POST") {
+        const { active } = obj(await readJson(req, "active"));
+        if (active !== 0 && active !== 1) throw new InputError("active 必须为 0 或 1");
+        return reply(await manager.setRemoteAlarm(dsn, active));
       }
+      if (rest === "profiles" && method === "GET") return send(res, 200, manager.profiles(dsn));
+      if (rest === "profiles/refresh" && method === "POST") return reply(await manager.refreshProfiles(dsn));
       if ((fm = /^profiles\/(\d+)$/.exec(rest)) && method === "PUT") {
         const b = obj(await readJson(req));
         const { if_profile_rev, ...prof } = b;
         return reply(await manager.setProfile(dsn, int(Number(fm[1]), "type", 0, 255), prof, optU32(if_profile_rev, "if_profile_rev")));
       }
-      if (rest === "reconcile" && method === "POST") return reply((await manager.reconcileNow(dsn, "manual")) as Reply);
+      if (rest === "reconcile" && method === "POST") return reply(await manager.reconcileNow(dsn, "manual"));
       if (rest === "reset" && method === "POST") return reply(await manager.resetDevice(dsn));
       if (rest === "ca" && method === "GET") {
         const target = url.searchParams.get("target") ?? undefined;
