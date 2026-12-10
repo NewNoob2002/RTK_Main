@@ -15,6 +15,7 @@
 #include "driver/uart.h"
 #if defined(ESP_PLATFORM)
 #include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
+#include "esp_timer.h"      // pollCellTime 取 64 位单调开机毫秒，与 FenceModule::uptime() 同源
 #endif
 #include "modules/system/UartIsrCore.hpp" // UART 中断绑 core1，避免 core0 射频临界区触发 FIFO 溢出
 #include "freertos/FreeRTOS.h"
@@ -685,6 +686,7 @@ fw::Status NetModule::stopBoot() noexcept
     static_cast<void>(cutPower());
     if (initialized_) {
         rt_->engine.powerDown(rtos::nowMs());
+        rt_->cellTime.reset(); // 引擎已结算旧命令，回调不再指向调度器
     }
     if (rt_ != nullptr && rt_->uartInstalled) {
         static_cast<void>(uart_driver_delete(static_cast<uart_port_t>(uartPort_)));
@@ -854,6 +856,7 @@ void NetModule::serviceCutCleanup(uint32_t nowMs) noexcept
     // 先标记中止：powerDown 以 kAborted 结算在途 QFUPL 时 onDone 会归还借用的 CA。
     rt.httpProbe.abort(nowMs);
     rt.engine.powerDown(nowMs);
+    rt.cellTime.reset(); // 须在引擎结算旧命令之后，避免回调悬空
     if (rt.uartInstalled) {
         static_cast<void>(uart_flush_input(static_cast<uart_port_t>(uartPort_)));
         if (rt.uartQueue != nullptr) {
@@ -908,6 +911,7 @@ void NetModule::serviceShutdown(uint32_t nowMs) noexcept
             // 硬切成功后同样结算引擎在途命令并清空接收残留，下次上电从干净状态开始（r4 R2）。
             rt.httpProbe.abort(nowMs);
             rt.engine.powerDown(nowMs);
+            rt.cellTime.reset(); // 须在引擎结算旧命令之后，避免回调悬空
             if (rt.uartInstalled) {
                 static_cast<void>(uart_flush_input(static_cast<uart_port_t>(uartPort_)));
             }
@@ -1233,7 +1237,10 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     sendNtrip(nowMs, cfg);
 }
 
-/** @brief 按存储版本和时钟变化刷新 CA 元数据。 @note 启动或 kNet，AT 空闲后改绑。 */
+/**
+ * @brief 按存储版本和时钟变化刷新 CA 元数据
+ * @note 启动或 kNet，AT 空闲后改绑。证书由可用变为不可用（如 time_unknown 到 expired）时只在该边沿记一条日志。
+ */
 void NetModule::refreshMqttCa() noexcept
 {
     auto &rt = *rt_;
@@ -1242,6 +1249,10 @@ void NetModule::refreshMqttCa() noexcept
     if (rt.engine.busy() || rt.mqtt.blocksCaRefresh() ||
         (rt.mqttCaBound && rt.mqttCaRev == meta.revision && rt.mqttCaUsable == usable)) {
         return;
+    }
+    if (rt.mqttCaBound && rt.mqttCaUsable && !usable) {
+        FW_LOGW(fw::TraceCat::kSys, "mqtt: ca became unusable (%s), disconnecting",
+                ca::nameOf(meta.state));
     }
     rt.mqttCaRev = meta.revision;
     rt.mqttCaUsable = usable;
@@ -1318,6 +1329,34 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     }
     const bool mqttAllowed = enabled && cfg.enable && cfg.host.front() != '\0';
     applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), mqttAllowed));
+}
+
+/**
+ * @brief 推进 EC600U UTC 采样，取得新样本后发布到 DataCenter 并记日志
+ * @param nowMs: 32 位单调开机毫秒。
+ * @note 仅 kNet，不分配堆。驻网且未被表格或 HTTPS 探测独占 AT 通道时才排队 AT+QLTS=1；
+ *       取样锚点用与 FenceModule::uptime() 一致的 64 位开机毫秒。
+ */
+void NetModule::pollCellTime(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    const bool ready = rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
+                       !rt.shutdownFsmStarted && rt.fsm.configReady();
+    const bool blocked = rt.tableActive || rt.httpProbe.active();
+    rt.cellTime.poll(rt.engine, nowMs, ready, blocked);
+#if defined(ESP_PLATFORM)
+    // esp_timer_get_time 返回非负开机微秒。
+    const auto uptimeMs = static_cast<uint64_t>(esp_timer_get_time()) / 1000ULL;
+#else
+    const auto uptimeMs = static_cast<uint64_t>(nowMs);
+#endif
+    fence::CellTimeSample sample{};
+    if (rt.cellTime.takeSample(uptimeMs, sample)) {
+        context_->data.cellTime.write(sample);
+        const uint64_t epochSec = sample.epochMs / 1000U; // 与 PRIu64 同型，主机与固件格式一致
+        FW_LOGI(fw::TraceCat::kSys, "net: cell utc synced seq=%" PRIu32 " epoch_s=%" PRIu64,
+                sample.seq, epochSec);
+    }
 }
 
 /** @brief 按 ca/http 版本与状态刷新探测器的 CA 绑定。 @note 仅 kNet 或启动；在途探测由 Probe 暂存，下次启动前生效。 */
@@ -1600,6 +1639,7 @@ bool NetModule::poll(uint32_t nowMs) noexcept
         pollNtrip(nowMs);
     }
     pollMqtt(nowMs);
+    pollCellTime(nowMs);
     pollHttpProbe(nowMs);
     if (rt.shutdownStarted && !rt.shutdownFsmStarted) {
         serviceShutdown(nowMs);

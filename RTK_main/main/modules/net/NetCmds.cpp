@@ -7,7 +7,9 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <span>
 #include <string_view>
 
@@ -21,6 +23,7 @@
 #include "cli/Console.hpp"
 #include "cli/Out.hpp"
 #include "def/NetStatusText.hpp"
+#include "modules/fence/TimeBase.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "support/ConsoleSupport.hpp"
 #include "rtos/EspStatus.hpp"
@@ -46,6 +49,28 @@ const char *connStateName(uint8_t state) noexcept
 }
 
 /**
+ * @brief 把 CA 可信时间格式化为 ISO-8601 UTC 文本
+ * @param decision: kLink 仲裁后的 CA 时间快照
+ * @param[out] out: 输出缓冲，成功时写入 YYYY-MM-DDTHH:MM:SSZ
+ * @retval 指向 out 的 C 字符串；无有效时间或转换失败时为 "none"（静态）
+ * @note 仅 console REPL 任务，零堆，非 ISR。
+ */
+const char *formatCaUtc(const fence::CaTimeDecision &decision, std::array<char, 24U> &out) noexcept
+{
+    if (!decision.epochSec.has_value()) {
+        return "none";
+    }
+    // epochSec 为 [2024, 2080) 内的 Unix 秒，time_t 在 IDF 工具链为 64 位，转换无损。
+    const auto seconds = static_cast<std::time_t>(*decision.epochSec);
+    std::tm parts{};
+    if (gmtime_r(&seconds, &parts) == nullptr ||
+        std::strftime(out.data(), out.size(), "%Y-%m-%dT%H:%M:%SZ", &parts) == 0U) {
+        return "none";
+    }
+    return out.data();
+}
+
+/**
  * @brief 显示 4G 链路状态（所有档位）；ICCID 打码，APN 之外的凭据不输出
  * @param argc: 参数个数（含动词）
  * @retval 0 已输出状态
@@ -65,6 +90,25 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
                  cfg.apn.data(), cfg.user[0] != '\0' ? "set" : "empty",
                  cfg.passSet ? "set" : "empty", static_cast<unsigned>(cfg.auth),
                  cfg.enableToken != 0U ? " (pending PDP)" : "");
+    // CA 校期时间由 kLink 仲裁（GNSS 优先，其次 24 h 内 4G 网络时间），与 4G 是否在位无关，只读。
+    {
+        const auto caTime = self.data.caTime.read();
+        std::array<char, 24U> iso{};
+        const char *source = "none";
+        if (caTime.source == fence::CaTimeSource::kGnss) {
+            source = "gnss";
+        } else if (caTime.source == fence::CaTimeSource::kCell) {
+            source = "cell";
+        }
+        std::array<char, 16U> age{};
+        if (caTime.hasCell) {
+            static_cast<void>(snprintf(age.data(), age.size(), "%" PRIu32 "s", caTime.cellAgeSec));
+        } else {
+            static_cast<void>(snprintf(age.data(), age.size(), "n/a"));
+        }
+        cli::printKv("ca_time", "%s src=%s cell_age=%s%s", formatCaUtc(caTime, iso), source,
+                     age.data(), caTime.conflict ? " conflict=1" : "");
+    }
     if (!self.net.present()) {
         if (!board::hasFeature(board::current(), board::Feature::kCellular)) {
             cli::printKv("present", "no (board without cellular)");

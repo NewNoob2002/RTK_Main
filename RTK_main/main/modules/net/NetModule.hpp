@@ -23,6 +23,7 @@
 #include "fw/Lock.hpp"
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
+#include "modules/net/CellTime.hpp"
 #include "modules/net/HttpProbe.hpp"
 #include "modules/net/MqttClient.hpp"
 #include "modules/net/ServerWarning.hpp"
@@ -82,7 +83,8 @@ public:
         cellular::LinkFsm fsm{};
         cellular::NtripClient ntrip{};
         mqtt::Client mqtt{};
-        http::Probe httpProbe{}; ///< CA4：HTTPS 证书探测，仅 kNet 访问；URL/预览借用 ntripTx
+        http::Probe httpProbe{};      ///< CA4：HTTPS 证书探测，仅 kNet 访问；URL/预览借用 ntripTx
+        net::CellTimeSync cellTime{}; ///< EC600U UTC 采样调度（8 字节对齐），仅 kNet 访问
         NetMailbox mailbox{};
         NetPowerGate gate{};
         alignas(uint32_t) std::array<
@@ -356,6 +358,8 @@ private:
     void pollNtrip(uint32_t nowMs) noexcept;
     void pollMqtt(uint32_t nowMs) noexcept;
     void refreshMqttCa() noexcept;
+    /** @brief 推进 4G 网络 UTC 采样并发布新样本，安排在 MQTT 之后、HTTPS 探测之前。 @param nowMs: 单调毫秒。 @note 仅 kNet；noinline 以免增大 pollMqtt 栈帧（kNet 3 KB 栈预算）。 */
+    [[gnu::noinline]] void pollCellTime(uint32_t nowMs) noexcept;
     /** @brief 按 ca/http 版本与状态刷新探测器的 CA 绑定。 @note 仅 kNet 或启动，在途探测只暂存。 */
     void refreshHttpCa() noexcept;
     /** @brief 蜂窝链路是否允许 HTTPS 探测。 @retval 可发起或继续。 @note 仅 kNet。 */
