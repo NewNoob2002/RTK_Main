@@ -726,7 +726,7 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
             step_ = Action::kResponse;
         }
     }
-    expireWarning(now, in.enabled);
+    expireWarning(now, want);
     if (!in.ready) {
         clearSession(now);
         step_ = Action::kIdle;
@@ -809,19 +809,25 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         if (eventBackoff_) {
             return;
         }
-        Event evt;
-        fence::Stamp stamp;
-        const auto device = snapshot(in.device, stamp, &evt);
-        static_cast<void>(device);
-        if (evt.kind == EventKind::kNone) {
-            return;
+        if (!bootSent_) {
+            step_ = Action::kBoot;
+        } else if (downMs_ != 0U) {
+            step_ = Action::kNet;
+        } else {
+            Event evt;
+            fence::Stamp stamp;
+            const auto device = snapshot(in.device, stamp, &evt);
+            static_cast<void>(device);
+            if (evt.kind == EventKind::kNone) {
+                return;
+            }
+            eventKind_ = evt.kind;
+            eventKey_ = evt.kind == EventKind::kChanged ? evt.setVer
+                        : evt.kind == EventKind::kAlarm ? evt.seq
+                                                        : 0U;
+            out_ = event(writer_, tx(), evt, in.fw);
+            step_ = Action::kEvent;
         }
-        eventKind_ = evt.kind;
-        eventKey_ = evt.kind == EventKind::kChanged ? evt.setVer
-                    : evt.kind == EventKind::kAlarm ? evt.seq
-                                                    : 0U;
-        out_ = event(writer_, tx(), evt, in.fw);
-        step_ = Action::kEvent;
     }
     issue(at, now, in);
 }
@@ -932,8 +938,13 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
     case Action::kBoot:
         if (success) {
             bootSent_ = true;
+            step_ = downMs_ != 0U ? Action::kNet : Action::kRun;
+        } else {
+            // dev.boot 发布失败但链路仍在：回退到 kRun 并经事件退避后再重发，避免阻塞下行或永久丢失。
+            eventBackoff_ = true;
+            eventRetryAt_ = now + kEventRetryMs;
+            step_ = Action::kRun;
         }
-        step_ = downMs_ != 0U ? Action::kNet : Action::kRun;
         return;
     case Action::kEvent:
         // 发布失败但链路仍在：事件留队，退避后再取，避免紧循环重发。
@@ -952,8 +963,17 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         }
         eventKind_ = EventKind::kNone;
         eventKey_ = 0U;
-        [[fallthrough]];
+        step_ = Action::kRun;
+        return;
     case Action::kNet:
+        if (success) {
+            downMs_ = 0U;
+        } else {
+            eventBackoff_ = true;
+            eventRetryAt_ = now + kEventRetryMs;
+        }
+        step_ = Action::kRun;
+        return;
     case Action::kTelemetry:
         step_ = Action::kRun;
         return;
@@ -1046,7 +1066,8 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
         requests_.handle(json, rx(), fence_, device, response_.nowMs, oversized, caPort_, secure);
     if (const auto remote = requests_.takeRemoteAlarm()) {
         setWarning(now, *remote);
-        expireWarning(now, in.enabled);
+        const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
+        expireWarning(now, want);
     }
     if (dispatch == Dispatch::kReply) {
         out_ = requests_.response(writer_, tx(), rx(), in.fw);

@@ -1232,7 +1232,8 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     if (rt.mqtt.caResetRequired() && rt.fsm.requestReset(nowMs)) {
         rt.mqtt.caResetStarted(nowMs);
     }
-    applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), enabled));
+    const bool mqttAllowed = enabled && cfg.enable && cfg.host.front() != '\0';
+    applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), mqttAllowed));
 }
 
 void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept

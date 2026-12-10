@@ -964,18 +964,64 @@ void testRemoteAlarmFlag()
     TEST_ASSERT_EQUAL(app::net::ServerWarningAction::kStop,
                       app::net::stepServerWarning(tracker, m.mqtt.warning(), true));
 
-    // ④ 重新开启后停用：remote_alarm 清零，再次启用不沿用旧值。
+    // ④ 重新开启后通过 mqtt.enable=0 / 清空 host / 停用链路关闭：remote_alarm 均立即清零。
     m.rx("p2/P2-001/req", kOn3, kOn3.size());
     m.feed("\r\n>");
     m.feed("OK\r\n+QMTPUBEX: 2,9,0\r\n");
     m.tick();
     TEST_ASSERT_EQUAL_UINT8(1U, m.mqtt.warning().value);
+    m.cfg.enable = false;
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+    m.cfg.enable = true;
     m.enabled = false;
     m.tick();
     TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
     m.enabled = true;
     m.tick();
     TEST_ASSERT_EQUAL_UINT8(2U, m.mqtt.warning().value);
+}
+
+/** @brief dev.boot 发布失败且 TCP 未断时，经 2 s 退避后自动补发。 */
+void testBootPublishRetryBackoff()
+{
+    Modem m;
+    m.cfg.interval = 3600U;
+    m.tick();
+    m.plainSetup();
+    m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    m.exchange("AT+QMTSUB=2,1,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,1,0,1\r\n");
+    m.expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
+    m.feed(">");
+    m.expect(R"({"online":true})");
+    m.feed("OK\r\n+QMTPUBEX: 2,2,0\r\n");
+    m.tick();
+    // 首次 dev.boot 发布返回失败（非 0），TCP 保持在线。
+    m.expect("AT+QMTPUBEX=2,3,1,0,\"p2/P2-001/evt\",64\r");
+    m.feed(">");
+    m.expect(R"({"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0})");
+    m.feed("OK\r\n+QMTPUBEX: 2,3,2\r\n");
+    m.tick();
+    m.tick();
+    // 首次遥测仍正常发送（未被退避阻塞）。
+    m.expect("AT+QMTPUBEX=2,0,0,0,\"p2/P2-001/telemetry\",76\r");
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+    const size_t beforeRetry = m.wire.size();
+    m.tick(1000U);
+    TEST_ASSERT_EQUAL_UINT(beforeRetry, m.wire.size());
+    // 2 s 退避到期后自动补发 dev.boot，成功后不再重复发送。
+    m.tick(1500U);
+    m.expect("AT+QMTPUBEX=2,4,1,0,\"p2/P2-001/evt\",64\r");
+    m.feed(">");
+    m.expect(R"({"v":1,"evt":"dev.boot","fw":"test","set_ver":0,"profile_rev":0})");
+    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+    m.tick();
+    const size_t afterOk = m.wire.size();
+    m.tick(3000U);
+    TEST_ASSERT_EQUAL_UINT(afterOk, m.wire.size());
 }
 
 /** @brief 连续配置写入不会压住旧连接的关闭，也不会在关闭确认前重配。 */
@@ -1796,6 +1842,7 @@ int main()
     RUN_TEST(testSubscribeRejectedStaysStandard);
     RUN_TEST(testReliableAlarmEventAck);
     RUN_TEST(testRemoteAlarmFlag);
+    RUN_TEST(testBootPublishRetryBackoff);
     RUN_TEST(testConnectIdentity);
     RUN_TEST(testConnectIdentityMax);
     RUN_TEST(testConnectIdentityDuringBackoff);
