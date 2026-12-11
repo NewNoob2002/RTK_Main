@@ -25,7 +25,7 @@
 | esp_timer / 指示 | PASS | `ind`：`maxTimerLateUs=29`，`fault=0`。 |
 | I2C 充电 | PASS | 启动日志 `charger=ok`。 |
 | NVS 兼容 | PASS | 升级后 SN 与 NTRIP 配置保持。 |
-| SPP 双连接 | 未测 | 软路由第二控制器未配对，`spp_rtcm_mix.py` 不支持指定本地适配器。 |
+| SPP 双连接（PHONE + ALARM） | PASS | 软路由两块控制器分别连接：`2D:16:DE:22:24:AD` 作 PHONE 跑 40 s 混合负载，产品请求 797/797 应答、丢失 0、RTT P99 50 ms；`15:E2:19:53:79:02` 经 `bt trust` 入白名单作 ALARM，每 1 s 发 0x41 心跳，50 s 内收到 0x40 推送 48 次，会话未断。期间 `sessions 2/2`。预备轮中第二台未知设备不发 HELLO 被 5 s PENDING 超时断开、静默 ALARM 被 3 s 超时断开，均符合 `LinkManager.hpp` 规则。测试后已 `bt untrust`。证据 `dual-phone-alarm-*.log`、`dual-*.log`、`dual2-*.log`、`dual3-*.log`。 |
 
 ## 资源
 
@@ -40,9 +40,9 @@ BT 模式 `internal_budget` FAIL 在升级前已存在，非本次引入；v6.1.
 
 ## 观察
 
-- Bluetooth → Wi-Fi 切换时出现 `W phy_comm: Clear the flag of Bluetooth before it's set`，3 次切换均出现，切换结果正常。v6.1..v6.1.1 更新过 libphy（`9dd67381c5`、`1e8ed4ae00`），基线 v6.1 切换日志开头被截断，无法确认是否为新增，记为待对照项。
+- Bluetooth → Wi-Fi 切换时的 `W phy_comm: Clear the flag of Bluetooth before it's set` 非 v6.1.1 引入：将原 v6.1 镜像（`builds/v3.1.4`，SHA-256 前缀 `8321c4686f8b2909`）OTA 至 `app1` 后执行 `radio wifi`，同样出现该警告。告警来自 `esp_phy` 在 BT 调制解调器标志未置位时清除；`bt.c` 的 PHY 开关路径两版本一致（v6.1.1 仅改 `esp_phy_modem_init/deinit` 传参），切换结果正常。证据 `warn-v611-switch.log`、`warn-v61-switch.log`。对照后已两次 OTA 恢复两槽为 v6.1.1。
 - `i2c GPIO 21/22 not usable` 与 `gpio conflict GPIO[26]` 在 v6.1 镜像启动日志中同样出现，非本次引入。
 
 ## 收尾状态
 
-设备运行 `app0`，两槽均为 v6.1.1 镜像且 `valid`，无线模式 `bt`，配对窗口关闭。软路由与设备保留一条配对记录。
+设备运行 `app1`，两槽均为 v6.1.1 镜像且 `valid`，无线模式 `bt`，配对窗口关闭。软路由两块控制器与设备各保留一条配对记录，白名单恢复为 1 项。
