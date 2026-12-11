@@ -90,6 +90,12 @@ public:
      */
     void closed() noexcept;
 
+    /** @brief 发布 TLS 准备阶段的错误。 @param error: CA 或模组配置错误。 @note 仅 kNet。 */
+    void transportFailed(NtripError error) noexcept
+    {
+        fail(error);
+    }
+
     /**
      * @brief 喂入网络字节，进行头部/行分帧
      * @param bytes: 本块字节

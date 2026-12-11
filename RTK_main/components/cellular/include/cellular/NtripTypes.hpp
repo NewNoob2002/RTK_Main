@@ -52,6 +52,7 @@ struct NtripConfig final {
     std::array<char, kNtripPhoneFieldBytes + 1U> pass{};
     uint8_t ggaIntervalS = kNtripDefaultGgaSeconds; // 0 关闭，1–60 秒
     RtcmSourceMode source = RtcmSourceMode::kAuto;
+    bool tls = false;
 
     friend constexpr bool operator==(const NtripConfig &, const NtripConfig &) = default;
 };
@@ -74,6 +75,8 @@ enum class NtripError : uint8_t {
     kAuth,
     kNotFound,
     kResponse,
+    kTlsCa,
+    kTlsSetup,
 };
 
 using NtripMountName = std::array<char, kNtripMountBytes>;

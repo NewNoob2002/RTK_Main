@@ -16,7 +16,7 @@ import {
 } from "./p4b-shared";
 
 const NTRIP_KEYS = [
-    "ntrip.enable", "ntrip.host", "ntrip.port", "ntrip.mount",
+    "ntrip.enable", "ntrip.tls", "ntrip.host", "ntrip.port", "ntrip.mount",
     "ntrip.user", "ntrip.pass", "ntrip.gga_interval",
 ] as const;
 
@@ -121,6 +121,7 @@ export function ntripPage(ctx: PageContext): ShellPage {
         ["ntrip.enable", t(lang, "ntripOn"), "switch", { full: true }],
         ["ntrip.host", t(lang, "ntripH"), "text", { full: true }],
         ["ntrip.port", t(lang, "ntripP"), "number"],
+        ["ntrip.tls", t(lang, "ntripTls"), "switch"],
         ["ntrip.gga_interval", t(lang, "ntripG"), "number", { unit: "s", hint: "0–60 s" }],
         ["ntrip.mount", t(lang, "ntripM"), "text", { full: true, inlineAction: fetchBtn.el, after: mountExtra }],
         ["ntrip.user", t(lang, "netUsr"), "text"],

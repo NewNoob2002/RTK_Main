@@ -230,6 +230,7 @@ CELLULAR_CAPS = {
     "net.pass": {"maxLen": 31},
     "net.auth": {"min": 0, "max": 3},
     "ntrip.enable": [0, 1],
+    "ntrip.tls": [0, 1],
     "ntrip.host": {"maxLen": 63},
     "ntrip.port": {"min": 1, "max": 65535},
     "ntrip.mount": {"maxLen": 31},
@@ -481,7 +482,7 @@ class MockState:
             self.config.update({
                 "net.enable": True, "net.apn": "", "net.user": "", "net.auth": 0,
                 "net.pass": {"value": "", "set": False},
-                "ntrip.enable": scenario == "ntrip-fail", "ntrip.host": "caster.example.test",
+                "ntrip.tls": False, "ntrip.enable": scenario == "ntrip-fail", "ntrip.host": "caster.example.test",
                 "ntrip.port": 2101, "ntrip.mount": "", "ntrip.user": "",
                 "ntrip.pass": {"value": "", "set": False},
                 "ntrip.gga_interval": 5, "rtcm.source": "auto",

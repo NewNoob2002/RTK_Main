@@ -246,7 +246,7 @@ SimStatus simFromCmeCode(int32_t code) noexcept
 
 bool parseQiurc(std::string_view line, std::string_view &kind, int32_t &id) noexcept
 {
-    if (!line.starts_with("+QIURC:")) {
+    if (!line.starts_with("+QIURC:") && !line.starts_with("+QSSLURC:")) {
         return false;
     }
     const std::string_view args = argsOf(line);

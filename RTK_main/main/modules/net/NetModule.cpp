@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <span>
@@ -56,6 +57,9 @@ constexpr int kUartIntrFlags = 0;
 constexpr uint32_t kBaudBoot = 115200U;
 constexpr uint32_t kMqttConfigCoalesceMs = 1000U;
 constexpr uint32_t kMqttPollMs = 50U;
+constexpr uint32_t kNtripCaRetryMs = 1000U;
+constexpr uint32_t kNtripCaUploadMs = 3500U; // 模组文件命令超时 3 s，另留 UART 应答余量。
+constexpr auto kNtripTlsUrcPrefixes = std::to_array<std::string_view>({"+QSSLOPEN:", "+QSSLURC:"});
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
 constexpr uint32_t kNavProbeQuietMs = 5000U; // LTE 页连续查询在退出待机后不能立即重新上电。
 using Field = net_store::Field;
@@ -144,7 +148,7 @@ std::string_view mqttFix(const data::DataCenter &data) noexcept
     return device;
 }
 
-// kNet 独占：MQTT 与 HTTP 探测前缀合并后的 URC 表，init 填充后只读，须与 AtEngine 同寿命。
+// kNet 独占：LTE、NTRIP、MQTT 与 HTTP 探测前缀合并后的 URC 表，init 填充后只读，须与 AtEngine 同寿命。
 constexpr size_t kMaxUrcPrefixes = 24U;
 constinit std::array<std::string_view, kMaxUrcPrefixes> s_urc_prefixes{};
 constinit size_t s_urc_prefix_count = 0U;
@@ -356,9 +360,9 @@ bool NetModule::writeHook(void *ctx, std::span<const uint8_t> bytes) noexcept
 }
 
 /**
- * @brief 合并 MQTT（含 LTE/NTRIP）与 HTTP 探测的 URC 前缀
+ * @brief 合并 LTE、NTRIP、MQTT 与 HTTP 探测的 URC 前缀
  * @retval 静态合并表视图，生命周期为整个程序
- * @note 仅启动期 kNet 调用；表容量按两组前缀之和预留，超出的前缀会被丢弃。
+ * @note 仅启动期 kNet 调用；表容量按各组前缀之和预留，超出的前缀会被丢弃。
  */
 std::span<const std::string_view> NetModule::urcPrefixes() noexcept
 {
@@ -369,6 +373,11 @@ std::span<const std::string_view> NetModule::urcPrefixes() noexcept
         }
     }
     for (const auto prefix : http::Probe::prefixes()) {
+        if (s_urc_prefix_count < s_urc_prefixes.size()) {
+            s_urc_prefixes[s_urc_prefix_count++] = prefix;
+        }
+    }
+    for (const auto prefix : kNtripTlsUrcPrefixes) {
         if (s_urc_prefix_count < s_urc_prefixes.size()) {
             s_urc_prefixes[s_urc_prefix_count++] = prefix;
         }
@@ -1058,6 +1067,7 @@ void NetModule::stopNtrip() noexcept
         static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
     }
     rt.ntripSlot = kNoNtripSlot;
+    rt.ntripSlotTls = false;
     rt.ntrip.stop();
 }
 
@@ -1195,6 +1205,143 @@ void NetModule::pollTable(uint32_t nowMs, bool available, bool configChanged) no
     }
 }
 
+void NetModule::guardNtripTransport() noexcept
+{
+    const auto &rt = *rt_;
+    if (rt.ntripSlot == kNoNtripSlot) {
+        return;
+    }
+    const bool tls = context_->data.ntripConfig.read().tls;
+    if (tls != rt.ntripSlotTls) {
+        stopNtrip();
+    } else if (tls) {
+        const auto ca = ca::slotCa(ca::Target::kNtrip);
+        if (!ca::usable(ca.state) || ca.revision != rt.ntripCaRevision) {
+            stopNtrip();
+        }
+    }
+}
+
+void NetModule::ntripCaLine(void *ctx, std::string_view line) noexcept
+{
+    if (!line.starts_with("+QFUPL:")) {
+        return;
+    }
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
+    const auto fields = cellular::argsOf(line);
+    const auto hex = cellular::fieldAt(fields, 1U);
+    if (hex.empty()) {
+        rt.ntripCaVerified = false;
+        return;
+    }
+    uint16_t checksum = 0U;
+    constexpr int kHexBase = 16;
+    const auto [end, error] = std::from_chars(hex.begin(), hex.end(), checksum, kHexBase);
+    int32_t size = 0;
+    rt.ntripCaVerified = cellular::parseInt(cellular::fieldAt(fields, 0U), size) &&
+                         size == rt.ntripCaSize && error == std::errc{} && end == hex.end() &&
+                         checksum == rt.ntripCaChecksum;
+}
+
+void NetModule::ntripCaDone(void *ctx, const cellular::AtResponse &rsp) noexcept
+{
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
+    const bool ok = rsp.result == cellular::AtResult::kOk;
+    if (rt.ntripCaStep == NtripCaStep::kUpload) {
+        ca::releasePem(ca::Owner::kNtrip);
+        if (ok && rt.ntripCaVerified) {
+            rt.ntripCaStep = NtripCaStep::kReady;
+            return;
+        }
+    } else if (ok || rsp.result == cellular::AtResult::kCmeError ||
+               rsp.result == cellular::AtResult::kError) {
+        // 首次写入时文件可能不存在。最终以 QFUPL 已确认且大小与校验和相符为准。
+        rt.ntripCaStep = NtripCaStep::kUpload;
+        return;
+    }
+    rt.ntripCaStep = NtripCaStep::kDelete;
+    rt.ntripCaRetry = true;
+    rt.ntripCaRetryAt = rsp.nowMs + kNtripCaRetryMs;
+    rt.ntripCaFailed = rsp.result != cellular::AtResult::kAborted;
+}
+
+bool NetModule::prepareNtripCa(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    const auto meta = ca::slotCa(ca::Target::kNtrip);
+    if (!ca::usable(meta.state) || meta.size == 0U) {
+        rt.ntrip.transportFailed(cellular::NtripError::kTlsCa);
+        return false;
+    }
+    if (rt.ntripCaStep == NtripCaStep::kReady && rt.ntripCaRevision == meta.revision) {
+        return true; // UFS 在模块复位后仍在，SSL 配置和握手会重新执行。
+    }
+    if (rt.engine.busy() || rt.httpProbe.active() || !httpReady()) {
+        return false;
+    }
+    if (rt.ntripCaRevision != meta.revision) {
+        rt.ntripCaRevision = meta.revision;
+        rt.ntripCaStep = NtripCaStep::kDelete;
+        rt.ntripCaRetry = false;
+        rt.ntripCaFailed = false;
+    }
+    if (rt.ntripCaRetry && static_cast<int32_t>(nowMs - rt.ntripCaRetryAt) < 0) {
+        if (rt.ntripCaFailed) {
+            rt.ntrip.transportFailed(cellular::NtripError::kTlsSetup);
+        }
+        return false;
+    }
+    rt.ntripCaRetry = false;
+    rt.ntripCaFailed = false;
+    if (rt.ntripCaStep == NtripCaStep::kDelete) {
+        const cellular::AtCommand cmd{.text = "AT+QFDEL=\"UFS:ntrip.pem\"",
+                                      .timeoutMs = cellular::at_timeout::kMedium,
+                                      .onDone = &ntripCaDone,
+                                      .ctx = this};
+        static_cast<void>(rt.engine.submit(cmd, nowMs));
+    } else {
+        uploadNtripCa(nowMs, meta.revision, meta.size);
+    }
+    return false;
+}
+
+void NetModule::uploadNtripCa(uint32_t nowMs, uint32_t revision, uint16_t size) noexcept
+{
+    auto &rt = *rt_;
+    // 仅在上传命令可提交时借用事务缓冲，完成回调释放。MQTT、HTTPS 与导入共用此所有权。
+    std::span<const uint8_t> pem{};
+    const auto result = ca::acquirePem(ca::Target::kNtrip, ca::Owner::kNtrip, revision, pem);
+    if (result != ca::Result::kOk) {
+        rt.ntripCaRetry = true;
+        rt.ntripCaRetryAt = nowMs + kNtripCaRetryMs;
+        if (result != ca::Result::kBusy && result != ca::Result::kTransaction) {
+            rt.ntripCaFailed = true;
+            rt.ntrip.transportFailed(cellular::NtripError::kTlsSetup);
+        }
+        return;
+    }
+    rt.ntripCaSize = size;
+    unsigned checksum = 0U;
+    for (size_t i = 0U; i < pem.size(); ++i) {
+        checksum ^= static_cast<unsigned>(pem[i]) << (i % 2U == 0U ? 8U : 0U);
+    }
+    rt.ntripCaChecksum = static_cast<uint16_t>(checksum); // 每次异或均为 16 位。
+    rt.ntripCaVerified = false;
+    std::array<char, cellular::AtEngine::kCmdBytes> text{};
+    std::snprintf(text.data(), text.size(), "AT+QFUPL=\"UFS:ntrip.pem\",%zu,3,0", pem.size());
+    const cellular::AtCommand cmd{.text = text.data(),
+                                  .timeoutMs = kNtripCaUploadMs,
+                                  .onLine = &ntripCaLine,
+                                  .onDone = &ntripCaDone,
+                                  .ctx = this,
+                                  .payload = pem};
+    if (!rt.engine.submit(cmd, nowMs)) {
+        ca::releasePem(ca::Owner::kNtrip);
+        rt.ntripCaRetry = true;
+        rt.ntripCaRetryAt = nowMs + kNtripCaRetryMs;
+    }
+}
+
 /** @brief 推进 NTRIP 拉表及流连接。 @param nowMs: 单调时钟。 @note 仅 kNet。 */
 void NetModule::pollNtrip(uint32_t nowMs) noexcept
 {
@@ -1224,10 +1371,18 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     // kConnecting 也允许补登记：低电/配网停机时 FSM 会把待开槽静默回收为 Idle（N3 复审 R4）；
     // openConn 只接受 Idle，对在途打开/退避无副作用。
     const bool connecting = rt.ntrip.state() == cellular::NtripState::kConnecting;
-    if ((rt.ntripSlot == kNoNtripSlot || error || connecting) && cfg.host[0] != '\0' &&
-        (rt.tableActive || wantStream) && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port)) {
+    const bool wantsOpen = (rt.ntripSlot == kNoNtripSlot || error || connecting) &&
+                           cfg.host[0] != '\0' && (rt.tableActive || wantStream);
+    if (wantsOpen && cfg.tls && !prepareNtripCa(nowMs)) {
+        if (rt.tableActive && rt.ntrip.error() != cellular::NtripError::kNone) {
+            finishTable(rt.tableSeq.load(std::memory_order_acquire), rt.ntrip.error());
+        }
+        return;
+    }
+    if (wantsOpen && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port, cfg.tls)) {
         rt.ntrip.connect(rt.tableActive, false, nowMs);
         rt.ntripSlot = slot;
+        rt.ntripSlotTls = cfg.tls;
         rt.requestSent = false;
     }
     if (rt.ntripSlot == kNoNtripSlot) {
@@ -1700,6 +1855,7 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     serviceCutCleanup(nowMs);
     serviceShutdown(nowMs);
     serviceAtMailbox(nowMs);
+    guardNtripTransport();
     const bool backlog = drainUart(nowMs);
     rt.engine.poll(nowMs);
     applyConfig();

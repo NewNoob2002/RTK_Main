@@ -2,6 +2,7 @@
 // 覆盖 Off→Ready 全路径、L1/L2/L3 触发与退避上限、SIM/注册异常、通道失效、关机序列与上电门控。
 // 时间由测试推进（10 ms 一步），不依赖真实时钟。
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -54,6 +55,7 @@ struct Sim final {
     bool poweredDownUrc = true;
     int qiopenErr = 0;
     bool qiopenCmdError = false;
+    bool tlsConfigError = false;
     int qicloseErrors = 0;   // >0：接下来若干次 AT+QICLOSE 回 ERROR
     bool autoUrcOpen = true; // QIOPEN OK 后自动给 +QIOPEN URC
     bool chunkRx = false;    // 源表用例按 QIRD 请求切块，保留超长应答故障用例。
@@ -181,6 +183,21 @@ void handleCommand(Sim &s, const std::string &cmd)
         }
     } else if (cmd == "AT+CSQ") {
         respondOk(s, cmd, "+CSQ: 21,99");
+    } else if (cmd.starts_with("AT+QSSLCFG=")) {
+        if (s.tlsConfigError) {
+            respondErr(s, cmd, "ERROR");
+        } else {
+            respondOk(s, cmd);
+        }
+    } else if (cmd.starts_with("AT+QSSLOPEN=1,1,")) {
+        constexpr std::string_view kOpenPrefix = "AT+QSSLOPEN=1,1,";
+        respondOk(s, cmd);
+        if (s.autoUrcOpen) {
+            schedule(s,
+                     "\r\n+QSSLOPEN: " + std::string(1, cmd[kOpenPrefix.size()]) + "," +
+                         std::to_string(s.qiopenErr) + "\r\n",
+                     100U);
+        }
     } else if (cmd.rfind("AT+QIOPEN=", 0) == 0) {
         if (s.qiopenCmdError) {
             respondErr(s, cmd, "+CME ERROR: 3");
@@ -194,28 +211,28 @@ void handleCommand(Sim &s, const std::string &cmd)
                          "\r\n",
                      100U);
         }
-    } else if (cmd.rfind("AT+QICLOSE=", 0) == 0) {
+    } else if (cmd.starts_with("AT+QICLOSE=") || cmd.starts_with("AT+QSSLCLOSE=")) {
         if (s.qicloseErrors > 0) {
             --s.qicloseErrors;
             respondErr(s, cmd, "ERROR");
             return;
         }
         respondOk(s, cmd);
-    } else if (cmd.rfind("AT+QIRD=", 0) == 0) {
+    } else if (cmd.starts_with("AT+QIRD=") || cmd.starts_with("AT+QSSLRECV=")) {
+        const std::string prefix = cmd.starts_with("AT+QSSLRECV=") ? "+QSSLRECV: " : "+QIRD: ";
         if (s.rxData.empty()) {
-            respondOk(s, cmd, "+QIRD: 0");
+            respondOk(s, cmd, prefix + "0");
         } else {
             const size_t size =
                 s.chunkRx
                     ? std::min(s.rxData.size(),
                                static_cast<size_t>(std::stoul(cmd.substr(cmd.find(',') + 1U))))
                     : s.rxData.size();
-            std::string body =
-                "+QIRD: " + std::to_string(size) + "\r\n" + s.rxData.substr(0U, size);
+            std::string body = prefix + std::to_string(size) + "\r\n" + s.rxData.substr(0U, size);
             s.rxData.erase(0U, size);
             respondOk(s, cmd, body);
         }
-    } else if (cmd.rfind("AT+QISEND=", 0) == 0) {
+    } else if (cmd.starts_with("AT+QISEND=") || cmd.starts_with("AT+QSSLSEND=")) {
         s.payloadWait = static_cast<size_t>(std::stoul(cmd.substr(cmd.find(',') + 1U)));
         s.payloadGot.clear();
         schedule(s, "\r\n> ", kRespondMs);
@@ -339,7 +356,15 @@ void setup(Sim &s)
     port.ctx = &s;
     port.write = &writeHook;
     port.onUrc = &urcHook;
-    port.urcPrefixes = std::span<const std::string_view>(cellular::kUrcPrefixes);
+    static constexpr auto kUrcPrefixes = [] {
+        std::array<std::string_view, cellular::kUrcPrefixes.size() + 2U> out{};
+        const auto suffix =
+            std::copy(cellular::kUrcPrefixes.begin(), cellular::kUrcPrefixes.end(), out.begin());
+        suffix[0] = "+QSSLOPEN:";
+        suffix[1] = "+QSSLURC:";
+        return out;
+    }();
+    port.urcPrefixes = kUrcPrefixes;
     s.engine.bind(port);
     s.engine.setDeadThreshold(cellular::kPolicy.deadTimeouts);
     cellular::LinkHooks hooks;
@@ -876,20 +901,22 @@ void testConnOpenRecvSendFlow()
     Sim s;
     setup(s);
     TEST_ASSERT_TRUE(toConnOpen(s));
-    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=1,0,\"TCP\",\"ntrip.example.com\",2101,0,0") >= 0);
+    TEST_ASSERT_EQUAL(1, std::count(s.cmds.begin(), s.cmds.end(),
+                                    "AT+QIOPEN=1,0,\"TCP\",\"ntrip.example.com\",2101,0,0"));
     TEST_ASSERT_EQUAL_STRING("open0:1", s.events.back().c_str());
     // 收到数据：recv URC → QIRD 读到空为止（chunk 1024）。
     s.rxData = "hello";
     schedule(s, "\r\n+QIURC: \"recv\",0\r\n", 10U);
     runFor(s, 500U);
     TEST_ASSERT_EQUAL_STRING("hello", s.rxCollected.c_str());
-    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QIRD=0,1024")));
+    TEST_ASSERT_EQUAL(2, std::count(s.cmds.begin(), s.cmds.end(), "AT+QIRD=0,1024"));
     // 发送：QISEND + '>' + 定长数据。
     const std::array<uint8_t, 3> data{'a', 'b', 'c'};
     TEST_ASSERT_TRUE(s.fsm.sendConn(0U, data, s.now));
     TEST_ASSERT_FALSE(s.fsm.sendConn(0U, data, s.now)); // 在途：拒绝重入
     runFor(s, 200U);
-    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QISEND=0,3") >= 0);
+    TEST_ASSERT_EQUAL(1, std::count(s.cmds.begin(), s.cmds.end(), "AT+QISEND=0,3"));
+    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(countCmds(s, "AT+QSSL")));
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(s.payloads.size()));
     TEST_ASSERT_EQUAL_STRING("abc", s.payloads[0].c_str());
     TEST_ASSERT_EQUAL_STRING("sent0:1", s.events.back().c_str());
@@ -900,6 +927,92 @@ void testConnOpenRecvSendFlow()
     TEST_ASSERT_FALSE(s.fsm.sendConn(0U, big, s.now));
     TEST_ASSERT_FALSE(s.fsm.openConn(0U, "x", 1U)); // 槽占用
     TEST_ASSERT_FALSE(s.fsm.openConn(3U, "x", 1U));
+    TEST_ASSERT_TRUE(s.fsm.closeConn(0U));
+    runFor(s, 500U);
+    TEST_ASSERT_EQUAL(1, std::count(s.cmds.begin(), s.cmds.end(), "AT+QICLOSE=0"));
+}
+
+/** @brief 验证 TLS 配置、收发、关闭和退避重开均使用 SSL AT 指令。 */
+void testTlsConnFlow()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "ntrip.example.com", 443U, true));
+    TEST_ASSERT_TRUE(runUntil(s, 2000U, [&] { return s.fsm.connOpen(0U); }));
+    constexpr std::array kCommands{
+        "AT+QSSLCFG=\"sslversion\",1,3",
+        "AT+QSSLCFG=\"seclevel\",1,1",
+        "AT+QSSLCFG=\"cacert\",1,\"UFS:ntrip.pem\"",
+        "AT+QSSLCFG=\"ignorelocaltime\",1,0",
+        "AT+QSSLCFG=\"ignorecertitem\",1,0",
+        "AT+QSSLCFG=\"sni\",1,1",
+        "AT+QSSLCFG=\"session_cache\",1,0",
+        "AT+QSSLOPEN=1,1,0,\"ntrip.example.com\",443,0",
+    };
+    int last = -1;
+    for (const auto *cmd : kCommands) {
+        const int pos = indexOfCmd(s, cmd);
+        TEST_ASSERT_TRUE(pos > last);
+        last = pos;
+    }
+    TEST_ASSERT_EQUAL_STRING("open0:1", s.events.back().c_str());
+
+    const std::array<uint8_t, 3> data{'a', 'b', 'c'};
+    TEST_ASSERT_TRUE(s.fsm.sendConn(0U, data, s.now));
+    runFor(s, 200U);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QSSLSEND=0,3") > last);
+    TEST_ASSERT_EQUAL_STRING("abc", s.payloads.back().c_str());
+    TEST_ASSERT_EQUAL_STRING("sent0:1", s.events.back().c_str());
+
+    // 原始数据可以包含 NUL、换行和看似 AT 终态的字节。
+    const std::string body{"\0\r\nOK\r\n", 7U};
+    s.rxData = body;
+    schedule(s, "\r\n+QSSLURC: \"recv\",0\r\n", 10U);
+    runFor(s, 200U);
+    TEST_ASSERT_TRUE(s.rxCollected == body);
+    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QSSLRECV=0,1024")));
+
+    schedule(s, "\r\n+QIURC: \"closed\",0\r\n", 10U);
+    runFor(s, 100U);
+    TEST_ASSERT_TRUE(s.fsm.connOpen(0U));
+    schedule(s, "\r\n+QSSLURC: \"closed\",0\r\n", 10U);
+    runFor(s, 200U);
+    TEST_ASSERT_FALSE(s.fsm.connOpen(0U));
+    TEST_ASSERT_EQUAL_STRING("closed0", s.events.back().c_str());
+    TEST_ASSERT_EQUAL(RecoveryLevel::kL1Conn, s.fsm.snapshot(s.now).level);
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QSSLCLOSE=0") > last);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&] { return s.fsm.connOpen(0U); }));
+    TEST_ASSERT_EQUAL_UINT32(2U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
+    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(countCmds(s, "AT+QIOPEN=")));
+}
+
+/** @brief TLS 配置失败不打开；打开失败 URC 保留错误码并先清槽再重试。 */
+void testTlsOpenFailure()
+{
+    Sim s;
+    setup(s);
+    TEST_ASSERT_TRUE(toReady(s));
+    s.tlsConfigError = true;
+    TEST_ASSERT_TRUE(s.fsm.openConn(2U, "ntrip.example.com", 443U, true));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return !s.events.empty(); }));
+    TEST_ASSERT_EQUAL_STRING("open2:0", s.events.back().c_str());
+    TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
+    s.tlsConfigError = false;
+    s.qiopenErr = 550;
+    TEST_ASSERT_TRUE(runUntil(s, 3000U, [&] { return s.events.size() == 2U; }));
+    TEST_ASSERT_EQUAL_STRING("open2:0", s.events.back().c_str());
+    const auto slot = s.fsm.snapshot(s.now).conn[2U];
+    TEST_ASSERT_EQUAL(cellular::ConnError::kQiopenError, slot.lastError);
+    TEST_ASSERT_EQUAL_INT32(550, slot.lastErrorCode);
+    s.qiopenErr = 0;
+    runFor(s, 1000U);
+    TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
+    TEST_ASSERT_TRUE(runUntil(s, 4500U, [&] { return s.fsm.connOpen(2U); }));
+    const int close = indexOfCmd(s, "AT+QSSLCLOSE=2");
+    TEST_ASSERT_TRUE(close > indexOfCmd(s, "AT+QSSLOPEN=1,1,2,"));
+    TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QSSLOPEN=1,1,2,", 1U) > close);
 }
 
 /** @brief 远端先发 FIN 时，读到完整源表后才向客户端报告关闭。 */
@@ -1959,6 +2072,8 @@ int main()
     RUN_TEST(testRdyUrcResyncs);
     RUN_TEST(testManualResetUsesMinimumHold);
     RUN_TEST(testConnOpenRecvSendFlow);
+    RUN_TEST(testTlsConnFlow);
+    RUN_TEST(testTlsOpenFailure);
     RUN_TEST(testClosedUrcDrainsNtripTable);
     RUN_TEST(testRuntimeDisableDeactivatesBearer);
     RUN_TEST(testStandbyFromReady);

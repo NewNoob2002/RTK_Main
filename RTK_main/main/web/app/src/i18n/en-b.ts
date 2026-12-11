@@ -114,6 +114,7 @@ export const enB = {
     ntripClient: "NTRIP client",
     ntripOver4g: "over 4G",
     ntripOn: "Enable NTRIP",
+    ntripTls: "Use TLS",
     ntripH: "Caster host",
     ntripP: "Port",
     ntripM: "Mountpoint",

@@ -2,6 +2,7 @@
 // 纯函数，无全局可变状态，不阻塞、不分配堆，线程/ISR 安全。
 #include "settings/Registry.hpp"
 #include "settings/MqttKeys.hpp"
+#include "settings/NtripKeys.hpp"
 
 #include <algorithm>
 #include <array>
@@ -938,7 +939,8 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 }
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
-constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 22U> kRegistry{{
+// 编号 kCount 保留为空项，键表内没有对应条目。
+constexpr std::array<KeySpec, static_cast<size_t>(kNtripTls)> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1045,6 +1047,8 @@ constexpr std::array<KeySpec, static_cast<size_t>(KeyId::kCount) + 22U> kRegistr
     {kMqttUser, "mqtt.user", KeyKind::kText, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
      access::kStandardAll},
+    {kNtripTls, "ntrip.tls", KeyKind::kBool, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
 }};
 
 } // namespace

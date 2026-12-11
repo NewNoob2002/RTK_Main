@@ -91,7 +91,7 @@
 
 ## 7 蜂窝配网与 NTRIP（N2d）
 
-蜂窝板的 `caps` 帧包含 `"cellular":true` 和独立的蜂窝键取值域。APN 设置使用 `net.apn`、`net.user`、`net.pass` 和 `net.auth`。鉴权值 0–3 对应 NONE、PAP、CHAP、PAP/CHAP。NTRIP 设置使用 `ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`、`ntrip.gga_interval` 和 `rtcm.source`。文本能力域以 `maxLen` 给出最大长度。密码字段读回为空值并带 `set` 标记。
+蜂窝板的 `caps` 帧包含 `"cellular":true` 和独立的蜂窝键取值域。APN 设置使用 `net.apn`、`net.user`、`net.pass` 和 `net.auth`。鉴权值 0–3 对应 NONE、PAP、CHAP、PAP/CHAP。NTRIP 设置使用 `ntrip.enable`、`ntrip.tls`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`、`ntrip.gga_interval` 和 `rtcm.source`。文本能力域以 `maxLen` 给出最大长度。密码字段读回为空值并带 `set` 标记。`ntrip.tls` 默认关闭。启用时，差分流和源表均通过 TLS 连接，并使用 `ca/ntrip` 校验 caster 证书。
 
 N3a 修订（Architect 已签字 2026-12-01，N3a HIL 通过）：蜂窝 `caps` 与 `config` 新增 `mqtt.enable`（默认 false）、`mqtt.host`（最多 63 字节）、`mqtt.port`（1–65535，默认 8883）、`mqtt.tls`（默认 true）、`mqtt.pass`（最多 63 字节，仅返回 `{"set":true|false}`）和 `mqtt.interval`（1–3600 s，默认 5）。页面在网络设置中提示关闭 TLS 仅用于 1883 明文联调。沿用协议版本 1 和现有 set/ack/config 帧。
 

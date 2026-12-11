@@ -87,8 +87,9 @@ struct ApnPatch {
 struct NtripPatch {
     cellular::NtripConfig value{};
     uint32_t token = 0U;
-    uint8_t mask = 0U;
+    uint16_t mask = 0U;
 };
+inline constexpr uint16_t kNtripTlsPatch = 1U << 8U;
 
 // 低 8 位对应注册表中的 MQTT 键，第 8 位用于 Nav CA 选择。
 inline constexpr uint16_t kMqttClientIdPatch = 1U << 6U;

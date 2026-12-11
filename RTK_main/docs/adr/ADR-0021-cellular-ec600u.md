@@ -79,10 +79,12 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 
 ### 2.6 NTRIP 客户端（N2）
 
-- NTRIP Rev1（HTTP/1.0 风格，`GET /<mount> HTTP/1.1` + `Authorization: Basic` + `User-Agent: NTRIP RTKMain/<ver>`），兼容旧 caster；响应接受 `ICY 200 OK` 与 `HTTP/1.x 200`；`SOURCETABLE 200 OK` 解析为挂载点列表（服务手机 0x11）。第一期只走明文 TCP，NTRIP over TLS 不做。
+- NTRIP Rev1（HTTP/1.0 风格，`GET /<mount> HTTP/1.1` + `Authorization: Basic` + `User-Agent: NTRIP RTKMain/<ver>`），兼容旧 caster；响应接受 `ICY 200 OK` 与 `HTTP/1.x 200`；`SOURCETABLE 200 OK` 解析为挂载点列表（服务手机 0x11）。
+- `ntrip.tls` 控制串流与源表共用的传输，默认 `0`（明文 TCP）。设为 `1` 时使用 EC600U 的 `QSSLOPEN/QSSLSEND/QSSLRECV/QSSLCLOSE`，PDP context 1，SSL context 1，缓冲模式。TLS 使用 `sslversion=3`（TLS 1.2）、服务器证书认证、有效期及证书检查和 SNI，并禁用会话缓存。命令和缓冲收包格式参见 [Quectel EC200U & EG91xU SSL Application Note V1.2 §2.2–2.3](https://www.quectel.com/content/uploads/2024/02/Quectel_EC200UEG91xU_Series_SSL_Application_Note_V1.2.pdf)。
+- 启用 TLS 前向 `ca/ntrip` 导入 caster 的 CA，并配置 caster 的 TLS 端口。设备将当前 CA 上传到模组 `UFS:ntrip.pem` 并校验上传结果。CA 缺失或不可用时保持断开，`ntrip status` 显示 `tls_ca_unavailable`。CA 变更触发会话重建，TLS 失败走连接恢复路径且保持 TLS。
 - GGA 上行：取 **Q1 门控之后**的 GGA（ADR-0018 §2.6，满足 REQ-017），默认间隔 10 s，可配 0（不发）/1–60 s。
 - 收到的 RTCM 按块交给 §2.7 仲裁，不在 kNet 内解析 RTCM 帧（帧完整性由 GNSS 侧容错，统计字节/块数）。
-- 设置键（ADR-0018 注册表，归属 `Owner::kNet`）：`ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`（只写，读回打码）、`ntrip.gga_interval`；手机 0x12 的现有 112 B 占位映射到这些键（保持现有报文布局），0x11 返回最近一次 sourcetable。
+- 设置键（ADR-0018 注册表，归属 `Owner::kNet`）：`ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`（只写，读回打码）、`ntrip.gga_interval`。手机 0x12 的 112 B 报文映射到启用、主机、端口、挂载点和账号密码字段。0x11 返回最近一次 sourcetable。控制台与网页独立读写 `ntrip.tls`，按 u8 存于 `rtk/ntrip_tls`。`rtk/ntrip_v1` 继续使用 135 B 布局。蓝牙 0x12 继续使用原字段，写入时保留设备的 TLS 开关。
 - N7：按源表顺序缓存前 32 个可用挂载点。名称最多 16 个 ASCII 字符，过长条目跳过并计数，源表总数仍包含这些条目和超出缓存容量的条目。Nav 0x11 每项固定 16 B，短名补零，满 16 字符时无结束符。含 4 B 前缀的最大负载为 516 B。Web 使用同一份源表缓存。
 - MQTT 调用方（`Caller::kMqtt`）对 `ntrip.*`、`net.*` 一律 `locked`（ADR-0018 §2.6）。
 
@@ -95,7 +97,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 
 ### 2.8 MQTT 与旧协议（N3a 修订，2026-12-01）
 
-- N3a 使用 EC600U 的 `QMTCFG/QMTOPEN/QMTCONN/QMTSUB/QMTPUBEX/QMTRECV`，由 `QSSLCFG` 配置 TLS 1.2 及服务器认证。QMT 客户端与 SSL 上下文选用编号 2，PDP 复用 context 1，保留 NTRIP 的 `QIOPEN` 0/1。
+- N3a 使用 EC600U 的 `QMTCFG/QMTOPEN/QMTCONN/QMTSUB/QMTPUBEX/QMTRECV`，由 `QSSLCFG` 配置 TLS 1.2 及服务器认证。QMT 客户端与 SSL 上下文选用编号 2，PDP 复用 context 1，NTRIP 的 `QIOPEN/QSSLOPEN` 使用槽 0/1。
 - kNet 在 `LinkFsm::configReady()` 后推进独立的 MQTT 会话，AT 阶段每次仅在共享引擎空闲时提交；先处理 LTE/NTRIP，再处理 MQTT。异步 QMT 结果不占 AT 队列。原有 QISEND 提示符数据上限保持 512 B。MQTT 定长发布与 CA 上传使用各自的限长，文件上传以整行 `CONNECT` 为提示符。QMT 失败独立按 1/2/4/8/16/32/60 s 退避，注网和 PDP 恢复仍由 `LinkFsm` 负责。
 - `QMTRECV` 从模块缓存按槽取出十六进制数据，逐条验证消息长度；应用收发上限为 200/1024 B。关机为 MQTT 留最多 400 ms，随后执行 §2.9 的 LTE 收尾，沿用 PW1 的绝对 2 s 截止。
 - 设置、遥测、旧版 warning、上线与遗嘱、请求和事件遵循 [MQTT 协议 v0.2](../protocol/mqtt_fence_protocol.md)。`mqtt status` 发布会话和 warning 诊断，DEV 可暂停和恢复自动连接。

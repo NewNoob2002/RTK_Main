@@ -5,7 +5,7 @@ import { settingFor, SETTINGS, validSettingValue, type Setting } from "../../src
 
 const BOOL_KEYS = [
     "gnss.const.gps", "gnss.const.bds", "gnss.const.glo", "gnss.const.gal", "gnss.gga_gate.enabled",
-    "bt.pair_next", "net.enable", "ntrip.enable", "mqtt.enable", "mqtt.tls",
+    "bt.pair_next", "net.enable", "ntrip.enable", "ntrip.tls", "mqtt.enable", "mqtt.tls",
 ] as const;
 const PERIOD_KEYS = ["gnss.out.gga", "gnss.out.gsa", "gnss.out.gsv", "gnss.out.gst", "gnss.out.rmc"] as const;
 const ENUMS = [

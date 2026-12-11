@@ -116,6 +116,7 @@ export const zhB = {
     ntripClient: "NTRIP 客户端",
     ntripOver4g: "经 4G",
     ntripOn: "启用 NTRIP",
+    ntripTls: "使用 TLS",
     ntripH: "Caster 主机",
     ntripP: "端口",
     ntripM: "挂载点",

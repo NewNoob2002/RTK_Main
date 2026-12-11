@@ -14,6 +14,7 @@
 
 #include "AppContext.hpp"
 #include "settings/MqttKeys.hpp"
+#include "settings/NtripKeys.hpp"
 
 namespace app {
 namespace {
@@ -297,6 +298,10 @@ bool getNetSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
 bool getNtripSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
 {
     const auto cfg = data.ntripConfig.read();
+    if (key == settings::kNtripTls) {
+        out = {.kind = ValueKind::kBool, .boolVal = cfg.tls};
+        return true;
+    }
     switch (key) {
     case KeyId::kNtripEnable:
         out = {.kind = ValueKind::kBool, .boolVal = cfg.enable};
@@ -374,7 +379,7 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
         if (!data.netConfig.read().available) {
             return false;
         }
-        if (key >= KeyId::kMqttEnable) {
+        if (key >= KeyId::kMqttEnable && key != settings::kNtripTls) {
             return getMqttSetting(data, key, out);
         }
         return (key <= KeyId::kNetPass || key == KeyId::kNetAuth) ? getNetSetting(data, key, out)
@@ -554,9 +559,14 @@ namespace {
 /** @brief 填充已由注册表校验的事务字段。 @param field: 规范文本。 @param[out] patch: 事务。 */
 void stageField(const settings::FieldWrite &field, NtripPatch &patch) noexcept
 {
+    if (field.id == settings::kNtripTls) {
+        patch.mask |= kNtripTlsPatch;
+        patch.value.tls = field.value == "1" || field.value == "true";
+        return;
+    }
     const unsigned index =
         static_cast<unsigned>(field.id) - static_cast<unsigned>(KeyId::kNtripEnable);
-    patch.mask |= static_cast<uint8_t>(1U << index); // 注册表保证索引 0..7。
+    patch.mask |= static_cast<uint16_t>(1U << index); // 注册表保证索引 0..7。
     const auto text = field.value;
     auto &v = patch.value;
     switch (field.id) {
@@ -687,7 +697,7 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     if (apn) {
         operation = StorageVerb::kSetApnGroup;
         stageApn(data, patch.token, fields);
-    } else if (key >= KeyId::kMqttEnable) {
+    } else if (key >= KeyId::kMqttEnable && key != settings::kNtripTls) {
         operation = StorageVerb::kSetMqttGroup;
         stageMqtt(data, patch.token, fields);
     } else {

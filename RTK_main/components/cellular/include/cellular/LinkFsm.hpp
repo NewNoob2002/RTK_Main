@@ -188,15 +188,17 @@ public:
     }
 
     /**
-     * @brief  请求打开 socket 连接（TCP），连接成功/失败经 ConnEvents 通知，失败自动 L1 退避重开
+     * @brief  请求打开 socket 连接（TCP 或 TLS），连接成功/失败经 ConnEvents 通知，失败自动 L1 退避重开
      * @param  id:   连接槽 0–2
      * @param  host: 主机名或 IP
      * @param  port: 端口
+     * @param  tls: 使用 SSL context 1；调用者须先上传 UFS:ntrip.pem。
      * @retval true  已登记
      * @retval false id 越界、host 过长或该槽仍在使用
      * @note   仅 kNet 任务；未 Ready 时登记，进入 Ready 后执行。
      */
-    [[nodiscard]] bool openConn(uint8_t id, std::string_view host, uint16_t port) noexcept;
+    [[nodiscard]] bool openConn(uint8_t id, std::string_view host, uint16_t port,
+                                bool tls = false) noexcept;
 
     /**
      * @brief  请求关闭连接并取消自动重开
@@ -283,6 +285,9 @@ private:
         bool closeNotify = false;  // 本次主动 QICLOSE 完成后需回调 onClosed。
         uint32_t lastLogMs = 0U;   // 无退避保护的诊断日志限频时间戳。
         ConnError lastLogError = ConnError::kNone;
+        bool tls = false;           // 本次登记所需传输。
+        bool socketTls = false;     // 模块侧旧槽位的传输，切换配置后仍用于清理。
+        uint8_t tlsConfigStep = 0U; // 每次打开前重新配置 SSL context 1。
     };
 
     // AT 回调转发（静态函数 + this 上下文，避免 std::function）。
@@ -295,6 +300,8 @@ private:
     void onOpDone(const AtResponse &rsp) noexcept;
     void onOpLine(std::string_view line) noexcept;
     void onConnDone(const AtResponse &rsp) noexcept;
+    /** @brief 结算 TLS 配置命令。 @param id: TLS 槽。 @param rsp: AT 结果。 @note 仅 kNet。 */
+    void onConnTlsConfigDone(uint8_t id, const AtResponse &rsp) noexcept;
     void onConnCloseDone(uint8_t id, const AtResponse &rsp, bool beforeReopen) noexcept;
 
     void enterPhase(Phase phase, uint32_t nowMs) noexcept;
@@ -416,7 +423,8 @@ private:
         kClose,
         kRead,
         kSend,
-        kCloseStale
+        kCloseStale,
+        kTlsConfig
     } connOp_ = ConnOp::kNone;
     size_t connReadBytes_ = 0U;
     uint32_t opSeq_ = 0U;          // 提交序号，单调递增（0 保留为“无”）
