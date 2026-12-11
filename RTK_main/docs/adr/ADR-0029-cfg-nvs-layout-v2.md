@@ -46,7 +46,9 @@
 
 ### 2. 记录格式约定
 
-- 多字段配置用 blob 记录，开头固定 2 字节头：`u8 ver`、`u8 len`（记录总长）。
+- 多字段配置用 blob 记录，开头固定 4 字节头：`u8 ver`、`u8 rsv`（写 0）、`u16 len`（记录总长，含头，小端）。`len` 用 `u16`，因为现有 MQTT 记录已有 262 B，`u8` 装不下。
+- 单条记录上限 1 KB，迁移与读写用静态或栈缓冲，不分配堆。证书、私钥、密钥这类大块数据（如 `pp/cert`、`pp/pkey`）不算记录，按原始 blob 存，不套记录头。
+- 例外：`mqtt/cfg` 在 v1→v2 中原样搬移，保留现有按长度区分的旧格式（166 B / 262 B），不加记录头；下次修改 MQTT 记录结构时再换新键（如 `cfg2`）并改用本节格式。
 - 读取规则：
   - `ver` 相同、`len` 一致 → 正常读取；
   - `ver` 相同、`len` 比当前结构短 → 旧版本写入，缺的尾部字段取默认值（以后只在结构末尾追加字段，不改已有字段含义和偏移）；
@@ -63,7 +65,7 @@ NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以�
 | 命名空间 | `erase_user` | 预留键 | 用途（对应需求/硬件/参考来源） |
 |---|---|---|---|
 | `gnss` | 是 | `ant_ext` | 天线扩展记录：相位中心偏移（APC mm）、杆尖高程输出开关、RTCM 1033 天线描述符/序列号/Setup ID |
-| `gnss` | 是 | `rover` | Rover 扩展记录：动态模型、最低信噪比 `min_cn0`、多径抑制、RTK 最大差分龄期/差分源类型/可靠性等级 |
+| `gnss` | 是 | `rover` | Rover 扩展记录：动态模型、截止仰角 `min_elev`、最低信噪比 `min_cn0`、多径抑制、RTK 最大差分龄期/差分源类型/可靠性等级 |
 | `gnss` | 是 | `ppp_cfg` | PPP 扩展记录：PPP 模式（禁用/B2b/HAS/Auto）、参考基准 datum、超时秒数、水平/垂直收敛阈值（配合已有 `gnss/ppp` 开关） |
 | `gnss` | 是 | `base_ext` | 基站扩展记录：固定基站坐标类型（ECEF/大地）与 ECEF XYZ、Survey-In 起始精度阈值、RTCM 最低仰角、大地水准面高差扣除 |
 | `gnss` | 是 | `corr_pri` | 差分源仲裁记录：多差分源优先级表（外置电台/蓝牙/4G NTRIP/Wi-Fi/PPP/PointPerfect/ESP-NOW 等）与差分超时寿命秒数 |
@@ -73,7 +75,7 @@ NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以�
 | `imu` | 是 | `cfg`、`cal` | P2 已有 `Feature::kImu`：倾斜补偿开关、安装角与杆臂偏移（`cfg`）；用户现场标定状态与参数（`cal`；若为出厂一次性标定则放入 `fac`） |
 | `alarm` | 是 | `net_lost`、`spk`、`beep` | REQ-006/010/022：长断网告警（`net_lost`：阈值秒、指示方式、是否蜂鸣，G2）；外置喇叭（`spk`：音量、音型映射，G9 / ADR-0027）；本机蜂鸣器总开关（`beep`，u8） |
 | `link` | 是 | `bt_name`、`pair_pol`、`bt_mode`、`serial` | REQ-016 / G5：蓝牙名后缀（`bt_name`）、配对策略（`pair_pol`：0x44 开窗确认与工厂例外）、蓝牙工作模式（`bt_mode`：SPP/BLE/双模/关闭）、外部串口与数据口复用（`serial`：数据口/电台口波特率、USB 透传 GNSS、复用通道） |
-| `ntrip` | 是 | `prof1`、`prof2` | REQ-021 / G8：备用 NTRIP Client 配置（与 `cfg` 同格式，主备切换或 PointPerfect Flex）；当前保持现有 NTRIP 布局，不扩展 NTRIP Server / Caster |
+| `ntrip` | 是 | `prof1`、`prof2` | REQ-021 / G8：备用 NTRIP Client 配置（与 `cfg` 同格式，主备切换或 PointPerfect Flex）；`srv0`、`srv1`：基站模式 NTRIP Server 上传配置（caster 地址、端口、挂载点、密码、TLS，参考 SparkFun 最多 4 路 `ntripServer_*`，本机先留 2 路）。当前不实现 NTRIP Server / Caster |
 | `pp` | 是 | `cfg`、`ztp`、`keys`、`cert`、`pkey` | PointPerfect / SSR（REQ-021 / G8）：服务模式（Disabled/Flex/IP-MQTT/L-Band）、地理区域、自动续期、Localized Distribution 开关与瓦片等级、AssistNow、无固定解超时重置（`cfg`）；ZTP Token/ClientID/Broker/主题（`ztp`）；当前与下一周期 SPARTN 密钥及有效期（`keys`）；mTLS 客户端证书（`cert`）与私钥（`pkey`，区别于根信任库 `ca`，随 `erase_user` 清除） |
 | `mqtt` | 是 | `remote` | REQ-018 / G6：`cfg.*` 远程可写键白名单位图/策略 |
 | `net` | 是 | `cell`、`pri`、`tcp_cli`、`tcp_srv`、`udp_srv`、`mdns`、`ntp`、`eth` | 蜂窝扩展（`cell`：SIM PIN、漫游、制式偏好，与 `apn_v3` 解耦）；多网卡优先级与写超时（`pri`：4G/Wi-Fi STA/以太网）；TCP Client 原始流（`tcp_cli`）；TCP Server 转发（`tcp_srv`）；UDP Server 广播（`udp_srv`）；mDNS 开关与主机名（`mdns`）；GPS 授时 NTP Server（`ntp`：端口、poll/precision/ref_id/root_delay/root_disp、请求记录开关）；以太网 DHCP/静态 IP（`eth`，仅含以太网硬件的产品使用） |
@@ -120,13 +122,18 @@ NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以�
 
 - 对每个旧键：读出 → 转换 → 写新键 → 读回比对 → 一致后删除旧键 → `nvs_commit`。
 - 新键已存在且旧键也存在（上次迁移中途断电）时，以旧键为准重新写，保证可重入。
-- 全部旧键处理完、`rtk` 中不再有已知键后，写 `mig/layout = 2`。
-- 某个键读取失败或校验不过：只跳过该键（该配置用默认值），记日志，不中断其他键，也不清其他命名空间。
-- 迁移在启动任务中同步执行，可阻塞，非 ISR；不借用堆以外的大缓冲（最大记录 < 256 B，用栈或静态缓冲）。
+- 失败分两类，处理不同：
+  - **暂时失败**（NVS 读写返回非 `ESP_ERR_NVS_NOT_FOUND` 的错误、写入后读回不一致）：保留旧键，不删除，记日志，继续处理其他键。本次启动模块只读新位置，读不到就用默认值。`mig/layout` 不升级，下次启动重试该键；重试时新旧并存，以旧键为准。
+  - **永久失败**（旧记录长度或校验不对，转换不了）：删除该旧键，记日志，该配置用默认值，视为已处理。
+- 所有已知旧键都已处理（已搬移或因永久失败删除），`rtk` 中不再有已知键后，写 `mig/layout = 2`；只要还有暂时失败的键，就不写。
+- `rtk` 中不认识的键不迁移也不删除，只记日志，不影响版本升级。
+- 迁移在启动任务中同步执行，可阻塞，非 ISR；缓冲按 §2 上限（1 KB）用栈或静态缓冲。
 
 #### 4.4 不可迁移时的处理
 
-- 低于 `kCfgLayoutMin`，或某个命名空间的记录无法解析时：**只清该命名空间**，不做整体 `erase_user`。
+- **布局版本低于 `kCfgLayoutMin`**：此时无法知道哪些键还有效，清除 §1/§3 中标为 `erase_user = 是` 的全部用户命名空间（`fence` 除外），再把 `mig/layout` 写成当前版本。当前 `kCfgLayoutMin = 1` 且缺失视为 v1，这条路径暂时不会走到，为以后提升最低版本预留。
+- **布局已是当前版本，但某条记录不可解析**（`ver` 不认识或 `len` 超长，见 §2）：由各模块读取配置时处理，只删除该键并用默认值，记日志；不清整个命名空间，也不改 `mig/layout`。
+- 不做整体 `erase_user`。
 - `fence`、`ca`、`fac`、`facbk`、`mig` 任何情况下都不由布局迁移清除。
 - 理由：`erase_user` 会清掉围栏，客户一次 OTA 就丢失围栏，违背 REQ-004/005。
 
@@ -143,7 +150,7 @@ NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以�
 
 ## 验证要求
 
-- 主机测试：v1→v2 全键迁移、部分键缺失、`json_srv`/`json_ext` 合并、中途断电重入（新旧键并存）、单键校验失败只影响该键、版本高于当前不改数据、`erase_user` 后版本写为当前、清除列表与 §1 表一致。
+- 主机测试：v1→v2 全键迁移、部分键缺失、`json_srv`/`json_ext` 合并、中途断电重入（新旧键并存）、单键暂时失败保留旧键且不升级版本、单键永久失败删除旧键并升级版本、记录头 `len` 超长判为不可解析、MQTT 166 B/262 B 原样搬移、版本高于当前不改数据、`erase_user` 后版本写为当前、清除列表与 §1 表一致。
 - 真机：用一台 v1 布局测试机（含 NTRIP、MQTT、白名单、JSON 服务器配置）升级，确认配置保留、`rtk` 为空、`mig/layout = 2`，重启后不再迁移；记录 `nvs_get_stats` 占用。
 
 ## 后果
