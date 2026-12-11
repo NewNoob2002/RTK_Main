@@ -6556,7 +6556,10 @@ void ntripRecordPersistence()
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
-    CHECK(context.data.ntripConfig.read() == defaults);
+    auto invalidTlsCfg = cfg;
+    invalidTlsCfg.enable = false;
+    invalidTlsCfg.tls = true;
+    CHECK(context.data.ntripConfig.read() == invalidTlsCfg);
     CHECK(nvs_erase_all(nvs) == ESP_OK);
     nvs_close(nvs);
 }

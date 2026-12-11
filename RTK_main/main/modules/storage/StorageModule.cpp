@@ -957,7 +957,8 @@ void StorageModule::loadNtripConfig() noexcept
     const auto tlsRead = store::readValue(kNtripTlsKey, tls);
     if ((tlsRead != ESP_OK && tlsRead != ESP_ERR_NVS_NOT_FOUND) || tls > 1U) {
         FW_LOGW(fw::TraceCat::kStore, "ntrip: invalid TLS setting, connection disabled");
-        return;
+        cfg.enable = false;
+        tls = 1U;
     }
     cfg.tls = tls == 1U;
     ctx().data.ntripConfig.write(cfg);
