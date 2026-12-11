@@ -34,6 +34,9 @@ constexpr uint32_t kSubmitWaitMs = 2000U;
 #endif
 constexpr uint32_t kAlarmRefreshMs = 25000U;
 constexpr auto kFenceSource = indicator::Source::kFenceFirst;
+// 围栏队列和 MQTT 邮箱的跨任务锁。FenceModule 仅 s_app.fence 一个实例；空闲值非零，放在成员里会把
+// 整个 s_app 挤出 .bss，运行期初始化又依赖启动顺序（OLED 首帧可能早于围栏加载），故用文件级常量初值。
+constinit portMUX_TYPE s_queue_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /** @brief 打开单次操作的围栏命名空间。 @param mode: 读或写。 @param handle: 输出句柄。 @retval IDF 状态。 */
 esp_err_t open(nvs_open_mode_t mode, nvs_handle_t &handle) noexcept
@@ -131,7 +134,6 @@ size_t navResult(std::span<uint8_t> payload, bool ok) noexcept
 
 fw::Result FenceModule::init() noexcept
 {
-    portMUX_INITIALIZE(&queueMux_);
     status_.alarmSlot = fence::kNoSlot;
     mqtt_.nextAlarmSeq = 1U;
     alarmBlink_ = fence::kDefaultBlink;
@@ -160,13 +162,13 @@ fw::Status FenceModule::access(void (*action)(FenceModule &, void *) noexcept, v
         return fw::Status::kInvalidState;
     }
     Request request{action, user};
-    taskENTER_CRITICAL(&queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     const auto found = std::find(queue_.begin(), queue_.end(), nullptr);
     const bool available = found != queue_.end();
     if (available) {
         *found = &request;
     }
-    taskEXIT_CRITICAL(&queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
     if (!available) {
         return fw::Status::kBusy;
     }
@@ -177,14 +179,14 @@ fw::Status FenceModule::access(void (*action)(FenceModule &, void *) noexcept, v
         const auto expiry = rtos::nowMs();
         while (!request.done.load(std::memory_order_acquire)) {
             if (rtos::nowMs() - expiry > kSubmitWaitMs) {
-                taskENTER_CRITICAL(&queueMux_);
+                taskENTER_CRITICAL(&s_queue_mux);
                 const auto queued = std::find(queue_.begin(), queue_.end(), &request);
                 const bool cancelled = queued != queue_.end();
                 if (cancelled) {
                     std::move(std::next(queued), queue_.end(), queued);
                     queue_.back() = nullptr;
                 }
-                taskEXIT_CRITICAL(&queueMux_);
+                taskEXIT_CRITICAL(&s_queue_mux);
                 if (cancelled) {
                     return fw::Status::kTimeout;
                 }
@@ -199,13 +201,13 @@ fw::Status FenceModule::access(void (*action)(FenceModule &, void *) noexcept, v
 void FenceModule::drain() noexcept
 {
     for (size_t i = 0U; i < queue_.size(); ++i) {
-        taskENTER_CRITICAL(&queueMux_);
+        taskENTER_CRITICAL(&s_queue_mux);
         auto *request = queue_.front();
         if (request != nullptr) {
             std::move(std::next(queue_.begin()), queue_.end(), queue_.begin());
             queue_.back() = nullptr;
         }
-        taskEXIT_CRITICAL(&queueMux_);
+        taskEXIT_CRITICAL(&s_queue_mux);
         if (request == nullptr) {
             return;
         }
@@ -305,10 +307,10 @@ mqtt::FencePort FenceModule::mqttPort(void (*wakeNet)() noexcept) noexcept
 
 std::optional<uint32_t> FenceModule::publishedSetVersion() noexcept
 {
-    taskENTER_CRITICAL(&queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     const auto version = mqtt_.setVer;
     const bool readable = mqtt_.versionReadable;
-    taskEXIT_CRITICAL(&queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
     return readable ? std::optional{version} : std::nullopt;
 }
 
@@ -320,13 +322,13 @@ bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
     if (owner == nullptr) {
         return false;
     }
-    taskENTER_CRITICAL(&self.queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     const bool free = self.mqtt_.pending == nullptr;
     if (free) {
         self.mqtt_.pending = &req;
         self.mqtt_.queuedSession = self.mqtt_.session;
     }
-    taskEXIT_CRITICAL(&self.queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
     if (free) {
         static_cast<void>(xTaskNotifyGive(owner));
     }
@@ -336,47 +338,47 @@ bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
 void FenceModule::connectMqtt(void *ctx) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
-    taskENTER_CRITICAL(&self.queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     self.mqtt_.online = true;
-    taskEXIT_CRITICAL(&self.queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::disconnectMqtt(void *ctx) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
-    taskENTER_CRITICAL(&self.queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     ++self.mqtt_.session;
     self.mqtt_.online = false;
-    taskEXIT_CRITICAL(&self.queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::ackMqtt(void *ctx, uint32_t ver) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
-    taskENTER_CRITICAL(&self.queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     auto &mail = self.mqtt_;
     if (mail.changed.pending && mail.changed.setVer == ver) {
         mail.changed.pending = false;
     }
-    taskEXIT_CRITICAL(&self.queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::ackAlarmMqtt(void *ctx, uint32_t seq) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
-    taskENTER_CRITICAL(&self.queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     auto &mail = self.mqtt_;
     if (mail.count != 0U && mail.events[mail.head].seq == seq) {
         mail.pop();
     }
-    taskEXIT_CRITICAL(&self.queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::snapshotMqtt(void *ctx, mqtt::DeviceState &device, Stamp &stamp,
                                mqtt::Event *event) noexcept
 {
     auto &self = *static_cast<FenceModule *>(ctx);
-    taskENTER_CRITICAL(&self.queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     auto &mail = self.mqtt_;
     device.setVer = mail.setVer;
     device.profileRev = mail.profileRev;
@@ -404,7 +406,7 @@ void FenceModule::snapshotMqtt(void *ctx, mqtt::DeviceState &device, Stamp &stam
             *event = {};
         }
     }
-    taskEXIT_CRITICAL(&self.queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::publishMqttSnapshot() noexcept
@@ -412,18 +414,18 @@ void FenceModule::publishMqttSnapshot() noexcept
     const uint64_t nowUptime = uptime();
     const auto stamp = time_.stamp(nowUptime);
     const bool readable = store_.slotsReadable();
-    taskENTER_CRITICAL(&queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     mqtt_.stamp = stamp;
     mqtt_.setVer = store_.setVer();
     mqtt_.profileRev = store_.getProfile().rev;
     mqtt_.versionReadable = readable;
-    taskEXIT_CRITICAL(&queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept
 {
     const auto stamp = time_.stamp(uptime());
-    taskENTER_CRITICAL(&queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     mqtt_.changed = {.ms = stamp.ms,
                      .ver = result.ver,
                      .setVer = result.setVer,
@@ -432,7 +434,7 @@ void FenceModule::changed(FenceResult result, Src source, bool batch) noexcept
                      .timeSource = stamp.source,
                      .pending = true};
     mqtt_.setVer = result.setVer;
-    taskEXIT_CRITICAL(&queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::boundary(uint8_t slot, bool enter, Point point, Stamp stamp) noexcept
@@ -444,7 +446,7 @@ void FenceModule::boundary(uint8_t slot, bool enter, Point point, Stamp stamp) n
     const bool alarm = profile.mode != 0U && (entry.flags & 1U) != 0U &&
                        ((enter && warn == 1U) || (!enter && warn == 2U));
     const auto flags = static_cast<uint8_t>((enter ? 1U : 0U) | (alarm ? 2U : 0U));
-    taskENTER_CRITICAL(&queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     mqtt_.pushAlarm({.ms = stamp.ms,
                      .position = point,
                      .ver = entry.ver,
@@ -452,18 +454,18 @@ void FenceModule::boundary(uint8_t slot, bool enter, Point point, Stamp stamp) n
                      .type = type,
                      .timeSource = stamp.source,
                      .flags = flags});
-    taskEXIT_CRITICAL(&queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 }
 
 void FenceModule::serveMqtt(uint32_t nowMs) noexcept
 {
     // 掉线与投递用同一临界区排序，NVS 操作全部在解锁后进行。
-    taskENTER_CRITICAL(&queueMux_);
+    taskENTER_CRITICAL(&s_queue_mux);
     auto *request = mqtt_.pending;
     mqtt_.pending = nullptr;
     const auto session = mqtt_.session;
     const bool oldRequest = mqtt_.queuedSession != session;
-    taskEXIT_CRITICAL(&queueMux_);
+    taskEXIT_CRITICAL(&s_queue_mux);
 
     const bool disconnected = mqtt_.servedSession != session;
     if (request == nullptr && !store_.needsExpiry(nowMs, disconnected)) {
