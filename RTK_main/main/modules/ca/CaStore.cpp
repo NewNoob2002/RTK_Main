@@ -408,7 +408,8 @@ void releaseMqttPem() noexcept
 Result acquirePem(Target target, Owner owner, uint32_t revision,
                   std::span<const uint8_t> &pem) noexcept
 {
-    if (!valid(target) || !(owner == Owner::kMqtt || owner == Owner::kHttpProbe)) {
+    if (!valid(target) ||
+        !(owner == Owner::kMqtt || owner == Owner::kHttpProbe || owner == Owner::kNtrip)) {
         return Result::kTarget;
     }
     // 先在同一临界区取得缓存快照，空槽、过期和版本冲突不占用事务缓冲。
@@ -468,7 +469,7 @@ Result acquirePem(Target target, Owner owner, uint32_t revision,
 
 void releasePem(Owner owner) noexcept
 {
-    if (owner == Owner::kMqtt || owner == Owner::kHttpProbe) {
+    if (owner == Owner::kMqtt || owner == Owner::kHttpProbe || owner == Owner::kNtrip) {
         cancel(owner);
     }
 }

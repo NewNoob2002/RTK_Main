@@ -76,9 +76,12 @@ public:
     static_assert(cellular::kNtripRequestBytes >= http::Probe::kScratchBytes,
                   "ntripTx 须容纳 httpProbe 暂存区");
 
+    /** NTRIP CA 模组文件准备步骤。 */
+    enum class NtripCaStep : uint8_t { kDelete, kUpload, kReady };
+
     /** kNet 运行态：启动期为蜂窝板的正常启动预留（NetBlock）。 */
     struct Runtime {
-        // 布局：大对象在前，随后 4 字节字段，最后是 1 字节标志，避免散落的 bool 产生对齐空洞。
+        // 布局：大对象在前，随后 4 字节字段，最后是短字段与标志，避免散落的 bool 产生对齐空洞。
         cellular::AtEngine engine{};
         cellular::LinkFsm fsm{};
         cellular::NtripClient ntrip{};
@@ -108,6 +111,8 @@ public:
         uint32_t tableSinceMs = 0U;
         uint32_t ntripConfigSince = 0U;
         uint32_t configRev = 0U;
+        uint32_t ntripCaRevision = 0U;
+        uint32_t ntripCaRetryAt = 0U;
         uint32_t lastRtcm = 0U;
         uint32_t lastGga = 0U;
         void *uartQueue = nullptr; // QueueHandle_t，头文件不引入 FreeRTOS
@@ -131,27 +136,35 @@ public:
         uint8_t ntripSlot = kNoNtripSlot;           // 当前解析器所属的槽位
         // 优先关闭窗口截止，单位 64 ms 的低 16 位 tick，按有符号差回绕安全比较；0 表示无窗口。
         uint16_t mqttCaCloseDeadline = 0U;
-        uint8_t txSlot = kNoNtripSlot; // 仍持有共享 ntripTx 的槽位
-        bool enabled = false;
-        bool standby = false;
-        bool navProbeSeen = false;
-        bool mqttConfigPending = false;
-        bool mqttManualStop = false;
-        bool mqttCaBound = false;
-        bool mqttCaUsable = false;
-        bool mqttCaActual = false; ///< 已绑定的 TLS 实际具备可用 CA（含内嵌回退）
-        bool httpCaBound = false;
-        bool shutdownFsmStarted = false;
-        bool configPending = false;
-        bool tableActive = false;
-        bool manualStop = false;
-        bool requestSent = false;
-        bool ggaSent = false;
+        uint16_t ntripCaSize = 0U;
+        uint16_t ntripCaChecksum = 0U;
+        NtripCaStep ntripCaStep = NtripCaStep::kDelete;
         bool uartInstalled = false;
-        bool forcedOn = false; // DEV net power on
-        bool devOff = false;   // DEV net power off
-        bool shutdownStarted = false;
-        bool published = false;
+        uint8_t txSlot = kNoNtripSlot; // 仍持有共享 ntripTx 的槽位
+        // 仅 kNet 写入的标志共享存储，跨任务原子量保持独立。
+        bool ntripCaRetry : 1 = false;
+        bool ntripCaFailed : 1 = false;
+        bool ntripCaVerified : 1 = false;
+        bool ntripSlotTls : 1 = false;
+        bool enabled : 1 = false;
+        bool standby : 1 = false;
+        bool navProbeSeen : 1 = false;
+        bool mqttConfigPending : 1 = false;
+        bool mqttManualStop : 1 = false;
+        bool mqttCaBound : 1 = false;
+        bool mqttCaUsable : 1 = false;
+        bool mqttCaActual : 1 = false; ///< 已绑定的 TLS 实际具备可用 CA（含内嵌回退）
+        bool httpCaBound : 1 = false;
+        bool shutdownFsmStarted : 1 = false;
+        bool configPending : 1 = false;
+        bool tableActive : 1 = false;
+        bool manualStop : 1 = false;
+        bool requestSent : 1 = false;
+        bool ggaSent : 1 = false;
+        bool forcedOn : 1 = false; // DEV net power on
+        bool devOff : 1 = false;   // DEV net power off
+        bool shutdownStarted : 1 = false;
+        bool published : 1 = false;
     };
 
     constexpr NetModule() noexcept = default;
@@ -359,6 +372,18 @@ public:
 private:
     /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
     void pollNtrip(uint32_t nowMs) noexcept;
+    /** @brief 检查已登记槽的 TLS 开关与 CA，失效时在 FSM 轮询前撤销。 @note 仅 kNet。 */
+    [[gnu::noinline]] void guardNtripTransport() noexcept;
+    /** @brief 准备本次连接使用的模组 CA 文件。 @param nowMs: 单调毫秒。
+     * @retval CA 已上传且可用于打开 TLS 槽。 @note 仅 kNet。 */
+    [[nodiscard, gnu::noinline]] bool prepareNtripCa(uint32_t nowMs) noexcept;
+    /** @brief 借用并上传 CA。 @param nowMs: 单调毫秒。 @param revision: CA 版本。
+     * @param size: 该版本的 PEM 大小，单位字节。 @note 仅 kNet，模组 AT 空闲时调用。 */
+    void uploadNtripCa(uint32_t nowMs, uint32_t revision, uint16_t size) noexcept;
+    /** @brief 校验上传响应长度与校验和。 @param ctx: NetModule。 @param line: AT 响应行。 @note 仅 kNet。 */
+    static void ntripCaLine(void *ctx, std::string_view line) noexcept;
+    /** @brief 结算文件命令并释放 PEM 借用。 @param ctx: NetModule。 @param rsp: AT 结果。 @note 仅 kNet。 */
+    static void ntripCaDone(void *ctx, const cellular::AtResponse &rsp) noexcept;
     void pollMqtt(uint32_t nowMs) noexcept;
     void refreshMqttCa() noexcept;
     /**

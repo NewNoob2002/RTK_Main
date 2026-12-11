@@ -6158,6 +6158,7 @@ void ntripTableReopen()
     cellular::NtripConfig cfg{.enable = true};
     std::memcpy(cfg.host.data(), "caster.example", 14U);
     std::memcpy(cfg.mount.data(), "ABCDEFGHIJKLMNOP", 16U);
+    cfg.tls = true;
     context.data.ntripConfig.write(cfg);
 
     NetModule::Runtime rt{};
@@ -6172,6 +6173,11 @@ void ntripTableReopen()
         unsigned streamOpens = 0U;
         unsigned tableOpens = 0U;
         unsigned closes = 0U;
+        unsigned tlsCommands = 0U;
+        unsigned caDeletes = 0U;
+        unsigned caUploads = 0U;
+        bool expectingPem = false;
+        std::array<char, 48U> uploadReply{};
         unsigned streamRequests = 0U;
         unsigned tableRequests = 0U;
         bool pdp = false;
@@ -6187,7 +6193,30 @@ void ntripTableReopen()
                 auto &m = *static_cast<Modem *>(raw);
                 const std::string_view at{std::bit_cast<const char *>(bytes.data()), bytes.size()};
                 m.reply = "\r\nOK\r\n";
-                if (at.starts_with("AT+CPIN?")) {
+                if (m.expectingPem) {
+                    m.expectingPem = false;
+                    CHECK(at == ca_fixture::kValid);
+                    unsigned checksum = 0U;
+                    for (size_t i = 0U; i < bytes.size(); ++i) {
+                        checksum ^= static_cast<unsigned>(bytes[i]) << (i % 2U == 0U ? 8U : 0U);
+                    }
+                    // 首次故意返回错误的校验和，确认文件未被接受且会重传。
+                    if (m.caUploads == 1U) {
+                        checksum ^= 1U;
+                    }
+                    std::snprintf(m.uploadReply.data(), m.uploadReply.size(),
+                                  "\r\n+QFUPL: %zu,%04X\r\nOK\r\n", bytes.size(), checksum);
+                    m.reply = m.uploadReply.data();
+                } else if (at == "AT+QFDEL=\"UFS:ntrip.pem\"\r") {
+                    ++m.caDeletes;
+                    m.reply = "\r\nERROR\r\n"; // 第一次没有旧证书文件。
+                } else if (at.starts_with("AT+QFUPL=\"UFS:ntrip.pem\",")) {
+                    ++m.caUploads;
+                    m.expectingPem = true;
+                    m.reply = "\r\nCONNECT\r\n";
+                } else if (at.starts_with("AT+QSSL")) {
+                    ++m.tlsCommands;
+                } else if (at.starts_with("AT+CPIN?")) {
                     m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
                 } else if (at.starts_with("AT+CEREG?")) {
                     m.reply = "\r\n+CEREG: 0,1\r\nOK\r\n";
@@ -6257,6 +6286,32 @@ void ntripTableReopen()
         return done();
     };
     const auto streaming = [&] { return rt.ntrip.state() == NtripState::kStreaming; };
+    CHECK(until(10000U, [&] { return rt.fsm.configReady(); }));
+    CHECK(until(1000U, [&] {
+        return context.data.ntripStatus.read().error == cellular::NtripError::kTlsCa;
+    }));
+    CHECK(modem.tlsCommands == 0U && modem.caDeletes == 0U && modem.streamOpens == 0U &&
+          !rt.fsm.connOpen(0U));
+
+    ca::setTime(ca_fixture::kNow);
+    constexpr auto kOwner = ca::Owner::kPhone;
+    CHECK(ca::begin(kOwner, ca::Target::kNtrip, ca_fixture::kValid.size(), s_clock) ==
+          ca::Result::kOk);
+    CHECK(ca::append(kOwner, 0U, ca_fixture::bytes(ca_fixture::kValid), s_clock) ==
+          ca::Result::kOk);
+    CHECK(ca::seal(kOwner, s_clock) == ca::Result::kOk);
+    ca::Info caInfo{};
+    CHECK(ca::finish(ca::time(), {}, nullptr, caInfo) == ca::Result::kOk);
+    CHECK(until(2000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsSetup; }));
+    CHECK(modem.tlsCommands == 0U && modem.caUploads == 1U);
+    CHECK(until(2500U, [&] { return modem.tlsCommands != 0U; }));
+    CHECK(modem.caUploads == 2U && modem.caDeletes == 2U);
+    CHECK(ca::erase(ca::Target::kNtrip) == ca::Result::kOk);
+    CHECK(until(1000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsCa; }));
+    CHECK(modem.tlsCommands == 1U && modem.streamOpens == 0U);
+    cfg.tls = false;
+    context.data.ntripConfig.write(cfg);
+
     CHECK(until(10000U, streaming));
     CHECK(modem.streamOpens == 1U && modem.streamRequests == 1U && rt.fsm.connOpen(0U));
     const uint32_t ticket = context.net.requestTable();
@@ -6462,6 +6517,42 @@ void ntripRecordPersistence()
     zeroPort[130U] = 0U;
     zeroPort[131U] = 0U;
     CHECK(nvs_set_blob(nvs, "ntrip_v1", zeroPort.data(), zeroPort.size()) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == defaults);
+    // TLS 单独写 u8，保留 ntrip_v1 的 135 个原始字节。
+    CHECK(nvs_set_blob(nvs, "ntrip_v1", raw.data(), raw.size()) == ESP_OK);
+    uint8_t tls = 0U;
+    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_ERR_NVS_NOT_FOUND);
+    NtripPatch tlsPatch{.token = patch.token, .mask = kNtripTlsPatch};
+    tlsPatch.value.tls = true;
+    context.data.ntripPatch.write(tlsPatch);
+    nvs_shim_add_key_fail("ntrip_tls", ESP_FAIL, 0U);
+    context.storage.onCommand(cmd, result);
+    CHECK(result.status == fw::Result::kIoError && !context.data.ntripConfig.read().tls);
+    nvs_shim_clear_key_fail();
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status) && context.data.ntripConfig.read().tls);
+    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_OK && tls == 1U);
+    std::array<uint8_t, 135U> actual{};
+    size_t actualLen = actual.size();
+    CHECK(nvs_get_blob(nvs, "ntrip_v1", actual.data(), &actualLen) == ESP_OK && actual == raw);
+
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    auto tlsCfg = cfg;
+    tlsCfg.tls = true;
+    CHECK(context.data.ntripConfig.read() == tlsCfg);
+
+    tlsPatch.value.tls = false;
+    context.data.ntripPatch.write(tlsPatch);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status) && context.data.ntripConfig.read() == cfg);
+    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_OK && tls == 0U);
+
+    CHECK(nvs_set_u8(nvs, "ntrip_tls", 2U) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));

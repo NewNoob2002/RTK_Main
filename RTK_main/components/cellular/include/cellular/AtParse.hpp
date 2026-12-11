@@ -133,12 +133,12 @@ namespace cellular {
 [[nodiscard]] SimStatus simFromCmeCode(int32_t code) noexcept;
 
 /**
- * @brief  解析 "+QIURC: \"<kind>\",<args>" 行
+ * @brief  解析 +QIURC: 或 "+QSSLURC: \"<kind>\",<args>" 行
  * @param  line: URC 整行
  * @param[out] kind: 引号内类型（如 recv/closed/pdpdeact），视图指向 line
  * @param[out] id:   第一个整数参数（recv/closed 为 connectID，pdpdeact 为 contextID）；缺失时为 -1
- * @retval true  是合法的 QIURC 行
- * @retval false 不是 QIURC 或类型缺失
+ * @retval true  是合法的 QIURC/QSSLURC 行
+ * @retval false 前缀不匹配或类型缺失
  * @note   纯函数，线程/ISR 安全。
  */
 [[nodiscard]] bool parseQiurc(std::string_view line, std::string_view &kind, int32_t &id) noexcept;

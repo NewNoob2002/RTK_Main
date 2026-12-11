@@ -860,6 +860,14 @@ constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
                                        .maxSize = sizeof(NtripRecord),
                                        .help = "NTRIP settings"};
 
+constexpr fw::StoreKey kNtripTlsKey{.ns = "rtk",
+                                    .key = "ntrip_tls",
+                                    .type = fw::StoreType::kU8,
+                                    .maxSize = 1U,
+                                    .min = 0,
+                                    .max = 1,
+                                    .help = "NTRIP TLS (0/1)"};
+
 /** @brief 校验 NTRIP 持久化记录各字段范围与字符串结尾，读写路径共用。 @param record: 待校验记录。 @retval true 合法。 @note 纯函数。 */
 bool validNtripRecord(const NtripRecord &record) noexcept
 {
@@ -888,6 +896,36 @@ esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
     return store::writeBlob(kNtripRecordKey, raw);
 }
 
+/** @brief 合并 ntrip_v1 字段。 @param patch: 已校验补丁。 @param[in,out] cfg: 当前配置。 */
+void applyNtripRecordPatch(const NtripPatch &patch, cellular::NtripConfig &cfg) noexcept
+{
+    const auto &value = patch.value;
+    if ((patch.mask & 1U) != 0U) {
+        cfg.enable = value.enable;
+    }
+    if ((patch.mask & 2U) != 0U) {
+        cfg.host = value.host;
+    }
+    if ((patch.mask & 4U) != 0U) {
+        cfg.port = value.port;
+    }
+    if ((patch.mask & 8U) != 0U) {
+        cfg.mount = value.mount;
+    }
+    if ((patch.mask & 16U) != 0U) {
+        cfg.user = value.user;
+    }
+    if ((patch.mask & 32U) != 0U) {
+        cfg.pass = value.pass;
+    }
+    if ((patch.mask & 64U) != 0U) {
+        cfg.ggaIntervalS = value.ggaIntervalS;
+    }
+    if ((patch.mask & 128U) != 0U) {
+        cfg.source = value.source;
+    }
+}
+
 } // namespace
 
 void StorageModule::loadNtripConfig() noexcept
@@ -898,23 +936,30 @@ void StorageModule::loadNtripConfig() noexcept
     }
     std::array<uint8_t, sizeof(NtripRecord)> raw{};
     size_t used = 0U;
-    if (store::readBlob(kNtripRecordKey, raw, used) != ESP_OK || used != raw.size()) {
+    cellular::NtripConfig cfg{};
+    if (store::readBlob(kNtripRecordKey, raw, used) == ESP_OK && used == raw.size()) {
+        const auto record = std::bit_cast<NtripRecord>(raw);
+        if (validNtripRecord(record)) {
+            cfg = {
+                .enable = record.enable != 0U,
+                .host = record.host,
+                // 两个 8 位字段拼接，范围为 0..65535。
+                .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
+                .mount = record.mount,
+                .user = record.user,
+                .pass = record.pass,
+                .ggaIntervalS = record.interval,
+                .source = static_cast<cellular::RtcmSourceMode>(record.source),
+            };
+        }
+    }
+    uint32_t tls = 0U;
+    const auto tlsRead = store::readValue(kNtripTlsKey, tls);
+    if ((tlsRead != ESP_OK && tlsRead != ESP_ERR_NVS_NOT_FOUND) || tls > 1U) {
+        FW_LOGW(fw::TraceCat::kStore, "ntrip: invalid TLS setting, connection disabled");
         return;
     }
-    const auto record = std::bit_cast<NtripRecord>(raw);
-    if (!validNtripRecord(record)) {
-        return;
-    }
-    const cellular::NtripConfig cfg{
-        .enable = record.enable != 0U,
-        .host = record.host,
-        .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
-        .mount = record.mount,
-        .user = record.user,
-        .pass = record.pass,
-        .ggaIntervalS = record.interval,
-        .source = static_cast<cellular::RtcmSourceMode>(record.source),
-    };
+    cfg.tls = tls == 1U;
     ctx().data.ntripConfig.write(cfg);
 }
 
@@ -942,30 +987,20 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
     }
     auto cfg = data.ntripConfig.read();
     const auto &value = patch.value;
-    if ((patch.mask & 1U) != 0U) {
-        cfg.enable = value.enable;
+    if ((patch.mask & kNtripTlsPatch) != 0U) {
+        if (patch.mask != kNtripTlsPatch) {
+            result.status = fw::Result::kInvalidArg;
+            return;
+        }
+        const auto saved = store::writeValue(kNtripTlsKey, value.tls ? 1U : 0U);
+        result.status = saved == ESP_OK ? fw::Result::kOk : store::mapStoreError(saved);
+        if (saved == ESP_OK) {
+            cfg.tls = value.tls;
+            data.ntripConfig.write(cfg);
+        }
+        return;
     }
-    if ((patch.mask & 2U) != 0U) {
-        cfg.host = value.host;
-    }
-    if ((patch.mask & 4U) != 0U) {
-        cfg.port = value.port;
-    }
-    if ((patch.mask & 8U) != 0U) {
-        cfg.mount = value.mount;
-    }
-    if ((patch.mask & 16U) != 0U) {
-        cfg.user = value.user;
-    }
-    if ((patch.mask & 32U) != 0U) {
-        cfg.pass = value.pass;
-    }
-    if ((patch.mask & 64U) != 0U) {
-        cfg.ggaIntervalS = value.ggaIntervalS;
-    }
-    if ((patch.mask & 128U) != 0U) {
-        cfg.source = value.source;
-    }
+    applyNtripRecordPatch(patch, cfg);
     const esp_err_t saved = saveNtrip(cfg);
     if (saved != ESP_OK) {
         result.status = store::mapStoreError(saved);

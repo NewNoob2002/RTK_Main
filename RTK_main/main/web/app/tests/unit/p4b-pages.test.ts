@@ -35,6 +35,7 @@ const CELL_CAPS: Caps = {
     "net.pass": { maxLen: 31 },
     "net.auth": { min: 0, max: 3 },
     "ntrip.enable": [0, 1],
+    "ntrip.tls": [0, 1],
     "ntrip.host": { maxLen: 63 },
     "ntrip.port": { min: 1, max: 65535 },
     "ntrip.mount": { maxLen: 31 },
@@ -81,7 +82,7 @@ function harness() {
         "gnss.rate": 10, "gnss.const.gps": 1, "gnss.const.bds": 1, "gnss.const.glo": 0, "gnss.const.gal": 1,
         "gnss.cutoff": 15, gga_gate: { enabled: true, min_sats: 8 }, "bt.pair_next": 0,
         "net.enable": true, "net.apn": "cmnet", "net.user": "", "net.pass": { set: true }, "net.auth": 0,
-        "ntrip.enable": false, "ntrip.host": "caster.test", "ntrip.port": 2101, "ntrip.mount": "",
+        "ntrip.enable": false, "ntrip.tls": false, "ntrip.host": "caster.test", "ntrip.port": 2101, "ntrip.mount": "",
         "ntrip.user": "", "ntrip.pass": { set: false }, "ntrip.gga_interval": 10, "rtcm.source": "auto",
     });
     emit({

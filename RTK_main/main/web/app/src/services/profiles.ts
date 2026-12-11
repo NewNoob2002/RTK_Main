@@ -8,7 +8,7 @@ export interface ServerProfile {
 
 export const PROFILE_KEYS: Readonly<Record<ProfileKind, readonly string[]>> = {
     mqtt: ["mqtt.host", "mqtt.port", "mqtt.tls", "mqtt.client_id", "mqtt.user", "mqtt.interval"],
-    ntrip: ["ntrip.host", "ntrip.port", "ntrip.mount", "ntrip.user", "ntrip.gga_interval"],
+    ntrip: ["ntrip.host", "ntrip.port", "ntrip.tls", "ntrip.mount", "ntrip.user", "ntrip.gga_interval"],
 };
 
 const STORAGE_PREFIX = "rtk.profiles.v1.";

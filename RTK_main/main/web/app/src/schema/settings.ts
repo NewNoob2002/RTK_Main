@@ -84,6 +84,7 @@ export const SETTINGS = {
     "mqtt.pass": confirmedBy(config("mqtt.pass", "network", text(63, /^(?!.*["\\;])[!-~]*$/)), "ack"),
     "mqtt.interval": config("mqtt.interval", "network", integer(1, 3600), "s"),
     "ntrip.enable": config("ntrip.enable", "ntrip", BOOL),
+    "ntrip.tls": config("ntrip.tls", "ntrip", BOOL),
     "ntrip.host": config("ntrip.host", "ntrip", text(63, NTRIP_HOST)),
     "ntrip.port": config("ntrip.port", "ntrip", integer(1, 65535)),
     "ntrip.mount": config("ntrip.mount", "ntrip", text(31)),

@@ -34,7 +34,17 @@ enum class Result : uint8_t {
     kTarget,
     kNotFound,
 };
-enum class Owner : uint8_t { kNone, kHttp, kPhone, kDelete, kLoad, kMqtt, kRemote, kHttpProbe };
+enum class Owner : uint8_t {
+    kNone,
+    kHttp,
+    kPhone,
+    kDelete,
+    kLoad,
+    kMqtt,
+    kRemote,
+    kHttpProbe,
+    kNtrip
+};
 
 struct Info {
     Hash hash{};
@@ -111,14 +121,14 @@ void dropCandidate() noexcept;
 /** @brief 结束 MQTT 对事务缓冲的借用。 @note 仅 kNet，AT 不再读取 PEM 后调用。 */
 void releaseMqttPem() noexcept;
 /** @brief 独占事务缓冲并读出匹配版本的指定目标 PEM。 @param target: CA 目标。
- * @param owner: 借用方，仅 kMqtt 或 kHttpProbe。 @param revision: 查询快照使用的版本。
+ * @param owner: 借用方，仅 kMqtt、kHttpProbe 或 kNtrip。 @param revision: 查询快照使用的版本。
  * @param[out] pem: 借用的 PEM，成功后须经 releasePem 归还。
  * @retval kOk 成功；kTarget 目标或借用方非法；kNotFound 空槽；kExpired 证书不可用；
  * kTransaction 版本已变；kBusy 事务缓冲被占用；kStorage 持久化记录与缓存不符。
  * @note 仅 kNet，可阻塞于 NVS；占用时立即返回 kBusy，由调用方退避重试。 */
 [[nodiscard]] Result acquirePem(Target target, Owner owner, uint32_t revision,
                                 std::span<const uint8_t> &pem) noexcept;
-/** @brief 结束借用，仅释放属于 owner 的事务缓冲。 @param owner: 借用方，仅 kMqtt 或 kHttpProbe。
+/** @brief 结束借用，仅释放属于 owner 的事务缓冲。 @param owner: 借用方，仅 kMqtt、kHttpProbe 或 kNtrip。
  * @note 仅 kNet，AT 不再读取 PEM 后调用；其他所有者的事务不受影响。 */
 void releasePem(Owner owner) noexcept;
 /** @brief 创建上传事务。 @param owner: HTTP 或蓝牙。 @param target: CA 目标。
