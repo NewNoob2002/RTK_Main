@@ -70,7 +70,7 @@ RTK_Main/
 
 ## 构建
 
-环境：ESP-IDF v6.1（`IDF_PATH` 指向本机检出），GCC 15.2。除 `idf.py` 默认的 `build/` 外，构建目录一律放在 `RTK_main/builds/<名称>/`。
+环境：ESP-IDF v6.1.1（`IDF_PATH` 指向本机检出），GCC 15.2。除 `idf.py` 默认的 `build/` 外，构建目录一律放在 `RTK_main/builds/<名称>/`。
 
 ```sh
 cd RTK_main
