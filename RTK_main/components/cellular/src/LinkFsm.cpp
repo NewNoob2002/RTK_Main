@@ -1914,6 +1914,9 @@ void LinkFsm::connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError e
     if (conn.fails < std::numeric_limits<uint8_t>::max()) {
         ++conn.fails;
     }
+    // 先写入失败原因：onOpened(false) 回调中上层读取快照，区分 TLS 握手失败与链路失败。
+    snap_.conn[id].lastError = error;
+    snap_.conn[id].lastErrorCode = code;
     if (wasOpening) {
         conn.closeFirst = true;
     }

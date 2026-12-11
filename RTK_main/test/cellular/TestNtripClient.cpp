@@ -335,6 +335,8 @@ void testStateAndErrorNames()
     TEST_ASSERT_EQUAL_STRING("streaming",
                              cellular::ntripStateName(cellular::NtripState::kStreaming));
     TEST_ASSERT_EQUAL_STRING("auth", cellular::ntripErrorName(cellular::NtripError::kAuth));
+    TEST_ASSERT_EQUAL_STRING("tls_handshake",
+                             cellular::ntripErrorName(cellular::NtripError::kTlsHandshake));
 }
 
 } // namespace

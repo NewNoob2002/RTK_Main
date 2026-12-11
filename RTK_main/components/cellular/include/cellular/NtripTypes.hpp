@@ -77,6 +77,7 @@ enum class NtripError : uint8_t {
     kResponse,
     kTlsCa,
     kTlsSetup,
+    kTlsHandshake, // TLS 握手被拒：证书不受信、主机名不符或对端不是 TLS 服务。
 };
 
 using NtripMountName = std::array<char, kNtripMountBytes>;

@@ -51,7 +51,7 @@
 |---|---|---|---|---|
 | G1 | ~~SN 锁定~~：2026-12-11 用户决定改由 Nav App 激活码机制满足 REQ-019，固件不做 | 019 | — | 取消 |
 | G2 | 长断网告警：定义阈值（如 4G/MQTT/NTRIP 持续断开 N 分钟）、新增 `PatternId`/OLED 提示，优先级低于围栏报警 | 006 | 需用户定阈值与指示方式 | 未开始 |
-| G3 | NTRIP over TLS（EC600U `QSSLOPEN` + `ca/ntrip`） | 014、021 | 自建 TLS 测试 caster（已用） | ✅ 完成（门禁 49/49，HIL T0–T8 PASS，2026-12-11）；公网 caster 待 G8 |
+| G3 | NTRIP over TLS（EC600U `QSSLOPEN` + `ca/ntrip`） | 014、021 | 自建 TLS 测试 caster（已用） | ✅ 完成（门禁 49/49，HIL T0–T8 PASS，2026-12-11）；后续 `feat/ntrip-tls-errors` 已区分 579 `tls_handshake`（门禁 49/49 PASS，HIL `NOT_RUN` 暂缓）；公网 caster 待 G8 |
 | G4 | 密码套件固化与文档（MQTT/HTTPS/NTRIP 的 `QSSLCFG ciphersuite`） | 014、008 | EC600U 实测支持列表 | 未开始 |
 | G5 | 蓝牙配对策略收口：0x44 开窗是否需设备端确认、工厂例外成文、完整 HIL | 016 | 需用户确认策略 | 部分 |
 | G6 | MQTT `cfg.*` 通用远程配置（开放键白名单，`NOT_AUTHORIZED` 落地） | 018 | 需与服务器定开放范围，先出 ADR | 未开始 |

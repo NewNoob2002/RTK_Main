@@ -81,7 +81,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 
 - NTRIP Rev1（HTTP/1.0 风格，`GET /<mount> HTTP/1.1` + `Authorization: Basic` + `User-Agent: NTRIP RTKMain/<ver>`），兼容旧 caster；响应接受 `ICY 200 OK` 与 `HTTP/1.x 200`；`SOURCETABLE 200 OK` 解析为挂载点列表（服务手机 0x11）。
 - `ntrip.tls` 控制串流与源表共用的传输，默认 `0`（明文 TCP）。设为 `1` 时使用 EC600U 的 `QSSLOPEN/QSSLSEND/QSSLRECV/QSSLCLOSE`，PDP context 1，SSL context 1，缓冲模式。TLS 使用 `sslversion=3`（TLS 1.2）、服务器证书认证、有效期及证书检查和 SNI，并禁用会话缓存。命令和缓冲收包格式参见 [Quectel EC200U & EG91xU SSL Application Note V1.2 §2.2–2.3](https://www.quectel.com/content/uploads/2024/02/Quectel_EC200UEG91xU_Series_SSL_Application_Note_V1.2.pdf)。
-- 启用 TLS 前向 `ca/ntrip` 导入 caster 的 CA，并配置 caster 的 TLS 端口。设备将当前 CA 上传到模组 `UFS:ntrip.pem` 并校验上传结果。CA 缺失或不可用时保持断开，`ntrip status` 显示 `tls_ca_unavailable`。CA 变更触发会话重建，TLS 失败走连接恢复路径且保持 TLS。
+- 启用 TLS 前向 `ca/ntrip` 导入 caster 的 CA，并配置 caster 的 TLS 端口。设备将当前 CA 上传到模组 `UFS:ntrip.pem` 并校验上传结果。CA 缺失或不可用时保持断开，`ntrip status` 显示 `tls_ca_unavailable`。TLS 握手被拒（模组 `+QSSLOPEN` 结果 579：证书不受信、主机名不符或对端不是 TLS 服务）时显示 `tls_handshake`，并按连接恢复路径退避重试；TCP 不通（566 等）仍显示 `link`。模组不区分证书不受信与对端非 TLS，两者同为 `tls_handshake`。CA 变更触发会话重建，TLS 失败走连接恢复路径且保持 TLS。
 - GGA 上行：取 **Q1 门控之后**的 GGA（ADR-0018 §2.6，满足 REQ-017），默认间隔 10 s，可配 0（不发）/1–60 s。
 - 收到的 RTCM 按块交给 §2.7 仲裁，不在 kNet 内解析 RTCM 帧（帧完整性由 GNSS 侧容错，统计字节/块数）。
 - 设置键（ADR-0018 注册表，归属 `Owner::kNet`）：`ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`（只写，读回打码）、`ntrip.gga_interval`。手机 0x12 的 112 B 报文映射到启用、主机、端口、挂载点和账号密码字段。0x11 返回最近一次 sourcetable。控制台与网页独立读写 `ntrip.tls`，按 u8 存于 `rtk/ntrip_tls`。`rtk/ntrip_v1` 继续使用 135 B 布局。蓝牙 0x12 继续使用原字段，写入时保留设备的 TLS 开关。

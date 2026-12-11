@@ -58,6 +58,9 @@ constexpr uint32_t kBaudBoot = 115200U;
 constexpr uint32_t kMqttConfigCoalesceMs = 1000U;
 constexpr uint32_t kMqttPollMs = 50U;
 constexpr uint32_t kNtripCaRetryMs = 1000U;
+// EC600U +QSSLOPEN 结果 579：TLS 握手失败。2026-12-11 P2 台架（docs/reports/HIL-g3-ntrip-tls.md）
+// 实测 CA 不符、主机名不符、对端为明文服务均为 579；端口拒绝与不可达为 566（TCP 连接失败）。
+constexpr int32_t kQsslHandshakeFailed = 579;
 constexpr uint32_t kNtripCaUploadMs = 3500U; // 模组文件命令超时 3 s，另留 UART 应答余量。
 constexpr auto kNtripTlsUrcPrefixes = std::to_array<std::string_view>({"+QSSLOPEN:", "+QSSLURC:"});
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
@@ -415,6 +418,13 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
             rt.ntrip.opened(rtos::nowMs());
         } else {
             rt.ntrip.closed();
+            // closed() 只报 kLink；TLS 握手被拒单独上报，便于区分证书问题与网络不通。
+            const cellular::ConnSnapshot issue = rt.fsm.snapshot(rtos::nowMs()).conn[id];
+            if (rt.ntripSlotTls && rt.ntrip.error() == cellular::NtripError::kLink &&
+                issue.lastError == cellular::ConnError::kQiopenError &&
+                issue.lastErrorCode == kQsslHandshakeFailed) {
+                rt.ntrip.transportFailed(cellular::NtripError::kTlsHandshake);
+            }
         }
         rt.requestSent = false;
     }
