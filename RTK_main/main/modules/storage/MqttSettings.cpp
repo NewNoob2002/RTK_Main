@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "AppContext.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "settings/MqttKeys.hpp"
 #include "settings/Registry.hpp"
@@ -23,8 +24,7 @@ struct LegacyMqttRecord final {
     std::array<char, 16U> clientId{};
     std::array<char, 16U> user{};
 };
-constexpr size_t kLegacyMqttRecordBytes = 166U;
-static_assert(sizeof(LegacyMqttRecord) == kLegacyMqttRecordBytes);
+static_assert(sizeof(LegacyMqttRecord) == store::kMqttLegacyBytes);
 
 struct MqttRecord final {
     std::array<char, 64U> host{};
@@ -36,20 +36,13 @@ struct MqttRecord final {
     mqtt::Identity clientId{};
     mqtt::Identity user{};
 };
-constexpr size_t kMqttRecordBytes = 262U;
-static_assert(sizeof(MqttRecord) == kMqttRecordBytes);
+static_assert(sizeof(MqttRecord) == store::kMqttRecordBytes);
 // mqtt_v1 的 TLS 字节原值为 0/1，沿用 bit0，bit1 保存 CA 选择；旧版 bit2（tb）读取迁移时忽略。
 constexpr uint8_t kTlsFlag = 1U;
 constexpr uint8_t kCaCustomFlag = 1U << 1U;
 constexpr uint8_t kLegacyTbFlag = 1U << 2U;
 constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag;
 constexpr uint8_t kLegacyKnownFlags = kKnownFlags | kLegacyTbFlag;
-
-constexpr fw::StoreKey kRecordKey{.ns = "rtk",
-                                  .key = "mqtt_v1",
-                                  .type = fw::StoreType::kBlob,
-                                  .maxSize = sizeof(MqttRecord),
-                                  .help = "MQTT settings"};
 
 /** @brief 保存一次完整记录。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
 esp_err_t save(const mqtt::Config &cfg) noexcept
@@ -65,7 +58,8 @@ esp_err_t save(const mqtt::Config &cfg) noexcept
         static_cast<uint8_t>(cfg.enable),
         cfg.clientId,
         cfg.user};
-    return store::writeBlob(kRecordKey, std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
+    return store::writeBlob(store::kMqttRecordKey,
+                            std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
 }
 
 /** @brief 校验 NVS 恢复的 AT 字段。 @param id: 注册键。 @param value: 含结尾 NUL 的记录字段。 @retval 可安全使用。 @note 纯函数。 */
@@ -126,7 +120,7 @@ void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
 {
     std::array<uint8_t, sizeof(MqttRecord)> raw{};
     size_t used = 0U;
-    if (store::readBlob(kRecordKey, raw, used) != ESP_OK) {
+    if (store::readBlob(store::kMqttRecordKey, raw, used) != ESP_OK) {
         return;
     }
     if (used == sizeof(MqttRecord)) {

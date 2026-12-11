@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "esp_err.h"
+
 namespace app {
 
 struct AppContext;
@@ -29,8 +31,10 @@ struct BootConfig {
     bool netEnable = false; // net.enable 已确认的启动值
 };
 
-/** @brief 初始化 NVS、记录本次启动并应用早期配置。 @param app: 当前应用上下文。 @note 仅启动任务，可阻塞，非 ISR。 */
-void loadEarlyConfig(AppContext &app) noexcept;
+/** @brief 记录本次启动并应用早期配置。
+ * @param app: 当前应用上下文。 @param nvsStatus: NVS 初始化结果。
+ * @note 在启动迁移之后调用，可阻塞，非 ISR。 */
+void loadEarlyConfig(AppContext &app, esp_err_t nvsStatus) noexcept;
 
 /** @brief 记录消费者已放行，清除连续失败次数。 @param config: 当前启动快照。 @note 仅启动任务，可阻塞，非 ISR。 */
 void clearBootFailures(const BootConfig &config) noexcept;

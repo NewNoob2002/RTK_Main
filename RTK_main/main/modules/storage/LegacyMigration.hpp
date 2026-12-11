@@ -13,4 +13,8 @@ namespace app::store {
  */
 void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept;
 
+/** @brief 迁移 cfg 布局并处理不可解析的 v2 记录。
+ * @note 在 EEPROM 迁移之后及读取模块配置之前调用，可阻塞，非 ISR。 */
+void migrateCfgLayout() noexcept;
+
 } // namespace app::store

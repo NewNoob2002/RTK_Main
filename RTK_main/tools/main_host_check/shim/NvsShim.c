@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define SHIM_NVS_MAX_ENTRIES 32
-#define SHIM_NVS_MAX_NS      6
+#define SHIM_NVS_MAX_NS      32
 #define SHIM_NVS_NAME_MAX    16
 /* CA 的最大持久化记录：40 B 报头 + 4096 B PEM。 */
 #define SHIM_NVS_BLOB_MAX 4136

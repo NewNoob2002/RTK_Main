@@ -1,15 +1,20 @@
-// ADR-0022 启动迁移、逐键读回验证与完成标记。
+// ADR-0022 / ADR-0029 启动迁移、逐键读回验证与完成标记。
 // 仅启动任务，可阻塞，非 ISR。EEPROM 缓冲从 C6 启动分配器借用。
 #include "modules/storage/LegacyMigration.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include "NvsStoreBoot.h"
 #include "fw/Log.hpp"
+#include "modules/storage/CfgRecords.hpp"
+#include "modules/storage/StoreKeys.hpp"
 #include "settings/Registry.hpp"
 
 namespace app::store {
@@ -271,6 +276,438 @@ esp_err_t runMigration(nvs_store_boot_scratch_fn withScratch) noexcept
     return withScratch != nullptr ? withScratch(&migrateWithScratch) : ESP_ERR_NO_MEM;
 }
 
+using LayoutName = std::array<char, fw::kStoreNameMax + 1U>;
+
+struct LayoutKey {
+    LayoutName ns;
+    LayoutName name;
+    bool scalar;
+};
+
+/** @brief 为 C 接口复制目录名并补零。 @param source: 编译期目录名。
+ * @return NUL 结尾的 NVS 名称。 */
+consteval LayoutName layoutName(std::string_view source)
+{
+    LayoutName name{};
+    // 保留结尾字节。目录名过长时使常量求值失败。
+    std::ranges::copy(source, name.begin());
+    name[source.size()] = '\0';
+    return name;
+}
+
+/** @brief 从编译期目录键中取得 NVS 需要的 NUL 结尾名字。
+ * @param key: 由字符串字面量定义的键。 @return NVS 名字与标量类型。 */
+consteval LayoutKey layoutKey(const fw::StoreKey &key)
+{
+    return {layoutName(key.ns), layoutName(key.key), key.type == fw::StoreType::kU8};
+}
+
+constexpr auto kHttpTarget = layoutKey(kHttpRecordKey);
+constexpr auto kNtripTarget = layoutKey(kNtripRecordKey);
+
+/** @brief 记录迁移目标的 NVS 错误。 @param action: 失败的操作。
+ * @param key: 目标键。 @param err: NVS 状态。 */
+void logCfgError(const char *action, const LayoutKey &key, esp_err_t err) noexcept
+{
+    FW_LOGW(fw::TraceCat::kStore, "cfg: cannot %s %s/%s (%s)", action, key.ns.data(),
+            key.name.data(), esp_err_to_name(err));
+}
+
+/** @brief 读取 v2 记录并验证格式。 @param key: 记录键。 @param[out] record: 解析结果。
+ * @retval ESP_OK 成功；ESP_ERR_INVALID_SIZE 格式错误；其他为 NVS 读取结果。 */
+template <typename Record> esp_err_t readCfgRecord(const LayoutKey &key, Record &record) noexcept
+{
+    nvs_handle_t handle = 0U;
+    auto err = nvs_store_open_cfg(key.ns.data(), NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    std::array<uint8_t, sizeof(Record)> bytes{};
+    size_t len = bytes.size();
+    err = nvs_get_blob(handle, key.name.data(), bytes.data(), &len);
+    nvs_close(handle);
+    if (err == ESP_OK && !decodeRecord(std::span{bytes}.first(len), record)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return err;
+}
+
+/** @brief 删除单键并提交。 @param handle: 已打开的读写句柄。 @param key: 键名。
+ * @retval ESP_OK 已删除或已缺失；其他为 NVS 错误。 */
+esp_err_t eraseKey(nvs_handle_t handle, const char *key) noexcept
+{
+    const auto err = nvs_erase_key(handle, key);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    return err == ESP_OK ? nvs_commit(handle) : err;
+}
+
+/** @brief 判定是否为格式/校验类的永久失败（需删除损坏旧键，不重试）。
+ * @param err: NVS 或校验错误码。 @return true 永久失败；false 暂时失败或正常。 */
+[[nodiscard]] constexpr bool isPermanentFormatError(esp_err_t err) noexcept
+{
+    return err == ESP_ERR_INVALID_SIZE || err == ESP_ERR_INVALID_ARG ||
+           err == ESP_ERR_NVS_INVALID_LENGTH || err == ESP_ERR_NVS_TYPE_MISMATCH;
+}
+
+/** @brief 记录单键迁移失败，缺失为正常。 @param key: 旧键名。 @param err: 处理结果。 */
+void logSkipped(const char *key, esp_err_t err) noexcept
+{
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        FW_LOGW(fw::TraceCat::kStore, "cfg v1: rtk/%s %s (%s)", key,
+                isPermanentFormatError(err) ? "invalid, dropped" : "transient failure, retry later",
+                esp_err_to_name(err));
+    }
+}
+
+/** @brief 撤销不可用的目标键。 @param key: 目标键。 */
+void discardCfgKey(const LayoutKey &key) noexcept
+{
+    const auto err = nvs_store_erase_cfg_key(key.ns.data(), key.name.data());
+    if (err != ESP_OK) {
+        logCfgError("discard", key, err);
+    }
+}
+
+/** @brief 写入、读回比对并提交迁移目标。 @param key: 目标键。 @param value: 转换后的字节。
+ * @param check: 读回缓冲，容量等于 value。 @retval ESP_OK 已验证并提交；其他为失败。 */
+esp_err_t writeVerified(const LayoutKey &key, std::span<const uint8_t> value,
+                        std::span<uint8_t> check) noexcept
+{
+    nvs_handle_t handle = 0U;
+    auto err = nvs_store_open_cfg(key.ns.data(), NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    size_t len = check.size();
+    if (key.scalar) {
+        err = nvs_set_u8(handle, key.name.data(), value.front());
+        if (err == ESP_OK) {
+            err = nvs_get_u8(handle, key.name.data(), check.data());
+        }
+    } else {
+        err = nvs_set_blob(handle, key.name.data(), value.data(), value.size());
+        if (err == ESP_OK) {
+            err = nvs_get_blob(handle, key.name.data(), check.data(), &len);
+        }
+    }
+    if (err == ESP_OK && (len != value.size() || !std::ranges::equal(value, check))) {
+        err = ESP_ERR_INVALID_STATE;
+    }
+    // 新值先持久化，旧键才能安全删除。
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+/** @brief 搬移一个格式不变的旧键。 @param legacy: rtk 读写句柄。 @param oldKey: 旧键名。
+ * @param key: 目标键。 @param valid: 旧值校验函数。
+ * @return true 已处理（迁移成功、缺失或永久损坏已删除）；false 暂时失败需下次重试。 */
+template <size_t Capacity, typename Validate>
+bool moveKey(nvs_handle_t legacy, const char *oldKey, const LayoutKey &key, Validate valid) noexcept
+{
+    std::array<uint8_t, Capacity> value{};
+    size_t len = value.size();
+    auto err = key.scalar ? nvs_get_u8(legacy, oldKey, value.data())
+                          : nvs_get_blob(legacy, oldKey, value.data(), &len);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return true;
+    }
+    if (err == ESP_OK) {
+        const auto bytes = std::span<const uint8_t>{value}.first(len);
+        if (!valid(bytes)) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            std::array<uint8_t, Capacity> check{};
+            err = writeVerified(key, bytes, std::span{check}.first(len));
+            if (err == ESP_OK) {
+                err = eraseKey(legacy, oldKey);
+                logSkipped(oldKey, err);
+                return err == ESP_OK;
+            }
+            discardCfgKey(key);
+            logSkipped(oldKey, err);
+            return false;
+        }
+    }
+    if (isPermanentFormatError(err)) {
+        discardCfgKey(key);
+        logSkipped(oldKey, err);
+        const auto erased = eraseKey(legacy, oldKey);
+        if (erased != ESP_OK) {
+            logSkipped(oldKey, erased);
+            return false;
+        }
+        return true;
+    }
+    // 暂时读取错误：保留旧键待下次重试，不改目标键。
+    logSkipped(oldKey, err);
+    return false;
+}
+
+/** @brief 用有效的旧 blob 替换相应字段；缺失时保留已迁移字段。
+ * @param legacy: rtk 句柄。 @param key: 旧键名。 @param field: 输入的已迁移值或输出的旧值。
+ * @param defaults: 读取失败时的字段默认值。 @param valid: 字段校验函数。
+ * @retval ESP_OK 已采用旧值；ESP_ERR_NVS_NOT_FOUND 缺失；其他为读取或校验错误。 */
+template <typename Field, typename Validate>
+esp_err_t overlayBlob(nvs_handle_t legacy, const char *key, Field &field, const Field &defaults,
+                      Validate valid) noexcept
+{
+    Field value{};
+    size_t len = sizeof(value);
+    auto err = nvs_get_blob(legacy, key, &value, &len);
+    if (err == ESP_OK) {
+        if (len == sizeof(value) && valid(value)) {
+            field = value;
+        } else {
+            err = ESP_ERR_INVALID_SIZE;
+        }
+    }
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        field = defaults;
+        logSkipped(key, err);
+    }
+    return err;
+}
+
+/** @brief 删除合并记录中已存在（已迁移或永久损坏）的旧键。
+ * @param legacy: rtk 读写句柄。 @param fields: 两个源键的名字及读取结果。
+ * @return true 全部删除成功；false 存在删除失败需重试。 */
+bool eraseMergeSources(nvs_handle_t legacy,
+                       const std::array<std::pair<const char *, esp_err_t>, 2U> &fields) noexcept
+{
+    bool allErased = true;
+    for (const auto &[source, status] : fields) {
+        if (status != ESP_ERR_NVS_NOT_FOUND) {
+            const auto erased = eraseKey(legacy, source);
+            if (erased != ESP_OK) {
+                logSkipped(source, erased);
+                allErased = false;
+            }
+        }
+    }
+    return allErased;
+}
+
+/** @brief 合并写入失败时按需恢复掉电前留存的已迁移目标，否则撤销不可用目标。
+ * @param key: 目标键。 @param previous: 迁移前已存在的合法目标。
+ * @param fields: 两个源键的读取结果。 */
+template <typename Record>
+void rollbackMerge(const LayoutKey &key, const std::optional<Record> &previous,
+                   const std::array<std::pair<const char *, esp_err_t>, 2U> &fields) noexcept
+{
+    const auto base = fields.front().second;
+    const auto ext = fields.back().second;
+    const bool resuming =
+        base == ESP_ERR_NVS_NOT_FOUND || (base != ESP_OK && ext == ESP_ERR_NVS_NOT_FOUND);
+    if (previous.has_value() && resuming) {
+        const auto fallback = std::bit_cast<std::array<uint8_t, sizeof(Record)>>(*previous);
+        std::array<uint8_t, sizeof(Record)> check{};
+        const auto restored = writeVerified(key, fallback, check);
+        if (restored != ESP_OK) {
+            logCfgError("restore", key, restored);
+        }
+    } else {
+        discardCfgKey(key);
+    }
+}
+
+/** @brief 验证合并后的目标记录，成功后删除已迁移或永久损坏的源键。
+ * @param legacy: rtk 句柄。 @param key: 目标键。 @param record: 合并结果。
+ * @param previous: 目标中原来已验证的记录，未读到时为空。
+ * @param fields: 两个源键的名字及各自的读取结果。
+ * @return true 两个源键均已处理；false 存在暂时失败，保留旧键待下次重试。 */
+template <typename Record>
+bool finishMerge(nvs_handle_t legacy, const LayoutKey &key, const Record &record,
+                 const std::optional<Record> &previous,
+                 const std::array<std::pair<const char *, esp_err_t>, 2U> &fields) noexcept
+{
+    if (std::ranges::all_of(
+            fields, [](const auto &field) { return field.second == ESP_ERR_NVS_NOT_FOUND; })) {
+        return true;
+    }
+    const auto isTransient = [](const auto &field) {
+        return field.second != ESP_OK && field.second != ESP_ERR_NVS_NOT_FOUND &&
+               !isPermanentFormatError(field.second);
+    };
+    if (std::ranges::any_of(fields, isTransient)) {
+        return false;
+    }
+
+    const bool hasValid =
+        std::ranges::any_of(fields, [](const auto &field) { return field.second == ESP_OK; });
+    if (!hasValid && !previous.has_value()) {
+        // 存在的源键全部为永久格式错误，无有效目标可写，直接删除损坏旧键。
+        discardCfgKey(key);
+        return eraseMergeSources(legacy, fields);
+    }
+
+    const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(Record)>>(record);
+    std::array<uint8_t, sizeof(Record)> check{};
+    const auto err = writeVerified(key, bytes, check);
+    if (err != ESP_OK) {
+        // 掉电前可能已删掉了部分源键，先前的目标记录可能是这些字段的唯一副本。
+        rollbackMerge(key, previous, fields);
+        logCfgError("merge", key, err);
+        return false;
+    }
+    return eraseMergeSources(legacy, fields);
+}
+
+/** @brief 合并 HTTP 基础配置与扩展。 @param legacy: rtk 读写句柄。 @return true 已处理。 */
+bool moveHttp(nvs_handle_t legacy) noexcept
+{
+    constexpr auto *kBase = "json_srv";
+    constexpr auto *kExt = "json_ext";
+    HttpRecord record{};
+    std::optional<HttpRecord> previous;
+    if (readCfgRecord(kHttpTarget, record) == ESP_OK) {
+        previous = record;
+    }
+    const HttpRecord defaults{};
+    const auto base =
+        overlayBlob(legacy, kBase, record.base, defaults.base, [](const auto &) { return true; });
+    const auto ext = overlayBlob(legacy, kExt, record.ext, defaults.ext, validHttpExt);
+    if (base == ESP_OK && ext == ESP_ERR_NVS_NOT_FOUND) {
+        // 迁移先删基础键。基础键仍存在时，缺失的扩展须使用默认值。
+        record.ext = defaults.ext;
+    }
+    return finishMerge(legacy, kHttpTarget, record, previous, {{{kBase, base}, {kExt, ext}}});
+}
+
+/** @brief 合并 NTRIP 配置与 TLS 开关。 @param legacy: rtk 读写句柄。 @return true 已处理。 */
+bool moveNtrip(nvs_handle_t legacy) noexcept
+{
+    constexpr auto *kBase = "ntrip_v1";
+    constexpr auto *kTls = "ntrip_tls";
+    NtripRecord record{};
+    std::optional<NtripRecord> previous;
+    if (readCfgRecord(kNtripTarget, record) == ESP_OK) {
+        previous = record;
+    }
+    const auto base = overlayBlob(legacy, kBase, record.fields, NtripFields{}, validNtripFields);
+    uint8_t tls = 0U;
+    auto ext = nvs_get_u8(legacy, kTls, &tls);
+    if (ext == ESP_OK && tls > 1U) {
+        ext = ESP_ERR_INVALID_ARG;
+    }
+    if (ext == ESP_OK || base == ESP_OK) {
+        // 基础键刚从旧值恢复，缺失的 TLS 使用默认值。
+        record.tls = tls;
+    }
+    if (ext != ESP_OK && ext != ESP_ERR_NVS_NOT_FOUND) {
+        // 保持旧固件的 fail-closed 行为：非法 TLS 设置不能触发明文连接。
+        record.tls = 0U;
+        record.fields.enable = 0U;
+        if (previous.has_value()) {
+            previous->fields.enable = 0U;
+            previous->tls = 0U;
+        }
+        logSkipped(kTls, ext);
+    }
+    return finishMerge(legacy, kNtripTarget, record, previous, {{{kBase, base}, {kTls, ext}}});
+}
+
+/** @brief 处理布局 v1 的旧键。 @retval ESP_OK 全部已知键已处理或不存在；其他为需重试。 */
+esp_err_t migrateV1() noexcept
+{
+    nvs_handle_t legacy = 0U;
+    auto err = nvs_store_open_cfg(NVS_STORE_LEGACY_NAMESPACE, NVS_READONLY, &legacy);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    nvs_close(legacy);
+    err = nvs_store_open_cfg(NVS_STORE_LEGACY_NAMESPACE, NVS_READWRITE, &legacy);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    const auto boolean = [](std::span<const uint8_t> bytes) { return bytes.front() <= 1U; };
+    bool allHandled = true;
+    allHandled = moveKey<core::kAntennaHeightBytes>(
+                     legacy, "ant_height", layoutKey(kPhoneHeightKey),
+                     [](const auto bytes) { return bytes.size() == core::kAntennaHeightBytes; }) &&
+                 allHandled;
+    allHandled = moveKey<1U>(legacy, "ppp_enable", layoutKey(kPhonePppKey), boolean) && allHandled;
+    allHandled =
+        moveKey<core::kSatConfigBlobBytes>(
+            legacy, "sat_cfg", layoutKey(kPhoneSatCfgKey),
+            [](const auto bytes) { return core::decodeSatTrackConfig(bytes).has_value(); }) &&
+        allHandled;
+    constexpr size_t kAlarmBytes = size_t{NVS_STORE_ALARM_MAX} * NVS_STORE_ADDR_LEN;
+    constexpr LayoutKey kAlarms{layoutName(NVS_STORE_LINK_NAMESPACE),
+                                layoutName(NVS_STORE_ALARM_KEY), false};
+    allHandled =
+        moveKey<kAlarmBytes>(legacy, NVS_STORE_ALARM_KEY, kAlarms,
+                             [](const auto bytes) {
+                                 return !bytes.empty() && bytes.size() % NVS_STORE_ADDR_LEN == 0U;
+                             }) &&
+        allHandled;
+    allHandled = moveKey<1U>(legacy, "pair_next", layoutKey(kBtPairNextKey), boolean) && allHandled;
+    allHandled = moveHttp(legacy) && allHandled;
+    allHandled = moveNtrip(legacy) && allHandled;
+    // 已存在的 MQTT 两种长度原样搬移，最长为 262 B。
+    allHandled = moveKey<kMqttRecordBytes>(legacy, "mqtt_v1", layoutKey(kMqttRecordKey),
+                                           [](const auto bytes) {
+                                               return bytes.size() == kMqttLegacyBytes ||
+                                                      bytes.size() == kMqttRecordBytes;
+                                           }) &&
+                 allHandled;
+    nvs_close(legacy);
+    return allHandled ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+/** @brief 读取启动布局版本，缺失按 v1。 @param[out] layout: 版本。
+ * @retval ESP_OK 读出或缺失；其他为 NVS 读取错误。 */
+esp_err_t readLayout(uint16_t &layout) noexcept
+{
+    nvs_handle_t handle = 0U;
+    auto err = nvs_store_open_cfg(NVS_STORE_MIG_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_OK) {
+        err = nvs_get_u16(handle, NVS_STORE_LAYOUT_KEY, &layout);
+        nvs_close(handle);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        layout = 1U;
+        return ESP_OK;
+    }
+    return err;
+}
+
+/** @brief 记录头或格式损坏时仅删除该键（ADR-0029 §4.4），暂时的 NVS 读错误不删数据。
+ * @param key: 配置记录键。 */
+template <typename Record> void checkCfgRecord(const LayoutKey &key) noexcept
+{
+    Record record{};
+    const auto err = readCfgRecord(key, record);
+    if (err == ESP_ERR_NVS_NOT_FOUND || err == ESP_OK) {
+        return;
+    }
+    if (!isPermanentFormatError(err)) {
+        logCfgError("read", key, err);
+        return;
+    }
+
+    const auto erased = nvs_store_erase_cfg_key(key.ns.data(), key.name.data());
+    FW_LOGW(fw::TraceCat::kStore, "cfg: invalid %s/%s, erase key (%s)", key.ns.data(),
+            key.name.data(), esp_err_to_name(erased));
+}
+
+/** @brief 执行旧布局的升级，全部已知键处理完才提交当前版本。 @param layout: 已读取的旧版本。
+ * @retval ESP_OK 已升级；其他为仍有暂时失败或无法写入布局。 */
+esp_err_t advanceLayout(uint16_t layout) noexcept
+{
+    // ADR-0029 §4.4：低于最低可迁移版本时清除除 fence 外的全部用户命名空间。
+    const auto err = layout < kCfgLayoutMin ? nvs_store_clear_user_except_fence() : migrateV1();
+    return err == ESP_OK ? nvs_store_write_current_layout() : err;
+}
+
 } // namespace
 
 void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept
@@ -280,6 +717,30 @@ void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept
         FW_LOGW(fw::TraceCat::kStore, "Legacy config migration failed, will retry: %s",
                 esp_err_to_name(error));
     }
+}
+
+void migrateCfgLayout() noexcept
+{
+    uint16_t layout = 0U;
+    const auto err = readLayout(layout);
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kStore, "cfg: cannot read layout (%s)", esp_err_to_name(err));
+        return;
+    }
+    if (layout > kCfgLayoutCurrent) {
+        FW_LOGW(fw::TraceCat::kStore, "cfg: layout %u is newer than supported %u",
+                static_cast<unsigned>(layout), static_cast<unsigned>(kCfgLayoutCurrent));
+        return;
+    }
+    if (layout < kCfgLayoutCurrent) {
+        const auto advanced = advanceLayout(layout);
+        if (advanced != ESP_OK) {
+            FW_LOGW(fw::TraceCat::kStore, "cfg: cannot finish layout migration (%s)",
+                    esp_err_to_name(advanced));
+        }
+    }
+    checkCfgRecord<HttpRecord>(kHttpTarget);
+    checkCfgRecord<NtripRecord>(kNtripTarget);
 }
 
 } // namespace app::store

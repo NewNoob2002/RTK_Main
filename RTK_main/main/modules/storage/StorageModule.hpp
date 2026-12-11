@@ -169,11 +169,9 @@ public:
 
     /** @brief 从 NVS 恢复 0x12 NTRIP 配置。 @param in: 112 B 配置块。 @retval 加载结果。 @note 仅启动。 */
 
-    /** @brief 从 NVS 恢复 0x32 JSON 服务器配置。 @param in: 42 B 配置块。 @retval 加载结果。 @note 仅启动。 */
-    [[nodiscard]] static fw::Result loadPhoneJsonSrv(void *, std::span<const uint8_t> in) noexcept;
-
-    /** @brief 从 NVS 恢复 0x32 v1 TLS/CA 扩展配置。 @param in: 4 B 配置块。 @retval 加载结果。 @note 仅启动。 */
-    [[nodiscard]] static fw::Result loadPhoneJsonExt(void *, std::span<const uint8_t> in) noexcept;
+    /** @brief 解析合并的 HTTP 服务器配置。
+     * @param obj: 未用。 @param in: NVS 原始记录。 @retval kOk 已加载；kInvalidArg 记录损坏。 */
+    [[nodiscard]] static fw::Result loadPhoneHttp(void *obj, std::span<const uint8_t> in) noexcept;
 
     /**
      * @brief 从 NVS 恢复下次蓝牙启动开配对窗口标志（S2）
@@ -236,9 +234,8 @@ private:
     core::PhonePn phone_pn_{};
     DebouncedState phone_pn_state_{};
     core::PhoneJsonServerConfig phone_json_srv_{};
-    DebouncedState phone_json_srv_state_{};
-    core::PhoneJsonServerExt phone_json_ext_{};
-    DebouncedState phone_json_ext_state_{};
+    core::PhoneJsonServerExt phone_json_ext_{core::kPhoneJsonServerExtVersion};
+    DebouncedState phone_http_state_{};
     /** @brief 排他擦除已确认的分区。 @param cmd: 擦除范围。 @param result: 返回操作结果。 @note 仅 kLink，可阻塞。 */
     void eraseForReset(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     friend struct ModuleTestAccess;

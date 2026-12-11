@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 
+#include "NvsStoreLayout.h"
 #include "esp_err.h"
 #include "fw/Result.hpp"
 #include "fw/StoreKey.hpp"
@@ -16,15 +17,15 @@
 namespace app::store {
 
 inline constexpr fw::StoreKey kPhoneHeightKey{
-    .ns = "rtk",
-    .key = "ant_height",
+    .ns = NVS_STORE_GNSS_NAMESPACE,
+    .key = "ant_h",
     .type = fw::StoreType::kBlob,
     .maxSize = 8U,
     .help = "Antenna height (binary64 LE, m)",
 };
 inline constexpr fw::StoreKey kPhonePppKey{
-    .ns = "rtk",
-    .key = "ppp_enable",
+    .ns = NVS_STORE_GNSS_NAMESPACE,
+    .key = "ppp",
     .type = fw::StoreType::kU8,
     .maxSize = 1U,
     .min = 0,
@@ -32,7 +33,7 @@ inline constexpr fw::StoreKey kPhonePppKey{
     .help = "Unicore PPP setting (0/1)",
 };
 inline constexpr fw::StoreKey kPhoneSatCfgKey{
-    .ns = "rtk",
+    .ns = NVS_STORE_GNSS_NAMESPACE,
     .key = "sat_cfg",
     .type = fw::StoreType::kBlob,
     .maxSize = 6U,
@@ -45,22 +46,8 @@ inline constexpr fw::StoreKey kPhonePnKey{
     .maxSize = 16U,
     .help = "Device part number (0x08 Nav)",
 };
-inline constexpr fw::StoreKey kPhoneJsonSrvKey{
-    .ns = "rtk",
-    .key = "json_srv",
-    .type = fw::StoreType::kBlob,
-    .maxSize = 42U,
-    .help = "JSON server config blob (0x32 Nav)",
-};
-inline constexpr fw::StoreKey kPhoneJsonExtKey{
-    .ns = "rtk",
-    .key = "json_ext",
-    .type = fw::StoreType::kBlob,
-    .maxSize = 4U,
-    .help = "JSON/HTTP server TLS and CA flags (0x32 v1 Nav)",
-};
 inline constexpr fw::StoreKey kBtPairNextKey{
-    .ns = "rtk",
+    .ns = NVS_STORE_LINK_NAMESPACE,
     .key = "pair_next",
     .type = fw::StoreType::kU8,
     .maxSize = 1U,
@@ -69,8 +56,7 @@ inline constexpr fw::StoreKey kBtPairNextKey{
     .help = "Open BT pairing window on next BT boot (0/1)",
 };
 static_assert(fw::valid(kPhoneHeightKey) && fw::valid(kPhonePppKey) && fw::valid(kPhoneSatCfgKey) &&
-              fw::valid(kPhonePnKey) && fw::valid(kPhoneJsonSrvKey) &&
-              fw::valid(kPhoneJsonExtKey) && fw::valid(kBtPairNextKey));
+              fw::valid(kPhonePnKey) && fw::valid(kBtPairNextKey));
 
 inline constexpr size_t kMaxBlobKeyBytes = 128U;
 inline constexpr size_t kKeyLineBytes = 132U;
