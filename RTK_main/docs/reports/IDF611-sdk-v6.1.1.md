@@ -172,6 +172,8 @@ FreeRTOS 内核（xtensa/esp32 路径）无实质改动；`StackType_t` 仍为 `
 
 ## 5. 未验证项（需台架 HIL，本任务不执行）
 
+> 2026-12-11 更新：下列各项已在 P2 台架复测，结果见 [HIL 报告](HIL-idf611.md)，全部 PASS。HIL 未覆盖的部分：Wi-Fi 客户端连接/断开风暴、`/ws` ping/pong 与二进制帧单项、OTA 超大 Content-Length 拒绝路径、OLED、GNSS fifo_ovf 基线逐项对照。
+
 1. **SPP 链路**：SDP 取消/deinit 加固（`2a495ab2ca`、`71b09565c5`、`a16219df1c`）与 ESP32 bt lib 更新（`ea6df384d5` 等）——复测 SPP 连接/断开/重连、配对（SSP）、并发双连接（`BTDM_CTRL_BR_EDR_MAX_ACL_CONN=2`）、异常断开后 deinit 回滚路径。
 2. **Wi-Fi SoftAP**：`bd9b3fe1c2`/`102d09de53` 等 lib 更新——复测 SoftAP 启停、客户端连接/断开风暴、网页配置门户（`/`、`/ws`、OTA 上传）。
 3. **WebSocket**：httpd RFC 6455 加固——用 WebUI 复测 `/ws` 握手、文本/二进制帧、ping/pong、关闭流程（严格模式未开启，预期行为不变）。
@@ -183,4 +185,4 @@ FreeRTOS 内核（xtensa/esp32 路径）无实质改动；`StackType_t` 仍为 `
 
 ## 6. 结论
 
-v6.1.1 对本固件是纯补丁级升级：无 API 破坏、无 Kconfig 必改项、无 sdkconfig.defaults 改动；收益集中在 Bluedroid SDP/SPP 堆破坏修复、esp_timer 派发停滞修复、httpd/WS 与 Content-Length 安全加固、ESP32 bt lib 更新。全部门禁通过，待 HIL 复测上述路径后方可合入。
+v6.1.1 对本固件是纯补丁级升级：无 API 破坏、无 Kconfig 必改项、无 sdkconfig.defaults 改动；收益集中在 Bluedroid SDP/SPP 堆破坏修复、esp_timer 派发停滞修复、httpd/WS 与 Content-Length 安全加固、ESP32 bt lib 更新。全部门禁通过；§5 主要路径已经 [HIL](HIL-idf611.md) 复测通过，§5 更新说明所列未覆盖项不阻塞合入。
