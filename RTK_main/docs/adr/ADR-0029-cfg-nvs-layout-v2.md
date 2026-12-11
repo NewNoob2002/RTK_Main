@@ -1,6 +1,6 @@
 # ADR-0029 cfg NVS 布局 v2：按领域拆分命名空间与布局版本号
 
-- 状态：提议（2026-12-11，用户已确认方向，待 G3 HIL 与提交后交 Codex 实现）
+- 状态：已确认（2026-12-11，用户确认布局与预留表，待 Codex 在 `feat/cfg-layout-v2` 实现）
 - 日期：2026-12-11
 - 范围：`spiffs` cfg NVS 分区（0x3D0000，128 KB）中用户配置的命名空间划分、键名、记录版本、布局版本号与启动迁移；修订 ADR-0022 §2.2/§2.3
 - 不变：`fac`/`facbk`（出厂身份）、`ca`（CA 信任库）、`fence`（围栏，ADR-0026）、`mig/done` 等 EEPROM 迁移记录、系统 NVS 分区
@@ -42,7 +42,7 @@
 | `fac`、`facbk`、`ca`、`mig` | 不变 | — | 否 |
 
 - `NVS_STORE_NS "rtk"` 定义在 `components/nvs_store/NvsStore.c:13`（非冻结），`alarm_wl` 的读写改用新的 `link` 命名空间宏即可；冻结头 `NvsStore.h` 已有 `NVS_STORE_NTRIP_NAMESPACE "ntrip"`，无需改冻结文件。新增的命名空间宏放在 `.c` 或非冻结头中。
-- `nvs_store_erase_user` 的清除列表同步加入 `http`、`mqtt` 以及 §3 中已落地的预留命名空间。清除列表与本表必须一致，由主机测试检查。
+- `nvs_store_erase_user` 的清除列表同步加入 `http`、`mqtt` 以及 §3 中所有标为“是”的用户配置预留命名空间（`nvs_store_clear_namespace` 对未创建的命名空间直接返回 `ESP_OK`、无写盘开销，可防止后续功能落地时漏清）。清除列表与 §1/§3 一致，由主机测试检查。
 
 ### 2. 记录格式约定
 
@@ -58,22 +58,43 @@
 
 NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以“预留”不是提前占空间，也不写占位值（占位值会被误当成用户设置，还浪费条目）。预留的意义是：**名字和归属现在定死**，以后加功能直接用，不再改布局版本。
 
-| 命名空间 | 预留键 | 用途（对应需求/工作项） |
-|---|---|---|
-| `alarm` | `net_lost`（记录：断网阈值秒、指示方式、是否蜂鸣） | REQ-006 / G2 长断网告警 |
-| `alarm` | `spk`（记录：外置喇叭音量、音型映射） | REQ-010 / G9，ADR-0027 外置喇叭 |
-| `link` | `bt_name`（设备蓝牙名后缀）、`pair_pol`（配对策略：0x44 开窗是否需设备端确认、工厂例外） | REQ-016 / G5 |
-| `mqtt` | `remote`（`cfg.*` 远程可写键白名单位图） | REQ-018 / G6 |
-| `auth` | `nav_act`（Nav App 激活绑定信息，如激活码摘要/设备绑定标记，若设备端需要保存） | REQ-019（App 激活码机制） |
-| `ntrip` | `prof1`、`prof2`（备用 caster 配置，与 `cfg` 同格式） | REQ-021 / G8 PointPerfect Flex、主备 caster |
-| `ui` | `oled`（亮度、熄屏时间、语言）、`led`（亮度） | 显示/指示类设置 |
-| `power` | `auto_off`（无操作自动关机分钟数）、`chg`（充电待机行为） | REQ-007 相关、续航 |
-| `ota` | `srv`（升级服务器/检查策略） | 远程升级 |
-| `wifi` | `sta`（STA 模式 SSID/密码记录） | 若以后支持 Wi-Fi STA；当前仅 AP 且 `WIFI_STORAGE_RAM` |
+本表结合 P2/E1 多产品硬件特性（`BoardProfile` 中的蜂鸣器/OLED/IMU/外置电台/SD 卡）、客户需求（REQ-001～022）及参考固件 `SparkFun_RTK_Everywhere_Firmware`（`Firmware/RTK_Everywhere/settings.h`）的配置域一并定名；所有命名空间名与键名均 ≤15 字符。
 
+| 命名空间 | `erase_user` | 预留键 | 用途（对应需求/硬件/参考来源） |
+|---|---|---|---|
+| `gnss` | 是 | `ant_ext` | 天线扩展记录：相位中心偏移（APC mm）、杆尖高程输出开关、RTCM 1033 天线描述符/序列号/Setup ID |
+| `gnss` | 是 | `rover` | Rover 扩展记录：动态模型、最低信噪比 `min_cn0`、多径抑制、RTK 最大差分龄期/差分源类型/可靠性等级 |
+| `gnss` | 是 | `ppp_cfg` | PPP 扩展记录：PPP 模式（禁用/B2b/HAS/Auto）、参考基准 datum、超时秒数、水平/垂直收敛阈值（配合已有 `gnss/ppp` 开关） |
+| `gnss` | 是 | `base_ext` | 基站扩展记录：固定基站坐标类型（ECEF/大地）与 ECEF XYZ、Survey-In 起始精度阈值、RTCM 最低仰角、大地水准面高差扣除 |
+| `gnss` | 是 | `corr_pri` | 差分源仲裁记录：多差分源优先级表（外置电台/蓝牙/4G NTRIP/Wi-Fi/PPP/PointPerfect/ESP-NOW 等）与差分超时寿命秒数 |
+| `gnss` | 是 | `msg_ext` | 扩展报文速率覆盖：Rover 侧 RTCM / 原始观测及厂商专有报文（PQTM/UBX/Unicore/SBF）输出速率 |
+| `gnss` | 是 | `pulse` | 外部 1PPS 脉冲记录：使能、脉宽、极性、周期（硬件支持时启用） |
+| `marks` | 是 | `m0`～`m7` | 常用固定基站已知点坐标簿（参考 SparkFun `StationCoordinates-ECEF/Geodetic`）：按槽存名称、坐标类型及 ECEF/大地坐标，支持外业快速选点 |
+| `imu` | 是 | `cfg`、`cal` | P2 已有 `Feature::kImu`：倾斜补偿开关、安装角与杆臂偏移（`cfg`）；用户现场标定状态与参数（`cal`；若为出厂一次性标定则放入 `fac`） |
+| `alarm` | 是 | `net_lost`、`spk`、`beep` | REQ-006/010/022：长断网告警（`net_lost`：阈值秒、指示方式、是否蜂鸣，G2）；外置喇叭（`spk`：音量、音型映射，G9 / ADR-0027）；本机蜂鸣器总开关（`beep`，u8） |
+| `link` | 是 | `bt_name`、`pair_pol`、`bt_mode`、`serial` | REQ-016 / G5：蓝牙名后缀（`bt_name`）、配对策略（`pair_pol`：0x44 开窗确认与工厂例外）、蓝牙工作模式（`bt_mode`：SPP/BLE/双模/关闭）、外部串口与数据口复用（`serial`：数据口/电台口波特率、USB 透传 GNSS、复用通道） |
+| `ntrip` | 是 | `prof1`、`prof2` | REQ-021 / G8：备用 NTRIP Client 配置（与 `cfg` 同格式，主备切换或 PointPerfect Flex）；当前保持现有 NTRIP 布局，不扩展 NTRIP Server / Caster |
+| `pp` | 是 | `cfg`、`ztp`、`keys`、`cert`、`pkey` | PointPerfect / SSR（REQ-021 / G8）：服务模式（Disabled/Flex/IP-MQTT/L-Band）、地理区域、自动续期、Localized Distribution 开关与瓦片等级、AssistNow、无固定解超时重置（`cfg`）；ZTP Token/ClientID/Broker/主题（`ztp`）；当前与下一周期 SPARTN 密钥及有效期（`keys`）；mTLS 客户端证书（`cert`）与私钥（`pkey`，区别于根信任库 `ca`，随 `erase_user` 清除） |
+| `mqtt` | 是 | `remote` | REQ-018 / G6：`cfg.*` 远程可写键白名单位图/策略 |
+| `net` | 是 | `cell`、`pri`、`tcp_cli`、`tcp_srv`、`udp_srv`、`mdns`、`ntp`、`eth` | 蜂窝扩展（`cell`：SIM PIN、漫游、制式偏好，与 `apn_v3` 解耦）；多网卡优先级与写超时（`pri`：4G/Wi-Fi STA/以太网）；TCP Client 原始流（`tcp_cli`）；TCP Server 转发（`tcp_srv`）；UDP Server 广播（`udp_srv`）；mDNS 开关与主机名（`mdns`）；GPS 授时 NTP Server（`ntp`：端口、poll/precision/ref_id/root_delay/root_disp、请求记录开关）；以太网 DHCP/静态 IP（`eth`，仅含以太网硬件的产品使用） |
+| `wifi` | 是 | `sta`、`ap` | STA 模式多组 SSID/密码（最多 4 组）与连接超时（`sta`）；SoftAP 信道、AP/STA 配置模式开关、Captive Portal 开关、Web HTTP 端口（`ap`；当前仅 AP 且 `WIFI_STORAGE_RAM`） |
+| `radio` | 是 | `cfg`、`espnow` | E1 已有 `Feature::kRadio`（5002D）及后续 LoRa/UHF 电台：电台开关、模式、频点/信道、波特率、发射功率、协议与自动存 Flash 标记（`cfg`）；ESP-NOW 开关与已配对 MAC 列表（`espnow`） |
+| `log` | 是 | `cfg` | E1 已有 `Feature::kSd`（区别于系统调试 `dbg`）：SD 记录总开关、NMEA/RTCM/RINEX 格式开关、文件整点对齐、单文件/总时长上限、RINEX 时长与采样间隔、ARP 定时记录、外部事件触发极性 |
+| `boot` | 是 | `last_st`、`pass`、`gnss_dirty`、`rst_cnt` | 启动恢复与一次性标志（扩展已有 `boot/fails`）：上次工作状态恢复（`last_st`：Rover/Base/NTP/WebConfig）；一次性串口透传/固件升级标志（`pass`：GNSS/Radio/IMU 直通，开机消费即清）；跨重启待下发 GNSS 配置脏位图（`gnss_dirty`）；累计复位计数（`rst_cnt`，u32） |
+| `ui` | 是 | `oled`、`led`、`btn` | 显示与按键设置：OLED 亮度/熄屏时间/语言/方向（`oled`）；LED 亮度与策略（`led`）；按键双击间隔与禁用功能键防误触（`btn`） |
+| `power` | 是 | `auto_off`、`chg` | REQ-007 与续航：无操作或未充电自动关机分钟数（`auto_off`）；充电待机行为（`chg`） |
+| `ota` | 是 | `srv`、`req` | 远程升级：升级清单/服务器 URL、自动检查开关与周期（`srv`）；跨重启待执行的组件升级请求（`req`：ESP32/GNSS/Radio/IMU） |
+| `prof` | 是 | `meta`、`p0`～`p7` | 多场景用户配置档（参考 SparkFun 最多 8 套 User Profiles）：当前活动档号与各档名称表（`meta`）；各档差异配置或索引（`p0`～`p7`；若单档超 4 KB 则仅存索引，正文放文件系统） |
+| `sys` | 是 | `tz`、`unit`、`reboot` | 系统通用设置：本地时区偏移时/分/秒（`tz`）；计量单位（米/英尺）与坐标输入格式（`unit`）；无人值守定时重启周期分钟数（`reboot`） |
+| `auth` | 是 | `nav_act` | REQ-019：Nav App 激活绑定信息（如激活码摘要/设备绑定标记，若设备端需要保存） |
+
+- **明确不纳入 NVS 预留的参考项**（避免把平台耦合或临时调试项带入配置布局）：
+  - FreeRTOS 核绑定、任务优先级、UART/环形缓冲尺寸、PSRAM 阈值（本固件按架构静态定死，不禁用也不开放用户修改）；
+  - 单模块串口调试打印开关（本固件已由 `dbg/mask`、`dbg/hex`、`dbg/loglv`、`dbg/report` 统一管理）；
+  - Apple MFi `eaProtocol` 与非持久开发者/临时覆盖标志（如 `otaDeveloperOptions`、`baseCasterOverride`）。
 - 预留表是本 ADR 的一部分；实际实现某项时在对应任务卡里引用本表，不需要提升布局版本（新键读不到即用默认值）。
 - 新增不在本表中的命名空间或键，需修订本 ADR。
-- 容量：128 KB 分区共 32 页，每页 126 个 32 B 条目，其中 1 页留作回收。上表全部落地后预计新增不到 30 个条目（< 1 KB），主要占用仍是 `fence`（10×40 点约 6.4 KB 数据）。实现时用 `nvs_get_stats` 在真机上记录一次占用，写入任务卡报告。
+- 容量：128 KB 分区共 32 页，每页 126 个 32 B 条目，其中 1 页留作回收（可用 31 页 ≈ 124 KB）。即使上表所有预留项（含 `pp/cert`+`pkey` 约 3 KB、`marks/m0..m7` 约 0.5 KB、`prof` 约 2 KB 及其他常规配置约 6 KB）在单台设备上同时落盘，加上 `fence`（10×40 点约 6.4 KB）与现有键（约 2 KB），总占用仍约 20 KB（< 分区容量的 18%）。实现时用 `nvs_get_stats` 在真机上记录一次占用，写入任务卡报告。
 
 ### 4. 布局版本号与启动迁移
 
