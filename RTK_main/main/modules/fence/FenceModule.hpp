@@ -212,7 +212,7 @@ private:
             events[(head + count) % events.size()] = entry;
             ++count;
         }
-        /** @brief 移除已确认发布的队首报警事件。 @note queueMux_ 内且队列非空。 */
+        /** @brief 移除已确认发布的队首报警事件。 @note 持有队列锁且队列非空。 */
         void pop() noexcept
         {
             head = static_cast<uint8_t>((head + 1U) % events.size()); // 环只有八项。
@@ -224,7 +224,6 @@ private:
     std::array<uint8_t, proto::kMaxFrame> workspace_{};
     fence::FenceStore store_{fence::FenceStore::ZeroInit{}};
     std::atomic<TaskHandle_t> owner_{};
-    portMUX_TYPE queueMux_{}; // init() 中 portMUX_INITIALIZE，全零初值保 s_app 落 .bss。
     std::array<Request *, 4> queue_{};
     fence::Status status_{.alarmSlot = 0U}; // init() 置 kNoSlot，全零初值保 s_app 落 .bss。
     std::array<fence::Inside, fence::kSlots> previous_{};
