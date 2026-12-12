@@ -15,6 +15,7 @@
 #endif
 
 #define ESP_ERR_NVS_INVALID_LENGTH 0x110C
+#define ESP_ERR_NVS_TYPE_MISMATCH  0x1103
 
 typedef uint32_t nvs_handle_t;
 

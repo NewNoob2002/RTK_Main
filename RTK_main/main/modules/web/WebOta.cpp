@@ -499,6 +499,9 @@ esp_err_t WebModule::registerOtaHandlers() noexcept
 
 esp_err_t WebModule::handleOtaInfo(httpd_req_t *req) noexcept
 {
+    if (const auto rejected = requireAuth(req); rejected) {
+        return *rejected;
+    }
     // user_ctx 原样指向注册时的 WebModule；运行槽由 IDF 返回。
     const auto &self = *static_cast<const WebModule *>(req->user_ctx);
     auto &out = self.rt_->httpdTxFrame->data;
@@ -514,6 +517,9 @@ esp_err_t WebModule::handleOtaInfo(httpd_req_t *req) noexcept
 
 esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
 {
+    if (const auto rejected = requireAuth(req); rejected) {
+        return *rejected;
+    }
     // user_ctx 原样指向注册时的 WebModule。
     auto &self = *static_cast<WebModule *>(req->user_ctx);
     const bool hadStation =
@@ -559,6 +565,9 @@ esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
 
 esp_err_t WebModule::handleOtaRollback(httpd_req_t *req) noexcept
 {
+    if (const auto rejected = requireAuth(req); rejected) {
+        return *rejected;
+    }
     // user_ctx 原样指向注册时的 WebModule。
     auto &self = *static_cast<WebModule *>(req->user_ctx);
     if (self.ctx().bootPhase.load(std::memory_order_acquire) != BootPhase::kRunning ||

@@ -86,12 +86,31 @@ export interface XhrPort<Body> {
     open(method: "GET" | "POST", path: string, async: true): void;
     setRequestHeader(name: string, value: string): void;
     addEventListener(type: "load" | "timeout" | "error" | "abort", callback: () => void): void;
-    send(body?: Body): void;
+    send(body?: Body | string): void;
     abort(): void;
 }
 
 export type HttpResult<T> = { readonly kind: "ok"; readonly value: T }
-    | { readonly kind: "error"; readonly err: string; readonly status?: number; readonly code?: number };
+    | { readonly kind: "error"; readonly err: string; readonly status?: number; readonly code?: number; readonly retryAfter?: number };
+
+export interface AuthMe {
+    readonly user: string;
+    readonly defaultPassword: boolean;
+    readonly safeDefaults: boolean;
+}
+
+/** Decodes the receiver account status independently of the WS session. */
+function authMe(value: Record<string, unknown>): AuthMe | undefined {
+    const { user, default_pw, safe_defaults } = value;
+    return value.ok === true && typeof user === "string" &&
+        typeof default_pw === "boolean" && typeof safe_defaults === "boolean"
+        ? { user, defaultPassword: default_pw, safeDefaults: safe_defaults } : undefined;
+}
+
+/** Accepts a successful auth mutation response. */
+function authAccepted(value: Record<string, unknown>): true | undefined {
+    return value.ok === true ? true : undefined;
+}
 
 export type CaTarget = "mqtt" | "ntrip" | "http";
 export const CA_TARGETS: readonly CaTarget[] = ["mqtt", "ntrip", "http"];
@@ -160,7 +179,24 @@ export class HttpClient<Body> {
     private readonly caWaiters: (() => boolean)[] = [];
 
     /** Binds same-origin OTA requests to the host's XHR factory. */
-    constructor(private readonly createXhr: () => XhrPort<Body>, private readonly clock: Clock) {}
+    constructor(private readonly createXhr: () => XhrPort<Body>, private readonly clock: Clock,
+        private readonly onUnauthorized?: () => void) {}
+
+    /** Reads the current cookie-authenticated account. */
+    getAuthMe(): Promise<HttpResult<AuthMe>> {
+        return this.exchange("GET", "/auth/me", INFO_MS, authMe);
+    }
+
+    /** Invalidates the current session and clears its cookie. */
+    logout(): Promise<HttpResult<true>> {
+        return this.exchange("POST", "/auth/logout", INFO_MS, authAccepted);
+    }
+
+    /** Changes only the current account password and receives a rotated cookie. */
+    changePassword(oldPass: string, newPass: string): Promise<HttpResult<true>> {
+        return this.exchange("POST", "/auth/password", INFO_MS, authAccepted, undefined,
+            JSON.stringify({ old: oldPass, new: newPass }));
+    }
 
     /** Reads OTA capabilities and installed versions. */
     getOtaInfo(): Promise<HttpResult<OtaInfo>> {
@@ -232,6 +268,7 @@ export class HttpClient<Body> {
         decode: (value: Record<string, unknown>) => T | undefined,
         upload?: { file: Body; onProgress: (progress: UploadProgress) => void;
             headers?: Readonly<Record<string, string>> },
+        json?: string,
     ): Promise<HttpResult<T>> {
         return new Promise((resolve) => {
             let done = false;
@@ -263,8 +300,13 @@ export class HttpClient<Body> {
                     const status = xhr.status;
                     const value = status === 200 && object ? decode(object) : undefined;
                     if (value !== undefined) finish({ kind: "ok", value });
-                    else finish({ kind: "error", status, code: intValue(object?.code),
-                        err: stringValue(object?.err) ?? (status === 200 ? "bad_json" : "http_error") });
+                    else {
+                        const retryAfter = intValue(object?.retry_after);
+                        finish({ kind: "error", status, code: intValue(object?.code),
+                            err: stringValue(object?.err) ?? (status === 200 ? "bad_json" : "http_error"),
+                            ...(retryAfter === undefined ? {} : { retryAfter }) });
+                    }
+                    if (status === 401) this.onUnauthorized?.();
                 });
                 if (upload) {
                     const headers = upload.headers ?? {};
@@ -290,7 +332,8 @@ export class HttpClient<Body> {
                     });
                     armWatchdog();
                 }
-                xhr.send(upload?.file);
+                if (json !== undefined) xhr.setRequestHeader("Content-Type", "application/json");
+                xhr.send(json ?? upload?.file);
             } catch {
                 finish({ kind: "error", err: "disconnected" });
             }

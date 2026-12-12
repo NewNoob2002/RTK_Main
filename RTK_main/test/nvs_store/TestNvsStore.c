@@ -189,7 +189,8 @@ static void test_failed_write(void)
 /** @brief 核对用户与出厂擦除范围，两个 NVS 实例都保持挂载。 */
 static void test_reset(bool factory)
 {
-    const char *const user[] = {"gnss", "rtk", "link", "dbg", "boot", "net", "ntrip", "fence"};
+    const char *const user[] = {"gnss", "rtk",   "link",  "dbg", "boot",
+                                "net",  "ntrip", "fence", "auth"};
     const char *const radio[] = {"bt_config.conf", "bt_config", "nvs.net80211"};
     seed_identity(true, "KEEP", k_pn);
     seed_identity(false, "KEEP", k_pn);

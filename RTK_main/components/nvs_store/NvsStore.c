@@ -487,7 +487,8 @@ esp_err_t nvs_store_erase_user(void)
                                       "boot",
                                       NVS_STORE_NET_NAMESPACE,
                                       NVS_STORE_NTRIP_NAMESPACE,
-                                      NVS_STORE_FENCE_NAMESPACE};
+                                      NVS_STORE_FENCE_NAMESPACE,
+                                      "auth"};
     for (size_t i = 0; i < sizeof(namespaces) / sizeof(namespaces[0]); ++i) {
         const esp_err_t err = nvs_store_clear_namespace(NVS_STORE_CFG_PARTITION, namespaces[i]);
         if (err != ESP_OK) {

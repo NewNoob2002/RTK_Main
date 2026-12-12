@@ -5,6 +5,7 @@ import { RequestQueue } from "./request-queue";
 import { hasCap } from "./caps";
 import type { Store } from "./store";
 
+const UNAUTHORIZED_CLOSE = 4401;
 const BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
 // 设备每 1 s 下发 status（HIL 最大间隔约 1.1 s，含源表/写模块期间）。Wi-Fi 断开时 TCP 不会及时报错，
 // 浏览器会一直停在 Connected；超过此时长无任何下行帧即判定掉线并重连。
@@ -12,7 +13,7 @@ export const STALE_MS = 5000;
 
 export interface SocketEvents {
     message(raw: unknown): void;
-    close(): void;
+    close(code?: number): void;
     error(): void;
 }
 export interface SocketPort {
@@ -43,7 +44,8 @@ export class Transport {
 
     /** Binds the singleton connection to its runtime ports. */
     constructor(private readonly url: string, private readonly openSocket: OpenSocket,
-        private readonly clock: Clock, private readonly store: Store) {
+        private readonly clock: Clock, private readonly store: Store,
+        private readonly onUnauthorized?: () => void) {
         this.requests = new RequestQueue(store, clock, (raw) => this.send(raw), (request) => {
             if (request.t !== "cmd") return;
             if (request.name === "exit" || request.name === "freset") {
@@ -115,7 +117,13 @@ export class Transport {
         try {
             this.socket = this.openSocket(this.url, {
                 message: (raw) => { if (connection === this.connection) this.receive(raw); },
-                close: () => { if (connection === this.connection) this.retry(); },
+                close: (code) => {
+                    if (connection !== this.connection) return;
+                    if (code === UNAUTHORIZED_CLOSE) {
+                        this.leave("unauthorized");
+                        this.onUnauthorized?.();
+                    } else this.retry();
+                },
                 error: () => { if (connection === this.connection) this.retry(); },
             });
         } catch { this.retry(); }
