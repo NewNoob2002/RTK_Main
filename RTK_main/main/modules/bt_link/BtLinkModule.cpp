@@ -1504,6 +1504,7 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
     if (!power::s_power_requests.claimRestart()) {
         return;
     }
+    uint8_t speakerEvent = 2U; // 默认通知预计重启，成功清除白名单时改为解绑。
     switch (action) {
     case PendingReset::kFactory: {
         fw::Command cmd{};
@@ -1517,6 +1518,7 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
                     fw::toString(result.status));
             return;
         }
+        speakerEvent = speaker::kRemoved;
         FW_LOGI(fw::TraceCat::kStore, "Factory reset done, restarting");
         break;
     }
@@ -1529,10 +1531,8 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
         FW_LOGI(fw::TraceCat::kSys, "Phone reboot requested, restarting");
         break;
     }
-    // 手机复位已取得重启权，擦除成功后才通知解绑。
     if (transport_) {
-        speaker::control(*transport_,
-                         action == PendingReset::kFactory ? speaker::kRemoved : uint8_t{2});
+        speaker::control(*transport_, speakerEvent);
     }
 #if defined(ESP_PLATFORM)
     app::restartWithOledQuiesce(app::RebootBanner::kRebooting);
