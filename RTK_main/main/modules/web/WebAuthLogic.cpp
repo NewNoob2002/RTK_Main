@@ -40,7 +40,7 @@ void putLe16(Record &record, size_t at, uint16_t value) noexcept
 {
     // 掩码和右移均将结果限制到 0..255。
     record[at] = static_cast<uint8_t>(value & kLowByteMask);
-    record[at + 1U] = static_cast<uint8_t>(value >> kByteBits);
+    record[at + 1U] = static_cast<uint8_t>(value >> kByteBits); // 高字节范围为 0..255，窄化无损。
 }
 
 /** @brief 读取小端 u16。 @param record: 完整记录。 @param at: 有效字段偏移。

@@ -71,7 +71,7 @@ struct HttpRecord {
     uint8_t rsv = 0U;
     // u16 总长小端存储，拆成低高字节避免结构体填充。
     uint8_t lenLo = static_cast<uint8_t>(kBytes & UINT8_MAX);
-    uint8_t lenHi = static_cast<uint8_t>(kBytes >> 8U);
+    uint8_t lenHi = static_cast<uint8_t>(kBytes >> 8U); // 高字节范围为 0..255，窄化无损。
     core::PhoneJsonServerConfig base{};
     core::PhoneJsonServerExt ext{core::kPhoneJsonServerExtVersion};
 };
@@ -90,7 +90,7 @@ struct NtripFields {
     std::array<char, cellular::kNtripPhoneFieldBytes + 1U> pass{};
     // u16 默认端口拆成两个字节，掩码与右移后均不超过 255。
     uint8_t portLo = static_cast<uint8_t>(cellular::kNtripDefaultPort & UINT8_MAX);
-    uint8_t portHi = static_cast<uint8_t>(cellular::kNtripDefaultPort >> 8U);
+    uint8_t portHi = static_cast<uint8_t>(cellular::kNtripDefaultPort >> 8U); // 高字节 0..255。
     uint8_t enable = 0U;
     uint8_t interval = cellular::kNtripDefaultGgaSeconds;
     uint8_t source = 0U;
@@ -105,7 +105,7 @@ struct NtripRecord {
     uint8_t rsv = 0U;
     // u16 总长小端存储，拆成低高字节避免结构体填充。
     uint8_t lenLo = static_cast<uint8_t>(kBytes & UINT8_MAX);
-    uint8_t lenHi = static_cast<uint8_t>(kBytes >> 8U);
+    uint8_t lenHi = static_cast<uint8_t>(kBytes >> 8U); // 高字节范围为 0..255，窄化无损。
     NtripFields fields{};
     uint8_t tls = 0U;
 };
@@ -129,6 +129,7 @@ inline constexpr fw::StoreKey kNtripRecordKey{.ns = NVS_STORE_NTRIP_NAMESPACE,
 [[nodiscard]] inline bool validNtripFields(const NtripFields &record) noexcept
 {
     return record.enable <= 1U && record.interval <= cellular::kNtripMaxGgaSeconds &&
+           // RtcmSourceMode 底层类型为 uint8_t，枚举值范围 0..2，转换无损。
            record.source <= static_cast<uint8_t>(cellular::RtcmSourceMode::kNtrip) &&
            (record.portLo != 0U || record.portHi != 0U) && record.host.back() == '\0' &&
            record.mount.back() == '\0' && record.user.back() == '\0' && record.pass.back() == '\0';
@@ -156,6 +157,7 @@ template <typename Record>
         bytes[0U] != Record::kVersion || bytes[1U] != 0U) {
         return false;
     }
+    // 两个互不重叠的字节按小端拼接，范围为 0..65535，转换无损。
     const auto declared = static_cast<uint16_t>(static_cast<uint32_t>(bytes[2U]) |
                                                 (static_cast<uint32_t>(bytes[3U]) << 8U));
     if (declared != bytes.size()) {

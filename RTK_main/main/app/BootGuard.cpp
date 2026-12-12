@@ -70,7 +70,7 @@ std::optional<State> decodeRtc(uint32_t value, uint32_t check) noexcept
     }
     // 掩码与保留位检查保证两个字段均可无损转为 u8。
     return decodeState(static_cast<uint8_t>(value & kMaxCount),
-                       static_cast<uint8_t>(value >> kFlagShift));
+                       static_cast<uint8_t>(value >> kFlagShift)); // 标志字段仅占低两位，转换无损。
 }
 
 uint8_t encodeFlags(State state) noexcept
