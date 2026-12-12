@@ -13,6 +13,7 @@
 #include "PhoneCompatService.hpp"
 #include "cellular/NtripTypes.hpp"
 #include "fw/StoreKey.hpp"
+#include "def/NetLostConfig.hpp"
 
 namespace app::store {
 
@@ -42,7 +43,7 @@ inline constexpr std::array kGnss{NVS_STORE_GNSS_NAMESPACE,
 inline constexpr std::array kMarks{
     NVS_STORE_MARKS_NAMESPACE, "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"};
 inline constexpr std::array kImu{NVS_STORE_IMU_NAMESPACE, "cfg", "cal"};
-inline constexpr std::array kAlarm{NVS_STORE_ALARM_NAMESPACE, "net_lost", "spk", "beep"};
+inline constexpr std::array kAlarm{NVS_STORE_ALARM_NAMESPACE, "spk", "beep"};
 inline constexpr std::array kLink{NVS_STORE_LINK_NAMESPACE, "bt_name", "pair_pol", "bt_mode",
                                   "serial"};
 inline constexpr std::array kNtrip{NVS_STORE_NTRIP_NAMESPACE, "prof1", "prof2", "srv0", "srv1"};
@@ -63,6 +64,47 @@ inline constexpr std::array kProf{
 inline constexpr std::array kSys{NVS_STORE_SYS_NAMESPACE, "tz", "unit", "reboot"};
 inline constexpr std::array kAuth{NVS_STORE_AUTH_NAMESPACE, "nav_act"};
 } // namespace reserved
+
+struct NetLostRecord {
+    static constexpr uint8_t kBytes = 9U;
+    uint8_t ver = 1U;
+    uint8_t rsv = 0U;
+    uint8_t lenLo = kBytes;
+    uint8_t lenHi = 0U;
+    uint8_t enable{};
+    uint8_t thresholdLo{};
+    uint8_t thresholdHi{};
+    uint8_t beep{};
+    uint8_t mask{};
+
+    /** @brief 编码断网告警记录。 @param cfg: 已校验的配置。 @retval 小端记录。 @note 纯函数。 */
+    [[nodiscard]] static constexpr NetLostRecord encode(NetLostConfig cfg) noexcept
+    {
+        return {.enable = cfg.enable,
+                .thresholdLo = static_cast<uint8_t>(cfg.thresholdS & UINT8_MAX), // 低八位。
+                .thresholdHi = static_cast<uint8_t>(cfg.thresholdS >> 8U),       // u16 高八位。
+                .beep = cfg.beep,
+                .mask = cfg.monitorMask};
+    }
+
+    /** @brief 校验记录并还原配置。 @retval 非法记录返回默认配置。 @note 纯函数。 */
+    [[nodiscard]] constexpr NetLostConfig decode() const noexcept
+    {
+        // 两个 u8 拼成 u16，范围 0..65535。
+        const auto seconds = static_cast<uint16_t>(thresholdLo | (unsigned{thresholdHi} << 8U));
+        const NetLostConfig cfg{enable != 0U, seconds, beep != 0U, mask};
+        return ver == 1U && rsv == 0U && lenLo == kBytes && lenHi == 0U && enable <= 1U &&
+                       beep <= 1U && cfg.valid()
+                   ? cfg
+                   : NetLostConfig{};
+    }
+};
+static_assert(sizeof(NetLostRecord) == NetLostRecord::kBytes);
+inline constexpr fw::StoreKey kNetLostKey{.ns = NVS_STORE_ALARM_NAMESPACE,
+                                          .key = "net_lost",
+                                          .type = fw::StoreType::kBlob,
+                                          .maxSize = sizeof(NetLostRecord),
+                                          .help = "Network loss alarm"};
 
 struct HttpRecord {
     static constexpr uint8_t kVersion = 1U;

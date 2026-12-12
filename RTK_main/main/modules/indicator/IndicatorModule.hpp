@@ -8,6 +8,7 @@
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
 #include "def/IndicatorDef.hpp"
+#include "modules/indicator/AlarmCoordinator.hpp"
 
 namespace app {
 
@@ -42,8 +43,14 @@ public:
      */
     [[nodiscard]] fw::Result init() noexcept;
 
+    /** @brief 汇总业务告警并同步输出。 @param nowMs: 单调毫秒。 @retval false 等待下一周期。 @note 仅 kLink，非 ISR，不阻塞。 */
+    [[nodiscard]] bool poll(uint32_t nowMs) noexcept;
+
 private:
-    const AppContext *context_ = nullptr;
+    indicator::AlarmCoordinator alarms_{};
+    unsigned playing_{};
+    bool networkBeep_{};
+    AppContext *context_ = nullptr;
 };
 
 namespace indicator {
@@ -81,7 +88,7 @@ void quiesce() noexcept;
 
 /**
  * @brief 取得当前档位的指示输出动词表
- * @retval DEV 含测试动词，Production 仅含 status
+ * @retval DEV 含测试动词，Production 仅含只读查询
  * @note 控制台及启动期登记使用，非 ISR，不阻塞。
  */
 [[nodiscard]] std::span<const cli::Verb> indicatorVerbs() noexcept;

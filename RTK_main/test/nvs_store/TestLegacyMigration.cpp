@@ -317,7 +317,13 @@ void checkGolden(const Blob &golden, bool reset)
         check(nvs_set_u8(handle, "pair_next", 1U) == ESP_OK);
         check(nvs_commit(handle) == ESP_OK);
         nvs_close(handle);
+        const auto alarm = open(NVS_STORE_CFG_PARTITION, "alarm", NVS_READWRITE);
+        constexpr std::array<uint8_t, 9> kRecord{1, 0, 9, 0, 1, 10, 0, 0, 7};
+        check(nvs_set_blob(alarm, "net_lost", kRecord.data(), kRecord.size()) == ESP_OK);
+        check(nvs_commit(alarm) == ESP_OK);
+        nvs_close(alarm);
         check(nvs_store_erase_user() == ESP_OK);
+        expectMissing("alarm", "net_lost");
         expectNoRepeat();
         expectDone("v1");
         expectIdentity("202061126", kGoldenPn);

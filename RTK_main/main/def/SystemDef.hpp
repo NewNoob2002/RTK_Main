@@ -86,6 +86,7 @@ struct PowerSnapshot {
     bool active : 1 = false;
     bool keyPressed : 1 = false;
     bool u3On : 1 = false;
+    bool usbKnown : 1 = false;
     bool usbPresent : 1 = false;
     bool charging : 1 = false;
     bool chargeFull : 1 = false;

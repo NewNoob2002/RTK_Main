@@ -27,6 +27,7 @@
 #endif
 #include "def/LinkDef.hpp"
 #include "def/NetDef.hpp"
+#include "def/NetLostConfig.hpp"
 #include "cellular/RtcmArbiter.hpp"
 #include "def/OledDef.hpp"
 #include "def/OledAlarm.hpp"
@@ -176,9 +177,11 @@ struct DataCenter {
     ZeroInitSlot<http::Status> httpStatus{};      // HTTP(S) 探测状态（kNet 单写）
     ZeroInitSlot<HttpProbeRequest> httpRequest{}; // 探测请求（控制台或蓝牙 0x32 写，kNet 读）
     std::atomic<uint32_t> httpRequestToken{0U};   // 跨通道单调递增的 HTTP 探测请求令牌（跳过 0）
-    ZeroInitSlot<NetConfigView> netConfig{};   // net.* 设置只读视图（kStorage 单写，密码不入视图）
-    fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
-    fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。
+    ZeroInitSlot<NetConfigView> netConfig{}; // net.* 设置只读视图（kStorage 单写，密码不入视图）
+    ZeroInitSlot<store::NetLostConfig> netLostConfig{};
+    fw::Slot<oled::AlarmSnapshot> oledTestAlarm{}; // DEV 单写，kLink 合并。
+    fw::Slot<oled::AlarmSnapshot> oledAlarm{};     // 告警源单写，OLED 只读。
+    fw::Slot<ota::Progress> otaProgress{};         // 当前 OTA 入口单写，OLED 只读。
     UiEventBus uiEvents{};
     fw::Slot<OledPairingStatus> oledPairing{};
     fw::Slot<WifiApSnapshot> wifiAp{};

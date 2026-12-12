@@ -135,23 +135,22 @@ int cmdOledBench(void * /*ctx*/, int argc, char **argv) noexcept
  */
 int cmdOledAlarm(void * /*ctx*/, int argc, char **argv) noexcept
 {
-    constexpr const char *kUsage = "usage: oled alarm [enter|leave|precision|lowbat]";
+    constexpr const char *kUsage = "usage: oled alarm [enter|leave|precision|lowbat|network|clear]";
     if (argc < 1 || argc > 2) {
         return cli::fail("%s", kUsage);
     }
     // argc 已限定为 1 或 2。
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
     auto sample = oled::makeTestAlarm(args.size() == 1U ? "enter" : args.back());
-    if (sample.pending == 0U) {
+    if (sample.pending == 0U && std::string_view{args.back()} != "clear") {
         return cli::fail("%s", kUsage);
     }
     auto &data = appContext().data;
     if (!data.oledStatus.read().present) {
         return cli::fail("OLED not present");
     }
-    sample.sequence = data.oledAlarm.read().sequence + 1U;
-    data.oledAlarm.write(sample);
-    data.uiEvents.notifyWake();
+    sample.sequence = data.oledTestAlarm.read().sequence + 1U;
+    data.oledTestAlarm.write(sample);
     return 0;
 }
 
@@ -159,7 +158,8 @@ constexpr std::array<cli::Verb, 3U> kOledVerbs{{
     {"status", nullptr, "show OLED state, fps, frame/I2C timings, dirty pages and errors",
      &cmdOledStatus},
     {"bench", "<seconds>", "run repeated OLED page transitions", &cmdOledBench},
-    {"alarm", "[enter|leave|precision|lowbat]", "display an OLED test alarm", &cmdOledAlarm},
+    {"alarm", "[enter|leave|precision|lowbat|network|clear]", "display an OLED test alarm",
+     &cmdOledAlarm},
 }};
 
 /**

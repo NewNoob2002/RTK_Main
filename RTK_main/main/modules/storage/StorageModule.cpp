@@ -27,6 +27,18 @@ extern "C" {
 
 namespace app {
 namespace {
+/** @brief 恢复断网告警记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
+[[nodiscard]] store::NetLostConfig loadNetLost(const BootConfig &boot) noexcept
+{
+    std::array<uint8_t, sizeof(store::NetLostRecord)> raw{};
+    size_t used = 0U;
+    if (boot.userNvsReady && !boot.safeDefaults &&
+        store::readBlob(store::kNetLostKey, raw, used) == ESP_OK && used == raw.size()) {
+        return std::bit_cast<store::NetLostRecord>(raw).decode();
+    }
+    return {};
+}
+
 constexpr uint32_t kDebounceMs = 500;
 constexpr uint32_t kRetryMaxMs = 30000;
 using WhitelistRaw = std::array<std::array<uint8_t, core::kAddrLen>, kMaxAlarms>;
@@ -305,6 +317,7 @@ fw::Result StorageModule::init() noexcept
     publishSettingsSn();
     ctx().data.phoneHeight.write(phone_height_);
     ctx().data.phonePn.write(phone_pn_);
+    ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     publishNetConfig();
     loadNtripConfig();
     loadMqttConfig();
@@ -1264,4 +1277,20 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
         store::reopenWrites();
     }
 }
+bool StorageModule::saveNetLost(store::NetLostConfig cfg) noexcept
+{
+    const auto &boot = ctx().bootConfig;
+    const store::WriteGuard guard;
+    if (!cfg.valid() || !boot.userNvsReady || boot.safeDefaults || !guard.active()) {
+        return false;
+    }
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(store::NetLostRecord)>>(
+        store::NetLostRecord::encode(cfg));
+    if (store::writeBlob(store::kNetLostKey, raw) != ESP_OK) {
+        return false;
+    }
+    ctx().data.netLostConfig.write(cfg);
+    return true;
+}
+
 } // namespace app
