@@ -1,6 +1,6 @@
 # ADR-0029 cfg NVS 布局 v2：按领域拆分命名空间与布局版本号
 
-- 状态：已确认（2026-12-11，用户确认布局与预留表，待 Codex 在 `feat/cfg-layout-v2` 实现）
+- 状态：已实施（2026-12-11 用户确认布局与预留表；`feat/cfg-layout-v2` 实现并于 `560027b` 合入 `integ/v2-foundation`，尚未合入 `main`，HIL `NOT_RUN`）
 - 日期：2026-12-11
 - 范围：`spiffs` cfg NVS 分区（0x3D0000，128 KB）中用户配置的命名空间划分、键名、记录版本、布局版本号与启动迁移；修订 ADR-0022 §2.2/§2.3
 - 不变：`fac`/`facbk`（出厂身份）、`ca`（CA 信任库）、`fence`（围栏，ADR-0026）、`mig/done` 等 EEPROM 迁移记录、系统 NVS 分区

@@ -207,7 +207,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 
 - 支持围栏的固件在 `hello.caps` 与 `caps` 中发布：
   ```json
-  "fence":{"slots":10,"max_points":40,"types":16,"sounds":1}
+  "fence":{"slots":10,"max_points":40,"types":16,"sounds":4}
   ```
   字段均为小写下划线整数，数值与 MQTT `dev.caps.limits` 同源。网页仅在 `caps.fence` 存在时显示 Configure 下的围栏入口（`#/fence`）。
 - 支持围栏的固件在现有 1 Hz `status` 中发布 `fence` 组（首次全量必带，后续仅任一字段变化时发送）：
@@ -326,7 +326,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
      ```
      `items` 长度固定为 `caps.fence.types`（16），下标即 `type`，每项为 `[mode, sound, blink_ms, motor]`：
      - `mode`：`0` 关闭全部、`1` 声光、`2` 仅声、`3` 仅光。
-     - `sound`：`0..sounds-1`（P2 当前仅 `0` 默认音型）。
+     - `sound`：`0..sounds-1`（P2 宣告 4：板载蜂鸣器单音，sound 0–3 在外置喇叭上依次为快间断、慢间断、警笛、双音，见 ADR-0027）。
      - `blink_ms`：`-1` 设备默认节奏、`0` 常亮、`100..2000` 闪烁周期毫秒。
      - `motor`：`0` 或 `1`（仅在 `mode != 0` 时生效）。
 

@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-12-08（V3.1.2 含 CA1–CA3 与 0x33 v2/v3 已合入 `main`，另有未合入分支见末尾）。各系列的设计依据见 `docs/adr/`，门禁见 `tools/ci/run_gates.sh`。
+截至 2026-12-13：`main` 停在 `8bf9827`（V3.1.2 含 CA1–CA4、G3 NTRIP TLS、B4 电量、0x33 v2/v3）；`integ/v2-foundation`（`be408aa`）另有 32 个提交待用户复审后合入 `main`，见 §2“integ/v2-foundation 待合入”行。客户需求逐项状态见 `docs/requirements/REQ-GAP-STATUS.md`。各系列的设计依据见 `docs/adr/`，门禁见 `tools/ci/run_gates.sh`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23 一批，2026-11-25 B2–OL6 一批，2026-12-01 WV2 中间任务卡与代理报告一批，2026-12-01 M1/N2/N3/O1–O3 任务卡一批，2026-12-02 IND1/N3a 任务卡一批，2026-12-07 F2–F4/JSON1/NW1–NW2/N3c–N8/WV2 任务卡、中间评审报告与旧版 sw-2026-12-04 交接手册一批）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）、`git show 2e7790a:RTK_main/docs/<路径>`（2026-12-07 批）取回。仍被 ADR、工具、交接手册或验收引用的报告保留在 `docs/reports/`。
@@ -79,8 +79,9 @@
 | F1/F2 合入后遗留排查（明日分派） | `hil/f1f2` 已合入 `main`（`95993ff`，详见 `docs/reports/F1F2-HIL.md`）。待排查三项实测现象：① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min=36,948 B`，稳态 `free=43,576 B`）；② 室外反复修改围栏后约 10 s Nav 无法交互（事后 `status link` 见 `cong=2`、`rx=tx=521`，待开实时串口/trace 复现定位）；③ 围栏告警全屏页下 `oled` 栈余 `416 B`。 |
 | N5 合入后 PHONE 堆低点排查 | N5（`hil/n5`，`docs/reports/HIL-n5.md`）HIL 堆预算记为 PASS（附记录）：BT 空闲低水位 41,344 B 达标；PHONE 会话建立后（启动后 51,749 ms，`spp=1`，4G/NTRIP 已连接）瞬时低点 32,992 B。未插桩对照 main 33,452 B / N5 33,016 B，差 436 B ≈ N5 常驻增量 416 B，低点为 main 既有问题，疑与上一行 ① SPP 建链瞬态尖峰同源，分配者待定位。 |
 | WP-FENCE-SRV 与下一阶段 | WP-FENCE-SRV 任务卡（已归档，`git log --all -- RTK_main/docs/tasks/WP-FENCE-SRV.md`）全系列 **S0（`51a9e49`、`bc505fd`）→ S1（`27a7852`）→ JSON1（`a1b9133`）→ F3a（`376575c`）→ F4+S2（`1a412fd`）→ F3b（`420bf5a`）→ S3 交接包 + OLED MQTT + Web/Server 坐标编辑（`89192f5`、`7e5cc5e`）** 均已闭环合入 `main` → 下一步推进 **B4（电池电量估算与充电防跳格优化）** 与外场补测（室外 `fence.alarm` / LED 目视）。 |
-| B4 电池电量与充电防跳格 | 已实现未合入、HIL 未做：本地分支 `feat/b4-battery-soc`（仅本地，`40fa065` 实现 + `48541d8` 评审修复，2026-12-03；工作树已于 2026-12-04 移除，续做时 `git worktree add ../RTK_Main-b4 feat/b4-battery-soc`）。目标：解决插上充电器端电压 IR 抬升 ≥4,150 mV 导致 OLED 从 2 格秒变满格问题；按硬件能力三档自适应：① 有 SGM41513 I2C 轮询 `REG08.CHRG_STAT`（仅 `3` 充饱判满）；② 有可靠 `CHG_STAT` 引脚去抖判满；③ 无充电芯片/悬空 `STAT`（如新 F9P 板）锁存插电前基线 + 扣除瞬间阶跃 + 恒压高电压时长判满 + 充电单调限速与放电防反弹。 |
-| Req-014 / Req-015（TLS + CA 更新） | **CA1+CA2 已合入 `main`（`8f6cd86`）**：完成 cfg 分区 `ca` 命名空间存储、7 步 X.509 校验、`MqttClient` 动态加载、网页 `/ca*` + WebUI `#/system/certs` 与蓝牙 `0x34`/`0x33`（`docs/reports/HIL-ca1-ca2.md`）。**CA3 已合入 `main`（`2608e66`），实机 HIL 16/16 PASS（`docs/reports/HIL-ca3.md`），待平台联调**：完成 MQTT `cfg.ca.get/set/reset` 与 `dev.ca` 协议扩展/Schema/向量（`docs/protocol/mqtt/ca3/`，错误码 `64–66`）、`mqtt_new` 两段暂存/60 s 试连/原子提升与回滚固件逻辑及主机测试；HIL 中发现两项缺陷并已修复复测：EC600U TLS 会话恢复绕过候选根校验（现每次 TLS 打开前 `session_cache=0`），以及 BT 模式 `ca_mqtt` 栈余量 136 B（栈加到 5120 B，复测最低 2,024 B）。**未开始**：NTRIP over TLS（待测试 caster `47.103.96.216` 开放 TLS 端口）、4G HTTPS 客户端消费 `ca/http` 及 TLS 密码套件固化文档 |
+| B4 电池电量与充电防跳格 | **已合入 `main`**（2026-12-09 `a671f79`，充电冻结 SOC 修复 `c959f80`，两次合并提交均标 HIL PASS；`fix/oled-chg-label` 随之合入）。`docs/reports/B4-battery-soc-charging.md` 的“待 HIL”一节尚未补实测记录。 |
+| Req-014 / Req-015（TLS + CA 更新） | **CA1+CA2 已合入 `main`（`8f6cd86`）**：完成 cfg 分区 `ca` 命名空间存储、7 步 X.509 校验、`MqttClient` 动态加载、网页 `/ca*` + WebUI `#/system/certs` 与蓝牙 `0x34`/`0x33`（`docs/reports/HIL-ca1-ca2.md`）。**CA3 已合入 `main`（`2608e66`），实机 HIL 16/16 PASS（`docs/reports/HIL-ca3.md`），待平台联调**：完成 MQTT `cfg.ca.get/set/reset` 与 `dev.ca` 协议扩展/Schema/向量（`docs/protocol/mqtt/ca3/`，错误码 `64–66`）、`mqtt_new` 两段暂存/60 s 试连/原子提升与回滚固件逻辑及主机测试；HIL 中发现两项缺陷并已修复复测：EC600U TLS 会话恢复绕过候选根校验（现每次 TLS 打开前 `session_cache=0`），以及 BT 模式 `ca_mqtt` 栈余量 136 B（栈加到 5120 B，复测最低 2,024 B）。**未开始**：NTRIP over TLS（待测试 caster `47.103.96.216` 开放 TLS 端口）、4G HTTPS 客户端消费 `ca/http` 及 TLS 密码套件固化文档。**2026-12-13 更新**：NTRIP over TLS 已由 G3 实现并合入 `main`（`docs/reports/HIL-g3-ntrip-tls.md`），579 区分 `tls_handshake` 已合入 integ；4G HTTPS 仅 CA4 证书链探测（`95edb0c`），无业务通道；密码套件固化文档（G4）未开始。 |
+| integ/v2-foundation 待合入（2026-12-12） | 已合入 integ、未合入 `main`、均无 HIL 报告（`NOT_RUN`）：`feat/ntrip-tls-errors`（`012a1e4`）；`feat/cfg-layout-v2`（ADR-0029，`560027b`）；`feat/boot-recovery`（RTC+NVS 双计数分级启动保底，`833ee61`）；`feat/web-auth-portal-login`（网页账号登录，`2eaedf3`）；P0 `feat/ntrip-alarm-coordination`（REQ-017 GGA 时效复核 + G2 长断网告警 `NetLostConfig`/`PatternId::kNetLost`，`4353b35`）；P1-pkg2 G5 配对策略（`571f176`）；P1-pkg4 NTRIP 63 B 凭据/Rev2/chunked + 围栏报警时延计时（`5040be7`、`14ef5dc`）；P1-pkg3 G9 外置喇叭 v2（四音型 `kLimitsSounds = 4U`、远程报警、断链，`4cd8570`、`be408aa`）。待集中 HIL 后由用户复审合入。 |
 | 分区统一与旧配置迁移 | ADR-0022。C6 已合并（02083f5），完成分区统一、双实例 NVS 与网页手动切槽。C7 按 2026-11-26 修订仅迁移 SN/PN，`tools/ci/run_gates.sh --prefix c7 --base fec6ce8` 门禁 43/43。C7 已合并（ce429a9），HIL 通过：Arduino bootloader + V3.1（2560 B 旧 blob）网页 OTA 后迁移 2 字段、二次启动与 `freset` 不再迁移，见 `docs/reports/C7-legacy-eeprom-migration.md`。已知旧固件问题（仅记录，暂不修）：V3.1 网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
 CA3 规格与平台确认项见 [MQTT CA 远程两段提交与回滚任务卡](tasks/CA3-mqtt-ca-rotation.md)、[CA3 协议扩展](protocol/mqtt/ca3/README.md)及[平台确认清单](handoff/sw-2026-12-08/CA3-platform-checklist.md)。
@@ -109,12 +110,9 @@ CA3 规格与平台确认项见 [MQTT CA 远程两段提交与回滚任务卡](t
 
 ## 4. 未合入分支
 
-- **活跃未合入**（2026-12-04 工作树已移除，分支保留）：
-  - `feat/b4-battery-soc`：B4 电池 SOC 估算，仅本地分支，待 HIL（见 §2 B4 行）。
-  - `fix/oled-chg-label`（`80560a4`，已推送 origin）：无 I2C 充电芯片板（RN9523）OLED Power 页 CHG 由 "NO IC" 改为 CHARGING/FULL/IDLE；host 246/246、构建 0 告警，待 RN9523 实板目视确认后合入。
-- **历史存档分支**：
+- **活跃未合入**：`integ/v2-foundation` 及其 8 个已并入的特性分支（`feat/ntrip-tls-errors`、`feat/cfg-layout-v2`、`feat/boot-recovery`、`feat/web-auth-portal-login`、`feat/ntrip-alarm-coordination`、`feat/g5-pairing-policy`、`feat/ntrip-chunked-fence-latency`、`feat/g9-speaker-v2`），见 §2。`feat/b4-battery-soc`、`fix/oled-chg-label`、`feat/sys-coredump` 已于 2026-12-09 前合入 `main`，分支已删除，存档为 `archive/*` 标签。
+- **历史存档（`archive/*` 标签，分支已删除，未合入 `main`）**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
   - `feat/w9-web-layout`：网页 W1（消息速率折叠区等）旧版页面改造，已被 WV2 取代，存档。
-  - `feat/sys-coredump`：DEV 构建 flash coredump 控制台命令，未合入，仅存分支（工作树与未提交任务卡已于 2026-12-01 按用户要求删除）。
 - **已合入 `main` 待清理的旧特性分支/工作树**：无（2026-12-03 清理 21 个；2026-12-04 清理 `hil/n3d`～`hil/n7`；2026-12-07 清理 `spike/uart-isr-core1`、`feat/ca1-fw-core`、`feat/ca2-webui`、`integ/ca1-ca2`、`NewNoob2002/review-ca1-ca2`、`NewNoob2002/integ-ca1-ca2` 与 `NewNoob2002/rorqual` 工作树及本地分支）。

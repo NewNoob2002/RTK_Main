@@ -105,7 +105,7 @@
     {"op":"alarm.profile.list","ver":1},{"op":"alarm.remote","ver":1},
     {"op":"cfg.ca.get","ver":1},{"op":"cfg.ca.set","ver":1},{"op":"cfg.ca.reset","ver":1}
   ],
-  "limits":{"max_down_bytes":1500,"max_up_bytes":1024,"slots":10,"max_points":40,"types":16,"sounds":1,"max_inflight":1}
+  "limits":{"max_down_bytes":1500,"max_up_bytes":1024,"slots":10,"max_points":40,"types":16,"sounds":4,"max_inflight":1}
 }}
 ```
 
@@ -119,7 +119,7 @@
 | `resp.data.limits` | `slots` | int | 围栏总槽数（P2 为 `10`，合法槽号 `0..slots-1`） |
 | `resp.data.limits` | `max_points` | int | 单围栏最大顶点数（P2 为 `40`） |
 | `resp.data.limits` | `types` | int | 支持的报警档案类型数（P2 为 `16`，合法 `type` `0..types-1`） |
-| `resp.data.limits` | `sounds` | int | 支持的蜂鸣音型数（P2 为 `1`，仅 `sound=0`） |
+| `resp.data.limits` | `sounds` | int | 支持的音型数（P2 为 `4`，`sound=0..3`；板载蜂鸣器单音，外置喇叭区分四种音型）（2026-12-13 更新：随 G9 外置喇叭，`kLimitsSounds` 已提至 4，见 ADR-0027；该改动在 `integ/v2-foundation`，尚未合入 `main`） |
 | `resp.data.limits` | `max_inflight` | int | 允许的最大并发未结请求数（P2 为 `1`） |
 
 注：若收到缺 `ops/limits/fw` 的旧设备（N3a）回复，关闭围栏与档案写入。
@@ -300,7 +300,7 @@
 | `type` | int | 档案类型编号（`0..limits.types-1`，对应围栏记录的 `type` 字段） |
 | `profile_rev` / `if_profile_rev` | u32 | 报警档案全表修订号（`set` 必传当前值作前提，成功后 +1） |
 | `mode` | int | 输出模式：`0` 全部关闭、`1` 声光、`2` 仅声、`3` 仅光 |
-| `sound` | int | 音型索引（`0..limits.sounds-1`，P2 固定 `0`） |
+| `sound` | int | 音型索引（`0..limits.sounds-1`，P2 为 `0..3`） |
 | `blink_ms` | int\|null | LED 闪烁周期：`null` 设备默认节奏、`0` 常亮、`100..2000` 毫秒周期 |
 | `motor` | int | 振动开关：`0` 关 / `1` 开（实际输出与围栏记录开关取交集） |
 
