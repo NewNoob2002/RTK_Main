@@ -1704,6 +1704,7 @@ fw::Result BtLinkModule::init() noexcept
     }
     const auto system = ctx().data.systemStatus.read();
     /* 从持久化快照恢复策略，再按依赖顺序原地构造服务。 */
+    pair_window_.setDefaultConfirm(ctx().data.pairPolicy.read().phone0x44Confirm);
     initLinkManager();
     auto &alarm = alarm_.emplace();
     auto &deviceService = device_service_.emplace();
@@ -1745,7 +1746,7 @@ fw::Result BtLinkModule::init() noexcept
     service_.emplace(transport, link_manager_, router_, alarmService);
     spp_server_set_rx_wake_hook(&BtLinkModule::onRxWake, this);
     if (ctx().storage.consumeBtPairNext()) {
-        link_manager_.pairOpen(rtos::nowMs());
+        core::openPairWindow(pair_window_, rtos::nowMs(), core::kPairWindowMs, true);
         FW_LOGI(fw::TraceCat::kLink, "bt.pair_next consumed, pairing window opened");
     }
     return fw::Result::kOk;
@@ -1824,6 +1825,7 @@ void BtLinkModule::wait(uint32_t maxMs) noexcept
 
 bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
 {
+    pair_window_.setDefaultConfirm(ctx().data.pairPolicy.read().phone0x44Confirm);
     /* 先消费复位、SN 变更和白名单变化，再按真实时钟推进 tick。 */
     applyRtcmReset();
     syncDeviceSn();

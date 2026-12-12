@@ -395,7 +395,7 @@ bool LinkManager::hasRole(Role role) const noexcept
 void LinkManager::pairOpen(uint32_t nowMs) noexcept
 {
     if (auto *window = pairWindow(*this); window != nullptr) {
-        openPairWindow(*window, nowMs, kPairWindowMs, false);
+        openPairWindow(*window, nowMs, kPairWindowMs, window->defaultConfirm());
         return;
     }
     pairing_ = true;

@@ -146,10 +146,10 @@ private:
  */
 [[nodiscard]] std::span<const cli::Verb> factoryVerbs() noexcept;
 /**
- * @brief 查询工厂命令是否已解锁（仅 console REPL 任务）
+ * @brief 查询工厂命令是否已解锁
  * @retval true 已解锁
  * @retval false 已锁定
- * @note 仅 console REPL 任务调用，不阻塞，非 ISR。
+ * @note 控制台和 SPP worker 可读，不阻塞，非 ISR。
  */
 [[nodiscard]] bool factoryUnlocked() noexcept;
 } // namespace app

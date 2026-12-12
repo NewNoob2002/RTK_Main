@@ -20,14 +20,14 @@ constexpr std::array kDevCommands{
     "status"sv, "log"sv,     "sys"sv,    "bt"sv,    "alarm"sv, "config"sv, "rtcm"sv, "gnss"sv,
     "debug"sv,  "factory"sv, "freset"sv, "power"sv, "oled"sv,  "radio"sv,  "ota"sv,  "net"sv,
     "ntrip"sv,  "mqtt"sv,    "http"sv,   "ind"sv,   "fence"sv, "ca"sv};
-constexpr std::array kProdCommands{"status"sv, "log"sv,   "sys"sv,   "config"sv, "factory"sv,
-                                   "freset"sv, "net"sv,   "ntrip"sv, "mqtt"sv,   "http"sv,
-                                   "ind"sv,    "fence"sv, "ca"sv};
+constexpr std::array kProdCommands{"status"sv,  "log"sv,    "sys"sv,   "bt"sv,    "config"sv,
+                                   "factory"sv, "freset"sv, "net"sv,   "ntrip"sv, "mqtt"sv,
+                                   "http"sv,    "ind"sv,    "fence"sv, "ca"sv};
 constexpr std::array kDevGroups{"status"sv, "log"sv,     "sys"sv,   "rtcm"sv,  "gnss"sv,  "debug"sv,
                                 "bt"sv,     "factory"sv, "power"sv, "oled"sv,  "radio"sv, "ota"sv,
                                 "net"sv,    "ntrip"sv,   "ind"sv,   "fence"sv, "ca"sv};
-constexpr std::array kProdGroups{"status"sv, "log"sv, "sys"sv,   "factory"sv, "net"sv,
-                                 "ntrip"sv,  "ind"sv, "fence"sv, "ca"sv};
+constexpr std::array kProdGroups{"status"sv, "log"sv,   "sys"sv, "bt"sv,    "factory"sv,
+                                 "net"sv,    "ntrip"sv, "ind"sv, "fence"sv, "ca"sv};
 constexpr std::array kDevGroupsWithoutGnssOrTrace{
     "status"sv, "log"sv, "sys"sv, "rtcm"sv,  "bt"sv,  "factory"sv, "power"sv, "oled"sv,
     "radio"sv,  "ota"sv, "net"sv, "ntrip"sv, "ind"sv, "fence"sv,   "ca"sv};

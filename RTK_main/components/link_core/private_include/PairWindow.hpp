@@ -35,6 +35,18 @@ public:
         return beginWhitelist_ == nullptr || beginWhitelist_(whitelistCtx_);
     }
 
+    /** @brief 设置下次协议开窗模式。 @param confirm: 逐个确认。 @note 仅初始化和 kLink。 */
+    void setDefaultConfirm(bool confirm) noexcept
+    {
+        defaultConfirm_ = confirm;
+    }
+
+    /** @brief 查询协议开窗模式。 @retval true 逐个确认。 @note 仅 kLink。 */
+    [[nodiscard]] bool defaultConfirm() const noexcept
+    {
+        return defaultConfirm_;
+    }
+
     /** @brief 设置窗口。 @param nowMs: 时钟。 @param durationMs: 0 关闭。 @param confirm: 逐个确认。 */
     void set(uint32_t nowMs, uint32_t durationMs, bool confirm = false) noexcept;
 
@@ -53,6 +65,7 @@ private:
     fw::LockOps lock_{};
     uint32_t start_ms_ = 0U;
     uint32_t duration_ms_ = 0U;
+    bool defaultConfirm_ = false;
     bool confirm_ = false;
 };
 

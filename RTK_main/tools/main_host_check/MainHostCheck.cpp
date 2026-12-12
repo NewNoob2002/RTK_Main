@@ -53,10 +53,11 @@ extern "C" {
 #include "modules/system/SystemModule.hpp"
 
 namespace app {
-/** @brief 主机测试桩：未链接 FactoryCmds 时默认工厂命令保持锁定。 @retval false 总是。 */
+constinit bool s_factory_unlocked = false;
+/** @brief 模拟工厂命令状态。 @retval 当前解锁状态。 */
 bool factoryUnlocked() noexcept
 {
-    return false;
+    return s_factory_unlocked;
 }
 } // namespace app
 
@@ -3516,6 +3517,14 @@ void pairingWindow()
     CHECK(s_pair_query(kOtherAlarm.bytes.data()) == SPP_SERVER_PAIR_TRUSTED);
     s_link_manager.pairOpen(s_clock);
     CHECK(link.pairStatus(s_clock).remainingMs == core::kPairWindowMs);
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_CONFIRM);
+    s_factory_unlocked = true;
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
+    CHECK(s_pair_query(kOtherAlarm.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
+    appContext().data.pairPolicy.write({false, false});
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_CONFIRM);
+    static_cast<void>(link.poll(s_clock));
+    s_link_manager.pairOpen(s_clock);
     CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
     fw::Command cmd{.verb = verb(LinkVerb::kPair)};
     cmd.args[0] = 0x58U;
@@ -3539,6 +3548,11 @@ void pairingWindow()
     CHECK(!s_link_manager.isPairing());
     s_link_manager.pairOpen(s_clock);
     link.onCommand(fw::Command{.verb = verb(LinkVerb::kPairClose)}, result);
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_DENY);
+    CHECK(s_pair_query(kOtherAlarm.bytes.data()) == SPP_SERVER_PAIR_TRUSTED);
+    appContext().data.pairPolicy.write({});
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
+    s_factory_unlocked = false;
     CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_DENY);
 }
 
@@ -3608,6 +3622,7 @@ void webS2StorageBt()
     CHECK(res.status == fw::Result::kOk);
     CHECK(context.storage.btPairNext());
     CHECK(context.data.storeStatus.read().btPairNext);
+    CHECK(context.storage.savePairPolicy({false, false}));
 
     // 2. 模拟首次重启进入 BT 模式但 NVS 清零失败：保留 pair_next 待重试且本次不开配对窗口（P2 #7）。
     ModuleTestAccess::resetStorageForReboot();
@@ -3643,6 +3658,8 @@ void webS2StorageBt()
     CHECK(btWl.size() == 3U);
     CHECK(btWl[0] == kOtherAlarm && btWl[1] == kThirdAlarm && btWl[2] == kFourthAlarm);
     CHECK(context.bt_link.pairStatus(s_clock).remainingMs == core::kPairWindowMs);
+    CHECK(!context.data.pairPolicy.read().phone0x44Confirm);
+    CHECK(context.bt_link.pairStatus(s_clock).confirm);
     CHECK(!context.storage.btPairNext());
     persistedPairNext = 99U;
     CHECK(store::readValue(store::kBtPairNextKey, persistedPairNext) == ESP_OK);
@@ -6433,6 +6450,74 @@ void rtcmConcurrentSources()
     CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
 }
 
+/** @brief 通过已连接手机实际发送 0x44，验证保存后下次开窗使用新策略。 @note 主机替身。 */
+void phonePairPolicy()
+{
+    using namespace app;
+    auto &context = appContext();
+    setup();
+    context.bt_link.installPairingPolicy();
+    context.bootConfig.userNvsReady = true;
+    CHECK(nvs_store_init() == ESP_OK);
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto request = [&] {
+        constexpr std::array<uint8_t, 1> kOpen{1U};
+        append(0U, 0x44U, 0U, proto::msg_type::kSet, kOpen);
+        dirty(0U);
+        link_round(tick);
+        return s_pair_query(kAlarm.bytes.data());
+    };
+    CHECK(request() == SPP_SERVER_PAIR_CONFIRM);
+    CHECK(context.storage.savePairPolicy({false, false}));
+    CHECK(s_pair_query(kAlarm.bytes.data()) == SPP_SERVER_PAIR_CONFIRM);
+    CHECK(request() == SPP_SERVER_PAIR_ALLOW);
+    CHECK(context.storage.savePairPolicy({true, false}));
+    CHECK(request() == SPP_SERVER_PAIR_CONFIRM);
+}
+
+/** @brief 验证配对策略落盘、异常回退与发布时序。 @note 主机 NVS 替身。 */
+void pairPolicyPersistence()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context, nvs_store_init());
+    context.bootConfig.userNvsReady = true;
+    const auto reboot = [&] {
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+        return context.data.pairPolicy.read();
+    };
+    const auto defaults = reboot();
+    CHECK(defaults.phone0x44Confirm && defaults.factoryBypass);
+    CHECK(context.storage.savePairPolicy({false, true}));
+    CHECK(!context.data.pairPolicy.read().phone0x44Confirm);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    CHECK(!context.storage.savePairPolicy({true, false}));
+    nvs_shim_set_write_fail(ESP_OK);
+    CHECK(!context.data.pairPolicy.read().phone0x44Confirm);
+    const auto saved = reboot();
+    CHECK(!saved.phone0x44Confirm && saved.factoryBypass);
+    context.bootConfig.safeDefaults = true;
+    CHECK(reboot().phone0x44Confirm);
+    CHECK(!context.storage.savePairPolicy({}));
+    context.bootConfig.safeDefaults = false;
+    CHECK(!reboot().phone0x44Confirm);
+    constexpr std::array<uint8_t, 6> kExpected{1, 0, 6, 0, 0, 1};
+    CHECK((std::bit_cast<std::array<uint8_t, 6>>(store::PairPolicyRecord::encode(saved)) ==
+           kExpected));
+    for (size_t i = 0; i < kExpected.size(); ++i) {
+        auto raw = kExpected;
+        raw[i] = 2U;
+        CHECK(store::writeBlob(store::kPairPolicyKey, raw) == ESP_OK);
+        const auto fallback = reboot();
+        CHECK(fallback.phone0x44Confirm && fallback.factoryBypass);
+    }
+    CHECK(store::writeBlob(store::kPairPolicyKey, std::span{kExpected}.first(5U)) == ESP_OK);
+    CHECK(reboot().phone0x44Confirm);
+}
+
 /** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
 void netLostPersistence()
 {
@@ -7233,6 +7318,10 @@ int main(int argc, const char **raw_args)
         rtcmConcurrentSources();
     } else if (std::strcmp(argv[1], "mqtt_persistence") == 0) {
         mqttPersistence();
+    } else if (std::strcmp(argv[1], "phone_pair_policy") == 0) {
+        phonePairPolicy();
+    } else if (std::strcmp(argv[1], "pair_policy_persistence") == 0) {
+        pairPolicyPersistence();
     } else if (std::strcmp(argv[1], "net_lost_persistence") == 0) {
         netLostPersistence();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {
