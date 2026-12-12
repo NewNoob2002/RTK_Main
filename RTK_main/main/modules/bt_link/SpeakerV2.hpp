@@ -1,4 +1,4 @@
-// ADR-0027。仅 kLink 调用，无堆、无阻塞。控制帧走有序应答队列，状态推送仍用最新值槽。
+// ADR-0027。仅 kLink 调用，无堆、无阻塞。v2 控制与状态走有序队列，v1 状态保留最新值槽。
 #pragma once
 #include <algorithm>
 #include <array>

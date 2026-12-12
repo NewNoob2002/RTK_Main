@@ -1529,6 +1529,11 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
         FW_LOGI(fw::TraceCat::kSys, "Phone reboot requested, restarting");
         break;
     }
+    // 手机复位已取得重启权，擦除成功后才通知解绑。
+    if (transport_) {
+        speaker::control(*transport_,
+                         action == PendingReset::kFactory ? speaker::kRemoved : uint8_t{2});
+    }
 #if defined(ESP_PLATFORM)
     app::restartWithOledQuiesce(app::RebootBanner::kRebooting);
 #else

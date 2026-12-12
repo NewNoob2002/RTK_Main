@@ -2253,6 +2253,29 @@ void speakerSession()
     link_round(tick);
     CHECK(s_write_calls == n + 2U && s_write_bytes[n + 1][36] == 255U &&
           s_write_bytes[n + 1][42] == 255U && s_write_bytes[n + 1][38] == 1U);
+    auto params = spk_params_t SPK_DEFAULTS;
+    params.volume = 72U;
+    appContext().data.speakerParams.write(params);
+    link_round(tick);
+    CHECK(s_write_bytes[n + 2][4] == SPK_PARAMS && s_write_bytes[n + 2][20] == 72U);
+    fw::Command cmd{};
+    cmd.verb = verb(LinkVerb::kSpeakerTest);
+    cmd.argLen = SPK_TEST_LEN;
+    cmd.args[0] = 3U;
+    cmd.args[1] = 255U;
+    cmd.args[2] = 4U;
+    fw::CommandResult result{};
+    appContext().bt_link.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status) && s_write_bytes[s_write_calls - 1U][4] == SPK_TEST);
+    appContext().data.speakerEvent.store(2U);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 1U][20] == 2U);
+    CHECK(s_link_manager.whitelistRemove(kAlarm) == core::WhitelistEdit::kDone);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 1U][20] == 3U);
+    CHECK(s_link_manager.whitelistAdd(kAlarm) == core::WhitelistEdit::kDone);
     spp_server_evt_t evt{};
     evt.type = SPP_SERVER_EVT_CLOSE;
     evt.handle = 1U;

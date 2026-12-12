@@ -218,7 +218,7 @@ RTK 侧 3 s 无有效帧断开；报警器侧 3 s 无 0x40（或 SPP 关闭）�
 - P2 板载蜂鸣器仍为单音。ExternalSpeak 的 0–3 分别为快间断、慢间断、警笛、双音。Web 与 MQTT 能力上报 `sounds=4`。
 - RTK 的 `alarm/spk` 记录为 4 B 版本头及 16 B 提示参数，清除用户设置后恢复默认。喇叭保存在 `extspk/spk`。
 - 控制台 `bt alarm tone [show]` 查询。DEV 另可用 `bt alarm tone set <field> <value>` 修改单项，字段名取查询输出中的 volume、level1、level2、level3、mute_s、lost_tone、delay_s、lost_volume、led、vibrate。试响使用 `bt alarm test <tone> <vol|255> <s>`，0 秒停止。
-- 0xB5 尽力通知软关机、控制台重启（预计 10 s）、白名单删除、配对窗口开启。硬断电不保证通知。
+- 0xB5 尽力通知软关机、控制台和手机重启（预计 10 s）、白名单删除和恢复出厂解绑、配对窗口开启。硬断电不保证通知。
 
 ## 7. 2026-12-09 确认的调整（相对 2026-11-17 提案）
 
