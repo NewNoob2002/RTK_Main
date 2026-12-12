@@ -54,6 +54,9 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN]);
  */
 alarm_tone_t link_poll(power_status_t power, alarm_tone_t test_tone, bool audio_enabled);
 
+/** @brief 读取本轮音量。 @param local: v1 控制台音量。 @retval 生效百分比。 */
+uint8_t link_volume(uint8_t local);
+
 /** @brief 停止链路并清除关机前的报警 @note 仅控制任务 */
 void link_stop(void);
 

@@ -93,3 +93,21 @@ bool store_save_volume(uint8_t volume)
     return checked(nvs_set_u8(s_handle, STORE_VOLUME, volume), "volume update") &&
            checked(nvs_commit(s_handle), "volume commit");
 }
+
+spk_params_t store_load_params(void)
+{
+    spk_params_t cfg = SPK_DEFAULTS;
+    uint8_t raw[SPK_PARAMS_LEN];
+    size_t len = sizeof(raw);
+    if (s_ready && nvs_get_blob(s_handle, "spk", raw, &len) == ESP_OK && len == sizeof(raw)) {
+        (void)spk_decode_params(raw, len, &cfg);
+    }
+    return cfg;
+}
+bool store_save_params(const spk_params_t *cfg)
+{
+    uint8_t raw[SPK_PARAMS_LEN];
+    return s_ready && spk_encode_params(cfg, raw, sizeof(raw)) == sizeof(raw) &&
+           checked(nvs_set_blob(s_handle, "spk", raw, sizeof(raw)), "params update") &&
+           checked(nvs_commit(s_handle), "params commit");
+}

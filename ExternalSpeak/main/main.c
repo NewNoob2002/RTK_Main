@@ -591,10 +591,10 @@ static void control_task(void *unused)
         console_poll(handle_command, handle_dbg1);
         poll_dbg1_stream(now);
         if (s_mode == MODE_NORMAL) {
-            const alarm_tone_t tone =
-                link_poll(s_power, s_test_tone, s_audio_ready && s_volume > 0);
-            s_tone = s_audio_ready && s_volume > 0 ? tone : ALARM_TONE_SILENT;
-            audio_set(s_tone, s_volume);
+            const alarm_tone_t tone = link_poll(s_power, s_test_tone, s_audio_ready);
+            const uint8_t volume = link_volume(s_volume);
+            s_tone = s_audio_ready && volume > 0 ? tone : ALARM_TONE_SILENT;
+            audio_set(s_tone, volume);
         } else if (s_mode == MODE_OFF) {
             // U3 未切断时继续收尾已提交的 SPP 操作。
             (void)link_poll(s_power, ALARM_TONE_SILENT, false);

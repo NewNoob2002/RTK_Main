@@ -1,5 +1,6 @@
 // 真实组合根、LinkService/解析器与 SppTransport 的 host 回归；仅替换 IDF/存储/字节传输边界。
 // 虚拟时钟验证非阻塞提交与 RX 预算；驱动事件/并发在 t13 检查真实实现。
+#include "core/AlarmExtV2.hpp"
 #include <algorithm>
 #include <bit>
 #include <utility>
@@ -2216,6 +2217,76 @@ void powerBtPause()
     CHECK(!link.powerPauseDone());
 }
 
+/** @brief 验证真实路由、协议协商、事件边沿与句柄复用。 @note 主机 SPP 替身。 */
+void speakerSession()
+{
+    using namespace app;
+    setup(std::array{kAlarm});
+    open(1U, kAlarm);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint16_t id, std::span<const uint8_t> data) {
+        append(0U, id, proto::sender::kAlarm, proto::msg_type::kPush, data);
+        dirty(0U);
+        link_round(tick);
+    };
+    const std::array<uint8_t, 8> hb{};
+    send(0x41U, hb);
+    const std::array<uint8_t, 36> hello{2, 1, 0x71, 1};
+    send(SPK_HELLO, hello);
+    link_round(tick);
+    CHECK(s_write_calls >= 3U);
+    if (s_write_calls < 3U) {
+        return;
+    }
+    const auto n = s_write_calls;
+    CHECK(s_write_bytes[n - 3][4] == SPK_HELLO && s_write_bytes[n - 3][21] == 1U);
+    CHECK(s_write_bytes[n - 2][4] == SPK_PARAMS);
+    CHECK(s_write_sizes[n - 1] == 48U && s_write_bytes[n - 1][18] == 2U);
+    core::s_speaker.slot = 3U;
+    core::s_speaker.sound = 2U;
+    s_alarm.setFence(1U);
+    link_round(tick);
+    CHECK(s_write_calls == n + 1U);
+    const auto &v = s_write_bytes[n];
+    CHECK(v[23] == 2U && v[36] == 1U && v[37] == 3U && v[38] == 1U && v[42] == 2U);
+    appContext().data.remoteSpeaker.store(true);
+    link_round(tick);
+    CHECK(s_write_calls == n + 2U && s_write_bytes[n + 1][36] == 255U &&
+          s_write_bytes[n + 1][42] == 255U && s_write_bytes[n + 1][38] == 1U);
+    auto params = spk_params_t SPK_DEFAULTS;
+    params.volume = 72U;
+    appContext().data.speakerParams.write(params);
+    link_round(tick);
+    CHECK(s_write_bytes[n + 2][4] == SPK_PARAMS && s_write_bytes[n + 2][20] == 72U);
+    fw::Command cmd{};
+    cmd.verb = verb(LinkVerb::kSpeakerTest);
+    cmd.argLen = SPK_TEST_LEN;
+    cmd.args[0] = 3U;
+    cmd.args[1] = 255U;
+    cmd.args[2] = 4U;
+    fw::CommandResult result{};
+    appContext().bt_link.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status) && s_write_bytes[s_write_calls - 1U][4] == SPK_TEST);
+    appContext().data.speakerEvent.store(2U);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 1U][20] == 2U);
+    CHECK(s_link_manager.whitelistRemove(kAlarm) == core::WhitelistEdit::kDone);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 1U][20] == 3U);
+    CHECK(s_link_manager.whitelistAdd(kAlarm) == core::WhitelistEdit::kDone);
+    spp_server_evt_t evt{};
+    evt.type = SPP_SERVER_EVT_CLOSE;
+    evt.handle = 1U;
+    handleEvent(evt, s_clock);
+    open(1U, kAlarm);
+    append(0U, 0x40U, proto::sender::kAlarm, proto::msg_type::kQuery);
+    dirty(0U);
+    link_round(tick);
+    CHECK(s_write_sizes[s_write_calls - 1U] == 40U);
+}
+
 void rxFairness()
 {
     using namespace app;
@@ -2790,6 +2861,7 @@ bool spp_server_reply_ready(uint32_t handle)
 }
 esp_err_t spp_server_push_latest(uint32_t handle, const uint8_t *data, size_t size)
 {
+    CHECK(size <= SPP_SERVER_PUSH_CAPACITY);
     return spp_server_write(handle, data, size, 0U);
 }
 esp_err_t spp_server_set_pull(uint32_t, spp_server_pull_fn, void *)
@@ -4327,12 +4399,12 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
         tick();
     }
     CHECK(rt.mqtt.warning().present && rt.mqtt.warning().value == 1U);
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
     // 多轮 Wi-Fi 轮询不得把服务器报警停掉。
     for (int i = 0; i < 5; ++i) {
         tick();
     }
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
 
     // 收到 active=0 后正常停止报警。
     constexpr std::string_view kWarnStop =
@@ -4343,7 +4415,8 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     for (int i = 0; i < 20 && rt.serverWarning.active; ++i) {
         tick();
     }
-    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active);
+    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active &&
+          !context.data.remoteSpeaker.load());
 
     // 再次激活后通过 kMqttDisconnect 手动停用：stepServerWarning 同步停止报警。
     constexpr std::string_view kWarnStart2 =
@@ -4355,12 +4428,12 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {
         tick();
     }
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
     fw::CommandResult cmdRes{};
     context.net.onCommand({.verb = static_cast<uint8_t>(NetVerb::kMqttDisconnect)}, cmdRes);
     CHECK(fw::isOk(cmdRes.status));
     tick();
-    CHECK(!rt.serverWarning.active);
+    CHECK(!rt.serverWarning.active && !context.data.remoteSpeaker.load());
 }
 
 /** @brief 验证 HTTPS 证书探测经 kNet 命令、URC 分发与 DataCenter 状态的完整链路。 */
@@ -6577,6 +6650,18 @@ void netLostPersistence()
         return context.data.netLostConfig.read();
     };
     const auto defaults = reboot();
+    auto speakerCfg = context.data.speakerParams.read();
+    CHECK(speakerCfg.volume == 80U && speakerCfg.mute_s == 300U && speakerCfg.delay_s == 10U);
+    speakerCfg.delay_s = 61U;
+    CHECK(!context.storage.saveSpeaker(speakerCfg));
+    speakerCfg.delay_s = 23U;
+    CHECK(context.storage.saveSpeaker(speakerCfg));
+    static_cast<void>(reboot());
+    CHECK(context.data.speakerParams.read().delay_s == 23U);
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> broken{};
+    CHECK(store::writeBlob(store::kSpeakerKey, broken) == ESP_OK);
+    static_cast<void>(reboot());
+    CHECK(context.data.speakerParams.read().delay_s == 10U);
     CHECK(defaults.enable && defaults.thresholdS == 300U && !defaults.beep &&
           defaults.monitorMask == 7U);
     CHECK(!context.storage.saveNetLost({true, 9U, false, 1U}));
@@ -7397,6 +7482,8 @@ int main(int argc, const char **raw_args)
         pairPolicyPersistence();
     } else if (std::strcmp(argv[1], "net_lost_persistence") == 0) {
         netLostPersistence();
+    } else if (std::strcmp(argv[1], "speaker_session") == 0) {
+        speakerSession();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {
         ntripRecordPersistence();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {

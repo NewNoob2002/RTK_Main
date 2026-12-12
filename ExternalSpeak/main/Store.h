@@ -2,6 +2,7 @@
 // 仅由正常模式控制任务调用；NVS 写入可能阻塞。
 #pragma once
 
+#include "DevProtoAlarmV2.h"
 #include "ReconnectBridge.h"
 
 #define STORE_DEFAULT_VOLUME 60U
@@ -35,3 +36,8 @@ uint8_t store_load_volume(void);
  * @note 仅控制任务
  */
 bool store_save_volume(uint8_t volume);
+
+/** @brief 读取已校验的提示参数。 @retval 失败使用协议默认值。 */
+spk_params_t store_load_params(void);
+/** @brief 提交提示参数。 @param cfg: 参数。 @retval true 成功。 */
+bool store_save_params(const spk_params_t *cfg);

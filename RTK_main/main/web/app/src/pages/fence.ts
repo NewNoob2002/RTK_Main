@@ -42,7 +42,7 @@ export function fencePage(ctx: PageContext): ShellPage {
     }
     const host = createPageHost(ctx);
     const dom = store.get("caps").fence;
-    const caps = typeof dom === "object" && "slots" in dom ? dom : { slots: FENCE_SLOTS, max_points: 40, types: 16, sounds: 1 };
+    const caps = typeof dom === "object" && "slots" in dom ? dom : { slots: FENCE_SLOTS, max_points: 40, types: 16, sounds: 4 };
     const L = (key: MessageKey) => t(lang, key);
     const call = (name: string, args?: Record<string, number | string>) =>
         transport.requests.request({ t: "cmd", name, args });

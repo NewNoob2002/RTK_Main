@@ -643,7 +643,7 @@ void testCellularFrames()
     assert(std::string_view(frame.data(), hello).find(R"("corr.links":["bt"])") !=
            std::string_view::npos);
     assert(std::string_view(frame.data(), hello)
-               .find(R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":1})") !=
+               .find(R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":4})") !=
            std::string_view::npos);
     // P2 蜂窝机型的 hello 同时声明 cell 链路，单独校验其帧长预算。
     const auto cellHello = buildHelloFrame({.board = "P2",

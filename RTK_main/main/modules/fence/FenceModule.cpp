@@ -1,5 +1,6 @@
 // kLink 上的本地围栏执行、NVS 桥接、定位判定和指示器。
 // 初始化可开 NVS 句柄；运行期只在 kLink 使用持久化后端，非 ISR。
+#include "core/AlarmExtV2.hpp"
 #include "modules/fence/FenceModule.hpp"
 
 #include <algorithm>
@@ -837,6 +838,13 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
 {
     const Alarm alarm = selectAlarm(valid);
     const uint8_t winner = alarm.slot;
+    auto &ext = core::s_speaker;
+    ext.slot = winner;
+    ext.profile =
+        winner == kNoSlot
+            ? kNoSlot
+            : static_cast<uint8_t>(store_.list()[winner].type & kLowNibble); // 低四位范围 0..15。
+    ext.sound = winner == kNoSlot ? kNoSlot : store_.getProfile().entries[ext.profile].sound;
     if (winner == kNoSlot) {
         if (status_.alarmSlot != kNoSlot) {
             indicator::stop(kFenceSource);

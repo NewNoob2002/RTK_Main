@@ -135,6 +135,7 @@ target_include_directories(unity SYSTEM PUBLIC ${UNITY_DIR})
 
 add_library(dev_proto_c STATIC
     ${DEV_PROTO_DIR}/DevProtoFrame.c
+    ${DEV_PROTO_DIR}/DevProtoAlarmV2.c
     ${DEV_PROTO_DIR}/DevProtoAlarm.c)
 target_include_directories(dev_proto_c PUBLIC ${DEV_PROTO_DIR}/include)
 target_compile_options(dev_proto_c PRIVATE ${PROJ_C_STRICT})
@@ -183,3 +184,8 @@ endforeach()
 target_include_directories(test_services_golden PRIVATE ${REF_GOLDEN})
 
 target_include_directories(test_phone_compat PRIVATE ${LINK_CORE_DIR}/private_include)
+
+add_executable(test_alarm_v2 TestAlarmV2.c)
+target_link_libraries(test_alarm_v2 PRIVATE dev_proto_c)
+target_compile_options(test_alarm_v2 PRIVATE ${PROJ_C_STRICT} -UNDEBUG)
+add_test(NAME test_alarm_v2 COMMAND test_alarm_v2)

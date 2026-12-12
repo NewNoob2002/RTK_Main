@@ -143,6 +143,8 @@ public:
     }
 
 private:
+    /** @brief 推进喇叭握手与状态变化。 @param now: 当前毫秒时钟。 @note 仅 kLink，不阻塞。 */
+    void pollSpeaker(uint32_t now) noexcept;
     enum class PendingReset : uint8_t {
         kNone = 0,
         kReboot = 1,

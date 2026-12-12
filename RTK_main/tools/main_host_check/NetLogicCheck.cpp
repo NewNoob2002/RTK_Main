@@ -363,6 +363,11 @@ void testServerWarning()
     CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kNone); // 同一条不重复
     w.receivedMs = 200U;
     CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStart); // 刷新超时
+    w.value = 2U; // 安全超时不改变 receivedMs。
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStop);
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kNone);
+    w = {.receivedMs = 250U, .value = 1U, .present = true};
+    CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStart);
     w = {.receivedMs = 300U, .value = 2U, .present = true};
     CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kStop);
     CHECK(app::net::stepServerWarning(st, w, true) == ServerWarningAction::kNone);

@@ -51,6 +51,22 @@ namespace {
     return {};
 }
 
+/** @brief 加载喇叭参数。 @param boot: 启动配置。 @retval 有效配置或协议默认值。 @note 启动任务，可阻塞。 */
+spk_params_t loadSpeaker(const BootConfig &boot) noexcept
+{
+    spk_params_t cfg = SPK_DEFAULTS;
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
+    size_t used{};
+    if (boot.userNvsReady && !boot.safeDefaults &&
+        store::readBlob(store::kSpeakerKey, raw, used) == ESP_OK && used == raw.size()) {
+        const auto rec = std::bit_cast<store::SpeakerRecord>(raw);
+        if (rec.ver == 1U && rec.reserved == 0U && rec.lenLo == store::SpeakerRecord::kBytes &&
+            rec.lenHi == 0U) {
+            static_cast<void>(spk_decode_params(rec.payload.data(), rec.payload.size(), &cfg));
+        }
+    }
+    return cfg;
+}
 constexpr uint32_t kDebounceMs = 500;
 constexpr uint32_t kRetryMaxMs = 30000;
 using WhitelistRaw = std::array<std::array<uint8_t, core::kAddrLen>, kMaxAlarms>;
@@ -331,6 +347,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.phonePn.write(phone_pn_);
     ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
+    ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
     publishNetConfig();
     loadNtripConfig();
     loadMqttConfig();
@@ -1284,6 +1301,10 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
     }
     // 写入门关闭后逐个清空用户命名空间，保留出厂数据和迁移状态。
     esp_err_t error = nvs_store_erase_user();
+    if (error == ESP_OK) {
+        const spk_params_t defaults = SPK_DEFAULTS;
+        ctx().data.speakerParams.write(defaults);
+    }
     if (error == ESP_OK && cmd.verb == kEraseFactory) {
         error = nvs_store_erase_factory();
     }
@@ -1307,6 +1328,23 @@ bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
         return false;
     }
     ctx().data.pairPolicy.write(cfg);
+    return true;
+}
+
+bool StorageModule::saveSpeaker(const spk_params_t &cfg) noexcept
+{
+    const auto &boot = ctx().bootConfig;
+    const store::WriteGuard guard;
+    store::SpeakerRecord rec{};
+    if (!boot.userNvsReady || boot.safeDefaults || !guard.active() ||
+        spk_encode_params(&cfg, rec.payload.data(), rec.payload.size()) == 0U) {
+        return false;
+    }
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(rec)>>(rec);
+    if (store::writeBlob(store::kSpeakerKey, raw) != ESP_OK) {
+        return false;
+    }
+    ctx().data.speakerParams.write(cfg);
     return true;
 }
 

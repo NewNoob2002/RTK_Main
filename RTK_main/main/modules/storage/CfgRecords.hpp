@@ -1,6 +1,7 @@
 // ADR-0029 用户配置记录的字节布局，供正常读写和启动迁移共用。
 #pragma once
 
+#include "DevProtoAlarmV2.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -44,7 +45,7 @@ inline constexpr std::array kGnss{NVS_STORE_GNSS_NAMESPACE,
 inline constexpr std::array kMarks{
     NVS_STORE_MARKS_NAMESPACE, "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"};
 inline constexpr std::array kImu{NVS_STORE_IMU_NAMESPACE, "cfg", "cal"};
-inline constexpr std::array kAlarm{NVS_STORE_ALARM_NAMESPACE, "spk", "beep"};
+inline constexpr std::array kAlarm{NVS_STORE_ALARM_NAMESPACE, "beep"};
 inline constexpr std::array kLink{NVS_STORE_LINK_NAMESPACE, "bt_name", "bt_mode", "serial"};
 inline constexpr std::array kNtrip{NVS_STORE_NTRIP_NAMESPACE, "prof1", "prof2", "srv0", "srv1"};
 inline constexpr std::array kPp{NVS_STORE_PP_NAMESPACE, "cfg", "ztp", "keys", "cert", "pkey"};
@@ -136,6 +137,22 @@ inline constexpr fw::StoreKey kNetLostKey{.ns = NVS_STORE_ALARM_NAMESPACE,
                                           .type = fw::StoreType::kBlob,
                                           .maxSize = sizeof(NetLostRecord),
                                           .help = "Network loss alarm"};
+
+// 固定使用线路字节，避免结构体填充进入 NVS。
+struct SpeakerRecord {
+    static constexpr uint8_t kBytes = kCfgRecordHeaderBytes + SPK_PARAMS_LEN;
+    uint8_t ver{1U};
+    uint8_t reserved{};
+    uint8_t lenLo{kBytes};
+    uint8_t lenHi{};
+    std::array<uint8_t, SPK_PARAMS_LEN> payload{};
+};
+static_assert(sizeof(SpeakerRecord) == SpeakerRecord::kBytes);
+inline constexpr fw::StoreKey kSpeakerKey{.ns = NVS_STORE_ALARM_NAMESPACE,
+                                          .key = "spk",
+                                          .type = fw::StoreType::kBlob,
+                                          .maxSize = sizeof(SpeakerRecord),
+                                          .help = "Speaker settings"};
 
 struct HttpRecord {
     static constexpr uint8_t kVersion = 1U;

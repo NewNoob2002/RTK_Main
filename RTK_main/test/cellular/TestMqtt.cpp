@@ -1737,11 +1737,12 @@ void testV11Extensions()
     // 写入全部 16 条档案（含最宽 4 位 blink_ms），验证 alarm.profile.list 单包 <=1024 B。
     for (uint32_t i = 0U; i < app::fence::kTypes; ++i) {
         const std::string blink = i == 0U ? "null" : i == 1U ? "0" : "2000";
-        const std::string setReq =
-            R"({"v":1,"id":)" + std::to_string(600U + i) +
-            R"(,"op":"alarm.profile.set","args":{"type":)" + std::to_string(i) +
-            R"(,"if_profile_rev":)" + std::to_string(i) + R"(,"mode":)" + std::to_string(i % 4U) +
-            R"(,"sound":0,"blink_ms":)" + blink + R"(,"motor":)" + std::to_string(i % 2U) + "}}";
+        const std::string setReq = R"({"v":1,"id":)" + std::to_string(600U + i) +
+                                   R"(,"op":"alarm.profile.set","args":{"type":)" +
+                                   std::to_string(i) + R"(,"if_profile_rev":)" + std::to_string(i) +
+                                   R"(,"mode":)" + std::to_string(i % 4U) + R"(,"sound":)" +
+                                   std::to_string(i % 4U) + R"(,"blink_ms":)" + blink +
+                                   R"(,"motor":)" + std::to_string(i % 2U) + "}}";
         TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(setReq)));
     }
     const auto listResp = f.call(R"({"v":1,"id":4294967295,"op":"alarm.profile.list","args":{}})");
@@ -1751,9 +1752,9 @@ void testV11Extensions()
     TEST_ASSERT_NOT_NULL(std::strstr(listResp.c_str(),
                                      R"({"type":0,"mode":0,"sound":0,"blink_ms":null,"motor":0})"));
     TEST_ASSERT_NOT_NULL(
-        std::strstr(listResp.c_str(), R"({"type":1,"mode":1,"sound":0,"blink_ms":0,"motor":1})"));
+        std::strstr(listResp.c_str(), R"({"type":1,"mode":1,"sound":1,"blink_ms":0,"motor":1})"));
     TEST_ASSERT_NOT_NULL(std::strstr(
-        listResp.c_str(), R"({"type":15,"mode":3,"sound":0,"blink_ms":2000,"motor":1})"));
+        listResp.c_str(), R"({"type":15,"mode":3,"sound":3,"blink_ms":2000,"motor":1})"));
     // 缓存重放返回完全一致的 16 条档案。
     TEST_ASSERT_TRUE(f.call(R"({"v":1,"id":4294967295,"op":"alarm.profile.list","args":{}})") ==
                      listResp);

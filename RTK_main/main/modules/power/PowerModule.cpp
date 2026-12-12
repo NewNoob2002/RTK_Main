@@ -1252,6 +1252,7 @@ void PowerModule::handleShutdownStageEntry(uint32_t nowMs, const PinLevels &pins
     switch (out.stage) {
     case board::ShutdownStage::kAnnounce:
 #if defined(ESP_PLATFORM)
+        ctx().data.speakerEvent.store(1U);
         indicator::beginShutdown();
 #endif
         FW_LOGI(fw::TraceCat::kSys, "power off reason=%s usb=%u",

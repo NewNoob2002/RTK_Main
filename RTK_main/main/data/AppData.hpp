@@ -2,6 +2,7 @@
 // init 仅启动前调用；绑定后各 Slot 支持跨任务读写，非 ISR。
 #pragma once
 
+#include "DevProtoAlarmV2.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -181,6 +182,9 @@ struct DataCenter {
     ZeroInitSlot<NetConfigView> netConfig{}; // net.* 设置只读视图（kStorage 单写，密码不入视图）
     ZeroInitSlot<store::PairPolicy> pairPolicy{};
     ZeroInitSlot<store::NetLostConfig> netLostConfig{};
+    ZeroInitSlot<spk_params_t> speakerParams{};
+    std::atomic<bool> remoteSpeaker{};
+    std::atomic<uint8_t> speakerEvent{};
     fw::Slot<oled::AlarmSnapshot> oledTestAlarm{}; // DEV 单写，kLink 合并。
     fw::Slot<oled::AlarmSnapshot> oledAlarm{};     // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};         // 当前 OTA 入口单写，OLED 只读。

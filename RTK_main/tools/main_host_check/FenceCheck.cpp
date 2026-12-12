@@ -751,12 +751,14 @@ void migrationCheck()
                entry.blinkMs == kDefaultBlink && entry.motor == ((i >> 1U) & 1U));
     }
     FenceOp profile{Op::kProfile, Src::kMqtt, 3U, 8U};
-    profile.profile = AlarmProfileEntry{2U, 0U, 301U, 0U};
+    profile.profile = AlarmProfileEntry{2U, 4U, 301U, 0U};
+    assert(store.apply(profile, scratch, {}).code == Code::kOutOfRange);
+    profile.profile = AlarmProfileEntry{2U, 3U, 301U, 0U};
     assert(store.apply(profile, scratch, {}).ver == 9U);
     assert(fw::isOk(store.load(backend(mem), scratch)));
     const auto &entry = store.getProfile().entries[3U];
-    assert(store.getProfile().rev == 9U && entry.mode == 2U && entry.blinkMs == 301U &&
-           entry.motor == 0U && store.setVer() == 2U);
+    assert(store.getProfile().rev == 9U && entry.mode == 2U && entry.sound == 3U &&
+           entry.blinkMs == 301U && entry.motor == 0U && store.setVer() == 2U);
 
     assert(store.apply({Op::kPut, Src::kMqtt, 1U, 0U, kTriangle}, scratch, {}).code ==
            Code::kDuplicateName);

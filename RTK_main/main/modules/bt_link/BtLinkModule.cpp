@@ -1,5 +1,7 @@
 // 链路单一所有者；RX 调度保持 512 B 默认读缓冲、字节/20 ms 预算、每轮一个产品帧，RTCM 直推管道。
 // 启动期由组合根初始化一次；poll 与命令只在 kLink 执行器任务；蓝牙 API 可阻塞，非 ISR 安全。
+#include "board/PowerLogic.hpp"
+#include "modules/bt_link/SpeakerV2.hpp"
 #include "modules/bt_link/BtLinkModule.hpp"
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
 #include "ConfigServiceRoutes.hpp"
@@ -1502,6 +1504,7 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
     if (!power::s_power_requests.claimRestart()) {
         return;
     }
+    uint8_t speakerEvent = 2U; // 默认通知预计重启，成功清除白名单时改为解绑。
     switch (action) {
     case PendingReset::kFactory: {
         fw::Command cmd{};
@@ -1515,6 +1518,7 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
                     fw::toString(result.status));
             return;
         }
+        speakerEvent = speaker::kRemoved;
         FW_LOGI(fw::TraceCat::kStore, "Factory reset done, restarting");
         break;
     }
@@ -1526,6 +1530,9 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
     default:
         FW_LOGI(fw::TraceCat::kSys, "Phone reboot requested, restarting");
         break;
+    }
+    if (transport_) {
+        speaker::control(*transport_, speakerEvent);
     }
 #if defined(ESP_PLATFORM)
     app::restartWithOledQuiesce(app::RebootBanner::kRebooting);
@@ -1708,6 +1715,9 @@ fw::Result BtLinkModule::init() noexcept
     /* 从持久化快照恢复策略，再按依赖顺序原地构造服务。 */
     pair_window_.setDefaultConfirm(ctx().data.pairPolicy.read().phone0x44Confirm);
     initLinkManager();
+    core::s_speaker = {};
+    core::s_speaker.encode = speaker::encode;
+    speaker::s_state = {};
     auto &alarm = alarm_.emplace();
     auto &deviceService = device_service_.emplace();
     const bool hasRadio = setDeviceIdentity(ctx(), system.sn.data(), deviceService.info());
@@ -1728,10 +1738,14 @@ fw::Result BtLinkModule::init() noexcept
     /* 路由表校验成功后才构造 LinkService，失败由执行器隔离。 */
     const auto gnssTables = gnssRoutes(gnssService);
 #endif
-    const std::array tables{deviceService.table(), core::RouteTable{&configService, configRoutes},
-                            alarmService.table(),  pairService.table(),
+    const std::array tables{deviceService.table(),
+                            core::RouteTable{&configService, configRoutes},
+                            alarmService.table(),
+                            pairService.table(),
+                            core::RouteTable{&deviceService.info(), speaker::kRoutes},
 #if RTK_GNSS_ENABLED
-                            gnssTables[0],         gnssTables[1],
+                            gnssTables[0],
+                            gnssTables[1],
                             gnssTables[2],
 #endif
                             phone_compat_.table()};
@@ -1825,6 +1839,64 @@ void BtLinkModule::wait(uint32_t maxMs) noexcept
     round_start_ms_ = rtos::nowMs();
 }
 
+void BtLinkModule::pollSpeaker(uint32_t now) noexcept
+{
+    if (!alarm_ || !transport_) {
+        return;
+    }
+    const auto &alarm = *alarm_;
+    auto &tx = *transport_;
+    auto &ext = core::s_speaker;
+    auto &sp = speaker::s_state;
+    ext.remote = ctx().data.remoteSpeaker.load(std::memory_order_relaxed);
+    const bool remote = ext.remote && !alarm.isOverride();
+    const bool ringing = remote || alarm.level() != 0U;
+    if (ringing && !ext.ringing) {
+        ++ext.event;
+    }
+    ext.ringing = ringing;
+    const auto event = ctx().data.speakerEvent.exchange(0U);
+    const bool pairing = pairStatus(now).remainingMs != 0U;
+    if (!ext.peer) {
+        sp.pairing = pairing;
+        return;
+    }
+    if (event != 0U) {
+        speaker::control(tx, event);
+    }
+    if (pairing && !sp.pairing) {
+        speaker::control(tx, 4U);
+    }
+    for (const auto &entry : sessions_) {
+        if (entry.used && entry.handle == *ext.peer && !sp.removed &&
+            std::ranges::find(link_manager_.whitelist(), entry.addr) ==
+                link_manager_.whitelist().end()) {
+            speaker::control(tx, speaker::kRemoved);
+            sp.removed = true;
+        }
+    }
+    uint32_t revision{};
+    const auto cfg = ctx().data.speakerParams.read(revision);
+    if (!sp.configured || revision != sp.revision) {
+        std::array<uint8_t, SPK_PARAMS_LEN> bytes{};
+        if (spk_encode_params(&cfg, bytes.data(), bytes.size()) != 0U &&
+            speaker::send(tx, SPK_PARAMS, bytes)) {
+            ext.force = true;
+            sp.configured = true;
+            sp.revision = revision;
+        }
+    }
+    const std::array<uint8_t, speaker::kSnapshotBytes> snapshot{
+        alarm.state(), alarm.level(),
+        static_cast<uint8_t>(alarm.isOverride()), // 布尔值范围 0..1。
+        static_cast<uint8_t>(remote), ext.sound}; // 布尔值范围 0..1。
+    if (sp.configured && snapshot != sp.previous) {
+        ext.force = true;
+        sp.previous = snapshot;
+    }
+    sp.pairing = pairing;
+}
+
 bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
 {
     pair_window_.setDefaultConfirm(ctx().data.pairPolicy.read().phone0x44Confirm);
@@ -1835,6 +1907,7 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
         auto &device = device_service_->info();
         const auto power = ctx().data.powerStatus.read();
         device.batteryPct = power.batteryPct;
+        core::s_speaker.low = !power.usbPresent && power.batteryPct < board::kLowBatteryPct;
         device.onBattery = !power.usbPresent;
         device.simReady = phoneSimReady(ctx().data.netConfig.read(), ctx().data.netStatus.read());
     }
@@ -1845,7 +1918,8 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
 #if RTK_GNSS_ENABLED
     syncGnssInfo(now);
 #endif
-    if (now - last_tick_ms_ >= kTickPeriodMs) {
+    pollSpeaker(now);
+    if (core::s_speaker.force || now - last_tick_ms_ >= kTickPeriodMs) {
         last_tick_ms_ = now;
         linkService().tick(now);
     } else {
@@ -1890,6 +1964,16 @@ void BtLinkModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) 
     /* 校验长度后按动词调用具名处理函数。 */
     // verb 来源为 uint8_t，LinkVerb 底层类型相同；未知值由 default 拒绝。
     switch (static_cast<LinkVerb>(cmd.verb)) {
+    case LinkVerb::kSpeakerTest: {
+        spk_test_t test{};
+        if (!spk_decode_test(cmd.args.data(), cmd.argLen, &test) || test.tone >= 4U) {
+            result.status = fw::Result::kInvalidArg;
+        } else if (!transport_ ||
+                   !speaker::send(*transport_, SPK_TEST, std::span{cmd.args}.first(SPK_TEST_LEN))) {
+            result.status = fw::Result::kInvalidState;
+        }
+        break;
+    }
     case LinkVerb::kAlarmSet:
         setAlarm(cmd, result);
         break;

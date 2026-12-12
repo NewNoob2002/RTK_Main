@@ -1716,6 +1716,7 @@ void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept
         return;
     }
     const bool start = (action == net::ServerWarningAction::kStart);
+    context_->data.remoteSpeaker.store(start, std::memory_order_relaxed);
     FW_LOGI(fw::TraceCat::kSys, "mqtt: warning alarm %s", start ? "start" : "stop");
 #if defined(ESP_PLATFORM)
     if (start) {

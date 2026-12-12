@@ -20,7 +20,8 @@ enum class LinkVerb : uint8_t {
     kWhitelistClear,
     kWhitelistAdd,
     kWhitelistDel,
-    kPairClose
+    kPairClose,
+    kSpeakerTest
 };
 
 /**
