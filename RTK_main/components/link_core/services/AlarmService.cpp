@@ -2,6 +2,8 @@
 // 线程安全：否，只由链路任务串行调用；非 ISR、不阻塞。
 // 堆：不分配（应答复用调用方的 Reply 缓冲，状态帧用栈上定长数组）。
 
+#include "DevProtoAlarm.h"
+#include "core/AlarmExtV2.hpp"
 #include "core/services/AlarmService.hpp"
 
 #include <array>
@@ -108,6 +110,10 @@ alarm::Status makeStatus(const AlarmSource &alarmSource, const LinkManager &link
     status.seq = seq;
     status.state = alarmSource.state();
     status.level = alarmSource.level();
+    if (s_speaker.remote && !alarmSource.isOverride()) {
+        status.state = DEV_PROTO_ALARM_STATE_ALERT;
+        status.level = 2U;
+    }
     status.fixQuality = info.fixQuality;
     status.batteryPct = info.batteryPct;
 
@@ -140,6 +146,10 @@ DispatchResult handleStatusQuery(const AlarmSource &alarmSource, const LinkManag
                                  uint32_t nowMs, Reply &reply) noexcept
 {
     const alarm::Status status = makeStatus(alarmSource, link, info, kStatusQuerySeq, nowMs);
+    if (s_speaker.active()) {
+        return s_speaker.encode(status, msg_type::kQueryRes, reply) ? DispatchResult::kReply
+                                                                    : DispatchResult::kNoReply;
+    }
     std::array<uint8_t, alarm::kStatusLen> payload{};
     if (alarm::encodeStatus(status, payload) != payload.size()) {
         return DispatchResult::kNoReply;
@@ -215,6 +225,9 @@ bool AlarmService::buildStatusPush(uint16_t seq, uint32_t nowMs, Reply &reply) c
 {
     reply.clear();
     const alarm::Status status = makeStatus(alarm_, link_, info_, seq, nowMs);
+    if (s_speaker.active()) {
+        return s_speaker.encode(status, msg_type::kPush, reply);
+    }
     std::array<uint8_t, alarm::kStatusLen> payload{};
     if (alarm::encodeStatus(status, payload) != payload.size()) {
         traceAlarm(AlarmTrace::kPushFail, 0, static_cast<uint32_t>(fw::Status::kInvalidArg));

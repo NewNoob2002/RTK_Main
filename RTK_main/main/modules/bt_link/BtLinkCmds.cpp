@@ -224,7 +224,92 @@ int cmdUntrust(void *, int argc, char **argv) noexcept
                              : cli::fail("usage: bt untrust <MAC>");
 }
 
-constexpr std::array<cli::Verb, 4U> kBtVerbs{{
+constexpr int kSpeakerArgs = 5;
+constexpr size_t kSpeakerField = 3U;
+/** @brief 修改单项提示参数。 @param cfg: 当前快照。 @param args: 完整参数。 @retval 0 成功。 @note DEV 控制台，可阻塞。 */
+int setSpeaker(spk_params_t cfg, std::span<char *const> args) noexcept
+{
+    const std::string_view key{args[kSpeakerField]};
+    uint32_t value{};
+    if (!cli::parseU32(args[4], value) || value > UINT16_MAX) {
+        return cli::fail("invalid value");
+    }
+    if (key == "mute_s") {
+        cfg.mute_s = static_cast<uint16_t>(value); // 已校验范围 0..65535。
+    } else {
+        const auto byte = static_cast<uint8_t>(value & UINT8_MAX); // 掩码保留低 8 位。
+        if (value > UINT8_MAX) {
+            return cli::fail("invalid byte");
+        }
+        if (key == "volume") {
+            cfg.volume = byte;
+        } else if (key == "lost_volume") {
+            cfg.lost_volume = byte;
+        } else if (key == "delay_s") {
+            cfg.delay_s = byte;
+        } else if (key == "lost_tone" && (byte < 4U || byte == UINT8_MAX)) {
+            cfg.lost_tone = byte;
+        } else if (key == "led") {
+            cfg.led = byte;
+        } else if (key == "vibrate") {
+            cfg.vibrate = byte;
+        } else if (key == "level1" && byte < 4U) {
+            cfg.tones[0] = byte;
+        } else if (key == "level2" && byte < 4U) {
+            cfg.tones[1] = byte;
+        } else if (key == "level3" && byte < 4U) {
+            cfg.tones[2] = byte;
+        } else {
+            return cli::fail("unknown field or invalid tone");
+        }
+    }
+    return appContext().storage.saveSpeaker(cfg) ? 0 : cli::fail("invalid value or save failed");
+}
+/** @brief 查询提示参数或下发试响。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 @note 控制台任务，写 NVS 可阻塞。 */
+int cmdSpeaker(void *, int argc, char **argv) noexcept
+{
+    const std::span<char *const> args{argv, static_cast<size_t>(argc)};
+    const auto cfg = appContext().data.speakerParams.read();
+    const bool tone = args.size() >= 2U && std::string_view{args[1]} == "tone";
+    if (tone && (argc == 2 || (argc == kSpeakerField && std::string_view{args[2]} == "show"))) {
+        cli::outPrintf(
+            "volume=%u level1=%u level2=%u level3=%u mute_s=%u lost_tone=%u delay_s=%u lost_volume=%u led=%u vibrate=%u\n",
+            cfg.volume, cfg.tones[0], cfg.tones[1], cfg.tones[2], cfg.mute_s, cfg.lost_tone,
+            cfg.delay_s, cfg.lost_volume, cfg.led, cfg.vibrate);
+        return 0;
+    }
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        if (argc == kSpeakerArgs && std::string_view{args[1]} == "test") {
+            uint32_t index{}, volume{}, seconds{};
+            if (!cli::parseU32(args[2], index) || index >= 4U ||
+                !cli::parseU32(args[kSpeakerField], volume) || volume > UINT8_MAX ||
+                !cli::parseU32(args[4], seconds) || seconds > SPK_MAX_SECONDS) {
+                return cli::fail("invalid test");
+            }
+            const spk_test_t test{
+                static_cast<uint8_t>(index),     // 音型范围 0..3。
+                static_cast<uint8_t>(volume),    // 已校验音型小于 4、音量不超过 255。
+                static_cast<uint16_t>(seconds)}; // 已校验秒数不超过 60。
+            fw::Command cmd{};
+            cmd.target = id(ModuleKind::kBtLink);
+            cmd.verb = verb(LinkVerb::kSpeakerTest);
+            if (spk_encode_test(&test, cmd.args.data(), cmd.args.size()) == 0U) {
+                return cli::fail("invalid volume");
+            }
+            cmd.argLen = SPK_TEST_LEN;
+            fw::CommandResult result{};
+            return submitRaw(cmd, result) && report("speaker", result) ? 0 : cli::kCmdFail;
+        }
+        if (tone && argc == kSpeakerArgs && std::string_view{args[2]} == "set") {
+            return setSpeaker(cfg, args);
+        }
+        return cli::fail(
+            "usage: bt alarm test <tone> <vol|255> <s> | tone [show|set <field> <value>]");
+    }
+    return cli::fail("usage: bt alarm tone [show]");
+}
+constexpr std::array<cli::Verb, 5U> kBtVerbs{{
+    {"alarm", "test|tone", "speaker settings", cmdSpeaker},
     {"status", nullptr, "show BT stack and sessions", btStatus},
     {"pair", "[open [s] [confirm]|close|accept|reject|policy [status|set <0|1> <0|1>]]",
      "manage pairing authorization", cmdPair},
@@ -233,6 +318,7 @@ constexpr std::array<cli::Verb, 4U> kBtVerbs{{
 }};
 
 constexpr std::array kPolicyVerbs{
+    cli::Verb{"alarm", "tone [show]", "show speaker settings", cmdSpeaker},
     cli::Verb{"pair", "policy [status]", "show pairing policy", cmdPair}};
 
 /** @brief 分派蓝牙动词。 @param ctx: 控制台上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 */
@@ -242,7 +328,9 @@ int cmdBt(void *ctx, int argc, char **argv) noexcept
         return cli::dispatch(kPolicyVerbs, ctx, argc, argv, nullptr);
     }
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
-    if ((args.size() < 2U || std::string_view{args[1]} != "pair") && !requireBluetooth()) {
+    if ((args.size() < 2U ||
+         (std::string_view{args[1]} != "pair" && std::string_view{args[1]} != "alarm")) &&
+        !requireBluetooth()) {
         return cli::kCmdFail;
     }
     return cli::dispatch(kBtVerbs, ctx, argc, argv, "status");

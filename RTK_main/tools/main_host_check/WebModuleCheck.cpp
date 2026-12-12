@@ -3124,7 +3124,7 @@ void testMqttStatusPushAndThrottle()
 
 constexpr int kFenceFd = 57;
 constexpr std::string_view kFenceCaps =
-    R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":1})";
+    R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":4})";
 
 /** @brief 推进真实 kLink 网页模块与模拟 httpd。 */
 void fenceWebRound()

@@ -27,6 +27,8 @@ public:
     [[nodiscard]] bool savePairPolicy(store::PairPolicy cfg) noexcept;
     /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 DEV 控制台，NVS 可阻塞，非 ISR。 */
     [[nodiscard]] bool saveNetLost(store::NetLostConfig cfg) noexcept;
+    /** @brief 保存喇叭参数。 @param cfg: 提示设置。 @retval true 已提交。 @note 控制台任务，可阻塞。 */
+    [[nodiscard]] bool saveSpeaker(const spk_params_t &cfg) noexcept;
     constexpr StorageModule() noexcept = default;
     /**
      * @brief 记录所属上下文，不初始化硬件或 RTOS

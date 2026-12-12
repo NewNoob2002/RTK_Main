@@ -55,6 +55,7 @@ void DataCenter::init() noexcept
     otaProgress.bindLock(lock);
     pairPolicy.bindLock(lock);
     netLostConfig.bindLock(lock);
+    speakerParams.bindLock(lock);
     oledTestAlarm.bindLock(lock);
     oledAlarm.bindLock(lock);
     oledPairing.bindLock(lock);
