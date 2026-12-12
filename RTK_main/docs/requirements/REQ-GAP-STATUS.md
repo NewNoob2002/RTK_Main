@@ -14,7 +14,7 @@
 | 003 | LED 10 m 迎光可见 | ⛔ | 固件支持常亮/闪烁节奏（IND1） | 硬件选型与目视测试 | NOT_RUN |
 | 004 | ≥10 围栏×40 点，double ≥7 位，设备端判断，报警 ≤1 s | ✅ | F1/F1b 10×40 本地围栏、蓝牙 0x60/0x61/0x62（ADR-0026）；P1-pkg4 `f497f02` 在围栏报警成功切换时测量定位到指示器的时延（`main/modules/fence/FenceModule.cpp`） | ≤1 s 时延的实测数据（工具已具备）；40 点 0x61 满长导入、满 10 槽堆/栈复测、写槽后断电恢复（`docs/reports/F1F2-HIL.md`） | 部分 |
 | 005 | 空中加载/更新单个或全部围栏，API 有文档 | ✅ | MQTT `fence.put/patch/del/sync.*` 原子同步（F4+S2）、v1.1 标准主题 `p2/<SN>/req` | 平台侧适配联调；对外正式文档按 2026-12-01 决定待本地围栏完整测试后发布 | 部分 |
-| 006 | 网络（RTK 改正+MQTT）数秒内自动恢复；长断网与围栏报警区分显示 | ✅ | 恢复：N1 链路恢复、NW1 交接唤醒、NW2 失败诊断。长断网告警（G2，`4353b35`）：`main/def/NetLostConfig.hpp` 默认启用、阈值 300 s（10–3600 s）、监视 PDP/NTRIP/MQTT（位掩码），持久化于 cfg；OLED 网络类告警页 + `PatternId::kNetLost`（LED 1 s/1 s，可选每 5 s 两短声），优先级 1，低于围栏报警（`main/modules/indicator/IndicatorModule.cpp`、`AlarmCoordinator`） | 配置仅 DEV 控制台 `ind netlost set <enable> <threshold_s> <beep> [mask]` 可改（PRODUCTION 档只读 `status`），手机/网页/MQTT 无入口，量产设备只能用默认值；断网时长与告警区分的实机验证 | NOT_RUN |
+| 006 | 网络（RTK 改正+MQTT）数秒内自动恢复；长断网与围栏报警区分显示 | 🟡 | 恢复：N1 链路恢复、NW1 交接唤醒、NW2 失败诊断。长断网告警（G2，`4353b35`）：`main/def/NetLostConfig.hpp` 默认启用、阈值 300 s（10–3600 s）、监视 PDP/NTRIP/MQTT（位掩码），持久化于 cfg；OLED 网络类告警页 + `PatternId::kNetLost`（LED 1 s/1 s，可选每 5 s 两短声），优先级 1，低于围栏报警（`main/modules/indicator/IndicatorModule.cpp`、`AlarmCoordinator`） | **恢复时延未达标且未实测**：MQTT 失败退避 1 s 起倍增、封顶 60 s（`main/modules/net/MqttClient.cpp:35`、`backoff()`），PDP 断开期间不清零退避计数，叠加 `components/cellular/src/LinkFsm.cpp` L2/L3 退避，最坏恢复远超“数秒”；现有报告无恢复耗时数据（N2 仅“60 s 内”），见 G11。配置仅 DEV 控制台 `ind netlost set <enable> <threshold_s> <beep> [mask]` 可改（PRODUCTION 档只读 `status`），手机/网页/MQTT 无入口，量产设备只能用默认值；断网时长与告警区分的实机验证 | NOT_RUN |
 | 007 | 充电时不自动开机 | 🟡 | 充电待机模式 `BootMode::kChargeStandby`，长按才开机（`main/modules/power/PowerModule.cpp:577`、B2/B3/PW1） | 客户 2.4.0.9 现象未复现；B2 硬关断、注入类项未测 | 部分 |
 | 008 | 完整 API 文档（MQTT/RPC、载荷、应答） | 🟡 | `docs/protocol/mqtt_fence_protocol.md`、`docs/protocol/mqtt/v1_1/`（schema+vectors）、CA3 扩展、交接包 `docs/handoff/sw-2026-12-10/` | 面向客户的正式版 API 文档（含 TLS/证书、错误码、版本策略）未出 | — |
 | 009 | 围栏类型 1 字节，可小消息修改 | ✅ | `warn_type` + 16 项报警档案，`fence.patch` / `alarm.profile.set` | — | 部分 |
@@ -36,8 +36,8 @@
 
 | 状态 | 数量 | REQ |
 |---|---:|---|
-| ✅ 已满足 | 9 | 004、005、006、009、010、015、017、019、022 |
-| 🟡 部分满足 | 7 | 001、007、008、014、016、018、021 |
+| ✅ 已满足 | 8 | 004、005、009、010、015、017、019、022 |
+| 🟡 部分满足 | 8 | 001、006、007、008、014、016、018、021 |
 | ❌ 未开始 | 1 | 013 |
 | ⛔ 非固件 | 5 | 002、003、011、012、020 |
 
@@ -59,6 +59,7 @@
 | G8 | PointPerfect Flex 实网联调 | 021 | 账号/挂载点；可能依赖 G3 | 未开始 |
 | G9 | 外置喇叭 v2 协商、四音型映射（`kLimitsSounds = 4U`）、远程报警与断链提示；连接由喇叭侧上位机扫描发起，RTK 以配对窗口确认或白名单准入 | 001、010、022 | ADR-0027 E2 | MVP 已合入 integ（`4cd8570`、`be408aa`），待双板 HIL |
 | G10 | 补测：报警时延 ≤1 s 实测（P1-pkg4 计时已实现）、40 点满长与满槽、断电恢复、充电不开机复现 | 004、007 | 台架/外场 HIL 授权 | 计时已实现，实测未开始 |
+| G11 | 网络恢复时延：测量断网→PDP→NTRIP 串流→MQTT 在线各阶段耗时，链路恢复后立即重试（不沿用旧退避），给出最坏恢复时间 | 006、021 | 恢复时间目标（暂按“数秒”≤10 s）与台架 HIL 授权 | 未开始 |
 | G11 | 蓝牙音频到 Peltor 耳机可行性评估 | 013 | 可选需求 | 未开始 |
 
 ## 4. 需用户/外部确认
@@ -68,3 +69,5 @@
 3. G3/G8 测试用 TLS caster 与 PointPerfect 账号。
 4. G9 双板 HIL 验证四种音型、远程报警、计划和异常断链，以及喇叭上位机扫描 + RTK 开窗确认/白名单的准入流程。
 5. integ 上已合入但无 HIL 报告的项：G2、G5、G9、P1-pkg4（NTRIP 63 B/Rev2/chunked、围栏时延）、boot-recovery、cfg-layout-v2（ADR-0029 迁移）、web-auth 登录；B4 电量（已在 `main`）。
+6. G2 长断网告警不转发外置喇叭（`main/modules/bt_link/SpeakerV2.hpp` `encode()` 只发围栏/远程/测试三种 reason），需确认是否为预期。
+7. REQ-006 恢复时间目标的具体秒数（G11 暂按 ≤10 s）。
