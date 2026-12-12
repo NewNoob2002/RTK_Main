@@ -30,6 +30,7 @@ add_subdirectory(${PROJ_ROOT}/components/third_party third_party_build)
 add_library(main_pure STATIC
     ${PROJ_ROOT}/components/device_proto/DevProtoFrame.c
     ${PROJ_ROOT}/components/device_proto/DevProtoAlarm.c
+    ${PROJ_ROOT}/components/device_proto/DevProtoAlarmV2.c
     ${PROJ_ROOT}/components/device_proto/Frame.cpp
     ${PROJ_ROOT}/components/device_proto/DemuxFrame.cpp
     ${PROJ_ROOT}/components/device_proto/AlarmCodec.cpp
