@@ -11,7 +11,7 @@ set(SPEAKER "${CMAKE_CURRENT_LIST_DIR}/../../main")
 set(RTK "${CMAKE_CURRENT_LIST_DIR}/../../../RTK_main")
 set(PROTO "${RTK}/components/device_proto")
 add_executable(alarm_logic_test AlarmLogicTest.c "${SPEAKER}/AlarmLogic.c"
-               "${PROTO}/DevProtoAlarm.c" "${PROTO}/DevProtoFrame.c")
+               "${PROTO}/DevProtoAlarm.c" "${PROTO}/DevProtoAlarmV2.c" "${PROTO}/DevProtoFrame.c")
 target_include_directories(alarm_logic_test PRIVATE "${SPEAKER}" "${PROTO}/include")
 target_compile_options(alarm_logic_test PRIVATE -Wall -Wextra -Wshadow -Wstrict-prototypes -UNDEBUG)
 include("${RTK}/cmake/strict_warnings.cmake")

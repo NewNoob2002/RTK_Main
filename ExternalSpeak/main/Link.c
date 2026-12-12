@@ -1,5 +1,7 @@
-// 用经典 SPP 连接 RTK，维护 v1 报警链路和心跳。
+// 用经典 SPP 连接 RTK，维护 v1/v2 报警链路和心跳。
 // 控制任务独占会话、解析器和重连策略；BTC 回调只复制事件到静态队列。
+#include "esp_app_desc.h"
+#include "Store.h"
 #include "Link.h"
 
 #include <inttypes.h>
@@ -81,6 +83,19 @@ static bool s_write_pending;
 static bool s_congested;
 static transport_t s_transport;
 static alarm_logic_t s_logic;
+static bool s_accepted;
+typedef enum { SEND_ADMISSION, SEND_HELLO, SEND_PERIODIC } handshake_t;
+static handshake_t s_handshake;
+static uint8_t s_output_volume;
+static bool s_use_local_volume;
+static uint32_t s_slow_retry_ms;
+typedef struct {
+    uint8_t data[DEV_PROTO_HEADER_LEN + SPK_PARAMS_LEN + DEV_PROTO_CRC_LEN];
+    size_t len;
+} response_t;
+#define REPLY_COUNT 4U
+static response_t s_replies[REPLY_COUNT];
+static size_t s_head, s_count;
 static dev_proto_parser_t s_parser;
 static bool s_has_local_mac;
 static uint8_t s_local_mac[PEER_RC_ADDR_LEN];
@@ -218,8 +233,8 @@ static void extract_gap_name(const esp_bt_gap_cb_param_t *param, uint8_t *out, s
             uint8_t *eir_name = esp_bt_gap_resolve_eir_data(
                 (uint8_t *)prop->val, ESP_BT_EIR_TYPE_CMPL_LOCAL_NAME, &eir_len);
             if (eir_name == NULL) {
-                eir_name = esp_bt_gap_resolve_eir_data(
-                    (uint8_t *)prop->val, ESP_BT_EIR_TYPE_SHORT_LOCAL_NAME, &eir_len);
+                eir_name = esp_bt_gap_resolve_eir_data((uint8_t *)prop->val,
+                                                       ESP_BT_EIR_TYPE_SHORT_LOCAL_NAME, &eir_len);
             }
             if (eir_name != NULL && eir_len > 0U) {
                 size_t n = (size_t)eir_len;
@@ -367,6 +382,9 @@ static void process_open(const link_event_t *event, uint32_t now)
                 s_parser_index = 0;
                 dev_proto_parser_init(&s_parser);
                 alarm_logic_open(&s_logic, now);
+                s_accepted = false;
+                s_handshake = SEND_ADMISSION;
+                s_head = s_count = 0;
                 s_heartbeat_ms = now - DEV_PROTO_ALARM_PUSH_PERIOD_MS;
                 ESP_LOGI(s_tag, "SPP connected handle=%" PRIu32, s_handle);
                 return;
@@ -403,6 +421,90 @@ static void process_close(const link_event_t *event, uint32_t now)
     }
 }
 
+/** @brief 串行缓存应答，等待 WRITE_EVT。 @param id: 消息号。 @param type: 应答类型。 @param payload: 负载。 @param len: 长度。 */
+static void respond(uint16_t id, uint8_t type, const uint8_t *payload, size_t len)
+{
+    if (s_count >= REPLY_COUNT) {
+        return;
+    }
+    response_t *r = &s_replies[(s_head + s_count) % REPLY_COUNT];
+    r->len = spk_frame(r->data, sizeof(r->data), id, DEV_PROTO_SENDER_ALARM, type, payload, len);
+    if (r->len != 0U) {
+        ++s_count;
+    }
+}
+/** @brief 处理已验 CRC 的设备帧。 @param f: 解析器帧。 @param now: 毫秒时钟。 */
+static void handle_frame(const dev_proto_frame_t *f, uint32_t now)
+{
+    if (f->sender != DEV_PROTO_SENDER_DEV) {
+        return;
+    }
+    if (f->msg_id == DEV_PROTO_ALARM_MSG_STATUS) {
+        alarm_logic_status(&s_logic, f, now);
+        return;
+    }
+    if (f->msg_id == SPK_HELLO && f->type == DEV_PROTO_TYPE_PUSH) {
+        spk_accept_t a = {0};
+        if (spk_decode_accept(f->payload, f->payload_len, &a) && a.version >= 2U) {
+            s_accepted = a.accepted != 0U;
+            if (!s_accepted) {
+                request_close(end_session(now), now);
+            }
+        }
+        return;
+    }
+    if (!s_accepted) {
+        return;
+    }
+    if (f->msg_id == SPK_CONTROL && f->type == DEV_PROTO_TYPE_PUSH) {
+        spk_control_t c = {0};
+        if (!spk_decode_control(f->payload, f->payload_len, &c)) {
+            return;
+        }
+        if (c.event == 3U) {
+            if (!store_save_target(NULL)) {
+                ESP_LOGW(s_tag, "target erase failed");
+            }
+            link_set_target(NULL);
+        } else if (c.event < 3U) {
+            s_logic.control = c;
+            s_slow_retry_ms = now;
+        }
+        return;
+    }
+    if (s_count >= REPLY_COUNT) {
+        ESP_LOGW(s_tag, "reply queue full");
+        return;
+    }
+    if (f->msg_id == SPK_PARAMS && f->type == DEV_PROTO_TYPE_QUERY) {
+        uint8_t buf[SPK_PARAMS_LEN];
+        const size_t n = spk_encode_params(&s_logic.params, buf, sizeof(buf));
+        if (n != 0U) {
+            respond(f->msg_id, DEV_PROTO_TYPE_QUERY_RES, buf, n);
+        }
+        return;
+    }
+    if (f->type != DEV_PROTO_TYPE_SET) {
+        return;
+    }
+    bool ok = false;
+    if (f->msg_id == SPK_PARAMS) {
+        spk_params_t cfg = {0};
+        ok = spk_decode_params(f->payload, f->payload_len, &cfg) && store_save_params(&cfg);
+        if (ok) {
+            s_logic.params = cfg;
+        }
+    } else if (f->msg_id == SPK_TEST) {
+        spk_test_t test = {0};
+        ok = spk_decode_test(f->payload, f->payload_len, &test) &&
+             alarm_logic_test(&s_logic, test, now);
+    } else {
+        return;
+    }
+    const uint8_t code = ok ? 1U : 2U;
+    const uint8_t result[] = {code, code};
+    respond(f->msg_id, DEV_PROTO_TYPE_SET_RES, result, sizeof(result));
+}
 /**
  * @brief 将当前会话的连续字节交给协议解析器
  * @param event: 已复制的流字节块
@@ -420,10 +522,11 @@ static void receive_data(const link_event_t *event, uint32_t now)
     s_parser_index = event->stream_index + 1U;
     for (size_t i = 0; i < event->length; ++i) {
         dev_proto_frame_t frame;
-        uint8_t level = 0;
-        if (dev_proto_parser_feed(&s_parser, event->data[i], &frame) == DEV_PROTO_PARSE_FRAME &&
-            alarm_logic_decode(&frame, &level)) {
-            alarm_logic_receive(&s_logic, level, now);
+        if (dev_proto_parser_feed(&s_parser, event->data[i], &frame) == DEV_PROTO_PARSE_FRAME) {
+            handle_frame(&frame, now);
+            if (s_handle == 0U) {
+                return;
+            }
         }
     }
 }
@@ -479,6 +582,10 @@ static void process_event(link_event_t *event, uint32_t now)
             s_congested = event->flag;
             if (event->status != ESP_SPP_SUCCESS) {
                 ESP_LOGW(s_tag, "SPP write status=%d", (int)event->status);
+                // 准入帧或身份帧发送失败时重新建链，防止停留在半协商状态。
+                if (!s_accepted && !s_logic.seen_status) {
+                    request_close(end_session(now), now);
+                }
             }
         }
         break;
@@ -535,47 +642,68 @@ static void process_event(link_event_t *event, uint32_t now)
     }
 }
 
-/**
- * @brief 尝试发送一帧 v1 心跳
- * @param now: 当前毫秒时刻
- * @param power: 当前电源状态
- * @param sounding: 当前是否处于非静音音型
- */
-static void send_heartbeat(uint32_t now, power_status_t power, bool sounding)
+/** @brief 先心跳准入，再协商，后续在写完成时排空应答。 @param now: 毫秒时钟。 @param power: 电源。 @param local: 发声状态。 */
+static void send_next(uint32_t now, power_status_t power, uint8_t local)
 {
     if (s_write_pending && now - s_write_sent_ms >= WRITE_TIMEOUT_MS) {
-        // WRITE_EVT 可能因队列高水位被丢弃；超时后允许下一帧心跳。
         s_write_pending = false;
     }
-    if (s_handle == 0U || s_write_pending || s_congested ||
-        now - s_heartbeat_ms < DEV_PROTO_ALARM_PUSH_PERIOD_MS) {
+    if (!s_handle || s_write_pending || s_congested) {
         return;
     }
-    s_heartbeat_ms = now;
-    const dev_proto_alarm_heartbeat_t heartbeat = {
-        .seq = s_sequence, .battery_pct = power.battery_pct, .local_state = sounding ? 1U : 0U};
-    uint8_t payload[DEV_PROTO_ALARM_HEARTBEAT_LEN];
-    const size_t payload_len =
-        dev_proto_alarm_encode_heartbeat(&heartbeat, payload, sizeof(payload));
-    if (payload_len != sizeof(payload)) {
-        ESP_LOGE(s_tag, "heartbeat encode failed");
-        return;
+    uint8_t payload[SPK_HELLO_LEN];
+    uint8_t bytes[DEV_PROTO_HEADER_LEN + SPK_HELLO_LEN + DEV_PROTO_CRC_LEN];
+    uint8_t *data = bytes;
+    size_t len = 0;
+    const bool hello = s_handshake == SEND_HELLO;
+    const bool reply = s_handshake == SEND_PERIODIC && s_count > 0U &&
+                       now - s_heartbeat_ms < DEV_PROTO_ALARM_PUSH_PERIOD_MS;
+    if (reply) {
+        data = s_replies[s_head].data;
+        len = s_replies[s_head].len;
+    } else if (hello) {
+        spk_hello_t h = {.version = 2, .device = 1, .caps = 0x0171, .tone_count = 4};
+        const esp_app_desc_t *desc = esp_app_get_description();
+        if (desc != NULL) {
+            memcpy(h.fw, desc->version, strnlen(desc->version, sizeof(h.fw)));
+        }
+        for (size_t i = 0; i < sizeof(s_local_mac); ++i) {
+            (void)snprintf(h.serial + i * 2U, sizeof(h.serial) - i * 2U, "%02X",
+                           (unsigned)s_local_mac[i]);
+        }
+        if (spk_encode_hello(&h, payload, sizeof(payload)) != 0U) {
+            len = spk_frame(bytes, sizeof(bytes), SPK_HELLO, DEV_PROTO_SENDER_ALARM,
+                            DEV_PROTO_TYPE_PUSH, payload, SPK_HELLO_LEN);
+        }
+    } else {
+        if (now - s_heartbeat_ms < DEV_PROTO_ALARM_PUSH_PERIOD_MS) {
+            return;
+        }
+        const spk_heartbeat_t hb = {.base = {s_sequence, power.battery_pct, local},
+                                    .power_flags = (uint8_t)((power.charging ? 1U : 0U) |
+                                                             (power.usb_present ? 2U : 0U) |
+                                                             (power.battery_pct < 15U ? 8U : 0U))};
+        if (spk_encode_heartbeat(&hb, payload, sizeof(payload)) != 0U) {
+            len =
+                spk_frame(bytes, sizeof(bytes), DEV_PROTO_ALARM_MSG_HEARTBEAT,
+                          DEV_PROTO_SENDER_ALARM, DEV_PROTO_TYPE_PUSH, payload, SPK_HEARTBEAT_LEN);
+        }
     }
-    payload[4] = (uint8_t)((power.charging ? 1U : 0U) | (power.usb_present ? 2U : 0U) |
-                           (power.battery_pct < 15U ? 8U : 0U));
-    uint8_t bytes[DEV_PROTO_HEADER_LEN + DEV_PROTO_ALARM_HEARTBEAT_LEN + DEV_PROTO_CRC_LEN];
-    size_t length = 0;
-    if (dev_proto_frame_build(bytes, sizeof(bytes), DEV_PROTO_ALARM_MSG_HEARTBEAT,
-                              DEV_PROTO_SENDER_ALARM, DEV_PROTO_TYPE_PUSH, payload, payload_len,
-                              &length) != DEV_PROTO_OK) {
-        ESP_LOGE(s_tag, "heartbeat frame build failed");
-        return;
-    }
-    // 心跳帧长度远小于 INT_MAX；写完成前等待 SDK 回调，避免堆积写请求。
-    if (checked(esp_spp_write(s_handle, (int)length, bytes), "heartbeat write")) {
+    if (len != 0U && checked(esp_spp_write(s_handle, (int)len, data), "speaker write")) {
         s_write_pending = true;
         s_write_sent_ms = now;
-        ++s_sequence;
+        if (reply) {
+            s_head = (s_head + 1U) % REPLY_COUNT;
+            --s_count;
+        } else if (hello) {
+            s_handshake = SEND_PERIODIC;
+        } else {
+            s_heartbeat_ms = now;
+            ++s_sequence;
+            if (s_handshake == SEND_ADMISSION) {
+                s_handshake = SEND_HELLO;
+            }
+        }
     }
 }
 
@@ -623,6 +751,8 @@ static void poll_reconnect(uint32_t now)
 
 void link_init(const uint8_t target[PEER_RC_ADDR_LEN])
 {
+    s_logic.params = store_load_params();
+    s_logic.configured = true;
     if (!peer_rc_init(esp_random())) {
         ESP_LOGE(s_tag, "reconnect config failed");
         return;
@@ -684,7 +814,7 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
     const uint32_t handle = end_session(now);
     s_attempt_current = false;
     // 手动换绑开始新的监测会话；旧目标的掉线不属于新目标。
-    s_logic = (alarm_logic_t){0};
+    s_logic = (alarm_logic_t){.params = s_logic.params, .configured = true};
     if (target == NULL) {
         peer_rc_clear_target();
     } else {
@@ -717,14 +847,31 @@ alarm_tone_t link_poll(power_status_t power, alarm_tone_t test_tone, bool audio_
     } else if (s_transport == TRANSPORT_CLOSE && now - s_close_sent_ms >= CLOSE_RETRY_MS) {
         request_close(s_operation_handle, now);
     }
-    if (output.reconnect) {
+    if (output.reconnect && (s_logic.control.event != 1U || now - s_slow_retry_ms >= 30000U ||
+                             s_transport != TRANSPORT_IDLE)) {
+        if (s_transport == TRANSPORT_IDLE) {
+            s_slow_retry_ms = now;
+        }
         poll_reconnect(now);
     }
-    const alarm_tone_t tone = (test_tone != ALARM_TONE_SILENT) ? test_tone : output.tone;
+    // 远端报警与断链报警优先于串口试听。
+    const bool local_test = test_tone != ALARM_TONE_SILENT && s_logic.level == 0U &&
+                            !s_logic.lost_due && !output.testing;
+    const alarm_tone_t tone = local_test ? test_tone : output.tone;
+    s_use_local_volume = local_test || (!s_logic.extended && !s_logic.lost && !output.testing);
     if (!s_stopped) {
-        send_heartbeat(now, power, audio_enabled && tone != ALARM_TONE_SILENT);
+        s_output_volume = output.volume;
+        send_next(now, power,
+                  audio_enabled && tone != ALARM_TONE_SILENT && output.volume != 0U
+                      ? (output.testing ? 3U : 1U)
+                      : 0U);
     }
     return s_stopped ? ALARM_TONE_SILENT : tone;
+}
+
+uint8_t link_volume(uint8_t local)
+{
+    return s_use_local_volume ? local : s_output_volume;
 }
 
 void link_stop(void)
