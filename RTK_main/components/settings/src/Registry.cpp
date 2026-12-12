@@ -940,7 +940,7 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
 // 编号 kCount 保留为空项，键表内没有对应条目。
-constexpr std::array<KeySpec, static_cast<size_t>(kNtripTls)> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(kNtripRev2)> kRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1020,9 +1020,9 @@ constexpr std::array<KeySpec, static_cast<size_t>(kNtripTls)> kRegistry{{
     {KeyId::kNtripMount, "ntrip.mount", KeyKind::kText, Owner::kNet, 0U, nullptr, &domainStaticText,
      PersistKind::kNvs, access::kStandardAll},
     {KeyId::kNtripUser, "ntrip.user", KeyKind::kText, Owner::kNet, 0U, nullptr,
-     &domainNtrip<KeyKind::kText, 0, 16>, PersistKind::kNvs, access::kStandardAll},
+     &domainNtrip<KeyKind::kText, 0, 63>, PersistKind::kNvs, access::kStandardAll},
     {KeyId::kNtripPass, "ntrip.pass", KeyKind::kText, Owner::kNet, 0U, nullptr,
-     &domainNtrip<KeyKind::kText, 0, 16>, PersistKind::kNvs, access::kStandardAll, true, true},
+     &domainNtrip<KeyKind::kText, 0, 63>, PersistKind::kNvs, access::kStandardAll, true, true},
     {KeyId::kNtripGga, "ntrip.gga_interval", KeyKind::kIntRange, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kIntRange, 0, 60>, PersistKind::kNvs, access::kStandardAll},
     {KeyId::kRtcmSource, "rtcm.source", KeyKind::kSource, Owner::kNet, 0U, nullptr,
@@ -1048,6 +1048,8 @@ constexpr std::array<KeySpec, static_cast<size_t>(kNtripTls)> kRegistry{{
      &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
      access::kStandardAll},
     {kNtripTls, "ntrip.tls", KeyKind::kBool, Owner::kNet, 0U, nullptr,
+     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+    {kNtripRev2, "ntrip.rev2", KeyKind::kBool, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
 }};
 

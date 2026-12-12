@@ -1,4 +1,4 @@
-// NTRIP Rev1 请求、响应分帧、sourcetable 与 GGA 调度（ADR-0021 §2.6，N2）。
+// NTRIP Rev1/Rev2 请求、响应分帧、sourcetable 与 GGA 调度（ADR-0021 §2.6，N2）。
 // 纯 C++20，无 IDF/FreeRTOS 头；单一执行器驱动，不分配堆、不阻塞、非 ISR。
 #pragma once
 
@@ -47,7 +47,7 @@ namespace cellular {
 }
 
 /** 单条 NTRIP 请求最大字节数（QISEND 单次 ≤256 B，但 Header 可更长；调用方按块发送）。 */
-inline constexpr size_t kNtripRequestBytes = 256U;
+inline constexpr size_t kNtripRequestBytes = 448U;
 /** User-Agent 中的固件版本。 */
 inline constexpr std::string_view kNtripUserAgentVersion = "3.1.0";
 /** 静默断流阈值。 */
@@ -64,10 +64,11 @@ struct NtripRequest final {
     uint16_t port = kNtripDefaultPort;
     bool table = false;
     std::string_view version = kNtripUserAgentVersion;
+    bool rev2 = false;
 };
 
 /**
- * @brief 构造 NTRIP Rev1 请求（HTTP/1.1、Basic 认证、User-Agent、Host）
+ * @brief 构造 NTRIP Rev1/Rev2 请求（HTTP/1.1、Basic 认证、User-Agent、Host）
  * @param req: 请求字段
  * @param[out] out: 输出缓冲
  * @retval 写入字节数；字段非法或缓冲不足返回 0
@@ -131,7 +132,7 @@ public:
     }
 
     /**
-     * @brief 喂入网络字节，进行头部/行分帧
+     * @brief 非分块响应的兼容接口；分块流请使用回调重载
      * @param bytes: 本块字节
      * @param nowMs: 当前 tick 毫秒
      * @retval Streaming 时的 RTCM 子切片；头部或表数据返回空
@@ -139,6 +140,17 @@ public:
      */
     [[nodiscard]] std::span<const uint8_t> receive(std::span<const uint8_t> bytes,
                                                    uint32_t nowMs) noexcept;
+
+    /**
+     * @brief 同步分发解帧后的 RTCM，源表由客户端内部消费。
+     * @param bytes: 任意边界的网络数据。
+     * @param nowMs: 当前单调毫秒。
+     * @param onPayload: 每个连续数据片的回调，视图仅在回调期间有效。
+     * @param ctx: 用户上下文。
+     * @note 仅 kNet，回调不得重入。
+     */
+    void receive(std::span<const uint8_t> bytes, uint32_t nowMs,
+                 void (*onPayload)(void *, std::span<const uint8_t>) noexcept, void *ctx) noexcept;
 
     /**
      * @brief 检查响应/流静默超时
@@ -273,6 +285,17 @@ private:
     /** @brief 解析首次状态行。 @param line: HTTP/ICY/SOURCETABLE 状态。 */
     void responseLine(std::string_view line) noexcept;
 
+    /** @brief 消费一个行字节。 @param ch: 输入字符。 @param nowMs: 单调毫秒。 */
+    void lineByte(char ch, uint32_t nowMs) noexcept;
+    /** @brief 消费块边界字符。 @param ch: 输入字符。 @return 格式有效。 */
+    bool chunkByte(char ch) noexcept;
+    /** @brief 消费块长或扩展。 @param ch: 输入字符。 @return 格式有效。 */
+    bool sizeByte(char ch) noexcept;
+    enum class Chunk : uint8_t { kFirst, kSize, kExt, kSizeLf, kData, kCr, kLf, kEndCr, kEndLf };
+    uint32_t remaining_{};
+    Chunk chunk_{};
+    bool chunked_{};
+    bool transfer_{};
     NtripMounts mounts_{};
     std::array<char, 32U> line_{};
     uint32_t lastDataMs_ = 0U;

@@ -39,8 +39,8 @@ const CELL_CAPS: Caps = {
     "ntrip.host": { maxLen: 63 },
     "ntrip.port": { min: 1, max: 65535 },
     "ntrip.mount": { maxLen: 31 },
-    "ntrip.user": { maxLen: 16 },
-    "ntrip.pass": { maxLen: 16 },
+    "ntrip.user": { maxLen: 63 },
+    "ntrip.pass": { maxLen: 63 },
     "ntrip.gga_interval": { min: 0, max: 60 },
     "rtcm.source": ["auto", "phone", "ntrip"],
 };

@@ -30,6 +30,125 @@ std::string requestText(const cellular::NtripRequest &req) noexcept
     return std::string(buf.data(), len);
 }
 
+/** @brief 最大长度请求使用完整 Basic，Rev2 仅在显式选择时发送。 */
+void testLongCredentials()
+{
+    const std::string user(63, 'u'), pass(63, 'p'), host(63, 'h'), mount(31, 'm');
+    cellular::NtripRequest req{host, mount, user, pass, 65535U};
+    constexpr std::string_view expected =
+        "dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1OnBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcA==";
+    std::array<char, 172U> auth{};
+    TEST_ASSERT_EQUAL_size_t(expected.size(), cellular::encodeBasicCredentials(user, pass, auth));
+    TEST_ASSERT_EQUAL_MEMORY(expected.data(), auth.data(), expected.size());
+    for (bool rev2 : {false, true}) {
+        req.rev2 = rev2;
+        const auto request = requestText(req);
+        TEST_ASSERT_TRUE(request.find(expected) != std::string::npos);
+        TEST_ASSERT_EQUAL(rev2, request.find("Ntrip-Version: Ntrip/2.0\r\n") != std::string::npos);
+    }
+    const std::string tooLong(64, 'x');
+    req.user = tooLong;
+    TEST_ASSERT_TRUE(requestText(req).empty());
+    req.user = user;
+    req.pass = tooLong;
+    TEST_ASSERT_TRUE(requestText(req).empty());
+}
+
+/** @brief 手机回写对空白占位字段逐个保留原值。 */
+void testPhoneLongCredentials()
+{
+    cellular::NtripConfig cfg{};
+    std::fill_n(cfg.user.begin(), 63, 'u');
+    std::fill_n(cfg.pass.begin(), 63, 'p');
+    const auto original = cfg;
+    std::array<uint8_t, cellular::kNtripPhoneBytes> packet{};
+    cellular::encodeNtripPhoneConfig(cfg, 0U, packet);
+    const std::array<uint8_t, 32U> zero{};
+    TEST_ASSERT_EQUAL_MEMORY(zero.data(), packet.data() + 60, zero.size());
+    TEST_ASSERT_EQUAL(cellular::NtripPhoneError::kOk,
+                      cellular::decodeNtripPhoneConfig(packet, cfg));
+    TEST_ASSERT_TRUE(cfg == original);
+    packet[76] = 'x';
+    TEST_ASSERT_EQUAL(cellular::NtripPhoneError::kOk,
+                      cellular::decodeNtripPhoneConfig(packet, cfg));
+    TEST_ASSERT_TRUE(cfg.user == original.user);
+    TEST_ASSERT_EQUAL_STRING("x", cfg.pass.data());
+}
+
+constexpr std::string_view kChunkHeader =
+    "HTTP/1.1 200 OK\r\ntRaNsFeR-EnCoDiNg: identity, ChUnKeD\r\n\r\n";
+
+/** @brief 同包多块、逐字节、终止块和复用后的普通响应。 */
+void testChunkedBody()
+{
+    const auto collect = [](void *ctx, std::span<const uint8_t> data) noexcept {
+        auto &out = *static_cast<std::string *>(ctx);
+        out.append(data.begin(), data.end());
+    };
+    const auto wire =
+        std::string(kChunkHeader) + "2;ext=1\r\nRT\r\nA\r\nCM12345678\r\n0\r\n\r\nignored";
+    {
+        cellular::NtripClient client;
+        client.opened(0U);
+        std::string result;
+        client.receive(bytesOf(kChunkHeader), 1U, collect, &result);
+        client.receive(bytesOf("4\r\nRTCM\r\n"), 2U, collect, &result);
+        TEST_ASSERT_EQUAL_STRING("RTCM", result.c_str());
+        TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, client.state());
+        TEST_ASSERT_EQUAL_UINT32(1U, client.streamBlocks());
+    }
+    for (bool split : {false, true}) {
+        cellular::NtripClient client;
+        client.opened(0U);
+        std::string result;
+        if (split) {
+            for (auto byte : bytesOf(wire)) {
+                client.receive({&byte, 1U}, 1U, collect, &result);
+            }
+        } else {
+            client.receive(bytesOf(wire), 1U, collect, &result);
+        }
+        TEST_ASSERT_EQUAL_STRING("RTCM12345678", result.c_str());
+        TEST_ASSERT_EQUAL_UINT32(12U, client.streamBytes());
+        TEST_ASSERT_EQUAL(cellular::NtripState::kIdle, client.state());
+        TEST_ASSERT_EQUAL(cellular::NtripError::kNone, client.error());
+        TEST_ASSERT_TRUE(client.retry());
+        client.opened(2U);
+        result.clear();
+        client.receive(bytesOf("HTTP/1.1 200 OK\r\nTransfer-Encoding: unchunked\r\n\r\nraw"), 3U,
+                       collect, &result);
+        TEST_ASSERT_EQUAL_STRING("raw", result.c_str());
+    }
+}
+
+/** @brief 非法块长、溢出和损坏的 CRLF 被拒绝。 */
+void testChunkErrors()
+{
+    for (auto bad : {"G\r\n", "100000000\r\n", "\r\n", "1\rX", "1\r\naX", "0\r\n\rX"}) {
+        cellular::NtripClient client;
+        client.opened(0U);
+        client.receive(bytesOf(kChunkHeader), 1U, nullptr, nullptr);
+        client.receive(bytesOf(bad), 2U, nullptr, nullptr);
+        TEST_ASSERT_EQUAL(cellular::NtripError::kResponse, client.error());
+    }
+}
+
+/** @brief 分块边界与源表行边界无关。 */
+void testChunkTable()
+{
+    cellular::NtripClient client;
+    client.connect(true, false, 0U);
+    client.opened(0U);
+    client.receive(bytesOf(kChunkHeader), 1U, nullptr, nullptr);
+    for (auto byte : bytesOf("5\r\nSTR;M\r\n15\r\nP;x\r\nENDSOURCETABLE\r\n\r\n0\r\n\r\n")) {
+        client.receive({&byte, 1U}, 2U, nullptr, nullptr);
+    }
+    TEST_ASSERT_TRUE(client.tableDone());
+    TEST_ASSERT_EQUAL_size_t(1U, client.mounts().size());
+    TEST_ASSERT_EQUAL_STRING("MP", client.mounts().front().data());
+    TEST_ASSERT_EQUAL_UINT32(0U, client.streamBytes());
+}
+
 void testRequestFormatAndBasicAuth()
 {
     const std::string text = requestText({
@@ -361,6 +480,11 @@ extern "C" void tearDown(void) {}
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(testLongCredentials);
+    RUN_TEST(testPhoneLongCredentials);
+    RUN_TEST(testChunkedBody);
+    RUN_TEST(testChunkErrors);
+    RUN_TEST(testChunkTable);
     RUN_TEST(testValidGgaFix);
     RUN_TEST(testExpireToleratesNewerCallbackClock);
     RUN_TEST(testRequestFormatAndBasicAuth);

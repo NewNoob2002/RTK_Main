@@ -12,7 +12,9 @@ namespace cellular {
 
 /** NTRIP 主机名最大字符数（含结尾 0，与 LinkFsm::kHostBytes 一致）。 */
 inline constexpr size_t kNtripHostBytes = 64U;
-/** NTRIP 挂载点/用户名/密码最大字符数（含结尾 0）。 */
+/** NTRIP 用户名/密码最大字符数（含结尾 0）。 */
+inline constexpr size_t kNtripCredBytes = 64U;
+/** 挂载点容量（含结尾 0）。 */
 inline constexpr size_t kNtripNameBytes = 32U;
 /** 手机 0x12 报文长度。 */
 inline constexpr size_t kNtripPhoneBytes = 112U;
@@ -48,11 +50,12 @@ struct NtripConfig final {
     std::array<char, kNtripHostBytes> host{};
     uint16_t port = kNtripDefaultPort;
     std::array<char, kNtripNameBytes> mount{};
-    std::array<char, kNtripPhoneFieldBytes + 1U> user{};
-    std::array<char, kNtripPhoneFieldBytes + 1U> pass{};
+    std::array<char, kNtripCredBytes> user{};
+    std::array<char, kNtripCredBytes> pass{};
     uint8_t ggaIntervalS = kNtripDefaultGgaSeconds; // 0 关闭，1–60 秒
     RtcmSourceMode source = RtcmSourceMode::kAuto;
     bool tls = false;
+    bool rev2 = false;
 
     friend constexpr bool operator==(const NtripConfig &, const NtripConfig &) = default;
 };
@@ -124,7 +127,7 @@ enum class NtripPhoneError : uint8_t {
 /**
  * @brief 按旧固件语义解码手机 0x12 的 112 B 报文
  * @param in: 112 B 报文
- * @param[out] out: 成功时写入配置；失败不修改
+ * @param[in,out] out: 全零用户名或密码保留原值；失败不修改
  * @retval NtripPhoneError::kOk 成功
  * @retval NtripPhoneError::kLength 长度不足 109 B 或超过 112 B
  * @retval NtripPhoneError::kValue 字段非法（字符、端口、开关）
@@ -138,7 +141,7 @@ enum class NtripPhoneError : uint8_t {
  * @param cfg: 当前配置
  * @param status: [108] 回填状态：0 opening / 1 open / 2 closed
  * @param[out] out: 112 B 输出
- * @note 纯函数，线程/ISR 安全；密码字段清零。
+ * @note 纯函数，线程/ISR 安全；超过 16 B 的凭证各自清零，避免截断回写。
  */
 void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
                             std::span<uint8_t, kNtripPhoneBytes> out) noexcept;
