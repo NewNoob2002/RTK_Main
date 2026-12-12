@@ -4376,12 +4376,12 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
         tick();
     }
     CHECK(rt.mqtt.warning().present && rt.mqtt.warning().value == 1U);
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
     // 多轮 Wi-Fi 轮询不得把服务器报警停掉。
     for (int i = 0; i < 5; ++i) {
         tick();
     }
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
 
     // 收到 active=0 后正常停止报警。
     constexpr std::string_view kWarnStop =
@@ -4392,7 +4392,8 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     for (int i = 0; i < 20 && rt.serverWarning.active; ++i) {
         tick();
     }
-    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active);
+    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active &&
+          !context.data.remoteSpeaker.load());
 
     // 再次激活后通过 kMqttDisconnect 手动停用：stepServerWarning 同步停止报警。
     constexpr std::string_view kWarnStart2 =
@@ -4404,12 +4405,12 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {
         tick();
     }
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
     fw::CommandResult cmdRes{};
     context.net.onCommand({.verb = static_cast<uint8_t>(NetVerb::kMqttDisconnect)}, cmdRes);
     CHECK(fw::isOk(cmdRes.status));
     tick();
-    CHECK(!rt.serverWarning.active);
+    CHECK(!rt.serverWarning.active && !context.data.remoteSpeaker.load());
 }
 
 /** @brief 验证 HTTPS 证书探测经 kNet 命令、URC 分发与 DataCenter 状态的完整链路。 */
