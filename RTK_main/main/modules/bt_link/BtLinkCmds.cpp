@@ -12,6 +12,8 @@
 #include <span>
 
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
+#include "modules/system/SystemModule.hpp"
 #include "SppServerPairing.h"
 #include "modules/bt_link/BtPairing.hpp"
 #include "rtos/EspStatus.hpp"
@@ -116,6 +118,51 @@ int setPairing(uint32_t seconds, bool confirm = false) noexcept
 }
 
 /**
+ * @brief 读取策略，开发档还可修改两个开关。
+ * @param args: policy 后的参数。
+ * @retval 0 成功，其他已输出错误。
+ * @note 控制台任务，写 NVS 可阻塞，非 ISR。
+ */
+int pairPolicy(std::span<char *const> args) noexcept
+{
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        constexpr size_t kSetArgs = 3U;
+        if (args.size() == kSetArgs && std::string_view{args.front()} == "set") {
+            const std::string_view confirm{args[1]};
+            const std::string_view bypass{args[2]};
+            if ((confirm != "0" && confirm != "1") || (bypass != "0" && bypass != "1")) {
+                return cli::fail("usage: bt pair policy set <0|1> <0|1>");
+            }
+            if (!appContext().storage.savePairPolicy({confirm == "1", bypass == "1"})) {
+                return cli::fail("cannot save pairing policy");
+            }
+            args = {};
+        }
+    }
+    if (!args.empty() && (args.size() != 1U || std::string_view{args.front()} != "status")) {
+        return cli::fail("usage: bt pair policy [status]");
+    }
+    const auto policy = appContext().data.pairPolicy.read();
+    cli::outPrintf("phone_0x44_confirm=%d factory_bypass=%d factory_unlocked=%d\n",
+                   policy.phone0x44Confirm, policy.factoryBypass, factoryUnlocked());
+    return 0;
+}
+
+/** @brief 显示当前配对窗口和确认模式。 @retval 0 成功。 @note 控制台任务，非 ISR。 */
+int showPairWindow() noexcept
+{
+    const auto window = appContext().bt_link.pairStatus(rtos::nowMs());
+    if (window.remainingMs == 0U) {
+        cli::outPrintf("pairing window closed\n");
+    } else {
+        const auto seconds = (window.remainingMs + kPairMsPerSecond - 1U) / kPairMsPerSecond;
+        cli::outPrintf("pairing window open, %u s remaining%s\n", static_cast<unsigned>(seconds),
+                       window.confirm ? " (confirm)" : "");
+    }
+    return 0;
+}
+
+/**
  * @brief 显示窗口状态，或解析开窗、关闭和回答配对请求。
  * @param argc: 参数数。
  * @param argv: 参数数组。
@@ -125,16 +172,17 @@ int cmdPair(void *, int argc, char **argv) noexcept
 {
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
     const auto tail = args.subspan(1U);
+    if (!tail.empty() && std::string_view{tail.front()} == "policy") {
+        return pairPolicy(tail.subspan(1U));
+    }
+    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+        return cli::fail("usage: bt pair policy [status]");
+    }
+    if (!requireBluetooth()) {
+        return cli::kCmdFail;
+    }
     if (tail.empty()) {
-        const auto window = appContext().bt_link.pairStatus(rtos::nowMs());
-        if (window.remainingMs == 0U) {
-            cli::outPrintf("pairing window closed\n");
-        } else {
-            const auto seconds = (window.remainingMs + kPairMsPerSecond - 1U) / kPairMsPerSecond;
-            cli::outPrintf("pairing window open, %u s remaining%s\n",
-                           static_cast<unsigned>(seconds), window.confirm ? " (confirm)" : "");
-        }
-        return 0;
+        return showPairWindow();
     }
     const std::string_view verb{tail.front()};
     if (verb == "open") {
@@ -156,7 +204,8 @@ int cmdPair(void *, int argc, char **argv) noexcept
     if (tail.size() == 1U && (verb == "accept" || verb == "reject")) {
         return spp_server_pair_decide(verb == "accept") ? 0 : cli::fail("no pending pair request");
     }
-    return cli::fail("usage: bt pair [open [s] [confirm]|close|accept|reject]");
+    return cli::fail(
+        "usage: bt pair [open [s] [confirm]|close|accept|reject|policy [status|set <0|1> <0|1>]]");
 }
 
 /** @brief 添加报警器信任地址。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 */
@@ -177,20 +226,34 @@ int cmdUntrust(void *, int argc, char **argv) noexcept
 
 constexpr std::array<cli::Verb, 4U> kBtVerbs{{
     {"status", nullptr, "show BT stack and sessions", btStatus},
-    {"pair", "[open [s] [confirm]|close|accept|reject]", "manage pairing authorization", cmdPair},
+    {"pair", "[open [s] [confirm]|close|accept|reject|policy [status|set <0|1> <0|1>]]",
+     "manage pairing authorization", cmdPair},
     {"trust", "<MAC>", "add alarm to whitelist", cmdTrust},
     {"untrust", "<MAC>", "remove alarm from whitelist", cmdUntrust},
 }};
 
+constexpr std::array kPolicyVerbs{
+    cli::Verb{"pair", "policy [status]", "show pairing policy", cmdPair}};
+
 /** @brief 分派蓝牙动词。 @param ctx: 控制台上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 */
 int cmdBt(void *ctx, int argc, char **argv) noexcept
 {
-    return requireBluetooth() ? cli::dispatch(kBtVerbs, ctx, argc, argv, "status") : cli::kCmdFail;
+    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+        return cli::dispatch(kPolicyVerbs, ctx, argc, argv, nullptr);
+    }
+    const std::span<char *const> args{argv, static_cast<size_t>(argc)};
+    if ((args.size() < 2U || std::string_view{args[1]} != "pair") && !requireBluetooth()) {
+        return cli::kCmdFail;
+    }
+    return cli::dispatch(kBtVerbs, ctx, argc, argv, "status");
 }
 
 constexpr std::array<cli::Cmd, 2U> kLinkCmds{{
-    {"bt", "bt [status|pair|trust|untrust]: Bluetooth and pairing", "[verb]", cmdBt, nullptr,
-     false},
+    {"bt",
+     kConsoleProfile == ConsoleProfile::kDev
+         ? "bt [status|pair|trust|untrust]: Bluetooth and pairing"
+         : "bt pair policy [status]",
+     "[verb]", cmdBt, nullptr, false},
     {"alarm", "alarm: alarm state and latest heartbeat", nullptr, cmdAlarm, nullptr, false},
 }};
 
@@ -231,6 +294,9 @@ int editTrustedAlarm(bool add, const char *macText) noexcept
 
 std::span<const cli::Verb> btVerbs() noexcept
 {
+    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+        return kPolicyVerbs;
+    }
     return kBtVerbs;
 }
 

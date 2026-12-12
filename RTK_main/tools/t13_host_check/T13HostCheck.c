@@ -856,6 +856,9 @@ static void sc_gap_pairing_window(void)
     atomic_store_explicit(&s_pair_policy, SPP_SERVER_PAIR_DENY, memory_order_relaxed);
     fake_emit_gap_auth_cmpl(other);
     CHECK(fake_wait_remove_bond(1, 2000U));
+    atomic_store_explicit(&s_pair_policy, SPP_SERVER_PAIR_CONFIRM, memory_order_relaxed);
+    fake_emit_gap_auth_cmpl(other);
+    CHECK(!fake_wait_remove_bond(2, 200U));
     fake_emit_gap_auth_cmpl(trusted);
     atomic_store_explicit(&s_pair_policy, SPP_SERVER_PAIR_ALLOW, memory_order_relaxed);
     fake_emit_gap_auth_cmpl(other);

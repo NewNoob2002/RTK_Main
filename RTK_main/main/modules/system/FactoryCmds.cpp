@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,7 +30,7 @@ constexpr uint8_t kAlarmLevelMax = 3U;
 constexpr size_t kTwoArgs = 2U;
 constexpr size_t kThreeArgs = 3U;
 
-bool s_unlocked = false; // 只在 console 任务读写
+constinit std::atomic<bool> s_unlocked{false}; // console 写，SPP worker 同步读取。
 
 /**
  * @brief 受保护动词的统一入口检查；锁定时给出原因并返回 false。
@@ -351,7 +352,7 @@ std::span<const cli::Verb> factoryVerbs() noexcept
 
 bool factoryUnlocked() noexcept
 {
-    return s_unlocked;
+    return s_unlocked.load(std::memory_order_relaxed);
 }
 
 } // namespace app

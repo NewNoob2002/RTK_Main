@@ -20,6 +20,11 @@ namespace app {
 namespace {
 constinit AppContext s_test_app{};
 }
+/** @brief 模板未提供工厂控制台。 @retval false 始终锁定。 */
+bool factoryUnlocked() noexcept
+{
+    return false;
+}
 AppContext &appContext() noexcept
 {
     return s_test_app;

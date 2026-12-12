@@ -27,6 +27,18 @@ extern "C" {
 
 namespace app {
 namespace {
+/** @brief 恢复配对策略记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
+[[nodiscard]] store::PairPolicy loadPairPolicy(const BootConfig &boot) noexcept
+{
+    std::array<uint8_t, sizeof(store::PairPolicyRecord)> raw{};
+    size_t used = 0U;
+    if (boot.userNvsReady && !boot.safeDefaults &&
+        store::readBlob(store::kPairPolicyKey, raw, used) == ESP_OK && used == raw.size()) {
+        return std::bit_cast<store::PairPolicyRecord>(raw).decode();
+    }
+    return {};
+}
+
 /** @brief 恢复断网告警记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
 [[nodiscard]] store::NetLostConfig loadNetLost(const BootConfig &boot) noexcept
 {
@@ -317,6 +329,7 @@ fw::Result StorageModule::init() noexcept
     publishSettingsSn();
     ctx().data.phoneHeight.write(phone_height_);
     ctx().data.phonePn.write(phone_pn_);
+    ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     publishNetConfig();
     loadNtripConfig();
@@ -1277,6 +1290,22 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
         store::reopenWrites();
     }
 }
+bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
+{
+    const auto &boot = ctx().bootConfig;
+    const store::WriteGuard guard;
+    if (!boot.userNvsReady || boot.safeDefaults || !guard.active()) {
+        return false;
+    }
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(store::PairPolicyRecord)>>(
+        store::PairPolicyRecord::encode(cfg));
+    if (store::writeBlob(store::kPairPolicyKey, raw) != ESP_OK) {
+        return false;
+    }
+    ctx().data.pairPolicy.write(cfg);
+    return true;
+}
+
 bool StorageModule::saveNetLost(store::NetLostConfig cfg) noexcept
 {
     const auto &boot = ctx().bootConfig;

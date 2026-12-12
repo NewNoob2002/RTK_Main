@@ -14,6 +14,7 @@
 #include "cellular/NtripTypes.hpp"
 #include "fw/StoreKey.hpp"
 #include "def/NetLostConfig.hpp"
+#include "def/PairPolicy.hpp"
 
 namespace app::store {
 
@@ -44,8 +45,7 @@ inline constexpr std::array kMarks{
     NVS_STORE_MARKS_NAMESPACE, "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"};
 inline constexpr std::array kImu{NVS_STORE_IMU_NAMESPACE, "cfg", "cal"};
 inline constexpr std::array kAlarm{NVS_STORE_ALARM_NAMESPACE, "spk", "beep"};
-inline constexpr std::array kLink{NVS_STORE_LINK_NAMESPACE, "bt_name", "pair_pol", "bt_mode",
-                                  "serial"};
+inline constexpr std::array kLink{NVS_STORE_LINK_NAMESPACE, "bt_name", "bt_mode", "serial"};
 inline constexpr std::array kNtrip{NVS_STORE_NTRIP_NAMESPACE, "prof1", "prof2", "srv0", "srv1"};
 inline constexpr std::array kPp{NVS_STORE_PP_NAMESPACE, "cfg", "ztp", "keys", "cert", "pkey"};
 inline constexpr std::array kMqtt{NVS_STORE_MQTT_NAMESPACE, "remote"};
@@ -64,6 +64,37 @@ inline constexpr std::array kProf{
 inline constexpr std::array kSys{NVS_STORE_SYS_NAMESPACE, "tz", "unit", "reboot"};
 inline constexpr std::array kAuth{NVS_STORE_AUTH_NAMESPACE, "nav_act"};
 } // namespace reserved
+
+struct PairPolicyRecord {
+    static constexpr uint8_t kBytes = 6U;
+    uint8_t ver = 1U;
+    uint8_t rsv = 0U;
+    uint8_t lenLo = kBytes;
+    uint8_t lenHi = 0U;
+    uint8_t phone0x44Confirm{};
+    uint8_t factoryBypass{};
+
+    /** @brief 编码配对策略。 @param cfg: 当前策略。 @retval 小端记录。 @note 纯函数。 */
+    [[nodiscard]] static constexpr PairPolicyRecord encode(PairPolicy cfg) noexcept
+    {
+        return {.phone0x44Confirm = cfg.phone0x44Confirm, .factoryBypass = cfg.factoryBypass};
+    }
+
+    /** @brief 校验配对策略。 @retval 非法记录整体回退默认值。 @note 纯函数。 */
+    [[nodiscard]] constexpr PairPolicy decode() const noexcept
+    {
+        return ver == 1U && rsv == 0U && lenLo == kBytes && lenHi == 0U && phone0x44Confirm <= 1U &&
+                       factoryBypass <= 1U
+                   ? PairPolicy{phone0x44Confirm != 0U, factoryBypass != 0U}
+                   : PairPolicy{};
+    }
+};
+static_assert(sizeof(PairPolicyRecord) == PairPolicyRecord::kBytes);
+inline constexpr fw::StoreKey kPairPolicyKey{.ns = NVS_STORE_LINK_NAMESPACE,
+                                             .key = "pair_pol",
+                                             .type = fw::StoreType::kBlob,
+                                             .maxSize = sizeof(PairPolicyRecord),
+                                             .help = "Bluetooth pairing policy"};
 
 struct NetLostRecord {
     static constexpr uint8_t kBytes = 9U;

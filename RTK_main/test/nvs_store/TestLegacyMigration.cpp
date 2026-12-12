@@ -322,7 +322,13 @@ void checkGolden(const Blob &golden, bool reset)
         check(nvs_set_blob(alarm, "net_lost", kRecord.data(), kRecord.size()) == ESP_OK);
         check(nvs_commit(alarm) == ESP_OK);
         nvs_close(alarm);
+        const auto link = open(NVS_STORE_CFG_PARTITION, "link", NVS_READWRITE);
+        constexpr auto kPolicy = app::store::PairPolicyRecord::encode({false, false});
+        check(nvs_set_blob(link, "pair_pol", &kPolicy, sizeof(kPolicy)) == ESP_OK);
+        check(nvs_commit(link) == ESP_OK);
+        nvs_close(link);
         check(nvs_store_erase_user() == ESP_OK);
+        expectMissing("link", "pair_pol");
         expectMissing("alarm", "net_lost");
         expectNoRepeat();
         expectDone("v1");

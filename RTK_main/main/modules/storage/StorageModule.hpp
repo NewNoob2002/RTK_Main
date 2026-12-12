@@ -23,6 +23,8 @@ public:
     static constexpr uint8_t kEraseUserForWeb = 252U;
     static constexpr uint8_t kEraseUser = 1U;
     static constexpr uint8_t kEraseFactory = 2U;
+    /** @brief 保存并发布配对策略。 @param cfg: 待保存策略。 @retval true 提交成功。 @note DEV 控制台任务，可阻塞，非 ISR。 */
+    [[nodiscard]] bool savePairPolicy(store::PairPolicy cfg) noexcept;
     /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 DEV 控制台，NVS 可阻塞，非 ISR。 */
     [[nodiscard]] bool saveNetLost(store::NetLostConfig cfg) noexcept;
     constexpr StorageModule() noexcept = default;

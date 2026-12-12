@@ -53,6 +53,7 @@ void DataCenter::init() noexcept
     oledStatus.bindLock(lock);
     bindNetSlots(lock);
     otaProgress.bindLock(lock);
+    pairPolicy.bindLock(lock);
     netLostConfig.bindLock(lock);
     oledTestAlarm.bindLock(lock);
     oledAlarm.bindLock(lock);
