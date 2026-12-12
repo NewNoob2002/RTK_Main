@@ -447,8 +447,7 @@ void NetModule::connClosed(void *ctx, uint8_t id) noexcept
 /** @brief 解码响应并向 RTCM 仲裁提交数据块。 @param ctx: 模块。 @param id: 槽位。 @param data: 网络块。 @note 仅 kNet。 */
 void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    auto &self = *static_cast<NetModule *>(ctx);
-    auto &rt = *self.rt_;
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
     if (id != rt.ntripSlot || !rt.requestSent) {
         return;
     }
@@ -1097,6 +1096,10 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
 {
     auto &rt = *rt_;
     const uint8_t slot = rt.ntripSlot;
+    if (rt.requestSent && rt.ntrip.state() == cellular::NtripState::kIdle) {
+        stopNtrip();
+        return;
+    }
     // ntripTx 与 httpProbe 的暂存区共用：探测期间暂停 NTRIP 发送，终态后恢复。
     if (rt.txSlot != kNoNtripSlot || rt.httpProbe.holdsScratch() || !rt.fsm.connOpen(slot)) {
         return;
@@ -1409,10 +1412,6 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
         rt.requestSent = false;
     }
     if (rt.ntripSlot == kNoNtripSlot) {
-        return;
-    }
-    if (rt.requestSent && rt.ntrip.state() == cellular::NtripState::kIdle) {
-        stopNtrip();
         return;
     }
     static_cast<void>(rt.ntrip.expire(nowMs));

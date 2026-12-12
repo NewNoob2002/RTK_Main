@@ -378,7 +378,8 @@ bool NtripClient::sizeByte(char ch) noexcept
     }
     constexpr int kHex = 16;
     uint32_t digit{};
-    const auto parsed = std::from_chars(&ch, &ch + 1, digit, kHex);
+    const std::array input{ch};
+    const auto parsed = std::from_chars(input.begin(), input.end(), digit, kHex);
     if (parsed.ec != std::errc{} || remaining_ > UINT32_MAX / kHex) {
         return false;
     }
@@ -421,9 +422,8 @@ bool NtripClient::chunkByte(char ch) noexcept
     }
 }
 
-void NtripClient::receive(std::span<const uint8_t> bytes, uint32_t nowMs,
-                          void (*onPayload)(void *, std::span<const uint8_t>) noexcept,
-                          void *ctx) noexcept
+std::span<const uint8_t> NtripClient::nextBody(std::span<const uint8_t> &bytes,
+                                               uint32_t nowMs) noexcept
 {
     constexpr uint8_t kRtcmPreamble = 0xD3U;
     while (!bytes.empty() &&
@@ -458,8 +458,22 @@ void NtripClient::receive(std::span<const uint8_t> bytes, uint32_t nowMs,
                 chunk_ = Chunk::kCr;
             }
         }
+        return body;
+    }
+    return {};
+}
+
+void NtripClient::receive(std::span<const uint8_t> bytes, uint32_t nowMs,
+                          void (*onPayload)(void *, std::span<const uint8_t>) noexcept,
+                          void *ctx) noexcept
+{
+    while (!bytes.empty()) {
+        const auto body = nextBody(bytes, nowMs);
+        if (body.empty()) {
+            return;
+        }
         if (state_ == NtripState::kFetchingTable) {
-            for (auto byte : body) {
+            for (const auto byte : body) {
                 lineByte(static_cast<char>(byte), nowMs);
                 if (tableDone_) {
                     return;

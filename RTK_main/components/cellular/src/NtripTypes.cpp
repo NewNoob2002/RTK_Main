@@ -100,6 +100,21 @@ std::string_view formatIp(std::span<const uint8_t> bytes, std::span<char, 16U> o
     return {out.data(), pos};
 }
 
+/** @brief 0x12 全零凭证表示保留当前值。
+ * @param in: 手机报文。 @param offset: 字段偏移。 @param text: 已校验的字段。
+ * @param current: 当前凭证。 @retval 合并后的凭证。 @note 纯函数。 */
+auto phoneCredential(std::span<const uint8_t> in, size_t offset, std::string_view text,
+                     const std::array<char, kNtripCredBytes> &current) noexcept
+{
+    if (std::ranges::all_of(in.subspan(offset, kNtripPhoneFieldBytes),
+                            [](uint8_t b) { return b == 0U; })) {
+        return current;
+    }
+    std::array<char, kNtripCredBytes> value{};
+    std::ranges::copy(text, value.begin());
+    return value;
+}
+
 } // namespace
 
 bool validNtripText(std::string_view text, size_t maxChars) noexcept
@@ -222,20 +237,8 @@ NtripPhoneError decodeNtripPhoneConfig(std::span<const uint8_t> in, NtripConfig 
     cfg.host = host;
     cfg.port = port;
     std::copy(mount.begin(), mount.end(), cfg.mount.begin());
-    const auto emptyField = [in](size_t offset) {
-        return std::ranges::all_of(in.subspan(offset, kNtripPhoneFieldBytes),
-                                   [](uint8_t b) { return b == 0U; });
-    };
-    if (emptyField(kPhoneUserOfs)) {
-        cfg.user = out.user;
-    } else {
-        std::copy(user.begin(), user.end(), cfg.user.begin());
-    }
-    if (emptyField(kPhonePassOfs)) {
-        cfg.pass = out.pass;
-    } else {
-        std::copy(pass.begin(), pass.end(), cfg.pass.begin());
-    }
+    cfg.user = phoneCredential(in, kPhoneUserOfs, user, out.user);
+    cfg.pass = phoneCredential(in, kPhonePassOfs, pass, out.pass);
     out = cfg;
     return NtripPhoneError::kOk;
 }

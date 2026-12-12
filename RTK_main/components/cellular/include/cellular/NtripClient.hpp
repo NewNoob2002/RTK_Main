@@ -287,6 +287,10 @@ private:
 
     /** @brief 消费一个行字节。 @param ch: 输入字符。 @param nowMs: 单调毫秒。 */
     void lineByte(char ch, uint32_t nowMs) noexcept;
+    /** @brief 跳过响应头和块边界，返回下一段连续正文。
+     * @param[in,out] bytes: 未处理网络数据。 @param nowMs: 单调毫秒。
+     * @retval 正文片段，尚未就绪或出错时为空。 @note 仅 kNet。 */
+    std::span<const uint8_t> nextBody(std::span<const uint8_t> &bytes, uint32_t nowMs) noexcept;
     /** @brief 消费块边界字符。 @param ch: 输入字符。 @return 格式有效。 */
     bool chunkByte(char ch) noexcept;
     /** @brief 消费块长或扩展。 @param ch: 输入字符。 @return 格式有效。 */

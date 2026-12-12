@@ -413,9 +413,10 @@ auto httpBytes(std::span<const uint8_t, 42U> base, std::span<const uint8_t, 4U> 
 auto ntripBytes(uint8_t tls, bool enabled = true)
 {
     std::array<uint8_t, 235U> raw{3U, 0U, 235U, 0U};
-    std::ranges::copy(std::span{kNtrip}.first<113U>(), raw.begin() + 4);
-    std::ranges::copy(std::span{kNtrip}.subspan<113U, 17U>(), raw.begin() + 164);
-    std::ranges::copy(std::span{kNtrip}.last<5U>(), raw.begin() + 228);
+    std::ranges::copy(std::span{kNtrip}.first<113U>(), std::span{raw}.subspan<4U>().begin());
+    std::ranges::copy(std::span{kNtrip}.subspan<113U, 17U>(),
+                      std::span{raw}.subspan<164U>().begin());
+    std::ranges::copy(std::span{kNtrip}.last<5U>(), std::span{raw}.subspan<228U>().begin());
     raw[230U] = static_cast<uint8_t>(enabled);
     raw[233U] = tls;
     return raw;
@@ -640,7 +641,7 @@ void checkLayoutShort()
     http[3U] = 0U;
     const auto httpShort = std::span{http}.first<46U>();
     std::array<uint8_t, 140U> ntrip{2U};
-    std::ranges::copy(kNtrip, ntrip.begin() + 4);
+    std::ranges::copy(kNtrip, std::span{ntrip}.subspan<4U>().begin());
     ntrip[2U] = 139U;
     ntrip[3U] = 0U;
     const auto ntripShort = std::span{ntrip}.first<139U>();
