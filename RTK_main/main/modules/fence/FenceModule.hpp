@@ -19,6 +19,9 @@ namespace app {
 
 namespace fence {
 struct Status {
+    uint32_t lastAlarmLatencyMs{};
+    uint32_t maxAlarmLatencyMs{};
+    uint32_t alarmTriggers{};
     std::array<Inside, kSlots> slots{};
     uint32_t reads{};
     uint32_t maxReadUs{};
@@ -245,6 +248,7 @@ private:
     std::span<const uint8_t> navWritePayload_{};
     uint16_t navWriteId_{};
     bool alarmPlaying_{};
+    bool alarmTriggerPending_{};
     NavDraft navDraft_{}; // 仅 kLink；断开连接时保留草稿供同名重试。
 };
 

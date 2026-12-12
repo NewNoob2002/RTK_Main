@@ -350,6 +350,8 @@ int status(void *, int argc, char **) noexcept
         "alarm_slot=%d state=%u effective=%u nvs_reads=%" PRIu32 " max_read_us=%" PRIu32 "\n",
         snapshot.alarmSlot == kNoSlot ? -1 : int(snapshot.alarmSlot), unsigned(snapshot.alarmState),
         unsigned(effective.state), snapshot.reads, snapshot.maxReadUs);
+    cli::outPrintf("alarm_lat_ms=%" PRIu32 "/%" PRIu32 " triggers=%" PRIu32 "\n",
+                   snapshot.lastAlarmLatencyMs, snapshot.maxAlarmLatencyMs, snapshot.alarmTriggers);
     constexpr std::array kInside{"unknown", "out", "in", "unsupported"};
     for (size_t i = 0U; i < snapshot.slots.size(); ++i) {
         cli::outPrintf("slot=%u %s\n", unsigned(i),
