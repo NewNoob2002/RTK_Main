@@ -433,6 +433,8 @@ const char *ntripErrorName(NtripError error) noexcept
         return "tls_ca_unavailable";
     case NtripError::kTlsSetup:
         return "tls_setup";
+    case NtripError::kTlsHandshake:
+        return "tls_handshake";
     case NtripError::kResponse:
     default:
         return "response";
