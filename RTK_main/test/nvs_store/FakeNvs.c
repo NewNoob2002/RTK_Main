@@ -10,7 +10,7 @@
 #include "NvsStore.h"
 
 /* CA 槽包含最多 4096 字节 PEM 和 40 字节记录头。 */
-enum { NVS_FAKE_KEYS = 4, NVS_FAKE_BLOB_BYTES = 4136, NVS_FAKE_KEY_BYTES = 16 };
+enum { NVS_FAKE_KEYS = 12, NVS_FAKE_BLOB_BYTES = 4136, NVS_FAKE_KEY_BYTES = 16 };
 
 typedef struct {
     char key[NVS_FAKE_KEY_BYTES];
@@ -19,7 +19,7 @@ typedef struct {
     nvs_type_t type;
 } nvs_fake_entry_t;
 
-enum { NVS_FAKE_NAMESPACES = 16 };
+enum { NVS_FAKE_NAMESPACES = 32 };
 typedef struct {
     char name[NVS_FAKE_KEY_BYTES];
     nvs_fake_entry_t entries[NVS_FAKE_KEYS];

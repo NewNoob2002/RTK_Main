@@ -9,11 +9,10 @@
 
 #include "NvsStore.h"
 #include "NvsStoreBoot.h"
+#include "NvsStoreLayout.h"
 
-#define NVS_STORE_NS       "rtk"
 #define NVS_STORE_KEY_SN   "sn"
 #define NVS_STORE_KEY_PN   "pn"
-#define NVS_STORE_KEY_ALM  "alarm_wl"
 #define NVS_STORE_EEPROM   "eeprom"
 #define NVS_STORE_ID_BYTES (NVS_STORE_SN_MAX + 1U)
 
@@ -217,7 +216,7 @@ esp_err_t nvs_store_migrate_identity(bool sn, const void *value, size_t len, boo
 static esp_err_t nvs_store_remove_legacy_pn(void)
 {
     nvs_handle_t handle = 0;
-    esp_err_t err = nvs_store_open_cfg(NVS_STORE_NS, NVS_READWRITE, &handle);
+    esp_err_t err = nvs_store_open_cfg(NVS_STORE_LEGACY_NAMESPACE, NVS_READWRITE, &handle);
     if (err == ESP_OK) {
         err = nvs_erase_key(handle, NVS_STORE_KEY_PN);
         if (err == ESP_OK) {
@@ -244,7 +243,8 @@ static void nvs_store_reconcile_id(bool sn)
                                                NVS_STORE_BACKUP_NAMESPACE, sn, backup, &backup_len);
     const esp_err_t legacy_err =
         sn ? ESP_ERR_NVS_NOT_FOUND
-           : nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_NS, false, legacy, &legacy_len);
+           : nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_LEGACY_NAMESPACE, false, legacy,
+                               &legacy_len);
     esp_err_t err = ESP_OK;
     if (cfg_err != ESP_OK && !nvs_store_replaceable(cfg_err)) {
         err = cfg_err;
@@ -478,18 +478,80 @@ static esp_err_t nvs_store_clear_namespace(const char *partition, const char *ns
     return err;
 }
 
+static const char *const k_user_cfg_namespaces[] = {
+    NVS_STORE_GNSS_NAMESPACE,  NVS_STORE_LEGACY_NAMESPACE, NVS_STORE_LINK_NAMESPACE,
+    NVS_STORE_HTTP_NAMESPACE,  NVS_STORE_MQTT_NAMESPACE,   NVS_STORE_DEBUG_NAMESPACE,
+    NVS_STORE_BOOT_NAMESPACE,  NVS_STORE_NET_NAMESPACE,    NVS_STORE_NTRIP_NAMESPACE,
+    NVS_STORE_FENCE_NAMESPACE, NVS_STORE_MARKS_NAMESPACE,  NVS_STORE_IMU_NAMESPACE,
+    NVS_STORE_ALARM_NAMESPACE, NVS_STORE_PP_NAMESPACE,     NVS_STORE_WIFI_NAMESPACE,
+    NVS_STORE_RADIO_NAMESPACE, NVS_STORE_LOG_NAMESPACE,    NVS_STORE_UI_NAMESPACE,
+    NVS_STORE_POWER_NAMESPACE, NVS_STORE_OTA_NAMESPACE,    NVS_STORE_PROF_NAMESPACE,
+    NVS_STORE_SYS_NAMESPACE,   NVS_STORE_AUTH_NAMESPACE};
+
+esp_err_t nvs_store_clear_cfg_namespace(const char *ns)
+{
+    return nvs_store_clear_namespace(NVS_STORE_CFG_PARTITION, ns);
+}
+
+esp_err_t nvs_store_clear_user_except_fence(void)
+{
+    for (size_t i = 0; i < sizeof(k_user_cfg_namespaces) / sizeof(k_user_cfg_namespaces[0]); ++i) {
+        if (strcmp(k_user_cfg_namespaces[i], NVS_STORE_FENCE_NAMESPACE) == 0) {
+            continue;
+        }
+        const esp_err_t err = nvs_store_clear_cfg_namespace(k_user_cfg_namespaces[i]);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t nvs_store_erase_cfg_key(const char *ns, const char *key)
+{
+    if (ns == NULL || key == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_store_open_cfg(ns, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    nvs_close(handle);
+    err = nvs_store_open_cfg(ns, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_erase_key(handle, key);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        } else if (err == ESP_OK) {
+            err = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    return err;
+}
+
+esp_err_t nvs_store_write_current_layout(void)
+{
+    nvs_handle_t handle = 0U;
+    esp_err_t err = nvs_store_open_cfg(NVS_STORE_MIG_NAMESPACE, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u16(handle, NVS_STORE_LAYOUT_KEY, NVS_STORE_LAYOUT_CURRENT);
+        if (err == ESP_OK) {
+            err = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    return err;
+}
+
 esp_err_t nvs_store_erase_user(void)
 {
-    const char *const namespaces[] = {"gnss",
-                                      NVS_STORE_NS,
-                                      "link",
-                                      "dbg",
-                                      "boot",
-                                      NVS_STORE_NET_NAMESPACE,
-                                      NVS_STORE_NTRIP_NAMESPACE,
-                                      NVS_STORE_FENCE_NAMESPACE};
-    for (size_t i = 0; i < sizeof(namespaces) / sizeof(namespaces[0]); ++i) {
-        const esp_err_t err = nvs_store_clear_namespace(NVS_STORE_CFG_PARTITION, namespaces[i]);
+    for (size_t i = 0; i < sizeof(k_user_cfg_namespaces) / sizeof(k_user_cfg_namespaces[0]); ++i) {
+        const esp_err_t err = nvs_store_clear_cfg_namespace(k_user_cfg_namespaces[i]);
         if (err != ESP_OK) {
             return err;
         }
@@ -502,7 +564,7 @@ esp_err_t nvs_store_erase_user(void)
             return err;
         }
     }
-    return ESP_OK;
+    return nvs_store_write_current_layout();
 }
 
 esp_err_t nvs_store_erase_factory(void)
@@ -528,7 +590,7 @@ esp_err_t nvs_store_get_alarms(uint8_t (*addrs)[NVS_STORE_ADDR_LEN], size_t max,
     }
     *count = 0U;
 
-    err = nvs_store_open_cfg(NVS_STORE_NS, NVS_READONLY, &handle);
+    err = nvs_store_open_cfg(NVS_STORE_LINK_NAMESPACE, NVS_READONLY, &handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         /* 命名空间尚未创建：空白名单。 */
         return ESP_OK;
@@ -537,7 +599,7 @@ esp_err_t nvs_store_get_alarms(uint8_t (*addrs)[NVS_STORE_ADDR_LEN], size_t max,
         return err;
     }
 
-    err = nvs_get_blob(handle, NVS_STORE_KEY_ALM, NULL, &len);
+    err = nvs_get_blob(handle, NVS_STORE_ALARM_KEY, NULL, &len);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         nvs_close(handle);
         return ESP_OK;
@@ -559,7 +621,7 @@ esp_err_t nvs_store_get_alarms(uint8_t (*addrs)[NVS_STORE_ADDR_LEN], size_t max,
         return ESP_OK;
     }
 
-    err = nvs_get_blob(handle, NVS_STORE_KEY_ALM, blob, &len);
+    err = nvs_get_blob(handle, NVS_STORE_ALARM_KEY, blob, &len);
     nvs_close(handle);
     if (err != ESP_OK) {
         return err;
@@ -589,19 +651,19 @@ esp_err_t nvs_store_set_alarms(const uint8_t (*addrs)[NVS_STORE_ADDR_LEN], size_
         return ESP_ERR_INVALID_ARG;
     }
 
-    err = nvs_store_open_cfg(NVS_STORE_NS, NVS_READWRITE, &handle);
+    err = nvs_store_open_cfg(NVS_STORE_LINK_NAMESPACE, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
         return err;
     }
 
     if (count == 0U) {
-        err = nvs_erase_key(handle, NVS_STORE_KEY_ALM);
+        err = nvs_erase_key(handle, NVS_STORE_ALARM_KEY);
         if (err == ESP_ERR_NVS_NOT_FOUND) {
             err = ESP_OK;
         }
     } else {
         /* count ≤ 4，count×6 ≤ 24；长度扩宽到 size_t 无损。 */
-        err = nvs_set_blob(handle, NVS_STORE_KEY_ALM, addrs, count * NVS_STORE_ADDR_LEN);
+        err = nvs_set_blob(handle, NVS_STORE_ALARM_KEY, addrs, count * NVS_STORE_ADDR_LEN);
     }
 
     if (err == ESP_OK) {

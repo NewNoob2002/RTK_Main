@@ -131,12 +131,11 @@ void readEarlyKeys(BootConfig &config) noexcept
 
 } // namespace
 
-void loadEarlyConfig(AppContext &app) noexcept
+void loadEarlyConfig(AppContext &app, esp_err_t nvsStatus) noexcept
 {
     auto &config = app.bootConfig;
     config = BootConfig{.logLevels = fw::kLogLevelsDefault};
-    const auto err = nvs_store_init();
-    config.userNvsReady = err == ESP_OK;
+    config.userNvsReady = nvsStatus == ESP_OK;
     if (config.userNvsReady) {
         recordBootAttempt(config);
         if (!config.safeDefaults) {
@@ -144,7 +143,7 @@ void loadEarlyConfig(AppContext &app) noexcept
         }
     } else {
         FW_LOGE(fw::TraceCat::kStore, "store init failed: %s, using defaults",
-                esp_err_to_name(err));
+                esp_err_to_name(nvsStatus));
     }
 
     fw::traceSetMask(config.traceMask);

@@ -3,6 +3,7 @@
 
 #include "modules/storage/StoreCatalog.hpp"
 #include "modules/storage/StorageModule.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreKeys.hpp"
 
 #include <array>
@@ -176,8 +177,7 @@ constexpr std::array kPhoneKeys{
     withLoader(store::kPhonePppKey, &StorageModule::loadPhonePpp),
     withLoader(store::kPhoneSatCfgKey, &StorageModule::loadPhoneSatCfg),
     withLoader(store::kPhonePnKey, &StorageModule::loadPhonePn),
-    withLoader(store::kPhoneJsonSrvKey, &StorageModule::loadPhoneJsonSrv),
-    withLoader(store::kPhoneJsonExtKey, &StorageModule::loadPhoneJsonExt),
+    withLoader(store::kHttpRecordKey, &StorageModule::loadPhoneHttp),
 };
 static_assert(fw::uniqueKeys(kPhoneKeys));
 

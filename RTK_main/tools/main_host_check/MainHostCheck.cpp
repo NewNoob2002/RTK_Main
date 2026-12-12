@@ -3207,7 +3207,7 @@ void storageStartup()
     CHECK(failed.saved == 1U && failed.defaults == keys.size() - 2U && failed.failed == 1U);
 
     CHECK(fw::isOk(fw::logInstallDirect(&captureStoreLog, nullptr, &rtos::nowMs)));
-    app::loadEarlyConfig(app::appContext());
+    app::loadEarlyConfig(app::appContext(), nvs_store_init());
     CHECK(fw::isOk(storage.init()));
     cli::setOutSink(&captureStoreConsole, false);
     char command[] = "config";
@@ -3244,7 +3244,7 @@ void phoneNvsReadback()
     auto &context = app::appContext();
     auto &storage = context.storage;
     context.data.init();
-    app::loadEarlyConfig(context);
+    app::loadEarlyConfig(context, nvs_store_init());
     CHECK(fw::isOk(storage.init()));
     CHECK(storage.phoneHeight() == core::AntennaHeight{});
     CHECK(!context.data.gnssPppEnabled.read().has_value());
@@ -3287,7 +3287,7 @@ void phoneNvsReadback()
     // 清空内存值后通过 StoreCatalog 重新回读，验证全部手机键完整持久化。
     CHECK(storage.setPhoneHeight(core::AntennaHeight{}, s_clock));
     CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
-    CHECK(storage.setPhoneJsonServerExt(core::PhoneJsonServerExt{}, s_clock));
+    CHECK(storage.setPhoneJsonServerExt({core::kPhoneJsonServerExtVersion}, s_clock));
     context.data.gnssSatTrack.write(std::nullopt);
     const auto loaded = storage.loadKeys(keys);
     CHECK(loaded.saved == keys.size() && loaded.failed == 0U);
@@ -3361,7 +3361,7 @@ void earlyConfig(unsigned previous, bool nvsAvailable)
     }
     s_nvs_init_result = nvsAvailable ? ESP_OK : ESP_FAIL;
     CHECK(fw::isOk(fw::logInstallDirect(&captureStoreLog, nullptr, &rtos::nowMs)));
-    app::loadEarlyConfig(context);
+    app::loadEarlyConfig(context, nvs_store_init());
     const bool safeDefaults = previous >= 3U;
     const bool readUser = nvsAvailable && !safeDefaults;
     CHECK(context.bootConfig.userNvsReady == nvsAvailable);
@@ -3516,7 +3516,7 @@ void webS2StorageBt()
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.radioMode = RadioMode::kWifiConfig;
     s_saved_count = 0U;
     s_saved = {};
@@ -3654,7 +3654,7 @@ void netSettingsPersistence()
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
@@ -3746,7 +3746,7 @@ void netSettingsPersistence()
     CHECK(net_store::loadEnable());
     ModuleTestAccess::resetStorageForReboot();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     CHECK(context.bootConfig.netEnable);
     CHECK(fw::isOk(context.storage.init()));
     view = context.data.netConfig.read();
@@ -5602,11 +5602,8 @@ void phoneMqttConfig()
     context.bootConfig.userNvsReady = true;
     setup();
 
-    constexpr fw::StoreKey kMqttKey{.ns = "rtk",
-                                    .key = "mqtt_v1",
-                                    .type = fw::StoreType::kBlob,
-                                    .maxSize = 166U,
-                                    .help = "MQTT"};
+    constexpr fw::StoreKey kMqttKey{
+        .ns = "mqtt", .key = "cfg", .type = fw::StoreType::kBlob, .maxSize = 166U, .help = "MQTT"};
     constexpr fw::StoreKey kObsoleteKey{.ns = "rtk",
                                         .key = "tb_cfg",
                                         .type = fw::StoreType::kBlob,
@@ -5939,7 +5936,7 @@ void phoneMqttConfig()
 
     update[0U] = 0U;
     update[82U] = 0xFFU;
-    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     set(update, true, false);
     CHECK(context.data.mqttConfig.read().enable && context.data.mqttConfig.read().caCustom);
     nvs_shim_clear_key_fail();
@@ -6401,13 +6398,13 @@ void rtcmConcurrentSources()
     CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
 }
 
-/** @brief 验证 NTRIP 仅读取 ntrip_v1，忽略旧 ntrip_cfg，且长度/字段非法时回默认、写失败不发布快照。 */
+/** @brief 验证 NTRIP 读取 v2 记录，短记录补默认值，非法记录回默认，写失败不发布快照。 */
 void ntripRecordPersistence()
 {
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
@@ -6427,6 +6424,9 @@ void ntripRecordPersistence()
     CHECK(fw::isOk(context.storage.init()));
     const cellular::NtripConfig defaults{};
     CHECK(context.data.ntripConfig.read() == defaults);
+
+    nvs_close(nvs);
+    CHECK(nvs_store_open_cfg("ntrip", NVS_READWRITE, &nvs) == ESP_OK);
 
     // 直接驱动执行器消费阶段，验证单次 writeBlob 与写失败不发布快照。
     NtripPatch patch{};
@@ -6475,7 +6475,7 @@ void ntripRecordPersistence()
     context.data.ntripToken.store(patch.token);
     fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
-    nvs_shim_add_key_fail("ntrip_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == defaults);
     nvs_shim_clear_key_fail();
@@ -6493,51 +6493,60 @@ void ntripRecordPersistence()
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == cfg);
 
-    // 长度不符与字段越界均按无效处理，回到默认值。
-    std::array<uint8_t, 135U> raw{};
+    // 记录头长度必须与实际长度一致（4 字节头：ver/rsv/u16 len LE）。
+    std::array<uint8_t, 140U> raw{};
     size_t rawLen = raw.size();
-    CHECK(nvs_get_blob(nvs, "ntrip_v1", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
-    CHECK(nvs_set_blob(nvs, "ntrip_v1", raw.data(), raw.size() - 1U) == ESP_OK);
+    CHECK(nvs_get_blob(nvs, "cfg", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
+    CHECK(nvs_set_blob(nvs, "cfg", raw.data(), raw.size() - 1U) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == defaults);
 
+    auto shortRecord = raw;
+    shortRecord[2U] = static_cast<uint8_t>(shortRecord.size() - 1U);
+    shortRecord[3U] = 0U;
+    CHECK(nvs_set_blob(nvs, "cfg", shortRecord.data(), shortRecord.size() - 1U) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == cfg);
+
     for (const auto [offset, badByte] : std::array<std::pair<size_t, uint8_t>, 4U>{
-             {{132U, 2U}, {133U, 61U}, {134U, 3U}, {63U, 'x'}}}) {
+             {{136U, 2U}, {137U, 61U}, {138U, 3U}, {67U, 'x'}}}) {
         auto corrupt = raw;
         corrupt[offset] = badByte;
-        CHECK(nvs_set_blob(nvs, "ntrip_v1", corrupt.data(), corrupt.size()) == ESP_OK);
+        CHECK(nvs_set_blob(nvs, "cfg", corrupt.data(), corrupt.size()) == ESP_OK);
         ModuleTestAccess::resetStorageForReboot();
         context.data.ntripConfig.write(defaults);
         CHECK(fw::isOk(context.storage.init()));
         CHECK(context.data.ntripConfig.read() == defaults);
     }
     auto zeroPort = raw;
-    zeroPort[130U] = 0U;
-    zeroPort[131U] = 0U;
-    CHECK(nvs_set_blob(nvs, "ntrip_v1", zeroPort.data(), zeroPort.size()) == ESP_OK);
+    zeroPort[134U] = 0U;
+    zeroPort[135U] = 0U;
+    CHECK(nvs_set_blob(nvs, "cfg", zeroPort.data(), zeroPort.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == defaults);
-    // TLS 单独写 u8，保留 ntrip_v1 的 135 个原始字节。
-    CHECK(nvs_set_blob(nvs, "ntrip_v1", raw.data(), raw.size()) == ESP_OK);
-    uint8_t tls = 0U;
-    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_ERR_NVS_NOT_FOUND);
+    // TLS 单独修改时，整条记录提交一次，基础字段不变。
+    CHECK(nvs_set_blob(nvs, "cfg", raw.data(), raw.size()) == ESP_OK);
+    context.data.ntripConfig.write(cfg);
     NtripPatch tlsPatch{.token = patch.token, .mask = kNtripTlsPatch};
     tlsPatch.value.tls = true;
     context.data.ntripPatch.write(tlsPatch);
-    nvs_shim_add_key_fail("ntrip_tls", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && !context.data.ntripConfig.read().tls);
     nvs_shim_clear_key_fail();
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && context.data.ntripConfig.read().tls);
-    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_OK && tls == 1U);
-    std::array<uint8_t, 135U> actual{};
+    std::array<uint8_t, 140U> actual{};
     size_t actualLen = actual.size();
-    CHECK(nvs_get_blob(nvs, "ntrip_v1", actual.data(), &actualLen) == ESP_OK && actual == raw);
+    auto expectedTls = raw;
+    expectedTls.back() = 1U;
+    CHECK(nvs_get_blob(nvs, "cfg", actual.data(), &actualLen) == ESP_OK && actual == expectedTls);
 
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
@@ -6550,16 +6559,15 @@ void ntripRecordPersistence()
     context.data.ntripPatch.write(tlsPatch);
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && context.data.ntripConfig.read() == cfg);
-    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_OK && tls == 0U);
+    actualLen = actual.size();
+    CHECK(nvs_get_blob(nvs, "cfg", actual.data(), &actualLen) == ESP_OK && actual == raw);
 
-    CHECK(nvs_set_u8(nvs, "ntrip_tls", 2U) == ESP_OK);
+    actual.back() = 2U;
+    CHECK(nvs_set_blob(nvs, "cfg", actual.data(), actual.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
-    auto invalidTlsCfg = cfg;
-    invalidTlsCfg.enable = false;
-    invalidTlsCfg.tls = true;
-    CHECK(context.data.ntripConfig.read() == invalidTlsCfg);
+    CHECK(context.data.ntripConfig.read() == defaults);
     CHECK(nvs_erase_all(nvs) == ESP_OK);
     nvs_close(nvs);
 }
@@ -6570,7 +6578,7 @@ void mqttPersistence()
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
@@ -6595,7 +6603,7 @@ void mqttPersistence()
     fw::Command cmd{.verb = verb(StorageVerb::kSetMqttGroup), .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
     fw::CommandResult result{};
-    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && !context.data.mqttConfig.read().enable);
     nvs_shim_clear_key_fail();
@@ -6613,11 +6621,8 @@ void mqttPersistence()
     CHECK(context.settings.get("mqtt.pass", masked) && masked.secretSet &&
           masked.fullTextView().empty());
 
-    constexpr fw::StoreKey kMqttKey{.ns = "rtk",
-                                    .key = "mqtt_v1",
-                                    .type = fw::StoreType::kBlob,
-                                    .maxSize = 262U,
-                                    .help = "MQTT"};
+    constexpr fw::StoreKey kMqttKey{
+        .ns = "mqtt", .key = "cfg", .type = fw::StoreType::kBlob, .maxSize = 262U, .help = "MQTT"};
     CHECK(cfg.clientId == mqtt::Identity{} && cfg.user == mqtt::Identity{});
     const auto rebootMqtt = [&context]() {
         context.data.mqttConfig.write({});
@@ -6633,7 +6638,7 @@ void mqttPersistence()
     std::copy(kLongUser.begin(), kLongUser.end(), patch.value.user.begin());
     context.data.mqttPatch.write(patch);
     context.storage.onCommand(cmd, result);
-    CHECK(fw::isOk(result.status)); // 仅修改身份也写入同一条 mqtt_v1。
+    CHECK(fw::isOk(result.status)); // 仅修改身份也写入同一条 mqtt/cfg。
     const auto restored = rebootMqtt();
     CHECK(restored.clientId == patch.value.clientId && restored.user == patch.value.user);
     CHECK(restored.host == cfg.host && restored.pass == cfg.pass && restored.port == cfg.port);
@@ -6644,7 +6649,7 @@ void mqttPersistence()
     std::array<uint8_t, 262U> record{};
     size_t used = 0U;
     CHECK(store::readBlob(kMqttKey, record, used) == ESP_OK && used == record.size());
-    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status)); // 配置相同时无需写 NVS。
     patch.mask |= 4U;
