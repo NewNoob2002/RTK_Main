@@ -86,7 +86,7 @@ void testChunkedBody()
         out.append(data.begin(), data.end());
     };
     const auto wire =
-        std::string(kChunkHeader) + "2;ext=1\r\nRT\r\nA\r\nCM12345678\r\n0\r\n\r\nignored";
+        std::string(kChunkHeader) + "2 ;ext=1\r\nRT\r\nA \r\nCM12345678\r\n0\t\r\n\r\nignored";
     {
         cellular::NtripClient client;
         client.opened(0U);

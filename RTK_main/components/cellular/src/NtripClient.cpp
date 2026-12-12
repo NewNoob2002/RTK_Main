@@ -372,7 +372,7 @@ bool NtripClient::sizeByte(char ch) noexcept
     if (chunk_ == Chunk::kExt) {
         return ch != '\n';
     }
-    if (chunk_ == Chunk::kSize && ch == ';') {
+    if (chunk_ == Chunk::kSize && (ch == ';' || ch == ' ' || ch == '\t')) {
         chunk_ = Chunk::kExt;
         return true;
     }
