@@ -416,6 +416,8 @@ void LinkService::tick(uint32_t nowMs) noexcept
 
     pushed_once_ = true;
     last_push_ms_ = nowMs;
+    // 立即补发只尝试一次：v2 有序队列满时不能每轮 poll 重推所有会话，失败由 1 s 周期重试。
+    s_speaker.force = false;
 
     std::array<SessionHandle, kMaxSessions> handles{};
     const size_t count = link_.handles(Role::kAlarm, handles);
@@ -441,9 +443,6 @@ void LinkService::tick(uint32_t nowMs) noexcept
             status = transport_.pushLatest(handles[i], reply_.bytes());
         }
         if (isOk(status)) {
-            if (s_speaker.active()) {
-                s_speaker.force = false;
-            }
             ++stats_.pushesTx;
         } else {
             ++stats_.writeErrors;
