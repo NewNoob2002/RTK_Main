@@ -311,6 +311,27 @@ namespace app {
 static_assert(fw::makeOps<IndicatorModule>().poll != nullptr);
 
 namespace {
+/** @brief 独立读取 4G NTRIP 启用位，避免与大配置快照同帧驻留 kLink 栈。 @param data: 数据中心。 @retval true 已启用。 @note 仅 kLink。 */
+[[gnu::noinline]] bool readNtripEnabled(const data::DataCenter &data) noexcept
+{
+    return data.ntripConfig.read().enable;
+}
+
+/** @brief 独立读取 MQTT 启用位，避免 262 B 配置快照与其余快照叠加占栈。 @param data: 数据中心。 @retval true 已启用。 @note 仅 kLink。 */
+[[gnu::noinline]] bool readMqttEnabled(const data::DataCenter &data) noexcept
+{
+    return data.mqttConfig.read().enable;
+}
+
+/** @brief 独立读取蜂窝板型支持与使能标志。 @param data: 数据中心。 @param[out] available: 支持蜂窝。 @param[out] enabled: 已启用。 @note 仅 kLink。 */
+[[gnu::noinline]] void readNetFlags(const data::DataCenter &data, bool &available,
+                                    bool &enabled) noexcept
+{
+    const auto net = data.netConfig.read();
+    available = net.available;
+    enabled = net.enable;
+}
+
 /** @brief 取 kLink 当前围栏赢家及启用状态。 @param module: 围栏模块。 @param[out] in: 本拍输入。 @note 只读内存短索引。 */
 void sampleFences(const FenceModule &module, indicator::AlarmInputs &in) noexcept
 {
@@ -329,7 +350,10 @@ void sampleFences(const FenceModule &module, indicator::AlarmInputs &in) noexcep
     const bool enter = (entry.type >> fence::kNibbleBits) == fence::kWarnEnter;
     auto &name = enter ? in.fence.fenceEnterName : in.fence.fenceExitName;
     static_assert(fence::kNameBytes < oled::AlarmSnapshot::kFenceNameBytes);
-    std::copy(entry.name.begin(), entry.name.end(), name.begin());
+    for (size_t i = 0U; i < entry.name.size() && entry.name[i] != '\0'; ++i) {
+        const char ch = entry.name[i];
+        name[i] = (ch >= ' ' && ch <= '~') ? ch : '?';
+    }
     in.fence.pending = alarmBit(enter ? oled::AlarmKind::kFenceEnter : oled::AlarmKind::kFenceExit);
 }
 
@@ -338,19 +362,21 @@ indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint
 {
     const auto &data = app.data;
     const auto power = data.powerStatus.read();
-    const auto net = data.netConfig.read();
+    bool netAvailable = false;
+    bool netEnabled = false;
+    readNetFlags(data, netAvailable, netEnabled);
     const auto state = data.ntripStatus.read().state;
     indicator::AlarmInputs in{
         .normalBoot = app.bootMode == board::BootMode::kNormal,
         .recoveryMode = app.recoveryMode,
         .shutdown = power.shutdownStage != board::ShutdownStage::kIdle,
-        .netAvailable = net.available && app.net.present(),
-        .netEnabled = net.enable,
+        .netAvailable = netAvailable && app.net.present(),
+        .netEnabled = netEnabled,
         .pdpUp = data.netStatus.read().pdpUp,
-        .ntripEnabled = data.ntripConfig.read().enable,
+        .ntripEnabled = readNtripEnabled(data),
         .ntripUp = state == cellular::NtripState::kStreaming ||
                    state == cellular::NtripState::kFetchingTable,
-        .mqttEnabled = data.mqttConfig.read().enable,
+        .mqttEnabled = readMqttEnabled(data),
         .mqttUp = data.mqttStatus.read().state == mqtt::State::kOnline,
         .usbKnown = power.usbKnown,
         .usbPresent = power.usbPresent,
@@ -358,10 +384,12 @@ indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint
     };
 #if RTK_GNSS_ENABLED
     const auto fix = data.gnssFix.read().fix;
-    // 与围栏定位过期窗口一致。
+    // 与围栏定位过期窗口一致；有符号差避免 kIo 新于 nowMs 时无符号下溢。
     constexpr uint32_t kFixExpiryMs = 2000U;
+    const int32_t ageMs = static_cast<int32_t>(nowMs - fix.updateMs);
     in.fixValid = fix.valid && fix.quality != gnss::FixQuality::kInvalid &&
-                  fix.quality != gnss::FixQuality::kUnknown && nowMs - fix.updateMs <= kFixExpiryMs;
+                  fix.quality != gnss::FixQuality::kUnknown &&
+                  ageMs <= static_cast<int32_t>(kFixExpiryMs); // kFixExpiryMs=2000，无损转 int32。
 #endif
     sampleFences(app.fence, in);
     return in;

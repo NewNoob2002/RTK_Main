@@ -20,9 +20,11 @@ namespace app {
     constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga); // 枚举底层为 u8。
     const auto latest = data.gnssLatest.query(kGga, buffer);
     const auto fix = data.gnssFix.read().fix;
+    // 跨任务单调时间差远小于 2^31 ms，有符号差可避免 kIo 更新晚于 nowMs 时的无符号下溢。
+    const int32_t ageMs = static_cast<int32_t>(nowMs - fix.updateMs);
     if (!latest.ok || !data.ggaAllowed() || !fix.valid ||
         fix.quality == gnss::FixQuality::kInvalid || fix.quality == gnss::FixQuality::kUnknown ||
-        nowMs - fix.updateMs > kGgaFixMaxAgeMs) {
+        ageMs > static_cast<int32_t>(kGgaFixMaxAgeMs)) { // kGgaFixMaxAgeMs=5000，无损转 int32。
         return {};
     }
     const std::span<const uint8_t> frame = buffer.first(latest.len);

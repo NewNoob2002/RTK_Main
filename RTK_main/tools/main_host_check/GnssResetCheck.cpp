@@ -1431,6 +1431,7 @@ void testGgaGateNvsAndModuleFlow()
         auto pos = data.gnssFix.read();
         pos.fix = {.valid = true, .quality = gnss::FixQuality::kRtkFixed, .updateMs = 100U};
         data.gnssFix.write(pos);
+        CHECK(!app::ntripGga(data, tx, 95U).empty());
         CHECK(!app::ntripGga(data, tx, 5100U).empty());
         CHECK(app::ntripGga(data, tx, 5101U).empty());
         cache("$GNGGA,1,2,N,3,E,0,00");
