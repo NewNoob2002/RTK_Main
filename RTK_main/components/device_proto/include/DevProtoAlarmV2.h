@@ -4,14 +4,18 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define SPK_HELLO      0xB1U
-#define SPK_BUTTON     0xB2U
-#define SPK_PARAMS     0xB3U
-#define SPK_TEST       0xB4U
-#define SPK_CONTROL    0xB5U
-#define SPK_INFO       0xB6U
-#define SPK_DEFAULTS   {80U, {0U, 0U, 0U}, 300U, 0U, 10U, 255U, 1U, 1U}
-#define SPK_STATUS_LEN 24U
+#define SPK_FW_LEN      12U
+#define SPK_LEVELS      3U
+#define SPK_MAX_SECONDS 60U
+#define SPK_MAX_VOLUME  100U
+#define SPK_HELLO       0xB1U
+#define SPK_BUTTON      0xB2U
+#define SPK_PARAMS      0xB3U
+#define SPK_TEST        0xB4U
+#define SPK_CONTROL     0xB5U
+#define SPK_INFO        0xB6U
+#define SPK_DEFAULTS    {80U, {0U, 0U, 0U}, 300U, 0U, 10U, 255U, 1U, 1U}
+#define SPK_STATUS_LEN  24U
 typedef struct {
     dev_proto_alarm_status_t base;
     uint8_t reason;
@@ -38,7 +42,7 @@ typedef struct {
     uint8_t version;
     uint8_t device;
     uint16_t caps;
-    char fw[12];
+    char fw[SPK_FW_LEN];
     char serial[16];
     uint8_t tone_count;
 } spk_hello_t;
@@ -51,7 +55,7 @@ typedef struct {
     uint8_t version;
     uint8_t accepted;
     uint16_t caps;
-    char fw[12];
+    char fw[SPK_FW_LEN];
     char serial[16];
 } spk_accept_t;
 /** @brief 编码 accept。 @param v: 字段。 @param b: 线路缓冲。 @param n: 缓冲字节数。 @return 写入长度，失败为零，失败不改变输出。 */
@@ -61,7 +65,7 @@ bool spk_decode_accept(const uint8_t *b, size_t n, spk_accept_t *v);
 #define SPK_PARAMS_LEN 16U
 typedef struct {
     uint8_t volume;
-    uint8_t tones[3];
+    uint8_t tones[SPK_LEVELS];
     uint16_t mute_s;
     uint8_t lost_tone;
     uint8_t delay_s;
