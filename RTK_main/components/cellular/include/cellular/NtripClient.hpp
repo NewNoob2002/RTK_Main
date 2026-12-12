@@ -12,6 +12,40 @@
 
 namespace cellular {
 
+/**
+ * @brief 检查已由 GNSS 解帧的 GGA 质量字段。
+ * @param gga: 单条 NMEA 帧。
+ * @retval true 为卫星定位或差分解。
+ * @note 纯函数，校验和由上游解帧器检查。
+ */
+[[nodiscard]] constexpr bool hasValidGgaFix(std::span<const uint8_t> gga) noexcept
+{
+    constexpr size_t kSentence = 3U;
+    constexpr size_t kPrefix = kSentence + 4U;
+    constexpr unsigned kQualityField = 6U;
+    if (gga.size() < kPrefix || gga[0] != '$' ||
+        !((gga[1] == 'G' && gga[2] >= 'A' && gga[2] <= 'Z') || (gga[1] == 'B' && gga[2] == 'D')) ||
+        gga[kSentence] != 'G' || gga[kSentence + 1U] != 'G' || gga[kSentence + 2U] != 'A' ||
+        gga[kPrefix - 1U] != ',') {
+        return false;
+    }
+    unsigned commas = 1U;
+    for (size_t i = kPrefix; i < gga.size(); ++i) {
+        const auto ch = gga[i];
+        if (ch < ' ' || ch > '~' || ch == '*' || ch == '$') {
+            return false;
+        }
+        if (ch == ',' && ++commas == kQualityField) {
+            if (gga.size() - i <= 2U || gga[i + 2U] != ',') {
+                return false;
+            }
+            const auto quality = gga[i + 1U];
+            return (quality >= '1' && quality <= '5') || quality == '9';
+        }
+    }
+    return false;
+}
+
 /** 单条 NTRIP 请求最大字节数（QISEND 单次 ≤256 B，但 Header 可更长；调用方按块发送）。 */
 inline constexpr size_t kNtripRequestBytes = 256U;
 /** User-Agent 中的固件版本。 */
