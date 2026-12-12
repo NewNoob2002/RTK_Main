@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -22,6 +23,7 @@
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
 #include "modules/fence/FenceStore.hpp"
+#include "modules/web/WebAuthLogic.hpp"
 #include "modules/web/WebDns.hpp"
 #include "modules/web/WebIdleTimer.hpp"
 #include "modules/web/WebLogic.hpp"
@@ -48,6 +50,7 @@ private:
         bool active = false;
         int fd = 0;
         uint32_t gen = 0U;
+        web_auth::SessionId sessionId = 0U;
     };
 
     struct ClientSlot {
@@ -144,6 +147,8 @@ public:
         esp_event_handler_instance_t wifiEventHandle = nullptr;
         httpd_handle_t httpd = nullptr;
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+        static constexpr size_t kCaptivePortalUriBufBytes = 27U;        // 含 NUL。
+        std::array<char, kCaptivePortalUriBufBytes> captivePortalUri{}; // DHCP 借用至 netif 销毁。
         bool dnsOpen = false;
         bool dnsRetryArmed = false;
         int dnsSock = 0;
@@ -167,6 +172,10 @@ public:
 #endif
 
         // httpd 线程独占会话表与外供收发帧指针。
+        web_auth::Credential credential{};
+        web_auth::SessionTable authSessions{};
+        web_auth::AuthThrottle authThrottle{};
+        bool defaultPassword = true;
         std::array<HttpdSession, kMaxWsClients> httpdSessions{};
         uint32_t nextSessionGen = 0U;
         web_cfg::WebFrame *httpdRxFrame = nullptr;
@@ -325,6 +334,12 @@ public:
         return (rt_ != nullptr) && (rt_->inflight.ticket.seq != 0U);
     }
 
+    /** @brief 检查 HTTP 鉴权并在拒绝时立即发送响应。
+     * @param req: 已注册服务的 HTTP 请求。
+     * @retval 无值表示已认证；否则返回已处理响应的状态，未读正文时要求关闭连接。
+     * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    [[nodiscard]] static std::optional<esp_err_t> requireAuth(httpd_req_t *req) noexcept;
+
 private:
     static_assert(fw::kAtomicUsable<uint32_t>, "Wi-Fi station and TX counters must be lock-free");
     static_assert(fw::kAtomicUsable<bool>, "HTTPD TX work flag must be lock-free");
@@ -338,6 +353,76 @@ private:
     {
         return *context_;
     }
+
+    // ---- WebAuth.cpp（本地账号、NVS 与 HTTP 鉴权）----
+
+    /** @brief 加载凭据并清空会话。 @retval NVS I/O 错误或 ESP_OK。
+     * @note 仅启动任务，可能阻塞于 NVS，非 ISR。 */
+    [[nodiscard]] esp_err_t initAuth() noexcept;
+
+    /** @brief 返回会话空闲时限。 @retval 毫秒数。 @note 任意任务，无阻塞，非 ISR。 */
+    [[nodiscard]] static uint32_t authIdleMs() noexcept;
+
+    /** @brief 注册五条登录与账号路由。 @retval 首个 IDF 错误或 ESP_OK。
+     * @note 仅启动任务，非 ISR。 */
+    [[nodiscard]] esp_err_t registerAuthHandlers() noexcept;
+
+    /** @brief 读取 Cookie 并刷新有效会话。 @param req: HTTP 请求。
+     * @retval 会话 ID 或 0。 @note 仅 httpd 线程，无阻塞，非 ISR。 */
+    [[nodiscard]] web_auth::SessionId requestSession(httpd_req_t *req) noexcept;
+
+    /** @brief 查询配置分区是否允许凭据持久化。 @retval 是否强制使用默认凭据。
+     * @note 仅启动任务或 httpd 线程，无阻塞，非 ISR。 */
+    [[nodiscard]] bool authSafeDefaults() noexcept;
+
+    /** @brief 核对已登记 WS 当前仍有有效会话并刷新活跃时间。
+     * @param req: WS 请求。 @param fd: 套接字描述符。 @retval 有效 WS 槽指针或 nullptr。
+     * @note 仅 httpd 线程，可能阻塞于发送关闭帧，非 ISR。 */
+    [[nodiscard]] const HttpdSession *validateWsSession(httpd_req_t *req, int fd) noexcept;
+
+    /** @brief 关闭指定会话关联的全部 WS。 @param revoked: 已吊销的 ID。
+     * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    void closeRevokedSockets(const web_auth::Revoked &revoked) noexcept;
+
+    /** @brief 发送鉴权关闭码并请求关闭套接字。 @param session: 当前 WS 槽。
+     * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    void closeAuthSocket(HttpdSession &session) noexcept;
+
+    /** @brief 返回当前账号状态。 @param req: HTTP 请求。
+     * @retval 发送结果。 @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    [[nodiscard]] esp_err_t sendAuthMe(httpd_req_t *req) noexcept;
+
+    /** @brief 显示登录页或跳转首页。 @param req: HTTP 请求。
+     * @retval 发送结果。 @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    static esp_err_t handleLoginGet(httpd_req_t *req) noexcept;
+
+    /** @brief 验证凭据并创建会话。 @param req: HTTP 请求。
+     * @retval 发送结果或要求关闭连接。 @note 仅 httpd 线程，可能阻塞，非 ISR。 */
+    static esp_err_t handleLoginPost(httpd_req_t *req) noexcept;
+
+    /** @brief 幂等注销会话。 @param req: HTTP 请求。
+     * @retval 发送结果。 @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    static esp_err_t handleLogout(httpd_req_t *req) noexcept;
+
+    /** @brief 查询当前账号状态。 @param req: HTTP 请求。
+     * @retval 发送结果。 @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    static esp_err_t handleAuthMe(httpd_req_t *req) noexcept;
+
+    /** @brief 更换当前账号密码并更新会话。 @param req: HTTP 请求。
+     * @retval 发送结果或要求关闭连接。 @note 仅 httpd 线程，可能阻塞于 NVS 或发送，非 ISR。 */
+    static esp_err_t handlePassword(httpd_req_t *req) noexcept;
+
+    /** @brief 发送门户或本地页面跳转。 @param req: HTTP 请求。 @param location: NUL 结尾的目标 URL。
+     * @retval 发送结果。 @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    static esp_err_t sendRedirect(httpd_req_t *req, const char *location) noexcept;
+
+    /** @brief 门户开启时将非规范 Host 重定向到登录页。 @param req: HTTP 请求。
+     * @retval 已发送重定向的结果，或无值表示可继续。 @note 仅 httpd 线程，可能阻塞，非 ISR。 */
+    [[nodiscard]] static std::optional<esp_err_t> redirectForeignHost(httpd_req_t *req) noexcept;
+
+    /** @brief 发送嵌入的 gzip 页面。 @param req: HTTP 请求。 @param page: 完整 gzip 数据。
+     * @retval 发送结果。 @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
+    static esp_err_t sendPage(httpd_req_t *req, std::span<const char> page) noexcept;
 
     // ---- WebServer.cpp（SoftAP + httpd 适配层）----
 
@@ -452,18 +537,18 @@ private:
     void scheduleTxDrain() noexcept;
 
     /**
-     * @brief httpd 工作队列回调：在 httpd 线程弹出 TX 邮箱、核对会话代号并异步发送
+     * @brief httpd 工作队列回调：弹出 TX 邮箱、核对 WS 代号和登录会话后发送
      * @param arg: WebModule 实例指针
-     * @note 仅 httpd 线程调用，不得读写模块业务状态；发送/丢弃后推进 txCompletedSeq。
+     * @note 仅 httpd 线程调用，可能阻塞于发送，非 ISR；发送/丢弃后推进 txCompletedSeq。
      */
     static void onTxDrainWork(void *arg) noexcept;
 
     /**
-     * @brief `GET /` 处理器：返回构建期 gzip 压缩并嵌入的静态单页
+     * @brief `GET /` 处理器：鉴权后返回嵌入的 gzip 页面
      * @param req: HTTP 请求对象
      * @retval ESP_OK 响应已发送
      * @retval 其他 发送错误
-     * @note 仅 httpd 线程调用，不访问模块可变业务状态。
+     * @note 仅 httpd 线程调用，可能阻塞于发送，非 ISR。
      */
     static esp_err_t handleRootGet(httpd_req_t *req) noexcept;
 
@@ -478,7 +563,7 @@ private:
 
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     /**
-     * @brief 强制门户系统探测路径处理器：返回 302 Found 重定向至 http://192.168.10.12/
+     * @brief 强制门户系统探测路径处理器：返回 302 Found 重定向至 http://192.168.10.12/login
      * @param req: HTTP 请求对象
      * @retval ESP_OK 重定向响应已发送
      * @retval 其他 发送错误
@@ -487,7 +572,7 @@ private:
     static esp_err_t handleCaptiveRedirect(httpd_req_t *req) noexcept;
 
     /**
-     * @brief 404 错误处理器：未匹配 GET 请求 302 重定向至配置页，非 GET 返回 404
+     * @brief 404 错误处理器：未匹配 GET 请求 302 重定向至登录页，非 GET 返回 404
      * @param req: HTTP 请求对象
      * @param err: httpd 错误码（HTTPD_404_NOT_FOUND）
      * @retval ESP_OK 响应已发送

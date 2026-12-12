@@ -532,6 +532,13 @@ target_compile_options(web_server_check PRIVATE -fno-exceptions -fno-rtti -Wall 
 target_link_libraries(web_server_check PRIVATE main_pure settings web_proto gnss Threads::Threads)
 add_test(NAME web_server_check COMMAND web_server_check)
 
+add_executable(web_auth_check WebAuthCheck.cpp ../../main/modules/web/WebAuthLogic.cpp)
+target_include_directories(web_auth_check PRIVATE ../../main)
+target_compile_features(web_auth_check PRIVATE cxx_std_23)
+target_compile_options(web_auth_check PRIVATE -UNDEBUG -fno-exceptions -fno-rtti
+    -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+add_test(NAME web_auth_check COMMAND web_auth_check)
+
 set(fence_host_sources
     ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
     ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
@@ -564,6 +571,8 @@ foreach(portal_mode on off)
         ${web_ota_src}
         ${PROJ_ROOT}/main/modules/web/WebServer.cpp
         ${PROJ_ROOT}/main/modules/web/WebCa.cpp
+        ${PROJ_ROOT}/main/modules/web/WebAuth.cpp
+        ${PROJ_ROOT}/main/modules/web/WebAuthLogic.cpp
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
         ${PROJ_ROOT}/main/modules/web/WebFence.cpp
@@ -598,6 +607,9 @@ foreach(portal_mode on off)
         CONFIG_RTK_WIFI_AP_PASSWORD="12345678"
         CONFIG_RTK_WIFI_AP_CHANNEL=1
         CONFIG_RTK_WIFI_IDLE_EXIT_S=300
+        CONFIG_RTK_WEB_AUTH_DEFAULT_USER="admin"
+        CONFIG_RTK_WEB_AUTH_DEFAULT_PASS="12345678"
+        CONFIG_RTK_WEB_AUTH_SESSION_IDLE_S=900
         CONFIG_RTK_FACTORY_KEY="123456"
         CONFIG_HTTPD_WS_SUPPORT=1
         CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=1

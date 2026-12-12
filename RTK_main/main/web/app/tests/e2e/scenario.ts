@@ -12,7 +12,7 @@ export const test = base.extend<Options>({
     scenarioArgs: [[], { option: true }],
     async scenarioOrigin({ scenario, scenarioArgs }, use) {
         const server = spawn("python3", ["-B", "tools/web_mock/web_mock.py", "--host", "127.0.0.1", "--port", "0",
-            "--index", "builds/web-dist/index.html.gz", "--scenario", scenario, ...scenarioArgs], { cwd: repo });
+            "--no-auth", "--index", "builds/web-dist/index.html.gz", "--scenario", scenario, ...scenarioArgs], { cwd: repo });
         const stopped = once(server, "close");
         let log = "";
         try {

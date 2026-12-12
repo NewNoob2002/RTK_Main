@@ -15,6 +15,7 @@ import sys
 import zlib
 
 MAX_GZIP_BYTES = 96 * 1024
+MAX_LOGIN_GZIP_BYTES = 8192
 PRECOMPRESSED_NAME = "index.html.gz"
 
 
@@ -96,10 +97,11 @@ def main() -> int:
         default=repo_root / "main" / "web" / "ui",
         help="Path to web UI source directory",
     )
+    parser.add_argument("--login", action="store_true", help="Pack the independent login page (8 KiB cap)")
     parser.add_argument(
         "--out",
         type=pathlib.Path,
-        default=repo_root / "builds" / "w4-pack" / "index.html.gz",
+        default=None,
         help="Output .html.gz path",
     )
     parser.add_argument(
@@ -120,26 +122,32 @@ def main() -> int:
         "(build-post.mjs uses it to obtain the canonical HTML, the shipped zopfli gzip is capped separately)",
     )
     args = parser.parse_args()
+    if args.login and (args.no_size_check or args.no_precompressed):
+        parser.error("--login always uses stdlib gzip and enforces the 8 KiB cap")
     if args.no_size_check and not args.no_precompressed:
         parser.error("--no-size-check requires --no-precompressed")
 
+    filename = "login.html.gz" if args.login else PRECOMPRESSED_NAME
+    output = args.out or repo_root / "builds" / "w4-pack" / filename
+    limit = MAX_LOGIN_GZIP_BYTES if args.login else MAX_GZIP_BYTES
     try:
-        raw = pack_ui(args.ui_dir)
+        if args.login:
+            raw = (args.ui_dir / "login.html").read_bytes()
+            gz, source = gzip.compress(raw, compresslevel=9, mtime=0), "source=stdlib"
+        else:
+            raw = pack_ui(args.ui_dir)
+            gz, source = choose_gzip(raw, args.ui_dir, not args.no_precompressed)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    gz, source = choose_gzip(raw, args.ui_dir, not args.no_precompressed)
 
-    print(
-        f"raw={len(raw)} B, gzip={len(gz)} B / {MAX_GZIP_BYTES} B "
-        f"({len(gz) * 100.0 / MAX_GZIP_BYTES:.1f}%), {source}"
-    )
-    if len(gz) > MAX_GZIP_BYTES and not args.no_size_check:
-        print(f"ERROR: gzip size {len(gz)} exceeds {MAX_GZIP_BYTES} B", file=sys.stderr)
+    print(f"raw={len(raw)} B, gzip={len(gz)} B / {limit} B ({len(gz) * 100.0 / limit:.1f}%), {source}")
+    if len(gz) > limit and not args.no_size_check:
+        print(f"ERROR: gzip size {len(gz)} exceeds {limit} B", file=sys.stderr)
         return 1
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(gz)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(gz)
     if args.out_html is not None:
         args.out_html.parent.mkdir(parents=True, exist_ok=True)
         args.out_html.write_bytes(raw)

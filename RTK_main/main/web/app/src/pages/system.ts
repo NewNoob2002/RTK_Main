@@ -16,6 +16,7 @@ import { languagePicker, themePicker } from "../ui/preferences";
 import type { PageContext } from "./context";
 import { OVERVIEW_CARDS } from "./overview";
 import { copyButton, mono } from "./p4b-shared";
+import { webAccount } from "./web-account";
 
 /** Builds an in-place readout with labels and safe text values. */
 export interface Readout {
@@ -62,7 +63,7 @@ export function system(ctx: PageContext) {
     const language = languagePicker(store, lang);
     const layoutResult = h("p", { attrs: { class: "muted", hidden: true } });
     const reset = button({ label: t(lang, "resetCards"), icon: "refresh-cw", onClick: () => {
-        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-backup", "system-maintenance",
+        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-backup", "system-maintenance", "system-account",
             "firmware-info", "firmware-update", "factory-access", "factory-maintenance",
             "g-rx", "g-rt", "g-cn", "g-cu", "o-gt", "o-ct", "o-rt", "n-wf", "n-un", "n-st", "n-fg",
             "t-fg", "t-st", "b-wl", "b-pr", "d-rn", "d-fe", "d-hp", "d-tk"]) {
@@ -234,7 +235,8 @@ export function system(ctx: PageContext) {
             result.el,
         ]), memory: { store, id: "system-maintenance" } }),
     ];
-    for (const component of [...panels, theme, language, reset, confirmation, action, exportBtn, applyBtn, cancelImportBtn]) {
+    const account = webAccount(ctx);
+    for (const component of [...panels, account, theme, language, reset, confirmation, action, exportBtn, applyBtn, cancelImportBtn]) {
         if (component.destroy) scope.add(component.destroy);
     }
     scope.add(() => { importReader?.abort(); disposed = true; });
@@ -255,6 +257,7 @@ export function system(ctx: PageContext) {
     return {
         el: h("div", { attrs: { class: "page-stack" } }, [
             h("div", { attrs: { class: "pb-two" } }, [panels[0]!.el, panels[1]!.el]),
+            account.el,
             panels[2]!.el,
             panels[3]!.el,
             confirmation.el,

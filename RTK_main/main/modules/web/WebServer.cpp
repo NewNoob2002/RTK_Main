@@ -24,10 +24,8 @@
 #include "esp_http_server.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
-#include "sdkconfig.h"
-#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
 #include "lwip/sockets.h"
-#endif
+#include "sdkconfig.h"
 
 #include "AppContext.hpp"
 #include "def/SystemDef.hpp"
@@ -43,7 +41,7 @@
 
 namespace app {
 
-// CMake EMBED_FILES 生成的构建期 gzip 单页二进制起止符号（<= 64 KiB，外部链接）。
+// CMake EMBED_FILES 生成的构建期 gzip 单页二进制起止符号（<= 96 KiB，外部链接）。
 extern const char kWebUiGzStart asm("_binary_index_html_gz_start");
 extern const char kWebUiGzEnd asm("_binary_index_html_gz_end");
 
@@ -61,9 +59,9 @@ constexpr uint16_t kMaxHttpSockets = 3U;
 // 默认 4096 B 栈在 CA 证书 X.509 解析后最坏仅余 264 B（HIL B16）；仅 Wi-Fi 模式生效，蓝牙 +0 B。
 constexpr size_t kHttpdStackBytes = 5120U;
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-constexpr uint16_t kBaseUriHandlers = 9U; // 基础 3 条，加 CA 3 条及 OTA 3 条。
+constexpr uint16_t kBaseUriHandlers = 14U; // 基础 3 条、账号 5 条、CA 3 条及 OTA 3 条。
 #else
-constexpr uint16_t kBaseUriHandlers = 6U; // 基础 3 条，加 CA 3 条。
+constexpr uint16_t kBaseUriHandlers = 11U; // 基础 3 条、账号 5 条及 CA 3 条。
 #endif
 constexpr uint16_t kUriHandlerMargin = 2U;
 constexpr uint32_t kMsPerSecond = 1000U;
@@ -76,14 +74,11 @@ constexpr uint8_t kApMaskLow = 0U;
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
 constexpr std::string_view kApHost = "192.168.10.12";
 constexpr std::string_view kApHostPort80 = "192.168.10.12:80";
-constexpr const char *kCaptivePortalUrl = "http://192.168.10.12/";
-constexpr size_t kCaptivePortalUriBufBytes = 22U; // B，"http://192.168.10.12/" + NUL
-// ESP-IDF esp_netif_dhcps_option(ESP_NETIF_CAPTIVEPORTAL_URI) 只保存指针（esp_netif.h:580），须静态存储。
-constinit std::array<char, kCaptivePortalUriBufBytes> s_captive_portal_uri = {
-    'h', 't', 't', 'p', ':', '/', '/', '1', '9', '2', '.',
-    '1', '6', '8', '.', '1', '0', '.', '1', '2', '/', '\0',
-};
-constexpr uint32_t kCaptivePortalUriLen = static_cast<uint32_t>(s_captive_portal_uri.size() - 1U);
+constexpr auto kCaptivePortalUrl = std::to_array("http://192.168.10.12/login");
+static_assert(kCaptivePortalUrl.size() == WebModule::Runtime::kCaptivePortalUriBufBytes);
+// DHCP 选项长度为 1 字节；本 URL 长度 26，不包含 NUL。
+static_assert(kCaptivePortalUrl.size() - 1U <= std::numeric_limits<uint8_t>::max());
+constexpr uint32_t kCaptivePortalUriLen = kCaptivePortalUrl.size() - 1U;
 constexpr size_t kMaxDnsPacketsPerPoll = 4U;
 constexpr uint32_t kDnsRetryIntervalMs = 1000U; // ms，DNS 异常关闭后在 poll 中的重试间隔
 constexpr uint32_t kDnsErrOpRx = 1U;
@@ -106,7 +101,9 @@ constexpr uint16_t kMaxUriHandlers =
 constexpr uint16_t kMaxUriHandlers = kBaseUriHandlers + kUriHandlerMargin;
 #endif
 
-// RFC 6455 关闭码（大端两字节）：1003 Unsupported Data、1009 Message Too Big。
+// RFC 6455 关闭码（大端两字节）：4401 未认证、1003 Unsupported Data、1009 Message Too Big。
+constexpr uint8_t kWsCloseAuthHi = 0x11U;
+constexpr uint8_t kWsCloseAuthLo = 0x31U;
 constexpr uint8_t kWsCloseUnsupportedHi = 0x03U;
 constexpr uint8_t kWsCloseUnsupportedLo = 0xEBU;
 constexpr uint8_t kWsCloseTooBigHi = 0x03U;
@@ -270,13 +267,14 @@ void sendWsBusyAck(httpd_req_t *req, uint16_t reqId) noexcept
 
 /**
  * @brief 配置 SoftAP 静态 IP 192.168.10.12/24、DHCP 选项 114 并重启 DHCP 服务
- * @param netif: SoftAP 对应的 esp_netif 句柄
+ * @param runtime: 已绑定 SoftAP netif 的 Wi-Fi 运行态
  * @retval ESP_OK 配置成功
  * @retval 其他 IDF 错误码
  * @note 仅启动任务调用，可阻塞，非 ISR。
  */
-esp_err_t configureApIpAndDhcp(esp_netif_t *netif) noexcept
+esp_err_t configureApIpAndDhcp(WebModule::Runtime &runtime) noexcept
 {
+    auto *netif = runtime.apNetif;
     esp_err_t err = esp_netif_dhcps_stop(netif);
     if ((err != ESP_OK) && (err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED)) {
         return err;
@@ -291,8 +289,10 @@ esp_err_t configureApIpAndDhcp(esp_netif_t *netif) noexcept
         return err;
     }
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+    // IDF 借用地址，存储必须覆盖 DHCP 服务的生命周期。
+    runtime.captivePortalUri = kCaptivePortalUrl;
     err = esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI,
-                                 s_captive_portal_uri.data(), kCaptivePortalUriLen);
+                                 runtime.captivePortalUri.data(), kCaptivePortalUriLen);
     if (err != ESP_OK) {
         return err;
     }
@@ -334,30 +334,6 @@ esp_err_t configureApIpAndDhcp(esp_netif_t *netif) noexcept
     }
     const std::string_view host{hostBuf.data(), hostLen};
     return (host == kApHost) || (host == kApHostPort80);
-}
-
-/**
- * @brief 发送 302 Found 强制门户重定向响应（空体 + Cache-Control: no-store）
- * @param req: HTTP 请求对象
- * @retval ESP_OK 响应已发送
- * @retval 其他 发送错误
- * @note 仅 httpd 线程调用，不访问模块可变业务状态。
- */
-esp_err_t sendCaptiveRedirect(httpd_req_t *req) noexcept
-{
-    esp_err_t err = httpd_resp_set_status(req, "302 Found");
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = httpd_resp_set_hdr(req, "Location", kCaptivePortalUrl);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    if (err != ESP_OK) {
-        return err;
-    }
-    return httpd_resp_send(req, nullptr, 0);
 }
 
 using HttpdUriHandlerFn = esp_err_t (*)(httpd_req_t *);
@@ -449,13 +425,38 @@ void WebModule::onWifiEvent(void *arg, esp_event_base_t /*base*/, int32_t eventI
     }
 }
 
-esp_err_t WebModule::handleRootGet(httpd_req_t *req) noexcept
+esp_err_t WebModule::sendRedirect(httpd_req_t *req, const char *location) noexcept
+{
+    esp_err_t err = httpd_resp_set_status(req, "302 Found");
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = httpd_resp_set_hdr(req, "Location", location);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (err != ESP_OK) {
+        return err;
+    }
+    return httpd_resp_send(req, nullptr, 0);
+}
+
+std::optional<esp_err_t> WebModule::redirectForeignHost(httpd_req_t *req) noexcept
 {
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     if (!isCanonicalApHost(req)) {
-        return sendCaptiveRedirect(req);
+        const auto sent = sendRedirect(req, kCaptivePortalUrl.data());
+        return req->content_len != 0U && sent == ESP_OK ? ESP_FAIL : sent;
     }
+#else
+    static_cast<void>(req);
 #endif
+    return std::nullopt;
+}
+
+esp_err_t WebModule::sendPage(httpd_req_t *req, std::span<const char> page) noexcept
+{
     esp_err_t err = httpd_resp_set_type(req, "text/html; charset=utf-8");
     if (err != ESP_OK) {
         return err;
@@ -468,9 +469,20 @@ esp_err_t WebModule::handleRootGet(httpd_req_t *req) noexcept
     if (err != ESP_OK) {
         return err;
     }
-    const size_t bodyLen = embeddedPageBytes();
-    // 嵌入页面由构建期 pack.py 限制 <= 64 KiB，转为 ssize_t 无损。
-    return httpd_resp_send(req, &kWebUiGzStart, static_cast<ssize_t>(bodyLen));
+    // 两个页面的构建期容量上限均在 ssize_t 范围内。
+    return httpd_resp_send(req, page.data(), static_cast<ssize_t>(page.size()));
+}
+
+esp_err_t WebModule::handleRootGet(httpd_req_t *req) noexcept
+{
+    if (const auto redirect = redirectForeignHost(req); redirect) {
+        return *redirect;
+    }
+    auto &self = *static_cast<WebModule *>(req->user_ctx);
+    if (self.requestSession(req) == 0U) {
+        return sendRedirect(req, "/login");
+    }
+    return sendPage(req, {&kWebUiGzStart, embeddedPageBytes()});
 }
 
 esp_err_t WebModule::handleFaviconGet(httpd_req_t *req) noexcept
@@ -485,13 +497,13 @@ esp_err_t WebModule::handleFaviconGet(httpd_req_t *req) noexcept
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
 esp_err_t WebModule::handleCaptiveRedirect(httpd_req_t *req) noexcept
 {
-    return sendCaptiveRedirect(req);
+    return sendRedirect(req, kCaptivePortalUrl.data());
 }
 
 esp_err_t WebModule::handleNotFound(httpd_req_t *req, httpd_err_code_t /*err*/) noexcept
 {
     if (req->method == HTTP_GET) {
-        return sendCaptiveRedirect(req);
+        return sendRedirect(req, kCaptivePortalUrl.data());
     }
     // 非 GET 保持 IDF 原生 404 关闭连接语义（返回非 ESP_OK 触发底层关连接）。
     const esp_err_t sendErr = httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not Found");
@@ -505,6 +517,15 @@ esp_err_t WebModule::handleWsPostHandshake(httpd_req_t *req) noexcept
     auto *self = static_cast<WebModule *>(req->user_ctx);
     if ((self == nullptr) || (self->rt_ == nullptr) ||
         self->rt_->powerPauseRequested.load(std::memory_order_acquire)) {
+        return ESP_FAIL;
+    }
+#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+    const auto sessionId = isCanonicalApHost(req) ? self->requestSession(req) : 0U;
+#else
+    const auto sessionId = self->requestSession(req);
+#endif
+    if (sessionId == 0U) {
+        sendWsCloseCode(req, kWsCloseAuthHi, kWsCloseAuthLo);
         return ESP_FAIL;
     }
     const int fd = httpd_req_to_sockfd(req);
@@ -531,11 +552,25 @@ esp_err_t WebModule::handleWsPostHandshake(httpd_req_t *req) noexcept
     }
     for (auto &slot : self->rt_->httpdSessions) {
         if (!slot.active) {
-            slot = HttpdSession{.active = true, .fd = fd, .gen = gen};
+            slot = HttpdSession{.active = true, .fd = fd, .gen = gen, .sessionId = sessionId};
             return ESP_OK;
         }
     }
     return ESP_FAIL;
+}
+
+const WebModule::HttpdSession *WebModule::validateWsSession(httpd_req_t *req, int fd) noexcept
+{
+    const auto *session = findHttpdSession(fd);
+    if (session == nullptr) {
+        traceWeb(WebTrace::kWsReject, kRejectUnregistered, static_cast<uint32_t>(fd));
+        return nullptr;
+    }
+    if (!rt_->authSessions.touch(session->sessionId, rtos::nowMs(), authIdleMs())) {
+        sendWsCloseCode(req, kWsCloseAuthHi, kWsCloseAuthLo);
+        return nullptr;
+    }
+    return session;
 }
 
 esp_err_t WebModule::handleWs(httpd_req_t *req) noexcept
@@ -547,9 +582,8 @@ esp_err_t WebModule::handleWs(httpd_req_t *req) noexcept
         return ESP_FAIL;
     }
     const int fd = httpd_req_to_sockfd(req);
-    const auto *session = self->findHttpdSession(fd);
+    const auto *session = self->validateWsSession(req, fd);
     if (session == nullptr) {
-        traceWeb(WebTrace::kWsReject, kRejectUnregistered, static_cast<uint32_t>(fd));
         return ESP_FAIL;
     }
     httpd_ws_frame_t wsPkt{};
@@ -598,6 +632,30 @@ esp_err_t WebModule::handleWs(httpd_req_t *req) noexcept
     return ESP_OK;
 }
 
+void WebModule::closeAuthSocket(HttpdSession &session) noexcept
+{
+    if (session.sessionId == 0U) {
+        return; // 已提交关连接，保留槽位供 onHttpdClose 投递断开事件。
+    }
+    session.sessionId = 0U;
+    if (httpd_ws_get_fd_info(rt_->httpd, session.fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+        std::array<uint8_t, 2U> code{kWsCloseAuthHi, kWsCloseAuthLo};
+        httpd_ws_frame_t frame{};
+        frame.final = true;
+        frame.type = HTTPD_WS_TYPE_CLOSE;
+        frame.payload = code.data();
+        frame.len = code.size();
+        static_cast<void>(httpd_ws_send_frame_async(rt_->httpd, session.fd, &frame));
+    }
+    const auto error = httpd_sess_trigger_close(rt_->httpd, session.fd);
+    if (error != ESP_OK) {
+        traceWeb(WebTrace::kWsCloseErr, static_cast<uint32_t>(session.fd),
+                 static_cast<uint32_t>(error));
+        // 只终止 I/O；描述符及断开通知仍由 httpd 所有。
+        static_cast<void>(shutdown(session.fd, SHUT_RDWR));
+    }
+}
+
 void WebModule::onHttpdClose(httpd_handle_t hd, int sockfd) noexcept
 {
     // global_user_ctx 在 httpd_start 前固定设为 WebModule 实例指针。
@@ -625,9 +683,14 @@ void WebModule::onTxDrainWork(void *arg) noexcept
     while (self->rt_->txMailbox.tryPop(*self->rt_->httpdTxFrame)) {
         const int fd = self->rt_->httpdTxFrame->fd;
         const uint32_t gen = self->rt_->httpdTxFrame->gen;
-        const auto *session = self->findHttpdSession(fd);
+        auto *session = self->findHttpdSession(fd);
         if ((session != nullptr) && (session->gen == gen) &&
             (httpd_ws_get_fd_info(self->rt_->httpd, fd) == HTTPD_WS_CLIENT_WEBSOCKET)) {
+            if (!self->rt_->authSessions.valid(session->sessionId, rtos::nowMs(), authIdleMs())) {
+                self->closeAuthSocket(*session);
+                self->rt_->txCompletedSeq.fetch_add(1U, std::memory_order_release);
+                continue;
+            }
             httpd_ws_frame_t frame{};
             frame.final = true;
             frame.type = HTTPD_WS_TYPE_TEXT;
@@ -697,7 +760,7 @@ fw::Result WebModule::initSoftApNetif() noexcept
     if (rt_->apNetif == nullptr) {
         return failInit("create default wifi ap netif", ESP_ERR_NO_MEM);
     }
-    err = configureApIpAndDhcp(rt_->apNetif);
+    err = configureApIpAndDhcp(*rt_);
     if (err != ESP_OK) {
         return failInit("SoftAP IP/DHCP config", err);
     }
@@ -799,8 +862,11 @@ fw::Result WebModule::startHttpd() noexcept
 
 esp_err_t WebModule::registerHttpAddons() noexcept
 {
-    auto err = registerCaHandlers(rt_->httpd,
-                                  std::span{rt_->httpdTxFrame->data}.first<kCaHttpScratchBytes>());
+    auto err = registerAuthHandlers();
+    if (err == ESP_OK) {
+        err = registerCaHandlers(rt_->httpd,
+                                 std::span{rt_->httpdTxFrame->data}.first<kCaHttpScratchBytes>());
+    }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (err == ESP_OK) {
         err = registerOtaHandlers();
@@ -1110,6 +1176,9 @@ fw::Result WebModule::init() noexcept
         return fw::Result::kInvalidState;
     }
     resetRuntimeState();
+    if (const auto error = initAuth(); error != ESP_OK) {
+        return failInit("auth NVS read", error);
+    }
     const fw::Result step = startNetworkStack(ssid);
     if (!fw::isOk(step)) {
         return step;

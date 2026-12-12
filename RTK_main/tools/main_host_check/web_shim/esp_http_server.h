@@ -33,6 +33,7 @@ typedef struct httpd_req {
     const char *host;
     const char *content_length;
     const char *content_type;
+    const char *cookie;
 } httpd_req_t;
 
 typedef enum {

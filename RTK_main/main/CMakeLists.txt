@@ -5,6 +5,7 @@
 set(web_priv_requires esp_wifi esp_netif esp_event esp_http_server)
 set(web_embed_files "")
 set(web_ui_gz "${CMAKE_CURRENT_BINARY_DIR}/index.html.gz")
+set(web_login_gz "${CMAKE_CURRENT_BINARY_DIR}/login.html.gz")
 set(web_config_enabled ON)
 if(DEFINED CONFIG_RTK_WIFI_CONFIG_ENABLE AND NOT CONFIG_RTK_WIFI_CONFIG_ENABLE)
     set(web_config_enabled OFF)
@@ -49,9 +50,15 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
                         "${web_ui_dir}/app.js"
                         "${web_ui_dir}/index.html.gz"
                         "${web_ui_dir}/logo.png"
-                COMMENT "Packing and gzipping web UI (<= 64 KiB)"
+                COMMENT "Packing and gzipping web UI (<= 96 KiB)"
                 VERBATIM)
-            set(web_embed_files "${web_ui_gz}")
+            add_custom_command(
+                OUTPUT "${web_login_gz}"
+                COMMAND python3 "${web_pack_script}" --login --ui-dir "${web_ui_dir}" --out "${web_login_gz}"
+                DEPENDS "${web_pack_script}" "${web_ui_dir}/login.html"
+                COMMENT "Packing and gzipping Web login (<= 8 KiB)"
+                VERBATIM)
+            set(web_embed_files "${web_ui_gz}" "${web_login_gz}")
         endif()
     endif()
 endif()
