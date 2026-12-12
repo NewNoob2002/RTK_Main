@@ -5148,7 +5148,19 @@ void phoneNtripQueryWriteback()
     constexpr std::string_view kPassword = "test-password-16";
     std::memcpy(cfg.host.data(), "caster.example", 14U);
     std::ranges::copy(kPassword, cfg.pass.begin());
+    std::fill_n(cfg.user.begin(), 63, 'u');
     context.data.ntripConfig.write(cfg);
+    settings::Ticket rev2Ticket{};
+    CHECK(context.settings.set("ntrip.rev2", "1", settings::Caller::kConsole, rev2Ticket) ==
+          settings::Error::kOk);
+    runExecutorRound(s_linkRound);
+    fw::CommandResult rev2Result{};
+    CHECK(context.settings.poll(rev2Ticket, rev2Result) == settings::PollState::kDone &&
+          fw::isOk(rev2Result.status));
+    settings::Value value{};
+    CHECK(context.settings.get("ntrip.rev2", value) && value.boolVal);
+    CHECK(context.settings.get("ntrip.user", value) && value.fullTextView() == cfg.user.data());
+    cfg.rev2 = true;
     context.data.ntripStatus.write({.state = cellular::NtripState::kStreaming});
 
     constexpr uint16_t kMsg = 0x12U;
@@ -5177,6 +5189,7 @@ void phoneNtripQueryWriteback()
     proto::FrameParser queryParser{};
     const auto query = parse(0U, proto::msg_type::kQueryRes, queryParser);
     CHECK(query.size() == 112U && query[108U] == 1U);
+    CHECK(std::ranges::equal(query.subspan(60U, 16U), std::array<uint8_t, 16U>{}));
     send(proto::msg_type::kSet, query);
     CHECK(s_write_calls == 1U);
     runExecutorRound(s_linkRound);
@@ -6232,6 +6245,8 @@ void ntripTableReopen()
         bool pdp = false;
         bool tableReadable = false;
         bool sendOnTable = false;
+        bool continuation = false;
+        bool streamReadable = false;
         bool lateTableClose = false;
         bool rejectStream = false;
     } modem{rt.fsm};
@@ -6289,16 +6304,37 @@ void ntripTableReopen()
                 } else if (at.starts_with("AT+QISEND=")) {
                     m.sendOnTable = at.starts_with("AT+QISEND=1,");
                     m.reply = "\r\n> ";
-                } else if (at.starts_with("GET /ABCDEFGHIJKLMNOP ") && !m.sendOnTable) {
+                } else if (at.starts_with("GET /")) {
+                    CHECK(at.size() == 256U &&
+                          at.find("Ntrip-Version: Ntrip/2.0") != std::string_view::npos);
+                    CHECK(m.sendOnTable ? at.starts_with("GET / ")
+                                        : at.starts_with("GET /ABCDEFGHIJKLMNOP "));
+                    m.continuation = true;
+                    m.reply = "\r\nSEND OK\r\n";
+                } else if (m.continuation && !m.sendOnTable) {
+                    CHECK(at.ends_with("Connection: close\r\n\r\n"));
+                    m.continuation = false;
+                    m.streamReadable = true;
                     ++m.streamRequests;
                     m.reply = "\r\nSEND OK\r\n";
                     m.urc = "\r\n+QIURC: \"recv\",0\r\n";
-                } else if (at.starts_with("GET / ") && m.sendOnTable) {
+                } else if (m.continuation && m.sendOnTable) {
+                    CHECK(at.ends_with("Connection: close\r\n\r\n"));
+                    m.continuation = false;
                     ++m.tableRequests;
                     m.tableReadable = true;
                     m.reply = "\r\nSEND OK\r\n";
                     m.urc = "\r\n+QIURC: \"recv\",1\r\n";
                 } else if (at.starts_with("AT+QIRD=0,")) {
+                    if (!std::exchange(m.streamReadable, false)) {
+                        m.reply = "\r\n+QIRD: 0\r\n\r\nOK\r\n";
+                        return true;
+                    }
+                    if (m.streamRequests == 4U) {
+                        m.reply =
+                            "\r\n+QIRD: 66\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nRT\r\n2\r\nCM\r\n0\r\n\r\n\r\nOK\r\n";
+                        return true;
+                    }
                     m.reply = m.rejectStream
                                   ? "\r\n+QIRD: 27\r\nHTTP/1.0 401 Unauthorized\r\n\r\nOK\r\n"
                                   : "\r\n+QIRD: 14\r\nICY 200 OK\r\n\r\n\r\nOK\r\n";
@@ -6359,6 +6395,9 @@ void ntripTableReopen()
     CHECK(until(1000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsCa; }));
     CHECK(modem.tlsCommands == 1U && modem.streamOpens == 0U);
     cfg.tls = false;
+    cfg.rev2 = true;
+    std::fill_n(cfg.user.begin(), 63, 'u');
+    std::fill_n(cfg.pass.begin(), 63, 'p');
     context.data.ntripConfig.write(cfg);
 
     CHECK(until(10000U, streaming));
@@ -6396,12 +6435,17 @@ void ntripTableReopen()
     CHECK(until(2000U, [&] { return modem.streamOpens == 3U && streaming(); }));
     CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
 
+    // 第四次响应以正常终块结束，不等远端 URC 就重新建流。
+    CHECK(rt.fsm.closeConn(0U));
+    CHECK(until(3000U, [&] { return modem.streamOpens == 5U && streaming(); }));
+    CHECK(rt.ntrip.streamBytes() == 4U && rt.ntrip.streamBlocks() == 2U);
+    CHECK(rt.ntrip.error() == cellular::NtripError::kNone);
     // 达到认证失败限制之后，关闭槽位且不再提交新的 QIOPEN。
     modem.rejectStream = true;
     CHECK(rt.fsm.closeConn(0U));
     CHECK(until(15000U, [&] { return !rt.ntrip.retry() && !rt.fsm.connOpen(0U); }));
     const unsigned attempts = modem.streamOpens;
-    CHECK(attempts == 3U + cellular::kNtripAuthFailLimit);
+    CHECK(attempts == 5U + cellular::kNtripAuthFailLimit);
     static_cast<void>(until(5000U, [] { return false; }));
     CHECK(modem.streamOpens == attempts && rt.ntrip.error() == cellular::NtripError::kAuth);
     CHECK(rt.fsm.phase() == cellular::Phase::kReady);
@@ -6655,7 +6699,7 @@ void ntripRecordPersistence()
     CHECK(context.data.ntripConfig.read() == cfg);
 
     // 记录头长度必须与实际长度一致（4 字节头：ver/rsv/u16 len LE）。
-    std::array<uint8_t, 140U> raw{};
+    std::array<uint8_t, 235U> raw{};
     size_t rawLen = raw.size();
     CHECK(nvs_get_blob(nvs, "cfg", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
     CHECK(nvs_set_blob(nvs, "cfg", raw.data(), raw.size() - 1U) == ESP_OK);
@@ -6674,7 +6718,7 @@ void ntripRecordPersistence()
     CHECK(context.data.ntripConfig.read() == cfg);
 
     for (const auto [offset, badByte] : std::array<std::pair<size_t, uint8_t>, 4U>{
-             {{136U, 2U}, {137U, 61U}, {138U, 3U}, {67U, 'x'}}}) {
+             {{230U, 2U}, {231U, 61U}, {232U, 3U}, {67U, 'x'}}}) {
         auto corrupt = raw;
         corrupt[offset] = badByte;
         CHECK(nvs_set_blob(nvs, "cfg", corrupt.data(), corrupt.size()) == ESP_OK);
@@ -6684,8 +6728,8 @@ void ntripRecordPersistence()
         CHECK(context.data.ntripConfig.read() == defaults);
     }
     auto zeroPort = raw;
-    zeroPort[134U] = 0U;
-    zeroPort[135U] = 0U;
+    zeroPort[228U] = 0U;
+    zeroPort[229U] = 0U;
     CHECK(nvs_set_blob(nvs, "cfg", zeroPort.data(), zeroPort.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
@@ -6703,10 +6747,10 @@ void ntripRecordPersistence()
     nvs_shim_clear_key_fail();
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && context.data.ntripConfig.read().tls);
-    std::array<uint8_t, 140U> actual{};
+    std::array<uint8_t, 235U> actual{};
     size_t actualLen = actual.size();
     auto expectedTls = raw;
-    expectedTls.back() = 1U;
+    expectedTls[233U] = 1U;
     CHECK(nvs_get_blob(nvs, "cfg", actual.data(), &actualLen) == ESP_OK && actual == expectedTls);
 
     ModuleTestAccess::resetStorageForReboot();
@@ -6723,6 +6767,35 @@ void ntripRecordPersistence()
     actualLen = actual.size();
     CHECK(nvs_get_blob(nvs, "cfg", actual.data(), &actualLen) == ESP_OK && actual == raw);
 
+    CHECK(raw.front() == 3U);
+    std::array<uint8_t, 140U> old{2U, 0U, 140U};
+    std::copy_n(raw.begin() + 4, 113, old.begin() + 4);
+    std::copy_n(raw.begin() + 164, 17, old.begin() + 117);
+    std::copy_n(raw.begin() + 228, 5, old.begin() + 134);
+    old.back() = 1U;
+    CHECK(nvs_set_blob(nvs, "cfg", old.data(), old.size()) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == tlsCfg);
+    patch.mask = kNtripRev2Patch;
+    patch.value.rev2 = true;
+    context.data.ntripPatch.write(patch);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+    patch.mask = 16U | 32U;
+    std::fill_n(patch.value.user.begin(), 63, 'u');
+    std::fill_n(patch.value.pass.begin(), 63, 'p');
+    context.data.ntripPatch.write(patch);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    tlsCfg.rev2 = true;
+    tlsCfg.user = patch.value.user;
+    tlsCfg.pass = patch.value.pass;
+    CHECK(context.data.ntripConfig.read() == tlsCfg);
     actual.back() = 2U;
     CHECK(nvs_set_blob(nvs, "cfg", actual.data(), actual.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();

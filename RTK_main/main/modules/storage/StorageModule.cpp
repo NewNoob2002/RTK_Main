@@ -865,7 +865,8 @@ esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
                    .enable = static_cast<uint8_t>(cfg.enable),           // bool 转换为 0 或 1。
                    .interval = cfg.ggaIntervalS,
                    .source = static_cast<uint8_t>(cfg.source)}, // 枚举底层为 u8。
-        .tls = static_cast<uint8_t>(cfg.tls)};                  // bool 转换为 0 或 1。
+        .tls = cfg.tls,
+        .rev2 = cfg.rev2}; // bool 转换为 0 或 1。
     if (!store::validRecord(record)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -929,6 +930,7 @@ void StorageModule::loadNtripConfig() noexcept
             .ggaIntervalS = fields.interval,
             .source = static_cast<cellular::RtcmSourceMode>(fields.source),
             .tls = record.tls != 0U,
+            .rev2 = record.rev2 != 0U,
         };
     }
     ctx().data.ntripConfig.write(cfg);
@@ -957,7 +959,9 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
         return;
     }
     auto cfg = data.ntripConfig.read();
-    if ((patch.mask & kNtripTlsPatch) != 0U) {
+    if (patch.mask == kNtripRev2Patch) {
+        cfg.rev2 = patch.value.rev2;
+    } else if ((patch.mask & (kNtripTlsPatch | kNtripRev2Patch)) != 0U) {
         if (patch.mask != kNtripTlsPatch) {
             result.status = fw::Result::kInvalidArg;
             return;

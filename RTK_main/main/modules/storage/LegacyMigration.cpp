@@ -588,7 +588,12 @@ bool moveNtrip(nvs_handle_t legacy) noexcept
     if (readCfgRecord(kNtripTarget, record) == ESP_OK) {
         previous = record;
     }
-    const auto base = overlayBlob(legacy, kBase, record.fields, NtripFields{}, validNtripFields);
+    NtripFields old{};
+    const auto base = overlayBlob(legacy, kBase, old, NtripFields{},
+                                  [](const auto &fields) { return validNtripFields(fields); });
+    if (base != ESP_ERR_NVS_NOT_FOUND) {
+        record.fields = expandNtrip(old);
+    }
     uint8_t tls = 0U;
     auto ext = nvs_get_u8(legacy, kTls, &tls);
     if (ext == ESP_OK && tls > 1U) {

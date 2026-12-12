@@ -88,8 +88,8 @@ export const SETTINGS = {
     "ntrip.host": config("ntrip.host", "ntrip", text(63, NTRIP_HOST)),
     "ntrip.port": config("ntrip.port", "ntrip", integer(1, 65535)),
     "ntrip.mount": config("ntrip.mount", "ntrip", text(31)),
-    "ntrip.user": config("ntrip.user", "ntrip", text(16, NTRIP_USER)),
-    "ntrip.pass": confirmedBy(config("ntrip.pass", "ntrip", text(16)), "ack"),
+    "ntrip.user": config("ntrip.user", "ntrip", text(63, NTRIP_USER)),
+    "ntrip.pass": confirmedBy(config("ntrip.pass", "ntrip", text(63)), "ack"),
     "ntrip.gga_interval": config("ntrip.gga_interval", "ntrip", integer(0, 60), "s"),
     "rtcm.source": config("rtcm.source", "ntrip", { kind: "enum", values: ["auto", "phone", "ntrip"] }),
 } as const satisfies Record<string, Setting>;

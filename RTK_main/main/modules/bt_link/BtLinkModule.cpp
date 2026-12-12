@@ -487,9 +487,11 @@ core::PhoneNtripConfig BtLinkModule::onReadNtrip(const void *ctx) noexcept
 bool BtLinkModule::onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw, uint32_t) noexcept
 {
     auto *self = static_cast<BtLinkModule *>(ctx);
-    cellular::NtripConfig cfg{};
-    if (self == nullptr || self->context_ == nullptr || self->ntrip_ticket_.seq != 0U ||
-        cellular::decodeNtripPhoneConfig(raw, cfg) != cellular::NtripPhoneError::kOk) {
+    if (self == nullptr || self->context_ == nullptr || self->ntrip_ticket_.seq != 0U) {
+        return false;
+    }
+    auto cfg = self->context_->data.ntripConfig.read();
+    if (cellular::decodeNtripPhoneConfig(raw, cfg) != cellular::NtripPhoneError::kOk) {
         return false;
     }
     constexpr size_t kPortDigits = 5U;

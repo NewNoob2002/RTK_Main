@@ -100,6 +100,21 @@ std::string_view formatIp(std::span<const uint8_t> bytes, std::span<char, 16U> o
     return {out.data(), pos};
 }
 
+/** @brief 0x12 全零凭证表示保留当前值。
+ * @param in: 手机报文。 @param offset: 字段偏移。 @param text: 已校验的字段。
+ * @param current: 当前凭证。 @retval 合并后的凭证。 @note 纯函数。 */
+auto phoneCredential(std::span<const uint8_t> in, size_t offset, std::string_view text,
+                     const std::array<char, kNtripCredBytes> &current) noexcept
+{
+    if (std::ranges::all_of(in.subspan(offset, kNtripPhoneFieldBytes),
+                            [](uint8_t b) { return b == 0U; })) {
+        return current;
+    }
+    std::array<char, kNtripCredBytes> value{};
+    std::ranges::copy(text, value.begin());
+    return value;
+}
+
 } // namespace
 
 bool validNtripText(std::string_view text, size_t maxChars) noexcept
@@ -222,8 +237,8 @@ NtripPhoneError decodeNtripPhoneConfig(std::span<const uint8_t> in, NtripConfig 
     cfg.host = host;
     cfg.port = port;
     std::copy(mount.begin(), mount.end(), cfg.mount.begin());
-    std::copy(user.begin(), user.end(), cfg.user.begin());
-    std::copy(pass.begin(), pass.end(), cfg.pass.begin());
+    cfg.user = phoneCredential(in, kPhoneUserOfs, user, out.user);
+    cfg.pass = phoneCredential(in, kPhonePassOfs, pass, out.pass);
     out = cfg;
     return NtripPhoneError::kOk;
 }
@@ -247,9 +262,13 @@ void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
     const auto textOf = [](const auto &field) noexcept {
         return std::string_view{field.data(), strnlen(field.data(), field.size())};
     };
-    putField(textOf(cfg.user), out, kPhoneUserOfs, kNtripPhoneFieldBytes);
+    if (const auto text = textOf(cfg.user); text.size() <= kNtripPhoneFieldBytes) {
+        putField(text, out, kPhoneUserOfs, kNtripPhoneFieldBytes);
+    }
     // 回填旧固件的密码字段，避免 Nav 原样保存查询结果时清空密码。
-    putField(textOf(cfg.pass), out, kPhonePassOfs, kNtripPhoneFieldBytes);
+    if (const auto text = textOf(cfg.pass); text.size() <= kNtripPhoneFieldBytes) {
+        putField(text, out, kPhonePassOfs, kNtripPhoneFieldBytes);
+    }
     putField(textOf(cfg.mount), out, kPhoneMountOfs, kNtripPhoneFieldBytes);
     out[kPhoneStatusOfs] = status;
 }

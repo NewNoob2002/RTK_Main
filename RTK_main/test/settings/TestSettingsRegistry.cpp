@@ -75,7 +75,7 @@ void testPublishedKeyIdsStable()
 void testRegistryShape()
 {
     const auto table = settings::keyTable();
-    TEST_ASSERT_EQUAL_size_t(43U, table.size());
+    TEST_ASSERT_EQUAL_size_t(44U, table.size());
     for (size_t i = 0U; i < table.size(); ++i) {
         if (i < static_cast<size_t>(settings::KeyId::kCount)) {
             TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(i), static_cast<uint8_t>(table[i].id));
@@ -96,6 +96,10 @@ void testRegistryShape()
     TEST_ASSERT_EQUAL_UINT8(43U, static_cast<uint8_t>(tls->id)); // 已发布编号后追加。
     TEST_ASSERT_EQUAL(settings::KeyKind::kBool, tls->type);
     TEST_ASSERT_EQUAL_UINT8(settings::access::kLocalOnly, tls->access);
+    const auto *rev2 = settings::findKey("ntrip.rev2");
+    TEST_ASSERT_NOT_NULL(rev2);
+    TEST_ASSERT_EQUAL_UINT8(44U, static_cast<uint8_t>(rev2->id));
+    TEST_ASSERT_EQUAL_UINT8(settings::access::kLocalOnly, rev2->access);
     TEST_ASSERT_NULL(settings::findKey("gnss.rate2"));
     TEST_ASSERT_NULL(settings::findKey(""));
     TEST_ASSERT_NULL(settings::keyAt(settings::KeyId::kCount));

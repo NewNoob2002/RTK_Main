@@ -418,10 +418,13 @@ auto httpBytes(std::span<const uint8_t, 42U> base, std::span<const uint8_t, 4U> 
 /** @brief 按 ADR-0029 §2（4 字节头：ver/rsv/u16 len LE）生成期望的合并 NTRIP 记录。 */
 auto ntripBytes(uint8_t tls, bool enabled = true)
 {
-    std::array<uint8_t, 140U> raw{2U, 0U, 140U, 0U};
-    std::ranges::copy(kNtrip, std::span{raw}.subspan<4U>().begin());
-    raw[136U] = static_cast<uint8_t>(enabled);
-    raw.back() = tls;
+    std::array<uint8_t, 235U> raw{3U, 0U, 235U, 0U};
+    std::ranges::copy(std::span{kNtrip}.first<113U>(), std::span{raw}.subspan<4U>().begin());
+    std::ranges::copy(std::span{kNtrip}.subspan<113U, 17U>(),
+                      std::span{raw}.subspan<164U>().begin());
+    std::ranges::copy(std::span{kNtrip}.last<5U>(), std::span{raw}.subspan<228U>().begin());
+    raw[230U] = static_cast<uint8_t>(enabled);
+    raw[233U] = tls;
     return raw;
 }
 
@@ -643,7 +646,8 @@ void checkLayoutShort()
     http[2U] = 46U;
     http[3U] = 0U;
     const auto httpShort = std::span{http}.first<46U>();
-    auto ntrip = ntripBytes(1U);
+    std::array<uint8_t, 140U> ntrip{2U};
+    std::ranges::copy(kNtrip, std::span{ntrip}.subspan<4U>().begin());
     ntrip[2U] = 139U;
     ntrip[3U] = 0U;
     const auto ntripShort = std::span{ntrip}.first<139U>();

@@ -156,11 +156,11 @@ inline constexpr fw::StoreKey kHttpRecordKey{.ns = NVS_STORE_HTTP_NAMESPACE,
                                              .maxSize = sizeof(HttpRecord),
                                              .help = "JSON server settings"};
 
-struct NtripFields {
+template <size_t Width> struct NtripFieldsOf {
     std::array<char, cellular::kNtripHostBytes> host{};
     std::array<char, cellular::kNtripNameBytes> mount{};
-    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> user{};
-    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> pass{};
+    std::array<char, Width> user{};
+    std::array<char, Width> pass{};
     // u16 默认端口拆成两个字节，掩码与右移后均不超过 255。
     uint8_t portLo = static_cast<uint8_t>(cellular::kNtripDefaultPort & UINT8_MAX);
     uint8_t portHi = static_cast<uint8_t>(cellular::kNtripDefaultPort >> 8U); // 高字节 0..255。
@@ -168,10 +168,12 @@ struct NtripFields {
     uint8_t interval = cellular::kNtripDefaultGgaSeconds;
     uint8_t source = 0U;
 };
+using NtripFields = NtripFieldsOf<cellular::kNtripPhoneFieldBytes + 1U>;
+using NtripFieldsV3 = NtripFieldsOf<cellular::kNtripCredBytes>;
 inline constexpr size_t kNtripV1Bytes = 135U;
 static_assert(sizeof(NtripFields) == kNtripV1Bytes);
 
-struct NtripRecord {
+struct NtripRecordV2 {
     static constexpr uint8_t kVersion = 2U;
     static constexpr uint16_t kBytes = 140U;
     uint8_t ver = kVersion;
@@ -181,6 +183,18 @@ struct NtripRecord {
     uint8_t lenHi = static_cast<uint8_t>(kBytes >> 8U); // 高字节范围为 0..255，窄化无损。
     NtripFields fields{};
     uint8_t tls = 0U;
+};
+static_assert(sizeof(NtripRecordV2) == NtripRecordV2::kBytes);
+struct NtripRecord {
+    static constexpr uint8_t kVersion = 3U;
+    static constexpr uint16_t kBytes = 235U;
+    uint8_t ver = kVersion;
+    uint8_t rsv = 0U;
+    uint8_t lenLo = kBytes;
+    uint8_t lenHi = 0U;
+    NtripFieldsV3 fields{};
+    uint8_t tls = 0U;
+    uint8_t rev2 = 0U;
 };
 static_assert(sizeof(NtripRecord) == NtripRecord::kBytes &&
               NtripRecord::kBytes <= kCfgRecordMaxBytes);
@@ -199,7 +213,8 @@ inline constexpr fw::StoreKey kNtripRecordKey{.ns = NVS_STORE_NTRIP_NAMESPACE,
 }
 
 /** @brief 校验 NTRIP 原有字段。 @param record: 待校验字段。 @return 字段范围与结尾有效。 */
-[[nodiscard]] inline bool validNtripFields(const NtripFields &record) noexcept
+template <size_t Width>
+[[nodiscard]] inline bool validNtripFields(const NtripFieldsOf<Width> &record) noexcept
 {
     return record.enable <= 1U && record.interval <= cellular::kNtripMaxGgaSeconds &&
            // RtcmSourceMode 底层类型为 uint8_t，枚举值范围 0..2，转换无损。
@@ -215,9 +230,30 @@ inline constexpr fw::StoreKey kNtripRecordKey{.ns = NVS_STORE_NTRIP_NAMESPACE,
 }
 
 /** @brief 校验 NTRIP 记录的原有字段与 TLS 开关。 @param record: 待校验记录。 @return 合法。 */
-[[nodiscard]] inline bool validRecord(const NtripRecord &record) noexcept
+[[nodiscard]] inline bool validRecord(const NtripRecordV2 &record) noexcept
 {
     return validNtripFields(record.fields) && record.tls <= 1U;
+}
+
+/** @brief 校验 v3 配置及开关。 @param record: 保存的记录。 @return 字段有效。 */
+[[nodiscard]] inline bool validRecord(const NtripRecord &record) noexcept
+{
+    return validNtripFields(record.fields) && record.tls <= 1U && record.rev2 <= 1U;
+}
+
+/** @brief 将旧布局的凭证零扩展到 64 字节。 @param old: 已校验字段。 @return v3 字段。 */
+[[nodiscard]] inline NtripFieldsV3 expandNtrip(const NtripFields &old) noexcept
+{
+    NtripFieldsV3 fields{.host = old.host,
+                         .mount = old.mount,
+                         .portLo = old.portLo,
+                         .portHi = old.portHi,
+                         .enable = old.enable,
+                         .interval = old.interval,
+                         .source = old.source};
+    std::ranges::copy(old.user, fields.user.begin());
+    std::ranges::copy(old.pass, fields.pass.begin());
+    return fields;
 }
 
 /** @brief 读取定长或较短的同版记录，缺失的尾部沿用默认值。
@@ -245,6 +281,21 @@ template <typename Record>
     }
     record = decoded;
     return true;
+}
+
+/** @brief 兼容旧记录，下一次保存统一写 v3。
+ * @param bytes: NVS 数据。 @param[out] record: 规范化记录。 @return 解码成功。 */
+[[nodiscard]] inline bool decodeRecord(std::span<const uint8_t> bytes, NtripRecord &record) noexcept
+{
+    if (!bytes.empty() && bytes.front() == NtripRecordV2::kVersion) {
+        NtripRecordV2 old{};
+        if (!decodeRecord(bytes, old)) {
+            return false;
+        }
+        record = {.fields = expandNtrip(old.fields), .tls = old.tls};
+        return true;
+    }
+    return decodeRecord<NtripRecord>(bytes, record);
 }
 
 } // namespace app::store

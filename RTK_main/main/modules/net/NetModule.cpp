@@ -427,6 +427,7 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
                 rt.ntrip.transportFailed(cellular::NtripError::kTlsHandshake);
             }
         }
+        rt.requestOffset = 0U;
         rt.requestSent = false;
     }
 }
@@ -446,33 +447,36 @@ void NetModule::connClosed(void *ctx, uint8_t id) noexcept
 /** @brief 解码响应并向 RTCM 仲裁提交数据块。 @param ctx: 模块。 @param id: 槽位。 @param data: 网络块。 @note 仅 kNet。 */
 void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    auto &self = *static_cast<NetModule *>(ctx);
-    auto &rt = *self.rt_;
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
     if (id != rt.ntripSlot || !rt.requestSent) {
         return;
     }
-    const uint32_t now = rtos::nowMs();
-    const auto body = rt.ntrip.receive(data, now);
-    if (!body.empty()) {
-        rt.lastRtcm = now;
+    rt.ntrip.receive(
+        data, rtos::nowMs(),
+        [](void *owner, [[maybe_unused]] std::span<const uint8_t> body) noexcept {
+            auto &module = *static_cast<NetModule *>(owner);
+            auto &runtime = *module.rt_;
+            const auto now = runtime.ntrip.lastDataMs();
+            runtime.lastRtcm = now;
 #if RTK_GNSS_ENABLED
-        const auto &dc = self.context_->data;
-        const auto accepted = self.context_->rtcmPipe.submit(cellular::RtcmSource::kNtrip, body,
-                                                             dc.gnssWorkMode.read().active, now);
-        if (accepted == RtcmPipe::PushResult::kOk) {
-            self.ntrip_rtcm_peak_.observe(body);
-        } else {
-            self.ntrip_rtcm_peak_.discontinuity();
-        }
+            const auto &dc = module.context_->data;
+            const auto accepted = module.context_->rtcmPipe.submit(
+                cellular::RtcmSource::kNtrip, body, dc.gnssWorkMode.read().active, now);
+            if (accepted == RtcmPipe::PushResult::kOk) {
+                module.ntrip_rtcm_peak_.observe(body);
+            } else {
+                module.ntrip_rtcm_peak_.discontinuity();
+            }
 #endif
-        auto status = self.context_->data.ntripStatus.read();
-        status.bytes = rt.ntrip.streamBytes();
-        status.blocks = rt.ntrip.streamBlocks();
-        status.lastDataMs = now;
-        status.state = rt.ntrip.state();
-        self.context_->data.ntripStatus.write(status);
-        self.context_->data.uiEvents.notifyWake();
-    }
+            auto status = module.context_->data.ntripStatus.read();
+            status.bytes = runtime.ntrip.streamBytes();
+            status.blocks = runtime.ntrip.streamBlocks();
+            status.lastDataMs = now;
+            status.state = runtime.ntrip.state();
+            module.context_->data.ntripStatus.write(status);
+            module.context_->data.uiEvents.notifyWake();
+        },
+        ctx);
 }
 
 /** @brief 释放发送缓冲，发送失败交给 L1。 @param ctx: 模块。 @param id: 槽位。 @param ok: 模块确认。 @note 仅 kNet。 */
@@ -1092,6 +1096,10 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
 {
     auto &rt = *rt_;
     const uint8_t slot = rt.ntripSlot;
+    if (rt.requestSent && rt.ntrip.state() == cellular::NtripState::kIdle) {
+        stopNtrip();
+        return;
+    }
     // ntripTx 与 httpProbe 的暂存区共用：探测期间暂停 NTRIP 发送，终态后恢复。
     if (rt.txSlot != kNoNtripSlot || rt.httpProbe.holdsScratch() || !rt.fsm.connOpen(slot)) {
         return;
@@ -1103,14 +1111,22 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
                                              ntripField(cfg.pass),
                                              cfg.port,
                                              rt.tableActive,
-                                             appVersion()};
+                                             appVersion(),
+                                             cfg.rev2};
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 写入 uint8_t 对象表示。
         auto *text = reinterpret_cast<char *>(rt.ntripTx.data());
         const auto chars = std::span{text, rt.ntripTx.size()};
         const size_t len = cellular::makeNtripRequest(request, chars);
-        if (len != 0U && rt.fsm.sendConn(slot, std::span{rt.ntripTx}.first(len), nowMs)) {
+        // 两次发送之间 HTTP 可借用暂存区，因此按当前会话配置重新生成请求。
+        if (len <= rt.requestOffset) {
+            rt.ntrip.transportFailed(cellular::NtripError::kResponse);
+            return;
+        }
+        const auto count = std::min<size_t>(len - rt.requestOffset, cellular::kSendChunkBytes);
+        if (rt.fsm.sendConn(slot, std::span{rt.ntripTx}.subspan(rt.requestOffset, count), nowMs)) {
             rt.txSlot = slot;
-            rt.requestSent = true;
+            rt.requestOffset = static_cast<uint16_t>(rt.requestOffset + count); // 不超过 448 B。
+            rt.requestSent = rt.requestOffset == len;
         }
         return;
     }
@@ -1392,6 +1408,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
         rt.ntrip.connect(rt.tableActive, false, nowMs);
         rt.ntripSlot = slot;
         rt.ntripSlotTls = cfg.tls;
+        rt.requestOffset = 0U;
         rt.requestSent = false;
     }
     if (rt.ntripSlot == kNoNtripSlot) {

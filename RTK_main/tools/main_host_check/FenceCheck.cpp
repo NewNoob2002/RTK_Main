@@ -30,6 +30,7 @@ unsigned s_stopCalls{};
 app::indicator::PatternId s_pattern{};
 app::indicator::Mask s_mask{};
 bool s_failPlay{};
+uint32_t s_playDelay{};
 app::indicator::PatternSpec s_custom{};
 } // namespace
 
@@ -49,6 +50,7 @@ void app::BtLinkModule::setFenceState(uint8_t) noexcept
 fw::Status app::indicator::play(Source, PatternId pattern, Mask mask) noexcept
 {
     ++s_playCalls;
+    s_now += s_playDelay;
     s_pattern = pattern;
     s_mask = mask;
     return s_failPlay ? fw::Status::kNoSpace : fw::Status::kOk;
@@ -1128,14 +1130,19 @@ void moduleCheck()
     s_failPlay = true;
     fix(200U, true);
     assert(module.status().alarmSlot == 0U && s_playCalls == 1U);
+    assert(module.status().alarmTriggers == 0U);
     assert(s_pattern == app::indicator::PatternId::kFenceEnter && s_mask == 5U);
     assert(s_app.data.alarmState.read().level == 2U);
     s_failPlay = false;
     ++s_now;
+    s_playDelay = 4U;
     module.poll(s_now); // 同一定位上直接重试，勿等下一个定位或 30 秒。
+    s_playDelay = 0U;
     assert(s_playCalls == 2U);
 
-    for (uint32_t now = 201U; now < 300U; ++now) {
+    assert(module.status().alarmTriggers == 1U && module.status().lastAlarmLatencyMs == 5U &&
+           module.status().maxAlarmLatencyMs == 5U);
+    for (uint32_t now = 206U; now < 300U; ++now) {
         fix(now, true);
     }
     assert(module.status().reads == kSlots);
@@ -1151,6 +1158,7 @@ void moduleCheck()
     assert(s_playCalls == 2U);
     fix(25201U, true);
     assert(s_playCalls == 3U);
+    assert(module.status().alarmTriggers == 1U);
     fix(25300U, false);
     assert(s_stopCalls == 1U && module.status().alarmState == proto::alarm::kStateNoFix &&
            s_app.data.alarmState.read().level == 0U);
@@ -1158,10 +1166,13 @@ void moduleCheck()
     assert(module.status().alarmSlot == kNoSlot);
     fix(25500U, true);
     assert(s_playCalls == 4U && module.status().alarmSlot == 0U);
+    assert(module.status().alarmTriggers == 2U && module.status().lastAlarmLatencyMs == 0U &&
+           module.status().maxAlarmLatencyMs == 5U);
     assert(fw::isOk(module.submit({Op::kDel, Src::kConsole, 0U}, result)) &&
            result.code == Code::kOk);
     module.poll(s_now);
     assert(s_pattern == app::indicator::PatternId::kFenceExit && module.status().alarmSlot == 1U);
+    assert(module.status().alarmTriggers == 3U);
 
     app::store::pausePowerSave();
     assert(fw::isOk(module.submit({Op::kDel, Src::kConsole, 1U}, result)) &&

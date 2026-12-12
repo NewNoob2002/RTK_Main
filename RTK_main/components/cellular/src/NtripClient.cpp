@@ -1,4 +1,4 @@
-// NTRIP Rev1 请求生成与增量解析（ADR-0021 §2.6，N2）。
+// NTRIP Rev1/Rev2 请求生成与增量解析（ADR-0021 §2.6，N2）。
 #include "cellular/NtripClient.hpp"
 
 #include <algorithm>
@@ -120,8 +120,8 @@ size_t encodeBasicCredentials(std::string_view user, std::string_view pass,
 size_t makeNtripRequest(const NtripRequest &req, std::span<char> out) noexcept
 {
     if (req.host.empty() || (req.host.size() > (kNtripHostBytes - 1U)) ||
-        (req.mount.size() > (kNtripNameBytes - 1U)) || (req.user.size() > (kNtripNameBytes - 1U)) ||
-        (req.pass.size() > (kNtripNameBytes - 1U)) || (req.port == 0U) ||
+        (req.mount.size() > (kNtripNameBytes - 1U)) || (req.user.size() >= kNtripCredBytes) ||
+        (req.pass.size() >= kNtripCredBytes) || (req.port == 0U) ||
         (!req.table && req.mount.empty()) || !visible(req.host) || !visible(req.mount) ||
         !visible(req.user) || !visible(req.pass) || !visible(req.version) ||
         (req.user.find(':') != std::string_view::npos)) {
@@ -132,7 +132,7 @@ size_t makeNtripRequest(const NtripRequest &req, std::span<char> out) noexcept
     if (portEnd.ec != std::errc{}) {
         return 0U;
     }
-    constexpr size_t kMaxBasicText = 44U; // Base64(16 + 1 + 16 字节)
+    constexpr size_t kMaxBasicText = 172U; // Base64(63 + 1 + 63 字节)
     std::array<char, kMaxBasicText> auth{};
     const size_t authLen = req.user.empty() ? 0U : encodeBasicCredentials(req.user, req.pass, auth);
     if (!req.user.empty() && (authLen == 0U)) {
@@ -149,6 +149,7 @@ size_t makeNtripRequest(const NtripRequest &req, std::span<char> out) noexcept
                std::string_view{portText.data(),
                                 static_cast<size_t>(portEnd.ptr - portText.data())}) &&
         append(out, used, "\r\n") &&
+        (!req.rev2 || append(out, used, "Ntrip-Version: Ntrip/2.0\r\n")) &&
         (!req.user.empty() ? (append(out, used, "Authorization: Basic ") &&
                               append(out, used, std::string_view{auth.data(), authLen}) &&
                               append(out, used, "\r\n"))
@@ -184,16 +185,16 @@ void NtripClient::stop() noexcept
     lineOverflow_ = false;
     headers_ = false;
     icy_ = false;
+    chunked_ = false;
+    transfer_ = false;
+    chunk_ = Chunk::kFirst;
+    remaining_ = 0U;
 }
 
 void NtripClient::opened(uint32_t nowMs) noexcept
 {
+    stop();
     state_ = NtripState::kRequesting;
-    error_ = NtripError::kNone;
-    lineLen_ = 0U;
-    lineOverflow_ = false;
-    headers_ = false;
-    icy_ = false;
     tableDone_ = false;
     lastDataMs_ = nowMs;
 }
@@ -240,6 +241,11 @@ void NtripClient::lineDone(uint32_t nowMs) noexcept
     }
 
     if (headers_) {
+        if (transfer_) {
+            transfer_ = false;
+            return;
+        }
+
         if (!overflow && line.empty()) {
             if (table_) {
                 mounts_.count = 0U;
@@ -326,49 +332,174 @@ void NtripClient::responseLine(std::string_view line) noexcept
     fail(NtripError::kResponse);
 }
 
+void NtripClient::lineByte(char ch, uint32_t nowMs) noexcept
+{
+    if (headers_ && state_ == NtripState::kRequesting) {
+        // 逐个 token 比较，长列表不受行缓冲上限影响。
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a'); // ASCII 小写范围。
+        }
+        const std::string_view token{line_.data(), lineLen_};
+        if (!transfer_ && ch == ':' && token == "transfer-encoding") {
+            transfer_ = true;
+            lineLen_ = 0U;
+            return;
+        }
+        if (transfer_ && (ch == ',' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')) {
+            chunked_ |= !lineOverflow_ && token == "chunked";
+            lineLen_ = 0U;
+            lineOverflow_ = false;
+            if (ch != '\n') {
+                return;
+            }
+        }
+    }
+    if (ch == '\n') {
+        lineDone(nowMs);
+    } else if (lineLen_ < line_.size()) {
+        line_[lineLen_++] = ch;
+    } else {
+        lineOverflow_ = true;
+    }
+}
+
+bool NtripClient::sizeByte(char ch) noexcept
+{
+    if (chunk_ != Chunk::kFirst && ch == '\r') {
+        chunk_ = Chunk::kSizeLf;
+        return true;
+    }
+    if (chunk_ == Chunk::kExt) {
+        return ch != '\n';
+    }
+    if (chunk_ == Chunk::kSize && ch == ';') {
+        chunk_ = Chunk::kExt;
+        return true;
+    }
+    constexpr int kHex = 16;
+    uint32_t digit{};
+    const std::array input{ch};
+    const auto parsed = std::from_chars(input.begin(), input.end(), digit, kHex);
+    if (parsed.ec != std::errc{} || remaining_ > UINT32_MAX / kHex) {
+        return false;
+    }
+    remaining_ = remaining_ * kHex + digit;
+    chunk_ = Chunk::kSize;
+    return true;
+}
+
+bool NtripClient::chunkByte(char ch) noexcept
+{
+    switch (chunk_) {
+    case Chunk::kSizeLf:
+        chunk_ = remaining_ == 0U ? Chunk::kEndCr : Chunk::kData;
+        return ch == '\n';
+    case Chunk::kEndCr:
+        chunk_ = Chunk::kEndLf;
+        return ch == '\r';
+    case Chunk::kEndLf:
+        if (ch != '\n') {
+            return false;
+        }
+        // 串流的正常终块由 kNet 回收连接；源表仍须有 ENDSOURCETABLE。
+        if (table_) {
+            fail(NtripError::kResponse);
+        } else {
+            stop();
+        }
+        return true;
+    case Chunk::kCr:
+        chunk_ = Chunk::kLf;
+        return ch == '\r';
+    case Chunk::kLf:
+        if (ch != '\n') {
+            return false;
+        }
+        chunk_ = Chunk::kFirst;
+        return true;
+    default:
+        return sizeByte(ch);
+    }
+}
+
+std::span<const uint8_t> NtripClient::nextBody(std::span<const uint8_t> &bytes,
+                                               uint32_t nowMs) noexcept
+{
+    constexpr uint8_t kRtcmPreamble = 0xD3U;
+    while (!bytes.empty() &&
+           (state_ == NtripState::kRequesting || state_ == NtripState::kFetchingTable ||
+            state_ == NtripState::kStreaming)) {
+        lastDataMs_ = nowMs;
+        if (state_ == NtripState::kRequesting) {
+            if (icy_ && !transfer_ && lineLen_ == 0U && !lineOverflow_ &&
+                bytes.front() == kRtcmPreamble) {
+                state_ = NtripState::kStreaming;
+                authFailures_ = 0U;
+                lastGgaMs_ = nowMs;
+            } else {
+                lineByte(static_cast<char>(bytes.front()), nowMs);
+                bytes = bytes.subspan(1U);
+                continue;
+            }
+        }
+        if (chunked_ && chunk_ != Chunk::kData) {
+            if (!chunkByte(static_cast<char>(bytes.front()))) {
+                fail(NtripError::kResponse);
+            }
+            bytes = bytes.subspan(1U);
+            continue;
+        }
+        const auto body =
+            bytes.first(chunked_ ? std::min<size_t>(remaining_, bytes.size()) : bytes.size());
+        bytes = bytes.subspan(body.size());
+        if (chunked_) {
+            remaining_ -= static_cast<uint32_t>(body.size()); // 长度已限定为 remaining_ 以内。
+            if (remaining_ == 0U) {
+                chunk_ = Chunk::kCr;
+            }
+        }
+        return body;
+    }
+    return {};
+}
+
+void NtripClient::receive(std::span<const uint8_t> bytes, uint32_t nowMs,
+                          void (*onPayload)(void *, std::span<const uint8_t>) noexcept,
+                          void *ctx) noexcept
+{
+    while (!bytes.empty()) {
+        const auto body = nextBody(bytes, nowMs);
+        if (body.empty()) {
+            return;
+        }
+        if (state_ == NtripState::kFetchingTable) {
+            for (const auto byte : body) {
+                lineByte(static_cast<char>(byte), nowMs);
+                if (tableDone_) {
+                    return;
+                }
+            }
+        } else {
+            streamBytes_ += static_cast<uint32_t>(body.size()); // 网络接收块远小于 UINT32_MAX。
+            ++streamBlocks_;
+            if (onPayload != nullptr) {
+                onPayload(ctx, body);
+            }
+        }
+    }
+}
+
 std::span<const uint8_t> NtripClient::receive(std::span<const uint8_t> bytes,
                                               uint32_t nowMs) noexcept
 {
-    if ((state_ != NtripState::kRequesting) && (state_ != NtripState::kFetchingTable) &&
-        (state_ != NtripState::kStreaming)) {
-        return {};
-    }
-    if (!bytes.empty()) {
-        lastDataMs_ = nowMs;
-    }
-    constexpr uint8_t kRtcmPreamble = 0xD3U;
-    while ((state_ == NtripState::kRequesting) || (state_ == NtripState::kFetchingTable)) {
-        if (bytes.empty()) {
-            break;
-        }
-        // Rev1 的 ICY 状态行也可直接接 RTCM，同样允许带空行的 caster。
-        if (icy_ && lineLen_ == 0U && !lineOverflow_ && bytes.front() == kRtcmPreamble) {
-            state_ = NtripState::kStreaming;
-            authFailures_ = 0U;
-            lastGgaMs_ = nowMs;
-            break;
-        }
-        const char ch = static_cast<char>(bytes.front());
-        bytes = bytes.subspan(1U);
-        if (ch == '\n') {
-            lineDone(nowMs);
-        } else if (lineLen_ < line_.size()) {
-            line_[lineLen_++] = ch;
-        } else {
-            lineOverflow_ = true;
-        }
-        if (state_ == NtripState::kIdle) {
-            return {};
-        }
-    }
-    if (state_ != NtripState::kStreaming) {
-        return {};
-    }
-    if (!bytes.empty()) {
-        streamBytes_ += static_cast<uint32_t>(bytes.size());
-        ++streamBlocks_;
-    }
-    return bytes;
+    std::span<const uint8_t> payload{};
+    receive(
+        bytes, nowMs,
+        [](void *ctx, std::span<const uint8_t> body) noexcept {
+            *static_cast<std::span<const uint8_t> *>(ctx) = body;
+        },
+        &payload);
+    return !chunked_ && state_ == NtripState::kStreaming ? payload : std::span<const uint8_t>{};
 }
 
 bool NtripClient::expire(uint32_t nowMs) noexcept

@@ -842,10 +842,23 @@ void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
             indicator::stop(kFenceSource);
         }
         alarmPlaying_ = false;
+        alarmTriggerPending_ = false;
     } else if (!alarmPlaying_ || winner != status_.alarmSlot || alarm.mask != alarmMask_ ||
                alarm.type != alarmType_ || alarm.blink != alarmBlink_ ||
                nowMs - alarmStartMs_ >= kAlarmRefreshMs) {
+        // 首播失败保留触发，周期刷新失败后的重试不重复计数。
+        alarmTriggerPending_ |= winner != status_.alarmSlot || alarm.type != alarmType_;
         playAlarm(alarm, nowMs);
+        if (alarmTriggerPending_ && alarmPlaying_) {
+            alarmTriggerPending_ = false;
+            // 单调毫秒模差在半周期内有效，负差表示定位时间略晚。
+            const auto elapsed = static_cast<int32_t>(rtos::nowMs() - fixMs_);
+            status_.lastAlarmLatencyMs =
+                elapsed > 0 ? static_cast<uint32_t>(elapsed) : 0U; // 正数范围不超过 INT32_MAX。
+            status_.maxAlarmLatencyMs =
+                std::max(status_.maxAlarmLatencyMs, status_.lastAlarmLatencyMs);
+            ++status_.alarmTriggers;
+        }
     }
     status_.alarmSlot = winner;
     status_.alarmState = !valid              ? proto::alarm::kStateNoFix

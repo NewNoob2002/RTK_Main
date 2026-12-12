@@ -35,8 +35,8 @@ const TEXT = [
     { key: "mqtt.pass", min: 0, max: 63, valid: "p@ss:!", invalid: ['a"b', "a\\b", "a;b"], clearBy: "ack" },
     { key: "ntrip.host", min: 0, max: 63, valid: "Cast-1.example", invalid: ["caster:2101", "x/y", "@x", "host_name"], clearBy: "config" },
     { key: "ntrip.mount", min: 0, max: 31, valid: 'M/"\\:', invalid: ["n ame"], clearBy: "config" },
-    { key: "ntrip.user", min: 0, max: 16, valid: 'user@"\\', invalid: ["a:b"], clearBy: "config" },
-    { key: "ntrip.pass", min: 0, max: 16, valid: 'p:a"\\', invalid: ["p ass"], clearBy: "ack" },
+    { key: "ntrip.user", min: 0, max: 63, valid: 'user@"\\', invalid: ["a:b"], clearBy: "config" },
+    { key: "ntrip.pass", min: 0, max: 63, valid: 'p:a"\\', invalid: ["p ass"], clearBy: "ack" },
 ] as const;
 
 /** Returns the declared setting and fails if a regression removed it. */
