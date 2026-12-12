@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "MqttVectors.hpp"
+#include "def/NetDef.hpp"
 #include "modules/net/MqttClient.hpp"
 #include "modules/net/ServerWarning.hpp"
 #include "proto/Bytes.hpp"
@@ -1114,7 +1115,7 @@ void testRecovery()
     }
     Modem m;
     m.tick();
-    constexpr std::array<uint32_t, 7U> kDelays{1000U, 2000U, 4000U, 8000U, 16000U, 32000U, 60000U};
+    constexpr std::array<uint32_t, 7U> kDelays{1000U, 2000U, 4000U, 8000U, 16000U, 30000U, 30000U};
     unsigned failures = 0U;
     for (const auto delay : kDelays) {
         m.plainSetup();
@@ -1145,6 +1146,63 @@ void testRecovery()
     m.ready = true;
     m.tick();
     m.expect("AT+QMTCFG=\"ssl\",2,0\r");
+}
+
+/** @brief 首次上线不计断线，跨回绕后两项服务可乱序恢复。 */
+void testRecoveryTiming()
+{
+    app::NetRecovery r;
+    TEST_ASSERT_TRUE(r.observe(1U, true, true, true));
+    TEST_ASSERT_FALSE(r.valid);
+    TEST_ASSERT_TRUE(r.observe(UINT32_MAX - 9U, false, false, false));
+    TEST_ASSERT_FALSE(r.observe(0U, false, false, false));
+    TEST_ASSERT_TRUE(r.observe(1U, true, false, false));
+    TEST_ASSERT_TRUE(r.observe(2U, true, false, true));
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, r.streamMs);
+    TEST_ASSERT_TRUE(r.observe(5U, true, true, true));
+    TEST_ASSERT_EQUAL_UINT32(11U, r.pdpMs);
+    TEST_ASSERT_EQUAL_UINT32(12U, r.mqttMs);
+    TEST_ASSERT_EQUAL_UINT32(15U, r.streamMs);
+    TEST_ASSERT_TRUE(r.observe(6U, true, true, false));
+    TEST_ASSERT_EQUAL_UINT32(6U, r.downMs);
+    TEST_ASSERT_EQUAL_UINT32(0U, r.streamMs);
+    TEST_ASSERT_EQUAL_UINT32(0U, r.pdpMs);
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, r.mqttMs);
+}
+
+/** @brief PDP 或串流恢复跳过旧退避，下一次失败从 1 s 起算。 */
+void testLinkRecovery()
+{
+    for (const bool pdpLost : {true, false}) {
+        Modem m;
+        m.tick();
+        for (unsigned i = 0U; i < 2U; ++i) {
+            m.plainSetup();
+            m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+            if (i == 0U) {
+                m.tick(1000U);
+            }
+        }
+        TEST_ASSERT_EQUAL_UINT32(2000U, m.mqtt.status(m.now).backoffRemainingMs);
+        if (pdpLost) {
+            m.ready = false;
+            m.tick();
+            m.ready = true;
+        } else {
+            m.mqtt.streamOpened();
+        }
+        m.tick();
+        TEST_ASSERT_EQUAL_UINT8(0U, m.mqtt.status(m.now).fails);
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+        TEST_ASSERT_EQUAL_UINT32(1000U, m.mqtt.status(m.now).backoffRemainingMs);
+        m.tick(1000U);
+        m.plainSetup();
+        m.connect();
+        m.mqtt.streamOpened();
+        TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+        TEST_ASSERT_EQUAL_UINT8(0U, m.mqtt.status(m.now).fails);
+    }
 }
 
 /** @brief 长时间中断后只发恢复事件，开机事件仅首连发送。 */
@@ -1840,6 +1898,8 @@ int main()
     RUN_TEST(testTls);
     RUN_TEST(testCaProtocol);
     RUN_TEST(testCaRotation);
+    RUN_TEST(testRecoveryTiming);
+    RUN_TEST(testLinkRecovery);
     RUN_TEST(testFailureDiagnostics);
     RUN_TEST(testPhoneStatus);
     RUN_TEST(testCaUploadAtFailure);

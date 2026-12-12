@@ -1257,6 +1257,26 @@ void testLateOpenResultInBackoffClosesBeforeReopen()
     TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=", 1U) > close);
 }
 
+/** @brief 串流槽在 16 s 退避中掉 PDP，重建后无需等待旧期限。 */
+void testBearerRecoveryClearsStreamBackoff()
+{
+    Sim s;
+    setup(s);
+    s.qiopenErr = 563;
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(
+        runUntil(s, 20000U, [&] { return s.fsm.snapshot(s.now).conn[0U].fails == 4U; }));
+    TEST_ASSERT_TRUE(s.fsm.snapshot(s.now).conn[0U].backoffRemainingMs > 15000U);
+    s.fsm.onUrc("+QIURC: \"pdpdeact\",1", s.now);
+    const auto slot = s.fsm.snapshot(s.now).conn[0U];
+    TEST_ASSERT_EQUAL_UINT32(0U, slot.backoffRemainingMs);
+    TEST_ASSERT_EQUAL_UINT8(0U, slot.fails);
+    s.qiopenErr = 0;
+    TEST_ASSERT_TRUE(toReady(s, 12000U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
+}
+
 /** @brief L2 撤销打开时清除结果截止，PDP 恢复后立即重新排队。 */
 void testBearerRecoveryClearsOpeningDeadline()
 {
@@ -2090,6 +2110,7 @@ int main()
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);
     RUN_TEST(testClosedWhileOpeningReopensAfterOneBackoff);
     RUN_TEST(testLateOpenResultInBackoffClosesBeforeReopen);
+    RUN_TEST(testBearerRecoveryClearsStreamBackoff);
     RUN_TEST(testBearerRecoveryClearsOpeningDeadline);
     RUN_TEST(testActiveCloseWithRemoteFinSkipsL1);
     RUN_TEST(testActiveCloseFailureKeepsCloseFirst);

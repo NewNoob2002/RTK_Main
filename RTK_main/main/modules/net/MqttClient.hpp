@@ -112,6 +112,14 @@ public:
         }
     }
 
+    /** @brief 串流槽打开时只唤醒退避中的连接，保留在途和在线会话。 @note 仅 kNet。 */
+    void streamOpened() noexcept
+    {
+        if (status_.state == State::kBackoff) {
+            reconnect();
+        }
+    }
+
     /** @brief 是否到了遥测采样点。 @param now: 单调毫秒。 @retval 需要读取最新 GGA。 @note 仅 kNet。 */
     [[nodiscard]] bool telemetryDue(uint32_t now) const noexcept;
 

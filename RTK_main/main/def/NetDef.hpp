@@ -113,6 +113,54 @@ struct HttpProbeRequest {
     bool useCa{true};
 };
 
+/** 最近一次掉线的开机时刻及各服务相对该时刻的耗时，未恢复用 UINT32_MAX。 */
+struct NetRecovery {
+    uint32_t downMs{};
+    uint32_t pdpMs{UINT32_MAX};
+    uint32_t streamMs{UINT32_MAX};
+    uint32_t mqttMs{UINT32_MAX};
+    bool valid{};
+    bool hadPdp{};
+    bool hadStream{};
+    bool hadMqtt{};
+
+    /**
+     * @brief 按下降沿开启新样本，未掉线的服务耗时为零。
+     * @param now: 单调毫秒。
+     * @param pdp: 当前配置已就绪。
+     * @param stream: NTRIP 已串流。
+     * @param online: MQTT 已上线。
+     * @retval 样本有更新，需发布。
+     * @note 仅 kNet；毫秒差按无符号回绕计算。
+     */
+    [[nodiscard]] bool observe(uint32_t now, bool pdp, bool stream, bool online) noexcept
+    {
+        if (pdp == hadPdp && stream == hadStream && online == hadMqtt) {
+            return false;
+        }
+        if ((hadPdp && !pdp) || (hadStream && !stream) || (hadMqtt && !online)) {
+            *this = {.downMs = now, .valid = true};
+        }
+        hadPdp = pdp;
+        hadStream = stream;
+        hadMqtt = online;
+        if (!valid) {
+            return true; // 首次上线只保存边沿基准。
+        }
+        const uint32_t elapsed = now - downMs;
+        if (pdp && pdpMs == UINT32_MAX) {
+            pdpMs = elapsed;
+        }
+        if (stream && streamMs == UINT32_MAX) {
+            streamMs = elapsed;
+        }
+        if (online && mqttMs == UINT32_MAX) {
+            mqttMs = elapsed;
+        }
+        return true;
+    }
+};
+
 /** kNet 单写的只读状态，不携带凭据。 */
 struct NtripStatus {
     uint32_t bytes = 0U;
