@@ -1,6 +1,6 @@
 # ADR-0027 外置喇叭报警器（ExternalSpeak）与报警器协议 v2
 
-- 状态：提议（2026-12-09，Architect 起草；用户已答复功放型号、会话数与协议调整，见“用户决定”）
+- 状态：E2 MVP 已实施，双板 HIL 待验证（2026-12-09，Architect 起草；用户已答复功放型号、会话数与协议调整，见“用户决定”）
 - 日期：2026-12-09
 - 范围：外置喇叭固件工程（`../ExternalSpeak/`）、报警器协议 v2（`docs/protocol/alarm_protocol.md`）、RTK 侧 v2 支持、与 rtk_main 的组件复用
 - 硬件：`P2_BUZZER_V1.0.pdf`（2026-11-26，ESP32-WROOM-32E）
@@ -84,7 +84,7 @@ LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、
 
 ### 2. 协议编解码
 
-- 新增冻结头 `components/device_proto/include/DevProtoAlarmV2.h`（C，无状态纯函数，两端共用），覆盖 0x40 v2、0x41 power_flags、0xB1、0xB3、0xB4、0xB5、0xB6；
+- 新增冻结头 `components/device_proto/include/DevProtoAlarmV2.h`（C，无状态纯函数，两端共用），覆盖 0x40 v2、0x41 power_flags、0xB1、0xB3、0xB4、0xB5，0xB2、0xB6 只预留编号；
   `DevProtoAlarm.h` 不改，v1 编解码继续使用。
 - 主机单元测试覆盖每条报文的编码 / 解码 / 长度不足 / 多余字节忽略，以及 v1 解码器读 v2 0x40 的兼容性。
 
@@ -100,14 +100,14 @@ LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、
 
 ### 4. 音型
 
-喇叭内置音型表（首版 ≥ 4 种：慢间断、快间断、连续、双音；0 号为默认），HELLO 上报 `tone_count`。
-RTK 把 `kLimitsSounds` 提到与喇叭音型表一致（另开卡，影响 MQTT `dev.caps.limits.sounds` 与网页档案编辑）。
+喇叭内置音型表（0 快间断，1 慢间断，2 警笛，3 双音），HELLO 上报 `tone_count`。
+RTK 已将 `kLimitsSounds` 提至 4，MQTT 与网页档案编辑共用该上限。
 
 ### 5. 分阶段
 
 1. **E0 板级验证（已完成，见上节）**（`/dev/ttyUSB0`）：I2S 出声、SD_MODE/升压时序与静态电流、SGM41513 通信、ADC（电池、ON_OFF）、GPIO16 软件关机、U3 短按/长按行为实测。
 2. **E1 v1 联调**：喇叭作为 SPP 客户端跑通 0x40/0x41，与 P2 主板联调回连。
-3. **E2 协议 v2**：`DevProtoAlarmV2.h` + 主机测试；两端实现 0xB1/0xB3/0xB4/0xB5、0x40 音型、断链本地报警与回连、配对流程。
+3. **E2 协议 v2（MVP 已实施）**：`DevProtoAlarmV2.h` + 主机测试；两端实现 0xB1/0xB3/0xB4/0xB5、0x40 音型、断链本地报警与回连。首帧 0x41 准入后用 0xB1 协商，沿用控制台指定目标，自动发现待后续实现。
 4. **E3 组件迁移**：PowerLogic / Charger 迁组件，喇叭接入电量与充电状态。
 5. **E4 低功耗**：功能全部完成后按官方文档调优。
 

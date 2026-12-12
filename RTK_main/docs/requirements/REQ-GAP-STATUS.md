@@ -18,7 +18,7 @@
 | 007 | 充电时不自动开机 | 🟡 | 充电待机模式 `BootMode::kChargeStandby`，长按才开机（`main/modules/power/PowerModule.cpp:577`、B2/B3/PW1） | 客户 2.4.0.9 现象未复现；B2 硬关断、注入类项未测 | 部分 |
 | 008 | 完整 API 文档（MQTT/RPC、载荷、应答） | 🟡 | `docs/protocol/mqtt_fence_protocol.md`、`docs/protocol/mqtt/v1_1/`（schema+vectors）、CA3 扩展、交接包 `docs/handoff/sw-2026-12-10/` | 面向客户的正式版 API 文档（含 TLS/证书、错误码、版本策略）未出 | — |
 | 009 | 围栏类型 1 字节，可小消息修改 | ✅ | `warn_type` + 16 项报警档案，`fence.patch` / `alarm.profile.set` | — | 部分 |
-| 010 | 声+光/仅声/仅光，≥2 种声音，闪烁频率可调或常亮 | ✅ | P2 本机：IND1 数据驱动节奏，档案 `mode`(0–3)/`blink_ms`/`motor` 可配；板载蜂鸣器只有一种声音（`main/modules/fence/FenceStore.hpp:67` `kLimitsSounds = 1U`），按 2026-12-11 决定**多声音由外置喇叭 ExternalSpeak 实现**（I2S 功放 + 模拟 DAC，E1 已能播放三级音型） | 档案 `sound` 编号到 ExternalSpeak 音型的映射与报警器协议 v2（ADR-0027）随外置喇叭工作推进，见 G9 | 部分 |
+| 010 | 声+光/仅声/仅光，≥2 种声音，闪烁频率可调或常亮 | ✅ | P2 板载蜂鸣器单音，档案 mode、blink_ms、motor 可配。ExternalSpeak 按档案 sound 0–3 播放快间断、慢间断、警笛、双音 | G9 双板联调 | 部分 |
 | 011 | 抗震 | ⛔ | — | 结构 | — |
 | 012 | KlickFast 支架 | ⛔ | — | 结构 | — |
 | 013 | （可选）蓝牙音频到 Peltor 耳机 | ❌ | 无 A2DP/HFP 实现；ExternalSpeak 走 I2S 本地喇叭，不覆盖此项 | 评估 RAM/Flash 预算（BT 堆已紧张）与 A2DP Source 可行性 | — |
@@ -30,7 +30,7 @@
 | 019 | 初始配置后仅授权方可改配置 | ✅ | 按 2026-12-11 决定由 Nav App 激活码机制实现：只有已激活手机上的 App 可修改配置，未激活只能查看；固件侧另有工厂解锁（`main/modules/system/FactoryCmds.cpp:352`）与按调用方拒绝（`settings::Error::kLocked`）。原 2026-11-26 固件 SN 锁定方案 b 不再作为本需求的验收条件 | App 侧激活码实现；MQTT 远程配置开放时的授权见 G6 | — |
 | 020 | SingularNav App 可靠 | ⛔ | 固件侧配合项见 `docs/handoff/sw-2026-12-10/NAV-APP-requests.md` | App 侧 | — |
 | 021 | 2.4.0.9 连不上 PointPerfect Flex；蜂鸣间隔/时长错；断网不恢复 | 🟡 | 蜂鸣节奏改由独立定时器（不再绑 GGA）✅；断网恢复见 006 ✅ | **PointPerfect Flex 实网联调未做**（代码与文档无相关实现/记录），需账号与 caster 参数，确认是否需 NTRIP TLS（关联 014） | NOT_RUN |
-| 022 | 各台特性一致（音调、闪烁规律） | ✅ | 节奏由固件定时器统一；音型一致性随多声音一起放到 ExternalSpeak（数字合成音型，各台一致），P2 板载自激蜂鸣器（2.7 vs 3 kHz）仅作单一提示音 | 随 G9 | — |
+| 022 | 各台特性一致（音调、闪烁规律） | ✅ | 固件统一节奏，ExternalSpeak 使用同一数字音型表，P2 本机单音 | 多机听感与时序待 HIL | — |
 
 ## 2. 统计
 
@@ -57,7 +57,7 @@
 | G6 | MQTT `cfg.*` 通用远程配置（开放键白名单，`NOT_AUTHORIZED` 落地） | 018 | 需与服务器定开放范围，先出 ADR | 未开始 |
 | G7 | 面向客户的 API 正式文档 | 008、005 | G4、G6 结论；本地围栏完整测试 | 部分 |
 | G8 | PointPerfect Flex 实网联调 | 021 | 账号/挂载点；可能依赖 G3 | 未开始 |
-| G9 | 多声音与音型一致：在 ExternalSpeak 上实现（I2S 喇叭 / 模拟 DAC），P2 档案 `sound` 编号映射到外置喇叭音型，报警器协议 v2 | 010、022 | ADR-0027 定稿 | 方案已定 |
+| G9 | 外置喇叭 v2 协商、四音型映射、远程报警与断链提示 | 001、010、022 | ADR-0027 E2 | MVP 已实施，待双板 HIL |
 | G10 | 补测：报警时延 ≤1 s 计时、40 点满长与满槽、断电恢复、充电不开机复现 | 004、007 | 台架/外场 HIL 授权 | 未开始 |
 | G11 | 蓝牙音频到 Peltor 耳机可行性评估 | 013 | 可选需求 | 未开始 |
 
@@ -66,4 +66,4 @@
 1. G2 断网告警阈值与指示方式（OLED 图标 / LED 节奏 / 是否蜂鸣）。
 2. G6 MQTT 远程配置开放哪些键（授权由 App 激活码负责）。
 3. G3/G8 测试用 TLS caster 与 PointPerfect 账号。
-4. G9 ExternalSpeak 音型清单与 ADR-0027 定稿。
+4. G9 双板 HIL 验证四种音型、远程报警、计划和异常断链。
