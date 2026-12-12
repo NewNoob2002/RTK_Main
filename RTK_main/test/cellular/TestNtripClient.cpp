@@ -339,6 +339,20 @@ void testStateAndErrorNames()
                              cellular::ntripErrorName(cellular::NtripError::kTlsHandshake));
 }
 
+/** @brief 覆盖定位质量白名单、短帧和错误字段。 */
+void testValidGgaFix()
+{
+    for (auto text : {"$GPGGA,1,2,N,3,E,1,10", "$GNGGA,1,2,N,3,E,2,10", "$BDGGA,1,2,N,3,E,4,10",
+                      "$GNGGA,1,2,N,3,E,5,10", "$GNGGA,1,2,N,3,E,9,10"}) {
+        TEST_ASSERT_TRUE(cellular::hasValidGgaFix(bytesOf(text)));
+    }
+    for (auto text : {"", "$GNGGA,", "$GNGGA,,,,,,0,", "$GNGGA,,,,,,,", "$GNGGA,,,,,,12,",
+                      "$GNGGA,,,,,,4", "$GNGGA,,,,,,6,", "$GNGGA,,,,,,x,", "$GNRMC,,,,,,1,",
+                      "$G1GGA,,,,,,1,", "$GNGGA,*,,,,,4,"}) {
+        TEST_ASSERT_FALSE(cellular::hasValidGgaFix(bytesOf(text)));
+    }
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
@@ -347,6 +361,7 @@ extern "C" void tearDown(void) {}
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(testValidGgaFix);
     RUN_TEST(testExpireToleratesNewerCallbackClock);
     RUN_TEST(testRequestFormatAndBasicAuth);
     RUN_TEST(testRequestEmptyUserOmitsAuthorizationAndTableRequest);

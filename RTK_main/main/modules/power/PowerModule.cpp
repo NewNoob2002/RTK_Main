@@ -162,9 +162,10 @@ constinit size_t s_extra_participant_count = 0U;
 [[nodiscard]] bool snapshotEqual(const PowerSnapshot &lhs, const PowerSnapshot &rhs) noexcept
 {
     return (lhs.active == rhs.active) && (lhs.keyPressed == rhs.keyPressed) &&
-           (lhs.u3On == rhs.u3On) && (lhs.usbPresent == rhs.usbPresent) &&
-           (lhs.charging == rhs.charging) && (lhs.chargeFull == rhs.chargeFull) &&
-           (lhs.usbSource == rhs.usbSource) && (lhs.chargeDetectKind == rhs.chargeDetectKind) &&
+           (lhs.u3On == rhs.u3On) && (lhs.usbKnown == rhs.usbKnown) &&
+           (lhs.usbPresent == rhs.usbPresent) && (lhs.charging == rhs.charging) &&
+           (lhs.chargeFull == rhs.chargeFull) && (lhs.usbSource == rhs.usbSource) &&
+           (lhs.chargeDetectKind == rhs.chargeDetectKind) &&
            (lhs.batteryRawPct == rhs.batteryRawPct) && (lhs.chargeJumpMv == rhs.chargeJumpMv) &&
            (lhs.batteryAdcReady == rhs.batteryAdcReady) &&
            (lhs.chargerPresent == rhs.chargerPresent) && (lhs.chargerOk == rhs.chargerOk) &&
@@ -1537,6 +1538,7 @@ void PowerModule::publishSnapshot(const PinLevels &pins, bool force) noexcept
         .active = active_,
         .keyPressed = pins.keyPressed,
         .u3On = pins.u3On,
+        .usbKnown = pins.usbKnown,
         .usbPresent = pins.usbPresent,
         .charging = pins.usbPresent && batteryEstimate_.charging,
         .chargeFull = pins.usbPresent && batteryEstimate_.chargeFull,

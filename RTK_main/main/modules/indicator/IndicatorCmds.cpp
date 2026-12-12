@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "app/ConsoleProfile.hpp"
+#include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
 #include "modules/indicator/IndicatorEngine.hpp"
@@ -18,9 +19,9 @@ namespace {
 using indicator::PatternId;
 using indicator::Source;
 
-constexpr std::array kPatternNames{"fence-enter", "fence-exit", "precision-lost", "low-battery",
-                                   "boot",        "shutdown",   "locate",         "server-warning",
-                                   "custom",      "test"};
+constexpr std::array kPatternNames{
+    "fence-enter", "fence-exit",     "precision-lost", "low-battery", "boot", "shutdown",
+    "locate",      "server-warning", "net-lost",       "custom",      "test"};
 constexpr std::array kOutputNames{"led", "motor", "beep"};
 // PatternId 底层值从零连续排列，kCustom 索引可拓宽。
 constexpr size_t kCustomPatternIndex = static_cast<size_t>(PatternId::kCustom);
@@ -231,6 +232,53 @@ int cmdCustom(
 }
 
 /**
+ * @brief 查询或保存断网告警设置。
+ * @param argc: 含动词的参数数。
+ * @param argv: 控制台分词。
+ * @retval 0 查询或保存成功，非零为参数或存储错误。
+ * @note 仅控制台任务，保存可阻塞，生产档只读。
+ */
+int cmdNetLost(void * /*ctx*/, int argc, char **argv) noexcept
+{
+    using store::NetLostConfig;
+    constexpr int kSetArgs = 5;
+    constexpr int kWithMask = 6;
+    constexpr size_t kThresholdArg = 3U;
+    if (argc < 1 || argc > kWithMask) {
+        return cli::fail("invalid netlost arguments");
+    }
+    // argc 已限制为 1..6。
+    const std::span<char *const> args{argv, static_cast<size_t>(argc)};
+    auto &app = appContext();
+    const auto cfg = app.data.netLostConfig.read();
+    if (argc == 1 || (argc == 2 && std::string_view{args[1]} == "status")) {
+        cli::outPrintf("enable=%d threshold_s=%d beep=%d mask=%d\n", cfg.enable, cfg.thresholdS,
+                       cfg.beep, cfg.monitorMask);
+        return 0;
+    }
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        if (argc >= kSetArgs && std::string_view{args[1]} == "set") {
+            uint32_t enable{}, seconds{}, beep{}, mask = cfg.monitorMask;
+            if (!numberArg(args[2], enable) || !numberArg(args[kThresholdArg], seconds) ||
+                !numberArg(args[4], beep) ||
+                (argc == kWithMask && !numberArg(args[kSetArgs], mask)) || enable > 1U ||
+                beep > 1U || seconds < NetLostConfig::kMinSeconds ||
+                seconds > NetLostConfig::kMaxSeconds || mask < 1U ||
+                mask > NetLostConfig::kAllLinks) {
+                return cli::fail("expected enable 0|1, threshold 10..3600, beep 0|1, mask 1..7");
+            }
+            // 已校验秒数和掩码分别不超过 3600 和 7。
+            const auto threshold = static_cast<uint16_t>(seconds);
+            const auto bits = static_cast<uint8_t>(mask); // 范围 1..7。
+            return app.storage.saveNetLost({enable != 0U, threshold, beep != 0U, bits})
+                       ? 0
+                       : cli::fail("netlost save failed");
+        }
+    }
+    return cli::fail("usage: ind netlost status");
+}
+
+/**
  * @brief 按档位的动词表分派指示命令
  * @param ctx: 控制台上下文
  * @param argc: 参数个数
@@ -248,10 +296,11 @@ int cmdIndicator(void *ctx, int argc, char **argv) noexcept
 
 std::span<const cli::Cmd> indicatorCmds() noexcept
 {
-    static constexpr std::array kCommands{cli::Cmd{
-        "ind", "indicator output status",
-        kConsoleProfile == ConsoleProfile::kDev ? "[status|play|stop|test|custom]" : "[status]",
-        &cmdIndicator, nullptr}};
+    static constexpr std::array kCommands{cli::Cmd{"ind", "indicator output status",
+                                                   kConsoleProfile == ConsoleProfile::kDev
+                                                       ? "[status|netlost|play|stop|test|custom]"
+                                                       : "[status|netlost]",
+                                                   &cmdIndicator, nullptr}};
     return kCommands;
 }
 
@@ -259,12 +308,18 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
 {
     constexpr cli::Verb kStatus{"status", nullptr, "show output levels and active requests",
                                 &cmdStatus};
+    constexpr cli::Verb kNetLost{"netlost",
+                                 kConsoleProfile == ConsoleProfile::kDev
+                                     ? "[status|set <enable> <threshold_s> <beep> [mask]]"
+                                     : "[status]",
+                                 "network loss alarm", &cmdNetLost};
     if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
         static constexpr std::array kDev{
             kStatus,
+            kNetLost,
             cli::Verb{
                 "play", "<pattern>",
-                "fence-enter, fence-exit, precision-lost, low-battery, server-warning, boot, shutdown, locate",
+                "fence-enter, fence-exit, precision-lost, low-battery, server-warning, net-lost, boot, shutdown, locate",
                 &cmdPlay},
             cli::Verb{"stop", nullptr, "stop all indicator outputs", &cmdStop},
             cli::Verb{"test", "<led|motor|beep> <ms>", "turn on one output once", &cmdTest},
@@ -273,7 +328,7 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
         };
         return kDev;
     } else {
-        static constexpr std::array kProduction{kStatus};
+        static constexpr std::array kProduction{kStatus, kNetLost};
         return kProduction;
     }
 }

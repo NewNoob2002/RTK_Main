@@ -2060,6 +2060,7 @@ void testAlarmTestSourceAndReturn() noexcept
     CHECK(std::string_view{alarm.fenceExitName.data()} == "TEST FENCE");
     CHECK(makeTestAlarm("precision").pending == alarmBit(kPrecisionLost));
     CHECK(makeTestAlarm("lowbat").pending == alarmBit(kLowBattery));
+    CHECK(makeTestAlarm("network").pending == alarmBit(kNetwork));
     CHECK(makeTestAlarm("invalid").pending == 0U);
 
     auto vm = makeHealthyVm();

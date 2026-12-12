@@ -5,6 +5,7 @@
 #include <source_location>
 
 #include "modules/indicator/IndicatorEngine.hpp"
+#include "modules/indicator/AlarmCoordinator.hpp"
 
 namespace {
 
@@ -86,6 +87,10 @@ void checkDefaults() noexcept
     timeline(PatternId::kServerWarning, 2100U,
              [](uint32_t ms) { return ms % 1000U < 500U ? kAll : 0U; });
     check(defaultPattern(PatternId::kServerWarning)->durationMs == kMaxDurationMs);
+    timeline(PatternId::kNetLost, 10100U, [](uint32_t ms) {
+        return (ms % 2000U < 1000U ? kLed : 0U) | (ms % 5000U < 100U ? kBeep : 0U);
+    });
+    check(defaultPattern(PatternId::kNetLost)->priority == 1U);
     check(defaultPattern(PatternId::kCustom) == nullptr);
 }
 
@@ -225,6 +230,93 @@ void checkCaps() noexcept
     check(engine.update(4100U).on == 0U);
 }
 
+/** @brief 验证链路选择、共用失联窗口、时钟回绕及恢复。 @note 主机单线程。 */
+void checkNetwork()
+{
+    using namespace app::oled;
+    AlarmCoordinator alarms;
+    AlarmInputs in{.normalBoot = true, .netAvailable = true, .netEnabled = true};
+    app::store::NetLostConfig cfg{true, 10U, false, 7U};
+    const auto step = [&](uint32_t now) { return alarms.update(in, cfg, {}, now); };
+    check(!step(UINT32_MAX - 999U).wake && !step(8999U).wake);
+    const auto first = step(9000U);
+    check(first.wake && first.business == alarmBit(AlarmKind::kNetwork));
+    check(!step(9001U).wake);
+    in.pdpUp = true;
+    const auto clear = step(9002U);
+    check(clear.wake && !clear.business && clear.display.sequence == first.display.sequence);
+    in.ntripEnabled = true;
+    check(!step(10000U).wake);
+    in.ntripUp = true;
+    in.mqttEnabled = true;
+    check(!step(19999U).wake && step(20000U).business != 0U);
+    cfg.monitorMask = 2U;
+    check(!step(20001U).business);
+    in.ntripUp = false;
+    check(!step(21000U).business);
+    in.netEnabled = false;
+    check(!step(31000U).business);
+    in.netEnabled = true;
+    check(!step(41000U).business && step(51000U).business != 0U);
+    cfg.enable = false;
+    check(!step(51001U).business);
+    cfg.enable = true;
+    in.netAvailable = false;
+    check(!step(62000U).business && !step(73000U).business);
+}
+
+/** @brief 验证低电迟滞、失锁延迟、确认后不重弹和测试覆盖。 @note 主机单线程。 */
+void checkBatches()
+{
+    using namespace app::oled;
+    using enum AlarmKind;
+    AlarmCoordinator alarms;
+    AlarmInputs in{.normalBoot = true, .batteryPct = 9U, .hasEnabledFence = true};
+    AlarmSnapshot test{};
+    const auto step = [&](uint32_t now) { return alarms.update(in, {}, test, now); };
+    check(!step(0U).wake && !step(6000U).wake);
+    in.usbKnown = true;
+    in.fixValid = true;
+    check(step(6100U).business == alarmBit(kLowBattery));
+    in.batteryPct = 11U;
+    in.fixValid = false;
+    check(!step(6200U).wake && !step(11199U).wake);
+    check(highestAlarm(step(11200U).business) == kPrecisionLost);
+    in.hasEnabledFence = false;
+    check(step(11300U).business == alarmBit(kLowBattery));
+    in.batteryPct = 12U;
+    check(!step(11400U).business);
+    in.batteryPct = 9U;
+    check(step(11500U).wake);
+    in.usbPresent = true;
+    check(!step(11600U).business);
+    test = {.sequence = 1U, .pending = alarmBit(kNetwork)};
+    check(step(11700U).display.pending == test.pending && !step(11800U).wake);
+    in.fence.pending = alarmBit(kFenceExit);
+    in.fence.fenceExitName[0] = 'A';
+    const auto leave = step(11900U);
+    check(leave.display.pending == in.fence.pending && leave.display.fenceExitName[0] == 'A');
+    in.fence.fenceExitName[0] = 'B';
+    check(step(12000U).display.sequence == leave.display.sequence + 1U);
+    check(!step(12100U).wake);
+    in.fence.pending |= alarmBit(kFenceEnter);
+    in.fence.fenceEnterName[0] = 'C';
+    const auto enter = step(12200U);
+    check(highestAlarm(enter.business) == kFenceEnter && enter.display.fenceEnterName[0] == 'C');
+    ++test.sequence;
+    check(step(12300U).display.pending == test.pending);
+    test = {.sequence = 3U};
+    check(step(12400U).display.pending == in.fence.pending);
+    in.recoveryMode = true;
+    check(!step(12500U).business);
+    in.recoveryMode = false;
+    in.normalBoot = false;
+    check(!step(12600U).business);
+    in.normalBoot = true;
+    in.shutdown = true;
+    check(!step(12700U).business);
+}
+
 } // namespace
 
 /**
@@ -235,6 +327,8 @@ void checkCaps() noexcept
 int main()
 {
     checkDefaults();
+    checkNetwork();
+    checkBatches();
     checkValidation();
     checkTracks();
     checkArbitration();

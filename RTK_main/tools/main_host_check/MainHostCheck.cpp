@@ -39,6 +39,7 @@ extern "C" {
 #include "modules/gnss/RtcmPipe.hpp"
 #include "modules/net/NetLog.hpp"
 #include "modules/storage/StoreKeys.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 #include "cli/Out.hpp"
 #include "fw/Log.hpp"
@@ -6432,6 +6433,47 @@ void rtcmConcurrentSources()
     CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
 }
 
+/** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
+void netLostPersistence()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context, nvs_store_init());
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    const auto reboot = [&] {
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+        return context.data.netLostConfig.read();
+    };
+    const auto defaults = reboot();
+    CHECK(defaults.enable && defaults.thresholdS == 300U && !defaults.beep &&
+          defaults.monitorMask == 7U);
+    CHECK(!context.storage.saveNetLost({true, 9U, false, 1U}));
+    CHECK(!context.storage.saveNetLost({true, 3601U, false, 1U}));
+    CHECK(!context.storage.saveNetLost({true, 10U, false, 0U}));
+    CHECK(!context.storage.saveNetLost({true, 10U, false, 8U}));
+    CHECK(context.storage.saveNetLost({false, 3600U, true, 3U}));
+    const auto saved = reboot();
+    CHECK(!saved.enable && saved.thresholdS == 3600U && saved.beep && saved.monitorMask == 3U);
+    context.bootConfig.safeDefaults = true;
+    CHECK(reboot().thresholdS == 300U);
+    CHECK(!context.storage.saveNetLost({}));
+    context.bootConfig.safeDefaults = false;
+    CHECK(reboot().thresholdS == 3600U);
+    constexpr std::array<uint8_t, 9> kExpected{1, 0, 9, 0, 0, 16, 14, 1, 3};
+    auto raw = std::bit_cast<std::array<uint8_t, 9>>(store::NetLostRecord::encode(saved));
+    CHECK(raw == kExpected);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        raw = kExpected;
+        raw[i] = i == 5U ? 255U : 254U;
+        CHECK(std::bit_cast<store::NetLostRecord>(raw).decode().thresholdS == 300U);
+    }
+    CHECK(store::writeBlob(store::kNetLostKey, std::span{raw}.first(8U)) == ESP_OK);
+    CHECK(reboot().thresholdS == 300U);
+}
+
 /** @brief 验证 NTRIP 读取 v2 记录，短记录补默认值，非法记录回默认，写失败不发布快照。 */
 void ntripRecordPersistence()
 {
@@ -7191,6 +7233,8 @@ int main(int argc, const char **raw_args)
         rtcmConcurrentSources();
     } else if (std::strcmp(argv[1], "mqtt_persistence") == 0) {
         mqttPersistence();
+    } else if (std::strcmp(argv[1], "net_lost_persistence") == 0) {
+        netLostPersistence();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {
         ntripRecordPersistence();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {

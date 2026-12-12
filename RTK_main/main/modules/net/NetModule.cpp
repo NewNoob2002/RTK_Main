@@ -4,6 +4,7 @@
 //       shutdownBegin/shutdownIsDone/shutdownTimeout/submitAt 可跨任务（仅原子量与单写者缓冲）。
 // 堆档位：UART 启动期分配；MQTT UFS 缓存未命中时经 CA 模块限量借用证书。
 #include "modules/net/NetModule.hpp"
+#include "modules/net/NtripGga.hpp"
 
 #include <algorithm>
 #include <cinttypes>
@@ -1117,10 +1118,8 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
     auto &data = context_->data;
     rt.ntrip.noteGga(data.gatedGgaMs.load(std::memory_order_acquire));
     if (rt.ntrip.ggaDue(nowMs, cfg.ggaIntervalS, data.ggaAllowed())) {
-        constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
-        const auto latest = data.gnssLatest.query(kGga, rt.ntripTx);
-        if (latest.ok && data.ggaAllowed() &&
-            rt.fsm.sendConn(slot, std::span{rt.ntripTx}.first(latest.len), nowMs)) {
+        const auto gga = ntripGga(data, rt.ntripTx, nowMs);
+        if (!gga.empty() && rt.fsm.sendConn(slot, gga, nowMs)) {
             rt.txSlot = slot;
             rt.ntrip.ggaSent(nowMs);
             rt.lastGga = nowMs;

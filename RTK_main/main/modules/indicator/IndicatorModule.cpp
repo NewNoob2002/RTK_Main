@@ -15,6 +15,7 @@
 #include "board/BoardProfile.hpp"
 #include "board/PowerLogic.hpp"
 #include "fw/Log.hpp"
+#include "fw/Module.hpp"
 #include "modules/indicator/IndicatorEngine.hpp"
 #include "rtos/CriticalSection.hpp"
 #include "rtos/EspStatus.hpp"
@@ -305,6 +306,109 @@ void quiesce() noexcept
 } // namespace app::indicator
 
 namespace app {
+
+// makeOps 会静默忽略签名不匹配的可选轮询钩子。
+static_assert(fw::makeOps<IndicatorModule>().poll != nullptr);
+
+namespace {
+/** @brief 取 kLink 当前围栏赢家及启用状态。 @param module: 围栏模块。 @param[out] in: 本拍输入。 @note 只读内存短索引。 */
+void sampleFences(const FenceModule &module, indicator::AlarmInputs &in) noexcept
+{
+    const auto &store = module.store();
+    if (!store.readable()) {
+        return;
+    }
+    const auto &list = store.list();
+    in.hasEnabledFence = std::any_of(list.begin(), list.end(),
+                                     [](const auto &entry) { return (entry.flags & 1U) != 0U; });
+    const auto slot = module.status().alarmSlot;
+    if (slot >= list.size() || (list[slot].flags & 1U) == 0U) {
+        return;
+    }
+    const auto &entry = list[slot];
+    const bool enter = (entry.type >> fence::kNibbleBits) == fence::kWarnEnter;
+    auto &name = enter ? in.fence.fenceEnterName : in.fence.fenceExitName;
+    static_assert(fence::kNameBytes < oled::AlarmSnapshot::kFenceNameBytes);
+    std::copy(entry.name.begin(), entry.name.end(), name.begin());
+    in.fence.pending = alarmBit(enter ? oled::AlarmKind::kFenceEnter : oled::AlarmKind::kFenceExit);
+}
+
+/** @brief 读取供电、链路及定位快照。 @param app: 应用上下文。 @param nowMs: 单调毫秒。 @retval 本拍输入。 @note 仅 kLink。 */
+indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint32_t nowMs) noexcept
+{
+    const auto &data = app.data;
+    const auto power = data.powerStatus.read();
+    const auto net = data.netConfig.read();
+    const auto state = data.ntripStatus.read().state;
+    indicator::AlarmInputs in{
+        .normalBoot = app.bootMode == board::BootMode::kNormal,
+        .recoveryMode = app.recoveryMode,
+        .shutdown = power.shutdownStage != board::ShutdownStage::kIdle,
+        .netAvailable = net.available && app.net.present(),
+        .netEnabled = net.enable,
+        .pdpUp = data.netStatus.read().pdpUp,
+        .ntripEnabled = data.ntripConfig.read().enable,
+        .ntripUp = state == cellular::NtripState::kStreaming ||
+                   state == cellular::NtripState::kFetchingTable,
+        .mqttEnabled = data.mqttConfig.read().enable,
+        .mqttUp = data.mqttStatus.read().state == mqtt::State::kOnline,
+        .usbKnown = power.usbKnown,
+        .usbPresent = power.usbPresent,
+        .batteryPct = power.batteryPct,
+    };
+#if RTK_GNSS_ENABLED
+    const auto fix = data.gnssFix.read().fix;
+    // 与围栏定位过期窗口一致。
+    constexpr uint32_t kFixExpiryMs = 2000U;
+    in.fixValid = fix.valid && fix.quality != gnss::FixQuality::kInvalid &&
+                  fix.quality != gnss::FixQuality::kUnknown && nowMs - fix.updateMs <= kFixExpiryMs;
+#endif
+    sampleFences(app.fence, in);
+    return in;
+}
+} // namespace
+
+bool IndicatorModule::poll(uint32_t nowMs) noexcept
+{
+    using namespace indicator;
+    auto &data = context_->data;
+    const auto cfg = data.netLostConfig.read();
+    const auto out =
+        alarms_.update(sampleAlarms(*context_, nowMs), cfg, data.oledTestAlarm.read(), nowMs);
+    if (out.wake) {
+        data.oledAlarm.write(out.display);
+        data.uiEvents.notifyWake();
+    }
+    struct Cue {
+        oled::AlarmKind kind;
+        Source source;
+        PatternId pattern;
+    };
+    constexpr std::array kCues{
+        Cue{oled::AlarmKind::kPrecisionLost, Source::kPrecision, PatternId::kPrecisionLost},
+        Cue{oled::AlarmKind::kLowBattery, Source::kBattery, PatternId::kLowBattery},
+        Cue{oled::AlarmKind::kNetwork, Source::kNetLost, PatternId::kNetLost}};
+    for (const auto &cue : kCues) {
+        const unsigned flag = alarmBit(cue.kind);
+        const bool playing = (playing_ & flag) != 0U;
+        const bool network = cue.source == Source::kNetLost;
+        if ((out.business & flag) == 0U) {
+            if (playing) {
+                stop(cue.source);
+                playing_ &= ~flag;
+            }
+        } else if (!playing || (network && networkBeep_ != cfg.beep)) {
+            const auto mask = network && !cfg.beep ? bit(Output::kLed) : kAll;
+            if (fw::isOk(play(cue.source, cue.pattern, mask))) {
+                playing_ |= flag;
+                if (network) {
+                    networkBeep_ = cfg.beep;
+                }
+            }
+        }
+    }
+    return false;
+}
 
 fw::Result IndicatorModule::init() noexcept
 {

@@ -1176,6 +1176,8 @@ AlarmSnapshot makeTestAlarm(std::string_view type) noexcept
         sample.pending = alarmBit(AlarmKind::kPrecisionLost);
     } else if (type == "lowbat") {
         sample.pending = alarmBit(AlarmKind::kLowBattery);
+    } else if (type == "network") {
+        sample.pending = alarmBit(AlarmKind::kNetwork);
     }
     return sample;
 }
