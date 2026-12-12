@@ -84,11 +84,15 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     constexpr size_t kStackAlign = 16U;
     constexpr size_t kBufAlign = 4U;
     const bool normal = self().bootMode == board::BootMode::kNormal;
+#if RTK_GNSS_ENABLED
+    const bool runGnss = normal && !self().recoveryMode;
+#endif
     const bool bluetooth = normal && (self().radioMode == RadioMode::kBluetooth);
     const bool hasOled = board::hasFeature(board::current(), board::Feature::kOled) &&
                          (board::current().oled.i2cPort >= 0);
     // 蜂窝板在正常启动时预留 kNet 栈、运行块和驱动缓冲，供运行期开关使用。
-    const bool hasNet = normal && board::hasFeature(board::current(), board::Feature::kCellular) &&
+    const bool hasNet = normal && !self().recoveryMode &&
+                        board::hasFeature(board::current(), board::Feature::kCellular) &&
                         (board::current().cellular.uart >= 0);
     const auto allocSpp = [bluetooth](const char *tag, size_t size, std::span<uint8_t> &buf) {
         return !bluetooth ||
@@ -103,9 +107,9 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
         return failAlloc("task.link");
     }
 #if RTK_GNSS_ENABLED
-    if (normal && !fw::isOk(self().bootArena.allocArray<StackType_t>(
-                      "task.io", AppContext::kIoStackBytes / sizeof(StackType_t), out.ioStack,
-                      kStackAlign))) {
+    if (runGnss && !fw::isOk(self().bootArena.allocArray<StackType_t>(
+                       "task.io", AppContext::kIoStackBytes / sizeof(StackType_t), out.ioStack,
+                       kStackAlign))) {
         return failAlloc("task.io");
     }
 #endif
@@ -147,12 +151,12 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     }
 #endif
 #if RTK_GNSS_ENABLED
-    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>(
-                      "gnss.demux", GnssModule::kDemuxBufBytes, out.gnssDemux, kBufAlign))) {
+    if (runGnss && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                       "gnss.demux", GnssModule::kDemuxBufBytes, out.gnssDemux, kBufAlign))) {
         return failAlloc("gnss.demux");
     }
-    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>(
-                      "rtcm.pipe", RtcmPipe::kStorageBytes, out.rtcmPipe, kBufAlign))) {
+    if (runGnss && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                       "rtcm.pipe", RtcmPipe::kStorageBytes, out.rtcmPipe, kBufAlign))) {
         return failAlloc("rtcm.pipe");
     }
 #endif
@@ -166,12 +170,12 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
         return failAlloc("spp.tx.merge");
     }
 #if RTK_GNSS_ENABLED
-    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>("gnss.app_ring", kGnssAppRingBytes,
-                                                                 out.gnssAppRing, kBufAlign))) {
+    if (runGnss && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                       "gnss.app_ring", kGnssAppRingBytes, out.gnssAppRing, kBufAlign))) {
         return failAlloc("gnss.app_ring");
     }
-    if (normal && !fw::isOk(self().bootArena.allocArray<uint8_t>(
-                      "gnss.latest", data::kGnssLatestTotalBytes, out.gnssLatest, kBufAlign))) {
+    if (runGnss && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                       "gnss.latest", data::kGnssLatestTotalBytes, out.gnssLatest, kBufAlign))) {
         return failAlloc("gnss.latest");
     }
 #endif
@@ -227,9 +231,10 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
         return boot_reason::kBindSpp;
     }
 #if RTK_GNSS_ENABLED
-    if (normal && (!fw::isOk(self().data.initGnssBuffers(bufs.gnssAppRing, bufs.gnssLatest)) ||
-                   !fw::isOk(self().rtcmPipe.bindStorage(bufs.rtcmPipe)) ||
-                   !fw::isOk(self().gnss.bindStorage(bufs.gnssDemux)))) {
+    if (normal && !self().recoveryMode &&
+        (!fw::isOk(self().data.initGnssBuffers(bufs.gnssAppRing, bufs.gnssLatest)) ||
+         !fw::isOk(self().rtcmPipe.bindStorage(bufs.rtcmPipe)) ||
+         !fw::isOk(self().gnss.bindStorage(bufs.gnssDemux)))) {
         return boot_reason::kBindGnss;
     }
 #endif
@@ -276,7 +281,7 @@ void rollbackBootBindings(BootBuffers &bufs, const char *reason) noexcept
     self().debug.unbindStorage();
 #endif
 #if RTK_GNSS_ENABLED
-    if (normal) {
+    if (normal && !self().recoveryMode) {
         self().gnss.unbindStorage();
         self().rtcmPipe.unbindStorage();
         self().data.unbindGnssBuffers();

@@ -60,6 +60,7 @@ idf_component_register(
          "app/App.cpp"
          "app/BootBuffers.cpp"
          "app/BootConfig.cpp"
+         "app/BootGuard.cpp"
          "app/BootFlow.cpp"
          "app/BootSteps.cpp"
          "app/ConsoleSetup.cpp"

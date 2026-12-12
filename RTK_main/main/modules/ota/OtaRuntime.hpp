@@ -53,7 +53,7 @@ void endOperation() noexcept;
  * @brief 验证另一槽并设置为启动槽，成功时保留 OTA 与重启权供调用端回执后重启。
  * @param[out] desc: 成功时填充目标镜像描述符。
  * @retval kOk 已设启动槽；其他表示忙、无合法镜像或写失败，均释放已获取的操作权。
- * @note HTTP 或控制台任务，可等待 Flash，非 ISR。
+ * @note 启动、HTTP 或控制台任务，可等待 Flash，非 ISR。
  */
 [[nodiscard]] SwitchResult switchToOther(esp_app_desc_t &desc) noexcept;
 

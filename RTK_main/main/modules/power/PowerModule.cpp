@@ -21,6 +21,7 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "app/BootConfig.hpp"
 #include "app/PowerRequests.hpp"
 #include "app/RadioMode.hpp"
 #include "def/GnssSubDef.hpp"
@@ -590,6 +591,9 @@ void PowerModule::handleChargeStandbyPowerOn(uint32_t nowMs, bool longPress,
         if (!power::s_power_requests.claimRestart()) {
             break;
         }
+#if defined(ESP_PLATFORM)
+        prepareBootGuardStandbyWake();
+#endif
         FW_LOGI(fw::TraceCat::kSys, "power hold ok (digital), restarting from charge standby");
         restartPending_ = true;
         restartStartMs_ = nowMs;

@@ -1,12 +1,14 @@
-// 在启动任务分配和模块加载前读取 NVS，并立即应用诊断配置。
-// 仅启动任务调用，NVS 访问可阻塞，非 ISR。
+// 启动任务读取早期配置并记录启动尝试；放行后由 kLink 标记稳定。
+// NVS 访问可阻塞，非 ISR。
 #include "app/BootConfig.hpp"
 
 #include <cinttypes>
 #include <limits>
+#include <optional>
 
 #include "AppContext.hpp"
 #include "NvsStore.h"
+#include "app/BootGuard.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
 #include "modules/storage/StoreKeys.hpp"
@@ -14,6 +16,13 @@
 extern "C" {
 #include "nvs.h"
 }
+
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#include "esp_system.h"
+#include "modules/ota/OtaRuntime.hpp"
+#include "sdkconfig.h"
+#endif
 
 #include "modules/debug/DebugKeys.hpp"
 #if RTK_GNSS_ENABLED
@@ -24,51 +33,200 @@ extern "C" {
 namespace app {
 namespace {
 
-constexpr uint8_t kFailureThreshold = 3U;
 constexpr fw::StoreKey kFailsKey{.ns = "boot",
                                  .key = "fails",
                                  .type = fw::StoreType::kU8,
                                  .maxSize = sizeof(uint8_t),
                                  .max = std::numeric_limits<uint8_t>::max(),
                                  .help = "consecutive incomplete boots"};
+constexpr fw::StoreKey kStateKey{.ns = "boot",
+                                 .key = "state",
+                                 .type = fw::StoreType::kU8,
+                                 .maxSize = sizeof(uint8_t),
+                                 .max = 3U,
+                                 .help = "boot guard flags: bit0 stable, bit1 recovery"};
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
+constexpr bool kRecoveryAvailable = true;
+#else
+constexpr bool kRecoveryAvailable = false;
+#endif
+#if defined(CONFIG_RTK_BOOT_STABLE_S)
+constexpr uint32_t kStableSeconds = CONFIG_RTK_BOOT_STABLE_S;
+#else
+constexpr uint32_t kStableSeconds = 30U;
+#endif
+constexpr uint32_t kStableMs = kStableSeconds * 1000U;
+
+#if defined(ESP_PLATFORM)
+// volatile 读写必须实际到达跨复位保留区；上电及校验不符时忽略旧值。
+RTC_NOINIT_ATTR constinit volatile uint32_t s_guard_value{};
+RTC_NOINIT_ATTR constinit volatile uint32_t s_guard_check{};
+#endif
+// 启动任务先写入状态；kLink 在 kRunning 的 acquire 之后独占访问并只标记一次。
+constinit boot_guard::State s_guard_state{};
+constinit std::optional<uint32_t> s_running_since{};
+
+/** @brief 映射本次复位原因。 @retval 启动保底使用的类型。 @note 启动任务，非 ISR。 */
+boot_guard::ResetKind bootResetKind() noexcept
+{
+#if defined(ESP_PLATFORM)
+    const auto reason = esp_reset_reason();
+    if (reason == ESP_RST_SW) {
+        return boot_guard::ResetKind::kSoftware;
+    }
+    if (reason != ESP_RST_POWERON) {
+        return boot_guard::ResetKind::kFault;
+    }
+#endif
+    return boot_guard::ResetKind::kPowerOn;
+}
 
 /**
- * @brief 写入启动计数并报告存储故障。
- * @param value: 计数，新启动时加一，放行后为零。
+ * @brief 读取 boot 命名空间中的 u8 键并记录存储错误。
+ * @param key: 配置键。
+ * @param value: 读取结果；键未配置时写入零。
+ * @retval ESP_OK 或读取错误，含 ESP_ERR_NVS_NOT_FOUND。
  * @note 启动任务，可阻塞，非 ISR。
  */
-void writeBootFailures(uint32_t value) noexcept
+esp_err_t readBootValue(const fw::StoreKey &key, uint8_t &value) noexcept
 {
-    const auto err = store::writeValue(kFailsKey, value);
+    uint32_t saved = 0U;
+    const auto err = store::readValue(key, saved);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        FW_LOGW(fw::TraceCat::kStore, "Could not load boot/%.*s: %s",
+                static_cast<int>(key.key.size()), key.key.data(), esp_err_to_name(err));
+    }
+    // 按目录中的 u8 类型读取，转换无损。
+    value = static_cast<uint8_t>(saved);
+    return err;
+}
+
+/** @brief 读取启动状态。 @retval NVS 状态，缺少有效计数时为空。 @note 启动任务，可阻塞，非 ISR。 */
+std::optional<boot_guard::State> readBootState() noexcept
+{
+    uint8_t count = 0U;
+    if (readBootValue(kFailsKey, count) != ESP_OK) {
+        return std::nullopt;
+    }
+    uint8_t flags = 0U;
+    const auto err = readBootValue(kStateKey, flags);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        return std::nullopt;
+    }
+    // 旧固件只有 boot/fails；缺少标志键时按从未标记稳定处理。
+    return boot_guard::decodeState(count, flags);
+}
+
+/**
+ * @brief 写入 boot 命名空间中的 u8 键并记录存储错误。
+ * @param key: 配置键。
+ * @param value: 待写的计数或标志。
+ * @note 启动任务或 kLink，可阻塞，非 ISR。
+ */
+void writeBootValue(const fw::StoreKey &key, uint8_t value) noexcept
+{
+    const auto err = store::writeValue(key, value);
     if (err != ESP_OK) {
-        FW_LOGW(fw::TraceCat::kStore, "Could not write boot/fails=%" PRIu32 ": %s", value,
+        FW_LOGW(fw::TraceCat::kStore, "Could not write boot/%.*s=%u: %s",
+                static_cast<int>(key.key.size()), key.key.data(), static_cast<unsigned>(value),
                 esp_err_to_name(err));
     }
 }
 
 /**
- * @brief 读取旧计数并递增，u8 饱和后保留在最大值。
- * @param config: 写入旧计数和安全缺省标志。
- * @note 启动任务，可阻塞，非 ISR。
+ * @brief 更新本次启动状态及可用的持久化副本。
+ * @param config: 启动配置，提供 NVS 可用性。
+ * @param state: 新计数和标志。
+ * @note 放行前由启动任务调用，放行后仅 kLink 调用；可阻塞，非 ISR。
  */
-void recordBootAttempt(BootConfig &config) noexcept
+void persistBootState(const BootConfig &config, boot_guard::State state) noexcept
 {
-    uint32_t previous = 0U;
-    const auto err = store::readValue(kFailsKey, previous);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
-        FW_LOGW(fw::TraceCat::kStore, "Could not load boot/fails: %s", esp_err_to_name(err));
+    s_guard_state = state;
+#if defined(ESP_PLATFORM)
+    const auto record = boot_guard::encodeRtc(state);
+    s_guard_value = record.value;
+    s_guard_check = record.check;
+#endif
+    if (!config.userNvsReady) {
+        return;
     }
-    // 读取按无符号 8 位类型进行，转换无损。
-    config.previousFailures = static_cast<uint8_t>(previous);
-    config.safeDefaults = previous >= kFailureThreshold;
+    const auto flags = boot_guard::encodeFlags(state);
+    // 启动时先撤销旧稳定标志，避免在两键写入间复位时误把新计数当作稳定。
+    if (!state.stable) {
+        writeBootValue(kStateKey, flags);
+    }
+    writeBootValue(kFailsKey, state.count);
+    if (state.stable) {
+        writeBootValue(kStateKey, flags);
+    }
+}
+
+#if defined(ESP_PLATFORM)
+/**
+ * @brief 尝试切换 OTA 槽，成功时持久化切槽标志并重启。
+ * @param config: 启动配置，提供 NVS 可用性。
+ * @note 仅启动任务调用，可访问 Flash，非 ISR。切槽失败时调用方继续使用安全默认。
+ */
+void trySwitchBootSlot(const BootConfig &config) noexcept
+{
+    esp_app_desc_t desc{};
+    const auto result = ota::switchToOther(desc);
+    if (result == ota::SwitchResult::kOk) {
+        persistBootState(config, {.count = boot_guard::kSwitchMark});
+        const auto version = ota::imageText(desc.version);
+        // 版本字段为镜像描述符内的定长数组，长度可无损转为 int。
+        FW_LOGW(fw::TraceCat::kStore, "Boot guard switching OTA slot to version %.*s",
+                static_cast<int>(version.size()), version.data());
+        esp_restart();
+    }
+    FW_LOGW(fw::TraceCat::kStore, "Boot guard could not switch OTA slot (%u)",
+            static_cast<unsigned>(result));
+}
+#endif
+
+/**
+ * @brief 结算上一次启动，记录本次尝试并应用保底档位。
+ * @param app: 接收计数、安全默认与恢复模式的启动上下文。
+ * @note 仅启动任务调用，可阻塞；切槽成功时立即重启。
+ */
+void recordBootAttempt(AppContext &app) noexcept
+{
+    using boot_guard::Tier;
+    auto &config = app.bootConfig;
+    const auto reset = bootResetKind();
+#if defined(ESP_PLATFORM)
+    const auto rtc = (reset == boot_guard::ResetKind::kPowerOn)
+                         ? std::nullopt
+                         : boot_guard::decodeRtc(s_guard_value, s_guard_check);
+#else
+    constexpr std::optional<boot_guard::State> rtc{};
+#endif
+    const auto nvs = config.userNvsReady ? readBootState() : std::nullopt;
+    const uint8_t previous = boot_guard::previousFailures(reset, boot_guard::merge(nvs, rtc));
+    const auto tier = boot_guard::tierFor(previous, kRecoveryAvailable);
+    config.previousFailures = previous;
+    config.safeDefaults = tier != Tier::kNormal;
+    app.recoveryMode = tier == Tier::kRecovery;
+    persistBootState(config,
+                     {.count = boot_guard::nextCount(previous), .recovery = app.recoveryMode});
+
+#if defined(ESP_PLATFORM)
+    if (tier == Tier::kSwitchSlot) {
+        trySwitchBootSlot(config);
+    }
+#endif
     if (previous != 0U) {
-        FW_LOGI(fw::TraceCat::kStore, "Previous boot did not complete (%" PRIu32 ")", previous);
+        FW_LOGI(fw::TraceCat::kStore, "Previous boot did not complete (%u)",
+                static_cast<unsigned>(previous));
     }
-    if (config.safeDefaults) {
-        FW_LOGW(fw::TraceCat::kStore, "Boot failed %" PRIu32 " times, using default settings",
-                previous);
+    if (app.recoveryMode) {
+        FW_LOGE(fw::TraceCat::kStore,
+                "boot failed %u times, entering recovery mode (Wi-Fi OTA only)",
+                static_cast<unsigned>(previous));
+    } else if (config.safeDefaults) {
+        FW_LOGW(fw::TraceCat::kStore, "Boot failed %u times, using default settings",
+                static_cast<unsigned>(previous));
     }
-    writeBootFailures(previous < std::numeric_limits<uint8_t>::max() ? previous + 1U : previous);
 }
 
 /**
@@ -133,17 +291,17 @@ void readEarlyKeys(BootConfig &config) noexcept
 
 void loadEarlyConfig(AppContext &app, esp_err_t nvsStatus) noexcept
 {
+    s_running_since.reset();
     auto &config = app.bootConfig;
     config = BootConfig{.logLevels = fw::kLogLevelsDefault};
     config.userNvsReady = nvsStatus == ESP_OK;
-    if (config.userNvsReady) {
-        recordBootAttempt(config);
-        if (!config.safeDefaults) {
-            readEarlyKeys(config);
-        }
-    } else {
+    if (!config.userNvsReady) {
         FW_LOGE(fw::TraceCat::kStore, "store init failed: %s, using defaults",
                 esp_err_to_name(nvsStatus));
+    }
+    recordBootAttempt(app);
+    if (config.userNvsReady && !config.safeDefaults) {
+        readEarlyKeys(config);
     }
 
     fw::traceSetMask(config.traceMask);
@@ -154,10 +312,31 @@ void loadEarlyConfig(AppContext &app, esp_err_t nvsStatus) noexcept
 #endif
 }
 
-void clearBootFailures(const BootConfig &config) noexcept
+void pollBootStable(uint32_t nowMs) noexcept
 {
-    if (config.userNvsReady) {
-        writeBootFailures(0U);
+    const auto &app = appContext();
+    if (app.bootPhase.load(std::memory_order_acquire) != BootPhase::kRunning || app.recoveryMode ||
+        s_guard_state.stable) {
+        return;
+    }
+    if (!s_running_since.has_value()) {
+        s_running_since = nowMs;
+        return;
+    }
+    if (nowMs - *s_running_since >= kStableMs) {
+        auto stable = s_guard_state;
+        stable.stable = true;
+        persistBootState(app.bootConfig, stable);
+        FW_LOGI(fw::TraceCat::kStore, "boot stable, failure count cleared");
+    }
+}
+
+void prepareBootGuardStandbyWake() noexcept
+{
+    const auto &app = appContext();
+    if (app.recoveryMode) {
+        // 按键唤醒走软件重启；保留计数，只撤销恢复退出标志，确保正常启动仍进入恢复档。
+        persistBootState(app.bootConfig, {.count = s_guard_state.count});
     }
 }
 

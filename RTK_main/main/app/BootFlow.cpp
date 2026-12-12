@@ -197,6 +197,24 @@ app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
 }
 
 /**
+ * @brief 消费射频请求并应用恢复模式的 Wi-Fi 选择。
+ * @param self: 本次启动档与恢复标志。
+ * @retval 选定的射频模式和请求原因。
+ * @note 仅启动任务调用，非 ISR。
+ */
+app::RadioSelection selectBootRadio([[maybe_unused]] const app::AppContext &self) noexcept
+{
+    auto selection = app::consumeRadioRequest();
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
+    if (self.recoveryMode && self.bootMode == app::board::BootMode::kNormal) {
+        selection.mode = app::RadioMode::kWifiConfig;
+        FW_LOGW(fw::TraceCat::kSys, "recovery mode: forcing Wi-Fi config");
+    }
+#endif
+    return selection;
+}
+
+/**
  * @brief 消费一次性射频请求，选择启动模式并归还 Wi-Fi 配置模式的 BTDM 内存
  * @param ctx: 启动上下文，释放失败时写入诊断原因
  * @retval kOk 已选择启动模式
@@ -212,12 +230,12 @@ app::BootResult stepRadio(app::BootCtx &ctx) noexcept
         FW_LOGI(fw::TraceCat::kSys, "radio skipped (charge standby)");
         return app::BootResult::kSkipped;
     }
-    const auto selection = app::consumeRadioRequest();
+    const auto selection = selectBootRadio(self);
     self.radioMode = selection.mode;
     self.radioReason = selection.reason;
     FW_LOGI(fw::TraceCat::kSys, "radio=%s reason=%s", app::radioModeName(selection.mode),
             app::radioReasonName(selection.reason));
-#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE)
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (selection.mode == app::RadioMode::kWifiConfig) {
         const esp_err_t error = esp_bt_mem_release(ESP_BT_MODE_BTDM);
         if (error != ESP_OK) {
@@ -447,13 +465,13 @@ app::BootResult stepLink(app::BootCtx &ctx) noexcept
 /**
  * @brief  启动步骤：IO 执行器（GNSS）；编译关闭时记 kSkipped
  * @param  ctx: 启动上下文（读写 launched/reason）
- * @retval kOk 成功；kFail 启动失败；kSkipped 未编译 GNSS
+ * @retval kOk 成功；kFail 启动失败；kSkipped 跳过 GNSS（未编译、充电待机或恢复）
  */
 app::BootResult stepIo(app::BootCtx &ctx) noexcept
 {
 #if RTK_GNSS_ENABLED
-    if (app::appContext().bootMode == app::board::BootMode::kChargeStandby) {
-        static_cast<void>(ctx);
+    const auto &self = app::appContext();
+    if (self.bootMode == app::board::BootMode::kChargeStandby || self.recoveryMode) {
         return app::BootResult::kSkipped;
     }
     const auto &bufs = *static_cast<app::BootBuffers *>(ctx.user);
@@ -472,12 +490,12 @@ app::BootResult stepIo(app::BootCtx &ctx) noexcept
 /**
  * @brief  启动步骤：4G 执行器（kNet）；仅 Feature::kCellular 板型的正常启动创建，其余记 kSkipped
  * @param  ctx: 启动上下文（读写 launched/reason）
- * @retval kOk 成功；kFail 启动失败；kSkipped 板型无 4G 或非正常启动
+ * @retval kOk 成功；kFail 启动失败；kSkipped 板型无 4G、非正常启动或恢复模式
  */
 app::BootResult stepNet(app::BootCtx &ctx) noexcept
 {
     const auto &self = app::appContext();
-    if ((self.bootMode != app::board::BootMode::kNormal) ||
+    if ((self.bootMode != app::board::BootMode::kNormal) || self.recoveryMode ||
         !app::board::hasFeature(app::board::current(), app::board::Feature::kCellular) ||
         (app::board::current().cellular.uart < 0)) {
         return app::BootResult::kSkipped;
@@ -511,20 +529,12 @@ app::BootResult stepStarted(app::BootCtx &ctx) noexcept
         ctx.reason = app::boot_reason::kTaskStartTimeout;
         return app::BootResult::kFail;
     }
-    const bool wifiBoot = self.radioMode == app::RadioMode::kWifiConfig;
-    if (wifiBoot) {
-        // SoftAP 已启动，先完成最后一次启动期 NVS 写入，再放行 Logo 的计时与刷新。
-        app::clearBootFailures(self.bootConfig);
-    }
     if (self.bootPhase.load(std::memory_order_acquire) != app::BootPhase::kStarting) {
         // 消费者在看门狗路径放弃了放行等待；不再进入 kRunning，按停机处理。
         ctx.stopRequired = true;
         return app::BootResult::kFail;
     }
     self.bootPhase.store(app::BootPhase::kRunning, std::memory_order_release);
-    if (!wifiBoot) {
-        app::clearBootFailures(self.bootConfig);
-    }
     return app::BootResult::kOk;
 }
 // NOLINTEND(misc-const-correctness)
@@ -610,6 +620,26 @@ void printBluetoothSummary(const app::AppContext &self, const app::SystemStatus 
             static_cast<unsigned>(app::kMaxSessions));
 }
 
+#if RTK_GNSS_ENABLED
+/**
+ * @brief 打印已启动的 GNSS UART 与波特率。
+ * @param self: 本次启动配置和 GNSS 状态。
+ * @note 仅启动任务调用，非 ISR。
+ */
+void printGnssSummary(const app::AppContext &self) noexcept
+{
+    if (self.bootMode == app::board::BootMode::kNormal && !self.recoveryMode) {
+        const auto gnss = self.data.gnssStatus.read();
+        // 状态槽尚未被 GNSS 模块 poll 刷新时回落到 Kconfig 默认波特率。
+        const uint32_t baud = gnss.hostBaud != 0U
+                                  ? gnss.hostBaud
+                                  : static_cast<uint32_t>(CONFIG_RTK_GNSS_DEFAULT_BAUD);
+        FW_LOGI(fw::TraceCat::kSys, "<gnss> UART%d started, %u baud", CONFIG_RTK_GNSS_UART_NUM,
+                static_cast<unsigned>(baud));
+    }
+}
+#endif
+
 /**
  * @brief 输出成功启动的外设和内存摘要
  * @param records: 已执行的启动步骤记录（用于总耗时）
@@ -627,16 +657,12 @@ void printBootSummary(std::span<const app::BootRecord> records) noexcept
         FW_LOGI(fw::TraceCat::kSys, "storage online, SN %s", system.sn.data());
     }
 #if RTK_GNSS_ENABLED
-    if (self.bootMode == app::board::BootMode::kNormal) {
-        const auto gnss = self.data.gnssStatus.read();
-        // 状态槽尚未被 GNSS 模块 poll 刷新时回落到 Kconfig 默认波特率。
-        const uint32_t baud = gnss.hostBaud != 0U
-                                  ? gnss.hostBaud
-                                  : static_cast<uint32_t>(CONFIG_RTK_GNSS_DEFAULT_BAUD);
-        FW_LOGI(fw::TraceCat::kSys, "<gnss> UART%d started, %u baud", CONFIG_RTK_GNSS_UART_NUM,
-                static_cast<unsigned>(baud));
-    }
+    printGnssSummary(self);
 #endif
+    if (self.recoveryMode) {
+        FW_LOGW(fw::TraceCat::kSys,
+                "recovery mode active: connect to SoftAP and upload firmware at /ota");
+    }
     const uint32_t totalMs =
         (records.back().startMs + records.back().tookMs) - records.front().startMs;
     const uint32_t freeHeap = esp_get_free_heap_size();
@@ -694,7 +720,9 @@ void AppContext::boot() noexcept
     if constexpr (kConsoleProfile != ConsoleProfile::kNone) {
         runConsole(); // 摘要之后才出现提示符。
     }
-    indicator::playBootCue();
+    if (!recoveryMode) {
+        indicator::playBootCue();
+    }
 }
 
 } // namespace app

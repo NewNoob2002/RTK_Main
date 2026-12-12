@@ -3404,9 +3404,43 @@ void earlyConfig(unsigned previous, bool nvsAvailable)
     CHECK((log.find("Boot failed 3 times, using default settings") != std::string_view::npos) ==
           safeDefaults);
     CHECK((log.find("store init failed") != std::string_view::npos) == !nvsAvailable);
-    app::clearBootFailures(context.bootConfig);
+    constexpr fw::StoreKey kState{.ns = "boot",
+                                  .key = "state",
+                                  .type = fw::StoreType::kU8,
+                                  .maxSize = 1U,
+                                  .max = 3U,
+                                  .help = "boot flags"};
+    constexpr uint32_t kStableMs = 30'000U;
     if (nvsAvailable) {
-        CHECK(app::store::readValue(kFails, failures) == ESP_OK && failures == 0U);
+        uint32_t flags = 0U;
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+
+        context.recoveryMode = true;
+        context.bootPhase.store(app::BootPhase::kRunning, std::memory_order_release);
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+
+        context.recoveryMode = false;
+        s_clock = UINT32_MAX - 500U; // 稳定窗口跨时钟回绕仍须等满。
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs - 1U;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+        app::pollBootStable(++s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 1U);
+        CHECK(app::store::readValue(kFails, failures) == ESP_OK && failures == previous + 1U);
+    } else {
+        context.bootPhase.store(app::BootPhase::kRunning, std::memory_order_release);
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, failures) == ESP_ERR_NVS_NOT_FOUND);
     }
 }
 

@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "SppServer.h"
 #if defined(ESP_PLATFORM)
+#include "app/BootConfig.hpp"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "modules/ota/OtaRuntime.hpp"
@@ -171,10 +172,11 @@ void SystemModule::publishCaTime() noexcept
     }
 }
 
-bool SystemModule::poll(uint32_t /*nowMs*/) noexcept
+bool SystemModule::poll([[maybe_unused]] uint32_t nowMs) noexcept
 {
 #if defined(ESP_PLATFORM)
     ota::pollConfirmation();
+    app::pollBootStable(nowMs);
 #endif
     /* 先更新系统状态，再发布执行器统计，保持原主题写入顺序。 */
     status_.linkRunning = (ctx().linkExecutor != nullptr) && ctx().linkExecutor->running() &&

@@ -93,6 +93,7 @@ PURE_HOST_TEST_MAP: dict[str, str] = {
 
 # 允许使用 volatile 的精确文件白名单（仅 RTC_NOINIT / MMIO，不可用于任务同步）。
 VOLATILE_ALLOWLIST = frozenset({
+    "main/app/BootConfig.cpp",  # 启动保底 RTC_NOINIT 双字记录。
     "main/app/RadioMode.hpp",
     "main/app/RadioMode.cpp",
 })

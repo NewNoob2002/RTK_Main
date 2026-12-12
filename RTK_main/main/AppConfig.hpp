@@ -10,6 +10,7 @@
 #include "sdkconfig.h"
 #endif
 
+#include "app/ModuleKind.hpp"
 #include "core/Types.hpp"
 #include "rtos/Executor.hpp" // IWYU pragma: keep（冻结头中的 app 名称须在产品命名空间出现前解析）
 #include "rtos/SpinLock.hpp" // IWYU pragma: keep
@@ -70,21 +71,6 @@ inline constexpr uint32_t kPowerOffPressMs = static_cast<uint32_t>(CONFIG_RTK_PO
 inline constexpr uint32_t kPowerOffPressMs = 2500U;
 #endif
 
-/** 模块编号（注册清单使用）；枚举顺序即 ID，勿插入或重排。 */
-enum class ModuleKind : uint8_t {
-    kBtLink,
-    kRtcm,
-    kStorage,
-    kSystem,
-    kSystemMode,
-    kDebug,
-    kGnss,
-    kWeb,
-    kPower,
-    kOled,
-    kNet,
-    kIndicator,
-};
 /** 执行器编号；链路与 GNSS IO 分别绑核运行。 */
 enum class ExecKind : uint8_t { kLink, kIo, kNet };
 
