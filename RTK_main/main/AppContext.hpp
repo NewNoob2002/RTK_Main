@@ -103,6 +103,7 @@ struct AppContext {
     settings::Service settings{};
     rtos::BootArena bootArena{};
     BootConfig bootConfig{};
+    bool recoveryMode = false;                           // 启动任务在 earlyConfig 写入，随后只读。
     board::BootMode bootMode = board::BootMode::kNormal; // 启动任务在 power 步骤写入，随后只读。
     board::PowerOnReason powerOnReason = board::PowerOnReason::kUnknown; // 启动任务写入，随后只读。
     RadioMode radioMode = RadioMode::kBluetooth; // 启动任务在绑定上下文前写入，随后只读。
@@ -154,7 +155,8 @@ struct AppContext {
     {
 // X-macro 批量绑定成员上下文指针，避免手写遗漏。
 #define MODULE_DEF(type, member, name, kind, executor, period, enable)                             \
-    if (moduleEnabled(bootMode, radioMode, ModuleEnable::enable)) {                                \
+    if (moduleEnabled(bootMode, radioMode, ModuleEnable::enable, recoveryMode,                     \
+                      ModuleKind::kind)) {                                                         \
         (member).bindContext(*this);                                                               \
     }
 #include "module_list.inc"

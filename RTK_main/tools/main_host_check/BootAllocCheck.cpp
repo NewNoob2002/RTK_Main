@@ -401,6 +401,22 @@ void testWifiAllocationPlan() noexcept
     resetTestArena();
     app::s_app.bootMode = app::board::BootMode::kNormal;
 #endif
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
+    app::s_app.recoveryMode = true;
+    CHECK(app::allocateBootBuffers(buffers, &ops));
+    CHECK(buffers.linkStack.size_bytes() == app::AppContext::kWifiLinkStackBytes);
+    CHECK(!buffers.webFrames.empty() && !buffers.webBlock.empty());
+    CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
+#if RTK_GNSS_ENABLED
+    CHECK(buffers.ioStack.empty() && buffers.gnssDemux.empty() && buffers.rtcmPipe.empty());
+    CHECK(buffers.gnssAppRing.empty() && buffers.gnssLatest.empty());
+#endif
+    CHECK(app::bindBootBuffers(buffers) == nullptr);
+    app::rollbackBootBindings(buffers, "test:wifi_recovery");
+    CHECK(ctx.liveAllocs == 0U);
+    resetTestArena();
+    app::s_app.recoveryMode = false;
+#endif
     app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
     CHECK(app::allocateBootBuffers(buffers, &ops));
     CHECK(buffers.netBlock.empty() && buffers.netStack.empty());

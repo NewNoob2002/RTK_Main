@@ -91,6 +91,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/board/BoardProfile.cpp ${PROJ_ROOT}/main/board/BoardCurrent.cpp
         ${PROJ_ROOT}/main/board/PowerLogic.cpp ${PROJ_ROOT}/main/modules/power/PowerModule.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp ${PROJ_ROOT}/main/app/BootConfig.cpp
+        ${PROJ_ROOT}/main/app/BootGuard.cpp
         ${PROJ_ROOT}/main/app/SettingsBackend.cpp
         ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
         ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
@@ -376,6 +377,13 @@ target_compile_options(radio_mode_check PRIVATE -fno-exceptions -fno-rtti -Wall 
     -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
     -Wimplicit-fallthrough -Wswitch-default -Wundef)
 add_test(NAME radio_mode_check COMMAND radio_mode_check)
+
+add_executable(boot_guard_check BootGuardCheck.cpp ${PROJ_ROOT}/main/app/BootGuard.cpp)
+target_include_directories(boot_guard_check PRIVATE ${PROJ_ROOT}/main)
+target_compile_options(boot_guard_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror
+    -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
+    -Wimplicit-fallthrough -Wswitch-default -Wundef)
+add_test(NAME boot_guard_check COMMAND boot_guard_check)
 
 # 主机分别验证无 Kconfig 选择时的 DEV 回退，以及显式 PRODUCTION/NONE 映射。
 foreach(profile Dev Production None)

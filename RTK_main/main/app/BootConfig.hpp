@@ -32,7 +32,17 @@ struct BootConfig {
 /** @brief 初始化 NVS、记录本次启动并应用早期配置。 @param app: 当前应用上下文。 @note 仅启动任务，可阻塞，非 ISR。 */
 void loadEarlyConfig(AppContext &app) noexcept;
 
-/** @brief 记录消费者已放行，清除连续失败次数。 @param config: 当前启动快照。 @note 仅启动任务，可阻塞，非 ISR。 */
-void clearBootFailures(const BootConfig &config) noexcept;
+/**
+ * @brief 连续运行达到配置时长后标记本次启动稳定，保留故障复位结算使用的计数。
+ * @param nowMs: 当前单调时钟毫秒值（rtos::nowMs）。
+ * @note 仅 kLink 调用，写 NVS 时可阻塞，非 ISR。恢复模式不标记稳定。
+ */
+void pollBootStable(uint32_t nowMs) noexcept;
+
+/**
+ * @brief 充电待机确认按键唤醒后保留失败计数，避免软件复位退出恢复档。
+ * @note 仅 kLink 的电源模块在取得重启权后调用，可阻塞，非 ISR。
+ */
+void prepareBootGuardStandbyWake() noexcept;
 
 } // namespace app

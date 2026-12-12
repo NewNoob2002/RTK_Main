@@ -25,11 +25,12 @@ template <typename T> constexpr auto kModuleOps = fw::makeOps<T>();
  * @retval 仅包含已启用模块的定长数组
  * @note 仅编译期调用。
  */
-template <app::board::BootMode Boot, app::RadioMode Mode> consteval auto makeModules() noexcept
+template <app::board::BootMode Boot, app::RadioMode Mode, bool Recovery>
+consteval auto makeModules() noexcept
 {
     constexpr std::array kEnabled{
 #define MODULE_DEF(type, member, name, kind, executor, period, enable)                             \
-    app::moduleEnabled(Boot, Mode, app::ModuleEnable::enable),
+    app::moduleEnabled(Boot, Mode, app::ModuleEnable::enable, Recovery, app::ModuleKind::kind),
 #include "module_list.inc"
 #undef MODULE_DEF
     };
@@ -38,7 +39,8 @@ template <app::board::BootMode Boot, app::RadioMode Mode> consteval auto makeMod
     size_t index = 0U;
 // X-macro 生成异构对象的注册项，constexpr 函数无法替代清单展开。
 #define MODULE_DEF(type, member, name, kind, executor, period, enable)                             \
-    if constexpr (app::moduleEnabled(Boot, Mode, app::ModuleEnable::enable)) {                     \
+    if constexpr (app::moduleEnabled(Boot, Mode, app::ModuleEnable::enable, Recovery,              \
+                                     app::ModuleKind::kind)) {                                     \
         modules[index++] = {name,                                                                  \
                             app::id(app::ModuleKind::kind),                                        \
                             app::id(app::ExecKind::executor),                                      \
@@ -52,17 +54,25 @@ template <app::board::BootMode Boot, app::RadioMode Mode> consteval auto makeMod
 }
 
 constexpr auto kBtModules =
-    makeModules<app::board::BootMode::kNormal, app::RadioMode::kBluetooth>();
+    makeModules<app::board::BootMode::kNormal, app::RadioMode::kBluetooth, false>();
 constexpr auto kWifiModules =
-    makeModules<app::board::BootMode::kNormal, app::RadioMode::kWifiConfig>();
+    makeModules<app::board::BootMode::kNormal, app::RadioMode::kWifiConfig, false>();
 constexpr auto kChargeStandbyModules =
-    makeModules<app::board::BootMode::kChargeStandby, app::RadioMode::kBluetooth>();
+    makeModules<app::board::BootMode::kChargeStandby, app::RadioMode::kBluetooth, false>();
+constexpr auto kRecoveryWifiModules =
+    makeModules<app::board::BootMode::kNormal, app::RadioMode::kWifiConfig, true>();
+constexpr auto kRecoveryStandbyModules =
+    makeModules<app::board::BootMode::kChargeStandby, app::RadioMode::kBluetooth, true>();
 // Executor::init 以整张模块表校验 kExecMaxModules，超限时所有执行器 init 失败（N1 HIL：BT 模式 9 个模块
 // 导致 link_init 失败、只剩控制台）。在编译期拦截，避免主机测试使用不同模块表时漏检。
 static_assert(kBtModules.size() <= rtos::kExecMaxModules, "BT 模块表超过 kExecMaxModules");
 static_assert(kWifiModules.size() <= rtos::kExecMaxModules, "Wi-Fi 模块表超过 kExecMaxModules");
 static_assert(kChargeStandbyModules.size() <= rtos::kExecMaxModules,
               "充电待机模块表超过 kExecMaxModules");
+static_assert(kRecoveryWifiModules.size() <= rtos::kExecMaxModules,
+              "Wi-Fi 恢复模块表超过 kExecMaxModules");
+static_assert(kRecoveryStandbyModules.size() <= rtos::kExecMaxModules,
+              "充电待机恢复模块表超过 kExecMaxModules");
 
 /**
  * @brief 取得本次启动交给执行器的模块表
@@ -71,7 +81,12 @@ static_assert(kChargeStandbyModules.size() <= rtos::kExecMaxModules,
  */
 std::span<const fw::Module> activeModules() noexcept
 {
-    if (app::s_app.bootMode == app::board::BootMode::kChargeStandby) {
+    const bool standby = app::s_app.bootMode == app::board::BootMode::kChargeStandby;
+    if (app::s_app.recoveryMode) {
+        return standby ? std::span<const fw::Module>{kRecoveryStandbyModules}
+                       : std::span<const fw::Module>{kRecoveryWifiModules};
+    }
+    if (standby) {
         return std::span<const fw::Module>{kChargeStandbyModules};
     }
     return app::s_app.radioMode == app::RadioMode::kBluetooth
@@ -283,11 +298,11 @@ void stopBootTasks(uint32_t launched) noexcept
     }
     const bool normal = s_app.bootMode == board::BootMode::kNormal;
 #if RTK_GNSS_ENABLED
-    if (normal && !fw::isOk(s_app.gnss.stopBoot())) {
+    if (normal && !s_app.recoveryMode && !fw::isOk(s_app.gnss.stopBoot())) {
         s_app.bootArena.setDegradedReason(boot_reason::kStopGnss);
     }
 #endif
-    if (normal && s_app.net.present() && !fw::isOk(s_app.net.stopBoot())) {
+    if (normal && !s_app.recoveryMode && s_app.net.present() && !fw::isOk(s_app.net.stopBoot())) {
         s_app.bootArena.setDegradedReason(boot_reason::kStopNet);
     }
     if (normal && (s_app.radioMode == RadioMode::kBluetooth) &&

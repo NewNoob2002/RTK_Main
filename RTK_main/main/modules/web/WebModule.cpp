@@ -1115,6 +1115,10 @@ void WebModule::pollTelemetryPush() noexcept
 
 bool WebModule::pollIdleExit(uint32_t nowMs) noexcept
 {
+    // 恢复热点保留到用户可连接并处理固件；空闲重启会清除恢复计数。
+    if (ctx().recoveryMode) {
+        return false;
+    }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     if (ota::transferBusy()) {
         return false;

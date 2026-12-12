@@ -150,6 +150,13 @@ menu "RTK_main"
         range 10 600
         default 30
 
+    config RTK_BOOT_STABLE_S
+        int "Seconds of running before a boot counts as stable"
+        range 5 600
+        default 30
+        help
+            Boot failure counter is cleared only after the application has run this long.
+
     config RTK_WIFI_AP_PASSWORD
         string "Wi-Fi SoftAP WPA2-PSK password (8-63 chars)"
         depends on RTK_WIFI_CONFIG_ENABLE

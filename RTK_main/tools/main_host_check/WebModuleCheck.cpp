@@ -1940,6 +1940,23 @@ void testTruncatedDiagArena()
     assert((std::string_view{out.data(), len} == expected));
 }
 
+/** @brief 验证恢复热点超过空闲期限后仍可连接。 @note 单线程主机测试。 */
+void testRecoveryKeepsSoftAp()
+{
+    resetHarness();
+    s_ctx.recoveryMode = true;
+    constexpr uint32_t kIdleMs = CONFIG_RTK_WIFI_IDLE_EXIT_S * 1000U;
+    s_nowMs += kIdleMs;
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    s_nowMs += 1000U;
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    assert(s_rebootCalls == 0 && simulateIdfV61WsHandshake(1004) == ESP_OK);
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+    s_ctx.recoveryMode = false;
+}
+
 /** @brief 4. 验证空闲回落排定后终端重连取消重启（P2 #8）与退出前 GGA 持久化门控（P1 #4）。 */
 void testIdleAbortAndExitGgaGate()
 {
@@ -3746,6 +3763,7 @@ int main()
     testTelemetrySubscriptions();
     testCompleteDiagArena();
     testTruncatedDiagArena();
+    testRecoveryKeepsSoftAp();
     testIdleAbortAndExitGgaGate();
     testOledExit();
     testShutdownArbitrationAndSoftApResume();
