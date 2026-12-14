@@ -28,7 +28,8 @@ struct BootConfig {
     uint8_t previousFailures = 0U;
     bool safeDefaults = false;
     bool userNvsReady = false;
-    bool netEnable = false; // net.enable 已确认的启动值
+    bool newerLayout = false; // 检测到高于当前固件支持的 cfg 布局版本，禁止破坏性删改未知记录
+    bool netEnable = false;   // net.enable 已确认的启动值
 };
 
 /** @brief 记录本次启动并应用早期配置。

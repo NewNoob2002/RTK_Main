@@ -189,10 +189,12 @@ app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
     nvs_store_set_boot_scratch(&withNvsBootScratch);
     nvs_store_set_boot_migration(&app::store::migrateLegacyEeprom);
     const auto nvsStatus = nvs_store_init();
+    bool newerLayout = false;
     if (nvsStatus == ESP_OK) {
-        app::store::migrateCfgLayout();
+        newerLayout = app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer;
     }
     app::loadEarlyConfig(app::appContext(), nvsStatus);
+    app::appContext().bootConfig.newerLayout = newerLayout;
     return app::BootResult::kOk;
 }
 

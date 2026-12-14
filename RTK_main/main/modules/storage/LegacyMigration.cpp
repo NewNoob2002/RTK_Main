@@ -564,8 +564,12 @@ bool moveHttp(nvs_handle_t legacy) noexcept
     constexpr auto *kExt = "json_ext";
     HttpRecord record{};
     std::optional<HttpRecord> previous;
-    if (readCfgRecord(kHttpTarget, record) == ESP_OK) {
+    const auto targetErr = readCfgRecord(kHttpTarget, record);
+    if (targetErr == ESP_OK) {
         previous = record;
+    } else if (targetErr != ESP_ERR_NVS_NOT_FOUND && !isPermanentFormatError(targetErr)) {
+        logCfgError("read", kHttpTarget, targetErr);
+        return false;
     }
     const HttpRecord defaults{};
     const auto base =
@@ -585,8 +589,12 @@ bool moveNtrip(nvs_handle_t legacy) noexcept
     constexpr auto *kTls = "ntrip_tls";
     NtripRecord record{};
     std::optional<NtripRecord> previous;
-    if (readCfgRecord(kNtripTarget, record) == ESP_OK) {
+    const auto targetErr = readCfgRecord(kNtripTarget, record);
+    if (targetErr == ESP_OK) {
         previous = record;
+    } else if (targetErr != ESP_ERR_NVS_NOT_FOUND && !isPermanentFormatError(targetErr)) {
+        logCfgError("read", kNtripTarget, targetErr);
+        return false;
     }
     NtripFields old{};
     const auto base = overlayBlob(legacy, kBase, old, NtripFields{},
@@ -724,18 +732,18 @@ void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept
     }
 }
 
-void migrateCfgLayout() noexcept
+LayoutStatus migrateCfgLayout() noexcept
 {
     uint16_t layout = 0U;
     const auto err = readLayout(layout);
     if (err != ESP_OK) {
         FW_LOGW(fw::TraceCat::kStore, "cfg: cannot read layout (%s)", esp_err_to_name(err));
-        return;
+        return LayoutStatus::kCompatible;
     }
     if (layout > kCfgLayoutCurrent) {
         FW_LOGW(fw::TraceCat::kStore, "cfg: layout %u is newer than supported %u",
                 static_cast<unsigned>(layout), static_cast<unsigned>(kCfgLayoutCurrent));
-        return;
+        return LayoutStatus::kNewer;
     }
     if (layout < kCfgLayoutCurrent) {
         const auto advanced = advanceLayout(layout);
@@ -746,6 +754,7 @@ void migrateCfgLayout() noexcept
     }
     checkCfgRecord<HttpRecord>(kHttpTarget);
     checkCfgRecord<NtripRecord>(kNtripTarget);
+    return LayoutStatus::kCompatible;
 }
 
 } // namespace app::store

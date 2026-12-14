@@ -14,6 +14,7 @@
 #include "AppContext.hpp"
 #include "NvsStore.h"
 #include "fw/Log.hpp"
+#include "modules/storage/StoreWriteGate.hpp"
 #include "rtos/EspStatus.hpp"
 
 namespace app {
@@ -246,6 +247,10 @@ esp_err_t setCookie(httpd_req_t *req, const Token &token, CookieText &cookie) no
  * @note 仅 httpd，可能阻塞于 NVS，非 ISR。 */
 esp_err_t saveCredential(const Credential &credential) noexcept
 {
+    const store::WriteGuard guard;
+    if (!guard.active()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     nvs_handle_t handle{};
     auto err = nvs_store_open_cfg(kNamespace, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
@@ -264,6 +269,10 @@ esp_err_t saveCredential(const Credential &credential) noexcept
  * @note 仅启动任务，可能阻塞于 NVS，非 ISR。 */
 esp_err_t eraseCredential() noexcept
 {
+    const store::WriteGuard guard;
+    if (!guard.active()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     nvs_handle_t handle{};
     auto err = nvs_store_open_cfg(kNamespace, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
@@ -308,6 +317,11 @@ esp_err_t WebModule::initAuth() noexcept
     }
     if (err != ESP_OK && err != ESP_ERR_NVS_INVALID_LENGTH && err != ESP_ERR_NVS_TYPE_MISMATCH) {
         return err;
+    }
+    if (ctx().bootConfig.newerLayout) {
+        FW_LOGW(fw::TraceCat::kSys,
+                "<web> newer cfg layout; preserving auth/web and using defaults");
+        return ESP_OK;
     }
     const auto erased = eraseCredential();
     FW_LOGW(fw::TraceCat::kSys, "<web> invalid auth/web; erase result: %s",
@@ -477,7 +491,7 @@ esp_err_t WebModule::handlePassword(httpd_req_t *req) noexcept
     if (id == 0U) {
         return rejectUnread(req, kUnauthorized, R"({"ok":false,"err":"unauthorized"})");
     }
-    if (self.authSafeDefaults()) {
+    if (self.authSafeDefaults() || self.ctx().bootConfig.newerLayout) {
         return rejectUnread(req, kForbidden, R"({"ok":false,"err":"safe_defaults"})");
     }
     auto &state = *self.rt_;

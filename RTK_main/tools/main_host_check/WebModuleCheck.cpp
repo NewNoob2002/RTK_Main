@@ -390,7 +390,8 @@ void simulateWifiEvent(int32_t eventId)
 
 /** @brief 启动 Web 测试服务，可单独选择安全默认及认证状态。 @param safeDefaults: 安全默认。
  * @param nvsReady: 用户分区可用。 @param login: 是否为既有测试登录。 */
-void resetHarness(bool safeDefaults = false, bool nvsReady = true, bool login = true)
+void resetHarness(bool safeDefaults = false, bool nvsReady = true, bool login = true,
+                  bool newerLayout = false)
 {
     app::power::s_power_requests.releaseAction();
     s_httpd = MockHttpdState{};
@@ -412,6 +413,8 @@ void resetHarness(bool safeDefaults = false, bool nvsReady = true, bool login = 
     s_ctx.radioMode = app::RadioMode::kWifiConfig;
     s_ctx.bootConfig.safeDefaults = safeDefaults;
     s_ctx.bootConfig.userNvsReady = nvsReady;
+    s_ctx.bootConfig.newerLayout = newerLayout;
+    app::store::reopenWrites();
     s_ctx.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
     s_ctx.data.init();
     s_ctx.data.netConfig.write({});
@@ -3938,6 +3941,11 @@ void testWebAuthentication()
     assert(authHttp("/auth/password", passwordChange, one.c_str()) == ESP_OK);
     assert(s_httpd.lastRespStatus == "500 Internal Server Error" && s_httpd.requestedClose.empty());
     nvs_shim_set_write_fail(ESP_OK);
+    // C04：恢复出厂关闭写入门时禁止写凭据，且不得改变内存凭据或撤销其他会话。
+    assert(app::store::closeWritesForErase());
+    assert(authHttp("/auth/password", passwordChange, one.c_str()) == ESP_OK);
+    assert(s_httpd.lastRespStatus == "500 Internal Server Error" && s_httpd.requestedClose.empty());
+    app::store::reopenWrites();
     assert(authHttp("/auth/password", passwordChange, one.c_str()) == ESP_OK);
     assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.requestedClose == std::vector{1002});
     assert(s_httpd.lastRespCookie.ends_with("; Path=/; HttpOnly; SameSite=Strict"));
@@ -3979,10 +3987,23 @@ void testWebAuthentication()
     assert(nvs_set_u8(nvs, "nav_act", 42U) == ESP_OK);
     assert(nvs_commit(nvs) == ESP_OK);
     nvs_close(nvs);
+    // C06：检测到高版本布局时不得删除无法识别的 auth/web，且禁止覆盖改密。
+    resetHarness(false, true, false, true);
+    const auto newerCookie = loginCookie();
+    assert(authHttp("/auth/password", passwordChange, newerCookie.c_str()) == ESP_FAIL);
+    assert(s_httpd.lastRespStatus == "403 Forbidden" &&
+           s_httpd.lastRespBody == R"({"ok":false,"err":"safe_defaults"})");
+    assert(nvs_store_open_cfg("auth", NVS_READONLY, &nvs) == ESP_OK);
+    size_t len = sizeof(invalidRecord);
+    uint8_t preserved = 0xFFU;
+    assert(nvs_get_blob(nvs, "web", &preserved, &len) == ESP_OK && len == 1U && preserved == 0U);
+    nvs_close(nvs);
+    s_ctx.web.stopBoot();
+
     resetHarness(false, true, false);
     static_cast<void>(loginCookie());
     assert(nvs_store_open_cfg("auth", NVS_READONLY, &nvs) == ESP_OK);
-    size_t len = 0U;
+    len = 0U;
     assert(nvs_get_blob(nvs, "web", nullptr, &len) == ESP_ERR_NVS_NOT_FOUND);
     uint8_t activation = 0U;
     assert(nvs_get_u8(nvs, "nav_act", &activation) == ESP_OK && activation == 42U);

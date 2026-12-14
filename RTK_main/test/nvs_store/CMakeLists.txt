@@ -38,7 +38,7 @@ foreach(scenario none bad_len bad_len_large unset golden v31 boundaries invalid 
         "${root}/test/fixtures/legacy_eeprom/v27_snpn.bin")
 endforeach()
 
-foreach(scenario all partial tls_invalid tls_wrong_type reenter read_failure permanent_failure
-                 future old corrupt_http bad_rsv corrupt_ntrip overlong short)
+foreach(scenario all partial tls_invalid tls_wrong_type reenter read_failure target_read_failure
+                 permanent_failure future old corrupt_http bad_rsv corrupt_ntrip overlong short)
     add_test(NAME cfg_layout_${scenario} COMMAND legacy_eeprom_test layout_${scenario} unused)
 endforeach()

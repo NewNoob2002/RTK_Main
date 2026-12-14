@@ -565,7 +565,7 @@ void checkLayoutFuture()
     seedCfgBlob("rtk", "ant_height", kHeight);
     seedCfgBlob("ntrip", "cfg", kMarker);
     const auto writes = fake_nvs_writes();
-    app::store::migrateCfgLayout();
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer);
     expectLayout(3U);
     expectBlob(kCfg, "rtk", "ant_height", kHeight);
     expectBlob(kCfg, "ntrip", "cfg", kMarker);
@@ -668,6 +668,42 @@ void checkLayoutShort()
           ntripRecord.fields.interval == 10U);
 }
 
+/** @brief 验证合并迁移遇到目标暂时读失败时不覆写唯一有效目标，待下次启动补完。 */
+void checkLayoutTargetReadFailure()
+{
+    boot();
+    constexpr std::array<uint8_t, 4U> kDefaultExt{1U, 0U, 0U, 0U};
+    const auto savedHttp = httpBytes(kJson, kDefaultExt);
+    seedCfgBlob("http", "srv", savedHttp);
+    seedCfgBlob("rtk", "json_ext", kJsonExt);
+    const auto savedNtrip = ntripBytes(0U);
+    seedCfgBlob("ntrip", "cfg", savedNtrip);
+    seedCfgU8("rtk", "ntrip_tls", 1U);
+
+    fake_nvs_fail_key_read("srv", ESP_FAIL);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectMissing("mig", "layout");
+    expectBlob(kCfg, "http", "srv", savedHttp);
+    expectBlob(kCfg, "rtk", "json_ext", kJsonExt);
+
+    fake_nvs_fail_key_read("cfg", ESP_FAIL);
+    seedCfgU8("rtk", "ntrip_tls", 1U);
+    seedCfgBlob("ntrip", "cfg", savedNtrip);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectMissing("mig", "layout");
+    expectBlob(kCfg, "ntrip", "cfg", savedNtrip);
+    expectU8("rtk", "ntrip_tls", 1U);
+
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectLayout(2U);
+    const auto mergedHttp = httpBytes(kJson, kJsonExt);
+    expectBlob(kCfg, "http", "srv", mergedHttp);
+    expectMissing("rtk", "json_ext");
+    const auto mergedNtrip = ntripBytes(1U);
+    expectBlob(kCfg, "ntrip", "cfg", mergedNtrip);
+    expectMissing("rtk", "ntrip_tls");
+}
+
 /** @brief 派发布局迁移场景。 */
 void checkLayout(std::string_view scenario)
 {
@@ -677,6 +713,8 @@ void checkLayout(std::string_view scenario)
         checkLayoutPartial(scenario);
     } else if (scenario == "read_failure") {
         checkLayoutTransientFailure();
+    } else if (scenario == "target_read_failure") {
+        checkLayoutTargetReadFailure();
     } else if (scenario == "permanent_failure") {
         checkLayoutPermanentFailure();
     } else if (scenario == "future") {

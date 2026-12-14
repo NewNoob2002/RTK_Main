@@ -39,6 +39,8 @@ static bool s_fail_delete;
 static const char *s_fail_key_write;
 static const char *s_fail_key_commit;
 static const char *s_corrupt_key_read;
+static const char *s_fail_key_read;
+static esp_err_t s_fail_key_read_error;
 static nvs_handle_t s_failed_commit_handle;
 static unsigned s_writes;
 static unsigned s_warnings;
@@ -75,6 +77,13 @@ void fake_nvs_fail_key_commit(const char *key)
 void fake_nvs_corrupt_key_read(const char *key)
 {
     s_corrupt_key_read = key;
+}
+
+/** @brief 下次读取指定键时注入一次性错误。 @param key: 键名。 @param error: 返回错误码。 */
+void fake_nvs_fail_key_read(const char *key, esp_err_t error)
+{
+    s_fail_key_read = key;
+    s_fail_key_read_error = error;
 }
 
 /** @brief 为下次键删除注入错误。 */
@@ -157,6 +166,12 @@ static esp_err_t save_entry(nvs_handle_t handle, const char *key, nvs_type_t typ
 static esp_err_t read_entry(nvs_handle_t handle, const char *key, nvs_type_t type, void *out,
                             size_t *len)
 {
+    if (s_fail_key_read != NULL && strcmp(s_fail_key_read, key) == 0) {
+        const esp_err_t error = s_fail_key_read_error;
+        s_fail_key_read = NULL;
+        s_fail_key_read_error = ESP_OK;
+        return error;
+    }
     const nvs_fake_entry_t *entry = find_entry(handle, key, false);
     if (entry == NULL) {
         return ESP_ERR_NVS_NOT_FOUND;
