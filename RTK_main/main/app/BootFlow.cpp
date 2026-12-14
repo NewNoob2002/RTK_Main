@@ -185,8 +185,7 @@ app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
     const auto nvsStatus = nvs_store_init();
     bool newerLayout = false;
     if (nvsStatus == ESP_OK) {
-        newerLayout =
-            app::store::migrateCfgLayout(&withNvsBootScratch) == app::store::LayoutStatus::kNewer;
+        newerLayout = app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer;
     }
     app::loadEarlyConfig(app::appContext(), nvsStatus);
     app::appContext().bootConfig.newerLayout = newerLayout;

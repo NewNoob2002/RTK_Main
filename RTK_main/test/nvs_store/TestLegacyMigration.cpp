@@ -341,12 +341,8 @@ void checkGolden(const Blob &golden, bool reset)
 
 constexpr auto *kCfg = NVS_STORE_CFG_PARTITION;
 constexpr auto *kSystem = NVS_STORE_SYSTEM_PARTITION;
-constexpr std::array<uint8_t, 8U> kHeight{0U, 0U, 0U, 0U, 0U, 0U, 0xF8U, 0x3FU};
-constexpr std::array<uint8_t, 6U> kSat{12U, 1U, 0U, 1U, 1U, 1U};
-constexpr std::array<uint8_t, 6U> kAlarms{1U, 2U, 3U, 4U, 5U, 6U};
 constexpr std::array<uint8_t, 42U> kJson{'j', 's'};
 constexpr std::array<uint8_t, 4U> kJsonExt{1U, 1U, 1U, 0U};
-constexpr std::array<uint8_t, 262U> kMqtt{'m', 'q', 't', 't'};
 constexpr auto kNtrip = [] {
     std::array<uint8_t, 135U> raw{'n', 't'};
     raw[64U] = 'm';    // mount
@@ -370,25 +366,7 @@ void seedCfgBlob(const char *ns, const char *key, std::span<const uint8_t> value
     nvs_close(handle);
 }
 
-/** @brief 放入测试开关并提交。 */
-void seedCfgU8(const char *ns, const char *key, uint8_t value)
-{
-    const auto handle = open(kCfg, ns, NVS_READWRITE);
-    check(nvs_set_u8(handle, key, value) == ESP_OK);
-    check(nvs_commit(handle) == ESP_OK);
-    nvs_close(handle);
-}
-
-/** @brief 检查已保存的开关。 */
-void expectU8(const char *ns, const char *key, uint8_t expected)
-{
-    const auto handle = open(kCfg, ns, NVS_READONLY);
-    uint8_t actual = 0U;
-    check(nvs_get_u8(handle, key, &actual) == ESP_OK && actual == expected);
-    nvs_close(handle);
-}
-
-/** @brief 放入旧布局版本。 */
+/** @brief 放入布局版本。 */
 void seedLayout(uint16_t version)
 {
     const auto handle = open(kCfg, "mig", NVS_READWRITE);
@@ -415,166 +393,41 @@ auto httpBytes(std::span<const uint8_t, 42U> base, std::span<const uint8_t, 4U> 
     return raw;
 }
 
-/** @brief 按 ADR-0029 §2（4 字节头：ver/rsv/u16 len LE）生成期望的合并 NTRIP 记录。 */
-auto ntripBytes(uint8_t tls, bool enabled = true)
+/** @brief 验证首次启动（缺 mig/layout）直接写入版本 1 且不破坏已有数据，二启零写入。 */
+void checkLayoutInit()
 {
-    std::array<uint8_t, 235U> raw{3U, 0U, 235U, 0U};
-    std::ranges::copy(std::span{kNtrip}.first<113U>(), std::span{raw}.subspan<4U>().begin());
-    std::ranges::copy(std::span{kNtrip}.subspan<113U, 17U>(),
-                      std::span{raw}.subspan<164U>().begin());
-    std::ranges::copy(std::span{kNtrip}.last<5U>(), std::span{raw}.subspan<228U>().begin());
-    raw[230U] = static_cast<uint8_t>(enabled);
-    raw[233U] = tls;
-    return raw;
-}
-
-/** @brief 验证完整迁移，含旧版本优先、合并记录中途重入及保留 rtk 下未知键。 */
-void checkLayoutAll(bool reenter)
-{
-    boot(); // EEPROM hook 先行，无 EEPROM 时仍写 mig/done。
-    if (reenter) {
-        seedLayout(1U);
-        const std::array<uint8_t, 8U> stale{};
-        seedCfgBlob("gnss", "ant_h", stale);
-        seedCfgBlob("http", "srv", httpBytes(kJson, std::array<uint8_t, 4U>{1U}));
-        auto partiallyMoved = ntripBytes(0U);
-        partiallyMoved[4U] = 'x';
-        seedCfgBlob("ntrip", "cfg", partiallyMoved);
-    } else {
-        seedCfgBlob("rtk", "json_srv", kJson);
-    }
-    seedCfgBlob("rtk", "ant_height", kHeight);
-    seedCfgU8("rtk", "ppp_enable", 1U);
-    seedCfgBlob("rtk", "sat_cfg", kSat);
-    seedCfgBlob("rtk", "alarm_wl", kAlarms);
-    seedCfgU8("rtk", "pair_next", 1U);
-    seedCfgBlob("rtk", "json_ext", kJsonExt);
-    seedCfgBlob("rtk", "ntrip_v1", kNtrip);
-    seedCfgU8("rtk", "ntrip_tls", 1U);
-    seedCfgBlob("rtk", "mqtt_v1", kMqtt);
-    seedCfgBlob("rtk", "unknown_keep", kMarker);
+    boot();
     seedCfgBlob("gnss", "marker", kMarker);
+    seedCfgBlob("fence", "marker", kMarker);
+    seedCfgBlob("ca", "marker", kMarker);
 
-    app::store::migrateCfgLayout();
-    expectLayout(2U);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectLayout(1U);
     expectDone("none");
-    expectBlob(kCfg, "gnss", "ant_h", kHeight);
-    expectU8("gnss", "ppp", 1U);
-    expectBlob(kCfg, "gnss", "sat_cfg", kSat);
     expectBlob(kCfg, "gnss", "marker", kMarker);
-    expectBlob(kCfg, "link", "alarm_wl", kAlarms);
-    expectU8("link", "pair_next", 1U);
-    expectBlob(kCfg, "http", "srv", httpBytes(kJson, kJsonExt));
-    expectBlob(kCfg, "ntrip", "cfg", ntripBytes(1U));
-    expectBlob(kCfg, "mqtt", "cfg", kMqtt);
-    for (const auto *key : {"ant_height", "ppp_enable", "sat_cfg", "alarm_wl", "pair_next",
-                            "json_srv", "json_ext", "ntrip_v1", "ntrip_tls", "mqtt_v1"}) {
-        expectMissing("rtk", key);
-    }
-    // ADR-0029 §4.3：rtk 中不认识的键不迁移也不删除，不影响版本升级。
-    expectBlob(kCfg, "rtk", "unknown_keep", kMarker);
-    expectMissing("ntrip", "prof1");
-    expectMissing("wifi", "sta");
+    expectBlob(kCfg, "fence", "marker", kMarker);
+    expectBlob(kCfg, "ca", "marker", kMarker);
+
     const auto writes = fake_nvs_writes();
-    app::store::migrateCfgLayout();
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
     check(fake_nvs_writes() == writes);
 }
 
-/** @brief 验证部分旧键缺失、旧 MQTT 短记录及 TLS 永久非法时停用连接并删除损坏旧键。 */
-void checkLayoutPartial(std::string_view scenario)
-{
-    boot();
-    seedCfgBlob("rtk", "ntrip_v1", kNtrip);
-    if (scenario == "tls_invalid") {
-        seedCfgU8("rtk", "ntrip_tls", 2U);
-    } else if (scenario == "tls_wrong_type") {
-        seedCfgBlob("rtk", "ntrip_tls", kMarker);
-    } else {
-        seedCfgBlob("ntrip", "cfg", ntripBytes(1U));
-    }
-    const auto smallMqtt = std::span{kMqtt}.first<166U>();
-    seedCfgBlob("rtk", "mqtt_v1", smallMqtt);
-    app::store::migrateCfgLayout();
-    expectLayout(2U);
-    expectBlob(kCfg, "ntrip", "cfg", ntripBytes(0U, scenario == "partial"));
-    expectBlob(kCfg, "mqtt", "cfg", smallMqtt);
-    expectMissing("rtk", "mqtt_v1");
-    expectMissing("rtk", "ntrip_v1");
-    expectMissing("rtk", "ntrip_tls");
-    expectMissing("http", "srv");
-    expectMissing("link", "pair_next");
-}
-
-/** @brief 验证暂时失败（读回不一致）保留旧键且不升级版本，下次启动重试成功后升级。 */
-void checkLayoutTransientFailure()
-{
-    boot();
-    seedCfgBlob("rtk", "ant_height", kHeight);
-    seedCfgBlob("rtk", "sat_cfg", kSat);
-    seedCfgU8("rtk", "ppp_enable", 1U);
-    seedCfgU8("rtk", "pair_next", 1U);
-    seedCfgBlob("gnss", "marker", kMarker);
-    fake_nvs_corrupt_key_read("ant_h");
-    app::store::migrateCfgLayout();
-    // 暂时失败时 mig/layout 不升级，旧键保留待重试，其余键正常完成迁移。
-    expectMissing("mig", "layout");
-    expectMissing("gnss", "ant_h");
-    expectBlob(kCfg, "rtk", "ant_height", kHeight);
-    expectBlob(kCfg, "gnss", "sat_cfg", kSat);
-    expectBlob(kCfg, "gnss", "marker", kMarker);
-    expectU8("gnss", "ppp", 1U);
-    expectU8("link", "pair_next", 1U);
-    expectMissing("rtk", "pair_next");
-
-    // 下次启动重试后补迁成功，删除旧键并升级版本。
-    app::store::migrateCfgLayout();
-    expectLayout(2U);
-    expectBlob(kCfg, "gnss", "ant_h", kHeight);
-    expectMissing("rtk", "ant_height");
-}
-
-/** @brief 验证永久失败（旧键长度或校验错）删除损坏旧键并升级版本，不影响其他键。 */
-void checkLayoutPermanentFailure()
-{
-    boot();
-    const std::array<uint8_t, 3U> badHeight{1U, 2U, 3U};
-    seedCfgBlob("rtk", "ant_height", badHeight);
-    seedCfgU8("rtk", "ppp_enable", 9U);
-    seedCfgBlob("rtk", "json_srv", badHeight);
-    seedCfgU8("rtk", "pair_next", 1U);
-    seedCfgBlob("gnss", "marker", kMarker);
-
-    app::store::migrateCfgLayout();
-    expectLayout(2U);
-    expectMissing("rtk", "ant_height");
-    expectMissing("rtk", "ppp_enable");
-    expectMissing("rtk", "json_srv");
-    expectMissing("rtk", "pair_next");
-    expectMissing("gnss", "ant_h");
-    expectMissing("gnss", "ppp");
-    expectMissing("http", "srv");
-    expectBlob(kCfg, "gnss", "marker", kMarker);
-    expectU8("link", "pair_next", 1U);
-}
-
-/** @brief 验证降级时连不能解析的新记录也原样保留。 */
+/** @brief 验证降级时（layout > 当前版本）保留未知新记录且不写入。 */
 void checkLayoutFuture()
 {
     boot();
-    seedLayout(3U);
-    seedCfgBlob("rtk", "ant_height", kHeight);
+    seedLayout(2U);
     seedCfgBlob("ntrip", "cfg", kMarker);
     const auto writes = fake_nvs_writes();
     check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer);
-    expectLayout(3U);
-    expectBlob(kCfg, "rtk", "ant_height", kHeight);
+    expectLayout(2U);
     expectBlob(kCfg, "ntrip", "cfg", kMarker);
-    expectMissing("gnss", "ant_h");
     check(fake_nvs_writes() == writes);
 }
 
-/** @brief 验证 ADR-0029 §4.4：低于最低版本清非 fence 用户域；当前版本坏记录仅删该键。 */
-void checkLayoutRecovery(std::string_view scenario)
+/** @brief 验证低于最低版本（layout=0）清除除围栏外全部用户域并写回版本 1。 */
+void checkLayoutOld()
 {
     boot();
     const std::array userSpaces{"rtk", "http", "ntrip", "gnss", "link", "mqtt", "wifi"};
@@ -588,46 +441,12 @@ void checkLayoutRecovery(std::string_view scenario)
     check(nvs_set_blob(backup, "marker", kMarker.data(), kMarker.size()) == ESP_OK);
     check(nvs_commit(backup) == ESP_OK);
     nvs_close(backup);
-    if (scenario == "old") {
-        seedLayout(0U);
-        app::store::migrateCfgLayout();
-        expectLayout(2U);
-        for (const auto *ns : userSpaces) {
-            expectMissing(ns, "marker");
-        }
-    } else {
-        seedLayout(2U);
-        const char *targetNs = nullptr;
-        const char *targetKey = nullptr;
-        if (scenario == "corrupt_http") {
-            auto raw = httpBytes(kJson, kJsonExt);
-            raw[0U] = 0xFFU; // 未识别版本。
-            seedCfgBlob("http", "srv", raw);
-            targetNs = "http";
-            targetKey = "srv";
-        } else if (scenario == "bad_rsv") {
-            auto raw = httpBytes(kJson, kJsonExt);
-            raw[1U] = 1U; // 保留字节非零。
-            seedCfgBlob("http", "srv", raw);
-            targetNs = "http";
-            targetKey = "srv";
-        } else if (scenario == "corrupt_ntrip") {
-            seedCfgU8("ntrip", "cfg", 1U); // 类型错。
-            targetNs = "ntrip";
-            targetKey = "cfg";
-        } else {
-            std::array<uint8_t, 141U> raw{2U, 0U, 141U, 0U}; // 比当前结构长。
-            seedCfgBlob("ntrip", "cfg", raw);
-            targetNs = "ntrip";
-            targetKey = "cfg";
-        }
-        app::store::migrateCfgLayout();
-        expectLayout(2U);
-        expectMissing(targetNs, targetKey);
-        // 仅删损坏单键，同命名空间与其余用户命名空间的键均保留。
-        for (const auto *ns : userSpaces) {
-            expectBlob(kCfg, ns, "marker", kMarker);
-        }
+
+    seedLayout(0U);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectLayout(1U);
+    for (const auto *ns : userSpaces) {
+        expectMissing(ns, "marker");
     }
     for (const auto *ns : {"fence", "ca", "fac", "mig"}) {
         expectBlob(kCfg, ns, "marker", kMarker);
@@ -641,7 +460,7 @@ void checkLayoutRecovery(std::string_view scenario)
 void checkLayoutShort()
 {
     boot();
-    seedLayout(2U);
+    seedLayout(1U);
     auto http = httpBytes(kJson, kJsonExt);
     http[2U] = 46U;
     http[3U] = 0U;
@@ -653,7 +472,7 @@ void checkLayoutShort()
     const auto ntripShort = std::span{ntrip}.first<139U>();
     seedCfgBlob("http", "srv", httpShort);
     seedCfgBlob("ntrip", "cfg", ntripShort);
-    app::store::migrateCfgLayout();
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
     expectBlob(kCfg, "http", "srv", httpShort);
     expectBlob(kCfg, "ntrip", "cfg", ntripShort);
     app::store::HttpRecord httpRecord{};
@@ -668,63 +487,18 @@ void checkLayoutShort()
           ntripRecord.fields.interval == 10U);
 }
 
-/** @brief 验证合并迁移遇到目标暂时读失败时不覆写唯一有效目标，待下次启动补完。 */
-void checkLayoutTargetReadFailure()
-{
-    boot();
-    constexpr std::array<uint8_t, 4U> kDefaultExt{1U, 0U, 0U, 0U};
-    const auto savedHttp = httpBytes(kJson, kDefaultExt);
-    seedCfgBlob("http", "srv", savedHttp);
-    seedCfgBlob("rtk", "json_ext", kJsonExt);
-    const auto savedNtrip = ntripBytes(0U);
-    seedCfgBlob("ntrip", "cfg", savedNtrip);
-    seedCfgU8("rtk", "ntrip_tls", 1U);
-
-    fake_nvs_fail_key_read("srv", ESP_FAIL);
-    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
-    expectMissing("mig", "layout");
-    expectBlob(kCfg, "http", "srv", savedHttp);
-    expectBlob(kCfg, "rtk", "json_ext", kJsonExt);
-
-    fake_nvs_fail_key_read("cfg", ESP_FAIL);
-    seedCfgU8("rtk", "ntrip_tls", 1U);
-    seedCfgBlob("ntrip", "cfg", savedNtrip);
-    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
-    expectMissing("mig", "layout");
-    expectBlob(kCfg, "ntrip", "cfg", savedNtrip);
-    expectU8("rtk", "ntrip_tls", 1U);
-
-    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
-    expectLayout(2U);
-    const auto mergedHttp = httpBytes(kJson, kJsonExt);
-    expectBlob(kCfg, "http", "srv", mergedHttp);
-    expectMissing("rtk", "json_ext");
-    const auto mergedNtrip = ntripBytes(1U);
-    expectBlob(kCfg, "ntrip", "cfg", mergedNtrip);
-    expectMissing("rtk", "ntrip_tls");
-}
-
-/** @brief 派发布局迁移场景。 */
+/** @brief 派发布局版本检查场景。 */
 void checkLayout(std::string_view scenario)
 {
-    if (scenario == "all" || scenario == "reenter") {
-        checkLayoutAll(scenario == "reenter");
-    } else if (scenario == "partial" || scenario.starts_with("tls_")) {
-        checkLayoutPartial(scenario);
-    } else if (scenario == "read_failure") {
-        checkLayoutTransientFailure();
-    } else if (scenario == "target_read_failure") {
-        checkLayoutTargetReadFailure();
-    } else if (scenario == "permanent_failure") {
-        checkLayoutPermanentFailure();
+    if (scenario == "init") {
+        checkLayoutInit();
     } else if (scenario == "future") {
         checkLayoutFuture();
-    } else if (scenario == "short") {
-        checkLayoutShort();
+    } else if (scenario == "old") {
+        checkLayoutOld();
     } else {
-        check(scenario == "old" || scenario == "corrupt_http" || scenario == "bad_rsv" ||
-              scenario == "corrupt_ntrip" || scenario == "overlong");
-        checkLayoutRecovery(scenario);
+        check(scenario == "short");
+        checkLayoutShort();
     }
 }
 

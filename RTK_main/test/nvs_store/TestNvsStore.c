@@ -201,7 +201,7 @@ static void test_reset(bool factory)
     seed_blob(k_cfg, "ca", "marker", k_pn, 1U);
     seed_blob(k_cfg, "other", "marker", k_pn, 1U);
     const nvs_handle_t mig = seed_handle(k_cfg, "mig");
-    CHECK(nvs_set_u16(mig, "layout", 1U) == ESP_OK);
+    CHECK(nvs_set_u16(mig, "layout", 0U) == ESP_OK);
     CHECK(nvs_commit(mig) == ESP_OK);
     nvs_close(mig);
     seed_blob(k_system, "phy", "marker", k_pn, 1U);
@@ -232,7 +232,7 @@ static void test_reset(bool factory)
     nvs_handle_t saved = 0U;
     uint16_t version = 0U;
     CHECK(nvs_store_open_cfg("mig", NVS_READONLY, &saved) == ESP_OK);
-    CHECK(nvs_get_u16(saved, "layout", &version) == ESP_OK && version == 2U);
+    CHECK(nvs_get_u16(saved, "layout", &version) == ESP_OK && version == 1U);
     nvs_close(saved);
     expect_blob(k_system, "phy", "marker", k_pn, 1U);
     expect_blob(k_system, "eeprom", "eeprom", k_pn, sizeof(k_pn));
