@@ -5,18 +5,33 @@
 #include "core/AlarmExtV2.hpp"
 #include "core/CommandRouter.hpp"
 #include "core/Transport.hpp"
+#include "def/SpeakerControl.hpp"
 #include "DevProtoAlarmV2.h"
 
 namespace app::speaker {
-inline constexpr size_t kSnapshotBytes = 5U;
+inline constexpr size_t kSnapshotBytes = 6U;
 inline constexpr uint8_t kTestReason = 5U;
-inline constexpr uint8_t kRemoved = 3U;
 inline constexpr uint16_t kRestartSeconds = 10U;
+inline constexpr uint32_t kParamRetryMs = 2000U;
+inline constexpr uint8_t kMaxParamRetries = 3U;
+
+/** BtLink 独占的喇叭 v2 会话与业务状态（与 link_core 解耦）。 */
 struct State {
     bool configured{};
+    bool acked{};
     bool pairing{};
     bool removed{};
-    uint32_t revision{};
+    bool remote{};
+    bool low{};
+    bool audible{};
+    bool ringing{};
+    uint8_t slot{UINT8_MAX};
+    uint8_t sound{UINT8_MAX};
+    uint8_t retries{};
+    uint16_t event{};
+    uint32_t sentRevision{};
+    uint32_t ackedRevision{};
+    uint32_t sentAtMs{};
     std::array<uint8_t, kSnapshotBytes> previous{};
 };
 inline constinit State s_state{};
@@ -24,23 +39,23 @@ inline constinit State s_state{};
 /** @brief 编码已协商的状态。 @param s: 基础状态。 @param type: 推送或应答。 @param[out] reply: 完整帧。 @retval true 编码成功。 */
 inline bool encode(const proto::alarm::Status &s, uint8_t type, core::Reply &reply) noexcept
 {
-    const auto &ext = core::s_speaker;
+    const auto &sp = s_state;
     spk_status_t v{};
     v.base = {s.seq, s.state, s.level, s.fixQuality, s.batteryPct, s.flags, s.uptimeMs};
-    if (ext.low) {
+    if (sp.low) {
         v.base.flags |= 8U;
     }
     v.fence_id = UINT8_MAX;
     v.sound = UINT8_MAX;
-    v.event_id = ext.event;
+    v.event_id = sp.event;
     if ((s.flags & proto::alarm::kFlagTestOverride) != 0U) {
         v.reason = kTestReason;
-    } else if (ext.remote) {
+    } else if (sp.remote) {
         v.reason = UINT8_MAX;
-    } else if (s.level != 0U && ext.slot != UINT8_MAX) {
+    } else if (s.level != 0U && sp.audible && sp.slot != UINT8_MAX) {
         v.reason = 1U;
-        v.fence_id = ext.slot;
-        v.sound = ext.sound;
+        v.fence_id = sp.slot;
+        v.sound = sp.sound;
     }
     std::array<uint8_t, SPK_STATUS_LEN> data{};
     if (spk_encode_status(&v, data.data(), data.size()) == 0U) {
@@ -81,14 +96,34 @@ inline core::DispatchResult hello(const void *self, const proto::FrameView &fram
     if (response.accepted != 0U) {
         ext.peer = ext.current;
         s_state.configured = false;
+        s_state.acked = false;
+        s_state.retries = 0U;
         s_state.removed = false;
     }
     return core::DispatchResult::kReply;
 }
+
+/** @brief 处理喇叭对 SPK_PARAMS (0xB3) 的持久化应答，仅成功码 1 确认当前版本。
+ * @param frame: 收到的应答帧。 @retval core::DispatchResult::kNoReply 总是无后续回复。 */
+inline core::DispatchResult paramsAck(const void *, const proto::FrameView &frame, uint32_t,
+                                      core::Reply &) noexcept
+{
+    if (frame.type == proto::msg_type::kSetRes && frame.sender == DEV_PROTO_SENDER_ALARM &&
+        !frame.payload.empty() && frame.payload[0] == 1U && core::s_speaker.active()) {
+        s_state.acked = true;
+        s_state.ackedRevision = s_state.sentRevision;
+        s_state.retries = 0U;
+    }
+    return core::DispatchResult::kNoReply;
+}
+
 inline constexpr std::array kRoutes{
     core::Route{SPK_HELLO, core::kRoleAlarm,
                 [](void *self, const proto::FrameView &frame, uint32_t now,
-                   core::Reply &reply) noexcept { return hello(self, frame, now, reply); }}};
+                   core::Reply &reply) noexcept { return hello(self, frame, now, reply); }},
+    core::Route{SPK_PARAMS, core::kRoleAlarm,
+                [](void *self, const proto::FrameView &frame, uint32_t now,
+                   core::Reply &reply) noexcept { return paramsAck(self, frame, now, reply); }}};
 
 /** @brief 发送有序帧。 @param tx: 传输层。 @param id: 消息号。 @param data: 负载。 @retval true 已入队。 */
 inline bool send(core::Transport &tx, uint16_t id, std::span<const uint8_t> data) noexcept
@@ -111,7 +146,8 @@ inline bool send(core::Transport &tx, uint16_t id, std::span<const uint8_t> data
 /** @brief 尽力通知链路事件。 @param tx: 传输层。 @param event: 协议事件。 */
 inline void control(core::Transport &tx, uint8_t event) noexcept
 {
-    const spk_control_t value{event, event == 2U ? kRestartSeconds : uint16_t{0}};
+    const spk_control_t value{event,
+                              event == speaker_ctrl::kEventRestart ? kRestartSeconds : uint16_t{0}};
     std::array<uint8_t, SPK_CONTROL_LEN> bytes{};
     if (spk_encode_control(&value, bytes.data(), bytes.size()) != 0U) {
         static_cast<void>(send(tx, SPK_CONTROL, bytes));

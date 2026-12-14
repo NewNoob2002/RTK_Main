@@ -1143,7 +1143,11 @@ void moduleCheck()
     assert(s_playCalls == 2U);
 
     assert(module.status().alarmTriggers == 1U && module.status().lastAlarmLatencyMs == 5U &&
-           module.status().maxAlarmLatencyMs == 5U);
+           module.status().maxAlarmLatencyMs == 5U &&
+           module.status().lastCrossingLatencyMs == 105U &&
+           module.status().maxCrossingLatencyMs == 105U);
+    const auto fenceSnap = s_app.data.fenceAlarm.read();
+    assert(fenceSnap.hasAlarm && fenceSnap.audible && fenceSnap.slot == 0U && fenceSnap.fixValid);
     for (uint32_t now = 206U; now < 300U; ++now) {
         fix(now, true);
     }
@@ -1169,12 +1173,38 @@ void moduleCheck()
     fix(25500U, true);
     assert(s_playCalls == 4U && module.status().alarmSlot == 0U);
     assert(module.status().alarmTriggers == 2U && module.status().lastAlarmLatencyMs == 0U &&
-           module.status().maxAlarmLatencyMs == 5U);
+           module.status().maxAlarmLatencyMs == 5U &&
+           module.status().lastCrossingLatencyMs == 100U &&
+           module.status().maxCrossingLatencyMs == 105U);
+    // 仅光模式 (mode=3)：本机 LED 报警保留，但 FenceAlarmSnapshot::audible=false 避免外置喇叭误响。
+    FenceOp lightOnly{Op::kProfile, Src::kConsole, 1U};
+    lightOnly.profile =
+        AlarmProfileEntry{.mode = 3U, .sound = 2U, .blinkMs = kDefaultBlink, .motor = 0U};
+    assert(fw::isOk(module.submit(lightOnly, result)) && result.code == Code::kOk);
+    module.poll(s_now);
+    const auto lightSnap = s_app.data.fenceAlarm.read();
+    assert(lightSnap.hasAlarm && !lightSnap.audible && lightSnap.activeOutputs == 1U &&
+           module.status().alarmSlot == 0U);
+    // 零交集槽（记录 outputs 关完且重新定位判定为 kIn）不得作为赢家抢占槽 1 的有效出栏报警。
+    FenceOp muteSlot0{Op::kPatch, Src::kConsole, 0U};
+    muteSlot0.outputs = 0U;
+    assert(fw::isOk(module.submit(muteSlot0, result)) && result.code == Code::kOk);
+    fix(25600U, true);
+    fix(25700U, true);
+    assert(module.status().slots[0] == Inside::kIn && module.status().alarmSlot == 1U);
+    // 恢复槽 0 与档案 1 并重新进入后，继续删除槽 0 回退槽 1 的验证。
+    assert(fw::isOk(module.submit(profile, result)) && result.code == Code::kOk);
+    FenceOp restoreSlot0{Op::kPatch, Src::kConsole, 0U};
+    restoreSlot0.outputs = 7U;
+    assert(fw::isOk(module.submit(restoreSlot0, result)) && result.code == Code::kOk);
+    fix(25800U, true);
+    fix(25900U, true);
+    assert(module.status().alarmSlot == 0U);
     assert(fw::isOk(module.submit({Op::kDel, Src::kConsole, 0U}, result)) &&
            result.code == Code::kOk);
     module.poll(s_now);
     assert(s_pattern == app::indicator::PatternId::kFenceExit && module.status().alarmSlot == 1U);
-    assert(module.status().alarmTriggers == 3U);
+    assert(module.status().alarmTriggers == 5U);
 
     app::store::pausePowerSave();
     assert(fw::isOk(module.submit({Op::kDel, Src::kConsole, 1U}, result)) &&

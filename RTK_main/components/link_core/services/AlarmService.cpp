@@ -113,6 +113,9 @@ alarm::Status makeStatus(const AlarmSource &alarmSource, const LinkManager &link
     if (s_speaker.remote && !alarmSource.isOverride()) {
         status.state = DEV_PROTO_ALARM_STATE_ALERT;
         status.level = 2U;
+    } else if (!alarmSource.isOverride() && s_speaker.silentFence) {
+        // 仅光/禁声围栏保留 state=ALERT，但外置喇叭无发声权限，level 置 0。
+        status.level = 0U;
     }
     status.fixQuality = info.fixQuality;
     status.batteryPct = info.batteryPct;

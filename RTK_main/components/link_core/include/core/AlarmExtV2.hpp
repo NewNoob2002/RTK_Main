@@ -1,4 +1,4 @@
-// 单台 RTK 的扩展状态只由 kLink 操作。跨任务输入经 AppData 传递。
+// 单台 RTK 的最小协议扩展钩子，只由 kLink 操作。业务字段归 BtLinkModule 独占。
 // 冻结的 v1 组装无需链接 v2 编解码，产品启动时才绑定扩展编码器。
 #pragma once
 #include "core/Reply.hpp"
@@ -8,12 +8,7 @@ struct AlarmExtV2 {
     std::optional<SessionHandle> peer{};
     bool force{};
     bool remote{};
-    bool low{};
-    uint8_t slot{UINT8_MAX};
-    uint8_t profile{UINT8_MAX};
-    uint8_t sound{UINT8_MAX};
-    uint16_t event{};
-    bool ringing{};
+    bool silentFence{}; // 本地围栏处于仅光/禁声态时，外置喇叭等级保持 0
     using Encoder = bool (*)(const proto::alarm::Status &, uint8_t, Reply &) noexcept;
     Encoder encode{};
     /** @brief 当前会话是否已握手。 @retval true 可用 v2。 */

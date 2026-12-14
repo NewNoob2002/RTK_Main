@@ -1504,7 +1504,8 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
     if (!power::s_power_requests.claimRestart()) {
         return;
     }
-    uint8_t speakerEvent = 2U; // 默认通知预计重启，成功清除白名单时改为解绑。
+    uint8_t speakerEvent =
+        speaker_ctrl::kEventRestart; // 默认通知预计重启，成功清除白名单时改为解绑。
     switch (action) {
     case PendingReset::kFactory: {
         fw::Command cmd{};
@@ -1518,7 +1519,7 @@ void BtLinkModule::pollPhoneReset(uint32_t nowMs) noexcept
                     fw::toString(result.status));
             return;
         }
-        speakerEvent = speaker::kRemoved;
+        speakerEvent = speaker_ctrl::kEventRemoved;
         FW_LOGI(fw::TraceCat::kStore, "Factory reset done, restarting");
         break;
     }
@@ -1839,6 +1840,37 @@ void BtLinkModule::wait(uint32_t maxMs) noexcept
     round_start_ms_ = rtos::nowMs();
 }
 
+namespace {
+/** @brief 同步外置喇叭 0xB3 提示参数；未获 ACK 时按有界周期重试，不阻断 0x40 推送。
+ * @param tx: 蓝牙传输层。 @param data: 数据中心。 @param now: 单调毫秒。 @note 仅 kLink。 */
+void syncSpeakerParams(core::Transport &tx, const data::DataCenter &data, uint32_t now) noexcept
+{
+    auto &sp = speaker::s_state;
+    uint32_t revision{};
+    const auto cfg = data.speakerParams.read(revision);
+    const bool newRevision = !sp.configured || revision != sp.sentRevision;
+    const bool dueRetry = !newRevision && !sp.acked && sp.retries < speaker::kMaxParamRetries &&
+                          now - sp.sentAtMs >= speaker::kParamRetryMs;
+    if (!newRevision && !dueRetry) {
+        return;
+    }
+    std::array<uint8_t, SPK_PARAMS_LEN> bytes{};
+    if (spk_encode_params(&cfg, bytes.data(), bytes.size()) != 0U &&
+        speaker::send(tx, SPK_PARAMS, bytes)) {
+        if (newRevision) {
+            sp.acked = false;
+            sp.retries = 0U;
+        } else {
+            ++sp.retries;
+        }
+        core::s_speaker.force = true;
+        sp.configured = true;
+        sp.sentRevision = revision;
+        sp.sentAtMs = now;
+    }
+}
+} // namespace
+
 void BtLinkModule::pollSpeaker(uint32_t now) noexcept
 {
     if (!alarm_ || !transport_) {
@@ -1848,48 +1880,52 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
     auto &tx = *transport_;
     auto &ext = core::s_speaker;
     auto &sp = speaker::s_state;
-    ext.remote = ctx().data.remoteSpeaker.load(std::memory_order_relaxed);
-    const bool remote = ext.remote && !alarm.isOverride();
-    const bool ringing = remote || alarm.level() != 0U;
-    if (ringing && !ext.ringing) {
-        ++ext.event;
+    const auto fenceSnap = ctx().data.fenceAlarm.read();
+    sp.slot = fenceSnap.hasAlarm ? fenceSnap.slot : UINT8_MAX;
+    sp.sound = fenceSnap.hasAlarm ? fenceSnap.sound : UINT8_MAX;
+    sp.audible = fenceSnap.audible;
+    ext.silentFence = fenceSnap.hasAlarm && !fenceSnap.audible;
+    sp.remote = ctx().data.remoteSpeaker.load(std::memory_order_relaxed);
+    ext.remote = sp.remote;
+    const bool overrideOn = alarm.isOverride();
+    const bool remote = sp.remote && !overrideOn;
+    const bool fenceOn = !overrideOn && alarm.level() != 0U && sp.audible;
+    const bool ringing = remote || (overrideOn && alarm.level() != 0U) || fenceOn;
+    if (ringing && !sp.ringing) {
+        ++sp.event;
     }
-    ext.ringing = ringing;
-    const auto event = ctx().data.speakerEvent.exchange(0U);
+    sp.ringing = ringing;
+    uint8_t events = ctx().data.speakerEventMask.exchange(0U, std::memory_order_acq_rel);
     const bool pairing = pairStatus(now).remainingMs != 0U;
     if (!ext.peer) {
+        sp.configured = false;
+        sp.acked = false;
+        sp.retries = 0U;
         sp.pairing = pairing;
         return;
     }
-    if (event != 0U) {
-        speaker::control(tx, event);
-    }
     if (pairing && !sp.pairing) {
-        speaker::control(tx, 4U);
+        events |= speaker_ctrl::kBitPairing;
+    }
+    while (const uint8_t event = speaker_ctrl::popNext(events)) {
+        speaker::control(tx, event);
     }
     for (const auto &entry : sessions_) {
         if (entry.used && entry.handle == *ext.peer && !sp.removed &&
             std::ranges::find(link_manager_.whitelist(), entry.addr) ==
                 link_manager_.whitelist().end()) {
-            speaker::control(tx, speaker::kRemoved);
+            speaker::control(tx, speaker_ctrl::kEventRemoved);
             sp.removed = true;
         }
     }
-    uint32_t revision{};
-    const auto cfg = ctx().data.speakerParams.read(revision);
-    if (!sp.configured || revision != sp.revision) {
-        std::array<uint8_t, SPK_PARAMS_LEN> bytes{};
-        if (spk_encode_params(&cfg, bytes.data(), bytes.size()) != 0U &&
-            speaker::send(tx, SPK_PARAMS, bytes)) {
-            ext.force = true;
-            sp.configured = true;
-            sp.revision = revision;
-        }
-    }
+    syncSpeakerParams(tx, ctx().data, now);
     const std::array<uint8_t, speaker::kSnapshotBytes> snapshot{
-        alarm.state(), alarm.level(),
-        static_cast<uint8_t>(alarm.isOverride()), // 布尔值范围 0..1。
-        static_cast<uint8_t>(remote), ext.sound}; // 布尔值范围 0..1。
+        alarm.state(),
+        alarm.level(),
+        static_cast<uint8_t>(overrideOn), // 布尔值范围 0..1。
+        static_cast<uint8_t>(remote),     // 布尔值范围 0..1。
+        static_cast<uint8_t>(sp.audible), // 布尔值范围 0..1。
+        sp.sound};
     if (sp.configured && snapshot != sp.previous) {
         ext.force = true;
         sp.previous = snapshot;
@@ -1907,7 +1943,7 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
         auto &device = device_service_->info();
         const auto power = ctx().data.powerStatus.read();
         device.batteryPct = power.batteryPct;
-        core::s_speaker.low = !power.usbPresent && power.batteryPct < board::kLowBatteryPct;
+        speaker::s_state.low = !power.usbPresent && power.batteryPct < board::kLowBatteryPct;
         device.onBattery = !power.usbPresent;
         device.simReady = phoneSimReady(ctx().data.netConfig.read(), ctx().data.netStatus.read());
     }

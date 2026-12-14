@@ -332,32 +332,22 @@ namespace {
     enabled = net.enable;
 }
 
-/** @brief 取 kLink 当前围栏赢家及启用状态。 @param module: 围栏模块。 @param[out] in: 本拍输入。 @note 只读内存短索引。 */
-void sampleFences(const FenceModule &module, indicator::AlarmInputs &in) noexcept
+/** @brief 从 FenceModule 发布的单写快照读取围栏赢家、定位有效性与启用状态。 @param snap: 围栏快照。 @param[out] in: 本拍输入。 */
+void applyFenceSnapshot(const FenceAlarmSnapshot &snap, indicator::AlarmInputs &in) noexcept
 {
-    const auto &store = module.store();
-    if (!store.readable()) {
+    in.fixValid = snap.fixValid;
+    in.hasEnabledFence = snap.hasEnabledFence;
+    if (!snap.hasAlarm) {
         return;
     }
-    const auto &list = store.list();
-    in.hasEnabledFence = std::any_of(list.begin(), list.end(),
-                                     [](const auto &entry) { return (entry.flags & 1U) != 0U; });
-    const auto slot = module.status().alarmSlot;
-    if (slot >= list.size() || (list[slot].flags & 1U) == 0U) {
-        return;
-    }
-    const auto &entry = list[slot];
-    const bool enter = (entry.type >> fence::kNibbleBits) == fence::kWarnEnter;
+    const bool enter = snap.warnType == fence::kWarnEnter;
     auto &name = enter ? in.fence.fenceEnterName : in.fence.fenceExitName;
-    static_assert(fence::kNameBytes < oled::AlarmSnapshot::kFenceNameBytes);
-    for (size_t i = 0U; i < entry.name.size() && entry.name[i] != '\0'; ++i) {
-        const char ch = entry.name[i];
-        name[i] = (ch >= ' ' && ch <= '~') ? ch : '?';
-    }
+    static_assert(FenceAlarmSnapshot::kNameBytes < oled::AlarmSnapshot::kFenceNameBytes);
+    std::copy(snap.name.begin(), snap.name.end(), name.begin());
     in.fence.pending = alarmBit(enter ? oled::AlarmKind::kFenceEnter : oled::AlarmKind::kFenceExit);
 }
 
-/** @brief 读取供电、链路及定位快照。 @param app: 应用上下文。 @param nowMs: 单调毫秒。 @retval 本拍输入。 @note 仅 kLink。 */
+/** @brief 读取供电、链路及围栏快照。 @param app: 应用上下文。 @param nowMs: 单调毫秒。 @retval 本拍输入。 @note 仅 kLink。 */
 indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint32_t nowMs) noexcept
 {
     const auto &data = app.data;
@@ -382,16 +372,7 @@ indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint
         .usbPresent = power.usbPresent,
         .batteryPct = power.batteryPct,
     };
-#if RTK_GNSS_ENABLED
-    const auto fix = data.gnssFix.read().fix;
-    // 与围栏定位过期窗口一致；有符号差避免 kIo 新于 nowMs 时无符号下溢。
-    constexpr uint32_t kFixExpiryMs = 2000U;
-    const int32_t ageMs = static_cast<int32_t>(nowMs - fix.updateMs);
-    in.fixValid = fix.valid && fix.quality != gnss::FixQuality::kInvalid &&
-                  fix.quality != gnss::FixQuality::kUnknown &&
-                  ageMs <= static_cast<int32_t>(kFixExpiryMs); // kFixExpiryMs=2000，无损转 int32。
-#endif
-    sampleFences(app.fence, in);
+    applyFenceSnapshot(data.fenceAlarm.read(), in);
     return in;
 }
 } // namespace

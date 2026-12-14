@@ -52,8 +52,7 @@ int runReset(bool factory) noexcept
         return cli::fail("factory reset failed: %s", esp_err_to_name(result.detail));
     }
     FW_LOGI(fw::TraceCat::kStore, "Factory reset done, restarting");
-    constexpr uint8_t kRemoved = 3U;
-    appContext().data.speakerEvent.store(kRemoved);
+    speaker_ctrl::post(appContext().data.speakerEventMask, speaker_ctrl::kBitRemoved);
     cli::outPrintf("OK\n");
     vTaskDelay(pdMS_TO_TICKS(detail::kRebootDelayMs));
 #if defined(ESP_PLATFORM)

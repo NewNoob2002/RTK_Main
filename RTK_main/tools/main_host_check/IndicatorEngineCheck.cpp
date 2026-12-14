@@ -87,8 +87,10 @@ void checkDefaults() noexcept
     timeline(PatternId::kServerWarning, 2100U,
              [](uint32_t ms) { return ms % 1000U < 500U ? kAll : 0U; });
     check(defaultPattern(PatternId::kServerWarning)->durationMs == kMaxDurationMs);
-    timeline(PatternId::kNetLost, 10100U, [](uint32_t ms) {
-        return (ms % 2000U < 1000U ? kLed : 0U) | (ms % 5000U < 100U ? kBeep : 0U);
+    timeline(PatternId::kNetLost, 10400U, [](uint32_t ms) {
+        const uint32_t phase = ms % 5000U;
+        const bool beep = phase < 100U || (phase >= 200U && phase < 300U);
+        return (ms % 2000U < 1000U ? kLed : 0U) | (beep ? kBeep : 0U);
     });
     check(defaultPattern(PatternId::kNetLost)->priority == 1U);
     check(defaultPattern(PatternId::kCustom) == nullptr);

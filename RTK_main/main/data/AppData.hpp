@@ -26,10 +26,12 @@
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
 #endif
+#include "def/FenceAlarmSnapshot.hpp"
 #include "def/LinkDef.hpp"
 #include "def/NetDef.hpp"
 #include "def/NetLostConfig.hpp"
 #include "def/PairPolicy.hpp"
+#include "def/SpeakerControl.hpp"
 #include "cellular/RtcmArbiter.hpp"
 #include "def/OledDef.hpp"
 #include "def/OledAlarm.hpp"
@@ -183,9 +185,10 @@ struct DataCenter {
     ZeroInitSlot<NetConfigView> netConfig{}; // net.* 设置只读视图（kStorage 单写，密码不入视图）
     ZeroInitSlot<store::PairPolicy> pairPolicy{};
     ZeroInitSlot<store::NetLostConfig> netLostConfig{};
+    ZeroInitSlot<FenceAlarmSnapshot> fenceAlarm{}; // FenceModule 单写，Indicator/BtLink 只读
     ZeroInitSlot<spk_params_t> speakerParams{};
     std::atomic<bool> remoteSpeaker{};
-    std::atomic<uint8_t> speakerEvent{};
+    std::atomic<uint8_t> speakerEventMask{};
     fw::Slot<oled::AlarmSnapshot> oledTestAlarm{}; // DEV 单写，kLink 合并。
     fw::Slot<oled::AlarmSnapshot> oledAlarm{};     // 告警源单写，OLED 只读。
     fw::Slot<ota::Progress> otaProgress{};         // 当前 OTA 入口单写，OLED 只读。

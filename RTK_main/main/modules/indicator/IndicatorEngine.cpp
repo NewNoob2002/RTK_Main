@@ -44,7 +44,7 @@ constexpr std::array kDefaults{
     // 与旧版 P2_V3.1 一致：三路同步 500 ms 交替，直到收到 "2"；另加 10 min 安全超时（kMaxDurationMs）。
     PatternSpec{kSlow, kSlow, kSlow, kMaxDurationMs, kServerWarningPriority},
     PatternSpec{.led = {1000U, 1000U, 0U, 1U, true},
-                .beep = {100U, 100U, 4800U, 1U, true},
+                .beep = {kShortMs, kShortMs, 5000U - 4U * kShortMs, 2U, true},
                 .durationMs = 0U,
                 .priority = kNetLostPriority},
 };

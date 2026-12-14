@@ -2242,22 +2242,57 @@ void speakerSession()
     CHECK(s_write_bytes[n - 3][4] == SPK_HELLO && s_write_bytes[n - 3][21] == 1U);
     CHECK(s_write_bytes[n - 2][4] == SPK_PARAMS);
     CHECK(s_write_sizes[n - 1] == 48U && s_write_bytes[n - 1][18] == 2U);
-    core::s_speaker.slot = 3U;
-    core::s_speaker.sound = 2U;
+    // C03：未收到 0xB3 ACK 时到期重试；收到成功应答 (code=1) 后停止重试。
+    const std::array<uint8_t, 2> paramsOk{1U, 1U};
+    append(0U, SPK_PARAMS, proto::sender::kAlarm, proto::msg_type::kSetRes, paramsOk);
+    dirty(0U);
+    link_round(tick);
+    CHECK(speaker::s_state.acked && speaker::s_state.retries == 0U);
+    // C01/C12：通过 FenceAlarmSnapshot 驱动外置喇叭；仅光模式 (audible=false) 下 level 置 0 保持静默。
+    appContext().data.fenceAlarm.write({.slot = 3U,
+                                        .warnType = 1U,
+                                        .activeOutputs = 5U,
+                                        .sound = 2U,
+                                        .hasAlarm = true,
+                                        .audible = true,
+                                        .fixValid = true});
     s_alarm.setFence(1U);
     link_round(tick);
     CHECK(s_write_calls == n + 1U);
     const auto &v = s_write_bytes[n];
     CHECK(v[23] == 2U && v[36] == 1U && v[37] == 3U && v[38] == 1U && v[42] == 2U);
+    appContext().data.fenceAlarm.write({.slot = 3U,
+                                        .warnType = 1U,
+                                        .activeOutputs = 1U,
+                                        .sound = 2U,
+                                        .hasAlarm = true,
+                                        .audible = false,
+                                        .fixValid = true});
+    link_round(tick);
+    CHECK(s_write_calls == n + 2U);
+    const auto &silent = s_write_bytes[n + 1];
+    CHECK(silent[22] == 1U && silent[23] == 0U && silent[36] == 0U && silent[42] == 255U);
     appContext().data.remoteSpeaker.store(true);
     link_round(tick);
-    CHECK(s_write_calls == n + 2U && s_write_bytes[n + 1][36] == 255U &&
-          s_write_bytes[n + 1][42] == 255U && s_write_bytes[n + 1][38] == 1U);
+    CHECK(s_write_calls == n + 3U && s_write_bytes[n + 2][23] == 2U &&
+          s_write_bytes[n + 2][36] == 255U && s_write_bytes[n + 2][42] == 255U &&
+          s_write_bytes[n + 2][38] == 2U);
     auto params = spk_params_t SPK_DEFAULTS;
     params.volume = 72U;
     appContext().data.speakerParams.write(params);
     link_round(tick);
-    CHECK(s_write_bytes[n + 2][4] == SPK_PARAMS && s_write_bytes[n + 2][20] == 72U);
+    CHECK(s_write_bytes[n + 3][4] == SPK_PARAMS && s_write_bytes[n + 3][20] == 72U &&
+          !speaker::s_state.acked);
+    // 未收到新版本 ACK，超过重试周期后重发一次，不阻断正常推送。
+    const auto beforeRetry = s_write_calls;
+    s_clock += speaker::kParamRetryMs;
+    tick = s_clock;
+    link_round(tick);
+    CHECK(s_write_calls > beforeRetry && speaker::s_state.retries == 1U);
+    append(0U, SPK_PARAMS, proto::sender::kAlarm, proto::msg_type::kSetRes, paramsOk);
+    dirty(0U);
+    link_round(tick);
+    CHECK(speaker::s_state.acked && speaker::s_state.retries == 0U);
     fw::Command cmd{};
     cmd.verb = verb(LinkVerb::kSpeakerTest);
     cmd.argLen = SPK_TEST_LEN;
@@ -2267,10 +2302,14 @@ void speakerSession()
     fw::CommandResult result{};
     appContext().bt_link.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && s_write_bytes[s_write_calls - 1U][4] == SPK_TEST);
-    appContext().data.speakerEvent.store(2U);
+    // C11：并发投递两个控制事件时按位掩码优先级依次发送，互不覆盖。
+    speaker_ctrl::post(appContext().data.speakerEventMask, speaker_ctrl::kBitRestart);
+    speaker_ctrl::post(appContext().data.speakerEventMask, speaker_ctrl::kBitPowerOff);
     link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 2U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 2U][20] == speaker_ctrl::kEventPowerOff);
     CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
-          s_write_bytes[s_write_calls - 1U][20] == 2U);
+          s_write_bytes[s_write_calls - 1U][20] == speaker_ctrl::kEventRestart);
     CHECK(s_link_manager.whitelistRemove(kAlarm) == core::WhitelistEdit::kDone);
     link_round(tick);
     CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
