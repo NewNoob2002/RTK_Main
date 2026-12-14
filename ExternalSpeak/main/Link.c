@@ -42,6 +42,7 @@ typedef enum {
     EVENT_CONGESTION,
     EVENT_PIN,
     EVENT_CONFIRM,
+    EVENT_AUTH_CMPL,
     EVENT_GAP_DISC_RES,
     EVENT_GAP_DISC_STATE,
 } event_type_t;
@@ -264,7 +265,13 @@ static void gap_callback(esp_bt_gap_cb_event_t type, esp_bt_gap_cb_param_t *para
         break;
     case ESP_BT_GAP_CFM_REQ_EVT:
         event.type = EVENT_CONFIRM;
+        event.handle = param->cfm_req.num_val;
         memcpy(event.addr, param->cfm_req.bda, sizeof(event.addr));
+        break;
+    case ESP_BT_GAP_AUTH_CMPL_EVT:
+        event.type = EVENT_AUTH_CMPL;
+        event.handle = (uint32_t)param->auth_cmpl.stat;
+        memcpy(event.addr, param->auth_cmpl.bda, sizeof(event.addr));
         break;
     case ESP_BT_GAP_DISC_RES_EVT:
         event.type = EVENT_GAP_DISC_RES;
@@ -310,8 +317,10 @@ static void execute_action(peer_rc_action_t action, uint32_t now)
         }
         s_transport = TRANSPORT_SDP;
     } else if (action.type == PEER_RC_ACT_CONNECT) {
-        if (!checked(esp_spp_connect(ESP_SPP_SEC_NONE, ESP_SPP_ROLE_MASTER, action.scn, target),
-                     "SPP connect")) {
+        // 要求链路认证以触发与手机一致的 SSP 配对/确认路径，首次建绑后重启自动复用 NVS 绑定。
+        if (!checked(
+                esp_spp_connect(ESP_SPP_SEC_AUTHENTICATE, ESP_SPP_ROLE_MASTER, action.scn, target),
+                "SPP connect")) {
             (void)peer_rc_on_connect_failed(now);
             return;
         }
@@ -601,9 +610,22 @@ static void process_event(link_event_t *event, uint32_t now)
             "PIN reply");
         break;
     }
-    case EVENT_CONFIRM:
-        checked(esp_bt_gap_ssp_confirm_reply(event->addr, matches_target(event->addr)),
-                "SSP confirm");
+    case EVENT_CONFIRM: {
+        const bool ok = matches_target(event->addr);
+        ESP_LOGI(s_tag, "SSP confirm %06" PRIu32 " (%s)", event->handle, ok ? "accept" : "reject");
+        checked(esp_bt_gap_ssp_confirm_reply(event->addr, ok), "SSP confirm");
+        break;
+    }
+    case EVENT_AUTH_CMPL:
+        if (event->handle == (uint32_t)ESP_BT_STATUS_SUCCESS) {
+            ESP_LOGI(s_tag, "BT auth ok %02X:%02X:%02X:%02X:%02X:%02X", event->addr[0],
+                     event->addr[1], event->addr[2], event->addr[3], event->addr[4],
+                     event->addr[5]);
+        } else {
+            ESP_LOGW(s_tag, "BT auth failed status=%" PRIu32 " %02X:%02X:%02X:%02X:%02X:%02X",
+                     event->handle, event->addr[0], event->addr[1], event->addr[2], event->addr[3],
+                     event->addr[4], event->addr[5]);
+        }
         break;
     case EVENT_GAP_DISC_STATE:
         s_scanning = event->flag;
@@ -789,7 +811,8 @@ void link_init(const uint8_t target[PEER_RC_ADDR_LEN])
     memcpy(s_local_mac, addr, sizeof(s_local_mac));
     s_has_local_mac = true;
     snprintf(s_local_name, sizeof(s_local_name), "%s", name);
-    esp_bt_io_cap_t capability = ESP_BT_IO_CAP_NONE;
+    // DisplayYesNo：与 P2 走数字比较（CFM_REQ），保持与手机一致的配对接受/拒绝流程。
+    esp_bt_io_cap_t capability = ESP_BT_IO_CAP_IO;
     if (!checked(
             esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &capability, sizeof(capability)),
             "SSP capability") ||
@@ -810,6 +833,8 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
     if ((target == NULL && !peer_rc_has_target()) || (target != NULL && matches_target(target))) {
         return;
     }
+    uint8_t prev_target[PEER_RC_ADDR_LEN];
+    const bool had_target = peer_rc_get_target(prev_target);
     const uint32_t now = now_ms();
     const uint32_t handle = end_session(now);
     s_attempt_current = false;
@@ -822,6 +847,10 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
     }
     if (handle != 0U) {
         request_close(handle, now);
+    }
+    if (had_target && (target == NULL || memcmp(prev_target, target, sizeof(prev_target)) != 0)) {
+        // 解绑或换绑时清除旧目标绑定记录，确保再次配对完整执行确认流程。
+        (void)esp_bt_gap_remove_bond_device(prev_target);
     }
 }
 
