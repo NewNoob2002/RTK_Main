@@ -155,25 +155,19 @@ app::BootResult stepBanner(app::BootCtx &ctx) noexcept
 }
 
 /**
- * @brief 为系统 NVS 异常恢复临时借用启动分配器，并在恢复返回后回收。
- * @param recover: 负责只读备份、擦除并恢复的回调。
- * @retval 系统 NVS 恢复的结果；无法分配时回调仍执行降级恢复。
- * @note 仅启动任务，避免把 2560 B 放到 IDF 的 3584 B main 任务栈。
+ * @brief 为启动期 NVS 恢复与布局迁移临时借用内部 8-bit 堆，返回前立即归还。
+ * @param recover: 负责只读备份、擦除、恢复或迁移的回调。
+ * @retval 回调执行结果；无法分配时回调按空缓冲走降级路径。
+ * @note 仅启动任务（seal 之前），避免在 IDF 3584 B main 栈上放置大缓冲或 BootArena 台账。
  */
 esp_err_t withNvsBootScratch(nvs_store_recover_fn recover) noexcept
 {
-    rtos::BootArena scratch;
-    if (!fw::isOk(scratch.open())) {
-        return recover(nullptr, 0U);
-    }
-    std::span<uint8_t> bytes{};
-    const auto alloc = scratch.allocArray("nvs.recovery", NVS_STORE_EEPROM_MAX, bytes);
+    auto *const bytes = static_cast<uint8_t *>(
+        heap_caps_calloc(1U, NVS_STORE_EEPROM_MAX, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     const esp_err_t result =
-        fw::isOk(alloc) ? recover(bytes.data(), bytes.size()) : recover(nullptr, 0U);
-    const auto released = scratch.abort(nullptr);
-    if (!fw::isOk(released)) {
-        FW_LOGE(fw::TraceCat::kStore, "NVS startup scratch release failed: %s",
-                fw::toString(released));
+        bytes != nullptr ? recover(bytes, NVS_STORE_EEPROM_MAX) : recover(nullptr, 0U);
+    if (bytes != nullptr) {
+        heap_caps_free(bytes);
     }
     return result;
 }
@@ -191,7 +185,8 @@ app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
     const auto nvsStatus = nvs_store_init();
     bool newerLayout = false;
     if (nvsStatus == ESP_OK) {
-        newerLayout = app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer;
+        newerLayout =
+            app::store::migrateCfgLayout(&withNvsBootScratch) == app::store::LayoutStatus::kNewer;
     }
     app::loadEarlyConfig(app::appContext(), nvsStatus);
     app::appContext().bootConfig.newerLayout = newerLayout;
