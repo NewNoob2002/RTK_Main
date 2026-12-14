@@ -1,7 +1,7 @@
 // 4G 电源门控策略（ADR-0021 §2.9）：纯逻辑，主机可测。
 //  - 关机：整体断电（powerAllowed=false）。
-//  - 电量 < kLowBatteryPct：只禁止“新上电”（startAllowed=false），已在线模块保持到 PW1 低电关机流程；
-//    回升到 阈值 + kLowBatteryResumeMargin 才恢复新上电（迟滞）。
+//  - 原始电量（模拟时用注入值）< kLowBatteryPct：只禁止“新上电”（startAllowed=false），已在线模块保持到 PW1 低电关机流程；
+//    回升到 阈值 + kNetLowBatteryResumeMargin 才恢复新上电（迟滞）。
 // 堆档位：禁止区；本文件不分配堆。
 #pragma once
 

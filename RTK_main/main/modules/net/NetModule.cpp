@@ -852,7 +852,12 @@ void NetModule::updatePolicy(const NetConfigView &requested, uint32_t nowMs) noe
     rt.enabled = requested.enable;
     NetGateInput in;
     in.shutdown = rt.shutdownStarted || rt.shutdownReq.load(std::memory_order_acquire);
-    in.batteryPct = context_->data.powerStatus.read().batteryPct;
+    const auto snapshot = context_->data.powerStatus.read();
+    // simbat 退出也会递增会话号，仅在活动会话与快照一致时使用模拟值。
+    const auto sim = power::simulatedBatterySession();
+    const bool simulated =
+        sim.pct != board::kBatteryPctUnknown && sim.session == snapshot.batterySimSession;
+    in.batteryPct = simulated ? snapshot.batteryPct : snapshot.batteryRawPct;
     const NetGateDecision decision = rt.gate.update(in);
     const bool enabled = (rt.enabled || rt.forcedOn) && !rt.devOff && !in.shutdown;
     rt.fsm.setPowerAllowed(decision.powerAllowed);
@@ -1548,8 +1553,7 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
         rt.mqttConfigPending = false;
         rt.mqtt.reconnect();
     }
-    const bool enabled = rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
-                         !rt.mqttManualStop;
+    const bool enabled = rt.enabled && !rt.devOff && !rt.shutdownStarted && !rt.mqttManualStop;
     const bool ready = rt.fsm.configReady() && !rt.shutdownFsmStarted;
     const auto sn = data.settingsSn.read();
     const auto device = readMqttDeviceState(data, nowMs);

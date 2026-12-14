@@ -4054,7 +4054,8 @@ void wifiNetEnable()
     tick();
     CHECK(!modem.powered && !net_store::loadEnable());
     auto power = context.data.powerStatus.read();
-    power.batteryPct = 9U;
+    power.batteryPct = 50U;
+    power.batteryRawPct = 9U;
     context.data.powerStatus.write(power);
     auto writes = nvs_shim_blob_writes();
     enable("1");
@@ -4062,7 +4063,9 @@ void wifiNetEnable()
     CHECK(context.data.netConfig.read().enableToken != 0U);
     tick();
     CHECK(!modem.powered && context.data.netConfig.read().enableToken != 0U);
-    power.batteryPct = 50U;
+    // 显示仍低，原始读数回到解除阈值即可新上电。
+    power.batteryPct = 5U;
+    power.batteryRawPct = 15U;
     context.data.powerStatus.write(power);
     tick();
     CHECK(modem.powered && context.data.netConfig.read().enableToken != 0U);
@@ -4425,6 +4428,24 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     CHECK(context.radioMode == RadioMode::kWifiConfig);
     CHECK(context.data.mqttStatus.read().state == mqtt::State::kOnline);
     CHECK(modem.sessionCacheDisabled == 0U);
+
+    // 模拟低电锁存只限制新上电，退出模拟后按真实 ADC 解除。
+    power::setSimulatedBatteryPct(5U);
+    power.batterySimSession = power::simulatedBatterySession().session;
+    power.batteryPct = 5U;
+    power.batteryRawPct = board::kBatteryPctUnknown;
+    context.data.powerStatus.write(power);
+    for (unsigned i = 0U; i < 20U; ++i) {
+        tick();
+        CHECK(rt.gate.lowLatched() && context.data.mqttStatus.read().state == mqtt::State::kOnline);
+    }
+    CHECK(modem.discs == 0U);
+    power::setSimulatedBatteryPct(board::kBatteryPctUnknown);
+    power.batterySimSession = power::simulatedBatterySession().session;
+    power.batteryRawPct = 60U;
+    context.data.powerStatus.write(power);
+    tick();
+    CHECK(!rt.gate.lowLatched());
 
     // Wi-Fi 模式下收到标准 S0 alarm.remote active=1：stepServerWarning 启动并保持活跃。
     constexpr std::string_view kWarnStart1 =

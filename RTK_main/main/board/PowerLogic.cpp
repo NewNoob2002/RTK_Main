@@ -150,6 +150,7 @@ namespace {
 
 constexpr uint8_t kMaxChargingPct = 99U;
 constexpr uint32_t kMinuteMs = 60000U;
+constexpr uint32_t kLowBatteryDropDebounceMs = 10000U;
 constexpr uint32_t kDischargeStepMs = 15000U;
 constexpr uint32_t kStatDebounceMs = 10000U;
 constexpr uint32_t kStatFullMv = 4120U;
@@ -322,19 +323,20 @@ void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
             }
         }
     } else {
-        stepDischarge(nowMs, in.rawPct, target);
+        stepDischarge(nowMs, target, false);
     }
 }
 
 /**
- * @brief 放电方向推进显示电量：低电量直接跟随，否则每 15 s 至多降 1%
- * @param nowMs: 单调毫秒时钟 @param rawPct: 本轮 ADC 电量 @param target: 目标电量
+ * @brief 放电方向推进显示电量：连续低电确认后直接跟随，否则每 15 s 至多降 1%
+ * @param nowMs: 单调毫秒时钟 @param target: 目标电量
+ * @param lowConfirmed: 电池供电且原始电量持续低于阈值
  * @note 仅 update/stepUsb 调用。
  */
-void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t rawPct, uint8_t target) noexcept
+void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed) noexcept
 {
-    if (rawPct < kLowBatteryPct) {
-        estimate_.pct = std::min(estimate_.pct, rawPct);
+    if (lowConfirmed) {
+        estimate_.pct = std::min(estimate_.pct, target);
         stepMs_ = nowMs;
     } else if (nowMs - stepMs_ >= kDischargeStepMs) {
         stepMs_ = nowMs;
@@ -347,6 +349,8 @@ void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t rawPct, uint8_t tar
 BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
                                          const BatteryEstimateInput &in) noexcept
 {
+    const bool lowConfirmed =
+        lowDropTimer_.isDue(nowMs, !in.usbPresent, in.rawPct, kLowBatteryDropDebounceMs);
     if (in.usbPresent != usbPrev_) {
         onUsbEdge(kind, nowMs, in);
     }
@@ -389,7 +393,7 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
             estimate_.pct = in.rawPct;
             stepMs_ = nowMs;
         } else {
-            stepDischarge(nowMs, in.rawPct, in.rawPct);
+            stepDischarge(nowMs, in.rawPct, lowConfirmed);
         }
     }
     return estimate_;
