@@ -416,6 +416,10 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
     if (id == rt.ntripSlot) {
         self.ntrip_rtcm_peak_.discontinuity();
         if (ok) {
+            // 首次打开及源表成功不打断独立的 MQTT 退避。opened 会清除旧错误。
+            if (id == kStreamSlot && rt.ntrip.state() == cellular::NtripState::kError) {
+                rt.mqtt.streamOpened();
+            }
             rt.ntrip.opened(rtos::nowMs());
         } else {
             rt.ntrip.closed();
@@ -1905,6 +1909,14 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     pollHttpProbe(nowMs);
     if (rt.shutdownStarted && !rt.shutdownFsmStarted) {
         serviceShutdown(nowMs);
+    }
+    // 每轮采样，避免 500 ms 快照周期漏掉短断线。两项服务可以按任意顺序恢复。
+    const bool pdp = rt.fsm.configReady();
+    const bool stream = pdp && rt.ntrip.state() == cellular::NtripState::kStreaming;
+    const bool online = pdp && rt.mqtt.status(nowMs).state == mqtt::State::kOnline;
+    auto recovery = context_->data.netRecovery.read();
+    if (recovery.observe(nowMs, pdp, stream, online)) {
+        context_->data.netRecovery.write(recovery);
     }
     logNtripStatus();
     publishStatus(nowMs);

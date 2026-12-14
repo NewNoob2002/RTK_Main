@@ -171,6 +171,7 @@ struct DataCenter {
     uint32_t navDisableToken = 0U;           // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{0U}; // init() 置 1，全零初值保 s_app 落 .bss。
+    ZeroInitSlot<NetRecovery> netRecovery{};
     fw::Slot<NtripStatus> ntripStatus{};
     ZeroInitSlot<mqtt::Config> mqttConfig{}; // 含密码，状态显示只取启用标志与服务器地址。
     ZeroInitSlot<MqttPatch> mqttPatch{};

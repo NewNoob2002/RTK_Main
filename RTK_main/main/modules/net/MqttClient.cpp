@@ -32,7 +32,7 @@ constexpr int32_t kSubRejected = 128;
 constexpr int32_t kReceiveSlots = 5;
 constexpr unsigned kBackoffMaxShift = 6U;
 constexpr uint32_t kSecondMs = 1000U;
-constexpr uint32_t kMaxRetryMs = 60000U;
+constexpr uint32_t kMaxRetryMs = 30000U;
 constexpr uint32_t kOpenResultMs = 120000U;
 constexpr uint32_t kCloseResultMs = 30000U;
 constexpr uint32_t kOfflineResultMs = 110U;
@@ -800,6 +800,7 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
     handleCompletedRequest(now, in.ready, sameSession, in.fw);
     expireWarning(now, want);
     if (!in.ready) {
+        attempts_ = 0U;
         clearSession(now);
         step_ = Action::kIdle;
         status_.state = State::kIdle;
