@@ -18,7 +18,7 @@ inline constexpr size_t kNtripCredBytes = 64U;
 inline constexpr size_t kNtripNameBytes = 32U;
 /** 手机 0x12 报文长度。 */
 inline constexpr size_t kNtripPhoneBytes = 112U;
-/** 手机 0x12 域名/用户名/密码/挂载点字段宽度。 */
+/** 手机 0x12 用户名/密码/挂载点字段宽度（域名字段宽度见 NtripTypes.cpp 的 32 B）。 */
 inline constexpr size_t kNtripPhoneFieldBytes = 16U;
 /** 源表缓存保留的最大条数。 */
 inline constexpr size_t kNtripMountCount = 32U;

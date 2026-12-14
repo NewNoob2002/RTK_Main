@@ -1,6 +1,6 @@
 # integ/v2-foundation 台架 HIL 测试卡
 
-基线 `b1a9ca6`，对照 `main@8bf9827`。全部 **NOT_RUN**。本卡不授权操作设备。执行前由用户确认板号、串口、镜像、双槽覆盖、掉电、射频干预、配置及账号恢复范围。仅用隔离测试机和测试服务。缺少授权、回退手段或观测条件的子项记 BLOCKED，独立项继续。
+基线 `integ/v2-foundation`（已含 `feat/g11-net-recovery` 与 P0 解耦收口），对照 `main@8bf9827`。全部 **NOT_RUN**。本卡不授权操作设备。执行前由用户确认板号、串口、镜像、双槽覆盖、掉电、射频干预、配置及账号恢复范围。仅用隔离测试机和测试服务。缺少授权、回退手段或观测条件的子项记 BLOCKED，独立项继续。每组结束固定补采 `sys heap`、`sys tasks`、`sys bufs` 与 `main` 基线对照，防堆/栈回归。
 
 依据见 [进度 §2](../PROGRESS.md)、[需求差距](../requirements/REQ-GAP-STATUS.md)。沿用 [CA3](../reports/HIL-ca3.md)、[N3d](../reports/HIL-n3d.md)、[F1F2](../reports/F1F2-HIL.md) 的台架、镜像和逐项证据格式。路径相对 RTK_main，模块简写相对 `main/modules/`。命令均在 RTK DEV 控制台执行，另标喇叭、网页和 PRODUCTION。尖括号替换为实值。旧版先用帮助核对可用命令。通用诊断见 `system/SystemCmds.cpp`、`system/SystemStatusCmds.cpp`、`net/NetCmds.cpp` 和 `rtcm/RtcmCmds.cpp`。
 
@@ -17,11 +17,11 @@ P2 v1.41、可控电源和独立串口、SoftAP 主机、SIM、测试 MQTT/caste
 |---|---|---|---|
 |A1|从 8bf9827 或已核实兼容网页 OTA 的更老 V3.1.x 启动。预置非默认 MQTT、NTRIP/TLS、CA、GNSS、JSON 服务器、白名单和已知围栏。跑 `ota status`、`config identity`、`config link`、`config gnss`、`ca info`、`fence list`、逐槽 `fence get <slot>`、`fence profile get`、`mqtt status`、`ntrip status`。用获准只读工具比对 fac/facbk 的 SN/PN 和 cfg 键清单。|旧槽与镜像相符，缺 mig/layout 按 v1，记录 rtk 旧键、alarm_wl、pair_next 及服务端认证成功。PN 不能由蓝牙名推断。无旧版字段逐项标明。|A1-baseline.csv、A1-services.log|
 |A2|接设备 SoftAP，在网页升级页上传已核验的 integ 应用镜像，等自动重启，查 `ota status` 并重做 A1，查 `bt pair policy`。|上传成功，槽位改变且最终 valid。身份、CA 指纹、围栏顶点及档案不变，服务免重配可用。旧 rtk 白名单及一次性开窗配置迁到 link，按实际启动模式核对一次性消费。旧版无 pair_pol 时新策略默认 confirm/bypass 为 1/1，不能算旧策略迁移。|A2-http.log、A2-diff.csv|
-|A3|稳定后读 cfg 元数据及 nvs_get_stats 占用，DEV 执行 `bt pair policy set 1 0`，`sys reboot` 后再读策略和 A1 快照。|mig/layout=2，已知旧键清空，未知键保留，mqtt/cfg、ntrip/cfg、http/srv 和 link 对应项正确，二启无重复搬移，策略 1/0 保持。无只读探针则键级与占用单列 BLOCKED。|A3-keys.csv、A3-stats.txt|
+|A3|稳定后读 cfg 元数据及 `nvs_get_stats` 占用（开 `debug on store` 观察启动 `NVS spiffs: used ...`，并以只读 `esptool.py read_flash 0x3D0000 0x20000` + `nvs_partition_tool.py` 离线脱敏核查键清单），DEV 执行 `bt pair policy set 1 0`，`sys reboot` 后再读策略和 A1 快照。|mig/layout=2，已知旧键清空，未知键保留，mqtt/cfg、ntrip/cfg、http/srv 和 link 对应项正确，二启无重复搬移，策略 1/0 保持。无只读探针则键级与占用单列 BLOCKED。|A3-keys.csv、A3-stats.txt|
 |A4|确认另一槽仍是有效旧版，执行 `ota rollback` 看提示，再 `ota rollback yes`，回旧槽只读复查 A1，随后网页 OTA 回 integ。|确实回旧槽。SN/PN、CA、围栏不变，已删除旧键对应的 GNSS、MQTT、NTRIP、白名单可回默认。禁止在旧槽重配覆盖证据。再升级后 v2 值和 A3 策略仍在。|A4-slots.csv、A4-diff.csv|
-|A5|换两槽都含保底、Wi-Fi 配置开启的样机。先等 `boot stable, failure count cleared`，正常断电重启两次，每次均等稳定。另在未稳定时做一次 `sys reboot` 对照。|Running 后稳定时间取 CONFIG_RTK_BOOT_STABLE_S，默认 30 s。稳定后冷启从零开始，软件重启撤销本次未完成尝试，不当作掉电。POWERON 仅读 NVS，热复位合并 RTC/NVS 取较大计数，等值时两份均稳定才算稳定。|A5-reset.csv|
-|A6|从稳定冷启开始，每轮在 `sys boot` 已能确认本次启动记录写完、稳定期限前切断主供电，重新上电。逐轮记复位原因、Previous boot did not complete (N)、槽和档位。|N=1、2 正常，3、4 出现 using default settings，用户配置未擦除。N=5 出现 Boot guard switching OTA slot，切槽标记 7 经软件重启结算为 6，进入安全默认。若另有无有效备槽样机，验证 could not switch 后 5、6 仍安全默认。|A6-cycles.csv、A6-power.csv|
-|A7|在 N=6 档本次启动记录持久化后、稳定前再断电，确认 N≥7。保持超过稳定期，查 `sys boot`、SoftAP 及 /ota；经网页上传已知良好保底镜像并让其软件重启。|出现 recovery mode，强制 Wi-Fi，GNSS、4G 跳过，不自动标稳定。恢复档软件重启清前次失败，正常运行至稳定后再冷启无保底，复查 A1。按 N 判定，成功切槽会跳计数。|A7-recovery.log、A7-ota.log|
+|A5|换两槽都含保底、Wi-Fi 配置开启的样机，先开 `debug on store` 保存以便观测 INFO 日志。等 `boot stable, failure count cleared`，正常断电重启两次，每次均等稳定。另在未稳定时做一次 `sys reboot` 对照。|Running 后稳定时间取 CONFIG_RTK_BOOT_STABLE_S，默认 30 s。稳定后冷启从零开始，软件重启撤销本次未完成尝试，不当作掉电。POWERON 仅读 NVS，热复位合并 RTC/NVS 取较大计数，等值时两份均稳定才算稳定。|A5-reset.csv|
+|A6|从稳定冷启开始，每轮在启动日志确认本次记录写完、稳定期限前切断主供电，重新上电。逐轮记复位原因、槽和档位（注意 N=3/4/6 进安全默认会跳过 `dbg/mask`，INFO 级 `Previous boot did not complete` 不打，以必出的 W/E 日志为判据）。|N=1、2 正常，3、4 出现 `using default settings`，用户配置未擦除。N=5 出现 `Boot guard switching OTA slot`，切槽标记 7 经软件重启结算为 6，进入安全默认。若另有无有效备槽样机，验证 `could not switch` 后 5、6 仍安全默认。|A6-cycles.csv、A6-power.csv|
+|A7|在 N=6 档本次启动记录持久化后、稳定前再断电，确认 N≥7。保持超过稳定期，查 `sys boot`、SoftAP；以编译期默认账密（`admin`/`12345678`）登录 `/login`，核查 `/auth/me` 及 `POST /auth/password` 拒绝，再经 `/ota` 上传已知良好保底镜像并让其软件重启。|出现 `recovery mode`，强制 Wi-Fi，GNSS、4G 跳过，不自动标稳定。`/auth/me` 返回 `safe_defaults=true`，改密返回 `403 safe_defaults`。恢复档软件重启清前次失败，正常运行至稳定后再冷启无保底，复查 A1。|A7-recovery.log、A7-ota.log|
 
 恢复两机原镜像、槽位及各自备份，原机若回 v1 需按 A1 恢复旧格式设置并复连。仅切回旧槽不足以复原布局。无法复原时隔离样机，禁止清库试错。
 
@@ -34,13 +34,13 @@ P2 v1.41 正常蓝牙模式、E1/ExternalSpeak 喇叭板、双串口 DBG1 上位
 |编号|前置与操作|期望输出及通过判据|附加证据|
 |---|---|---|---|
 |B1|RTK 查 `bt pair policy`、`bt status`、`status link`，喇叭正常模式发 DBG1_CMD_BT_SCAN_START 空载荷，再发 DBG1_CMD_BT_SCAN_LIST 按起始索引翻页至扫描结束。|记录 phone_0x44_confirm、factory_bypass、factory_unlocked=0。DBG1 返回 OK，列表有目标 RTK 地址。扫描是二进制请求。|B1-dbg1.log|
-|B2|RTK `bt pair close`，确认无白名单。喇叭文本 `pair <RTK-MAC>`，查双方 `status link`（RTK）及 `status`（喇叭）。|无授权会话、白名单不增。核对 RTK GAP 删绑事件或绑定表前后差异，已生成的临时绑定被移除。仅断链不能证明删绑，无观测记 BLOCKED。|B2-gap.log|
-|B3|喇叭 `unpair` 停止重试。RTK `bt pair open 60 confirm` 后喇叭重新 pair，待请求时 `bt pair reject`。重开窗口再试，核对 MAC 后 `bt pair accept`。|确认前无准入，拒绝无会话，接受后 `status link` 白名单含对应 MAC，喇叭 `status` 收到持续状态，查 v2 HELLO/ACCEPT。|B3-pair.log|
-|B4|关窗，保留白名单和目标，喇叭断电重启，RTK 查 `bt status`、`alarm`。|无需再确认即重连，心跳更新，未新增其他地址。|B4-speaker.log|
-|B5|无活动报警，查 `bt alarm tone show`，逐个执行 `bt alarm test <i> 20 3`，i=0、1、2、3，每次等结束。按 F1 建围栏，逐个 `fence profile set 1 1 <i> null 0` 后从外入内再退出。|测试分别响约 3 s，快、慢、警笛、失联四音可辨。围栏帧 reason=1、槽号和 sound=i 对应，离开停止。|B5-audio.wav、B5-frames.csv|
+|B2|RTK `bt pair close`，确认无白名单。喇叭（已烧录最新版 `ESP_BT_IO_CAP_IO` + `ESP_SPP_SEC_AUTHENTICATE` 镜像；串口单次打开保持防 CH340X 复位）文本 `pair <RTK-MAC>`，查双方 `status link`（RTK）及 `status`（喇叭）。|走与手机一致的 SSP `CFM_REQ` 拒绝路径，无授权会话、不建绑、白名单不增；核对 RTK `Pairing rejected ... (window closed)` 与喇叭 `BT auth failed` 日志。|B2-gap.log|
+|B3|喇叭 `unpair` 清理旧绑定并停止重试。RTK `bt pair open 60 confirm` 后喇叭重新 `pair <RTK-MAC>`，待 RTK 弹出 6 位配对码请求时 `bt pair reject`。重开窗口再试，核对两侧 6 位码后 `bt pair accept`（可另用手机做同路径对照）。|确认前无准入，拒绝无会话无绑定，接受后双方完成 NVS 建绑、`status link` 白名单含喇叭 MAC，喇叭 `status` 收到持续状态，查 v2 `HELLO/ACCEPT` 及 `0xB3 SPK_PARAMS` 应答确认。|B3-pair.log|
+|B4|关窗，保留白名单和目标且不擦除 NVS 绑定，喇叭断电重启，RTK 查 `bt status`、`alarm`。|开机自动扫描并重连已配对 RTK，无需再开窗或确认即复用 NVS 绑定恢复心跳，未新增其他地址。|B4-speaker.log|
+|B5|无活动报警，查 `bt alarm tone show`，逐个执行 `bt alarm test <i> 20 3`，i=0、1、2、3，每次等结束。按 F1 建围栏，逐个 `fence profile set 1 1 <i> null 0` 后从外入内再退出；再设仅光 `fence profile set 1 3 0 null 0` 入内复核。|测试分别响约 3 s，快、慢、警笛、双音(失联)四音可辨。声光围栏帧 reason=1、槽号和 sound=i 对应，离开停止；**仅光模式下 P2 LED 正常闪烁，外置喇叭 level=0 保持静默**。|B5-audio.wav、B5-frames.csv|
 |B6|围栏外，向设备测试订阅主题发非保留 `{"params":{"warning":"1","warning_precision":"4.0"}}`，再将 warning 改为字符串 2 发停报。查 `mqtt status`、`alarm`。|远程状态启停与声音一致，远程 reason=255。B5 独立测试走 SPK_TEST，状态测试覆盖标志才对应 reason=5。|B6-broker.log、B6-audio.wav|
 |B7|确认 lost_tone 非 255 且音量可闻，保持喇叭供电，屏蔽蓝牙造成非计划断链，再解除。|收到过状态后断链，静默超时路径约 3 s 判失联，随后按 delay_s 提示，重连收到状态后停止。排除主动关机和重启宽限。|B7-timeline.csv|
-|B8|三链路健康，`ind netlost status` 记原值。默认 300 s，DEV 可 `ind netlost set 1 10 1 7`。阻断测试服务，过阈值查 `ind status`，再入围栏、退出、恢复网络。反向先入围栏再断网重复。|阈值前无长断网告警，之后 OLED 网络告警、LED 亮灭各 1 s。重叠时围栏优先，退出仍断网则恢复网络提示，链路恢复后消失。同步记喇叭帧和实声。|B8-video.mp4、B8-events.csv|
+|B8|三链路健康，`ind netlost status` 记原值。默认 300 s，DEV 可 `ind netlost set 1 10 1 7`。阻断测试服务，过阈值查 `ind status`，再入围栏、退出、恢复网络。反向先入围栏再断网重复。|阈值前无长断网告警，之后 OLED 网络告警、LED 亮灭各 1 s、**本机蜂鸣每 5 s 两短声（100/100/100/100+4600 ms）**。重叠时围栏优先，退出仍断网则恢复网络提示，链路恢复后消失。同步记喇叭帧和实声。|B8-video.mp4、B8-events.csv|
 
 **观察项** 当前 `SpeakerV2.hpp::encode()` 只有围栏、远程、测试原因，长断网不转发喇叭。保持蓝牙在线单独观察，是否符合预期待用户确认，不能混同 B7。
 
@@ -62,13 +62,13 @@ P2 v1.41、SIM、可控 TLS caster、已知 RTCM 流、GNSS 回放、可选模�
 
 ## D　G11 网络恢复（约 90–150 min）
 
-P2 v1.41、SIM、可断接的合规射频夹具、双服务、统一时钟串口采集。依据 `net/NetCmds.cpp`、`net/NetModule.cpp` 和 REQ-006/021。计时字段由并行分支 `feat/g11-net-recovery` 提供，若未合入，用串口时间戳人工计时。每轮先确认 `net status` PDP up、`ntrip status` streaming 且字节递增、`mqtt status` online 并有发布。每场景独立 ≥5 轮，不手动 connect。
+P2 v1.41、SIM、可断接的合规射频夹具、双服务、统一时钟串口采集。依据 `net/NetCmds.cpp`、`net/NetModule.cpp`、[G11 报告](../reports/G11-net-recovery.md) 和 REQ-006/021。固件已合入 G11 计时字段（`net status` 与 `mqtt status` 末尾输出 `recovery_valid`、`last_down_ms`、`pdp_recovery_ms`、`ntrip_recovery_ms`、`mqtt_recovery_ms`），须与主机单调时间戳及服务端首包日志对齐（`ntrip_recovery_ms` 以 Streaming 计，不含首包 RTCM）。每轮先确认 `net status` PDP up、`ntrip status` streaming 且字节递增、`mqtt status` online 并有发布。每场景独立 ≥5 轮，不手动 connect。
 
 |编号|前置与操作|期望输出及通过判据|附加证据|
 |---|---|---|---|
-|D1|确认模组和夹具允许断接后拔 4G 天线，确认掉线再接回。热拔条件 UNKNOWN 时该项 BLOCKED。|记录 PDP 丢失及自动恢复、改正流和 MQTT 发布恢复。未掉线不计有效轮。|D1-rf.csv|
-|D2|保持 PDP，测试服务器同时关闭两条会话并暂停接受，确认掉线后重新开放。|PDP 保持则标持续在线，两业务自动恢复。保存服务端断开、重连和首包时间。|D2-server.csv、D2-peer.log|
-|D3|DEV 执行一次 `net reset`，不重启主控。|模组重新入网、PDP up、两业务自动恢复，`sys info` 主控运行时间连续。|D3-modem.csv|
+|D1|确认模组和夹具允许断接后拔 4G 天线，确认掉线再接回。热拔条件 UNKNOWN 或天线座存疑时该项 BLOCKED。|记录 PDP 丢失及自动恢复、改正流和 MQTT 发布恢复，核对固件 5 个恢复字段。未掉线不计有效轮。|D1-rf.csv|
+|D2|保持 PDP，分 3 种子场景各 ≥5 轮：仅断 caster、仅断 broker（确认退避封顶 30 s）、同时断双服务（确认串流重开唤醒退避中 MQTT）。|PDP 保持（`pdp_recovery_ms=0`）且业务自动恢复；保存服务端断开、重连和首包时间及固件恢复字段。若升级 L2 单列。|D2-server.csv、D2-peer.log|
+|D3|DEV 执行 `net reset`（≥5 轮，不重启主控）；若具备自动 L3 故障注入条件另测 ≥5 轮，切勿混淆。|模组重新入网、PDP up、两业务自动恢复，`sys info` 主控运行时间连续，核对固件恢复字段。|D3-modem.csv|
 
 每轮记录 `run,t_inject,t_down,t_release,t_pdp,t_stream,t_online,t_publish,误差,结果`。以实际断开为原点报各阶段累计毫秒及相邻差，另报解除故障至双业务恢复的最大值。模组自复位以发起复位为释放起点，持续在线的 PDP 不造时间，保留实际先后。人工循环查上述三命令，记录采样间隔，跨判限则复测。每轮观察 180 s，未恢复记 FAIL 并保留超时下界。REQ-006 暂按释放至双业务恢复 ≤10 s 单列达标情况，目标待确认。每场景汇总有效数、失败数、最大值到 `D-summary.csv`。恢复原天线和服务，确认无残余阻断及连续收发。
 
@@ -90,9 +90,9 @@ P2 v1.41、可重复定位轨迹源和同步声光采集。避免覆盖现有围
 
 |编号|前置与操作|期望输出及通过判据|附加证据|
 |---|---|---|---|
-|F1|选空槽 S，`fence add <S> HIL 1 31.000,121.000 31.000,121.002 31.002,121.002 31.002,121.000`，`fence profile set 1 1 0 null 0`。回放外点 (31.003,121.001)，查 `fence get <S>`、`fence status`。|enabled=1、warn=1，定位有效且无竞争报警。记录 alarm_lat_ms=最近/最大、triggers 基值。|F1-base.txt|
-|F2|连续 20 轮从外点切入 (31.001,121.001)，每次查 `fence status` 和 `ind status`，采集首次声光，再退至外点等报警解除。|每次命中 S、triggers 恰增 1，退出清除。记录轮号、定位时间、首个实际输出时间、最近值、累计最大、触发数。漏报或重复均 FAIL。`fence test` 只算点，不能代替轨迹。|F2-20.csv、F2-output.log|
-|F3|核算触发增量与 20 个最近值的最大值，列出最慢轮，和同步实测最大值比对。|增量 20，累计最大等于基线最大与本轮最大中的较大值。固件从 fixMs 到 playAlarm 成功，实际声光另计，两者最大均 ≤1000 ms 才通过。无同步实测则端到端 BLOCKED。|F3-max.txt|
+|F1|选空槽 S，`fence add <S> HIL 1 31.000,121.000 31.000,121.002 31.002,121.002 31.002,121.000`，`fence profile set 1 1 0 null 0`。回放外点 (31.003,121.001)，查 `fence get <S>`、`fence status`、`config get gnss.rate`。|enabled=1、warn=1，定位有效且无竞争报警。记录当前定位频率（1 Hz vs 2/5 Hz）及 `alarm_lat_ms`、`crossing_lat_ms`、`triggers` 基值。|F1-base.txt|
+|F2|连续 20 轮从外点切入 (31.001,121.001)，每次查 `fence status` 和 `ind status`，采集首次声光，再退至外点等报警解除。|每次命中 S、triggers 恰增 1，退出清除。记录轮号、首次越界定位时间、第 2 帧确认时间、首个实际输出时间、`alarm_lat_ms`（确认帧→playAlarm）、`crossing_lat_ms`（首帧越界→playAlarm，含 2 帧去抖）、触发数。漏报或重复均 FAIL。`fence test` 只算点，不能代替轨迹。|F2-20.csv、F2-output.log|
+|F3|核算触发增量与 20 个最近值的最大值，列出最慢轮，和同步实测最大值比对。|增量 20，累计最大等于基线最大与本轮最大中的较大值。同时报告 `alarm_lat_ms`（确认帧起）与 `crossing_lat_ms`（首帧越界起）及实际声光端到端最大值，明确 1 Hz 下双帧去抖耗时是否满足 ≤1000 ms。无同步实测则端到端 BLOCKED。|F3-max.txt|
 
 执行 `fence del <S>` 仅删测试槽，恢复原 profile 和定位源，复查 `fence list`、`fence profile get` 及报警解除。
 
