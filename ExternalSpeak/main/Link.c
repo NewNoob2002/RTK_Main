@@ -28,6 +28,7 @@
 #define CLOSE_RETRY_MS     1000U
 #define CLOSE_GIVEUP_MS    3000U
 #define WRITE_TIMEOUT_MS   2000U
+#define AUTH_TIMEOUT_MS    35000U
 
 static const char *const s_tag = "link";
 
@@ -75,10 +76,12 @@ static uint32_t s_close_sent_ms;
 static uint32_t s_close_start_ms;
 static uint32_t s_write_sent_ms;
 static uint32_t s_heartbeat_ms;
+static uint32_t s_auth_start_ms;
 static uint16_t s_sequence;
 static bool s_ready;
 static bool s_boot_wait = true;
 static bool s_attempt_current;
+static bool s_auth_pending;
 static bool s_stopped;
 static bool s_write_pending;
 static bool s_congested;
@@ -373,6 +376,7 @@ static uint32_t end_session(uint32_t now)
  */
 static void process_open(const link_event_t *event, uint32_t now)
 {
+    s_auth_pending = false;
     const bool expected = s_transport == TRANSPORT_CONNECT && event->handle == s_operation_handle;
     if (expected) {
         s_transport = TRANSPORT_IDLE;
@@ -416,6 +420,7 @@ static void process_open(const link_event_t *event, uint32_t now)
  */
 static void process_close(const link_event_t *event, uint32_t now)
 {
+    s_auth_pending = false;
     if (s_handle != 0U && event->handle == s_handle) {
         end_session(now);
         ESP_LOGI(s_tag, "SPP closed");
@@ -612,11 +617,16 @@ static void process_event(link_event_t *event, uint32_t now)
     }
     case EVENT_CONFIRM: {
         const bool ok = matches_target(event->addr);
+        if (ok) {
+            s_auth_pending = true;
+            s_auth_start_ms = now;
+        }
         ESP_LOGI(s_tag, "SSP confirm %06" PRIu32 " (%s)", event->handle, ok ? "accept" : "reject");
         checked(esp_bt_gap_ssp_confirm_reply(event->addr, ok), "SSP confirm");
         break;
     }
     case EVENT_AUTH_CMPL:
+        s_auth_pending = false;
         if (event->handle == (uint32_t)ESP_BT_STATUS_SUCCESS) {
             ESP_LOGI(s_tag, "BT auth ok %02X:%02X:%02X:%02X:%02X:%02X", event->addr[0],
                      event->addr[1], event->addr[2], event->addr[3], event->addr[4],
@@ -745,19 +755,29 @@ static void poll_reconnect(uint32_t now)
     peer_rc_status_t status = {0};
     peer_rc_get_status(now, &status);
     if (s_transport != TRANSPORT_IDLE) {
+        // SSP 数字比较等待 P2 人工确认期间，不让 6 s 连接超时打断并泄露在途 RFCOMM 句柄。
+        if (s_transport == TRANSPORT_CONNECT && s_auth_pending &&
+            now - s_auth_start_ms < AUTH_TIMEOUT_MS) {
+            return;
+        }
         // SDP 回调不带 MAC；上一操作收尾前不投递新的 SDK 操作。
         if (status.state == PEER_RC_STATE_DISCOVERING || status.state == PEER_RC_STATE_CONNECTING) {
             (void)peer_rc_poll(now);
             peer_rc_get_status(now, &status);
         }
-        // 回调丢失导致重连器超时进 BACKOFF，或换绑清回 IDLE 时，释放卡死的传输态。
+        // 回调丢失导致重连器超时进 BACKOFF，或换绑清回 IDLE 时，先断开在途句柄再释放传输态。
         if (s_transport != TRANSPORT_CLOSE &&
             (status.state == PEER_RC_STATE_BACKOFF || status.state == PEER_RC_STATE_IDLE)) {
             ESP_LOGW(s_tag, "transport %d reset on rc state %d", (int)s_transport,
                      (int)status.state);
+            s_auth_pending = false;
+            s_attempt_current = false;
+            if (s_transport == TRANSPORT_CONNECT && s_operation_handle != 0U) {
+                request_close(s_operation_handle, now);
+                return;
+            }
             s_transport = TRANSPORT_IDLE;
             s_operation_handle = 0U;
-            s_attempt_current = false;
         } else {
             return;
         }
@@ -837,7 +857,10 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
     const bool had_target = peer_rc_get_target(prev_target);
     const uint32_t now = now_ms();
     const uint32_t handle = end_session(now);
+    const uint32_t close_handle =
+        handle != 0U ? handle : (s_transport == TRANSPORT_CONNECT ? s_operation_handle : 0U);
     s_attempt_current = false;
+    s_auth_pending = false;
     // 手动换绑开始新的监测会话；旧目标的掉线不属于新目标。
     s_logic = (alarm_logic_t){.params = s_logic.params, .configured = true};
     if (target == NULL) {
@@ -845,8 +868,8 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
     } else {
         peer_rc_set_target(target);
     }
-    if (handle != 0U) {
-        request_close(handle, now);
+    if (close_handle != 0U) {
+        request_close(close_handle, now);
     }
     if (had_target && (target == NULL || memcmp(prev_target, target, sizeof(prev_target)) != 0)) {
         // 解绑或换绑时清除旧目标绑定记录，确保再次配对完整执行确认流程。
