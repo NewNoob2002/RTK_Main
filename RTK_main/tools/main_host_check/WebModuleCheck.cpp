@@ -879,6 +879,8 @@ const esp_app_desc_t *esp_app_get_description()
         .unused_prefix = {},
         .version = "host-test",
         .project_name = "rtk_main",
+        .unused_mid = {},
+        .app_elf_sha256 = {0x12, 0x34, 0xAB, 0xCD},
         .unused_suffix = {},
     };
     return &kDescription;
@@ -918,6 +920,7 @@ esp_err_t esp_ota_get_partition_description(const esp_partition_t *, esp_app_des
     }
     *desc = *esp_app_get_description();
     std::memcpy(desc->version, "6.0", sizeof("6.0"));
+    desc->app_elf_sha256[0] = 0x56U;
     return ESP_OK;
 }
 
@@ -2648,10 +2651,11 @@ void testOtaHttpContract()
     assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespType == "application/json");
     assert(
         s_httpd.lastRespBody ==
-        R"({"running":"host-test","project":"rtk_main","part":"app0","state":"valid","other":"6.0","max":1966080,"busy":false})");
+        R"({"running":"host-test","project":"rtk_main","part":"app0","state":"valid","other":"6.0","max":1966080,"busy":false,"git":"host-test","build":"1234abcd","other_build":"5634abcd"})");
     s_ota.otherReadable = false;
     assert(uri->handler(&req) == ESP_OK);
     assert(s_httpd.lastRespBody.find(R"("other":null)") != std::string::npos);
+    assert(s_httpd.lastRespBody.find(R"("other_build":null)") != std::string::npos);
 
     assert(postOta("application/octet-streamX") == ESP_FAIL);
     const auto badImage = s_ctx.data.otaProgress.read();
@@ -2923,6 +2927,7 @@ void testOtaOtherSlotAndTotalTimeout()
     assert(!app::ota::otherSlotVersion(&kOtherSlot, desc).has_value());
     assert(uri->handler(&req) == ESP_OK);
     assert(s_httpd.lastRespBody.find(R"("other":null)") != std::string::npos);
+    assert(s_httpd.lastRespBody.find(R"("other_build":null)") != std::string::npos);
 
     // 5. F-CONC：正文阶段总耗时达到 150 s 返回 408 timeout 并清理句柄与忙标志。
     s_ota.aborted = 0;

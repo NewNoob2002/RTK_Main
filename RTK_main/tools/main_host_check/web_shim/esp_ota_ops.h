@@ -20,7 +20,9 @@ typedef struct {
     char unused_prefix[12];
     char version[32];
     char project_name[32];
-    char unused_suffix[176];
+    char unused_mid[64];
+    uint8_t app_elf_sha256[32];
+    char unused_suffix[80];
 } esp_app_desc_t;
 
 typedef struct {

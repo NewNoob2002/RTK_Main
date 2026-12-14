@@ -10,6 +10,7 @@
 #include "cli/Out.hpp"
 #include "driver/uart.h"
 #include "fw/Log.hpp"
+#include "modules/ota/OtaPolicy.hpp"
 #include "modules/ota/OtaRuntime.hpp"
 
 namespace app {
@@ -32,18 +33,27 @@ int cmdOtaStatus(void *, int argc, char **) noexcept
     const auto *other = esp_ota_get_next_update_partition(running);
     esp_app_desc_t desc{};
     const auto version = appVersion();
-    const auto otherVersion = ota::otherSlotVersion(other, desc).value_or("-");
+    const auto git = appGitRev();
+    const auto otherSlot = ota::otherSlotVersion(other, desc);
+    const auto otherVersion = otherSlot.value_or("-");
+    ota::ElfIdText elfBuf{};
+    ota::ElfIdText otherElfBuf{};
+    const auto elf = ota::elfIdText(esp_app_get_description()->app_elf_sha256, elfBuf);
+    // 另一槽描述符仅在版本可信时有效，否则 ELF 前缀同样显示为 -。
+    const auto otherElf =
+        otherSlot ? ota::elfIdText(desc.app_elf_sha256, otherElfBuf) : std::string_view{"-"};
     cli::printSection("ota");
-    // 两处描述符版本字段都是最多 32 B，精度转换无损。
-    cli::printKv("running", "%s state=%s version=%.*s",
+    // 版本字段最多 32 B、git 短哈希与 ELF 前缀更短，精度转换无损。
+    cli::printKv("running", "%s state=%s version=%.*s git=%.*s elf=%.*s",
                  running != nullptr ? std::span{running->label}.data() : "-",
                  ota::stateName(ota::partitionState(running)), static_cast<int>(version.size()),
-                 version.data());
+                 version.data(), static_cast<int>(git.size()), git.data(),
+                 static_cast<int>(elf.size()), elf.data());
     cli::printKv("boot", "%s", boot != nullptr ? std::span{boot->label}.data() : "-");
-    cli::printKv("other", "%s state=%s version=%.*s",
+    cli::printKv("other", "%s state=%s version=%.*s elf=%.*s",
                  other != nullptr ? std::span{other->label}.data() : "-",
                  ota::stateName(ota::partitionState(other)), static_cast<int>(otherVersion.size()),
-                 otherVersion.data());
+                 otherVersion.data(), static_cast<int>(otherElf.size()), otherElf.data());
     cli::printKv("rollback_possible", "%s", esp_ota_check_rollback_is_possible() ? "yes" : "no");
     cli::printKv("last_upload", "%s", ota::lastUpload());
     cli::outPrintf("OK\n");

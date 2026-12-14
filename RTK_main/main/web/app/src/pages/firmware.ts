@@ -37,6 +37,13 @@ function size(bytes: number): string {
     return bytes >= 1024 ? (bytes / 1024).toFixed(1) + " KB" : bytes + " B";
 }
 
+/** Appends the git revision and ELF build id so slots with the same version stay distinguishable. */
+function withBuild(version?: string, git?: string, build?: string): string | undefined {
+    if (!version) return version;
+    const ids = [git, build].filter((id): id is string => Boolean(id));
+    return ids.length ? version + " (" + ids.join(" · ") + ")" : version;
+}
+
 /** Mounts firmware information, local preflight and the exclusive OTA controls. */
 export function firmware(ctx: PageContext) {
     const { lang, scope, store, http, announce, transport } = ctx;
@@ -222,8 +229,10 @@ export function firmware(ctx: PageContext) {
         refresh.el.disabled = !deviceReady(ctx);
         loadCode.textContent = loadError;
         fields.el.hidden = !info;
-        fields.update([info?.running, info?.part, decodeLabel(lang, IMAGE_STATES, info?.state),
-            info?.other === null ? t(lang, "fwNone") : info?.other, info?.max ? size(info.max) : undefined]);
+        fields.update([withBuild(info?.running, info?.git, info?.build), info?.part,
+            decodeLabel(lang, IMAGE_STATES, info?.state),
+            info?.other === null ? t(lang, "fwNone") : withBuild(info?.other, undefined, info?.otherBuild ?? undefined),
+            info?.max ? size(info.max) : undefined]);
         const boot = Boolean(priorBoot && info && store.get("conn").state === "online" &&
             bootConfirmed(priorBoot, info, store.get("hello")));
         const blocked = locked() || transport.requests.busy;

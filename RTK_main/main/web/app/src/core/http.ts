@@ -132,6 +132,9 @@ export interface OtaInfo {
     readonly part?: string;
     readonly state?: string;
     readonly busy?: boolean;
+    readonly git?: string;
+    readonly build?: string;
+    readonly otherBuild?: string | null;
 }
 export interface RestartReply {
     readonly rebootMs: number;
@@ -147,6 +150,8 @@ function otaInfo(value: Record<string, unknown>): OtaInfo | undefined {
     return {
         running, project, max, other: value.other === null ? null : stringValue(value.other),
         part: stringValue(value.part), state: stringValue(value.state), busy: boolValue(value.busy),
+        git: stringValue(value.git), build: stringValue(value.build),
+        otherBuild: value.other_build === null ? null : stringValue(value.other_build),
     };
 }
 

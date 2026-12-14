@@ -18,6 +18,7 @@
 #include "fw/Log.hpp"
 #include "fw/Trace.hpp"
 #include "lwip/sockets.h"
+#include "modules/ota/OtaPolicy.hpp"
 #include "modules/ota/OtaRuntime.hpp"
 #include "modules/web/WebOtaReply.hpp"
 #include "rtos/EspStatus.hpp"
@@ -442,6 +443,13 @@ private:
     // 在字节数组内构造 SDK 对象。HTTP 回调串行，GET 结束后 POST 才能使用该存储。
     auto *desc = ::new (scratch.data()) esp_app_desc_t;
     const auto otherVersion = ota::otherSlotVersion(other, *desc);
+    ota::ElfIdText elfBuf{};
+    ota::ElfIdText otherElfBuf{};
+    const auto build = ota::elfIdText(esp_app_get_description()->app_elf_sha256, elfBuf);
+    // 另一槽描述符仅在版本可信时有效，ELF 前缀随 other 一起为空。
+    const auto otherBuild = otherVersion
+                                ? std::optional{ota::elfIdText(desc->app_elf_sha256, otherElfBuf)}
+                                : std::nullopt;
     const auto len =
         web_ota::renderInfo({.running = appVersion(),
                              .project = ota::imageText(esp_app_get_description()->project_name),
@@ -449,7 +457,10 @@ private:
                              .state = ota::stateName(ota::partitionState(&running)),
                              .other = otherVersion,
                              .max = other != nullptr ? other->size : 0U,
-                             .busy = ota::transferBusy()},
+                             .busy = ota::transferBusy(),
+                             .git = appGitRev(),
+                             .build = build,
+                             .otherBuild = otherBuild},
                             out);
     desc->~esp_app_desc_t();
     return len;

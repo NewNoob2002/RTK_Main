@@ -36,6 +36,7 @@
 #include "board/BoardStartup.hpp"
 #include "core/Types.hpp"
 #include "modules/ca/CaStore.hpp"
+#include "modules/ota/OtaPolicy.hpp"
 #include "modules/ota/OtaRuntime.hpp"
 #include "modules/storage/LegacyMigration.hpp"
 #include "support/ConsoleSupport.hpp"
@@ -132,8 +133,13 @@ app::BootResult stepBanner(app::BootCtx &ctx) noexcept
     const esp_reset_reason_t reason = esp_reset_reason();
     const char *name = app::resetReasonName(reason);
     const auto version = app::appVersion();
-    // 版本字段最多 32 B，精度转换无损。
-    FW_LOGI(fw::TraceCat::kSys, "RTK_main %.*s", static_cast<int>(version.size()), version.data());
+    const auto git = app::appGitRev();
+    app::ota::ElfIdText elfBuf{};
+    const auto elf = app::ota::elfIdText(esp_app_get_description()->app_elf_sha256, elfBuf);
+    // 版本字段最多 32 B、git 短哈希与 ELF 前缀更短，精度转换无损。
+    FW_LOGI(fw::TraceCat::kSys, "RTK_main %.*s git=%.*s elf=%.*s", static_cast<int>(version.size()),
+            version.data(), static_cast<int>(git.size()), git.data(), static_cast<int>(elf.size()),
+            elf.data());
     FW_LOGI(fw::TraceCat::kSys, "board %s, console profile %s", app::board::current().name,
             app::kConsoleProfileName);
     if ((reason == ESP_RST_PANIC) || (reason == ESP_RST_INT_WDT) || (reason == ESP_RST_TASK_WDT) ||

@@ -37,12 +37,13 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
 
 | 方法 / 路径 | 请求 | 应答 |
 |---|---|---|
-| `GET /ota/info` | — | `200`，JSON：`{"running":"<ver>","project":"rtk_main","part":"ota_0","state":"valid","other":"<ver>"\|null,"max":1966080,"busy":false}` |
+| `GET /ota/info` | — | `200`，JSON：`{"running":"<ver>","project":"rtk_main","part":"ota_0","state":"valid","other":"<ver>"\|null,"max":1966080,"busy":false,"git":"<短哈希>","build":"<8hex>","other_build":"<8hex>"\|null}` |
 | `POST /ota` | 体为原始 `.bin`（`Content-Type: application/octet-stream`，必须有 `Content-Length`；**不用 multipart**） | 见下表 |
 | `POST /ota/rollback` | 无请求体（ADR-0022 §2.6，沿用 OTA 页鉴权） | 沿用上传 JSON，`ver` 为目标槽版本。忙时 `409 busy`，另一槽无合法镜像或本次写入尚未提交时 `409 no_valid_other`，写启动槽失败时 `500 flash`。有合法描述符时 `GET /ota/info` 的 `other` 也显示没有 otadata 状态的旧槽版本。 |
 
 - `state` 取 `esp_ota_img_states_t` 的小写名去前缀：`new`/`pending_verify`/`valid`/`invalid`/`aborted`/`undefined`。`other` 为另一个 app 槽
   经 `esp_ota_get_partition_description` 读取的 `version`，有合法描述符时也显示无 otadata 状态的旧槽版本（ADR-0022 §2.6）。另一槽不存在、描述符读取失败或本次启动对该槽 `esp_ota_begin` 后未成功提交时，`other` 为 `null`（控制台 `ota status` 显示 `-`）。`max` 为下一个更新分区的字节数。
+  `git`/`build`/`other_build` 为构建标识，见 §2.6；`other_build` 与 `other` 同时为 `null`。
 - `POST /ota` 应答一律 `Content-Type: application/json`，体为 `{"ok":true,"ver":"<新版本>","reboot_ms":1500}` 或 `{"ok":false,"err":"<码>"}`：
 
 | HTTP | `err` | 含义 |
@@ -98,10 +99,17 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
   都等于 `esp_app_get_description()->version`。
 - 2026-11-23 修订（用户）：版本号不沿用 IDF 风格的 `6.1.0-dev`，改为 `V3.1.0`（接旧 P2 `V3.0.1`）。根 `CMakeLists.txt` 的
   `RTK_FW_VERSION` 同时设 `PROJECT_VER` 与全局 C 宏 `PROJECT_VERSION`；`appVersion()` 返回该宏。
+- 2026-12-14 修订（用户）：版本号保持人工维护，不拼接构建信息（手机 16 B `fwVer`、MQTT、OLED 仍只显示 `V3.x.y`）。
+  另加独立构建标识，用于区分同版本号的不同构建：
+  - `git`：`cmake/git_rev.cmake` 每次构建生成 `RtkGitRev.h`，取 `git rev-parse --short=7 HEAD`，工程目录内已跟踪文件
+    有未提交改动时追加 `-dirty`，无 git 时为 `unknown`；`appGitRev()` 返回。只对运行镜像可知。
+  - `build`：`esp_app_desc_t.app_elf_sha256` 前 4 字节的小写十六进制，与 IDF 启动日志 `ELF file SHA256` 前缀一致；
+    另一槽同样从描述符读取为 `other_build`。
+  - 显示位置：启动横幅 `RTK_main <ver> git=<rev> elf=<8hex>`、`ota status`、`GET /ota/info`、网页固件页版本栏。
 
 ### 2.7 控制台（DEV 档）
 
-- `ota status`：运行分区与状态、启动分区、另一槽版本与状态、`esp_ota_check_rollback_is_possible()`、最近一次升级结果。
+- `ota status`：运行分区与状态（含 `git`/`elf` 构建标识）、启动分区、另一槽版本与状态（含 `elf`）、`esp_ota_check_rollback_is_possible()`、最近一次升级结果。
 - `ota valid`：手动确认（台架用）；`ota rollback`：`esp_ota_mark_app_invalid_rollback_and_reboot()`（HIL 验证回滚用）。
 - PRODUCTION / NONE 档不注册 `ota` 组。
 

@@ -2,9 +2,42 @@
 // 纯函数，任意任务或 ISR 可调用。
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string_view>
 
 namespace app::ota {
+
+/// 构建标识取 ELF SHA256 的前 4 字节（8 位十六进制），与 IDF 启动日志的前缀一致（ADR-0019 §2.6）。
+inline constexpr size_t kElfIdBytes = 4U;
+using ElfIdText = std::array<char, kElfIdBytes * 2U + 1U>;
+
+/**
+ * @brief 将镜像描述符中的 ELF SHA256 前缀格式化为小写十六进制
+ * @param sha: app_elf_sha256 字段，不足 kElfIdBytes 时返回空视图
+ * @param[out] out: 调用方缓冲，返回视图引用其内容
+ * @retval 8 位十六进制视图；输入过短时为空
+ * @note 纯函数，不阻塞。
+ */
+[[nodiscard]] constexpr std::string_view elfIdText(std::span<const uint8_t> sha,
+                                                   ElfIdText &out) noexcept
+{
+    if (sha.size() < kElfIdBytes) {
+        out[0] = '\0';
+        return {};
+    }
+    constexpr std::string_view kHex = "0123456789abcdef";
+    constexpr unsigned kNibbleBits = 4U;
+    constexpr unsigned kNibbleMask = 0x0FU;
+    for (size_t i = 0U; i < kElfIdBytes; ++i) {
+        out[i * 2U] = kHex[sha[i] >> kNibbleBits];
+        out[(i * 2U) + 1U] = kHex[sha[i] & kNibbleMask];
+    }
+    out[kElfIdBytes * 2U] = '\0';
+    return {out.data(), kElfIdBytes * 2U};
+}
 
 enum class BootOutcome : uint8_t { kFailed, kReady };
 enum class RollbackAction : uint8_t { kNone, kConfirm, kInvalidate };

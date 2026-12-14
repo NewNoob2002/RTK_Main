@@ -291,6 +291,18 @@ void testTransfer()
     assert(io.nowMs() - admitStart == kTotalTimeoutMs);
 }
 
+/** @brief 核对 ELF SHA256 前缀格式化与短输入。 @note 主机测试单线程。 */
+void testElfId()
+{
+    using app::ota::ElfIdText;
+    using app::ota::elfIdText;
+    constexpr std::array<uint8_t, 32> kSha{0x0A, 0xB1, 0xC2, 0xFF, 0x11};
+    ElfIdText buf{};
+    assert(elfIdText(kSha, buf) == "0ab1c2ff");
+    assert(buf[8] == '\0');
+    assert(elfIdText(std::span{kSha}.first(3), buf).empty());
+}
+
 /** @brief 核对 §2.3 的字段顺序、JSON 字节及全部错误状态。 @note 主机测试单线程。 */
 void testHttpContract()
 {
@@ -299,19 +311,21 @@ void testHttpContract()
     using app::web_ota::renderSuccess;
     using app::web_ota::replyFor;
 
-    std::array<char, 320> storage{};
-    const OtaInfo info{"6.1.0-dev", "rtk_main", "ota_0", "valid", "6.0.0", kSlotBytes, false};
+    std::array<char, 384> storage{};
+    const OtaInfo info{"6.1.0-dev", "rtk_main", "ota_0",   "valid",    "6.0.0",
+                       kSlotBytes,  false,      "0b04ff7", "a1b2c3d4", "0f1e2d3c"};
     const size_t len = renderInfo(info, storage);
     assert((
         std::string_view{storage.data(), len} ==
-        R"({"running":"6.1.0-dev","project":"rtk_main","part":"ota_0","state":"valid","other":"6.0.0","max":1966080,"busy":false})"));
+        R"({"running":"6.1.0-dev","project":"rtk_main","part":"ota_0","state":"valid","other":"6.0.0","max":1966080,"busy":false,"git":"0b04ff7","build":"a1b2c3d4","other_build":"0f1e2d3c"})"));
     auto noOther = info;
     noOther.other.reset();
+    noOther.otherBuild.reset();
     noOther.busy = true;
     const size_t nullLen = renderInfo(noOther, storage);
     assert((
         std::string_view{storage.data(), nullLen} ==
-        R"({"running":"6.1.0-dev","project":"rtk_main","part":"ota_0","state":"valid","other":null,"max":1966080,"busy":true})"));
+        R"({"running":"6.1.0-dev","project":"rtk_main","part":"ota_0","state":"valid","other":null,"max":1966080,"busy":true,"git":"0b04ff7","build":"a1b2c3d4","other_build":null})"));
     assert(renderInfo(noOther, std::span{storage}.first(nullLen - 1U)) == 0U);
     assert(renderInfo(noOther, std::span{storage}.first(nullLen)) == nullLen);
 
@@ -354,6 +368,7 @@ int main()
 {
     testHeader();
     testTransfer();
+    testElfId();
     testHttpContract();
     return 0;
 }

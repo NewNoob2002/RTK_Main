@@ -922,6 +922,10 @@ class MockState:
             "other": self.ota_other,
             "max": self.ota_max,
             "busy": self.ota_busy,
+            # 构建标识（ADR-0019 §2.6）：mock 用固定值，other_build 与 other 同时为空。
+            "git": "0000000",
+            "build": "a1b2c3d4",
+            "other_build": None if self.ota_other is None else "0f1e2d3c",
         }
 
     def complete_ota_reboot(self) -> None:

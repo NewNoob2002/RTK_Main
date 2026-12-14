@@ -20,9 +20,16 @@ namespace app {
 #if defined(ESP_PLATFORM)
 /** @brief 读取运行镜像的固件版本。 @retval 静态描述符中的版本视图。 @note 任意任务调用，非 ISR。 */
 [[nodiscard]] std::string_view appVersion() noexcept;
+/** @brief 读取构建时的 git 短哈希（工程目录有未提交改动时带 -dirty）。 @retval 静态字符串视图；无 git 时为 unknown。 @note 任意任务调用。 */
+[[nodiscard]] std::string_view appGitRev() noexcept;
 #else
 /** @brief 提供无 IDF 描述符的主机版本替身。 @retval 固定的测试版本。 @note 纯函数。 */
 [[nodiscard]] constexpr std::string_view appVersion() noexcept
+{
+    return "host-test";
+}
+/** @brief 主机构建的 git 短哈希替身。 @retval 固定的测试值。 @note 纯函数。 */
+[[nodiscard]] constexpr std::string_view appGitRev() noexcept
 {
     return "host-test";
 }
