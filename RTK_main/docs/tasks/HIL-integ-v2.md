@@ -1,6 +1,6 @@
 # integ/v2-foundation 台架 HIL 测试卡
 
-基线 `integ/v2-foundation`（已含 `feat/g11-net-recovery` 与 P0 解耦收口），对照 `main@8bf9827`。全部 **NOT_RUN**。本卡不授权操作设备。执行前由用户确认板号、串口、镜像、双槽覆盖、掉电、射频干预、配置及账号恢复范围。仅用隔离测试机和测试服务。缺少授权、回退手段或观测条件的子项记 BLOCKED，独立项继续。每组结束固定补采 `sys heap`、`sys tasks`、`sys bufs` 与 `main` 基线对照，防堆/栈回归。
+基线 `integ/v2-foundation@947dff7`（P2 固件 `099ebde`，喇叭固件 `947dff7`，已含 `feat/g11-net-recovery`、P0 解耦收口及本轮 HIL 捕获的 2 处真机修复），对照 `main@8bf9827`。2026-12-14 已在 P2 v1.41（`1826M0056`，`/dev/ttyACM0`）+ ExternalSpeak（`P2SPK-FD98C6`，`/dev/ttyUSB1`）完成 Phase 0/1 核心实测（A1–A2、B1–B5/B8、D3、E1–E2），其余项保持 `NOT_RUN`/`BLOCKED`。本卡不授权未确认的破坏性操作。每组结束固定补采 `sys heap`、`sys tasks`、`sys bufs` 与 `main` 基线对照，防堆/栈回归。
 
 依据见 [进度 §2](../PROGRESS.md)、[需求差距](../requirements/REQ-GAP-STATUS.md)。沿用 [CA3](../reports/HIL-ca3.md)、[N3d](../reports/HIL-n3d.md)、[F1F2](../reports/F1F2-HIL.md) 的台架、镜像和逐项证据格式。路径相对 RTK_main，模块简写相对 `main/modules/`。命令均在 RTK DEV 控制台执行，另标喇叭、网页和 PRODUCTION。尖括号替换为实值。旧版先用帮助核对可用命令。通用诊断见 `system/SystemCmds.cpp`、`system/SystemStatusCmds.cpp`、`net/NetCmds.cpp` 和 `rtcm/RtcmCmds.cpp`。
 
@@ -102,9 +102,14 @@ P2 v1.41、可重复定位轨迹源和同步声光采集。避免覆盖现有围
 
 |组与编号|结果|样本数、实测值与最差轮|证据路径|偏差、阻塞和恢复复核|
 |---|---|---|---|---|
-|A1–A7|NOT_RUN|—|—|—|
-|B1–B8|NOT_RUN|—|—|—|
-|C1–C5|NOT_RUN|—|—|—|
-|D1–D3|NOT_RUN|—|—|—|
-|E1–E3|NOT_RUN|—|—|—|
-|F1–F3|NOT_RUN|—|—|—|
+|A1–A2|PASS（第 2 轮）|1 轮基线 + 2 轮 Web OTA（28.6 s 上传、30 s 稳定确认 `app1 valid`）；BT 堆 `free 40.9 KB / min 34.6 KB`（优于 V3.1.4 `35.1 / 26.2 KB`）|`builds/hil-integ-v2/2026-12-14-1826M0056/{manifest.txt,A1-uart.log,A2-http.log,A2-uart.log,A2-run2-uart.log}`|第 1 轮暴露 `migrateV1` 击穿 `main_task` 3.5 KiB 栈（已自动回滚保配置），`099ebde` 修复后通过；客户基线为 `P2_V3.1_IDF`，A3–A4 v1→v2 迁移细项暂跳过|
+|A5–A7|BLOCKED|—|—|需可控物理硬断电夹具/手动断电执行 3/5/7 次掉电保底|
+|B1–B5|PASS（声学 4 音）|B1 扫描发现 `P2-1826M0056`；B2 关窗 SSP 拒绝；B3 `628073` 保持 7.5 s 拒绝、`770702` 接受入白名单；B4 关窗硬复位 7.3 s 免窗 NVS 绑定直连；B5 `test 0..3` 对应 `fast/slow/siren/lost`|`builds/hil-integ-v2/2026-12-14-1826M0056/{B1-dbg1.log,B2-gap.log,B3-pair.log,B4-speaker.log,B5-tones.log}`|首轮 B3 暴露喇叭等待确认 >6 s 触发 `bt_reconnect` 超时卡死 RFCOMM MCB，`947dff7` 修复后通过；室内无定位，B5 围栏仅光静默实机联动待室外/轨迹源补测|
+|B6–B7|NOT_RUN|—|—|待补远程 MQTT warning 与蓝牙屏蔽断链时长|
+|B8|PASS|断 4G 后 5 s `active=0`，14 s 触发 `pattern=net-lost priority=1 mask=0x5`（LED+蜂鸣），复网自动清除|`builds/hil-integ-v2/2026-12-14-1826M0056/B8-netlost.log`|CLI 轮询周期 >100 ms，每 5 s 两短声精确节拍由主机单测覆盖；`ind netlost` 已恢复 `1 300 0 7`|
+|C1–C5|NOT_RUN|—|—|需可控 TLS/chunked caster 与 GNSS 回放源|
+|D1–D2|NOT_RUN|—|—|需射频断接与测试服务端阻断|
+|D3|PASS（5/5）|5 轮 `net reset`：`fw_pdp_ms` `9.69–9.71 s`、`fw_ntrip_ms` `10.52–11.02 s`、`fw_mqtt_ms` `11.40–12.51 s`（最差轮 12.51 s），主控连续运行|`builds/hil-integ-v2/2026-12-14-1826M0056/{D3-modem.csv,D3-uart.log}`|EC600U 冷复位自身占 ~9.7 s，双业务恢复 11.4–12.5 s（供 REQ-006 目标确认）|
+|E1–E2|PASS|未登录 `302/401`、错密 `401`、登录 `200` + WS `hello`；改密轮换 Cookie 且立即吊销另一会话 `401`、注销 `401`、重启持久化通过|`builds/hil-integ-v2/2026-12-14-1826M0056/{E1-http.csv,E2-sessions.csv,restore.log}`|密码已恢复 `12345678`（`default_pw=false`），已切回 `radio bt` 复核业务与资源|
+|E3|NOT_RUN|—|—|待执行 PRODUCTION 档回归|
+|F1–F3|NOT_RUN|—|—|室内无定位，待室外或 GNSS 轨迹回放源实测 `crossing_lat_ms`|
