@@ -1563,11 +1563,14 @@ void testGnssSettingsBusAndGgaPersist()
     advance(500U);
 
     // 网页等候实际写入 NVS，并在完成后看到更新过的能力。
+    const auto cfgBefore = s_context->storage.cfgRev();
     const auto rate = post(makeRateCmd(app::GnssSubVerb::kApplyRate, 10U));
     rtos::ExecutorTestAccess::drain(executor);
     CHECK(executor.poll(rate, result) == rtos::PollState::kPending);
+    CHECK(s_context->storage.cfgRev() == cfgBefore);
     advance(500U);
     expectDone(rate, fw::Result::kOk);
+    CHECK(s_context->storage.cfgRev() == cfgBefore + 1U);
     CHECK(s_context->data.gnssCaps.read().navRateHz == 10U);
     CHECK(getUserConfig(nvs)->rate == 10U);
 
@@ -1587,6 +1590,7 @@ void testGnssSettingsBusAndGgaPersist()
     const auto gate = post(gateCmd);
     rtos::ExecutorTestAccess::drain(executor);
     expectDone(gate, fw::Result::kOk);
+    CHECK(s_context->storage.cfgRev() == cfgBefore + 1U);
     CHECK(getUserConfig(nvs)->ggaGate == 1U && getUserConfig(nvs)->ggaMinSats == 8U);
 
     const auto badGga =
@@ -1597,6 +1601,7 @@ void testGnssSettingsBusAndGgaPersist()
     const auto minSats = post(threshold);
     rtos::ExecutorTestAccess::drain(executor);
     expectDone(minSats, fw::Result::kOk);
+    CHECK(s_context->storage.cfgRev() == cfgBefore + 2U);
     s_rx += badGga;
     advance(60U);
     const auto beforeGate = s_context->data.ggaGateStatus.read();
@@ -2335,6 +2340,7 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     // 5. 频率变更失败回滚：5 Hz -> 1 Hz 时 CFG-RATE-MEAS=1000 已 ACK，但 GGA MSGOUT NAK 触发回滚，
     //    必须重发 CFG-RATE-MEAS=200 恢复旧频率且不触发星座重放。
     s_f9pNakGgaMsgout = true;
+    const auto beforeRollback = s_context->storage.cfgRev();
     settings::Ticket rollbackTicket{};
     CHECK(s_context->settings.set("gnss.rate", "1", settings::Caller::kConsole, rollbackTicket) ==
           settings::Error::kOk);
@@ -2346,6 +2352,7 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     fw::CommandResult rbRes{};
     CHECK(s_context->settings.poll(rollbackTicket, rbRes) == settings::PollState::kDone);
     CHECK(!fw::isOk(rbRes.status));
+    CHECK(s_context->storage.cfgRev() == beforeRollback);
     s_f9pNakGgaMsgout = false;
     advance(1200U);
     CHECK(s_f9pLastRateMeasMs == 200U); // 回滚已恢复旧 CFG-RATE-MEAS=200

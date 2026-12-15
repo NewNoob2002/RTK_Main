@@ -245,6 +245,8 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     if (landed && (stats.failedMask == 0U)) {
         saveRes = saveUserConfig();
     }
+    const bool rateChanged =
+        pending_apply_ == PendingApply::kRate && pending_prev_rate_ != ensureRoverCfg().rateHz;
     if (fw::isOk(saveRes)) {
         if (pending_apply_ == PendingApply::kOut) {
             ctx().data.gnssOutCfg.write(out_cfg_);
@@ -265,6 +267,9 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     }
     publishStatus(nowMs);
     if (fw::isOk(saveRes)) {
+        if (rateChanged) {
+            ctx().storage.cfgChanged(settings::CfgGroup::kGnss, rate_caller_);
+        }
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
     completeSetting(applyTicketSeq_, saveRes);

@@ -11,6 +11,7 @@
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
+#include "support/ConsoleSupport.hpp"
 #include "modules/indicator/IndicatorEngine.hpp"
 
 namespace app {
@@ -231,6 +232,35 @@ int cmdCustom(
     return fw::isOk(status) ? 0 : cli::fail("ind custom %s", fw::toString(status));
 }
 
+/** @brief 以一条设置事务提交断网告警。 @param enable: 开关。 @param seconds: 阈值秒。 @param beep: 蜂鸣。 @param mask: 监测位。 @param withMask: 是否指定监测位。 @retval 控制台状态。 @note 控制台任务，可阻塞。 */
+int submitNetLost(uint32_t enable, uint32_t seconds, uint32_t beep, uint32_t mask,
+                  bool withMask) noexcept
+{
+    // 保留旧命令对前导零的兼容。省略 mask 时由执行器保留提交时的当前值。
+    constexpr uint32_t kTimeoutMs = 3000U;
+    std::array<char, 4U> digits{};
+    const auto encoded = std::to_chars(digits.begin(), digits.end(), seconds);
+    if (encoded.ec != std::errc{}) {
+        return cli::fail("netlost save failed");
+    }
+    const char maskDigit = static_cast<char>('0' + mask); // 1..7。
+    const std::array fields{
+        settings::FieldWrite{settings::kNetLostEnable, enable ? "1" : "0"},
+        settings::FieldWrite{settings::kNetLostThreshold,
+                             std::string_view{digits.begin(), encoded.ptr}},
+        settings::FieldWrite{settings::kNetLostBeep, beep ? "1" : "0"},
+        settings::FieldWrite{settings::kNetLostMask, std::string_view{&maskDigit, 1U}}};
+    settings::Ticket ticket{};
+    fw::CommandResult result{};
+    settings::Error error{};
+    const auto selected = std::span{fields}.first(withMask ? fields.size() : fields.size() - 1U);
+    return appContext().settings.setNetGroup(selected, settings::Caller::kConsole, ticket) ==
+                       settings::Error::kOk &&
+                   waitSetting(ticket, kTimeoutMs, result, error)
+               ? 0
+               : cli::fail("netlost save failed");
+}
+
 /**
  * @brief 查询或保存断网告警设置。
  * @param argc: 含动词的参数数。
@@ -249,8 +279,7 @@ int cmdNetLost(void * /*ctx*/, int argc, char **argv) noexcept
     }
     // argc 已限制为 1..6。
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
-    auto &app = appContext();
-    const auto cfg = app.data.netLostConfig.read();
+    const auto cfg = appContext().data.netLostConfig.read();
     if (argc == 1 || (argc == 2 && std::string_view{args[1]} == "status")) {
         cli::outPrintf("enable=%d threshold_s=%d beep=%d mask=%d\n", cfg.enable, cfg.thresholdS,
                        cfg.beep, cfg.monitorMask);
@@ -267,12 +296,7 @@ int cmdNetLost(void * /*ctx*/, int argc, char **argv) noexcept
                 mask > NetLostConfig::kAllLinks) {
                 return cli::fail("expected enable 0|1, threshold 10..3600, beep 0|1, mask 1..7");
             }
-            // 已校验秒数和掩码分别不超过 3600 和 7。
-            const auto threshold = static_cast<uint16_t>(seconds);
-            const auto bits = static_cast<uint8_t>(mask); // 范围 1..7。
-            return app.storage.saveNetLost({enable != 0U, threshold, beep != 0U, bits})
-                       ? 0
-                       : cli::fail("netlost save failed");
+            return submitNetLost(enable, seconds, beep, mask, argc == kWithMask);
         }
     }
     return cli::fail("usage: ind netlost status");

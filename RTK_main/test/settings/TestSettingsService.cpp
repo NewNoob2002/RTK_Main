@@ -1,11 +1,12 @@
 // settings::Service host 单元测试（ADR-0018 §2.3/§2.4/§6 Q2）。
-// 覆盖查键、权限（含 MQTT 全拒绝与工厂解锁）、动态能力域、编码、异步 post/poll/cancel、get 与 forEach。
+// 覆盖查键、权限（含 MQTT 白名单与工厂解锁）、动态能力域、编码、异步 post/poll/cancel、get 与 forEach。
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
 
 #include "settings/Service.hpp"
+#include "settings/CfgKeys.hpp"
 #include "unity.h"
 
 namespace {
@@ -117,7 +118,7 @@ void bindMock(MockBackendState &st, settings::Service &svc) noexcept
 }
 
 /**
- * @brief  校验权限规则：MQTT 对全部现有键返回 kLocked，factory.sn 未解锁返回 kLocked
+ * @brief  校验权限规则：MQTT 对只读及未开放键返回 kLocked，factory.sn 未解锁返回 kLocked
  */
 void testPermissionsAndFactoryLock()
 {
@@ -127,8 +128,11 @@ void testPermissionsAndFactoryLock()
     bindMock(st, svc);
 
     settings::Ticket t{};
-    // ADR-0018 §6 Q2：MQTT 对 GNSS/门控/蓝牙/工厂全部拒绝（kLocked）。
+    // 只读和未开放键都拒绝 MQTT 写。
     for (const auto &spec : settings::keyTable()) {
+        if ((spec.access & settings::access::kMqtt) != 0U) {
+            continue;
+        }
         TEST_ASSERT_EQUAL(
             static_cast<int>(settings::Error::kLocked),
             static_cast<int>(svc.set(spec.name, "1", settings::Caller::kMqtt, t, true)));
@@ -274,11 +278,11 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(44U, count);
+    TEST_ASSERT_EQUAL_size_t(55U, count);
 }
 
 /**
- * @brief  校验 4G 键经 Service 的权限与投递：本地调用方可写并投递到 kStorage，MQTT 返回 kLocked
+ * @brief  校验 4G 键经 Service 的权限与投递：本地调用方可写并投递到 kStorage，MQTT 仅拒绝未开放项
  */
 void testNetKeysPermissionsAndPost()
 {
@@ -290,10 +294,15 @@ void testNetKeysPermissionsAndPost()
     for (const char *name : {"net.enable", "net.apn", "net.user", "net.pass", "ntrip.host",
                              "ntrip.enable", "ntrip.port", "ntrip.mount", "ntrip.user",
                              "ntrip.pass", "ntrip.gga_interval", "rtcm.source"}) {
-        TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kLocked),
-                          static_cast<int>(svc.set(name, "1", settings::Caller::kMqtt, t)));
+        const auto status = svc.set(name, "1", settings::Caller::kMqtt, t);
+        const std::string_view key{name};
+        TEST_ASSERT_EQUAL(key == "net.enable"       ? settings::Error::kLocked
+                          : key.starts_with("net.") ? settings::Error::kOk
+                          : key == "rtcm.source"    ? settings::Error::kBadValue
+                                                    : settings::Error::kUnsupported,
+                          status);
     }
-    TEST_ASSERT_EQUAL_INT(0, st.postCalls);
+    TEST_ASSERT_EQUAL_INT(3, st.postCalls);
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Error::kOk),
                       static_cast<int>(svc.set("net.apn", "cmnet", settings::Caller::kWeb, t)));
     TEST_ASSERT_EQUAL(static_cast<int>(settings::Owner::kStorage), static_cast<int>(t.owner));
@@ -337,55 +346,55 @@ void testNtripGroupValidation()
     TEST_ASSERT_EQUAL(Error::kBadValue, service.setNetGroup(writes, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL_size_t(0U, state.calls);
     writes[1].value = "2101";
-    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(writes, Caller::kMqtt, ticket));
-    TEST_ASSERT_EQUAL_size_t(0U, state.calls);
-    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(writes, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(writes, Caller::kMqtt, ticket));
     TEST_ASSERT_EQUAL_size_t(1U, state.calls);
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(writes, Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(2U, state.calls);
     TEST_ASSERT_EQUAL_size_t(3U, state.fieldCount);
     std::array<char, 64U> host{};
     host.fill('a');
     TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.host", {host.data(), host.size() - 1U},
                                               Caller::kWeb, ticket));
-    TEST_ASSERT_EQUAL_size_t(2U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(3U, state.calls);
     TEST_ASSERT_EQUAL_size_t(63U, state.hostLength);
     TEST_ASSERT_EQUAL(Error::kBadValue,
                       service.set("ntrip.host", {host.data(), host.size()}, Caller::kWeb, ticket));
-    TEST_ASSERT_EQUAL_size_t(2U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(3U, state.calls);
 
     const std::array mqttWrites{settings::FieldWrite{KeyId::kMqttHost, "broker.example"},
                                 settings::FieldWrite{KeyId::kMqttPort, "8883"},
                                 settings::FieldWrite{KeyId::kMqttTls, "1"}};
-    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(mqttWrites, Caller::kMqtt, ticket));
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(mqttWrites, Caller::kMqtt, ticket));
     TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(mqttWrites, Caller::kWeb, ticket));
-    TEST_ASSERT_EQUAL_size_t(3U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(5U, state.calls);
     TEST_ASSERT_EQUAL(Error::kBadValue, service.set("mqtt.interval", "3601", Caller::kWeb, ticket));
     TEST_ASSERT_EQUAL(Error::kBadValue, service.set("mqtt.pass", "bad;val", Caller::kWeb, ticket));
     const std::array mixed{mqttWrites.front(), writes.front()};
     TEST_ASSERT_EQUAL(Error::kUnknownKey, service.setNetGroup(mixed, Caller::kWeb, ticket));
-    TEST_ASSERT_EQUAL_size_t(3U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(5U, state.calls);
 
     const std::array phoneMqttWrites{settings::FieldWrite{KeyId::kMqttEnable, "1"},
                                      settings::FieldWrite{KeyId::kMqttHost, "broker.example"},
                                      settings::FieldWrite{KeyId::kMqttPort, "8883"},
                                      settings::FieldWrite{KeyId::kMqttPass, "fake"}};
     TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(phoneMqttWrites, Caller::kPhone, ticket));
-    TEST_ASSERT_EQUAL_size_t(4U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(6U, state.calls);
     TEST_ASSERT_EQUAL_size_t(4U, state.fieldCount);
-    // 0x33 v3 允许 Nav App 写 TLS 与上报间隔；MQTT 远程通道仍不可写。
+    // 0x33 v3 允许 Nav App 写 TLS 与上报间隔。
     const std::array tls{settings::FieldWrite{KeyId::kMqttTls, "1"}};
     const std::array interval{settings::FieldWrite{KeyId::kMqttInterval, "5"}};
     const std::array badInterval{settings::FieldWrite{KeyId::kMqttInterval, "0"}};
-    TEST_ASSERT_EQUAL(Error::kLocked, service.setNetGroup(tls, Caller::kMqtt, ticket));
+    TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(tls, Caller::kMqtt, ticket));
     TEST_ASSERT_EQUAL(Error::kBadValue, service.setNetGroup(badInterval, Caller::kPhone, ticket));
-    TEST_ASSERT_EQUAL_size_t(4U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(7U, state.calls);
     TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(tls, Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL(Error::kOk, service.setNetGroup(interval, Caller::kPhone, ticket));
-    TEST_ASSERT_EQUAL_size_t(6U, state.calls);
-    TEST_ASSERT_EQUAL(Error::kLocked, service.set("ntrip.tls", "1", Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL_size_t(9U, state.calls);
+    TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.tls", "1", Caller::kPhone, ticket));
     TEST_ASSERT_EQUAL(Error::kBadValue, service.set("ntrip.tls", "2", Caller::kWeb, ticket));
     TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.tls", "1", Caller::kWeb, ticket));
     TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.tls", "0", Caller::kConsole, ticket));
-    TEST_ASSERT_EQUAL_size_t(8U, state.calls);
+    TEST_ASSERT_EQUAL_size_t(12U, state.calls);
 
     for (const auto key : {"ntrip.user", "ntrip.pass"}) {
         TEST_ASSERT_EQUAL(Error::kOk, service.set(key, {host.data(), 63U}, Caller::kWeb, ticket));
@@ -401,7 +410,7 @@ void testNtripGroupValidation()
         const auto *spec = settings::findKey(key);
         TEST_ASSERT_NOT_NULL(spec);
         TEST_ASSERT_EQUAL_PTR(spec, settings::keyAt(spec->id));
-        TEST_ASSERT_EQUAL(Error::kLocked, service.set(key, "subway1", Caller::kMqtt, ticket));
+        TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "subway1", Caller::kMqtt, ticket));
         for (const auto caller : {Caller::kPhone, Caller::kWeb, Caller::kConsole}) {
             TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "123456789012345", caller, ticket));
             TEST_ASSERT_EQUAL(Error::kOk, service.set(key, "", caller, ticket));
@@ -537,6 +546,128 @@ void testF9pFiveHzDomainValidation()
     TEST_ASSERT_EQUAL_UINT8(0U, st.lastCmd.args[1]);
 }
 
+/** @brief 逐项对照 ADR-0030 §2，独立核对权限位。 */
+void testCfgMetadata()
+{
+    using namespace settings;
+    struct Row {
+        std::string_view name;
+        CfgGroup group;
+        MqttMode mode;
+    };
+    constexpr Row rows[]{
+        {"ntrip.enable", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.host", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.port", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.mount", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.user", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.pass", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.rev2", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.gga_interval", CfgGroup::kNtrip, MqttMode::kRw},
+        {"rtcm.source", CfgGroup::kNtrip, MqttMode::kRw},
+        {"ntrip.tls", CfgGroup::kNtrip, MqttMode::kRw},
+        {"gnss.rate", CfgGroup::kGnss, MqttMode::kRw},
+        {"gnss.gga_gate.min_sats", CfgGroup::kGnss, MqttMode::kRw},
+        {"mqtt.interval", CfgGroup::kReport, MqttMode::kRw},
+        {"ind.netlost.enable", CfgGroup::kNetLost, MqttMode::kRw},
+        {"ind.netlost.threshold_s", CfgGroup::kNetLost, MqttMode::kRw},
+        {"ind.netlost.beep", CfgGroup::kNetLost, MqttMode::kRw},
+        {"ind.netlost.mask", CfgGroup::kNetLost, MqttMode::kRw},
+        {"spk.volume", CfgGroup::kSpk, MqttMode::kRw},
+        {"spk.mute_s", CfgGroup::kSpk, MqttMode::kRw},
+        {"spk.delay_s", CfgGroup::kSpk, MqttMode::kRw},
+        {"spk.lost_volume", CfgGroup::kSpk, MqttMode::kRw},
+        {"spk.lost_tone", CfgGroup::kSpk, MqttMode::kRw},
+        {"spk.led", CfgGroup::kSpk, MqttMode::kRw},
+        {"spk.vibrate", CfgGroup::kSpk, MqttMode::kRw},
+        {"net.apn", CfgGroup::kBearer, MqttMode::kStaged},
+        {"net.user", CfgGroup::kBearer, MqttMode::kStaged},
+        {"net.pass", CfgGroup::kBearer, MqttMode::kStaged},
+        {"net.auth", CfgGroup::kBearer, MqttMode::kStaged},
+        {"mqtt.host", CfgGroup::kBearer, MqttMode::kStaged},
+        {"mqtt.port", CfgGroup::kBearer, MqttMode::kStaged},
+        {"mqtt.user", CfgGroup::kBearer, MqttMode::kStaged},
+        {"mqtt.pass", CfgGroup::kBearer, MqttMode::kStaged},
+        {"mqtt.client_id", CfgGroup::kBearer, MqttMode::kStaged},
+        {"mqtt.tls", CfgGroup::kBearer, MqttMode::kStaged},
+        {"gnss.const.gps", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.const.bds", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.const.glo", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.const.gal", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.out.gga", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.out.gsa", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.out.gsv", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.out.gst", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.out.rmc", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.ppp", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.sat_track", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.cutoff", CfgGroup::kNone, MqttMode::kRo},
+        {"gnss.gga_gate.enabled", CfgGroup::kNone, MqttMode::kRo},
+        {"net.enable", CfgGroup::kNone, MqttMode::kRo},
+        {"mqtt.enable", CfgGroup::kNone, MqttMode::kRo},
+        {"bt.wl.add", CfgGroup::kNone, MqttMode::kNone},
+        {"bt.wl.del", CfgGroup::kNone, MqttMode::kNone},
+        {"bt.pair_next", CfgGroup::kNone, MqttMode::kNone},
+        {"factory.sn", CfgGroup::kNone, MqttMode::kNone},
+        {"phone.height", CfgGroup::kNone, MqttMode::kNone},
+        {"phone.sn_pn", CfgGroup::kNone, MqttMode::kNone},
+    };
+    TEST_ASSERT_EQUAL_size_t(keyTable().size(), std::size(rows));
+    for (const auto &row : rows) {
+        const auto *spec = findKey(row.name);
+        TEST_ASSERT_NOT_NULL(spec);
+        const auto meta = cfgMeta(spec->id);
+        TEST_ASSERT_EQUAL(row.group, meta.group);
+        TEST_ASSERT_EQUAL(row.mode, meta.mqtt);
+        TEST_ASSERT_EQUAL(row.mode == MqttMode::kRw || row.mode == MqttMode::kStaged,
+                          (spec->access & access::kMqtt) != 0U);
+    }
+    TEST_ASSERT_NULL(findKey("pair.phone_confirm"));
+    TEST_ASSERT_NULL(findKey("pair.factory_bypass"));
+}
+
+/** @brief 验证每个告警键的边界和四种调用方。 */
+void testAlarmMatrix()
+{
+    using namespace settings;
+    struct Row {
+        KeyId id;
+        const char *min;
+        const char *max;
+        const char *low;
+        const char *high;
+    };
+    constexpr Row rows[]{
+        {kNetLostEnable, "0", "1", "-1", "2"},   {kNetLostThreshold, "10", "3600", "9", "3601"},
+        {kNetLostBeep, "0", "1", "-1", "2"},     {kNetLostMask, "1", "7", "0", "8"},
+        {kSpkVolume, "0", "100", "-1", "101"},   {kSpkMute, "0", "65535", "-1", "65536"},
+        {kSpkDelay, "0", "60", "-1", "61"},      {kSpkLostVolume, "0", "255", "101", "256"},
+        {kSpkLostTone, "0", "255", "-1", "256"}, {kSpkLed, "0", "1", "-1", "2"},
+        {kSpkVibrate, "0", "1", "-1", "2"}};
+    MockBackendState state{};
+    Service service{};
+    bindMock(state, service);
+    Ticket ticket{};
+    for (const auto &row : rows) {
+        const auto *spec = keyAt(row.id);
+        TEST_ASSERT_NOT_NULL(spec);
+        for (const auto caller : {Caller::kConsole, Caller::kWeb, Caller::kPhone, Caller::kMqtt}) {
+            const bool locked = caller == Caller::kPhone && row.id >= kSpkVolume;
+            for (const auto *value : {row.min, row.max, row.low, row.high}) {
+                const bool valid = value == row.min || value == row.max;
+                const auto before = state.postCalls;
+                TEST_ASSERT_EQUAL(locked  ? Error::kLocked
+                                  : valid ? Error::kOk
+                                          : Error::kBadValue,
+                                  service.set(spec->name, value, caller, ticket));
+                TEST_ASSERT_EQUAL_INT(before + (valid && !locked ? 1 : 0), state.postCalls);
+            }
+        }
+    }
+    const std::array mixed{FieldWrite{kSpkVolume, "100"}, FieldWrite{kNetLostBeep, "1"}};
+    TEST_ASSERT_EQUAL(Error::kUnknownKey, service.setNetGroup(mixed, Caller::kMqtt, ticket));
+}
+
 } // namespace
 
 /** @brief Unity 每用例前置钩子。 */
@@ -552,6 +683,8 @@ void tearDown() {}
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(testCfgMetadata);
+    RUN_TEST(testAlarmMatrix);
     RUN_TEST(testPermissionsAndFactoryLock);
     RUN_TEST(testNetKeysPermissionsAndPost);
     RUN_TEST(testNtripGroupValidation);

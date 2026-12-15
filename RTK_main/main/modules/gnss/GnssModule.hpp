@@ -24,6 +24,7 @@
 #include "def/GnssDef.hpp"
 #include "demux/Demux.hpp"
 #include "fw/Command.hpp"
+#include "settings/Types.hpp"
 #include "fw/Result.hpp"
 #include "gnss/Controller.hpp"
 #include "gnss/NmeaParser.hpp"
@@ -881,6 +882,7 @@ private:
     PendingApply pending_apply_ = PendingApply::kNone;
     GnssApply last_apply_ = GnssApply::kNone;
     uint32_t apply_seq_ = 0U;
+    settings::Caller rate_caller_{};
     uint8_t pending_prev_rate_ = 0U;
 
     uint32_t pending_seq_ = 0U;

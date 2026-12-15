@@ -342,16 +342,21 @@ void GnssModule::cmdSetRate(const fw::Command &cmd, uint32_t nowMs,
         if (!fw::isOk(result.status)) {
             return;
         }
+        const bool changed = rover.rateHz != cmd.args[0];
         rover.rateHz = cmd.args[0];
         controller().setOutputPlan(makePlan());
         last_apply_ = GnssApply::kOk;
         ++apply_seq_;
         publishStatus(nowMs);
+        if (changed) {
+            ctx().storage.cfgChanged(settings::CfgGroup::kGnss, settings::cfgCaller(cmd));
+        }
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
         result.status = fw::Result::kOk;
         return;
     }
     // 两阶段提交（ADR-0012 §2.4）：先暂存并重配，成功后才写 NVS；失败由 tickPendingApply 回滚。
+    rate_caller_ = settings::cfgCaller(cmd);
     pending_prev_rate_ = ensureRoverCfg().rateHz;
     ensureRoverCfg().rateHz = cmd.args[0];
     pending_apply_ = PendingApply::kRate;
@@ -516,9 +521,13 @@ void GnssModule::cmdApplyGgaGate(const fw::Command &cmd, fw::CommandResult &resu
     if (!fw::isOk(result.status)) {
         return;
     }
+    const bool changed = gga_gate_cfg_.minSats != next.minSats;
     gga_gate_cfg_ = next;
     gga_gate_ = gate;
     publishGgaGateStatus();
+    if (changed) {
+        ctx().storage.cfgChanged(settings::CfgGroup::kGnss, settings::cfgCaller(cmd));
+    }
     ctx().data.configRev.fetch_add(1U, std::memory_order_release);
 }
 

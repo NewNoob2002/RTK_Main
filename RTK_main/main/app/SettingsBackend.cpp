@@ -14,7 +14,7 @@
 
 #include "AppContext.hpp"
 #include "settings/MqttKeys.hpp"
-#include "settings/NtripKeys.hpp"
+#include "settings/CfgKeys.hpp"
 
 namespace app {
 namespace {
@@ -375,11 +375,35 @@ bool getMqttSetting(const data::DataCenter &data, KeyId key, Value &out) noexcep
     return true;
 }
 
+/** @brief 读取告警整记录中的单个值。 @param data: 共享主题。 @param key: 告警编号。 @param[out] out: 当前值。 @retval 已读取。 */
+bool getAlarmSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
+{
+    int32_t value{};
+    if (key <= settings::kNetLostMask) {
+        const auto cfg = data.netLostConfig.read();
+        const std::array<int32_t, 4U> values{cfg.enable, cfg.thresholdS, cfg.beep, cfg.monitorMask};
+        value = values[static_cast<size_t>(key) - static_cast<size_t>(settings::kNetLostEnable)];
+    } else {
+        const auto cfg = data.speakerParams.read();
+        const std::array<int32_t, settings::kSpeakerFields> values{
+            cfg.volume,    cfg.mute_s, cfg.delay_s, cfg.lost_volume,
+            cfg.lost_tone, cfg.led,    cfg.vibrate};
+        value = values[static_cast<size_t>(key) - static_cast<size_t>(settings::kSpkVolume)];
+    }
+    out = settings::keyAt(key)->type == settings::KeyKind::kBool
+              ? Value{.kind = ValueKind::kBool, .boolVal = value != 0}
+              : Value{.number = value};
+    return true;
+}
+
 /** @brief 从已发布快照读取当前配置值。 @param ctx: 后端。 @param key: 键编号。 @param[out] out: 值。 @retval 是否提供该值。 */
 bool getSetting(void *ctx, KeyId key, Value &out) noexcept
 {
     const auto &data = context(ctx).data;
-    if (key >= KeyId::kNetEnable) {
+    if (key >= settings::kNetLostEnable && key <= settings::kSpkVibrate) {
+        return getAlarmSetting(data, key, out);
+    }
+    if (settings::cellularKey(key)) {
         if (!data.netConfig.read().available) {
             return false;
         }
@@ -548,6 +572,10 @@ fw::Result postSettingCommand(void *ctx, Owner owner, const fw::Command &cmd, Ca
         return fw::Result::kNotSupported;
     }
     auto queued = cmd;
+    // Executor 不向归属模块暴露 caller。只用载荷外的空闲字节，保留完整 32 B 手机记录。
+    if (queued.argLen < queued.args.size()) {
+        queued.args.back() = static_cast<uint8_t>(caller); // Caller 底层为 uint8_t。
+    }
     queued.target = id(owner == Owner::kGnss ? ModuleKind::kGnss : ModuleKind::kStorage);
     rtos::Ticket ticket{};
     // 上面的静态断言保证调用方枚举的对应关系。

@@ -2,7 +2,8 @@
 // 纯函数，无全局可变状态，不阻塞、不分配堆，线程/ISR 安全。
 #include "settings/Registry.hpp"
 #include "settings/MqttKeys.hpp"
-#include "settings/NtripKeys.hpp"
+#include "settings/CfgKeys.hpp"
+#include <cstring>
 
 #include <algorithm>
 #include <array>
@@ -938,9 +939,29 @@ void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
     out = {.kind = Kind, .supported = true, .minValue = Min, .maxValue = Max};
 }
 
+/** @brief 累加单个已校验告警字段。 @param val: 规范整数。 @param cmd: 同组命令。 @retval 是否成功。 */
+template <uint8_t Verb, size_t Index>
+bool encodeAlarm(const CanonicalValue &val, fw::Command &cmd) noexcept
+{
+    AlarmPatch patch{};
+    if (cmd.argLen != 0U) {
+        std::memcpy(&patch, cmd.args.data(), sizeof(patch));
+    }
+    constexpr uint16_t kBit = 1U << Index;
+    if ((patch.mask & kBit) != 0U) {
+        return false;
+    }
+    patch.mask |= kBit;
+    patch.values[Index] = static_cast<uint16_t>(val.number); // 注册表已限制到 0..65535。
+    cmd.verb = Verb;
+    cmd.argLen = sizeof(patch);
+    std::memcpy(cmd.args.data(), &patch, sizeof(patch));
+    return true;
+}
+
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
 // 编号 kCount 保留为空项，键表内没有对应条目。
-constexpr std::array<KeySpec, static_cast<size_t>(kNtripRev2)> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(kSpkVibrate)> kLocalRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1048,10 +1069,54 @@ constexpr std::array<KeySpec, static_cast<size_t>(kNtripRev2)> kRegistry{{
      &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
      access::kStandardAll},
     {kNtripTls, "ntrip.tls", KeyKind::kBool, Owner::kNet, 0U, nullptr,
-     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kStandardAll},
     {kNtripRev2, "ntrip.rev2", KeyKind::kBool, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+    {kNetLostEnable, "ind.netlost.enable", KeyKind::kBool, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 0U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kNetLostThreshold, "ind.netlost.threshold_s", KeyKind::kIntRange, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 1U>, &domainNtrip<KeyKind::kIntRange, 10, 3600>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kNetLostBeep, "ind.netlost.beep", KeyKind::kBool, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 2U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kNetLostMask, "ind.netlost.mask", KeyKind::kIntRange, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 3U>, &domainNtrip<KeyKind::kIntRange, 1, 7>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kSpkVolume, "spk.volume", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 0U>, &domainNtrip<KeyKind::kIntRange, 0, 100>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkMute, "spk.mute_s", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 1U>, &domainNtrip<KeyKind::kIntRange, 0, 65535>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkDelay, "spk.delay_s", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 2U>, &domainNtrip<KeyKind::kIntRange, 0, 60>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkLostVolume, "spk.lost_volume", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 3U>, &domainNtrip<KeyKind::kIntRange, 0, 255>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkLostTone, "spk.lost_tone", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 4U>, &domainNtrip<KeyKind::kIntRange, 0, 255>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkLed, "spk.led", KeyKind::kBool, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 5U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkVibrate, "spk.vibrate", KeyKind::kBool, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 6U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kLocalOnly},
 }};
+
+constexpr auto kRegistry = [] {
+    auto table = kLocalRegistry;
+    for (auto &spec : table) {
+        const auto mode = cfgMeta(spec.id).mqtt;
+        if (mode == MqttMode::kRw || mode == MqttMode::kStaged) {
+            spec.access |= access::kMqtt;
+        }
+    }
+    return table;
+}();
 
 } // namespace
 
@@ -1099,6 +1164,16 @@ Error validateValue(const KeySpec &spec, const Domain &dom, std::string_view tex
     case KeyKind::kBool:
         return validateBool(text, out);
     case KeyKind::kIntRange:
+        if (spec.id == kSpkLostVolume) {
+            constexpr int32_t kMaxVolume = 100;
+            CanonicalValue value{};
+            if (validateIntRange(dom.minValue, dom.maxValue, text, value) != Error::kOk ||
+                (value.number > kMaxVolume && value.number != UINT8_MAX)) {
+                return Error::kBadValue;
+            }
+            out = value;
+            return Error::kOk;
+        }
         return validateIntRange(dom.minValue, dom.maxValue, text, out);
     case KeyKind::kMac:
         return validateMac(text, out);

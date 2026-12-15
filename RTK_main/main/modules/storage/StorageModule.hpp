@@ -2,6 +2,7 @@
 // 由 kLink 执行器任务调用；NVS 读写可阻塞，非 ISR 安全。
 #pragma once
 #include <span>
+#include "settings/CfgKeys.hpp"
 
 #include "app/BootConfig.hpp"
 #include "data/AppData.hpp"
@@ -23,11 +24,24 @@ public:
     static constexpr uint8_t kEraseUserForWeb = 252U;
     static constexpr uint8_t kEraseUser = 1U;
     static constexpr uint8_t kEraseFactory = 2U;
+    using CfgHook = void (*)(uint32_t, settings::CfgGroup, settings::Caller) noexcept;
+    /** @brief 绑定变更监听，回调仅投递事件，不阻塞。 @param hook: kIo 或 kLink 调用的线程安全监听。 @note 启动前绑定。 */
+    void bindCfgHook(CfgHook hook) noexcept
+    {
+        cfg_hook_ = hook;
+    }
+    /** @brief 读取跨重启配置序号。 @retval 当前序号。 @note 任意任务。 */
+    [[nodiscard]] uint32_t cfgRev() const noexcept
+    {
+        return cfg_rev_.load();
+    }
+    /** @brief 已提交的白名单变更记账。 @param group: 组。 @param src: 调用方。 @note kIo 或 kLink，NVS 可阻塞。 */
+    void cfgChanged(settings::CfgGroup group, settings::Caller src) noexcept;
     /** @brief 保存并发布配对策略。 @param cfg: 待保存策略。 @retval true 提交成功。 @note DEV 控制台任务，可阻塞，非 ISR。 */
     [[nodiscard]] bool savePairPolicy(store::PairPolicy cfg) noexcept;
-    /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 DEV 控制台，NVS 可阻塞，非 ISR。 */
+    /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 kLink，NVS 可阻塞，非 ISR。 */
     [[nodiscard]] bool saveNetLost(store::NetLostConfig cfg) noexcept;
-    /** @brief 保存喇叭参数。 @param cfg: 提示设置。 @retval true 已提交。 @note 控制台任务，可阻塞。 */
+    /** @brief 保存喇叭参数。 @param cfg: 提示设置。 @retval true 已提交。 @note 仅 kLink，可阻塞。 */
     [[nodiscard]] bool saveSpeaker(const spk_params_t &cfg) noexcept;
     constexpr StorageModule() noexcept = default;
     /**
@@ -216,6 +230,13 @@ public:
     [[nodiscard]] bool consumeBtPairNext() noexcept;
 
 private:
+    void loadCfgRev(bool ready) noexcept;
+    void saveCfgRev() noexcept;
+    std::atomic<bool> cfg_retry_{};
+    uint32_t cfg_retry_ms_{};
+    std::atomic<uint32_t> cfg_rev_{};
+    CfgHook cfg_hook_{};
+    [[nodiscard]] fw::Result applyAlarm(const fw::Command &cmd) noexcept;
     struct DebouncedState {
         bool known = false;
         bool pending = false;
@@ -354,7 +375,8 @@ private:
     /** @brief 记录白名单写入结果并发布状态。 @param error: NVS 写入结果。 @param count: 写入条数。
      * @note 仅 kLink，poll 内调用。 */
     void recordWhitelistSave(esp_err_t error, size_t count) noexcept;
-    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch, bool navStandby = false) noexcept;
+    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch, settings::Caller src,
+                                       bool navStandby = false) noexcept;
     [[nodiscard]] fw::Result applyApnGroup(const fw::Command &cmd) noexcept;
     /**
      * @brief  同步把当前内存白名单写入 NVS（供 S2 命令与去抖共享）

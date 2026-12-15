@@ -4,16 +4,24 @@ import type { Caps, Catalog } from "../../src/core/protocol";
 import { settingFor, SETTINGS, validSettingValue, type Setting } from "../../src/schema/settings";
 
 const BOOL_KEYS = [
+    "ind.netlost.enable", "ind.netlost.beep", "spk.led", "spk.vibrate",
     "gnss.const.gps", "gnss.const.bds", "gnss.const.glo", "gnss.const.gal", "gnss.gga_gate.enabled",
     "bt.pair_next", "net.enable", "ntrip.enable", "ntrip.tls", "mqtt.enable", "mqtt.tls",
 ] as const;
 const PERIOD_KEYS = ["gnss.out.gga", "gnss.out.gsa", "gnss.out.gsv", "gnss.out.gst", "gnss.out.rmc"] as const;
 const ENUMS = [
+    { key: "spk.lost_volume", values: [...Array.from({ length: 101 }, (_, i) => i), 255], invalid: "101", unit: undefined },
     { key: "gnss.rate", values: [1, 2, 5, 10, 20], invalid: "4", unit: "Hz" },
     { key: "net.auth", values: [0, 1, 2, 3], invalid: "4", unit: undefined },
     { key: "rtcm.source", values: ["auto", "phone", "ntrip"], invalid: "AUTO", unit: undefined },
 ] as const;
 const INTEGERS = [
+    { key: "ind.netlost.threshold_s", min: 10, max: 3600, unit: "s" },
+    { key: "ind.netlost.mask", min: 1, max: 7, unit: undefined },
+    { key: "spk.volume", min: 0, max: 100, unit: undefined },
+    { key: "spk.mute_s", min: 0, max: 65535, unit: "s" },
+    { key: "spk.delay_s", min: 0, max: 60, unit: "s" },
+    { key: "spk.lost_tone", min: 0, max: 255, unit: undefined },
     { key: "gnss.cutoff", min: 0, max: 90, unit: "°" },
     { key: "gnss.gga_gate.min_sats", min: 0, max: 40, unit: "satellites" },
     { key: "mqtt.port", min: 1, max: 65535, unit: undefined },

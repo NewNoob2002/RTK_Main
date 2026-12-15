@@ -213,6 +213,13 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
         return;
     }
     data.mqttConfig.write(cfg);
+    if (cfg.host != previous.host || cfg.port != previous.port || cfg.tls != previous.tls ||
+        cfg.pass != previous.pass || cfg.clientId != previous.clientId ||
+        cfg.user != previous.user) {
+        cfgChanged(settings::CfgGroup::kBearer, settings::cfgCaller(cmd));
+    } else if (cfg.interval != previous.interval) {
+        cfgChanged(settings::CfgGroup::kReport, settings::cfgCaller(cmd));
+    }
     result.status = fw::Result::kOk;
 }
 

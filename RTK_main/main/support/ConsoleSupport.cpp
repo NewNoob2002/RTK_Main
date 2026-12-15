@@ -30,6 +30,8 @@ namespace {
 [[nodiscard]] bool persistsSettings(ModuleKind module, const fw::Command &cmd) noexcept
 {
     switch (module) {
+    case ModuleKind::kStorage:
+        return cmd.verb == verb(StorageVerb::kSetSpeakerTone);
     case ModuleKind::kBtLink:
         return cmd.verb == verb(LinkVerb::kWhitelistClear) ||
                cmd.verb == verb(LinkVerb::kWhitelistAdd) ||
@@ -223,7 +225,6 @@ const char *settingsErrorText(settings::Error error) noexcept
 bool submitSetting(std::string_view key, std::string_view value, bool factoryUnlocked,
                    uint32_t timeoutMs, fw::CommandResult &out, settings::Error &errOut) noexcept
 {
-    constexpr uint32_t kPollStepMs = 20U;
     out = {};
     settings::Ticket ticket{};
     auto &service = appContext().settings;
@@ -233,6 +234,14 @@ bool submitSetting(std::string_view key, std::string_view value, bool factoryUnl
         errOut = postErr;
         return false;
     }
+    return waitSetting(ticket, timeoutMs, out, errOut);
+}
+
+bool waitSetting(const settings::Ticket &ticket, uint32_t timeoutMs, fw::CommandResult &out,
+                 settings::Error &errOut) noexcept
+{
+    constexpr uint32_t kPollStepMs = 20U;
+    const auto &service = appContext().settings;
     const uint32_t startMs = rtos::nowMs();
     for (;;) {
         const auto state = service.poll(ticket, out);

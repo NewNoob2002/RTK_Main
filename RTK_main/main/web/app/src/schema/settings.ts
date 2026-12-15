@@ -1,7 +1,7 @@
 // V1 可写设置及其确认来源。输出周期以目录提供的毫秒值为准。
 export type SettingValue = boolean | number | string | { readonly set: boolean };
 export type ClearBy = "config" | "status:bt" | "catalog" | "ack";
-type Page = "gnss" | "output" | "network" | "ntrip" | "bluetooth" | "factory";
+type Page = "system" | "gnss" | "output" | "network" | "ntrip" | "bluetooth" | "factory";
 
 type Domain =
     | { readonly kind: "boolean" }
@@ -70,6 +70,17 @@ export const SETTINGS = {
     "bt.wl.del": confirmedBy(config("bt.wl.del", "bluetooth", text(17, MAC, 17)), "status:bt"),
     "bt.pair_next": config("bt.pair_next", "bluetooth", BOOL),
     "factory.sn": { ...config("factory.sn", "factory", text(16, /^[0-9A-Za-z-]+$/, 1)), factory: true },
+    "ind.netlost.enable": config("ind.netlost.enable", "system", BOOL),
+    "ind.netlost.threshold_s": config("ind.netlost.threshold_s", "system", integer(10, 3600), "s"),
+    "ind.netlost.beep": config("ind.netlost.beep", "system", BOOL),
+    "ind.netlost.mask": config("ind.netlost.mask", "system", integer(1, 7)),
+    "spk.volume": config("spk.volume", "system", integer(0, 100)),
+    "spk.mute_s": config("spk.mute_s", "system", integer(0, 65535), "s"),
+    "spk.delay_s": config("spk.delay_s", "system", integer(0, 60), "s"),
+    "spk.lost_volume": config("spk.lost_volume", "system", { kind: "enum", values: [...Array.from({ length: 101 }, (_, i) => i), 255] }),
+    "spk.lost_tone": config("spk.lost_tone", "system", integer(0, 255)),
+    "spk.led": config("spk.led", "system", BOOL),
+    "spk.vibrate": config("spk.vibrate", "system", BOOL),
     "net.enable": config("net.enable", "network", BOOL),
     "net.apn": config("net.apn", "network", text(31, MODEM_TEXT)),
     "net.user": config("net.user", "network", text(31, MODEM_TEXT)),

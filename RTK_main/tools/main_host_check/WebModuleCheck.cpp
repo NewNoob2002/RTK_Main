@@ -3010,6 +3010,9 @@ void testCellularStatusAndTable()
         });
     };
     round();
+    assert(saw(R"("ind.netlost.threshold_s":{"min":10,"max":3600})"));
+    assert(saw(R"("spk.volume":{"min":0,"max":100})"));
+    assert(saw(R"("ind.netlost.enable":)") && saw(R"("spk.mute_s":)"));
     assert(saw(R"("phase":"ready")") && saw(R"("sim":"ready")") && saw(R"("csq":16)") &&
            saw(R"("ip":"10.0.0.2")"));
 
@@ -3075,6 +3078,23 @@ void testCellularStatusAndTable()
     fetch(R"({"t":"cmd","id":74,"name":"ntrip.table"})");
     assert(saw(R"("id":74,"ok":false,"err":"failed")"));
     assert(s_runtime.tableSeq.load() == 3U);
+    // 合法的长身份与 caster 字段曾可在一帧内返回，增加告警设置后也不能使握手卡死。
+    auto mqtt = s_ctx.data.mqttConfig.read();
+    const auto fill = [](auto &field) {
+        field.fill('a');
+        field.back() = 0;
+    };
+    fill(mqtt.host);
+    fill(mqtt.clientId);
+    fill(mqtt.user);
+    fill(cfg.host);
+    s_ctx.data.mqttConfig.write(mqtt);
+    s_ctx.data.ntripConfig.write(cfg);
+    const auto len = app::web_cfg::buildConfigFrame(s_ctx.settings, encoded);
+    const std::string_view config{encoded.data(), len};
+    assert(len > 0U && config.find(R"("mqtt.client_id":"aaaa)") != std::string_view::npos);
+    assert(config.find(R"("ntrip.host":"aaaa)") != std::string_view::npos);
+    s_ctx.data.mqttConfig.write({});
     s_ctx.web.stopBoot();
     s_ctx.web.unbindStorage();
 }

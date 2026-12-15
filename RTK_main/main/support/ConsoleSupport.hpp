@@ -107,4 +107,7 @@ void formatMac(const core::BtAddr &addr, std::span<char, kMacStrBuf> out) noexce
                                  uint32_t timeoutMs, fw::CommandResult &out,
                                  settings::Error &errOut) noexcept;
 
+/** @brief 等待控制台已提交的配置事务。 @param ticket: 设置凭据。 @param timeoutMs: 等待上限。 @param[out] out: 命令结果。 @param[out] errOut: 设置状态。 @retval 是否成功。 @note 仅控制台任务，可阻塞。 */
+[[nodiscard]] bool waitSetting(const settings::Ticket &ticket, uint32_t timeoutMs,
+                               fw::CommandResult &out, settings::Error &errOut) noexcept;
 } // namespace app

@@ -53,6 +53,33 @@ extern "C" {
 #include "modules/system/FactoryReset.hpp"
 #include "modules/system/SystemModule.hpp"
 
+#include "modules/indicator/IndicatorModule.hpp"
+
+namespace app::indicator {
+/** @brief 控制台联测不驱动物理指示器。 @retval 未支持。 */
+fw::Status play(Source, PatternId, Mask) noexcept
+{
+    return fw::Status::kNotSupported;
+}
+/** @brief 主机不播放自定义节奏。 @retval 未支持。 */
+fw::Status play(Source, const PatternSpec &) noexcept
+{
+    return fw::Status::kNotSupported;
+}
+/** @brief 主机无输出。 */
+void stopAll() noexcept {}
+/** @brief 读取空快照。 @retval 默认状态。 */
+Snapshot snapshot() noexcept
+{
+    return {};
+}
+/** @brief 主机不测试 GPIO。 @retval 未支持。 */
+fw::Status test(Mask, uint32_t) noexcept
+{
+    return fw::Status::kNotSupported;
+}
+} // namespace app::indicator
+
 namespace app {
 constinit bool s_factory_unlocked = false;
 /** @brief 模拟工厂命令状态。 @retval 当前解锁状态。 */
@@ -6816,6 +6843,133 @@ void pairPolicyPersistence()
     CHECK(reboot().phone0x44Confirm);
 }
 
+/** @brief 经真实设置服务、控制台和执行器验证组写、来源、失败与重启。 */
+void cfgTransactions()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "web_net_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    using namespace settings;
+    struct Event {
+        uint32_t revision{};
+        CfgGroup group{};
+        Caller src{};
+        unsigned calls{};
+    };
+    static constinit Event s_event{};
+    context.storage.bindCfgHook(+[](uint32_t rev, CfgGroup group, Caller src) noexcept {
+        s_event = {rev, group, src, s_event.calls + 1U};
+    });
+    CHECK(context.storage.cfgRev() == 0U);
+    const auto commit = [&](std::span<const FieldWrite> fields, Caller src) {
+        Ticket ticket{};
+        CHECK(context.settings.setNetGroup(fields, src, ticket) == Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == PollState::kDone);
+        return result.status;
+    };
+    const std::array net{FieldWrite{kNetLostThreshold, "34"}, FieldWrite{kNetLostMask, "3"},
+                         FieldWrite{kNetLostEnable, "0"}};
+    const std::array speaker{FieldWrite{kSpkVolume, "23"}, FieldWrite{kSpkMute, "65535"},
+                             FieldWrite{kSpkLed, "0"}};
+    auto writes = nvs_shim_blob_writes();
+    CHECK(fw::isOk(commit(net, Caller::kPhone)));
+    CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.group == CfgGroup::kNetLost &&
+          s_event.src == Caller::kPhone && s_event.revision == 1U);
+    CHECK(fw::isOk(commit(net, Caller::kWeb)));
+    CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.calls == 1U);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    CHECK(commit(speaker, Caller::kMqtt) == fw::Result::kIoError);
+    nvs_shim_set_write_fail(ESP_OK);
+    CHECK(context.storage.cfgRev() == 1U && context.data.speakerParams.read().volume == 80U);
+    // shim 统计写尝试，包含上述注入失败的一次。
+    CHECK(nvs_shim_blob_writes() == writes + 2U);
+    writes = nvs_shim_blob_writes();
+    CHECK(fw::isOk(commit(speaker, Caller::kMqtt)));
+    CHECK(s_event.group == CfgGroup::kSpk && s_event.src == Caller::kMqtt &&
+          s_event.revision == 2U);
+    CHECK(fw::isOk(commit(speaker, Caller::kConsole)));
+    CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.calls == 2U);
+    Ticket ticket{};
+    const std::array invalid{FieldWrite{kNetLostEnable, "1"}, FieldWrite{kNetLostMask, "8"}};
+    CHECK(context.settings.setNetGroup(invalid, Caller::kMqtt, ticket) == Error::kBadValue &&
+          !ticket.seq);
+    CHECK(!context.data.netLostConfig.read().enable && context.storage.cfgRev() == 2U);
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()) && context.storage.cfgRev() == 2U);
+    Value value{};
+    CHECK(context.settings.get("spk.mute_s", value) && value.number == 65535);
+    CHECK(context.settings.get("spk.led", value) && !value.boolVal);
+    CHECK(context.settings.get("ind.netlost.threshold_s", value) && value.number == 34);
+    char ind[] = "ind", name[] = "netlost", set[] = "set", enable[] = "1", threshold[] = "0010",
+         beep[] = "1", mask[] = "5";
+    std::array args{ind, name, set, enable, threshold, beep, mask};
+    const auto &cmd = indicatorCmds().front();
+    cli::setOutSink(&captureStoreConsole, false);
+    s_store_log.consoleSize = 0U;
+    writes = nvs_shim_blob_writes();
+    s_consoleDelay = +[]() noexcept { runExecutorRound(s_linkRound); };
+    CHECK(cmd.handler(cmd.ctx, 6, args.data()) == 0 && s_store_log.consoleSize == 0U);
+    CHECK(s_event.src == Caller::kConsole && s_event.group == CfgGroup::kNetLost &&
+          s_event.revision == 3U);
+    CHECK(cmd.handler(cmd.ctx, 2, args.data()) == 0);
+    const std::string_view line{s_store_log.console.data(), s_store_log.consoleSize};
+    CHECK(line == "enable=1 threshold_s=10 beep=1 mask=3\n");
+    s_consoleDelay = +[]() noexcept { runExecutorRound(s_linkRound); };
+    CHECK(cmd.handler(cmd.ctx, 7, args.data()) == 0 &&
+          context.data.netLostConfig.read().monitorMask == 5U);
+    mask[0] = '8';
+    CHECK(cmd.handler(cmd.ctx, 7, args.data()) != 0 && context.storage.cfgRev() == 4U);
+    CHECK(nvs_shim_blob_writes() == writes + 2U);
+    cli::setOutSink(nullptr, false);
+    const std::array ntrip{FieldWrite{KeyId::kNtripHost, "base.test"},
+                           FieldWrite{KeyId::kNtripPort, "2101"}, FieldWrite{kNtripTls, "1"},
+                           FieldWrite{kNtripRev2, "1"}};
+    CHECK(fw::isOk(commit(ntrip, Caller::kWeb)));
+    CHECK(s_event.src == Caller::kWeb && s_event.group == CfgGroup::kNtrip &&
+          s_event.revision == 5U);
+    CHECK(fw::isOk(commit(ntrip, Caller::kMqtt)) && context.storage.cfgRev() == 5U);
+    const std::array report{FieldWrite{KeyId::kMqttInterval, "23"}};
+    CHECK(fw::isOk(commit(report, Caller::kMqtt)) && s_event.group == CfgGroup::kReport &&
+          s_event.revision == 6U);
+    CHECK(fw::isOk(commit(report, Caller::kWeb)) && s_event.calls == 6U);
+    const std::array apn{FieldWrite{KeyId::kNetApn, "example"}};
+    CHECK(fw::isOk(commit(apn, Caller::kPhone)) && s_event.group == CfgGroup::kBearer &&
+          s_event.revision == 7U);
+    CHECK(fw::isOk(commit(apn, Caller::kPhone)) && s_event.calls == 7U);
+    // 记录已保存但序号暂时写失败，重试不重复提交或通知。
+    nvs_shim_add_key_fail("cfg_rev", ESP_FAIL, 0U);
+    CHECK(fw::isOk(commit(net, Caller::kWeb)) && s_event.calls == 8U);
+    nvs_shim_clear_key_fail();
+    s_clock += 2000U;
+    static_cast<void>(context.storage.poll(s_clock));
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()) && context.storage.cfgRev() == 8U &&
+          s_event.calls == 8U);
+}
+
 /** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
 void netLostPersistence()
 {
@@ -7663,6 +7817,8 @@ int main(int argc, const char **raw_args)
         pairPolicyPersistence();
     } else if (std::strcmp(argv[1], "net_lost_persistence") == 0) {
         netLostPersistence();
+    } else if (std::strcmp(argv[1], "cfg_transactions") == 0) {
+        cfgTransactions();
     } else if (std::strcmp(argv[1], "speaker_session") == 0) {
         speakerSession();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {

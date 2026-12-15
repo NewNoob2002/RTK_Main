@@ -27,6 +27,8 @@ extern "C" {
 
 namespace app {
 namespace {
+static_assert(settings::kSetNetLost == verb(StorageVerb::kSetNetLost));
+static_assert(settings::kSetSpeaker == verb(StorageVerb::kSetSpeaker));
 /** @brief 恢复配对策略记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
 [[nodiscard]] store::PairPolicy loadPairPolicy(const BootConfig &boot) noexcept
 {
@@ -348,6 +350,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
+    loadCfgRev(ctx().bootConfig.userNvsReady);
     publishNetConfig();
     loadNtripConfig();
     loadMqttConfig();
@@ -410,6 +413,10 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     pollPhoneBlobs(rtos::nowMs());
     const uint32_t now = rtos::nowMs();
     pollNetEnable();
+    if (cfg_retry_.load() && now - cfg_retry_ms_ >= kRetryInitialMs) {
+        cfg_retry_ms_ = now;
+        saveCfgRev();
+    }
     if (!pending_ || (!powerSave_ && now - changed_ms_ < kDebounceMs) ||
         (attempted_ && now - attempt_ms_ < retry_ms_)) {
         return false;
@@ -982,8 +989,9 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
         result.status = fw::Result::kInvalidArg;
         return;
     }
-    auto cfg = data.ntripConfig.read();
-    // 控制台/Web 的 tls、rev2 仍为单键提交（Service 校验）；手机 0x12 v1 可与基础字段合并，
+    auto previous = data.ntripConfig.read();
+    auto cfg = previous;
+    // TLS、Rev2 与基础字段在同一事务中合并，
     // 整条记录只写一次 NVS，避免 TLS 开关与地址分两次生效。
     applyNtripRecordPatch(patch, cfg);
     if ((patch.mask & kNtripTlsPatch) != 0U) {
@@ -995,12 +1003,20 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
     if ((patch.mask & kNtripCaCustomPatch) != 0U) {
         cfg.caCustom = patch.value.caCustom;
     }
+    if (previous == cfg) {
+        result.status = fw::Result::kOk;
+        return;
+    }
     const esp_err_t saved = saveNtrip(cfg);
     if (saved != ESP_OK) {
         result.status = store::mapStoreError(saved);
         return;
     }
     data.ntripConfig.write(cfg);
+    previous.caCustom = cfg.caCustom;
+    if (previous != cfg) {
+        cfgChanged(settings::CfgGroup::kNtrip, settings::cfgCaller(cmd));
+    }
     result.status = fw::Result::kOk;
 }
 
@@ -1030,10 +1046,12 @@ void StorageModule::publishApn(const ApnConfig &apn) noexcept
     ctx().data.netConfig.write(net_view_);
 }
 
-/** @brief 一次提交 4G 开关和 APN。 @param patch: 待写字段。 @param navStandby: 关闭后允许 Nav 待机。 @retval 提交结果。 @note 仅 kLink。 */
-fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noexcept
+/** @brief 一次提交 4G 开关和 APN。 @param patch: 待写字段。 @param src: 设置来源。 @param navStandby: 关闭后允许 Nav 待机。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::commitApn(const ApnPatch &patch, settings::Caller src,
+                                    bool navStandby) noexcept
 {
-    auto apn = ctx().data.apnConfig.read();
+    const auto previous = ctx().data.apnConfig.read();
+    auto apn = previous;
     if ((patch.mask & 1U) != 0U) {
         apn.apn = patch.value.apn;
     }
@@ -1048,7 +1066,11 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noex
     }
     apn.configured = apn.configured || patch.mask != 0U;
     const bool enable = patch.hasEnable ? patch.enable : net_view_.enable;
-    const esp_err_t saved = net_store::save({.apn = apn, .enable = enable});
+    const bool changed = apn.apn != previous.apn || apn.user != previous.user ||
+                         apn.pass != previous.pass || apn.auth != previous.auth;
+    // 同值也要刷新尚未就绪的拨号令牌，防止接受旧 Ready。
+    const bool save = changed || patch.hasEnable || previous.configured != apn.configured;
+    const esp_err_t saved = save ? net_store::save({.apn = apn, .enable = enable}) : ESP_OK;
     if (saved != ESP_OK) {
         return store::mapStoreError(saved);
     }
@@ -1064,6 +1086,9 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noex
         ++net_view_.enableRevision;
     }
     publishApn(apn);
+    if (changed) {
+        cfgChanged(settings::CfgGroup::kBearer, src);
+    }
     if (patch.hasEnable) {
         ctx().data.uiEvents.notifyWake();
     }
@@ -1088,9 +1113,10 @@ fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
         const bool navStandby = token == data.navDisableToken;
         data.navDisableToken = 0U;
         // Nav 关闭请求只提交开关，保留现有 APN 和认证方式。
-        return commitApn({.hasEnable = true, .enable = false}, navStandby);
+        return commitApn({.hasEnable = true, .enable = false}, settings::cfgCaller(cmd),
+                         navStandby);
     }
-    return commitApn(patch);
+    return commitApn(patch, settings::cfgCaller(cmd));
 }
 
 /** @brief 为待确认启用分配新凭据，拒收旧 APN 或已取消请求的 Ready。 @note 仅 kLink。 */
@@ -1138,7 +1164,8 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
             result.status = fw::Result::kInvalidArg;
             return;
         }
-        result.status = commitApn({.hasEnable = true, .enable = cmd.args[0] != 0U});
+        result.status =
+            commitApn({.hasEnable = true, .enable = cmd.args[0] != 0U}, settings::cfgCaller(cmd));
         return;
     }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图。
@@ -1154,7 +1181,7 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
     const std::array targets{&patch.value.apn, &patch.value.user, &patch.value.pass};
     std::copy(text.begin(), text.end(), targets[index]->begin());
     patch.mask = static_cast<uint8_t>(1U << index);
-    result.status = commitApn(patch);
+    result.status = commitApn(patch, settings::cfgCaller(cmd));
 }
 
 void StorageModule::setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -1278,6 +1305,21 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
+    case StorageVerb::kSetSpeakerTone: {
+        if (cmd.argLen != 2U || cmd.args[0] >= SPK_LEVELS || cmd.args[1] >= 4U) {
+            result.status = fw::Result::kInvalidArg;
+            break;
+        }
+        // 与远程设置在同一执行器合并，避免整条旧快照覆盖新参数。
+        auto cfg = ctx().data.speakerParams.read();
+        cfg.tones[cmd.args[0]] = cmd.args[1];
+        result.status = saveSpeaker(cfg) ? fw::Result::kOk : fw::Result::kIoError;
+        break;
+    }
+    case StorageVerb::kSetSpeaker:
+    case StorageVerb::kSetNetLost:
+        result.status = applyAlarm(cmd);
+        break;
     case StorageVerb::kSetMqttGroup:
         setMqttGroupCmd(cmd, result);
         break;
@@ -1323,6 +1365,69 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
         store::reopenWrites();
     }
 }
+/** @brief 在 kLink 合并已校验补丁并一次保存。 @param cmd: 告警命令。 @retval 执行结果。 @note NVS 可阻塞。 */
+fw::Result StorageModule::applyAlarm(const fw::Command &cmd) noexcept
+{
+    settings::AlarmPatch patch{};
+    if (cmd.argLen != sizeof(patch)) {
+        return fw::Result::kInvalidArg;
+    }
+    std::memcpy(&patch, cmd.args.data(), sizeof(patch));
+    const bool netLost = cmd.verb == settings::kSetNetLost;
+    const auto first = netLost ? settings::kNetLostEnable : settings::kSpkVolume;
+    const size_t count = netLost ? 4U : patch.values.size();
+    if (patch.mask == 0U || patch.mask >= (1U << count)) {
+        return fw::Result::kInvalidArg;
+    }
+    auto net = ctx().data.netLostConfig.read();
+    auto spk = ctx().data.speakerParams.read();
+    std::array<uint16_t, settings::kSpeakerFields> values{
+        spk.volume, spk.mute_s, spk.delay_s, spk.lost_volume, spk.lost_tone, spk.led, spk.vibrate};
+    if (netLost) {
+        values = {net.enable, net.thresholdS, net.beep, net.monitorMask};
+    }
+    const auto original = values;
+    for (size_t i = 0; i < count; ++i) {
+        if ((patch.mask & (1U << i)) == 0U) {
+            continue;
+        }
+        const auto id = static_cast<settings::KeyId>(static_cast<size_t>(first) + i);
+        settings::Domain domain{};
+        settings::keyAt(id)->domain({}, false, domain);
+        if (patch.values[i] < domain.minValue || patch.values[i] > domain.maxValue) {
+            return fw::Result::kInvalidArg;
+        }
+        values[i] = patch.values[i];
+    }
+    if (original == values) {
+        return fw::Result::kOk;
+    }
+    // 注册表已逐字段检查宽度；保留未开放的三档 tones。
+    const auto byte = [&](settings::KeyId key) {
+        const auto i = static_cast<size_t>(key) - static_cast<size_t>(first);
+        return static_cast<uint8_t>(values[i]); // 已验证字节字段范围 0..255。
+    };
+    if (netLost) {
+        net = {values[0] != 0U, values[1], values[2] != 0U, byte(settings::kNetLostMask)};
+        if (!saveNetLost(net)) {
+            return fw::Result::kIoError;
+        }
+    } else {
+        spk.volume = byte(settings::kSpkVolume);
+        spk.mute_s = values[1];
+        spk.delay_s = byte(settings::kSpkDelay);
+        spk.lost_volume = byte(settings::kSpkLostVolume);
+        spk.lost_tone = byte(settings::kSpkLostTone);
+        spk.led = byte(settings::kSpkLed);
+        spk.vibrate = byte(settings::kSpkVibrate);
+        if (!saveSpeaker(spk)) {
+            return fw::Result::kIoError;
+        }
+    }
+    cfgChanged(settings::cfgMeta(first).group, settings::cfgCaller(cmd));
+    return fw::Result::kOk;
+}
+
 bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
 {
     const auto &boot = ctx().bootConfig;

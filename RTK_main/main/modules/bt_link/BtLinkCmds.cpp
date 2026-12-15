@@ -226,44 +226,51 @@ int cmdUntrust(void *, int argc, char **argv) noexcept
 
 constexpr int kSpeakerArgs = 5;
 constexpr size_t kSpeakerField = 3U;
-/** @brief 修改单项提示参数。 @param cfg: 当前快照。 @param args: 完整参数。 @retval 0 成功。 @note DEV 控制台，可阻塞。 */
-int setSpeaker(spk_params_t cfg, std::span<char *const> args) noexcept
+/** @brief 修改单项提示参数。 @param args: 完整参数。 @retval 0 成功。 @note DEV 控制台，可阻塞。 */
+int setSpeaker(std::span<char *const> args) noexcept
 {
     const std::string_view key{args[kSpeakerField]};
     uint32_t value{};
     if (!cli::parseU32(args[4], value) || value > UINT16_MAX) {
         return cli::fail("invalid value");
     }
-    if (key == "mute_s") {
-        cfg.mute_s = static_cast<uint16_t>(value); // 已校验范围 0..65535。
-    } else {
-        const auto byte = static_cast<uint8_t>(value & UINT8_MAX); // 掩码保留低 8 位。
-        if (value > UINT8_MAX) {
-            return cli::fail("invalid byte");
-        }
-        if (key == "volume") {
-            cfg.volume = byte;
-        } else if (key == "lost_volume") {
-            cfg.lost_volume = byte;
-        } else if (key == "delay_s") {
-            cfg.delay_s = byte;
-        } else if (key == "lost_tone" && (byte < 4U || byte == UINT8_MAX)) {
-            cfg.lost_tone = byte;
-        } else if (key == "led") {
-            cfg.led = byte;
-        } else if (key == "vibrate") {
-            cfg.vibrate = byte;
-        } else if (key == "level1" && byte < 4U) {
-            cfg.tones[0] = byte;
-        } else if (key == "level2" && byte < 4U) {
-            cfg.tones[1] = byte;
-        } else if (key == "level3" && byte < 4U) {
-            cfg.tones[2] = byte;
-        } else {
+    if (key != "mute_s" && value > UINT8_MAX) {
+        return cli::fail("invalid byte");
+    }
+    if (key == "lost_tone" && value >= 4U && value != UINT8_MAX) {
+        return cli::fail("unknown field or invalid tone");
+    }
+    if (key == "level1" || key == "level2" || key == "level3") {
+        if (value >= 4U) {
             return cli::fail("unknown field or invalid tone");
         }
+        fw::Command cmd{.target = id(ModuleKind::kStorage),
+                        .verb = verb(StorageVerb::kSetSpeakerTone),
+                        .argLen = 2U};
+        cmd.args[0] = static_cast<uint8_t>(key.back() - '1'); // 已匹配 level1..3，范围 0..2。
+        cmd.args[1] = static_cast<uint8_t>(value);            // 已限制为 0..3。
+        fw::CommandResult result{};
+        return submitRaw(cmd, result) && fw::isOk(result.status)
+                   ? 0
+                   : cli::fail("invalid value or save failed");
     }
-    return appContext().storage.saveSpeaker(cfg) ? 0 : cli::fail("invalid value or save failed");
+    constexpr uint32_t kTimeoutMs = 3000U;
+    for (const auto &spec : settings::keyTable()) {
+        if (settings::cfgMeta(spec.id).group != settings::CfgGroup::kSpk ||
+            spec.name.size() != key.size() + 4U || !spec.name.ends_with(key)) {
+            continue;
+        }
+        constexpr size_t kU16TextBytes = 6U;
+        std::array<char, kU16TextBytes> text{};
+        const int len = std::snprintf(text.data(), text.size(), "%u", static_cast<unsigned>(value));
+        fw::CommandResult result{};
+        settings::Error error{};
+        return len > 0 && static_cast<size_t>(len) < text.size() &&
+                       submitSetting(spec.name, text.data(), false, kTimeoutMs, result, error)
+                   ? 0
+                   : cli::fail("invalid value or save failed");
+    }
+    return cli::fail("unknown field or invalid tone");
 }
 /** @brief 查询提示参数或下发试响。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 @note 控制台任务，写 NVS 可阻塞。 */
 int cmdSpeaker(void *, int argc, char **argv) noexcept
@@ -301,7 +308,7 @@ int cmdSpeaker(void *, int argc, char **argv) noexcept
             return submitRaw(cmd, result) && report("speaker", result) ? 0 : cli::kCmdFail;
         }
         if (tone && argc == kSpeakerArgs && std::string_view{args[2]} == "set") {
-            return setSpeaker(cfg, args);
+            return setSpeaker(args);
         }
         return cli::fail(
             "usage: bt alarm test <tone> <vol|255> <s> | tone [show|set <field> <value>]");
