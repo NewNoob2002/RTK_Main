@@ -228,6 +228,26 @@ struct BatteryEstimate {
     bool chargeFull = false;
 };
 
+/** 由 kLink 持有的低电持续计时器。 */
+class LowBatteryTimer final {
+public:
+    /**
+     * @brief 判断电池供电且低于 10% 是否已持续至少指定时长（默认 120 s）
+     * @param nowMs: 当前单调时间（ms）
+     * @param onBattery: 已可靠确认 USB 不在位
+     * @param pct: 电量百分比，未知时用 kBatteryPctUnknown
+     * @param holdMs: 连续低电触发阈值（ms），默认产品值 kLowBatteryHoldMs（120000 ms）
+     * @retval true 低电持续时间已达阈值
+     * @retval false 条件未满足；供电变化或电量恢复/未知会清除计时
+     * @note 由调用方串行调用，不阻塞，支持 uint32_t 时钟回绕。
+     */
+    [[nodiscard]] bool isDue(uint32_t nowMs, bool onBattery, uint8_t pct,
+                             uint32_t holdMs = kLowBatteryHoldMs) noexcept;
+
+private:
+    std::optional<uint32_t> sinceMs_{};
+};
+
 /** 电量估算值类型，由 kLink 独占。 */
 class BatteryEstimator final {
 public:
@@ -256,37 +276,18 @@ private:
     void updateAdcCutoff(uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
     void onUsbEdge(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
     void stepUsb(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
-    void stepDischarge(uint32_t nowMs, uint8_t rawPct, uint8_t target) noexcept;
+    void stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed) noexcept;
 
     uint32_t edgeMs_ = 0U;
     uint32_t stepMs_ = 0U;
     uint32_t preMv_ = 0U;
     std::optional<uint32_t> readySinceMs_{};
+    LowBatteryTimer lowDropTimer_{}; // 显示直降独立计时，不影响 PW1
     BatteryEstimate estimate_{};
     uint8_t prePct_ = kBatteryPctUnknown;
     bool usbPrev_ = false;
     bool unplugHold_ = false;
     bool captureJump_ = false;
-};
-
-/** 由 kLink 持有的低电持续计时器。 */
-class LowBatteryTimer final {
-public:
-    /**
-     * @brief 判断电池供电且低于 10% 是否已持续至少指定时长（默认 120 s）
-     * @param nowMs: 当前单调时间（ms）
-     * @param onBattery: 已可靠确认 USB 不在位
-     * @param pct: 电量百分比，未知时用 kBatteryPctUnknown
-     * @param holdMs: 连续低电触发阈值（ms），默认产品值 kLowBatteryHoldMs（120000 ms）
-     * @retval true 低电持续时间已达阈值
-     * @retval false 条件未满足；供电变化或电量恢复/未知会清除计时
-     * @note 由调用方串行调用，不阻塞，支持 uint32_t 时钟回绕。
-     */
-    [[nodiscard]] bool isDue(uint32_t nowMs, bool onBattery, uint8_t pct,
-                             uint32_t holdMs = kLowBatteryHoldMs) noexcept;
-
-private:
-    std::optional<uint32_t> sinceMs_{};
 };
 
 // ---- OL7 电量格数（5 格，滞回抑制电压抖动） ----

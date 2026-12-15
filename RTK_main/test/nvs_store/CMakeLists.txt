@@ -25,6 +25,8 @@ add_executable(legacy_eeprom_test TestLegacyMigration.cpp FakeNvs.c
 target_include_directories(legacy_eeprom_test PRIVATE .
     "${root}/main" "${root}/components/nvs_store/include" "${root}/components/nvs_store/boot_include"
     "${root}/components/app_fw/include" "${root}/components/settings/include"
+    "${root}/components/link_core/include" "${root}/components/link_core/private_include"
+    "${root}/components/cellular/include" "${root}/components/device_proto/include"
     "${root}/tools/t13_host_check/shim/inc")
 target_compile_options(legacy_eeprom_test PRIVATE -Wall -Wextra -Werror -Wshadow
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>
@@ -34,4 +36,8 @@ foreach(scenario none bad_len bad_len_large unset golden v31 boundaries invalid 
                  write_failure readback_failure marker_failure scratch_failure freset)
     add_test(NAME legacy_eeprom_${scenario} COMMAND legacy_eeprom_test ${scenario}
         "${root}/test/fixtures/legacy_eeprom/v27_snpn.bin")
+endforeach()
+
+foreach(scenario init future old short)
+    add_test(NAME cfg_layout_${scenario} COMMAND legacy_eeprom_test layout_${scenario} unused)
 endforeach()

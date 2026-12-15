@@ -189,12 +189,21 @@ static void test_failed_write(void)
 /** @brief 核对用户与出厂擦除范围，两个 NVS 实例都保持挂载。 */
 static void test_reset(bool factory)
 {
-    const char *const user[] = {"gnss", "rtk", "link", "dbg", "boot", "net", "ntrip", "fence"};
+    /* 用 ADR-0029 §1/§3 的字面量核对实际擦除范围。 */
+    const char *const user[] = {"gnss", "rtk",   "link",  "http", "ntrip", "mqtt", "net",  "dbg",
+                                "boot", "fence", "marks", "imu",  "alarm", "pp",   "wifi", "radio",
+                                "log",  "ui",    "power", "ota",  "prof",  "sys",  "auth"};
     const char *const radio[] = {"bt_config.conf", "bt_config", "nvs.net80211"};
     seed_identity(true, "KEEP", k_pn);
     seed_identity(false, "KEEP", k_pn);
     seed_blob(k_cfg, k_fac, "reg", k_pn, 1U);
     seed_blob(k_cfg, "mig", "done", k_pn, 1U);
+    seed_blob(k_cfg, "ca", "marker", k_pn, 1U);
+    seed_blob(k_cfg, "other", "marker", k_pn, 1U);
+    const nvs_handle_t mig = seed_handle(k_cfg, "mig");
+    CHECK(nvs_set_u16(mig, "layout", 0U) == ESP_OK);
+    CHECK(nvs_commit(mig) == ESP_OK);
+    nvs_close(mig);
     seed_blob(k_system, "phy", "marker", k_pn, 1U);
     seed_blob(k_system, "eeprom", "eeprom", k_pn, sizeof(k_pn));
     for (size_t i = 0; i < sizeof(user) / sizeof(user[0]); ++i) {
@@ -218,11 +227,18 @@ static void test_reset(bool factory)
     expect_identity(factory ? NULL : "KEEP", factory ? NULL : k_pn);
     expect_blob(k_cfg, k_fac, "reg", factory ? NULL : k_pn, 1U);
     expect_blob(k_cfg, "mig", "done", k_pn, 1U);
+    expect_blob(k_cfg, "ca", "marker", k_pn, 1U);
+    expect_blob(k_cfg, "other", "marker", k_pn, 1U);
+    nvs_handle_t saved = 0U;
+    uint16_t version = 0U;
+    CHECK(nvs_store_open_cfg("mig", NVS_READONLY, &saved) == ESP_OK);
+    CHECK(nvs_get_u16(saved, "layout", &version) == ESP_OK && version == 1U);
+    nvs_close(saved);
     expect_blob(k_system, "phy", "marker", k_pn, 1U);
     expect_blob(k_system, "eeprom", "eeprom", k_pn, sizeof(k_pn));
 }
 
-/** @brief 验证白名单仍用 cfg 的 rtk 命名空间。 */
+/** @brief 验证白名单使用 cfg 分区的 link 命名空间。 */
 static void test_whitelist(void)
 {
     const uint8_t addr[][NVS_STORE_ADDR_LEN] = {{1U, 2U}};
@@ -231,6 +247,8 @@ static void test_whitelist(void)
     CHECK(nvs_store_set_alarms(addr, 1U) == ESP_OK);
     CHECK(nvs_store_get_alarms(out, 1U, &count) == ESP_OK);
     CHECK(count == 1U && memcmp(out[0], addr[0], sizeof(out[0])) == 0);
+    expect_blob(k_cfg, "link", "alarm_wl", addr[0], sizeof(addr[0]));
+    expect_blob(k_cfg, "rtk", "alarm_wl", NULL, 0U);
     expect_blob(k_system, "rtk", "alarm_wl", NULL, 0U);
 }
 

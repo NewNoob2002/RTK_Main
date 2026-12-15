@@ -1,4 +1,4 @@
-// ADR-0022 启动迁移、逐键读回验证与完成标记。
+// ADR-0022 / ADR-0029 启动迁移、逐键读回验证与完成标记。
 // 仅启动任务，可阻塞，非 ISR。EEPROM 缓冲从 C6 启动分配器借用。
 #include "modules/storage/LegacyMigration.hpp"
 
@@ -10,6 +10,7 @@
 
 #include "NvsStoreBoot.h"
 #include "fw/Log.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "settings/Registry.hpp"
 
 namespace app::store {
@@ -271,6 +272,19 @@ esp_err_t runMigration(nvs_store_boot_scratch_fn withScratch) noexcept
     return withScratch != nullptr ? withScratch(&migrateWithScratch) : ESP_ERR_NO_MEM;
 }
 
+/** @brief 读取启动布局版本。 @param[out] layout: 成功读出的版本。
+ * @retval ESP_OK 读取成功；ESP_ERR_NVS_NOT_FOUND 尚未初始化；其他为读取错误。 */
+esp_err_t readLayout(uint16_t &layout) noexcept
+{
+    nvs_handle_t handle = 0U;
+    auto err = nvs_store_open_cfg(NVS_STORE_MIG_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_OK) {
+        err = nvs_get_u16(handle, NVS_STORE_LAYOUT_KEY, &layout);
+        nvs_close(handle);
+    }
+    return err;
+}
+
 } // namespace
 
 void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept
@@ -280,6 +294,33 @@ void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept
         FW_LOGW(fw::TraceCat::kStore, "Legacy config migration failed, will retry: %s",
                 esp_err_to_name(error));
     }
+}
+
+LayoutStatus migrateCfgLayout() noexcept
+{
+    uint16_t layout = 0U;
+    auto err = readLayout(layout);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        // 未标记的新机和首次升级的客户机均直接采用交付布局，不能按版本 0 清理。
+        err = nvs_store_write_current_layout();
+    } else if (err == ESP_OK) {
+        if (layout > kCfgLayoutCurrent) {
+            FW_LOGW(fw::TraceCat::kStore, "cfg: layout %u is newer than supported %u",
+                    static_cast<unsigned>(layout), static_cast<unsigned>(kCfgLayoutCurrent));
+            return LayoutStatus::kNewer;
+        }
+        if (layout < kCfgLayoutMin) {
+            err = nvs_store_clear_user_except_fence();
+            if (err == ESP_OK) {
+                err = nvs_store_write_current_layout();
+            }
+        }
+    }
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kStore, "cfg: layout check failed, will retry: %s",
+                esp_err_to_name(err));
+    }
+    return LayoutStatus::kCompatible;
 }
 
 } // namespace app::store

@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass
 import gzip
 import hashlib
+import hmac
 import http.client
 import http.server
 import itertools
@@ -14,6 +15,7 @@ import json
 import math
 import pathlib
 import re
+import secrets
 import socket
 import socketserver
 import struct
@@ -386,6 +388,87 @@ class FencePutDraft:
     pages: int
     next_page: int
     fence: dict
+
+
+AUTH_IDLE_S = 900
+AUTH_MAX_SESSIONS = 4
+AUTH_MAX_FAILURES = 5
+AUTH_LOCK_S = 30
+AUTH_MAX_BODY = 288
+AUTH_READ_S = 5.0
+AUTH_ITERATIONS = 4096
+AUTH_USER = "admin"
+AUTH_DEFAULT_PASSWORD = "12345678"
+AUTH_CLOSE_CODE = 4401
+AUTH_COOKIE_FLAGS = "Path=/; HttpOnly; SameSite=Strict"
+
+
+@dataclass(eq=False)
+class AuthSession:
+    """Stable WS binding through cookie rotation."""
+
+    touched: float
+    sockets: dict[socket.socket, threading.Lock]
+    active: bool = True
+
+
+class MockAuth:
+    """Serializes authentication while HTTP and WS handlers run in different threads."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.sessions: dict[str, AuthSession] = {}
+        self.salt = secrets.token_bytes(16)
+        self.password_hash = self.derive(AUTH_DEFAULT_PASSWORD)
+        self.default_password = True
+        self.failures = 0
+        self.deadline = 0.0
+
+    def derive(self, password: str) -> bytes:
+        return hashlib.pbkdf2_hmac("sha256", password.encode("ascii"), self.salt, AUTH_ITERATIONS)
+
+    def replace_password(self, password: str) -> None:
+        self.salt = secrets.token_bytes(16)
+        self.password_hash = self.derive(password)
+        self.default_password = False
+
+    def verify(self, token: str | None) -> AuthSession | None:
+        """Refresh a valid token. Caller holds the auth lock."""
+        session = self.sessions.get(token) if token else None
+        now = time.monotonic()
+        if session is None or not session.active or now - session.touched >= AUTH_IDLE_S:
+            return None
+        session.touched = now
+        return session
+
+    def revoke(self, token: str) -> list[tuple[socket.socket, threading.Lock]]:
+        """Invalidate a session and return its sockets for closing outside the auth lock."""
+        session = self.sessions.pop(token)
+        session.active = False
+        return list(session.sockets.items())
+
+    def status(self) -> dict:
+        return {"ok": True, "user": AUTH_USER, "default_pw": self.default_password, "safe_defaults": False}
+
+    def locked(self) -> int:
+        """Return the rounded-up lock time. Caller holds the auth lock."""
+        left = max(0, math.ceil(self.deadline - time.monotonic()))
+        if self.deadline and not left:
+            self.failures = 0
+            self.deadline = 0.0
+        return left
+
+
+def close_auth_sockets(sockets: list[tuple[socket.socket, threading.Lock]]) -> None:
+    for sock, send_lock in sockets:
+        try:
+            ws_send_close(sock, send_lock, AUTH_CLOSE_CODE)
+        except OSError:
+            pass
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 class MockState:
@@ -839,6 +922,10 @@ class MockState:
             "other": self.ota_other,
             "max": self.ota_max,
             "busy": self.ota_busy,
+            # 构建标识（ADR-0019 §2.6）：mock 用固定值，other_build 与 other 同时为空。
+            "git": "0000000",
+            "build": "a1b2c3d4",
+            "other_build": None if self.ota_other is None else "0f1e2d3c",
         }
 
     def complete_ota_reboot(self) -> None:
@@ -1021,6 +1108,8 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
     index_gz: bytes | None = None
     state: MockState
     canonical_host: str = ""
+    auth: MockAuth | None = None
+    login_gz: bytes = b""
     last_corr: dict | None = None
     last_mqtt: dict | None = None
     last_mqtt_at: float = 0.0
@@ -1031,18 +1120,24 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
     def _portal_location(self) -> str:
         if self.canonical_host:
-            return f"http://{self.canonical_host}/"
+            return f"http://{self.canonical_host}/login"
         host, port = self.server.server_address[:2]
-        return f"http://{host}:{port}/"
+        return f"http://{host}:{port}/login"
 
-    def _send_captive_redirect(self) -> None:
+    def _send_redirect(self, location: str, close: bool = False) -> None:
         self.send_response(302, "Found")
-        self.send_header("Location", self._portal_location())
+        self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "0")
+        if close:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.end_headers()
 
-    def _send_json(self, status: int, obj: dict, close: bool = False) -> None:
+    def _send_captive_redirect(self) -> None:
+        self._send_redirect(self._portal_location(), self.command == "POST")
+
+    def _send_json(self, status: int, obj: dict, close: bool = False, cookie: str | None = None) -> None:
         body = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         if close:
             self.close_connection = True
@@ -1050,11 +1145,160 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         if close:
             self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
         self.wfile.flush()
+
+    def _canonical(self) -> bool:
+        return not self.canonical_host or (self.headers.get("Host") or "").strip() == self.canonical_host
+
+    def _auth_token(self) -> str | None:
+        header = self.headers.get("Cookie") or ""
+        if len(header) > 512:
+            return None
+        matches = []
+        for field in header.split(";"):
+            name, sep, value = field.partition("=")
+            if name.strip(" \t") == "rtk_sid":
+                value = value.strip(" \t")
+                if not sep:
+                    return None
+                matches.append(value[1:-1] if value.startswith('"') and value.endswith('"') else value)
+        return matches[0] if len(matches) == 1 and re.fullmatch(r"[0-9a-f]{32}", matches[0]) else None
+
+    def _session(self) -> AuthSession | None:
+        auth = self.auth
+        if auth is None:
+            return None
+        with auth.lock:
+            return auth.verify(self._auth_token())
+
+    def _require_auth(self) -> bool:
+        if self.auth is None or self._session() is not None:
+            return True
+        self._send_json(401, {"ok": False, "err": "unauthorized"}, close=self.command == "POST")
+        return False
+
+    def _serve_login(self) -> None:
+        if self.auth is None or self._session() is not None:
+            self._send_redirect("/")
+            return
+        data = self.login_gz or gzip.compress((self.ui_dir / "login.html").read_bytes(), mtime=0)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _auth_body(self, change: bool) -> dict | None:
+        first, second = ("old", "new") if change else ("user", "pass")
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = 0
+        if length <= 0 or length > AUTH_MAX_BODY:
+            status, error = (413, "too_large") if length > AUTH_MAX_BODY else (400, "bad_request")
+            self._send_json(status, {"ok": False, "err": error}, close=True)
+            return None
+        try:
+            deadline = time.monotonic() + AUTH_READ_S
+            body = bytearray()
+            while len(body) < length:
+                chunk, timed_out = self._read_body_chunk(length - len(body), deadline - time.monotonic())
+                if timed_out or not chunk:
+                    self._send_json(400, {"ok": False, "err": "bad_request"}, close=True)
+                    return None
+                body.extend(chunk)
+            data = json.loads(body, object_pairs_hook=_no_dup_pairs)
+            if (type(data) is not dict or data.keys() != {first, second}
+                    or not all(type(data[key]) is str and len(data[key]) <= cap
+                               and all(" " <= c <= "~" for c in data[key])
+                               for key, cap in ((first, 63 if change else 31), (second, 63)))):
+                raise ValueError("invalid account fields")
+        except (ValueError, OSError, RecursionError):
+            self._send_json(400, {"ok": False, "err": "bad_request"}, close=True)
+            return None
+        return data
+
+    def _handle_auth_post(self, path: str) -> None:
+        auth = self.auth
+        if auth is None:
+            if path == "/auth/password":
+                self._send_json(403, {"ok": False, "err": "safe_defaults"}, close=True)
+            else:
+                self._send_json(200, {"ok": True}, close=True)
+            return
+        token = self._auth_token()
+        if path == "/auth/logout":
+            with auth.lock:
+                sockets = auth.revoke(token) if token and auth.verify(token) else []
+            close_auth_sockets(sockets)
+            self._send_json(200, {"ok": True}, close=bool(self.headers.get("Content-Length") not in (None, "0")),
+                            cookie=f"rtk_sid=; Max-Age=0; {AUTH_COOKIE_FLAGS}")
+            return
+        change = path == "/auth/password"
+        with auth.lock:
+            session = auth.verify(token) if change else None
+            retry = auth.locked()
+        if change and session is None:
+            self._send_json(401, {"ok": False, "err": "unauthorized"}, close=True)
+            return
+        if retry:
+            self._send_json(429, {"ok": False, "err": "locked", "retry_after": retry}, close=True)
+            return
+        data = self._auth_body(change)
+        if data is None:
+            return
+        if change and len(data["new"]) < 6:
+            self._send_json(400, {"ok": False, "err": "invalid_password"})
+            return
+        with auth.lock:
+            status, response, cookie, sockets = self._auth_mutation(auth, token, data, change)
+        close_auth_sockets(sockets)
+        self._send_json(status, response, cookie=cookie)
+
+    @staticmethod
+    def _auth_mutation(auth: MockAuth, token: str | None, data: dict, change: bool) -> tuple:
+        session = auth.verify(token) if change else None
+        retry = auth.locked()
+        if change and session is None:
+            return 401, {"ok": False, "err": "unauthorized"}, None, []
+        if retry:
+            return 429, {"ok": False, "err": "locked", "retry_after": retry}, None, []
+        candidate = data["old"] if change else data["pass"]
+        password_ok = hmac.compare_digest(auth.derive(candidate), auth.password_hash)
+        user_ok = change or hmac.compare_digest(data["user"], AUTH_USER)
+        if not (password_ok and user_ok):
+            auth.failures += 1
+            left = AUTH_MAX_FAILURES - auth.failures
+            if not left:
+                auth.deadline = time.monotonic() + AUTH_LOCK_S
+                return 429, {"ok": False, "err": "locked", "retry_after": AUTH_LOCK_S}, None, []
+            return (403 if change else 401), {"ok": False, "err": "invalid_credentials", "attempts_left": left}, None, []
+        auth.failures = 0
+        fresh = secrets.token_hex(16)
+        sockets = []
+        if session is not None:
+            auth.replace_password(data["new"])
+            del auth.sessions[token]
+            for other in list(auth.sessions):
+                sockets.extend(auth.revoke(other))
+        else:
+            now = time.monotonic()
+            for expired in [key for key, value in auth.sessions.items() if now - value.touched >= AUTH_IDLE_S]:
+                sockets.extend(auth.revoke(expired))
+            if len(auth.sessions) >= AUTH_MAX_SESSIONS:
+                oldest = min(auth.sessions, key=lambda key: auth.sessions[key].touched)
+                sockets.extend(auth.revoke(oldest))
+            session = AuthSession(now, {})
+        auth.sessions[fresh] = session
+        return 200, ({"ok": True} if change else auth.status()), f"rtk_sid={fresh}; {AUTH_COOKIE_FLAGS}", sockets
 
     def _send_ca_error(self, err: str, close: bool = False) -> None:
         self._send_json(CA_ERR_HTTP[err], {"ok": False, "err": err, "code": CA_ERR_CODE[err]},
@@ -1235,6 +1479,27 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         if path == "/ws":
             self._handle_ws()
             return
+        if path == "/favicon.ico":
+            self.send_response(204, "No Content")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path in CAPTIVE_PROBE_PATHS or not self._canonical():
+            self._send_captive_redirect()
+            return
+        if path == "/login":
+            self._serve_login()
+            return
+        if path in ("/ca/info", "/ota/info", "/auth/me") and not self._require_auth():
+            return
+        if path == "/auth/me":
+            if self.auth is None:
+                self._send_json(200, {"ok": True, "user": AUTH_USER, "default_pw": False, "safe_defaults": True})
+            else:
+                with self.auth.lock:
+                    status = self.auth.status()
+                self._send_json(200, status)
+            return
         if path == "/ca/info":
             self._handle_ca_info()
             return
@@ -1252,14 +1517,6 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 info = self.state.ota_info()
             self._send_json(200, info)
             return
-        if path == "/favicon.ico":
-            self.send_response(204, "No Content")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if path in CAPTIVE_PROBE_PATHS:
-            self._send_captive_redirect()
-            return
 
         routes = {
             "/": ("index.html", "text/html; charset=utf-8"),
@@ -1271,11 +1528,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             self._send_captive_redirect()
             return
 
-        if path == "/" and self.canonical_host:
-            req_host = (self.headers.get("Host") or "").strip()
-            if req_host != self.canonical_host:
-                self._send_captive_redirect()
-                return
+        if self.auth is not None and self._session() is None:
+            self._send_redirect("/login")
+            return
 
         fname, ctype = routes[path]
         packed = self.index_gz is not None
@@ -1299,6 +1554,18 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path in ("/auth/login", "/auth/logout", "/auth/password"):
+            if self._canonical():
+                self._handle_auth_post(path)
+            else:
+                self._send_captive_redirect()
+            return
+        if path in ("/ca", "/ca/delete", "/ota", "/ota/rollback"):
+            if not self._canonical():
+                self._send_captive_redirect()
+                return
+            if not self._require_auth():
+                return
         if path == "/ca":
             self._handle_ca_post()
             return
@@ -1519,15 +1786,18 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         tele_on = threading.Event()
         unlocked = False
         t_thread: threading.Thread | None = None
+        auth = self.auth
+        session = self._session() if self._canonical() else None
+        rejected = auth is not None and session is None
 
         with self.state.lock:
             scenario = self.state.scenario
             now = time.monotonic()
             offline_until = self.state.ws_offline_until
             offline = offline_until is not None and now < offline_until
-            if not offline:
+            if not offline and not rejected:
                 self.state.ws_clients.add(sock)
-            if scenario in SCENARIO_DELAYS and self.state.scenario_deadline is None:
+            if not rejected and scenario in SCENARIO_DELAYS and self.state.scenario_deadline is None:
                 delay = self.state.scenario_delay_s
                 self.state.scenario_deadline = now + (
                     SCENARIO_DELAYS[scenario] if delay is None else delay
@@ -1550,7 +1820,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             last_wl_ver = self.state.wl_version
             cfg_ver_box = [self.state.config_version]
 
-        if offline:
+        if offline and not rejected:
             self.send_error(503, "WebSocket offline")
             return
 
@@ -1561,6 +1831,14 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Connection", "Upgrade")
                 self.send_header("Sec-WebSocket-Accept", accept)
                 self.end_headers()
+                if auth is not None:
+                    with auth.lock:
+                        bound = session is not None and session.active
+                        if bound:
+                            session.sockets[sock] = send_lock
+                    if not bound:
+                        ws_send_close(sock, send_lock, AUTH_CLOSE_CODE)
+                        return
                 ws_send_json(sock, send_lock, hello)
                 if self.state.cellular:
                     ws_send_json(sock, send_lock, {"t": "caps", "cellular": True, "caps": CELLULAR_CAPS})
@@ -1582,6 +1860,12 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         return
                     try:
                         now = time.monotonic()
+                        if auth is not None and session is not None:
+                            with auth.lock:
+                                valid = session.active and now - session.touched < AUTH_IDLE_S
+                            if not valid:
+                                close_auth_sockets([(sock, send_lock)])
+                                return
                         if event_deadline is not None and now >= event_deadline:
                             event_deadline = None
                             if scenario != "caps-change":
@@ -1638,6 +1922,15 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 except (EOFError, OSError):
                     break
 
+                if auth is not None and session is not None:
+                    with auth.lock:
+                        now = time.monotonic()
+                        valid = session.active and now - session.touched < AUTH_IDLE_S
+                        if valid:
+                            session.touched = now
+                    if not valid:
+                        ws_send_close(sock, send_lock, AUTH_CLOSE_CODE)
+                        break
                 if opcode == 0x8:
                     break
                 if opcode == 0x9:
@@ -1659,6 +1952,9 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 if should_close:
                     break
         finally:
+            if auth is not None and session is not None:
+                with auth.lock:
+                    session.sockets.pop(sock, None)
             self.fence_put_draft = None
             with self.state.lock:
                 self.state.ws_clients.discard(sock)
@@ -2187,17 +2483,18 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 class _WsClient:
     """Minimal stdlib WebSocket client for --selftest."""
 
-    def __init__(self, host: str, port: int) -> None:
+    def __init__(self, host: str, port: int, cookie: str | None = None) -> None:
         self.sock = socket.create_connection((host, port), timeout=5.0)
         self._buf = bytearray()
         key = base64.b64encode(b"0123456789abcdef").decode("ascii")
+        cookie_header = f"Cookie: {cookie}\r\n" if cookie else ""
         req = (
             f"GET /ws HTTP/1.1\r\n"
             f"Host: {host}:{port}\r\n"
             f"Upgrade: websocket\r\n"
             f"Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
-            f"Sec-WebSocket-Version: 13\r\n\r\n"
+            f"Sec-WebSocket-Version: 13\r\n{cookie_header}\r\n"
         )
         self.sock.sendall(req.encode("ascii"))
         raw = b""
@@ -2282,6 +2579,80 @@ def resolve_canonical_host(bind_host: str, actual_port: int, canonical_host: str
         return canonical_host
     host = "127.0.0.1" if bind_host in ("", "0.0.0.0") else bind_host
     return f"{host}:{actual_port}"
+
+
+def run_auth_selftest(ui_dir: pathlib.Path) -> None:
+    """Exercise the auth defaults with real HTTP and WS connections."""
+    class Handler(MockHandler):
+        pass
+
+    Handler.ui_dir = ui_dir
+    Handler.state = MockState()
+    Handler.auth = MockAuth()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        port = server.server_address[1]
+        Handler.canonical_host = f"127.0.0.1:{port}"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+
+        def request(method: str, path: str, body: dict | bytes | None = None,
+                    cookie: str | None = None) -> tuple:
+            headers = {"Cookie": cookie} if cookie else {}
+            if isinstance(body, dict):
+                body = json.dumps(body).encode("ascii")
+                headers["Content-Type"] = "application/json"
+            with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)) as conn:
+                conn.request(method, path, body, headers=headers)
+                response = conn.getresponse()
+                assert response.getheader("Cache-Control") == "no-store"
+                return response.status, dict(response.getheaders()), response.read()
+
+        def login(password: str = AUTH_DEFAULT_PASSWORD) -> str:
+            status, headers, body = request("POST", "/auth/login", {"user": AUTH_USER, "pass": password})
+            assert status == 200 and json.loads(body)["user"] == AUTH_USER
+            assert headers["Set-Cookie"].endswith(AUTH_COOKIE_FLAGS)
+            return headers["Set-Cookie"].split(";", 1)[0]
+
+        try:
+            assert request("GET", "/")[1]["Location"] == "/login"
+            status, headers, body = request("GET", "/login")
+            assert status == 200 and headers["Content-Encoding"] == "gzip" and b'/auth/login' in gzip.decompress(body)
+            assert request("GET", "/auth/me")[0] == 401
+            assert request("POST", "/ca?target=mqtt", b"unauthorized PEM")[0] == 401
+            assert request("POST", "/ota", b"unauthorized firmware")[0] == 401
+            with closing(_WsClient("127.0.0.1", port)) as peer:
+                assert peer.recv_next() == (0x8, struct.pack("!H", AUTH_CLOSE_CODE))
+            for attempts_left in range(AUTH_MAX_FAILURES - 1, -1, -1):
+                status, _, body = request("POST", "/auth/login", {"user": AUTH_USER, "pass": "bad"})
+                assert status == (401 if attempts_left else 429)
+                assert json.loads(body) == ({"ok": False, "err": "invalid_credentials", "attempts_left": attempts_left}
+                                            if attempts_left else {"ok": False, "err": "locked", "retry_after": AUTH_LOCK_S})
+            assert request("POST", "/auth/login", {"user": AUTH_USER, "pass": AUTH_DEFAULT_PASSWORD})[0] == 429
+            with Handler.auth.lock:
+                Handler.auth.deadline = time.monotonic()
+            one, two = login(), login()
+            assert request("GET", "/login", cookie=one)[1]["Location"] == "/"
+            assert request("GET", "/", cookie=one)[0] == 200
+            with closing(_WsClient("127.0.0.1", port, one)) as first, closing(_WsClient("127.0.0.1", port, two)) as second:
+                first.recv_until("status")
+                second.recv_until("status")
+                status, headers, _ = request("POST", "/auth/password",
+                                             {"old": AUTH_DEFAULT_PASSWORD, "new": "updated test pass"}, one)
+                assert status == 200
+                rotated = headers["Set-Cookie"].split(";", 1)[0]
+                assert rotated not in (one, two)
+                close = (0x8, struct.pack("!H", AUTH_CLOSE_CODE))
+                assert second.recv_next() == close
+                assert request("GET", "/auth/me", cookie=one)[0] == 401
+                assert request("GET", "/auth/me", cookie=rotated)[0] == 200
+                assert request("POST", "/auth/logout", cookie=rotated)[0] == 200
+                assert first.recv_next() == close
+                assert request("GET", "/auth/me", cookie=rotated)[0] == 401
+            assert login("updated test pass")
+        finally:
+            server.shutdown()
+            thread.join()
+    print("SELFTEST PASS: Web auth login, limits, password rotation, cookies and WS 4401")
 
 
 def run_scenario_selftest(ui_dir: pathlib.Path) -> None:
@@ -2525,7 +2896,7 @@ def check_scenario(
             for path in ("/app.css", "/app.js", "/logo.png", "/generate_204"):
                 code, headers, data = http_request("GET", path)
                 assert code == 302 and data == b"", path
-                assert headers["Location"] == f"http://127.0.0.1:{port}/"
+                assert headers["Location"] == f"http://127.0.0.1:{port}/login"
                 assert headers["Cache-Control"] == "no-store"
             assert http_request("GET", "/favicon.ico")[0] == 204
             assert http_request("GET", "/ota/info")[0] == 200
@@ -2799,7 +3170,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
                 assert resp.status == code
                 assert len(resp.read()) > 0
 
-        expected_loc = f"http://{Handler.canonical_host}/"
+        expected_loc = f"http://{Handler.canonical_host}/login"
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
         try:
             conn.request("GET", "/favicon.ico", headers={"Host": Handler.canonical_host})
@@ -3054,7 +3425,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         raw_sock = socket.create_connection(("127.0.0.1", port), timeout=5.0)
         try:
             raw_sock.sendall(
-                b"POST /ota HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"POST /ota HTTP/1.1\r\nHost: {Handler.canonical_host}\r\n".encode("ascii") +
                 b"Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
             )
             raw_resp = b""
@@ -3133,7 +3504,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         try:
             t_over0 = time.monotonic()
             s_over.sendall(
-                b"POST /ota HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"POST /ota HTTP/1.1\r\nHost: {Handler.canonical_host}\r\n".encode("ascii") +
                 b"Content-Type: application/octet-stream\r\n"
                 b"Content-Length: 4096\r\n\r\n\xe9"
             )
@@ -3162,7 +3533,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         s_stall = socket.create_connection(("127.0.0.1", port), timeout=5.0)
         try:
             stall_hdr = (
-                b"POST /ota HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"POST /ota HTTP/1.1\r\nHost: {Handler.canonical_host}\r\n".encode("ascii") +
                 b"Content-Type: application/octet-stream\r\n"
                 b"Content-Length: 4096\r\n\r\n"
             )
@@ -3202,7 +3573,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         s_trickle = socket.create_connection(("127.0.0.1", port), timeout=5.0)
         try:
             trickle_hdr = (
-                b"POST /ota HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"POST /ota HTTP/1.1\r\nHost: {Handler.canonical_host}\r\n".encode("ascii") +
                 b"Content-Type: application/octet-stream\r\n"
                 b"Content-Length: 4096\r\n\r\n"
             )
@@ -3415,7 +3786,7 @@ def run_selftest(ui_dir: pathlib.Path, caps_cm680: bool = False) -> int:
         drop_bin = build_mock_firmware("6.3.0-drop", "rtk_main", total_size=1024)
         s_drop.sendall(
             (
-                f"POST /ota HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"POST /ota HTTP/1.1\r\nHost: {Handler.canonical_host}\r\n"
                 f"Content-Type: application/octet-stream\r\n"
                 f"Content-Length: {len(drop_bin)}\r\n\r\n"
             ).encode("ascii")
@@ -3472,6 +3843,7 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--unlock-token", default="123456")
+    parser.add_argument("--no-auth", action="store_true", help="Bypass Web login for existing UI scenarios")
     parser.add_argument("--index", type=pathlib.Path, help="用指定 .html.gz 文件提供 GET /")
     parser.add_argument("--list-scenarios", action="store_true", help="列出场景及其行为")
     parser.add_argument(
@@ -3551,6 +3923,7 @@ def main() -> int:
 
     ui_dir = repo_root / "main" / "web" / "ui"
     if args.selftest:
+        run_auth_selftest(ui_dir)
         return run_selftest(ui_dir, args.caps_cm680)
 
     index_gz = None
@@ -3585,6 +3958,9 @@ def main() -> int:
     Handler.ui_dir = ui_dir
     Handler.state = state
     Handler.index_gz = index_gz
+    if not args.no_auth:
+        Handler.auth = MockAuth()
+        Handler.login_gz = gzip.compress((ui_dir / "login.html").read_bytes(), mtime=0)
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     actual_port = srv.server_address[1]

@@ -41,7 +41,7 @@
 
 - **蓝牙 Nav 接口**：`0x33` 基本与 v1/v2/v3 扩展（含 APP-06 身份、APP-07 TLS 开关、APP-08 上报间隔、APP-09 MQTT 状态与失败原因、APP-12 CA 状态）、`0x34`（CA 分包上传/查询/删除）、`0x28`（切 Wi-Fi 网页配置）均已在 V3.1.2 就绪。
 - **MQTT 平台接口**：纯标准 MQTT，设备仅订阅 `p2/<SN>/req`；`dev.caps` 宣告全部 **17 项**操作（围栏、报警档案含 `alarm.profile.list`、远程报警 `alarm.remote` 及 `cfg.ca.get/set/reset`）、`dev.ca` 事件、扩展 `dev.status`、`p2/<SN>/telemetry` 结构化遥测与 `fence.alarm` 8 槽可靠重传，支持 MQTT CA 远程两段提交与失败自动回滚。
-- **预留槽位**：`ca/ntrip` 与 `ca/http` 当前提供存储、查询和删除接口；NTRIP over TLS 与 4G HTTPS 客户端将在后续版本接入。
+- **预留槽位**：`ca/ntrip` 与 `ca/http` 提供存储、查询和删除接口。2026-12-13 更新：NTRIP over TLS 1.2 已接入 `ca/ntrip`（G3）；`ca/http` 目前只用于 HTTPS 证书链探测（CA4），无业务通道。
 
 ---
 
@@ -245,7 +245,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
          {"op":"cfg.ca.get","ver":1},{"op":"cfg.ca.set","ver":1},
          {"op":"cfg.ca.reset","ver":1}],
   "limits":{"max_down_bytes":1500,"max_up_bytes":1024,"slots":10,
-            "max_points":40,"types":16,"sounds":1,"max_inflight":1}
+            "max_points":40,"types":16,"sounds":4,"max_inflight":1}
 }}
 ```
 
@@ -259,7 +259,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 | `limits.slots` | int | 围栏总槽数（P2 为 10，槽号 `0..slots-1`） |
 | `limits.max_points` | int | 单围栏最大顶点数（P2 为 40） |
 | `limits.types` | int | 报警档案类型数（P2 为 16） |
-| `limits.sounds` | int | 蜂鸣音型数（P2 为 1，仅 `sound=0`） |
+| `limits.sounds` | int | 音型数（P2 为 4，`sound=0..3`）（2026-12-13 更新：随 G9 外置喇叭，`kLimitsSounds` 已提至 4，见 ADR-0027；该改动在 `integ/v2-foundation`，尚未合入 `main`） |
 | `limits.max_inflight` | int | 最大并发未结请求数（P2 为 1） |
 
 若应答缺少 `ops`、`limits` 或 `fw`（旧固件），平台应关闭围栏与档案写入功能。
@@ -551,7 +551,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 - **恢复出厂行为**：恢复出厂设置不清除 `ca` 命名空间，以免清除信任锚导致设备无法重连服务器；需要删除证书时须调用蓝牙 `0x34 DELETE`、网页 `/ca/delete` 或 MQTT `cfg.ca.reset`。
 - **MQTT**：从 `ca/mqtt` 读取自定义证书，通过 `AT+QFUPL` 导入模组 UFS，再用 `AT+QSSLCFG="cacert"` 绑定。正常连接按 `UFS:n3a_<SHA-256 前 16 位>.pem` 复用模组文件，远程试连使用独立的 `UFS:n3a_trial.pem`。V3.1.2 不预装 CA，未导入 MQTT CA 且开启 TLS 时设备拒绝拨号。
-- **NTRIP / HTTP**：当前提供存储、查询和删除，供后续 NTRIP over TLS 或 4G HTTPS 客户端使用。
+- **NTRIP / HTTP**：`ca/ntrip` 供 NTRIP over TLS（G3，`ntrip.tls` 开关）校验 caster；`ca/http` 供 HTTPS 证书链探测（CA4）。
 
 ## 3.3 校验流程
 

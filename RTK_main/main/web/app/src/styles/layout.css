@@ -133,6 +133,18 @@
 }
 .header-right > * + * { margin-left: var(--s-2); }
 .header-pill, .header-sep, .header-btn { display: none; }
+.header-logout:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--row-desktop);
+    padding: 0 var(--s-2);
+    border: var(--line) solid var(--c-border);
+    border-radius: var(--radius-control);
+    background: var(--c-surface);
+    color: var(--c-text);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+}
 
 .content {
     width: 100%;

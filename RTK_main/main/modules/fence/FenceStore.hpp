@@ -64,7 +64,7 @@ enum class Code : uint8_t {
     kFull = 36
 };
 
-inline constexpr uint8_t kLimitsSounds = 1U;
+inline constexpr uint8_t kLimitsSounds = 4U;
 // 报警档案 mode 上限与闪烁周期的有效区间（0 为常亮，kDefaultBlink 为设备默认）。
 inline constexpr uint8_t kMaxMode = 3U;
 inline constexpr uint16_t kBlinkMinMs = 100U;

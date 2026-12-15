@@ -5,8 +5,8 @@
 
 ## 1 通道
 
-- HTTP 路由：`GET /` 单页、`GET /ws` 升级；门户开启（ADR-0017 §2.3，W7）时系统探测路径与未知 GET 302 到
-  `http://192.168.10.12/`，`GET /` 的 Host 非本机时 302 规范化，`/favicon.ico` 204，其余方法 404。`/ws` 协议不变。
+- HTTP 入口见 ADR-0017 §2.3。门户探测与未知 GET 重定向至 `http://192.168.10.12/login`，`/favicon.ico` 返回 204。
+- 主页面与 WS 都需要有效的 `rtk_sid` Cookie。WS 升级后未通过校验或会话失效时，以 4401 关闭。
 - `ws://192.168.10.12/ws`，文本帧，UTF-8，每帧一个 JSON 对象，单帧 ≤ 1024 B（超长：设备关闭连接，码 1009）。
 - JSON 子集：根对象内最多两层嵌套对象。值支持字符串、整数（通常为 int32，`status.corr`、`status.mqtt` 与 `fence.*`/`alarm.profile.*` 版本号与日志时间为 uint32，`time.sync` 的 `epoch_ms` 为 uint64）、`true/false` 和协议列出的数组。
   不用浮点、`null`、转义以外的 Unicode（设备端只需支持 `\"` `\\`）。
@@ -207,7 +207,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 
 - 支持围栏的固件在 `hello.caps` 与 `caps` 中发布：
   ```json
-  "fence":{"slots":10,"max_points":40,"types":16,"sounds":1}
+  "fence":{"slots":10,"max_points":40,"types":16,"sounds":4}
   ```
   字段均为小写下划线整数，数值与 MQTT `dev.caps.limits` 同源。网页仅在 `caps.fence` 存在时显示 Configure 下的围栏入口（`#/fence`）。
 - 支持围栏的固件在现有 1 Hz `status` 中发布 `fence` 组（首次全量必带，后续仅任一字段变化时发送）：
@@ -326,7 +326,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
      ```
      `items` 长度固定为 `caps.fence.types`（16），下标即 `type`，每项为 `[mode, sound, blink_ms, motor]`：
      - `mode`：`0` 关闭全部、`1` 声光、`2` 仅声、`3` 仅光。
-     - `sound`：`0..sounds-1`（P2 当前仅 `0` 默认音型）。
+     - `sound`：`0..sounds-1`（P2 宣告 4：板载蜂鸣器单音，sound 0–3 在外置喇叭上依次为快间断、慢间断、警笛、双音，见 ADR-0027）。
      - `blink_ms`：`-1` 设备默认节奏、`0` 常亮、`100..2000` 闪烁周期毫秒。
      - `motor`：`0` 或 `1`（仅在 `mode != 0` 时生效）。
 

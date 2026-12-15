@@ -5,6 +5,7 @@
 set(web_priv_requires esp_wifi esp_netif esp_event esp_http_server)
 set(web_embed_files "")
 set(web_ui_gz "${CMAKE_CURRENT_BINARY_DIR}/index.html.gz")
+set(web_login_gz "${CMAKE_CURRENT_BINARY_DIR}/login.html.gz")
 set(web_config_enabled ON)
 if(DEFINED CONFIG_RTK_WIFI_CONFIG_ENABLE AND NOT CONFIG_RTK_WIFI_CONFIG_ENABLE)
     set(web_config_enabled OFF)
@@ -49,9 +50,15 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
                         "${web_ui_dir}/app.js"
                         "${web_ui_dir}/index.html.gz"
                         "${web_ui_dir}/logo.png"
-                COMMENT "Packing and gzipping web UI (<= 64 KiB)"
+                COMMENT "Packing and gzipping web UI (<= 96 KiB)"
                 VERBATIM)
-            set(web_embed_files "${web_ui_gz}")
+            add_custom_command(
+                OUTPUT "${web_login_gz}"
+                COMMAND python3 "${web_pack_script}" --login --ui-dir "${web_ui_dir}" --out "${web_login_gz}"
+                DEPENDS "${web_pack_script}" "${web_ui_dir}/login.html"
+                COMMENT "Packing and gzipping Web login (<= 8 KiB)"
+                VERBATIM)
+            set(web_embed_files "${web_ui_gz}" "${web_login_gz}")
         endif()
     endif()
 endif()
@@ -60,6 +67,7 @@ idf_component_register(
          "app/App.cpp"
          "app/BootBuffers.cpp"
          "app/BootConfig.cpp"
+         "app/BootGuard.cpp"
          "app/BootFlow.cpp"
          "app/BootSteps.cpp"
          "app/ConsoleSetup.cpp"
@@ -111,6 +119,19 @@ if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
   else()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE RTK_MQTT_CA_EMBEDDED=0)
   endif()
+
+  # ADR-0019 §2.6 构建标识：每次构建刷新 git 短哈希头文件，内容不变时不触发重编。
+  # 不放进全局宏，避免每次提交都全量重编。
+  set(rtk_git_rev_dir "${CMAKE_CURRENT_BINARY_DIR}/git_rev")
+  set(rtk_git_rev_hdr "${rtk_git_rev_dir}/RtkGitRev.h")
+  add_custom_target(rtk_git_rev
+      COMMAND "${CMAKE_COMMAND}" "-DSRC_DIR=${PROJECT_DIR}" "-DOUT=${rtk_git_rev_hdr}"
+              -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/git_rev.cmake"
+      BYPRODUCTS "${rtk_git_rev_hdr}"
+      COMMENT "Refreshing firmware git revision"
+      VERBATIM)
+  add_dependencies(${COMPONENT_LIB} rtk_git_rev)
+  target_include_directories(${COMPONENT_LIB} PRIVATE "${rtk_git_rev_dir}")
 endif()
 
 # 分区读取和编码依赖已由 espcoredump 引入，仅 DEV 命令直接使用。

@@ -1,7 +1,7 @@
 # WebUI V2 架构设计
 
-状态：草案 r2（WV2-P1，2026-12-01；r2 按 `builds/web-artifacts/reviews/WV2-P1-review.md` 修订）。
-依据：`docs/tasks/WV2-webui-v2.md`、`docs/reports/WV2-P0a-research.md`、
+状态：已实施（WV2 已合入 `main`，现行实现见 `main/web/app`；设计定稿于 WV2-P1 草案 r2，2026-12-01；r2 按 `builds/web-artifacts/reviews/WV2-P1-review.md` 修订）。
+依据：`docs/tasks/WV2-webui-v2.md`（已归档，`git show 2e7790a^:RTK_main/docs/tasks/WV2-webui-v2.md`）、`docs/reports/WV2-P0a-research.md`、
 `docs/reports/WV2-P0b-{baseline,feature-matrix,telemetry-matrix}.md`、`docs/web/ws-protocol.md`（v1，本文不修改协议）。
 
 ## 1 目标与不变量

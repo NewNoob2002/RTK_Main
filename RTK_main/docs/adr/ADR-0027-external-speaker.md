@@ -1,6 +1,6 @@
 # ADR-0027 外置喇叭报警器（ExternalSpeak）与报警器协议 v2
 
-- 状态：提议（2026-12-09，Architect 起草；用户已答复功放型号、会话数与协议调整，见“用户决定”）
+- 状态：E2 MVP 已实施，双板台架 HIL（B1–B7）及室外 100% 音量 `≥85 dB(A)@1 m` 声压实测均已通过，待定稿（2026-12-09 起草，2026-12-14 同步实测结果）
 - 日期：2026-12-09
 - 范围：外置喇叭固件工程（`../ExternalSpeak/`）、报警器协议 v2（`docs/protocol/alarm_protocol.md`）、RTK 侧 v2 支持、与 rtk_main 的组件复用
 - 硬件：`P2_BUZZER_V1.0.pdf`（2026-11-26，ESP32-WROOM-32E）
@@ -48,7 +48,7 @@ LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、
 | 项 | 结果 |
 |---|---|
 | 串口芯片 | CH340E 第 6 脚是 TNOW 而非 DTR（原理图符号标错），空闲时自动下载电路把 IO0 拉低，上电恒进下载模式；换 CH340X 后正常。CH340X 打开串口时偶发复位 |
-| I2S + MAX98357A | 1 kHz、哔哔、双音、警笛、20%/60% 音量均正常；升压先开 10 ms 后拉高 SD_MODE，关闭反序，无复位；60% 音量 VBAT 4.21→4.17 V |
+| I2S + MAX98357A | 1 kHz、哔哔、双音、警笛、20%/60% 音量均正常；升压先开 10 ms 后拉高 SD_MODE，关闭反序，无复位；60% 音量 VBAT 4.21→4.17 V；**2026-12-14 室外 100% 音量实测满足 ≥85 dB(A)@1 m（REQ-001 PASS）** |
 | SGM41513 | 0x1A 唯一 I2C 设备，可读写；上电后 REG08 识别 CDP、快充；REG09 WD=1（I2C 看门狗超时，寄存器回默认），REG02=0xB4（≠ P2 的 0x34）。正式固件须喂狗或关看门狗，并写本板充电配置 |
 | BAT_V_ADC | 100k/100k 分压，×2 换算 4.21 V，与满电吻合 |
 | ON_OFF_ADC | U3 开 ≈ VBAT（4.2 V），关 ≈ 0.2 V |
@@ -84,7 +84,7 @@ LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、
 
 ### 2. 协议编解码
 
-- 新增冻结头 `components/device_proto/include/DevProtoAlarmV2.h`（C，无状态纯函数，两端共用），覆盖 0x40 v2、0x41 power_flags、0xB1、0xB3、0xB4、0xB5、0xB6；
+- 新增冻结头 `components/device_proto/include/DevProtoAlarmV2.h`（C，无状态纯函数，两端共用），覆盖 0x40 v2、0x41 power_flags、0xB1、0xB3、0xB4、0xB5，0xB2、0xB6 只预留编号；
   `DevProtoAlarm.h` 不改，v1 编解码继续使用。
 - 主机单元测试覆盖每条报文的编码 / 解码 / 长度不足 / 多余字节忽略，以及 v1 解码器读 v2 0x40 的兼容性。
 
@@ -100,14 +100,15 @@ LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、
 
 ### 4. 音型
 
-喇叭内置音型表（首版 ≥ 4 种：慢间断、快间断、连续、双音；0 号为默认），HELLO 上报 `tone_count`。
-RTK 把 `kLimitsSounds` 提到与喇叭音型表一致（另开卡，影响 MQTT `dev.caps.limits.sounds` 与网页档案编辑）。
+喇叭内置音型表（0 快间断，1 慢间断，2 警笛，3 双音），HELLO 上报 `tone_count`。
+RTK 已将 `kLimitsSounds` 提至 4，MQTT 与网页档案编辑共用该上限。
 
 ### 5. 分阶段
 
 1. **E0 板级验证（已完成，见上节）**（`/dev/ttyUSB0`）：I2S 出声、SD_MODE/升压时序与静态电流、SGM41513 通信、ADC（电池、ON_OFF）、GPIO16 软件关机、U3 短按/长按行为实测。
 2. **E1 v1 联调**：喇叭作为 SPP 客户端跑通 0x40/0x41，与 P2 主板联调回连。
-3. **E2 协议 v2**：`DevProtoAlarmV2.h` + 主机测试；两端实现 0xB1/0xB3/0xB4/0xB5、0x40 音型、断链本地报警与回连、配对流程。
+3. **E2 协议 v2（MVP 已实施）**：`DevProtoAlarmV2.h` + 主机测试；两端实现 0xB1/0xB3（含应答确认与有界重试）/0xB4/0xB5、0x40 音型、断链本地报警与回连。首帧 0x41 准入后用 0xB1 协商；本机仅光/禁声围栏下外置喇叭等级置 0 保持静默。
+   连接建立（2026-12-13 / 2026-12-14 用户确认）：喇叭作为 SPP 客户端（`ESP_BT_IO_CAP_IO` + `ESP_SPP_SEC_AUTHENTICATE`），由上位机经喇叭控制台扫描（Classic BT inquiry）并选定目标 RTK 后发起连接；RTK 侧不主动发现喇叭，按 REQ-016 对未加白名单的喇叭走与手机完全一致的 SSP 数字比较（`CFM_REQ`）确认/拒绝路径（开窗确认准入并写入白名单，窗外直接拒绝，预置白名单则免开窗自动接受）。首次配对建绑后，未擦除 NVS 蓝牙绑定记录时，喇叭下次开机自动扫描并重连已配对 RTK。
 4. **E3 组件迁移**：PowerLogic / Charger 迁组件，喇叭接入电量与充电状态。
 5. **E4 低功耗**：功能全部完成后按官方文档调优。
 

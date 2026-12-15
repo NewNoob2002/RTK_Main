@@ -2,6 +2,7 @@
 // 线程安全：否，所有方法只由链路任务调用（引用对象无锁）；非 ISR、不阻塞。
 // 堆：不分配（槽位与应答缓冲都是成员）。
 
+#include "core/AlarmExtV2.hpp"
 #include "core/LinkService.hpp"
 #include "private_include/NavGsvReply.hpp"
 #include "core/TraceCodes.hpp"
@@ -159,6 +160,7 @@ void LinkService::pollDeferred(uint32_t nowMs) noexcept
 void LinkService::apply(const Actions &act) noexcept
 {
     for (const SessionHandle handle : act.view()) {
+        s_speaker.close(handle);
         cancelDeferred(handle);
         ++stats_.disconnects;
         const fw::Status status = transport_.disconnect(handle);
@@ -215,6 +217,7 @@ void LinkService::onOpen(SessionHandle handle, const BtAddr &addr, uint32_t nowM
 void LinkService::onClose(SessionHandle handle) noexcept
 {
     cancelDeferred(handle);
+    s_speaker.close(handle);
     link_.onClose(handle);
 
     Slot *slot = findSlot(handle);
@@ -294,6 +297,7 @@ bool LinkService::dispatchPending(Slot &slot, uint32_t nowMs) noexcept
         }
         return true;
     }
+    s_speaker.current = handle;
     borrowNav(gsv, navLong);
     const DispatchResult result = router_.handle(roleAfter, slot.frame, nowMs, reply_);
     gsv.active = false;
@@ -404,7 +408,7 @@ void LinkService::tick(uint32_t nowMs) noexcept
     apply(act);
     pollDeferred(nowMs);
 
-    const bool due = (!pushed_once_) ||
+    const bool due = s_speaker.force || (!pushed_once_) ||
                      (static_cast<uint32_t>(nowMs - last_push_ms_) >= proto::alarm::kPushPeriodMs);
     if (!due) {
         return;
@@ -412,6 +416,8 @@ void LinkService::tick(uint32_t nowMs) noexcept
 
     pushed_once_ = true;
     last_push_ms_ = nowMs;
+    // 立即补发只尝试一次：v2 有序队列满时不能每轮 poll 重推所有会话，失败由 1 s 周期重试。
+    s_speaker.force = false;
 
     std::array<SessionHandle, kMaxSessions> handles{};
     const size_t count = link_.handles(Role::kAlarm, handles);
@@ -420,11 +426,22 @@ void LinkService::tick(uint32_t nowMs) noexcept
     }
 
     for (size_t i = 0; i < count; ++i) {
+        s_speaker.current = handles[i];
         if (!alarm_.buildStatusPush(push_seq_, nowMs, reply_)) {
             traceAlarm(AlarmTrace::kPushFail, handles[i], 0);
             continue;
         }
-        const fw::Status status = transport_.pushLatest(handles[i], reply_.bytes());
+        // v1 最新值邮箱上限 40 B。v2 整帧 48 B，和 HELLO、参数共用有序队列。
+        fw::Status status{};
+        if (s_speaker.active() && transport_.supportsCredit()) {
+            ReplyCredit credit{};
+            status = transport_.reserveReply(handles[i], credit);
+            if (isOk(status)) {
+                status = transport_.commitReply(credit, reply_.bytes());
+            }
+        } else {
+            status = transport_.pushLatest(handles[i], reply_.bytes());
+        }
         if (isOk(status)) {
             ++stats_.pushesTx;
         } else {

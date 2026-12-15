@@ -122,7 +122,7 @@ function headerPill(id: string) {
 /** Mounts a single receiver shell and owns all shell-level events and route lifecycles. */
 export function shell<Extra extends string = never>(store: Store, clock: Clock, mountPage: MountPage<Extra>,
     extra?: { path: Extra; title: (language: Language) => string },
-    onExit?: () => Promise<string | void>) {
+    onExit?: () => Promise<string | void>, onLogout?: () => Promise<string | void>) {
     const scope = new Lifecycle();
     const live = h("span", { attrs: { class: "visually-hidden", "aria-live": "polite", "aria-atomic": "true" } });
 
@@ -141,13 +141,14 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
 
     const themeBtn = h("button", { attrs: { type: "button", class: "header-btn header-theme" } });
     const langBtn = h("button", { attrs: { type: "button", class: "header-btn header-lang" } });
+    const logoutBtn = h("button", { attrs: { type: "button", class: "header-btn header-logout", hidden: !onLogout } });
     const headerSep = h("span", { attrs: { class: "header-sep", "aria-hidden": "true" } });
 
     const header = h("header", { attrs: { class: "header" } }, [
         wordmark("brand header-brand"),
         h("div", { attrs: { class: "header-conn" } }, [connChip, headerIp]),
         h("div", { attrs: { class: "header-right" } }, [
-            fix.el, satsPill.el, haccPill.el, corrPill.el, gate.el, headerSep, themeBtn, langBtn,
+            fix.el, satsPill.el, haccPill.el, corrPill.el, gate.el, headerSep, themeBtn, langBtn, logoutBtn,
         ]),
     ]);
 
@@ -174,9 +175,9 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
     const main = h("main", { attrs: { id: "main-content", class: "content" } }, [notice.el, outlet]);
     const workspace = h("div", { attrs: { class: "workspace" } }, [header, main, mobile]);
     // 侧栏/抽屉“退出到蓝牙”失败或结果未知时的可见反馈；弹窗已关闭，只写 live region 用户看不到（审查 R1C #3）。
-    const exitToast = toast(clock);
-    scope.add(exitToast.destroy);
-    const el = h("div", { attrs: { class: "shell" } }, [side, workspace, overlays, exitOverlay, exitToast.el, live]);
+    const actionToast = toast(clock);
+    scope.add(actionToast.destroy);
+    const el = h("div", { attrs: { class: "shell" } }, [side, workspace, overlays, exitOverlay, actionToast.el, live]);
 
     let lang = store.get("ui").lang;
     let current: Route | Extra = "overview";
@@ -234,7 +235,19 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         showConnection();
         if (typeof message === "string" && message) {
             // toast 自带 role=alert 播报，不再写 live region，避免重复朗读。
-            exitToast.update({ text: message, error: true });
+            actionToast.update({ text: message, error: true });
+        }
+    }
+
+    /** Ends the Web login using the injected HTTP action. */
+    async function signOut(): Promise<void> {
+        if (!onLogout || logoutBtn.disabled) return;
+        logoutBtn.disabled = true;
+        try {
+            const message = await onLogout();
+            if (message) actionToast.update({ text: message, error: true });
+        } finally {
+            logoutBtn.disabled = false;
         }
     }
 
@@ -270,6 +283,7 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         langBtn.textContent = t(lang, "langShort");
         langBtn.setAttribute("aria-label", t(lang, "language"));
         langBtn.title = t(lang, "language");
+        logoutBtn.textContent = t(lang, "authLogout");
         sideExitLabel.textContent = t(lang, "exitBt");
         exitScope?.dispose();
         exitScope = new Lifecycle();
@@ -473,6 +487,7 @@ export function shell<Extra extends string = never>(store: Store, clock: Clock, 
         scope.add(() => { if (announcementTimer !== undefined) clock.clear(announcementTimer); });
         listen(scope, themeBtn, "click", cycleTheme);
         listen(scope, langBtn, "click", toggleLanguage);
+        listen(scope, logoutBtn, "click", () => { void signOut(); });
         listen(scope, sideExit, "click", () => requestExit(sideExit));
         listen(scope, document, "visibilitychange", () => router.setVisible(document.visibilityState !== "hidden"));
         scope.add(store.subscribe("caps", showNavigation));

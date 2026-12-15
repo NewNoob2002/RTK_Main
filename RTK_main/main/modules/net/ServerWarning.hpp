@@ -19,7 +19,7 @@ enum class ServerWarningAction : uint8_t {
 struct ServerWarningState {
     uint32_t lastReceivedMs = 0U;
     bool seen = false;   ///< 已处理过至少一条消息
-    bool active = false; ///< 已请求播放且未主动停止（安全超时由指示引擎按时长自行结束）
+    bool active = false; ///< 已请求播放，等待停止、禁用或 MQTT 安全超时
 };
 
 /**
@@ -28,12 +28,13 @@ struct ServerWarningState {
  * @param warning: MqttClient 的 warning 快照
  * @param allowed: MQTT 处于启用态（未关闭、未手动停止、未低电锁定、未关机；蓝牙与 Wi-Fi 模式一致）
  * @retval kStart 新的 "1"
- * @retval kStop 新的 "2"，或不再允许且此前在播放
+ * @retval kStop 收到 "2"、安全超时或禁用，且此前在播放
  * @retval kNone 无新消息或无需改变
  * @note 纯函数式更新；"1" 重复到达时再次返回 kStart 以刷新超时。
  */
-[[nodiscard]] constexpr ServerWarningAction
-stepServerWarning(ServerWarningState &state, const mqtt::Warning &warning, bool allowed) noexcept
+[[nodiscard]] constexpr auto stepServerWarning(ServerWarningState &state,
+                                               const mqtt::Warning &warning, bool allowed) noexcept
+    -> ServerWarningAction
 {
     const bool fresh =
         warning.present && (!state.seen || warning.receivedMs != state.lastReceivedMs);
@@ -41,7 +42,8 @@ stepServerWarning(ServerWarningState &state, const mqtt::Warning &warning, bool 
         state.seen = true;
         state.lastReceivedMs = warning.receivedMs;
     }
-    if (!allowed) {
+    // MQTT 安全超时只把值改成 2，保留接收时间。外置喇叭也必须收到停止。
+    if (!allowed || (warning.present && warning.value == 2U)) {
         if (state.active) {
             state.active = false;
             return ServerWarningAction::kStop;
@@ -54,10 +56,6 @@ stepServerWarning(ServerWarningState &state, const mqtt::Warning &warning, bool 
     if (warning.value == 1U) {
         state.active = true;
         return ServerWarningAction::kStart;
-    }
-    if (warning.value == 2U && state.active) {
-        state.active = false;
-        return ServerWarningAction::kStop;
     }
     return ServerWarningAction::kNone;
 }

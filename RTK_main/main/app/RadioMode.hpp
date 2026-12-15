@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "app/ModuleKind.hpp"
 #include "board/PowerLogic.hpp"
 #include "def/OledDef.hpp"
 
@@ -54,6 +55,35 @@ struct RadioSelection {
 [[nodiscard]] constexpr bool moduleEnabled(RadioMode mode, ModuleEnable enable) noexcept
 {
     return moduleEnabled(board::BootMode::kNormal, mode, enable);
+}
+
+/**
+ * @brief 检查模块是否属于恢复模式最小集合。
+ * @param kind: 注册清单中的模块类型。
+ * @retval true 恢复模式允许装配；false 跳过可能触发启动循环的外设与链路模块。
+ * @note 纯查询，线程和 ISR 安全。
+ */
+[[nodiscard]] constexpr bool recoveryModule(ModuleKind kind) noexcept
+{
+    return kind == ModuleKind::kStorage || kind == ModuleKind::kSystem ||
+           kind == ModuleKind::kPower || kind == ModuleKind::kWeb || kind == ModuleKind::kDebug;
+}
+
+/**
+ * @brief 用启动档、射频模式和恢复模式判断是否启用模块。
+ * @param bootMode: 本次启动运行档。
+ * @param mode: 本次启动选定的射频模式。
+ * @param enable: 模块登记的启用条件。
+ * @param recovery: 是否只装配恢复模式模块。
+ * @param kind: 注册清单中的模块类型。
+ * @retval true 模块应装配并运行；false 跳过模块。
+ * @note 纯查询，线程和 ISR 安全。
+ */
+[[nodiscard]] constexpr bool moduleEnabled(board::BootMode bootMode, RadioMode mode,
+                                           ModuleEnable enable, bool recovery,
+                                           ModuleKind kind) noexcept
+{
+    return moduleEnabled(bootMode, mode, enable) && (!recovery || recoveryModule(kind));
 }
 
 /**

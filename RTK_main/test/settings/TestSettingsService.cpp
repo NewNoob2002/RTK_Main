@@ -274,7 +274,7 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(43U, count);
+    TEST_ASSERT_EQUAL_size_t(44U, count);
 }
 
 /**
@@ -387,6 +387,14 @@ void testNtripGroupValidation()
     TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.tls", "0", Caller::kConsole, ticket));
     TEST_ASSERT_EQUAL_size_t(8U, state.calls);
 
+    for (const auto key : {"ntrip.user", "ntrip.pass"}) {
+        TEST_ASSERT_EQUAL(Error::kOk, service.set(key, {host.data(), 63U}, Caller::kWeb, ticket));
+        TEST_ASSERT_EQUAL(Error::kBadValue,
+                          service.set(key, {host.data(), 64U}, Caller::kWeb, ticket));
+    }
+    TEST_ASSERT_EQUAL(Error::kLocked, service.set("ntrip.rev2", "1", Caller::kPhone, ticket));
+    TEST_ASSERT_EQUAL(Error::kBadValue, service.set("ntrip.rev2", "2", Caller::kWeb, ticket));
+    TEST_ASSERT_EQUAL(Error::kOk, service.set("ntrip.rev2", "1", Caller::kConsole, ticket));
     std::array<char, 64U> longId{};
     longId.fill('i');
     for (const auto key : {"mqtt.client_id", "mqtt.user"}) {

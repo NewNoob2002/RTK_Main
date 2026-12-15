@@ -1,5 +1,5 @@
 // 持久化目录（ADR-0010 §2.10）：把各模块的 fw::StoreKey 表按“类别”登记成一张表，供启动加载与 `config` 只读查看。
-// SN 与报警器白名单走冻结的 nvs_store C API（ns "rtk"），不在本目录里，由 config 命令单独展示。
+// SN 与报警器白名单走冻结的 nvs_store C API（分别为 fac/facbk 与 link），不在本目录里，由 config 命令单独展示。
 // 纯常量数据，无状态；可在任何任务读取。
 #pragma once
 

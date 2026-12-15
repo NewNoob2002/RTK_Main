@@ -15,6 +15,7 @@ void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
     ntripPatch.bindLock(lock);
     apnConfig.bindLock(lock);
     apnPatch.bindLock(lock);
+    netRecovery.bindLock(lock);
     ntripStatus.bindLock(lock);
     mqttConfig.bindLock(lock);
     mqttPatch.bindLock(lock);
@@ -53,6 +54,11 @@ void DataCenter::init() noexcept
     oledStatus.bindLock(lock);
     bindNetSlots(lock);
     otaProgress.bindLock(lock);
+    pairPolicy.bindLock(lock);
+    netLostConfig.bindLock(lock);
+    fenceAlarm.bindLock(lock);
+    speakerParams.bindLock(lock);
+    oledTestAlarm.bindLock(lock);
     oledAlarm.bindLock(lock);
     oledPairing.bindLock(lock);
     wifiAp.bindLock(lock);

@@ -1,6 +1,6 @@
 # 4G HTTP(S) CA 证书验证接口与测试矩阵（草案）
 
-状态：**已批准（v0.1 探测基线）**（配合 [CA4 任务卡](../tasks/CA4-http-ca-verify.md)）
+状态：**已批准（v0.1 探测基线）**（CA4 任务卡已归档：`git show b9035a6:RTK_main/docs/tasks/CA4-http-ca-verify.md`）
 适用模组：Quectel EC600U（参考 *Quectel ECx00U & EGx00U HTTP(S) Application Note* 与 *SSL Application Note*）
 用途定位：覆盖 4G HTTPS 证书链验证与通用 HTTP(S) 传输基础（支持后续自定义 JSON/二进制协议或文件下载演进，不仅限于 OTA）。
 

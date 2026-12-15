@@ -4,7 +4,7 @@ import { createClock } from "./core/lifecycle";
 import { Store } from "./core/store";
 import type { Route } from "./core/router";
 import { socketUrl, Transport, type OpenSocket } from "./core/transport";
-import { preferredLanguage } from "./i18n";
+import { preferredLanguage, t } from "./i18n";
 import { gallery, galleryTitle } from "./pages/gallery";
 import { overviewPage } from "./pages/overview";
 import { mountA } from "./pages/routes-a";
@@ -30,12 +30,12 @@ const store = new Store({
 }, preferredLanguage(navigator.language));
 const clock = createClock((callback, ms) => window.setTimeout(callback, ms), (id) => window.clearTimeout(id));
 
-/** Adapts the browser socket to the transport's three event callbacks. */
+/** Adapts the browser socket and preserves the protocol close code. */
 const openSocket: OpenSocket = (url, events) => {
     const socket = new WebSocket(url);
     socket.addEventListener("message", (event) => events.message(event.data as unknown));
-    socket.addEventListener("close", events.close);
-    socket.addEventListener("error", events.error);
+    // 浏览器的 error 后会派发 close，等待关闭码再决定是否重连。
+    socket.addEventListener("close", (event) => events.close(event.code));
     return {
         send(raw) {
             if (socket.readyState !== WebSocket.OPEN) return false;
@@ -45,9 +45,16 @@ const openSocket: OpenSocket = (url, events) => {
         close: () => socket.close(),
     };
 };
-const transport = new Transport(socketUrl(location.protocol, location.host), openSocket, clock, store);
+let loginRedirectPending = false;
+/** Routes expired or explicitly closed sessions to the login form once. */
+const onUnauthorized = () => {
+    if (loginRedirectPending) return;
+    loginRedirectPending = true;
+    location.replace("/login");
+};
+const transport = new Transport(socketUrl(location.protocol, location.host), openSocket, clock, store, onUnauthorized);
 const telemetry = new TelemetryService(store, transport.requests, clock);
-const http = new HttpClient<Blob>(() => new XMLHttpRequest(), clock);
+const http = new HttpClient<Blob>(() => new XMLHttpRequest(), clock, onUnauthorized);
 const extra = import.meta.env.DEV ? { path: "dev/components", title: galleryTitle } as const : undefined;
 const view = shell(store, clock, (route, supported, lang, scope, announce) => {
     if (import.meta.env.DEV && route === extra?.path) return gallery(store, lang, scope, clock);
@@ -59,6 +66,10 @@ const view = shell(store, clock, (route, supported, lang, scope, announce) => {
 }, extra, async () => {
     const reply = await transport.requests.request({ t: "cmd", name: "exit" });
     return requestMessage(store.get("ui").lang, reply);
+}, async () => {
+    const reply = await http.logout();
+    if (reply.kind === "ok") onUnauthorized();
+    else if (reply.status !== 401) return t(store.get("ui").lang, "authLogoutError");
 });
 document.body.appendChild(view.el);
 view.start();

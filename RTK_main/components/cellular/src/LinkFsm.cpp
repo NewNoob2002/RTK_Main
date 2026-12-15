@@ -33,6 +33,14 @@ constexpr auto kNtripTlsConfig = std::to_array<std::string_view>({
     "AT+QSSLCFG=\"session_cache\",1,0",
 });
 
+// ca_custom=0：TLS 1.2 加密但不校验服务端证书（seclevel 0），不引用 UFS:ntrip.pem。
+constexpr auto kNtripTlsNoVerifyConfig = std::to_array<std::string_view>({
+    "AT+QSSLCFG=\"sslversion\",1,3",
+    "AT+QSSLCFG=\"seclevel\",1,0",
+    "AT+QSSLCFG=\"sni\",1,1",
+    "AT+QSSLCFG=\"session_cache\",1,0",
+});
+
 /** 连接传输在诊断日志中的操作名。 */
 struct ConnOpNames {
     const char *open;
@@ -1668,8 +1676,11 @@ void LinkFsm::pollConns(uint32_t nowMs) noexcept
                     })) {
                     continue;
                 }
-                if (conn.tlsConfigStep < kNtripTlsConfig.size()) {
-                    cmd.text = kNtripTlsConfig[conn.tlsConfigStep];
+                const std::span<const std::string_view> tlsConfig =
+                    conn.tlsVerify ? std::span<const std::string_view>{kNtripTlsConfig}
+                                   : std::span<const std::string_view>{kNtripTlsNoVerifyConfig};
+                if (conn.tlsConfigStep < tlsConfig.size()) {
+                    cmd.text = tlsConfig[conn.tlsConfigStep];
                     cmd.timeoutMs = at_timeout::kMedium;
                     if (submitConnCmd(cmd, nowMs)) {
                         connBusy_ = true;
@@ -1804,10 +1815,7 @@ void LinkFsm::onConnTlsConfigDone(uint8_t id, const AtResponse &rsp) noexcept
         return;
     }
     conn.tlsConfigStep = 0U;
-    if (events_.onOpened != nullptr) {
-        events_.onOpened(events_.ctx, id, false);
-    }
-    connFailed(id, rsp.nowMs, "QSSLCFG", ConnError::kCmdError, rsp.errorCode);
+    connFailed(id, rsp.nowMs, "QSSLCFG", ConnError::kCmdError, rsp.errorCode, true);
 }
 
 /**
@@ -1895,10 +1903,11 @@ void LinkFsm::recordConnIssue(uint8_t id, uint32_t nowMs, const char *op, ConnEr
  * @param op: 操作短名
  * @param error: 诊断原因
  * @param code: 模块返回的数字码
+ * @param tlsConfig: QSSLCFG 失败也须通知上层，但尚无 socket 需要清理。
  * @note 仅 kNet 执行器任务调用，非 ISR；不分配堆。
  */
-void LinkFsm::connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
-                         int32_t code) noexcept
+void LinkFsm::connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError error, int32_t code,
+                         bool tlsConfig) noexcept
 {
     Conn &conn = conns_[id];
     const bool wasOpening = (conn.state == ConnState::kOpening);
@@ -1914,11 +1923,14 @@ void LinkFsm::connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError e
     if (conn.fails < std::numeric_limits<uint8_t>::max()) {
         ++conn.fails;
     }
+    // 先写入失败原因：onOpened(false) 回调中上层读取快照，区分 TLS 握手失败与链路失败。
+    snap_.conn[id].lastError = error;
+    snap_.conn[id].lastErrorCode = code;
     if (wasOpening) {
         conn.closeFirst = true;
     }
     conn.recvPending = false;
-    if (wasOpening && (events_.onOpened != nullptr)) {
+    if ((wasOpening || tlsConfig) && (events_.onOpened != nullptr)) {
         events_.onOpened(events_.ctx, id, false);
     }
     if (conn.fails >= kPolicy.l1FailToL2) {
@@ -1960,7 +1972,8 @@ void LinkFsm::connLost(uint8_t id, uint32_t nowMs, const char *op, ConnError err
     connFailed(id, nowMs, op, error, code);
 }
 
-bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port, bool tls) noexcept
+bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port, bool tls,
+                       bool verify) noexcept
 {
     if ((id >= kConnSlots) || host.empty() || (host.size() >= kHostBytes) ||
         (conns_[id].state != ConnState::kIdle) ||
@@ -1971,6 +1984,7 @@ bool LinkFsm::openConn(uint8_t id, std::string_view host, uint16_t port, bool tl
     copyField(host, conn.host);
     conn.port = port;
     conn.tls = tls;
+    conn.tlsVerify = verify;
     conn.tlsConfigStep = 0U;
     conn.fails = 0U;
     conn.dueMs = 0U;

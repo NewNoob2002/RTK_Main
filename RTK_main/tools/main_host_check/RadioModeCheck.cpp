@@ -9,17 +9,20 @@
 namespace {
 
 using app::ModuleEnable;
+using app::ModuleKind;
 using app::RadioMode;
 using app::RadioReason;
 
 // 验证包含 GNSS、trace 和 Wi-Fi 配置的完整清单，仅使用注册项名称和启用条件。
-#define RTK_GNSS_ENABLED                                               1
-#define FW_TRACE_ENABLED                                               1
-#define CONFIG_RTK_WIFI_CONFIG_ENABLE                                  1
-#define MODULE_DEF(type, member, name, kind, executor, period, enable) {name, ModuleEnable::enable},
+#define RTK_GNSS_ENABLED              1
+#define FW_TRACE_ENABLED              1
+#define CONFIG_RTK_WIFI_CONFIG_ENABLE 1
+#define MODULE_DEF(type, member, name, kind, executor, period, enable)                             \
+    {name, ModuleEnable::enable, ModuleKind::kind},
 struct ModuleEntry {
     std::string_view name;
     ModuleEnable enable;
+    ModuleKind kind;
 };
 constexpr auto kModules = std::to_array<ModuleEntry>({
 #include "module_list.inc"
@@ -33,15 +36,17 @@ constexpr auto kModules = std::to_array<ModuleEntry>({
  * @brief 取出给定启动档与射频模式启用的模块名
  * @param bootMode: 启动运行档
  * @param mode: 待检查的射频模式
+ * @param recovery: 是否启用恢复模式
  * @retval 按生产顺序排列的模块名，末尾空项表示跳过的条目
  * @note 仅编译期调用。
  */
-consteval auto enabledNames(app::board::BootMode bootMode, RadioMode mode) noexcept
+consteval auto enabledNames(app::board::BootMode bootMode, RadioMode mode,
+                            bool recovery = false) noexcept
 {
     std::array<std::string_view, kModules.size()> names{};
     size_t used = 0U;
     for (const auto &module : kModules) {
-        if (app::moduleEnabled(bootMode, mode, module.enable)) {
+        if (app::moduleEnabled(bootMode, mode, module.enable, recovery, module.kind)) {
             names[used++] = module.name;
         }
     }
@@ -60,6 +65,11 @@ static_assert(enabledNames(app::board::BootMode::kChargeStandby, RadioMode::kBlu
 static_assert(enabledNames(app::board::BootMode::kChargeStandby, RadioMode::kWifiConfig) ==
               std::array<std::string_view, 11U>{"storage", "system", "indicator", "power", "oled",
                                                 "debug"});
+static_assert(enabledNames(app::board::BootMode::kNormal, RadioMode::kWifiConfig, true) ==
+              std::array<std::string_view, kModules.size()>{"storage", "system", "power", "web",
+                                                            "debug"});
+static_assert(enabledNames(app::board::BootMode::kChargeStandby, RadioMode::kBluetooth, true) ==
+              std::array<std::string_view, kModules.size()>{"storage", "system", "power", "debug"});
 static_assert(!app::moduleEnabled(RadioMode::kBluetooth, ModuleEnable::kWifiOnly));
 static_assert(app::moduleEnabled(RadioMode::kWifiConfig, ModuleEnable::kWifiOnly));
 static_assert(!app::moduleEnabled(app::board::BootMode::kChargeStandby, RadioMode::kBluetooth,

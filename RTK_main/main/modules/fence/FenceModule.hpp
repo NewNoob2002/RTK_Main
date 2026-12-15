@@ -19,6 +19,11 @@ namespace app {
 
 namespace fence {
 struct Status {
+    uint32_t lastAlarmLatencyMs{};
+    uint32_t maxAlarmLatencyMs{};
+    uint32_t lastCrossingLatencyMs{};
+    uint32_t maxCrossingLatencyMs{};
+    uint32_t alarmTriggers{};
     std::array<Inside, kSlots> slots{};
     uint32_t reads{};
     uint32_t maxReadUs{};
@@ -110,8 +115,9 @@ private:
     [[nodiscard]] Alarm selectAlarm(bool valid) const noexcept;
     /** @brief 播放报警提示并记录播放参数。 @param alarm: 选中的报警。 @param nowMs: 单调毫秒。 @note 仅 kLink。 */
     void playAlarm(const Alarm &alarm, uint32_t nowMs) noexcept;
-    /** @brief 用新定位轮询各槽内外状态并记录越界。 @param point: 定位。 @param nowMs: 单调毫秒。 @param age: 定位龄期。 @note 仅 kLink。 */
-    void evaluateSlots(fence::Point point, uint32_t nowMs, uint32_t age) noexcept;
+    /** @brief 用新定位轮询各槽内外状态并记录越界。 @param point: 定位。 @param fixUpdateMs: 本次定位时刻。 @param nowMs: 单调毫秒。 @param age: 定位龄期。 @note 仅 kLink。 */
+    void evaluateSlots(fence::Point point, uint32_t fixUpdateMs, uint32_t nowMs,
+                       uint32_t age) noexcept;
 
     /** @brief 提交写队列。 @param op: 请求，空指针表示待处理 Nav 写。 @param out: 业务结果。 @retval 投递和执行状态。 */
     [[nodiscard]] fw::Status submitWrite(const fence::FenceOp *op,
@@ -227,24 +233,27 @@ private:
     std::array<Request *, 4> queue_{};
     fence::Status status_{.alarmSlot = 0U}; // init() 置 kNoSlot，全零初值保 s_app 落 .bss。
     std::array<fence::Inside, fence::kSlots> previous_{};
+    std::array<uint16_t, fence::kSlots> crossingMs_{};
     std::array<uint16_t, fence::kSlots> readTimes_{};
     uint32_t lastReadMs_{};
     uint32_t fixMs_{};
     uint32_t alarmStartMs_{};
+    uint16_t crossingMask_{}; // bit i 置位表示 crossingMs_[i] 存有有效首次越界低 16 位毫秒。
+    uint16_t alarmBlink_{0U}; // init() 置 kDefaultBlink，全零初值保 s_app 落 .bss。
     uint8_t readHead_{};
     uint8_t readCount_{};
     uint8_t alarmMask_{};
     uint8_t alarmType_{};
-    uint16_t alarmBlink_{0U}; // init() 置 kDefaultBlink，全零初值保 s_app 落 .bss。
     uint8_t nextSlot_{};
     bool dirty_{};
+    bool alarmPlaying_{};
+    bool alarmTriggerPending_{};
     fence::TimeBase time_{};
     // 工作区借用仅在队列回调内有效，避免占用持久化调用栈；全零初值保 s_app 落 .bss。
     fence::FenceOp navOperation_{
         .enabled = 0U, .outputs = 0U, .warnType = 0U, .fenceType = 0U, .outputFields = 0U};
     std::span<const uint8_t> navWritePayload_{};
     uint16_t navWriteId_{};
-    bool alarmPlaying_{};
     NavDraft navDraft_{}; // 仅 kLink；断开连接时保留草稿供同名重试。
 };
 

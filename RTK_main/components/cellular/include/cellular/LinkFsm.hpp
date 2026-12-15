@@ -192,13 +192,14 @@ public:
      * @param  id:   连接槽 0–2
      * @param  host: 主机名或 IP
      * @param  port: 端口
-     * @param  tls: 使用 SSL context 1；调用者须先上传 UFS:ntrip.pem。
+     * @param  tls: 使用 SSL context 1。
+     * @param  verify: TLS 时校验服务端证书；为 true 时调用者须先上传 UFS:ntrip.pem。
      * @retval true  已登记
      * @retval false id 越界、host 过长或该槽仍在使用
      * @note   仅 kNet 任务；未 Ready 时登记，进入 Ready 后执行。
      */
-    [[nodiscard]] bool openConn(uint8_t id, std::string_view host, uint16_t port,
-                                bool tls = false) noexcept;
+    [[nodiscard]] bool openConn(uint8_t id, std::string_view host, uint16_t port, bool tls = false,
+                                bool verify = true) noexcept;
 
     /**
      * @brief  请求关闭连接并取消自动重开
@@ -228,6 +229,19 @@ public:
      * @note   纯查询。
      */
     [[nodiscard]] bool connOpen(uint8_t id) const noexcept;
+
+    /**
+     * @brief 判断打开失败是否发生在 QSSLCFG 阶段。
+     * @param issue: onOpened(false) 回调中取得的槽位快照。
+     * @retval true 配置命令失败，尚未发送 QSSLOPEN。
+     * @note 纯查询；退避后槽位状态已改变。
+     */
+    [[nodiscard]] static bool tlsConfigFailure(const ConnSnapshot &issue) noexcept
+    {
+        // ConnState 底层类型为 uint8_t，转换无损。
+        return issue.state == static_cast<uint8_t>(ConnState::kWantOpen) &&
+               issue.lastError == ConnError::kCmdError;
+    }
 
     /** @brief 将应用层断流交给 L1 路径，关闭后按退避重连。 @param id: 槽位。 @param nowMs: 毫秒。 @note 仅 kNet。 */
     void retryConn(uint8_t id, uint32_t nowMs) noexcept;
@@ -287,6 +301,7 @@ private:
         ConnError lastLogError = ConnError::kNone;
         bool tls = false;           // 本次登记所需传输。
         bool socketTls = false;     // 模块侧旧槽位的传输，切换配置后仍用于清理。
+        bool tlsVerify = true;      // TLS 时是否用 UFS:ntrip.pem 校验服务端证书。
         uint8_t tlsConfigStep = 0U; // 每次打开前重新配置 SSL context 1。
     };
 
@@ -346,8 +361,8 @@ private:
     void pollShutdown(uint32_t nowMs) noexcept;
     void onSimState(SimStatus sim, uint32_t nowMs) noexcept;
     [[nodiscard]] uint32_t noSimHoldMs() const noexcept;
-    void connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
-                    int32_t code = 0) noexcept;
+    void connFailed(uint8_t id, uint32_t nowMs, const char *op, ConnError error, int32_t code = 0,
+                    bool tlsConfig = false) noexcept;
     void connLost(uint8_t id, uint32_t nowMs, const char *op, ConnError error,
                   int32_t code = 0) noexcept;
     void recordConnIssue(uint8_t id, uint32_t nowMs, const char *op, ConnError error,

@@ -4,6 +4,7 @@
 //       shutdownBegin/shutdownIsDone/shutdownTimeout/submitAt 可跨任务（仅原子量与单写者缓冲）。
 // 堆档位：UART 启动期分配；MQTT UFS 缓存未命中时经 CA 模块限量借用证书。
 #include "modules/net/NetModule.hpp"
+#include "modules/net/NtripGga.hpp"
 
 #include <algorithm>
 #include <cinttypes>
@@ -58,6 +59,9 @@ constexpr uint32_t kBaudBoot = 115200U;
 constexpr uint32_t kMqttConfigCoalesceMs = 1000U;
 constexpr uint32_t kMqttPollMs = 50U;
 constexpr uint32_t kNtripCaRetryMs = 1000U;
+// EC600U +QSSLOPEN 结果 579：TLS 握手失败。2026-12-11 P2 台架（docs/reports/HIL-g3-ntrip-tls.md）
+// 实测 CA 不符、主机名不符、对端为明文服务均为 579；端口拒绝与不可达为 566（TCP 连接失败）。
+constexpr int32_t kQsslHandshakeFailed = 579;
 constexpr uint32_t kNtripCaUploadMs = 3500U; // 模组文件命令超时 3 s，另留 UART 应答余量。
 constexpr auto kNtripTlsUrcPrefixes = std::to_array<std::string_view>({"+QSSLOPEN:", "+QSSLURC:"});
 constexpr uint32_t kNavStandbyMs = 5U * 60U * 1000U;
@@ -412,10 +416,25 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
     if (id == rt.ntripSlot) {
         self.ntrip_rtcm_peak_.discontinuity();
         if (ok) {
+            // 首次打开及源表成功不打断独立的 MQTT 退避。opened 会清除旧错误。
+            if (id == kStreamSlot && rt.ntrip.state() == cellular::NtripState::kError) {
+                rt.mqtt.streamOpened();
+            }
             rt.ntrip.opened(rtos::nowMs());
         } else {
             rt.ntrip.closed();
+            // 打开失败通知发生在退避前，可区分 SSL 配置、握手与普通链路故障。
+            if (rt.ntripSlotTls) {
+                const auto issue = rt.fsm.snapshot(rtos::nowMs()).conn[id];
+                if (cellular::LinkFsm::tlsConfigFailure(issue)) {
+                    rt.ntrip.transportFailed(cellular::NtripError::kTlsSetup);
+                } else if (issue.lastError == cellular::ConnError::kQiopenError &&
+                           issue.lastErrorCode == kQsslHandshakeFailed) {
+                    rt.ntrip.transportFailed(cellular::NtripError::kTlsHandshake);
+                }
+            }
         }
+        rt.requestOffset = 0U;
         rt.requestSent = false;
     }
 }
@@ -435,33 +454,36 @@ void NetModule::connClosed(void *ctx, uint8_t id) noexcept
 /** @brief 解码响应并向 RTCM 仲裁提交数据块。 @param ctx: 模块。 @param id: 槽位。 @param data: 网络块。 @note 仅 kNet。 */
 void NetModule::connData(void *ctx, uint8_t id, std::span<const uint8_t> data) noexcept
 {
-    auto &self = *static_cast<NetModule *>(ctx);
-    auto &rt = *self.rt_;
+    auto &rt = *static_cast<NetModule *>(ctx)->rt_;
     if (id != rt.ntripSlot || !rt.requestSent) {
         return;
     }
-    const uint32_t now = rtos::nowMs();
-    const auto body = rt.ntrip.receive(data, now);
-    if (!body.empty()) {
-        rt.lastRtcm = now;
+    rt.ntrip.receive(
+        data, rtos::nowMs(),
+        [](void *owner, [[maybe_unused]] std::span<const uint8_t> body) noexcept {
+            auto &module = *static_cast<NetModule *>(owner);
+            auto &runtime = *module.rt_;
+            const auto now = runtime.ntrip.lastDataMs();
+            runtime.lastRtcm = now;
 #if RTK_GNSS_ENABLED
-        const auto &dc = self.context_->data;
-        const auto accepted = self.context_->rtcmPipe.submit(cellular::RtcmSource::kNtrip, body,
-                                                             dc.gnssWorkMode.read().active, now);
-        if (accepted == RtcmPipe::PushResult::kOk) {
-            self.ntrip_rtcm_peak_.observe(body);
-        } else {
-            self.ntrip_rtcm_peak_.discontinuity();
-        }
+            const auto &dc = module.context_->data;
+            const auto accepted = module.context_->rtcmPipe.submit(
+                cellular::RtcmSource::kNtrip, body, dc.gnssWorkMode.read().active, now);
+            if (accepted == RtcmPipe::PushResult::kOk) {
+                module.ntrip_rtcm_peak_.observe(body);
+            } else {
+                module.ntrip_rtcm_peak_.discontinuity();
+            }
 #endif
-        auto status = self.context_->data.ntripStatus.read();
-        status.bytes = rt.ntrip.streamBytes();
-        status.blocks = rt.ntrip.streamBlocks();
-        status.lastDataMs = now;
-        status.state = rt.ntrip.state();
-        self.context_->data.ntripStatus.write(status);
-        self.context_->data.uiEvents.notifyWake();
-    }
+            auto status = module.context_->data.ntripStatus.read();
+            status.bytes = runtime.ntrip.streamBytes();
+            status.blocks = runtime.ntrip.streamBlocks();
+            status.lastDataMs = now;
+            status.state = runtime.ntrip.state();
+            module.context_->data.ntripStatus.write(status);
+            module.context_->data.uiEvents.notifyWake();
+        },
+        ctx);
 }
 
 /** @brief 释放发送缓冲，发送失败交给 L1。 @param ctx: 模块。 @param id: 槽位。 @param ok: 模块确认。 @note 仅 kNet。 */
@@ -833,7 +855,12 @@ void NetModule::updatePolicy(const NetConfigView &requested, uint32_t nowMs) noe
     rt.enabled = requested.enable;
     NetGateInput in;
     in.shutdown = rt.shutdownStarted || rt.shutdownReq.load(std::memory_order_acquire);
-    in.batteryPct = context_->data.powerStatus.read().batteryPct;
+    const auto snapshot = context_->data.powerStatus.read();
+    // simbat 退出也会递增会话号，仅在活动会话与快照一致时使用模拟值。
+    const auto sim = power::simulatedBatterySession();
+    const bool simulated =
+        sim.pct != board::kBatteryPctUnknown && sim.session == snapshot.batterySimSession;
+    in.batteryPct = simulated ? snapshot.batteryPct : snapshot.batteryRawPct;
     const NetGateDecision decision = rt.gate.update(in);
     const bool enabled = (rt.enabled || rt.forcedOn) && !rt.devOff && !in.shutdown;
     rt.fsm.setPowerAllowed(decision.powerAllowed);
@@ -1068,6 +1095,7 @@ void NetModule::stopNtrip() noexcept
     }
     rt.ntripSlot = kNoNtripSlot;
     rt.ntripSlotTls = false;
+    rt.ntripSlotVerify = false;
     rt.ntrip.stop();
 }
 
@@ -1081,6 +1109,10 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
 {
     auto &rt = *rt_;
     const uint8_t slot = rt.ntripSlot;
+    if (rt.requestSent && rt.ntrip.state() == cellular::NtripState::kIdle) {
+        stopNtrip();
+        return;
+    }
     // ntripTx 与 httpProbe 的暂存区共用：探测期间暂停 NTRIP 发送，终态后恢复。
     if (rt.txSlot != kNoNtripSlot || rt.httpProbe.holdsScratch() || !rt.fsm.connOpen(slot)) {
         return;
@@ -1092,14 +1124,22 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
                                              ntripField(cfg.pass),
                                              cfg.port,
                                              rt.tableActive,
-                                             appVersion()};
+                                             appVersion(),
+                                             cfg.rev2};
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 写入 uint8_t 对象表示。
         auto *text = reinterpret_cast<char *>(rt.ntripTx.data());
         const auto chars = std::span{text, rt.ntripTx.size()};
         const size_t len = cellular::makeNtripRequest(request, chars);
-        if (len != 0U && rt.fsm.sendConn(slot, std::span{rt.ntripTx}.first(len), nowMs)) {
+        // 两次发送之间 HTTP 可借用暂存区，因此按当前会话配置重新生成请求。
+        if (len <= rt.requestOffset) {
+            rt.ntrip.transportFailed(cellular::NtripError::kResponse);
+            return;
+        }
+        const auto count = std::min<size_t>(len - rt.requestOffset, cellular::kSendChunkBytes);
+        if (rt.fsm.sendConn(slot, std::span{rt.ntripTx}.subspan(rt.requestOffset, count), nowMs)) {
             rt.txSlot = slot;
-            rt.requestSent = true;
+            rt.requestOffset = static_cast<uint16_t>(rt.requestOffset + count); // 不超过 448 B。
+            rt.requestSent = rt.requestOffset == len;
         }
         return;
     }
@@ -1107,10 +1147,8 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
     auto &data = context_->data;
     rt.ntrip.noteGga(data.gatedGgaMs.load(std::memory_order_acquire));
     if (rt.ntrip.ggaDue(nowMs, cfg.ggaIntervalS, data.ggaAllowed())) {
-        constexpr auto kGga = static_cast<uint8_t>(gnss::OutputMsg::kGga);
-        const auto latest = data.gnssLatest.query(kGga, rt.ntripTx);
-        if (latest.ok && data.ggaAllowed() &&
-            rt.fsm.sendConn(slot, std::span{rt.ntripTx}.first(latest.len), nowMs)) {
+        const auto gga = ntripGga(data, rt.ntripTx, nowMs);
+        if (!gga.empty() && rt.fsm.sendConn(slot, gga, nowMs)) {
             rt.txSlot = slot;
             rt.ntrip.ggaSent(nowMs);
             rt.lastGga = nowMs;
@@ -1211,10 +1249,12 @@ void NetModule::guardNtripTransport() noexcept
     if (rt.ntripSlot == kNoNtripSlot) {
         return;
     }
-    const bool tls = context_->data.ntripConfig.read().tls;
-    if (tls != rt.ntripSlotTls) {
+    const auto cfg = context_->data.ntripConfig.read();
+    const bool tls = cfg.tls;
+    const bool verify = tls && cfg.caCustom;
+    if (tls != rt.ntripSlotTls || verify != rt.ntripSlotVerify) {
         stopNtrip();
-    } else if (tls) {
+    } else if (verify) {
         const auto ca = ca::slotCa(ca::Target::kNtrip);
         if (!ca::usable(ca.state) || ca.revision != rt.ntripCaRevision) {
             stopNtrip();
@@ -1298,7 +1338,10 @@ bool NetModule::prepareNtripCa(uint32_t nowMs) noexcept
                                       .timeoutMs = cellular::at_timeout::kMedium,
                                       .onDone = &ntripCaDone,
                                       .ctx = this};
-        static_cast<void>(rt.engine.submit(cmd, nowMs));
+        // CA 准备属于建链阶段，重试时清除上一轮失败，保留认证失败计数。
+        if (rt.engine.submit(cmd, nowMs)) {
+            rt.ntrip.connect(rt.tableActive, false, nowMs);
+        }
     } else {
         uploadNtripCa(nowMs, meta.revision, meta.size);
     }
@@ -1335,7 +1378,12 @@ void NetModule::uploadNtripCa(uint32_t nowMs, uint32_t revision, uint16_t size) 
                                   .onDone = &ntripCaDone,
                                   .ctx = this,
                                   .payload = pem};
-    if (!rt.engine.submit(cmd, nowMs)) {
+    if (rt.engine.submit(cmd, nowMs)) {
+        // 重试或配置合并可能在删除旧文件后重置会话，实际上传时重新标记建链。
+        if (rt.ntrip.state() != cellular::NtripState::kConnecting) {
+            rt.ntrip.connect(rt.tableActive, false, nowMs);
+        }
+    } else {
         ca::releasePem(ca::Owner::kNtrip);
         rt.ntripCaRetry = true;
         rt.ntripCaRetryAt = nowMs + kNtripCaRetryMs;
@@ -1373,16 +1421,20 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     const bool connecting = rt.ntrip.state() == cellular::NtripState::kConnecting;
     const bool wantsOpen = (rt.ntripSlot == kNoNtripSlot || error || connecting) &&
                            cfg.host[0] != '\0' && (rt.tableActive || wantStream);
-    if (wantsOpen && cfg.tls && !prepareNtripCa(nowMs)) {
+    // ca_custom=0 时仅加密不校验证书，无需上传 UFS:ntrip.pem。
+    const bool verify = cfg.tls && cfg.caCustom;
+    if (wantsOpen && verify && !prepareNtripCa(nowMs)) {
         if (rt.tableActive && rt.ntrip.error() != cellular::NtripError::kNone) {
             finishTable(rt.tableSeq.load(std::memory_order_acquire), rt.ntrip.error());
         }
         return;
     }
-    if (wantsOpen && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port, cfg.tls)) {
+    if (wantsOpen && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port, cfg.tls, verify)) {
         rt.ntrip.connect(rt.tableActive, false, nowMs);
         rt.ntripSlot = slot;
         rt.ntripSlotTls = cfg.tls;
+        rt.ntripSlotVerify = verify;
+        rt.requestOffset = 0U;
         rt.requestSent = false;
     }
     if (rt.ntripSlot == kNoNtripSlot) {
@@ -1518,8 +1570,7 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
         rt.mqttConfigPending = false;
         rt.mqtt.reconnect();
     }
-    const bool enabled = rt.enabled && !rt.devOff && !rt.gate.lowLatched() && !rt.shutdownStarted &&
-                         !rt.mqttManualStop;
+    const bool enabled = rt.enabled && !rt.devOff && !rt.shutdownStarted && !rt.mqttManualStop;
     const bool ready = rt.fsm.configReady() && !rt.shutdownFsmStarted;
     const auto sn = data.settingsSn.read();
     const auto device = readMqttDeviceState(data, nowMs);
@@ -1690,6 +1741,7 @@ void NetModule::applyServerWarning(net::ServerWarningAction action) noexcept
         return;
     }
     const bool start = (action == net::ServerWarningAction::kStart);
+    context_->data.remoteSpeaker.store(start, std::memory_order_relaxed);
     FW_LOGI(fw::TraceCat::kSys, "mqtt: warning alarm %s", start ? "start" : "stop");
 #if defined(ESP_PLATFORM)
     if (start) {
@@ -1748,7 +1800,8 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     const bool wakeOled = phaseChanged || displayChanged(previous, snap);
     data.netStatus.write(snap);
     const auto prior = data.ntripStatus.read();
-    const NtripStatus ntrip{.bytes = rt.ntrip.streamBytes(),
+    const NtripStatus ntrip{.configRev = rt.configPending ? prior.configRev : rt.configRev,
+                            .bytes = rt.ntrip.streamBytes(),
                             .blocks = rt.ntrip.streamBlocks(),
                             .lastDataMs = rt.lastRtcm,
                             .lastGgaMs = rt.lastGga,
@@ -1757,6 +1810,7 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .tableSkippedInvalid = prior.tableSkippedInvalid,
                             .state = rt.ntrip.state(),
                             .error = rt.ntrip.error(),
+                            .casterCode = rt.ntrip.responseCode(),
                             .valid = true,
                             .ggaSent = rt.ggaSent};
     data.ntripStatus.write(ntrip);
@@ -1839,6 +1893,8 @@ void NetModule::logNtripStatus() noexcept
         FW_LOGI(fw::TraceCat::kSys, "ntrip: state %s->%s error=%s",
                 cellular::ntripStateName(rt.loggedNtripState), cellular::ntripStateName(state),
                 cellular::ntripErrorName(error));
+        // CA 上传可能短于周期快照间隔，状态边沿在本轮立即发布。
+        rt.published = false;
         rt.loggedNtripState = state;
         rt.loggedNtripError = error;
     }
@@ -1878,6 +1934,14 @@ bool NetModule::poll(uint32_t nowMs) noexcept
     pollHttpProbe(nowMs);
     if (rt.shutdownStarted && !rt.shutdownFsmStarted) {
         serviceShutdown(nowMs);
+    }
+    // 每轮采样，避免 500 ms 快照周期漏掉短断线。两项服务可以按任意顺序恢复。
+    const bool pdp = rt.fsm.configReady();
+    const bool stream = pdp && rt.ntrip.state() == cellular::NtripState::kStreaming;
+    const bool online = pdp && rt.mqtt.status(nowMs).state == mqtt::State::kOnline;
+    auto recovery = context_->data.netRecovery.read();
+    if (recovery.observe(nowMs, pdp, stream, online)) {
+        context_->data.netRecovery.write(recovery);
     }
     logNtripStatus();
     publishStatus(nowMs);

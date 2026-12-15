@@ -16,6 +16,7 @@ int lwip_socket(int domain, int type, int protocol);
 int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen);
 int lwip_setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen);
 int lwip_fcntl(int s, int cmd, int val);
+int lwip_getpeername(int s, struct sockaddr *name, socklen_t *namelen);
 int lwip_bind(int s, const struct sockaddr *name, socklen_t namelen);
 ssize_t lwip_recvfrom(int s, void *mem, size_t len, int flags, struct sockaddr *from,
                       socklen_t *fromlen);

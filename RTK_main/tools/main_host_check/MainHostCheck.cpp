@@ -1,5 +1,6 @@
 // 真实组合根、LinkService/解析器与 SppTransport 的 host 回归；仅替换 IDF/存储/字节传输边界。
 // 虚拟时钟验证非阻塞提交与 RX 预算；驱动事件/并发在 t13 检查真实实现。
+#include "core/AlarmExtV2.hpp"
 #include <algorithm>
 #include <bit>
 #include <utility>
@@ -39,6 +40,7 @@ extern "C" {
 #include "modules/gnss/RtcmPipe.hpp"
 #include "modules/net/NetLog.hpp"
 #include "modules/storage/StoreKeys.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 #include "cli/Out.hpp"
 #include "fw/Log.hpp"
@@ -52,10 +54,11 @@ extern "C" {
 #include "modules/system/SystemModule.hpp"
 
 namespace app {
-/** @brief 主机测试桩：未链接 FactoryCmds 时默认工厂命令保持锁定。 @retval false 总是。 */
+constinit bool s_factory_unlocked = false;
+/** @brief 模拟工厂命令状态。 @retval 当前解锁状态。 */
 bool factoryUnlocked() noexcept
 {
-    return false;
+    return s_factory_unlocked;
 }
 } // namespace app
 
@@ -2214,6 +2217,115 @@ void powerBtPause()
     CHECK(!link.powerPauseDone());
 }
 
+/** @brief 验证真实路由、协议协商、事件边沿与句柄复用。 @note 主机 SPP 替身。 */
+void speakerSession()
+{
+    using namespace app;
+    setup(std::array{kAlarm});
+    open(1U, kAlarm);
+    uint32_t tick = s_clock;
+    const auto send = [&](uint16_t id, std::span<const uint8_t> data) {
+        append(0U, id, proto::sender::kAlarm, proto::msg_type::kPush, data);
+        dirty(0U);
+        link_round(tick);
+    };
+    const std::array<uint8_t, 8> hb{};
+    send(0x41U, hb);
+    const std::array<uint8_t, 36> hello{2, 1, 0x71, 1};
+    send(SPK_HELLO, hello);
+    link_round(tick);
+    CHECK(s_write_calls >= 3U);
+    if (s_write_calls < 3U) {
+        return;
+    }
+    const auto n = s_write_calls;
+    CHECK(s_write_bytes[n - 3][4] == SPK_HELLO && s_write_bytes[n - 3][21] == 1U);
+    CHECK(s_write_bytes[n - 2][4] == SPK_PARAMS);
+    CHECK(s_write_sizes[n - 1] == 48U && s_write_bytes[n - 1][18] == 2U);
+    // C03：未收到 0xB3 ACK 时到期重试；收到成功应答 (code=1) 后停止重试。
+    const std::array<uint8_t, 2> paramsOk{1U, 1U};
+    append(0U, SPK_PARAMS, proto::sender::kAlarm, proto::msg_type::kSetRes, paramsOk);
+    dirty(0U);
+    link_round(tick);
+    CHECK(speaker::s_state.acked && speaker::s_state.retries == 0U);
+    // C01/C12：通过 FenceAlarmSnapshot 驱动外置喇叭；仅光模式 (audible=false) 下 level 置 0 保持静默。
+    appContext().data.fenceAlarm.write({.slot = 3U,
+                                        .warnType = 1U,
+                                        .activeOutputs = 5U,
+                                        .sound = 2U,
+                                        .hasAlarm = true,
+                                        .audible = true,
+                                        .fixValid = true});
+    s_alarm.setFence(1U);
+    link_round(tick);
+    CHECK(s_write_calls == n + 1U);
+    const auto &v = s_write_bytes[n];
+    CHECK(v[23] == 2U && v[36] == 1U && v[37] == 3U && v[38] == 1U && v[42] == 2U);
+    appContext().data.fenceAlarm.write({.slot = 3U,
+                                        .warnType = 1U,
+                                        .activeOutputs = 1U,
+                                        .sound = 2U,
+                                        .hasAlarm = true,
+                                        .audible = false,
+                                        .fixValid = true});
+    link_round(tick);
+    CHECK(s_write_calls == n + 2U);
+    const auto &silent = s_write_bytes[n + 1];
+    CHECK(silent[22] == 1U && silent[23] == 0U && silent[36] == 0U && silent[42] == 255U);
+    appContext().data.remoteSpeaker.store(true);
+    link_round(tick);
+    CHECK(s_write_calls == n + 3U && s_write_bytes[n + 2][23] == 2U &&
+          s_write_bytes[n + 2][36] == 255U && s_write_bytes[n + 2][42] == 255U &&
+          s_write_bytes[n + 2][38] == 2U);
+    auto params = spk_params_t SPK_DEFAULTS;
+    params.volume = 72U;
+    appContext().data.speakerParams.write(params);
+    link_round(tick);
+    CHECK(s_write_bytes[n + 3][4] == SPK_PARAMS && s_write_bytes[n + 3][20] == 72U &&
+          !speaker::s_state.acked);
+    // 未收到新版本 ACK，超过重试周期后重发一次，不阻断正常推送。
+    const auto beforeRetry = s_write_calls;
+    s_clock += speaker::kParamRetryMs;
+    tick = s_clock;
+    link_round(tick);
+    CHECK(s_write_calls > beforeRetry && speaker::s_state.retries == 1U);
+    append(0U, SPK_PARAMS, proto::sender::kAlarm, proto::msg_type::kSetRes, paramsOk);
+    dirty(0U);
+    link_round(tick);
+    CHECK(speaker::s_state.acked && speaker::s_state.retries == 0U);
+    fw::Command cmd{};
+    cmd.verb = verb(LinkVerb::kSpeakerTest);
+    cmd.argLen = SPK_TEST_LEN;
+    cmd.args[0] = 3U;
+    cmd.args[1] = 255U;
+    cmd.args[2] = 4U;
+    fw::CommandResult result{};
+    appContext().bt_link.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status) && s_write_bytes[s_write_calls - 1U][4] == SPK_TEST);
+    // C11：并发投递两个控制事件时按位掩码优先级依次发送，互不覆盖。
+    speaker_ctrl::post(appContext().data.speakerEventMask, speaker_ctrl::kBitRestart);
+    speaker_ctrl::post(appContext().data.speakerEventMask, speaker_ctrl::kBitPowerOff);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 2U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 2U][20] == speaker_ctrl::kEventPowerOff);
+    CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 1U][20] == speaker_ctrl::kEventRestart);
+    CHECK(s_link_manager.whitelistRemove(kAlarm) == core::WhitelistEdit::kDone);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 1U][4] == SPK_CONTROL &&
+          s_write_bytes[s_write_calls - 1U][20] == 3U);
+    CHECK(s_link_manager.whitelistAdd(kAlarm) == core::WhitelistEdit::kDone);
+    spp_server_evt_t evt{};
+    evt.type = SPP_SERVER_EVT_CLOSE;
+    evt.handle = 1U;
+    handleEvent(evt, s_clock);
+    open(1U, kAlarm);
+    append(0U, 0x40U, proto::sender::kAlarm, proto::msg_type::kQuery);
+    dirty(0U);
+    link_round(tick);
+    CHECK(s_write_sizes[s_write_calls - 1U] == 40U);
+}
+
 void rxFairness()
 {
     using namespace app;
@@ -2788,6 +2900,7 @@ bool spp_server_reply_ready(uint32_t handle)
 }
 esp_err_t spp_server_push_latest(uint32_t handle, const uint8_t *data, size_t size)
 {
+    CHECK(size <= SPP_SERVER_PUSH_CAPACITY);
     return spp_server_write(handle, data, size, 0U);
 }
 esp_err_t spp_server_set_pull(uint32_t, spp_server_pull_fn, void *)
@@ -3207,7 +3320,7 @@ void storageStartup()
     CHECK(failed.saved == 1U && failed.defaults == keys.size() - 2U && failed.failed == 1U);
 
     CHECK(fw::isOk(fw::logInstallDirect(&captureStoreLog, nullptr, &rtos::nowMs)));
-    app::loadEarlyConfig(app::appContext());
+    app::loadEarlyConfig(app::appContext(), nvs_store_init());
     CHECK(fw::isOk(storage.init()));
     cli::setOutSink(&captureStoreConsole, false);
     char command[] = "config";
@@ -3244,7 +3357,7 @@ void phoneNvsReadback()
     auto &context = app::appContext();
     auto &storage = context.storage;
     context.data.init();
-    app::loadEarlyConfig(context);
+    app::loadEarlyConfig(context, nvs_store_init());
     CHECK(fw::isOk(storage.init()));
     CHECK(storage.phoneHeight() == core::AntennaHeight{});
     CHECK(!context.data.gnssPppEnabled.read().has_value());
@@ -3287,7 +3400,7 @@ void phoneNvsReadback()
     // 清空内存值后通过 StoreCatalog 重新回读，验证全部手机键完整持久化。
     CHECK(storage.setPhoneHeight(core::AntennaHeight{}, s_clock));
     CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
-    CHECK(storage.setPhoneJsonServerExt(core::PhoneJsonServerExt{}, s_clock));
+    CHECK(storage.setPhoneJsonServerExt({core::kPhoneJsonServerExtVersion}, s_clock));
     context.data.gnssSatTrack.write(std::nullopt);
     const auto loaded = storage.loadKeys(keys);
     CHECK(loaded.saved == keys.size() && loaded.failed == 0U);
@@ -3361,7 +3474,7 @@ void earlyConfig(unsigned previous, bool nvsAvailable)
     }
     s_nvs_init_result = nvsAvailable ? ESP_OK : ESP_FAIL;
     CHECK(fw::isOk(fw::logInstallDirect(&captureStoreLog, nullptr, &rtos::nowMs)));
-    app::loadEarlyConfig(context);
+    app::loadEarlyConfig(context, nvs_store_init());
     const bool safeDefaults = previous >= 3U;
     const bool readUser = nvsAvailable && !safeDefaults;
     CHECK(context.bootConfig.userNvsReady == nvsAvailable);
@@ -3404,9 +3517,43 @@ void earlyConfig(unsigned previous, bool nvsAvailable)
     CHECK((log.find("Boot failed 3 times, using default settings") != std::string_view::npos) ==
           safeDefaults);
     CHECK((log.find("store init failed") != std::string_view::npos) == !nvsAvailable);
-    app::clearBootFailures(context.bootConfig);
+    constexpr fw::StoreKey kState{.ns = "boot",
+                                  .key = "state",
+                                  .type = fw::StoreType::kU8,
+                                  .maxSize = 1U,
+                                  .max = 3U,
+                                  .help = "boot flags"};
+    constexpr uint32_t kStableMs = 30'000U;
     if (nvsAvailable) {
-        CHECK(app::store::readValue(kFails, failures) == ESP_OK && failures == 0U);
+        uint32_t flags = 0U;
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+
+        context.recoveryMode = true;
+        context.bootPhase.store(app::BootPhase::kRunning, std::memory_order_release);
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+
+        context.recoveryMode = false;
+        s_clock = UINT32_MAX - 500U; // 稳定窗口跨时钟回绕仍须等满。
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs - 1U;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 0U);
+        app::pollBootStable(++s_clock);
+        CHECK(app::store::readValue(kState, flags) == ESP_OK && flags == 1U);
+        CHECK(app::store::readValue(kFails, failures) == ESP_OK && failures == previous + 1U);
+    } else {
+        context.bootPhase.store(app::BootPhase::kRunning, std::memory_order_release);
+        app::pollBootStable(s_clock);
+        s_clock += kStableMs;
+        app::pollBootStable(s_clock);
+        CHECK(app::store::readValue(kState, failures) == ESP_ERR_NVS_NOT_FOUND);
     }
 }
 
@@ -3481,6 +3628,14 @@ void pairingWindow()
     CHECK(s_pair_query(kOtherAlarm.bytes.data()) == SPP_SERVER_PAIR_TRUSTED);
     s_link_manager.pairOpen(s_clock);
     CHECK(link.pairStatus(s_clock).remainingMs == core::kPairWindowMs);
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_CONFIRM);
+    s_factory_unlocked = true;
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
+    CHECK(s_pair_query(kOtherAlarm.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
+    appContext().data.pairPolicy.write({false, false});
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_CONFIRM);
+    static_cast<void>(link.poll(s_clock));
+    s_link_manager.pairOpen(s_clock);
     CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
     fw::Command cmd{.verb = verb(LinkVerb::kPair)};
     cmd.args[0] = 0x58U;
@@ -3505,6 +3660,11 @@ void pairingWindow()
     s_link_manager.pairOpen(s_clock);
     link.onCommand(fw::Command{.verb = verb(LinkVerb::kPairClose)}, result);
     CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_DENY);
+    CHECK(s_pair_query(kOtherAlarm.bytes.data()) == SPP_SERVER_PAIR_TRUSTED);
+    appContext().data.pairPolicy.write({});
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_ALLOW);
+    s_factory_unlocked = false;
+    CHECK(s_pair_query(kPhone.bytes.data()) == SPP_SERVER_PAIR_DENY);
 }
 
 /**
@@ -3516,7 +3676,7 @@ void webS2StorageBt()
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.radioMode = RadioMode::kWifiConfig;
     s_saved_count = 0U;
     s_saved = {};
@@ -3573,6 +3733,7 @@ void webS2StorageBt()
     CHECK(res.status == fw::Result::kOk);
     CHECK(context.storage.btPairNext());
     CHECK(context.data.storeStatus.read().btPairNext);
+    CHECK(context.storage.savePairPolicy({false, false}));
 
     // 2. 模拟首次重启进入 BT 模式但 NVS 清零失败：保留 pair_next 待重试且本次不开配对窗口（P2 #7）。
     ModuleTestAccess::resetStorageForReboot();
@@ -3608,6 +3769,8 @@ void webS2StorageBt()
     CHECK(btWl.size() == 3U);
     CHECK(btWl[0] == kOtherAlarm && btWl[1] == kThirdAlarm && btWl[2] == kFourthAlarm);
     CHECK(context.bt_link.pairStatus(s_clock).remainingMs == core::kPairWindowMs);
+    CHECK(!context.data.pairPolicy.read().phone0x44Confirm);
+    CHECK(context.bt_link.pairStatus(s_clock).confirm);
     CHECK(!context.storage.btPairNext());
     persistedPairNext = 99U;
     CHECK(store::readValue(store::kBtPairNextKey, persistedPairNext) == ESP_OK);
@@ -3654,7 +3817,7 @@ void netSettingsPersistence()
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
@@ -3746,7 +3909,7 @@ void netSettingsPersistence()
     CHECK(net_store::loadEnable());
     ModuleTestAccess::resetStorageForReboot();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     CHECK(context.bootConfig.netEnable);
     CHECK(fw::isOk(context.storage.init()));
     view = context.data.netConfig.read();
@@ -3891,7 +4054,8 @@ void wifiNetEnable()
     tick();
     CHECK(!modem.powered && !net_store::loadEnable());
     auto power = context.data.powerStatus.read();
-    power.batteryPct = 9U;
+    power.batteryPct = 50U;
+    power.batteryRawPct = 9U;
     context.data.powerStatus.write(power);
     auto writes = nvs_shim_blob_writes();
     enable("1");
@@ -3899,7 +4063,9 @@ void wifiNetEnable()
     CHECK(context.data.netConfig.read().enableToken != 0U);
     tick();
     CHECK(!modem.powered && context.data.netConfig.read().enableToken != 0U);
-    power.batteryPct = 50U;
+    // 显示仍低，原始读数回到解除阈值即可新上电。
+    power.batteryPct = 5U;
+    power.batteryRawPct = 15U;
     context.data.powerStatus.write(power);
     tick();
     CHECK(modem.powered && context.data.netConfig.read().enableToken != 0U);
@@ -4263,6 +4429,24 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     CHECK(context.data.mqttStatus.read().state == mqtt::State::kOnline);
     CHECK(modem.sessionCacheDisabled == 0U);
 
+    // 模拟低电锁存只限制新上电，退出模拟后按真实 ADC 解除。
+    power::setSimulatedBatteryPct(5U);
+    power.batterySimSession = power::simulatedBatterySession().session;
+    power.batteryPct = 5U;
+    power.batteryRawPct = board::kBatteryPctUnknown;
+    context.data.powerStatus.write(power);
+    for (unsigned i = 0U; i < 20U; ++i) {
+        tick();
+        CHECK(rt.gate.lowLatched() && context.data.mqttStatus.read().state == mqtt::State::kOnline);
+    }
+    CHECK(modem.discs == 0U);
+    power::setSimulatedBatteryPct(board::kBatteryPctUnknown);
+    power.batterySimSession = power::simulatedBatterySession().session;
+    power.batteryRawPct = 60U;
+    context.data.powerStatus.write(power);
+    tick();
+    CHECK(!rt.gate.lowLatched());
+
     // Wi-Fi 模式下收到标准 S0 alarm.remote active=1：stepServerWarning 启动并保持活跃。
     constexpr std::string_view kWarnStart1 =
         R"({"v":1,"id":101,"op":"alarm.remote","args":{"active":1}})";
@@ -4275,12 +4459,12 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
         tick();
     }
     CHECK(rt.mqtt.warning().present && rt.mqtt.warning().value == 1U);
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
     // 多轮 Wi-Fi 轮询不得把服务器报警停掉。
     for (int i = 0; i < 5; ++i) {
         tick();
     }
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
 
     // 收到 active=0 后正常停止报警。
     constexpr std::string_view kWarnStop =
@@ -4291,7 +4475,8 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     for (int i = 0; i < 20 && rt.serverWarning.active; ++i) {
         tick();
     }
-    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active);
+    CHECK(rt.mqtt.warning().value == 2U && !rt.serverWarning.active &&
+          !context.data.remoteSpeaker.load());
 
     // 再次激活后通过 kMqttDisconnect 手动停用：stepServerWarning 同步停止报警。
     constexpr std::string_view kWarnStart2 =
@@ -4303,12 +4488,12 @@ void wifiMqttAllowed(bool tls = false, bool stream = false)
     for (int i = 0; i < 20 && !rt.serverWarning.active; ++i) {
         tick();
     }
-    CHECK(rt.serverWarning.active);
+    CHECK(rt.serverWarning.active && context.data.remoteSpeaker.load());
     fw::CommandResult cmdRes{};
     context.net.onCommand({.verb = static_cast<uint8_t>(NetVerb::kMqttDisconnect)}, cmdRes);
     CHECK(fw::isOk(cmdRes.status));
     tick();
-    CHECK(!rt.serverWarning.active);
+    CHECK(!rt.serverWarning.active && !context.data.remoteSpeaker.load());
 }
 
 /** @brief 验证 HTTPS 证书探测经 kNet 命令、URC 分发与 DataCenter 状态的完整链路。 */
@@ -5096,7 +5281,19 @@ void phoneNtripQueryWriteback()
     constexpr std::string_view kPassword = "test-password-16";
     std::memcpy(cfg.host.data(), "caster.example", 14U);
     std::ranges::copy(kPassword, cfg.pass.begin());
+    std::fill_n(cfg.user.begin(), 63, 'u');
     context.data.ntripConfig.write(cfg);
+    settings::Ticket rev2Ticket{};
+    CHECK(context.settings.set("ntrip.rev2", "1", settings::Caller::kConsole, rev2Ticket) ==
+          settings::Error::kOk);
+    runExecutorRound(s_linkRound);
+    fw::CommandResult rev2Result{};
+    CHECK(context.settings.poll(rev2Ticket, rev2Result) == settings::PollState::kDone &&
+          fw::isOk(rev2Result.status));
+    settings::Value value{};
+    CHECK(context.settings.get("ntrip.rev2", value) && value.boolVal);
+    CHECK(context.settings.get("ntrip.user", value) && value.fullTextView() == cfg.user.data());
+    cfg.rev2 = true;
     context.data.ntripStatus.write({.state = cellular::NtripState::kStreaming});
 
     constexpr uint16_t kMsg = 0x12U;
@@ -5125,6 +5322,7 @@ void phoneNtripQueryWriteback()
     proto::FrameParser queryParser{};
     const auto query = parse(0U, proto::msg_type::kQueryRes, queryParser);
     CHECK(query.size() == 112U && query[108U] == 1U);
+    CHECK(std::ranges::equal(query.subspan(60U, 16U), std::array<uint8_t, 16U>{}));
     send(proto::msg_type::kSet, query);
     CHECK(s_write_calls == 1U);
     runExecutorRound(s_linkRound);
@@ -5139,6 +5337,114 @@ void phoneNtripQueryWriteback()
     CHECK(fw::isOk(context.storage.init()));
     const auto saved = context.data.ntripConfig.read();
     CHECK(saved == cfg);
+
+    const auto queryV1 = [&] {
+        const size_t before = s_write_calls;
+        send(proto::msg_type::kQuery, std::array<uint8_t, 1U>{1U});
+        CHECK(s_write_calls == before + 1U);
+        proto::FrameParser parser{};
+        const auto payload = parse(before, proto::msg_type::kQueryRes, parser);
+        core::PhoneNtripReply reply{};
+        CHECK(payload.size() == reply.size());
+        if (payload.size() == reply.size()) {
+            std::ranges::copy(payload, reply.begin());
+        }
+        return reply;
+    };
+    const auto expectSet = [&](size_t index, uint8_t result) {
+        CHECK(s_write_calls == index + 1U);
+        proto::FrameParser parser{};
+        CHECK(std::ranges::equal(parse(index, proto::msg_type::kSetRes, parser),
+                                 std::array<uint8_t, 2U>{1U, result}));
+    };
+    const auto configVersion = [&] {
+        uint32_t revision = 0U;
+        static_cast<void>(context.data.ntripConfig.read(revision));
+        return revision;
+    };
+    const auto rejected = [&](std::span<const uint8_t> raw, uint8_t error) {
+        const size_t before = s_write_calls;
+        const auto version = configVersion();
+        send(proto::msg_type::kSet, raw);
+        expectSet(before, 0U);
+        const auto status = queryV1();
+        CHECK(status[118] == error && configVersion() == version);
+        return status;
+    };
+    const auto finish = [&](uint8_t result) {
+        const size_t before = s_write_calls;
+        runExecutorRound(s_linkRound);
+        link_round(tick);
+        expectSet(before, result);
+    };
+
+    // 0x12 查询会截断域名和挂载点，超长凭证各自清零。只改 GGA 后必须整条无损落盘。
+    std::fill_n(cfg.host.begin(), 40, 'h');
+    std::fill_n(cfg.mount.begin(), 24, 'm');
+    std::fill_n(cfg.pass.begin(), 32, 'p');
+    context.data.ntripConfig.write(cfg);
+    auto v1 = queryV1();
+    CHECK(v1[39] == 'h' && v1[107] == 'm' && v1[112] == 1U);
+    CHECK(std::ranges::all_of(std::span{v1}.subspan(60U, 32U), [](uint8_t b) { return b == 0U; }));
+    v1[122] = 17U;
+    const auto writes = nvs_shim_blob_writes();
+    const size_t before = s_write_calls;
+    send(proto::msg_type::kSet, v1);
+    CHECK(s_write_calls == before && !s_tx_reserved[0]);
+    auto second = v1;
+    second[122] = 19U;
+    static_cast<void>(rejected(second, 10U));
+    finish(1U);
+    CHECK(nvs_shim_blob_writes() == writes + 1U && queryV1()[118] == 10U);
+    cfg.ggaIntervalS = 17U;
+    context.data.ntripConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == cfg);
+
+    auto invalid = v1;
+    invalid[56] = invalid[57] = 0U;
+    invalid[58] = 1U; // 旧版端口 65536。
+    static_cast<void>(rejected(std::span{invalid}.first(112U), 6U));
+    invalid = v1;
+    invalid[60] = ':';
+    static_cast<void>(rejected(invalid, 6U));
+    context.data.ntripToken.store(42U);
+    static_cast<void>(rejected(v1, 10U));
+    context.data.ntripToken.store(0U);
+    invalid = v1;
+    invalid[113] = 1U;
+    const auto noCa = rejected(invalid, 7U);
+    CHECK(noCa[113] == 0U && noCa[114] == 3U);
+
+    // 投递时保留上一次错误，实际保存失败才替换为存储错误。
+    send(proto::msg_type::kSet, second);
+    CHECK(queryV1()[118] == 7U);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    finish(0U);
+    nvs_shim_set_write_fail(ESP_OK);
+    CHECK(queryV1()[118] == 5U && context.data.ntripConfig.read() == cfg);
+
+    // 关闭时允许预存严格 TLS；旧版不能在没有 CA 时重新启用。
+    invalid[1] = 0U;
+    send(proto::msg_type::kSet, invalid);
+    finish(1U);
+    CHECK(queryV1()[118] == 0U && context.data.ntripConfig.read().tls);
+    static_cast<void>(rejected(std::span{v1}.first(112U), 7U));
+
+    // 新配置尚未被 kNet 应用，不能用旧明文收流状态冒充 TLS 握手已完成。
+    context.data.ntripConfig.write(cfg);
+    context.data.ntripStatus.write({.configRev = configVersion(),
+                                    .state = cellular::NtripState::kStreaming,
+                                    .casterCode = 200U});
+    CHECK(queryV1()[108] == 1U);
+    v1[113] = 1U;
+    v1[115] = 0U;
+    send(proto::msg_type::kSet, v1);
+    finish(1U);
+    const auto switched = queryV1();
+    CHECK(switched[108] == 0U && switched[113] == 1U && switched[114] == 0U &&
+          switched[117] != 4U && switched[118] == 0U && switched[119] == 0U);
 }
 
 /** @brief 验证 Nav 0x32 v0/v1 配置持久化、TLS/CA 开关与状态、参数校验及连接测试错误码。 */
@@ -5602,11 +5908,8 @@ void phoneMqttConfig()
     context.bootConfig.userNvsReady = true;
     setup();
 
-    constexpr fw::StoreKey kMqttKey{.ns = "rtk",
-                                    .key = "mqtt_v1",
-                                    .type = fw::StoreType::kBlob,
-                                    .maxSize = 166U,
-                                    .help = "MQTT"};
+    constexpr fw::StoreKey kMqttKey{
+        .ns = "mqtt", .key = "cfg", .type = fw::StoreType::kBlob, .maxSize = 166U, .help = "MQTT"};
     constexpr fw::StoreKey kObsoleteKey{.ns = "rtk",
                                         .key = "tb_cfg",
                                         .type = fw::StoreType::kBlob,
@@ -5939,7 +6242,7 @@ void phoneMqttConfig()
 
     update[0U] = 0U;
     update[82U] = 0xFFU;
-    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     set(update, true, false);
     CHECK(context.data.mqttConfig.read().enable && context.data.mqttConfig.read().caCustom);
     nvs_shim_clear_key_fail();
@@ -6183,6 +6486,8 @@ void ntripTableReopen()
         bool pdp = false;
         bool tableReadable = false;
         bool sendOnTable = false;
+        bool continuation = false;
+        bool streamReadable = false;
         bool lateTableClose = false;
         bool rejectStream = false;
     } modem{rt.fsm};
@@ -6216,6 +6521,7 @@ void ntripTableReopen()
                     m.reply = "\r\nCONNECT\r\n";
                 } else if (at.starts_with("AT+QSSL")) {
                     ++m.tlsCommands;
+                    m.reply = "\r\nERROR\r\n";
                 } else if (at.starts_with("AT+CPIN?")) {
                     m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
                 } else if (at.starts_with("AT+CEREG?")) {
@@ -6240,16 +6546,37 @@ void ntripTableReopen()
                 } else if (at.starts_with("AT+QISEND=")) {
                     m.sendOnTable = at.starts_with("AT+QISEND=1,");
                     m.reply = "\r\n> ";
-                } else if (at.starts_with("GET /ABCDEFGHIJKLMNOP ") && !m.sendOnTable) {
+                } else if (at.starts_with("GET /")) {
+                    CHECK(at.size() == 256U &&
+                          at.find("Ntrip-Version: Ntrip/2.0") != std::string_view::npos);
+                    CHECK(m.sendOnTable ? at.starts_with("GET / ")
+                                        : at.starts_with("GET /ABCDEFGHIJKLMNOP "));
+                    m.continuation = true;
+                    m.reply = "\r\nSEND OK\r\n";
+                } else if (m.continuation && !m.sendOnTable) {
+                    CHECK(at.ends_with("Connection: close\r\n\r\n"));
+                    m.continuation = false;
+                    m.streamReadable = true;
                     ++m.streamRequests;
                     m.reply = "\r\nSEND OK\r\n";
                     m.urc = "\r\n+QIURC: \"recv\",0\r\n";
-                } else if (at.starts_with("GET / ") && m.sendOnTable) {
+                } else if (m.continuation && m.sendOnTable) {
+                    CHECK(at.ends_with("Connection: close\r\n\r\n"));
+                    m.continuation = false;
                     ++m.tableRequests;
                     m.tableReadable = true;
                     m.reply = "\r\nSEND OK\r\n";
                     m.urc = "\r\n+QIURC: \"recv\",1\r\n";
                 } else if (at.starts_with("AT+QIRD=0,")) {
+                    if (!std::exchange(m.streamReadable, false)) {
+                        m.reply = "\r\n+QIRD: 0\r\n\r\nOK\r\n";
+                        return true;
+                    }
+                    if (m.streamRequests == 4U) {
+                        m.reply =
+                            "\r\n+QIRD: 66\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nRT\r\n2\r\nCM\r\n0\r\n\r\n\r\nOK\r\n";
+                        return true;
+                    }
                     m.reply = m.rejectStream
                                   ? "\r\n+QIRD: 27\r\nHTTP/1.0 401 Unauthorized\r\n\r\nOK\r\n"
                                   : "\r\n+QIRD: 14\r\nICY 200 OK\r\n\r\n\r\nOK\r\n";
@@ -6302,14 +6629,29 @@ void ntripTableReopen()
     CHECK(ca::seal(kOwner, s_clock) == ca::Result::kOk);
     ca::Info caInfo{};
     CHECK(ca::finish(ca::time(), {}, nullptr, caInfo) == ca::Result::kOk);
+    CHECK(until(2000U, [&] { return modem.expectingPem; }));
+    const auto uploading = context.data.ntripStatus.read();
+    CHECK(uploading.state == NtripState::kConnecting &&
+          uploading.error == cellular::NtripError::kNone);
+    uint32_t applied = 0U;
+    static_cast<void>(context.data.ntripConfig.read(applied));
+    CHECK(uploading.configRev == applied);
     CHECK(until(2000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsSetup; }));
     CHECK(modem.tlsCommands == 0U && modem.caUploads == 1U);
     CHECK(until(2500U, [&] { return modem.tlsCommands != 0U; }));
     CHECK(modem.caUploads == 2U && modem.caDeletes == 2U);
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+    step(); // QSSLCFG 返回 ERROR，触发一次 L1 退避，不能归到普通链路错误。
+    const auto tlsRecoveries = rt.fsm.snapshot(s_clock).recoveryCount;
+    CHECK(tlsRecoveries == 1U);
+    CHECK(context.data.ntripStatus.read().error == cellular::NtripError::kTlsSetup);
     CHECK(ca::erase(ca::Target::kNtrip) == ca::Result::kOk);
     CHECK(until(1000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsCa; }));
     CHECK(modem.tlsCommands == 1U && modem.streamOpens == 0U);
     cfg.tls = false;
+    cfg.rev2 = true;
+    std::fill_n(cfg.user.begin(), 63, 'u');
+    std::fill_n(cfg.pass.begin(), 63, 'p');
     context.data.ntripConfig.write(cfg);
 
     CHECK(until(10000U, streaming));
@@ -6340,19 +6682,24 @@ void ntripTableReopen()
     CHECK(modem.lateTableClose && modem.streamOpens == 2U && modem.streamRequests == 2U);
     CHECK(modem.tableOpens == 1U && modem.tableRequests == 1U && modem.closes == 2U);
     CHECK(rt.fsm.connOpen(0U) && !rt.fsm.connOpen(1U));
-    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == tlsRecoveries);
 
     // 槽位已由 FSM 关闭，客户端仍登记旧会话，必须重新发起连接。
     CHECK(rt.fsm.closeConn(0U));
     CHECK(until(2000U, [&] { return modem.streamOpens == 3U && streaming(); }));
-    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == tlsRecoveries);
 
+    // 第四次响应以正常终块结束，不等远端 URC 就重新建流。
+    CHECK(rt.fsm.closeConn(0U));
+    CHECK(until(3000U, [&] { return modem.streamOpens == 5U && streaming(); }));
+    CHECK(rt.ntrip.streamBytes() == 4U && rt.ntrip.streamBlocks() == 2U);
+    CHECK(rt.ntrip.error() == cellular::NtripError::kNone);
     // 达到认证失败限制之后，关闭槽位且不再提交新的 QIOPEN。
     modem.rejectStream = true;
     CHECK(rt.fsm.closeConn(0U));
     CHECK(until(15000U, [&] { return !rt.ntrip.retry() && !rt.fsm.connOpen(0U); }));
     const unsigned attempts = modem.streamOpens;
-    CHECK(attempts == 3U + cellular::kNtripAuthFailLimit);
+    CHECK(attempts == 5U + cellular::kNtripAuthFailLimit);
     static_cast<void>(until(5000U, [] { return false; }));
     CHECK(modem.streamOpens == attempts && rt.ntrip.error() == cellular::NtripError::kAuth);
     CHECK(rt.fsm.phase() == cellular::Phase::kReady);
@@ -6401,13 +6748,134 @@ void rtcmConcurrentSources()
     CHECK(received[0] == accepted[0] && received[1] == accepted[1]);
 }
 
-/** @brief 验证 NTRIP 仅读取 ntrip_v1，忽略旧 ntrip_cfg，且长度/字段非法时回默认、写失败不发布快照。 */
+/** @brief 通过已连接手机实际发送 0x44，验证保存后下次开窗使用新策略。 @note 主机替身。 */
+void phonePairPolicy()
+{
+    using namespace app;
+    auto &context = appContext();
+    setup();
+    context.bt_link.installPairingPolicy();
+    context.bootConfig.userNvsReady = true;
+    CHECK(nvs_store_init() == ESP_OK);
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+    const auto request = [&] {
+        constexpr std::array<uint8_t, 1> kOpen{1U};
+        append(0U, 0x44U, 0U, proto::msg_type::kSet, kOpen);
+        dirty(0U);
+        link_round(tick);
+        return s_pair_query(kAlarm.bytes.data());
+    };
+    CHECK(request() == SPP_SERVER_PAIR_CONFIRM);
+    CHECK(context.storage.savePairPolicy({false, false}));
+    CHECK(s_pair_query(kAlarm.bytes.data()) == SPP_SERVER_PAIR_CONFIRM);
+    CHECK(request() == SPP_SERVER_PAIR_ALLOW);
+    CHECK(context.storage.savePairPolicy({true, false}));
+    CHECK(request() == SPP_SERVER_PAIR_CONFIRM);
+}
+
+/** @brief 验证配对策略落盘、异常回退与发布时序。 @note 主机 NVS 替身。 */
+void pairPolicyPersistence()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context, nvs_store_init());
+    context.bootConfig.userNvsReady = true;
+    const auto reboot = [&] {
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+        return context.data.pairPolicy.read();
+    };
+    const auto defaults = reboot();
+    CHECK(defaults.phone0x44Confirm && defaults.factoryBypass);
+    CHECK(context.storage.savePairPolicy({false, true}));
+    CHECK(!context.data.pairPolicy.read().phone0x44Confirm);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    CHECK(!context.storage.savePairPolicy({true, false}));
+    nvs_shim_set_write_fail(ESP_OK);
+    CHECK(!context.data.pairPolicy.read().phone0x44Confirm);
+    const auto saved = reboot();
+    CHECK(!saved.phone0x44Confirm && saved.factoryBypass);
+    context.bootConfig.safeDefaults = true;
+    CHECK(reboot().phone0x44Confirm);
+    CHECK(!context.storage.savePairPolicy({}));
+    context.bootConfig.safeDefaults = false;
+    CHECK(!reboot().phone0x44Confirm);
+    constexpr std::array<uint8_t, 6> kExpected{1, 0, 6, 0, 0, 1};
+    CHECK((std::bit_cast<std::array<uint8_t, 6>>(store::PairPolicyRecord::encode(saved)) ==
+           kExpected));
+    for (size_t i = 0; i < kExpected.size(); ++i) {
+        auto raw = kExpected;
+        raw[i] = 2U;
+        CHECK(store::writeBlob(store::kPairPolicyKey, raw) == ESP_OK);
+        const auto fallback = reboot();
+        CHECK(fallback.phone0x44Confirm && fallback.factoryBypass);
+    }
+    CHECK(store::writeBlob(store::kPairPolicyKey, std::span{kExpected}.first(5U)) == ESP_OK);
+    CHECK(reboot().phone0x44Confirm);
+}
+
+/** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
+void netLostPersistence()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    loadEarlyConfig(context, nvs_store_init());
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    const auto reboot = [&] {
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+        return context.data.netLostConfig.read();
+    };
+    const auto defaults = reboot();
+    auto speakerCfg = context.data.speakerParams.read();
+    CHECK(speakerCfg.volume == 80U && speakerCfg.mute_s == 300U && speakerCfg.delay_s == 10U);
+    speakerCfg.delay_s = 61U;
+    CHECK(!context.storage.saveSpeaker(speakerCfg));
+    speakerCfg.delay_s = 23U;
+    CHECK(context.storage.saveSpeaker(speakerCfg));
+    static_cast<void>(reboot());
+    CHECK(context.data.speakerParams.read().delay_s == 23U);
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> broken{};
+    CHECK(store::writeBlob(store::kSpeakerKey, broken) == ESP_OK);
+    static_cast<void>(reboot());
+    CHECK(context.data.speakerParams.read().delay_s == 10U);
+    CHECK(defaults.enable && defaults.thresholdS == 300U && !defaults.beep &&
+          defaults.monitorMask == 7U);
+    CHECK(!context.storage.saveNetLost({true, 9U, false, 1U}));
+    CHECK(!context.storage.saveNetLost({true, 3601U, false, 1U}));
+    CHECK(!context.storage.saveNetLost({true, 10U, false, 0U}));
+    CHECK(!context.storage.saveNetLost({true, 10U, false, 8U}));
+    CHECK(context.storage.saveNetLost({false, 3600U, true, 3U}));
+    const auto saved = reboot();
+    CHECK(!saved.enable && saved.thresholdS == 3600U && saved.beep && saved.monitorMask == 3U);
+    context.bootConfig.safeDefaults = true;
+    CHECK(reboot().thresholdS == 300U);
+    CHECK(!context.storage.saveNetLost({}));
+    context.bootConfig.safeDefaults = false;
+    CHECK(reboot().thresholdS == 3600U);
+    constexpr std::array<uint8_t, 9> kExpected{1, 0, 9, 0, 0, 16, 14, 1, 3};
+    auto raw = std::bit_cast<std::array<uint8_t, 9>>(store::NetLostRecord::encode(saved));
+    CHECK(raw == kExpected);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        raw = kExpected;
+        raw[i] = i == 5U ? 255U : 254U;
+        CHECK(std::bit_cast<store::NetLostRecord>(raw).decode().thresholdS == 300U);
+    }
+    CHECK(store::writeBlob(store::kNetLostKey, std::span{raw}.first(8U)) == ESP_OK);
+    CHECK(reboot().thresholdS == 300U);
+}
+
+/** @brief 验证 NTRIP 读取 v2 记录，短记录补默认值，非法记录回默认，写失败不发布快照。 */
 void ntripRecordPersistence()
 {
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
@@ -6427,6 +6895,9 @@ void ntripRecordPersistence()
     CHECK(fw::isOk(context.storage.init()));
     const cellular::NtripConfig defaults{};
     CHECK(context.data.ntripConfig.read() == defaults);
+
+    nvs_close(nvs);
+    CHECK(nvs_store_open_cfg("ntrip", NVS_READWRITE, &nvs) == ESP_OK);
 
     // 直接驱动执行器消费阶段，验证单次 writeBlob 与写失败不发布快照。
     NtripPatch patch{};
@@ -6475,7 +6946,7 @@ void ntripRecordPersistence()
     context.data.ntripToken.store(patch.token);
     fw::Command cmd{.verb = verb(StorageVerb::kSetNtripGroup), .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
-    nvs_shim_add_key_fail("ntrip_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && context.data.ntripConfig.read() == defaults);
     nvs_shim_clear_key_fail();
@@ -6493,51 +6964,60 @@ void ntripRecordPersistence()
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == cfg);
 
-    // 长度不符与字段越界均按无效处理，回到默认值。
-    std::array<uint8_t, 135U> raw{};
+    // 记录头长度必须与实际长度一致（4 字节头：ver/rsv/u16 len LE）。
+    std::array<uint8_t, 236U> raw{};
     size_t rawLen = raw.size();
-    CHECK(nvs_get_blob(nvs, "ntrip_v1", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
-    CHECK(nvs_set_blob(nvs, "ntrip_v1", raw.data(), raw.size() - 1U) == ESP_OK);
+    CHECK(nvs_get_blob(nvs, "cfg", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
+    CHECK(nvs_set_blob(nvs, "cfg", raw.data(), raw.size() - 1U) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == defaults);
 
+    auto shortRecord = raw;
+    shortRecord[2U] = static_cast<uint8_t>(shortRecord.size() - 1U);
+    shortRecord[3U] = 0U;
+    CHECK(nvs_set_blob(nvs, "cfg", shortRecord.data(), shortRecord.size() - 1U) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == cfg);
+
     for (const auto [offset, badByte] : std::array<std::pair<size_t, uint8_t>, 4U>{
-             {{132U, 2U}, {133U, 61U}, {134U, 3U}, {63U, 'x'}}}) {
+             {{230U, 2U}, {231U, 61U}, {232U, 3U}, {67U, 'x'}}}) {
         auto corrupt = raw;
         corrupt[offset] = badByte;
-        CHECK(nvs_set_blob(nvs, "ntrip_v1", corrupt.data(), corrupt.size()) == ESP_OK);
+        CHECK(nvs_set_blob(nvs, "cfg", corrupt.data(), corrupt.size()) == ESP_OK);
         ModuleTestAccess::resetStorageForReboot();
         context.data.ntripConfig.write(defaults);
         CHECK(fw::isOk(context.storage.init()));
         CHECK(context.data.ntripConfig.read() == defaults);
     }
     auto zeroPort = raw;
-    zeroPort[130U] = 0U;
-    zeroPort[131U] = 0U;
-    CHECK(nvs_set_blob(nvs, "ntrip_v1", zeroPort.data(), zeroPort.size()) == ESP_OK);
+    zeroPort[228U] = 0U;
+    zeroPort[229U] = 0U;
+    CHECK(nvs_set_blob(nvs, "cfg", zeroPort.data(), zeroPort.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
     CHECK(context.data.ntripConfig.read() == defaults);
-    // TLS 单独写 u8，保留 ntrip_v1 的 135 个原始字节。
-    CHECK(nvs_set_blob(nvs, "ntrip_v1", raw.data(), raw.size()) == ESP_OK);
-    uint8_t tls = 0U;
-    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_ERR_NVS_NOT_FOUND);
+    // TLS 单独修改时，整条记录提交一次，基础字段不变。
+    CHECK(nvs_set_blob(nvs, "cfg", raw.data(), raw.size()) == ESP_OK);
+    context.data.ntripConfig.write(cfg);
     NtripPatch tlsPatch{.token = patch.token, .mask = kNtripTlsPatch};
     tlsPatch.value.tls = true;
     context.data.ntripPatch.write(tlsPatch);
-    nvs_shim_add_key_fail("ntrip_tls", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && !context.data.ntripConfig.read().tls);
     nvs_shim_clear_key_fail();
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && context.data.ntripConfig.read().tls);
-    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_OK && tls == 1U);
-    std::array<uint8_t, 135U> actual{};
+    std::array<uint8_t, 236U> actual{};
     size_t actualLen = actual.size();
-    CHECK(nvs_get_blob(nvs, "ntrip_v1", actual.data(), &actualLen) == ESP_OK && actual == raw);
+    auto expectedTls = raw;
+    expectedTls[233U] = 1U;
+    CHECK(nvs_get_blob(nvs, "cfg", actual.data(), &actualLen) == ESP_OK && actual == expectedTls);
 
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
@@ -6550,16 +7030,44 @@ void ntripRecordPersistence()
     context.data.ntripPatch.write(tlsPatch);
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && context.data.ntripConfig.read() == cfg);
-    CHECK(nvs_get_u8(nvs, "ntrip_tls", &tls) == ESP_OK && tls == 0U);
+    actualLen = actual.size();
+    CHECK(nvs_get_blob(nvs, "cfg", actual.data(), &actualLen) == ESP_OK && actual == raw);
 
-    CHECK(nvs_set_u8(nvs, "ntrip_tls", 2U) == ESP_OK);
+    CHECK(raw.front() == 3U);
+    std::array<uint8_t, 140U> old{2U, 0U, 140U};
+    std::copy_n(raw.begin() + 4, 113, old.begin() + 4);
+    std::copy_n(raw.begin() + 164, 17, old.begin() + 117);
+    std::copy_n(raw.begin() + 228, 5, old.begin() + 134);
+    old.back() = 1U;
+    CHECK(nvs_set_blob(nvs, "cfg", old.data(), old.size()) == ESP_OK);
     ModuleTestAccess::resetStorageForReboot();
     context.data.ntripConfig.write(defaults);
     CHECK(fw::isOk(context.storage.init()));
-    auto invalidTlsCfg = cfg;
-    invalidTlsCfg.enable = false;
-    invalidTlsCfg.tls = true;
-    CHECK(context.data.ntripConfig.read() == invalidTlsCfg);
+    CHECK(context.data.ntripConfig.read() == tlsCfg);
+    patch.mask = kNtripRev2Patch;
+    patch.value.rev2 = true;
+    context.data.ntripPatch.write(patch);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+    patch.mask = 16U | 32U;
+    std::fill_n(patch.value.user.begin(), 63, 'u');
+    std::fill_n(patch.value.pass.begin(), 63, 'p');
+    context.data.ntripPatch.write(patch);
+    context.storage.onCommand(cmd, result);
+    CHECK(fw::isOk(result.status));
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    tlsCfg.rev2 = true;
+    tlsCfg.user = patch.value.user;
+    tlsCfg.pass = patch.value.pass;
+    CHECK(context.data.ntripConfig.read() == tlsCfg);
+    actual.back() = 2U;
+    CHECK(nvs_set_blob(nvs, "cfg", actual.data(), actual.size()) == ESP_OK);
+    ModuleTestAccess::resetStorageForReboot();
+    context.data.ntripConfig.write(defaults);
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == defaults);
     CHECK(nvs_erase_all(nvs) == ESP_OK);
     nvs_close(nvs);
 }
@@ -6570,7 +7078,7 @@ void mqttPersistence()
     using namespace app;
     auto &context = appContext();
     context.data.init();
-    loadEarlyConfig(context);
+    loadEarlyConfig(context, nvs_store_init());
     context.boardProfile = board::byId(board::BoardId::kP2V141);
     context.bootConfig.userNvsReady = true;
     context.bootConfig.safeDefaults = false;
@@ -6595,7 +7103,7 @@ void mqttPersistence()
     fw::Command cmd{.verb = verb(StorageVerb::kSetMqttGroup), .argLen = sizeof(patch.token)};
     std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
     fw::CommandResult result{};
-    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(result.status == fw::Result::kIoError && !context.data.mqttConfig.read().enable);
     nvs_shim_clear_key_fail();
@@ -6613,11 +7121,8 @@ void mqttPersistence()
     CHECK(context.settings.get("mqtt.pass", masked) && masked.secretSet &&
           masked.fullTextView().empty());
 
-    constexpr fw::StoreKey kMqttKey{.ns = "rtk",
-                                    .key = "mqtt_v1",
-                                    .type = fw::StoreType::kBlob,
-                                    .maxSize = 262U,
-                                    .help = "MQTT"};
+    constexpr fw::StoreKey kMqttKey{
+        .ns = "mqtt", .key = "cfg", .type = fw::StoreType::kBlob, .maxSize = 262U, .help = "MQTT"};
     CHECK(cfg.clientId == mqtt::Identity{} && cfg.user == mqtt::Identity{});
     const auto rebootMqtt = [&context]() {
         context.data.mqttConfig.write({});
@@ -6633,7 +7138,7 @@ void mqttPersistence()
     std::copy(kLongUser.begin(), kLongUser.end(), patch.value.user.begin());
     context.data.mqttPatch.write(patch);
     context.storage.onCommand(cmd, result);
-    CHECK(fw::isOk(result.status)); // 仅修改身份也写入同一条 mqtt_v1。
+    CHECK(fw::isOk(result.status)); // 仅修改身份也写入同一条 mqtt/cfg。
     const auto restored = rebootMqtt();
     CHECK(restored.clientId == patch.value.clientId && restored.user == patch.value.user);
     CHECK(restored.host == cfg.host && restored.pass == cfg.pass && restored.port == cfg.port);
@@ -6644,7 +7149,7 @@ void mqttPersistence()
     std::array<uint8_t, 262U> record{};
     size_t used = 0U;
     CHECK(store::readBlob(kMqttKey, record, used) == ESP_OK && used == record.size());
-    nvs_shim_add_key_fail("mqtt_v1", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status)); // 配置相同时无需写 NVS。
     patch.mask |= 4U;
@@ -7152,6 +7657,14 @@ int main(int argc, const char **raw_args)
         rtcmConcurrentSources();
     } else if (std::strcmp(argv[1], "mqtt_persistence") == 0) {
         mqttPersistence();
+    } else if (std::strcmp(argv[1], "phone_pair_policy") == 0) {
+        phonePairPolicy();
+    } else if (std::strcmp(argv[1], "pair_policy_persistence") == 0) {
+        pairPolicyPersistence();
+    } else if (std::strcmp(argv[1], "net_lost_persistence") == 0) {
+        netLostPersistence();
+    } else if (std::strcmp(argv[1], "speaker_session") == 0) {
+        speakerSession();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {
         ntripRecordPersistence();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {

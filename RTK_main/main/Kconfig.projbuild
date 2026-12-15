@@ -150,6 +150,13 @@ menu "RTK_main"
         range 10 600
         default 30
 
+    config RTK_BOOT_STABLE_S
+        int "Seconds of running before a boot counts as stable"
+        range 5 600
+        default 30
+        help
+            Boot failure counter is cleared only after the application has run this long.
+
     config RTK_WIFI_AP_PASSWORD
         string "Wi-Fi SoftAP WPA2-PSK password (8-63 chars)"
         depends on RTK_WIFI_CONFIG_ENABLE
@@ -183,6 +190,22 @@ menu "RTK_main"
             Enable DHCP option 114 (RFC 8910), UDP 53 DNS hijacking, OS connectivity
             probe 302 redirects, and Host header canonicalization in Wi-Fi config mode.
             Disable to omit DNS/option 114 and return 404 for unknown HTTP paths.
+
+    config RTK_WEB_AUTH_DEFAULT_USER
+        string "Default Web login username (1-31 printable ASCII bytes)"
+        depends on RTK_WIFI_CONFIG_ENABLE
+        default "admin"
+
+    config RTK_WEB_AUTH_DEFAULT_PASS
+        string "Default Web login password (4-63 printable ASCII bytes)"
+        depends on RTK_WIFI_CONFIG_ENABLE
+        default "12345678"
+
+    config RTK_WEB_AUTH_SESSION_IDLE_S
+        int "Web login session idle timeout (seconds)"
+        depends on RTK_WIFI_CONFIG_ENABLE
+        range 60 3600
+        default 900
 
     menu "GNSS (ADR-0010)"
 

@@ -19,8 +19,9 @@ enum class PatternId : uint8_t {
     kShutdown,
     kLocate,
     kServerWarning, // 服务器旧版 warning="1"（N3b），三路 500/500 ms，10 min 安全超时
-    kCustom,        // 仅用于状态标识
-    kTest,          // 仅用于状态标识
+    kNetLost,
+    kCustom, // 仅用于状态标识
+    kTest,   // 仅用于状态标识
 };
 
 // 同一来源可更新原请求；围栏生产者从 kFenceFirst 起分配独立来源 ID。
@@ -31,6 +32,7 @@ enum class Source : uint16_t {
     kPrecision,
     kBattery,
     kServerWarning,
+    kNetLost,
     kFenceFirst = 0x100U,
 };
 

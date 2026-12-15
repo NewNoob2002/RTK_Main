@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "MqttVectors.hpp"
+#include "def/NetDef.hpp"
 #include "modules/net/MqttClient.hpp"
 #include "modules/net/ServerWarning.hpp"
 #include "proto/Bytes.hpp"
@@ -1114,7 +1115,7 @@ void testRecovery()
     }
     Modem m;
     m.tick();
-    constexpr std::array<uint32_t, 7U> kDelays{1000U, 2000U, 4000U, 8000U, 16000U, 32000U, 60000U};
+    constexpr std::array<uint32_t, 7U> kDelays{1000U, 2000U, 4000U, 8000U, 16000U, 30000U, 30000U};
     unsigned failures = 0U;
     for (const auto delay : kDelays) {
         m.plainSetup();
@@ -1145,6 +1146,63 @@ void testRecovery()
     m.ready = true;
     m.tick();
     m.expect("AT+QMTCFG=\"ssl\",2,0\r");
+}
+
+/** @brief 首次上线不计断线，跨回绕后两项服务可乱序恢复。 */
+void testRecoveryTiming()
+{
+    app::NetRecovery r;
+    TEST_ASSERT_TRUE(r.observe(1U, true, true, true));
+    TEST_ASSERT_FALSE(r.valid);
+    TEST_ASSERT_TRUE(r.observe(UINT32_MAX - 9U, false, false, false));
+    TEST_ASSERT_FALSE(r.observe(0U, false, false, false));
+    TEST_ASSERT_TRUE(r.observe(1U, true, false, false));
+    TEST_ASSERT_TRUE(r.observe(2U, true, false, true));
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, r.streamMs);
+    TEST_ASSERT_TRUE(r.observe(5U, true, true, true));
+    TEST_ASSERT_EQUAL_UINT32(11U, r.pdpMs);
+    TEST_ASSERT_EQUAL_UINT32(12U, r.mqttMs);
+    TEST_ASSERT_EQUAL_UINT32(15U, r.streamMs);
+    TEST_ASSERT_TRUE(r.observe(6U, true, true, false));
+    TEST_ASSERT_EQUAL_UINT32(6U, r.downMs);
+    TEST_ASSERT_EQUAL_UINT32(0U, r.streamMs);
+    TEST_ASSERT_EQUAL_UINT32(0U, r.pdpMs);
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, r.mqttMs);
+}
+
+/** @brief PDP 或串流恢复跳过旧退避，下一次失败从 1 s 起算。 */
+void testLinkRecovery()
+{
+    for (const bool pdpLost : {true, false}) {
+        Modem m;
+        m.tick();
+        for (unsigned i = 0U; i < 2U; ++i) {
+            m.plainSetup();
+            m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+            if (i == 0U) {
+                m.tick(1000U);
+            }
+        }
+        TEST_ASSERT_EQUAL_UINT32(2000U, m.mqtt.status(m.now).backoffRemainingMs);
+        if (pdpLost) {
+            m.ready = false;
+            m.tick();
+            m.ready = true;
+        } else {
+            m.mqtt.streamOpened();
+        }
+        m.tick();
+        TEST_ASSERT_EQUAL_UINT8(0U, m.mqtt.status(m.now).fails);
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,5\r\n");
+        TEST_ASSERT_EQUAL_UINT32(1000U, m.mqtt.status(m.now).backoffRemainingMs);
+        m.tick(1000U);
+        m.plainSetup();
+        m.connect();
+        m.mqtt.streamOpened();
+        TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+        TEST_ASSERT_EQUAL_UINT8(0U, m.mqtt.status(m.now).fails);
+    }
 }
 
 /** @brief 长时间中断后只发恢复事件，开机事件仅首连发送。 */
@@ -1737,11 +1795,12 @@ void testV11Extensions()
     // 写入全部 16 条档案（含最宽 4 位 blink_ms），验证 alarm.profile.list 单包 <=1024 B。
     for (uint32_t i = 0U; i < app::fence::kTypes; ++i) {
         const std::string blink = i == 0U ? "null" : i == 1U ? "0" : "2000";
-        const std::string setReq =
-            R"({"v":1,"id":)" + std::to_string(600U + i) +
-            R"(,"op":"alarm.profile.set","args":{"type":)" + std::to_string(i) +
-            R"(,"if_profile_rev":)" + std::to_string(i) + R"(,"mode":)" + std::to_string(i % 4U) +
-            R"(,"sound":0,"blink_ms":)" + blink + R"(,"motor":)" + std::to_string(i % 2U) + "}}";
+        const std::string setReq = R"({"v":1,"id":)" + std::to_string(600U + i) +
+                                   R"(,"op":"alarm.profile.set","args":{"type":)" +
+                                   std::to_string(i) + R"(,"if_profile_rev":)" + std::to_string(i) +
+                                   R"(,"mode":)" + std::to_string(i % 4U) + R"(,"sound":)" +
+                                   std::to_string(i % 4U) + R"(,"blink_ms":)" + blink +
+                                   R"(,"motor":)" + std::to_string(i % 2U) + "}}";
         TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(setReq)));
     }
     const auto listResp = f.call(R"({"v":1,"id":4294967295,"op":"alarm.profile.list","args":{}})");
@@ -1751,9 +1810,9 @@ void testV11Extensions()
     TEST_ASSERT_NOT_NULL(std::strstr(listResp.c_str(),
                                      R"({"type":0,"mode":0,"sound":0,"blink_ms":null,"motor":0})"));
     TEST_ASSERT_NOT_NULL(
-        std::strstr(listResp.c_str(), R"({"type":1,"mode":1,"sound":0,"blink_ms":0,"motor":1})"));
+        std::strstr(listResp.c_str(), R"({"type":1,"mode":1,"sound":1,"blink_ms":0,"motor":1})"));
     TEST_ASSERT_NOT_NULL(std::strstr(
-        listResp.c_str(), R"({"type":15,"mode":3,"sound":0,"blink_ms":2000,"motor":1})"));
+        listResp.c_str(), R"({"type":15,"mode":3,"sound":3,"blink_ms":2000,"motor":1})"));
     // 缓存重放返回完全一致的 16 条档案。
     TEST_ASSERT_TRUE(f.call(R"({"v":1,"id":4294967295,"op":"alarm.profile.list","args":{}})") ==
                      listResp);
@@ -1839,6 +1898,8 @@ int main()
     RUN_TEST(testTls);
     RUN_TEST(testCaProtocol);
     RUN_TEST(testCaRotation);
+    RUN_TEST(testRecoveryTiming);
+    RUN_TEST(testLinkRecovery);
     RUN_TEST(testFailureDiagnostics);
     RUN_TEST(testPhoneStatus);
     RUN_TEST(testCaUploadAtFailure);

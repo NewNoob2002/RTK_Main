@@ -14,7 +14,7 @@
 | [PLATFORM-GUIDE.md](PLATFORM-GUIDE.md) | 公司平台最小实现步骤。 |
 | [CONFORMANCE-GUIDE.md](CONFORMANCE-GUIDE.md) | Spec 自检、双向一致性测试和验收判据。独立 conformance 运行包可按需随附。 |
 | [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) | S2/F3b HIL 实测范围和后续验收项。 |
-| [P2-software-handoff-V3.1.0.md](../sw-2026-12-04/P2-software-handoff-V3.1.0.md) | 2026-12-04 对外交付手册源文件（Nav App 修改需求 + MQTT 接口 + 测试固件升级），PDF 由它生成。 |
+| [P2-software-handoff.md](../sw-2026-12-08/P2-software-handoff.md) | 现行对外交付手册（V3.1.2 修订版，替代已归档的 2026-12-04 `P2-software-handoff-V3.1.0.md`，取回：`git show 2e7790a^:RTK_main/docs/handoff/sw-2026-12-04/P2-software-handoff-V3.1.0.md`）。 |
 | [GAPS-AND-TODO.md](GAPS-AND-TODO.md) | 平台侧无法修改的部分、同事待完善/新增项、TLS 1.2 预留接口与上线自检清单。 |
 
 ## 导出与干净环境自检

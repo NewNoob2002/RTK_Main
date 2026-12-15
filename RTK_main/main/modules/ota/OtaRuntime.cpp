@@ -11,6 +11,10 @@
 #include "modules/ota/OtaPolicy.hpp"
 #include "rtos/EspStatus.hpp"
 
+#if defined(ESP_PLATFORM)
+#include "RtkGitRev.h"
+#endif
+
 namespace app::ota {
 namespace {
 
@@ -204,6 +208,12 @@ std::string_view appVersion() noexcept
 {
     // PROJECT_VERSION 由根 CMakeLists.txt 与 PROJECT_VER 同源定义，等于运行镜像描述符中的版本。
     return PROJECT_VERSION;
+}
+
+std::string_view appGitRev() noexcept
+{
+    // RtkGitRev.h 由 cmake/git_rev.cmake 在每次构建时生成，只被本文件包含。
+    return RTK_FW_GIT_REV;
 }
 
 } // namespace app

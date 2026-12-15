@@ -13,4 +13,13 @@ namespace app::store {
  */
 void migrateLegacyEeprom(nvs_store_boot_scratch_fn withScratch) noexcept;
 
+/** cfg 布局版本检查结果，供后续消费者在降级场景避免破坏性擦除。 */
+enum class LayoutStatus : uint8_t { kCompatible, kNewer };
+
+/** @brief 检查 cfg 布局，首次启动写入当前版本，过旧版本清理用户域但保留围栏。
+ * @retval kCompatible 可继续启动，读写失败时记录告警并留待下次重试。
+ * @retval kNewer 检测到未来版本，启动过程禁止改写未知记录。
+ * @note 在 EEPROM 迁移之后及读取模块配置之前调用，可阻塞，非 ISR。 */
+LayoutStatus migrateCfgLayout() noexcept;
+
 } // namespace app::store

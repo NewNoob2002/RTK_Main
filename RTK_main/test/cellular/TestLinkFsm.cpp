@@ -54,6 +54,8 @@ struct Sim final {
     std::string qiactReply = "+QIACT: 1,1,1,\"10.0.0.2\"";
     bool poweredDownUrc = true;
     int qiopenErr = 0;
+    bool tlsSetupFailed = false;
+    int32_t openFailCode = 0; // 最近一次 onOpened(false) 时快照中的错误码。
     bool qiopenCmdError = false;
     bool tlsConfigError = false;
     int qicloseErrors = 0;   // >0：接下来若干次 AT+QICLOSE 回 ERROR
@@ -321,6 +323,12 @@ void onOpened(void *ctx, uint8_t id, bool ok) noexcept
 {
     auto &s = *static_cast<Sim *>(ctx);
     s.events.push_back("open" + std::to_string(id) + (ok ? ":1" : ":0"));
+    if (!ok) {
+        // 回调时快照须已含本次失败码，上层据此区分 TLS 握手失败。
+        const auto issue = s.fsm.snapshot(s.now).conn[id];
+        s.openFailCode = issue.lastErrorCode;
+        s.tlsSetupFailed = cellular::LinkFsm::tlsConfigFailure(issue);
+    }
     if (s.ntrip != nullptr && id == 0U && ok) {
         s.ntrip->opened(s.now);
     }
@@ -999,6 +1007,7 @@ void testTlsOpenFailure()
     TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return !s.events.empty(); }));
     TEST_ASSERT_EQUAL_STRING("open2:0", s.events.back().c_str());
     TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
+    TEST_ASSERT_TRUE(s.tlsSetupFailed);
     s.tlsConfigError = false;
     s.qiopenErr = 550;
     TEST_ASSERT_TRUE(runUntil(s, 3000U, [&] { return s.events.size() == 2U; }));
@@ -1006,6 +1015,8 @@ void testTlsOpenFailure()
     const auto slot = s.fsm.snapshot(s.now).conn[2U];
     TEST_ASSERT_EQUAL(cellular::ConnError::kQiopenError, slot.lastError);
     TEST_ASSERT_EQUAL_INT32(550, slot.lastErrorCode);
+    TEST_ASSERT_EQUAL_INT32(550, s.openFailCode);
+    TEST_ASSERT_FALSE(s.tlsSetupFailed);
     s.qiopenErr = 0;
     runFor(s, 1000U);
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
@@ -1249,6 +1260,26 @@ void testLateOpenResultInBackoffClosesBeforeReopen()
     const int close = indexOfCmd(s, "AT+QICLOSE=0", 1U);
     TEST_ASSERT_TRUE(close > indexOfCmd(s, "AT+QICLOSE=0"));
     TEST_ASSERT_TRUE(indexOfCmd(s, "AT+QIOPEN=", 1U) > close);
+}
+
+/** @brief 串流槽在 16 s 退避中掉 PDP，重建后无需等待旧期限。 */
+void testBearerRecoveryClearsStreamBackoff()
+{
+    Sim s;
+    setup(s);
+    s.qiopenErr = 563;
+    TEST_ASSERT_TRUE(toReady(s));
+    TEST_ASSERT_TRUE(s.fsm.openConn(0U, "host", 2101U));
+    TEST_ASSERT_TRUE(
+        runUntil(s, 20000U, [&] { return s.fsm.snapshot(s.now).conn[0U].fails == 4U; }));
+    TEST_ASSERT_TRUE(s.fsm.snapshot(s.now).conn[0U].backoffRemainingMs > 15000U);
+    s.fsm.onUrc("+QIURC: \"pdpdeact\",1", s.now);
+    const auto slot = s.fsm.snapshot(s.now).conn[0U];
+    TEST_ASSERT_EQUAL_UINT32(0U, slot.backoffRemainingMs);
+    TEST_ASSERT_EQUAL_UINT8(0U, slot.fails);
+    s.qiopenErr = 0;
+    TEST_ASSERT_TRUE(toReady(s, 12000U));
+    TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return s.fsm.connOpen(0U); }));
 }
 
 /** @brief L2 撤销打开时清除结果截止，PDP 恢复后立即重新排队。 */
@@ -2084,6 +2115,7 @@ int main()
     RUN_TEST(testConnOpenFailureUrcBacksOffL1);
     RUN_TEST(testClosedWhileOpeningReopensAfterOneBackoff);
     RUN_TEST(testLateOpenResultInBackoffClosesBeforeReopen);
+    RUN_TEST(testBearerRecoveryClearsStreamBackoff);
     RUN_TEST(testBearerRecoveryClearsOpeningDeadline);
     RUN_TEST(testActiveCloseWithRemoteFinSkipsL1);
     RUN_TEST(testActiveCloseFailureKeepsCloseFirst);

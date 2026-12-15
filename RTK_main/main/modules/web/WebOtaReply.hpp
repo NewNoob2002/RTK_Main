@@ -63,6 +63,9 @@ struct OtaInfo {
     std::optional<std::string_view> other;
     size_t max = 0U;
     bool busy = false;
+    std::string_view git;                       // 运行镜像构建时的 git 短哈希（ADR-0019 §2.6）
+    std::string_view build;                     // 运行镜像 ELF SHA256 前 8 位十六进制
+    std::optional<std::string_view> otherBuild; // 另一槽 ELF 前缀，与 other 同时为空
 };
 
 /**
@@ -197,7 +200,13 @@ struct OtaInfo {
         !(info.other ? appendString(*info.other, remaining) : appendText("null", remaining)) ||
         !appendText(R"(,"max":)", remaining) || !appendNumber(info.max, remaining) ||
         !appendText(R"(,"busy":)", remaining) ||
-        !appendText(info.busy ? "true}" : "false}", remaining)) {
+        !appendText(info.busy ? "true" : "false", remaining) ||
+        !appendText(R"(,"git":)", remaining) || !appendString(info.git, remaining) ||
+        !appendText(R"(,"build":)", remaining) || !appendString(info.build, remaining) ||
+        !appendText(R"(,"other_build":)", remaining) ||
+        !(info.otherBuild ? appendString(*info.otherBuild, remaining)
+                          : appendText("null", remaining)) ||
+        !appendText("}", remaining)) {
         return 0U;
     }
     return out.size() - remaining.size();

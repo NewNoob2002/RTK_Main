@@ -30,6 +30,7 @@ add_subdirectory(${PROJ_ROOT}/components/third_party third_party_build)
 add_library(main_pure STATIC
     ${PROJ_ROOT}/components/device_proto/DevProtoFrame.c
     ${PROJ_ROOT}/components/device_proto/DevProtoAlarm.c
+    ${PROJ_ROOT}/components/device_proto/DevProtoAlarmV2.c
     ${PROJ_ROOT}/components/device_proto/Frame.cpp
     ${PROJ_ROOT}/components/device_proto/DemuxFrame.cpp
     ${PROJ_ROOT}/components/device_proto/AlarmCodec.cpp
@@ -91,6 +92,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/board/BoardProfile.cpp ${PROJ_ROOT}/main/board/BoardCurrent.cpp
         ${PROJ_ROOT}/main/board/PowerLogic.cpp ${PROJ_ROOT}/main/modules/power/PowerModule.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp ${PROJ_ROOT}/main/app/BootConfig.cpp
+        ${PROJ_ROOT}/main/app/BootGuard.cpp
         ${PROJ_ROOT}/main/app/SettingsBackend.cpp
         ${PROJ_ROOT}/main/modules/storage/StorageModule.cpp ${PROJ_ROOT}/main/modules/storage/MqttSettings.cpp ${PROJ_ROOT}/main/modules/net/NetStore.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp ${PROJ_ROOT}/main/modules/storage/StoreCatalog.cpp
         ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
@@ -137,7 +139,7 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence mqtt_persistence rtcm_concurrent_sources
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence phone_pair_policy pair_policy_persistence speaker_session net_lost_persistence mqtt_persistence rtcm_concurrent_sources
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             phone_mqtt_config phone_http_server_v1 phone_ca mqtt_ca mqtt_ca_stream_tls mqtt_ca_stream_plain http_probe_net
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
@@ -377,6 +379,13 @@ target_compile_options(radio_mode_check PRIVATE -fno-exceptions -fno-rtti -Wall 
     -Wimplicit-fallthrough -Wswitch-default -Wundef)
 add_test(NAME radio_mode_check COMMAND radio_mode_check)
 
+add_executable(boot_guard_check BootGuardCheck.cpp ${PROJ_ROOT}/main/app/BootGuard.cpp)
+target_include_directories(boot_guard_check PRIVATE ${PROJ_ROOT}/main)
+target_compile_options(boot_guard_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror
+    -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
+    -Wimplicit-fallthrough -Wswitch-default -Wundef)
+add_test(NAME boot_guard_check COMMAND boot_guard_check)
+
 # 主机分别验证无 Kconfig 选择时的 DEV 回退，以及显式 PRODUCTION/NONE 映射。
 foreach(profile Dev Production None)
     string(TOUPPER "${profile}" profile_config)
@@ -524,6 +533,13 @@ target_compile_options(web_server_check PRIVATE -fno-exceptions -fno-rtti -Wall 
 target_link_libraries(web_server_check PRIVATE main_pure settings web_proto gnss Threads::Threads)
 add_test(NAME web_server_check COMMAND web_server_check)
 
+add_executable(web_auth_check WebAuthCheck.cpp ../../main/modules/web/WebAuthLogic.cpp)
+target_include_directories(web_auth_check PRIVATE ../../main)
+target_compile_features(web_auth_check PRIVATE cxx_std_23)
+target_compile_options(web_auth_check PRIVATE -UNDEBUG -fno-exceptions -fno-rtti
+    -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+add_test(NAME web_auth_check COMMAND web_auth_check)
+
 set(fence_host_sources
     ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp
     ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
@@ -556,6 +572,8 @@ foreach(portal_mode on off)
         ${web_ota_src}
         ${PROJ_ROOT}/main/modules/web/WebServer.cpp
         ${PROJ_ROOT}/main/modules/web/WebCa.cpp
+        ${PROJ_ROOT}/main/modules/web/WebAuth.cpp
+        ${PROJ_ROOT}/main/modules/web/WebAuthLogic.cpp
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
         ${PROJ_ROOT}/main/modules/web/WebFence.cpp
@@ -590,6 +608,9 @@ foreach(portal_mode on off)
         CONFIG_RTK_WIFI_AP_PASSWORD="12345678"
         CONFIG_RTK_WIFI_AP_CHANNEL=1
         CONFIG_RTK_WIFI_IDLE_EXIT_S=300
+        CONFIG_RTK_WEB_AUTH_DEFAULT_USER="admin"
+        CONFIG_RTK_WEB_AUTH_DEFAULT_PASS="12345678"
+        CONFIG_RTK_WEB_AUTH_SESSION_IDLE_S=900
         CONFIG_RTK_FACTORY_KEY="123456"
         CONFIG_HTTPD_WS_SUPPORT=1
         CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=1

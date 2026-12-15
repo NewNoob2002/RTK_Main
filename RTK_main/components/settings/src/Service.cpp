@@ -212,12 +212,13 @@ Error Service::setNetGroup(std::span<const FieldWrite> fields, Caller caller, Ti
     const auto isApn = [](KeyId id) {
         return (id >= KeyId::kNetEnable && id <= KeyId::kNetPass) || id == KeyId::kNetAuth;
     };
-    // TLS 使用独立 NVS 键，单独提交可避免跨键写入出现部分更新。
+    // 扩展编号位于 MQTT 之后，限制为单键提交，避免混入 MQTT 组。
     const bool apn = isApn(fields.front().id);
     const bool mqtt = fields.front().id >= KeyId::kMqttEnable;
     for (const auto &field : fields) {
         const KeySpec *spec = keyAt(field.id);
-        if (spec == nullptr || (field.id == kNtripTls && fields.size() != 1U) ||
+        if (spec == nullptr ||
+            ((field.id == kNtripTls || field.id == kNtripRev2) && fields.size() != 1U) ||
             apn != isApn(field.id) || mqtt != (field.id >= KeyId::kMqttEnable) ||
             (!apn && spec->owner != Owner::kNet)) {
             return Error::kUnknownKey;

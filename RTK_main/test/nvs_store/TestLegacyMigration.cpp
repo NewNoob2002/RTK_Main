@@ -11,6 +11,7 @@
 #include "FakeNvs.h"
 #include "NvsStoreBoot.h"
 #include "fw/Log.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/LegacyMigration.hpp"
 
 // 下列偏移、宽度与期望字节独立引用 ADR，避免复制被测常量造成漏检。
@@ -316,7 +317,19 @@ void checkGolden(const Blob &golden, bool reset)
         check(nvs_set_u8(handle, "pair_next", 1U) == ESP_OK);
         check(nvs_commit(handle) == ESP_OK);
         nvs_close(handle);
+        const auto alarm = open(NVS_STORE_CFG_PARTITION, "alarm", NVS_READWRITE);
+        constexpr std::array<uint8_t, 9> kRecord{1, 0, 9, 0, 1, 10, 0, 0, 7};
+        check(nvs_set_blob(alarm, "net_lost", kRecord.data(), kRecord.size()) == ESP_OK);
+        check(nvs_commit(alarm) == ESP_OK);
+        nvs_close(alarm);
+        const auto link = open(NVS_STORE_CFG_PARTITION, "link", NVS_READWRITE);
+        constexpr auto kPolicy = app::store::PairPolicyRecord::encode({false, false});
+        check(nvs_set_blob(link, "pair_pol", &kPolicy, sizeof(kPolicy)) == ESP_OK);
+        check(nvs_commit(link) == ESP_OK);
+        nvs_close(link);
         check(nvs_store_erase_user() == ESP_OK);
+        expectMissing("link", "pair_pol");
+        expectMissing("alarm", "net_lost");
         expectNoRepeat();
         expectDone("v1");
         expectIdentity("202061126", kGoldenPn);
@@ -324,6 +337,169 @@ void checkGolden(const Blob &golden, bool reset)
         expectMissing("rtk", "pair_next");
     }
     expectNoRepeat();
+}
+
+constexpr auto *kCfg = NVS_STORE_CFG_PARTITION;
+constexpr auto *kSystem = NVS_STORE_SYSTEM_PARTITION;
+constexpr std::array<uint8_t, 42U> kJson{'j', 's'};
+constexpr std::array<uint8_t, 4U> kJsonExt{1U, 1U, 1U, 0U};
+constexpr auto kNtrip = [] {
+    std::array<uint8_t, 135U> raw{'n', 't'};
+    raw[64U] = 'm';    // mount
+    raw[96U] = 'u';    // user
+    raw[113U] = 'p';   // password
+    raw[130U] = 0x99U; // port 2201
+    raw[131U] = 0x08U;
+    raw[132U] = 1U;  // enable
+    raw[133U] = 11U; // GGA interval
+    raw[134U] = 2U;  // RTCM source
+    return raw;
+}();
+constexpr std::array<uint8_t, 1U> kMarker{0xA5U};
+
+/** @brief 放入测试 blob 并提交。 */
+void seedCfgBlob(const char *ns, const char *key, std::span<const uint8_t> value)
+{
+    const auto handle = open(kCfg, ns, NVS_READWRITE);
+    check(nvs_set_blob(handle, key, value.data(), value.size()) == ESP_OK);
+    check(nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+}
+
+/** @brief 放入布局版本。 */
+void seedLayout(uint16_t version)
+{
+    const auto handle = open(kCfg, "mig", NVS_READWRITE);
+    check(nvs_set_u16(handle, "layout", version) == ESP_OK);
+    check(nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+}
+
+/** @brief 用 ADR 的字面值核对布局版本及类型。 */
+void expectLayout(uint16_t expected)
+{
+    const auto handle = open(kCfg, "mig", NVS_READONLY);
+    uint16_t actual = 0U;
+    check(nvs_get_u16(handle, "layout", &actual) == ESP_OK && actual == expected);
+    nvs_close(handle);
+}
+
+/** @brief 按 ADR-0029 §2（4 字节头：ver/rsv/u16 len LE）生成期望的合并 HTTP 记录。 */
+auto httpBytes(std::span<const uint8_t, 42U> base, std::span<const uint8_t, 4U> ext)
+{
+    std::array<uint8_t, 50U> raw{1U, 0U, 50U, 0U};
+    std::ranges::copy(base, std::span{raw}.subspan<4U>().begin());
+    std::ranges::copy(ext, std::span{raw}.subspan<46U>().begin());
+    return raw;
+}
+
+/** @brief 验证首次启动（缺 mig/layout）直接写入版本 1 且不破坏已有数据，二启零写入。 */
+void checkLayoutInit()
+{
+    boot();
+    seedCfgBlob("gnss", "marker", kMarker);
+    seedCfgBlob("fence", "marker", kMarker);
+    seedCfgBlob("ca", "marker", kMarker);
+
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectLayout(1U);
+    expectDone("none");
+    expectBlob(kCfg, "gnss", "marker", kMarker);
+    expectBlob(kCfg, "fence", "marker", kMarker);
+    expectBlob(kCfg, "ca", "marker", kMarker);
+
+    const auto writes = fake_nvs_writes();
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    check(fake_nvs_writes() == writes);
+}
+
+/** @brief 验证降级时（layout > 当前版本）保留未知新记录且不写入。 */
+void checkLayoutFuture()
+{
+    boot();
+    seedLayout(2U);
+    seedCfgBlob("ntrip", "cfg", kMarker);
+    const auto writes = fake_nvs_writes();
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer);
+    expectLayout(2U);
+    expectBlob(kCfg, "ntrip", "cfg", kMarker);
+    check(fake_nvs_writes() == writes);
+}
+
+/** @brief 验证低于最低版本（layout=0）清除除围栏外全部用户域并写回版本 1。 */
+void checkLayoutOld()
+{
+    boot();
+    const std::array userSpaces{"rtk", "http", "ntrip", "gnss", "link", "mqtt", "wifi"};
+    for (const auto *ns : userSpaces) {
+        seedCfgBlob(ns, "marker", kMarker);
+    }
+    for (const auto *ns : {"fence", "ca", "fac", "mig"}) {
+        seedCfgBlob(ns, "marker", kMarker);
+    }
+    const auto backup = open(kSystem, "facbk", NVS_READWRITE);
+    check(nvs_set_blob(backup, "marker", kMarker.data(), kMarker.size()) == ESP_OK);
+    check(nvs_commit(backup) == ESP_OK);
+    nvs_close(backup);
+
+    seedLayout(0U);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectLayout(1U);
+    for (const auto *ns : userSpaces) {
+        expectMissing(ns, "marker");
+    }
+    for (const auto *ns : {"fence", "ca", "fac", "mig"}) {
+        expectBlob(kCfg, ns, "marker", kMarker);
+    }
+    expectBlob(kSystem, "facbk", "marker", kMarker);
+    expectDone("none");
+    check(fake_nvs_erases(true) == 0U && fake_nvs_erases(false) == 0U);
+}
+
+/** @brief 验证短记录保留且按结构默认值补足。 */
+void checkLayoutShort()
+{
+    boot();
+    seedLayout(1U);
+    auto http = httpBytes(kJson, kJsonExt);
+    http[2U] = 46U;
+    http[3U] = 0U;
+    const auto httpShort = std::span{http}.first<46U>();
+    std::array<uint8_t, 140U> ntrip{2U};
+    std::ranges::copy(kNtrip, std::span{ntrip}.subspan<4U>().begin());
+    ntrip[2U] = 139U;
+    ntrip[3U] = 0U;
+    const auto ntripShort = std::span{ntrip}.first<139U>();
+    seedCfgBlob("http", "srv", httpShort);
+    seedCfgBlob("ntrip", "cfg", ntripShort);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectBlob(kCfg, "http", "srv", httpShort);
+    expectBlob(kCfg, "ntrip", "cfg", ntripShort);
+    app::store::HttpRecord httpRecord{};
+    app::store::NtripRecord ntripRecord{};
+    check(app::store::decodeRecord(httpShort, httpRecord));
+    check(httpRecord.base == kJson && httpRecord.ext == std::array<uint8_t, 4U>{1U});
+    check(app::store::decodeRecord(ntripShort, ntripRecord));
+    check(ntripRecord.tls == 0U && ntripRecord.fields.interval == 11U);
+    const std::array<uint8_t, 4U> header{2U, 0U, 4U, 0U};
+    check(app::store::decodeRecord(header, ntripRecord));
+    check(ntripRecord.fields.portLo == 0x35U && ntripRecord.fields.portHi == 0x08U &&
+          ntripRecord.fields.interval == 10U);
+}
+
+/** @brief 派发布局版本检查场景。 */
+void checkLayout(std::string_view scenario)
+{
+    if (scenario == "init") {
+        checkLayoutInit();
+    } else if (scenario == "future") {
+        checkLayoutFuture();
+    } else if (scenario == "old") {
+        checkLayoutOld();
+    } else {
+        check(scenario == "short");
+        checkLayoutShort();
+    }
 }
 
 } // namespace
@@ -347,7 +523,9 @@ int main(int argc, char **argv)
     check(argc == 3);
     const auto args = std::span{argv, size_t{3U}};
     const std::string_view scenario{args[1U]};
-    if (scenario == "none" || scenario == "unset" || scenario.starts_with("bad_len")) {
+    if (scenario.starts_with("layout_")) {
+        checkLayout(scenario.substr(std::string_view{"layout_"}.size()));
+    } else if (scenario == "none" || scenario == "unset" || scenario.starts_with("bad_len")) {
         checkEmpty(scenario);
     } else if (scenario == "boundaries") {
         checkBoundaries();

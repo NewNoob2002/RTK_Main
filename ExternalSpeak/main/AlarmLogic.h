@@ -1,7 +1,8 @@
-// v1 报警音型、报文校验和断链计时。
+// v1/v2 报警音型、报文校验和断链计时。
 // 无平台依赖；每个状态实例由单个调用者独占。
 #pragma once
 
+#include "DevProtoAlarmV2.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -28,14 +29,28 @@ typedef struct {
     bool seen_status;
     bool lost;
     bool lost_due;
+    bool configured;
+    bool extended;
+    spk_params_t params;
+    uint8_t level;
+    uint8_t sound;
+    spk_test_t test;
+    uint32_t test_ms;
+    spk_control_t control;
 } alarm_logic_t;
 
 typedef struct {
     alarm_tone_t tone;
     bool disconnect;
     bool reconnect;
+    uint8_t volume;
+    bool testing;
 } alarm_output_t;
 
+/** @brief 接收状态并选取档案音型。 @param logic: 独占状态。 @param frame: 完整帧。 @param now: 毫秒时钟。 */
+void alarm_logic_status(alarm_logic_t *logic, const dev_proto_frame_t *frame, uint32_t now);
+/** @brief 开始或停止试响。 @param logic: 独占状态。 @param test: 参数。 @param now: 毫秒时钟。 @retval true 参数合法。 */
+bool alarm_logic_test(alarm_logic_t *logic, spk_test_t test, uint32_t now);
 /**
  * @brief 记下新 SPP 会话，保留此前的断链计时
  * @param logic: 状态实例
@@ -53,7 +68,7 @@ void alarm_logic_open(alarm_logic_t *logic, uint32_t now_ms);
 void alarm_logic_close(alarm_logic_t *logic, uint32_t now_ms);
 
 /**
- * @brief 从通过帧校验的报文提取 v1 报警级别
+ * @brief 从通过帧校验的报文提取 v1/v2 报警级别
  * @param frame: 已通过解析器校验的帧
  * @param level: 成功时写入 0～3
  * @retval true 合法 RTK 0x40 PUSH

@@ -140,12 +140,14 @@ public:
         uint16_t ntripCaChecksum = 0U;
         NtripCaStep ntripCaStep = NtripCaStep::kDelete;
         bool uartInstalled = false;
+        uint16_t requestOffset{};
         uint8_t txSlot = kNoNtripSlot; // 仍持有共享 ntripTx 的槽位
         // 仅 kNet 写入的标志共享存储，跨任务原子量保持独立。
         bool ntripCaRetry : 1 = false;
         bool ntripCaFailed : 1 = false;
         bool ntripCaVerified : 1 = false;
         bool ntripSlotTls : 1 = false;
+        bool ntripSlotVerify : 1 = false; // 当前槽位 TLS 是否按 ca/ntrip 校验证书。
         bool enabled : 1 = false;
         bool standby : 1 = false;
         bool navProbeSeen : 1 = false;

@@ -14,6 +14,7 @@
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
 #include "modules/net/NetStore.hpp"
+#include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
@@ -26,6 +27,46 @@ extern "C" {
 
 namespace app {
 namespace {
+/** @brief 恢复配对策略记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
+[[nodiscard]] store::PairPolicy loadPairPolicy(const BootConfig &boot) noexcept
+{
+    std::array<uint8_t, sizeof(store::PairPolicyRecord)> raw{};
+    size_t used = 0U;
+    if (boot.userNvsReady && !boot.safeDefaults &&
+        store::readBlob(store::kPairPolicyKey, raw, used) == ESP_OK && used == raw.size()) {
+        return std::bit_cast<store::PairPolicyRecord>(raw).decode();
+    }
+    return {};
+}
+
+/** @brief 恢复断网告警记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
+[[nodiscard]] store::NetLostConfig loadNetLost(const BootConfig &boot) noexcept
+{
+    std::array<uint8_t, sizeof(store::NetLostRecord)> raw{};
+    size_t used = 0U;
+    if (boot.userNvsReady && !boot.safeDefaults &&
+        store::readBlob(store::kNetLostKey, raw, used) == ESP_OK && used == raw.size()) {
+        return std::bit_cast<store::NetLostRecord>(raw).decode();
+    }
+    return {};
+}
+
+/** @brief 加载喇叭参数。 @param boot: 启动配置。 @retval 有效配置或协议默认值。 @note 启动任务，可阻塞。 */
+spk_params_t loadSpeaker(const BootConfig &boot) noexcept
+{
+    spk_params_t cfg = SPK_DEFAULTS;
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
+    size_t used{};
+    if (boot.userNvsReady && !boot.safeDefaults &&
+        store::readBlob(store::kSpeakerKey, raw, used) == ESP_OK && used == raw.size()) {
+        const auto rec = std::bit_cast<store::SpeakerRecord>(raw);
+        if (rec.ver == 1U && rec.reserved == 0U && rec.lenLo == store::SpeakerRecord::kBytes &&
+            rec.lenHi == 0U) {
+            static_cast<void>(spk_decode_params(rec.payload.data(), rec.payload.size(), &cfg));
+        }
+    }
+    return cfg;
+}
 constexpr uint32_t kDebounceMs = 500;
 constexpr uint32_t kRetryMaxMs = 30000;
 using WhitelistRaw = std::array<std::array<uint8_t, core::kAddrLen>, kMaxAlarms>;
@@ -304,6 +345,9 @@ fw::Result StorageModule::init() noexcept
     publishSettingsSn();
     ctx().data.phoneHeight.write(phone_height_);
     ctx().data.phonePn.write(phone_pn_);
+    ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
+    ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
+    ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
     publishNetConfig();
     loadNtripConfig();
     loadMqttConfig();
@@ -465,27 +509,16 @@ fw::Result StorageModule::loadPhonePn(void *, std::span<const uint8_t> in) noexc
     return fw::Result::kOk;
 }
 
-fw::Result StorageModule::loadPhoneJsonSrv(void *, std::span<const uint8_t> in) noexcept
+fw::Result StorageModule::loadPhoneHttp(void *, std::span<const uint8_t> in) noexcept
 {
-    if (in.size() != core::kPhoneJsonServerBytes) {
+    store::HttpRecord record{};
+    if (!store::decodeRecord(in, record)) {
         return fw::Result::kInvalidArg;
     }
     auto &storage = appContext().storage;
-    std::copy(in.begin(), in.end(), storage.phone_json_srv_.begin());
-    storage.phone_json_srv_state_.known = true;
-    return fw::Result::kOk;
-}
-
-fw::Result StorageModule::loadPhoneJsonExt(void *, std::span<const uint8_t> in) noexcept
-{
-    if (in.size() != core::kPhoneJsonServerExtStoreBytes ||
-        in[0U] != core::kPhoneJsonServerExtVersion || in[1U] > 1U ||
-        in[2U] > core::kPhoneJsonServerCaCustom) {
-        return fw::Result::kInvalidArg;
-    }
-    auto &storage = appContext().storage;
-    std::copy(in.begin(), in.end(), storage.phone_json_ext_.begin());
-    storage.phone_json_ext_state_.known = true;
+    storage.phone_json_srv_ = record.base;
+    storage.phone_json_ext_ = record.ext;
+    storage.phone_http_state_.known = true;
     return fw::Result::kOk;
 }
 
@@ -571,10 +604,11 @@ void StorageModule::pollPhoneBlobs(uint32_t nowMs) noexcept
     pollPhoneBlob(store::kPhoneHeightKey, phone_height_, phone_height_state_, nowMs,
                   "antenna height");
     pollPhoneBlob(store::kPhonePnKey, phone_pn_, phone_pn_state_, nowMs, "pn");
-    pollPhoneBlob(store::kPhoneJsonSrvKey, phone_json_srv_, phone_json_srv_state_, nowMs,
-                  "json server");
-    pollPhoneBlob(store::kPhoneJsonExtKey, phone_json_ext_, phone_json_ext_state_, nowMs,
-                  "json server ext");
+    if (phone_http_state_.pending) {
+        const store::HttpRecord record{.base = phone_json_srv_, .ext = phone_json_ext_};
+        const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(record)>>(record);
+        pollPhoneBlob(store::kHttpRecordKey, bytes, phone_http_state_, nowMs, "json server");
+    }
 }
 
 bool StorageModule::setPhoneHeight(const core::AntennaHeight &height, uint32_t nowMs) noexcept
@@ -599,13 +633,13 @@ core::PhoneSnPn StorageModule::phoneSnPn() const noexcept
 bool StorageModule::setPhoneJsonServer(const core::PhoneJsonServerConfig &cfg,
                                        uint32_t nowMs) noexcept
 {
-    return setPhoneBlob(phone_json_srv_, phone_json_srv_state_, cfg, nowMs);
+    return setPhoneBlob(phone_json_srv_, phone_http_state_, cfg, nowMs);
 }
 
 bool StorageModule::setPhoneJsonServerExt(const core::PhoneJsonServerExt &ext,
                                           uint32_t nowMs) noexcept
 {
-    return setPhoneBlob(phone_json_ext_, phone_json_ext_state_, ext, nowMs);
+    return store::validHttpExt(ext) && setPhoneBlob(phone_json_ext_, phone_http_state_, ext, nowMs);
 }
 
 esp_err_t StorageModule::flushWhitelist(uint32_t nowMs) noexcept
@@ -623,7 +657,7 @@ esp_err_t StorageModule::flushWhitelist(uint32_t nowMs) noexcept
 bool StorageModule::hasPendingWrites() const noexcept
 {
     return pending_ || phone_height_state_.pending || phone_pn_state_.pending ||
-           phone_json_srv_state_.pending || phone_json_ext_state_.pending;
+           phone_http_state_.pending;
 }
 
 void StorageModule::expeditePendingWrites() noexcept
@@ -632,8 +666,7 @@ void StorageModule::expeditePendingWrites() noexcept
     attempted_ = false;
     phone_height_state_.retryMs = 0U;
     phone_pn_state_.retryMs = 0U;
-    phone_json_srv_state_.retryMs = 0U;
-    phone_json_ext_state_.retryMs = 0U;
+    phone_http_state_.retryMs = 0U;
 }
 
 void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
@@ -665,11 +698,8 @@ void StorageModule::formatPendingSummary(std::span<char> out) const noexcept
     if (phone_pn_state_.pending) {
         appendItem("phone.pn");
     }
-    if (phone_json_srv_state_.pending) {
+    if (phone_http_state_.pending) {
         appendItem("phone.json_srv");
-    }
-    if (phone_json_ext_state_.pending) {
-        appendItem("phone.json_ext");
     }
     if (pos == 0U) {
         appendItem("none");
@@ -839,64 +869,30 @@ void StorageModule::setHeightCmd(const fw::Command &cmd, fw::CommandResult &resu
 
 namespace {
 
-/** 字节格式，各字段以固定宽度落盘，端口小端。 */
-struct NtripRecord {
-    std::array<char, cellular::kNtripHostBytes> host;
-    std::array<char, cellular::kNtripNameBytes> mount;
-    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> user;
-    std::array<char, cellular::kNtripPhoneFieldBytes + 1U> pass;
-    uint8_t portLo;
-    uint8_t portHi;
-    uint8_t enable;
-    uint8_t interval;
-    uint8_t source;
-};
-constexpr size_t kNtripRecordBytes = 135U; // 落盘布局字节数：改动即改变 NVS 记录格式。
-static_assert(sizeof(NtripRecord) == kNtripRecordBytes);
-
-constexpr fw::StoreKey kNtripRecordKey{.ns = "rtk",
-                                       .key = "ntrip_v1",
-                                       .type = fw::StoreType::kBlob,
-                                       .maxSize = sizeof(NtripRecord),
-                                       .help = "NTRIP settings"};
-
-constexpr fw::StoreKey kNtripTlsKey{.ns = "rtk",
-                                    .key = "ntrip_tls",
-                                    .type = fw::StoreType::kU8,
-                                    .maxSize = 1U,
-                                    .min = 0,
-                                    .max = 1,
-                                    .help = "NTRIP TLS (0/1)"};
-
-/** @brief 校验 NTRIP 持久化记录各字段范围与字符串结尾，读写路径共用。 @param record: 待校验记录。 @retval true 合法。 @note 纯函数。 */
-bool validNtripRecord(const NtripRecord &record) noexcept
-{
-    return record.enable <= 1U && record.interval <= cellular::kNtripMaxGgaSeconds &&
-           record.source <= static_cast<uint8_t>(cellular::RtcmSourceMode::kNtrip) &&
-           (record.portLo != 0U || record.portHi != 0U) && record.host.back() == '\0' &&
-           record.mount.back() == '\0' && record.user.back() == '\0' && record.pass.back() == '\0';
-}
-
 /** @brief 保存完整记录，写前对称校验并以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK、ESP_ERR_INVALID_ARG 或 NVS 错误。 */
 esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
 {
-    const NtripRecord record{cfg.host,
-                             cfg.mount,
-                             cfg.user,
-                             cfg.pass,
-                             static_cast<uint8_t>(cfg.port & 255U),
-                             static_cast<uint8_t>(cfg.port >> 8U),
-                             static_cast<uint8_t>(cfg.enable),
-                             cfg.ggaIntervalS,
-                             static_cast<uint8_t>(cfg.source)};
-    if (!validNtripRecord(record)) {
+    const store::NtripRecord record{
+        .fields = {.host = cfg.host,
+                   .mount = cfg.mount,
+                   .user = cfg.user,
+                   .pass = cfg.pass,
+                   .portLo = static_cast<uint8_t>(cfg.port & UINT8_MAX), // 保留低 8 位。
+                   .portHi = static_cast<uint8_t>(cfg.port >> 8U),       // u16 的高 8 位。
+                   .enable = static_cast<uint8_t>(cfg.enable),           // bool 转换为 0 或 1。
+                   .interval = cfg.ggaIntervalS,
+                   .source = static_cast<uint8_t>(cfg.source)}, // 枚举底层为 u8。
+        .tls = cfg.tls,
+        .rev2 = cfg.rev2,
+        .caCustom = cfg.caCustom}; // bool 转换为 0 或 1。
+    if (!store::validRecord(record)) {
         return ESP_ERR_INVALID_ARG;
     }
-    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(NtripRecord)>>(record);
-    return store::writeBlob(kNtripRecordKey, raw);
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(record)>>(record);
+    return store::writeBlob(store::kNtripRecordKey, raw);
 }
 
-/** @brief 合并 ntrip_v1 字段。 @param patch: 已校验补丁。 @param[in,out] cfg: 当前配置。 */
+/** @brief 合并 NTRIP 基础字段。 @param patch: 已校验补丁。 @param[in,out] cfg: 当前配置。 */
 void applyNtripRecordPatch(const NtripPatch &patch, cellular::NtripConfig &cfg) noexcept
 {
     const auto &value = patch.value;
@@ -934,33 +930,28 @@ void StorageModule::loadNtripConfig() noexcept
         ctx().bootConfig.safeDefaults) {
         return;
     }
-    std::array<uint8_t, sizeof(NtripRecord)> raw{};
+    std::array<uint8_t, sizeof(store::NtripRecord)> raw{};
     size_t used = 0U;
     cellular::NtripConfig cfg{};
-    if (store::readBlob(kNtripRecordKey, raw, used) == ESP_OK && used == raw.size()) {
-        const auto record = std::bit_cast<NtripRecord>(raw);
-        if (validNtripRecord(record)) {
-            cfg = {
-                .enable = record.enable != 0U,
-                .host = record.host,
-                // 两个 8 位字段拼接，范围为 0..65535。
-                .port = static_cast<uint16_t>(record.portLo | (record.portHi << 8U)),
-                .mount = record.mount,
-                .user = record.user,
-                .pass = record.pass,
-                .ggaIntervalS = record.interval,
-                .source = static_cast<cellular::RtcmSourceMode>(record.source),
-            };
-        }
+    store::NtripRecord record{};
+    if (store::readBlob(store::kNtripRecordKey, raw, used) == ESP_OK &&
+        store::decodeRecord(std::span{raw}.first(used), record)) {
+        const auto &fields = record.fields;
+        cfg = {
+            .enable = fields.enable != 0U,
+            .host = fields.host,
+            // 两个 8 位字段拼接，范围为 0..65535。
+            .port = static_cast<uint16_t>(fields.portLo | (fields.portHi << 8U)),
+            .mount = fields.mount,
+            .user = fields.user,
+            .pass = fields.pass,
+            .ggaIntervalS = fields.interval,
+            .source = static_cast<cellular::RtcmSourceMode>(fields.source),
+            .tls = record.tls != 0U,
+            .rev2 = record.rev2 != 0U,
+            .caCustom = record.caCustom != 0U,
+        };
     }
-    uint32_t tls = 0U;
-    const auto tlsRead = store::readValue(kNtripTlsKey, tls);
-    if ((tlsRead != ESP_OK && tlsRead != ESP_ERR_NVS_NOT_FOUND) || tls > 1U) {
-        FW_LOGW(fw::TraceCat::kStore, "ntrip: invalid TLS setting, connection disabled");
-        cfg.enable = false;
-        tls = 1U;
-    }
-    cfg.tls = tls == 1U;
     ctx().data.ntripConfig.write(cfg);
 }
 
@@ -986,22 +977,24 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
         result.status = fw::Result::kTimeout;
         return;
     }
-    auto cfg = data.ntripConfig.read();
-    const auto &value = patch.value;
-    if ((patch.mask & kNtripTlsPatch) != 0U) {
-        if (patch.mask != kNtripTlsPatch) {
-            result.status = fw::Result::kInvalidArg;
-            return;
-        }
-        const auto saved = store::writeValue(kNtripTlsKey, value.tls ? 1U : 0U);
-        result.status = saved == ESP_OK ? fw::Result::kOk : store::mapStoreError(saved);
-        if (saved == ESP_OK) {
-            cfg.tls = value.tls;
-            data.ntripConfig.write(cfg);
-        }
+    constexpr uint16_t kKnownMask = 0xFFU | kNtripPhoneExtPatch;
+    if (patch.mask == 0U || (patch.mask & ~kKnownMask) != 0U) {
+        result.status = fw::Result::kInvalidArg;
         return;
     }
+    auto cfg = data.ntripConfig.read();
+    // 控制台/Web 的 tls、rev2 仍为单键提交（Service 校验）；手机 0x12 v1 可与基础字段合并，
+    // 整条记录只写一次 NVS，避免 TLS 开关与地址分两次生效。
     applyNtripRecordPatch(patch, cfg);
+    if ((patch.mask & kNtripTlsPatch) != 0U) {
+        cfg.tls = patch.value.tls;
+    }
+    if ((patch.mask & kNtripRev2Patch) != 0U) {
+        cfg.rev2 = patch.value.rev2;
+    }
+    if ((patch.mask & kNtripCaCustomPatch) != 0U) {
+        cfg.caCustom = patch.value.caCustom;
+    }
     const esp_err_t saved = saveNtrip(cfg);
     if (saved != ESP_OK) {
         result.status = store::mapStoreError(saved);
@@ -1316,6 +1309,10 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
     }
     // 写入门关闭后逐个清空用户命名空间，保留出厂数据和迁移状态。
     esp_err_t error = nvs_store_erase_user();
+    if (error == ESP_OK) {
+        const spk_params_t defaults = SPK_DEFAULTS;
+        ctx().data.speakerParams.write(defaults);
+    }
     if (error == ESP_OK && cmd.verb == kEraseFactory) {
         error = nvs_store_erase_factory();
     }
@@ -1326,4 +1323,53 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
         store::reopenWrites();
     }
 }
+bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
+{
+    const auto &boot = ctx().bootConfig;
+    const store::WriteGuard guard;
+    if (!boot.userNvsReady || boot.safeDefaults || !guard.active()) {
+        return false;
+    }
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(store::PairPolicyRecord)>>(
+        store::PairPolicyRecord::encode(cfg));
+    if (store::writeBlob(store::kPairPolicyKey, raw) != ESP_OK) {
+        return false;
+    }
+    ctx().data.pairPolicy.write(cfg);
+    return true;
+}
+
+bool StorageModule::saveSpeaker(const spk_params_t &cfg) noexcept
+{
+    const auto &boot = ctx().bootConfig;
+    const store::WriteGuard guard;
+    store::SpeakerRecord rec{};
+    if (!boot.userNvsReady || boot.safeDefaults || !guard.active() ||
+        spk_encode_params(&cfg, rec.payload.data(), rec.payload.size()) == 0U) {
+        return false;
+    }
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(rec)>>(rec);
+    if (store::writeBlob(store::kSpeakerKey, raw) != ESP_OK) {
+        return false;
+    }
+    ctx().data.speakerParams.write(cfg);
+    return true;
+}
+
+bool StorageModule::saveNetLost(store::NetLostConfig cfg) noexcept
+{
+    const auto &boot = ctx().bootConfig;
+    const store::WriteGuard guard;
+    if (!cfg.valid() || !boot.userNvsReady || boot.safeDefaults || !guard.active()) {
+        return false;
+    }
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(store::NetLostRecord)>>(
+        store::NetLostRecord::encode(cfg));
+    if (store::writeBlob(store::kNetLostKey, raw) != ESP_OK) {
+        return false;
+    }
+    ctx().data.netLostConfig.write(cfg);
+    return true;
+}
+
 } // namespace app

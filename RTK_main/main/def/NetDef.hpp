@@ -89,7 +89,13 @@ struct NtripPatch {
     uint32_t token = 0U;
     uint16_t mask = 0U;
 };
+inline constexpr uint16_t kNtripRev2Patch = 1U << 9U;
 inline constexpr uint16_t kNtripTlsPatch = 1U << 8U;
+// 仅手机 0x12 v1 在组写令牌持有期间补入，与基础字段同次提交（无独立设置键）。
+inline constexpr uint16_t kNtripCaCustomPatch = 1U << 10U;
+/** 0x12 v1 扩展位：tls/rev2/ca_custom 可与基础字段同组提交。 */
+inline constexpr uint16_t kNtripPhoneExtPatch =
+    kNtripTlsPatch | kNtripRev2Patch | kNtripCaCustomPatch;
 
 // 低 8 位对应注册表中的 MQTT 键，第 8 位用于 Nav CA 选择。
 inline constexpr uint16_t kMqttClientIdPatch = 1U << 6U;
@@ -112,8 +118,57 @@ struct HttpProbeRequest {
     bool useCa{true};
 };
 
+/** 最近一次掉线的开机时刻及各服务相对该时刻的耗时，未恢复用 UINT32_MAX。 */
+struct NetRecovery {
+    uint32_t downMs{};
+    uint32_t pdpMs{UINT32_MAX};
+    uint32_t streamMs{UINT32_MAX};
+    uint32_t mqttMs{UINT32_MAX};
+    bool valid{};
+    bool hadPdp{};
+    bool hadStream{};
+    bool hadMqtt{};
+
+    /**
+     * @brief 按下降沿开启新样本，未掉线的服务耗时为零。
+     * @param now: 单调毫秒。
+     * @param pdp: 当前配置已就绪。
+     * @param stream: NTRIP 已串流。
+     * @param online: MQTT 已上线。
+     * @retval 样本有更新，需发布。
+     * @note 仅 kNet；毫秒差按无符号回绕计算。
+     */
+    [[nodiscard]] bool observe(uint32_t now, bool pdp, bool stream, bool online) noexcept
+    {
+        if (pdp == hadPdp && stream == hadStream && online == hadMqtt) {
+            return false;
+        }
+        if ((hadPdp && !pdp) || (hadStream && !stream) || (hadMqtt && !online)) {
+            *this = {.downMs = now, .valid = true};
+        }
+        hadPdp = pdp;
+        hadStream = stream;
+        hadMqtt = online;
+        if (!valid) {
+            return true; // 首次上线只保存边沿基准。
+        }
+        const uint32_t elapsed = now - downMs;
+        if (pdp && pdpMs == UINT32_MAX) {
+            pdpMs = elapsed;
+        }
+        if (stream && streamMs == UINT32_MAX) {
+            streamMs = elapsed;
+        }
+        if (online && mqttMs == UINT32_MAX) {
+            mqttMs = elapsed;
+        }
+        return true;
+    }
+};
+
 /** kNet 单写的只读状态，不携带凭据。 */
 struct NtripStatus {
+    uint32_t configRev = 0U; // kNet 实际应用的配置版本，合并等待期间仍属于旧会话。
     uint32_t bytes = 0U;
     uint32_t blocks = 0U;
     uint32_t lastDataMs = 0U;
@@ -123,6 +178,7 @@ struct NtripStatus {
     uint32_t tableSkippedInvalid = 0U; // 其中因名称含空白或不可见字符跳过的条数
     cellular::NtripState state = cellular::NtripState::kIdle;
     cellular::NtripError error = cellular::NtripError::kNone;
+    uint16_t casterCode = 0U; // 最近一次 caster 状态码（0x12 v1 偏移 119），未收到为 0
     bool valid = false;
     bool ggaSent = false;
 };

@@ -298,6 +298,10 @@ bool getNetSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
 bool getNtripSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
 {
     const auto cfg = data.ntripConfig.read();
+    if (key == settings::kNtripRev2) {
+        out = {.kind = ValueKind::kBool, .boolVal = cfg.rev2};
+        return true;
+    }
     if (key == settings::kNtripTls) {
         out = {.kind = ValueKind::kBool, .boolVal = cfg.tls};
         return true;
@@ -379,7 +383,7 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
         if (!data.netConfig.read().available) {
             return false;
         }
-        if (key >= KeyId::kMqttEnable && key != settings::kNtripTls) {
+        if (key >= KeyId::kMqttEnable && key < settings::kNtripTls) {
             return getMqttSetting(data, key, out);
         }
         return (key <= KeyId::kNetPass || key == KeyId::kNetAuth) ? getNetSetting(data, key, out)
@@ -559,6 +563,11 @@ namespace {
 /** @brief 填充已由注册表校验的事务字段。 @param field: 规范文本。 @param[out] patch: 事务。 */
 void stageField(const settings::FieldWrite &field, NtripPatch &patch) noexcept
 {
+    if (field.id == settings::kNtripRev2) {
+        patch.mask |= kNtripRev2Patch;
+        patch.value.rev2 = field.value == "1" || field.value == "true";
+        return;
+    }
     if (field.id == settings::kNtripTls) {
         patch.mask |= kNtripTlsPatch;
         patch.value.tls = field.value == "1" || field.value == "true";
@@ -682,13 +691,12 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
                         settings::Ticket &out) noexcept
 {
     auto &data = context(ctx).data;
-    NtripPatch patch{};
-    patch.token = data.ntripNextToken.fetch_add(1U);
-    if (patch.token == 0U) {
-        patch.token = data.ntripNextToken.fetch_add(1U);
+    uint32_t token = data.ntripNextToken.fetch_add(1U);
+    if (token == 0U) {
+        token = data.ntripNextToken.fetch_add(1U);
     }
     uint32_t vacant = 0U;
-    if (!data.ntripToken.compare_exchange_strong(vacant, patch.token)) {
+    if (!data.ntripToken.compare_exchange_strong(vacant, token)) {
         return fw::Result::kBusy;
     }
     const auto key = fields.front().id;
@@ -696,21 +704,23 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     auto operation = StorageVerb::kSetNtripGroup;
     if (apn) {
         operation = StorageVerb::kSetApnGroup;
-        stageApn(data, patch.token, fields);
-    } else if (key >= KeyId::kMqttEnable && key != settings::kNtripTls) {
+        stageApn(data, token, fields);
+    } else if (key >= KeyId::kMqttEnable && key < settings::kNtripTls) {
         operation = StorageVerb::kSetMqttGroup;
-        stageMqtt(data, patch.token, fields);
+        stageMqtt(data, token, fields);
     } else {
+        // 仅 NTRIP 分支需要此副本，避免它与 APN、MQTT 暂存及命令投递同时占栈。
+        NtripPatch patch{.token = token};
         for (const auto &field : fields) {
             stageField(field, patch);
         }
         data.ntripPatch.write(patch);
     }
-    fw::Command cmd{.verb = verb(operation), .argLen = sizeof(patch.token)};
-    std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
+    fw::Command cmd{.verb = verb(operation), .argLen = sizeof(token)};
+    std::memcpy(cmd.args.data(), &token, sizeof(token));
     const auto status = postSettingCommand(ctx, Owner::kNet, cmd, caller, out);
     if (fw::isOk(status)) {
-        out.payloadToken = patch.token;
+        out.payloadToken = token;
     } else {
         data.ntripToken.store(0U);
     }

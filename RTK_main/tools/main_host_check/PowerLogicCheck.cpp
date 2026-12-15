@@ -658,7 +658,43 @@ void testBatteryEstimateDischarge() noexcept
     CHECK(est.update(kKind, kUnplug + 75000U, estimateIn(3670U, false)).pct == first - 1U);
     // 放电回弹到高于显示值的读数也不回升。
     CHECK(est.update(kKind, kUnplug + 90000U, estimateIn(4150U, false)).pct == first - 1U);
-    CHECK(est.update(kKind, kUnplug + 90001U, estimateIn(3390U, false)).pct == 5U);
+    CHECK(est.update(kKind, kUnplug + 90001U, estimateIn(3390U, false)).pct == first - 1U);
+    CHECK(est.update(kKind, kUnplug + 100001U, estimateIn(3390U, false)).pct == 5U);
+}
+
+/** @brief 验证短时压降仍限速，连续低电跨时钟回绕满 10 s 才直接跟踪。 */
+void testBatteryLowDrop() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+    constexpr uint32_t kStart = UINT32_MAX - 5000U;
+    constexpr BatteryEstimateInput kLow{.rawPct = 5U};
+    BatteryEstimator est{};
+    CHECK(est.update(kKind, kStart - 15000U, {.rawPct = 50U}).pct == 50U);
+    CHECK(est.update(kKind, kStart - 14000U, kLow).pct == 50U);
+    CHECK(est.update(kKind, kStart - 13000U, {.rawPct = 60U}).pct == 50U);
+    CHECK(est.update(kKind, kStart, kLow).pct == 49U);
+    CHECK(est.update(kKind, kStart + 9999U, kLow).pct == 49U);
+    auto recovered = est;
+    CHECK(recovered.update(kKind, kStart + 10000U, {.rawPct = 60U}).pct == 49U);
+    CHECK(est.update(kKind, kStart + 10000U, kLow).pct == 5U);
+}
+
+/** @brief 验证阈值、未知读数和插 USB 均中断低电直降计时。 */
+void testBatteryLowDropReset() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kI2cCharger;
+    constexpr BatteryEstimateInput kLow{.rawPct = 5U};
+    BatteryEstimator est{};
+    CHECK(est.update(kKind, 0U, {.rawPct = 50U}).pct == 50U);
+    CHECK(est.update(kKind, 1U, kLow).pct == 50U);
+    CHECK(est.update(kKind, 9000U, {.rawPct = 10U}).pct == 50U);
+    CHECK(est.update(kKind, 10001U, kLow).pct == 50U);
+    CHECK(est.update(kKind, 18000U, {}).pct == kBatteryPctUnknown);
+    CHECK(est.update(kKind, 20001U, kLow).pct == 49U);
+    CHECK(est.update(kKind, 29000U, {.rawPct = 5U, .usbPresent = true}).pct == 49U);
+    CHECK(est.update(kKind, 40000U, {.rawPct = 5U, .usbPresent = true}).pct == 49U);
+    CHECK(est.update(kKind, 40001U, kLow).pct == 49U);
+    CHECK(est.update(kKind, 100001U, kLow).pct == 5U);
 }
 
 /** @brief 验证低电计时边界、USB 插入/样本失效复位及毫秒回绕。 */
@@ -971,6 +1007,8 @@ int main()
     testUsbAdcJump();
     testUsbAdcCv();
     testBatteryEstimateDischarge();
+    testBatteryLowDrop();
+    testBatteryLowDropReset();
     testLowBatteryTimer();
     testBatteryBarsLatchAndBoundaries();
     testBatteryBarsDischargeHysteresis();

@@ -17,7 +17,7 @@
 | 类别 | 固定内容 | 平台应对 |
 | --- | --- | --- |
 | 线路契约 | 协议 v1.0.1 的主题、信封、操作、错误码、Schema 与向量均已冻结（`frozen.sha256`）。 | 只按 caps 能力使用；需要新字段/操作走协议版本历史，先向固件侧提需求，勿在平台私自扩展线路格式。 |
-| 容量上限 | P2：10 槽、每槽 ≤40 点、16 个 Type（= Alarm Profile 0–15）、1 个音型（`sound=0`）、`max_inflight=1`、下行 ≤1,500 B、上行 ≤1,024 B。名称 ≤16 UTF-8 字节，规范化后全套唯一。 | 一律读 `dev.caps.limits` 校验，不得硬编码；UI 对超限提示而不是尝试下发。 |
+| 容量上限 | P2：10 槽、每槽 ≤40 点、16 个 Type（= Alarm Profile 0–15）、4 个音型（`sound=0..3`，G9 起；此前为 1）、`max_inflight=1`、下行 ≤1,500 B、上行 ≤1,024 B。名称 ≤16 UTF-8 字节，规范化后全套唯一。 | 一律读 `dev.caps.limits` 校验，不得硬编码；UI 对超限提示而不是尝试下发。 |
 | 记录格式 | 记录 `24 + 16×N` 字节，坐标量化 `1e-7°`（WGS-84 十进制度），首尾量化后不得重合，经度跨度 >180° 的多边形不支持（设备按局部 ENU 判定）。 | 编码前量化并去除重复闭合点；跨日界线围栏拆分或拒绝。 |
 | 版本归属 | 槽 `ver`、整套 `set_ver`、`profile_rev` 均由设备生成并持久化，溢出回 `34`。本地（网页/蓝牙/控制台）改动优先，服务器写必须带 `if_*` 前提，冲突回 `9`。 | 禁止平台自增版本或自动换前提重试；`9` 后拉设备值，由用户确认再重提。 |
 | 事务与缓存 | 设备只有一个暂存事务，60 s 无进展释放，设备侧断线/重启丢暂存；终态缓存 8 条、重启清空，大载荷 `fence.get` 至少保证 `max_inflight` 条精确重放；`fence.alarm` 在 RAM 维护 8 槽环形缓冲跨断线暂存（超 8 条覆盖最旧项），QoS 1 PUBACK 后出队；`alarm.remote` 激活具备 10 分钟安全超时。 | 平台重连/重启后必须先对账再开新 `txn`，不得续用旧事务。 |
@@ -61,9 +61,9 @@
 | 运行期 CA 信任库更新/轮换 | **已实现**（网页 `/ca`、蓝牙 `0x34`、MQTT CA3 `cfg.ca.get/set/reset` + `dev.ca`） | 平台按 CA3 规范对接远程查询与两段轮换 |
 | `APP-07/09` TLS 开关与失败原因展示 | **固件已实现**（蓝牙 `0x33` v2/v3） | Nav App 适配 `0x33` v2/v3 |
 | 客户端证书（mTLS） | 未实现 | 固件新增特性；服务器侧接口已预留（§4.2） |
-| 更多音型、业务可读 Type 名称 | 仅 `sound=0`，Type 仅编号 | 固件扩展 `limits.sounds`；Type 名由平台映射 |
+| 更多音型、业务可读 Type 名称 | `limits.sounds=4`（G9 外置喇叭四音型，板载蜂鸣器单音），Type 仅编号 | 平台按 `dev.caps.limits.sounds` 放开选择；Type 名由平台映射 |
 | 更大记录/更多点 | 40 点、1,500 B | 受模组 AT 与 RAM 限制，需固件评估 |
-| NTRIP over TLS / 4G HTTPS | CA 存储槽 `ntrip`/`http` 已预留，客户端待接入 | 固件路线图 |
+| NTRIP over TLS / 4G HTTPS | NTRIP over TLS 1.2 已实现（G3，`ca/ntrip`，见 `docs/reports/HIL-g3-ntrip-tls.md`）；4G HTTPS 仅有证书链探测（CA4，`ca/http`），无业务通道 | 4G HTTPS 业务通道仍在固件路线图 |
 
 ## 4. TLS 1.2 预留接口
 
@@ -90,7 +90,7 @@
 ### 4.3 设备侧状态与后续方向
 
 - 现状：`mqtt.tls`（默认开启）、`mqtt.host/port(8883)/pass`、Keep Alive 显式 60 s、`mqtt.client_id` 与 `mqtt.user` 支持 0–63 B（网页/控制台/NVS，空值回落 SN；蓝牙 `0x33` 沿用 ≤15 B 或精确 16 B SN）；CA 不再编译期内置，经网页 `/ca`、蓝牙 `0x34` 或 MQTT CA3 `cfg.ca.*` 管理，运行时按 SHA-256 哈希上传模块 UFS 复用；当前只验证服务器；蓝牙 `0x33` v2/v3 已上报连接状态与失败原因。
-- 后续路线图（按排期，非当前交付）：① 客户端证书（mTLS）；② NTRIP over TLS 与 4G HTTPS 客户端（CA 存储槽已就绪）。
+- 后续路线图（按排期，非当前交付）：① 客户端证书（mTLS）；② 4G HTTPS 业务客户端（NTRIP over TLS 已于 G3 实现；HTTPS 目前仅 CA4 证书链探测）。
 - 联调排错速查（固件 V3.1.0 起，控制台 `mqtt status`）：
   - `last_step` 为失败所在步骤（`open`/`conn`/`sub`/`pub` 等），`last_error` 带来源前缀；`fails` 为连续失败次数（封顶 6），`backoff_ms` 为距下次重试的剩余时间。
   - `open:5`：TCP/TLS 建链失败，常见于 CA 不匹配、SAN 缺失、证书过期或端口不通（HIL 用错误 CA 实测 `+QMTOPEN: 2,5`）。EC600U 不提供握手失败细节，`tls_error` 固定 `n/a`。

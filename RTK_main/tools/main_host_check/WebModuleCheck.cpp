@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <limits>
+#include <openssl/evp.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +23,9 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_netif.h"
+#include "esp_random.h"
+#include "mbedtls/platform_util.h"
+#include "mbedtls/private/pkcs5.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -61,6 +66,44 @@ asm(".section .rodata\n"
     "_binary_index_html_gz_start:\n"
     ".ascii \"<gz-ui>\"\n"
     "_binary_index_html_gz_end:\n");
+
+asm(".section .rodata\n"
+    ".global _binary_login_html_gz_start\n"
+    ".global _binary_login_html_gz_end\n"
+    "_binary_login_html_gz_start:\n"
+    ".ascii \"<gz-login>\"\n"
+    "_binary_login_html_gz_end:\n");
+
+void esp_fill_random(void *buffer, size_t size)
+{
+    static uint32_t ordinal = 0U;
+    auto *out = static_cast<unsigned char *>(buffer);
+    ++ordinal;
+    for (size_t i = 0; i < size; ++i) {
+        // 主机替身固定可复现；低 8 位用作测试随机数据。
+        out[i] = static_cast<unsigned char>((ordinal + i) & 0xffU);
+    }
+}
+
+void mbedtls_platform_zeroize(void *buffer, size_t size)
+{
+    OPENSSL_cleanse(buffer, size);
+}
+
+int mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_type_t md, const unsigned char *password, size_t plen,
+                                  const unsigned char *salt, size_t slen, unsigned iterations,
+                                  uint32_t outlen, unsigned char *output)
+{
+    const auto limit = static_cast<unsigned>(std::numeric_limits<int>::max());
+    assert(md == MBEDTLS_MD_SHA256 && plen <= limit && slen <= limit && iterations <= limit &&
+           outlen <= limit);
+    // 已校验各尺寸和迭代计数适合 OpenSSL 接口的 int。
+    return PKCS5_PBKDF2_HMAC(reinterpret_cast<const char *>(password), static_cast<int>(plen), salt,
+                             static_cast<int>(slen), static_cast<int>(iterations), EVP_sha256(),
+                             static_cast<int>(outlen), output) == 1
+               ? 0
+               : -1;
+}
 
 namespace {
 
@@ -123,6 +166,9 @@ struct MockHttpdState {
     std::string lastRespType{};
     std::string lastRespLocation{};
     std::string lastRespCacheControl{};
+    std::string lastRespEncoding{};
+    std::string lastRespCookie{};
+    std::vector<int> requestedClose{};
     std::string lastRespBody{};
     int lastRespErrCode = -1;
 
@@ -132,8 +178,15 @@ struct MockHttpdState {
 };
 
 MockHttpdState s_httpd{};
+constexpr auto kApHost = "192.168.10.12";
+constexpr auto kDefaultLogin = R"({"user":"admin","pass":"12345678"})";
+std::string s_fixtureCookie{};
+std::string_view s_authBody{};
 uint32_t s_nowMs = 1000U;
 uint32_t s_apIpv4 = 0U;
+constexpr uint32_t kPeerA = 0x020AA8C0U; // 192.168.10.2，网络序。
+constexpr uint32_t kPeerB = 0x030AA8C0U; // 192.168.10.3，网络序。
+uint32_t s_peerIpv4 = kPeerA;            // 0 表示 lwip_getpeername 失败。
 bool s_powerKeyDriven = false;
 std::string s_mockSn = "B5F2";
 bool s_mockPairNext = false;
@@ -213,6 +266,48 @@ const httpd_uri_t *findUri(std::string_view path)
     return nullptr;
 }
 
+/** @brief 分派至注册处理器并捕获一次 HTTP 请求。 @param url: 路径和查询。
+ * @param body: 正文。 @param cookie: 会话 Cookie。 @param host: 请求 Host。
+ * @retval HTTPD 回调结果。 */
+esp_err_t authHttp(const char *url, std::string_view body = {}, const char *cookie = nullptr,
+                   const char *host = kApHost)
+{
+    const auto *route = findUri(std::string_view{url}.substr(0, std::string_view{url}.find('?')));
+    assert(route != nullptr);
+    httpd_req_t req{};
+    req.method = route->method;
+    req.handle = &s_httpd;
+    req.user_ctx = route->user_ctx;
+    req.uri = url;
+    req.host = host;
+    req.cookie = cookie;
+    req.content_len = body.size();
+    s_httpd.lastRespCookie.clear();
+    s_httpd.lastRespLocation.clear();
+    s_httpd.lastRespEncoding.clear();
+    s_authBody = body;
+    return route->handler(&req);
+}
+
+/** @brief 用实际登录路由取得 Cookie 请求头。 @param body: 登录正文。 @retval 新 Cookie。 */
+std::string loginCookie(std::string_view body = kDefaultLogin)
+{
+    assert(authHttp("/auth/login", body) == ESP_OK);
+    assert(s_httpd.lastRespStatus == "200 OK");
+    const auto &header = s_httpd.lastRespCookie;
+    assert(header.ends_with("; Path=/; HttpOnly; SameSite=Strict"));
+    return header.substr(0, header.find(';'));
+}
+
+/** @brief 为已有测试提供认证请求上下文。 @param req: 请求。 @param route: 已注册路由。 */
+void authenticateFixtureReq(httpd_req_t &req, const httpd_uri_t &route)
+{
+    req.handle = &s_httpd;
+    req.user_ctx = route.user_ctx;
+    req.host = kApHost;
+    req.cookie = s_fixtureCookie.c_str();
+}
+
 void setWsFdLive(int fd, bool live)
 {
     for (auto it = s_httpd.liveWsFds.begin(); it != s_httpd.liveWsFds.end(); ++it) {
@@ -240,12 +335,14 @@ void runPendingWork()
 }
 
 // 严格按 ESP-IDF v6.1 httpd_uri.c:339-366 行为模拟 WS 握手：只调 ws_post_handshake_cb，不调 handler。
-esp_err_t simulateIdfV61WsHandshake(int fd)
+esp_err_t simulateIdfV61WsHandshake(int fd, const char *cookie = s_fixtureCookie.c_str())
 {
     const auto *ws = findUri("/ws");
     assert(ws != nullptr && ws->is_websocket);
     httpd_req_t req{};
     req.handle = &s_httpd;
+    req.host = kApHost;
+    req.cookie = cookie;
     req.method = HTTP_GET;
     req.uri = "/ws";
     req.user_ctx = ws->user_ctx;
@@ -294,7 +391,10 @@ void simulateWifiEvent(int32_t eventId)
     s_httpd.wifiHandler(s_httpd.wifiHandlerArg, WIFI_EVENT, eventId, nullptr);
 }
 
-void resetHarness()
+/** @brief 启动 Web 测试服务，可单独选择安全默认及认证状态。 @param safeDefaults: 安全默认。
+ * @param nvsReady: 用户分区可用。 @param login: 是否为既有测试登录。 */
+void resetHarness(bool safeDefaults = false, bool nvsReady = true, bool login = true,
+                  bool newerLayout = false)
 {
     app::power::s_power_requests.releaseAction();
     s_httpd = MockHttpdState{};
@@ -305,6 +405,7 @@ void resetHarness()
 #endif
     s_nowMs = 1000U;
     s_apIpv4 = 0U;
+    s_peerIpv4 = kPeerA;
     s_mockSn = "B5F2";
     s_mockPairNext = false;
     s_mockStorageResult = fw::Result::kOk;
@@ -314,6 +415,10 @@ void resetHarness()
     s_catchReboot = false;
 
     s_ctx.radioMode = app::RadioMode::kWifiConfig;
+    s_ctx.bootConfig.safeDefaults = safeDefaults;
+    s_ctx.bootConfig.userNvsReady = nvsReady;
+    s_ctx.bootConfig.newerLayout = newerLayout;
+    app::store::reopenWrites();
     s_ctx.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
     s_ctx.data.init();
     s_ctx.data.netConfig.write({});
@@ -338,6 +443,12 @@ void resetHarness()
     esp_ip4_addr_t expected{};
     esp_netif_set_ip4_addr(&expected, first, second, third, fourth);
     assert(expected.addr != 0U && expected.addr == s_apIpv4);
+    s_fixtureCookie = login ? loginCookie() : "";
+    s_httpd.lastRespStatus.clear();
+    s_httpd.lastRespType.clear();
+    s_httpd.lastRespCacheControl.clear();
+    s_httpd.lastRespCookie.clear();
+    s_httpd.lastRespBody.clear();
 }
 
 } // namespace
@@ -714,6 +825,13 @@ int httpd_req_to_sockfd(httpd_req_t *r)
  * @retval 接收字节数或错误。 */
 int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 {
+    if (std::string_view{r->uri}.starts_with("/auth/")) {
+        const auto part = s_authBody.substr(0U, std::min(len, size_t{17U}));
+        std::ranges::copy(part, buf);
+        s_authBody.remove_prefix(part.size());
+        // 替身每次读取至多 17 B。
+        return static_cast<int>(part.size());
+    }
     if (std::string_view{r->uri}.starts_with("/ca?")) {
         if (s_ca_wire == CaWire::kStall && s_ca_body.size() < s_ca_total) {
             s_nowMs += static_cast<uint32_t>(s_ca_receive_wait_ms);
@@ -765,6 +883,8 @@ const esp_app_desc_t *esp_app_get_description()
         .unused_prefix = {},
         .version = "host-test",
         .project_name = "rtk_main",
+        .unused_mid = {},
+        .app_elf_sha256 = {0x12, 0x34, 0xAB, 0xCD},
         .unused_suffix = {},
     };
     return &kDescription;
@@ -804,6 +924,7 @@ esp_err_t esp_ota_get_partition_description(const esp_partition_t *, esp_app_des
     }
     *desc = *esp_app_get_description();
     std::memcpy(desc->version, "6.0", sizeof("6.0"));
+    desc->app_elf_sha256[0] = 0x56U;
     return ESP_OK;
 }
 
@@ -860,6 +981,9 @@ esp_err_t esp_image_get_metadata(const esp_partition_pos_t *pos, esp_image_metad
 {
     if (field == "Host") {
         return r.host;
+    }
+    if (field == "Cookie") {
+        return r.cookie;
     }
     if (field == "Content-Length") {
         return r.content_length;
@@ -956,6 +1080,10 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t * /*r*/, const char *field, const char 
             s_httpd.lastRespLocation = value;
         } else if (std::strcmp(field, "Cache-Control") == 0) {
             s_httpd.lastRespCacheControl = value;
+        } else if (std::strcmp(field, "Set-Cookie") == 0) {
+            s_httpd.lastRespCookie = value;
+        } else if (std::strcmp(field, "Content-Encoding") == 0) {
+            s_httpd.lastRespEncoding = value;
         }
     }
     return ESP_OK;
@@ -1012,6 +1140,22 @@ int lwip_socket(int /*domain*/, int /*type*/, int /*protocol*/)
     }
     s_httpd.dnsOpen = true;
     return 42;
+}
+
+/** @brief 返回可配置的 HTTP 对端地址。 @param s: 套接字（未使用）。 @param name: 输出地址。
+ * @param namelen: 输入容量与输出长度。 @retval 0 成功，-1 模拟失败。 @note 主机测试桩。 */
+int lwip_getpeername(int /*s*/, sockaddr *name, socklen_t *namelen)
+{
+    if (s_peerIpv4 == 0U) {
+        return -1;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = s_peerIpv4;
+    assert(*namelen >= sizeof(addr));
+    std::memcpy(name, &addr, sizeof(addr));
+    *namelen = sizeof(addr);
+    return 0;
 }
 
 /**
@@ -1246,8 +1390,9 @@ httpd_ws_client_info_t httpd_ws_get_fd_info(httpd_handle_t /*hd*/, int sockfd)
     return HTTPD_WS_CLIENT_INVALID;
 }
 
-esp_err_t httpd_sess_trigger_close(httpd_handle_t /*handle*/, int /*sockfd*/)
+esp_err_t httpd_sess_trigger_close(httpd_handle_t /*handle*/, int sockfd)
 {
+    s_httpd.requestedClose.push_back(sockfd);
     ++s_httpd.closeCalls;
     return ESP_OK;
 }
@@ -1482,7 +1627,7 @@ void testHandshakeFaviconAndStopLifecycle()
     const auto *root = findUri("/");
     assert(root != nullptr);
     httpd_req_t rootReq{};
-    rootReq.host = "192.168.10.12";
+    authenticateFixtureReq(rootReq, *root);
     assert(root->handler(&rootReq) == ESP_OK);
     assert(s_httpd.lastRespBody == "<gz-ui>");
 
@@ -1940,6 +2085,23 @@ void testTruncatedDiagArena()
     assert((std::string_view{out.data(), len} == expected));
 }
 
+/** @brief 验证恢复热点超过空闲期限后仍可连接。 @note 单线程主机测试。 */
+void testRecoveryKeepsSoftAp()
+{
+    resetHarness();
+    s_ctx.recoveryMode = true;
+    constexpr uint32_t kIdleMs = CONFIG_RTK_WIFI_IDLE_EXIT_S * 1000U;
+    s_nowMs += kIdleMs;
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    s_nowMs += 1000U;
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    assert(s_rebootCalls == 0 && simulateIdfV61WsHandshake(1004) == ESP_OK);
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+    s_ctx.recoveryMode = false;
+}
+
 /** @brief 4. 验证空闲回落排定后终端重连取消重启（P2 #8）与退出前 GGA 持久化门控（P1 #4）。 */
 void testIdleAbortAndExitGgaGate()
 {
@@ -2267,17 +2429,17 @@ void testCaptivePortal()
     assert((idxHttpd < idxLastUri) && (idxLastUri < idxErr404) && (idxErr404 < idxDnsBind));
     assert((idxDnsBind < idxWifiStart) && (idxWifiStart == (s_httpd.callOrder.size() - 1U)));
 
-    // 读回静态 URI 指针，确认 init 返回后仍指向 NUL 结尾的 "http://192.168.10.12/"。
+    // 读回 DHCP 借用的 BootArena URI 指针，确认 init 返回后仍指向 NUL 结尾的 "http://192.168.10.12/login"。
     assert(s_httpd.dhcpsOptionCalls == 1);
     assert(s_httpd.dhcpsOptionSetWhileStopped);
-    assert(s_httpd.captivePortalUri == "http://192.168.10.12/");
-    assert(s_httpd.captivePortalUriPtr != nullptr);
+    assert(s_httpd.captivePortalUri == "http://192.168.10.12/login");
+    assert(s_httpd.captivePortalUriPtr == s_webRuntime.captivePortalUri.data());
     assert(std::string_view{static_cast<const char *>(s_httpd.captivePortalUriPtr)} ==
-           "http://192.168.10.12/");
+           "http://192.168.10.12/login");
 
-    // 2. 3 基础 + 3 CA + 3 OTA + 7 探测，另留 2 个余量。
-    assert(s_httpd.uris.size() == 16U);
-    assert(s_httpd.config.max_uri_handlers == 18U);
+    // 2. 3 基础 + 5 账号 + 3 CA + 3 OTA + 7 探测，另留 2 个余量。
+    assert(s_httpd.uris.size() == 21U);
+    assert(s_httpd.config.max_uri_handlers == 23U);
     assert(s_httpd.err404Handler != nullptr);
 
     // 3. 全部 7 个系统探测路径均回 302 Found + Location + Cache-Control: no-store + 空体。
@@ -2302,7 +2464,7 @@ void testCaptivePortal()
         req.uri = path;
         assert(u->handler(&req) == ESP_OK);
         assert(s_httpd.lastRespStatus == "302 Found");
-        assert(s_httpd.lastRespLocation == "http://192.168.10.12/");
+        assert(s_httpd.lastRespLocation == "http://192.168.10.12/login");
         assert(s_httpd.lastRespCacheControl == "no-store");
         assert(s_httpd.lastRespBody.empty());
     }
@@ -2318,7 +2480,7 @@ void testCaptivePortal()
         getReq.uri = "/anything";
         assert(s_httpd.err404Handler(&getReq, HTTPD_404_NOT_FOUND) == ESP_OK);
         assert(s_httpd.lastRespStatus == "302 Found");
-        assert(s_httpd.lastRespLocation == "http://192.168.10.12/");
+        assert(s_httpd.lastRespLocation == "http://192.168.10.12/login");
         assert(s_httpd.lastRespCacheControl == "no-store");
         assert(s_httpd.lastRespBody.empty());
 
@@ -2342,10 +2504,11 @@ void testCaptivePortal()
         httpd_req_t req{};
         req.method = HTTP_GET;
         req.uri = "/";
+        authenticateFixtureReq(req, *root);
         req.host = badHost;
         assert(root->handler(&req) == ESP_OK);
         assert(s_httpd.lastRespStatus == "302 Found");
-        assert(s_httpd.lastRespLocation == "http://192.168.10.12/");
+        assert(s_httpd.lastRespLocation == "http://192.168.10.12/login");
         assert(s_httpd.lastRespCacheControl == "no-store");
         assert(s_httpd.lastRespBody.empty());
     }
@@ -2354,6 +2517,7 @@ void testCaptivePortal()
         httpd_req_t goodReq{};
         goodReq.method = HTTP_GET;
         goodReq.uri = "/";
+        authenticateFixtureReq(goodReq, *root);
         goodReq.host = goodHost;
         assert(root->handler(&goodReq) == ESP_OK);
         assert(s_httpd.lastRespBody == "<gz-ui>");
@@ -2442,8 +2606,8 @@ void testCaptivePortal()
     // Kconfig 关闭门户：不设 option 114、不开 DNS、不注册探测路径与 404 处理器（未知路径回默认 404）。
     assert(s_httpd.dhcpsOptionCalls == 0);
     assert((s_httpd.dnsSocketCalls == 0) && !s_httpd.dnsOpen);
-    assert(s_httpd.uris.size() == 6U);
-    assert(s_httpd.config.max_uri_handlers == 8U);
+    assert(s_httpd.uris.size() == 11U);
+    assert(s_httpd.config.max_uri_handlers == 13U);
     assert(findUri("/ota") == nullptr && findUri("/ota/info") == nullptr);
     assert(s_httpd.err404Handler == nullptr);
     assert(findUri("/generate_204") == nullptr);
@@ -2454,6 +2618,7 @@ void testCaptivePortal()
     httpd_req_t req{};
     req.method = HTTP_GET;
     req.uri = "/";
+    authenticateFixtureReq(req, *root);
     req.host = nullptr;
     assert(root->handler(&req) == ESP_OK);
     assert(s_httpd.lastRespBody == "<gz-ui>");
@@ -2471,9 +2636,8 @@ void testCaptivePortal()
     const auto *uri = findUri("/ota");
     assert(uri != nullptr && uri->method == HTTP_POST);
     httpd_req_t req{};
-    req.handle = &s_httpd;
+    authenticateFixtureReq(req, *uri);
     req.uri = uri->uri;
-    req.user_ctx = uri->user_ctx;
     req.sockfd = 1001;
     req.method = HTTP_POST;
     req.content_type = contentType;
@@ -2502,16 +2666,16 @@ void testOtaHttpContract()
     const auto *uri = findUri("/ota/info");
     assert(uri != nullptr && uri->method == HTTP_GET);
     httpd_req_t req{};
-    req.handle = &s_httpd;
-    req.user_ctx = uri->user_ctx;
+    authenticateFixtureReq(req, *uri);
     assert(uri->handler(&req) == ESP_OK);
     assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.lastRespType == "application/json");
     assert(
         s_httpd.lastRespBody ==
-        R"({"running":"host-test","project":"rtk_main","part":"app0","state":"valid","other":"6.0","max":1966080,"busy":false})");
+        R"({"running":"host-test","project":"rtk_main","part":"app0","state":"valid","other":"6.0","max":1966080,"busy":false,"git":"host-test","build":"1234abcd","other_build":"5634abcd"})");
     s_ota.otherReadable = false;
     assert(uri->handler(&req) == ESP_OK);
     assert(s_httpd.lastRespBody.find(R"("other":null)") != std::string::npos);
+    assert(s_httpd.lastRespBody.find(R"("other_build":null)") != std::string::npos);
 
     assert(postOta("application/octet-streamX") == ESP_FAIL);
     const auto badImage = s_ctx.data.otaProgress.read();
@@ -2704,8 +2868,7 @@ esp_err_t postRollback()
     const auto *uri = findUri("/ota/rollback");
     assert(uri != nullptr && uri->method == HTTP_POST);
     httpd_req_t req{};
-    req.handle = &s_httpd;
-    req.user_ctx = uri->user_ctx;
+    authenticateFixtureReq(req, *uri);
     return uri->handler(&req);
 }
 
@@ -2768,8 +2931,7 @@ void testOtaOtherSlotAndTotalTimeout()
     const auto *uri = findUri("/ota/info");
     assert(uri != nullptr);
     httpd_req_t req{};
-    req.handle = &s_httpd;
-    req.user_ctx = uri->user_ctx;
+    authenticateFixtureReq(req, *uri);
     esp_app_desc_t desc{};
 
     // 旧 bootloader 可以保有合法的 OTA 镜像而没有对应状态。
@@ -2785,6 +2947,7 @@ void testOtaOtherSlotAndTotalTimeout()
     assert(!app::ota::otherSlotVersion(&kOtherSlot, desc).has_value());
     assert(uri->handler(&req) == ESP_OK);
     assert(s_httpd.lastRespBody.find(R"("other":null)") != std::string::npos);
+    assert(s_httpd.lastRespBody.find(R"("other_build":null)") != std::string::npos);
 
     // 5. F-CONC：正文阶段总耗时达到 150 s 返回 408 timeout 并清理句柄与忙标志。
     s_ota.aborted = 0;
@@ -2989,7 +3152,7 @@ void testMqttStatusPushAndThrottle()
 
 constexpr int kFenceFd = 57;
 constexpr std::string_view kFenceCaps =
-    R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":1})";
+    R"("fence":{"slots":10,"max_points":40,"types":16,"sounds":4})";
 
 /** @brief 推进真实 kLink 网页模块与模拟 httpd。 */
 void fenceWebRound()
@@ -3537,7 +3700,7 @@ void testCaHttpContract()
         req.handle = &s_httpd;
         req.sockfd = kCaSocket;
         s_ca_receive_wait_ms = kCaDefaultReceiveWaitMs;
-        req.user_ctx = route->user_ctx;
+        authenticateFixtureReq(req, *route);
         req.content_len = body.size();
         lastRet = route->handler(&req);
         assert(s_httpd.lastRespType == "application/json");
@@ -3679,7 +3842,7 @@ void testCaHttpContract()
         req.method = HTTP_POST;
         req.uri = kPost;
         req.handle = &s_httpd;
-        req.user_ctx = route->user_ctx;
+        authenticateFixtureReq(req, *route);
         req.content_len = s_ca_body.size();
         assert(route->handler(&req) == ESP_FAIL);
         assert(s_httpd.lastRespStatus.empty() && s_httpd.lastRespBody.empty());
@@ -3730,6 +3893,163 @@ void testCaHttpContract()
     s_ctx.web.unbindStorage();
 }
 
+/** @brief 验证全部路由的认证矩阵、限流、吊销及改密持久化。 @note 主机单线程。 */
+void testWebAuthentication()
+{
+    using namespace app::web_auth;
+    resetHarness(false, true, false);
+    assert(authHttp("/") == ESP_OK && s_httpd.lastRespStatus == "302 Found");
+    assert(s_httpd.lastRespLocation == "/login" && s_httpd.lastRespBody.empty());
+    assert(s_httpd.lastRespCacheControl == "no-store");
+    assert(authHttp("/login") == ESP_OK && s_httpd.lastRespBody == "<gz-login>");
+    assert(s_httpd.lastRespType == "text/html; charset=utf-8" &&
+           s_httpd.lastRespEncoding == "gzip" && s_httpd.lastRespCacheControl == "no-store");
+#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+    assert(authHttp("/login", {}, nullptr, "portal.example") == ESP_OK);
+    assert(s_httpd.lastRespLocation == "http://192.168.10.12/login");
+#endif
+    assert(simulateIdfV61WsHandshake(1001, nullptr) == ESP_FAIL);
+    const std::string unauthorizedClose{"\x11\x31", 2U};
+    assert(s_httpd.sent.size() == 1U && s_httpd.sent.back().type == HTTPD_WS_TYPE_CLOSE &&
+           s_httpd.sent.back().payload == unauthorizedClose);
+    assert(s_webRuntime.ctrlMailbox.freeSlots() == app::WebModule::kCtrlMailboxCap);
+    assert(std::ranges::none_of(s_webRuntime.httpdSessions,
+                                [](const auto &slot) { return slot.active; }));
+
+    const auto verify401 = [](const char *path, std::string_view body = {},
+                              const char *cookie = nullptr) {
+        assert(authHttp(path, body, cookie) == (body.empty() ? ESP_OK : ESP_FAIL));
+        assert(s_httpd.lastRespStatus == "401 Unauthorized");
+        assert(s_httpd.lastRespCacheControl == "no-store");
+        assert(s_httpd.lastRespBody == R"({"ok":false,"err":"unauthorized"})");
+    };
+    verify401("/auth/me");
+    verify401("/auth/password", R"({"old":"12345678","new":"changed password"})");
+    verify401("/ca/info?target=mqtt");
+    verify401("/ca?target=mqtt", "untouched PEM");
+    verify401("/ca/delete?target=mqtt");
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
+    verify401("/ota/info");
+    verify401("/ota", "untouched firmware");
+    verify401("/ota/rollback");
+    assert(s_ota.received == 0 && s_ota.written == 0U);
+#endif
+
+    assert(authHttp("/auth/login", std::string(kBodyMax + 1U, 'a')) == ESP_FAIL);
+    assert(s_httpd.lastRespStatus == "413 Payload Too Large");
+    for (uint32_t attempt = 1U; attempt <= AuthThrottle::kMaxFailures; ++attempt) {
+        assert(authHttp("/auth/login", R"({"user":"admin","pass":"bad"})") == ESP_OK);
+        assert(
+            s_httpd.lastRespStatus ==
+            (attempt < AuthThrottle::kMaxFailures ? "401 Unauthorized" : "429 Too Many Requests"));
+    }
+    assert(authHttp("/auth/login", kDefaultLogin) == ESP_FAIL && s_authBody == kDefaultLogin);
+    assert(s_httpd.lastRespBody == R"({"ok":false,"err":"locked","retry_after":30})");
+    // 另一来源 IP 不受 A 的锁定影响，从完整次数开始计。
+    s_peerIpv4 = kPeerB;
+    assert(authHttp("/auth/login", R"({"user":"admin","pass":"bad"})") == ESP_OK);
+    assert(s_httpd.lastRespStatus == "401 Unauthorized" &&
+           s_httpd.lastRespBody == R"({"ok":false,"err":"invalid_credentials","attempts_left":4})");
+    // 取不到对端地址时落入共享未知槽，仍会被锁定。
+    s_peerIpv4 = 0U;
+    for (uint32_t attempt = 1U; attempt <= AuthThrottle::kMaxFailures; ++attempt) {
+        assert(authHttp("/auth/login", R"({"user":"admin","pass":"bad"})") == ESP_OK);
+    }
+    assert(s_httpd.lastRespStatus == "429 Too Many Requests");
+    assert(authHttp("/auth/login", kDefaultLogin) == ESP_FAIL &&
+           s_httpd.lastRespStatus == "429 Too Many Requests");
+    s_peerIpv4 = kPeerA;
+    s_nowMs += AuthThrottle::kLockMs;
+    const auto one = loginCookie();
+    const auto two = loginCookie();
+    assert(one != two && one.size() == kCookieName.size() + 1U + kTokenHexBytes);
+    assert(authHttp("/", {}, one.c_str()) == ESP_OK && s_httpd.lastRespBody == "<gz-ui>");
+    assert(authHttp("/login", {}, one.c_str()) == ESP_OK && s_httpd.lastRespLocation == "/");
+    assert(authHttp("/auth/me", {}, one.c_str()) == ESP_OK);
+    assert(s_httpd.lastRespBody ==
+           R"({"ok":true,"user":"admin","default_pw":true,"safe_defaults":false})");
+    assert(authHttp("/ca/info?target=mqtt", {}, one.c_str()) == ESP_OK &&
+           s_httpd.lastRespStatus == "200 OK");
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
+    assert(authHttp("/ota/info", {}, one.c_str()) == ESP_OK && s_httpd.lastRespStatus == "200 OK");
+#endif
+    assert(simulateIdfV61WsHandshake(1001, one.c_str()) == ESP_OK);
+    assert(simulateIdfV61WsHandshake(1002, two.c_str()) == ESP_OK);
+    constexpr auto passwordChange = R"({"old":"12345678","new":"changed password"})";
+    nvs_shim_set_write_fail(ESP_FAIL);
+    assert(authHttp("/auth/password", passwordChange, one.c_str()) == ESP_OK);
+    assert(s_httpd.lastRespStatus == "500 Internal Server Error" && s_httpd.requestedClose.empty());
+    nvs_shim_set_write_fail(ESP_OK);
+    // C04：恢复出厂关闭写入门时禁止写凭据，且不得改变内存凭据或撤销其他会话。
+    assert(app::store::closeWritesForErase());
+    assert(authHttp("/auth/password", passwordChange, one.c_str()) == ESP_OK);
+    assert(s_httpd.lastRespStatus == "500 Internal Server Error" && s_httpd.requestedClose.empty());
+    app::store::reopenWrites();
+    assert(authHttp("/auth/password", passwordChange, one.c_str()) == ESP_OK);
+    assert(s_httpd.lastRespStatus == "200 OK" && s_httpd.requestedClose == std::vector{1002});
+    assert(s_httpd.lastRespCookie.ends_with("; Path=/; HttpOnly; SameSite=Strict"));
+    const auto rotated = s_httpd.lastRespCookie.substr(0, one.size());
+    assert(rotated != one && rotated != two);
+    verify401("/auth/me", {}, one.c_str());
+    verify401("/auth/me", {}, two.c_str());
+    assert(authHttp("/auth/me", {}, rotated.c_str()) == ESP_OK &&
+           s_httpd.lastRespBody.find(R"("default_pw":false)") != std::string::npos);
+    assert(simulateWsFrame(1001, HTTPD_WS_TYPE_TEXT, true, R"({"t":"cmd","id":1,"name":"save"})") ==
+           ESP_OK);
+    assert(authHttp("/auth/logout", {}, rotated.c_str()) == ESP_OK);
+    assert(s_httpd.requestedClose == (std::vector{1002, 1001}));
+    assert(s_httpd.lastRespCookie == "rtk_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+    verify401("/auth/me", {}, rotated.c_str());
+    assert(authHttp("/auth/logout") == ESP_OK && s_httpd.requestedClose.size() == 2U);
+    s_ctx.web.stopBoot();
+
+    resetHarness(false, true, false);
+    assert(authHttp("/auth/login", kDefaultLogin) == ESP_OK &&
+           s_httpd.lastRespStatus == "401 Unauthorized");
+    static_cast<void>(loginCookie(R"({"user":"admin","pass":"changed password"})"));
+    s_ctx.web.stopBoot();
+    for (const bool safe : {true, false}) {
+        resetHarness(safe, safe, false);
+        // 覆盖 safeDefaults=true 与 userNvsReady=false 的独立分支。
+        const auto defaults = loginCookie();
+        assert(s_httpd.lastRespBody.find(R"("safe_defaults":true)") != std::string::npos);
+        assert(authHttp("/auth/password", passwordChange, defaults.c_str()) == ESP_FAIL);
+        assert(s_httpd.lastRespStatus == "403 Forbidden" &&
+               s_httpd.lastRespBody == R"({"ok":false,"err":"safe_defaults"})");
+        s_ctx.web.stopBoot();
+    }
+
+    nvs_handle_t nvs{};
+    assert(nvs_store_open_cfg("auth", NVS_READWRITE, &nvs) == ESP_OK);
+    constexpr uint8_t invalidRecord = 0U;
+    assert(nvs_set_blob(nvs, "web", &invalidRecord, sizeof(invalidRecord)) == ESP_OK);
+    assert(nvs_set_u8(nvs, "nav_act", 42U) == ESP_OK);
+    assert(nvs_commit(nvs) == ESP_OK);
+    nvs_close(nvs);
+    // C06：检测到高版本布局时不得删除无法识别的 auth/web，且禁止覆盖改密。
+    resetHarness(false, true, false, true);
+    const auto newerCookie = loginCookie();
+    assert(authHttp("/auth/password", passwordChange, newerCookie.c_str()) == ESP_FAIL);
+    assert(s_httpd.lastRespStatus == "403 Forbidden" &&
+           s_httpd.lastRespBody == R"({"ok":false,"err":"safe_defaults"})");
+    assert(nvs_store_open_cfg("auth", NVS_READONLY, &nvs) == ESP_OK);
+    size_t len = sizeof(invalidRecord);
+    uint8_t preserved = 0xFFU;
+    assert(nvs_get_blob(nvs, "web", &preserved, &len) == ESP_OK && len == 1U && preserved == 0U);
+    nvs_close(nvs);
+    s_ctx.web.stopBoot();
+
+    resetHarness(false, true, false);
+    static_cast<void>(loginCookie());
+    assert(nvs_store_open_cfg("auth", NVS_READONLY, &nvs) == ESP_OK);
+    len = 0U;
+    assert(nvs_get_blob(nvs, "web", nullptr, &len) == ESP_ERR_NVS_NOT_FOUND);
+    uint8_t activation = 0U;
+    assert(nvs_get_u8(nvs, "nav_act", &activation) == ESP_OK && activation == 42U);
+    nvs_close(nvs);
+    s_ctx.web.stopBoot();
+}
+
 } // namespace
 
 /**
@@ -3746,6 +4066,7 @@ int main()
     testTelemetrySubscriptions();
     testCompleteDiagArena();
     testTruncatedDiagArena();
+    testRecoveryKeepsSoftAp();
     testIdleAbortAndExitGgaGate();
     testOledExit();
     testShutdownArbitrationAndSoftApResume();
@@ -3765,6 +4086,7 @@ int main()
     testOtaRollback();
     testOtaOtherSlotAndTotalTimeout();
 #endif
+    testWebAuthentication();
     std::puts("PASS web_module_check");
     return 0;
 }

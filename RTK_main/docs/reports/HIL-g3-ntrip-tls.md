@@ -25,8 +25,15 @@
 
 - 服务端日志中切换瞬间有一次 `TLS_FAIL ... http request`：切到 2101 时，模块向旧的 2102 TLS 连接发出了一次明文请求，随后连接被替换。只影响切换的那一次，连接重建后正常。
 - 服务端在 T5 里记录了一次 `TIMEOUT ... no NTRIP request`：重启前建立的 TLS 连接随设备复位断开，属预期。
-- `QSSLOPEN` 证书失败统一返回 579，固件把它归为 `error=link`；控制台和网页目前不区分“证书不受信”和“网络不通”。若客户需要在 App 上看到原因，另开工作项。
+- `QSSLOPEN` 证书失败统一返回 579；G3 初版归为 `error=link`，后续在 `feat/ntrip-tls-errors` 中已区分 579 为 `error=tls_handshake`（见下节）。网页与 App 端尚未透出该细分错误码，若客户需要在 App 上看到原因，另开工作项。
 - 控制台 `ntrip status` 未显示 `tls` 字段，需用 `config get ntrip.tls` 查看。
+
+## 后续补充：`feat/ntrip-tls-errors`（区分 TLS 握手失败 579）
+
+- **改动**：`NtripError::kTlsHandshake`（`tls_handshake`），`LinkFsm::connFailed` 在调用 `onOpened(false)` 回调前写入 `lastError`/`lastErrorCode`，`NetModule::connOpened` 识别 EC600U `+QSSLOPEN` 返回码 `579` 上报 `tls_handshake`（TCP 端口拒绝/不可达返回 `566`，仍报 `link`）；补充主机回归测试并更新 `docs/adr/ADR-0021-cellular-ec600u.md`。
+- **模组码实测依据**（2026-12-11 P2 台架探针）：CA 不符、主机名不符、对端为明文端口均返回 `579`；端口拒绝与不可达返回 `566`。模组不细分“证书不受信”与“对端非 TLS”。
+- **门禁**：`tools/ci/run_gates.sh --prefix ntrip-err` **49/49 PASS**，`rtk_main.bin` 1,663,312 B。
+- **固件端到端 HIL**：**`NOT_RUN`**（按 2026-12-11 用户指示暂不执行新固件 HIL，待后续统一补测错误 CA 显示 `tls_handshake` 与端口不通显示 `link`）。
 
 ## 未覆盖
 

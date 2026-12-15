@@ -7,6 +7,7 @@
 #include "lwip/sockets.h"
 #include "modules/ca/CaDiag.hpp"
 #include "modules/ca/CaStore.hpp"
+#include "modules/web/WebModule.hpp"
 #include "rtos/EspStatus.hpp"
 #include "web_proto/Writer.hpp"
 
@@ -301,6 +302,9 @@ esp_err_t handleTimeoutError(httpd_req_t *req, httpd_err_code_t error) noexcept
 /** @brief 查询摘要。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。 */
 esp_err_t handleInfo(httpd_req_t *req) noexcept
 {
+    if (const auto rejected = WebModule::requireAuth(req); rejected) {
+        return *rejected;
+    }
     const auto target = requestTarget(*req);
     ca::Info meta{};
     const auto result = ca::info(target, ca::time(), meta);
@@ -311,6 +315,9 @@ esp_err_t handleInfo(httpd_req_t *req) noexcept
  * @note 仅 httpd，证书解析与 NVS 操作可能阻塞。 */
 esp_err_t handlePost(httpd_req_t *req) noexcept
 {
+    if (const auto rejected = WebModule::requireAuth(req); rejected) {
+        return *rejected;
+    }
     constexpr auto kOwner = ca::Owner::kHttp;
     const auto target = requestTarget(*req);
     auto result = ca::begin(kOwner, target, req->content_len, rtos::nowMs());
@@ -350,6 +357,9 @@ esp_err_t handlePost(httpd_req_t *req) noexcept
 /** @brief 删除指定证书。 @param req: HTTP 请求。 @retval HTTPD 发送结果。 @note 仅 httpd。 */
 esp_err_t handleDelete(httpd_req_t *req) noexcept
 {
+    if (const auto rejected = WebModule::requireAuth(req); rejected) {
+        return *rejected;
+    }
     const auto target = requestTarget(*req);
     return respond(req, target, ca::erase(target));
 }

@@ -93,6 +93,16 @@ void printCaTimeStatus(const CaTimeDecision &caTime) noexcept
                  caTime.conflict ? " conflict=1" : "");
 }
 
+/** @brief 输出同一轮断线的恢复时间。 @param recovery: kNet 快照。 @note 仅控制台。 */
+void printRecovery(const NetRecovery &recovery) noexcept
+{
+    cli::printKv("recovery_valid", "%u", recovery.valid ? 1U : 0U);
+    cli::printKv("last_down_ms", "%" PRIu32, recovery.downMs);
+    cli::printKv("pdp_recovery_ms", "%" PRIu32, recovery.pdpMs);
+    cli::printKv("ntrip_recovery_ms", "%" PRIu32, recovery.streamMs);
+    cli::printKv("mqtt_recovery_ms", "%" PRIu32, recovery.mqttMs);
+}
+
 /**
  * @brief 显示 4G 链路状态（所有档位）；ICCID 打码，APN 之外的凭据不输出
  * @param argc: 参数个数（含动词）
@@ -154,6 +164,7 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
                      slot.lastErrorCode, static_cast<unsigned>(slot.droppedOpenResults));
     }
     cli::printKv("recv_dropped", "%u", static_cast<unsigned>(snap.droppedRecv));
+    printRecovery(self.data.netRecovery.read());
     return 0;
 }
 
@@ -456,6 +467,7 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
         cli::printKv("remote_alarm", "%u received_ms=%" PRIu32, warning.value == 1U ? 1U : 0U,
                      warning.receivedMs);
     }
+    printRecovery(data.netRecovery.read());
     return 0;
 }
 

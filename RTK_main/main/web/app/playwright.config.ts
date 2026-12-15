@@ -17,7 +17,7 @@ export default defineConfig({
     use: { browserName: "chromium", locale: "en-US", baseURL: origin, launchOptions: { executablePath } },
     webServer: [{
         command: "python3 tools/web_mock/web_mock.py --host 127.0.0.1 --port " + port +
-            " --scenario normal --index builds/web-dist/index.html.gz",
+            " --no-auth --scenario normal --index builds/web-dist/index.html.gz",
         cwd: repoRoot,
         url: origin + "/favicon.ico",
         reuseExistingServer: false,

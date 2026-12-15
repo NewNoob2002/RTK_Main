@@ -1,4 +1,5 @@
 // 用真实 GnssModule 和内存 NVS 重现接收机延迟重启与启动切速。
+#include "modules/net/NtripGga.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1415,6 +1416,31 @@ void testGgaGateNvsAndModuleFlow()
     auto gateSt = s_context->data.ggaGateStatus.read();
     CHECK(!gateSt.enabled && !gateSt.blocked && (gateSt.minSats == 8U));
     CHECK(s_context->gnss.ggaAllowed());
+
+    {
+        auto &data = s_context->data;
+        std::array<uint8_t, 128> tx{};
+        constexpr auto kId = static_cast<uint8_t>(gnss::OutputMsg::kGga);
+        const auto cache = [&](std::string_view frame) {
+            CHECK(data.gnssLatest.update(
+                kId, {std::bit_cast<const uint8_t *>(frame.data()), frame.size()}));
+        };
+        cache("$GNGGA,1,2,N,3,E,4,12");
+        data.gnssFix.write({});
+        CHECK(app::ntripGga(data, tx, 100U).empty());
+        auto pos = data.gnssFix.read();
+        pos.fix = {.valid = true, .quality = gnss::FixQuality::kRtkFixed, .updateMs = 100U};
+        data.gnssFix.write(pos);
+        CHECK(!app::ntripGga(data, tx, 95U).empty());
+        CHECK(!app::ntripGga(data, tx, 5100U).empty());
+        CHECK(app::ntripGga(data, tx, 5101U).empty());
+        cache("$GNGGA,1,2,N,3,E,0,00");
+        CHECK(app::ntripGga(data, tx, 101U).empty());
+        cache("$GNGGA,1,2,N,3,E,4,12");
+        data.gnssFix.write({});
+        CHECK(app::ntripGga(data, tx, 102U).empty());
+        CHECK(fw::isOk(data.gnssLatest.init(latestBuf)));
+    }
 
     // 2. 下发 kSetGgaGate(on, min_sats=12)：一次提交，成功后生效。
     const fw::Command gateCmd = app::detail::packGnssGate(true, true, true, 12U);

@@ -585,7 +585,7 @@ void cancelNtripDeferred(void *ctx) noexcept
 }
 
 /**
- * @brief 0x12 NTRIP 配置与异步保存结果。
+ * @brief 0x12 NTRIP 配置与异步保存结果（旧 112 B + v1 124 B 扩展）。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param nowMs: 去抖时间戳（ms）。
@@ -595,9 +595,26 @@ void cancelNtripDeferred(void *ctx) noexcept
 DispatchResult handleNtrip(void *self, const proto::FrameView &frame, uint32_t nowMs,
                            Reply &reply) noexcept
 {
+    const bool nav = appKindFromSender(frame.sender) == AppKind::kNav;
+    // 与 0x32/0x33 对齐的错误码（0x12 v1 偏移 118）。
+    constexpr uint8_t kNtripErrBadConfig = 6U;
+    constexpr uint8_t kNtripErrBusy = 10U;
     auto &service = serviceOf(self);
     const auto &ops = service.ops;
+    const auto recordError = [&ops](uint8_t code) noexcept {
+        if (ops.recordNtripError != nullptr) {
+            ops.recordNtripError(ops.ctx, code);
+        }
+    };
     if (frame.type == proto::msg_type::kQuery) {
+        // 空载荷或 [00] 回旧 112 B；[01] 及以上回 v1（按支持的最高版本截断）。
+        const uint8_t version =
+            frame.payload.empty() ? 0U
+                                  : std::min<uint8_t>(frame.payload.front(), kPhoneNtripMaxVersion);
+        if (nav && version != 0U && ops.readNtripV1 != nullptr) {
+            const PhoneNtripReply cfg = ops.readNtripV1(ops.ctx);
+            return build(frame, proto::msg_type::kQueryRes, cfg, reply);
+        }
         const PhoneNtripConfig cfg =
             (ops.readNtrip != nullptr) ? ops.readNtrip(ops.ctx) : PhoneNtripConfig{};
         return build(frame, proto::msg_type::kQueryRes, cfg, reply);
@@ -605,19 +622,36 @@ DispatchResult handleNtrip(void *self, const proto::FrameView &frame, uint32_t n
     if (frame.type != proto::msg_type::kSet) {
         return DispatchResult::kDenied;
     }
-    if (frame.payload.size() < kNtripMinSetLen || frame.payload.size() > kPhoneNtripBytes ||
-        service.ntripWaiting || ops.setNtrip == nullptr) {
+    const auto raw = frame.payload;
+    // Survey 只保留旧布局，拒绝扩展写入且不覆盖 Nav 的错误记录。
+    if (!nav && raw.size() > kPhoneNtripBytes) {
         return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
     }
-    PhoneNtripConfig cfg{};
-    const size_t copyLen = std::min(frame.payload.size(), cfg.size());
-    std::copy_n(frame.payload.begin(), copyLen, cfg.begin());
-    const bool ok = ops.setNtrip(ops.ctx, cfg, nowMs);
+    const bool v1Set = raw.size() == kPhoneNtripV1Bytes &&
+                       raw[kPhoneNtripBytes] == kPhoneNtripExtVersion && ops.setNtripV1 != nullptr;
+    const bool legacySet =
+        raw.size() >= kNtripMinSetLen && raw.size() <= kPhoneNtripBytes && ops.setNtrip != nullptr;
+    if (!v1Set && !legacySet) {
+        recordError(kNtripErrBadConfig);
+        return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
+    }
+    if (service.ntripWaiting) {
+        recordError(kNtripErrBusy);
+        return build(frame, proto::msg_type::kSetRes, kNtripFail, reply);
+    }
+    bool ok = false;
+    if (v1Set) {
+        ok = ops.setNtripV1(ops.ctx, raw, nowMs);
+    } else {
+        PhoneNtripConfig cfg{};
+        std::copy_n(raw.begin(), raw.size(), cfg.begin()); // raw.size() <= cfg.size() 已校验。
+        ok = ops.setNtrip(ops.ctx, cfg, nowMs);
+    }
     if (!ok || ops.ntripResult == nullptr) {
         return build(frame, proto::msg_type::kSetRes, ok ? kOk : kNtripFail, reply);
     }
     service.ntripWaiting = true;
-    reply.deferred = DeferredHook{&service, &pollNtripDeferred, &cancelNtripDeferred};
+    reply.deferred = DeferredHook{&service, &pollNtripDeferred, &cancelNtripDeferred, true};
     return DispatchResult::kDeferred;
 }
 

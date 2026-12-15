@@ -29,6 +29,83 @@ constexpr size_t kPhoneMountOfs = 92U;
 constexpr size_t kPhoneStatusOfs = 108U;
 constexpr size_t kPhoneMinSetLen = 109U;
 
+// 0x12 v1 扩展内偏移（相对 112）。
+constexpr size_t kExtVerOfs = 0U;
+constexpr size_t kExtTlsOfs = 1U;
+constexpr size_t kExtTlsStateOfs = 2U;
+constexpr size_t kExtCaFlagsOfs = 3U;
+constexpr size_t kExtCaStateOfs = 4U;
+constexpr size_t kExtConnStateOfs = 5U;
+constexpr size_t kExtConnErrorOfs = 6U;
+constexpr size_t kExtCodeOfs = 7U;
+constexpr size_t kExtRev2Ofs = 9U;
+constexpr size_t kExtGgaOfs = 10U;
+constexpr size_t kExtSourceOfs = 11U;
+constexpr uint8_t kCaCustomBit = 1U;
+constexpr uint8_t kCaReservedBits = 0xFEU; // ca_flags 除 bit0 外须为 0。
+constexpr uint16_t kHttpClientError = 400U;
+constexpr uint16_t kHttpServerError = 500U;
+constexpr uint16_t kHttpMaxCode = 599U;
+
+/**
+ * @brief 读取 0/1/0xFF 开关
+ * @param raw: 报文字节
+ * @param keep: 0xFF 时保持的原值
+ * @param[out] out: 结果
+ * @retval false 取值非法
+ */
+bool keepFlag(uint8_t raw, bool keep, bool &out) noexcept
+{
+    if (raw == kNtripPhoneKeep) {
+        out = keep;
+        return true;
+    }
+    if (raw > 1U) {
+        return false;
+    }
+    out = raw != 0U;
+    return true;
+}
+
+/**
+ * @brief 把 NtripError 映射为 0x12 v1 conn_error
+ * @param in: 会话快照
+ * @retval conn_error 编号
+ */
+uint8_t phoneConnError(const NtripPhoneLinkInput &in) noexcept
+{
+    namespace err = ntrip_conn_error;
+    switch (in.error) {
+    case NtripError::kNone:
+        return err::kNone;
+    case NtripError::kLink:
+        return in.netReady ? err::kLinkOrTls : err::kNet;
+    case NtripError::kTimeout:
+        return err::kTimeout;
+    case NtripError::kAuth:
+        return err::kAuth;
+    case NtripError::kNotFound:
+        return err::kRejected;
+    case NtripError::kResponse:
+        if (ntripAuthRejected(in.casterCode)) {
+            return err::kAuth;
+        }
+        if (in.casterCode >= kHttpServerError && in.casterCode <= kHttpMaxCode) {
+            return err::kServer;
+        }
+        return (in.casterCode >= kHttpClientError && in.casterCode < kHttpServerError)
+                   ? err::kRejected
+                   : err::kOther;
+    case NtripError::kTlsCa:
+        return err::kNoCa;
+    case NtripError::kTlsSetup:
+    case NtripError::kTlsHandshake:
+        return err::kLinkOrTls;
+    default:
+        return err::kOther;
+    }
+}
+
 /**
  * @brief 读取固定宽度文本字段（到首个 0 或字段尾）
  * @param bytes: 报文
@@ -52,7 +129,7 @@ std::string_view fieldText(std::span<const uint8_t> bytes, size_t ofs, size_t wi
  * @param[out] bytes: 报文
  * @param ofs: 字段起始
  * @param width: 字段宽度
- * @note 纯函数；调用方保证 text.size() <= width。
+ * @note 超过字段宽度时仅回传前缀。
  */
 void putField(std::string_view text, std::span<uint8_t> bytes, size_t ofs, size_t width) noexcept
 {
@@ -98,6 +175,23 @@ std::string_view formatIp(std::span<const uint8_t> bytes, std::span<char, 16U> o
     }
     out[pos] = '\0';
     return {out.data(), pos};
+}
+
+/**
+ * @brief 合并手机定宽文本，原样回写截断前缀时保留完整配置。
+ * @param text: 已校验的字段。
+ * @param width: 线路宽度，小于目标缓冲容量。
+ * @param[in,out] current: 当前配置文本。
+ * @note 仅解码本地副本，不分配堆。
+ */
+void mergePhoneText(std::string_view text, size_t width, std::span<char> current) noexcept
+{
+    if (text.size() == width && current[width] != '\0' &&
+        std::ranges::equal(text, current.first(width))) {
+        return;
+    }
+    std::ranges::fill(current, '\0');
+    std::ranges::copy(text, current.begin());
 }
 
 } // namespace
@@ -205,26 +299,27 @@ NtripPhoneError decodeNtripPhoneConfig(std::span<const uint8_t> in, NtripConfig 
         }
         port = static_cast<uint16_t>(rawPort);
     }
-    std::array<char, kNtripHostBytes> host{};
     const auto ipBytes = in.subspan(kPhoneIpOfs, 4U);
-    const std::span<char, 16U> ipText{host.data(), 16U};
-    if (validPhoneIp(ipBytes)) {
-        const auto text = formatIp(ipBytes, ipText);
-        std::copy(text.begin(), text.end(), host.begin());
-    } else {
-        std::copy(domain.begin(), domain.end(), host.begin());
-    }
-    if ((host[0] == '\0') && (in[kPhoneEnableOfs] != 0U)) {
+    std::array<char, 16U> ipText{};
+    const auto host = validPhoneIp(ipBytes) ? formatIp(ipBytes, ipText) : domain;
+    if (host.empty() && in[kPhoneEnableOfs] != 0U) {
         return NtripPhoneError::kValue;
     }
-    NtripConfig cfg{};
-    cfg.enable = in[kPhoneEnableOfs] != 0U;
-    cfg.host = host;
-    cfg.port = port;
-    std::copy(mount.begin(), mount.end(), cfg.mount.begin());
-    std::copy(user.begin(), user.end(), cfg.user.begin());
-    std::copy(pass.begin(), pass.end(), cfg.pass.begin());
-    out = cfg;
+    // 全部校验完成后原地合并，旧布局未携带的扩展位继续沿用当前值。
+    out.enable = in[kPhoneEnableOfs] != 0U;
+    out.port = port;
+    mergePhoneText(host, kPhoneDomainLen, out.host);
+    mergePhoneText(mount, kNtripPhoneFieldBytes, out.mount);
+    const auto keepCredential = [in](size_t offset) noexcept {
+        return std::ranges::all_of(in.subspan(offset, kNtripPhoneFieldBytes),
+                                   [](uint8_t b) { return b == 0U; });
+    };
+    if (!keepCredential(kPhoneUserOfs)) {
+        mergePhoneText(user, kNtripPhoneFieldBytes, out.user);
+    }
+    if (!keepCredential(kPhonePassOfs)) {
+        mergePhoneText(pass, kNtripPhoneFieldBytes, out.pass);
+    }
     return NtripPhoneError::kOk;
 }
 
@@ -247,9 +342,13 @@ void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
     const auto textOf = [](const auto &field) noexcept {
         return std::string_view{field.data(), strnlen(field.data(), field.size())};
     };
-    putField(textOf(cfg.user), out, kPhoneUserOfs, kNtripPhoneFieldBytes);
+    if (const auto text = textOf(cfg.user); text.size() <= kNtripPhoneFieldBytes) {
+        putField(text, out, kPhoneUserOfs, kNtripPhoneFieldBytes);
+    }
     // 回填旧固件的密码字段，避免 Nav 原样保存查询结果时清空密码。
-    putField(textOf(cfg.pass), out, kPhonePassOfs, kNtripPhoneFieldBytes);
+    if (const auto text = textOf(cfg.pass); text.size() <= kNtripPhoneFieldBytes) {
+        putField(text, out, kPhonePassOfs, kNtripPhoneFieldBytes);
+    }
     putField(textOf(cfg.mount), out, kPhoneMountOfs, kNtripPhoneFieldBytes);
     out[kPhoneStatusOfs] = status;
 }
@@ -258,6 +357,107 @@ uint8_t ntripPhoneStatus(NtripState state) noexcept
 {
     // Nav 0x12 查询只使用 0（opening）和 1（open）。
     return (state == NtripState::kStreaming) ? 1U : 0U;
+}
+
+NtripPhoneLinkStatus ntripPhoneLinkStatus(const NtripPhoneLinkInput &in) noexcept
+{
+    NtripPhoneLinkStatus out{.casterCode = in.casterCode};
+    const bool tlsError = in.error == NtripError::kTlsCa || in.error == NtripError::kTlsSetup ||
+                          in.error == NtripError::kTlsHandshake;
+    switch (in.state) {
+    case NtripState::kIdle:
+        out.connState = (in.wanted && in.netEnabled && !in.netReady) ? ntrip_conn_state::kWaitNet
+                                                                     : ntrip_conn_state::kIdle;
+        break;
+    case NtripState::kConnecting:
+        out.connState = in.netReady ? ntrip_conn_state::kConnecting : ntrip_conn_state::kWaitNet;
+        if (in.tls && in.netReady) {
+            out.tlsState = ntrip_tls_state::kHandshake;
+        }
+        break;
+    case NtripState::kRequesting:
+    case NtripState::kFetchingTable:
+        out.connState = ntrip_conn_state::kRequesting;
+        break;
+    case NtripState::kStreaming:
+        out.connState = ntrip_conn_state::kStreaming;
+        break;
+    case NtripState::kError:
+        out.connState = ntrip_conn_state::kFailed;
+        out.connError = phoneConnError(in);
+        break;
+    default:
+        break;
+    }
+    if (in.tls && (in.state == NtripState::kRequesting || in.state == NtripState::kStreaming ||
+                   in.state == NtripState::kFetchingTable ||
+                   (in.state == NtripState::kError && !tlsError && in.casterCode != 0U))) {
+        out.tlsState = ntrip_tls_state::kEstablished; // 收到过 caster 应答即说明握手已完成。
+    }
+    if (in.tls && in.state == NtripState::kError && tlsError) {
+        out.tlsState = ntrip_tls_state::kFailed;
+    }
+    return out;
+}
+
+NtripPhoneError decodeNtripPhoneExt(std::span<const uint8_t> in, NtripConfig &cfg) noexcept
+{
+    if (in.size() != kNtripPhoneV1Bytes ||
+        in[kNtripPhoneBytes + kExtVerOfs] != kNtripPhoneExtVersion) {
+        return NtripPhoneError::kLength;
+    }
+    const auto ext = in.subspan(kNtripPhoneBytes);
+    bool tls = false;
+    bool rev2 = false;
+    const uint8_t caFlags = ext[kExtCaFlagsOfs];
+    if (!keepFlag(ext[kExtTlsOfs], cfg.tls, tls) || !keepFlag(ext[kExtRev2Ofs], cfg.rev2, rev2) ||
+        (caFlags != kNtripPhoneKeep && (caFlags & kCaReservedBits) != 0U)) {
+        return NtripPhoneError::kValue;
+    }
+    const uint8_t gga = ext[kExtGgaOfs];
+    const uint8_t source = ext[kExtSourceOfs];
+    // RtcmSourceMode 底层类型为 uint8_t，转换无损。
+    constexpr auto kLastSource = static_cast<uint8_t>(RtcmSourceMode::kNtrip);
+    if ((gga != kNtripPhoneKeep && gga > kNtripMaxGgaSeconds) ||
+        (source != kNtripPhoneKeep && source > kLastSource)) {
+        return NtripPhoneError::kValue;
+    }
+    cfg.tls = tls;
+    cfg.rev2 = rev2;
+    if (caFlags != kNtripPhoneKeep) {
+        cfg.caCustom = (caFlags & kCaCustomBit) != 0U;
+    }
+    if (gga != kNtripPhoneKeep) {
+        cfg.ggaIntervalS = gga;
+    }
+    if (source != kNtripPhoneKeep) {
+        cfg.source = static_cast<RtcmSourceMode>(source); // 已校验 0..2。
+    }
+    return NtripPhoneError::kOk;
+}
+
+void encodeNtripPhoneExt(const NtripConfig &cfg, uint8_t caState,
+                         const NtripPhoneLinkStatus &status,
+                         std::span<uint8_t, kNtripPhoneExtBytes> out) noexcept
+{
+    std::fill(out.begin(), out.end(), 0U);
+    out[kExtVerOfs] = kNtripPhoneExtVersion;
+    out[kExtTlsOfs] = cfg.tls ? 1U : 0U;
+    out[kExtTlsStateOfs] = (cfg.tls || status.connError == ntrip_conn_error::kNoCa)
+                               ? status.tlsState
+                               : ntrip_tls_state::kIdle;
+    out[kExtCaFlagsOfs] = cfg.caCustom ? kCaCustomBit : 0U;
+    out[kExtCaStateOfs] = caState;
+    out[kExtConnStateOfs] = status.connState;
+    out[kExtConnErrorOfs] = status.connError;
+    // u16 LE 拆字节：低字节已按 0xFF 掩码，高字节为 u16 右移 8 位，均在 0..255。
+    out[kExtCodeOfs] = static_cast<uint8_t>(status.casterCode & kOctetMax);
+    // 同上，u16 >> 8 不超过 255。
+    out[kExtCodeOfs + 1U] = static_cast<uint8_t>(status.casterCode >> kBitsPerByte);
+    out[kExtRev2Ofs] = cfg.rev2 ? 1U : 0U;
+    out[kExtGgaOfs] = cfg.ggaIntervalS;
+    // RtcmSourceMode 底层类型为 uint8_t。
+    out[kExtSourceOfs] = static_cast<uint8_t>(cfg.source);
 }
 
 size_t encodeNtripMounts(std::span<const NtripMountName> mounts, std::span<uint8_t> out) noexcept

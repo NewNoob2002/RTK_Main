@@ -66,11 +66,17 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
   工厂分组另需解锁口令（与控制台 `factory unlock` 相同）。
 - `esp_http_server`（IDF 自带，开 `CONFIG_HTTPD_WS_SUPPORT`），1 个监听任务，固定在 core 0，最多 3 个套接字。
   它和 lwIP 在 IDF 内部分配堆，与 Bluedroid 一样记入 G7b 白名单；本工程代码不分配堆。
-- 路由：`GET /` 返回 gzip 压缩的单页；`GET /ws` 升级为 WebSocket；其余 404（门户开启时未知 GET 改为 302，见下）。
-- 强制门户（W7，Kconfig `RTK_WIFI_CAPTIVE_PORTAL`，默认 y）：DHCP option 114 给 `http://192.168.10.12/`（非 RFC 8908
+- Web 登录：`GET /login` 提供独立 gzip 登录页，`POST /auth/login` 验证账号并发放 `rtk_sid` Cookie。
+  `GET /`、`GET /ws`、账号查询及改密、OTA 和 CA 接口在 httpd 校验会话。未认证首页跳到 `/login`，WS 用 4401
+  关闭，受保护的 HTTP API 返回 401。退出登录吊销当前会话，成功改密轮换当前 Cookie 并吊销其他会话。
+  凭据由 `auth/web` 保存，工厂分组仍单独解锁。
+  登录与改密失败按来源 IPv4 分别计数（固定 8 项表，表满时优先淘汰无失败计数的项，再淘汰最久未活动项；取不到对端地址的请求
+  共用一个“未知对端”计数）：同一来源同一类请求连续 5 次失败锁定 30 s，期间回 429 `locked` 与 `retry_after`，
+  不影响其他来源和另一类请求；成功登录或改密只清零该来源该类计数。
+- 强制门户（W7，Kconfig `RTK_WIFI_CAPTIVE_PORTAL`，默认 y）：DHCP option 114 给 `http://192.168.10.12/login`（非 RFC 8908
   CAPPORT API，仅兼容提示）；UDP 53 非阻塞 DNS 劫持在 `WebModule::poll`（`kLink`）每轮最多 4 包，A 一律回
   `192.168.10.12` TTL 60 s，AAAA/其他类型回 NOERROR 空应答，EDNS0 OPT 严格校验，超长/畸形包丢弃；系统探测路径与未知 GET
-  302 到 `http://192.168.10.12/`，`GET /` 的 Host 不是本机（`192.168.10.12[:80]`）时 302 规范化，`/favicon.ico` 204。
+  302 到 `http://192.168.10.12/login`，`GET /` 或 `GET /login` 的 Host 不是本机（`192.168.10.12[:80]`）时 302 规范化，`/favicon.ico` 204。
   - 2026-11-21 实机 HIL（P2 v1.41，`b15075b`+W7）：Windows、Android、iPhone 连热点均自动弹出门户并显示配置页。
   - 连上后各系统仍显示“需要登录/验证”：本固件对探测 URL 永远回 302，从不回“成功”应答。这与 SparkFun RTK Everywhere
     做法相同（`WebServer.ino:1441-1467` 恒 302），保持该行为。“确认后放行”（按客户端 IP 回 204/`Success`，记为 W7b）

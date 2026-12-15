@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>RTK · Sign in</title>
+<style>
+:root{color-scheme:light dark;font:100%/1.5 system-ui,sans-serif;--bg:#edf3f6;--panel:#fff;--ink:#132934;--line:#637b87;--action:#00605e;--error:#9c2433}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1b23;--panel:#182a34;--ink:#e9f4f8;--line:#95abb5;--action:#86e0d4;--error:#ffadb6}}
+*{box-sizing:border-box}
+body{min-height:100vh;margin:0;display:grid;place-items:center;padding:1.25rem;background:var(--bg);color:var(--ink)}
+main{width:min(100%,24rem);padding:clamp(1.25rem,6vw,2rem);background:var(--panel);border:1px solid var(--line);border-radius:1rem}
+header{display:flex;justify-content:space-between;align-items:center;gap:1rem}
+h1{margin:0;font-size:1.6rem} form{display:grid;gap:.75rem;margin-top:1.5rem}
+label{font-weight:600} input,button{min-height:2.75rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);color:var(--ink);font:inherit;padding:.45rem .7rem}
+input{width:100%;min-width:0} button:not(:disabled){cursor:pointer}
+.password{display:flex;gap:.5rem} .password button{flex:none}
+#submit{background:var(--action);color:var(--panel);border:0;font-weight:700}
+#submit:disabled{opacity:.65}
+#status{margin:0;color:var(--error);min-height:1.5em}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="title">Sign in to RTK</h1><button id="language" type="button" lang="zh-CN">中文</button></header>
+<form id="login" method="post" action="/auth/login">
+<label for="user" id="user-label">Username</label>
+<input id="user" name="user" autocomplete="username" required maxlength="31">
+<label for="pass" id="pass-label">Password</label>
+<div class="password">
+<input id="pass" name="pass" type="password" autocomplete="current-password" required maxlength="63">
+<button id="reveal" type="button" aria-controls="pass" aria-pressed="false">Show</button>
+</div>
+<button id="submit" type="submit">Sign in</button>
+<p id="status" role="status" aria-live="polite"></p>
+</form>
+</main>
+<script>
+"use strict";
+const el = (id) => document.getElementById(id);
+const copy = {
+    en: { title: "Sign in to RTK", user: "Username", pass: "Password", show: "Show", hide: "Hide", submit: "Sign in",
+        invalid: (n) => `Incorrect username or password. Attempts left: ${n}.`,
+        locked: (n) => `Too many attempts. Try again in ${n} s.`, error: "Sign-in failed. Please try again." },
+    zh: { title: "登录 RTK", user: "用户名", pass: "密码", show: "显示", hide: "隐藏", submit: "登录",
+        invalid: (n) => `用户名或密码错误，剩余 ${n} 次尝试。`,
+        locked: (n) => `尝试次数过多，请在 ${n} 秒后重试。`, error: "登录失败，请重试。" },
+};
+let lang = /^zh/i.test(navigator.language) ? "zh" : "en";
+let until = 0;
+let timer;
+let pending = false;
+let message = "";
+let attempts = 0;
+const password = el("pass");
+const reveal = el("reveal");
+
+function render() {
+    const labels = copy[lang];
+    const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const visible = password.type === "text";
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    document.title = labels.title;
+    el("language").textContent = lang === "zh" ? "English" : "中文";
+    el("language").lang = lang === "zh" ? "en" : "zh-CN";
+    el("title").textContent = labels.title;
+    el("user-label").textContent = labels.user;
+    el("pass-label").textContent = labels.pass;
+    el("submit").textContent = labels.submit;
+    el("submit").disabled = pending || seconds > 0;
+    reveal.textContent = visible ? labels.hide : labels.show;
+    reveal.setAttribute("aria-pressed", String(visible));
+    el("status").textContent = seconds ? labels.locked(seconds) :
+        message === "invalid" ? labels.invalid(attempts) : message === "error" ? labels.error : "";
+    if (timer !== undefined) clearTimeout(timer);
+    timer = seconds > 0 ? setTimeout(render, 250) : undefined;
+}
+
+el("language").addEventListener("click", () => {
+    lang = lang === "zh" ? "en" : "zh";
+    render();
+});
+reveal.addEventListener("click", () => {
+    password.type = password.type === "password" ? "text" : "password";
+    render();
+});
+el("login").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (pending || Date.now() < until) return;
+    pending = true;
+    message = "";
+    render();
+    try {
+        const response = await fetch("/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user: el("user").value, pass: password.value }),
+        });
+        const data = await response.json();
+        if (response.ok && data.ok === true) {
+            password.value = "";
+            location.replace("/");
+            return;
+        }
+        if (data.err === "locked" && Number.isInteger(data.retry_after) && data.retry_after > 0) {
+            until = Date.now() + data.retry_after * 1000;
+        } else if (data.err === "invalid_credentials" && Number.isInteger(data.attempts_left)) {
+            attempts = data.attempts_left;
+            message = "invalid";
+        } else {
+            message = "error";
+        }
+    } catch {
+        message = "error";
+    } finally {
+        pending = false;
+        render();
+    }
+});
+render();
+</script>
+</body>
+</html>

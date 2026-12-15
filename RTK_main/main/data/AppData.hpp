@@ -2,6 +2,7 @@
 // init 仅启动前调用；绑定后各 Slot 支持跨任务读写，非 ISR。
 #pragma once
 
+#include "DevProtoAlarmV2.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -25,8 +26,12 @@
 #include "def/GnssDef.hpp"
 #include "def/GnssSubDef.hpp"
 #endif
+#include "def/FenceAlarmSnapshot.hpp"
 #include "def/LinkDef.hpp"
 #include "def/NetDef.hpp"
+#include "def/NetLostConfig.hpp"
+#include "def/PairPolicy.hpp"
+#include "def/SpeakerControl.hpp"
 #include "cellular/RtcmArbiter.hpp"
 #include "def/OledDef.hpp"
 #include "def/OledAlarm.hpp"
@@ -168,6 +173,7 @@ struct DataCenter {
     uint32_t navDisableToken = 0U;           // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{0U}; // init() 置 1，全零初值保 s_app 落 .bss。
+    ZeroInitSlot<NetRecovery> netRecovery{};
     fw::Slot<NtripStatus> ntripStatus{};
     ZeroInitSlot<mqtt::Config> mqttConfig{}; // 含密码，状态显示只取启用标志与服务器地址。
     ZeroInitSlot<MqttPatch> mqttPatch{};
@@ -176,9 +182,16 @@ struct DataCenter {
     ZeroInitSlot<http::Status> httpStatus{};      // HTTP(S) 探测状态（kNet 单写）
     ZeroInitSlot<HttpProbeRequest> httpRequest{}; // 探测请求（控制台或蓝牙 0x32 写，kNet 读）
     std::atomic<uint32_t> httpRequestToken{0U};   // 跨通道单调递增的 HTTP 探测请求令牌（跳过 0）
-    ZeroInitSlot<NetConfigView> netConfig{};   // net.* 设置只读视图（kStorage 单写，密码不入视图）
-    fw::Slot<oled::AlarmSnapshot> oledAlarm{}; // 告警源单写，OLED 只读。
-    fw::Slot<ota::Progress> otaProgress{};     // 当前 OTA 入口单写，OLED 只读。
+    ZeroInitSlot<NetConfigView> netConfig{}; // net.* 设置只读视图（kStorage 单写，密码不入视图）
+    ZeroInitSlot<store::PairPolicy> pairPolicy{};
+    ZeroInitSlot<store::NetLostConfig> netLostConfig{};
+    ZeroInitSlot<FenceAlarmSnapshot> fenceAlarm{}; // FenceModule 单写，Indicator/BtLink 只读
+    ZeroInitSlot<spk_params_t> speakerParams{};
+    std::atomic<bool> remoteSpeaker{};
+    std::atomic<uint8_t> speakerEventMask{};
+    fw::Slot<oled::AlarmSnapshot> oledTestAlarm{}; // DEV 单写，kLink 合并。
+    fw::Slot<oled::AlarmSnapshot> oledAlarm{};     // 告警源单写，OLED 只读。
+    fw::Slot<ota::Progress> otaProgress{};         // 当前 OTA 入口单写，OLED 只读。
     UiEventBus uiEvents{};
     fw::Slot<OledPairingStatus> oledPairing{};
     fw::Slot<WifiApSnapshot> wifiAp{};

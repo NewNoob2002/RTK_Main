@@ -288,6 +288,9 @@ void FenceModule::resetSlotState(uint8_t slot) noexcept
 {
     status_.slots[slot] = {};
     previous_[slot] = {};
+    crossingMs_[slot] = 0U;
+    // 槽位范围 0..9，移位与掩码无损。
+    crossingMask_ = static_cast<uint16_t>(crossingMask_ & ~(1U << slot));
     dirty_ = true;
 }
 
@@ -793,7 +796,7 @@ FenceModule::Alarm FenceModule::selectAlarm(bool valid) const noexcept
         const auto activeOutputs = (entry.flags >> kFlagLedBit) & profileMask;
         const bool triggered = (warn == kWarnEnter && inside == Inside::kIn) ||
                                (warn == kWarnExit && inside == Inside::kOut);
-        if ((entry.flags & 1U) != 0U && profileMask != 0U && triggered &&
+        if ((entry.flags & 1U) != 0U && activeOutputs != 0U && triggered &&
             (alarm.slot == kNoSlot || warn < alarm.type)) {
             // 档案、记录标志和报警类型都已验证在 u8 范围内。
             alarm = {i, static_cast<uint8_t>(warn), static_cast<uint8_t>(activeOutputs),
@@ -833,19 +836,84 @@ void FenceModule::playAlarm(const Alarm &alarm, uint32_t nowMs) noexcept
     }
 }
 
+namespace {
+/** @brief 构造供 Indicator 与 BtLink 共用的围栏单写快照。
+ * @param store: 围栏短索引存储。 @param winner: 赢家槽号。 @param warnType: 报警类型。
+ * @param activeOutputs: 有效输出掩码。 @param valid: 当前定位是否有效。
+ * @retval 构造好的定长围栏快照。 @note 仅 kLink。 */
+FenceAlarmSnapshot makeFenceSnapshot(const FenceStore &store, uint8_t winner, uint8_t warnType,
+                                     uint8_t activeOutputs, bool valid) noexcept
+{
+    constexpr uint8_t kBeepBit = 1U << (kFlagBeepBit - kFlagLedBit);
+    FenceAlarmSnapshot snap{};
+    snap.fixValid = valid;
+    if (!store.readable()) {
+        return snap;
+    }
+    const auto &list = store.list();
+    snap.hasEnabledFence = std::any_of(list.begin(), list.end(),
+                                       [](const auto &entry) { return (entry.flags & 1U) != 0U; });
+    if (winner >= list.size() || (list[winner].flags & 1U) == 0U) {
+        return snap;
+    }
+    const auto &entry = list[winner];
+    const auto profileIdx = static_cast<uint8_t>(entry.type & kLowNibble); // 低四位 0..15。
+    snap.hasAlarm = true;
+    snap.slot = winner;
+    snap.warnType = warnType;
+    snap.activeOutputs = activeOutputs;
+    snap.audible = (activeOutputs & kBeepBit) != 0U;
+    snap.sound = store.profileReadable() ? store.getProfile().entries[profileIdx].sound : 0U;
+    static_assert(kNameBytes <= FenceAlarmSnapshot::kNameBytes);
+    for (size_t i = 0U; i < entry.name.size() && entry.name[i] != '\0'; ++i) {
+        const char ch = entry.name[i];
+        snap.name[i] = (ch >= ' ' && ch <= '~') ? ch : '?';
+    }
+    return snap;
+}
+} // namespace
+
 void FenceModule::publish(bool valid, uint32_t nowMs) noexcept
 {
     const Alarm alarm = selectAlarm(valid);
     const uint8_t winner = alarm.slot;
+    appContext().data.fenceAlarm.write(
+        makeFenceSnapshot(store_, winner, alarm.type, alarm.mask, valid));
     if (winner == kNoSlot) {
         if (status_.alarmSlot != kNoSlot) {
             indicator::stop(kFenceSource);
         }
         alarmPlaying_ = false;
+        alarmTriggerPending_ = false;
     } else if (!alarmPlaying_ || winner != status_.alarmSlot || alarm.mask != alarmMask_ ||
                alarm.type != alarmType_ || alarm.blink != alarmBlink_ ||
                nowMs - alarmStartMs_ >= kAlarmRefreshMs) {
+        // 首播失败保留触发，周期刷新失败后的重试不重复计数。
+        alarmTriggerPending_ |= winner != status_.alarmSlot || alarm.type != alarmType_;
         playAlarm(alarm, nowMs);
+        if (alarmTriggerPending_ && alarmPlaying_) {
+            alarmTriggerPending_ = false;
+            const uint32_t doneMs = rtos::nowMs();
+            // 单调毫秒模差在半周期内有效，负差表示定位时间略晚。
+            const auto elapsed = static_cast<int32_t>(doneMs - fixMs_);
+            status_.lastAlarmLatencyMs =
+                elapsed > 0 ? static_cast<uint32_t>(elapsed) : 0U; // 正数范围不超过 INT32_MAX。
+            status_.maxAlarmLatencyMs =
+                std::max(status_.maxAlarmLatencyMs, status_.lastAlarmLatencyMs);
+            const bool hasCross = (crossingMask_ & (1U << winner)) != 0U;
+            // 相邻两帧与输出间隔远小于 32 s，用低 16 位有符号差避免回绕并节省静态内存。
+            const auto doneLow = static_cast<uint16_t>(doneMs & UINT16_MAX);
+            // 按低 16 位掩码截断后无损转 uint16_t。
+            const auto fixLow = static_cast<uint16_t>(fixMs_ & UINT16_MAX);
+            const uint16_t firstLow = hasCross ? crossingMs_[winner] : fixLow;
+            // 半周期 32767 ms 内模差转 int16_t 可区分正向耗时与时钟略晚。
+            const auto crossElapsed = static_cast<int16_t>(doneLow - firstLow);
+            status_.lastCrossingLatencyMs =
+                crossElapsed > 0 ? static_cast<uint32_t>(crossElapsed) : 0U;
+            status_.maxCrossingLatencyMs =
+                std::max(status_.maxCrossingLatencyMs, status_.lastCrossingLatencyMs);
+            ++status_.alarmTriggers;
+        }
     }
     status_.alarmSlot = winner;
     status_.alarmState = !valid              ? proto::alarm::kStateNoFix
@@ -892,8 +960,10 @@ void FenceModule::update(uint32_t nowMs) noexcept
     if (!valid) {
         status_.slots.fill(Inside::kUnknown);
         previous_.fill(Inside::kUnknown);
+        crossingMs_.fill(0U);
+        crossingMask_ = 0U;
     } else if (newFix) {
-        evaluateSlots(point, nowMs, age);
+        evaluateSlots(point, fix.updateMs, nowMs, age);
     }
     fixMs_ = fix.updateMs;
     publish(valid, nowMs);
@@ -902,7 +972,8 @@ void FenceModule::update(uint32_t nowMs) noexcept
 #endif
 }
 
-void FenceModule::evaluateSlots(Point point, uint32_t nowMs, uint32_t age) noexcept
+void FenceModule::evaluateSlots(Point point, uint32_t fixUpdateMs, uint32_t nowMs,
+                                uint32_t age) noexcept
 {
     for (size_t n = 0; n < kSlots; ++n) {
         // 轮换首槽，读限额不足时不让后槽永久饥饿。
@@ -912,6 +983,15 @@ void FenceModule::evaluateSlots(Point point, uint32_t nowMs, uint32_t age) noexc
             continue;
         }
         const auto prior = status_.slots[i];
+        const auto slotBit = static_cast<uint16_t>(1U << i); // 槽号 0..9，左移无损。
+        if (here == prior || here == Inside::kUnknown || here == Inside::kUnsupported) {
+            crossingMs_[i] = 0U;
+            crossingMask_ = static_cast<uint16_t>(crossingMask_ & ~slotBit); // 清除单槽位无损。
+        } else if (here != previous_[i]) {
+            // 首次越界定位帧低 16 位毫秒；连续第二帧确认后保留该起点用于端到端时延统计。
+            crossingMs_[i] = static_cast<uint16_t>(fixUpdateMs & UINT16_MAX);
+            crossingMask_ = static_cast<uint16_t>(crossingMask_ | slotBit); // 置单槽位无损。
+        }
         settle(status_.slots[i], previous_[i], here);
         const auto settled = status_.slots[i];
         if ((prior == Inside::kIn && settled == Inside::kOut) ||

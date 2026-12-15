@@ -5,6 +5,8 @@
 #include <algorithm>
 
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
+#include "modules/system/SystemModule.hpp"
 #include "SppServerPairing.h"
 #include "rtos/EspStatus.hpp"
 #include "rtos/SpinLock.hpp"
@@ -21,6 +23,11 @@ namespace {
 spp_server_pair_policy_t pairQuery(const uint8_t *raw) noexcept
 {
     const auto &context = appContext();
+    if constexpr (kConsoleProfile != ConsoleProfile::kNone) {
+        if (context.data.pairPolicy.read().factoryBypass && factoryUnlocked()) {
+            return SPP_SERVER_PAIR_ALLOW;
+        }
+    }
     const auto window = context.bt_link.pairStatus(rtos::nowMs());
     if (window.remainingMs != 0U) {
         return window.confirm ? SPP_SERVER_PAIR_CONFIRM : SPP_SERVER_PAIR_ALLOW;
