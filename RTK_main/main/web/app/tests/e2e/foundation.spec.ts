@@ -57,8 +57,8 @@ for (const [scenario, label, tone, shape, hacc] of fixes) {
             await expect(fix).toHaveAttribute("data-tone", tone);
             await expect(fix).toHaveAttribute("data-shape", shape);
             await expect(fix).toHaveCSS("background-color", {
-                primary: "rgb(39, 119, 63)", danger: "rgb(184, 58, 58)",
-                warn: "rgb(138, 90, 18)", info: "rgb(47, 111, 168)",
+                primary: "rgb(20, 108, 46)", danger: "rgb(186, 26, 26)",
+                warn: "rgb(138, 80, 0)", info: "rgb(0, 99, 155)",
             }[tone]);
             await expect(fix.locator(".badge-mark")).toBeVisible();
             const mark = fix.locator(".badge-mark");
@@ -86,30 +86,30 @@ test.describe("E-03 receiver failure", () => {
     });
 });
 
-base("E-26 theme choices persist, sidebar stays dark, and System tracks media changes", async ({ page }) => {
+base("E-26 theme choices persist, drawer follows tonal theme, and System tracks media changes", async ({ page }) => {
     await open(page);
     const root = page.locator("html");
     const bg = page.locator("body");
     const side = page.locator(".sidebar");
     await expect(root).not.toHaveAttribute("data-theme", /./);
-    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
+    await expect(side).toHaveCSS("background-color", "rgb(243, 243, 250)");
     await theme(page, "dark");
     await expect(root).toHaveAttribute("data-theme", "dark");
-    await expect(bg).toHaveCSS("background-color", "rgb(17, 23, 20)");
-    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
+    await expect(bg).toHaveCSS("background-color", "rgb(17, 19, 24)");
+    await expect(side).toHaveCSS("background-color", "rgb(26, 27, 32)");
     await page.reload();
     await expect(root).toHaveAttribute("data-theme", "dark");
     await theme(page, "light");
-    await expect(bg).toHaveCSS("background-color", "rgb(245, 247, 246)");
-    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
+    await expect(bg).toHaveCSS("background-color", "rgb(249, 249, 255)");
+    await expect(side).toHaveCSS("background-color", "rgb(243, 243, 250)");
     await theme(page, "system");
     await expect(root).not.toHaveAttribute("data-theme", /./);
     await page.emulateMedia({ colorScheme: "dark" });
-    await expect(bg).toHaveCSS("background-color", "rgb(17, 23, 20)");
-    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
+    await expect(bg).toHaveCSS("background-color", "rgb(17, 19, 24)");
+    await expect(side).toHaveCSS("background-color", "rgb(26, 27, 32)");
     await page.emulateMedia({ colorScheme: "light" });
-    await expect(bg).toHaveCSS("background-color", "rgb(245, 247, 246)");
-    await expect(side).toHaveCSS("background-color", "rgb(20, 28, 24)");
+    await expect(bg).toHaveCSS("background-color", "rgb(249, 249, 255)");
+    await expect(side).toHaveCSS("background-color", "rgb(243, 243, 250)");
 });
 
 base("E-26 storage-off keeps the portal and local controls usable", async ({ page }) => {
