@@ -1,6 +1,6 @@
 # WebUI V2 测试计划
 
-状态：草案 r2（WV2-P1，2026-12-01；r2 按 P1 评审补错误码、保存五态、FM 映射、浏览器矩阵与 soak 方法）。
+状态：已实施（WV2 已合入 `main`，现行实现见 `main/web/app`；设计定稿于 WV2-P1 草案 r2，2026-12-01；r2 按 P1 评审补错误码、保存五态、FM 映射、浏览器矩阵与 soak 方法）。
 结果分级：PASS / FAIL / BLOCKED / NOT VERIFIED / NOT APPLICABLE。
 Mock 结果只证明前端逻辑；任何“设备行为”结论必须来自 HIL（§6）。
 

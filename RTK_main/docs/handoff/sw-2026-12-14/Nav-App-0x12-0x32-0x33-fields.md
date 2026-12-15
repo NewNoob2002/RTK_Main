@@ -1,8 +1,8 @@
 # Nav App 适配手册：`0x12` NTRIP / `0x32` HTTP(S) / `0x33` MQTT 新版字段
 
 更新日期：2026-12-15  
-适用固件：`0x32` v1 与 `0x33` v3 自 `V3.1.4` 起已发布；`0x12` v1 在分支 `feat/ntrip-phone-v1`，尚未发布 OTA 镜像。  
-协议基线：[phone_protocol.md](../../protocol/phone_protocol.md) §6、N2g、N2h、CA1。本手册替代 [Nav-App-0x33-0x32-update.md](../sw-2026-12-10/Nav-App-0x33-0x32-update.md)，两者冲突时以本手册为准。
+适用固件：`0x32` v1 与 `0x33` v3 自 `V3.1.4` 起已发布；`0x12` v1 已合入 `integ/v2-foundation`（`24ef807`），联调测试镜像见 `builds/nav-test-24ef807/`（本地产物，不入库），正式版本号待发布时确定。  
+协议基线：[phone_protocol.md](../../protocol/phone_protocol.md) §6、N2g、N2h、CA1。本手册替代 2026-12-10 版 `Nav-App-0x33-0x32-update.md`（已归档：`git show b9035a6:RTK_main/docs/handoff/sw-2026-12-10/Nav-App-0x33-0x32-update.md`）。
 
 ---
 
