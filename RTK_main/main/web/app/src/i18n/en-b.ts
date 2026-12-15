@@ -149,6 +149,14 @@ export const enB = {
     ntripDc: "Disconnected during fetch; retry after reconnect.",
     ntripSl: "Caster changed; save & fetch again.",
 
+    netlostTitle: "Net-lost alarm",
+    netlostHint: "Alerts when the selected links stay offline past the threshold.",
+    netlostEnable: "Enable net-lost alarm",
+    netlostThreshold: "Threshold",
+    netlostBeep: "Beep",
+    netlostMask: "Monitored links",
+    netlostMaskRequired: "Select at least one link.",
+
     btWl: "Whitelist",
     btMac: "MAC address",
     btAct: "Action",

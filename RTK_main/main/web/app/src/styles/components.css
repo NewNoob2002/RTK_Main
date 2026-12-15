@@ -213,7 +213,11 @@ fieldset:disabled [data-control=ready], .tab-list .button:disabled { opacity: va
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .field { display: grid; grid-gap: 6px; gap: 6px; min-width: 0; }
-.field label { font-size: var(--text-body); font-weight: 500; }
+.field label, .field-label, .field-mask legend { font-size: var(--text-body); font-weight: 500; }
+.field-mask { border: 0; margin: 0; padding: 0; }
+.field-mask legend { padding: 0; }
+.mask-options { display: flex; flex-wrap: wrap; align-items: center; }
+.mask-options > * { margin-right: var(--s-4); }
 .field-body { display: flex; align-items: center; min-width: 0; }
 .field-body > .control { flex: 1 1 0; width: 100%; }
 .field-body > :not(:first-child) { margin-left: var(--s-2); }

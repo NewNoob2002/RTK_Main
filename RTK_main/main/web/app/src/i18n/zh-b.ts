@@ -151,6 +151,14 @@ export const zhB = {
     ntripDc: "获取时连接断开，重连后重试。",
     ntripSl: "服务器已改，请保存后重取。",
 
+    netlostTitle: "断网告警",
+    netlostHint: "所选链路持续断网超过阈值后告警。",
+    netlostEnable: "启用断网告警",
+    netlostThreshold: "阈值",
+    netlostBeep: "蜂鸣",
+    netlostMask: "监测链路",
+    netlostMaskRequired: "至少选择一个链路。",
+
     btWl: "白名单",
     btMac: "MAC 地址",
     btAct: "操作",

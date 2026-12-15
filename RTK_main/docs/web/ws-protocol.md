@@ -95,6 +95,8 @@
 - `ind.netlost.enable`、`ind.netlost.beep` 为布尔，`ind.netlost.threshold_s` 为 10–3600 秒，`ind.netlost.mask` 为 1–7（PDP、NTRIP、MQTT 分别占低三位）。
 - `spk.volume` 为 0–100，`spk.mute_s` 为 0–65535 秒，`spk.delay_s` 为 0–60 秒，`spk.lost_volume` 为 0–100 或 255（能力帧给出外界限），`spk.lost_tone` 为 0–255，`spk.led`、`spk.vibrate` 为布尔。
 - `ntrip.tls` 对网页和手机均可双向写入。
+- 网页系统设置页的“断网告警”卡片映射上述四个 `ind.netlost.*` 键：开关、阈值（10–3600 s）、蜂鸣开关，以及 PDP/NTRIP/MQTT 三个复选（bit0/1/2，至少选一，前端禁止全不选）。Correction 页现有 `ntrip.tls` 开关直接双向写入并由 `config` 读回确认，不新增 UI。
+- 当 `config` 帧因 1024 B 上限省略 `spk.*` 或 `ind.netlost.*` 快照时，网页将缺失字段显示为“不可用 / Unavailable”，不把默认值当作设备读回值、不写入也不报错；后续 `config` 帧补齐后按读回值恢复显示。
 
 蜂窝板的 `caps` 帧包含 `"cellular":true` 和独立的蜂窝键取值域。APN 设置使用 `net.apn`、`net.user`、`net.pass` 和 `net.auth`。鉴权值 0–3 对应 NONE、PAP、CHAP、PAP/CHAP。NTRIP 设置使用 `ntrip.enable`、`ntrip.tls`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`、`ntrip.gga_interval` 和 `rtcm.source`。文本能力域以 `maxLen` 给出最大长度。密码字段读回为空值并带 `set` 标记。`ntrip.tls` 默认关闭。启用时，差分流和源表均通过 TLS 连接，并使用 `ca/ntrip` 校验 caster 证书。
 

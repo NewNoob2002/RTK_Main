@@ -13,7 +13,7 @@ import {
     type SerialBatchItem, type SerialBatchReport,
 } from "../services/config-service";
 import { deleteProfile, loadProfiles, PROFILE_KEYS, saveProfile, type ProfileKind } from "../services/profiles";
-import { button, input, select, stepper, toggleSwitch, type Choice } from "../ui/components/controls";
+import { button, checkbox, input, select, stepper, toggleSwitch, type Choice } from "../ui/components/controls";
 import { badge, card, saveState, type BadgeState, type Tone } from "../ui/components/display";
 import { alert, toast } from "../ui/components/feedback";
 import { listen, type Component } from "../ui/components/shared";
@@ -267,8 +267,13 @@ export function createDraftBanners(ctx: PageContext, keys: readonly string[]): H
     return stack([inv.el, chg.el]);
 }
 
+export interface DraftMaskBit {
+    readonly bit: number;
+    readonly label: string;
+}
+
 export type DraftFieldTuple = readonly [
-    key: string, label: string, kind: "switch" | "text" | "password" | "number" | "select",
+    key: string, label: string, kind: "switch" | "text" | "password" | "number" | "select" | "mask",
     extra?: {
         readonly unit?: string;
         readonly hint?: string;
@@ -276,6 +281,8 @@ export type DraftFieldTuple = readonly [
         readonly inlineAction?: Node;
         readonly after?: Node;
         readonly choices?: (caps: Caps) => readonly Choice[];
+        readonly bits?: readonly DraftMaskBit[];
+        readonly requiredMessage?: string;
     },
 ];
 
@@ -346,6 +353,8 @@ export function buildDraftForm(
     opts: {
         readonly enableLastKey?: string;
         readonly enableOkMessage?: string;
+        /** Renders missing config snapshots as unavailable instead of coercing to control defaults. */
+        readonly unavailableWhenMissing?: boolean;
         /**
          * Draft keys rendered outside the form (e.g. a page-header selector). They share the
          * form's dirty count, Save/Discard and save lock, but the caller renders their widget.
@@ -374,15 +383,22 @@ export function buildDraftForm(
 
     const bound = specs.map(([k, l, d, x]) => {
         const w = h("div", { attrs: { class: x?.full ? "pb-ff" : undefined } });
+        const m = h("div", { attrs: { class: "field field-unavailable", hidden: true } }, [
+            h("span", { text: l, attrs: { class: "field-label" } }),
+            h("span", { text: t(lang, "unavailable"), attrs: { class: "muted" } }),
+        ]);
         const slot = h("div");
+        let row: HTMLElement;
         if (x?.inlineAction) {
-            w.appendChild(h("div", { attrs: { class: "pb-mount-row" } }, [slot, x.inlineAction]));
+            row = h("div", { attrs: { class: "pb-mount-row" } }, [slot, x.inlineAction]);
         } else {
-            w.appendChild(slot);
+            row = slot;
         }
+        w.appendChild(m);
+        w.appendChild(row);
         if (x?.after) w.appendChild(h("div", { attrs: { class: "pb-mount-extra" } }, [x.after]));
         grid.appendChild(w);
-        return { k, l, d, x, w, slot, s: "", e: undefined as string | undefined, c: undefined as Lifecycle | undefined,
+        return { k, l, d, x, w, m, row, slot, s: "", e: undefined as string | undefined, c: undefined as Lifecycle | undefined,
             u: undefined as ((v: string, dis: boolean, ps: boolean, e?: string) => void) | undefined };
     });
     scope.add(() => { for (const b of bound) b.c?.dispose(); });
@@ -406,6 +422,47 @@ export function buildDraftForm(
             const sel = select({ label: b.l, unit: b.x?.unit, hint: b.x?.hint, value: choices[0]?.value ?? "", choices, onChange: onEdit });
             b.c = swapPanel(b.slot, b.c, sel, host.alive);
             b.u = (v, disabled, _ps, error) => sel.update({ value: v, disabled, error });
+            return;
+        }
+        if (b.d === "mask") {
+            b.c?.dispose();
+            const cs = new Lifecycle();
+            const bits = b.x?.bits ?? [];
+            const boxes = bits.map(({ bit, label }) => checkbox({
+                label, checked: false, onChange: (checked) => {
+                    if (isFormSaving(store, keys)) return;
+                    const draft = store.get("drafts")[b.k];
+                    const current = configInt(draft && !draft.invalidated ? draft.value : store.displayValue(b.k)) ?? 0;
+                    const next = checked ? current | (1 << bit) : current & ~(1 << bit);
+                    if (next === 0) {
+                        b.e = b.x?.requiredMessage ?? t(lang, "cfgBad");
+                        lastReport = undefined;
+                        sync();
+                        return;
+                    }
+                    b.e = undefined;
+                    lastReport = undefined;
+                    store.editDraft(b.k, String(next));
+                },
+            }));
+            for (const box of boxes) cs.add(box.destroy);
+            const error = h("small", { attrs: { class: "field-error", role: "alert", hidden: true } });
+            const el = h("fieldset", { attrs: { class: "field field-mask" } }, [
+                h("legend", { text: b.l }),
+                h("div", { attrs: { class: "mask-options" } }, boxes.map((box) => box.el)),
+                error,
+            ]);
+            b.slot.textContent = "";
+            b.slot.appendChild(el);
+            b.c = cs;
+            b.u = (v, disabled, _ps, message) => {
+                const mask = configInt(v) ?? 0;
+                bits.forEach(({ bit }, index) => boxes[index]!.update({
+                    checked: Boolean(mask & (1 << bit)), disabled,
+                }));
+                error.textContent = message ?? "";
+                error.hidden = !message;
+            };
             return;
         }
         const fld = input({ label: b.l, unit: b.x?.unit, hint: b.x?.hint, type: b.d, value: "", onChange: onEdit });
@@ -469,6 +526,7 @@ export function buildDraftForm(
         const caps = store.get("caps");
         const config = store.get("config");
         const drafts = store.get("drafts");
+        const pending = store.get("pending");
         const saving = isFormSaving(store, keys);
         let dirtyCount = 0;
         for (const b of bound) {
@@ -485,11 +543,18 @@ export function buildDraftForm(
                     b.s = "";
                     b.slot.textContent = "";
                 }
+                b.m.hidden = true;
+                b.row.hidden = false;
                 continue;
             }
             const sig = JSON.stringify(caps[b.k]);
             if (sig !== b.s) { b.s = sig; mountField(b); }
             const d = drafts[b.k];
+            const hasSnapshot = !opts.unavailableWhenMissing ||
+                Object.prototype.hasOwnProperty.call(config, b.k) || Boolean(d) || Boolean(pending[b.k]);
+            b.m.hidden = hasSnapshot;
+            b.row.hidden = !hasSnapshot;
+            if (!hasSnapshot) continue;
             const isDirty = Boolean(d && !d.invalidated);
             if (isDirty) dirtyCount++;
             const c = store.displayValue(b.k);

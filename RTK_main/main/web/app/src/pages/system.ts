@@ -15,7 +15,9 @@ import { downloadJson, h } from "../ui/dom";
 import { languagePicker, themePicker } from "../ui/preferences";
 import type { PageContext } from "./context";
 import { OVERVIEW_CARDS } from "./overview";
-import { copyButton, mono } from "./p4b-shared";
+import {
+    buildDraftForm, capOn, copyButton, createPageHost, mono, muted,
+} from "./p4b-shared";
 import { webAccount } from "./web-account";
 
 /** Builds an in-place readout with labels and safe text values. */
@@ -55,15 +57,21 @@ export function deviceReady(ctx: PageContext): boolean {
     return ctx.store.get("conn").state === "online" && ctx.store.get("op") === "idle";
 }
 
+const NETLOST_KEYS = [
+    "ind.netlost.enable", "ind.netlost.threshold_s", "ind.netlost.beep", "ind.netlost.mask",
+] as const;
+
 /** Mounts device information, display preferences and maintenance. */
 export function system(ctx: PageContext) {
     const { lang, scope, store, announce } = ctx;
+    const host = createPageHost(ctx);
     const data = readouts([t(lang, "board"), t(lang, "firmware"), t(lang, "serial"), t(lang, "sysBluetooth"), t(lang, "sysConsole")]);
     const theme = themePicker(store, lang);
     const language = languagePicker(store, lang);
     const layoutResult = h("p", { attrs: { class: "muted", hidden: true } });
     const reset = button({ label: t(lang, "resetCards"), icon: "refresh-cw", onClick: () => {
-        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-backup", "system-maintenance", "system-account",
+        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-backup", "system-netlost",
+            "system-maintenance", "system-account",
             "firmware-info", "firmware-update", "factory-access", "factory-maintenance",
             "g-rx", "g-rt", "g-cn", "g-cu", "o-gt", "o-ct", "o-rt", "n-wf", "n-un", "n-st", "n-fg",
             "t-fg", "t-st", "b-wl", "b-pr", "d-rn", "d-fe", "d-hp", "d-tk"]) {
@@ -101,7 +109,6 @@ export function system(ctx: PageContext) {
         session = store.get("hello");
         confirmation.open();
     } });
-    const controls = h("fieldset", { attrs: { class: "device-controls" } }, [action.el]);
     let copyVal = "";
     const copyBtn = copyButton(ctx, () => copyVal);
 
@@ -222,21 +229,46 @@ export function system(ctx: PageContext) {
         h("div", { attrs: { class: "pb-a" } }, [applyBtn.el, cancelImportBtn.el]),
         importResult.el,
     ]);
+    const netlostForm = buildDraftForm(ctx, host, [
+        ["ind.netlost.enable", t(lang, "netlostEnable"), "switch"],
+        ["ind.netlost.threshold_s", t(lang, "netlostThreshold"), "number", { unit: "s", hint: "10–3600 s" }],
+        ["ind.netlost.beep", t(lang, "netlostBeep"), "switch"],
+        ["ind.netlost.mask", t(lang, "netlostMask"), "mask", {
+            full: true,
+            bits: [
+                { bit: 0, label: "PDP" },
+                { bit: 1, label: "NTRIP" },
+                { bit: 2, label: "MQTT" },
+            ],
+            requiredMessage: t(lang, "netlostMaskRequired"),
+        }],
+    ], { enableLastKey: "ind.netlost.enable", unavailableWhenMissing: true });
+    const netlostCard = card({
+        title: t(lang, "netlostTitle"), icon: "wifi", flush: true,
+        body: h("div", {}, [
+            h("div", { attrs: { class: "pb-s pb-form-pad" } }, [muted(t(lang, "netlostHint"))]),
+            netlostForm.el,
+        ]),
+        memory: { store, id: "system-netlost" },
+    });
     const panels = [
         card({ title: t(lang, "device"), icon: "cpu", actions: copyBtn.el, body: data.el, memory: { store, id: "system-device" } }),
         card({ title: t(lang, "preferences"), icon: "sliders-horizontal", body: h("div", { attrs: { class: "preferences" } },
             [theme.el, language.el, reset.el, layoutResult]), memory: { store, id: "system-preferences" } }),
         card({ title: t(lang, "cfgBackup"), icon: "download", body: backupBody, memory: { store, id: "system-backup" } }),
-        card({ title: t(lang, "maintenance"), icon: "shield-check", body: h("div", { attrs: { class: "page-stack" } }, [
-            h("div", { attrs: { class: "pb-a" } }, [
-                h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
-                controls,
-            ]),
-            result.el,
-        ]), memory: { store, id: "system-maintenance" } }),
     ];
+    const maintenanceCard = card({ title: t(lang, "maintenance"), icon: "shield-check", body: h("div", { attrs: { class: "page-stack" } }, [
+        h("div", { attrs: { class: "pb-a" } }, [
+            h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
+            action.el,
+        ]),
+        result.el,
+    ]), memory: { store, id: "system-maintenance" } });
+    host.controls.appendChild(netlostCard.el);
+    host.controls.appendChild(maintenanceCard.el);
     const account = webAccount(ctx);
-    for (const component of [...panels, account, theme, language, reset, confirmation, action, exportBtn, applyBtn, cancelImportBtn]) {
+    for (const component of [...panels, netlostCard, maintenanceCard, account, theme, language, reset,
+        confirmation, action, exportBtn, applyBtn, cancelImportBtn]) {
         if (component.destroy) scope.add(component.destroy);
     }
     scope.add(() => { importReader?.abort(); disposed = true; });
@@ -248,6 +280,7 @@ export function system(ctx: PageContext) {
         data.update([hello?.board, hello?.fw, typeof serial === "string" ? serial : undefined, hello?.bt_name, hello?.console]);
         copyVal = typeof serial === "string" && serial ? serial : hello?.bt_name ?? "";
         copyBtn.update({ disabled: !copyVal });
+        netlostCard.el.hidden = !NETLOST_KEYS.some((key) => capOn(store.get("caps"), key));
         renderBackup();
         if (!deviceReady(ctx) || hello !== session) confirmation.close();
     }
@@ -258,9 +291,9 @@ export function system(ctx: PageContext) {
         el: h("div", { attrs: { class: "page-stack" } }, [
             h("div", { attrs: { class: "pb-two" } }, [panels[0]!.el, panels[1]!.el]),
             h("div", { attrs: { class: "pb-two" } }, [account.el, panels[2]!.el]),
-            panels[3]!.el,
+            host.el,
             confirmation.el,
         ]),
-        controls,
+        controls: host.controls,
     };
 }

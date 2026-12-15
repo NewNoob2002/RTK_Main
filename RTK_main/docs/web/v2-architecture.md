@@ -166,7 +166,7 @@ main/web/app/
 | Bluetooth | `bluetooth` | 白名单增删 ≤4（FM-72–74）、配对窗口（FM-75） | 总是 |
 | Diagnostics | `diagnostics` | `status.dev` 运行时间、堆、内部堆、最大块、复位原因常驻（FM-68–71）；`cmd diag`、`cmd diag.tasks`（V1 无入口）；前端计数（丢帧、迟到 ACK、超时、重连次数） | 总是 |
 | Firmware | `firmware` | OTA 全流程（FM-80–84）、回滚（FM-85） | 总是 |
-| System | `system` | 设备信息、控制台档位（FM-76）、主题三态（FM-87）、语言、卡片折叠复位、退出回蓝牙（FM-77）；空闲自动退出提示（FM-78） | 总是 |
+| System | `system` | 设备信息、控制台档位（FM-76）、断网告警卡片（G6-4：开关/阈值/蜂鸣/PDP-NTRIP-MQTT 掩码，快照缺失显示不可用）、主题三态（FM-87）、语言、卡片折叠复位、退出回蓝牙（FM-77）；空闲自动退出提示（FM-78） | 总是；断网告警卡片按 `ind.netlost.*` caps 显示 |
 | Factory | `system/factory` | 解锁（FM-79，徽标 LOCKED/UNLOCKED）、SN 写入（FM-80）、恢复出厂（FM-81） | System 页“维护”区进入；侧栏不单列一级 |
 
 FM-86（卡片折叠记忆）、FM-88（门户 HTTP 行为，后端）以及离线只读遮罩为跨页项，分别在 `ui` 切片、测试计划 §3、shell 落地。P2 完成时用脚本从功能矩阵抽取 FM 编号，与本表和测试映射表做差集，必须为空。
