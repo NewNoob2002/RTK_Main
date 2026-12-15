@@ -12,20 +12,20 @@ int main(void)
     uint8_t b[40] = {0};
     {
         const uint8_t wire[24] = {
-            0x34U, 0x12U, 0x01U, 0x02U, 0x04U, 0x57U, 0x0FU, 0x00U,
-            0xEFU, 0xCDU, 0xABU, 0x89U, 0x00U, 0x00U, 0x00U, 0x00U,
-            0x04U, 0xFEU, 0x78U, 0x56U, 0x34U, 0x12U, 0x03U, 0x00U,
+            0x34U, 0x12U, 0x01U, 0x02U, 0x04U, 0x57U, 0x0FU, 0x00U, 0xEFU, 0xCDU, 0xABU, 0x89U,
+            0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0xFEU, 0x78U, 0x56U, 0x34U, 0x12U, 0x03U, 0x00U,
         };
         spk_status_t x = {
-            .base = {
-                .seq = 0x1234U,
-                .state = 1U,
-                .level = 2U,
-                .fix_quality = 4U,
-                .battery_pct = 87U,
-                .flags = 0x0FU,
-                .uptime_ms = 0x89ABCDEFU,
-            },
+            .base =
+                {
+                    .seq = 0x1234U,
+                    .state = 1U,
+                    .level = 2U,
+                    .fix_quality = 4U,
+                    .battery_pct = 87U,
+                    .flags = 0x0FU,
+                    .uptime_ms = 0x89ABCDEFU,
+                },
             .reason = 4U,
             .fence_id = 0xFEU,
             .event_id = 0x5678U,
@@ -40,10 +40,9 @@ int main(void)
         assert(!spk_decode_status(wire, 23U, &y));
         assert(spk_decode_status(wire, 24U, &y));
         assert(y.base.seq == 0x1234U && y.base.state == 1U && y.base.level == 2U &&
-               y.base.fix_quality == 4U && y.base.battery_pct == 87U &&
-               y.base.flags == 0x0FU && y.base.uptime_ms == 0x89ABCDEFU &&
-               y.reason == 4U && y.fence_id == 0xFEU && y.event_id == 0x5678U &&
-               y.mute_left_s == 0x1234U && y.sound == 3U);
+               y.base.fix_quality == 4U && y.base.battery_pct == 87U && y.base.flags == 0x0FU &&
+               y.base.uptime_ms == 0x89ABCDEFU && y.reason == 4U && y.fence_id == 0xFEU &&
+               y.event_id == 0x5678U && y.mute_left_s == 0x1234U && y.sound == 3U);
         memcpy(b, wire, sizeof wire);
         b[24] = 0xA5U;
         assert(spk_decode_status(b, 25U, &y));
@@ -66,20 +65,17 @@ int main(void)
         assert_wire(b, wire, sizeof wire);
         assert(!spk_decode_heartbeat(wire, 7U, &y));
         assert(spk_decode_heartbeat(wire, 8U, &y));
-        assert(y.base.seq == 0x1234U && y.base.battery_pct == 87U &&
-               y.base.local_state == 2U && y.power_flags == 0x0DU);
+        assert(y.base.seq == 0x1234U && y.base.battery_pct == 87U && y.base.local_state == 2U &&
+               y.power_flags == 0x0DU);
         memcpy(b, wire, sizeof wire);
         b[8] = 0xA5U;
         assert(spk_decode_heartbeat(b, 9U, &y));
     }
     {
         const uint8_t wire[36] = {
-            0x02U, 0x01U, 0x71U, 0x01U,
-            0x46U, 0x57U, 0x2DU, 0x31U, 0x32U, 0x2EU, 0x33U, 0x34U,
-            0x2EU, 0x35U, 0x36U, 0x41U,
-            0x53U, 0x4EU, 0x2DU, 0x30U, 0x31U, 0x32U, 0x33U, 0x34U,
-            0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x41U, 0x42U, 0x43U,
-            0x04U, 0x00U, 0x00U, 0x00U,
+            0x02U, 0x01U, 0x71U, 0x01U, 0x46U, 0x57U, 0x2DU, 0x31U, 0x32U, 0x2EU, 0x33U, 0x34U,
+            0x2EU, 0x35U, 0x36U, 0x41U, 0x53U, 0x4EU, 0x2DU, 0x30U, 0x31U, 0x32U, 0x33U, 0x34U,
+            0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x41U, 0x42U, 0x43U, 0x04U, 0x00U, 0x00U, 0x00U,
         };
         spk_hello_t x = {
             .version = 2U,
@@ -96,8 +92,8 @@ int main(void)
         assert_wire(b, wire, sizeof wire);
         assert(!spk_decode_hello(wire, 35U, &y));
         assert(spk_decode_hello(wire, 36U, &y));
-        assert(y.version == 2U && y.device == 1U && y.caps == 0x0171U &&
-               y.tone_count == 4U && !memcmp(y.fw, "FW-12.34.56A", sizeof y.fw) &&
+        assert(y.version == 2U && y.device == 1U && y.caps == 0x0171U && y.tone_count == 4U &&
+               !memcmp(y.fw, "FW-12.34.56A", sizeof y.fw) &&
                !memcmp(y.serial, "SN-0123456789ABC", sizeof y.serial));
         memcpy(b, wire, sizeof wire);
         b[36] = 0xA5U;
@@ -105,11 +101,9 @@ int main(void)
     }
     {
         const uint8_t wire[32] = {
-            0x02U, 0x01U, 0x01U, 0x00U,
-            0x46U, 0x57U, 0x2DU, 0x31U, 0x32U, 0x2EU, 0x33U, 0x34U,
-            0x2EU, 0x35U, 0x36U, 0x41U,
-            0x53U, 0x4EU, 0x2DU, 0x30U, 0x31U, 0x32U, 0x33U, 0x34U,
-            0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x41U, 0x42U, 0x43U,
+            0x02U, 0x01U, 0x01U, 0x00U, 0x46U, 0x57U, 0x2DU, 0x31U, 0x32U, 0x2EU, 0x33U,
+            0x34U, 0x2EU, 0x35U, 0x36U, 0x41U, 0x53U, 0x4EU, 0x2DU, 0x30U, 0x31U, 0x32U,
+            0x33U, 0x34U, 0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x41U, 0x42U, 0x43U,
         };
         spk_accept_t x = {
             .version = 2U,
@@ -160,10 +154,9 @@ int main(void)
         assert_wire(b, wire, sizeof wire);
         assert(!spk_decode_params(wire, 15U, &y));
         assert(spk_decode_params(wire, 16U, &y));
-        assert(y.volume == 80U && y.tones[0] == 2U && y.tones[1] == 5U &&
-               y.tones[2] == 7U && y.mute_s == 300U && y.lost_tone == 4U &&
-               y.delay_s == 15U && y.lost_volume == 0xFFU && y.led == 1U &&
-               y.vibrate == 0U);
+        assert(y.volume == 80U && y.tones[0] == 2U && y.tones[1] == 5U && y.tones[2] == 7U &&
+               y.mute_s == 300U && y.lost_tone == 4U && y.delay_s == 15U &&
+               y.lost_volume == 0xFFU && y.led == 1U && y.vibrate == 0U);
         memcpy(b, wire, sizeof wire);
         b[16] = 0xA5U;
         assert(spk_decode_params(b, 17U, &y));
