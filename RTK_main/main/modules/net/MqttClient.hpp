@@ -68,6 +68,11 @@ public:
     {
         caPort_ = port;
     }
+    /** @brief 绑定 G6-2 配置及事件端口。 @param port: 配置读写与交接。 @note 启动期。 */
+    void bindCfgPort(CfgPort port) noexcept
+    {
+        cfgPort_ = port;
+    }
     /** @brief 当前是否应推迟正式槽改绑。 @return 在途操作仍需要原绑定。 */
     [[nodiscard]] bool blocksCaRefresh() const noexcept;
     /** @brief 检查已验证会话能否沿用。 @param hash: 新正式槽的完整摘要。 @return 本次改绑无需重连。 */
@@ -291,6 +296,7 @@ private:
     Requests requests_{};
     FencePort fence_{};
     CaPort caPort_{};
+    CfgPort cfgPort_{};
     ca::Hash trialHash_{};
     const char *caReason_{};
     uint32_t caDeadline_{};

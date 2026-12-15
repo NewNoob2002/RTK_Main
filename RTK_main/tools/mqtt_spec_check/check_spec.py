@@ -72,7 +72,11 @@ def schema_refs(node):
 
 
 def load_schemas():
-    paths = sorted((MQTT / "schema").glob("*.json")) + [MQTT / "ca3/ca3.json", MQTT / "v1_1/v1_1.json"]
+    paths = sorted((MQTT / "schema").glob("*.json")) + [
+        MQTT / "ca3/ca3.json",
+        MQTT / "v1_1/v1_1.json",
+        MQTT / "cfg/cfg.json",
+    ]
     schemas = {path.stem: read_json(path) for path in paths}
     registry = Registry().with_resources(
         (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
@@ -453,6 +457,98 @@ def check_v1_1(schemas, registry):
     return len(vectors["cases"]) + len(vectors["messages"])
 
 
+CFG_ALLOWED_ERRORS = {
+    "cfg.keys": {1, 2, 3, 7, 10},
+    "cfg.get": {1, 2, 3, 7, 10},
+    "cfg.set": {1, 2, 3, 5, 6, 7, 9, 10, 67},
+}
+
+
+def check_cfg(schemas, registry):
+    vectors = read_json(MQTT / "cfg/vectors.json")
+    seen_cases = set()
+    op_coverage = defaultdict(set)
+    for vector in vectors["cases"]:
+        case = vector["name"]
+        require(case not in seen_cases, f"{case}: cfg 向量名称重复")
+        seen_cases.add(case)
+        request, response = vector["request"], vector["response"]
+        op, code = request["op"], response["code"]
+        valid = vector.get("valid_request", True)
+        secure = vector.get("secure", True)
+        validate(schemas, registry, "cfg", "request", request, valid, case)
+        require(request["id"] == response["id"], f"{case}: 应答 ID")
+        require(len(compact(request)) <= 1500 and len(compact(response)) <= 1024,
+                f"{case}: 超包")
+        require(valid or code in (1, 2, 3), f"{case}: 结构不合法的请求应失败")
+        require(op in CFG_ALLOWED_ERRORS, f"{case}: 未知 op")
+        op_coverage[op].add(code == 0)
+        if code == 0:
+            definition = {
+                "cfg.keys": "keys_response",
+                "cfg.get": "get_response",
+                "cfg.set": "set_response",
+            }[op]
+            validate(schemas, registry, "cfg", definition, response, case=case)
+            data = response["data"]
+            if op == "cfg.keys":
+                require(data["page"] == request["args"].get("page", 0),
+                        f"{case}: 页号与请求不符")
+                require(0 <= data["page"] < data["pages"], f"{case}: 页号越界")
+                require(len(compact(response)) <= 1024, f"{case}: keys 页超包")
+                for entry in data["keys"]:
+                    require(isinstance(entry["k"], str) and entry["mode"] in ("rw", "staged", "ro"),
+                            f"{case}: 键描述")
+            elif op == "cfg.get":
+                require(set(data["values"]) == set(request["args"]["keys"]),
+                        f"{case}: get 返回键集合")
+                for key in request["args"]["keys"]:
+                    if key in ("ntrip.pass", "mqtt.pass", "net.pass"):
+                        require(data["values"][key] in ("***", ""), f"{case}: 密钥掩码")
+            else:
+                require(data["applied"] is True, f"{case}: set applied")
+        else:
+            validate(schemas, registry, "common", "error", response, case=case)
+            require(code in CFG_ALLOWED_ERRORS[op], f"{case}: {op} 不允许错误码 {code}")
+            data = response["data"]
+            if code == 2 and op == "cfg.set" and data.get("group") == "bearer":
+                require(data == {"group": "bearer"}, f"{case}: bearer 错误 data")
+            elif (
+                code in (3, 7)
+                and not (op == "cfg.set" and code == 7 and not secure)
+                and not (op == "cfg.keys" and code == 3)
+            ):
+                require(isinstance(data.get("key"), str) and data["key"], f"{case}: 错误 key")
+            elif code == 9:
+                require(isinstance(data.get("cfg_rev"), int), f"{case}: 冲突 cfg_rev")
+            elif code == 67:
+                require(isinstance(data.get("key"), str) and isinstance(data.get("owner"), str),
+                        f"{case}: CFG_APPLY_FAIL data")
+            else:
+                require(data == {}, f"{case}: 一般错误 data 必须为空")
+
+    require(all(outcomes == {True, False} for outcomes in op_coverage.values())
+            and set(op_coverage) == set(CFG_ALLOWED_ERRORS), "cfg 操作正反例覆盖不全")
+
+    msg_coverage = defaultdict(set)
+    for vector in vectors["messages"]:
+        case = vector.get("name", vector["schema"])
+        definition = vector["schema"]
+        valid = vector.get("valid", True)
+        payload = vector["payload"]
+        validate(schemas, registry, "cfg", definition, payload, valid, case)
+        require(len(compact(payload)) <= 1024, f"{case}: cfg 上行超包")
+        if valid and definition == "keys_response":
+            require(0 <= payload["data"]["page"] < payload["data"]["pages"],
+                    f"{case}: 分页")
+        msg_coverage[definition].add(valid)
+
+    require(msg_coverage["event"] == {True, False}, "dev.cfg 事件正反例覆盖不全")
+    require(True in msg_coverage["keys_response"] and True in msg_coverage["get_response"]
+            and True in msg_coverage["set_response"], "cfg 应答消息覆盖不全")
+    return len(vectors["cases"]) + len(vectors["messages"])
+
+
 def main():
     schemas, registry = load_schemas()
     print(f"PASS {len(schemas)} Draft-07 Schema 及全部引用")
@@ -471,6 +567,7 @@ def main():
     print(f"PASS {len(message_vectors['cases'])} 个事件/在线状态/兼容消息向量")
     print(f"PASS {check_ca3(schemas, registry)} 个 CA3 扩展向量")
     print(f"PASS {check_v1_1(schemas, registry)} 个 v1.1 扩展向量")
+    print(f"PASS {check_cfg(schemas, registry)} 个 G6 配置扩展向量")
 
 
 if __name__ == "__main__":

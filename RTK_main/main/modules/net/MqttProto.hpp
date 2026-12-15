@@ -9,6 +9,7 @@
 
 #include "web_proto/JsonParser.hpp"
 #include "modules/net/MqttCa.hpp"
+#include "modules/net/MqttCfg.hpp"
 #include "modules/net/MqttFence.hpp"
 
 namespace web {
@@ -218,10 +219,11 @@ enum class Dispatch : uint8_t { kDrop, kPending, kReply };
 
 class Requests final {
 public:
-    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @return 调度结果。 @note 仅 kNet。 */
+    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @param cfgPort: 配置端口。 @return 调度结果。 @note 仅 kNet。 */
     [[nodiscard]] Dispatch handle(std::string_view json, std::span<char> rx, FencePort port,
                                   DeviceState device, uint32_t received, bool oversized,
-                                  CaPort caPort = {}, bool secure = false) noexcept;
+                                  CaPort caPort = {}, bool secure = false,
+                                  CfgPort cfgPort = {}) noexcept;
 
     /** @brief 查询并记录完成的存储请求。 @retval 已有新终态。 @note 仅 kNet；完成前保持 RX 不变。 */
     [[nodiscard]] bool complete() noexcept;
@@ -256,26 +258,34 @@ private:
             Reply reply{};
             ca::Info ca;
         };
+        std::array<uint8_t, kMaxCfgItems> cfgKeys{};
         uint32_t id{};
         bool valid{};
         Op caOp{Op::kUnknown};
         ca::Target caTarget{};
         bool caFinal{};
+        uint8_t cfgKeyCount{};
     };
     static constexpr size_t kTokenCapacity = 32U;
     static constexpr size_t kCacheEntries = 8U;
-    static constexpr size_t kCacheBudgetBytes = 960U;
+    // cfg.get 需要随终态保存键列表以精确重放；8 项缓存上限相应扩至 1152 B。
+    static constexpr size_t kCacheBudgetBytes = 1152U;
     static_assert(sizeof(std::array<Entry, kCacheEntries>) <= kCacheBudgetBytes);
 
-    /** @brief 解析标准 S0 下行 JSON 信封与参数。 @param json: 原始 JSON。 @param rx: 可覆盖解码工作区。 @param received: 收到时刻。 @param oversized: 包超限。 @param caPort: CA 端口。 @param secure: TLS 会话。 */
+    /** @brief 解析标准 S0 下行 JSON 信封与参数。 @param json: 原始 JSON。 @param rx: 可覆盖解码工作区。 @param received: 收到时刻。 @param oversized: 包超限。 @param caPort: CA 端口。 @param secure: TLS 会话。 @param cfgPort: 配置端口。 */
     void parseIncoming(std::string_view json, std::span<char> rx, uint32_t received, bool oversized,
-                       const CaPort &caPort, bool secure) noexcept;
+                       const CaPort &caPort, bool secure, const CfgPort &cfgPort) noexcept;
+
+    /** @brief 解析并派发 cfg.* 请求。 @param doc: JSON 文档。 @param argsToken: args 字段 token。 @param cfgPort: 配置端口。 @param secure: TLS 已校验证书。 @note 仅 kNet。 */
+    void parseCfgIncoming(const web::JsonDoc &doc, int32_t argsToken, const CfgPort &cfgPort,
+                          bool secure) noexcept;
 
     /** @brief 派发已解码的 CA3 请求。 @param caPort: CA 端口。 @retval 派发结果。 */
     [[nodiscard]] Dispatch dispatchCaRequest(const CaPort &caPort) noexcept;
 
-    /** @brief 尝试直接在 kNet 侧完成本地即时应答（caps/status/无时间戳 remote）。 @param device: 设备状态。 @param caPort: CA 端口。 @retval true 已记入缓存可直接应答。 */
-    [[nodiscard]] bool tryLocalReply(const DeviceState &device, const CaPort &caPort) noexcept;
+    /** @brief 尝试直接在 kNet 侧完成本地即时应答（caps/status/无时间戳 remote）。 @param device: 设备状态。 @param caPort: CA 端口。 @param cfgPort: 配置端口。 @retval true 已记入缓存可直接应答。 */
+    [[nodiscard]] bool tryLocalReply(const DeviceState &device, const CaPort &caPort,
+                                     const CfgPort &cfgPort) noexcept;
 
     /** @brief 选择缓存应答或准备重读缓存页。 @param id: S0 请求编号。 @retval 已可直接应答。 @note 仅 kNet，交换区已初始化。 */
     [[nodiscard]] bool selectCached(uint32_t id) noexcept;
@@ -289,16 +299,24 @@ private:
     std::array<web::JsonToken, kTokenCapacity> tokens_{};
     std::array<Entry, kCacheEntries> cache_{};
     std::array<char, kPageBytes> page_{};
+    std::array<char, kTxBytes> cfgReply_{};
     Exchange exchange_{};
     CaWork caWork_{};
+    CfgWork cfgWork_{};
+    CfgPort activeCfgPort_{};
+    std::array<uint8_t, kMaxCfgItems> cfgKeys_{};
     std::optional<bool> remoteAlarmEvent_{};
     uint32_t pageId_{};
+    uint32_t cfgReplyId_{};
     uint8_t next_{};
     uint8_t selected_{};
+    uint8_t cfgKeyCount_{};
+    uint16_t cfgReplySize_{};
     bool havePage_{};
     bool pending_{};
     bool caPending_{};
     bool caCompleted_{};
+    bool cfgPending_{};
 };
 
 } // namespace app::mqtt

@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "modules/fence/FenceStore.hpp"
+#include "modules/net/MqttCfg.hpp"
 
 namespace app::mqtt {
 
@@ -66,9 +67,12 @@ enum class Op : uint8_t {
     kCaGet,
     kCaSet,
     kCaReset,
+    kCfgKeys,
+    kCfgGet,
+    kCfgSet,
     kUnknown
 };
-enum class EventKind : uint8_t { kNone, kChanged, kAlarm, kBoot, kNet };
+enum class EventKind : uint8_t { kNone, kChanged, kAlarm, kBoot, kNet, kCfg };
 
 struct Event {
     fence::Stamp stamp{};
@@ -82,6 +86,9 @@ struct Event {
     EventKind kind{};
     bool enter{};
     bool alarm{};
+    uint32_t cfgRev{};
+    settings::CfgGroup cfgGroup{};
+    settings::Caller cfgSrc{};
 };
 
 /** 紧凑报警档案项（4 B），复用 Reply 联合体以零增量缓存全表应答。 */
@@ -127,6 +134,11 @@ struct Reply {
     uint8_t fix{};
     uint8_t alarm{};
     bool hasIfVer{};
+    uint32_t cfgRev{};
+    uint8_t errKey{};
+    uint8_t errKind{};
+    uint8_t errGroup{};
+    uint8_t errOwner{};
 };
 
 struct Exchange {

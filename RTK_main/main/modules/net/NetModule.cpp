@@ -632,6 +632,7 @@ fw::Result NetModule::init() noexcept
     static_cast<void>(context_->data.ntripConfig.read(rt_->configRev));
     static_cast<void>(context_->data.mqttConfig.read(rt_->mqttRev));
     rt_->mqtt.bindCaPort(mqtt::caPort());
+    rt_->mqtt.bindCfgPort(mqtt::cfgPort());
     refreshMqttCa();
     if (!rt_->httpProbe.bindScratch(rt_->ntripTx)) {
         return fw::Result::kInvalidState;
