@@ -284,9 +284,15 @@ fieldset:disabled [data-control=ready], .tab-list .button:disabled { opacity: va
     outline: var(--focus-width) solid var(--c-focus);
     outline-offset: var(--focus-offset);
 }
+.toggle input:focus:not(:focus-visible) + .toggle-mark {
+    outline: none;
+}
 .segmented input:focus + span {
-    outline: var(--focus-width) solid var(--c-focus);
-    outline-offset: calc(-1 * var(--focus-width));
+    outline: none;
+    box-shadow: inset 0 0 0 var(--focus-width) var(--c-focus);
+}
+.segmented input:focus:not(:focus-visible) + span {
+    box-shadow: none;
 }
 
 /* 分段控件：M3 outlined segmented button，外框胶囊 + 内部细分隔线。 */
@@ -315,6 +321,9 @@ fieldset:disabled [data-control=ready], .tab-list .button:disabled { opacity: va
     cursor: pointer;
     white-space: nowrap;
 }
+.segmented label:first-child span { border-radius: var(--radius-badge) 0 0 var(--radius-badge); }
+.segmented label:last-child span { border-radius: 0 var(--radius-badge) var(--radius-badge) 0; }
+.segmented label:only-child span { border-radius: var(--radius-badge); }
 .segmented :checked + span {
     background: var(--c-secondary-soft);
     color: var(--c-secondary-ink);
@@ -756,6 +765,8 @@ fieldset:disabled .segmented[data-control=ready] :disabled + span { opacity: 1; 
     .card-body-flush { padding: 0; }
     .save-bar { padding: 12px 14px; }
     .segmented { border-radius: var(--radius-control); }
+    .segmented label:first-child span,
+    .segmented label:last-child span { border-radius: 0; }
     .button, .control, .toggle, .segmented span, .nav-link { min-height: var(--target-phone); }
     .tab-list .tab-btn { min-height: var(--target-phone); }
     .button, .button-icon { min-width: var(--target-phone); }

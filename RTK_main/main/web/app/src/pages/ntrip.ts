@@ -118,10 +118,10 @@ export function ntripPage(ctx: PageContext): ShellPage {
     const mountExtra = stack([fetchHint, tblBody]);
 
     const form = buildDraftForm(ctx, host, [
-        ["ntrip.enable", t(lang, "ntripOn"), "switch", { full: true }],
+        ["ntrip.enable", t(lang, "ntripOn"), "switch"],
+        ["ntrip.tls", t(lang, "ntripTls"), "switch"],
         ["ntrip.host", t(lang, "ntripH"), "text", { full: true }],
         ["ntrip.port", t(lang, "ntripP"), "number"],
-        ["ntrip.tls", t(lang, "ntripTls"), "switch"],
         ["ntrip.gga_interval", t(lang, "ntripG"), "number", { unit: "s", hint: "0–60 s" }],
         ["ntrip.mount", t(lang, "ntripM"), "text", { full: true, inlineAction: fetchBtn.el, after: mountExtra }],
         ["ntrip.user", t(lang, "netUsr"), "text"],

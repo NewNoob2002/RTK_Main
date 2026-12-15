@@ -139,8 +139,9 @@ test.describe("E-20/E-22/E-23 confirmed update and rollback", () => {
             await page.setViewportSize({ width, height });
             const positions = await page.locator("main").evaluate((main) => {
                 const alert = main.querySelector(":scope > .alert")!.getBoundingClientRect();
-                const card = main.querySelector("[data-card=firmware-info]")!.getBoundingClientRect();
-                return { sameLeft: alert.left === card.left, sameRight: alert.right === card.right };
+                const info = main.querySelector("[data-card=firmware-info]")!.getBoundingClientRect();
+                const update = main.querySelector("[data-card=firmware-update]")!.getBoundingClientRect();
+                return { sameLeft: alert.left === info.left, sameRight: alert.right === update.right };
             });
             expect(positions).toEqual({ sameLeft: true, sameRight: true });
         }

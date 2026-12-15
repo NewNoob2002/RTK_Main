@@ -50,14 +50,35 @@
 }
 .pb-mount-extra { margin-top: var(--s-2); }
 [data-card="n-mq"] .pb-fg { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+[data-card="n-mq"] .readouts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-gap: var(--s-2); gap: var(--s-2);
+}
+[data-card="n-mq"] .readouts > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-gap: var(--s-1); gap: var(--s-1);
+    padding: var(--s-2) var(--s-3);
+    border: var(--line) solid var(--c-divider-soft);
+    border-radius: var(--radius-control);
+    background: var(--c-surface-footer);
+}
+[data-card="n-mq"] .readouts dt { font-size: var(--text-caption); white-space: normal; }
+[data-card="n-mq"] .readouts dd { text-align: left; font-weight: 600; }
+[data-card="g-cu"] .stepper { max-width: 220px; }
+[data-card="b-wl"] th:last-child,
+[data-card="b-wl"] td:last-child { width: 1%; white-space: nowrap; text-align: right; }
 
 @media (min-width: 640px) {
     .pb-fg { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: var(--s-4); gap: var(--s-4); }
+    .pb-fg > .toggle { align-self: end; }
     .pb-ff { grid-column: 1 / -1; }
+    [data-card="n-mq"] .readouts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (min-width: 1024px) {
     .pb-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-    .pb-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pb-two { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
 }
 /* 仅剩实时卡（无 4G 的机型）时占满一行，避免空出 2fr 列。 */
 .pb-split.pb-single { grid-template-columns: minmax(0, 1fr); }
@@ -68,4 +89,6 @@
     .pb-t .control { min-height: var(--target-phone); }
     .pb-toolbar { padding: 10px 14px; }
     .pb-toolbar-end { margin-left: 0; }
+    [data-card="b-wl"] th:last-child,
+    [data-card="b-wl"] td:last-child { width: auto; text-align: left; }
 }

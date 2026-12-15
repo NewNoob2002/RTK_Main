@@ -391,8 +391,11 @@ export function certs(ctx: PageContext): ShellPage {
     render();
     if (deviceReady(ctx)) void refreshAll();
     return {
-        el: h("div", { attrs: { class: "page-stack" } },
-            [warning, locked.el, result.el, ...CA_TARGETS.map((target) => slots[target].el), deleteDialog.el]),
+        el: h("div", { attrs: { class: "page-stack" } }, [
+            warning, locked.el, result.el,
+            h("div", { attrs: { class: "cert-grid" } }, CA_TARGETS.map((target) => slots[target].el)),
+            deleteDialog.el,
+        ]),
         local: true,
     };
 }

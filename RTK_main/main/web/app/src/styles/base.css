@@ -16,6 +16,7 @@ h1 { font-size: var(--text-title); font-weight: 500; letter-spacing: -.01em; lin
 h2 { font-size: var(--text-card); font-weight: 500; letter-spacing: -.005em; line-height: 1.3; }
 h3 { font-size: var(--text-body); font-weight: 500; }
 :focus { outline: var(--focus-width) solid var(--c-focus); outline-offset: var(--focus-offset); }
+:focus:not(:focus-visible) { outline: none; }
 h1:focus { outline: none; }
 [hidden] { display: none !important; }
 .muted { color: var(--c-text-muted); }

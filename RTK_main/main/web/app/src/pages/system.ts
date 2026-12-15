@@ -257,8 +257,7 @@ export function system(ctx: PageContext) {
     return {
         el: h("div", { attrs: { class: "page-stack" } }, [
             h("div", { attrs: { class: "pb-two" } }, [panels[0]!.el, panels[1]!.el]),
-            account.el,
-            panels[2]!.el,
+            h("div", { attrs: { class: "pb-two" } }, [account.el, panels[2]!.el]),
             panels[3]!.el,
             confirmation.el,
         ]),

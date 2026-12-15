@@ -295,6 +295,8 @@ export function firmware(ctx: PageContext) {
     for (const slice of ["op", "pending", "hello"] as const) scope.add(store.subscribe(slice, render));
     render();
     if (store.get("conn").state === "online" && store.get("op") === "idle") void refreshInfo();
-    return { el: h("div", { attrs: { class: "page-stack" } },
-        [...panels.map(({ el }) => el), uploadDialog.el, rollbackDialog.el]), controls };
+    return { el: h("div", { attrs: { class: "page-stack" } }, [
+        h("div", { attrs: { class: "pb-two" } }, panels.map(({ el }) => el)),
+        uploadDialog.el, rollbackDialog.el,
+    ]), controls };
 }
