@@ -222,6 +222,8 @@ PeerAddr peerAddr(httpd_req_t *req) noexcept
     sockaddr_in addr{};
     socklen_t len = sizeof(addr);
     // 取不到 IPv4 对端时退回共享未知槽，仍受限流，不能放行。
+    // BSD/lwIP getpeername 需要 sockaddr *，sockaddr_in 为标准 IPv4 地址类型。
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     if (lwip_getpeername(fd, reinterpret_cast<sockaddr *>(&addr), &len) != 0 ||
         len != sizeof(addr) || addr.sin_family != AF_INET) {
         return kUnknownPeer;
