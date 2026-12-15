@@ -418,13 +418,14 @@ auto httpBytes(std::span<const uint8_t, 42U> base, std::span<const uint8_t, 4U> 
 /** @brief 按 ADR-0029 §2（4 字节头：ver/rsv/u16 len LE）生成期望的合并 NTRIP 记录。 */
 auto ntripBytes(uint8_t tls, bool enabled = true)
 {
-    std::array<uint8_t, 235U> raw{3U, 0U, 235U, 0U};
+    std::array<uint8_t, 236U> raw{3U, 0U, 236U, 0U};
     std::ranges::copy(std::span{kNtrip}.first<113U>(), std::span{raw}.subspan<4U>().begin());
     std::ranges::copy(std::span{kNtrip}.subspan<113U, 17U>(),
                       std::span{raw}.subspan<164U>().begin());
     std::ranges::copy(std::span{kNtrip}.last<5U>(), std::span{raw}.subspan<228U>().begin());
     raw[230U] = static_cast<uint8_t>(enabled);
     raw[233U] = tls;
+    raw[235U] = 1U; // ca_custom 默认严格校验。
     return raw;
 }
 

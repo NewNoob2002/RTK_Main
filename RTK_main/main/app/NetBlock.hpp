@@ -28,7 +28,8 @@ struct NetBlock {
 inline constexpr size_t kNetBlockBaseBytes = 7984U;
 inline constexpr size_t kFenceModuleBaseBytes = 2192U;
 // ESP32 实测请求缓冲 +192 B，分块状态和发送偏移合计 +8 B，围栏统计 +8 B，首次越界时延 +28 B（对齐后 +32 B）。
-inline constexpr size_t kNetFenceGrowthBytes = 3432U;
+// 0x12 v1：caster 状态码、各连接槽 TLS 校验开关与槽位校验位，ESP32 实测 +16 B（13608→13624）。
+inline constexpr size_t kNetFenceGrowthBytes = 3448U;
 static_assert(sizeof(NetBlock) + sizeof(FenceModule) <=
               kNetBlockBaseBytes + kFenceModuleBaseBytes + kNetFenceGrowthBytes);
 #endif

@@ -486,35 +486,209 @@ core::PhoneNtripConfig BtLinkModule::onReadNtrip(const void *ctx) noexcept
     return out;
 }
 
-bool BtLinkModule::onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw, uint32_t) noexcept
+namespace {
+
+/** @brief RtcmSourceMode 转设置文本。 @param mode: 来源。 @retval "auto"/"phone"/"ntrip"。 */
+const char *rtcmSourceText(cellular::RtcmSourceMode mode) noexcept
 {
-    auto *self = static_cast<BtLinkModule *>(ctx);
-    if (self == nullptr || self->context_ == nullptr || self->ntrip_ticket_.seq != 0U) {
-        return false;
+    switch (mode) {
+    case cellular::RtcmSourceMode::kPhone:
+        return "phone";
+    case cellular::RtcmSourceMode::kNtrip:
+        return "ntrip";
+    case cellular::RtcmSourceMode::kAuto:
+        break;
     }
-    auto cfg = self->context_->data.ntripConfig.read();
-    if (cellular::decodeNtripPhoneConfig(raw, cfg) != cellular::NtripPhoneError::kOk) {
-        return false;
-    }
+    return "auto";
+}
+
+/**
+ * @brief 在组写令牌持有期间补入本地专用设置，独立栈帧避免与 settings 投递路径叠加。
+ * @param data: 事务暂存槽所属数据中心。
+ * @param cfg: 已校验的目标配置。
+ * @note 仅 kLink，与 Storage 命令同任务，提交后、执行前调用。
+ */
+[[gnu::noinline]] void stagePhoneNtripExt(data::DataCenter &data,
+                                          const cellular::NtripConfig &cfg) noexcept
+{
+    auto patch = data.ntripPatch.read();
+    patch.mask |= kNtripPhoneExtPatch;
+    patch.value.tls = cfg.tls;
+    patch.value.rev2 = cfg.rev2;
+    patch.value.caCustom = cfg.caCustom;
+    data.ntripPatch.write(patch);
+}
+
+} // namespace
+
+/**
+ * @brief 以手机身份提交 0x12 组写；v1 额外写 GGA/来源，并在令牌持有期补入 tls/rev2/ca_custom。
+ * @param self: 蓝牙模块。
+ * @param cfg: 已解码的目标配置。
+ * @param ext: 是否为 v1 报文。
+ * @retval true 已提交，结果经 onNtripResult 轮询。
+ * @note 仅 kLink；与 Storage 命令同任务，补丁写入发生在命令执行前。
+ */
+bool BtLinkModule::submitNtrip(BtLinkModule &self, const cellular::NtripConfig &cfg,
+                               bool ext) noexcept
+{
     constexpr size_t kPortDigits = 5U;
     std::array<char, kPortDigits> port{};
-    const auto end = std::to_chars(port.begin(), port.end(), cfg.port);
+    const auto portEnd = std::to_chars(port.begin(), port.end(), cfg.port);
+    constexpr size_t kGgaDigits = 3U; // 0..60 最多两位，留一位余量。
+    std::array<char, kGgaDigits> gga{};
+    const auto ggaEnd = std::to_chars(gga.begin(), gga.end(), cfg.ggaIntervalS);
     using settings::KeyId;
     const std::array fields{settings::FieldWrite{KeyId::kNtripEnable, cfg.enable ? "1" : "0"},
                             settings::FieldWrite{KeyId::kNtripHost, cfg.host.data()},
-                            settings::FieldWrite{KeyId::kNtripPort, {port.data(), end.ptr}},
+                            settings::FieldWrite{KeyId::kNtripPort, {port.data(), portEnd.ptr}},
                             settings::FieldWrite{KeyId::kNtripMount, cfg.mount.data()},
                             settings::FieldWrite{KeyId::kNtripUser, cfg.user.data()},
-                            settings::FieldWrite{KeyId::kNtripPass, cfg.pass.data()}};
-    return self->context_->settings.setNetGroup(fields, settings::Caller::kPhone,
-                                                self->ntrip_ticket_) == settings::Error::kOk;
+                            settings::FieldWrite{KeyId::kNtripPass, cfg.pass.data()},
+                            settings::FieldWrite{KeyId::kNtripGga, {gga.data(), ggaEnd.ptr}},
+                            settings::FieldWrite{KeyId::kRtcmSource, rtcmSourceText(cfg.source)}};
+    // 旧 112 B 报文只写 6 个基础字段，GGA/来源保持现值。
+    const auto selected = ext ? std::span{fields} : std::span{fields}.first(6U);
+    auto &context = *self.context_;
+    const auto err =
+        context.settings.setNetGroup(selected, settings::Caller::kPhone, self.ntrip_ticket_);
+    if (err != settings::Error::kOk) {
+        namespace ce = cellular::ntrip_conn_error;
+        onRecordNtripError(&self, err == settings::Error::kBadValue ? ce::kBadConfig
+                                  : err == settings::Error::kBusy   ? ce::kBusy
+                                                                    : ce::kOther);
+        return false;
+    }
+    if (ext) {
+        stagePhoneNtripExt(context.data, cfg);
+    }
+    self.ntrip_rejected_while_pending_ = false;
+    return true;
+}
+
+bool BtLinkModule::onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw, uint32_t) noexcept
+{
+    return applyPhoneNtrip(ctx, raw, false);
+}
+
+/** @brief 0x12 v1 设置（124 B）。 @param ctx: 蓝牙模块。 @param raw: 报文。 @retval true 已提交。 @note 仅 kLink。 */
+bool BtLinkModule::onSetNtripV1(void *ctx, std::span<const uint8_t> raw, uint32_t) noexcept
+{
+    return applyPhoneNtrip(ctx, raw, true);
+}
+
+/**
+ * @brief 合并旧版或 v1 写入，按最终生效的 TLS 设置检查 CA。
+ * @param ctx: 蓝牙模块。
+ * @param raw: 已补齐基础字段的报文。
+ * @param ext: 是否有 v1 扩展。
+ * @retval true 已提交异步设置。
+ * @note 仅 kLink，配置副本只在本次调用内有效。
+ */
+bool BtLinkModule::applyPhoneNtrip(void *ctx, std::span<const uint8_t> raw, bool ext) noexcept
+{
+    auto *self = static_cast<BtLinkModule *>(ctx);
+    if (self == nullptr || self->context_ == nullptr) {
+        return false;
+    }
+    if (self->ntrip_ticket_.seq != 0U) {
+        onRecordNtripError(ctx, cellular::ntrip_conn_error::kBusy);
+        return false;
+    }
+    auto cfg = self->context_->data.ntripConfig.read();
+    if (raw.size() != (ext ? cellular::kNtripPhoneV1Bytes : cellular::kNtripPhoneBytes) ||
+        cellular::decodeNtripPhoneConfig(raw.first(cellular::kNtripPhoneBytes), cfg) !=
+            cellular::NtripPhoneError::kOk ||
+        (ext && cellular::decodeNtripPhoneExt(raw, cfg) != cellular::NtripPhoneError::kOk)) {
+        onRecordNtripError(ctx, cellular::ntrip_conn_error::kBadConfig);
+        return false;
+    }
+    // 关闭 NTRIP 时不拦截，避免 CA 过期后无法停用。
+    if (cfg.enable && cfg.tls && cfg.caCustom &&
+        !ca::usable(ca::slotCa(ca::Target::kNtrip).state)) {
+        onRecordNtripError(ctx, cellular::ntrip_conn_error::kNoCa);
+        return false;
+    }
+    return submitNtrip(*self, cfg, ext);
+}
+
+/**
+ * @brief 记录 0x12 v1 设置错误，查询时覆盖 conn_error，直到下一次保存成功
+ * @param ctx: 蓝牙模块
+ * @param code: conn_error 编号（与 0x32 对齐）
+ * @note 仅 kLink。
+ */
+void BtLinkModule::onRecordNtripError(void *ctx, uint8_t code) noexcept
+{
+    auto *self = static_cast<BtLinkModule *>(ctx);
+    if (self != nullptr) {
+        self->ntrip_set_err_ = code;
+        self->ntrip_rejected_while_pending_ = self->ntrip_ticket_.seq != 0U;
+    }
+}
+
+/**
+ * @brief 组 0x12 v1 查询应答：112 B 旧布局 + 12 B TLS/CA/连接状态扩展
+ * @param ctx: 蓝牙模块
+ * @retval 124 B 应答
+ * @note 仅 kLink；未提交成功的 SET 错误码会覆盖 conn_error。
+ */
+core::PhoneNtripReply BtLinkModule::onReadNtripV1(const void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    core::PhoneNtripReply out{};
+    if (self == nullptr || self->context_ == nullptr) {
+        return out;
+    }
+    const auto &data = self->context_->data;
+    uint32_t revision = 0U;
+    const auto cfg = data.ntripConfig.read(revision);
+    auto ntrip = data.ntripStatus.read();
+    if (ntrip.configRev != revision) {
+        // kNet 尚未应用新配置，不把旧会话标为新配置已建立。
+        ntrip = {};
+    }
+    const auto netCfg = data.netConfig.read();
+    const auto netSnap = data.netStatus.read();
+    const bool netEnabled = netCfg.available && netCfg.enable;
+    auto status = cellular::ntripPhoneLinkStatus({
+        .state = ntrip.state,
+        .error = ntrip.error,
+        .casterCode = ntrip.casterCode,
+        .tls = cfg.tls,
+        .netEnabled = netEnabled,
+        .netReady = netEnabled && netSnap.pdpUp,
+        .wanted = cfg.enable && cfg.mount[0] != '\0',
+    });
+    if (self->ntrip_set_err_ != 0U) {
+        status.connError = self->ntrip_set_err_;
+        if (self->ntrip_set_err_ == cellular::ntrip_conn_error::kNoCa) {
+            status.tlsState = cellular::ntrip_tls_state::kFailed;
+        }
+    }
+    const auto all = std::span{out};
+    cellular::encodeNtripPhoneConfig(cfg, cellular::ntripPhoneStatus(ntrip.state),
+                                     all.first<cellular::kNtripPhoneBytes>());
+    // ca::State 底层类型为 uint8_t，转换无损。
+    const auto caState = static_cast<uint8_t>(ca::slotCa(ca::Target::kNtrip).state);
+    cellular::encodeNtripPhoneExt(cfg, caState, status, all.last<cellular::kNtripPhoneExtBytes>());
+    return out;
 }
 
 /** @brief 查询 0x12 事务结果。 @param ctx: 蓝牙模块。 @retval 结果，待完成时为空。 @note 仅 kLink。 */
 std::optional<bool> BtLinkModule::onNtripResult(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
-    return pollTicket(self->context_->settings, self->ntrip_ticket_);
+    const auto saved = pollTicket(self->context_->settings, self->ntrip_ticket_);
+    if (saved.has_value()) {
+        // 先受理的事务保存成功，不能清掉随后一次 SET 的忙错误。
+        if (!*saved) {
+            self->ntrip_set_err_ = cellular::ntrip_conn_error::kOther;
+        } else if (!self->ntrip_rejected_while_pending_) {
+            self->ntrip_set_err_ = cellular::ntrip_conn_error::kNone;
+        }
+    }
+    return saved;
 }
 
 void BtLinkModule::onCancelNtrip(void *ctx) noexcept
@@ -1347,6 +1521,9 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
 #endif
         .readNtrip = &BtLinkModule::onReadNtrip,
         .setNtrip = &BtLinkModule::onSetNtrip,
+        .readNtripV1 = &BtLinkModule::onReadNtripV1,
+        .setNtripV1 = &BtLinkModule::onSetNtripV1,
+        .recordNtripError = &BtLinkModule::onRecordNtripError,
         .readJsonServer = &BtLinkModule::onReadJsonServer,
         .setJsonServer = &BtLinkModule::onSetJsonServer,
         .readJsonServerV1 = &BtLinkModule::onReadJsonServerV1,

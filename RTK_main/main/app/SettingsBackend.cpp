@@ -691,13 +691,12 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
                         settings::Ticket &out) noexcept
 {
     auto &data = context(ctx).data;
-    NtripPatch patch{};
-    patch.token = data.ntripNextToken.fetch_add(1U);
-    if (patch.token == 0U) {
-        patch.token = data.ntripNextToken.fetch_add(1U);
+    uint32_t token = data.ntripNextToken.fetch_add(1U);
+    if (token == 0U) {
+        token = data.ntripNextToken.fetch_add(1U);
     }
     uint32_t vacant = 0U;
-    if (!data.ntripToken.compare_exchange_strong(vacant, patch.token)) {
+    if (!data.ntripToken.compare_exchange_strong(vacant, token)) {
         return fw::Result::kBusy;
     }
     const auto key = fields.front().id;
@@ -705,21 +704,23 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     auto operation = StorageVerb::kSetNtripGroup;
     if (apn) {
         operation = StorageVerb::kSetApnGroup;
-        stageApn(data, patch.token, fields);
+        stageApn(data, token, fields);
     } else if (key >= KeyId::kMqttEnable && key < settings::kNtripTls) {
         operation = StorageVerb::kSetMqttGroup;
-        stageMqtt(data, patch.token, fields);
+        stageMqtt(data, token, fields);
     } else {
+        // 仅 NTRIP 分支需要此副本，避免它与 APN、MQTT 暂存及命令投递同时占栈。
+        NtripPatch patch{.token = token};
         for (const auto &field : fields) {
             stageField(field, patch);
         }
         data.ntripPatch.write(patch);
     }
-    fw::Command cmd{.verb = verb(operation), .argLen = sizeof(patch.token)};
-    std::memcpy(cmd.args.data(), &patch.token, sizeof(patch.token));
+    fw::Command cmd{.verb = verb(operation), .argLen = sizeof(token)};
+    std::memcpy(cmd.args.data(), &token, sizeof(token));
     const auto status = postSettingCommand(ctx, Owner::kNet, cmd, caller, out);
     if (fw::isOk(status)) {
-        out.payloadToken = patch.token;
+        out.payloadToken = token;
     } else {
         data.ntripToken.store(0U);
     }

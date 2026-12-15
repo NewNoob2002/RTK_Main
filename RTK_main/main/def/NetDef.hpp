@@ -91,6 +91,11 @@ struct NtripPatch {
 };
 inline constexpr uint16_t kNtripRev2Patch = 1U << 9U;
 inline constexpr uint16_t kNtripTlsPatch = 1U << 8U;
+// 仅手机 0x12 v1 在组写令牌持有期间补入，与基础字段同次提交（无独立设置键）。
+inline constexpr uint16_t kNtripCaCustomPatch = 1U << 10U;
+/** 0x12 v1 扩展位：tls/rev2/ca_custom 可与基础字段同组提交。 */
+inline constexpr uint16_t kNtripPhoneExtPatch =
+    kNtripTlsPatch | kNtripRev2Patch | kNtripCaCustomPatch;
 
 // 低 8 位对应注册表中的 MQTT 键，第 8 位用于 Nav CA 选择。
 inline constexpr uint16_t kMqttClientIdPatch = 1U << 6U;
@@ -163,6 +168,7 @@ struct NetRecovery {
 
 /** kNet 单写的只读状态，不携带凭据。 */
 struct NtripStatus {
+    uint32_t configRev = 0U; // kNet 实际应用的配置版本，合并等待期间仍属于旧会话。
     uint32_t bytes = 0U;
     uint32_t blocks = 0U;
     uint32_t lastDataMs = 0U;
@@ -172,6 +178,7 @@ struct NtripStatus {
     uint32_t tableSkippedInvalid = 0U; // 其中因名称含空白或不可见字符跳过的条数
     cellular::NtripState state = cellular::NtripState::kIdle;
     cellular::NtripError error = cellular::NtripError::kNone;
+    uint16_t casterCode = 0U; // 最近一次 caster 状态码（0x12 v1 偏移 119），未收到为 0
     bool valid = false;
     bool ggaSent = false;
 };

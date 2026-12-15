@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string_view>
 
 #include "cellular/NtripTypes.hpp"
@@ -89,6 +90,23 @@ void testInvalidIpFallsBackToDomain()
         TEST_ASSERT_EQUAL_STRING("fallback.example", cfg.host.data());
         TEST_ASSERT_EQUAL_UINT16(cellular::kNtripDefaultPort, cfg.port);
     }
+}
+
+/** @brief 满宽凭证与原值前缀相同才保留，修改其中一个字段不影响另一个。 */
+void testCredentialPrefixWriteback()
+{
+    cellular::NtripConfig cfg{};
+    std::memcpy(cfg.user.data(), "abcdefghijklmnop-q", 18U);
+    std::memcpy(cfg.pass.data(), "ABCDEFGHIJKLMNOP-Q", 18U);
+    std::array<uint8_t, cellular::kNtripPhoneBytes> buf{};
+    putText(buf, kUserOfs, 16U, "abcdefghijklmnop");
+    putText(buf, kPassOfs, 16U, "ABCDEFGHIJKLMNOP");
+    TEST_ASSERT_EQUAL(cellular::NtripPhoneError::kOk, cellular::decodeNtripPhoneConfig(buf, cfg));
+    TEST_ASSERT_EQUAL_STRING("abcdefghijklmnop-q", cfg.user.data());
+    TEST_ASSERT_EQUAL_STRING("ABCDEFGHIJKLMNOP-Q", cfg.pass.data());
+    buf[kPassOfs] = 'Z';
+    TEST_ASSERT_EQUAL(cellular::NtripPhoneError::kOk, cellular::decodeNtripPhoneConfig(buf, cfg));
+    TEST_ASSERT_EQUAL_STRING("ZBCDEFGHIJKLMNOP", cfg.pass.data());
 }
 
 void testDecodeRejectsInvalidFields()
@@ -203,6 +221,141 @@ void testIpv4TextValidation()
     TEST_ASSERT_FALSE(cellular::parseIpv4Text(""));
 }
 
+/** @brief v1 扩展：0xFF 保持原值，合法值覆盖，越界与版本错误拒绝且不改 cfg。 */
+void testDecodePhoneExtKeepAndValidate()
+{
+    std::array<uint8_t, cellular::kNtripPhoneV1Bytes> buf{};
+    auto ext = std::span{buf}.subspan(cellular::kNtripPhoneBytes);
+    std::fill(ext.begin(), ext.end(), cellular::kNtripPhoneKeep);
+    ext[0] = cellular::kNtripPhoneExtVersion;
+    cellular::NtripConfig cfg{};
+    cfg.tls = true;
+    cfg.rev2 = true;
+    cfg.caCustom = false;
+    cfg.ggaIntervalS = 7U;
+    cfg.source = cellular::RtcmSourceMode::kPhone;
+    TEST_ASSERT_EQUAL(cellular::NtripPhoneError::kOk, cellular::decodeNtripPhoneExt(buf, cfg));
+    TEST_ASSERT_TRUE(cfg.tls);
+    TEST_ASSERT_TRUE(cfg.rev2);
+    TEST_ASSERT_FALSE(cfg.caCustom);
+    TEST_ASSERT_EQUAL_UINT8(7U, cfg.ggaIntervalS);
+    TEST_ASSERT_EQUAL(cellular::RtcmSourceMode::kPhone, cfg.source);
+
+    ext[1] = 0U; // tls
+    ext[3] = 1U; // ca_flags bit0
+    ext[9] = 0U; // rev2
+    ext[10] = 60U;
+    ext[11] = 2U; // ntrip
+    TEST_ASSERT_EQUAL(cellular::NtripPhoneError::kOk, cellular::decodeNtripPhoneExt(buf, cfg));
+    TEST_ASSERT_FALSE(cfg.tls);
+    TEST_ASSERT_TRUE(cfg.caCustom);
+    TEST_ASSERT_FALSE(cfg.rev2);
+    TEST_ASSERT_EQUAL_UINT8(60U, cfg.ggaIntervalS);
+    TEST_ASSERT_EQUAL(cellular::RtcmSourceMode::kNtrip, cfg.source);
+
+    const auto before = cfg;
+    const auto expectReject = [&](size_t ofs, uint8_t value) {
+        auto bad = buf;
+        bad[cellular::kNtripPhoneBytes + ofs] = value;
+        TEST_ASSERT_NOT_EQUAL(cellular::NtripPhoneError::kOk,
+                              cellular::decodeNtripPhoneExt(bad, cfg));
+        TEST_ASSERT_EQUAL(before.tls, cfg.tls);
+        TEST_ASSERT_EQUAL_UINT8(before.ggaIntervalS, cfg.ggaIntervalS);
+    };
+    expectReject(0U, 2U);   // ext_ver
+    expectReject(1U, 2U);   // tls
+    expectReject(3U, 2U);   // ca_flags 保留位
+    expectReject(9U, 2U);   // rev2
+    expectReject(10U, 61U); // gga
+    expectReject(11U, 3U);  // source
+    TEST_ASSERT_NOT_EQUAL(cellular::NtripPhoneError::kOk,
+                          cellular::decodeNtripPhoneExt(std::span{buf}.first(123U), cfg));
+}
+
+/** @brief v1 扩展编码：配置位、CA/连接状态与 caster 状态码按 LE 写入。 */
+void testEncodePhoneExt()
+{
+    cellular::NtripConfig cfg{};
+    cfg.tls = true;
+    cfg.caCustom = true;
+    cfg.rev2 = true;
+    cfg.ggaIntervalS = 15U;
+    cfg.source = cellular::RtcmSourceMode::kNtrip;
+    const cellular::NtripPhoneLinkStatus status{.tlsState = cellular::ntrip_tls_state::kFailed,
+                                                .connState = cellular::ntrip_conn_state::kFailed,
+                                                .connError = cellular::ntrip_conn_error::kNoCa,
+                                                .casterCode = 0x01F4U};
+    std::array<uint8_t, cellular::kNtripPhoneExtBytes> out{};
+    cellular::encodeNtripPhoneExt(cfg, 2U, status, out);
+    const std::array<uint8_t, cellular::kNtripPhoneExtBytes> expected{
+        1U, 1U, 3U, 1U, 2U, 5U, 7U, 0xF4U, 0x01U, 1U, 15U, 2U};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected.data(), out.data(), out.size());
+
+    cfg.tls = false;
+    cfg.caCustom = false;
+    cellular::encodeNtripPhoneExt(cfg, 0U, status, out);
+    TEST_ASSERT_EQUAL_UINT8(0U, out[1]);
+    TEST_ASSERT_EQUAL_UINT8(cellular::ntrip_tls_state::kFailed,
+                            out[2]); // 严格 TLS 被拒，仍保留明文配置
+    cellular::encodeNtripPhoneExt(cfg, 0U, {.tlsState = cellular::ntrip_tls_state::kEstablished},
+                                  out);
+    TEST_ASSERT_EQUAL_UINT8(cellular::ntrip_tls_state::kIdle, out[2]);
+    TEST_ASSERT_EQUAL_UINT8(0U, out[3]);
+}
+
+/** @brief 会话态到 tls_state/conn_state/conn_error 的映射。 */
+void testPhoneLinkStatusMapping()
+{
+    using cellular::NtripError;
+    using cellular::NtripState;
+    namespace cs = cellular::ntrip_conn_state;
+    namespace ce = cellular::ntrip_conn_error;
+    namespace ts = cellular::ntrip_tls_state;
+    cellular::NtripPhoneLinkInput in{.tls = true, .netEnabled = true, .wanted = true};
+    auto out = cellular::ntripPhoneLinkStatus(in);
+    TEST_ASSERT_EQUAL_UINT8(cs::kWaitNet, out.connState);
+
+    in.netReady = true;
+    in.state = NtripState::kConnecting;
+    out = cellular::ntripPhoneLinkStatus(in);
+    TEST_ASSERT_EQUAL_UINT8(cs::kConnecting, out.connState);
+    TEST_ASSERT_EQUAL_UINT8(ts::kHandshake, out.tlsState);
+
+    in.state = NtripState::kStreaming;
+    in.casterCode = 200U;
+    out = cellular::ntripPhoneLinkStatus(in);
+    TEST_ASSERT_EQUAL_UINT8(cs::kStreaming, out.connState);
+    TEST_ASSERT_EQUAL_UINT8(ts::kEstablished, out.tlsState);
+    TEST_ASSERT_EQUAL_UINT16(200U, out.casterCode);
+
+    in.state = NtripState::kError;
+    in.error = NtripError::kAuth;
+    in.casterCode = 401U;
+    out = cellular::ntripPhoneLinkStatus(in);
+    TEST_ASSERT_EQUAL_UINT8(cs::kFailed, out.connState);
+    TEST_ASSERT_EQUAL_UINT8(ce::kAuth, out.connError);
+    TEST_ASSERT_EQUAL_UINT8(ts::kEstablished, out.tlsState);
+
+    const auto errorOf = [&in](NtripError error, uint16_t code) {
+        in.error = error;
+        in.casterCode = code;
+        return cellular::ntripPhoneLinkStatus(in);
+    };
+    TEST_ASSERT_EQUAL_UINT8(ce::kRejected, errorOf(NtripError::kNotFound, 404U).connError);
+    TEST_ASSERT_EQUAL_UINT8(ce::kServer, errorOf(NtripError::kResponse, 503U).connError);
+    TEST_ASSERT_EQUAL_UINT8(ce::kAuth, errorOf(NtripError::kResponse, 403U).connError);
+    TEST_ASSERT_EQUAL_UINT8(ce::kOther, errorOf(NtripError::kResponse, 0U).connError);
+    TEST_ASSERT_EQUAL_UINT8(ce::kTimeout, errorOf(NtripError::kTimeout, 0U).connError);
+    out = errorOf(NtripError::kTlsHandshake, 0U);
+    TEST_ASSERT_EQUAL_UINT8(ce::kLinkOrTls, out.connError);
+    TEST_ASSERT_EQUAL_UINT8(ts::kFailed, out.tlsState);
+    out = errorOf(NtripError::kTlsCa, 0U);
+    TEST_ASSERT_EQUAL_UINT8(ce::kNoCa, out.connError);
+    TEST_ASSERT_EQUAL_UINT8(ts::kFailed, out.tlsState);
+    in.netReady = false;
+    TEST_ASSERT_EQUAL_UINT8(ce::kNet, errorOf(NtripError::kLink, 0U).connError);
+}
+
 } // namespace
 
 extern "C" void setUp(void) {}
@@ -214,11 +367,15 @@ int main()
     RUN_TEST(testDecodeDomainAndLittleEndianPort);
     RUN_TEST(testValidIpPreferredOverDomain);
     RUN_TEST(testInvalidIpFallsBackToDomain);
+    RUN_TEST(testCredentialPrefixWriteback);
     RUN_TEST(testDecodeRejectsInvalidFields);
     RUN_TEST(testEncodeQueryRoundTripAndStatus);
     RUN_TEST(testEncodeIpHostUsesBothFields);
     RUN_TEST(testPhoneStatusMapping);
     RUN_TEST(testMountSerializationCapsAt32);
     RUN_TEST(testIpv4TextValidation);
+    RUN_TEST(testDecodePhoneExtKeepAndValidate);
+    RUN_TEST(testEncodePhoneExt);
+    RUN_TEST(testPhoneLinkStatusMapping);
     return UNITY_END();
 }

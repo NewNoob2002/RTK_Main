@@ -39,6 +39,10 @@
 #include "settings/Types.hpp"
 #include "SppServer.h"
 
+namespace cellular {
+struct NtripConfig;
+} // namespace cellular
+
 namespace app {
 struct AppContext;
 struct GnssStatus;
@@ -220,6 +224,14 @@ private:
     /** @brief 手机 0x12 投递配置组。 @param ctx: BtLinkModule 指针。 @param raw: 112 B 配置块。 @param nowMs: 单调毫秒。 @retval true 已登记。 */
     [[nodiscard]] static bool onSetNtrip(void *ctx, const core::PhoneNtripConfig &raw,
                                          uint32_t nowMs) noexcept;
+    [[nodiscard]] static core::PhoneNtripReply onReadNtripV1(const void *ctx) noexcept;
+    [[nodiscard]] static bool onSetNtripV1(void *ctx, std::span<const uint8_t> raw,
+                                           uint32_t nowMs) noexcept;
+    static void onRecordNtripError(void *ctx, uint8_t code) noexcept;
+    [[nodiscard]] static bool applyPhoneNtrip(void *ctx, std::span<const uint8_t> raw,
+                                              bool ext) noexcept;
+    [[nodiscard]] static bool submitNtrip(BtLinkModule &self, const cellular::NtripConfig &cfg,
+                                          bool ext) noexcept;
     /** @brief 手机 0x32 Nav 读取 JSON 服务器配置。 @param ctx: BtLinkModule 指针。 @retval 42 B 配置块。 */
     [[nodiscard]] static core::PhoneJsonServerConfig onReadJsonServer(const void *ctx) noexcept;
     /** @brief 手机 0x32 Nav 保存 JSON 服务器配置。 @param ctx: BtLinkModule 指针。 @param cfg: 42 B 配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 */
@@ -658,6 +670,8 @@ private:
     mutable rtos::Ticket json_http_ticket_{.seq = 0U, .slot = 0U};
     mutable ThingsboardSetErr thingsboard_set_err_{};
     mutable JsonServerSetErr json_set_err_{};
+    mutable uint8_t ntrip_set_err_ = 0U; // 仅 kLink，后续 SET 保存成功才清零。
+    bool ntrip_rejected_while_pending_ = false;
     mutable settings::Ticket gsm_ticket_{.seq = 0U, .slot = 0U};
     uint32_t table_ticket_ = 0U;
     uint8_t table_waiters_ = 0U;

@@ -147,6 +147,7 @@ public:
         bool ntripCaFailed : 1 = false;
         bool ntripCaVerified : 1 = false;
         bool ntripSlotTls : 1 = false;
+        bool ntripSlotVerify : 1 = false; // 当前槽位 TLS 是否按 ca/ntrip 校验证书。
         bool enabled : 1 = false;
         bool standby : 1 = false;
         bool navProbeSeen : 1 = false;
