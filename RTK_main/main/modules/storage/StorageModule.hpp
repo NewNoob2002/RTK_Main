@@ -8,6 +8,7 @@
 #include "data/AppData.hpp"
 #include "fw/StoreKey.hpp"
 #include "cli/Console.hpp"
+#include "modules/net/MqttCfg.hpp"
 #include "NvsStore.h"
 #include "PhoneCompatService.hpp"
 
@@ -37,6 +38,15 @@ public:
     }
     /** @brief 已提交的白名单变更记账。 @param group: 组。 @param src: 调用方。 @note kIo 或 kLink，NVS 可阻塞。 */
     void cfgChanged(settings::CfgGroup group, settings::Caller src) noexcept;
+    /** @brief 一次提交同时影响两个组时记一次 cfg_rev，并分别生成两条事件。 @param first: 第一组。 @param second: 第二组。 @param src: 调用方。 @note kIo 或 kLink，NVS 可阻塞。 */
+    void cfgChanged(settings::CfgGroup first, settings::CfgGroup second,
+                    settings::Caller src) noexcept;
+    /** @brief 投递一条 MQTT cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
+    [[nodiscard]] bool postCfgWork(mqtt::CfgWork &work) noexcept;
+    /** @brief 窥视待发布的 dev.cfg 事件。 @param[out] out: 队首事件。 @retval 队列非空。 @note 仅 kNet。 */
+    [[nodiscard]] bool peekCfgEvent(mqtt::CfgEvent &out) noexcept;
+    /** @brief 确认已发布的 dev.cfg 事件。 @param seq: 事件序号。 @note 仅 kNet。 */
+    void ackCfgEvent(uint32_t seq) noexcept;
     /** @brief 保存并发布配对策略。 @param cfg: 待保存策略。 @retval true 提交成功。 @note DEV 控制台任务，可阻塞，非 ISR。 */
     [[nodiscard]] bool savePairPolicy(store::PairPolicy cfg) noexcept;
     /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 kLink，NVS 可阻塞，非 ISR。 */
@@ -232,10 +242,21 @@ public:
 private:
     void loadCfgRev(bool ready) noexcept;
     void saveCfgRev() noexcept;
+    void notifyCfg(uint32_t revision, settings::CfgGroup group, settings::Caller src) noexcept;
+    void serveCfg() noexcept;
+    void finishCfg(uint8_t code) noexcept;
     std::atomic<bool> cfg_retry_{};
     uint32_t cfg_retry_ms_{};
     std::atomic<uint32_t> cfg_rev_{};
     CfgHook cfg_hook_{};
+    mqtt::CfgWork *cfg_pending_{};
+    mqtt::CfgWork *cfg_active_{};
+    settings::Ticket cfg_ticket_{};
+    std::array<mqtt::CfgEvent, mqtt::kCfgEventCapacity> cfg_events_{};
+    uint32_t cfg_event_seq_{};
+    uint8_t cfg_event_head_{};
+    uint8_t cfg_event_count_{};
+    uint8_t cfg_stage_{};
     [[nodiscard]] fw::Result applyAlarm(const fw::Command &cmd) noexcept;
     struct DebouncedState {
         bool known = false;

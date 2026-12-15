@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string_view>
 #include "board/BoardProfile.hpp"
+#include "def/GnssSubDef.hpp"
 #include "def/StorageDef.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
@@ -20,6 +21,7 @@
 #include "modules/storage/StoreWriteGate.hpp"
 #include "rtos/EspStatus.hpp"
 #include "sdkconfig.h"
+#include "settings/Registry.hpp"
 
 extern "C" {
 #include "nvs.h"
@@ -27,6 +29,70 @@ extern "C" {
 
 namespace app {
 namespace {
+constinit portMUX_TYPE s_cfg_work_mux = portMUX_INITIALIZER_UNLOCKED;
+constinit std::array<settings::FieldWrite, mqtt::kMaxCfgItems> s_cfg_fields{};
+
+/** @brief 把设置服务提交错误映射为 cfg 协议码。 @param error: 设置服务错误码。 @retval 协议结果码。 */
+uint8_t cfgCodeFromError(settings::Error error) noexcept
+{
+    switch (error) {
+    case settings::Error::kOk:
+        return mqtt::kCfgCodeOk;
+    case settings::Error::kBusy:
+    case settings::Error::kTimeout:
+        return mqtt::kCfgCodeBusy;
+    case settings::Error::kBadValue:
+        return mqtt::kCfgCodeRange;
+    case settings::Error::kLocked:
+        return mqtt::kCfgCodeUnauthorized;
+    case settings::Error::kUnsupported:
+    case settings::Error::kUnknownKey:
+        return mqtt::kCfgCodeUnsupported;
+    case settings::Error::kFailed:
+    default:
+        return mqtt::kCfgCodeStorage;
+    }
+}
+
+/** @brief 把设置服务轮询结果映射为 cfg 协议码。 @param state: 轮询状态。 @param result: 命令结果。 @retval 协议结果码。 */
+uint8_t cfgCodeFromResult(settings::PollState state, const fw::CommandResult &result) noexcept
+{
+    if (state != settings::PollState::kDone) {
+        return mqtt::kCfgCodeStorage;
+    }
+    switch (result.status) {
+    case fw::Result::kOk:
+        return mqtt::kCfgCodeOk;
+    case fw::Result::kBusy:
+        return mqtt::kCfgCodeBusy;
+    case fw::Result::kInvalidArg:
+        return mqtt::kCfgCodeRange;
+    case fw::Result::kNotSupported:
+        return mqtt::kCfgCodeUnsupported;
+    case fw::Result::kIoError:
+        return result.detail == kGnssApplyFailDetail ? mqtt::kCfgCodeApplyFail
+                                                     : mqtt::kCfgCodeStorage;
+    case fw::Result::kTimeout:
+    case fw::Result::kNoSpace:
+    case fw::Result::kNotFound:
+    case fw::Result::kInvalidState:
+    default:
+        return mqtt::kCfgCodeStorage;
+    }
+}
+
+/** @brief 把交接作业的键值复制为设置服务字段视图。 @param work: 交接作业。 @retval 字段数。 */
+size_t stageCfgFields(const mqtt::CfgWork &work) noexcept
+{
+    const std::span values{work.request.values};
+    for (size_t i = 0U; i < work.request.count; ++i) {
+        const auto &item = work.request.items[i];
+        const auto slice = values.subspan(item.offset, item.len);
+        s_cfg_fields[i] = {.id = item.id, .value = std::string_view{slice.data(), slice.size()}};
+    }
+    return work.request.count;
+}
+
 static_assert(settings::kSetNetLost == verb(StorageVerb::kSetNetLost));
 static_assert(settings::kSetSpeaker == verb(StorageVerb::kSetSpeaker));
 /** @brief 恢复配对策略记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
@@ -400,6 +466,7 @@ fw::Result StorageModule::start() noexcept
  */
 bool StorageModule::poll(uint32_t nowMs) noexcept
 {
+    serveCfg();
 #if defined(ESP_PLATFORM)
     if (ctx().bootMode == board::BootMode::kNormal) {
         ctx().fence.poll(nowMs);
@@ -443,6 +510,104 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-avoid-c-arrays)
     recordWhitelistSave(error, len / core::kAddrLen);
     return false;
+}
+
+/** @brief 投递一条已解析的 cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用交接槽。 @note 仅 kNet。 */
+bool StorageModule::postCfgWork(mqtt::CfgWork &work) noexcept
+{
+    taskENTER_CRITICAL(&s_cfg_work_mux);
+    const bool free = cfg_pending_ == nullptr && cfg_active_ == nullptr;
+    if (free) {
+        work.done.store(false, std::memory_order_relaxed);
+        work.outcome = {};
+        cfg_pending_ = &work;
+    }
+    taskEXIT_CRITICAL(&s_cfg_work_mux);
+    return free;
+}
+
+/** @brief 在 kLink 中异步提交一条 cfg.set 并轮询设置服务。 @note 仅 kLink。 */
+void StorageModule::serveCfg() noexcept
+{
+    if (cfg_active_ == nullptr) {
+        mqtt::CfgWork *work = nullptr;
+        taskENTER_CRITICAL(&s_cfg_work_mux);
+        work = cfg_pending_;
+        cfg_pending_ = nullptr;
+        if (work != nullptr) {
+            cfg_active_ = work;
+        }
+        taskEXIT_CRITICAL(&s_cfg_work_mux);
+        if (work == nullptr) {
+            return;
+        }
+        cfg_stage_ = 0U;
+        cfg_ticket_ = {};
+    }
+    const auto &work = *cfg_active_;
+    if (cfg_stage_ == 0U) {
+        if (work.request.hasIfRev && work.request.ifRev != cfgRev()) {
+            finishCfg(mqtt::kCfgCodeConflict);
+            return;
+        }
+        const size_t count = stageCfgFields(work);
+        settings::Ticket ticket{};
+        const auto error = ctx().settings.setNetGroup(
+            std::span<const settings::FieldWrite>{s_cfg_fields.data(), count},
+            settings::Caller::kMqtt, ticket);
+        if (error != settings::Error::kOk) {
+            finishCfg(cfgCodeFromError(error));
+            return;
+        }
+        cfg_ticket_ = ticket;
+        cfg_stage_ = 1U;
+    }
+    fw::CommandResult result{};
+    const auto state = ctx().settings.poll(cfg_ticket_, result);
+    if (state == settings::PollState::kPending) {
+        return;
+    }
+    finishCfg(cfgCodeFromResult(state, result));
+}
+
+/** @brief 把 cfg.set 结果写回 kNet 作业并释放交接槽。 @param code: 线格式结果码。 @note 仅 kLink。 */
+void StorageModule::finishCfg(uint8_t code) noexcept
+{
+    auto *work = cfg_active_;
+    if (work == nullptr) {
+        return;
+    }
+    auto &out = work->outcome;
+    out = {};
+    out.code = code;
+    out.cfgRev = cfgRev();
+    if ((code == mqtt::kCfgCodeRange || code == mqtt::kCfgCodeUnauthorized ||
+         code == mqtt::kCfgCodeApplyFail) &&
+        work->request.count != 0U) {
+        auto id = work->request.items[0].id;
+        if (code == mqtt::kCfgCodeApplyFail) {
+            for (size_t i = 0U; i < work->request.count; ++i) {
+                if (work->request.items[i].id == settings::KeyId::kGnssRate) {
+                    id = settings::KeyId::kGnssRate;
+                    break;
+                }
+            }
+        }
+        out.errKind = 1U;
+        // KeyId 底层为 uint8_t，保留完整编号。
+        out.errKey = static_cast<uint8_t>(id);
+        const auto *spec = settings::keyAt(id);
+        if (spec != nullptr) {
+            // Owner 底层为 uint8_t，保留完整归属。
+            out.errOwner = static_cast<uint8_t>(spec->owner);
+        }
+    }
+    taskENTER_CRITICAL(&s_cfg_work_mux);
+    cfg_active_ = nullptr;
+    taskEXIT_CRITICAL(&s_cfg_work_mux);
+    work->done.store(true, std::memory_order_release);
+    cfg_stage_ = 0U;
+    cfg_ticket_ = {};
 }
 
 void StorageModule::recordWhitelistSave(esp_err_t error, size_t count) noexcept

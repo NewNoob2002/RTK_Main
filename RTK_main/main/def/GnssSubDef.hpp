@@ -25,8 +25,15 @@ enum class GnssSubVerb : uint8_t {
     kPatchOutput = 15,
     kApplyGgaGate = 16,
     kSaveReceiver = 17,
-    // 18 保留（原 kFlushGgaGate，N6 起 GGA 门控同步落盘，不再需要冲刷命令）。
+    kApplyCfgGroup =
+        18, // G6-2：同一单原子提交定位频率与 GGA 门控（args[0]=mask, [1]=rate, [2]=minSats）。
 };
+
+// G6-2：cfg 组写命令的固定参数长度。
+inline constexpr uint8_t kApplyCfgGroupArgBytes = 3U;
+
+// G6-2：cfg.set 的 GNSS 执行方 NACK 通过 CommandResult.detail 区分于普通存储失败。
+inline constexpr int32_t kGnssApplyFailDetail = 1;
 
 // 关机 kSave 阶段 kIo 队尾栅栏命令字（与 StorageModule::kSaveFence 对称，非对外协议值）。
 inline constexpr uint8_t kGnssSaveFenceVerb = 253U;

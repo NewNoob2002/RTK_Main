@@ -105,6 +105,7 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/modules/rtcm/RtcmModule.cpp
         ${PROJ_ROOT}/main/modules/net/NetModule.cpp ${PROJ_ROOT}/main/modules/net/NetMailbox.cpp
         ${PROJ_ROOT}/main/modules/net/MqttClient.cpp ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
+        ${PROJ_ROOT}/main/modules/net/MqttCfgPort.cpp
         ${PROJ_ROOT}/main/modules/net/HttpProbe.cpp
         ${PROJ_ROOT}/main/modules/net/CellTime.cpp
         # storage 的通用键表引用 DebugModule 的绑定函数，因此链接真实的 debug 模块。

@@ -58,10 +58,13 @@ Error validateGnssPreProbe(const KeySpec &spec, std::string_view value,
 }
 
 // 本地手机帧可在同一条 MQTT 记录内同时改上报周期和身份，存储边界与远程组不同。
-enum class Record : uint8_t { kNone, kApn, kMqtt, kNtrip, kNetLost, kSpk };
+enum class Record : uint8_t { kNone, kApn, kMqtt, kNtrip, kNetLost, kSpk, kGnss };
 /** @brief 判断实际持久化记录。 @param id: 注册编号。 @retval 不支持组写返回 kNone。 */
 constexpr Record recordFor(KeyId id) noexcept
 {
+    if (id == KeyId::kGnssRate || id == KeyId::kGnssGgaGateMinSats) {
+        return Record::kGnss;
+    }
     if (id >= kNetLostEnable && id <= kNetLostMask) {
         return Record::kNetLost;
     }

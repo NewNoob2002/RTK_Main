@@ -160,6 +160,24 @@ void StorageModule::loadMqttConfig() noexcept
     ctx().data.mqttConfig.write(cfg);
 }
 
+/** @brief 通知一次本地 MQTT 提交涉及的配置组。 @param storage: 存储模块。 @param previous: 提交前配置。 @param cfg: 提交后配置。 @param src: 来源。 */
+void notifyMqttChanges(StorageModule &storage, const mqtt::Config &previous,
+                       const mqtt::Config &cfg, settings::Caller src) noexcept
+{
+    const bool bearerChanged = cfg.host != previous.host || cfg.port != previous.port ||
+                               cfg.tls != previous.tls || cfg.pass != previous.pass ||
+                               cfg.clientId != previous.clientId || cfg.user != previous.user;
+    const bool reportChanged = cfg.interval != previous.interval;
+    // 一次成功提交只推进一次 cfg_rev，bearer 与 report 各发一条 dev.cfg。
+    if (bearerChanged && reportChanged) {
+        storage.cfgChanged(settings::CfgGroup::kBearer, settings::CfgGroup::kReport, src);
+    } else if (bearerChanged) {
+        storage.cfgChanged(settings::CfgGroup::kBearer, src);
+    } else if (reportChanged) {
+        storage.cfgChanged(settings::CfgGroup::kReport, src);
+    }
+}
+
 /** @brief 合并配置补丁，NVS 提交成功后才发布。 @param cmd: 含令牌的命令。 @param result: 执行结果。 @note kLink，可等待 NVS。 */
 void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
 {
@@ -213,13 +231,8 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
         return;
     }
     data.mqttConfig.write(cfg);
-    if (cfg.host != previous.host || cfg.port != previous.port || cfg.tls != previous.tls ||
-        cfg.pass != previous.pass || cfg.clientId != previous.clientId ||
-        cfg.user != previous.user) {
-        cfgChanged(settings::CfgGroup::kBearer, settings::cfgCaller(cmd));
-    } else if (cfg.interval != previous.interval) {
-        cfgChanged(settings::CfgGroup::kReport, settings::cfgCaller(cmd));
-    }
+    const auto src = settings::cfgCaller(cmd);
+    notifyMqttChanges(*this, previous, cfg, src);
     result.status = fw::Result::kOk;
 }
 

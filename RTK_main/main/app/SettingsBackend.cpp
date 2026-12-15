@@ -719,6 +719,31 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
                         settings::Ticket &out) noexcept
 {
     auto &data = context(ctx).data;
+    const auto key = fields.front().id;
+    if (settings::cfgMeta(key).group == settings::CfgGroup::kGnss) {
+        // GnssSubVerb 底层为 uint8_t，保留完整命令字。
+        fw::Command cmd{.verb = static_cast<uint8_t>(GnssSubVerb::kApplyCfgGroup),
+                        .argLen = kApplyCfgGroupArgBytes};
+        for (const auto &field : fields) {
+            unsigned value = 0U;
+            const auto [end, ec] = std::from_chars(field.value.begin(), field.value.end(), value);
+            if (ec != std::errc{} || end != field.value.end() || value > UINT8_MAX) {
+                return fw::Result::kInvalidArg;
+            }
+            // 已限制到 0..255，窄化安全。
+            const auto byte = static_cast<uint8_t>(value);
+            if (field.id == settings::KeyId::kGnssRate) {
+                cmd.args[1] = byte;
+                cmd.args[0] |= 1U;
+            } else if (field.id == settings::KeyId::kGnssGgaGateMinSats) {
+                cmd.args[2] = byte;
+                cmd.args[0] |= 2U;
+            } else {
+                return fw::Result::kInvalidArg;
+            }
+        }
+        return postSettingCommand(ctx, Owner::kGnss, cmd, caller, out);
+    }
     uint32_t token = data.ntripNextToken.fetch_add(1U);
     if (token == 0U) {
         token = data.ntripNextToken.fetch_add(1U);
@@ -727,7 +752,6 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     if (!data.ntripToken.compare_exchange_strong(vacant, token)) {
         return fw::Result::kBusy;
     }
-    const auto key = fields.front().id;
     const bool apn = (key >= KeyId::kNetEnable && key <= KeyId::kNetPass) || key == KeyId::kNetAuth;
     auto operation = StorageVerb::kSetNtripGroup;
     if (apn) {

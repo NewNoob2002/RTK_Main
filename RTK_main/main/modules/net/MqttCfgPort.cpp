@@ -1,0 +1,70 @@
+// G6-2 配置端口：把 kNet 的 cfg.* 读写与 dev.cfg 事件接到设置服务、存储邮箱和配对策略快照。
+#include "modules/net/MqttCfg.hpp"
+
+#include "AppContext.hpp"
+#include "modules/storage/StorageModule.hpp"
+
+namespace app::mqtt {
+namespace {
+
+/** @brief 读取设置快照。 @param ctx: AppContext。 @param id: 键编号。 @param[out] out: 值。 @retval 可读。 */
+bool getSetting(void *ctx, settings::KeyId id, settings::Value &out) noexcept
+{
+    return static_cast<AppContext *>(ctx)->settings.get(id, out);
+}
+
+/** @brief 查询设置取值域。 @param ctx: AppContext。 @param id: 键编号。 @param[out] out: 域。 @retval 已找到键。 */
+bool getDomain(void *ctx, settings::KeyId id, settings::Domain &out) noexcept
+{
+    return static_cast<AppContext *>(ctx)->settings.domain(id, out);
+}
+
+/** @brief 读取配对策略虚拟只读键。 @param ctx: AppContext。 @param[out] phone: 0x44 配对确认。 @param[out] factory: 工厂旁路。 @retval 读取成功。 */
+bool getPairPolicy(void *ctx, bool &phone, bool &factory) noexcept
+{
+    const auto policy = static_cast<AppContext *>(ctx)->data.pairPolicy.read();
+    phone = policy.phone0x44Confirm;
+    factory = policy.factoryBypass;
+    return true;
+}
+
+/** @brief 读取跨重启配置序号。 @param ctx: AppContext。 @retval 当前 cfg_rev。 */
+uint32_t getCfgRev(void *ctx) noexcept
+{
+    return static_cast<AppContext *>(ctx)->storage.cfgRev();
+}
+
+/** @brief 投递一条 cfg.set 到 kLink。 @param ctx: AppContext。 @param work: 作业。 @retval 已占用交接槽。 */
+bool postCfg(void *ctx, CfgWork &work) noexcept
+{
+    return static_cast<AppContext *>(ctx)->storage.postCfgWork(work);
+}
+
+/** @brief 窥视 dev.cfg 邮箱队首。 @param ctx: AppContext。 @param[out] out: 事件。 @retval 队列非空。 */
+bool peekCfg(void *ctx, CfgEvent &out) noexcept
+{
+    return static_cast<AppContext *>(ctx)->storage.peekCfgEvent(out);
+}
+
+/** @brief 确认已发布的 dev.cfg 事件。 @param ctx: AppContext。 @param seq: 事件序号。 */
+void ackCfg(void *ctx, uint32_t seq) noexcept
+{
+    static_cast<AppContext *>(ctx)->storage.ackCfgEvent(seq);
+}
+
+} // namespace
+
+CfgPort cfgPort() noexcept
+{
+    auto *ctx = &appContext();
+    return {.ctx = ctx,
+            .post = &postCfg,
+            .get = &getSetting,
+            .domain = &getDomain,
+            .pairPolicy = &getPairPolicy,
+            .cfgRev = &getCfgRev,
+            .peekEvent = &peekCfg,
+            .ackEvent = &ackCfg};
+}
+
+} // namespace app::mqtt

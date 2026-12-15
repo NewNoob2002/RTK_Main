@@ -241,38 +241,65 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
     if (!landed && !timeout) {
         return;
     }
+    settlePendingApply(landed, landed && (stats.failedMask != 0U), nowMs);
+}
+
+void GnssModule::settlePendingApply(bool landed, bool nack, uint32_t nowMs) noexcept
+{
     fw::Result saveRes = fw::Result::kIoError;
-    if (landed && (stats.failedMask == 0U)) {
-        saveRes = saveUserConfig();
+    if (landed && !nack) {
+        const auto &rover = ensureRoverCfg();
+        const auto gate = pending_gate_change_ ? pending_gate_cfg_ : gga_gate_cfg_;
+        saveRes = saveUserConfig(rover.rateHz, rover.gsv, out_cfg_, gate);
     }
     const bool rateChanged =
         pending_apply_ == PendingApply::kRate && pending_prev_rate_ != ensureRoverCfg().rateHz;
+    const bool gateChanged = pending_gate_change_;
     if (fw::isOk(saveRes)) {
-        if (pending_apply_ == PendingApply::kOut) {
-            ctx().data.gnssOutCfg.write(out_cfg_);
-        }
-        last_apply_ = GnssApply::kOk;
-        pending_apply_ = PendingApply::kNone;
-        ++apply_seq_;
+        finishPendingApplySuccess();
     } else {
-        // 有语句失败或超时：NVS 保持旧值，界面与计划一起回滚到变更前；改频率回滚须重配 CFG-RATE-MEAS。
-        const bool wasRate = (pending_apply_ == PendingApply::kRate);
-        restorePendingApply();
-        if (wasRate) {
-            reconfigureRate(nowMs);
-        } else if (controller().state() != ::gnss::State::kRunning ||
-                   !controller().requestOutput(makePlan(true), nowMs)) {
-            pending_apply_ = PendingApply::kOutRollback;
-        }
+        rollbackPendingApply(nowMs);
     }
+    pending_gate_change_ = false;
     publishStatus(nowMs);
     if (fw::isOk(saveRes)) {
-        if (rateChanged) {
+        if (rateChanged || gateChanged) {
             ctx().storage.cfgChanged(settings::CfgGroup::kGnss, rate_caller_);
         }
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
-    completeSetting(applyTicketSeq_, saveRes);
+    const bool applyFailed = nack || !landed;
+    completeSetting(applyTicketSeq_, saveRes, applyFailed ? kGnssApplyFailDetail : 0);
+}
+
+void GnssModule::finishPendingApplySuccess() noexcept
+{
+    if (pending_apply_ == PendingApply::kOut) {
+        ctx().data.gnssOutCfg.write(out_cfg_);
+    }
+    if (pending_gate_change_ && gga_gate_.has_value()) {
+        auto gate = *gga_gate_;
+        static_cast<void>(gate.setConfig(pending_gate_cfg_));
+        gga_gate_cfg_ = pending_gate_cfg_;
+        gga_gate_ = gate;
+        publishGgaGateStatus();
+    }
+    last_apply_ = GnssApply::kOk;
+    pending_apply_ = PendingApply::kNone;
+    ++apply_seq_;
+}
+
+void GnssModule::rollbackPendingApply(uint32_t nowMs) noexcept
+{
+    // 有语句失败或超时：NVS 保持旧值，界面与计划一起回滚到变更前；改频率回滚须重配 CFG-RATE-MEAS。
+    const bool wasRate = (pending_apply_ == PendingApply::kRate);
+    restorePendingApply();
+    if (wasRate) {
+        reconfigureRate(nowMs);
+    } else if (controller().state() != ::gnss::State::kRunning ||
+               !controller().requestOutput(makePlan(true), nowMs)) {
+        pending_apply_ = PendingApply::kOutRollback;
+    }
 }
 
 void GnssModule::restorePendingApply() noexcept
@@ -283,6 +310,7 @@ void GnssModule::restorePendingApply() noexcept
     } else if (pending_apply_ == PendingApply::kRate) {
         ensureRoverCfg().rateHz = pending_prev_rate_;
     }
+    pending_gate_change_ = false;
     pending_apply_ = PendingApply::kNone;
     apply_deferred_ = false;
     pending_seq_ = 0U;

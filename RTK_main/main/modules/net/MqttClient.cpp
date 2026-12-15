@@ -840,6 +840,20 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
 
 bool Client::preparePendingEvent(const Inputs &in) noexcept
 {
+    if (cfgPort_.peekEvent != nullptr) {
+        CfgEvent cfg{};
+        if (cfgPort_.peekEvent(cfgPort_.ctx, cfg)) {
+            eventKind_ = EventKind::kCfg;
+            eventKey_ = cfg.seq;
+            Event evt{};
+            evt.kind = EventKind::kCfg;
+            evt.cfgRev = cfg.cfgRev;
+            evt.cfgGroup = cfg.group;
+            evt.cfgSrc = cfg.src;
+            out_ = event(writer_, tx(), evt, in.fw);
+            return true;
+        }
+    }
     Event evt;
     fence::Stamp stamp;
     const auto device = snapshot(in.device, stamp, &evt);
@@ -982,6 +996,9 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
             } else if (eventKind_ == EventKind::kAlarm && eventKey_ != 0U &&
                        fence_.ackAlarm != nullptr) {
                 fence_.ackAlarm(fence_.ctx, eventKey_);
+            } else if (eventKind_ == EventKind::kCfg && eventKey_ != 0U &&
+                       cfgPort_.ackEvent != nullptr) {
+                cfgPort_.ackEvent(cfgPort_.ctx, eventKey_);
             }
         }
         eventKind_ = EventKind::kNone;
@@ -1085,8 +1102,8 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
     const bool secure = sessionTls_ && enabled_ && in.enabled && in.config.enable &&
                         in.config.tls && in.configStable && in.sn == field(clientSn_) &&
                         identityHash(in.config.clientId, in.config.user) == identityHash_;
-    const auto dispatch =
-        requests_.handle(json, rx(), fence_, device, response_.nowMs, oversized, caPort_, secure);
+    const auto dispatch = requests_.handle(json, rx(), fence_, device, response_.nowMs, oversized,
+                                           caPort_, secure, cfgPort_);
     if (const auto remote = requests_.takeRemoteAlarm()) {
         setWarning(now, *remote);
         const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';

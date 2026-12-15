@@ -39,6 +39,7 @@ extern "C" {
 #include "modules/debug/DebugKeys.hpp"
 #include "modules/gnss/RtcmPipe.hpp"
 #include "modules/net/NetLog.hpp"
+#include "modules/net/MqttCfg.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
@@ -6968,6 +6969,88 @@ void cfgTransactions()
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()) && context.storage.cfgRev() == 8U &&
           s_event.calls == 8U);
+
+    // G6-2：本地一次同时修改 bearer 与 report 时 cfg_rev 只加一次，但两组各发一条 dev.cfg。
+    {
+        mqtt::CfgEvent event{};
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
+        const uint32_t beforeRev = context.storage.cfgRev();
+        const unsigned beforeCalls = s_event.calls;
+        const std::array dual{FieldWrite{KeyId::kMqttHost, "new.broker"},
+                              FieldWrite{KeyId::kMqttInterval, "19"}};
+        CHECK(fw::isOk(commit(dual, Caller::kWeb)));
+        CHECK(context.storage.cfgRev() == beforeRev + 1U);
+        CHECK(s_event.calls == beforeCalls + 2U && s_event.revision == beforeRev + 1U &&
+              s_event.group == CfgGroup::kReport && s_event.src == Caller::kWeb);
+        const auto mqtt = context.data.mqttConfig.read();
+        CHECK(std::string_view{mqtt.host.data()} == "new.broker" && mqtt.interval == 19U);
+        mqtt::CfgEvent first{};
+        mqtt::CfgEvent second{};
+        CHECK(context.storage.peekCfgEvent(first));
+        CHECK(first.cfgRev == beforeRev + 1U && first.group == CfgGroup::kBearer &&
+              first.src == Caller::kWeb);
+        context.storage.ackCfgEvent(first.seq);
+        CHECK(context.storage.peekCfgEvent(second));
+        CHECK(second.cfgRev == beforeRev + 1U && second.group == CfgGroup::kReport &&
+              second.src == Caller::kWeb);
+        context.storage.ackCfgEvent(second.seq);
+        CHECK(!context.storage.peekCfgEvent(event));
+
+        // MQTT 配置端口读取与 kLink 有界交接。
+        auto port = mqtt::cfgPort();
+        CHECK(port.ctx == &context && port.cfgRev(port.ctx) == context.storage.cfgRev());
+        Value cfgValue{};
+        CHECK(port.get != nullptr && port.get(port.ctx, kNetLostThreshold, cfgValue) &&
+              cfgValue.number == 34);
+        Domain cfgDomain{};
+        CHECK(port.domain != nullptr && port.domain(port.ctx, kNetLostThreshold, cfgDomain) &&
+              cfgDomain.supported && cfgDomain.minValue == 10 && cfgDomain.maxValue == 3600);
+        bool phone = false;
+        bool factory = false;
+        CHECK(port.pairPolicy != nullptr && port.pairPolicy(port.ctx, phone, factory) &&
+              phone == context.data.pairPolicy.read().phone0x44Confirm &&
+              factory == context.data.pairPolicy.read().factoryBypass);
+
+        mqtt::CfgWork work{};
+        work.request.values[0] = '5';
+        work.request.values[1] = '7';
+        work.request.items[0] = {.id = kNetLostThreshold, .offset = 0U, .len = 2U};
+        work.request.count = 1U;
+        work.request.valueBytes = 2U;
+        work.request.hasIfRev = true;
+        work.request.ifRev = context.storage.cfgRev();
+        CHECK(port.post(port.ctx, work));
+        mqtt::CfgWork busy{};
+        CHECK(!port.post(port.ctx, busy));
+        for (unsigned i = 0U; i < 4U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+        CHECK(work.outcome.code == 0U && work.outcome.cfgRev == context.storage.cfgRev());
+        CHECK(context.data.netLostConfig.read().thresholdS == 57U);
+        CHECK(context.storage.cfgRev() == beforeRev + 2U);
+        CHECK(context.storage.peekCfgEvent(event) && event.group == CfgGroup::kNetLost &&
+              event.src == Caller::kMqtt && event.cfgRev == beforeRev + 2U);
+        context.storage.ackCfgEvent(event.seq);
+
+        mqtt::CfgWork conflict{};
+        conflict.request.values[0] = '5';
+        conflict.request.values[1] = '8';
+        conflict.request.items[0] = {.id = kNetLostThreshold, .offset = 0U, .len = 2U};
+        conflict.request.count = 1U;
+        conflict.request.valueBytes = 2U;
+        conflict.request.hasIfRev = true;
+        conflict.request.ifRev = 1U;
+        CHECK(port.post(port.ctx, conflict));
+        for (unsigned i = 0U; i < 4U && !conflict.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(conflict.done.load(std::memory_order_acquire));
+        CHECK(conflict.outcome.code == 9U && conflict.outcome.cfgRev == context.storage.cfgRev());
+        CHECK(context.data.netLostConfig.read().thresholdS == 57U);
+    }
 }
 
 /** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */

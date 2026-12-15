@@ -2327,6 +2327,38 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(fw::isOk(runSetting("gnss.rate", "5", settings::Caller::kConsole, 800U)));
     CHECK(s_f9pLastRateMeasMs == 200U && s_f9pLastGgaEpochs == 5U && s_f9pLastGsvEpochs == 4U);
     CHECK(s_f9pSatValsets == satBefore);
+    // G6-2：同一组写一次提交定位频率与 GGA 门控阈值，只推进一次 cfg_rev。
+    const uint8_t savedRate = getUserConfig(nvs)->rate;
+    const uint8_t savedMinSats = getUserConfig(nvs)->ggaMinSats;
+    const uint32_t groupRevBefore = s_context->storage.cfgRev();
+    settings::Ticket groupTicket{};
+    const std::array groupFields{settings::FieldWrite{settings::KeyId::kGnssRate, "2"},
+                                 settings::FieldWrite{settings::KeyId::kGnssGgaGateMinSats, "12"}};
+    CHECK(s_context->settings.setNetGroup(groupFields, settings::Caller::kMqtt, groupTicket) ==
+          settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(800U);
+    fw::CommandResult groupResult{};
+    CHECK(s_context->settings.poll(groupTicket, groupResult) == settings::PollState::kDone);
+    CHECK(fw::isOk(groupResult.status));
+    CHECK(s_context->storage.cfgRev() == groupRevBefore + 1U);
+    CHECK(s_f9pLastRateMeasMs == 500U);
+    CHECK(getUserConfig(nvs)->rate == 2U && getUserConfig(nvs)->ggaMinSats == 12U);
+    CHECK(s_context->data.ggaGateStatus.read().minSats == 12U);
+    settings::Ticket restoreTicket{};
+    const auto savedRateText = std::to_string(static_cast<unsigned>(savedRate));
+    const auto savedMinSatsText = std::to_string(static_cast<unsigned>(savedMinSats));
+    const std::array restoreFields{
+        settings::FieldWrite{settings::KeyId::kGnssRate, savedRateText},
+        settings::FieldWrite{settings::KeyId::kGnssGgaGateMinSats, savedMinSatsText}};
+    CHECK(s_context->settings.setNetGroup(restoreFields, settings::Caller::kConsole,
+                                          restoreTicket) == settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(800U);
+    fw::CommandResult restoreResult{};
+    CHECK(s_context->settings.poll(restoreTicket, restoreResult) == settings::PollState::kDone);
+    CHECK(fw::isOk(restoreResult.status));
+    CHECK(getUserConfig(nvs)->rate == savedRate && getUserConfig(nvs)->ggaMinSats == savedMinSats);
     CHECK(s_context->settings.domain("gnss.out.gga", domain) && domain.enumCount == 3U);
     CHECK(s_context->settings.get("gnss.out.gga", got) && got.textView() == "0.5");
     app::data::GnssOutConfig persistedOut{};
@@ -2352,6 +2384,7 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     fw::CommandResult rbRes{};
     CHECK(s_context->settings.poll(rollbackTicket, rbRes) == settings::PollState::kDone);
     CHECK(!fw::isOk(rbRes.status));
+    CHECK(rbRes.detail == app::kGnssApplyFailDetail);
     CHECK(s_context->storage.cfgRev() == beforeRollback);
     s_f9pNakGgaMsgout = false;
     advance(1200U);
