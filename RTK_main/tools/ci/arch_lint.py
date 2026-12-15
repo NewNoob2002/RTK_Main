@@ -96,6 +96,7 @@ VOLATILE_ALLOWLIST = frozenset({
     "main/app/BootConfig.cpp",  # 启动保底 RTC_NOINIT 双字记录。
     "main/app/RadioMode.hpp",
     "main/app/RadioMode.cpp",
+    "main/modules/power/PowerModule.cpp",  # 电量估算跨软件复位 RTC_NOINIT 双字记录。
 })
 
 # 允许在 #else (!ESP_PLATFORM) 主机分支包含 <mutex> 的精确文件白名单。

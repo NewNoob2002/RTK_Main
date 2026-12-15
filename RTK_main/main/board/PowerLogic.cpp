@@ -158,6 +158,20 @@ constexpr uint32_t kCvMv = 4180U;
 constexpr uint32_t kJumpCaptureMs = 15000U;
 constexpr uint32_t kMaxJumpMv = 500U;
 constexpr uint16_t kBootJumpMv = 180U;
+// 冷启动默认偏置无插电前基线，是上限估计：无充电芯片的 P2（v1.41，1825L0001）在 4G/GNSS 带载下插电
+// 4 h 端电压仍约 3.78 V，固定扣 180 mV 使显示锁在约 30%（VPS 遥测 2026-12-15）。按插电时长线性衰减到 0，
+// 让显示随查表值每分钟至多升 1% 逐步靠近；实测抬升后应据此标定。
+constexpr uint32_t kBootBiasDecayMs = 30U * 60000U;
+// RTC 延续记录：magic 'BT'，CRC-8/SMBUS 覆盖 word0 与 word1 高 24 位。
+constexpr uint32_t kResumeMagic = 0x4254U;
+constexpr unsigned kResumeMagicShift = 16U;
+constexpr unsigned kResumePctShift = 8U;
+constexpr uint32_t kResumeUsbBit = 0x80U;
+constexpr uint32_t kResumePctMask = 0x7FU;
+constexpr uint32_t kResumeByteMask = 0xFFU;
+constexpr uint32_t kResumeHalfMask = 0xFFFFU;
+constexpr unsigned kResumeHalfShift = 16U;
+constexpr uint32_t kResumeBootBiasBit = 0x80000000U;
 // SGM41513 REG08 CHRG_STAT：1 预充，2 快充，3 充电终止。
 constexpr uint8_t kChrgStatPre = 1U;
 constexpr uint8_t kChrgStatFast = 2U;
@@ -169,7 +183,113 @@ constexpr uint32_t kCutoffHighMin = 15U;
 constexpr uint32_t kCutoffMidMin = 25U;
 constexpr uint32_t kCutoffLowMin = 40U;
 
+/**
+ * @brief 计算 RTC 延续记录的 CRC-8/SMBUS（多项式 0x07，初值 0）
+ * @param word0: 第一个字 @param word1Top: 第二个字高 24 位（低字节为 0）
+ * @retval CRC 字节
+ * @note 纯计算。
+ */
+[[nodiscard]] uint32_t resumeCrc(uint32_t word0, uint32_t word1Top) noexcept
+{
+    constexpr uint32_t kPolynomial = 0x07U;
+    constexpr uint32_t kTopBit = 0x80U;
+    const std::array<uint32_t, 7U> bytes{
+        (word0 >> 24U) & kResumeByteMask,    (word0 >> 16U) & kResumeByteMask,
+        (word0 >> 8U) & kResumeByteMask,     word0 & kResumeByteMask,
+        (word1Top >> 24U) & kResumeByteMask, (word1Top >> 16U) & kResumeByteMask,
+        (word1Top >> 8U) & kResumeByteMask};
+    uint32_t crc = 0U;
+    for (const uint32_t byte : bytes) {
+        crc ^= byte;
+        for (unsigned bit = 0U; bit < 8U; ++bit) {
+            const uint32_t feedback = (crc & kTopBit) != 0U ? kPolynomial : 0U;
+            crc = ((crc << 1U) ^ feedback) & kResumeByteMask;
+        }
+    }
+    return crc;
+}
+
 } // namespace
+
+bool encodeBatteryResume(const BatteryResume &state, std::array<uint32_t, 2U> &words) noexcept
+{
+    if (state.pct > kBatteryBarFullPct || state.jumpMv > kBatteryResumeMaxJumpMv) {
+        return false;
+    }
+    const uint32_t word0 = state.preMv | (static_cast<uint32_t>(state.jumpMv) << kResumeHalfShift) |
+                           (state.bootBias ? kResumeBootBiasBit : 0U);
+    const uint32_t flags = state.pct | (state.usbPresent ? kResumeUsbBit : 0U);
+    const uint32_t word1Top = (kResumeMagic << kResumeMagicShift) | (flags << kResumePctShift);
+    words[0] = word0;
+    words[1] = word1Top | resumeCrc(word0, word1Top);
+    return true;
+}
+
+/**
+ * @brief 校验 magic 与 CRC-8 后解码延续状态
+ * @param words: RTC 保留区读出的两个字（上电后内容未定义）
+ * @retval 解码结果；magic、CRC 或字段越界时为空
+ * @note 纯函数，线程和 ISR 安全。
+ */
+std::optional<BatteryResume> decodeBatteryResume(const std::array<uint32_t, 2U> &words) noexcept
+{
+    const uint32_t word0 = words[0];
+    const uint32_t word1Top = words[1] & ~kResumeByteMask;
+    if ((words[1] >> kResumeMagicShift) != kResumeMagic ||
+        (words[1] & kResumeByteMask) != resumeCrc(word0, word1Top)) {
+        return std::nullopt;
+    }
+    const uint32_t flags = (words[1] >> kResumePctShift) & kResumeByteMask;
+    const uint32_t pct = flags & kResumePctMask;
+    if (pct > kBatteryBarFullPct) {
+        return std::nullopt;
+    }
+    return BatteryResume{
+        .preMv = static_cast<uint16_t>(word0 & kResumeHalfMask), // 掩码 0xFFFF，不溢出
+        .jumpMv = static_cast<uint16_t>((word0 >> kResumeHalfShift) &
+                                        kBatteryResumeMaxJumpMv), // 掩码 0x7FFF，不溢出
+        .pct = static_cast<uint8_t>(pct),                         // 已校验 <= 100
+        .usbPresent = (flags & kResumeUsbBit) != 0U,
+        .bootBias = (word0 & kResumeBootBiasBit) != 0U,
+    };
+}
+
+std::optional<BatteryResume> BatteryEstimator::resumeState() const noexcept
+{
+    if (estimate_.pct > kBatteryBarFullPct) {
+        return std::nullopt;
+    }
+    return BatteryResume{
+        // 已钳位到 0xFFFF，不溢出
+        .preMv = static_cast<uint16_t>(std::min<uint32_t>(preMv_, kResumeHalfMask)),
+        // 冷启动偏置记录已衰减的值，接续后从该值继续衰减，避免每次复位重新从满偏置开始。
+        // 钳位到 0x7FFF，不溢出
+        .jumpMv = static_cast<uint16_t>(std::min<uint32_t>(
+            bootBias_ ? bootBiasNowMv_ : estimate_.jumpMv, kBatteryResumeMaxJumpMv)),
+        .pct = estimate_.pct,
+        .usbPresent = usbPrev_,
+        .bootBias = bootBias_,
+    };
+}
+
+void BatteryEstimator::resume(const BatteryResume &state, uint32_t nowMs) noexcept
+{
+    *this = BatteryEstimator{};
+    usbPrev_ = state.usbPresent;
+    edgeMs_ = nowMs;
+    stepMs_ = nowMs;
+    preMv_ = state.preMv;
+    estimate_.jumpMv =
+        static_cast<uint16_t>(std::min<uint32_t>(state.jumpMv, kMaxJumpMv)); // <= 500
+    // 满电判定需重新经过 CV 截止，接续时退回 99%，由 update 的满电分支照常处理。
+    estimate_.pct = std::min(state.pct, kMaxChargingPct);
+    prePct_ = estimate_.pct;
+    // 记录中的冷启动偏置是复位前已衰减的值，从本次启动起按剩余值继续衰减。
+    bootBias_ = state.bootBias;
+    bootBiasMs_ = nowMs;
+    bootBiasStartMv_ = std::min<uint32_t>(state.jumpMv, kMaxJumpMv);
+    bootBiasNowMv_ = bootBiasStartMv_;
+}
 
 /**
  * @brief 根据本板充电来源推进截止检测
@@ -263,12 +383,21 @@ uint32_t BatteryEstimator::compensatedMv(uint32_t nowMs, uint32_t mv) noexcept
     } else if (preMv_ == 0U && estimate_.jumpMv == 0U) {
         estimate_.jumpMv = kBootJumpMv;
         preMv_ = mv - std::min<uint32_t>(mv, kBootJumpMv);
+        bootBias_ = true;
+        bootBiasMs_ = nowMs;
+        bootBiasStartMv_ = kBootJumpMv;
     }
     uint32_t biasMv = estimate_.jumpMv;
     // 偏置从观测到的跃升平台开始衰减。若平台已进入 CV，保留补偿至截止判满。
     const uint32_t jumpTopMv = std::min(preMv_, kCvMv) + biasMv;
     if (jumpTopMv < kCvMv && mv > jumpTopMv) {
         biasMv = biasMv * (kCvMv - std::min(mv, kCvMv)) / (kCvMv - jumpTopMv);
+    }
+    if (bootBias_) {
+        const uint32_t elapsedMs = std::min(nowMs - bootBiasMs_, kBootBiasDecayMs);
+        // 起点偏置 <= 500 mV（接续时钳位），乘积 < 2^32。
+        bootBiasNowMv_ = bootBiasStartMv_ * (kBootBiasDecayMs - elapsedMs) / kBootBiasDecayMs;
+        biasMv = std::min(biasMv, bootBiasNowMv_);
     }
     return mv - std::min(mv, biasMv);
 }
@@ -293,6 +422,7 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
     estimate_.charging = false;
     estimate_.chargeFull = false;
     estimate_.jumpMv = 0U;
+    bootBias_ = false;
     captureJump_ = kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent &&
                    prePct_ != kBatteryPctUnknown && preMv_ != 0U;
 }
