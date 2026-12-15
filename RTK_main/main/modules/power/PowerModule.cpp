@@ -19,6 +19,10 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#endif
+
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
 #include "app/BootConfig.hpp"
@@ -48,6 +52,52 @@ constexpr uint32_t kChargerPollPeriodMs = 2000U; // ms，运行期 SGM41513 I2C 
 constexpr uint32_t kBatteryPeriodMs = 1000U;     // ms，组间最短等待时间
 constexpr uint32_t kBootBatterySpacingMs = 5U;   // ms，旧 P2 首组组内采样间隔
 constexpr uint32_t kBatteryFreshMs = 2000U;      // ms，超期旧读数不用于低电关机
+
+#if defined(ESP_PLATFORM)
+// 电量估算延续记录：RTC_NOINIT 在软件/看门狗/异常复位时由 IDF 保留，上电后内容未定义，由 magic+CRC 拒绝。
+// 仅 kLink（含启动任务的 init，早于 kLink 运行）串行访问；volatile 保证写入实际到达保留区。
+RTC_NOINIT_ATTR constinit volatile uint32_t s_battery_resume0{};
+RTC_NOINIT_ATTR constinit volatile uint32_t s_battery_resume1{};
+#endif
+
+/**
+ * @brief 读取上次运行留下的估算延续记录
+ * @param usbPresent: 本次启动的 USB 在位状态
+ * @retval 可接续的状态；上电复位、校验失败或 USB 状态不一致时为空
+ * @note 启动任务调用，非 ISR。主机构建无保留区，恒为空。
+ */
+std::optional<board::BatteryResume> loadBatteryResume(bool usbPresent) noexcept
+{
+#if defined(ESP_PLATFORM)
+    const auto reason = esp_reset_reason();
+    if (reason == ESP_RST_POWERON || reason == ESP_RST_UNKNOWN) {
+        return std::nullopt;
+    }
+    const std::array<uint32_t, 2U> words{s_battery_resume0, s_battery_resume1};
+    const auto state = board::decodeBatteryResume(words);
+    if (!state.has_value() || state->usbPresent != usbPresent) {
+        return std::nullopt;
+    }
+    return state;
+#else
+    static_cast<void>(usbPresent);
+    return std::nullopt;
+#endif
+}
+
+/** @brief 写入估算延续记录。 @param state: 当前状态。 @note kLink 串行调用，非 ISR。 */
+void storeBatteryResume(const board::BatteryResume &state) noexcept
+{
+#if defined(ESP_PLATFORM)
+    std::array<uint32_t, 2U> words{};
+    if (board::encodeBatteryResume(state, words)) {
+        s_battery_resume0 = words[0];
+        s_battery_resume1 = words[1];
+    }
+#else
+    static_cast<void>(state);
+#endif
+}
 
 constinit std::atomic<TaskHandle_t> s_restart_task_handle{nullptr};
 static_assert(fw::kAtomicUsable<TaskHandle_t>, "电源重启唤醒任务句柄原子须无锁");
@@ -349,6 +399,11 @@ fw::Result PowerModule::init() noexcept
     initBattery(profile.batteryAdcGpio);
     const uint32_t nowMs = rtos::nowMs();
     const PinLevels pins = samplePins(nowMs, true);
+    if (pins.usbKnown) {
+        if (const auto resumed = loadBatteryResume(pins.usbPresent)) {
+            batteryEstimator_.resume(*resumed, nowMs);
+        }
+    }
     updateBatteryEstimate(nowMs, pins, true);
     publishSnapshot(pins, true);
     logInitState(pins);
@@ -495,6 +550,12 @@ void PowerModule::updateBatteryEstimate(uint32_t nowMs, const PinLevels &pins, b
                                   .usbPresent = pins.usbPresent,
                                   .statActive = pins.statActive,
                                   .chrgStat = pins.chrgStat});
+    // 模拟期间的估算不入记录，避免复位后把注入值当真实电量接续。
+    if (simPct == board::kBatteryPctUnknown && !simActive_) {
+        if (const auto state = batteryEstimator_.resumeState()) {
+            storeBatteryResume(*state);
+        }
+    }
     if (simPct != board::kBatteryPctUnknown) {
         batteryEstimate_.pct = simPct;
         batteryEstimate_.chargeFull = pins.usbPresent && simPct == board::kBatteryBarFullPct;

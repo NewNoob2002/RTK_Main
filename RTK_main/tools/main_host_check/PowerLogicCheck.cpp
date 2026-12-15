@@ -609,6 +609,116 @@ void testUsbAdcJump() noexcept
     CHECK(replug.update(kKind, 21000U, estimateIn(4100U, true)).jumpMv == 180U);
 }
 
+/** @brief 验证冷启动默认偏置按 30 min 衰减，带载平台电压下显示不锁在低位（VPS 遥测 2026-12-15）。 */
+void testUsbAdcBootBiasDecay() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+    constexpr uint32_t kStart = UINT32_MAX - 600000U; // 跨 uint32_t 回绕
+    constexpr uint32_t kFlatMv = 3778U;               // 1825L0001 插电 4 h 的实测平台
+    BatteryEstimator est{};
+    const auto first = est.update(kKind, kStart, estimateIn(kFlatMv, true));
+    CHECK(first.jumpMv == 180U && first.pct == batteryPercent(kFlatMv - 180U));
+    uint8_t prev = first.pct;
+    for (uint32_t t = 10000U; t <= 70U * 60000U; t += 10000U) {
+        const auto out = est.update(kKind, kStart + t, estimateIn(kFlatMv, true));
+        CHECK(out.pct >= prev && out.pct <= batteryPercent(kFlatMv));
+        prev = out.pct;
+    }
+    CHECK(prev == batteryPercent(kFlatMv));
+
+    // 衰减到一半时软件复位：记录剩余偏置，接续后继续衰减，不回到满 180 mV。
+    BatteryEstimator half{};
+    (void)half.update(kKind, 0U, estimateIn(kFlatMv, true));
+    (void)half.update(kKind, 15U * 60000U, estimateIn(kFlatMv, true));
+    const auto halfState = half.resumeState();
+    CHECK(halfState.has_value() && halfState->bootBias && halfState->jumpMv == 90U);
+    BatteryEstimator resumed{};
+    resumed.resume(*halfState, 0U);
+    uint8_t resumedPct = resumed.update(kKind, 0U, estimateIn(kFlatMv, true)).pct;
+    for (uint32_t t = 60000U; t <= 60U * 60000U; t += 60000U) {
+        resumedPct = resumed.update(kKind, t, estimateIn(kFlatMv, true)).pct;
+    }
+    CHECK(resumedPct == batteryPercent(kFlatMv));
+    const auto doneState = resumed.resumeState();
+    CHECK(doneState.has_value() && doneState->jumpMv == 0U);
+
+    // 有插电前基线的跃升不受时间衰减影响。
+    BatteryEstimator based{};
+    CHECK(based.update(kKind, 0U, estimateIn(3600U, false)).pct == 30U);
+    CHECK(based.update(kKind, 1U, estimateIn(3700U, true)).jumpMv == 100U);
+    for (uint32_t t = 60001U; t <= 70U * 60000U; t += 60000U) {
+        CHECK(based.update(kKind, t, estimateIn(3700U, true)).pct == 30U);
+    }
+}
+
+/** @brief 验证 RTC 延续记录编解码、校验与越界拒绝。 */
+void testBatteryResumeCodec() noexcept
+{
+    constexpr BatteryResume kState{
+        .preMv = 3598U, .jumpMv = 180U, .pct = 34U, .usbPresent = true, .bootBias = true};
+    std::array<uint32_t, 2U> words{};
+    CHECK(encodeBatteryResume(kState, words));
+    const auto decoded = decodeBatteryResume(words);
+    CHECK(decoded.has_value() && decoded->preMv == 3598U && decoded->jumpMv == 180U &&
+          decoded->pct == 34U && decoded->usbPresent && decoded->bootBias);
+    for (unsigned word = 0U; word < 2U; ++word) {
+        for (unsigned bit = 0U; bit < 32U; ++bit) {
+            auto flipped = words;
+            flipped[word] ^= 1U << bit;
+            CHECK(!decodeBatteryResume(flipped).has_value());
+        }
+    }
+    CHECK(!decodeBatteryResume(std::array<uint32_t, 2U>{}).has_value());
+    CHECK(!decodeBatteryResume(std::array<uint32_t, 2U>{UINT32_MAX, UINT32_MAX}).has_value());
+    auto untouched = words;
+    CHECK(!encodeBatteryResume({.pct = 101U}, untouched) && untouched == words);
+    CHECK(!encodeBatteryResume({.jumpMv = 0x8000U, .pct = 50U}, untouched) && untouched == words);
+    CHECK(encodeBatteryResume({.pct = 100U}, words));
+    const auto off = decodeBatteryResume(words);
+    CHECK(off.has_value() && off->pct == 100U && !off->usbPresent && !off->bootBias);
+}
+
+/** @brief 验证插电软件复位后接续显示值与跃升，不再按默认 180 mV 重算（复现 63%→40%→34%）。 */
+void testBatteryResumeAcrossReset() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+    BatteryEstimator before{};
+    CHECK(before.update(kKind, 0U, estimateIn(3750U, false)).pct == 60U);
+    CHECK(before.update(kKind, 1000U, estimateIn(3790U, true)).jumpMv == 40U);
+    uint8_t shown = 60U;
+    for (uint32_t t = 60000U; t <= 10U * 60000U; t += 60000U) {
+        shown = before.update(kKind, t, estimateIn(3800U, true)).pct;
+    }
+    CHECK(shown > 60U);
+    const auto state = before.resumeState();
+    CHECK(state.has_value() && state->usbPresent && state->pct == shown && state->jumpMv == 40U &&
+          state->preMv == 3750U && !state->bootBias);
+
+    // 复位后：同样 USB 在位、同样电压，显示值保持，不扣默认偏置。
+    BatteryEstimator after{};
+    after.resume(*state, 5U);
+    const auto out = after.update(kKind, 5U, estimateIn(3800U, true));
+    CHECK(out.pct == shown && out.jumpMv == 40U && out.charging);
+    CHECK(after.update(kKind, 60005U, estimateIn(3800U, true)).pct >= shown);
+
+    // 对照：不接续时冷启动重算得到更低的值。
+    BatteryEstimator cold{};
+    CHECK(cold.update(kKind, 5U, estimateIn(3800U, true)).pct < shown);
+
+    // 满电记录接续为 99%，由 CV 截止重新判满。
+    BatteryEstimator full{};
+    full.resume({.preMv = 4000U, .jumpMv = 100U, .pct = 100U, .usbPresent = true}, 0U);
+    const auto fullOut = full.update(kKind, 0U, estimateIn(4180U, true));
+    CHECK(fullOut.pct == 99U && !fullOut.chargeFull);
+
+    // 电池供电接续：启动时空载回弹读数高于记录值也不回升。
+    BatteryEstimator battery{};
+    battery.resume({.preMv = 3700U, .pct = 54U}, 0U);
+    CHECK(battery.update(kKind, 0U, estimateIn(3900U, false)).pct == 54U);
+    CHECK(battery.update(kKind, 15000U, estimateIn(3900U, false)).pct == 54U);
+    CHECK(!BatteryEstimator{}.resumeState().has_value());
+}
+
 /** @brief 验证 15/25/40 分钟档边界与 CV 瞬断、无效样本复位。 */
 void testUsbAdcCv() noexcept
 {
@@ -1005,6 +1115,9 @@ int main()
     testI2cChargeNoFakeRise();
     testStatBatteryEstimate();
     testUsbAdcJump();
+    testUsbAdcBootBiasDecay();
+    testBatteryResumeCodec();
+    testBatteryResumeAcrossReset();
     testUsbAdcCv();
     testBatteryEstimateDischarge();
     testBatteryLowDrop();

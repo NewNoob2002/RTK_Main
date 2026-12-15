@@ -3,6 +3,7 @@
 // 堆档位：禁止区；本文件不分配堆。
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -248,6 +249,38 @@ private:
     std::optional<uint32_t> sinceMs_{};
 };
 
+/** 软件复位前后延续的估算状态；只描述已知电量，USB 供电状态变化时不得沿用。 */
+struct BatteryResume {
+    uint16_t preMv = 0U;     // mV，插电前基线；0 表示无基线
+    uint16_t jumpMv = 0U;    // mV，已捕获或默认的充电跃升，最大 kBatteryResumeMaxJumpMv
+    uint8_t pct = 0U;        // 0..100，显示电量
+    bool usbPresent = false; // 记录时 USB 在位
+    bool bootBias = false;   // 跃升来自冷启动默认值（无插电前基线）
+};
+
+inline constexpr uint16_t kBatteryResumeMaxJumpMv =
+    0x7FFFU; // mV，编码字段上限（远大于 500 mV 钳位）
+
+/**
+ * @brief 把延续状态编码为两个 RTC 字：word0=preMv|jumpMv|bootBias，word1=magic|usb|pct|CRC-8
+ * @param state: pct 须在 0..100、jumpMv 不超过 kBatteryResumeMaxJumpMv
+ * @param[out] words: 编码结果
+ * @retval true 已编码
+ * @retval false 输入越界，words 未修改
+ * @note 纯函数，线程和 ISR 安全。
+ */
+[[nodiscard]] bool encodeBatteryResume(const BatteryResume &state,
+                                       std::array<uint32_t, 2U> &words) noexcept;
+
+/**
+ * @brief 校验 magic 与 CRC-8 后解码延续状态
+ * @param words: RTC 保留区读出的两个字（上电后内容未定义）
+ * @retval 解码结果；magic、CRC 或字段越界时为空
+ * @note 纯函数，线程和 ISR 安全。
+ */
+[[nodiscard]] std::optional<BatteryResume>
+decodeBatteryResume(const std::array<uint32_t, 2U> &words) noexcept;
+
 /** 电量估算值类型，由 kLink 独占。 */
 class BatteryEstimator final {
 public:
@@ -268,6 +301,21 @@ public:
     [[nodiscard]] BatteryEstimate update(ChargeDetectKind kind, uint32_t nowMs,
                                          const BatteryEstimateInput &in) noexcept;
 
+    /**
+     * @brief 导出可跨软件复位延续的状态
+     * @retval 当前状态；电量未知时为空
+     * @note 由持有者串行调用，不阻塞。
+     */
+    [[nodiscard]] std::optional<BatteryResume> resumeState() const noexcept;
+
+    /**
+     * @brief 软件复位后用上次的显示电量与跃升基线接续，避免插电重启时按默认偏置重算
+     * @param state: decodeBatteryResume 的结果，usbPresent 须与本次启动一致
+     * @param nowMs: 单调毫秒时钟
+     * @note 仅在首次 update 之前调用；跳过插拔沿与冷启动默认偏置，不阻塞。
+     */
+    void resume(const BatteryResume &state, uint32_t nowMs) noexcept;
+
 private:
     void updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
                            const BatteryEstimateInput &in) noexcept;
@@ -281,6 +329,9 @@ private:
     uint32_t edgeMs_ = 0U;
     uint32_t stepMs_ = 0U;
     uint32_t preMv_ = 0U;
+    uint32_t bootBiasMs_ = 0U;      // 冷启动默认偏置开始时刻
+    uint32_t bootBiasStartMv_ = 0U; // mV，计时起点的默认偏置
+    uint32_t bootBiasNowMv_ = 0U;   // mV，最近一次按时间衰减后的默认偏置，供接续记录
     std::optional<uint32_t> readySinceMs_{};
     LowBatteryTimer lowDropTimer_{}; // 显示直降独立计时，不影响 PW1
     BatteryEstimate estimate_{};
@@ -288,6 +339,7 @@ private:
     bool usbPrev_ = false;
     bool unplugHold_ = false;
     bool captureJump_ = false;
+    bool bootBias_ = false; // 当前跃升为无基线的默认估计，按时间衰减
 };
 
 // ---- OL7 电量格数（5 格，滞回抑制电压抖动） ----
