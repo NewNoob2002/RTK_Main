@@ -32,7 +32,7 @@ async function confirm(page: Page, name: string): Promise<void> {
 test("E-19 preflight rejects bad headers, wrong project, empty, truncated and oversized images", async ({ page, scenarioOrigin }) => {
     await open(page, scenarioOrigin);
     await expect(page.locator("[data-card=firmware-info] dd")).toHaveText([
-        "0.1.0-mock", "app0", "Confirmed (valid)", "None", "1.88 MB",
+        "0.1.0-mock (0000000 · a1b2c3d4)", "app0", "Confirmed (valid)", "None", "1.88 MB",
     ]);
     const file = page.getByLabel("Choose firmware file");
     const upload = page.getByRole("button", { name: UPLOAD });

@@ -76,11 +76,12 @@ test.describe("E-04 GNSS rate bad_value and timeout unknown", () => {
     test("shows protocol error code and reverts selection on bad_value", async ({ page, scenarioOrigin }) => {
         await openRoute(page, scenarioOrigin, "gnss");
         // ack-error 循环返回 bad_json, too_long, unknown_key, bad_value...
-        for (let i = 0; i < 4; i++) {
-            await page.getByRole("radio", { name: "5 Hz" }).click({ force: true });
-            await expect(page.locator(".toast").last()).toBeVisible();
+        const rate5 = page.getByRole("radio", { name: "5 Hz" });
+        for (const code of ["bad_json", "too_long", "unknown_key", "bad_value"] as const) {
+            await expect(rate5).toBeEnabled();
+            await rate5.click({ force: true });
+            await expect(page.locator(".toast").last()).toContainText(code);
         }
-        await expect(page.locator(".toast").last()).toContainText("bad_value");
         await expect(page.getByRole("radio", { name: "10 Hz" })).toBeChecked();
     });
 });
@@ -316,7 +317,7 @@ test.describe("F2 MQTT status card (online / warn / backoff)", () => {
         await expect(stateBadge).toHaveText("Online");
         await expect(stateBadge).toHaveAttribute("data-tone", "primary");
         await expect(stateBadge).toHaveAttribute("data-shape", "check");
-        await expect(card.locator("dl.readouts div", { hasText: "Last error" }).locator("dd")).toHaveText("0");
+        await expect(card.locator("dl.readouts div", { hasText: "Last error" }).locator("dd")).toHaveText("0 · None");
         await expect(card.locator("dl.readouts div", { hasText: "Publish OK / fail" }).locator("dd")).toHaveText("12 / 0");
         await expect(card.locator("dl.readouts div", { hasText: "Received" }).locator("dd")).toHaveText("1");
         await expect(card.locator("dl.readouts div", { hasText: "Server alarm" }).locator("dd")).toHaveText("None");
@@ -337,7 +338,7 @@ test.describe("F2 MQTT status card (online / warn / backoff)", () => {
             }
         }
         await card.getByRole("switch", { name: "Enable MQTT" }).click({ force: true });
-        await card.getByRole("button", { name: "Save" }).click();
+        await card.getByRole("button", { name: "Save", exact: true }).click();
         await expect(stateBadge).toHaveText("Off", { timeout: 3000 });
     });
 });
@@ -384,7 +385,7 @@ test.describe("E-13/E-14 NTRIP form, write-only password, source table success a
         // 密码只写不回显且不入 localStorage
         const pwd = page.getByLabel("Password");
         await pwd.fill("secret42");
-        await page.getByRole("button", { name: "Save" }).click();
+        await page.getByRole("button", { name: "Save", exact: true }).click();
         await expect(page.getByText("Saved", { exact: true }).first()).toBeVisible();
         await expect(pwd).toHaveValue("");
         await expect(pwd).toHaveAttribute("placeholder", "Password set");
@@ -646,7 +647,7 @@ test.describe("R1C correction mode is a form draft", () => {
         expect(sentSets.filter((s) => s.key === "rtcm.source")).toHaveLength(0);
 
         await phone.check();
-        await page.getByRole("button", { name: "Save" }).click();
+        await page.getByRole("button", { name: "Save", exact: true }).click();
         await expect.poll(() => sentSets.filter((s) => s.key === "rtcm.source").map((s) => s.value)).toEqual(["phone"]);
         await expect(phone).toBeChecked();
     });
