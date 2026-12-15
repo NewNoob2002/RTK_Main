@@ -72,7 +72,44 @@ void StorageModule::notifyCfg(uint32_t revision, settings::CfgGroup group,
     const size_t next = (cfg_event_head_ + cfg_event_count_) % cfg_events_.size();
     // next 由取模得到，必小于 cfg_events_ 大小，窄化安全。
     const uint8_t tail = static_cast<uint8_t>(next);
-    cfg_events_[tail] = {.seq = cfg_event_seq_, .cfgRev = revision, .group = group, .src = src};
+    cfg_events_[tail] = {.seq = cfg_event_seq_,
+                         .cfgRev = revision,
+                         .group = group,
+                         .src = src,
+                         .reason = mqtt::CfgApplyReason::kNone,
+                         .hasApplied = false,
+                         .applied = false};
+    cfg_event_seq_ = cfg_event_seq_ == UINT32_MAX ? 1U : cfg_event_seq_ + 1U;
+    ++cfg_event_count_;
+    taskEXIT_CRITICAL(&s_cfg_event_mux);
+}
+
+/** @brief 追加一条带 applied/reason 的承载组结果事件。 @param revision: cfg_rev。 @param group: 组。 @param src: 来源。 @param applied: 是否提交成功。 @param reason: 失败原因。 @note kLink 或测试，短临界区。 */
+void StorageModule::notifyCfgResult(uint32_t revision, settings::CfgGroup group,
+                                    settings::Caller src, bool applied,
+                                    mqtt::CfgApplyReason reason) noexcept
+{
+    taskENTER_CRITICAL(&s_cfg_event_mux);
+    if (cfg_event_count_ >= cfg_events_.size()) {
+        // 环形下标在 cfg_events_ 大小范围内，窄化安全。
+        cfg_event_head_ = static_cast<uint8_t>((cfg_event_head_ + 1U) % cfg_events_.size());
+        --cfg_event_count_;
+    }
+    if (cfg_event_seq_ == 0U) {
+        cfg_event_seq_ = 1U;
+    }
+    const size_t next = (cfg_event_head_ + cfg_event_count_) % cfg_events_.size();
+    // next 由取模得到，必小于 cfg_events_ 大小，窄化安全。
+    const uint8_t tail = static_cast<uint8_t>(next);
+    const auto wireReason =
+        applied || reason != mqtt::CfgApplyReason::kNone ? reason : mqtt::CfgApplyReason::kAborted;
+    cfg_events_[tail] = {.seq = cfg_event_seq_,
+                         .cfgRev = revision,
+                         .group = group,
+                         .src = src,
+                         .reason = wireReason,
+                         .hasApplied = true,
+                         .applied = applied};
     cfg_event_seq_ = cfg_event_seq_ == UINT32_MAX ? 1U : cfg_event_seq_ + 1U;
     ++cfg_event_count_;
     taskEXIT_CRITICAL(&s_cfg_event_mux);

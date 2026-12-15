@@ -13,6 +13,7 @@
 #include "app/PowerRequests.hpp"
 
 #include "AppContext.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "settings/MqttKeys.hpp"
 #include "settings/CfgKeys.hpp"
 
@@ -714,35 +715,56 @@ void stageMqtt(data::DataCenter &data, uint32_t token,
     data.mqttPatch.write(patch);
 }
 
+/** @brief 检查组写字段是否被暂存事务阻塞。 @param fields: 待提交字段。 @retval true 需回 BUSY。 */
+[[nodiscard]] bool hasBusyBearerField(std::span<const settings::FieldWrite> fields) noexcept
+{
+    if (!mqtt::staged::anyBusy()) {
+        return false;
+    }
+    return std::any_of(fields.begin(), fields.end(), [](const settings::FieldWrite &field) {
+        return settings::cfgMeta(field.id).group == settings::CfgGroup::kBearer;
+    });
+}
+
+/** @brief 提交 GNSS 配置组命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
+fw::Result postGnssGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
+                         settings::Ticket &out) noexcept
+{
+    // GnssSubVerb 底层为 uint8_t，保留完整命令字。
+    fw::Command cmd{.verb = static_cast<uint8_t>(GnssSubVerb::kApplyCfgGroup),
+                    .argLen = kApplyCfgGroupArgBytes};
+    for (const auto &field : fields) {
+        unsigned value = 0U;
+        const auto [end, ec] = std::from_chars(field.value.begin(), field.value.end(), value);
+        if (ec != std::errc{} || end != field.value.end() || value > UINT8_MAX) {
+            return fw::Result::kInvalidArg;
+        }
+        // 已限制到 0..255，窄化安全。
+        const auto byte = static_cast<uint8_t>(value);
+        if (field.id == settings::KeyId::kGnssRate) {
+            cmd.args[1] = byte;
+            cmd.args[0] |= 1U;
+        } else if (field.id == settings::KeyId::kGnssGgaGateMinSats) {
+            cmd.args[2] = byte;
+            cmd.args[0] |= 2U;
+        } else {
+            return fw::Result::kInvalidArg;
+        }
+    }
+    return postSettingCommand(ctx, Owner::kGnss, cmd, caller, out);
+}
+
 /** @brief 暂存组写并经设置总线提交一条命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
 fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
                         settings::Ticket &out) noexcept
 {
     auto &data = context(ctx).data;
     const auto key = fields.front().id;
+    if (hasBusyBearerField(fields)) {
+        return fw::Result::kBusy;
+    }
     if (settings::cfgMeta(key).group == settings::CfgGroup::kGnss) {
-        // GnssSubVerb 底层为 uint8_t，保留完整命令字。
-        fw::Command cmd{.verb = static_cast<uint8_t>(GnssSubVerb::kApplyCfgGroup),
-                        .argLen = kApplyCfgGroupArgBytes};
-        for (const auto &field : fields) {
-            unsigned value = 0U;
-            const auto [end, ec] = std::from_chars(field.value.begin(), field.value.end(), value);
-            if (ec != std::errc{} || end != field.value.end() || value > UINT8_MAX) {
-                return fw::Result::kInvalidArg;
-            }
-            // 已限制到 0..255，窄化安全。
-            const auto byte = static_cast<uint8_t>(value);
-            if (field.id == settings::KeyId::kGnssRate) {
-                cmd.args[1] = byte;
-                cmd.args[0] |= 1U;
-            } else if (field.id == settings::KeyId::kGnssGgaGateMinSats) {
-                cmd.args[2] = byte;
-                cmd.args[0] |= 2U;
-            } else {
-                return fw::Result::kInvalidArg;
-            }
-        }
-        return postSettingCommand(ctx, Owner::kGnss, cmd, caller, out);
+        return postGnssGroup(ctx, fields, caller, out);
     }
     uint32_t token = data.ntripNextToken.fetch_add(1U);
     if (token == 0U) {

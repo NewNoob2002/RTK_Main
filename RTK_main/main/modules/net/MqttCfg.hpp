@@ -5,7 +5,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
+#include "modules/net/MqttConfig.hpp"
 #include "settings/CfgKeys.hpp"
 #include "settings/Types.hpp"
 
@@ -28,6 +30,55 @@ inline constexpr uint8_t kCfgCodeApplyFail = 67U;
 inline constexpr uint8_t kCfgPairPhone = 0xFEU;
 inline constexpr uint8_t kCfgPairFactory = 0xFDU;
 
+/** 承载组失败原因（ADR-0030 §5）。 */
+enum class CfgApplyReason : uint8_t { kNone, kPdp, kTls, kMqtt, kTimeout, kStorage, kAborted };
+
+/** @brief 取得失败原因线格式文本。 @param reason: 原因。 @retval 静态文本，成功时为空串。 @note 纯函数。 */
+[[nodiscard]] constexpr const char *cfgReasonName(CfgApplyReason reason) noexcept
+{
+    switch (reason) {
+    case CfgApplyReason::kPdp:
+        return "pdp";
+    case CfgApplyReason::kTls:
+        return "tls";
+    case CfgApplyReason::kMqtt:
+        return "mqtt";
+    case CfgApplyReason::kTimeout:
+        return "timeout";
+    case CfgApplyReason::kStorage:
+        return "storage";
+    case CfgApplyReason::kAborted:
+        return "aborted";
+    case CfgApplyReason::kNone:
+    default:
+        return "";
+    }
+}
+
+/** @brief 把线路原因文本折为枚举。 @param text: 原因文本。 @retval 枚举值。 @note 纯函数。 */
+[[nodiscard]] inline CfgApplyReason cfgReasonOf(std::string_view text) noexcept
+{
+    if (text == "pdp") {
+        return CfgApplyReason::kPdp;
+    }
+    if (text == "tls") {
+        return CfgApplyReason::kTls;
+    }
+    if (text == "mqtt") {
+        return CfgApplyReason::kMqtt;
+    }
+    if (text == "timeout") {
+        return CfgApplyReason::kTimeout;
+    }
+    if (text == "storage") {
+        return CfgApplyReason::kStorage;
+    }
+    if (text == "aborted") {
+        return CfgApplyReason::kAborted;
+    }
+    return CfgApplyReason::kNone;
+}
+
 struct CfgItem {
     settings::KeyId id{};
     uint16_t offset{};
@@ -45,11 +96,13 @@ struct CfgRequest {
 
 struct CfgOutcome {
     uint32_t cfgRev{};
+    uint32_t generation{};
     uint8_t code{};
     uint8_t errKey{};
     uint8_t errKind{}; // 0 无，1 key，2 group
     uint8_t errGroup{};
     uint8_t errOwner{};
+    bool staged{};
 };
 
 struct CfgWork {
@@ -63,6 +116,28 @@ struct CfgEvent {
     uint32_t cfgRev{};
     settings::CfgGroup group{};
     settings::Caller src{};
+    CfgApplyReason reason{};
+    bool hasApplied{};
+    bool applied{};
+};
+
+/** @brief 承载组候选提交/回滚交接作业。 @note kNet 持有到 done；kLink 结算后写回。 */
+struct BearerWork {
+    uint32_t generation{};
+    CfgApplyReason reason{};
+    std::atomic<bool> done{};
+    bool apply{};
+    bool ok{};
+
+    /** @brief 清空上一次结算结果。 @note 仅 kNet，提交新作业前调用。 */
+    void reset() noexcept
+    {
+        generation = 0U;
+        reason = CfgApplyReason::kNone;
+        done.store(false, std::memory_order_relaxed);
+        apply = false;
+        ok = false;
+    }
 };
 
 struct CfgPort {
@@ -77,6 +152,10 @@ struct CfgPort {
     bool (*pairPolicy)(void *, bool &, bool &) noexcept {};
     /** @brief 读取当前 cfg_rev。 @retval 跨重启配置序号。 */
     uint32_t (*cfgRev)(void *) noexcept {};
+    /** @brief 读取已暂存的承载组候选。 @param[out] generation: 候选代次。 @param[out] out: MQTT 候选配置。 @param[out] netChanged: net.* 是否变化。 @param[out] mqttChanged: mqtt.* 是否变化。 @retval 存在匹配候选。 */
+    bool (*bearerConfig)(void *, uint32_t &, Config &, bool &, bool &) noexcept {};
+    /** @brief 交承载组正式提交或回滚到 kLink。 @param work: 保持到 done 的作业。 @retval 已占用交接槽。 */
+    bool (*settleBearer)(void *, BearerWork &) noexcept {};
     /** @brief 窥视待发布 dev.cfg 事件。 @retval 队列非空。 */
     bool (*peekEvent)(void *, CfgEvent &) noexcept {};
     /** @brief QoS 1 发布成功后确认队首事件。 @retval 无。 */

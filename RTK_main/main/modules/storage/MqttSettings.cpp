@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "AppContext.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "settings/MqttKeys.hpp"
@@ -44,8 +45,8 @@ constexpr uint8_t kLegacyTbFlag = 1U << 2U;
 constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag;
 constexpr uint8_t kLegacyKnownFlags = kKnownFlags | kLegacyTbFlag;
 
-/** @brief 保存一次完整记录。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
-esp_err_t save(const mqtt::Config &cfg) noexcept
+/** @brief 保存一次完整记录。 @param key: NVS 记录键。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
+esp_err_t saveTo(const fw::StoreKey &key, const mqtt::Config &cfg) noexcept
 {
     const auto flags =
         static_cast<uint8_t>((cfg.tls ? kTlsFlag : 0U) | (cfg.caCustom ? kCaCustomFlag : 0U));
@@ -58,8 +59,12 @@ esp_err_t save(const mqtt::Config &cfg) noexcept
         static_cast<uint8_t>(cfg.enable),
         cfg.clientId,
         cfg.user};
-    return store::writeBlob(store::kMqttRecordKey,
-                            std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
+    return store::writeBlob(key, std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
+}
+
+esp_err_t save(const mqtt::Config &cfg) noexcept
+{
+    return saveTo(store::kMqttRecordKey, cfg);
 }
 
 /** @brief 校验 NVS 恢复的 AT 字段。 @param id: 注册键。 @param value: 含结尾 NUL 的记录字段。 @retval 可安全使用。 @note 纯函数。 */
@@ -115,12 +120,12 @@ void applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
     }
 }
 
-/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
-void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
+/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移。 @param key: NVS 记录键。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
+void loadRecordFrom(const fw::StoreKey &key, mqtt::Config &cfg, std::string_view sn) noexcept
 {
     std::array<uint8_t, sizeof(MqttRecord)> raw{};
     size_t used = 0U;
-    if (store::readBlob(store::kMqttRecordKey, raw, used) != ESP_OK) {
+    if (store::readBlob(key, raw, used) != ESP_OK) {
         return;
     }
     if (used == sizeof(MqttRecord)) {
@@ -146,6 +151,12 @@ void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
     }
 }
 
+/** @brief 加载正式 MQTT 配置记录。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
+void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
+{
+    loadRecordFrom(store::kMqttRecordKey, cfg, sn);
+}
+
 } // namespace
 
 /** @brief 加载 MQTT 组记录，缺失或损坏时保留默认值。 @note 启动任务，可等待 NVS。 */
@@ -158,6 +169,24 @@ void StorageModule::loadMqttConfig() noexcept
     mqtt::Config cfg{};
     loadRecord(cfg, sn_.data());
     ctx().data.mqttConfig.write(cfg);
+}
+
+/** @brief 写入正式 MQTT 记录。 @param cfg: 完整配置。 @retval true 已提交。 @note kLink，可阻塞。 */
+bool StorageModule::writeMqttRecord(const mqtt::Config &cfg) noexcept
+{
+    return save(cfg) == ESP_OK;
+}
+
+/** @brief 写入 `mqtt/cfg_new` 候选记录。 @param cfg: 完整候选配置。 @retval true 已提交。 @note kLink，可阻塞。 */
+bool StorageModule::writeMqttCandidate(const mqtt::Config &cfg) noexcept
+{
+    return saveTo(store::kMqttCandidateKey, cfg) == ESP_OK;
+}
+
+/** @brief 清除 `mqtt/cfg_new` 候选记录。 @note kLink 或启动，可阻塞。 */
+void StorageModule::clearMqttCandidate() noexcept
+{
+    static_cast<void>(store::eraseBlob(store::kMqttCandidateKey));
 }
 
 /** @brief 通知一次本地 MQTT 提交涉及的配置组。 @param storage: 存储模块。 @param previous: 提交前配置。 @param cfg: 提交后配置。 @param src: 来源。 */
@@ -193,6 +222,10 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     if (token == 0U || token != patch.token ||
         token != data.ntripToken.load(std::memory_order_acquire)) {
         result.status = fw::Result::kTimeout;
+        return;
+    }
+    if ((patch.mask & kMqttBearerPatch) != 0U && mqtt::staged::anyBusy()) {
+        result.status = fw::Result::kBusy;
         return;
     }
     const auto previous = data.mqttConfig.read();

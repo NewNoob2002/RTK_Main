@@ -506,14 +506,16 @@ def check_cfg(schemas, registry):
                     if key in ("ntrip.pass", "mqtt.pass", "net.pass"):
                         require(data["values"][key] in ("***", ""), f"{case}: 密钥掩码")
             else:
-                require(data["applied"] is True, f"{case}: set applied")
+                if data.get("staged") is True:
+                    require(data.get("applied") is False and isinstance(data.get("cfg_rev"), int),
+                            f"{case}: staged set data")
+                else:
+                    require(data.get("applied") is True, f"{case}: set applied")
         else:
             validate(schemas, registry, "common", "error", response, case=case)
             require(code in CFG_ALLOWED_ERRORS[op], f"{case}: {op} 不允许错误码 {code}")
             data = response["data"]
-            if code == 2 and op == "cfg.set" and data.get("group") == "bearer":
-                require(data == {"group": "bearer"}, f"{case}: bearer 错误 data")
-            elif (
+            if (
                 code in (3, 7)
                 and not (op == "cfg.set" and code == 7 and not secure)
                 and not (op == "cfg.keys" and code == 3)
@@ -531,6 +533,8 @@ def check_cfg(schemas, registry):
             and set(op_coverage) == set(CFG_ALLOWED_ERRORS), "cfg 操作正反例覆盖不全")
 
     msg_coverage = defaultdict(set)
+    event_applied = set()
+    set_staged = False
     for vector in vectors["messages"]:
         case = vector.get("name", vector["schema"])
         definition = vector["schema"]
@@ -541,9 +545,15 @@ def check_cfg(schemas, registry):
         if valid and definition == "keys_response":
             require(0 <= payload["data"]["page"] < payload["data"]["pages"],
                     f"{case}: 分页")
+        if valid and definition == "set_response":
+            set_staged |= payload["data"].get("staged") is True
+        if valid and definition == "event" and "applied" in payload:
+            event_applied.add(payload["applied"])
         msg_coverage[definition].add(valid)
 
     require(msg_coverage["event"] == {True, False}, "dev.cfg 事件正反例覆盖不全")
+    require(event_applied == {True, False}, "dev.cfg applied 覆盖不全")
+    require(set_staged, "cfg 暂存应答覆盖不全")
     require(True in msg_coverage["keys_response"] and True in msg_coverage["get_response"]
             and True in msg_coverage["set_response"], "cfg 应答消息覆盖不全")
     return len(vectors["cases"]) + len(vectors["messages"])

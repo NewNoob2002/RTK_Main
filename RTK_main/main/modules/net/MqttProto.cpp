@@ -9,6 +9,7 @@
 #include <new>
 
 #include "cellular/AtParse.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "settings/CfgKeys.hpp"
 #include "settings/Registry.hpp"
 #include "web_proto/JsonParser.hpp"
@@ -927,10 +928,6 @@ uint8_t collectCfgWriteItems(const web::JsonDoc &doc, int32_t itemsTok,
     if (!sameGroup) {
         return kBadRequest;
     }
-    if (group == settings::CfgGroup::kBearer) {
-        // CfgGroup 底层为 uint8_t，保留组号。
-        return cfgError(reply, kUnsupported, 2U, 0U, static_cast<uint8_t>(group));
-    }
     return 0U;
 }
 
@@ -1090,8 +1087,9 @@ uint8_t decodeCfgWriteValues(const web::JsonDoc &doc,
     return 0U;
 }
 
-/** @brief 校验 ntrip.tls 切换是否同单携带 host 与 port。 @param request: 交接请求。 @param port: 配置端口。 @retval 约束满足。 */
-bool cfgNtripTlsPeerPresent(const CfgRequest &request, const CfgPort &port) noexcept
+/** @brief 校验 TLS 切换是否同单携带 host 与 port。 @param request: 交接请求。 @param port: 配置端口。 @param tlsId: TLS 键。 @param hostId: host 键。 @param portId: port 键。 @retval 约束满足。 */
+bool cfgTlsPeerPresent(const CfgRequest &request, const CfgPort &port, settings::KeyId tlsId,
+                       settings::KeyId hostId, settings::KeyId portId) noexcept
 {
     bool hasTls = false;
     bool hasHost = false;
@@ -1099,12 +1097,12 @@ bool cfgNtripTlsPeerPresent(const CfgRequest &request, const CfgPort &port) noex
     uint16_t tlsOffset = 0U;
     for (size_t i = 0U; i < request.count; ++i) {
         const auto id = request.items[i].id;
-        if (id == settings::kNtripTls) {
+        if (id == tlsId) {
             hasTls = true;
             tlsOffset = request.items[i].offset;
-        } else if (id == settings::KeyId::kNtripHost) {
+        } else if (id == hostId) {
             hasHost = true;
-        } else if (id == settings::KeyId::kNtripPort) {
+        } else if (id == portId) {
             hasPort = true;
         }
     }
@@ -1114,7 +1112,7 @@ bool cfgNtripTlsPeerPresent(const CfgRequest &request, const CfgPort &port) noex
     const bool next = request.values[tlsOffset] == '1';
     settings::Value current{};
     bool currentTls = false;
-    if (port.get != nullptr && port.get(port.ctx, settings::kNtripTls, current)) {
+    if (port.get != nullptr && port.get(port.ctx, tlsId, current)) {
         currentTls =
             current.kind == settings::ValueKind::kBool ? current.boolVal : current.number != 0;
     }
@@ -1168,8 +1166,18 @@ uint8_t decodeCfgSet(const web::JsonDoc &doc, int32_t argsObj, const CfgPort &po
     if (code != 0U) {
         return code;
     }
-    if (group == settings::CfgGroup::kNtrip && !cfgNtripTlsPeerPresent(work.request, port)) {
+    if (group == settings::CfgGroup::kNtrip &&
+        !cfgTlsPeerPresent(work.request, port, settings::kNtripTls, settings::KeyId::kNtripHost,
+                           settings::KeyId::kNtripPort)) {
         return kBadRequest;
+    }
+    if (group == settings::CfgGroup::kBearer &&
+        !cfgTlsPeerPresent(work.request, port, settings::KeyId::kMqttTls,
+                           settings::KeyId::kMqttHost, settings::KeyId::kMqttPort)) {
+        return kBadRequest;
+    }
+    if (group == settings::CfgGroup::kBearer && staged::anyBusy()) {
+        return cfgError(reply, kBusy);
     }
     code = checkCfgIfRev(work.request, port, reply);
     if (code != 0U) {
@@ -1432,7 +1440,9 @@ bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_v
         return w.writeUInt("page", r.page) && w.writeUInt("pages", r.pages) &&
                w.writeUInt("cfg_rev", r.cfgRev) && w.writeString("keys", "");
     case Op::kCfgSet:
-        return w.writeBool("applied", true) && w.writeUInt("cfg_rev", r.cfgRev);
+        return (r.staged ? w.writeBool("staged", true) && w.writeBool("applied", false)
+                         : w.writeBool("applied", true)) &&
+               w.writeUInt("cfg_rev", r.cfgRev);
     default:
         return false;
     }
@@ -1683,6 +1693,20 @@ size_t encodeCachedCfg(web::JsonWriter &w, std::span<char> tx, uint32_t id, cons
                ? 0U
                : kBadRequest;
 }
+/** @brief 编码 dev.cfg 事件的专用字段。 @param w: 写入器。 @param value: 事件数据。 @retval 写入成功。 */
+[[nodiscard]] bool writeCfgEventFields(web::JsonWriter &w, const Event &value) noexcept
+{
+    bool ok = w.writeUInt("cfg_rev", value.cfgRev) &&
+              w.writeString("group", cfgGroupName(value.cfgGroup)) &&
+              w.writeString("src", cfgSrcName(value.cfgSrc));
+    if (ok && value.cfgHasApplied) {
+        ok = w.writeBool("applied", value.cfgApplied);
+        if (ok && !value.cfgApplied) {
+            ok = w.writeString("reason", cfgReasonName(value.cfgReason));
+        }
+    }
+    return ok;
+}
 } // namespace
 
 std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &value,
@@ -1727,9 +1751,7 @@ std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &val
         ok = ok && w.writeUInt("since_ms", value.ver);
         break;
     case EventKind::kCfg:
-        ok = ok && w.writeUInt("cfg_rev", value.cfgRev) &&
-             w.writeString("group", cfgGroupName(value.cfgGroup)) &&
-             w.writeString("src", cfgSrcName(value.cfgSrc));
+        ok = ok && writeCfgEventFields(w, value);
         break;
     default:
         return {};
@@ -1839,6 +1861,12 @@ void Requests::parseIncoming(std::string_view json, std::span<char> rx, uint32_t
     }
     caWork_.request = {.received = received};
     reply.code = decodeCa(doc, argsToken, rx, reply.op, caWork_.request);
+    if (reply.code == 0U && (reply.op == Op::kCaSet || reply.op == Op::kCaReset) &&
+        caWork_.request.target == ca::Target::kMqtt && staged::anyBusy()) {
+        reply.code = kBusy;
+        caWork_.request = {};
+        return;
+    }
     if (reply.code == kTxnInvalid && caPort.expire != nullptr) {
         caPort.expire(received, true);
     }
@@ -1980,6 +2008,8 @@ bool Requests::complete() noexcept
         reply.errKind = cfgWork_.outcome.errKind;
         reply.errGroup = cfgWork_.outcome.errGroup;
         reply.errOwner = cfgWork_.outcome.errOwner;
+        reply.staged = cfgWork_.outcome.staged;
+        cfgStagedGeneration_ = cfgWork_.outcome.staged ? cfgWork_.outcome.generation : 0U;
         remember();
         return true;
     }
@@ -2006,6 +2036,16 @@ std::optional<CaCommand> Requests::caWrite() const noexcept
         return caWork_.request.command;
     }
     return {};
+}
+
+std::optional<uint32_t> Requests::takeCfgStaged() noexcept
+{
+    if (cfgStagedGeneration_ == 0U) {
+        return {};
+    }
+    const uint32_t generation = cfgStagedGeneration_;
+    cfgStagedGeneration_ = 0U;
+    return generation;
 }
 
 void Requests::finishCaReply() noexcept
@@ -2040,10 +2080,6 @@ void Requests::remember() noexcept
     entry.valid = true;
     entry.caOp = Op::kUnknown;
     entry.cfgKeyCount = 0U;
-    if (r.code == 0U && r.op == Op::kCfgGet) {
-        entry.cfgKeyCount = cfgKeyCount_;
-        std::copy_n(cfgKeys_.begin(), cfgKeyCount_, entry.cfgKeys.begin());
-    }
     if (r.code == 0U && (r.op == Op::kCaGet || r.op == Op::kCaSet)) {
         entry.caOp = r.op;
         const auto &req = caWork_.request;
@@ -2054,6 +2090,11 @@ void Requests::remember() noexcept
         }
     } else {
         ::new (static_cast<void *>(&entry.reply)) Reply(r);
+        if (r.code == 0U && r.op == Op::kCfgGet) {
+            entry.cfgKeyCount = cfgKeyCount_;
+            ::new (static_cast<void *>(&entry.reply.cfgKeys)) std::array<uint8_t, kMaxCfgItems>{};
+            std::copy_n(cfgKeys_.begin(), cfgKeyCount_, entry.reply.cfgKeys.begin());
+        }
     }
 }
 
@@ -2067,6 +2108,7 @@ void Requests::clear() noexcept
     cfgKeyCount_ = 0U;
     cfgReplyId_ = 0U;
     cfgReplySize_ = 0U;
+    cfgStagedGeneration_ = 0U;
     remoteAlarmEvent_.reset();
 }
 
@@ -2091,7 +2133,9 @@ std::string_view Requests::response(web::JsonWriter &w, std::span<char> tx, std:
             std::copy_n(cfgReply_.begin(), cfgReplySize_, tx.begin());
             return {tx.data(), cfgReplySize_};
         }
-        const auto keys = std::span<const uint8_t>{entry.cfgKeys}.first(entry.cfgKeyCount);
+        const auto keys = r.op == Op::kCfgGet
+                              ? std::span<const uint8_t>{r.cfgKeys}.first(entry.cfgKeyCount)
+                              : std::span<const uint8_t>{};
         size_t size = encodeCachedCfg(w, tx, entry.id, r, keys, fw, activeCfgPort_);
         if (size != 0U && size <= cfgReply_.size()) {
             std::copy_n(tx.begin(), size, cfgReply_.begin());

@@ -135,9 +135,20 @@
       }
     },
     {
-      "name": "set-bearer-unsupported",
-      "request": {"v": 1, "id": 12, "op": "cfg.set", "args": {"items": {"mqtt.host": "broker.example"}}},
-      "response": {"v": 1, "id": 12, "code": 2, "msg": "UNSUPPORTED", "data": {"group": "bearer"}}
+      "name": "set-bearer-staged",
+      "request": {
+        "v": 1,
+        "id": 12,
+        "op": "cfg.set",
+        "args": {"items": {"mqtt.host": "broker.example", "mqtt.port": 8884}}
+      },
+      "response": {
+        "v": 1,
+        "id": 12,
+        "code": 0,
+        "msg": "ok",
+        "data": {"staged": true, "applied": false, "cfg_rev": 3}
+      }
     },
     {
       "name": "set-readonly",
@@ -206,6 +217,31 @@
       "valid_request": false,
       "request": {"v": 1, "id": 22, "op": "cfg.set", "args": {"items": {}}},
       "response": {"v": 1, "id": 22, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-bearer-busy",
+      "request": {"v": 1, "id": 23, "op": "cfg.set", "args": {"items": {"mqtt.host": "broker.example"}}},
+      "response": {"v": 1, "id": 23, "code": 5, "msg": "BUSY", "data": {}}
+    },
+    {
+      "name": "set-bearer-tls-missing-host",
+      "request": {
+        "v": 1,
+        "id": 24,
+        "op": "cfg.set",
+        "args": {"items": {"mqtt.tls": false, "mqtt.port": 1883}}
+      },
+      "response": {"v": 1, "id": 24, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-bearer-tls-missing-port",
+      "request": {
+        "v": 1,
+        "id": 25,
+        "op": "cfg.set",
+        "args": {"items": {"mqtt.tls": false, "mqtt.host": "broker.example"}}
+      },
+      "response": {"v": 1, "id": 25, "code": 1, "msg": "BAD_REQUEST", "data": {}}
     }
   ],
   "messages": [
@@ -251,13 +287,58 @@
       }
     },
     {
+      "schema": "set_response",
+      "payload": {
+        "v": 1,
+        "id": 33,
+        "code": 0,
+        "msg": "ok",
+        "data": {"staged": true, "applied": false, "cfg_rev": 4}
+      }
+    },
+    {
       "schema": "event",
       "payload": {"v": 1, "evt": "dev.cfg", "cfg_rev": 4, "group": "netlost", "src": "web"}
     },
     {
       "schema": "event",
+      "payload": {
+        "v": 1,
+        "evt": "dev.cfg",
+        "cfg_rev": 5,
+        "group": "bearer",
+        "src": "mqtt",
+        "applied": true
+      }
+    },
+    {
+      "schema": "event",
+      "payload": {
+        "v": 1,
+        "evt": "dev.cfg",
+        "cfg_rev": 4,
+        "group": "bearer",
+        "src": "mqtt",
+        "applied": false,
+        "reason": "tls"
+      }
+    },
+    {
+      "schema": "event",
       "valid": false,
       "payload": {"v": 1, "evt": "dev.cfg", "group": "netlost", "src": "web"}
+    },
+    {
+      "schema": "event",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "evt": "dev.cfg",
+        "cfg_rev": 4,
+        "group": "bearer",
+        "src": "mqtt",
+        "applied": false
+      }
     }
   ]
 }

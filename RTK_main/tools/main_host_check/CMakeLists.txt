@@ -63,6 +63,7 @@ target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(main_ca STATIC
+    ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
     ${PROJ_ROOT}/main/modules/ca/CaStore.cpp
     ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp
     ${PROJ_ROOT}/main/modules/ca/CaMqtt.cpp
@@ -141,7 +142,7 @@ foreach(policy concurrent preempt)
         power_oled_battery_final_frame_stale_clock power_participant_four_slot_names
         power_sim_battery_boundary power_low_battery_real_zero_mv power_sim_battery_reinject
         power_oled_usb_late_u3_final_frame_hold power_sim_battery_redundant_off
-            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence phone_pair_policy pair_policy_persistence speaker_session cfg_transactions net_lost_persistence mqtt_persistence rtcm_concurrent_sources
+            rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence phone_pair_policy pair_policy_persistence speaker_session cfg_transactions bearer_staged_config net_lost_persistence mqtt_persistence rtcm_concurrent_sources
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             phone_mqtt_config phone_http_server_v1 phone_ca mqtt_ca mqtt_ca_stream_tls mqtt_ca_stream_plain http_probe_net
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
@@ -227,6 +228,7 @@ add_executable(gnss_output_check GnssOutputCheck.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleMode.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleProbe.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleStore.cpp
+    ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
     ${PROJ_ROOT}/main/modules/storage/CfgRevision.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp)
 target_include_directories(gnss_output_check BEFORE PRIVATE shim)
 target_include_directories(gnss_output_check PRIVATE ../t13_host_check/shim/inc

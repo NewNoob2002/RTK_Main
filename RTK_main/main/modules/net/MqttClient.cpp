@@ -5,6 +5,7 @@
 #include <bit>
 #include <charconv>
 #include <cstdio>
+#include <utility>
 
 #include "cellular/AtParse.hpp"
 #include "cellular/LinkFsm.hpp"
@@ -273,6 +274,35 @@ std::string_view field(std::span<const char> text) noexcept
     return hash;
 }
 
+/** @brief 计算承载组连接相关字段的指纹，避免在 NetBlock 常驻一份候选 Config。 @param cfg: 配置。 @retval FNV-1a 指纹。 */
+[[nodiscard]] uint64_t bearerConfigHash(const Config &cfg) noexcept
+{
+    constexpr uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
+    constexpr uint64_t kFnvPrime = 1099511628211ULL;
+    constexpr uint64_t kFieldSep = 0xFFU;
+    constexpr uint64_t kByteMask = 0xFFU;
+    uint64_t hash = kFnvOffsetBasis;
+    const auto mixByte = [&hash](uint64_t byte) {
+        hash ^= byte;
+        hash *= kFnvPrime;
+    };
+    const auto mixText = [&mixByte](std::string_view text) {
+        for (const char c : text) {
+            mixByte(static_cast<unsigned char>(c));
+        }
+        mixByte(kFieldSep);
+    };
+    mixText(field(cfg.host));
+    mixText(field(cfg.pass));
+    mixText(field(cfg.clientId));
+    mixText(field(cfg.user));
+    mixByte(static_cast<uint64_t>(cfg.port) & kByteMask);
+    mixByte(static_cast<uint64_t>(cfg.port) >> 8U);
+    mixByte(cfg.tls ? 1U : 0U);
+    mixByte(cfg.enable ? 1U : 0U);
+    return hash;
+}
+
 /** @brief 转为 UART 字节视图。 @param text: 输入。 @retval 同一块数据的只读视图。 @note 纯函数。 */
 std::span<const uint8_t> bytes(std::string_view text) noexcept
 {
@@ -346,7 +376,7 @@ void Client::bindCa(const char *name, CaSource source) noexcept
 
 bool Client::blocksCaRefresh() const noexcept
 {
-    return caPhase_ != CaPhase::kIdle || requests_.pending();
+    return staged_.active() || requests_.pending();
 }
 
 bool Client::adoptCa(const ca::Hash &hash) noexcept
@@ -362,7 +392,7 @@ void Client::caResetStarted(uint32_t now) noexcept
     status_.state = State::kIdle;
     step_ = Action::kIdle;
     enabled_ = false;
-    caResetRequired_ = false;
+    staged_.clearReset();
 }
 
 const char *Client::caPath() const noexcept
@@ -374,7 +404,8 @@ void Client::caReply(CaCommand command, bool replyAllowed) noexcept
 {
     if (command == CaCommand::kReset) {
         if (replyAllowed) {
-            caPhase_ = CaPhase::kResetReply;
+            replyKind_ = ReplyKind::kCaReset;
+            replyGeneration_ = 0U;
         } else {
             reconnect();
         }
@@ -383,39 +414,137 @@ void Client::caReply(CaCommand command, bool replyAllowed) noexcept
     if (const auto pending = caPort_.candidate()) {
         trialHash_ = pending->hash;
         trialSize_ = pending->size;
-        caPhase_ = CaPhase::kReply;
+        const uint32_t generation = nextStageGeneration();
+        staged_.begin(StagedKind::kMqttCa, generation);
         if (!replyAllowed || !ca::usable(pending->state)) {
-            abortCa("aborted");
+            abortStaged("aborted");
+        } else {
+            replyKind_ = ReplyKind::kCa;
+            replyGeneration_ = generation;
         }
     }
 }
 
-void Client::caReplyPublished(bool success, uint32_t now) noexcept
+bool Client::readBearerCandidate(uint32_t generation, Config &out) const noexcept
 {
-    if (caPhase_ == CaPhase::kResetReply) {
-        caPhase_ = CaPhase::kIdle;
+    uint32_t candidateGeneration = 0U;
+    bool netChanged = false;
+    bool mqttChanged = false;
+    return cfgPort_.bearerConfig != nullptr &&
+           cfgPort_.bearerConfig(cfgPort_.ctx, candidateGeneration, out, netChanged, mqttChanged) &&
+           candidateGeneration == generation;
+}
+
+uint32_t Client::nextStageGeneration() noexcept
+{
+    ++nextStageGeneration_;
+    if (nextStageGeneration_ == 0U) {
+        nextStageGeneration_ = 1U;
+    }
+    return nextStageGeneration_;
+}
+
+const char *Client::stagedFailureReason(Action step, int32_t error) const noexcept
+{
+    if (staged_.kind() == StagedKind::kMqttCa) {
+        const bool tlsFailure = step >= Action::kTlsVersion && step <= Action::kOpen;
+        const bool storageFailure = step <= Action::kCaUpload;
+        return tlsFailure ? "tls" : storageFailure ? "storage" : "mqtt";
+    }
+    if (step <= Action::kCaUpload) {
+        return "storage";
+    }
+    if (step == Action::kPdp) {
+        return trialNetChanged_ ? "pdp" : "mqtt";
+    }
+    constexpr int32_t kOpenPdpError = 3;
+    if (step == Action::kOpen && error == kOpenPdpError) {
+        return trialNetChanged_ ? "pdp" : "mqtt";
+    }
+    if (startTls_ && step >= Action::kCaList && step <= Action::kOpen) {
+        return "tls";
+    }
+    return "mqtt";
+}
+
+bool Client::takeBearerCommitAdopted() noexcept
+{
+    const bool adopted = bearerCommitAdopted_;
+    bearerCommitAdopted_ = false;
+    return adopted;
+}
+
+bool Client::beginBearerTrial(uint32_t generation, uint32_t now) noexcept
+{
+    Config candidate{};
+    uint32_t candidateGeneration = 0U;
+    bool netChanged = false;
+    bool mqttChanged = false;
+    if (cfgPort_.bearerConfig == nullptr ||
+        !cfgPort_.bearerConfig(cfgPort_.ctx, candidateGeneration, candidate, netChanged,
+                               mqttChanged) ||
+        candidateGeneration != generation) {
+        abortStaged("aborted");
+        return false;
+    }
+    trialConfigHash_ = bearerConfigHash(candidate);
+    trialIdentityHash_ = identityHash(candidate.clientId, candidate.user);
+    trialWant_ = candidate.enable && candidate.host.front() != '\0';
+    trialNetChanged_ = netChanged;
+    static_cast<void>(mqttChanged);
+    trialSession_ = false;
+    trialBound_ = false;
+    bearerSettlementRequested_ = false;
+    candidateSettled_ = false;
+    bearerCommitAdopted_ = false;
+    stop(now);
+    return true;
+}
+
+void Client::stagedReplyPublished(bool success, uint32_t now) noexcept
+{
+    const auto kind = std::exchange(replyKind_, ReplyKind::kNone);
+    const uint32_t generation = std::exchange(replyGeneration_, 0U);
+    if (kind == ReplyKind::kCaReset) {
         reconnect();
-    } else if (caPhase_ == CaPhase::kReply) {
-        if (!success) {
-            abortCa("mqtt");
+        return;
+    }
+    if (kind == ReplyKind::kCa) {
+        if (!staged_.matches(StagedKind::kMqttCa, generation) ||
+            staged_.phase() != StagedPhase::kReply) {
             return;
         }
-        caDeadline_ = now + kCaTimeoutMs;
-        caPhase_ = CaPhase::kTrial;
-        stop(now);
+        if (staged_.ack(generation, success, now)) {
+            stop(now);
+        }
+        return;
+    }
+    if (kind == ReplyKind::kCfg) {
+        if (!staged_.matches(StagedKind::kBearer, generation) ||
+            staged_.phase() != StagedPhase::kReply) {
+            return;
+        }
+        if (staged_.ack(generation, success, now)) {
+            static_cast<void>(beginBearerTrial(generation, now));
+        }
     }
 }
 
-void Client::abortCa(const char *reason, bool reset) noexcept
+void Client::abortStaged(const char *reason, bool reset) noexcept
 {
-    caReason_ = reason;
-    caResetRequired_ = reset;
-    caPhase_ = CaPhase::kAbort;
+    if (staged_.active()) {
+        static_cast<void>(staged_.abort(staged_.generation(), reason, reset));
+    }
 }
 
 void Client::settleCa(bool apply) noexcept
 {
-    caPhase_ = apply ? CaPhase::kApply : CaPhase::kDiscard;
+    const uint32_t generation = staged_.generation();
+    if (apply) {
+        static_cast<void>(staged_.apply(generation));
+    } else {
+        static_cast<void>(staged_.discard(generation));
+    }
     auto &work = requests_.settlement();
     work.request = {.command = apply ? CaCommand::kApply : CaCommand::kDiscard};
     if (!caPort_.request(work)) {
@@ -423,12 +552,45 @@ void Client::settleCa(bool apply) noexcept
     }
 }
 
-bool Client::pollCaAbort(uint32_t now, bool ready) noexcept
+bool Client::settleBearer(bool apply, CfgApplyReason reason) noexcept
+{
+    const uint32_t generation = staged_.generation();
+    if (!staged_.matches(generation)) {
+        return false;
+    }
+    if (apply && !staged_.apply(generation)) {
+        return false;
+    }
+    if (cfgPort_.settleBearer == nullptr) {
+        if (!apply) {
+            staged_.finish();
+        } else {
+            abortStaged("storage");
+        }
+        return false;
+    }
+    bearerWork_.reset();
+    bearerWork_.generation = generation;
+    bearerWork_.apply = apply;
+    bearerWork_.reason = reason;
+    bearerWork_.done.store(false, std::memory_order_relaxed);
+    if (!cfgPort_.settleBearer(cfgPort_.ctx, bearerWork_)) {
+        bearerWork_.reset();
+        if (apply) {
+            abortStaged("storage");
+        }
+        return false;
+    }
+    bearerSettlementRequested_ = true;
+    return true;
+}
+
+bool Client::pollStagedAbort(uint32_t now, bool ready) noexcept
 {
     if (atPending_) {
         return true;
     }
-    if (ready && (trialBound_ || status_.state == State::kClosing) && opened_) {
+    if (ready && (trialSession_ || status_.state == State::kClosing) && opened_) {
         if (step_ != Action::kClose) {
             atDone_ = false;
             resultSeen_ = false;
@@ -437,18 +599,39 @@ bool Client::pollCaAbort(uint32_t now, bool ready) noexcept
         }
         return false;
     }
-    const bool hadTrial = trialBound_;
+    const bool hadTrial = trialSession_;
+    trialSession_ = false;
     trialBound_ = false;
     if (hadTrial && step_ != Action::kIdle) {
         clearSession(now);
         step_ = Action::kIdle;
         status_.state = State::kIdle;
     }
-    if (caPort_.candidate()) {
-        settleCa(false);
-    } else {
-        caPhase_ = CaPhase::kIdle;
-        caEventPending_ = true;
+    if (staged_.kind() == StagedKind::kMqttCa) {
+        if (caPort_.candidate()) {
+            settleCa(false);
+        } else {
+            staged_.finish();
+            caEventPending_ = true;
+        }
+        return true;
+    }
+    if (candidateSettled_) {
+        bearerSettlementRequested_ = false;
+        staged_.finish();
+        return true;
+    }
+    if (!bearerSettlementRequested_) {
+        auto reason = cfgReasonOf(staged_.reason() != nullptr ? staged_.reason() : "aborted");
+        if (reason == CfgApplyReason::kNone) {
+            reason = CfgApplyReason::kAborted;
+        }
+        static_cast<void>(settleBearer(false, reason));
+    }
+    if (bearerSettlementRequested_ && bearerWork_.generation == staged_.generation() &&
+        bearerWork_.done.load(std::memory_order_acquire)) {
+        bearerSettlementRequested_ = false;
+        staged_.finish();
     }
     return true;
 }
@@ -468,24 +651,57 @@ void Client::enterOnline(uint32_t now) noexcept
     step_ = !bootSent_ ? Action::kBoot : downMs_ != 0U ? Action::kNet : Action::kRun;
 }
 
-bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
+bool Client::pollBearerSettlement(bool ready, const Config &formal) noexcept
 {
+    if (staged_.phase() != StagedPhase::kApply || bearerWork_.generation != staged_.generation() ||
+        !bearerWork_.done.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (!bearerWork_.ok) {
+        candidateSettled_ = true;
+        bearerSettlementRequested_ = false;
+        abortStaged(bearerWork_.reason == CfgApplyReason::kAborted ? "aborted" : "storage");
+        return true;
+    }
+    // 复用试连会话的前提：正式配置连接参数仍等于候选，且模组与连接均未失效。
+    const bool adopted = ready && connected_ && bearerConfigHash(formal) == trialConfigHash_;
+    staged_.finish();
+    trialSession_ = false;
+    trialBound_ = false;
+    bearerSettlementRequested_ = false;
+    bearerCommitAdopted_ = adopted;
+    if (adopted) {
+        fenceSession_ = true;
+        if (fence_.connected != nullptr) {
+            fence_.connected(fence_.ctx);
+        }
+        step_ = Action::kOnline;
+    } else {
+        reconnect();
+    }
+    return true;
+}
+
+bool Client::pollStagedSettlement(bool sessionAllowed, bool ready, const Config &formal) noexcept
+{
+    if (staged_.kind() == StagedKind::kBearer) {
+        return pollBearerSettlement(ready, formal);
+    }
     const auto &work = requests_.settlement();
     if (!work.done.load(std::memory_order_acquire)) {
         return true;
     }
-    if (caPhase_ == CaPhase::kDiscard) {
-        caPhase_ = CaPhase::kIdle;
+    if (staged_.phase() == StagedPhase::kDiscard) {
+        staged_.finish();
         caEventPending_ = true;
         return false;
     }
     if (work.result != ca::Result::kOk) {
-        abortCa("storage");
+        abortStaged("storage");
         return true;
     }
-    caPhase_ = CaPhase::kIdle;
+    staged_.finish();
     trialBound_ = false;
-    caReason_ = nullptr;
     caEventPending_ = true;
     adoptedCa_ = ready && sessionAllowed && connected_;
     if (adoptedCa_) {
@@ -500,35 +716,47 @@ bool Client::pollCaSettlement(bool sessionAllowed, bool ready) noexcept
     return true;
 }
 
-bool Client::pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept
+bool Client::pollStaged(uint32_t now, bool sessionAllowed, bool ready,
+                        const Config &formal) noexcept
 {
     const bool live = ready && sessionAllowed && connected_;
     if (caPort_.expire != nullptr) {
         caPort_.expire(now, !live);
     }
-    if (caPhase_ == CaPhase::kResetReply && !live) {
-        caPhase_ = CaPhase::kIdle;
+    if (replyKind_ == ReplyKind::kCaReset && !live) {
+        replyKind_ = ReplyKind::kNone;
         reconnect();
-    } else if (caPhase_ == CaPhase::kReply && !live) {
-        abortCa("aborted");
-    } else if (caPhase_ == CaPhase::kTrial) {
-        const bool expired = reached(now, caDeadline_);
-        if (expired || !ready || !sessionAllowed) {
+    } else if (staged_.phase() == StagedPhase::kReply && !live) {
+        replyKind_ = ReplyKind::kNone;
+        replyGeneration_ = 0U;
+        abortStaged("aborted");
+    } else if (staged_.phase() == StagedPhase::kTrial) {
+        const bool expired = staged_.expired(now);
+        bool failed = false;
+        const char *reason = "aborted";
+        if (expired) {
+            failed = true;
+            reason = "timeout";
+        } else if (staged_.kind() == StagedKind::kMqttCa) {
+            failed = !ready || !sessionAllowed;
+        } else if (!sessionAllowed || (!ready && !trialNetChanged_)) {
+            failed = true;
+        }
+        if (failed) {
             // 同一个 client_idx 上没有可区分试连的 OPEN/CONN 序号。
             const bool uncorrelated = step_ == Action::kOpen || step_ == Action::kConnect ||
                                       step_ == Action::kClose || step_ == Action::kDisconnect;
-            abortCa(expired ? "timeout" : "aborted",
-                    ready && uncorrelated && (atPending_ || atDone_));
+            abortStaged(reason, ready && uncorrelated && (atPending_ || atDone_));
         }
     }
-    if (caResetRequired_) {
+    if (staged_.resetRequired()) {
         return true;
     }
-    if (caPhase_ == CaPhase::kAbort) {
-        return pollCaAbort(now, ready);
+    if (staged_.phase() == StagedPhase::kAbort) {
+        return pollStagedAbort(now, ready);
     }
-    if (caPhase_ == CaPhase::kApply || caPhase_ == CaPhase::kDiscard) {
-        return pollCaSettlement(sessionAllowed, ready);
+    if (staged_.phase() == StagedPhase::kApply || staged_.phase() == StagedPhase::kDiscard) {
+        return pollStagedSettlement(sessionAllowed, ready, formal);
     }
     return false;
 }
@@ -536,13 +764,14 @@ bool Client::pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept
 std::string_view Client::caEvent() noexcept
 {
     const auto hex = ca::hexOf(trialHash_);
+    const char *reason = staged_.reason();
     const auto out = tx();
     writer_.clear();
     const bool ok = writer_.beginObject() && writer_.writeUInt("v", 1U) &&
                     writer_.writeString("evt", "dev.ca") && writer_.writeString("target", "mqtt") &&
                     writer_.writeString("sha256", hex.data()) &&
-                    writer_.writeBool("applied", caReason_ == nullptr) &&
-                    (caReason_ == nullptr || writer_.writeString("reason", caReason_)) &&
+                    writer_.writeBool("applied", reason == nullptr) &&
+                    (reason == nullptr || writer_.writeString("reason", reason)) &&
                     writer_.endObject();
     return {out.data(), ok ? writer_.finish(out) : 0U};
 }
@@ -629,6 +858,10 @@ void Client::clearSession(uint32_t now) noexcept
     out_ = {};
     atDone_ = false;
     resultSeen_ = false;
+    ++connectionGeneration_;
+    if (connectionGeneration_ == 0U) {
+        connectionGeneration_ = 1U;
+    }
 }
 
 void Client::recordFailure(Action step, int32_t error, ErrorSource source, uint32_t now) noexcept
@@ -655,19 +888,32 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
     if (requests_.pending() || (status_.state == State::kBackoff && !reached(now, retryAt_))) {
         return false;
     }
+    const bool stagedTrial = staged_.phase() == StagedPhase::kTrial;
+    const bool bearerTrial = staged_.kind() == StagedKind::kBearer && stagedTrial;
+    Config trialBuf{};
+    if (bearerTrial && !readBearerCandidate(staged_.generation(), trialBuf)) {
+        abortStaged("aborted");
+        return false;
+    }
+    const auto &cfg = bearerTrial ? trialBuf : in.config;
     if (in.sn.empty() || in.sn.size() > kMaxSnBytes || !atText(in.sn) ||
-        in.sn.find_first_of("/+#") != in.sn.npos || in.config.host.back() != '\0' ||
-        in.config.pass.back() != '\0' || !atText(field(in.config.host)) ||
-        !atText(field(in.config.pass)) || !validIdentity(in.config.clientId) ||
-        !validIdentity(in.config.user)) {
+        in.sn.find_first_of("/+#") != in.sn.npos || cfg.host.back() != '\0' ||
+        cfg.pass.back() != '\0' || !atText(field(cfg.host)) || !atText(field(cfg.pass)) ||
+        !validIdentity(cfg.clientId) || !validIdentity(cfg.user)) {
         recordFailure(Action::kConfig, kBadConfig, ErrorSource::kLocal, now);
+        if (bearerTrial) {
+            abortStaged("aborted");
+        }
         backoff(now);
         return false;
     }
-    trialBound_ = caPhase_ == CaPhase::kTrial;
-    if (in.config.tls &&
+    trialBound_ = staged_.kind() == StagedKind::kMqttCa && stagedTrial;
+    if (cfg.tls &&
         (caPath() == nullptr || (!trialBound_ && embeddedCa_.empty() && caSource_.size == 0U))) {
         recordFailure(Action::kConfig, kNoCa, ErrorSource::kLocal, now);
+        if (bearerTrial) {
+            abortStaged("tls");
+        }
         backoff(now);
         return false;
     }
@@ -677,12 +923,19 @@ bool Client::start(uint32_t now, const Inputs &in) noexcept
         std::copy(in.sn.begin(), in.sn.end(), clientSn_.begin());
         clientSn_[in.sn.size()] = '\0';
     }
-    identityHash_ = identityHash(in.config.clientId, in.config.user);
+    identityHash_ = identityHash(cfg.clientId, cfg.user);
     std::snprintf(requestTopic_.data(), requestTopic_.size(), "p2/%s/req", clientSn_.data());
     status_.state = State::kConnecting;
-    startTls_ = in.config.tls;
+    startTls_ = cfg.tls;
     enabled_ = true;
-    step_ = in.config.tls ? Action::kCaList : Action::kSsl;
+    step_ = cfg.tls ? Action::kCaList : Action::kSsl;
+    ++connectionGeneration_;
+    if (connectionGeneration_ == 0U) {
+        connectionGeneration_ = 1U;
+    }
+    if (staged_.active() && stagedTrial) {
+        trialSession_ = true;
+    }
     return true;
 }
 
@@ -720,10 +973,23 @@ void Client::handleCompletedRequest(uint32_t now, bool ready, bool sameSession,
         setWarning(now, *remote);
     }
     const bool reply = ready && sameSession && connected_ && step_ == Action::kRun;
-    if (const auto command = requests_.caWrite()) {
+    bool suppress = false;
+    replyKind_ = ReplyKind::kNone;
+    replyGeneration_ = 0U;
+    if (const auto stagedCfg = requests_.takeCfgStaged()) {
+        staged_.begin(StagedKind::kBearer, *stagedCfg);
+        if (!reply || !sessionTls_) {
+            abortStaged("aborted");
+            suppress = true;
+        } else {
+            replyKind_ = ReplyKind::kCfg;
+            replyGeneration_ = *stagedCfg;
+        }
+    } else if (const auto command = requests_.caWrite()) {
         caReply(*command, reply && sessionTls_);
+        suppress = staged_.phase() == StagedPhase::kAbort;
     }
-    if (reply && caPhase_ != CaPhase::kAbort) {
+    if (reply && !suppress && staged_.phase() != StagedPhase::kAbort) {
         out_ = requests_.response(writer_, tx(), rx(), fw);
         step_ = Action::kResponse;
     }
@@ -770,9 +1036,10 @@ bool Client::selectRunningAction(uint32_t now, const Inputs &in) noexcept
 
 bool Client::reconcileSession(uint32_t now, const Inputs &in, bool want, bool idMatch) noexcept
 {
-    if (caResetRequired_ || caPhase_ == CaPhase::kApply ||
-        (caPhase_ == CaPhase::kAbort && step_ != Action::kClose) ||
-        (want && !in.configStable && status_.state != State::kClosing)) {
+    const bool stable = in.configStable || staged_.kind() == StagedKind::kBearer;
+    if (staged_.resetRequired() || staged_.phase() == StagedPhase::kApply ||
+        (staged_.phase() == StagedPhase::kAbort && step_ != Action::kClose) ||
+        (want && !stable && status_.state != State::kClosing)) {
         return false;
     }
     if (enabled_ && !idMatch) {
@@ -793,10 +1060,18 @@ bool Client::reconcileSession(uint32_t now, const Inputs &in, bool want, bool id
 /** @brief 推进 MQTT 状态机。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 配置与快照。 @note 仅 kNet。 */
 void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
-    const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
-    const bool idMatch = in.sn == field(clientSn_) &&
-                         identityHash(in.config.clientId, in.config.user) == identityHash_;
-    const bool sameSession = want && enabled_ && in.configStable && idMatch;
+    const bool bearer = staged_.kind() == StagedKind::kBearer;
+    const bool bearerTrial = bearer && staged_.trialActive();
+    const bool want =
+        in.enabled &&
+        (bearerTrial ? trialWant_ : (in.config.enable && in.config.host.front() != '\0'));
+    const uint64_t expectedIdentity =
+        bearerTrial ? trialIdentityHash_ : identityHash(in.config.clientId, in.config.user);
+    const bool idMatch = in.sn == field(clientSn_) && expectedIdentity == identityHash_;
+    const bool stable = in.configStable || bearer;
+    const bool sameSession = want && enabled_ && stable && idMatch;
+    const bool sessionAllowed = bearerTrial ? (want && stable && in.sn == field(clientSn_))
+                                            : (sameSession && in.config.tls);
     handleCompletedRequest(now, in.ready, sameSession, in.fw);
     expireWarning(now, want);
     if (!in.ready) {
@@ -806,14 +1081,14 @@ void Client::poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexce
         status_.state = State::kIdle;
         enabled_ = false;
         closingForError_ = false;
-        static_cast<void>(pollCa(now, false, false));
+        static_cast<void>(pollStaged(now, sessionAllowed, false, in.config));
         return;
     }
-    if (pollCa(now, sameSession && in.config.tls, true) || atPending_) {
+    if (pollStaged(now, sessionAllowed, true, in.config) || atPending_) {
         return;
     }
     if (!want && status_.state == State::kClosing && !closingForError_ &&
-        caPhase_ == CaPhase::kIdle && reached(now, closeAt_)) {
+        staged_.phase() == StagedPhase::kIdle && reached(now, closeAt_)) {
         clearSession(now);
         step_ = Action::kIdle;
         status_.state = State::kIdle;
@@ -850,6 +1125,9 @@ bool Client::preparePendingEvent(const Inputs &in) noexcept
             evt.cfgRev = cfg.cfgRev;
             evt.cfgGroup = cfg.group;
             evt.cfgSrc = cfg.src;
+            evt.cfgReason = cfg.reason;
+            evt.cfgHasApplied = cfg.hasApplied;
+            evt.cfgApplied = cfg.applied;
             out_ = event(writer_, tx(), evt, in.fw);
             return true;
         }
@@ -904,16 +1182,18 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
             recordFailure(step_, error, source, now);
         }
     }
-    if (!success && (caPhase_ == CaPhase::kTrial || caPhase_ == CaPhase::kAbort)) {
+    const bool stagedTrial = staged_.phase() == StagedPhase::kTrial;
+    const bool stagedAbort = staged_.phase() == StagedPhase::kAbort;
+    if (!success && (stagedTrial || stagedAbort)) {
         const bool ambiguous = step_ == Action::kClose ||
                                ((step_ == Action::kOpen || step_ == Action::kConnect) &&
                                 !resultSeen_ && response_.result != cellular::AtResult::kError);
         if (ambiguous) {
             recordFailure(step_, error, source, now);
-            const char *reason = caPhase_ == CaPhase::kAbort ? caReason_
-                                 : error == kResultTimeout   ? "timeout"
-                                                             : "mqtt";
-            abortCa(reason, true);
+            const char *reason = stagedAbort               ? staged_.reason()
+                                 : error == kResultTimeout ? "timeout"
+                                                           : "mqtt";
+            abortStaged(reason != nullptr ? reason : "aborted", true);
             return;
         }
         if (step_ == Action::kDisconnect && !resultSeen_) {
@@ -954,8 +1234,14 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         break;
     case Action::kSubscribe:
         if (success) {
-            if (caPhase_ == CaPhase::kTrial) {
-                settleCa(true);
+            if (staged_.phase() == StagedPhase::kTrial) {
+                if (staged_.kind() == StagedKind::kMqttCa) {
+                    settleCa(true);
+                } else {
+                    if (!settleBearer(true, CfgApplyReason::kNone)) {
+                        abortStaged("storage");
+                    }
+                }
                 return;
             }
             fenceSession_ = true;
@@ -1019,7 +1305,7 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         return;
     case Action::kResponse:
         step_ = Action::kRun;
-        caReplyPublished(success, now);
+        stagedReplyPublished(success, now);
         return;
     case Action::kReceive:
         if (success && rxSize_ != 0U) {
@@ -1069,10 +1355,8 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
         step_ = step_ == Action::kCaDelete ? Action::kCaUpload : next;
     } else {
         recordFailure(step_, error, source, now);
-        if (caPhase_ == CaPhase::kTrial) {
-            const bool tlsFailure = step_ >= Action::kTlsVersion && step_ <= Action::kOpen;
-            const bool storageFailure = step_ <= Action::kCaUpload;
-            abortCa(tlsFailure ? "tls" : storageFailure ? "storage" : "mqtt");
+        if (staged_.phase() == StagedPhase::kTrial) {
+            abortStaged(stagedFailureReason(step_, error));
         }
         // QMTCFG 失败也可能是模组仍持有旧槽，先尝试关闭再退避。
         if (opened_ || (step_ >= Action::kSsl && step_ <= Action::kWill)) {
@@ -1089,6 +1373,7 @@ void Client::complete(bool success, int32_t error, ErrorSource source, uint32_t 
 void Client::receive(uint32_t now, const Inputs &in) noexcept
 {
     ++status_.rxMsgs;
+    const auto &cfg = in.config;
     const std::string_view json{wire_.data(), rxSize_};
     step_ = Action::kRun;
     fence::Stamp stamp;
@@ -1099,14 +1384,14 @@ void Client::receive(uint32_t now, const Inputs &in) noexcept
         ++status_.rxDropped;
         return;
     }
-    const bool secure = sessionTls_ && enabled_ && in.enabled && in.config.enable &&
-                        in.config.tls && in.configStable && in.sn == field(clientSn_) &&
-                        identityHash(in.config.clientId, in.config.user) == identityHash_;
+    const bool secure = sessionTls_ && enabled_ && in.enabled && cfg.enable && cfg.tls &&
+                        in.configStable && in.sn == field(clientSn_) &&
+                        identityHash(cfg.clientId, cfg.user) == identityHash_;
     const auto dispatch = requests_.handle(json, rx(), fence_, device, response_.nowMs, oversized,
                                            caPort_, secure, cfgPort_);
     if (const auto remote = requests_.takeRemoteAlarm()) {
         setWarning(now, *remote);
-        const bool want = in.enabled && in.config.enable && in.config.host.front() != '\0';
+        const bool want = in.enabled && cfg.enable && cfg.host.front() != '\0';
         expireWarning(now, want);
     }
     if (dispatch == Dispatch::kReply) {
@@ -1133,10 +1418,10 @@ void Client::onLinkLost(uint32_t now, int32_t code) noexcept
             recordFailure(Action::kLinkLost, code, ErrorSource::kResult, now);
         }
     }
-    if (caPhase_ == CaPhase::kTrial && !graceful) {
+    if (staged_.phase() == StagedPhase::kTrial && !graceful) {
         const bool ambiguous = (step_ == Action::kOpen || step_ == Action::kConnect) &&
                                !resultSeen_ && (atPending_ || atDone_);
-        abortCa("mqtt", ambiguous);
+        abortStaged("mqtt", ambiguous);
     }
     clearSession(now);
     if (graceful) {
@@ -1186,7 +1471,9 @@ void Client::onUrc(std::string_view line, uint32_t now) noexcept
         return;
     }
     const auto prefix = completionPrefix(step_);
-    if (prefix.empty() || !line.starts_with(prefix) || (!atPending_ && !atDone_)) {
+    if (prefix.empty() || !line.starts_with(prefix) || (!atPending_ && !atDone_) ||
+        commandGeneration_ != connectionGeneration_ ||
+        (isPublish(step_) && publishGeneration_ != connectionGeneration_)) {
         return;
     }
     bool connAck = false;
@@ -1293,6 +1580,10 @@ void Client::onDone(void *ctx, const cellular::AtResponse &response) noexcept
 {
     // submit 注册的上下文始终为本实例。
     auto &self = *static_cast<Client *>(ctx);
+    if (response.token != 0U && response.token != self.commandGeneration_) {
+        // 更早代次命令的迟到完成：不得清除当前命令的在途或终态标记。
+        return;
+    }
     self.releaseCa();
     self.atPending_ = false;
     if (self.step_ == Action::kIdle) {
@@ -1319,7 +1610,9 @@ void Client::submit(cellular::AtEngine &at, uint32_t now, std::string_view text,
                             .onDone = &Client::onDone,
                             .ctx = this,
                             .payload = payload,
+                            .token = connectionGeneration_,
                             .borrowedText = borrowedText};
+    commandGeneration_ = connectionGeneration_;
     if (step_ == Action::kReceive) {
         cmd.match = &receiveLine;
         cmd.matchPrefix = kRxPrefix;
@@ -1359,6 +1652,7 @@ void Client::publish(cellular::AtEngine &at, uint32_t now, std::string_view suff
     if (qos != 0U) {
         nextId_ = nextId_ == UINT16_MAX ? 1U : nextId_ + 1U;
     }
+    publishGeneration_ = connectionGeneration_;
     std::array<char, kPublishCmdBytes> cmd{};
     // 主题固定为 p2/<sn>/<suffix>（<=48 B），直接拼装避免独立 topic 栈缓冲。
     std::snprintf(cmd.data(), cmd.size(), "AT+QMTPUBEX=2,%u,%u,%u,\"p2/%s/%.*s\",%zu", msgId_, qos,
@@ -1373,15 +1667,19 @@ void Client::uploadCa(cellular::AtEngine &at, uint32_t now) noexcept
     if (!trialBound_ && caSource_.acquire != nullptr) {
         const auto result = caSource_.acquire(caSource_.revision, pem);
         if (result != ca::Result::kOk) {
-            recordFailure(Action::kCaUpload, result == ca::Result::kBusy ? kCaBusy : kCaStorage,
-                          ErrorSource::kLocal, now);
+            const int32_t error = result == ca::Result::kBusy ? kCaBusy : kCaStorage;
+            recordFailure(Action::kCaUpload, error, ErrorSource::kLocal, now);
+            if (staged_.phase() == StagedPhase::kTrial) {
+                abortStaged(stagedFailureReason(Action::kCaUpload, error));
+                return;
+            }
             backoff(now);
             return;
         }
         caBorrowed_ = true;
     }
     if (pem.empty() && trialBound_) {
-        abortCa("storage");
+        abortStaged("storage");
         return;
     }
     caChecksum_ = caChecksum(pem);
@@ -1443,6 +1741,16 @@ void Client::issue(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexc
 // NOLINTNEXTLINE(readability-function-size): AT 命令表平铺，与手册及转录逐条对应。
 void Client::issueControl(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept
 {
+    const bool bearerTrial =
+        staged_.kind() == StagedKind::kBearer && staged_.phase() == StagedPhase::kTrial;
+    Config trialBuf{};
+    if (bearerTrial &&
+        (step_ == Action::kSsl || step_ == Action::kOpen || step_ == Action::kConnect) &&
+        !readBearerCandidate(staged_.generation(), trialBuf)) {
+        abortStaged("aborted");
+        return;
+    }
+    const auto &cfg = bearerTrial ? trialBuf : in.config;
     const auto *sn = clientSn_.data();
     std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
     std::string_view text;
@@ -1477,7 +1785,7 @@ void Client::issueControl(cellular::AtEngine &at, uint32_t now, const Inputs &in
         text = "AT+QSSLCFG=\"session_cache\",2,0";
         break;
     case Action::kSsl:
-        text = in.config.tls ? "AT+QMTCFG=\"ssl\",2,1,2" : "AT+QMTCFG=\"ssl\",2,0";
+        text = cfg.tls ? "AT+QMTCFG=\"ssl\",2,1,2" : "AT+QMTCFG=\"ssl\",2,0";
         break;
     case Action::kPdp:
         text = "AT+QMTCFG=\"pdpcid\",2,1";
@@ -1509,15 +1817,15 @@ void Client::issueControl(cellular::AtEngine &at, uint32_t now, const Inputs &in
         break;
     case Action::kOpen:
         // host 最多 63 ASCII 字节，端口为 uint16。
-        std::snprintf(cmd.data(), cmd.size(), "AT+QMTOPEN=2,\"%s\",%u", in.config.host.data(),
-                      static_cast<unsigned>(in.config.port));
+        std::snprintf(cmd.data(), cmd.size(), "AT+QMTOPEN=2,\"%s\",%u", cfg.host.data(),
+                      static_cast<unsigned>(cfg.port));
         break;
     case Action::kConnect: {
         // CONNECT 期间发送区空闲，直接借用以支持 63 B ClientID/Username/Password（最长 206 B）。
         const auto buf = tx().first(cellular::AtEngine::kMaxBorrowedCmdBytes);
         const int n = std::snprintf(buf.data(), buf.size(), "AT+QMTCONN=2,\"%s\",\"%s\",\"%s\"",
-                                    identityOrSn(in.config.clientId, sn),
-                                    identityOrSn(in.config.user, sn), in.config.pass.data());
+                                    identityOrSn(cfg.clientId, sn), identityOrSn(cfg.user, sn),
+                                    cfg.pass.data());
         const size_t len = n > 0 ? std::min(static_cast<size_t>(n), buf.size() - 1U) : 0U;
         submit(at, now, {buf.data(), len}, {}, true);
         return;

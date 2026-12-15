@@ -772,12 +772,24 @@ fw::Status NetModule::registerShutdown() noexcept
  */
 void NetModule::applyConfig() noexcept
 {
-    uint32_t revision = 0U;
-    const auto cfg = context_->data.apnConfig.read(revision);
-    if (rt_->apnRev == revision) {
-        return;
+    const uint32_t trialGeneration =
+        rt_->mqtt.bearerTrialNeedsNet() ? rt_->mqtt.stagedGeneration() : 0U;
+    ApnConfig cfg{};
+    if (trialGeneration != 0U) {
+        if (rt_->bearerApnGeneration == trialGeneration) {
+            return;
+        }
+        cfg = context_->data.bearerApnCandidate.read();
+        rt_->bearerApnGeneration = trialGeneration;
+    } else {
+        uint32_t revision = 0U;
+        cfg = context_->data.apnConfig.read(revision);
+        if (rt_->bearerApnGeneration == 0U && rt_->apnRev == revision) {
+            return;
+        }
+        rt_->bearerApnGeneration = 0U;
+        rt_->apnRev = revision;
     }
-    rt_->apnRev = revision;
     const uint8_t auth =
         cfg.auth == kAutoApnAuth ? (fieldView(cfg.user).empty() ? 0U : 1U) : cfg.auth;
     rt_->fsm.setConfig(fieldView(cfg.apn), fieldView(cfg.user), fieldView(cfg.pass), auth,
@@ -1564,10 +1576,13 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
     const auto cfg = data.mqttConfig.read(revision);
     if (revision != rt.mqttRev) {
         rt.mqttRev = revision;
-        rt.mqttChangedAt = nowMs;
-        rt.mqttConfigPending = true;
+        if (!rt.mqtt.bearerStagedActive()) {
+            rt.mqttChangedAt = nowMs;
+            rt.mqttConfigPending = true;
+        }
     }
-    if (rt.mqttConfigPending && nowMs - rt.mqttChangedAt >= kMqttConfigCoalesceMs) {
+    if (rt.mqttConfigPending && !rt.mqtt.bearerStagedActive() &&
+        nowMs - rt.mqttChangedAt >= kMqttConfigCoalesceMs) {
         rt.mqttConfigPending = false;
         rt.mqtt.reconnect();
     }
@@ -1598,9 +1613,14 @@ void NetModule::pollMqtt(uint32_t nowMs) noexcept
                   .device = device,
                   .ready = ready,
                   .enabled = enabled,
-                  .configStable = !rt.mqttConfigPending});
-    if (rt.mqtt.caResetRequired() && rt.fsm.requestReset(nowMs)) {
-        rt.mqtt.caResetStarted(nowMs);
+                  .configStable = !rt.mqttConfigPending || rt.mqtt.bearerStagedActive()});
+    if (rt.mqtt.takeBearerCommitAdopted()) {
+        // 采用的会话与本次读取的正式配置一致；后续修订仍按常规变更重连。
+        rt.mqttRev = revision;
+        rt.mqttConfigPending = false;
+    }
+    if (rt.mqtt.stagedResetRequired() && rt.fsm.requestReset(nowMs)) {
+        rt.mqtt.stagedResetStarted(nowMs);
     }
     const bool mqttAllowed = enabled && cfg.enable && cfg.host.front() != '\0';
     applyServerWarning(net::stepServerWarning(rt.serverWarning, rt.mqtt.warning(), mqttAllowed));
@@ -1848,6 +1868,9 @@ void NetModule::wait(uint32_t maxMs) noexcept
     timeout = std::min(timeout, rt.engine.msToDeadline(now));
     if (rt.fsm.configReady() && (rt.mqtt.needsClose() || context_->data.mqttConfig.read().enable)) {
         // 网络异步等待期间 AT 引擎没有期限，仍要推进 MQTT 退避和定时发布。
+        timeout = std::min(timeout, kMqttPollMs);
+    }
+    if (rt.mqtt.bearerStagedActive()) {
         timeout = std::min(timeout, kMqttPollMs);
     }
     if (rt.httpProbe.active()) {

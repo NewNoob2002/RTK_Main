@@ -31,6 +31,18 @@ inline constexpr fw::StoreKey kMqttRecordKey{.ns = NVS_STORE_MQTT_NAMESPACE,
                                              .type = fw::StoreType::kBlob,
                                              .maxSize = kMqttRecordBytes,
                                              .help = "MQTT settings"};
+inline constexpr size_t kNetApnRecordBytes = 99U;
+inline constexpr fw::StoreKey kNetCandidateKey{.ns = NVS_STORE_NET_NAMESPACE,
+                                               .key = "cfg_new",
+                                               .type = fw::StoreType::kBlob,
+                                               .maxSize = kNetApnRecordBytes,
+                                               .help = "4G staged settings"};
+inline constexpr fw::StoreKey kMqttCandidateKey{.ns = NVS_STORE_MQTT_NAMESPACE,
+                                                .key = "cfg_new",
+                                                .type = fw::StoreType::kBlob,
+                                                .maxSize = kMqttRecordBytes,
+                                                .help = "MQTT staged settings"};
+static_assert(fw::valid(kNetCandidateKey) && fw::valid(kMqttCandidateKey));
 
 // §3 仅登记归属；没有相应的 NVS 读写或预置值。
 namespace reserved {

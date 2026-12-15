@@ -169,14 +169,16 @@ struct DataCenter {
     ZeroInitSlot<NtripPatch> ntripPatch{};
     ZeroInitSlot<ApnConfig> apnConfig{};
     ZeroInitSlot<ApnPatch> apnPatch{};
-    std::atomic<uint32_t> netReadyToken{0U}; // kNet 发布 Ready 对应的启用请求。
-    uint32_t navDisableToken = 0U;           // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
+    ZeroInitSlot<ApnConfig> bearerApnCandidate{}; // 承载组试连期间的 APN 候选，正式记录不变
+    std::atomic<uint32_t> netReadyToken{0U};      // kNet 发布 Ready 对应的启用请求。
+    uint32_t navDisableToken = 0U;                // 同一 kLink 任务内，标记来自 Nav 的 APN 事务。
     std::atomic<uint32_t> ntripToken{0U};
     std::atomic<uint32_t> ntripNextToken{0U}; // init() 置 1，全零初值保 s_app 落 .bss。
     ZeroInitSlot<NetRecovery> netRecovery{};
     fw::Slot<NtripStatus> ntripStatus{};
     ZeroInitSlot<mqtt::Config> mqttConfig{}; // 含密码，状态显示只取启用标志与服务器地址。
     ZeroInitSlot<MqttPatch> mqttPatch{};
+    ZeroInitSlot<mqtt::BearerCandidate> bearerCandidate{}; // 承载组试连候选（MQTT 配置与代次）
     fw::Slot<mqtt::Status> mqttStatus{};
     fw::Slot<mqtt::Warning> mqttWarning{};
     ZeroInitSlot<http::Status> httpStatus{};      // HTTP(S) 探测状态（kNet 单写）

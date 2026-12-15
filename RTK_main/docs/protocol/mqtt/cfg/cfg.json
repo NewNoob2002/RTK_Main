@@ -155,13 +155,28 @@
       ]
     },
     "set_data": {
-      "type": "object",
-      "required": ["applied", "cfg_rev"],
-      "properties": {
-        "applied": {"const": true},
-        "cfg_rev": {"$ref": "common.json#/definitions/u32"}
-      },
-      "additionalProperties": true
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["applied", "cfg_rev"],
+          "properties": {
+            "applied": {"const": true},
+            "staged": {"const": false},
+            "cfg_rev": {"$ref": "common.json#/definitions/u32"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["staged", "applied", "cfg_rev"],
+          "properties": {
+            "staged": {"const": true},
+            "applied": {"const": false},
+            "cfg_rev": {"$ref": "common.json#/definitions/u32"}
+          },
+          "additionalProperties": true
+        }
+      ]
     },
     "set_response": {
       "allOf": [
@@ -177,9 +192,31 @@
         "evt": {"const": "dev.cfg"},
         "cfg_rev": {"$ref": "common.json#/definitions/u32"},
         "group": {"enum": ["ntrip", "gnss", "report", "netlost", "spk", "bearer"]},
-        "src": {"enum": ["console", "web", "phone", "mqtt"]}
+        "src": {"enum": ["console", "web", "phone", "mqtt"]},
+        "applied": {"type": "boolean"},
+        "reason": {"enum": ["pdp", "tls", "mqtt", "timeout", "storage", "aborted"]}
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "required": ["applied"],
+            "properties": {"applied": {"const": false}}
+          },
+          "then": {"required": ["reason"]}
+        },
+        {
+          "if": {
+            "required": ["applied"],
+            "properties": {"applied": {"const": true}}
+          },
+          "then": {"not": {"required": ["reason"]}}
+        },
+        {
+          "if": {"required": ["reason"]},
+          "then": {"required": ["applied"]}
+        }
+      ]
     }
   }
 }

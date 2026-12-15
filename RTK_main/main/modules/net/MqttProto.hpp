@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "web_proto/JsonParser.hpp"
+#include "modules/net/MqttConfig.hpp"
 #include "modules/net/MqttCa.hpp"
 #include "modules/net/MqttCfg.hpp"
 #include "modules/net/MqttFence.hpp"
@@ -17,34 +18,6 @@ class JsonWriter;
 }
 
 namespace app::mqtt {
-
-inline constexpr uint16_t kTlsPort = 8883U;
-inline constexpr uint16_t kDefaultIntervalS = 5U;
-inline constexpr uint16_t kMaxIntervalS = 3600U;
-inline constexpr size_t kIdentityBytes = 64U;
-
-using Identity = std::array<char, kIdentityBytes>;
-
-struct Config {
-    std::array<char, 64U> host{};
-    std::array<char, 64U> pass{};
-    Identity clientId{};
-    Identity user{};
-    uint16_t port = kTlsPort;
-    uint16_t interval = kDefaultIntervalS;
-    bool tls = true;
-    bool enable = false;
-    bool caCustom = false;
-
-    /** @brief 比较完整配置。 @param other: 待比较的配置。 @retval 所有字段均相等。 @note 纯函数，线程/ISR 安全。 */
-    bool operator==(const Config &other) const noexcept = default;
-};
-
-/** @brief 解析 CONNECT 身份。 @param value: NUL 结尾的配置。 @param sn: NUL 结尾的设备 SN。 @retval 借用的有效身份。 @note 纯函数，线程/ISR 安全。 */
-[[nodiscard]] constexpr const char *identityOrSn(const Identity &value, const char *sn) noexcept
-{
-    return value.front() == '\0' ? sn : value.data();
-}
 
 enum class State : uint8_t { kIdle, kConnecting, kOnline, kBackoff, kClosing };
 
@@ -229,6 +202,8 @@ public:
     [[nodiscard]] bool complete() noexcept;
     /** @brief 查询新完成的 CA 请求。 @return 仅当本次 complete 完成 CA 写入时返回命令。 */
     [[nodiscard]] std::optional<CaCommand> caWrite() const noexcept;
+    /** @brief 取走新完成的 bearer 暂存代次（仅本次 complete）。 @return 暂存代次，非 bearer 或重放为空。 */
+    [[nodiscard]] std::optional<uint32_t> takeCfgStaged() noexcept;
     /** @brief 取出一次新执行的远程报警命令（重放缓存时不触发）。 @retval true 启动，false 停止，空表示无新命令。 @note 仅 kNet。 */
     [[nodiscard]] std::optional<bool> takeRemoteAlarm() noexcept
     {
@@ -258,7 +233,6 @@ private:
             Reply reply{};
             ca::Info ca;
         };
-        std::array<uint8_t, kMaxCfgItems> cfgKeys{};
         uint32_t id{};
         bool valid{};
         Op caOp{Op::kUnknown};
@@ -268,8 +242,8 @@ private:
     };
     static constexpr size_t kTokenCapacity = 32U;
     static constexpr size_t kCacheEntries = 8U;
-    // cfg.get 需要随终态保存键列表以精确重放；8 项缓存上限相应扩至 1152 B。
-    static constexpr size_t kCacheBudgetBytes = 1152U;
+    // cfg.get 键表复用 Reply 联合体，8 项终态缓存控制在 1056 B 以内。
+    static constexpr size_t kCacheBudgetBytes = 1056U;
     static_assert(sizeof(std::array<Entry, kCacheEntries>) <= kCacheBudgetBytes);
 
     /** @brief 解析标准 S0 下行 JSON 信封与参数。 @param json: 原始 JSON。 @param rx: 可覆盖解码工作区。 @param received: 收到时刻。 @param oversized: 包超限。 @param caPort: CA 端口。 @param secure: TLS 会话。 @param cfgPort: 配置端口。 */
@@ -308,6 +282,7 @@ private:
     std::optional<bool> remoteAlarmEvent_{};
     uint32_t pageId_{};
     uint32_t cfgReplyId_{};
+    uint32_t cfgStagedGeneration_{};
     uint8_t next_{};
     uint8_t selected_{};
     uint8_t cfgKeyCount_{};

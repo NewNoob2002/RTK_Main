@@ -68,6 +68,7 @@ add_custom_command(OUTPUT ${MQTT_FIXTURE}
 add_executable(test_mqtt TestMqtt.cpp ${MQTT_FIXTURE}
     ${PROJ_ROOT}/main/modules/net/MqttClient.cpp
     ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
+    ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
     ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
     ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp
     ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp

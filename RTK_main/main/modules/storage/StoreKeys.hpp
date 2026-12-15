@@ -148,6 +148,16 @@ private:
 [[nodiscard]] esp_err_t writeBlob(const fw::StoreKey &key, std::span<const uint8_t> data) noexcept;
 
 /**
+ * @brief 擦除一个 Blob 键（不存在视为成功）。
+ * @param key: 持久化键定义
+ * @retval ESP_OK 已擦除或键不存在
+ * @retval ESP_ERR_INVALID_ARG 键非法
+ * @retval 其他 NVS 打开、擦除或提交错误
+ * @note 任意任务，NVS 内部同步，可阻塞，非 ISR。
+ */
+[[nodiscard]] esp_err_t eraseBlob(const fw::StoreKey &key) noexcept;
+
+/**
  * @brief 把 NVS 错误码映射成框架错误码。
  * @param error: NVS 返回码。
  * @retval kInvalidArg 参数错误。

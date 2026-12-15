@@ -34,6 +34,27 @@ uint32_t getCfgRev(void *ctx) noexcept
     return static_cast<AppContext *>(ctx)->storage.cfgRev();
 }
 
+/** @brief 读取承载组候选快照。 @param ctx: AppContext。 @param[out] generation: 候选代次。 @param[out] out: MQTT 候选配置。 @param[out] netChanged: net.* 是否变化。 @param[out] mqttChanged: mqtt.* 是否变化。 @retval 存在候选。 */
+bool getBearerCandidate(void *ctx, uint32_t &generation, mqtt::Config &out, bool &netChanged,
+                        bool &mqttChanged) noexcept
+{
+    const auto candidate = static_cast<AppContext *>(ctx)->data.bearerCandidate.read();
+    if (!candidate.valid || candidate.generation == 0U) {
+        return false;
+    }
+    generation = candidate.generation;
+    out = candidate.mqtt;
+    netChanged = candidate.netChanged;
+    mqttChanged = candidate.mqttChanged;
+    return true;
+}
+
+/** @brief 投递承载组候选提交/回滚作业。 @param ctx: AppContext。 @param work: 作业。 @retval 已占用交接槽。 */
+bool settleBearer(void *ctx, mqtt::BearerWork &work) noexcept
+{
+    return static_cast<AppContext *>(ctx)->storage.postBearerWork(work);
+}
+
 /** @brief 投递一条 cfg.set 到 kLink。 @param ctx: AppContext。 @param work: 作业。 @retval 已占用交接槽。 */
 bool postCfg(void *ctx, CfgWork &work) noexcept
 {
@@ -63,6 +84,8 @@ CfgPort cfgPort() noexcept
             .domain = &getDomain,
             .pairPolicy = &getPairPolicy,
             .cfgRev = &getCfgRev,
+            .bearerConfig = &getBearerCandidate,
+            .settleBearer = &settleBearer,
             .peekEvent = &peekCfg,
             .ackEvent = &ackCfg};
 }

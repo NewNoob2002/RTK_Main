@@ -14,6 +14,7 @@
 #include "fw/Log.hpp"
 #include "modules/storage/StorageModule.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
+#include "NvsStoreLayout.h"
 
 namespace app::store {
 
@@ -203,6 +204,36 @@ esp_err_t writeBlob(const fw::StoreKey &key, std::span<const uint8_t> data) noex
         return error;
     }
     error = nvs_set_blob(handle, name.data(), data.data(), data.size());
+    if (error == ESP_OK) {
+        error = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return error;
+}
+
+esp_err_t eraseBlob(const fw::StoreKey &key) noexcept
+{
+    const WriteGuard guard;
+    if (!guard.active()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    Name ns{};
+    Name name{};
+    if (!blobNamesOf(key, ns, name)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t handle = 0;
+    esp_err_t error = nvs_store_open_cfg(ns.data(), NVS_READWRITE, &handle);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
+    error = nvs_erase_key(handle, name.data());
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        error = ESP_OK;
+    }
     if (error == ESP_OK) {
         error = nvs_commit(handle);
     }

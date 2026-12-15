@@ -9,6 +9,7 @@
 #include "NvsStore.h"
 #include "fw/Log.hpp"
 #include "modules/ca/CaVerify.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "nvs.h"
 #include "proto/Bytes.hpp"
@@ -110,6 +111,9 @@ void release(const uint8_t *bytes) noexcept
 /** @brief 独占并按 PEM 长度分配事务缓冲。 @param upload: 上传元数据及长度。 @retval 分配结果。 */
 Result allocate(Upload upload) noexcept
 {
+    if (upload.target == Target::kMqtt && app::mqtt::staged::anyBusy()) {
+        return Result::kBusy;
+    }
     if (!claim(upload.owner)) {
         return Result::kBusy;
     }
@@ -519,6 +523,10 @@ Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &ou
         const rtos::CriticalSection lock{s_mux};
         upload = s_upload;
     }
+    if (upload.target == Target::kMqtt && app::mqtt::staged::anyBusy()) {
+        cancel(upload.owner, true);
+        return Result::kBusy;
+    }
     const bool stage = upload.owner == Owner::kRemote && upload.target == Target::kMqtt;
     Slot slot{};
     const auto blob = buffer(upload);
@@ -589,6 +597,9 @@ Result erase(Target target) noexcept
 {
     if (!valid(target)) {
         return Result::kTarget;
+    }
+    if (target == Target::kMqtt && app::mqtt::staged::anyBusy()) {
+        return Result::kBusy;
     }
     if (!claim(Owner::kDelete)) {
         return Result::kBusy;

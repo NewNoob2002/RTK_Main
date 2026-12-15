@@ -51,4 +51,13 @@ struct Config {
  */
 [[nodiscard]] esp_err_t save(const Config &cfg) noexcept;
 
+/** @brief 写入承载组候选记录 `net/cfg_new`（完整配置）。 @param cfg: 候选配置。 @retval ESP_OK 已提交。 @note 仅 StorageModule（kLink），可阻塞。 */
+[[nodiscard]] esp_err_t saveCandidate(const Config &cfg) noexcept;
+
+/** @brief 读取 `net/cfg_new` 候选记录。 @param[out] out: 有效候选配置。 @retval true 已读取且有效。 @note 启动或 StorageModule，可阻塞。 */
+[[nodiscard]] bool loadCandidate(Config &out) noexcept;
+
+/** @brief 清除 `net/cfg_new` 候选记录（不存在视为成功）。 @retval ESP_OK 已清除。 @note 启动或 StorageModule，可阻塞。 */
+[[nodiscard]] esp_err_t clearCandidate() noexcept;
+
 } // namespace app::net_store

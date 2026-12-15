@@ -43,6 +43,8 @@ public:
                     settings::Caller src) noexcept;
     /** @brief 投递一条 MQTT cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
     [[nodiscard]] bool postCfgWork(mqtt::CfgWork &work) noexcept;
+    /** @brief 投递承载组候选提交/回滚作业。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
+    [[nodiscard]] bool postBearerWork(mqtt::BearerWork &work) noexcept;
     /** @brief 窥视待发布的 dev.cfg 事件。 @param[out] out: 队首事件。 @retval 队列非空。 @note 仅 kNet。 */
     [[nodiscard]] bool peekCfgEvent(mqtt::CfgEvent &out) noexcept;
     /** @brief 确认已发布的 dev.cfg 事件。 @param seq: 事件序号。 @note 仅 kNet。 */
@@ -243,14 +245,25 @@ private:
     void loadCfgRev(bool ready) noexcept;
     void saveCfgRev() noexcept;
     void notifyCfg(uint32_t revision, settings::CfgGroup group, settings::Caller src) noexcept;
+    void notifyCfgResult(uint32_t revision, settings::CfgGroup group, settings::Caller src,
+                         bool applied, mqtt::CfgApplyReason reason) noexcept;
+    void serveBearer() noexcept;
+    void stageBearer(mqtt::CfgWork &work) noexcept;
+    [[nodiscard]] bool persistBearerRecords(const mqtt::BearerCandidate &candidate,
+                                            const ApnConfig &apnCandidate,
+                                            const mqtt::Config &committedMqtt) noexcept;
+    void completeBearer(mqtt::BearerWork &work) noexcept;
     void serveCfg() noexcept;
-    void finishCfg(uint8_t code) noexcept;
+    void finishCfg(uint8_t code, bool staged = false, uint32_t generation = 0U) noexcept;
     std::atomic<bool> cfg_retry_{};
     uint32_t cfg_retry_ms_{};
     std::atomic<uint32_t> cfg_rev_{};
     CfgHook cfg_hook_{};
     mqtt::CfgWork *cfg_pending_{};
     mqtt::CfgWork *cfg_active_{};
+    mqtt::BearerWork *bearer_pending_{};
+    mqtt::BearerWork *bearer_active_{};
+    uint32_t bearer_generation_{};
     settings::Ticket cfg_ticket_{};
     std::array<mqtt::CfgEvent, mqtt::kCfgEventCapacity> cfg_events_{};
     uint32_t cfg_event_seq_{};
@@ -386,6 +399,9 @@ private:
     /** @brief 从新记录恢复设置，缺失时尝试旧记录迁移。 @note 启动期单线程。 */
     void loadNtripConfig() noexcept;
     void loadMqttConfig() noexcept;
+    [[nodiscard]] bool writeMqttRecord(const mqtt::Config &cfg) noexcept;
+    [[nodiscard]] bool writeMqttCandidate(const mqtt::Config &cfg) noexcept;
+    void clearMqttCandidate() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
     void setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
