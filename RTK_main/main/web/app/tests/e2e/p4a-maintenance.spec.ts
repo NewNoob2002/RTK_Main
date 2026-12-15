@@ -163,7 +163,7 @@ for (const theme of ["light", "dark"] as const) {
         mkdirSync(SCREENS, { recursive: true });
         await page.addInitScript((value) => localStorage.setItem("rtk.theme", value), theme);
         for (const [path, name, anchor] of [
-            ["firmware", "firmware", "0.1.0-mock"],
+            ["firmware", "firmware", "0.1.0-mock (0000000 · a1b2c3d4)"],
             ["system", "system", "Console"],
             ["system/factory", "factory", "LOCKED"],
         ] as const) {

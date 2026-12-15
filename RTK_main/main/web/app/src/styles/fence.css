@@ -1,12 +1,30 @@
-.fx-svg{width:100%;max-width:420px;height:auto;background:var(--c-surface-footer);border:1px solid var(--c-border);border-radius:8px}
-.fx-poly{fill:var(--c-primary);fill-opacity:.15;stroke:var(--c-primary);stroke-width:2;stroke-linejoin:round}
-.fx-line{fill:none;stroke:var(--c-primary);stroke-width:2;stroke-linejoin:round}
-.fx-v{fill:var(--c-primary)}
-.fx-n{fill:var(--c-text-muted);font-size:9px}
-.fx-bar{stroke:var(--c-text);stroke-width:2;fill:none}
-.fx-o span,.fx-sw>*{margin-right:var(--s-3)}
-[data-alarm="1"]{color:var(--c-warn)}
-[data-alarm="2"]{color:var(--c-danger)}
+.fx-svg {
+    width: 100%;
+    max-width: 420px;
+    height: auto;
+    background: var(--c-surface-footer);
+    border: var(--line) solid var(--c-border);
+    border-radius: var(--radius-control);
+}
+.fx-poly {
+    fill: var(--c-primary);
+    fill-opacity: .15;
+    stroke: var(--c-primary);
+    stroke-width: 2;
+    stroke-linejoin: round;
+}
+.fx-line {
+    fill: none;
+    stroke: var(--c-primary);
+    stroke-width: 2;
+    stroke-linejoin: round;
+}
+.fx-v { fill: var(--c-primary); }
+.fx-n { fill: var(--c-text-muted); font-size: 9px; }
+.fx-bar { stroke: var(--c-text); stroke-width: 2; fill: none; }
+.fx-o span, .fx-sw > * { margin-right: var(--s-3); }
+[data-alarm="1"] { color: var(--c-warn); }
+[data-alarm="2"] { color: var(--c-danger); }
 
 .readouts.fx-summary {
     display: grid;
@@ -23,7 +41,7 @@
     border-radius: var(--radius-control);
 }
 .fx-summary.readouts dt { white-space: normal; }
-.fx-summary.readouts dd { text-align: left; font-weight: 650; }
+.fx-summary.readouts dd { text-align: left; font-weight: 600; }
 .fx-type-help { margin: 0 var(--s-4); }
 .fx-editor { min-width: 0; margin: 0; padding: 0; border: 0; }
 .fx-selection { scroll-margin-top: calc(var(--header-height) + var(--s-4)); }
@@ -42,7 +60,7 @@
 .fx-vertex input {
     width: 100%;
     padding: 0 var(--s-1);
-    font-size: var(--text-caption);
+    font-size: 12px;
     font-variant-numeric: var(--font-numbers);
 }
 .fx-coords .button { justify-self: start; }

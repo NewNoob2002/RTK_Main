@@ -17,7 +17,11 @@ for (const ink of ["text", "text-muted"]) pairs.push([ink, "surface-2", 4.5]);
 for (const ink of ["text", "text-muted", "warn"]) pairs.push([ink, "surface-footer", 4.5]);
 for (const ink of ["text", "text-muted"]) pairs.push([ink, "track", 4.5]);
 for (const ink of ["primary", "info", "warn", "danger"]) pairs.push([ink, ink + "-soft", 4.5]);
-pairs.push(["primary-ink", "primary-soft", 4.5]);
+pairs.push(["primary-ink", "primary-soft", 4.5], ["secondary-ink", "secondary-soft", 4.5]);
+pairs.push(["success", "on-success", 4.5], ["success-ink", "success-soft", 4.5]);
+pairs.push(["on-danger", "danger", 4.5], ["danger-ink", "danger-soft", 4.5]);
+pairs.push(["inverse-on-surface", "inverse-surface", 4.5]);
+pairs.push(["info", "on-primary", 4.5], ["warn", "on-primary", 4.5]);
 for (const ink of ["side-text", "side-text-strong", "side-muted"]) pairs.push([ink, "side-bg", 4.5]);
 pairs.push(["side-active-fg", "side-active-bg", 4.5]);
 for (const constellation of ["gps", "bds", "glo", "gal", "qzss", "sat-other"]) {

@@ -6,24 +6,36 @@
 <meta name="color-scheme" content="light dark">
 <title>RTK · Sign in</title>
 <style>
-:root{color-scheme:light dark;font:100%/1.5 system-ui,sans-serif;--bg:#edf3f6;--panel:#fff;--ink:#132934;--line:#637b87;--action:#00605e;--error:#9c2433}
-@media(prefers-color-scheme:dark){:root{--bg:#0e1b23;--panel:#182a34;--ink:#e9f4f8;--line:#95abb5;--action:#86e0d4;--error:#ffadb6}}
+:root{color-scheme:light dark;font:100%/1.5 "Google Sans","Roboto",system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--bg:#f9f9ff;--panel:#ffffff;--ink:#1a1b20;--muted:#44474f;--outline:#74777f;--border:#c4c6d0;--action:#435e91;--action-hover:#375284;--on-action:#ffffff;--error:#ba1a1a;--shadow:0 4px 12px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.08)}
+@media(prefers-color-scheme:dark){:root{--bg:#111318;--panel:#1e1f25;--ink:#e2e2e9;--muted:#c4c6d0;--outline:#8e9099;--border:#44474f;--action:#adc7ff;--action-hover:#d8e2ff;--on-action:#0f2f60;--error:#ffb4ab;--shadow:0 8px 24px rgba(0,0,0,.48)}}
 *{box-sizing:border-box}
 body{min-height:100vh;margin:0;display:grid;place-items:center;padding:1.25rem;background:var(--bg);color:var(--ink)}
-main{width:min(100%,24rem);padding:clamp(1.25rem,6vw,2rem);background:var(--panel);border:1px solid var(--line);border-radius:1rem}
-header{display:flex;justify-content:space-between;align-items:center;gap:1rem}
-h1{margin:0;font-size:1.6rem} form{display:grid;gap:.75rem;margin-top:1.5rem}
-label{font-weight:600} input,button{min-height:2.75rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);color:var(--ink);font:inherit;padding:.45rem .7rem}
-input{width:100%;min-width:0} button:not(:disabled){cursor:pointer}
-.password{display:flex;gap:.5rem} .password button{flex:none}
-#submit{background:var(--action);color:var(--panel);border:0;font-weight:700}
-#submit:disabled{opacity:.65}
-#status{margin:0;color:var(--error);min-height:1.5em}
+main{width:min(100%,24rem);padding:clamp(1.25rem,6vw,2rem);background:var(--panel);border:1px solid var(--border);border-radius:24px;box-shadow:var(--shadow)}
+header{display:flex;justify-content:space-between;align-items:center}
+.brand{display:flex;align-items:center;min-width:0;margin-right:1rem}
+.brand svg{width:24px;height:24px;margin-right:.5rem;flex:none;fill:none;stroke:var(--action);stroke-width:2.2;stroke-linecap:round}
+h1{margin:0;font-size:1.5rem;font-weight:500;line-height:1.2}
+form{display:grid;grid-gap:.75rem;gap:.75rem;margin-top:1.5rem}
+label{font-size:.8125rem;font-weight:500;color:var(--muted)}
+input,button{min-height:2.75rem;border:1px solid var(--outline);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit;padding:.45rem .75rem}
+button{border-radius:9999px;font-weight:500}
+input{width:100%;min-width:0}
+input:focus,button:focus{outline:2px solid var(--action);outline-offset:2px}
+input:focus{border-color:var(--action)}
+#language{border-color:var(--border);padding:.35rem .85rem;font-size:.8125rem}
+button:not(:disabled){cursor:pointer}
+.password{display:flex;align-items:center}
+.password input{margin-right:.5rem}
+.password button{flex:none}
+#submit{background:var(--action);color:var(--on-action);border-color:var(--action);font-weight:600}
+#submit:hover:not(:disabled){background:var(--action-hover);border-color:var(--action-hover)}
+#submit:disabled{opacity:.58;cursor:default}
+#status{margin:0;color:var(--error);min-height:1.5em;font-size:.8125rem}
 </style>
 </head>
 <body>
 <main>
-<header><h1 id="title">Sign in to RTK</h1><button id="language" type="button" lang="zh-CN">中文</button></header>
+<header><div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg><h1 id="title">Sign in to RTK</h1></div><button id="language" type="button" lang="zh-CN">中文</button></header>
 <form id="login" method="post" action="/auth/login">
 <label for="user" id="user-label">Username</label>
 <input id="user" name="user" autocomplete="username" required maxlength="31">

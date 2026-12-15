@@ -34,7 +34,7 @@ test.describe("CA certificates page", () => {
             expect(request.headers()["x-ca-sha256"]).toBe(validSha);
             await expect(mqtt.locator(".badge")).toHaveText("Valid");
             await expect(mqtt).toContainText("P2 Test CA");
-            await expect(mqtt.locator(".cert-sha")).toHaveText(validSha);
+            await expect(mqtt.locator(".cert-hash .cert-sha")).toHaveText(validSha);
             await expect(mqtt.locator(".readouts dd").nth(1)).toHaveText("2036-12-04");
 
             await ntrip.locator('input[type="file"]').setInputFiles({

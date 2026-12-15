@@ -56,10 +56,10 @@ input[type="file"].control:hover::file-selector-button {
 .cert-hash > span {
     margin-bottom: var(--s-1);
     color: var(--c-text-muted);
-    font-size: 12px;
+    font-size: var(--text-caption);
 }
 .cert-sha {
-    padding: 6px 10px;
+    padding: var(--s-2);
     background: var(--c-surface-footer);
     border: var(--line) solid var(--c-border);
     border-radius: var(--radius-control);
@@ -77,4 +77,13 @@ input[type="file"].control:hover::file-selector-button {
 }
 .muted[data-tone="warn"] {
     color: var(--c-warn);
+}
+.cert-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-gap: var(--s-4); gap: var(--s-4);
+    align-items: start;
+}
+@media (min-width: 1024px) {
+    .cert-grid { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
 }

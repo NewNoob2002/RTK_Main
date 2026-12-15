@@ -9,7 +9,7 @@
 .telemetry-note {
     margin: var(--s-3) 0 0;
     color: var(--c-text-muted);
-    font-size: 13px;
+    font-size: var(--text-body);
 }
 .telemetry-plot {
     display: block;
@@ -49,6 +49,8 @@
 .sat-used .sat-mark, .sat-used.sat-mark { fill: var(--sat-color); }
 .telemetry-plot [data-satellite] { cursor: pointer; }
 .telemetry-plot [data-satellite][aria-pressed="true"] .sat-mark { stroke-width: 3; }
+.telemetry-plot [data-satellite]:focus { outline: none; }
+.telemetry-plot [data-satellite]:focus .sat-mark { stroke: var(--c-focus); stroke-width: 3; }
 .telemetry-plot [data-satellite]:focus-visible { outline: none; }
 .telemetry-plot [data-satellite]:focus-visible .sat-mark { stroke: var(--c-focus); stroke-width: 3; }
 .position-readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }

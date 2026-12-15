@@ -32,7 +32,7 @@ async function confirm(page: Page, name: string): Promise<void> {
 test("E-19 preflight rejects bad headers, wrong project, empty, truncated and oversized images", async ({ page, scenarioOrigin }) => {
     await open(page, scenarioOrigin);
     await expect(page.locator("[data-card=firmware-info] dd")).toHaveText([
-        "0.1.0-mock", "app0", "Confirmed (valid)", "None", "1.88 MB",
+        "0.1.0-mock (0000000 · a1b2c3d4)", "app0", "Confirmed (valid)", "None", "1.88 MB",
     ]);
     const file = page.getByLabel("Choose firmware file");
     const upload = page.getByRole("button", { name: UPLOAD });
@@ -139,8 +139,9 @@ test.describe("E-20/E-22/E-23 confirmed update and rollback", () => {
             await page.setViewportSize({ width, height });
             const positions = await page.locator("main").evaluate((main) => {
                 const alert = main.querySelector(":scope > .alert")!.getBoundingClientRect();
-                const card = main.querySelector("[data-card=firmware-info]")!.getBoundingClientRect();
-                return { sameLeft: alert.left === card.left, sameRight: alert.right === card.right };
+                const info = main.querySelector("[data-card=firmware-info]")!.getBoundingClientRect();
+                const update = main.querySelector("[data-card=firmware-update]")!.getBoundingClientRect();
+                return { sameLeft: alert.left === info.left, sameRight: alert.right === update.right };
             });
             expect(positions).toEqual({ sameLeft: true, sameRight: true });
         }

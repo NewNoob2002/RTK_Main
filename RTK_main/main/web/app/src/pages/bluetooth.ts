@@ -58,9 +58,11 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
     scope.add(pairSw.destroy);
     const pairUnsup = muted(t(lang, "notSupported"), true);
 
-    addCard(ctx, host.controls, "b-wl", t(lang, "btWl"), "bluetooth", h("div", {}, [listWrap, addBox]),
+    const split = h("div", { attrs: { class: "pb-split" } });
+    addCard(ctx, split, "b-wl", t(lang, "btWl"), "bluetooth", h("div", {}, [listWrap, addBox]),
         { status: countBadge.el, flush: true });
-    addCard(ctx, host.controls, "b-pr", t(lang, "btPr"), "bluetooth", stack([pairSw.el, pairUnsup]));
+    addCard(ctx, split, "b-pr", t(lang, "btPr"), "bluetooth", stack([pairSw.el, pairUnsup]));
+    host.controls.appendChild(split);
 
     /** Validates capacity, format and duplicates before sending bt.wl.add. */
     async function addMac(): Promise<void> {
