@@ -1057,6 +1057,93 @@ void testThingsboardVersions()
 }
 
 /** @brief 验证 Nav 0x32 v0/v1 查询、精简/完整 SET、延迟动作以及 0x32/0x33 帧级错误回调。 */
+/** @brief 0x12 v1：查询按版本回 112/124 B，SET 按长度与 ext_ver 分发，错误码 6/10 上报。 */
+void testNtripV1Dispatch()
+{
+    // 0x12 失败应答沿用旧约定 01 00。
+    constexpr std::array<uint8_t, 2U> kNtripFail{1U, 0U};
+    struct State {
+        core::PhoneNtripConfig legacy{};
+        core::PhoneNtripReply reply{};
+        size_t lastV1Len = 0U;
+        unsigned v1Calls = 0U;
+        unsigned legacyCalls = 0U;
+        uint8_t lastErr = 0U;
+        std::optional<bool> done{};
+    } st{};
+    for (size_t i = 0U; i < st.reply.size(); ++i) {
+        st.reply[i] = static_cast<uint8_t>(i + 3U); // i < 124，结果不超过 255。
+    }
+    st.reply[core::kPhoneNtripBytes] = core::kPhoneNtripExtVersion;
+    std::copy_n(st.reply.begin(), st.legacy.size(), st.legacy.begin());
+
+    RouterFixture f{};
+    f.phone.ops.ctx = &st;
+    f.phone.ops.readNtrip = [](const void *ctx) noexcept {
+        return static_cast<const State *>(ctx)->legacy;
+    };
+    f.phone.ops.readNtripV1 = [](const void *ctx) noexcept {
+        return static_cast<const State *>(ctx)->reply;
+    };
+    f.phone.ops.setNtrip = [](void *ctx, const core::PhoneNtripConfig &, uint32_t) noexcept {
+        ++static_cast<State *>(ctx)->legacyCalls;
+        return true;
+    };
+    f.phone.ops.setNtripV1 = [](void *ctx, std::span<const uint8_t> raw, uint32_t) noexcept {
+        auto &s = *static_cast<State *>(ctx);
+        ++s.v1Calls;
+        s.lastV1Len = raw.size();
+        return true;
+    };
+    f.phone.ops.recordNtripError = [](void *ctx, uint8_t code) noexcept {
+        static_cast<State *>(ctx)->lastErr = code;
+    };
+
+    f.expectReply(kNav, kNtrip, kQuery, {}, kQueryRes, st.legacy);
+    f.expectReply(kNav, kNtrip, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes, st.legacy);
+    f.expectReply(kNav, kNtrip, kQuery, std::array<uint8_t, 1U>{1U}, kQueryRes, st.reply);
+    f.expectReply(kNav, kNtrip, kQuery, std::array<uint8_t, 1U>{7U}, kQueryRes, st.reply);
+
+    f.expectReply(kSurvey, kNtrip, kQuery, std::array<uint8_t, 1U>{1U}, kQueryRes, st.legacy);
+    f.expectReply(kSurvey, kNtrip, kSet, st.reply, kSetRes, kNtripFail);
+    TEST_ASSERT_EQUAL_UINT(0U, st.v1Calls);
+    TEST_ASSERT_EQUAL_UINT(0U, st.legacyCalls);
+    TEST_ASSERT_EQUAL_UINT8(0U, st.lastErr);
+
+    auto buf = st.reply;
+    f.expectReply(kNav, kNtrip, kSet, buf, kSetRes, kOk);
+    TEST_ASSERT_EQUAL_UINT(1U, st.v1Calls);
+    TEST_ASSERT_EQUAL_UINT(core::kPhoneNtripV1Bytes, st.lastV1Len);
+    f.expectReply(kNav, kNtrip, kSet, std::span{buf}.first(core::kPhoneNtripBytes), kSetRes, kOk);
+    f.expectReply(kNav, kNtrip, kSet, std::span{buf}.first(109U), kSetRes, kOk);
+    TEST_ASSERT_EQUAL_UINT(2U, st.legacyCalls);
+
+    // ext_ver 不符或长度介于 113..123：拒绝并记录错误码 6。
+    buf[core::kPhoneNtripBytes] = 2U;
+    f.expectReply(kNav, kNtrip, kSet, buf, kSetRes, kNtripFail);
+    TEST_ASSERT_EQUAL_UINT8(6U, st.lastErr);
+    st.lastErr = 0U;
+    f.expectReply(kNav, kNtrip, kSet, std::span{st.reply}.first(118U), kSetRes, kNtripFail);
+    TEST_ASSERT_EQUAL_UINT8(6U, st.lastErr);
+    TEST_ASSERT_EQUAL_UINT(1U, st.v1Calls);
+
+    // 异步保存进行中：再次 SET 返回失败并记录错误码 10。
+    f.phone.ops.ntripResult = [](const void *ctx) noexcept {
+        return static_cast<const State *>(ctx)->done;
+    };
+    f.phone.ops.cancelNtrip = [](void *) noexcept {};
+    const proto::FrameView frame{
+        .msgId = kNtrip, .sender = kNav, .type = kSet, .payload = st.reply};
+    TEST_ASSERT_TRUE(f.router.handle(core::Role::kPhone, frame, 10U, f.reply) ==
+                     core::DispatchResult::kDeferred);
+    const auto hook = f.reply.deferred;
+    TEST_ASSERT_TRUE(hook.releaseCreditWhileWaiting);
+    f.expectReply(kNav, kNtrip, kSet, st.reply, kSetRes, kNtripFail);
+    TEST_ASSERT_EQUAL_UINT8(10U, st.lastErr);
+    hook.cancel(hook.ctx);
+    TEST_ASSERT_FALSE(f.phone.ntripWaiting);
+}
+
 void testJsonServerV1AndErrorCallbacks()
 {
     struct State {
@@ -1167,5 +1254,6 @@ int main()
     RUN_TEST(testGsmProbeWaitWindow);
     RUN_TEST(testThingsboardVersions);
     RUN_TEST(testJsonServerV1AndErrorCallbacks);
+    RUN_TEST(testNtripV1Dispatch);
     return UNITY_END();
 }

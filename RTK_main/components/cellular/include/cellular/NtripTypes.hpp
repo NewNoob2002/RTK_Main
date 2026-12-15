@@ -20,6 +20,12 @@ inline constexpr size_t kNtripNameBytes = 32U;
 inline constexpr size_t kNtripPhoneBytes = 112U;
 /** 手机 0x12 用户名/密码/挂载点字段宽度（域名字段宽度见 NtripTypes.cpp 的 32 B）。 */
 inline constexpr size_t kNtripPhoneFieldBytes = 16U;
+/** 手机 0x12 v1：112 B 基础布局后追加 12 B 扩展，共 124 B。 */
+inline constexpr size_t kNtripPhoneV1Bytes = 124U;
+inline constexpr size_t kNtripPhoneExtBytes = kNtripPhoneV1Bytes - kNtripPhoneBytes;
+inline constexpr uint8_t kNtripPhoneExtVersion = 1U;
+/** 0x12 v1 SET 中表示“保持当前值”的字节。 */
+inline constexpr uint8_t kNtripPhoneKeep = 0xFFU;
 /** 源表缓存保留的最大条数。 */
 inline constexpr size_t kNtripMountCount = 32U;
 /** 单条缓存和 0x11 字段均为 16 B。短名补 0，满 16 字符时没有结尾 0。 */
@@ -30,6 +36,14 @@ inline constexpr size_t kNtripMountReplyPrefix = 4U;
 inline constexpr uint16_t kNtripDefaultPort = 2101U;
 inline constexpr uint8_t kNtripDefaultGgaSeconds = 10U;
 inline constexpr uint8_t kNtripMaxGgaSeconds = 60U;
+
+/** @brief 判断 caster 是否拒绝认证。 @param code: HTTP 状态码。 @retval 401 或 403。 */
+[[nodiscard]] constexpr bool ntripAuthRejected(int code) noexcept
+{
+    constexpr int kHttpUnauthorized = 401;
+    constexpr int kHttpForbidden = 403;
+    return code == kHttpUnauthorized || code == kHttpForbidden;
+}
 
 /** RTCM 来源设置（rtcm.source）。 */
 enum class RtcmSourceMode : uint8_t {
@@ -56,6 +70,7 @@ struct NtripConfig final {
     RtcmSourceMode source = RtcmSourceMode::kAuto;
     bool tls = false;
     bool rev2 = false;
+    bool caCustom = true; // TLS 时用 ca/ntrip 校验 caster；false 仅加密不校验证书。
 
     friend constexpr bool operator==(const NtripConfig &, const NtripConfig &) = default;
 };
@@ -89,6 +104,58 @@ using NtripMountName = std::array<char, kNtripMountBytes>;
 struct NtripMounts final {
     std::array<NtripMountName, kNtripMountCount> names{};
     uint8_t count = 0U;
+};
+
+/** 0x12 v1 tls_state（偏移 114），取值与 0x32 一致。 */
+namespace ntrip_tls_state {
+inline constexpr uint8_t kIdle = 0U;
+inline constexpr uint8_t kHandshake = 1U;
+inline constexpr uint8_t kEstablished = 2U;
+inline constexpr uint8_t kFailed = 3U;
+} // namespace ntrip_tls_state
+
+/** 0x12 v1 conn_state（偏移 117）。 */
+namespace ntrip_conn_state {
+inline constexpr uint8_t kIdle = 0U;
+inline constexpr uint8_t kWaitNet = 1U;
+inline constexpr uint8_t kConnecting = 2U;
+inline constexpr uint8_t kRequesting = 3U;
+inline constexpr uint8_t kStreaming = 4U;
+inline constexpr uint8_t kFailed = 5U;
+} // namespace ntrip_conn_state
+
+/** 0x12 v1 conn_error（偏移 118），编号与 0x32/0x33 对齐。 */
+namespace ntrip_conn_error {
+inline constexpr uint8_t kNone = 0U;
+inline constexpr uint8_t kNet = 1U;
+inline constexpr uint8_t kLinkOrTls = 2U;
+inline constexpr uint8_t kAuth = 3U;
+inline constexpr uint8_t kRejected = 4U;
+inline constexpr uint8_t kOther = 5U;
+inline constexpr uint8_t kBadConfig = 6U;
+inline constexpr uint8_t kNoCa = 7U;
+inline constexpr uint8_t kTimeout = 8U;
+inline constexpr uint8_t kServer = 9U;
+inline constexpr uint8_t kBusy = 10U;
+} // namespace ntrip_conn_error
+
+/** 生成 0x12 v1 运行态所需的输入快照。 */
+struct NtripPhoneLinkInput final {
+    NtripState state = NtripState::kIdle;
+    NtripError error = NtripError::kNone;
+    uint16_t casterCode = 0U;
+    bool tls = false;        // 当前配置的 TLS 开关
+    bool netEnabled = false; // 板型支持且 4G 已启用
+    bool netReady = false;   // PDP 已就绪
+    bool wanted = false;     // 配置要求串流（enable 且挂载点非空）
+};
+
+/** 0x12 v1 只读运行态字段。 */
+struct NtripPhoneLinkStatus final {
+    uint8_t tlsState = ntrip_tls_state::kIdle;
+    uint8_t connState = ntrip_conn_state::kIdle;
+    uint8_t connError = ntrip_conn_error::kNone;
+    uint16_t casterCode = 0U;
 };
 
 /** 手机 0x12 解码结果。 */
@@ -127,7 +194,7 @@ enum class NtripPhoneError : uint8_t {
 /**
  * @brief 按旧固件语义解码手机 0x12 的 112 B 报文
  * @param in: 112 B 报文
- * @param[in,out] out: 全零用户名或密码保留原值；失败不修改
+ * @param[in,out] out: 保留扩展字段、全零凭证及与超长原值截断结果一致的文本；失败不修改
  * @retval NtripPhoneError::kOk 成功
  * @retval NtripPhoneError::kLength 长度不足 109 B 或超过 112 B
  * @retval NtripPhoneError::kValue 字段非法（字符、端口、开关）
@@ -139,7 +206,7 @@ enum class NtripPhoneError : uint8_t {
 /**
  * @brief 按旧固件 112 B 布局编码配置（用于 0x12 QUERY）
  * @param cfg: 当前配置
- * @param status: [108] 回填状态：0 opening / 1 open / 2 closed
+ * @param status: [108] 回填状态：0 未收流 / 1 收流
  * @param[out] out: 112 B 输出
  * @note 纯函数，线程/ISR 安全；超过 16 B 的凭证各自清零，避免截断回写。
  */
@@ -149,10 +216,42 @@ void encodeNtripPhoneConfig(const NtripConfig &cfg, uint8_t status,
 /**
  * @brief 把 NTRIP 状态映射为手机 0x12 的 [108] 值
  * @param state: 会话状态
- * @retval 0 连接/请求中，1 收流中，2 其他（关闭/错误/空闲）
+ * @retval 收流中为 1，其余为 0
  * @note 纯函数，线程/ISR 安全。
  */
 [[nodiscard]] uint8_t ntripPhoneStatus(NtripState state) noexcept;
+
+/**
+ * @brief 把 NTRIP 会话快照映射为 0x12 v1 的 tls_state/conn_state/conn_error
+ * @param in: 会话、错误与 4G 状态
+ * @retval 只读运行态字段
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] NtripPhoneLinkStatus ntripPhoneLinkStatus(const NtripPhoneLinkInput &in) noexcept;
+
+/**
+ * @brief 解码 0x12 v1 SET 扩展（偏移 112–123），0xFF 字段保持 cfg 原值
+ * @param in: 124 B 报文
+ * @param[in,out] cfg: 已含基础字段的配置；失败不修改
+ * @retval NtripPhoneError::kOk 成功
+ * @retval NtripPhoneError::kLength 长度不是 124 B 或 ext_ver 不为 1
+ * @retval NtripPhoneError::kValue 开关、GGA 周期或 RTCM 来源越界
+ * @note 只读字段（114、116–120）在 SET 时忽略。
+ */
+[[nodiscard]] NtripPhoneError decodeNtripPhoneExt(std::span<const uint8_t> in,
+                                                  NtripConfig &cfg) noexcept;
+
+/**
+ * @brief 编码 0x12 v1 扩展（偏移 112–123）
+ * @param cfg: 当前配置
+ * @param caState: ca/ntrip 槽状态（0 未导入/1 有效/2 过期/3 时间未知）
+ * @param status: 只读运行态
+ * @param[out] out: 12 B 扩展
+ * @note 纯函数，线程/ISR 安全。
+ */
+void encodeNtripPhoneExt(const NtripConfig &cfg, uint8_t caState,
+                         const NtripPhoneLinkStatus &status,
+                         std::span<uint8_t, kNtripPhoneExtBytes> out) noexcept;
 
 /**
  * @brief 把挂载点缓存编码为 0x11 应答（[0]=1 [1]=n，[4] 起 n×16 B）

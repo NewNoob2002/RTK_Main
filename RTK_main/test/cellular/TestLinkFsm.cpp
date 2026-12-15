@@ -54,6 +54,7 @@ struct Sim final {
     std::string qiactReply = "+QIACT: 1,1,1,\"10.0.0.2\"";
     bool poweredDownUrc = true;
     int qiopenErr = 0;
+    bool tlsSetupFailed = false;
     int32_t openFailCode = 0; // 最近一次 onOpened(false) 时快照中的错误码。
     bool qiopenCmdError = false;
     bool tlsConfigError = false;
@@ -324,7 +325,9 @@ void onOpened(void *ctx, uint8_t id, bool ok) noexcept
     s.events.push_back("open" + std::to_string(id) + (ok ? ":1" : ":0"));
     if (!ok) {
         // 回调时快照须已含本次失败码，上层据此区分 TLS 握手失败。
-        s.openFailCode = s.fsm.snapshot(s.now).conn[id].lastErrorCode;
+        const auto issue = s.fsm.snapshot(s.now).conn[id];
+        s.openFailCode = issue.lastErrorCode;
+        s.tlsSetupFailed = cellular::LinkFsm::tlsConfigFailure(issue);
     }
     if (s.ntrip != nullptr && id == 0U && ok) {
         s.ntrip->opened(s.now);
@@ -1004,6 +1007,7 @@ void testTlsOpenFailure()
     TEST_ASSERT_TRUE(runUntil(s, 1000U, [&] { return !s.events.empty(); }));
     TEST_ASSERT_EQUAL_STRING("open2:0", s.events.back().c_str());
     TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));
+    TEST_ASSERT_TRUE(s.tlsSetupFailed);
     s.tlsConfigError = false;
     s.qiopenErr = 550;
     TEST_ASSERT_TRUE(runUntil(s, 3000U, [&] { return s.events.size() == 2U; }));
@@ -1012,6 +1016,7 @@ void testTlsOpenFailure()
     TEST_ASSERT_EQUAL(cellular::ConnError::kQiopenError, slot.lastError);
     TEST_ASSERT_EQUAL_INT32(550, slot.lastErrorCode);
     TEST_ASSERT_EQUAL_INT32(550, s.openFailCode);
+    TEST_ASSERT_FALSE(s.tlsSetupFailed);
     s.qiopenErr = 0;
     runFor(s, 1000U);
     TEST_ASSERT_EQUAL_UINT32(1U, static_cast<uint32_t>(countCmds(s, "AT+QSSLOPEN=")));

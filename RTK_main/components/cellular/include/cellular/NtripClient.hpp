@@ -233,6 +233,12 @@ public:
         return mounts_;
     }
 
+    /** @brief 最近一次 caster 状态行的状态码（ICY/HTTP/SOURCETABLE）。 @retval 100–999，未收到为 0。 */
+    [[nodiscard]] uint16_t responseCode() const noexcept
+    {
+        return responseCode_;
+    }
+
     /** @brief Streaming 收到的 RTCM 字节数。 @retval 累计字节。 */
     [[nodiscard]] uint32_t streamBytes() const noexcept
     {
@@ -309,6 +315,7 @@ private:
     uint32_t streamBlocks_ = 0U;
     uint16_t lineLen_ = 0U;
     uint8_t authFailures_ = 0U;
+    uint16_t responseCode_ = 0U; // stop() 清零，与 error_ 同生命周期。
     NtripState state_ = NtripState::kIdle;
     NtripError error_ = NtripError::kNone;
     bool headers_ = false;

@@ -181,6 +181,7 @@ void NtripClient::stop() noexcept
 {
     state_ = NtripState::kIdle;
     error_ = NtripError::kNone;
+    responseCode_ = 0U;
     lineLen_ = 0U;
     lineOverflow_ = false;
     headers_ = false;
@@ -297,9 +298,11 @@ void NtripClient::tableLine(std::string_view line, bool overflow) noexcept
 void NtripClient::responseLine(std::string_view line) noexcept
 {
     constexpr int kHttpOk = 200;
-    constexpr int kHttpUnauthorized = 401;
     constexpr int kHttpNotFound = 404;
     const int code = statusCode(line);
+    if (code != 0) {
+        responseCode_ = static_cast<uint16_t>(code); // statusCode 只返回三位十进制数。
+    }
     if (code == kHttpOk) {
         if (line.starts_with("HTTP/1.")) {
             headers_ = true;
@@ -318,7 +321,7 @@ void NtripClient::responseLine(std::string_view line) noexcept
         fail(NtripError::kResponse);
         return;
     }
-    if (code == kHttpUnauthorized) {
+    if (ntripAuthRejected(code)) {
         if (!table_ && retry()) {
             ++authFailures_;
         }

@@ -883,7 +883,8 @@ esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
                    .interval = cfg.ggaIntervalS,
                    .source = static_cast<uint8_t>(cfg.source)}, // 枚举底层为 u8。
         .tls = cfg.tls,
-        .rev2 = cfg.rev2}; // bool 转换为 0 或 1。
+        .rev2 = cfg.rev2,
+        .caCustom = cfg.caCustom}; // bool 转换为 0 或 1。
     if (!store::validRecord(record)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -948,6 +949,7 @@ void StorageModule::loadNtripConfig() noexcept
             .source = static_cast<cellular::RtcmSourceMode>(fields.source),
             .tls = record.tls != 0U,
             .rev2 = record.rev2 != 0U,
+            .caCustom = record.caCustom != 0U,
         };
     }
     ctx().data.ntripConfig.write(cfg);
@@ -975,17 +977,23 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
         result.status = fw::Result::kTimeout;
         return;
     }
+    constexpr uint16_t kKnownMask = 0xFFU | kNtripPhoneExtPatch;
+    if (patch.mask == 0U || (patch.mask & ~kKnownMask) != 0U) {
+        result.status = fw::Result::kInvalidArg;
+        return;
+    }
     auto cfg = data.ntripConfig.read();
-    if (patch.mask == kNtripRev2Patch) {
-        cfg.rev2 = patch.value.rev2;
-    } else if ((patch.mask & (kNtripTlsPatch | kNtripRev2Patch)) != 0U) {
-        if (patch.mask != kNtripTlsPatch) {
-            result.status = fw::Result::kInvalidArg;
-            return;
-        }
+    // 控制台/Web 的 tls、rev2 仍为单键提交（Service 校验）；手机 0x12 v1 可与基础字段合并，
+    // 整条记录只写一次 NVS，避免 TLS 开关与地址分两次生效。
+    applyNtripRecordPatch(patch, cfg);
+    if ((patch.mask & kNtripTlsPatch) != 0U) {
         cfg.tls = patch.value.tls;
-    } else {
-        applyNtripRecordPatch(patch, cfg);
+    }
+    if ((patch.mask & kNtripRev2Patch) != 0U) {
+        cfg.rev2 = patch.value.rev2;
+    }
+    if ((patch.mask & kNtripCaCustomPatch) != 0U) {
+        cfg.caCustom = patch.value.caCustom;
     }
     const esp_err_t saved = saveNtrip(cfg);
     if (saved != ESP_OK) {

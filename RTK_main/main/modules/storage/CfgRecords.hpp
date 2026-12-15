@@ -204,7 +204,7 @@ struct NtripRecordV2 {
 static_assert(sizeof(NtripRecordV2) == NtripRecordV2::kBytes);
 struct NtripRecord {
     static constexpr uint8_t kVersion = 3U;
-    static constexpr uint16_t kBytes = 235U;
+    static constexpr uint16_t kBytes = 236U;
     uint8_t ver = kVersion;
     uint8_t rsv = 0U;
     uint8_t lenLo = kBytes;
@@ -212,6 +212,8 @@ struct NtripRecord {
     NtripFieldsV3 fields{};
     uint8_t tls = 0U;
     uint8_t rev2 = 0U;
+    // 0x12 v1 追加。235 B 旧 v3 记录缺此尾字节，decodeRecord 补默认 1（保持严格校验）。
+    uint8_t caCustom = 1U;
 };
 static_assert(sizeof(NtripRecord) == NtripRecord::kBytes &&
               NtripRecord::kBytes <= kCfgRecordMaxBytes);
@@ -255,7 +257,8 @@ template <size_t Width>
 /** @brief 校验 v3 配置及开关。 @param record: 保存的记录。 @return 字段有效。 */
 [[nodiscard]] inline bool validRecord(const NtripRecord &record) noexcept
 {
-    return validNtripFields(record.fields) && record.tls <= 1U && record.rev2 <= 1U;
+    return validNtripFields(record.fields) && record.tls <= 1U && record.rev2 <= 1U &&
+           record.caCustom <= 1U;
 }
 
 /** @brief 将旧布局的凭证零扩展到 64 字节。 @param old: 已校验字段。 @return v3 字段。 */

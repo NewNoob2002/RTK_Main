@@ -269,7 +269,11 @@ void testAuthFailureStopsRetryUntilConfigChange()
     for (uint8_t i = 0U; i < cellular::kNtripAuthFailLimit; ++i) {
         client.connect(false, false, i);
         client.opened(i);
-        static_cast<void>(client.receive(bytesOf("HTTP/1.1 401 Unauthorized\r\n\r\n"), i));
+        const auto response =
+            i == 0U ? "HTTP/1.1 401 Unauthorized\r\n\r\n" : "HTTP/1.1 403 Forbidden\r\n\r\n";
+        static_cast<void>(client.receive(bytesOf(response), i));
+        TEST_ASSERT_EQUAL(cellular::NtripError::kAuth, client.error());
+        TEST_ASSERT_EQUAL_UINT16(i == 0U ? 401U : 403U, client.responseCode());
     }
     TEST_ASSERT_EQUAL_UINT8(cellular::kNtripAuthFailLimit, client.authFailures());
     TEST_ASSERT_FALSE(client.retry());

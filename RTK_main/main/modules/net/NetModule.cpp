@@ -423,12 +423,15 @@ void NetModule::connOpened(void *ctx, uint8_t id, bool ok) noexcept
             rt.ntrip.opened(rtos::nowMs());
         } else {
             rt.ntrip.closed();
-            // closed() 只报 kLink；TLS 握手被拒单独上报，便于区分证书问题与网络不通。
-            const cellular::ConnSnapshot issue = rt.fsm.snapshot(rtos::nowMs()).conn[id];
-            if (rt.ntripSlotTls && rt.ntrip.error() == cellular::NtripError::kLink &&
-                issue.lastError == cellular::ConnError::kQiopenError &&
-                issue.lastErrorCode == kQsslHandshakeFailed) {
-                rt.ntrip.transportFailed(cellular::NtripError::kTlsHandshake);
+            // 打开失败通知发生在退避前，可区分 SSL 配置、握手与普通链路故障。
+            if (rt.ntripSlotTls) {
+                const auto issue = rt.fsm.snapshot(rtos::nowMs()).conn[id];
+                if (cellular::LinkFsm::tlsConfigFailure(issue)) {
+                    rt.ntrip.transportFailed(cellular::NtripError::kTlsSetup);
+                } else if (issue.lastError == cellular::ConnError::kQiopenError &&
+                           issue.lastErrorCode == kQsslHandshakeFailed) {
+                    rt.ntrip.transportFailed(cellular::NtripError::kTlsHandshake);
+                }
             }
         }
         rt.requestOffset = 0U;
@@ -1092,6 +1095,7 @@ void NetModule::stopNtrip() noexcept
     }
     rt.ntripSlot = kNoNtripSlot;
     rt.ntripSlotTls = false;
+    rt.ntripSlotVerify = false;
     rt.ntrip.stop();
 }
 
@@ -1245,10 +1249,12 @@ void NetModule::guardNtripTransport() noexcept
     if (rt.ntripSlot == kNoNtripSlot) {
         return;
     }
-    const bool tls = context_->data.ntripConfig.read().tls;
-    if (tls != rt.ntripSlotTls) {
+    const auto cfg = context_->data.ntripConfig.read();
+    const bool tls = cfg.tls;
+    const bool verify = tls && cfg.caCustom;
+    if (tls != rt.ntripSlotTls || verify != rt.ntripSlotVerify) {
         stopNtrip();
-    } else if (tls) {
+    } else if (verify) {
         const auto ca = ca::slotCa(ca::Target::kNtrip);
         if (!ca::usable(ca.state) || ca.revision != rt.ntripCaRevision) {
             stopNtrip();
@@ -1332,7 +1338,10 @@ bool NetModule::prepareNtripCa(uint32_t nowMs) noexcept
                                       .timeoutMs = cellular::at_timeout::kMedium,
                                       .onDone = &ntripCaDone,
                                       .ctx = this};
-        static_cast<void>(rt.engine.submit(cmd, nowMs));
+        // CA 准备属于建链阶段，重试时清除上一轮失败，保留认证失败计数。
+        if (rt.engine.submit(cmd, nowMs)) {
+            rt.ntrip.connect(rt.tableActive, false, nowMs);
+        }
     } else {
         uploadNtripCa(nowMs, meta.revision, meta.size);
     }
@@ -1369,7 +1378,12 @@ void NetModule::uploadNtripCa(uint32_t nowMs, uint32_t revision, uint16_t size) 
                                   .onDone = &ntripCaDone,
                                   .ctx = this,
                                   .payload = pem};
-    if (!rt.engine.submit(cmd, nowMs)) {
+    if (rt.engine.submit(cmd, nowMs)) {
+        // 重试或配置合并可能在删除旧文件后重置会话，实际上传时重新标记建链。
+        if (rt.ntrip.state() != cellular::NtripState::kConnecting) {
+            rt.ntrip.connect(rt.tableActive, false, nowMs);
+        }
+    } else {
         ca::releasePem(ca::Owner::kNtrip);
         rt.ntripCaRetry = true;
         rt.ntripCaRetryAt = nowMs + kNtripCaRetryMs;
@@ -1407,16 +1421,19 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     const bool connecting = rt.ntrip.state() == cellular::NtripState::kConnecting;
     const bool wantsOpen = (rt.ntripSlot == kNoNtripSlot || error || connecting) &&
                            cfg.host[0] != '\0' && (rt.tableActive || wantStream);
-    if (wantsOpen && cfg.tls && !prepareNtripCa(nowMs)) {
+    // ca_custom=0 时仅加密不校验证书，无需上传 UFS:ntrip.pem。
+    const bool verify = cfg.tls && cfg.caCustom;
+    if (wantsOpen && verify && !prepareNtripCa(nowMs)) {
         if (rt.tableActive && rt.ntrip.error() != cellular::NtripError::kNone) {
             finishTable(rt.tableSeq.load(std::memory_order_acquire), rt.ntrip.error());
         }
         return;
     }
-    if (wantsOpen && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port, cfg.tls)) {
+    if (wantsOpen && rt.fsm.openConn(slot, ntripField(cfg.host), cfg.port, cfg.tls, verify)) {
         rt.ntrip.connect(rt.tableActive, false, nowMs);
         rt.ntripSlot = slot;
         rt.ntripSlotTls = cfg.tls;
+        rt.ntripSlotVerify = verify;
         rt.requestOffset = 0U;
         rt.requestSent = false;
     }
@@ -1783,7 +1800,8 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     const bool wakeOled = phaseChanged || displayChanged(previous, snap);
     data.netStatus.write(snap);
     const auto prior = data.ntripStatus.read();
-    const NtripStatus ntrip{.bytes = rt.ntrip.streamBytes(),
+    const NtripStatus ntrip{.configRev = rt.configPending ? prior.configRev : rt.configRev,
+                            .bytes = rt.ntrip.streamBytes(),
                             .blocks = rt.ntrip.streamBlocks(),
                             .lastDataMs = rt.lastRtcm,
                             .lastGgaMs = rt.lastGga,
@@ -1792,6 +1810,7 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
                             .tableSkippedInvalid = prior.tableSkippedInvalid,
                             .state = rt.ntrip.state(),
                             .error = rt.ntrip.error(),
+                            .casterCode = rt.ntrip.responseCode(),
                             .valid = true,
                             .ggaSent = rt.ggaSent};
     data.ntripStatus.write(ntrip);
@@ -1874,6 +1893,8 @@ void NetModule::logNtripStatus() noexcept
         FW_LOGI(fw::TraceCat::kSys, "ntrip: state %s->%s error=%s",
                 cellular::ntripStateName(rt.loggedNtripState), cellular::ntripStateName(state),
                 cellular::ntripErrorName(error));
+        // CA 上传可能短于周期快照间隔，状态边沿在本轮立即发布。
+        rt.published = false;
         rt.loggedNtripState = state;
         rt.loggedNtripError = error;
     }

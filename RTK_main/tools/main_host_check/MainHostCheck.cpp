@@ -5337,6 +5337,114 @@ void phoneNtripQueryWriteback()
     CHECK(fw::isOk(context.storage.init()));
     const auto saved = context.data.ntripConfig.read();
     CHECK(saved == cfg);
+
+    const auto queryV1 = [&] {
+        const size_t before = s_write_calls;
+        send(proto::msg_type::kQuery, std::array<uint8_t, 1U>{1U});
+        CHECK(s_write_calls == before + 1U);
+        proto::FrameParser parser{};
+        const auto payload = parse(before, proto::msg_type::kQueryRes, parser);
+        core::PhoneNtripReply reply{};
+        CHECK(payload.size() == reply.size());
+        if (payload.size() == reply.size()) {
+            std::ranges::copy(payload, reply.begin());
+        }
+        return reply;
+    };
+    const auto expectSet = [&](size_t index, uint8_t result) {
+        CHECK(s_write_calls == index + 1U);
+        proto::FrameParser parser{};
+        CHECK(std::ranges::equal(parse(index, proto::msg_type::kSetRes, parser),
+                                 std::array<uint8_t, 2U>{1U, result}));
+    };
+    const auto configVersion = [&] {
+        uint32_t revision = 0U;
+        static_cast<void>(context.data.ntripConfig.read(revision));
+        return revision;
+    };
+    const auto rejected = [&](std::span<const uint8_t> raw, uint8_t error) {
+        const size_t before = s_write_calls;
+        const auto version = configVersion();
+        send(proto::msg_type::kSet, raw);
+        expectSet(before, 0U);
+        const auto status = queryV1();
+        CHECK(status[118] == error && configVersion() == version);
+        return status;
+    };
+    const auto finish = [&](uint8_t result) {
+        const size_t before = s_write_calls;
+        runExecutorRound(s_linkRound);
+        link_round(tick);
+        expectSet(before, result);
+    };
+
+    // 0x12 查询会截断域名和挂载点，超长凭证各自清零。只改 GGA 后必须整条无损落盘。
+    std::fill_n(cfg.host.begin(), 40, 'h');
+    std::fill_n(cfg.mount.begin(), 24, 'm');
+    std::fill_n(cfg.pass.begin(), 32, 'p');
+    context.data.ntripConfig.write(cfg);
+    auto v1 = queryV1();
+    CHECK(v1[39] == 'h' && v1[107] == 'm' && v1[112] == 1U);
+    CHECK(std::ranges::all_of(std::span{v1}.subspan(60U, 32U), [](uint8_t b) { return b == 0U; }));
+    v1[122] = 17U;
+    const auto writes = nvs_shim_blob_writes();
+    const size_t before = s_write_calls;
+    send(proto::msg_type::kSet, v1);
+    CHECK(s_write_calls == before && !s_tx_reserved[0]);
+    auto second = v1;
+    second[122] = 19U;
+    static_cast<void>(rejected(second, 10U));
+    finish(1U);
+    CHECK(nvs_shim_blob_writes() == writes + 1U && queryV1()[118] == 10U);
+    cfg.ggaIntervalS = 17U;
+    context.data.ntripConfig.write({});
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()));
+    CHECK(context.data.ntripConfig.read() == cfg);
+
+    auto invalid = v1;
+    invalid[56] = invalid[57] = 0U;
+    invalid[58] = 1U; // 旧版端口 65536。
+    static_cast<void>(rejected(std::span{invalid}.first(112U), 6U));
+    invalid = v1;
+    invalid[60] = ':';
+    static_cast<void>(rejected(invalid, 6U));
+    context.data.ntripToken.store(42U);
+    static_cast<void>(rejected(v1, 10U));
+    context.data.ntripToken.store(0U);
+    invalid = v1;
+    invalid[113] = 1U;
+    const auto noCa = rejected(invalid, 7U);
+    CHECK(noCa[113] == 0U && noCa[114] == 3U);
+
+    // 投递时保留上一次错误，实际保存失败才替换为存储错误。
+    send(proto::msg_type::kSet, second);
+    CHECK(queryV1()[118] == 7U);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    finish(0U);
+    nvs_shim_set_write_fail(ESP_OK);
+    CHECK(queryV1()[118] == 5U && context.data.ntripConfig.read() == cfg);
+
+    // 关闭时允许预存严格 TLS；旧版不能在没有 CA 时重新启用。
+    invalid[1] = 0U;
+    send(proto::msg_type::kSet, invalid);
+    finish(1U);
+    CHECK(queryV1()[118] == 0U && context.data.ntripConfig.read().tls);
+    static_cast<void>(rejected(std::span{v1}.first(112U), 7U));
+
+    // 新配置尚未被 kNet 应用，不能用旧明文收流状态冒充 TLS 握手已完成。
+    context.data.ntripConfig.write(cfg);
+    context.data.ntripStatus.write({.configRev = configVersion(),
+                                    .state = cellular::NtripState::kStreaming,
+                                    .casterCode = 200U});
+    CHECK(queryV1()[108] == 1U);
+    v1[113] = 1U;
+    v1[115] = 0U;
+    send(proto::msg_type::kSet, v1);
+    finish(1U);
+    const auto switched = queryV1();
+    CHECK(switched[108] == 0U && switched[113] == 1U && switched[114] == 0U &&
+          switched[117] != 4U && switched[118] == 0U && switched[119] == 0U);
 }
 
 /** @brief 验证 Nav 0x32 v0/v1 配置持久化、TLS/CA 开关与状态、参数校验及连接测试错误码。 */
@@ -6413,6 +6521,7 @@ void ntripTableReopen()
                     m.reply = "\r\nCONNECT\r\n";
                 } else if (at.starts_with("AT+QSSL")) {
                     ++m.tlsCommands;
+                    m.reply = "\r\nERROR\r\n";
                 } else if (at.starts_with("AT+CPIN?")) {
                     m.reply = "\r\n+CPIN: READY\r\nOK\r\n";
                 } else if (at.starts_with("AT+CEREG?")) {
@@ -6520,10 +6629,22 @@ void ntripTableReopen()
     CHECK(ca::seal(kOwner, s_clock) == ca::Result::kOk);
     ca::Info caInfo{};
     CHECK(ca::finish(ca::time(), {}, nullptr, caInfo) == ca::Result::kOk);
+    CHECK(until(2000U, [&] { return modem.expectingPem; }));
+    const auto uploading = context.data.ntripStatus.read();
+    CHECK(uploading.state == NtripState::kConnecting &&
+          uploading.error == cellular::NtripError::kNone);
+    uint32_t applied = 0U;
+    static_cast<void>(context.data.ntripConfig.read(applied));
+    CHECK(uploading.configRev == applied);
     CHECK(until(2000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsSetup; }));
     CHECK(modem.tlsCommands == 0U && modem.caUploads == 1U);
     CHECK(until(2500U, [&] { return modem.tlsCommands != 0U; }));
     CHECK(modem.caUploads == 2U && modem.caDeletes == 2U);
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+    step(); // QSSLCFG 返回 ERROR，触发一次 L1 退避，不能归到普通链路错误。
+    const auto tlsRecoveries = rt.fsm.snapshot(s_clock).recoveryCount;
+    CHECK(tlsRecoveries == 1U);
+    CHECK(context.data.ntripStatus.read().error == cellular::NtripError::kTlsSetup);
     CHECK(ca::erase(ca::Target::kNtrip) == ca::Result::kOk);
     CHECK(until(1000U, [&] { return rt.ntrip.error() == cellular::NtripError::kTlsCa; }));
     CHECK(modem.tlsCommands == 1U && modem.streamOpens == 0U);
@@ -6561,12 +6682,12 @@ void ntripTableReopen()
     CHECK(modem.lateTableClose && modem.streamOpens == 2U && modem.streamRequests == 2U);
     CHECK(modem.tableOpens == 1U && modem.tableRequests == 1U && modem.closes == 2U);
     CHECK(rt.fsm.connOpen(0U) && !rt.fsm.connOpen(1U));
-    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == tlsRecoveries);
 
     // 槽位已由 FSM 关闭，客户端仍登记旧会话，必须重新发起连接。
     CHECK(rt.fsm.closeConn(0U));
     CHECK(until(2000U, [&] { return modem.streamOpens == 3U && streaming(); }));
-    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == 0U);
+    CHECK(rt.fsm.snapshot(s_clock).recoveryCount == tlsRecoveries);
 
     // 第四次响应以正常终块结束，不等远端 URC 就重新建流。
     CHECK(rt.fsm.closeConn(0U));
@@ -6844,7 +6965,7 @@ void ntripRecordPersistence()
     CHECK(context.data.ntripConfig.read() == cfg);
 
     // 记录头长度必须与实际长度一致（4 字节头：ver/rsv/u16 len LE）。
-    std::array<uint8_t, 235U> raw{};
+    std::array<uint8_t, 236U> raw{};
     size_t rawLen = raw.size();
     CHECK(nvs_get_blob(nvs, "cfg", raw.data(), &rawLen) == ESP_OK && rawLen == raw.size());
     CHECK(nvs_set_blob(nvs, "cfg", raw.data(), raw.size() - 1U) == ESP_OK);
@@ -6892,7 +7013,7 @@ void ntripRecordPersistence()
     nvs_shim_clear_key_fail();
     context.storage.onCommand(cmd, result);
     CHECK(fw::isOk(result.status) && context.data.ntripConfig.read().tls);
-    std::array<uint8_t, 235U> actual{};
+    std::array<uint8_t, 236U> actual{};
     size_t actualLen = actual.size();
     auto expectedTls = raw;
     expectedTls[233U] = 1U;
