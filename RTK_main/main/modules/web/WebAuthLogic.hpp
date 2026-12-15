@@ -113,9 +113,67 @@ public:
     /** @brief 清零失败计数。 @note 单线程，无阻塞。 */
     void clear() noexcept;
 
+    /** @brief 判断是否无失败记录，过期锁定先清零。 @param now: 当前单调毫秒。
+     * @retval 是否空闲。 @note 单线程，无阻塞。 */
+    [[nodiscard]] bool idle(uint32_t now) noexcept;
+
 private:
     uint32_t failures_ = 0U;
     uint32_t lockedAt_ = 0U;
+};
+
+enum class RequestKind : uint8_t { kLogin, kPassword };
+
+using PeerAddr = uint32_t;                   // IPv4 地址原始字节（网络序），仅作比较键。
+inline constexpr PeerAddr kUnknownPeer = 0U; // 0.0.0.0 不会是 TCP 对端，用作“未知对端”。
+inline constexpr size_t kThrottlePeers = 8U;
+
+/** 按来源 IPv4 分别限流登录与改密，防止单个客户端把整机管理员锁在门外。
+ * 固定 8 项表，不分配堆；取不到对端地址的请求共用一个不会被淘汰的未知槽，仍然限流。 */
+class PeerThrottle final {
+public:
+    /** @brief 返回该对端该类请求的剩余锁定秒数。 @param peer: 对端地址或 kUnknownPeer。
+     * @param kind: 登录或改密。 @param now: 当前单调毫秒。
+     * @retval 0 或 1..30 秒。 @note 单线程，无阻塞；不占用新表项。 */
+    [[nodiscard]] uint32_t retryAfterSeconds(PeerAddr peer, RequestKind kind,
+                                             uint32_t now) noexcept;
+
+    /** @brief 记录一次失败，表满时淘汰空闲优先、最久未活动的项。 @param peer: 对端地址。
+     * @param kind: 登录或改密。 @param now: 当前单调毫秒。
+     * @retval 剩余尝试次数。 @note 单线程，无阻塞。 */
+    [[nodiscard]] uint32_t failure(PeerAddr peer, RequestKind kind, uint32_t now) noexcept;
+
+    /** @brief 清零该对端该类请求的计数。 @param peer: 对端地址。 @param kind: 登录或改密。
+     * @note 单线程，无阻塞。 */
+    void clear(PeerAddr peer, RequestKind kind) noexcept;
+
+    /** @brief 清空全部表项。 @note 单线程，无阻塞。 */
+    void clear() noexcept;
+
+private:
+    struct Entry {
+        PeerAddr peer = kUnknownPeer; // 表内 kUnknownPeer 表示空槽。
+        uint32_t lastActiveMs = 0U;
+        AuthThrottle login{};
+        AuthThrottle password{};
+
+        /** @brief 选取计数维度。 @param kind: 登录或改密。 @retval 对应计数器。
+         * @note 单线程，无阻塞。 */
+        [[nodiscard]] AuthThrottle &of(RequestKind kind) noexcept
+        {
+            return kind == RequestKind::kLogin ? login : password;
+        }
+    };
+
+    /** @brief 查找已有项。 @param peer: 对端地址。 @retval 表项或空。 @note 单线程，无阻塞。 */
+    [[nodiscard]] Entry *find(PeerAddr peer) noexcept;
+
+    /** @brief 查找或占用表项。 @param peer: 已知对端地址。 @param now: 当前单调毫秒。
+     * @retval 表项。 @note 单线程，无阻塞。 */
+    [[nodiscard]] Entry &claim(PeerAddr peer, uint32_t now) noexcept;
+
+    std::array<Entry, kThrottlePeers> entries_{};
+    Entry unknown_{};
 };
 
 inline constexpr size_t kRecordBytes = 88U;
@@ -134,8 +192,6 @@ struct SecretPair {
     std::array<char, kPasswordMax + 1U> first{};
     std::array<char, kPasswordMax + 1U> second{};
 };
-
-enum class RequestKind : uint8_t { kLogin, kPassword };
 
 /** @brief 序列化凭据为版本 1 小端记录。 @param credential: 内部有效凭据。
  * @retval 88 字节记录。 @note 任意任务，无阻塞。 */

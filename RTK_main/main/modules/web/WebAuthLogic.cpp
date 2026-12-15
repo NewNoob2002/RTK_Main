@@ -367,6 +367,70 @@ void AuthThrottle::clear() noexcept
     lockedAt_ = 0U;
 }
 
+bool AuthThrottle::idle(uint32_t now) noexcept
+{
+    return retryAfterSeconds(now) == 0U && failures_ == 0U;
+}
+
+uint32_t PeerThrottle::retryAfterSeconds(PeerAddr peer, RequestKind kind, uint32_t now) noexcept
+{
+    auto *entry = find(peer);
+    return entry != nullptr ? entry->of(kind).retryAfterSeconds(now) : 0U;
+}
+
+uint32_t PeerThrottle::failure(PeerAddr peer, RequestKind kind, uint32_t now) noexcept
+{
+    auto &entry = peer == kUnknownPeer ? unknown_ : claim(peer, now);
+    entry.lastActiveMs = now;
+    return entry.of(kind).failure(now);
+}
+
+void PeerThrottle::clear(PeerAddr peer, RequestKind kind) noexcept
+{
+    if (auto *entry = find(peer); entry != nullptr) {
+        entry->of(kind).clear();
+    }
+}
+
+void PeerThrottle::clear() noexcept
+{
+    entries_ = {};
+    unknown_ = {};
+}
+
+PeerThrottle::Entry *PeerThrottle::find(PeerAddr peer) noexcept
+{
+    if (peer == kUnknownPeer) {
+        return &unknown_;
+    }
+    const auto it = std::ranges::find(entries_, peer, &Entry::peer);
+    return it != entries_.end() ? &*it : nullptr;
+}
+
+PeerThrottle::Entry &PeerThrottle::claim(PeerAddr peer, uint32_t now) noexcept
+{
+    if (auto *entry = find(peer); entry != nullptr) {
+        return *entry;
+    }
+    Entry *victim = nullptr;
+    bool victimIdle = false;
+    for (auto &entry : entries_) {
+        if (entry.peer == kUnknownPeer) {
+            victim = &entry;
+            break;
+        }
+        const bool idle = entry.login.idle(now) && entry.password.idle(now);
+        // 用差值比较活动时间，单调毫秒回绕后仍能选出最久未活动项。
+        if (victim == nullptr || (idle && !victimIdle) ||
+            (idle == victimIdle && now - entry.lastActiveMs > now - victim->lastActiveMs)) {
+            victim = &entry;
+            victimIdle = idle;
+        }
+    }
+    *victim = Entry{.peer = peer};
+    return *victim;
+}
+
 Record serialize(const Credential &credential) noexcept
 {
     Record record{};

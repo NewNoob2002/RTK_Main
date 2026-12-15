@@ -14,6 +14,7 @@
 #include "AppContext.hpp"
 #include "NvsStore.h"
 #include "fw/Log.hpp"
+#include "lwip/sockets.h"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -210,15 +211,35 @@ esp_err_t replyLocked(httpd_req_t *req, uint32_t seconds, bool unread) noexcept
     return unread ? rejectUnread(req, kLocked, body) : sendJson(req, kLocked, body);
 }
 
+/** @brief 取请求对端 IPv4 地址作为限流键。 @param req: HTTP 请求。
+ * @retval 地址或 kUnknownPeer。 @note 仅 httpd，无阻塞，非 ISR。 */
+PeerAddr peerAddr(httpd_req_t *req) noexcept
+{
+    const int fd = httpd_req_to_sockfd(req);
+    if (fd < 0) {
+        return kUnknownPeer;
+    }
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    // 取不到 IPv4 对端时退回共享未知槽，仍受限流，不能放行。
+    if (lwip_getpeername(fd, reinterpret_cast<sockaddr *>(&addr), &len) != 0 ||
+        len != sizeof(addr) || addr.sin_family != AF_INET) {
+        return kUnknownPeer;
+    }
+    return addr.sin_addr.s_addr;
+}
+
 /** @brief 记录一次验证失败并返回剩余次数。 @param req: HTTP 请求。
- * @param throttle: 共用限流器。 @param status: 凭据不匹配时的状态行。
+ * @param throttle: 按对端限流表。 @param peer: 请求对端。 @param kind: 登录或改密。
+ * @param status: 凭据不匹配时的状态行。
  * @retval 发送结果。 @note 仅 httpd，可能阻塞，非 ISR。 */
-esp_err_t replyInvalid(httpd_req_t *req, AuthThrottle &throttle, const char *status) noexcept
+esp_err_t replyInvalid(httpd_req_t *req, PeerThrottle &throttle, PeerAddr peer, RequestKind kind,
+                       const char *status) noexcept
 {
     const auto now = rtos::nowMs();
-    const auto left = throttle.failure(now);
+    const auto left = throttle.failure(peer, kind, now);
     if (left == 0U) {
-        return replyLocked(req, throttle.retryAfterSeconds(now), false);
+        return replyLocked(req, throttle.retryAfterSeconds(peer, kind, now), false);
     }
     constexpr size_t kReplyBytes = 72U;
     std::array<char, kReplyBytes> response{};
@@ -420,7 +441,10 @@ esp_err_t WebModule::handleLoginPost(httpd_req_t *req) noexcept
     }
     auto &self = *static_cast<WebModule *>(req->user_ctx);
     auto &state = *self.rt_;
-    if (const auto seconds = state.authThrottle.retryAfterSeconds(rtos::nowMs()); seconds != 0U) {
+    const auto peer = peerAddr(req);
+    if (const auto seconds = state.authThrottle.retryAfterSeconds(
+            peer, web_auth::RequestKind::kLogin, rtos::nowMs());
+        seconds != 0U) {
         return replyLocked(req, seconds, true);
     }
     Secrets secrets{};
@@ -438,10 +462,11 @@ esp_err_t WebModule::handleLoginPost(httpd_req_t *req) noexcept
         return sendJson(req, kInternal, kFailure);
     }
     if (!userMatches || password != Match::kYes) {
-        return replyInvalid(req, state.authThrottle, kUnauthorized);
+        return replyInvalid(req, state.authThrottle, peer, web_auth::RequestKind::kLogin,
+                            kUnauthorized);
     }
 
-    state.authThrottle.clear();
+    state.authThrottle.clear(peer, web_auth::RequestKind::kLogin);
     Token token{};
     esp_fill_random(token.data(), token.size());
     const auto created = state.authSessions.create(token, rtos::nowMs(), authIdleMs());
@@ -495,7 +520,10 @@ esp_err_t WebModule::handlePassword(httpd_req_t *req) noexcept
         return rejectUnread(req, kForbidden, R"({"ok":false,"err":"safe_defaults"})");
     }
     auto &state = *self.rt_;
-    if (const auto seconds = state.authThrottle.retryAfterSeconds(rtos::nowMs()); seconds != 0U) {
+    const auto peer = peerAddr(req);
+    if (const auto seconds = state.authThrottle.retryAfterSeconds(
+            peer, web_auth::RequestKind::kPassword, rtos::nowMs());
+        seconds != 0U) {
         return replyLocked(req, seconds, true);
     }
     Secrets secrets{};
@@ -510,13 +538,14 @@ esp_err_t WebModule::handlePassword(httpd_req_t *req) noexcept
     }
     switch (passwordMatch(secrets.fields.first, state.credential, state.defaultPassword)) {
     case Match::kNo:
-        return replyInvalid(req, state.authThrottle, kForbidden);
+        return replyInvalid(req, state.authThrottle, peer, web_auth::RequestKind::kPassword,
+                            kForbidden);
     case Match::kError:
         return sendJson(req, kInternal, kFailure);
     case Match::kYes:
         break;
     }
-    state.authThrottle.clear();
+    state.authThrottle.clear(peer, web_auth::RequestKind::kPassword);
 
     Credential replacement{};
     replacement.user = state.credential.user;

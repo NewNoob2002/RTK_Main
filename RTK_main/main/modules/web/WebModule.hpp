@@ -174,7 +174,7 @@ public:
         // httpd 线程独占会话表与外供收发帧指针。
         web_auth::Credential credential{};
         web_auth::SessionTable authSessions{};
-        web_auth::AuthThrottle authThrottle{};
+        web_auth::PeerThrottle authThrottle{};
         bool defaultPassword = true;
         std::array<HttpdSession, kMaxWsClients> httpdSessions{};
         uint32_t nextSessionGen = 0U;

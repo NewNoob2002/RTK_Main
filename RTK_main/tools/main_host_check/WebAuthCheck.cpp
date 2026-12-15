@@ -101,6 +101,68 @@ void testThrottle()
     assert(throttle.failure(29000U) == 4U);
 }
 
+/** @brief 检查按来源 IP 与请求类别独立计数、表满淘汰、回绕解锁及未知对端槽。 */
+void testPeerThrottle()
+{
+    constexpr auto kLogin = RequestKind::kLogin;
+    constexpr auto kPassword = RequestKind::kPassword;
+    constexpr PeerAddr kA = 0x0200A8C0U;
+    constexpr PeerAddr kB = 0x0300A8C0U;
+    const auto lock = [](PeerThrottle &table, PeerAddr peer, RequestKind kind, uint32_t now) {
+        for (uint32_t i = 1U; i <= AuthThrottle::kMaxFailures; ++i) {
+            assert(table.failure(peer, kind, now) == AuthThrottle::kMaxFailures - i);
+        }
+        assert(table.retryAfterSeconds(peer, kind, now) == 30U);
+    };
+
+    // 一个 IP 被锁时，另一 IP 与同 IP 的改密维度都不受影响。
+    PeerThrottle table;
+    constexpr auto wrapNow = std::numeric_limits<uint32_t>::max() - 999U;
+    lock(table, kA, kLogin, wrapNow);
+    assert(table.retryAfterSeconds(kB, kLogin, wrapNow) == 0U);
+    assert(table.failure(kB, kLogin, wrapNow) == 4U);
+    assert(table.retryAfterSeconds(kA, kPassword, wrapNow) == 0U);
+    assert(table.failure(kA, kPassword, wrapNow) == 4U);
+    // 时间回绕后按差值到期解锁。
+    assert(table.retryAfterSeconds(kA, kLogin, 28999U) == 1U);
+    assert(table.retryAfterSeconds(kA, kLogin, 29000U) == 0U);
+    assert(table.failure(kA, kLogin, 29000U) == 4U);
+    // 成功只清零对应维度。
+    table.clear(kA, kLogin);
+    assert(table.failure(kA, kLogin, 29000U) == 4U);
+    assert(table.failure(kA, kPassword, 29000U) == 3U);
+
+    // 未知对端共用一个槽，仍然锁定，且不占用 IP 表项。
+    table.clear();
+    lock(table, kUnknownPeer, kLogin, 100U);
+    assert(table.failure(kUnknownPeer, kLogin, 100U) == 0U);
+    assert(table.retryAfterSeconds(kA, kLogin, 100U) == 0U);
+    table.clear(kUnknownPeer, kLogin);
+    assert(table.retryAfterSeconds(kUnknownPeer, kLogin, 100U) == 0U);
+
+    // 8 项全部锁定时，第 9 个 IP 淘汰最久未活动项，被淘汰 IP 计数不再保留。
+    table.clear();
+    for (PeerAddr peer = 1U; peer <= kThrottlePeers; ++peer) {
+        lock(table, peer, kLogin, 1000U + peer);
+    }
+    lock(table, kUnknownPeer, kLogin, 1000U);
+    assert(table.failure(100U, kLogin, 2000U) == 4U);
+    assert(table.retryAfterSeconds(1U, kLogin, 2000U) == 0U);
+    assert(table.failure(1U, kLogin, 2000U) == 4U); // 重新占位，从完整次数开始。
+    assert(table.retryAfterSeconds(3U, kLogin, 2000U) != 0U);
+    assert(table.retryAfterSeconds(kUnknownPeer, kLogin, 2000U) != 0U);
+
+    // 已清零或锁定已到期的项优先于更久未活动但仍有失败计数的项被淘汰。
+    table.clear();
+    for (PeerAddr peer = 1U; peer <= kThrottlePeers; ++peer) {
+        static_cast<void>(table.failure(peer, kLogin, 1000U + peer));
+    }
+    table.clear(5U, kLogin);
+    assert(table.failure(100U, kLogin, 2000U) == 4U);
+    assert(table.failure(1U, kLogin, 2000U) == 3U);
+    assert(table.failure(5U, kLogin, 2000U) == 4U);
+}
+
 /** @brief 检查固定记录往返、字节顺序及损坏字段拒绝。 */
 void testRecord()
 {
@@ -166,8 +228,9 @@ int main()
     testCookie();
     testSessions();
     testThrottle();
+    testPeerThrottle();
     testRecord();
     testRequest();
-    std::puts("PASS web_auth_check (5 groups)");
+    std::puts("PASS web_auth_check (6 groups)");
     return 0;
 }

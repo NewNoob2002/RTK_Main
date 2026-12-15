@@ -70,6 +70,9 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
   `GET /`、`GET /ws`、账号查询及改密、OTA 和 CA 接口在 httpd 校验会话。未认证首页跳到 `/login`，WS 用 4401
   关闭，受保护的 HTTP API 返回 401。退出登录吊销当前会话，成功改密轮换当前 Cookie 并吊销其他会话。
   凭据由 `auth/web` 保存，工厂分组仍单独解锁。
+  登录与改密失败按来源 IPv4 分别计数（固定 8 项表，表满时优先淘汰无失败计数的项，再淘汰最久未活动项；取不到对端地址的请求
+  共用一个“未知对端”计数）：同一来源同一类请求连续 5 次失败锁定 30 s，期间回 429 `locked` 与 `retry_after`，
+  不影响其他来源和另一类请求；成功登录或改密只清零该来源该类计数。
 - 强制门户（W7，Kconfig `RTK_WIFI_CAPTIVE_PORTAL`，默认 y）：DHCP option 114 给 `http://192.168.10.12/login`（非 RFC 8908
   CAPPORT API，仅兼容提示）；UDP 53 非阻塞 DNS 劫持在 `WebModule::poll`（`kLink`）每轮最多 4 包，A 一律回
   `192.168.10.12` TTL 60 s，AAAA/其他类型回 NOERROR 空应答，EDNS0 OPT 严格校验，超长/畸形包丢弃；系统探测路径与未知 GET

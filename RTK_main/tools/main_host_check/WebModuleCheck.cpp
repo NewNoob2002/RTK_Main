@@ -184,6 +184,9 @@ std::string s_fixtureCookie{};
 std::string_view s_authBody{};
 uint32_t s_nowMs = 1000U;
 uint32_t s_apIpv4 = 0U;
+constexpr uint32_t kPeerA = 0x020AA8C0U; // 192.168.10.2，网络序。
+constexpr uint32_t kPeerB = 0x030AA8C0U; // 192.168.10.3，网络序。
+uint32_t s_peerIpv4 = kPeerA;            // 0 表示 lwip_getpeername 失败。
 bool s_powerKeyDriven = false;
 std::string s_mockSn = "B5F2";
 bool s_mockPairNext = false;
@@ -402,6 +405,7 @@ void resetHarness(bool safeDefaults = false, bool nvsReady = true, bool login = 
 #endif
     s_nowMs = 1000U;
     s_apIpv4 = 0U;
+    s_peerIpv4 = kPeerA;
     s_mockSn = "B5F2";
     s_mockPairNext = false;
     s_mockStorageResult = fw::Result::kOk;
@@ -1136,6 +1140,22 @@ int lwip_socket(int /*domain*/, int /*type*/, int /*protocol*/)
     }
     s_httpd.dnsOpen = true;
     return 42;
+}
+
+/** @brief 返回可配置的 HTTP 对端地址。 @param s: 套接字（未使用）。 @param name: 输出地址。
+ * @param namelen: 输入容量与输出长度。 @retval 0 成功，-1 模拟失败。 @note 主机测试桩。 */
+int lwip_getpeername(int /*s*/, sockaddr *name, socklen_t *namelen)
+{
+    if (s_peerIpv4 == 0U) {
+        return -1;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = s_peerIpv4;
+    assert(*namelen >= sizeof(addr));
+    std::memcpy(name, &addr, sizeof(addr));
+    *namelen = sizeof(addr);
+    return 0;
 }
 
 /**
@@ -3925,6 +3945,20 @@ void testWebAuthentication()
     }
     assert(authHttp("/auth/login", kDefaultLogin) == ESP_FAIL && s_authBody == kDefaultLogin);
     assert(s_httpd.lastRespBody == R"({"ok":false,"err":"locked","retry_after":30})");
+    // 另一来源 IP 不受 A 的锁定影响，从完整次数开始计。
+    s_peerIpv4 = kPeerB;
+    assert(authHttp("/auth/login", R"({"user":"admin","pass":"bad"})") == ESP_OK);
+    assert(s_httpd.lastRespStatus == "401 Unauthorized" &&
+           s_httpd.lastRespBody == R"({"ok":false,"err":"invalid_credentials","attempts_left":4})");
+    // 取不到对端地址时落入共享未知槽，仍会被锁定。
+    s_peerIpv4 = 0U;
+    for (uint32_t attempt = 1U; attempt <= AuthThrottle::kMaxFailures; ++attempt) {
+        assert(authHttp("/auth/login", R"({"user":"admin","pass":"bad"})") == ESP_OK);
+    }
+    assert(s_httpd.lastRespStatus == "429 Too Many Requests");
+    assert(authHttp("/auth/login", kDefaultLogin) == ESP_FAIL &&
+           s_httpd.lastRespStatus == "429 Too Many Requests");
+    s_peerIpv4 = kPeerA;
     s_nowMs += AuthThrottle::kLockMs;
     const auto one = loginCookie();
     const auto two = loginCookie();
