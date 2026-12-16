@@ -34,8 +34,12 @@ from pathlib import Path
 EXCEPTIONS_RE = re.compile(r"^(?:__cxa_throw|__cxa_begin_catch|__cxa_end_catch|__cxa_allocate_exception"
                            r"|__gxx_personality_v0|_Unwind_RaiseException|_Unwind_Resume)$")
 RTTI_RE = re.compile(r"^typeinfo (?:name )?for ")
-# 自有目标文件的堆检查：沿用 acceptance.md G7b 的原始（未反修饰）名模式。
-HEAP_RAW_RE = re.compile(r"^(?:_Znw|_Zna|_Zdl|_Zda|malloc$|free$|calloc$|realloc$|_malloc_r$|_free_r$)")
+# 自有目标文件的堆检查：沿用 acceptance.md G7b 的原始（未反修饰）名模式，并覆盖 ESP-IDF/FreeRTOS/POSIX 堆接口。
+HEAP_RAW_RE = re.compile(
+    r"^(?:_Znw|_Zna|_Zdl|_Zda|malloc$|free$|calloc$|realloc$|_malloc_r$|_free_r$"
+    r"|heap_caps_(?:malloc|calloc|realloc|free|aligned_alloc|aligned_calloc)(?:_default)?$"
+    r"|pvPortMalloc$|vPortFree$|strdup$|strndup$|asprintf$|vasprintf$|aligned_alloc$)"
+)
 # 函数内静态的线程安全初始化守卫（Itanium ABI C++ ABI §3.3.2）；未反修饰名，无参数重载。
 GUARD_RE = re.compile(r"^__cxa_guard_(?:acquire|release|abort)$")
 
@@ -64,9 +68,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def own_component_dirs():
-    """列举自有目标文件所在目录：main/ 与 components/ 下每个含 CMakeLists.txt 的目录。"""
+    """列举自有目标文件所在目录：main/ 与 components/ 下每个含 CMakeLists.txt 的自有目录（排除 third_party）。"""
     dirs = ["main"]
-    dirs += sorted(p.name for p in (ROOT / "components").iterdir() if (p / "CMakeLists.txt").is_file())
+    dirs += sorted(
+        p.name
+        for p in (ROOT / "components").iterdir()
+        if p.name != "third_party" and (p / "CMakeLists.txt").is_file()
+    )
     return dirs
 
 
@@ -185,6 +193,7 @@ def main():
 
     failures = []
     allowed_heap_hits = []
+    allowlist_hit_sources = set()
     guard_refs = 0
     own_dirs = own_component_dirs()
     print(f"自有组件目录：{', '.join(own_dirs)}")
@@ -215,6 +224,7 @@ def main():
                                 f"{obj.relative_to(build)}: {name}（源文件：{source or 'UNKNOWN'}）")
             for name in heap_hits:
                 if source in allowlist:
+                    allowlist_hit_sources.add(source)
                     allowed_heap_hits.append(f"{source}: {name} # {allowlist[source]}")
                 else:
                     failures.append(f"自有目标文件含堆符号：{obj.relative_to(build)}: {name}"
@@ -234,6 +244,9 @@ def main():
                     guard_refs += 1
                     failures.append(f"自有目标文件引用 __cxa_guard（函数内静态需常量初始化）："
                                     f"{obj.relative_to(build_abs)}: {name}（源文件：{source}）")
+
+        for source in sorted(set(allowlist) - allowlist_hit_sources):
+            failures.append(f"堆白名单零命中（过期条目或未实际引用直接堆符号）：{source}")
 
         # 2. 全 ELF：异常/RTTI 符号必须是白名单子集。
         elf_hits = {name for _, name in run_nm(nm, ["-C", "--defined-only", str(elf)]) if is_runtime(name)}
