@@ -213,7 +213,7 @@ public:
         remoteAlarmEvent_.reset();
         return value;
     }
-    /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 仅在试连结算期间调用，期间不会处理新请求。 */
+    /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 与 cfg.set 作业共用 WorkSlot，调用方须确认 pending() 为假；结算期间不会处理新请求。 */
     [[nodiscard]] CaWork &settlement() noexcept
     {
         return work_.ca;

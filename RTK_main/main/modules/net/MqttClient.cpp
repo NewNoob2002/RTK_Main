@@ -599,6 +599,11 @@ bool Client::pollStagedAbort(uint32_t now, bool ready) noexcept
         }
         return false;
     }
+    // CA 结算借用的交换区与 cfg.set 作业共用 WorkSlot；暂存应答阶段收到的 cfg.set
+    // 可能仍在 kLink 执行，必须等其完成后再借用，否则会覆盖在途作业。
+    if (staged_.kind() == StagedKind::kMqttCa && requests_.pending()) {
+        return true;
+    }
     const bool hadTrial = trialSession_;
     trialSession_ = false;
     trialBound_ = false;
