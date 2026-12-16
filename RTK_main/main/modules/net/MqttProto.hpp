@@ -4,8 +4,10 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 #include "web_proto/JsonParser.hpp"
 #include "modules/net/MqttConfig.hpp"
@@ -214,7 +216,7 @@ public:
     /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 仅在试连结算期间调用，期间不会处理新请求。 */
     [[nodiscard]] CaWork &settlement() noexcept
     {
-        return caWork_;
+        return work_.ca;
     }
     /** @brief 序列号切换时失效所有缓存。 @note 仅 kNet，交换区空闲时调用。 */
     void clear() noexcept;
@@ -270,13 +272,22 @@ private:
     /** @brief 构造已完成的 CA 应答。 @note kNet，证书作业已交还。 */
     void finishCaReply() noexcept;
 
+    // max_inflight=1，CA 作业与 cfg.set 作业严格互斥，复用同一槽位控制 NetBlock 体积。
+    union WorkSlot {
+        CaWork ca;
+        CfgWork cfg;
+        /** @brief 默认激活 cfg 作业成员。 */
+        constexpr WorkSlot() noexcept : cfg{} {}
+    };
+    static_assert(std::is_trivially_destructible_v<CaWork> &&
+                  std::is_trivially_destructible_v<CfgWork>);
+
     std::array<web::JsonToken, kTokenCapacity> tokens_{};
     std::array<Entry, kCacheEntries> cache_{};
     std::array<char, kPageBytes> page_{};
     std::array<char, kTxBytes> cfgReply_{};
     Exchange exchange_{};
-    CaWork caWork_{};
-    CfgWork cfgWork_{};
+    WorkSlot work_{};
     CfgPort activeCfgPort_{};
     std::array<uint8_t, kMaxCfgItems> cfgKeys_{};
     std::optional<bool> remoteAlarmEvent_{};

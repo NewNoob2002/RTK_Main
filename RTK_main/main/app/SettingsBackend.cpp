@@ -507,7 +507,8 @@ bool getGnssOutput(void *ctx, std::string_view name, Value &out) noexcept
     const auto cfg = data.gnssOutCfg.read();
     const uint32_t period =
         cfg.period(desc->id).value_or(data::defaultOutputPeriod(*desc, st.model, st.navRateHz));
-    out = {.kind = ValueKind::kString};
+    // 毫秒周期同步写入 number（供 cfg.get 枚举整数路径），text 保持秒文本（供 CLI/Web）。
+    out = {.kind = ValueKind::kString, .number = static_cast<int32_t>(period)};
     const auto seconds = data::formatOutputPeriod(period, out.text);
     out.textLen = static_cast<uint8_t>(seconds.size()); // 文本最多 7 字节。
     return !seconds.empty();

@@ -92,13 +92,22 @@ private:
     bool resetRequired_{};
 };
 
-/** @brief 共享无锁 BUSY 门：任意暂存事务期间阻止承载组与 MQTT CA 写入。 */
+/** @brief 共享无锁 BUSY 门：任意暂存事务或 MQTT CA 写删期间阻止并发冲突。 */
 namespace staged {
+
+/** @brief 活动代次有效位宽（高 2 位保留给归属类别）。 */
+inline constexpr uint32_t kGenerationMask = 0x3FFFFFFFU;
 
 /** @brief 指定类别是否有活动事务。 @param kind: 事务类别。 @retval 活跃。 @note 任意任务，非 ISR。 */
 [[nodiscard]] bool busy(StagedKind kind) noexcept;
-/** @brief 是否有任一暂存事务。 @retval 活跃。 @note 任意任务，非 ISR。 */
+/** @brief 是否有任一暂存事务或 MQTT CA 变更在途。 @retval 活跃。 @note 任意任务，非 ISR。 */
 [[nodiscard]] bool anyBusy() noexcept;
+/** @brief 原子非阻塞申请暂存槽位。 @param kind: 事务类别。 @param generation: 非零代次。 @retval true 申请成功。 @note 任意任务，非 ISR。 */
+[[nodiscard]] bool tryClaim(StagedKind kind, uint32_t generation) noexcept;
+/** @brief 原子非阻塞申请 MQTT CA 写入/删除互斥槽位。 @retval true 申请成功。 @note 任意任务，非 ISR。 */
+[[nodiscard]] bool tryClaimCaMutate() noexcept;
+/** @brief 释放 MQTT CA 写入/删除互斥槽位。 @note 任意任务，非 ISR。 */
+void releaseCaMutate() noexcept;
 /** @brief 登记活动代次。 @param kind: 事务类别。 @param generation: 非零代次。 @note 任意任务，非 ISR。 */
 void activate(StagedKind kind, uint32_t generation) noexcept;
 /** @brief 仅清除匹配代次的活动标记。 @param kind: 事务类别。 @param generation: 代次。 @note 任意任务，非 ISR。 */

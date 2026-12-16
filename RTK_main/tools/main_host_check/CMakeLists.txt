@@ -229,6 +229,7 @@ add_executable(gnss_output_check GnssOutputCheck.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleProbe.cpp
     ${PROJ_ROOT}/main/modules/gnss/GnssModuleStore.cpp
     ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
     ${PROJ_ROOT}/main/modules/storage/CfgRevision.cpp ${PROJ_ROOT}/main/modules/storage/StoreKeys.cpp)
 target_include_directories(gnss_output_check BEFORE PRIVATE shim)
 target_include_directories(gnss_output_check PRIVATE ../t13_host_check/shim/inc
@@ -246,7 +247,7 @@ target_compile_options(gnss_output_check PRIVATE -fno-exceptions -fno-rtti -Wall
 target_compile_definitions(gnss_output_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1 CONFIG_RTK_LOG_RING_BYTES=4096
     CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2 CONFIG_RTK_GNSS_DEFAULT_BAUD=115200
     CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
-target_link_libraries(gnss_output_check PRIVATE main_pure main_nvs_shim main_rtos gnss settings)
+target_link_libraries(gnss_output_check PRIVATE main_pure main_ca main_nvs_shim main_rtos gnss settings web_proto)
 add_test(NAME gnss_output COMMAND gnss_output_check)
 
 add_executable(gnss_stream_check GnssStreamCheck.cpp

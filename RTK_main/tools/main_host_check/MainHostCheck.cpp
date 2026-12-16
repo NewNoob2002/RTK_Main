@@ -40,8 +40,10 @@ extern "C" {
 #include "modules/gnss/RtcmPipe.hpp"
 #include "modules/net/NetLog.hpp"
 #include "modules/net/MqttCfg.hpp"
+#include "modules/net/MqttProto.hpp"
 #include "modules/net/NetStore.hpp"
 #include "modules/net/StagedApply.hpp"
+#include "web_proto/Writer.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
@@ -7052,6 +7054,48 @@ void cfgTransactions()
         CHECK(conflict.done.load(std::memory_order_acquire));
         CHECK(conflict.outcome.code == 9U && conflict.outcome.cfgRev == context.storage.cfgRev());
         CHECK(context.data.netLostConfig.read().thresholdS == 57U);
+
+        // #5：全部 10 个 bearer 字段同时取最大合法长度（总值 352 B）应通过协议解析与暂存。
+        mqtt::Requests proto{};
+        std::array<char, mqtt::kRxBytes> rx{};
+        std::array<char, mqtt::kTxBytes> tx{};
+        web::JsonWriter writer{};
+        const mqtt::DeviceState devState{.fix = "none"};
+        std::array<char, 768U> maxBearerJson{};
+        const int jsonLen =
+            std::snprintf(maxBearerJson.data(), maxBearerJson.size(),
+                          R"({"v":1,"id":503,"op":"cfg.set","args":{"items":{)"
+                          R"("net.apn":"%.*s","net.user":"%.*s","net.pass":"%.*s","net.auth":3,)"
+                          R"("mqtt.host":"%.*s","mqtt.port":65535,"mqtt.user":"%.*s",)"
+                          R"("mqtt.pass":"%.*s","mqtt.client_id":"%.*s","mqtt.tls":false}}})",
+                          31, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 31,
+                          "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu", 31, "ppppppppppppppppppppppppppppppp",
+                          63, "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh.com", 63,
+                          "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", 63,
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 63,
+                          "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        CHECK(jsonLen > 0 && static_cast<size_t>(jsonLen) < maxBearerJson.size());
+        CHECK(proto.handle({maxBearerJson.data(), static_cast<size_t>(jsonLen)}, rx, {}, devState,
+                           30U, false, {}, true, port) == mqtt::Dispatch::kPending);
+        for (unsigned i = 0U; i < 8U && !proto.complete(); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        const auto maxResp = proto.response(writer, tx, rx, "1.0");
+        CHECK(maxResp.find(R"("code":0)") != std::string_view::npos &&
+              maxResp.find(R"("staged":true)") != std::string_view::npos);
+        const auto maxGen = proto.takeCfgStaged();
+        CHECK(maxGen.has_value());
+        mqtt::BearerWork rollbackMax{};
+        rollbackMax.generation = *maxGen;
+        rollbackMax.reason = mqtt::CfgApplyReason::kAborted;
+        CHECK(port.settleBearer(port.ctx, rollbackMax));
+        for (unsigned i = 0U; i < 8U && !rollbackMax.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(rollbackMax.done.load(std::memory_order_acquire) && !mqtt::staged::anyBusy());
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
     }
 }
 
@@ -7386,6 +7430,58 @@ void bearerStagedConfig()
     CHECK(std::string_view{restored.host.data()} == "powerloss.commit" && restored.port == 1886U);
     CHECK(std::string_view{restoredApn.apn.data()} == "powerloss.apn");
     CHECK(context.storage.cfgRev() == committedRev);
+
+    // #1：双写正式记录中途掉电（net/apn_v3 已写新值、mqtt/cfg 未写新值且保留提交标记）→ 重启前滚为完整新对。
+    const std::array midLossFields{FieldWrite{KeyId::kNetApn, "midloss.apn"},
+                                   FieldWrite{KeyId::kMqttHost, "midloss.broker"},
+                                   FieldWrite{KeyId::kMqttPort, "1887"}};
+    mqtt::CfgWork midLoss{};
+    fill(midLoss, midLossFields);
+    postCfg(midLoss);
+    CHECK(midLoss.outcome.staged && mqttCandidatePresent());
+    // 第 1 次 apn_v3 写入成功、mqtt/cfg 失败、第 2 次 apn_v3 回滚也失败，模拟双写窗口掉电留下提交标记与候选。
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 1U);
+    mqtt::BearerWork midApply{};
+    midApply.generation = midLoss.outcome.generation;
+    midApply.apply = true;
+    settle(midApply);
+    nvs_shim_clear_key_fail();
+    CHECK(!midApply.ok && midApply.reason == mqtt::CfgApplyReason::kStorage);
+    CHECK(!mqtt::staged::anyBusy() && mqttCandidatePresent());
+    CHECK(std::string_view{net_store::load().apn.apn.data()} == "midloss.apn");
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    const auto rolledMqtt = context.data.mqttConfig.read();
+    const auto rolledApn = context.data.apnConfig.read();
+    CHECK(std::string_view{rolledApn.apn.data()} == "midloss.apn" &&
+          std::string_view{rolledMqtt.host.data()} == "midloss.broker" && rolledMqtt.port == 1887U);
+    CHECK(context.storage.cfgRev() == committedRev + 1U);
+
+    // #2：kLink 提交时二次校验 TLS 组合约束（绕过 kNet 预检直接投递不带 host+port 的 TLS 切换）。
+    const bool curMqttTls = context.data.mqttConfig.read().tls;
+    const std::array badBearerTls{FieldWrite{KeyId::kMqttTls, curMqttTls ? "0" : "1"}};
+    mqtt::CfgWork badBearerWork{};
+    fill(badBearerWork, badBearerTls);
+    postCfg(badBearerWork);
+    CHECK(badBearerWork.outcome.code == mqtt::kCfgCodeBadRequest && !mqtt::staged::anyBusy());
+    const bool curNtripTls = context.data.ntripConfig.read().tls;
+    const std::array badNtripTls{FieldWrite{settings::kNtripTls, curNtripTls ? "0" : "1"}};
+    mqtt::CfgWork badNtripWork{};
+    fill(badNtripWork, badNtripTls);
+    postCfg(badNtripWork);
+    CHECK(badNtripWork.outcome.code == mqtt::kCfgCodeBadRequest);
+
+    // #3：MQTT CA 写/删互斥声明持有期间，bearer 暂存必须原子返回 BUSY(5) 且不阻塞。
+    CHECK(mqtt::staged::tryClaimCaMutate());
+    CHECK(ca::erase(ca::Target::kMqtt) == ca::Result::kBusy);
+    const std::array blockedByCaFields{FieldWrite{KeyId::kMqttHost, "blocked.by.ca"}};
+    mqtt::CfgWork blockedByCa{};
+    fill(blockedByCa, blockedByCaFields);
+    postCfg(blockedByCa);
+    CHECK(blockedByCa.outcome.code == mqtt::kCfgCodeBusy);
+    mqtt::staged::releaseCaMutate();
+    CHECK(!mqtt::staged::anyBusy());
 
     // MQTT CA 试连门控：承载组写入与 MQTT CA 写均 BUSY，其他组和 NTRIP CA 不受影响。
     drainEvents();

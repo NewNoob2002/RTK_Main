@@ -42,7 +42,34 @@ inline constexpr fw::StoreKey kMqttCandidateKey{.ns = NVS_STORE_MQTT_NAMESPACE,
                                                 .type = fw::StoreType::kBlob,
                                                 .maxSize = kMqttRecordBytes,
                                                 .help = "MQTT staged settings"};
-static_assert(fw::valid(kNetCandidateKey) && fw::valid(kMqttCandidateKey));
+/** 承载组正式双写提交标记：写正式记录前落盘，全部完成后擦除；上电见此标记则从候选前滚。 */
+struct BearerCommitMarker {
+    static constexpr uint8_t kVersion = 1U;
+    static constexpr uint8_t kNetFlag = 1U;
+    static constexpr uint8_t kMqttFlag = 2U;
+    static constexpr uint8_t kKnownFlags = kNetFlag | kMqttFlag;
+    uint8_t ver = kVersion;
+    uint8_t flags = 0U;
+    uint8_t rsv0 = 0U;
+    uint8_t rsv1 = 0U;
+    uint32_t generation = 0U;
+
+    /** @brief 校验提交标记头与代次。 @retval true 有效。 @note 纯函数。 */
+    [[nodiscard]] constexpr bool valid() const noexcept
+    {
+        return ver == kVersion && rsv0 == 0U && rsv1 == 0U && flags != 0U &&
+               (static_cast<unsigned>(flags) & ~static_cast<unsigned>(kKnownFlags)) == 0U &&
+               generation != 0U;
+    }
+};
+static_assert(sizeof(BearerCommitMarker) == 8U);
+inline constexpr fw::StoreKey kBearerCommitKey{.ns = NVS_STORE_MQTT_NAMESPACE,
+                                               .key = "cfg_cmt",
+                                               .type = fw::StoreType::kBlob,
+                                               .maxSize = sizeof(BearerCommitMarker),
+                                               .help = "Bearer commit marker"};
+static_assert(fw::valid(kNetCandidateKey) && fw::valid(kMqttCandidateKey) &&
+              fw::valid(kBearerCommitKey));
 
 // §3 仅登记归属；没有相应的 NVS 读写或预置值。
 namespace reserved {

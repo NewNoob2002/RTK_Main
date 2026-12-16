@@ -516,6 +516,31 @@ Result seal(Owner owner, uint32_t nowMs) noexcept
     return Result::kOk;
 }
 
+/** @brief MQTT CA 写入/删除的 RAII 互斥守卫，确保任意退出路径均释放声明。 */
+struct MqttCaMutateGuard final {
+    bool held{};
+    bool ok{true};
+
+    /** @brief 按目标非阻塞申请互斥槽位。 @param target: CA 目标。 */
+    explicit MqttCaMutateGuard(Target target) noexcept
+    {
+        if (target == Target::kMqtt) {
+            held = app::mqtt::staged::tryClaimCaMutate();
+            ok = held;
+        }
+    }
+    MqttCaMutateGuard(const MqttCaMutateGuard &) = delete;
+    MqttCaMutateGuard &operator=(const MqttCaMutateGuard &) = delete;
+
+    /** @brief 析构时释放已持有的 MQTT CA 互斥槽位。 */
+    ~MqttCaMutateGuard() noexcept
+    {
+        if (held) {
+            app::mqtt::staged::releaseCaMutate();
+        }
+    }
+};
+
 Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &out) noexcept
 {
     Upload upload{};
@@ -523,7 +548,8 @@ Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &ou
         const rtos::CriticalSection lock{s_mux};
         upload = s_upload;
     }
-    if (upload.target == Target::kMqtt && app::mqtt::staged::anyBusy()) {
+    const MqttCaMutateGuard mutateGuard{upload.target};
+    if (!mutateGuard.ok) {
         cancel(upload.owner, true);
         return Result::kBusy;
     }
@@ -598,7 +624,8 @@ Result erase(Target target) noexcept
     if (!valid(target)) {
         return Result::kTarget;
     }
-    if (target == Target::kMqtt && app::mqtt::staged::anyBusy()) {
+    const MqttCaMutateGuard mutateGuard{target};
+    if (!mutateGuard.ok) {
         return Result::kBusy;
     }
     if (!claim(Owner::kDelete)) {

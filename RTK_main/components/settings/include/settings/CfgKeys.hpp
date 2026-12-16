@@ -24,6 +24,8 @@ inline constexpr auto kSpkLostVolume = static_cast<KeyId>(52U);
 inline constexpr auto kSpkLostTone = static_cast<KeyId>(53U);
 inline constexpr auto kSpkLed = static_cast<KeyId>(54U);
 inline constexpr auto kSpkVibrate = static_cast<KeyId>(55U);
+// 单次 cfg.set 同组全部可写键以最大长度编码时的总值字节预算（由 Registry.cpp 编译期静态断言校验）。
+inline constexpr size_t kMaxCfgValueBytes = 352U;
 
 /** @brief 查询 ADR-0030 白名单。 @param id: 注册编号。 @retval 未登记默认拒绝。 @note 纯函数。 */
 [[nodiscard]] constexpr CfgMeta cfgMeta(KeyId id) noexcept

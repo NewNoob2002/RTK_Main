@@ -249,10 +249,18 @@ private:
                          bool applied, mqtt::CfgApplyReason reason) noexcept;
     void serveBearer() noexcept;
     void stageBearer(mqtt::CfgWork &work) noexcept;
+    void recoverBearerCommit() noexcept;
+    [[nodiscard]] bool rollForwardBearerCommit(uint8_t flags) noexcept;
     [[nodiscard]] bool persistBearerRecords(const mqtt::BearerCandidate &candidate,
                                             const ApnConfig &apnCandidate,
-                                            const mqtt::Config &committedMqtt) noexcept;
-    void completeBearer(mqtt::BearerWork &work) noexcept;
+                                            const mqtt::Config &committedMqtt,
+                                            bool &keepRecovery) noexcept;
+    [[nodiscard]] bool completeBearer(mqtt::BearerWork &work) noexcept;
+    [[nodiscard]] bool cfgIfRevMismatch(const fw::Command &cmd) const noexcept;
+    [[nodiscard]] bool checkNtripMqttPreconditions(const fw::Command &cmd, const NtripPatch &patch,
+                                                   const cellular::NtripConfig &previous,
+                                                   fw::CommandResult &result) const noexcept;
+    void submitCfgWork(mqtt::CfgWork &work) noexcept;
     void serveCfg() noexcept;
     void finishCfg(uint8_t code, bool staged = false, uint32_t generation = 0U) noexcept;
     std::atomic<bool> cfg_retry_{};
@@ -401,6 +409,7 @@ private:
     void loadMqttConfig() noexcept;
     [[nodiscard]] bool writeMqttRecord(const mqtt::Config &cfg) noexcept;
     [[nodiscard]] bool writeMqttCandidate(const mqtt::Config &cfg) noexcept;
+    [[nodiscard]] bool loadMqttCandidate(mqtt::Config &out) noexcept;
     void clearMqttCandidate() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
     void setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;

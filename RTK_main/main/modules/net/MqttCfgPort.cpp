@@ -3,20 +3,35 @@
 
 #include "AppContext.hpp"
 #include "modules/storage/StorageModule.hpp"
+#include "settings/Registry.hpp"
 
 namespace app::mqtt {
 namespace {
 
-/** @brief 读取设置快照。 @param ctx: AppContext。 @param id: 键编号。 @param[out] out: 值。 @retval 可读。 */
+/** @brief 读取设置快照；gnss.out.* 走动态输出目录并按枚举整数（毫秒）返回。 @param ctx: AppContext。 @param id: 键编号。 @param[out] out: 值。 @retval 可读。 */
 bool getSetting(void *ctx, settings::KeyId id, settings::Value &out) noexcept
 {
-    return static_cast<AppContext *>(ctx)->settings.get(id, out);
+    const auto &service = static_cast<AppContext *>(ctx)->settings;
+    if (settings::isLegacyGnssOutput(id)) {
+        const auto *spec = settings::keyAt(id);
+        if (spec == nullptr || !service.get(spec->name, out)) {
+            return false;
+        }
+        out.kind = settings::ValueKind::kInt;
+        return true;
+    }
+    return service.get(id, out);
 }
 
-/** @brief 查询设置取值域。 @param ctx: AppContext。 @param id: 键编号。 @param[out] out: 域。 @retval 已找到键。 */
+/** @brief 查询设置取值域；gnss.out.* 走动态输出目录与 cfg.get 保持同一单位与枚举。 @param ctx: AppContext。 @param id: 键编号。 @param[out] out: 域。 @retval 已找到键。 */
 bool getDomain(void *ctx, settings::KeyId id, settings::Domain &out) noexcept
 {
-    return static_cast<AppContext *>(ctx)->settings.domain(id, out);
+    const auto &service = static_cast<AppContext *>(ctx)->settings;
+    if (settings::isLegacyGnssOutput(id)) {
+        const auto *spec = settings::keyAt(id);
+        return spec != nullptr && service.domain(spec->name, out);
+    }
+    return service.domain(id, out);
 }
 
 /** @brief 读取配对策略虚拟只读键。 @param ctx: AppContext。 @param[out] phone: 0x44 配对确认。 @param[out] factory: 工厂旁路。 @retval 读取成功。 */

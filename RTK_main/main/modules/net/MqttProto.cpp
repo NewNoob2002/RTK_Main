@@ -1076,12 +1076,12 @@ uint8_t decodeCfgWriteValues(const web::JsonDoc &doc,
         if (len > UINT8_MAX) {
             return kBadRequest;
         }
-        // 偏移已由 320 B 缓冲限制，窄化安全。
+        // 偏移已由 kMaxCfgValueBytes 缓冲限制，窄化安全。
         const auto offset16 = static_cast<uint16_t>(offset);
         // len 已限制在 UINT8_MAX 内，窄化安全。
         const auto len8 = static_cast<uint8_t>(len);
         request.items[i] = {.id = id, .offset = offset16, .len = len8};
-        // 总长度不超过 320 B，窄化安全。
+        // 总长度不超过 kMaxCfgValueBytes，窄化安全。
         request.valueBytes = static_cast<uint16_t>(offset + len);
     }
     return 0U;
@@ -1859,12 +1859,13 @@ void Requests::parseIncoming(std::string_view json, std::span<char> rx, uint32_t
         reply.code = kUnauthorized;
         return;
     }
-    caWork_.request = {.received = received};
-    reply.code = decodeCa(doc, argsToken, rx, reply.op, caWork_.request);
+    auto &caWork = *::new (static_cast<void *>(&work_.ca)) CaWork{};
+    caWork.request = {.received = received};
+    reply.code = decodeCa(doc, argsToken, rx, reply.op, caWork.request);
     if (reply.code == 0U && (reply.op == Op::kCaSet || reply.op == Op::kCaReset) &&
-        caWork_.request.target == ca::Target::kMqtt && staged::anyBusy()) {
+        caWork.request.target == ca::Target::kMqtt && staged::anyBusy()) {
         reply.code = kBusy;
-        caWork_.request = {};
+        caWork.request = {};
         return;
     }
     if (reply.code == kTxnInvalid && caPort.expire != nullptr) {
@@ -1889,7 +1890,8 @@ void Requests::parseCfgIncoming(const web::JsonDoc &doc, int32_t argsToken, cons
         return;
     }
     bool posted = false;
-    reply.code = decodeCfgSet(doc, argsToken, cfgPort, cfgWork_, reply, posted);
+    auto &cfgWork = *::new (static_cast<void *>(&work_.cfg)) CfgWork{};
+    reply.code = decodeCfgSet(doc, argsToken, cfgPort, cfgWork, reply, posted);
     if (reply.code == 0U && posted) {
         cfgPending_ = true;
         pending_ = true;
@@ -1899,9 +1901,9 @@ void Requests::parseCfgIncoming(const web::JsonDoc &doc, int32_t argsToken, cons
 Dispatch Requests::dispatchCaRequest(const CaPort &caPort) noexcept
 {
     if (exchange_.reply.op == Op::kCaGet) {
-        caWork_.query = ::new (static_cast<void *>(&cache_[next_].ca)) ca::Info{};
+        work_.ca.query = ::new (static_cast<void *>(&cache_[next_].ca)) ca::Info{};
     }
-    caPending_ = caPort.request(caWork_);
+    caPending_ = caPort.request(work_.ca);
     pending_ = caPending_;
     if (pending_) {
         return Dispatch::kPending;
@@ -1996,25 +1998,25 @@ bool Requests::complete() noexcept
 {
     caCompleted_ = false;
     if (cfgPending_) {
-        if (!cfgWork_.done.load(std::memory_order_acquire)) {
+        if (!work_.cfg.done.load(std::memory_order_acquire)) {
             return false;
         }
         pending_ = false;
         cfgPending_ = false;
         auto &reply = exchange_.reply;
-        reply.code = cfgWork_.outcome.code;
-        reply.cfgRev = cfgWork_.outcome.cfgRev;
-        reply.errKey = cfgWork_.outcome.errKey;
-        reply.errKind = cfgWork_.outcome.errKind;
-        reply.errGroup = cfgWork_.outcome.errGroup;
-        reply.errOwner = cfgWork_.outcome.errOwner;
-        reply.staged = cfgWork_.outcome.staged;
-        cfgStagedGeneration_ = cfgWork_.outcome.staged ? cfgWork_.outcome.generation : 0U;
+        reply.code = work_.cfg.outcome.code;
+        reply.cfgRev = work_.cfg.outcome.cfgRev;
+        reply.errKey = work_.cfg.outcome.errKey;
+        reply.errKind = work_.cfg.outcome.errKind;
+        reply.errGroup = work_.cfg.outcome.errGroup;
+        reply.errOwner = work_.cfg.outcome.errOwner;
+        reply.staged = work_.cfg.outcome.staged;
+        cfgStagedGeneration_ = work_.cfg.outcome.staged ? work_.cfg.outcome.generation : 0U;
         remember();
         return true;
     }
     if (!pending_ ||
-        !(caPending_ ? caWork_.done : exchange_.done).load(std::memory_order_acquire)) {
+        !(caPending_ ? work_.ca.done : exchange_.done).load(std::memory_order_acquire)) {
         return false;
     }
     pending_ = false;
@@ -2031,9 +2033,9 @@ bool Requests::complete() noexcept
 
 std::optional<CaCommand> Requests::caWrite() const noexcept
 {
-    if (caCompleted_ && caWork_.result == ca::Result::kOk &&
-        caWork_.request.target == ca::Target::kMqtt) {
-        return caWork_.request.command;
+    if (caCompleted_ && work_.ca.result == ca::Result::kOk &&
+        work_.ca.request.target == ca::Target::kMqtt) {
+        return work_.ca.request.command;
     }
     return {};
 }
@@ -2051,11 +2053,12 @@ std::optional<uint32_t> Requests::takeCfgStaged() noexcept
 void Requests::finishCaReply() noexcept
 {
     auto &reply = exchange_.reply;
-    reply.code = caCode(caWork_.result);
-    if (reply.op == Op::kCaGet && caWork_.result == ca::Result::kNotFound) {
+    reply.code = caCode(work_.ca.result);
+    if (reply.op == Op::kCaGet && work_.ca.result == ca::Result::kNotFound) {
         reply.code = 0U;
     }
-    reply.slot = static_cast<uint8_t>(caWork_.request.target);
+    // ca::Target 底层为 uint8_t，窄化安全。
+    reply.slot = static_cast<uint8_t>(work_.ca.request.target);
 }
 
 void Requests::remember() noexcept
@@ -2082,7 +2085,7 @@ void Requests::remember() noexcept
     entry.cfgKeyCount = 0U;
     if (r.code == 0U && (r.op == Op::kCaGet || r.op == Op::kCaSet)) {
         entry.caOp = r.op;
-        const auto &req = caWork_.request;
+        const auto &req = work_.ca.request;
         entry.caTarget = req.target;
         if (r.op == Op::kCaSet) {
             entry.caFinal = req.page * kCaPageBytes + req.data.size() == req.size;

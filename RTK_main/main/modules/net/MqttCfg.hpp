@@ -14,7 +14,7 @@
 namespace app::mqtt {
 
 inline constexpr size_t kMaxCfgItems = 16U;
-inline constexpr size_t kMaxCfgValueBytes = 320U;
+inline constexpr size_t kMaxCfgValueBytes = settings::kMaxCfgValueBytes;
 inline constexpr size_t kCfgEventCapacity = 8U;
 inline constexpr uint8_t kCfgCodeOk = 0U;
 inline constexpr uint8_t kCfgCodeBadRequest = 1U;

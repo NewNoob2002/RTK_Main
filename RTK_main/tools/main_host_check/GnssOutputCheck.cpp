@@ -17,6 +17,11 @@
 #include "fw/FanoutRing.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/gnss/GnssConsoleValue.hpp"
+#include "AppContext.hpp"
+#include "app/SettingsBackend.hpp"
+#include "modules/net/MqttProto.hpp"
+#include "settings/Registry.hpp"
+#include "web_proto/Writer.hpp"
 #include "modules/gnss/GnssMaintenance.hpp"
 
 /** @brief 供真实存储键表引用的主机错误名。 */
@@ -788,6 +793,80 @@ void testSaveCoalescing()
     CHECK(!queue.take(true));
 }
 
+/** @brief #4：验证 gnss.out.* 经动态输出目录通过 cfg.keys 与 cfg.get 返回一致的枚举整数周期。 */
+void testMqttCfgGetGnssOutputs()
+{
+    auto &context = app::appContext();
+    context.data.init();
+    app::bindSettings(context);
+
+    auto status = context.data.gnssStatus.read();
+    status.model = gnss::Model::kUm980;
+    status.navRateHz = 5U;
+    context.data.gnssStatus.write(status);
+
+    app::data::GnssOutConfig outCfg{};
+    CHECK(fw::isOk(outCfg.set(gnss::outputMsgId(gnss::OutputMsg::kGga), 1000U)));
+    CHECK(fw::isOk(outCfg.set(gnss::outputMsgId(gnss::OutputMsg::kRmc), 200U)));
+    context.data.gnssOutCfg.write(outCfg);
+
+    // 验证 SettingsBackend::getGnssOutput 同步回填 number（毫秒）与 text（秒）。
+    settings::Value direct{};
+    CHECK(context.settings.get("gnss.out.gga", direct));
+    CHECK(direct.number == 1000 && direct.textView() == "1");
+    CHECK(context.settings.get("gnss.out.rmc", direct));
+    CHECK(direct.number == 200 && direct.textView() == "0.2");
+
+    // 按 MqttCfgPort 同路径接入 MqttProto 验证 cfg.keys 与 cfg.get。
+    app::mqtt::CfgPort port{};
+    port.ctx = &context;
+    port.get = [](void *c, settings::KeyId id, settings::Value &out) noexcept {
+        auto &svc = static_cast<app::AppContext *>(c)->settings;
+        if (settings::isLegacyGnssOutput(id)) {
+            const auto *spec = settings::keyAt(id);
+            if (spec == nullptr || !svc.get(spec->name, out)) {
+                return false;
+            }
+            out.kind = settings::ValueKind::kInt;
+            return true;
+        }
+        return svc.get(id, out);
+    };
+    port.domain = [](void *c, settings::KeyId id, settings::Domain &out) noexcept {
+        auto &svc = static_cast<app::AppContext *>(c)->settings;
+        if (settings::isLegacyGnssOutput(id)) {
+            const auto *spec = settings::keyAt(id);
+            return spec != nullptr && svc.domain(spec->name, out);
+        }
+        return svc.domain(id, out);
+    };
+    port.cfgRev = [](void *) noexcept { return uint32_t{7U}; };
+
+    app::mqtt::Requests proto{};
+    std::array<char, app::mqtt::kRxBytes> rx{};
+    std::array<char, app::mqtt::kTxBytes> tx{};
+    web::JsonWriter writer{};
+    const app::mqtt::DeviceState devState{.fix = "none"};
+
+    constexpr std::string_view kKeysReq = R"({"v":1,"id":601,"op":"cfg.keys","args":{"page":0}})";
+    CHECK(proto.handle(kKeysReq, rx, {}, devState, 10U, false, {}, true, port) ==
+          app::mqtt::Dispatch::kReply);
+    const auto keysResp = proto.response(writer, tx, rx, "1.0");
+    CHECK(keysResp.find(R"("code":0)") != std::string_view::npos &&
+          keysResp.find(R"("k":"gnss.out.gga","type":"enum","mode":"ro")") !=
+              std::string_view::npos &&
+          keysResp.find(R"("enum":[0,)") != std::string_view::npos);
+
+    constexpr std::string_view kGetReq =
+        R"({"v":1,"id":602,"op":"cfg.get","args":{"keys":["gnss.out.gga","gnss.out.rmc"]}})";
+    CHECK(proto.handle(kGetReq, rx, {}, devState, 20U, false, {}, true, port) ==
+          app::mqtt::Dispatch::kReply);
+    const auto getResp = proto.response(writer, tx, rx, "1.0");
+    CHECK(getResp.find(R"("code":0)") != std::string_view::npos &&
+          getResp.find(R"("gnss.out.gga":1000)") != std::string_view::npos &&
+          getResp.find(R"("gnss.out.rmc":200)") != std::string_view::npos);
+}
+
 } // namespace
 
 int main()
@@ -811,5 +890,6 @@ int main()
     testGgaGateNvsAndModuleFlow();
     testGnssSettingsBusAndGgaPersist();
     testGnssF9pEndToEnd();
+    testMqttCfgGetGnssOutputs();
     return 0;
 }

@@ -104,8 +104,8 @@ template <size_t N>
     return value;
 }
 
-/** @brief 解析并应用一条 NVS 记录。 @param r: 新版或迁移后的记录。 @param flagMask: 允许的标志位。 @param sn: 本机 SN。 @param[out] cfg: 输出配置。 @note 纯函数。 */
-void applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
+/** @brief 解析并应用一条 NVS 记录。 @param r: 新版或迁移后的记录。 @param flagMask: 允许的标志位。 @param sn: 本机 SN。 @param[out] cfg: 输出配置。 @retval true 记录有效并已应用。 @note 纯函数。 */
+bool applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
                  mqtt::Config &cfg) noexcept
 {
     // 两个 uint8_t 分别是低字节和高字节，拼接后完整落在 uint16_t 内。
@@ -114,7 +114,7 @@ void applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
     if ((r.flags & flagMask) != r.flags || r.enable > 1U || port == 0U || interval == 0U ||
         interval > mqtt::kMaxIntervalS || !validField(settings::KeyId::kMqttHost, r.host) ||
         !validField(settings::KeyId::kMqttPass, r.pass)) {
-        return;
+        return false;
     }
     cfg.host = r.host;
     cfg.pass = r.pass;
@@ -129,19 +129,19 @@ void applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
         cfg.clientId = normalize(r.clientId, sn);
         cfg.user = normalize(r.user, sn);
     }
+    return true;
 }
 
-/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移。 @param key: NVS 记录键。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
-void loadRecordFrom(const fw::StoreKey &key, mqtt::Config &cfg, std::string_view sn) noexcept
+/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移。 @param key: NVS 记录键。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @retval true 已加载且校验通过。 @note 启动任务，可等待 NVS。 */
+bool loadRecordFrom(const fw::StoreKey &key, mqtt::Config &cfg, std::string_view sn) noexcept
 {
     std::array<uint8_t, sizeof(MqttRecord)> raw{};
     size_t used = 0U;
     if (store::readBlob(key, raw, used) != ESP_OK) {
-        return;
+        return false;
     }
     if (used == sizeof(MqttRecord)) {
-        applyRecord(std::bit_cast<MqttRecord>(raw), kKnownFlags, sn, cfg);
-        return;
+        return applyRecord(std::bit_cast<MqttRecord>(raw), kKnownFlags, sn, cfg);
     }
     if (used == sizeof(LegacyMqttRecord)) {
         std::array<uint8_t, sizeof(LegacyMqttRecord)> legacyRaw{};
@@ -158,14 +158,15 @@ void loadRecordFrom(const fw::StoreKey &key, mqtt::Config &cfg, std::string_view
             std::copy(legacy.clientId.begin(), legacy.clientId.end(), upgraded.clientId.begin());
             std::copy(legacy.user.begin(), legacy.user.end(), upgraded.user.begin());
         }
-        applyRecord(upgraded, kLegacyKnownFlags, sn, cfg);
+        return applyRecord(upgraded, kLegacyKnownFlags, sn, cfg);
     }
+    return false;
 }
 
 /** @brief 加载正式 MQTT 配置记录。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @note 启动任务，可等待 NVS。 */
 void loadRecord(mqtt::Config &cfg, std::string_view sn) noexcept
 {
-    loadRecordFrom(store::kMqttRecordKey, cfg, sn);
+    static_cast<void>(loadRecordFrom(store::kMqttRecordKey, cfg, sn));
 }
 
 } // namespace
@@ -192,6 +193,13 @@ bool StorageModule::writeMqttRecord(const mqtt::Config &cfg) noexcept
 bool StorageModule::writeMqttCandidate(const mqtt::Config &cfg) noexcept
 {
     return saveTo(store::kMqttCandidateKey, cfg) == ESP_OK;
+}
+
+/** @brief 读取 `mqtt/cfg_new` 候选记录。 @param[out] out: 有效候选配置。 @retval true 读取且校验通过。 @note 启动或 kLink，可阻塞。 */
+bool StorageModule::loadMqttCandidate(mqtt::Config &out) noexcept
+{
+    out = {};
+    return loadRecordFrom(store::kMqttCandidateKey, out, sn_.data());
 }
 
 /** @brief 清除 `mqtt/cfg_new` 候选记录。 @note kLink 或启动，可阻塞。 */
