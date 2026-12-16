@@ -7458,6 +7458,80 @@ void bearerStagedConfig()
           std::string_view{rolledMqtt.host.data()} == "midloss.broker" && rolledMqtt.port == 1887U);
     CHECK(context.storage.cfgRev() == committedRev + 1U);
 
+    // #1a：双写失败且回滚也失败留下提交标记后，后续本地 bearer 写须先清旧标记（擦除失败则拒绝写入），
+    //      写入成功后重启不得用旧候选覆盖新配置。
+    const std::array staleFields{FieldWrite{KeyId::kNetApn, "stale.apn"},
+                                 FieldWrite{KeyId::kMqttHost, "stale.broker"},
+                                 FieldWrite{KeyId::kMqttPort, "1888"}};
+    mqtt::CfgWork staleLoss{};
+    fill(staleLoss, staleFields);
+    postCfg(staleLoss);
+    CHECK(staleLoss.outcome.staged && mqttCandidatePresent());
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 1U);
+    mqtt::BearerWork staleApply{};
+    staleApply.generation = staleLoss.outcome.generation;
+    staleApply.apply = true;
+    settle(staleApply);
+    nvs_shim_clear_key_fail();
+    CHECK(!staleApply.ok && staleApply.reason == mqtt::CfgApplyReason::kStorage);
+    CHECK(!mqtt::staged::anyBusy() && mqttCandidatePresent());
+    const std::array afterFailMqtt{FieldWrite{KeyId::kMqttHost, "after.fail.broker"}};
+    nvs_shim_add_key_fail("cfg_cmt", ESP_FAIL, 0U);
+    CHECK(commit(afterFailMqtt, Caller::kWeb) == fw::Result::kIoError);
+    nvs_shim_clear_key_fail();
+    CHECK(fw::isOk(commit(afterFailMqtt, Caller::kWeb)));
+    const uint32_t afterFailRev = context.storage.cfgRev();
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "after.fail.broker");
+    CHECK(context.storage.cfgRev() == afterFailRev);
+
+    // #1b：正式记录与 cfg_rev 均已写入、标记尚未擦除时掉电，重启前滚不得再次 cfg_rev+1；
+    //      同时兼容旧版 8 B（v1）提交标记。
+    const auto curApn = context.data.apnConfig.read();
+    const auto curNet = context.data.netConfig.read();
+    CHECK(net_store::saveCandidate({.apn = curApn, .enable = curNet.enable}) == ESP_OK);
+    CHECK(store::writeBlob(store::kMqttCandidateKey, [&]() {
+              std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+              size_t len = 0U;
+              CHECK(store::readBlob(store::kMqttRecordKey, raw, len) == ESP_OK &&
+                    len == raw.size());
+              return raw;
+          }()) == ESP_OK);
+    const store::BearerCommitMarker postRevMarker{.flags = store::BearerCommitMarker::kNetFlag |
+                                                           store::BearerCommitMarker::kMqttFlag,
+                                                  .generation = 42U,
+                                                  .targetRev = afterFailRev};
+    const auto postRevRaw =
+        std::bit_cast<std::array<uint8_t, sizeof(postRevMarker)>>(postRevMarker);
+    CHECK(store::writeBlob(store::kBearerCommitKey, postRevRaw) == ESP_OK);
+    reboot();
+    CHECK(!mqttCandidatePresent() && context.storage.cfgRev() == afterFailRev);
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "after.fail.broker");
+    // 旧版 8 B v1 标记：正式记录已与候选一致时不重复递增 cfg_rev。
+    CHECK(net_store::saveCandidate({.apn = curApn, .enable = curNet.enable}) == ESP_OK);
+    CHECK(store::writeBlob(store::kMqttCandidateKey, [&]() {
+              std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+              size_t len = 0U;
+              CHECK(store::readBlob(store::kMqttRecordKey, raw, len) == ESP_OK &&
+                    len == raw.size());
+              return raw;
+          }()) == ESP_OK);
+    const std::array<uint8_t, store::BearerCommitMarker::kV1Bytes> v1Raw{
+        store::BearerCommitMarker::kVersionV1,
+        store::BearerCommitMarker::kNetFlag | store::BearerCommitMarker::kMqttFlag,
+        0U,
+        0U,
+        43U,
+        0U,
+        0U,
+        0U};
+    CHECK(store::writeBlob(store::kBearerCommitKey, v1Raw) == ESP_OK);
+    reboot();
+    CHECK(!mqttCandidatePresent() && context.storage.cfgRev() == afterFailRev);
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "after.fail.broker");
+
     // #2：kLink 提交时二次校验 TLS 组合约束（绕过 kNet 预检直接投递不带 host+port 的 TLS 切换）。
     const bool curMqttTls = context.data.mqttConfig.read().tls;
     const std::array badBearerTls{FieldWrite{KeyId::kMqttTls, curMqttTls ? "0" : "1"}};

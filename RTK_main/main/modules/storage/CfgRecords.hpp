@@ -44,7 +44,10 @@ inline constexpr fw::StoreKey kMqttCandidateKey{.ns = NVS_STORE_MQTT_NAMESPACE,
                                                 .help = "MQTT staged settings"};
 /** 承载组正式双写提交标记：写正式记录前落盘，全部完成后擦除；上电见此标记则从候选前滚。 */
 struct BearerCommitMarker {
-    static constexpr uint8_t kVersion = 1U;
+    static constexpr uint8_t kVersionV1 = 1U;
+    static constexpr uint8_t kVersion = 2U;
+    static constexpr size_t kV1Bytes = 8U;
+    static constexpr size_t kBytes = 12U;
     static constexpr uint8_t kNetFlag = 1U;
     static constexpr uint8_t kMqttFlag = 2U;
     static constexpr uint8_t kKnownFlags = kNetFlag | kMqttFlag;
@@ -53,16 +56,30 @@ struct BearerCommitMarker {
     uint8_t rsv0 = 0U;
     uint8_t rsv1 = 0U;
     uint32_t generation = 0U;
+    // 本次提交完成后应达到的 cfg_rev，用于掉电在 saveCfgRev 之后前滚时避免重复递增。
+    uint32_t targetRev = 0U;
 
-    /** @brief 校验提交标记头与代次。 @retval true 有效。 @note 纯函数。 */
-    [[nodiscard]] constexpr bool valid() const noexcept
+    /** @brief 校验标记公共头与代次。 @retval true 有效。 @note 纯函数。 */
+    [[nodiscard]] constexpr bool validHeader() const noexcept
     {
-        return ver == kVersion && rsv0 == 0U && rsv1 == 0U && flags != 0U &&
+        return rsv0 == 0U && rsv1 == 0U && flags != 0U &&
                (static_cast<unsigned>(flags) & ~static_cast<unsigned>(kKnownFlags)) == 0U &&
                generation != 0U;
     }
+
+    /** @brief 校验当前版本（v2）提交标记。 @retval true 有效。 @note 纯函数。 */
+    [[nodiscard]] constexpr bool valid() const noexcept
+    {
+        return ver == kVersion && validHeader();
+    }
+
+    /** @brief 校验旧版 8 B（v1）提交标记。 @retval true 有效。 @note 纯函数。 */
+    [[nodiscard]] constexpr bool validV1() const noexcept
+    {
+        return ver == kVersionV1 && validHeader();
+    }
 };
-static_assert(sizeof(BearerCommitMarker) == 8U);
+static_assert(sizeof(BearerCommitMarker) == BearerCommitMarker::kBytes);
 inline constexpr fw::StoreKey kBearerCommitKey{.ns = NVS_STORE_MQTT_NAMESPACE,
                                                .key = "cfg_cmt",
                                                .type = fw::StoreType::kBlob,

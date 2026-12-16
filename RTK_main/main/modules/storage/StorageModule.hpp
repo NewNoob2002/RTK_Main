@@ -41,6 +41,16 @@ public:
     /** @brief 一次提交同时影响两个组时记一次 cfg_rev，并分别生成两条事件。 @param first: 第一组。 @param second: 第二组。 @param src: 调用方。 @note kIo 或 kLink，NVS 可阻塞。 */
     void cfgChanged(settings::CfgGroup first, settings::CfgGroup second,
                     settings::Caller src) noexcept;
+    /** @brief 查询当前在途 MQTT cfg.set 携带的 if_rev。 @param caller: 调用方。 @param[out] expected: 期望 cfg_rev。 @retval true 需要复检 if_rev。 @note 仅 kLink。 */
+    [[nodiscard]] bool cfgExpectedRev(settings::Caller caller, uint32_t &expected) const noexcept
+    {
+        if (caller == settings::Caller::kMqtt && cfg_active_ != nullptr &&
+            cfg_active_->request.hasIfRev) {
+            expected = cfg_active_->request.ifRev;
+            return true;
+        }
+        return false;
+    }
     /** @brief 投递一条 MQTT cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
     [[nodiscard]] bool postCfgWork(mqtt::CfgWork &work) noexcept;
     /** @brief 投递承载组候选提交/回滚作业。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
@@ -250,7 +260,10 @@ private:
     void serveBearer() noexcept;
     void stageBearer(mqtt::CfgWork &work) noexcept;
     void recoverBearerCommit() noexcept;
-    [[nodiscard]] bool rollForwardBearerCommit(uint8_t flags) noexcept;
+    void clearBearerCommitMarker() noexcept;
+    [[nodiscard]] bool clearStaleBearerCommit() noexcept;
+    [[nodiscard]] bool rollForwardBearerCommit(uint8_t flags, uint32_t targetRev,
+                                               bool hasTargetRev) noexcept;
     [[nodiscard]] bool persistBearerRecords(const mqtt::BearerCandidate &candidate,
                                             const ApnConfig &apnCandidate,
                                             const mqtt::Config &committedMqtt,
@@ -272,6 +285,7 @@ private:
     mqtt::BearerWork *bearer_pending_{};
     mqtt::BearerWork *bearer_active_{};
     uint32_t bearer_generation_{};
+    bool bearer_commit_dirty_{};
     settings::Ticket cfg_ticket_{};
     std::array<mqtt::CfgEvent, mqtt::kCfgEventCapacity> cfg_events_{};
     uint32_t cfg_event_seq_{};

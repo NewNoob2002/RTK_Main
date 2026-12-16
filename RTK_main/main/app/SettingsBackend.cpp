@@ -752,6 +752,11 @@ fw::Result postGnssGroup(void *ctx, std::span<const settings::FieldWrite> fields
             return fw::Result::kInvalidArg;
         }
     }
+    uint32_t expectedRev = 0U;
+    if (context(ctx).storage.cfgExpectedRev(caller, expectedRev)) {
+        cmd.argLen = kApplyCfgGroupIfRevArgBytes;
+        std::memcpy(&cmd.args[kApplyCfgGroupArgBytes], &expectedRev, sizeof(expectedRev));
+    }
     return postSettingCommand(ctx, Owner::kGnss, cmd, caller, out);
 }
 

@@ -78,7 +78,6 @@ uint8_t cfgCodeFromError(settings::Error error) noexcept
 }
 
 constexpr int32_t kCfgBadRequestDetail = 2;
-constexpr int32_t kCfgConflictDetail = 3;
 
 /** @brief 校验 cfg.set 切换 TLS 时是否同单携带 host 与 port。 @param request: 交接请求。 @param tlsId: TLS 键。 @param hostId: host 键。 @param portId: port 键。 @param currentTls: 当前正式 TLS 状态。 @retval 约束满足。 @note 纯函数。 */
 bool cfgTlsSwitchValid(const mqtt::CfgRequest &request, settings::KeyId tlsId,
@@ -106,38 +105,42 @@ bool cfgTlsSwitchValid(const mqtt::CfgRequest &request, settings::KeyId tlsId,
     return nextTls == currentTls || (hasHost && hasPort);
 }
 
-/** @brief 写入承载组双写提交标记。 @param candidate: 候选元信息。 @retval 写入成功。 @note 仅 kLink，可阻塞。 */
-bool writeBearerCommitMarker(const mqtt::BearerCandidate &candidate) noexcept
+/** @brief 写入承载组双写提交标记（含目标 cfg_rev，供掉电前滚防重增）。 @param candidate: 候选元信息。 @param targetRev: 提交完成后目标 cfg_rev。 @retval 写入成功。 @note 仅 kLink，可阻塞。 */
+bool writeBearerCommitMarker(const mqtt::BearerCandidate &candidate, uint32_t targetRev) noexcept
 {
     const unsigned bits = (candidate.netChanged ? store::BearerCommitMarker::kNetFlag : 0U) |
                           (candidate.mqttChanged ? store::BearerCommitMarker::kMqttFlag : 0U);
     // kNetFlag/kMqttFlag 仅占低 2 位，窄化安全。
     const auto flags = static_cast<uint8_t>(bits);
-    const store::BearerCommitMarker marker{.flags = flags, .generation = candidate.generation};
+    const store::BearerCommitMarker marker{
+        .flags = flags, .generation = candidate.generation, .targetRev = targetRev};
     const auto raw = std::bit_cast<std::array<uint8_t, sizeof(marker)>>(marker);
     return store::writeBlob(store::kBearerCommitKey, raw) == ESP_OK;
 }
 
-/** @brief 读取承载组双写提交标记。 @param[out] out: 有效标记。 @retval true 存在且有效。 @note 启动期，可阻塞。 */
-bool readBearerCommitMarker(store::BearerCommitMarker &out) noexcept
+/** @brief 读取承载组双写提交标记，兼容旧版 8 B（v1）记录。 @param[out] out: 有效标记。 @param[out] hasTargetRev: true 表示 v2 含 targetRev。 @retval true 存在且有效。 @note 启动期，可阻塞。 */
+bool readBearerCommitMarker(store::BearerCommitMarker &out, bool &hasTargetRev) noexcept
 {
+    hasTargetRev = false;
     std::array<uint8_t, sizeof(store::BearerCommitMarker)> raw{};
     size_t len = 0U;
-    if (store::readBlob(store::kBearerCommitKey, raw, len) != ESP_OK || len != raw.size()) {
+    if (store::readBlob(store::kBearerCommitKey, raw, len) != ESP_OK) {
         return false;
     }
     const auto marker = std::bit_cast<store::BearerCommitMarker>(raw);
-    if (!marker.valid()) {
-        return false;
+    if (len == sizeof(store::BearerCommitMarker)) {
+        if (!marker.valid()) {
+            return false;
+        }
+        out = marker;
+        hasTargetRev = true;
+        return true;
     }
-    out = marker;
-    return true;
-}
-
-/** @brief 清除承载组双写提交标记。 @note 启动期或 kLink，可阻塞。 */
-void clearBearerCommitMarker() noexcept
-{
-    static_cast<void>(store::eraseBlob(store::kBearerCommitKey));
+    if (len == store::BearerCommitMarker::kV1Bytes && marker.validV1()) {
+        out = marker;
+        return true;
+    }
+    return false;
 }
 
 /** @brief 把设置服务轮询结果映射为 cfg 协议码。 @param state: 轮询状态。 @param result: 命令结果。 @retval 协议结果码。 */
@@ -767,8 +770,30 @@ bool StorageModule::postBearerWork(mqtt::BearerWork &work) noexcept
     return free;
 }
 
-/** @brief 执行承载组提交标记指示的候选前滚。 @param flags: 标记位。 @retval true 前滚成功或候选缺失（可清理标记），false 写 NVS 失败需保留现场。 @note 仅启动任务，可阻塞。 */
-bool StorageModule::rollForwardBearerCommit(uint8_t flags) noexcept
+/** @brief 清除承载组双写提交标记；擦除失败时置脏标记以阻断后续覆盖写。 @note 启动期或 kLink，可阻塞。 */
+void StorageModule::clearBearerCommitMarker() noexcept
+{
+    bearer_commit_dirty_ = store::eraseBlob(store::kBearerCommitKey) != ESP_OK;
+}
+
+/** @brief 后续承载/MQTT 写入前清除遗留提交标记与候选，防止重启前滚用旧候选覆盖新配置。 @retval true 标记已清或本无遗留，false NVS 擦除失败。 @note 仅 kLink，可阻塞。 */
+bool StorageModule::clearStaleBearerCommit() noexcept
+{
+    if (!bearer_commit_dirty_) {
+        return true;
+    }
+    if (store::eraseBlob(store::kBearerCommitKey) != ESP_OK) {
+        return false;
+    }
+    bearer_commit_dirty_ = false;
+    static_cast<void>(net_store::clearCandidate());
+    clearMqttCandidate();
+    return true;
+}
+
+/** @brief 执行承载组提交标记指示的候选前滚。 @param flags: 标记位。 @param targetRev: 目标 cfg_rev。 @param hasTargetRev: true 表示 v2 含目标 cfg_rev。 @retval true 前滚成功或候选缺失（可清理标记），false 写 NVS 失败需保留现场。 @note 仅启动任务，可阻塞。 */
+bool StorageModule::rollForwardBearerCommit(uint8_t flags, uint32_t targetRev,
+                                            bool hasTargetRev) noexcept
 {
     const bool needNet = (flags & store::BearerCommitMarker::kNetFlag) != 0U;
     const bool needMqtt = (flags & store::BearerCommitMarker::kMqttFlag) != 0U;
@@ -777,33 +802,45 @@ bool StorageModule::rollForwardBearerCommit(uint8_t flags) noexcept
         (needMqtt && !loadMqttCandidate(s_bearer.oldMqtt))) {
         return true;
     }
-    if (needNet && net_store::save({.apn = netCand.apn, .enable = net_view_.enable}) != ESP_OK) {
+    const bool writeNet = needNet && !apnBearerEqual(ctx().data.apnConfig.read(), netCand.apn);
+    s_bearer.mqtt = ctx().data.mqttConfig.read();
+    const bool writeMqtt = needMqtt && !mqttBearerEqual(s_bearer.mqtt, s_bearer.oldMqtt);
+    if (writeNet && net_store::save({.apn = netCand.apn, .enable = net_view_.enable}) != ESP_OK) {
         return false;
     }
-    if (needMqtt) {
-        s_bearer.mqtt = ctx().data.mqttConfig.read();
+    if (writeMqtt) {
         copyBearerFields(s_bearer.oldMqtt, s_bearer.mqtt);
         if (!writeMqttRecord(s_bearer.mqtt)) {
             return false;
         }
     }
-    if (needNet) {
+    if (writeNet) {
         publishApn(netCand.apn);
     }
-    if (needMqtt) {
+    if (writeMqtt) {
         ctx().data.mqttConfig.write(s_bearer.mqtt);
     }
-    static_cast<void>(cfg_rev_.fetch_add(1U));
-    saveCfgRev();
+    // v2 标记按目标 cfg_rev 判定（已达目标则说明掉电发生在 saveCfgRev 之后，不再重复递增）；
+    // 旧版 8 B v1 标记无 targetRev，仅在确实补写了正式记录时递增。
+    const bool needRev =
+        hasTargetRev ? (static_cast<int32_t>(cfgRev() - targetRev) < 0) : (writeNet || writeMqtt);
+    if (needRev) {
+        static_cast<void>(cfg_rev_.fetch_add(1U));
+        saveCfgRev();
+    }
     return true;
 }
 
 /** @brief 上电检查承载组提交标记：若存在未完成的双写提交则前滚候选，否则清除遗留候选。 @note 仅启动任务，可阻塞。 */
 void StorageModule::recoverBearerCommit() noexcept
 {
+    bearer_commit_dirty_ = false;
     store::BearerCommitMarker marker{};
-    if (!ctx().bootConfig.safeDefaults && net_view_.available && readBearerCommitMarker(marker)) {
-        if (!rollForwardBearerCommit(marker.flags)) {
+    bool hasTargetRev = false;
+    if (!ctx().bootConfig.safeDefaults && net_view_.available &&
+        readBearerCommitMarker(marker, hasTargetRev)) {
+        if (!rollForwardBearerCommit(marker.flags, marker.targetRev, hasTargetRev)) {
+            bearer_commit_dirty_ = true;
             FW_LOGW(fw::TraceCat::kStore, "bearer commit recovery deferred due to NVS error");
             return;
         }
@@ -816,8 +853,8 @@ void StorageModule::recoverBearerCommit() noexcept
 /** @brief 校验当前 MQTT 写入命令的 if_rev 是否仍匹配。 @param cmd: 正在执行的命令。 @retval true 版本已冲突。 @note 仅 kLink。 */
 bool StorageModule::cfgIfRevMismatch(const fw::Command &cmd) const noexcept
 {
-    return settings::cfgCaller(cmd) == settings::Caller::kMqtt && cfg_active_ != nullptr &&
-           cfg_active_->request.hasIfRev && cfg_active_->request.ifRev != cfgRev();
+    uint32_t expected = 0U;
+    return cfgExpectedRev(settings::cfgCaller(cmd), expected) && expected != cfgRev();
 }
 
 /** @brief 在 kLink 校验 TLS 组合约束与 if_rev，并提交 cfg.set 到设置服务或 bearer 暂存。 @param work: 当前作业。 @note 仅 kLink。 */
@@ -895,10 +932,8 @@ void StorageModule::serveCfg() noexcept
 /** @brief 暂存一条 bearer cfg.set 候选，正式记录保持生效。 @param work: 已通过 TLS 组合校验的作业。 @note 仅 kLink，可阻塞。 */
 void StorageModule::stageBearer(mqtt::CfgWork &work) noexcept
 {
-    uint32_t generation = (bearer_generation_ + 1U) & mqtt::staged::kGenerationMask;
-    if (generation == 0U) {
-        generation = 1U;
-    }
+    const uint32_t nextGen = (bearer_generation_ + 1U) & mqtt::staged::kGenerationMask;
+    const uint32_t generation = nextGen == 0U ? 1U : nextGen;
     if (!mqtt::staged::tryClaim(mqtt::StagedKind::kBearer, generation)) {
         finishCfg(mqtt::kCfgCodeBusy);
         return;
@@ -931,15 +966,14 @@ void StorageModule::stageBearer(mqtt::CfgWork &work) noexcept
         abortClaim(mqtt::kCfgCodeOk);
         return;
     }
-    bool failed = false;
-    if (netChanged) {
-        failed = net_store::saveCandidate(
-                     {.apn = scratch.apn, .enable = data.netConfig.read().enable}) != ESP_OK;
+    if (!clearStaleBearerCommit()) {
+        abortClaim(mqtt::kCfgCodeStorage);
+        return;
     }
-    if (!failed && mqttChanged) {
-        failed = !writeMqttCandidate(scratch.mqtt);
-    }
-    if (failed) {
+    const bool netOk =
+        !netChanged || net_store::saveCandidate(
+                           {.apn = scratch.apn, .enable = data.netConfig.read().enable}) == ESP_OK;
+    if (!netOk || (mqttChanged && !writeMqttCandidate(scratch.mqtt))) {
         static_cast<void>(net_store::clearCandidate());
         clearMqttCandidate();
         abortClaim(mqtt::kCfgCodeStorage);
@@ -995,7 +1029,7 @@ bool StorageModule::persistBearerRecords(const mqtt::BearerCandidate &candidate,
     s_bearer.oldApn = data.apnConfig.read();
     const auto oldNet = data.netConfig.read();
     const bool twoRecords = candidate.netChanged && candidate.mqttChanged;
-    if (twoRecords && !writeBearerCommitMarker(candidate)) {
+    if (twoRecords && !writeBearerCommitMarker(candidate, cfgRev() + 1U)) {
         return false;
     }
     bool wroteNet = false;
@@ -1013,6 +1047,8 @@ bool StorageModule::persistBearerRecords(const mqtt::BearerCandidate &candidate,
             net_store::save({.apn = s_bearer.oldApn, .enable = oldNet.enable}) != ESP_OK) {
             FW_LOGE(fw::TraceCat::kStore, "bearer rollback: net record restore failed");
             keepRecovery = twoRecords;
+            // 回滚失败后保留标记与候选供立即重启前滚；置脏标记使后续承载/MQTT 写先清旧标记。
+            bearer_commit_dirty_ = twoRecords;
             return false;
         }
         if (twoRecords) {
@@ -1780,6 +1816,9 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch, settings::Caller src,
                          apn.pass != previous.pass || apn.auth != previous.auth;
     // 同值也要刷新尚未就绪的拨号令牌，防止接受旧 Ready。
     const bool save = changed || patch.hasEnable || previous.configured != apn.configured;
+    if (save && !clearStaleBearerCommit()) {
+        return fw::Result::kIoError;
+    }
     const esp_err_t saved = save ? net_store::save({.apn = apn, .enable = enable}) : ESP_OK;
     if (saved != ESP_OK) {
         return store::mapStoreError(saved);

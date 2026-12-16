@@ -11,10 +11,10 @@
         "data": {
           "keys": [
             {"k": "gnss.rate", "type": "enum", "mode": "rw", "min": 1, "max": 20, "enum": [1, 2, 5, 10, 20]},
-            {"k": "gnss.out.gga", "type": "enum", "mode": "rw", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
-            {"k": "gnss.out.gsa", "type": "enum", "mode": "rw", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
-            {"k": "gnss.out.gsv", "type": "enum", "mode": "rw", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
-            {"k": "gnss.out.gst", "type": "enum", "mode": "rw", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]}
+            {"k": "gnss.out.gga", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
+            {"k": "gnss.out.gsa", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
+            {"k": "gnss.out.gsv", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
+            {"k": "gnss.out.gst", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]}
           ],
           "page": 0,
           "pages": 11,

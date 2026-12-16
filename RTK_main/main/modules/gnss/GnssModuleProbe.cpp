@@ -246,8 +246,10 @@ void GnssModule::tickPendingApply(uint32_t nowMs) noexcept
 
 void GnssModule::settlePendingApply(bool landed, bool nack, uint32_t nowMs) noexcept
 {
-    fw::Result saveRes = fw::Result::kIoError;
-    if (landed && !nack) {
+    // 异步重配落地前复检期望 cfg_rev，避免在途期间其他入口并发提交绕过版本冲突。
+    const bool conflict = pending_has_if_rev_ && pending_if_rev_ != ctx().storage.cfgRev();
+    fw::Result saveRes = conflict ? fw::Result::kInvalidState : fw::Result::kIoError;
+    if (!conflict && landed && !nack) {
         const auto &rover = ensureRoverCfg();
         const auto gate = pending_gate_change_ ? pending_gate_cfg_ : gga_gate_cfg_;
         saveRes = saveUserConfig(rover.rateHz, rover.gsv, out_cfg_, gate);
@@ -261,6 +263,8 @@ void GnssModule::settlePendingApply(bool landed, bool nack, uint32_t nowMs) noex
         rollbackPendingApply(nowMs);
     }
     pending_gate_change_ = false;
+    pending_has_if_rev_ = false;
+    pending_if_rev_ = 0U;
     publishStatus(nowMs);
     if (fw::isOk(saveRes)) {
         if (rateChanged || gateChanged) {
@@ -268,8 +272,9 @@ void GnssModule::settlePendingApply(bool landed, bool nack, uint32_t nowMs) noex
         }
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
-    const bool applyFailed = nack || !landed;
-    completeSetting(applyTicketSeq_, saveRes, applyFailed ? kGnssApplyFailDetail : 0);
+    const bool applyFailed = !conflict && (nack || !landed);
+    const int32_t detail = conflict ? kCfgConflictDetail : (applyFailed ? kGnssApplyFailDetail : 0);
+    completeSetting(applyTicketSeq_, saveRes, detail);
 }
 
 void GnssModule::finishPendingApplySuccess() noexcept
@@ -311,6 +316,8 @@ void GnssModule::restorePendingApply() noexcept
         ensureRoverCfg().rateHz = pending_prev_rate_;
     }
     pending_gate_change_ = false;
+    pending_has_if_rev_ = false;
+    pending_if_rev_ = 0U;
     pending_apply_ = PendingApply::kNone;
     apply_deferred_ = false;
     pending_seq_ = 0U;

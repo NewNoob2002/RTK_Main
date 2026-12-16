@@ -278,7 +278,7 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     if ((patch.mask & kMqttUserPatch) != 0U) {
         cfg.user = normalize(v.user, sn.data());
     }
-    if (cfg != previous && save(cfg) != ESP_OK) {
+    if (cfg != previous && (!clearStaleBearerCommit() || save(cfg) != ESP_OK)) {
         result.status = fw::Result::kIoError;
         return;
     }

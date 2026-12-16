@@ -173,6 +173,10 @@ esp_err_t nvs_erase_all(nvs_handle_t handle)
 /** @brief 删除测试命名空间中的键。 */
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
 {
+    const esp_err_t injected = key_fail_check(key);
+    if (injected != ESP_OK) {
+        return injected;
+    }
     shim_nvs_entry_t *entry = find_entry(handle, key);
     if (entry == NULL) {
         return ESP_ERR_NVS_NOT_FOUND;

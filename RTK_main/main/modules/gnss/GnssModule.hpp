@@ -906,6 +906,8 @@ private:
     uint8_t pending_prev_rate_ = 0U;
     bool pending_gate_change_ = false;
     ::gnss::GgaGateConfig pending_gate_cfg_{};
+    bool pending_has_if_rev_ = false;
+    uint32_t pending_if_rev_ = 0U;
 
     uint32_t pending_seq_ = 0U;
     uint32_t pending_deadline_ms_ = 0U;

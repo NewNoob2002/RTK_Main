@@ -2359,6 +2359,50 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(s_context->settings.poll(restoreTicket, restoreResult) == settings::PollState::kDone);
     CHECK(fw::isOk(restoreResult.status));
     CHECK(getUserConfig(nvs)->rate == savedRate && getUserConfig(nvs)->ggaMinSats == savedMinSats);
+    // G6 复审回归：GNSS 异步提交在 kIo 落地前复检 if_rev，在途并发修改须回滚并返回 VERSION_CONFLICT。
+    const auto makeCfgGroupCmd = [](uint8_t mask, uint8_t rate, uint8_t minSats, uint32_t ifRev) {
+        fw::Command cmd{.target = app::id(app::ModuleKind::kGnss),
+                        .verb = static_cast<uint8_t>(app::GnssSubVerb::kApplyCfgGroup),
+                        .argLen = app::kApplyCfgGroupIfRevArgBytes};
+        cmd.args[0] = mask;
+        cmd.args[1] = rate;
+        cmd.args[2] = minSats;
+        std::memcpy(&cmd.args[app::kApplyCfgGroupArgBytes], &ifRev, sizeof(ifRev));
+        return cmd;
+    };
+    const uint32_t asyncRevBefore = s_context->storage.cfgRev();
+    rtos::Ticket asyncTicket{};
+    CHECK(fw::isOk(executor.post(makeCfgGroupCmd(3U, 2U, 12U, asyncRevBefore),
+                                 rtos::Caller::kConsole, asyncTicket)));
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(50U);
+    // 接收机改速在途时，其他入口并发提交推进 cfg_rev。
+    s_context->storage.cfgChanged(settings::CfgGroup::kNetLost, settings::Caller::kWeb);
+    CHECK(s_context->storage.cfgRev() == asyncRevBefore + 1U);
+    advance(800U);
+    fw::CommandResult asyncRes{};
+    CHECK(executor.poll(asyncTicket, asyncRes) == rtos::PollState::kDone);
+    CHECK(asyncRes.status == fw::Result::kInvalidState);
+    CHECK(asyncRes.detail == app::kCfgConflictDetail);
+    advance(1200U);
+    CHECK(s_f9pLastRateMeasMs == 200U);
+    CHECK(getUserConfig(nvs)->rate == savedRate && getUserConfig(nvs)->ggaMinSats == savedMinSats);
+    CHECK(s_context->data.ggaGateStatus.read().minSats == savedMinSats);
+    CHECK(s_context->storage.cfgRev() == asyncRevBefore + 1U);
+    // 同步路径（仅门控阈值，无接收机重配）：命令在 kIo 排队期间并发推进 cfg_rev 也须拦截。
+    const uint32_t syncRevBefore = s_context->storage.cfgRev();
+    rtos::Ticket syncTicket{};
+    CHECK(fw::isOk(executor.post(makeCfgGroupCmd(2U, 0U, 12U, syncRevBefore),
+                                 rtos::Caller::kConsole, syncTicket)));
+    s_context->storage.cfgChanged(settings::CfgGroup::kNetLost, settings::Caller::kWeb);
+    rtos::ExecutorTestAccess::drain(executor);
+    fw::CommandResult syncRes{};
+    CHECK(executor.poll(syncTicket, syncRes) == rtos::PollState::kDone);
+    CHECK(syncRes.status == fw::Result::kInvalidState);
+    CHECK(syncRes.detail == app::kCfgConflictDetail);
+    CHECK(getUserConfig(nvs)->ggaMinSats == savedMinSats);
+    CHECK(s_context->data.ggaGateStatus.read().minSats == savedMinSats);
+    CHECK(s_context->storage.cfgRev() == syncRevBefore + 1U);
     CHECK(s_context->settings.domain("gnss.out.gga", domain) && domain.enumCount == 3U);
     CHECK(s_context->settings.get("gnss.out.gga", got) && got.textView() == "0.5");
     app::data::GnssOutConfig persistedOut{};

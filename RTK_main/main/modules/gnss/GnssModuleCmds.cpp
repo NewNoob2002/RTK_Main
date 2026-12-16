@@ -361,6 +361,8 @@ void GnssModule::cmdSetRate(const fw::Command &cmd, uint32_t nowMs,
     }
     // 两阶段提交（ADR-0012 §2.4）：先暂存并重配，成功后才写 NVS；失败由 tickPendingApply 回滚。
     rate_caller_ = settings::cfgCaller(cmd);
+    pending_has_if_rev_ = false;
+    pending_if_rev_ = 0U;
     pending_prev_rate_ = ensureRoverCfg().rateHz;
     ensureRoverCfg().rateHz = cmd.args[0];
     pending_apply_ = PendingApply::kRate;
@@ -560,6 +562,16 @@ void GnssModule::cmdApplyCfgGroup(const fw::Command &cmd, uint32_t nowMs,
         result.status = validation;
         return;
     }
+    // 复检 kLink 随作业传入的期望 cfg_rev，避免排队期间并发写入绕过版本冲突。
+    if (cmd.argLen == kApplyCfgGroupIfRevArgBytes) {
+        uint32_t expectedRev = 0U;
+        std::memcpy(&expectedRev, &cmd.args[kApplyCfgGroupArgBytes], sizeof(expectedRev));
+        if (expectedRev != ctx().storage.cfgRev()) {
+            result.status = fw::Result::kInvalidState;
+            result.detail = kCfgConflictDetail;
+            return;
+        }
+    }
     const auto &rover = ensureRoverCfg();
     const bool rateChanged = nextRate != rover.rateHz;
     const bool gateChanged =
@@ -581,8 +593,8 @@ fw::Result GnssModule::validateCfgGroup(const fw::Command &cmd, uint8_t &nextRat
 {
     constexpr uint8_t kRateBit = 1U;
     constexpr uint8_t kGateBit = 2U;
-    if (cmd.argLen != kApplyCfgGroupArgBytes || cmd.args[0] == 0U ||
-        (cmd.args[0] & ~(kRateBit | kGateBit)) != 0U) {
+    if ((cmd.argLen != kApplyCfgGroupArgBytes && cmd.argLen != kApplyCfgGroupIfRevArgBytes) ||
+        cmd.args[0] == 0U || (cmd.args[0] & ~(kRateBit | kGateBit)) != 0U) {
         return fw::Result::kInvalidArg;
     }
     const bool rateBit = (cmd.args[0] & kRateBit) != 0U;
@@ -669,6 +681,11 @@ void GnssModule::stageCfgGroupRate(const fw::Command &cmd, uint8_t nextRate,
     rover.rateHz = nextRate;
     pending_gate_change_ = gateChanged;
     pending_gate_cfg_ = nextGate;
+    pending_has_if_rev_ = cmd.argLen == kApplyCfgGroupIfRevArgBytes;
+    pending_if_rev_ = 0U;
+    if (pending_has_if_rev_) {
+        std::memcpy(&pending_if_rev_, &cmd.args[kApplyCfgGroupArgBytes], sizeof(pending_if_rev_));
+    }
     pending_apply_ = PendingApply::kRate;
     apply_deferred_ = controller().state() == ::gnss::State::kMaintenance;
     if (!apply_deferred_) {

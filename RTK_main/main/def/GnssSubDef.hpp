@@ -29,11 +29,14 @@ enum class GnssSubVerb : uint8_t {
         18, // G6-2：同一单原子提交定位频率与 GGA 门控（args[0]=mask, [1]=rate, [2]=minSats）。
 };
 
-// G6-2：cfg 组写命令的固定参数长度。
+// G6-2：cfg 组写命令的参数长度：无 if_rev 为 3 B，附带 u32 小端期望 cfg_rev 为 7 B。
 inline constexpr uint8_t kApplyCfgGroupArgBytes = 3U;
+inline constexpr uint8_t kApplyCfgGroupIfRevArgBytes = 7U;
 
 // G6-2：cfg.set 的 GNSS 执行方 NACK 通过 CommandResult.detail 区分于普通存储失败。
 inline constexpr int32_t kGnssApplyFailDetail = 1;
+// G6-2：cfg.set 的 if_rev 版本冲突通过 CommandResult.detail 区分于普通非法状态。
+inline constexpr int32_t kCfgConflictDetail = 3;
 
 // 关机 kSave 阶段 kIo 队尾栅栏命令字（与 StorageModule::kSaveFence 对称，非对外协议值）。
 inline constexpr uint8_t kGnssSaveFenceVerb = 253U;
