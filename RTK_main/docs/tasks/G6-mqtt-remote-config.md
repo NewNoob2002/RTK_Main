@@ -76,3 +76,5 @@
 
 发现并修复：① kLink 栈溢出（stageBearer 帧 1184 B）→ 承载组大对象移静态草稿区，setMqttGroupCmd/saveTo 同理；② kNet 栈溢出（TLS→明文试连峰值 3200 B > 3072 B）→ kNetStackBytes 恢复 4096。修复后峰值余栈 link 720 B、net 896 B。
 备注：不可达 broker 的回滚 reason 为 `tls`（TLS 握手阶段失败），符合当前映射。
+
+复审修复后回归（2026-12-16，固件 `4aa3dca`，Wi-Fi OTA）：错误 broker 192.0.2.1 暂存→21 s 回滚，dev.cfg applied=false reason=tls，cfg_rev 不变；TLS→明文提交 applied=true（cfg_rev+1），明文会话 cfg.set → 7、cfg.get 正常；APN+MQTT 双记录同单提交 applied=true，重启后两条正式记录保持、cfg_rev 未重复前滚（提交标记已清除）；本地 console 恢复 ctnet/8883/TLS。峰值余栈 link 576 B、net 912 B。试连期 BUSY 探测因提交过快（约 3 s）未命中窗口，由主机检查覆盖。
