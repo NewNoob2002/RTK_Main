@@ -24,4 +24,8 @@ function(rtk_strict_warnings target)
         -Wunused-parameter
         -Wsign-compare)
     target_compile_options(${target} PRIVATE ${RTK_STRICT_WARNING_FLAGS})
+    # ESP-IDF 目标构建输出每函数静态栈帧（.su）与调用图（.ci），供 G7d-stack-budget 门禁校验。
+    if(ESP_PLATFORM AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(${target} PRIVATE -fstack-usage -fcallgraph-info=su)
+    endif()
 endfunction()

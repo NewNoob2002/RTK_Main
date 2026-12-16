@@ -279,6 +279,64 @@ void checkFailure(std::string_view scenario, const Blob &golden)
     expectNoRepeat();
 }
 
+/** @brief 自动遍历旧 EEPROM 迁移（0..N）每个 NVS 变更切点断电后重启动的最终收敛性。 */
+void checkPowerLossCuts(const Blob &golden)
+{
+    seed(golden);
+    fake_nvs_snapshot();
+    unsigned totalCuts = 0U;
+    for (unsigned cut = 0U; cut <= 64U; ++cut) {
+        fake_nvs_restore();
+        s_scratch_calls = 0U;
+        s_summary_logs = 0U;
+        fake_nvs_power_loss_arm(cut);
+        boot();
+        const bool tripped = fake_nvs_power_loss_tripped();
+        fake_nvs_power_loss_disarm();
+        // 断电重启后再走一次正常启动迁移，所有切点都必须收敛为完整身份且无损坏。
+        fake_nvs_fail_init(false, ESP_OK);
+        boot();
+        expectDone("v1");
+        expectIdentity("202061126", kGoldenPn);
+        expectBlob(NVS_STORE_SYSTEM_PARTITION, "eeprom", "eeprom", golden);
+        expectNoRepeat();
+        if (!tripped) {
+            totalCuts = cut;
+            break;
+        }
+    }
+    check(totalCuts >= 4U);
+}
+
+/** @brief 验证旧 EEPROM 迁移遇瞬态读错时不得误写 done=none，恢复后可正常完成迁移。 */
+void checkTransientReadError(const Blob &golden)
+{
+    seed(golden);
+    // 先创建 mig 命名空间（写入 layout），确保 findDoneMarker 会实际进入 nvs_find_key("done")。
+    const auto mig = open(NVS_STORE_CFG_PARTITION, NVS_STORE_MIG_NAMESPACE, NVS_READWRITE);
+    check(nvs_set_u16(mig, NVS_STORE_LAYOUT_KEY, 1U) == ESP_OK && nvs_commit(mig) == ESP_OK);
+    nvs_close(mig);
+    // 1. 读 mig/done 瞬态 I/O 失败：跳过本次迁移，不写 done 标记，不破坏源数据。
+    fake_nvs_fail_key_read("done", ESP_FAIL);
+    boot();
+    expectMissing(NVS_STORE_MIG_NAMESPACE, "done");
+    expectMissing(NVS_STORE_FACTORY_NAMESPACE, "sn");
+    expectBlob(NVS_STORE_SYSTEM_PARTITION, "eeprom", "eeprom", golden);
+
+    // 2. 读 eeprom 瞬态 I/O 失败：同样不得写 done=none，保留重试机会。
+    fake_nvs_fail_key_read("eeprom", ESP_FAIL);
+    boot();
+    expectMissing(NVS_STORE_MIG_NAMESPACE, "done");
+    expectBlob(NVS_STORE_SYSTEM_PARTITION, "eeprom", "eeprom", golden);
+
+    // 3. 瞬态故障消失后正常完成迁移并保持幂等。
+    boot();
+    expectDone("v1");
+    expectStats(2280U, {2U, 0U, 0U});
+    expectIdentity("202061126", kGoldenPn);
+    expectNoRepeat();
+}
+
 /** @brief 无源、不支持长度、全空源均只按其约定提交元数据。 */
 void checkEmpty(std::string_view scenario)
 {
@@ -487,6 +545,69 @@ void checkLayoutShort()
           ntripRecord.fields.interval == 10U);
 }
 
+/** @brief 遍历 layout=0 升级路径全部断电切点（0..N），确认保护域不丢、重跑必收敛到 layout=1。 */
+void checkLayoutPowerLossCuts()
+{
+    boot();
+    const std::array userSpaces{"rtk", "http", "ntrip", "gnss", "link", "mqtt", "wifi"};
+    for (const auto *ns : userSpaces) {
+        seedCfgBlob(ns, "marker", kMarker);
+    }
+    for (const auto *ns : {"fence", "ca", "fac", "mig"}) {
+        seedCfgBlob(ns, "marker", kMarker);
+    }
+    const auto backup = open(kSystem, "facbk", NVS_READWRITE);
+    check(nvs_set_blob(backup, "marker", kMarker.data(), kMarker.size()) == ESP_OK);
+    check(nvs_commit(backup) == ESP_OK);
+    nvs_close(backup);
+    seedLayout(0U);
+
+    fake_nvs_snapshot();
+    unsigned totalCuts = 0U;
+    for (unsigned cut = 0U; cut <= 64U; ++cut) {
+        fake_nvs_restore();
+        fake_nvs_power_loss_arm(cut);
+        check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+        const bool tripped = fake_nvs_power_loss_tripped();
+        fake_nvs_power_loss_disarm();
+
+        // 模拟断电后重启重试：无论断在哪一步，都必须收敛到 layout=1 且保护域完整。
+        check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+        expectLayout(1U);
+        for (const auto *ns : userSpaces) {
+            expectMissing(ns, "marker");
+        }
+        for (const auto *ns : {"fence", "ca", "fac", "mig"}) {
+            expectBlob(kCfg, ns, "marker", kMarker);
+        }
+        expectBlob(kSystem, "facbk", "marker", kMarker);
+        if (!tripped) {
+            totalCuts = cut;
+            break;
+        }
+    }
+    check(totalCuts >= 2U);
+}
+
+/** @brief 验证 mig/layout 遇瞬态读错时不得误判为缺键或旧版清库，恢复后可正常迁移。 */
+void checkLayoutTransientReadError()
+{
+    boot();
+    seedCfgBlob("ntrip", "marker", kMarker);
+    seedLayout(0U);
+    fake_nvs_reset_mutations();
+    fake_nvs_fail_key_read("layout", ESP_FAIL);
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    // 瞬态读错期间零写入、用户数据与原 layout=0 均保持不变。
+    check(fake_nvs_mutations() == 0U);
+    expectLayout(0U);
+    expectBlob(kCfg, "ntrip", "marker", kMarker);
+    // 故障恢复后正常执行旧布局升级。
+    check(app::store::migrateCfgLayout() == app::store::LayoutStatus::kCompatible);
+    expectLayout(1U);
+    expectMissing("ntrip", "marker");
+}
+
 /** @brief 派发布局版本检查场景。 */
 void checkLayout(std::string_view scenario)
 {
@@ -496,6 +617,10 @@ void checkLayout(std::string_view scenario)
         checkLayoutFuture();
     } else if (scenario == "old") {
         checkLayoutOld();
+    } else if (scenario == "power_loss_cuts") {
+        checkLayoutPowerLossCuts();
+    } else if (scenario == "read_error") {
+        checkLayoutTransientReadError();
     } else {
         check(scenario == "short");
         checkLayoutShort();
@@ -541,6 +666,10 @@ int main(int argc, char **argv)
             checkExistingType(golden);
         } else if (scenario.ends_with("_failure")) {
             checkFailure(scenario, golden);
+        } else if (scenario == "power_loss_cuts") {
+            checkPowerLossCuts(golden);
+        } else if (scenario == "read_error_transient") {
+            checkTransientReadError(golden);
         } else {
             check(scenario == "golden" || scenario == "freset");
             checkGolden(golden, scenario == "freset");

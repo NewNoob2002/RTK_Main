@@ -135,6 +135,8 @@ struct Memory {
     bool failMeta{};
     bool failSlotWrite{};
     bool failSlotErase{};
+    bool failReadAll{};
+    const char *failReadKey{};
 };
 
 /** @brief 取模拟键下标。 @param key: 槽或元数据键。 @retval 模拟键下标。 */
@@ -153,6 +155,11 @@ Backend backend(Memory &storage)
         [](void *ctx, const char *key, std::span<uint8_t> out, size_t &size) noexcept {
             // 后端只绑定本测试中的 Memory。
             auto &mem = *static_cast<Memory *>(ctx);
+            if (mem.failReadAll ||
+                (mem.failReadKey != nullptr && std::string_view(key) == mem.failReadKey)) {
+                size = 0U;
+                return Status::kIoError;
+            }
             const auto index = indexOf(key);
             size = mem.sizes[index];
             if (size == 0U) {
@@ -1528,6 +1535,44 @@ void timeCheck()
     assert(time.stamp(21U).ms == 1U && time.stamp(21U).source == TimeSource::kServer);
 }
 
+/** @brief 验证瞬态 NVS 读错误不破坏已落盘围栏与元数据，恢复后重载完整还原。 */
+void transientReadErrorCheck()
+{
+    Memory mem{};
+    FenceStore store;
+    std::array<uint8_t, kBlobBytes> scratch{};
+    assert(fw::isOk(store.load(backend(mem), scratch)));
+    auto other = kTriangle;
+    other[0] = 'B';
+    assert(store.apply({Op::kPut, Src::kConsole, 0U, {}, kTriangle}, scratch, {}).code ==
+           Code::kOk);
+    assert(store.apply({Op::kPut, Src::kConsole, 1U, {}, other}, scratch, {}).code == Code::kOk);
+    const uint32_t savedVer = store.setVer();
+    const auto snapshotData = mem.data;
+    const auto snapshotSizes = mem.sizes;
+
+    // 分别注入 meta 键读错、槽键读错与全局读错，确认不覆写底层介质。
+    for (const char *badKey : {"meta", "s0", static_cast<const char *>(nullptr)}) {
+        const size_t beforeMut = mem.mutations;
+        mem.failReadKey = badKey;
+        mem.failReadAll = (badKey == nullptr);
+        const auto loadStatus = store.load(backend(mem), scratch);
+        mem.failReadKey = nullptr;
+        mem.failReadAll = false;
+        // 瞬态读错时不得静默擦除或篡改底层存储。
+        assert(mem.mutations == beforeMut);
+        assert(mem.data == snapshotData && mem.sizes == snapshotSizes);
+        (void)loadStatus;
+
+        // 读错误恢复后冷启动重载，两条围栏与版本须完好无损。
+        assert(fw::isOk(store.load(backend(mem), scratch)));
+        assert(store.setVer() == savedVer);
+        std::span<uint8_t> record;
+        assert(fw::isOk(store.get(0U, scratch, record)) && std::ranges::equal(record, kTriangle));
+        assert(fw::isOk(store.get(1U, scratch, record)) && std::ranges::equal(record, other));
+    }
+}
+
 } // namespace
 
 /** @brief CTest 入口。 @retval 0 所有断言通过。 @note 仅主机测试。 */
@@ -1542,6 +1587,7 @@ int main()
     migrationCheck();
     batchCutCheck();
     batchRulesCheck();
+    transientReadErrorCheck();
     geoCheck();
     moduleCheck();
     navWriteCheck();

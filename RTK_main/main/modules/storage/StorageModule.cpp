@@ -118,13 +118,25 @@ bool writeBearerCommitMarker(const mqtt::BearerCandidate &candidate, uint32_t ta
     return store::writeBlob(store::kBearerCommitKey, raw) == ESP_OK;
 }
 
-/** @brief 读取承载组双写提交标记，兼容旧版 8 B（v1）记录。 @param[out] out: 有效标记。 @param[out] hasTargetRev: true 表示 v2 含 targetRev。 @retval true 存在且有效。 @note 启动期，可阻塞。 */
-bool readBearerCommitMarker(store::BearerCommitMarker &out, bool &hasTargetRev) noexcept
+/**
+ * @brief 读取承载组双写提交标记，兼容旧版 8 B（v1）记录，并区分缺键与读错。
+ * @param[out] out: 有效标记。
+ * @param[out] hasTargetRev: true 表示 v2 含 targetRev。
+ * @param[out] ioError: true 表示读取发生瞬态存储错误（不得误清标记或候选）。
+ * @retval true 存在且有效。
+ * @note 启动期，可阻塞。
+ */
+bool readBearerCommitMarker(store::BearerCommitMarker &out, bool &hasTargetRev,
+                            bool &ioError) noexcept
 {
     hasTargetRev = false;
+    ioError = false;
     std::array<uint8_t, sizeof(store::BearerCommitMarker)> raw{};
     size_t len = 0U;
-    if (store::readBlob(store::kBearerCommitKey, raw, len) != ESP_OK) {
+    const auto status = store::readBlob(store::kBearerCommitKey, raw, len);
+    if (status != ESP_OK) {
+        ioError = status != ESP_ERR_NVS_NOT_FOUND && status != ESP_ERR_NVS_INVALID_LENGTH &&
+                  status != ESP_ERR_NVS_TYPE_MISMATCH;
         return false;
     }
     const auto marker = std::bit_cast<store::BearerCommitMarker>(raw);
@@ -831,18 +843,26 @@ bool StorageModule::rollForwardBearerCommit(uint8_t flags, uint32_t targetRev,
     return true;
 }
 
-/** @brief 上电检查承载组提交标记：若存在未完成的双写提交则前滚候选，否则清除遗留候选。 @note 仅启动任务，可阻塞。 */
+/** @brief 上电检查承载组提交标记：若存在未完成的双写提交则前滚候选，读错保留现场，否则清除遗留候选。 @note 仅启动任务，可阻塞。 */
 void StorageModule::recoverBearerCommit() noexcept
 {
     bearer_commit_dirty_ = false;
     store::BearerCommitMarker marker{};
     bool hasTargetRev = false;
-    if (!ctx().bootConfig.safeDefaults && net_view_.available &&
-        readBearerCommitMarker(marker, hasTargetRev)) {
-        if (!rollForwardBearerCommit(marker.flags, marker.targetRev, hasTargetRev)) {
+    bool ioError = false;
+    if (!ctx().bootConfig.safeDefaults && net_view_.available) {
+        const bool present = readBearerCommitMarker(marker, hasTargetRev, ioError);
+        if (ioError) {
             bearer_commit_dirty_ = true;
-            FW_LOGW(fw::TraceCat::kStore, "bearer commit recovery deferred due to NVS error");
+            FW_LOGW(fw::TraceCat::kStore, "bearer commit marker read failed, preserving state");
             return;
+        }
+        if (present) {
+            if (!rollForwardBearerCommit(marker.flags, marker.targetRev, hasTargetRev)) {
+                bearer_commit_dirty_ = true;
+                FW_LOGW(fw::TraceCat::kStore, "bearer commit recovery deferred due to NVS error");
+                return;
+            }
         }
     }
     clearBearerCommitMarker();

@@ -23,6 +23,7 @@ extern "C" {
 
 #include "AppTestAdapter.hpp"
 #include "CaFixtures.hpp"
+#include "NvsPowerLossFuzzer.hpp"
 #include "driver/uart.h"
 #include "app/PowerRequests.hpp"
 #include "app/SettingsBackend.hpp"
@@ -7579,6 +7580,314 @@ void bearerStagedConfig()
     CHECK(!mqtt::staged::anyBusy());
 }
 
+/** @brief 遍历承载组双写、BootGuard 写键的全部 NVS 断电切点（0..N）并注入瞬态读错。 */
+void nvsPowerLossFuzzer()
+{
+    using namespace app;
+    using settings::Caller;
+    using settings::Error;
+    using settings::FieldWrite;
+    using settings::KeyId;
+    struct ShimBackend {
+        static void snapshot() noexcept
+        {
+            nvs_shim_snapshot();
+        }
+        static void restore() noexcept
+        {
+            nvs_shim_restore();
+        }
+        static void arm(unsigned cut) noexcept
+        {
+            nvs_shim_power_loss_arm(cut);
+        }
+        static void disarm() noexcept
+        {
+            nvs_shim_power_loss_disarm();
+        }
+        static bool tripped() noexcept
+        {
+            return nvs_shim_power_loss_tripped();
+        }
+    };
+
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "nvs_fuzz_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    const auto commit = [&](std::span<const FieldWrite> fields, Caller src) {
+        settings::Ticket ticket{};
+        CHECK(context.settings.setNetGroup(fields, src, ticket) == Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone);
+        return result.status;
+    };
+    const auto drainEvents = [&]() {
+        mqtt::CfgEvent event{};
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
+    };
+    const auto mqttCandidatePresent = [&]() {
+        std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+        size_t len = 0U;
+        return store::readBlob(store::kMqttCandidateKey, raw, len) == ESP_OK && len != 0U;
+    };
+    const auto fill = [](mqtt::CfgWork &work, std::span<const FieldWrite> fields) {
+        work.request = {};
+        size_t offset = 0U;
+        for (size_t i = 0U; i < fields.size(); ++i) {
+            const auto text = fields[i].value;
+            std::copy(text.begin(), text.end(), work.request.values.begin() + offset);
+            work.request.items[i] = {.id = fields[i].id,
+                                     .offset = static_cast<uint16_t>(offset),
+                                     .len = static_cast<uint8_t>(text.size())};
+            offset += text.size();
+        }
+        work.request.count = static_cast<uint8_t>(fields.size());
+        work.request.valueBytes = static_cast<uint16_t>(offset);
+    };
+    const auto port = mqtt::cfgPort();
+    const auto postCfg = [&](mqtt::CfgWork &work) {
+        CHECK(port.post(port.ctx, work));
+        for (unsigned i = 0U; i < 8U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+    };
+    const auto settle = [&](mqtt::BearerWork &work) {
+        CHECK(port.settleBearer(port.ctx, work));
+        for (unsigned i = 0U; i < 8U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+    };
+    const auto reboot = [&]() {
+        drainEvents();
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+    };
+
+    // 1. 建立初始正式承载配置。
+    const std::array oldMqtt{
+        FieldWrite{KeyId::kMqttEnable, "1"}, FieldWrite{KeyId::kMqttHost, "fuzz.old.broker"},
+        FieldWrite{KeyId::kMqttPort, "1883"}, FieldWrite{KeyId::kMqttTls, "0"}};
+    CHECK(fw::isOk(commit(oldMqtt, Caller::kWeb)));
+    const std::array oldNet{FieldWrite{KeyId::kNetApn, "fuzz.old.apn"},
+                            FieldWrite{KeyId::kNetAuth, "1"}};
+    CHECK(fw::isOk(commit(oldNet, Caller::kConsole)));
+    drainEvents();
+    const uint32_t baseRev = context.storage.cfgRev();
+
+    const std::array newBearer{
+        FieldWrite{KeyId::kNetApn, "fuzz.new.apn"}, FieldWrite{KeyId::kNetAuth, "2"},
+        FieldWrite{KeyId::kMqttHost, "fuzz.new.broker"}, FieldWrite{KeyId::kMqttPort, "1889"}};
+
+    // 2. 暂存阶段全切点遍历（0..N）：任意切点断电重启都必须恢复为完整旧配置且无残留候选。
+    const unsigned stageTotal = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 64U, [&]() { reboot(); },
+        [&](unsigned) {
+            mqtt::CfgWork staged{};
+            fill(staged, newBearer);
+            postCfg(staged);
+        },
+        [&](unsigned, bool) {
+            reboot();
+            CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+            CHECK(std::string_view{context.data.apnConfig.read().apn.data()} == "fuzz.old.apn");
+            CHECK(std::string_view{context.data.mqttConfig.read().host.data()} ==
+                  "fuzz.old.broker");
+            CHECK(context.data.mqttConfig.read().port == 1883U);
+            CHECK(context.storage.cfgRev() == baseRev);
+        });
+    CHECK(stageTotal >= 2U);
+
+    // 3. 双写提交阶段全切点遍历（0..N）：cfg_cmt + apn_v3 + mqtt/cfg + cfg_rev + 清理候选/标记。
+    //    任意切点断电重启后必须是“全旧且 rev=baseRev”或“全新且 rev=baseRev+1”，绝无撕裂或重复递增。
+    bool sawOld = false;
+    bool sawNew = false;
+    uint32_t stagedGeneration = 0U;
+    const unsigned commitTotal = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 64U,
+        [&]() {
+            reboot();
+            mqtt::CfgWork staged{};
+            fill(staged, newBearer);
+            postCfg(staged);
+            CHECK(staged.outcome.staged && mqttCandidatePresent());
+            stagedGeneration = staged.outcome.generation;
+        },
+        [&](unsigned) {
+            mqtt::BearerWork apply{};
+            apply.generation = stagedGeneration;
+            apply.apply = true;
+            settle(apply);
+        },
+        [&](unsigned, bool tripped) {
+            reboot();
+            CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+            const auto curApn = context.data.apnConfig.read();
+            const auto curMqtt = context.data.mqttConfig.read();
+            const uint32_t curRev = context.storage.cfgRev();
+            const bool isOld = std::string_view{curApn.apn.data()} == "fuzz.old.apn" &&
+                               std::string_view{curMqtt.host.data()} == "fuzz.old.broker" &&
+                               curMqtt.port == 1883U && curRev == baseRev;
+            const bool isNew = std::string_view{curApn.apn.data()} == "fuzz.new.apn" &&
+                               std::string_view{curMqtt.host.data()} == "fuzz.new.broker" &&
+                               curMqtt.port == 1889U && curRev == baseRev + 1U;
+            CHECK(isOld || isNew);
+            sawOld = sawOld || isOld;
+            sawNew = sawNew || isNew;
+            if (!tripped) {
+                CHECK(isNew);
+            }
+        });
+    CHECK(commitTotal >= 6U && sawOld && sawNew);
+
+    // 4. 瞬态读错注入：重启读取全部失败时不得覆写或擦除已提交配置，读恢复后完整还原。
+    const uint32_t committedRev = context.storage.cfgRev();
+    CHECK(committedRev == baseRev + 1U);
+    nvs_shim_reset_mutations();
+    nvs_shim_set_read_fail(ESP_FAIL);
+    reboot();
+    nvs_shim_set_read_fail(ESP_OK);
+    CHECK(nvs_shim_mutations() == 0U);
+    reboot();
+    CHECK(std::string_view{context.data.apnConfig.read().apn.data()} == "fuzz.new.apn");
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "fuzz.new.broker");
+    CHECK(context.data.mqttConfig.read().port == 1889U);
+    CHECK(context.storage.cfgRev() == committedRev);
+
+    // 4b. 中途断电留下提交标记与候选后，若重启读标记遇到瞬态 I/O 错误，不得误删现场；
+    //     下一次读恢复重启仍须前滚为完整新对且 cfg_rev 仅递增一次。
+    const std::array readErrBearer{FieldWrite{KeyId::kNetApn, "readerr.apn"},
+                                   FieldWrite{KeyId::kMqttHost, "readerr.broker"},
+                                   FieldWrite{KeyId::kMqttPort, "1890"}};
+    mqtt::CfgWork readErrStaged{};
+    fill(readErrStaged, readErrBearer);
+    postCfg(readErrStaged);
+    CHECK(readErrStaged.outcome.staged && mqttCandidatePresent());
+    // 模拟双写中途断电：写完 cfg_cmt 与 apn_v3 后断电。
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 1U);
+    mqtt::BearerWork readErrApply{};
+    readErrApply.generation = readErrStaged.outcome.generation;
+    readErrApply.apply = true;
+    settle(readErrApply);
+    nvs_shim_clear_key_fail();
+    CHECK(!readErrApply.ok && mqttCandidatePresent());
+    // 首次重启读 cfg_cmt 遇瞬态读错：必须保留 cfg_cmt 与候选，零删除。
+    nvs_shim_reset_mutations();
+    nvs_shim_add_read_key_fail("cfg_cmt", ESP_FAIL, 0U);
+    reboot();
+    nvs_shim_clear_read_key_fail();
+    CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
+    // 再次正常重启：前滚成功，落盘完整新对且 cfg_rev 仅 +1。
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    CHECK(std::string_view{context.data.apnConfig.read().apn.data()} == "readerr.apn");
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "readerr.broker");
+    CHECK(context.data.mqttConfig.read().port == 1890U);
+    CHECK(context.storage.cfgRev() == committedRev + 1U);
+
+    // 5. BootGuard 两键写切点遍历（boot/state 与 boot/fails）及瞬态读错保护。
+    const auto seedBoot = [](uint8_t fails, uint8_t flags) {
+        nvs_handle_t h = 0U;
+        CHECK(nvs_open("boot", NVS_READWRITE, &h) == ESP_OK);
+        CHECK(nvs_set_u8(h, "fails", fails) == ESP_OK);
+        CHECK(nvs_set_u8(h, "state", flags) == ESP_OK);
+        CHECK(nvs_commit(h) == ESP_OK);
+        nvs_close(h);
+    };
+    const auto readBoot = [](uint8_t &fails, uint8_t &flags) {
+        nvs_handle_t h = 0U;
+        CHECK(nvs_open("boot", NVS_READONLY, &h) == ESP_OK);
+        CHECK(nvs_get_u8(h, "fails", &fails) == ESP_OK);
+        CHECK(nvs_get_u8(h, "state", &flags) == ESP_OK);
+        nvs_close(h);
+    };
+
+    // 5a. 连续 2 次不稳定启动后再次冷启动：任意切点不得误置 stable 位或丢失失败计数。
+    seedBoot(2U, 0U);
+    const unsigned guardCuts = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 32U, [&](unsigned) { loadEarlyConfig(context, ESP_OK); },
+        [&](unsigned, bool tripped) {
+            uint8_t fails = 0U;
+            uint8_t flags = 0U;
+            readBoot(fails, flags);
+            CHECK((flags & 1U) == 0U);
+            CHECK(fails == 2U || fails == 3U);
+            if (!tripped) {
+                CHECK(fails == 3U);
+            }
+        });
+    CHECK(guardCuts >= 2U);
+
+    // 5b. 上次已稳定启动（fails=1, stable=1）后再次冷启动：先清 stable 再写 fails，绝不出现“新计数+旧稳定”。
+    seedBoot(1U, 1U);
+    const unsigned clearStableCuts = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 32U, [&](unsigned) { loadEarlyConfig(context, ESP_OK); },
+        [&](unsigned, bool tripped) {
+            uint8_t fails = 0U;
+            uint8_t flags = 0U;
+            readBoot(fails, flags);
+            CHECK(fails == 1U);
+            CHECK(flags == 0U || flags == 1U);
+            if (!tripped) {
+                CHECK(flags == 0U);
+            }
+        });
+    CHECK(clearStableCuts >= 2U);
+
+    // 5c. 稳定达标写回（pollBootStable）：任意切点保留计数，最终置 stable=1。
+    seedBoot(2U, 0U);
+    const unsigned markStableTotal = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 32U,
+        [&]() {
+            loadEarlyConfig(context, ESP_OK);
+            context.bootPhase.store(BootPhase::kRunning, std::memory_order_release);
+            pollBootStable(1000U);
+        },
+        [&](unsigned) { pollBootStable(31000U); },
+        [&](unsigned, bool tripped) {
+            uint8_t fails = 0U;
+            uint8_t flags = 0U;
+            readBoot(fails, flags);
+            CHECK(fails == 3U && (flags == 0U || flags == 1U));
+            if (!tripped) {
+                CHECK(flags == 1U);
+            }
+        });
+    CHECK(markStableTotal >= 2U);
+
+    // 5d. BootGuard 遇瞬态读错时安全回退，不误入恢复模式。
+    nvs_shim_set_read_fail(ESP_FAIL);
+    loadEarlyConfig(context, ESP_OK);
+    nvs_shim_set_read_fail(ESP_OK);
+    CHECK(!context.recoveryMode && !context.bootConfig.safeDefaults);
+}
+
 /** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
 void netLostPersistence()
 {
@@ -8430,6 +8739,8 @@ int main(int argc, const char **raw_args)
         cfgTransactions();
     } else if (std::strcmp(argv[1], "bearer_staged_config") == 0) {
         bearerStagedConfig();
+    } else if (std::strcmp(argv[1], "nvs_power_loss_fuzzer") == 0) {
+        nvsPowerLossFuzzer();
     } else if (std::strcmp(argv[1], "speaker_session") == 0) {
         speakerSession();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {

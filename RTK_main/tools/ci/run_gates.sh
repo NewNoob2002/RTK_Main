@@ -155,6 +155,7 @@ gate G6b-arch_lint python3 -I tools/ci/arch_lint.py --base "$BASE"
 gate G6c-arch_lint_tests python3 -I -m unittest discover -s tools/ci -p 'test_arch_lint.py'
 gate G6d-mqtt-spec mqtt_spec_check
 gate G6e-coredump-tests python3 -I -m unittest discover -s tools/coredump -p 'test_fetch_coredump.py'
+gate G6f-budget_gate_tests python3 -I -m unittest discover -s tools/ci -p 'test_budget_gates.py'
 fi
 
 if [ "$SKIP_IDF" -eq 0 ]; then
@@ -166,6 +167,7 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     # 主构建使用独立 sdkconfig，避免根目录的旧配置覆盖 defaults。
     SDKCONFIG_MAIN="$ROOT/builds/$PREFIX-idf/sdkconfig"
     gate G3-idf idf_build "$PREFIX-idf" -DSDKCONFIG="$SDKCONFIG_MAIN"
+    gate G3d-size-budget python tools/ci/check_size_budget.py --build "builds/$PREFIX-idf"
     gate G3-sdkconfig-fresh python3 -I tools/ci/check_sdkconfig_fresh.py \
         --sdkconfig "$SDKCONFIG_MAIN" --defaults sdkconfig.defaults \
         --defaults sdkconfig.defaults.esp32 --fail-on-dropped
@@ -189,6 +191,7 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     gate G3-idf-production idf_build "$PREFIX-production" \
         -DSDKCONFIG="$ROOT/builds/$PREFIX-production/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;configs/production.defaults"
+    gate G3d-size-budget-production python tools/ci/check_size_budget.py --build "builds/$PREFIX-production"
     gate G3c-kconfig-production python3 -I tools/ci/check_kconfig_invariants.py \
         --sdkconfig "$ROOT/builds/$PREFIX-production/sdkconfig"
     gate G3-idf-console-none idf_build "$PREFIX-console-none" \
@@ -210,6 +213,8 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     gate G7b-runtime python3 -I tools/g7b_check/g7b_check.py --build "builds/$PREFIX-idf"
     gate G7b-runtime-production python3 -I tools/g7b_check/g7b_check.py --build "builds/$PREFIX-production"
     gate G7c-no-cli-deps python3 -I tools/ci/check_no_cli_deps.py --build "builds/$PREFIX-none-wifi"
+    gate G7d-stack-budget python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-idf" --strict-roots
+    gate G7d-stack-budget-production python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-production" --no-check-unused
     [ -f "builds/$PREFIX-idf/rtk_main.bin" ] &&
         echo "rtk_main.bin $(stat -c %s "builds/$PREFIX-idf/rtk_main.bin") B"
 fi
@@ -219,7 +224,7 @@ echo "---- summary (base $BASE) ----"
 # 只跑 --skip-idf 时不能据此报告“门禁全过”。
 NOT_RUN=()
 [ "$ONLY_IDF" -eq 1 ] && NOT_RUN+=("G1/G2/G5/G6 主机门禁（--only-idf）")
-[ "$SKIP_IDF" -eq 1 ] && NOT_RUN+=("G3 IDF 构建、G5b clang-tidy、G7b 运行期堆/异常/RTTI、G7c（--skip-idf）")
+[ "$SKIP_IDF" -eq 1 ] && NOT_RUN+=("G3/G3d IDF 构建与体积预算、G5b clang-tidy、G7b/G7c/G7d 运行期与栈预算（--skip-idf）")
 [ "$SKIP_IDF" -eq 0 ] && { [ "$SKIP_TIDY" -eq 1 ] || [ "$ONLY_IDF" -eq 1 ]; } && NOT_RUN+=("G5b clang-tidy")
 for n in "${NOT_RUN[@]}"; do echo "NOT_RUN $n"; done
 fail=0

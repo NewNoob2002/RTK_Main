@@ -6,6 +6,7 @@
 
 #include "CaFixtures.hpp"
 #include "FakeNvs.h"
+#include "NvsPowerLossFuzzer.hpp"
 #include "NvsStore.h"
 #include "modules/ca/CaStore.hpp"
 #include "modules/ca/CaTime.hpp"
@@ -556,6 +557,136 @@ void testAcquirePem()
     assert(begin(Owner::kPhone, Target::kNtrip, 1U, kTick) == Result::kOk);
     cancel(Owner::kPhone);
 }
+
+/** @brief 遍历 CA3 两阶段提交全部 NVS 断电切点（0..N）并验证瞬态读错误恢复。 */
+void testPowerLossTraversalAndReadErrors()
+{
+    using namespace app::mqtt;
+    struct FakeNvsBackend {
+        static void snapshot() noexcept
+        {
+            fake_nvs_snapshot();
+        }
+        static void restore() noexcept
+        {
+            fake_nvs_restore();
+        }
+        static void arm(unsigned cut) noexcept
+        {
+            fake_nvs_power_loss_arm(cut);
+        }
+        static void disarm() noexcept
+        {
+            fake_nvs_power_loss_disarm();
+        }
+        static bool tripped() noexcept
+        {
+            return fake_nvs_power_loss_tripped();
+        }
+    };
+
+    const auto port = caPort();
+    const Epoch now = ca_fixture::kNow;
+    load();
+    resetSlots(now);
+    Info oldMeta{};
+    assert(put(Target::kMqtt, ca_fixture::kValid, now, oldMeta) == Result::kOk);
+    // 先借 HTTP 槽算出目标新证书摘要，随后清空 HTTP 槽保持现场干净。
+    Info newMeta{};
+    assert(put(Target::kHttp, ca_fixture::kFarFuture, now, newMeta) == Result::kOk);
+    assert(erase(Target::kHttp) == Result::kOk);
+    assert(oldMeta.hash != newMeta.hash);
+
+    const auto verifyCleanMqtt = [&](const Hash &expectedHash, std::string_view expectedPem) {
+        dropCandidate();
+        load();
+        assert(!candidate());
+        nvs_handle_t handle{};
+        size_t len = 0U;
+        assert(nvs_store_open_cfg("ca", NVS_READONLY, &handle) == ESP_OK);
+        assert(nvs_get_blob(handle, "mqtt_new", nullptr, &len) == ESP_ERR_NVS_NOT_FOUND);
+        nvs_close(handle);
+        const auto cur = mqttCa();
+        assert(cur.state == State::kValid && cur.hash == expectedHash);
+        std::span<const uint8_t> pem;
+        assert(acquireMqttPem(cur.revision, pem) == Result::kOk);
+        assert(std::ranges::equal(pem, bytes(expectedPem)));
+        releaseMqttPem();
+    };
+
+    // 阶段一：CA3 暂存（写入 mqtt_new）任意切点断电，重启后必须完整保留旧正式槽且清理暂存键。
+    const unsigned setCuts = test_fuzzer::traversePowerLossCuts(
+        FakeNvsBackend{}, 32U,
+        [&]() {
+            dropCandidate();
+            load();
+        },
+        [&](unsigned) {
+            CaWork work;
+            work.request = {.hash = newMeta.hash,
+                            .received = kTick,
+                            .size = static_cast<uint16_t>(ca_fixture::kFarFuture.size()),
+                            .command = CaCommand::kSet,
+                            .target = Target::kMqtt};
+            sendCa(port, work, ca_fixture::kFarFuture);
+        },
+        [&](unsigned, bool) { verifyCleanMqtt(oldMeta.hash, ca_fixture::kValid); });
+    assert(setCuts >= 2U);
+
+    // 阶段二：精确切分 apply 阶段本身（写 mqtt + 擦 mqtt_new）：先在解除断电下完成暂存，再武装切点。
+    const unsigned applyCuts = test_fuzzer::traversePowerLossCuts(
+        FakeNvsBackend{}, 32U,
+        [&]() {
+            dropCandidate();
+            load();
+            CaWork stage;
+            stage.request = {.hash = newMeta.hash,
+                             .received = kTick,
+                             .size = static_cast<uint16_t>(ca_fixture::kFarFuture.size()),
+                             .command = CaCommand::kSet,
+                             .target = Target::kMqtt};
+            sendCa(port, stage, ca_fixture::kFarFuture);
+            assert(stage.result == Result::kOk && candidate().has_value());
+        },
+        [&](unsigned) {
+            CaWork apply;
+            apply.request = {.command = CaCommand::kApply, .target = Target::kMqtt};
+            assert(port.request(apply) && apply.done.load(std::memory_order_acquire));
+        },
+        [&](unsigned, bool tripped) {
+            dropCandidate();
+            load();
+            assert(!candidate());
+            nvs_handle_t handle{};
+            size_t len = 0U;
+            assert(nvs_store_open_cfg("ca", NVS_READONLY, &handle) == ESP_OK);
+            assert(nvs_get_blob(handle, "mqtt_new", nullptr, &len) == ESP_ERR_NVS_NOT_FOUND);
+            nvs_close(handle);
+            const auto cur = mqttCa();
+            assert(cur.state == State::kValid);
+            const bool isOld = cur.hash == oldMeta.hash;
+            const bool isNew = cur.hash == newMeta.hash;
+            assert(isOld || isNew);
+            if (!tripped) {
+                assert(isNew);
+            }
+            std::span<const uint8_t> pem;
+            assert(acquireMqttPem(cur.revision, pem) == Result::kOk);
+            assert(std::ranges::equal(pem,
+                                      bytes(isNew ? ca_fixture::kFarFuture : ca_fixture::kValid)));
+            releaseMqttPem();
+        });
+    assert(applyCuts >= 2U);
+
+    // 阶段三：瞬态 NVS 读错误注入不得破坏既有证书槽，恢复后重读完整还原。
+    verifyCleanMqtt(newMeta.hash, ca_fixture::kFarFuture);
+    fake_nvs_fail_key_read("mqtt", ESP_FAIL);
+    load();
+    Info meta{};
+    assert(info(Target::kMqtt, now, meta) == Result::kStorage && meta.state == State::kNone);
+    load();
+    verifyCleanMqtt(newMeta.hash, ca_fixture::kFarFuture);
+}
 } // namespace
 
 /** @brief 运行 CA 主机回归。 @retval 0 全部通过。 */
@@ -572,5 +703,6 @@ int main()
     utcCheck();
     caTimeCheck();
     testAcquirePem();
+    testPowerLossTraversalAndReadErrors();
     return 0;
 }

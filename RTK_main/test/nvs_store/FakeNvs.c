@@ -34,6 +34,8 @@ typedef struct {
 } nvs_fake_partition_t;
 
 static nvs_fake_partition_t s_partitions[2];
+static nvs_fake_partition_t s_snapshot[2];
+static bool s_has_snapshot;
 static const esp_partition_t k_cfg = {.size = 0x20000U};
 static bool s_fail_delete;
 static const char *s_fail_key_write;
@@ -41,7 +43,12 @@ static const char *s_fail_key_commit;
 static const char *s_corrupt_key_read;
 static const char *s_fail_key_read;
 static esp_err_t s_fail_key_read_error;
+static esp_err_t s_fail_read_all;
 static nvs_handle_t s_failed_commit_handle;
+static bool s_power_loss_armed;
+static bool s_power_loss_tripped;
+static unsigned s_power_loss_cut;
+static unsigned s_mutations;
 static unsigned s_writes;
 static unsigned s_warnings;
 static unsigned s_errors;
@@ -86,10 +93,90 @@ void fake_nvs_fail_key_read(const char *key, esp_err_t error)
     s_fail_key_read_error = error;
 }
 
+/** @brief 为所有读取操作注入持久错误（ESP_OK 恢复）。 @param error: 返回错误码。 */
+void fake_nvs_fail_read_all(esp_err_t error)
+{
+    s_fail_read_all = error;
+}
+
 /** @brief 为下次键删除注入错误。 */
 void fake_nvs_fail_delete(void)
 {
     s_fail_delete = true;
+}
+
+/** @brief 保存当前双分区 NVS 快照，供断电切点遍历重复恢复。 */
+void fake_nvs_snapshot(void)
+{
+    memcpy(s_snapshot, s_partitions, sizeof(s_partitions));
+    s_has_snapshot = true;
+}
+
+/** @brief 恢复最近一次双分区 NVS 快照，并清除一次性故障与断电状态。 */
+void fake_nvs_restore(void)
+{
+    if (s_has_snapshot) {
+        memcpy(s_partitions, s_snapshot, sizeof(s_partitions));
+    }
+    s_fail_delete = false;
+    s_fail_key_write = NULL;
+    s_fail_key_commit = NULL;
+    s_corrupt_key_read = NULL;
+    s_fail_key_read = NULL;
+    s_fail_key_read_error = ESP_OK;
+    s_fail_read_all = ESP_OK;
+    s_failed_commit_handle = 0U;
+    s_power_loss_armed = false;
+    s_power_loss_tripped = false;
+    s_power_loss_cut = 0U;
+    s_mutations = 0U;
+}
+
+/** @brief 武装断电切点：放行前 cut_after 次 NVS 变更，第 cut_after+1 次起永久失败直至解除。 */
+void fake_nvs_power_loss_arm(unsigned cut_after)
+{
+    s_mutations = 0U;
+    s_power_loss_cut = cut_after;
+    s_power_loss_tripped = false;
+    s_power_loss_armed = true;
+}
+
+/** @brief 解除断电切点，恢复正常写入。 */
+void fake_nvs_power_loss_disarm(void)
+{
+    s_power_loss_armed = false;
+    s_power_loss_tripped = false;
+}
+
+/** @brief 查询本轮是否已触发断电截断。 */
+bool fake_nvs_power_loss_tripped(void)
+{
+    return s_power_loss_tripped;
+}
+
+/** @brief 返回自上次武装或重置后的 NVS 变更次数。 */
+unsigned fake_nvs_mutations(void)
+{
+    return s_mutations;
+}
+
+/** @brief 清零变更计数器。 */
+void fake_nvs_reset_mutations(void)
+{
+    s_mutations = 0U;
+}
+
+/** @brief 在每次 NVS 写/删/提交前记账并检查断电切点。 */
+static esp_err_t power_loss_tick(void)
+{
+    if (s_power_loss_armed) {
+        if (s_power_loss_tripped || s_mutations >= s_power_loss_cut) {
+            s_power_loss_tripped = true;
+            return ESP_FAIL;
+        }
+    }
+    ++s_mutations;
+    return ESP_OK;
 }
 
 /** @brief 将句柄映射为所属实例。 */
@@ -135,6 +222,9 @@ static nvs_fake_entry_t *find_entry(nvs_handle_t handle, const char *key, bool c
 static esp_err_t save_entry(nvs_handle_t handle, const char *key, nvs_type_t type,
                             const void *value, size_t len)
 {
+    if (power_loss_tick() != ESP_OK) {
+        return ESP_FAIL;
+    }
     if (len > NVS_FAKE_BLOB_BYTES) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -166,6 +256,9 @@ static esp_err_t save_entry(nvs_handle_t handle, const char *key, nvs_type_t typ
 static esp_err_t read_entry(nvs_handle_t handle, const char *key, nvs_type_t type, void *out,
                             size_t *len)
 {
+    if (s_fail_read_all != ESP_OK) {
+        return s_fail_read_all;
+    }
     if (s_fail_key_read != NULL && strcmp(s_fail_key_read, key) == 0) {
         const esp_err_t error = s_fail_key_read_error;
         s_fail_key_read = NULL;
@@ -322,6 +415,9 @@ void nvs_close(nvs_handle_t handle)
 
 esp_err_t nvs_commit(nvs_handle_t handle)
 {
+    if (power_loss_tick() != ESP_OK) {
+        return ESP_FAIL;
+    }
     if (handle != 0U && handle == s_failed_commit_handle) {
         s_failed_commit_handle = 0U;
         return ESP_FAIL;
@@ -331,6 +427,15 @@ esp_err_t nvs_commit(nvs_handle_t handle)
 
 esp_err_t nvs_find_key(nvs_handle_t handle, const char *key, nvs_type_t *out_type)
 {
+    if (s_fail_read_all != ESP_OK) {
+        return s_fail_read_all;
+    }
+    if (s_fail_key_read != NULL && strcmp(s_fail_key_read, key) == 0) {
+        const esp_err_t error = s_fail_key_read_error;
+        s_fail_key_read = NULL;
+        s_fail_key_read_error = ESP_OK;
+        return error;
+    }
     const nvs_fake_entry_t *entry = find_entry(handle, key, false);
     if (entry == NULL) {
         return ESP_ERR_NVS_NOT_FOUND;
@@ -385,6 +490,9 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, 
 
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
 {
+    if (power_loss_tick() != ESP_OK) {
+        return ESP_FAIL;
+    }
     if (s_fail_delete) {
         s_fail_delete = false;
         return ESP_FAIL;
@@ -399,6 +507,9 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
 
 esp_err_t nvs_erase_all(nvs_handle_t handle)
 {
+    if (power_loss_tick() != ESP_OK) {
+        return ESP_FAIL;
+    }
     nvs_fake_namespace_t *space = find_namespace(handle);
     if (space == NULL) {
         return ESP_ERR_INVALID_ARG;
