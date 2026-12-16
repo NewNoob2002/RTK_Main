@@ -45,6 +45,14 @@ constexpr uint8_t kLegacyTbFlag = 1U << 2U;
 constexpr uint8_t kKnownFlags = kTlsFlag | kCaCustomFlag;
 constexpr uint8_t kLegacyKnownFlags = kKnownFlags | kLegacyTbFlag;
 
+/** @brief 本地 MQTT 组提交的大对象草稿区。 @note 仅 kLink 命令顺序使用、不可重入；G6-5 HIL 实测 setMqttGroupCmd 帧 960 B 叠加 cfg_rev NVS 写后 kLink 余栈仅 144 B，故移出栈。 */
+struct MqttGroupScratch {
+    MqttPatch patch{};
+    mqtt::Config previous{};
+    mqtt::Config cfg{};
+};
+constinit MqttGroupScratch s_mqtt_group{};
+
 /** @brief 保存一次完整记录。 @param key: NVS 记录键。 @param cfg: 新配置。 @retval ESP_OK 或 NVS 错误。 @note kLink，可等待 NVS。 */
 esp_err_t saveTo(const fw::StoreKey &key, const mqtt::Config &cfg) noexcept
 {
@@ -59,7 +67,10 @@ esp_err_t saveTo(const fw::StoreKey &key, const mqtt::Config &cfg) noexcept
         static_cast<uint8_t>(cfg.enable),
         cfg.clientId,
         cfg.user};
-    return store::writeBlob(key, std::bit_cast<std::array<uint8_t, sizeof(record)>>(record));
+    // 记录与字节副本各 266 B，字节副本放静态区（仅 kLink 顺序调用），避免叠加 NVS 写时 kLink 栈见底。
+    static constinit std::array<uint8_t, sizeof(MqttRecord)> raw{};
+    std::memcpy(raw.data(), &record, sizeof(record));
+    return store::writeBlob(key, raw);
 }
 
 esp_err_t save(const mqtt::Config &cfg) noexcept
@@ -218,7 +229,7 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
     }
     uint32_t token = 0U;
     std::memcpy(&token, cmd.args.data(), sizeof(token));
-    const auto patch = data.mqttPatch.read();
+    const auto &patch = (s_mqtt_group.patch = data.mqttPatch.read());
     if (token == 0U || token != patch.token ||
         token != data.ntripToken.load(std::memory_order_acquire)) {
         result.status = fw::Result::kTimeout;
@@ -228,8 +239,8 @@ void StorageModule::setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &r
         result.status = fw::Result::kBusy;
         return;
     }
-    const auto previous = data.mqttConfig.read();
-    auto cfg = previous;
+    const auto &previous = (s_mqtt_group.previous = data.mqttConfig.read());
+    auto &cfg = (s_mqtt_group.cfg = previous);
     const auto &v = patch.value;
     if ((patch.mask & 1U) != 0U) {
         cfg.enable = v.enable;

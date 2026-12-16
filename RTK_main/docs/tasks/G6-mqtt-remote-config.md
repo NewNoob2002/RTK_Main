@@ -63,3 +63,16 @@
 ## G6-5 HIL（架构师执行，需用户授权上板）
 
 按 ADR-0030 §验收 3：`ntrip` 组远程切换 caster 并恢复串流；`netlost` 远程改阈值后 B8 复测；承载组错误 broker 60 s 内回滚、正确地址提交；TLS→明文 broker 切换后写拒绝、读正常；网页修改断网告警生效。
+
+### G6-5 结果（2026-12-16，P2 v1.41 整机 SN 1825L0001，Wi-Fi OTA）
+
+| 项 | 结果 |
+|---|---|
+| ntrip 远程切挂载点 RTK_TEST ↔ Office | PASS：applied，dev.cfg group=ntrip，恢复 streaming |
+| netlost 远程阈值 10 s + B8 | PASS：断网 9.5 s 触发 net-lost，恢复 10.5 s 清除 |
+| 承载组错误 broker（192.0.2.1） | PASS（修复后）：staged 应答，26 s 回滚，dev.cfg applied=false reason=tls |
+| TLS→明文 broker 提交 | PASS（修复后）：dev.cfg applied=true；明文会话 cfg.set → 7 NOT_AUTHORIZED，cfg.get 正常；本地 console 恢复 TLS |
+| 网页修改断网告警 | PASS：WS set 阈值 10 s/蜂鸣 ack ok，console 回读一致，B8 9.5 s 触发 |
+
+发现并修复：① kLink 栈溢出（stageBearer 帧 1184 B）→ 承载组大对象移静态草稿区，setMqttGroupCmd/saveTo 同理；② kNet 栈溢出（TLS→明文试连峰值 3200 B > 3072 B）→ kNetStackBytes 恢复 4096。修复后峰值余栈 link 720 B、net 896 B。
+备注：不可达 broker 的回滚 reason 为 `tls`（TLS 握手阶段失败），符合当前映射。

@@ -34,6 +34,27 @@ namespace {
 constinit portMUX_TYPE s_cfg_work_mux = portMUX_INITIALIZER_UNLOCKED;
 constinit std::array<settings::FieldWrite, mqtt::kMaxCfgItems> s_cfg_fields{};
 
+/** @brief 承载组暂存/结算的大对象草稿区。 @note 仅 kLink 顺序使用、不可重入；放静态区是因为 G6-5 HIL 实测 stageBearer 帧 1184 B 叠加 NVS 写导致 kLink 3584 B 栈溢出。 */
+struct BearerScratch {
+    ApnConfig oldApn{};
+    ApnConfig apn{};
+    mqtt::Config oldMqtt{};
+    mqtt::Config mqtt{};
+    mqtt::BearerCandidate candidate{};
+};
+constinit BearerScratch s_bearer{};
+
+/** @brief 把候选中的承载字段覆盖到正式 MQTT 配置副本。 @param from: 候选配置。 @param[in,out] to: 正式配置副本，其余字段保持。 @note 纯函数。 */
+void copyBearerFields(const mqtt::Config &from, mqtt::Config &to) noexcept
+{
+    to.host = from.host;
+    to.port = from.port;
+    to.tls = from.tls;
+    to.pass = from.pass;
+    to.clientId = from.clientId;
+    to.user = from.user;
+}
+
 /** @brief 把设置服务提交错误映射为 cfg 协议码。 @param error: 设置服务错误码。 @retval 协议结果码。 */
 uint8_t cfgCodeFromError(settings::Error error) noexcept
 {
@@ -188,10 +209,12 @@ bool applyBearerItem(settings::KeyId id, std::string_view text,
     return false;
 }
 
+// 不内联：CanonicalValue 等局部量须在后续 NVS 写之前出栈，降低 kLink 峰值栈。
 /** @brief 把协议 cfg.set 的 bearer 字段合并到正式快照副本。 @param service: 设置服务。 @param request: 候选字段。 @param sn: 设备 SN。 @param[in,out] apn: APN 候选。 @param[in,out] mqtt: MQTT 候选。 @param[out] hasNet: 含 net.*。 @param[out] hasMqtt: 含 mqtt.*。 @retval 全部字段合法。 @note 仅 kLink。 */
-bool mergeBearerFields(const settings::Service &service, const mqtt::CfgRequest &request,
-                       std::string_view sn, ApnConfig &apn, mqtt::Config &mqtt, bool &hasNet,
-                       bool &hasMqtt) noexcept
+[[gnu::noinline]] bool mergeBearerFields(const settings::Service &service,
+                                         const mqtt::CfgRequest &request, std::string_view sn,
+                                         ApnConfig &apn, mqtt::Config &mqtt, bool &hasNet,
+                                         bool &hasMqtt) noexcept
 {
     hasNet = false;
     hasMqtt = false;
@@ -737,20 +760,21 @@ void StorageModule::stageBearer(mqtt::CfgWork &work) noexcept
         return;
     }
     auto &data = ctx().data;
-    const auto oldApn = data.apnConfig.read();
-    const auto oldMqtt = data.mqttConfig.read();
-    ApnConfig apn = oldApn;
-    mqtt::Config mqttCfg = oldMqtt;
+    auto &scratch = s_bearer;
+    scratch.oldApn = data.apnConfig.read();
+    scratch.oldMqtt = data.mqttConfig.read();
+    scratch.apn = scratch.oldApn;
+    scratch.mqtt = scratch.oldMqtt;
     bool hasNet = false;
     bool hasMqtt = false;
     if (!mergeBearerFields(ctx().settings, work.request,
-                           std::string_view{sn_.data(), std::strlen(sn_.data())}, apn, mqttCfg,
-                           hasNet, hasMqtt)) {
+                           std::string_view{sn_.data(), std::strlen(sn_.data())}, scratch.apn,
+                           scratch.mqtt, hasNet, hasMqtt)) {
         finishCfg(mqtt::kCfgCodeRange);
         return;
     }
-    const bool netChanged = hasNet && !apnBearerEqual(apn, oldApn);
-    const bool mqttChanged = hasMqtt && !mqttBearerEqual(mqttCfg, oldMqtt);
+    const bool netChanged = hasNet && !apnBearerEqual(scratch.apn, scratch.oldApn);
+    const bool mqttChanged = hasMqtt && !mqttBearerEqual(scratch.mqtt, scratch.oldMqtt);
     if (!netChanged && !mqttChanged) {
         finishCfg(mqtt::kCfgCodeOk);
         return;
@@ -761,11 +785,11 @@ void StorageModule::stageBearer(mqtt::CfgWork &work) noexcept
     }
     bool failed = false;
     if (netChanged) {
-        const auto net = data.netConfig.read();
-        failed = net_store::saveCandidate({.apn = apn, .enable = net.enable}) != ESP_OK;
+        failed = net_store::saveCandidate(
+                     {.apn = scratch.apn, .enable = data.netConfig.read().enable}) != ESP_OK;
     }
     if (!failed && mqttChanged) {
-        failed = !writeMqttCandidate(mqttCfg);
+        failed = !writeMqttCandidate(scratch.mqtt);
     }
     if (failed) {
         static_cast<void>(net_store::clearCandidate());
@@ -774,12 +798,13 @@ void StorageModule::stageBearer(mqtt::CfgWork &work) noexcept
         return;
     }
     bearer_generation_ = generation;
-    data.bearerApnCandidate.write(apn);
-    data.bearerCandidate.write({.mqtt = mqttCfg,
-                                .generation = generation,
-                                .netChanged = netChanged,
-                                .mqttChanged = mqttChanged,
-                                .valid = true});
+    data.bearerApnCandidate.write(scratch.apn);
+    scratch.candidate = {.mqtt = scratch.mqtt,
+                         .generation = generation,
+                         .netChanged = netChanged,
+                         .mqttChanged = mqttChanged,
+                         .valid = true};
+    data.bearerCandidate.write(scratch.candidate);
     mqtt::staged::activate(mqtt::StagedKind::kBearer, generation);
     finishCfg(mqtt::kCfgCodeOk, true, generation);
 }
@@ -836,7 +861,9 @@ bool StorageModule::persistBearerRecords(const mqtt::BearerCandidate &candidate,
 void StorageModule::completeBearer(mqtt::BearerWork &work) noexcept
 {
     auto &data = ctx().data;
-    const auto candidate = data.bearerCandidate.read();
+    auto &scratch = s_bearer;
+    scratch.candidate = data.bearerCandidate.read();
+    const auto &candidate = scratch.candidate;
     if (!candidate.valid || candidate.generation != work.generation) {
         // 迟到的结算不得覆盖之后的新候选或正式结果。
         work.ok = false;
@@ -861,14 +888,9 @@ void StorageModule::completeBearer(mqtt::BearerWork &work) noexcept
         work.reason = reason;
         return;
     }
-    const auto apnCandidate = data.bearerApnCandidate.read();
-    mqtt::Config committedMqtt = data.mqttConfig.read();
-    committedMqtt.host = candidate.mqtt.host;
-    committedMqtt.port = candidate.mqtt.port;
-    committedMqtt.tls = candidate.mqtt.tls;
-    committedMqtt.pass = candidate.mqtt.pass;
-    committedMqtt.clientId = candidate.mqtt.clientId;
-    committedMqtt.user = candidate.mqtt.user;
+    const auto &apnCandidate = (scratch.apn = data.bearerApnCandidate.read());
+    auto &committedMqtt = (scratch.mqtt = data.mqttConfig.read());
+    copyBearerFields(candidate.mqtt, committedMqtt);
     if (!persistBearerRecords(candidate, apnCandidate, committedMqtt)) {
         clearCandidates();
         notifyCfgResult(cfgRev(), settings::CfgGroup::kBearer, settings::Caller::kMqtt, false,
