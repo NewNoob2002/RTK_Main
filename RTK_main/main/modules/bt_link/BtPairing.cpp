@@ -14,6 +14,9 @@
 namespace app {
 namespace {
 
+// 配对窗口跨任务锁：文件级 constinit 保持 s_app 在 .bss 且上电即有效。
+constinit portMUX_TYPE s_pair_mux = portMUX_INITIALIZER_UNLOCKED;
+
 /**
  * @brief 从产品的同一个窗口和白名单取得 GAP 配对权限。
  * @param raw: GAP 提供的六字节地址。
@@ -45,8 +48,7 @@ spp_server_pair_policy_t pairQuery(const uint8_t *raw) noexcept
 
 void BtLinkModule::installPairingPolicy() noexcept
 {
-    portMUX_INITIALIZE(&pair_mux_);
-    pair_window_.bindLock(rtos::spinLockOps(pair_mux_));
+    pair_window_.bindLock(rtos::spinLockOps(s_pair_mux));
     spp_server_set_pair_query(&pairQuery);
 }
 

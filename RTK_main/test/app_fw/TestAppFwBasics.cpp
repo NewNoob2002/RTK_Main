@@ -12,6 +12,7 @@
 #include "fw/Result.hpp"
 #include "fw/Slot.hpp"
 #include "fw/StoreKey.hpp"
+#include "fw/Time.hpp"
 #include "unity.h"
 
 void setUp(void) {}
@@ -110,6 +111,16 @@ void testMakeOpsEmptyTable()
 // Result 编译期 + 运行期检查
 // --------------------------------------------------------------------------
 static_assert(fw::isOk(fw::Result::kOk));
+static_assert(fw::elapsedMs(100U, 100U) == 0U);
+static_assert(fw::elapsedMs(150U, 100U) == 50U);
+static_assert(fw::elapsedMs(95U, 100U) == 0U);         // 跨任务微倒挂返回 0，不回绕成 ~49 天。
+static_assert(fw::elapsedMs(10U, 0xFFFFFFF6U) == 20U); // 32 位回绕正确。
+static_assert(fw::elapsedMs(0xFFFFFFF6U, 10U) == 0U);  // 跨回绕微倒挂返回 0。
+static_assert(!fw::isExpired(95U, 100U, 1000U));
+static_assert(!fw::isExpired(1099U, 100U, 1000U));
+static_assert(fw::isExpired(1100U, 100U, 1000U));
+static_assert(fw::isExpired(10U, 0xFFFFFFF6U, 20U));
+static_assert(fw::isExpired(95U, 100U, 0U));
 static_assert(!fw::isOk(fw::Result::kInvalidArg));
 static_assert(!fw::isOk(fw::Result::kNoSpace));
 static_assert(!fw::isOk(fw::Result::kTimeout));

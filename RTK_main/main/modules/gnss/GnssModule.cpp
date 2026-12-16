@@ -15,8 +15,8 @@
 #include "driver/uart.h"
 #if defined(ESP_PLATFORM)
 #include "esp_intr_alloc.h" // 主机仿真无此头；仅 CONFIG_UART_ISR_IN_IRAM 时用到 ESP_INTR_FLAG_IRAM
-#include "modules/system/UartIsrCore.hpp" // UART 中断绑 core1，避免 core0 射频临界区触发 FIFO 溢出
 #endif
+#include "modules/system/UartIsrCore.hpp" // UART 中断绑 core1，避免 core0 射频临界区触发 FIFO 溢出
 #include "freertos/task.h"
 
 #include "AppContext.hpp"
@@ -249,8 +249,8 @@ fw::Result GnssModule::initUart() noexcept
 #if defined(ESP_PLATFORM)
     const esp_err_t drvErr = installUartWithEvents(port, uart_events_);
 #else
-    const esp_err_t drvErr = uart_driver_install(port, static_cast<int>(kUartRxBufBytes),
-                                                 static_cast<int>(kUartTxBufBytes), 0, nullptr, 0);
+    const esp_err_t drvErr = uart_core::installOnCore1(
+        port, static_cast<int>(kUartRxBufBytes), static_cast<int>(kUartTxBufBytes), 0, nullptr, 0);
 #endif
     if (drvErr != ESP_OK) {
         return toResult(rtos::fromEspErr(drvErr));

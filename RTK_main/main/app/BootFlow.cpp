@@ -263,9 +263,6 @@ app::BootResult stepContexts(app::BootCtx &ctx) noexcept
     app::AppContext &self = app::appContext();
     self.bindContexts();
     app::bindExecutors();
-#if RTK_GNSS_ENABLED
-    self.rtcmPipe.initLock();
-#endif
     self.data.init();
     if (!app::startHeapPhaseSampling()) {
         FW_LOGW(fw::TraceCat::kSys, "heap phase idle hook unavailable");

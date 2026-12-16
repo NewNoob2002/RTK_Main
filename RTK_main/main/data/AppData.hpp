@@ -246,9 +246,11 @@ struct DataCenter {
     }
 #endif
 
-    portMUX_TYPE mux{};
-#if RTK_GNSS_ENABLED
-    portMUX_TYPE gnssRingMux{};
-#endif
+    /**
+     * @brief 取得数据中心共享自旋锁（常量初始化，上电即有效，保持 s_app 留在 .bss）
+     * @retval 全局共享 portMUX_TYPE 引用
+     * @note 任意任务或启动期可调用，非 ISR，不阻塞。
+     */
+    [[nodiscard]] static portMUX_TYPE &sharedMux() noexcept;
 };
 } // namespace app::data

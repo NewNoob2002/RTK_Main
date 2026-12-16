@@ -35,6 +35,8 @@ constexpr uint32_t kReportMinSeconds = 0U;
 constexpr uint32_t kReportMaxSeconds = 3600U;
 constexpr uint32_t kMsPerSecond = 1000U;
 constexpr uint32_t kBytesPerUnit = 1024U;
+// TraceRing/LogRing 共用自旋锁：文件级 constinit 保持 s_app 在 .bss 且上电即有效。
+constinit portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
 /**
  * @brief 把 C 驱动的追踪字段转发给统一追踪环
  * @param code: 驱动追踪码
@@ -127,8 +129,7 @@ fw::Result DebugModule::init() noexcept
     if (!storage_bound_) {
         return fw::Result::kInvalidState;
     }
-    portMUX_INITIALIZE(&ring_mux_);
-    const fw::LockOps ops = rtos::spinLockOps(ring_mux_);
+    const fw::LockOps ops = rtos::spinLockOps(s_ring_mux);
     const fw::Result ringResult = ring_.init(storage_.traceRing, ops);
     if (ringResult != fw::Result::kOk) {
         return ringResult;

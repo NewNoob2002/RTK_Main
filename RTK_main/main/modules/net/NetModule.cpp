@@ -1203,7 +1203,7 @@ void NetModule::finishTable(uint32_t ticket, cellular::NtripError error) noexcep
 {
     auto &rt = *rt_;
     {
-        const auto lock = rtos::spinLockOps(context_->data.mux);
+        const auto lock = rtos::spinLockOps(app::data::DataCenter::sharedMux());
         const fw::LockGuard guard(lock);
         rt.tableResultError = error;
         rt.tableResultTicket = ticket;
@@ -1234,7 +1234,7 @@ void NetModule::pollTable(uint32_t nowMs, bool available, bool configChanged) no
     const uint32_t ticket = rt.tableSeq.load(std::memory_order_acquire);
     if ((ticket & 1U) != 0U && !rt.tableActive) {
         {
-            const auto lock = rtos::spinLockOps(context_->data.mux);
+            const auto lock = rtos::spinLockOps(app::data::DataCenter::sharedMux());
             const fw::LockGuard guard(lock);
             rt.tableResultTicket = 0U;
         }

@@ -353,16 +353,11 @@ esp_err_t registerCaptivePortalHandlers(httpd_handle_t httpd, WebModule *self,
                                         httpd_err_handler_func_t notFoundHandler) noexcept
 {
     for (const char *path : kCaptiveProbePaths) {
-        const httpd_uri_t probeUri{
-            .uri = path,
-            .method = HTTP_GET,
-            .handler = probeHandler,
-            .user_ctx = self,
-            .is_websocket = false,
-            .handle_ws_control_frames = false,
-            .supported_subprotocol = nullptr,
-            .ws_post_handshake_cb = nullptr,
-        };
+        httpd_uri_t probeUri{};
+        probeUri.uri = path;
+        probeUri.method = HTTP_GET;
+        probeUri.handler = probeHandler;
+        probeUri.user_ctx = self;
         const esp_err_t err = httpd_register_uri_handler(httpd, &probeUri);
         if (err != ESP_OK) {
             return err;
@@ -824,33 +819,25 @@ fw::Result WebModule::startHttpd() noexcept
     if (err != ESP_OK) {
         return failInit("httpd_start", err);
     }
-    const std::array handlers{
-        httpd_uri_t{.uri = "/",
-                    .method = HTTP_GET,
-                    .handler = &WebModule::handleRootGet,
-                    .user_ctx = this,
-                    .is_websocket = false,
-                    .handle_ws_control_frames = false,
-                    .supported_subprotocol = nullptr,
-                    .ws_post_handshake_cb = nullptr},
-        httpd_uri_t{.uri = "/favicon.ico",
-                    .method = HTTP_GET,
-                    .handler = &WebModule::handleFaviconGet,
-                    .user_ctx = this,
-                    .is_websocket = false,
-                    .handle_ws_control_frames = false,
-                    .supported_subprotocol = nullptr,
-                    .ws_post_handshake_cb = nullptr},
-        httpd_uri_t{.uri = "/ws",
-                    .method = HTTP_GET,
-                    .handler = &WebModule::handleWs,
-                    .user_ctx = this,
-                    .is_websocket = true,
-                    .handle_ws_control_frames = false,
-                    .supported_subprotocol = nullptr,
-                    .ws_post_handshake_cb = &WebModule::handleWsPostHandshake},
+    struct BaseRoute {
+        const char *path;
+        esp_err_t (*handler)(httpd_req_t *);
+        bool isWebsocket;
+        esp_err_t (*postHandshake)(httpd_req_t *);
     };
-    for (const auto &handler : handlers) {
+    constexpr std::array kHandlers{
+        BaseRoute{"/", &WebModule::handleRootGet, false, nullptr},
+        BaseRoute{"/favicon.ico", &WebModule::handleFaviconGet, false, nullptr},
+        BaseRoute{"/ws", &WebModule::handleWs, true, &WebModule::handleWsPostHandshake},
+    };
+    for (const auto &route : kHandlers) {
+        httpd_uri_t handler{};
+        handler.uri = route.path;
+        handler.method = HTTP_GET;
+        handler.handler = route.handler;
+        handler.user_ctx = this;
+        handler.is_websocket = route.isWebsocket;
+        handler.ws_post_handshake_cb = route.postHandshake;
         err = httpd_register_uri_handler(rt_->httpd, &handler);
         if (err != ESP_OK) {
             return failInit("URI register", err);

@@ -3246,7 +3246,6 @@ void rx512PartialAndPauseIsolation()
 void rtcmPipeDirectAndIoStats()
 {
     app::RtcmPipe pipe;
-    pipe.initLock();
     std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};
     CHECK(pipe.bindStorage(pipeBuf) == fw::Status::kOk);
     CHECK(pipe.init() == fw::Status::kOk);
@@ -6700,7 +6699,7 @@ void ntripTableReopen()
     const auto copy = [](void *out, const cellular::NtripMounts &mounts) noexcept {
         *static_cast<cellular::NtripMounts *>(out) = mounts;
     };
-    const auto lock = rtos::spinLockOps(context.data.mux);
+    const auto lock = rtos::spinLockOps(app::data::DataCenter::sharedMux());
     CHECK(context.net.readTable(ticket, lock, &result, copy) == cellular::NtripError::kNone);
     CHECK(result.count == 1U && (std::string_view{result.names[0U].data(),
                                                   result.names[0U].size()} == "ABCDEFGHIJKLMNOP"));
