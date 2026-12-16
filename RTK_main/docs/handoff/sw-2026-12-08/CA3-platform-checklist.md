@@ -1,6 +1,6 @@
 # CA3 平台确认清单 — MQTT CA 轮换
 
-固件线路契约以 [CA3 扩展](../../protocol/mqtt/ca3/README.md) 为准。平台与固件在联调时记录负责人、结论与适用版本，执行与验收见 [CA3 任务卡](../../tasks/CA3-mqtt-ca-rotation.md)。
+固件线路契约以 [CA3 扩展](../../protocol/mqtt/ca3/README.md) 为准。平台与固件在联调时记录负责人、结论与适用版本，实机验收结果见 [CA3 HIL 报告](../../reports/HIL-ca3.md)（原任务卡已归档：`git log --all -- RTK_main/docs/tasks/CA3-mqtt-ca-rotation.md`）。
 
 ## 一、冻结前确认线路语义
 

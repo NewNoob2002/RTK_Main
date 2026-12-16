@@ -111,7 +111,7 @@
 | --- | --- | --- |
 | `main/modules/oled/OledAnim.hpp/.cpp` | 单键短按/双击消歧器 `ClickDetector`、Q10 定点三次缓出 `easeOutCubic` / `lerpFixed`、Q8 定点阻尼弹簧 `FixedSpring`、数字滚动 `NumberRoll`、页面过渡 `PageTransition` | 纯逻辑、无 IDF/FreeRTOS 头、0 浮点、0 堆 |
 | `main/modules/oled/OledUi.hpp/.cpp` | 只读视图模型 `ViewModel`、开机自检状态机 `SystemCheckSm`、主界面控制器 `UiController`、8 页 FNV-1a 脏页跟踪 `FrameTracker`、纯整数格式化与 `SatTable` 紧凑摘要 | 纯逻辑、全零落 `.dram0.bss` |
-| `main/modules/oled/OledIcons.hpp` | 自绘 XBM 风格单色位图（列主序垂直字节，卫星/蓝牙/Wi-Fi/闪电/告警/勾选/叉号/4×14×14 入口图标）与 32 点关机进度环定点坐标表 | `constexpr` 常量表，全落 `.rodata`，0 DRAM / 0 IRAM |
+| `main/modules/oled/OledIcons.hpp` | 自绘 XBM 风格单色位图（列主序垂直字节，卫星/蓝牙/Wi-Fi/4G/闪电/告警/勾选/叉号及 16×16 底部入口图标）与 32 点关机进度环定点坐标表 | `constexpr` 常量表，全落 `.rodata`，0 DRAM / 0 IRAM |
 | `main/modules/oled/OledRender.cpp` | WouoUI 图形渲染器（Logo 逐列展开、自检列表、表盘、卫星/位置/设备/电源四子菜单、充电待机、关机圆环进度、滑动视差与图标展开/收回过渡） | 单线程调用、无硬件访问、渲染结束置空 `p_cur_pen` |
 | `main/modules/oled/OledModule.hpp/.cpp` | 30 fps 动画 / 静止 0 写调度、只读快照采集（`collectSatSummary` 独立栈帧避免撑大栈）、FPS/I2C/帧耗时与脏页统计 | Core 1、prio 1、栈 3072 B + 1 KB 帧缓冲仍由 `BootArena` 仅在 `Feature::kOled` 分配 |
 
@@ -121,7 +121,7 @@
   - **长按进度与防误触（正常模式）**：按住 ≥ 600 ms 起叠加长按进度浮层（600→2500 ms 线性填充）；2500 ms 前松开 150 ms 收缩收起，不产生短按、不关机。到达 2500 ms 时，OLED 在线仅投递长按到达事件进入 `POWER OFF?` 确认页（只有一个 `POWER OFF` 确认项，单击或双击均经 `OledAction::kShutdownKey` 发起 `power::requestShutdown(kKey)`，期间配对弹窗排队）。无 OLED 或面板离线时保持长按 2.5 s 直接关机。
   - **短按（< 600 ms 松开）**：向 `UiEventBus` 无锁 SPSC 时间戳队列投递消抖短按生产时刻并唤醒 `oled` 任务。
 - `OledAnim::ClickDetector` 在 OLED 任务内按消抖短按的**生产时间戳**完成短按/双击消歧（窗口常量 `kDoubleClickWindowMs = 300 ms`，先按序消费全部队列事件再判绝对截止，不受 OLED 刷屏忙期漂移影响）：
-  - **短按（`kSingle`）**：表盘下循环切换底部 5 个入口图标（`SATS/POS/COMM/DEVICE/POWER`），驱动 `FixedSpring` 弹簧选中框跟随；卫星子页切换“星座柱状图 / Top-8 CN0 条”；其余统一子页（位置/通信/设备/电源）在右侧可滚动列表行间循环（弹簧行间移动 ≤ 180 ms、平滑滚动）；Wi-Fi 切换与配对确认弹窗内循环切换两个选项，焦点使用相同的定点弹簧和挤压反馈；关机弹窗只有单个确认项，单击同样遵循双击消歧窗口后确认。
+  - **短按（`kSingle`）**：表盘下循环切换底部入口图标（无蜂窝 5 项 `SATS/POS/COMM/DEV/PWR`，OL9 起蜂窝板 6 项增 `NET`），驱动 `FixedSpring` 弹簧选中框跟随；卫星子页切换“星座柱状图 / Top-8 CN0 条”；其余统一子页（位置/通信/设备/电源/网络）在右侧可滚动列表行间循环（弹簧行间移动 ≤ 180 ms、平滑滚动）；Wi-Fi 切换与配对确认弹窗内循环切换两个选项，焦点使用相同的定点弹簧和挤压反馈；关机弹窗只有单个确认项，单击同样遵循双击消歧窗口后确认。
   - **双击（`kDouble`）**：自检页跳过剩余展示滑入表盘；表盘下伴随选择框挤压/回弹（≤ 120 ms）展开进入子页（内容行 40 ms 错峰上移 6 px）；子页下执行选中动作（如 `Power off` 进入确认页、通信模式/配对切换）或由末尾左箭头 `Back` 收回返回表盘；Wi-Fi/配对确认弹窗内执行当前选中项，关机弹窗内双击等同单击，直接确认。子页面无操作 `60 s`（`kSubpageIdleTimeoutMs`）自动收回回表盘。
   - **确认弹窗（OL6/OL7）**。切换到 Wi-Fi 使用 `Cancel` / `OK`，蓝牙配对使用 `Reject` / `Accept`，新弹窗默认选中安全项，Wi-Fi 的 `Cancel` 直接关闭。OL7 起关机弹窗只显示一个居中的 `POWER OFF` 确认项（选框固定、无焦点切换），取消只靠 5 s 倒计时超时或长按期间的既有路径；强制关机 8 s 保持不变。配对的 `Reject` 向 SPP 提交拒绝，30 s 未判定时由 SPP worker 拒绝。选框动画沿用 OL5 节拍，仅重绘选项区域，关机弹窗独立更新倒计时区域。
   - 发起每个脏页前检查单击绝对截止（`firstPressMs + 300 ms`）。若当前同步传输跨过截止，完成该页后立即回到 UI 状态机，下一页待重新渲染。状态机先消费队列中的生产时间戳，再判定到期单击。休眠前仍重算剩余窗口。
@@ -131,7 +131,7 @@
   - 每项最短展示 `kMinStepMs = 200 ms`（≤ 300 ms），仅用于可读性，不阻塞任何模块初始化；充电芯片或未启用 GNSS 缺失显示 `-`（`kAbsent`）不算失败；失败项不阻塞，入表盘后状态栏常驻告警三角图标。
   - 最小只读快照增补：`PowerSnapshot` 新增 `batteryAdcReady`、`chargerPresent`、`shutdownDoneMask`；`DataCenter` 新增无锁原子 `wifiReady`（由 `WebModule` 写）。
 - **表盘、统一子页与充电待机（OL4）**：
-  - 表盘（`kDialplate`）：10 px 顶栏（卫星图标 + 滚动数、自检告警、解状态、BT/Wi-Fi 图标、充电闪电、5 格电池图形，OL7 起不再显示百分比数字）+ 中部大号解状态（`Font_12_24`，状态切换带 180 ms 竖向滚动）与 GNSS UTC / 精度简报 + 选中入口名称标签 + 底部 5 个 16×16 入口图标与弹簧选中框。
+  - 表盘（`kDialplate`）：10 px 顶栏（卫星图标 + 滚动数、自检告警、解状态、4G 信号格/BT/Wi-Fi 图标、充电闪电、5 格电池图形，OL7 起不再显示百分比数字）+ 中部大号解状态（`Font_12_24`，状态切换带 180 ms 竖向滚动）与 GNSS UTC / 精度简报 + 选中入口名称标签 + 底部 16×16 入口图标（无蜂窝 5 项、OL9 蜂窝板 6 项含 `NET`）与弹簧选中框；另由 OL8/OL9 增补全屏 OTA 进度页、全屏告警页与超框文本跑马灯（见 `docs/reports/OL8-oled-polish.md`、`docs/reports/OL9-oled-net-ui.md`）。
   - **电量格数（OL7，`board::BatteryBars`）**：内部电量仍为 0..100，OLED 只显示 5 格（边界 20/40/60/80）。首个有效样本与 `power simbat` 会话变化直接定格；放电降一格需低于当前格下界 3 个百分点并持续 30 s，升一格需高于上界 5 个百分点并持续 60 s（锂电 3.6~3.9 V 平台区电压估算误差约 ±10~15 个百分点，负载压降/回弹需靠滞回吸收）；充电中冻结格数并循环填充到满格，充满 5 格常亮；拔 USB 后保持原格数 60 s（充电电压抬升约 100~200 mV）再按新样本直接重新定格；电量 < 10%（`kLowBatteryPct`）最后一格 1 Hz 闪烁；未知仅画外框。状态机内嵌于 `UiController`，不改变低电关机、手机心跳与 Web 的电量字段。
   - 统一子页：顶部沿用 10 px 状态栏；位置/通信/设备/电源采用左 `40×52` 主卡 + 右最多 3 行可滚动列表（图标 + 名称 + 右对齐值 + 滚动条 + 统一左箭头 `Back`）；卫星页保持 4 柱双段图与 `used/visible` 标题。电源页提供 `Power off` 项，双击进入 `POWER OFF?` 确认页。
   - 充电待机（`kChargeStandby`）：左大号 5 格电池（充电未满时从当前格到满格 ≤ 2 fps 循环填充，充满 5 格常亮、停止恢复 0 写入）+ `CHG`/`FULL`/`USB` 与电压；右电源图标进度环（随按住时长实时填充，松开回落）+ `HOLD 2s ON`；底行 `FW` / `HW`。

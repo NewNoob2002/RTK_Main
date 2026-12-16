@@ -55,7 +55,7 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
 | `FENCE_SPEC_DIR` | 自动查找 | 协议目录（含 `schema/`、`vectors/`、`ca3/` 和 `v1_1/`） |
 
-ThingsBoard 模式要求设备启用 `mqtt.tb=1`，并将 `active` 保存在 `SERVER_SCOPE`（ThingsBoard 默认设置）。服务通过 REST 登录取得 JWT，收到 HTTP 401 后重新登录。双向 RPC 的 HTTP 408/504 进入 S0 超时重试，`active=false` 触发现有离线处理。WebSocket 重连会重新订阅最新 `evt`、围栏遥测和 `active`。未配置 `TB_DEVICES` 时会订阅租户内名称符合 S0 SN 格式的设备，指定映射可限定联调范围。跨网络联调请使用 HTTPS，以便保护 JWT 和登录凭证。
+ThingsBoard 模式（`TRANSPORT=tb`，仅历史/实验性后端联调；注：现行 v1.1+ P2 固件已全面切换为标准 MQTT 并移除了 `mqtt.tb` / `v1/devices/*`，见 `RTK_main/docs/protocol/mqtt/v1_1/README.md`）将 `active` 保存在 `SERVER_SCOPE`（ThingsBoard 默认设置）。服务通过 REST 登录取得 JWT，收到 HTTP 401 后重新登录。双向 RPC 的 HTTP 408/504 进入 S0 超时重试，`active=false` 触发现有离线处理。WebSocket 重连会重新订阅最新 `evt`、围栏遥测和 `active`。未配置 `TB_DEVICES` 时会订阅租户内名称符合 S0 SN 格式的设备，指定映射可限定联调范围。跨网络联调请使用 HTTPS，以便保护 JWT 和登录凭证。
 
 接口参考：[ThingsBoard CE REST API](https://thingsboard.io/docs/reference/rest-api/)、[WebSocket API](https://thingsboard.io/docs/reference/websocket-api/)、[Connectivity Status](https://thingsboard.io/docs/user-guide/connectivity-status/)。
 

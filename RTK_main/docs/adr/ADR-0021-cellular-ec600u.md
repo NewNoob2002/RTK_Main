@@ -28,7 +28,7 @@
 | 峰值电流 | 2 A（原理图备注） | 电池低电量 + 发射峰值可能引发掉压，N1 HIL 必测 |
 
 - 使用已有的 `Feature::kCellular`（`main/board/BoardProfile.hpp:13`），仅 P2 v1.41 profile 带此特性。**无此特性的板型（E1 DevKit 把 GPIO26 用作电源保持，`BoardProfile.cpp:61`）绝不初始化 4G 模块、不触碰 GPIO26 与 UART1。**
-- 射频模式：`RadioMode::kWifiConfig`（网页配置会话）期间 4G 保持断电，为 httpd 让出堆；仅蓝牙工作模式下按 `net.enable` 上电。此规则是 N1 默认，HIL 后可按实测余量放开（见 §5 Q4）。
+- 射频模式：N1 初版默认 `RadioMode::kWifiConfig` 下 4G 断电；**后已由 F2 / ADR-0026 §8 放开**——`kWifiConfig` 下 4G、NTRIP 与 MQTT 均按配置正常运行（无模式门控），仅蓝牙关闭。
 
 ### 2.2 执行器 `kNet`
 
@@ -86,7 +86,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 - 收到的 RTCM 按块交给 §2.7 仲裁，不在 kNet 内解析 RTCM 帧（帧完整性由 GNSS 侧容错，统计字节/块数）。
 - 设置键（ADR-0018 注册表，归属 `Owner::kNet`）：`ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`（只写，读回打码）、`ntrip.gga_interval`。手机 0x12 的 112 B 报文映射到启用、主机、端口、挂载点和账号密码字段。0x11 返回最近一次 sourcetable。控制台与网页以单键方式读写 `ntrip.tls`、`ntrip.rev2`；配置存于 `ntrip/cfg` v3 记录（236 B，末字节 `ca_custom`，旧 235 B 记录读入时补为 `1`）。蓝牙 0x12 旧 112 B 写入保留 TLS、Rev2 和 CA 校验设置；124 B v1（phone_protocol.md N2h）可与基础字段在同一事务内写入 `tls`、`ca_custom`、`rev2`、GGA 周期和 RTCM 来源，`ca_custom` 目前只能经 0x12 v1 设置。
 - N7：按源表顺序缓存前 32 个可用挂载点。名称最多 16 个 ASCII 字符，过长条目跳过并计数，源表总数仍包含这些条目和超出缓存容量的条目。Nav 0x11 每项固定 16 B，短名补零，满 16 字符时无结束符。含 4 B 前缀的最大负载为 516 B。Web 使用同一份源表缓存。
-- MQTT 调用方（`Caller::kMqtt`）对 `ntrip.*`、`net.*` 一律 `locked`（ADR-0018 §2.6）。
+- MQTT 调用方（`Caller::kMqtt`）权限：初版对 `ntrip.*`/`net.*` 为 `locked`；**2026-12-15 起已由 ADR-0030（G6）修订**，在已验证证书的 TLS 会话下按白名单开放远程写（承载组走两段提交）。
 
 ### 2.7 RTCM 来源仲裁
 
@@ -99,9 +99,9 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 
 - N3a 使用 EC600U 的 `QMTCFG/QMTOPEN/QMTCONN/QMTSUB/QMTPUBEX/QMTRECV`，由 `QSSLCFG` 配置 TLS 1.2 及服务器认证。QMT 客户端与 SSL 上下文选用编号 2，PDP 复用 context 1，NTRIP 的 `QIOPEN/QSSLOPEN` 使用槽 0/1。
 - kNet 在 `LinkFsm::configReady()` 后推进独立的 MQTT 会话，AT 阶段每次仅在共享引擎空闲时提交；先处理 LTE/NTRIP，再处理 MQTT。异步 QMT 结果不占 AT 队列。原有 QISEND 提示符数据上限保持 512 B。MQTT 定长发布与 CA 上传使用各自的限长，文件上传以整行 `CONNECT` 为提示符。QMT 失败独立按 1/2/4/8/16/30 s 退避（G11，封顶 30 s）；PDP 未就绪时清零计数，NTRIP 串流槽重开成功时唤醒退避中的 MQTT，注网和 PDP 恢复仍由 `LinkFsm` 负责。
-- `QMTRECV` 从模块缓存按槽取出十六进制数据，逐条验证消息长度；应用收发上限为 200/1024 B。关机为 MQTT 留最多 400 ms，随后执行 §2.9 的 LTE 收尾，沿用 PW1 的绝对 2 s 截止。
-- 设置、遥测、旧版 warning、上线与遗嘱、请求和事件遵循 [MQTT 协议 v0.2](../protocol/mqtt_fence_protocol.md)。`mqtt status` 发布会话和 warning 诊断，DEV 可暂停和恢复自动连接。
-- 旧版 TCP JSON 0x32 和手机 ThingsBoard 0x33 保留原 NVS 占位，待 0x33 布局得到确认后考虑迁移。围栏写操作、报警输出及存储由后续任务实施。
+- `QMTRECV`（F4 `e2ab1d3` 修订）：改用 `AT+QMTCFG="dataformat",2,0,0` 原文直收模式，应用下行/上行上限分别为 **1500 / 1024 B**（`MqttFence.hpp` `kRxBytes`），不再使用十六进制模式与 200 B 下行上限。关机为 MQTT 留最多 400 ms，随后执行 §2.9 的 LTE 收尾，沿用 PW1 的绝对 2 s 截止。
+- 设置、遥测、上线与遗嘱、请求和事件遵循 [MQTT 协议 v1.0.1](../protocol/mqtt_fence_protocol.md) 及 [CA3](../protocol/mqtt/ca3/README.md) / [v1.1](../protocol/mqtt/v1_1/README.md) / [G6 `cfg.*`](../protocol/mqtt/cfg/README.md) 扩展（已移除旧版 ThingsBoard `v1/devices/*`）。`mqtt status` 发布会话与失败诊断，DEV 可暂停和恢复自动连接。
+- 手机 `0x33` 已在 N3c / V3.1.2 接通 `mqtt.*`（v1–v3 扩展，最大 94 B，移除了 `tb_cfg` 占位），`0x32` 已接通 HTTP(S) 探测。围栏写操作、报警输出及存储已随 F1–F4 实施。
 
 ### 2.9 关机与电源
 
@@ -143,7 +143,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 1. **Q1 PWRKEY/RESET_N 是否接 ESP32 — 已核对旧固件（2026-11-26）**：V3.1 IDF（`P2_V3.1_IDF/main/user_include/user_ec600.h:8` `GSM_PWREN 26`；`user_src/user_gpio.c:18-28` 初始化置低、自检马达 500 ms 后置高；`user_src/user_gsm.c:10-19` `uart_init(UART_NUM_1,115200,…,TX=33,RX=32)` + RX 缓冲 4 KB、延时 1 s 后 `EC600_baudrate_init(460800)` 在 460800/9600/115200 间轮询发 `AT+IPR` 最多 40 次×100 ms）与 V2.7 一致，均无 PWRKEY/RESET 控制；关机路径的 `GSM_PWREN` 置低与 `AT+QPOWD` 在 `user_src/user_key.c:149-151` 被注释掉。结论：N1 按仅 PWREN 实现，L3 = 断电重上；上电到 AT 可用时间、断电最短保持时间在 HIL 实测；原理图 `p2v1.41.pdf` 第 8 页（U38A EC600U）已核对：pin 74 `PWRKEY` 经 R214 1 kΩ 直接接地（上电即自动开机），pin 75 `RESET_N`、pin 53 `NET_STATUS`、pin 40 `MAIN_RI`、pin 39 `MAIN_DTR` 均悬空未引出；pin 76 `VDD_EXT` 输出 `VCC_1V8` 给电平转换；VBAT 经 Q6 SI2333DS（P-MOS）+ Q7 2N7002 由 `4G_PWREN` 控制（高有效，R109 1 kΩ 下拉，ESP32 未上电时默认断电）。因此模块无法软开关机/硬复位，只能 `AT+QPOWD` 或断 PWREN。
 2. **Q2 460800 波特率稳定性**：电平转换（1V8↔3V3）下高波特率误码需 HIL 统计；不稳则固定 115200（NTRIP 1 Hz RTCM 约 1–2 KB/s，115200 足够）。
 3. **Q3 峰值 2 A 与掉压**：低电量 + 注网发射峰值可能触发 BOD 或 SGM41513 限流，N1 HIL 用 `simbat` 之外的真实低电量测试。
-4. **Q4 Wi-Fi 配置模式下 4G 断电**：默认断电换堆余量，若用户需要网页配置时 4G 继续收 NTRIP，需 N1 实测堆后再定。
+4. **Q4 Wi-Fi 配置模式下 4G 断电（已由 F2 / ADR-0026 §8 决断放开）**：经实测堆余量后已放开 Wi-Fi 模式下 4G/NTRIP/MQTT 正常运行。
 5. **Q5 EC600U 固件版本**：TLS 版本/密码套件、`QIRD` 单块上限、`QMTPUB` 长度上限以模块实际固件为准（同时回答 `mqtt_fence_protocol.md` §9 Q1 的固件侧部分）。
 6. **Q6 旧 App 兼容**：0x12 报文布局保持不变；旧 App 若依赖透传模式下的行为（如挂载点刷新时序），N2 HIL 用旧 App 验证。
 

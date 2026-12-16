@@ -11,7 +11,7 @@
 
 ## 对平台行为有影响的限制
 
-- v1 MQTT 提供 `fence.get` 分页，整条 `fence.put` 必须装进一个协商下行包。记录线格式可达 255 点，P2 上限为 40 点。P2 的局部 ENU 围栏判定不支持经度跨度超过 180° 的多边形。P2 宣告 4 个音型 `sound=0..3`（2026-12-13 更新：随 G9 外置喇叭，`kLimitsSounds` 已提至 4，见 ADR-0027；该改动在 `integ/v2-foundation`，尚未合入 `main`）。[冻结协议 §4–6](../../protocol/mqtt_fence_protocol.md)
+- v1 MQTT 提供 `fence.get` 分页，整条 `fence.put` 必须装进一个协商下行包。记录线格式可达 255 点，P2 上限为 40 点。P2 的局部 ENU 围栏判定不支持经度跨度超过 180° 的多边形。P2 宣告 4 个音型 `sound=0..3`（已随 PR #4 G9 外置喇叭合入 `main`，见 ADR-0027）。[冻结协议 §4–6](../../protocol/mqtt_fence_protocol.md)
 - 设备终态缓存只保留最近 8 条且重启清空，大载荷 `fence.get` 精确重放的完整载荷数至少为 `max_inflight`。设备断线会丢暂存，平台单侧重连后也必须重新对账，按新事务处理。[冻结协议 §3、§6](../../protocol/mqtt_fence_protocol.md)
 - CM680 室内冷启动曾上报 2080 年。S2 拒绝年份早于 2024 或自 2080 起的 GNSS UTC，合法时间源按 GNSS、服务器、浏览器优先。S2 已测服务器回退，F3b 已测 `ts_src="browser"`。事件可能无 UTC，由平台记录接收时间。[S2 HIL §1–2](../../reports/WP-FENCE-SRV-HIL.md) · [F3b HIL §2](../../reports/F3b-HIL.md)
 - F3b 的 Wi-Fi `kLink` 栈高水位经修复从 416 B 恢复到 1,312 B，设备 Web gzip 实测 65,494 B，接近 65,536 B 上限。设备侧增加 Web 功能时重测资源与 MQTT/WS 并发。S2 首轮曾复现既有手机 Nav SPP 建链瞬态堆低点 38,200 B，后续单独定位。[F3b HIL §1–3](../../reports/F3b-HIL.md) · [S2 HIL §3](../../reports/WP-FENCE-SRV-HIL.md)

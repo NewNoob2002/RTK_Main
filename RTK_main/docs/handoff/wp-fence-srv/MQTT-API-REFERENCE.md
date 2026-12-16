@@ -119,7 +119,7 @@
 | `resp.data.limits` | `slots` | int | 围栏总槽数（P2 为 `10`，合法槽号 `0..slots-1`） |
 | `resp.data.limits` | `max_points` | int | 单围栏最大顶点数（P2 为 `40`） |
 | `resp.data.limits` | `types` | int | 支持的报警档案类型数（P2 为 `16`，合法 `type` `0..types-1`） |
-| `resp.data.limits` | `sounds` | int | 支持的音型数（P2 为 `4`，`sound=0..3`；板载蜂鸣器单音，外置喇叭区分四种音型）（2026-12-13 更新：随 G9 外置喇叭，`kLimitsSounds` 已提至 4，见 ADR-0027；该改动在 `integ/v2-foundation`，尚未合入 `main`） |
+| `resp.data.limits` | `sounds` | int | 支持的音型数（P2 为 `4`，`sound=0..3`；板载蜂鸣器单音，外置喇叭区分四种音型；已随 PR #4 G9 合入 `main`，见 ADR-0027） |
 | `resp.data.limits` | `max_inflight` | int | 允许的最大并发未结请求数（P2 为 `1`） |
 
 注：若收到缺 `ops/limits/fw` 的旧设备（N3a）回复，关闭围栏与档案写入。

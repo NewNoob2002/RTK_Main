@@ -118,8 +118,7 @@ fw::Result call(cmd, result, timeoutMs);                                        
   网络操作时延不可控，会拖慢蓝牙链路。预留第三个执行器 `kNet`（core 0，优先级低于 kIo），由 4G ADR 确定栈与预算。
 - NTRIP 客户端、MQTT 客户端作为 `kNet` 上的模块：
   - 它们读设置（挂载点、账号、服务器）用 `settings::get`，订阅 `configRev` 变化后重连；
-  - MQTT 用于位置上报（只读，读 DataCenter，不经本总线）和电子围栏属性修改；后者是 `Caller::kMqtt`，经同一 `set()`，
-    `access` 位只对电子围栏键开放，GNSS/门控/NTRIP/蓝牙/工厂键对 MQTT 一律拒绝（`locked`）；
+  - MQTT 用于位置上报（只读，读 DataCenter，不经本总线）和远程配置/电子围栏修改；原设计仅对电子围栏键开放 `Caller::kMqtt`，**2026-12-15 起已由 ADR-0030（G6）修订**：`Caller::kMqtt` 权限白名单以 `components/settings/include/settings/CfgKeys.hpp` 与 ADR-0030 §2 为准（仅在已验证证书的 TLS 会话下允许写入白名单键，白名单外仍回 `locked` / `NOT_AUTHORIZED`）；
   - NTRIP 上行 GGA 取自 Q1 门控之后的 GGA（与蓝牙相同的“不发坏 GGA”规则）。
 - RTCM 改正数多来源（蓝牙 App 转发 vs 4G NTRIP）需要来源仲裁（同一时刻一个活动来源），在 4G ADR 中定义；本总线不承载 RTCM。
 
@@ -160,6 +159,5 @@ fw::Result call(cmd, result, timeoutMs);                                        
 
 - **Q1 冲突策略**：蓝牙与 Wi-Fi 配置模式互斥（ADR-0017），网页与手机 App 不会同时在线，不需要配置会话锁。
   仍可能并发的组合：控制台 + 网页/App（开发档）、蓝牙模式下 App + 4G MQTT（电子围栏）。按“FIFO + 后写者生效 + `configRev` 刷新”处理即可。
-- **Q2 MQTT 权限**：MQTT 只用于位置上报与电子围栏属性修改，不用于 GNSS/门控/NTRIP 等设置。注册表中只有电子围栏键对 `Caller::kMqtt` 开放。
-  电子围栏键（对应旧协议 0x60–0x62）在 4G/围栏任务中加入注册表，本 ADR 只定权限规则。
+- **Q2 MQTT 权限**：2026-11-20 原决定仅对电子围栏键开放 `Caller::kMqtt`。**2026-12-15 已被 ADR-0030（G6）修订**：在已通过证书校验的 TLS 会话上，按 `CfgKeys.hpp` 白名单开放 `ntrip.*`/`gnss.rate`/`gnss.gga_gate.min_sats`/`mqtt.*`/`net.*`/`ind.netlost.*`/`spk.*` 等键的远程写（承载组走两段提交）；白名单外仍一律拒绝。
 - **Q3 4G 执行器**：同意预留 `kNet`（core 0、优先级低于 kIo），栈与内存预算在 4G ADR 中实测后确定。

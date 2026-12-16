@@ -70,7 +70,7 @@ enum class Caller : uint8_t {
     kWeb,
     kPhone,
     kInternal,
-    kMqtt, // 预留：仅电子围栏键开放，GNSS/门控/蓝牙/工厂键一律拒绝
+    kMqtt, // 按 CfgKeys.hpp 白名单在已校验 TLS 会话开放（ADR-0030 G6），白名单外拒绝
 };
 
 /** 键的归属模块分类（由后端映射到对应执行器与 fw::ModuleId）。 */

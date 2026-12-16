@@ -1,6 +1,6 @@
 # ADR-0030 MQTT 远程配置 `cfg.*`（G6）
 
-- 状态：提议（2026-12-15，开放范围经用户按 `REQ-GAP-STATUS.md` §5 确认；协议细节待服务器同事评审）
+- 状态：**已实施（特性分支 `feat/g6-remote-config`，真机 G6-5 HIL 回归 PASS，待合入 `main` 与平台联调）**（2026-12-15 起草，2026-12-16 落地 G6-1～G6-5）
 - 日期：2026-12-15
 - 覆盖需求：REQ-018（可编程配置 API）、REQ-006（断网告警可配）、REQ-014（TLS 与证书校验）、REQ-016/017（配对与 GGA 门控不得远程放宽）、REQ-019（授权）
 - 相关：ADR-0018（设置服务与键注册表）、ADR-0021（EC600U，`mqtt.*`/`ntrip.*` 键）、ADR-0026（围栏 MQTT）、ADR-0027（外置喇叭）、ADR-0029（cfg NVS 布局）、[MQTT v1 协议](../protocol/mqtt_fence_protocol.md)、[CA3 扩展](../protocol/mqtt/ca3/README.md)
@@ -69,8 +69,8 @@ LED 节奏（1 s/1 s）、蜂鸣节拍、优先级（1，低于围栏）固定�
 3. `cfg_rev`：u32，持久化，每次成功提交 +1，用于平台对账。带 `if_rev` 且不符回 `9 VERSION_CONFLICT`。
 4. 值与当前值相同的键视为成功、不计写入；整单全相同时 `cfg_rev` 不变。
 5. 写操作只在已通过证书校验的 TLS 会话上接受（同 CA3）；明文会话只允许 `cfg.keys`/`cfg.get`，写操作回 `7 NOT_AUTHORIZED`。理由：明文会话无法防止中间人伪造下行，远程改 broker 地址等于设备劫持。代价：接入明文 broker 的设备只能本地（网页/手机/控制台）改配置，平台需在文档中说明。
-7. `mqtt.tls`、`ntrip.tls` 切换时，同一单内必须同时给出对应的 `host` 与 `port`（防止只改协议导致必然失败）；缺少回 `1 BAD_REQUEST`。
-6. 生效：`ntrip` 组提交后重开 NTRIP 会话；`gnss` 组下发接收机命令；`netlost`/`spk` 组即时生效（`spk` 在喇叭在线时同步下发 v2 参数帧）。
+6. `mqtt.tls`、`ntrip.tls` 切换时，同一单内必须同时给出对应的 `host` 与 `port`（防止只改协议导致必然失败）；缺少回 `1 BAD_REQUEST`。
+7. 生效：`ntrip` 组提交后重开 NTRIP 会话；`gnss` 组下发接收机命令；`netlost`/`spk` 组即时生效（`spk` 在喇叭在线时同步下发 v2 参数帧）。
 
 结果码：复用 `1/2/3/5/6/7/9/10`。
 - 未注册的键：`2 UNSUPPORTED`；
@@ -89,8 +89,8 @@ LED 节奏（1 s/1 s）、蜂鸣节拍、优先级（1，低于围栏）固定�
 完全复用 CA3 的时序与约束（[CA3 README §MQTT 提交与对账](../protocol/mqtt/ca3/README.md)）：
 1. 校验通过后写入候选记录 `mqtt/cfg_new` 或 `net/cfg_new`，旧配置保持生效；在旧链路以 QoS 1 发布 `staged:true` 应答，发布失败则丢弃候选。
 2. 发布确认后开始 60 s 单调时钟窗口：断开旧连接，以候选配置完成 PDP（仅 `net.*` 变更时）、TLS、MQTT CONNECT 和必需订阅。
-3. 窗口内成功才正式写入并复用新会话；失败或超时清除候选，恢复旧配置重连，必要时复位模组。上线后发 `dev.cfg`，`applied=false`，`reason` 为 `pdp`/`tls`/`mqtt`/`timeout`/`storage`/`aborted`。
-4. 上电只加载正式记录并清除遗留候选。试连期间拒绝本地与远程对承载组和 MQTT CA 的写入（回 `5 BUSY`），其他组读写不受影响。
+3. 窗口内成功才正式写入并复用新会话（当 `net` 与 `mqtt` 双记录同单提交时，先写提交标记 `mqtt/cfg_cmt` 再依次落盘正式记录，完成后清除 `cfg_new` 与 `cfg_cmt`）；失败或超时清除候选，恢复旧配置重连，必要时复位模组。上线后发 `dev.cfg`，`applied=false`，`reason` 为 `pdp`/`tls`/`mqtt`/`timeout`/`storage`/`aborted`。
+4. 上电若检测到遗留提交标记 `mqtt/cfg_cmt`，按标记前滚补写正式记录后清理（保证双写掉电原子性且不重复递增 `cfg_rev`）；否则只加载正式记录并清除遗留候选 `cfg_new`。试连期间拒绝本地与远程对承载组和 MQTT CA 的写入（回 `5 BUSY`），其他组读写不受影响。
 
 ### 6. 本地入口同步修改
 
@@ -102,7 +102,7 @@ LED 节奏（1 s/1 s）、蜂鸣节拍、优先级（1，低于围栏）固定�
 ## 后果
 
 - 正面：满足 REQ-018 的远程配置；量产设备可远程调整断网告警、NTRIP（PointPerfect 等）和上报周期；TLS 与明文服务器可按需切换。
-- 代价：注册表新增 11 个键（`ind.netlost.*` 4 个、`spk.*` 7 个）及 `cfg_rev` 记录，需按 ADR-0029 规则放进 `link`/`ind` 等对应命名空间并补主机测试；承载组两段提交需从 CA3 抽出通用的试连与回滚状态机，避免两套实现。
+- 代价：注册表新增 11 个键（`ind.netlost.*` 4 个、`spk.*` 7 个，总计 55 键）及 `cfg_rev` 记录，按 ADR-0029 分别存放在 `alarm`（`net_lost`、`spk`）与 `sys`（`cfg_rev`）命名空间，承载组暂存/提交标记存放在 `net/cfg_new`、`mqtt/cfg_new`、`mqtt/cfg_cmt`；承载组两段提交复用了统一的试连与回滚状态机。
 - 风险：承载组改错的恢复依赖旧配置仍可用；若旧配置本身已失效（例如 SIM 已更换），只能本地恢复。平台需在文档中说明此限制。
 - 不做：通用 OTA `ota.*`、日志 `log.*`（仍预留）；配对策略远程/本地新增写入入口；GNSS 输出与星座远程配置。
 

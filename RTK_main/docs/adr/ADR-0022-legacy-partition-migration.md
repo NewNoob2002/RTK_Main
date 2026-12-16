@@ -4,7 +4,7 @@
 关联：ADR-0014（运行期配置）、ADR-0019（网页 OTA 与回滚）、ADR-0021（4G，APN/NTRIP 键）、`docs/requirements/P2-nextgen-customer.md`（围栏 WP-FENCE）、
 `docs/reports/P2-legacy-gap.md` §持久化存储。
 
-> 2026-12-11：cfg NVS 用户配置的命名空间划分、布局版本号（`mig/layout`）与启动迁移由 ADR-0029 修订（提议中），以 ADR-0029 为准。
+> 2026-12-11：cfg NVS 用户配置的命名空间划分、布局版本号（`mig/layout`）与启动迁移由 ADR-0029 修订（已实施），以 ADR-0029 为准。
 
 ## 1 背景
 

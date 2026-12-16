@@ -78,3 +78,5 @@
 备注：不可达 broker 的回滚 reason 为 `tls`（TLS 握手阶段失败），符合当前映射。
 
 复审修复后回归（2026-12-16，固件 `4aa3dca`，Wi-Fi OTA）：错误 broker 192.0.2.1 暂存→21 s 回滚，dev.cfg applied=false reason=tls，cfg_rev 不变；TLS→明文提交 applied=true（cfg_rev+1），明文会话 cfg.set → 7、cfg.get 正常；APN+MQTT 双记录同单提交 applied=true，重启后两条正式记录保持、cfg_rev 未重复前滚（提交标记已清除）；本地 console 恢复 ctnet/8883/TLS。峰值余栈 link 576 B、net 912 B。试连期 BUSY 探测因提交过快（约 3 s）未命中窗口，由主机检查覆盖。
+
+二轮复审加固（2026-12-16，`e1f6ae4`）：加固 `mqtt/cfg_cmt` 双写提交标记解析与回滚路径、补齐 `kIo` GNSS `if_rev` 复核防 TOCTOU，并同步更新 `docs/protocol/mqtt/cfg/vectors.json` 的 `gnss.out.*` 向量（`check_spec.py` 8/8 组 PASS）。

@@ -73,6 +73,8 @@
 
 ## Wi-Fi 配置负载 `web_load.py`
 
+> **⚠️ 认证适配提示（PR #4 WebAuth 起）**：现行固件要求 `rtk_sid` 登录 Cookie（未登录访问 `/` 返回 `302 -> /login`，连接 `/ws` 以 `4401` 关闭）。`web_load.py` 尚未实现 WebAuth 登录逻辑，当前仅适用于离线 `--selftest` 或未启用 WebAuth 的旧基线，运行在 V3.1.4+ 固件前需先补齐登录 Cookie 适配。
+
 离线自检使用 Python 3 标准库。台架运行使用 curl 和 IDF Python 环境中的
 `websockets`（已验证 17.3）。让主机连接设备 SoftAP 后运行。
 
@@ -117,3 +119,12 @@ $P -u -I tools/hil/spp_sv3_phone.py <MAC> --wifi                 # 0x28，最后
 
 `--ppp-supported` 用于 UM98x；CM680 不支持 PPP，0x33 设置应立即回 `02 02`。
 `--wifi` 最后一项通过重连失败判定蓝牙已关闭（BlueZ 对已复位设备常要等监督超时才报断开）。
+
+## 其他 HIL 脚本一览
+
+| 脚本 | 用途 | 常用入口 |
+| --- | --- | --- |
+| `spp_stress.py` | 经典蓝牙 SPP 压测（`rtt`/`win`/`up`/`upwin`/`bad`），校验往返时延、流水线吞吐与字节窗口流控 | `python3 -I tools/hil/spp_stress.py --help` |
+| `spp_gnss_sub.py` | K4 PHONE GNSS 订阅/查询（`0x04`/`0x05`/`0x1F`/`0x21`/`0x22`/`0x23`）与原始语句/协议帧并发分拣验证 | `python3 -u -I tools/hil/spp_gnss_sub.py <MAC>` |
+| `ca_test_tool.py` | CA 测试证书样本生成与本地 mock HTTP `/ca*` 契约校验（不接触真实硬件） | `python3 -I tools/hil/ca_test_tool.py --help` |
+| `bt_outdoor_hil.py` | 室外 HIL 蓝牙 SPP 记录脚本（C5 / F1–F3 / B5）：订阅 1 Hz GGA，实时解析并带双时间戳落盘 | `python3 tools/hil/bt_outdoor_hil.py <MAC> --out <dir>` |

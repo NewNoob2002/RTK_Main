@@ -1,6 +1,6 @@
 # MQTT v1 扩展 v1.1
 
-支持 v1.1 的设备沿用 [MQTT v1](../../mqtt_fence_protocol.md) 的 `v:1` 信封、重放规则、错误编码与包长上限（下行 ≤ 1500 B，上行 ≤ 1024 B，按 UTF-8 字节计，`max_inflight = 1`），并在 `dev.caps.ops` 中共宣告 17 项操作（12 项基础操作 + `alarm.profile.list` + `alarm.remote` + 3 项 [CA3](../ca3/README.md) 操作，均为 `ver:1`）。旧设备对新增操作返回 `2 UNSUPPORTED`。
+支持 v1.1 的设备沿用 [MQTT v1](../../mqtt_fence_protocol.md) 的 `v:1` 信封、重放规则、错误编码与包长上限（下行 ≤ 1500 B，上行 ≤ 1024 B，按 UTF-8 字节计，`max_inflight = 1`），并在 `dev.caps.ops` 中共宣告 17 项操作（12 项基础操作 + `alarm.profile.list` + `alarm.remote` + 3 项 [CA3](../ca3/README.md) 操作，均为 `ver:1`）；叠加 [G6 `cfg.*` 扩展](../cfg/README.md) 后共宣告 **20 项**操作（新增 `cfg.keys`/`cfg.get`/`cfg.set`）。旧设备对新增操作返回 `2 UNSUPPORTED`。
 
 ## 1. 标准 MQTT 传输与身份约定
 

@@ -89,7 +89,7 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
 - **不用 bootstrap/jQuery**：手写 HTML + CSS + 原生 JS，打成一个文件，构建时 gzip 后用 `EMBED_FILES` 嵌入。
   预算：gzip 后 ≤ 24 KB。图标字体换成 Unicode/内联 SVG。
 - 资源放 `main/web/ui/`（源文件）；构建用 CMake 调 Python 标准库 `gzip`，不引入 npm。
-- **已由 §8 修订（2026-12-01，WV2）**：开发期允许 npm 构建 TypeScript 源码，生成物写回 `main/web/ui/` 入库；预算改为 64 KiB。
+- **已由 §8 与 PR #5 修订（2026-12-01 WV2 / 2026-12-15 MD3）**：开发期允许 npm 构建 TypeScript 源码，生成物写回 `main/web/ui/` 入库；gzip 硬上限现为 **96 KiB（98,304 B）**（`tools/web_mock/pack.py`）。
   浏览器端可用 `tools/web_mock/`（Python 标准库实现的假 WebSocket 服务）离线调页面。
 
 ### 2.5 WebSocket 协议
@@ -185,9 +185,8 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
 - 源码移到 `main/web/app/`（TypeScript）；**开发期**用 npm（Vite/Vitest/Playwright，`package-lock.json` 锁定）构建，
   生成的 `index.html`/`app.css`/`app.js` 写回 `main/web/ui/` 并入库。固件构建链不变：CMake 仍调
   `tools/web_mock/pack.py`（Python 标准库）内联 + gzip + `EMBED_FILES`，ESP-IDF 构建不需要 node。
-- gzip 预算由 24 KB 改为硬上限 65,536 B（目标 ≤ 49,152 B）；`pack.py` 超限即构建失败。
+- gzip 预算：WV2 原为 65,536 B，后经 F3c（72 KiB）与 PR #5 WebUI MD3 升级调整为硬上限 **96 KiB（98,304 B）**（`pack.py` 超限即构建失败，现 `index.html.gz` 约 80.7 KiB）。
 - 生成物与源码的一致性由 `npm run check:dist`（干净构建逐字节比较）把关。
 - 运行时仍为单文件、零外部请求、零运行时依赖；“不用 bootstrap/jQuery”继续有效。
-- §2.4 的“深色、600 px 单列”视觉约束废止，改按 `docs/web/v2-design-system.md`（Light/Dark/System）。
-- 设计与计划：`docs/web/v2-architecture.md`、`docs/web/v2-design-system.md`、`docs/web/v2-test-plan.md`、
-  任务卡 `docs/tasks/WV2-webui-v2.md`。
+- §2.4 的“深色、600 px 单列”及旧版 `docs/web/v2-design-system.md` 视觉约束已废止，现行 MD3 视觉与 token 规范见 `main/web/DESIGN.md`。
+- 设计与计划：`main/web/DESIGN.md`（现行 MD3 规范）、`docs/web/v2-architecture.md`、`docs/web/v2-test-plan.md`。
