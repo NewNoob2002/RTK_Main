@@ -73,7 +73,7 @@
 
 ## Wi-Fi 配置负载 `web_load.py`
 
-> **⚠️ 认证适配提示（PR #4 WebAuth 起）**：现行固件要求 `rtk_sid` 登录 Cookie（未登录访问 `/` 返回 `302 -> /login`，连接 `/ws` 以 `4401` 关闭）。`web_load.py` 尚未实现 WebAuth 登录逻辑，当前仅适用于离线 `--selftest` 或未启用 WebAuth 的旧基线，运行在 V3.1.4+ 固件前需先补齐登录 Cookie 适配。
+> **认证说明（V3.1.4+ WebAuth）**：默认先调用 `POST /auth/login`（`--user` / `--password`）换取 `rtk_sid` Cookie，随后在 `GET /` 与 `ws://<host>/ws` 请求中自动携带该 Cookie；兼容无鉴权旧固件时可传 `--no-auth`。
 
 离线自检使用 Python 3 标准库。台架运行使用 curl 和 IDF Python 环境中的
 `websockets`（已验证 17.3）。让主机连接设备 SoftAP 后运行。
@@ -81,16 +81,20 @@
 ```sh
 python3 -I tools/hil/web_load.py --selftest
 python -I tools/hil/web_load.py \
+    --user admin --password 12345678 \
     --duration 600 --json-out builds/h1-logs/p2-baseline.json
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--host` | `192.168.10.12` | 设备地址 |
+| `--user` | `admin` | WebAuth 登录用户名 |
+| `--password` | `12345678` | WebAuth 登录密码 |
+| `--no-auth` | 关闭 | 跳过 WebAuth 登录（兼容无鉴权旧固件） |
 | `--stage` | `all` | 运行全部阶段，或单选 `home`、`status`、`ack` |
 | `--duration` | `600` | 从首个周期状态帧开始计时的秒数 |
 | `--json-out` | 无 | 将标准输出中的 JSON 同时写到指定路径 |
-| `--selftest` | 关闭 | 离线自检 |
+| `--selftest` | 关闭 | 离线自检（覆盖 WebAuth 登录 Cookie 提取、首页采样、缺帧与 ack） |
 
 `home` 和 `ack` 各采样 20 次，输出中位数和 P90，单位为毫秒。`status` 按相邻状态帧的
 到达间隔统计缺帧，超过 1.5 s 时累计 `round(gap_s) - 1`，全量帧到首个周期帧也按此规则。

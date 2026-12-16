@@ -90,6 +90,19 @@ webui_checks() (
         npm test
 )
 
+# 围栏联调服务器与模拟器全量校验：类型检查、服务端与前端构建、17 组 Vitest 协议/一致性测试。
+fence_test_checks() (
+    cd ../server/fence-test &&
+        npm run typecheck &&
+        npm run build &&
+        npm test
+)
+
+# 确认 main_host_check 实际构建并运行了 5 个无头 OLED 黄金帧测试（防止缺 SDL2 静默跳过）。
+oled_sim_present() {
+    ctest --test-dir "builds/$PREFIX-main_host_check" -N -R '^oled_sim_' | grep -q 'Total Tests: 5'
+}
+
 # MQTT 协议 Schema 与全量向量校验：优先用系统 python3，否则走本机离线 uv 缓存。
 mqtt_spec_check() {
     if python3 -I -c "import jsonschema, referencing" 2>/dev/null; then
@@ -147,7 +160,15 @@ GNSS_ALL=(-DRTK_GNSS_DRV_COMNAV=ON -DRTK_GNSS_DRV_UBLOX=ON)
 gate G2-gnss-all host_suite test/gnss "$PREFIX-gnss-all" "${GNSS_ALL[@]}"
 gate G2b-gnss-all-asan host_suite_asan test/gnss "$PREFIX-gnss-all-asan" "${GNSS_ALL[@]}"
 gate G2c-t13_host_check-tsan host_suite_tsan tools/t13_host_check "$PREFIX-t13_host_check-tsan"
+gate G2-oled_sim-present oled_sim_present
+if [ -f ../ExternalSpeak/test/host/CMakeLists.txt ]; then
+    gate G2-external_speak host_suite ../ExternalSpeak/test/host "$PREFIX-external_speak"
+    gate G2b-external_speak-asan host_suite ../ExternalSpeak/test/host "$PREFIX-external_speak-asan" -DENABLE_SANITIZERS=ON
+fi
 gate G2-webui webui_checks
+if [ -f ../server/fence-test/package.json ]; then
+    gate G2-fence-test fence_test_checks
+fi
 
 gate G5-format fmt_check
 gate G6-doc_check python3 -I tools/doc_check/doc_check.py --base "$BASE"
@@ -156,6 +177,7 @@ gate G6c-arch_lint_tests python3 -I -m unittest discover -s tools/ci -p 'test_ar
 gate G6d-mqtt-spec mqtt_spec_check
 gate G6e-coredump-tests python3 -I -m unittest discover -s tools/coredump -p 'test_fetch_coredump.py'
 gate G6f-budget_gate_tests python3 -I -m unittest discover -s tools/ci -p 'test_budget_gates.py'
+gate G6g-web-load-selftest python3 -I tools/hil/web_load.py --selftest
 fi
 
 if [ "$SKIP_IDF" -eq 0 ]; then
@@ -202,10 +224,21 @@ if [ "$SKIP_IDF" -eq 0 ]; then
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;configs/none-wifi.defaults"
     gate G3c-kconfig-none-wifi python3 -I tools/ci/check_kconfig_invariants.py \
         --sdkconfig "$ROOT/builds/$PREFIX-none-wifi/sdkconfig"
+    mkdir -p "builds/$PREFIX-comnav"
+    echo "CONFIG_RTK_GNSS_DRV_COMNAV=y" >"builds/$PREFIX-comnav/comnav.defaults"
+    gate G3-idf-comnav idf_build "$PREFIX-comnav" \
+        -DSDKCONFIG="$ROOT/builds/$PREFIX-comnav/sdkconfig" \
+        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;builds/$PREFIX-comnav/comnav.defaults"
     for t in esp32 esp32c3; do
         gate "G3b-rtk_pure-$t" idf_build "$PREFIX-rtk_pure-$t" -C test_apps/rtk_pure \
             -DIDF_TARGET="$t" -DSDKCONFIG="$ROOT/builds/$PREFIX-rtk_pure-$t/sdkconfig"
     done
+    gate G3b-rtk_spp_peer idf_build "$PREFIX-spp-peer" -C test_apps/rtk_spp_peer \
+        -DSDKCONFIG="$ROOT/builds/$PREFIX-spp-peer/sdkconfig"
+    if [ -f ../ExternalSpeak/CMakeLists.txt ]; then
+        gate G3b-external_speak idf_build "$PREFIX-external_speak-idf" -C ../ExternalSpeak \
+            -DSDKCONFIG="$ROOT/builds/$PREFIX-external_speak-idf/sdkconfig"
+    fi
     [ "$SKIP_TIDY" -eq 1 ] || [ "$ONLY_IDF" -eq 1 ] ||
         gate G5b-tidy python3 -I tools/tidy_check/tidy_check.py --host-build "builds/$PREFIX-host" \
         --idf-build "builds/$PREFIX-idf" --gnss-build "builds/$PREFIX-gnss-all" \

@@ -4,11 +4,40 @@
 import argparse
 import json
 import math
+import re
 import statistics
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+COOKIE_RE = re.compile(r"(?im)^set-cookie:\s*(rtk_sid=[0-9a-fA-F]+)")
+
+
+def extract_session_cookie(headers_text):
+    """从 HTTP 响应头提取 rtk_sid Cookie；缺失或为空时报错。"""
+    match = COOKIE_RE.search(headers_text)
+    if not match:
+        raise ValueError("登录响应缺少有效 Set-Cookie: rtk_sid")
+    return match.group(1)
+
+
+def web_login(url, user, password):
+    """向 POST /auth/login 登录并提取 rtk_sid 会话 Cookie。"""
+    payload = json.dumps({"user": user, "pass": password})
+    result = subprocess.run(
+        ["curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
+         "--dump-header", "-", "--output", "/dev/null", "--write-out", "\n%{http_code}",
+         "-H", "Content-Type: application/json", "-X", "POST", "--data-raw", payload,
+         url + "/auth/login"],
+        capture_output=True, text=True, check=True,
+    )
+    lines = result.stdout.splitlines()
+    code = lines[-1].strip() if lines else ""
+    headers = "\n".join(lines[:-1])
+    if code != "200":
+        raise ValueError(f"WebAuth 登录失败，预期 HTTP 200，收到 {code}")
+    return extract_session_cookie(headers)
 
 
 SAMPLES = 20
@@ -27,16 +56,17 @@ def timing(samples):
     }
 
 
-def home_load(url):
+def home_load(url, cookie=None):
     """每次用新 curl 进程完成一轮 TCP 连接与 gzip 页面传输。"""
     samples = []
+    cmd = ["curl", "--noproxy", "*", "--compressed", "--silent", "--show-error",
+           "--max-time", "10", "--output", "/dev/null", "--write-out",
+           "%{http_code} %{time_total}"]
+    if cookie:
+        cmd.extend(["-H", f"Cookie: {cookie}"])
+    cmd.append(url + "/")
     for _ in range(SAMPLES):
-        result = subprocess.run(
-            ["curl", "--noproxy", "*", "--compressed", "--silent", "--show-error",
-             "--max-time", "10", "--output", "/dev/null", "--write-out",
-             "%{http_code} %{time_total}", url + "/"],
-            capture_output=True, text=True, check=True,
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         code, seconds = result.stdout.split()
         if code != "200":
             raise ValueError(f"首页预期 HTTP 200，收到 {code}")
@@ -143,9 +173,16 @@ def selftest():
 
     if timing(range(1, 21)) != {"samples": 20, "median_ms": 10.5, "p90_ms": 18}:
         raise ValueError("百分位自检失败")
+    login_out = "HTTP/1.1 200 OK\r\nSet-Cookie: rtk_sid=deadbeef01; Path=/; HttpOnly\r\n\r\n\n200"
+    with patch.object(subprocess, "run", return_value=Mock(stdout=login_out)) as login_curl:
+        cookie = web_login("http://offline", "admin", "12345678")
+        if cookie != "rtk_sid=deadbeef01" or login_curl.call_count != 1:
+            raise ValueError("WebAuth 登录自检失败")
     with patch.object(subprocess, "run", return_value=Mock(stdout="200 0.012")) as curl:
-        if home_load("http://offline")["median_ms"] != 12 or curl.call_count != SAMPLES:
+        if home_load("http://offline", cookie=cookie)["median_ms"] != 12 or curl.call_count != SAMPLES:
             raise ValueError("首页采样自检失败")
+        if f"Cookie: {cookie}" not in curl.call_args.args[0]:
+            raise ValueError("首页采样未携带认证 Cookie")
 
     def sample_status(frames, duration):
         arrivals = iter(frames)
@@ -198,6 +235,9 @@ def selftest():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="192.168.10.12", help="SoftAP 的设备地址")
+    parser.add_argument("--user", default="admin", help="WebAuth 登录用户名")
+    parser.add_argument("--password", default="12345678", help="WebAuth 登录密码")
+    parser.add_argument("--no-auth", action="store_true", help="跳过 WebAuth 登录（兼容无鉴权固件）")
     parser.add_argument("--stage", choices=("all", "home", "status", "ack"), default="all")
     parser.add_argument("--duration", type=int, default=600, help="状态采样持续秒数")
     parser.add_argument("--json-out", type=Path, help="同时保存 JSON 摘要")
@@ -210,13 +250,15 @@ def main():
 
     summary = {"host": args.host, "verdict": "PASS"}
     try:
+        cookie = None if args.no_auth else web_login(f"http://{args.host}", args.user, args.password)
         if args.stage in ("all", "home"):
-            summary["home"] = home_load(f"http://{args.host}")
+            summary["home"] = home_load(f"http://{args.host}", cookie=cookie)
         if args.stage in ("all", "status", "ack"):
             from websockets.sync.client import connect
 
-            with connect(f"ws://{args.host}/ws", proxy=None, compression=None,
-                         open_timeout=5, close_timeout=2) as ws:
+            headers = {"Cookie": cookie} if cookie else None
+            with connect(f"ws://{args.host}/ws", additional_headers=headers, proxy=None,
+                         compression=None, open_timeout=5, close_timeout=2) as ws:
                 config = recv_frame(ws, time.perf_counter() + 5,
                                     lambda frame: frame.get("t") == "config")
                 if args.stage in ("all", "status"):
