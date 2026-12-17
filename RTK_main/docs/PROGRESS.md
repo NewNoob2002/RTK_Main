@@ -80,7 +80,7 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
-| 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G11 网络恢复、V3.1.2 `0x33` v2/v3。剩余：**G8** PointPerfect Flex 实网联调（已有测试账户）、G6/CA3 与平台联调。 |
+| 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G11 网络恢复、V3.1.2 `0x33` v2/v3。剩余：**G8** PointPerfect Flex（2026-12-17 认证/TLS/数据链路 PASS、室外经中继达 Float；覆盖区内 RTK Fixed 与无 GGA 计费策略待定，见 `tasks/G8-pointperfect-flex.md`）、G6/CA3 与平台联调。 |
 | F1/F2 与 N5 遗留观察 | ① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min` 33–37 KB，稳态 >43 KB，与 N5 低点同源）；② 室外反复修改围栏后约 10 s Nav 无法交互（`cong=2`），待带串口/trace 复现定位；③ 围栏告警全屏页 `oled` 栈余 `416 B`。 |
 | 历史兼容性备注（不修） | 旧 P2 V3.1 固件网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
@@ -111,6 +111,8 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 - **活跃未合入**：
   - `feat/mt-maint`：Wi-Fi 维护通道特性分支（ADR-0031，`7e8be0e`）。
+  - `feat/g8-pointperfect`：G8 PointPerfect 联调记录与 HIL 工具（`tools/hil/ntrip_probe.py`、`ntrip_gga_relay.py`），仅文档与主机工具。
+  - `fix/fence-cfg-schema`：fence-test 加载 `cfg/cfg.json`，修复 `cfg.*` 应答被丢弃误报无应答（`e4959fd`，已部署 HK VM）。
 - **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`），本地分支均已清理。
 - **历史存档（`archive/*` 标签，分支已删除，未合入 `main`）**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
