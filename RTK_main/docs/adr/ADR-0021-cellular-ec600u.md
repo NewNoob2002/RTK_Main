@@ -144,7 +144,15 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 2. **Q2 460800 波特率稳定性**：电平转换（1V8↔3V3）下高波特率误码需 HIL 统计；不稳则固定 115200（NTRIP 1 Hz RTCM 约 1–2 KB/s，115200 足够）。
 3. **Q3 峰值 2 A 与掉压**：低电量 + 注网发射峰值可能触发 BOD 或 SGM41513 限流，N1 HIL 用 `simbat` 之外的真实低电量测试。
 4. **Q4 Wi-Fi 配置模式下 4G 断电（已由 F2 / ADR-0026 §8 决断放开）**：经实测堆余量后已放开 Wi-Fi 模式下 4G/NTRIP/MQTT 正常运行。
-5. **Q5 EC600U 固件版本**：TLS 版本/密码套件、`QIRD` 单块上限、`QMTPUB` 长度上限以模块实际固件为准（同时回答 `mqtt_fence_protocol.md` §9 Q1 的固件侧部分）。
+5. **Q5 EC600U 固件版本与 TLS 密码套件（G4 已实测决断，2026-12-17）**：
+   - 实机版本：`EC600UEUABR03A03M08_01.200.01.200`（P2 v1.41 SN `1825L0001`）。
+   - **TLS 版本**：`AT+QSSLCFG=?` 返回 `"sslversion",(0-5),(0-4)`（`0=SSL3.0 / 1=TLS1.0 / 2=TLS1.1 / 3=TLS1.2 / 4=All`），**仅支持至 TLS 1.2，不支持 TLS 1.3**。固件经 `cellular::SslContextConfig` 对全部 SSL 上下文（NTRIP ctx 1 / MQTT ctx 2 / HTTPS ctx 3）强制配置 `sslversion=3`（仅 TLS 1.2）、`sni=1`、`session_cache=0`、`ignorelocaltime=0`、`ignorecertitem=0`。
+   - **密码套件策略（决断：保留模组默认 `0xFFFF`）**：EC600U 的 `AT+QSSLCFG="ciphersuite",<ctx>,<value>` 仅支持锁定**单一**套件码或全开 `0xFFFF`，不支持配置多选白名单；锁定单套件会导致 RSA/ECDSA 证书或不同服务端（如 Mosquitto、PointPerfect Flex、HTTPS）互操作失败。2026-12-17 在 `34.150.68.236:8883` 实测抓包确认，模组在 `0xFFFF` 下发送的 TLS 1.2 `ClientHello`（`0x0303`）共宣告 85 个套件 + `0x00FF`（SCSV），且客户端偏好顺序将现代 PFS+AEAD 套件排在最前：
+     - 首选序列：`0xCCA8`（`ECDHE-RSA-CHACHA20-POLY1305`）、`0xCCA9`（`ECDHE-ECDSA-CHACHA20-POLY1305`）、`0xCCAA`（`DHE-RSA-CHACHA20-POLY1305`）、`0xC02C`（`ECDHE-ECDSA-AES256-GCM-SHA384`）、`0xC030`（`ECDHE-RSA-AES256-GCM-SHA384`）、`0x009F`（`DHE-RSA-AES256-GCM-SHA384`）、`0xC02B`（`ECDHE-ECDSA-AES128-GCM-SHA256`）、`0xC02F`（`ECDHE-RSA-AES128-GCM-SHA256`）。
+     - 椭圆曲线（Supported Groups）：含 `secp256r1 (0x0017)`、`secp384r1 (0x0018)`、`secp521r1 (0x0019)`、`x25519 (0x001D)`、`x448 (0x001E)` 等 13 组；签名算法涵盖 SHA-224/256/384/512 + ECDSA/RSA。
+     - 与测试 broker 实测 `ServerHello` 实际选定 `0xC02C`（`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`）。
+   - **服务端配置要求**：服务端须启用 TLS 1.2 并仅开放现代 PFS+AEAD 强套件（推荐 `ECDHE-ECDSA/RSA-AES128/256-GCM-SHA256/384` 或 `ECDHE-ECDSA/RSA-CHACHA20-POLY1305`），禁用 SSL3.0/TLS1.0/TLS1.1 及非 PFS/弱套件。
+   - `QIRD` 单块上限与 `QMTPUB` 长度上限已随 N3a/F4 实测通过（1,500 B 下行无截断）。
 6. **Q6 旧 App 兼容**：0x12 报文布局保持不变；旧 App 若依赖透传模式下的行为（如挂载点刷新时序），N2 HIL 用旧 App 验证。
 
 ## 6 备选方案与否决理由

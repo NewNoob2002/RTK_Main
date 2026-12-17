@@ -1,7 +1,7 @@
 # P2 客户需求缺口梳理与状态（REQ-001～REQ-022）
 
-- 分支：`main@b0eed8e`（PR #4 `6934f28`、PR #5 `e74e202`、PR #6 `35ec98a`、PR #7 `b0eed8e` 均已合入，固件 `V3.1.4`）与当前特性分支 `feat/g6-remote-config`（G6 实现与 HIL 回归已落地，待合入 `main`），ESP-IDF v6.1.1。
-- 需求来源：[P2 下一代设备客户需求](P2-nextgen-customer.md)（客户文档 2026-10-22）。本表在其 §2 基础上逐项复核，2026-12-16 同步至 `main@b0eed8e` 及 `feat/g6-remote-config`。
+- 分支：`main@d9dfed5`（PR #4 `6934f28`、PR #5 `e74e202`、PR #6 `35ec98a`、PR #7 `b0eed8e`、PR #8 `d9dfed5` 均已合入，固件 `V3.1.4`），ESP-IDF v6.1.1。
+- 需求来源：[P2 下一代设备客户需求](P2-nextgen-customer.md)（客户文档 2026-10-22）。本表在其 §2 基础上逐项复核，2026-12-17 同步至 `main@d9dfed5`。
 - 状态图例：✅ 已满足（固件侧）｜🟡 部分满足｜❌ 未开始｜⛔ 非固件（硬件/App），固件仅配合。
 - HIL 列：`PASS` / `部分` / `NOT_RUN`，依据为 `docs/reports/` 中的报告；没有报告的项写 `NOT_RUN`。
 
@@ -22,11 +22,11 @@
 | 011 | 抗震 | ⛔ | — | 结构 | — |
 | 012 | KlickFast 支架 | ⛔ | — | 结构 | — |
 | 013 | （可选）蓝牙音频到 Peltor 耳机 | ⛔ | 2026-12-15 用户决定不考虑：报警音频改由外置喇叭 ExternalSpeak（ADR-0027）承担，P2 不实现 A2DP/HFP | — | — |
-| 014 | HTTP/NTRIP/MQTT 用 TLS 1.2/1.3，校验证书，文档化密码套件 | 🟡 | MQTT over TLS 1.2 ✅（N3a，SSL ctx 2，Wi‑Fi 模式与蓝牙模式共用 EC600U 同一 MQTT 客户端，F2 仅去掉模式门控）；HTTPS 证书链探测 ✅（CA4 `HttpProbe`，SSL ctx 3，合入 `95edb0c`）；NTRIP over TLS 1.2 ✅（G3，SSL ctx 1，`ntrip.tls` 开关 + `ca/ntrip`，真机见 `docs/reports/HIL-g3-ntrip-tls.md`；579 `tls_handshake` / `link` / `tls_ca_unavailable` 与导入 CA 正常拉流已在 C4 实机 PASS） | HTTPS 仅探测且允许 `useCa=false` 降级 `seclevel=0`，无业务通道；**密码套件未固化与文档化**（源码无 `QSSLCFG ciphersuite` 设置，沿用 EC600U 默认；ADR-0021 Q5 待实测） | 部分 |
+| 014 | HTTP/NTRIP/MQTT 用 TLS 1.2/1.3，校验证书，文档化密码套件 | 🟡 | MQTT over TLS 1.2 ✅（N3a，SSL ctx 2，Wi‑Fi 模式与蓝牙模式共用 EC600U 同一 MQTT 客户端，F2 仅去掉模式门控）；HTTPS 证书链探测 ✅（CA4 `HttpProbe`，SSL ctx 3，合入 `95edb0c`）；NTRIP over TLS 1.2 ✅（G3，SSL ctx 1，`ntrip.tls` 开关 + `ca/ntrip`，真机见 `docs/reports/HIL-g3-ntrip-tls.md`；579 `tls_handshake` / `link` / `tls_ca_unavailable` 与导入 CA 正常拉流已在 C4 实机 PASS）；密码套件与 TLS 1.2 边界已由 G4 实机抓包并文档化（`ADR-0021` §5 Q5：模组 `EC600UEUABR03A03M08_01.200.01.200` 仅支持至 TLS 1.2，固件强制 `sslversion=3`，保留 `ciphersuite=0xFFFF` 以兼容多类证书，实测协商 `0xC02C` `ECDHE-ECDSA-AES256-GCM-SHA384`） | HTTPS 仅探测无业务通道；模组硬件不支持 TLS 1.3 | PASS |
 | 015 | CA 信任库可更新 | ✅ | CA1–CA3：`ca` 存储 + 7 步 X.509 校验、网页 `/ca*`、蓝牙 0x34、MQTT `cfg.ca.*` 两段提交与回滚；CA4 接通 `ca/http` | CA3 平台联调；CA1/2 的 D4/D5/C4 与 `production` 只读补测 | PASS（CA3 16/16） |
 | 016 | 仅用户显式操作后允许蓝牙配对（工厂例外） | ✅ | G5（`571f176`）：手机 0x44 默认要求设备端确认，OLED 支持按键开窗及 6 位数字比较确认，网页预约重启开窗始终要求确认，策略存 `link/pair_pol`。窗外仅白名单可配对，工厂解锁且允许旁路时免开窗、免确认。外置喇叭（`ExternalSpeak/main/Link.c` `947dff7`）采用 `ESP_BT_IO_CAP_IO` + `ESP_SPP_SEC_AUTHENTICATE`，由上位机经喇叭扫描并发起连接，在 P2 端与手机走同一 SSP 数字比较确认/拒绝路径；首次配对建绑并入白名单后，未擦除 NVS 绑定记录时开机自动重连 | — | PASS |
 | 017 | 无定位时不得向 RTK 服务发送 GGA | ✅ | Q1 GGA 有效门控（`ggaGateStatus`）+ `NtripGga.hpp` 5 s 时效与内容复核 | — | PASS |
-| 018 | 可编程配置 API | 🟡 | 蓝牙 0x12/0x33/0x34 等；`main` 已有 MQTT `fence.*`/`alarm.*`/`dev.*`/`cfg.ca.*`；**`feat/g6-remote-config` 已落地 `cfg.keys/get/set`（55 键注册表，自动附 `access::kMqtt`）、`dev.cfg` 事件与 WebUI 断网告警卡片，且真机 G6-5 HIL PASS** | `feat/g6-remote-config` 待合入 `main` 与平台联调；0x12 长 host(>32 B)/mount(>16 B) 回写截断与 0x33 15 B 密码限制待定 | 部分 |
+| 018 | 可编程配置 API | 🟡 | 蓝牙 0x12/0x33/0x34 等；`main` 已合入 MQTT `fence.*`/`alarm.*`/`dev.*`/`cfg.ca.*` 以及 **G6 `cfg.keys/get/set`（55 键注册表，自动附 `access::kMqtt`）、`dev.cfg` 事件与 WebUI 断网告警卡片（PR #8 `d9dfed5`，真机 G6-5 与 8/8 远端配置 HIL PASS）** | 平台侧联调；0x12 长 host(>32 B)/mount(>16 B) 回写截断与 0x33 15 B 密码限制待定 | PASS |
 | 019 | 初始配置后仅授权方可改配置 | ⛔ | 按 2026-12-11 决定由 Nav App 激活码机制实现：只有已激活手机上的 App 可修改配置，未激活只能查看；固件侧另有工厂解锁（`main/modules/system/FactoryCmds.cpp:352`）与按调用方拒绝（`settings::Error::kLocked`）。原 2026-11-26 固件 SN 锁定方案 b 不再作为本需求的验收条件 | App 侧激活码实现与验收；若开放 MQTT `cfg.*`（G6），固件侧需补授权 | — |
 | 020 | SingularNav App 可靠 | ⛔ | 固件侧配合项见 `docs/reports/NAV-APP-requests.md` | App 侧 | — |
 | 021 | 2.4.0.9 连不上 PointPerfect Flex；蜂鸣间隔/时长错；断网不恢复 | 🟡 | 蜂鸣节奏改由独立定时器（不再绑 GGA）✅；断网恢复与长断网告警见 006（D2/D3 PASS）；NTRIP 兼容性：63 B 凭据/64 B 拒收、NTRIP Rev2 请求头、chunked 拆帧+尾字节丢弃（C1–C3 实机 PASS）与 NTRIP TLS 错误细分/正常拉流（C4 实机 PASS） | **PointPerfect Flex 实网联调未做**（代码与文档无相关记录）；2026-12-15 用户已注册测试账户（每月 40 h 免费额度），可按 G8 排期联调 | 部分 |
@@ -52,9 +52,9 @@
 | G1 | ~~SN 锁定~~：2026-12-11 用户决定改由 Nav App 激活码机制满足 REQ-019，固件不做 | 019 | — | 取消 |
 | G2 | 长断网告警：阈值、`PatternId::kNetLost`、OLED 网络告警，优先级低于围栏报警 | 006 | 默认 300 s，仅 DEV 控制台可改 | ✅ 软件已合入 integ（`4353b35`），B8 实机 PASS；是否开放手机/网页/MQTT 配置入口待定 |
 | G3 | NTRIP over TLS（EC600U `QSSLOPEN` + `ca/ntrip`） | 014、021 | 自建 TLS 测试 caster（已用） | ✅ 完成（门禁 49/49，HIL T0–T8 PASS；`feat/ntrip-tls-errors` 579 `tls_handshake`/`link`/`tls_ca_unavailable`/有效 CA 串流已在 C4 实机 PASS，`tls_setup` 无故障夹具单列 BLOCKED）；公网 caster 待 G8 |
-| G4 | 密码套件固化与文档（MQTT/HTTPS/NTRIP 的 `QSSLCFG ciphersuite`） | 014、008 | EC600U 实测支持列表 | 未开始（源码无 ciphersuite 配置） |
+| G4 | 密码套件评估与文档（MQTT/HTTPS/NTRIP 的 `QSSLCFG ciphersuite`） | 014、008 | — | ✅ 完成（2026-12-17：实机 `AT+QSSLCFG=?` + 8883 `ClientHello` 抓包确认 EC600U 仅支持单套件或 `0xFFFF` 且仅至 TLS 1.2，用户决断保留 `0xFFFF` 并在 `ADR-0021` §5 Q5 文档化完整套件偏好与服务端强套件要求） |
 | G5 | `bt pair policy [status]` 查询；仅 DEV 可用 `bt pair policy set <0x44确认 0/1> <工厂旁路 0/1>`。两项默认均为 1，保存至 `link/pair_pol`。确认模式作用于下次开窗，工厂旁路即时生效，锁定或重启后解锁失效 | 016 | — | ✅ 软件已合入 integ（`571f176`），双板 B1–B4 及真实手机 App（关窗拒绝/开窗 OLED 6 位码确认/工厂解锁免确认旁路）实机全 PASS |
-| G6 | MQTT `cfg.*` 通用远程配置（开放键白名单、`NOT_AUTHORIZED` 与承载组两段提交）；同时补网页断网告警入口，配对策略不新增修改入口 | 018、006 | 待合入 `main` 与平台联调 | 🟡 实现与真机 HIL 已完成（`feat/g6-remote-config`，见 `docs/tasks/G6-mqtt-remote-config.md`），待合入 `main` |
+| G6 | MQTT `cfg.*` 通用远程配置（开放键白名单、`NOT_AUTHORIZED` 与承载组两段提交）；同时补网页断网告警入口，配对策略不新增修改入口 | 018、006 | 平台侧联调 | ✅ 已合入 `main`（PR #8 `d9dfed5`，真机 G6-5 与 8/8 远端配置 HIL PASS），待平台侧联调 |
 | G7 | 面向客户的 API 正式文档 | 008、005 | G4、G6 结论；本地围栏完整测试 | 部分 |
 | G8 | PointPerfect Flex 实网联调 | 021 | 用户已注册测试账户（每月 40 h 免费额度）；挂载点与 TLS 端口按账户参数 | 未开始，可排期 |
 | G9 | 外置喇叭 v2 协商、四音型映射（`kLimitsSounds = 4U`）、远程报警与断链提示；连接由喇叭侧上位机扫描发起，RTK 以配对窗口确认或白名单准入 | 001、010、022 | ADR-0027 E2 | ✅ 台架核心闭环（`4cd8570`、`947dff7`）：B1–B7 双板实机全 PASS（含远程 MQTT `alarm.remote` 与 3 s+10 s 非计划断链），外置喇叭 100% 音量室外实测 `≥85 dB(A)@1 m` PASS；2026-12-15 室外仅光静默联调 PASS，G9 闭环 |
