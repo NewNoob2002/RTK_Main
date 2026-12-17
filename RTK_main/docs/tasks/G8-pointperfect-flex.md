@@ -1,0 +1,69 @@
+# 任务卡 G8 — PointPerfect Flex 实网联调（REQ-021）
+
+分支：`feat/g8-pointperfect`。账户：用户 2026-12-15 注册的测试账户（每月 40 h 免费额度，按连接时长计费，每次测试控制时长）。
+
+## 0. 已知服务参数（2026-12-17 实测 + 公开资料）
+
+| 项 | 值 |
+| --- | --- |
+| 主机 | `ppntrip.services.u-blox.com`（27 字符，设备上限 63） |
+| 端口 | 2101 明文；2102 TLS（TLS 1.2，`ECDHE-RSA-AES128-GCM-SHA256`） |
+| TLS 证书链 | `*.services.u-blox.com` ← Amazon RSA 2048 M04 ← **Amazon Root CA 1**（RSA 2048）← Starfield Services Root G2 |
+| 挂载点 | 第三方接收机用 `NEAR-RTCM`（RTCM 3.3 OSR，按 GGA 选最近数据源）；`*-SPARTN*` 只适用 u-blox 接收机 |
+| GGA | 65 s 内收不到 GGA 即断开；设备默认 10 s（1–60 s 可配），无有效定位不上报 GGA 时会被断开 |
+| 源表 | `GLOBAL-SPARTN-MGA`（17 字符）超过设备源表缓存 16 B 被跳过，不影响 RTCM 使用 |
+
+凭据长度需用真实账户确认：超过 16 字符时手机 0x12 无法下发，只能经 Web/控制台/MQTT `cfg.set` 设置（与 N3c MQTT 密码同类问题）。
+
+## G8-1 PC 端探测（无需上板）
+
+```sh
+export PP_NTRIP_USER=... PP_NTRIP_PASS=...   # 不要写进仓库或命令行参数
+python3 tools/hil/ntrip_probe.py --sourcetable
+python3 tools/hil/ntrip_probe.py --lat <测试地纬度> --lon <经度> --duration 90 --json-out /tmp/g8-plain.json
+python3 tools/hil/ntrip_probe.py --tls --lat <纬度> --lon <经度> --duration 90 --json-out /tmp/g8-tls.json
+python3 tools/hil/ntrip_probe.py --tls --rev2 --lat <纬度> --lon <经度> --duration 60
+```
+
+通过条件：200 应答、90 s 内不被断开、CRC 错误 0、出现 MSM（1071–1137）与 1005/1006；记录报文类型/周期、参考站距离（判断所在地是否在覆盖区）、平均码率。
+
+## G8-2 上板联调（需用户授权上板与室外）
+
+1. 把 Amazon Root CA 1 导入 `ca/ntrip`（Web CA 页或控制台），确认状态 `valid`。
+2. 经 Web 设置 `ntrip.host/port/mount/user/pass/tls`；分别验证 2101 明文与 2102 TLS。
+3. 室外有星：确认 NTRIP `streaming`、CM680 收到并使用 RTCM，达到 RTK Fixed，记录首次固定时间与 10 min 内固定率。
+4. 断网恢复：拔天线/飞行模式后恢复，确认自动重连（G11 路径）。
+5. 无定位/GGA 门控：室内无星时确认 65 s 被 caster 断开后的错误码与重连退避合理，不刷屏、不耗尽额度。
+6. 手机 0x12 入口：凭据 ≤16 字符时用 SingularNav 设置一次并确认可用；>16 字符时记录为 App 限制。
+
+## 结果
+
+### G8-1（2026-12-17，PC 探测，`NEAR-RTCM`，Rev1）
+
+- 凭据：用户名 12 字符、密码 10 字符，均 ≤16，手机 0x12 可下发。
+- 认证：2101 明文与 2102 TLS 均返回 `ICY 200 OK`；TLS 1.2 `ECDHE-RSA-AES128-GCM-SHA256`，系统根证书校验通过。
+- 覆盖（GGA 位置 → 结果）：汉诺威 PASS（参考站 ID 1599，距 15.5 km）；首尔 PASS（11.1 km）；台北 PASS（14.9 km）；**上海 FAIL**（认证成功但 0 字节，65.2 s 被 caster 断开，与 GGA 超时一致，判为不在覆盖区）；香港 FAIL（20 s 内 0 字节）；东京 20 s 内 0 字节（时长偏短，未定论）。
+- 报文（汉诺威/首尔/台北一致）：`1005`、`1032`、`1033`、`1074`、`1084`、`1094`、`1124`、`1230`，均 1 Hz；码率约 0.96–1.15 KB/s；首帧在发 GGA 后约 0.3 s；CRC 错误 0。`1032`（物理参考站位置）是 VRS/OSR 网络特有的报文，接收机（本台架为 UM980）是否忽略或支持需上板确认。
+- 结论：账户、协议、TLS 均正常；**上海不在 PointPerfect Flex 覆盖内**，在上海上板只能验证认证/TLS/GGA 上报/被断后的重连，验证不了 RTK 固定。
+
+### G8-2a 室内数据链路（2026-12-17，P2 v1.41 SN 1825L0001，V3.1.4，GNSS UM980 R4.10Build12860，4G 上海出口）
+
+中继：`tools/hil/ntrip_gga_relay.py` 部署在 HK VM `34.150.68.236:2103`（GCP 防火墙已放行 tcp:2103/18080），上游 `ppntrip.services.u-blox.com:2102` TLS，GGA 改写为台北（25.03, 121.56），认证头透传、VM 不存凭据。
+
+- 设备经 4G 连中继：`NEAR-RTCM` 认证 `ICY 200 OK`，设备状态 `streaming`。
+- 室内无定位时设备**不上报 GGA**（`main/modules/net/NtripGga.hpp`：定位无效或超过 5 s 不发），PointPerfect 无 GGA 不下发；中继 `--inject-gga 5` 代发后开始下发（每秒 8 帧，中继侧 CRC 错误 0）。
+- 设备侧 30 s 采样：NTRIP 收 25,278 B（约 0.84 KB/s），`pipe_uart` 写入 UM980 同量增长，`pending=0`、`write_err=0`、`discarded` 不变；`rtcm.source` 自动切到 `ntrip`。
+- 结论：PointPerfect → 4G → 设备 → UM980 串口链路 PASS。
+- 观察：无定位时设备反复连上→约 30 s 无数据断开→重连，PointPerfect 按连接时长计费，室内长期开机会持续消耗额度（待评估是否需在无有效 GGA 时暂停连接）。
+- 测后已恢复设备原配置（`34.150.68.236:2101` / `Office` / 无凭据），中继保持运行但关闭 GGA 代发。
+
+未测：室外有定位时设备自发 GGA 经改写、UM980 对 `1032`/`1033` 与 685 km 远参考站数据的处理（预期拿不到 RTK 固定，只看是否报错/拒收）；覆盖区内 RTK 固定率；设备直连 2102 TLS（需导入 Amazon Root CA 1）。
+
+### G8-2b 设备直连 2102 TLS（2026-12-17，同一台架，室内）
+
+- CA：Amazon Root CA 1（`/etc/ssl/certs/Amazon_Root_CA_1.pem`，1188 B，sha256 `2c43952e…54f05bd1`，到期 2038-01-17）经 fence-test CA3（MQTT `cfg.ca.set` 分片）写入 `ca/ntrip`，控制台 `ca info ntrip` 为 `valid`。
+- 配置 `ppntrip.services.u-blox.com:2102`、`ntrip.tls=1`、`NEAR-RTCM` 与账户凭据后：EC600U TLS 握手 + 证书校验 + 认证通过，`requesting→streaming`。
+- 室内无定位不发 GGA，caster 不下发；设备 30 s 无数据判 `timeout`，约 6 s 后重连再次 `streaming`，循环。
+- 观察：连续改 6 项配置后出现一次 `link` 错误（含 `stale_qiopen_result_dropped code=567`），之后约 60 s 才重新进入 `requesting`，原因未查（疑为改配置期间连续重连触发退避或 QIOPEN 残留）。
+- 结论：设备直连 PointPerfect TLS（握手、证书校验、认证）PASS；有 GGA 后的数据下发在室内无法验证。
+- 测后已恢复原配置（`34.150.68.236:2101` 明文 / `Office` / 无凭据）；`ca/ntrip` 保留 Amazon Root CA 1（原为空槽，明文连接不使用它）。
