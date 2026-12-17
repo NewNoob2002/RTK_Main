@@ -1404,6 +1404,40 @@ void NetModule::uploadNtripCa(uint32_t nowMs, uint32_t revision, uint16_t size) 
     }
 }
 
+/** @brief 复核定位并推进串流等待。 @param nowMs: 单调毫秒。 @param wantStream: 串流已启用。 @note 仅 kNet。 */
+void NetModule::pollStreamWait(uint32_t nowMs, bool wantStream) noexcept
+{
+    auto &rt = *rt_;
+    bool validGga = false;
+#if RTK_GNSS_ENABLED
+    const auto &data = context_->data;
+    const auto stamp = data.gatedGgaMs.load(std::memory_order_acquire);
+    rt.ntrip.noteGga(stamp);
+    if (wantStream && (rt.ntrip.held() || rt.ntrip.state() == cellular::NtripState::kStreaming ||
+                       rt.ntrip.state() == cellular::NtripState::kRequesting)) {
+        // 发送缓冲可能仍由模组或 HTTP 探测持有。
+        std::array<uint8_t, data::kGnssMaxQueryBytes> frame{};
+        validGga = !ntripGga(context_->data, frame, nowMs).empty();
+    }
+#else
+    static_cast<void>(wantStream);
+#endif
+    rt.ntrip.pollRetry(nowMs, validGga);
+}
+
+/** @brief 释放等待中的槽或交由 L1 重试。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
+void NetModule::handleStreamError(uint32_t nowMs) noexcept
+{
+    auto &rt = *rt_;
+    // 拉表不受串流认证失败上限约束，由 pollTable 结算（复审 R10）。
+    if (!rt.tableActive && (!rt.ntrip.retry() || rt.ntrip.held())) {
+        static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
+        rt.ntripSlot = kNoNtripSlot;
+    } else if (rt.fsm.connOpen(rt.ntripSlot)) {
+        rt.fsm.retryConn(rt.ntripSlot, nowMs);
+    }
+}
+
 /** @brief 推进 NTRIP 拉表及流连接。 @param nowMs: 单调时钟。 @note 仅 kNet。 */
 void NetModule::pollNtrip(uint32_t nowMs) noexcept
 {
@@ -1427,18 +1461,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     }
     const bool wantStream =
         cfg.enable && !rt.manualStop && rt.ntrip.retry() && cfg.mount[0] != '\0';
-    bool validGga = false;
-#if RTK_GNSS_ENABLED
-    const auto stamp = data.gatedGgaMs.load(std::memory_order_acquire);
-    rt.ntrip.noteGga(stamp);
-    if (wantStream && (rt.ntrip.held() || rt.ntrip.state() == cellular::NtripState::kStreaming ||
-                       rt.ntrip.state() == cellular::NtripState::kRequesting)) {
-        // 发送缓冲可能仍由模组或 HTTP 探测持有。
-        std::array<uint8_t, cellular::kNtripRequestBytes> frame;
-        validGga = !ntripGga(context_->data, frame, nowMs).empty();
-    }
-#endif
-    rt.ntrip.pollRetry(nowMs, validGga);
+    pollStreamWait(nowMs, wantStream);
     const uint8_t slot = rt.tableActive ? kTableSlot : kStreamSlot;
     const bool error = rt.ntrip.state() == cellular::NtripState::kError;
     // openConn 仅接受 Idle；已登记的在途打开或 L1 退避由 FSM 继续推进。
@@ -1469,13 +1492,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     }
     static_cast<void>(rt.ntrip.expire(nowMs));
     if (rt.ntrip.state() == cellular::NtripState::kError) {
-        // 拉表不受串流认证失败上限约束，由 pollTable 结算（复审 R10）。
-        if (!rt.tableActive && (!rt.ntrip.retry() || rt.ntrip.held())) {
-            static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
-            rt.ntripSlot = kNoNtripSlot;
-        } else if (rt.fsm.connOpen(rt.ntripSlot)) {
-            rt.fsm.retryConn(rt.ntripSlot, nowMs);
-        }
+        handleStreamError(nowMs);
         return;
     }
     sendNtrip(nowMs, cfg);
@@ -1815,6 +1832,33 @@ void logMqttFaultIfChanged(const mqtt::Status &prior, const mqtt::Status &curren
 
 } // namespace
 
+/** @brief 发布串流快照。 @param nowMs: 单调毫秒。 @retval 是否需要唤醒显示。 @note 仅 kNet。 */
+bool NetModule::publishStreamStatus(uint32_t nowMs) noexcept
+{
+    auto &data = context_->data;
+    const auto &rt = *rt_;
+    const auto prior = data.ntripStatus.read();
+    const NtripStatus ntrip{.waitReason = rt.ntrip.waitReason(),
+                            .remainingMs = rt.ntrip.remainingMs(nowMs),
+                            .silentCount = rt.ntrip.silentCount(),
+                            .configRev = rt.configPending ? prior.configRev : rt.configRev,
+                            .bytes = rt.ntrip.streamBytes(),
+                            .blocks = rt.ntrip.streamBlocks(),
+                            .lastDataMs = rt.lastRtcm,
+                            .lastGgaMs = rt.lastGga,
+                            .tableMounts = prior.tableMounts,
+                            .tableSkippedLong = prior.tableSkippedLong,
+                            .tableSkippedInvalid = prior.tableSkippedInvalid,
+                            .state = rt.ntrip.state(),
+                            .error = rt.ntrip.error(),
+                            .casterCode = rt.ntrip.responseCode(),
+                            .valid = true,
+                            .ggaSent = rt.ggaSent};
+    data.ntripStatus.write(ntrip);
+    return prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
+           prior.lastGgaMs != ntrip.lastGgaMs;
+}
+
 /** @brief 发布网络快照并记录新故障。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
 void NetModule::publishStatus(uint32_t nowMs) noexcept
 {
@@ -1834,30 +1878,12 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     const auto previous = data.netStatus.read();
     const bool wakeOled = phaseChanged || displayChanged(previous, snap);
     data.netStatus.write(snap);
-    const auto prior = data.ntripStatus.read();
-    const NtripStatus ntrip{.waitReason = rt.ntrip.waitReason(),
-                            .remainingMs = rt.ntrip.remainingMs(nowMs),
-                            .silentCount = rt.ntrip.silentCount(),
-                            .configRev = rt.configPending ? prior.configRev : rt.configRev,
-                            .bytes = rt.ntrip.streamBytes(),
-                            .blocks = rt.ntrip.streamBlocks(),
-                            .lastDataMs = rt.lastRtcm,
-                            .lastGgaMs = rt.lastGga,
-                            .tableMounts = prior.tableMounts,
-                            .tableSkippedLong = prior.tableSkippedLong,
-                            .tableSkippedInvalid = prior.tableSkippedInvalid,
-                            .state = rt.ntrip.state(),
-                            .error = rt.ntrip.error(),
-                            .casterCode = rt.ntrip.responseCode(),
-                            .valid = true,
-                            .ggaSent = rt.ggaSent};
-    data.ntripStatus.write(ntrip);
+    const bool streamChanged = publishStreamStatus(nowMs);
     const auto mqttStatus = rt.mqtt.status(nowMs);
     logMqttFaultIfChanged(data.mqttStatus.read(), mqttStatus);
     data.mqttStatus.write(mqttStatus);
     data.mqttWarning.write(rt.mqtt.warning());
-    if (wakeOled || prior.state != ntrip.state || prior.bytes != ntrip.bytes ||
-        prior.lastGgaMs != ntrip.lastGgaMs) {
+    if (wakeOled || streamChanged) {
         data.uiEvents.notifyWake();
     }
     if (phaseChanged || previous.sim != snap.sim || previous.reg != snap.reg) {

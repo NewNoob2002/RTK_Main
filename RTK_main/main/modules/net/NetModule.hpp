@@ -376,6 +376,9 @@ public:
 private:
     /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
     void pollNtrip(uint32_t nowMs) noexcept;
+    void handleStreamError(uint32_t nowMs) noexcept;
+    void pollStreamWait(uint32_t nowMs, bool wantStream) noexcept;
+    [[nodiscard]] bool publishStreamStatus(uint32_t nowMs) noexcept;
     /** @brief 检查已登记槽的 TLS 开关与 CA，失效时在 FSM 轮询前撤销。 @note 仅 kNet。 */
     [[gnu::noinline]] void guardNtripTransport() noexcept;
     /** @brief 准备本次连接使用的模组 CA 文件。 @param nowMs: 单调毫秒。
