@@ -171,6 +171,9 @@ struct NetRecovery {
 
 /** kNet 单写的只读状态，不携带凭据。 */
 struct NtripStatus {
+    const char *waitReason = nullptr; // 仅指向静态字符串，空指针表示尚未发布。
+    uint32_t remainingMs = 0U;
+    uint32_t silentCount = 0U;
     uint32_t configRev = 0U; // kNet 实际应用的配置版本，合并等待期间仍属于旧会话。
     uint32_t bytes = 0U;
     uint32_t blocks = 0U;

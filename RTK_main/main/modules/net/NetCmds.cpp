@@ -387,6 +387,9 @@ int cmdNtripStatus(void *, int argc, char **) noexcept
     cli::printKv("state", "%s", cellular::ntripStateName(status.state));
     cli::printKv("error", "%s", cellular::ntripErrorName(status.error));
     cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
+    cli::printKv("wait", "%s", status.waitReason != nullptr ? status.waitReason : "none");
+    cli::printKv("remaining_ms", "%" PRIu32, status.remainingMs);
+    cli::printKv("silent_count", "%" PRIu32, status.silentCount);
     cli::printKv("mount", "%s", cfg.mount.data());
     cli::printKv("password", "%s", cfg.pass[0] != '\0' ? "***" : "--");
     cli::printKv("table_mounts", "%" PRIu32, status.tableMounts);

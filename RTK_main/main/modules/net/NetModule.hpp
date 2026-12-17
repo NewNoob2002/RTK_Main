@@ -129,6 +129,7 @@ public:
             false}; // PW1 硬切已成功：kNet 须在消费任何 RX 前先做断电清理（r5 F2）
         std::atomic<bool> forceCutReq{false}; // PW1 硬切请求（onTimeout 由 PowerModule 任务置位）
         std::atomic<uint8_t> phaseMirror{static_cast<uint8_t>(cellular::Phase::kOff)};
+        const char *loggedWait = "none";
         cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
         cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
         cellular::NtripError tableResultError = cellular::NtripError::kNone;

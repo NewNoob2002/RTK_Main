@@ -820,9 +820,11 @@ void NetModule::onCommand(const fw::Command &cmd, fw::CommandResult &res) noexce
         }
         break;
     case verb(NetVerb::kNtripConnect):
+        rt_->ntrip.resetRetryWait();
         rt_->manualStop = false;
         break;
     case verb(NetVerb::kNtripDisconnect):
+        rt_->ntrip.resetRetryWait();
         rt_->manualStop = true;
         stopNtrip();
         break;
@@ -1158,7 +1160,6 @@ void NetModule::sendNtrip(uint32_t nowMs, const cellular::NtripConfig &cfg) noex
     }
 #if RTK_GNSS_ENABLED
     auto &data = context_->data;
-    rt.ntrip.noteGga(data.gatedGgaMs.load(std::memory_order_acquire));
     if (rt.ntrip.ggaDue(nowMs, cfg.ggaIntervalS, data.ggaAllowed())) {
         const auto gga = ntripGga(data, rt.ntripTx, nowMs);
         if (!gga.empty() && rt.fsm.sendConn(slot, gga, nowMs)) {
@@ -1426,6 +1427,18 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     }
     const bool wantStream =
         cfg.enable && !rt.manualStop && rt.ntrip.retry() && cfg.mount[0] != '\0';
+    bool validGga = false;
+#if RTK_GNSS_ENABLED
+    const auto stamp = data.gatedGgaMs.load(std::memory_order_acquire);
+    rt.ntrip.noteGga(stamp);
+    if (wantStream && (rt.ntrip.held() || rt.ntrip.state() == cellular::NtripState::kStreaming ||
+                       rt.ntrip.state() == cellular::NtripState::kRequesting)) {
+        // 发送缓冲可能仍由模组或 HTTP 探测持有。
+        std::array<uint8_t, cellular::kNtripRequestBytes> frame;
+        validGga = !ntripGga(context_->data, frame, nowMs).empty();
+    }
+#endif
+    rt.ntrip.pollRetry(nowMs, validGga);
     const uint8_t slot = rt.tableActive ? kTableSlot : kStreamSlot;
     const bool error = rt.ntrip.state() == cellular::NtripState::kError;
     // openConn 仅接受 Idle；已登记的在途打开或 L1 退避由 FSM 继续推进。
@@ -1433,7 +1446,8 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     // openConn 只接受 Idle，对在途打开/退避无副作用。
     const bool connecting = rt.ntrip.state() == cellular::NtripState::kConnecting;
     const bool wantsOpen = (rt.ntripSlot == kNoNtripSlot || error || connecting) &&
-                           cfg.host[0] != '\0' && (rt.tableActive || wantStream);
+                           cfg.host[0] != '\0' &&
+                           (rt.tableActive || (wantStream && !rt.ntrip.held()));
     // ca_custom=0 时仅加密不校验证书，无需上传 UFS:ntrip.pem。
     const bool verify = cfg.tls && cfg.caCustom;
     if (wantsOpen && verify && !prepareNtripCa(nowMs)) {
@@ -1456,7 +1470,7 @@ void NetModule::pollNtrip(uint32_t nowMs) noexcept
     static_cast<void>(rt.ntrip.expire(nowMs));
     if (rt.ntrip.state() == cellular::NtripState::kError) {
         // 拉表不受串流认证失败上限约束，由 pollTable 结算（复审 R10）。
-        if (!rt.tableActive && !rt.ntrip.retry()) {
+        if (!rt.tableActive && (!rt.ntrip.retry() || rt.ntrip.held())) {
             static_cast<void>(rt.fsm.closeConn(rt.ntripSlot));
             rt.ntripSlot = kNoNtripSlot;
         } else if (rt.fsm.connOpen(rt.ntripSlot)) {
@@ -1821,7 +1835,10 @@ void NetModule::publishStatus(uint32_t nowMs) noexcept
     const bool wakeOled = phaseChanged || displayChanged(previous, snap);
     data.netStatus.write(snap);
     const auto prior = data.ntripStatus.read();
-    const NtripStatus ntrip{.configRev = rt.configPending ? prior.configRev : rt.configRev,
+    const NtripStatus ntrip{.waitReason = rt.ntrip.waitReason(),
+                            .remainingMs = rt.ntrip.remainingMs(nowMs),
+                            .silentCount = rt.ntrip.silentCount(),
+                            .configRev = rt.configPending ? prior.configRev : rt.configRev,
                             .bytes = rt.ntrip.streamBytes(),
                             .blocks = rt.ntrip.streamBlocks(),
                             .lastDataMs = rt.lastRtcm,
@@ -1911,6 +1928,12 @@ void NetModule::wait(uint32_t maxMs) noexcept
 void NetModule::logNtripStatus() noexcept
 {
     auto &rt = *rt_;
+    const auto reason = rt.ntrip.waitReason();
+    if (std::string_view{rt.loggedWait} != reason) {
+        FW_LOGI(fw::TraceCat::kSys, "ntrip: wait %s->%s", rt.loggedWait, reason);
+        rt.loggedWait = reason;
+        rt.published = false;
+    }
     const auto state = rt.ntrip.state();
     const auto error = rt.ntrip.error();
     if (state != rt.loggedNtripState || error != rt.loggedNtripError) {

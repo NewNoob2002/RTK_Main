@@ -65,7 +65,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 
 | 级别 | 触发 | 动作 | 退避 |
 | --- | --- | --- | --- |
-| L1 连接级 | socket `closed` URC、NTRIP 30 s 无数据、`QIOPEN` 失败 | 只重开该连接 | 2 s→4 s→…→60 s 封顶；成功收到数据后清零 |
+| L1 连接级 | socket `closed` URC、NTRIP 有负载后静默 30 s、`QIOPEN` 失败 | 只重开该连接 | 2 s→4 s→…→60 s 封顶；连接打开成功后清零 |
 | L2 承载级 | `+QIURC: "pdpdeact"`、L1 连续 5 次失败、注册丢失后恢复 | `QIDEACT`→`QIACT`，再重开所有已启用连接 | 10 s→…→120 s |
 | L3 模块级 | AT 通道失效、SIM 异常后恢复、`QIACT` 连续 3 次失败、注册超时 180 s | 断电重启模块（PWREN 低 ≥ 2 s） | 30 s→…→300 s |
 | SimCheck 无卡 | SimCheck 内 SIM 确认异常（非 READY、非 unknown：无卡/PIN/错误）持续 60 s | 整机断电重启（PWREN 低 ≥ 2 s，沿用 L3 断电路径与低电门控；不增 L3 计数、不锁存） | 60 s→120 s→240 s→300 s 封顶；见到 READY 清零；独立计数，不与 L1/L2/L3 混用 |
@@ -77,11 +77,14 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 - 所有退避与超时常量集中在一个 `constexpr` 表，主机测试逐级覆盖。
 - **Nav 待机与会话预热（N2f / N8）**：Nav 通过 0x09 SET 关闭 4G，或在重启后保存关闭且允许 Nav 探测（`navProbeAllowed=true`）时，4G 可进入最多 5 min 的 `standby`（释放原有 PDP、仅周期采样 SIM/CSQ，不激活 PDP）；待机不延长 5 min 窗口，断电冷却期与 `kNavProbeQuietMs = 5 s` 静默窗内拒绝重复唤醒；控制台/网页/OLED/Survey 主动关闭、`net power off` 或低电策略不允许时保持断电。N8 起，PHONE 会话收到满足门控的 Nav 帧（`appKindFromSender(sender) == AppKind::kNav`）即在 kLink 非阻塞投递一次 `requestNavProbe()` 预热待机（每会话门控通过后仅一次，4G 开启为空操作，断开重连按新会话受静默窗合并再触发；Survey/报警器不触发），同时 0x09 首查等待上限由 5000 ms 缩短至 2400 ms（短于 Nav 约 2.57 s 重发间隔），超时回快照；已知连上后约 6 s 内即打开 LTE 页首屏仍可能错一次，且 5 min 待机窗口自 Nav 会话首帧起算，连接后超过 5 min 才打开 LTE 页首屏仍为快照。
 
+- G13 的空流等待位于 L1 之上。主动关闭并释放串流槽，G11 恢复不解除等待定位，也保留静默退避截止时间。其余连接仍按原恢复策略处理。
+
 ### 2.6 NTRIP 客户端（N2）
 
 - NTRIP Rev1（HTTP/1.0 风格，`GET /<mount> HTTP/1.1` + `Authorization: Basic` + `User-Agent: NTRIP RTKMain/<ver>`），兼容旧 caster；响应接受 `ICY 200 OK` 与 `HTTP/1.x 200`；`SOURCETABLE 200 OK` 解析为挂载点列表（服务手机 0x11）。
 - `ntrip.tls` 控制串流与源表共用的传输，默认 `0`（明文 TCP）。设为 `1` 时使用 EC600U 的 `QSSLOPEN/QSSLSEND/QSSLRECV/QSSLCLOSE`，PDP context 1，SSL context 1，缓冲模式。TLS 使用 `sslversion=3`（TLS 1.2）、SNI，并禁用会话缓存。`ntrip.ca_custom=1`（默认）时启用服务器证书认证及有效期和证书检查；`0` 时 `seclevel=0`，只加密不校验证书，也不上传 CA。命令和缓冲收包格式参见 [Quectel EC200U & EG91xU SSL Application Note V1.2 §2.2–2.3](https://www.quectel.com/content/uploads/2024/02/Quectel_EC200UEG91xU_Series_SSL_Application_Note_V1.2.pdf)。
 - 严格校验（`ca_custom=1`）时，启用 TLS 前向 `ca/ntrip` 导入 caster 的 CA，并配置 caster 的 TLS 端口。设备将当前 CA 上传到模组 `UFS:ntrip.pem` 并校验上传结果。CA 缺失或不可用时保持断开，`ntrip status` 显示 `tls_ca_unavailable`。TLS 握手被拒（模组 `+QSSLOPEN` 结果 579：证书不受信、主机名不符或对端不是 TLS 服务）时显示 `tls_handshake`，并按连接恢复路径退避重试；TCP 不通（566 等）仍显示 `link`。模组不区分证书不受信与对端非 TLS，两者同为 `tls_handshake`。CA 变更触发会话重建，TLS 失败走连接恢复路径且保持 TLS。
+- G13（REQ-021）：首次串流无需定位。进入 streaming 后静默 30 s 且本次无解码负载时，若请求至超时期间从未观察到通过 Q1、定位复核且不超过 5 s 的 GGA，则等待定位，首次有效帧即允许重开。判定独立于上行间隔。若有过有效帧，按连续空流次数等待 30、60、120、240、300 s（封顶）。任一串流负载字节清零计数，配置变更、手动启停及重启清除等待和计数。拉表独立，响应头超时、认证及传输错误沿用原处理。
 - GGA 上行：取 **Q1 门控之后**的 GGA（ADR-0018 §2.6，满足 REQ-017），默认间隔 10 s，可配 0（不发）/1–60 s。
 - 收到的 RTCM 按块交给 §2.7 仲裁，不在 kNet 内解析 RTCM 帧（帧完整性由 GNSS 侧容错，统计字节/块数）。
 - 设置键（ADR-0018 注册表，归属 `Owner::kNet`）：`ntrip.enable`、`ntrip.host`、`ntrip.port`、`ntrip.mount`、`ntrip.user`、`ntrip.pass`（只写，读回打码）、`ntrip.gga_interval`。手机 0x12 的 112 B 报文映射到启用、主机、端口、挂载点和账号密码字段。0x11 返回最近一次 sourcetable。控制台与网页以单键方式读写 `ntrip.tls`、`ntrip.rev2`；配置存于 `ntrip/cfg` v3 记录（236 B，末字节 `ca_custom`，旧 235 B 记录读入时补为 `1`）。蓝牙 0x12 旧 112 B 写入保留 TLS、Rev2 和 CA 校验设置；124 B v1（phone_protocol.md N2h）可与基础字段在同一事务内写入 `tls`、`ca_custom`、`rev2`、GGA 周期和 RTCM 来源，`ca_custom` 目前只能经 0x12 v1 设置。
