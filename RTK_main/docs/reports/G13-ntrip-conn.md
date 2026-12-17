@@ -91,3 +91,16 @@
 | G7c-no-cli-deps | PASS |
 | G7d-stack-budget | PASS |
 | G7d-stack-budget-production | PASS |
+
+## HIL 结果（2026-12-17 18:45–18:59，室内无定位，P2 `1825L0001`）
+
+| 项 | 结果 | 依据 |
+| --- | --- | --- |
+| SoftAP 网页 OTA（`builds/g13-hil/rtk_main.bin` 1,757,296 B，SHA-256 `bd4bf423…50cd2`） | PASS | `POST /ota` HTTP 200，39.5 s；重启后 31.5 s `<ota> confirmed running image`，`radio=bt` |
+| `ntrip status` 新字段 | PASS | `wait none` / `remaining_ms 0` / `silent_count 0` |
+| R1 无 GGA 挂起 | PASS | HK VM 2103 端口临时测试 caster（回 `ICY 200 OK`，收到 GGA 才下发）：会话 30.4 s 0 字节后 `ntrip: wait none->waiting_fix`、`state streaming->error error=timeout`；之后约 8 min 无任何重连（caster 日志仅 1 次 `/G13` 请求） |
+| 配置变更退出挂起 | PASS | 改回 `2101`/`Office` 后立即 `streaming`，`wait none`，RTCM 正常 |
+| R1 有定位后立即重连、R2 静默退避 30→300 s | NOT_RUN | 需室外有定位 |
+| 真实 PointPerfect（`NEAR-RTCM`）室内/室外 | NOT_RUN | 需导入凭据，待室外测试 |
+
+收尾：设备已恢复 `34.150.68.236:2101` / `Office`（`streaming`）；VM 测试 caster 已停止（2103 无监听），脚本留在 `/home/rtk-mqtt-test/g8/gga_gated_caster.py`。
