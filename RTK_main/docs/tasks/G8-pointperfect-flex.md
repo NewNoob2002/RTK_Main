@@ -91,3 +91,27 @@ python3 tools/hil/ntrip_probe.py --tls --rev2 --lat <纬度> --lon <经度> --du
 - **连续改配置后 link 错误 + 约 60 s 重连：未复现**。串口连续下发 6 项 `config set`（明文 2101 → TLS 2102，以及反向恢复）各一次：每项触发一次重连（`requesting->idle->connecting`），出现一次 `stale_qiopen_result_dropped code=567`（改 tls 时上一槽迟到的 QIOPEN/QSSLOPEN 结果，FSM 标 `closeFirst` 后正常重开），最后一项下发后约 4 s / 1.5 s 进入 `streaming`，无 `error=link`、无长退避。首次出现的 60 s 当时未保存日志，无法定位；L1 连接退避为 2→4→…→60 s（`Policy.hpp:38`），推测当时连续多次 open 失败累加了 `fails`。复现时需保存完整串口日志。
 - 观察：TLS 2102 室内无 GGA 时“streaming 30 s → app_retry timeout → 约 4–6 s 重连”循环稳定，每次都重新计费；与 G8-2a 记录一致，仍待决定是否在无有效 GGA 时暂停连接。
 - 设备配置已于 16:15 恢复：`34.150.68.236:2101` / `Office` / 无凭据，`streaming`。
+
+## 收尾（2026-12-17 17:00）
+
+| 步骤 | 结果 | 依据 |
+| --- | --- | --- |
+| G8-1 PC 探测（明文/TLS、覆盖） | PASS（上海不在覆盖区） | 上文 G8-1 |
+| G8-2 ① Amazon Root CA 1 导入 `ca/ntrip` | PASS | G8-2b |
+| G8-2 ② 2101 明文 / 2102 TLS | PASS（经中继明文；设备直连 TLS 握手+证书校验+认证） | G8-2a、G8-2b |
+| G8-2 ③ 室外 RTK 固定 | 部分：自发 GGA→下发→UM980 解算到 Float；Fixed 需在覆盖区（参考站 ≤ 约 50 km）验证 | G8-2c |
+| G8-2 ④ 断网恢复 | NOT_RUN（本卡未单独做；G11 D2/D3 已覆盖通用路径） | — |
+| G8-2 ⑤ 无 GGA 门控与重连 | PASS（不发 GGA；被断后 4–6 s 重连，无刷屏）；计费问题见下 | G8-2a、G8-2b |
+| G8-2 ⑥ 手机 0x12 下发凭据 | NOT_RUN（凭据 12/10 字符均 ≤16，长度上可下发；未在 App 实操） | G8-1 |
+
+环境现状：
+
+- 设备 `1825L0001` 已恢复 `34.150.68.236:2101` / `Office` / 无凭据；`ca/ntrip` 保留 Amazon Root CA 1。
+- HK VM：GGA 改写中继已停（脚本留在 `/home/rtk-mqtt-test/g8/`，2103/18080 无监听；GCP 防火墙对 tcp:2103/18080 的放行规则仍在，不再使用时可删除）；fence-test 已部署 `fix/fence-cfg-schema`（`e4959fd`）并经核对与分支一致。
+- `fix/fence-cfg-schema`：2026-12-17 17:01 复跑 `npm test` 319/319、`typecheck` PASS，待提 PR 合入 `main`。
+
+遗留（不阻塞本卡收尾）：
+
+1. **无有效 GGA 时是否暂停 NTRIP 连接**（待用户决定）：PointPerfect 按连接时长计费，当前室内无定位时“连上→30 s 无数据→重连”循环会持续计费。可选方案：无有效 GGA 时不发起连接/连上后 N 秒仍无 GGA 则断开并按退避等待定位；需同时兼顾不需要 GGA 的普通 caster（如自建 `Office` 挂载点）。
+2. 覆盖区内（欧洲/韩国/台湾等）RTK Fixed 首次固定时间与 10 min 固定率。
+3. 连续改配置后约 60 s 才重连的一次现象未复现；再出现时保存完整串口日志。
