@@ -171,7 +171,13 @@ export class DeviceSession {
       this.trace({ dir: "rx", topic: topics.resp(this.sn), id: r.id, code: r.code, bytes: byteLength(text), payload: text, note: "无匹配在途请求（迟到/重复），忽略" });
       return false;
     }
-    const schemaErrors = this.opts.schemas?.checkResponse(p.op, r).map((e) => `${e.path || "/"} ${e.message}`) ?? [];
+    let schemaErrors: string[];
+    try {
+      schemaErrors = this.opts.schemas?.checkResponse(p.op, r).map((e) => `${e.path || "/"} ${e.message}`) ?? [];
+    } catch (e) {
+      // 缺 Schema 定义属于服务端规范缺口，不能让已匹配的应答被吞掉并最终误报超时。
+      schemaErrors = [`Schema 不可用：${e instanceof Error ? e.message : String(e)}`];
+    }
     const size = typeof bytes === "string" ? byteLength(bytes) : bytes.length;
     if (V11_OPS.some((op) => op === p.op)) {
       const limit = Math.min(1024, this.maxUpBytes ?? 1024);
