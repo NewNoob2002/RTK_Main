@@ -358,7 +358,6 @@ private:
     StorageView storage_{};
     bool storage_bound_ = false;
     fw::TraceRing ring_{};
-    portMUX_TYPE ring_mux_{};
     fw::LogRing log_ring_{};
     std::atomic<uint32_t> logOutputSeq_{0U}; // trace_out 单写，奇数表示尚未交给输出端。
     rtos::BootTask task_{};

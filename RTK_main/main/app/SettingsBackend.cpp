@@ -13,8 +13,9 @@
 #include "app/PowerRequests.hpp"
 
 #include "AppContext.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "settings/MqttKeys.hpp"
-#include "settings/NtripKeys.hpp"
+#include "settings/CfgKeys.hpp"
 
 namespace app {
 namespace {
@@ -375,11 +376,35 @@ bool getMqttSetting(const data::DataCenter &data, KeyId key, Value &out) noexcep
     return true;
 }
 
+/** @brief 读取告警整记录中的单个值。 @param data: 共享主题。 @param key: 告警编号。 @param[out] out: 当前值。 @retval 已读取。 */
+bool getAlarmSetting(const data::DataCenter &data, KeyId key, Value &out) noexcept
+{
+    int32_t value{};
+    if (key <= settings::kNetLostMask) {
+        const auto cfg = data.netLostConfig.read();
+        const std::array<int32_t, 4U> values{cfg.enable, cfg.thresholdS, cfg.beep, cfg.monitorMask};
+        value = values[static_cast<size_t>(key) - static_cast<size_t>(settings::kNetLostEnable)];
+    } else {
+        const auto cfg = data.speakerParams.read();
+        const std::array<int32_t, settings::kSpeakerFields> values{
+            cfg.volume,    cfg.mute_s, cfg.delay_s, cfg.lost_volume,
+            cfg.lost_tone, cfg.led,    cfg.vibrate};
+        value = values[static_cast<size_t>(key) - static_cast<size_t>(settings::kSpkVolume)];
+    }
+    out = settings::keyAt(key)->type == settings::KeyKind::kBool
+              ? Value{.kind = ValueKind::kBool, .boolVal = value != 0}
+              : Value{.number = value};
+    return true;
+}
+
 /** @brief 从已发布快照读取当前配置值。 @param ctx: 后端。 @param key: 键编号。 @param[out] out: 值。 @retval 是否提供该值。 */
 bool getSetting(void *ctx, KeyId key, Value &out) noexcept
 {
     const auto &data = context(ctx).data;
-    if (key >= KeyId::kNetEnable) {
+    if (key >= settings::kNetLostEnable && key <= settings::kSpkVibrate) {
+        return getAlarmSetting(data, key, out);
+    }
+    if (settings::cellularKey(key)) {
         if (!data.netConfig.read().available) {
             return false;
         }
@@ -482,7 +507,8 @@ bool getGnssOutput(void *ctx, std::string_view name, Value &out) noexcept
     const auto cfg = data.gnssOutCfg.read();
     const uint32_t period =
         cfg.period(desc->id).value_or(data::defaultOutputPeriod(*desc, st.model, st.navRateHz));
-    out = {.kind = ValueKind::kString};
+    // 毫秒周期同步写入 number（供 cfg.get 枚举整数路径），text 保持秒文本（供 CLI/Web）。
+    out = {.kind = ValueKind::kString, .number = static_cast<int32_t>(period)};
     const auto seconds = data::formatOutputPeriod(period, out.text);
     out.textLen = static_cast<uint8_t>(seconds.size()); // 文本最多 7 字节。
     return !seconds.empty();
@@ -548,6 +574,10 @@ fw::Result postSettingCommand(void *ctx, Owner owner, const fw::Command &cmd, Ca
         return fw::Result::kNotSupported;
     }
     auto queued = cmd;
+    // Executor 不向归属模块暴露 caller。只用载荷外的空闲字节，保留完整 32 B 手机记录。
+    if (queued.argLen < queued.args.size()) {
+        queued.args.back() = static_cast<uint8_t>(caller); // Caller 底层为 uint8_t。
+    }
     queued.target = id(owner == Owner::kGnss ? ModuleKind::kGnss : ModuleKind::kStorage);
     rtos::Ticket ticket{};
     // 上面的静态断言保证调用方枚举的对应关系。
@@ -686,11 +716,62 @@ void stageMqtt(data::DataCenter &data, uint32_t token,
     data.mqttPatch.write(patch);
 }
 
+/** @brief 检查组写字段是否被暂存事务阻塞。 @param fields: 待提交字段。 @retval true 需回 BUSY。 */
+[[nodiscard]] bool hasBusyBearerField(std::span<const settings::FieldWrite> fields) noexcept
+{
+    if (!mqtt::staged::anyBusy()) {
+        return false;
+    }
+    return std::any_of(fields.begin(), fields.end(), [](const settings::FieldWrite &field) {
+        return settings::cfgMeta(field.id).group == settings::CfgGroup::kBearer;
+    });
+}
+
+/** @brief 提交 GNSS 配置组命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
+fw::Result postGnssGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
+                         settings::Ticket &out) noexcept
+{
+    // GnssSubVerb 底层为 uint8_t，保留完整命令字。
+    fw::Command cmd{.verb = static_cast<uint8_t>(GnssSubVerb::kApplyCfgGroup),
+                    .argLen = kApplyCfgGroupArgBytes};
+    for (const auto &field : fields) {
+        unsigned value = 0U;
+        const auto [end, ec] = std::from_chars(field.value.begin(), field.value.end(), value);
+        if (ec != std::errc{} || end != field.value.end() || value > UINT8_MAX) {
+            return fw::Result::kInvalidArg;
+        }
+        // 已限制到 0..255，窄化安全。
+        const auto byte = static_cast<uint8_t>(value);
+        if (field.id == settings::KeyId::kGnssRate) {
+            cmd.args[1] = byte;
+            cmd.args[0] |= 1U;
+        } else if (field.id == settings::KeyId::kGnssGgaGateMinSats) {
+            cmd.args[2] = byte;
+            cmd.args[0] |= 2U;
+        } else {
+            return fw::Result::kInvalidArg;
+        }
+    }
+    uint32_t expectedRev = 0U;
+    if (context(ctx).storage.cfgExpectedRev(caller, expectedRev)) {
+        cmd.argLen = kApplyCfgGroupIfRevArgBytes;
+        std::memcpy(&cmd.args[kApplyCfgGroupArgBytes], &expectedRev, sizeof(expectedRev));
+    }
+    return postSettingCommand(ctx, Owner::kGnss, cmd, caller, out);
+}
+
 /** @brief 暂存组写并经设置总线提交一条命令。 @param ctx: 后端。 @param fields: 已校验字段。 @param caller: 调用方。 @param[out] out: 凭据。 @retval 底层提交结果。 */
 fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields, Caller caller,
                         settings::Ticket &out) noexcept
 {
     auto &data = context(ctx).data;
+    const auto key = fields.front().id;
+    if (hasBusyBearerField(fields)) {
+        return fw::Result::kBusy;
+    }
+    if (settings::cfgMeta(key).group == settings::CfgGroup::kGnss) {
+        return postGnssGroup(ctx, fields, caller, out);
+    }
     uint32_t token = data.ntripNextToken.fetch_add(1U);
     if (token == 0U) {
         token = data.ntripNextToken.fetch_add(1U);
@@ -699,7 +780,6 @@ fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
     if (!data.ntripToken.compare_exchange_strong(vacant, token)) {
         return fw::Result::kBusy;
     }
-    const auto key = fields.front().id;
     const bool apn = (key >= KeyId::kNetEnable && key <= KeyId::kNetPass) || key == KeyId::kNetAuth;
     auto operation = StorageVerb::kSetNtripGroup;
     if (apn) {

@@ -10,8 +10,10 @@
 #include "fw/Lock.hpp"
 #include "fw/Module.hpp"
 #include "fw/Result.hpp"
+#include "fw/Sanitize.hpp"
 #include "fw/Slot.hpp"
 #include "fw/StoreKey.hpp"
+#include "fw/Time.hpp"
 #include "unity.h"
 
 void setUp(void) {}
@@ -110,6 +112,16 @@ void testMakeOpsEmptyTable()
 // Result 编译期 + 运行期检查
 // --------------------------------------------------------------------------
 static_assert(fw::isOk(fw::Result::kOk));
+static_assert(fw::elapsedMs(100U, 100U) == 0U);
+static_assert(fw::elapsedMs(150U, 100U) == 50U);
+static_assert(fw::elapsedMs(95U, 100U) == 0U);         // 跨任务微倒挂返回 0，不回绕成 ~49 天。
+static_assert(fw::elapsedMs(10U, 0xFFFFFFF6U) == 20U); // 32 位回绕正确。
+static_assert(fw::elapsedMs(0xFFFFFFF6U, 10U) == 0U);  // 跨回绕微倒挂返回 0。
+static_assert(!fw::isExpired(95U, 100U, 1000U));
+static_assert(!fw::isExpired(1099U, 100U, 1000U));
+static_assert(fw::isExpired(1100U, 100U, 1000U));
+static_assert(fw::isExpired(10U, 0xFFFFFFF6U, 20U));
+static_assert(fw::isExpired(95U, 100U, 0U));
 static_assert(!fw::isOk(fw::Result::kInvalidArg));
 static_assert(!fw::isOk(fw::Result::kNoSpace));
 static_assert(!fw::isOk(fw::Result::kTimeout));
@@ -410,6 +422,30 @@ void testStoreKeyRuntimeAndBinding()
     TEST_ASSERT_EQUAL_UINT32(kInitialCounter, storedVal);
 }
 
+void testSanitizeDisplayAsciiAndUtf8ControlChars()
+{
+    std::array<char, 8U> buf{};
+    // 空目标安全返回 0。
+    TEST_ASSERT_EQUAL_size_t(0U, fw::sanitizeDisplayAscii("abc", {}));
+
+    // 可打印边界（0x20、0x7E）保留，控制字符与高字节替换为 '?' 并截断补 NUL。
+    const std::string_view mixed{"A\x01\x1F ~\x7F\x80Z", 8U};
+    const size_t n = fw::sanitizeDisplayAscii(mixed, buf);
+    TEST_ASSERT_EQUAL_size_t(7U, n);
+    TEST_ASSERT_EQUAL_STRING("A?? ~??", buf.data());
+
+    // 自定义替换字符。
+    std::array<char, 6U> custom{};
+    TEST_ASSERT_EQUAL_size_t(4U, fw::sanitizeDisplayAscii("a\r\nb", custom, ' '));
+    TEST_ASSERT_EQUAL_STRING("a  b", custom.data());
+
+    // UTF-8 原地净化保留多字节中文，仅把控制字符与 0x7F 替换为空格（防止 JSON 6x 膨胀）。
+    std::array<char, 16U> utf8{"\xE4\xB8\xAD\x01\r\n\x7F"
+                               "ok"};
+    fw::sanitizeUtf8ControlChars(std::span{utf8}.first(9U), ' ');
+    TEST_ASSERT_EQUAL_STRING("\xE4\xB8\xAD    ok", utf8.data());
+}
+
 } // namespace
 
 int main(void)
@@ -422,5 +458,6 @@ int main(void)
     RUN_TEST(testLockGuardPairingAndNolock);
     RUN_TEST(testSlotReadWriteVersionAndLockPairing);
     RUN_TEST(testStoreKeyRuntimeAndBinding);
+    RUN_TEST(testSanitizeDisplayAsciiAndUtf8ControlChars);
     return UNITY_END();
 }

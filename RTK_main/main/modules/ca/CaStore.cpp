@@ -9,6 +9,7 @@
 #include "NvsStore.h"
 #include "fw/Log.hpp"
 #include "modules/ca/CaVerify.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "nvs.h"
 #include "proto/Bytes.hpp"
@@ -110,6 +111,9 @@ void release(const uint8_t *bytes) noexcept
 /** @brief 独占并按 PEM 长度分配事务缓冲。 @param upload: 上传元数据及长度。 @retval 分配结果。 */
 Result allocate(Upload upload) noexcept
 {
+    if (upload.target == Target::kMqtt && app::mqtt::staged::anyBusy()) {
+        return Result::kBusy;
+    }
     if (!claim(upload.owner)) {
         return Result::kBusy;
     }
@@ -512,12 +516,42 @@ Result seal(Owner owner, uint32_t nowMs) noexcept
     return Result::kOk;
 }
 
+/** @brief MQTT CA 写入/删除的 RAII 互斥守卫，确保任意退出路径均释放声明。 */
+struct MqttCaMutateGuard final {
+    bool held{};
+    bool ok{true};
+
+    /** @brief 按目标非阻塞申请互斥槽位。 @param target: CA 目标。 */
+    explicit MqttCaMutateGuard(Target target) noexcept
+    {
+        if (target == Target::kMqtt) {
+            held = app::mqtt::staged::tryClaimCaMutate();
+            ok = held;
+        }
+    }
+    MqttCaMutateGuard(const MqttCaMutateGuard &) = delete;
+    MqttCaMutateGuard &operator=(const MqttCaMutateGuard &) = delete;
+
+    /** @brief 析构时释放已持有的 MQTT CA 互斥槽位。 */
+    ~MqttCaMutateGuard() noexcept
+    {
+        if (held) {
+            app::mqtt::staged::releaseCaMutate();
+        }
+    }
+};
+
 Result finish(Epoch now, std::optional<uint32_t> crc, const Hash *hash, Info &out) noexcept
 {
     Upload upload{};
     {
         const rtos::CriticalSection lock{s_mux};
         upload = s_upload;
+    }
+    const MqttCaMutateGuard mutateGuard{upload.target};
+    if (!mutateGuard.ok) {
+        cancel(upload.owner, true);
+        return Result::kBusy;
     }
     const bool stage = upload.owner == Owner::kRemote && upload.target == Target::kMqtt;
     Slot slot{};
@@ -589,6 +623,10 @@ Result erase(Target target) noexcept
 {
     if (!valid(target)) {
         return Result::kTarget;
+    }
+    const MqttCaMutateGuard mutateGuard{target};
+    if (!mutateGuard.ok) {
+        return Result::kBusy;
     }
     if (!claim(Owner::kDelete)) {
         return Result::kBusy;

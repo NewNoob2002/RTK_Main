@@ -57,6 +57,7 @@ Mock 结果只证明前端逻辑；任何“设备行为”结论必须来自 HI
 | `ota-ok` / `ota-fail` / `ota-stall` / `ota-busy` | 复用现有 OTA 注入开关；`ota-fail` 覆盖 `WebOtaReply.hpp:23–51` 全部错误码 `busy` `state` `length` `too_large` `bad_image` `validate` `timeout` `aborted` `flash`；回滚 409 `no_valid_other`（`WebOta.cpp:576`） |
 | `ota-info-fail` | `GET /ota/info` 返回 500 或不回 |
 | `factory-locked` | unlock 总是 `bad_value`（`WebModule.cpp:620–628`） |
+| `netlost-omit` | caps 含 `ind.netlost.*`，但 `config` 省略该组快照（模拟 G6-1 1024 B 截断） |
 | `invalid` | 混入非 JSON、未知 t、未知 status 组、类型错误字段、超长字符串、含 `<script>`/`<img onerror>` 的设备字符串 |
 | `storage-off` | E2E 注入使 localStorage 读写抛异常 |
 | `telemetry` | P5a 后：按协议发 sat 分页 + status.pos（固定数据集） |
@@ -83,7 +84,7 @@ E-25 退出回蓝牙与空闲退出（bye 终态，不重连） · E-26 主题�
 E-28 `invalid` 场景无异常、无 HTML 注入 · E-29 caps-change 草稿作废提示 · E-30 键盘全流程（Tab/Enter/Esc）与 Dialog 焦点 ·
 E-31 P5b：天空图投影（北上、顺时针、Used 实心）与卫星表一致 · E-32 P5b：趋势/散点缓冲上限 ·
 E-33 全局反馈：离线整页只读、行内 pending、不支持行内说明、Header `Upgrading`/`Rebooting`、Factory `LOCKED`/`UNLOCKED`、`prefers-reduced-motion` ·
-E-34 卡片折叠记忆与复位 · E-35 控制台档位只读显示
+E-34 卡片折叠记忆与复位 · E-35 控制台档位只读显示 · E-36 断网告警卡片（四键读写、掩码至少选一、快照缺失显示不可用） · E-37 NTRIP TLS 开关双向保存
 
 ### 3.1 FM ↔ E 映射
 

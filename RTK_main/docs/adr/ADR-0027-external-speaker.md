@@ -1,6 +1,6 @@
 # ADR-0027 外置喇叭报警器（ExternalSpeak）与报警器协议 v2
 
-- 状态：E2 MVP 已实施，双板台架 HIL（B1–B7）及室外 100% 音量 `≥85 dB(A)@1 m` 声压实测均已通过，待定稿（2026-12-09 起草，2026-12-14 同步实测结果）
+- 状态：**已实施**（PR #4 `6934f28` 合入 `main`；E2 v2 协议、双板台架 HIL B1–B7、室外 100% 音量 `≥85 dB(A)@1 m` 声压及仅光静默联调均已 PASS）
 - 日期：2026-12-09
 - 范围：外置喇叭固件工程（`../ExternalSpeak/`）、报警器协议 v2（`docs/protocol/alarm_protocol.md`）、RTK 侧 v2 支持、与 rtk_main 的组件复用
 - 硬件：`P2_BUZZER_V1.0.pdf`（2026-11-26，ESP32-WROOM-32E）

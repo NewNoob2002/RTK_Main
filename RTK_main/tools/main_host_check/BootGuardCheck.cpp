@@ -1,5 +1,6 @@
 // 在主机验证启动保底的计数结算、分级与记录兼容。
 #include "app/BootGuard.hpp"
+#include "support/RtcNoinitRecord.hpp"
 
 #include <array>
 #include <cassert>
@@ -105,6 +106,59 @@ void checkRecords() noexcept
     assert(encodeFlags({.recovery = true}) == 2U);
 }
 
+/** @brief 验证 RtcNoinitRecord 魔数/校验、冷上电拒绝、全 0/全 1 拒绝与逐位翻转检测。 */
+void checkRtcNoinitRecord() noexcept
+{
+    struct Sample {
+        uint16_t preMv{};
+        uint16_t jumpMv{};
+        uint8_t pct{};
+        uint8_t flags{};
+        uint16_t reserved{};
+    };
+    using Rec = app::RtcNoinitRecord<Sample, 0x52544B52U>;
+    constexpr Sample kSample{.preMv = 3750U, .jumpMv = 90U, .pct = 62U, .flags = 3U};
+    const auto rec = Rec::encode(kSample);
+    // 冷上电一律忽略 RTC 残留。
+    assert(!rec.decode(false).has_value());
+    const auto decoded = rec.decode(true);
+    assert(decoded.has_value() && decoded->preMv == 3750U && decoded->jumpMv == 90U &&
+           decoded->pct == 62U && decoded->flags == 3U);
+
+    // 全 0 与全 0xFF 内存均被拒绝。
+    Rec zeros{};
+    assert(!zeros.decode(true).has_value());
+    Rec ones{};
+    ones.magic = UINT32_MAX;
+    ones.check = UINT32_MAX;
+    ones.bytes.fill(0xFFU);
+    assert(!ones.decode(true).has_value());
+
+    // 任意单比特翻转（magic / check / bytes）均须拒绝。
+    for (unsigned bit = 0U; bit < 32U; ++bit) {
+        auto badMagic = rec;
+        badMagic.magic ^= 1U << bit;
+        assert(!badMagic.decode(true).has_value());
+        auto badCheck = rec;
+        badCheck.check ^= 1U << bit;
+        assert(!badCheck.decode(true).has_value());
+    }
+    for (size_t i = 0U; i < rec.bytes.size(); ++i) {
+        for (unsigned bit = 0U; bit < 8U; ++bit) {
+            auto badByte = rec;
+            badByte.bytes[i] ^= static_cast<uint8_t>(1U << bit);
+            assert(!badByte.decode(true).has_value());
+        }
+    }
+
+    // volatile 读写接口往返。
+    Rec::VolatileSlot slot{};
+    Rec::storeVolatile(slot, kSample);
+    assert(!Rec::loadVolatile(slot, false).has_value());
+    const auto loaded = Rec::loadVolatile(slot, true);
+    assert(loaded.has_value() && loaded->preMv == 3750U && loaded->pct == 62U);
+}
+
 } // namespace
 
 /** @brief 执行启动保底纯逻辑检查。 @retval 0 全部断言通过。 @note 单线程主机测试。 */
@@ -114,5 +168,6 @@ int main()
     checkTiers();
     checkMerge();
     checkRecords();
+    checkRtcNoinitRecord();
     return 0;
 }

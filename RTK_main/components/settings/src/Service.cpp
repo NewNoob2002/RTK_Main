@@ -1,7 +1,7 @@
 // 统一设置服务实现（ADR-0018 §2.3）：查键→权限→取值域→编码→异步 post，以及快照读与域查询。
 // 任意任务可调用（依赖后端锁与执行器 post/poll/cancel 线程安全）；不阻塞、不分配堆，非 ISR。
 #include "settings/Service.hpp"
-#include "settings/NtripKeys.hpp"
+#include "settings/CfgKeys.hpp"
 
 #include <array>
 
@@ -55,6 +55,51 @@ Error validateGnssPreProbe(const KeySpec &spec, std::string_view value,
         return Error::kOk;
     }
     return Error::kUnsupported;
+}
+
+// 本地手机帧可在同一条 MQTT 记录内同时改上报周期和身份，存储边界与远程组不同。
+enum class Record : uint8_t { kNone, kApn, kMqtt, kNtrip, kNetLost, kSpk, kGnss };
+/** @brief 判断实际持久化记录。 @param id: 注册编号。 @retval 不支持组写返回 kNone。 */
+constexpr Record recordFor(KeyId id) noexcept
+{
+    if (id == KeyId::kGnssRate || id == KeyId::kGnssGgaGateMinSats) {
+        return Record::kGnss;
+    }
+    if (id >= kNetLostEnable && id <= kNetLostMask) {
+        return Record::kNetLost;
+    }
+    if (id >= kSpkVolume && id <= kSpkVibrate) {
+        return Record::kSpk;
+    }
+    if (!cellularKey(id)) {
+        return Record::kNone;
+    }
+    if (id <= KeyId::kNetPass || id == KeyId::kNetAuth) {
+        return Record::kApn;
+    }
+    if (id >= KeyId::kMqttEnable && id <= kMqttUser) {
+        return Record::kMqtt;
+    }
+    return Record::kNtrip;
+}
+
+/** @brief 校验组写字段。 @param service: 域查询服务。 @param spec: 注册项。 @param field: 字段。 @param caller: 调用方。 @param[out] value: 数值键规范值。 @retval 校验结果。 */
+Error validateField(const Service &service, const KeySpec &spec, const FieldWrite &field,
+                    Caller caller, CanonicalValue &value) noexcept
+{
+    const bool navToggle = field.id == KeyId::kNetEnable && caller == Caller::kPhone;
+    if (!navToggle && (spec.access & callerBit(caller)) == 0U) {
+        return Error::kLocked;
+    }
+    Domain dom{};
+    if (!service.domain(field.id, dom) || !dom.supported) {
+        return Error::kUnsupported;
+    }
+
+    if (spec.type == KeyKind::kText) {
+        return validRegisteredText(spec, field.value) ? Error::kOk : Error::kBadValue;
+    }
+    return validateValue(spec, dom, field.value, value);
 }
 
 } // namespace
@@ -196,8 +241,7 @@ bool Service::domain(KeyId id, Domain &out) const noexcept
         return false;
     }
     spec->domain(readGnssCaps(), isGnssEnabled(), out);
-    if (backend_.hasCellular != nullptr && id >= KeyId::kNetEnable &&
-        !backend_.hasCellular(backend_.ctx)) {
+    if (backend_.hasCellular != nullptr && cellularKey(id) && !backend_.hasCellular(backend_.ctx)) {
         out.supported = false;
     }
     return true;
@@ -206,39 +250,40 @@ bool Service::domain(KeyId id, Domain &out) const noexcept
 Error Service::setNetGroup(std::span<const FieldWrite> fields, Caller caller, Ticket &out) noexcept
 {
     out = {};
-    if (fields.empty() || backend_.postNetGroup == nullptr) {
+    if (fields.empty()) {
         return Error::kUnsupported;
     }
-    const auto isApn = [](KeyId id) {
-        return (id >= KeyId::kNetEnable && id <= KeyId::kNetPass) || id == KeyId::kNetAuth;
-    };
-    // 扩展编号位于 MQTT 之后，限制为单键提交，避免混入 MQTT 组。
-    const bool apn = isApn(fields.front().id);
-    const bool mqtt = fields.front().id >= KeyId::kMqttEnable;
+    const auto record = recordFor(fields.front().id);
+    const bool alarm = record == Record::kNetLost || record == Record::kSpk;
+    if (record == Record::kNone) {
+        return Error::kUnknownKey;
+    }
+    fw::Command cmd{};
     for (const auto &field : fields) {
         const KeySpec *spec = keyAt(field.id);
-        if (spec == nullptr ||
-            ((field.id == kNtripTls || field.id == kNtripRev2) && fields.size() != 1U) ||
-            apn != isApn(field.id) || mqtt != (field.id >= KeyId::kMqttEnable) ||
-            (!apn && spec->owner != Owner::kNet)) {
+        if (spec == nullptr || recordFor(field.id) != record) {
             return Error::kUnknownKey;
         }
-        const bool navToggle = field.id == KeyId::kNetEnable && caller == Caller::kPhone;
-        if (!navToggle && (spec->access & callerBit(caller)) == 0U) {
-            return Error::kLocked;
-        }
-        Domain dom{};
-        if (!domain(field.id, dom) || !dom.supported) {
-            return Error::kUnsupported;
-        }
         CanonicalValue value{};
-        const auto error =
-            spec->type == KeyKind::kText
-                ? (validRegisteredText(*spec, field.value) ? Error::kOk : Error::kBadValue)
-                : validateValue(*spec, dom, field.value, value);
+        const auto error = validateField(*this, *spec, field, caller, value);
         if (error != Error::kOk) {
             return error;
         }
+        if (alarm && !spec->encode(value, cmd)) {
+            return Error::kBadValue;
+        }
+        if (caller == Caller::kMqtt &&
+            cfgMeta(field.id).group != cfgMeta(fields.front().id).group) {
+            return Error::kBadValue;
+        }
+    }
+    if (alarm) {
+        return backend_.post == nullptr
+                   ? Error::kUnsupported
+                   : fromResult(backend_.post(backend_.ctx, Owner::kStorage, cmd, caller, out));
+    }
+    if (backend_.postNetGroup == nullptr) {
+        return Error::kUnsupported;
     }
     return fromResult(backend_.postNetGroup(backend_.ctx, fields, caller, out));
 }

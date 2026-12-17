@@ -486,14 +486,11 @@ fw::Status WebModule::bindOtaStorage(std::span<std::byte> buffer) noexcept
 
 esp_err_t WebModule::registerOtaHandlers() noexcept
 {
-    const httpd_uri_t info{.uri = "/ota/info",
-                           .method = HTTP_GET,
-                           .handler = &WebModule::handleOtaInfo,
-                           .user_ctx = this,
-                           .is_websocket = false,
-                           .handle_ws_control_frames = false,
-                           .supported_subprotocol = nullptr,
-                           .ws_post_handshake_cb = nullptr};
+    httpd_uri_t info{};
+    info.uri = "/ota/info";
+    info.method = HTTP_GET;
+    info.handler = &WebModule::handleOtaInfo;
+    info.user_ctx = this;
     auto upload = info;
     upload.uri = "/ota";
     upload.method = HTTP_POST;

@@ -9,6 +9,9 @@
 #include <new>
 
 #include "cellular/AtParse.hpp"
+#include "modules/net/StagedApply.hpp"
+#include "settings/CfgKeys.hpp"
+#include "settings/Registry.hpp"
 #include "web_proto/JsonParser.hpp"
 #include "web_proto/Writer.hpp"
 
@@ -27,6 +30,7 @@ constexpr uint8_t kTxnInvalid = 8U;
 constexpr uint8_t kCaParseFail = 64U;
 constexpr uint8_t kCaNotCa = 65U;
 constexpr uint8_t kCaExpired = 66U;
+constexpr uint8_t kCfgApplyFail = 67U;
 constexpr uint8_t kStatusHasUptime = 1U << 0U;
 constexpr uint8_t kStatusHasCharging = 1U << 1U;
 constexpr uint8_t kStatusCharging = 1U << 2U;
@@ -38,12 +42,14 @@ constexpr uint8_t kUnknownByte = 0xFFU;
 constexpr uint8_t kMaxSocPct = 100U;
 constexpr uint8_t kMaxCsq = 31U;
 constexpr size_t kBaseOpCount = 14U;
-constexpr std::array<std::string_view, 17U> kOps{
+constexpr size_t kCfgKeysPerPage = 5U;
+constexpr size_t kCfgKeyNameBytes = 40U;
+constexpr std::array<std::string_view, 20U> kOps{
     "dev.caps",           "dev.status",       "fence.list",        "fence.get",
     "fence.put",          "fence.patch",      "fence.del",         "fence.sync.begin",
     "fence.sync.commit",  "fence.sync.abort", "alarm.profile.get", "alarm.profile.set",
     "alarm.profile.list", "alarm.remote",     "cfg.ca.get",        "cfg.ca.set",
-    "cfg.ca.reset"};
+    "cfg.ca.reset",       "cfg.keys",         "cfg.get",           "cfg.set"};
 static_assert(kOps.size() == static_cast<size_t>(Op::kUnknown));
 constexpr std::array<std::string_view, 5U> kFix{"none", "single", "dgps", "float", "fixed"};
 constexpr std::string_view kBase64 =
@@ -287,6 +293,200 @@ struct Args {
 bool isCa(Op op) noexcept
 {
     return op >= Op::kCaGet && op <= Op::kCaReset;
+}
+
+/** @brief 判断 G6-2 配置操作。 @param op: 已识别的操作。 @return 属于 cfg.* 时为真。 */
+bool isCfg(Op op) noexcept
+{
+    return op >= Op::kCfgKeys && op <= Op::kCfgSet;
+}
+
+/** @brief 判断 cfg.* 所需端口回调是否可用。 @param op: 操作。 @param cfgPort: 配置端口。 @retval 端口可用。 */
+bool cfgPortReady(Op op, const CfgPort &cfgPort) noexcept
+{
+    switch (op) {
+    case Op::kCfgKeys:
+        return cfgPort.domain != nullptr && cfgPort.cfgRev != nullptr;
+    case Op::kCfgGet:
+        return cfgPort.get != nullptr && cfgPort.cfgRev != nullptr;
+    case Op::kCfgSet:
+        return cfgPort.post != nullptr && cfgPort.get != nullptr && cfgPort.domain != nullptr &&
+               cfgPort.cfgRev != nullptr;
+    default:
+        return true;
+    }
+}
+
+/** @brief 取得配置组名。 @param group: 配置组。 @retval 线格式名称。 */
+std::string_view cfgGroupName(settings::CfgGroup group) noexcept
+{
+    constexpr std::array<std::string_view, 7U> kNames{"",        "ntrip", "gnss",  "report",
+                                                      "netlost", "spk",   "bearer"};
+    const auto index = static_cast<size_t>(group);
+    return index < kNames.size() ? kNames[index] : std::string_view{};
+}
+
+/** @brief 取得配置来源名（协议只区分 console/web/phone/mqtt，内部来源归入 console）。 @param src: 调用方。 @retval 线格式名称。 */
+std::string_view cfgSrcName(settings::Caller src) noexcept
+{
+    constexpr std::array<std::string_view, 5U> kNames{"console", "web", "phone", "console", "mqtt"};
+    const auto index = static_cast<size_t>(src);
+    return index < kNames.size() ? kNames[index] : std::string_view{};
+}
+
+/** @brief 取得 MQTT 权限模式名。 @param mode: 元数据模式。 @retval rw/staged/ro。 */
+std::string_view mqttModeName(settings::MqttMode mode) noexcept
+{
+    switch (mode) {
+    case settings::MqttMode::kRw:
+        return "rw";
+    case settings::MqttMode::kStaged:
+        return "staged";
+    case settings::MqttMode::kRo:
+        return "ro";
+    case settings::MqttMode::kNone:
+    default:
+        return "";
+    }
+}
+
+/** @brief 取得键类型名。 @param kind: 键类型。 @retval 线格式类型名。 */
+std::string_view keyKindName(settings::KeyKind kind) noexcept
+{
+    switch (kind) {
+    case settings::KeyKind::kEnum:
+        return "enum";
+    case settings::KeyKind::kIntRange:
+        return "int";
+    case settings::KeyKind::kBool:
+        return "bool";
+    case settings::KeyKind::kText:
+        return "text";
+    case settings::KeyKind::kSource:
+        return "source";
+    case settings::KeyKind::kSatTrack:
+        return "sat_track";
+    case settings::KeyKind::kMac:
+        return "mac";
+    case settings::KeyKind::kSn:
+        return "sn";
+    case settings::KeyKind::kHeight:
+        return "height";
+    case settings::KeyKind::kSnPn:
+        return "sn_pn";
+    default:
+        return "unknown";
+    }
+}
+
+/** @brief 取得键归属模块名。 @param owner: 归属。 @retval 线格式名称。 */
+std::string_view ownerName(settings::Owner owner) noexcept
+{
+    switch (owner) {
+    case settings::Owner::kGnss:
+        return "gnss";
+    case settings::Owner::kStorage:
+        return "storage";
+    case settings::Owner::kNet:
+        return "net";
+    case settings::Owner::kNone:
+    default:
+        return "";
+    }
+}
+
+/** @brief 解析虚拟只读配对键名。 @param name: 键名。 @retval 虚拟编号，非配对键为 0。 */
+uint8_t pairKeyOf(std::string_view name) noexcept
+{
+    if (name == "pair.phone_confirm") {
+        return kCfgPairPhone;
+    }
+    if (name == "pair.factory_bypass") {
+        return kCfgPairFactory;
+    }
+    return 0U;
+}
+
+/** @brief 把缓存键编号转为线路键名。 @param raw: KeyId 或虚拟编号。 @retval 键名，失败为空。 */
+std::string_view cfgKeyName(uint8_t raw) noexcept
+{
+    if (raw == kCfgPairPhone) {
+        return "pair.phone_confirm";
+    }
+    if (raw == kCfgPairFactory) {
+        return "pair.factory_bypass";
+    }
+    const auto *spec = settings::keyAt(static_cast<settings::KeyId>(raw));
+    return spec != nullptr ? spec->name : std::string_view{};
+}
+
+struct CfgKeyRef {
+    uint8_t raw{};
+    bool pair{};
+};
+
+/** @brief 统计 cfg.keys 可见键总数（白名单注册键 + 2 个虚拟只读键）。 @retval 键数。 */
+size_t visibleKeyCount() noexcept
+{
+    size_t count = 0U;
+    for (const settings::KeySpec &spec : settings::keyTable()) {
+        if (settings::cfgMeta(spec.id).mqtt != settings::MqttMode::kNone) {
+            ++count;
+        }
+    }
+    return count + 2U;
+}
+
+/** @brief 按固定顺序取得 cfg.keys 的第 index 个键。 @param index: 从零开始的序号。 @param[out] out: 键引用。 @retval 序号有效。 */
+bool visibleKeyAt(size_t index, CfgKeyRef &out) noexcept
+{
+    size_t current = 0U;
+    for (const settings::KeySpec &spec : settings::keyTable()) {
+        if (settings::cfgMeta(spec.id).mqtt == settings::MqttMode::kNone) {
+            continue;
+        }
+        if (current == index) {
+            // KeyId 底层为 uint8_t，保留完整编号。
+            out = {.raw = static_cast<uint8_t>(spec.id), .pair = false};
+            return true;
+        }
+        ++current;
+    }
+    if (index == current) {
+        out = {.raw = kCfgPairPhone, .pair = true};
+        return true;
+    }
+    if (index == current + 1U) {
+        out = {.raw = kCfgPairFactory, .pair = true};
+        return true;
+    }
+    return false;
+}
+
+/** @brief 查询键当前取值域；动态域不可用时尝试静态域以便仍描述范围。 @param port: 配置端口。 @param id: 键。 @param[out] out: 域。 @retval 域可用。 */
+bool cfgKeyDomain(const CfgPort &port, settings::KeyId id, settings::Domain &out) noexcept
+{
+    out = {};
+    if (port.domain != nullptr && port.domain(port.ctx, id, out) && out.supported) {
+        return true;
+    }
+    const auto *spec = settings::keyAt(id);
+    if (spec != nullptr && spec->domain != nullptr) {
+        spec->domain({}, false, out);
+        return out.supported;
+    }
+    return false;
+}
+
+/** @brief 记录协议错误上下文。 @param reply: 应答。 @param code: 结果码。 @param kind: 0 无/1 key/2 group。 @param key: KeyId 或虚拟键编号。 @param group: 配置组。 @param owner: 归属。 @retval 原样返回 code。 */
+uint8_t cfgError(Reply &reply, uint8_t code, uint8_t kind = 0U, uint8_t key = 0U,
+                 uint8_t group = 0U, uint8_t owner = 0U) noexcept
+{
+    reply.errKind = kind;
+    reply.errKey = key;
+    reply.errGroup = group;
+    reply.errOwner = owner;
+    return code;
 }
 
 /** @brief 将小写十六进制字符转为半字节。 @param ch: 已校验为 [0-9a-f] 的字符。 @return 0..15。 */
@@ -551,6 +751,449 @@ uint8_t decodeArgs(const web::JsonDoc &doc, int32_t object, Exchange &req,
     return args.code;
 }
 
+/** @brief 解析 cfg.keys 分页参数。 @param doc: 文档。 @param argsObj: args 对象。 @param port: 配置端口。 @param[out] reply: 应答。 @retval S0 状态。 */
+uint8_t decodeCfgKeys(const web::JsonDoc &doc, int32_t argsObj, const CfgPort &port,
+                      Reply &reply) noexcept
+{
+    uint64_t page = 0U;
+    const int32_t pageTok = doc.findChild(argsObj, "page");
+    if (pageTok != web::kJsonNoToken) {
+        web::JsonType type{};
+        if (!doc.typeOf(pageTok, type) || type != web::JsonType::kNumber ||
+            doc.raw(pageTok).find_first_of(".eE") != std::string_view::npos) {
+            return kBadRequest;
+        }
+        if (!doc.readUInt64(pageTok, page, 0U, UINT32_MAX)) {
+            return kRange;
+        }
+    }
+    const size_t total = visibleKeyCount();
+    const uint32_t pages = static_cast<uint32_t>((total + kCfgKeysPerPage - 1U) / kCfgKeysPerPage);
+    if (page >= pages) {
+        return kRange;
+    }
+    // 页数远小于 uint16_t 上限，窄化安全。
+    reply.page = static_cast<uint16_t>(page);
+    // 页数远小于 uint16_t 上限，窄化安全。
+    reply.pages = static_cast<uint16_t>(pages);
+    reply.cfgRev = port.cfgRev(port.ctx);
+    return 0U;
+}
+
+/** @brief 解析 cfg.get 的单个键并预检可读性。 @param doc: 文档。 @param tok: 键 token。 @param port: 配置端口。 @param scratch: 键名暂存。 @param[out] reply: 应答。 @param[out] raw: 缓存键编号。 @retval S0 状态。 */
+uint8_t resolveCfgGetKey(const web::JsonDoc &doc, int32_t tok, const CfgPort &port,
+                         std::span<char> scratch, Reply &reply, uint8_t &raw) noexcept
+{
+    if (!doc.isString(tok)) {
+        return kBadRequest;
+    }
+    std::string_view name;
+    if (!doc.decodeString(tok, scratch, name)) {
+        return kBadRequest;
+    }
+    const uint8_t pair = pairKeyOf(name);
+    if (pair != 0U) {
+        bool phone = false;
+        bool factory = false;
+        if (port.pairPolicy == nullptr || !port.pairPolicy(port.ctx, phone, factory)) {
+            return kUnsupported;
+        }
+        raw = pair;
+        return 0U;
+    }
+    const auto *spec = settings::findKey(name);
+    if (spec == nullptr) {
+        return cfgError(reply, kUnsupported);
+    }
+    // KeyId 底层为 uint8_t，保留完整编号。
+    raw = static_cast<uint8_t>(spec->id);
+    if (settings::cfgMeta(spec->id).mqtt == settings::MqttMode::kNone) {
+        return cfgError(reply, kUnauthorized, 1U, raw);
+    }
+    settings::Value value{};
+    if (port.get == nullptr || !port.get(port.ctx, spec->id, value)) {
+        return kUnsupported;
+    }
+    return 0U;
+}
+
+/** @brief 解析 cfg.get 键列表并预检可读性。 @param doc: 文档。 @param argsObj: args 对象。 @param port: 配置端口。 @param[out] reply: 应答。 @param[out] outKeys: 缓存键列表。 @param[out] outCount: 键数。 @retval S0 状态。 */
+uint8_t decodeCfgGet(const web::JsonDoc &doc, int32_t argsObj, const CfgPort &port, Reply &reply,
+                     std::span<uint8_t> outKeys, uint8_t &outCount) noexcept
+{
+    const int32_t keysTok = doc.findChild(argsObj, "keys");
+    if (!doc.isArray(keysTok)) {
+        return kBadRequest;
+    }
+    const size_t count = doc.childCount(keysTok);
+    if (count == 0U || count > kMaxCfgItems) {
+        return kBadRequest;
+    }
+    outCount = 0U;
+    std::array<char, kCfgKeyNameBytes> scratch{};
+    for (int32_t tok = doc.firstChild(keysTok); tok != web::kJsonNoToken;
+         tok = doc.nextSibling(tok, keysTok)) {
+        uint8_t raw = 0U;
+        const uint8_t code = resolveCfgGetKey(doc, tok, port, scratch, reply, raw);
+        if (code != 0U) {
+            return code;
+        }
+        const auto used = std::span{outKeys}.first(outCount);
+        if (std::ranges::find(used, raw) != used.end()) {
+            return kBadRequest;
+        }
+        outKeys[outCount] = raw;
+        ++outCount;
+    }
+    reply.cfgRev = port.cfgRev(port.ctx);
+    return 0U;
+}
+
+/** @brief 解析 cfg.set 可选 if_rev。 @param doc: 文档。 @param argsObj: args 对象。 @param[out] request: 交接请求。 @retval S0 状态。 */
+uint8_t decodeCfgIfRev(const web::JsonDoc &doc, int32_t argsObj, CfgRequest &request) noexcept
+{
+    const int32_t ifRevTok = doc.findChild(argsObj, "if_rev");
+    if (ifRevTok == web::kJsonNoToken) {
+        return 0U;
+    }
+    web::JsonType type{};
+    if (!doc.typeOf(ifRevTok, type) || type != web::JsonType::kNumber ||
+        doc.raw(ifRevTok).find_first_of(".eE") != std::string_view::npos) {
+        return kBadRequest;
+    }
+    uint64_t value = 0U;
+    if (!doc.readUInt64(ifRevTok, value, 0U, UINT32_MAX)) {
+        return kRange;
+    }
+    request.hasIfRev = true;
+    // 已限制到 u32，窄化安全。
+    request.ifRev = static_cast<uint32_t>(value);
+    return 0U;
+}
+
+/** @brief 解析 cfg.set 单个键名并校验白名单/模式。 @param doc: 文档。 @param tok: 键值对 token。 @param scratch: 键名暂存。 @param[out] reply: 应答。 @param[out] id: 键编号。 @param[out] meta: 键元数据。 @retval S0 状态。 */
+uint8_t resolveCfgWriteKey(const web::JsonDoc &doc, int32_t tok, std::span<char> scratch,
+                           Reply &reply, settings::KeyId &id, settings::CfgMeta &meta) noexcept
+{
+    std::string_view name;
+    if (!web::decodeJsonString(doc.keyRaw(tok), scratch, name)) {
+        return kBadRequest;
+    }
+    const uint8_t pair = pairKeyOf(name);
+    if (pair != 0U) {
+        return cfgError(reply, kUnauthorized, 1U, pair);
+    }
+    const auto *spec = settings::findKey(name);
+    if (spec == nullptr) {
+        return cfgError(reply, kUnsupported);
+    }
+    meta = settings::cfgMeta(spec->id);
+    if (meta.mqtt == settings::MqttMode::kNone || meta.mqtt == settings::MqttMode::kRo) {
+        // KeyId 底层为 uint8_t，保留完整编号。
+        return cfgError(reply, kUnauthorized, 1U, static_cast<uint8_t>(spec->id));
+    }
+    id = spec->id;
+    return 0U;
+}
+
+/** @brief 收集同一组的 cfg.set 键列表。 @param doc: 文档。 @param itemsTok: items 对象。 @param[out] tokens: 值 token 列表。 @param[out] ids: 键编号列表。 @param[out] count: 键数。 @param[out] group: 组。 @param[out] reply: 应答。 @retval S0 状态。 */
+uint8_t collectCfgWriteItems(const web::JsonDoc &doc, int32_t itemsTok,
+                             std::array<int32_t, kMaxCfgItems> &tokens,
+                             std::array<settings::KeyId, kMaxCfgItems> &ids, size_t &count,
+                             settings::CfgGroup &group, Reply &reply) noexcept
+{
+    std::array<char, kCfgKeyNameBytes> scratch{};
+    group = settings::CfgGroup::kNone;
+    bool haveGroup = false;
+    bool sameGroup = true;
+    size_t index = 0U;
+    for (int32_t tok = doc.firstChild(itemsTok); tok != web::kJsonNoToken;
+         tok = doc.nextSibling(tok, itemsTok), ++index) {
+        settings::KeyId id{};
+        settings::CfgMeta meta{};
+        const uint8_t code = resolveCfgWriteKey(doc, tok, scratch, reply, id, meta);
+        if (code != 0U) {
+            return code;
+        }
+        if (!haveGroup) {
+            group = meta.group;
+            haveGroup = true;
+        } else if (meta.group != group) {
+            sameGroup = false;
+        }
+        tokens[index] = tok;
+        ids[index] = id;
+    }
+    count = index;
+    if (!sameGroup) {
+        return kBadRequest;
+    }
+    return 0U;
+}
+
+/** @brief 解码 cfg.set 布尔值。 @param doc: 文档。 @param tok: 值 token。 @param type: 已查类型。 @param outBuf: 输出缓冲。 @param[out] len: 写入长度。 @retval S0 状态。 */
+uint8_t decodeCfgBoolValue(const web::JsonDoc &doc, int32_t tok, web::JsonType type,
+                           std::span<char> outBuf, size_t &len) noexcept
+{
+    if (type != web::JsonType::kBool) {
+        return kBadRequest;
+    }
+    const auto raw = doc.raw(tok);
+    if ((raw != "true" && raw != "false") || outBuf.empty()) {
+        return kBadRequest;
+    }
+    outBuf[0] = raw == "true" ? '1' : '0';
+    len = 1U;
+    return 0U;
+}
+
+/** @brief 解码 cfg.set 整数/枚举值。 @param doc: 文档。 @param tok: 值 token。 @param type: 已查类型。 @param spec: 键定义。 @param dom: 取值域。 @param rawId: 键编号。 @param outBuf: 输出缓冲。 @param[out] reply: 应答。 @param[out] len: 写入长度。 @retval S0 状态。 */
+uint8_t decodeCfgNumberValue(const web::JsonDoc &doc, int32_t tok, web::JsonType type,
+                             const settings::KeySpec &spec, const settings::Domain &dom,
+                             uint8_t rawId, std::span<char> outBuf, Reply &reply,
+                             size_t &len) noexcept
+{
+    if (type != web::JsonType::kNumber ||
+        doc.raw(tok).find_first_of(".eE") != std::string_view::npos) {
+        return kBadRequest;
+    }
+    int32_t number = 0;
+    if (!doc.readInt32(tok, number, INT32_MIN, INT32_MAX)) {
+        return cfgError(reply, kRange, 1U, rawId);
+    }
+    std::array<char, 16U> numberBuf{};
+    const auto encoded = std::to_chars(numberBuf.begin(), numberBuf.end(), number);
+    if (encoded.ec != std::errc{}) {
+        return cfgError(reply, kBadRequest, 1U, rawId);
+    }
+    const auto digits = static_cast<size_t>(encoded.ptr - numberBuf.begin());
+    const std::string_view text{numberBuf.data(), digits};
+    settings::CanonicalValue canonical{};
+    if (settings::validateValue(spec, dom, text, canonical) != settings::Error::kOk) {
+        return cfgError(reply, kRange, 1U, rawId);
+    }
+    if (text.size() > outBuf.size()) {
+        return kBadRequest;
+    }
+    std::copy(text.begin(), text.end(), outBuf.begin());
+    len = text.size();
+    return 0U;
+}
+
+/** @brief 解码 cfg.set 文本值。 @param doc: 文档。 @param tok: 值 token。 @param type: 已查类型。 @param spec: 键定义。 @param rawId: 键编号。 @param outBuf: 输出缓冲。 @param[out] reply: 应答。 @param[out] len: 写入长度。 @retval S0 状态。 */
+uint8_t decodeCfgTextValue(const web::JsonDoc &doc, int32_t tok, web::JsonType type,
+                           const settings::KeySpec &spec, uint8_t rawId, std::span<char> outBuf,
+                           Reply &reply, size_t &len) noexcept
+{
+    if (type != web::JsonType::kString) {
+        return kBadRequest;
+    }
+    std::string_view decoded;
+    if (!doc.decodeString(tok, outBuf, decoded) || !settings::validRegisteredText(spec, decoded) ||
+        decoded.size() > outBuf.size()) {
+        return cfgError(reply, kRange, 1U, rawId);
+    }
+    if (decoded.data() != outBuf.data()) {
+        std::copy(decoded.begin(), decoded.end(), outBuf.begin());
+    }
+    len = decoded.size();
+    return 0U;
+}
+
+/** @brief 解码 cfg.set 来源值。 @param doc: 文档。 @param tok: 值 token。 @param type: 已查类型。 @param spec: 键定义。 @param dom: 取值域。 @param rawId: 键编号。 @param outBuf: 输出缓冲。 @param[out] reply: 应答。 @param[out] len: 写入长度。 @retval S0 状态。 */
+uint8_t decodeCfgSourceValue(const web::JsonDoc &doc, int32_t tok, web::JsonType type,
+                             const settings::KeySpec &spec, const settings::Domain &dom,
+                             uint8_t rawId, std::span<char> outBuf, Reply &reply,
+                             size_t &len) noexcept
+{
+    if (type != web::JsonType::kString) {
+        return kBadRequest;
+    }
+    std::array<char, 8U> sourceBuf{};
+    std::string_view decoded;
+    settings::CanonicalValue canonical{};
+    if (!doc.decodeString(tok, sourceBuf, decoded) ||
+        settings::validateValue(spec, dom, decoded, canonical) != settings::Error::kOk) {
+        return cfgError(reply, kRange, 1U, rawId);
+    }
+    if (decoded.size() > outBuf.size()) {
+        return kBadRequest;
+    }
+    std::copy(decoded.begin(), decoded.end(), outBuf.begin());
+    len = decoded.size();
+    return 0U;
+}
+
+/** @brief 按键类型校验并解码 cfg.set 值。 @param doc: 文档。 @param tok: 值 token。 @param spec: 键定义。 @param dom: 取值域。 @param outBuf: 值输出缓冲。 @param[out] reply: 应答。 @param[out] len: 写入长度。 @retval S0 状态。 */
+uint8_t decodeCfgValue(const web::JsonDoc &doc, int32_t tok, const settings::KeySpec &spec,
+                       const settings::Domain &dom, std::span<char> outBuf, Reply &reply,
+                       size_t &len) noexcept
+{
+    web::JsonType type{};
+    if (!doc.typeOf(tok, type)) {
+        return kBadRequest;
+    }
+    // KeyId 底层为 uint8_t，保留完整编号。
+    const uint8_t rawId = static_cast<uint8_t>(spec.id);
+    switch (spec.type) {
+    case settings::KeyKind::kBool:
+        return decodeCfgBoolValue(doc, tok, type, outBuf, len);
+    case settings::KeyKind::kIntRange:
+    case settings::KeyKind::kEnum:
+        return decodeCfgNumberValue(doc, tok, type, spec, dom, rawId, outBuf, reply, len);
+    case settings::KeyKind::kText:
+        return decodeCfgTextValue(doc, tok, type, spec, rawId, outBuf, reply, len);
+    case settings::KeyKind::kSource:
+        return decodeCfgSourceValue(doc, tok, type, spec, dom, rawId, outBuf, reply, len);
+    default:
+        return kUnsupported;
+    }
+}
+
+/** @brief 逐项校验并编码 cfg.set 值到交接请求。 @param doc: 文档。 @param tokens: 值 token 列表。 @param ids: 键编号列表。 @param count: 键数。 @param port: 配置端口。 @param[out] request: 交接请求。 @param[out] reply: 应答。 @retval S0 状态。 */
+uint8_t decodeCfgWriteValues(const web::JsonDoc &doc,
+                             const std::array<int32_t, kMaxCfgItems> &tokens,
+                             const std::array<settings::KeyId, kMaxCfgItems> &ids, size_t count,
+                             const CfgPort &port, CfgRequest &request, Reply &reply) noexcept
+{
+    for (size_t i = 0U; i < count; ++i) {
+        const auto id = ids[i];
+        const auto *spec = settings::keyAt(id);
+        if (spec == nullptr) {
+            return cfgError(reply, kUnsupported);
+        }
+        settings::Domain dom{};
+        if (port.domain == nullptr || !port.domain(port.ctx, id, dom) || !dom.supported) {
+            return kUnsupported;
+        }
+        const size_t offset = request.valueBytes;
+        const auto outBuf = std::span{request.values}.subspan(offset);
+        size_t len = 0U;
+        const uint8_t code = decodeCfgValue(doc, tokens[i], *spec, dom, outBuf, reply, len);
+        if (code != 0U) {
+            return code;
+        }
+        if (len > UINT8_MAX) {
+            return kBadRequest;
+        }
+        // 偏移已由 kMaxCfgValueBytes 缓冲限制，窄化安全。
+        const auto offset16 = static_cast<uint16_t>(offset);
+        // len 已限制在 UINT8_MAX 内，窄化安全。
+        const auto len8 = static_cast<uint8_t>(len);
+        request.items[i] = {.id = id, .offset = offset16, .len = len8};
+        // 总长度不超过 kMaxCfgValueBytes，窄化安全。
+        request.valueBytes = static_cast<uint16_t>(offset + len);
+    }
+    return 0U;
+}
+
+/** @brief 校验 TLS 切换是否同单携带 host 与 port。 @param request: 交接请求。 @param port: 配置端口。 @param tlsId: TLS 键。 @param hostId: host 键。 @param portId: port 键。 @retval 约束满足。 */
+bool cfgTlsPeerPresent(const CfgRequest &request, const CfgPort &port, settings::KeyId tlsId,
+                       settings::KeyId hostId, settings::KeyId portId) noexcept
+{
+    bool hasTls = false;
+    bool hasHost = false;
+    bool hasPort = false;
+    uint16_t tlsOffset = 0U;
+    for (size_t i = 0U; i < request.count; ++i) {
+        const auto id = request.items[i].id;
+        if (id == tlsId) {
+            hasTls = true;
+            tlsOffset = request.items[i].offset;
+        } else if (id == hostId) {
+            hasHost = true;
+        } else if (id == portId) {
+            hasPort = true;
+        }
+    }
+    if (!hasTls) {
+        return true;
+    }
+    const bool next = request.values[tlsOffset] == '1';
+    settings::Value current{};
+    bool currentTls = false;
+    if (port.get != nullptr && port.get(port.ctx, tlsId, current)) {
+        currentTls =
+            current.kind == settings::ValueKind::kBool ? current.boolVal : current.number != 0;
+    }
+    return next == currentTls || (hasHost && hasPort);
+}
+
+/** @brief 校验 cfg.set 的 if_rev。 @param request: 交接请求。 @param port: 配置端口。 @param[out] reply: 应答。 @retval S0 状态或冲突。 */
+uint8_t checkCfgIfRev(const CfgRequest &request, const CfgPort &port, Reply &reply) noexcept
+{
+    if (!request.hasIfRev) {
+        return 0U;
+    }
+    const uint32_t current = port.cfgRev(port.ctx);
+    if (request.ifRev != current) {
+        reply.cfgRev = current;
+        return kConflict;
+    }
+    return 0U;
+}
+
+/** @brief 解析并整单校验 cfg.set。 @param doc: 文档。 @param argsObj: args 对象。 @param port: 配置端口。 @param[out] work: 交接作业。 @param[out] reply: 应答。 @param[out] posted: 已成功投递给 kLink。 @retval S0 状态。 */
+uint8_t decodeCfgSet(const web::JsonDoc &doc, int32_t argsObj, const CfgPort &port, CfgWork &work,
+                     Reply &reply, bool &posted) noexcept
+{
+    posted = false;
+    work.request = {};
+    work.outcome = {};
+    const int32_t itemsTok = doc.findChild(argsObj, "items");
+    if (!doc.isObject(itemsTok)) {
+        return kBadRequest;
+    }
+    const size_t count = doc.childCount(itemsTok);
+    if (count == 0U || count > kMaxCfgItems) {
+        return kBadRequest;
+    }
+    uint8_t code = decodeCfgIfRev(doc, argsObj, work.request);
+    if (code != 0U) {
+        return code;
+    }
+    std::array<int32_t, kMaxCfgItems> tokens{};
+    std::array<settings::KeyId, kMaxCfgItems> ids{};
+    settings::CfgGroup group = settings::CfgGroup::kNone;
+    size_t itemCount = 0U;
+    code = collectCfgWriteItems(doc, itemsTok, tokens, ids, itemCount, group, reply);
+    if (code != 0U) {
+        return code;
+    }
+    // itemCount <= kMaxCfgItems(16)，窄化安全。
+    work.request.count = static_cast<uint8_t>(itemCount);
+    code = decodeCfgWriteValues(doc, tokens, ids, itemCount, port, work.request, reply);
+    if (code != 0U) {
+        return code;
+    }
+    if (group == settings::CfgGroup::kNtrip &&
+        !cfgTlsPeerPresent(work.request, port, settings::kNtripTls, settings::KeyId::kNtripHost,
+                           settings::KeyId::kNtripPort)) {
+        return kBadRequest;
+    }
+    if (group == settings::CfgGroup::kBearer &&
+        !cfgTlsPeerPresent(work.request, port, settings::KeyId::kMqttTls,
+                           settings::KeyId::kMqttHost, settings::KeyId::kMqttPort)) {
+        return kBadRequest;
+    }
+    if (group == settings::CfgGroup::kBearer && staged::anyBusy()) {
+        return cfgError(reply, kBusy);
+    }
+    code = checkCfgIfRev(work.request, port, reply);
+    if (code != 0U) {
+        return code;
+    }
+    if (port.post == nullptr) {
+        return kUnsupported;
+    }
+    work.done.store(false, std::memory_order_relaxed);
+    if (!port.post(port.ctx, work)) {
+        return kBusy;
+    }
+    posted = true;
+    return 0U;
+}
+
 /** @brief 构造协议错误文本。 @param code: 已映射到 S0 的状态。 @retval 固定消息。 */
 std::string_view message(uint8_t code) noexcept
 {
@@ -570,6 +1213,9 @@ std::string_view message(uint8_t code) noexcept
     constexpr std::array<std::string_view, 3U> kCa{"CA_PARSE_FAIL", "CA_NOT_CA", "CA_EXPIRED"};
     if (code >= kCaParseFail && code <= kCaExpired) {
         return kCa[code - kCaParseFail];
+    }
+    if (code == kCfgApplyFail) {
+        return "CFG_APPLY_FAIL";
     }
     if (code < kCommon.size()) {
         return kCommon[code];
@@ -623,6 +1269,25 @@ bool encodeListItem(web::JsonWriter &w, const Reply &value, size_t index,
            w.endObject();
 }
 
+/** @brief 判断能力/提交列表的下标是否应输出。 @param value: 应答快照。 @param index: 条目下标。 @retval 需要输出。 */
+bool includeListItem(const Reply &value, size_t index) noexcept
+{
+    if (value.op == Op::kCommit) {
+        return (value.mask & (1U << index)) != 0U;
+    }
+    if (value.op != Op::kCaps) {
+        return true;
+    }
+    const size_t caEnd = kBaseOpCount + 3U;
+    if (index >= kBaseOpCount && index < caEnd) {
+        return (value.mask & 1U) != 0U;
+    }
+    if (index >= caEnd) {
+        return (value.mask & 2U) != 0U;
+    }
+    return true;
+}
+
 /** @brief 序列化应答数组尾字段；每个对象仍由 JsonWriter 编码。 @param w: 编码器。 @param out: 已输出的含空字符串标记的信封。 @param size: 信封长度。 @param value: 对应应答。 @retval 更新后的长度。 */
 size_t appendItems(web::JsonWriter &w, std::span<char> out, size_t size,
                    const Reply &value) noexcept
@@ -640,7 +1305,7 @@ size_t appendItems(web::JsonWriter &w, std::span<char> out, size_t size,
                          : value.op == Op::kProfileList ? fence::kTypes
                                                         : fence::kSlots;
     for (size_t i = 0U; i < count; ++i) {
-        if (value.op == Op::kCommit && (value.mask & (1U << i)) == 0U) {
+        if (!includeListItem(value, i)) {
             continue;
         }
         if (out.size() - size <= 4U) {
@@ -699,10 +1364,13 @@ bool writeStatusData(web::JsonWriter &w, const Reply &r) noexcept
             w.writeUInt("remote_alarm", (s.flags & kStatusRemote) != 0U ? 1U : 0U));
 }
 
-/** @brief 写入普通成功或冲突字段。 @param w: 编码器。 @param r: 应答快照。 @param fw: 固件版本。 @param rec: 已编码的记录页。 @retval 字段写入成功。 */
-bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_view rec) noexcept
+/** @brief 写入错误或冲突应答 data。 @param w: 编码器。 @param r: 应答快照。 @retval 字段写入成功。 */
+bool errorData(web::JsonWriter &w, const Reply &r) noexcept
 {
     if (r.code == kConflict) {
+        if (isCfg(r.op)) {
+            return w.writeUInt("cfg_rev", r.cfgRev);
+        }
         const bool profileOp = r.op == Op::kProfileGet || r.op == Op::kProfileSet;
         const bool setOp = r.op == Op::kBegin || r.op == Op::kCommit;
         return profileOp
@@ -710,8 +1378,24 @@ bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_v
                    : w.writeUInt("set_ver", r.setVer) &&
                          (setOp || (w.writeUInt("slot", r.slot) && w.writeUInt("ver", r.ver)));
     }
+    if (r.errKind == 1U) {
+        if (!w.writeString("key", cfgKeyName(r.errKey))) {
+            return false;
+        }
+        return r.code != kCfgApplyFail ||
+               w.writeString("owner", ownerName(static_cast<settings::Owner>(r.errOwner)));
+    }
+    if (r.errKind == 2U) {
+        return w.writeString("group", cfgGroupName(static_cast<settings::CfgGroup>(r.errGroup)));
+    }
+    return true;
+}
+
+/** @brief 写入普通成功或冲突字段。 @param w: 编码器。 @param r: 应答快照。 @param fw: 固件版本。 @param rec: 已编码的记录页。 @retval 字段写入成功。 */
+bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_view rec) noexcept
+{
     if (r.code != 0U) {
-        return true;
+        return errorData(w, r);
     }
     switch (r.op) {
     case Op::kCaps:
@@ -752,6 +1436,13 @@ bool data(web::JsonWriter &w, const Reply &r, std::string_view fw, std::string_v
                  w.writeUInt("page", r.page) && w.writeUInt("pages", r.pages)));
     case Op::kCaReset:
         return w.writeString("target", ca::nameOf(static_cast<ca::Target>(r.slot)));
+    case Op::kCfgKeys:
+        return w.writeUInt("page", r.page) && w.writeUInt("pages", r.pages) &&
+               w.writeUInt("cfg_rev", r.cfgRev) && w.writeString("keys", "");
+    case Op::kCfgSet:
+        return (r.staged ? w.writeBool("staged", true) && w.writeBool("applied", false)
+                         : w.writeBool("applied", true)) &&
+               w.writeUInt("cfg_rev", r.cfgRev);
     default:
         return false;
     }
@@ -792,6 +1483,160 @@ size_t encodeCaReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, Op op,
                                                   : size;
 }
 
+/** @brief 写入枚举取值域字段。 @param w: 编码器。 @param dom: 取值域。 @retval 写入成功。 */
+bool writeCfgEnumDomain(web::JsonWriter &w, const settings::Domain &dom) noexcept
+{
+    if (dom.enumCount == 0U) {
+        return true;
+    }
+    const int32_t low = dom.enumValues[0];
+    // enumCount 已限制在 kMaxDomainValues 内，减一索引安全。
+    const int32_t high = dom.enumValues[dom.enumCount - 1U];
+    return w.writeInt("min", low) && w.writeInt("max", high) &&
+           w.writeIntArray("enum", dom.values());
+}
+
+/** @brief 写入 cfg.keys 键的取值域字段。 @param w: 编码器。 @param port: 配置端口。 @param spec: 键定义。 @retval 写入成功。 */
+bool writeCfgKeyDomain(web::JsonWriter &w, const CfgPort &port,
+                       const settings::KeySpec &spec) noexcept
+{
+    if (spec.type == settings::KeyKind::kBool) {
+        return w.writeUInt("min", 0U) && w.writeUInt("max", 1U);
+    }
+    settings::Domain dom{};
+    if (!cfgKeyDomain(port, spec.id, dom)) {
+        return true;
+    }
+    if (spec.type == settings::KeyKind::kEnum) {
+        return writeCfgEnumDomain(w, dom);
+    }
+    if (spec.type == settings::KeyKind::kSource) {
+        constexpr std::array<std::string_view, 3U> kSources{"auto", "phone", "ntrip"};
+        return w.writeUInt("min", 0U) && w.writeUInt("max", 2U) &&
+               w.writeStringArray("enum", kSources);
+    }
+    return w.writeInt("min", dom.minValue) && w.writeInt("max", dom.maxValue);
+}
+
+/** @brief 编码 cfg.keys 的单条键描述。 @param w: 编码器。 @param port: 配置端口。 @param ref: 键引用。 @param out: 条目输出。 @retval 条目字节数，失败为零。 */
+size_t encodeCfgKeyEntry(web::JsonWriter &w, const CfgPort &port, CfgKeyRef ref,
+                         std::span<char> out) noexcept
+{
+    w.clear();
+    if (!w.beginObject()) {
+        return 0U;
+    }
+    bool ok = false;
+    if (ref.pair) {
+        ok = w.writeString("k", cfgKeyName(ref.raw)) && w.writeString("type", "bool") &&
+             w.writeString("mode", "ro") && w.writeUInt("min", 0U) && w.writeUInt("max", 1U);
+    } else {
+        const auto *spec = settings::keyAt(static_cast<settings::KeyId>(ref.raw));
+        if (spec == nullptr) {
+            return 0U;
+        }
+        const auto mode = settings::cfgMeta(spec->id).mqtt;
+        ok = w.writeString("k", spec->name) && w.writeString("type", keyKindName(spec->type)) &&
+             w.writeString("mode", mqttModeName(mode)) && writeCfgKeyDomain(w, port, *spec);
+    }
+    return ok && w.endObject() ? w.finish(out) : 0U;
+}
+
+/** @brief 按固定页大小把 cfg.keys 的对象数组追加到已编码信封。 @param w: 编码器。 @param out: 输出缓冲。 @param size: 已有长度。 @param value: 应答。 @param port: 配置端口。 @retval 新长度，失败为零。 */
+size_t appendCfgKeys(web::JsonWriter &w, std::span<char> out, size_t size, const Reply &value,
+                     const CfgPort &port) noexcept
+{
+    constexpr std::string_view kClose = "]}}";
+    if (size < 4U || out.size() < 4U) {
+        return 0U;
+    }
+    size -= 4U;
+    out[size++] = '[';
+    const size_t total = visibleKeyCount();
+    const size_t start = static_cast<size_t>(value.page) * kCfgKeysPerPage;
+    const size_t end = std::min(start + kCfgKeysPerPage, total);
+    bool first = true;
+    for (size_t i = start; i < end; ++i) {
+        CfgKeyRef ref{};
+        if (!visibleKeyAt(i, ref)) {
+            return 0U;
+        }
+        if (!first) {
+            if (size >= out.size()) {
+                return 0U;
+            }
+            out[size++] = ',';
+        }
+        first = false;
+        if (out.size() - size <= kClose.size()) {
+            return 0U;
+        }
+        const size_t item =
+            encodeCfgKeyEntry(w, port, ref, out.subspan(size, out.size() - size - kClose.size()));
+        if (item == 0U) {
+            return 0U;
+        }
+        size += item;
+    }
+    if (out.size() - size < kClose.size()) {
+        return 0U;
+    }
+    std::ranges::copy(kClose, out.subspan(size).begin());
+    return size + kClose.size();
+}
+
+/** @brief 写入 cfg.get 的单个键值。 @param w: 编码器。 @param spec: 键定义。 @param value: 当前值。 @retval 写入成功。 */
+bool writeCfgGetPair(web::JsonWriter &w, const settings::KeySpec &spec,
+                     const settings::Value &value) noexcept
+{
+    if (spec.secret) {
+        return w.writeString(spec.name, value.secretSet ? "***" : "");
+    }
+    if (spec.type == settings::KeyKind::kBool) {
+        const bool flag =
+            value.kind == settings::ValueKind::kBool ? value.boolVal : value.number != 0;
+        return w.writeBool(spec.name, flag);
+    }
+    if (spec.type == settings::KeyKind::kIntRange || spec.type == settings::KeyKind::kEnum) {
+        return w.writeInt(spec.name, value.number);
+    }
+    return w.writeString(spec.name, value.fullTextView());
+}
+
+/** @brief 编码 cfg.get 成功应答。 @param w: 编码器。 @param tx: 发送缓冲。 @param id: 请求 ID。 @param r: 缓存应答。 @param keys: 缓存的键列表。 @param port: 配置端口。 @retval 完整长度，失败为零。 */
+size_t encodeCfgGetReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Reply &r,
+                         std::span<const uint8_t> keys, const CfgPort &port) noexcept
+{
+    w.clear();
+    bool ok = w.beginObject() && w.writeUInt("v", 1U) && w.writeUInt("id", id) &&
+              w.writeUInt("code", 0U) && w.writeString("msg", "ok") && w.beginNested("data") &&
+              w.beginNested("values");
+    bool phone = false;
+    bool factory = false;
+    const bool pairOk = port.pairPolicy == nullptr || port.pairPolicy(port.ctx, phone, factory);
+    for (size_t i = 0U; ok && i < keys.size(); ++i) {
+        const uint8_t raw = keys[i];
+        if (raw == kCfgPairPhone || raw == kCfgPairFactory) {
+            if (!pairOk) {
+                return 0U;
+            }
+            ok = w.writeBool(cfgKeyName(raw), raw == kCfgPairPhone ? phone : factory);
+            continue;
+        }
+        const auto *spec = settings::keyAt(static_cast<settings::KeyId>(raw));
+        if (spec == nullptr || port.get == nullptr) {
+            return 0U;
+        }
+        settings::Value value{};
+        if (!port.get(port.ctx, spec->id, value)) {
+            return 0U;
+        }
+        ok = writeCfgGetPair(w, *spec, value);
+    }
+    ok = ok && w.endNested() && w.writeUInt("cfg_rev", r.cfgRev) && w.endNested() && w.endObject();
+    return ok ? w.finish(tx) : 0U;
+}
+
 /** @brief 生成终态 JSON。 @param w: 编码暂存。 @param tx: 发送缓冲。 @param id: 请求 ID。 @param r: 终态快照。 @param fw: 固件版本。 @param rec: 已编码的页。 @retval 完整长度，失败为零。 */
 size_t encodeReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Reply &r,
                    std::string_view fw, std::string_view rec) noexcept
@@ -820,6 +1665,22 @@ size_t encodeReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Re
     }
 }
 
+/** @brief 按当前配置快照重建并编码缓存的 cfg.keys/get 应答。 @param w: 编码器。 @param tx: 发送缓冲。 @param id: 请求 ID。 @param r: 应答快照。 @param keys: 缓存的键列表。 @param fw: 固件版本。 @param port: 配置端口。 @retval 完整长度，失败为零。 */
+size_t encodeCachedCfg(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Reply &r,
+                       std::span<const uint8_t> keys, std::string_view fw,
+                       const CfgPort &port) noexcept
+{
+    Reply rebuilt = r;
+    if (port.cfgRev != nullptr) {
+        rebuilt.cfgRev = port.cfgRev(port.ctx);
+    }
+    if (r.op == Op::kCfgKeys) {
+        const size_t size = encodeReply(w, tx, id, rebuilt, fw, {});
+        return size != 0U ? appendCfgKeys(w, tx, size, rebuilt, port) : 0U;
+    }
+    return encodeCfgGetReply(w, tx, id, rebuilt, keys, port);
+}
+
 /** @brief 解析标准 S0 请求。 @param json: 原始请求。 @param tokens: token 工作区。 @param oversized: 包超限。 @param doc: 解析结果。 @retval S0 状态。 @note 仅 kNet。 */
 [[nodiscard]] uint8_t parseS0(std::string_view json, std::span<web::JsonToken> tokens,
                               bool oversized, web::JsonDoc &doc) noexcept
@@ -832,13 +1693,27 @@ size_t encodeReply(web::JsonWriter &w, std::span<char> tx, uint32_t id, const Re
                ? 0U
                : kBadRequest;
 }
+/** @brief 编码 dev.cfg 事件的专用字段。 @param w: 写入器。 @param value: 事件数据。 @retval 写入成功。 */
+[[nodiscard]] bool writeCfgEventFields(web::JsonWriter &w, const Event &value) noexcept
+{
+    bool ok = w.writeUInt("cfg_rev", value.cfgRev) &&
+              w.writeString("group", cfgGroupName(value.cfgGroup)) &&
+              w.writeString("src", cfgSrcName(value.cfgSrc));
+    if (ok && value.cfgHasApplied) {
+        ok = w.writeBool("applied", value.cfgApplied);
+        if (ok && !value.cfgApplied) {
+            ok = w.writeString("reason", cfgReasonName(value.cfgReason));
+        }
+    }
+    return ok;
+}
 } // namespace
 
 std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &value,
                        std::string_view fw) noexcept
 {
-    constexpr std::array<std::string_view, 5U> kEvents{"", "fence.changed", "fence.alarm",
-                                                       "dev.boot", "net"};
+    constexpr std::array<std::string_view, 6U> kEvents{"",         "fence.changed", "fence.alarm",
+                                                       "dev.boot", "net",           "dev.cfg"};
     constexpr std::array<std::string_view, 5U> kSources{"", "bt", "mqtt", "web", "console"};
     constexpr std::array<std::string_view, 5U> kTimes{"", "", "browser", "server", "gnss"};
     const auto timeSource = kTimes[static_cast<uint8_t>(value.stamp.source)];
@@ -874,6 +1749,9 @@ std::string_view event(web::JsonWriter &w, std::span<char> out, const Event &val
         break;
     case EventKind::kNet:
         ok = ok && w.writeUInt("since_ms", value.ver);
+        break;
+    case EventKind::kCfg:
+        ok = ok && writeCfgEventFields(w, value);
         break;
     default:
         return {};
@@ -932,7 +1810,8 @@ Op resolveOp(const web::JsonDoc &doc, int32_t opToken) noexcept
 } // namespace
 
 void Requests::parseIncoming(std::string_view json, std::span<char> rx, uint32_t received,
-                             bool oversized, const CaPort &caPort, bool secure) noexcept
+                             bool oversized, const CaPort &caPort, bool secure,
+                             const CfgPort &cfgPort) noexcept
 {
     auto &reply = exchange_.reply;
     web::JsonDoc doc;
@@ -955,7 +1834,8 @@ void Requests::parseIncoming(std::string_view json, std::span<char> rx, uint32_t
         return;
     }
     reply.op = resolveOp(doc, opToken);
-    if (reply.op == Op::kUnknown || (isCa(reply.op) && caPort.request == nullptr)) {
+    if (reply.op == Op::kUnknown || (isCa(reply.op) && caPort.request == nullptr) ||
+        !cfgPortReady(reply.op, cfgPort)) {
         reply.code = kUnsupported;
         return;
     }
@@ -967,6 +1847,10 @@ void Requests::parseIncoming(std::string_view json, std::span<char> rx, uint32_t
             return;
         }
     }
+    if (isCfg(reply.op)) {
+        parseCfgIncoming(doc, argsToken, cfgPort, secure);
+        return;
+    }
     if (!isCa(reply.op)) {
         reply.code = decodeArgs(doc, argsToken, exchange_, rx);
         return;
@@ -975,19 +1859,51 @@ void Requests::parseIncoming(std::string_view json, std::span<char> rx, uint32_t
         reply.code = kUnauthorized;
         return;
     }
-    caWork_.request = {.received = received};
-    reply.code = decodeCa(doc, argsToken, rx, reply.op, caWork_.request);
+    auto &caWork = *::new (static_cast<void *>(&work_.ca)) CaWork{};
+    caWork.request = {.received = received};
+    reply.code = decodeCa(doc, argsToken, rx, reply.op, caWork.request);
+    if (reply.code == 0U && (reply.op == Op::kCaSet || reply.op == Op::kCaReset) &&
+        caWork.request.target == ca::Target::kMqtt && staged::anyBusy()) {
+        reply.code = kBusy;
+        caWork.request = {};
+        return;
+    }
     if (reply.code == kTxnInvalid && caPort.expire != nullptr) {
         caPort.expire(received, true);
+    }
+}
+
+void Requests::parseCfgIncoming(const web::JsonDoc &doc, int32_t argsToken, const CfgPort &cfgPort,
+                                bool secure) noexcept
+{
+    auto &reply = exchange_.reply;
+    if (reply.op == Op::kCfgSet && !secure) {
+        reply.code = kUnauthorized;
+        return;
+    }
+    if (reply.op == Op::kCfgKeys) {
+        reply.code = decodeCfgKeys(doc, argsToken, cfgPort, reply);
+        return;
+    }
+    if (reply.op == Op::kCfgGet) {
+        reply.code = decodeCfgGet(doc, argsToken, cfgPort, reply, cfgKeys_, cfgKeyCount_);
+        return;
+    }
+    bool posted = false;
+    auto &cfgWork = *::new (static_cast<void *>(&work_.cfg)) CfgWork{};
+    reply.code = decodeCfgSet(doc, argsToken, cfgPort, cfgWork, reply, posted);
+    if (reply.code == 0U && posted) {
+        cfgPending_ = true;
+        pending_ = true;
     }
 }
 
 Dispatch Requests::dispatchCaRequest(const CaPort &caPort) noexcept
 {
     if (exchange_.reply.op == Op::kCaGet) {
-        caWork_.query = ::new (static_cast<void *>(&cache_[next_].ca)) ca::Info{};
+        work_.ca.query = ::new (static_cast<void *>(&cache_[next_].ca)) ca::Info{};
     }
-    caPending_ = caPort.request(caWork_);
+    caPending_ = caPort.request(work_.ca);
     pending_ = caPending_;
     if (pending_) {
         return Dispatch::kPending;
@@ -997,7 +1913,8 @@ Dispatch Requests::dispatchCaRequest(const CaPort &caPort) noexcept
     return Dispatch::kReply;
 }
 
-bool Requests::tryLocalReply(const DeviceState &device, const CaPort &caPort) noexcept
+bool Requests::tryLocalReply(const DeviceState &device, const CaPort &caPort,
+                             const CfgPort &cfgPort) noexcept
 {
     auto &reply = exchange_.reply;
     if (reply.op == Op::kCaps || reply.op == Op::kStatus) {
@@ -1007,7 +1924,7 @@ bool Requests::tryLocalReply(const DeviceState &device, const CaPort &caPort) no
         reply.alarm = device.alarm <= 2U ? device.alarm : 0U;
         reply.ver = device.profileRev;
         reply.setVer = device.setVer;
-        reply.mask = caPort.request != nullptr ? 1U : 0U;
+        reply.mask = (caPort.request != nullptr ? 1U : 0U) | (cfgPort.cfgRev != nullptr ? 2U : 0U);
         if (reply.op == Op::kStatus) {
             reply.status = packStatusExtra(device);
         }
@@ -1025,11 +1942,12 @@ bool Requests::tryLocalReply(const DeviceState &device, const CaPort &caPort) no
 
 Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort port,
                           DeviceState device, uint32_t received, bool oversized, CaPort caPort,
-                          bool secure) noexcept
+                          bool secure, CfgPort cfgPort) noexcept
 {
     if (pending_) {
         return Dispatch::kDrop;
     }
+    activeCfgPort_ = cfgPort;
     uint32_t id{};
     if (web::scanTopLevelId(json, kMaxJsonLevels, id) != web::JsonIdScan::kFound) {
         return Dispatch::kDrop;
@@ -1047,7 +1965,7 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
         return Dispatch::kReply;
     }
     if (!exchange_.replay) {
-        parseIncoming(json, rx, received, oversized, caPort, secure);
+        parseIncoming(json, rx, received, oversized, caPort, secure, cfgPort);
         if (exchange_.reply.code != 0U) {
             remember();
             return Dispatch::kReply;
@@ -1055,7 +1973,14 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
         if (isCa(exchange_.reply.op)) {
             return dispatchCaRequest(caPort);
         }
-        if (tryLocalReply(device, caPort)) {
+        if (isCfg(exchange_.reply.op)) {
+            if (cfgPending_) {
+                return Dispatch::kPending;
+            }
+            remember();
+            return Dispatch::kReply;
+        }
+        if (tryLocalReply(device, caPort, cfgPort)) {
             return Dispatch::kReply;
         }
     }
@@ -1072,8 +1997,26 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
 bool Requests::complete() noexcept
 {
     caCompleted_ = false;
+    if (cfgPending_) {
+        if (!work_.cfg.done.load(std::memory_order_acquire)) {
+            return false;
+        }
+        pending_ = false;
+        cfgPending_ = false;
+        auto &reply = exchange_.reply;
+        reply.code = work_.cfg.outcome.code;
+        reply.cfgRev = work_.cfg.outcome.cfgRev;
+        reply.errKey = work_.cfg.outcome.errKey;
+        reply.errKind = work_.cfg.outcome.errKind;
+        reply.errGroup = work_.cfg.outcome.errGroup;
+        reply.errOwner = work_.cfg.outcome.errOwner;
+        reply.staged = work_.cfg.outcome.staged;
+        cfgStagedGeneration_ = work_.cfg.outcome.staged ? work_.cfg.outcome.generation : 0U;
+        remember();
+        return true;
+    }
     if (!pending_ ||
-        !(caPending_ ? caWork_.done : exchange_.done).load(std::memory_order_acquire)) {
+        !(caPending_ ? work_.ca.done : exchange_.done).load(std::memory_order_acquire)) {
         return false;
     }
     pending_ = false;
@@ -1090,21 +2033,32 @@ bool Requests::complete() noexcept
 
 std::optional<CaCommand> Requests::caWrite() const noexcept
 {
-    if (caCompleted_ && caWork_.result == ca::Result::kOk &&
-        caWork_.request.target == ca::Target::kMqtt) {
-        return caWork_.request.command;
+    if (caCompleted_ && work_.ca.result == ca::Result::kOk &&
+        work_.ca.request.target == ca::Target::kMqtt) {
+        return work_.ca.request.command;
     }
     return {};
+}
+
+std::optional<uint32_t> Requests::takeCfgStaged() noexcept
+{
+    if (cfgStagedGeneration_ == 0U) {
+        return {};
+    }
+    const uint32_t generation = cfgStagedGeneration_;
+    cfgStagedGeneration_ = 0U;
+    return generation;
 }
 
 void Requests::finishCaReply() noexcept
 {
     auto &reply = exchange_.reply;
-    reply.code = caCode(caWork_.result);
-    if (reply.op == Op::kCaGet && caWork_.result == ca::Result::kNotFound) {
+    reply.code = caCode(work_.ca.result);
+    if (reply.op == Op::kCaGet && work_.ca.result == ca::Result::kNotFound) {
         reply.code = 0U;
     }
-    reply.slot = static_cast<uint8_t>(caWork_.request.target);
+    // ca::Target 底层为 uint8_t，窄化安全。
+    reply.slot = static_cast<uint8_t>(work_.ca.request.target);
 }
 
 void Requests::remember() noexcept
@@ -1119,14 +2073,19 @@ void Requests::remember() noexcept
         selected_ = next_;
         // 缓存槽数在 uint8_t 范围内，取模结果安全。
         next_ = static_cast<uint8_t>((next_ + 1U) % cache_.size());
+        if (cache_[selected_].valid && cache_[selected_].id == cfgReplyId_) {
+            cfgReplyId_ = 0U;
+            cfgReplySize_ = 0U;
+        }
     }
     auto &entry = cache_[selected_];
     entry.id = exchange_.id;
     entry.valid = true;
     entry.caOp = Op::kUnknown;
+    entry.cfgKeyCount = 0U;
     if (r.code == 0U && (r.op == Op::kCaGet || r.op == Op::kCaSet)) {
         entry.caOp = r.op;
-        const auto &req = caWork_.request;
+        const auto &req = work_.ca.request;
         entry.caTarget = req.target;
         if (r.op == Op::kCaSet) {
             entry.caFinal = req.page * kCaPageBytes + req.data.size() == req.size;
@@ -1134,6 +2093,11 @@ void Requests::remember() noexcept
         }
     } else {
         ::new (static_cast<void *>(&entry.reply)) Reply(r);
+        if (r.code == 0U && r.op == Op::kCfgGet) {
+            entry.cfgKeyCount = cfgKeyCount_;
+            ::new (static_cast<void *>(&entry.reply.cfgKeys)) std::array<uint8_t, kMaxCfgItems>{};
+            std::copy_n(cfgKeys_.begin(), cfgKeyCount_, entry.reply.cfgKeys.begin());
+        }
     }
 }
 
@@ -1144,6 +2108,10 @@ void Requests::clear() noexcept
     }
     next_ = 0U;
     havePage_ = false;
+    cfgKeyCount_ = 0U;
+    cfgReplyId_ = 0U;
+    cfgReplySize_ = 0U;
+    cfgStagedGeneration_ = 0U;
     remoteAlarmEvent_.reset();
 }
 
@@ -1163,6 +2131,27 @@ std::string_view Requests::response(web::JsonWriter &w, std::span<char> tx, std:
         ::new (static_cast<void *>(&entry.reply)) Reply(tooLarge);
     }
     auto &r = entry.reply;
+    if ((r.op == Op::kCfgKeys || r.op == Op::kCfgGet) && r.code == 0U) {
+        if (cfgReplyId_ == entry.id && cfgReplySize_ != 0U) {
+            std::copy_n(cfgReply_.begin(), cfgReplySize_, tx.begin());
+            return {tx.data(), cfgReplySize_};
+        }
+        const auto keys = r.op == Op::kCfgGet
+                              ? std::span<const uint8_t>{r.cfgKeys}.first(entry.cfgKeyCount)
+                              : std::span<const uint8_t>{};
+        size_t size = encodeCachedCfg(w, tx, entry.id, r, keys, fw, activeCfgPort_);
+        if (size != 0U && size <= cfgReply_.size()) {
+            std::copy_n(tx.begin(), size, cfgReply_.begin());
+            cfgReplyId_ = entry.id;
+            // size 已限制在 cfgReply_（kTxBytes）内，窄化安全。
+            cfgReplySize_ = static_cast<uint16_t>(size);
+        } else if (size == 0U) {
+            r.code = kTooLarge;
+            r.errKind = 0U;
+            size = encodeReply(w, tx, entry.id, r, fw, {});
+        }
+        return {tx.data(), size};
+    }
     std::string_view rec;
     if (r.op == Op::kGet && r.code == 0U) {
         rec = havePage_ && pageId_ == entry.id ? encodeBase64(std::span{page_}.first(r.size), rx)
@@ -1171,6 +2160,7 @@ std::string_view Requests::response(web::JsonWriter &w, std::span<char> tx, std:
     size_t size = encodeReply(w, tx, entry.id, r, fw, rec);
     if (size == 0U || (r.op == Op::kGet && r.code == 0U && rec.empty())) {
         r.code = kTooLarge;
+        r.errKind = 0U;
         size = encodeReply(w, tx, entry.id, r, fw, {});
     }
     return {tx.data(), size};

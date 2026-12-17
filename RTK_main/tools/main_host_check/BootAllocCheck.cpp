@@ -780,9 +780,10 @@ void testConsumerStorageBindings() noexcept
     CHECK(data.gnssAppRing.commit(view.lease) == fw::Result::kOk);
 #endif
 
-    // 3. RtcmPipe 外供缓冲绑定
+    // 3. RtcmPipe 外供缓冲绑定（自旋锁已 constinit，init 前读 peaks 安全不死锁）
     app::RtcmPipe pipe{};
-    pipe.initLock();
+    const auto earlyPeaks = pipe.peaks();
+    CHECK(earlyPeaks[0U].hwm == 0U && earlyPeaks[1U].hwm == 0U);
     CHECK(pipe.init() == fw::Status::kInvalidState);
     CHECK(pipe.bindStorage({}) == fw::Status::kInvalidArg);
     std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};

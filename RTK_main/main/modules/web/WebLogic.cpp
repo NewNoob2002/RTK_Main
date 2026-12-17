@@ -1,6 +1,7 @@
 // 网页配置协议层：配置、能力和状态快照的 JSON 编码。
 // 仅 kLink 任务或主机测试单线程调用，不阻塞、不分配堆，非 ISR。
 #include "modules/web/WebLogic.hpp"
+#include "settings/CfgKeys.hpp"
 
 #include "modules/fence/FenceStore.hpp"
 
@@ -241,14 +242,20 @@ bool writeSettingCap(web::JsonWriter &writer, const settings::Service &service,
         (spec.encode == nullptr && spec.owner != settings::Owner::kNet)) {
         return true;
     }
-    const bool isCellular = spec.id >= settings::KeyId::kNetEnable;
+    const bool isCellular = settings::cellularKey(spec.id);
     if (isCellular != cellularOnly) {
         return true;
     }
     settings::Domain domain{};
-    if (isCellular) {
+    if (isCellular || spec.id >= settings::kNetLostEnable) {
+        // 旧后端没有告警快照，不能宣告这些能力或占用其 GNSS 周期表的帧预算。
         settings::Value value{};
         if (!service.domain(spec.id, domain) || !domain.supported || !service.get(spec.id, value)) {
+            return true;
+        }
+        if (!isCellular &&
+            value.kind != (spec.type == settings::KeyKind::kBool ? settings::ValueKind::kBool
+                                                                 : settings::ValueKind::kInt)) {
             return true;
         }
     } else {
@@ -519,27 +526,37 @@ static bool writeConfigValue(web::JsonWriter &writer, const settings::KeySpec &s
 size_t buildConfigFrame(const settings::Service &service, std::span<char> out) noexcept
 {
     web::JsonWriter writer{};
-    bool ok = writer.beginObject() && writer.writeString("t", "config");
-    bool gateOpen = false;
-    constexpr std::string_view kGatePrefix = "gnss.gga_gate.";
-    service.forEach([&](const settings::KeySpec &spec) noexcept {
-        settings::Value value{};
-        if (!ok || (spec.access & settings::access::kWeb) == 0U || !service.get(spec.id, value)) {
-            return;
-        }
-        if (spec.name.starts_with(kGatePrefix)) {
-            auto member = spec.name;
-            member.remove_prefix(kGatePrefix.size());
-            ok =
-                (gateOpen || writer.beginNested("gga_gate")) && writeSetting(writer, member, value);
-            gateOpen = true;
-            return;
-        }
-        ok = (!gateOpen || writer.endNested()) && writeConfigValue(writer, spec, value);
-        gateOpen = false;
-    });
-    ok = ok && (!gateOpen || writer.endNested()) && writer.endObject();
-    return ok ? writer.finish(out) : 0U;
+    // v1 只接收单帧全量快照。长蜂窝字段挤占预算时按整组回退，不能让握手一直等待空帧。
+    const auto encode = [&](settings::KeyId last) noexcept {
+        writer.clear();
+        bool ok = writer.beginObject() && writer.writeString("t", "config");
+        bool gateOpen = false;
+        constexpr std::string_view kGatePrefix = "gnss.gga_gate.";
+        service.forEach([&](const settings::KeySpec &spec) noexcept {
+            settings::Value value{};
+            if (!ok || spec.id > last || (spec.access & settings::access::kWeb) == 0U ||
+                !service.get(spec.id, value)) {
+                return;
+            }
+            if (spec.name.starts_with(kGatePrefix)) {
+                auto member = spec.name;
+                member.remove_prefix(kGatePrefix.size());
+                ok = (gateOpen || writer.beginNested("gga_gate")) &&
+                     writeSetting(writer, member, value);
+                gateOpen = true;
+                return;
+            }
+            ok = (!gateOpen || writer.endNested()) && writeConfigValue(writer, spec, value);
+            gateOpen = false;
+        });
+        ok = ok && (!gateOpen || writer.endNested()) && writer.endObject();
+        return ok;
+    };
+    if (encode(settings::kSpkVibrate) || encode(settings::kNetLostMask) ||
+        encode(settings::kNtripRev2)) {
+        return writer.finish(out);
+    }
+    return 0U;
 }
 
 namespace {

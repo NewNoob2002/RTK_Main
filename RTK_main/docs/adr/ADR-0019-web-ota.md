@@ -24,7 +24,7 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
 
 ### 2.2 安全门槛（Q1）
 
-- 访问门槛 = 热点 WPA2 口令（与旧 P2 一致），**不另设口令**。
+- **访问门槛（2026-12-14 PR #4 WebAuth 修订）**：2026-11-23 原决定仅依赖热点 WPA2 口令（不另设口令）；PR #4（`2eaedf3`）落地 WebAuth 后，`/ota/info`、`POST /ota`、`POST /ota/rollback` 均强制校验 `rtk_sid` 登录 Cookie，未登录返回 `401`（见 ADR-0017）。
 - 设备端镜像校验（全部满足才写 boot 分区）：
   1. 收到前 `sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)` 字节后立即检查：
      镜像头 magic `0xE9`、`chip_id == ESP_CHIP_ID_ESP32`、`esp_app_desc_t.magic_word == ESP_APP_DESC_MAGIC_WORD`、
@@ -119,7 +119,7 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
   `esp_app_desc_t`（文件偏移 32 起：`magic_word` u32 小端 = `0xABCD5432`，`version` 在 +16 处 32 B，`project_name` 在 +48 处 32 B），
   magic 或 `project_name` 不符直接提示且不上传；显示“当前 → 新版本（降级时加醒目提示）”，确认后 `XMLHttpRequest` 上传并显示进度。
 - 成功：提示“升级完成，设备将重启进入蓝牙模式，热点会消失”；失败按 `err` 显示中文原因。
-- 上传期间禁用其他设置控件；页面 gzip 总预算仍 ≤ 24 KB（现 13.7 KB）。
+- 上传期间禁用其他设置控件；页面 gzip 总预算已随 WV2/PR #5 调整为 ≤ 96 KiB（见 ADR-0017 §8）。
 - `tools/web_mock` 实现 `GET /ota/info` 与 `POST /ota`（可配置注入每种 `err`、慢速接收），便于离线调试。
 
 ## 3 资源预算
@@ -140,7 +140,7 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
 
 - 蓝牙 SPP 升级（手机 0x1D 保持占位）、4G/HTTP 拉取升级、GNSS 接收机固件升级。
 - 镜像签名、安全启动、flash 加密、防回滚 eFuse（以后若需要另立 ADR；签名可用 `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`，不烧 eFuse）。
-- 从旧 P2（`P2_V3.1_IDF`，4 MB 分区布局、app0 在 0x10000）经 OTA 迁移到本固件：分区表不同，只能串口刷写。
+- ~~从旧 P2（`P2_V3.1_IDF`）经 OTA 迁移~~：**已由 ADR-0022（C6/C7）修订并实现**——统一 4 MB 分区布局后已支持旧 P2 经网页 OTA 升级并迁移 SN/PN（见 `docs/reports/C7-legacy-eeprom-migration.md`）。
 - 升级后自动回到 Wi-Fi 模式。
 
 ## 6 任务拆分
@@ -154,5 +154,5 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
 
 ## 7 用户决定（2026-11-23）
 
-- **Q1 安全门槛**：仅热点口令 + 设备端镜像校验，不另设口令；签名以后另立卡。
+- **Q1 安全门槛**：2026-11-23 原决定仅热点口令 + 镜像校验；2026-12-14 PR #4 已补齐 WebAuth `rtk_sid` 登录鉴权（§2.2），签名以后另立卡。
 - **Q2 降级**：允许；页面显示当前与新版本，用户确认后上传。

@@ -2,7 +2,8 @@
 // 纯函数，无全局可变状态，不阻塞、不分配堆，线程/ISR 安全。
 #include "settings/Registry.hpp"
 #include "settings/MqttKeys.hpp"
-#include "settings/NtripKeys.hpp"
+#include "settings/CfgKeys.hpp"
+#include <cstring>
 
 #include <algorithm>
 #include <array>
@@ -463,7 +464,7 @@ Error validateSnPn(std::string_view text, CanonicalValue &out) noexcept
  * @param  gnssEnabled: 固件是否启用 GNSS
  * @param[out] out:     取值域输出
  */
-void domainGnssRate(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
+constexpr void domainGnssRate(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
 {
     out = Domain{.kind = KeyKind::kEnum};
     if (!gnssEnabled || !caps.valid || caps.navRateCount == 0U) {
@@ -521,7 +522,7 @@ void domainGgaGateEnabled(const GnssCaps &caps, bool gnssEnabled, Domain &out) n
  * @param  gnssEnabled: 固件是否启用 GNSS
  * @param[out] out:     取值域输出
  */
-void domainGgaGateMinSats(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
+constexpr void domainGgaGateMinSats(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
 {
     static_cast<void>(caps);
     out = Domain{.kind = KeyKind::kIntRange,
@@ -550,7 +551,7 @@ void domainGnssConst(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexce
  * @param  gnssEnabled: 未使用
  * @param[out] out:     取值域输出
  */
-void domainStaticBool(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
+constexpr void domainStaticBool(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
 {
     static_cast<void>(caps);
     static_cast<void>(gnssEnabled);
@@ -592,7 +593,7 @@ void domainStaticSn(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcep
  * @param  gnssEnabled: 未使用
  * @param[out] out:     取值域输出
  */
-void domainStaticText(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
+constexpr void domainStaticText(const GnssCaps &caps, bool gnssEnabled, Domain &out) noexcept
 {
     static_cast<void>(caps);
     static_cast<void>(gnssEnabled);
@@ -933,14 +934,34 @@ bool encodeFixedBytes(const CanonicalValue &val, fw::Command &cmd) noexcept
 
 /** @brief 生成 NTRIP 与来源键的静态取值域。 @param[out] out: 取值域。 */
 template <KeyKind Kind, int32_t Min, int32_t Max>
-void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
+constexpr void domainNtrip(const GnssCaps &, bool, Domain &out) noexcept
 {
     out = {.kind = Kind, .supported = true, .minValue = Min, .maxValue = Max};
 }
 
+/** @brief 累加单个已校验告警字段。 @param val: 规范整数。 @param cmd: 同组命令。 @retval 是否成功。 */
+template <uint8_t Verb, size_t Index>
+bool encodeAlarm(const CanonicalValue &val, fw::Command &cmd) noexcept
+{
+    AlarmPatch patch{};
+    if (cmd.argLen != 0U) {
+        std::memcpy(&patch, cmd.args.data(), sizeof(patch));
+    }
+    constexpr uint16_t kBit = 1U << Index;
+    if ((patch.mask & kBit) != 0U) {
+        return false;
+    }
+    patch.mask |= kBit;
+    patch.values[Index] = static_cast<uint16_t>(val.number); // 注册表已限制到 0..65535。
+    cmd.verb = Verb;
+    cmd.argLen = sizeof(patch);
+    std::memcpy(cmd.args.data(), &patch, sizeof(patch));
+    return true;
+}
+
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
 // 编号 kCount 保留为空项，键表内没有对应条目。
-constexpr std::array<KeySpec, static_cast<size_t>(kNtripRev2)> kRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(kSpkVibrate)> kLocalRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1048,10 +1069,125 @@ constexpr std::array<KeySpec, static_cast<size_t>(kNtripRev2)> kRegistry{{
      &domainNtrip<KeyKind::kText, 0, kMqttIdentityMaxBytes>, PersistKind::kNvs,
      access::kStandardAll},
     {kNtripTls, "ntrip.tls", KeyKind::kBool, Owner::kNet, 0U, nullptr,
-     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+     &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kStandardAll},
     {kNtripRev2, "ntrip.rev2", KeyKind::kBool, Owner::kNet, 0U, nullptr,
      &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs, access::kLocalOnly},
+    {kNetLostEnable, "ind.netlost.enable", KeyKind::kBool, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 0U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kNetLostThreshold, "ind.netlost.threshold_s", KeyKind::kIntRange, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 1U>, &domainNtrip<KeyKind::kIntRange, 10, 3600>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kNetLostBeep, "ind.netlost.beep", KeyKind::kBool, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 2U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kNetLostMask, "ind.netlost.mask", KeyKind::kIntRange, Owner::kStorage, kSetNetLost,
+     &encodeAlarm<kSetNetLost, 3U>, &domainNtrip<KeyKind::kIntRange, 1, 7>, PersistKind::kNvs,
+     access::kStandardAll},
+    {kSpkVolume, "spk.volume", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 0U>, &domainNtrip<KeyKind::kIntRange, 0, 100>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkMute, "spk.mute_s", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 1U>, &domainNtrip<KeyKind::kIntRange, 0, 65535>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkDelay, "spk.delay_s", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 2U>, &domainNtrip<KeyKind::kIntRange, 0, 60>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkLostVolume, "spk.lost_volume", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 3U>, &domainNtrip<KeyKind::kIntRange, 0, 255>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkLostTone, "spk.lost_tone", KeyKind::kIntRange, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 4U>, &domainNtrip<KeyKind::kIntRange, 0, 255>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkLed, "spk.led", KeyKind::kBool, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 5U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kLocalOnly},
+    {kSpkVibrate, "spk.vibrate", KeyKind::kBool, Owner::kStorage, kSetSpeaker,
+     &encodeAlarm<kSetSpeaker, 6U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
+     access::kLocalOnly},
 }};
+
+/** @brief 计算整数的十进制字符宽度。 @param value: 边界值。 @retval 字符数。 */
+constexpr size_t decimalDigits(int32_t value) noexcept
+{
+    size_t digits = 1U;
+    uint64_t v = value < 0 ? static_cast<uint64_t>(-static_cast<int64_t>(value))
+                           : static_cast<uint64_t>(value);
+    while (v >= kDecimalBase) {
+        v /= kDecimalBase;
+        ++digits;
+    }
+    return value < 0 ? digits + 1U : digits;
+}
+
+/** @brief 计算单个配置组所有可写键以最大长度编码时的总字节数。 @param group: 配置组。 @retval 总字节数。 */
+consteval size_t maxGroupValueBytes(CfgGroup group) noexcept
+{
+    constexpr int32_t kMaxNavRateHz = 20;
+    constexpr size_t kSourceMaxBytes = 5U; // "ntrip"
+    GnssCaps caps{};
+    caps.valid = true;
+    caps.navRateCount = 1U;
+    caps.navRatesHz[0] = kMaxNavRateHz;
+    size_t total = 0U;
+    for (const auto &spec : kLocalRegistry) {
+        const auto meta = cfgMeta(spec.id);
+        if (meta.group != group || meta.mqtt == MqttMode::kNone || meta.mqtt == MqttMode::kRo) {
+            continue;
+        }
+        Domain dom{};
+        spec.domain(caps, true, dom);
+        switch (spec.type) {
+        case KeyKind::kBool:
+            total += 1U;
+            break;
+        case KeyKind::kText:
+            total += static_cast<size_t>(dom.maxValue);
+            break;
+        case KeyKind::kSource:
+            total += kSourceMaxBytes;
+            break;
+        case KeyKind::kIntRange:
+            total += std::max(decimalDigits(dom.minValue), decimalDigits(dom.maxValue));
+            break;
+        case KeyKind::kEnum: {
+            size_t widest = 1U;
+            for (size_t i = 0U; i < dom.enumCount; ++i) {
+                widest = std::max(widest, decimalDigits(dom.enumValues[i]));
+            }
+            total += widest;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return total;
+}
+
+/** @brief 计算所有合法 cfg.set 组的最大值缓冲需求。 @retval 峰值字节数。 */
+consteval size_t maxAllGroupValueBytes() noexcept
+{
+    size_t peak = 0U;
+    for (const auto group : {CfgGroup::kNtrip, CfgGroup::kGnss, CfgGroup::kReport,
+                             CfgGroup::kNetLost, CfgGroup::kSpk, CfgGroup::kBearer}) {
+        peak = std::max(peak, maxGroupValueBytes(group));
+    }
+    return peak;
+}
+static_assert(maxAllGroupValueBytes() <= kMaxCfgValueBytes,
+              "kMaxCfgValueBytes must cover the largest legal cfg.set group");
+
+constexpr auto kRegistry = [] {
+    auto table = kLocalRegistry;
+    for (auto &spec : table) {
+        const auto mode = cfgMeta(spec.id).mqtt;
+        if (mode == MqttMode::kRw || mode == MqttMode::kStaged) {
+            spec.access |= access::kMqtt;
+        }
+    }
+    return table;
+}();
 
 } // namespace
 
@@ -1099,6 +1235,16 @@ Error validateValue(const KeySpec &spec, const Domain &dom, std::string_view tex
     case KeyKind::kBool:
         return validateBool(text, out);
     case KeyKind::kIntRange:
+        if (spec.id == kSpkLostVolume) {
+            constexpr int32_t kMaxVolume = 100;
+            CanonicalValue value{};
+            if (validateIntRange(dom.minValue, dom.maxValue, text, value) != Error::kOk ||
+                (value.number > kMaxVolume && value.number != UINT8_MAX)) {
+                return Error::kBadValue;
+            }
+            out = value;
+            return Error::kOk;
+        }
         return validateIntRange(dom.minValue, dom.maxValue, text, out);
     case KeyKind::kMac:
         return validateMac(text, out);

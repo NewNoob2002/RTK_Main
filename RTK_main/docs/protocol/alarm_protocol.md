@@ -1,6 +1,6 @@
 # RTK ↔ 报警器（外置喇叭）直连协议 v2
 
-状态：**E2 MVP 已实施，双板 HIL 待验证**（2026-11-17 提案；2026-12-09 用户确认第 7 节调整，定稿见 ADR-0027）。
+状态：**已实施并通过双板 HIL 验收**（PR #4 `6934f28` 合入 `main`；B1–B7 双板链路/四音型/远程/断链、室外 100% 音量 `≥85 dB(A)@1 m` 及仅光静默联调均已 PASS；定稿见 ADR-0027）。
 v1（0x40/0x41，`phone_protocol.md` §5）已在固件中实现，本文在其上扩展，**v1 报文的线路格式不变**，v1 报警器固件仍可工作。
 v2 新增报文统一使用 **0xB1 起**的 msg_id，避开手机命令与 App 厂商可能保留的号段。
 相关：`docs/protocol/phone_protocol.md`（帧格式与手机命令）、`components/device_proto/include/DevProtoAlarm.h`（冻结 C 编解码）、

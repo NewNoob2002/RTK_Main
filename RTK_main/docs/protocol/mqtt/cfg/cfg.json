@@ -1,0 +1,222 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://rtk.invalid/mqtt/v1/cfg.json",
+  "definitions": {
+    "key_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+    },
+    "key_type": {
+      "enum": ["bool", "int", "enum", "text", "source", "sat_track"]
+    },
+    "mode": {
+      "enum": ["rw", "staged", "ro"]
+    },
+    "value": {
+      "oneOf": [
+        {"type": "boolean"},
+        {"type": "integer"},
+        {"type": "string"}
+      ]
+    },
+    "key_info": {
+      "type": "object",
+      "required": ["k", "type", "mode"],
+      "properties": {
+        "k": {"$ref": "#/definitions/key_name"},
+        "type": {"$ref": "#/definitions/key_type"},
+        "mode": {"$ref": "#/definitions/mode"},
+        "min": {"type": "integer"},
+        "max": {"type": "integer"},
+        "enum": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"type": "integer"},
+              {"type": "string"}
+            ]
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "keys_args": {
+      "type": "object",
+      "properties": {
+        "page": {"$ref": "common.json#/definitions/u32"}
+      },
+      "additionalProperties": true
+    },
+    "get_args": {
+      "type": "object",
+      "required": ["keys"],
+      "properties": {
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {"$ref": "#/definitions/key_name"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "set_args": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": {"$ref": "#/definitions/key_name"},
+          "additionalProperties": {"$ref": "#/definitions/value"}
+        },
+        "if_rev": {"$ref": "common.json#/definitions/u32"}
+      },
+      "additionalProperties": true
+    },
+    "request": {
+      "allOf": [
+        {"$ref": "common.json#/definitions/request"},
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "op": {"const": "cfg.keys"},
+                "args": {"$ref": "#/definitions/keys_args"}
+              }
+            },
+            {
+              "properties": {
+                "op": {"const": "cfg.get"},
+                "args": {"$ref": "#/definitions/get_args"}
+              }
+            },
+            {
+              "properties": {
+                "op": {"const": "cfg.set"},
+                "args": {"$ref": "#/definitions/set_args"}
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "success": {
+      "allOf": [
+        {"$ref": "common.json#/definitions/response"},
+        {"properties": {"code": {"const": 0}, "msg": {"const": "ok"}}}
+      ]
+    },
+    "keys_data": {
+      "type": "object",
+      "required": ["keys", "page", "pages", "cfg_rev"],
+      "properties": {
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {"$ref": "#/definitions/key_info"}
+        },
+        "page": {"$ref": "common.json#/definitions/u32"},
+        "pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "cfg_rev": {"$ref": "common.json#/definitions/u32"}
+      },
+      "additionalProperties": true
+    },
+    "keys_response": {
+      "allOf": [
+        {"$ref": "#/definitions/success"},
+        {"properties": {"data": {"$ref": "#/definitions/keys_data"}}}
+      ]
+    },
+    "get_data": {
+      "type": "object",
+      "required": ["values", "cfg_rev"],
+      "properties": {
+        "values": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"$ref": "#/definitions/value"}
+        },
+        "cfg_rev": {"$ref": "common.json#/definitions/u32"}
+      },
+      "additionalProperties": true
+    },
+    "get_response": {
+      "allOf": [
+        {"$ref": "#/definitions/success"},
+        {"properties": {"data": {"$ref": "#/definitions/get_data"}}}
+      ]
+    },
+    "set_data": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["applied", "cfg_rev"],
+          "properties": {
+            "applied": {"const": true},
+            "staged": {"const": false},
+            "cfg_rev": {"$ref": "common.json#/definitions/u32"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["staged", "applied", "cfg_rev"],
+          "properties": {
+            "staged": {"const": true},
+            "applied": {"const": false},
+            "cfg_rev": {"$ref": "common.json#/definitions/u32"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "set_response": {
+      "allOf": [
+        {"$ref": "#/definitions/success"},
+        {"properties": {"data": {"$ref": "#/definitions/set_data"}}}
+      ]
+    },
+    "event": {
+      "type": "object",
+      "required": ["v", "evt", "cfg_rev", "group", "src"],
+      "properties": {
+        "v": {"const": 1},
+        "evt": {"const": "dev.cfg"},
+        "cfg_rev": {"$ref": "common.json#/definitions/u32"},
+        "group": {"enum": ["ntrip", "gnss", "report", "netlost", "spk", "bearer"]},
+        "src": {"enum": ["console", "web", "phone", "mqtt"]},
+        "applied": {"type": "boolean"},
+        "reason": {"enum": ["pdp", "tls", "mqtt", "timeout", "storage", "aborted"]}
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "required": ["applied"],
+            "properties": {"applied": {"const": false}}
+          },
+          "then": {"required": ["reason"]}
+        },
+        {
+          "if": {
+            "required": ["applied"],
+            "properties": {"applied": {"const": true}}
+          },
+          "then": {"not": {"required": ["reason"]}}
+        },
+        {
+          "if": {"required": ["reason"]},
+          "then": {"required": ["applied"]}
+        }
+      ]
+    }
+  }
+}

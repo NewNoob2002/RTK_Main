@@ -2,7 +2,7 @@
 
 状态：已批准（2026-11-18）。决定来自用户（2026-11-17）；标 **〔提议〕** 的细节由 Claude 补充，用户 2026-11-18 全部同意。由 C 系列任务卡实施（C1–C5，见 §4；截至 2026-11-23 C1–C5a 完成，C5b 暂停，C5c 待定）
 关联：ADR-0010 §2.4（流动站配置，本 ADR 修订）与 §2.10（NVS 目录）、ADR-0011（启动与内存）、ADR-0007（蓝牙会话）、
-`docs/protocol/alarm_protocol.md`（报警器协议，暂停中，不在本 ADR 范围）
+`docs/protocol/alarm_protocol.md`（报警器协议 v2，已随 ADR-0027 / PR #4 实施）
 
 > 命名：仓库里 `R0`–`R8a` 已用于 2026-11 前的重构卡，本系列用 **C**（Config）编号，避免与历史卡和报告重名。
 
@@ -64,6 +64,7 @@
    越界值用缺省并打 W。
 2. 启动失败计数 `boot.fails`：进 `stepEarlyConfig` 时 +1，`boot done` 时清 0；连续 ≥3 次〔提议：阈值 3〕 → 本次忽略用户配置用缺省启动，
    打 W `Boot failed N times, using default settings`（不擦 NVS，用户可 `freset`）。
+   - **PR #4 修订（`833ee61`）**：已升级为 `BootGuard` RTC+NVS 双计数分级恢复（区分安全默认与 Wi-Fi 恢复档，避免连续异常重启锁死设备）。
 3. 其余键表仍在 `stepStorage` 加载。
 4. 存储启动日志（SparkFun 风格，每类一句 I）：NVS 用量（`nvs_get_stats`）、SN、白名单条数、每组 `N saved, M default`、
    gnss.cache 名称。逐键明细只在 `RTK_BOOT_VERBOSE` 或该组有加载失败时打印；每个失败键单独一行 W。
@@ -125,8 +126,9 @@ gnss out default               # 恢复缺省
 ### 2.8 蓝牙配对授权（C4）
 
 - 设备**始终可被发现**；配对窗口外的配对请求一律拒绝，**白名单设备除外**。
-- 窗口由用户手动打开（〔提议〕控制台 `bt pair open [s]` / 手机 App），**首次开机也不自动开窗口**。
+- 窗口由用户手动打开（〔提议〕控制台 `bt pair open [s]` / 手机 App / OLED 菜单 / 网页预约重启），**首次开机也不自动开窗口**。
 - 窗口内可选“逐个确认”模式；配对成功后可选择加入白名单（角色 phone/alarm）。
+- **PR #4 G5 修订（`571f176`）**：策略持久化于 `link/pair_pol`（`PairPolicy`），默认手机 0x44 与网页开窗均要求 OLED 6 位数字比较确认，工厂解锁且开启旁路时可免开窗/免确认；仅 DEV 档 `bt pair policy set` 可修改。
 
 ## 3 后果
 

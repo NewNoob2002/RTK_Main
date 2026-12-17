@@ -28,6 +28,11 @@
   A19 构建目录只放 builds/<名称>/：除仓库根 idf.py 默认的 build/ 外，根、main/、components/*、test/* 下不得出现 build* 目录
   A20 第三方依赖须登记：components/third_party/<库>/ 必须有 README.md 写明 Upstream、Commit/Version、License 且附 LICENSE；
       main/ 与 components/ 下不得出现 idf_component.yml（组件管理器依赖须先授权并改本规则登记）
+  A21 自旋锁常量初始化：禁用 portMUX_INITIALIZE() 及未用 portMUX_INITIALIZER_UNLOCKED 初始化的 portMUX_TYPE 定义
+  A22 禁止函数局部栈上的 StaticSemaphore_t / StaticQueue_t（防双核 SMP 销毁竞态；改用任务通知或静态/成员存储）
+  A23 EC600U TLS 安全配置：含 QSSLCFG="seclevel" 或 "cacert" 的文件必须显式关闭 session_cache（,0）
+  A24 UART 安装护栏：main/ 下禁止直接调用 uart_driver_install（须经 UartIsrCore.hpp），且 UART 安装文件须配置 ESP_INTR_FLAG_IRAM
+  A25 控制台命令三方对齐：main/ 中全部 cli::Cmd 命令名须与 ConsoleRegistration.hpp 及 ConsoleSetup.cpp 双向一致
 """
 
 from __future__ import annotations
@@ -97,6 +102,7 @@ VOLATILE_ALLOWLIST = frozenset({
     "main/app/RadioMode.hpp",
     "main/app/RadioMode.cpp",
     "main/modules/power/PowerModule.cpp",  # 电量估算跨软件复位 RTC_NOINIT 双字记录。
+    "main/support/RtcNoinitRecord.hpp",  # 统一 RTC_NOINIT 魔数与校验读写原语。
 })
 
 # 允许在 #else (!ESP_PLATFORM) 主机分支包含 <mutex> 的精确文件白名单。
@@ -125,6 +131,7 @@ LIVE_TEXT_GLOBS = (
     "AGENTS.md",
     "docs/PROGRESS.md",
     "docs/handoff/**/*.md",
+    "docs/requirements/*.md",
     "docs/tasks/*.md",
     "tools/**/*.py",
     "tools/**/*.sh",
@@ -155,15 +162,26 @@ PURE_FORBIDDEN_INC_RE = re.compile(
     r'#\s*include\s*["<](?:esp_|freertos/|sdkconfig|nvs|driver/|soc/|hal/)'
 )
 CPP_FORBIDDEN_INC_RE = re.compile(
-    r'#\s*include\s*<(map|list|deque|unordered_map|unordered_set|iostream|thread|mutex)>'
+    r'#\s*include\s*<(map|list|deque|unordered_map|unordered_set|vector|string|set|queue|stack'
+    r'|sstream|fstream|memory|iostream|thread|mutex|future|condition_variable)>'
 )
 CPP_FORBIDDEN_TOK_RE = re.compile(
-    r'\b(?:std::function|std::shared_ptr|dynamic_cast|typeid)\b|\bthrow\s+'
+    r'\b(?:std::function|std::shared_ptr|std::make_shared|std::unique_ptr'
+    r'|dynamic_cast|typeid|try|catch|throw|goto)\b'
 )
 C_FORBIDDEN_TOK_RE = re.compile(r'\b(?:malloc|calloc|realloc|free)\s*\(|\bgoto\b')
 ESP_LOG_RE = re.compile(r'\bESP_LOG[EWIDV]\s*\(')
 ESP_ERROR_CHECK_RE = re.compile(r'\bESP_ERROR_CHECK\s*\(')
-VOID_ESP_DISCARD_RE = re.compile(r'\(\s*void\s*\)\s*esp_')
+VOID_ESP_DISCARD_RE = re.compile(r'(?:\(\s*void\s*\)|static_cast\s*<\s*void\s*>)\s*\(?\s*esp_')
+PORTMUX_INIT_RE = re.compile(r'\bportMUX_INITIALIZE\s*\(')
+PORTMUX_DECL_RE = re.compile(
+    r'(?m)(?:^|[;{])\s*(?:(?:static|inline|mutable|constinit)\s+)*portMUX_TYPE\s+([A-Za-z_]\w*)\b([^;\n]*);'
+)
+STACK_SYNC_OBJ_RE = re.compile(r'\b(?:StaticSemaphore_t|StaticQueue_t)\s+[A-Za-z_]\w*\b')
+QSSLCFG_SEC_RE = re.compile(r'QSSLCFG\s*=\s*\\"(?:seclevel|cacert)\\"')
+QSSLCFG_NO_CACHE_RE = re.compile(r'QSSLCFG\s*=\s*\\"session_cache\\"\s*,\s*\d+\s*,\s*0')
+UART_DRIVER_INSTALL_RE = re.compile(r'\buart_driver_install\s*\(')
+UART_CORE_INSTALL_RE = re.compile(r'\binstallOnCore1\s*\(')
 USING_NS_RE = re.compile(r'\busing\s+namespace\s+([A-Za-z0-9_:]+)\s*;')
 FORBIDDEN_TOP_NS_RE = re.compile(r'(?m)^\s*namespace\s+(alarm|link|sync)\s*\{')
 PASCAL_FILENAME_RE = re.compile(r'^[A-Z][A-Za-z0-9]*\.(?:c|cpp|h|hpp)$')
@@ -248,7 +266,7 @@ def check_doc_refs(root: pathlib.Path) -> list[Violation]:
 
 
 def git_changed_lines(root: pathlib.Path, base: str) -> dict[str, set[int]]:
-    """收集相对 base 提交在 main/ 与 components/ 下新增或修改的 C++ 行号（1-based）。"""
+    """收集相对 base 提交在 main/ 与 components/ 下新增或修改的 C++ 行号（1-based），含未跟踪新文件。"""
     proc = subprocess.run(
         ["git", "diff", "--unified=0", base, "--", "main", "components"],
         cwd=root,
@@ -257,7 +275,7 @@ def git_changed_lines(root: pathlib.Path, base: str) -> dict[str, set[int]]:
         check=False,
     )
     if proc.returncode != 0:
-        return {}
+        raise RuntimeError(f"git diff {base} 失败：{proc.stderr.strip() or proc.returncode}")
     changed: dict[str, set[int]] = {}
     cur_file: str | None = None
     for line in proc.stdout.splitlines():
@@ -273,6 +291,23 @@ def git_changed_lines(root: pathlib.Path, base: str) -> dict[str, set[int]]:
                 count = int(m.group(2)) if m.group(2) is not None else 1
                 if count > 0:
                     changed.setdefault(cur_file, set()).update(range(start, start + count))
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", "main", "components"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if untracked.returncode == 0:
+        for rel in untracked.stdout.splitlines():
+            if rel.startswith("RTK_main/"):
+                rel = rel[len("RTK_main/") :]
+            if rel.endswith((".cpp", ".hpp")) and "third_party/" not in rel:
+                fp = root / rel
+                if fp.is_file():
+                    line_count = len(fp.read_text(encoding="utf-8", errors="replace").splitlines())
+                    if line_count > 0:
+                        changed.setdefault(rel, set()).update(range(1, line_count + 1))
     return changed
 
 
@@ -283,15 +318,27 @@ class Violation:
     message: str
 
 
-def strip_comments_and_strings(text: str) -> str:
-    """移除 C/C++ 注释（保留行号），避免注释里的示例或说明触发误报。"""
+def _strip_cpp(text: str, *, blank_strings: bool) -> str:
+    """词法移除 C/C++ 注释（保留行号），正确跳过普通字符串、原始字符串与字符字面量。"""
     out: list[str] = []
     i = 0
     n = len(text)
+    line_start = True
+    in_include_line = False
     while i < n:
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
+        if line_start and ch not in (" ", "\t", "\r", "\n"):
+            in_include_line = text[i : i + 16].lstrip().startswith("#") and bool(
+                re.match(r"#\s*include\b", text[i : i + 24])
+            )
+            line_start = False
+        if ch == "\n":
+            out.append("\n")
+            line_start = True
+            in_include_line = False
+            i += 1
+        elif ch == "/" and nxt == "/":
             i += 2
             while i < n and text[i] != "\n":
                 i += 1
@@ -302,28 +349,71 @@ def strip_comments_and_strings(text: str) -> str:
                     out.append("\n")
                 i += 1
             i += 2
+        elif ch == "R" and nxt == '"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            # C++ 原始字符串字面量 R"delim(...)delim"
+            lp = text.find("(", i + 2)
+            delim = text[i + 2 : lp] if lp != -1 else ""
+            if lp != -1 and "\n" not in delim and len(delim) <= 16:
+                end_tok = f"){delim}\""
+                end_pos = text.find(end_tok, lp + 1)
+                if end_pos != -1:
+                    seg = text[i : end_pos + len(end_tok)]
+                    if blank_strings and not in_include_line:
+                        out.append('""' + "\n" * seg.count("\n"))
+                    else:
+                        out.append(seg)
+                    i = end_pos + len(end_tok)
+                    continue
+            out.append(ch)
+            i += 1
+        elif ch == '"' or (ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))):
+            q = ch
+            start = i
+            i += 1
+            while i < n and text[i] != q:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == "\n":
+                    break
+                i += 1
+            if i < n and text[i] == q:
+                i += 1
+            seg = text[start:i]
+            if blank_strings and not in_include_line:
+                out.append(q + q + "\n" * seg.count("\n"))
+            else:
+                out.append(seg)
         else:
             out.append(ch)
             i += 1
     return "".join(out)
 
 
+def strip_comments(text: str) -> str:
+    """移除 C/C++ 注释但保留字符串内容（用于 #include / AT 命令串 / 命令名提取）。"""
+    return _strip_cpp(text, blank_strings=False)
+
+
+def strip_comments_and_strings(text: str) -> str:
+    """移除 C/C++ 注释并置空非 #include 字符串内容（保留行号），避免字面量截断代码或误触发规则。"""
+    return _strip_cpp(text, blank_strings=True)
+
+
 def parse_cmake_requires(cmake_text: str) -> tuple[set[str], set[str]]:
-    """解析 idf_component_register 中的 REQUIRES 与 PRIV_REQUIRES。"""
+    """解析全部 idf_component_register 中的 REQUIRES 与 PRIV_REQUIRES（覆盖条件分支中的多处注册）。"""
     no_cmt = re.sub(r"#.*", "", cmake_text)
-    m = re.search(r"idf_component_register\s*\((.*?)\)", no_cmt, re.S)
-    if not m:
-        return set(), set()
     reqs: set[str] = set()
     priv: set[str] = set()
-    mode: str | None = None
-    for tok in m.group(1).split():
-        if tok in CMAKE_KEYWORDS:
-            mode = tok
-        elif mode == "REQUIRES":
-            reqs.add(tok)
-        elif mode == "PRIV_REQUIRES":
-            priv.add(tok)
+    for m in re.finditer(r"idf_component_register\s*\((.*?)\)", no_cmt, re.S):
+        mode: str | None = None
+        for tok in m.group(1).split():
+            if tok in CMAKE_KEYWORDS:
+                mode = tok
+            elif mode == "REQUIRES":
+                reqs.add(tok)
+            elif mode == "PRIV_REQUIRES":
+                priv.add(tok)
     return reqs, priv
 
 
@@ -392,10 +482,11 @@ def check_repo(root: pathlib.Path) -> list[Violation]:
         if "-Wno-error" in no_cmt:
             violations.append(Violation("A8", rel, "禁止使用 -Wno-error 绕过告警"))
 
-    # A2–A9: 逐文件扫描自有源码
+    # A2–A9, A13–A16, A21–A24: 逐文件扫描自有源码
     for p, rel in iter_own_sources(root):
         raw = p.read_text(encoding="utf-8", errors="replace")
         code = strip_comments_and_strings(raw)
+        code_with_str = strip_comments(raw)
         parts = rel.split("/")
 
         # A7: PascalCase 文件名
@@ -447,6 +538,41 @@ def check_repo(root: pathlib.Path) -> list[Violation]:
         m_sp = SPIRAM_RE.search(code)
         if m_sp:
             violations.append(Violation("A16", rel, f"不得依赖 PSRAM：{m_sp.group(0)}"))
+
+        # A21: 自旋锁必须使用 portMUX_INITIALIZER_UNLOCKED 常量初始化
+        if PORTMUX_INIT_RE.search(code):
+            violations.append(
+                Violation("A21", rel, "禁止运行期 portMUX_INITIALIZE()（请改用常量 portMUX_INITIALIZER_UNLOCKED）")
+            )
+        for m_mux in PORTMUX_DECL_RE.finditer(code):
+            init_part = m_mux.group(2)
+            if "portMUX_INITIALIZER_UNLOCKED" not in init_part:
+                violations.append(
+                    Violation("A21", rel, f"portMUX_TYPE {m_mux.group(1)} 须用 portMUX_INITIALIZER_UNLOCKED 初始化")
+                )
+
+        # A22: 禁止函数局部栈上的 StaticSemaphore_t / StaticQueue_t
+        violations.extend(check_stack_sync_objects(rel, code))
+
+        # A23: EC600U TLS 配置含 seclevel/cacert 时必须关闭 session_cache
+        if QSSLCFG_SEC_RE.search(code_with_str) and not QSSLCFG_NO_CACHE_RE.search(code_with_str):
+            violations.append(
+                Violation("A23", rel, '含 QSSLCFG="seclevel"/"cacert" 必须显式配置 QSSLCFG="session_cache",<ctx>,0')
+            )
+
+        # A24: UART 安装必须经 UartIsrCore.hpp（main/）且配置 ESP_INTR_FLAG_IRAM
+        if parts[0] == "main" and rel != "main/modules/system/UartIsrCore.hpp":
+            if UART_DRIVER_INSTALL_RE.search(code):
+                violations.append(
+                    Violation("A24", rel, "main/ 禁止直接调用 uart_driver_install（须经 UartIsrCore::installOnCore1）")
+                )
+        if rel != "main/modules/system/UartIsrCore.hpp" and (
+            UART_DRIVER_INSTALL_RE.search(code) or UART_CORE_INSTALL_RE.search(code)
+        ):
+            if "ESP_INTR_FLAG_IRAM" not in code:
+                violations.append(
+                    Violation("A24", rel, "UART 驱动安装文件须在 CONFIG_UART_ISR_IN_IRAM 下显式传 ESP_INTR_FLAG_IRAM")
+                )
 
         # A2: 纯组件隔离
         if parts[0] == "components" and parts[1] in PURE_COMPONENTS:
@@ -502,7 +628,126 @@ def check_repo(root: pathlib.Path) -> list[Violation]:
     violations.extend(check_poly_hierarchy(root))
     violations.extend(check_build_dirs(root))
     violations.extend(check_third_party(root))
+    violations.extend(check_console_commands(root))
     return violations
+
+
+def check_stack_sync_objects(rel: str, code: str) -> list[Violation]:
+    """A22: 检测函数体内部的局部 StaticSemaphore_t / StaticQueue_t（允许类/结构体成员与文件级静态）。"""
+    viols: list[Violation] = []
+    if "StaticSemaphore_t" not in code and "StaticQueue_t" not in code:
+        return viols
+    lines = code.splitlines()
+    # 逐行追踪花括号栈，标记每层块是 "class"、"namespace" 还是 "func"。
+    scope_stack: list[str] = []
+    for ln, line in enumerate(lines, 1):
+        if STACK_SYNC_OBJ_RE.search(line) and "func" in scope_stack:
+            stripped = line.strip()
+            if not re.match(r"^(?:static|constinit|extern)\b", stripped):
+                viols.append(
+                    Violation(
+                        "A22",
+                        f"{rel}:{ln}",
+                        "禁止函数局部栈上的 StaticSemaphore_t/StaticQueue_t（请用任务通知或静态存储）",
+                    )
+                )
+        for idx, ch in enumerate(line):
+            if ch == "{":
+                prefix = " ".join(lines[max(0, ln - 3) : ln - 1] + [line[:idx]]).split(";")[-1]
+                if re.search(r"\b(?:class|struct|union)\b", prefix) and "(" not in prefix.split("{")[-1]:
+                    scope_stack.append("class")
+                elif re.search(r"\bnamespace\b", prefix) and "(" not in prefix:
+                    scope_stack.append("namespace")
+                elif "func" in scope_stack or ")" in prefix:
+                    scope_stack.append("func")
+                else:
+                    scope_stack.append("other")
+            elif ch == "}" and scope_stack:
+                scope_stack.pop()
+    return viols
+
+
+def _extract_braced_block(text: str, open_idx: int) -> str | None:
+    """从 open_idx 处的 '{' 起提取配对的完整花括号块内容（不含外层花括号）。"""
+    depth = 0
+    for i in range(open_idx, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i]
+    return None
+
+
+def _extract_cli_cmd_names(code_with_str: str) -> set[str]:
+    """从单个源码文件中提取全部 cli::Cmd 顶层命令名。"""
+    names: set[str] = set()
+    for m in re.finditer(r'\bcli::Cmd\s*\{\s*"([^"]+)"', code_with_str):
+        names.add(m.group(1))
+    for m in re.finditer(r'\barray\s*<\s*cli::Cmd\b[^>]*>\s+\w+\s*\{\s*\{', code_with_str):
+        inner = _extract_braced_block(code_with_str, m.end() - 1)
+        if not inner:
+            continue
+        i = 0
+        while i < len(inner):
+            if inner[i] == "{":
+                entry = _extract_braced_block(inner, i)
+                if entry is not None:
+                    m_name = re.match(r'\s*(?:\.name\s*=\s*)?"([^"]+)"', entry)
+                    if m_name:
+                        names.add(m_name.group(1))
+                    i += len(entry) + 2
+                    continue
+            i += 1
+    return names
+
+
+def check_console_commands(root: pathlib.Path) -> list[Violation]:
+    """A25: 校验 main/ 下全部 cli::Cmd 命令名与 ConsoleRegistration.hpp、ConsoleSetup.cpp 双向一致。"""
+    reg_file = root / "main" / "app" / "ConsoleRegistration.hpp"
+    setup_file = root / "main" / "app" / "ConsoleSetup.cpp"
+    if not reg_file.is_file() or not setup_file.is_file():
+        return []
+
+    defined: set[str] = set()
+    for p, rel in iter_own_sources(root):
+        if not rel.startswith("main/") or "/_template/" in rel or p.suffix != ".cpp":
+            continue
+        defined.update(_extract_cli_cmd_names(strip_comments(p.read_text(encoding="utf-8", errors="replace"))))
+
+    reg_code = strip_comments(reg_file.read_text(encoding="utf-8", errors="replace"))
+    m_fn = re.search(r"\bcommandNames\s*\([^)]*\)[^{]*\{", reg_code)
+    registered: set[str] = set()
+    if m_fn:
+        body = _extract_braced_block(reg_code, m_fn.end() - 1) or ""
+        registered = set(re.findall(r'"([a-z0-9_-]+)"sv', body))
+
+    setup_code = strip_comments(setup_file.read_text(encoding="utf-8", errors="replace"))
+    m_setup = re.search(r"\bregisterCommandTables\s*\([^)]*\)[^{]*\{", setup_code)
+    wired: set[str] = set()
+    if m_setup:
+        body = _extract_braced_block(setup_code, m_setup.end() - 1) or ""
+        wired = set(re.findall(r'\bkEnabled\s*\(\s*"([^"]+)"\s*\)', body))
+
+    viols: list[Violation] = []
+    for name in sorted(defined - registered):
+        viols.append(
+            Violation("A25", "main/app/ConsoleRegistration.hpp", f"已定义命令未登记在 commandNames()：{name}")
+        )
+    for name in sorted(registered - defined):
+        viols.append(
+            Violation("A25", "main/app/ConsoleRegistration.hpp", f"commandNames() 登记的命令无 cli::Cmd 定义：{name}")
+        )
+    for name in sorted(registered - wired):
+        viols.append(
+            Violation("A25", "main/app/ConsoleSetup.cpp", f"commandNames() 命令未接入 registerCommandTables()：{name}")
+        )
+    for name in sorted(wired - registered):
+        viols.append(
+            Violation("A25", "main/app/ConsoleSetup.cpp", f"registerCommandTables() 引用未登记命令：{name}")
+        )
+    return viols
 
 
 def check_constinit_lines(rel: str, lines: list[str], target_line_nos: set[int]) -> list[Violation]:
@@ -601,7 +846,12 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     violations = check_repo(root)
     if args.base:
-        for rel, line_nos in sorted(git_changed_lines(root, args.base).items()):
+        try:
+            changed = git_changed_lines(root, args.base)
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        for rel, line_nos in sorted(changed.items()):
             fp = root / rel
             if fp.is_file():
                 lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -612,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL [{v.rule}] {v.path}: {v.message}")
         print(f"arch_lint: {len(violations)} violation(s)")
         return 1
-    suffix = "A1-A20" if args.base else "A1-A10,A12-A17,A19-A20"
+    suffix = "A1-A25" if args.base else "A1-A10,A12-A17,A19-A25"
     print(f"arch_lint PASS ({suffix})")
     return 0
 

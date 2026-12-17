@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "modules/fence/FenceStore.hpp"
+#include "modules/net/MqttCfg.hpp"
 
 namespace app::mqtt {
 
@@ -66,9 +67,12 @@ enum class Op : uint8_t {
     kCaGet,
     kCaSet,
     kCaReset,
+    kCfgKeys,
+    kCfgGet,
+    kCfgSet,
     kUnknown
 };
-enum class EventKind : uint8_t { kNone, kChanged, kAlarm, kBoot, kNet };
+enum class EventKind : uint8_t { kNone, kChanged, kAlarm, kBoot, kNet, kCfg };
 
 struct Event {
     fence::Stamp stamp{};
@@ -82,6 +86,12 @@ struct Event {
     EventKind kind{};
     bool enter{};
     bool alarm{};
+    uint32_t cfgRev{};
+    settings::CfgGroup cfgGroup{};
+    settings::Caller cfgSrc{};
+    CfgApplyReason cfgReason{};
+    bool cfgHasApplied{};
+    bool cfgApplied{};
 };
 
 /** 紧凑报警档案项（4 B），复用 Reply 联合体以零增量缓存全表应答。 */
@@ -113,9 +123,11 @@ struct Reply {
         SlotSummary slots{};
         std::array<CompactProfile, fence::kTypes> profiles;
         StatusExtra status;
+        std::array<uint8_t, kMaxCfgItems> cfgKeys;
     };
     uint32_t setVer{};
     uint32_t ver{};
+    uint32_t cfgRev{};
     uint16_t mask{};
     uint16_t page{};
     uint16_t pages{};
@@ -126,7 +138,12 @@ struct Reply {
     uint8_t slot{};
     uint8_t fix{};
     uint8_t alarm{};
+    uint8_t errKey{};
+    uint8_t errKind{};
+    uint8_t errGroup{};
+    uint8_t errOwner{};
     bool hasIfVer{};
+    bool staged{};
 };
 
 struct Exchange {

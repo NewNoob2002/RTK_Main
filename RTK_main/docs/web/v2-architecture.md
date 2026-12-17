@@ -1,6 +1,6 @@
 # WebUI V2 架构设计
 
-状态：已实施（WV2 已合入 `main`，现行实现见 `main/web/app`；设计定稿于 WV2-P1 草案 r2，2026-12-01；r2 按 `builds/web-artifacts/reviews/WV2-P1-review.md` 修订）。
+状态：已实施并持续演进（2026-12-01 WV2 初版定稿；2026-12-14 PR #4 补齐 WebAuth 登录鉴权；2026-12-15 PR #5 切至 Material Design 3，现行视觉规范见 [`main/web/DESIGN.md`](../../main/web/DESIGN.md)，gzip 硬上限已提至 **96 KiB**）。
 依据：`docs/tasks/WV2-webui-v2.md`（已归档，`git show 2e7790a^:RTK_main/docs/tasks/WV2-webui-v2.md`）、`docs/reports/WV2-P0a-research.md`、
 `docs/reports/WV2-P0b-{baseline,feature-matrix,telemetry-matrix}.md`、`docs/web/ws-protocol.md`（v1，本文不修改协议）。
 
@@ -29,7 +29,7 @@ main/web/app/  (TypeScript 源码；开发期 npm，node_modules 由 main/web/ap
 main/web/ui/{index.html, app.css, app.js}   (生成物入库；app.js/app.css 头部 /*! GENERATED … 不要手改 */，无时间戳/路径)
         │  ESP-IDF：main/CMakeLists.txt → tools/web_mock/pack.py
         ▼
-index.html.gz  (EMBED_FILES)  —— gzip 硬上限 65,536 B
+index.html.gz  (EMBED_FILES)  —— gzip 硬上限 98,304 B（96 KiB，由 build-post.mjs 使用 terser + zopfli 预压缩并由 pack.py 校验）
 ```
 
 - 生成物写回 `main/web/ui/` 并入库：固件构建、CMake 依赖与 V1 相同；没装 node 的机器照常编固件。
@@ -166,7 +166,7 @@ main/web/app/
 | Bluetooth | `bluetooth` | 白名单增删 ≤4（FM-72–74）、配对窗口（FM-75） | 总是 |
 | Diagnostics | `diagnostics` | `status.dev` 运行时间、堆、内部堆、最大块、复位原因常驻（FM-68–71）；`cmd diag`、`cmd diag.tasks`（V1 无入口）；前端计数（丢帧、迟到 ACK、超时、重连次数） | 总是 |
 | Firmware | `firmware` | OTA 全流程（FM-80–84）、回滚（FM-85） | 总是 |
-| System | `system` | 设备信息、控制台档位（FM-76）、主题三态（FM-87）、语言、卡片折叠复位、退出回蓝牙（FM-77）；空闲自动退出提示（FM-78） | 总是 |
+| System | `system` | 设备信息、控制台档位（FM-76）、断网告警卡片（G6-4：开关/阈值/蜂鸣/PDP-NTRIP-MQTT 掩码，快照缺失显示不可用）、主题三态（FM-87）、语言、卡片折叠复位、退出回蓝牙（FM-77）；空闲自动退出提示（FM-78） | 总是；断网告警卡片按 `ind.netlost.*` caps 显示 |
 | Factory | `system/factory` | 解锁（FM-79，徽标 LOCKED/UNLOCKED）、SN 写入（FM-80）、恢复出厂（FM-81） | System 页“维护”区进入；侧栏不单列一级 |
 
 FM-86（卡片折叠记忆）、FM-88（门户 HTTP 行为，后端）以及离线只读遮罩为跨页项，分别在 `ui` 切片、测试计划 §3、shell 落地。P2 完成时用脚本从功能矩阵抽取 FM 编号，与本表和测试映射表做差集，必须为空。
@@ -199,7 +199,7 @@ FM-86（卡片折叠记忆）、FM-88（门户 HTTP 行为，后端）以及离�
 
 | 指标 | 上限 | 目标 |
 | --- | ---: | ---: |
-| 生产包 gzip（pack.py 实测） | 65,536 B | ≤ 49,152 B |
+| 生产包 gzip（pack.py / build-post.mjs 实测） | 98,304 B（96 KiB，PR #5 MD3 修订；初版 65,536 B） | ≤ 86,016 B |
 | 运行时外部请求 | 0 | 0 |
 | 业务 HTTP 请求（`/`、`/ws`、`/ota/info`；不含浏览器自动的 `/favicon.ico` 204） | 3 | 3 |
 | WS 连接 | 1 | 1 |
@@ -219,7 +219,7 @@ FM-86（卡片折叠记忆）、FM-88（门户 HTTP 行为，后端）以及离�
 - WV2 修复（HIL-1 后）：`WebServer.cpp` 异步发送后刷新 httpd LRU 计数，避免只收不发的 WS 被第 3 个 HTTP 连接淘汰。
 - WV2-C1：`status.corr` 差分来源与 `RtcmArbiter` 新鲜度、OLED 来源显示（`docs/reports/WV2-C1-correction-source.md`）。
 
-## 9 已知风险（记录，不在本期修复）
+## 9 安全边界与已知风险
 
-- WS 无 Origin 检查、HTTP 无应用层认证（P0b 基线）；SoftAP WPA2 为唯一边界。另立安全任务评估。
+- **HTTP / WS 应用层认证（2026-12-14 PR #4 `2eaedf3` 已落地）**：除 SoftAP WPA2 外，已启用 WebAuth 账号登录（`GET /login`、`POST /auth/login`、`POST /auth/logout`、`GET /auth/me`、`POST /auth/password`）、`rtk_sid` 会话 Cookie、按 IP 登录失败限速（`429`）；未登录访问主页面重定向至 `/login`，访问 `/ota*`、`/ca*` 返回 `401`，未认证连接 `/ws` 立即以关闭码 `4401` 断开。
 - OTA 头检查非签名；未启用 Secure Boot。UI 文案不得称“签名校验”。

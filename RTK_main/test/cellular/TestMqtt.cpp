@@ -1,9 +1,12 @@
 // S0 主机转录、冻结向量和终态重放测试。单线程，用假 UART 与单调时钟推进 AT。
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <cstdio>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,9 +14,13 @@
 #include "MqttVectors.hpp"
 #include "def/NetDef.hpp"
 #include "modules/net/MqttClient.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "modules/net/ServerWarning.hpp"
 #include "proto/Bytes.hpp"
 #include "proto/Frame.hpp"
+#include "settings/CfgKeys.hpp"
+#include "settings/Registry.hpp"
+#include "settings/Service.hpp"
 #include "unity.h"
 
 namespace {
@@ -117,6 +124,12 @@ struct Modem {
     /** @brief 核对 TLS 设置并推进到 QMTOPEN。 */
     void tlsSetup(std::string_view caPath = "UFS:n3a.pem")
     {
+        tlsSetupTo("x", 8883U, caPath);
+    }
+
+    /** @brief 核对 TLS 设置并推进到指定候选地址的 QMTOPEN。 */
+    void tlsSetupTo(const char *host, unsigned port, std::string_view caPath = "UFS:n3a.pem")
+    {
         exchange("AT+QSSLCFG=\"sslversion\",2,3\r");
         exchange("AT+QSSLCFG=\"seclevel\",2,1\r");
         const auto caCommand = "AT+QSSLCFG=\"cacert\",2,\"" + std::string{caPath} + "\"\r";
@@ -126,11 +139,11 @@ struct Modem {
         exchange("AT+QSSLCFG=\"sni\",2,1\r");
         exchange("AT+QSSLCFG=\"session_cache\",2,0\r");
         exchange("AT+QMTCFG=\"ssl\",2,1,2\r");
-        protocolSetup();
+        protocolSetup(host, port);
     }
 
     /** @brief 核对 TLS 与明文共用的 QMT 配置。 */
-    void protocolSetup()
+    void protocolSetup(const char *host = "x", unsigned port = 8883U)
     {
         exchange("AT+QMTCFG=\"pdpcid\",2,1\r");
         exchange("AT+QMTCFG=\"version\",2,4\r");
@@ -145,13 +158,16 @@ struct Modem {
         expect(R"({"online":false})");
         feed("\r\nOK\r\n");
         tick();
-        expect("AT+QMTOPEN=2,\"x\",8883\r");
+        const auto open =
+            "AT+QMTOPEN=2,\"" + std::string{host} + "\"," + std::to_string(port) + "\r";
+        expect(open.c_str());
     }
 
-    /** @brief 应答完整的 OPEN、CONN、上线与订阅。 @param conn: 预期 CONNECT 命令。 */
-    void connect(const char *conn = "AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r")
+    /** @brief 应答完整的 OPEN、CONN、上线与订阅。 @param conn: 预期 CONNECT 命令。 @param open: 预期 OPEN 命令。 */
+    void connect(const char *conn = "AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r",
+                 const char *open = "AT+QMTOPEN=2,\"x\",8883\r")
     {
-        exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        exchange(open, "OK\r\n+QMTOPEN: 2,0\r\n");
         exchange(conn, "OK\r\n+QMTCONN: 2,0,0\r\n");
         exchange("AT+QMTSUB=2,1,\"p2/P2-001/req\",1\r", "OK\r\n+QMTSUB: 2,1,0,1\r\n");
         expect("AT+QMTPUBEX=2,2,1,1,\"p2/P2-001/online\",15\r");
@@ -1489,6 +1505,664 @@ uint32_t codeOf(std::string_view json)
     return code;
 }
 
+/** @brief 配置协议测试的内存设置后端、真实 Service 与有界交接夹具。 */
+struct CfgMock {
+    static constexpr size_t kKeySlots = 56U;
+    std::array<settings::Value, kKeySlots> values{};
+    settings::Service service{};
+    settings::GnssCaps caps{};
+    settings::Ticket pendingTicket{};
+    uint32_t cfgRev{};
+    uint32_t nextSeq{1U};
+    fw::Result pendingStatus{fw::Result::kOk};
+    int32_t pendingDetail{};
+    bool failApply{};
+    bool phoneConfirm{true};
+    bool factoryBypass{false};
+
+    static constexpr size_t index(settings::KeyId id) noexcept
+    {
+        return static_cast<size_t>(id);
+    }
+
+    /** @brief 写入文本快照。 @param id: 键。 @param text: 文本。 */
+    void setText(settings::KeyId id, std::string_view text) noexcept
+    {
+        auto &v = values[index(id)];
+        v.kind = settings::ValueKind::kString;
+        v.text = {};
+        v.textLen = 0U;
+        v.longText = {};
+        v.longTextLen = static_cast<uint8_t>(text.size());
+        std::copy(text.begin(), text.end(), v.longText.begin());
+        v.secretSet = !text.empty();
+    }
+
+    /** @brief 写入数值或布尔快照。 @param id: 键。 @param value: 数值。 */
+    void setNumber(settings::KeyId id, int32_t value) noexcept
+    {
+        auto &v = values[index(id)];
+        v = {};
+        const auto *spec = settings::keyAt(id);
+        v.kind = spec != nullptr && spec->type == settings::KeyKind::kBool
+                     ? settings::ValueKind::kBool
+                     : settings::ValueKind::kInt;
+        v.number = value;
+        v.boolVal = value != 0;
+    }
+
+    /** @brief 按规范文本写入字段并报告是否变化。 @param id: 键。 @param text: 规范文本。 @retval 值发生变化。 */
+    bool applyField(settings::KeyId id, std::string_view text) noexcept
+    {
+        const auto *spec = settings::keyAt(id);
+        if (spec == nullptr || index(id) >= values.size()) {
+            return false;
+        }
+        auto &v = values[index(id)];
+        if (spec->type == settings::KeyKind::kBool) {
+            const bool next = text == "1" || text == "true";
+            const bool old = v.kind == settings::ValueKind::kBool ? v.boolVal : v.number != 0;
+            if (old == next) {
+                return false;
+            }
+            setNumber(id, next ? 1 : 0);
+            return true;
+        }
+        if (spec->type == settings::KeyKind::kIntRange || spec->type == settings::KeyKind::kEnum) {
+            int32_t next = 0;
+            const auto [end, error] = std::from_chars(text.begin(), text.end(), next);
+            if (error != std::errc{} || end != text.end()) {
+                return false;
+            }
+            if (v.kind == settings::ValueKind::kInt && v.number == next) {
+                return false;
+            }
+            setNumber(id, next);
+            return true;
+        }
+        if (spec->type == settings::KeyKind::kText || spec->type == settings::KeyKind::kSource ||
+            spec->type == settings::KeyKind::kSatTrack) {
+            if (v.kind == settings::ValueKind::kString && v.fullTextView() == text &&
+                v.secretSet == !text.empty()) {
+                return false;
+            }
+            setText(id, text);
+            return true;
+        }
+        return false;
+    }
+
+    /** @brief 比较规范文本与当前快照。 @param id: 键。 @param text: 规范文本。 @retval 值不同。 */
+    bool fieldDiffers(settings::KeyId id, std::string_view text) const noexcept
+    {
+        if (index(id) >= values.size()) {
+            return true;
+        }
+        const auto *spec = settings::keyAt(id);
+        if (spec == nullptr) {
+            return true;
+        }
+        const auto &v = values[index(id)];
+        if (spec->type == settings::KeyKind::kBool) {
+            const bool next = text == "1" || text == "true";
+            const bool old = v.kind == settings::ValueKind::kBool ? v.boolVal : v.number != 0;
+            return old != next;
+        }
+        if (spec->type == settings::KeyKind::kIntRange || spec->type == settings::KeyKind::kEnum) {
+            int32_t next = 0;
+            const auto [end, error] = std::from_chars(text.begin(), text.end(), next);
+            if (error != std::errc{} || end != text.end()) {
+                return true;
+            }
+            return !(v.kind == settings::ValueKind::kInt && v.number == next);
+        }
+        if (spec->type == settings::KeyKind::kText || spec->type == settings::KeyKind::kSource ||
+            spec->type == settings::KeyKind::kSatTrack) {
+            return !(v.kind == settings::ValueKind::kString && v.fullTextView() == text &&
+                     v.secretSet == !text.empty());
+        }
+        return true;
+    }
+
+    /** @brief 初始化全键合法快照、能力域与真实设置服务。 */
+    void init() noexcept
+    {
+        caps.valid = true;
+        caps.enabled = true;
+        caps.pppSupported = true;
+        caps.navRateHz = 10U;
+        caps.navRatesHz = {1U, 2U, 5U, 10U, 20U};
+        caps.navRateCount = 5U;
+        settings::PeriodDomain period{};
+        period.values = {0U, 100U, 200U, 500U, 1000U};
+        period.count = 5U;
+        period.supported = true;
+        caps.outPeriods.fill(period);
+        caps.constMask = settings::const_bit::kGps | settings::const_bit::kBds |
+                         settings::const_bit::kGlo | settings::const_bit::kGal |
+                         settings::const_bit::kSbas;
+        service.bindBackend({.ctx = this,
+                             .post = &CfgMock::post,
+                             .poll = &CfgMock::poll,
+                             .cancel = &CfgMock::cancel,
+                             .get = &CfgMock::get,
+                             .gnssCaps = &CfgMock::gnssCaps,
+                             .gnssEnabled = &CfgMock::gnssEnabled,
+                             .postNetGroup = &CfgMock::postNetGroup,
+                             .hasCellular = &CfgMock::hasCellular});
+        for (const auto &spec : settings::keyTable()) {
+            settings::Domain dom{};
+            static_cast<void>(service.domain(spec.id, dom));
+            switch (spec.type) {
+            case settings::KeyKind::kBool:
+                setNumber(spec.id, 1);
+                break;
+            case settings::KeyKind::kIntRange:
+                setNumber(spec.id, dom.supported ? dom.minValue : 0);
+                break;
+            case settings::KeyKind::kEnum:
+                setNumber(spec.id, dom.supported && dom.enumCount != 0U ? dom.enumValues[0] : 0);
+                break;
+            case settings::KeyKind::kText:
+                setText(spec.id, "x");
+                break;
+            case settings::KeyKind::kSource:
+                setText(spec.id, "auto");
+                break;
+            case settings::KeyKind::kSatTrack:
+                setText(spec.id, "10,1,1,1,1,0");
+                break;
+            case settings::KeyKind::kMac:
+            case settings::KeyKind::kSn:
+            case settings::KeyKind::kHeight:
+            case settings::KeyKind::kSnPn:
+            default:
+                break;
+            }
+        }
+        setText(settings::KeyId::kNtripHost, "caster.test");
+        setNumber(settings::KeyId::kNtripPort, 2101);
+        setText(settings::KeyId::kNtripMount, "MOUNT");
+        setText(settings::KeyId::kNtripUser, "user");
+        setText(settings::KeyId::kNtripPass, "secret");
+        setNumber(settings::kNtripTls, 0);
+        setNumber(settings::kNtripRev2, 0);
+        setText(settings::KeyId::kNetApn, "apn");
+        setText(settings::KeyId::kNetUser, "netuser");
+        setText(settings::KeyId::kNetPass, "netpass");
+        setText(settings::KeyId::kMqttHost, "broker.test");
+        setNumber(settings::KeyId::kMqttPort, 8883);
+        setNumber(settings::KeyId::kMqttTls, 1);
+        setText(settings::KeyId::kMqttPass, "mqttpass");
+        setText(settings::kMqttClientId, "P2-001");
+        setText(settings::kMqttUser, "mqttuser");
+        setNumber(settings::KeyId::kMqttInterval, 5);
+        setNumber(settings::KeyId::kGnssRate, 2);
+        setNumber(settings::KeyId::kGnssGgaGateMinSats, 8);
+        setNumber(settings::kNetLostEnable, 1);
+        setNumber(settings::kNetLostThreshold, 300);
+        setNumber(settings::kNetLostBeep, 0);
+        setNumber(settings::kNetLostMask, 7);
+        setNumber(settings::kSpkVolume, 80);
+        setNumber(settings::kSpkMute, 300);
+        setNumber(settings::kSpkDelay, 10);
+        setNumber(settings::kSpkLostVolume, 80);
+        setNumber(settings::kSpkLostTone, 0);
+        setNumber(settings::kSpkLed, 1);
+        setNumber(settings::kSpkVibrate, 1);
+    }
+
+    static bool get(void *ctx, settings::KeyId id, settings::Value &out) noexcept
+    {
+        auto &self = *static_cast<CfgMock *>(ctx);
+        if (index(id) >= self.values.size()) {
+            return false;
+        }
+        out = self.values[index(id)];
+        const auto *spec = settings::keyAt(id);
+        if (spec != nullptr && spec->secret) {
+            out.secretSet = !out.fullTextView().empty();
+        }
+        return true;
+    }
+
+    static settings::PollState poll(void *ctx, const settings::Ticket &,
+                                    fw::CommandResult &out) noexcept
+    {
+        auto &self = *static_cast<CfgMock *>(ctx);
+        out = {.seq = 0U, .status = self.pendingStatus, .detail = self.pendingDetail};
+        return settings::PollState::kDone;
+    }
+
+    static void cancel(void *, const settings::Ticket &) noexcept {}
+
+    static fw::Result post(void *ctx, settings::Owner, const fw::Command &cmd, settings::Caller,
+                           settings::Ticket &out) noexcept
+    {
+        auto &self = *static_cast<CfgMock *>(ctx);
+        out = {.seq = self.nextSeq++, .slot = 0U, .owner = settings::Owner::kStorage};
+        self.pendingStatus = fw::Result::kOk;
+        self.pendingDetail = 0;
+        settings::AlarmPatch patch{};
+        if (cmd.argLen != sizeof(patch)) {
+            self.pendingStatus = fw::Result::kInvalidArg;
+            return fw::Result::kOk;
+        }
+        std::memcpy(&patch, cmd.args.data(), sizeof(patch));
+        const bool netLost = cmd.verb == settings::kSetNetLost;
+        const auto first = netLost ? settings::kNetLostEnable : settings::kSpkVolume;
+        const size_t count = netLost ? 4U : settings::kSpeakerFields;
+        bool changed = false;
+        std::array<char, 8U> number{};
+        for (size_t i = 0U; i < count; ++i) {
+            if ((patch.mask & (1U << i)) == 0U) {
+                continue;
+            }
+            const auto id = static_cast<settings::KeyId>(static_cast<size_t>(first) + i);
+            const auto [end, error] = std::to_chars(number.data(), number.data() + number.size(),
+                                                    static_cast<int32_t>(patch.values[i]));
+            if (error == std::errc{} &&
+                self.applyField(id, {number.data(), static_cast<size_t>(end - number.data())})) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            ++self.cfgRev;
+        }
+        return fw::Result::kOk;
+    }
+
+    static fw::Result postNetGroup(void *ctx, std::span<const settings::FieldWrite> fields,
+                                   settings::Caller, settings::Ticket &out) noexcept
+    {
+        auto &self = *static_cast<CfgMock *>(ctx);
+        out = {.seq = self.nextSeq++, .slot = 0U, .owner = settings::Owner::kNet};
+        self.pendingStatus = fw::Result::kOk;
+        self.pendingDetail = 0;
+        if (self.failApply && !fields.empty() &&
+            settings::cfgMeta(fields.front().id).group == settings::CfgGroup::kGnss) {
+            self.pendingStatus = fw::Result::kIoError;
+            self.pendingDetail = 1;
+            return fw::Result::kOk;
+        }
+        bool changed = false;
+        for (const auto &field : fields) {
+            if (self.applyField(field.id, field.value)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            ++self.cfgRev;
+        }
+        return fw::Result::kOk;
+    }
+
+    static settings::GnssCaps gnssCaps(void *ctx) noexcept
+    {
+        return static_cast<CfgMock *>(ctx)->caps;
+    }
+
+    static bool gnssEnabled(void *) noexcept
+    {
+        return true;
+    }
+
+    static bool hasCellular(void *) noexcept
+    {
+        return true;
+    }
+};
+
+/** @brief 配置协议测试夹具：真实设置服务、假异步交接与反应缓存。 */
+struct CfgFixture {
+    CfgMock mock;
+    Requests requests;
+    web::JsonWriter writer;
+    std::array<char, kRxBytes> rx{};
+    std::array<char, kTxBytes> tx{};
+    CfgWork *pending{};
+    uint32_t nextId{1U};
+    uint32_t stagedGeneration{};
+    bool rejectPost{};
+
+    CfgFixture() noexcept
+    {
+        mock.init();
+    }
+
+    static bool postCfg(void *ctx, CfgWork &work) noexcept
+    {
+        auto &self = *static_cast<CfgFixture *>(ctx);
+        if (self.rejectPost || self.pending != nullptr) {
+            return false;
+        }
+        self.pending = &work;
+        return true;
+    }
+
+    static bool getCfg(void *ctx, settings::KeyId id, settings::Value &out) noexcept
+    {
+        return static_cast<CfgFixture *>(ctx)->mock.service.get(id, out);
+    }
+
+    static bool domainCfg(void *ctx, settings::KeyId id, settings::Domain &out) noexcept
+    {
+        return static_cast<CfgFixture *>(ctx)->mock.service.domain(id, out);
+    }
+
+    static bool pairPolicy(void *ctx, bool &phone, bool &factory) noexcept
+    {
+        auto &self = *static_cast<CfgFixture *>(ctx);
+        phone = self.mock.phoneConfirm;
+        factory = self.mock.factoryBypass;
+        return true;
+    }
+
+    static uint32_t cfgRev(void *ctx) noexcept
+    {
+        return static_cast<CfgFixture *>(ctx)->mock.cfgRev;
+    }
+
+    CfgPort port() noexcept
+    {
+        return {.ctx = this,
+                .post = &CfgFixture::postCfg,
+                .get = &CfgFixture::getCfg,
+                .domain = &CfgFixture::domainCfg,
+                .pairPolicy = &CfgFixture::pairPolicy,
+                .cfgRev = &CfgFixture::cfgRev,
+                .peekEvent = nullptr,
+                .ackEvent = nullptr};
+    }
+
+    static uint8_t mapError(settings::Error error) noexcept
+    {
+        switch (error) {
+        case settings::Error::kOk:
+            return 0U;
+        case settings::Error::kUnknownKey:
+        case settings::Error::kUnsupported:
+            return 2U;
+        case settings::Error::kBadValue:
+            return 3U;
+        case settings::Error::kLocked:
+            return 7U;
+        case settings::Error::kBusy:
+        case settings::Error::kTimeout:
+            return 5U;
+        case settings::Error::kFailed:
+        default:
+            return 6U;
+        }
+    }
+
+    static uint8_t mapResult(const fw::CommandResult &result) noexcept
+    {
+        switch (result.status) {
+        case fw::Result::kOk:
+            return 0U;
+        case fw::Result::kNotSupported:
+            return 2U;
+        case fw::Result::kInvalidArg:
+            return 3U;
+        case fw::Result::kBusy:
+            return 5U;
+        case fw::Result::kIoError:
+            return result.detail == 1 ? 67U : 6U;
+        case fw::Result::kTimeout:
+        case fw::Result::kNoSpace:
+        case fw::Result::kNotFound:
+        case fw::Result::kInvalidState:
+        default:
+            return 6U;
+        }
+    }
+
+    /** @brief 以协议结果码结算当前作业，模拟 kLink 设置提交完成。 @param work: 在途作业。 @param code: 结果码。 */
+    void finish(CfgWork &work, uint8_t code) noexcept
+    {
+        work.outcome = {};
+        work.outcome.code = code;
+        work.outcome.cfgRev = mock.cfgRev;
+        if ((code == 3U || code == 7U || code == 67U) && work.request.count != 0U) {
+            auto id = work.request.items[0].id;
+            if (code == 67U) {
+                for (size_t i = 0U; i < work.request.count; ++i) {
+                    if (work.request.items[i].id == settings::KeyId::kGnssRate) {
+                        id = settings::KeyId::kGnssRate;
+                        break;
+                    }
+                }
+            }
+            work.outcome.errKind = 1U;
+            work.outcome.errKey = static_cast<uint8_t>(id);
+            const auto *spec = settings::keyAt(id);
+            if (spec != nullptr) {
+                work.outcome.errOwner = static_cast<uint8_t>(spec->owner);
+            }
+        }
+        work.done.store(true, std::memory_order_release);
+        TEST_ASSERT_TRUE(requests.complete());
+    }
+
+    /** @brief 模拟 kLink 异步提交并回填结果。 */
+    void pumpCfg() noexcept
+    {
+        TEST_ASSERT_NOT_NULL(pending);
+        auto *work = pending;
+        pending = nullptr;
+        const auto &request = work->request;
+        if (request.hasIfRev && request.ifRev != mock.cfgRev) {
+            finish(*work, 9U);
+            return;
+        }
+        if (request.count != 0U &&
+            settings::cfgMeta(request.items[0].id).group == settings::CfgGroup::kBearer) {
+            if (app::mqtt::staged::anyBusy()) {
+                finish(*work, 5U);
+                return;
+            }
+            bool changed = false;
+            for (size_t i = 0U; i < request.count; ++i) {
+                const auto &item = request.items[i];
+                const std::string_view text{request.values.data() + item.offset, item.len};
+                if (mock.fieldDiffers(item.id, text)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) {
+                finish(*work, 0U);
+                return;
+            }
+            ++stagedGeneration;
+            if (stagedGeneration == 0U) {
+                stagedGeneration = 1U;
+            }
+            app::mqtt::staged::activate(app::mqtt::StagedKind::kBearer, stagedGeneration);
+            work->outcome = {};
+            work->outcome.code = 0U;
+            work->outcome.cfgRev = mock.cfgRev;
+            work->outcome.generation = stagedGeneration;
+            work->outcome.staged = true;
+            work->done.store(true, std::memory_order_release);
+            TEST_ASSERT_TRUE(requests.complete());
+            return;
+        }
+        std::array<settings::FieldWrite, kMaxCfgItems> fields{};
+        for (size_t i = 0U; i < request.count; ++i) {
+            const auto &item = request.items[i];
+            fields[i] = {.id = item.id,
+                         .value = std::string_view{request.values.data() + item.offset, item.len}};
+        }
+        settings::Ticket ticket{};
+        const auto error = mock.service.setNetGroup(
+            std::span<const settings::FieldWrite>{fields.data(), request.count},
+            settings::Caller::kMqtt, ticket);
+        if (error != settings::Error::kOk) {
+            finish(*work, mapError(error));
+            return;
+        }
+        fw::CommandResult result{};
+        TEST_ASSERT_EQUAL(settings::PollState::kDone, mock.service.poll(ticket, result));
+        finish(*work, mapResult(result));
+    }
+
+    /** @brief 构造完整应答。 @retval 载荷。 */
+    std::string response() noexcept
+    {
+        return std::string(requests.response(writer, tx, rx, "test"));
+    }
+
+    /** @brief 提交并执行一条请求。 @param json: 请求。 @param secure: 是否已校验证书。 @retval 应答。 */
+    std::string call(std::string_view json, bool secure = true) noexcept
+    {
+        const bool oversized = json.size() > rx.size();
+        if (!oversized) {
+            std::memcpy(rx.data(), json.data(), json.size());
+            json = {rx.data(), json.size()};
+        }
+        const auto action = requests.handle(json, rx, {}, {}, 1U, oversized, {}, secure, port());
+        if (action == Dispatch::kDrop) {
+            return {};
+        }
+        if (action == Dispatch::kPending) {
+            pumpCfg();
+        }
+        return response();
+    }
+
+    uint32_t id() noexcept
+    {
+        return nextId++;
+    }
+};
+
+/** @brief 解析 JSON 应答，提供简单字段读取。 */
+struct ParsedJson {
+    std::array<web::JsonToken, 512U> tokens{};
+    web::JsonDoc doc;
+    std::array<char, 80U> scratch{};
+    std::string_view raw{};
+
+    explicit ParsedJson(std::string_view text) noexcept : raw(text)
+    {
+        TEST_ASSERT_EQUAL(web::JsonParseStatus::kOk,
+                          web::parseJson(text, tokens, {.maxDepth = 8U}, doc));
+    }
+
+    uint32_t u32(std::string_view path) noexcept
+    {
+        uint32_t value{};
+        TEST_ASSERT_TRUE_MESSAGE(doc.getUInt32(path, value), std::string{raw}.c_str());
+        return value;
+    }
+
+    std::string str(std::string_view path) noexcept
+    {
+        std::string_view value;
+        TEST_ASSERT_TRUE_MESSAGE(doc.getString(path, scratch, value), std::string{raw}.c_str());
+        return std::string{value};
+    }
+
+    bool boolean(std::string_view path) noexcept
+    {
+        bool value = false;
+        TEST_ASSERT_TRUE_MESSAGE(doc.getBool(path, value), std::string{raw}.c_str());
+        return value;
+    }
+};
+
+/** @brief 把快照值转成 cfg.set 的 JSON 文本。 @param mock: 夹具。 @param spec: 键定义。 @retval JSON 值。 */
+std::string cfgValueJson(const CfgMock &mock, const settings::KeySpec &spec)
+{
+    const auto &value = mock.values[CfgMock::index(spec.id)];
+    if (spec.type == settings::KeyKind::kBool) {
+        return value.boolVal || value.number != 0 ? "true" : "false";
+    }
+    if (spec.type == settings::KeyKind::kIntRange || spec.type == settings::KeyKind::kEnum) {
+        return std::to_string(value.number);
+    }
+    std::string out = "\"";
+    for (const char ch : value.fullTextView()) {
+        if (ch == '"' || ch == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+/** @brief 构造 cfg.get 请求。 @param id: 请求编号。 @param keys: 以逗号分隔的带引号键名。 @retval 请求。 */
+std::string cfgGetRequest(uint32_t id, std::string_view keys)
+{
+    return "{\"v\":1,\"id\":" + std::to_string(id) + ",\"op\":\"cfg.get\",\"args\":{\"keys\":[" +
+           std::string{keys} + "]}}";
+}
+
+/** @brief 构造 cfg.set 请求。 @param id: 请求编号。 @param items: 以逗号分隔的键值对。 @param ifRev: if_rev，未提供时省略。 @retval 请求。 */
+std::string cfgSetRequest(uint32_t id, std::string_view items,
+                          std::optional<uint32_t> ifRev = std::nullopt)
+{
+    std::string out = "{\"v\":1,\"id\":" + std::to_string(id) +
+                      ",\"op\":\"cfg.set\",\"args\":{\"items\":{" + std::string{items} + "}";
+    if (ifRev.has_value()) {
+        out += ",\"if_rev\":" + std::to_string(*ifRev);
+    }
+    out += "}}";
+    return out;
+}
+
+uint32_t cfgU32Field(std::string_view response, std::string_view path)
+{
+    ParsedJson parsed(response);
+    return parsed.u32(path);
+}
+
+std::string cfgStringField(std::string_view response, std::string_view path)
+{
+    ParsedJson parsed(response);
+    return parsed.str(path);
+}
+
+bool cfgHasField(std::string_view response, std::string_view path)
+{
+    ParsedJson parsed(response);
+    return parsed.doc.find(path) != web::kJsonNoToken;
+}
+
+bool cfgBoolField(std::string_view response, std::string_view path)
+{
+    ParsedJson parsed(response);
+    return parsed.boolean(path);
+}
+
+/** @brief 读取配置应答 `data.values` 中指定键的 JSON 标量。 @param response: 完整应答。 @param key: 键名（可含点）。 @retval 标量文本。 */
+std::string cfgValueAt(std::string_view response, std::string_view key)
+{
+    ParsedJson parsed(response);
+    const int32_t values = parsed.doc.find("data.values");
+    TEST_ASSERT_TRUE(parsed.doc.isObject(values));
+    const int32_t token = parsed.doc.findChild(values, key);
+    TEST_ASSERT_NOT_EQUAL(web::kJsonNoToken, token);
+    web::JsonType type{};
+    TEST_ASSERT_TRUE(parsed.doc.typeOf(token, type));
+    if (type == web::JsonType::kString) {
+        std::string_view value;
+        TEST_ASSERT_TRUE(parsed.doc.decodeString(token, parsed.scratch, value));
+        return std::string{value};
+    }
+    if (type == web::JsonType::kBool) {
+        bool value = false;
+        TEST_ASSERT_TRUE(parsed.doc.readBool(token, value));
+        return value ? "true" : "false";
+    }
+    int32_t value = 0;
+    TEST_ASSERT_TRUE(parsed.doc.readInt32(token, value));
+    return std::to_string(value);
+}
+
 /** @brief 验证 CA3 能力宣告、空槽、TLS 权限及请求长度与分片边界。 */
 void testCaProtocol()
 {
@@ -1532,6 +2206,20 @@ void testCaProtocol()
     const auto caps =
         reply(R"({"v":1,"id":7,"op":"dev.caps","args":{}})", false, RotationStore::kPort);
     TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("op":"cfg.ca.reset","ver":1)"));
+
+    // bearer 试连期间 MQTT CA 写/删回 BUSY，CA 查询不受影响。
+    app::mqtt::staged::activate(app::mqtt::StagedKind::kBearer, 77U);
+    const auto busySet = reply(
+        R"({"v":1,"id":8,"op":"cfg.ca.set","args":{"target":"mqtt","size":1,"page":0,"pages":1,"sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","pem_b64":"YQ=="}})",
+        true, RotationStore::kPort);
+    TEST_ASSERT_EQUAL_UINT(5U, codeOf(busySet));
+    const auto busyReset = reply(R"({"v":1,"id":9,"op":"cfg.ca.reset","args":{"target":"mqtt"}})",
+                                 true, RotationStore::kPort);
+    TEST_ASSERT_EQUAL_UINT(5U, codeOf(busyReset));
+    const auto busyGet = reply(R"({"v":1,"id":10,"op":"cfg.ca.get","args":{"target":"mqtt"}})",
+                               true, RotationStore::kPort);
+    TEST_ASSERT_EQUAL_UINT(0U, codeOf(busyGet));
+    app::mqtt::staged::reset();
 }
 
 /** @brief 核对信封词法、范围、合法时戳和状态精确重放。 */
@@ -1882,6 +2570,1235 @@ void testCacheAndSession()
         8U, codeOf(f.call(R"({"id":61,"v":1,"op":"fence.sync.commit","args":{"txn":12}})")));
 }
 
+/** @brief 验证 G6-2 cfg.* 白名单矩阵、校验原子性、分页、TLS 权限与重放。 */
+void testCfgProtocol()
+{
+    using namespace app::mqtt;
+    using namespace settings;
+    CfgFixture f;
+
+    // 未绑定配置端口时保持旧能力宣告：不出现 cfg.*，旧操作不变。
+    {
+        Requests old;
+        web::JsonWriter oldWriter;
+        std::array<char, kRxBytes> oldRx{};
+        std::array<char, kTxBytes> oldTx{};
+        constexpr std::string_view request = R"({"v":1,"id":1,"op":"dev.caps","args":{}})";
+        std::copy_n(request.begin(), request.size(), oldRx.begin());
+        TEST_ASSERT_EQUAL(Dispatch::kReply,
+                          old.handle({oldRx.data(), request.size()}, oldRx, {}, {}, 1U, false));
+        const auto response = old.response(oldWriter, oldTx, oldRx, "test");
+        TEST_ASSERT_NULL(std::strstr(response.data(), R"("op":"cfg.keys")"));
+        TEST_ASSERT_NOT_NULL(std::strstr(response.data(), R"("op":"alarm.remote")"));
+    }
+
+    // 绑定配置端口后宣告三个 cfg 操作，且 caps 本身不超过 1024 B 上行。
+    const auto caps =
+        f.call("{\"v\":1,\"id\":" + std::to_string(f.id()) + ",\"op\":\"dev.caps\",\"args\":{}}");
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(caps));
+    TEST_ASSERT_TRUE(caps.size() <= kTxBytes);
+    TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("op":"cfg.keys","ver":1)"));
+    TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("op":"cfg.get","ver":1)"));
+    TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("op":"cfg.set","ver":1)"));
+    TEST_ASSERT_NULL(std::strstr(caps.c_str(), R"("op":"cfg.ca.get")"));
+    TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("max_down_bytes":1500)"));
+    TEST_ASSERT_NOT_NULL(std::strstr(caps.c_str(), R"("max_up_bytes":1024)"));
+
+    // cfg.keys 固定分页：逐页检查 <=1024 B、页号/页数一致，并汇总键表。
+    struct KeyEntry {
+        std::string name;
+        std::string type;
+        std::string mode;
+    };
+    std::vector<KeyEntry> listed;
+    uint32_t pages = 0U;
+    for (uint32_t page = 0U;; ++page) {
+        std::string request =
+            "{\"v\":1,\"id\":" + std::to_string(f.id()) + ",\"op\":\"cfg.keys\",\"args\":{";
+        if (page != 0U) {
+            request += "\"page\":" + std::to_string(page);
+        }
+        request += "}}";
+        const auto response = f.call(request);
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(response));
+        TEST_ASSERT_TRUE(response.size() <= kTxBytes);
+        ParsedJson parsed(response);
+        TEST_ASSERT_EQUAL_UINT32(page, parsed.u32("data.page"));
+        if (page == 0U) {
+            pages = parsed.u32("data.pages");
+            TEST_ASSERT_TRUE(pages > 0U);
+        } else {
+            TEST_ASSERT_EQUAL_UINT32(pages, parsed.u32("data.pages"));
+        }
+        TEST_ASSERT_EQUAL_UINT32(f.mock.cfgRev, parsed.u32("data.cfg_rev"));
+        const int32_t keys = parsed.doc.find("data.keys");
+        TEST_ASSERT_TRUE(parsed.doc.isArray(keys));
+        TEST_ASSERT_TRUE(parsed.doc.childCount(keys) > 0U);
+        for (int32_t tok = parsed.doc.firstChild(keys); tok != web::kJsonNoToken;
+             tok = parsed.doc.nextSibling(tok, keys)) {
+            std::array<char, 80U> scratch{};
+            std::string_view name;
+            std::string_view type;
+            std::string_view mode;
+            TEST_ASSERT_TRUE(
+                parsed.doc.decodeString(parsed.doc.findChild(tok, "k"), scratch, name));
+            TEST_ASSERT_TRUE(
+                parsed.doc.decodeString(parsed.doc.findChild(tok, "type"), scratch, type));
+            TEST_ASSERT_TRUE(
+                parsed.doc.decodeString(parsed.doc.findChild(tok, "mode"), scratch, mode));
+            listed.push_back({std::string{name}, std::string{type}, std::string{mode}});
+        }
+        if (page + 1U >= pages) {
+            break;
+        }
+    }
+    const auto findEntry = [&](std::string_view name) -> const KeyEntry * {
+        for (const auto &entry : listed) {
+            if (entry.name == name) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    };
+    for (const auto &spec : keyTable()) {
+        const auto meta = cfgMeta(spec.id);
+        const auto *entry = findEntry(spec.name);
+        if (meta.mqtt == MqttMode::kNone) {
+            TEST_ASSERT_NULL(entry);
+            continue;
+        }
+        TEST_ASSERT_NOT_NULL(entry);
+        const char *mode = meta.mqtt == MqttMode::kRw       ? "rw"
+                           : meta.mqtt == MqttMode::kStaged ? "staged"
+                                                            : "ro";
+        TEST_ASSERT_EQUAL_STRING(mode, entry->mode.c_str());
+    }
+    TEST_ASSERT_NOT_NULL(findEntry("pair.phone_confirm"));
+    TEST_ASSERT_NOT_NULL(findEntry("pair.factory_bypass"));
+    TEST_ASSERT_EQUAL_STRING("staged", findEntry("mqtt.tls")->mode.c_str());
+    TEST_ASSERT_EQUAL_STRING("rw", findEntry("ntrip.tls")->mode.c_str());
+
+    // 分页越界与类型错误。
+    TEST_ASSERT_EQUAL_UINT32(3U, codeOf(f.call("{\"v\":1,\"id\":" + std::to_string(f.id()) +
+                                               ",\"op\":\"cfg.keys\",\"args\":{\"page\":" +
+                                               std::to_string(pages) + "}}")));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call("{\"v\":1,\"id\":" + std::to_string(f.id()) +
+                                               ",\"op\":\"cfg.keys\",\"args\":{\"page\":\"0\"}}")));
+
+    // 白名单 × 模式矩阵：rw/staged 同值成功且不增 cfg_rev；ro 写拒绝；未开放键读写拒绝。
+    const uint32_t matrixRev = f.mock.cfgRev;
+    for (const auto &spec : keyTable()) {
+        const auto meta = cfgMeta(spec.id);
+        const std::string keyword = "\"" + std::string{spec.name} + "\"";
+        const std::string value = cfgValueJson(f.mock, spec);
+        const auto getResponse = f.call(cfgGetRequest(f.id(), keyword));
+        if (meta.mqtt == MqttMode::kNone) {
+            TEST_ASSERT_EQUAL_UINT32(7U, codeOf(getResponse));
+            TEST_ASSERT_EQUAL_STRING(spec.name.data(),
+                                     cfgStringField(getResponse, "data.key").c_str());
+            const auto setResponse = f.call(cfgSetRequest(f.id(), keyword + ":" + value));
+            TEST_ASSERT_EQUAL_UINT32(7U, codeOf(setResponse));
+            TEST_ASSERT_EQUAL_STRING(spec.name.data(),
+                                     cfgStringField(setResponse, "data.key").c_str());
+            continue;
+        }
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(getResponse));
+        TEST_ASSERT_TRUE(getResponse.size() <= kTxBytes);
+        const auto &snapshot = f.mock.values[CfgMock::index(spec.id)];
+        const std::string expected =
+            spec.secret                             ? "***"
+            : spec.type == settings::KeyKind::kBool ? (snapshot.boolVal ? "true" : "false")
+            : spec.type == settings::KeyKind::kIntRange || spec.type == settings::KeyKind::kEnum
+                ? std::to_string(snapshot.number)
+                : std::string{snapshot.fullTextView()};
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), cfgValueAt(getResponse, spec.name).c_str());
+
+        const auto setResponse =
+            f.call(cfgSetRequest(f.id(), keyword + ":" + value, f.mock.cfgRev));
+        if (meta.mqtt == MqttMode::kRo) {
+            TEST_ASSERT_EQUAL_UINT32(7U, codeOf(setResponse));
+            TEST_ASSERT_EQUAL_STRING(spec.name.data(),
+                                     cfgStringField(setResponse, "data.key").c_str());
+        } else if (meta.mqtt == MqttMode::kStaged) {
+            TEST_ASSERT_EQUAL_UINT32(0U, codeOf(setResponse));
+            TEST_ASSERT_TRUE(cfgBoolField(setResponse, "data.applied"));
+            TEST_ASSERT_EQUAL_UINT32(matrixRev, cfgU32Field(setResponse, "data.cfg_rev"));
+        } else {
+            TEST_ASSERT_EQUAL_UINT32(0U, codeOf(setResponse));
+            TEST_ASSERT_TRUE(cfgBoolField(setResponse, "data.applied"));
+            TEST_ASSERT_EQUAL_UINT32(matrixRev, cfgU32Field(setResponse, "data.cfg_rev"));
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(matrixRev, f.mock.cfgRev);
+
+    // bearer 两段提交协议：同值 no-op、变化回暂存应答、TLS 切换须同单带 host/port、试连中 BUSY、明文只读。
+    {
+        CfgFixture b;
+        const uint32_t bearerRev = b.mock.cfgRev;
+        const auto sameValue = b.call(cfgSetRequest(b.id(), R"("mqtt.host":"broker.test")"));
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(sameValue));
+        TEST_ASSERT_TRUE(cfgBoolField(sameValue, "data.applied"));
+        TEST_ASSERT_FALSE(cfgHasField(sameValue, "data.staged"));
+        TEST_ASSERT_EQUAL_UINT32(bearerRev, cfgU32Field(sameValue, "data.cfg_rev"));
+        TEST_ASSERT_FALSE(app::mqtt::staged::anyBusy());
+
+        const auto missingHost = b.call(cfgSetRequest(b.id(), R"("mqtt.tls":false)"));
+        TEST_ASSERT_EQUAL_UINT32(1U, codeOf(missingHost));
+        const auto missingPeer =
+            b.call(cfgSetRequest(b.id(), R"("mqtt.tls":false,"mqtt.host":"broker.test")"));
+        TEST_ASSERT_EQUAL_UINT32(1U, codeOf(missingPeer));
+        const auto staged = b.call(cfgSetRequest(
+            b.id(), R"("mqtt.tls":false,"mqtt.host":"broker.test","mqtt.port":1883)"));
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(staged));
+        TEST_ASSERT_TRUE(cfgBoolField(staged, "data.staged"));
+        TEST_ASSERT_FALSE(cfgBoolField(staged, "data.applied"));
+        TEST_ASSERT_EQUAL_UINT32(bearerRev, cfgU32Field(staged, "data.cfg_rev"));
+        TEST_ASSERT_TRUE(app::mqtt::staged::busy(app::mqtt::StagedKind::kBearer));
+
+        const auto busy = b.call(cfgSetRequest(b.id(), R"("mqtt.host":"other.broker")"));
+        TEST_ASSERT_EQUAL_UINT32(5U, codeOf(busy));
+        TEST_ASSERT_FALSE(cfgHasField(busy, "data.key"));
+        const auto plaintext =
+            b.call(cfgSetRequest(b.id(), R"("mqtt.host":"plain.broker")"), false);
+        TEST_ASSERT_EQUAL_UINT32(7U, codeOf(plaintext));
+        const auto otherGroup = b.call(cfgSetRequest(b.id(), R"("ind.netlost.threshold_s":75)"));
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(otherGroup));
+        TEST_ASSERT_EQUAL_UINT32(bearerRev + 1U, b.mock.cfgRev);
+        app::mqtt::staged::reset();
+        TEST_ASSERT_FALSE(app::mqtt::staged::anyBusy());
+
+        // 明文会话即使网关空闲也保持只读。
+        const auto plainIdle =
+            b.call(cfgSetRequest(b.id(), R"("mqtt.host":"plain.broker")"), false);
+        TEST_ASSERT_EQUAL_UINT32(7U, codeOf(plainIdle));
+        // TLS 同值切换不受 host/port 约束。
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(b.call(cfgSetRequest(b.id(), R"("mqtt.tls":true)"))));
+    }
+
+    // 虚拟只读配对键读取与写拒绝。
+    const auto pairGet =
+        f.call(cfgGetRequest(f.id(), R"("pair.phone_confirm","pair.factory_bypass")"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(pairGet));
+    TEST_ASSERT_EQUAL_STRING("true", cfgValueAt(pairGet, "pair.phone_confirm").c_str());
+    TEST_ASSERT_EQUAL_STRING("false", cfgValueAt(pairGet, "pair.factory_bypass").c_str());
+    const auto pairSet = f.call(cfgSetRequest(f.id(), R"("pair.phone_confirm":false)"));
+    TEST_ASSERT_EQUAL_UINT32(7U, codeOf(pairSet));
+    TEST_ASSERT_EQUAL_STRING("pair.phone_confirm", cfgStringField(pairSet, "data.key").c_str());
+
+    // cfg.get 未知键、未开放键、重复键、空列表与 17 个键边界。
+    TEST_ASSERT_EQUAL_UINT32(2U, codeOf(f.call(cfgGetRequest(f.id(), R"("no.such_key")"))));
+    const auto noneGet = f.call(cfgGetRequest(f.id(), R"("bt.wl.add")"));
+    TEST_ASSERT_EQUAL_UINT32(7U, codeOf(noneGet));
+    TEST_ASSERT_EQUAL_STRING("bt.wl.add", cfgStringField(noneGet, "data.key").c_str());
+    TEST_ASSERT_EQUAL_UINT32(1U,
+                             codeOf(f.call(cfgGetRequest(f.id(), R"("ntrip.host","ntrip.host")"))));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call(cfgGetRequest(f.id(), ""))));
+    std::string keys16;
+    std::string keys17;
+    size_t keyCount = 0U;
+    for (const auto &spec : keyTable()) {
+        if (cfgMeta(spec.id).mqtt == MqttMode::kNone) {
+            continue;
+        }
+        const std::string keyword = "\"" + std::string{spec.name} + "\"";
+        if (keyCount < 16U) {
+            if (!keys16.empty()) {
+                keys16 += ",";
+            }
+            keys16 += keyword;
+        }
+        if (keyCount < 17U) {
+            if (!keys17.empty()) {
+                keys17 += ",";
+            }
+            keys17 += keyword;
+        }
+        ++keyCount;
+        if (keyCount >= 17U) {
+            break;
+        }
+    }
+    const auto get16 = f.call(cfgGetRequest(f.id(), keys16));
+    const uint32_t get16Code = codeOf(get16);
+    TEST_ASSERT_TRUE(get16Code == 0U || get16Code == 10U);
+    TEST_ASSERT_TRUE(get16.size() <= kTxBytes);
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(f.call(cfgGetRequest(f.id(), keys17))));
+
+    // 密钥读取：已设置返回 ***，清除后返回空串。
+    const auto secretGet = f.call(cfgGetRequest(f.id(), R"("ntrip.pass","mqtt.pass")"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(secretGet));
+    TEST_ASSERT_EQUAL_STRING("***", cfgValueAt(secretGet, "ntrip.pass").c_str());
+    TEST_ASSERT_EQUAL_STRING("***", cfgValueAt(secretGet, "mqtt.pass").c_str());
+    f.mock.setText(settings::KeyId::kNtripPass, "");
+    const auto unsetGet = f.call(cfgGetRequest(f.id(), R"("ntrip.pass")"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(unsetGet));
+    TEST_ASSERT_EQUAL_STRING("", cfgValueAt(unsetGet, "ntrip.pass").c_str());
+    f.mock.setText(settings::KeyId::kNtripPass, "secret");
+
+    // 同组多键原子提交与失败不半写。
+    uint32_t rev = f.mock.cfgRev;
+    const auto netLostSet = f.call(cfgSetRequest(
+        f.id(),
+        R"("ind.netlost.enable":false,"ind.netlost.threshold_s":45,"ind.netlost.mask":5,"ind.netlost.beep":true)",
+        rev));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(netLostSet));
+    TEST_ASSERT_TRUE(cfgBoolField(netLostSet, "data.applied"));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, cfgU32Field(netLostSet, "data.cfg_rev"));
+    TEST_ASSERT_FALSE(f.mock.values[CfgMock::index(settings::kNetLostEnable)].boolVal);
+    TEST_ASSERT_EQUAL_INT32(45, f.mock.values[CfgMock::index(settings::kNetLostThreshold)].number);
+    TEST_ASSERT_EQUAL_INT32(5, f.mock.values[CfgMock::index(settings::kNetLostMask)].number);
+    TEST_ASSERT_TRUE(f.mock.values[CfgMock::index(settings::kNetLostBeep)].boolVal);
+    const auto badMixed =
+        f.call(cfgSetRequest(f.id(), R"("ind.netlost.enable":true,"ind.netlost.mask":8)"));
+    TEST_ASSERT_EQUAL_UINT32(3U, codeOf(badMixed));
+    TEST_ASSERT_EQUAL_STRING("ind.netlost.mask", cfgStringField(badMixed, "data.key").c_str());
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+    TEST_ASSERT_FALSE(f.mock.values[CfgMock::index(settings::kNetLostEnable)].boolVal);
+    TEST_ASSERT_EQUAL_INT32(5, f.mock.values[CfgMock::index(settings::kNetLostMask)].number);
+
+    // 跨组拒绝与类型/范围错误。
+    TEST_ASSERT_EQUAL_UINT32(
+        1U, codeOf(f.call(cfgSetRequest(f.id(), R"("ind.netlost.enable":true,"spk.volume":30)"))));
+    const auto rangeResp = f.call(cfgSetRequest(f.id(), R"("spk.volume":101)"));
+    TEST_ASSERT_EQUAL_UINT32(3U, codeOf(rangeResp));
+    TEST_ASSERT_EQUAL_STRING("spk.volume", cfgStringField(rangeResp, "data.key").c_str());
+    const auto typeResp = f.call(cfgSetRequest(f.id(), R"("spk.led":1)"));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(typeResp));
+    TEST_ASSERT_FALSE(cfgHasField(typeResp, "data.key"));
+    const auto textResp = f.call(cfgSetRequest(f.id(), R"("ntrip.host":"bad host")"));
+    TEST_ASSERT_EQUAL_UINT32(3U, codeOf(textResp));
+    TEST_ASSERT_EQUAL_STRING("ntrip.host", cfgStringField(textResp, "data.key").c_str());
+    const auto sourceResp = f.call(cfgSetRequest(f.id(), R"("rtcm.source":"bad")"));
+    TEST_ASSERT_EQUAL_UINT32(3U, codeOf(sourceResp));
+    TEST_ASSERT_EQUAL_STRING("rtcm.source", cfgStringField(sourceResp, "data.key").c_str());
+
+    // spk、ntrip、gnss 与 report 组正常提交与同值不增版本。
+    rev = f.mock.cfgRev;
+    const auto spkSet = f.call(cfgSetRequest(
+        f.id(),
+        R"("spk.volume":42,"spk.mute_s":120,"spk.delay_s":5,"spk.lost_volume":33,"spk.lost_tone":2,"spk.led":false,"spk.vibrate":true)"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(spkSet));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+    TEST_ASSERT_EQUAL_INT32(42, f.mock.values[CfgMock::index(settings::kSpkVolume)].number);
+    TEST_ASSERT_FALSE(f.mock.values[CfgMock::index(settings::kSpkLed)].boolVal);
+    const auto spkSame = f.call(cfgSetRequest(f.id(), R"("spk.volume":42)"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(spkSame));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+
+    rev = f.mock.cfgRev;
+    const auto ntripSet = f.call(cfgSetRequest(
+        f.id(),
+        R"("ntrip.host":"new.caster","ntrip.port":2102,"ntrip.tls":true,"ntrip.pass":"newpass","ntrip.rev2":true)"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(ntripSet));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+    TEST_ASSERT_TRUE(f.mock.values[CfgMock::index(settings::kNtripTls)].boolVal);
+    TEST_ASSERT_TRUE(f.mock.values[CfgMock::index(settings::kNtripRev2)].boolVal);
+    TEST_ASSERT_EQUAL_STRING(
+        "new.caster",
+        std::string{f.mock.values[CfgMock::index(settings::KeyId::kNtripHost)].fullTextView()}
+            .c_str());
+
+    rev = f.mock.cfgRev;
+    const auto gnssSet =
+        f.call(cfgSetRequest(f.id(), R"("gnss.rate":5,"gnss.gga_gate.min_sats":12)"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(gnssSet));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+    TEST_ASSERT_EQUAL_INT32(5, f.mock.values[CfgMock::index(settings::KeyId::kGnssRate)].number);
+    TEST_ASSERT_EQUAL_INT32(
+        12, f.mock.values[CfgMock::index(settings::KeyId::kGnssGgaGateMinSats)].number);
+
+    rev = f.mock.cfgRev;
+    const auto reportSet = f.call(cfgSetRequest(f.id(), R"("mqtt.interval":17)"));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(reportSet));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1U, f.mock.cfgRev);
+    TEST_ASSERT_EQUAL_INT32(17,
+                            f.mock.values[CfgMock::index(settings::KeyId::kMqttInterval)].number);
+
+    // ntrip.tls 切换必须同单带 host 与 port；同值切换不受限制。
+    TEST_ASSERT_EQUAL_UINT32(
+        0U, codeOf(f.call(cfgSetRequest(
+                f.id(), R"("ntrip.host":"new.caster","ntrip.port":2102,"ntrip.tls":true)"))));
+    const auto missingTls = f.call(cfgSetRequest(f.id(), R"("ntrip.tls":false)"));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(missingTls));
+    TEST_ASSERT_FALSE(cfgHasField(missingTls, "data.key"));
+    const auto missingPort =
+        f.call(cfgSetRequest(f.id(), R"("ntrip.tls":false,"ntrip.host":"new.caster")"));
+    TEST_ASSERT_EQUAL_UINT32(1U, codeOf(missingPort));
+    TEST_ASSERT_EQUAL_UINT32(
+        0U, codeOf(f.call(cfgSetRequest(
+                f.id(), R"("ntrip.tls":false,"ntrip.host":"new.caster","ntrip.port":2102)"))));
+    TEST_ASSERT_FALSE(f.mock.values[CfgMock::index(settings::kNtripTls)].boolVal);
+    const uint32_t tlsSameRev = f.mock.cfgRev;
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(cfgSetRequest(f.id(), R"("ntrip.tls":false)"))));
+    TEST_ASSERT_EQUAL_UINT32(tlsSameRev, f.mock.cfgRev);
+
+    // if_rev 冲突携带当前 cfg_rev，且不写入。
+    const uint32_t ifRev = f.mock.cfgRev;
+    const auto ifOk = f.call(cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":60)", ifRev));
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(ifOk));
+    TEST_ASSERT_EQUAL_UINT32(ifRev + 1U, f.mock.cfgRev);
+    const auto conflict = f.call(cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":70)", ifRev));
+    TEST_ASSERT_EQUAL_UINT32(9U, codeOf(conflict));
+    TEST_ASSERT_EQUAL_UINT32(f.mock.cfgRev, cfgU32Field(conflict, "data.cfg_rev"));
+    TEST_ASSERT_EQUAL_INT32(60, f.mock.values[CfgMock::index(settings::kNetLostThreshold)].number);
+
+    // 写请求重放不重复执行；读请求重放返回原应答。
+    const std::string writeReq = cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":77)");
+    const auto writeFirst = f.call(writeReq);
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(writeFirst));
+    f.mock.setNumber(settings::kNetLostThreshold, 88);
+    TEST_ASSERT_TRUE(f.call(writeReq) == writeFirst);
+    TEST_ASSERT_EQUAL_INT32(88, f.mock.values[CfgMock::index(settings::kNetLostThreshold)].number);
+    const std::string readReq = cfgGetRequest(f.id(), R"("ind.netlost.threshold_s")");
+    const auto readFirst = f.call(readReq);
+    TEST_ASSERT_EQUAL_STRING("88", cfgValueAt(readFirst, "ind.netlost.threshold_s").c_str());
+    f.mock.setNumber(settings::kNetLostThreshold, 99);
+    TEST_ASSERT_TRUE(f.call(readReq) == readFirst);
+    const auto readNew = f.call(cfgGetRequest(f.id(), R"("ind.netlost.threshold_s")"));
+    TEST_ASSERT_EQUAL_STRING("99", cfgValueAt(readNew, "ind.netlost.threshold_s").c_str());
+
+    // 最近 cfg.get 应答被 8 项缓存驱逐后，同 ID 新请求必须按当前快照重建，不能误用旧载荷。
+    const uint32_t staleId = f.id();
+    f.mock.setNumber(settings::kNetLostThreshold, 88);
+    const auto staleGet = f.call(cfgGetRequest(staleId, R"("ind.netlost.threshold_s")"));
+    TEST_ASSERT_EQUAL_STRING("88", cfgValueAt(staleGet, "ind.netlost.threshold_s").c_str());
+    f.mock.setNumber(settings::kNetLostThreshold, 99);
+    for (uint32_t i = 0U; i < 8U; ++i) {
+        TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call("{\"v\":1,\"id\":" + std::to_string(f.id()) +
+                                                   ",\"op\":\"dev.caps\",\"args\":{}}")));
+    }
+    const auto rebuiltGet = f.call(cfgGetRequest(staleId, R"("ind.netlost.threshold_s")"));
+    TEST_ASSERT_EQUAL_STRING("99", cfgValueAt(rebuiltGet, "ind.netlost.threshold_s").c_str());
+
+    // 执行方 NACK → 67 CFG_APPLY_FAIL，持久值保持旧值。
+    const uint32_t applyRev = f.mock.cfgRev;
+    f.mock.failApply = true;
+    const auto nack = f.call(cfgSetRequest(f.id(), R"("gnss.rate":10)"));
+    TEST_ASSERT_EQUAL_UINT32(67U, codeOf(nack));
+    TEST_ASSERT_EQUAL_STRING("gnss.rate", cfgStringField(nack, "data.key").c_str());
+    TEST_ASSERT_EQUAL_STRING("gnss", cfgStringField(nack, "data.owner").c_str());
+    TEST_ASSERT_EQUAL_UINT32(applyRev, f.mock.cfgRev);
+    TEST_ASSERT_EQUAL_INT32(5, f.mock.values[CfgMock::index(settings::KeyId::kGnssRate)].number);
+    f.mock.failApply = false;
+
+    // 唯一交接槽忙时回 5 BUSY。
+    f.rejectPost = true;
+    const auto busy = f.call(cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":101)"));
+    TEST_ASSERT_EQUAL_UINT32(5U, codeOf(busy));
+    TEST_ASSERT_FALSE(cfgHasField(busy, "data.key"));
+    f.rejectPost = false;
+
+    // 明文会话只允许读。
+    const uint32_t plainRev = f.mock.cfgRev;
+    const auto plainKeys = f.call(
+        "{\"v\":1,\"id\":" + std::to_string(f.id()) + ",\"op\":\"cfg.keys\",\"args\":{}}", false);
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(plainKeys));
+    const auto plainGet = f.call(cfgGetRequest(f.id(), R"("ind.netlost.threshold_s")"), false);
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(plainGet));
+    const auto plainSet = f.call(cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":150)"), false);
+    TEST_ASSERT_EQUAL_UINT32(7U, codeOf(plainSet));
+    TEST_ASSERT_FALSE(cfgHasField(plainSet, "data.key"));
+    TEST_ASSERT_EQUAL_UINT32(plainRev, f.mock.cfgRev);
+    TEST_ASSERT_EQUAL_INT32(99, f.mock.values[CfgMock::index(settings::kNetLostThreshold)].number);
+
+    // 1500 B 可收，1501 B 回 10。
+    std::string atLimit = cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":130)");
+    atLimit.resize(kRxBytes, ' ');
+    TEST_ASSERT_EQUAL_UINT32(0U, codeOf(f.call(atLimit)));
+    std::string overLimit = cfgSetRequest(f.id(), R"("ind.netlost.threshold_s":131)");
+    overLimit.resize(kRxBytes + 1U, ' ');
+    TEST_ASSERT_EQUAL_UINT32(10U, codeOf(f.call(overLimit)));
+}
+
+/** @brief 验证 dev.cfg 事件按 QoS 1 非保留发布并在 PUBACK 后确认。 */
+void testCfgEvent()
+{
+    struct Queue {
+        app::mqtt::CfgEvent event{.seq = 3U,
+                                  .cfgRev = 9U,
+                                  .group = settings::CfgGroup::kNetLost,
+                                  .src = settings::Caller::kMqtt};
+        bool pending{true};
+        uint32_t acked{};
+    } queue;
+    Modem m;
+    m.cfg.interval = 3600U;
+    m.mqtt.bindCfgPort({.ctx = &queue,
+                        .peekEvent =
+                            +[](void *ctx, app::mqtt::CfgEvent &out) noexcept {
+                                auto &self = *static_cast<Queue *>(ctx);
+                                if (!self.pending) {
+                                    return false;
+                                }
+                                out = self.event;
+                                return true;
+                            },
+                        .ackEvent =
+                            +[](void *ctx, uint32_t seq) noexcept {
+                                auto &self = *static_cast<Queue *>(ctx);
+                                if (self.pending && self.event.seq == seq) {
+                                    self.pending = false;
+                                    self.acked = seq;
+                                }
+                            }});
+    m.tick();
+    m.plainSetup();
+    m.connect();
+    // 先消费掉首次遥测（QoS 0，结果 URC 的 msgId 为 0）。
+    m.tick();
+    m.feed(">");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,4,1,0,\"p2/P2-001/evt\","));
+    m.feed(">");
+    TEST_ASSERT_NOT_NULL(
+        std::strstr(m.wire.back().c_str(),
+                    R"({"v":1,"evt":"dev.cfg","cfg_rev":9,"group":"netlost","src":"mqtt"})"));
+    m.feed("OK\r\n+QMTPUBEX: 2,4,0\r\n");
+    m.tick();
+    TEST_ASSERT_FALSE(queue.pending);
+    TEST_ASSERT_EQUAL_UINT32(3U, queue.acked);
+
+    // 承载组结果带 applied 与失败 reason；成功只带 applied=true。
+    queue.event = {.seq = 4U,
+                   .cfgRev = 9U,
+                   .group = settings::CfgGroup::kBearer,
+                   .src = settings::Caller::kMqtt,
+                   .reason = app::mqtt::CfgApplyReason::kTls,
+                   .hasApplied = true,
+                   .applied = false};
+    queue.pending = true;
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,5,1,0,\"p2/P2-001/evt\","));
+    m.feed(">");
+    TEST_ASSERT_NOT_NULL(std::strstr(
+        m.wire.back().c_str(),
+        R"({"v":1,"evt":"dev.cfg","cfg_rev":9,"group":"bearer","src":"mqtt","applied":false,"reason":"tls"})"));
+    m.feed("OK\r\n+QMTPUBEX: 2,5,0\r\n");
+    m.tick();
+    TEST_ASSERT_FALSE(queue.pending);
+    TEST_ASSERT_EQUAL_UINT32(4U, queue.acked);
+
+    queue.event = {.seq = 5U,
+                   .cfgRev = 9U,
+                   .group = settings::CfgGroup::kBearer,
+                   .src = settings::Caller::kMqtt,
+                   .reason = app::mqtt::CfgApplyReason::kNone,
+                   .hasApplied = true,
+                   .applied = true};
+    queue.pending = true;
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,6,1,0,\"p2/P2-001/evt\","));
+    m.feed(">");
+    TEST_ASSERT_NOT_NULL(std::strstr(
+        m.wire.back().c_str(),
+        R"({"v":1,"evt":"dev.cfg","cfg_rev":9,"group":"bearer","src":"mqtt","applied":true})"));
+    m.feed("OK\r\n+QMTPUBEX: 2,6,0\r\n");
+    m.tick();
+    TEST_ASSERT_FALSE(queue.pending);
+}
+
+/** @brief 验证通用暂存状态机的 60 s 边界、代次核对与首个失败原因保留。 */
+void testStagedApply()
+{
+    using namespace app::mqtt;
+    staged::reset();
+    StagedApply state;
+    TEST_ASSERT_FALSE(state.active());
+    state.begin(StagedKind::kBearer, 7U);
+    TEST_ASSERT_TRUE(state.active() && state.matches(StagedKind::kBearer, 7U));
+    TEST_ASSERT_TRUE(staged::busy(StagedKind::kBearer) && staged::anyBusy());
+    TEST_ASSERT_FALSE(state.ack(6U, true, 100U));
+    TEST_ASSERT_EQUAL(StagedPhase::kReply, state.phase());
+    TEST_ASSERT_FALSE(state.apply(6U));
+    TEST_ASSERT_TRUE(state.ack(7U, true, 100U));
+    TEST_ASSERT_EQUAL(StagedPhase::kTrial, state.phase());
+    TEST_ASSERT_FALSE(state.expired(60099U));
+    TEST_ASSERT_TRUE(state.expired(60100U));
+    TEST_ASSERT_FALSE(state.apply(6U));
+    TEST_ASSERT_TRUE(state.apply(7U));
+    TEST_ASSERT_EQUAL(StagedPhase::kApply, state.phase());
+    TEST_ASSERT_FALSE(state.abort(6U, "tls"));
+    TEST_ASSERT_TRUE(state.abort(7U, "storage", true));
+    TEST_ASSERT_EQUAL(StagedPhase::kAbort, state.phase());
+    TEST_ASSERT_EQUAL_STRING("storage", state.reason());
+    TEST_ASSERT_TRUE(state.resetRequired());
+    TEST_ASSERT_TRUE(state.abort(7U, "mqtt", false));
+    TEST_ASSERT_EQUAL_STRING("storage", state.reason());
+    state.finish();
+    TEST_ASSERT_FALSE(state.active() || staged::anyBusy());
+
+    state.begin(StagedKind::kMqttCa, 8U);
+    TEST_ASSERT_FALSE(state.ack(8U, false, 100U));
+    TEST_ASSERT_EQUAL(StagedPhase::kAbort, state.phase());
+    TEST_ASSERT_EQUAL_STRING("mqtt", state.reason());
+    state.finish();
+
+    state.begin(StagedKind::kBearer, 9U);
+    TEST_ASSERT_FALSE(state.discard(8U));
+    TEST_ASSERT_TRUE(state.discard(9U));
+    TEST_ASSERT_EQUAL(StagedPhase::kDiscard, state.phase());
+    state.finish();
+
+    staged::activate(StagedKind::kBearer, 11U);
+    staged::deactivate(StagedKind::kBearer, 10U);
+    TEST_ASSERT_TRUE(staged::busy(StagedKind::kBearer));
+    staged::deactivate(StagedKind::kBearer, 11U);
+    TEST_ASSERT_FALSE(staged::anyBusy());
+
+    StagedApply wrap;
+    wrap.begin(StagedKind::kBearer, 12U);
+    TEST_ASSERT_TRUE(wrap.ack(12U, true, UINT32_MAX - 10U));
+    TEST_ASSERT_FALSE(wrap.expired(UINT32_MAX - 10U + kStagedTimeoutMs - 1U));
+    TEST_ASSERT_TRUE(wrap.expired(UINT32_MAX - 10U + kStagedTimeoutMs));
+    wrap.finish();
+}
+
+/** @brief 把文本写入以 NUL 结尾的定长字段。 @param field: 目标字段。 @param text: 文本。 */
+template <size_t N> void copyMqttField(std::array<char, N> &field, std::string_view text) noexcept
+{
+    field.fill('\0');
+    std::copy(text.begin(), text.end(), field.begin());
+}
+
+/** @brief 将 Config 字段同步到配置测试快照。 @param mock: 配置摘要。 @param id: 键。 @param field: 定长文本。 */
+template <size_t N>
+void setMockField(CfgMock &mock, settings::KeyId id, const std::array<char, N> &field) noexcept
+{
+    mock.setText(id, std::string_view{field.data()});
+}
+
+/** @brief bearer 两段提交转录测试的存储替身。 */
+struct BearerCtx {
+    Modem *modem{};
+    CfgMock mock{};
+    app::mqtt::Config candidate{};
+    app::mqtt::BearerWork *held{};
+    uint32_t generation{};
+    uint32_t cfgRev{4U};
+    uint32_t nextEventSeq{1U};
+    bool hasCandidate{};
+    bool netChanged{};
+    bool holdApply{};
+    bool applyOk{true};
+    bool eventPending{};
+    app::mqtt::CfgEvent event{};
+    unsigned applies{};
+    unsigned discards{};
+
+    /** @brief 绑定被测电机并重置候选与事件状态。 @param target: 记录替身。 */
+    void reset(Modem &target) noexcept
+    {
+        app::mqtt::staged::reset();
+        modem = &target;
+        mock.init();
+        candidate = {};
+        held = nullptr;
+        generation = 0U;
+        cfgRev = 4U;
+        nextEventSeq = 1U;
+        hasCandidate = false;
+        netChanged = false;
+        holdApply = false;
+        applyOk = true;
+        eventPending = false;
+        event = {};
+        applies = 0U;
+        discards = 0U;
+        syncMock();
+        target.mqtt.bindCfgPort(port());
+    }
+
+    /** @brief 使摘要快照与当前正式配置一致。 */
+    void syncMock() noexcept
+    {
+        mock.setNumber(settings::KeyId::kMqttTls, modem->cfg.tls ? 1 : 0);
+        mock.setNumber(settings::KeyId::kMqttPort, modem->cfg.port);
+        setMockField(mock, settings::KeyId::kMqttHost, modem->cfg.host);
+        setMockField(mock, settings::KeyId::kMqttPass, modem->cfg.pass);
+        setMockField(mock, settings::kMqttClientId, modem->cfg.clientId);
+        setMockField(mock, settings::kMqttUser, modem->cfg.user);
+    }
+
+    /** @brief 追加一条承载组结果事件。 @param applied: 是否提交。 @param reason: 失败原因。 */
+    void queueEvent(bool applied, app::mqtt::CfgApplyReason reason) noexcept
+    {
+        event = {.seq = nextEventSeq++,
+                 .cfgRev = cfgRev,
+                 .group = settings::CfgGroup::kBearer,
+                 .src = settings::Caller::kMqtt,
+                 .reason = reason,
+                 .hasApplied = true,
+                 .applied = applied};
+        eventPending = true;
+    }
+
+    /** @brief 结算同步或暂挂的正式提交。 @param ok: 提交是否成功。 */
+    void finishApply(bool ok) noexcept
+    {
+        auto *work = held;
+        TEST_ASSERT_NOT_NULL(work);
+        held = nullptr;
+        ++applies;
+        hasCandidate = false;
+        app::mqtt::staged::deactivate(app::mqtt::StagedKind::kBearer, work->generation);
+        if (ok && applyOk) {
+            modem->cfg = candidate;
+            ++cfgRev;
+            syncMock();
+            work->ok = true;
+            work->reason = app::mqtt::CfgApplyReason::kNone;
+            queueEvent(true, app::mqtt::CfgApplyReason::kNone);
+        } else {
+            work->ok = false;
+            work->reason = app::mqtt::CfgApplyReason::kStorage;
+            queueEvent(false, app::mqtt::CfgApplyReason::kStorage);
+        }
+        work->done.store(true, std::memory_order_release);
+    }
+
+    /** @brief 把一条 bearer 字段写入候选。 @param cfg: 候选。 @param id: 键。 @param text: 规范文本。 @param sn: 设备 SN。 @param hasMqtt: 含 mqtt.*。 @param hasNet: 含 net.*。 @retval 键可识别。 */
+    static bool applyItem(app::mqtt::Config &cfg, settings::KeyId id, std::string_view text,
+                          std::string_view sn, bool &hasMqtt, bool &hasNet) noexcept
+    {
+        using settings::KeyId;
+        if (id == KeyId::kMqttHost) {
+            copyMqttField(cfg.host, text);
+            hasMqtt = true;
+            return true;
+        }
+        if (id == KeyId::kMqttPort) {
+            int32_t port = 0;
+            const auto [end, error] = std::from_chars(text.begin(), text.end(), port);
+            if (error != std::errc{} || end != text.end() || port <= 0 || port > 65535) {
+                return false;
+            }
+            cfg.port = static_cast<uint16_t>(port);
+            hasMqtt = true;
+            return true;
+        }
+        if (id == KeyId::kMqttTls) {
+            cfg.tls = text == "1" || text == "true";
+            hasMqtt = true;
+            return true;
+        }
+        if (id == KeyId::kMqttPass) {
+            copyMqttField(cfg.pass, text);
+            hasMqtt = true;
+            return true;
+        }
+        if (id == settings::kMqttClientId) {
+            copyMqttField(cfg.clientId, text);
+            if (std::string_view{cfg.clientId.data()} == sn) {
+                cfg.clientId.fill('\0');
+            }
+            hasMqtt = true;
+            return true;
+        }
+        if (id == settings::kMqttUser) {
+            copyMqttField(cfg.user, text);
+            if (std::string_view{cfg.user.data()} == sn) {
+                cfg.user.fill('\0');
+            }
+            hasMqtt = true;
+            return true;
+        }
+        if (id == KeyId::kNetApn || id == KeyId::kNetUser || id == KeyId::kNetPass ||
+            id == KeyId::kNetAuth) {
+            hasNet = true;
+            return true;
+        }
+        return false;
+    }
+
+    static bool post(void *ctx, app::mqtt::CfgWork &work) noexcept
+    {
+        auto &self = *static_cast<BearerCtx *>(ctx);
+        if (self.hasCandidate) {
+            return false;
+        }
+        auto candidate = self.modem->cfg;
+        bool hasMqtt = false;
+        bool hasNet = false;
+        for (size_t i = 0U; i < work.request.count; ++i) {
+            const auto &item = work.request.items[i];
+            const std::string_view text{work.request.values.data() + item.offset, item.len};
+            if (!applyItem(candidate, item.id, text, self.modem->sn, hasMqtt, hasNet)) {
+                return false;
+            }
+        }
+        work.outcome = {};
+        work.outcome.cfgRev = self.cfgRev;
+        if (!hasNet && candidate == self.modem->cfg) {
+            work.outcome.code = 0U;
+            work.done.store(true, std::memory_order_release);
+            return true;
+        }
+        if (!hasNet && !hasMqtt) {
+            return false;
+        }
+        ++self.generation;
+        if (self.generation == 0U) {
+            self.generation = 1U;
+        }
+        self.candidate = candidate;
+        self.hasCandidate = true;
+        self.netChanged = hasNet;
+        app::mqtt::staged::activate(app::mqtt::StagedKind::kBearer, self.generation);
+        work.outcome.code = 0U;
+        work.outcome.generation = self.generation;
+        work.outcome.staged = true;
+        work.done.store(true, std::memory_order_release);
+        return true;
+    }
+
+    static bool bearerConfig(void *ctx, uint32_t &generation, app::mqtt::Config &out,
+                             bool &netChanged, bool &mqttChanged) noexcept
+    {
+        auto &self = *static_cast<BearerCtx *>(ctx);
+        if (!self.hasCandidate) {
+            return false;
+        }
+        generation = self.generation;
+        out = self.candidate;
+        netChanged = self.netChanged;
+        mqttChanged = true;
+        return true;
+    }
+
+    static bool settleBearer(void *ctx, app::mqtt::BearerWork &work) noexcept
+    {
+        auto &self = *static_cast<BearerCtx *>(ctx);
+        if (!self.hasCandidate || work.generation != self.generation) {
+            work.ok = false;
+            work.reason = app::mqtt::CfgApplyReason::kAborted;
+            work.done.store(true, std::memory_order_release);
+            return true;
+        }
+        if (work.apply) {
+            self.held = &work;
+            if (self.holdApply) {
+                work.done.store(false, std::memory_order_relaxed);
+                return true;
+            }
+            self.finishApply(self.applyOk);
+            return true;
+        }
+        ++self.discards;
+        self.hasCandidate = false;
+        app::mqtt::staged::deactivate(app::mqtt::StagedKind::kBearer, work.generation);
+        work.ok = true;
+        if (work.reason == app::mqtt::CfgApplyReason::kNone) {
+            work.reason = app::mqtt::CfgApplyReason::kAborted;
+        }
+        self.queueEvent(false, work.reason);
+        work.done.store(true, std::memory_order_release);
+        return true;
+    }
+
+    static bool peekEvent(void *ctx, app::mqtt::CfgEvent &out) noexcept
+    {
+        auto &self = *static_cast<BearerCtx *>(ctx);
+        if (!self.eventPending) {
+            return false;
+        }
+        out = self.event;
+        return true;
+    }
+
+    static void ackEvent(void *ctx, uint32_t seq) noexcept
+    {
+        auto &self = *static_cast<BearerCtx *>(ctx);
+        if (self.eventPending && self.event.seq == seq) {
+            self.eventPending = false;
+        }
+    }
+
+    static bool get(void *ctx, settings::KeyId id, settings::Value &out) noexcept
+    {
+        return static_cast<BearerCtx *>(ctx)->mock.service.get(id, out);
+    }
+
+    static bool domain(void *ctx, settings::KeyId id, settings::Domain &out) noexcept
+    {
+        return static_cast<BearerCtx *>(ctx)->mock.service.domain(id, out);
+    }
+
+    static bool pairPolicy(void *, bool &phone, bool &factory) noexcept
+    {
+        phone = true;
+        factory = false;
+        return true;
+    }
+
+    static uint32_t cfgRevFn(void *ctx) noexcept
+    {
+        return static_cast<BearerCtx *>(ctx)->cfgRev;
+    }
+
+    app::mqtt::CfgPort port() noexcept
+    {
+        return {.ctx = this,
+                .post = &BearerCtx::post,
+                .get = &BearerCtx::get,
+                .domain = &BearerCtx::domain,
+                .pairPolicy = &BearerCtx::pairPolicy,
+                .cfgRev = &BearerCtx::cfgRevFn,
+                .bearerConfig = &BearerCtx::bearerConfig,
+                .settleBearer = &BearerCtx::settleBearer,
+                .peekEvent = &BearerCtx::peekEvent,
+                .ackEvent = &BearerCtx::ackEvent};
+    }
+};
+
+/** @brief 建立带旧承载配置的 TLS 在线会话并消费首条遥测。 @param m: 被测电机。 @param b: 存储替身。 */
+void startBearerTlsSession(Modem &m, BearerCtx &b)
+{
+    m.cfg = {};
+    m.cfg.enable = true;
+    m.cfg.tls = true;
+    m.cfg.interval = 3600U;
+    m.cfg.port = 8883U;
+    copyMqttField(m.cfg.host, "old.broker");
+    copyMqttField(m.cfg.clientId, "oldclient");
+    copyMqttField(m.cfg.user, "olduser");
+    copyMqttField(m.cfg.pass, "oldpass");
+    b.reset(m);
+    m.tick();
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetupTo("old.broker", 8883U);
+    m.connect("AT+QMTCONN=2,\"oldclient\",\"olduser\",\"oldpass\"\r",
+              "AT+QMTOPEN=2,\"old.broker\",8883\r");
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,0,0,0,\"p2/P2-001/telemetry\","));
+    m.feed("\r\n> ");
+    m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+    m.tick();
+}
+
+/** @brief 从 AT 发布命令中提取 MQTT msgId。 @param command: QMTPUBEX 命令文本。 @retval msgId。 */
+unsigned publishId(std::string_view command) noexcept
+{
+    TEST_ASSERT_TRUE(command.starts_with("AT+QMTPUBEX=2,"));
+    const std::string text{command.substr(14U)};
+    unsigned id = 0U;
+    TEST_ASSERT_EQUAL(1, std::sscanf(text.c_str(), "%u,", &id));
+    return id;
+}
+
+/** @brief 对当前 QMTPUBEX 命令给定负载并完成发布。 @param m: 被测电机。 @param payload: 期望负载，空表示不校验。 @param result: 结果码。 */
+void finishCurrentPublish(Modem &m, std::string_view payload = {}, unsigned result = 0U)
+{
+    const unsigned id = publishId(m.wire.back());
+    m.feed("\r\n> ");
+    if (!payload.empty()) {
+        m.expect(std::string{payload}.c_str());
+    }
+    m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(id) + "," + std::to_string(result) + "\r\n");
+    m.tick();
+}
+
+/** @brief 在旧 TLS 会话上发送 cfg.set 并确认暂存应答；返回后 wire.back 为 offline 发布命令。 */
+void sendBearerCfgSet(Modem &m, uint32_t id, std::string_view items, uint32_t expectedRev)
+{
+    const auto request = cfgSetRequest(id, items);
+    m.rx("p2/P2-001/req", request, request.size());
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTPUBEX=2,"));
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), "\"p2/P2-001/resp\""));
+    const unsigned pubId = publishId(m.wire.back());
+    m.feed("\r\n> ");
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("staged":true,"applied":false)"));
+    const auto rev = "\"cfg_rev\":" + std::to_string(expectedRev);
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), rev.c_str()));
+    m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(pubId) + ",0\r\n");
+    m.tick();
+}
+
+/** @brief 完成旧会话离线公告与断开。返回后 wire.back 为候选试连的首条命令。 */
+void leaveOldSession(Modem &m)
+{
+    TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/online\"") != std::string::npos);
+    finishCurrentPublish(m, R"({"online":false})");
+    m.exchange("AT+QMTDISC=2\r", "OK\r\n+QMTDISC: 2,0\r\n");
+}
+
+/** @brief 应答当前 QMTSUB 命令成功。 */
+void acceptSubscribe(Modem &m)
+{
+    TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTSUB=2,"));
+    unsigned id = 0U;
+    TEST_ASSERT_EQUAL(1, std::sscanf(m.wire.back().c_str(), "AT+QMTSUB=2,%u,", &id));
+    m.feed("OK\r\n+QMTSUB: 2," + std::to_string(id) + ",0,1\r\n");
+    m.tick();
+}
+
+/** @brief 在重连后驱动遥测/dev.net 等前置发布，直到看到 dev.cfg 并核对结果。 */
+void drainToCfgEvent(Modem &m, bool applied, std::string_view reason = {})
+{
+    m.tick();
+    for (unsigned attempt = 0U; attempt < 6U; ++attempt) {
+        TEST_ASSERT_FALSE(m.wire.empty());
+        const auto command = m.wire.back();
+        if (command.starts_with("AT+QMTPUBEX=2,0,0,0,\"p2/P2-001/telemetry\"")) {
+            m.feed("\r\n> ");
+            m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+            m.tick();
+            m.tick();
+            continue;
+        }
+        TEST_ASSERT_TRUE(command.find("\"p2/P2-001/evt\"") != std::string::npos);
+        const unsigned id = publishId(command);
+        m.feed("\r\n> ");
+        const std::string payload = m.wire.back();
+        m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(id) + ",0\r\n");
+        m.tick();
+        if (payload.find("\"evt\":\"dev.cfg\"") != std::string::npos) {
+            TEST_ASSERT_NOT_NULL(std::strstr(payload.c_str(), "\"group\":\"bearer\""));
+            TEST_ASSERT_NOT_NULL(std::strstr(payload.c_str(), "\"src\":\"mqtt\""));
+            if (applied) {
+                TEST_ASSERT_NOT_NULL(std::strstr(payload.c_str(), R"("applied":true)"));
+                TEST_ASSERT_NULL(std::strstr(payload.c_str(), "\"reason\""));
+            } else {
+                const auto expected =
+                    "\"applied\":false,\"reason\":\"" + std::string{reason} + "\"";
+                TEST_ASSERT_NOT_NULL(std::strstr(payload.c_str(), expected.c_str()));
+            }
+            return;
+        }
+        m.tick();
+    }
+    TEST_FAIL_MESSAGE("dev.cfg event not published");
+}
+
+/** @brief 旧会话重连并核对 dev.cfg 失败原因。wire.back 须为旧配置首条 QFLST。 */
+void reconnectOldTlsAndExpect(Modem &m, std::string_view reason)
+{
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetupTo("old.broker", 8883U);
+    m.exchange("AT+QMTOPEN=2,\"old.broker\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"oldclient\",\"olduser\",\"oldpass\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    acceptSubscribe(m);
+    TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/online\"") != std::string::npos);
+    finishCurrentPublish(m, R"({"online":true})");
+    drainToCfgEvent(m, false, reason);
+}
+
+/** @brief 验证 bearer 试连成功：正式写入门槛、会话复用与 applied=true 事件。 */
+void testBearerStagedSuccess()
+{
+    Modem m;
+    BearerCtx b;
+    startBearerTlsSession(m, b);
+    const uint32_t oldRev = b.cfgRev;
+    b.holdApply = true;
+    sendBearerCfgSet(
+        m, 42U,
+        R"("mqtt.host":"new.broker","mqtt.port":1884,"mqtt.client_id":"newclient","mqtt.user":"newuser","mqtt.pass":"newpass")",
+        oldRev);
+    TEST_ASSERT_TRUE(b.hasCandidate && m.mqtt.bearerTrialActive());
+    leaveOldSession(m);
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetupTo("new.broker", 1884U);
+    m.exchange("AT+QMTOPEN=2,\"new.broker\",1884\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+    m.exchange("AT+QMTCONN=2,\"newclient\",\"newuser\",\"newpass\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+    acceptSubscribe(m);
+    TEST_ASSERT_EQUAL_UINT(0U, b.applies);
+    const auto pending = m.wire.size();
+    m.tick();
+    TEST_ASSERT_EQUAL_UINT64(pending, m.wire.size()); // 正式写入完成前不发布 online
+    b.finishApply(true);
+    TEST_ASSERT_EQUAL_UINT32(oldRev + 1U, b.cfgRev);
+    m.tick(); // 结算并复用新会话
+    TEST_ASSERT_TRUE(m.mqtt.takeBearerCommitAdopted());
+    TEST_ASSERT_FALSE(m.mqtt.takeBearerCommitAdopted());
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/online\"") != std::string::npos);
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), "AT+QMTPUBEX=2,"));
+    finishCurrentPublish(m, R"({"online":true})");
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    drainToCfgEvent(m, true);
+    TEST_ASSERT_FALSE(b.eventPending);
+    TEST_ASSERT_EQUAL_STRING("new.broker", m.cfg.host.data());
+    TEST_ASSERT_EQUAL_UINT16(1884U, m.cfg.port);
+    TEST_ASSERT_EQUAL_STRING("newclient", m.cfg.clientId.data());
+}
+
+/** @brief 验证候选失败/正式写失败回滚、失败原因与旧配置重连。 */
+void testBearerStagedRollback()
+{
+    enum class Failure { kTls, kMqtt, kPdp, kStorage };
+    for (const auto failure : {Failure::kTls, Failure::kMqtt, Failure::kPdp, Failure::kStorage}) {
+        Modem m;
+        BearerCtx b;
+        startBearerTlsSession(m, b);
+        const auto items =
+            failure == Failure::kPdp
+                ? R"("net.apn":"new.apn","mqtt.tls":false,"mqtt.host":"new.broker","mqtt.port":1883,"mqtt.client_id":"newclient")"
+                : R"("mqtt.host":"new.broker","mqtt.port":1884,"mqtt.client_id":"newclient")";
+        sendBearerCfgSet(m, 43U, items, b.cfgRev);
+        TEST_ASSERT_TRUE(m.mqtt.bearerTrialActive());
+        leaveOldSession(m);
+        if (failure == Failure::kPdp) {
+            m.exchange("AT+QMTCFG=\"ssl\",2,0\r");
+            m.exchange("AT+QMTCFG=\"pdpcid\",2,1\r", "\r\nERROR\r\n");
+            m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+            m.tick();
+            reconnectOldTlsAndExpect(m, "pdp");
+            continue;
+        }
+        m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+        if (failure == Failure::kTls) {
+            m.exchange("AT+QSSLCFG=\"sslversion\",2,3\r");
+            m.exchange("AT+QSSLCFG=\"seclevel\",2,1\r", "\r\nERROR\r\n");
+            m.tick();
+            m.tick(1000U);
+            reconnectOldTlsAndExpect(m, "tls");
+            continue;
+        }
+        m.tlsSetupTo("new.broker", 1884U);
+        m.exchange("AT+QMTOPEN=2,\"new.broker\",1884\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        if (failure == Failure::kMqtt) {
+            m.exchange("AT+QMTCONN=2,\"newclient\",\"olduser\",\"oldpass\"\r",
+                       "OK\r\n+QMTCONN: 2,0,4\r\n");
+            m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+            m.tick();
+            m.tick(1000U);
+            reconnectOldTlsAndExpect(m, "mqtt");
+            continue;
+        }
+        m.exchange("AT+QMTCONN=2,\"newclient\",\"olduser\",\"oldpass\"\r",
+                   "OK\r\n+QMTCONN: 2,0,0\r\n");
+        b.applyOk = false;
+        acceptSubscribe(m);
+        m.tick();
+        m.tick();
+        TEST_ASSERT_TRUE(m.wire.back().starts_with("AT+QMTCLOSE=2"));
+        m.exchange("AT+QMTCLOSE=2\r", "OK\r\n+QMTCLOSE: 2,0\r\n");
+        m.tick();
+        m.tick();
+        reconnectOldTlsAndExpect(m, "storage");
+    }
+}
+
+/** @brief 验证 60 s 试连窗口超时、迟到 OPEN 结果隔离与回滚。 */
+void testBearerStagedTimeout()
+{
+    Modem m;
+    BearerCtx b;
+    startBearerTlsSession(m, b);
+    sendBearerCfgSet(m, 44U, R"("mqtt.host":"new.broker","mqtt.port":1884)", b.cfgRev);
+    leaveOldSession(m);
+    m.exchange("AT+QFLST=\"UFS:n3a.pem\"\r", "+QFLST: \"UFS:n3a.pem\",3\r\nOK\r\n");
+    m.tlsSetupTo("new.broker", 1884U);
+    m.exchange("AT+QMTOPEN=2,\"new.broker\",1884\r");
+    m.tick(60000U);
+    TEST_ASSERT_TRUE(m.mqtt.stagedResetRequired());
+    TEST_ASSERT_TRUE(m.mqtt.bearerStagedActive());
+    TEST_ASSERT_EQUAL_UINT(0U, b.discards);
+    m.mqtt.stagedResetStarted(m.now);
+    m.ready = false;
+    m.feed("+QMTOPEN: 2,0\r\n");
+    m.tick();
+    TEST_ASSERT_FALSE(b.hasCandidate);
+    TEST_ASSERT_EQUAL_UINT(1U, b.discards);
+    TEST_ASSERT_FALSE(app::mqtt::staged::anyBusy());
+    m.ready = true;
+    m.tick();
+    reconnectOldTlsAndExpect(m, "timeout");
+}
+
+/** @brief 验证旧链路暂存应答发布失败时丢弃候选并保持旧会话。 */
+void testBearerStagedReplyFailure()
+{
+    Modem m;
+    BearerCtx b;
+    startBearerTlsSession(m, b);
+    const uint32_t oldRev = b.cfgRev;
+    const auto request = cfgSetRequest(46U, R"("mqtt.host":"bad.broker")");
+    m.rx("p2/P2-001/req", request, request.size());
+    m.tick();
+    TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/resp\"") != std::string::npos);
+    const unsigned pubId = publishId(m.wire.back());
+    m.feed("\r\n> ");
+    TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("staged":true,"applied":false)"));
+    m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(pubId) + ",2\r\n");
+    m.tick();
+    TEST_ASSERT_TRUE(b.hasCandidate); // 等待下一轮 pollStagedAbort 丢弃
+    m.tick();
+    TEST_ASSERT_FALSE(b.hasCandidate);
+    TEST_ASSERT_EQUAL_UINT(1U, b.discards);
+    TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    TEST_ASSERT_FALSE(app::mqtt::staged::anyBusy());
+    drainToCfgEvent(m, false, "mqtt");
+    TEST_ASSERT_EQUAL_UINT32(oldRev, b.cfgRev);
+    TEST_ASSERT_EQUAL_STRING("old.broker", m.cfg.host.data());
+}
+
+/** @brief 验证暂存应答或发布在途断链后，迟到完成不得恢复候选或提前结算新发布。 */
+void testBearerStagedLateCompletion()
+{
+    {
+        Modem m;
+        BearerCtx b;
+        startBearerTlsSession(m, b);
+        const auto request = cfgSetRequest(47U, R"("mqtt.host":"late.broker")");
+        m.rx("p2/P2-001/req", request, request.size());
+        m.tick();
+        TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/resp\"") != std::string::npos);
+        const unsigned respId = publishId(m.wire.back());
+        m.feed("\r\n> ");
+        TEST_ASSERT_NOT_NULL(std::strstr(m.wire.back().c_str(), R"("staged":true)"));
+        m.feed("+QMTSTAT: 2,1\r\nOK\r\n+QMTPUBEX: 2," + std::to_string(respId) + ",0\r\n");
+        m.tick();
+        m.tick();
+        TEST_ASSERT_FALSE(b.hasCandidate);
+        TEST_ASSERT_EQUAL_UINT(1U, b.discards);
+        TEST_ASSERT_FALSE(m.mqtt.bearerStagedActive());
+        m.tick(1000U);
+        reconnectOldTlsAndExpect(m, "aborted");
+    }
+    {
+        // 旧会话发布 msgId 的迟到完成不得结算新会话的 online 发布。
+        Modem m;
+        m.tick();
+        m.plainSetup();
+        m.connect();
+        m.cfg.interval = 3600U;
+        m.tick();
+        m.feed("\r\n> ");
+        m.feed("OK\r\n+QMTPUBEX: 2,0,0\r\n");
+        m.tick();
+        constexpr std::string_view request = R"({"v":1,"id":48,"op":"dev.status","args":{}})";
+        m.rx("p2/P2-001/req", request, request.size());
+        m.tick();
+        TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/resp\"") != std::string::npos);
+        const unsigned oldId = publishId(m.wire.back());
+        m.feed("\r\n> ");
+        m.feed("OK\r\n+QMTSTAT: 2,1\r\n");
+        m.tick();
+        m.feed("+QMTPUBEX: 2," + std::to_string(oldId) + ",0\r\n");
+        m.tick(1000U);
+        m.plainSetup();
+        m.exchange("AT+QMTOPEN=2,\"x\",8883\r", "OK\r\n+QMTOPEN: 2,0\r\n");
+        m.exchange("AT+QMTCONN=2,\"P2-001\",\"P2-001\",\"\"\r", "OK\r\n+QMTCONN: 2,0,0\r\n");
+        acceptSubscribe(m);
+        TEST_ASSERT_TRUE(m.wire.back().find("\"p2/P2-001/online\"") != std::string::npos);
+        const unsigned newId = publishId(m.wire.back());
+        TEST_ASSERT_NOT_EQUAL(oldId, newId);
+        m.feed("\r\n> ");
+        TEST_ASSERT_EQUAL_STRING(R"({"online":true})", m.wire.back().c_str());
+        m.feed("+QMTPUBEX: 2," + std::to_string(oldId) + ",0\r\n");
+        m.tick();
+        TEST_ASSERT_NOT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+        m.feed("OK\r\n+QMTPUBEX: 2," + std::to_string(newId) + ",0\r\n");
+        m.tick();
+        TEST_ASSERT_EQUAL(State::kOnline, m.mqtt.status(m.now).state);
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -1927,5 +3844,13 @@ int main()
     RUN_TEST(testMessageVectors);
     RUN_TEST(testV11Extensions);
     RUN_TEST(testCacheAndSession);
+    RUN_TEST(testCfgProtocol);
+    RUN_TEST(testCfgEvent);
+    RUN_TEST(testStagedApply);
+    RUN_TEST(testBearerStagedSuccess);
+    RUN_TEST(testBearerStagedRollback);
+    RUN_TEST(testBearerStagedTimeout);
+    RUN_TEST(testBearerStagedReplyFailure);
+    RUN_TEST(testBearerStagedLateCompletion);
     return UNITY_END();
 }

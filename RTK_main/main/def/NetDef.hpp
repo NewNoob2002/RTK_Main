@@ -101,6 +101,9 @@ inline constexpr uint16_t kNtripPhoneExtPatch =
 inline constexpr uint16_t kMqttClientIdPatch = 1U << 6U;
 inline constexpr uint16_t kMqttUserPatch = 1U << 7U;
 inline constexpr uint16_t kMqttCaCustomPatch = 1U << 8U;
+// 承载组字段：host/port/tls/pass/client_id/user（不含 enable 与 report 的 interval）。
+inline constexpr uint16_t kMqttBearerPatch =
+    (1U << 1U) | (1U << 2U) | (1U << 3U) | (1U << 4U) | kMqttClientIdPatch | kMqttUserPatch;
 
 /** MQTT 组写暂存，经事务令牌移交到 kLink 的 Storage 命令。 */
 struct MqttPatch {

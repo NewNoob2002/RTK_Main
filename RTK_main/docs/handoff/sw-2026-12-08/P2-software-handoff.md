@@ -2,6 +2,11 @@
 
 固件 V3.1.2（随附，含 CA 证书管理与 0x33 v2/v3）· 2026-12-08 修订 · 适用硬件 P2 v1.41（ESP32 4 MB Flash + EC600U 4G）
 
+> **⚠️ V3.1.4+（PR #4 起）联调注意**：
+> 1. **WebAuth 登录鉴权**：PR #4（`2eaedf3`）后，访问 `http://192.168.10.12/`、`/ota*` 与 `/ca*` 需先经 `/login` 或 `POST /auth/login` 取得 `rtk_sid` Cookie；未带 Cookie 直接 `curl` `/ca*` 或 `/ota*` 会返回 `401`（访问 `/` 重定向 `302 -> /login`）。
+> 2. **最新 Nav 字段定义**：`0x12` v1、`0x32` 与 `0x33` 统一错误码 `0–7`（含 `6` 参数无效、`7` CA 不可用）见 [`docs/handoff/sw-2026-12-14/Nav-App-0x12-0x32-0x33-fields.md`](../sw-2026-12-14/Nav-App-0x12-0x32-0x33-fields.md)。
+> 3. **G6 远程配置扩展**：MQTT `cfg.keys/get/set` 与 `dev.cfg` 见 [`docs/protocol/mqtt/cfg/README.md`](../../protocol/mqtt/cfg/README.md)。
+
 本手册说明 Nav App 蓝牙适配要求、设备与服务器之间的 MQTT 报文接口，以及 CA 证书上传与校验协议（第三部分）。
 
 ## 0. 随附测试固件
@@ -86,7 +91,7 @@ V3.1.2 的 0x33 与网页、控制台共用 MQTT 配置，支持 86 B 基本布�
 | 87 | 1 | ca_flags | bit0 = `ca_custom` | bit0 选自定义 CA，其余位须为 0 |
 | 88 | 1 | ca_state | 0 未导入，1 有效，2 过期或无效，3 设备时间未知 | 忽略 |
 | 89 | 1 | mqtt_state | v2+：当前 MQTT 连接状态（0–5，见下表） | 忽略 |
-| 90 | 1 | mqtt_error | v2+：当前失败原因码（0–5，见下表） | 忽略 |
+| 90 | 1 | mqtt_error | v2+：当前失败原因码（V3.1.2 为 0–5；V3.1.4+ 扩展至 0–7，见下表） | 忽略 |
 | 91 | 1 | tls | v3：0 明文，1 TLS 1.2 | 0 或 1；`0xFF` 保持当前值 |
 | 92 | 2 | interval_s | v3：上报间隔秒，小端 u16（1–3600） | 小端 u16，1–3600；`0` 保持当前值 |
 
@@ -123,6 +128,8 @@ V3.1.2 的 0x33 与网页、控制台共用 MQTT 配置，支持 86 B 基本布�
 | `0x03` | Broker 认证失败 | CONNACK 4 或 5，用户名/密码错误或未授权 |
 | `0x04` | Broker 拒绝连接 | CONNACK 1、2 或 3，协议版本、Client ID 或服务可用性问题 |
 | `0x05` | MQTT 连接异常 | 其他连接、订阅或会话异常 |
+| `0x06` | 参数或配置无效（V3.1.4+） | 0x33 SET 长度/版本不符、字段含空格或非法字符、端口/标志/间隔越界 |
+| `0x07` | 未导入有效 CA 或证书已过期（V3.1.4+） | `ca_custom=1` 但 MQTT CA 未导入或已过期 |
 
 开关关闭或恢复在线后，错误码为 `0x00`。App 在物联网平台页同时显示状态和非零失败原因，未知码显示「状态未知」或「连接异常」。0x33 返回的是设备状态，不是配置写入结果，也不透传模组原始错误码。
 
@@ -259,7 +266,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 | `limits.slots` | int | 围栏总槽数（P2 为 10，槽号 `0..slots-1`） |
 | `limits.max_points` | int | 单围栏最大顶点数（P2 为 40） |
 | `limits.types` | int | 报警档案类型数（P2 为 16） |
-| `limits.sounds` | int | 音型数（P2 为 4，`sound=0..3`）（2026-12-13 更新：随 G9 外置喇叭，`kLimitsSounds` 已提至 4，见 ADR-0027；该改动在 `integ/v2-foundation`，尚未合入 `main`） |
+| `limits.sounds` | int | 音型数（V3.1.2 为 1；V3.1.4+ PR #4 G9 外置喇叭已提至 `4`，`sound=0..3`；板载蜂鸣器单音，外置喇叭区分四种音型） |
 | `limits.max_inflight` | int | 最大并发未结请求数（P2 为 1） |
 
 若应答缺少 `ops`、`limits` 或 `fw`（旧固件），平台应关闭围栏与档案写入功能。
@@ -414,7 +421,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 | `type` | int | 档案编号，对应围栏记录的 `type` |
 | `profile_rev` / `if_profile_rev` | u32 | 档案全表修订号；`set` 必须带当前值，成功后 +1 |
 | `mode` | int | `0` 全关、`1` 声光、`2` 仅声、`3` 仅光 |
-| `sound` | int | 音型（P2 固定 0） |
+| `sound` | int | 音型索引（`0..limits.sounds-1`；V3.1.2 为 0，V3.1.4+ 为 `0..3`，板载蜂鸣器单音、外置喇叭区分四音型） |
 | `blink_ms` | int\|null | `null` 设备默认节奏、`0` 常亮、`100..2000` 闪烁周期 ms |
 | `motor` | int | 振动 `0/1`（实际输出与围栏记录的开关取交集） |
 
@@ -513,7 +520,7 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 
 建议：批量替换事务 UI（设备宣告 `fence.sync.*` 时开放）、多边形前置校验（3–40 点、首尾重合、跨日界线）、报警档案编辑与业务类型名映射、`alarm.remote` 远程报警与 `p2/<SN>/telemetry` / 扩展 `dev.status` 监控、`fence.alarm` 地图高亮与事件时间线、多设备分组下发。
 
-以下由设备决定，平台不能改：P2 硬件上限（10 槽 / 40 点 / 16 档案 / 1 音型 / 下行 1500 B / 上行 1024 B / `max_inflight=1`）、版本号由设备分配、EC600U 仅支持 TLS 1.2、双向 TLS（未实现）。运行期 CA 更新见 2.6 与第三部分。
+以下由设备决定，平台不能改：P2 硬件上限（10 槽 / 40 点 / 16 档案 / 音型数按 `dev.caps.limits.sounds`：V3.1.2 为 1、V3.1.4+ 为 4 / 下行 1500 B / 上行 1024 B / `max_inflight=1`）、版本号由设备分配、EC600U 仅支持 TLS 1.2、双向 TLS（未实现）。运行期 CA 更新见 2.6 与第三部分。
 
 ---
 
@@ -586,6 +593,8 @@ SET 负载 8 B，`[0]=1` 时设备回 `01 01`，约 250 ms 后重启进入 Wi-Fi
 ## 3.5 网页接口（Wi-Fi 配置模式）
 
 设备进入 Wi-Fi 网页配置模式（0x28 或控制台 `radio wifi`）后，在 `http://192.168.10.12/` 提供以下接口，网页“系统 → 证书”页调用同一组接口。
+
+> **注（V3.1.4+）**：PR #4 起所有 `/ca*` 接口要求 `rtk_sid` 登录 Cookie，使用 `curl` 前需先登录保存 Cookie（例如 `curl -c /tmp/rtk.cookie -H 'Content-Type: application/json' -d '{"username":"admin","password":"<口令>"}' http://192.168.10.12/auth/login`），并在下方命令附加 `-b /tmp/rtk.cookie`。
 
 ```sh
 # 查询

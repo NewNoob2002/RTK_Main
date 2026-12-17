@@ -87,8 +87,9 @@ struct AppContext {
     // 仅 Wi-Fi 模式扩至 5120 B（蓝牙模式无开销），保障 kLink 余栈 >1 KB。
     static constexpr size_t kLinkStackBytes = 3584;
     static constexpr size_t kWifiLinkStackBytes = 5120;
-    // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kNet 余 1216 B、kIo 余 1184 B，各收紧 512 B 仍留 ~700 B 余量。
-    static constexpr size_t kNetStackBytes = 3072;
+    // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kIo 余 1184 B，收紧 512 B 仍留 ~700 B 余量。
+    // G6-5 HIL：cfg 协议 + 承载组 TLS→明文试连在 4096 B 下 kNet 峰值 3200 B（3072 B 时栈溢出重启），故恢复 4096 B 留 ~900 B。
+    static constexpr size_t kNetStackBytes = 4096;
 #if RTK_GNSS_ENABLED
     static constexpr size_t kIoStackBytes = 3072;
 #endif

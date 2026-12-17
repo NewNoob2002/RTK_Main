@@ -73,22 +73,28 @@
 
 ## Wi-Fi 配置负载 `web_load.py`
 
+> **认证说明（V3.1.4+ WebAuth）**：默认先调用 `POST /auth/login`（`--user` / `--password`）换取 `rtk_sid` Cookie，随后在 `GET /` 与 `ws://<host>/ws` 请求中自动携带该 Cookie；兼容无鉴权旧固件时可传 `--no-auth`。
+
 离线自检使用 Python 3 标准库。台架运行使用 curl 和 IDF Python 环境中的
 `websockets`（已验证 17.3）。让主机连接设备 SoftAP 后运行。
 
 ```sh
 python3 -I tools/hil/web_load.py --selftest
 python -I tools/hil/web_load.py \
+    --user admin --password 12345678 \
     --duration 600 --json-out builds/h1-logs/p2-baseline.json
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--host` | `192.168.10.12` | 设备地址 |
+| `--user` | `admin` | WebAuth 登录用户名 |
+| `--password` | `12345678` | WebAuth 登录密码 |
+| `--no-auth` | 关闭 | 跳过 WebAuth 登录（兼容无鉴权旧固件） |
 | `--stage` | `all` | 运行全部阶段，或单选 `home`、`status`、`ack` |
 | `--duration` | `600` | 从首个周期状态帧开始计时的秒数 |
 | `--json-out` | 无 | 将标准输出中的 JSON 同时写到指定路径 |
-| `--selftest` | 关闭 | 离线自检 |
+| `--selftest` | 关闭 | 离线自检（覆盖 WebAuth 登录 Cookie 提取、首页采样、缺帧与 ack） |
 
 `home` 和 `ack` 各采样 20 次，输出中位数和 P90，单位为毫秒。`status` 按相邻状态帧的
 到达间隔统计缺帧，超过 1.5 s 时累计 `round(gap_s) - 1`，全量帧到首个周期帧也按此规则。
@@ -117,3 +123,12 @@ $P -u -I tools/hil/spp_sv3_phone.py <MAC> --wifi                 # 0x28，最后
 
 `--ppp-supported` 用于 UM98x；CM680 不支持 PPP，0x33 设置应立即回 `02 02`。
 `--wifi` 最后一项通过重连失败判定蓝牙已关闭（BlueZ 对已复位设备常要等监督超时才报断开）。
+
+## 其他 HIL 脚本一览
+
+| 脚本 | 用途 | 常用入口 |
+| --- | --- | --- |
+| `spp_stress.py` | 经典蓝牙 SPP 压测（`rtt`/`win`/`up`/`upwin`/`bad`），校验往返时延、流水线吞吐与字节窗口流控 | `python3 -I tools/hil/spp_stress.py --help` |
+| `spp_gnss_sub.py` | K4 PHONE GNSS 订阅/查询（`0x04`/`0x05`/`0x1F`/`0x21`/`0x22`/`0x23`）与原始语句/协议帧并发分拣验证 | `python3 -u -I tools/hil/spp_gnss_sub.py <MAC>` |
+| `ca_test_tool.py` | CA 测试证书样本生成与本地 mock HTTP `/ca*` 契约校验（不接触真实硬件） | `python3 -I tools/hil/ca_test_tool.py --help` |
+| `bt_outdoor_hil.py` | 室外 HIL 蓝牙 SPP 记录脚本（C5 / F1–F3 / B5）：订阅 1 Hz GGA，实时解析并带双时间戳落盘 | `python3 tools/hil/bt_outdoor_hil.py <MAC> --out <dir>` |

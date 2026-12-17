@@ -33,11 +33,12 @@ target_compile_options(legacy_eeprom_test PRIVATE -Wall -Wextra -Werror -Wshadow
     $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>)
 foreach(scenario none bad_len bad_len_large unset golden v31 boundaries invalid control_text
                  preserve existing_type
-                 write_failure readback_failure marker_failure scratch_failure freset)
+                 write_failure readback_failure marker_failure scratch_failure freset
+                 power_loss_cuts read_error_transient)
     add_test(NAME legacy_eeprom_${scenario} COMMAND legacy_eeprom_test ${scenario}
         "${root}/test/fixtures/legacy_eeprom/v27_snpn.bin")
 endforeach()
 
-foreach(scenario init future old short)
+foreach(scenario init future old short power_loss_cuts read_error)
     add_test(NAME cfg_layout_${scenario} COMMAND legacy_eeprom_test layout_${scenario} unused)
 endforeach()

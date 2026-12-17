@@ -118,7 +118,7 @@ def main() -> int:
     parser.add_argument(
         "--no-size-check",
         action="store_true",
-        help="Skip the 72 KiB cap on the stdlib fallback; only valid with --no-precompressed "
+        help="Skip the 96 KiB cap on the stdlib fallback; only valid with --no-precompressed "
         "(build-post.mjs uses it to obtain the canonical HTML, the shipped zopfli gzip is capped separately)",
     )
     args = parser.parse_args()

@@ -619,7 +619,6 @@ private:
     core::LinkManager link_manager_{};
     core::PairWindow pair_window_{};
     unsigned whitelistAdmissions_ = 0U;
-    portMUX_TYPE pair_mux_{};
 
     /** @brief 处理控制台开窗请求。 @param cmd: 窗口参数。 @param result: 操作结果。 @note 仅 kLink。 */
     void openPairing(const fw::Command &cmd, fw::CommandResult &result) noexcept;

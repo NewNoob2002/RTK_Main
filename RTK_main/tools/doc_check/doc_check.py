@@ -60,16 +60,20 @@ def run_lizard(files):
     if not files:
         return []
     exe = ["lizard"] if is_code_lizard() else ["uvx", "--offline", "lizard"]
-    cmd = exe +["-l", "cpp", "-l", "c", "--csv"] + [str(f) for f in files]
+    cmd = exe + ["-l", "cpp", "-l", "c", "--csv"] + [str(f) for f in files]
     try:
-        out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False).stdout
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
     except FileNotFoundError:
         print("doc_check: 找不到 lizard 或 uvx", file=sys.stderr)
         sys.exit(2)
-    if not out.strip():
-        print("doc_check: lizard 没有输出（本机缓存里没有 lizard？先由人工运行一次 `uvx lizard --version`）",
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        print(f"doc_check: lizard 执行失败（{msg}；若缺少离线缓存请先运行 `uvx lizard --version`）",
               file=sys.stderr)
         sys.exit(2)
+    out = proc.stdout
+    if not out.strip():
+        return []
     funcs = []
     for row in csv.reader(io.StringIO(out)):
         if len(row) < 11:
@@ -182,6 +186,84 @@ def component_of(path):
     return "main"
 
 
+_stripped_cache = {}
+
+
+def stripped_lines_of(path):
+    """移除注释与字面量后的行列表（保留行号），避免注释/字符字面量中的 '{'/'}' 干扰作用域判定。"""
+    if path not in _stripped_cache:
+        text = "\n".join(lines_of(path))
+        out = []
+        i, n = 0, len(text)
+        while i < n:
+            ch = text[i]
+            nxt = text[i + 1] if i + 1 < n else ""
+            if ch == "/" and nxt == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+            elif ch == "/" and nxt == "*":
+                i += 2
+                while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                i += 2
+            elif ch == '"' or (ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))):
+                q = ch
+                out.append(q)
+                i += 1
+                while i < n and text[i] != q:
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                if i < n:
+                    out.append(q)
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+        _stripped_cache[path] = "".join(out).split("\n")
+    return _stripped_cache[path]
+
+
+def enclosing_class_at(hpath, line_idx):
+    """回溯 hpath 中 line_idx 所在的最内层 class/struct 名（只用于区分同名成员声明）。"""
+    lines = stripped_lines_of(hpath)
+    depth = 0
+    for j in range(line_idx, -1, -1):
+        s = lines[j]
+        for ch in reversed(s):
+            if ch == "}":
+                depth += 1
+            elif ch == "{":
+                if depth == 0:
+                    head = " ".join(lines[max(0, j - 3) : j + 1]).split(";")[-1]
+                    ms = re.findall(r"\b(?:class|struct)\s+([A-Za-z_]\w*)\b", head)
+                    if ms:
+                        return ms[-1]
+                    return None
+                depth -= 1
+    return None
+
+
+def header_candidate_matches(hpath, line_idx, qname):
+    """防止跨类/跨模块误借用文档块或 override 豁免：带类限定的成员函数只匹配同类声明。"""
+    if "::" not in qname:
+        return enclosing_class_at(hpath, line_idx) is None
+    owner = qname.split("::")[-2]
+    if not owner or owner == "(anonymous)":
+        return True
+    # 项目命名约定：类/结构体为 PascalCase，命名空间为 snake_case。
+    if owner[0].isupper():
+        return enclosing_class_at(hpath, line_idx) == owner
+    # 命名空间自由函数不得匹配某类成员（尤其不能借用某类的 override 声明）。
+    return enclosing_class_at(hpath, line_idx) is None
+
+
 def check_function(f, hdr_index):
     """返回问题描述列表；空列表表示合格。"""
     path, qname, long_name, start, end = f
@@ -201,7 +283,8 @@ def check_function(f, hdr_index):
         def_stem = os.path.splitext(path)[0]
         params = set(split_params(long_name))
         cands = sorted(
-            hdr_index.get(component_of(path)).get(short, []),
+            [c for c in hdr_index.get(component_of(path)).get(short, [])
+             if header_candidate_matches(c[0], c[1], qname)],
             key=lambda c: (os.path.splitext(c[0])[0] != def_stem, os.path.dirname(c[0]) != def_dir, c[0], c[1]),
         )
         fallback_block = None

@@ -249,6 +249,12 @@ CELLULAR_CAPS = {
     "mqtt.pass": {"maxLen": 63},
     "mqtt.interval": {"min": 1, "max": 3600},
 }
+NETLOST_CAPS = {
+    "ind.netlost.enable": [0, 1],
+    "ind.netlost.threshold_s": {"min": 10, "max": 3600},
+    "ind.netlost.beep": [0, 1],
+    "ind.netlost.mask": {"min": 1, "max": 7},
+}
 MQTT_SCENARIOS = {
     "mqtt-online": "蜂窝已就绪，MQTT 在线并周期发布遥测。",
     "mqtt-warn": "蜂窝已就绪，MQTT 在线且收到服务器报警（warn=1）。",
@@ -304,6 +310,7 @@ SCENARIOS = {
     "ota-busy": "上传及回滚返回 409 busy。",
     "ota-info-fail": "固件信息端点返回 500 flash。",
     "factory-locked": "解锁一律返回 bad_value。",
+    "netlost-omit": "能力包含断网告警键，但 config 快照省略（模拟 1024 B 截断）。",
     "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
     **FENCE_SCENARIOS,
 }
@@ -548,7 +555,14 @@ class MockState:
             "gga_gate": {"enabled": False, "min_sats": 8},
             "bt.pair_next": 0,
             "factory.sn": "P2A0001",
+            "ind.netlost.enable": True,
+            "ind.netlost.threshold_s": 300,
+            "ind.netlost.beep": False,
+            "ind.netlost.mask": 7,
         }
+        if scenario == "netlost-omit":
+            for key in NETLOST_CAPS:
+                self.config.pop(key, None)
         self.output_overrides: dict[str, int] = {"RMC": 300} if scenario == "catalog-ignored" else {}
         if not self.no_const:
             self.config.update(
@@ -800,6 +814,7 @@ class MockState:
             "bt.wl.del": {"min": 17, "max": 17},
             "bt.pair_next": [0, 1],
             "factory.sn": {"min": 1, "max": 16},
+            **NETLOST_CAPS,
             "corr.links": ["bt", "cell"] if self.cellular else ["bt"],
         }
         if self.scenario in TELEMETRY_SCENARIOS:
@@ -2380,6 +2395,11 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         self.state.wl_version += 1
                         out_msgs.append({"t": "ack", "id": rid, "ok": True})
                         out_msgs.append({"t": "config", **self.state.config})
+            elif key in NETLOST_CAPS:
+                error = None if self._set_netlost(key, val) else "bad_value"
+                out_msgs.append({"t": "ack", "id": rid, "ok": error is None, **({"err": error} if error else {})})
+                if error is None:
+                    out_msgs.append({"t": "config", **self.state.config})
             elif key in CELLULAR_CAPS:
                 if not self.state.cellular:
                     error = "unsupported"
@@ -2437,6 +2457,20 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 ws_send_json(sock, send_lock, msg)
             if send_bt_wl is not None:
                 self._send_status(sock, send_lock, 0, include_bt=send_bt_wl)
+
+    def _set_netlost(self, key: str, val: str) -> bool:
+        """校验并更新断网告警配置，调用方持状态锁。"""
+        domain = NETLOST_CAPS[key]
+        if domain == [0, 1]:
+            if val not in VALID_BOOL:
+                return False
+            value: object = val == "1"
+        else:
+            if not re.fullmatch(r"0|[1-9][0-9]*", val) or not domain["min"] <= int(val) <= domain["max"]:
+                return False
+            value = int(val)
+        self.state.config[key] = value
+        return True
 
     def _set_cellular(self, key: str, val: str) -> bool:
         """校验并更新蜂窝场景配置，调用方持状态锁。"""
@@ -2864,7 +2898,9 @@ def check_scenario(
             assert cellular_frame["caps"]["net.enable"] == [0, 1]
             assert cellular_frame["caps"]["net.pass"] == {"maxLen": 31}
         opcode, payload = client.recv_next()
-        assert opcode == 0x1 and json.loads(payload)["t"] == "config"
+        assert opcode == 0x1
+        initial_config = json.loads(payload)
+        assert initial_config["t"] == "config"
         status = client.recv_until("status")
         if scenario != "corr-phone":
             assert status["corr"] == {
@@ -2906,6 +2942,17 @@ def check_scenario(
             command(3, "diag.tasks")
             tasks = client.recv_until("diag.tasks")
             assert tasks["id"] == 3 and tasks["task_count"] == 14 and tasks["tasks"]["web_srv"]["stack"] == 6144
+            set_key(4, "ind.netlost.threshold_s", "450")
+            expect_ack(4)
+            assert client.recv_until("config")["ind.netlost.threshold_s"] == 450
+            set_key(5, "ind.netlost.mask", "0")
+            expect_ack(5, "bad_value")
+            set_key(6, "ind.netlost.mask", "5")
+            expect_ack(6)
+            assert client.recv_until("config")["ind.netlost.mask"] == 5
+        elif scenario == "netlost-omit":
+            assert hello["caps"]["ind.netlost.enable"] == [0, 1]
+            assert all(key not in initial_config for key in NETLOST_CAPS)
         elif scenario == "diag-trunc":
             command(1, "diag")
             diag = client.recv_until("diag")

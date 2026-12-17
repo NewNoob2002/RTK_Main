@@ -6,13 +6,13 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "fw/Sanitize.hpp"
+
 namespace app::oled {
 namespace {
 
 constexpr uint32_t kFnvOffsetBasis = 2166136261U;
 constexpr uint32_t kFnvPrime = 16777619U;
-constexpr char kMinPrintableAscii = ' ';
-constexpr char kMaxPrintableAscii = '~';
 constexpr uint32_t kMvPerVolt = 1000U;
 constexpr uint32_t kMvPerCentiVolt = 10U;
 constexpr int64_t kE9Scale = 1000000000LL;
@@ -1151,16 +1151,7 @@ void FrameTracker::commitPage(uint8_t page, const PageHashes &hashes) noexcept
 
 void sanitizeCopy(std::string_view src, std::span<char> dst) noexcept
 {
-    if (dst.empty()) {
-        return;
-    }
-    const size_t maxChars = dst.size() - 1U;
-    const size_t count = std::min(src.size(), maxChars);
-    for (size_t i = 0U; i < count; ++i) {
-        const char ch = src[i];
-        dst[i] = ((ch >= kMinPrintableAscii) && (ch <= kMaxPrintableAscii)) ? ch : '?';
-    }
-    dst[count] = '\0';
+    static_cast<void>(fw::sanitizeDisplayAscii(src, dst, '?'));
 }
 
 AlarmSnapshot makeTestAlarm(std::string_view type) noexcept
@@ -1195,7 +1186,9 @@ void formatLabelValue(std::string_view label, std::string_view value, std::span<
             if (pos >= maxChars) {
                 break;
             }
-            out[pos++] = ((ch >= kMinPrintableAscii) && (ch <= kMaxPrintableAscii)) ? ch : '?';
+            const auto byte = static_cast<unsigned char>(ch);
+            out[pos++] =
+                (byte >= fw::kAsciiPrintableMin && byte <= fw::kAsciiPrintableMax) ? ch : '?';
         }
     };
     appendClean(label);

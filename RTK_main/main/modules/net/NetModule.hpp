@@ -96,6 +96,7 @@ public:
                 kNtripRequestBytes> ntripTx{}; ///< NTRIP 发送缓冲；空闲时借给 httpProbe 作暂存
         std::array<uint8_t, kRxChunkBytes> rxChunk{};
         uint32_t apnRev = 0U;
+        uint32_t bearerApnGeneration = 0U; // 0=正式 APN；非 0=当前试连候选代次
         uint32_t enableRevision = 0U;
         uint32_t standbyUntilMs = 0U;
         uint32_t lastNavProbeMs = 0U;

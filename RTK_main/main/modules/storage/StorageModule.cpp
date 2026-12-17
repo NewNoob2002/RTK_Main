@@ -6,20 +6,24 @@
 #include <algorithm>
 #include <bit>
 #include <array>
+#include <charconv>
 #include <cinttypes>
 #include <cstring>
 #include <string_view>
 #include "board/BoardProfile.hpp"
+#include "def/GnssSubDef.hpp"
 #include "def/StorageDef.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
 #include "modules/net/NetStore.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "rtos/EspStatus.hpp"
 #include "sdkconfig.h"
+#include "settings/Registry.hpp"
 
 extern "C" {
 #include "nvs.h"
@@ -27,6 +31,304 @@ extern "C" {
 
 namespace app {
 namespace {
+constinit portMUX_TYPE s_cfg_work_mux = portMUX_INITIALIZER_UNLOCKED;
+constinit std::array<settings::FieldWrite, mqtt::kMaxCfgItems> s_cfg_fields{};
+
+/** @brief 承载组暂存/结算的大对象草稿区。 @note 仅 kLink 顺序使用、不可重入；放静态区是因为 G6-5 HIL 实测 stageBearer 帧 1184 B 叠加 NVS 写导致 kLink 3584 B 栈溢出。 */
+struct BearerScratch {
+    ApnConfig oldApn{};
+    ApnConfig apn{};
+    mqtt::Config oldMqtt{};
+    mqtt::Config mqtt{};
+    mqtt::BearerCandidate candidate{};
+};
+constinit BearerScratch s_bearer{};
+
+/** @brief 把候选中的承载字段覆盖到正式 MQTT 配置副本。 @param from: 候选配置。 @param[in,out] to: 正式配置副本，其余字段保持。 @note 纯函数。 */
+void copyBearerFields(const mqtt::Config &from, mqtt::Config &to) noexcept
+{
+    to.host = from.host;
+    to.port = from.port;
+    to.tls = from.tls;
+    to.pass = from.pass;
+    to.clientId = from.clientId;
+    to.user = from.user;
+}
+
+/** @brief 把设置服务提交错误映射为 cfg 协议码。 @param error: 设置服务错误码。 @retval 协议结果码。 */
+uint8_t cfgCodeFromError(settings::Error error) noexcept
+{
+    switch (error) {
+    case settings::Error::kOk:
+        return mqtt::kCfgCodeOk;
+    case settings::Error::kBusy:
+    case settings::Error::kTimeout:
+        return mqtt::kCfgCodeBusy;
+    case settings::Error::kBadValue:
+        return mqtt::kCfgCodeRange;
+    case settings::Error::kLocked:
+        return mqtt::kCfgCodeUnauthorized;
+    case settings::Error::kUnsupported:
+    case settings::Error::kUnknownKey:
+        return mqtt::kCfgCodeUnsupported;
+    case settings::Error::kFailed:
+    default:
+        return mqtt::kCfgCodeStorage;
+    }
+}
+
+constexpr int32_t kCfgBadRequestDetail = 2;
+
+/** @brief 校验 cfg.set 切换 TLS 时是否同单携带 host 与 port。 @param request: 交接请求。 @param tlsId: TLS 键。 @param hostId: host 键。 @param portId: port 键。 @param currentTls: 当前正式 TLS 状态。 @retval 约束满足。 @note 纯函数。 */
+bool cfgTlsSwitchValid(const mqtt::CfgRequest &request, settings::KeyId tlsId,
+                       settings::KeyId hostId, settings::KeyId portId, bool currentTls) noexcept
+{
+    bool hasTls = false;
+    bool hasHost = false;
+    bool hasPort = false;
+    uint16_t tlsOffset = 0U;
+    for (size_t i = 0U; i < request.count; ++i) {
+        const auto id = request.items[i].id;
+        if (id == tlsId) {
+            hasTls = true;
+            tlsOffset = request.items[i].offset;
+        } else if (id == hostId) {
+            hasHost = true;
+        } else if (id == portId) {
+            hasPort = true;
+        }
+    }
+    if (!hasTls || tlsOffset >= request.values.size()) {
+        return true;
+    }
+    const bool nextTls = request.values[tlsOffset] == '1';
+    return nextTls == currentTls || (hasHost && hasPort);
+}
+
+/** @brief 写入承载组双写提交标记（含目标 cfg_rev，供掉电前滚防重增）。 @param candidate: 候选元信息。 @param targetRev: 提交完成后目标 cfg_rev。 @retval 写入成功。 @note 仅 kLink，可阻塞。 */
+bool writeBearerCommitMarker(const mqtt::BearerCandidate &candidate, uint32_t targetRev) noexcept
+{
+    const unsigned bits = (candidate.netChanged ? store::BearerCommitMarker::kNetFlag : 0U) |
+                          (candidate.mqttChanged ? store::BearerCommitMarker::kMqttFlag : 0U);
+    // kNetFlag/kMqttFlag 仅占低 2 位，窄化安全。
+    const auto flags = static_cast<uint8_t>(bits);
+    const store::BearerCommitMarker marker{
+        .flags = flags, .generation = candidate.generation, .targetRev = targetRev};
+    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(marker)>>(marker);
+    return store::writeBlob(store::kBearerCommitKey, raw) == ESP_OK;
+}
+
+/**
+ * @brief 读取承载组双写提交标记，兼容旧版 8 B（v1）记录，并区分缺键与读错。
+ * @param[out] out: 有效标记。
+ * @param[out] hasTargetRev: true 表示 v2 含 targetRev。
+ * @param[out] ioError: true 表示读取发生瞬态存储错误（不得误清标记或候选）。
+ * @retval true 存在且有效。
+ * @note 启动期，可阻塞。
+ */
+bool readBearerCommitMarker(store::BearerCommitMarker &out, bool &hasTargetRev,
+                            bool &ioError) noexcept
+{
+    hasTargetRev = false;
+    ioError = false;
+    std::array<uint8_t, sizeof(store::BearerCommitMarker)> raw{};
+    size_t len = 0U;
+    const auto status = store::readBlob(store::kBearerCommitKey, raw, len);
+    if (status != ESP_OK) {
+        ioError = status != ESP_ERR_NVS_NOT_FOUND && status != ESP_ERR_NVS_INVALID_LENGTH &&
+                  status != ESP_ERR_NVS_TYPE_MISMATCH;
+        return false;
+    }
+    const auto marker = std::bit_cast<store::BearerCommitMarker>(raw);
+    if (len == sizeof(store::BearerCommitMarker)) {
+        if (!marker.valid()) {
+            return false;
+        }
+        out = marker;
+        hasTargetRev = true;
+        return true;
+    }
+    if (len == store::BearerCommitMarker::kV1Bytes && marker.validV1()) {
+        out = marker;
+        return true;
+    }
+    return false;
+}
+
+/** @brief 把设置服务轮询结果映射为 cfg 协议码。 @param state: 轮询状态。 @param result: 命令结果。 @retval 协议结果码。 */
+uint8_t cfgCodeFromResult(settings::PollState state, const fw::CommandResult &result) noexcept
+{
+    if (state != settings::PollState::kDone) {
+        return mqtt::kCfgCodeStorage;
+    }
+    switch (result.status) {
+    case fw::Result::kOk:
+        return mqtt::kCfgCodeOk;
+    case fw::Result::kBusy:
+        return mqtt::kCfgCodeBusy;
+    case fw::Result::kInvalidArg:
+        return result.detail == kCfgBadRequestDetail ? mqtt::kCfgCodeBadRequest
+                                                     : mqtt::kCfgCodeRange;
+    case fw::Result::kNotSupported:
+        return mqtt::kCfgCodeUnsupported;
+    case fw::Result::kIoError:
+        return result.detail == kGnssApplyFailDetail ? mqtt::kCfgCodeApplyFail
+                                                     : mqtt::kCfgCodeStorage;
+    case fw::Result::kInvalidState:
+        return result.detail == kCfgConflictDetail ? mqtt::kCfgCodeConflict : mqtt::kCfgCodeStorage;
+    case fw::Result::kTimeout:
+    case fw::Result::kNoSpace:
+    case fw::Result::kNotFound:
+    default:
+        return mqtt::kCfgCodeStorage;
+    }
+}
+
+/** @brief 把交接作业的键值复制为设置服务字段视图。 @param work: 交接作业。 @retval 字段数。 */
+size_t stageCfgFields(const mqtt::CfgWork &work) noexcept
+{
+    const std::span values{work.request.values};
+    for (size_t i = 0U; i < work.request.count; ++i) {
+        const auto &item = work.request.items[i];
+        const auto slice = values.subspan(item.offset, item.len);
+        s_cfg_fields[i] = {.id = item.id, .value = std::string_view{slice.data(), slice.size()}};
+    }
+    return work.request.count;
+}
+
+/** @brief 将已校验文本写入定长 NUL 结尾字段。 @param field: 目标字段。 @param text: 文本。 @note 纯函数。 */
+template <size_t N>
+void assignBearerText(std::array<char, N> &field, std::string_view text) noexcept
+{
+    field.fill('\0');
+    std::copy(text.begin(), text.end(), field.begin());
+}
+
+/** @brief 把与 SN 相同的身份归一化为空（固件回落 SN）。 @param field: 身份字段。 @param sn: 设备 SN。 @note 纯函数。 */
+template <size_t N>
+void normalizeBearerIdentity(std::array<char, N> &field, std::string_view sn) noexcept
+{
+    if (std::string_view{field.data()} == sn) {
+        field.fill('\0');
+    }
+}
+
+/** @brief 比较承载组 APN 字段。 @param left: 候选。 @param right: 正式记录。 @retval 完全相同。 @note 纯函数。 */
+bool apnBearerEqual(const ApnConfig &left, const ApnConfig &right) noexcept
+{
+    return left.apn == right.apn && left.user == right.user && left.pass == right.pass &&
+           left.auth == right.auth && left.configured == right.configured;
+}
+
+/** @brief 比较承载组 MQTT 字段（不含 interval/enable/caCustom）。 @param left: 候选。 @param right: 正式记录。 @retval 完全相同。 @note 纯函数。 */
+bool mqttBearerEqual(const mqtt::Config &left, const mqtt::Config &right) noexcept
+{
+    return left.host == right.host && left.port == right.port && left.tls == right.tls &&
+           left.pass == right.pass && left.clientId == right.clientId && left.user == right.user;
+}
+
+/** @brief 把单条 bearer 键写入对应 APN/MQTT 候选副本。 @param id: 注册键。 @param text: 原值文本。 @param canonical: 规范值。 @param sn: 设备 SN。 @param[in,out] apn: APN 候选。 @param[in,out] mqtt: MQTT 候选。 @param[in,out] hasNet: 含 net.*。 @param[in,out] hasMqtt: 含 mqtt.*。 @retval 字段已受理。 */
+bool applyBearerItem(settings::KeyId id, std::string_view text,
+                     const settings::CanonicalValue &canonical, std::string_view sn, ApnConfig &apn,
+                     mqtt::Config &mqtt, bool &hasNet, bool &hasMqtt) noexcept
+{
+    if (id == settings::KeyId::kNetApn) {
+        hasNet = true;
+        assignBearerText(apn.apn, text);
+        return true;
+    }
+    if (id == settings::KeyId::kNetUser) {
+        hasNet = true;
+        assignBearerText(apn.user, text);
+        return true;
+    }
+    if (id == settings::KeyId::kNetPass) {
+        hasNet = true;
+        assignBearerText(apn.pass, text);
+        return true;
+    }
+    if (id == settings::KeyId::kNetAuth) {
+        hasNet = true;
+        // 取值域已限制 0..3，窄化安全。
+        apn.auth = static_cast<uint8_t>(canonical.number);
+        return true;
+    }
+    if (id == settings::KeyId::kMqttHost) {
+        hasMqtt = true;
+        assignBearerText(mqtt.host, text);
+        return true;
+    }
+    if (id == settings::KeyId::kMqttPort) {
+        hasMqtt = true;
+        // 取值域已限制 1..65535，窄化安全。
+        mqtt.port = static_cast<uint16_t>(canonical.number);
+        return true;
+    }
+    if (id == settings::kMqttUser) {
+        hasMqtt = true;
+        assignBearerText(mqtt.user, text);
+        normalizeBearerIdentity(mqtt.user, sn);
+        return true;
+    }
+    if (id == settings::KeyId::kMqttPass) {
+        hasMqtt = true;
+        assignBearerText(mqtt.pass, text);
+        return true;
+    }
+    if (id == settings::kMqttClientId) {
+        hasMqtt = true;
+        assignBearerText(mqtt.clientId, text);
+        normalizeBearerIdentity(mqtt.clientId, sn);
+        return true;
+    }
+    if (id == settings::KeyId::kMqttTls) {
+        hasMqtt = true;
+        mqtt.tls = canonical.number != 0;
+        return true;
+    }
+    return false;
+}
+
+// 不内联：CanonicalValue 等局部量须在后续 NVS 写之前出栈，降低 kLink 峰值栈。
+/** @brief 把协议 cfg.set 的 bearer 字段合并到正式快照副本。 @param service: 设置服务。 @param request: 候选字段。 @param sn: 设备 SN。 @param[in,out] apn: APN 候选。 @param[in,out] mqtt: MQTT 候选。 @param[out] hasNet: 含 net.*。 @param[out] hasMqtt: 含 mqtt.*。 @retval 全部字段合法。 @note 仅 kLink。 */
+[[gnu::noinline]] bool mergeBearerFields(const settings::Service &service,
+                                         const mqtt::CfgRequest &request, std::string_view sn,
+                                         ApnConfig &apn, mqtt::Config &mqtt, bool &hasNet,
+                                         bool &hasMqtt) noexcept
+{
+    hasNet = false;
+    hasMqtt = false;
+    const std::span<const char> values{request.values};
+    for (size_t i = 0U; i < request.count; ++i) {
+        const auto &item = request.items[i];
+        const auto *spec = settings::keyAt(item.id);
+        if (spec == nullptr || settings::cfgMeta(item.id).group != settings::CfgGroup::kBearer ||
+            static_cast<size_t>(item.offset) + item.len > values.size()) {
+            return false;
+        }
+        settings::Domain dom{};
+        if (!service.domain(item.id, dom) || !dom.supported) {
+            return false;
+        }
+        const auto slice = values.subspan(item.offset, item.len);
+        const std::string_view text{slice.data(), slice.size()};
+        settings::CanonicalValue canonical{};
+        const bool valid =
+            spec->type == settings::KeyKind::kText
+                ? settings::validRegisteredText(*spec, text)
+                : settings::validateValue(*spec, dom, text, canonical) == settings::Error::kOk;
+        if (!valid || !applyBearerItem(item.id, text, canonical, sn, apn, mqtt, hasNet, hasMqtt)) {
+            return false;
+        }
+    }
+    if (hasNet) {
+        apn.configured = true;
+    }
+    return hasNet || hasMqtt;
+}
+
+static_assert(settings::kSetNetLost == verb(StorageVerb::kSetNetLost));
+static_assert(settings::kSetSpeaker == verb(StorageVerb::kSetSpeaker));
 /** @brief 恢复配对策略记录。 @param boot: 启动策略。 @retval 已验证配置或默认值。 @note 仅启动任务，非 ISR。 */
 [[nodiscard]] store::PairPolicy loadPairPolicy(const BootConfig &boot) noexcept
 {
@@ -348,9 +650,17 @@ fw::Result StorageModule::init() noexcept
     ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
+    loadCfgRev(ctx().bootConfig.userNvsReady);
     publishNetConfig();
     loadNtripConfig();
     loadMqttConfig();
+    if (ctx().bootConfig.userNvsReady) {
+        recoverBearerCommit();
+    }
+    ctx().data.bearerCandidate.write({});
+    ctx().data.bearerApnCandidate.write({});
+    bearer_generation_ = 0U;
+    mqtt::staged::reset();
 #if defined(ESP_PLATFORM)
     if (ctx().bootMode == board::BootMode::kNormal && ctx().bootConfig.userNvsReady &&
         !ctx().bootConfig.safeDefaults) {
@@ -397,6 +707,8 @@ fw::Result StorageModule::start() noexcept
  */
 bool StorageModule::poll(uint32_t nowMs) noexcept
 {
+    serveCfg();
+    serveBearer();
 #if defined(ESP_PLATFORM)
     if (ctx().bootMode == board::BootMode::kNormal) {
         ctx().fence.poll(nowMs);
@@ -410,6 +722,10 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     pollPhoneBlobs(rtos::nowMs());
     const uint32_t now = rtos::nowMs();
     pollNetEnable();
+    if (cfg_retry_.load() && now - cfg_retry_ms_ >= kRetryInitialMs) {
+        cfg_retry_ms_ = now;
+        saveCfgRev();
+    }
     if (!pending_ || (!powerSave_ && now - changed_ms_ < kDebounceMs) ||
         (attempted_ && now - attempt_ms_ < retry_ms_)) {
         return false;
@@ -436,6 +752,441 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-avoid-c-arrays)
     recordWhitelistSave(error, len / core::kAddrLen);
     return false;
+}
+
+/** @brief 投递一条已解析的 cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用交接槽。 @note 仅 kNet。 */
+bool StorageModule::postCfgWork(mqtt::CfgWork &work) noexcept
+{
+    taskENTER_CRITICAL(&s_cfg_work_mux);
+    const bool free = cfg_pending_ == nullptr && cfg_active_ == nullptr;
+    if (free) {
+        work.done.store(false, std::memory_order_relaxed);
+        work.outcome = {};
+        cfg_pending_ = &work;
+    }
+    taskEXIT_CRITICAL(&s_cfg_work_mux);
+    return free;
+}
+
+/** @brief 投递一条承载组结算作业到 kLink。 @param work: 保持到 done 的作业。 @retval 已占用交接槽。 @note 仅 kNet。 */
+bool StorageModule::postBearerWork(mqtt::BearerWork &work) noexcept
+{
+    taskENTER_CRITICAL(&s_cfg_work_mux);
+    const bool free = bearer_pending_ == nullptr && bearer_active_ == nullptr;
+    if (free) {
+        work.done.store(false, std::memory_order_relaxed);
+        work.ok = false;
+        bearer_pending_ = &work;
+    }
+    taskEXIT_CRITICAL(&s_cfg_work_mux);
+    return free;
+}
+
+/** @brief 清除承载组双写提交标记；擦除失败时置脏标记以阻断后续覆盖写。 @note 启动期或 kLink，可阻塞。 */
+void StorageModule::clearBearerCommitMarker() noexcept
+{
+    bearer_commit_dirty_ = store::eraseBlob(store::kBearerCommitKey) != ESP_OK;
+}
+
+/** @brief 后续承载/MQTT 写入前清除遗留提交标记与候选，防止重启前滚用旧候选覆盖新配置。 @retval true 标记已清或本无遗留，false NVS 擦除失败。 @note 仅 kLink，可阻塞。 */
+bool StorageModule::clearStaleBearerCommit() noexcept
+{
+    if (!bearer_commit_dirty_) {
+        return true;
+    }
+    if (store::eraseBlob(store::kBearerCommitKey) != ESP_OK) {
+        return false;
+    }
+    bearer_commit_dirty_ = false;
+    static_cast<void>(net_store::clearCandidate());
+    clearMqttCandidate();
+    return true;
+}
+
+/** @brief 执行承载组提交标记指示的候选前滚。 @param flags: 标记位。 @param targetRev: 目标 cfg_rev。 @param hasTargetRev: true 表示 v2 含目标 cfg_rev。 @retval true 前滚成功或候选缺失/无效（可清理标记），false 读写 NVS 失败需保留现场。 @note 仅启动任务，可阻塞。 */
+bool StorageModule::rollForwardBearerCommit(uint8_t flags, uint32_t targetRev,
+                                            bool hasTargetRev) noexcept
+{
+    const bool needNet = (flags & store::BearerCommitMarker::kNetFlag) != 0U;
+    const bool needMqtt = (flags & store::BearerCommitMarker::kMqttFlag) != 0U;
+    net_store::Config netCand{};
+    bool netIoError = false;
+    if (needNet && !net_store::loadCandidate(netCand, &netIoError)) {
+        return !netIoError;
+    }
+    bool mqttIoError = false;
+    if (needMqtt && !loadMqttCandidate(s_bearer.oldMqtt, &mqttIoError)) {
+        return !mqttIoError;
+    }
+    const bool writeNet = needNet && !apnBearerEqual(ctx().data.apnConfig.read(), netCand.apn);
+    s_bearer.mqtt = ctx().data.mqttConfig.read();
+    const bool writeMqtt = needMqtt && !mqttBearerEqual(s_bearer.mqtt, s_bearer.oldMqtt);
+    if (writeNet && net_store::save({.apn = netCand.apn, .enable = net_view_.enable}) != ESP_OK) {
+        return false;
+    }
+    if (writeMqtt) {
+        copyBearerFields(s_bearer.oldMqtt, s_bearer.mqtt);
+        if (!writeMqttRecord(s_bearer.mqtt)) {
+            return false;
+        }
+    }
+    if (writeNet) {
+        publishApn(netCand.apn);
+    }
+    if (writeMqtt) {
+        ctx().data.mqttConfig.write(s_bearer.mqtt);
+    }
+    // v2 标记按目标 cfg_rev 判定（已达目标则说明掉电发生在 saveCfgRev 之后，不再重复递增）；
+    // 旧版 8 B v1 标记无 targetRev，仅在确实补写了正式记录时递增。
+    const bool needRev =
+        hasTargetRev ? (static_cast<int32_t>(cfgRev() - targetRev) < 0) : (writeNet || writeMqtt);
+    if (needRev) {
+        static_cast<void>(cfg_rev_.fetch_add(1U));
+        saveCfgRev();
+    }
+    return true;
+}
+
+/** @brief 上电检查承载组提交标记：若存在未完成的双写提交则前滚候选，读错保留现场，否则清除遗留候选。 @note 仅启动任务，可阻塞。 */
+void StorageModule::recoverBearerCommit() noexcept
+{
+    bearer_commit_dirty_ = false;
+    store::BearerCommitMarker marker{};
+    bool hasTargetRev = false;
+    bool ioError = false;
+    if (!ctx().bootConfig.safeDefaults && net_view_.available) {
+        const bool present = readBearerCommitMarker(marker, hasTargetRev, ioError);
+        if (ioError) {
+            bearer_commit_dirty_ = true;
+            FW_LOGW(fw::TraceCat::kStore, "bearer commit marker read failed, preserving state");
+            return;
+        }
+        if (present) {
+            if (!rollForwardBearerCommit(marker.flags, marker.targetRev, hasTargetRev)) {
+                bearer_commit_dirty_ = true;
+                FW_LOGW(fw::TraceCat::kStore, "bearer commit recovery deferred due to NVS error");
+                return;
+            }
+        }
+    }
+    clearBearerCommitMarker();
+    static_cast<void>(net_store::clearCandidate());
+    clearMqttCandidate();
+}
+
+/** @brief 校验当前 MQTT 写入命令的 if_rev 是否仍匹配。 @param cmd: 正在执行的命令。 @retval true 版本已冲突。 @note 仅 kLink。 */
+bool StorageModule::cfgIfRevMismatch(const fw::Command &cmd) const noexcept
+{
+    uint32_t expected = 0U;
+    return cfgExpectedRev(settings::cfgCaller(cmd), expected) && expected != cfgRev();
+}
+
+/** @brief 在 kLink 校验 TLS 组合约束与 if_rev，并提交 cfg.set 到设置服务或 bearer 暂存。 @param work: 当前作业。 @note 仅 kLink。 */
+void StorageModule::submitCfgWork(mqtt::CfgWork &work) noexcept
+{
+    if (work.request.count == 0U) {
+        finishCfg(mqtt::kCfgCodeBadRequest);
+        return;
+    }
+    const auto group = settings::cfgMeta(work.request.items[0].id).group;
+    if (group == settings::CfgGroup::kNtrip &&
+        !cfgTlsSwitchValid(work.request, settings::kNtripTls, settings::KeyId::kNtripHost,
+                           settings::KeyId::kNtripPort, ctx().data.ntripConfig.read().tls)) {
+        finishCfg(mqtt::kCfgCodeBadRequest);
+        return;
+    }
+    if (group == settings::CfgGroup::kBearer) {
+        if (!cfgTlsSwitchValid(work.request, settings::KeyId::kMqttTls, settings::KeyId::kMqttHost,
+                               settings::KeyId::kMqttPort, ctx().data.mqttConfig.read().tls)) {
+            finishCfg(mqtt::kCfgCodeBadRequest);
+            return;
+        }
+        stageBearer(work);
+        return;
+    }
+    if (work.request.hasIfRev && work.request.ifRev != cfgRev()) {
+        finishCfg(mqtt::kCfgCodeConflict);
+        return;
+    }
+    const size_t count = stageCfgFields(work);
+    settings::Ticket ticket{};
+    const auto error = ctx().settings.setNetGroup(
+        std::span<const settings::FieldWrite>{s_cfg_fields.data(), count}, settings::Caller::kMqtt,
+        ticket);
+    if (error != settings::Error::kOk) {
+        finishCfg(cfgCodeFromError(error));
+        return;
+    }
+    cfg_ticket_ = ticket;
+    cfg_stage_ = 1U;
+}
+
+/** @brief 在 kLink 中异步提交一条 cfg.set 并轮询设置服务。 @note 仅 kLink。 */
+void StorageModule::serveCfg() noexcept
+{
+    if (cfg_active_ == nullptr) {
+        mqtt::CfgWork *work = nullptr;
+        taskENTER_CRITICAL(&s_cfg_work_mux);
+        work = cfg_pending_;
+        cfg_pending_ = nullptr;
+        if (work != nullptr) {
+            cfg_active_ = work;
+        }
+        taskEXIT_CRITICAL(&s_cfg_work_mux);
+        if (work == nullptr) {
+            return;
+        }
+        cfg_stage_ = 0U;
+        cfg_ticket_ = {};
+    }
+    if (cfg_stage_ == 0U) {
+        submitCfgWork(*cfg_active_);
+        if (cfg_stage_ == 0U) {
+            return;
+        }
+    }
+    fw::CommandResult result{};
+    const auto state = ctx().settings.poll(cfg_ticket_, result);
+    if (state == settings::PollState::kPending) {
+        return;
+    }
+    finishCfg(cfgCodeFromResult(state, result));
+}
+
+/** @brief 暂存一条 bearer cfg.set 候选，正式记录保持生效。 @param work: 已通过 TLS 组合校验的作业。 @note 仅 kLink，可阻塞。 */
+void StorageModule::stageBearer(mqtt::CfgWork &work) noexcept
+{
+    const uint32_t nextGen = (bearer_generation_ + 1U) & mqtt::staged::kGenerationMask;
+    const uint32_t generation = nextGen == 0U ? 1U : nextGen;
+    if (!mqtt::staged::tryClaim(mqtt::StagedKind::kBearer, generation)) {
+        finishCfg(mqtt::kCfgCodeBusy);
+        return;
+    }
+    const auto abortClaim = [this, generation](uint8_t code) noexcept {
+        mqtt::staged::deactivate(mqtt::StagedKind::kBearer, generation);
+        finishCfg(code);
+    };
+    if (work.request.hasIfRev && work.request.ifRev != cfgRev()) {
+        abortClaim(mqtt::kCfgCodeConflict);
+        return;
+    }
+    auto &data = ctx().data;
+    auto &scratch = s_bearer;
+    scratch.oldApn = data.apnConfig.read();
+    scratch.oldMqtt = data.mqttConfig.read();
+    scratch.apn = scratch.oldApn;
+    scratch.mqtt = scratch.oldMqtt;
+    bool hasNet = false;
+    bool hasMqtt = false;
+    if (!mergeBearerFields(ctx().settings, work.request,
+                           std::string_view{sn_.data(), std::strlen(sn_.data())}, scratch.apn,
+                           scratch.mqtt, hasNet, hasMqtt)) {
+        abortClaim(mqtt::kCfgCodeRange);
+        return;
+    }
+    const bool netChanged = hasNet && !apnBearerEqual(scratch.apn, scratch.oldApn);
+    const bool mqttChanged = hasMqtt && !mqttBearerEqual(scratch.mqtt, scratch.oldMqtt);
+    if (!netChanged && !mqttChanged) {
+        abortClaim(mqtt::kCfgCodeOk);
+        return;
+    }
+    if (!clearStaleBearerCommit()) {
+        abortClaim(mqtt::kCfgCodeStorage);
+        return;
+    }
+    const bool netOk =
+        !netChanged || net_store::saveCandidate(
+                           {.apn = scratch.apn, .enable = data.netConfig.read().enable}) == ESP_OK;
+    if (!netOk || (mqttChanged && !writeMqttCandidate(scratch.mqtt))) {
+        static_cast<void>(net_store::clearCandidate());
+        clearMqttCandidate();
+        abortClaim(mqtt::kCfgCodeStorage);
+        return;
+    }
+    bearer_generation_ = generation;
+    data.bearerApnCandidate.write(scratch.apn);
+    scratch.candidate = {.mqtt = scratch.mqtt,
+                         .generation = generation,
+                         .netChanged = netChanged,
+                         .mqttChanged = mqttChanged,
+                         .valid = true};
+    data.bearerCandidate.write(scratch.candidate);
+    finishCfg(mqtt::kCfgCodeOk, true, generation);
+}
+
+/** @brief 在 kLink 执行承载组候选提交或回滚。 @note 仅 kLink，可阻塞 NVS。 */
+void StorageModule::serveBearer() noexcept
+{
+    if (bearer_active_ == nullptr) {
+        mqtt::BearerWork *work = nullptr;
+        taskENTER_CRITICAL(&s_cfg_work_mux);
+        work = bearer_pending_;
+        bearer_pending_ = nullptr;
+        if (work != nullptr) {
+            bearer_active_ = work;
+        }
+        taskEXIT_CRITICAL(&s_cfg_work_mux);
+        if (work == nullptr) {
+            return;
+        }
+    }
+    auto *work = bearer_active_;
+    const uint32_t generation = work->generation;
+    const bool releaseStaged = completeBearer(*work);
+    taskENTER_CRITICAL(&s_cfg_work_mux);
+    bearer_active_ = nullptr;
+    taskEXIT_CRITICAL(&s_cfg_work_mux);
+    work->done.store(true, std::memory_order_release);
+    if (releaseStaged) {
+        mqtt::staged::deactivate(mqtt::StagedKind::kBearer, generation);
+    }
+}
+
+/** @brief 把已验证的承载组候选写入正式 NVS 记录，双写前先落盘提交标记以支持掉电前滚。 @param candidate: 候选元信息。 @param apnCandidate: 候选 APN。 @param committedMqtt: 合并后的正式 MQTT 配置。 @param[out] keepRecovery: 恢复失败时保留提交标记与候选供下次重启前滚。 @retval 全部正式写入成功。 @note 仅 kLink。 */
+bool StorageModule::persistBearerRecords(const mqtt::BearerCandidate &candidate,
+                                         const ApnConfig &apnCandidate,
+                                         const mqtt::Config &committedMqtt,
+                                         bool &keepRecovery) noexcept
+{
+    keepRecovery = false;
+    const auto &data = ctx().data;
+    s_bearer.oldApn = data.apnConfig.read();
+    const auto oldNet = data.netConfig.read();
+    const bool twoRecords = candidate.netChanged && candidate.mqttChanged;
+    if (twoRecords && !writeBearerCommitMarker(candidate, cfgRev() + 1U)) {
+        return false;
+    }
+    bool wroteNet = false;
+    if (candidate.netChanged) {
+        if (net_store::save({.apn = apnCandidate, .enable = oldNet.enable}) != ESP_OK) {
+            if (twoRecords) {
+                clearBearerCommitMarker();
+            }
+            return false;
+        }
+        wroteNet = true;
+    }
+    if (candidate.mqttChanged && !writeMqttRecord(committedMqtt)) {
+        if (wroteNet &&
+            net_store::save({.apn = s_bearer.oldApn, .enable = oldNet.enable}) != ESP_OK) {
+            FW_LOGE(fw::TraceCat::kStore, "bearer rollback: net record restore failed");
+            keepRecovery = twoRecords;
+            // 回滚失败后保留标记与候选供立即重启前滚；置脏标记使后续承载/MQTT 写先清旧标记。
+            bearer_commit_dirty_ = twoRecords;
+            return false;
+        }
+        if (twoRecords) {
+            clearBearerCommitMarker();
+        }
+        return false;
+    }
+    return true;
+}
+
+/** @brief 结算承载组候选：成功提交正式记录并 +1 cfg_rev，失败/回滚清除候选。 @param work: 结算作业。 @retval true 匹配代次，调用方须在 done 之后释放 BUSY。 @note 仅 kLink。 */
+bool StorageModule::completeBearer(mqtt::BearerWork &work) noexcept
+{
+    auto &data = ctx().data;
+    auto &scratch = s_bearer;
+    scratch.candidate = data.bearerCandidate.read();
+    const auto &candidate = scratch.candidate;
+    if (!candidate.valid || candidate.generation != work.generation) {
+        // 迟到的结算不得覆盖之后的新候选或正式结果。
+        work.ok = false;
+        work.reason = mqtt::CfgApplyReason::kAborted;
+        return false;
+    }
+    const auto clearCandidates = [this, &data](bool clearNvs) noexcept {
+        if (clearNvs) {
+            clearBearerCommitMarker();
+            static_cast<void>(net_store::clearCandidate());
+            clearMqttCandidate();
+        }
+        data.bearerCandidate.write({});
+        data.bearerApnCandidate.write({});
+    };
+    if (!work.apply) {
+        clearCandidates(true);
+        const auto reason = work.reason == mqtt::CfgApplyReason::kNone
+                                ? mqtt::CfgApplyReason::kAborted
+                                : work.reason;
+        notifyCfgResult(cfgRev(), settings::CfgGroup::kBearer, settings::Caller::kMqtt, false,
+                        reason);
+        work.ok = true;
+        work.reason = reason;
+        return true;
+    }
+    const auto &apnCandidate = (scratch.apn = data.bearerApnCandidate.read());
+    auto &committedMqtt = (scratch.mqtt = data.mqttConfig.read());
+    copyBearerFields(candidate.mqtt, committedMqtt);
+    bool keepRecovery = false;
+    if (!persistBearerRecords(candidate, apnCandidate, committedMqtt, keepRecovery)) {
+        clearCandidates(!keepRecovery);
+        notifyCfgResult(cfgRev(), settings::CfgGroup::kBearer, settings::Caller::kMqtt, false,
+                        mqtt::CfgApplyReason::kStorage);
+        work.ok = false;
+        work.reason = mqtt::CfgApplyReason::kStorage;
+        return true;
+    }
+    if (candidate.netChanged) {
+        publishApn(apnCandidate);
+    }
+    if (candidate.mqttChanged) {
+        data.mqttConfig.write(committedMqtt);
+    }
+    const uint32_t revision = cfg_rev_.fetch_add(1U) + 1U;
+    saveCfgRev();
+    notifyCfgResult(revision, settings::CfgGroup::kBearer, settings::Caller::kMqtt, true,
+                    mqtt::CfgApplyReason::kNone);
+    if (cfg_hook_ != nullptr) {
+        cfg_hook_(revision, settings::CfgGroup::kBearer, settings::Caller::kMqtt);
+    }
+    clearCandidates(true);
+    work.ok = true;
+    work.reason = mqtt::CfgApplyReason::kNone;
+    return true;
+}
+
+/** @brief 把 cfg.set 结果写回 kNet 作业并释放交接槽。 @param code: 线格式结果码。 @param staged: 是否承载组暂存。 @param generation: 候选代次。 @note 仅 kLink。 */
+void StorageModule::finishCfg(uint8_t code, bool staged, uint32_t generation) noexcept
+{
+    auto *work = cfg_active_;
+    if (work == nullptr) {
+        return;
+    }
+    auto &out = work->outcome;
+    out = {};
+    out.code = code;
+    out.cfgRev = cfgRev();
+    out.staged = staged;
+    out.generation = generation;
+    if ((code == mqtt::kCfgCodeRange || code == mqtt::kCfgCodeUnauthorized ||
+         code == mqtt::kCfgCodeApplyFail) &&
+        work->request.count != 0U) {
+        auto id = work->request.items[0].id;
+        if (code == mqtt::kCfgCodeApplyFail) {
+            for (size_t i = 0U; i < work->request.count; ++i) {
+                if (work->request.items[i].id == settings::KeyId::kGnssRate) {
+                    id = settings::KeyId::kGnssRate;
+                    break;
+                }
+            }
+        }
+        out.errKind = 1U;
+        // KeyId 底层为 uint8_t，保留完整编号。
+        out.errKey = static_cast<uint8_t>(id);
+        const auto *spec = settings::keyAt(id);
+        if (spec != nullptr) {
+            // Owner 底层为 uint8_t，保留完整归属。
+            out.errOwner = static_cast<uint8_t>(spec->owner);
+        }
+    }
+    taskENTER_CRITICAL(&s_cfg_work_mux);
+    cfg_active_ = nullptr;
+    taskEXIT_CRITICAL(&s_cfg_work_mux);
+    work->done.store(true, std::memory_order_release);
+    cfg_stage_ = 0U;
+    cfg_ticket_ = {};
 }
 
 void StorageModule::recordWhitelistSave(esp_err_t error, size_t count) noexcept
@@ -955,6 +1706,29 @@ void StorageModule::loadNtripConfig() noexcept
     ctx().data.ntripConfig.write(cfg);
 }
 
+/** @brief 在 kLink 实际提交 NTRIP 前复检 MQTT 来源的 TLS 组合约束与 if_rev。 @param cmd: 设置命令。 @param patch: NTRIP 补丁。 @param previous: 当前正式配置。 @param[out] result: 失败结果。 @retval true 通过检查。 @note 仅 kLink。 */
+bool StorageModule::checkNtripMqttPreconditions(const fw::Command &cmd, const NtripPatch &patch,
+                                                const cellular::NtripConfig &previous,
+                                                fw::CommandResult &result) const noexcept
+{
+    if (settings::cfgCaller(cmd) != settings::Caller::kMqtt) {
+        return true;
+    }
+    constexpr uint16_t kNtripHostPortMask = 2U | 4U;
+    if ((patch.mask & kNtripTlsPatch) != 0U && patch.value.tls != previous.tls &&
+        (patch.mask & kNtripHostPortMask) != kNtripHostPortMask) {
+        result.status = fw::Result::kInvalidArg;
+        result.detail = kCfgBadRequestDetail;
+        return false;
+    }
+    if (cfgIfRevMismatch(cmd)) {
+        result.status = fw::Result::kInvalidState;
+        result.detail = kCfgConflictDetail;
+        return false;
+    }
+    return true;
+}
+
 /**
  * @brief 合并暂存补丁并单次提交 NTRIP 完整记录，成功后发布新快照。
  * @param cmd: 携带事务令牌的设置命令。
@@ -982,8 +1756,12 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
         result.status = fw::Result::kInvalidArg;
         return;
     }
-    auto cfg = data.ntripConfig.read();
-    // 控制台/Web 的 tls、rev2 仍为单键提交（Service 校验）；手机 0x12 v1 可与基础字段合并，
+    auto previous = data.ntripConfig.read();
+    if (!checkNtripMqttPreconditions(cmd, patch, previous, result)) {
+        return;
+    }
+    auto cfg = previous;
+    // TLS、Rev2 与基础字段在同一事务中合并，
     // 整条记录只写一次 NVS，避免 TLS 开关与地址分两次生效。
     applyNtripRecordPatch(patch, cfg);
     if ((patch.mask & kNtripTlsPatch) != 0U) {
@@ -995,12 +1773,20 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
     if ((patch.mask & kNtripCaCustomPatch) != 0U) {
         cfg.caCustom = patch.value.caCustom;
     }
+    if (previous == cfg) {
+        result.status = fw::Result::kOk;
+        return;
+    }
     const esp_err_t saved = saveNtrip(cfg);
     if (saved != ESP_OK) {
         result.status = store::mapStoreError(saved);
         return;
     }
     data.ntripConfig.write(cfg);
+    previous.caCustom = cfg.caCustom;
+    if (previous != cfg) {
+        cfgChanged(settings::CfgGroup::kNtrip, settings::cfgCaller(cmd));
+    }
     result.status = fw::Result::kOk;
 }
 
@@ -1030,10 +1816,12 @@ void StorageModule::publishApn(const ApnConfig &apn) noexcept
     ctx().data.netConfig.write(net_view_);
 }
 
-/** @brief 一次提交 4G 开关和 APN。 @param patch: 待写字段。 @param navStandby: 关闭后允许 Nav 待机。 @retval 提交结果。 @note 仅 kLink。 */
-fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noexcept
+/** @brief 一次提交 4G 开关和 APN。 @param patch: 待写字段。 @param src: 设置来源。 @param navStandby: 关闭后允许 Nav 待机。 @retval 提交结果。 @note 仅 kLink。 */
+fw::Result StorageModule::commitApn(const ApnPatch &patch, settings::Caller src,
+                                    bool navStandby) noexcept
 {
-    auto apn = ctx().data.apnConfig.read();
+    const auto previous = ctx().data.apnConfig.read();
+    auto apn = previous;
     if ((patch.mask & 1U) != 0U) {
         apn.apn = patch.value.apn;
     }
@@ -1048,7 +1836,14 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noex
     }
     apn.configured = apn.configured || patch.mask != 0U;
     const bool enable = patch.hasEnable ? patch.enable : net_view_.enable;
-    const esp_err_t saved = net_store::save({.apn = apn, .enable = enable});
+    const bool changed = apn.apn != previous.apn || apn.user != previous.user ||
+                         apn.pass != previous.pass || apn.auth != previous.auth;
+    // 同值也要刷新尚未就绪的拨号令牌，防止接受旧 Ready。
+    const bool save = changed || patch.hasEnable || previous.configured != apn.configured;
+    if (save && !clearStaleBearerCommit()) {
+        return fw::Result::kIoError;
+    }
+    const esp_err_t saved = save ? net_store::save({.apn = apn, .enable = enable}) : ESP_OK;
     if (saved != ESP_OK) {
         return store::mapStoreError(saved);
     }
@@ -1064,6 +1859,9 @@ fw::Result StorageModule::commitApn(const ApnPatch &patch, bool navStandby) noex
         ++net_view_.enableRevision;
     }
     publishApn(apn);
+    if (changed) {
+        cfgChanged(settings::CfgGroup::kBearer, src);
+    }
     if (patch.hasEnable) {
         ctx().data.uiEvents.notifyWake();
     }
@@ -1088,9 +1886,13 @@ fw::Result StorageModule::applyApnGroup(const fw::Command &cmd) noexcept
         const bool navStandby = token == data.navDisableToken;
         data.navDisableToken = 0U;
         // Nav 关闭请求只提交开关，保留现有 APN 和认证方式。
-        return commitApn({.hasEnable = true, .enable = false}, navStandby);
+        return commitApn({.hasEnable = true, .enable = false}, settings::cfgCaller(cmd),
+                         navStandby);
     }
-    return commitApn(patch);
+    if (patch.mask != 0U && mqtt::staged::anyBusy()) {
+        return fw::Result::kBusy;
+    }
+    return commitApn(patch, settings::cfgCaller(cmd));
 }
 
 /** @brief 为待确认启用分配新凭据，拒收旧 APN 或已取消请求的 Ready。 @note 仅 kLink。 */
@@ -1138,7 +1940,12 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
             result.status = fw::Result::kInvalidArg;
             return;
         }
-        result.status = commitApn({.hasEnable = true, .enable = cmd.args[0] != 0U});
+        result.status =
+            commitApn({.hasEnable = true, .enable = cmd.args[0] != 0U}, settings::cfgCaller(cmd));
+        return;
+    }
+    if (mqtt::staged::anyBusy()) {
+        result.status = fw::Result::kBusy;
         return;
     }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 命令参数字节按文本只读视图。
@@ -1154,7 +1961,7 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
     const std::array targets{&patch.value.apn, &patch.value.user, &patch.value.pass};
     std::copy(text.begin(), text.end(), targets[index]->begin());
     patch.mask = static_cast<uint8_t>(1U << index);
-    result.status = commitApn(patch);
+    result.status = commitApn(patch, settings::cfgCaller(cmd));
 }
 
 void StorageModule::setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
@@ -1278,7 +2085,32 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
+    case StorageVerb::kSetSpeakerTone: {
+        if (cmd.argLen != 2U || cmd.args[0] >= SPK_LEVELS || cmd.args[1] >= 4U) {
+            result.status = fw::Result::kInvalidArg;
+            break;
+        }
+        // 与远程设置在同一执行器合并，避免整条旧快照覆盖新参数。
+        auto cfg = ctx().data.speakerParams.read();
+        cfg.tones[cmd.args[0]] = cmd.args[1];
+        result.status = saveSpeaker(cfg) ? fw::Result::kOk : fw::Result::kIoError;
+        break;
+    }
+    case StorageVerb::kSetSpeaker:
+    case StorageVerb::kSetNetLost:
+        if (cfgIfRevMismatch(cmd)) {
+            result.status = fw::Result::kInvalidState;
+            result.detail = kCfgConflictDetail;
+            break;
+        }
+        result.status = applyAlarm(cmd);
+        break;
     case StorageVerb::kSetMqttGroup:
+        if (cfgIfRevMismatch(cmd)) {
+            result.status = fw::Result::kInvalidState;
+            result.detail = kCfgConflictDetail;
+            break;
+        }
         setMqttGroupCmd(cmd, result);
         break;
     case StorageVerb::kSetNtripGroup:
@@ -1323,6 +2155,69 @@ void StorageModule::eraseForReset(const fw::Command &cmd, fw::CommandResult &res
         store::reopenWrites();
     }
 }
+/** @brief 在 kLink 合并已校验补丁并一次保存。 @param cmd: 告警命令。 @retval 执行结果。 @note NVS 可阻塞。 */
+fw::Result StorageModule::applyAlarm(const fw::Command &cmd) noexcept
+{
+    settings::AlarmPatch patch{};
+    if (cmd.argLen != sizeof(patch)) {
+        return fw::Result::kInvalidArg;
+    }
+    std::memcpy(&patch, cmd.args.data(), sizeof(patch));
+    const bool netLost = cmd.verb == settings::kSetNetLost;
+    const auto first = netLost ? settings::kNetLostEnable : settings::kSpkVolume;
+    const size_t count = netLost ? 4U : patch.values.size();
+    if (patch.mask == 0U || patch.mask >= (1U << count)) {
+        return fw::Result::kInvalidArg;
+    }
+    auto net = ctx().data.netLostConfig.read();
+    auto spk = ctx().data.speakerParams.read();
+    std::array<uint16_t, settings::kSpeakerFields> values{
+        spk.volume, spk.mute_s, spk.delay_s, spk.lost_volume, spk.lost_tone, spk.led, spk.vibrate};
+    if (netLost) {
+        values = {net.enable, net.thresholdS, net.beep, net.monitorMask};
+    }
+    const auto original = values;
+    for (size_t i = 0; i < count; ++i) {
+        if ((patch.mask & (1U << i)) == 0U) {
+            continue;
+        }
+        const auto id = static_cast<settings::KeyId>(static_cast<size_t>(first) + i);
+        settings::Domain domain{};
+        settings::keyAt(id)->domain({}, false, domain);
+        if (patch.values[i] < domain.minValue || patch.values[i] > domain.maxValue) {
+            return fw::Result::kInvalidArg;
+        }
+        values[i] = patch.values[i];
+    }
+    if (original == values) {
+        return fw::Result::kOk;
+    }
+    // 注册表已逐字段检查宽度；保留未开放的三档 tones。
+    const auto byte = [&](settings::KeyId key) {
+        const auto i = static_cast<size_t>(key) - static_cast<size_t>(first);
+        return static_cast<uint8_t>(values[i]); // 已验证字节字段范围 0..255。
+    };
+    if (netLost) {
+        net = {values[0] != 0U, values[1], values[2] != 0U, byte(settings::kNetLostMask)};
+        if (!saveNetLost(net)) {
+            return fw::Result::kIoError;
+        }
+    } else {
+        spk.volume = byte(settings::kSpkVolume);
+        spk.mute_s = values[1];
+        spk.delay_s = byte(settings::kSpkDelay);
+        spk.lost_volume = byte(settings::kSpkLostVolume);
+        spk.lost_tone = byte(settings::kSpkLostTone);
+        spk.led = byte(settings::kSpkLed);
+        spk.vibrate = byte(settings::kSpkVibrate);
+        if (!saveSpeaker(spk)) {
+            return fw::Result::kIoError;
+        }
+    }
+    cfgChanged(settings::cfgMeta(first).group, settings::cfgCaller(cmd));
+    return fw::Result::kOk;
+}
+
 bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
 {
     const auto &boot = ctx().bootConfig;

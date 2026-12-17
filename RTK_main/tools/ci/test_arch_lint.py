@@ -261,6 +261,98 @@ class ArchLintTests(unittest.TestCase):
             (root / "main" / "build-host").mkdir(parents=True)
             self.assertIn("A19", {v.rule for v in arch_lint.check_repo(root)})
 
+    def test_strip_comments_and_strings_handles_urls_and_block_markers(self) -> None:
+        src = (
+            'const char *u = "http://192.168.10.12/*not-a-comment*/";\n'
+            'void f() { ESP_ERROR_CHECK(0); }\n'
+            'const char *ok = "ESP_ERROR_CHECK(0)";\n'
+        )
+        stripped = arch_lint.strip_comments_and_strings(src)
+        self.assertIn("ESP_ERROR_CHECK(0)", stripped.splitlines()[1])
+        self.assertNotIn("ESP_ERROR_CHECK", stripped.splitlines()[2])
+
+    def test_a1_multi_register_checks_all_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            _make_clean_repo(root)
+            _write(
+                root,
+                "components/app_fw/CMakeLists.txt",
+                "if(FOO)\n  idf_component_register(SRCS Foo.cpp)\nelse()\n"
+                "  idf_component_register(SRCS Foo.cpp REQUIRES freertos)\nendif()\n"
+                "rtk_strict_warnings(${COMPONENT_LIB})\n",
+            )
+            self.assertIn("A1", {v.rule for v in arch_lint.check_repo(root)})
+
+    def test_a4_extra_stl_and_static_cast_esp_discard(self) -> None:
+        self.assertIn("A4", self._rules_with("main/BadVec.cpp", "#include <vector>\n"))
+        self.assertIn("A4", self._rules_with("main/BadTry.cpp", "void f() { try {} catch (...) {} }\n"))
+        self.assertIn("A4", self._rules_with("main/BadCast.cpp", "void f() { static_cast<void>(esp_restart()); }\n"))
+
+    def test_a21_portmux_constinit_only(self) -> None:
+        self.assertIn("A21", self._rules_with("main/BadMux.hpp", "#pragma once\nstruct S { portMUX_TYPE m{}; };\n"))
+        self.assertIn("A21", self._rules_with("main/BadMuxInit.cpp", "void f(portMUX_TYPE *m) { portMUX_INITIALIZE(m); }\n"))
+        self.assertNotIn(
+            "A21",
+            self._rules_with("main/GoodMux.cpp", "constinit portMUX_TYPE s_m = portMUX_INITIALIZER_UNLOCKED;\n"),
+        )
+
+    def test_a22_no_stack_static_sync_object(self) -> None:
+        self.assertIn("A22", self._rules_with("main/BadSem.cpp", "void f() {\n    StaticSemaphore_t sem{};\n}\n"))
+        self.assertNotIn(
+            "A22",
+            self._rules_with("main/GoodSem.hpp", "#pragma once\nstruct Box {\n    StaticSemaphore_t sem{};\n};\n"),
+        )
+
+    def test_a23_qsslcfg_requires_session_cache_disabled(self) -> None:
+        self.assertIn("A23", self._rules_with("main/BadTls.cpp", 'const char *c = "AT+QSSLCFG=\\"seclevel\\",2,1";\n'))
+        self.assertNotIn(
+            "A23",
+            self._rules_with(
+                "main/GoodTls.cpp",
+                'const char *a = "AT+QSSLCFG=\\"seclevel\\",2,1";\n'
+                'const char *b = "AT+QSSLCFG=\\"session_cache\\",2,0";\n',
+            ),
+        )
+
+    def test_a24_uart_driver_install_guard(self) -> None:
+        self.assertIn("A24", self._rules_with("main/BadUart.cpp", "void f() { uart_driver_install(0, 1, 1, 0, 0, 0); }\n"))
+        self.assertIn("A24", self._rules_with("main/NoIram.cpp", "void f() { uart_core::installOnCore1(0, 1, 1, 0, 0, 0); }\n"))
+        self.assertNotIn(
+            "A24",
+            self._rules_with(
+                "main/GoodUart.cpp",
+                "void f() { uart_core::installOnCore1(0, 1, 1, 0, 0, ESP_INTR_FLAG_IRAM); }\n",
+            ),
+        )
+
+    def test_a25_console_command_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            _make_clean_repo(root)
+            _write(
+                root,
+                "main/app/ConsoleRegistration.hpp",
+                '#pragma once\nconstexpr auto commandNames() { return std::array{"foo"sv}; }\n',
+            )
+            _write(
+                root,
+                "main/app/ConsoleSetup.cpp",
+                'bool registerCommandTables() { return kEnabled("foo"); }\n',
+            )
+            _write(
+                root,
+                "main/modules/foo/FooCmds.cpp",
+                'constexpr std::array<cli::Cmd, 1U> kFooCmds{{{"foo", "h", "", nullptr, nullptr}}};\n',
+            )
+            self.assertNotIn("A25", {v.rule for v in arch_lint.check_repo(root)})
+            _write(
+                root,
+                "main/modules/bar/BarCmds.cpp",
+                'auto barCmds() { return std::array{cli::Cmd{"bar", "h", "", nullptr, nullptr}}; }\n',
+            )
+            self.assertIn("A25", {v.rule for v in arch_lint.check_repo(root)})
+
 
 if __name__ == "__main__":
     unittest.main()

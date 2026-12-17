@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""K4 板端 HIL：PHONE GNSS 订阅/查询（0x04/0x05/0x1F/0x21/0x22/0x23）与 0x02 GNSS 字节。
+"""K4/P1 板端 HIL：PHONE GNSS 订阅/查询（0x04/0x05/0x1F/0x21/0x22/0x23）与 0x02 GNSS 字节。
 
 连接 RTK 的 SPP（PHONE 角色），同一路流上既有协议帧又有原始语句（$..*hh\\r\\n / #..\\r\\n），
-本脚本逐字节分拣两者，验证：
+本脚本逐字节分拣两者，验证（适配 P1 Rev A / Rev B 协议）：
   - 0x02 字节 2 = 0x81（GNSS running）
-  - interval=0 查询最近句；无缓存/超长回 02 02
-  - interval=1 订阅 → 01 01，随后约 1 Hz 原始句；interval=-5 → 约 5 s 一次
-  - interval=0 停止后不再推送；断开重连后订阅清空
+  - interval=0 查询最近句（0x04/0x21/0x22 返回原文；0x1F 无缓存/超长回 02 02；
+    P1 Rev A：0x05 支持时回 00 00，0x23 一律回 01 01）
+  - interval=1 订阅 → 01 01，随后约 1 Hz 原始句；0x05 interval=-5 → 00 00，按模块周期对齐推送
+  - interval=0 停止后不再推送；断开重连后默认直推生效（P1 Rev B），发送首帧协议指令后退出默认直推且旧显式订阅已清空
   - 订阅期间并发 win16 请求 0 丢、帧不被语句截断（crc_bad=0、未识别字节=0）
 用法：python3 -u -I tools/hil/spp_gnss_sub.py F8:B3:B7:25:D8:B2
 """
@@ -168,6 +169,12 @@ def main():
             f = p.request(cmd, T_QUERY, 0)
             if f is None:
                 check(f"query {name}", False, "no reply")
+            elif cmd == 0x05:
+                # P1 Rev A：0x05 支持时固定回 2 B 全 0
+                check(f"query {name}", f[3] == b"\x00\x00", f"{len(f[3])}B {f[3]!r}")
+            elif cmd == 0x23:
+                # 0x23（GSA）对两类 App 均回复 2 B 结果码 01 01
+                check(f"query {name}", f[3] == b"\x01\x01", f"{len(f[3])}B {f[3]!r}")
             elif f[3] == b"\x02\x02":
                 check(f"query {name}", cmd == 0x1F, "02 02 (no cache / >256B / no cap)")
             else:
@@ -183,11 +190,11 @@ def main():
         per = periods([t for t, _ in gga])
         check("GGA ~1Hz", 5 <= len(gga) <= 8 and all(700 <= x <= 1300 for x in per), f"n={len(gga)} periods={per}")
 
-        # GSV/SATS 每 5 s
+        # GSV/SATS 每 5 s（P1 Rev A：5000 ms >= 模块 3000 ms 周期时回 00 00，且节流对齐到 6 s 倍数）
         t1 = time.perf_counter()
         f = p.request(0x05, T_SET, -5)
-        check("sub SATS interval=-5 -> 01 01", f is not None and f[3] == b"\x01\x01", repr(f[3] if f else None))
-        p.sleep(16)
+        check("sub SATS interval=-5 -> 00 00", f is not None and f[3] == b"\x00\x00", repr(f[3] if f else None))
+        p.sleep(19)
         with p.rx.cv:
             sats = [(t, ln) for t, ln in p.rx.lines if t >= t1 and b"GGA" not in ln[:8]
                     and (b"GSV" in ln[:8] or b"SATSINFO" in ln[:12])]
@@ -195,7 +202,7 @@ def main():
         for t, _ in sats:
             if not bursts or t - bursts[-1] > 1.0:
                 bursts.append(t)
-        check("SATS every 5s", 3 <= len(bursts) <= 4 and all(4000 <= x <= 6000 for x in periods(bursts)),
+        check("SATS every 5s", 3 <= len(bursts) <= 4 and all(4000 <= x <= 6500 for x in periods(bursts)),
               f"lines={len(sats)} bursts={len(bursts)} periods={periods(bursts)}")
 
         # 并发：订阅期间 win16 请求不得丢、帧不得被语句截断
@@ -237,8 +244,16 @@ def main():
     time.sleep(1.0)
     p2 = Phone(a.addr, a.ch)
     try:
+        # P1 Rev B：重连后默认直推生效；发送首帧 App 协议帧（非订阅）后退出默认直推，且旧显式订阅已清空
+        t4_def = time.perf_counter()
+        p2.sleep(1.5)
+        default_lines = p2.lines_since(t4_def, b"")
+        check("reconnect -> default NMEA push active", len(default_lines) > 0, f"n={len(default_lines)}")
+        f_exit = p2.request(0x01, T_QUERY)
+        check("reconnect -> first app frame exits default push", f_exit is not None)
+        p2.sleep(0.5)
         t4 = time.perf_counter()
-        p2.sleep(3.5)
+        p2.sleep(3.0)
         left = p2.lines_since(t4, b"")
         check("reconnect -> subscriptions cleared", not left, f"n={len(left)}")
         check("stream integrity", p2.rx.crc_bad == 0 and p2.rx.junk == 0, f"crc_bad={p2.rx.crc_bad} junk={p2.rx.junk}")

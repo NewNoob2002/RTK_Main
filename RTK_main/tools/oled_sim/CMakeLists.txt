@@ -27,7 +27,7 @@ target_compile_options(oled_sim PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_include_directories(oled_sim PRIVATE
     "${RTK_ROOT}/main" "${RTK_ROOT}/components/link_core/include"
     "${RTK_ROOT}/components/cellular/include")
-target_link_libraries(oled_sim PRIVATE PkgConfig::SDL2 third_party_wououi gnss cellular)
+target_link_libraries(oled_sim PRIVATE PkgConfig::SDL2 app_fw third_party_wououi gnss cellular)
 
 add_test(NAME oled_sim_headless COMMAND oled_sim --headless
     --script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/tour.txt"

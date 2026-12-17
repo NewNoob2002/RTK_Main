@@ -23,6 +23,7 @@ extern "C" {
 
 #include "AppTestAdapter.hpp"
 #include "CaFixtures.hpp"
+#include "NvsPowerLossFuzzer.hpp"
 #include "driver/uart.h"
 #include "app/PowerRequests.hpp"
 #include "app/SettingsBackend.hpp"
@@ -39,6 +40,11 @@ extern "C" {
 #include "modules/debug/DebugKeys.hpp"
 #include "modules/gnss/RtcmPipe.hpp"
 #include "modules/net/NetLog.hpp"
+#include "modules/net/MqttCfg.hpp"
+#include "modules/net/MqttProto.hpp"
+#include "modules/net/NetStore.hpp"
+#include "modules/net/StagedApply.hpp"
+#include "web_proto/Writer.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/CfgRecords.hpp"
 #include "modules/storage/StoreCatalog.hpp"
@@ -52,6 +58,33 @@ extern "C" {
 #include "modules/storage/StoreWriteGate.hpp"
 #include "modules/system/FactoryReset.hpp"
 #include "modules/system/SystemModule.hpp"
+
+#include "modules/indicator/IndicatorModule.hpp"
+
+namespace app::indicator {
+/** @brief 控制台联测不驱动物理指示器。 @retval 未支持。 */
+fw::Status play(Source, PatternId, Mask) noexcept
+{
+    return fw::Status::kNotSupported;
+}
+/** @brief 主机不播放自定义节奏。 @retval 未支持。 */
+fw::Status play(Source, const PatternSpec &) noexcept
+{
+    return fw::Status::kNotSupported;
+}
+/** @brief 主机无输出。 */
+void stopAll() noexcept {}
+/** @brief 读取空快照。 @retval 默认状态。 */
+Snapshot snapshot() noexcept
+{
+    return {};
+}
+/** @brief 主机不测试 GPIO。 @retval 未支持。 */
+fw::Status test(Mask, uint32_t) noexcept
+{
+    return fw::Status::kNotSupported;
+}
+} // namespace app::indicator
 
 namespace app {
 constinit bool s_factory_unlocked = false;
@@ -3214,7 +3247,6 @@ void rx512PartialAndPauseIsolation()
 void rtcmPipeDirectAndIoStats()
 {
     app::RtcmPipe pipe;
-    pipe.initLock();
     std::array<uint8_t, app::RtcmPipe::kStorageBytes> pipeBuf{};
     CHECK(pipe.bindStorage(pipeBuf) == fw::Status::kOk);
     CHECK(pipe.init() == fw::Status::kOk);
@@ -6668,7 +6700,7 @@ void ntripTableReopen()
     const auto copy = [](void *out, const cellular::NtripMounts &mounts) noexcept {
         *static_cast<cellular::NtripMounts *>(out) = mounts;
     };
-    const auto lock = rtos::spinLockOps(context.data.mux);
+    const auto lock = rtos::spinLockOps(app::data::DataCenter::sharedMux());
     CHECK(context.net.readTable(ticket, lock, &result, copy) == cellular::NtripError::kNone);
     CHECK(result.count == 1U && (std::string_view{result.names[0U].data(),
                                                   result.names[0U].size()} == "ABCDEFGHIJKLMNOP"));
@@ -6814,6 +6846,1058 @@ void pairPolicyPersistence()
     }
     CHECK(store::writeBlob(store::kPairPolicyKey, std::span{kExpected}.first(5U)) == ESP_OK);
     CHECK(reboot().phone0x44Confirm);
+}
+
+/** @brief 经真实设置服务、控制台和执行器验证组写、来源、失败与重启。 */
+void cfgTransactions()
+{
+    using namespace app;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "web_net_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    using namespace settings;
+    struct Event {
+        uint32_t revision{};
+        CfgGroup group{};
+        Caller src{};
+        unsigned calls{};
+    };
+    static constinit Event s_event{};
+    context.storage.bindCfgHook(+[](uint32_t rev, CfgGroup group, Caller src) noexcept {
+        s_event = {rev, group, src, s_event.calls + 1U};
+    });
+    CHECK(context.storage.cfgRev() == 0U);
+    const auto commit = [&](std::span<const FieldWrite> fields, Caller src) {
+        Ticket ticket{};
+        CHECK(context.settings.setNetGroup(fields, src, ticket) == Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == PollState::kDone);
+        return result.status;
+    };
+    const std::array net{FieldWrite{kNetLostThreshold, "34"}, FieldWrite{kNetLostMask, "3"},
+                         FieldWrite{kNetLostEnable, "0"}};
+    const std::array speaker{FieldWrite{kSpkVolume, "23"}, FieldWrite{kSpkMute, "65535"},
+                             FieldWrite{kSpkLed, "0"}};
+    auto writes = nvs_shim_blob_writes();
+    CHECK(fw::isOk(commit(net, Caller::kPhone)));
+    CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.group == CfgGroup::kNetLost &&
+          s_event.src == Caller::kPhone && s_event.revision == 1U);
+    CHECK(fw::isOk(commit(net, Caller::kWeb)));
+    CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.calls == 1U);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    CHECK(commit(speaker, Caller::kMqtt) == fw::Result::kIoError);
+    nvs_shim_set_write_fail(ESP_OK);
+    CHECK(context.storage.cfgRev() == 1U && context.data.speakerParams.read().volume == 80U);
+    // shim 统计写尝试，包含上述注入失败的一次。
+    CHECK(nvs_shim_blob_writes() == writes + 2U);
+    writes = nvs_shim_blob_writes();
+    CHECK(fw::isOk(commit(speaker, Caller::kMqtt)));
+    CHECK(s_event.group == CfgGroup::kSpk && s_event.src == Caller::kMqtt &&
+          s_event.revision == 2U);
+    CHECK(fw::isOk(commit(speaker, Caller::kConsole)));
+    CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.calls == 2U);
+    Ticket ticket{};
+    const std::array invalid{FieldWrite{kNetLostEnable, "1"}, FieldWrite{kNetLostMask, "8"}};
+    CHECK(context.settings.setNetGroup(invalid, Caller::kMqtt, ticket) == Error::kBadValue &&
+          !ticket.seq);
+    CHECK(!context.data.netLostConfig.read().enable && context.storage.cfgRev() == 2U);
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()) && context.storage.cfgRev() == 2U);
+    Value value{};
+    CHECK(context.settings.get("spk.mute_s", value) && value.number == 65535);
+    CHECK(context.settings.get("spk.led", value) && !value.boolVal);
+    CHECK(context.settings.get("ind.netlost.threshold_s", value) && value.number == 34);
+    char ind[] = "ind", name[] = "netlost", set[] = "set", enable[] = "1", threshold[] = "0010",
+         beep[] = "1", mask[] = "5";
+    std::array args{ind, name, set, enable, threshold, beep, mask};
+    const auto &cmd = indicatorCmds().front();
+    cli::setOutSink(&captureStoreConsole, false);
+    s_store_log.consoleSize = 0U;
+    writes = nvs_shim_blob_writes();
+    s_consoleDelay = +[]() noexcept { runExecutorRound(s_linkRound); };
+    CHECK(cmd.handler(cmd.ctx, 6, args.data()) == 0 && s_store_log.consoleSize == 0U);
+    CHECK(s_event.src == Caller::kConsole && s_event.group == CfgGroup::kNetLost &&
+          s_event.revision == 3U);
+    CHECK(cmd.handler(cmd.ctx, 2, args.data()) == 0);
+    const std::string_view line{s_store_log.console.data(), s_store_log.consoleSize};
+    CHECK(line == "enable=1 threshold_s=10 beep=1 mask=3\n");
+    s_consoleDelay = +[]() noexcept { runExecutorRound(s_linkRound); };
+    CHECK(cmd.handler(cmd.ctx, 7, args.data()) == 0 &&
+          context.data.netLostConfig.read().monitorMask == 5U);
+    mask[0] = '8';
+    CHECK(cmd.handler(cmd.ctx, 7, args.data()) != 0 && context.storage.cfgRev() == 4U);
+    CHECK(nvs_shim_blob_writes() == writes + 2U);
+    cli::setOutSink(nullptr, false);
+    const std::array ntrip{FieldWrite{KeyId::kNtripHost, "base.test"},
+                           FieldWrite{KeyId::kNtripPort, "2101"}, FieldWrite{kNtripTls, "1"},
+                           FieldWrite{kNtripRev2, "1"}};
+    CHECK(fw::isOk(commit(ntrip, Caller::kWeb)));
+    CHECK(s_event.src == Caller::kWeb && s_event.group == CfgGroup::kNtrip &&
+          s_event.revision == 5U);
+    CHECK(fw::isOk(commit(ntrip, Caller::kMqtt)) && context.storage.cfgRev() == 5U);
+    const std::array report{FieldWrite{KeyId::kMqttInterval, "23"}};
+    CHECK(fw::isOk(commit(report, Caller::kMqtt)) && s_event.group == CfgGroup::kReport &&
+          s_event.revision == 6U);
+    CHECK(fw::isOk(commit(report, Caller::kWeb)) && s_event.calls == 6U);
+    const std::array apn{FieldWrite{KeyId::kNetApn, "example"}};
+    CHECK(fw::isOk(commit(apn, Caller::kPhone)) && s_event.group == CfgGroup::kBearer &&
+          s_event.revision == 7U);
+    CHECK(fw::isOk(commit(apn, Caller::kPhone)) && s_event.calls == 7U);
+    // 记录已保存但序号暂时写失败，重试不重复提交或通知。
+    nvs_shim_add_key_fail("cfg_rev", ESP_FAIL, 0U);
+    CHECK(fw::isOk(commit(net, Caller::kWeb)) && s_event.calls == 8U);
+    nvs_shim_clear_key_fail();
+    s_clock += 2000U;
+    static_cast<void>(context.storage.poll(s_clock));
+    ModuleTestAccess::resetStorageForReboot();
+    CHECK(fw::isOk(context.storage.init()) && context.storage.cfgRev() == 8U &&
+          s_event.calls == 8U);
+
+    // G6-2：本地一次同时修改 bearer 与 report 时 cfg_rev 只加一次，但两组各发一条 dev.cfg。
+    {
+        mqtt::CfgEvent event{};
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
+        const uint32_t beforeRev = context.storage.cfgRev();
+        const unsigned beforeCalls = s_event.calls;
+        const std::array dual{FieldWrite{KeyId::kMqttHost, "new.broker"},
+                              FieldWrite{KeyId::kMqttInterval, "19"}};
+        CHECK(fw::isOk(commit(dual, Caller::kWeb)));
+        CHECK(context.storage.cfgRev() == beforeRev + 1U);
+        CHECK(s_event.calls == beforeCalls + 2U && s_event.revision == beforeRev + 1U &&
+              s_event.group == CfgGroup::kReport && s_event.src == Caller::kWeb);
+        const auto mqtt = context.data.mqttConfig.read();
+        CHECK(std::string_view{mqtt.host.data()} == "new.broker" && mqtt.interval == 19U);
+        mqtt::CfgEvent first{};
+        mqtt::CfgEvent second{};
+        CHECK(context.storage.peekCfgEvent(first));
+        CHECK(first.cfgRev == beforeRev + 1U && first.group == CfgGroup::kBearer &&
+              first.src == Caller::kWeb);
+        context.storage.ackCfgEvent(first.seq);
+        CHECK(context.storage.peekCfgEvent(second));
+        CHECK(second.cfgRev == beforeRev + 1U && second.group == CfgGroup::kReport &&
+              second.src == Caller::kWeb);
+        context.storage.ackCfgEvent(second.seq);
+        CHECK(!context.storage.peekCfgEvent(event));
+
+        // MQTT 配置端口读取与 kLink 有界交接。
+        auto port = mqtt::cfgPort();
+        CHECK(port.ctx == &context && port.cfgRev(port.ctx) == context.storage.cfgRev());
+        Value cfgValue{};
+        CHECK(port.get != nullptr && port.get(port.ctx, kNetLostThreshold, cfgValue) &&
+              cfgValue.number == 34);
+        Domain cfgDomain{};
+        CHECK(port.domain != nullptr && port.domain(port.ctx, kNetLostThreshold, cfgDomain) &&
+              cfgDomain.supported && cfgDomain.minValue == 10 && cfgDomain.maxValue == 3600);
+        bool phone = false;
+        bool factory = false;
+        CHECK(port.pairPolicy != nullptr && port.pairPolicy(port.ctx, phone, factory) &&
+              phone == context.data.pairPolicy.read().phone0x44Confirm &&
+              factory == context.data.pairPolicy.read().factoryBypass);
+
+        mqtt::CfgWork work{};
+        work.request.values[0] = '5';
+        work.request.values[1] = '7';
+        work.request.items[0] = {.id = kNetLostThreshold, .offset = 0U, .len = 2U};
+        work.request.count = 1U;
+        work.request.valueBytes = 2U;
+        work.request.hasIfRev = true;
+        work.request.ifRev = context.storage.cfgRev();
+        CHECK(port.post(port.ctx, work));
+        mqtt::CfgWork busy{};
+        CHECK(!port.post(port.ctx, busy));
+        for (unsigned i = 0U; i < 4U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+        CHECK(work.outcome.code == 0U && work.outcome.cfgRev == context.storage.cfgRev());
+        CHECK(context.data.netLostConfig.read().thresholdS == 57U);
+        CHECK(context.storage.cfgRev() == beforeRev + 2U);
+        CHECK(context.storage.peekCfgEvent(event) && event.group == CfgGroup::kNetLost &&
+              event.src == Caller::kMqtt && event.cfgRev == beforeRev + 2U);
+        context.storage.ackCfgEvent(event.seq);
+
+        mqtt::CfgWork conflict{};
+        conflict.request.values[0] = '5';
+        conflict.request.values[1] = '8';
+        conflict.request.items[0] = {.id = kNetLostThreshold, .offset = 0U, .len = 2U};
+        conflict.request.count = 1U;
+        conflict.request.valueBytes = 2U;
+        conflict.request.hasIfRev = true;
+        conflict.request.ifRev = 1U;
+        CHECK(port.post(port.ctx, conflict));
+        for (unsigned i = 0U; i < 4U && !conflict.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(conflict.done.load(std::memory_order_acquire));
+        CHECK(conflict.outcome.code == 9U && conflict.outcome.cfgRev == context.storage.cfgRev());
+        CHECK(context.data.netLostConfig.read().thresholdS == 57U);
+
+        // #5：全部 10 个 bearer 字段同时取最大合法长度（总值 352 B）应通过协议解析与暂存。
+        mqtt::Requests proto{};
+        std::array<char, mqtt::kRxBytes> rx{};
+        std::array<char, mqtt::kTxBytes> tx{};
+        web::JsonWriter writer{};
+        const mqtt::DeviceState devState{.fix = "none"};
+        std::array<char, 768U> maxBearerJson{};
+        const int jsonLen =
+            std::snprintf(maxBearerJson.data(), maxBearerJson.size(),
+                          R"({"v":1,"id":503,"op":"cfg.set","args":{"items":{)"
+                          R"("net.apn":"%.*s","net.user":"%.*s","net.pass":"%.*s","net.auth":3,)"
+                          R"("mqtt.host":"%.*s","mqtt.port":65535,"mqtt.user":"%.*s",)"
+                          R"("mqtt.pass":"%.*s","mqtt.client_id":"%.*s","mqtt.tls":false}}})",
+                          31, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 31,
+                          "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu", 31, "ppppppppppppppppppppppppppppppp",
+                          63, "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh.com", 63,
+                          "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", 63,
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 63,
+                          "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        CHECK(jsonLen > 0 && static_cast<size_t>(jsonLen) < maxBearerJson.size());
+        CHECK(proto.handle({maxBearerJson.data(), static_cast<size_t>(jsonLen)}, rx, {}, devState,
+                           30U, false, {}, true, port) == mqtt::Dispatch::kPending);
+        for (unsigned i = 0U; i < 8U && !proto.complete(); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        const auto maxResp = proto.response(writer, tx, rx, "1.0");
+        CHECK(maxResp.find(R"("code":0)") != std::string_view::npos &&
+              maxResp.find(R"("staged":true)") != std::string_view::npos);
+        const auto maxGen = proto.takeCfgStaged();
+        CHECK(maxGen.has_value());
+        mqtt::BearerWork rollbackMax{};
+        rollbackMax.generation = *maxGen;
+        rollbackMax.reason = mqtt::CfgApplyReason::kAborted;
+        CHECK(port.settleBearer(port.ctx, rollbackMax));
+        for (unsigned i = 0U; i < 8U && !rollbackMax.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(rollbackMax.done.load(std::memory_order_acquire) && !mqtt::staged::anyBusy());
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
+    }
+}
+
+/** @brief G6-3：验证承载组候选、提交/回滚、写失败、掉电恢复与 BUSY 门控。 @note 主机 NVS 替身。 */
+void bearerStagedConfig()
+{
+    using namespace app;
+    using settings::Caller;
+    using settings::Error;
+    using settings::FieldWrite;
+    using settings::KeyId;
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "bearer_staged_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    const auto commit = [&](std::span<const FieldWrite> fields, Caller src) {
+        settings::Ticket ticket{};
+        CHECK(context.settings.setNetGroup(fields, src, ticket) == Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone);
+        return result.status;
+    };
+    const auto drainEvents = [&]() {
+        mqtt::CfgEvent event{};
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
+    };
+    const auto mqttCandidatePresent = [&]() {
+        std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+        size_t len = 0U;
+        return store::readBlob(store::kMqttCandidateKey, raw, len) == ESP_OK && len != 0U;
+    };
+    const auto netCandidate = [&]() {
+        net_store::Config cfg{};
+        CHECK(net_store::loadCandidate(cfg));
+        return cfg;
+    };
+    const auto fill = [](mqtt::CfgWork &work, std::span<const FieldWrite> fields) {
+        work.request = {};
+        size_t offset = 0U;
+        for (size_t i = 0U; i < fields.size(); ++i) {
+            const auto text = fields[i].value;
+            std::copy(text.begin(), text.end(), work.request.values.begin() + offset);
+            work.request.items[i] = {.id = fields[i].id,
+                                     .offset = static_cast<uint16_t>(offset),
+                                     .len = static_cast<uint8_t>(text.size())};
+            offset += text.size();
+        }
+        work.request.count = static_cast<uint8_t>(fields.size());
+        work.request.valueBytes = static_cast<uint16_t>(offset);
+    };
+    const auto port = mqtt::cfgPort();
+    const auto postCfg = [&](mqtt::CfgWork &work) {
+        CHECK(port.post(port.ctx, work));
+        for (unsigned i = 0U; i < 8U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+    };
+    const auto settle = [&](mqtt::BearerWork &work) {
+        CHECK(port.settleBearer(port.ctx, work));
+        for (unsigned i = 0U; i < 8U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+    };
+    const auto reboot = [&]() {
+        drainEvents();
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+    };
+
+    // 建立正式基线配置。
+    const std::array baseMqtt{
+        FieldWrite{KeyId::kMqttEnable, "1"}, FieldWrite{KeyId::kMqttHost, "old.broker"},
+        FieldWrite{KeyId::kMqttPort, "8883"}, FieldWrite{KeyId::kMqttTls, "1"},
+        FieldWrite{KeyId::kMqttInterval, "15"}};
+    CHECK(fw::isOk(commit(baseMqtt, Caller::kWeb)));
+    const std::array baseNet{
+        FieldWrite{KeyId::kNetApn, "old.apn"}, FieldWrite{KeyId::kNetUser, "olduser"},
+        FieldWrite{KeyId::kNetPass, "oldpass"}, FieldWrite{KeyId::kNetAuth, "1"}};
+    CHECK(fw::isOk(commit(baseNet, Caller::kConsole)));
+    drainEvents();
+    const uint32_t baseRev = context.storage.cfgRev();
+
+    // 暂存：正式记录和 cfg_rev 保持不变，候选记录写入两个新键。
+    const std::array candidateFields{FieldWrite{KeyId::kNetApn, "new.apn"},
+                                     FieldWrite{KeyId::kNetUser, "newuser"},
+                                     FieldWrite{KeyId::kNetPass, "newpass"},
+                                     FieldWrite{KeyId::kNetAuth, "2"},
+                                     FieldWrite{KeyId::kMqttHost, "new.broker"},
+                                     FieldWrite{KeyId::kMqttPort, "1884"},
+                                     FieldWrite{settings::kMqttUser, "newmqttuser"},
+                                     FieldWrite{KeyId::kMqttPass, "newmqttpass"},
+                                     FieldWrite{settings::kMqttClientId, "newclient"}};
+    mqtt::CfgWork staged{};
+    fill(staged, candidateFields);
+    postCfg(staged);
+    CHECK(staged.outcome.code == 0U && staged.outcome.staged);
+    CHECK(staged.outcome.generation != 0U && staged.outcome.cfgRev == baseRev);
+    CHECK(mqtt::staged::busy(mqtt::StagedKind::kBearer) && mqtt::staged::anyBusy());
+    CHECK(mqttCandidatePresent());
+    const auto netCand = netCandidate();
+    CHECK(netCand.apn.configured && netCand.apn.apn[0] == 'n');
+    CHECK(std::string_view{netCand.apn.apn.data()} == "new.apn" &&
+          std::string_view{netCand.apn.user.data()} == "newuser" &&
+          std::string_view{netCand.apn.pass.data()} == "newpass" && netCand.apn.auth == 2U);
+    uint32_t candidateGeneration = 0U;
+    mqtt::Config candidateMqtt{};
+    bool candidateNetChanged = false;
+    bool candidateMqttChanged = false;
+    CHECK(port.bearerConfig(port.ctx, candidateGeneration, candidateMqtt, candidateNetChanged,
+                            candidateMqttChanged));
+    CHECK(candidateGeneration == staged.outcome.generation && candidateNetChanged &&
+          candidateMqttChanged);
+    CHECK(std::string_view{candidateMqtt.host.data()} == "new.broker" &&
+          candidateMqtt.port == 1884U &&
+          std::string_view{candidateMqtt.user.data()} == "newmqttuser" &&
+          std::string_view{candidateMqtt.pass.data()} == "newmqttpass" &&
+          std::string_view{candidateMqtt.clientId.data()} == "newclient");
+    const auto formalMqttBefore = context.data.mqttConfig.read();
+    const auto formalApnBefore = context.data.apnConfig.read();
+    CHECK(std::string_view{formalMqttBefore.host.data()} == "old.broker" &&
+          std::string_view{formalApnBefore.apn.data()} == "old.apn");
+    CHECK(context.storage.cfgRev() == baseRev);
+    mqtt::CfgEvent event{};
+    CHECK(!context.storage.peekCfgEvent(event));
+
+    // 试连期间本地三个入口对承载组写入回 BUSY；其他组读写不受影响。
+    for (const auto caller : {Caller::kWeb, Caller::kPhone, Caller::kConsole}) {
+        settings::Ticket ticket{};
+        const std::array blockedHost{FieldWrite{KeyId::kMqttHost, "blocked"}};
+        CHECK(context.settings.setNetGroup(blockedHost, caller, ticket) == Error::kBusy &&
+              ticket.seq == 0U);
+        const std::array blockedApn{FieldWrite{KeyId::kNetApn, "blocked"}};
+        CHECK(context.settings.setNetGroup(blockedApn, caller, ticket) == Error::kBusy &&
+              ticket.seq == 0U);
+    }
+    const std::array report{FieldWrite{KeyId::kMqttInterval, "17"}};
+    CHECK(fw::isOk(commit(report, Caller::kWeb)));
+    CHECK(context.storage.cfgRev() == baseRev + 1U);
+    CHECK(context.storage.peekCfgEvent(event) && !event.hasApplied &&
+          event.group == settings::CfgGroup::kReport && event.src == Caller::kWeb);
+    context.storage.ackCfgEvent(event.seq);
+    CHECK(context.data.mqttConfig.read().interval == 17U);
+    fw::CommandResult commandResult{};
+    fw::Command netCmd{.verb = verb(StorageVerb::kSetNetApn), .argLen = 1U};
+    netCmd.args[0] = 'x';
+    context.storage.onCommand(netCmd, commandResult);
+    CHECK(commandResult.status == fw::Result::kBusy);
+    MqttPatch patch{};
+    patch.token = 77U;
+    patch.mask = 2U;
+    patch.value.host[0] = 'b';
+    context.data.mqttPatch.write(patch);
+    context.data.ntripToken.store(patch.token);
+    fw::Command mqttCmd{.verb = verb(StorageVerb::kSetMqttGroup), .argLen = sizeof(patch.token)};
+    std::memcpy(mqttCmd.args.data(), &patch.token, sizeof(patch.token));
+    context.storage.onCommand(mqttCmd, commandResult);
+    CHECK(commandResult.status == fw::Result::kBusy);
+    context.data.ntripToken.store(0U);
+    context.data.mqttPatch.write({});
+    CHECK(ca::erase(ca::Target::kMqtt) == ca::Result::kBusy);
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kMqtt, 3U, s_clock) == ca::Result::kBusy);
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kNtrip, 3U, s_clock) == ca::Result::kOk);
+    ca::cancel(ca::Owner::kPhone);
+    CHECK(ca::erase(ca::Target::kNtrip) != ca::Result::kBusy);
+
+    // 正式提交：新记录生效，report 并发改动合并保留，候选清除，cfg_rev 仅 +1。
+    mqtt::BearerWork applied{};
+    applied.generation = staged.outcome.generation;
+    applied.apply = true;
+    settle(applied);
+    CHECK(applied.ok && applied.reason == mqtt::CfgApplyReason::kNone);
+    CHECK(!mqttCandidatePresent());
+    mqtt::Config candidateAfter{};
+    uint32_t generationAfter = 0U;
+    bool netAfter = false;
+    bool mqttAfter = false;
+    CHECK(!port.bearerConfig(port.ctx, generationAfter, candidateAfter, netAfter, mqttAfter));
+    CHECK(!mqtt::staged::anyBusy());
+    const auto committedMqtt = context.data.mqttConfig.read();
+    const auto committedApn = context.data.apnConfig.read();
+    CHECK(std::string_view{committedMqtt.host.data()} == "new.broker" &&
+          committedMqtt.port == 1884U && committedMqtt.interval == 17U &&
+          std::string_view{committedMqtt.clientId.data()} == "newclient" &&
+          std::string_view{committedApn.apn.data()} == "new.apn" && committedApn.auth == 2U);
+    CHECK(context.storage.cfgRev() == baseRev + 2U);
+    CHECK(context.storage.peekCfgEvent(event) && event.hasApplied && event.applied &&
+          event.group == settings::CfgGroup::kBearer && event.src == Caller::kMqtt &&
+          event.cfgRev == baseRev + 2U && event.reason == mqtt::CfgApplyReason::kNone);
+    context.storage.ackCfgEvent(event.seq);
+
+    // 回滚：清除候选、正式记录与 cfg_rev 不变、上报失败原因。
+    const uint32_t rollbackRev = context.storage.cfgRev();
+    const std::array rollbackFields{FieldWrite{KeyId::kMqttHost, "rollback.broker"}};
+    mqtt::CfgWork rolling{};
+    fill(rolling, rollbackFields);
+    postCfg(rolling);
+    CHECK(rolling.outcome.code == 0U && rolling.outcome.staged);
+    CHECK(mqttCandidatePresent() && mqtt::staged::busy(mqtt::StagedKind::kBearer));
+    // 迟到或错代次结算不得清除当前候选或改动正式记录。
+    mqtt::BearerWork stale{};
+    stale.generation = rolling.outcome.generation + 1U;
+    stale.apply = true;
+    settle(stale);
+    CHECK(!stale.ok && stale.reason == mqtt::CfgApplyReason::kAborted);
+    CHECK(mqttCandidatePresent() && mqtt::staged::busy(mqtt::StagedKind::kBearer));
+    CHECK(context.storage.cfgRev() == rollbackRev);
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "new.broker");
+    mqtt::BearerWork rejected{};
+    rejected.generation = rolling.outcome.generation;
+    rejected.reason = mqtt::CfgApplyReason::kTls;
+    settle(rejected);
+    CHECK(rejected.ok && rejected.reason == mqtt::CfgApplyReason::kTls);
+    CHECK(!mqtt::staged::anyBusy() && !mqttCandidatePresent());
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "new.broker");
+    CHECK(context.storage.cfgRev() == rollbackRev);
+    CHECK(context.storage.peekCfgEvent(event) && event.hasApplied && !event.applied &&
+          event.group == settings::CfgGroup::kBearer && event.src == Caller::kMqtt &&
+          event.reason == mqtt::CfgApplyReason::kTls && event.cfgRev == rollbackRev);
+    context.storage.ackCfgEvent(event.seq);
+
+    // 仅 mqtt.* 变化：只写 mqtt 候选，netChanged=false（试连不重做 PDP）。
+    const std::array mqttOnlyFields{FieldWrite{KeyId::kMqttHost, "mqttonly.broker"}};
+    mqtt::CfgWork mqttOnly{};
+    fill(mqttOnly, mqttOnlyFields);
+    postCfg(mqttOnly);
+    CHECK(mqttOnly.outcome.code == 0U && mqttOnly.outcome.staged);
+    uint32_t mqttOnlyGeneration = 0U;
+    mqtt::Config mqttOnlyCandidate{};
+    bool mqttOnlyNet = true;
+    bool mqttOnlyMqtt = false;
+    CHECK(port.bearerConfig(port.ctx, mqttOnlyGeneration, mqttOnlyCandidate, mqttOnlyNet,
+                            mqttOnlyMqtt));
+    CHECK(mqttOnlyGeneration == mqttOnly.outcome.generation && !mqttOnlyNet && mqttOnlyMqtt);
+    net_store::Config noNetCandidate{};
+    CHECK(!net_store::loadCandidate(noNetCandidate));
+    CHECK(mqttCandidatePresent());
+    mqtt::BearerWork mqttOnlyRejected{};
+    mqttOnlyRejected.generation = mqttOnly.outcome.generation;
+    mqttOnlyRejected.reason = mqtt::CfgApplyReason::kAborted;
+    settle(mqttOnlyRejected);
+    CHECK(!mqtt::staged::anyBusy() && !mqttCandidatePresent());
+    drainEvents();
+
+    // 正式写失败：MQTT 正式记录写失败时回滚已写 Net 记录，清除候选并报 storage。
+    const auto savedMqtt = context.data.mqttConfig.read();
+    const auto savedApn = context.data.apnConfig.read();
+    const uint32_t failRev = context.storage.cfgRev();
+    const std::array failFields{FieldWrite{KeyId::kNetApn, "fail.apn"},
+                                FieldWrite{KeyId::kMqttHost, "fail.broker"},
+                                FieldWrite{KeyId::kMqttPort, "1885"}};
+    mqtt::CfgWork failing{};
+    fill(failing, failFields);
+    postCfg(failing);
+    CHECK(failing.outcome.code == 0U && failing.outcome.staged);
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    mqtt::BearerWork failed{};
+    failed.generation = failing.outcome.generation;
+    failed.apply = true;
+    settle(failed);
+    nvs_shim_clear_key_fail();
+    CHECK(!failed.ok && failed.reason == mqtt::CfgApplyReason::kStorage);
+    CHECK(!mqtt::staged::anyBusy() && !mqttCandidatePresent());
+    CHECK(context.data.mqttConfig.read() == savedMqtt);
+    const auto restoredFailApn = context.data.apnConfig.read();
+    CHECK(restoredFailApn.apn == savedApn.apn && restoredFailApn.user == savedApn.user &&
+          restoredFailApn.pass == savedApn.pass && restoredFailApn.auth == savedApn.auth &&
+          restoredFailApn.configured == savedApn.configured);
+    CHECK(context.storage.cfgRev() == failRev);
+    CHECK(context.storage.peekCfgEvent(event) && event.hasApplied && !event.applied &&
+          event.reason == mqtt::CfgApplyReason::kStorage && event.cfgRev == failRev);
+    context.storage.ackCfgEvent(event.seq);
+    net_store::Config persistedNet{};
+    CHECK(!net_store::loadCandidate(persistedNet));
+    CHECK(net_store::load().apn.apn == savedApn.apn);
+
+    // 掉电：暂存后重启只加载旧正式记录并清除候选。
+    const uint32_t lossStageRev = context.storage.cfgRev();
+    const std::array lossStageFields{FieldWrite{KeyId::kMqttHost, "powerloss.stage"}};
+    mqtt::CfgWork lossStaged{};
+    fill(lossStaged, lossStageFields);
+    postCfg(lossStaged);
+    CHECK(lossStaged.outcome.staged && mqttCandidatePresent());
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "new.broker");
+    CHECK(context.storage.cfgRev() == lossStageRev);
+
+    // 掉电：提交后重启加载新正式记录且 cfg_rev 保持。
+    const std::array lossCommitFields{FieldWrite{KeyId::kNetApn, "powerloss.apn"},
+                                      FieldWrite{KeyId::kMqttHost, "powerloss.commit"},
+                                      FieldWrite{KeyId::kMqttPort, "1886"}};
+    mqtt::CfgWork lossCommitted{};
+    fill(lossCommitted, lossCommitFields);
+    postCfg(lossCommitted);
+    CHECK(lossCommitted.outcome.staged);
+    mqtt::BearerWork lossApply{};
+    lossApply.generation = lossCommitted.outcome.generation;
+    lossApply.apply = true;
+    settle(lossApply);
+    CHECK(lossApply.ok && lossApply.reason == mqtt::CfgApplyReason::kNone);
+    const uint32_t committedRev = context.storage.cfgRev();
+    drainEvents();
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    const auto restored = context.data.mqttConfig.read();
+    const auto restoredApn = context.data.apnConfig.read();
+    CHECK(std::string_view{restored.host.data()} == "powerloss.commit" && restored.port == 1886U);
+    CHECK(std::string_view{restoredApn.apn.data()} == "powerloss.apn");
+    CHECK(context.storage.cfgRev() == committedRev);
+
+    // #1：双写正式记录中途掉电（net/apn_v3 已写新值、mqtt/cfg 未写新值且保留提交标记）→ 重启前滚为完整新对。
+    const std::array midLossFields{FieldWrite{KeyId::kNetApn, "midloss.apn"},
+                                   FieldWrite{KeyId::kMqttHost, "midloss.broker"},
+                                   FieldWrite{KeyId::kMqttPort, "1887"}};
+    mqtt::CfgWork midLoss{};
+    fill(midLoss, midLossFields);
+    postCfg(midLoss);
+    CHECK(midLoss.outcome.staged && mqttCandidatePresent());
+    // 第 1 次 apn_v3 写入成功、mqtt/cfg 失败、第 2 次 apn_v3 回滚也失败，模拟双写窗口掉电留下提交标记与候选。
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 1U);
+    mqtt::BearerWork midApply{};
+    midApply.generation = midLoss.outcome.generation;
+    midApply.apply = true;
+    settle(midApply);
+    nvs_shim_clear_key_fail();
+    CHECK(!midApply.ok && midApply.reason == mqtt::CfgApplyReason::kStorage);
+    CHECK(!mqtt::staged::anyBusy() && mqttCandidatePresent());
+    CHECK(std::string_view{net_store::load().apn.apn.data()} == "midloss.apn");
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    const auto rolledMqtt = context.data.mqttConfig.read();
+    const auto rolledApn = context.data.apnConfig.read();
+    CHECK(std::string_view{rolledApn.apn.data()} == "midloss.apn" &&
+          std::string_view{rolledMqtt.host.data()} == "midloss.broker" && rolledMqtt.port == 1887U);
+    CHECK(context.storage.cfgRev() == committedRev + 1U);
+
+    // #1a：双写失败且回滚也失败留下提交标记后，后续本地 bearer 写须先清旧标记（擦除失败则拒绝写入），
+    //      写入成功后重启不得用旧候选覆盖新配置。
+    const std::array staleFields{FieldWrite{KeyId::kNetApn, "stale.apn"},
+                                 FieldWrite{KeyId::kMqttHost, "stale.broker"},
+                                 FieldWrite{KeyId::kMqttPort, "1888"}};
+    mqtt::CfgWork staleLoss{};
+    fill(staleLoss, staleFields);
+    postCfg(staleLoss);
+    CHECK(staleLoss.outcome.staged && mqttCandidatePresent());
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 1U);
+    mqtt::BearerWork staleApply{};
+    staleApply.generation = staleLoss.outcome.generation;
+    staleApply.apply = true;
+    settle(staleApply);
+    nvs_shim_clear_key_fail();
+    CHECK(!staleApply.ok && staleApply.reason == mqtt::CfgApplyReason::kStorage);
+    CHECK(!mqtt::staged::anyBusy() && mqttCandidatePresent());
+    const std::array afterFailMqtt{FieldWrite{KeyId::kMqttHost, "after.fail.broker"}};
+    nvs_shim_add_key_fail("cfg_cmt", ESP_FAIL, 0U);
+    CHECK(commit(afterFailMqtt, Caller::kWeb) == fw::Result::kIoError);
+    nvs_shim_clear_key_fail();
+    CHECK(fw::isOk(commit(afterFailMqtt, Caller::kWeb)));
+    const uint32_t afterFailRev = context.storage.cfgRev();
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "after.fail.broker");
+    CHECK(context.storage.cfgRev() == afterFailRev);
+
+    // #1b：正式记录与 cfg_rev 均已写入、标记尚未擦除时掉电，重启前滚不得再次 cfg_rev+1；
+    //      同时兼容旧版 8 B（v1）提交标记。
+    const auto curApn = context.data.apnConfig.read();
+    const auto curNet = context.data.netConfig.read();
+    CHECK(net_store::saveCandidate({.apn = curApn, .enable = curNet.enable}) == ESP_OK);
+    CHECK(store::writeBlob(store::kMqttCandidateKey, [&]() {
+              std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+              size_t len = 0U;
+              CHECK(store::readBlob(store::kMqttRecordKey, raw, len) == ESP_OK &&
+                    len == raw.size());
+              return raw;
+          }()) == ESP_OK);
+    const store::BearerCommitMarker postRevMarker{.flags = store::BearerCommitMarker::kNetFlag |
+                                                           store::BearerCommitMarker::kMqttFlag,
+                                                  .generation = 42U,
+                                                  .targetRev = afterFailRev};
+    const auto postRevRaw =
+        std::bit_cast<std::array<uint8_t, sizeof(postRevMarker)>>(postRevMarker);
+    CHECK(store::writeBlob(store::kBearerCommitKey, postRevRaw) == ESP_OK);
+    reboot();
+    CHECK(!mqttCandidatePresent() && context.storage.cfgRev() == afterFailRev);
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "after.fail.broker");
+    // 旧版 8 B v1 标记：正式记录已与候选一致时不重复递增 cfg_rev。
+    CHECK(net_store::saveCandidate({.apn = curApn, .enable = curNet.enable}) == ESP_OK);
+    CHECK(store::writeBlob(store::kMqttCandidateKey, [&]() {
+              std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+              size_t len = 0U;
+              CHECK(store::readBlob(store::kMqttRecordKey, raw, len) == ESP_OK &&
+                    len == raw.size());
+              return raw;
+          }()) == ESP_OK);
+    const std::array<uint8_t, store::BearerCommitMarker::kV1Bytes> v1Raw{
+        store::BearerCommitMarker::kVersionV1,
+        store::BearerCommitMarker::kNetFlag | store::BearerCommitMarker::kMqttFlag,
+        0U,
+        0U,
+        43U,
+        0U,
+        0U,
+        0U};
+    CHECK(store::writeBlob(store::kBearerCommitKey, v1Raw) == ESP_OK);
+    reboot();
+    CHECK(!mqttCandidatePresent() && context.storage.cfgRev() == afterFailRev);
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "after.fail.broker");
+
+    // #2：kLink 提交时二次校验 TLS 组合约束（绕过 kNet 预检直接投递不带 host+port 的 TLS 切换）。
+    const bool curMqttTls = context.data.mqttConfig.read().tls;
+    const std::array badBearerTls{FieldWrite{KeyId::kMqttTls, curMqttTls ? "0" : "1"}};
+    mqtt::CfgWork badBearerWork{};
+    fill(badBearerWork, badBearerTls);
+    postCfg(badBearerWork);
+    CHECK(badBearerWork.outcome.code == mqtt::kCfgCodeBadRequest && !mqtt::staged::anyBusy());
+    const bool curNtripTls = context.data.ntripConfig.read().tls;
+    const std::array badNtripTls{FieldWrite{settings::kNtripTls, curNtripTls ? "0" : "1"}};
+    mqtt::CfgWork badNtripWork{};
+    fill(badNtripWork, badNtripTls);
+    postCfg(badNtripWork);
+    CHECK(badNtripWork.outcome.code == mqtt::kCfgCodeBadRequest);
+
+    // #3：MQTT CA 写/删互斥声明持有期间，bearer 暂存必须原子返回 BUSY(5) 且不阻塞。
+    CHECK(mqtt::staged::tryClaimCaMutate());
+    CHECK(ca::erase(ca::Target::kMqtt) == ca::Result::kBusy);
+    const std::array blockedByCaFields{FieldWrite{KeyId::kMqttHost, "blocked.by.ca"}};
+    mqtt::CfgWork blockedByCa{};
+    fill(blockedByCa, blockedByCaFields);
+    postCfg(blockedByCa);
+    CHECK(blockedByCa.outcome.code == mqtt::kCfgCodeBusy);
+    mqtt::staged::releaseCaMutate();
+    CHECK(!mqtt::staged::anyBusy());
+
+    // MQTT CA 试连门控：承载组写入与 MQTT CA 写均 BUSY，其他组和 NTRIP CA 不受影响。
+    drainEvents();
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kMqtt, 3U, s_clock) == ca::Result::kOk);
+    const std::array<uint8_t, 3U> fakePem{'A', 'A', 'A'};
+    CHECK(ca::append(ca::Owner::kPhone, 0U, fakePem, s_clock) == ca::Result::kOk);
+    CHECK(ca::seal(ca::Owner::kPhone, s_clock) == ca::Result::kOk);
+    mqtt::staged::activate(mqtt::StagedKind::kMqttCa, 55U);
+    settings::Ticket busyTicket{};
+    const std::array blocked{FieldWrite{KeyId::kMqttHost, "blocked"}};
+    CHECK(context.settings.setNetGroup(blocked, Caller::kWeb, busyTicket) == Error::kBusy);
+    const std::array otherGroup{FieldWrite{settings::kNetLostThreshold, "60"}};
+    CHECK(fw::isOk(commit(otherGroup, Caller::kWeb)));
+    ca::Info info{};
+    CHECK(ca::finish(ca::time(), {}, nullptr, info) == ca::Result::kBusy);
+    CHECK(ca::erase(ca::Target::kMqtt) == ca::Result::kBusy);
+    CHECK(ca::erase(ca::Target::kNtrip) != ca::Result::kBusy);
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kMqtt, 3U, s_clock) == ca::Result::kBusy);
+    mqtt::staged::reset();
+    CHECK(ca::begin(ca::Owner::kPhone, ca::Target::kMqtt, 3U, s_clock) == ca::Result::kOk);
+    ca::cancel(ca::Owner::kPhone);
+    CHECK(!mqtt::staged::anyBusy());
+}
+
+/** @brief 遍历承载组双写、BootGuard 写键的全部 NVS 断电切点（0..N）并注入瞬态读错。 */
+void nvsPowerLossFuzzer()
+{
+    using namespace app;
+    using settings::Caller;
+    using settings::Error;
+    using settings::FieldWrite;
+    using settings::KeyId;
+    struct ShimBackend {
+        static void snapshot() noexcept
+        {
+            nvs_shim_snapshot();
+        }
+        static void restore() noexcept
+        {
+            nvs_shim_restore();
+        }
+        static void arm(unsigned cut) noexcept
+        {
+            nvs_shim_power_loss_arm(cut);
+        }
+        static void disarm() noexcept
+        {
+            nvs_shim_power_loss_disarm();
+        }
+        static bool tripped() noexcept
+        {
+            return nvs_shim_power_loss_tripped();
+        }
+    };
+
+    auto &context = appContext();
+    context.data.init();
+    context.radioMode = RadioMode::kWifiConfig;
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    context.bootConfig.safeDefaults = false;
+    CHECK(fw::isOk(context.storage.init()));
+
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig execCfg{.name = "nvs_fuzz_test",
+                                       .id = id(ExecKind::kLink),
+                                       .yieldTicks = 0U,
+                                       .wait = &waitExecutorRound,
+                                       .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(execCfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    const auto commit = [&](std::span<const FieldWrite> fields, Caller src) {
+        settings::Ticket ticket{};
+        CHECK(context.settings.setNetGroup(fields, src, ticket) == Error::kOk);
+        runExecutorRound(s_linkRound);
+        fw::CommandResult result{};
+        CHECK(context.settings.poll(ticket, result) == settings::PollState::kDone);
+        return result.status;
+    };
+    const auto drainEvents = [&]() {
+        mqtt::CfgEvent event{};
+        while (context.storage.peekCfgEvent(event)) {
+            context.storage.ackCfgEvent(event.seq);
+        }
+    };
+    const auto mqttCandidatePresent = [&]() {
+        std::array<uint8_t, store::kMqttRecordKey.maxSize> raw{};
+        size_t len = 0U;
+        return store::readBlob(store::kMqttCandidateKey, raw, len) == ESP_OK && len != 0U;
+    };
+    const auto fill = [](mqtt::CfgWork &work, std::span<const FieldWrite> fields) {
+        work.request = {};
+        size_t offset = 0U;
+        for (size_t i = 0U; i < fields.size(); ++i) {
+            const auto text = fields[i].value;
+            std::copy(text.begin(), text.end(), work.request.values.begin() + offset);
+            work.request.items[i] = {.id = fields[i].id,
+                                     .offset = static_cast<uint16_t>(offset),
+                                     .len = static_cast<uint8_t>(text.size())};
+            offset += text.size();
+        }
+        work.request.count = static_cast<uint8_t>(fields.size());
+        work.request.valueBytes = static_cast<uint16_t>(offset);
+    };
+    const auto port = mqtt::cfgPort();
+    const auto postCfg = [&](mqtt::CfgWork &work) {
+        CHECK(port.post(port.ctx, work));
+        for (unsigned i = 0U; i < 8U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+    };
+    const auto settle = [&](mqtt::BearerWork &work) {
+        CHECK(port.settleBearer(port.ctx, work));
+        for (unsigned i = 0U; i < 8U && !work.done.load(std::memory_order_acquire); ++i) {
+            runExecutorRound(s_linkRound);
+        }
+        CHECK(work.done.load(std::memory_order_acquire));
+    };
+    const auto reboot = [&]() {
+        drainEvents();
+        ModuleTestAccess::resetStorageForReboot();
+        CHECK(fw::isOk(context.storage.init()));
+    };
+
+    // 1. 建立初始正式承载配置。
+    const std::array oldMqtt{
+        FieldWrite{KeyId::kMqttEnable, "1"}, FieldWrite{KeyId::kMqttHost, "fuzz.old.broker"},
+        FieldWrite{KeyId::kMqttPort, "1883"}, FieldWrite{KeyId::kMqttTls, "0"}};
+    CHECK(fw::isOk(commit(oldMqtt, Caller::kWeb)));
+    const std::array oldNet{FieldWrite{KeyId::kNetApn, "fuzz.old.apn"},
+                            FieldWrite{KeyId::kNetAuth, "1"}};
+    CHECK(fw::isOk(commit(oldNet, Caller::kConsole)));
+    drainEvents();
+    const uint32_t baseRev = context.storage.cfgRev();
+
+    const std::array newBearer{
+        FieldWrite{KeyId::kNetApn, "fuzz.new.apn"}, FieldWrite{KeyId::kNetAuth, "2"},
+        FieldWrite{KeyId::kMqttHost, "fuzz.new.broker"}, FieldWrite{KeyId::kMqttPort, "1889"}};
+
+    // 2. 暂存阶段全切点遍历（0..N）：任意切点断电重启都必须恢复为完整旧配置且无残留候选。
+    const unsigned stageTotal = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 64U, [&]() { reboot(); },
+        [&](unsigned) {
+            mqtt::CfgWork staged{};
+            fill(staged, newBearer);
+            postCfg(staged);
+        },
+        [&](unsigned, bool) {
+            reboot();
+            CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+            CHECK(std::string_view{context.data.apnConfig.read().apn.data()} == "fuzz.old.apn");
+            CHECK(std::string_view{context.data.mqttConfig.read().host.data()} ==
+                  "fuzz.old.broker");
+            CHECK(context.data.mqttConfig.read().port == 1883U);
+            CHECK(context.storage.cfgRev() == baseRev);
+        });
+    CHECK(stageTotal >= 2U);
+
+    // 3. 双写提交阶段全切点遍历（0..N）：cfg_cmt + apn_v3 + mqtt/cfg + cfg_rev + 清理候选/标记。
+    //    任意切点断电重启后必须是“全旧且 rev=baseRev”或“全新且 rev=baseRev+1”，绝无撕裂或重复递增。
+    bool sawOld = false;
+    bool sawNew = false;
+    uint32_t stagedGeneration = 0U;
+    const unsigned commitTotal = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 64U,
+        [&]() {
+            reboot();
+            mqtt::CfgWork staged{};
+            fill(staged, newBearer);
+            postCfg(staged);
+            CHECK(staged.outcome.staged && mqttCandidatePresent());
+            stagedGeneration = staged.outcome.generation;
+        },
+        [&](unsigned) {
+            mqtt::BearerWork apply{};
+            apply.generation = stagedGeneration;
+            apply.apply = true;
+            settle(apply);
+        },
+        [&](unsigned, bool tripped) {
+            reboot();
+            CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+            const auto curApn = context.data.apnConfig.read();
+            const auto curMqtt = context.data.mqttConfig.read();
+            const uint32_t curRev = context.storage.cfgRev();
+            const bool isOld = std::string_view{curApn.apn.data()} == "fuzz.old.apn" &&
+                               std::string_view{curMqtt.host.data()} == "fuzz.old.broker" &&
+                               curMqtt.port == 1883U && curRev == baseRev;
+            const bool isNew = std::string_view{curApn.apn.data()} == "fuzz.new.apn" &&
+                               std::string_view{curMqtt.host.data()} == "fuzz.new.broker" &&
+                               curMqtt.port == 1889U && curRev == baseRev + 1U;
+            CHECK(isOld || isNew);
+            sawOld = sawOld || isOld;
+            sawNew = sawNew || isNew;
+            if (!tripped) {
+                CHECK(isNew);
+            }
+        });
+    CHECK(commitTotal >= 6U && sawOld && sawNew);
+
+    // 4. 瞬态读错注入：重启读取全部失败时不得覆写或擦除已提交配置，读恢复后完整还原。
+    const uint32_t committedRev = context.storage.cfgRev();
+    CHECK(committedRev == baseRev + 1U);
+    nvs_shim_reset_mutations();
+    nvs_shim_set_read_fail(ESP_FAIL);
+    reboot();
+    nvs_shim_set_read_fail(ESP_OK);
+    CHECK(nvs_shim_mutations() == 0U);
+    reboot();
+    CHECK(std::string_view{context.data.apnConfig.read().apn.data()} == "fuzz.new.apn");
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "fuzz.new.broker");
+    CHECK(context.data.mqttConfig.read().port == 1889U);
+    CHECK(context.storage.cfgRev() == committedRev);
+
+    // 4b. 中途断电留下提交标记与候选后，若重启读标记遇到瞬态 I/O 错误，不得误删现场；
+    //     下一次读恢复重启仍须前滚为完整新对且 cfg_rev 仅递增一次。
+    const std::array readErrBearer{FieldWrite{KeyId::kNetApn, "readerr.apn"},
+                                   FieldWrite{KeyId::kMqttHost, "readerr.broker"},
+                                   FieldWrite{KeyId::kMqttPort, "1890"}};
+    mqtt::CfgWork readErrStaged{};
+    fill(readErrStaged, readErrBearer);
+    postCfg(readErrStaged);
+    CHECK(readErrStaged.outcome.staged && mqttCandidatePresent());
+    // 模拟双写中途断电：写完 cfg_cmt 与 apn_v3 后断电。
+    nvs_shim_add_key_fail("cfg", ESP_FAIL, 0U);
+    nvs_shim_add_key_fail("apn_v3", ESP_FAIL, 1U);
+    mqtt::BearerWork readErrApply{};
+    readErrApply.generation = readErrStaged.outcome.generation;
+    readErrApply.apply = true;
+    settle(readErrApply);
+    nvs_shim_clear_key_fail();
+    CHECK(!readErrApply.ok && mqttCandidatePresent());
+    // 首次重启读 cfg_cmt 遇瞬态读错：必须保留 cfg_cmt 与候选，零删除。
+    nvs_shim_reset_mutations();
+    nvs_shim_add_read_key_fail("cfg_cmt", ESP_FAIL, 0U);
+    reboot();
+    nvs_shim_clear_read_key_fail();
+    CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
+    // 第二次重启读 net/cfg_new（第 0 次命中 cfg_new）遇瞬态读错：同样必须保留现场，零删除。
+    nvs_shim_reset_mutations();
+    nvs_shim_add_read_key_fail("cfg_new", ESP_FAIL, 0U);
+    reboot();
+    nvs_shim_clear_read_key_fail();
+    CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
+    // 第三次重启读 mqtt/cfg_new（第 1 次命中 cfg_new）遇瞬态读错：同样必须保留现场，零删除。
+    nvs_shim_reset_mutations();
+    nvs_shim_add_read_key_fail("cfg_new", ESP_FAIL, 1U);
+    reboot();
+    nvs_shim_clear_read_key_fail();
+    CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
+    // 再次正常重启：前滚成功，落盘完整新对且 cfg_rev 仅 +1。
+    reboot();
+    CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());
+    CHECK(std::string_view{context.data.apnConfig.read().apn.data()} == "readerr.apn");
+    CHECK(std::string_view{context.data.mqttConfig.read().host.data()} == "readerr.broker");
+    CHECK(context.data.mqttConfig.read().port == 1890U);
+    CHECK(context.storage.cfgRev() == committedRev + 1U);
+
+    // 5. BootGuard 两键写切点遍历（boot/state 与 boot/fails）及瞬态读错保护。
+    const auto seedBoot = [](uint8_t fails, uint8_t flags) {
+        nvs_handle_t h = 0U;
+        CHECK(nvs_open("boot", NVS_READWRITE, &h) == ESP_OK);
+        CHECK(nvs_set_u8(h, "fails", fails) == ESP_OK);
+        CHECK(nvs_set_u8(h, "state", flags) == ESP_OK);
+        CHECK(nvs_commit(h) == ESP_OK);
+        nvs_close(h);
+    };
+    const auto readBoot = [](uint8_t &fails, uint8_t &flags) {
+        nvs_handle_t h = 0U;
+        CHECK(nvs_open("boot", NVS_READONLY, &h) == ESP_OK);
+        CHECK(nvs_get_u8(h, "fails", &fails) == ESP_OK);
+        CHECK(nvs_get_u8(h, "state", &flags) == ESP_OK);
+        nvs_close(h);
+    };
+
+    // 5a. 连续 2 次不稳定启动后再次冷启动：任意切点不得误置 stable 位或丢失失败计数。
+    seedBoot(2U, 0U);
+    const unsigned guardCuts = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 32U, [&](unsigned) { loadEarlyConfig(context, ESP_OK); },
+        [&](unsigned, bool tripped) {
+            uint8_t fails = 0U;
+            uint8_t flags = 0U;
+            readBoot(fails, flags);
+            CHECK((flags & 1U) == 0U);
+            CHECK(fails == 2U || fails == 3U);
+            if (!tripped) {
+                CHECK(fails == 3U);
+            }
+        });
+    CHECK(guardCuts >= 2U);
+
+    // 5b. 上次已稳定启动（fails=1, stable=1）后再次冷启动：先清 stable 再写 fails，绝不出现“新计数+旧稳定”。
+    seedBoot(1U, 1U);
+    const unsigned clearStableCuts = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 32U, [&](unsigned) { loadEarlyConfig(context, ESP_OK); },
+        [&](unsigned, bool tripped) {
+            uint8_t fails = 0U;
+            uint8_t flags = 0U;
+            readBoot(fails, flags);
+            CHECK(fails == 1U);
+            CHECK(flags == 0U || flags == 1U);
+            if (!tripped) {
+                CHECK(flags == 0U);
+            }
+        });
+    CHECK(clearStableCuts >= 2U);
+
+    // 5c. 稳定达标写回（pollBootStable）：任意切点保留计数，最终置 stable=1。
+    seedBoot(2U, 0U);
+    const unsigned markStableTotal = test_fuzzer::traversePowerLossCuts(
+        ShimBackend{}, 32U,
+        [&]() {
+            loadEarlyConfig(context, ESP_OK);
+            context.bootPhase.store(BootPhase::kRunning, std::memory_order_release);
+            pollBootStable(1000U);
+        },
+        [&](unsigned) { pollBootStable(31000U); },
+        [&](unsigned, bool tripped) {
+            uint8_t fails = 0U;
+            uint8_t flags = 0U;
+            readBoot(fails, flags);
+            CHECK(fails == 3U && (flags == 0U || flags == 1U));
+            if (!tripped) {
+                CHECK(flags == 1U);
+            }
+        });
+    CHECK(markStableTotal >= 2U);
+
+    // 5d. BootGuard 遇瞬态读错时安全回退，不误入恢复模式。
+    nvs_shim_set_read_fail(ESP_FAIL);
+    loadEarlyConfig(context, ESP_OK);
+    nvs_shim_set_read_fail(ESP_OK);
+    CHECK(!context.recoveryMode && !context.bootConfig.safeDefaults);
 }
 
 /** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
@@ -7663,6 +8747,12 @@ int main(int argc, const char **raw_args)
         pairPolicyPersistence();
     } else if (std::strcmp(argv[1], "net_lost_persistence") == 0) {
         netLostPersistence();
+    } else if (std::strcmp(argv[1], "cfg_transactions") == 0) {
+        cfgTransactions();
+    } else if (std::strcmp(argv[1], "bearer_staged_config") == 0) {
+        bearerStagedConfig();
+    } else if (std::strcmp(argv[1], "nvs_power_loss_fuzzer") == 0) {
+        nvsPowerLossFuzzer();
     } else if (std::strcmp(argv[1], "speaker_session") == 0) {
         speakerSession();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {

@@ -47,8 +47,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--sdkconfig", default="sdkconfig", help="待检查的 sdkconfig（默认根目录 sdkconfig）")
     ap.add_argument("--defaults", action="append", help="defaults 文件，可重复，后者覆盖前者")
+    ap.add_argument("--fail-on-dropped", action="store_true",
+                    help="defaults 中非 n 项在 sdkconfig 中缺失（被 Kconfig 丢弃或拼错）时也判 FAIL")
     args = ap.parse_args()
-    defaults = args.defaults or ["sdkconfig.defaults"]
+    if args.defaults:
+        defaults = args.defaults
+    else:
+        defaults = ["sdkconfig.defaults"]
+        if Path("sdkconfig.defaults.esp32").is_file():
+            defaults.append("sdkconfig.defaults.esp32")
 
     cfg_path = Path(args.sdkconfig)
     if not cfg_path.is_file():
@@ -73,11 +80,13 @@ def main() -> int:
         if actual[key] != want:
             stale.append(f"  {key}: defaults={want} sdkconfig={actual[key]}")
     for key in dropped:
-        print(f"NOTE: {key} 在 sdkconfig 中不存在（依赖未满足被丢弃）")
-    if stale:
-        print(f"FAIL: {cfg_path} 与 defaults 有 {len(stale)} 项不一致（疑似过期 sdkconfig）：")
-        print("\n".join(stale))
-        print("修复：删除该 sdkconfig 后重新构建，或用 -DSDKCONFIG=<构建目录>/sdkconfig 独立生成。")
+        level = "FAIL" if args.fail_on_dropped else "NOTE"
+        print(f"{level}: {key} 在 sdkconfig 中不存在（依赖未满足被丢弃或键名错误）")
+    if stale or (args.fail_on_dropped and dropped):
+        if stale:
+            print(f"FAIL: {cfg_path} 与 defaults 有 {len(stale)} 项不一致（疑似过期 sdkconfig）：")
+            print("\n".join(stale))
+            print("修复：删除该 sdkconfig 后重新构建，或用 -DSDKCONFIG=<构建目录>/sdkconfig 独立生成。")
         return 1
     print(f"OK: {cfg_path} 已吸收 {len(wanted)} 项 defaults")
     return 0

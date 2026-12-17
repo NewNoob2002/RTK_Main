@@ -18,6 +18,12 @@
 
 namespace app {
 
+namespace detail {
+// RTCM 管道统计与仲裁自旋锁：文件级 constinit 保持 s_app 留在 .bss，且上电即有效
+// （即使启动早于 stepContexts 失败退化到 kConsoleOnly，sys bufs 读 peaks() 也不会死锁）。
+inline constinit portMUX_TYPE s_rtcm_pipe_mux = portMUX_INITIALIZER_UNLOCKED;
+} // namespace detail
+
 /** RTCM -> GNSS UART 字节管道（kLink 写、kIo 读，整帧原子写入）。 */
 class RtcmPipe final {
 public:
@@ -29,15 +35,6 @@ public:
     RtcmPipe &operator=(const RtcmPipe &) = delete;
     RtcmPipe(RtcmPipe &&) = delete;
     RtcmPipe &operator=(RtcmPipe &&) = delete;
-
-    /**
-     * @brief 启动前单线程初始化自旋锁（支持降级模式下安全读 stats/ioStats）。
-     * @note 仅启动前单线程，非 ISR，不阻塞。
-     */
-    void initLock() noexcept
-    {
-        portMUX_INITIALIZE(&mux_);
-    }
 
     /**
      * @brief 启动前单线程绑定外供管道存储；非空且 >= kStorageBytes 才返回 kOk。
@@ -75,7 +72,6 @@ public:
      */
     [[nodiscard]] fw::Status init() noexcept
     {
-        portMUX_INITIALIZE(&mux_);
         if (storage_.size() < kStorageBytes) {
             return fw::Status::kInvalidState;
         }
@@ -99,14 +95,14 @@ public:
     /** @brief 复制各来源的容量诊断。 @retval 按 phone、ntrip 排列。 @note 任务安全，非 ISR。 */
     [[nodiscard]] std::array<SourcePeaks, 2U> peaks() const noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         return peaks_;
     }
 
     /** @brief 清除各来源的容量诊断窗口。 @note 任务安全，非 ISR。 */
     void resetPeaks() noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         peaks_ = {};
     }
 
@@ -124,7 +120,7 @@ public:
         }
         const size_t sourceIndex = source == cellular::RtcmSource::kNtrip ? 1U : 0U;
         {
-            const CriticalGuard guard(mux_);
+            const CriticalGuard guard(detail::s_rtcm_pipe_mux);
             if (source == cellular::RtcmSource::kNtrip && !baseMode) {
                 arbiter_.noteNtripData(nowMs);
             }
@@ -150,7 +146,7 @@ public:
         const size_t sent = avail >= frame.size() ? buf_.send(frame, 0U) : 0U;
         const size_t used = sent == frame.size() ? buf_.available() : 0U;
         {
-            const CriticalGuard guard(mux_);
+            const CriticalGuard guard(detail::s_rtcm_pipe_mux);
             writing_ = false;
             if (sent == frame.size()) {
                 // 共享管道的总占用按本次成功写入的来源归档。
@@ -175,7 +171,7 @@ public:
     /** @brief 更新来源策略。 @param mode: 指定来源。 @param enabled: NTRIP 自动切换门控。 @param nowMs: 单调毫秒。 @note kNet。 */
     void configureSource(cellular::RtcmSourceMode mode, bool enabled, uint32_t nowMs) noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         if (mode != arbiter_.mode()) {
             arbiter_.setMode(mode, nowMs);
         }
@@ -186,7 +182,7 @@ public:
     /** @brief 复制仲裁状态。 @param nowMs: 单调毫秒。 @retval 计数和活动来源。 @note 任务线程安全。 */
     [[nodiscard]] cellular::RtcmArbiterSnapshot sourceStats(uint32_t nowMs) noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         return arbiter_.snapshot(nowMs);
     }
 
@@ -211,7 +207,7 @@ public:
      */
     void noteWritten(size_t bytes) noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         stats_.writtenBytes += static_cast<uint32_t>(bytes);
     }
 
@@ -233,7 +229,7 @@ public:
             }
             dropped += n;
         }
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         io_stats_.discardedBytes += static_cast<uint32_t>(dropped);
         io_stats_.pendingBytes = 0U;
         io_stats_.paused = false;
@@ -246,7 +242,7 @@ public:
      */
     void noteDiscarded(size_t bytes) noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         io_stats_.discardedBytes += static_cast<uint32_t>(bytes);
         io_stats_.pendingBytes = 0U;
         io_stats_.paused = false;
@@ -259,7 +255,7 @@ public:
      */
     void noteWriteError(size_t droppedBytes) noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         ++io_stats_.uartWriteErrors;
         io_stats_.discardedBytes += static_cast<uint32_t>(droppedBytes);
         io_stats_.pendingBytes = 0U;
@@ -274,7 +270,7 @@ public:
      */
     void setPending(size_t pendingBytes, bool paused) noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         io_stats_.pendingBytes = static_cast<uint32_t>(pendingBytes);
         io_stats_.paused = paused;
     }
@@ -296,7 +292,7 @@ public:
      */
     [[nodiscard]] RtcmPipeStats stats() const noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         return stats_;
     }
 
@@ -307,7 +303,7 @@ public:
      */
     [[nodiscard]] RtcmPipeIoStats ioStats() const noexcept
     {
-        const CriticalGuard guard(mux_);
+        const CriticalGuard guard(detail::s_rtcm_pipe_mux);
         return io_stats_;
     }
 
@@ -348,7 +344,6 @@ private:
 
     std::span<uint8_t> storage_{};
     rtos::BootStreamBuffer buf_{};
-    mutable portMUX_TYPE mux_{};
     RtcmPipeStats stats_{};
     std::array<SourcePeaks, 2U> peaks_{};
     cellular::RtcmArbiter arbiter_{};

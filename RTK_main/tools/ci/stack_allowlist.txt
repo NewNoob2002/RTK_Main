@@ -1,0 +1,57 @@
+# 单函数栈帧白名单（G7d）：超过 512 B 的历史大帧逐项登记上限，防止新增大帧或既有帧静默膨胀。
+# 格式：<rel_path>  <func_substring[|alt...]>  <max_bytes>  # <原因>
+# 说明：
+# - 上限留 +32 B（2 个 Xtensa 16 B 栈对齐步进）以吸收 GCC 小版本补丁差异，同时拦住实质栈膨胀。
+# - 新增函数不得直接进白名单，优先将大对象移到静态区或拆分；若确需登记，必须说明所在任务与余栈。
+
+# Web JSON 帧编码（运行于 httpd / Wi-Fi 配置路径，web::JsonWriter 局部编码状态）
+main/modules/web/WebLogic.cpp                    buildStatusFrame          1376  # httpd JSON 状态帧编码
+main/modules/web/WebLogic.cpp                    buildGnssCatalogFrame     1344  # httpd JSON GNSS 目录编码
+main/modules/web/WebLogic.cpp                    buildCellularCapsFrame    1312  # httpd JSON 蜂窝能力编码
+main/modules/web/WebLogic.cpp                    buildPosFrame             1248  # httpd JSON 定位帧编码
+main/modules/web/WebLogic.cpp                    buildSatsFrame            1216  # httpd JSON 卫星表编码
+main/modules/web/WebLogic.cpp                    buildAckFrame             1168  # httpd JSON 应答帧编码
+main/modules/web/WebLogic.cpp                    buildHelloFrame           1168  # httpd JSON 握手帧编码
+main/modules/web/WebLogic.cpp                    buildByeFrame             1152  # httpd JSON 断开帧编码
+main/modules/web/WebLogic.cpp                    buildMountsAckFrame       1152  # httpd JSON 挂载点应答编码
+main/modules/web/WebLogic.cpp                    buildCapsFrame            1152  # httpd JSON 能力帧编码
+main/modules/web/WebLogic.cpp                    buildConfigFrame          1136  # httpd JSON 配置帧编码
+main/modules/web/WebCa.cpp                       encode|constprop          1296  # httpd CA JSON 应答编码
+main/modules/web/WebDiagnostics.cpp              buildDiagFrame            1248  # httpd 诊断 JSON 帧编码
+main/modules/web/WebOta.cpp                      handleOtaPost              576  # httpd OTA POST 处理
+
+# 存储与配置记录编解码（启动任务 / kLink / kIo）
+main/modules/storage/StorageModule.cpp           setNtripGroupCmd          1280  # NTRIP 配置组批量写入缓冲
+main/modules/storage/StorageModule.cpp           loadNtripConfig           1200  # 启动期 NTRIP 记录解码（含 $part$0）
+main/modules/storage/StorageModule.cpp           stageBearer                560  # 承载组双写暂存缓冲
+main/modules/storage/MqttSettings.cpp            loadRecordFrom             944  # 启动期 MQTT 记录读取解码
+main/modules/storage/CfgRecords.hpp              decodeRecord               560  # NtripRecord 通用解码器
+
+# CA 证书校验与加载（独立 4096 B / 5120 B 工作任务，mbedtls_x509_crt 结构体）
+main/modules/ca/CaVerify.cpp                     parse|constprop           1088  # mbedtls_x509_crt 局部解析
+main/modules/ca/CaStore.cpp                      app::ca::load              656  # 启动期 CA 槽读取校验
+
+# OLED 渲染任务（kTaskStackBytes = 3072 B，整条调用链另由 root-budget 护栏约束）
+main/modules/oled/OledModule.cpp                 collectBaseViewModel       800  # OLED 基础视图模型采集
+main/modules/oled/OledModule.cpp                 refreshOnce                784  # OLED 单帧刷新快照
+main/modules/oled/OledModule.cpp                 handleRebootQuiesce        736  # OLED 重启静默横幅刷新
+main/modules/oled/OledModule.cpp                 collectSatSummary          576  # OLED 卫星摘要采集
+
+# 启动、网络与通信模块
+main/app/BootFlow.cpp                            AppContext::boot           736  # app_main 启动编排
+main/modules/net/NetModule.cpp                   NetModule::init            720  # 启动期网络模块初始化
+main/modules/net/MqttProto.cpp                   Requests::response         608  # kNet MQTT 应答拼装
+main/modules/gnss/GnssModule.cpp                 GnssModule::wait           624  # GNSS 同步等待缓冲
+main/modules/gnss/GnssModuleMaintenance.cpp      resetStoredSettings        592  # GNSS 恢复默认配置
+main/modules/debug/DebugModuleLog.cpp            pumpEvents                 592  # trace_out 日志泵格式化
+main/modules/bt_link/BtLinkModule.cpp            onReadLatestGsv            592  # 蓝牙 GSV 帧拼装
+main/modules/bt_link/BtLinkModule.cpp            onReadNtripV1              576  # 蓝牙 NTRIP v1 回复结构
+main/modules/bt_link/BtLinkModule.cpp            onSetThingsboard           560  # 蓝牙 ThingsBoard 设置解析
+components/gnss/src/NmeaParser.cpp               NmeaImpl::publish          592  # NMEA 卫星表发布快照
+
+# 控制台状态命令（仅 CLI 任务，栈 4096+ B）
+main/modules/system/SystemStatusCmds.cpp         printGnssSection           640  # CLI status GNSS 格式化
+main/modules/system/SystemStatusCmds.cpp         printStatusSys             640  # CLI status 系统信息格式化
+main/modules/system/SystemBufferPeaks.cpp        sampleHeapPhase            576  # 堆峰值采样结构
+main/modules/gnss/GnssCmdsStatus.cpp             cmdGnssSats                608  # CLI gnss sats 打印
+main/modules/gnss/GnssCmdsMode.cpp               cmdGnssBase                576  # CLI gnss base 解析

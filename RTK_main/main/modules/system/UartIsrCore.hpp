@@ -7,7 +7,6 @@
 
 #if defined(ESP_PLATFORM)
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "freertos/task.h"
 #endif
 
@@ -28,21 +27,21 @@ struct InstallReq {
     QueueHandle_t *queue{nullptr};
     int flags{0};
     esp_err_t result{ESP_FAIL};
-    SemaphoreHandle_t done{nullptr};
+    TaskHandle_t caller{nullptr};
 };
 
 /**
  * @brief 在目标核上执行 uart_driver_install 并通知调用方后自删除。
- * @param arg: 指向调用方栈上 InstallReq 的指针，调用方阻塞等待 done 信号量期间保持有效。
+ * @param arg: 指向调用方栈上 InstallReq 的指针，调用方阻塞等待任务通知期间保持有效。
  * @note 仅由 installOnCore1 启动的临时核心绑定任务执行，非 ISR 安全。
  */
 inline void installTask(void *arg) noexcept
 {
-    // installOnCore1 在 xSemaphoreTake(done) 返回前保持 req 生命周期，恢复原始类型安全。
+    // installOnCore1 在 ulTaskNotifyTake 返回前保持 req 生命周期，恢复原始类型安全。
     auto *req = static_cast<InstallReq *>(arg);
     req->result =
         uart_driver_install(req->port, req->rx, req->tx, req->qlen, req->queue, req->flags);
-    (void)xSemaphoreGive(req->done);
+    xTaskNotifyGive(req->caller);
     vTaskDelete(nullptr);
 }
 
@@ -71,19 +70,16 @@ inline void installTask(void *arg) noexcept
     if (xPortGetCoreID() == detail::kUartIsrCore) {
         return uart_driver_install(port, rx, tx, qlen, queue, flags);
     }
-    StaticSemaphore_t sem{};
-    const SemaphoreHandle_t done = xSemaphoreCreateBinaryStatic(&sem);
-    if (done == nullptr) {
-        return ESP_ERR_NO_MEM;
-    }
-    detail::InstallReq req{port, rx, tx, qlen, queue, flags, ESP_FAIL, done};
+    // 用任务通知替代栈上 StaticSemaphore_t，消除双核 SMP 下信号量销毁竞态。
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    detail::InstallReq req{port, rx, tx, qlen, queue, flags, ESP_FAIL, xTaskGetCurrentTaskHandle()};
     // 临时安装任务显式绑 core1，使 esp_intr_alloc 在 core1 分配 UART ISR，避免 core0 射频临界区阻塞。
     if (xTaskCreatePinnedToCore(&detail::installTask, "uart_inst", detail::kInstallTaskStackBytes,
                                 &req, detail::kInstallTaskPriority, nullptr,
                                 detail::kUartIsrCore) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    (void)xSemaphoreTake(req.done, portMAX_DELAY);
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     return req.result;
 #endif
 }

@@ -169,6 +169,10 @@ void GnssModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) no
         cmdSetting(cmd, now, result);
         return;
     }
+    if (subVerb == GnssSubVerb::kApplyCfgGroup) {
+        cmdApplyCfgGroup(cmd, now, result);
+        return;
+    }
     if (subVerb == GnssSubVerb::kSetGgaGate) {
         cmdApplyGgaGate(cmd, result);
         return;
@@ -263,10 +267,10 @@ void GnssModule::cmdPatchOutput(const fw::Command &cmd, uint32_t nowMs,
     }
 }
 
-void GnssModule::completeSetting(uint32_t &seq, fw::Result status) noexcept
+void GnssModule::completeSetting(uint32_t &seq, fw::Result status, int32_t detail) noexcept
 {
     if (seq != 0U && ctx().ioExecutor != nullptr) {
-        ctx().ioExecutor->complete(seq, {.seq = seq, .status = status});
+        ctx().ioExecutor->complete(seq, {.seq = seq, .status = status, .detail = detail});
     }
     seq = 0U;
 }
@@ -342,16 +346,23 @@ void GnssModule::cmdSetRate(const fw::Command &cmd, uint32_t nowMs,
         if (!fw::isOk(result.status)) {
             return;
         }
+        const bool changed = rover.rateHz != cmd.args[0];
         rover.rateHz = cmd.args[0];
         controller().setOutputPlan(makePlan());
         last_apply_ = GnssApply::kOk;
         ++apply_seq_;
         publishStatus(nowMs);
+        if (changed) {
+            ctx().storage.cfgChanged(settings::CfgGroup::kGnss, settings::cfgCaller(cmd));
+        }
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
         result.status = fw::Result::kOk;
         return;
     }
     // 两阶段提交（ADR-0012 §2.4）：先暂存并重配，成功后才写 NVS；失败由 tickPendingApply 回滚。
+    rate_caller_ = settings::cfgCaller(cmd);
+    pending_has_if_rev_ = false;
+    pending_if_rev_ = 0U;
     pending_prev_rate_ = ensureRoverCfg().rateHz;
     ensureRoverCfg().rateHz = cmd.args[0];
     pending_apply_ = PendingApply::kRate;
@@ -516,10 +527,173 @@ void GnssModule::cmdApplyGgaGate(const fw::Command &cmd, fw::CommandResult &resu
     if (!fw::isOk(result.status)) {
         return;
     }
+    const bool changed = gga_gate_cfg_.minSats != next.minSats;
     gga_gate_cfg_ = next;
     gga_gate_ = gate;
     publishGgaGateStatus();
+    if (changed) {
+        ctx().storage.cfgChanged(settings::CfgGroup::kGnss, settings::cfgCaller(cmd));
+    }
     ctx().data.configRev.fetch_add(1U, std::memory_order_release);
+}
+
+void GnssModule::cmdApplyCfgGroup(const fw::Command &cmd, uint32_t nowMs,
+                                  fw::CommandResult &result) noexcept
+{
+    if (!ctx().bootConfig.userNvsReady || ctx().bootConfig.safeDefaults) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    if (ppp_seq_.active() || sat_seq_.active() || baud_deferred_ ||
+        pending_apply_ != PendingApply::kNone) {
+        result.status = fw::Result::kBusy;
+        return;
+    }
+    const auto st = controller().state();
+    if (isTransientApplyState(st) ||
+        (st == ::gnss::State::kMaintenance && active_maintenance_ != ::gnss::Maintenance::kSave)) {
+        result.status = fw::Result::kBusy;
+        return;
+    }
+    uint8_t nextRate = 0U;
+    ::gnss::GgaGateConfig nextGate{};
+    const auto validation = validateCfgGroup(cmd, nextRate, nextGate);
+    if (!fw::isOk(validation)) {
+        result.status = validation;
+        return;
+    }
+    // 复检 kLink 随作业传入的期望 cfg_rev，避免排队期间并发写入绕过版本冲突。
+    if (cmd.argLen == kApplyCfgGroupIfRevArgBytes) {
+        uint32_t expectedRev = 0U;
+        std::memcpy(&expectedRev, &cmd.args[kApplyCfgGroupArgBytes], sizeof(expectedRev));
+        if (expectedRev != ctx().storage.cfgRev()) {
+            result.status = fw::Result::kInvalidState;
+            result.detail = kCfgConflictDetail;
+            return;
+        }
+    }
+    const auto &rover = ensureRoverCfg();
+    const bool rateChanged = nextRate != rover.rateHz;
+    const bool gateChanged =
+        nextGate.enabled != gga_gate_cfg_.enabled || nextGate.minSats != gga_gate_cfg_.minSats;
+    if (!rateChanged && !gateChanged) {
+        result.status = fw::Result::kOk;
+        return;
+    }
+    const bool running = st == ::gnss::State::kRunning || st == ::gnss::State::kMaintenance;
+    if (!running || !rateChanged) {
+        applyCfgGroupNow(cmd, nextRate, nextGate, rateChanged, gateChanged, nowMs, result);
+        return;
+    }
+    stageCfgGroupRate(cmd, nextRate, nextGate, gateChanged, nowMs, result);
+}
+
+fw::Result GnssModule::validateCfgGroup(const fw::Command &cmd, uint8_t &nextRate,
+                                        ::gnss::GgaGateConfig &nextGate) noexcept
+{
+    constexpr uint8_t kRateBit = 1U;
+    constexpr uint8_t kGateBit = 2U;
+    if ((cmd.argLen != kApplyCfgGroupArgBytes && cmd.argLen != kApplyCfgGroupIfRevArgBytes) ||
+        cmd.args[0] == 0U || (cmd.args[0] & ~(kRateBit | kGateBit)) != 0U) {
+        return fw::Result::kInvalidArg;
+    }
+    const bool rateBit = (cmd.args[0] & kRateBit) != 0U;
+    const bool gateBit = (cmd.args[0] & kGateBit) != 0U;
+    const auto &rover = ensureRoverCfg();
+    nextRate = rateBit ? cmd.args[1] : rover.rateHz;
+    if (rateBit) {
+        if (!isValidRateHz(nextRate)) {
+            return fw::Result::kInvalidArg;
+        }
+        const auto model = controller().detected().probe.model;
+        if (model != ::gnss::Model::kUnknown) {
+            const auto rates = controller().receiver().navRatesHz(model);
+            if (std::ranges::find(rates, nextRate) == rates.end()) {
+                return fw::Result::kInvalidArg;
+            }
+        }
+    }
+    nextGate = gga_gate_cfg_;
+    if (!gateBit) {
+        return fw::Result::kOk;
+    }
+    if (!gga_gate_.has_value()) {
+        return fw::Result::kNotSupported;
+    }
+    if (cmd.args[2] > ::gnss::GgaGateConfig::kMaxMinSats) {
+        return fw::Result::kInvalidArg;
+    }
+    nextGate.minSats = cmd.args[2];
+    return ::gnss::GgaGateConfig::isValid(nextGate) ? fw::Result::kOk : fw::Result::kInvalidArg;
+}
+
+void GnssModule::applyCfgGroupNow(const fw::Command &cmd, uint8_t nextRate,
+                                  const ::gnss::GgaGateConfig &nextGate, bool rateChanged,
+                                  bool gateChanged, uint32_t nowMs,
+                                  fw::CommandResult &result) noexcept
+{
+    ::gnss::GgaQualityGate appliedGate{};
+    bool applyGate = false;
+    if (gateChanged) {
+        if (!gga_gate_.has_value()) {
+            result.status = fw::Result::kNotSupported;
+            return;
+        }
+        appliedGate = *gga_gate_;
+        if (!appliedGate.setConfig(nextGate)) {
+            result.status = fw::Result::kInvalidArg;
+            return;
+        }
+        applyGate = true;
+    }
+    auto &rover = ensureRoverCfg();
+    const auto saved =
+        saveUserConfig(nextRate, rover.gsv, out_cfg_, gateChanged ? nextGate : gga_gate_cfg_);
+    if (!fw::isOk(saved)) {
+        result.status = saved;
+        return;
+    }
+    if (rateChanged) {
+        rover.rateHz = nextRate;
+        controller().setOutputPlan(makePlan());
+        last_apply_ = GnssApply::kOk;
+        ++apply_seq_;
+    }
+    if (applyGate) {
+        gga_gate_cfg_ = nextGate;
+        gga_gate_ = appliedGate;
+        publishGgaGateStatus();
+    }
+    publishStatus(nowMs);
+    ctx().storage.cfgChanged(settings::CfgGroup::kGnss, settings::cfgCaller(cmd));
+    ctx().data.configRev.fetch_add(1U, std::memory_order_release);
+    result.status = fw::Result::kOk;
+}
+
+void GnssModule::stageCfgGroupRate(const fw::Command &cmd, uint8_t nextRate,
+                                   const ::gnss::GgaGateConfig &nextGate, bool gateChanged,
+                                   uint32_t nowMs, fw::CommandResult &result) noexcept
+{
+    // 运行中改速须等控制器落地；门控变更暂存到频率提交成功后再一并生效。
+    auto &rover = ensureRoverCfg();
+    rate_caller_ = settings::cfgCaller(cmd);
+    pending_prev_rate_ = rover.rateHz;
+    rover.rateHz = nextRate;
+    pending_gate_change_ = gateChanged;
+    pending_gate_cfg_ = nextGate;
+    pending_has_if_rev_ = cmd.argLen == kApplyCfgGroupIfRevArgBytes;
+    pending_if_rev_ = 0U;
+    if (pending_has_if_rev_) {
+        std::memcpy(&pending_if_rev_, &cmd.args[kApplyCfgGroupArgBytes], sizeof(pending_if_rev_));
+    }
+    pending_apply_ = PendingApply::kRate;
+    apply_deferred_ = controller().state() == ::gnss::State::kMaintenance;
+    if (!apply_deferred_) {
+        beginPendingApply(nowMs);
+    }
+    applyTicketSeq_ = cmd.seq;
+    result.detail = fw::kDetailDeferred;
+    result.status = fw::Result::kOk;
 }
 
 } // namespace app

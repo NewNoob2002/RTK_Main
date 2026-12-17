@@ -5,6 +5,19 @@
 #include <new>
 
 namespace app::data {
+namespace {
+// 数据中心共享自旋锁：空闲值非零，放文件级 constinit 避免把整个 s_app 挤出 .bss，且上电即有效。
+constinit portMUX_TYPE s_data_mux = portMUX_INITIALIZER_UNLOCKED;
+#if RTK_GNSS_ENABLED
+constinit portMUX_TYPE s_gnss_ring_mux = portMUX_INITIALIZER_UNLOCKED;
+#endif
+} // namespace
+
+portMUX_TYPE &DataCenter::sharedMux() noexcept
+{
+    return s_data_mux;
+}
+
 void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
 {
     cellTime.bindLock(lock);
@@ -15,10 +28,12 @@ void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
     ntripPatch.bindLock(lock);
     apnConfig.bindLock(lock);
     apnPatch.bindLock(lock);
+    bearerApnCandidate.bindLock(lock);
     netRecovery.bindLock(lock);
     ntripStatus.bindLock(lock);
     mqttConfig.bindLock(lock);
     mqttPatch.bindLock(lock);
+    bearerCandidate.bindLock(lock);
     mqttStatus.bindLock(lock);
     mqttWarning.bindLock(lock);
     httpStatus.bindLock(lock);
@@ -27,13 +42,9 @@ void DataCenter::bindNetSlots(const fw::LockOps &lock) noexcept
 
 void DataCenter::init() noexcept
 {
-    /* 启动前初始化自旋锁，并将所有主题绑定到上下文持有的同一把锁。 */
-    portMUX_INITIALIZE(&mux);
+    /* 将所有主题绑定到数据中心共享自旋锁（锁本身已常量初始化，上电即有效）。 */
     ntripNextToken.store(1U, std::memory_order_release);
-#if RTK_GNSS_ENABLED
-    portMUX_INITIALIZE(&gnssRingMux);
-#endif
-    const auto lock = rtos::spinLockOps(mux);
+    const auto lock = rtos::spinLockOps(s_data_mux);
     linkStatus.bindLock(lock);
     linkStatus.write(LinkStatus{});
     sessions.bindLock(lock);
@@ -94,7 +105,7 @@ fw::Status DataCenter::initGnssBuffers(std::span<uint8_t> appRingBuf,
         (latestBuf.data() == nullptr) || (latestBuf.size() < kGnssLatestTotalBytes)) {
         return fw::Status::kInvalidArg;
     }
-    const auto lock = rtos::spinLockOps(gnssRingMux);
+    const auto lock = rtos::spinLockOps(s_gnss_ring_mux);
     // App typed FanoutRing 最大载荷 = 容量 - 3 B 记录头（ADR-0011 §5.3）。
     if (gnssAppRing.initTyped(appRingBuf.first(kGnssAppRingBytes),
                               kGnssAppRingBytes - fw::kFanoutTypedHeaderBytes,
@@ -112,7 +123,7 @@ void DataCenter::unbindGnssBuffers() noexcept
     ::new (static_cast<void *>(&gnssAppRing)) GnssAppRing{};
     gnssLatest.~GnssLatestCache();
     ::new (static_cast<void *>(&gnssLatest)) GnssLatestCache{};
-    gnssLatest.bindLock(rtos::spinLockOps(mux));
+    gnssLatest.bindLock(rtos::spinLockOps(s_data_mux));
 }
 #endif
 } // namespace app::data

@@ -37,7 +37,7 @@ target_compile_options(cellular PRIVATE -fno-exceptions -fno-rtti)
 enable_testing()
 
 include(${PROJ_ROOT}/cmake/pascal_case.cmake)
-foreach(name test_at_engine test_link_fsm test_ntrip_client test_ntrip_types test_rtcm_arbiter)
+foreach(name test_at_engine test_link_fsm test_ntrip_client test_ntrip_types test_rtcm_arbiter test_ssl_context_config)
     rtk_pascal_case(_f "${name}")
     add_executable(${name} ${_f}.cpp)
     target_link_libraries(${name} cellular unity)
@@ -55,6 +55,7 @@ add_test(NAME test_cell_time COMMAND test_cell_time)
 
 add_subdirectory(${PROJ_ROOT}/components/app_fw app_fw_build)
 add_subdirectory(${PROJ_ROOT}/components/web_proto web_proto_build)
+add_subdirectory(${PROJ_ROOT}/components/settings settings_build)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(MQTT_VECTORS ${PROJ_ROOT}/docs/protocol/mqtt/vectors)
 set(MQTT_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/MqttVectors.hpp)
@@ -67,6 +68,7 @@ add_custom_command(OUTPUT ${MQTT_FIXTURE}
 add_executable(test_mqtt TestMqtt.cpp ${MQTT_FIXTURE}
     ${PROJ_ROOT}/main/modules/net/MqttClient.cpp
     ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
+    ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
     ${PROJ_ROOT}/main/modules/net/MqttFence.cpp
     ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp
     ${PROJ_ROOT}/main/modules/fence/FenceStore.cpp
@@ -78,7 +80,7 @@ target_include_directories(test_mqtt PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/device_proto/include ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(test_mqtt PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${PROJ_CXX_STRICT}>")
-target_link_libraries(test_mqtt PRIVATE cellular unity web_proto)
+target_link_libraries(test_mqtt PRIVATE cellular unity web_proto settings)
 add_test(NAME test_mqtt COMMAND test_mqtt)
 
 add_executable(test_http_probe TestHttpProbe.cpp

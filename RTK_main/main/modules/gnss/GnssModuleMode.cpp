@@ -240,13 +240,13 @@ private:
  */
 GnssBaseConfig GnssModule::readBaseConfig() noexcept
 {
-    const OptionalMuxGuard guard(ctx().data.mux, initialized_);
+    const OptionalMuxGuard guard(app::data::DataCenter::sharedMux(), initialized_);
     return base_cfg_.has_value() ? *base_cfg_ : GnssBaseConfig::defaults();
 }
 
 void GnssModule::writeBaseConfig(const GnssBaseConfig &cfg, bool rtcmOverride) noexcept
 {
-    const OptionalMuxGuard guard(ctx().data.mux, initialized_);
+    const OptionalMuxGuard guard(app::data::DataCenter::sharedMux(), initialized_);
     base_cfg_ = cfg;
     base_rtcm_override_ = rtcmOverride;
 }
@@ -302,7 +302,7 @@ void GnssModule::cmdSetBase(const fw::Command &cmd, fw::CommandResult &result) n
     bool curRtcmOverride = false;
     {
         // 启动期单线程加载后，仅 kIo 写入 base_cfg_ / base_rtcm_override_；此处加锁与写侧保持对称。
-        const OptionalMuxGuard guard(ctx().data.mux, initialized_);
+        const OptionalMuxGuard guard(app::data::DataCenter::sharedMux(), initialized_);
         next = base_cfg_.has_value() ? *base_cfg_ : GnssBaseConfig::defaults();
         curRtcmOverride = base_rtcm_override_;
     }
@@ -359,7 +359,7 @@ GnssBaseConfig GnssModule::catalogBaseConfig() noexcept
     bool rtcmOverride = false;
     {
         // 与 writeBaseConfig 对称加锁，原子读取基站配置和覆盖标志。
-        const OptionalMuxGuard guard(ctx().data.mux, initialized_);
+        const OptionalMuxGuard guard(app::data::DataCenter::sharedMux(), initialized_);
         cfg = base_cfg_.has_value() ? *base_cfg_ : GnssBaseConfig::defaults();
         rtcmOverride = base_rtcm_override_;
     }

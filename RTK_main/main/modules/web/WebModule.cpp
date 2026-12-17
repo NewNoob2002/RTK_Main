@@ -797,12 +797,12 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
     }
 
     rt_->scratchMounts = {};
-    const auto result =
-        ctx().net.readTable(request.ticket, rtos::spinLockOps(ctx().data.mux), &rt_->scratchMounts,
-                            [](void *context, const cellular::NtripMounts &cache) noexcept {
-                                *static_cast<cellular::NtripMounts *>(context) =
-                                    cache; // 上下文指向 Wi-Fi 运行态快照，避免占 kLink 栈。
-                            });
+    const auto result = ctx().net.readTable(
+        request.ticket, rtos::spinLockOps(app::data::DataCenter::sharedMux()), &rt_->scratchMounts,
+        [](void *context, const cellular::NtripMounts &cache) noexcept {
+            *static_cast<cellular::NtripMounts *>(context) =
+                cache; // 上下文指向 Wi-Fi 运行态快照，避免占 kLink 栈。
+        });
     if (result != cellular::NtripError::kNone) {
         sendAck(*client, request.reqId,
                 result == cellular::NtripError::kTimeout ? web::ErrorCode::kTimeout

@@ -4,11 +4,15 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 #include "web_proto/JsonParser.hpp"
+#include "modules/net/MqttConfig.hpp"
 #include "modules/net/MqttCa.hpp"
+#include "modules/net/MqttCfg.hpp"
 #include "modules/net/MqttFence.hpp"
 
 namespace web {
@@ -16,34 +20,6 @@ class JsonWriter;
 }
 
 namespace app::mqtt {
-
-inline constexpr uint16_t kTlsPort = 8883U;
-inline constexpr uint16_t kDefaultIntervalS = 5U;
-inline constexpr uint16_t kMaxIntervalS = 3600U;
-inline constexpr size_t kIdentityBytes = 64U;
-
-using Identity = std::array<char, kIdentityBytes>;
-
-struct Config {
-    std::array<char, 64U> host{};
-    std::array<char, 64U> pass{};
-    Identity clientId{};
-    Identity user{};
-    uint16_t port = kTlsPort;
-    uint16_t interval = kDefaultIntervalS;
-    bool tls = true;
-    bool enable = false;
-    bool caCustom = false;
-
-    /** @brief 比较完整配置。 @param other: 待比较的配置。 @retval 所有字段均相等。 @note 纯函数，线程/ISR 安全。 */
-    bool operator==(const Config &other) const noexcept = default;
-};
-
-/** @brief 解析 CONNECT 身份。 @param value: NUL 结尾的配置。 @param sn: NUL 结尾的设备 SN。 @retval 借用的有效身份。 @note 纯函数，线程/ISR 安全。 */
-[[nodiscard]] constexpr const char *identityOrSn(const Identity &value, const char *sn) noexcept
-{
-    return value.front() == '\0' ? sn : value.data();
-}
 
 enum class State : uint8_t { kIdle, kConnecting, kOnline, kBackoff, kClosing };
 
@@ -218,15 +194,18 @@ enum class Dispatch : uint8_t { kDrop, kPending, kReply };
 
 class Requests final {
 public:
-    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @return 调度结果。 @note 仅 kNet。 */
+    /** @brief 处理请求或重放终态。 @param json: 原始请求。 @param rx: 借出的 RX 工作区。 @param port: kLink 交接。 @param device: 状态快照。 @param received: 接收毫秒。 @param oversized: 包超限。 @param caPort: 证书端口。 @param secure: 收包会话已完成 TLS 验证。 @param cfgPort: 配置端口。 @return 调度结果。 @note 仅 kNet。 */
     [[nodiscard]] Dispatch handle(std::string_view json, std::span<char> rx, FencePort port,
                                   DeviceState device, uint32_t received, bool oversized,
-                                  CaPort caPort = {}, bool secure = false) noexcept;
+                                  CaPort caPort = {}, bool secure = false,
+                                  CfgPort cfgPort = {}) noexcept;
 
     /** @brief 查询并记录完成的存储请求。 @retval 已有新终态。 @note 仅 kNet；完成前保持 RX 不变。 */
     [[nodiscard]] bool complete() noexcept;
     /** @brief 查询新完成的 CA 请求。 @return 仅当本次 complete 完成 CA 写入时返回命令。 */
     [[nodiscard]] std::optional<CaCommand> caWrite() const noexcept;
+    /** @brief 取走新完成的 bearer 暂存代次（仅本次 complete）。 @return 暂存代次，非 bearer 或重放为空。 */
+    [[nodiscard]] std::optional<uint32_t> takeCfgStaged() noexcept;
     /** @brief 取出一次新执行的远程报警命令（重放缓存时不触发）。 @retval true 启动，false 停止，空表示无新命令。 @note 仅 kNet。 */
     [[nodiscard]] std::optional<bool> takeRemoteAlarm() noexcept
     {
@@ -234,10 +213,10 @@ public:
         remoteAlarmEvent_.reset();
         return value;
     }
-    /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 仅在试连结算期间调用，期间不会处理新请求。 */
+    /** @brief 借用 CA 交换区提交或回滚。 @return 空闲的 CA 交换区。 @note 与 cfg.set 作业共用 WorkSlot，调用方须确认 pending() 为假；结算期间不会处理新请求。 */
     [[nodiscard]] CaWork &settlement() noexcept
     {
-        return caWork_;
+        return work_.ca;
     }
     /** @brief 序列号切换时失效所有缓存。 @note 仅 kNet，交换区空闲时调用。 */
     void clear() noexcept;
@@ -261,21 +240,28 @@ private:
         Op caOp{Op::kUnknown};
         ca::Target caTarget{};
         bool caFinal{};
+        uint8_t cfgKeyCount{};
     };
     static constexpr size_t kTokenCapacity = 32U;
     static constexpr size_t kCacheEntries = 8U;
-    static constexpr size_t kCacheBudgetBytes = 960U;
+    // cfg.get 键表复用 Reply 联合体，8 项终态缓存控制在 1056 B 以内。
+    static constexpr size_t kCacheBudgetBytes = 1056U;
     static_assert(sizeof(std::array<Entry, kCacheEntries>) <= kCacheBudgetBytes);
 
-    /** @brief 解析标准 S0 下行 JSON 信封与参数。 @param json: 原始 JSON。 @param rx: 可覆盖解码工作区。 @param received: 收到时刻。 @param oversized: 包超限。 @param caPort: CA 端口。 @param secure: TLS 会话。 */
+    /** @brief 解析标准 S0 下行 JSON 信封与参数。 @param json: 原始 JSON。 @param rx: 可覆盖解码工作区。 @param received: 收到时刻。 @param oversized: 包超限。 @param caPort: CA 端口。 @param secure: TLS 会话。 @param cfgPort: 配置端口。 */
     void parseIncoming(std::string_view json, std::span<char> rx, uint32_t received, bool oversized,
-                       const CaPort &caPort, bool secure) noexcept;
+                       const CaPort &caPort, bool secure, const CfgPort &cfgPort) noexcept;
+
+    /** @brief 解析并派发 cfg.* 请求。 @param doc: JSON 文档。 @param argsToken: args 字段 token。 @param cfgPort: 配置端口。 @param secure: TLS 已校验证书。 @note 仅 kNet。 */
+    void parseCfgIncoming(const web::JsonDoc &doc, int32_t argsToken, const CfgPort &cfgPort,
+                          bool secure) noexcept;
 
     /** @brief 派发已解码的 CA3 请求。 @param caPort: CA 端口。 @retval 派发结果。 */
     [[nodiscard]] Dispatch dispatchCaRequest(const CaPort &caPort) noexcept;
 
-    /** @brief 尝试直接在 kNet 侧完成本地即时应答（caps/status/无时间戳 remote）。 @param device: 设备状态。 @param caPort: CA 端口。 @retval true 已记入缓存可直接应答。 */
-    [[nodiscard]] bool tryLocalReply(const DeviceState &device, const CaPort &caPort) noexcept;
+    /** @brief 尝试直接在 kNet 侧完成本地即时应答（caps/status/无时间戳 remote）。 @param device: 设备状态。 @param caPort: CA 端口。 @param cfgPort: 配置端口。 @retval true 已记入缓存可直接应答。 */
+    [[nodiscard]] bool tryLocalReply(const DeviceState &device, const CaPort &caPort,
+                                     const CfgPort &cfgPort) noexcept;
 
     /** @brief 选择缓存应答或准备重读缓存页。 @param id: S0 请求编号。 @retval 已可直接应答。 @note 仅 kNet，交换区已初始化。 */
     [[nodiscard]] bool selectCached(uint32_t id) noexcept;
@@ -286,19 +272,37 @@ private:
     /** @brief 构造已完成的 CA 应答。 @note kNet，证书作业已交还。 */
     void finishCaReply() noexcept;
 
+    // max_inflight=1，CA 作业与 cfg.set 作业严格互斥，复用同一槽位控制 NetBlock 体积。
+    union WorkSlot {
+        CaWork ca;
+        CfgWork cfg;
+        /** @brief 默认激活 cfg 作业成员。 */
+        constexpr WorkSlot() noexcept : cfg{} {}
+    };
+    static_assert(std::is_trivially_destructible_v<CaWork> &&
+                  std::is_trivially_destructible_v<CfgWork>);
+
     std::array<web::JsonToken, kTokenCapacity> tokens_{};
     std::array<Entry, kCacheEntries> cache_{};
     std::array<char, kPageBytes> page_{};
+    std::array<char, kTxBytes> cfgReply_{};
     Exchange exchange_{};
-    CaWork caWork_{};
+    WorkSlot work_{};
+    CfgPort activeCfgPort_{};
+    std::array<uint8_t, kMaxCfgItems> cfgKeys_{};
     std::optional<bool> remoteAlarmEvent_{};
     uint32_t pageId_{};
+    uint32_t cfgReplyId_{};
+    uint32_t cfgStagedGeneration_{};
     uint8_t next_{};
     uint8_t selected_{};
+    uint8_t cfgKeyCount_{};
+    uint16_t cfgReplySize_{};
     bool havePage_{};
     bool pending_{};
     bool caPending_{};
     bool caCompleted_{};
+    bool cfgPending_{};
 };
 
 } // namespace app::mqtt

@@ -8,7 +8,7 @@
 python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py
 ```
 
-使用 `uv` 的隔离环境也可执行 `uv run --with 'jsonschema>=4.18' --with referencing python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py`。预期 5 组 `PASS`，覆盖 3 份 Draft-07 Schema 及引用、3 条有效记录与 6 个反例、JSON 往返和 CRC（含 Nav `0x61`）、255 点线格式上限、12 个操作的 37 个向量及分页重组、18 个事件/在线状态/兼容向量。`request_valid:true` 的请求可以因版本、存储或其他业务条件失败，按向量的预期应答判定。
+使用 `uv` 的隔离环境也可执行 `uv run --with 'jsonschema>=4.18' --with referencing python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py`。预期 **8** 组 `PASS`，覆盖 6 份 Draft-07 Schema（基础 3 份 + `ca3.json` + `v1_1.json` + `cfg.json`）及引用、3 条有效记录与 6 个反例、JSON 往返和 CRC（含 Nav `0x61`）、255 点线格式上限、12 个基础操作的 37 个向量及分页重组、18 个事件/在线状态/兼容向量、10 个 CA3 向量、25 个 v1.1 向量及 34 个 G6 `cfg.*` 向量。`request_valid:true` 的请求可以因版本、存储或其他业务条件失败，按向量的预期应答判定。
 
 JSON Schema 通过后，仍须检查严格 UTF-8、重复键、整数词法、实际 payload 字节数、CRC、动态 caps 和跨包状态。静态自检不连接 broker，联调使用下列双向工具。
 

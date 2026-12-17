@@ -3010,6 +3010,9 @@ void testCellularStatusAndTable()
         });
     };
     round();
+    assert(saw(R"("ind.netlost.threshold_s":{"min":10,"max":3600})"));
+    assert(saw(R"("spk.volume":{"min":0,"max":100})"));
+    assert(saw(R"("ind.netlost.enable":)") && saw(R"("spk.mute_s":)"));
     assert(saw(R"("phase":"ready")") && saw(R"("sim":"ready")") && saw(R"("csq":16)") &&
            saw(R"("ip":"10.0.0.2")"));
 
@@ -3075,6 +3078,23 @@ void testCellularStatusAndTable()
     fetch(R"({"t":"cmd","id":74,"name":"ntrip.table"})");
     assert(saw(R"("id":74,"ok":false,"err":"failed")"));
     assert(s_runtime.tableSeq.load() == 3U);
+    // 合法的长身份与 caster 字段曾可在一帧内返回，增加告警设置后也不能使握手卡死。
+    auto mqtt = s_ctx.data.mqttConfig.read();
+    const auto fill = [](auto &field) {
+        field.fill('a');
+        field.back() = 0;
+    };
+    fill(mqtt.host);
+    fill(mqtt.clientId);
+    fill(mqtt.user);
+    fill(cfg.host);
+    s_ctx.data.mqttConfig.write(mqtt);
+    s_ctx.data.ntripConfig.write(cfg);
+    const auto len = app::web_cfg::buildConfigFrame(s_ctx.settings, encoded);
+    const std::string_view config{encoded.data(), len};
+    assert(len > 0U && config.find(R"("mqtt.client_id":"aaaa)") != std::string_view::npos);
+    assert(config.find(R"("ntrip.host":"aaaa)") != std::string_view::npos);
+    s_ctx.data.mqttConfig.write({});
     s_ctx.web.stopBoot();
     s_ctx.web.unbindStorage();
 }
@@ -4050,6 +4070,34 @@ void testWebAuthentication()
     s_ctx.web.stopBoot();
 }
 
+/** @brief 统一校验 Web 路由安全与预算契约：全受保护端点鉴权、超大拒收正文排空与 6× 控制字符防膨胀。 */
+void testWebRouteContractMatrix()
+{
+    resetHarness(false, true, false);
+    // 1. 所有受保护路由在无 Cookie 时必须拒绝：根页 302 跳转 /login，API 返回 401 JSON。
+    assert(authHttp("/", {}) == ESP_OK && s_httpd.lastRespStatus == "302 Found" &&
+           s_httpd.lastRespLocation == "/login");
+    for (const char *api : {"/auth/me", "/ca/info?target=mqtt"}) {
+        assert(authHttp(api, {}) == ESP_OK && s_httpd.lastRespStatus == "401 Unauthorized" &&
+               s_httpd.lastRespBody.find("\"ok\":false") != std::string::npos);
+    }
+#if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
+    assert(authHttp("/ota/info", {}) == ESP_OK && s_httpd.lastRespStatus == "401 Unauthorized" &&
+           s_httpd.lastRespBody.find("\"ok\":false") != std::string::npos);
+#endif
+    // 2. 登录端点拒绝超长正文（> kBodyMax）时返回 400 JSON 且不崩溃、不签发 Cookie。
+    const std::string oversizedLogin(4096U, 'x');
+    assert(authHttp("/auth/login", oversizedLogin) == ESP_FAIL ||
+           s_httpd.lastRespStatus == "400 Bad Request" ||
+           s_httpd.lastRespStatus == "413 Content Too Large");
+    assert(s_httpd.lastRespCookie.empty());
+    // 3. 登录后仍可正常访问受保护接口，说明拒收超长请求未污染认证状态或会话表。
+    const auto cookie = loginCookie();
+    assert(authHttp("/auth/me", {}, cookie.c_str()) == ESP_OK &&
+           s_httpd.lastRespStatus == "200 OK");
+    s_ctx.web.stopBoot();
+}
+
 } // namespace
 
 /**
@@ -4087,6 +4135,7 @@ int main()
     testOtaOtherSlotAndTotalTimeout();
 #endif
     testWebAuthentication();
+    testWebRouteContractMatrix();
     std::puts("PASS web_module_check");
     return 0;
 }

@@ -9,6 +9,7 @@
 
 #include "cellular/AtEngine.hpp"
 #include "modules/net/MqttProto.hpp"
+#include "modules/net/StagedApply.hpp"
 #include "web_proto/Writer.hpp"
 
 namespace app::ca {
@@ -68,6 +69,11 @@ public:
     {
         caPort_ = port;
     }
+    /** @brief 绑定 G6-2 配置及事件端口。 @param port: 配置读写与交接。 @note 启动期。 */
+    void bindCfgPort(CfgPort port) noexcept
+    {
+        cfgPort_ = port;
+    }
     /** @brief 当前是否应推迟正式槽改绑。 @return 在途操作仍需要原绑定。 */
     [[nodiscard]] bool blocksCaRefresh() const noexcept;
     /** @brief 检查已验证会话能否沿用。 @param hash: 新正式槽的完整摘要。 @return 本次改绑无需重连。 */
@@ -75,10 +81,42 @@ public:
     /** @brief 检查是否需要物理复位以隔离未结算的 QMT 通知。 @return 需要复位。 */
     [[nodiscard]] bool caResetRequired() const noexcept
     {
-        return caResetRequired_;
+        return staged_.resetRequired();
+    }
+    /** @brief 通用暂存事务是否需要物理复位。 @return 需要复位。 @note 仅 kNet。 */
+    [[nodiscard]] bool stagedResetRequired() const noexcept
+    {
+        return staged_.resetRequired();
     }
     /** @brief 通知已启动物理复位。 @param now: 单调毫秒。 @note 仅 kNet。 */
     void caResetStarted(uint32_t now) noexcept;
+    /** @brief 通知通用暂存事务已启动物理复位。 @param now: 单调毫秒。 @note 仅 kNet。 */
+    void stagedResetStarted(uint32_t now) noexcept
+    {
+        caResetStarted(now);
+    }
+    /** @brief 承载组是否处于试连或提交等待窗口。 @retval 试连活动。 @note 仅 kNet。 */
+    [[nodiscard]] bool bearerTrialActive() const noexcept
+    {
+        return staged_.kind() == StagedKind::kBearer && staged_.trialActive();
+    }
+    /** @brief 承载组试连是否需要重做 PDP。 @retval net.* 有变化且试连活动。 @note 仅 kNet。 */
+    [[nodiscard]] bool bearerTrialNeedsNet() const noexcept
+    {
+        return bearerTrialActive() && trialNetChanged_;
+    }
+    /** @brief 是否有任一 bearer 暂存事务（含应答/回滚）。 @retval 活动。 @note 仅 kNet。 */
+    [[nodiscard]] bool bearerStagedActive() const noexcept
+    {
+        return staged_.kind() == StagedKind::kBearer && staged_.active();
+    }
+    /** @brief 当前暂存事务代次。 @retval 代次，无事务为 0。 @note 仅 kNet。 */
+    [[nodiscard]] uint32_t stagedGeneration() const noexcept
+    {
+        return staged_.generation();
+    }
+    /** @brief 取走一次成功的 bearer 正式提交标记。 @retval 本周期刚提交成功。 @note 仅 kNet。 */
+    [[nodiscard]] bool takeBearerCommitAdopted() noexcept;
 
     /** @brief 推进一次会话，仅在 AT 空闲时提交。 @param at: 共享引擎。 @param now: 单调毫秒。 @param in: 当前输入。 @note 仅 kNet，NTRIP 调度之后。 */
     void poll(cellular::AtEngine &at, uint32_t now, const Inputs &in) noexcept;
@@ -144,24 +182,38 @@ public:
     [[nodiscard]] static std::span<const std::string_view> prefixes() noexcept;
 
 private:
-    enum class CaPhase : uint8_t { kIdle, kReply, kResetReply, kTrial, kApply, kAbort, kDiscard };
+    enum class ReplyKind : uint8_t { kNone, kCa, kCaReset, kCfg };
 
-    /** @brief 推进证书专有状态。 @param now: 单调毫秒。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
-    [[nodiscard]] bool pollCa(uint32_t now, bool sessionAllowed, bool ready) noexcept;
+    /** @brief 读取当前试连代次对应的承载组候选配置。 @param generation: 期望代次。 @param[out] out: 候选配置。 @retval 匹配且有效。 @note 仅 kNet。 */
+    [[nodiscard]] bool readBearerCandidate(uint32_t generation, Config &out) const noexcept;
+    /** @brief 推进通用暂存事务。 @param now: 单调毫秒。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @param formal: 已提交的正式配置。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollStaged(uint32_t now, bool sessionAllowed, bool ready,
+                                  const Config &formal) noexcept;
     /** @brief 推进候选回滚前的关闭与清理阶段。 @param now: 单调毫秒。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
-    [[nodiscard]] bool pollCaAbort(uint32_t now, bool ready) noexcept;
-    /** @brief 轮询候选提交或丢弃工作任务结果。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @return 暂停 MQTT 常规调度。 */
-    [[nodiscard]] bool pollCaSettlement(bool sessionAllowed, bool ready) noexcept;
+    [[nodiscard]] bool pollStagedAbort(uint32_t now, bool ready) noexcept;
+    /** @brief 轮询承载组提交或丢弃工作任务结果。 @param ready: 模组已就绪。 @param formal: 已提交的正式配置。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollBearerSettlement(bool ready, const Config &formal) noexcept;
+    /** @brief 轮询候选提交或丢弃工作任务结果。 @param sessionAllowed: 连接配置仍允许当前操作。 @param ready: 模组已就绪。 @param formal: 已提交的正式配置。 @return 暂停 MQTT 常规调度。 */
+    [[nodiscard]] bool pollStagedSettlement(bool sessionAllowed, bool ready,
+                                            const Config &formal) noexcept;
     /** @brief 进入在线态并安排 boot/net/run 后续步骤。 @param now: 单调毫秒。 */
     void enterOnline(uint32_t now) noexcept;
     /** @brief 记录候选失败。 @param reason: 线路原因。 @param reset: 需隔离未完成通知。 */
-    void abortCa(const char *reason, bool reset = false) noexcept;
+    void abortStaged(const char *reason, bool reset = false) noexcept;
     /** @brief 发送工作任务结算请求。 @param apply: 是否提升。 */
     void settleCa(bool apply) noexcept;
+    /** @brief 发送承载组提交或回滚请求。 @param apply: 是否提交。 @param reason: 失败原因。 @retval 已投递。 */
+    [[nodiscard]] bool settleBearer(bool apply, CfgApplyReason reason) noexcept;
     /** @brief 新完成的 CA 写请求处理。 @param command: 末页或删除。 @param replyAllowed: 当前会话可发应答。 */
     void caReply(CaCommand command, bool replyAllowed) noexcept;
     /** @brief 结算旧会话的应答。 @param success: 匹配的 QoS 1 发布成功。 @param now: 单调毫秒。 */
-    void caReplyPublished(bool success, uint32_t now) noexcept;
+    void stagedReplyPublished(bool success, uint32_t now) noexcept;
+    /** @brief 试连失败的线路原因映射。 @param step: 失败步骤。 @param error: 原始错误。 @retval 静态原因文本。 */
+    [[nodiscard]] const char *stagedFailureReason(Action step, int32_t error) const noexcept;
+    /** @brief 生成新的暂存代次。 @retval 非零代次。 */
+    [[nodiscard]] uint32_t nextStageGeneration() noexcept;
+    /** @brief 旧的发布成功结果到达后进入承载组试连。 @param generation: 候选代次。 @param now: 单调毫秒。 @retval 已读入候选。 */
+    [[nodiscard]] bool beginBearerTrial(uint32_t generation, uint32_t now) noexcept;
     /** @brief 获取本次连接要使用的信任文件。 @return 借用文件名。 */
     [[nodiscard]] const char *caPath() const noexcept;
     /** @brief 编码候选结算通知。 @return TX 缓冲中的通知。 */
@@ -291,14 +343,27 @@ private:
     Requests requests_{};
     FencePort fence_{};
     CaPort caPort_{};
+    CfgPort cfgPort_{};
     ca::Hash trialHash_{};
-    const char *caReason_{};
-    uint32_t caDeadline_{};
+    uint64_t trialConfigHash_{};
+    uint64_t trialIdentityHash_{};
+    StagedApply staged_{};
+    BearerWork bearerWork_{};
+    uint32_t nextStageGeneration_{1U};
+    uint32_t replyGeneration_{};
+    uint32_t connectionGeneration_{};
+    uint32_t publishGeneration_{};
+    uint32_t commandGeneration_{};
     uint16_t trialSize_{};
-    CaPhase caPhase_{};
+    ReplyKind replyKind_{ReplyKind::kNone};
     bool trialBound_{};
+    bool trialSession_{};
+    bool trialNetChanged_{};
+    bool trialWant_{};
+    bool bearerSettlementRequested_{};
+    bool candidateSettled_{};
+    bool bearerCommitAdopted_{};
     bool adoptedCa_{};
-    bool caResetRequired_{};
     bool caEventPending_{};
     bool eventBackoff_{}; ///< eventRetryAt_ 有效：事件发布失败后等待重试。
     bool sessionTls_{};

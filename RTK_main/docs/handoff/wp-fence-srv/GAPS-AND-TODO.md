@@ -6,7 +6,7 @@
 
 | 维度 | 已验证内容 | 结论与证据 |
 | --- | --- | --- |
-| 协议与契约（S0 + CA3 + v1.1） | 冻结协议 v1.0.1、5 份 Draft-07 Schema（基础 3 份 + `ca3.json` + `v1_1.json`）、编解码/CRC/分页/操作/事件/CA3/v1.1 向量 | `frozen.sha256` 168/168 项 `OK`；`check_spec.py` 7/7 组 `PASS`。 |
+| 协议与契约（S0 + CA3 + v1.1 + G6） | 冻结协议 v1.0.1、6 份 Draft-07 Schema（基础 3 份 + `ca3.json` + `v1_1.json` + `cfg.json`）、编解码/CRC/分页/操作/事件/CA3/v1.1/G6 向量 | `frozen.sha256` 167/167 项 `OK`；`check_spec.py` 8/8 组 `PASS`。 |
 | 测试服务与一致性（S1/S3） | `fence-svc`（REST/WS/SQLite/离线队列/冲突/批量事务）、前端地图与逐点坐标编辑（含批量粘贴 `lat,lon`、Alarm Profile 0–15 映射）、TLS 1.2 选项预留 | Vitest 9 个测试文件 **214/214 PASS**（含 `mqttTls` 单测、`server` 12/12、`device` 31/31）；`typecheck`、`build` PASS；Playwright E2E 15/15 PASS（S3）。 |
 | 真机 VPS TLS 1.2 联调（S2/F4） | P2 v1.41（ESP32 + CM680 + EC600U）连 VPS `mqtts://...:8883`（TLS 1.2）：全部 12 项操作、40 点 `fence.put`（~975 B）+ 2 页 `fence.get`（664 B，CRC 一致）、600–1,500 B 下行阶梯（1,500 B 约 262 ms，`rx_dropped=0`）、两轮整套双组切组、`code=9/32/33`、报警档案、2080 室内时间屏蔽 | **PASS**（蓝牙/Wi-Fi 堆与栈均在预算内），见 `WP-FENCE-SRV-HIL.md`。 |
 | 跨通道互通（F3b/F3c） | 设备本地 Wi-Fi Web/WS 分页 `fence.put`（3 页 40 点与 1 页 4 点）、`patch`/`del` 触发 `fence.changed src="web"`，VPS 自动对账拉回 40 顶点一致 | **PASS**，见 `F3b-HIL.md`、`OLED-MQTT-F3c-fw.md`。 |

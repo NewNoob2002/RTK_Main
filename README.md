@@ -3,7 +3,7 @@
 RTK 接收机主控平台固件，面向多个产品：启动时先识别产品与硬件版本，再按该产品的配置表驱动引脚和模块。运行在经典 ESP32 上，管理 GNSS 接收机，并通过经典蓝牙 SPP 与手机 App、报警器通信：
 转发 NMEA，接收 RTCM 差分数据并直通给接收机，处理设备配置。另有 Wi-Fi 网页配置模式。
 
-本仓库主体是 [`RTK_main/`](RTK_main/)。[`ExternalSpeak/`](#externalspeak) 是某一产品外接功放的独立测试固件，不参与主固件构建。
+本仓库主体是 [`RTK_main/`](RTK_main/)。[`ExternalSpeak/`](#externalspeak) 是蓝牙 SPP 外置喇叭报警器固件（复用 `RTK_main` 共享组件，独立 ESP-IDF 工程）。
 
 ## 目录
 
@@ -19,7 +19,7 @@ RTK_Main/
 │   ├── docs/                 ADR、编码规范、验收标准、协议、进度
 │   └── reference/            只读参考实现，不参与构建
 ├── server/fence-test/        MQTT 围栏联调测试服、S0 协议库、设备模拟器与前端
-├── ExternalSpeak/            外接功放 I2S 测试固件（独立工程）
+├── ExternalSpeak/            蓝牙 SPP 外置喇叭报警器固件（复用 RTK_main 共享组件）
 └── .github/workflows/        CI 门禁
 ```
 
@@ -27,7 +27,7 @@ RTK_Main/
 
 | 项 | 值 |
 | --- | --- |
-| 芯片 | ESP32 经典款（Xtensa LX6 双核），rev ≥ 3.1，4 MB Flash 分区布局（8 MB 板子兼容），不依赖 PSRAM |
+| 芯片 | ESP32 经典款（Xtensa LX6 双核），rev ≥ 1.0（`CONFIG_ESP32_REV_MIN_1=y`），4 MB Flash 分区布局（8 MB 板子兼容），不依赖 PSRAM |
 | 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；E1 只作测试板。新产品在 `BoardProfile.cpp` 配置表登记，产品级差异另立 ADR |
 | 产品识别 | GPIO35 上的 ID 分压，启动第一步读取并选择产品/版本配置，未知 ID 只进控制台（ADR-0015） |
 | GNSS | UART2 RX16/TX17；支持 Unicore UM980/UM982、u-blox、ComNav、Optisens CM680，启动时自动探测 |
@@ -42,8 +42,8 @@ RTK_Main/
 - **GNSS 管理**：探测接收机型号与波特率，下发输出计划，保存配置，切换工作模式（流动站 / 基站自测 / 固定基站），输出基站 RTCM（ADR-0010、0012、0014）。
 - **手机与报警器协议**：`docs/protocol/` 下的帧协议，兼容旧版手机 App（P1）。
 - **设置服务**：手机、控制台、网页共用一套设置注册表，经执行器异步命令总线处理（ADR-0018）。
-- **4G / NTRIP / MQTT 与电子围栏**：经 EC600U 蜂窝模组支持自动拨号恢复、NTRIP 差分拉流（带 Q1 GGA 门控与 RTCM 来源仲裁）及内置 TLS 1.2 MQTT 遥测/服务器报警；支持 10×40 点本地电子围栏与 16 类报警档案，蓝牙 0x60–0x62、网页与 MQTT 协议（v1.0.1）多写者原子同步（ADR-0021、0024、0026）。
-- **Wi-Fi 网页配置与 OTA**：蓝牙与 Wi-Fi 按启动互斥。手机发 0x28、OLED 菜单或控制台 `radio wifi` 后重启进入 SoftAP（SSID 与蓝牙名相同，`192.168.10.12`），带强制门户、WebUI V2（TypeScript + Vite 单页 gzip）与流式网页 OTA + 回滚（ADR-0017、0019）。
+- **4G / NTRIP / MQTT 与电子围栏**：经 EC600U 蜂窝模组支持自动拨号恢复、NTRIP 差分拉流（含 TLS 1.2、Rev2/chunked、Q1 GGA 门控与 RTCM 来源仲裁）及内置 TLS 1.2 MQTT 遥测/服务器报警；支持 10×40 点本地电子围栏与 16 类报警档案，蓝牙 0x60–0x62、网页与 MQTT 协议（v1.0.1 + CA3 + v1.1 + G6 `cfg.*` 远程配置）多写者原子同步（ADR-0021、0024、0026、0030）。
+- **Wi-Fi 网页配置与 OTA**：蓝牙与 Wi-Fi 按启动互斥。手机发 0x28、OLED 菜单或控制台 `radio wifi` 后重启进入 SoftAP（SSID 与蓝牙名相同，`192.168.10.12`），带强制门户、WebAuth 登录鉴权（`/login` + `rtk_sid` Cookie + 限速）、Material Design 3 单页 WebUI（TypeScript + Vite，gzip 上限 96 KiB）与流式网页 OTA + 回滚（ADR-0017、0019）。
 - **OLED 与指示器**：SH1106 OLED 30 fps 局部刷新 UI、电源键关机序列与充电待机、LED/马达/蜂鸣器优先级节奏调度（ADR-0015、0020）。
 - **控制台**：DEV / PRODUCTION / NONE 三档，按构建选择（ADR-0016）；支持追踪与分级日志（ADR-0009）。
 - **存储**：4 MB 统一分区布局——`nvs`（出厂/系统与旧配置迁移）、`spiffs`（128 KB cfg NVS，含围栏命名空间）、`otadata`、双 1.875 MB OTA 槽、`coredump`（ADR-0014、0022）。
@@ -98,8 +98,7 @@ tools/ci/run_gates.sh               # 本地一键门禁，合入 main 前运行
 tools/ci/run_gates.sh --skip-idf    # 只跑主机检查
 ```
 
-门禁项（G1–G8）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`，包括：主机单元测试（含 ASan/UBSan）、0 warning 目标构建、
-esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时检查（`tools/g7b_check`）、文档检查（`tools/doc_check`）。
+门禁项（G1–G7c）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（A1–A25），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量检查、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查与文档检查（`tools/doc_check`）。
 GitHub Actions（`.github/workflows/gates.yml`）分主机和 ESP-IDF 两个作业运行同一脚本。
 
 各主机测试目录可单独构建（Unity 取自 ESP-IDF 自带副本），例如：
@@ -117,10 +116,10 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 | --- | --- |
 | `RTK_main/AGENTS.md` | 代理须知：硬件边界、冻结契约、无法自动检查的判断规则、授权 |
 | `RTK_main/docs/PROGRESS.md` | 已完成系列、进行中项目、待补 HIL |
-| `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0026（ADR-0001 在 `reference/c-v1/`） |
-| `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（依赖表、禁用特性、命名、日志通道） |
-| `RTK_main/docs/protocol/` | 手机、报警器、测量、MQTT 围栏协议 |
-| `RTK_main/docs/web/` | 网页 WebSocket 协议（`ws-protocol.md`）与 V2 架构、设计规范、测试计划 |
+| `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0030（ADR-0001 在 `reference/c-v1/`；ADR-0028 废弃未用） |
+| `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（A1–A25：依赖表、禁用特性、命名、日志通道、并发与命令对齐） |
+| `RTK_main/docs/protocol/` | 手机、报警器 v2、HTTP(S) CA 校验、MQTT 围栏与扩展协议（v1.0.1 / CA3 / v1.1 / G6 `cfg.*`） |
+| `RTK_main/docs/web/` | 网页 WebSocket 协议（`ws-protocol.md`）与架构/测试计划（现行 MD3 视觉规范见 `RTK_main/main/web/DESIGN.md`） |
 | `RTK_main/docs/tasks/` | 进行中的任务卡 |
 | `RTK_main/docs/reports/` | 仍被引用的实施报告与裁决证据 |
 | `RTK_main/docs/frozen.sha256` | 冻结文件哈希，`sha256sum -c docs/frozen.sha256` 校验 |
@@ -135,16 +134,18 @@ Architect 复跑门禁并在受影响的产品板上做台架验收后合入。�
 
 ## ExternalSpeak
 
-`ExternalSpeak/` 是某一产品外接功放（MAX98357A 类 I2S 功放）的声压测试固件，独立 ESP-IDF 工程，与主固件无代码依赖。
+`ExternalSpeak/` 是蓝牙 SPP 外置喇叭报警器固件（P2_BUZZER V1.0，ESP32-WROOM-32E + MAX98357A I2S 功放 + HFP6291 升压 + SGM41513 充电，ADR-0027）。作为独立 ESP-IDF 工程通过 `EXTRA_COMPONENT_DIRS` 复用 `RTK_main/components/` 中的 `stream_demux`、`app_fw`、`device_proto`、`bt_reconnect` 四个组件，支持报警器协议 v2 四音型、远程报警、断链告警与 SSP 数字比较配对绑定。
 
-| 信号 | GPIO |
-| --- | --- |
-| LRC / WS | 25 |
-| BCLK | 26 |
-| DIN | 22 |
-| SD（功放使能） | 21 |
+| 信号 | GPIO | 说明 |
+| --- | --- | --- |
+| BCLK | 26 | I2S 位时钟 |
+| LRCLK / WS | 27 | I2S 字时钟（GPIO25 为未用 DAC，保持高阻） |
+| DIN | 22 | I2S 数据 |
+| SD_MODE | 21 | MAX98357A 功放使能（低电平关断） |
+| HFP6291_EN | 23 | 升压使能 |
+| I2C_SDA / I2C_SCL | 32 / 33 | SGM41513 充电芯片（0x1A） |
 
-上电默认静音。串口 115200 baud，单字母命令调频率、音量、波形与开关，命令表见 `ExternalSpeak/main/main.c` 文件头。
+串口 115200 baud，支持控制台单词命令（`help|status|pair|unpair|vol|test|chg|pw|off`）与二进制 DBG1 上位机调试协议（详见 `ExternalSpeak/main/main.c` 与 `RTK_main/docs/adr/ADR-0027-external-speaker.md`）。
 
 ```sh
 cd ExternalSpeak

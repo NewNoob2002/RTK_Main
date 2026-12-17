@@ -1,6 +1,8 @@
-# WebUI V2 设计系统
+# WebUI V2 设计系统（历史归档，已被 MD3 规范替代）
 
-状态：已实施（WV2 已合入 `main`，现行实现见 `main/web/app`；设计定稿于 WV2-P1 草案 r2，2026-12-01；r2 按 P1 评审修正对比度与品牌色用法）。方向：现代工业测量仪器 / 数据优先 / 克制。
+> **⚠️ 已废止（2026-12-15 PR #5 `e74e202`）**：`main/web/app` 已全面切换至 Material Design 3（主色 `#435e91`、品牌色 `#1a73e8`、药丸圆角 `9999px`）。**现行权威设计规范与 token 请见 [`main/web/DESIGN.md`](../../main/web/DESIGN.md) 与 `main/web/app/src/styles/tokens.css`**。本文仅作为旧版 WV2（2026-12-01 绿系主题）历史记录保留。
+
+原状态：已实施（2026-12-01 WV2-P1 草案 r2）。方向：现代工业测量仪器 / 数据优先 / 克制。
 参考的是 Tabler、shadcn/ui 的**组件状态与 token 分层思路**，不复制其视觉与代码（`docs/reports/WV2-P0a-research.md`）。
 
 ## 1 原则

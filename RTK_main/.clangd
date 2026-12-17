@@ -133,6 +133,8 @@ CompileFlags:
     - -mlongcalls
     - -freorder-blocks
     - -fno-shrink-wrap
+    - -fstack-usage
+    - -fcallgraph-info=*
     - -specs=*
   # xtensa GCC 15.2 的系统头搜索路径（工具链升级时同步修改）。
   # 已传 --query-driver 时这些路径重复出现，clang 会去重，无副作用。

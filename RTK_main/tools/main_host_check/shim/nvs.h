@@ -2,6 +2,7 @@
 // 仅 main_host_check 编译用（内存表，进程退出即丢），不参与固件。
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -50,10 +51,25 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, 
 
 /* 主机测试故障注入：非 ESP_OK 时使后续 NVS 写入/提交返回该错误。 */
 void nvs_shim_set_write_fail(esp_err_t err);
+/** @brief 主机测试注入全局 NVS 读失败（ESP_OK 恢复正常读取）。 */
+void nvs_shim_set_read_fail(esp_err_t err);
 /** @brief 追加按键注入写失败规则（最多 2 条）：key 的前 pass_count 次写入成功，之后返回 err。 */
 void nvs_shim_add_key_fail(const char *key, esp_err_t err, unsigned pass_count);
 /** @brief 清除全部按键注入规则。 */
 void nvs_shim_clear_key_fail(void);
+/** @brief 追加按键注入读失败规则（最多 2 条）：key 的前 pass_count 次读取成功，之后返回 err。 */
+void nvs_shim_add_read_key_fail(const char *key, esp_err_t err, unsigned pass_count);
+/** @brief 清除全部按键读注入规则。 */
+void nvs_shim_clear_read_key_fail(void);
+/** @brief 保存/恢复主机 NVS 内存快照，供断电切点遍历重复执行。 */
+void nvs_shim_snapshot(void);
+void nvs_shim_restore(void);
+/** @brief 武装/解除供电中断切点与变更计数观测。 */
+void nvs_shim_power_loss_arm(unsigned cut_after);
+void nvs_shim_power_loss_disarm(void);
+bool nvs_shim_power_loss_tripped(void);
+unsigned nvs_shim_mutations(void);
+void nvs_shim_reset_mutations(void);
 
 /** @brief 返回主机替身收到的 Blob 写请求次数。 */
 unsigned nvs_shim_blob_writes(void);

@@ -1563,11 +1563,14 @@ void testGnssSettingsBusAndGgaPersist()
     advance(500U);
 
     // 网页等候实际写入 NVS，并在完成后看到更新过的能力。
+    const auto cfgBefore = s_context->storage.cfgRev();
     const auto rate = post(makeRateCmd(app::GnssSubVerb::kApplyRate, 10U));
     rtos::ExecutorTestAccess::drain(executor);
     CHECK(executor.poll(rate, result) == rtos::PollState::kPending);
+    CHECK(s_context->storage.cfgRev() == cfgBefore);
     advance(500U);
     expectDone(rate, fw::Result::kOk);
+    CHECK(s_context->storage.cfgRev() == cfgBefore + 1U);
     CHECK(s_context->data.gnssCaps.read().navRateHz == 10U);
     CHECK(getUserConfig(nvs)->rate == 10U);
 
@@ -1587,6 +1590,7 @@ void testGnssSettingsBusAndGgaPersist()
     const auto gate = post(gateCmd);
     rtos::ExecutorTestAccess::drain(executor);
     expectDone(gate, fw::Result::kOk);
+    CHECK(s_context->storage.cfgRev() == cfgBefore + 1U);
     CHECK(getUserConfig(nvs)->ggaGate == 1U && getUserConfig(nvs)->ggaMinSats == 8U);
 
     const auto badGga =
@@ -1597,6 +1601,7 @@ void testGnssSettingsBusAndGgaPersist()
     const auto minSats = post(threshold);
     rtos::ExecutorTestAccess::drain(executor);
     expectDone(minSats, fw::Result::kOk);
+    CHECK(s_context->storage.cfgRev() == cfgBefore + 2U);
     s_rx += badGga;
     advance(60U);
     const auto beforeGate = s_context->data.ggaGateStatus.read();
@@ -2322,6 +2327,82 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     CHECK(fw::isOk(runSetting("gnss.rate", "5", settings::Caller::kConsole, 800U)));
     CHECK(s_f9pLastRateMeasMs == 200U && s_f9pLastGgaEpochs == 5U && s_f9pLastGsvEpochs == 4U);
     CHECK(s_f9pSatValsets == satBefore);
+    // G6-2：同一组写一次提交定位频率与 GGA 门控阈值，只推进一次 cfg_rev。
+    const uint8_t savedRate = getUserConfig(nvs)->rate;
+    const uint8_t savedMinSats = getUserConfig(nvs)->ggaMinSats;
+    const uint32_t groupRevBefore = s_context->storage.cfgRev();
+    settings::Ticket groupTicket{};
+    const std::array groupFields{settings::FieldWrite{settings::KeyId::kGnssRate, "2"},
+                                 settings::FieldWrite{settings::KeyId::kGnssGgaGateMinSats, "12"}};
+    CHECK(s_context->settings.setNetGroup(groupFields, settings::Caller::kMqtt, groupTicket) ==
+          settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(800U);
+    fw::CommandResult groupResult{};
+    CHECK(s_context->settings.poll(groupTicket, groupResult) == settings::PollState::kDone);
+    CHECK(fw::isOk(groupResult.status));
+    CHECK(s_context->storage.cfgRev() == groupRevBefore + 1U);
+    CHECK(s_f9pLastRateMeasMs == 500U);
+    CHECK(getUserConfig(nvs)->rate == 2U && getUserConfig(nvs)->ggaMinSats == 12U);
+    CHECK(s_context->data.ggaGateStatus.read().minSats == 12U);
+    settings::Ticket restoreTicket{};
+    const auto savedRateText = std::to_string(static_cast<unsigned>(savedRate));
+    const auto savedMinSatsText = std::to_string(static_cast<unsigned>(savedMinSats));
+    const std::array restoreFields{
+        settings::FieldWrite{settings::KeyId::kGnssRate, savedRateText},
+        settings::FieldWrite{settings::KeyId::kGnssGgaGateMinSats, savedMinSatsText}};
+    CHECK(s_context->settings.setNetGroup(restoreFields, settings::Caller::kConsole,
+                                          restoreTicket) == settings::Error::kOk);
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(800U);
+    fw::CommandResult restoreResult{};
+    CHECK(s_context->settings.poll(restoreTicket, restoreResult) == settings::PollState::kDone);
+    CHECK(fw::isOk(restoreResult.status));
+    CHECK(getUserConfig(nvs)->rate == savedRate && getUserConfig(nvs)->ggaMinSats == savedMinSats);
+    // G6 复审回归：GNSS 异步提交在 kIo 落地前复检 if_rev，在途并发修改须回滚并返回 VERSION_CONFLICT。
+    const auto makeCfgGroupCmd = [](uint8_t mask, uint8_t rate, uint8_t minSats, uint32_t ifRev) {
+        fw::Command cmd{.target = app::id(app::ModuleKind::kGnss),
+                        .verb = static_cast<uint8_t>(app::GnssSubVerb::kApplyCfgGroup),
+                        .argLen = app::kApplyCfgGroupIfRevArgBytes};
+        cmd.args[0] = mask;
+        cmd.args[1] = rate;
+        cmd.args[2] = minSats;
+        std::memcpy(&cmd.args[app::kApplyCfgGroupArgBytes], &ifRev, sizeof(ifRev));
+        return cmd;
+    };
+    const uint32_t asyncRevBefore = s_context->storage.cfgRev();
+    rtos::Ticket asyncTicket{};
+    CHECK(fw::isOk(executor.post(makeCfgGroupCmd(3U, 2U, 12U, asyncRevBefore),
+                                 rtos::Caller::kConsole, asyncTicket)));
+    rtos::ExecutorTestAccess::drain(executor);
+    advance(50U);
+    // 接收机改速在途时，其他入口并发提交推进 cfg_rev。
+    s_context->storage.cfgChanged(settings::CfgGroup::kNetLost, settings::Caller::kWeb);
+    CHECK(s_context->storage.cfgRev() == asyncRevBefore + 1U);
+    advance(800U);
+    fw::CommandResult asyncRes{};
+    CHECK(executor.poll(asyncTicket, asyncRes) == rtos::PollState::kDone);
+    CHECK(asyncRes.status == fw::Result::kInvalidState);
+    CHECK(asyncRes.detail == app::kCfgConflictDetail);
+    advance(1200U);
+    CHECK(s_f9pLastRateMeasMs == 200U);
+    CHECK(getUserConfig(nvs)->rate == savedRate && getUserConfig(nvs)->ggaMinSats == savedMinSats);
+    CHECK(s_context->data.ggaGateStatus.read().minSats == savedMinSats);
+    CHECK(s_context->storage.cfgRev() == asyncRevBefore + 1U);
+    // 同步路径（仅门控阈值，无接收机重配）：命令在 kIo 排队期间并发推进 cfg_rev 也须拦截。
+    const uint32_t syncRevBefore = s_context->storage.cfgRev();
+    rtos::Ticket syncTicket{};
+    CHECK(fw::isOk(executor.post(makeCfgGroupCmd(2U, 0U, 12U, syncRevBefore),
+                                 rtos::Caller::kConsole, syncTicket)));
+    s_context->storage.cfgChanged(settings::CfgGroup::kNetLost, settings::Caller::kWeb);
+    rtos::ExecutorTestAccess::drain(executor);
+    fw::CommandResult syncRes{};
+    CHECK(executor.poll(syncTicket, syncRes) == rtos::PollState::kDone);
+    CHECK(syncRes.status == fw::Result::kInvalidState);
+    CHECK(syncRes.detail == app::kCfgConflictDetail);
+    CHECK(getUserConfig(nvs)->ggaMinSats == savedMinSats);
+    CHECK(s_context->data.ggaGateStatus.read().minSats == savedMinSats);
+    CHECK(s_context->storage.cfgRev() == syncRevBefore + 1U);
     CHECK(s_context->settings.domain("gnss.out.gga", domain) && domain.enumCount == 3U);
     CHECK(s_context->settings.get("gnss.out.gga", got) && got.textView() == "0.5");
     app::data::GnssOutConfig persistedOut{};
@@ -2335,6 +2416,7 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     // 5. 频率变更失败回滚：5 Hz -> 1 Hz 时 CFG-RATE-MEAS=1000 已 ACK，但 GGA MSGOUT NAK 触发回滚，
     //    必须重发 CFG-RATE-MEAS=200 恢复旧频率且不触发星座重放。
     s_f9pNakGgaMsgout = true;
+    const auto beforeRollback = s_context->storage.cfgRev();
     settings::Ticket rollbackTicket{};
     CHECK(s_context->settings.set("gnss.rate", "1", settings::Caller::kConsole, rollbackTicket) ==
           settings::Error::kOk);
@@ -2346,6 +2428,8 @@ static void verifyF9pRateOutputAndRollback(nvs_handle_t nvs, std::span<uint8_t> 
     fw::CommandResult rbRes{};
     CHECK(s_context->settings.poll(rollbackTicket, rbRes) == settings::PollState::kDone);
     CHECK(!fw::isOk(rbRes.status));
+    CHECK(rbRes.detail == app::kGnssApplyFailDetail);
+    CHECK(s_context->storage.cfgRev() == beforeRollback);
     s_f9pNakGgaMsgout = false;
     advance(1200U);
     CHECK(s_f9pLastRateMeasMs == 200U); // 回滚已恢复旧 CFG-RATE-MEAS=200

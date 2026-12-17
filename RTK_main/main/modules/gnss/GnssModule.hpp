@@ -24,6 +24,7 @@
 #include "def/GnssDef.hpp"
 #include "demux/Demux.hpp"
 #include "fw/Command.hpp"
+#include "settings/Types.hpp"
 #include "fw/Result.hpp"
 #include "gnss/Controller.hpp"
 #include "gnss/NmeaParser.hpp"
@@ -799,11 +800,17 @@ private:
     /** @brief 校验并应用单项周期补丁。 @param cmd: 请求。 @param nowMs: 时钟。 @param[out] result: 受理结果。 @note 仅 kIo。 */
     void cmdPatchOutput(const fw::Command &cmd, uint32_t nowMs, fw::CommandResult &result) noexcept;
 
-    /** @brief 用执行器完成表回传结果。 @param seq: 凭据序号。 @param status: 执行结果。 @note 仅 kIo。 */
-    void completeSetting(uint32_t &seq, fw::Result status) noexcept;
+    /** @brief 用执行器完成表回传结果。 @param seq: 凭据序号。 @param status: 执行结果。 @param detail: 执行方失败细分码（0=无）。 @note 仅 kIo。 */
+    void completeSetting(uint32_t &seq, fw::Result status, int32_t detail = 0) noexcept;
 
     /** @brief 回滚未落盘的输出配置。 @note 仅 kIo，重配由调用方触发。 */
     void restorePendingApply() noexcept;
+    /** @brief 结算在途配置应用结果。 @param landed: 接收机已接受新输出。 @param nack: 接收机拒绝。 @param nowMs: 时钟。 @note 仅 kIo，可写 NVS。 */
+    void settlePendingApply(bool landed, bool nack, uint32_t nowMs) noexcept;
+    /** @brief 应用成功后的状态提交。 @note 仅 kIo。 */
+    void finishPendingApplySuccess() noexcept;
+    /** @brief 应用失败后的回滚与重配。 @param nowMs: 时钟。 @note 仅 kIo。 */
+    void rollbackPendingApply(uint32_t nowMs) noexcept;
 
     /** @brief 重探或复位前恢复配置并结单。 @note 仅 kIo。 */
     void abortPendingSettings() noexcept;
@@ -833,6 +840,20 @@ private:
 
     /** @brief 提交整条用户配置后发布 GGA 门控。 @param cmd: 门控命令。 @param[out] result: 执行结果。 @note 仅 kIo，可阻塞。 */
     void cmdApplyGgaGate(const fw::Command &cmd, fw::CommandResult &result) noexcept;
+    /** @brief 原子提交同一单内的定位频率与 GGA 门控。 @param cmd: mask+rate+minSats 命令。 @param nowMs: 时钟。 @param[out] result: 受理结果。 @note 仅 kIo。 */
+    void cmdApplyCfgGroup(const fw::Command &cmd, uint32_t nowMs,
+                          fw::CommandResult &result) noexcept;
+    /** @brief 校验 cfg 组写参数并解析目标频率与门控。 @param cmd: mask+rate+minSats 命令。 @param[out] nextRate: 目标频率。 @param[out] nextGate: 目标门控。 @retval 校验结果。 @note 仅 kIo。 */
+    [[nodiscard]] fw::Result validateCfgGroup(const fw::Command &cmd, uint8_t &nextRate,
+                                              ::gnss::GgaGateConfig &nextGate) noexcept;
+    /** @brief 立即落盘并应用 cfg 组写（无运行中频率重配）。 @param cmd: 请求。 @param nextRate: 目标频率。 @param nextGate: 目标门控。 @param rateChanged: 频率变化。 @param gateChanged: 门控变化。 @param nowMs: 时钟。 @param[out] result: 受理结果。 @note 仅 kIo，可阻塞。 */
+    void applyCfgGroupNow(const fw::Command &cmd, uint8_t nextRate,
+                          const ::gnss::GgaGateConfig &nextGate, bool rateChanged, bool gateChanged,
+                          uint32_t nowMs, fw::CommandResult &result) noexcept;
+    /** @brief 暂存 cfg 组频率变更并启动接收机重配。 @param cmd: 请求。 @param nextRate: 目标频率。 @param nextGate: 目标门控。 @param gateChanged: 门控变化。 @param nowMs: 时钟。 @param[out] result: 受理结果。 @note 仅 kIo。 */
+    void stageCfgGroupRate(const fw::Command &cmd, uint8_t nextRate,
+                           const ::gnss::GgaGateConfig &nextGate, bool gateChanged, uint32_t nowMs,
+                           fw::CommandResult &result) noexcept;
 
     /** @brief 发布实际 GNSS 待写状态。 @note 仅 kIo，非 ISR。 */
     void publishPendingNvs() noexcept;
@@ -881,7 +902,12 @@ private:
     PendingApply pending_apply_ = PendingApply::kNone;
     GnssApply last_apply_ = GnssApply::kNone;
     uint32_t apply_seq_ = 0U;
+    settings::Caller rate_caller_{};
     uint8_t pending_prev_rate_ = 0U;
+    bool pending_gate_change_ = false;
+    ::gnss::GgaGateConfig pending_gate_cfg_{};
+    bool pending_has_if_rev_ = false;
+    uint32_t pending_if_rev_ = 0U;
 
     uint32_t pending_seq_ = 0U;
     uint32_t pending_deadline_ms_ = 0U;

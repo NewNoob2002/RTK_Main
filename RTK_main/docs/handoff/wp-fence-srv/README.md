@@ -7,7 +7,7 @@
 | 材料 | 用途 |
 | --- | --- |
 | [MQTT 围栏协议 v1.0.1](../../protocol/mqtt_fence_protocol.md) | 线路契约。版本历史见 §10，附录 A/B 提供 TypeScript 和语言无关伪代码，用于围栏二进制记录与 JSON 视图互转。 |
-| [MQTT-API-REFERENCE.md](MQTT-API-REFERENCE.md) | 面向后端对接的精简通信接口手册（12 项操作/事件 JSON 示例、预留 `cfg.ca.*` CA 管理接口、后端待实现需求清单）。 |
+| [MQTT-API-REFERENCE.md](MQTT-API-REFERENCE.md) | 面向后端对接的精简通信接口手册（12 项基础 + 2 项 v1.1 + 3 项 CA3，共 17 项操作/事件 JSON 示例；另有 G6 `cfg.*` 3 项见 `docs/protocol/mqtt/cfg/README.md`）。 |
 | [common.json](../../protocol/mqtt/schema/common.json)、[operations.json](../../protocol/mqtt/schema/operations.json)、[messages.json](../../protocol/mqtt/schema/messages.json) | Draft-07 共有类型、操作信封与请求/应答、事件和兼容消息定义。按 `$id` 注册，离线解析 `$ref`。 |
 | [records.json](../../protocol/mqtt/vectors/records.json)、[operations.json](../../protocol/mqtt/vectors/operations.json)、[messages.json](../../protocol/mqtt/vectors/messages.json) | 编解码、CRC、分页、业务正反例、事件和旧版兼容向量。 |
 | [check_spec.py](../../../tools/mqtt_spec_check/check_spec.py) | 核对 Schema 与向量，检查记录编解码和分页重组。 |
@@ -40,4 +40,4 @@ git archive --format=tar.gz --output=wp-fence-srv-s3.tar.gz HEAD \
 ) && python3 -I RTK_main/tools/mqtt_spec_check/check_spec.py
 ```
 
-通过标准为 7 项散列均 `OK`，检查器退出码 `0` 且打印 5 行 `PASS`。在完整项目工作树中执行 `(cd RTK_main && sha256sum -c docs/frozen.sha256)` 校验完整冻结清单。设备联调另按一致性指南执行。
+通过标准为 7 项散列均 `OK`，检查器退出码 `0` 且打印 **8** 组 `PASS`（覆盖基础 3 份 + `ca3.json` + `v1_1.json` + `cfg.json` 共 6 份 Draft-07 Schema 与全部向量）。在完整项目工作树中执行 `(cd RTK_main && sha256sum -c docs/frozen.sha256)` 校验完整冻结清单（共 167 项）。设备联调另按一致性指南执行。

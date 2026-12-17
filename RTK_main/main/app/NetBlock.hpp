@@ -29,7 +29,9 @@ inline constexpr size_t kNetBlockBaseBytes = 7984U;
 inline constexpr size_t kFenceModuleBaseBytes = 2192U;
 // ESP32 实测请求缓冲 +192 B，分块状态和发送偏移合计 +8 B，围栏统计 +8 B，首次越界时延 +28 B（对齐后 +32 B）。
 // 0x12 v1：caster 状态码、各连接槽 TLS 校验开关与槽位校验位，ESP32 实测 +16 B（13608→13624）。
-inline constexpr size_t kNetFenceGrowthBytes = 3448U;
+// G6-2：cfg.* 精确重放缓冲、16 键有界交接、终态缓存键表与配置端口等，ESP32 实测合计 +1784 B
+// （13624→15408）。
+inline constexpr size_t kNetFenceGrowthBytes = 5232U;
 static_assert(sizeof(NetBlock) + sizeof(FenceModule) <=
               kNetBlockBaseBytes + kFenceModuleBaseBytes + kNetFenceGrowthBytes);
 #endif

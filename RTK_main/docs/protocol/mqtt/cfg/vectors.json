@@ -1,0 +1,344 @@
+{
+  "cases": [
+    {
+      "name": "keys-page-0",
+      "request": {"v": 1, "id": 1, "op": "cfg.keys", "args": {}},
+      "response": {
+        "v": 1,
+        "id": 1,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "keys": [
+            {"k": "gnss.rate", "type": "enum", "mode": "rw", "min": 1, "max": 20, "enum": [1, 2, 5, 10, 20]},
+            {"k": "gnss.out.gga", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
+            {"k": "gnss.out.gsa", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
+            {"k": "gnss.out.gsv", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]},
+            {"k": "gnss.out.gst", "type": "enum", "mode": "ro", "min": 0, "max": 1000, "enum": [0, 100, 200, 500, 1000]}
+          ],
+          "page": 0,
+          "pages": 11,
+          "cfg_rev": 3
+        }
+      }
+    },
+    {
+      "name": "keys-page-10",
+      "request": {"v": 1, "id": 2, "op": "cfg.keys", "args": {"page": 10}},
+      "response": {
+        "v": 1,
+        "id": 2,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "keys": [
+            {"k": "pair.factory_bypass", "type": "bool", "mode": "ro", "min": 0, "max": 1}
+          ],
+          "page": 10,
+          "pages": 11,
+          "cfg_rev": 3
+        }
+      }
+    },
+    {
+      "name": "keys-page-out-of-range",
+      "request": {"v": 1, "id": 3, "op": "cfg.keys", "args": {"page": 11}},
+      "response": {"v": 1, "id": 3, "code": 3, "msg": "OUT_OF_RANGE", "data": {}}
+    },
+    {
+      "name": "keys-page-bad-type",
+      "valid_request": false,
+      "request": {"v": 1, "id": 4, "op": "cfg.keys", "args": {"page": "0"}},
+      "response": {"v": 1, "id": 4, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "get-ok",
+      "request": {
+        "v": 1,
+        "id": 5,
+        "op": "cfg.get",
+        "args": {"keys": ["ntrip.host", "ntrip.pass", "pair.phone_confirm"]}
+      },
+      "response": {
+        "v": 1,
+        "id": 5,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "values": {"ntrip.host": "caster.example", "ntrip.pass": "***", "pair.phone_confirm": true},
+          "cfg_rev": 4
+        }
+      }
+    },
+    {
+      "name": "get-secret-unset",
+      "request": {"v": 1, "id": 6, "op": "cfg.get", "args": {"keys": ["ntrip.pass"]}},
+      "response": {
+        "v": 1,
+        "id": 6,
+        "code": 0,
+        "msg": "ok",
+        "data": {"values": {"ntrip.pass": ""}, "cfg_rev": 4}
+      }
+    },
+    {
+      "name": "get-unknown-key",
+      "request": {"v": 1, "id": 7, "op": "cfg.get", "args": {"keys": ["no.such_key"]}},
+      "response": {"v": 1, "id": 7, "code": 2, "msg": "UNSUPPORTED", "data": {}}
+    },
+    {
+      "name": "get-not-authorized",
+      "request": {"v": 1, "id": 8, "op": "cfg.get", "args": {"keys": ["bt.wl.add"]}},
+      "response": {"v": 1, "id": 8, "code": 7, "msg": "NOT_AUTHORIZED", "data": {"key": "bt.wl.add"}}
+    },
+    {
+      "name": "get-too-many",
+      "valid_request": false,
+      "request": {
+        "v": 1,
+        "id": 9,
+        "op": "cfg.get",
+        "args": {"keys": ["gnss.rate", "gnss.out.gga", "gnss.out.gsa", "gnss.out.gsv", "gnss.out.gst", "gnss.out.rmc", "gnss.gga_gate.enabled", "gnss.gga_gate.min_sats", "gnss.const.gps", "gnss.const.bds", "gnss.const.glo", "gnss.const.gal", "gnss.ppp", "gnss.sat_track", "gnss.cutoff", "net.enable", "mqtt.enable"]}
+      },
+      "response": {"v": 1, "id": 9, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-ok",
+      "request": {
+        "v": 1,
+        "id": 10,
+        "op": "cfg.set",
+        "args": {"items": {"ind.netlost.threshold_s": 45, "ind.netlost.mask": 5}, "if_rev": 3}
+      },
+      "response": {
+        "v": 1,
+        "id": 10,
+        "code": 0,
+        "msg": "ok",
+        "data": {"applied": true, "cfg_rev": 4}
+      }
+    },
+    {
+      "name": "set-same-value",
+      "request": {
+        "v": 1,
+        "id": 11,
+        "op": "cfg.set",
+        "args": {"items": {"ind.netlost.threshold_s": 45}, "if_rev": 4}
+      },
+      "response": {
+        "v": 1,
+        "id": 11,
+        "code": 0,
+        "msg": "ok",
+        "data": {"applied": true, "cfg_rev": 4}
+      }
+    },
+    {
+      "name": "set-bearer-staged",
+      "request": {
+        "v": 1,
+        "id": 12,
+        "op": "cfg.set",
+        "args": {"items": {"mqtt.host": "broker.example", "mqtt.port": 8884}}
+      },
+      "response": {
+        "v": 1,
+        "id": 12,
+        "code": 0,
+        "msg": "ok",
+        "data": {"staged": true, "applied": false, "cfg_rev": 3}
+      }
+    },
+    {
+      "name": "set-readonly",
+      "request": {"v": 1, "id": 13, "op": "cfg.set", "args": {"items": {"net.enable": false}}},
+      "response": {"v": 1, "id": 13, "code": 7, "msg": "NOT_AUTHORIZED", "data": {"key": "net.enable"}}
+    },
+    {
+      "name": "set-unknown-key",
+      "request": {"v": 1, "id": 14, "op": "cfg.set", "args": {"items": {"no.such_key": 1}}},
+      "response": {"v": 1, "id": 14, "code": 2, "msg": "UNSUPPORTED", "data": {}}
+    },
+    {
+      "name": "set-range",
+      "request": {"v": 1, "id": 15, "op": "cfg.set", "args": {"items": {"ind.netlost.threshold_s": 9}}},
+      "response": {"v": 1, "id": 15, "code": 3, "msg": "OUT_OF_RANGE", "data": {"key": "ind.netlost.threshold_s"}}
+    },
+    {
+      "name": "set-type",
+      "request": {"v": 1, "id": 16, "op": "cfg.set", "args": {"items": {"spk.led": 1}}},
+      "response": {"v": 1, "id": 16, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-cross-group",
+      "request": {
+        "v": 1,
+        "id": 17,
+        "op": "cfg.set",
+        "args": {"items": {"ind.netlost.enable": true, "spk.volume": 50}}
+      },
+      "response": {"v": 1, "id": 17, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-tls-missing-host",
+      "request": {"v": 1, "id": 18, "op": "cfg.set", "args": {"items": {"ntrip.tls": true}}},
+      "response": {"v": 1, "id": 18, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-conflict",
+      "request": {
+        "v": 1,
+        "id": 19,
+        "op": "cfg.set",
+        "args": {"items": {"ind.netlost.threshold_s": 50}, "if_rev": 2}
+      },
+      "response": {"v": 1, "id": 19, "code": 9, "msg": "VERSION_CONFLICT", "data": {"cfg_rev": 4}}
+    },
+    {
+      "name": "set-apply-fail",
+      "request": {"v": 1, "id": 20, "op": "cfg.set", "args": {"items": {"gnss.rate": 10}}},
+      "response": {
+        "v": 1,
+        "id": 20,
+        "code": 67,
+        "msg": "CFG_APPLY_FAIL",
+        "data": {"key": "gnss.rate", "owner": "gnss"}
+      }
+    },
+    {
+      "name": "set-plaintext",
+      "secure": false,
+      "request": {"v": 1, "id": 21, "op": "cfg.set", "args": {"items": {"ind.netlost.threshold_s": 45}}},
+      "response": {"v": 1, "id": 21, "code": 7, "msg": "NOT_AUTHORIZED", "data": {}}
+    },
+    {
+      "name": "set-empty-items",
+      "valid_request": false,
+      "request": {"v": 1, "id": 22, "op": "cfg.set", "args": {"items": {}}},
+      "response": {"v": 1, "id": 22, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-bearer-busy",
+      "request": {"v": 1, "id": 23, "op": "cfg.set", "args": {"items": {"mqtt.host": "broker.example"}}},
+      "response": {"v": 1, "id": 23, "code": 5, "msg": "BUSY", "data": {}}
+    },
+    {
+      "name": "set-bearer-tls-missing-host",
+      "request": {
+        "v": 1,
+        "id": 24,
+        "op": "cfg.set",
+        "args": {"items": {"mqtt.tls": false, "mqtt.port": 1883}}
+      },
+      "response": {"v": 1, "id": 24, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    },
+    {
+      "name": "set-bearer-tls-missing-port",
+      "request": {
+        "v": 1,
+        "id": 25,
+        "op": "cfg.set",
+        "args": {"items": {"mqtt.tls": false, "mqtt.host": "broker.example"}}
+      },
+      "response": {"v": 1, "id": 25, "code": 1, "msg": "BAD_REQUEST", "data": {}}
+    }
+  ],
+  "messages": [
+    {
+      "schema": "keys_response",
+      "payload": {
+        "v": 1,
+        "id": 30,
+        "code": 0,
+        "msg": "ok",
+        "data": {
+          "keys": [
+            {"k": "ind.netlost.threshold_s", "type": "int", "mode": "rw", "min": 10, "max": 3600},
+            {"k": "spk.volume", "type": "int", "mode": "rw", "min": 0, "max": 100},
+            {"k": "mqtt.tls", "type": "bool", "mode": "staged", "min": 0, "max": 1},
+            {"k": "ntrip.tls", "type": "bool", "mode": "rw", "min": 0, "max": 1},
+            {"k": "pair.factory_bypass", "type": "bool", "mode": "ro", "min": 0, "max": 1}
+          ],
+          "page": 0,
+          "pages": 11,
+          "cfg_rev": 4
+        }
+      }
+    },
+    {
+      "schema": "get_response",
+      "payload": {
+        "v": 1,
+        "id": 31,
+        "code": 0,
+        "msg": "ok",
+        "data": {"values": {"ind.netlost.threshold_s": 45, "ntrip.pass": "***"}, "cfg_rev": 4}
+      }
+    },
+    {
+      "schema": "set_response",
+      "payload": {
+        "v": 1,
+        "id": 32,
+        "code": 0,
+        "msg": "ok",
+        "data": {"applied": true, "cfg_rev": 4}
+      }
+    },
+    {
+      "schema": "set_response",
+      "payload": {
+        "v": 1,
+        "id": 33,
+        "code": 0,
+        "msg": "ok",
+        "data": {"staged": true, "applied": false, "cfg_rev": 4}
+      }
+    },
+    {
+      "schema": "event",
+      "payload": {"v": 1, "evt": "dev.cfg", "cfg_rev": 4, "group": "netlost", "src": "web"}
+    },
+    {
+      "schema": "event",
+      "payload": {
+        "v": 1,
+        "evt": "dev.cfg",
+        "cfg_rev": 5,
+        "group": "bearer",
+        "src": "mqtt",
+        "applied": true
+      }
+    },
+    {
+      "schema": "event",
+      "payload": {
+        "v": 1,
+        "evt": "dev.cfg",
+        "cfg_rev": 4,
+        "group": "bearer",
+        "src": "mqtt",
+        "applied": false,
+        "reason": "tls"
+      }
+    },
+    {
+      "schema": "event",
+      "valid": false,
+      "payload": {"v": 1, "evt": "dev.cfg", "group": "netlost", "src": "web"}
+    },
+    {
+      "schema": "event",
+      "valid": false,
+      "payload": {
+        "v": 1,
+        "evt": "dev.cfg",
+        "cfg_rev": 4,
+        "group": "bearer",
+        "src": "mqtt",
+        "applied": false
+      }
+    }
+  ]
+}

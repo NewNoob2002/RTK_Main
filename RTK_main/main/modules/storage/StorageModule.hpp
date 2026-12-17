@@ -2,11 +2,13 @@
 // 由 kLink 执行器任务调用；NVS 读写可阻塞，非 ISR 安全。
 #pragma once
 #include <span>
+#include "settings/CfgKeys.hpp"
 
 #include "app/BootConfig.hpp"
 #include "data/AppData.hpp"
 #include "fw/StoreKey.hpp"
 #include "cli/Console.hpp"
+#include "modules/net/MqttCfg.hpp"
 #include "NvsStore.h"
 #include "PhoneCompatService.hpp"
 
@@ -23,11 +25,45 @@ public:
     static constexpr uint8_t kEraseUserForWeb = 252U;
     static constexpr uint8_t kEraseUser = 1U;
     static constexpr uint8_t kEraseFactory = 2U;
+    using CfgHook = void (*)(uint32_t, settings::CfgGroup, settings::Caller) noexcept;
+    /** @brief 绑定变更监听，回调仅投递事件，不阻塞。 @param hook: kIo 或 kLink 调用的线程安全监听。 @note 启动前绑定。 */
+    void bindCfgHook(CfgHook hook) noexcept
+    {
+        cfg_hook_ = hook;
+    }
+    /** @brief 读取跨重启配置序号。 @retval 当前序号。 @note 任意任务。 */
+    [[nodiscard]] uint32_t cfgRev() const noexcept
+    {
+        return cfg_rev_.load();
+    }
+    /** @brief 已提交的白名单变更记账。 @param group: 组。 @param src: 调用方。 @note kIo 或 kLink，NVS 可阻塞。 */
+    void cfgChanged(settings::CfgGroup group, settings::Caller src) noexcept;
+    /** @brief 一次提交同时影响两个组时记一次 cfg_rev，并分别生成两条事件。 @param first: 第一组。 @param second: 第二组。 @param src: 调用方。 @note kIo 或 kLink，NVS 可阻塞。 */
+    void cfgChanged(settings::CfgGroup first, settings::CfgGroup second,
+                    settings::Caller src) noexcept;
+    /** @brief 查询当前在途 MQTT cfg.set 携带的 if_rev。 @param caller: 调用方。 @param[out] expected: 期望 cfg_rev。 @retval true 需要复检 if_rev。 @note 仅 kLink。 */
+    [[nodiscard]] bool cfgExpectedRev(settings::Caller caller, uint32_t &expected) const noexcept
+    {
+        if (caller == settings::Caller::kMqtt && cfg_active_ != nullptr &&
+            cfg_active_->request.hasIfRev) {
+            expected = cfg_active_->request.ifRev;
+            return true;
+        }
+        return false;
+    }
+    /** @brief 投递一条 MQTT cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
+    [[nodiscard]] bool postCfgWork(mqtt::CfgWork &work) noexcept;
+    /** @brief 投递承载组候选提交/回滚作业。 @param work: 保持到 done 的作业。 @retval 已占用唯一交接槽。 @note 仅 kNet，不阻塞。 */
+    [[nodiscard]] bool postBearerWork(mqtt::BearerWork &work) noexcept;
+    /** @brief 窥视待发布的 dev.cfg 事件。 @param[out] out: 队首事件。 @retval 队列非空。 @note 仅 kNet。 */
+    [[nodiscard]] bool peekCfgEvent(mqtt::CfgEvent &out) noexcept;
+    /** @brief 确认已发布的 dev.cfg 事件。 @param seq: 事件序号。 @note 仅 kNet。 */
+    void ackCfgEvent(uint32_t seq) noexcept;
     /** @brief 保存并发布配对策略。 @param cfg: 待保存策略。 @retval true 提交成功。 @note DEV 控制台任务，可阻塞，非 ISR。 */
     [[nodiscard]] bool savePairPolicy(store::PairPolicy cfg) noexcept;
-    /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 DEV 控制台，NVS 可阻塞，非 ISR。 */
+    /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 kLink，NVS 可阻塞，非 ISR。 */
     [[nodiscard]] bool saveNetLost(store::NetLostConfig cfg) noexcept;
-    /** @brief 保存喇叭参数。 @param cfg: 提示设置。 @retval true 已提交。 @note 控制台任务，可阻塞。 */
+    /** @brief 保存喇叭参数。 @param cfg: 提示设置。 @retval true 已提交。 @note 仅 kLink，可阻塞。 */
     [[nodiscard]] bool saveSpeaker(const spk_params_t &cfg) noexcept;
     constexpr StorageModule() noexcept = default;
     /**
@@ -216,6 +252,47 @@ public:
     [[nodiscard]] bool consumeBtPairNext() noexcept;
 
 private:
+    void loadCfgRev(bool ready) noexcept;
+    void saveCfgRev() noexcept;
+    void notifyCfg(uint32_t revision, settings::CfgGroup group, settings::Caller src) noexcept;
+    void notifyCfgResult(uint32_t revision, settings::CfgGroup group, settings::Caller src,
+                         bool applied, mqtt::CfgApplyReason reason) noexcept;
+    void serveBearer() noexcept;
+    void stageBearer(mqtt::CfgWork &work) noexcept;
+    void recoverBearerCommit() noexcept;
+    void clearBearerCommitMarker() noexcept;
+    [[nodiscard]] bool clearStaleBearerCommit() noexcept;
+    [[nodiscard]] bool rollForwardBearerCommit(uint8_t flags, uint32_t targetRev,
+                                               bool hasTargetRev) noexcept;
+    [[nodiscard]] bool persistBearerRecords(const mqtt::BearerCandidate &candidate,
+                                            const ApnConfig &apnCandidate,
+                                            const mqtt::Config &committedMqtt,
+                                            bool &keepRecovery) noexcept;
+    [[nodiscard]] bool completeBearer(mqtt::BearerWork &work) noexcept;
+    [[nodiscard]] bool cfgIfRevMismatch(const fw::Command &cmd) const noexcept;
+    [[nodiscard]] bool checkNtripMqttPreconditions(const fw::Command &cmd, const NtripPatch &patch,
+                                                   const cellular::NtripConfig &previous,
+                                                   fw::CommandResult &result) const noexcept;
+    void submitCfgWork(mqtt::CfgWork &work) noexcept;
+    void serveCfg() noexcept;
+    void finishCfg(uint8_t code, bool staged = false, uint32_t generation = 0U) noexcept;
+    std::atomic<bool> cfg_retry_{};
+    uint32_t cfg_retry_ms_{};
+    std::atomic<uint32_t> cfg_rev_{};
+    CfgHook cfg_hook_{};
+    mqtt::CfgWork *cfg_pending_{};
+    mqtt::CfgWork *cfg_active_{};
+    mqtt::BearerWork *bearer_pending_{};
+    mqtt::BearerWork *bearer_active_{};
+    uint32_t bearer_generation_{};
+    bool bearer_commit_dirty_{};
+    settings::Ticket cfg_ticket_{};
+    std::array<mqtt::CfgEvent, mqtt::kCfgEventCapacity> cfg_events_{};
+    uint32_t cfg_event_seq_{};
+    uint8_t cfg_event_head_{};
+    uint8_t cfg_event_count_{};
+    uint8_t cfg_stage_{};
+    [[nodiscard]] fw::Result applyAlarm(const fw::Command &cmd) noexcept;
     struct DebouncedState {
         bool known = false;
         bool pending = false;
@@ -344,6 +421,10 @@ private:
     /** @brief 从新记录恢复设置，缺失时尝试旧记录迁移。 @note 启动期单线程。 */
     void loadNtripConfig() noexcept;
     void loadMqttConfig() noexcept;
+    [[nodiscard]] bool writeMqttRecord(const mqtt::Config &cfg) noexcept;
+    [[nodiscard]] bool writeMqttCandidate(const mqtt::Config &cfg) noexcept;
+    [[nodiscard]] bool loadMqttCandidate(mqtt::Config &out, bool *ioError = nullptr) noexcept;
+    void clearMqttCandidate() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
     void setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     void setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
@@ -354,7 +435,8 @@ private:
     /** @brief 记录白名单写入结果并发布状态。 @param error: NVS 写入结果。 @param count: 写入条数。
      * @note 仅 kLink，poll 内调用。 */
     void recordWhitelistSave(esp_err_t error, size_t count) noexcept;
-    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch, bool navStandby = false) noexcept;
+    [[nodiscard]] fw::Result commitApn(const ApnPatch &patch, settings::Caller src,
+                                       bool navStandby = false) noexcept;
     [[nodiscard]] fw::Result applyApnGroup(const fw::Command &cmd) noexcept;
     /**
      * @brief  同步把当前内存白名单写入 NVS（供 S2 命令与去抖共享）
