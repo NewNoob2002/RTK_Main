@@ -61,12 +61,23 @@ bool validText(std::string_view text) noexcept
     });
 }
 
-/** @brief 从指定键读取并校验 4G 记录。 @param key: NVS 记录键。 @retval 有效配置或默认值。 @note 启动或 StorageModule，可阻塞。 */
-Config loadFrom(const fw::StoreKey &key) noexcept
+/** @brief 从指定键读取并校验 4G 记录。 @param key: NVS 记录键。 @param[out] ioError: 非空时，瞬态 NVS I/O 错误置 true。 @retval 有效配置或默认值。 @note 启动或 StorageModule，可阻塞。 */
+Config loadFrom(const fw::StoreKey &key, bool *ioError = nullptr) noexcept
 {
+    if (ioError != nullptr) {
+        *ioError = false;
+    }
     std::array<uint8_t, sizeof(ApnRecord)> raw{};
     size_t len = 0U;
-    if (store::readBlob(key, raw, len) != ESP_OK || len != raw.size()) {
+    const esp_err_t status = store::readBlob(key, raw, len);
+    if (status != ESP_OK) {
+        if (ioError != nullptr) {
+            *ioError = status != ESP_ERR_NVS_NOT_FOUND && status != ESP_ERR_NVS_INVALID_LENGTH &&
+                       status != ESP_ERR_NVS_TYPE_MISMATCH;
+        }
+        return {};
+    }
+    if (len != raw.size()) {
         return {};
     }
     const auto record = std::bit_cast<ApnRecord>(raw);
@@ -86,9 +97,9 @@ Config load() noexcept
     return loadFrom(kApnRecordKey);
 }
 
-bool loadCandidate(Config &out) noexcept
+bool loadCandidate(Config &out, bool *ioError) noexcept
 {
-    const auto cfg = loadFrom(store::kNetCandidateKey);
+    const auto cfg = loadFrom(store::kNetCandidateKey, ioError);
     if (!cfg.apn.configured) {
         return false;
     }

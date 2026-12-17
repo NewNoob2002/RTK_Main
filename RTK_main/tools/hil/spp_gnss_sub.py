@@ -194,7 +194,7 @@ def main():
         t1 = time.perf_counter()
         f = p.request(0x05, T_SET, -5)
         check("sub SATS interval=-5 -> 00 00", f is not None and f[3] == b"\x00\x00", repr(f[3] if f else None))
-        p.sleep(16)
+        p.sleep(19)
         with p.rx.cv:
             sats = [(t, ln) for t, ln in p.rx.lines if t >= t1 and b"GGA" not in ln[:8]
                     and (b"GSV" in ln[:8] or b"SATSINFO" in ln[:12])]

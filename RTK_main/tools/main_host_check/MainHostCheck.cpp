@@ -7803,6 +7803,18 @@ void nvsPowerLossFuzzer()
     reboot();
     nvs_shim_clear_read_key_fail();
     CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
+    // 第二次重启读 net/cfg_new（第 0 次命中 cfg_new）遇瞬态读错：同样必须保留现场，零删除。
+    nvs_shim_reset_mutations();
+    nvs_shim_add_read_key_fail("cfg_new", ESP_FAIL, 0U);
+    reboot();
+    nvs_shim_clear_read_key_fail();
+    CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
+    // 第三次重启读 mqtt/cfg_new（第 1 次命中 cfg_new）遇瞬态读错：同样必须保留现场，零删除。
+    nvs_shim_reset_mutations();
+    nvs_shim_add_read_key_fail("cfg_new", ESP_FAIL, 1U);
+    reboot();
+    nvs_shim_clear_read_key_fail();
+    CHECK(nvs_shim_mutations() == 0U && mqttCandidatePresent());
     // 再次正常重启：前滚成功，落盘完整新对且 cfg_rev 仅 +1。
     reboot();
     CHECK(!mqttCandidatePresent() && !mqtt::staged::anyBusy());

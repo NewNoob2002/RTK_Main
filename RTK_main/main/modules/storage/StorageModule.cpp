@@ -803,16 +803,20 @@ bool StorageModule::clearStaleBearerCommit() noexcept
     return true;
 }
 
-/** @brief 执行承载组提交标记指示的候选前滚。 @param flags: 标记位。 @param targetRev: 目标 cfg_rev。 @param hasTargetRev: true 表示 v2 含目标 cfg_rev。 @retval true 前滚成功或候选缺失（可清理标记），false 写 NVS 失败需保留现场。 @note 仅启动任务，可阻塞。 */
+/** @brief 执行承载组提交标记指示的候选前滚。 @param flags: 标记位。 @param targetRev: 目标 cfg_rev。 @param hasTargetRev: true 表示 v2 含目标 cfg_rev。 @retval true 前滚成功或候选缺失/无效（可清理标记），false 读写 NVS 失败需保留现场。 @note 仅启动任务，可阻塞。 */
 bool StorageModule::rollForwardBearerCommit(uint8_t flags, uint32_t targetRev,
                                             bool hasTargetRev) noexcept
 {
     const bool needNet = (flags & store::BearerCommitMarker::kNetFlag) != 0U;
     const bool needMqtt = (flags & store::BearerCommitMarker::kMqttFlag) != 0U;
     net_store::Config netCand{};
-    if ((needNet && !net_store::loadCandidate(netCand)) ||
-        (needMqtt && !loadMqttCandidate(s_bearer.oldMqtt))) {
-        return true;
+    bool netIoError = false;
+    if (needNet && !net_store::loadCandidate(netCand, &netIoError)) {
+        return !netIoError;
+    }
+    bool mqttIoError = false;
+    if (needMqtt && !loadMqttCandidate(s_bearer.oldMqtt, &mqttIoError)) {
+        return !mqttIoError;
     }
     const bool writeNet = needNet && !apnBearerEqual(ctx().data.apnConfig.read(), netCand.apn);
     s_bearer.mqtt = ctx().data.mqttConfig.read();

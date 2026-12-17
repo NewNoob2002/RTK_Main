@@ -423,7 +423,7 @@ private:
     void loadMqttConfig() noexcept;
     [[nodiscard]] bool writeMqttRecord(const mqtt::Config &cfg) noexcept;
     [[nodiscard]] bool writeMqttCandidate(const mqtt::Config &cfg) noexcept;
-    [[nodiscard]] bool loadMqttCandidate(mqtt::Config &out) noexcept;
+    [[nodiscard]] bool loadMqttCandidate(mqtt::Config &out, bool *ioError = nullptr) noexcept;
     void clearMqttCandidate() noexcept;
     /** @brief 原子持久化组写中的字段。 @param cmd: 事务凭据。 @param[out] result: 保存结果。 @note kLink 单写。 */
     void setMqttGroupCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;

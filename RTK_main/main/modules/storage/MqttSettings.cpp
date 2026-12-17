@@ -132,12 +132,21 @@ bool applyRecord(const MqttRecord &r, uint8_t flagMask, std::string_view sn,
     return true;
 }
 
-/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移。 @param key: NVS 记录键。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @retval true 已加载且校验通过。 @note 启动任务，可等待 NVS。 */
-bool loadRecordFrom(const fw::StoreKey &key, mqtt::Config &cfg, std::string_view sn) noexcept
+/** @brief 加载完整 MQTT 记录，兼容 166 B 旧格式平滑迁移，可区分瞬态存储错误。 @param key: NVS 记录键。 @param cfg: 待更新的默认配置。 @param sn: 本机 SN。 @param[out] ioError: 非空时，瞬态 NVS I/O 错误置 true。 @retval true 已加载且校验通过。 @note 启动任务，可等待 NVS。 */
+bool loadRecordFrom(const fw::StoreKey &key, mqtt::Config &cfg, std::string_view sn,
+                    bool *ioError = nullptr) noexcept
 {
+    if (ioError != nullptr) {
+        *ioError = false;
+    }
     std::array<uint8_t, sizeof(MqttRecord)> raw{};
     size_t used = 0U;
-    if (store::readBlob(key, raw, used) != ESP_OK) {
+    const esp_err_t status = store::readBlob(key, raw, used);
+    if (status != ESP_OK) {
+        if (ioError != nullptr) {
+            *ioError = status != ESP_ERR_NVS_NOT_FOUND && status != ESP_ERR_NVS_INVALID_LENGTH &&
+                       status != ESP_ERR_NVS_TYPE_MISMATCH;
+        }
         return false;
     }
     if (used == sizeof(MqttRecord)) {
@@ -195,11 +204,11 @@ bool StorageModule::writeMqttCandidate(const mqtt::Config &cfg) noexcept
     return saveTo(store::kMqttCandidateKey, cfg) == ESP_OK;
 }
 
-/** @brief 读取 `mqtt/cfg_new` 候选记录。 @param[out] out: 有效候选配置。 @retval true 读取且校验通过。 @note 启动或 kLink，可阻塞。 */
-bool StorageModule::loadMqttCandidate(mqtt::Config &out) noexcept
+/** @brief 读取 `mqtt/cfg_new` 候选记录，可区分缺键/无效与瞬态存储错误。 @param[out] out: 有效候选配置。 @param[out] ioError: 非空时，瞬态 NVS I/O 错误置 true。 @retval true 读取且校验通过。 @note 启动或 kLink，可阻塞。 */
+bool StorageModule::loadMqttCandidate(mqtt::Config &out, bool *ioError) noexcept
 {
     out = {};
-    return loadRecordFrom(store::kMqttCandidateKey, out, sn_.data());
+    return loadRecordFrom(store::kMqttCandidateKey, out, sn_.data(), ioError);
 }
 
 /** @brief 清除 `mqtt/cfg_new` 候选记录。 @note kLink 或启动，可阻塞。 */

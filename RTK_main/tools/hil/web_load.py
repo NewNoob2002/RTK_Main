@@ -23,14 +23,14 @@ def extract_session_cookie(headers_text):
 
 
 def web_login(url, user, password):
-    """向 POST /auth/login 登录并提取 rtk_sid 会话 Cookie。"""
+    """向 POST /auth/login 登录并提取 rtk_sid 会话 Cookie（敏感载荷经 stdin 传递）。"""
     payload = json.dumps({"user": user, "pass": password})
     result = subprocess.run(
         ["curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
          "--dump-header", "-", "--output", "/dev/null", "--write-out", "\n%{http_code}",
-         "-H", "Content-Type: application/json", "-X", "POST", "--data-raw", payload,
+         "-H", "Content-Type: application/json", "-X", "POST", "--data-binary", "@-",
          url + "/auth/login"],
-        capture_output=True, text=True, check=True,
+        input=payload, capture_output=True, text=True, check=True,
     )
     lines = result.stdout.splitlines()
     code = lines[-1].strip() if lines else ""
@@ -57,16 +57,18 @@ def timing(samples):
 
 
 def home_load(url, cookie=None):
-    """每次用新 curl 进程完成一轮 TCP 连接与 gzip 页面传输。"""
+    """每次用新 curl 进程完成一轮 TCP 连接与 gzip 页面传输（Cookie 经 stdin 传递）。"""
     samples = []
     cmd = ["curl", "--noproxy", "*", "--compressed", "--silent", "--show-error",
            "--max-time", "10", "--output", "/dev/null", "--write-out",
            "%{http_code} %{time_total}"]
+    stdin_cfg = None
     if cookie:
-        cmd.extend(["-H", f"Cookie: {cookie}"])
+        cmd.extend(["-K", "-"])
+        stdin_cfg = f'header = "Cookie: {cookie}"\n'
     cmd.append(url + "/")
     for _ in range(SAMPLES):
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, input=stdin_cfg, capture_output=True, text=True, check=True)
         code, seconds = result.stdout.split()
         if code != "200":
             raise ValueError(f"首页预期 HTTP 200，收到 {code}")
@@ -178,11 +180,13 @@ def selftest():
         cookie = web_login("http://offline", "admin", "12345678")
         if cookie != "rtk_sid=deadbeef01" or login_curl.call_count != 1:
             raise ValueError("WebAuth 登录自检失败")
+        if "12345678" in " ".join(login_curl.call_args.args[0]) or "12345678" not in (login_curl.call_args.kwargs.get("input") or ""):
+            raise ValueError("登录密码应经 stdin 传递而非命令行")
     with patch.object(subprocess, "run", return_value=Mock(stdout="200 0.012")) as curl:
         if home_load("http://offline", cookie=cookie)["median_ms"] != 12 or curl.call_count != SAMPLES:
             raise ValueError("首页采样自检失败")
-        if f"Cookie: {cookie}" not in curl.call_args.args[0]:
-            raise ValueError("首页采样未携带认证 Cookie")
+        if cookie in " ".join(curl.call_args.args[0]) or f'Cookie: {cookie}' not in (curl.call_args.kwargs.get("input") or ""):
+            raise ValueError("首页采样 Cookie 应经 stdin 传递")
 
     def sample_status(frames, duration):
         arrivals = iter(frames)
