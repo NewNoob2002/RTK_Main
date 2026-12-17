@@ -107,7 +107,7 @@ python3 tools/hil/ntrip_probe.py --tls --rev2 --lat <纬度> --lon <经度> --du
 环境现状：
 
 - 设备 `1825L0001` 已恢复 `34.150.68.236:2101` / `Office` / 无凭据；`ca/ntrip` 保留 Amazon Root CA 1。
-- HK VM：GGA 改写中继已停（脚本留在 `/home/rtk-mqtt-test/g8/`，2103/18080 无监听；GCP 防火墙对 tcp:2103/18080 的放行规则仍在，不再使用时可删除）；fence-test 已部署 `fix/fence-cfg-schema`（`e4959fd`）并经核对与分支一致。
+- HK VM：GGA 改写中继已停（脚本留在 `/home/rtk-mqtt-test/g8/`，2103/18080 无监听；GCP 防火墙对 tcp:2103/18080 的放行规则按用户 2026-12-17 决定保留，供后续其他服务使用）；fence-test 已部署 `fix/fence-cfg-schema`（`e4959fd`）并经核对与分支一致。
 - `fix/fence-cfg-schema`：2026-12-17 17:01 复跑 `npm test` 319/319、`typecheck` PASS，待提 PR 合入 `main`。
 
 遗留（不阻塞本卡收尾）：
