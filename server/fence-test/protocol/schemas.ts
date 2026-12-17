@@ -23,7 +23,13 @@ export function resolveSpecDir(explicit?: string): string {
   throw new Error(`找不到 S0 规范目录（尝试：${cands.join(", ")}）；请设置 FENCE_SPEC_DIR`);
 }
 
-type SchemaFile = "common" | "operations" | "messages" | "ca3" | "v1_1";
+type SchemaFile = "common" | "operations" | "messages" | "ca3" | "v1_1" | "cfg";
+
+const CFG_RESPONSE: Readonly<Record<string, string>> = {
+  "cfg.keys": "keys_response",
+  "cfg.get": "get_response",
+  "cfg.set": "set_response",
+};
 
 export interface SchemaError {
   path: string;
@@ -46,6 +52,11 @@ export class Schemas {
     const ca3Schema = path.join(this.specDir, "ca3", "ca3.json");
     if (existsSync(ca3Schema)) {
       this.ajv.addSchema(parseStrict(readFileSync(ca3Schema, "utf8")).value as object);
+    }
+    // G6 远程配置（cfg.keys/get/set）定义在 cfg/cfg.json；缺载会让 cfg.* 应答校验抛异常而被整条丢弃。
+    const cfgSchema = path.join(this.specDir, "cfg", "cfg.json");
+    if (existsSync(cfgSchema)) {
+      this.ajv.addSchema(parseStrict(readFileSync(cfgSchema, "utf8")).value as object);
     }
     const v11Schema = path.join(this.specDir, "v1_1", "v1_1.json");
     this.ajv.addSchema(parseStrict(readFileSync(v11Schema, "utf8")).value as object);
@@ -73,6 +84,7 @@ export class Schemas {
   private requestDefinition(op: string): [SchemaFile, string] {
     if (op === "alarm.profile.list" || op === "alarm.remote") return ["v1_1", `${op}.request`];
     if (op === "cfg.ca.get" || op === "cfg.ca.set" || op === "cfg.ca.reset") return ["ca3", "request"];
+    if (CFG_RESPONSE[op]) return ["cfg", "request"];
     return ["operations", `${op}.request`];
   }
 
@@ -90,10 +102,13 @@ export class Schemas {
       if (op === "dev.status" || op === "alarm.profile.list" || op === "alarm.remote") {
         return this.check("v1_1", `${op}.response`, resp);
       }
+      const cfgDef = CFG_RESPONSE[op];
+      if (cfgDef) return this.check("cfg", cfgDef, resp);
       return this.check("operations", `${op}.response`, resp);
     }
     const errs = this.check("common", "error", resp);
-    if (code === 9) {
+    // cfg.* 冲突应答带 cfg_rev，不属于 fence/profile 冲突形态。
+    if (code === 9 && !CFG_RESPONSE[op]) {
       const kind = op.startsWith("alarm.") ? "profile" : op.startsWith("fence.sync.") ? "set" : "slot";
       errs.push(...this.check("operations", `conflict.${kind}`, resp));
     }
