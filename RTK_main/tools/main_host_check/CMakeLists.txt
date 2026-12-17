@@ -391,6 +391,17 @@ target_compile_options(boot_guard_check PRIVATE -fno-exceptions -fno-rtti -Wall 
     -Wimplicit-fallthrough -Wswitch-default -Wundef)
 add_test(NAME boot_guard_check COMMAND boot_guard_check)
 
+add_executable(boot_mode_matrix_check BootModeMatrixCheck.cpp
+    ${PROJ_ROOT}/main/app/BootGuard.cpp
+    ${PROJ_ROOT}/main/app/BootSteps.cpp
+    ${PROJ_ROOT}/main/app/RadioMode.cpp)
+target_include_directories(boot_mode_matrix_check PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/app_fw/include)
+target_compile_options(boot_mode_matrix_check PRIVATE -UNDEBUG -fno-exceptions -fno-rtti
+    -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor
+    -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef)
+add_test(NAME boot_mode_matrix_check COMMAND boot_mode_matrix_check)
+
 # 主机分别验证无 Kconfig 选择时的 DEV 回退，以及显式 PRODUCTION/NONE 映射。
 foreach(profile Dev Production None)
     string(TOUPPER "${profile}" profile_config)

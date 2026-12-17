@@ -7,6 +7,8 @@
 #include <bit>
 #include <charconv>
 #include <cstdio>
+
+#include "cellular/SslContextConfig.hpp"
 #include <cstring>
 #include <new>
 
@@ -700,23 +702,25 @@ void Probe::issueUpload(cellular::AtEngine &at, uint32_t nowMs) noexcept
 
 namespace {
 
-/** @brief 返回固定配置步骤对应的静态 AT 命令文本。 @param step: 当前步骤。 @param useCa: 是否校验自定义 CA。 @retval 静态命令，非固定步骤返回空。 */
-std::string_view staticConfigCommand(Step step, bool useCa) noexcept
+constexpr uint8_t kHttpSslCtx = 3U;
+
+/** @brief 返回固定配置步骤对应的 AT 命令文本。 @param step: 当前步骤。 @param useCa: 是否校验自定义 CA。 @param cmd: 格式化缓冲。 @retval 命令视图，非固定步骤返回空。 */
+std::string_view staticConfigCommand(Step step, bool useCa, std::span<char> cmd) noexcept
 {
     switch (step) {
     case Step::kTlsVersion:
-        return "AT+QSSLCFG=\"sslversion\",3,3";
+        return cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kVersion);
     case Step::kTlsSecurity:
-        return useCa ? "AT+QSSLCFG=\"seclevel\",3,1" : "AT+QSSLCFG=\"seclevel\",3,0";
+        return cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kSecLevel, useCa);
     case Step::kTlsTime:
-        return "AT+QSSLCFG=\"ignorelocaltime\",3,0";
+        return cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kIgnoreLocalTime);
     case Step::kTlsCheck:
-        return "AT+QSSLCFG=\"ignorecertitem\",3,0";
+        return cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kIgnoreCertItem);
     case Step::kTlsSni:
-        return "AT+QSSLCFG=\"sni\",3,1";
+        return cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kSni);
     case Step::kTlsSessionCache:
-        // EC600U 默认开启 SSL 会话缓存，复用旧会话会跳过服务端证书链校验；每次都显式禁用。
-        return "AT+QSSLCFG=\"session_cache\",3,0";
+        // EC600U 默认开启 SSL 会话缓存，复用旧会话会跳过服务端证书链校验；统一由 SslContextConfig 强制禁用。
+        return cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kSessionCache);
     case Step::kHttpPdp:
         return "AT+QHTTPCFG=\"contextid\",1";
     case Step::kHttpSsl:
@@ -733,11 +737,11 @@ std::string_view staticConfigCommand(Step step, bool useCa) noexcept
 /** @brief 按当前步骤发出对应 AT 命令。 @param at: AT 引擎。 @param nowMs: 当前毫秒。 @retval 无。 @note 命令在栈上格式化。 */
 void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
 {
-    if (const auto fixed = staticConfigCommand(step_, work_->useCa); !fixed.empty()) {
+    std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
+    if (const auto fixed = staticConfigCommand(step_, work_->useCa, cmd); !fixed.empty()) {
         submit(at, nowMs, fixed, {}, kConfigAtMs);
         return;
     }
-    std::array<char, cellular::AtEngine::kCmdBytes> cmd{};
     std::array<char, kUfsPathBytes> path{};
     const auto hex = hexPrefix(ca_.hash);
     formatPath(path, hex.data());
@@ -758,7 +762,8 @@ void Probe::issue(cellular::AtEngine &at, uint32_t nowMs) noexcept
         issueUpload(at, nowMs);
         return;
     case Step::kTlsCa:
-        std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",3,\"%s\"", path.data());
+        text = cellular::formatSslConfigCmd(cmd, kHttpSslCtx, cellular::SslParam::kCaCert, true,
+                                            path.data());
         break;
     case Step::kUrl:
         std::snprintf(cmd.data(), cmd.size(), "AT+QHTTPURL=%u,10",

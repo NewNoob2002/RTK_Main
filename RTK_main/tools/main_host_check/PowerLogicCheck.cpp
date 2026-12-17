@@ -1097,6 +1097,92 @@ void testBatteryBarsSimSession() noexcept
     CHECK(c.view(3000U).bars == 4U);
 }
 
+/** @brief 5 条物理工况回放轨迹：5 连软重启、5s 毛刺 vs 10s 真低电、充 10 min 拔电 180 s、边界抖动与全板型矩阵。 */
+void testPhysicalReplayTrajectories() noexcept
+{
+    // 轨迹 1：无 I2C 充电器板型连续 5 次软重启（通过 RTC resumeState 接续），电量不得逐次暴跌。
+    {
+        constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
+        BatteryEstimator est{};
+        CHECK(est.update(kKind, 0U, estimateIn(3750U, false)).pct == 60U);
+        CHECK(est.update(kKind, 1000U, estimateIn(3800U, true)).jumpMv == 50U);
+        const uint8_t initialPct = est.update(kKind, 120000U, estimateIn(3800U, true)).pct;
+        for (unsigned rebootIdx = 0U; rebootIdx < 5U; ++rebootIdx) {
+            const auto saved = est.resumeState();
+            CHECK(saved.has_value());
+            BatteryEstimator next{};
+            next.resume(*saved, 0U);
+            const auto after = next.update(kKind, 1000U, estimateIn(3800U, true));
+            CHECK(after.pct >= initialPct && after.jumpMv == 50U);
+            est = next;
+        }
+    }
+
+    // 轨迹 2：室外 5 s 瞬态拉流压降 (< 10%) 恢复不锁低电；持续 10 s 真实低电立刻跟踪。
+    {
+        constexpr auto kKind = ChargeDetectKind::kI2cCharger;
+        BatteryEstimator est{};
+        CHECK(est.update(kKind, 0U, estimateIn(3750U, false)).pct == 60U);
+        for (uint32_t t = 1000U; t <= 5000U; t += 1000U) {
+            CHECK(est.update(kKind, t, estimateIn(3380U, false)).pct >= 59U);
+        }
+        // 5 s 后恢复正常电压：保持高位，未锁低电。
+        CHECK(est.update(kKind, 6000U, estimateIn(3750U, false)).pct >= 59U);
+        // 持续 10 s 真低电：满 10 s 立即直降到真实低电值。
+        const uint32_t dropStart = 20000U;
+        for (uint32_t t = 0U; t < 10000U; t += 1000U) {
+            CHECK(est.update(kKind, dropStart + t, estimateIn(3380U, false)).pct > 10U);
+        }
+        CHECK(est.update(kKind, dropStart + 10000U, estimateIn(3380U, false)).pct ==
+              batteryPercent(3380U));
+    }
+
+    // 轨迹 3：充电 10 min 后拔电 180 s，前 60 s 稳态保持，之后按 15 s/1% 缓降，不瞬间跌穿。
+    {
+        constexpr auto kKind = ChargeDetectKind::kI2cCharger;
+        BatteryEstimator est{};
+        const uint8_t startPct = est.update(kKind, 0U, estimateIn(3860U, false)).pct;
+        CHECK(startPct == 70U);
+        for (uint32_t t = 10000U; t <= 600000U; t += 10000U) {
+            const auto chg = est.update(kKind, t, estimateIn(4160U, true, false, 2U));
+            CHECK(chg.charging && chg.pct == startPct);
+        }
+        const uint32_t unplugAt = 601000U;
+        CHECK(est.update(kKind, unplugAt, estimateIn(3750U, false)).pct == startPct);
+        CHECK(est.update(kKind, unplugAt + 59999U, estimateIn(3750U, false)).pct == startPct);
+        uint8_t prev = startPct;
+        for (uint32_t dt = 60000U; dt <= 180000U; dt += 15000U) {
+            const uint8_t cur = est.update(kKind, unplugAt + dt, estimateIn(3750U, false)).pct;
+            CHECK(cur == prev - 1U || cur == batteryPercent(3750U));
+            prev = cur;
+        }
+        CHECK(prev > batteryPercent(3750U));
+    }
+
+    // 轨迹 4：四条电量格边界来回 ±1% 抖动（10 s 周期），不发生闪烁。
+    {
+        for (const uint8_t boundary : std::array<uint8_t, 4U>{20U, 40U, 60U, 80U}) {
+            BatteryBars bars{};
+            bars.update(0U, barsIn(boundary));
+            const uint8_t initial = bars.view(0U).bars;
+            for (uint32_t step = 1U; step <= 10U; ++step) {
+                const uint8_t pct =
+                    (step % 2U == 1U) ? static_cast<uint8_t>(boundary - 1U) : boundary;
+                bars.update(step * 10000U, barsIn(pct));
+                CHECK(bars.view(step * 10000U).bars == initial);
+            }
+        }
+    }
+
+    // 轨迹 5：三种充电检测硬件类型在无 USB 时均不报 charging/chargeFull。
+    for (const auto kind : {ChargeDetectKind::kI2cCharger, ChargeDetectKind::kStatPin,
+                            ChargeDetectKind::kUsbAdcOnly}) {
+        BatteryEstimator est{};
+        const auto off = est.update(kind, 0U, estimateIn(4150U, false, true, 3U));
+        CHECK(!off.charging && !off.chargeFull);
+    }
+}
+
 int main()
 {
     testBootBranch();
@@ -1131,5 +1217,6 @@ int main()
     testBatteryBarsLowBlink();
     testBatteryBarsMultiStepDrop();
     testBatteryBarsSimSession();
+    testPhysicalReplayTrajectories();
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -15,6 +15,7 @@
 #include <openssl/x509v3.h>
 #endif
 
+#include "fw/Sanitize.hpp"
 #include "modules/ca/CaDiag.hpp"
 #include "proto/Frame.hpp"
 #include "web_proto/JsonParser.hpp"
@@ -27,8 +28,6 @@ constexpr std::string_view kWhitespace = " \t\r\n";
 constexpr std::string_view kBase64 =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \t\r\n";
 constexpr size_t kMaxCertificates = 4;
-constexpr unsigned char kFirstPrintable = 0x20U;
-constexpr unsigned char kDelete = 0x7FU;
 
 struct Part {
     int64_t from{};
@@ -55,13 +54,8 @@ void copyName(std::string_view name, std::span<char> cn) noexcept
     }
     cn[name.size()] = '\0';
     // 控制字符在 JSON 中展开为 6 字节 \u00XX，64 B CN 可撑破 512 B 应答缓冲而变成 500，
-    // 且对展示无意义，统一替换为空格。
-    for (char &ch : cn.first(name.size())) {
-        if (static_cast<unsigned char>(ch) < kFirstPrintable ||
-            static_cast<unsigned char>(ch) == kDelete) {
-            ch = ' ';
-        }
-    }
+    // 且对展示无意义，统一委托共享净化原语替换为空格。
+    fw::sanitizeUtf8ControlChars(cn.first(name.size()), ' ');
 }
 
 #if defined(ESP_PLATFORM)

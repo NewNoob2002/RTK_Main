@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <utility>
 
+#include "cellular/SslContextConfig.hpp"
+
 #include "cellular/AtParse.hpp"
 #include "cellular/LinkFsm.hpp"
 #include "modules/ca/CaStore.hpp"
@@ -1767,27 +1769,27 @@ void Client::issueControl(cellular::AtEngine &at, uint32_t now, const Inputs &in
                       step_ == Action::kCaList ? "AT+QFLST" : "AT+QFDEL", caPath());
         break;
     case Action::kTlsCa:
-        std::snprintf(cmd.data(), cmd.size(), "AT+QSSLCFG=\"cacert\",2,\"%s\"", caPath());
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kCaCert, true, caPath());
         break;
     case Action::kTlsVersion:
-        text = "AT+QSSLCFG=\"sslversion\",2,3";
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kVersion);
         break;
     case Action::kTlsSecurity:
-        text = "AT+QSSLCFG=\"seclevel\",2,1";
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kSecLevel, true);
         break;
     case Action::kTlsTime:
-        text = "AT+QSSLCFG=\"ignorelocaltime\",2,0";
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kIgnoreLocalTime);
         break;
     case Action::kTlsCheck:
-        text = "AT+QSSLCFG=\"ignorecertitem\",2,0";
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kIgnoreCertItem);
         break;
     case Action::kTlsSni:
-        text = "AT+QSSLCFG=\"sni\",2,1";
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kSni);
         break;
     case Action::kTlsSessionCache:
         // EC600U 默认开启 SSL 会话缓存，复用旧 TLS 会话会跳过服务端证书链校验，
-        // 每次 TLS 打开前（含常规连接与候选试连）均显式禁用，强制完整握手。
-        text = "AT+QSSLCFG=\"session_cache\",2,0";
+        // 统一由 SslContextConfig 强制禁用，强制完整握手。
+        text = cellular::formatSslConfigCmd(cmd, 2U, cellular::SslParam::kSessionCache);
         break;
     case Action::kSsl:
         text = cfg.tls ? "AT+QMTCFG=\"ssl\",2,1,2" : "AT+QMTCFG=\"ssl\",2,0";
