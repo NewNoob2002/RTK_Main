@@ -67,3 +67,20 @@ python3 tools/hil/ntrip_probe.py --tls --rev2 --lat <纬度> --lon <经度> --du
 - 观察：连续改 6 项配置后出现一次 `link` 错误（含 `stale_qiopen_result_dropped code=567`），之后约 60 s 才重新进入 `requesting`，原因未查（疑为改配置期间连续重连触发退避或 QIOPEN 残留）。
 - 结论：设备直连 PointPerfect TLS（握手、证书校验、认证）PASS；有 GGA 后的数据下发在室内无法验证。
 - 测后已恢复原配置（`34.150.68.236:2101` 明文 / `Office` / 无凭据）；`ca/ntrip` 保留 Amazon Root CA 1（原为空槽，明文连接不使用它）。
+
+### 附带发现：MQTT `cfg.*` 无应答（2026-12-17，SN 1825L0001，V3.1.4，HK broker 明文 1883）
+
+- 现象：fence-test 经 `p2/1825L0001/req` 下发 `cfg.get`（`{"keys":["ntrip.host",…]}` 与最小 `{"keys":["ntrip.port"]}`）、`cfg.keys`，QoS 1，各重发 3 次（如 id 2045），40 s 内均无 `resp`；同一时段 `dev.status`、`dev.caps`、`cfg.ca.get`/`cfg.ca.set` 正常应答，telemetry 每 5 s 正常上报。
+- `dev.caps` 宣告了 `cfg.keys`/`cfg.get`/`cfg.set` ver 1。
+- 设备串口在下发期间无任何 MQTT/cfg 相关日志（仅 NTRIP 重连日志）。
+- 按 ADR-0030，明文会话下读操作应允许、写操作应回 `7 NOT_AUTHORIZED`；即使拒绝也应回错误码，静默不回违反协议。
+- 待查：`main/modules/net/MqttProto.cpp` 中 `isCfg`/`cfgPortReady`（:299/:305）与 `Requests::response` 的 cfg 缓存路径（:2134 起），以及 `cfgPort()` 是否在本构建中注入（`main/modules/net/MqttCfgPort.cpp:93`）。
+
+### G8-2c 室外设备自发 GGA（2026-12-17 15:55–16:00，上海室外开阔处，经 HK 中继改写到台北）
+
+- 设备有定位后自发 GGA：首条 15:55:30（`$GNGGA,…,3111.94681446,N,12115.89102057,E,1,07,2.9,…`），中继改写为台北后上送；约 1 条/秒（`ntrip.gga_interval=1`），`inj=0`（无代发）。
+- 下行：约 5 min 持续收流，约 0.76 KB/s，中继侧 CRC 错误 0。
+- MQTT 遥测 `fix`：`dgps` → `float`，`net_rtk=1`；未达到 `fixed`（参考站在约 685 km 外，符合预期）。UM980 接受 `1005/1032/1033/MSM4/1230` 混合流并用于差分解算，未见拒收迹象（未取 UM980 内部日志）。
+- 16:00:37 上游关闭后重连（`s17`/`s18`，期间设备 4G 出口 IP 由 `61.171.202.191` 变为 `61.171.227.231`），之后 `gga=0`、`fix=none`：与用户回到室内失去定位时间吻合，判为无 GGA 被 caster 断开，非链路故障（未逐秒核对）。
+- 结论：设备自发 GGA → PointPerfect 下发 → UM980 差分解算（DGPS/Float）链路 PASS；RTK 固定需在覆盖区内验证。
+- 恢复：16:02 停掉 VM 中继止住室内重连耗额度；16:03 串口恢复设备原配置（`34.150.68.236:2101` / `Office` / 无凭据），已回到 `streaming`。
