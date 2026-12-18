@@ -51,6 +51,25 @@ inline constexpr uint8_t kSwitchMark = kRecoveryThreshold;
 /** @brief 饱和递增启动计数。 @param previous: 上一次计数。 @retval 本次计数。 @note 纯计算。 */
 [[nodiscard]] uint8_t nextCount(uint8_t previous) noexcept;
 
+/**
+ * @brief 计算本次启动开始时写入的记录。
+ * @param previous: 计入本次启动前的连续失败次数。
+ * @param recovery: 本次是否进入恢复档。
+ * @param chargeStandby: 本次是否为充电待机启动。
+ * @retval 普通启动先计入一次未完成；充电待机不计入，原样保留已结算计数且不带恢复标志。
+ * @note 纯计算。充电待机只亮屏显示电量，插拔充电器不足稳定时长就断电是正常使用，
+ *       计入会让快速插拔 3 次后的正常开机进入安全默认档（REQ-007 C9）。
+ */
+[[nodiscard]] State attemptState(uint8_t previous, bool recovery, bool chargeStandby) noexcept;
+
+/**
+ * @brief 计算充电待机按键唤醒（软件复位）前写入的记录。
+ * @param previous: 充电待机启动时结算的连续失败次数。
+ * @retval 补记一次计数且不带恢复标志，软件复位撤销一次后仍得到 previous，不借唤醒退出恢复档。
+ * @note 纯计算。
+ */
+[[nodiscard]] State standbyWakeState(uint8_t previous) noexcept;
+
 struct RtcRecord {
     uint32_t value;
     uint32_t check;

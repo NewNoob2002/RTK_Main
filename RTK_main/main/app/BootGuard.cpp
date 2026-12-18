@@ -57,6 +57,19 @@ uint8_t nextCount(uint8_t previous) noexcept
     return previous < kMaxCount ? static_cast<uint8_t>(previous + 1U) : kMaxCount;
 }
 
+State attemptState(uint8_t previous, bool recovery, bool chargeStandby) noexcept
+{
+    if (chargeStandby) {
+        return {.count = previous};
+    }
+    return {.count = nextCount(previous), .recovery = recovery};
+}
+
+State standbyWakeState(uint8_t previous) noexcept
+{
+    return {.count = nextCount(previous)};
+}
+
 RtcRecord encodeRtc(State state) noexcept
 {
     const uint32_t value = (uint32_t{encodeFlags(state)} << kFlagShift) | state.count;
