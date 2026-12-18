@@ -100,7 +100,44 @@
 | `ntrip status` 新字段 | PASS | `wait none` / `remaining_ms 0` / `silent_count 0` |
 | R1 无 GGA 挂起 | PASS | HK VM 2103 端口临时测试 caster（回 `ICY 200 OK`，收到 GGA 才下发）：会话 30.4 s 0 字节后 `ntrip: wait none->waiting_fix`、`state streaming->error error=timeout`；之后约 8 min 无任何重连（caster 日志仅 1 次 `/G13` 请求） |
 | 配置变更退出挂起 | PASS | 改回 `2101`/`Office` 后立即 `streaming`，`wait none`，RTCM 正常 |
-| R1 有定位后立即重连、R2 静默退避 30→300 s | NOT_RUN | 需室外有定位 |
-| 真实 PointPerfect（`NEAR-RTCM`）室内/室外 | NOT_RUN | 需导入凭据，待室外测试 |
+| R2 有定位静默退避 30→300 s | PASS | 见下节窗边结果 |
+| R1 无定位挂起后获得定位立即重连 | PASS | 见 2026-12-18 结果 |
+| 真实 PointPerfect（`NEAR-RTCM`） | 见 2026-12-18 真实 PointPerfect 结果 | 获得定位后恢复一项因降雨 NOT_RUN |
 
 收尾：设备已恢复 `34.150.68.236:2101` / `Office`（`streaming`）；VM 测试 caster 已停止（2103 无监听），脚本留在 `/home/rtk-mqtt-test/g8/gga_gated_caster.py`。
+
+## HIL 结果（2026-12-17 20:32–20:58，窗边有定位，P2 `1825L0001`）
+
+设备未接串口，经 MQTT（`cfg.get`/`cfg.set`、遥测）和 VM 测试 caster 日志观测。VM 2103 端口运行 `gga_gated_caster.py silent`，回 `ICY 200 OK` 后不发负载，挂载点 `G13S`。
+
+| 项 | 结果 | 依据 |
+| --- | --- | --- |
+| R2 静默退避 | PASS | 7 次会话均在建链后 1–2 s 上行 GGA，30.4 s 静默后断开（第 5 次为 31.2 s）。上次断开到下次请求的间隔依次为 31、61、120、241、300、300 s。遥测定位为 `dgps`→`single`，卫星 20–26 颗 |
+| 改配置解除等待 | PASS | `cfg.set` 设置 `ntrip.port=2101`、`ntrip.mount=Office`，返回 `applied:true`，`cfg_rev` 为 110。随后遥测 GGA 差分龄期回到 1–2 s，定位恢复 `dgps` |
+
+收尾：设备为 `34.150.68.236:2101` / `Office`，VM 2103 静默 caster 已停止。
+
+## HIL 结果（2026-12-18 09:59–10:12，室内开机后移至窗边，P2 `1825L0001`）
+
+经 MQTT 和 VM 测试 caster 日志观测，时间为 VM UTC。VM 2103 端口运行 `gga_gated_caster.py`，收到 GGA 后才下发 RTCM，挂载点 `G13R1`。
+
+| 项 | 结果 | 依据 |
+| --- | --- | --- |
+| R1 无定位挂起 | PASS | 室内开机，遥测 `fix:none`。00:59:27 经 `cfg.set` 切到测试 caster。00:59:21–00:59:51 的会话无 GGA 上行，0 字节，30.4 s 后断开。之后约 9 min 50 s 无任何重连请求 |
+| R1 获得定位后立即重连 | PASS | 设备移至窗边。01:09:39 遥测仍为 `none`，01:09:44 首次为 `single`，同一秒 caster 收到 `GET /G13R1`，01:09:46 收到首个 GGA。01:09:54 遥测 `net_rtk:1`。会话持续 121.1 s，共下发 1254 B，直到改配置结束，期间无静默超时 |
+
+遥测周期为 5 s，定位到建链的时延上限为 5 s。收尾：`cfg.set` 设为 `2101`/`Office`（`cfg_rev` 为 112），之后遥测恢复 `dgps`，差分龄期 0.5–1.5 s，VM 2103 caster 已停止。
+
+## HIL 结果：真实 PointPerfect（2026-12-18 10:14–10:42 本地时间，窗边，P2 `1825L0001`）
+
+时间为 VM UTC。凭据经 MQTT `cfg.set` 写入，未进仓库和日志。上海不在 PointPerfect Flex 覆盖区（见 G8），因此用 VM 中继 `ntrip_gga_relay.py`（2103 明文 → `ppntrip.services.u-blox.com:2102` TLS，`NEAR-RTCM`）观测会话，并分两轮改写 GGA。
+
+| 项 | 结果 | 依据 |
+| --- | --- | --- |
+| 直连 2102 TLS | 仅观察 | 01:14:22 配置生效。遥测差分龄期从 19 s 持续增长到 74 s 以上，`net_rtk:0`，符合覆盖区外 0 字节。无会话侧日志，未单独判定 |
+| R2：真实 PP 有定位但不下发 | PASS | GGA 保持上海原位置。6 次会话均上行 GGA（每次 29 条），`down=14B`（仅 `ICY 200 OK`），32.3–32.6 s 后断开。请求间隔 63、92、152、272、332 s，扣除会话时长后为 30、59、119、240、299 s，封顶 300 s。退避期间约 11% 的时间处于连接 |
+| 有数据时不误判静默 | PASS | GGA 改写为台北。01:36:49 会话持续 88.9 s，下发 72,644 B、720 帧（1005/1032/1033/1074/1084/1094/1124/1230），CRC 错误 0，`net_rtk:1`，期间无 30 s 超时 |
+| 运行中丢定位后挂起 | PASS | 01:37:17 遥测 `fix:none`（窗外降雨，此前已降至 7 星、HDOP 4.2）。GGA 停止后，PP 于 01:38:18 断开，相隔约 65 s。该会话有数据，设备于 01:38:21 按 L1 重试一次，`gga=0`，32.6 s 后断开。此后至 01:42:18 改配置，约 3 min 25 s 无重连，不再计费 |
+| 真实 PP 下获得定位后恢复 | NOT_RUN | 降雨导致无法重新定位。该路径已由 2026-12-18 的测试 caster R1 覆盖 |
+
+收尾：01:42:18 `cfg.set` 设为 `34.150.68.236:2101` / `Office`，清空 `ntrip.user`/`ntrip.pass`（`cfg_rev` 为 115），01:42:34 起遥测 `net_rtk:1`。VM 2103 中继已停止。
