@@ -111,8 +111,8 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 - N2g / 室外 FIX 峰值复测（`docs/tasks/BACKLOG-n2-hil-observations.md`）：Nav NTRIP 页密码回填与 Status 映射已实现，SingularNav 页面显示与保存行为待 HIL；室外 RTK FIX 下 Nav 卫星页 + 0x11 运行 10 min 的缓冲/堆峰值复测未做。
 - NW1：蓝牙模式下的交接延迟与 40 点 `fence.put` 前后对比未测（仅 4G MQTT `fence.list/get/patch` A/B）。
 - N3c/NW2（`docs/reports/HIL-n3c-nw2.md`）：0x33 设置后物理断电重启保持、真实 Nav App 2.0.0 物联网平台页显示已于 2026-12-04 由用户人工确认通过；现场 MQTT 密码超过 0x33 密码字段 15 B 上限，App 无法设置该密码，只能经 Web/控制台，需告知 App；NW1 旧镜像 `last_error=5` 历史根因只复现了候选机制（CA 不匹配→`open:5`），原镜像无法确证。
-- CA1+CA2（`docs/reports/HIL-ca1-ca2.md`，合入 `8f6cd86`）：二轮 HIL 已实测通过多槽冷启动/EC600U 2–4 证链/verify-http 20/20/WS 并发/C6/0x33，B16/B17b 修复后终轮与 E1–E10/D2/D3 人工项经用户确认回归完成（终轮串口日志未落盘）；D4（`freset` 保留 `ca`）、D5（双次 OTA 切槽）、C4（BT 室内无时钟过期拒收）及 `production` 只读补测未执行；G3 BT 上传期 `largest=31,744 B`（距 32,768 B 差 1,024 B，叠加 BT 既有堆债务）。
-- CA3（MQTT `cfg.ca.*` 远程两段提交与回滚，契约见 `docs/protocol/mqtt/ca3/README.md`）：P2 + EC600U 实机 HIL 已于 2026-12-08 完成，16/16 PASS（`docs/reports/HIL-ca3.md`，含 H5 UFS 缺失与 H6 真实断电补测）。仍未覆盖：H2 Wi-Fi“仅新根”一步；真实手机 App 的蓝牙 `0x34` 界面操作。
+- CA1+CA2（`docs/reports/HIL-ca1-ca2.md`，合入 `8f6cd86`）：二轮 HIL 已实测通过多槽冷启动/EC600U 2–4 证链/verify-http 20/20/WS 并发/C6/0x33，B16/B17b 修复后终轮与 E1–E10/D2/D3 人工项经用户确认回归完成（终轮串口日志未落盘）；2026-12-18 于 `main@b99c891` 补测 **D4（`freset` 保留 `ca`）PASS** 与 **D5（双次 OTA 切槽 `app0 → app1 → app0`，串口切槽路径）PASS**（见 `docs/reports/HIL-ca1-ca2.md` §5）；剩余 C4（BT 室内无时钟过期拒收）及 `production` 只读补测未执行；G3 BT 上传期 `largest=31,744 B`（距 32,768 B 差 1,024 B，叠加 BT 既有堆债务）。
+- CA3（MQTT `cfg.ca.*` 远程两段提交与回滚，契约见 `docs/protocol/mqtt/ca3/README.md`）：P2 + EC600U 实机 HIL 已于 2026-12-08 完成，16/16 PASS（`docs/reports/HIL-ca3.md`，含 H5 UFS 缺失与 H6 真实断电补测）；真实手机 App 蓝牙 `0x34` 界面操作已于 2026-12-18 由用户手动测试通过。仍未覆盖：H2 Wi-Fi“仅新根”一步。
 
 ## 4. 未合入分支
 

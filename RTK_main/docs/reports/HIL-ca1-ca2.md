@@ -79,8 +79,22 @@ CA1（固件侧 CA 存储、7 步 X.509 校验、MQTT 动态加载、网页 `/ca
 ## 4. 遗留限制与未入库记录项
 
 1. **终轮（R3）日志未落盘**：用户于 2026-12-07 确认 `B16/B17b` 及人工项（`E1–E10` 真实浏览器走查、`D2/D3` 拔电持久化）回归完成并批准合入 `main`，其原始串口日志未保存至 `builds/integ-logs/`。
-2. **未授权或环境受限项**：`D4`（`freset` 保留 `ca`，会抹台架 MQTT/NTRIP 在线配置）、`D5`（连续两次 OTA 切槽）、`C4`（BT 室内无持久时间源拒收过期证书；Wi-Fi 经 `time.sync` 测 `B5` 已 PASS）及 `production` 档只读补测在二轮报告中记为未执行/BLOCKED。
+2. **未授权或环境受限项**：`C4`（BT 室内无持久时间源拒收过期证书；Wi-Fi 经 `time.sync` 测 `B5` 已 PASS）及 `production` 档只读补测仍未执行；`D4` 与 `D5` 已于 2026-12-18 补测通过（见 §5）。
 3. **已知留存风险**：
    - `G3`：BT 上传期内部堆 `largest = 31,744 B`（距 `32,768 B` 目标差 `1,024 B`，叠加在 BT 基线低于 `40,960 B` 的既有堆债务之上）。
    - SoftAP `/ca` 与 `/ca/delete` 无认证及 CSRF 防护；过期 CA 在 MQTT 侧报错仍统一报 `no CA imported`，未细分“未导入”与“已过期”。
    - `ca/ntrip` 与 `ca/http` 目前仅实现存储/查询/删除，待后续 NTRIP over TLS 与 4G HTTPS 接入；MQTT 远程 `cfg.ca.*` 两段提交与回滚留待 **CA3**。
+
+---
+
+## 5. 2026-12-18 D4 / D5 补测记录（`main@b99c891`）
+
+- **台架设备**：P2 v1.41（SN `1825L0001`，UM980 + EC600U），串口 `/dev/ttyACM0` @ 2 Mbaud，`app0` 为 `V3.1.4 git=b99c891 elf=23d89b20`，`app1` 为 `V3.1.4 git=75ee0fe-dirty elf=99293f3e`。
+- **受测 CA 槽位**：`mqtt`（599 B，`sha256=2bbe99374cd797ca2a67acb140544478578f410ec674ea5871d516b216fa33a4`，`not_after=2036-11-22`，`RTK MQTT Test CA`）与 `ntrip`（1,188 B，`sha256=2c43952ee9e000ff2acc4e2ed0897c0a72ad5fa72c3d934e81741cbd54f05bd1`，`not_after=2038-01-17`，`Amazon Root CA 1`）。
+
+| 用例 | 执行方式 | 实测结果 | 判定 |
+| --- | --- | --- | --- |
+| **D5（双次 OTA 切槽）** | 经串口烧写 `otadata` + `app0`（不触碰 `nvs`/`spiffs`/`app1`），连续执行两次 `ota rollback yes`（`app0 → app1 → app0`）并等待 `app0` 30 s 自动确认 `state=valid`（未覆盖 HTTP `/ota` 上传路径） | 初始 `app0`、切槽 1 `app1`、切槽 2 `app0` 三阶段 `ca info` 中 `mqtt`/`ntrip` 长度、SHA-256、有效期与 CN 完全一致；三阶段 MQTT TLS 1.2 均正常连上 `34.150.68.236:8883`（`ca=valid`，`pub_ok>0`）；切槽 2 后 `sys heap` `min=55,104 B` / `largest=53,248 B` | **PASS**（串口切槽） |
+| **D4（`freset` 保留 `ca`）** | 在 `app0`（`git=b99c891`）执行 `freset yes` 重启，核对用户配置清空与 `ca info` 保留，再恢复台架配置重启验证 MQTT TLS 1.2 | 重启后 `net.enable=0`、`mqtt.enable=0`、`mqtt.host=`、`ntrip.enable=0`、`whitelist=0`、`fence` 清空，出厂 `SN=1825L0001` 保留；`ca info` 两槽长度/SHA-256/有效期/CN 完整保留（对时前 `time_unknown`）；恢复台架配置重启后对时转 `valid` 且 MQTT TLS 1.2 `online`（`pub_ok=9`）；`sys heap` `min=59,524 B` | **PASS** |
+
+> 注：本轮同时由用户确认真实手机 Nav App 蓝牙 `0x34` 界面操作已手动测试通过；CA 剩余未测项仅余 `C4`（BT 室内无时钟过期拒收）与 `production` 档只读补测。
