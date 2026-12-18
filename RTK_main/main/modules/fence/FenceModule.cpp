@@ -6,13 +6,16 @@
 #include <array>
 #include <cstring>
 
+#include "app/ConsoleProfile.hpp"
 #include "app/PowerRequests.hpp"
 
 #include "AppContext.hpp"
 #include "NvsStore.h"
 #include "def/IndicatorDef.hpp"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fw/Log.hpp"
+#include "modules/fence/FenceFault.hpp"
 #include "modules/fence/FenceWire.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "proto/AlarmCodec.hpp"
@@ -61,9 +64,46 @@ fw::Status read(void *, const char *key, std::span<uint8_t> out, size_t &size) n
     return error == ESP_ERR_NVS_NOT_FOUND ? fw::Status::kNotFound : rtos::fromEspErr(error);
 }
 
+#if defined(ESP_PLATFORM)
+/** @brief 让 kLink 永久停住等待物理断电；每秒打印标记并喂 TWDT。 @param when: 阶段。 @param key: 键名。 */
+[[noreturn]] void holdForPowerCut(fence::fault::When when, const char *key) noexcept
+{
+    constexpr uint32_t kHaltLogMs = 1000U;
+    const char *const stage = when == fence::fault::When::kBefore ? "before" : "after";
+    for (;;) {
+        FW_LOGW(fw::TraceCat::kSys, "FENCE_FAULT_HALT %s key=%s", stage, key);
+        // 未订阅 TWDT 时返回错误无害：停住本就是等待断电。
+        if (esp_task_wdt_reset() != ESP_OK) {
+            FW_LOGW(fw::TraceCat::kSys, "fence fault: kLink not on TWDT");
+        }
+        vTaskDelay(pdMS_TO_TICKS(kHaltLogMs));
+    }
+}
+#endif
+
+/**
+ * @brief DEV 断电注入：命中设定的写入阶段即让 kLink 原地停住，等待物理断电，不再返回。
+ * @param when: 写入前或提交后。 @param key: 正在写的键。
+ * @note 仅 ESP 平台 DEV 档位生效；停住期间喂任务看门狗，避免 TWDT 复位把断电窗口变成软复位。
+ */
+void haltAt(fence::fault::When when, const char *key) noexcept
+{
+#if defined(ESP_PLATFORM)
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        if (fence::fault::take(when, key)) {
+            holdForPowerCut(when, key);
+        }
+    }
+#else
+    (void)when;
+    (void)key;
+#endif
+}
+
 /** @brief 写入或擦除并提交一个键。 @param key: 短键名。 @param data: 写入内容，空表示擦除。 @retval IO 结果。 */
 fw::Status mutate(const char *key, std::span<const uint8_t> data) noexcept
 {
+    haltAt(fence::fault::When::kBefore, key);
     nvs_handle_t handle{};
     auto error = open(NVS_READWRITE, handle);
     if (error == ESP_OK) {
@@ -74,7 +114,12 @@ fw::Status mutate(const char *key, std::span<const uint8_t> data) noexcept
         }
         nvs_close(handle);
     }
-    return error == ESP_ERR_NVS_NOT_FOUND ? fw::Status::kNotFound : rtos::fromEspErr(error);
+    const auto status =
+        error == ESP_ERR_NVS_NOT_FOUND ? fw::Status::kNotFound : rtos::fromEspErr(error);
+    if (fw::isOk(status)) {
+        haltAt(fence::fault::When::kAfter, key);
+    }
+    return status;
 }
 
 /** @brief 写入并提交 blob。 @param key: 短键名。 @param data: 序列化数据。 @retval IO 结果。 */

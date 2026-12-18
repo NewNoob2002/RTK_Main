@@ -13,6 +13,7 @@
 #include "core/LinkService.hpp"
 #include "esp_timer.h"
 #include "modules/ca/CaStore.hpp"
+#include "modules/fence/FenceFault.hpp"
 #include "modules/fence/FenceWire.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "proto/Bytes.hpp"
@@ -1576,8 +1577,50 @@ void transientReadErrorCheck()
 } // namespace
 
 /** @brief CTest 入口。 @retval 0 所有断言通过。 @note 仅主机测试。 */
+/** @brief DEV 断电注入点：键分类、参数解析、一次命中即解除。 */
+void faultCheck()
+{
+    namespace fault = app::fence::fault;
+    using fault::Key;
+    using fault::When;
+    assert(fault::classify("meta") == Key::kMeta);
+    assert(fault::classify("pending") == Key::kPending);
+    assert(fault::classify("s0") == Key::kSlot && fault::classify("t9") == Key::kSlot);
+    assert(fault::classify("s") == Key::kNone && fault::classify("s10") == Key::kNone);
+    assert(fault::classify("u1") == Key::kNone && fault::classify(nullptr) == Key::kNone);
+
+    uint8_t armed = fault::kOff;
+    assert(!fault::parse("during", "meta", armed) && armed == fault::kOff);
+    assert(!fault::parse("before", "s0", armed) && !fault::parse(nullptr, "meta", armed));
+    const char *when = nullptr;
+    const char *key = nullptr;
+    assert(!fault::describe(fault::kOff, when, key) && !fault::describe(7U, when, key));
+    for (const char *w : fault::kWhenNames) {
+        for (const char *k : fault::kKeyNames) {
+            assert(fault::parse(w, k, armed) && armed != fault::kOff);
+            assert(fault::describe(armed, when, key));
+            assert(std::strcmp(when, w) == 0 && std::strcmp(key, k) == 0);
+        }
+    }
+
+    // 单槽窗口 B：槽写完、meta 前；只在 before:meta 命中一次。
+    assert(fault::parse("before", "meta", armed));
+    fault::s_armed.store(armed);
+    assert(!fault::take(When::kBefore, "pending"));
+    assert(!fault::take(When::kAfter, "meta"));
+    assert(!fault::take(When::kBefore, "s3"));
+    assert(fault::take(When::kBefore, "meta"));
+    assert(fault::s_armed.load() == fault::kOff && !fault::take(When::kBefore, "meta"));
+
+    assert(fault::parse("after", "slot", armed));
+    fault::s_armed.store(armed);
+    assert(!fault::take(When::kBefore, "t4") && fault::take(When::kAfter, "t4"));
+    fault::s_armed.store(fault::kOff);
+}
+
 int main()
 {
+    faultCheck();
     wireCheck();
     degreesMinutesCheck();
     linkCheck();
