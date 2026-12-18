@@ -281,7 +281,45 @@ public:
         return tableSkippedInvalid_;
     }
 
+    /** @brief 清除串流重试限制。 @note 配置变更或手动启停时调用。 */
+    void resetRetryWait() noexcept
+    {
+        waitingFix_ = false;
+        backingOff_ = false;
+        silentCount_ = 0U;
+    }
+
+    /** @brief 推进串流等待并记录会话内定位。 @param nowMs: 单调毫秒。 @param valid: 缓存帧通过定位复核。 @note 每轮在超时判断前调用。 */
+    void pollRetry(uint32_t nowMs, bool valid) noexcept;
+
+    /** @brief 查询等待原因。 @retval 静态名称。 @note 仅用于诊断。 */
+    [[nodiscard]] const char *waitReason() const noexcept
+    {
+        return waitingFix_ ? "waiting_fix" : (backingOff_ ? "silent_backoff" : "none");
+    }
+    /** @brief 查询串流限制。 @retval 是否暂停打开。 @note 不限制拉表。 */
+    [[nodiscard]] bool held() const noexcept
+    {
+        return waitingFix_ || backingOff_;
+    }
+    /** @brief 查询连续静默次数。 @retval 次数。 @note 饱和计数。 */
+    [[nodiscard]] uint32_t silentCount() const noexcept
+    {
+        return silentCount_;
+    }
+    /** @brief 查询退避剩余时间。 @param nowMs: 单调毫秒。 @retval 剩余毫秒。 @note 等定位无定时器。 */
+    [[nodiscard]] uint32_t remainingMs(uint32_t nowMs) const noexcept
+    {
+        return backingOff_ && static_cast<int32_t>(retryAt_ - nowMs) > 0 ? retryAt_ - nowMs : 0U;
+    }
+
 private:
+    bool waitingFix_ = false;
+    bool backingOff_ = false;
+    bool hadFix_ = false;
+    bool hadPayload_ = false;
+    uint32_t silentCount_ = 0U;
+    uint32_t retryAt_ = 0U;
     /** @brief 记录错误。 @param error: 原因。 */
     void fail(NtripError error) noexcept;
     /** @brief 消费一行头部或 sourcetable。 @param nowMs: 当前 tick。 */

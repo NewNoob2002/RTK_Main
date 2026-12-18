@@ -129,6 +129,7 @@ public:
             false}; // PW1 硬切已成功：kNet 须在消费任何 RX 前先做断电清理（r5 F2）
         std::atomic<bool> forceCutReq{false}; // PW1 硬切请求（onTimeout 由 PowerModule 任务置位）
         std::atomic<uint8_t> phaseMirror{static_cast<uint8_t>(cellular::Phase::kOff)};
+        const char *loggedWait = "none";
         cellular::NtripState loggedNtripState = cellular::NtripState::kIdle;
         cellular::NtripError loggedNtripError = cellular::NtripError::kNone;
         cellular::NtripError tableResultError = cellular::NtripError::kNone;
@@ -375,6 +376,9 @@ public:
 private:
     /** @brief 推进 NTRIP 会话。 @param nowMs: 单调毫秒。 @note 仅 kNet。 */
     void pollNtrip(uint32_t nowMs) noexcept;
+    void handleStreamError(uint32_t nowMs) noexcept;
+    void pollStreamWait(uint32_t nowMs, bool wantStream) noexcept;
+    [[nodiscard]] bool publishStreamStatus(uint32_t nowMs) noexcept;
     /** @brief 检查已登记槽的 TLS 开关与 CA，失效时在 FSM 轮询前撤销。 @note 仅 kNet。 */
     [[gnu::noinline]] void guardNtripTransport() noexcept;
     /** @brief 准备本次连接使用的模组 CA 文件。 @param nowMs: 单调毫秒。

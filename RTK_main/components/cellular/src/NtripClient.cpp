@@ -162,6 +162,7 @@ void NtripClient::connect(bool table, bool changed, uint32_t nowMs) noexcept
 {
     stop();
     if (changed) {
+        resetRetryWait();
         authFailures_ = 0U;
     }
     table_ = table;
@@ -179,6 +180,8 @@ void NtripClient::connect(bool table, bool changed, uint32_t nowMs) noexcept
 
 void NtripClient::stop() noexcept
 {
+    hadFix_ = false;
+    hadPayload_ = false;
     state_ = NtripState::kIdle;
     error_ = NtripError::kNone;
     responseCode_ = 0U;
@@ -483,6 +486,8 @@ void NtripClient::receive(std::span<const uint8_t> bytes, uint32_t nowMs,
                 }
             }
         } else {
+            hadPayload_ = true;
+            resetRetryWait();
             streamBytes_ += static_cast<uint32_t>(body.size()); // 网络接收块远小于 UINT32_MAX。
             ++streamBlocks_;
             if (onPayload != nullptr) {
@@ -505,6 +510,24 @@ std::span<const uint8_t> NtripClient::receive(std::span<const uint8_t> bytes,
     return !chunked_ && state_ == NtripState::kStreaming ? payload : std::span<const uint8_t>{};
 }
 
+namespace {
+constexpr int32_t kGgaMaxAgeMs = 5000;
+}
+
+void NtripClient::pollRetry(uint32_t nowMs, bool valid) noexcept
+{
+    if (remainingMs(nowMs) == 0U) {
+        backingOff_ = false;
+    }
+    if (valid && ggaAvailable_ &&
+        static_cast<int32_t>(nowMs - lastGgaAvailableMs_) <= kGgaMaxAgeMs) {
+        waitingFix_ = false;
+        if (!table_ && (state_ == NtripState::kRequesting || state_ == NtripState::kStreaming)) {
+            hadFix_ = true;
+        }
+    }
+}
+
 bool NtripClient::expire(uint32_t nowMs) noexcept
 {
     if (((state_ == NtripState::kRequesting) || (state_ == NtripState::kStreaming) ||
@@ -512,6 +535,21 @@ bool NtripClient::expire(uint32_t nowMs) noexcept
         // lastDataMs_ 可能来自回调里较新的 rtos::nowMs()，比本轮 tick 的 nowMs 晚几 ms；无符号相减会
         // 回绕成巨大值而立即超时（HIL 2026-11-28：requesting/streaming 1 s 内反复 timeout）。按有符号差比较。
         (static_cast<int32_t>(nowMs - lastDataMs_) >= static_cast<int32_t>(kNtripSilenceMs))) {
+        if (state_ == NtripState::kStreaming && !hadPayload_) {
+            if (!hadFix_) {
+                waitingFix_ = true;
+            } else {
+                constexpr uint32_t kMaxDelayMs = 300000U;
+                constexpr uint32_t kMaxShift = 4U;
+                const auto shift = silentCount_ < kMaxShift ? silentCount_ : kMaxShift;
+                const auto delay = 30000U << shift;
+                retryAt_ = nowMs + (delay < kMaxDelayMs ? delay : kMaxDelayMs);
+                backingOff_ = true;
+                if (silentCount_ != UINT32_MAX) {
+                    ++silentCount_;
+                }
+            }
+        }
         fail(NtripError::kTimeout);
         return true;
     }
@@ -520,12 +558,12 @@ bool NtripClient::expire(uint32_t nowMs) noexcept
 
 bool NtripClient::ggaDue(uint32_t nowMs, uint8_t intervalS, bool allowed) const noexcept
 {
-    constexpr uint32_t kGgaMaxAgeMs = 5000U;
+
     constexpr uint32_t kMsPerSecond = 1000U;
     if ((state_ != NtripState::kStreaming) || !allowed || (intervalS == 0U) || !ggaAvailable_) {
         return false;
     }
-    if ((nowMs - lastGgaAvailableMs_) > kGgaMaxAgeMs) {
+    if (static_cast<int32_t>(nowMs - lastGgaAvailableMs_) > kGgaMaxAgeMs) {
         return false;
     }
     return (nowMs - lastGgaMs_) >= (static_cast<uint32_t>(intervalS) * kMsPerSecond);

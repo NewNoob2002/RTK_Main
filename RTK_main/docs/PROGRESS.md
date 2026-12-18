@@ -111,9 +111,8 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 - **活跃未合入**：
   - `feat/mt-maint`：Wi-Fi 维护通道特性分支（ADR-0031，`7e8be0e`）。
-  - `feat/g8-pointperfect`：G8 PointPerfect 联调记录与 HIL 工具（`tools/hil/ntrip_probe.py`、`ntrip_gga_relay.py`），仅文档与主机工具。
-  - `fix/fence-cfg-schema`：fence-test 加载 `cfg/cfg.json`，修复 `cfg.*` 应答被丢弃误报无应答（`e4959fd`，已部署 HK VM）。
-- **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`），本地分支均已清理。
+  - `feat/g13-ntrip-conn`：G13 NTRIP 连接管理（无 GGA 挂起、静默退避），任务卡 `tasks/G13-ntrip-conn-mgmt.md`。
+- **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`）、`feat/g8-pointperfect`（PR #9 `f6745e7`）、`fix/fence-cfg-schema`（PR #10 `317e7c7`），本地与远端分支均已清理。
 - **历史存档（`archive/*` 标签，分支已删除，未合入 `main`）**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。

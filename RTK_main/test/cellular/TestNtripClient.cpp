@@ -409,6 +409,58 @@ void testExpireToleratesNewerCallbackClock()
     TEST_ASSERT_EQUAL(cellular::NtripState::kStreaming, client.state());
 }
 
+void testSilentRetry()
+{
+    cellular::NtripClient client;
+    uint32_t now = UINT32_MAX - 100000U;
+    auto start = [&]() {
+        client.connect(false, false, now);
+        client.opened(now);
+        static_cast<void>(client.receive(bytesOf("HTTP/1.1 200 OK\r\n\r\n"), now));
+    };
+    start();
+    now += cellular::kNtripSilenceMs;
+    TEST_ASSERT_TRUE(client.expire(now));
+    TEST_ASSERT_TRUE(client.held());
+    client.noteGga(now - 5001U);
+    client.pollRetry(now, true);
+    TEST_ASSERT_TRUE(client.held());
+    client.noteGga(now);
+    client.pollRetry(now, false);
+    TEST_ASSERT_TRUE(client.held());
+    client.pollRetry(now, true);
+    TEST_ASSERT_FALSE(client.held());
+    for (auto delay : {30000U, 60000U, 120000U, 240000U, 300000U, 300000U}) {
+        start();
+        now += 10000U;
+        client.noteGga(now);
+        client.pollRetry(now, true);
+        now += 20000U;
+        client.pollRetry(now, false);
+        TEST_ASSERT_TRUE(client.expire(now));
+        TEST_ASSERT_EQUAL_UINT32(delay, client.remainingMs(now));
+        now += delay;
+        client.pollRetry(now - 1U, false);
+        TEST_ASSERT_TRUE(client.held());
+        client.pollRetry(now, false);
+        TEST_ASSERT_FALSE(client.held());
+    }
+    start();
+    static_cast<void>(client.receive(bytesOf("x"), now));
+    TEST_ASSERT_EQUAL_UINT32(0U, client.silentCount());
+    now += cellular::kNtripSilenceMs;
+    TEST_ASSERT_TRUE(client.expire(now));
+    TEST_ASSERT_FALSE(client.held());
+    start();
+    client.noteGga(now);
+    client.pollRetry(now, true);
+    TEST_ASSERT_TRUE(client.expire(now + cellular::kNtripSilenceMs));
+    TEST_ASSERT_TRUE(client.held());
+    client.connect(false, true, now + cellular::kNtripSilenceMs);
+    TEST_ASSERT_FALSE(client.held());
+    TEST_ASSERT_EQUAL_UINT32(0U, client.silentCount());
+}
+
 void testSilenceTimeoutAndLinkClose()
 {
     cellular::NtripClient client;
@@ -501,6 +553,7 @@ int main()
     RUN_TEST(testSourcetableSplitAndEndMarker);
     RUN_TEST(testSourcetableLimitsAndOverlongName);
     RUN_TEST(testTableReplacementPublishesOnlyOnEnd);
+    RUN_TEST(testSilentRetry);
     RUN_TEST(testSilenceTimeoutAndLinkClose);
     RUN_TEST(testGgaIntervalsAndGate);
     RUN_TEST(testStateAndErrorNames);
