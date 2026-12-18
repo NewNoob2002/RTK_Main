@@ -159,7 +159,7 @@
 
 | 阶段 | 内容 | 任务卡 | 依赖 |
 |---|---|---|---|
-| F1 | `FenceStore` + 持久化 + 判定 + 报警接入 + 蓝牙 0x60/0x61 + 帧上限 1024 + 控制台 `fence` + 改动记录 | `docs/tasks/WP-FENCE.md` | 无 |
+| F1 | `FenceStore` + 持久化 + 判定 + 报警接入 + 蓝牙 0x60/0x61 + 帧上限 1024 + 控制台 `fence` + 改动记录 | `docs/tasks/WP-FENCE.md`（已归档，`git log --all -- RTK_main/docs/tasks/WP-FENCE.md`） | 无 |
 | F2 | MQTT 在 Wi-Fi 模式运行 + 网页 MQTT 状态（§7a、§8） | 另起小卡 | 可与 F1 并行 |
 | F3 | 网页精简（terser + zopfli）→ 网页围栏页 + 档案编辑 + `time.sync` + WS 扩展（§4、§5、§7） | 另起卡（WV2-FENCE） | F1；ws-protocol 签字 |
 | F4 | MQTT `fence.*` + `alarm.profile.get/set`、`evt fence.changed`、下行上限提高、协议草案定稿（N3c） | 另起卡 | F1；服务器同事评审 |
