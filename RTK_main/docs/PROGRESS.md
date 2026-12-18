@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-12-18：`main` 位于 `efd558e`（固件 `V3.1.4`，已合入 PR #4 `integ/v2-foundation` `6934f28`、PR #5 `feat/webui-md3` `e74e202`、PR #6 `fix/battery-reboot-soc` `35ec98a`、PR #7 `docs/g6-remote-config-adr` `b0eed8e`、PR #8 `feat/g6-remote-config` `d9dfed5`、PR #9 `feat/g8-pointperfect` `f6745e7`、PR #10 `fix/fence-cfg-schema` `317e7c7`、PR #11 `feat/g13-ntrip-conn` `57320b2` 、PR #12 `fix/stack-headroom` `c38ad85` 与 PR #13 `feat/fence-powerloss-hil` `efd558e`）；G4（EC600U TLS 密码套件评估与文档化）已完成实机抓包与决断（保留 `0xFFFF`，写入 `ADR-0021` §5 Q5）。客户需求逐项状态见 `docs/requirements/REQ-GAP-STATUS.md`。各系列的设计依据见 `docs/adr/`，门禁见 `tools/ci/run_gates.sh`。
+截至 2026-12-18：`main` 位于 `75ee0fe`（固件 `V3.1.4`，已合入 PR #4 `integ/v2-foundation` `6934f28`、PR #5 `feat/webui-md3` `e74e202`、PR #6 `fix/battery-reboot-soc` `35ec98a`、PR #7 `docs/g6-remote-config-adr` `b0eed8e`、PR #8 `feat/g6-remote-config` `d9dfed5`、PR #9 `feat/g8-pointperfect` `f6745e7`、PR #10 `fix/fence-cfg-schema` `317e7c7`、PR #11 `feat/g13-ntrip-conn` `57320b2` 、PR #12 `fix/stack-headroom` `c38ad85` 、PR #13 `feat/fence-powerloss-hil` `efd558e` 与 PR #14 文档同步 `75ee0fe`）；G4（EC600U TLS 密码套件评估与文档化）已完成实机抓包与决断（保留 `0xFFFF`，写入 `ADR-0021` §5 Q5）。客户需求逐项状态见 `docs/requirements/REQ-GAP-STATUS.md`。各系列的设计依据见 `docs/adr/`，门禁见 `tools/ci/run_gates.sh`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23～2026-12-18 多批，含此前归档的 `CA3-mqtt-ca-rotation.md`、`HIL-integ-v2.md` 与 2026-12-18 归档的 `G6-mqtt-remote-config.md`、`G13-ntrip-conn-mgmt.md`、`F1-fence-powerloss-hil.md`）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）、`git show 2e7790a:RTK_main/docs/<路径>`（2026-12-07 批）、`git show b9035a6:RTK_main/docs/<路径>`（2026-12-15 批）、`git show efd558e:RTK_main/docs/tasks/<卡>.md`（2026-12-18 批：G6/G13/F1-PL）取回。仍被 ADR、工具、交接手册或验收引用的报告保留在 `docs/reports/`。
@@ -83,7 +83,7 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
-| Wi-Fi 维护通道（MT 系列） | 状态待确认：本文此前记载 ADR-0031 已接受、MT1（`maint_auth` 鉴权组件 + `tools/rtk_maint` + 主机单测）位于未合入分支 `feat/mt-maint`（`7e8be0e`），但 2026-12-18 核查 `origin`、本地仓库与本机其它克隆均无该分支/提交，`docs/adr/` 无 ADR-0031，源码无 `maint_auth`/`rtk_maint`；需用户确认是否另有备份或重新立项。MT2a/MT2b/MT3 未开始 |
+| Wi-Fi 维护通道（MT 系列） | 预留（用户 2026-12-18 决定）：ADR-0031 编号与 MT1–MT3 卡号保留，暂不实施。原记载的 `feat/mt-maint`（`7e8be0e`，`maint_auth` + `tools/rtk_maint`）在 `origin`、本地及本机其它克隆均不存在，重启时需重新立项 |
 | ExternalSpeak 后续（E3/E4） | E0–E2 / G9 已合入 `main`；E3 组件迁移（`PowerLogic`/`Charger`）与 E4 低功耗调优未开始（ADR-0027） |
 | 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G8 PointPerfect Flex 实网联调（PR #9 `f6745e7`）、G11 网络恢复、G13 NTRIP 连接管理（PR #11 `57320b2`，无 GGA 挂起与静默退避已解决计费循环）、V3.1.2 `0x33` v2/v3。剩余：PointPerfect 覆盖区内 RTK Fixed 验证、G13 网页/MQTT 遥测字段待定、G6/CA3 与平台联调。 |
 | F1/F2 与 N5 遗留观察 | ① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min` 33–37 KB，稳态 >43 KB，与 N5 低点同源）；② 室外反复修改围栏后约 10 s Nav 无法交互（`cong=2`），待带串口/trace 复现定位；③ 围栏告警全屏页 `oled` 栈余 `416 B`（PR #12 满 10 槽 OTA 复测 `oled` 总余量已升至 `1,008 B`，告警全屏页未单独复测）。 |
@@ -93,6 +93,7 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 ## 3. 待补的硬件验证（HIL）
 
+- REQ-007 充电不开机：用户 2026-12-18 确认当前固件充电不启动外设、充电待机中按键可开机；2026-12-18 HIL（`docs/reports/HIL-req007-charge-standby.md`，`1825L0001`，无 SGM41513 走 `usb_src=gpio`）C1/C3–C8/C10(1 h) PASS；C9 发现充电待机启动计入启动守卫（30 s 内插拔 3 次进 `safeDefaults`），`fix/charge-standby-boot-guard` 修复后复测 PASS；同分支把 main 任务栈调到 4,096 B（IDF v6.1.1 构建 3,584 B 启动即溢出）。剩 C2 低/满电、其他充电源、`usb_src=i2c` 路径、跨充满 NOT_RUN；充电期间显示电量停在 69% 与冷启动电量偏低待查。REQ-022 多机一致性 2026-12-18 用户人工测试 PASS。
 - C5a：外场基站自测与基站 RTCM → 手机（见 `docs/reports/C5a.md` 末尾）。
 - G-CM680：RTCM 注入未测；所有 RTCM 共用最后一个周期、`nmea bad` 每 5 s 加 1 的原因未查明、`unlog com1` 返回 ERROR。
 - W0：CM680 星座 MASK/UNMASK 未验证，`gnss.const.*` 暂不支持。
@@ -115,8 +116,8 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 ## 4. 未合入分支
 
-- **活跃未合入**：无。原记载的 `feat/mt-maint`（ADR-0031，`7e8be0e`）2026-12-18 在 `origin` 与本地均不存在，见 §2 MT 行。
-- **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`）、`feat/g8-pointperfect`（PR #9 `f6745e7`）、`fix/fence-cfg-schema`（PR #10 `317e7c7`）、`feat/g13-ntrip-conn`（PR #11 `57320b2`）、`fix/stack-headroom`（PR #12 `c38ad85`）、`feat/fence-powerloss-hil`（PR #13 `efd558e`）。本地分支均已清理；`origin` 上仅剩已合入的 `feat/fence-powerloss-hil` 待删除（2026-12-18 已删远端 `feat/g13-ntrip-conn`、`fix/stack-headroom`）。
+- **活跃未合入**：无（MT 系列预留，见 §2）。
+- **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`）、`feat/g8-pointperfect`（PR #9 `f6745e7`）、`fix/fence-cfg-schema`（PR #10 `317e7c7`）、`feat/g13-ntrip-conn`（PR #11 `57320b2`）、`fix/stack-headroom`（PR #12 `c38ad85`）、`feat/fence-powerloss-hil`（PR #13 `efd558e`）、`docs/sync-efd558e`（PR #14 `75ee0fe`）。本地与 `origin` 远端分支均已清理（2026-12-18 删除远端 `feat/g13-ntrip-conn`、`fix/stack-headroom`、`feat/fence-powerloss-hil`、`docs/sync-efd558e`）。
 - **历史存档（`archive/*` 标签，分支已删除，未合入 `main`）**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
