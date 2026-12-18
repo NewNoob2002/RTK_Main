@@ -132,3 +132,4 @@ $P -u -I tools/hil/spp_sv3_phone.py <MAC> --wifi                 # 0x28，最后
 | `spp_gnss_sub.py` | K4 PHONE GNSS 订阅/查询（`0x04`/`0x05`/`0x1F`/`0x21`/`0x22`/`0x23`）与原始语句/协议帧并发分拣验证 | `python3 -u -I tools/hil/spp_gnss_sub.py <MAC>` |
 | `ca_test_tool.py` | CA 测试证书样本生成与本地 mock HTTP `/ca*` 契约校验（不接触真实硬件） | `python3 -I tools/hil/ca_test_tool.py --help` |
 | `bt_outdoor_hil.py` | 室外 HIL 蓝牙 SPP 记录脚本（C5 / F1–F3 / B5）：订阅 1 Hz GGA，实时解析并带双时间戳落盘 | `python3 tools/hil/bt_outdoor_hil.py <MAC> --out <dir>` |
+| `spp_fence_full_hil.py` | PHONE 围栏 10×40 点度分导入、满槽拒绝及回读。默认要求空设备，实测加 `--addr <MAC> --cleanup` | `python3 -I tools/hil/spp_fence_full_hil.py --selftest` |
