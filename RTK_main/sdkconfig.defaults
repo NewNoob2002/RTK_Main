@@ -104,6 +104,9 @@ CONFIG_BT_SMP_MAX_BONDS=6
 # 控制台与系统定时器任务栈按实测/IDF 下限下调（HB 实测 console 余 2212/4096 -> 留 ~1188 B；应用无 esp_timer 回调）
 CONFIG_RTK_CONSOLE_STACK_SIZE=3072
 CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+# main 任务栈 3584→4096：IDF v6.1.1 构建在启动读设置阶段溢出（2026-12-18 P2 1825L0001 OTA 实测
+# "stack overflow in task main"，v6.1 构建在 panic 后启动路径同样溢出）
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
 # DEV 文本日志环从 4 KB 降至 2 KB（生产档已设 CONFIG_RTK_TRACE_ENABLE=n 完全关闭）
 CONFIG_RTK_LOG_RING_BYTES=2048
 

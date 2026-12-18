@@ -57,6 +57,45 @@ void checkTiers() noexcept
     assert(tierFor(afterStandbyWake, true) == Tier::kRecovery);
 }
 
+/** @brief 验证充电待机启动不计入、不清除计数，按键唤醒后仍得到待机前的计数（REQ-007 C9）。 @note 单线程主机测试。 */
+void checkChargeStandby() noexcept
+{
+    using app::boot_guard::attemptState;
+    using app::boot_guard::previousFailures;
+    using app::boot_guard::standbyWakeState;
+    using app::boot_guard::tierFor;
+    // 稳定运行后连续多次插拔充电器（上电复位进入充电待机，未满稳定时长即断电）。
+    State state{.count = 1U, .stable = true};
+    for (int i = 0; i < 10; ++i) {
+        const auto previous = previousFailures(ResetKind::kPowerOn, state);
+        assert(previous == 0U);
+        state = attemptState(previous, false, true);
+    }
+    assert(tierFor(previousFailures(ResetKind::kPowerOn, state), true) == Tier::kNormal);
+
+    // 待机前已有 2 次普通启动未完成：待机既不递增也不清零，唤醒后的正常启动仍结算为 2。
+    state = {.count = 2U};
+    for (int i = 0; i < 4; ++i) {
+        const auto previous = previousFailures(ResetKind::kPowerOn, state);
+        assert(previous == 2U);
+        state = attemptState(previous, false, true);
+    }
+    state = standbyWakeState(previousFailures(ResetKind::kPowerOn, state));
+    assert(previousFailures(ResetKind::kSoftware, state) == 2U);
+
+    // 恢复档进入充电待机后唤醒，不借软件复位退出恢复档。
+    state = {.count = 8U, .recovery = true};
+    auto previous = previousFailures(ResetKind::kPowerOn, state);
+    state = attemptState(previous, tierFor(previous, true) == Tier::kRecovery, true);
+    assert(!state.recovery && state.count == 8U);
+    state = standbyWakeState(state.count);
+    assert(tierFor(previousFailures(ResetKind::kSoftware, state), true) == Tier::kRecovery);
+
+    // 普通启动照旧计入并保留恢复标志。
+    const auto normal = attemptState(3U, true, false);
+    assert(normal.count == 4U && normal.recovery && !normal.stable);
+}
+
 /** @brief 验证持久化副本失效和分歧时的计数与标志优先规则。 @note 单线程主机测试。 */
 void checkMerge() noexcept
 {
@@ -166,6 +205,7 @@ int main()
 {
     checkReset();
     checkTiers();
+    checkChargeStandby();
     checkMerge();
     checkRecords();
     checkRtcNoinitRecord();

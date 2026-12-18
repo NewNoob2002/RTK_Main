@@ -208,7 +208,8 @@ void recordBootAttempt(AppContext &app) noexcept
     config.safeDefaults = tier != Tier::kNormal;
     app.recoveryMode = tier == Tier::kRecovery;
     persistBootState(config,
-                     {.count = boot_guard::nextCount(previous), .recovery = app.recoveryMode});
+                     boot_guard::attemptState(previous, app.recoveryMode,
+                                              app.bootMode == board::BootMode::kChargeStandby));
 
 #if defined(ESP_PLATFORM)
     if (tier == Tier::kSwitchSlot) {
@@ -315,8 +316,9 @@ void loadEarlyConfig(AppContext &app, esp_err_t nvsStatus) noexcept
 void pollBootStable(uint32_t nowMs) noexcept
 {
     const auto &app = appContext();
+    // 充电待机不计入也不清除计数：启动时未递增，在此标记稳定会抹掉此前普通启动的失败记录。
     if (app.bootPhase.load(std::memory_order_acquire) != BootPhase::kRunning || app.recoveryMode ||
-        s_guard_state.stable) {
+        app.bootMode == board::BootMode::kChargeStandby || s_guard_state.stable) {
         return;
     }
     if (!s_running_since.has_value()) {
@@ -333,11 +335,9 @@ void pollBootStable(uint32_t nowMs) noexcept
 
 void prepareBootGuardStandbyWake() noexcept
 {
-    const auto &app = appContext();
-    if (app.recoveryMode) {
-        // 按键唤醒走软件重启；保留计数，只撤销恢复退出标志，确保正常启动仍进入恢复档。
-        persistBootState(app.bootConfig, {.count = s_guard_state.count});
-    }
+    // 按键唤醒走软件重启，结算时会撤销一次计数；充电待机启动未递增，此处补记，
+    // 使唤醒后的正常启动仍得到待机前的失败次数，恢复档也不会因唤醒退出。
+    persistBootState(appContext().bootConfig, boot_guard::standbyWakeState(s_guard_state.count));
 }
 
 } // namespace app
