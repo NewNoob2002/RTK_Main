@@ -1,6 +1,6 @@
 # 开发进度与遗留事项
 
-截至 2026-12-17：`main` 位于 `d9dfed5`（固件 `V3.1.4`，已合入 PR #4 `integ/v2-foundation` `6934f28`、PR #5 `feat/webui-md3` `e74e202`、PR #6 `fix/battery-reboot-soc` `35ec98a`、PR #7 `docs/g6-remote-config-adr` `b0eed8e` 与 PR #8 `feat/g6-remote-config` `d9dfed5`）；G4（EC600U TLS 密码套件评估与文档化）已完成实机抓包与决断（保留 `0xFFFF`，写入 `ADR-0021` §5 Q5）。客户需求逐项状态见 `docs/requirements/REQ-GAP-STATUS.md`。各系列的设计依据见 `docs/adr/`，门禁见 `tools/ci/run_gates.sh`。
+截至 2026-12-18：`main` 位于 `57320b2`（固件 `V3.1.4`，已合入 PR #4 `integ/v2-foundation` `6934f28`、PR #5 `feat/webui-md3` `e74e202`、PR #6 `fix/battery-reboot-soc` `35ec98a`、PR #7 `docs/g6-remote-config-adr` `b0eed8e`、PR #8 `feat/g6-remote-config` `d9dfed5`、PR #9 `feat/g8-pointperfect` `f6745e7`、PR #10 `fix/fence-cfg-schema` `317e7c7` 与 PR #11 `feat/g13-ntrip-conn` `57320b2`）；G4（EC600U TLS 密码套件评估与文档化）已完成实机抓包与决断（保留 `0xFFFF`，写入 `ADR-0021` §5 Q5）。客户需求逐项状态见 `docs/requirements/REQ-GAP-STATUS.md`。各系列的设计依据见 `docs/adr/`，门禁见 `tools/ci/run_gates.sh`。
 
 已完成卡片的任务卡与实施报告已清理出工作树（2026-11-23～2026-12-16 多批，含本次归档的 `CA3-mqtt-ca-rotation.md` 与 `HIL-integ-v2.md`）。需要原文时用 `git log --all -- RTK_main/docs/tasks/<卡>.md`，
 或 `git show d6db196:RTK_main/docs/reports/<卡>.md`（第一批）、`git show 24f5ffc:RTK_main/docs/reports/<卡>.md`（第二批）、`git show 4806305:RTK_main/docs/<tasks|reports>/WV2-<卡>.md`（WV2 批）、`git show 5363224:RTK_main/docs/tasks/<卡>.md`（M1/N2/O 批）、`git show aebb2a3:RTK_main/docs/tasks/<卡>.md`（IND1/N3a 批）、`git show 2e7790a:RTK_main/docs/<路径>`（2026-12-07 批）、`git show b9035a6:RTK_main/docs/<路径>`（2026-12-15 批）取回。仍被 ADR、工具、交接手册或验收引用的报告保留在 `docs/reports/`。
@@ -71,6 +71,7 @@
 | PR #4 `integ/v2-foundation`（V3.1.4） | 合入 10 个特性分支与集中台架/室外 HIL：NTRIP TLS 579 细错、ADR-0029 cfg 分域布局（`kCfgLayoutCurrent=1`，`a69ef25` 去测试期 v1→v2 迁移）、RTC+NVS 双计数启动保底、WebAuth 登录与 Cookie/4401/429 鉴权（`2eaedf3`）、G2 长断网告警 + REQ-017 GGA 时效复核（`4353b35`）、G5 配对策略（`571f176`）、NTRIP 63 B/Rev2/chunked + 围栏首帧时延（`5040be7`/`14ef5dc`）、G9 外置喇叭 v2 四音型/远程报警/SSP 确认配对（`4cd8570`/`947dff7`）、G11 网络恢复与退避唤醒（`0987d81`）、Nav `0x12` v1 与 `d02acef` 低电去抖；台架 A1–E3、室外 C5/F1–F3 20/20/B5 仅光与 `≥85 dB(A)@1 m` 全 PASS | 0017、0021、0027、0029 | 合入 `6934f28`（PR #4） |
 | PR #5 WebUI MD3 + PR #6 电池重启保 SOC + PR #7 ADR-0030 | ① **PR #5**（`e74e202`）：WebUI 全面切至 Material Design 3（规范见 `main/web/DESIGN.md`，gzip 上限 96 KiB，现 ~80.7 KiB）。② **PR #6**（`35ec98a`）：修复无充电器板型软件复位叠加偏置致电量倒跌。③ **PR #7**（`b0eed8e`）：合入 G6 `ADR-0030` 远程配置方案与需求表同步。 | 0017、0030 | `e74e202`、`35ec98a`、`b0eed8e` |
 | PR #8 G6 MQTT 远程配置 + 加固与门禁 + G4 密码套件文档 | ① **G6**（`feat/g6-remote-config`）：55 键注册表、`cfg.keys/get/set`、`dev.cfg`、`StagedApply` 两段提交与 `mqtt/cfg_cmt` 双写前滚/读错保留现场、WebUI 断网告警卡片；② **加固与门禁**：`constinit portMUX`、`UartIsrCore` 通知、`httpd_uri_t`、`fw::elapsedMs`/`Sanitize`、`cellular::SslContextConfig`、`RtcNoinitRecord`、G3d/G7d 预算门禁、`NvsPowerLossFuzzer`、HIL 脚本适配（`web_load.py` WebAuth / `spp_gnss_sub.py` P1 Rev A/B）；P2 v1.41 真机全项 HIL（Wi-Fi OTA、G6 8/8、HTTPS 200、`web_load` 20 s、软路由 SPP `spp_rtcm_mix` + `spp_gnss_sub` 17/17）PASS；③ **G4**（2026-12-17）：实机 `AT+QSSLCFG=?` 与 8883 `ClientHello` 抓包决断保留 `0xFFFF` 并写入 `ADR-0021` §5 Q5。 | 0021、0030 | 合入 `d9dfed5`（PR #8） |
+| PR #9 G8 PointPerfect + PR #10 cfg Schema + PR #11 G13 NTRIP 连接管理 | ① **G8**（`feat/g8-pointperfect`）：PointPerfect Flex（`ppntrip.services.u-blox.com`，`NEAR-RTCM`）实网联调，认证/Amazon Root CA 1 校验/2102 TLS 直连/设备自发 GGA 经 HK 中继→UM980 达 Float 均 PASS（上海不在覆盖区，覆盖区 RTK Fixed 留待外场，`docs/tasks/G8-pointperfect-flex.md`）；② **PR #10**（`fix/fence-cfg-schema`）：修复 `server/fence-test` 未加载 `cfg/cfg.json` 致 `cfg.*` 应答被吞（单测 319/319 PASS 并部署至 VM）；③ **G13**（`feat/g13-ntrip-conn`）：NTRIP 无有效 GGA 30 s 0 字节挂起（`waiting_fix`，来定位立即重连）与有 GGA 静默 30→300 s 退避（`silent_backoff`），控制台 `ntrip status` 增 `wait`/`remaining_ms`/`silent_count`，全量门禁 69/69 PASS，2026-12-17～12-18 P2 `1825L0001` 室内/窗边/真实 PointPerfect 中继 HIL PASS（报告 `docs/reports/G13-ntrip-conn.md`）。 | 0021 | 合入 `f6745e7`（PR #9）、`317e7c7`（PR #10）、`57320b2`（PR #11） |
 
 ## 2. 进行中与未开始
 
@@ -80,7 +81,9 @@
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前剩余约 15.6 KB（`hil/f1f2` 实测 15,673 B），用户要求后续优化 |
-| 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G11 网络恢复、V3.1.2 `0x33` v2/v3。剩余：**G8** PointPerfect Flex（2026-12-17 认证/TLS/数据链路 PASS、室外经中继达 Float；覆盖区内 RTK Fixed 与无 GGA 计费策略待定，见 `tasks/G8-pointperfect-flex.md`）、G6/CA3 与平台联调。 |
+| Wi-Fi 维护通道（MT 系列） | ADR-0031 已接受；MT1（`maint_auth` 鉴权组件 + `tools/rtk_maint` + 主机单测）位于未合入分支 `feat/mt-maint`（`7e8be0e`），MT2a/MT2b/MT3 未开始 |
+| ExternalSpeak 后续（E3/E4） | E0–E2 / G9 已合入 `main`；E3 组件迁移（`PowerLogic`/`Charger`）与 E4 低功耗调优未开始（ADR-0027） |
+| 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G8 PointPerfect Flex 实网联调（PR #9 `f6745e7`）、G11 网络恢复、G13 NTRIP 连接管理（PR #11 `57320b2`，无 GGA 挂起与静默退避已解决计费循环）、V3.1.2 `0x33` v2/v3。剩余：PointPerfect 覆盖区内 RTK Fixed 验证、G13 网页/MQTT 遥测字段待定、G6/CA3 与平台联调。 |
 | F1/F2 与 N5 遗留观察 | ① 蓝牙 SPP 建链后 `<50 ms` 的 ~4.4 KB 瞬态堆尖峰（`boot_min` 33–37 KB，稳态 >43 KB，与 N5 低点同源）；② 室外反复修改围栏后约 10 s Nav 无法交互（`cong=2`），待带串口/trace 复现定位；③ 围栏告警全屏页 `oled` 栈余 `416 B`。 |
 | 历史兼容性备注（不修） | 旧 P2 V3.1 固件网页 OTA 进度条按时间推进，约 48 s 无条件重启，上传慢于约 33 KB/s 会截断（`P2_V3.1_IDF/main/user_src/user_oled.c:440-535`）。 |
 
@@ -101,7 +104,7 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 - O2：Survey（手机网络 RTCM）场景按用户决定未在 P2 测（P2 少用 Survey，后续产品适配）。Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 约定，待反馈 App 开发。PSRAM 构建（`CONFIG_SPIRAM=y`）在 app_fw `kAtomicUsable` static_assert 失败（既有问题；P2 无 PSRAM）。
 - WV2：台架天线在室内，Satellites/Position 有星、有解时的真机显示未验证（仅 mock）；真实 Android/iOS 强制门户窗口未测；OTA 408 后浏览器重投风险未测；WebKit E2E 只在容器内手动跑过。
 - N2：各子卡 HIL 步骤未逐项执行；Survey 断开后设备 NTRIP 未自动恢复的现象（疑 0x12 写入 `ntrip.enable=0`）未复核。
-- F1/F1b/F2（已合入 `main` `95993ff`，详见 `docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）及室外码 1/2/4 打点与进出报警均已通过；剩余未测项为码 1/2/4 原始帧字节抓取、40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测、写槽后/`meta` 前断电恢复。
+- F1/F1b/F2（已合入 `main` `95993ff`，详见 `docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）及室外码 1/2/4 打点与进出报警均已通过；2026-12-18 补测 40 点 `0x61` 度分满长导入（含 41 点闭合去重、第 11 槽拒收、400 点最大误差 `1.42e-14°`）与满 10 槽堆/栈复测，首轮发现 `link=512 B`/`oled=480 B` 偏紧，经 `fix/stack-headroom` 瘦身 `OledModule`/`setNtripGroupCmd` 并扩蓝牙 `kLink` 至 4,096 B 后 OTA 复测全部 PASS（`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）；剩余未测项为码 1/2/4 原始帧字节抓取、写槽后/`meta` 前物理断电恢复。
 - NW1：蓝牙模式下的交接延迟与 40 点 `fence.put` 前后对比未测（仅 4G MQTT `fence.list/get/patch` A/B）。
 - N3c/NW2（`docs/reports/HIL-n3c-nw2.md`）：0x33 设置后物理断电重启保持、真实 Nav App 2.0.0 物联网平台页显示已于 2026-12-04 由用户人工确认通过；现场 MQTT 密码超过 0x33 密码字段 15 B 上限，App 无法设置该密码，只能经 Web/控制台，需告知 App；NW1 旧镜像 `last_error=5` 历史根因只复现了候选机制（CA 不匹配→`open:5`），原镜像无法确证。
 - CA1+CA2（`docs/reports/HIL-ca1-ca2.md`，合入 `8f6cd86`）：二轮 HIL 已实测通过多槽冷启动/EC600U 2–4 证链/verify-http 20/20/WS 并发/C6/0x33，B16/B17b 修复后终轮与 E1–E10/D2/D3 人工项经用户确认回归完成（终轮串口日志未落盘）；D4（`freset` 保留 `ca`）、D5（双次 OTA 切槽）、C4（BT 室内无时钟过期拒收）及 `production` 只读补测未执行；G3 BT 上传期 `largest=31,744 B`（距 32,768 B 差 1,024 B，叠加 BT 既有堆债务）。
@@ -111,8 +114,7 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 - **活跃未合入**：
   - `feat/mt-maint`：Wi-Fi 维护通道特性分支（ADR-0031，`7e8be0e`）。
-  - `feat/g13-ntrip-conn`：G13 NTRIP 连接管理（无 GGA 挂起、静默退避），任务卡 `tasks/G13-ntrip-conn-mgmt.md`。
-- **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`）、`feat/g8-pointperfect`（PR #9 `f6745e7`）、`fix/fence-cfg-schema`（PR #10 `317e7c7`），本地与远端分支均已清理。
+- **已合入 `main`**：`integ/v2-foundation`（PR #4 `6934f28`）、`feat/webui-md3`（PR #5 `e74e202`）、`fix/battery-reboot-soc`（PR #6 `35ec98a`）、`docs/g6-remote-config-adr`（PR #7 `b0eed8e`）、`feat/g6-remote-config`（PR #8 `d9dfed5`）、`feat/g8-pointperfect`（PR #9 `f6745e7`）、`fix/fence-cfg-schema`（PR #10 `317e7c7`）、`feat/g13-ntrip-conn`（PR #11 `57320b2`），本地分支均已清理。
 - **历史存档（`archive/*` 标签，分支已删除，未合入 `main`）**：
   - `feat/w8-ui-agy`、`feat/w8-ui-codex`：W8 网页重做的两版落选候选（选用方案合入 `e0a3001`），存档。
   - `spike/w0-wifi-budget`：W0 Wi-Fi 内存预算试验代码，存档。
