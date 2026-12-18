@@ -178,6 +178,7 @@ gate G6d-mqtt-spec mqtt_spec_check
 gate G6e-coredump-tests python3 -I -m unittest discover -s tools/coredump -p 'test_fetch_coredump.py'
 gate G6f-budget_gate_tests python3 -I -m unittest discover -s tools/ci -p 'test_budget_gates.py'
 gate G6g-web-load-selftest python3 -I tools/hil/web_load.py --selftest
+gate G6h-fence-powerloss-selftest python3 -I tools/hil/fence_powerloss_hil.py --selftest
 fi
 
 if [ "$SKIP_IDF" -eq 0 ]; then

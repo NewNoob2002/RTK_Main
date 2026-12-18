@@ -7,8 +7,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "app/ConsoleProfile.hpp"
 #include "AppContext.hpp"
 #include "cli/Out.hpp"
+#include "modules/fence/FenceFault.hpp"
 #include "modules/fence/FenceWire.hpp"
 #if RTK_GNSS_ENABLED
 #include "modules/gnss/GnssBaseConfig.hpp"
@@ -490,6 +492,36 @@ int profile(void *, int argc, char **argv) noexcept
     return change(op);
 }
 
+/**
+ * @brief DEV 断电注入：设定 kLink 在下一次匹配的围栏 NVS 写入前/后停住，或查询、解除。
+ * @param argc: 参数数。 @param argv: `fault`、`fault off` 或 `fault <before|after> <pending|slot|meta>`。
+ * @retval 控制台结果。 @note 只改单字节原子量，不等候 kLink；命中后设备停住，须物理断电（REQ-004 HIL）。
+ */
+int faultCmd(void *, int argc, char **argv) noexcept
+{
+    const auto args = argsOf(argc, argv);
+    constexpr size_t kSetArgs = 3U;
+    if (args.size() == 2U && std::strcmp(args[1], "off") == 0) {
+        fault::s_armed.store(fault::kOff, std::memory_order_relaxed);
+    } else if (args.size() == kSetArgs) {
+        uint8_t armed = fault::kOff;
+        if (!fault::parse(args[1], args[2], armed)) {
+            return cli::fail("usage: fence fault [off|<before|after> <pending|slot|meta>]");
+        }
+        fault::s_armed.store(armed, std::memory_order_relaxed);
+    } else if (args.size() != 1U) {
+        return cli::fail("usage: fence fault [off|<before|after> <pending|slot|meta>]");
+    }
+    const char *when = nullptr;
+    const char *key = nullptr;
+    if (fault::describe(fault::s_armed.load(std::memory_order_relaxed), when, key)) {
+        cli::outPrintf("fault armed=%s:%s\n", when, key);
+    } else {
+        cli::outPrintf("fault armed=off\n");
+    }
+    return 0;
+}
+
 constexpr std::array kVerbs{
     cli::Verb{"list", nullptr, "list populated slots", &list},
     cli::Verb{"get", "<slot>", "show a record", &get},
@@ -503,12 +535,25 @@ constexpr std::array kVerbs{
         "profile",
         "[get|set <type> <led> <beep> <motor>|set <type> <mode> <sound> <blink_ms|null> <motor>]",
         "show or change profiles", &profile},
+    // DEV 专用，必须放最后：其他档位截掉末项。
+    cli::Verb{"fault", "[off|<before|after> <pending|slot|meta>]", "DEV power-loss halt point",
+              &faultCmd},
 };
+
+/** @brief 按控制台档位裁剪的子命令表。 @retval 子命令视图。 */
+std::span<const cli::Verb> verbs() noexcept
+{
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        return kVerbs;
+    } else {
+        return std::span<const cli::Verb>{kVerbs}.first<kVerbs.size() - 1U>();
+    }
+}
 
 /** @brief 分派围栏控制台命令。 @param ctx: 回调上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 控制台结果。 */
 int dispatch(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kVerbs, ctx, argc, argv, "status");
+    return cli::dispatch(verbs(), ctx, argc, argv, "status");
 }
 } // namespace
 

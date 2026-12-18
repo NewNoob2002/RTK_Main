@@ -12,7 +12,7 @@
 | 001 | 报警 ≥85 dB(A)@1 m | ✅ | 板载蜂鸣器为 GPIO13 开关（`main/board/BoardProfile.cpp:10`）；外置喇叭 ExternalSpeak E2 v2 协议固件已合入 `integ/v2-foundation`（ADR-0027），2026-12-14 用户已完成外置喇叭 100% 音量室外声压实测，满足 ≥85 dB(A)@1 m，且 B1–B7 双板链路/四音型/远程/断链实机通过 | ADR-0027 定稿 | PASS |
 | 002 | 扬声器不在背面 | ⛔ | — | 结构设计 | — |
 | 003 | LED 10 m 迎光可见 | ⛔ | 固件支持常亮/闪烁节奏（IND1） | 硬件选型与目视测试 | NOT_RUN |
-| 004 | ≥10 围栏×40 点，double ≥7 位，设备端判断，报警 ≤1 s | 🟡 | F1/F1b 10×40 本地围栏、蓝牙 0x60/0x61/0x62（ADR-0026）；`FenceModule` 同时统计确认帧时延 `alarm_lat_ms` 与首帧越界时延 `crossing_lat_ms`（含 2 帧去抖），并已修复零交集槽抢占 | 2026-12-15 室外 F1–F3 20/20 PASS（`1825L0001`，1 Hz GGA `q=4`）：`crossing_lat_ms` 487/529 ms（含 2 帧去抖）、`alarm_lat_ms` 2/13 ms，满足 ≤1 s；2026-12-18 用户确认端到端声光同步效果通过；40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测在 `fix/stack-headroom` 经 OTA 复测全部 PASS（400 点最大误差 `1.42e-14°`、`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）。剩余：写槽后/`meta` 前物理断电恢复 | 部分 |
+| 004 | ≥10 围栏×40 点，double ≥7 位，设备端判断，报警 ≤1 s | ✅ | F1/F1b 10×40 本地围栏、蓝牙 0x60/0x61/0x62（ADR-0026）；`FenceModule` 同时统计确认帧时延 `alarm_lat_ms` 与首帧越界时延 `crossing_lat_ms`（含 2 帧去抖），并已修复零交集槽抢占 | 2026-12-15 室外 F1–F3 20/20 PASS（`1825L0001`，1 Hz GGA `q=4`）：`crossing_lat_ms` 487/529 ms（含 2 帧去抖）、`alarm_lat_ms` 2/13 ms，满足 ≤1 s；2026-12-18 用户确认端到端声光同步效果通过；40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测在 `fix/stack-headroom` 经 OTA 复测全部 PASS（400 点最大误差 `1.42e-14°`、`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）。2026-12-18 单槽写入物理断电恢复 HIL：6 个注入点（`pending`/槽/`meta` 前后）各 1 轮 put 全 PASS（用户判定，`docs/reports/HIL-fence-powerloss.md`）；单槽 del 与 MQTT 批量切组断电 NOT_RUN | PASS |
 | 005 | 空中加载/更新单个或全部围栏，API 有文档 | ✅ | MQTT `fence.put/patch/del/sync.*` 原子同步（F4+S2）、v1.1 标准主题 `p2/<SN>/req` | 平台侧适配联调；对外正式文档按 2026-12-01 决定待本地围栏完整测试后发布 | 部分 |
 | 006 | 网络（RTK 改正+MQTT）数秒内自动恢复；长断网与围栏报警区分显示 | ✅ | 恢复：N1 链路恢复、NW1 交接唤醒、NW2 失败诊断、G11 恢复计时与退避重置（MQTT 封顶 30 s、串流重开唤醒退避中 MQTT）。长断网告警（G2，`4353b35`）：`main/def/NetLostConfig.hpp` 默认启用、阈值 300 s（10–3600 s）、监视 PDP/NTRIP/MQTT（位掩码），持久化于 cfg；OLED 网络类告警页 + `PatternId::kNetLost`（LED 1 s/1 s，可选每 5 s 两短声 100/100/100/100+4600 ms），优先级 1，低于围栏报警（`main/modules/indicator/IndicatorModule.cpp`、`AlarmCoordinator`） | **D2 服务端阻断 3×5/5 PASS**（仅断 caster ≤5.16 s、仅断 broker ≤4.37 s 且退避 30 s 封顶 `29.8 s`、双断 ≤11.10 s 且实证 NTRIP 重开将 29.85 s 退避 MQTT 在 4.12 s 唤醒）；**D3 `net reset` 5/5 恢复 11.4–12.5 s**（EC600U 冷复位占 ~9.7 s）；B8 实机 PASS。2026-12-15 用户判定按现有实测结果合格（双断 11.10 s、模组冷复位 11.4–12.5 s 予以接受，不再按 ≤10 s 验收）；D1 射频断接作为补充测试保留，不阻塞本项。断网告警配置入口随 G6 开放（见 §5） | PASS |
 | 007 | 充电时不自动开机 | 🟡 | 充电待机模式 `BootMode::kChargeStandby`，长按才开机（`main/modules/power/PowerModule.cpp:577`、B2/B3/PW1） | 客户 2.4.0.9 现象未复现；B2 硬关断、注入类项未测 | 部分 |
@@ -36,8 +36,8 @@
 
 | 状态 | 数量 | REQ |
 |---|---:|---|
-| ✅ 已满足 | 8 | 001、005、006、009、010、015、016、017 |
-| 🟡 部分满足 | 7 | 004、007、008、014、018、021、022 |
+| ✅ 已满足 | 9 | 001、004、005、006、009、010、015、016、017 |
+| 🟡 部分满足 | 6 | 007、008、014、018、021、022 |
 | ❌ 未开始 | 0 | — |
 | ⛔ 非固件/不考虑 | 7 | 002、003、011、012、013、019、020 |
 
@@ -58,7 +58,7 @@
 | G7 | 面向客户的 API 正式文档 | 008、005 | G4、G6 结论；本地围栏完整测试 | 部分 |
 | G8 | PointPerfect Flex 实网联调 | 021 | 覆盖区内外场 | 🟡 已合入 `main`（PR #9 `f6745e7`）：2026-12-17 认证/TLS/数据链路 PASS，室外经中继达 Float；无 GGA 计费问题已由 G13 解决；剩余覆盖区内 RTK Fixed 验证 |
 | G9 | 外置喇叭 v2 协商、四音型映射（`kLimitsSounds = 4U`）、远程报警与断链提示；连接由喇叭侧上位机扫描发起，RTK 以配对窗口确认或白名单准入 | 001、010、022 | ADR-0027 E2 | ✅ 台架核心闭环（`4cd8570`、`947dff7`）：B1–B7 双板实机全 PASS（含远程 MQTT `alarm.remote` 与 3 s+10 s 非计划断链），外置喇叭 100% 音量室外实测 `≥85 dB(A)@1 m` PASS；2026-12-15 室外仅光静默联调 PASS，G9 闭环 |
-| G10 | 补测：报警时延 ≤1 s（✅ 2026-12-15 室外 F1–F3 20/20，`crossing_lat_ms` ≤529 ms；端到端声光同步效果 2026-12-18 用户确认通过）、40 点满长与满 10 槽（✅ 2026-12-18 `fix/stack-headroom` OTA 复测全 PASS，`link=1,088 B`/`oled=1,008 B`/堆 `min=55,412 B`，`docs/reports/HIL-fence-40pt-10slots.md`）、断电恢复、充电不开机复现 | 004、007 | 台架/外场 HIL 授权 | 时延、声光同步与 40 点满 10 槽全 PASS；余断电恢复与充电不开机复现 |
+| G10 | 补测：报警时延 ≤1 s（✅ 2026-12-15 室外 F1–F3 20/20，`crossing_lat_ms` ≤529 ms；端到端声光同步效果 2026-12-18 用户确认通过）、40 点满长与满 10 槽（✅ 2026-12-18 `fix/stack-headroom` OTA 复测全 PASS，`link=1,088 B`/`oled=1,008 B`/堆 `min=55,412 B`，`docs/reports/HIL-fence-40pt-10slots.md`）、断电恢复（✅ 2026-12-18 单槽 6 注入点 put 物理断电 PASS，`docs/reports/HIL-fence-powerloss.md`）、充电不开机复现 | 004、007 | 台架/外场 HIL 授权 | 时延、声光同步、40 点满 10 槽与单槽断电恢复全 PASS；余充电不开机复现 |
 | G11 | 网络恢复时延：测量断网→PDP→NTRIP 串流→MQTT 在线各阶段耗时，链路恢复后立即重试（不沿用旧退避），给出最坏恢复时间 | 006、021 | 2026-12-15 用户判定现有恢复时间合格，D1 射频断接为补充测试 | 已合入 integ（`0987d81`），**D2 服务端阻断 3×5/5 PASS**（仅断 caster ≤5.16 s、仅断 broker ≤4.37 s + 30 s 退避封顶、双断 ≤11.10 s + NTRIP 立即唤醒退避 MQTT）、**D3 `net reset` 5/5 实测 11.4–12.5 s**；REQ-006 已验收；D1 射频断接作为补充项 |
 | G12 | ~~蓝牙音频到 Peltor 耳机可行性评估~~：2026-12-15 用户决定不考虑，报警音频由外置喇叭承担 | 013 | — | 取消 |
 | G13 | NTRIP 连接管理：会话内 0 字节且无有效 GGA 时挂起至有定位立即重连；有 GGA 仍静默时 30 s→300 s 退避（任务卡 `docs/tasks/G13-ntrip-conn-mgmt.md`） | 021、017 | 网页/MQTT 状态字段待协议确认 | ✅ 已合入 `main`（PR #11 `57320b2`）：全量门禁 69/69 PASS，室内/窗边/真实 PointPerfect 中继 HIL PASS（`docs/reports/G13-ntrip-conn.md`） |
@@ -75,7 +75,7 @@
 待确认：
 1. G6：开放范围已按 §5 采纳（配对策略不新增修改，断网告警开放），已写 [ADR-0030](../adr/ADR-0030-mqtt-remote-config.md)；`cfg.keys/get/set` 协议细节待服务器同事评审。
 2. G13：网页 WS / MQTT 遥测是否新增 NTRIP `wait`/`remaining_ms`/`silent_count` 状态字段待定。
-3. 剩余 HIL 项：D1（需射频屏蔽箱/衰减器，室内单拔 4G 天线 67 s 仍 `csq=16–17` 未掉线）、C4 `tls_setup`（需 UFS 故障注入夹具）、写槽后/`meta` 前物理断电恢复、充电不开机复现、022 多机一致性、覆盖区内 PointPerfect RTK Fixed。（注：40 点满长与满 10 槽堆/栈复测已随 `fix/stack-headroom` OTA 复测 PASS；B4 低电瞬态压降误锁与误断 MQTT 已由 `d02acef` 随 PR #4 合入，无充电器板型软件复位电量倒跌已由 `fix/battery-reboot-soc` PR #6 `35ec98a` 合入；F1–F3 与 B5 仅光、C5、A5–A7 与 B3/G5 对照均已实机 PASS。）
+3. 剩余 HIL 项：D1（需射频屏蔽箱/衰减器，室内单拔 4G 天线 67 s 仍 `csq=16–17` 未掉线）、C4 `tls_setup`（需 UFS 故障注入夹具）、充电不开机复现（写槽后/`meta` 前物理断电恢复已于 2026-12-18 PASS）、022 多机一致性、覆盖区内 PointPerfect RTK Fixed。（注：40 点满长与满 10 槽堆/栈复测已随 `fix/stack-headroom` OTA 复测 PASS；B4 低电瞬态压降误锁与误断 MQTT 已由 `d02acef` 随 PR #4 合入，无充电器板型软件复位电量倒跌已由 `fix/battery-reboot-soc` PR #6 `35ec98a` 合入；F1–F3 与 B5 仅光、C5、A5–A7 与 B3/G5 对照均已实机 PASS。）
 
 ## 5. G6 远程配置开放范围（REQ-018，2026-12-15 用户采纳，正式定义见 [ADR-0030](../adr/ADR-0030-mqtt-remote-config.md)）
 
