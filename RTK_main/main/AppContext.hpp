@@ -83,9 +83,9 @@ enum class BootTask : uint8_t {
 
 /** 固件唯一上下文：拥有 BootArena、DataCenter、全部模块实例与执行器控制存储；全零静态初值落入 .bss。 */
 struct AppContext {
-    // 蓝牙模式 kLink 实测围栏写入余 864 B；Wi-Fi 模式 F3b 经 WebModule 同步写入围栏 NVS 曾在 4096 B 下余 400 B，
-    // 仅 Wi-Fi 模式扩至 5120 B（蓝牙模式无开销），保障 kLink 余栈 >1 KB。
-    static constexpr size_t kLinkStackBytes = 3584;
+    // 蓝牙模式 40 点×10 槽围栏写入叠加 NVS 换页曾在 3584 B 下实测余 512 B 压线（HIL-fence-40pt-10slots.md），
+    // 扩至 4096 B 以保持 ~1 KB 安全余量；Wi-Fi 模式 F3b 同步写入围栏 NVS 扩至 5120 B。
+    static constexpr size_t kLinkStackBytes = 4096;
     static constexpr size_t kWifiLinkStackBytes = 5120;
     // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kIo 余 1184 B，收紧 512 B 仍留 ~700 B 余量。
     // G6-5 HIL：cfg 协议 + 承载组 TLS→明文试连在 4096 B 下 kNet 峰值 3200 B（3072 B 时栈溢出重启），故恢复 4096 B 留 ~900 B。

@@ -45,7 +45,8 @@ constinit ScreenBuff *s_active_fb = nullptr;
 constinit board::Sh1106 s_panel{};
 constinit oled::UiController s_ui_ctrl{};
 constinit oled::ModalFrame s_modal_frame{};
-// OLED 单任务独占整帧快照，名称缓冲从刷新热路径栈帧移到静态 DRAM。
+// OLED 单任务独占整帧快照，视图模型与名称缓冲从刷新热路径栈帧移到静态 DRAM。
+constinit oled::ViewModel s_view_model{};
 constinit oled::AlarmSnapshot s_alarm_snapshot{};
 constinit oled::Marquee s_marquee{};
 constinit oled::NtripView s_ntrip_view{};
@@ -126,11 +127,23 @@ void sendBufferHal(ScreenBuff fb) noexcept
 #endif
 
 /**
+ * @brief 重置 OLED 单任务独占静态视图模型，避免刷新热路径在栈上构造整份 ViewModel
+ * @retval 已恢复默认初值的静态视图模型引用
+ * @note 仅 oled 任务调用，不阻塞，非 ISR。
+ */
+[[nodiscard]] oled::ViewModel &resetViewModel() noexcept
+{
+    static constexpr oled::ViewModel kDefaultViewModel{};
+    s_view_model = kDefaultViewModel;
+    return s_view_model;
+}
+
+/**
  * @brief 读取供电状态及本次关机进度。
  * @param app: 应用上下文（只读访问）。
  * @param[out] vm: 目标视图模型。
  */
-void collectPowerStatus(const AppContext &app, oled::ViewModel &vm) noexcept
+[[gnu::noinline]] void collectPowerStatus(const AppContext &app, oled::ViewModel &vm) noexcept
 {
     const PowerSnapshot pwr = app.data.powerStatus.read();
     vm.powerActive = pwr.active;
@@ -162,7 +175,8 @@ void collectPowerStatus(const AppContext &app, oled::ViewModel &vm) noexcept
  * @param[out] vm: 目标视图模型
  * @note 仅 collectViewModel 调用，不访问硬件外设。
  */
-void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::ViewModel &vm) noexcept
+[[gnu::noinline]] void collectCommStatus(const AppContext &app, const SystemStatus &sys,
+                                         oled::ViewModel &vm) noexcept
 {
     vm.btReady = sys.btReady;
     vm.wifiReady = vm.radioMode == RadioMode::kWifiConfig &&
@@ -350,34 +364,41 @@ void collectCommStatus(const AppContext &app, const SystemStatus &sys, oled::Vie
  * @param[out] vm: 目标视图模型
  * @note 仅 collectViewModel 调用，不访问硬件外设。
  */
-void collectGnssStatus(const AppContext &app, oled::ViewModel &vm) noexcept
+[[gnu::noinline]] void collectGnssStatus(const AppContext &app, oled::ViewModel &vm) noexcept
 {
-    const GnssStatus gs = app.data.gnssStatus.read();
-    const auto position = app.data.gnssFix.read();
-    const auto &fix = position.fix;
-    const GnssWorkModeStatus wm = app.data.gnssWorkMode.read();
-    vm.gnssEnabled = gs.enabled;
-    vm.gnssState = gs.state;
-    vm.gnssModel = gs.model;
-    oled::sanitizeCopy(cstrView(gs.fwVersion.data()), vm.gnssFwVer);
-    vm.fixValid = fix.valid;
-    vm.fixQuality = fix.quality;
-    vm.utcValid = (fix.utc.year != 0U) || (fix.utc.hour != 0U) || (fix.utc.minute != 0U) ||
-                  (fix.utc.ms != 0U) || (fix.valid && (fix.updateMs != 0U));
-    vm.utcHour = fix.utc.hour;
-    vm.utcMinute = fix.utc.minute;
-    vm.utcSecond = static_cast<uint8_t>((fix.utc.ms / kMsPerSec) % kSecPerMin);
-    vm.latE9 = fix.latE9;
-    vm.lonE9 = fix.lonE9;
-    vm.altMm = fix.altMm;
-    vm.satsUsed = fix.satsUsed;
-    vm.hdopX100 = fix.hdopX100;
-    vm.diffAgeDs = fix.diffAgeDs;
-    vm.hAccMm = position.hAccMm;
-    vm.workModeActive = wm.active;
-    vm.workMode = wm.mode;
-    vm.workModeState = wm.state;
-    vm.workModeElapsedS = wm.elapsedS;
+    {
+        const GnssStatus gs = app.data.gnssStatus.read();
+        vm.gnssEnabled = gs.enabled;
+        vm.gnssState = gs.state;
+        vm.gnssModel = gs.model;
+        oled::sanitizeCopy(cstrView(gs.fwVersion.data()), vm.gnssFwVer);
+    }
+    {
+        const auto position = app.data.gnssFix.read();
+        const auto &fix = position.fix;
+        vm.fixValid = fix.valid;
+        vm.fixQuality = fix.quality;
+        vm.utcValid = (fix.utc.year != 0U) || (fix.utc.hour != 0U) || (fix.utc.minute != 0U) ||
+                      (fix.utc.ms != 0U) || (fix.valid && (fix.updateMs != 0U));
+        vm.utcHour = fix.utc.hour;
+        vm.utcMinute = fix.utc.minute;
+        // 余数在 0..59 范围内，窄化至 uint8_t 安全。
+        vm.utcSecond = static_cast<uint8_t>((fix.utc.ms / kMsPerSec) % kSecPerMin);
+        vm.latE9 = fix.latE9;
+        vm.lonE9 = fix.lonE9;
+        vm.altMm = fix.altMm;
+        vm.satsUsed = fix.satsUsed;
+        vm.hdopX100 = fix.hdopX100;
+        vm.diffAgeDs = fix.diffAgeDs;
+        vm.hAccMm = position.hAccMm;
+    }
+    {
+        const GnssWorkModeStatus wm = app.data.gnssWorkMode.read();
+        vm.workModeActive = wm.active;
+        vm.workMode = wm.mode;
+        vm.workModeState = wm.state;
+        vm.workModeElapsedS = wm.elapsedS;
+    }
 }
 #endif
 
@@ -831,7 +852,7 @@ uint32_t OledModule::handleRebootQuiesce(uint32_t nowMs, RebootBanner banner) no
     }
 
     const int64_t frameStartUs = esp_timer_get_time();
-    oled::ViewModel vm{};
+    oled::ViewModel &vm = resetViewModel();
     collectViewModel(nowMs, vm);
     static_cast<void>(s_ui_ctrl.step(nowMs, {}, vm, false));
     const oled::UiRenderState rstate = s_ui_ctrl.renderState(nowMs);
@@ -927,7 +948,7 @@ uint32_t OledModule::refreshOnce(uint32_t nowMs, bool forceFull, bool renderFram
     }
 
     const int64_t frameStartUs = esp_timer_get_time();
-    oled::ViewModel vm{};
+    oled::ViewModel &vm = resetViewModel();
     collectViewModel(nowMs, vm);
     auto dec = processUiInput(context_->data.uiEvents, nowMs, vm);
 

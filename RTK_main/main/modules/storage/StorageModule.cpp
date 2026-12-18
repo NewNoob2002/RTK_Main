@@ -44,6 +44,16 @@ struct BearerScratch {
 };
 constinit BearerScratch s_bearer{};
 
+/** @brief NTRIP 组写的大对象草稿区。 @note 仅 kLink 顺序使用、不可重入；放静态区以消除 setNtripGroupCmd 在蓝牙 kLink 栈上的大栈帧。 */
+struct NtripScratch {
+    NtripPatch patch{};
+    cellular::NtripConfig previous{};
+    cellular::NtripConfig cfg{};
+    store::NtripRecord record{};
+    std::array<uint8_t, sizeof(store::NtripRecord)> raw{};
+};
+constinit NtripScratch s_ntrip{};
+
 /** @brief 把候选中的承载字段覆盖到正式 MQTT 配置副本。 @param from: 候选配置。 @param[in,out] to: 正式配置副本，其余字段保持。 @note 纯函数。 */
 void copyBearerFields(const mqtt::Config &from, mqtt::Config &to) noexcept
 {
@@ -1620,27 +1630,29 @@ void StorageModule::setHeightCmd(const fw::Command &cmd, fw::CommandResult &resu
 
 namespace {
 
-/** @brief 保存完整记录，写前对称校验并以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK、ESP_ERR_INVALID_ARG 或 NVS 错误。 */
-esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
+/** @brief 保存完整记录，写前对称校验并以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK、ESP_ERR_INVALID_ARG 或 NVS 错误。 @note 仅 kLink 顺序调用，复用静态草稿区避免在 NVS 提交前叠加栈帧。 */
+[[gnu::noinline]] esp_err_t saveNtrip(const cellular::NtripConfig &cfg) noexcept
 {
-    const store::NtripRecord record{
-        .fields = {.host = cfg.host,
-                   .mount = cfg.mount,
-                   .user = cfg.user,
-                   .pass = cfg.pass,
-                   .portLo = static_cast<uint8_t>(cfg.port & UINT8_MAX), // 保留低 8 位。
-                   .portHi = static_cast<uint8_t>(cfg.port >> 8U),       // u16 的高 8 位。
-                   .enable = static_cast<uint8_t>(cfg.enable),           // bool 转换为 0 或 1。
-                   .interval = cfg.ggaIntervalS,
-                   .source = static_cast<uint8_t>(cfg.source)}, // 枚举底层为 u8。
-        .tls = cfg.tls,
-        .rev2 = cfg.rev2,
-        .caCustom = cfg.caCustom}; // bool 转换为 0 或 1。
+    static constexpr store::NtripRecord kEmptyRecord{};
+    auto &record = s_ntrip.record;
+    record = kEmptyRecord;
+    record.fields.host = cfg.host;
+    record.fields.mount = cfg.mount;
+    record.fields.user = cfg.user;
+    record.fields.pass = cfg.pass;
+    record.fields.portLo = static_cast<uint8_t>(cfg.port & UINT8_MAX); // 保留低 8 位。
+    record.fields.portHi = static_cast<uint8_t>(cfg.port >> 8U);       // u16 的高 8 位。
+    record.fields.enable = static_cast<uint8_t>(cfg.enable);           // bool 转换为 0 或 1。
+    record.fields.interval = cfg.ggaIntervalS;
+    record.fields.source = static_cast<uint8_t>(cfg.source); // 枚举底层为 u8。
+    record.tls = static_cast<uint8_t>(cfg.tls);              // bool 转换为 0 或 1。
+    record.rev2 = static_cast<uint8_t>(cfg.rev2);            // bool 转换为 0 或 1。
+    record.caCustom = static_cast<uint8_t>(cfg.caCustom);    // bool 转换为 0 或 1。
     if (!store::validRecord(record)) {
         return ESP_ERR_INVALID_ARG;
     }
-    const auto raw = std::bit_cast<std::array<uint8_t, sizeof(record)>>(record);
-    return store::writeBlob(store::kNtripRecordKey, raw);
+    std::memcpy(s_ntrip.raw.data(), &record, sizeof(record));
+    return store::writeBlob(store::kNtripRecordKey, s_ntrip.raw);
 }
 
 /** @brief 合并 NTRIP 基础字段。 @param patch: 已校验补丁。 @param[in,out] cfg: 当前配置。 */
@@ -1745,46 +1757,47 @@ void StorageModule::setNtripGroupCmd(const fw::Command &cmd, fw::CommandResult &
     }
     uint32_t token = 0U;
     std::memcpy(&token, cmd.args.data(), sizeof(token));
-    const auto patch = data.ntripPatch.read();
-    if (token == 0U || token != patch.token ||
+    auto &scratch = s_ntrip;
+    scratch.patch = data.ntripPatch.read();
+    if (token == 0U || token != scratch.patch.token ||
         token != data.ntripToken.load(std::memory_order_acquire)) {
         result.status = fw::Result::kTimeout;
         return;
     }
     constexpr uint16_t kKnownMask = 0xFFU | kNtripPhoneExtPatch;
-    if (patch.mask == 0U || (patch.mask & ~kKnownMask) != 0U) {
+    if (scratch.patch.mask == 0U || (scratch.patch.mask & ~kKnownMask) != 0U) {
         result.status = fw::Result::kInvalidArg;
         return;
     }
-    auto previous = data.ntripConfig.read();
-    if (!checkNtripMqttPreconditions(cmd, patch, previous, result)) {
+    scratch.previous = data.ntripConfig.read();
+    if (!checkNtripMqttPreconditions(cmd, scratch.patch, scratch.previous, result)) {
         return;
     }
-    auto cfg = previous;
+    scratch.cfg = scratch.previous;
     // TLS、Rev2 与基础字段在同一事务中合并，
     // 整条记录只写一次 NVS，避免 TLS 开关与地址分两次生效。
-    applyNtripRecordPatch(patch, cfg);
-    if ((patch.mask & kNtripTlsPatch) != 0U) {
-        cfg.tls = patch.value.tls;
+    applyNtripRecordPatch(scratch.patch, scratch.cfg);
+    if ((scratch.patch.mask & kNtripTlsPatch) != 0U) {
+        scratch.cfg.tls = scratch.patch.value.tls;
     }
-    if ((patch.mask & kNtripRev2Patch) != 0U) {
-        cfg.rev2 = patch.value.rev2;
+    if ((scratch.patch.mask & kNtripRev2Patch) != 0U) {
+        scratch.cfg.rev2 = scratch.patch.value.rev2;
     }
-    if ((patch.mask & kNtripCaCustomPatch) != 0U) {
-        cfg.caCustom = patch.value.caCustom;
+    if ((scratch.patch.mask & kNtripCaCustomPatch) != 0U) {
+        scratch.cfg.caCustom = scratch.patch.value.caCustom;
     }
-    if (previous == cfg) {
+    if (scratch.previous == scratch.cfg) {
         result.status = fw::Result::kOk;
         return;
     }
-    const esp_err_t saved = saveNtrip(cfg);
+    const esp_err_t saved = saveNtrip(scratch.cfg);
     if (saved != ESP_OK) {
         result.status = store::mapStoreError(saved);
         return;
     }
-    data.ntripConfig.write(cfg);
-    previous.caCustom = cfg.caCustom;
-    if (previous != cfg) {
+    data.ntripConfig.write(scratch.cfg);
+    scratch.previous.caCustom = scratch.cfg.caCustom;
+    if (scratch.previous != scratch.cfg) {
         cfgChanged(settings::CfgGroup::kNtrip, settings::cfgCaller(cmd));
     }
     result.status = fw::Result::kOk;

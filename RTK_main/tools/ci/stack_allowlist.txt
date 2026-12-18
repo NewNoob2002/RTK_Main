@@ -21,7 +21,6 @@ main/modules/web/WebDiagnostics.cpp              buildDiagFrame            1248 
 main/modules/web/WebOta.cpp                      handleOtaPost              576  # httpd OTA POST 处理
 
 # 存储与配置记录编解码（启动任务 / kLink / kIo）
-main/modules/storage/StorageModule.cpp           setNtripGroupCmd          1280  # NTRIP 配置组批量写入缓冲
 main/modules/storage/StorageModule.cpp           loadNtripConfig           1200  # 启动期 NTRIP 记录解码（含 $part$0）
 main/modules/storage/StorageModule.cpp           stageBearer                560  # 承载组双写暂存缓冲
 main/modules/storage/MqttSettings.cpp            loadRecordFrom             944  # 启动期 MQTT 记录读取解码
@@ -32,9 +31,6 @@ main/modules/ca/CaVerify.cpp                     parse|constprop           1088 
 main/modules/ca/CaStore.cpp                      app::ca::load              656  # 启动期 CA 槽读取校验
 
 # OLED 渲染任务（kTaskStackBytes = 3072 B，整条调用链另由 root-budget 护栏约束）
-main/modules/oled/OledModule.cpp                 collectBaseViewModel       800  # OLED 基础视图模型采集
-main/modules/oled/OledModule.cpp                 refreshOnce                784  # OLED 单帧刷新快照
-main/modules/oled/OledModule.cpp                 handleRebootQuiesce        736  # OLED 重启静默横幅刷新
 main/modules/oled/OledModule.cpp                 collectSatSummary          576  # OLED 卫星摘要采集
 
 # 启动、网络与通信模块
