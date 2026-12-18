@@ -1,6 +1,6 @@
 # HIL 报告 — 围栏单槽写入物理断电恢复（REQ-004 剩余项，F1-PL）
 
-- 日期：2026-12-18；任务卡 `docs/tasks/F1-fence-powerloss-hil.md`；分支 `feat/fence-powerloss-hil`（基于 `main@892261d`）。
+- 日期：2026-12-18；任务卡（已归档）`git show efd558e:RTK_main/docs/tasks/F1-fence-powerloss-hil.md`；分支 `feat/fence-powerloss-hil`（基于 `main@892261d`，PR #13 合入 `efd558e`）。
 - 设备：P2-1825L0001（SN `1825L0001`，P2 v1.41），固件 `V3.1.4 git=892261d-dirty elf=d794dea2`（DEV 档位），经软路由 Web OTA 写入 `app1`（`HTTP 200`，59.0 s）；USB 串口下载因板上无自动进下载电路失败（`Failed to connect to ESP32: No serial data received`）。
 - 断电方式：人工同时拔电池与 USB，约 5 s 后复电开机（`reset reason power-on`）。
 - 脚本：`python3 -I tools/hil/fence_powerloss_hil.py --serial /dev/serial/by-id/usb-1a86_USB_Single_Serial_5857010879-if00 --slot 9 --ops put --auto`。每轮先写旧值 `pl_old`，设注入点后写新值 `pl_new`，停住即断电；复电后比对目标槽、其他槽与 `set_ver`，再写 `pl_post` 并做第二次断电核对持久化。

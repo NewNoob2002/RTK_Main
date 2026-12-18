@@ -1,6 +1,8 @@
 # ADR-0008 代码组织与编码规范重整（参考 X-TRACK）
 
 状态：已实施（R0–R8a 已合入 main，`719580f`～`7850095`）
+
+> 注（2026-12-18）：本文引用的 `docs/CODING-STYLE.md` 已在 `f1239b9` 删除，可机械检查的条款并入 `tools/ci/arch_lint.py`（A1–A25），判断性规则保留在 `AGENTS.md` §2；原文用 `git show f1239b9^:RTK_main/docs/CODING-STYLE.md` 取回。
 日期：2026-11-12
 
 ## 1. 背景
