@@ -146,10 +146,6 @@ struct ViewModel {
     gnss::Model gnssModel = gnss::Model::kUnknown;
     bool fixValid = false;
     gnss::FixQuality fixQuality = gnss::FixQuality::kUnknown;
-    bool utcValid = false;
-    uint8_t utcHour = 0U;
-    uint8_t utcMinute = 0U;
-    uint8_t utcSecond = 0U;
     int64_t latE9 = 0;
     int64_t lonE9 = 0;
     int32_t altMm = 0;
@@ -884,18 +880,10 @@ void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept;
  * @param vm: 视图数据
  * @param[out] topOut: 顶行输出缓冲（`Font_8_16` 大字水平精度，如 `0.02m`；无解 `NO FIX`）
  * @param[out] botOut: 底行输出缓冲（卫星数与差分龄期，如 `21/29 A1s`；龄期未知 `A--`）
- * @note 纯函数，不分配堆。UTC 已移到顶栏，见 formatStatusUtc。
+ * @note 纯函数，不分配堆。
  */
 void formatDialRightSummary(const ViewModel &vm, std::span<char> topOut,
                             std::span<char> botOut) noexcept;
-
-/**
- * @brief 格式化表盘顶栏 UTC 时间（如 `12:34Z`，无有效 UTC 时为 `--:--Z`）
- * @param vm: 视图数据（utcValid / utcHour / utcMinute）
- * @param[out] out: 输出 NUL 结尾缓冲（至少 7 字节）
- * @note 纯整数运算，不分配堆。
- */
-void formatStatusUtc(const ViewModel &vm, std::span<char> out) noexcept;
 
 /**
  * @brief 格式化 1e-9 度定点经纬度（如 `"31.230415N"` 或 `"121.473701E"`，无浮点）

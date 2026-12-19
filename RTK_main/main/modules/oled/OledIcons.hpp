@@ -35,6 +35,26 @@ inline constexpr std::array<uint8_t, 7U> kWarn7x8 = {
     0x60U, 0x58U, 0x46U, 0x5FU, 0x46U, 0x58U, 0x60U,
 };
 
+/** 7x8 差分活跃实心菱形图标（近期收到 RTCM 差分数据时显示）。 */
+inline constexpr std::array<uint8_t, 7U> kDiffActive7x8 = {
+    0x08U, 0x1CU, 0x3EU, 0x7FU, 0x3EU, 0x1CU, 0x08U,
+};
+
+/** 7x8 无差分空心菱形图标（无近期差分数据时显示，不附来源字母）。 */
+inline constexpr std::array<uint8_t, 7U> kDiffIdle7x8 = {
+    0x08U, 0x14U, 0x22U, 0x41U, 0x22U, 0x14U, 0x08U,
+};
+
+/** 8x8 实心云图标（4G 板型 MQTT 已在线）。 */
+inline constexpr std::array<uint8_t, 8U> kCloudSolid8x8 = {
+    0x30U, 0x7CU, 0x7EU, 0x7EU, 0x7EU, 0x7CU, 0x78U, 0x30U,
+};
+
+/** 8x8 空心云图标（4G 板型 MQTT 已配置且非 idle 但未在线）。 */
+inline constexpr std::array<uint8_t, 8U> kCloudHollow8x8 = {
+    0x30U, 0x4CU, 0x42U, 0x42U, 0x42U, 0x44U, 0x48U, 0x30U,
+};
+
 /** 5x8 充电闪电图标（电量旁）。 */
 inline constexpr std::array<uint8_t, 5U> kBolt5x8 = {
     0x18U, 0x1CU, 0x7EU, 0x38U, 0x18U,

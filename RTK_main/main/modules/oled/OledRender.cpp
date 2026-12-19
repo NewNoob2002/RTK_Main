@@ -1,6 +1,6 @@
-// OLED WouoUI 图形渲染器（OL4，P2 精致视觉改版）：自检打勾动画、表盘（顶栏 UTC / 大字精度 / 四角取景框
-// Dock）、统一全宽列表子页（10 px 合并页头 + 反色胶囊光标）、充电待机、长按胶囊浮层、25% Bayer 弹窗、
-// 关机原因与图标里程碑、分级硬直角告警、展开错峰过渡。
+// OLED WouoUI 图形渲染器（OL4，P2 精致视觉改版）：自检打勾动画、表盘（顶栏卫星/告警/差分/射频/4G/云/电源 /
+// 大字精度 / 四角取景框 Dock）、统一全宽列表子页（10 px 合并页头 + 反色胶囊光标）、充电待机、长按胶囊浮层、
+// 25% Bayer 弹窗、关机原因与图标里程碑、分级硬直角告警、展开错峰过渡。
 // 仅 OLED 任务或主机测试单线程串行调用；无 IDF/硬件依赖，无浮点、不分配堆，非 ISR。
 // 堆档位：禁止区；本文件不分配堆。
 #include "cellular/NtripClient.hpp"
@@ -40,7 +40,12 @@ constexpr size_t kGnssTagBufBytes = kGnssFwBufBytes + 16U;
 constexpr size_t kWaitBufBytes = 12U;
 constexpr size_t kSubSatHdrBufBytes = 20U;
 
-// 10 px 状态栏像素常量（表盘与统一子页共用）。
+// 10 px 状态栏像素常量（表盘顶栏）。
+// 4G 版型分区（0..127）：
+//   卫星 0–7、计数 9–20、告警 23–29、差分 32–43（图标 32–38 + 来源 40–43）、
+//   BT/Wi-Fi 46–57（图标 46–53 + 计数 55–57）、4G 60–82（格 60–70 + 标签 72–78 + 收发箭头 80–82）、
+//   云 85–92、USB 95–99、电池 102–126，col 127 留空。
+// 非 4G 版型隐藏 4G 与云，BT/Wi-Fi 收拢到 81–92（图标 81–88 + 计数 90–92）。
 constexpr int16_t kBatBoxW = 23;
 constexpr int16_t kBatBoxH = 8;
 constexpr int16_t kBatTipX1 = 23;
@@ -52,19 +57,45 @@ constexpr int16_t kBatSegStepX = 4; // 格距：格宽 3 + 间隙 1
 constexpr int16_t kBatSegW = 3;
 constexpr int16_t kBatSegY = 2;
 constexpr int16_t kBatFillH = 4;
-constexpr int16_t kStatusSatTextX = 10;
+constexpr int16_t kStatusSatTextX = 9;
 constexpr int16_t kStatusSatTextW = 12;
-constexpr int16_t kStatusWarnX = 22;
-constexpr int16_t kStatusTimeX = 29; // UTC `HH:MMZ` 共 6 字符 36 px，占 29–64
-constexpr int16_t kStatusRadioWithCellularX = 66;
-constexpr int16_t kStatusRadioWithoutCellularX = 86;
-constexpr int16_t kStatusCellularBarsX = 74;
-constexpr int16_t kStatusCellularTagX = 86;
+constexpr int16_t kStatusWarnX = 23;
+constexpr int16_t kStatusDiffIconX = 32;
+constexpr int16_t kStatusDiffTagX = 40;
+constexpr int16_t kStatusDiffTagY = 2;
+constexpr int16_t kStatusDiffTagW = 4;
+constexpr int16_t kStatusDiffTagH = 5;
+constexpr int16_t kStatusRadioWithCellularX = 46;
+constexpr int16_t kStatusRadioWithoutCellularX = 81;
+constexpr int16_t kStatusRadioCountOffX = 9; // 8 px 图标 + 1 px 间隔
+constexpr int16_t kStatusRadioCountY = 3;
+constexpr int16_t kStatusCellularBarsX = 60;
+constexpr int16_t kStatusCellularTagX = 72;
+constexpr int16_t kStatusCellularArrowX = 80;
+constexpr int16_t kStatusCloudX = 85;
 constexpr int16_t kStatusBoltX = 95;
 constexpr int16_t kBoltW = 5;
 constexpr int16_t kIcon7W = 7;
 constexpr int16_t kIcon8H = 8;
+constexpr int16_t kMiniDigitW = 3;
+constexpr int16_t kMiniDigitH = 5;
+constexpr uint8_t kMaxSingleDigit = 9U;
+constexpr unsigned kDecimalBase = 10U;
 constexpr int16_t kStatusBatIconX = 102; // 102–126（含正极凸起），最后一列留空。
+
+// 3×5 紧凑数字字形（列主序，供三位卫星数与 BT/Wi-Fi 连接数共用）。
+constexpr std::array<std::array<uint8_t, kMiniDigitW>, kDecimalBase> kMiniDigits3x5{{
+    {0x1FU, 0x11U, 0x1FU},
+    {0x12U, 0x1FU, 0x10U},
+    {0x1DU, 0x15U, 0x17U},
+    {0x15U, 0x15U, 0x1FU},
+    {0x07U, 0x04U, 0x1FU},
+    {0x17U, 0x15U, 0x1DU},
+    {0x1FU, 0x15U, 0x1DU},
+    {0x01U, 0x01U, 0x1FU},
+    {0x1FU, 0x15U, 0x1FU},
+    {0x17U, 0x15U, 0x1FU},
+}};
 
 // 开机自检页像素常量。
 constexpr uint8_t kBootCapsuleR = 3U;
@@ -380,33 +411,18 @@ void drawStatusSatNumber(Canvas &clip, int16_t y, uint8_t value) noexcept
         return;
     }
 
-    constexpr int16_t kDigitW = 3;
-    constexpr int16_t kDigitH = 5;
-    constexpr unsigned kDecimal = 10U;
-    // 3×5 数字按列存放，三位数使用 3×3 + 2 个间隔共 11 列。
-    static constexpr std::array<std::array<uint8_t, kDigitW>, kDecimal> kDigits{{
-        {0x1FU, 0x11U, 0x1FU},
-        {0x12U, 0x1FU, 0x10U},
-        {0x1DU, 0x15U, 0x17U},
-        {0x15U, 0x15U, 0x1FU},
-        {0x07U, 0x04U, 0x1FU},
-        {0x17U, 0x15U, 0x1DU},
-        {0x1FU, 0x15U, 0x1DU},
-        {0x01U, 0x01U, 0x1FU},
-        {0x1FU, 0x15U, 0x1FU},
-        {0x17U, 0x15U, 0x1FU},
-    }};
     int16_t x = 0;
-    for (const unsigned divisor : {kHundreds, kDecimal, 1U}) {
-        const auto digit = (value / divisor) % kDecimal;
-        WouoUI_CanvasDrawBMP(&clip, x, static_cast<int16_t>(y + 1), kDigitW, kDigitH,
-                             kDigits[digit].data(), 1U);
-        x += kDigitW + 1;
+    for (const unsigned divisor : {kHundreds, kDecimalBase, 1U}) {
+        const auto digit = (value / divisor) % kDecimalBase;
+        // y 为动画帧偏移（±8 px），加 1 仍在 int16_t 安全范围。
+        WouoUI_CanvasDrawBMP(&clip, x, static_cast<int16_t>(y + 1), kMiniDigitW, kMiniDigitH,
+                             kMiniDigits3x5[digit].data(), 1U);
+        x += kMiniDigitW + 1;
     }
 }
 
 /**
- * @brief 在 10–21 列绘制卫星数或未知占位，裁剪滚动过程中的新旧数字。
+ * @brief 在 9–20 列绘制卫星数或未知占位，裁剪滚动过程中的新旧数字。
  * @param canvas: 状态栏所在画布。
  * @param state: 计数滚动状态。
  * @param vm: GNSS 状态与当前计数。
@@ -499,8 +515,8 @@ void drawProgressRing(Canvas &canvas, int16_t cx, int16_t cy, uint16_t progressQ
 }
 
 /**
- * @brief 在 74–84 列绘制底边对齐的蜂窝格，在 86–92 列绘制 SIM 错误或 4G。
- *        每格宽 2 列、隔 1 列；会话箭头位于标识上方第 0–3 行。
+ * @brief 在 60–70 列绘制底边对齐的蜂窝格，72–78 列绘制 SIM 错误或 4G，80–82 列上下叠画收发箭头。
+ *        每格宽 2 列、隔 1 列；TX 上箭头占第 0–3 行，RX 下箭头占第 5–8 行，中间留 1 px。
  * @param canvas: 目标画布。
  * @param state: 信号格和动画时刻。
  * @param net: 蜂窝快照。
@@ -517,12 +533,14 @@ void drawCellularIcon(Canvas &canvas, const UiRenderState &state, const NetView 
     constexpr int16_t kMinBarHeight = 3;
     constexpr int16_t kGlyphW = 3;
     constexpr int16_t kCrossH = 3;
+    constexpr int16_t kArrowH = 4;
     constexpr int16_t k4gW = 7;
     constexpr int16_t k4gH = 5;
     constexpr int16_t kBarBottom = 9;
     const auto active = (state.nowMs / kSignalSearchFrameMs) % kSignalBarCount;
     const bool registered = icon == CellularIcon::kSignal || icon == CellularIcon::kPdp;
     for (uint8_t i = 0U; i < kSignalBarCount; ++i) {
+        // 格号 0..3，x/h/y 均在 0..127 安全范围内。
         const auto x = static_cast<int16_t>(kStatusCellularBarsX + i * kBarStepX);
         const auto h = std::max(kMinBarHeight, static_cast<int16_t>(2 + i * 2));
         const auto y = static_cast<int16_t>(kBarBottom - h);
@@ -533,29 +551,116 @@ void drawCellularIcon(Canvas &canvas, const UiRenderState &state, const NetView 
         } else {
             // 两列画闭合轮廓会变成满格，留空右列中部便于区分未点亮的格。
             WouoUI_CanvasDrawLine_V(&canvas, x, y, kBarBottom - 1);
+            // x ≤ 68，加 1 不溢出 int16_t。
             WouoUI_CanvasDrawPoint(&canvas, static_cast<int16_t>(x + 1), y);
+            // x ≤ 68，加 1 不溢出 int16_t。
             WouoUI_CanvasDrawPoint(&canvas, static_cast<int16_t>(x + 1), kBarBottom - 1);
         }
     }
     constexpr std::array<uint8_t, 7U> k4g{0x0EU, 0x08U, 0x1FU, 0U, 0x1FU, 0x11U, 0x1DU};
     constexpr std::array<uint8_t, 3U> kCross{0x05U, 0x02U, 0x05U};
-    constexpr int16_t kTagY = 4;
-    constexpr int16_t kArrowRight = kStatusCellularTagX + k4gW - kGlyphW;
+    constexpr int16_t kTagY = 3;
+    constexpr int16_t kCrossY = 4;
+    constexpr int16_t kTxArrowY = 0;
+    constexpr int16_t kRxArrowY = 5;
     if (icon == CellularIcon::kSimError) {
-        WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kTagY, kGlyphW, kCrossH, kCross.data(),
+        WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kCrossY, kGlyphW, kCrossH, kCross.data(),
                              1U);
     } else if (icon == CellularIcon::kPdp) {
         WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kTagY, k4gW, k4gH, k4g.data(), 1U);
         constexpr std::array<uint8_t, 3U> kTxArrow{0x02U, 0x0FU, 0x02U};
         constexpr std::array<uint8_t, 3U> kRxArrow{0x04U, 0x0FU, 0x04U};
         if (net.ntripTx) {
-            WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, 0, kGlyphW, kTagY, kTxArrow.data(),
-                                 1U);
+            WouoUI_CanvasDrawBMP(&canvas, kStatusCellularArrowX, kTxArrowY, kGlyphW, kArrowH,
+                                 kTxArrow.data(), 1U);
         }
         if (net.ntripRx) {
-            WouoUI_CanvasDrawBMP(&canvas, kArrowRight, 0, kGlyphW, kTagY, kRxArrow.data(), 1U);
+            WouoUI_CanvasDrawBMP(&canvas, kStatusCellularArrowX, kRxArrowY, kGlyphW, kArrowH,
+                                 kRxArrow.data(), 1U);
         }
     }
+}
+
+/**
+ * @brief 绘制状态栏差分数据指示（32–43 列）：有差分画实心菱形+来源字母（N/P），无差分画空心菱形。
+ * @param canvas: 目标画布。
+ * @param vm: 视图数据（diffSource）。
+ * @note 不分配堆。
+ */
+void drawStatusDiff(Canvas &canvas, const ViewModel &vm) noexcept
+{
+    constexpr std::array<uint8_t, kStatusDiffTagW> kGlyphN{0x1FU, 0x02U, 0x04U, 0x1FU};
+    constexpr std::array<uint8_t, kStatusDiffTagW> kGlyphP{0x1FU, 0x05U, 0x05U, 0x02U};
+    if (vm.diffSource == DiffSource::kUnknown) {
+        WouoUI_CanvasDrawBMP(&canvas, kStatusDiffIconX, kHeaderTextY, kIcon7W, kIcon8H,
+                             icons::kDiffIdle7x8.data(), 1U);
+        return;
+    }
+    WouoUI_CanvasDrawBMP(&canvas, kStatusDiffIconX, kHeaderTextY, kIcon7W, kIcon8H,
+                         icons::kDiffActive7x8.data(), 1U);
+    const auto &tagGlyph = (vm.diffSource == DiffSource::kNtrip) ? kGlyphN : kGlyphP;
+    WouoUI_CanvasDrawBMP(&canvas, kStatusDiffTagX, kStatusDiffTagY, kStatusDiffTagW,
+                         kStatusDiffTagH, tagGlyph.data(), 1U);
+}
+
+/**
+ * @brief 绘制状态栏射频图标及已连设备数（宽 12 px：8 px 图标 + 1 px 间隔 + 3×5 数字）。
+ * @param canvas: 目标画布。
+ * @param radioX: 射频图标起始列（有 4G 时 46，无 4G 时 81）。
+ * @param vm: 视图数据（radioMode / btReady / btSessions / wifiClients）。
+ * @note 连接数为 0 时不画数字；>9 显示 9。不分配堆。
+ */
+void drawStatusRadio(Canvas &canvas, int16_t radioX, const ViewModel &vm) noexcept
+{
+    uint8_t count = 0U;
+    if (vm.radioMode == RadioMode::kWifiConfig) {
+        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H,
+                             icons::kWifi8x8.data(), 1U);
+        count = vm.wifiClients;
+    } else if (vm.btReady) {
+        const uint8_t *btBmp =
+            (vm.btSessions > 0U) ? icons::kBtConn8x8.data() : icons::kBtWait8x8.data();
+        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H, btBmp, 1U);
+        count = vm.btSessions;
+    } else {
+        return;
+    }
+    if (count > 0U) {
+        const uint8_t digit = std::min(count, kMaxSingleDigit);
+        // radioX ≤ 81，加 kStatusRadioCountOffX（9）仍在 0..127 范围内。
+        WouoUI_CanvasDrawBMP(&canvas, static_cast<int16_t>(radioX + kStatusRadioCountOffX),
+                             kStatusRadioCountY, kMiniDigitW, kMiniDigitH,
+                             kMiniDigits3x5[digit].data(), 1U);
+    }
+}
+
+/**
+ * @brief 在 85–92 列绘制 4G 板型 MQTT 云端连接图标（在线实心云、已配置未在线空心云、未配置/idle 不画）。
+ * @param canvas: 目标画布。
+ * @param net: 蜂窝与 MQTT 视图。
+ * @note 仅当蜂窝图标可见时显示；不分配堆。
+ */
+void drawStatusCloud(Canvas &canvas, const NetView &net) noexcept
+{
+    if (cellularIcon(net) == CellularIcon::kHidden) {
+        return;
+    }
+    if (net.mqttConnected) {
+        WouoUI_CanvasDrawBMP(&canvas, kStatusCloudX, kHeaderTextY, kIcon8H, kIcon8H,
+                             icons::kCloudSolid8x8.data(), 1U);
+        return;
+    }
+    if (net.mqtt == nullptr || net.mqtt->state == nullptr) {
+        return;
+    }
+    // 状态文本来自 OledModule.cpp 的 mqttStateText：仅未启用时为 "OFF"；
+    // 已启用但未上线（IDLE 等待 PDP、CONNECTING、BACKOFF、CLOSING）都画空心云。
+    const std::string_view mqttState{net.mqtt->state};
+    if (mqttState.empty() || mqttState == "OFF") {
+        return;
+    }
+    WouoUI_CanvasDrawBMP(&canvas, kStatusCloudX, kHeaderTextY, kIcon8H, kIcon8H,
+                         icons::kCloudHollow8x8.data(), 1U);
 }
 
 /**
@@ -572,13 +677,14 @@ void drawDashedRule(Canvas &canvas, int16_t y) noexcept
 }
 
 /**
- * @brief 绘制表盘固定状态栏：卫星数、告警、UTC 时间、射频/蜂窝、USB 与 5 格电池。
- *        卫星 0–7、计数 10–21、告警 22–28、UTC 29–64。蜂窝可见时 BT/Wi-Fi
- *        位于 66–73，隐藏时使用 86–93。USB 槽 95–99，电池 102–126。
+ * @brief 绘制表盘固定状态栏：卫星数、告警、差分指示、射频+连接数、4G/云、USB 与 5 格电池。
+ *        分区（4G 可见时）：卫星 0–7、计数 9–20、告警 23–29、差分 32–43、
+ *        BT/Wi-Fi+数 46–57、4G 格+标签+收发箭头 60–82、云 85–92、USB 95–99、电池 102–126。
+ *        无 4G 时隐藏 4G 与云，BT/Wi-Fi+数收拢至 81–92。
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据
- * @note 解状态已在中部大字显示，顶栏中间改显示 UTC（无效时 `--:--Z`）以免重复。不分配堆。
+ * @note 图标间至少 1 px、组间至少 2 px，不分配堆。
  */
 void drawStatusBar(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
@@ -590,29 +696,21 @@ void drawStatusBar(Canvas &canvas, const UiRenderState &state, const ViewModel &
                              icons::kWarn7x8.data(), 1U);
     }
 
-    std::array<char, kShortBufBytes> utc{};
-    formatStatusUtc(vm, utc);
-    drawText(canvas, kStatusTimeX, kHeaderTextY, Font_6_8, viewOf(utc));
+    drawStatusDiff(canvas, vm);
 
     const int16_t radioX = cellularIcon(vm.net) == CellularIcon::kHidden
                                ? kStatusRadioWithoutCellularX
                                : kStatusRadioWithCellularX;
-    // 射频状态图标：Wi-Fi 模式画 Wi-Fi 扇形，蓝牙模式区分已连接/待机。
-    if (vm.radioMode == RadioMode::kWifiConfig) {
-        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H,
-                             icons::kWifi8x8.data(), 1U);
-    } else if (vm.btReady) {
-        const uint8_t *btBmp =
-            (vm.btSessions > 0U) ? icons::kBtConn8x8.data() : icons::kBtWait8x8.data();
-        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H, btBmp, 1U);
-    }
+    drawStatusRadio(canvas, radioX, vm);
+
+    drawCellularIcon(canvas, state, vm.net);
+    drawStatusCloud(canvas, vm.net);
 
     if (vm.usbPresent) {
         const auto &usbIcon = isEffectiveCharging(vm) ? icons::kBolt5x8 : icons::kPlug5x8;
         WouoUI_CanvasDrawBMP(&canvas, kStatusBoltX, kHeaderTextY, kBoltW, kIcon8H, usbIcon.data(),
                              1U);
     }
-    drawCellularIcon(canvas, state, vm.net);
     drawBatteryIcon(canvas, kStatusBatIconX, kHeaderTextY, state.batBars);
     drawDashedRule(canvas, kHeaderLineY);
 }
@@ -979,7 +1077,7 @@ void drawDock(Canvas &canvas, const UiRenderState &state, bool cellular) noexcep
 }
 
 /**
- * @brief 渲染主表盘（顶栏 UTC + 大字解状态 + 大字水平精度 + 卫星/龄期 + 取景框 Dock）
+ * @brief 渲染主表盘（顶栏状态 + 大字解状态 + 大字水平精度 + 卫星/龄期 + 取景框 Dock）
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据

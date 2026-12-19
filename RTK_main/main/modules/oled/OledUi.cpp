@@ -1255,20 +1255,6 @@ bool formatHorizontalAcc(bool fixValid, uint32_t hAccMm, std::span<char> out) no
     return true;
 }
 
-void formatStatusUtc(const ViewModel &vm, std::span<char> out) noexcept
-{
-    if (out.empty()) {
-        return;
-    }
-    if (!vm.utcValid) {
-        sanitizeCopy("--:--Z", out);
-        return;
-    }
-    static_cast<void>(std::snprintf(out.data(), out.size(), "%02u:%02uZ",
-                                    static_cast<unsigned>(vm.utcHour),
-                                    static_cast<unsigned>(vm.utcMinute)));
-}
-
 void formatCoordE9(int64_t degE9, char posHemisphere, char negHemisphere, bool valid,
                    std::span<char> out) noexcept
 {
