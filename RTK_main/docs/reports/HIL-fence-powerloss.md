@@ -20,6 +20,22 @@
 - `after:meta`：首次断电后复电正常，脚本已继续写 `pl_post` 并提示第二次断电；此后脚本随会话中断被终止，本轮判定未打印。用户确认 6 轮/12 次已足够，决定不重跑、标记通过。终态：`set_ver=93`，9 号槽 `pl_post` ver 32，0 号槽不变。
 - 全部有效轮次启动日志均无启动守卫计数，存储正常加载。
 
+## 1.2 2026-12-19 补测：单槽 `del` 6 注入点（`main@b99c891`）
+
+- 固件：`V3.1.4 git=b99c891 elf=23d89b20`（DEV 档位，`app0`），串口 `/dev/serial/by-id/usb-1a86_USB_Single_Serial_5857010879-if00` @ 2 Mbaud；0 号槽预置对照围栏 `keep0`（3 点，`ver=1`）。
+- 脚本：`python3 -u -I tools/hil/fence_powerloss_hil.py --serial /dev/serial/by-id/usb-1a86_USB_Single_Serial_5857010879-if00 --slot 9 --ops del --auto`，耗时 11 m 53 s，共 6 点 × 2 次 = 12 次物理断电，**6/6 PASS**，全程零错误、无启动守卫计数。
+
+| 注入点（单槽 del） | 期望 | `set_ver` 变化 | 断电次数 | 结果 |
+| --- | --- | --- | ---: | --- |
+| `before:pending` | 旧值保留，`set_ver` 不变 | 2 → 2 | 2 | **PASS** |
+| `after:pending` | 旧值保留，`set_ver` 不变 | 4 → 4 | 2 | **PASS** |
+| `before:slot` | 旧值保留，`set_ver` 不变 | 6 → 6 | 2 | **PASS** |
+| `after:slot` | 槽 9 删除，`set_ver` +1 | 8 → 9 | 2 | **PASS** |
+| `before:meta` | 槽 9 删除（按 `pending` 前滚），`set_ver` +1 | 11 → 12 | 2 | **PASS** |
+| `after:meta` | 槽 9 删除，`set_ver` +1 | 14 → 15 | 2 | **PASS** |
+
+- 终态：`set_ver=16`，0 号对照槽 `keep0`（`ver=1`）全程完好，9 号槽 `pl_post`（`ver=15`），`ca info` 两槽均 `valid`，`sys heap` `min=58,648 B`。
+
 ## 2. 发现：启动守卫与快速连续断电
 
 - 首轮矩阵在 `after:pending` 第二次断电后 FAIL（`state changed across second power cycle`），原因不是围栏恢复：`BootConfig` 启动守卫把上电后未满 `CONFIG_RTK_BOOT_STABLE_S=30` s 的断电计为启动失败，满 3 次进入 `safeDefaults`（日志 `Boot failed 3 times, using default settings`），`StorageModule` 此时不初始化围栏（`fence list` 为 `set_ver=0`，`fence get` 为 `io-error`）；满 5 次会切换 OTA 槽。首次调试轮的“上电后存储未加载”也是同一原因。
@@ -30,6 +46,6 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 单槽 del 的 6 个注入点 | NOT_RUN（用户决定 put 6 轮足够） |
-| 任务卡原定每点 3 轮 | NOT_RUN（实际每点 1 轮） |
+| 单槽 del 的 6 个注入点 | **PASS**（2026-12-19 补测 6/6，见 §1.2） |
+| 任务卡原定每点 3 轮 | NOT_RUN（实际 put/del 各每点 1 轮） |
 | MQTT 批量 `fence.sync` `before:meta`/`after:meta` 切组断电 | NOT_RUN |
