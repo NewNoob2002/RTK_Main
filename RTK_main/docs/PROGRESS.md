@@ -93,7 +93,7 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 ## 3. 待补的硬件验证（HIL）
 
-- REQ-007 充电不开机：用户 2026-12-18 确认当前固件充电不启动外设、充电待机中按键可开机；2026-12-18 HIL（`docs/reports/HIL-req007-charge-standby.md`，`1825L0001`，无 SGM41513 走 `usb_src=gpio`）C1/C3–C8/C10(1 h) PASS；C9 发现充电待机启动计入启动守卫（30 s 内插拔 3 次进 `safeDefaults`），`fix/charge-standby-boot-guard` 修复后复测 PASS；同分支把 main 任务栈调到 4,096 B（IDF v6.1.1 构建 3,584 B 启动即溢出）。剩 C2 低/满电、其他充电源、`usb_src=i2c` 路径、跨充满 NOT_RUN；充电期间显示电量停在 69% 与冷启动电量偏低待查。REQ-022 多机一致性 2026-12-18 用户人工测试 PASS。
+- REQ-007 充电不开机：用户 2026-12-18 确认当前固件充电不启动外设、充电待机中按键可开机；2026-12-18 HIL（`docs/reports/HIL-req007-charge-standby.md`，`1825L0001`，无 SGM41513 走 `usb_src=gpio`）C1/C3–C8/C10(1 h) PASS；C9 发现充电待机启动计入启动守卫（30 s 内插拔 3 次进 `safeDefaults`），`fix/charge-standby-boot-guard` 修复后复测 PASS；同分支把 main 任务栈调到 4,096 B（IDF v6.1.1 构建 3,584 B 启动即溢出）；用户确认此前 C10 停在 69% 为 PC USB 口供电问题，切换充电器后正常。剩 C2 低/满电、`usb_src=i2c` 路径、跨充满 NOT_RUN。REQ-022 多机一致性 2026-12-18 用户人工测试 PASS。
 - C5a：外场基站自测与基站 RTCM → 手机（见 `docs/reports/C5a.md` 末尾）。
 - G-CM680：RTCM 注入未测；所有 RTCM 共用最后一个周期、`nmea bad` 每 5 s 加 1 的原因未查明、`unlog com1` 返回 ERROR。
 - W0：CM680 星座 MASK/UNMASK 未验证，`gnss.const.*` 暂不支持。
@@ -107,12 +107,12 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 - O2：Survey（手机网络 RTCM）场景按用户决定未在 P2 测（P2 少用 Survey，后续产品适配）。Nav 在搜星质量差时主动取消订阅（mask=0x00），属 App 约定，待反馈 App 开发。PSRAM 构建（`CONFIG_SPIRAM=y`）在 app_fw `kAtomicUsable` static_assert 失败（既有问题；P2 无 PSRAM）。
 - WV2：台架天线在室内，Satellites/Position 有星、有解时的真机显示未验证（仅 mock）；真实 Android/iOS 强制门户窗口未测；OTA 408 后浏览器重投风险未测；WebKit E2E 只在容器内手动跑过。
 - N2：各子卡 HIL 步骤未逐项执行；Survey 断开后设备 NTRIP 未自动恢复的现象（疑 0x12 写入 `ntrip.enable=0`）未复核。
-- F1/F1b/F2（已合入 `main` `95993ff`，详见 `docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）及室外码 1/2/4 打点与进出报警均已通过；2026-12-18 补测 40 点 `0x61` 度分满长导入（含 41 点闭合去重、第 11 槽拒收、400 点最大误差 `1.42e-14°`）与满 10 槽堆/栈复测，首轮发现 `link=512 B`/`oled=480 B` 偏紧，经 `fix/stack-headroom` 瘦身 `OledModule`/`setNtripGroupCmd` 并扩蓝牙 `kLink` 至 4,096 B 后 OTA 复测全部 PASS（`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）；写槽后/`meta` 前物理断电恢复于 2026-12-18 经 DEV 注入点补测 PASS（单槽 `put` 6 注入点，`docs/reports/HIL-fence-powerloss.md`，PR #13 合入 `efd558e`）；剩余未测项：码 1/2/4 原始帧字节抓取、单槽 `del` 6 注入点与 MQTT 批量 `fence.sync` 切组断电（NOT_RUN）。另：开机 30 s 内连续断电 3 次触发启动守卫 `safeDefaults` 时 `StorageModule` 不加载围栏（既有设计），是否让围栏在 `safeDefaults` 下仍加载待评估。
+- F1/F1b/F2（已合入 `main` `95993ff`，详见 `docs/reports/F1F2-HIL.md`）：F2 全部 6 项台架 HIL（含 Wi-Fi 模式 `warning="1"/"2"` 报警与 WS 联动）及室外码 1/2/4 打点与进出报警均已通过；2026-12-18 补测 40 点 `0x61` 度分满长导入（含 41 点闭合去重、第 11 槽拒收、400 点最大误差 `1.42e-14°`）与满 10 槽堆/栈复测，首轮发现 `link=512 B`/`oled=480 B` 偏紧，经 `fix/stack-headroom` 瘦身 `OledModule`/`setNtripGroupCmd` 并扩蓝牙 `kLink` 至 4,096 B 后 OTA 复测全部 PASS（`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）；写槽后/`meta` 前物理断电恢复于 2026-12-18～12-19 经 DEV 注入点补测 PASS（单槽 `put` 6 注入点与单槽 `del` 6 注入点全部 6/6 PASS，`docs/reports/HIL-fence-powerloss.md`，PR #13 合入 `efd558e`）；剩余未测项：码 1/2/4 原始帧字节抓取、MQTT 批量 `fence.sync` 切组断电（NOT_RUN）。另：开机 30 s 内连续断电 3 次触发启动守卫 `safeDefaults` 时 `StorageModule` 不加载围栏（既有设计），是否让围栏在 `safeDefaults` 下仍加载待评估。
 - N2g / 室外 FIX 峰值复测（`docs/tasks/BACKLOG-n2-hil-observations.md`）：Nav NTRIP 页密码回填与 Status 映射已实现，SingularNav 页面显示与保存行为待 HIL；室外 RTK FIX 下 Nav 卫星页 + 0x11 运行 10 min 的缓冲/堆峰值复测未做。
 - NW1：蓝牙模式下的交接延迟与 40 点 `fence.put` 前后对比未测（仅 4G MQTT `fence.list/get/patch` A/B）。
 - N3c/NW2（`docs/reports/HIL-n3c-nw2.md`）：0x33 设置后物理断电重启保持、真实 Nav App 2.0.0 物联网平台页显示已于 2026-12-04 由用户人工确认通过；现场 MQTT 密码超过 0x33 密码字段 15 B 上限，App 无法设置该密码，只能经 Web/控制台，需告知 App；NW1 旧镜像 `last_error=5` 历史根因只复现了候选机制（CA 不匹配→`open:5`），原镜像无法确证。
-- CA1+CA2（`docs/reports/HIL-ca1-ca2.md`，合入 `8f6cd86`）：二轮 HIL 已实测通过多槽冷启动/EC600U 2–4 证链/verify-http 20/20/WS 并发/C6/0x33，B16/B17b 修复后终轮与 E1–E10/D2/D3 人工项经用户确认回归完成（终轮串口日志未落盘）；D4（`freset` 保留 `ca`）、D5（双次 OTA 切槽）、C4（BT 室内无时钟过期拒收）及 `production` 只读补测未执行；G3 BT 上传期 `largest=31,744 B`（距 32,768 B 差 1,024 B，叠加 BT 既有堆债务）。
-- CA3（MQTT `cfg.ca.*` 远程两段提交与回滚，契约见 `docs/protocol/mqtt/ca3/README.md`）：P2 + EC600U 实机 HIL 已于 2026-12-08 完成，16/16 PASS（`docs/reports/HIL-ca3.md`，含 H5 UFS 缺失与 H6 真实断电补测）。仍未覆盖：H2 Wi-Fi“仅新根”一步；真实手机 App 的蓝牙 `0x34` 界面操作。
+- CA1+CA2（`docs/reports/HIL-ca1-ca2.md`，合入 `8f6cd86`）：二轮 HIL 已实测通过多槽冷启动/EC600U 2–4 证链/verify-http 20/20/WS 并发/C6/0x33，B16/B17b 修复后终轮与 E1–E10/D2/D3 人工项经用户确认回归完成（终轮串口日志未落盘）；2026-12-18～12-19 于 `main@b99c891` 补测 **D4（`freset` 保留 `ca`）、D5（双次 OTA 切槽 `app0 → app1 → app0`，串口切槽路径）、C4（BT `0x34` 过期证书拒收 `result=7`）与 `production` 档只读补测全部 PASS**（见 `docs/reports/HIL-ca1-ca2.md` §5），CA1/CA2 遗留用例已清零；G3 BT 上传期 `largest=31,744 B`（距 32,768 B 差 1,024 B，叠加 BT 既有堆债务）。
+- CA3（MQTT `cfg.ca.*` 远程两段提交与回滚，契约见 `docs/protocol/mqtt/ca3/README.md`）：P2 + EC600U 实机 HIL 已于 2026-12-08 完成，16/16 PASS（`docs/reports/HIL-ca3.md`，含 H5 UFS 缺失与 H6 真实断电补测）；真实手机 App 蓝牙 `0x34` 界面操作已于 2026-12-18 由用户手动测试通过。仍未覆盖：H2 Wi-Fi“仅新根”一步。
 
 ## 4. 未合入分支
 
