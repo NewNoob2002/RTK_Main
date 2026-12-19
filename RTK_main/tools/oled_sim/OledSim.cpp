@@ -41,6 +41,9 @@ struct Options {
 struct Simulator {
     ViewModel model{};
     AlarmSnapshot alarm{};
+    std::array<char, cellular::kIpBytes> simIp{};
+    NtripView simNtrip{};
+    MqttView simMqtt{};
     UiController controller{};
     ScreenBuff frame{};
     bool statusBarValid = false;
@@ -103,8 +106,36 @@ struct Simulator {
         model.usbPresent = model.charging = scene == 3U || scene == 11U;
         if (scene == 11U) {
             model.net.phase = cellular::Phase::kReady;
+            model.net.sim = cellular::SimStatus::kReady;
+            model.net.reg = cellular::RegStatus::kHome;
             model.net.csq = 23U;
             model.net.supported = model.net.enabled = model.net.pdpUp = true;
+            model.net.ntripConnected = true;
+            model.net.mqttConnected = true;
+            model.net.ntripRx = true;
+            model.net.ntripTx = true;
+            model.diffSource = DiffSource::kNtrip;
+            sanitizeCopy("860123456789012", model.net.imei);
+            sanitizeCopy("898604**********7890", model.net.maskedIccid);
+            sanitizeCopy("10.128.42.19", simIp);
+            model.net.ip = &simIp;
+
+            simNtrip = {};
+            sanitizeCopy("rtk.ntrip.example:2101", simNtrip.caster);
+            sanitizeCopy("RTCM33_GRCE", simNtrip.mount);
+            sanitizeCopy("142.8 KB", simNtrip.bytes);
+            sanitizeCopy("0.4s", simNtrip.age);
+            simNtrip.ntripState = cellular::NtripState::kStreaming;
+            simNtrip.ntripError = cellular::NtripError::kNone;
+            model.net.ntrip = &simNtrip;
+
+            simMqtt = {};
+            simMqtt.state = "ONLINE";
+            sanitizeCopy("mqtt.rtk-cloud.example:8883", simMqtt.server);
+            sanitizeCopy("3s (42)", simMqtt.lastTx);
+            sanitizeCopy("12s F-1", simMqtt.lastRx);
+            sanitizeCopy("v3", simMqtt.fenceVer);
+            model.net.mqtt = &simMqtt;
         }
         if (scene == 6U || scene == 10U) {
             model.radioMode = RadioMode::kWifiConfig;
@@ -128,16 +159,15 @@ struct Simulator {
             sanitizeCopy("56:78:9A", model.btPeerLabel);
         }
         if (model.fixValid) {
-            model.utcValid = true;
-            model.utcHour = 12U;
-            model.utcMinute = 34U;
-            model.utcSecond = 56U;
             model.latE9 = 37123456789LL;
             model.lonE9 = 127123456789LL;
             model.altMm = 12800;
             model.hAccMm = 20U;
             model.hdopX100 = 90U;
             model.diffAgeDs = 10U;
+            if (scene != 11U) {
+                model.diffSource = DiffSource::kPhone;
+            }
             model.satsUsed = 21U;
             model.satsVisible = 29U;
             model.satGroups = {{{8U, 6U}, {8U, 7U}, {7U, 5U}, {6U, 3U}}};
@@ -501,6 +531,10 @@ struct Keyboard {
                 sim.keyDown(uiMs);
             } else if (key >= SDLK_1 && key <= SDLK_9) {
                 sim.setScene(static_cast<unsigned>(key - SDLK_0), uiMs);
+            } else if (key == SDLK_0) {
+                // 0 键映射场景 11（4G 板型 + NTRIP/MQTT），交互模式也能进入 NET 页。
+                constexpr unsigned kCellularScene = 11U;
+                sim.setScene(kCellularScene, uiMs);
             }
         } else if (event->type == SDL_KEYUP && key == SDLK_SPACE && pressed) {
             sim.keyUp();

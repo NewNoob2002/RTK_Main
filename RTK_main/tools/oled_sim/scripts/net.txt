@@ -1,0 +1,70 @@
+# NET 4G/NTRIP/MQTT 导航与 6 项 Dock 验证脚本：
+# 表盘(6 项 Dock 选中 NET) -> NET 摘要 -> 4G 详情(含滚动与页头返回) -> NTRIP -> MQTT(含滚动) -> 页头返回表盘
+0 scene 11
+3000 check dialplate
+# 从 SAT(0) 单击 5 次移至 NET(5)
+3050 short
+3450 short
+3850 short
+4250 short
+4650 short
+5250 shot net-dial
+# 双击进入 NET 摘要页
+5350 short
+5450 short
+6000 check net
+6000 shot net-summary
+# 双击第 0 行进入 4G 详情页
+6100 short
+6200 short
+6700 check net_4g
+6700 shot net-4g
+# 下移 4 次触发滚动（查看 IP/OPER/IMEI）
+6800 short
+7200 short
+7600 short
+8000 short
+8600 shot net-4g-scrolled
+# 继续下移 5 次落到页头焦点（subSelected == 9）
+8700 short
+9100 short
+9500 short
+9900 short
+10300 short
+10900 shot net-4g-back
+# 页头双击返回 NET 摘要（恢复选中第 0 行 4G）
+11000 short
+11100 short
+11600 check net
+# 单击 1 次选中 NTRIP(1)，双击进入 NTRIP 详情
+11700 short
+12200 short
+12300 short
+12800 check net_ntrip
+12800 shot net-ntrip
+# 只读行双击快捷返回 NET 摘要（恢复选中第 1 行 NTRIP）
+12900 short
+13000 short
+13500 check net
+# 单击 1 次选中 MQTT(2)，双击进入 MQTT 详情
+13600 short
+14100 short
+14200 short
+14700 check net_mqtt
+14700 shot net-mqtt
+# 下移 3 次触发滚动（查看 TX/RX/FENCE）
+14800 short
+15200 short
+15600 short
+16200 shot net-mqtt-scrolled
+# 只读行双击快捷返回 NET 摘要（恢复选中第 2 行 MQTT）
+16300 short
+16400 short
+16900 check net
+# 单击 1 次落到 NET 摘要页头焦点（subSelected == 3）
+17000 short
+17600 shot net-summary-back
+# 页头双击收回表盘
+17700 short
+17800 short
+18400 check dialplate

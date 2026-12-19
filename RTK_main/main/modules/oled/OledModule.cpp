@@ -33,7 +33,6 @@ namespace {
 constexpr UBaseType_t kOledTaskPriority = 1U; // 低于 kLink(10)/kIo(9)/console(2)，绝不抢占业务
 constexpr BaseType_t kOledTaskCore = 1;       // 绑 Core 1，远离 Core 0 的 BT/Wi-Fi/GNSS/console
 constexpr uint32_t kMsPerSec = 1000U;
-constexpr uint32_t kSecPerMin = 60U;
 constexpr size_t kBdaSuffixByte0 = 3U;
 constexpr size_t kBdaSuffixByte1 = 4U;
 constexpr size_t kBdaSuffixByte2 = 5U;
@@ -359,7 +358,7 @@ void sendBufferHal(ScreenBuff fb) noexcept
 
 #if RTK_GNSS_ENABLED
 /**
- * @brief 收集 GNSS 定位、UTC 时间与工作模式只读状态到视图模型
+ * @brief 收集 GNSS 定位与工作模式只读状态到视图模型
  * @param app: 应用上下文（只读访问）
  * @param[out] vm: 目标视图模型
  * @note 仅 collectViewModel 调用，不访问硬件外设。
@@ -378,12 +377,6 @@ void sendBufferHal(ScreenBuff fb) noexcept
         const auto &fix = position.fix;
         vm.fixValid = fix.valid;
         vm.fixQuality = fix.quality;
-        vm.utcValid = (fix.utc.year != 0U) || (fix.utc.hour != 0U) || (fix.utc.minute != 0U) ||
-                      (fix.utc.ms != 0U) || (fix.valid && (fix.updateMs != 0U));
-        vm.utcHour = fix.utc.hour;
-        vm.utcMinute = fix.utc.minute;
-        // 余数在 0..59 范围内，窄化至 uint8_t 安全。
-        vm.utcSecond = static_cast<uint8_t>((fix.utc.ms / kMsPerSec) % kSecPerMin);
         vm.latE9 = fix.latE9;
         vm.lonE9 = fix.lonE9;
         vm.altMm = fix.altMm;

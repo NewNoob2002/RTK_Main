@@ -24,52 +24,56 @@
 7400 short
 7950 shot pos-scrolled
 8050 short
-8150 short
-8650 check dialplate
-8700 short
+8450 short
+9050 shot pos-back
 9150 short
 9250 short
-9750 check comm
-9750 shot comm
-9850 short
+9750 check dialplate
+9800 short
 10250 short
-10650 short
-11050 short
-11150 short
-11650 check dialplate
-11700 short
+10350 short
+10850 check comm
+10850 shot comm
+10950 short
+11350 short
+11750 short
 12150 short
 12250 short
-12750 check device
-12750 shot device
-12850 short
+12750 check dialplate
+12800 short
 13250 short
-13650 short
-14050 short
-14600 shot device-scrolled
-14700 short
-14800 short
-15300 check dialplate
-15350 short
+13350 short
+13850 check device
+13850 shot device
+13950 short
+14350 short
+14750 short
+15150 short
+15700 shot device-scrolled
 15800 short
 15900 short
-16400 check power
-16400 shot power
-16500 short
+16400 check dialplate
+16450 short
 16900 short
-17300 short
-17850 shot power-scrolled
-17950 short
-18350 short
-18450 short
-18950 check dialplate
-19050 key_down
-20550 shot hold-overlay
-20750 key_up
-21050 check dialplate
-21150 long
-22150 shot power-off-confirm
-22850 short
-22950 short
-23100 check shutdown
-24000 shot shutdown
+17000 short
+17500 check power
+17500 shot power
+17600 short
+18000 short
+18400 short
+18950 shot power-scrolled
+19050 short
+19650 shot power-back
+19750 short
+19850 short
+20350 check dialplate
+20450 key_down
+21950 shot hold-overlay
+22150 key_up
+22450 check dialplate
+22550 long
+23550 shot power-off-confirm
+24250 short
+24350 short
+24500 check shutdown
+25400 shot shutdown

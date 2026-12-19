@@ -896,8 +896,8 @@ void testPacingAndPerf() noexcept
     CHECK(perf.recent(5000U).frames == 0U);
 }
 
-/** @brief 顶栏像素在转场中复用，即使此时电池变化也只修改内容区。 */
-void testTransitionRetainsStatusBar() noexcept
+/** @brief 页头每帧重绘：转场中电量格变化立即反映在顶部页头，且不再依赖上一帧复用。 */
+void testTransitionRedrawsHeader() noexcept
 {
     auto vm = makeHealthyVm();
     ScreenBuff fb{};
@@ -913,7 +913,10 @@ void testTransitionRetainsStatusBar() noexcept
     state.nowMs = 1250U;
     state.batBars = board::BatteryBarsView{.bars = 1U}; // 电量格变化（OL7 不再画百分比）
     CHECK(renderUi(state, vm, fb, true));
-    CHECK(std::ranges::equal(fb[0], header));
+    CHECK(!std::ranges::equal(fb[0], header)); // previousStatusBar 已弃用，页头随状态重绘
+    ScreenBuff ignored{};
+    CHECK(renderUi(state, vm, ignored, false));
+    CHECK(std::ranges::equal(fb[0], ignored[0])); // 复用提示不影响页头像素
     state.transition = nullptr;
     CHECK(renderUi(state, vm, fb, true));
     CHECK(!std::ranges::equal(fb[0], header));
@@ -999,18 +1002,94 @@ void testCommAndPairing() noexcept
     CHECK(twice(39000U).action.action == OledAction::kNone);
     CHECK(ui.renderState(39000U).modal == UiModal::kNone);
 
-    // BT 保持 4 项。Wi-Fi 展示 SSID 与地址，Back 仍可达，Mode 动作保持现有语义。
+    // Wi-Fi 展示 Mode/STA/SSID/IP 四项，再多一次单击到页头 `< BACK`，双击返回；Mode 动作语义不变。
     static_cast<void>(once(39200U));
     static_cast<void>(once(39600U));
     CHECK(twice(40100U).page == OledPage::kDialplate);
     vm.radioMode = RadioMode::kWifiConfig;
     CHECK(twice(40700U).page == OledPage::kSubComm);
     CHECK(twice(41300U).action.action == OledAction::kBluetooth);
-    for (uint32_t i = 0U; i < 3U; ++i) {
+    for (uint32_t i = 0U; i < 4U; ++i) {
         static_cast<void>(once(41400U + i * 400U));
         CHECK(ui.subSelected() == i + 1U);
     }
-    CHECK(twice(42700U).page == OledPage::kDialplate);
+    CHECK(ui.subSelected() == subListRowCount(OledPage::kSubComm, vm)); // 光标落在页头 BACK
+    CHECK(twice(43300U).page == OledPage::kDialplate);
+}
+
+/** @brief 子页光标可循环到页头 `< BACK`，页头反色且双击返回；列表不再有末尾 Back 行。 */
+void testSubHeaderBackNavigation() noexcept
+{
+    auto vm = makeHealthyVm();
+    CHECK(subListRowCount(OledPage::kSubPos, vm) == kSubPosRows);
+    CHECK(subListRowCount(OledPage::kSubDevice, vm) == kSubDeviceRows);
+    CHECK(subListRowCount(OledPage::kSubPower, vm) == kSubPowerRows);
+    CHECK(subListRowCount(OledPage::kSubNet, vm) == kSubNetRows);
+    CHECK(subListRowCount(OledPage::kDialplate, vm) == 0U);
+
+    UiController ui{};
+    ui.reset(board::BootMode::kNormal, 0U);
+    const std::array<uint32_t, 2U> skip{100U, 200U};
+    CHECK(ui.step(200U, skip, vm).page == OledPage::kDialplate);
+    const std::array<uint32_t, 1U> select{500U};
+    static_cast<void>(ui.step(800U, select, vm));
+    const std::array<uint32_t, 2U> enterPos{1000U, 1100U};
+    CHECK(ui.step(1100U, enterPos, vm).page == OledPage::kSubPos);
+
+    uint32_t now = 1600U;
+    for (uint8_t i = 0U; i < kSubPosRows; ++i) {
+        const std::array<uint32_t, 1U> key{now};
+        static_cast<void>(ui.step(now + kDoubleClickWindowMs, key, vm));
+        CHECK(ui.subSelected() == i + 1U);
+        now += 500U;
+    }
+    CHECK(ui.subSelected() == kSubPosRows); // 页头 BACK 取得光标
+
+    // 页头反色：只改页头，且与未选中页头不同。
+    UiRenderState state = ui.renderState(now);
+    ScreenBuff focused{};
+    ScreenBuff plain{};
+    CHECK(renderUi(state, vm, focused));
+    state.subSelected = 0U;
+    CHECK(renderUi(state, vm, plain));
+    CHECK(!regionEqual(focused, plain, 0U, 0U, 64U));
+
+    // 再单击回到第一行；到页头后双击返回表盘。
+    const std::array<uint32_t, 1U> wrap{now};
+    static_cast<void>(ui.step(now + kDoubleClickWindowMs, wrap, vm));
+    CHECK(ui.subSelected() == 0U);
+    now += 500U;
+    for (uint8_t i = 0U; i < kSubPosRows; ++i) {
+        const std::array<uint32_t, 1U> key{now};
+        static_cast<void>(ui.step(now + kDoubleClickWindowMs, key, vm));
+        now += 500U;
+    }
+    const std::array<uint32_t, 2U> back{now, now + 100U};
+    CHECK(ui.step(now + 100U, back, vm).page == OledPage::kDialplate);
+}
+
+/** @brief 弹窗底层为 25% Bayer 暗化（奇数列只保留偶数行），弹窗外圈留 1 px 纯黑。 */
+void testModalBayerBackdrop() noexcept
+{
+    auto vm = makeHealthyVm();
+    ScreenBuff base{};
+    ScreenBuff modal{};
+    UiRenderState state{.page = OledPage::kDialplate};
+    CHECK(renderUi(state, vm, base));
+    state.modal = UiModal::kWifiConfirm;
+    static_cast<void>(renderUi(state, vm, modal)); // 弹窗帧不含顶栏复用，返回 false。
+    // 弹窗框 x=6 起，外圈黑边在 x=5；取 x 0..3 的底层列校验抖动规则。
+    for (size_t page = 0U; page < kPages; ++page) {
+        for (size_t x = 0U; x < 4U; ++x) {
+            const uint8_t expected =
+                (x & 1U) != 0U ? static_cast<uint8_t>(base[page][x] & 0x55U) : base[page][x];
+            CHECK(modal[page][x] == expected);
+        }
+        if (page >= 1U && page <= 6U) {
+            CHECK(modal[page][5] == 0U); // 黑边直段（圆角在 y3 与 y60 附近）
+        }
+    }
+    CHECK(countLitBytes(modal) > 0U);
 }
 
 /** @brief 验证弹窗选中框只改变底部按钮页，配对名称晚到时重绘提示区。 */
@@ -1034,7 +1113,7 @@ void testModalDirtyPages() noexcept
     state.modalFocusX = kModalOptionStepX;
     vm.pairing.requestDeadlineMs += 100U;
     renderUi(state, vm, fb, false, &history);
-    constexpr uint8_t kFirstChoicesPage = 6U;
+    constexpr uint8_t kFirstChoicesPage = 5U; // 按钮 y43–53 跨第 5、6 页
     for (uint8_t page = 0U; page < kFirstChoicesPage; ++page) {
         CHECK(tracker.dirtyColumns(page, fb[page], hashes).end == 0U);
     }
@@ -1280,10 +1359,6 @@ void testSubpageSpringSquishAndIdleTimeout() noexcept
 
     // 3. 子页无操作 60 s 自动回表盘。
     ViewModel vm = makeHealthyVm();
-    vm.utcValid = true;
-    vm.utcHour = 8U;
-    vm.utcMinute = 30U;
-    vm.utcSecond = 45U;
     UiController ui{};
     ui.reset(board::BootMode::kNormal, 0U);
     const std::array<uint32_t, 2U> skipKeys{100U, 180U};
@@ -1314,15 +1389,15 @@ void testSubpageSpringSquishAndIdleTimeout() noexcept
     renderPage(OledPage::kShutdown, vm, fbLow);
     CHECK(std::memcmp(fbKey, fbLow, sizeof(ScreenBuff)) != 0);
 
-    // 5. 表盘 UTC 显示差异与解状态切换滚动。
-    ScreenBuff fbNoUtc{};
-    ScreenBuff fbUtc{};
+    // 5. 表盘差分来源状态栏差异。
+    ScreenBuff fbNoDiff{};
+    ScreenBuff fbPhoneDiff{};
     vm.shutdownStage = board::ShutdownStage::kIdle;
-    vm.utcValid = false;
-    renderPage(OledPage::kDialplate, vm, fbNoUtc);
-    vm.utcValid = true;
-    renderPage(OledPage::kDialplate, vm, fbUtc);
-    CHECK(std::memcmp(fbNoUtc, fbUtc, sizeof(ScreenBuff)) != 0);
+    vm.diffSource = DiffSource::kUnknown;
+    renderPage(OledPage::kDialplate, vm, fbNoDiff);
+    vm.diffSource = DiffSource::kPhone;
+    renderPage(OledPage::kDialplate, vm, fbPhoneDiff);
+    CHECK(std::memcmp(fbNoDiff, fbPhoneDiff, sizeof(ScreenBuff)) != 0);
 
     // 6. 表盘入口名枚举完备性。
     CHECK(std::string_view{dockItemName(0U)} == "SATS");
@@ -1431,21 +1506,13 @@ void testHorizontalAccFormatting() noexcept
     std::array<char, 20U> top{};
     std::array<char, 20U> bot{};
 
-    // 无定位 + 65534 饱和值（带 UTC 与不带 UTC 两种情况）：绝不出现 "655"，显示 NO FIX。
+    // 无定位 + 65534 饱和值：绝不出现 "655"，显示 NO FIX。
     vm.fixValid = false;
     vm.hAccMm = 655340U;
-    vm.utcValid = true;
-    vm.utcHour = 12U;
-    vm.utcMinute = 34U;
-    vm.utcSecond = 56U;
-    formatDialRightSummary(vm, top, bot);
-    CHECK(std::string_view{top.data()}.find("655") == std::string_view::npos);
-    CHECK(std::string_view{bot.data()} == "NO FIX");
-
-    vm.utcValid = false;
     formatDialRightSummary(vm, top, bot);
     CHECK(std::string_view{top.data()} == "NO FIX");
     CHECK(std::string_view{bot.data()}.find("655") == std::string_view::npos);
+    CHECK(std::string_view{bot.data()}.ends_with("A--")); // 无定位解：龄期占位
 
     // 渲染核对：无定位 65534 与 kU16Unknown 渲染逐像素一致（表盘与位置页）。
     ScreenBuff dialSat{};
@@ -1463,20 +1530,17 @@ void testHorizontalAccFormatting() noexcept
     // 有效定位 + 65534 -> ">99m"；有效定位 + 2 -> "0.02m"。
     vm.fixValid = true;
     vm.hAccMm = 655340U;
-    vm.utcValid = false;
     formatDialRightSummary(vm, top, bot);
     CHECK(std::string_view{top.data()} == ">99m");
-    vm.utcValid = true;
-    formatDialRightSummary(vm, top, bot);
-    CHECK(std::string_view{bot.data()}.find(">99m") != std::string_view::npos);
+    CHECK(std::string_view{bot.data()}.ends_with("A1s")); // used/visible A1s
 
     vm.hAccMm = 20U;
-    vm.utcValid = false;
     formatDialRightSummary(vm, top, bot);
     CHECK(std::string_view{top.data()} == "0.02m");
-    vm.utcValid = true;
+    CHECK(std::string_view{bot.data()}.find('/') != std::string_view::npos);
+    vm.diffAgeDs = gnss::kU16Unknown;
     formatDialRightSummary(vm, top, bot);
-    CHECK(std::string_view{bot.data()}.find("0.02m") != std::string_view::npos);
+    CHECK(std::string_view{bot.data()}.ends_with("A--"));
 }
 
 /** @brief 验证 OTA 覆盖弹窗、丢弃手势、失败回原页，且关机终帧优先。 */
@@ -1593,8 +1657,8 @@ void testCellularIcon() noexcept
     renderUi(state, vm, search);
     state.nowMs = kSignalSearchFrameMs;
     renderUi(state, vm, next);
-    CHECK(!regionEqual(search, next, 0U, 74U, 85U));
-    CHECK(regionEqual(hidden, search, 0U, 0U, 64U));
+    CHECK(!regionEqual(search, next, 0U, 60U, 71U));
+    CHECK(regionEqual(hidden, search, 0U, 0U, 45U));
     CHECK(regionEqual(hidden, search, 0U, 94U, kWidth));
 
     net.sim = SimStatus::kReady;
@@ -1603,23 +1667,23 @@ void testCellularIcon() noexcept
     state.cellularBars = 3U;
     CHECK(cellularIcon(net) == CellularIcon::kSignal);
     renderUi(state, vm, signal);
-    CHECK(regionEqual(signal, search, 0U, 86U, 93U));
+    CHECK(regionEqual(signal, search, 0U, 72U, 79U));
     net.phase = Phase::kReady;
     net.pdpUp = true;
     CHECK(cellularIcon(net) == CellularIcon::kPdp);
     renderUi(state, vm, pdp);
-    CHECK(!regionEqual(signal, pdp, 0U, 86U, 93U));
+    CHECK(!regionEqual(signal, pdp, 0U, 72U, 79U));
     net.ntripRx = true;
     net.ntripTx = true;
     renderUi(state, vm, arrows);
-    CHECK(!regionEqual(pdp, arrows, 0U, 86U, 93U));
+    CHECK(!regionEqual(pdp, arrows, 0U, 80U, 83U));
     for (const auto sim : {SimStatus::kAbsent, SimStatus::kPinRequired, SimStatus::kError}) {
         net.sim = sim;
         CHECK(cellularIcon(net) == CellularIcon::kSimError);
     }
     state.cellularBars = 0U;
     renderUi(state, vm, simError);
-    CHECK(!regionEqual(simError, signal, 0U, 86U, 93U));
+    CHECK(!regionEqual(simError, signal, 0U, 72U, 79U));
     net.sim = SimStatus::kReady;
     net.phase = Phase::kPowerFault;
     CHECK(cellularIcon(net) == CellularIcon::kFault);
@@ -1675,11 +1739,13 @@ void checkStatusChange(const ScreenBuff &before, const ScreenBuff &after, Status
     CHECK(changed);
 }
 
-/** @brief 验证两种顶栏槽位、4G 四格几何以及 USB、搜网、隐藏与射频切换的列范围。 */
+/** @brief 验证两种顶栏槽位、4G 四格几何、差分、MQTT 云与射频连接数的列范围。 */
 void testStatusBarSlots() noexcept
 {
     auto vm = makeHealthyVm();
     vm.fixQuality = gnss::FixQuality::kRtkFloat;
+    vm.diffSource = DiffSource::kNtrip;
+    vm.btSessions = 2U;
     vm.charging = true;
     vm.net.supported = true;
     vm.net.enabled = true;
@@ -1687,23 +1753,28 @@ void testStatusBarSlots() noexcept
     vm.net.pdpUp = true;
     vm.net.ntripRx = true;
     vm.net.ntripTx = true;
+    vm.net.mqttConnected = true;
     UiRenderState state{.page = OledPage::kDialplate,
                         .hasCheckWarning = true,
                         .cellularBars = 4U,
                         .batBars = {.bars = 5U}};
     ScreenBuff full{}, frame{}, hidden{};
     CHECK(renderUi(state, vm, full));
-    constexpr std::array<StatusSlot, 12U> kCellularSlots{{
+    constexpr std::array<StatusSlot, 16U> kCellularSlots{{
         {0U, 7U},
-        {10U, 21U},
+        {9U, 20U},
         {23U, 29U},
-        {32U, 62U},
-        {64U, 71U},
-        {74U, 75U},
-        {77U, 78U},
-        {80U, 81U},
-        {83U, 84U},
-        {86U, 92U},
+        {32U, 38U},
+        {40U, 43U},
+        {46U, 53U},
+        {55U, 57U},
+        {60U, 61U},
+        {63U, 64U},
+        {66U, 67U},
+        {69U, 70U},
+        {72U, 78U},
+        {80U, 82U},
+        {85U, 92U},
         {95U, 99U},
         {102U, 126U},
     }};
@@ -1711,13 +1782,67 @@ void testStatusBarSlots() noexcept
     CHECK(statusColumn(full, 102U) != 0U && statusColumn(full, 126U) != 0U);
     constexpr std::array kBarMasks{0x1C0U, 0x1E0U, 0x1F8U, 0x1FEU}; // 3/4/6/8 px，底边 y=8。
     for (size_t i = 0U; i < kBarMasks.size(); ++i) {
-        const size_t x = 74U + 3U * i;
+        const size_t x = 60U + 3U * i;
         CHECK(statusColumn(full, x) == kBarMasks[i]);
         CHECK(statusColumn(full, x + 1U) == kBarMasks[i]);
     }
-    CHECK((statusColumn(full, 87U) & 0x0FU) == 0x0FU);
-    CHECK((statusColumn(full, 91U) & 0x0FU) == 0x0FU);
-    CHECK(statusColumn(full, 89U) == 0U); // 4G 字形及两个独立箭头中间有空列。
+    // 4G 标签与右侧收发箭头之间留 1 px 空列，箭头中心列 TX(0..3) 与 RX(5..8) 中间第 4 行为空。
+    CHECK(statusColumn(full, 79U) == 0U);
+    CHECK((statusColumn(full, 81U) & 0x1FFU) == 0x1EFU);
+
+    // 差分状态：无差分空心图标且不画字母；NTRIP 与手机来源字母不同。
+    vm.diffSource = DiffSource::kUnknown;
+    CHECK(renderUi(state, vm, frame));
+    checkStatusChange(full, frame, {32U, 43U});
+    for (size_t x = 40U; x <= 43U; ++x) {
+        CHECK(statusColumn(frame, x) == 0U);
+    }
+    CHECK(statusColumn(frame, 35U) != 0U); // 空心菱形顶点仍在。
+    vm.diffSource = DiffSource::kPhone;
+    CHECK(renderUi(state, vm, frame));
+    checkStatusChange(full, frame, {40U, 43U});
+    vm.diffSource = DiffSource::kNtrip;
+
+    // MQTT 云端图标：在线实心云；已启用未在线（CONNECTING/BACKOFF/IDLE 等待 PDP）空心云；
+    // 未启用（OFF）或无状态隐藏。
+    MqttView mqttView{};
+    vm.net.mqttConnected = false;
+    vm.net.mqtt = &mqttView;
+    for (const char *offlineState : {"CONNECTING", "IDLE", "BACKOFF"}) {
+        mqttView.state = offlineState;
+        CHECK(renderUi(state, vm, frame));
+        checkStatusChange(full, frame, {85U, 92U});
+        CHECK(statusColumn(frame, 88U) != 0U &&
+              statusColumn(frame, 88U) != statusColumn(full, 88U));
+    }
+    for (const char *hiddenState : {"OFF", ""}) {
+        mqttView.state = hiddenState;
+        CHECK(renderUi(state, vm, frame));
+        for (size_t x = 85U; x <= 92U; ++x) {
+            CHECK(statusColumn(frame, x) == 0U);
+        }
+    }
+    vm.net.mqtt = nullptr;
+    CHECK(renderUi(state, vm, frame));
+    for (size_t x = 85U; x <= 92U; ++x) {
+        CHECK(statusColumn(frame, x) == 0U);
+    }
+    vm.net.mqttConnected = true;
+
+    // 蓝牙连接数：0 不画数字，>9 钳位到 9。
+    vm.btSessions = 0U;
+    CHECK(renderUi(state, vm, frame));
+    checkStatusChange(full, frame, {46U, 57U});
+    for (size_t x = 55U; x <= 57U; ++x) {
+        CHECK(statusColumn(frame, x) == 0U);
+    }
+    ScreenBuff btNine{};
+    vm.btSessions = 9U;
+    CHECK(renderUi(state, vm, btNine));
+    vm.btSessions = 15U;
+    CHECK(renderUi(state, vm, frame));
+    CHECK(std::memcmp(btNine[0], frame[0], sizeof(frame[0])) == 0);
+    vm.btSessions = 2U;
 
     vm.usbPresent = false; // 即使充电位仍为真，USB 槽也必须立即清空。
     CHECK(renderUi(state, vm, frame));
@@ -1734,22 +1859,24 @@ void testStatusBarSlots() noexcept
     vm.net.phase = cellular::Phase::kRegister;
     vm.net.pdpUp = false;
     CHECK(renderUi(state, vm, frame));
-    checkStatusChange(full, frame, {74U, 92U});
+    checkStatusChange(full, frame, {60U, 82U});
     vm.net.enabled = false;
     CHECK(renderUi(state, vm, hidden));
-    checkStatusChange(full, hidden, {64U, 93U});
-    constexpr std::array<StatusSlot, 7U> kHiddenSlots{{
+    checkStatusChange(full, hidden, {46U, 92U});
+    constexpr std::array<StatusSlot, 9U> kHiddenSlots{{
         {0U, 7U},
-        {10U, 21U},
+        {9U, 20U},
         {23U, 29U},
-        {32U, 62U},
-        {86U, 93U},
+        {32U, 38U},
+        {40U, 43U},
+        {81U, 88U},
+        {90U, 92U},
         {95U, 99U},
         {102U, 126U},
     }};
     checkStatusSlots(hidden, kHiddenSlots);
-    for (size_t i = 0U; i < 8U; ++i) {
-        CHECK(statusColumn(full, 64U + i) == statusColumn(hidden, 86U + i));
+    for (size_t i = 0U; i < 12U; ++i) {
+        CHECK(statusColumn(full, 46U + i) == statusColumn(hidden, 81U + i));
     }
     vm.net.enabled = true;
     vm.net.phase = cellular::Phase::kOff;
@@ -1760,13 +1887,25 @@ void testStatusBarSlots() noexcept
     CHECK(renderUi(state, vm, frame));
     CHECK(std::memcmp(hidden[0], frame[0], sizeof(frame[0])) == 0);
 
+    // Wi-Fi 模式：0 客户端不画数字，2 与 >9（钳位 9）分别落在 90–92（无 4G）或 55–57（有 4G）。
     vm.radioMode = RadioMode::kWifiConfig;
+    vm.wifiClients = 0U;
     CHECK(renderUi(state, vm, frame));
-    checkStatusChange(hidden, frame, {86U, 93U});
+    checkStatusChange(hidden, frame, {81U, 92U});
+    for (size_t x = 90U; x <= 92U; ++x) {
+        CHECK(statusColumn(frame, x) == 0U);
+    }
+    ScreenBuff wifiNine{};
+    vm.wifiClients = 9U;
+    CHECK(renderUi(state, vm, wifiNine));
+    vm.wifiClients = 12U;
+    CHECK(renderUi(state, vm, frame));
+    CHECK(std::memcmp(wifiNine[0], frame[0], sizeof(frame[0])) == 0);
+    vm.wifiClients = 2U;
     vm.net.supported = true;
     vm.net.pdpUp = true;
     CHECK(renderUi(state, vm, frame));
-    checkStatusChange(full, frame, {64U, 71U});
+    checkStatusChange(full, frame, {46U, 53U});
 }
 
 /** @brief 验证最长短词居中、三位计数与滚动裁剪、蜂窝板卫星图表的计数边界。 */
@@ -1780,9 +1919,6 @@ void testStatusBarText() noexcept
     UiRenderState state{.page = OledPage::kDialplate, .hasCheckWarning = true};
     ScreenBuff initial{}, frame{};
     CHECK(renderUi(state, vm, initial));
-    CHECK(statusColumn(initial, 33U) == 0U); // 字框从 x33 开始，字体每字首列留白。
-    CHECK(statusColumn(initial, 34U) != 0U && statusColumn(initial, 62U) != 0U);
-    CHECK(statusColumn(initial, 63U) == 0U);
 
     NumberRoll roll{};
     roll.update(99, 0U);
@@ -1793,27 +1929,23 @@ void testStatusBarText() noexcept
         state.nowMs = now;
         CHECK(renderUi(state, vm, frame));
         for (size_t x = 0U; x < kWidth; ++x) {
-            if (x < 10U || x > 21U) {
+            if (x < 9U || x > 20U) {
                 CHECK(statusColumn(frame, x) == statusColumn(initial, x));
             }
         }
     }
-    for (const size_t x : {10U, 14U, 18U}) {
+    for (const size_t x : {9U, 13U, 17U}) {
         CHECK(statusColumn(frame, x) != 0U && statusColumn(frame, x + 2U) != 0U);
         CHECK(statusColumn(frame, x + 3U) == 0U);
     }
 
+    // 卫星页统一复用 drawSubHeader（`< SAT` + FIX 徽标 + 迷你电池），解状态切换只改动徽标槽。
     state.page = OledPage::kSubSat;
-    vm.satsVisible = 255U;
-    vm.net.supported = true;
-    vm.net.enabled = true;
-    vm.net.phase = cellular::Phase::kReady;
-    vm.net.pdpUp = true;
+    vm.fixQuality = gnss::FixQuality::kRtkFloat;
     CHECK(renderUi(state, vm, initial));
-    CHECK(statusColumn(initial, 72U) == 0U && statusColumn(initial, 73U) == 0U);
-    vm.net.enabled = false;
+    vm.fixQuality = gnss::FixQuality::kRtkFixed;
     CHECK(renderUi(state, vm, frame));
-    checkStatusChange(initial, frame, {74U, 92U});
+    checkStatusChange(initial, frame, {72U, 101U});
 }
 
 /** @brief 验证两个板型的 Dock 步距、回绕，以及 NET 三个详情都能进出。 */
@@ -1848,17 +1980,37 @@ void testNetNavigation() noexcept
     }
     CHECK(ctrl.dockSelected() == kDockItemCount);
     CHECK(enter(now) == OledPage::kSubNet);
+    uint8_t expectedRow = 0U;
     for (const auto detail : {OledPage::kNetCellular, OledPage::kNetNtrip, OledPage::kNetMqtt}) {
+        CHECK(ctrl.subSelected() == expectedRow);
         now += 500U;
         CHECK(enter(now) == detail);
+        CHECK(ctrl.subSelected() == 0U);
         ScreenBuff fb{};
         renderUi(ctrl.renderState(now), vm, fb);
         CHECK(countLitBytes(fb) > 0U);
+        // 只读行双击快捷返回 NET 摘要并恢复原选中行。
         now += 500U;
         CHECK(enter(now) == OledPage::kSubNet);
+        CHECK(ctrl.subSelected() == expectedRow);
+        // 再次进入详情，循环光标至页头焦点后双击同样返回 NET 摘要并恢复原选中行。
+        now += 500U;
+        CHECK(enter(now) == detail);
+        const uint8_t rows = subListRowCount(detail, vm);
+        for (uint8_t step = 0U; step < rows; ++step) {
+            now += 500U;
+            advance(now);
+        }
+        CHECK(ctrl.subSelected() == rows);
+        now += 500U;
+        CHECK(enter(now) == OledPage::kSubNet);
+        CHECK(ctrl.subSelected() == expectedRow);
         now += 500U;
         advance(now);
+        ++expectedRow;
     }
+    // 摘要页头焦点（subSelected == kSubNetRows）双击收回表盘。
+    CHECK(ctrl.subSelected() == kSubNetRows);
     CHECK(enter(now + 500U) == OledPage::kDialplate);
     advance(now + 1000U);
     CHECK(ctrl.dockSelected() == 0U);
@@ -1991,18 +2143,27 @@ void testAlarmIcons() noexcept
         renderUi(state, vm, normal);
         state.alarmFlashing = false;
         renderUi(state, vm, steady);
-        CHECK((lit[0][1] & 0x02U) != 0U && (normal[0][1] & 0x02U) == 0U);
-        CHECK((lit[7][0] & 0x80U) != 0U && (normal[7][0] & 0x80U) == 0U);
-        CHECK((steady[7][0] & 0x80U) != 0U);
+        // 安全红线分级：亮相像素 (2,2) 点亮（整屏反色/反色顶栏/3 px 粗框），暗相只剩 1 px 细框。
+        CHECK((lit[0][2] & 0x04U) != 0U && (normal[0][2] & 0x04U) == 0U);
+        CHECK((steady[0][2] & 0x04U) != 0U); // 停闪后仍保持醒目（围栏降级为反色顶栏）
+        CHECK((normal[0][0] & 0x01U) != 0U && (normal[7][127] & 0x80U) != 0U); // 细框直角
+        const bool fence = entry.kind == kFenceEnter || entry.kind == kFenceExit;
+        // 硬直角：亮相四角也必须点亮或在反色屏中保持一致，不出现圆角缺口。
+        CHECK((lit[0][0] & 0x01U) != 0U && (lit[7][127] & 0x80U) != 0U);
         constexpr size_t kIconSide = 24U;
+        constexpr size_t kIconX = 8U;
+        constexpr size_t kIconY = 27U;
         for (size_t y = 0U; y < kIconSide; ++y) {
             for (size_t x = 0U; x < kIconSide; ++x) {
                 const bool expected =
                     (entry.bitmap[(y / 8U) * kIconSide + x] & (1U << (y % 8U))) != 0U;
-                const size_t yOnScreen = y + 30U;
+                const size_t yOnScreen = y + kIconY;
                 const auto mask = 1U << (yOnScreen % 8U);
                 for (const auto *frame : {&lit, &normal, &steady}) {
-                    CHECK((((*frame)[yOnScreen / 8U][x + 7U] & mask) != 0U) == expected);
+                    // 围栏亮相整屏反色，图标位图以黑底白图的反相呈现。
+                    const bool inverted = fence && frame == &lit;
+                    CHECK((((*frame)[yOnScreen / 8U][x + kIconX] & mask) != 0U) ==
+                          (inverted ? !expected : expected));
                 }
             }
         }
@@ -2103,32 +2264,33 @@ void testMarquee()
     vm.radioMode = RadioMode::kWifiConfig;
     vm.wifiReady = true;
     vm.wifiIpv4 = {192U, 168U, 10U, 12U};
-    sanitizeCopy("P2-1826M0056", vm.wifiSsid);
+    // 19 字符 114 px，全宽行里 SSID 行无标签，值框 x13–119 共 107 px，溢出 7 px。
+    sanitizeCopy("P2-1826M0056-LONGAB", vm.wifiSsid);
     ScreenBuff head{};
     ScreenBuff tail{};
     renderUi(state, vm, head);
     CHECK(marquee.waitMs() == 1000U && !marquee.moving());
-    state.nowMs = 1200U; // 实际 SSID 72 px，图标右侧只有 69 px，现已到末端。
+    state.nowMs = 1500U; // 溢出 7 px 的位移早已结束，停留末端等待回绕。
     renderUi(state, vm, tail);
-    CHECK(marquee.waitMs() == 900U && !marquee.moving());
+    CHECK(marquee.waitMs() == marqueeMotion(7, 1500U).waitMs && !marquee.moving());
     CHECK(std::memcmp(head, tail, sizeof(ScreenBuff)) != 0);
-    // 唯一变化应在 SSID 的值框内，排除左侧图标、选中框、IP 及滚动条。
+    // 唯一变化应在 SSID 的值框内（第 3 行 y46–62 → 第 6、7 页），排除图标、胶囊、滚动条。
     for (size_t page = 0U; page < kPages; ++page) {
         for (size_t col = 0U; col < kWidth; ++col) {
-            if (page < 4U || page > 5U || col < 53U || col >= 122U) {
+            if (page < 6U || col < 13U || col >= 120U) {
                 CHECK(head[page][col] == tail[page][col]);
             }
         }
     }
-    state.nowMs = 2100U;
+    state.nowMs = 2100U + 1000U;
     renderUi(state, vm, tail);
     CHECK(std::memcmp(head, tail, sizeof(ScreenBuff)) == 0);
 
-    state.subScrollY = 40; // SSID 文本区域滚出列表后，无动画唤醒。
+    state.subScrollY = 60; // SSID 文本区域滚出列表后，无动画唤醒。
     renderUi(state, vm, tail);
     CHECK(marquee.waitMs() == kWaitForEvent && !marquee.moving());
     state.subScrollY = 0;
-    state.nowMs = 4000U;
+    state.nowMs = 6000U;
     renderUi(state, vm, tail);
     CHECK(marquee.waitMs() == 1000U && std::memcmp(head, tail, sizeof(ScreenBuff)) == 0);
 
@@ -2221,7 +2383,7 @@ void testCorrectionSourceText() noexcept
     vm.fixValid = false;
     Marquee marquee{};
     const UiRenderState state{
-        .page = OledPage::kSubPos, .subSelected = 4U, .subScrollY = 32, .marquee = &marquee};
+        .page = OledPage::kSubPos, .subSelected = 3U, .subScrollY = 51, .marquee = &marquee};
     for (const auto source : {DiffSource::kUnknown, DiffSource::kPhone, DiffSource::kNtrip}) {
         vm.diffSource = source;
         ScreenBuff actual{};
@@ -2238,14 +2400,15 @@ void testCorrectionSourceText() noexcept
                 ? std::array<uint8_t, 9U>{'4', 'G', ' ', 'N', 'T', 'R', 'I', 'P'}
             : source == DiffSource::kPhone ? std::array<uint8_t, 9U>{'B', 'T', ' ', 'A', 'P', 'P'}
                                            : std::array<uint8_t, 9U>{'-', '-'};
-        const int16_t x = source == DiffSource::kNtrip   ? 74
-                          : source == DiffSource::kPhone ? 86
-                                                         : 110;
-        WouoUI_CanvasDrawStr(&canvas, x, 52, Font_6_8, label.data());
+        // 值框右缘 x=120（全宽行右留 4 px），右对齐；SRC 行 y=12+5*17-51=46，文字 y=50。
+        const int16_t x = source == DiffSource::kNtrip   ? 72
+                          : source == DiffSource::kPhone ? 84
+                                                         : 108;
+        WouoUI_CanvasDrawStr(&canvas, x, 50, Font_6_8, label.data());
         WouoUI_GraphSetPen(nullptr);
         WouoUI_GraphSetBuff(nullptr);
-        CHECK(regionEqual(actual, expected, 6U, 74U, 122U));
-        CHECK(regionEqual(actual, expected, 7U, 74U, 122U));
+        CHECK(regionEqual(actual, expected, 6U, 66U, 121U));
+        CHECK(regionEqual(actual, expected, 7U, 66U, 121U));
     }
 }
 
@@ -2266,9 +2429,11 @@ int main()
     testRenderAllPagesAndDirtySkip();
     testTransitionPose();
     testPacingAndPerf();
-    testTransitionRetainsStatusBar();
+    testTransitionRedrawsHeader();
     testCommAndPairing();
     testModalDirtyPages();
+    testSubHeaderBackNavigation();
+    testModalBayerBackdrop();
     testUiEventBus();
     testHoldOverlayAndPowerOffConfirm();
     testStandbyRingAndChargeAnim();

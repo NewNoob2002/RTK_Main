@@ -35,6 +35,26 @@ inline constexpr std::array<uint8_t, 7U> kWarn7x8 = {
     0x60U, 0x58U, 0x46U, 0x5FU, 0x46U, 0x58U, 0x60U,
 };
 
+/** 7x8 差分活跃实心菱形图标（近期收到 RTCM 差分数据时显示）。 */
+inline constexpr std::array<uint8_t, 7U> kDiffActive7x8 = {
+    0x08U, 0x1CU, 0x3EU, 0x7FU, 0x3EU, 0x1CU, 0x08U,
+};
+
+/** 7x8 无差分空心菱形图标（无近期差分数据时显示，不附来源字母）。 */
+inline constexpr std::array<uint8_t, 7U> kDiffIdle7x8 = {
+    0x08U, 0x14U, 0x22U, 0x41U, 0x22U, 0x14U, 0x08U,
+};
+
+/** 8x8 实心云图标（4G 板型 MQTT 已在线）。 */
+inline constexpr std::array<uint8_t, 8U> kCloudSolid8x8 = {
+    0x30U, 0x7CU, 0x7EU, 0x7EU, 0x7EU, 0x7CU, 0x78U, 0x30U,
+};
+
+/** 8x8 空心云图标（4G 板型 MQTT 已配置且非 idle 但未在线）。 */
+inline constexpr std::array<uint8_t, 8U> kCloudHollow8x8 = {
+    0x30U, 0x4CU, 0x42U, 0x42U, 0x42U, 0x44U, 0x48U, 0x30U,
+};
+
 /** 5x8 充电闪电图标（电量旁）。 */
 inline constexpr std::array<uint8_t, 5U> kBolt5x8 = {
     0x18U, 0x1CU, 0x7EU, 0x38U, 0x18U,
@@ -190,6 +210,41 @@ inline constexpr std::array<uint8_t, 7U> kRowVolt7x8 = {
 /** 7×8 充电闪电图标（电源页充电状态行，两侧留 1 px 对齐 7×8 行图标）。 */
 inline constexpr std::array<uint8_t, 7U> kRowBolt7x8 = {
     0x00U, 0x18U, 0x1CU, 0x7EU, 0x38U, 0x18U, 0x00U,
+};
+
+/** 7×8 四格信号强度图标（NET 摘要 4G 行与 CSQ 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowSig7x8 = {
+    0x60U, 0x00U, 0x70U, 0x00U, 0x78U, 0x00U, 0x7EU,
+};
+
+/** 7×8 SIM 卡图标（NET 4G 运营商与 ICCID 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowSim7x8 = {
+    0x7FU, 0x41U, 0x5DU, 0x55U, 0x5DU, 0x42U, 0x7CU,
+};
+
+/** 7×8 服务器机柜图标（NET PDP / NTRIP / MQTT 主机行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowServer7x8 = {
+    0x77U, 0x55U, 0x77U, 0x55U, 0x55U, 0x55U, 0x77U,
+};
+
+/** 7×8 挂载点定位针图标（NTRIP MOUNT 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowMount7x8 = {
+    0x00U, 0x4EU, 0x51U, 0x65U, 0x51U, 0x4EU, 0x00U,
+};
+
+/** 7×8 上行箭头图标（MQTT TX 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowUp7x8 = {
+    0x00U, 0x04U, 0x02U, 0x7FU, 0x02U, 0x04U, 0x00U,
+};
+
+/** 7×8 下行箭头图标（NTRIP / MQTT RX 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowDown7x8 = {
+    0x00U, 0x10U, 0x20U, 0x7FU, 0x20U, 0x10U, 0x00U,
+};
+
+/** 7×8 围栏盾牌图标（MQTT FENCE 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowFence7x8 = {
+    0x1EU, 0x21U, 0x4DU, 0x45U, 0x4DU, 0x21U, 0x1EU,
 };
 
 /** 32 点单位圆定点偏移表（半径 15 px，顺时针从 12 点开始，用于关机进度环，0 浮点）。 */

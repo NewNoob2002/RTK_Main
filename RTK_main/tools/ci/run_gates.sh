@@ -100,7 +100,7 @@ fence_test_checks() (
 
 # 确认 main_host_check 实际构建并运行了 5 个无头 OLED 黄金帧测试（防止缺 SDL2 静默跳过）。
 oled_sim_present() {
-    ctest --test-dir "builds/$PREFIX-main_host_check" -N -R '^oled_sim_' | grep -q 'Total Tests: 5'
+    ctest --test-dir "builds/$PREFIX-main_host_check" -N -R '^oled_sim_' | grep -q 'Total Tests: 6'
 }
 
 # MQTT 协议 Schema 与全量向量校验：优先用系统 python3，否则走本机离线 uv 缓存。

@@ -17,7 +17,7 @@ builds/oled-sim/oled_sim --boot standby --color white
 | 数字键 | 场景 |
 | --- | --- |
 | 1 | 无卫星 |
-| 2 | RTK Fixed（含 UTC） |
+| 2 | RTK Fixed（手机差分） |
 | 3 | USB 充电 |
 | 4 | 低电 |
 | 5 | 蓝牙已连 |
@@ -25,14 +25,15 @@ builds/oled-sim/oled_sim --boot standby --color white
 | 7 | 配对请求 |
 | 8 | GNSS 故障 |
 | 9 | 充电待机 |
+| 0 | 4G 板型（NET 页，含 NTRIP/MQTT 示例数据，等同脚本 `scene 11`） |
 
-此外，无窗口脚本模式的 `scene` 命令支持 `1…11`（额外包含 `10`：OL8 网页 OTA 进度页，`11`：OL9 全屏告警页；交互模式键盘快捷键仍为 `1–9`）。
+此外，无窗口脚本模式的 `scene` 命令支持 `1…11`（额外包含 `10`：Wi-Fi 长 SSID，用于跑马灯；`11`：4G 板型 + USB 充电，带 NTRIP streaming、MQTT 在线与 NTRIP 差分示例数据；交互模式键盘快捷键为 `1–9`，另以 `0` 映射场景 11）。OTA 进度页与全屏告警分别用脚本动作 `ota`、`alarm` 触发（见 `scripts/ol8.txt`、`scripts/alarm.txt`）。
 
-无窗口脚本以虚拟单调毫秒运行，输出二进制 PBM 序列及 `frames.csv`。每行写时间戳、动作及可选参数。动作有 `short`、`key_down`、`key_up`、`long`、`shutdown [key|console|low_battery|phone]`、`scene 1…11`、`check PAGE`、`shot NAME`。脚本中的短按时间戳直接进入固件点击判定。用 `--golden DIR` 时，`shot` 会逐字节比较对应的 PBM。
+无窗口脚本以虚拟单调毫秒运行，输出二进制 PBM 序列及 `frames.csv`。每行写时间戳、动作及可选参数。动作有 `short`、`key_down`、`key_up`、`long`、`shutdown [key|console|low_battery|phone]`、`scene 1…11`、`ota receiving|verifying|success|failed`、`alarm [enter|leave|precision|lowbat|network]`、`check PAGE`、`shot NAME`。脚本中的短按时间戳直接进入固件点击判定。用 `--golden DIR` 时，`shot` 会逐字节比较对应的 PBM。
 
 ```sh
 builds/oled-sim/oled_sim --headless --script tools/oled_sim/scripts/tour.txt --dump builds/oled-tour
 builds/oled-sim/oled_sim --headless --boot standby --script tools/oled_sim/scripts/standby.txt --dump builds/oled-standby
 ```
 
-CTest 共包含 5 个黄金帧用例：`oled_sim_headless`（主流程与子页）、`oled_sim_comm`（通信与配对弹窗）、`oled_sim_standby`（充电待机与按住环）、`oled_sim_ol8`（OL8 网页 OTA 与跑马灯）与 `oled_sim_alarm`（OL9 全屏告警层）。含 SDL2 的 `main_host_check` 会运行同一组 golden CTest。
+CTest 共包含 6 个黄金帧用例：`oled_sim_headless`（主流程与子页）、`oled_sim_comm`（通信与配对弹窗）、`oled_sim_standby`（充电待机与按住环）、`oled_sim_ol8`（OL8 网页 OTA 与跑马灯）、`oled_sim_alarm`（OL9 全屏告警层）与 `oled_sim_net`（4G/NTRIP/MQTT 网络子页与 6 项 Dock）。含 SDL2 的 `main_host_check` 会运行同一组 golden CTest。

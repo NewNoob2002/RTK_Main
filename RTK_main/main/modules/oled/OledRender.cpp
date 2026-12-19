@@ -1,5 +1,6 @@
-// OLED WouoUI 图形渲染器（OL4）：自检打勾动画、表盘 UTC/状态滚动/入口名、统一左主卡右列表子页、
-// 充电待机重做、长按进度浮层、关机确认弹窗、关机原因与图标里程碑、展开错峰过渡。
+// OLED WouoUI 图形渲染器（OL4，P2 精致视觉改版）：自检打勾动画、表盘（顶栏卫星/告警/差分/射频/4G/云/电源 /
+// 大字精度 / 四角取景框 Dock）、统一全宽列表子页（10 px 合并页头 + 反色胶囊光标）、充电待机、长按胶囊浮层、
+// 25% Bayer 弹窗、关机原因与图标里程碑、分级硬直角告警、展开错峰过渡。
 // 仅 OLED 任务或主机测试单线程串行调用；无 IDF/硬件依赖，无浮点、不分配堆，非 ISR。
 // 堆档位：禁止区；本文件不分配堆。
 #include "cellular/NtripClient.hpp"
@@ -29,15 +30,22 @@ constexpr int16_t kHeaderTextY = 1;
 constexpr int16_t kHeaderLineY = 10;
 constexpr int16_t kDockIconY = 47;
 constexpr int16_t kDockIconSize = 16;
-constexpr int16_t kDockLabelY = 36;
-constexpr uint8_t kDockCornerR = 3U;
+constexpr int16_t kDockLabelY = 37;
+constexpr int16_t kDockBracketLen = 4; // 四角取景框每条边臂长（px）
+constexpr uint8_t kDashStyle = 0x03U;  // 虚线样式：2 px 亮 + 2 px 灭
+constexpr uint8_t kDashUnit = 4U;
 constexpr int16_t kParallaxShiftPx = 42;
 constexpr size_t kShortBufBytes = 16U;
 constexpr size_t kGnssTagBufBytes = kGnssFwBufBytes + 16U;
 constexpr size_t kWaitBufBytes = 12U;
 constexpr size_t kSubSatHdrBufBytes = 20U;
 
-// 10 px 状态栏像素常量（表盘与统一子页共用）。
+// 10 px 状态栏像素常量（表盘顶栏）。
+// 4G 版型分区（0..127）：
+//   卫星 0–7、计数 9–20、告警 23–29、差分 32–43（图标 32–38 + 来源 40–43）、
+//   BT/Wi-Fi 46–57（图标 46–53 + 计数 55–57）、4G 60–82（格 60–70 + 标签 72–78 + 收发箭头 80–82）、
+//   云 85–92、USB 95–99、电池 102–126，col 127 留空。
+// 非 4G 版型隐藏 4G 与云，BT/Wi-Fi 收拢到 81–92（图标 81–88 + 计数 90–92）。
 constexpr int16_t kBatBoxW = 23;
 constexpr int16_t kBatBoxH = 8;
 constexpr int16_t kBatTipX1 = 23;
@@ -49,28 +57,53 @@ constexpr int16_t kBatSegStepX = 4; // 格距：格宽 3 + 间隙 1
 constexpr int16_t kBatSegW = 3;
 constexpr int16_t kBatSegY = 2;
 constexpr int16_t kBatFillH = 4;
-constexpr int16_t kStatusSatTextX = 10;
+constexpr int16_t kStatusSatTextX = 9;
 constexpr int16_t kStatusSatTextW = 12;
 constexpr int16_t kStatusWarnX = 23;
-constexpr int16_t kStatusFixMinX = 32;
-constexpr int16_t kStatusFixAreaW = 32;
-constexpr int16_t kStatusRadioWithCellularX = 64;
-constexpr int16_t kStatusRadioWithoutCellularX = 86;
-constexpr int16_t kStatusCellularBarsX = 74;
-constexpr int16_t kStatusCellularTagX = 86;
+constexpr int16_t kStatusDiffIconX = 32;
+constexpr int16_t kStatusDiffTagX = 40;
+constexpr int16_t kStatusDiffTagY = 2;
+constexpr int16_t kStatusDiffTagW = 4;
+constexpr int16_t kStatusDiffTagH = 5;
+constexpr int16_t kStatusRadioWithCellularX = 46;
+constexpr int16_t kStatusRadioWithoutCellularX = 81;
+constexpr int16_t kStatusRadioCountOffX = 9; // 8 px 图标 + 1 px 间隔
+constexpr int16_t kStatusRadioCountY = 3;
+constexpr int16_t kStatusCellularBarsX = 60;
+constexpr int16_t kStatusCellularTagX = 72;
+constexpr int16_t kStatusCellularArrowX = 80;
+constexpr int16_t kStatusCloudX = 85;
 constexpr int16_t kStatusBoltX = 95;
 constexpr int16_t kBoltW = 5;
 constexpr int16_t kIcon7W = 7;
 constexpr int16_t kIcon8H = 8;
+constexpr int16_t kMiniDigitW = 3;
+constexpr int16_t kMiniDigitH = 5;
+constexpr uint8_t kMaxSingleDigit = 9U;
+constexpr unsigned kDecimalBase = 10U;
 constexpr int16_t kStatusBatIconX = 102; // 102–126（含正极凸起），最后一列留空。
 
+// 3×5 紧凑数字字形（列主序，供三位卫星数与 BT/Wi-Fi 连接数共用）。
+constexpr std::array<std::array<uint8_t, kMiniDigitW>, kDecimalBase> kMiniDigits3x5{{
+    {0x1FU, 0x11U, 0x1FU},
+    {0x12U, 0x1FU, 0x10U},
+    {0x1DU, 0x15U, 0x17U},
+    {0x15U, 0x15U, 0x1FU},
+    {0x07U, 0x04U, 0x1FU},
+    {0x17U, 0x15U, 0x1DU},
+    {0x1FU, 0x15U, 0x1DU},
+    {0x01U, 0x01U, 0x1FU},
+    {0x1FU, 0x15U, 0x1FU},
+    {0x17U, 0x15U, 0x1FU},
+}};
+
 // 开机自检页像素常量。
-constexpr uint8_t kLogoBoxR = 3U;
-constexpr int16_t kLogoTitleY = 10;
+constexpr uint8_t kBootCapsuleR = 3U;
+constexpr int16_t kLogoTitleY = 12;
 constexpr int16_t kLogoLineX0 = 18;
 constexpr int16_t kLogoLineInset = 19;
 constexpr int16_t kLogoLineY = 38;
-constexpr int16_t kLogoFwY = 44;
+constexpr int16_t kLogoFwY = 43;
 constexpr int16_t kCheckFracX = 106;
 constexpr int16_t kCheckRowStartY = 13;
 constexpr int16_t kCheckRowStepY = 10;
@@ -101,64 +134,51 @@ constexpr int16_t kDialHeroY = 12;
 constexpr int16_t kDialHeroW = 60;
 constexpr int16_t kDialHeroH = 24;
 constexpr int16_t kDialInfoMinX = 62;
-constexpr int16_t kDialRightEdgeX = kCanvasW;
-constexpr int16_t kDialInfoTopY = 13;
-constexpr int16_t kDialInfoBotY = 24;
-constexpr int16_t kDockPillY = 35;
+constexpr int16_t kDialRightEdgeX = kCanvasW - 2; // 右侧留 2 px 边距，与左侧 kDialHeroX 对称
+constexpr int16_t kDialInfoTopY = 11;             // Font_8_16 大字水平精度：11–26
+constexpr int16_t kDialInfoBigH = 16;
+constexpr int16_t kDialInfoBotY = 27; // Font_6_8 卫星数与差分龄期：27–34，避让 Dock 胶囊（y=36）
+constexpr int16_t kDockPillY = 36;
+constexpr int16_t kModalMarqueeInsetX = 10; // px，弹窗内跑马灯左右缩进（避开弹窗边框）
+constexpr uint8_t kProgressBarRadius = 3U;  // px，长按/OTA 进度条外框圆角
 constexpr int16_t kDockPillH = 9;
-// 统一子页框架（左 40×52 主卡 + 右 3 行列表 + 3 px 滚动条）像素常量。
+// 统一子页框架（10 px 合并页头 + 全宽 3 行 × 17 px 列表 + 3 px 滚动条）像素常量。
 constexpr int16_t kSubBodyY = 12;
-constexpr int16_t kSubCardX = 0;
-constexpr int16_t kSubCardW = 40;
-constexpr int16_t kSubCardH = 52;
-constexpr uint8_t kSubCardR = 3U;
-constexpr int16_t kSubCardIconX = 12;
-constexpr int16_t kSubCardIconY = 4;
-constexpr int16_t kSubCardVal1Y = 24;
-constexpr int16_t kSubCardVal2Y = 37;
-constexpr int16_t kSubListX = 42;
-constexpr int16_t kSubListW = 82;
+constexpr int16_t kSubListW = 124;
 constexpr int16_t kSubListH = 52;
-constexpr int16_t kSubRowH = 16;
-constexpr int16_t kSubRowIconX = 3;
-constexpr int16_t kSubRowIconYOff = 4;
-constexpr int16_t kSubRowTextX = 11;
-constexpr int16_t kSubValueRightInset = 2;
+constexpr int16_t kSubCapsuleOffY = 1; // 胶囊相对行顶的上留白，行高 17 = 1 + 15 + 1
+constexpr int16_t kSubCapsuleH = 15;
+constexpr uint8_t kSubCapsuleR = 3U;
+constexpr int16_t kSubRowTextYOff = 4; // Font_6_8 在 17 px 行内垂直居中
+constexpr int16_t kSubRowIconX = 4;
+constexpr int16_t kSubRowLabelX = 13;
+constexpr int16_t kSubRowPlainX = 4;
+constexpr int16_t kSubValueRightInset = 4;
+constexpr int16_t kSubChevronW = 3;
+constexpr int16_t kSubChevronH = 5;
+constexpr int16_t kSubChevronRightInset = 8;
+constexpr int16_t kSubChevronYOff = 6;
 constexpr int16_t kSubScrollX = 125;
-constexpr int16_t kSubScrollTrackY0 = 13;
-constexpr int16_t kSubScrollTrackH = 50;
+constexpr int16_t kSubScrollTrackY0 = 12;
+constexpr int16_t kSubScrollTrackH = 51;
 constexpr int16_t kSubScrollThumbW = 3;
 constexpr int16_t kSubScrollMinThumbH = 10;
-constexpr int16_t kCardBatCapX = 17;
-constexpr int16_t kCardBatCapY = 4;
-constexpr int16_t kCardBatCapW = 6;
-constexpr int16_t kCardBatCapH = 2;
-constexpr int16_t kCardBatBodyX = 14;
-constexpr int16_t kCardBatBodyY = 6;
-constexpr int16_t kCardBatBodyW = 12;
-constexpr int16_t kCardBatBodyH = 14;
-constexpr int16_t kCardBatFillX = 16;
-constexpr int16_t kCardBatFillBaseY = 17; // 最低一格的行 y（相对卡片），自下而上每格步距 2 px
-constexpr int16_t kCardBatSegStepY = 2;
-constexpr int16_t kCardBatFillW = 8;
-constexpr int16_t kCardUsbIconX = 30;
-constexpr int16_t kCardUsbIconY = 9;
+// 合并页头：`< 标题` + 右侧状态徽章 + 迷你电池（19×7）。
+constexpr int16_t kSubHeaderTitleX = 1;
+constexpr int16_t kSubHeaderBatX = 106;
+constexpr int16_t kSubHeaderBatW = 18;
+constexpr int16_t kSubHeaderBatH = 7;
+constexpr int16_t kSubHeaderBadgeRight = 102;
 constexpr size_t kIpv4TextBytes = 16U;
-constexpr size_t kSubCommBtRowCount = 4U;
-static_assert(kSubDeviceRows - 1U <= kMarqueeRowCount);
-static_assert(kNetCellularRows - 1U <= kMarqueeRowCount);
-constexpr size_t kSubPowerRowCount = 5U;
+static_assert(kSubDeviceRows <= kMarqueeRowCount);
+static_assert(kNetCellularRows <= kMarqueeRowCount);
+static_assert(kSubPosRows <= kMarqueeRowCount);
 
-// 卫星子页像素常量。
-constexpr int16_t kSubSatTitleX = 10;
-constexpr int16_t kSubSatColStartX = 6;
-constexpr int16_t kSubSatColStepX = 31;
-constexpr int16_t kSubSatCountY = 13;
-constexpr int16_t kSubSatVisBarW = 14;
-constexpr int16_t kSubSatUsedBarOffX = 6;
-constexpr int16_t kSubSatUsedBarW = 10;
-constexpr int16_t kSubSatLabelY = 55;
-constexpr int16_t kSubSatNoDataY = 30;
+// 卫星子页像素常量（页头复用 drawSubHeader `< SAT`，内容区顶部 12–19 显示子标签/卫星数/页点）。
+constexpr int16_t kSubSatBarY = 12;
+constexpr int16_t kSubSatCountY = 22;
+constexpr int16_t kSubSatLabelY = 56;
+constexpr int16_t kSubSatNoDataY = 36;
 constexpr int16_t kSubSnrStartX = 4;
 constexpr int16_t kSubSnrStepX = 15;
 constexpr int16_t kSubSnrBarW = 10;
@@ -203,48 +223,56 @@ constexpr int16_t kShutFillY = 32;
 constexpr uint32_t kShutFillMaxW = 70U;
 constexpr int16_t kShutStepsY = 44;
 constexpr uint8_t kModalCornerR = 3U;
-constexpr int16_t kWifiModalTitleY = 9;
+// 弹窗：外圈 1 px 纯黑呼吸缝 + 1 px 圆角线框，浮在 25% Bayer 遮罩的底层页面之上。
+constexpr int16_t kModalBoxX = 6;
+constexpr int16_t kModalBoxY = 4;
+constexpr int16_t kModalBoxW = 116;
+constexpr int16_t kModalBoxH = 56;
+constexpr uint8_t kModalGapR = 4U;
+constexpr int16_t kWifiModalTitleY = 13;
 constexpr int16_t kWifiModalWarningY = 26;
 constexpr int16_t kPairModalTitleY = 7;
-constexpr int16_t kPairModalPeerY = 18;
-constexpr int16_t kPairModalNumberY = 29;
-constexpr int16_t kPwrModalTitleY = 10;
+constexpr int16_t kPairModalPeerY = 16;
+constexpr int16_t kPairModalNumberY = 24;
+constexpr int16_t kPwrModalTitleY = 12;
 constexpr int16_t kRebootIconY = 8;
 constexpr int16_t kRebootTitleY = 30;
 constexpr int16_t kRebootSubY = 46;
-constexpr int16_t kPwrModalBarX = 12;
-constexpr int16_t kPwrModalBarY = 32;
-constexpr int16_t kPwrModalBarW = 84;
-constexpr int16_t kPwrModalBarH = 8;
-constexpr int16_t kPwrModalSecX = 101;
+constexpr int16_t kPwrModalLabelX = 12;
+constexpr int16_t kPwrModalTimerY = 32; // 倒计时占满第 4 页（y 32–39），只脏 1 页
+constexpr int16_t kPwrModalLineX = 34;
+constexpr int16_t kPwrModalLineY = 36;
+constexpr int16_t kPwrModalLineW = 76;
 constexpr int16_t kPwrModalTextOffX = 11;
-constexpr size_t kModalInsideX = 4U;
-constexpr int16_t kModalButtonX = 11;
-constexpr int16_t kModalButtonY = 48;
-constexpr int16_t kModalButtonW = 50;
-constexpr int16_t kModalButtonH = 12;
+constexpr size_t kModalInsideX = static_cast<size_t>(kModalBoxX + 1);
+constexpr size_t kModalInsideEnd = static_cast<size_t>(kModalBoxX + kModalBoxW - 1);
+constexpr int16_t kModalButtonX = 12;
+constexpr int16_t kModalButtonY = 43;
+constexpr int16_t kModalButtonW = 48;
+constexpr int16_t kModalButtonH = 11;
 constexpr int16_t kModalSingleButtonW = 70; // 单选项按钮宽度，容纳 "POWER OFF"（9 字 × 6 px）
 constexpr int16_t kModalSingleButtonX = (kCanvasW - kModalSingleButtonW) / 2;
 constexpr int16_t kModalButtonLabelY = kModalButtonY + 2;
-constexpr size_t kModalButtonPage = 6U;
-constexpr size_t kModalButtonTailPage = 7U;
+constexpr size_t kModalButtonPageA = 5U; // 按钮 y 43–53 跨第 5、6 页
+constexpr size_t kModalButtonPageB = 6U;
 constexpr size_t kModalTimerPage = 4U;
-constexpr uint8_t kModalButtonTailKeep = 0xF0U;
-constexpr uint8_t kModalClearPage = 0U;
 constexpr int16_t kShutPendingDotOffY = 3;
 constexpr int16_t kHoldBoxY = 10;
 constexpr int16_t kHoldBoxW = 116;
 constexpr int16_t kHoldBoxH = 44;
 constexpr int16_t kHoldCollapseMinW = 24;
 constexpr int16_t kHoldContentMinH = 28;
-constexpr int16_t kHoldTitleY = 6;
-constexpr int16_t kHoldIconY = 20;
+constexpr int16_t kHoldTitleY = 5;
+constexpr int16_t kHoldIconY = 17;
+constexpr int16_t kHoldHintY = 34;
 
 /** 统一子页列表项描述（零堆定长结构）。 */
 struct SubListRow {
     const uint8_t *icon7x8 = nullptr;
-    const char *label = ""; // nullptr 保留给 Back；普通标签是静态文本。
+    const char *label = ""; // 静态文本或 ViewModel 内 NUL 结尾缓冲。
     std::string_view value{};
+    bool action = false;    // 双击可执行动作：行尾画 `›` 提示；只读行保持纯文本。
+    int8_t signalBars = -1; // >= 0 时在右对齐值左侧绘制 4 格迷你信号条（0–4 格）。
 };
 
 /**
@@ -383,33 +411,18 @@ void drawStatusSatNumber(Canvas &clip, int16_t y, uint8_t value) noexcept
         return;
     }
 
-    constexpr int16_t kDigitW = 3;
-    constexpr int16_t kDigitH = 5;
-    constexpr unsigned kDecimal = 10U;
-    // 3×5 数字按列存放，三位数使用 3×3 + 2 个间隔共 11 列。
-    static constexpr std::array<std::array<uint8_t, kDigitW>, kDecimal> kDigits{{
-        {0x1FU, 0x11U, 0x1FU},
-        {0x12U, 0x1FU, 0x10U},
-        {0x1DU, 0x15U, 0x17U},
-        {0x15U, 0x15U, 0x1FU},
-        {0x07U, 0x04U, 0x1FU},
-        {0x17U, 0x15U, 0x1DU},
-        {0x1FU, 0x15U, 0x1DU},
-        {0x01U, 0x01U, 0x1FU},
-        {0x1FU, 0x15U, 0x1FU},
-        {0x17U, 0x15U, 0x1FU},
-    }};
     int16_t x = 0;
-    for (const unsigned divisor : {kHundreds, kDecimal, 1U}) {
-        const auto digit = (value / divisor) % kDecimal;
-        WouoUI_CanvasDrawBMP(&clip, x, static_cast<int16_t>(y + 1), kDigitW, kDigitH,
-                             kDigits[digit].data(), 1U);
-        x += kDigitW + 1;
+    for (const unsigned divisor : {kHundreds, kDecimalBase, 1U}) {
+        const auto digit = (value / divisor) % kDecimalBase;
+        // y 为动画帧偏移（±8 px），加 1 仍在 int16_t 安全范围。
+        WouoUI_CanvasDrawBMP(&clip, x, static_cast<int16_t>(y + 1), kMiniDigitW, kMiniDigitH,
+                             kMiniDigits3x5[digit].data(), 1U);
+        x += kMiniDigitW + 1;
     }
 }
 
 /**
- * @brief 在 10–21 列绘制卫星数或未知占位，裁剪滚动过程中的新旧数字。
+ * @brief 在 9–20 列绘制卫星数或未知占位，裁剪滚动过程中的新旧数字。
  * @param canvas: 状态栏所在画布。
  * @param state: 计数滚动状态。
  * @param vm: GNSS 状态与当前计数。
@@ -502,8 +515,8 @@ void drawProgressRing(Canvas &canvas, int16_t cx, int16_t cy, uint16_t progressQ
 }
 
 /**
- * @brief 在 74–84 列绘制底边对齐的蜂窝格，在 86–92 列绘制 SIM 错误或 4G。
- *        每格宽 2 列、隔 1 列；会话箭头位于标识上方第 0–3 行。
+ * @brief 在 60–70 列绘制底边对齐的蜂窝格，72–78 列绘制 SIM 错误或 4G，80–82 列上下叠画收发箭头。
+ *        每格宽 2 列、隔 1 列；TX 上箭头占第 0–3 行，RX 下箭头占第 5–8 行，中间留 1 px。
  * @param canvas: 目标画布。
  * @param state: 信号格和动画时刻。
  * @param net: 蜂窝快照。
@@ -520,12 +533,14 @@ void drawCellularIcon(Canvas &canvas, const UiRenderState &state, const NetView 
     constexpr int16_t kMinBarHeight = 3;
     constexpr int16_t kGlyphW = 3;
     constexpr int16_t kCrossH = 3;
+    constexpr int16_t kArrowH = 4;
     constexpr int16_t k4gW = 7;
     constexpr int16_t k4gH = 5;
     constexpr int16_t kBarBottom = 9;
     const auto active = (state.nowMs / kSignalSearchFrameMs) % kSignalBarCount;
     const bool registered = icon == CellularIcon::kSignal || icon == CellularIcon::kPdp;
     for (uint8_t i = 0U; i < kSignalBarCount; ++i) {
+        // 格号 0..3，x/h/y 均在 0..127 安全范围内。
         const auto x = static_cast<int16_t>(kStatusCellularBarsX + i * kBarStepX);
         const auto h = std::max(kMinBarHeight, static_cast<int16_t>(2 + i * 2));
         const auto y = static_cast<int16_t>(kBarBottom - h);
@@ -536,39 +551,140 @@ void drawCellularIcon(Canvas &canvas, const UiRenderState &state, const NetView 
         } else {
             // 两列画闭合轮廓会变成满格，留空右列中部便于区分未点亮的格。
             WouoUI_CanvasDrawLine_V(&canvas, x, y, kBarBottom - 1);
+            // x ≤ 68，加 1 不溢出 int16_t。
             WouoUI_CanvasDrawPoint(&canvas, static_cast<int16_t>(x + 1), y);
+            // x ≤ 68，加 1 不溢出 int16_t。
             WouoUI_CanvasDrawPoint(&canvas, static_cast<int16_t>(x + 1), kBarBottom - 1);
         }
     }
     constexpr std::array<uint8_t, 7U> k4g{0x0EU, 0x08U, 0x1FU, 0U, 0x1FU, 0x11U, 0x1DU};
     constexpr std::array<uint8_t, 3U> kCross{0x05U, 0x02U, 0x05U};
-    constexpr int16_t kTagY = 4;
-    constexpr int16_t kArrowRight = kStatusCellularTagX + k4gW - kGlyphW;
+    constexpr int16_t kTagY = 3;
+    constexpr int16_t kCrossY = 4;
+    constexpr int16_t kTxArrowY = 0;
+    constexpr int16_t kRxArrowY = 5;
     if (icon == CellularIcon::kSimError) {
-        WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kTagY, kGlyphW, kCrossH, kCross.data(),
+        WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kCrossY, kGlyphW, kCrossH, kCross.data(),
                              1U);
     } else if (icon == CellularIcon::kPdp) {
         WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, kTagY, k4gW, k4gH, k4g.data(), 1U);
         constexpr std::array<uint8_t, 3U> kTxArrow{0x02U, 0x0FU, 0x02U};
         constexpr std::array<uint8_t, 3U> kRxArrow{0x04U, 0x0FU, 0x04U};
         if (net.ntripTx) {
-            WouoUI_CanvasDrawBMP(&canvas, kStatusCellularTagX, 0, kGlyphW, kTagY, kTxArrow.data(),
-                                 1U);
+            WouoUI_CanvasDrawBMP(&canvas, kStatusCellularArrowX, kTxArrowY, kGlyphW, kArrowH,
+                                 kTxArrow.data(), 1U);
         }
         if (net.ntripRx) {
-            WouoUI_CanvasDrawBMP(&canvas, kArrowRight, 0, kGlyphW, kTagY, kRxArrow.data(), 1U);
+            WouoUI_CanvasDrawBMP(&canvas, kStatusCellularArrowX, kRxArrowY, kGlyphW, kArrowH,
+                                 kRxArrow.data(), 1U);
         }
     }
 }
 
 /**
- * @brief 绘制表盘与统一子页共用的固定状态栏。
- *        卫星 0–7、计数 10–21、告警 23–29、解状态 32–63。蜂窝可见时 BT/Wi-Fi
- *        位于 64–71，隐藏时使用 86–93。USB 槽 95–99，电池 102–126。
+ * @brief 绘制状态栏差分数据指示（32–43 列）：有差分画实心菱形+来源字母（N/P），无差分画空心菱形。
+ * @param canvas: 目标画布。
+ * @param vm: 视图数据（diffSource）。
+ * @note 不分配堆。
+ */
+void drawStatusDiff(Canvas &canvas, const ViewModel &vm) noexcept
+{
+    constexpr std::array<uint8_t, kStatusDiffTagW> kGlyphN{0x1FU, 0x02U, 0x04U, 0x1FU};
+    constexpr std::array<uint8_t, kStatusDiffTagW> kGlyphP{0x1FU, 0x05U, 0x05U, 0x02U};
+    if (vm.diffSource == DiffSource::kUnknown) {
+        WouoUI_CanvasDrawBMP(&canvas, kStatusDiffIconX, kHeaderTextY, kIcon7W, kIcon8H,
+                             icons::kDiffIdle7x8.data(), 1U);
+        return;
+    }
+    WouoUI_CanvasDrawBMP(&canvas, kStatusDiffIconX, kHeaderTextY, kIcon7W, kIcon8H,
+                         icons::kDiffActive7x8.data(), 1U);
+    const auto &tagGlyph = (vm.diffSource == DiffSource::kNtrip) ? kGlyphN : kGlyphP;
+    WouoUI_CanvasDrawBMP(&canvas, kStatusDiffTagX, kStatusDiffTagY, kStatusDiffTagW,
+                         kStatusDiffTagH, tagGlyph.data(), 1U);
+}
+
+/**
+ * @brief 绘制状态栏射频图标及已连设备数（宽 12 px：8 px 图标 + 1 px 间隔 + 3×5 数字）。
+ * @param canvas: 目标画布。
+ * @param radioX: 射频图标起始列（有 4G 时 46，无 4G 时 81）。
+ * @param vm: 视图数据（radioMode / btReady / btSessions / wifiClients）。
+ * @note 连接数为 0 时不画数字；>9 显示 9。不分配堆。
+ */
+void drawStatusRadio(Canvas &canvas, int16_t radioX, const ViewModel &vm) noexcept
+{
+    uint8_t count = 0U;
+    if (vm.radioMode == RadioMode::kWifiConfig) {
+        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H,
+                             icons::kWifi8x8.data(), 1U);
+        count = vm.wifiClients;
+    } else if (vm.btReady) {
+        const uint8_t *btBmp =
+            (vm.btSessions > 0U) ? icons::kBtConn8x8.data() : icons::kBtWait8x8.data();
+        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H, btBmp, 1U);
+        count = vm.btSessions;
+    } else {
+        return;
+    }
+    if (count > 0U) {
+        const uint8_t digit = std::min(count, kMaxSingleDigit);
+        // radioX ≤ 81，加 kStatusRadioCountOffX（9）仍在 0..127 范围内。
+        WouoUI_CanvasDrawBMP(&canvas, static_cast<int16_t>(radioX + kStatusRadioCountOffX),
+                             kStatusRadioCountY, kMiniDigitW, kMiniDigitH,
+                             kMiniDigits3x5[digit].data(), 1U);
+    }
+}
+
+/**
+ * @brief 在 85–92 列绘制 4G 板型 MQTT 云端连接图标（在线实心云、已配置未在线空心云、未配置/idle 不画）。
+ * @param canvas: 目标画布。
+ * @param net: 蜂窝与 MQTT 视图。
+ * @note 仅当蜂窝图标可见时显示；不分配堆。
+ */
+void drawStatusCloud(Canvas &canvas, const NetView &net) noexcept
+{
+    if (cellularIcon(net) == CellularIcon::kHidden) {
+        return;
+    }
+    if (net.mqttConnected) {
+        WouoUI_CanvasDrawBMP(&canvas, kStatusCloudX, kHeaderTextY, kIcon8H, kIcon8H,
+                             icons::kCloudSolid8x8.data(), 1U);
+        return;
+    }
+    if (net.mqtt == nullptr || net.mqtt->state == nullptr) {
+        return;
+    }
+    // 状态文本来自 OledModule.cpp 的 mqttStateText：仅未启用时为 "OFF"；
+    // 已启用但未上线（IDLE 等待 PDP、CONNECTING、BACKOFF、CLOSING）都画空心云。
+    const std::string_view mqttState{net.mqtt->state};
+    if (mqttState.empty() || mqttState == "OFF") {
+        return;
+    }
+    WouoUI_CanvasDrawBMP(&canvas, kStatusCloudX, kHeaderTextY, kIcon8H, kIcon8H,
+                         icons::kCloudHollow8x8.data(), 1U);
+}
+
+/**
+ * @brief 画整屏宽虚线分隔（2 px 亮 + 2 px 灭），表盘与子页页头共用。
+ * @param canvas: 目标画布。
+ * @param y: 虚线所在行。
+ * @note 不分配堆。
+ */
+void drawDashedRule(Canvas &canvas, int16_t y) noexcept
+{
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    WouoUI_GraphDrawDashedLine_H(&canvas, 0, static_cast<int16_t>(kCanvasW - 1), y, kDashStyle,
+                                 kDashUnit);
+}
+
+/**
+ * @brief 绘制表盘固定状态栏：卫星数、告警、差分指示、射频+连接数、4G/云、USB 与 5 格电池。
+ *        分区（4G 可见时）：卫星 0–7、计数 9–20、告警 23–29、差分 32–43、
+ *        BT/Wi-Fi+数 46–57、4G 格+标签+收发箭头 60–82、云 85–92、USB 95–99、电池 102–126。
+ *        无 4G 时隐藏 4G 与云，BT/Wi-Fi+数收拢至 81–92。
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据
- * @note 不分配堆。
+ * @note 图标间至少 1 px、组间至少 2 px，不分配堆。
  */
 void drawStatusBar(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
@@ -580,40 +696,135 @@ void drawStatusBar(Canvas &canvas, const UiRenderState &state, const ViewModel &
                              icons::kWarn7x8.data(), 1U);
     }
 
-    const char *const badge = dialHeroBadge(vm);
-    const auto badgeW = static_cast<int16_t>(WouoUI_GetStrWidth(badge, Font_6_8));
-    const auto badgeX = static_cast<int16_t>(std::max(0, (kStatusFixAreaW - badgeW) / 2));
-    Canvas fixSlot{.start_x = static_cast<int16_t>(canvas.start_x + kStatusFixMinX),
-                   .start_y = canvas.start_y,
-                   .w = kStatusFixAreaW - 2, // x63 留空，横向裁剪含右端列。
-                   .h = canvas.h};
-    drawText(fixSlot, badgeX, kHeaderTextY, Font_6_8, badge);
+    drawStatusDiff(canvas, vm);
 
     const int16_t radioX = cellularIcon(vm.net) == CellularIcon::kHidden
                                ? kStatusRadioWithoutCellularX
                                : kStatusRadioWithCellularX;
-    // 射频状态图标：Wi-Fi 模式画 Wi-Fi 扇形，蓝牙模式区分已连接/待机。
-    if (vm.radioMode == RadioMode::kWifiConfig) {
-        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H,
-                             icons::kWifi8x8.data(), 1U);
-    } else if (vm.btReady) {
-        const uint8_t *btBmp =
-            (vm.btSessions > 0U) ? icons::kBtConn8x8.data() : icons::kBtWait8x8.data();
-        WouoUI_CanvasDrawBMP(&canvas, radioX, kHeaderTextY, kIcon8H, kIcon8H, btBmp, 1U);
-    }
+    drawStatusRadio(canvas, radioX, vm);
+
+    drawCellularIcon(canvas, state, vm.net);
+    drawStatusCloud(canvas, vm.net);
 
     if (vm.usbPresent) {
         const auto &usbIcon = isEffectiveCharging(vm) ? icons::kBolt5x8 : icons::kPlug5x8;
         WouoUI_CanvasDrawBMP(&canvas, kStatusBoltX, kHeaderTextY, kBoltW, kIcon8H, usbIcon.data(),
                              1U);
     }
-    drawCellularIcon(canvas, state, vm.net);
     drawBatteryIcon(canvas, kStatusBatIconX, kHeaderTextY, state.batBars);
-    WouoUI_CanvasDrawLine_H(&canvas, 0, static_cast<int16_t>(kCanvasW - 1), kHeaderLineY);
+    drawDashedRule(canvas, kHeaderLineY);
 }
 
 /**
- * @brief 渲染开机自检 Logo 逐列展开帧
+ * @brief 取得统一子页页头标题。
+ * @param page: 子页页面枚举。
+ * @retval 静态短标题。
+ * @note 纯函数。
+ */
+[[nodiscard]] const char *subHeaderTitle(OledPage page) noexcept
+{
+    switch (page) {
+    case OledPage::kSubSat:
+        return "SAT";
+    case OledPage::kSubPos:
+        return "POS";
+    case OledPage::kSubComm:
+        return "COMM";
+    case OledPage::kSubDevice:
+        return "DEV";
+    case OledPage::kSubPower:
+        return "PWR";
+    case OledPage::kSubNet:
+        return "NET";
+    case OledPage::kNetCellular:
+        return "4G";
+    case OledPage::kNetNtrip:
+        return "NTRIP";
+    case OledPage::kNetMqtt:
+        return "MQTT";
+    default:
+        return "";
+    }
+}
+
+/**
+ * @brief 绘制 18×7 迷你电池（右侧正极凸起 + 5 格，每格 2 px 宽、间隔 1 px）。
+ * @param canvas: 目标画布。
+ * @param x: 左上角 x。
+ * @param y: 左上角 y。
+ * @param bars: 电量格结论（0 格仅画外框）。
+ * @note 不分配堆。低电闪烁熄灭相位少画最后一格。
+ */
+void drawMiniBattery(Canvas &canvas, int16_t x, int16_t y,
+                     const board::BatteryBarsView &bars) noexcept
+{
+    constexpr int16_t kSegStepX = 3;
+    constexpr int16_t kSegW = 2;
+    constexpr int16_t kSegH = 3;
+    WouoUI_CanvasDrawRBoxEmpty(&canvas, x, y, kSubHeaderBatW, kSubHeaderBatH, 1U);
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    WouoUI_CanvasDrawLine_V(&canvas, static_cast<int16_t>(x + kSubHeaderBatW),
+                            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                            static_cast<int16_t>(y + 2), static_cast<int16_t>(y + 4));
+    const uint8_t lit = visibleBars(bars);
+    for (uint8_t i = 0U; i < lit; ++i) {
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        WouoUI_CanvasDrawRBox(&canvas, static_cast<int16_t>(x + 2 + (i * kSegStepX)),
+                              // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                              static_cast<int16_t>(y + 2), kSegW, kSegH, 0U);
+    }
+}
+
+/**
+ * @brief 绘制统一子页 10 px 合并页头：`< 标题` + 右侧解状态徽章 + 迷你电池 + y=10 虚线。
+ *        光标循环到页头（下标 == 行数）时整条页头反色并保留原 `< 标题` 与状态，双击返回上一级。
+ * @param canvas: 目标画布。
+ * @param page: 子页页面枚举。
+ * @param state: 渲染状态（subSelected 判定页头焦点）。
+ * @param vm: 视图数据。
+ * @note 不分配堆。
+ */
+void drawSubHeader(Canvas &canvas, OledPage page, const UiRenderState &state,
+                   const ViewModel &vm) noexcept
+{
+    const uint8_t rows = subListRowCount(page, vm);
+    const bool focused = rows > 0U && state.subSelected >= rows;
+    if (focused) {
+        WouoUI_CanvasDrawRBox(&canvas, 0, 0, kCanvasW, kHeaderLineY, 0U);
+        WouoUI_GraphSetPenColor(0U);
+    }
+    std::array<char, kShortBufBytes> title{};
+    static_cast<void>(std::snprintf(title.data(), title.size(), "< %s", subHeaderTitle(page)));
+    drawText(canvas, kSubHeaderTitleX, kHeaderTextY, Font_6_8, viewOf(title));
+    const char *const badge = dialHeroBadge(vm);
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    const auto badgeW = static_cast<int16_t>(WouoUI_GetStrWidth(badge, Font_6_8));
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    drawText(canvas, static_cast<int16_t>(kSubHeaderBadgeRight - badgeW), kHeaderTextY, Font_6_8,
+             badge);
+    drawMiniBattery(canvas, kSubHeaderBatX, kHeaderTextY, state.batBars);
+    if (focused) {
+        WouoUI_GraphSetPenColor(1U);
+    }
+    drawDashedRule(canvas, kHeaderLineY);
+}
+
+/**
+ * @brief 绘制开机/自检页底部胶囊进度条（轮廓 124×7 圆角 + 内部 3 px 圆角填充）。
+ * @param canvas: 目标画布
+ * @param fillW: 填充宽度（0..kCheckBarFillMaxW）
+ * @note 仅开机页调用，不分配堆。
+ */
+void drawBootCapsule(Canvas &canvas, int16_t fillW) noexcept
+{
+    WouoUI_CanvasDrawRBoxEmpty(&canvas, 2, kCheckBarY, kCheckBarW, kCheckBarH, kBootCapsuleR);
+    if (fillW > 0) {
+        WouoUI_CanvasDrawRBox(&canvas, 4, kCheckBarFillY, fillW, kCheckBarFillH, 1U);
+    }
+}
+
+/**
+ * @brief 渲染开机字标展开帧：去外框，产品字标 + 下划线 + 固件版本逐列展开，底部胶囊进度条先画空轨
  * @param canvas: 目标画布
  * @param sm: 自检状态机（可为 nullptr）
  * @param nowMs: 当前单调时间（ms）
@@ -631,14 +842,14 @@ void renderSystemCheckLogo(const Canvas &canvas, const SystemCheckSm *sm, uint32
         .w = revealW,
         .h = canvas.h,
     };
-    WouoUI_CanvasDrawRBoxEmpty(&logoClip, 2, 2, static_cast<int16_t>(kCanvasW - 4),
-                               static_cast<int16_t>(kCanvasH - 4), kLogoBoxR);
     const std::string_view prod = viewOf(vm.product);
     const std::string_view fw = viewOf(vm.fwVer);
     drawCentered(logoClip, kLogoTitleY, Font_12_24, prod.empty() ? "RTK" : prod);
     WouoUI_CanvasDrawLine_H(&logoClip, kLogoLineX0, static_cast<int16_t>(kCanvasW - kLogoLineInset),
                             kLogoLineY);
     drawCentered(logoClip, kLogoFwY, Font_6_8, fw.empty() ? "BOOTING" : fw);
+    Canvas full = canvas;
+    drawBootCapsule(full, 0);
 }
 
 /**
@@ -733,7 +944,7 @@ void renderSystemCheck(Canvas &canvas, const UiRenderState &state, const ViewMod
                                     static_cast<unsigned>(doneCount),
                                     static_cast<unsigned>(kCheckItemCount)));
     drawText(canvas, kCheckFracX, kHeaderTextY, Font_6_8, viewOf(stepFrac));
-    WouoUI_CanvasDrawLine_H(&canvas, 0, static_cast<int16_t>(kCanvasW - 1), kHeaderLineY);
+    drawDashedRule(canvas, kHeaderLineY);
 
     const std::array<const char *, kCheckItemCount> kNames{
         "PWR/BAT", "NVS",  (vm.radioMode == RadioMode::kWifiConfig) ? "WIFI AP" : "BT SPP",
@@ -757,77 +968,46 @@ void renderSystemCheck(Canvas &canvas, const UiRenderState &state, const ViewMod
     const auto thumbY =
         static_cast<int16_t>(kCheckScrollY0 + ((firstIdx > 0U) ? kCheckScrollShiftPx : 0));
     WouoUI_CanvasDrawRBox(&canvas, kCheckScrollX, thumbY, 2, kCheckScrollThumbH, 0U);
-    WouoUI_CanvasDrawRBoxEmpty(&canvas, 2, kCheckBarY, kCheckBarW, kCheckBarH, 1U);
     uint32_t smoothUnits = static_cast<uint32_t>(doneCount) * kEaseScale;
     if ((phase == CheckPhase::kChecking) && (sm->itemStatus(doneCount) != CheckStatus::kPending)) {
         smoothUnits += easeOutCubic(state.nowMs - sm->itemResolvedMs(doneCount), kCheckTickAnimMs);
     }
     const auto fillW = static_cast<int16_t>((smoothUnits * kCheckBarFillMaxW) /
                                             (kCheckItemCount * static_cast<uint32_t>(kEaseScale)));
-    if (fillW > 0) {
-        WouoUI_CanvasDrawRBox(&canvas, 4, kCheckBarFillY, fillW, kCheckBarFillH, 0U);
-    }
+    drawBootCapsule(canvas, fillW);
 }
 
 /**
- * @brief 格式化表盘右侧卫星数摘要文本（`SAT used/vis` 或 `SAT used`）
+ * @brief 格式化表盘右侧大字水平精度与第二行卫星数/差分龄期（GNSS 运行中分支）
  * @param vm: 视图数据
- * @param[out] out: 输出缓冲区
- * @note 仅 formatDialGnssRight 调用，不分配堆。
- */
-void formatDialSatLine(const ViewModel &vm, std::span<char> out) noexcept
-{
-    const unsigned used = vm.fixValid ? static_cast<unsigned>(vm.satsUsed) : 0U;
-    if (vm.satsVisible > 0U) {
-        static_cast<void>(std::snprintf(out.data(), out.size(), "SAT %u/%u", used,
-                                        static_cast<unsigned>(vm.satsVisible)));
-    } else {
-        static_cast<void>(std::snprintf(out.data(), out.size(), "SAT %u", used));
-    }
-}
-
-/**
- * @brief 格式化表盘右侧双行摘要（GNSS 运行中分支：优先显示 UTC + 精度/卫星，否则精度 + 卫星）
- * @param vm: 视图数据
- * @param[out] topOut: 顶行输出缓冲区
- * @param[out] botOut: 底行输出缓冲区
- * @note 仅 formatDialRightInfo 调用，不分配堆。
+ * @param[out] topOut: 顶行（`Font_8_16` 大字）输出缓冲区
+ * @param[out] botOut: 底行（`Font_6_8`）输出缓冲区，形如 `21/29 A1s`
+ * @note 仅 formatDialRightInfo 调用，不分配堆。无定位解或精度/龄期未知时降级为占位符。
  */
 void formatDialGnssRight(const ViewModel &vm, std::span<char> topOut,
                          std::span<char> botOut) noexcept
 {
     std::array<char, kShortBufBytes> accBuf{};
-    const bool hasAcc = formatHorizontalAcc(vm.fixValid, vm.hAccMm, accBuf);
-    if (vm.utcValid) {
-        static_cast<void>(std::snprintf(
-            topOut.data(), topOut.size(), "%02u:%02u:%02uZ", static_cast<unsigned>(vm.utcHour),
-            static_cast<unsigned>(vm.utcMinute), static_cast<unsigned>(vm.utcSecond)));
-        if (hasAcc) {
-            const unsigned used = static_cast<unsigned>(vm.satsUsed);
-            if (vm.satsVisible > 0U) {
-                static_cast<void>(std::snprintf(botOut.data(), botOut.size(), "%s %u/%u",
-                                                accBuf.data(), used,
-                                                static_cast<unsigned>(vm.satsVisible)));
-                return;
-            }
-            static_cast<void>(std::snprintf(botOut.data(), botOut.size(), "ACC %s", accBuf.data()));
-        } else if (vm.fixValid) {
-            if (vm.satsVisible > 0U) {
-                formatDialSatLine(vm, botOut);
-            } else {
-                sanitizeCopy("ACC --", botOut);
-            }
-        } else {
-            sanitizeCopy("NO FIX", botOut);
-        }
-        return;
-    }
-    if (hasAcc) {
+    if (formatHorizontalAcc(vm.fixValid, vm.hAccMm, accBuf)) {
         sanitizeCopy(viewOf(accBuf), topOut);
     } else {
         sanitizeCopy(vm.fixValid ? "ACC --" : "NO FIX", topOut);
     }
-    formatDialSatLine(vm, botOut);
+    const unsigned used = vm.fixValid ? static_cast<unsigned>(vm.satsUsed) : 0U;
+    std::array<char, kShortBufBytes> satBuf{};
+    if (vm.satsVisible > 0U) {
+        static_cast<void>(std::snprintf(satBuf.data(), satBuf.size(), "%u/%u", used,
+                                        static_cast<unsigned>(vm.satsVisible)));
+    } else {
+        static_cast<void>(std::snprintf(satBuf.data(), satBuf.size(), "%u", used));
+    }
+    // 差分龄期单位 0.1 s，表盘只取整秒；无定位解或未知显示 `A--`。
+    if (!vm.fixValid || (vm.diffAgeDs == gnss::kU16Unknown)) {
+        static_cast<void>(std::snprintf(botOut.data(), botOut.size(), "%s A--", satBuf.data()));
+    } else {
+        static_cast<void>(std::snprintf(botOut.data(), botOut.size(), "%s A%us", satBuf.data(),
+                                        static_cast<unsigned>(vm.diffAgeDs / kDiffAgeScale)));
+    }
 }
 
 /**
@@ -856,15 +1036,14 @@ void formatDialRightInfo(const ViewModel &vm, std::span<char> topOut,
 }
 
 /**
- * @brief 绘制底部 Dock 与跟随焦点的入口名。
+ * @brief 绘制底部 Dock：16×16 入口图标、四角取景框与随弹簧平移的反色小标签条。
  * @param canvas: 目标画布。
  * @param state: 选择框与动画状态。
  * @param cellular: 是否增加 NET 入口。
- * @note 仅渲染线程调用。
+ * @note 仅渲染线程调用。无外框、无分页点；5 项或蜂窝 6 项均在屏。
  */
 void drawDock(Canvas &canvas, const UiRenderState &state, bool cellular) noexcept
 {
-    // 底部 dock 选中项上方反白胶囊标签，明确标识当前入口并跟随选中框中心。
     const auto count = cellular ? kCellularDockItemCount : kDockItemCount;
     const auto focus = dockRect(state.dockSelected, cellular);
     const char *const dockName = dockItemName(state.dockSelected);
@@ -873,7 +1052,7 @@ void drawDock(Canvas &canvas, const UiRenderState &state, bool cellular) noexcep
     const int16_t centerX = static_cast<int16_t>(state.dockFocusX + (focus.w / 2));
     const int16_t pillX = std::clamp<int16_t>(static_cast<int16_t>(centerX - (pillW / 2)), 0,
                                               static_cast<int16_t>(kCanvasW - pillW));
-    WouoUI_CanvasDrawRBox(&canvas, pillX, kDockPillY, pillW, kDockPillH, 1U);
+    WouoUI_CanvasDrawRBox(&canvas, pillX, kDockPillY, pillW, kDockPillH, 0U);
     WouoUI_GraphSetPenColor(0U);
     drawText(canvas, static_cast<int16_t>(pillX + 2), kDockLabelY, Font_6_8, dockName);
     WouoUI_GraphSetPenColor(1U);
@@ -888,14 +1067,17 @@ void drawDock(Canvas &canvas, const UiRenderState &state, bool cellular) noexcep
                              kDockIcons[i], 1U);
     }
     const int16_t inset = (state.page == OledPage::kDialplate) ? state.squishInset : 0;
-    WouoUI_CanvasDrawRBoxEmpty(&canvas, static_cast<int16_t>(state.dockFocusX + inset),
-                               static_cast<int16_t>(kDockY + inset),
-                               static_cast<int16_t>(focus.w - (2 * inset)),
-                               static_cast<int16_t>(kDockH - (2 * inset)), kDockCornerR);
+    WouoUI_CanvasDrawBoxRightAngle(
+        &canvas,
+        static_cast<int16_t>(state.dockFocusX + inset), // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        static_cast<int16_t>(kDockY + inset), static_cast<int16_t>(focus.w - (2 * inset)),
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        static_cast<int16_t>(kDockH - (2 * inset)), static_cast<uint8_t>(kDockBracketLen));
 }
 
 /**
- * @brief 渲染主表盘（10 px 状态栏 + 大号滚动解状态 + UTC/精度 + 选中入口名 + 5 图标弹簧底座）
+ * @brief 渲染主表盘（顶栏状态 + 大字解状态 + 大字水平精度 + 卫星/龄期 + 取景框 Dock）
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据
@@ -923,7 +1105,7 @@ void renderDialplate(Canvas &canvas, const UiRenderState &state, const ViewModel
     std::array<char, kShortBufBytes> rightBot{};
     formatDialRightInfo(vm, rightTop, rightBot);
     constexpr int16_t kInfoWidth = kDialRightEdgeX - kDialInfoMinX;
-    drawMarquee(canvas, {kDialInfoMinX, kDialInfoTopY, kInfoWidth, kIcon8H}, Font_6_8,
+    drawMarquee(canvas, {kDialInfoMinX, kDialInfoTopY, kInfoWidth, kDialInfoBigH}, Font_8_16,
                 viewOf(rightTop), state, MarqueeField::kPrimary, TextAlign::kRight);
     drawMarquee(canvas, {kDialInfoMinX, kDialInfoBotY, kInfoWidth, kIcon8H}, Font_6_8,
                 viewOf(rightBot), state, MarqueeField::kSecondary, TextAlign::kRight);
@@ -931,105 +1113,113 @@ void renderDialplate(Canvas &canvas, const UiRenderState &state, const ViewModel
 }
 
 /**
- * @brief 绘制统一子页左侧 40×52 主卡（圆角框 + 16×16 图标 + 关键值 + 辅助短词）
- * @param canvas: 目标画布
- * @param state: 渲染状态（提供错峰偏移与电池滚动）
- * @param icon16x16: 16×16 图标（nullptr 表示改用动态电池图形）
- * @param keyVal: 主关键值（居中，最多 6 字符）
- * @param subVal: 次短词（居中，最多 6 字符）
- * @param drawDynamicBat: true 时在图标区绘制 5 格电量的 16×16 电池图形
- * @param vm: 视图数据（供动态电池图形读取 USB 在位状态）
- * @note 仅统一子页渲染函数调用。
+ * @brief 在行尾画 3×5 `›` 提示（双击可执行动作的行）。
+ * @param canvas: 列表裁剪画布。
+ * @param rowY: 本行顶边相对画布的偏移。
+ * @note 仅 drawSubRow 调用。
  */
-void drawSubMainCard(const Canvas &canvas, const UiRenderState &state, const uint8_t *icon16x16,
-                     std::string_view keyVal, std::string_view subVal, bool drawDynamicBat,
-                     const ViewModel &vm) noexcept
+void drawRowChevron(Canvas &canvas, int16_t rowY) noexcept
 {
-    const int16_t cardLift =
-        (state.transition != nullptr) ? state.transition->rowOffsetY(state.nowMs, 0U) : 0;
-    const Canvas cardClip{
-        .start_x = static_cast<int16_t>(canvas.start_x + kSubCardX),
-        .start_y = static_cast<int16_t>(canvas.start_y + kSubBodyY),
-        .w = kSubCardW,
-        .h = kSubCardH,
-    };
-    Canvas cardInner{
-        .start_x = cardClip.start_x,
-        .start_y = static_cast<int16_t>(cardClip.start_y + cardLift),
-        .w = kSubCardW,
-        .h = kSubCardH,
-    };
-    WouoUI_CanvasDrawRBoxEmpty(&cardInner, 0, 0, kSubCardW, kSubCardH, kSubCardR);
-    if (drawDynamicBat) {
-        // 16×16 动态垂直电池图形（顶部电极 + 内部电量填充）。
-        WouoUI_CanvasDrawRBox(&cardInner, kCardBatCapX, kCardBatCapY, kCardBatCapW, kCardBatCapH,
-                              0U);
-        WouoUI_CanvasDrawRBoxEmpty(&cardInner, kCardBatBodyX, kCardBatBodyY, kCardBatBodyW,
-                                   kCardBatBodyH, 1U);
-        const uint8_t lit = visibleBars(state.batBars);
-        for (uint8_t i = 0U; i < lit; ++i) {
-            WouoUI_CanvasDrawRBox(&cardInner, kCardBatFillX,
-                                  static_cast<int16_t>(kCardBatFillBaseY - (i * kCardBatSegStepY)),
-                                  kCardBatFillW, 1, 0U);
-        }
-        if (vm.usbPresent) {
-            WouoUI_CanvasDrawBMP(&cardInner, kCardUsbIconX, kCardUsbIconY, kBoltW, kIcon8H,
-                                 icons::kPlug5x8.data(), 1U);
-        }
-    } else if (icon16x16 != nullptr) {
-        WouoUI_CanvasDrawBMP(&cardInner, kSubCardIconX, kSubCardIconY, kDockIconSize, kDockIconSize,
-                             icon16x16, 1U);
-    }
-
-    drawMarquee(cardInner, {2, kSubCardVal1Y, kSubCardW - 4, kIcon8H}, Font_6_8, keyVal, state,
-                MarqueeField::kCardPrimary, TextAlign::kCenter);
-    drawMarquee(cardInner, {2, kSubCardVal2Y, kSubCardW - 4, kIcon8H}, Font_6_8, subVal, state,
-                MarqueeField::kCardSecondary, TextAlign::kCenter);
+    constexpr std::array<uint8_t, 3U> kChevron{0x11U, 0x0AU, 0x04U};
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    WouoUI_CanvasDrawBMP(&canvas, static_cast<int16_t>(canvas.w - kSubChevronRightInset),
+                         // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                         static_cast<int16_t>(rowY + kSubChevronYOff), kSubChevronW, kSubChevronH,
+                         kChevron.data(), 1U);
 }
 
 /**
- * @brief 在子页列表裁剪区中绘制单行条目（图标、名称、右对齐或滚动值或 Back）
+ * @brief 在列表行内绘制 4 格迷你信号条（总宽 11 px，高 7 px；已点亮实心，未点亮底线刻度）。
+ * @param canvas: 列表裁剪画布。
+ * @param x: 左缘 x 坐标。
+ * @param y: 顶边 y 坐标（与 Font_6_8 行文本对齐）。
+ * @param bars: 点亮格数（0–4）。
+ * @note 沿用调用方当前笔色，在反色胶囊中自动反相。
+ */
+void drawRowSignalBars(Canvas &canvas, int16_t x, int16_t y, uint8_t bars) noexcept
+{
+    constexpr std::array<int16_t, kSignalBarCount> kHeights{2, 4, 6, 7};
+    constexpr int16_t kBarW = 2;
+    constexpr int16_t kBarStepX = 3;
+    constexpr int16_t kBaseOffY = 7;
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    const auto bottom = static_cast<int16_t>(y + kBaseOffY);
+    for (uint8_t i = 0U; i < kSignalBarCount; ++i) {
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const auto barX = static_cast<int16_t>(x + (static_cast<int16_t>(i) * kBarStepX));
+        if (i < bars) {
+            const int16_t h = kHeights[i];
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            WouoUI_CanvasDrawRBox(&canvas, barX, static_cast<int16_t>(bottom - h), kBarW, h, 0U);
+        } else {
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            WouoUI_CanvasDrawLine_H(&canvas, barX, static_cast<int16_t>(barX + kBarW - 1),
+                                    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                                    static_cast<int16_t>(bottom - 1));
+        }
+    }
+}
+
+/**
+ * @brief 在子页列表裁剪区中绘制单行条目（图标、名称、可选迷你信号条、右对齐或滚动值、可选 `›` 动作提示）
  * @param listClip: 列表裁剪画布
  * @param row: 列表项数据
  * @param rowY: 本行顶边相对 listClip 的 Y 偏移（px）
  * @param state: 帧时刻及滚动状态
  * @param field: 本行滚动字段
- * @note 仅 drawSubList 调用，不分配堆。
+ * @note 仅 drawSubList 调用，不分配堆。反色行由调用方预先设置笔色。
  */
 void drawSubRow(Canvas &listClip, const SubListRow &row, int16_t rowY, const UiRenderState &state,
                 MarqueeField field) noexcept
 {
-    const int16_t contentY = static_cast<int16_t>(rowY + kSubRowIconYOff);
-    if (row.label == nullptr) {
-        WouoUI_CanvasDrawBMP(&listClip, kSubRowIconX, contentY, kIcon7W, kIcon8H,
-                             icons::kRowBack7x8.data(), 1U);
-        drawText(listClip, kSubRowTextX, contentY, Font_6_8, "Back");
-        return;
-    }
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    const int16_t contentY = static_cast<int16_t>(rowY + kSubRowTextYOff);
     if (row.icon7x8 != nullptr) {
         WouoUI_CanvasDrawBMP(&listClip, kSubRowIconX, contentY, kIcon7W, kIcon8H, row.icon7x8, 1U);
     }
-    constexpr int16_t kUnlabelledValueX = 2;
-    int16_t minValX = row.icon7x8 == nullptr ? kUnlabelledValueX : kSubRowTextX;
-    const int16_t labelX = listClip.w > kSubListW ? kUnlabelledValueX : kSubRowTextX;
+    const int16_t labelX = row.icon7x8 != nullptr ? kSubRowLabelX : kSubRowPlainX;
+    int16_t minValX = labelX;
     const std::string_view label{row.label};
     if (!label.empty()) {
         drawText(listClip, labelX, contentY, Font_6_8, label);
         // 标签均为固定短词，像素宽可收窄到 int16_t。
         const auto labelWidth = static_cast<int16_t>(label.size() * Font_6_8.Width);
-        minValX = static_cast<int16_t>(labelX + labelWidth + 2);
+        constexpr int16_t kLabelValueGap = 3; // px，标签与值之间最小留白
+        minValX = static_cast<int16_t>(labelX + labelWidth +
+                                       kLabelValueGap); // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
     }
-    // 挤压期间的边线内移，文字框也避开这两列。
+    if (row.action) {
+        drawRowChevron(listClip, rowY);
+    }
+    // 挤压期间的胶囊边线内移，文字框也避开这两列。
     minValX = std::max<int16_t>(minValX, static_cast<int16_t>(1 + state.squishInset));
+    const int16_t rightInset =
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        row.action ? static_cast<int16_t>(kSubChevronRightInset + 3) : kSubValueRightInset;
     const auto right = static_cast<int16_t>(
-        listClip.w - std::max(kSubValueRightInset, static_cast<int16_t>(state.squishInset + 1)));
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        listClip.w - std::max(rightInset, static_cast<int16_t>(state.squishInset + 1)));
+    if (row.signalBars >= 0) {
+        constexpr int16_t kSigBarsW = 11;
+        constexpr int16_t kSigBarsGap = 4;
+        // 值文本长度有限，像素宽远小于 int16_t 上限
+        const auto valW = static_cast<int16_t>(row.value.size() * Font_6_8.Width);
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const auto barsX = static_cast<int16_t>(right - valW - kSigBarsGap - kSigBarsW);
+        if (barsX >= minValX) {
+            // signalBars 已判定 >= 0 且上限为 kSignalBarCount(4)
+            drawRowSignalBars(listClip, barsX, contentY, static_cast<uint8_t>(row.signalBars));
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            minValX = static_cast<int16_t>(barsX + kSigBarsW + kSigBarsGap);
+        }
+    }
     const auto width = static_cast<int16_t>(right - minValX);
     drawMarquee(listClip, {minValX, contentY, width, kIcon8H}, Font_6_8, row.value, state, field,
                 TextAlign::kRight);
 }
 
 /**
- * @brief 绘制统一子页右侧 3 px 滚动指示条
+ * @brief 绘制统一子页右侧虚线轨道 + 实心滑块滚动条
  * @param canvas: 目标画布
  * @param scrollY: 当前滚动像素偏移
  * @param rowCount: 列表总行数（须大于 kSubVisibleRows）
@@ -1055,23 +1245,30 @@ void drawSubScrollbar(Canvas &canvas, int16_t scrollY, size_t rowCount) noexcept
 }
 
 /**
- * @brief 绘制统一子页右侧可滚动列表（最多 3 行可见 + 弹簧选择框 + 挤压反馈 + 滚动指示条）
- * @param canvas: 目标画布
- * @param state: 渲染状态
- * @param rows: 列表项视图
- * @param wide: NET 页省略左侧主卡，列表扩展到状态栏下方全宽。
- * @note 仅统一子页渲染函数调用，不分配堆。
+ * @brief 把列表行绘制到纵向带 [top, bottom) 内（带外像素由裁剪丢弃），可选整带反色。
+ * @param listClip: 列表裁剪画布。
+ * @param state: 渲染状态。
+ * @param rows: 列表项视图。
+ * @param top: 带顶（相对 listClip）。
+ * @param bottom: 带底（开区间）。
+ * @param inverted: true 时黑字绘制在已填白的胶囊上。
+ * @note 同一行跨带时两次绘制，文字各自裁剪；跑马灯对同字段同一时刻取值幂等。
  */
-void drawSubList(Canvas &canvas, const UiRenderState &state, std::span<const SubListRow> rows,
-                 bool wide = false) noexcept
+void drawSubRowsInBand(const Canvas &listClip, const UiRenderState &state,
+                       std::span<const SubListRow> rows, int16_t top, int16_t bottom,
+                       bool inverted) noexcept
 {
-    Canvas listClip{
-        .start_x = static_cast<int16_t>(canvas.start_x + (wide ? 0 : kSubListX)),
-        .start_y = static_cast<int16_t>(canvas.start_y + kSubBodyY),
-        .w = wide ? kSubScrollX : kSubListW,
-        .h = kSubListH,
-    };
-
+    if (bottom <= top) {
+        return;
+    }
+    Canvas band{.start_x = listClip.start_x,
+                // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                .start_y = static_cast<int16_t>(listClip.start_y + top),
+                .w = listClip.w,
+                .h = static_cast<int16_t>(bottom - top)}; // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    if (inverted) {
+        WouoUI_GraphSetPenColor(0U);
+    }
     for (size_t i = 0U; i < rows.size(); ++i) {
         const int16_t stagger =
             (state.transition != nullptr)
@@ -1079,22 +1276,57 @@ void drawSubList(Canvas &canvas, const UiRenderState &state, std::span<const Sub
                 : 0;
         const int16_t rowY = static_cast<int16_t>((static_cast<int16_t>(i) * kSubRowStepY) -
                                                   state.subScrollY + stagger);
-        if ((rowY >= kSubListH) || ((rowY + kSubRowH) <= 0)) {
+        if ((rowY >= bottom) || ((rowY + kSubRowStepY) <= top)) {
             continue;
         }
-        // 有值的行使用各自的字段索引，Back 不占用跑马灯槽。
-        drawSubRow(listClip, rows[i], rowY, state, static_cast<MarqueeField>(i));
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        drawSubRow(band, rows[i], static_cast<int16_t>(rowY - top), state,
+                   static_cast<MarqueeField>(i));
     }
+    WouoUI_GraphSetPenColor(1U);
+}
 
-    // 弹簧跟随选中框 + 双击确认挤压反馈（收缩 2 px 后回弹）。
-    if (!rows.empty()) {
+/**
+ * @brief 绘制统一子页全宽列表（3 行 × 17 px 可见 + 实心圆角反色胶囊光标 + 虚线轨道滚动条）
+ * @param canvas: 目标画布
+ * @param state: 渲染状态
+ * @param rows: 列表项视图（不含页头 BACK）
+ * @note 仅统一子页渲染函数调用，不分配堆。光标落在页头（subSelected >= 行数）时不画胶囊。
+ */
+void drawSubList(Canvas &canvas, const UiRenderState &state,
+                 std::span<const SubListRow> rows) noexcept
+{
+    const Canvas listClip{
+        .start_x = canvas.start_x,
+        .start_y =
+            static_cast<int16_t>(canvas.start_y + kSubBodyY), // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        .w = kSubListW,
+        .h = kSubListH,
+    };
+    const bool capsule = !rows.empty() && (state.subSelected < rows.size());
+    int16_t bandTop = kSubListH;
+    int16_t bandBottom = kSubListH;
+    const int16_t inset = state.squishInset;
+    if (capsule) {
         const int16_t selY = static_cast<int16_t>(state.subFocusY - state.subScrollY);
-        const int16_t inset = state.squishInset;
-        WouoUI_CanvasDrawRBoxEmpty(&listClip, inset, static_cast<int16_t>(selY + inset),
-                                   static_cast<int16_t>(listClip.w - (2 * inset)),
-                                   static_cast<int16_t>(kSubRowH - (2 * inset)), 2U);
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const int16_t capY = static_cast<int16_t>(selY + kSubCapsuleOffY + inset);
+        bandTop = std::clamp<int16_t>(capY, 0, kSubListH);
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        bandBottom = std::clamp<int16_t>(static_cast<int16_t>(capY + kSubCapsuleH - (2 * inset)), 0,
+                                         kSubListH);
     }
-
+    // 带外正常白字；带内先填实心胶囊再用黑字反色重绘，弹簧移动途中跨行文字也各自正确。
+    drawSubRowsInBand(listClip, state, rows, 0, bandTop, false);
+    drawSubRowsInBand(listClip, state, rows, bandBottom, kSubListH, false);
+    if (capsule && (bandBottom > bandTop)) {
+        Canvas fill = listClip;
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        WouoUI_CanvasDrawRBox(&fill, inset, bandTop, static_cast<int16_t>(kSubListW - (2 * inset)),
+                              // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                              static_cast<int16_t>(bandBottom - bandTop), kSubCapsuleR);
+        drawSubRowsInBand(listClip, state, rows, bandTop, bandBottom, true);
+    }
     if (rows.size() > kSubVisibleRows) {
         drawSubScrollbar(canvas, state.subScrollY, rows.size());
     }
@@ -1102,74 +1334,84 @@ void drawSubList(Canvas &canvas, const UiRenderState &state, std::span<const Sub
 
 /**
  * @brief 构造单条普通子页列表行
- * @param icon: 7×8 行图标
- * @param label: 左侧名称（可为空）
+ * @param icon: 7×8 行图标（可为空指针）
+ * @param label: 左侧名称（可为空串）
  * @param value: 右对齐值文本
+ * @param action: 双击可执行动作时为 true，行尾画 `›`
+ * @param signalBars: >= 0 时在值左侧绘制 4 格迷你信号条（0–4 格），-1 不绘制
  * @retval 填充好的 SubListRow
  * @note 纯辅助函数。
  */
-[[nodiscard]] SubListRow makeRow(const uint8_t *icon, const char *label,
-                                 std::string_view value) noexcept
+[[nodiscard]] SubListRow makeRow(const uint8_t *icon, const char *label, std::string_view value,
+                                 bool action = false, int8_t signalBars = -1) noexcept
 {
-    return {.icon7x8 = icon, .label = label, .value = value};
+    return {.icon7x8 = icon,
+            .label = label,
+            .value = value,
+            .action = action,
+            .signalBars = signalBars};
 }
 
 /**
- * @brief 构造统一的左箭头 Back 列表行
- * @retval label 为空指针的 Back 行
- * @note 纯辅助函数。
- */
-[[nodiscard]] SubListRow makeBackRow() noexcept
-{
-    return {.label = nullptr};
-}
-
-/**
- * @brief 渲染卫星子菜单子页 0（GPS/BDS/GLO/GAL 可见与参与解算两段柱状图）
+ * @brief 渲染卫星子菜单子页 0：GPS/BDS/GLO/GAL 四行横向双段柱状图（空心 visible + 实心 used）
  * @param canvas: 目标画布
  * @param vm: 视图数据
- * @note 仅 renderSubSat 调用。
+ * @note 仅 renderSubSat 调用。每行 10 px：星座名、横向柱（满量程 20 颗）、右对齐 `used/visible`。
  */
 void renderSubSatSys(Canvas &canvas, const ViewModel &vm) noexcept
 {
     constexpr std::array<const char *, kConstellationSlots> kLabels{"GPS", "BDS", "GLO", "GAL"};
-    constexpr int16_t kBarBottomY = 52;
-    constexpr int16_t kBarMaxH = 29;
+    constexpr int16_t kRowY0 = 23;
+    constexpr int16_t kRowStepY = 10;
+    constexpr int16_t kLabelX = 2;
+    constexpr int16_t kBarX = 24;
+    constexpr int16_t kBarMaxW = 70;
+    constexpr int16_t kBarH = 7;
+    constexpr int16_t kCountRight = 126;
     constexpr uint8_t kMaxScaleSats = 20U;
     for (size_t i = 0U; i < kConstellationSlots; ++i) {
-        const auto colX =
-            static_cast<int16_t>(kSubSatColStartX + (static_cast<int16_t>(i) * kSubSatColStepX));
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const auto textY = static_cast<int16_t>(kRowY0 + (static_cast<int16_t>(i) * kRowStepY));
         const SatGroupStat &g = vm.satGroups[i];
+        drawText(canvas, kLabelX, textY, Font_6_8, kLabels[i]);
+        const uint8_t visClamped = std::min(g.visible, kMaxScaleSats);
+        const uint8_t usedClamped = std::min(g.used, visClamped);
+        const auto visW =
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            static_cast<int16_t>((static_cast<uint32_t>(visClamped) * kBarMaxW) / kMaxScaleSats);
+        const auto usedW =
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            static_cast<int16_t>((static_cast<uint32_t>(usedClamped) * kBarMaxW) / kMaxScaleSats);
+        // 圆角框宽度不足 3 px 时 WouoUI 圆角会退化，改画起点刻度。
+        constexpr int16_t kMinRBoxW = 3;
+        constexpr int16_t kStartTickH = 5;
+        if (visW >= kMinRBoxW) {
+            WouoUI_CanvasDrawRBoxEmpty(&canvas, kBarX, textY, visW, kBarH, 1U);
+        } else {
+            // 无可见卫星时只留 1 px 起点刻度，保持行对齐。
+            WouoUI_CanvasDrawLine_V(
+                &canvas, kBarX, static_cast<int16_t>(textY + 1), // 坐标 ≤ 128 px，不溢出
+                static_cast<int16_t>(textY + kStartTickH)); // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        }
+        if (usedW >= kMinRBoxW) {
+            WouoUI_CanvasDrawRBox(&canvas, kBarX, textY, usedW, kBarH, 1U);
+        }
         std::array<char, 8U> cnt{};
         static_cast<void>(std::snprintf(cnt.data(), cnt.size(), "%u/%u",
                                         static_cast<unsigned>(g.used),
                                         static_cast<unsigned>(g.visible)));
-        drawText(canvas, colX, kSubSatCountY, Font_6_8, viewOf(cnt));
-        const uint8_t visClamped = std::min(g.visible, kMaxScaleSats);
-        const uint8_t usedClamped = std::min(g.used, visClamped);
-        const auto visH =
-            static_cast<int16_t>((static_cast<uint32_t>(visClamped) * kBarMaxH) / kMaxScaleSats);
-        const auto usedH =
-            static_cast<int16_t>((static_cast<uint32_t>(usedClamped) * kBarMaxH) / kMaxScaleSats);
-        if (visH > 0) {
-            WouoUI_CanvasDrawRBoxEmpty(&canvas, static_cast<int16_t>(colX + 4),
-                                       static_cast<int16_t>(kBarBottomY - visH), kSubSatVisBarW,
-                                       visH, 0U);
-        }
-        if (usedH > 0) {
-            WouoUI_CanvasDrawRBox(&canvas, static_cast<int16_t>(colX + kSubSatUsedBarOffX),
-                                  static_cast<int16_t>(kBarBottomY - usedH), kSubSatUsedBarW, usedH,
-                                  0U);
-        }
-        drawText(canvas, static_cast<int16_t>(colX + 2), kSubSatLabelY, Font_6_8, kLabels[i]);
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const auto cntW = static_cast<int16_t>(WouoUI_GetStrWidth(cnt.data(), Font_6_8));
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        drawText(canvas, static_cast<int16_t>(kCountRight - cntW), textY, Font_6_8, viewOf(cnt));
     }
 }
 
 /**
- * @brief 渲染卫星子菜单子页 1（Top-8 载噪比 CN0 柱状图）
+ * @brief 渲染卫星子菜单子页 1（Top-8 载噪比 CN0 柱状图 + 40 dB-Hz 虚线参考线）
  * @param canvas: 目标画布
  * @param vm: 视图数据
- * @note 仅 renderSubSat 调用。
+ * @note 仅 renderSubSat 调用。参考线先画，柱体后画，实心柱遮住线、空心柱透出线。
  */
 void renderSubSatCn0(Canvas &canvas, const ViewModel &vm) noexcept
 {
@@ -1177,9 +1419,14 @@ void renderSubSatCn0(Canvas &canvas, const ViewModel &vm) noexcept
         drawCentered(canvas, kSubSatNoDataY, Font_6_8, "NO SIGNAL DATA");
         return;
     }
-    constexpr int16_t kSnrBottomY = 53;
-    constexpr int16_t kSnrMaxH = 30;
+    constexpr int16_t kSnrBottomY = 54;
+    constexpr int16_t kSnrMaxH = 22;
     constexpr uint8_t kSnrMaxDb = 55U;
+    constexpr uint8_t kSnrRefDb = 40U;
+    constexpr int16_t kRefY = kSnrBottomY - ((kSnrRefDb * kSnrMaxH) / kSnrMaxDb);
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    WouoUI_GraphDrawDashedLine_H(&canvas, 0, static_cast<int16_t>(kCanvasW - 1), kRefY, kDashStyle,
+                                 kDashUnit);
     for (size_t i = 0U; i < vm.topSnrCount; ++i) {
         const auto barX =
             static_cast<int16_t>(kSubSnrStartX + (static_cast<int16_t>(i) * kSubSnrStepX));
@@ -1209,50 +1456,35 @@ void renderSubSatCn0(Canvas &canvas, const ViewModel &vm) noexcept
 }
 
 /**
- * @brief 绘制卫星子菜单的状态栏，显示 used/visible 与当前图表。
- * @param canvas: 目标画布
- * @param state: 渲染状态
- * @param vm: 视图数据
- * @note 不分配堆。
- */
-void drawSatHeader(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
-{
-    WouoUI_CanvasDrawBMP(&canvas, 0, kHeaderTextY, kIcon8H, kIcon8H, icons::kSat8x8.data(), 1U);
-    const bool cellular = vm.net.supported;
-    const bool sys = state.satSubTab == 0U;
-    const char *title = cellular ? (sys ? "SYS" : "CN0") : (sys ? "SATS SYS" : "SATS CN0");
-    drawText(canvas, kSubSatTitleX, kHeaderTextY, Font_6_8, title);
-    std::array<char, kSubSatHdrBufBytes> hdrRight{};
-    const auto used = vm.fixValid ? static_cast<unsigned>(vm.satsUsed) : 0U;
-    const auto visible = static_cast<unsigned>(vm.satsVisible);
-    if (cellular) {
-        // 255/255 最宽 42 px，留出 72–73 列再开始蜂窝格。
-        constexpr int16_t kSatCountX = 30;
-        constexpr int16_t kSatTabX = 110;
-        static_cast<void>(std::snprintf(hdrRight.data(), hdrRight.size(), "%u/%u", used, visible));
-        drawText(canvas, kSatCountX, kHeaderTextY, Font_6_8, viewOf(hdrRight));
-        drawCellularIcon(canvas, state, vm.net);
-        drawText(canvas, kSatTabX, kHeaderTextY, Font_6_8, sys ? "1/2" : "2/2");
-        WouoUI_CanvasDrawLine_H(&canvas, 0, static_cast<int16_t>(kCanvasW - 1), kHeaderLineY);
-        return;
-    }
-    static_cast<void>(std::snprintf(hdrRight.data(), hdrRight.size(), "%u/%u %u/2", used, visible,
-                                    static_cast<unsigned>(state.satSubTab + 1U)));
-    const uint16_t rw = WouoUI_GetStrWidth(hdrRight.data(), Font_6_8);
-    const int16_t rx = (rw < kWidth) ? static_cast<int16_t>(kWidth - rw) : int16_t{0};
-    drawText(canvas, rx, kHeaderTextY, Font_6_8, viewOf(hdrRight));
-    WouoUI_CanvasDrawLine_H(&canvas, 0, static_cast<int16_t>(kCanvasW - 1), kHeaderLineY);
-}
-
-/**
- * @brief 绘制卫星子菜单内容区。
+ * @brief 绘制卫星子页内容区顶部子栏（SYS/CN0、`used/visible` 与 2 颗分页圆点）及对应图表。
  * @param canvas: 目标画布。
  * @param state: 渲染状态。
  * @param vm: 视图数据。
  */
 void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
-    if (state.satSubTab == 0U) {
+    constexpr int16_t kBarTextX = 2;
+    constexpr int16_t kPageDotX0 = 114;
+    constexpr int16_t kPageDotStepX = 7;
+    constexpr int16_t kPageDotY = kSubSatBarY + 2;
+    constexpr int16_t kPageDotSize = 4;
+    const bool sys = state.satSubTab == 0U;
+    std::array<char, kSubSatHdrBufBytes> subTitle{};
+    const auto used = vm.fixValid ? static_cast<unsigned>(vm.satsUsed) : 0U;
+    const auto visible = static_cast<unsigned>(vm.satsVisible);
+    static_cast<void>(std::snprintf(subTitle.data(), subTitle.size(), "%s %u/%u",
+                                    sys ? "SYS" : "CN0", used, visible));
+    drawText(canvas, kBarTextX, kSubSatBarY, Font_6_8, viewOf(subTitle));
+    for (int16_t i = 0; i < 2; ++i) {
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const auto x = static_cast<int16_t>(kPageDotX0 + (i * kPageDotStepX));
+        if (i == static_cast<int16_t>(state.satSubTab)) { // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            WouoUI_CanvasDrawRBox(&canvas, x, kPageDotY, kPageDotSize, kPageDotSize, 1U);
+        } else {
+            WouoUI_CanvasDrawRBoxEmpty(&canvas, x, kPageDotY, kPageDotSize, kPageDotSize, 1U);
+        }
+    }
+    if (sys) {
         renderSubSatSys(canvas, vm);
     } else {
         renderSubSatCn0(canvas, vm);
@@ -1260,7 +1492,7 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
 }
 
 /**
- * @brief 渲染位置子页，包含精度、坐标、差分龄期和来源。
+ * @brief 渲染位置子页：概览行（解状态 + 水平精度）、经纬度、海拔、HDOP/龄期与差分来源。
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据
@@ -1273,8 +1505,6 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
     if (!formatHorizontalAcc(vm.fixValid, vm.hAccMm, accBuf)) {
         sanitizeCopy("--", accBuf);
     }
-    drawSubMainCard(canvas, state, icons::kDockPos16x16.data(), dialHeroBadge(vm), viewOf(accBuf),
-                    false, vm);
 
     std::array<char, kShortBufBytes> latBuf{};
     std::array<char, kShortBufBytes> lonBuf{};
@@ -1304,6 +1534,7 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
         std::snprintf(dopBuf.data(), dopBuf.size(), "%s %s", hdopStr.data(), ageStr.data()));
 
     std::array<SubListRow, kSubPosRows> rows{{
+        makeRow(icons::kRowInfo7x8.data(), dialHeroBadge(vm), viewOf(accBuf)),
         makeRow(icons::kRowLat7x8.data(), "", viewOf(latBuf)),
         makeRow(icons::kRowLon7x8.data(), "", viewOf(lonBuf)),
         makeRow(icons::kRowAlt7x8.data(), "ALT", viewOf(altBuf)),
@@ -1312,13 +1543,12 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
                 vm.diffSource == DiffSource::kPhone   ? "BT APP"
                 : vm.diffSource == DiffSource::kNtrip ? "4G NTRIP"
                                                       : "--"),
-        makeBackRow(),
     }};
     drawSubList(canvas, state, rows);
 }
 
 /**
- * @brief 绘制 Wi-Fi 模式 COMM 左卡与右列表，地址行使用完整列表宽度。
+ * @brief 绘制 Wi-Fi 模式 COMM 全宽列表：模式、客户端数、SSID 与 IP。
  * @param canvas: 目标画布。
  * @param state: 渲染状态。
  * @param vm: 已发布的 SoftAP 数据与客户端数。
@@ -1326,10 +1556,8 @@ void renderSubSat(Canvas &canvas, const UiRenderState &state, const ViewModel &v
 void renderCommWifi(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
     std::array<char, kShortBufBytes> clients{};
-    static_cast<void>(std::snprintf(clients.data(), clients.size(), "%u STA",
-                                    static_cast<unsigned>(vm.wifiClients)));
-    drawSubMainCard(canvas, state, icons::kCardWifi16x16.data(), "WIFI", viewOf(clients), false,
-                    vm);
+    static_cast<void>(
+        std::snprintf(clients.data(), clients.size(), "%u", static_cast<unsigned>(vm.wifiClients)));
     const auto ssid = vm.wifiReady ? viewOf(vm.wifiSsid) : std::string_view{"OFF"};
     std::array<char, kIpv4TextBytes> ip{};
     if (vm.wifiReady) {
@@ -1341,10 +1569,10 @@ void renderCommWifi(Canvas &canvas, const UiRenderState &state, const ViewModel 
     }
     const auto ipView = viewOf(ip);
     const std::array<SubListRow, kSubCommWifiRows> rows{{
-        makeRow(icons::kRowRf7x8.data(), "Mode", "WF>BT"),
-        makeRow(icons::kRowPeer7x8.data(), "", ssid.empty() ? "--" : ssid),
-        makeRow(nullptr, "", ipView.empty() ? "--" : ipView),
-        makeBackRow(),
+        makeRow(icons::kRowRf7x8.data(), "Switch", "BT", true),
+        makeRow(icons::kRowPeer7x8.data(), "STA", viewOf(clients)),
+        makeRow(icons::kRowInfo7x8.data(), "", ssid.empty() ? "--" : ssid),
+        makeRow(nullptr, "IP", ipView.empty() ? "--" : ipView),
     }};
     drawSubList(canvas, state, rows);
 }
@@ -1361,11 +1589,6 @@ void renderComm(Canvas &canvas, const UiRenderState &state, const ViewModel &vm)
         renderCommWifi(canvas, state, vm);
         return;
     }
-    std::array<char, kShortBufBytes> subBuf{};
-    static_cast<void>(std::snprintf(subBuf.data(), subBuf.size(), "%u CON",
-                                    static_cast<unsigned>(vm.btSessions)));
-    drawSubMainCard(canvas, state, icons::kCardBt16x16.data(), "BT", viewOf(subBuf), false, vm);
-
     std::array<char, kShortBufBytes> pairVal{};
     const int32_t remaining = static_cast<int32_t>(vm.pairing.windowDeadlineMs - state.nowMs);
     if (vm.pairing.windowOpen && (remaining > 0)) {
@@ -1374,22 +1597,29 @@ void renderComm(Canvas &canvas, const UiRenderState &state, const ViewModel &vm)
     } else {
         sanitizeCopy("OPEN", pairVal);
     }
+    // 设备行合并原左卡的连接数：多于 1 个会话时显示 `N CON`，否则显示对端名。
+    std::array<char, kShortBufBytes> devVal{};
     const std::string_view peer = viewOf(vm.btPeerLabel);
-    const std::string_view peerText = (vm.btSessions > 0U)
-                                          ? (peer.empty() ? std::string_view{"LINK"} : peer)
-                                          : std::string_view{"NONE"};
+    if (vm.btSessions > 1U) {
+        static_cast<void>(std::snprintf(devVal.data(), devVal.size(), "%u CON",
+                                        static_cast<unsigned>(vm.btSessions)));
+    } else if (vm.btSessions == 1U) {
+        sanitizeCopy(peer.empty() ? std::string_view{"LINK"} : peer, devVal);
+    } else {
+        sanitizeCopy("NONE", devVal);
+    }
 
-    std::array<SubListRow, kSubCommBtRowCount> rows{{
-        makeRow(icons::kRowRf7x8.data(), "Mode", vm.wifiSupported ? "BT>WF" : "BT"),
-        makeRow(icons::kRowPair7x8.data(), "Pair", viewOf(pairVal)),
-        makeRow(icons::kRowPeer7x8.data(), "Dev", peerText),
-        makeBackRow(),
+    std::array<SubListRow, kSubCommBtRows> rows{{
+        makeRow(icons::kRowRf7x8.data(), vm.wifiSupported ? "Switch" : "Mode",
+                vm.wifiSupported ? "WiFi" : "BT", vm.wifiSupported),
+        makeRow(icons::kRowPair7x8.data(), "Pair", viewOf(pairVal), true),
+        makeRow(icons::kRowPeer7x8.data(), "Dev", viewOf(devVal)),
     }};
     drawSubList(canvas, state, rows);
 }
 
 /**
- * @brief 渲染设备子页，包含身份、运行时间和最近关机信息。
+ * @brief 渲染设备子页，包含概览（型号 + 硬件版本）、身份、运行时间和最近关机信息。
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据
@@ -1399,9 +1629,6 @@ void renderSubDevice(Canvas &canvas, const UiRenderState &state, const ViewModel
 {
     const std::string_view prod = viewOf(vm.product);
     const std::string_view hw = viewOf(vm.hwVer);
-    drawSubMainCard(canvas, state, icons::kDockDev16x16.data(), prod.empty() ? "RTK" : prod,
-                    hw.empty() ? "--" : hw, false, vm);
-
     std::array<char, kShortBufBytes> upBuf{};
     formatUptime(vm.uptimeMs, upBuf);
     const std::string_view fw = viewOf(vm.fwVer);
@@ -1410,6 +1637,8 @@ void renderSubDevice(Canvas &canvas, const UiRenderState &state, const ViewModel
     const std::string_view dev = viewOf(vm.deviceName);
 
     std::array<SubListRow, kSubDeviceRows> rows{{
+        makeRow(icons::kRowInfo7x8.data(), prod.empty() ? "RTK" : vm.product.data(),
+                hw.empty() ? "--" : hw),
         makeRow(icons::kRowInfo7x8.data(), "FW", fw.empty() ? "--" : fw),
         makeRow(icons::kRowInfo7x8.data(), "SN", sn.empty() ? "--" : sn),
         makeRow(icons::kRowInfo7x8.data(), "PN", pn.empty() ? "--" : pn),
@@ -1420,36 +1649,30 @@ void renderSubDevice(Canvas &canvas, const UiRenderState &state, const ViewModel
                     ? "--"
                     : shutdownReasonText(vm.shutdownReason)),
         makeRow(nullptr, "FAULT", vm.shutdownFault == nullptr ? "--" : vm.shutdownFault),
-        makeBackRow(),
     }};
     drawSubList(canvas, state, rows);
 }
 
 /**
- * @brief 渲染电源子页（左主卡 5 格电池图标，右列表：电压、充电状态、USB、Power off、Back）
+ * @brief 渲染电源子页（全宽列表：电压、充电状态、USB、Power off）
  * @param canvas: 目标画布
  * @param state: 渲染状态
  * @param vm: 视图数据
- * @note 不分配堆。
+ * @note 不分配堆。电池格已在页头迷你电池显示，不再有左侧大电池卡。
  */
 void renderSubPower(Canvas &canvas, const UiRenderState &state, const ViewModel &vm) noexcept
 {
     const bool effChg = isEffectiveCharging(vm);
-    const char *cardSub =
-        effChg ? "CHG" : (vm.chargeFull ? "FULL" : (vm.usbPresent ? "USB" : "BAT"));
     std::array<char, kShortBufBytes> voltBuf{};
     formatBatteryVoltage(vm.batteryMv, voltBuf);
-    // 主卡：16×16 电池 5 格 + 状态词 + 电压（不显示百分比数字，OL7）。
-    drawSubMainCard(canvas, state, nullptr, cardSub, viewOf(voltBuf), true, vm);
-    // 有无 I2C 充电芯片（SGM41513 / RN9523）共用同一套文字，与主卡同一判定；
+    // 有无 I2C 充电芯片（SGM41513 / RN9523）共用同一套文字；
     // 芯片探测失败只在自检页和启动日志体现，避免 RN9523 板显示 "NO IC" 误导用户。
     const char *chgState = effChg ? "CHARGING" : (vm.chargeFull ? "FULL" : "IDLE");
-    std::array<SubListRow, kSubPowerRowCount> rows{{
+    std::array<SubListRow, kSubPowerRows> rows{{
         makeRow(icons::kRowVolt7x8.data(), "VOLT", viewOf(voltBuf)),
         makeRow(icons::kRowBolt7x8.data(), "CHG", chgState),
         makeRow(icons::kRowUsb7x8.data(), "USB", vm.usbPresent ? "ON" : "OFF"),
-        makeRow(icons::kRowPwr7x8.data(), "Power off", ">"),
-        makeBackRow(),
+        makeRow(icons::kRowPwr7x8.data(), "Power off", "", true),
     }};
     drawSubList(canvas, state, rows);
 }
@@ -1637,9 +1860,11 @@ void drawPairPrompt(Canvas &canvas, const OledPairingStatus &pair,
     static_cast<void>(std::snprintf(
         peer.data(), peer.size(), "%02X:%02X:%02X", static_cast<unsigned>(pair.suffix[0]),
         static_cast<unsigned>(pair.suffix[1]), static_cast<unsigned>(pair.suffix[2])));
-    drawMarquee(canvas, {4, kPairModalPeerY, kCanvasW - 8, kIcon8H}, Font_6_8,
-                pair.name[0] != '\0' ? viewOf(pair.name) : viewOf(peer), state,
-                MarqueeField::kPrimary, TextAlign::kCenter);
+    drawMarquee(
+        canvas,
+        {kModalMarqueeInsetX, kPairModalPeerY, kCanvasW - (2 * kModalMarqueeInsetX), kIcon8H},
+        Font_6_8, pair.name[0] != '\0' ? viewOf(pair.name) : viewOf(peer), state,
+        MarqueeField::kPrimary, TextAlign::kCenter);
     if (pair.hasNumber) {
         static_cast<void>(
             std::snprintf(peer.data(), peer.size(), "%06u", static_cast<unsigned>(pair.number)));
@@ -1648,16 +1873,24 @@ void drawPairPrompt(Canvas &canvas, const OledPairingStatus &pair,
 }
 
 /**
- * @brief 画出静态弹窗边框和提示。
+ * @brief 画出弹窗黑缝、圆角线框和提示文字。
  * @param canvas: 目标画布。
  * @param state: 弹窗类型及滚动状态。
  * @param pair: 配对信息，用于配对类型。
+ * @note 先以 1 px 纯黑呼吸缝（圆角实心黑）与 Bayer 底层隔开，再画 1 px 线框。
  */
 void drawModalPrompt(Canvas &canvas, const UiRenderState &state,
                      const OledPairingStatus &pair) noexcept
 {
-    WouoUI_CanvasDrawRBoxEmpty(&canvas, 1, 1, static_cast<int16_t>(kCanvasW - 2),
-                               static_cast<int16_t>(kCanvasH - 2), kModalCornerR);
+    WouoUI_GraphSetPenColor(0U);
+    WouoUI_CanvasDrawRBox(
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        &canvas, static_cast<int16_t>(kModalBoxX - 1), static_cast<int16_t>(kModalBoxY - 1),
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        static_cast<int16_t>(kModalBoxW + 2), static_cast<int16_t>(kModalBoxH + 2), kModalGapR);
+    WouoUI_GraphSetPenColor(1U);
+    WouoUI_CanvasDrawRBoxEmpty(&canvas, kModalBoxX, kModalBoxY, kModalBoxW, kModalBoxH,
+                               kModalCornerR);
     switch (state.modal) {
     case UiModal::kPowerOffConfirm: {
         constexpr int16_t kTitleGroupW = 7 + 4 + 60; // icon 7 + gap 4 + 10 chars * 6
@@ -1670,8 +1903,11 @@ void drawModalPrompt(Canvas &canvas, const UiRenderState &state,
     }
     case UiModal::kWifiConfirm:
         drawCentered(canvas, kWifiModalTitleY, Font_6_8, "SWITCH TO WIFI?");
-        drawMarquee(canvas, {4, kWifiModalWarningY, kCanvasW - 8, kIcon8H}, Font_6_8,
-                    "BT WILL DISCONNECT", state, MarqueeField::kPrimary, TextAlign::kCenter);
+        drawMarquee(canvas,
+                    {kModalMarqueeInsetX, kWifiModalWarningY, kCanvasW - (2 * kModalMarqueeInsetX),
+                     kIcon8H},
+                    Font_6_8, "BT WILL DISCONNECT", state, MarqueeField::kPrimary,
+                    TextAlign::kCenter);
         break;
     case UiModal::kPair:
         drawPairPrompt(canvas, pair, state);
@@ -1683,67 +1919,95 @@ void drawModalPrompt(Canvas &canvas, const UiRenderState &state,
 }
 
 /**
- * @brief 清空一个弹窗页内指定的像素行，保留外框。
+ * @brief 清空一个弹窗动态页内线框以内的列，保留线框、黑缝与 Bayer 底层。
  * @param page: 128 列页缓冲。
- * @param keepMask: 每列应保留的像素位。
  */
-void clearModalPage(std::span<uint8_t, kWidth> page, uint8_t keepMask) noexcept
+void clearModalInterior(std::span<uint8_t, kWidth> page) noexcept
 {
-    for (auto &byte : page.subspan(kModalInsideX, kWidth - 2U * kModalInsideX)) {
-        byte &= keepMask;
+    for (auto &byte : page.subspan(kModalInsideX, kModalInsideEnd - kModalInsideX)) {
+        byte = 0U;
     }
 }
 
 /**
- * @brief 在选项区画出选项标签及选择框（关机弹窗为单个固定选项，其余为两项随焦点弹簧移动）。
+ * @brief 在选项区画出按钮：选中项为实心反色胶囊，未选中项为 1 px 线框。
+ *        关机弹窗为单个固定的实心确认项，其余为两项，胶囊随弹簧焦点平移。
  * @param canvas: 目标画布。
  * @param state: 弹窗类型、焦点像素与挤压量。
  */
 void drawModalChoices(Canvas &canvas, const UiRenderState &state) noexcept
 {
     if (state.modal == UiModal::kPowerOffConfirm) {
-        // OL7：只有一个居中的确认项，选择框固定不动。
+        // OL7：只有一个居中的确认项，胶囊固定不动。
         Canvas single = canvas;
         single.start_x = kModalSingleButtonX;
         single.w = kModalSingleButtonW;
+        WouoUI_CanvasDrawRBox(&canvas, kModalSingleButtonX, kModalButtonY, kModalSingleButtonW,
+                              kModalButtonH, kModalCornerR);
+        WouoUI_GraphSetPenColor(0U);
         drawCentered(single, kModalButtonLabelY, Font_6_8, "POWER OFF");
-        WouoUI_CanvasDrawRBoxEmpty(&canvas, kModalSingleButtonX, kModalButtonY, kModalSingleButtonW,
-                                   kModalButtonH, kModalCornerR);
+        WouoUI_GraphSetPenColor(1U);
         return;
     }
     const bool pairing = state.modal == UiModal::kPair;
-    Canvas label = canvas;
-    label.start_x = kModalButtonX;
-    label.w = kModalButtonW;
-    drawCentered(label, kModalButtonLabelY, Font_6_8, pairing ? "Reject" : "Cancel");
-    label.start_x += kModalOptionStepX;
-    drawCentered(label, kModalButtonLabelY, Font_6_8, pairing ? "Accept" : "OK");
+    const std::array<const char *, 2U> labels{pairing ? "Reject" : "Cancel",
+                                              pairing ? "Accept" : "OK"};
+    for (int16_t i = 0; i < 2; ++i) {
+        WouoUI_CanvasDrawRBoxEmpty(&canvas,
+                                   // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                                   static_cast<int16_t>(kModalButtonX + (i * kModalOptionStepX)),
+                                   kModalButtonY, kModalButtonW, kModalButtonH, kModalCornerR);
+    }
     const int16_t inset = state.squishInset;
-    const int16_t x = static_cast<int16_t>(kModalButtonX + state.modalFocusX + inset);
-    WouoUI_CanvasDrawRBoxEmpty(&canvas, x, static_cast<int16_t>(kModalButtonY + inset),
-                               static_cast<int16_t>(kModalButtonW - 2 * inset),
-                               static_cast<int16_t>(kModalButtonH - 2 * inset), kModalCornerR);
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    const int16_t focusX = static_cast<int16_t>(kModalButtonX + state.modalFocusX);
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    WouoUI_CanvasDrawRBox(
+        &canvas, static_cast<int16_t>(focusX + inset), // 坐标 ≤ 128 px，不溢出
+        static_cast<int16_t>(kModalButtonY + inset),   // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        static_cast<int16_t>(kModalButtonW - (2 * inset)),
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        static_cast<int16_t>(kModalButtonH - (2 * inset)), kModalCornerR);
+    for (int16_t i = 0; i < 2; ++i) {
+        Canvas label = canvas;
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        label.start_x = static_cast<int16_t>(kModalButtonX + (i * kModalOptionStepX));
+        label.w = kModalButtonW;
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        const int16_t center = static_cast<int16_t>(label.start_x + (kModalButtonW / 2));
+        const bool covered = center >= focusX && center < (focusX + kModalButtonW);
+        WouoUI_GraphSetPenColor(covered ? 0U : 1U);
+        drawCentered(label, kModalButtonLabelY, Font_6_8, labels[static_cast<size_t>(i)]);
+    }
+    WouoUI_GraphSetPenColor(1U);
 }
 
 /**
- * @brief 绘制关机确认剩余时间的进度条和秒数。
+ * @brief 绘制关机确认剩余时间：秒数 + 1 px 倒计时细线（已走过部分留虚点轨道）。
  * @param canvas: 目标画布。
  * @param remainMs: 关机确认剩余时间。
+ * @note 全部落在第 4 页（y 32–39），每帧最多只脏这一页。
  */
 void drawPowerConfirmTimer(Canvas &canvas, uint32_t remainMs) noexcept
 {
-    WouoUI_CanvasDrawRBoxEmpty(&canvas, kPwrModalBarX, kPwrModalBarY, kPwrModalBarW, kPwrModalBarH,
-                               2U);
     const uint32_t rem = std::min(remainMs, kPowerOffConfirmMs);
-    const auto fillW = static_cast<int16_t>(rem * (kPwrModalBarW - 4) / kPowerOffConfirmMs);
-    if (fillW > 0) {
-        WouoUI_CanvasDrawRBox(&canvas, static_cast<int16_t>(kPwrModalBarX + 2),
-                              static_cast<int16_t>(kPwrModalBarY + 2), fillW, 4, 0U);
-    }
     std::array<char, kShortBufBytes> label{};
     const unsigned seconds = (rem + kMsPerSec - 1U) / kMsPerSec;
     static_cast<void>(std::snprintf(label.data(), label.size(), "%us", seconds));
-    drawText(canvas, kPwrModalSecX, kPwrModalBarY, Font_6_8, viewOf(label));
+    drawText(canvas, kPwrModalLabelX, kPwrModalTimerY, Font_6_8, viewOf(label));
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    for (int16_t x = 0; x < kPwrModalLineW; x = static_cast<int16_t>(x + 2)) {
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        WouoUI_CanvasDrawPoint(&canvas, static_cast<int16_t>(kPwrModalLineX + x), kPwrModalLineY);
+    }
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    const auto fillW = static_cast<int16_t>(rem * kPwrModalLineW / kPowerOffConfirmMs);
+    if (fillW > 0) {
+        WouoUI_CanvasDrawLine_H(&canvas, kPwrModalLineX,
+                                // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                                static_cast<int16_t>(kPwrModalLineX + fillW - 1), kPwrModalLineY);
+    }
 }
 
 /**
@@ -1758,30 +2022,69 @@ void drawPowerConfirmTimer(Canvas &canvas, uint32_t remainMs) noexcept
            a.number == b.number;
 }
 
+[[nodiscard]] bool renderBaseUi(Canvas &canvas, const UiRenderState &state, const ViewModel &vm,
+                                ScreenBuff &fb) noexcept;
+
+/**
+ * @brief 对整帧做 25% Bayer 遮罩：2×2 有序抖动，每个单元熄灭 1 点（奇数列的奇数行）。
+ * @param fb: 已绘制底层页面的帧缓冲。
+ * @note 仅弹窗底层使用；告警页严禁调用（ADR-0020 §5.3 安全红线）。
+ */
+void applyBayer25(ScreenBuff &fb) noexcept
+{
+    constexpr uint8_t kKeepEvenRows = 0x55U;
+    for (auto &page : fb) {
+        for (size_t x = 1U; x < kWidth; x += 2U) {
+            page[x] &= kKeepEvenRows;
+        }
+    }
+}
+
+/**
+ * @brief 画弹窗底层：静态渲染当前页面并盖 25% Bayer 遮罩。
+ * @param canvas: 全屏画布。
+ * @param state: 渲染状态；底层不带过渡、跑马灯与挤压反馈，保证帧间确定。
+ * @param vm: 视图数据。
+ * @param fb: 唯一帧缓冲。
+ */
+void drawModalBackdrop(Canvas &canvas, const UiRenderState &state, const ViewModel &vm,
+                       ScreenBuff &fb) noexcept
+{
+    UiRenderState bg = state;
+    bg.modal = UiModal::kNone;
+    bg.marquee = nullptr;
+    bg.transition = nullptr;
+    bg.squishInset = 0;
+    bg.holdOverlayVisible = false;
+    static_cast<void>(renderBaseUi(canvas, bg, vm, fb));
+    applyBayer25(fb);
+}
+
 /**
  * @brief 复用弹窗静态区，仅重绘变化的选项页与关机倒计时页。
  * @param canvas: 目标画布。
  * @param state: 渲染状态。
- * @param pair: 当前配对快照。
+ * @param vm: 视图数据（配对快照、底层页面）。
  * @param fb: 唯一帧缓冲，缓存对应此帧。
  * @param previous: 同一缓冲的弹窗缓存，可为空。
  */
-void renderModal(Canvas &canvas, const UiRenderState &state, const OledPairingStatus &pair,
-                 ScreenBuff &fb, ModalFrame *previous) noexcept
+void renderModal(Canvas &canvas, const UiRenderState &state, const ViewModel &vm, ScreenBuff &fb,
+                 ModalFrame *previous) noexcept
 {
+    const OledPairingStatus &pair = vm.pairing;
     const bool scrollingPair =
-        state.modal == UiModal::kPair && viewOf(pair.name).size() * Font_6_8.Width > kWidth - 8U;
+        state.modal == UiModal::kPair && viewOf(pair.name).size() * Font_6_8.Width > kWidth - 20U;
     const bool reuse = !scrollingPair && previous != nullptr && previous->modal == state.modal &&
                        (state.modal != UiModal::kPair || samePairPrompt(previous->pairing, pair));
     if (reuse) {
-        clearModalPage(fb[kModalButtonPage], kModalClearPage);
-        clearModalPage(fb[kModalButtonTailPage], kModalButtonTailKeep);
+        clearModalInterior(fb[kModalButtonPageA]);
+        clearModalInterior(fb[kModalButtonPageB]);
     } else {
-        WouoUI_BuffClear();
+        drawModalBackdrop(canvas, state, vm, fb);
         drawModalPrompt(canvas, state, pair);
     }
     if (state.modal == UiModal::kPowerOffConfirm) {
-        clearModalPage(fb[kModalTimerPage], kModalClearPage);
+        clearModalInterior(fb[kModalTimerPage]);
         drawPowerConfirmTimer(canvas, state.powerOffRemainMs);
     }
     drawModalChoices(canvas, state);
@@ -1859,18 +2162,21 @@ void renderHoldOverlay(const UiRenderState &state) noexcept
     drawCentered(box, kHoldTitleY, Font_6_8, "HOLD TO POWER OFF");
     WouoUI_CanvasDrawBMP(&box, 8, kHoldIconY, kDockIconSize, kDockIconSize,
                          icons::kDockPwr16x16.data(), 1U);
+    // 8 px 圆角胶囊进度条：外轮廓 r=3，内部 4 px 填充 r=1，与图标垂直居中。
     constexpr int16_t kBarX = 30;
-    constexpr int16_t kBarY = 24;
+    constexpr int16_t kBarY = kHoldIconY + 4;
     constexpr int16_t kBarW = 78;
     constexpr int16_t kBarH = 8;
-    WouoUI_CanvasDrawRBoxEmpty(&box, kBarX, kBarY, kBarW, kBarH, 2U);
+    WouoUI_CanvasDrawRBoxEmpty(&box, kBarX, kBarY, kBarW, kBarH, kProgressBarRadius);
     const auto fillW = static_cast<int16_t>(
         (static_cast<uint32_t>(std::min(state.holdProgressQ10, kEaseScale)) * (kBarW - 4)) /
         kEaseScale);
     if (fillW > 0) {
         WouoUI_CanvasDrawRBox(&box, static_cast<int16_t>(kBarX + 2),
-                              static_cast<int16_t>(kBarY + 2), fillW, 4, 0U);
+                              // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                              static_cast<int16_t>(kBarY + 2), fillW, 4, 1U);
     }
+    drawCentered(box, kHoldHintY, Font_6_8, "RELEASE = CANCEL");
 }
 
 /**
@@ -1908,17 +2214,36 @@ void renderHoldOverlay(const UiRenderState &state) noexcept
 }
 
 /**
+ * @brief 画 OTA 静态警示条：实心反色条 + `DO NOT POWER OFF` 黑字。
+ * @param canvas: 目标画布。
+ * @param y: 文字顶边，条带上下各留 2 px。
+ * @note 不分配堆。
+ */
+void drawOtaWarning(Canvas &canvas, int16_t y) noexcept
+{
+    constexpr std::string_view kWarning = "DO NOT POWER OFF";
+    constexpr int16_t kStripW = 102;
+    constexpr int16_t kStripH = 12;
+    // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+    WouoUI_CanvasDrawRBox(&canvas, static_cast<int16_t>((kCanvasW - kStripW) / 2),
+                          // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                          static_cast<int16_t>(y - 2), kStripW, kStripH, 2U);
+    WouoUI_GraphSetPenColor(0U);
+    drawCentered(canvas, y, Font_6_8, kWarning);
+    WouoUI_GraphSetPenColor(1U);
+}
+
+/**
  * @brief 绘制 OTA 接收、校验、成功或失败全屏页。
  * @param canvas: 目标画布
  * @param progress: httpd 发布的进度快照
- * @note OLED 渲染任务或主机模拟器调用，不分配堆。
+ * @note OLED 渲染任务或主机模拟器调用，不分配堆。进度为 8 px 圆角胶囊条，静态警示为反色条。
  */
 void renderOta(Canvas &canvas, const ota::Progress &progress) noexcept
 {
     using ota::OtaPhase;
     constexpr int16_t kResultTitleY = 13;
     constexpr int16_t kResultBodyY = 38;
-    constexpr std::string_view kWarning = "DO NOT POWER OFF";
     if (progress.phase == OtaPhase::kSuccess) {
         drawCentered(canvas, kResultTitleY, Font_8_16, "OTA OK");
         drawCentered(canvas, kResultBodyY, Font_6_8, "REBOOTING...");
@@ -1933,23 +2258,23 @@ void renderOta(Canvas &canvas, const ota::Progress &progress) noexcept
         constexpr int16_t kVerifyTitleY = 15;
         constexpr int16_t kVerifyWarningY = 45;
         drawCentered(canvas, kVerifyTitleY, Font_8_16, "VERIFYING");
-        drawCentered(canvas, kVerifyWarningY, Font_6_8, kWarning);
+        drawOtaWarning(canvas, kVerifyWarningY);
         return;
     }
     constexpr int16_t kReceiveTitleY = 3;
     constexpr int16_t kReceiveNumbersY = 36;
     constexpr int16_t kReceiveWarningY = 51;
-    constexpr Rect kBar{9, 23, 110, 9};
+    constexpr Rect kBar{9, 23, 110, 8};
     constexpr int16_t kBarPadding = 2;
     constexpr uint32_t kBytesPerKb = 1024U;
     const auto pct = progress.percent();
     drawCentered(canvas, kReceiveTitleY, Font_8_16, "OTA UPDATING");
-    WouoUI_CanvasDrawRBoxEmpty(&canvas, kBar.x, kBar.y, kBar.w, kBar.h, kBarPadding);
+    WouoUI_CanvasDrawRBoxEmpty(&canvas, kBar.x, kBar.y, kBar.w, kBar.h, kProgressBarRadius);
     // pct 最多 100，填充宽度不超过进度条内部。
     const auto fill = static_cast<int16_t>(pct * (kBar.w - 2 * kBarPadding) / kMaxPercent);
     if (fill > 0) {
         WouoUI_CanvasDrawRBox(&canvas, kBar.x + kBarPadding, kBar.y + kBarPadding, fill,
-                              kBar.h - 2 * kBarPadding, 0U);
+                              kBar.h - 2 * kBarPadding, 1U);
     }
     constexpr size_t kProgressTextBytes = 32U;
     std::array<char, kProgressTextBytes> text{};
@@ -1958,7 +2283,7 @@ void renderOta(Canvas &canvas, const ota::Progress &progress) noexcept
                                     static_cast<unsigned>(progress.receivedBytes / kBytesPerKb),
                                     static_cast<unsigned>(progress.totalBytes / kBytesPerKb)));
     drawCentered(canvas, kReceiveNumbersY, Font_6_8, viewOf(text));
-    drawCentered(canvas, kReceiveWarningY, Font_6_8, kWarning);
+    drawOtaWarning(canvas, kReceiveWarningY);
 }
 
 /**
@@ -1970,24 +2295,22 @@ void renderOta(Canvas &canvas, const ota::Progress &progress) noexcept
  */
 void renderNetSummary(Canvas &canvas, const UiRenderState &state, const NetView &net) noexcept
 {
-    std::array<char, kMaxLineChars + 1U> summary{};
-    const char *phase = net_status::phaseName(net.phase);
-    if (csqBars(net.csq) != 0U) {
-        static_cast<void>(std::snprintf(summary.data(), summary.size(), "%s CSQ%02u", phase,
-                                        static_cast<unsigned>(net.csq)));
-    } else {
-        static_cast<void>(std::snprintf(summary.data(), summary.size(), "%s CSQ--", phase));
-    }
+    const char *const cellStatus = cellularIcon(net) == CellularIcon::kSimError
+                                       ? net_status::simName(net.sim)
+                                       : net_status::phaseName(net.phase);
+    // csqBars 返回 0..4，落入 int8_t 范围
+    const auto bars = static_cast<int8_t>(csqBars(net.csq));
     const std::array<SubListRow, kSubNetRows> rows{{
-        makeRow(nullptr, "4G", viewOf(summary)),
-        makeRow(nullptr, "NTRIP", net.ntripConnected ? "UP" : "--"),
-        makeRow(nullptr, "MQTT",
+        // 行尾已画信号格，行首用 SIM 图标避免两处信号图标重复。
+        makeRow(icons::kRowSim7x8.data(), "4G", cellStatus, true, bars),
+        makeRow(icons::kRowRf7x8.data(), "NTRIP", net.ntripConnected ? "UP" : "--", true),
+        makeRow(icons::kRowServer7x8.data(), "MQTT",
                 net.mqttConnected                                   ? "UP"
                 : net.mqtt != nullptr && net.mqtt->state != nullptr ? net.mqtt->state
-                                                                    : "--"),
-        makeBackRow(),
+                                                                    : "--",
+                true),
     }};
-    drawSubList(canvas, state, rows, true);
+    drawSubList(canvas, state, rows);
 }
 
 /**
@@ -2009,27 +2332,26 @@ void renderNetCellular(Canvas &canvas, const UiRenderState &state, const NetView
     const auto iccid = viewOf(net.maskedIccid);
     const auto ip = net.ip != nullptr ? viewOf(*net.ip) : std::string_view{};
     const std::array<SubListRow, kNetCellularRows> rows{{
-        makeRow(nullptr, "4G STATE",
+        makeRow(icons::kRowRf7x8.data(), "STATE",
                 cellularIcon(net) == CellularIcon::kSimError ? net_status::simName(net.sim)
                                                              : net_status::phaseName(net.phase)),
-        makeRow(nullptr, "CSQ", csqBars(net.csq) == 0U ? "--" : viewOf(csq)),
-        makeRow(nullptr, "REG", net_status::regName(net.reg)),
-        makeRow(nullptr, "PDP", net.pdpUp ? "UP" : "DOWN"),
-        makeRow(nullptr, "IP", ip.empty() ? "--" : ip),
-        makeRow(nullptr, "OPERATOR", "--"),
-        makeRow(nullptr, "IMEI", imei.empty() ? "--" : imei),
-        makeRow(nullptr, "ICCID", iccid.empty() ? "--" : iccid),
-        makeRow(nullptr, "RECOVERY", viewOf(recovery)),
-        makeBackRow(),
+        makeRow(icons::kRowSig7x8.data(), "CSQ", csqBars(net.csq) == 0U ? "--" : viewOf(csq)),
+        makeRow(icons::kRowLon7x8.data(), "REG", net_status::regName(net.reg)),
+        makeRow(icons::kRowServer7x8.data(), "PDP", net.pdpUp ? "UP" : "DOWN"),
+        makeRow(icons::kRowLat7x8.data(), "IP", ip.empty() ? "--" : ip),
+        makeRow(icons::kRowSim7x8.data(), "OPER", "--"),
+        makeRow(icons::kRowInfo7x8.data(), "IMEI", imei.empty() ? "--" : imei),
+        makeRow(icons::kRowSim7x8.data(), "ICCID", iccid.empty() ? "--" : iccid),
+        makeRow(icons::kWarn7x8.data(), "RCVR", viewOf(recovery)),
     }};
-    drawSubList(canvas, state, rows, true);
+    drawSubList(canvas, state, rows);
 }
 
 /**
- * @brief 绘制 N2 尚未接入的 NTRIP 字段。
+ * @brief 绘制 NTRIP 会话、主机、挂载点、下行字节与差分龄期。
  * @param canvas: 目标画布。
  * @param state: 列表滚动和焦点。
- * @param net: 预留会话连接状态。
+ * @param net: 蜂窝与 NTRIP 快照。
  * @note 仅渲染线程调用。
  */
 void renderNetNtrip(Canvas &canvas, const UiRenderState &state, const NetView &net) noexcept
@@ -2038,24 +2360,24 @@ void renderNetNtrip(Canvas &canvas, const UiRenderState &state, const NetView &n
     const auto caster = detail != nullptr ? viewOf(detail->caster) : std::string_view{};
     const auto mount = detail != nullptr ? viewOf(detail->mount) : std::string_view{};
     const bool error = detail != nullptr && detail->ntripState == cellular::NtripState::kError;
-    const char *label = error ? "NTRIP ERROR" : "NTRIP STATE";
+    const char *label = error ? "ERR" : "STATE";
     const char *session = detail == nullptr ? "--"
                           : error           ? cellular::ntripErrorName(detail->ntripError)
                                             : cellular::ntripStateName(detail->ntripState);
     const std::array<SubListRow, kNetNtripRows> rows{{
-        makeRow(nullptr, label, session),
-        makeRow(nullptr, "SERVER:PORT", caster.empty() ? "--" : caster),
-        makeRow(nullptr, "MOUNT", mount.empty() ? "--" : mount),
-        makeRow(nullptr, "RTCM RX", detail != nullptr ? viewOf(detail->bytes) : "--"),
-        makeRow(nullptr, "AGE",
+        makeRow(error ? icons::kWarn7x8.data() : icons::kRowRf7x8.data(), label, session),
+        makeRow(icons::kRowServer7x8.data(), "HOST", caster.empty() ? "--" : caster),
+        makeRow(icons::kRowMount7x8.data(), "MOUNT", mount.empty() ? "--" : mount),
+        makeRow(icons::kRowDown7x8.data(), "RX",
+                detail != nullptr && detail->bytes[0] != '\0' ? viewOf(detail->bytes) : "--"),
+        makeRow(icons::kRowClock7x8.data(), "AGE",
                 detail != nullptr && detail->age[0] != '\0' ? viewOf(detail->age) : "--"),
-        makeBackRow(),
     }};
-    drawSubList(canvas, state, rows, true);
+    drawSubList(canvas, state, rows);
 }
 
 /**
- * @brief 绘制 MQTT 会话、收发和围栏版本。
+ * @brief 绘制 MQTT 会话、主机、设备 ID、收发和围栏版本。
  * @param canvas: 目标画布。
  * @param state: 列表滚动和焦点。
  * @param vm: MQTT 快照与设备 SN。
@@ -2066,19 +2388,19 @@ void renderNetMqtt(Canvas &canvas, const UiRenderState &state, const ViewModel &
     const auto *detail = vm.net.mqtt;
     const auto sn = viewOf(vm.sn);
     const std::array<SubListRow, kNetMqttRows> rows{{
-        makeRow(nullptr, "MQTT STATE",
+        makeRow(icons::kRowRf7x8.data(), "STATE",
                 detail != nullptr && detail->state != nullptr ? detail->state : "--"),
-        makeRow(nullptr, "SERVER",
+        makeRow(icons::kRowServer7x8.data(), "HOST",
                 detail != nullptr && detail->server[0] != '\0' ? viewOf(detail->server) : "--"),
-        makeRow(nullptr, "DEVICE ID", sn.empty() ? "--" : sn),
-        makeRow(nullptr, "LAST TX",
+        makeRow(icons::kRowPeer7x8.data(), "ID", sn.empty() ? "--" : sn),
+        makeRow(icons::kRowUp7x8.data(), "TX",
                 detail != nullptr && detail->lastTx[0] != '\0' ? viewOf(detail->lastTx) : "--"),
-        makeRow(nullptr, "LAST RX", detail != nullptr ? viewOf(detail->lastRx) : "--"),
-        makeRow(nullptr, "FENCE VER",
+        makeRow(icons::kRowDown7x8.data(), "RX",
+                detail != nullptr && detail->lastRx[0] != '\0' ? viewOf(detail->lastRx) : "--"),
+        makeRow(icons::kRowFence7x8.data(), "FENCE",
                 detail != nullptr && detail->fenceVer[0] != '\0' ? viewOf(detail->fenceVer) : "--"),
-        makeBackRow(),
     }};
-    drawSubList(canvas, state, rows, true);
+    drawSubList(canvas, state, rows);
 }
 
 struct AlarmContent {
@@ -2114,43 +2436,70 @@ struct AlarmContent {
 }
 
 /**
- * @brief 绘制全屏告警，顶部标题条与外框同步闪烁，正文保持可读。
+ * @brief 绘制全屏告警（安全红线：硬直角、无 Bayer/抖动、高对比），按严重度分级：
+ *        围栏进出 = 全屏反色闪烁（闪烁结束后降为反色顶栏，避免长时间整屏点亮）；
+ *        低电 = 3 px 粗框；精度丢失/网络等 = 反色顶栏。
+ *        正文为告警图标、详情与单行 `PRESS = ACK`。
  * @param canvas: 目标画布。
  * @param state: 当前告警和闪烁相位。
  * @param alarm: 告警批次与围栏名称。
- * @note 仅渲染线程调用，不分配堆。
+ * @note 仅渲染线程调用，不分配堆；所有矩形圆角半径均为 0。
  */
 void renderAlarm(Canvas &canvas, const UiRenderState &state, const AlarmSnapshot &alarm) noexcept
 {
-    constexpr int16_t kTitleH = 20;
-    constexpr int16_t kTitleY = 3;
-    constexpr int16_t kIconX = 7;
-    constexpr int16_t kIconY = 30;
-    constexpr int16_t kDetailX = 36;
-    constexpr int16_t kDetailY = 30;
-    constexpr int16_t kDetailW = kCanvasW - kDetailX - 3;
-    constexpr int16_t kPromptFirstY = 44;
-    constexpr int16_t kPromptSecondY = 53;
+    constexpr int16_t kTitleY = 4;
+    constexpr int16_t kTitleBarH = 20;
+    constexpr int16_t kRuleY = 21;
+    constexpr int16_t kIconX = 8;
+    constexpr int16_t kIconY = 27;
+    constexpr int16_t kDetailX = 40;
+    constexpr int16_t kDetailY = 35;
+    constexpr int16_t kDetailW = kCanvasW - kDetailX - 5;
+    constexpr int16_t kAckY = 52;
+    constexpr int16_t kThickFrame = 3;
     const auto content = alarmContent(state.alarm, alarm);
+    const bool fence =
+        state.alarm == AlarmKind::kFenceEnter || state.alarm == AlarmKind::kFenceExit;
+    const bool lowBattery = state.alarm == AlarmKind::kLowBattery;
+    // 闪烁期内亮相强调，暗相退回细框；闪烁结束（稳态）与亮相同样强调，保证确认前始终醒目。
+    const bool emphasis = !state.alarmFlashing || state.alarmHighlighted;
+    const bool fullInvert = fence && state.alarmFlashing && state.alarmHighlighted;
+    const bool titleBar = !lowBattery && emphasis && !fullInvert;
+    const bool thickFrame = lowBattery && emphasis;
 
-    if (!state.alarmFlashing || state.alarmHighlighted) {
-        WouoUI_CanvasDrawRBoxEmpty(&canvas, 0, 0, kCanvasW, kCanvasH, 0U);
-    }
-    WouoUI_CanvasDrawLine_H(&canvas, 1, kCanvasW - 2, kTitleH);
-    if (state.alarmHighlighted) {
-        WouoUI_CanvasDrawRBox(&canvas, 1, 1, kCanvasW - 2, kTitleH - 1, 0U);
+    if (fullInvert) {
+        WouoUI_CanvasDrawRBox(&canvas, 0, 0, kCanvasW, kCanvasH, 0U);
         WouoUI_GraphSetPenColor(0U);
+    } else {
+        const int16_t frames = thickFrame ? kThickFrame : 1;
+        for (int16_t i = 0; i < frames; ++i) {
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            WouoUI_CanvasDrawRBoxEmpty(&canvas, i, i, static_cast<int16_t>(kCanvasW - (2 * i)),
+                                       // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+                                       static_cast<int16_t>(kCanvasH - (2 * i)), 0U);
+        }
+        if (titleBar) {
+            // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+            WouoUI_CanvasDrawRBox(&canvas, 1, 1, static_cast<int16_t>(kCanvasW - 2), kTitleBarH,
+                                  0U);
+            WouoUI_GraphSetPenColor(0U);
+        }
     }
     drawCentered(canvas, kTitleY, Font_8_16, content.title);
-    WouoUI_GraphSetPenColor(1U);
-
+    WouoUI_GraphSetPenColor(fullInvert ? 0U : 1U);
+    if (!titleBar) {
+        const int16_t ruleInset = thickFrame ? kThickFrame : 1;
+        // 坐标/尺寸 ≤ 128 px，不溢出 int16_t
+        WouoUI_CanvasDrawLine_H(&canvas, ruleInset, static_cast<int16_t>(kCanvasW - 1 - ruleInset),
+                                kRuleY);
+    }
     WouoUI_CanvasDrawBMP(&canvas, kIconX, kIconY, icons::kAlarmIconSize, icons::kAlarmIconSize,
                          content.icon->data(), 1U);
     drawMarquee(canvas, {kDetailX, kDetailY, kDetailW, kIcon8H}, Font_6_8,
                 content.detail.empty() ? "--" : content.detail, state, MarqueeField::kPrimary,
                 TextAlign::kLeft);
-    drawText(canvas, kDetailX, kPromptFirstY, Font_6_8, "press to");
-    drawText(canvas, kDetailX, kPromptSecondY, Font_6_8, "confirm");
+    drawCentered(canvas, kAckY, Font_6_8, "PRESS = ACK");
+    WouoUI_GraphSetPenColor(1U);
 }
 
 /**
@@ -2217,6 +2566,35 @@ void renderPageInto(Canvas &canvas, OledPage page, const UiRenderState &state,
 }
 
 /**
+ * @brief 判断页面是否带顶部页头（表盘状态栏、卫星页头或统一子页合并页头）。
+ * @param page: 页面枚举。
+ * @retval true 带页头。
+ * @note 纯函数。
+ */
+[[nodiscard]] bool pageHasHeader(OledPage page) noexcept
+{
+    return (page >= OledPage::kDialplate && page <= OledPage::kSubPower) || isNetPage(page);
+}
+
+/**
+ * @brief 按页面绘制 10 px 页头：表盘状态栏 / 卫星页头 / 统一子页合并页头。
+ * @param canvas: 目标画布。
+ * @param page: 页头所属页面。
+ * @param state: 渲染状态。
+ * @param vm: 视图数据。
+ * @note 仅 renderBaseUi 与滑入过渡调用。
+ */
+void drawPageHeader(Canvas &canvas, OledPage page, const UiRenderState &state,
+                    const ViewModel &vm) noexcept
+{
+    if (page == OledPage::kDialplate) {
+        drawStatusBar(canvas, state, vm);
+    } else {
+        drawSubHeader(canvas, page, state, vm);
+    }
+}
+
+/**
  * @brief 渲染开机滑动视差过渡（旧页左移 1/3 视差，新页从右侧滑入）。
  * @param trans: 过渡动画状态。
  * @param state: 渲染状态。
@@ -2249,7 +2627,7 @@ void renderSlideLeft(const PageTransition &trans, const UiRenderState &state, co
                      .start_y = pose.contentOffsetY,
                      .w = kCanvasW,
                      .h = static_cast<int16_t>(kCanvasH - pose.contentOffsetY)};
-    drawStatusBar(newCanvas, state, vm);
+    drawPageHeader(newCanvas, trans.toPage, state, vm);
     renderPageInto(newCanvas, trans.toPage, state, vm);
 }
 
@@ -2257,20 +2635,6 @@ constexpr size_t kRowsPerPage = 8U;
 constexpr size_t kHeaderTailPage = kSubBodyY / kRowsPerPage;
 constexpr uint8_t kHeaderTailMask = (1U << (kSubBodyY % kRowsPerPage)) - 1U;
 constexpr unsigned kBodyHeadMask = 0xFFU ^ kHeaderTailMask;
-
-/**
- * @brief 将状态栏下方清空，保留顶栏跨页的像素位。
- * @param fb: 当前帧缓冲。
- */
-void clearBody(ScreenBuff &fb) noexcept
-{
-    for (auto &value : fb[kHeaderTailPage]) {
-        value &= kHeaderTailMask;
-    }
-    for (auto &page : std::span{fb}.subspan(kHeaderTailPage + 1U)) {
-        std::ranges::fill(page, 0U);
-    }
-}
 
 /**
  * @brief 在原地将内容下移，在状态栏之下进行裁剪。
@@ -2330,16 +2694,16 @@ void renderIconMorph(Canvas &canvas, const PageTransition &trans, const UiRender
 }
 
 /**
- * @brief 绘制非弹窗页面及页面切换，子页转场复用状态栏。
+ * @brief 绘制非弹窗页面及页面切换。
  * @param canvas: 全屏画布。
  * @param state: 渲染状态。
  * @param vm: 视图数据。
  * @param fb: 当前帧缓冲。
- * @param previousStatusBar: 同一缓冲保有可用的状态栏。
- * @retval 当前帧包含状态栏。
+ * @retval 当前帧含页头。
+ * @note 表盘与子页页头样式不同，展开/收回转场按前后半程分别绘制所属页头，故每帧整体重绘页头。
  */
 [[nodiscard]] bool renderBaseUi(Canvas &canvas, const UiRenderState &state, const ViewModel &vm,
-                                ScreenBuff &fb, bool previousStatusBar) noexcept
+                                ScreenBuff &fb) noexcept
 {
     const auto *trans = state.transition;
     if (trans != nullptr && trans->kind == TransitionKind::kSlideLeft) {
@@ -2347,26 +2711,26 @@ void renderIconMorph(Canvas &canvas, const PageTransition &trans, const UiRender
         renderSlideLeft(*trans, state, vm, fb);
         return false;
     }
-    const bool showStatusBar =
-        (state.page >= OledPage::kDialplate && state.page <= OledPage::kSubPower) ||
-        isNetPage(state.page);
-    const bool morph = showStatusBar && trans != nullptr &&
+    const bool showHeader = pageHasHeader(state.page);
+    const bool morph = showHeader && trans != nullptr &&
                        (trans->kind == TransitionKind::kExpandFromIcon ||
                         trans->kind == TransitionKind::kCollapseToIcon);
-    if (morph && previousStatusBar) {
-        clearBody(fb);
-    } else {
-        WouoUI_BuffClear();
-        if (showStatusBar) {
-            (state.page == OledPage::kSubSat ? drawSatHeader : drawStatusBar)(canvas, state, vm);
+    WouoUI_BuffClear();
+    if (showHeader) {
+        OledPage headerPage = state.page;
+        if (morph) {
+            const uint32_t half = trans->durationMs / 2U;
+            const uint32_t elapsed = std::min(state.nowMs - trans->startMs, trans->durationMs);
+            headerPage = elapsed >= half ? trans->toPage : trans->fromPage;
         }
+        drawPageHeader(canvas, headerPage, state, vm);
     }
     if (morph) {
         renderIconMorph(canvas, *trans, state, vm, fb);
     } else {
         renderPageInto(canvas, state.page, state, vm);
     }
-    return showStatusBar;
+    return showHeader;
 }
 
 } // namespace
@@ -2374,6 +2738,8 @@ void renderIconMorph(Canvas &canvas, const PageTransition &trans, const UiRender
 bool renderUi(const UiRenderState &state, const ViewModel &vm, ScreenBuff &fb,
               bool previousStatusBar, ModalFrame *modalFrame) noexcept
 {
+    // 页头每帧整体重绘（表盘/子页页头样式不同），不再复用上一帧页头。
+    static_cast<void>(previousStatusBar);
     Pen pen{.color_mode = PEN_MODE_NORMAL, .color = PEN_COLOR_WHITE, .rev_color_flag = false};
     WouoUI_GraphSetBuff(&fb);
     WouoUI_GraphSetPen(&pen);
@@ -2397,9 +2763,9 @@ bool renderUi(const UiRenderState &state, const ViewModel &vm, ScreenBuff &fb,
         WouoUI_BuffClear();
         renderRebootBanner(full, state.rebootBanner);
     } else if (showModal) {
-        renderModal(full, state, vm.pairing, fb, modalFrame);
+        renderModal(full, state, vm, fb, modalFrame);
     } else {
-        showStatusBar = renderBaseUi(full, state, vm, fb, previousStatusBar);
+        showStatusBar = renderBaseUi(full, state, vm, fb);
     }
 
     if (state.holdOverlayVisible) {

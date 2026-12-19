@@ -46,3 +46,7 @@ add_test(NAME oled_sim_ol8 COMMAND oled_sim --headless
 add_test(NAME oled_sim_alarm COMMAND oled_sim --headless
     --script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/alarm.txt"
     --golden "${CMAKE_CURRENT_SOURCE_DIR}/golden")
+
+add_test(NAME oled_sim_net COMMAND oled_sim --headless
+    --script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/net.txt"
+    --golden "${CMAKE_CURRENT_SOURCE_DIR}/golden")
