@@ -149,7 +149,6 @@ void runSharedBothOnline() noexcept
     vm.gnssEnabled = true;
     vm.gnssState = gnss::State::kRunning;
     vm.fixValid = true;
-    vm.utcValid = true; // UTC 有效且无 visible 数据时，右侧摘要保持不变。
     vm.satsUsed = 21U;
     app::oled::renderPage(app::OledPage::kDialplate, vm, fb);
     CHECK(panel.flush(fb) == Sh1106FlushResult::kWritten);
@@ -157,9 +156,11 @@ void runSharedBothOnline() noexcept
     app::oled::renderPage(app::OledPage::kDialplate, vm, fb);
     const unsigned txBeforeDigit = s_oled_tx_count;
     CHECK(panel.flush(fb) == Sh1106FlushResult::kWritten);
-    CHECK(panel.lastDirtyPages() == 1U && s_oled_tx_count - txBeforeDigit == 1U);
-    CHECK(panel.lastTxBytes() <= 32U + Sh1106::kPageHeaderBytes);
-    std::printf("single digit: %u bytes, one I2C transaction\n",
+    // 卫星数同时出现在顶栏计数（第 0 页）与右侧第二行 `used A--`（y29–36，跨第 3、4 页），
+    // 个位变化只触及这三页，每页一次 I2C 事务。
+    CHECK(panel.lastDirtyPages() == 3U && s_oled_tx_count - txBeforeDigit == 3U);
+    CHECK(panel.lastTxBytes() <= 3U * (32U + Sh1106::kPageHeaderBytes));
+    std::printf("single digit: %u bytes, three I2C transactions\n",
                 static_cast<unsigned>(panel.lastTxBytes()));
 
     // 验证非零高半字节的列地址也包含 2 列偏移。

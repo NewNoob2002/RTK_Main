@@ -192,6 +192,41 @@ inline constexpr std::array<uint8_t, 7U> kRowBolt7x8 = {
     0x00U, 0x18U, 0x1CU, 0x7EU, 0x38U, 0x18U, 0x00U,
 };
 
+/** 7×8 四格信号强度图标（NET 摘要 4G 行与 CSQ 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowSig7x8 = {
+    0x60U, 0x00U, 0x70U, 0x00U, 0x78U, 0x00U, 0x7EU,
+};
+
+/** 7×8 SIM 卡图标（NET 4G 运营商与 ICCID 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowSim7x8 = {
+    0x7FU, 0x41U, 0x5DU, 0x55U, 0x5DU, 0x42U, 0x7CU,
+};
+
+/** 7×8 服务器机柜图标（NET PDP / NTRIP / MQTT 主机行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowServer7x8 = {
+    0x77U, 0x55U, 0x77U, 0x55U, 0x55U, 0x55U, 0x77U,
+};
+
+/** 7×8 挂载点定位针图标（NTRIP MOUNT 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowMount7x8 = {
+    0x00U, 0x4EU, 0x51U, 0x65U, 0x51U, 0x4EU, 0x00U,
+};
+
+/** 7×8 上行箭头图标（MQTT TX 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowUp7x8 = {
+    0x00U, 0x04U, 0x02U, 0x7FU, 0x02U, 0x04U, 0x00U,
+};
+
+/** 7×8 下行箭头图标（NTRIP / MQTT RX 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowDown7x8 = {
+    0x00U, 0x10U, 0x20U, 0x7FU, 0x20U, 0x10U, 0x00U,
+};
+
+/** 7×8 围栏盾牌图标（MQTT FENCE 行）。 */
+inline constexpr std::array<uint8_t, 7U> kRowFence7x8 = {
+    0x1EU, 0x21U, 0x4DU, 0x45U, 0x4DU, 0x21U, 0x1EU,
+};
+
 /** 32 点单位圆定点偏移表（半径 15 px，顺时针从 12 点开始，用于关机进度环，0 浮点）。 */
 struct RingPoint {
     int8_t dx;

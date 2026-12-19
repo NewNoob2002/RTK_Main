@@ -281,15 +281,13 @@ OledPage UiController::dockTargetPage(uint8_t idx) noexcept
     }
 }
 
-uint8_t UiController::subpageRowCount(OledPage page, const ViewModel &vm) noexcept
+uint8_t subListRowCount(OledPage page, const ViewModel &vm) noexcept
 {
-    constexpr uint8_t kSubFiveRows = 5U;
-    constexpr uint8_t kSubCommBtRows = 4U;
     switch (page) {
     case OledPage::kSubPos:
         return kSubPosRows;
     case OledPage::kSubPower:
-        return kSubFiveRows;
+        return kSubPowerRows;
     case OledPage::kSubDevice:
         return kSubDeviceRows;
     case OledPage::kSubNet:
@@ -525,52 +523,80 @@ void UiController::leaveSubmenu(uint32_t nowMs) noexcept
     lastActivityMs_ = nowMs;
 }
 
+void UiController::advanceSubFocus(uint8_t headerIdx) noexcept
+{
+    // 行号 ≤ 行数 ≤ 9，不溢出 uint8_t
+    subSelected_ = (subSelected_ < headerIdx) ? static_cast<uint8_t>(subSelected_ + 1U) : 0U;
+    if (subSelected_ == headerIdx) {
+        // 页头取得焦点：胶囊光标隐藏，列表缓动回顶部，等待下一次单击从首行重新开始。
+        subScrollTop_ = 0U;
+        subFocusSpring_.snap(0);
+    } else if (subSelected_ < subScrollTop_) {
+        subScrollTop_ = subSelected_;
+        // 滚动顶行 ≤ 行数 ≤ 9，加 3 行可见数仍在 uint8_t 内
+    } else if (subSelected_ >= static_cast<uint8_t>(subScrollTop_ + kSubVisibleRows)) {
+        // 本分支 subSelected_ ≥ 可见行数，相减不下溢且 ≤ 9
+        subScrollTop_ = static_cast<uint8_t>(subSelected_ - kSubVisibleRows + 1U);
+    }
+    if (subSelected_ != headerIdx) {
+        // 行号 ≤ 行数 ≤ 9，乘 17 px 仍在 int16_t 内
+        subFocusSpring_.retarget(static_cast<int16_t>(subSelected_ * kSubRowStepY));
+    }
+    // 滚动顶行 ≤ 9，乘 17 px 仍在 int16_t 内
+    subScrollSpring_.retarget(static_cast<int16_t>(subScrollTop_ * kSubRowStepY));
+}
+
+OledActionRequest UiController::activateCommRow(const ViewModel &vm) noexcept
+{
+    const bool wifi = vm.radioMode == RadioMode::kWifiConfig;
+    if (subSelected_ == 0U) {
+        if (wifi) {
+            return {OledAction::kBluetooth};
+        }
+        if (vm.wifiSupported) {
+            wifiConfirm_ = true;
+            resetModalFocus();
+            transition_.clear();
+        }
+    } else if (!wifi && (subSelected_ == 1U)) {
+        return {OledAction::kTogglePair};
+    }
+    return {};
+}
+
 OledActionRequest UiController::handleSubListClick(ClickEvent click, uint32_t nowMs,
                                                    const ViewModel &vm) noexcept
 {
-    const uint8_t count = subpageRowCount(page_, vm);
+    const uint8_t count = subListRowCount(page_, vm);
     if (count == 0U) {
         return {};
     }
-    const uint8_t backIdx = static_cast<uint8_t>(count - 1U);
+    // 光标下标 0..count-1 为内容行，下标 == count 为页头返回项（方案 A，ADR-0020 §5.2）。
+    const uint8_t headerIdx = count;
     if (click == ClickEvent::kSingle) {
-        subSelected_ = (subSelected_ < backIdx) ? static_cast<uint8_t>(subSelected_ + 1U) : 0U;
-        if (subSelected_ < subScrollTop_) {
-            subScrollTop_ = subSelected_;
-        } else if (subSelected_ >= static_cast<uint8_t>(subScrollTop_ + kSubVisibleRows)) {
-            subScrollTop_ = static_cast<uint8_t>(subSelected_ - kSubVisibleRows + 1U);
-        }
-        subFocusSpring_.retarget(static_cast<int16_t>(subSelected_ * kSubRowStepY));
-        subScrollSpring_.retarget(static_cast<int16_t>(subScrollTop_ * kSubRowStepY));
+        advanceSubFocus(headerIdx);
         return {};
     }
     if (click != ClickEvent::kDouble) {
         return {};
     }
     squish_.trigger(nowMs);
-    if (isNetPage(page_)) {
-        activateNetRow(nowMs);
+    if (subSelected_ >= headerIdx) {
+        leaveSubPage(nowMs);
         return {};
     }
-    if (subSelected_ >= backIdx) {
-        leaveSubmenu(nowMs);
+    if (page_ == OledPage::kSubNet) {
+        constexpr std::array kDetails{OledPage::kNetCellular, OledPage::kNetNtrip,
+                                      OledPage::kNetMqtt};
+        if (subSelected_ < kDetails.size()) {
+            page_ = kDetails[subSelected_];
+            resetSubList();
+            transition_.clear();
+        }
         return {};
     }
     if (page_ == OledPage::kSubComm) {
-        const bool wifi = vm.radioMode == RadioMode::kWifiConfig;
-        if (subSelected_ == 0U) {
-            if (wifi) {
-                return {OledAction::kBluetooth};
-            }
-            if (vm.wifiSupported) {
-                wifiConfirm_ = true;
-                resetModalFocus();
-                transition_.clear();
-            }
-        } else if (!wifi && (subSelected_ == 1U)) {
-            return {OledAction::kTogglePair};
-        }
-        return {};
+        return activateCommRow(vm);
     }
     if (page_ == OledPage::kSubPower) {
         constexpr uint8_t kPowerOffRowIdx = 3U;
@@ -578,11 +604,11 @@ OledActionRequest UiController::handleSubListClick(ClickEvent click, uint32_t no
             enterPowerOffConfirm(nowMs);
             return {};
         }
-        leaveSubmenu(nowMs);
+        leaveSubPage(nowMs);
         return {};
     }
-    // 位置与设备页的只读信息行双击同样快捷返回表盘，Back 项也在上方统一处理。
-    leaveSubmenu(nowMs);
+    // 位置、设备与 NET 详情页的只读信息行双击同样快捷返回上一级，页头返回也在上方统一处理。
+    leaveSubPage(nowMs);
     return {};
 }
 
@@ -594,24 +620,18 @@ void UiController::resetSubList(uint8_t selected) noexcept
     subScrollSpring_.snap(0);
 }
 
-void UiController::activateNetRow(uint32_t nowMs) noexcept
+void UiController::leaveSubPage(uint32_t nowMs) noexcept
 {
-    constexpr std::array kDetails{OledPage::kNetCellular, OledPage::kNetNtrip, OledPage::kNetMqtt};
-    if (page_ == OledPage::kSubNet) {
-        if (subSelected_ >= kDetails.size()) {
-            leaveSubmenu(nowMs);
-            return;
-        }
-        page_ = kDetails[subSelected_];
-        resetSubList();
-    } else {
-        // 三个详情枚举连续，返回摘要时恢复原选中行。
+    if (page_ >= OledPage::kNetCellular && page_ <= OledPage::kNetMqtt) {
+        // 三个详情枚举连续，返回 NET 摘要时恢复原选中行。
         const auto selected = static_cast<uint8_t>(static_cast<unsigned>(page_) -
-                                                   static_cast<unsigned>(kDetails.front()));
+                                                   static_cast<unsigned>(OledPage::kNetCellular));
         page_ = OledPage::kSubNet;
         resetSubList(selected);
+        transition_.clear();
+        return;
     }
-    transition_.clear();
+    leaveSubmenu(nowMs);
 }
 
 UiModal UiController::visibleModal() const noexcept
@@ -747,13 +767,12 @@ OledActionRequest UiController::handleInput(uint32_t nowMs, std::span<const uint
     if (updatePairPrompt(nowMs, vm)) {
         return {}; // 不把弹窗出现前的短按用于确认或拒绝。
     }
-    // 防止无线模式异步切换导致子页选中项越界。
-    if (const uint8_t count = subpageRowCount(page_, vm); count > 0U && subSelected_ >= count) {
-        subSelected_ = static_cast<uint8_t>(count - 1U);
-        subScrollTop_ =
-            (count > kSubVisibleRows) ? static_cast<uint8_t>(count - kSubVisibleRows) : 0U;
-        subFocusSpring_.snap(static_cast<int16_t>(subSelected_ * kSubRowStepY));
-        subScrollSpring_.snap(static_cast<int16_t>(subScrollTop_ * kSubRowStepY));
+    // 防止无线模式异步切换导致子页选中项越界；越界时落到页头 BACK（下标 == 行数）。
+    if (const uint8_t count = subListRowCount(page_, vm); count > 0U && subSelected_ > count) {
+        subSelected_ = count;
+        subScrollTop_ = 0U;
+        subFocusSpring_.snap(0);
+        subScrollSpring_.snap(0);
     }
     if (!times.empty()) {
         lastActivityMs_ = nowMs;
@@ -1234,6 +1253,20 @@ bool formatHorizontalAcc(bool fixValid, uint32_t hAccMm, std::span<char> out) no
                                     static_cast<unsigned>(hAccCm / kCmPerMeter),
                                     static_cast<unsigned>(hAccCm % kCmPerMeter)));
     return true;
+}
+
+void formatStatusUtc(const ViewModel &vm, std::span<char> out) noexcept
+{
+    if (out.empty()) {
+        return;
+    }
+    if (!vm.utcValid) {
+        sanitizeCopy("--:--Z", out);
+        return;
+    }
+    static_cast<void>(std::snprintf(out.data(), out.size(), "%02u:%02uZ",
+                                    static_cast<unsigned>(vm.utcHour),
+                                    static_cast<unsigned>(vm.utcMinute)));
 }
 
 void formatCoordE9(int64_t degE9, char posHemisphere, char negHemisphere, bool valid,

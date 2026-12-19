@@ -44,11 +44,12 @@ inline constexpr uint8_t kDockItemCount = 5U;                // SAT/POS/COMM/DEV
 inline constexpr uint8_t kCellularDockItemCount = kDockItemCount + 1U;
 inline constexpr int16_t kCellularDockStepX = 21;
 inline constexpr int16_t kCellularDockW = 19;
-inline constexpr uint8_t kSubNetRows = 4U; // 三项摘要和 Back
-inline constexpr uint8_t kNetCellularRows = 10U;
-inline constexpr uint8_t kNetNtripRows = 6U;
-inline constexpr uint8_t kNetMqttRows = 7U;
-inline constexpr uint8_t kSubPosRows = 6U;
+// 统一子页列表行数不含页头返回项：光标越过最后一行后落在页头（下标 == 行数），双击返回上一级（ADR-0020 §5.2）。
+inline constexpr uint8_t kSubNetRows = 3U; // 4G / NTRIP / MQTT 三项摘要
+inline constexpr uint8_t kNetCellularRows = 9U;
+inline constexpr uint8_t kNetNtripRows = 5U;
+inline constexpr uint8_t kNetMqttRows = 6U;
+inline constexpr uint8_t kSubPosRows = 6U; // 概览行 + 经度/纬度/海拔/精度龄期/来源
 inline constexpr int16_t kDockStartX = 2;
 inline constexpr int16_t kDockStepX = 25;
 inline constexpr int16_t kDockY = 45;
@@ -85,11 +86,13 @@ inline constexpr int16_t kDockH = 19;
 }
 inline constexpr size_t kConstellationSlots = 4U; // 卫星子菜单主星座数：GPS/BDS/GLO/GAL
 inline constexpr size_t kTopSnrBars = 8U;         // 卫星子菜单 CN0 条数量
-inline constexpr uint8_t kSubVisibleRows = 3U;    // 统一子页右侧同时可见行数
-inline constexpr int16_t kSubRowStepY = 17;       // px，统一子页行步距（16 px 高 + 1 px 间距）
-inline constexpr int16_t kModalOptionStepX = 56;  // px，安全项到确认项的水平距离
-inline constexpr uint8_t kSubCommWifiRows = 4U;
-inline constexpr uint8_t kSubDeviceRows = 8U;
+inline constexpr uint8_t kSubVisibleRows = 3U;    // 统一子页全宽列表同时可见行数
+inline constexpr int16_t kSubRowStepY = 17; // px，统一子页行步距（胶囊 15 px + 上下各 1 px 留白）
+inline constexpr int16_t kModalOptionStepX = 56; // px，安全项到确认项的水平距离
+inline constexpr uint8_t kSubCommWifiRows = 4U;  // 模式 / 客户端 / SSID / IP
+inline constexpr uint8_t kSubCommBtRows = 3U;    // 模式 / 配对 / 设备
+inline constexpr uint8_t kSubPowerRows = 4U;     // 电压 / 充电 / USB / Power off
+inline constexpr uint8_t kSubDeviceRows = 8U;    // 概览行 + FW/SN/PN/名称/运行/关机原因/故障
 inline constexpr size_t kPnBufBytes = 17U;
 inline constexpr uint32_t kPowerOffConfirmMs = 5000U;     // ms，关机确认页倒计时上限
 inline constexpr uint32_t kSubpageIdleTimeoutMs = 60000U; // ms，子页面无操作自动回表盘时长
@@ -183,6 +186,15 @@ struct ViewModel {
     KeyHoldSnapshot keyHold{};
     RebootBanner rebootBanner = RebootBanner::kNone;
 };
+
+/**
+ * @brief 取得统一列表子页的内容行数（不含页头 `< BACK`）
+ * @param page: 当前页面枚举
+ * @param vm: 视图模型（通信页行数随射频模式变化）
+ * @retval 列表内容行数，非统一列表页返回 0
+ * @note 纯函数；控制器据此约束光标（下标 == 行数即页头 BACK），渲染器据此判定页头反色。
+ */
+[[nodiscard]] uint8_t subListRowCount(OledPage page, const ViewModel &vm) noexcept;
 
 /** 开机自检单项结论。 */
 enum class CheckStatus : uint8_t {
@@ -613,11 +625,11 @@ private:
     void resetSubList(uint8_t selected = 0U) noexcept;
 
     /**
-     * @brief 处理 NET 摘要与详情之间的双击导航。
+     * @brief 离开当前子页并返回上一级（NET 详情页回 NET 摘要并恢复原选中行，其余子页收回表盘）。
      * @param nowMs: 单调毫秒。
      * @note 仅 OLED 任务。
      */
-    void activateNetRow(uint32_t nowMs) noexcept;
+    void leaveSubPage(uint32_t nowMs) noexcept;
 
     [[nodiscard]] std::optional<UiDecision>
     stepAlarm(uint32_t nowMs, std::span<const uint32_t> &keys, const ViewModel &vm) noexcept;
@@ -670,7 +682,7 @@ private:
     [[nodiscard]] uint32_t barsWaitMs(uint32_t nowMs) const noexcept;
 
     /**
-     * @brief 处理统一可滚动列表子页（位置/通信/设备/电源）的单击滚动与双击确认
+     * @brief 处理统一全宽列表子页（位置/通信/设备/电源/网络）的单击循环（含页头 BACK）与双击确认
      * @param click: 点击类型
      * @param nowMs: 当前单调时间（ms）
      * @param vm: 只读视图数据
@@ -678,6 +690,20 @@ private:
      */
     [[nodiscard]] OledActionRequest handleSubListClick(ClickEvent click, uint32_t nowMs,
                                                        const ViewModel &vm) noexcept;
+
+    /**
+     * @brief 单击把子页焦点下移一行，越过末行落到页头（下标 == headerIdx），再单击回首行
+     * @param headerIdx: 页头焦点下标（等于内容行数）
+     * @note 仅更新焦点/滚动弹簧目标，不分配堆。
+     */
+    void advanceSubFocus(uint8_t headerIdx) noexcept;
+
+    /**
+     * @brief 通信子页内容行双击：切换 BT/Wi-Fi（Wi-Fi 先弹确认）或切换配对窗口
+     * @param vm: 只读视图数据
+     * @retval 要交给 kLink 的动作或空值
+     */
+    [[nodiscard]] OledActionRequest activateCommRow(const ViewModel &vm) noexcept;
 
     /**
      * @brief 对当前弹窗和页面消费按键，先处理已入队的生产时间戳
@@ -688,15 +714,6 @@ private:
      */
     [[nodiscard]] OledActionRequest handleInput(uint32_t nowMs, std::span<const uint32_t> times,
                                                 const ViewModel &vm) noexcept;
-
-    /**
-     * @brief 取得指定统一列表子页的总行数（含末尾 Back 项）
-     * @param page: 当前页面枚举
-     * @param vm: 视图模型
-     * @retval 列表总行数，非列表页返回 0
-     * @note 纯函数。
-     */
-    [[nodiscard]] static uint8_t subpageRowCount(OledPage page, const ViewModel &vm) noexcept;
 
     /**
      * @brief 计算表盘底部指定入口图标的屏幕矩形
@@ -865,12 +882,20 @@ void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept;
 /**
  * @brief 格式化表盘右侧双行摘要（供渲染器与主机测试共用，确保无定位不显示饱和精度）
  * @param vm: 视图数据
- * @param[out] topOut: 顶行输出缓冲
- * @param[out] botOut: 底行输出缓冲
- * @note 纯函数，不分配堆。
+ * @param[out] topOut: 顶行输出缓冲（`Font_8_16` 大字水平精度，如 `0.02m`；无解 `NO FIX`）
+ * @param[out] botOut: 底行输出缓冲（卫星数与差分龄期，如 `21/29 A1s`；龄期未知 `A--`）
+ * @note 纯函数，不分配堆。UTC 已移到顶栏，见 formatStatusUtc。
  */
 void formatDialRightSummary(const ViewModel &vm, std::span<char> topOut,
                             std::span<char> botOut) noexcept;
+
+/**
+ * @brief 格式化表盘顶栏 UTC 时间（如 `12:34Z`，无有效 UTC 时为 `--:--Z`）
+ * @param vm: 视图数据（utcValid / utcHour / utcMinute）
+ * @param[out] out: 输出 NUL 结尾缓冲（至少 7 字节）
+ * @note 纯整数运算，不分配堆。
+ */
+void formatStatusUtc(const ViewModel &vm, std::span<char> out) noexcept;
 
 /**
  * @brief 格式化 1e-9 度定点经纬度（如 `"31.230415N"` 或 `"121.473701E"`，无浮点）
