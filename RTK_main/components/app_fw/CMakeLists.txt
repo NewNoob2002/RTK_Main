@@ -23,7 +23,7 @@ else()
     set(_app_fw_target app_fw)
 endif()
 
-# 纯组件告警集（AGENTS.md §3）
+# 纯组件告警集（全开）
 target_compile_options(${_app_fw_target} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor
     -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -Wcast-align -Wnull-dereference)

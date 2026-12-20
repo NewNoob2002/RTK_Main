@@ -68,7 +68,7 @@ CheckOptions:
   readability-magic-numbers.IgnorePowersOf2IntegerValues: true
   # 命名（ADR-0013 §2.1，readable-cpp）：类型 CamelCase；函数/方法/变量/参数/数据成员 camelBack；
   # 私有/受保护成员后缀 _；常量、constexpr、命名空间作用域只读对象 k 前缀；
-  # 可变全局/文件作用域变量保持 s_ + lower_case（用户 2026-11-17 决定；AGENTS.md §2：放进匿名命名空间，不用 g_）；宏全大写。
+  # 可变全局/文件作用域变量保持 s_ + lower_case（用户 2026-11-17 决定：放进匿名命名空间，不用 g_）；宏全大写。
   # clang-tidy 把匿名命名空间中的变量归为 GlobalVariable，因此 GlobalVariablePrefix 为 s_。
   # C 代码另有 .clang-tidy-c；C++ 里声明的 C 接口名由 *IgnoredRegexp 放行（带注释）。
   readability-identifier-naming.NamespaceCase: lower_case
@@ -97,6 +97,6 @@ CheckOptions:
   readability-identifier-naming.GlobalVariablePrefix: s_
   # StaticVariable 只匹配函数内 static（文件作用域 static 归入 GlobalVariable）；函数内静态不强制前缀，按 camelBack。
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
-  # IDF 规定的应用入口名（AGENTS.md §2：app_main 不改名），不按 camelBack 检查；
+  # IDF 规定的应用入口名 app_main 不改名，不按 camelBack 检查；
   # C 接口（ADR-0003：spp_server_/nvs_store_/dev_proto_ 前缀在 C 侧保持 snake_case）在 C++ TU 里的声明/引用也放行。
   readability-identifier-naming.FunctionIgnoredRegexp: 'app_main|^(spp_server|nvs_store|dev_proto)_'

@@ -104,7 +104,7 @@ constexpr uint16_t kPushSeq2 = 0xBEF0;
 constexpr uint16_t kPushSeq3 = 0xFFFF;
 constexpr uint8_t kStateAlert = ac::kStateAlert;
 
-// 文件作用域可变静态统一加 s_ 前缀（AGENTS.md §2）。
+// 文件作用域可变静态统一加 s_ 前缀（.clang-tidy 命名规则）。
 std::array<uint8_t, proto::kMaxPayload> s_payload{};
 std::array<char, kDescCapacity> s_desc{};
 

@@ -1,4 +1,4 @@
-# 调试阶段“告警即错误”（AGENTS.md §3）：本工程组件与 main 调用 rtk_strict_warnings(<target>)。
+# 调试阶段“告警即错误”（arch_lint A8 强制）：本工程组件与 main 调用 rtk_strict_warnings(<target>)。
 # 原因：IDF v6.1 tools/cmake/build.cmake:184-192 给所有组件加了
 #   -Wno-error=unused-function/unused-variable/unused-but-set-variable/deprecated-declarations/extra
 #   以及 -Wno-unused-parameter、-Wno-sign-compare；

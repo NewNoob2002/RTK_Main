@@ -1,6 +1,6 @@
 # 近似 ESP-IDF Astyle 规则（tools/ci/astyle-rules.yml：--style=otbs --attach-namespaces
 # --attach-classes --indent=spaces=4 --pad-header --pad-oper --unpad-paren）；列宽按 ADR-0013 §2.1 取 100（IDF 为 120）。
-# 权威格式门禁仍是 astyle_py 3.4.7（见 AGENTS.md §5）；本文件用于日常检查与编辑器。
+# 权威格式门禁是 run_gates.sh 的 G5-format（clang-format --style=file --dry-run --Werror）；本文件同时用于日常检查与编辑器。
 BasedOnStyle: LLVM
 Language: Cpp
 Standard: c++20

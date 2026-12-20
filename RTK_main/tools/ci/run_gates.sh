@@ -179,6 +179,9 @@ gate G6e-coredump-tests python3 -I -m unittest discover -s tools/coredump -p 'te
 gate G6f-budget_gate_tests python3 -I -m unittest discover -s tools/ci -p 'test_budget_gates.py'
 gate G6g-web-load-selftest python3 -I tools/hil/web_load.py --selftest
 gate G6h-fence-powerloss-selftest python3 -I tools/hil/fence_powerloss_hil.py --selftest
+# 代码改动须同步 docs/dev/doc-map.md 登记的设计/行为文档（或提交说明写 Doc-Impact 豁免）。
+gate G6i-doc_sync python3 -I tools/ci/doc_sync.py --base "$BASE"
+gate G6i-doc_sync_tests python3 -I -m unittest discover -s tools/ci -p 'test_doc_sync.py'
 fi
 
 if [ "$SKIP_IDF" -eq 0 ]; then

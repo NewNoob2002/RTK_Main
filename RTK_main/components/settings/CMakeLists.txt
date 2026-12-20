@@ -13,7 +13,7 @@ else()
     set(_settings_target settings)
 endif()
 
-# 纯组件告警集（AGENTS.md §3），与 web_proto/app_fw 相同。
+# 纯组件告警集（全开），与 web_proto/app_fw 相同。
 target_compile_options(${_settings_target} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor
     -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -Wcast-align -Wnull-dereference)
