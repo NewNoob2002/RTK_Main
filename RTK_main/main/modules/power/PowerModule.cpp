@@ -913,7 +913,8 @@ struct PowerModule::ParticipantOps {
     {
         // 内置参与者表仅由 PowerModule 传入 this，恢复指针安全。
         const auto *self = static_cast<const PowerModule *>(userCtx);
-        return self->isLogDrained(self->shutdownNowMs_ - self->logDrainStartMs_);
+        return (store::inFlightWrites() == 0U) &&
+               self->isLogDrained(self->shutdownNowMs_ - self->logDrainStartMs_);
     }
 
     /**

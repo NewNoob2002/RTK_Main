@@ -9,6 +9,7 @@
 
 #include "esp_ota_ops.h"
 #include "fw/Status.hpp"
+#include "modules/ota/OtaPolicy.hpp"
 
 namespace app::ota {
 
@@ -69,8 +70,15 @@ void bootReady() noexcept;
 /** @brief 对启动失败的待确认镜像尝试立即回滚。 @note 仅启动任务调用，可重启。 */
 void bootFailed() noexcept;
 
-/** @brief 检查确认延时，达标时执行一次确认。 @note 仅 kLink 调用，确认时访问 Flash。 */
-void pollConfirmation() noexcept;
+/** @brief 查询待确认状态是否已武装（无锁快速路径，稳态避免无谓采样执行器）。 @retval true 等待确认。 @note 任意任务，不阻塞。 */
+[[nodiscard]] bool confirmationArmed() noexcept;
+
+/**
+ * @brief 检查确认延时及活跃执行器轮次进展，均达标时执行一次确认
+ * @param executors: 当前活跃执行器快照（至少 kLink 活跃；达延时后须全部推进至少一轮）
+ * @note 仅 kLink 调用，确认时访问 Flash。
+ */
+void pollConfirmation(const ExecutorSnapshot &executors) noexcept;
 
 /** @brief 标记当前运行镜像有效。 @retval kOk 确认成功。 @retval 其他 IDF 失败映射。 @note 调用者须独占 OTA 操作，可访问 Flash。 */
 [[nodiscard]] fw::Status confirm() noexcept;

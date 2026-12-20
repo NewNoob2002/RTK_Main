@@ -11,6 +11,8 @@
 namespace app::store {
 
 inline constexpr uint32_t kWritesClosed = 1U << 31U;
+inline constexpr uint32_t kWritesPaused = 1U << 30U;
+inline constexpr uint32_t kWritesBlockedMask = kWritesClosed | kWritesPaused;
 inline constinit std::atomic<uint32_t> s_writes{0U};
 static_assert(fw::kAtomicUsable<uint32_t>);
 
@@ -26,15 +28,17 @@ inline void startPowerSave(uint32_t nowMs) noexcept
     s_power_save_phase.store(PowerSavePhase::kSaving, std::memory_order_release);
 }
 
-/** @brief 静默后停止启动新写。 @note 仅 kLink。 */
+/** @brief 静默后原子停止启动新写（与 WriteGuard 共用 s_writes，消除 TOCTOU）。 @note 仅 kLink。 */
 inline void pausePowerSave() noexcept
 {
     s_power_save_phase.store(PowerSavePhase::kPaused, std::memory_order_release);
+    s_writes.fetch_or(kWritesPaused, std::memory_order_acq_rel);
 }
 
 /** @brief 关机超时后恢复写入。 @note 仅 kLink。 */
 inline void resumePowerSave() noexcept
 {
+    s_writes.fetch_and(~kWritesPaused, std::memory_order_acq_rel);
     s_power_save_phase.store(PowerSavePhase::kNormal, std::memory_order_release);
 }
 
@@ -55,7 +59,7 @@ public:
     WriteGuard() noexcept
     {
         auto count = s_writes.load(std::memory_order_relaxed);
-        while ((count & kWritesClosed) == 0U && canStartWrite()) {
+        while ((count & kWritesBlockedMask) == 0U && canStartWrite()) {
             // 在途写入数受执行器数量限制，远低于状态位。
             if (s_writes.compare_exchange_weak(count, count + 1U, std::memory_order_acq_rel)) {
                 active_ = true;
@@ -92,20 +96,20 @@ private:
     return s_writes.compare_exchange_strong(idle, kWritesClosed, std::memory_order_acq_rel);
 }
 
-/** @brief 擦除失败后重新允许写入。 @note 仅 kLink。 */
+/** @brief 擦除失败后重新允许写入（保留 kWritesPaused 位）。 @note 仅 kLink。 */
 inline void reopenWrites() noexcept
 {
-    s_writes.store(0U, std::memory_order_release);
+    s_writes.fetch_and(~kWritesClosed, std::memory_order_release);
 }
 
 /**
- * @brief 查询当前在途 NVS 写入计数（不含关闭位）
+ * @brief 查询当前在途 NVS 写入计数（不含关闭/暂停位）
  * @retval 在途写入数量
  * @note 任意任务可调用（无锁原子），不阻塞，非 ISR。
  */
 [[nodiscard]] inline uint32_t inFlightWrites() noexcept
 {
-    return s_writes.load(std::memory_order_acquire) & ~kWritesClosed;
+    return s_writes.load(std::memory_order_acquire) & ~kWritesBlockedMask;
 }
 
 } // namespace app::store

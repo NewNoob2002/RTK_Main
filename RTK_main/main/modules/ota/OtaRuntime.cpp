@@ -26,6 +26,10 @@ constinit std::atomic<Operation> s_operation{Operation::kIdle};
 constinit std::atomic<const char *> s_last_upload{"none"};
 constinit std::atomic<bool> s_confirmation_armed{false};
 constinit uint32_t s_boot_ready_ms = 0U; // 启动任务在发布 s_confirmation_armed 前写一次。
+constinit ExecutorSnapshot s_confirm_baseline{};
+constinit bool s_confirm_baseline_set = false;
+constinit bool s_confirm_stall_warned = false;
+constinit uint32_t s_confirm_gate_ms = 0U;
 constinit std::atomic<bool> s_other_slot_dirty{false};
 
 } // namespace
@@ -146,10 +150,19 @@ const char *lastUpload() noexcept
 
 void bootReady() noexcept
 {
+    s_confirm_baseline = {};
+    s_confirm_baseline_set = false;
+    s_confirm_stall_warned = false;
+    s_confirm_gate_ms = 0U;
     if (partitionState(esp_ota_get_running_partition()) == ESP_OTA_IMG_PENDING_VERIFY) {
         s_boot_ready_ms = rtos::nowMs();
         s_confirmation_armed.store(true, std::memory_order_release);
     }
+}
+
+bool confirmationArmed() noexcept
+{
+    return s_confirmation_armed.load(std::memory_order_acquire);
 }
 
 void bootFailed() noexcept
@@ -163,13 +176,33 @@ void bootFailed() noexcept
     }
 }
 
-void pollConfirmation() noexcept
+void pollConfirmation(const ExecutorSnapshot &executors) noexcept
 {
     // 必须在 acquire 之后采样，避免 kLink 把发布之前的时间当作毫秒回绕。
-    if (!s_confirmation_armed.load(std::memory_order_acquire) ||
-        rollbackAction(true, BootOutcome::kReady, s_boot_ready_ms, rtos::nowMs(), kValidDelayMs) !=
-            RollbackAction::kConfirm ||
-        !beginOperation(Operation::kConfirm)) {
+    if (!s_confirmation_armed.load(std::memory_order_acquire)) {
+        return;
+    }
+    const uint32_t nowMs = rtos::nowMs();
+    if (rollbackAction(true, BootOutcome::kReady, s_boot_ready_ms, nowMs, kValidDelayMs) !=
+        RollbackAction::kConfirm) {
+        return;
+    }
+    if (!s_confirm_baseline_set) {
+        s_confirm_baseline = executors;
+        s_confirm_baseline_set = true;
+        s_confirm_gate_ms = nowMs;
+        return;
+    }
+    if (!executorsProgressed(s_confirm_baseline, executors)) {
+        constexpr uint32_t kStallWarnMs = 5000U;
+        if (!s_confirm_stall_warned && (nowMs - s_confirm_gate_ms >= kStallWarnMs)) {
+            s_confirm_stall_warned = true;
+            FW_LOGW(fw::TraceCat::kSys,
+                    "<ota> confirmation deferred: waiting for active executor progress");
+        }
+        return;
+    }
+    if (!beginOperation(Operation::kConfirm)) {
         return;
     }
     // 手动确认可能已解除 pending_verify；不再触发一次冗余的 Flash 操作。
