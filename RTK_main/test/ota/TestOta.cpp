@@ -10,6 +10,9 @@
 namespace {
 
 using app::ota::BootOutcome;
+using app::ota::ExecutorSample;
+using app::ota::ExecutorSnapshot;
+using app::ota::executorsProgressed;
 using app::ota::RollbackAction;
 using app::ota::rollbackAction;
 using app::web_ota::checkHeader;
@@ -54,6 +57,28 @@ static_assert(rollbackAction(true, BootOutcome::kReady, kNearWrapMs, 29988U, kVa
               RollbackAction::kNone);
 static_assert(rollbackAction(true, BootOutcome::kReady, kNearWrapMs, 29989U, kValidDelayMs) ==
               RollbackAction::kConfirm);
+// 活跃执行器轮次进展门控：无活跃执行器或任一活跃执行器停滞/停摆时拒绝确认；支持 uint32_t 回绕。
+static_assert(!executorsProgressed(ExecutorSnapshot{}, ExecutorSnapshot{}));
+static_assert(
+    executorsProgressed(ExecutorSnapshot{ExecutorSample{true, 10U}, ExecutorSample{true, 20U},
+                                         ExecutorSample{false, 0U}},
+                        ExecutorSnapshot{ExecutorSample{true, 11U}, ExecutorSample{true, 21U},
+                                         ExecutorSample{false, 0U}}));
+static_assert(
+    !executorsProgressed(ExecutorSnapshot{ExecutorSample{true, 10U}, ExecutorSample{true, 20U},
+                                          ExecutorSample{true, 30U}},
+                         ExecutorSnapshot{ExecutorSample{true, 11U}, ExecutorSample{true, 20U},
+                                          ExecutorSample{true, 31U}}));
+static_assert(
+    !executorsProgressed(ExecutorSnapshot{ExecutorSample{true, 10U}, ExecutorSample{true, 20U},
+                                          ExecutorSample{false, 0U}},
+                         ExecutorSnapshot{ExecutorSample{true, 11U}, ExecutorSample{false, 21U},
+                                          ExecutorSample{false, 0U}}));
+static_assert(
+    executorsProgressed(ExecutorSnapshot{ExecutorSample{true, UINT32_MAX},
+                                         ExecutorSample{false, 0U}, ExecutorSample{false, 0U}},
+                        ExecutorSnapshot{ExecutorSample{true, 0U}, ExecutorSample{false, 0U},
+                                         ExecutorSample{false, 0U}}));
 static_assert(kTotalTimeoutMs == 150000U);
 static_assert(!elapsedAtLeast(kNearWrapMs, kNearWrapMs + kTotalTimeoutMs - 1U, kTotalTimeoutMs));
 static_assert(elapsedAtLeast(kNearWrapMs, kNearWrapMs + kTotalTimeoutMs, kTotalTimeoutMs));

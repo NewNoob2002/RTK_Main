@@ -170,11 +170,52 @@ static void test_telemetry_config_and_scan_pagination(void)
     assert(dbg1_valid_mac(entries[0].mac));
 }
 
+static void test_bad_long_frame_with_nested_short_frame(void)
+{
+    // 构造一个长度较长（payload=24）但 CRC 错误的外层帧，其 payload 内直接嵌套一个合法短帧（HELLO）。
+    uint8_t nested[DBG1_MAX_FRAME];
+    const size_t nested_len =
+        dbg1_encode_response(nested, sizeof(nested), DBG1_CMD_HELLO, 42U, DBG1_STATUS_OK, NULL, 0U);
+    assert(nested_len == DBG1_HEADER_SIZE + 2U + DBG1_CRC_SIZE);
+
+    uint8_t bad_outer[DBG1_MAX_FRAME] = {0};
+    bad_outer[0] = 0x44;
+    bad_outer[1] = 0x42;
+    bad_outer[2] = 0x47;
+    bad_outer[3] = 0x31;
+    bad_outer[4] = DBG1_VERSION_MAJOR;
+    bad_outer[5] = DBG1_VERSION_MINOR;
+    bad_outer[6] = DBG1_CMD_HELLO;
+    bad_outer[7] = DBG1_FLAG_REQUEST;
+    bad_outer[8] = 99U;
+    bad_outer[12] = 24U; // > nested_len，迫使 resync 后出现 parser->len > parser->expected
+    memcpy(bad_outer + DBG1_HEADER_SIZE, nested, nested_len);
+    const size_t outer_len = DBG1_HEADER_SIZE + 24U + DBG1_CRC_SIZE;
+    // 故意写入错误 CRC（全 0xFF 几乎不可能撞上，或取反正确 CRC）。
+    const uint32_t bad_crc = dbg1_crc32(bad_outer, outer_len - DBG1_CRC_SIZE) ^ 0xFFFFFFFFUL;
+    bad_outer[outer_len - 4U] = (uint8_t)(bad_crc & 0xFFU);
+    bad_outer[outer_len - 3U] = (uint8_t)((bad_crc >> 8) & 0xFFU);
+    bad_outer[outer_len - 2U] = (uint8_t)((bad_crc >> 16) & 0xFFU);
+    bad_outer[outer_len - 1U] = (uint8_t)((bad_crc >> 24) & 0xFFU);
+
+    dbg1_parser_t parser;
+    dbg1_parser_init(&parser);
+    capture_t cap = {0};
+    dbg1_parser_feed(&parser, bad_outer, outer_len, on_frame, on_bypass, &cap);
+
+    assert(cap.frame_count == 1U);
+    assert(cap.frames[0].command == DBG1_CMD_HELLO);
+    assert(cap.frames[0].flags == DBG1_FLAG_RESPONSE);
+    assert(cap.frames[0].sequence == 42U);
+    assert(cap.frames[0].length == 2U);
+}
+
 int main(void)
 {
     test_golden_hello_and_multiplex();
     test_hello_response_and_product_id();
     test_telemetry_config_and_scan_pagination();
+    test_bad_long_frame_with_nested_short_frame();
     printf("Dbg1ProtoTest PASS\n");
     return 0;
 }

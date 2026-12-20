@@ -42,6 +42,41 @@ using ElfIdText = std::array<char, kElfIdBytes * 2U + 1U>;
 enum class BootOutcome : uint8_t { kFailed, kReady };
 enum class RollbackAction : uint8_t { kNone, kConfirm, kInvalidate };
 
+/// OTA 确认门控纳入观察的活跃执行器上限（kLink、kIo、kNet）。
+inline constexpr size_t kMaxConfirmExecutors = 3U;
+
+/** 单个执行器的活跃标记与轮次计数，用于 OTA 确认前校验任务仍在推进。 */
+struct ExecutorSample {
+    bool active = false;
+    uint32_t rounds = 0U;
+};
+
+using ExecutorSnapshot = std::array<ExecutorSample, kMaxConfirmExecutors>;
+
+/**
+ * @brief 判定所有在基线时处于活跃状态的执行器是否均已推进至少一轮
+ * @param baseline: 达到确认延时瞬间采样的执行器基线快照
+ * @param current: 当前采样的执行器快照
+ * @retval true 至少有一个活跃执行器，且每个基线活跃执行器仍活跃并推进了轮次
+ * @retval false 无活跃执行器，或任一基线活跃执行器已停摆/轮次停滞
+ * @note 纯函数，使用 != 比较，允许 uint32_t 轮次计数回绕。
+ */
+[[nodiscard]] constexpr bool executorsProgressed(const ExecutorSnapshot &baseline,
+                                                 const ExecutorSnapshot &current) noexcept
+{
+    bool anyActive = false;
+    for (size_t i = 0U; i < kMaxConfirmExecutors; ++i) {
+        if (!baseline[i].active) {
+            continue;
+        }
+        anyActive = true;
+        if (!current[i].active || (current[i].rounds == baseline[i].rounds)) {
+            return false;
+        }
+    }
+    return anyActive;
+}
+
 /**
  * @brief 判定运行镜像的回滚动作
  * @param pendingVerify: 运行槽是否处于 pending_verify，其他状态不需处理

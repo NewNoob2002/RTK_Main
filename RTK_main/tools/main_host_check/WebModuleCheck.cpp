@@ -4098,6 +4098,67 @@ void testWebRouteContractMatrix()
     s_ctx.web.stopBoot();
 }
 
+/** @brief 校验 Web 工厂解锁失败节流（5 次锁定 30 s 返回 busy，期满恢复）与 StoreWriteGate 暂停位原子性。 */
+void testUnlockThrottleAndWriteGatePause()
+{
+    // 1. StoreWriteGate: pausePowerSave 原子阻止新 WriteGuard；reopenWrites 不清除暂停位；resume 后恢复。
+    app::store::resumePowerSave();
+    app::store::reopenWrites();
+    {
+        app::store::WriteGuard g1;
+        assert(g1.active() && app::store::inFlightWrites() == 1U);
+        app::store::pausePowerSave();
+        app::store::WriteGuard g2;
+        assert(!g2.active() && app::store::inFlightWrites() == 1U);
+    }
+    assert(app::store::inFlightWrites() == 0U);
+    app::store::reopenWrites();
+    {
+        app::store::WriteGuard g3;
+        assert(!g3.active());
+    }
+    app::store::resumePowerSave();
+    {
+        app::store::WriteGuard g4;
+        assert(g4.active() && app::store::inFlightWrites() == 1U);
+    }
+    assert(app::store::inFlightWrites() == 0U);
+
+    // 2. Web WS unlock 节流：连续 5 次错口令返回 bad_value，第 6 次（即使口令正确）锁定返回 busy，30 s 后恢复。
+    resetHarness();
+    constexpr int kFd = 1008;
+    assert(simulateIdfV61WsHandshake(kFd) == ESP_OK);
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    s_httpd.sent.clear();
+    for (unsigned i = 1U; i <= app::web_auth::AuthThrottle::kMaxFailures; ++i) {
+        const std::string req =
+            R"({"t":"unlock","id":)" + std::to_string(i) + R"(,"token":"wrong"})";
+        assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true, req) == ESP_OK);
+        static_cast<void>(s_ctx.web.poll(s_nowMs));
+        runPendingWork();
+        assert(!s_httpd.sent.empty() &&
+               s_httpd.sent.back().payload.find(R"("err":"bad_value")") != std::string::npos);
+    }
+    // 锁定期内即使传入正确口令也必须拒绝（busy）。
+    assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true,
+                           R"({"t":"unlock","id":99,"token":"123456"})") == ESP_OK);
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    assert(s_httpd.sent.back().payload == R"({"t":"ack","id":99,"ok":false,"err":"busy"})");
+    // 推进 30 s 锁定窗口期满后，正确口令恢复解锁（该轮 poll 可能伴随 1 Hz status 推送）。
+    s_nowMs += app::web_auth::AuthThrottle::kLockMs;
+    s_httpd.sent.clear();
+    assert(simulateWsFrame(kFd, HTTPD_WS_TYPE_TEXT, true,
+                           R"({"t":"unlock","id":100,"token":"123456"})") == ESP_OK);
+    static_cast<void>(s_ctx.web.poll(s_nowMs));
+    runPendingWork();
+    assert(std::ranges::any_of(s_httpd.sent, [](const auto &frame) {
+        return frame.payload == R"({"t":"ack","id":100,"ok":true})";
+    }));
+    s_ctx.web.stopBoot();
+}
+
 } // namespace
 
 /**
@@ -4136,6 +4197,7 @@ int main()
 #endif
     testWebAuthentication();
     testWebRouteContractMatrix();
+    testUnlockThrottleAndWriteGatePause();
     std::puts("PASS web_module_check");
     return 0;
 }

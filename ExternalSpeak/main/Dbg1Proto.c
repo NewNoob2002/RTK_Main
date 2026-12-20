@@ -140,8 +140,9 @@ void dbg1_parser_feed(dbg1_parser_t *parser, const uint8_t *data, size_t len,
             }
             parser->expected = expected;
         }
-        if (parser->expected != 0U && parser->len == parser->expected) {
-            const size_t crc_off = parser->expected - DBG1_CRC_SIZE;
+        while (parser->expected != 0U && parser->len >= parser->expected) {
+            const size_t consumed = parser->expected;
+            const size_t crc_off = consumed - DBG1_CRC_SIZE;
             const uint32_t expected_crc = read_u32_le(parser->buf + crc_off);
             if (dbg1_crc32(parser->buf, crc_off) == expected_crc) {
                 dbg1_frame_t frame;
@@ -152,10 +153,17 @@ void dbg1_parser_feed(dbg1_parser_t *parser, const uint8_t *data, size_t len,
                 if (frame.length > 0U) {
                     memcpy(frame.payload, parser->buf + DBG1_HEADER_SIZE, frame.length);
                 }
-                parser->len = 0U;
+                const size_t remain = parser->len - consumed;
+                if (remain > 0U) {
+                    memmove(parser->buf, parser->buf + consumed, remain);
+                }
+                parser->len = remain;
                 parser->expected = 0U;
                 if (on_frame != NULL) {
                     on_frame(&frame, ctx);
+                }
+                if (parser->len > 0U) {
+                    resync_buffer(parser, on_bypass, ctx);
                 }
             } else {
                 flush_bypass_one(parser, on_bypass, ctx);

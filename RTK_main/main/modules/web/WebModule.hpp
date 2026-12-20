@@ -214,6 +214,7 @@ public:
         uint32_t idleRebootActSeq = 0U;
         bool rebootTxCommitted = false;
         bool rebootDrainDone = false;
+        web_auth::AuthThrottle unlockThrottle{};
     };
 
     constexpr WebModule() noexcept = default;
@@ -696,12 +697,13 @@ private:
     [[nodiscard]] bool pollRxFrame(uint32_t nowMs) noexcept;
 
     /**
-     * @brief 处理已解析的 `unlock` 请求
+     * @brief 处理已解析的 `unlock` 请求（常量时间比较 + 失败节流）
      * @param client: 请求来源客户端槽位
      * @param req: 解析后的请求
+     * @param nowMs: 当前单调时间（ms）
      * @note 仅 kLink 任务调用。
      */
-    void handleUnlockReq(ClientSlot &client, const web::Request &req) noexcept;
+    void handleUnlockReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept;
 
     /**
      * @brief 处理已解析的 `cmd` 请求

@@ -670,13 +670,23 @@ bool WebModule::pollPendingReboot(uint32_t nowMs) noexcept
     requestRadioMode(RadioMode::kBluetooth, reason);
 }
 
-void WebModule::handleUnlockReq(ClientSlot &client, const web::Request &req) noexcept
+void WebModule::handleUnlockReq(ClientSlot &client, const web::Request &req,
+                                uint32_t nowMs) noexcept
 {
-    if (req.token == std::string_view{CONFIG_RTK_FACTORY_KEY}) {
+    if (rt_->unlockThrottle.retryAfterSeconds(nowMs) > 0U) {
+        client.unlocked = false;
+        sendAck(client, req.id, web::ErrorCode::kBusy);
+        return;
+    }
+    constexpr std::string_view kFactoryKey{CONFIG_RTK_FACTORY_KEY};
+    if (web_auth::constantTimeEqual(std::as_bytes(std::span{req.token}),
+                                    std::as_bytes(std::span{kFactoryKey}))) {
+        rt_->unlockThrottle.clear();
         client.unlocked = true;
         sendAck(client, req.id, web::ErrorCode::kNone);
         return;
     }
+    static_cast<void>(rt_->unlockThrottle.failure(nowMs));
     client.unlocked = false;
     sendAck(client, req.id, web::ErrorCode::kBadValue);
 }
@@ -972,7 +982,7 @@ bool WebModule::pollRxFrame(uint32_t nowMs) noexcept
     }
     switch (rt_->parsedReq.type) {
     case web::RequestType::kUnlock:
-        handleUnlockReq(*client, rt_->parsedReq);
+        handleUnlockReq(*client, rt_->parsedReq, nowMs);
         break;
     case web::RequestType::kCmd:
         handleCmdReq(*client, rt_->parsedReq, nowMs);

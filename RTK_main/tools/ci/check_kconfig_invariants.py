@@ -69,6 +69,7 @@ def check_invariants(cfg: dict[str, str]) -> list[str]:
     if cfg.get("CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION") == "y":
         require_eq("CONFIG_RTK_TRACE_ENABLE", "n", "量产档必须关闭追踪")
         require_eq("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE", "y", "量产档必须开启 OTA 回滚保护")
+        require_eq("CONFIG_ESP_TASK_WDT_PANIC", "y", "量产档任务看门狗超时必须触发 panic 复位并写 coredump")
 
     # 4. NONE 档位不变量
     if cfg.get("CONFIG_RTK_CONSOLE_PROFILE_NONE") == "y":

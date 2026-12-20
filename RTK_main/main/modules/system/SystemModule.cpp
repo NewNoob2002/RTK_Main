@@ -175,7 +175,24 @@ void SystemModule::publishCaTime() noexcept
 bool SystemModule::poll([[maybe_unused]] uint32_t nowMs) noexcept
 {
 #if defined(ESP_PLATFORM)
-    ota::pollConfirmation();
+    if (ota::confirmationArmed()) {
+        const auto sampleExec = [](const rtos::Executor *exec) noexcept -> ota::ExecutorSample {
+            if (exec == nullptr || !exec->running()) {
+                return {};
+            }
+            return {.active = true, .rounds = exec->stats().rounds};
+        };
+        const ota::ExecutorSnapshot execSnap{
+            sampleExec(ctx().linkExecutor),
+#if RTK_GNSS_ENABLED
+            sampleExec(ctx().ioExecutor),
+#else
+            ota::ExecutorSample{},
+#endif
+            sampleExec(ctx().netExecutor),
+        };
+        ota::pollConfirmation(execSnap);
+    }
     app::pollBootStable(nowMs);
 #endif
     /* 先更新系统状态，再发布执行器统计，保持原主题写入顺序。 */
