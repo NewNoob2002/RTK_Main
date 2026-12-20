@@ -4,6 +4,7 @@
 #include "modules/oled/OledAnim.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 
 namespace app::oled {
@@ -14,6 +15,50 @@ constexpr int32_t kSpringSettleVelQ8 = FixedSpring::kScale * 2; // 2 px/s 吸附
 constexpr int32_t kMsPerSec = 1000;
 constexpr int32_t kHalfScale = FixedSpring::kScale / 2;
 constexpr uint32_t kEaseCubeShift = 20U; // 1024^3 >> 20 == 1024
+struct SpringParams {
+    int32_t stiffness;
+    int32_t damping;
+};
+constexpr std::array<SpringParams, 5> kMotionPresets{
+    {{720, 48}, {220, 26}, {360, 22}, {2800, 94}, {5200, 118}}};
+constexpr uint32_t kSegments = 32U;
+constexpr uint32_t kInterval = kEaseScale / kSegments;
+using Curve = std::array<uint16_t, kSegments + 1U>;
+
+/** @brief 采样三次贝塞尔纵坐标，控制点为 (0,0,0,1) 或 (0,1,1,1)。
+ * @param easeOut: 是否使用缓出控制点。
+ * @retval 包含两个端点的 Q10 表。
+ */
+consteval Curve makeBezier(bool easeOut)
+{
+    Curve samples{};
+    for (uint32_t index = 0; index <= kSegments; ++index) {
+        const uint32_t time = (easeOut ? kSegments - index : index) * kInterval;
+        const auto cube = (time * time * time) >> kEaseCubeShift;
+        // Q10 立方归一化后仍在 0..1024。
+        samples[index] = static_cast<uint16_t>(easeOut ? kEaseScale - cube : cube);
+    }
+    return samples;
+}
+constexpr auto kEaseIn = makeBezier(false);
+constexpr auto kEaseOut = makeBezier(true);
+
+/** @brief 对相邻 Q10 样点做线性插值。
+ * @param curve: 缓动表。
+ * @param time: Q10 时间。
+ * @retval 插值后的 Q10 进度。
+ */
+[[nodiscard]] uint16_t sample(const Curve &curve, uint32_t time) noexcept
+{
+    if (time >= kEaseScale) {
+        return kEaseScale;
+    }
+    const auto index = time / kInterval;
+    const auto fraction = time % kInterval;
+    // 凸组合不超过最大采样值 1024。
+    return static_cast<uint16_t>(
+        (curve[index] * (kInterval - fraction) + curve[index + 1U] * fraction) / kInterval);
+}
 
 /**
  * @brief Q10 三次缓入缓出，上半段镜像下半段，保证整数对称。
@@ -29,8 +74,7 @@ constexpr uint32_t kEaseCubeShift = 20U; // 1024^3 >> 20 == 1024
     const uint32_t mirrorMs = std::min(elapsed, duration - elapsed);
     const uint32_t t =
         static_cast<uint32_t>(static_cast<uint64_t>(mirrorMs) * kEaseScale / duration);
-    // t <= 512，4*t^3 在 uint32_t 范围内，进度 <= 1024。
-    const uint32_t half = (4U * t * t * t) >> kEaseCubeShift;
+    const uint32_t half = sample(kEaseIn, 2U * t) / 2U;
     return static_cast<uint16_t>(elapsed > duration / 2U ? kEaseScale - half : half);
 }
 
@@ -90,10 +134,7 @@ uint16_t easeOutCubic(uint32_t elapsedMs, uint32_t durationMs) noexcept
     // 使用 uint64_t 计算 t = elapsed * 1024 / duration，杜绝任何大时长乘法溢出。
     const uint32_t t = static_cast<uint32_t>((static_cast<uint64_t>(elapsedMs) * kEaseScale) /
                                              static_cast<uint64_t>(durationMs));
-    const uint32_t inv = static_cast<uint32_t>(kEaseScale) - t;
-    // inv <= 1024，inv^3 <= 2^30，完全位于 uint32_t 范围内；右移 20 位结果为 0..1024，窄化安全。
-    const uint32_t invCubedQ10 = (inv * inv * inv) >> kEaseCubeShift;
-    return static_cast<uint16_t>(static_cast<uint32_t>(kEaseScale) - invCubedQ10);
+    return sample(kEaseOut, t);
 }
 
 int16_t lerpFixed(int16_t from, int16_t to, uint16_t progressQ10) noexcept
@@ -131,11 +172,12 @@ void FixedSpring::retarget(int16_t targetPx) noexcept
     moving_ = true;
 }
 
-void FixedSpring::step(uint32_t dtMs, int32_t stiffness, int32_t damping) noexcept
+void FixedSpring::step(uint32_t dtMs, MotionPreset preset) noexcept
 {
     if (!moving_ || (dtMs == 0U)) {
         return;
     }
+    const auto [stiffness, damping] = kMotionPresets[static_cast<size_t>(preset)];
     const int32_t prevPos = posQ8_;
     const int32_t prevVel = velQ8_;
     uint32_t remaining = std::min(dtMs, kMaxStepMs);
@@ -174,6 +216,17 @@ int16_t FixedSpring::position() const noexcept
 int16_t FixedSpring::target() const noexcept
 {
     return static_cast<int16_t>(targetQ8_ / kScale);
+}
+
+int16_t JellyCursor::position() const noexcept
+{
+    return std::min(head_.position(), tail_.position());
+}
+
+int16_t JellyCursor::stretch() const noexcept
+{
+    // 两边均为屏幕内的入口或列表坐标，差值不超过 128 px。
+    return static_cast<int16_t>(std::abs(head_.position() - tail_.position()));
 }
 
 void NumberRoll::reset() noexcept
@@ -275,6 +328,17 @@ int16_t SquishAnim::insetPx(uint32_t nowMs) const noexcept
 void PageTransition::start(TransitionKind newKind, OledPage from, OledPage to, Rect anchor,
                            uint32_t nowMs, uint32_t durMs) noexcept
 {
+    const bool reverse =
+        (kind == TransitionKind::kExpandFromIcon && newKind == TransitionKind::kCollapseToIcon) ||
+        (kind == TransitionKind::kCollapseToIcon && newKind == TransitionKind::kExpandFromIcon);
+    const auto elapsed = nowMs - startMs;
+    if (reverse && from == toPage && to == fromPage && anchor == iconRect && elapsed < durationMs) {
+        startMs = nowMs - (durationMs - elapsed);
+        kind = newKind;
+        fromPage = from;
+        toPage = to;
+        return;
+    }
     kind = newKind;
     fromPage = from;
     toPage = to;

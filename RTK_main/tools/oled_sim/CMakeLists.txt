@@ -21,6 +21,12 @@ add_executable(oled_sim OledSim.cpp
     "${RTK_ROOT}/main/board/PowerLogic.cpp"
     "${RTK_ROOT}/main/modules/oled/OledAnim.cpp"
     "${RTK_ROOT}/main/modules/oled/OledUi.cpp"
+    "${RTK_ROOT}/main/modules/oled/OledRenderCommon.cpp"
+    "${RTK_ROOT}/main/modules/oled/OledRenderDial.cpp"
+    "${RTK_ROOT}/main/modules/oled/OledRenderSub.cpp"
+    "${RTK_ROOT}/main/modules/oled/OledRenderPower.cpp"
+    "${RTK_ROOT}/main/modules/oled/OledRenderModal.cpp"
+    "${RTK_ROOT}/main/modules/oled/OledRenderNet.cpp"
     "${RTK_ROOT}/main/modules/oled/OledRender.cpp")
 target_compile_features(oled_sim PRIVATE cxx_std_20)
 target_compile_options(oled_sim PRIVATE -Wall -Wextra -Werror -Wshadow)

@@ -157,7 +157,13 @@ set_source_files_properties(
     modules/rtcm/RtcmForwarder.cpp modules/rtcm/RtcmModule.cpp
     modules/bt_link/BtLinkGnss.cpp modules/bt_link/BtLinkSessions.cpp modules/bt_link/BtLinkModule.cpp
     modules/web/WebModule.cpp modules/web/WebServer.cpp
-    modules/oled/OledModule.cpp modules/oled/OledRender.cpp
+    modules/oled/OledModule.cpp modules/oled/OledRenderCommon.cpp
+    modules/oled/OledRenderDial.cpp
+    modules/oled/OledRenderSub.cpp
+    modules/oled/OledRenderPower.cpp
+    modules/oled/OledRenderModal.cpp
+    modules/oled/OledRenderNet.cpp
+    modules/oled/OledRender.cpp
     PROPERTIES COMPILE_OPTIONS "-O2")
 
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/strict_warnings.cmake)
