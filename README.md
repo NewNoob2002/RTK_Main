@@ -98,7 +98,7 @@ tools/ci/run_gates.sh               # 本地一键门禁，合入 main 前运行
 tools/ci/run_gates.sh --skip-idf    # 只跑主机检查
 ```
 
-门禁项（G1–G7d，共 70 项）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（A1–A25），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量与 Flash/IRAM/DRAM 体积预算（G3c/G3d）、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查（G7c）、静态调用栈预算（G7d）与文档检查（`tools/doc_check`）。
+门禁项（G1–G7d）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（规则清单见其文件头），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量与 Flash/IRAM/DRAM 体积预算（G3c/G3d）、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查（G7c）、静态调用栈预算（G7d）、文档注释检查（`tools/doc_check`）与代码→文档同步检查（G6i，`tools/ci/doc_sync.py`）。
 GitHub Actions（`.github/workflows/gates.yml`）分主机和 ESP-IDF 两个作业运行同一脚本。
 
 各主机测试目录可单独构建（Unity 取自 ESP-IDF 自带副本），例如：
@@ -114,10 +114,12 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 
 | 文档 | 内容 |
 | --- | --- |
-| `RTK_main/AGENTS.md` | 代理须知：硬件边界、冻结契约、无法自动检查的判断规则、授权 |
+| `AGENTS.md` | 仓库级代理须知：仓库地图、工作流、worktree 并发、分支与提交、跨工程联动、凭证（`ExternalSpeak/`、`server/fence-test/` 各有补充） |
+| `RTK_main/AGENTS.md` | 固件代理须知：硬件边界、冻结契约、判断性规则、授权与报告、架构放置、改动→验证、预算与白名单、HIL、文档维护 |
+| `RTK_main/docs/dev/` | 开发手册：代码→文档映射（`doc-map.md`，G6i 输入）、HIL 规程（`hil.md`）、任务卡/ADR/报告模板（`templates.md`） |
 | `RTK_main/docs/PROGRESS.md` | 已完成系列、进行中项目、待补 HIL |
 | `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0030（ADR-0001 在 `reference/c-v1/`；ADR-0028 废弃未用） |
-| `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（A1–A25：依赖表、禁用特性、命名、日志通道、并发与命令对齐） |
+| `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（依赖表、禁用特性、命名、日志通道、并发与命令对齐，清单见文件头） |
 | `RTK_main/docs/protocol/` | 手机、报警器 v2、HTTP(S) CA 校验、MQTT 围栏与扩展协议（v1.0.1 / CA3 / v1.1 / G6 `cfg.*`） |
 | `RTK_main/docs/web/` | 网页 WebSocket 协议（`ws-protocol.md`）与架构/测试计划（现行 MD3 视觉规范见 `RTK_main/main/web/DESIGN.md`） |
 | `RTK_main/docs/tasks/` | 进行中的任务卡 |
@@ -129,8 +131,9 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 
 ## 开发流程
 
-新功能不直接在 `main` 上开发：每张任务卡一个特性分支（或 worktree），由实现代理完成后交叉评审，
-Architect 复跑门禁并在受影响的产品板上做台架验收后合入。报告逐项标明 `PASS / FAIL / NOT_RUN / BLOCKED`。
+新功能不直接在 `main` 上开发：每张任务卡一个独立 worktree 与特性分支，实现时在同一 PR 同步相关文档（`RTK_main/docs/dev/doc-map.md`），
+完成后交叉评审，Architect 复跑门禁并在受影响的产品板上做台架验收后经 PR 合入；合入后在 `docs/sync-*` 分支更新进度。
+报告逐项标明 `PASS / FAIL / NOT_RUN / BLOCKED`。完整流程见 `AGENTS.md`。
 
 ## ExternalSpeak
 

@@ -18,7 +18,7 @@
   A9  源文件头不得写 Generated-by:（来源记录在 git commit trailer）
   A10 每个纯组件都必须在 tools/ci/run_gates.sh 中登记对应的主机测试目录
   A11 增量检查（--base）：新增/修改行中的窄化 static_cast<uint8_t|uint16_t|int8_t|int16_t> 须在同行或上一行附安全范围注释
-  A12 现行文字（AGENTS.md、README、PROGRESS、交接/任务卡、tools、CI）引用的 docs/*.md 路径与 AGENTS.md §N 章节必须存在
+  A12 现行文字（各级 AGENTS.md、README、PROGRESS、docs/dev、交接/任务卡、tools、CI）引用的 docs/*.md 路径与 AGENTS.md §N 章节必须存在
   A13 多态只限 Transport / demux::Sink / gnss::Receiver 层次：virtual 只能出现在登记文件中，且禁止虚析构
   A14 任务必须显式绑核：禁止 xTaskCreate / xTaskCreateStatic；动态 xTaskCreatePinnedToCore 只限登记的临时任务
   A15 控制台输出只经 cli：printf/puts/putchar/vprintf 只允许出现在 components/cli
@@ -139,6 +139,10 @@ LIVE_TEXT_GLOBS = (
     "tools/**/*.md",
     "../README.md",
     "../.github/workflows/*.yml",
+    "docs/dev/*.md",
+    "../AGENTS.md",
+    "../ExternalSpeak/AGENTS.md",
+    "../server/fence-test/AGENTS.md",
 )
 
 CMAKE_KEYWORDS = frozenset({
