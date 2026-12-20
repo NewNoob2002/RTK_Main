@@ -108,10 +108,10 @@ python3 tools/hil/ntrip_probe.py --tls --rev2 --lat <纬度> --lon <经度> --du
 
 - 设备 `1825L0001` 已恢复 `34.150.68.236:2101` / `Office` / 无凭据；`ca/ntrip` 保留 Amazon Root CA 1。
 - HK VM：GGA 改写中继已停（脚本留在 `/home/rtk-mqtt-test/g8/`，2103/18080 无监听；GCP 防火墙对 tcp:2103/18080 的放行规则按用户 2026-12-17 决定保留，供后续其他服务使用）；fence-test 已部署 `fix/fence-cfg-schema`（`e4959fd`）并经核对与分支一致。
-- `fix/fence-cfg-schema`：2026-12-17 17:01 复跑 `npm test` 319/319、`typecheck` PASS，待提 PR 合入 `main`。
+- `fix/fence-cfg-schema`：已随 PR #10（`317e7c7`）合入 `main`（`npm test` 319/319、`typecheck` PASS）。
 
 遗留（不阻塞本卡收尾）：
 
-1. **无有效 GGA 时是否暂停 NTRIP 连接**（待用户决定）：PointPerfect 按连接时长计费，当前室内无定位时“连上→30 s 无数据→重连”循环会持续计费。可选方案：无有效 GGA 时不发起连接/连上后 N 秒仍无 GGA 则断开并按退避等待定位；需同时兼顾不需要 GGA 的普通 caster（如自建 `Office` 挂载点）。
+1. ~~**无有效 GGA 时是否暂停 NTRIP 连接**~~：已随 G13（PR #11 `57320b2`，`docs/reports/G13-ntrip-conn.md`）落地闭环（无有效 GGA 30 s 0 字节挂起为 `waiting_fix`，来定位立即重连；有 GGA 静默 30→300 s 退避）。
 2. 覆盖区内（欧洲/韩国/台湾等）RTK Fixed 首次固定时间与 10 min 固定率。
 3. 连续改配置后约 60 s 才重连的一次现象未复现；再出现时保存完整串口日志。

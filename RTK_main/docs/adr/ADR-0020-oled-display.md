@@ -109,10 +109,12 @@
 
 | 文件 | 职责 | 约束 |
 | --- | --- | --- |
-| `main/modules/oled/OledAnim.hpp/.cpp` | 单键短按/双击消歧器 `ClickDetector`、Q10 定点三次缓出 `easeOutCubic` / `lerpFixed`、Q8 定点阻尼弹簧 `FixedSpring`、数字滚动 `NumberRoll`、页面过渡 `PageTransition` | 纯逻辑、无 IDF/FreeRTOS 头、0 浮点、0 堆 |
+| `main/modules/oled/OledAnim.hpp/.cpp` | 单键短按/双击消歧器 `ClickDetector`、33 点 Q10 贝塞尔缓动 LUT `easeOutCubic` / `lerpFixed`、多预设阻尼弹簧 `FixedSpring`（`MotionPreset`）与双弹簧果冻光标 `JellyCursor`、数字滚动 `NumberRoll`、可中断折返页面过渡 `PageTransition` | 纯逻辑、无 IDF/FreeRTOS 头、0 浮点、0 堆 |
+| `main/modules/oled/OledFmt.hpp` | 零堆纯整数定长文本格式化器（`OledFmt`），取代 `main/modules/oled/` 下全部 `std::snprintf`（45→0）以消除运行期 `libc` 格式化栈峰值 | 纯逻辑、0 堆、0 浮点 |
+| `main/modules/oled/OledPages.hpp` | `constexpr` 页面描述表契约 `OledPageDesc`（统一收敛渲染入口、单键动作与列表行数） | 纯声明、编译期索引对齐校验 |
 | `main/modules/oled/OledUi.hpp/.cpp` | 只读视图模型 `ViewModel`、开机自检状态机 `SystemCheckSm`、主界面控制器 `UiController`、8 页 FNV-1a 脏页跟踪 `FrameTracker`、纯整数格式化与 `SatTable` 紧凑摘要 | 纯逻辑、全零落 `.dram0.bss` |
 | `main/modules/oled/OledIcons.hpp` | 自绘 XBM 风格单色位图（列主序垂直字节，卫星/蓝牙/Wi-Fi/4G/闪电/告警/勾选/叉号及 16×16 底部入口图标）与 32 点关机进度环定点坐标表 | `constexpr` 常量表，全落 `.rodata`，0 DRAM / 0 IRAM |
-| `main/modules/oled/OledRender.cpp` | WouoUI 图形渲染器（Logo 逐列展开、自检列表、表盘、卫星/位置/设备/电源四子菜单、充电待机、关机圆环进度、滑动视差与图标展开/收回过渡） | 单线程调用、无硬件访问、渲染结束置空 `p_cur_pen` |
+| `main/modules/oled/OledRenderCommon.hpp/.cpp`、`OledRender{Dial,Sub,Power,Modal,Net}.cpp`、`OledRender.cpp` | 按职责拆分的 WouoUI 图形渲染器（公共状态栏/页头/列表、自检与表盘、卫星/位置/通信/设备/电源子页、待机与关机、弹窗/长按/重启/OTA、4G/NTRIP/MQTT 与告警，以及表驱动总入口与过渡） | 单线程调用、无硬件访问、渲染结束置空 `p_cur_pen` |
 | `main/modules/oled/OledModule.hpp/.cpp` | 30 fps 动画 / 静止 0 写调度、只读快照采集（`collectSatSummary` 独立栈帧避免撑大栈）、FPS/I2C/帧耗时与脏页统计 | Core 1、prio 1、栈 3072 B + 1 KB 帧缓冲仍由 `BootArena` 仅在 `Feature::kOled` 分配 |
 
 ### 5.2 按键方案 A（单键消歧）
@@ -121,8 +123,8 @@
   - **长按进度与防误触（正常模式）**：按住 ≥ 600 ms 起叠加长按进度浮层（600→2500 ms 线性填充）；2500 ms 前松开 150 ms 收缩收起，不产生短按、不关机。到达 2500 ms 时，OLED 在线仅投递长按到达事件进入 `POWER OFF?` 确认页（只有一个 `POWER OFF` 确认项，单击或双击均经 `OledAction::kShutdownKey` 发起 `power::requestShutdown(kKey)`，期间配对弹窗排队）。无 OLED 或面板离线时保持长按 2.5 s 直接关机。
   - **短按（< 600 ms 松开）**：向 `UiEventBus` 无锁 SPSC 时间戳队列投递消抖短按生产时刻并唤醒 `oled` 任务。
 - `OledAnim::ClickDetector` 在 OLED 任务内按消抖短按的**生产时间戳**完成短按/双击消歧（窗口常量 `kDoubleClickWindowMs = 300 ms`，先按序消费全部队列事件再判绝对截止，不受 OLED 刷屏忙期漂移影响）：
-  - **短按（`kSingle`）**：表盘下循环切换底部入口图标（无蜂窝 5 项 `SATS/POS/COMM/DEV/PWR`，OL9 起蜂窝板 6 项增 `NET`），驱动 `FixedSpring` 弹簧选中框跟随；卫星子页切换“星座双段横条 / Top-8 CN0 条”（单击切页、双击返回，保持既有交互）；其余统一子页（位置/通信/设备/电源/网络）在全宽可滚动列表行间循环，光标走完最后一行后再单击落到顶部页头（整条反色保留 `< 标题`），再单击回到第一行（弹簧行间移动 ≤ 180 ms、平滑滚动，回绕到页头时直接对位）；Wi-Fi 切换与配对确认弹窗内循环切换两个选项，焦点使用相同的定点弹簧和挤压反馈；关机弹窗只有单个确认项，单击同样遵循双击消歧窗口后确认。
-  - **双击（`kDouble`）**：自检页跳过剩余展示滑入表盘；表盘下伴随选择框挤压/回弹（≤ 120 ms）展开进入子页（内容行 40 ms 错峰上移 6 px）；子页下执行选中动作（如 `Power off` 进入确认页、通信模式/配对切换、NET 摘要进详情；动作行末尾带 `›`，只读行为纯文本，位置/设备/电源/NET 详情的只读行双击同样快捷返回上一级），光标在页头（整条反色显示 `< 标题` 与状态徽标/迷你电池）时双击返回上一级（方案 A：列表末尾不再有独立 `Back` 行，NET 详情页双击先回 NET 摘要页并恢复原选中行，其余子页收回返回表盘）；Wi-Fi/配对确认弹窗内执行当前选中项，关机弹窗内双击等同单击，直接确认。子页面无操作 `60 s`（`kSubpageIdleTimeoutMs`）自动收回回表盘。
+  - **短按（`kSingle`）**：表盘下循环切换底部入口图标（无蜂窝 5 项 `SATS/POS/COMM/DEV/PWR`，OL9 起蜂窝板 6 项增 `NET`），驱动 `JellyCursor` 双弹簧果冻选中框跟随；卫星子页切换“星座双段横条 / Top-8 CN0 条”（单击切页、双击返回，保持既有交互）；其余统一子页（位置/通信/设备/电源/网络）在全宽可滚动列表行间循环，光标走完最后一行后再单击落到顶部页头（整条反色保留 `< 标题`），再单击回到第一行（双弹簧果冻胶囊行间移动 ≤ 180 ms、平滑滚动，回绕到页头时直接对位）；Wi-Fi 切换与配对确认弹窗内循环切换两个选项，焦点使用定点弹簧和挤压反馈；关机弹窗只有单个确认项，单击同样遵循双击消歧窗口后确认。
+  - **双击（`kDouble`）**：自检页跳过剩余展示滑入表盘；表盘下伴随选择框挤压/回弹（≤ 120 ms）展开进入子页（内容行 40 ms 错峰上移 6 px；展开/收回途中再次双击支持按镜像进度平滑折返）；子页下执行选中动作（如 `Power off` 进入确认页、通信模式/配对切换、NET 摘要进详情；动作行末尾带 `›`，只读行为纯文本，位置/设备/电源/NET 详情的只读行双击同样快捷返回上一级），光标在页头（整条反色显示 `< 标题` 与状态徽标/迷你电池）时双击返回上一级（方案 A：列表末尾不再有独立 `Back` 行，NET 详情页双击先回 NET 摘要页并恢复原选中行，其余子页收回返回表盘）；Wi-Fi/配对确认弹窗内执行当前选中项，关机弹窗内双击等同单击，直接确认。子页面无操作 `60 s`（`kSubpageIdleTimeoutMs`）自动收回回表盘。
   - **确认弹窗（OL6/OL7）**。切换到 Wi-Fi 使用 `Cancel` / `OK`，蓝牙配对使用 `Reject` / `Accept`，新弹窗默认选中安全项，Wi-Fi 的 `Cancel` 直接关闭。OL7 起关机弹窗只显示一个居中的 `POWER OFF` 确认项（选框固定、无焦点切换），取消只靠 5 s 倒计时超时或长按期间的既有路径；强制关机 8 s 保持不变。配对的 `Reject` 向 SPP 提交拒绝，30 s 未判定时由 SPP worker 拒绝。选框动画沿用 OL5 节拍，仅重绘选项区域，关机弹窗独立更新倒计时区域。
   - 发起每个脏页前检查单击绝对截止（`firstPressMs + 300 ms`）。若当前同步传输跨过截止，完成该页后立即回到 UI 状态机，下一页待重新渲染。状态机先消费队列中的生产时间戳，再判定到期单击。休眠前仍重算剩余窗口。
 ### 5.3 开机自检、表盘/子菜单与关机进度

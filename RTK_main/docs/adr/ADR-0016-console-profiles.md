@@ -68,11 +68,12 @@ ADR-0015（P2 板级识别）。
   ```
   CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION=y
   CONFIG_RTK_TRACE_ENABLE=n
+  CONFIG_ESP_TASK_WDT_PANIC=y
   ```
+  （PR #17 启用 `CONFIG_ESP_TASK_WDT_PANIC=y` 并由 `G3c-kconfig-production` 强制校验，确保量产档任务看门狗超时自动复位触发回滚/恢复；DEV 档保持仅日志不自动 panic 以便台架排障。）
   以及 `configs/console-none.defaults`（`CONFIG_RTK_CONSOLE_PROFILE_NONE=y`、`CONFIG_RTK_TRACE_ENABLE=n`）。
   用法：`idf.py -B builds/<name> -DSDKCONFIG=builds/<name>/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;configs/production.defaults" build`。
-- `tools/ci/run_gates.sh` 增加 `G3-idf-production` 与 `G3-idf-console-none` 两个 IDF 构建门（与 `G3-idf-trace-off` 同写法），
-  均 0 告警。G7b 仍只查默认构建。
+- `tools/ci/run_gates.sh` 包含 `G3-idf-production`、`G3-idf-console-none`、`G3c-kconfig-production`、`G3d-size-budget-production`、`G7b-runtime-production` 与 `G7d-stack-budget-production` 门禁，均 0 告警通过。
 - 启动横幅（`stepBanner`）加档位名：`console profile dev|production|none`；`config build` 显示同一字段。
 
 ### 2.6 不变
