@@ -133,3 +133,4 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
 ## 修订记录
 
 - 2026-12-20：重新立项起草 ADR-0031（全版本默认开启、ECDSA-P256 非对称挑战-应答、`PRODUCTION` 认证后全量命令 + `factory web-reset`、Binary `O`/`L` 输出分流、`DeviceTool` Go CLI 先行）。
+- 2026-12-21：完成 MT1–MT3 实现并固化关键并发细节：`cli::execLine()` 在静态命令互斥锁 `s_exec_lock` 内经 `beforeHandler`/`afterHandler` 钩子绑定与复位 `ScopedExecPrivilege`（确保 UART0 REPL 绝不可观测到 WS 会话提权）；`cli::setOutTapMutedTask()` 走无锁原子操作避免排空阻塞于串口锁；`WebConsoleRuntime` 整体内嵌于 Wi-Fi 专属 `WebModule::Runtime`（`BootArena` 分配，蓝牙模式静态 DRAM 增量 0 B）。

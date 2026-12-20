@@ -39,6 +39,7 @@ public:
 
     [[nodiscard]] bool setPublicKey(std::string_view hex) noexcept;
     [[nodiscard]] bool publicKeyReady() const noexcept;
+    [[nodiscard]] uint16_t retryAfter(uint32_t nowMs) const noexcept;
     [[nodiscard]] std::span<const uint8_t, kFingerprintBytes> fingerprint() const noexcept;
     [[nodiscard]] bool issueOnline(std::string_view serial, uint32_t nowMs,
                                    std::span<uint8_t, kChallengeBytes> out) noexcept;
@@ -63,7 +64,6 @@ private:
     [[nodiscard]] bool verify(std::span<const uint8_t, kPublicKeyBytes> key,
                               std::span<const uint8_t, kDigestBytes> digest,
                               std::span<const uint8_t, kSignatureBytes> signature) const noexcept;
-    [[nodiscard]] uint16_t retryAfter(uint32_t nowMs) const noexcept;
     void recordFailure(uint32_t nowMs) noexcept;
 
     std::array<uint8_t, kPublicKeyBytes> publicKey_{};

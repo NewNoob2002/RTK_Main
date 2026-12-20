@@ -1,13 +1,18 @@
 #include "app/ConsolePrivilege.hpp"
 #include "modules/web/WebConsoleAuth.hpp"
 #include "modules/web/WebConsoleProto.hpp"
+#include "modules/web/WebConsoleRing.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
+#include <thread>
 
 #include <openssl/bio.h>
 #include <openssl/bn.h>
@@ -244,6 +249,9 @@ void testAuthentication()
     assert(auth.issueOnline("SN-1", 400010U, challenge));
     const auto throttled = auth.authenticate(0U, "SN-1", zeroSig, 400010U);
     assert(throttled.status == AuthStatus::kThrottled && throttled.retryAfterSeconds == 30U);
+    assert(auth.retryAfter(400010U) == 30U);
+    assert(auth.retryAfter(415010U) == 15U);
+    assert(auth.retryAfter(430010U) == 0U);
     assert(auth.authenticate(0U, "SN-1", zeroSig, 415010U).status == AuthStatus::kThrottled);
 
     // After cooldown expires, valid auth succeeds and resets failures
@@ -279,6 +287,65 @@ void testPrivilege()
     assert(!app::consoleIsMaintSession());
 }
 
+void testByteRing()
+{
+    ByteRing<16U> ring{};
+    std::mutex mutex{};
+    const fw::LockOps lockOps{
+        [](void *ctx) noexcept { static_cast<std::mutex *>(ctx)->lock(); },
+        [](void *ctx) noexcept { static_cast<std::mutex *>(ctx)->unlock(); },
+        &mutex,
+    };
+    ring.bindLock(lockOps);
+
+    // 写入与回绕读取
+    assert(ring.write(std::span<const char>{"0123456789", 10U}) == 10U);
+    assert(ring.size() == 10U && ring.dropped() == 0U);
+    std::array<char, 16U> out{};
+    assert(ring.read(std::span{out}.first(6U)) == 6U);
+    assert((std::string_view{out.data(), 6U} == "012345"));
+    assert(ring.size() == 4U);
+
+    // 跨尾部回绕写入 + 溢出丢弃计数
+    assert(ring.write(std::span<const char>{"ABCDEFGHIJKLMNO", 15U}) == 12U);
+    assert(ring.size() == 16U && ring.dropped() == 3U);
+    assert(ring.read(out) == 16U);
+    assert((std::string_view{out.data(), 16U} == "6789ABCDEFGHIJKL"));
+
+    // clearData 保留累计 dropped，resetAll 全部清零
+    assert(ring.write(std::span<const char>{"xyz", 3U}) == 3U);
+    ring.clearData();
+    assert(ring.size() == 0U && ring.dropped() == 3U);
+    ring.resetAll();
+    assert(ring.size() == 0U && ring.dropped() == 0U);
+
+    // 并发读写压力（ASan 检验无数据竞争与越界）
+    ByteRing<64U> concurrentRing{};
+    std::mutex concurrentMutex{};
+    concurrentRing.bindLock(fw::LockOps{
+        [](void *ctx) noexcept { static_cast<std::mutex *>(ctx)->lock(); },
+        [](void *ctx) noexcept { static_cast<std::mutex *>(ctx)->unlock(); },
+        &concurrentMutex,
+    });
+    std::atomic<bool> done{false};
+    size_t writtenTotal = 0U;
+    size_t readTotal = 0U;
+    std::thread reader([&]() {
+        std::array<char, 19U> chunk{};
+        while (!done.load(std::memory_order_acquire) || concurrentRing.size() > 0U) {
+            readTotal += concurrentRing.read(chunk);
+        }
+    });
+    const std::string payload(13U, 'k');
+    for (int i = 0; i < 200; ++i) {
+        writtenTotal += concurrentRing.write(std::span<const char>{payload.data(), payload.size()});
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+    assert(readTotal == writtenTotal);
+    assert(writtenTotal + concurrentRing.dropped() == 200U * 13U);
+}
+
 } // namespace
 
 int main()
@@ -286,5 +353,6 @@ int main()
     testProtocol();
     testAuthentication();
     testPrivilege();
+    testByteRing();
     return 0;
 }

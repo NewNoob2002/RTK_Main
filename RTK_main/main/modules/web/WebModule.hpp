@@ -24,6 +24,9 @@
 #include "fw/Status.hpp"
 #include "modules/fence/FenceStore.hpp"
 #include "modules/web/WebAuthLogic.hpp"
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+#include "modules/web/WebConsole.hpp"
+#endif
 #include "modules/web/WebDns.hpp"
 #include "modules/web/WebIdleTimer.hpp"
 #include "modules/web/WebLogic.hpp"
@@ -223,6 +226,9 @@ public:
         bool rebootTxCommitted = false;
         bool rebootDrainDone = false;
         web_auth::AuthThrottle unlockThrottle{};
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+        WebConsoleRuntime console{};
+#endif
     };
 
     constexpr WebModule() noexcept = default;
@@ -855,6 +861,52 @@ private:
 
     /** @brief 按需投递 SoftAP 切换请求。 @note 仅 kLink，非阻塞。 */
     void schedulePowerMode() noexcept;
+
+    /** @brief 检查请求 Host 是否满足强制门户规范。 @param req: HTTP 请求。 @retval true 允许。 */
+    [[nodiscard]] bool isCanonicalHost(httpd_req_t *req) const noexcept;
+
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    /** @brief 注册 `/ws/console` 维护终端路由。 @retval ESP_OK 成功。 @note 仅启动任务。 */
+    [[nodiscard]] esp_err_t registerConsoleHandler() noexcept;
+
+    /** @brief 初始化维护公钥、序列号并启动 ws_cli 静态任务与输出 Tap。 @param serial: 设备名/SN。 @retval 初始化结果。 */
+    [[nodiscard]] fw::Result initConsole(std::string_view serial) noexcept;
+
+    /** @brief 从输出 Tap 调度 httpd 排空回调。 @param arg: WebModule 实例。 */
+    static void scheduleConsoleDrainFromTap(void *arg) noexcept;
+
+    /** @brief `/ws/console` 握手完成回调：校验单槽/限速/公钥并发送在线挑战 N 帧。
+     * @param req: 已完成 101 升级的 HTTP 请求。 @retval ESP_OK 受理；ESP_FAIL 拒绝并关闭。 */
+    static esp_err_t handleWsConsolePostHandshake(httpd_req_t *req) noexcept;
+
+    /** @brief `/ws/console` Binary 帧入口：处理 A/R/C/S/H 帧。
+     * @param req: WebSocket 帧请求。 @retval ESP_OK 已处理；其他值关闭连接。 */
+    static esp_err_t handleWsConsole(httpd_req_t *req) noexcept;
+
+    /** @brief httpd 关闭套接字时清理维护终端会话。 @param sockfd: 关闭的套接字。 */
+    void onConsoleClose(int sockfd) noexcept;
+
+    /** @brief httpd 工作项：按 O → E → L → D 优先级限帧排空维护终端输出。 */
+    static void onConsoleDrainWork(void *arg) noexcept;
+
+    /** @brief kLink 1 Hz 节拍调度 httpd 超时/丢弃检查。 @param nowMs: 当前单调时间。 */
+    void pollConsoleTimeout(uint32_t nowMs) noexcept;
+
+    /** @brief httpd 工作项：检查 15 s 认证超时与 45 s 空闲超时。 */
+    static void onConsoleTickWork(void *arg) noexcept;
+
+    /** @brief OTA 开始/结束时暂停或恢复维护终端 L 异步日志流。 @param paused: 是否暂停。 */
+    void setConsoleOtaPaused(bool paused) noexcept;
+
+    /** @brief 在 httpd 线程以 Close 1001 优雅关闭维护终端连接。 */
+    void closeConsoleGoingAway() noexcept;
+
+    /** @brief 从 kLink 投递 Close 1001 维护终端关断工作项。 */
+    void scheduleConsoleGoingAway() noexcept;
+
+    /** @brief httpd 工作项：执行 Close 1001 维护终端关断。 */
+    static void onConsoleGoingAwayWork(void *arg) noexcept;
+#endif
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     /** @brief 注册两条精确 OTA 路由。 @retval ESP_OK 注册成功。 @retval 其他 IDF 错误。 @note 仅启动任务，SoftAP 发射前。 */

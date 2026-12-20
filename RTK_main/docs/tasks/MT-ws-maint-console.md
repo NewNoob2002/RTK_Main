@@ -1,6 +1,6 @@
 # 任务卡 MT1–MT3 — Wi-Fi 维护通道与无线终端控制台（`/ws/console`）
 
-状态：进行中（MT1，2026-12-20 用户批准立项并启动 MT1）
+状态：MT1–MT3 代码实现与全量自动门禁完成，待真机 HIL（2026-12-21）
 分支：设计分支 `docs/adr-0031-ws-console`；实施分阶段开独立特性分支 `feat/mt1-maint-auth`、`feat/mt2-ws-console`、`feat/mt3-rtkcon-cli`
 
 ## 目标

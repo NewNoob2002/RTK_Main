@@ -3,11 +3,13 @@
 // 单线程执行；输出端是记录到静态缓冲的假 sink。
 
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #include "cli/Out.hpp"
 #include "unity.h"
@@ -15,9 +17,18 @@
 namespace {
 
 std::string s_sunk;     // sink 收到的全部字节
+std::string s_tapped;   // tap 收到的全部原始字节
 int s_sink_calls = 0;   // sink 调用次数
 int s_reentry_rc = 0;   // 重入测试中嵌套 outLogVprintf 的返回值
 bool s_reenter = false; // 置位时 sink 内部再打一次“日志”
+
+void fakeTap(void *ctx, const char *text, size_t len) noexcept
+{
+    auto *dst = static_cast<std::string *>(ctx);
+    if (dst != nullptr) {
+        dst->append(text, len);
+    }
+}
 
 int logCall(const char *fmt, ...) noexcept
 {
@@ -43,14 +54,19 @@ void fakeSink(const char *text, size_t len) noexcept
 void setUp(void)
 {
     s_sunk.clear();
+    s_tapped.clear();
     s_sink_calls = 0;
     s_reentry_rc = 0;
     s_reenter = false;
+    cli::setOutTap(nullptr, nullptr);
+    cli::setOutTapMutedTask(nullptr);
     cli::setOutSink(fakeSink, true);
 }
 
 void tearDown(void)
 {
+    cli::setOutTap(nullptr, nullptr);
+    cli::setOutTapMutedTask(nullptr);
     cli::setOutSink(nullptr, false);
 }
 
@@ -112,6 +128,45 @@ static void testLogReentryRejected(void)
     TEST_ASSERT_EQUAL_STRING("outer\r\n", s_sunk.c_str());
 }
 
+static void testTapCoversSinkStdoutAndOverflow(void)
+{
+    cli::setOutTap(fakeTap, &s_tapped);
+    cli::outPrintf("hi %d\n", 1);
+    TEST_ASSERT_EQUAL_STRING("hi 1\n", s_tapped.c_str());
+
+    // stdout 回落路径（sink == nullptr）也必须触发 Tap。
+    s_tapped.clear();
+    cli::setOutSink(nullptr, false);
+    cli::outWrite("raw\n", 4U);
+    TEST_ASSERT_EQUAL_STRING("raw\n", s_tapped.c_str());
+
+    // 超长格式化回落路径也必须触发 Tap。
+    s_tapped.clear();
+    cli::setOutSink(fakeSink, true);
+    const std::string big(cli::kOutLineMax + 10U, 'q');
+    cli::outPrintf("%s\n", big.c_str());
+    TEST_ASSERT_EQUAL_size_t(big.size() + 1U, s_tapped.size());
+    TEST_ASSERT_EQUAL_CHAR('q', s_tapped.front());
+}
+
+static void testTapMuteIsPerThreadAndCrossThreadLogNotRejected(void)
+{
+    cli::setOutTap(fakeTap, &s_tapped);
+    int dummy = 0;
+    cli::setOutTapMutedTask(&dummy);
+    cli::outPrintf("muted\n");
+    TEST_ASSERT_TRUE(s_tapped.empty());
+
+    // 另一线程调用 outLogVprintf 不应被屏蔽，且不误判为同任务重入。
+    std::atomic<int> otherRc{-99};
+    std::thread worker([&otherRc]() { otherRc.store(logCall("from-worker\n")); });
+    worker.join();
+    TEST_ASSERT_EQUAL_INT(12, otherRc.load());
+    TEST_ASSERT_EQUAL_STRING("from-worker\n", s_tapped.c_str());
+
+    cli::setOutTapMutedTask(nullptr);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -122,5 +177,7 @@ int main(void)
     RUN_TEST(testLongNewlineRunChunkedWithoutLoss);
     RUN_TEST(testOverlongFormatFallsBackToStdout);
     RUN_TEST(testLogReentryRejected);
+    RUN_TEST(testTapCoversSinkStdoutAndOverflow);
+    RUN_TEST(testTapMuteIsPerThreadAndCrossThreadLogNotRejected);
     return UNITY_END();
 }

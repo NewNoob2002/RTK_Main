@@ -3,20 +3,25 @@
 //       可阻塞，非 ISR 安全。堆：本组件只保存指针、不分配堆；REPL 任务栈与命令行缓冲由 IDF 分配。
 
 #include "cli/Console.hpp"
+#include "cli/Exec.hpp"
 #include "cli/Out.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string_view>
 
 #include "esp_console.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "fw/Atomic.hpp"
 #include "fw/Log.hpp"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "ConsoleUart.hpp"
 #include "ReplyState.hpp"
@@ -30,6 +35,7 @@ constexpr int kGroupWidth = 12;     // help 列表里组名左对齐宽度
 constexpr size_t kHelpMaxArgs = 2U; // help [<group>]
 constexpr const char *kHelpName = "help";
 constexpr const char *kHelpSummary = "show command list, or usage of one group";
+constexpr size_t kExecArgvMax = 16U;
 
 // 只保存调用方静态表的 span（pointer + length），不拷贝 Cmd 结构体以节省静态 DRAM。
 // 每个非空表至少含 1 条命令，因此非空表数不会超过 kMaxCmds。
@@ -60,6 +66,170 @@ bool s_started = false; // init() 成功后置位：命令表封存，add/addVer
 esp_console_repl_t *s_repl =
     nullptr; // init() 创建、run() 启动；REPL 任务在 run 之前阻塞在任务通知上
 bool s_running = false;
+
+static_assert(fw::kAtomicUsable<uint32_t>, "命令互斥初始化状态须无锁");
+
+/** 静态命令互斥锁：保护 UART0 REPL 与 /ws/console 严格串行共享 ReplyState 与权限上下文。 */
+class ExecLock {
+public:
+    constexpr ExecLock() noexcept = default;
+    /** @brief 获取命令互斥锁；首次调用完成静态互斥量初始化。 */
+    void lock() noexcept
+    {
+        for (;;) {
+            uint32_t expected = kUninit;
+            if (state_.compare_exchange_weak(expected, kIniting, std::memory_order_acq_rel,
+                                             std::memory_order_acquire)) {
+                handle_ = xSemaphoreCreateMutexStatic(&storage_);
+                state_.store(kReady, std::memory_order_release);
+                break;
+            }
+            if (expected == kReady) {
+                break;
+            }
+            vTaskDelay(1);
+        }
+        if (handle_ != nullptr) {
+            (void)xSemaphoreTake(handle_, portMAX_DELAY);
+        }
+    }
+
+    /** @brief 释放命令互斥锁。 */
+    void unlock() noexcept
+    {
+        if (handle_ != nullptr) {
+            (void)xSemaphoreGive(handle_);
+        }
+    }
+
+private:
+    static constexpr uint32_t kUninit = 0U;
+    static constexpr uint32_t kIniting = 1U;
+    static constexpr uint32_t kReady = 2U;
+
+    StaticSemaphore_t storage_{};
+    SemaphoreHandle_t handle_ = nullptr;
+    std::atomic<uint32_t> state_{kUninit};
+};
+
+constinit ExecLock s_exec_lock;
+
+/** 命令互斥锁 RAII 守卫。 */
+class ExecGuard {
+public:
+    /** @brief 构造时获取命令互斥锁。 @param lock: 静态命令互斥量。 */
+    explicit ExecGuard(ExecLock &lock) noexcept : lock_(lock)
+    {
+        lock_.lock();
+    }
+    /** @brief 析构时释放命令互斥锁。 */
+    ~ExecGuard()
+    {
+        lock_.unlock();
+    }
+    ExecGuard(const ExecGuard &) = delete;
+    ExecGuard &operator=(const ExecGuard &) = delete;
+    ExecGuard(ExecGuard &&) = delete;
+    ExecGuard &operator=(ExecGuard &&) = delete;
+
+private:
+    ExecLock &lock_;
+};
+
+/**
+ * @brief 执行单个命令入口并按约定追加 OK / ERR 尾行
+ * @param entry: 命令入口（handler + ctx）
+ * @param argc: 参数个数
+ * @param argv: 参数数组
+ * @retval handler 返回码
+ * @note 调用方必须已持有 s_exec_lock。
+ */
+int runEntryLocked(const Entry &entry, int argc, char **argv) noexcept
+{
+    if (entry.handler == nullptr) {
+        outPrintf("ERR internal: command entry missing\n");
+        return kCmdFail;
+    }
+    detail::replyReset();
+    const int rc = entry.handler(entry.ctx, argc, argv);
+    if (rc == 0) {
+        outPrintf("OK\n");
+    } else if (!detail::replyFailed()) {
+        // handler 没解释原因时只报返回码，保证每条命令最后一行都是 OK / ERR。
+        outPrintf("ERR %d\n", rc);
+    }
+    return rc;
+}
+
+/**
+ * @brief 判断命令行是否仅包含空白字符
+ * @param line: 命令行文本
+ * @retval true 仅空白
+ */
+bool isBlankLine(std::string_view line) noexcept
+{
+    for (const char ch : line) {
+        if ((ch != ' ') && (ch != '\t') && (ch != '\r') && (ch != '\n')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#if !defined(ESP_PLATFORM)
+/**
+ * @brief 主机替身参数分词器（支持单双引号，不分配堆）
+ * @param line: 可写 NUL 结尾命令行缓冲
+ * @param[out] argv: 输出参数数组
+ * @retval 参数数量；引号未闭合或超上限返回 0
+ */
+size_t splitHostArgv(char *line, std::array<char *, kExecArgvMax> &argv) noexcept
+{
+    size_t argc = 0U;
+    char *cursor = line;
+    while (*cursor != '\0') {
+        while ((*cursor == ' ') || (*cursor == '\t')) {
+            ++cursor;
+        }
+        if (*cursor == '\0') {
+            break;
+        }
+        if (argc >= argv.size()) {
+            return 0U;
+        }
+        argv[argc] = cursor;
+        ++argc;
+        char *write = cursor;
+        bool quoted = false;
+        char quote = '\0';
+        while (*cursor != '\0') {
+            const char ch = *cursor;
+            ++cursor;
+            if (quoted) {
+                if (ch == quote) {
+                    quoted = false;
+                } else {
+                    *write = ch;
+                    ++write;
+                }
+            } else if ((ch == '\'') || (ch == '"')) {
+                quoted = true;
+                quote = ch;
+            } else if ((ch == ' ') || (ch == '\t')) {
+                break;
+            } else {
+                *write = ch;
+                ++write;
+            }
+        }
+        if (quoted) {
+            return 0U;
+        }
+        *write = '\0';
+    }
+    return argc;
+}
+#endif
 
 /**
  * @brief  串为 nullptr 或空串时返回 true
@@ -137,6 +307,28 @@ const VerbGroup *findVerbGroup(const char *group) noexcept
     for (size_t g = 0U; g < s_verb_group_count; ++g) {
         if (sameText(s_verb_groups[g].group, group)) {
             return &s_verb_groups[g];
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * @brief 按命令名查找已登记的静态 Entry（含 help）
+ * @param name: 命令名
+ * @retval Entry 指针；未找到为 nullptr
+ */
+const Entry *findEntryByName(const char *name) noexcept
+{
+    if (sameText(name, kHelpName)) {
+        return &s_help_entry;
+    }
+    size_t entryIndex = 0U;
+    for (size_t tableIndex = 0U; tableIndex < s_table_count; ++tableIndex) {
+        for (const Cmd &cmd : s_tables[tableIndex]) {
+            if (sameText(cmd.name, name)) {
+                return (entryIndex < s_entry_count) ? &s_entries[entryIndex] : nullptr;
+            }
+            ++entryIndex;
         }
     }
     return nullptr;
@@ -237,18 +429,12 @@ int cmdHelp(void * /*ctx*/, int argc, char **argv) noexcept
 int trampoline(void *ctx, int argc, char **argv) noexcept
 {
     const auto *entry = static_cast<const Entry *>(ctx);
-    if ((entry == nullptr) || (entry->handler == nullptr)) {
+    if (entry == nullptr) {
         outPrintf("ERR internal: command entry missing\n");
         return 0;
     }
-    detail::replyReset();
-    const int rc = entry->handler(entry->ctx, argc, argv);
-    if (rc == 0) {
-        outPrintf("OK\n");
-    } else if (!detail::replyFailed()) {
-        // handler 没解释原因时只报返回码，保证每条命令最后一行都是 OK / ERR。
-        outPrintf("ERR %d\n", rc);
-    }
+    const ExecGuard guard(s_exec_lock);
+    static_cast<void>(runEntryLocked(*entry, argc, argv));
     return 0;
 }
 // NOLINTEND(misc-const-correctness)
@@ -449,6 +635,45 @@ esp_err_t start(const char *prompt) noexcept
 {
     const esp_err_t err = init(prompt);
     return (err != ESP_OK) ? err : run();
+}
+
+bool execLine(std::string_view line, int &cmdRet, ExecHook beforeHandler, ExecHook afterHandler,
+              void *hookCtx) noexcept
+{
+    cmdRet = 0;
+    if (isBlankLine(line)) {
+        return true;
+    }
+    std::array<char, CONFIG_RTK_CONSOLE_CMDLINE_MAX> lineBuffer{};
+    if (line.size() >= lineBuffer.size()) {
+        return false;
+    }
+    std::memcpy(lineBuffer.data(), line.data(), line.size());
+    lineBuffer[line.size()] = '\0';
+    std::array<char *, kExecArgvMax> argv{};
+#if defined(ESP_PLATFORM)
+    const size_t argc = esp_console_split_argv(lineBuffer.data(), argv.data(), argv.size());
+#else
+    const size_t argc = splitHostArgv(lineBuffer.data(), argv);
+#endif
+    if (argc == 0U) {
+        return false;
+    }
+    const ExecGuard guard(s_exec_lock);
+    const Entry *entry = findEntryByName(argv[0]);
+    if (entry == nullptr) {
+        outPrintf("ERR unknown command\n");
+        cmdRet = kCmdFail;
+        return true;
+    }
+    if (beforeHandler != nullptr) {
+        beforeHandler(hookCtx);
+    }
+    cmdRet = runEntryLocked(*entry, static_cast<int>(argc), argv.data());
+    if (afterHandler != nullptr) {
+        afterHandler(hookCtx);
+    }
+    return true;
 }
 
 } // namespace cli

@@ -542,6 +542,9 @@ void WebModule::scheduleReboot(RebootKind kind, std::string_view reasonText, uin
         }
     }
     static_cast<void>(pollPendingDeliveries());
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    scheduleConsoleGoingAway();
+#endif
     if (!hasPendingAckOrBye()) {
         rt_->rebootWaitTxSeq = rt_->txEnqueuedSeq.load(std::memory_order_acquire);
         rt_->rebootTxCommitted = true;
@@ -1169,6 +1172,9 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     constexpr bool dnsMore = false;
 #endif
     drainCtrlEvents();
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    pollConsoleTimeout(nowMs);
+#endif
     if (!rt_->txMailbox.empty() && !rt_->txWorkQueued.load(std::memory_order_acquire)) {
         scheduleTxDrain();
     }

@@ -55,13 +55,21 @@ constexpr uint8_t kMaxChannel = 11U;
 constexpr uint32_t kMinIdleExitS = 60U;
 constexpr uint32_t kMaxIdleExitS = 3600U;
 constexpr uint8_t kMaxStations = 2U;
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+constexpr uint16_t kMaxHttpSockets = 4U; // /ws 与 HTTP 占 3 槽，维护终端 /ws/console 占 1 槽。
+constexpr uint16_t kConsoleUriHandlers = 1U;
+#else
 constexpr uint16_t kMaxHttpSockets = 3U;
+constexpr uint16_t kConsoleUriHandlers = 0U;
+#endif
 // 默认 4096 B 栈在 CA 证书 X.509 解析后最坏仅余 264 B（HIL B16）；仅 Wi-Fi 模式生效，蓝牙 +0 B。
 constexpr size_t kHttpdStackBytes = 5120U;
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
-constexpr uint16_t kBaseUriHandlers = 14U; // 基础 3 条、账号 5 条、CA 3 条及 OTA 3 条。
+constexpr uint16_t kBaseUriHandlers =
+    14U + kConsoleUriHandlers; // 基础 3 条、账号 5 条、CA 3 条、OTA 3 条及可选维护终端 1 条。
 #else
-constexpr uint16_t kBaseUriHandlers = 11U; // 基础 3 条、账号 5 条及 CA 3 条。
+constexpr uint16_t kBaseUriHandlers =
+    11U + kConsoleUriHandlers; // 基础 3 条、账号 5 条、CA 3 条及可选维护终端 1 条。
 #endif
 constexpr uint16_t kUriHandlerMargin = 2U;
 constexpr uint32_t kMsPerSecond = 1000U;
@@ -450,6 +458,16 @@ std::optional<esp_err_t> WebModule::redirectForeignHost(httpd_req_t *req) noexce
     return std::nullopt;
 }
 
+bool WebModule::isCanonicalHost(httpd_req_t *req) const noexcept
+{
+#if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
+    return isCanonicalApHost(req);
+#else
+    static_cast<void>(req);
+    return true;
+#endif
+}
+
 esp_err_t WebModule::sendPage(httpd_req_t *req, std::span<const char> page) noexcept
 {
     esp_err_t err = httpd_resp_set_type(req, "text/html; charset=utf-8");
@@ -656,6 +674,9 @@ void WebModule::onHttpdClose(httpd_handle_t hd, int sockfd) noexcept
     // global_user_ctx 在 httpd_start 前固定设为 WebModule 实例指针。
     auto *self = static_cast<WebModule *>(httpd_get_global_user_ctx(hd));
     if ((self != nullptr) && (self->rt_ != nullptr)) {
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+        self->onConsoleClose(sockfd);
+#endif
         if (auto *session = self->findHttpdSession(sockfd); session != nullptr) {
             const uint32_t gen = session->gen;
             *session = HttpdSession{};
@@ -859,6 +880,11 @@ esp_err_t WebModule::registerHttpAddons() noexcept
         err = registerOtaHandlers();
     }
 #endif
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    if (err == ESP_OK) {
+        err = registerConsoleHandler();
+    }
+#endif
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     if (err == ESP_OK) {
         err = registerCaptivePortalHandlers(rt_->httpd, this, &WebModule::handleCaptiveRedirect,
@@ -984,6 +1010,10 @@ bool WebModule::pollDns(uint32_t nowMs) noexcept
 
 void WebModule::teardownServer() noexcept
 {
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    // 先卸载输出 Tap，防止 httpd 停机期间回调投递工作项。
+    rt_->console.detachTap();
+#endif
 #if defined(CONFIG_RTK_WIFI_CAPTIVE_PORTAL) && CONFIG_RTK_WIFI_CAPTIVE_PORTAL
     // 无论 httpd_stop 成功与否都先关闭 DNS 套接字，避免 UDP 53 泄漏。
     rt_->dnsRetryArmed = false;
@@ -998,6 +1028,9 @@ void WebModule::teardownServer() noexcept
         }
         rt_->httpd = nullptr;
     }
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    rt_->console.stopTask();
+#endif
     if (rt_->eventRegistered) {
         logTeardownErr("wifi event unregister",
                        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
@@ -1170,6 +1203,13 @@ fw::Result WebModule::init() noexcept
     if (!fw::isOk(step)) {
         return step;
     }
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    const fw::Result consoleStep = initConsole(ssid);
+    if (!fw::isOk(consoleStep)) {
+        teardownServer();
+        return consoleStep;
+    }
+#endif
     const uint32_t now = rtos::nowMs();
     rt_->lastStatusMs = now;
     rt_->telemetryDue = false;
@@ -1240,13 +1280,18 @@ void WebModule::schedulePowerMode() noexcept
 void WebModule::onPowerModeWork(void *arg) noexcept
 {
     // httpd 原样传回排队时登记的静态模块指针。
-    const auto *ptr = static_cast<const WebModule *>(arg);
+    auto *ptr = static_cast<WebModule *>(arg);
     if ((ptr == nullptr) || (ptr->rt_ == nullptr)) {
         return;
     }
-    const auto &self = *ptr;
+    auto &self = *ptr;
     const bool paused = self.rt_->powerPauseRequested.load(std::memory_order_acquire);
     if (paused != self.rt_->powerPaused.load(std::memory_order_acquire)) {
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+        if (paused) {
+            self.closeConsoleGoingAway();
+        }
+#endif
         const esp_err_t err = esp_wifi_set_mode(paused ? WIFI_MODE_NULL : WIFI_MODE_AP);
         if (err == ESP_OK) {
             self.rt_->powerPaused.store(paused, std::memory_order_release);
