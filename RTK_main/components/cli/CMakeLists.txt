@@ -1,5 +1,5 @@
 # 控制台组件（ADR-0007 §3.3）：esp_console REPL + 命令表登记 + 参数解析辅助。
-# 依赖 IDF（console、esp_system、串口驱动）与框架基座 app_fw（fw/Log.hpp，AGENTS.md §3），不依赖其他自有组件。
+# 依赖 IDF（console、esp_system、串口驱动）与框架基座 app_fw（fw/Log.hpp，arch_lint A1 依赖表），不依赖其他自有组件。
 # src/Reply.cpp 只用 C/C++ 标准库；src/Out.cpp 另用 FreeRTOS 静态递归互斥与 vTaskDelay（ESP_PLATFORM 分支）；
 # 两者都不含其他 IDF 头，host 测试直接编译。
 idf_component_register(
@@ -8,7 +8,7 @@ idf_component_register(
     REQUIRES console esp_system esp_driver_uart app_fw
     PRIV_REQUIRES log freertos pthread)
 
-# IDF 宏会触发 -Wold-style-cast/-Wconversion/-Wundef，按 AGENTS.md §3 不开启这三项。
+# IDF 宏会触发 -Wold-style-cast/-Wconversion/-Wundef，因此不开启这三项。
 target_compile_options(${COMPONENT_LIB} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
     -Wimplicit-fallthrough)

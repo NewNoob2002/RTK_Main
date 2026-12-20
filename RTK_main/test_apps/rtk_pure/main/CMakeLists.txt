@@ -5,7 +5,7 @@ idf_component_register(
     WHOLE_ARCHIVE)
 
 # 显式追加方言选项：IDF 在全局编译选项中指定默认标准，仅设置 CMake STANDARD 属性不会覆盖它。
-# IDF/Unity 宏会触发 -Wold-style-cast、-Wconversion、-Wundef，按 AGENTS.md §3 不开启这三项。
+# IDF/Unity 宏会触发 -Wold-style-cast、-Wconversion、-Wundef，因此不开启这三项。
 target_compile_options(${COMPONENT_LIB} PRIVATE
     $<$<COMPILE_LANGUAGE:C>:-std=c11 -Wall -Wextra -Werror -Wshadow -Wimplicit-fallthrough -Wstrict-prototypes>
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++20 -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual

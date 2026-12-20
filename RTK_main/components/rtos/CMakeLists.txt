@@ -1,5 +1,5 @@
 # IDF 依赖组件（rtos，ADR-0002 §4）。IDF 宏会触发 -Wold-style-cast/-Wconversion/-Wundef，
-# 因此这组不开启；其余告警按 AGENTS.md §3 全开（-Werror）。
+# 因此这组不开启；其余告警全开（-Werror）。
 idf_component_register(
     SRCS "EspStatus.cpp" "Executor.cpp" "BootAlloc.cpp"
     INCLUDE_DIRS "include"

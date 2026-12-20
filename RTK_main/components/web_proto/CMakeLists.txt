@@ -15,7 +15,7 @@ else()
     set(_web_proto_target web_proto)
 endif()
 
-# 纯组件告警集（AGENTS.md §3），与 stream_demux/app_fw 相同。
+# 纯组件告警集（全开），与 stream_demux/app_fw 相同。
 target_compile_options(${_web_proto_target} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor
     -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -Wcast-align -Wnull-dereference)

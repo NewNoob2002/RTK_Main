@@ -38,7 +38,7 @@ enum class Step : uint8_t {
     kCount = 6,
 };
 
-// 文件作用域可变静态加 s_ 前缀（AGENTS.md §2）。
+// 文件作用域可变静态加 s_ 前缀（.clang-tidy 命名规则）。
 std::array<fw::TraceEvent, kMaxEvents> s_events{};
 size_t s_count = 0U;
 

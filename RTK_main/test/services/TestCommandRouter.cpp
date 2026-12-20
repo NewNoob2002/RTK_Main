@@ -30,7 +30,7 @@ constexpr size_t kSentinelLen = 99;
 constexpr uint16_t kMsgHeartbeat = proto::alarm::kMsgHeartbeat;
 constexpr uint16_t kMsgDevInfo = 0x0001;
 
-// 文件作用域可变静态统一加 s_ 前缀（AGENTS.md §2）。
+// 文件作用域可变静态统一加 s_ 前缀（.clang-tidy 命名规则）。
 uint32_t s_calls = 0;
 uint32_t s_last_now = 0;
 uint16_t s_last_msg_id = 0;
