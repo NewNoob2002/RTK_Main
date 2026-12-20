@@ -31,7 +31,7 @@ else()
     set(_demux_target stream_demux)
 endif()
 
-# 纯组件告警集（AGENTS.md §3）+ 可移植性相关项；无 IDF 头，因此可全开。
+# 纯组件告警集（全开）+ 可移植性相关项；无 IDF 头，因此可全开。
 target_compile_options(${_demux_target} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor
     -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -Wcast-align -Wnull-dereference)
