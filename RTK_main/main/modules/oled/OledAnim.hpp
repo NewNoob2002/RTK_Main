@@ -118,19 +118,18 @@ private:
  */
 [[nodiscard]] int16_t lerpFixed(int16_t from, int16_t to, uint16_t progressQ10) noexcept;
 
+/** 按交互动作用途选择刚度和阻尼。 */
+enum class MotionPreset : uint8_t { kSnappy, kSmooth, kBouncy, kRowMove, kRowLead };
+
 /**
  * Q8 定点阻尼弹簧（用于表盘选中框丝滑跟随，无浮点、无堆）。
  * 采用 <=16 ms 子步半隐式欧拉积分与总 dt 64 ms 钳制，稳定收敛并自动吸附至目标终值。
  */
 class FixedSpring final {
 public:
-    static constexpr int32_t kScale = 256;            // Q8：1 px = 256
-    static constexpr int32_t kDefaultStiffness = 220; // 刚度 k（表盘入口跟随）
-    static constexpr int32_t kDefaultDamping = 26;    // 阻尼 c（阻尼比约 0.88）
-    static constexpr int32_t kRowStiffness = 2800;    // 刚度 k（子页行间移动 165 ms <= 180 ms）
-    static constexpr int32_t kRowDamping = 94;        // 阻尼 c（阻尼比约 0.89，快速无过冲）
-    static constexpr uint32_t kMaxStepMs = 64U;       // ms，单次 step 最大积分跨度
-    static constexpr uint32_t kSubStepMs = 8U;        // ms，稳定子步上限
+    static constexpr int32_t kScale = 256;      // Q8：1 px = 256
+    static constexpr uint32_t kMaxStepMs = 64U; // ms，单次 step 最大积分跨度
+    static constexpr uint32_t kSubStepMs = 8U;  // ms，稳定子步上限
 
     constexpr FixedSpring() noexcept = default;
 
@@ -151,12 +150,10 @@ public:
     /**
      * @brief 按时间步进推进弹簧物理状态并在误差与速度低于阈值时吸附静止
      * @param dtMs: 距上次步进经过的毫秒数（0 忽略，>64 ms 钳制到 64 ms）
-     * @param stiffness: 弹簧刚度参数（默认 kDefaultStiffness）
-     * @param damping: 阻尼系数（默认 kDefaultDamping）
+     * @param preset: 交互动效预设
      * @note 纯整数定点计算，无浮点、不阻塞。
      */
-    void step(uint32_t dtMs, int32_t stiffness = kDefaultStiffness,
-              int32_t damping = kDefaultDamping) noexcept;
+    void step(uint32_t dtMs, MotionPreset preset = MotionPreset::kSmooth) noexcept;
 
     /**
      * @brief 读取当前四舍五入后的整像素位置
@@ -188,6 +185,56 @@ private:
     int32_t velQ8_ = 0;
     int32_t targetQ8_ = 0;
     bool moving_ = false;
+};
+
+/** 双边位置均以静止框起点为基准，反向移动时交换几何前后缘。 */
+class JellyCursor final {
+public:
+    /** @brief 两边同时归位。
+     * @param pos: 静止位置。
+     */
+    void snap(int16_t pos) noexcept
+    {
+        head_.snap(pos);
+        tail_.snap(pos);
+    }
+    /** @brief 两边保留各自的速度。
+     * @param pos: 新的目标坐标。
+     */
+    void retarget(int16_t pos) noexcept
+    {
+        head_.retarget(pos);
+        tail_.retarget(pos);
+    }
+    /** @brief 行光标的慢边与列表滚动同步。
+     * @param dtMs: 帧间隔。
+     * @param tail: 慢边弹簧预设。
+     */
+    void step(uint32_t dtMs, MotionPreset tail = MotionPreset::kSmooth) noexcept
+    {
+        head_.step(dtMs,
+                   tail == MotionPreset::kRowMove ? MotionPreset::kRowLead : MotionPreset::kSnappy);
+        tail_.step(dtMs, tail);
+    }
+    /** @brief 左边或上边坐标。
+     * @retval 两边中较小的坐标。
+     */
+    [[nodiscard]] int16_t position() const noexcept;
+    /** @brief 相对静止尺寸增加的像素数。
+     * @retval 两边位移之差的绝对值。
+     */
+    [[nodiscard]] int16_t stretch() const noexcept;
+    /** @brief 两边均吸附后才停止刷新。
+     * @retval 两边是否静止。
+     */
+    [[nodiscard]] bool settled() const noexcept
+    {
+        return head_.settled() && tail_.settled();
+    }
+
+private:
+    FixedSpring head_{};
+    FixedSpring tail_{};
 };
 
 /**
@@ -342,7 +389,7 @@ struct PageTransition {
     uint32_t durationMs = 0U;
 
     /**
-     * @brief 启动一次页面过渡动画
+     * @brief 启动页面过渡，同锚点原路折返时镜像当前时间并沿用原时长。
      * @param newKind: 过渡类型
      * @param from: 离开页
      * @param to: 进入页

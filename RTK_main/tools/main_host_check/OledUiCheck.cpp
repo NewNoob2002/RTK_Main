@@ -2,6 +2,7 @@
 // 定点缓动/弹簧/滚动数字、33 ms/静止 0 写帧调度、全页面/过渡渲染与脏页跳过。
 // 单线程主机测试，无硬件访问，非 ISR。
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include "board/PowerLogic.hpp"
 #include "def/NetStatusText.hpp"
 #include "modules/oled/OledAnim.hpp"
+#include "modules/oled/OledFmt.hpp"
 #include "modules/oled/OledIcons.hpp"
 #include "modules/oled/OledUi.hpp"
 
@@ -865,6 +867,118 @@ void testTransitionPose() noexcept
     }
 }
 
+/** @brief 检查每个插值位置、预设吸附和中途双向折返。 */
+void testMotionPresetsAndReversal() noexcept
+{
+    for (auto preset : {MotionPreset::kSmooth, MotionPreset::kSnappy, MotionPreset::kBouncy,
+                        MotionPreset::kRowMove, MotionPreset::kRowLead}) {
+        FixedSpring spring{};
+        spring.retarget(100);
+        for (unsigned frame = 0; frame < 100U; ++frame) {
+            spring.step(kAnimFramePeriodMs, preset);
+        }
+        CHECK(spring.settled() && spring.position() == 100);
+    }
+    constexpr Rect screen{0, 0, 128, 64};
+    constexpr Rect icon{2, 44, 24, 19};
+    PageTransition motion{};
+    motion.start(TransitionKind::kExpandFromIcon, OledPage::kDialplate, OledPage::kSubSat, icon, 0U,
+                 kEaseScale);
+    CHECK(motion.progressQ10(0U) == 0U);
+    for (uint32_t time = 1U; time <= kEaseScale; ++time) {
+        CHECK(motion.progressQ10(time) >= motion.progressQ10(time - 1U));
+        CHECK(motion.progressQ10(time) + motion.progressQ10(kEaseScale - time) == kEaseScale);
+    }
+    CHECK(motion.progressQ10(kEaseScale) == kEaseScale);
+    const auto original = motion;
+    motion.start(TransitionKind::kCollapseToIcon, OledPage::kSubSat, OledPage::kDialplate, icon,
+                 400U);
+    for (uint32_t delta = 0; delta <= 120U; ++delta) {
+        const auto before = original.pose(400U - delta, screen);
+        const auto after = motion.pose(400U + delta, screen);
+        CHECK(before.viewport == after.viewport && before.contentOffsetY == after.contentOffsetY);
+        CHECK(original.rowOffsetY(400U - delta, 1U) == motion.rowOffsetY(400U + delta, 1U));
+    }
+    motion.start(TransitionKind::kExpandFromIcon, OledPage::kDialplate, OledPage::kSubSat, icon,
+                 520U);
+    CHECK(motion.pose(520U, screen).viewport == original.pose(280U, screen).viewport);
+    CHECK(!motion.pollActive(520U + kEaseScale - 280U));
+}
+
+/** @brief 验证短缓冲区截断、十进制边界与十六进制补零。 */
+void testOledFmt() noexcept
+{
+    std::array<char, 32> text{};
+    OledFmt{text}.signedNumber(INT32_MIN).text("/").number(UINT32_MAX).text("/").hex(10U);
+    CHECK(std::string_view(text.data()) == "-2147483648/4294967295/0A");
+    OledFmt{std::span{text}.first(5)}.number(123U, 6U).text("lost");
+    CHECK(std::string_view(text.data()) == "0001");
+    OledFmt{std::span<char>{}}.text("empty").number(0U);
+}
+
+/** @brief 验证双击进入、返回和再次进入时复用当前进度。 */
+void testControllerReversal() noexcept
+{
+    auto vm = makeHealthyVm();
+    UiController ui{};
+    ui.reset(board::BootMode::kNormal, 0U);
+    const auto twice = [&](uint32_t now) {
+        const std::array<uint32_t, 2U> keys{now - 60U, now};
+        return ui.step(now, keys, vm);
+    };
+    CHECK(twice(100U).page == OledPage::kDialplate);
+    CHECK(twice(800U).page == OledPage::kSubSat);
+    const auto opening = *ui.renderState(800U).transition;
+    CHECK(twice(1100U).page == OledPage::kDialplate);
+    const auto closing = *ui.renderState(1100U).transition;
+    CHECK(closing.progressQ10(1100U) + opening.progressQ10(1100U) == kEaseScale);
+    CHECK(twice(1200U).page == OledPage::kSubSat);
+    CHECK(ui.renderState(1200U).transition->progressQ10(1200U) == opening.progressQ10(1000U));
+}
+
+/** @brief 验证两种移动方向的双弹簧果冻光标拉伸与吸附，以及拉伸时的渲染差异。 */
+void testJellyCursor() noexcept
+{
+    for (auto preset : {MotionPreset::kSmooth, MotionPreset::kRowMove}) {
+        JellyCursor cursor{};
+        cursor.snap(0);
+        for (const int16_t target : std::array<int16_t, 2>{kSubRowStepY, 0}) {
+            FixedSpring tail{};
+            tail.snap(cursor.position());
+            tail.retarget(target);
+            cursor.retarget(target);
+            tail.step(16U, preset);
+            cursor.step(16U, preset);
+            CHECK(cursor.stretch() > 0);
+            CHECK((target == 0 ? cursor.position() + cursor.stretch() : cursor.position()) ==
+                  tail.position());
+            for (unsigned step = 0; step < 64U; ++step) {
+                cursor.step(16U, preset);
+            }
+            CHECK(cursor.settled() && cursor.position() == target && cursor.stretch() == 0);
+        }
+    }
+    const auto vm = makeHealthyVm();
+    UiRenderState still{};
+    still.page = OledPage::kDialplate;
+    still.dockFocusX = kDockStartX;
+    UiRenderState stretched = still;
+    stretched.dockStretch = 6;
+    ScreenBuff fbStill{};
+    ScreenBuff fbStretched{};
+    renderUi(still, vm, fbStill);
+    renderUi(stretched, vm, fbStretched);
+    CHECK(std::memcmp(fbStill, fbStretched, sizeof(ScreenBuff)) != 0);
+
+    still = {};
+    still.page = OledPage::kSubPos;
+    stretched = still;
+    stretched.subStretch = 5;
+    renderUi(still, vm, fbStill);
+    renderUi(stretched, vm, fbStretched);
+    CHECK(std::memcmp(fbStill, fbStretched, sizeof(ScreenBuff)) != 0);
+}
+
 /** @brief 验证绝对节拍、整数时间回绕、超时跳帧及 2 秒性能统计。 */
 void testPacingAndPerf() noexcept
 {
@@ -1346,7 +1460,7 @@ void testSubpageSpringSquishAndIdleTimeout() noexcept
     rowSpring.snap(0);
     rowSpring.retarget(kSubRowStepY);
     for (uint32_t t = 0U; t < 180U; t += 15U) {
-        rowSpring.step(15U, FixedSpring::kRowStiffness, FixedSpring::kRowDamping);
+        rowSpring.step(15U, MotionPreset::kRowMove);
     }
     CHECK(rowSpring.settled() && rowSpring.position() == kSubRowStepY);
 
@@ -2428,6 +2542,10 @@ int main()
     testFormattingAndSatSummary();
     testRenderAllPagesAndDirtySkip();
     testTransitionPose();
+    testMotionPresetsAndReversal();
+    testOledFmt();
+    testControllerReversal();
+    testJellyCursor();
     testPacingAndPerf();
     testTransitionRedrawsHeader();
     testCommAndPairing();

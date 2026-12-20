@@ -7,7 +7,6 @@
 #include <array>
 #include <atomic>
 #include <charconv>
-#include <cstdio>
 #include <cinttypes>
 #include <cstring>
 #include <optional>
@@ -24,6 +23,7 @@
 #include "def/NetStatusText.hpp"
 #include "fw/Atomic.hpp"
 #include "fw/Log.hpp"
+#include "modules/oled/OledFmt.hpp"
 #include "modules/oled/OledUi.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -197,11 +197,12 @@ void sendBufferHal(ScreenBuff fb) noexcept
     vm.btSessions = static_cast<uint8_t>(sess.count);
     for (const auto &entry : sess.entries) {
         if (entry.used) {
-            static_cast<void>(
-                std::snprintf(vm.btPeerLabel.data(), vm.btPeerLabel.size(), "%02X:%02X:%02X",
-                              static_cast<unsigned>(entry.addr.bytes[kBdaSuffixByte0]),
-                              static_cast<unsigned>(entry.addr.bytes[kBdaSuffixByte1]),
-                              static_cast<unsigned>(entry.addr.bytes[kBdaSuffixByte2])));
+            app::oled::OledFmt{vm.btPeerLabel}
+                .hex(static_cast<unsigned>(entry.addr.bytes[kBdaSuffixByte0]))
+                .text(":")
+                .hex(static_cast<unsigned>(entry.addr.bytes[kBdaSuffixByte1]))
+                .text(":")
+                .hex(static_cast<unsigned>(entry.addr.bytes[kBdaSuffixByte2]));
             break;
         }
     }
@@ -259,12 +260,10 @@ void sendBufferHal(ScreenBuff fb) noexcept
     view.ntripError = status.error;
     net.ntripConnected = status.state == cellular::NtripState::kStreaming;
     const uint32_t ageMs = nowMs - status.lastDataMs;
-    static_cast<void>(std::snprintf(view.bytes.data(), view.bytes.size(), "%lu B",
-                                    static_cast<unsigned long>(status.bytes)));
+    app::oled::OledFmt{view.bytes}.number(static_cast<uint32_t>(status.bytes)).text(" B");
     view.age[0] = '\0';
     if (status.blocks != 0U) {
-        static_cast<void>(std::snprintf(view.age.data(), view.age.size(), "%lu s",
-                                        static_cast<unsigned long>(ageMs / kMsPerSec)));
+        app::oled::OledFmt{view.age}.number(static_cast<uint32_t>(ageMs / kMsPerSec)).text(" s");
     }
     constexpr uint32_t kArrowMs = 200U;
     net.ntripRx = status.blocks != 0U && ageMs < kArrowMs;
@@ -277,8 +276,10 @@ void sendBufferHal(ScreenBuff fb) noexcept
     const auto cfg = data.ntripConfig.read();
     view.caster[0] = '\0';
     if (cfg.host[0] != '\0') {
-        static_cast<void>(std::snprintf(view.caster.data(), view.caster.size(), "%s:%u",
-                                        cfg.host.data(), static_cast<unsigned>(cfg.port)));
+        app::oled::OledFmt{view.caster}
+            .text({cfg.host.data(), cfg.host.size()})
+            .text(":")
+            .number(static_cast<unsigned>(cfg.port));
     }
     view.mount = cfg.mount;
 }
@@ -313,10 +314,10 @@ void sendBufferHal(ScreenBuff fb) noexcept
     const size_t hostLen = strnlen(cfg.host.data(), cfg.host.size());
     server[0] = '\0';
     if (hostLen != 0U) {
-        // hostLen 不超过 cfg.host 固定数组上限，转 int 安全。
-        static_cast<void>(std::snprintf(server.data(), server.size(), "%.*s:%u",
-                                        static_cast<int>(hostLen), cfg.host.data(),
-                                        static_cast<unsigned>(cfg.port)));
+        app::oled::OledFmt{server}
+            .text({cfg.host.data(), hostLen})
+            .text(":")
+            .number(static_cast<unsigned>(cfg.port));
     }
     return cfg.enable;
 }
@@ -335,24 +336,25 @@ void sendBufferHal(ScreenBuff fb) noexcept
     if (status.pubOk != 0U) {
         // 在读取状态后取时，覆盖 kNet 在本帧开始之后发布的快照。
         const uint32_t ageMs = rtos::nowMs() - status.lastPubMs;
-        static_cast<void>(std::snprintf(view.lastTx.data(), view.lastTx.size(), "%lus (%lu)",
-                                        static_cast<unsigned long>(ageMs / kMsPerSec),
-                                        static_cast<unsigned long>(status.pubOk)));
+        app::oled::OledFmt{view.lastTx}
+            .number(static_cast<uint32_t>(ageMs / kMsPerSec))
+            .text("s (")
+            .number(static_cast<uint32_t>(status.pubOk))
+            .text(")");
     }
 
     if (status.lastError != 0) {
-        static_cast<void>(std::snprintf(view.lastRx.data(), view.lastRx.size(), "%lu E%ld",
-                                        static_cast<unsigned long>(status.rxMsgs),
-                                        static_cast<long>(status.lastError)));
+        app::oled::OledFmt{view.lastRx}
+            .number(static_cast<uint32_t>(status.rxMsgs))
+            .text(" E")
+            .signedNumber(static_cast<int32_t>(status.lastError));
     } else {
-        static_cast<void>(std::snprintf(view.lastRx.data(), view.lastRx.size(), "%lu",
-                                        static_cast<unsigned long>(status.rxMsgs)));
+        app::oled::OledFmt{view.lastRx}.number(static_cast<uint32_t>(status.rxMsgs));
     }
 
     view.fenceVer[0] = '\0';
     if (const auto version = app.fence.publishedSetVersion()) {
-        static_cast<void>(std::snprintf(view.fenceVer.data(), view.fenceVer.size(), "v%lu",
-                                        static_cast<unsigned long>(*version)));
+        app::oled::OledFmt{view.fenceVer}.text("v").number(static_cast<uint32_t>(*version));
     }
 }
 

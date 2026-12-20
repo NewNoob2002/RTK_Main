@@ -4,9 +4,10 @@
 #include "modules/oled/OledUi.hpp"
 
 #include <algorithm>
-#include <cstdio>
 
 #include "fw/Sanitize.hpp"
+#include "modules/oled/OledFmt.hpp"
+#include "modules/oled/OledPages.hpp"
 
 namespace app::oled {
 namespace {
@@ -283,31 +284,8 @@ OledPage UiController::dockTargetPage(uint8_t idx) noexcept
 
 uint8_t subListRowCount(OledPage page, const ViewModel &vm) noexcept
 {
-    switch (page) {
-    case OledPage::kSubPos:
-        return kSubPosRows;
-    case OledPage::kSubPower:
-        return kSubPowerRows;
-    case OledPage::kSubDevice:
-        return kSubDeviceRows;
-    case OledPage::kSubNet:
-        return kSubNetRows;
-    case OledPage::kNetCellular:
-        return kNetCellularRows;
-    case OledPage::kNetNtrip:
-        return kNetNtripRows;
-    case OledPage::kNetMqtt:
-        return kNetMqttRows;
-    case OledPage::kSubComm:
-        return (vm.radioMode == RadioMode::kWifiConfig) ? kSubCommWifiRows : kSubCommBtRows;
-    case OledPage::kSystemCheck:
-    case OledPage::kDialplate:
-    case OledPage::kSubSat:
-    case OledPage::kChargeStandby:
-    case OledPage::kShutdown:
-    default:
-        return 0U;
-    }
+    const auto *desc = OledPageDesc::find(page);
+    return (desc != nullptr && desc->rowCountFn != nullptr) ? desc->rowCountFn(vm) : 0U;
 }
 
 /**
@@ -714,31 +692,10 @@ OledActionRequest UiController::dispatchClick(ClickEvent click, uint32_t nowMs,
     if (const UiModal modal = visibleModal(); modal != UiModal::kNone) {
         return handleModalClick(modal, click, nowMs);
     }
-    if (page_ == OledPage::kSystemCheck) {
-        if (click == ClickEvent::kDouble) {
-            checkSm_.skip(vm);
-            hasWarning_ = checkSm_.hasWarning();
-            page_ = OledPage::kDialplate;
-            dockSpring_.snap(dockSlotRect(dockSelected_).x);
-            transition_.start(TransitionKind::kSlideLeft, OledPage::kSystemCheck,
-                              OledPage::kDialplate, {}, nowMs);
-        }
-        return {};
-    }
-    if (page_ == OledPage::kDialplate) {
-        handleDialClick(click, nowMs);
-        return {};
-    }
-    if (page_ == OledPage::kSubSat) {
-        if (click == ClickEvent::kDouble) {
-            squish_.trigger(nowMs);
-            leaveSubmenu(nowMs);
-        } else if (click == ClickEvent::kSingle) {
-            satSubTab_ = static_cast<uint8_t>(satSubTab_ ^ 1U);
-        }
-        return {};
-    }
-    return isSubmenuPage(page_) ? handleSubListClick(click, nowMs, vm) : OledActionRequest{};
+    const auto *desc = OledPageDesc::find(page_);
+    return (desc != nullptr && desc->onClickFn != nullptr)
+               ? desc->onClickFn(*this, click, nowMs, vm)
+               : OledActionRequest{};
 }
 
 bool UiController::updatePairPrompt(uint32_t nowMs, const ViewModel &vm) noexcept
@@ -893,8 +850,8 @@ UiDecision UiController::finishActiveStep(uint32_t nowMs, uint32_t dtMs,
     }
 
     dockSpring_.step(dtMs);
-    subFocusSpring_.step(dtMs, FixedSpring::kRowStiffness, FixedSpring::kRowDamping);
-    subScrollSpring_.step(dtMs, FixedSpring::kRowStiffness, FixedSpring::kRowDamping);
+    subFocusSpring_.step(dtMs, MotionPreset::kRowMove);
+    subScrollSpring_.step(dtMs, MotionPreset::kRowMove);
 
     const bool subSpring =
         isSubmenuPage(page_) && (!subFocusSpring_.settled() || !subScrollSpring_.settled());
@@ -1068,7 +1025,7 @@ UiDecision UiController::stepActive(uint32_t nowMs, uint32_t dtMs, std::span<con
         return *alarm;
     }
     // 必须先按生产顺序消费队列内全部消抖短按时间戳，再检查绝对截止，避免 OLED 刷屏延迟误拆双击（R2OL2-03）。
-    modalFocusSpring_.step(dtMs, FixedSpring::kRowStiffness, FixedSpring::kRowDamping);
+    modalFocusSpring_.step(dtMs, MotionPreset::kRowMove);
     const auto action = handleInput(nowMs, keys, vm);
     if (wasPowerOffConfirm && !powerOffConfirm_ && action.action == OledAction::kNone) {
         static_cast<void>(updatePairPrompt(nowMs, vm)); // 取消后立即显示已排队的配对请求。
@@ -1096,11 +1053,13 @@ UiRenderState UiController::renderState(uint32_t nowMs) const noexcept
         .page = page(),
         .dockSelected = dockSelected_,
         .dockFocusX = dockSpring_.position(),
+        .dockStretch = dockSpring_.stretch(),
         .satSubTab = satSubTab_,
         .hasCheckWarning = hasWarning_,
         .shutdownPct = shutdownPct_,
         .subSelected = subSelected_,
         .subFocusY = subFocusSpring_.position(),
+        .subStretch = subFocusSpring_.stretch(),
         .subScrollY = subScrollSpring_.position(),
         .squishInset = squish_.insetPx(nowMs),
         .holdOverlayVisible =
@@ -1229,8 +1188,7 @@ void formatBatteryVoltage(uint32_t mv, std::span<char> out) noexcept
     }
     const uint32_t volts = mv / kMvPerVolt;
     const uint32_t centi = (mv % kMvPerVolt) / kMvPerCentiVolt;
-    static_cast<void>(std::snprintf(out.data(), out.size(), "%u.%02uV",
-                                    static_cast<unsigned>(volts), static_cast<unsigned>(centi)));
+    OledFmt{out}.number(volts).text(".").number(centi, 2U).text("V");
 }
 
 bool formatHorizontalAcc(bool fixValid, uint32_t hAccMm, std::span<char> out) noexcept
@@ -1249,9 +1207,7 @@ bool formatHorizontalAcc(bool fixValid, uint32_t hAccMm, std::span<char> out) no
         sanitizeCopy(">99m", out);
         return true;
     }
-    static_cast<void>(std::snprintf(out.data(), out.size(), "%u.%02um",
-                                    static_cast<unsigned>(hAccCm / kCmPerMeter),
-                                    static_cast<unsigned>(hAccCm % kCmPerMeter)));
+    OledFmt{out}.number(hAccCm / kCmPerMeter).text(".").number(hAccCm % kCmPerMeter, 2U).text("m");
     return true;
 }
 
@@ -1270,9 +1226,13 @@ void formatCoordE9(int64_t degE9, char posHemisphere, char negHemisphere, bool v
     const uint64_t deg = mag / static_cast<uint64_t>(kE9Scale);
     const uint64_t fracMicro =
         (mag % static_cast<uint64_t>(kE9Scale)) / static_cast<uint64_t>(kE9ToMicroDeg);
+    constexpr size_t kCoordFracDigits = 6U;
     const char hemi = neg ? negHemisphere : posHemisphere;
-    static_cast<void>(std::snprintf(out.data(), out.size(), "%u.%06u%c", static_cast<unsigned>(deg),
-                                    static_cast<unsigned>(fracMicro), hemi));
+    OledFmt{out}
+        .number(static_cast<uint32_t>(deg))
+        .text(".")
+        .number(static_cast<uint32_t>(fracMicro), kCoordFracDigits)
+        .character(hemi);
 }
 
 void formatAltMm(int32_t altMm, bool valid, std::span<char> out) noexcept
@@ -1290,8 +1250,11 @@ void formatAltMm(int32_t altMm, bool valid, std::span<char> out) noexcept
     const uint32_t meters = mag / static_cast<uint32_t>(kMmPerMeter);
     const uint32_t cm =
         (mag % static_cast<uint32_t>(kMmPerMeter)) / static_cast<uint32_t>(kMmPerCentiMeter);
-    static_cast<void>(std::snprintf(out.data(), out.size(), "%s%u.%02um", neg ? "-" : "",
-                                    static_cast<unsigned>(meters), static_cast<unsigned>(cm)));
+    OledFmt fmt{out};
+    if (neg) {
+        fmt.text("-");
+    }
+    fmt.number(meters).text(".").number(cm, 2U).text("m");
 }
 
 void formatHdopAge(uint16_t hdopX100, uint16_t diffAgeDs, bool valid, std::span<char> out) noexcept
@@ -1304,19 +1267,21 @@ void formatHdopAge(uint16_t hdopX100, uint16_t diffAgeDs, bool valid, std::span<
     if (!valid || (hdopX100 == gnss::kU16Unknown)) {
         sanitizeCopy("--", hdopBuf);
     } else {
-        static_cast<void>(std::snprintf(hdopBuf.data(), hdopBuf.size(), "%u.%02u",
-                                        static_cast<unsigned>(hdopX100 / kHdopScale),
-                                        static_cast<unsigned>(hdopX100 % kHdopScale)));
+        OledFmt{hdopBuf}
+            .number(static_cast<uint32_t>(hdopX100 / kHdopScale))
+            .text(".")
+            .number(static_cast<uint32_t>(hdopX100 % kHdopScale), 2U);
     }
     if (!valid || (diffAgeDs == gnss::kU16Unknown)) {
         sanitizeCopy("--", ageBuf);
     } else {
-        static_cast<void>(std::snprintf(ageBuf.data(), ageBuf.size(), "%u.%us",
-                                        static_cast<unsigned>(diffAgeDs / kDiffAgeScale),
-                                        static_cast<unsigned>(diffAgeDs % kDiffAgeScale)));
+        OledFmt{ageBuf}
+            .number(static_cast<uint32_t>(diffAgeDs / kDiffAgeScale))
+            .text(".")
+            .number(static_cast<uint32_t>(diffAgeDs % kDiffAgeScale))
+            .text("s");
     }
-    static_cast<void>(
-        std::snprintf(out.data(), out.size(), "HDOP %s AGE %s", hdopBuf.data(), ageBuf.data()));
+    OledFmt{out}.text("HDOP ").text(hdopBuf.data()).text(" AGE ").text(ageBuf.data());
 }
 
 void formatUptime(uint32_t uptimeMs, std::span<char> out) noexcept
@@ -1331,14 +1296,10 @@ void formatUptime(uint32_t uptimeMs, std::span<char> out) noexcept
     const uint32_t mins = (remDay % kSecPerHour) / kSecPerMin;
     const uint32_t secs = remDay % kSecPerMin;
     if (days > 0U) {
-        static_cast<void>(std::snprintf(out.data(), out.size(), "%ud %02u:%02u",
-                                        static_cast<unsigned>(days), static_cast<unsigned>(hours),
-                                        static_cast<unsigned>(mins)));
+        OledFmt{out}.number(days).text("d ").number(hours, 2U).text(":").number(mins, 2U);
         return;
     }
-    static_cast<void>(std::snprintf(out.data(), out.size(), "%02u:%02u:%02u",
-                                    static_cast<unsigned>(hours), static_cast<unsigned>(mins),
-                                    static_cast<unsigned>(secs)));
+    OledFmt{out}.number(hours, 2U).text(":").number(mins, 2U).text(":").number(secs, 2U);
 }
 
 const char *dialHeroBadge(const ViewModel &vm) noexcept

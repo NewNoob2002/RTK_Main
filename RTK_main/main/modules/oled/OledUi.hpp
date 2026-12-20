@@ -396,11 +396,13 @@ struct UiRenderState {
     OledPage page = OledPage::kSystemCheck;
     uint8_t dockSelected = 0U;
     int16_t dockFocusX = 2;
+    int16_t dockStretch = 0;
     uint8_t satSubTab = 0U;
     bool hasCheckWarning = false;
     uint8_t shutdownPct = 0U;
     uint8_t subSelected = 0U;
     int16_t subFocusY = 0;
+    int16_t subStretch = 0;
     int16_t subScrollY = 0;
     int16_t squishInset = 0;
     bool holdOverlayVisible = false;
@@ -431,6 +433,8 @@ struct UiRenderState {
  * 全零默认构造落 .dram0.bss，占用约 120 B 静态内存，零堆分配、零浮点。
  */
 class UiController final {
+    friend struct OledPageDesc;
+
 public:
     constexpr UiController() noexcept = default;
 
@@ -767,8 +771,8 @@ private:
     ClickDetector click_{};
     SystemCheckSm checkSm_{};
     PageTransition transition_{};
-    FixedSpring dockSpring_{};
-    FixedSpring subFocusSpring_{};
+    JellyCursor dockSpring_{};
+    JellyCursor subFocusSpring_{};
     FixedSpring subScrollSpring_{};
     FixedSpring modalFocusSpring_{};
     SquishAnim squish_{};

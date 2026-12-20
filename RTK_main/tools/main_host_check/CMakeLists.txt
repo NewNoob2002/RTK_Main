@@ -454,6 +454,12 @@ endforeach()
 add_executable(oled_ui_check OledUiCheck.cpp
     ${PROJ_ROOT}/main/modules/oled/OledAnim.cpp
     ${PROJ_ROOT}/main/modules/oled/OledUi.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderCommon.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderDial.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderSub.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderPower.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderModal.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderNet.cpp
     ${PROJ_ROOT}/main/modules/oled/OledRender.cpp
     ${PROJ_ROOT}/main/board/PowerLogic.cpp)
 target_include_directories(oled_ui_check PRIVATE
@@ -475,6 +481,12 @@ add_executable(oled_driver_check OledDriverCheck.cpp
     ${PROJ_ROOT}/main/board/PowerLogic.cpp
     ${PROJ_ROOT}/main/modules/oled/OledAnim.cpp
     ${PROJ_ROOT}/main/modules/oled/OledUi.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderCommon.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderDial.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderSub.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderPower.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderModal.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderNet.cpp
     ${PROJ_ROOT}/main/modules/oled/OledRender.cpp)
 target_include_directories(oled_driver_check BEFORE PRIVATE shim web_shim)
 target_include_directories(oled_driver_check PRIVATE ../t13_host_check/shim/inc
@@ -502,6 +514,12 @@ add_executable(oled_module_check OledModuleCheck.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
     ${PROJ_ROOT}/main/modules/oled/OledAnim.cpp
     ${PROJ_ROOT}/main/modules/oled/OledUi.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderCommon.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderDial.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderSub.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderPower.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderModal.cpp
+    ${PROJ_ROOT}/main/modules/oled/OledRenderNet.cpp
     ${PROJ_ROOT}/main/modules/oled/OledRender.cpp
     ${PROJ_ROOT}/main/modules/oled/OledModule.cpp
     ${PROJ_ROOT}/main/modules/oled/OledActions.cpp)
