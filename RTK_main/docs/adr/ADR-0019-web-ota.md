@@ -87,10 +87,10 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
   旧 bootloader 下 OTA 仍可用，只是新镜像启动失败时不会自动回退（HIL 须覆盖新 bootloader）。
 - 启动时若运行镜像状态为 `pending_verify`：
   - 启动步骤出现启动失败回退（`BootFlow` 现有失败路径）→ 立即 `esp_ota_mark_app_invalid_rollback_and_reboot()`；
-  - 否则在启动完成后连续运行 `RTK_OTA_VALID_DELAY_S`（Kconfig，默认 30 s）→ `esp_ota_mark_app_valid_cancel_rollback()`，打 I 日志；
+  - 否则在启动完成后连续运行 `RTK_OTA_VALID_DELAY_S`（Kconfig，默认 30 s），并在达到延时后采样当前活跃执行器（`kLink` / `kIo` / `kNet`）的 `stats().rounds` 基线，确认全部活跃执行器均实际推进至少一轮（`executorsProgressed`，2026-12-20 PR #17 增补）→ `esp_ota_mark_app_valid_cancel_rollback()`，打 I 日志；若活跃执行器停滞超过 5 s 则记录一次 W 日志并持续延后确认；
   - 这段时间内 panic/看门狗/掉电复位 → bootloader 把它标为 `aborted` 并回到旧槽。
-  - 充电待机（B2 `BootMode::kChargeStandby`）下同样计时确认（该模式只跑少量模块，启动正常即视为可用）。
-- 判定逻辑写成纯函数（输入：镜像状态、启动结果、运行时长；输出：无动作/确认/判无效），host 测试覆盖。
+  - 充电待机（B2 `BootMode::kChargeStandby`）下同样计时确认（该模式只跑少量模块，启动正常且活跃执行器推进即视为可用）。
+- 判定逻辑（`rollbackAction`、`executorsProgressed`）写成纯函数，host 测试覆盖。
 
 ### 2.6 版本号单一来源
 

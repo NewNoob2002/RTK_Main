@@ -56,7 +56,7 @@
 | `cmd` | `id`、`name` | `save`（GNSS 配置写模块 flash）、`exit`（回蓝牙模式重启）、`freset`（需解锁） |
 | `cmd` | `id`、`name` | `diag`（堆和 BootArena）、`diag.tasks`（任务栈）。只读，无需解锁，逐条等待同 ID 应答。发送背压时收到 `ack` / `busy` |
 | `cmd` | `id`、`name`、`args?` | `time.sync`、`fence.list`、`fence.get`、`fence.put`、`fence.patch`、`fence.del`、`fence.log`、`alarm.profile.get`、`alarm.profile.set`（见 §10；无需解锁；`args` 为可选单层 JSON 对象） |
-| `unlock` | `id`、`token` | 工厂解锁，口令与控制台 `factory unlock` 相同；连接断开即失效 |
+| `unlock` | `id`、`token` | 工厂解锁，口令与控制台 `factory unlock` 相同，采用恒时比较；连续失败 5 次进入 30 s 冷却（冷却期返回 `ack` / `busy`）；连接断开即失效 |
 
 `id`：1..65535 的整数，浏览器自增。
 

@@ -1,6 +1,6 @@
 # REQ-007 充电不开机 HIL（G10 剩余项）
 
-状态：待执行（2026-12-18 立项）。需求：客户 REQ-007“充电时不自动开机”（`docs/requirements/REQ-GAP-STATUS.md` 007 行、G10）。
+状态：部分完成（2026-12-18 主体矩阵 C1/C3–C10 PASS，C9 启动守卫缺陷已随 PR #15 `b99c891` 修复并复测 PASS，详见 `docs/reports/HIL-req007-charge-standby.md`；剩 C2 低/满电、其他充电源、`usb_src=i2c` 路径与跨充满）。需求：客户 REQ-007“充电时不自动开机”（`docs/requirements/REQ-GAP-STATUS.md` 007 行、G10）。
 
 ## 背景
 

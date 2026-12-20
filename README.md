@@ -98,7 +98,7 @@ tools/ci/run_gates.sh               # 本地一键门禁，合入 main 前运行
 tools/ci/run_gates.sh --skip-idf    # 只跑主机检查
 ```
 
-门禁项（G1–G7c）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（A1–A25），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量检查、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查与文档检查（`tools/doc_check`）。
+门禁项（G1–G7d，共 70 项）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（A1–A25），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量与 Flash/IRAM/DRAM 体积预算（G3c/G3d）、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查（G7c）、静态调用栈预算（G7d）与文档检查（`tools/doc_check`）。
 GitHub Actions（`.github/workflows/gates.yml`）分主机和 ESP-IDF 两个作业运行同一脚本。
 
 各主机测试目录可单独构建（Unity 取自 ESP-IDF 自带副本），例如：

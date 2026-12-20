@@ -1,7 +1,7 @@
 # P2 客户需求缺口梳理与状态（REQ-001～REQ-022）
 
-- 分支：`main@efd558e`（PR #4 `6934f28`、PR #5 `e74e202`、PR #6 `35ec98a`、PR #7 `b0eed8e`、PR #8 `d9dfed5`、PR #9 `f6745e7`、PR #10 `317e7c7`、PR #11 `57320b2`、PR #12 `c38ad85`、PR #13 `efd558e` 均已合入，固件 `V3.1.4`），ESP-IDF v6.1.1。
-- 需求来源：[P2 下一代设备客户需求](P2-nextgen-customer.md)（客户文档 2026-10-22）。本表在其 §2 基础上逐项复核，2026-12-18 同步至 `main@efd558e`。
+- 分支：`main@b0c5798`（PR #4 `6934f28`～PR #18 `b0c5798` 及 `0dcd596` 均已合入，固件 `V3.1.4`），ESP-IDF v6.1.1。
+- 需求来源：[P2 下一代设备客户需求](P2-nextgen-customer.md)（客户文档 2026-10-22）。本表在其 §2 基础上逐项复核，2026-12-20 同步至 `main@b0c5798`。
 - 状态图例：✅ 已满足（固件侧）｜🟡 部分满足｜❌ 未开始｜⛔ 非固件（硬件/App），固件仅配合。
 - HIL 列：`PASS` / `部分` / `NOT_RUN`，依据为 `docs/reports/` 中的报告；没有报告的项写 `NOT_RUN`。
 
@@ -9,7 +9,7 @@
 
 | REQ | 需求摘要 | 状态 | 固件现状（证据） | 剩余缺口 | HIL |
 |---|---|---|---|---|---|
-| 001 | 报警 ≥85 dB(A)@1 m | ✅ | 板载蜂鸣器为 GPIO13 开关（`main/board/BoardProfile.cpp:10`）；外置喇叭 ExternalSpeak E2 v2 协议固件已合入 `integ/v2-foundation`（ADR-0027），2026-12-14 用户已完成外置喇叭 100% 音量室外声压实测，满足 ≥85 dB(A)@1 m，且 B1–B7 双板链路/四音型/远程/断链实机通过 | ADR-0027 定稿 | PASS |
+| 001 | 报警 ≥85 dB(A)@1 m | ✅ | 板载蜂鸣器为 GPIO13 开关（`main/board/BoardProfile.cpp:10`）；外置喇叭 ExternalSpeak E2 v2 协议固件已合入 `integ/v2-foundation`（ADR-0027 已实施），2026-12-14 用户已完成外置喇叭 100% 音量室外声压实测，满足 ≥85 dB(A)@1 m，且 B1–B7 双板链路/四音型/远程/断链实机通过 | — | PASS |
 | 002 | 扬声器不在背面 | ⛔ | — | 结构设计 | — |
 | 003 | LED 10 m 迎光可见 | ⛔ | 固件支持常亮/闪烁节奏（IND1） | 硬件选型与目视测试 | NOT_RUN |
 | 004 | ≥10 围栏×40 点，double ≥7 位，设备端判断，报警 ≤1 s | ✅ | F1/F1b 10×40 本地围栏、蓝牙 0x60/0x61/0x62（ADR-0026）；`FenceModule` 同时统计确认帧时延 `alarm_lat_ms` 与首帧越界时延 `crossing_lat_ms`（含 2 帧去抖），并已修复零交集槽抢占 | 2026-12-15 室外 F1–F3 20/20 PASS（`1825L0001`，1 Hz GGA `q=4`）：`crossing_lat_ms` 487/529 ms（含 2 帧去抖）、`alarm_lat_ms` 2/13 ms，满足 ≤1 s；2026-12-18 用户确认端到端声光同步效果通过；40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测在 `fix/stack-headroom` 经 OTA 复测全部 PASS（400 点最大误差 `1.42e-14°`、`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）。2026-12-18～19 单槽物理断电恢复 HIL：6 个注入点（`pending`/槽/`meta` 前后）`put` 与 `del` 各 6/6 全 PASS（`docs/reports/HIL-fence-powerloss.md`）；MQTT 批量切组断电 NOT_RUN | PASS |
@@ -58,7 +58,7 @@
 | G7 | 面向客户的 API 正式文档 | 008、005 | G4、G6 结论；本地围栏完整测试 | 部分 |
 | G8 | PointPerfect Flex 实网联调 | 021 | 覆盖区内外场 | 🟡 已合入 `main`（PR #9 `f6745e7`）：2026-12-17 认证/TLS/数据链路 PASS，室外经中继达 Float；无 GGA 计费问题已由 G13 解决；剩余覆盖区内 RTK Fixed 验证 |
 | G9 | 外置喇叭 v2 协商、四音型映射（`kLimitsSounds = 4U`）、远程报警与断链提示；连接由喇叭侧上位机扫描发起，RTK 以配对窗口确认或白名单准入 | 001、010、022 | ADR-0027 E2 | ✅ 台架核心闭环（`4cd8570`、`947dff7`）：B1–B7 双板实机全 PASS（含远程 MQTT `alarm.remote` 与 3 s+10 s 非计划断链），外置喇叭 100% 音量室外实测 `≥85 dB(A)@1 m` PASS；2026-12-15 室外仅光静默联调 PASS，G9 闭环 |
-| G10 | 补测：报警时延 ≤1 s（✅ 2026-12-15 室外 F1–F3 20/20，`crossing_lat_ms` ≤529 ms；端到端声光同步效果 2026-12-18 用户确认通过）、40 点满长与满 10 槽（✅ 2026-12-18 `fix/stack-headroom` OTA 复测全 PASS，`link=1,088 B`/`oled=1,008 B`/堆 `min=55,412 B`，`docs/reports/HIL-fence-40pt-10slots.md`）、断电恢复（✅ 2026-12-18 单槽 6 注入点 put 物理断电 PASS，`docs/reports/HIL-fence-powerloss.md`）、充电不开机（2026-12-18 主体矩阵 PASS、启动守卫缺陷已修，`docs/reports/HIL-req007-charge-standby.md`；剩 C2 低/满电、其他充电源、`usb_src=i2c` 路径） | 004、007 | 台架/外场 HIL 授权 | 时延、声光同步、40 点满 10 槽与单槽断电恢复全 PASS；余充电不开机复现 |
+| G10 | 补测：报警时延 ≤1 s（✅ 2026-12-15 室外 F1–F3 20/20，`crossing_lat_ms` ≤529 ms；端到端声光同步效果 2026-12-18 用户确认通过）、40 点满长与满 10 槽（✅ 2026-12-18 `fix/stack-headroom` OTA 复测全 PASS，`link=1,088 B`/`oled=1,008 B`/堆 `min=55,412 B`，`docs/reports/HIL-fence-40pt-10slots.md`）、断电恢复（✅ 2026-12-18～12-19 单槽 6 注入点 `put` 与 `del` 各 6/6 物理断电 PASS，`docs/reports/HIL-fence-powerloss.md`）、充电不开机（2026-12-18 主体矩阵 PASS、启动守卫缺陷已随 PR #15 修复，`docs/reports/HIL-req007-charge-standby.md`；剩 C2 低/满电、其他充电源、`usb_src=i2c` 路径、跨充满） | 004、007 | 台架/外场 HIL 授权 | 时延、声光同步、40 点满 10 槽与单槽 `put`/`del` 断电恢复全 PASS；余充电不开机边界项 |
 | G11 | 网络恢复时延：测量断网→PDP→NTRIP 串流→MQTT 在线各阶段耗时，链路恢复后立即重试（不沿用旧退避），给出最坏恢复时间 | 006、021 | 2026-12-15 用户判定现有恢复时间合格，D1 射频断接为补充测试 | 已合入 integ（`0987d81`），**D2 服务端阻断 3×5/5 PASS**（仅断 caster ≤5.16 s、仅断 broker ≤4.37 s + 30 s 退避封顶、双断 ≤11.10 s + NTRIP 立即唤醒退避 MQTT）、**D3 `net reset` 5/5 实测 11.4–12.5 s**；REQ-006 已验收；D1 射频断接作为补充项 |
 | G12 | ~~蓝牙音频到 Peltor 耳机可行性评估~~：2026-12-15 用户决定不考虑，报警音频由外置喇叭承担 | 013 | — | 取消 |
 | G13 | NTRIP 连接管理：会话内 0 字节且无有效 GGA 时挂起至有定位立即重连；有 GGA 仍静默时 30 s→300 s 退避（原任务卡已归档：`git show efd558e:RTK_main/docs/tasks/G13-ntrip-conn-mgmt.md`） | 021、017 | 网页/MQTT 状态字段待协议确认 | ✅ 已合入 `main`（PR #11 `57320b2`）：全量门禁 69/69 PASS，室内/窗边/真实 PointPerfect 中继 HIL PASS（`docs/reports/G13-ntrip-conn.md`） |
