@@ -56,6 +56,9 @@ int cmdInfo(void *, int argc, char **argv) noexcept
  * @retval 控制台结果。 @note 仅 DEV 的 REPL 任务，允许 NVS 写。 */
 int cmdDelete(void *, int argc, char **argv) noexcept
 {
+    if (!consoleHasAdminPrivilege()) {
+        return cli::fail("ca del: unavailable in production");
+    }
     if (argc != 2) {
         return cli::fail("usage: ca del <mqtt|ntrip|http>");
     }
@@ -91,7 +94,8 @@ std::span<const cli::Verb> verbs() noexcept
 #if defined(CONFIG_RTK_WS_CONSOLE)
     return kVerbs;
 #else
-    return std::span<const cli::Verb>{kVerbs}.first<1>();
+    return consoleHasAdminPrivilege() ? std::span<const cli::Verb>{kVerbs}
+                                      : std::span<const cli::Verb>{kVerbs}.first<1>();
 #endif
 }
 

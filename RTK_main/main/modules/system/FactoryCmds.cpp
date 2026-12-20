@@ -64,10 +64,10 @@ int cmdStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         return cli::fail("usage: factory status");
     }
     cli::printSection("factory");
-    cli::printKv("access", "%s", (s_unlocked.load(std::memory_order_relaxed) ||
-                                  consoleIsMaintSession())
-                                     ? "unlocked"
-                                     : "locked");
+    cli::printKv("access", "%s",
+                 (s_unlocked.load(std::memory_order_relaxed) || consoleIsMaintSession())
+                     ? "unlocked"
+                     : "locked");
     return 0;
 }
 
@@ -143,8 +143,7 @@ int cmdSn(void * /*ctx*/, int argc, char **argv) noexcept
     }
     fw::CommandResult result{};
     settings::Error err = settings::Error::kOk;
-    if (!submitSetting("factory.sn", sn, factoryAuthorizedForCurrentExec(), kCommandTimeoutMs,
-                       result, err)) {
+    if (!submitSetting("factory.sn", sn, factoryUnlocked(), kCommandTimeoutMs, result, err)) {
         if (err == settings::Error::kTimeout) {
             return cli::fail("no response");
         }
@@ -325,14 +324,14 @@ int cmdWebReset(void *, int argc, char **) noexcept
     }
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE)
     const auto result = appContext().web.resetAuthBlocking(2000U);
-#else
-    const auto result = eraseWebAuthNvs();
-#endif
     if (result != ESP_OK) {
         return cli::fail("web reset failed: %s", esp_err_to_name(result));
     }
     cli::outPrintf("Web password reset to default\n");
     return 0;
+#else
+    return cli::fail("wifi config disabled");
+#endif
 }
 
 constexpr std::array<cli::Verb, 12U> kFactoryVerbs{{

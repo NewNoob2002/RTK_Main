@@ -393,8 +393,8 @@ private:
      * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
     void closeRevokedSockets(const web_auth::Revoked &revoked) noexcept;
 
-    /** @brief 在 httpd 线程执行凭据重置。 @param arg: ResetWork 指针。 @retval NVS 结果。 */
-    static esp_err_t resetAuthWork(void *arg) noexcept;
+    /** @brief 在 httpd 线程执行凭据重置。 @param arg: ResetWork 指针。 */
+    static void resetAuthWork(void *arg) noexcept;
 
     /** @brief 发送鉴权关闭码并请求关闭套接字。 @param session: 当前 WS 槽。
      * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */

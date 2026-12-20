@@ -181,8 +181,10 @@ int gatedCommand(void *ctx, // NOLINT(misc-const-correctness): cli::Handler 固�
     if ((phase == BootPhase::kConsoleOnly) && !gate.safe) {
         return cli::fail("unavailable: console-only");
     }
-    constexpr std::array kAdminGroups{"alarm", "rtcm", "gnss", "power", "oled", "radio", "ota"};
-    if (std::ranges::find(kAdminGroups, gate.commandName) != kAdminGroups.end() &&
+    constexpr std::array<std::string_view, 7U> kAdminGroups{"alarm", "rtcm",  "gnss", "power",
+                                                            "oled",  "radio", "ota"};
+    if (gate.commandName != nullptr &&
+        std::ranges::find(kAdminGroups, std::string_view{gate.commandName}) != kAdminGroups.end() &&
         !consoleHasAdminPrivilege()) {
         return cli::fail("unavailable in production");
     }
@@ -260,8 +262,7 @@ bool appendGatedCommands(std::span<const cli::Cmd> table, std::span<const std::s
 bool registerCommandTables() noexcept
 {
     constexpr auto kNames = console_registration::commandNames(
-        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled,
-        kWsConsoleEnabled);
+        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled);
     static_assert(kNames.size() + 1U <= cli::kMaxCmds); // 另有 CLI 内置 help。
     constexpr auto kEnabled = [names = kNames](std::string_view name) {
         return isEnabled(names, name);
@@ -314,10 +315,11 @@ bool registerCommandTables() noexcept
 bool registerVerbGroups() noexcept
 {
     const ScopedExecPrivilege registrationPrivilege(
-        kWsConsoleEnabled ? ExecPrivilege::kAdmin : ExecPrivilege::kRestricted);
+        (kConsoleProfile == ConsoleProfile::kDev || kWsConsoleEnabled)
+            ? ExecPrivilege::kAdmin
+            : ExecPrivilege::kRestricted);
     constexpr auto kNames = console_registration::verbGroupNames(
-        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled,
-        kWsConsoleEnabled);
+        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled);
     constexpr auto kGroup = [names = kNames](const char *name, const char *summary, auto verbs) {
         return isEnabled(names, name) ? VerbGroupDef{name, summary, verbs} : VerbGroupDef{};
     };

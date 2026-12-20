@@ -360,7 +360,7 @@ constexpr std::array<cli::Verb, 4U> kNetVerbsDev{{
      "DEV: send AT command (echo/baud/mode/APN-profile/data commands rejected; escape quotes as \\\")",
      &cmdNetAt},
 }};
-constexpr std::array<cli::Verb, 1U> kNetVerbsProd{{kNetStatusVerb}};
+[[maybe_unused]] constexpr std::array<cli::Verb, 1U> kNetVerbsProd{{kNetStatusVerb}};
 
 /**
  * @brief 分派 net 子命令，缺省显示 net status
@@ -641,7 +641,8 @@ std::span<const cli::Verb> netVerbs() noexcept
 #if defined(CONFIG_RTK_WS_CONSOLE)
     return kNetVerbsDev;
 #else
-    return consoleHasAdminPrivilege() ? kNetVerbsDev : kNetVerbsProd;
+    return consoleHasAdminPrivilege() ? std::span<const cli::Verb>{kNetVerbsDev}
+                                      : std::span<const cli::Verb>{kNetVerbsProd};
 #endif
 }
 

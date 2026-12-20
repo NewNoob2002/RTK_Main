@@ -34,8 +34,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         endif()
         set(maint_dev_pubkey
             "040328c9e54acb26b8358d05b809bd7798c63120e82a24cf3b57ccfbc739f51858d73a62dfd36424986c6c02858d5133efda133503441451803c77093e2ad91425")
+        string(TOLOWER "${CONFIG_RTK_MAINT_PUBKEY_HEX}" maint_pubkey_lower)
         if(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION AND
-           "${CONFIG_RTK_MAINT_PUBKEY_HEX}" STREQUAL "${maint_dev_pubkey}")
+           "${maint_pubkey_lower}" STREQUAL "${maint_dev_pubkey}")
             message(FATAL_ERROR "PRODUCTION must not embed the repository development maintenance key")
         endif()
     endif()

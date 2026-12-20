@@ -74,7 +74,11 @@ def check_invariants(cfg: dict[str, str]) -> list[str]:
     # 4. NONE 档位不变量
     if cfg.get("CONFIG_RTK_CONSOLE_PROFILE_NONE") == "y":
         require_eq("CONFIG_RTK_TRACE_ENABLE", "n", "无控制台档必须关闭追踪")
-        require_eq("CONFIG_RTK_WS_CONSOLE", "n", "无控制台档必须关闭维护 WebSocket")
+        # depends on !RTK_CONSOLE_PROFILE_NONE 时 Kconfig 会省略该行，缺失与 n 均表示已关闭。
+        if cfg.get("CONFIG_RTK_WS_CONSOLE", "n") != "n":
+            errors.append(
+                f"CONFIG_RTK_WS_CONSOLE: want=n got={cfg.get('CONFIG_RTK_WS_CONSOLE')} (无控制台档必须关闭维护 WebSocket)"
+            )
 
     return errors
 

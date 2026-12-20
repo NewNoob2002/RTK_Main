@@ -9,6 +9,10 @@
 
 namespace app::web_console {
 
+inline constexpr size_t kPublicKeyBytes = 65U;
+inline constexpr size_t kPublicKeyHexLen = kPublicKeyBytes * 2U;
+inline constexpr size_t kDigestBytes = 32U;
+
 enum class AuthStatus : uint8_t { kOk, kBadSignature, kExpired, kThrottled, kDisabled };
 
 struct AuthResult {
@@ -20,13 +24,14 @@ struct AuthResult {
 
 using RandomSource = void (*)(std::span<uint8_t>) noexcept;
 
-[[nodiscard]] bool parsePublicKeyHex(std::string_view hex, std::array<uint8_t, 65U> &out) noexcept;
-[[nodiscard]] bool publicKeyIsValid(std::span<const uint8_t, 65U> key) noexcept;
-[[nodiscard]] bool makeFingerprint(std::span<const uint8_t, 65U> key,
+[[nodiscard]] bool parsePublicKeyHex(std::string_view hex,
+                                     std::array<uint8_t, kPublicKeyBytes> &out) noexcept;
+[[nodiscard]] bool publicKeyIsValid(std::span<const uint8_t, kPublicKeyBytes> key) noexcept;
+[[nodiscard]] bool makeFingerprint(std::span<const uint8_t, kPublicKeyBytes> key,
                                    std::span<uint8_t, kFingerprintBytes> out) noexcept;
 [[nodiscard]] bool makeAuthDigest(std::string_view serial,
                                   std::span<const uint8_t, kChallengeBytes> challenge,
-                                  std::span<uint8_t, 32U> out) noexcept;
+                                  std::span<uint8_t, kDigestBytes> out) noexcept;
 
 class Authenticator final {
 public:
@@ -55,19 +60,20 @@ private:
 
     [[nodiscard]] bool issue(Challenge &slot, std::string_view serial, uint32_t nowMs,
                              uint32_t ttlMs, std::span<uint8_t, kChallengeBytes> out) noexcept;
-    [[nodiscard]] bool verify(std::span<const uint8_t, 65U> key,
-                              std::span<const uint8_t, 32U> digest,
+    [[nodiscard]] bool verify(std::span<const uint8_t, kPublicKeyBytes> key,
+                              std::span<const uint8_t, kDigestBytes> digest,
                               std::span<const uint8_t, kSignatureBytes> signature) const noexcept;
     [[nodiscard]] uint16_t retryAfter(uint32_t nowMs) const noexcept;
     void recordFailure(uint32_t nowMs) noexcept;
 
-    std::array<uint8_t, 65U> publicKey_{};
+    std::array<uint8_t, kPublicKeyBytes> publicKey_{};
     std::array<uint8_t, kFingerprintBytes> fingerprint_{};
     Challenge online_{};
     Challenge offline_{};
     RandomSource random_;
-    uint32_t cooldownUntilMs_ = 0U;
+    uint32_t cooldownStartMs_ = 0U;
     uint8_t failures_ = 0U;
+    bool cooldownActive_ = false;
     bool production_ = false;
     bool ready_ = false;
 };

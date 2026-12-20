@@ -14,7 +14,7 @@ enum class ExecPrivilege : uint8_t { kRestricted, kAdmin };
 
 class ScopedExecPrivilege final {
 public:
-    explicit ScopedExecPrivilege(ExecPrivilege privilege) noexcept;
+    explicit ScopedExecPrivilege(ExecPrivilege privilege, bool maintSession = false) noexcept;
     ~ScopedExecPrivilege() noexcept;
     ScopedExecPrivilege(const ScopedExecPrivilege &) = delete;
     ScopedExecPrivilege &operator=(const ScopedExecPrivilege &) = delete;

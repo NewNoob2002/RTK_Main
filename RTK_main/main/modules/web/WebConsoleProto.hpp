@@ -82,10 +82,12 @@ struct BusyFrame {
 [[nodiscard]] bool decodeHeartbeat(std::span<const uint8_t> frame) noexcept;
 
 [[nodiscard]] size_t encodeNonce(const NonceFrame &frame, std::span<uint8_t> out) noexcept;
-[[nodiscard]] size_t encodeAuthResult(const AuthResultFrame &frame, std::span<uint8_t> out) noexcept;
+[[nodiscard]] size_t encodeAuthResult(const AuthResultFrame &frame,
+                                      std::span<uint8_t> out) noexcept;
 [[nodiscard]] size_t encodeOutput(FrameType type, std::span<const uint8_t> payload,
-                                   std::span<uint8_t> out) noexcept;
-[[nodiscard]] size_t encodeCommandEnd(const CommandEndFrame &frame, std::span<uint8_t> out) noexcept;
+                                  std::span<uint8_t> out) noexcept;
+[[nodiscard]] size_t encodeCommandEnd(const CommandEndFrame &frame,
+                                      std::span<uint8_t> out) noexcept;
 [[nodiscard]] size_t encodeDropped(const DroppedFrame &frame, std::span<uint8_t> out) noexcept;
 [[nodiscard]] size_t encodeBusy(const BusyFrame &frame, std::span<uint8_t> out) noexcept;
 [[nodiscard]] bool decodeNonce(std::span<const uint8_t> frame, NonceFrame &out) noexcept;

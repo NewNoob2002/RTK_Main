@@ -345,9 +345,8 @@ int cmdBt(void *ctx, int argc, char **argv) noexcept
 }
 
 constexpr std::array<cli::Cmd, 2U> kLinkCmds{{
-    {"bt",
-     "bt [status|pair|trust|untrust]: Bluetooth and pairing",
-     "[verb]", cmdBt, nullptr, false},
+    {"bt", "bt [status|pair|trust|untrust]: Bluetooth and pairing", "[verb]", cmdBt, nullptr,
+     false},
     {"alarm", "alarm: alarm state and latest heartbeat", nullptr, cmdAlarm, nullptr, false},
 }};
 

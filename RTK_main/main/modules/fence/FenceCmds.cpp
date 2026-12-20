@@ -8,7 +8,6 @@
 #include <cstring>
 
 #include "app/ConsoleProfile.hpp"
-#include "app/ConsolePrivilege.hpp"
 #include "AppContext.hpp"
 #include "cli/Out.hpp"
 #include "modules/fence/FenceFault.hpp"
@@ -544,15 +543,11 @@ constexpr std::array kVerbs{
 /** @brief 按控制台档位裁剪的子命令表。 @retval 子命令视图。 */
 std::span<const cli::Verb> verbs() noexcept
 {
-#if defined(CONFIG_RTK_WS_CONSOLE)
-    return kVerbs;
-#else
-    if (consoleHasAdminPrivilege()) {
+    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
         return kVerbs;
     } else {
         return std::span<const cli::Verb>{kVerbs}.first<kVerbs.size() - 1U>();
     }
-#endif
 }
 
 /** @brief 分派围栏控制台命令。 @param ctx: 回调上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 控制台结果。 */
