@@ -31,30 +31,33 @@ using namespace std::string_view_literals;
  * @param gnssEnabled: 是否编译 GNSS 模块
  * @param traceEnabled: 是否编译追踪模块
  * @param wifiConfigEnabled: 是否允许切换到 Wi-Fi 配置模式
+ * @param wsConsoleEnabled: 是否启用维护 WebSocket
  * @retval 定长名字表，空项表示该命令关闭
  */
 [[nodiscard]] constexpr auto commandNames(ConsoleProfile profile, bool gnssEnabled,
-                                          bool traceEnabled, bool wifiConfigEnabled) noexcept
+                                          bool traceEnabled, bool wifiConfigEnabled,
+                                          bool wsConsoleEnabled = false) noexcept
 {
     constexpr std::string_view kDisabled{};
     const bool repl = profile != ConsoleProfile::kNone;
-    const bool dev = profile == ConsoleProfile::kDev;
+    const bool full = profile == ConsoleProfile::kDev ||
+                      (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
     return std::array{
         repl ? "status"sv : kDisabled,
         repl ? "log"sv : kDisabled,
         repl ? "sys"sv : kDisabled,
         repl ? "bt"sv : kDisabled,
-        dev ? "alarm"sv : kDisabled,
+        full ? "alarm"sv : kDisabled,
         repl ? "config"sv : kDisabled,
-        dev ? "rtcm"sv : kDisabled,
-        dev && gnssEnabled ? "gnss"sv : kDisabled,
-        dev && traceEnabled ? "debug"sv : kDisabled,
+        full ? "rtcm"sv : kDisabled,
+        full && gnssEnabled ? "gnss"sv : kDisabled,
+        full && traceEnabled ? "debug"sv : kDisabled,
         repl ? "factory"sv : kDisabled,
         repl ? "freset"sv : kDisabled,
-        dev ? "power"sv : kDisabled,
-        dev ? "oled"sv : kDisabled,
-        dev && wifiConfigEnabled ? "radio"sv : kDisabled,
-        dev ? "ota"sv : kDisabled,
+        full ? "power"sv : kDisabled,
+        full ? "oled"sv : kDisabled,
+        full && wifiConfigEnabled ? "radio"sv : kDisabled,
+        full ? "ota"sv : kDisabled,
         repl ? "net"sv : kDisabled,
         repl ? "ntrip"sv : kDisabled,
         repl ? "mqtt"sv : kDisabled,
@@ -71,27 +74,30 @@ using namespace std::string_view_literals;
  * @param gnssEnabled: 是否编译 GNSS 模块
  * @param traceEnabled: 是否编译追踪模块
  * @param wifiConfigEnabled: 是否允许切换到 Wi-Fi 配置模式
+ * @param wsConsoleEnabled: 是否启用维护 WebSocket
  * @retval 定长名字表，空项表示该动词组关闭
  */
 [[nodiscard]] constexpr auto verbGroupNames(ConsoleProfile profile, bool gnssEnabled,
-                                            bool traceEnabled, bool wifiConfigEnabled) noexcept
+                                            bool traceEnabled, bool wifiConfigEnabled,
+                                            bool wsConsoleEnabled = false) noexcept
 {
     constexpr std::string_view kDisabled{};
     const bool repl = profile != ConsoleProfile::kNone;
-    const bool dev = profile == ConsoleProfile::kDev;
+    const bool full = profile == ConsoleProfile::kDev ||
+                      (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
     return std::array{
         repl ? "status"sv : kDisabled,
         repl ? "log"sv : kDisabled,
         repl ? "sys"sv : kDisabled,
-        dev ? "rtcm"sv : kDisabled,
-        dev && gnssEnabled ? "gnss"sv : kDisabled,
-        dev && traceEnabled ? "debug"sv : kDisabled,
+        full ? "rtcm"sv : kDisabled,
+        full && gnssEnabled ? "gnss"sv : kDisabled,
+        full && traceEnabled ? "debug"sv : kDisabled,
         repl ? "bt"sv : kDisabled,
         repl ? "factory"sv : kDisabled,
-        dev ? "power"sv : kDisabled,
-        dev ? "oled"sv : kDisabled,
-        dev && wifiConfigEnabled ? "radio"sv : kDisabled,
-        dev ? "ota"sv : kDisabled,
+        full ? "power"sv : kDisabled,
+        full ? "oled"sv : kDisabled,
+        full && wifiConfigEnabled ? "radio"sv : kDisabled,
+        full ? "ota"sv : kDisabled,
         repl ? "net"sv : kDisabled,
         repl ? "ntrip"sv : kDisabled,
         repl ? "ind"sv : kDisabled,

@@ -18,6 +18,7 @@
 
 #include "AppContext.hpp"
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "board/BoardProfile.hpp"
 #include "cellular/Policy.hpp"
 #include "cli/Console.hpp"
@@ -178,7 +179,7 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
  */
 int postNet(NetVerb verbId, const char *what) noexcept
 {
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::fail("%s: DEV console only", what);
     } else {
         auto *executor = appContext().netExecutor;
@@ -313,7 +314,7 @@ bool waitAtDone(NetModule &net) noexcept
  */
 int cmdNetAt(void * /*ctx*/, int argc, char **argv) noexcept
 {
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::fail("net at: DEV console only");
     } else {
         if (argc < 2 || argv == nullptr) {
@@ -483,7 +484,7 @@ int cmdMqtt(void *ctx, int argc, char **argv) noexcept
         {"disconnect", nullptr, "断开 MQTT 并暂停自动连接",
          &cmdConnectionControl<NetVerb::kMqttDisconnect>},
     }};
-    const auto verbs = std::span{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 3U : 1U);
+    const auto verbs = std::span{kVerbs}.first(consoleHasAdminPrivilege() ? 3U : 1U);
     return cli::dispatch(verbs, ctx, argc, argv, "status");
 }
 
@@ -526,7 +527,7 @@ int cmdHttpStatus(void *, int argc, char **) noexcept
  */
 int cmdHttpProbe(void * /*ctx*/, int argc, char **argv) noexcept
 {
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::fail("http probe: DEV console only");
     } else {
         constexpr int kHttpProbeMaxArgs = 3;
@@ -591,7 +592,7 @@ int cmdHttp(void *ctx, int argc, char **argv) noexcept
         {"abort", nullptr, "DEV: 中止进行中的 HTTPS 探测",
          &cmdConnectionControl<NetVerb::kHttpAbort>},
     }};
-    const auto verbs = std::span{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 3U : 1U);
+    const auto verbs = std::span{kVerbs}.first(consoleHasAdminPrivilege() ? 3U : 1U);
     return cli::dispatch(verbs, ctx, argc, argv, "status");
 }
 
@@ -627,8 +628,7 @@ std::span<const cli::Verb> ntripVerbs() noexcept
         {"disconnect", nullptr, "stop stream", &cmdConnectionControl<NetVerb::kNtripDisconnect>},
         {"table", nullptr, "refresh sourcetable", &cmdConnectionControl<NetVerb::kNtripTable>},
     }};
-    return std::span<const cli::Verb>{kVerbs}.first(kConsoleProfile == ConsoleProfile::kDev ? 4U
-                                                                                            : 1U);
+    return std::span<const cli::Verb>{kVerbs}.first(consoleHasAdminPrivilege() ? 4U : 1U);
 }
 
 std::span<const cli::Cmd> netCmds() noexcept
@@ -638,11 +638,11 @@ std::span<const cli::Cmd> netCmds() noexcept
 
 std::span<const cli::Verb> netVerbs() noexcept
 {
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
-        return kNetVerbsDev;
-    } else {
-        return kNetVerbsProd;
-    }
+#if defined(CONFIG_RTK_WS_CONSOLE)
+    return kNetVerbsDev;
+#else
+    return consoleHasAdminPrivilege() ? kNetVerbsDev : kNetVerbsProd;
+#endif
 }
 
 } // namespace app

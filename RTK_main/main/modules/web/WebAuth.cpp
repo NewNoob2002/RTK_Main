@@ -17,6 +17,10 @@
 #include "lwip/sockets.h"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "rtos/EspStatus.hpp"
+#if defined(ESP_PLATFORM)
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#endif
 
 namespace app {
 
@@ -310,6 +314,76 @@ esp_err_t eraseCredential() noexcept
 }
 
 } // namespace
+
+esp_err_t eraseWebAuthNvs() noexcept
+{
+    const auto err = eraseCredential();
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+}
+
+#if defined(ESP_PLATFORM)
+namespace {
+struct ResetWork {
+    WebModule *module = nullptr;
+    SemaphoreHandle_t semaphore = nullptr;
+    esp_err_t result = ESP_FAIL;
+};
+constinit ResetWork s_resetWork{};
+constinit StaticSemaphore_t s_resetSemaphoreStorage{};
+} // namespace
+#endif
+
+esp_err_t WebModule::resetAuthWork(void *arg) noexcept
+{
+#if defined(ESP_PLATFORM)
+    auto &work = *static_cast<ResetWork *>(arg);
+    const auto erased = eraseWebAuthNvs();
+    if (erased == ESP_OK) {
+        for (auto &session : work.module->rt_->httpdSessions) {
+            if (session.active) {
+                work.module->closeAuthSocket(session);
+            }
+        }
+        work.module->rt_->authSessions.clear();
+        work.module->rt_->credential = {};
+        std::ranges::copy(kDefaultUserText, work.module->rt_->credential.user.begin());
+        work.module->rt_->defaultPassword = true;
+    }
+    work.result = erased;
+    (void)xSemaphoreGive(work.semaphore);
+    return ESP_OK;
+#else
+    static_cast<void>(arg);
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t WebModule::resetAuthBlocking(uint32_t timeoutMs) noexcept
+{
+    if (rt_ == nullptr) {
+        return eraseWebAuthNvs();
+    }
+#if defined(ESP_PLATFORM)
+    if (rt_->httpd == nullptr) {
+        return eraseWebAuthNvs();
+    }
+    auto &work = s_resetWork;
+    work.module = this;
+    work.result = ESP_FAIL;
+    work.semaphore = xSemaphoreCreateBinaryStatic(&s_resetSemaphoreStorage);
+    if (work.semaphore == nullptr ||
+        httpd_queue_work(rt_->httpd, &WebModule::resetAuthWork, &work) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (xSemaphoreTake(work.semaphore, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return work.result;
+#else
+    static_cast<void>(timeoutMs);
+    return eraseWebAuthNvs();
+#endif
+}
 
 esp_err_t WebModule::initAuth() noexcept
 {

@@ -122,6 +122,14 @@ public:
     // 单客户端只剩 1 槽，sats/pos 被迫轮流发送（真机实测各 0.5 Hz）；扩容后仍保留错开以分散突发。
     static constexpr uint32_t kTelemetryOffsetMs = kStatusPeriodMs / 2U;
 
+    /**
+     * @brief 在线程归属正确的 httpd 上下文中恢复默认 Web 凭据。
+     * @param timeoutMs 等待 httpd 工作项完成的最长毫秒数。
+     * @retval ESP_OK 成功或幂等已清除；ESP_ERR_TIMEOUT 超时；其他值为 NVS/httpd 错误。
+     * @note 可由控制台任务调用，httpd 存活时会同步投递到 httpd 线程。
+     */
+    [[nodiscard]] esp_err_t resetAuthBlocking(uint32_t timeoutMs) noexcept;
+
     /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
     struct Runtime {
         struct FenceDraft {
@@ -384,6 +392,9 @@ private:
     /** @brief 关闭指定会话关联的全部 WS。 @param revoked: 已吊销的 ID。
      * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
     void closeRevokedSockets(const web_auth::Revoked &revoked) noexcept;
+
+    /** @brief 在 httpd 线程执行凭据重置。 @param arg: ResetWork 指针。 @retval NVS 结果。 */
+    static esp_err_t resetAuthWork(void *arg) noexcept;
 
     /** @brief 发送鉴权关闭码并请求关闭套接字。 @param session: 当前 WS 槽。
      * @note 仅 httpd 线程，可能阻塞于发送，非 ISR。 */
@@ -859,5 +870,8 @@ private:
     [[nodiscard]] static esp_err_t handleOtaRollback(httpd_req_t *req) noexcept;
 #endif
 };
+
+/** @brief 擦除 auth/web 凭据记录。 @retval NVS 结果，缺失记录按成功处理。 */
+[[nodiscard]] esp_err_t eraseWebAuthNvs() noexcept;
 
 } // namespace app

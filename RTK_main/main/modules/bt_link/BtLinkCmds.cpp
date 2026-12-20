@@ -13,6 +13,7 @@
 
 #include "AppContext.hpp"
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "modules/system/SystemModule.hpp"
 #include "SppServerPairing.h"
 #include "modules/bt_link/BtPairing.hpp"
@@ -125,7 +126,7 @@ int setPairing(uint32_t seconds, bool confirm = false) noexcept
  */
 int pairPolicy(std::span<char *const> args) noexcept
 {
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+    if (consoleHasAdminPrivilege()) {
         constexpr size_t kSetArgs = 3U;
         if (args.size() == kSetArgs && std::string_view{args.front()} == "set") {
             const std::string_view confirm{args[1]};
@@ -175,7 +176,7 @@ int cmdPair(void *, int argc, char **argv) noexcept
     if (!tail.empty() && std::string_view{tail.front()} == "policy") {
         return pairPolicy(tail.subspan(1U));
     }
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::fail("usage: bt pair policy [status]");
     }
     if (!requireBluetooth()) {
@@ -285,7 +286,7 @@ int cmdSpeaker(void *, int argc, char **argv) noexcept
             cfg.delay_s, cfg.lost_volume, cfg.led, cfg.vibrate);
         return 0;
     }
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+    if (consoleHasAdminPrivilege()) {
         if (argc == kSpeakerArgs && std::string_view{args[1]} == "test") {
             uint32_t index{}, volume{}, seconds{};
             if (!cli::parseU32(args[2], index) || index >= 4U ||
@@ -331,7 +332,7 @@ constexpr std::array kPolicyVerbs{
 /** @brief 分派蓝牙动词。 @param ctx: 控制台上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 */
 int cmdBt(void *ctx, int argc, char **argv) noexcept
 {
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::dispatch(kPolicyVerbs, ctx, argc, argv, nullptr);
     }
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
@@ -345,9 +346,7 @@ int cmdBt(void *ctx, int argc, char **argv) noexcept
 
 constexpr std::array<cli::Cmd, 2U> kLinkCmds{{
     {"bt",
-     kConsoleProfile == ConsoleProfile::kDev
-         ? "bt [status|pair|trust|untrust]: Bluetooth and pairing"
-         : "bt pair policy [status]",
+     "bt [status|pair|trust|untrust]: Bluetooth and pairing",
      "[verb]", cmdBt, nullptr, false},
     {"alarm", "alarm: alarm state and latest heartbeat", nullptr, cmdAlarm, nullptr, false},
 }};
@@ -389,10 +388,14 @@ int editTrustedAlarm(bool add, const char *macText) noexcept
 
 std::span<const cli::Verb> btVerbs() noexcept
 {
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+#if defined(CONFIG_RTK_WS_CONSOLE)
+    return kBtVerbs;
+#else
+    if (!consoleHasAdminPrivilege()) {
         return kPolicyVerbs;
     }
     return kBtVerbs;
+#endif
 }
 
 std::span<const cli::Cmd> linkCmds() noexcept

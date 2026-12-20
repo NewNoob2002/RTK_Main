@@ -2,6 +2,7 @@
 #include "modules/ca/CaCmds.hpp"
 
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "cli/Out.hpp"
 #include "modules/ca/CaStore.hpp"
 
@@ -87,8 +88,11 @@ std::span<const cli::Verb> verbs() noexcept
     static constexpr std::array kVerbs{
         cli::Verb{"info", "[mqtt|ntrip|http]", "show imported certificates", &cmdInfo},
         cli::Verb{"del", "<mqtt|ntrip|http>", "delete imported certificate", &cmdDelete}};
-    return kConsoleProfile == ConsoleProfile::kDev ? std::span<const cli::Verb>{kVerbs}
-                                                   : std::span<const cli::Verb>{kVerbs}.first<1>();
+#if defined(CONFIG_RTK_WS_CONSOLE)
+    return kVerbs;
+#else
+    return std::span<const cli::Verb>{kVerbs}.first<1>();
+#endif
 }
 
 } // namespace app::ca

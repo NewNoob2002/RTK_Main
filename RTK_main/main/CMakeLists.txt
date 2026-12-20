@@ -19,6 +19,26 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     if(NOT (CONFIG_RTK_CONSOLE_PROFILE_DEV AND CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH))
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/system/CoreDumpCmds\\.cpp$")
     endif()
+    if(DEFINED CONFIG_RTK_MAINT_PUBKEY_HEX AND NOT "${CONFIG_RTK_MAINT_PUBKEY_HEX}" STREQUAL "")
+        string(LENGTH "${CONFIG_RTK_MAINT_PUBKEY_HEX}" maint_pubkey_len)
+        if(NOT maint_pubkey_len EQUAL 130)
+            message(FATAL_ERROR "RTK_MAINT_PUBKEY_HEX must contain exactly 130 hex characters")
+        endif()
+        string(SUBSTRING "${CONFIG_RTK_MAINT_PUBKEY_HEX}" 0 2 maint_pubkey_prefix)
+        if(NOT maint_pubkey_prefix STREQUAL "04")
+            message(FATAL_ERROR "RTK_MAINT_PUBKEY_HEX must use the uncompressed 04 prefix")
+        endif()
+        string(REGEX MATCH "[^0-9A-Fa-f]" maint_pubkey_bad_char "${CONFIG_RTK_MAINT_PUBKEY_HEX}")
+        if(NOT maint_pubkey_bad_char STREQUAL "")
+            message(FATAL_ERROR "RTK_MAINT_PUBKEY_HEX must contain only hexadecimal characters")
+        endif()
+        set(maint_dev_pubkey
+            "040328c9e54acb26b8358d05b809bd7798c63120e82a24cf3b57ccfbc739f51858d73a62dfd36424986c6c02858d5133efda133503441451803c77093e2ad91425")
+        if(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION AND
+           "${CONFIG_RTK_MAINT_PUBKEY_HEX}" STREQUAL "${maint_dev_pubkey}")
+            message(FATAL_ERROR "PRODUCTION must not embed the repository development maintenance key")
+        endif()
+    endif()
     # ADR-0009 §2.6：追踪关闭时整个 debug 模块不编译（module_list.inc 与 app_main 同步按 FW_TRACE_ENABLED 排除）。
     if(DEFINED CONFIG_RTK_TRACE_ENABLE AND NOT CONFIG_RTK_TRACE_ENABLE)
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/debug/")
@@ -71,6 +91,7 @@ idf_component_register(
          "app/BootFlow.cpp"
          "app/BootSteps.cpp"
          "app/ConsoleSetup.cpp"
+         "app/ConsolePrivilege.cpp"
          "app/Executors.cpp"
          "app/SettingsBackend.cpp"
          "app/RadioMode.cpp"

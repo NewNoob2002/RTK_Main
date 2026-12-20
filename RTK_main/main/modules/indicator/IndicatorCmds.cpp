@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
@@ -285,7 +286,7 @@ int cmdNetLost(void * /*ctx*/, int argc, char **argv) noexcept
                        cfg.beep, cfg.monitorMask);
         return 0;
     }
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+    if (consoleHasAdminPrivilege()) {
         if (argc >= kSetArgs && std::string_view{args[1]} == "set") {
             uint32_t enable{}, seconds{}, beep{}, mask = cfg.monitorMask;
             if (!numberArg(args[2], enable) || !numberArg(args[kThresholdArg], seconds) ||
@@ -337,7 +338,7 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
                                      ? "[status|set <enable> <threshold_s> <beep> [mask]]"
                                      : "[status]",
                                  "network loss alarm", &cmdNetLost};
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+    if (consoleHasAdminPrivilege()) {
         static constexpr std::array kDev{
             kStatus,
             kNetLost,

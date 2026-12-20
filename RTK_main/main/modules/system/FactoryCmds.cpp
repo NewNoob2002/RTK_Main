@@ -15,11 +15,15 @@
 #include "sdkconfig.h"
 
 #include "AppContext.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "cli/Out.hpp"
 #include "modules/bt_link/BtPairing.hpp"
 #include "modules/system/FactoryReset.hpp"
 #include "modules/storage/StorageModule.hpp"
 #include "support/ConsoleSupport.hpp"
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE)
+#include "modules/web/WebModule.hpp"
+#endif
 
 namespace app {
 
@@ -40,7 +44,7 @@ constinit std::atomic<bool> s_unlocked{false}; // console 写，SPP worker 同�
  */
 bool requireUnlocked() noexcept
 {
-    if (!s_unlocked) {
+    if (!s_unlocked.load(std::memory_order_relaxed) && !consoleIsMaintSession()) {
         static_cast<void>(cli::fail("locked (factory unlock <key>)"));
         return false;
     }
@@ -60,7 +64,10 @@ int cmdStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         return cli::fail("usage: factory status");
     }
     cli::printSection("factory");
-    cli::printKv("access", "%s", s_unlocked ? "unlocked" : "locked");
+    cli::printKv("access", "%s", (s_unlocked.load(std::memory_order_relaxed) ||
+                                  consoleIsMaintSession())
+                                     ? "unlocked"
+                                     : "locked");
     return 0;
 }
 
@@ -136,7 +143,8 @@ int cmdSn(void * /*ctx*/, int argc, char **argv) noexcept
     }
     fw::CommandResult result{};
     settings::Error err = settings::Error::kOk;
-    if (!submitSetting("factory.sn", sn, s_unlocked, kCommandTimeoutMs, result, err)) {
+    if (!submitSetting("factory.sn", sn, factoryAuthorizedForCurrentExec(), kCommandTimeoutMs,
+                       result, err)) {
         if (err == settings::Error::kTimeout) {
             return cli::fail("no response");
         }
@@ -305,7 +313,29 @@ int cmdErase(void *, int argc, char **argv) noexcept
     return requireUnlocked() ? confirmFactoryReset(argc, argv, true) : cli::kCmdFail;
 }
 
-constexpr std::array<cli::Verb, 11U> kFactoryVerbs{{
+/** @brief 恢复 Web 默认凭据并吊销旧 Web 会话。 @param argc 参数数。 @param argv 参数。
+ * @retval 0 成功；否则输出错误。 */
+int cmdWebReset(void *, int argc, char **) noexcept
+{
+    if (!requireUnlocked()) {
+        return cli::kCmdFail;
+    }
+    if (argc != 1) {
+        return cli::fail("usage: factory web-reset");
+    }
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE)
+    const auto result = appContext().web.resetAuthBlocking(2000U);
+#else
+    const auto result = eraseWebAuthNvs();
+#endif
+    if (result != ESP_OK) {
+        return cli::fail("web reset failed: %s", esp_err_to_name(result));
+    }
+    cli::outPrintf("Web password reset to default\n");
+    return 0;
+}
+
+constexpr std::array<cli::Verb, 12U> kFactoryVerbs{{
     {"status", nullptr, "show lock state", cmdStatus},
     {"erase", "yes", "erase user and factory NVS, then restart", cmdErase},
     {"unlock", "<key>", "unlock factory commands until reboot", cmdUnlock},
@@ -317,6 +347,7 @@ constexpr std::array<cli::Verb, 11U> kFactoryVerbs{{
     {"pair", nullptr, "open the alarm pairing window", cmdPair},
     {"alarm-set", "<state> <level>", "force alarm state (0-2) and level (0-3)", cmdAlarmSet},
     {"alarm-clear", nullptr, "clear forced alarm state", cmdAlarmClear},
+    {"web-reset", nullptr, "restore default Web password", cmdWebReset},
 }};
 
 /**
@@ -352,7 +383,7 @@ std::span<const cli::Verb> factoryVerbs() noexcept
 
 bool factoryUnlocked() noexcept
 {
-    return s_unlocked.load(std::memory_order_relaxed);
+    return s_unlocked.load(std::memory_order_relaxed) || consoleIsMaintSession();
 }
 
 } // namespace app

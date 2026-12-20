@@ -28,6 +28,13 @@ constexpr std::array kDevGroups{"status"sv, "log"sv,     "sys"sv,   "rtcm"sv,  "
                                 "net"sv,    "ntrip"sv,   "ind"sv,   "fence"sv, "ca"sv};
 constexpr std::array kProdGroups{"status"sv, "log"sv,   "sys"sv, "bt"sv,    "factory"sv,
                                  "net"sv,    "ntrip"sv, "ind"sv, "fence"sv, "ca"sv};
+constexpr std::array kProdFullCommands{
+    "status"sv, "log"sv, "sys"sv, "bt"sv, "alarm"sv, "config"sv, "rtcm"sv, "gnss"sv, "debug"sv,
+    "factory"sv, "freset"sv, "power"sv, "oled"sv, "radio"sv, "ota"sv, "net"sv, "ntrip"sv,
+    "mqtt"sv, "http"sv, "ind"sv, "fence"sv, "ca"sv};
+constexpr std::array kProdFullGroups{"status"sv, "log"sv, "sys"sv, "rtcm"sv, "gnss"sv, "debug"sv,
+                                     "bt"sv, "factory"sv, "power"sv, "oled"sv, "radio"sv, "ota"sv,
+                                     "net"sv, "ntrip"sv, "ind"sv, "fence"sv, "ca"sv};
 constexpr std::array kDevGroupsWithoutGnssOrTrace{
     "status"sv, "log"sv, "sys"sv, "rtcm"sv,  "bt"sv,  "factory"sv, "power"sv, "oled"sv,
     "radio"sv,  "ota"sv, "net"sv, "ntrip"sv, "ind"sv, "fence"sv,   "ca"sv};
@@ -47,6 +54,9 @@ static_assert(std::ranges::equal(commandNames(ConsoleProfile::kDev, true, true, 
 static_assert(std::ranges::equal(commandNames(ConsoleProfile::kProduction, true, true, true) |
                                      kRegistered,
                                  kProdCommands));
+static_assert(std::ranges::equal(commandNames(ConsoleProfile::kProduction, true, true, true, true) |
+                                     kRegistered,
+                                 kProdFullCommands));
 static_assert(
     std::ranges::equal(commandNames(ConsoleProfile::kNone, true, true, true) | kRegistered, kNone));
 static_assert(std::ranges::equal(verbGroupNames(ConsoleProfile::kDev, true, true, true) |
@@ -61,6 +71,9 @@ static_assert(std::ranges::equal(verbGroupNames(ConsoleProfile::kProduction, tru
 static_assert(std::ranges::equal(verbGroupNames(ConsoleProfile::kProduction, true, true, true) |
                                      kRegistered,
                                  kProdGroups));
+static_assert(std::ranges::equal(verbGroupNames(ConsoleProfile::kProduction, true, true, true, true) |
+                                     kRegistered,
+                                 kProdFullGroups));
 static_assert(std::ranges::equal(verbGroupNames(ConsoleProfile::kDev, false, false, true) |
                                      kRegistered,
                                  kDevGroupsWithoutGnssOrTrace));

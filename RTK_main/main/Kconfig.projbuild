@@ -137,6 +137,23 @@ menu "RTK_main"
             Allow selecting Wi-Fi configuration mode at the next software restart.
             Disable to boot in Bluetooth mode and omit the radio console command.
 
+    config RTK_WS_CONSOLE
+        bool "Enable Wi-Fi maintenance console"
+        depends on RTK_WIFI_CONFIG_ENABLE && !RTK_CONSOLE_PROFILE_NONE
+        default y
+        help
+            Enable the authenticated binary WebSocket maintenance console.
+            The NONE console profile disables this option automatically.
+
+    config RTK_MAINT_PUBKEY_HEX
+        string "Maintenance ECDSA P-256 public key"
+        depends on RTK_WS_CONSOLE
+        default ""
+        help
+            Uncompressed NIST P-256 public key in 130 hexadecimal characters.
+            Use 04 followed by the 32-byte X and Y coordinates. Leave empty to
+            compile the maintenance channel in a disabled state.
+
     config RTK_OTA_ENABLE
         bool "Enable HTTP firmware uploads (ADR-0019)"
         depends on RTK_WIFI_CONFIG_ENABLE
