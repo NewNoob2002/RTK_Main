@@ -8,9 +8,70 @@ import { listen } from "../ui/components/shared";
 import { h } from "../ui/dom";
 import type { ShellPage } from "../ui/shell";
 import type { PageContext } from "./context";
-import { addCard, capOn, createPageHost, headerBadge, mono, muted, stack, watch } from "./p4b-shared";
+import type { Language } from "../core/store";
+import type { StatusGroups } from "../core/protocol";
+import type { BadgeState } from "../ui/components/display";
+import type { MessageKey } from "../i18n/en";
+import {
+    addCard, capOn, createPageHost, headerBadge, mono, muted, readoutList, setTexts, stack, watch,
+} from "./p4b-shared";
 
 const MAX_WL = 4;
+
+type SpeakerStatus = NonNullable<StatusGroups["spk"]>;
+
+const LINK_TEXT: Readonly<Record<string, MessageKey>> = {
+    none: "spkLinkNone", offline: "spkLinkOff", v1: "spkLinkV1", v2: "spkLinkV2",
+};
+const STATE_TEXT: Readonly<Record<string, MessageKey>> = {
+    idle: "spkStIdle", ringing: "spkStRing", muted: "spkStMuted", testing: "spkStTest",
+};
+const SRC_TEXT: Readonly<Record<string, MessageKey>> = {
+    speaker: "spkSrcSpk", p2_pending: "spkSrcPend", p2_acked: "spkSrcAck", unknown: "spkSrcUnk",
+};
+
+/** Maps the speaker link to a header badge. */
+export function speakerBadge(lang: Language, link: string | undefined): BadgeState {
+    const key = link ? LINK_TEXT[link] : undefined;
+    if (!key) return { text: "--", shape: "dash" };
+    if (link === "v2") return { text: t(lang, key), tone: "primary", shape: "check" };
+    if (link === "v1") return { text: t(lang, key), tone: "warn", shape: "ring" };
+    if (link === "offline") return { text: t(lang, key), tone: "danger", shape: "dash" };
+    return { text: t(lang, key), shape: "dash" };
+}
+
+/** Formats speaker readouts in display order; undefined renders as the missing placeholder. */
+export function speakerReadouts(lang: Language, s: SpeakerStatus | undefined): (string | undefined)[] {
+    if (!s) return [];
+    const flags = [
+        s.chg === true ? t(lang, "spkChg") : undefined,
+        s.usb === true ? t(lang, "spkUsb") : s.usb === false ? t(lang, "spkBat") : undefined,
+        s.low === true ? t(lang, "spkLow") : undefined,
+        s.amp_fault === true ? t(lang, "spkAmp") : undefined,
+    ].filter((v): v is string => v !== undefined);
+    const p = s.params;
+    const onOff = (v: number | undefined) => v === undefined ? "--" : t(lang, v ? "spkOn" : "spkOff");
+    const lostVol = p?.lost_volume === undefined ? "--" : p.lost_volume === 255 ? t(lang, "spkSame") : p.lost_volume + "%";
+    const lostTone = p?.lost_tone === undefined ? "--" : p.lost_tone === 255 ? t(lang, "spkSilent") : String(p.lost_tone);
+    const online = s.link === "v1" || s.link === "v2";
+    return [
+        s.link && LINK_TEXT[s.link] ? t(lang, LINK_TEXT[s.link]!) : undefined,
+        s.mac && s.mac !== "00:00:00:00:00:00" ? s.mac : undefined,
+        s.fw || undefined,
+        s.sn || undefined,
+        s.batt !== undefined ? s.batt + "%" : undefined,
+        flags.length ? flags.join(", ") : undefined,
+        s.state && STATE_TEXT[s.state] ? t(lang, STATE_TEXT[s.state]!) : undefined,
+        online ? (s.level ?? 0) + " / " + (s.sound !== undefined ? s.sound : "--") : undefined,
+        s.hb_age_s !== undefined ? s.hb_age_s + " s" : undefined,
+        s.params_src && SRC_TEXT[s.params_src] ? t(lang, SRC_TEXT[s.params_src]!) : undefined,
+        p?.volume !== undefined ? p.volume + "%" : undefined,
+        p ? [p.level1, p.level2, p.level3].map((v) => v ?? "--").join(" / ") : undefined,
+        p?.mute_s !== undefined ? p.mute_s + " s" : undefined,
+        p ? lostTone + " / " + (p.delay_s ?? "--") + " s / " + lostVol : undefined,
+        p ? onOff(p.led) + " / " + onOff(p.vibrate) : undefined,
+    ];
+}
 
 /** Mounts the Bluetooth whitelist and pairing window page. */
 export function bluetoothPage(ctx: PageContext): ShellPage {
@@ -64,6 +125,17 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
     addCard(ctx, split, "b-pr", t(lang, "btPr"), "bluetooth", stack([pairSw.el, pairUnsup]));
     host.controls.appendChild(split);
 
+    // 外置报警器：只读状态卡（ws-protocol.md §11），不提供设置控件。
+    const spkBadge = headerBadge();
+    const spkInfo = readoutList([
+        t(lang, "spkLink"), t(lang, "spkMac"), t(lang, "spkFw"), t(lang, "spkSn"), t(lang, "spkBatt"),
+        t(lang, "spkPower"), t(lang, "spkState"), t(lang, "spkOut"), t(lang, "spkHb"), t(lang, "spkSrc"),
+        t(lang, "spkVol"), t(lang, "spkTones"), t(lang, "spkMute"), t(lang, "spkLost"), t(lang, "spkLedVib"),
+    ]);
+    const spkUnavailable = muted(t(lang, "unavailable"), true);
+    const spkCard = addCard(ctx, host.controls, "b-spk", t(lang, "spkTitle"), "bluetooth",
+        stack([spkInfo.el, spkUnavailable, muted(t(lang, "spkNote"))]), { status: spkBadge.el });
+
     /** Validates capacity, format and duplicates before sending bt.wl.add. */
     async function addMac(): Promise<void> {
         const wl = store.get("status").bt?.whitelist ?? [];
@@ -79,9 +151,19 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
         sync();
     }
 
+    /** Updates the read-only speaker card from `status.spk`. */
+    function syncSpeaker(): void {
+        const spk = store.get("status").spk;
+        spkBadge.update(speakerBadge(lang, spk?.link));
+        spkInfo.el.hidden = !spk;
+        spkUnavailable.hidden = Boolean(spk);
+        if (spk) setTexts(spkInfo.values, speakerReadouts(lang, spk));
+    }
+
     /** Synchronizes whitelist table, Add form and pairing toggle. */
     function sync(): void {
         if (!host.alive()) return;
+        syncSpeaker();
         const caps = store.get("caps");
         const pending = store.get("pending");
         const wl = store.get("status").bt?.whitelist;

@@ -56,7 +56,19 @@ export interface StatusGroups {
         readonly rx?: number;
         readonly warn?: number;
     };
+    /** External alarm speaker (read-only, ws-protocol.md §11). Omitted fields are unknown. */
+    readonly spk?: Readonly<Partial<Record<"link" | "mac" | "fw" | "sn" | "state" | "params_src", string>>> &
+        Readonly<Partial<Record<"proto" | "caps" | "tones" | "batt" | "level" | "sound" | "hb_age_s", number>>> &
+        Readonly<Partial<Record<"chg" | "usb" | "amp_fault" | "low", boolean>>> & {
+            readonly params?: Readonly<Partial<Record<SpeakerParamKey, number>>>;
+        };
 }
+
+/** Speaker 0xB3 parameter names as sent in `status.spk.params`. */
+export const SPEAKER_PARAM_KEYS = [
+    "volume", "level1", "level2", "level3", "mute_s", "lost_tone", "delay_s", "lost_volume", "led", "vibrate",
+] as const;
+export type SpeakerParamKey = typeof SPEAKER_PARAM_KEYS[number];
 
 export type CatalogRow = readonly [configured: number, defaultMs: number, applied: number, mask: number];
 export interface Catalog {
@@ -397,7 +409,9 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         const corr = objectValue(object.corr);
         const mqtt = objectValue(object.mqtt);
         const fence = objectValue(object.fence);
+        const spk = objectValue(object.spk);
         return {
+            ...(spk && { spk: speaker(spk) }),
             ...(fence && { fence: fields(fence, {
                 set_ver: uintValue, profile_rev: uintValue, alarm: (value) => bounded(value, 2),
                 slot: (value) => { const n = intValue(value); return n !== undefined && n >= -1 && n <= 9 ? n : undefined; },
@@ -427,6 +441,25 @@ export function decodeFrame(raw: unknown): DecodedFrame {
                 state: stringValue, err: intValue, pub_ok: uintValue, pub_fail: uintValue, rx: uintValue,
                 warn: (value) => bounded(value, 2),
             }) }),
+        };
+    }
+
+    /** Reads the read-only speaker group; every field is bounded and optional. */
+    function speaker(spk: Record<string, unknown>): NonNullable<StatusGroups["spk"]> {
+        const params = objectValue(spk.params);
+        const paramReaders = {} as Record<SpeakerParamKey, (value: unknown) => number | undefined>;
+        for (const key of SPEAKER_PARAM_KEYS) paramReaders[key] = (value: unknown) => bounded(value, 65535);
+        return {
+            ...fields(spk, {
+                link: stringValue, mac: stringValue, fw: stringValue, sn: stringValue, state: stringValue,
+                params_src: stringValue,
+                proto: (value) => bounded(value, 255), caps: (value) => bounded(value, 65535),
+                tones: (value) => bounded(value, 255), batt: (value) => bounded(value, 100),
+                level: (value) => bounded(value, 255), sound: (value) => bounded(value, 255),
+                hb_age_s: (value) => bounded(value, 65535),
+                chg: boolValue, usb: boolValue, amp_fault: boolValue, low: boolValue,
+            }),
+            ...(params && { params: fields(params, paramReaders) }),
         };
     }
 
