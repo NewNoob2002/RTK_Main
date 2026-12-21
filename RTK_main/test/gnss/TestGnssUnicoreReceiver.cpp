@@ -179,6 +179,39 @@ static void testMatchProbe()
     TEST_ASSERT_FALSE(unicoreDrv().matchProbe(demux::unicore_hash::kDecoder, otherFrame, result));
 }
 
+/**
+ * @brief 型号字段带 '-' 变体后缀时按基础型号识别（实板 UM981 回 "UM981-02"）；单线程测试。
+ * @note 回归：精确匹配曾让 "UM981-02" 落入 UM9 兜底被误判为 UM980。
+ */
+static void testMatchModelSuffix()
+{
+    struct Case {
+        const char *model;
+        gnss::Model expect;
+    };
+    const std::array<Case, 5> cases = {{
+        {"UM981-02", gnss::Model::kUm981},
+        {"UM982-01", gnss::Model::kUm982},
+        {"UM980-01", gnss::Model::kUm980},
+        {"CM680-01", gnss::Model::kCm680},
+        {"UM9810", gnss::Model::kUm980}, // 无 '-' 边界：不算 UM981，走 UM9 兜底
+    }};
+    for (const Case &c : cases) {
+        const std::string version =
+            std::string("#VERSIONA,92,GPS,FINE,2450,98791600,0,0,18,90;\"") + c.model +
+            "\",\"R4.10Build12860\",\"HRPT00-S10C-P\","
+            "\"2310415000015-O322A5232000692\",\"ff3b66935ad519dd\","
+            "\"2024/02/23\"*359c6500";
+        gnss::ProbeResult result{};
+        TEST_ASSERT_TRUE_MESSAGE(
+            unicoreDrv().matchProbe(demux::unicore_hash::kDecoder, bytesOf(version), result),
+            c.model);
+        TEST_ASSERT_EQUAL_MESSAGE(static_cast<int>(c.expect), static_cast<int>(result.model),
+                                  c.model);
+        TEST_ASSERT_EQUAL_STRING("R4.10Build12860", result.fwVersion.data());
+    }
+}
+
 /** @brief 实板 CM680 版本帧须精确识别，并切到 Optisens 叶子类；单线程测试。 */
 static void testMatchCm680()
 {
@@ -1019,6 +1052,7 @@ int main(int, char **)
     RUN_TEST(testResponseRejectsAndWindow);
     RUN_TEST(testBuildProbe);
     RUN_TEST(testMatchProbe);
+    RUN_TEST(testMatchModelSuffix);
     RUN_TEST(testMatchCm680);
     RUN_TEST(testRoverScript);
     RUN_TEST(testCm680Configuration);

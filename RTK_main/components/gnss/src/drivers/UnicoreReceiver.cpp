@@ -135,6 +135,23 @@ void fillProbeResult(Model model, std::span<const uint8_t> fwText, ProbeResult &
 }
 
 /**
+ * @brief 型号字段是否为指定基础型号：完全相等，或基础型号后紧跟 '-' 变体后缀。
+ * @param text: VERSIONA 里第一个引号字段。
+ * @param base: 基础型号（如 "UM981"）。
+ * @retval true: "UM981" 或 "UM981-02" 这类带变体后缀的写法。
+ * @retval false: 不匹配；"UM9810" 等后接其他字符的不算，避免把别的型号吞掉。
+ * @note 实板 UM981 回 "UM981-02"（2024/02/23 固件 R4.10Build12860），精确匹配会落入 UM9 兜底被误判为 UM980。
+ */
+bool modelIs(std::span<const uint8_t> text, std::string_view base) noexcept
+{
+    if (!ascii::quotedStartsWith(text, base)) {
+        return false;
+    }
+    // '-' 为 ASCII 0x2D，转 uint8_t 不丢值。
+    return (text.size() == base.size()) || (text[base.size()] == static_cast<uint8_t>('-'));
+}
+
+/**
  * @brief 从版本文本识别 UM9xx 和兼容 Unicore 的 CM680（ADR-0012 §2.9）。
  * @param text: VERSIONA 里第一个引号字段。
  * @retval model: 识别出的型号。
@@ -143,16 +160,17 @@ void fillProbeResult(Model model, std::span<const uint8_t> fwText, ProbeResult &
  */
 std::optional<Model> modelFromText(std::span<const uint8_t> text) noexcept
 {
-    if (ascii::quotedEquals(text, "UM982")) {
+    if (modelIs(text, "UM982")) {
         return Model::kUm982;
     }
-    if (ascii::quotedEquals(text, "UM981")) {
+    if (modelIs(text, "UM981")) {
         return Model::kUm981;
     }
-    if (ascii::quotedEquals(text, "CM680")) {
+    if (modelIs(text, "CM680")) {
         return Model::kCm680;
     }
-    if (ascii::quotedEquals(text, "UM980") || ascii::quotedStartsWith(text, "UM9")) {
+    // 其余 UM9 开头（含 "UM980-xx"）沿用 UM980 基准型号兜底。
+    if (ascii::quotedStartsWith(text, "UM9")) {
         return Model::kUm980;
     }
     return std::nullopt;
