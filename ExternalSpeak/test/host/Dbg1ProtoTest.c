@@ -60,7 +60,8 @@ static void test_golden_hello_and_multiplex(void)
 static void test_hello_response_and_product_id(void)
 {
     uint8_t body[64];
-    const uint32_t caps = DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ | DBG1_CAP_REBOOT;
+    const uint32_t caps =
+        DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ | DBG1_CAP_REBOOT;
     const size_t body_len = dbg1_encode_hello(body, sizeof(body), caps, "extspeaker");
     assert(body_len == 21U);
     assert(body[0] == 1U && body[1] == 0U);
@@ -69,8 +70,8 @@ static void test_hello_response_and_product_id(void)
     assert(memcmp(body + 11, "extspeaker", 10U) == 0);
 
     uint8_t frame[DBG1_MAX_FRAME];
-    const size_t frame_len =
-        dbg1_encode_response(frame, sizeof(frame), DBG1_CMD_HELLO, 7U, DBG1_STATUS_OK, body, body_len);
+    const size_t frame_len = dbg1_encode_response(frame, sizeof(frame), DBG1_CMD_HELLO, 7U,
+                                                  DBG1_STATUS_OK, body, body_len);
     assert(frame_len == DBG1_HEADER_SIZE + 2U + body_len + DBG1_CRC_SIZE);
 
     dbg1_parser_t parser;
@@ -146,10 +147,68 @@ static void test_telemetry_config_and_scan_pagination(void)
     }
     assert(tag_count == 8U);
 
-    uint8_t cfg[64];
-    const size_t cfg_len = dbg1_encode_config_list(cfg, sizeof(cfg), 0U, 75U, 60U);
-    assert(cfg_len == 2U + 22U + 12U);
-    assert(cfg[0] == 1U && cfg[1] == 1U);
+    uint8_t cfg[128];
+    const dbg1_config_values_t cfg_vals = {
+        .volume = 75U,
+        .default_volume = 60U,
+        .prompt_enable = 1U,
+        .default_prompt_enable = 1U,
+        .prompt_volume = 35U,
+        .default_prompt_volume = 40U,
+    };
+    const size_t cfg_len = dbg1_encode_config_list(cfg, sizeof(cfg), 0U, &cfg_vals);
+    assert(cfg_len == 2U + (22U + 12U) + (22U + 13U) + (22U + 13U));
+    assert(cfg[0] == 3U && cfg[1] == 3U);
+
+    // 验证配置键分页与越界/RESET 默认值。
+    uint8_t small_cfg[40];
+    const size_t sp1 = dbg1_encode_config_list(small_cfg, sizeof(small_cfg), 0U, &cfg_vals);
+    assert(sp1 == 2U + 22U + 12U && small_cfg[0] == 3U && small_cfg[1] == 1U);
+    const size_t sp2 = dbg1_encode_config_list(small_cfg, sizeof(small_cfg), 1U, &cfg_vals);
+    assert(sp2 == 2U + 22U + 13U && small_cfg[0] == 3U && small_cfg[1] == 1U);
+    const size_t sp3 = dbg1_encode_config_list(small_cfg, sizeof(small_cfg), 3U, &cfg_vals);
+    assert(sp3 == 2U && small_cfg[0] == 3U && small_cfg[1] == 0U);
+
+    uint16_t st = DBG1_STATUS_OK;
+    assert(dbg1_config_validate(DBG1_CONFIG_KEY_VOLUME, 0, &st) && st == DBG1_STATUS_OK);
+    assert(dbg1_config_validate(DBG1_CONFIG_KEY_VOLUME, 100, &st) && st == DBG1_STATUS_OK);
+    assert(!dbg1_config_validate(DBG1_CONFIG_KEY_VOLUME, -1, &st) &&
+           st == DBG1_STATUS_OUT_OF_RANGE);
+    assert(!dbg1_config_validate(DBG1_CONFIG_KEY_VOLUME, 101, &st) &&
+           st == DBG1_STATUS_OUT_OF_RANGE);
+    assert(dbg1_config_validate(DBG1_CONFIG_KEY_PROMPT_ENABLE, 0, &st) && st == DBG1_STATUS_OK);
+    assert(dbg1_config_validate(DBG1_CONFIG_KEY_PROMPT_ENABLE, 1, &st) && st == DBG1_STATUS_OK);
+    assert(!dbg1_config_validate(DBG1_CONFIG_KEY_PROMPT_ENABLE, 2, &st) &&
+           st == DBG1_STATUS_OUT_OF_RANGE);
+    assert(dbg1_config_validate(DBG1_CONFIG_KEY_PROMPT_VOLUME, 0, &st) && st == DBG1_STATUS_OK);
+    assert(dbg1_config_validate(DBG1_CONFIG_KEY_PROMPT_VOLUME, 100, &st) && st == DBG1_STATUS_OK);
+    assert(!dbg1_config_validate(DBG1_CONFIG_KEY_PROMPT_VOLUME, 101, &st) &&
+           st == DBG1_STATUS_OUT_OF_RANGE);
+    assert(!dbg1_config_validate(99U, 0, &st) && st == DBG1_STATUS_UNKNOWN_KEY);
+
+    // 验证逐项字段编码（key 2 prompt.enable 与 key 3 prompt.volume）。
+    const uint8_t *e2 = cfg + 2U + 22U + 12U;
+    assert(e2[0] == DBG1_CONFIG_KEY_PROMPT_ENABLE && e2[1] == 0U);
+    assert(e2[8] == 1U && e2[12] == 1U && e2[16] == 1U); // max=1, def=1, cur=1
+    assert(e2[21] == 13U && memcmp(e2 + 22, "prompt.enable", 13U) == 0);
+    const uint8_t *e3 = e2 + 22U + 13U;
+    assert(e3[0] == DBG1_CONFIG_KEY_PROMPT_VOLUME && e3[1] == 0U);
+    assert(e3[8] == 100U && e3[12] == 40U && e3[16] == 35U); // max=100, def=40, cur=35
+    assert(e3[21] == 13U && memcmp(e3 + 22, "prompt.volume", 13U) == 0);
+
+    // 验证 RESET 默认值编码。
+    const dbg1_config_values_t reset_vals = {
+        .volume = 60U,
+        .default_volume = 60U,
+        .prompt_enable = 1U,
+        .default_prompt_enable = 1U,
+        .prompt_volume = 40U,
+        .default_prompt_volume = 40U,
+    };
+    assert(dbg1_encode_config_list(cfg, sizeof(cfg), 0U, &reset_vals) == cfg_len);
+    assert(cfg[2U + 16U] == 60U);
+    assert(e2[16] == 1U);
+    assert(e3[16] == 40U);
 
     dbg1_scan_entry_t entries[2] = {
         {.mac = {1, 2, 3, 4, 5, 6}, .rssi = -55, .name = "RTK-BASE-01"},

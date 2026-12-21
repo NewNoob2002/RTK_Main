@@ -3,6 +3,7 @@
 #include "Audio.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -30,12 +31,16 @@ static const char *const s_tag = "audio";
 typedef struct {
     alarm_tone_t tone;
     uint8_t volume;
+    prompt_id_t prompt_id;
+    uint32_t prompt_seq;
+    uint8_t prompt_volume;
     bool shutdown;
 } audio_command_t;
 
 static i2s_chan_handle_t s_tx;
 static bool s_pins_ready;
 static bool s_started;
+static _Atomic uint32_t s_prompt_done_seq;
 static StaticTask_t s_task;
 static StackType_t s_stack[AUDIO_STACK / sizeof(StackType_t)];
 static StaticQueue_t s_command_control;
@@ -91,44 +96,14 @@ static bool rails_on(void)
 }
 
 /**
- * @brief 返回一个采样时刻的音频频率，0 表示停顿
- * @param tone: 当前音型
- * @param sample: 音型开始后的采样计数
- * @retval 频率 Hz
- */
-static float frequency(alarm_tone_t tone, uint32_t sample)
-{
-    switch (tone) {
-    case ALARM_TONE_SLOW:
-        return (sample % SAMPLE_RATE < SAMPLE_RATE / 5U) ? 2000.0f : 0.0f;
-    case ALARM_TONE_FAST:
-        return (sample % (SAMPLE_RATE * 3U / 10U) < SAMPLE_RATE * 3U / 20U) ? 2500.0f : 0.0f;
-    case ALARM_TONE_SIREN: {
-        const float position = (float)(sample % SAMPLE_RATE) / (float)SAMPLE_RATE;
-        return 1600.0f - 1600.0f * fabsf(position - 0.5f);
-    }
-    case ALARM_TONE_LOST: {
-        const uint32_t position = sample % (SAMPLE_RATE * 26U / 10U);
-        if (position < SAMPLE_RATE * 3U / 10U) {
-            return 1000.0f;
-        }
-        return (position < SAMPLE_RATE * 6U / 10U) ? 1500.0f : 0.0f;
-    }
-    case ALARM_TONE_SILENT:
-    default:
-        return 0.0f;
-    }
-}
-
-/**
- * @brief 合成一个立体声块，两路相同以适配 MAX98357A 的混音档
+ * @brief 合成一个高优先级音型的立体声块，两路相同以适配 MAX98357A 的混音档
  * @param command: 本块音型和音量
  * @param sample: 音型的当前采样位置，按共同周期回绕
  * @param phase: 正弦相位，跨块连续
  * @retval true 本块需要功放
  * @retval false 本块静音
  */
-static bool render(const audio_command_t *command, uint32_t *sample, float *phase)
+static bool render_tone(const audio_command_t *command, uint32_t *sample, float *phase)
 {
     if (command->tone == ALARM_TONE_SILENT || command->volume == 0U) {
         memset(s_pcm, 0, sizeof(s_pcm));
@@ -137,7 +112,7 @@ static bool render(const audio_command_t *command, uint32_t *sample, float *phas
     const float amplitude = 32767.0f * (float)command->volume / 100.0f;
     bool sounding = false;
     for (size_t frame = 0; frame < BLOCK_FRAMES; ++frame) {
-        const float hz = frequency(command->tone, *sample);
+        const float hz = prompt_tone_frequency(command->tone, *sample, SAMPLE_RATE);
         int16_t value = 0;
         if (hz > 0.0f) {
             sounding = true;
@@ -160,6 +135,72 @@ static bool render(const audio_command_t *command, uint32_t *sample, float *phas
 }
 
 /**
+ * @brief 合成一个提示音的立体声块
+ * @param id: 提示音编号
+ * @param volume: 提示音生效音量 0～100
+ * @param sample: 当前提示音采样计数
+ * @param phase: 正弦相位，跨块连续
+ * @param finished: 本块内已播放到片段末尾时置 true
+ * @retval true 本块需要功放
+ * @retval false 本块静音
+ */
+static bool render_prompt(prompt_id_t id, uint8_t volume, uint32_t *sample, float *phase,
+                          bool *finished)
+{
+    *finished = false;
+    if (id == PROMPT_NONE || volume == 0U) {
+        memset(s_pcm, 0, sizeof(s_pcm));
+        *finished = true;
+        return false;
+    }
+    const float amplitude = 32767.0f * (float)volume / 100.0f;
+    bool sounding = false;
+    for (size_t frame = 0; frame < BLOCK_FRAMES; ++frame) {
+        float hz = 0.0f;
+        if (!prompt_clip_frequency(id, *sample, SAMPLE_RATE, &hz)) {
+            s_pcm[frame * 2U] = 0;
+            s_pcm[frame * 2U + 1U] = 0;
+            *finished = true;
+            continue;
+        }
+        int16_t value = 0;
+        if (hz > 0.0f) {
+            sounding = true;
+            value = (int16_t)(amplitude * sinf(*phase));
+            *phase += TWO_PI * hz / (float)SAMPLE_RATE;
+            if (*phase >= TWO_PI) {
+                *phase -= TWO_PI;
+            }
+        } else {
+            *phase = 0.0f;
+        }
+        s_pcm[frame * 2U] = value;
+        s_pcm[frame * 2U + 1U] = value;
+        ++*sample;
+    }
+    return sounding;
+}
+
+/**
+ * @brief 上报提示音完成或被中止并复位播放态
+ * @param active_id: 当前提示音编号指针
+ * @param active_seq: 当前提示音序号指针
+ * @param prompt_sample: 提示音采样计数指针
+ * @param prompt_phase: 提示音相位指针
+ */
+static void finish_prompt(prompt_id_t *active_id, uint32_t *active_seq, uint32_t *prompt_sample,
+                          float *prompt_phase)
+{
+    if (*active_seq != 0U) {
+        atomic_store_explicit(&s_prompt_done_seq, *active_seq, memory_order_release);
+    }
+    *active_id = PROMPT_NONE;
+    *active_seq = 0U;
+    *prompt_sample = 0U;
+    *prompt_phase = 0.0f;
+}
+
+/**
  * @brief 按 DMA 节拍生成音频并维护功放闲置时长
  * @param unused: 未使用
  */
@@ -169,6 +210,10 @@ static void audio_task(void *unused)
     audio_command_t current = {0};
     uint32_t sample = 0;
     float phase = 0.0f;
+    prompt_id_t active_prompt_id = PROMPT_NONE;
+    uint32_t active_prompt_seq = 0U;
+    uint32_t prompt_sample = 0U;
+    float prompt_phase = 0.0f;
     bool powered = false;
     bool shutdown = false;
     TickType_t last_sound = 0;
@@ -176,6 +221,7 @@ static void audio_task(void *unused)
         audio_command_t command = {0};
         if (xQueueReceive(s_commands, &command, 0) == pdPASS) {
             if (command.shutdown) {
+                finish_prompt(&active_prompt_id, &active_prompt_seq, &prompt_sample, &prompt_phase);
                 shutdown = true;
                 const bool safe = rails_off();
                 xQueueOverwrite(s_replies, &safe);
@@ -184,13 +230,53 @@ static void audio_task(void *unused)
                 sample = 0;
                 phase = 0.0f;
             }
+            if (!shutdown) {
+                if (command.tone != ALARM_TONE_SILENT) {
+                    // 高优先级音型双保险：立即中止在播提示，只播音型。
+                    if (active_prompt_seq != 0U) {
+                        finish_prompt(&active_prompt_id, &active_prompt_seq, &prompt_sample,
+                                      &prompt_phase);
+                    }
+                } else if (command.prompt_id == PROMPT_NONE || command.prompt_seq == 0U) {
+                    if (active_prompt_seq != 0U) {
+                        finish_prompt(&active_prompt_id, &active_prompt_seq, &prompt_sample,
+                                      &prompt_phase);
+                    }
+                } else if (command.prompt_seq != active_prompt_seq &&
+                           command.prompt_seq !=
+                               atomic_load_explicit(&s_prompt_done_seq, memory_order_relaxed)) {
+                    if (command.prompt_volume == 0U) {
+                        active_prompt_id = PROMPT_NONE;
+                        active_prompt_seq = command.prompt_seq;
+                        finish_prompt(&active_prompt_id, &active_prompt_seq, &prompt_sample,
+                                      &prompt_phase);
+                    } else {
+                        active_prompt_id = command.prompt_id;
+                        active_prompt_seq = command.prompt_seq;
+                        prompt_sample = 0U;
+                        prompt_phase = 0.0f;
+                    }
+                }
+            }
             current = command;
         }
         if (shutdown) {
             vTaskDelay(pdMS_TO_TICKS(5U));
             continue;
         }
-        const bool sounding = render(&current, &sample, &phase);
+        bool sounding = false;
+        if (current.tone != ALARM_TONE_SILENT) {
+            sounding = render_tone(&current, &sample, &phase);
+        } else if (active_prompt_id != PROMPT_NONE && active_prompt_seq != 0U) {
+            bool finished = false;
+            sounding = render_prompt(active_prompt_id, current.prompt_volume, &prompt_sample,
+                                     &prompt_phase, &finished);
+            if (finished) {
+                finish_prompt(&active_prompt_id, &active_prompt_seq, &prompt_sample, &prompt_phase);
+            }
+        } else {
+            memset(s_pcm, 0, sizeof(s_pcm));
+        }
         if (sounding) {
             if (!powered) {
                 powered = rails_on();
@@ -238,6 +324,7 @@ bool audio_start(void)
                 .din = I2S_GPIO_UNUSED,
             },
     };
+    atomic_init(&s_prompt_done_seq, 0U);
     s_commands = xQueueCreateStatic(1, sizeof(audio_command_t), s_command_data, &s_command_control);
     s_replies = xQueueCreateStatic(1, sizeof(bool), s_reply_data, &s_reply_control);
     if (s_commands == NULL || s_replies == NULL) {
@@ -266,10 +353,27 @@ bool audio_start(void)
 
 void audio_set(alarm_tone_t tone, uint8_t volume)
 {
+    audio_set_prompt(tone, volume, PROMPT_NONE, 0U, 0U);
+}
+
+void audio_set_prompt(alarm_tone_t tone, uint8_t volume, prompt_id_t prompt_id, uint32_t prompt_seq,
+                      uint8_t prompt_volume)
+{
     if (s_started) {
-        const audio_command_t command = {.tone = tone, .volume = volume};
+        const audio_command_t command = {
+            .tone = tone,
+            .volume = volume,
+            .prompt_id = prompt_id,
+            .prompt_seq = prompt_seq,
+            .prompt_volume = prompt_volume,
+        };
         xQueueOverwrite(s_commands, &command);
     }
+}
+
+uint32_t audio_prompt_done_seq(void)
+{
+    return atomic_load_explicit(&s_prompt_done_seq, memory_order_acquire);
 }
 
 bool audio_shutdown(void)

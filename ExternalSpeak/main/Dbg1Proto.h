@@ -66,7 +66,19 @@ extern "C" {
 #define DBG1_TAG_FIRMWARE_VERSION 0x74U
 #define DBG1_TAG_SCAN_STATE       0x75U
 
-#define DBG1_CONFIG_KEY_VOLUME 1U
+#define DBG1_CONFIG_KEY_VOLUME        1U
+#define DBG1_CONFIG_KEY_PROMPT_ENABLE 2U
+#define DBG1_CONFIG_KEY_PROMPT_VOLUME 3U
+
+/** @brief CONFIG_LIST 编码所需的全部配置当前值与默认值 */
+typedef struct {
+    uint8_t volume;
+    uint8_t default_volume;
+    uint8_t prompt_enable;
+    uint8_t default_prompt_enable;
+    uint8_t prompt_volume;
+    uint8_t default_prompt_volume;
+} dbg1_config_values_t;
 
 #define DBG1_SCAN_NAME_MAX 32U
 #define DBG1_BT_NAME_MAX   24U
@@ -160,9 +172,26 @@ size_t dbg1_encode_hello(uint8_t *out, size_t cap, uint32_t capabilities, const 
 /** @brief 编码 ExternalSpeak 遥测 TLV 序列 */
 size_t dbg1_encode_telemetry(uint8_t *out, size_t cap, const dbg1_telemetry_snapshot_t *snap);
 
-/** @brief 编码 CONFIG_LIST 单页（仅 audio.volume） */
-size_t dbg1_encode_config_list(uint8_t *out, size_t cap, uint8_t start, uint8_t current_volume,
-                               uint8_t default_volume);
+/**
+ * @brief 编码 CONFIG_LIST 分页响应（audio.volume / prompt.enable / prompt.volume）
+ * @param out: 输出缓冲
+ * @param cap: 输出缓冲容量
+ * @param start: 起始条目索引
+ * @param values: 当前值与默认值快照
+ * @retval 写入字节数，失败返回 0
+ */
+size_t dbg1_encode_config_list(uint8_t *out, size_t cap, uint8_t start,
+                               const dbg1_config_values_t *values);
+
+/**
+ * @brief 校验 DBG1 配置键与取值范围
+ * @param key: 配置键编号
+ * @param value: 待写入有符号 32 位值
+ * @param out_status: 输出 DBG1 状态码
+ * @retval true 合法
+ * @retval false 未知键或越界
+ */
+bool dbg1_config_validate(uint16_t key, int32_t value, uint16_t *out_status);
 
 /** @brief 编码蓝牙扫描结果分页响应体 */
 size_t dbg1_encode_scan_results(uint8_t *out, size_t cap, bool scanning,
