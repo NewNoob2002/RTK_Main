@@ -2,6 +2,7 @@
 // 启动期由组合根初始化一次；poll 与命令只在 kLink 执行器任务；蓝牙 API 可阻塞，非 ISR 安全。
 #include "board/PowerLogic.hpp"
 #include "modules/bt_link/SpeakerV2.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "modules/bt_link/BtLinkModule.hpp"
 #include "modules/bt_link/BtLinkModulePrivate.hpp"
 #include "ConfigServiceRoutes.hpp"
@@ -1556,28 +1557,10 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
 core::PhoneSpeakerStatus BtLinkModule::onReadSpeakerStatus(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
-    core::PhoneSpeakerStatus out{};
     if ((self == nullptr) || (self->context_ == nullptr)) {
-        return out;
+        return speaker_status::encodePhone(SpeakerSnapshot{}, 0U);
     }
-    const auto snap = self->context_->data.speakerStatus.read();
-    out[0] = 1U;
-    out[1] = snap.link;
-    out[2] = snap.battery;
-    out[3] = snap.localState;
-    out[4] = snap.powerFlags;
-    out[5] = snap.proto;
-    out[6] = static_cast<uint8_t>(snap.caps);
-    out[7] = static_cast<uint8_t>(snap.caps >> 8U);
-    out[8] = snap.tones;
-    out[9] = snap.paramsState;
-    std::copy(snap.mac.bytes.begin(), snap.mac.bytes.end(), out.begin() + 10U);
-    std::copy(snap.fw.begin(), snap.fw.end(), out.begin() + 16U);
-    std::copy(snap.serial.begin(), snap.serial.end(), out.begin() + 28U);
-    std::copy(snap.params.begin(), snap.params.end(), out.begin() + 44U);
-    out[60] = snap.level;
-    out[61] = snap.sound;
-    return out;
+    return speaker_status::encodePhone(self->context_->data.speakerStatus.read(), rtos::nowMs());
 }
 
 std::string_view BtLinkModule::deviceSn() const noexcept
@@ -2046,22 +2029,44 @@ void BtLinkModule::wait(uint32_t maxMs) noexcept
 }
 
 namespace {
-/** @brief 同步外置喇叭 0xB3 提示参数；未获 ACK 时按有界周期重试，不阻断 0x40 推送。
+/** @brief P2 未显式设置时回读喇叭 0xB3 参数（只 QUERY，不 SET），无应答时有界重试。
+ * @param tx: 蓝牙传输层。 @param now: 单调毫秒。 @note 仅 kLink。 */
+void querySpeakerParams(core::Transport &tx, uint32_t now) noexcept
+{
+    auto &sp = speaker::s_state;
+    if (sp.queried) {
+        return;
+    }
+    const bool due = !sp.queryPending || (sp.retries < speaker::kMaxParamRetries &&
+                                          now - sp.sentAtMs >= speaker::kParamRetryMs);
+    if (!due || !speaker::send(tx, SPK_PARAMS, proto::msg_type::kQuery, {})) {
+        return;
+    }
+    if (sp.queryPending) {
+        ++sp.retries;
+    }
+    sp.queryPending = true;
+    sp.sentAtMs = now;
+    // 参数步骤已开始：之后 0x40 状态变化可立即补发（与 SET 路径一致）。
+    if (!sp.configured) {
+        core::s_speaker.force = true;
+        sp.configured = true;
+    }
+}
+
+/** @brief 同步外置喇叭 0xB3 提示参数；P2 显式设置时下发 SET 并在未获 ACK 时有界重试，
+ * 否则改为回读喇叭参数（alarm_protocol.md §4.5）。两条路径都不阻断 0x40 推送。
  * @param tx: 蓝牙传输层。 @param data: 数据中心。 @param now: 单调毫秒。 @note 仅 kLink。 */
 void syncSpeakerParams(core::Transport &tx, const data::DataCenter &data, uint32_t now) noexcept
 {
+    if (!data.speakerParamsExplicit.load(std::memory_order_acquire)) {
+        querySpeakerParams(tx, now);
+        return;
+    }
     auto &sp = speaker::s_state;
     uint32_t revision{};
     const auto cfg = data.speakerParams.read(revision);
-    if (!data.speakerParamsExplicit.load(std::memory_order_acquire) && !sp.queried &&
-        !sp.queryPending) {
-        if (speaker::send(tx, SPK_PARAMS, proto::msg_type::kQuery, {})) {
-            sp.queryPending = true;
-            sp.sentAtMs = now;
-        }
-        return;
-    }
-    const bool newRevision = !sp.configured || revision != sp.sentRevision;
+    const bool newRevision = !sp.configured || sp.sentRevision == 0U || revision != sp.sentRevision;
     const bool dueRetry = !newRevision && !sp.acked && sp.retries < speaker::kMaxParamRetries &&
                           now - sp.sentAtMs >= speaker::kParamRetryMs;
     if (!newRevision && !dueRetry) {
@@ -2093,8 +2098,6 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
     auto &tx = *transport_;
     auto &ext = core::s_speaker;
     auto &sp = speaker::s_state;
-    uint32_t speakerRevision{};
-    const auto speakerConfig = ctx().data.speakerParams.read(speakerRevision);
     const auto fenceSnap = ctx().data.fenceAlarm.read();
     sp.slot = fenceSnap.hasAlarm ? fenceSnap.slot : UINT8_MAX;
     sp.sound = fenceSnap.hasAlarm ? fenceSnap.sound : UINT8_MAX;
@@ -2116,7 +2119,11 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
         sp.configured = false;
         sp.acked = false;
         sp.retries = 0U;
+        sp.queried = false;
+        sp.queryPending = false;
+        sp.sentRevision = 0U;
         sp.pairing = pairing;
+        publishSpeakerStatus(now);
         return;
     }
     if (pairing && !sp.pairing) {
@@ -2145,22 +2152,74 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
         ext.force = true;
         sp.previous = snapshot;
     }
-    auto speakerStatus = ctx().data.speakerStatus.read();
-    speakerStatus.link = ext.active() ? 3U : 1U;
-    speakerStatus.mac = {};
-    speakerStatus.proto = 2U;
-    speakerStatus.paramsState = ctx().data.speakerParamsExplicit.load(std::memory_order_acquire)
-                                    ? (sp.acked ? 3U : 2U)
-                                    : (sp.queried ? 1U : 0U);
-    const auto &effective = speakerRevision == 0U ? sp.effective : speakerConfig;
-    std::array<uint8_t, SPK_PARAMS_LEN> effectiveBytes{};
-    if (spk_encode_params(&effective, effectiveBytes.data(), effectiveBytes.size()) != 0U) {
-        speakerStatus.params = effectiveBytes;
-    }
-    speakerStatus.level = alarm.level();
-    speakerStatus.sound = sp.sound;
-    ctx().data.speakerStatus.write(speakerStatus);
+    publishSpeakerStatus(now);
     sp.pairing = pairing;
+}
+
+void BtLinkModule::publishSpeakerStatus(uint32_t now) noexcept
+{
+    static_cast<void>(now);
+    const auto &sp = speaker::s_state;
+    const auto &ext = core::s_speaker;
+    auto snap = ctx().data.speakerStatus.read();
+    const auto previous = snap;
+    // 同一时刻只有一台报警器在线（alarm_protocol.md §1）：取第一个 ALARM 角色会话。
+    const SessionEntry *online = nullptr;
+    for (const auto &entry : sessions_) {
+        if (entry.used && link_manager_.role(entry.handle) == core::Role::kAlarm) {
+            online = &entry;
+            break;
+        }
+    }
+    if (online != nullptr) {
+        snap.mac = online->addr;
+        const bool v2 = ext.active() && ext.peer == online->handle;
+        snap.link = v2 ? SpeakerLink::kOnlineV2 : SpeakerLink::kOnlineV1;
+    } else {
+        const bool paired = !link_manager_.whitelist().empty() || snap.mac != core::BtAddr{};
+        snap.link = paired ? SpeakerLink::kOffline : SpeakerLink::kNone;
+        speaker::s_state.heartbeatValid = false;
+    }
+    if (online != nullptr && sp.heartbeatValid) {
+        snap.battery = sp.heartbeat.base.battery_pct;
+        snap.localState = sp.heartbeat.base.local_state;
+        // v1 报警器 [4] 为保留 0，只有 v2 会话才解释为供电标志。
+        snap.powerFlags =
+            snap.link == SpeakerLink::kOnlineV2 ? sp.heartbeat.power_flags : kSpeakerUnknown;
+        snap.heartbeatValid = true;
+        snap.heartbeatMs = sp.heartbeatMs;
+    } else {
+        snap.battery = kSpeakerUnknown;
+        snap.localState = kSpeakerUnknown;
+        snap.powerFlags = kSpeakerUnknown;
+        snap.heartbeatValid = false;
+        snap.heartbeatMs = 0U;
+    }
+    if (sp.helloValid) {
+        snap.proto = sp.hello.version;
+        snap.caps = sp.hello.caps;
+        snap.tones = sp.hello.tone_count;
+        std::ranges::copy(sp.hello.fw, snap.fw.begin());
+        std::ranges::copy(sp.hello.serial, snap.serial.begin());
+    }
+    if (ctx().data.speakerParamsExplicit.load(std::memory_order_acquire)) {
+        snap.params = ctx().data.speakerParams.read();
+        const bool acked = snap.link == SpeakerLink::kOnlineV2 && sp.configured && sp.acked &&
+                           sp.ackedRevision == sp.sentRevision;
+        snap.paramsSrc = acked ? SpeakerParamsSrc::kP2Acked : SpeakerParamsSrc::kP2Pending;
+    } else if (sp.readbackValid) {
+        snap.params = sp.readback;
+        snap.paramsSrc = SpeakerParamsSrc::kSpeaker;
+    } else {
+        snap.params = ctx().data.speakerParams.read();
+        snap.paramsSrc = SpeakerParamsSrc::kUnknown;
+    }
+    const bool v2Online = snap.link == SpeakerLink::kOnlineV2;
+    snap.level = v2Online ? sp.txLevel : 0U;
+    snap.sound = v2Online ? sp.txSound : kSpeakerUnknown;
+    if (!speaker_status::sameSnapshot(snap, previous)) {
+        ctx().data.speakerStatus.write(snap);
+    }
 }
 
 bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept

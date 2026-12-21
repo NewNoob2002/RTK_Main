@@ -33,9 +33,19 @@ struct State {
     uint32_t ackedRevision{};
     uint32_t sentAtMs{};
     std::array<uint8_t, kSnapshotBytes> previous{};
-    spk_params_t effective{80U, {0U, 0U, 0U}, 300U, 0U, 10U, 255U, 1U, 1U};
-    bool queried{};
-    bool queryPending{};
+    // 参数回读（P2 未显式设置时只 QUERY，不 SET；alarm_protocol.md §4.5）。
+    bool queried{};       // 本次会话已收到 0xB3 查询应答
+    bool queryPending{};  // 已发 QUERY，等待应答
+    bool readbackValid{}; // readback 有效（跨会话保留，供离线显示与单字段合并）
+    spk_params_t readback{};
+    // 0x45/网页快照的数据源（kLink 独占）。
+    uint8_t txLevel{};          // 最近编码进 0x40 的 level
+    uint8_t txSound{UINT8_MAX}; // 最近编码进 0x40 的 sound
+    spk_hello_t hello{};        // 最近一次被接受的 HELLO
+    bool helloValid{};
+    spk_heartbeat_t heartbeat{}; // 本次在线会话最近一次心跳（含 power_flags）
+    bool heartbeatValid{};
+    uint32_t heartbeatMs{};
 };
 inline constinit State s_state{};
 
@@ -66,6 +76,11 @@ inline bool encode(const proto::alarm::Status &s, uint8_t type, core::Reply &rep
     }
     reply.len = spk_frame(reply.buf.data(), reply.buf.size(), DEV_PROTO_ALARM_MSG_STATUS,
                           proto::sender::kDevice, type, data.data(), data.size());
+    if (reply.len != 0U) {
+        // 记录实际下发给喇叭的等级与音型，供 0x45 @60/@61 与网页显示。
+        s_state.txLevel = v.base.level;
+        s_state.txSound = v.sound;
+    }
     return reply.len != 0U;
 }
 
@@ -104,11 +119,14 @@ inline core::DispatchResult hello(const void *self, const proto::FrameView &fram
         s_state.queryPending = false;
         s_state.retries = 0U;
         s_state.removed = false;
+        s_state.hello = req;
+        s_state.helloValid = true;
     }
     return core::DispatchResult::kReply;
 }
 
-/** @brief 处理喇叭对 SPK_PARAMS (0xB3) 的持久化应答，仅成功码 1 确认当前版本。
+/** @brief 处理喇叭对 SPK_PARAMS (0xB3) 的应答：SET 应答仅成功码 1 确认当前版本；
+ * QUERY 应答（等待中且 ≥16 B）记为回读值，失败码或短载荷忽略并由重试补发。
  * @param frame: 收到的应答帧。 @retval core::DispatchResult::kNoReply 总是无后续回复。 */
 inline core::DispatchResult paramsAck(const void *, const proto::FrameView &frame, uint32_t,
                                       core::Reply &) noexcept
@@ -119,12 +137,15 @@ inline core::DispatchResult paramsAck(const void *, const proto::FrameView &fram
         s_state.acked = true;
         s_state.ackedRevision = s_state.sentRevision;
         s_state.retries = 0U;
-    } else if (frame.sender == DEV_PROTO_SENDER_ALARM && frame.type == proto::msg_type::kQueryRes) {
+    } else if (frame.sender == DEV_PROTO_SENDER_ALARM && core::s_speaker.active() &&
+               frame.type == proto::msg_type::kQueryRes && s_state.queryPending) {
         spk_params_t params{};
         if (spk_decode_params(frame.payload.data(), frame.payload.size(), &params)) {
-            s_state.effective = params;
+            s_state.readback = params;
+            s_state.readbackValid = true;
             s_state.queried = true;
             s_state.queryPending = false;
+            s_state.retries = 0U;
         }
     }
     return core::DispatchResult::kNoReply;

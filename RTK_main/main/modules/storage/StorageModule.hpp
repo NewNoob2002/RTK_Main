@@ -63,7 +63,10 @@ public:
     [[nodiscard]] bool savePairPolicy(store::PairPolicy cfg) noexcept;
     /** @brief 保存并发布断网配置。 @param cfg: 待保存值。 @retval true 提交成功。 @note 仅 kLink，NVS 可阻塞，非 ISR。 */
     [[nodiscard]] bool saveNetLost(store::NetLostConfig cfg) noexcept;
-    /** @brief 保存喇叭参数。 @param cfg: 提示设置。 @retval true 已提交。 @note 仅 kLink，可阻塞。 */
+    /** @brief 当前生效的喇叭参数：显式设置取 P2 值，否则取喇叭回读值（无回读时为协议默认）。
+     * @retval 生效参数。 @note 只读数据中心快照，线程安全。 */
+    [[nodiscard]] spk_params_t effectiveSpeaker() noexcept;
+    /** @brief 保存喇叭参数（同时标记为 P2 显式设置）。 @param cfg: 提示设置。 @retval true 已提交。 @note 仅 kLink，可阻塞。 */
     [[nodiscard]] bool saveSpeaker(const spk_params_t &cfg) noexcept;
     constexpr StorageModule() noexcept = default;
     /**

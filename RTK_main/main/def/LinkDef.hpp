@@ -8,6 +8,7 @@
 
 #include "AppConfig.hpp"
 #include "core/LinkService.hpp"
+#include "DevProtoAlarmV2.h"
 
 namespace app {
 
@@ -67,23 +68,38 @@ struct Heartbeat {
     proto::alarm::Heartbeat value{};
 };
 
-/** @brief 外置报警器只读状态快照，由 kLink 写入。 */
+/** 外置报警器链路状态（手机 0x45 @1、网页 spk.link 同值）。 */
+enum class SpeakerLink : uint8_t { kNone = 0U, kOffline = 1U, kOnlineV1 = 2U, kOnlineV2 = 3U };
+/** 生效参数来源（手机 0x45 @9、网页 spk.params_src 同值）。 */
+enum class SpeakerParamsSrc : uint8_t {
+    kUnknown = 0U,   // P2 未显式设置，也尚未回读到喇叭参数
+    kSpeaker = 1U,   // 沿用喇叭：0xB3 QUERY 回读值
+    kP2Pending = 2U, // P2 显式设置，尚未下发或未收到 ACK
+    kP2Acked = 3U,   // P2 显式设置，喇叭已 ACK
+};
+inline constexpr uint8_t kSpeakerUnknown = 0xFFU;
+
+/**
+ * @brief 外置报警器只读状态快照：kLink 单写（变化时写），手机 0x45、网页、控制台只读。
+ * @note 离线时电量/本地状态/供电标志为 0xFF，身份与参数保留最近一次连接的值。
+ */
 struct SpeakerSnapshot {
-    uint8_t link = 0U;
-    core::BtAddr mac{};
-    uint8_t proto = 0U;
-    uint16_t caps = 0U;
-    uint8_t tones = 0U;
-    std::array<char, 12U> fw{};
-    std::array<char, 16U> serial{};
-    uint8_t battery = 0xFFU;
-    uint8_t localState = 0xFFU;
-    uint8_t powerFlags = 0xFFU;
-    uint32_t heartbeatMs = 0U;
-    std::array<uint8_t, 16U> params{};
-    uint8_t paramsState = 0U;
-    uint8_t level = 0U;
-    uint8_t sound = 0xFFU;
+    SpeakerLink link = SpeakerLink::kNone;
+    core::BtAddr mac{};                   // 当前或最近一次连接的喇叭，从未连接为全 0
+    uint8_t proto = 0U;                   // HELLO proto_ver，0 未知
+    uint16_t caps = 0U;                   // HELLO caps
+    uint8_t tones = 0U;                   // HELLO tone_count，0 未知
+    std::array<char, SPK_FW_LEN> fw{};    // HELLO fw_version，不足补 0，不保证 NUL 结尾
+    std::array<char, 16U> serial{};       // HELLO serial，不足补 0，不保证 NUL 结尾
+    uint8_t battery = kSpeakerUnknown;    // 心跳 [2]
+    uint8_t localState = kSpeakerUnknown; // 心跳 [3]
+    uint8_t powerFlags = kSpeakerUnknown; // 心跳 [4]（v2）
+    bool heartbeatValid = false;          // 本次在线会话收到过心跳
+    uint32_t heartbeatMs = 0U;            // 最近一次心跳的单调毫秒
+    spk_params_t params = SPK_DEFAULTS;   // 生效参数（来源见 paramsSrc）
+    SpeakerParamsSrc paramsSrc = SpeakerParamsSrc::kUnknown;
+    uint8_t level = 0U;              // 最近下发的 0x40 level，离线为 0
+    uint8_t sound = kSpeakerUnknown; // 最近下发的 0x40 sound，0xFF 无
 };
 /** 链路服务统计 + 驱动异步字节发送统计；纯数据快照。 */
 struct LinkStats : core::LinkStats {

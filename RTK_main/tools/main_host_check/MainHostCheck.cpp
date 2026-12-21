@@ -33,6 +33,7 @@ extern "C" {
 #include "board/Charger.hpp"
 #include "driver/gpio.h"
 #include "def/GnssSubDef.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "modules/ca/CaPhone.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "proto/Bytes.hpp"
@@ -2262,9 +2263,13 @@ void speakerSession()
         dirty(0U);
         link_round(tick);
     };
-    const std::array<uint8_t, 8> hb{};
+    // 心跳 [2] 电量 66、[3] 本地状态 0、[4] v2 power_flags = 充电|USB。
+    const std::array<uint8_t, 8> hb{0, 0, 66, 0, 3, 0, 0, 0};
     send(0x41U, hb);
-    const std::array<uint8_t, 36> hello{2, 1, 0x71, 1};
+    std::array<uint8_t, 36> hello{2, 1, 0x71, 1};
+    std::ranges::copy(std::string_view{"ES-1.2.3"}, hello.begin() + 4);
+    std::ranges::copy(std::string_view{"SPK0001"}, hello.begin() + 16);
+    hello[32] = 4U;
     send(SPK_HELLO, hello);
     link_round(tick);
     CHECK(s_write_calls >= 3U);
@@ -2273,14 +2278,65 @@ void speakerSession()
     }
     const auto n = s_write_calls;
     CHECK(s_write_bytes[n - 3][4] == SPK_HELLO && s_write_bytes[n - 3][21] == 1U);
-    CHECK(s_write_bytes[n - 2][4] == SPK_PARAMS);
+    // SPK1：P2 未显式设置喇叭参数时握手后只发 0xB3 QUERY（type 0x00、空载荷），不下发 SET。
+    CHECK(s_write_bytes[n - 2][4] == SPK_PARAMS &&
+          s_write_bytes[n - 2][proto::kOfsType] == proto::msg_type::kQuery &&
+          s_write_sizes[n - 2] == DEV_PROTO_HEADER_LEN + DEV_PROTO_CRC_LEN);
     CHECK(s_write_sizes[n - 1] == 48U && s_write_bytes[n - 1][18] == 2U);
-    // C03：未收到 0xB3 ACK 时到期重试；收到成功应答 (code=1) 后停止重试。
+    CHECK(speaker::s_state.queryPending && !speaker::s_state.queried);
+    // 喇叭回读：上位机设的音量 55、断链延时 20 s 成为生效值，来源为喇叭。
+    auto readback = spk_params_t SPK_DEFAULTS;
+    readback.volume = 55U;
+    readback.delay_s = 20U;
+    std::array<uint8_t, SPK_PARAMS_LEN> readbackBytes{};
+    CHECK(spk_encode_params(&readback, readbackBytes.data(), readbackBytes.size()) ==
+          SPK_PARAMS_LEN);
+    append(0U, SPK_PARAMS, proto::sender::kAlarm, proto::msg_type::kQueryRes, readbackBytes);
+    dirty(0U);
+    link_round(tick);
+    CHECK(speaker::s_state.queried && !speaker::s_state.queryPending &&
+          speaker::s_state.readbackValid && speaker::s_state.readback.volume == 55U);
+    link_round(tick); // 快照在每轮 pollSpeaker 发布，比 RX 处理晚一轮。
+    {
+        const auto snap = appContext().data.speakerStatus.read();
+        CHECK(snap.link == SpeakerLink::kOnlineV2 && snap.mac == kAlarm);
+        CHECK(snap.proto == 2U && snap.caps == 0x0171U && snap.tones == 4U);
+        CHECK(std::string_view(snap.fw.data(), 8U) == "ES-1.2.3" &&
+              std::string_view(snap.serial.data(), 7U) == "SPK0001");
+        CHECK(snap.battery == 66U && snap.localState == 0U && snap.powerFlags == 3U &&
+              snap.heartbeatValid);
+        CHECK(snap.paramsSrc == SpeakerParamsSrc::kSpeaker && snap.params.volume == 55U &&
+              snap.params.delay_s == 20U);
+        // 0x45 编码与快照一致。
+        const auto reply = speaker_status::encodePhone(snap, snap.heartbeatMs);
+        CHECK(reply[0] == 1U && reply[1] == 3U && reply[2] == 66U && reply[4] == 3U &&
+              reply[6] == 0x71U && reply[7] == 0x01U && reply[8] == 4U && reply[9] == 1U &&
+              reply[10] == 7U && reply[15] == 12U && reply[16] == 'E' && reply[28] == 'S' &&
+              reply[44] == 55U && reply[62] == 0U && reply[63] == 0U);
+    }
+    // 回读不会触发 SET：再跑若干轮也只有 0x40。
+    const auto afterQuery = s_write_calls;
+    s_clock += speaker::kParamRetryMs;
+    tick = s_clock;
+    link_round(tick);
+    for (size_t i = afterQuery; i < s_write_calls; ++i) {
+        CHECK(s_write_bytes[i][4] != SPK_PARAMS);
+    }
+    // P2 显式设置后转为下发 SET；C03：未收到 0xB3 ACK 时到期重试；收到成功应答 (code=1) 后停止重试。
+    appContext().data.speakerParamsExplicit.store(true);
+    appContext().data.speakerParams.write(readback);
+    link_round(tick);
+    CHECK(s_write_bytes[s_write_calls - 2U][4] == SPK_PARAMS &&
+          s_write_bytes[s_write_calls - 2U][proto::kOfsType] == proto::msg_type::kSet &&
+          s_write_bytes[s_write_calls - 2U][20] == 55U);
     const std::array<uint8_t, 2> paramsOk{1U, 1U};
     append(0U, SPK_PARAMS, proto::sender::kAlarm, proto::msg_type::kSetRes, paramsOk);
     dirty(0U);
     link_round(tick);
     CHECK(speaker::s_state.acked && speaker::s_state.retries == 0U);
+    link_round(tick);
+    CHECK(appContext().data.speakerStatus.read().paramsSrc == SpeakerParamsSrc::kP2Acked);
+    const auto nBase = s_write_calls;
     // C01/C12：通过 FenceAlarmSnapshot 驱动外置喇叭；仅光模式 (audible=false) 下 level 置 0 保持静默。
     appContext().data.fenceAlarm.write({.slot = 3U,
                                         .warnType = 1U,
@@ -2291,8 +2347,8 @@ void speakerSession()
                                         .fixValid = true});
     s_alarm.setFence(1U);
     link_round(tick);
-    CHECK(s_write_calls == n + 1U);
-    const auto &v = s_write_bytes[n];
+    CHECK(s_write_calls == nBase + 1U);
+    const auto &v = s_write_bytes[nBase];
     CHECK(v[23] == 2U && v[36] == 1U && v[37] == 3U && v[38] == 1U && v[42] == 2U);
     appContext().data.fenceAlarm.write({.slot = 3U,
                                         .warnType = 1U,
@@ -2302,19 +2358,19 @@ void speakerSession()
                                         .audible = false,
                                         .fixValid = true});
     link_round(tick);
-    CHECK(s_write_calls == n + 2U);
-    const auto &silent = s_write_bytes[n + 1];
+    CHECK(s_write_calls == nBase + 2U);
+    const auto &silent = s_write_bytes[nBase + 1];
     CHECK(silent[22] == 1U && silent[23] == 0U && silent[36] == 0U && silent[42] == 255U);
     appContext().data.remoteSpeaker.store(true);
     link_round(tick);
-    CHECK(s_write_calls == n + 3U && s_write_bytes[n + 2][23] == 2U &&
-          s_write_bytes[n + 2][36] == 255U && s_write_bytes[n + 2][42] == 255U &&
-          s_write_bytes[n + 2][38] == 2U);
+    CHECK(s_write_calls == nBase + 3U && s_write_bytes[nBase + 2][23] == 2U &&
+          s_write_bytes[nBase + 2][36] == 255U && s_write_bytes[nBase + 2][42] == 255U &&
+          s_write_bytes[nBase + 2][38] == 2U);
     auto params = spk_params_t SPK_DEFAULTS;
     params.volume = 72U;
     appContext().data.speakerParams.write(params);
     link_round(tick);
-    CHECK(s_write_bytes[n + 3][4] == SPK_PARAMS && s_write_bytes[n + 3][20] == 72U &&
+    CHECK(s_write_bytes[nBase + 3][4] == SPK_PARAMS && s_write_bytes[nBase + 3][20] == 72U &&
           !speaker::s_state.acked);
     // 未收到新版本 ACK，超过重试周期后重发一次，不阻断正常推送。
     const auto beforeRetry = s_write_calls;
@@ -2357,6 +2413,74 @@ void speakerSession()
     dirty(0U);
     link_round(tick);
     CHECK(s_write_sizes[s_write_calls - 1U] == 40U);
+    {
+        // 重连后未发 HELLO：在线 v1，供电标志未知，身份保留上次值。
+        const auto snap = appContext().data.speakerStatus.read();
+        CHECK(snap.link == SpeakerLink::kOnlineV1 && snap.powerFlags == kSpeakerUnknown &&
+              snap.tones == 4U && snap.mac == kAlarm);
+    }
+    evt.type = SPP_SERVER_EVT_CLOSE;
+    evt.handle = 1U;
+    handleEvent(evt, s_clock);
+    link_round(tick);
+    {
+        // 断链：离线，电量/状态/供电标志 0xFF，身份与 MAC 保留，0x45 心跳间隔未知。
+        const auto snap = appContext().data.speakerStatus.read();
+        CHECK(snap.link == SpeakerLink::kOffline && snap.battery == kSpeakerUnknown &&
+              snap.localState == kSpeakerUnknown && snap.powerFlags == kSpeakerUnknown &&
+              snap.mac == kAlarm && snap.caps == 0x0171U && snap.level == 0U);
+        const auto reply = speaker_status::encodePhone(snap, s_clock);
+        CHECK(reply[1] == 1U && reply[2] == 0xFFU && reply[62] == 0xFFU && reply[63] == 0xFFU);
+    }
+}
+
+/** @brief SPK1 纯函数：0x45 四种链路状态字节、心跳间隔封顶与生效参数选择。 */
+void speakerStatusEncode()
+{
+    using namespace app;
+    SpeakerSnapshot none{};
+    auto reply = speaker_status::encodePhone(none, 0U);
+    CHECK(reply.size() == 64U && reply[0] == 1U && reply[1] == 0U && reply[2] == 0xFFU &&
+          reply[3] == 0xFFU && reply[4] == 0xFFU && reply[9] == 0U && reply[61] == 0xFFU &&
+          reply[62] == 0xFFU && reply[63] == 0xFFU);
+    // 默认参数 16 B 落在 @44：volume 80、mute_s 300（小端 2C 01）、delay 10、lost_volume 255。
+    CHECK(reply[44] == 80U && reply[48] == 0x2CU && reply[49] == 0x01U && reply[51] == 10U &&
+          reply[52] == 255U);
+    SpeakerSnapshot v2{};
+    v2.link = SpeakerLink::kOnlineV2;
+    v2.heartbeatValid = true;
+    v2.heartbeatMs = 1000U;
+    v2.level = 2U;
+    v2.sound = 3U;
+    reply = speaker_status::encodePhone(v2, 4500U);
+    CHECK(reply[1] == 3U && reply[60] == 2U && reply[61] == 3U && reply[62] == 3U &&
+          reply[63] == 0U);
+    // 心跳间隔封顶 0xFFFE；uint32 回绕按无符号差计算。
+    reply = speaker_status::encodePhone(v2, 1000U + 0x10000U * 1000U);
+    CHECK(reply[62] == 0xFEU && reply[63] == 0xFFU);
+    v2.heartbeatMs = 0xFFFFFC18U; // nowMs 回绕前 1 s
+    reply = speaker_status::encodePhone(v2, 0U);
+    CHECK(reply[62] == 1U && reply[63] == 0U);
+    v2.link = SpeakerLink::kOnlineV1;
+    v2.heartbeatValid = false;
+    reply = speaker_status::encodePhone(v2, 0U);
+    CHECK(reply[1] == 2U && reply[62] == 0xFFU);
+    v2.link = SpeakerLink::kOffline;
+    CHECK(speaker_status::encodePhone(v2, 0U)[1] == 1U);
+    // 生效参数：显式设置取 P2；未设置且有回读取喇叭；未设置无回读取 P2（协议默认）。
+    auto p2 = spk_params_t SPK_DEFAULTS;
+    p2.volume = 72U;
+    SpeakerSnapshot snap{};
+    snap.params.volume = 55U;
+    snap.paramsSrc = SpeakerParamsSrc::kSpeaker;
+    CHECK(speaker_status::effectiveParams(true, p2, snap).volume == 72U);
+    CHECK(speaker_status::effectiveParams(false, p2, snap).volume == 55U);
+    snap.paramsSrc = SpeakerParamsSrc::kUnknown;
+    CHECK(speaker_status::effectiveParams(false, p2, snap).volume == 72U);
+    CHECK(speaker_status::sameSnapshot(snap, snap));
+    auto changed = snap;
+    changed.params.mute_s = 1U;
+    CHECK(!speaker_status::sameSnapshot(snap, changed));
 }
 
 void rxFairness()
@@ -6899,6 +7023,19 @@ void cfgTransactions()
                          FieldWrite{kNetLostEnable, "0"}};
     const std::array speaker{FieldWrite{kSpkVolume, "23"}, FieldWrite{kSpkMute, "65535"},
                              FieldWrite{kSpkLed, "0"}};
+    // SPK1：P2 未显式设置时，喇叭回读值（上位机设的默认）是生效值，单字段写入以它为底合并。
+    {
+        SpeakerSnapshot snap{};
+        snap.paramsSrc = SpeakerParamsSrc::kSpeaker;
+        snap.params.delay_s = 20U;
+        snap.params.lost_tone = 2U;
+        context.data.speakerStatus.write(snap);
+    }
+    CHECK(!context.data.speakerParamsExplicit.load());
+    {
+        Value readback{};
+        CHECK(context.settings.get("spk.delay_s", readback) && readback.number == 20);
+    }
     auto writes = nvs_shim_blob_writes();
     CHECK(fw::isOk(commit(net, Caller::kPhone)));
     CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.group == CfgGroup::kNetLost &&
@@ -6908,13 +7045,20 @@ void cfgTransactions()
     nvs_shim_set_write_fail(ESP_FAIL);
     CHECK(commit(speaker, Caller::kMqtt) == fw::Result::kIoError);
     nvs_shim_set_write_fail(ESP_OK);
-    CHECK(context.storage.cfgRev() == 1U && context.data.speakerParams.read().volume == 80U);
+    CHECK(context.storage.cfgRev() == 1U && context.data.speakerParams.read().volume == 80U &&
+          !context.data.speakerParamsExplicit.load());
     // shim 统计写尝试，包含上述注入失败的一次。
     CHECK(nvs_shim_blob_writes() == writes + 2U);
     writes = nvs_shim_blob_writes();
     CHECK(fw::isOk(commit(speaker, Caller::kMqtt)));
     CHECK(s_event.group == CfgGroup::kSpk && s_event.src == Caller::kMqtt &&
           s_event.revision == 2U);
+    {
+        const auto saved = context.data.speakerParams.read();
+        CHECK(context.data.speakerParamsExplicit.load() && saved.volume == 23U &&
+              saved.mute_s == 65535U && saved.led == 0U && saved.delay_s == 20U &&
+              saved.lost_tone == 2U);
+    }
     CHECK(fw::isOk(commit(speaker, Caller::kConsole)));
     CHECK(nvs_shim_blob_writes() == writes + 1U && s_event.calls == 2U);
     Ticket ticket{};
@@ -6924,6 +7068,9 @@ void cfgTransactions()
     CHECK(!context.data.netLostConfig.read().enable && context.storage.cfgRev() == 2U);
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()) && context.storage.cfgRev() == 2U);
+    // 重启后 NVS 记录存在即视为显式设置。
+    CHECK(context.data.speakerParamsExplicit.load() &&
+          context.data.speakerParams.read().delay_s == 20U);
     Value value{};
     CHECK(context.settings.get("spk.mute_s", value) && value.number == 65535);
     CHECK(context.settings.get("spk.led", value) && !value.boolVal);
@@ -8755,6 +8902,8 @@ int main(int argc, const char **raw_args)
         nvsPowerLossFuzzer();
     } else if (std::strcmp(argv[1], "speaker_session") == 0) {
         speakerSession();
+    } else if (std::strcmp(argv[1], "speaker_status_encode") == 0) {
+        speakerStatusEncode();
     } else if (std::strcmp(argv[1], "ntrip_record_persistence") == 0) {
         ntripRecordPersistence();
     } else if (std::strcmp(argv[1], "wifi_net_enable") == 0) {

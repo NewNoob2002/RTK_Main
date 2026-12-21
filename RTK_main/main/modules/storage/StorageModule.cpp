@@ -1,6 +1,7 @@
 // 存储模块实现：启动加载 SN/白名单与目录中的键表、白名单变化去抖写回、SN 保存命令（只在 kLink 任务或启动前调用）。
 // 通用键表的 NVS 读写在 StoreKeys.cpp。
 #include "modules/storage/StorageModule.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "app/PowerRequests.hpp"
 #include "AppContext.hpp"
 #include <algorithm>
@@ -2113,8 +2114,8 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
             result.status = fw::Result::kInvalidArg;
             break;
         }
-        // 与远程设置在同一执行器合并，避免整条旧快照覆盖新参数。
-        auto cfg = ctx().data.speakerParams.read();
+        // 与远程设置在同一执行器合并，避免整条旧快照覆盖新参数；以生效值为底（未显式设置时为喇叭回读值）。
+        auto cfg = effectiveSpeaker();
         cfg.tones[cmd.args[0]] = cmd.args[1];
         result.status = saveSpeaker(cfg) ? fw::Result::kOk : fw::Result::kIoError;
         break;
@@ -2193,7 +2194,8 @@ fw::Result StorageModule::applyAlarm(const fw::Command &cmd) noexcept
         return fw::Result::kInvalidArg;
     }
     auto net = ctx().data.netLostConfig.read();
-    auto spk = ctx().data.speakerParams.read();
+    // 喇叭单字段写入以生效值为底合并（未显式设置时为喇叭回读值，alarm_protocol.md §4.5）。
+    auto spk = effectiveSpeaker();
     std::array<uint16_t, settings::kSpeakerFields> values{
         spk.volume, spk.mute_s, spk.delay_s, spk.lost_volume, spk.lost_tone, spk.led, spk.vibrate};
     if (netLost) {
@@ -2255,6 +2257,14 @@ bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
     }
     ctx().data.pairPolicy.write(cfg);
     return true;
+}
+
+spk_params_t StorageModule::effectiveSpeaker() noexcept
+{
+    const auto &data = ctx().data;
+    return speaker_status::effectiveParams(
+        data.speakerParamsExplicit.load(std::memory_order_acquire), data.speakerParams.read(),
+        data.speakerStatus.read());
 }
 
 bool StorageModule::saveSpeaker(const spk_params_t &cfg) noexcept

@@ -66,13 +66,15 @@ constexpr size_t kMountpointHeaderBytes = 4U;
 constexpr size_t kNtripMinSetLen = 109U;
 constexpr size_t kReserved13ReplyLen = 132U;
 constexpr size_t kResetMinSetLen = 4U;
-constexpr size_t kSpeakerStatusMacOffset = 10U;
 constexpr size_t kResetOfsFactory = 0U;
 constexpr size_t kResetOfsReboot = 3U;
 constexpr size_t kHeightReplyLen = 16U;
 constexpr size_t kAlignReplyLen = 4U;
 constexpr size_t kJsonServerMinSetLen = 38U;
 
+/** @brief 手机 0x45 外置报警器状态：只回应 QUERY（64 B），SET 一律回 `02 02`（phone_protocol.md 0x45）。
+ * @param self: PhoneCompatService。 @param frame: 请求帧。 @param[out] reply: 应答。
+ * @retval 路由结果；其他 type 拒绝。 @note 仅 kLink，不阻塞。 */
 DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, uint32_t,
                                    Reply &reply) noexcept
 {
@@ -95,7 +97,7 @@ constexpr size_t kWifiOfsIp = 1U;
 constexpr uint8_t kWifiOpen = 1U;
 // SoftAP 固定地址，与 main/modules/web/WebServer.cpp:55 的 192.168.10.12/24 保持一致。
 constexpr std::array<uint8_t, 4U> kWifiApIp{192U, 168U, 10U, 12U};
-constexpr size_t kRouteCount = 20U;
+constexpr size_t kRouteCount = 21U;
 
 constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
 constexpr std::array<uint8_t, 2U> kNtripFail{1U, 0U};
@@ -1317,7 +1319,7 @@ DispatchResult PhoneCompatService::handleSurveySatTrack(void *self, const proto:
 
 RouteTable PhoneCompatService::table() noexcept
 {
-    static constexpr std::array<Route, kRouteCount + 1U> kRoutes{{
+    static constexpr std::array<Route, kRouteCount> kRoutes{{
         {kSnPnId, kRolePhone, &handleSnPn},
         {kGsmInfoId, kRolePhone, &handleGsmInfo},
         {kNavGsvId, kRolePhone, &handleGsv},

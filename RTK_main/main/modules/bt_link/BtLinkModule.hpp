@@ -166,7 +166,8 @@ private:
     [[nodiscard]] bool hasPendingTicket(bool localOnly = false) const noexcept;
     /** @brief 构造 PhoneCompatService 回调表，将配置类操作接入 settings::Service。 @retval 手机兼容回调表。 @note 仅 init 调用。 */
     [[nodiscard]] core::services::PhoneCompatOps makePhoneCompatOps() noexcept;
-    static core::PhoneSpeakerStatus onReadSpeakerStatus(const void *) noexcept;
+    /** @brief 手机 0x45 读取外置报警器快照并按 64 B 布局编码。 @param ctx: BtLinkModule 指针。 @retval 64 B 应答载荷。 @note 仅 kLink。 */
+    [[nodiscard]] static core::PhoneSpeakerStatus onReadSpeakerStatus(const void *ctx) noexcept;
     /** @brief 手机 0x24 读取天线高。 @param ctx: BtLinkModule 指针。 @retval 8 B 小端双精度。 */
     [[nodiscard]] static core::AntennaHeight onReadHeight(const void *ctx) noexcept;
     /** @brief 手机 0x24 异步投递天线高设置。 @param ctx: BtLinkModule 指针。 @param height: 8 B 小端字节。 @retval true 已投递。 */
@@ -499,6 +500,19 @@ private:
      *       门控通过并投递后即置位，NetModule 冷却期（QPOWD 后）拒绝的请求不重试，属已知限制。
      */
     void maybePrewarmNavLte(core::SessionHandle handle, std::span<const uint8_t> wire) noexcept;
+    /**
+     * @brief ALARM 会话的 0x41 心跳旁路记录（含冻结解码器不解析的 v2 power_flags）
+     * @param handle: 来源会话句柄
+     * @param wire: 已通过分流校验的完整产品帧
+     * @note 仅 kLink，非 ISR，不阻塞，不分配堆；只读帧，不改变路由与应答。
+     */
+    void observeSpeakerFrame(core::SessionHandle handle, std::span<const uint8_t> wire) noexcept;
+    /**
+     * @brief 由会话、HELLO、心跳与参数状态合成外置报警器快照，变化时写数据中心
+     * @param now: 单调毫秒
+     * @note 仅 kLink，不阻塞，不分配堆。
+     */
+    void publishSpeakerStatus(uint32_t now) noexcept;
 #if RTK_GNSS_ENABLED
     /**
      * @brief 把 GNSS 定位状态同步到 DataCenter（供对端查询）
