@@ -18,6 +18,7 @@
 #include "data/GnssOutput.hpp"
 #include "def/GnssDef.hpp"
 #include "def/LinkDef.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "def/GnssSubDef.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Command.hpp"
@@ -146,7 +147,7 @@ inline constexpr uint32_t kSpeakerThrottleMs = 5000U;
 /** `status.spk` 分组快照（外置报警器，只读）。 */
 struct SpeakerWebStatus {
     SpeakerSnapshot snap{};
-    uint16_t heartbeatAgeS = 0xFFFFU; // 0xFFFF 未知
+    uint16_t heartbeatAgeS = speaker_status::kAgeUnknown;
 };
 
 /** `status` 帧编码的分组选择：主分组与外置报警器分组分帧发送，避免首帧超过 1 KiB。 */

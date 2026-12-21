@@ -397,7 +397,8 @@ bool writeSpeakerGroup(web::JsonWriter &writer, const SpeakerWebStatus &spk) noe
                            writer.writeBool("low", (s.powerFlags & 0x08U) != 0U)));
     ok = ok && writer.writeUInt("level", s.level);
     ok = ok && (s.sound == kSpeakerUnknown || writer.writeUInt("sound", s.sound));
-    ok = ok && (spk.heartbeatAgeS == 0xFFFFU || writer.writeUInt("hb_age_s", spk.heartbeatAgeS));
+    ok = ok && (spk.heartbeatAgeS == speaker_status::kAgeUnknown ||
+                writer.writeUInt("hb_age_s", spk.heartbeatAgeS));
     ok = ok && writer.writeString("params_src", speakerSrcText(s.paramsSrc)) &&
          writer.beginNested("params") && writer.writeUInt("volume", p.volume) &&
          writer.writeUInt("level1", p.tones[0]) && writer.writeUInt("level2", p.tones[1]) &&
@@ -406,6 +407,21 @@ bool writeSpeakerGroup(web::JsonWriter &writer, const SpeakerWebStatus &spk) noe
          writer.writeUInt("lost_volume", p.lost_volume) && writer.writeUInt("led", p.led) &&
          writer.writeUInt("vibrate", p.vibrate) && writer.endNested();
     return ok && writer.endNested();
+}
+
+/** @brief 在调用方的编码器上编码单独成帧的 spk 分组（按需）。
+ * @param writer: 调用方的 JSON 编码器（不在本函数栈上另建）。 @param cur: 当前快照。
+ * @param prev: 上次快照，空表示首次。 @param elapsedMs: 距上次发送 spk 的毫秒数。
+ * @retval true 已编码完整帧对象；false 本轮不发或编码失败。 */
+bool encodeSpeakerPart(web::JsonWriter &writer, const StatusSnapshot &cur,
+                       const StatusSnapshot *prev, uint32_t elapsedMs) noexcept
+{
+    const auto *prevSpk = prev != nullptr ? &prev->spk : nullptr;
+    if (!cur.spk.has_value() || !shouldSendSpeakerGroup(cur.spk, prevSpk, elapsedMs)) {
+        return false;
+    }
+    return writer.beginObject() && writer.writeString("t", "status") &&
+           writeSpeakerGroup(writer, *cur.spk) && writer.endObject();
 }
 
 } // namespace
@@ -722,13 +738,7 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, s
     web::JsonWriter writer{};
     if (part == StatusPart::kSpeaker) {
         // spk 分组单独成帧：与主分组合并时首帧可能超过 1 KiB（ws-protocol.md §11）。
-        const auto *prevSpk = prev != nullptr ? &prev->spk : nullptr;
-        if (!shouldSendSpeakerGroup(cur.spk, prevSpk, spkElapsedMs)) {
-            return 0U;
-        }
-        const bool ok = writer.beginObject() && writer.writeString("t", "status") &&
-                        writeSpeakerGroup(writer, *cur.spk) && writer.endObject();
-        return ok ? writer.finish(out) : 0U;
+        return encodeSpeakerPart(writer, cur, prev, spkElapsedMs) ? writer.finish(out) : 0U;
     }
     const StatusDiff send = diffStatus(cur, prev, mqttElapsedMs);
     if (!send.any()) {

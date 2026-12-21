@@ -105,7 +105,7 @@ Nav App 和网页能看到外置报警器（ExternalSpeak）的状态：是否�
 
 ## 文档影响
 
-- `docs/protocol/phone_protocol.md`：新增 0x45。
+- `docs/protocol/phone_protocol.md` 在冻结清单内，未修改；0x45 定义放在 `docs/protocol/alarm_protocol.md` §4.9（实施时调整）。
 - `docs/protocol/alarm_protocol.md`：§4.2 RTK 保存 HELLO 字段；§4.5 参数权威与 0xB3 QUERY 回读；§6 E2 实现。
 - `docs/web/ws-protocol.md`：新增 §11 `spk` 组。
 - `docs/adr/ADR-0027`：修订记录（参数权威）。

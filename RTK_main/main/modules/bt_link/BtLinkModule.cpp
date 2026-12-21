@@ -2087,6 +2087,66 @@ void syncSpeakerParams(core::Transport &tx, const data::DataCenter &data, uint32
         sp.sentAtMs = now;
     }
 }
+
+/** @brief 喇叭会话断开后清零参数同步状态（回读值与 HELLO 身份保留供离线显示）。 @note 仅 kLink。 */
+void resetSpeakerSession() noexcept
+{
+    auto &sp = speaker::s_state;
+    sp.configured = false;
+    sp.acked = false;
+    sp.retries = 0U;
+    sp.queried = false;
+    sp.queryPending = false;
+    sp.sentRevision = 0U;
+}
+
+/** @brief 填入心跳实时字段；无在线会话或尚无心跳时填未知值。
+ * @param[out] snap: 快照。 @param online: 是否有在线 ALARM 会话。 @note 仅 kLink。 */
+void fillSpeakerLive(SpeakerSnapshot &snap, bool online) noexcept
+{
+    const auto &sp = speaker::s_state;
+    if (!online || !sp.heartbeatValid) {
+        snap.battery = kSpeakerUnknown;
+        snap.localState = kSpeakerUnknown;
+        snap.powerFlags = kSpeakerUnknown;
+        snap.heartbeatValid = false;
+        snap.heartbeatMs = 0U;
+        return;
+    }
+    snap.battery = sp.heartbeat.base.battery_pct;
+    snap.localState = sp.heartbeat.base.local_state;
+    // v1 报警器 [4] 为保留 0，只有 v2 会话才解释为供电标志。
+    snap.powerFlags =
+        snap.link == SpeakerLink::kOnlineV2 ? sp.heartbeat.power_flags : kSpeakerUnknown;
+    snap.heartbeatValid = true;
+    snap.heartbeatMs = sp.heartbeatMs;
+}
+
+/** @brief 填入 HELLO 身份（保留最近一次）与生效参数及来源（alarm_protocol.md §4.5）。
+ * @param[out] snap: 快照。 @param data: 数据中心。 @note 仅 kLink。 */
+void fillSpeakerConfig(SpeakerSnapshot &snap, const data::DataCenter &data) noexcept
+{
+    const auto &sp = speaker::s_state;
+    if (sp.helloValid) {
+        snap.proto = sp.hello.version;
+        snap.caps = sp.hello.caps;
+        snap.tones = sp.hello.tone_count;
+        std::ranges::copy(sp.hello.fw, snap.fw.begin());
+        std::ranges::copy(sp.hello.serial, snap.serial.begin());
+    }
+    if (data.speakerParamsExplicit.load(std::memory_order_acquire)) {
+        snap.params = data.speakerParams.read();
+        const bool acked = snap.link == SpeakerLink::kOnlineV2 && sp.configured && sp.acked &&
+                           sp.ackedRevision == sp.sentRevision;
+        snap.paramsSrc = acked ? SpeakerParamsSrc::kP2Acked : SpeakerParamsSrc::kP2Pending;
+    } else if (sp.readbackValid) {
+        snap.params = sp.readback;
+        snap.paramsSrc = SpeakerParamsSrc::kSpeaker;
+    } else {
+        snap.params = data.speakerParams.read();
+        snap.paramsSrc = SpeakerParamsSrc::kUnknown;
+    }
+}
 } // namespace
 
 void BtLinkModule::pollSpeaker(uint32_t now) noexcept
@@ -2116,12 +2176,7 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
     uint8_t events = ctx().data.speakerEventMask.exchange(0U, std::memory_order_acq_rel);
     const bool pairing = pairStatus(now).remainingMs != 0U;
     if (!ext.peer) {
-        sp.configured = false;
-        sp.acked = false;
-        sp.retries = 0U;
-        sp.queried = false;
-        sp.queryPending = false;
-        sp.sentRevision = 0U;
+        resetSpeakerSession();
         sp.pairing = pairing;
         publishSpeakerStatus(now);
         return;
@@ -2164,14 +2219,11 @@ void BtLinkModule::publishSpeakerStatus(uint32_t now) noexcept
     auto snap = ctx().data.speakerStatus.read();
     const auto previous = snap;
     // 同一时刻只有一台报警器在线（alarm_protocol.md §1）：取第一个 ALARM 角色会话。
-    const SessionEntry *online = nullptr;
-    for (const auto &entry : sessions_) {
-        if (entry.used && link_manager_.role(entry.handle) == core::Role::kAlarm) {
-            online = &entry;
-            break;
-        }
-    }
-    if (online != nullptr) {
+    const auto online = std::ranges::find_if(sessions_, [this](const SessionEntry &entry) {
+        return entry.used && link_manager_.role(entry.handle) == core::Role::kAlarm;
+    });
+    const bool isOnline = online != sessions_.end();
+    if (isOnline) {
         snap.mac = online->addr;
         const bool v2 = ext.active() && ext.peer == online->handle;
         snap.link = v2 ? SpeakerLink::kOnlineV2 : SpeakerLink::kOnlineV1;
@@ -2180,40 +2232,8 @@ void BtLinkModule::publishSpeakerStatus(uint32_t now) noexcept
         snap.link = paired ? SpeakerLink::kOffline : SpeakerLink::kNone;
         speaker::s_state.heartbeatValid = false;
     }
-    if (online != nullptr && sp.heartbeatValid) {
-        snap.battery = sp.heartbeat.base.battery_pct;
-        snap.localState = sp.heartbeat.base.local_state;
-        // v1 报警器 [4] 为保留 0，只有 v2 会话才解释为供电标志。
-        snap.powerFlags =
-            snap.link == SpeakerLink::kOnlineV2 ? sp.heartbeat.power_flags : kSpeakerUnknown;
-        snap.heartbeatValid = true;
-        snap.heartbeatMs = sp.heartbeatMs;
-    } else {
-        snap.battery = kSpeakerUnknown;
-        snap.localState = kSpeakerUnknown;
-        snap.powerFlags = kSpeakerUnknown;
-        snap.heartbeatValid = false;
-        snap.heartbeatMs = 0U;
-    }
-    if (sp.helloValid) {
-        snap.proto = sp.hello.version;
-        snap.caps = sp.hello.caps;
-        snap.tones = sp.hello.tone_count;
-        std::ranges::copy(sp.hello.fw, snap.fw.begin());
-        std::ranges::copy(sp.hello.serial, snap.serial.begin());
-    }
-    if (ctx().data.speakerParamsExplicit.load(std::memory_order_acquire)) {
-        snap.params = ctx().data.speakerParams.read();
-        const bool acked = snap.link == SpeakerLink::kOnlineV2 && sp.configured && sp.acked &&
-                           sp.ackedRevision == sp.sentRevision;
-        snap.paramsSrc = acked ? SpeakerParamsSrc::kP2Acked : SpeakerParamsSrc::kP2Pending;
-    } else if (sp.readbackValid) {
-        snap.params = sp.readback;
-        snap.paramsSrc = SpeakerParamsSrc::kSpeaker;
-    } else {
-        snap.params = ctx().data.speakerParams.read();
-        snap.paramsSrc = SpeakerParamsSrc::kUnknown;
-    }
+    fillSpeakerLive(snap, isOnline);
+    fillSpeakerConfig(snap, ctx().data);
     const bool v2Online = snap.link == SpeakerLink::kOnlineV2;
     snap.level = v2Online ? sp.txLevel : 0U;
     snap.sound = v2Online ? sp.txSound : kSpeakerUnknown;

@@ -278,9 +278,36 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
                               ? int8_t{-1}
                               : static_cast<int8_t>(status.alarmSlot)};
     sampleGnssStatus(nowMs, snap);
-    const auto speaker = ctx().data.speakerStatus.read();
-    snap.spk = web_cfg::SpeakerWebStatus{
-        .snap = speaker, .heartbeatAgeS = speaker_status::heartbeatAgeS(speaker, nowMs)};
+    sampleSpeakerStatus(nowMs, snap);
+}
+
+// 单独成帧且不内联：喇叭快照的临时副本不计入 sampleStatus 的栈帧（G7d 512 B 上限）。
+[[gnu::noinline]] void WebModule::sampleSpeakerStatus(uint32_t nowMs,
+                                                      web_cfg::StatusSnapshot &snap) noexcept
+{
+    auto &spk = snap.spk.emplace();
+    spk.snap = ctx().data.speakerStatus.read();
+    spk.heartbeatAgeS = speaker_status::heartbeatAgeS(spk.snap, nowMs);
+}
+
+void WebModule::pollSpeakerPush(const web_cfg::StatusSnapshot &cur, uint32_t nowMs,
+                                std::span<char> encodeBuf) noexcept
+{
+    // spk 分组单独成帧：每拍最多发一帧、轮转客户端，且不占用控制帧预留与下一帧余量，避免挤占 ack/config。
+    for (size_t offset = 0U; offset < rt_->clients.size(); ++offset) {
+        const size_t index = (rt_->nextSpkClient + offset) % rt_->clients.size();
+        auto &slot = rt_->clients[index];
+        if (!slot.active || (slot.syncStage != SyncStage::kReady) || !slot.hasLastStatus) {
+            continue;
+        }
+        if (rt_->txMailbox.freeSlots() <= kTxReservedCtrlSlots + 1U) {
+            break;
+        }
+        if (sendSpeakerStatus(slot, cur, nowMs, encodeBuf)) {
+            rt_->nextSpkClient = (index + 1U) % rt_->clients.size();
+            break;
+        }
+    }
 }
 
 bool WebModule::sendSpeakerStatus(ClientSlot &slot, const web_cfg::StatusSnapshot &cur,
@@ -1070,21 +1097,7 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
             slot.hasLastStatus = true;
         }
     }
-    // spk 分组单独成帧：每拍最多发一帧、轮转客户端，且不占用控制帧预留与下一帧余量，避免挤占 ack/config。
-    for (size_t offset = 0U; offset < rt_->clients.size(); ++offset) {
-        const size_t index = (rt_->nextSpkClient + offset) % rt_->clients.size();
-        auto &slot = rt_->clients[index];
-        if (!slot.active || (slot.syncStage != SyncStage::kReady) || !slot.hasLastStatus) {
-            continue;
-        }
-        if (rt_->txMailbox.freeSlots() <= kTxReservedCtrlSlots + 1U) {
-            break;
-        }
-        if (sendSpeakerStatus(slot, cur, nowMs, encodeBuf)) {
-            rt_->nextSpkClient = (index + 1U) % rt_->clients.size();
-            break;
-        }
-    }
+    pollSpeakerPush(cur, nowMs, encodeBuf);
 }
 
 void WebModule::selectTelemetryTargets(

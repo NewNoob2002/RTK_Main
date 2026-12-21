@@ -2,7 +2,7 @@
 
 更新日期：2026-12-21  
 适用固件：`feat/spk-status-query`（SPK1）合入后的版本，正式版本号待发布时确定。  
-协议基线：[phone_protocol.md](../../protocol/phone_protocol.md)“SPK1 外置报警器状态（0x45）”、[alarm_protocol.md](../../protocol/alarm_protocol.md) §4.2/§4.5。
+协议基线：[alarm_protocol.md](../../protocol/alarm_protocol.md) §4.9（0x45 定义）、§4.2/§4.5；帧格式见 [phone_protocol.md](../../protocol/phone_protocol.md) §1–§3。
 
 ---
 

@@ -1,4 +1,4 @@
-// 外置报警器状态快照的纯函数：手机 0x45 定长编码、生效参数选择与快照比较（SPK1，docs/protocol/phone_protocol.md 0x45）。
+// 外置报警器状态快照的纯函数：手机 0x45 定长编码、生效参数选择与快照比较（SPK1，docs/protocol/alarm_protocol.md §4.9）。
 // 无堆、无阻塞、无全局状态，线程/ISR 安全；由 kLink（0x45）、存储与设置后端（生效参数）共用，主机可测。
 #pragma once
 
@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <tuple>
 
 #include "def/LinkDef.hpp"
@@ -19,8 +20,10 @@ inline constexpr uint8_t kPhoneVersion = 1U;
 inline constexpr uint16_t kAgeUnknown = 0xFFFFU;
 inline constexpr uint16_t kAgeMax = 0xFFFEU;
 inline constexpr uint32_t kMsPerSecond = 1000U;
+inline constexpr uint16_t kByteMask = 0xFFU;
+inline constexpr unsigned kByteBits = 8U;
 
-// 0x45 应答字段偏移（与 phone_protocol.md 0x45 表一致）。
+// 0x45 应答字段偏移（与 alarm_protocol.md §4.9 表一致）。
 inline constexpr size_t kOfsVersion = 0U;
 inline constexpr size_t kOfsLink = 1U;
 inline constexpr size_t kOfsBattery = 2U;
@@ -46,6 +49,13 @@ static_assert(kOfsHeartbeatAge + sizeof(uint16_t) == kPhoneBytes);
 
 using PhoneReply = std::array<uint8_t, kPhoneBytes>;
 
+/** @brief 小端写入 u16。 @param out: 应答。 @param offset: 字段偏移（编译期常量，已由 static_assert 校验在界内）。 @param value: 值。 */
+inline void putU16(PhoneReply &out, size_t offset, uint16_t value) noexcept
+{
+    out[offset] = static_cast<uint8_t>(value & kByteMask);                     // 低字节，0..255。
+    out[offset + 1U] = static_cast<uint8_t>((value >> kByteBits) & kByteMask); // 高字节，0..255。
+}
+
 /**
  * @brief 最近一次心跳距今秒数。
  * @param snap: 喇叭快照。
@@ -64,7 +74,7 @@ using PhoneReply = std::array<uint8_t, kPhoneBytes>;
 }
 
 /**
- * @brief 按 phone_protocol.md 0x45 布局编码 64 B 查询应答（小端）。
+ * @brief 按 alarm_protocol.md §4.9 布局编码 64 B 查询应答（小端）。
  * @param snap: 喇叭快照。
  * @param nowMs: 当前单调毫秒，用于 @62 心跳间隔。
  * @retval 64 B 应答载荷。
@@ -78,11 +88,10 @@ using PhoneReply = std::array<uint8_t, kPhoneBytes>;
     out[kOfsLocalState] = snap.localState;
     out[kOfsPowerFlags] = snap.powerFlags;
     out[kOfsProto] = snap.proto;
-    out[kOfsCaps] = static_cast<uint8_t>(snap.caps & 0xFFU);              // 取低字节，0..255。
-    out[kOfsCaps + 1U] = static_cast<uint8_t>((snap.caps >> 8U) & 0xFFU); // 取高字节，0..255。
+    putU16(out, kOfsCaps, snap.caps);
     out[kOfsTones] = snap.tones;
     out[kOfsParamsSrc] = static_cast<uint8_t>(snap.paramsSrc); // 枚举底层类型即 uint8_t。
-    std::ranges::copy(snap.mac.bytes, out.begin() + kOfsMac);
+    std::ranges::copy(snap.mac.bytes, std::span{out}.subspan(kOfsMac).begin());
     for (size_t i = 0; i < SPK_FW_LEN; ++i) {
         out[kOfsFw + i] = static_cast<uint8_t>(snap.fw[i]); // char 按位转为字节，不改值。
     }
@@ -91,13 +100,11 @@ using PhoneReply = std::array<uint8_t, kPhoneBytes>;
     }
     std::array<uint8_t, SPK_PARAMS_LEN> params{};
     if (spk_encode_params(&snap.params, params.data(), params.size()) == SPK_PARAMS_LEN) {
-        std::ranges::copy(params, out.begin() + kOfsParams);
+        std::ranges::copy(params, std::span{out}.subspan(kOfsParams).begin());
     }
     out[kOfsLevel] = snap.level;
     out[kOfsSound] = snap.sound;
-    const uint16_t age = heartbeatAgeS(snap, nowMs);
-    out[kOfsHeartbeatAge] = static_cast<uint8_t>(age & 0xFFU);              // 取低字节，0..255。
-    out[kOfsHeartbeatAge + 1U] = static_cast<uint8_t>((age >> 8U) & 0xFFU); // 取高字节，0..255。
+    putU16(out, kOfsHeartbeatAge, heartbeatAgeS(snap, nowMs));
     return out;
 }
 

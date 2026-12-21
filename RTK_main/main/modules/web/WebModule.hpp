@@ -797,12 +797,23 @@ private:
     [[nodiscard]] bool sendSpeakerStatus(ClientSlot &slot, const web_cfg::StatusSnapshot &cur,
                                          uint32_t nowMs, std::span<char> encodeBuf) noexcept;
     /**
+     * @brief 状态节拍后的 spk 单独成帧推送：每拍最多一帧、客户端轮转、不占控制预留
+     * @param cur: 本轮状态快照
+     * @param nowMs: 单调毫秒
+     * @param encodeBuf: 编码缓冲
+     * @note 仅 kLink，不阻塞。
+     */
+    void pollSpeakerPush(const web_cfg::StatusSnapshot &cur, uint32_t nowMs,
+                         std::span<char> encodeBuf) noexcept;
+    /**
      * @brief 采样当前 `status` 快照到外供缓冲（含 1 Hz GGA 实际频率估算），避免大快照落 kLink 栈
      * @param nowMs: 当前单调时间（ms）
      * @param[out] snap: 待填充的状态快照（由调用方提供，位于 Wi-Fi 运行态）
      * @note 仅 kLink 任务调用。
      */
     void sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
+    /** @brief 采样外置报警器快照到 `status.spk`。 @param nowMs: 单调毫秒。 @param[out] snap: 状态快照。 @note 仅 kLink。 */
+    void sampleSpeakerStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
 
     /** @brief 采样 GNSS 与差分来源状态。 @param nowMs: 开机毫秒。 @param[out] snap: 状态快照。 @note 仅 kLink。 */
     void sampleGnssStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;

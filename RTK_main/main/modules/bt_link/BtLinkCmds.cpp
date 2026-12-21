@@ -98,10 +98,10 @@ const char *speakerParamsSrcName(SpeakerParamsSrc src) noexcept
 /** @brief 打印外置报警器快照（只读）。 @param snap: 快照。 @note 控制台任务。 */
 void printSpeakerStatus(const SpeakerSnapshot &snap) noexcept
 {
-    const auto &m = snap.mac.bytes;
+    std::array<char, kMacStrBuf> mac{};
+    formatMac(snap.mac, mac);
     cli::printSection("speaker");
-    cli::printKv("link", "%s  mac=%02X:%02X:%02X:%02X:%02X:%02X", speakerLinkName(snap.link), m[0],
-                 m[1], m[2], m[3], m[4], m[5]);
+    cli::printKv("link", "%s  mac=%s", speakerLinkName(snap.link), mac.data());
     // fw/serial 定长不保证 NUL 结尾，用精度限定长度。
     cli::printKv("ident", "proto=%u caps=0x%04X tones=%u fw=%.*s sn=%.*s",
                  static_cast<unsigned>(snap.proto), static_cast<unsigned>(snap.caps),

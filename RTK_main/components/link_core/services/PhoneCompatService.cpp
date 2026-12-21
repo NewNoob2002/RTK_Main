@@ -31,9 +31,6 @@ bool validAntennaHeight(std::span<const uint8_t, kAntennaHeightBytes> bytes) noe
 namespace services {
 namespace {
 
-DispatchResult build(const proto::FrameView &frame, uint8_t type, std::span<const uint8_t> payload,
-                     Reply &reply) noexcept;
-
 constexpr uint16_t kSnPnId = 0x08U;
 constexpr uint16_t kGsmInfoId = 0x09U;
 static_assert(kNavGsvId == DEV_PROTO_NAV_GSV_ID);
@@ -72,27 +69,6 @@ constexpr size_t kHeightReplyLen = 16U;
 constexpr size_t kAlignReplyLen = 4U;
 constexpr size_t kJsonServerMinSetLen = 38U;
 
-/** @brief 手机 0x45 外置报警器状态：只回应 QUERY（64 B），SET 一律回 `02 02`（phone_protocol.md 0x45）。
- * @param self: PhoneCompatService。 @param frame: 请求帧。 @param[out] reply: 应答。
- * @retval 路由结果；其他 type 拒绝。 @note 仅 kLink，不阻塞。 */
-DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, uint32_t,
-                                   Reply &reply) noexcept
-{
-    const auto &ops = static_cast<const PhoneCompatService *>(self)->ops;
-    constexpr std::array<uint8_t, 2U> kFailCode{2U, 2U};
-    if (frame.type == proto::msg_type::kSet) {
-        return build(frame, proto::msg_type::kSetRes, kFailCode, reply);
-    }
-    if (frame.type != proto::msg_type::kQuery) {
-        return DispatchResult::kDenied;
-    }
-    // 未接入数据源（无蓝牙链路模块的装配）按“不支持”回 02 02。
-    if (ops.readSpeakerStatus == nullptr) {
-        return build(frame, proto::msg_type::kQueryRes, kFailCode, reply);
-    }
-    const PhoneSpeakerStatus payload = ops.readSpeakerStatus(ops.ctx);
-    return build(frame, proto::msg_type::kQueryRes, payload, reply);
-}
 constexpr size_t kPppReplyLen = 4U;
 constexpr size_t kFenceListReplyLen = 1U;
 constexpr size_t kWifiReplyLen = 8U;
@@ -460,6 +436,27 @@ DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
     }
     return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
+}
+
+/** @brief 手机 0x45 外置报警器状态：只回应 QUERY（64 B），SET 一律回 `02 02`（alarm_protocol.md §4.9）。
+ * @param self: PhoneCompatService。 @param frame: 请求帧。 @param[out] reply: 应答。
+ * @retval 路由结果；其他 type 拒绝。 @note 仅 kLink，不阻塞。 */
+DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, uint32_t,
+                                   Reply &reply) noexcept
+{
+    const auto &ops = serviceOf(self).ops;
+    if (frame.type == proto::msg_type::kSet) {
+        return build(frame, proto::msg_type::kSetRes, kFail, reply);
+    }
+    if (frame.type != proto::msg_type::kQuery) {
+        return DispatchResult::kDenied;
+    }
+    // 未接入数据源（无蓝牙链路模块的装配）按“不支持”回 02 02。
+    if (ops.readSpeakerStatus == nullptr) {
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    const PhoneSpeakerStatus payload = ops.readSpeakerStatus(ops.ctx);
+    return build(frame, proto::msg_type::kQueryRes, payload, reply);
 }
 
 /**
