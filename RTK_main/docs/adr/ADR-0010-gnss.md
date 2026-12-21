@@ -49,7 +49,7 @@ main/def/GnssDef.hpp   跨模块类型：GnssStatus、GnssVerb、GnssTrace、Rtc
 | u-blox | ZED-F9P | UBX-MON-VER 轮询 → MON-VER，扩展串 `MOD=ZED-F9P` | UBX-CFG-VALSET（RAM 层） | UBX-ACK-ACK / ACK-NAK（cls/id 匹配） | 主机测试（按 F9 HPG 1.32 接口文档） |
 | ComNav | K803 | `LOG VERSIONA ONCE\r\n` → `#VERSIONA,...` | NovAtel 风格 ASCII | `<OK` / `<ERROR` 行 | **实验性，默认不编译**；未取得官方手册，拿到后先修订本节 |
 
-Unicore 型号判定：VERSIONA 第一个引号字段（"UM980"/"UM981"/"UM982"；其他 UM9xx → 按 UM980 处理并保留原文到 fwVersion 前缀之外不另存）。
+Unicore 型号判定：VERSIONA 第一个引号字段，按“基础型号 + 边界”匹配——字段等于 "UM982"/"UM981"/"CM680"，或其后紧跟 `-` 变体后缀（实板 UM981 回 `"UM981-02"`）即认作该型号；其他 UM9xx（含 "UM980-xx"、"UM9810" 这类无 `-` 边界的）→ 按 UM980 处理，原文不另存。（2026-12-21 修订：原为精确匹配，`"UM981-02"` 落入 UM9 兜底被误判为 UM980。）
 
 探测顺序：NVS 提示（家族, 波特率）优先，其后 `enabled_dialects()` 顺序 × 波特率表（Kconfig 默认波特率在前，再 115200/460800/921600/230400/38400/9600 去重）。一个组合发一次查询、等 `probeTimeoutMs`；全表 `probeRounds` 遍无应答 → `kFailed`，`retryBackoffMs` 后电源复位重来。
 
