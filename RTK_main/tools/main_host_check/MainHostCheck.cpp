@@ -2314,6 +2314,15 @@ void speakerSession()
               reply[10] == 7U && reply[15] == 12U && reply[16] == 'E' && reply[28] == 'S' &&
               reply[44] == 55U && reply[62] == 0U && reply[63] == 0U);
     }
+    // 回归：手机等其他会话发帧覆写 s_speaker.current 后，快照仍保持 kOnlineV2 与 powerFlags。
+    {
+        const auto savedCurrent = core::s_speaker.current;
+        core::s_speaker.current = core::SessionHandle{0xFFFFU};
+        link_round(tick);
+        const auto snap = appContext().data.speakerStatus.read();
+        CHECK(snap.link == SpeakerLink::kOnlineV2 && snap.powerFlags == 3U);
+        core::s_speaker.current = savedCurrent;
+    }
     // 回读不会触发 SET：再跑若干轮也只有 0x40。
     const auto afterQuery = s_write_calls;
     s_clock += speaker::kParamRetryMs;

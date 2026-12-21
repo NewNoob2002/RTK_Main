@@ -2246,7 +2246,8 @@ void BtLinkModule::publishSpeakerStatus(uint32_t now) noexcept
     const bool isOnline = online != sessions_.end();
     if (isOnline) {
         snap.mac = online->addr;
-        const bool v2 = ext.active() && ext.peer == online->handle;
+        // 不能用 ext.active()：它检查的是最近一次路由帧的会话 current，手机发帧后会覆写 current。
+        const bool v2 = ext.encode != nullptr && ext.peer == online->handle;
         snap.link = v2 ? SpeakerLink::kOnlineV2 : SpeakerLink::kOnlineV1;
     } else {
         const bool paired = !link_manager_.whitelist().empty() || snap.mac != core::BtAddr{};
