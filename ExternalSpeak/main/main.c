@@ -11,6 +11,7 @@
 #include "IdentStore.h"
 #include "Link.h"
 #include "Power.h"
+#include "PowerFilter.h"
 #include "Store.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -35,8 +36,10 @@ static StaticTask_t s_control_task;
 static StackType_t s_control_stack[CONTROL_STACK / sizeof(StackType_t)];
 static speaker_mode_t s_mode;
 static power_status_t s_power;
+static power_filter_t s_power_filter;
 static alarm_tone_t s_test_tone;
 static alarm_tone_t s_tone;
+static uint32_t s_active_prompt_seq;
 static bool s_audio_ready;
 static uint8_t s_volume = STORE_DEFAULT_VOLUME;
 static bool s_prompt_enable = STORE_DEFAULT_PROMPT_ENABLE != 0U;
@@ -57,6 +60,27 @@ static uint32_t s_evt_sequence;
 static uint32_t now_ms(void)
 {
     return (uint32_t)((uint64_t)esp_timer_get_time() / 1000ULL);
+}
+
+/**
+ * @brief 判断功放当前是否有报警音、试响或本地提示音正在播放
+ * @retval true 正在发声
+ * @retval false 静音
+ */
+static bool is_audio_output_active(void)
+{
+    const bool prompt_playing =
+        s_active_prompt_seq != 0U && audio_prompt_done_seq() != s_active_prompt_seq;
+    return s_tone != ALARM_TONE_SILENT || prompt_playing;
+}
+
+/**
+ * @brief 采集电源状态并经发声冻结与停响冷却滤波器更新 s_power
+ */
+static void refresh_power_status(void)
+{
+    s_power =
+        power_filter_update(&s_power_filter, now_ms(), is_audio_output_active(), power_read());
 }
 
 /**
@@ -332,6 +356,7 @@ static void switch_off(void)
     const bool was_normal = (s_mode == MODE_NORMAL);
     s_mode = MODE_OFF;
     s_tone = ALARM_TONE_SILENT;
+    s_active_prompt_seq = 0U;
     link_stop();
     if (was_normal) {
         play_shutdown_prompt();
@@ -496,7 +521,7 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
             return;
         }
-        s_power = power_read();
+        refresh_power_status();
         dbg1_telemetry_snapshot_t snap;
         fill_telemetry_snapshot(&snap);
         const size_t n = dbg1_encode_telemetry(body, sizeof(body), &snap);
@@ -841,7 +866,8 @@ static void control_task(void *unused)
     power_init();
     console_init();
     ident_store_init();
-    s_power = power_read();
+    power_filter_init(&s_power_filter, power_read());
+    s_power = s_power_filter.status;
     // ADC 读失败（-1）按正常模式处理：宁可多耗电，也不能让报警器静默。
     s_mode =
         (s_power.on_mv < 0 || s_power.on_mv >= POWER_ON_THRESHOLD_MV) ? MODE_NORMAL : MODE_CHARGE;
@@ -870,15 +896,7 @@ static void control_task(void *unused)
         const TickType_t now = xTaskGetTickCount();
         if (now - last_sample >= pdMS_TO_TICKS(POWER_SAMPLE_MS)) {
             last_sample = now;
-            const power_status_t sample = power_read();
-            if (s_tone != ALARM_TONE_SILENT && s_power.battery_pct != POWER_BATTERY_UNKNOWN) {
-                // 鸣响/试响期间功放大电流拉低 VBAT，保留空闲时的电池电压与百分比避免电量跳变。
-                s_power.on_mv = sample.on_mv;
-                s_power.usb_present = sample.usb_present;
-                s_power.charging = sample.charging;
-            } else {
-                s_power = sample;
-            }
+            refresh_power_status();
             if (s_mode == MODE_CHARGE) {
                 if (s_power.on_mv >= POWER_ON_THRESHOLD_MV) {
                     esp_restart();
@@ -893,6 +911,7 @@ static void control_task(void *unused)
                     if (s_mode == MODE_NORMAL) {
                         s_mode = MODE_OFF;
                         s_tone = ALARM_TONE_SILENT;
+                        s_active_prompt_seq = 0U;
                         link_stop();
                         play_shutdown_prompt();
                     }
@@ -922,8 +941,12 @@ static void control_task(void *unused)
             const prompt_output_t p_out =
                 prompt_poll(&s_prompts, tone, now_t, audio_prompt_done_seq());
             const bool busy = tone != ALARM_TONE_SILENT;
+            const uint8_t prompt_vol = effective_prompt_volume();
+            s_active_prompt_seq =
+                (!busy && s_audio_ready && p_out.id != PROMPT_NONE && prompt_vol > 0U) ? p_out.seq
+                                                                                       : 0U;
             audio_set_prompt(s_tone, volume, (!busy && s_audio_ready) ? p_out.id : PROMPT_NONE,
-                             (!busy && s_audio_ready) ? p_out.seq : 0U, effective_prompt_volume());
+                             (!busy && s_audio_ready) ? p_out.seq : 0U, prompt_vol);
         } else if (s_mode == MODE_OFF) {
             // U3 未切断时继续收尾已提交的 SPP 操作。
             (void)link_poll(s_power, ALARM_TONE_SILENT, false);

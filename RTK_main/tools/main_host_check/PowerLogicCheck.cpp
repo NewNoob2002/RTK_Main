@@ -811,7 +811,7 @@ void testBatteryLowDropReset() noexcept
     CHECK(est.update(kKind, 190001U, kLow).pct == 5U);
 }
 
-/** @brief 验证低温 5 min 压降缓降与回室回温 ≥10% 持续 3 min 慢回弹及 <10% 死区抑制。 */
+/** @brief 验证低温压降缓降、回温慢回弹边界、中断复位、高电量死区、USB 暂停禁回弹及回绕。 */
 void testBatteryColdDischargeAndRebound() noexcept
 {
     constexpr auto kKind = ChargeDetectKind::kI2cCharger;
@@ -827,13 +827,48 @@ void testBatteryColdDischargeAndRebound() noexcept
     for (uint32_t t = 310000U; t <= 910000U; t += 60000U) {
         CHECK(est.update(kKind, t, {.rawPct = 86U}).pct == 77U);
     }
-    // 回室回温后原始值持续高于显示值 ≥10%（90% vs 77%）：满 3 min 缓升 1%，再满 3 min 再升 1%。
+    // 回弹中途落回死区或遇未知样本均重置 3 min 计时。
     const uint32_t warmStart = 1000000U;
-    CHECK(est.update(kKind, warmStart, {.rawPct = 90U}).pct == 77U);
-    CHECK(est.update(kKind, warmStart + 179999U, {.rawPct = 90U}).pct == 77U);
-    CHECK(est.update(kKind, warmStart + 180000U, {.rawPct = 90U}).pct == 78U);
-    CHECK(est.update(kKind, warmStart + 359999U, {.rawPct = 90U}).pct == 78U);
-    CHECK(est.update(kKind, warmStart + 360000U, {.rawPct = 90U}).pct == 79U);
+    CHECK(est.update(kKind, warmStart, {.rawPct = 88U}).pct == 77U);
+    CHECK(est.update(kKind, warmStart + 120000U, {.rawPct = 86U}).pct == 77U); // 跌回死区复位
+    CHECK(est.update(kKind, warmStart + 130000U, {.rawPct = 88U}).pct == 77U);
+    CHECK(est.update(kKind, warmStart + 250000U, {}).pct == kBatteryPctUnknown); // 未知样本复位
+    CHECK(est.update(kKind, warmStart + 260000U, {.rawPct = 88U}).pct == 77U);
+    CHECK(est.update(kKind, warmStart + 439999U, {.rawPct = 88U}).pct == 77U);
+    CHECK(est.update(kKind, warmStart + 440000U, {.rawPct = 88U}).pct == 78U);
+    // 78% 对 88% 仍满足 ≥10%，再满 3 min 升至 79%；79% 对 88% 仅差 9%，之后停止回弹。
+    CHECK(est.update(kKind, warmStart + 619999U, {.rawPct = 88U}).pct == 78U);
+    CHECK(est.update(kKind, warmStart + 620000U, {.rawPct = 88U}).pct == 79U);
+    CHECK(est.update(kKind, warmStart + 980000U, {.rawPct = 88U}).pct == 79U);
+
+    // 高电量（>90%）仍严格遵守 ≥10% 死区，不误回弹；100% 稳定运行不误刷 stepMs_。
+    BatteryEstimator high{};
+    CHECK(high.update(kKind, 0U, {.rawPct = 95U}).pct == 95U);
+    for (uint32_t t = 60000U; t <= 600000U; t += 60000U) {
+        CHECK(high.update(kKind, t, {.rawPct = 100U}).pct == 95U);
+    }
+    BatteryEstimator full{};
+    CHECK(full.update(kKind, 0U, {.rawPct = 100U}).pct == 100U);
+    CHECK(full.update(kKind, 180000U, {.rawPct = 100U}).pct == 100U);
+    // 已稳定超过 90 s，181000 ms 电压下降时应立即按首次节流降 1%，不被 180000 ms 误重置。
+    CHECK(full.update(kKind, 181000U, {.rawPct = 90U}).pct == 99U);
+
+    // USB 在位但暂停充电（CHRG_STAT=0）时走 stepUsb→stepDischarge，禁止触发放电回弹涨电。
+    BatteryEstimator paused{};
+    CHECK(paused.update(kKind, 0U, estimateIn(3670U, false)).pct == 50U);
+    CHECK(paused.update(kKind, 1000U, estimateIn(4150U, true, false, 2U)).pct == 50U);
+    for (uint32_t t = 10000U; t <= 600000U; t += 60000U) {
+        const auto out = paused.update(kKind, t, estimateIn(4150U, true, false, 0U));
+        CHECK(!out.charging && !out.chargeFull && out.pct == 50U);
+    }
+
+    // uint32_t 时钟回绕下的 3 min 慢回弹计时。
+    BatteryEstimator wrap{};
+    const uint32_t t0 = UINT32_MAX - 60000U;
+    CHECK(wrap.update(kKind, t0 - 1000U, {.rawPct = 60U}).pct == 60U);
+    CHECK(wrap.update(kKind, t0, {.rawPct = 70U}).pct == 60U);
+    CHECK(wrap.update(kKind, t0 + 179999U, {.rawPct = 70U}).pct == 60U);
+    CHECK(wrap.update(kKind, t0 + 180000U, {.rawPct = 70U}).pct == 61U);
 }
 
 /** @brief 验证低电计时边界、USB 插入/样本失效复位及毫秒回绕。 */
@@ -1126,7 +1161,7 @@ void testBatteryBarsSimSession() noexcept
     CHECK(c.view(3000U).bars == 4U);
 }
 
-/** @brief 5 条物理工况回放轨迹：5 连软重启、5s 毛刺 vs 10s 真低电、充 10 min 拔电 180 s、边界抖动与全板型矩阵。 */
+/** @brief 5 条物理工况回放轨迹：5 连软重启、15 s 毛刺 vs 30 s 真低电、充 10 min 拔电 360 s、边界抖动与全板型矩阵。 */
 void testPhysicalReplayTrajectories() noexcept
 {
     // 轨迹 1：无 I2C 充电器板型连续 5 次软重启（通过 RTC resumeState 接续），电量不得逐次暴跌。

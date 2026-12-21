@@ -324,7 +324,8 @@ private:
     void updateAdcCutoff(uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
     void onUsbEdge(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
     void stepUsb(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
-    void stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed) noexcept;
+    void stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed,
+                       bool allowRebound) noexcept;
 
     uint32_t edgeMs_ = 0U;
     uint32_t stepMs_ = 0U;
