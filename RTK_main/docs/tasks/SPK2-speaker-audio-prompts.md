@@ -112,3 +112,36 @@ ExternalSpeak 在开机、关机、等待配对、配对成功或失败、连接
 - `RTK_main/docs/adr/ADR-0027-external-speaker.md`：新增“本地提示音”一节（优先级、事件表、配置键、关机时序）及修订记录；DBG1 配置键同步写入（ExternalSpeak/AGENTS.md 要求 DBG1 改动同步 ADR-0027）。
 - `RTK_main/docs/protocol/alarm_protocol.md`：**不改**。若实现中发现必须改协议，停止并上报。
 - 本卡：完成后补“实施记录”（最终音效参数、NVS 键名、偏离点）。
+
+## 实施记录
+
+- 状态：代码与文档已完成（HIL `NOT_RUN`）
+- 新增模块：`ExternalSpeak/main/Prompt.h`、`ExternalSpeak/main/Prompt.c`、`ExternalSpeak/test/host/PromptTest.c`
+- 新增 NVS 键（`extspk` 命名空间）：
+  - `paired`（u8，默认 0）：当前目标首次收到 HELLO `accepted=1` 时置 1，换目标或解绑清 0。
+  - `prompt_en`（u8，0/1，默认 1）：对应 DBG1 键 2 `prompt.enable`。
+  - `prompt_vol`（u8，0–100，默认 40）：对应 DBG1 键 3 `prompt.volume`。
+- 新增 DBG1 配置键（不进 0xB3，供上位机后续适配）：
+  - `DBG1_CONFIG_KEY_PROMPT_ENABLE = 2`（`prompt.enable`，ValueI32，0–1，默认 1）
+  - `DBG1_CONFIG_KEY_PROMPT_VOLUME = 3`（`prompt.volume`，ValueI32，0–100，默认 40）
+- 最终音效参数与限频/上限（非停顿段均在 500–1500 Hz，总时长 ≤ 1000 ms）：
+  - `BOOT`：`{523,120},{0,20},{659,120},{0,20},{784,120}`（400 ms，一次）
+  - `SHUTDOWN`：`{784,120},{0,20},{659,120},{0,20},{523,160}`（440 ms，一次）
+  - `NO_TARGET`：`{660,150}`（150 ms，状态型：每 30 s，上限 5 min）
+  - `PAIRING`：`{880,80}`（80 ms，状态型：每 3 s，上限 60 s）
+  - `PAIR_OK`：`{660,100},{0,20},{990,140}`（260 ms，一次）
+  - `PAIR_FAIL`：`{520,120},{0,80},{520,120}`（320 ms，10 s 限频）
+  - `CONNECTED`：`{990,80},{0,60},{990,80}`（220 ms，5 s 限频）
+  - `DISCONNECTED`：`{880,100},{0,20},{660,140}`（260 ms，10 s 限频）
+  - `UNPAIRED`：`{990,150},{0,20},{740,150},{0,20},{520,220}`（560 ms，一次）
+  - `RTK_PAIR_WIN`：`{1320,60}`（60 ms，10 s 限频）
+  - `LOW_BATT`：`{500,90},{0,70},{500,90},{0,70},{500,90}`（410 ms，状态型：每 5 min，上限 30 min）
+  - `CHARGE_IN`：`{784,100}`（100 ms，30 s 限频）
+  - `CHARGE_FULL`：`{784,90},{0,60},{784,90}`（240 ms，30 s 限频）
+- 偏离点说明：
+  1. 任务卡 §4 建议 `PAIR_FAIL` 400 Hz、`UNPAIRED`/`LOW_BATT` 440 Hz，但 §3 与验收用例 8 要求非停顿段严格落在 500–1500 Hz；实现分别微调为 520 Hz 与 500 Hz。
+  2. 任务卡 §4 未显式给出 `LOW_BATT` 总时长上限，实现取 30 min（`1800000 ms`），避免低电静置时无限周期鸣响。
+  3. 关机时 `PROMPT_SHUTDOWN` 会主动抢占队列及在播的非关机提示，确保 800 ms 等待窗口内优先播放关机三音；若 `effective_prompt_volume() == 0` 则跳过等待直接关断。
+  4. `CHARGE_FULL` 按 SGM41513 行为判定为“USB 在位且 `charging` 由 true→false 下降沿”；首次开机采样只建立基准，避免插电开机误响 `CHARGE_IN`。
+  5. `PAIRING` 仅在设置新目标（`link_set_target` 且非 NULL）后激活，直到首次 `accepted=1`、失败/超时或解绑/关机时退出。
+  6. `DISCONNECTED` 在已接受会话意外断开（`process_close` 或 `0x40` 接收超时）且非 0xB5 事件 1/2、非关机、非主动解绑/换绑时触发，避免在 `PAIR_FAIL`/`UNPAIRED` 后重复播报。
