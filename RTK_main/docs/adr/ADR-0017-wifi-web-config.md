@@ -64,7 +64,7 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
   WPA2-PSK，**所有设备同一个口令**（§7 Q3），由 Kconfig `RTK_WIFI_AP_PASSWORD` 给出（8–63 个字符，编译期
   `static_assert` 检查长度）；默认值 `12345678`（用户 2026-11-19 指定的量产口令）。
   工厂分组另需解锁口令（与控制台 `factory unlock` 相同）。
-- `esp_http_server`（IDF 自带，开 `CONFIG_HTTPD_WS_SUPPORT`），1 个监听任务，固定在 core 0，最多 3 个套接字。
+- `esp_http_server`（IDF 自带，开 `CONFIG_HTTPD_WS_SUPPORT`），1 个监听任务，固定在 core 0，最多 3 个套接字（开启 `CONFIG_RTK_WS_CONSOLE` 时扩为 4 个套接字，为 `/ws/console` 维护终端预留 1 槽；见 [ADR-0031](ADR-0031-wifi-maint-console.md)）。
   它和 lwIP 在 IDF 内部分配堆，与 Bluedroid 一样记入 G7b 白名单；本工程代码不分配堆。
 - Web 登录：`GET /login` 提供独立 gzip 登录页，`POST /auth/login` 验证账号并发放 `rtk_sid` Cookie。
   `GET /`、`GET /ws`、账号查询及改密、OTA 和 CA 接口在 httpd 校验会话。未认证首页跳到 `/login`，WS 用 4401

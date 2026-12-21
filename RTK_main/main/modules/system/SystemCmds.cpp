@@ -6,6 +6,7 @@
 
 #include "app/App.hpp"
 #include "app/BootReport.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "support/ResetReason.hpp"
 
 #include <array>
@@ -30,7 +31,6 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
-#include "modules/ca/CaDiag.hpp"
 #include "app/PowerRequests.hpp"
 #include "cli/Out.hpp"
 #include "fw/Trace.hpp"
@@ -199,52 +199,6 @@ int cmdSysHeap(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 }
 
 /**
- * @brief 打印镜像实际编入的内存相关 sdkconfig 值，供 HIL 核对是否使用了过期 sdkconfig
- * @note 值来自编译期 CONFIG_*：M1 追加到 sdkconfig.defaults 的项若与此处不符，说明镜像是用
- *       旧的（被 gitignore 的）根 sdkconfig 构建的，M1 的堆收益并未进入该镜像（M1b 差距归因）。
- *       仅 console REPL 任务；输出可阻塞，非 ISR。
- */
-void printBuildConfigFingerprint() noexcept
-{
-    cli::printSection("build_cfg");
-    cli::printKv("bt_btu_stack", "%d B (M1 target 3072, allocated %d B)",
-                 CONFIG_BT_BTU_TASK_STACK_SIZE,
-                 CONFIG_BT_BTU_TASK_STACK_SIZE + BT_TASK_EXTRA_STACK_SIZE);
-    cli::printKv("bt_btc_stack", "%d B (M1 target 2304, allocated %d B)",
-                 CONFIG_BT_BTC_TASK_STACK_SIZE,
-                 CONFIG_BT_BTC_TASK_STACK_SIZE + BT_TASK_EXTRA_STACK_SIZE);
-    cli::printKv("esp_timer_stack", "%d B (M1 target 2560, allocated %d B)",
-                 CONFIG_ESP_TIMER_TASK_STACK_SIZE, ESP_TASK_TIMER_STACK);
-    cli::printKv("console_stack", "%d B (M1 target 3072)", CONFIG_RTK_CONSOLE_STACK_SIZE);
-    cli::printKv("console_uart_tx_buf", "%d B", CONFIG_RTK_CONSOLE_UART_TX_BUF);
-    cli::printKv("bt_smp_max_bonds", "%d (M1 target 6)", CONFIG_BT_SMP_MAX_BONDS);
-#if defined(CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_HCI)
-    cli::printKv("bt_sco_path", "HCI (M1 target)");
-#else
-    cli::printKv("bt_sco_path", "PCM (pre-M1)");
-#endif
-#if defined(CONFIG_RTK_LOG_RING_BYTES)
-    cli::printKv("log_ring", "%d B (M1 target 2048)", CONFIG_RTK_LOG_RING_BYTES);
-#else
-    cli::printKv("log_ring", "off (trace disabled)");
-#endif
-    // M1 目标上限；用具名常量避免 BTU 与 console 栈同为 3072 时被 clang-tidy 判为等价子表达式
-    constexpr int kM1BtuStackMax = 3072;
-    constexpr int kM1BtcStackMax = 2304;
-    constexpr int kM1TimerStackMax = 2560;
-    constexpr int kM1ConsoleStackMax = 3072;
-    constexpr int kM1SmpBondsMax = 6;
-    constexpr bool kBtuOk = CONFIG_BT_BTU_TASK_STACK_SIZE <= kM1BtuStackMax;
-    constexpr bool kBtcOk = CONFIG_BT_BTC_TASK_STACK_SIZE <= kM1BtcStackMax;
-    constexpr bool kTimerOk = CONFIG_ESP_TIMER_TASK_STACK_SIZE <= kM1TimerStackMax;
-    constexpr bool kConsoleOk = CONFIG_RTK_CONSOLE_STACK_SIZE <= kM1ConsoleStackMax;
-    constexpr bool kBondsOk = CONFIG_BT_SMP_MAX_BONDS <= kM1SmpBondsMax;
-    constexpr bool kM1Applied = kBtuOk && kBtcOk && kTimerOk && kConsoleOk && kBondsOk;
-    cli::printKv("m1_sdkconfig", "%s",
-                 kM1Applied ? "applied" : "STALE (rebuild with fresh sdkconfig)");
-}
-
-/**
  * @brief 打印静态段和启动内存台账
  * @param argc: 命令参数个数（含动词）
  * @retval 0 命令成功
@@ -283,7 +237,6 @@ int cmdSysMem(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     printMemoryReport(appContext().bootArena, staticDataBytes, staticBssBytes, heaps,
                       kWifiConfigEnabled);
-    printBuildConfigFingerprint();
     return 0;
 }
 
@@ -296,7 +249,6 @@ int cmdSysMem(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 void printTaskRow(const char *label, TaskHandle_t handle) noexcept
 {
     if (handle == nullptr) {
-        cli::printKv(label, "not running");
         return;
     }
     const BaseType_t core = xTaskGetCoreID(handle);
@@ -311,28 +263,6 @@ void printTaskRow(const char *label, TaskHandle_t handle) noexcept
     }
     cli::printKv(label, "core=%-3s prio=%-2u stack_hwm=%lu B", coreBuf.data(), prio, hwmBytes);
 }
-
-#if defined(RTK_CA_DIAG)
-/** @brief 打印 CA 路径的只读采样（未触发过则显示 n/a）。 @note 仅 console REPL 任务。 */
-void printCaDiag() noexcept
-{
-    const auto show = [](const char *label, uint32_t value, const char *unit) {
-        if (value == app::ca::diag::kUnset) {
-            cli::printKv(label, "n/a");
-        } else {
-            cli::printKv(label, "%" PRIu32 " %s", value, unit);
-        }
-    };
-    const auto &s = app::ca::diag::s_samples;
-    show("ca_worker_stack_free_min", s.workerStackFree.load(std::memory_order_relaxed), "B");
-    show("ca_mqtt_stack_free_min", s.mqttWorkerStackFree.load(std::memory_order_relaxed), "B");
-    show("ca_httpd_stack_free_min", s.httpdStackFree.load(std::memory_order_relaxed), "B");
-    show("ca_parse_heap_before", s.parseHeapBefore.load(std::memory_order_relaxed), "B");
-    show("ca_parse_heap_after", s.parseHeapAfter.load(std::memory_order_relaxed), "B");
-    cli::printKv("ca_parse_heap_peak", "%" PRIu32 " B (conservative upper estimate)",
-                 s.parseHeapPeak.load(std::memory_order_relaxed));
-}
-#endif
 
 /**
  * @brief 打印任务栈余量及 OLED 单核 CPU 占用估算。
@@ -363,27 +293,23 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         const uint32_t cpu = appContext().oled.recentPerf().cpuX10(oled::kPerfWindowMs);
         cli::printKv("oled_cpu_pct", "%" PRIu32 ".%" PRIu32, cpu / kTenths, cpu % kTenths);
     }
-    printTaskRow("console", xTaskGetCurrentTaskHandle());
+    printTaskRow("console", xTaskGetHandle("console"));
+    printTaskRow("ws_cli", xTaskGetHandle("ws_cli"));
     // 蓝牙/系统任务（名称取自 IDF：btc_task.c、btu_init.c、timers.c、esp_timer.c）；
     // 仅 BT 模式存在 BTU/BTC/btController，用于核对 M1 下调栈后的实际余量。
     printTaskRow("BTU_TASK", xTaskGetHandle("BTU_TASK"));
     printTaskRow("BTC_TASK", xTaskGetHandle("BTC_TASK"));
     printTaskRow("btController", xTaskGetHandle("btController"));
     printTaskRow("hciT", xTaskGetHandle("hciT"));
-#if defined(RTK_CA_DIAG)
     // HTTP/Wi-Fi 配置模式任务（名称取自 IDF：httpd_main.c、tcpip.c、wifi、event loop）。
     printTaskRow("httpd", xTaskGetHandle("httpd"));
     printTaskRow("tiT", xTaskGetHandle("tiT"));
     printTaskRow("wifi", xTaskGetHandle("wifi"));
     printTaskRow("sys_evt", xTaskGetHandle("sys_evt"));
-#endif
     printTaskRow("Tmr Svc", xTaskGetHandle("Tmr Svc"));
     printTaskRow("esp_timer", xTaskGetHandle("esp_timer"));
     printTaskRow("ipc0", xTaskGetHandle("ipc0"));
     printTaskRow("ipc1", xTaskGetHandle("ipc1"));
-#if defined(RTK_CA_DIAG)
-    printCaDiag();
-#endif
     printTaskRow("idle0", xTaskGetIdleTaskHandleForCore(0));
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     printTaskRow("idle1", xTaskGetIdleTaskHandleForCore(1));
@@ -443,6 +369,12 @@ constexpr std::array<cli::Verb, 6U> kStatusVerbs{{
     {"sys", nullptr, "heap, uptime and executor stats", detail::cmdStatusSys},
     {"all", nullptr, "full status of all sections", detail::cmdStatusAll},
 }};
+constexpr std::array kProductionStatusVerbs{
+    cli::Verb{"overview", nullptr, "one-screen overview (default)", detail::cmdStatusOverview},
+    cli::Verb{"gnss", nullptr, "GNSS state, pipe, app ring and obs", detail::cmdStatusGnss},
+    cli::Verb{"sys", nullptr, "heap, uptime and executor stats", detail::cmdStatusSys},
+    cli::Verb{"all", nullptr, "full status of all sections", detail::cmdStatusAll},
+};
 
 constexpr std::array<cli::Verb, 1U> kLogVerbs{{
     {"level", "<tag|*> <E|W|I|N>", "set IDF log level (max INFO)", cmdLogLevel},
@@ -458,9 +390,19 @@ constexpr std::array kSysVerbs{
     cli::Verb{"tasks", nullptr,
               "known task cores, priorities and stack HWM (incl. BT/system tasks)", cmdSysTasks},
     cli::Verb{"reboot", nullptr, "print OK, wait 100 ms and restart", cmdSysReboot},
-#if defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) && defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+#if (defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) ||                                                    \
+     (defined(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION) && defined(CONFIG_RTK_WS_CONSOLE))) &&        \
+    defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
     cli::Verb{"coredump", "[info|dump|erase yes]", "inspect, export or erase flash core dump",
               detail::cmdCoreDump},
+#endif
+};
+constexpr std::array kProductionSysVerbs{kSysVerbs[0], kSysVerbs[1], kSysVerbs[5], kSysVerbs[6]
+#if (defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) ||                                                    \
+     (defined(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION) && defined(CONFIG_RTK_WS_CONSOLE))) &&        \
+    defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+                                         ,
+                                         kSysVerbs[7]
 #endif
 };
 
@@ -475,7 +417,7 @@ constexpr std::array kSysVerbs{
  */
 int cmdStatus(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kStatusVerbs, ctx, argc, argv, "overview");
+    return cli::dispatch(statusVerbs(), ctx, argc, argv, "overview");
 }
 
 /**
@@ -503,7 +445,7 @@ int cmdLog(void *ctx, int argc, char **argv) noexcept
  */
 int cmdSys(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kSysVerbs, ctx, argc, argv);
+    return cli::dispatch(sysVerbs(), ctx, argc, argv);
 }
 
 constexpr std::array<cli::Cmd, 3U> kSystemCmds{{
@@ -524,6 +466,9 @@ std::span<const cli::Cmd> systemCmds() noexcept
 
 std::span<const cli::Verb> statusVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionStatusVerbs;
+    }
     return kStatusVerbs;
 }
 
@@ -534,6 +479,9 @@ std::span<const cli::Verb> logVerbs() noexcept
 
 std::span<const cli::Verb> sysVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionSysVerbs;
+    }
     return kSysVerbs;
 }
 

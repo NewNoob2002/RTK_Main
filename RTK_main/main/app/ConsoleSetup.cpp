@@ -14,6 +14,7 @@
 #include "driver/uart.h"
 
 #include "AppContext.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "app/ConsoleRegistration.hpp"
 #include "app/PowerRequests.hpp"
 #include "cli/Out.hpp"
@@ -34,6 +35,11 @@ constinit std::array<cli::Cmd, cli::kMaxCmds> s_gated_commands{};
 constexpr bool kWifiConfigEnabled = true;
 #else
 constexpr bool kWifiConfigEnabled = false;
+#endif
+#if defined(CONFIG_RTK_WS_CONSOLE)
+constexpr bool kWsConsoleEnabled = true;
+#else
+constexpr bool kWsConsoleEnabled = false;
 #endif
 
 /**
@@ -175,6 +181,13 @@ int gatedCommand(void *ctx, // NOLINT(misc-const-correctness): cli::Handler 固�
     if ((phase == BootPhase::kConsoleOnly) && !gate.safe) {
         return cli::fail("unavailable: console-only");
     }
+    constexpr std::array<std::string_view, 7U> kAdminGroups{"alarm", "rtcm",  "gnss", "power",
+                                                            "oled",  "radio", "ota"};
+    if (gate.commandName != nullptr &&
+        std::ranges::find(kAdminGroups, std::string_view{gate.commandName}) != kAdminGroups.end() &&
+        !consoleHasAdminPrivilege()) {
+        return cli::fail("unavailable in production");
+    }
     return gate.handler(gate.ctx, argc, argv);
 }
 
@@ -230,7 +243,7 @@ bool appendGatedCommands(std::span<const cli::Cmd> table, std::span<const std::s
             return false;
         }
         s_command_gates[used] = {command.handler, command.ctx,
-                                 console_registration::isSafe(command.name)};
+                                 console_registration::isSafe(command.name), command.name};
         s_gated_commands[used] = command;
         s_gated_commands[used].handler = &gatedCommand;
         s_gated_commands[used].ctx = &s_command_gates[used];
@@ -249,7 +262,7 @@ bool appendGatedCommands(std::span<const cli::Cmd> table, std::span<const std::s
 bool registerCommandTables() noexcept
 {
     constexpr auto kNames = console_registration::commandNames(
-        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled);
+        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled);
     static_assert(kNames.size() + 1U <= cli::kMaxCmds); // 另有 CLI 内置 help。
     constexpr auto kEnabled = [names = kNames](std::string_view name) {
         return isEnabled(names, name);
@@ -301,8 +314,12 @@ bool registerCommandTables() noexcept
  */
 bool registerVerbGroups() noexcept
 {
+    const ScopedExecPrivilege registrationPrivilege(
+        (kConsoleProfile == ConsoleProfile::kDev || kWsConsoleEnabled)
+            ? ExecPrivilege::kAdmin
+            : ExecPrivilege::kRestricted);
     constexpr auto kNames = console_registration::verbGroupNames(
-        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled);
+        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled);
     constexpr auto kGroup = [names = kNames](const char *name, const char *summary, auto verbs) {
         return isEnabled(names, name) ? VerbGroupDef{name, summary, verbs} : VerbGroupDef{};
     };

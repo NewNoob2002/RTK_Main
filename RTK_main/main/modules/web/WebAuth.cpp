@@ -17,6 +17,10 @@
 #include "lwip/sockets.h"
 #include "modules/storage/StoreWriteGate.hpp"
 #include "rtos/EspStatus.hpp"
+#if defined(ESP_PLATFORM)
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#endif
 
 namespace app {
 
@@ -310,6 +314,85 @@ esp_err_t eraseCredential() noexcept
 }
 
 } // namespace
+
+esp_err_t eraseWebAuthNvs() noexcept
+{
+    const auto err = eraseCredential();
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+}
+
+#if defined(ESP_PLATFORM)
+namespace {
+struct ResetWork {
+    WebModule *module = nullptr;
+    SemaphoreHandle_t semaphore = nullptr;
+    esp_err_t result = ESP_FAIL;
+};
+constinit ResetWork s_reset_work{};
+constinit StaticSemaphore_t s_reset_semaphore_storage{};
+constinit std::atomic<bool> s_reset_in_flight{false};
+} // namespace
+#endif
+
+void WebModule::resetAuthWork(void *arg) noexcept
+{
+#if defined(ESP_PLATFORM)
+    auto &work = *static_cast<ResetWork *>(arg);
+    const auto erased = eraseWebAuthNvs();
+    if (erased == ESP_OK) {
+        for (auto &session : work.module->rt_->httpdSessions) {
+            if (session.active) {
+                work.module->closeAuthSocket(session);
+            }
+        }
+        work.module->rt_->authSessions.clear();
+        work.module->rt_->credential = {};
+        std::ranges::copy(kDefaultUserText, work.module->rt_->credential.user.begin());
+        work.module->rt_->defaultPassword = true;
+    }
+    work.result = erased;
+    s_reset_in_flight.store(false, std::memory_order_release);
+    (void)xSemaphoreGive(work.semaphore);
+#else
+    static_cast<void>(arg);
+#endif
+}
+
+esp_err_t WebModule::resetAuthBlocking(uint32_t timeoutMs) noexcept
+{
+    if (rt_ == nullptr) {
+        return eraseWebAuthNvs();
+    }
+#if defined(ESP_PLATFORM)
+    if (rt_->httpd == nullptr) {
+        return eraseWebAuthNvs();
+    }
+    bool expected = false;
+    if (!s_reset_in_flight.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    auto &work = s_reset_work;
+    if (work.semaphore == nullptr) {
+        work.semaphore = xSemaphoreCreateBinaryStatic(&s_reset_semaphore_storage);
+    } else {
+        (void)xSemaphoreTake(work.semaphore, 0);
+    }
+    work.module = this;
+    work.result = ESP_FAIL;
+    if (work.semaphore == nullptr ||
+        httpd_queue_work(rt_->httpd, &WebModule::resetAuthWork, &work) != ESP_OK) {
+        s_reset_in_flight.store(false, std::memory_order_release);
+        return ESP_FAIL;
+    }
+    if (xSemaphoreTake(work.semaphore, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return work.result;
+#else
+    static_cast<void>(timeoutMs);
+    return eraseWebAuthNvs();
+#endif
+}
 
 esp_err_t WebModule::initAuth() noexcept
 {

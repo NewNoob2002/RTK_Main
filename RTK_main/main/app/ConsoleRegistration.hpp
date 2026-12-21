@@ -25,43 +25,52 @@ using namespace std::string_view_literals;
     return std::ranges::find(kSafeNames, name) != kSafeNames.end();
 }
 
+/** @brief 条件选取命令名。 @param enabled 是否启用。 @param name 命令名。 @retval 启用返回 name，否则空串。 */
+[[nodiscard]] constexpr std::string_view pickName(bool enabled, std::string_view name) noexcept
+{
+    return enabled ? name : std::string_view{};
+}
+
 /**
  * @brief 取得档位的顶层命令名字表，顺序与登记一致
  * @param profile: 构建档位
  * @param gnssEnabled: 是否编译 GNSS 模块
  * @param traceEnabled: 是否编译追踪模块
  * @param wifiConfigEnabled: 是否允许切换到 Wi-Fi 配置模式
+ * @param wsConsoleEnabled: 是否启用维护 WebSocket
  * @retval 定长名字表，空项表示该命令关闭
  */
 [[nodiscard]] constexpr auto commandNames(ConsoleProfile profile, bool gnssEnabled,
-                                          bool traceEnabled, bool wifiConfigEnabled) noexcept
+                                          bool traceEnabled, bool wifiConfigEnabled,
+                                          bool wsConsoleEnabled = false) noexcept
 {
-    constexpr std::string_view kDisabled{};
     const bool repl = profile != ConsoleProfile::kNone;
+    const bool full = profile == ConsoleProfile::kDev ||
+                      (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
     const bool dev = profile == ConsoleProfile::kDev;
     return std::array{
-        repl ? "status"sv : kDisabled,
-        repl ? "log"sv : kDisabled,
-        repl ? "sys"sv : kDisabled,
-        repl ? "bt"sv : kDisabled,
-        dev ? "alarm"sv : kDisabled,
-        repl ? "config"sv : kDisabled,
-        dev ? "rtcm"sv : kDisabled,
-        dev && gnssEnabled ? "gnss"sv : kDisabled,
-        dev && traceEnabled ? "debug"sv : kDisabled,
-        repl ? "factory"sv : kDisabled,
-        repl ? "freset"sv : kDisabled,
-        dev ? "power"sv : kDisabled,
-        dev ? "oled"sv : kDisabled,
-        dev && wifiConfigEnabled ? "radio"sv : kDisabled,
-        dev ? "ota"sv : kDisabled,
-        repl ? "net"sv : kDisabled,
-        repl ? "ntrip"sv : kDisabled,
-        repl ? "mqtt"sv : kDisabled,
-        repl ? "http"sv : kDisabled,
-        repl ? "ind"sv : kDisabled,
-        repl ? "fence"sv : kDisabled,
-        repl ? "ca"sv : kDisabled,
+        pickName(repl, "status"sv),
+        pickName(repl, "log"sv),
+        pickName(repl, "sys"sv),
+        pickName(repl, "bt"sv),
+        pickName(dev, "alarm"sv),
+        pickName(repl, "config"sv),
+        pickName(dev, "rtcm"sv),
+        pickName(full && gnssEnabled, "gnss"sv),
+        pickName(full && traceEnabled, "debug"sv),
+        pickName(repl, "factory"sv),
+        pickName(repl, "freset"sv),
+        pickName(full, "power"sv),
+        pickName(full, "oled"sv),
+        pickName(full && wifiConfigEnabled, "radio"sv),
+        pickName(full, "ota"sv),
+        pickName(repl, "net"sv),
+        pickName(repl, "ntrip"sv),
+        pickName(repl, "mqtt"sv),
+        pickName(dev, "http"sv),
+        pickName(repl, "ind"sv),
+        pickName(repl, "fence"sv),
+        pickName(repl, "ca"sv),
     };
 }
 
@@ -71,27 +80,31 @@ using namespace std::string_view_literals;
  * @param gnssEnabled: 是否编译 GNSS 模块
  * @param traceEnabled: 是否编译追踪模块
  * @param wifiConfigEnabled: 是否允许切换到 Wi-Fi 配置模式
+ * @param wsConsoleEnabled: 是否启用维护 WebSocket
  * @retval 定长名字表，空项表示该动词组关闭
  */
 [[nodiscard]] constexpr auto verbGroupNames(ConsoleProfile profile, bool gnssEnabled,
-                                            bool traceEnabled, bool wifiConfigEnabled) noexcept
+                                            bool traceEnabled, bool wifiConfigEnabled,
+                                            bool wsConsoleEnabled = false) noexcept
 {
     constexpr std::string_view kDisabled{};
     const bool repl = profile != ConsoleProfile::kNone;
+    const bool full = profile == ConsoleProfile::kDev ||
+                      (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
     const bool dev = profile == ConsoleProfile::kDev;
     return std::array{
         repl ? "status"sv : kDisabled,
         repl ? "log"sv : kDisabled,
         repl ? "sys"sv : kDisabled,
         dev ? "rtcm"sv : kDisabled,
-        dev && gnssEnabled ? "gnss"sv : kDisabled,
-        dev && traceEnabled ? "debug"sv : kDisabled,
+        full && gnssEnabled ? "gnss"sv : kDisabled,
+        full && traceEnabled ? "debug"sv : kDisabled,
         repl ? "bt"sv : kDisabled,
         repl ? "factory"sv : kDisabled,
-        dev ? "power"sv : kDisabled,
-        dev ? "oled"sv : kDisabled,
-        dev && wifiConfigEnabled ? "radio"sv : kDisabled,
-        dev ? "ota"sv : kDisabled,
+        full ? "power"sv : kDisabled,
+        full ? "oled"sv : kDisabled,
+        full && wifiConfigEnabled ? "radio"sv : kDisabled,
+        full ? "ota"sv : kDisabled,
         repl ? "net"sv : kDisabled,
         repl ? "ntrip"sv : kDisabled,
         repl ? "ind"sv : kDisabled,

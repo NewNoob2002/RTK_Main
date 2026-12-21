@@ -2,6 +2,7 @@
 #include "modules/ca/CaCmds.hpp"
 
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "cli/Out.hpp"
 #include "modules/ca/CaStore.hpp"
 
@@ -55,6 +56,9 @@ int cmdInfo(void *, int argc, char **argv) noexcept
  * @retval 控制台结果。 @note 仅 DEV 的 REPL 任务，允许 NVS 写。 */
 int cmdDelete(void *, int argc, char **argv) noexcept
 {
+    if (!consoleHasAdminPrivilege()) {
+        return cli::fail("ca del: unavailable in production");
+    }
     if (argc != 2) {
         return cli::fail("usage: ca del <mqtt|ntrip|http>");
     }
@@ -87,8 +91,12 @@ std::span<const cli::Verb> verbs() noexcept
     static constexpr std::array kVerbs{
         cli::Verb{"info", "[mqtt|ntrip|http]", "show imported certificates", &cmdInfo},
         cli::Verb{"del", "<mqtt|ntrip|http>", "delete imported certificate", &cmdDelete}};
-    return kConsoleProfile == ConsoleProfile::kDev ? std::span<const cli::Verb>{kVerbs}
-                                                   : std::span<const cli::Verb>{kVerbs}.first<1>();
+#if defined(CONFIG_RTK_WS_CONSOLE)
+    return kVerbs;
+#else
+    return consoleHasAdminPrivilege() ? std::span<const cli::Verb>{kVerbs}
+                                      : std::span<const cli::Verb>{kVerbs}.first<1>();
+#endif
 }
 
 } // namespace app::ca

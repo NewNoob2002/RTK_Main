@@ -24,6 +24,7 @@ struct GatedCommand {
     cli::Handler handler = nullptr;
     void *ctx = nullptr;
     bool safe = false; // console-only 阶段是否放行
+    const char *commandName = nullptr;
 };
 
 /**

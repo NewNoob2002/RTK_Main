@@ -17,6 +17,7 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
@@ -243,7 +244,7 @@ int cmdConfigGet(std::span<char *const> args) noexcept
  */
 int cmdConfigSet(std::span<char *const> args) noexcept
 {
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::fail("read-only in production");
     }
     if ((args.size() != kSetArgs) || (args[kKeyArgIndex] == nullptr) ||
@@ -295,6 +296,9 @@ int cmdConfig(void * /*ctx*/, int argc, char **argv) noexcept
     }
     if (args.size() == 1U) {
         for (const Section &section : kSections) {
+            if (!FW_TRACE_ENABLED && section.name == "debug") {
+                continue;
+            }
             section.show();
         }
         return 0;

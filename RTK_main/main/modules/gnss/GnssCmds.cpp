@@ -20,6 +20,7 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Console.hpp"
@@ -589,7 +590,7 @@ int cmdGnssGate(void * /*ctx*/, int argc, char **argv) noexcept
         printGgaGateStatus();
         return 0;
     }
-    if constexpr (kConsoleProfile != ConsoleProfile::kDev) {
+    if (!consoleHasAdminPrivilege()) {
         return cli::fail("read-only in production");
     }
     bool setEnabled = false;

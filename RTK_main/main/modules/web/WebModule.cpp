@@ -529,6 +529,9 @@ void WebModule::scheduleReboot(RebootKind kind, std::string_view reasonText, uin
     rt_->pendingReboot = kind;
     rt_->rebootByeReason = reasonText;
     rt_->rebootRequestedMs = nowMs;
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    scheduleConsoleGoingAway();
+#endif
     if (kind == RebootKind::kOta) {
         return; // HTTP 已发回升级结果，无需改动 WebSocket bye 协议。
     }
@@ -1169,6 +1172,9 @@ bool WebModule::poll(uint32_t nowMs) noexcept
     constexpr bool dnsMore = false;
 #endif
     drainCtrlEvents();
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    pollConsoleTimeout(nowMs);
+#endif
     if (!rt_->txMailbox.empty() && !rt_->txWorkQueued.load(std::memory_order_acquire)) {
         scheduleTxDrain();
     }

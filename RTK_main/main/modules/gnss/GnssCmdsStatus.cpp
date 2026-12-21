@@ -39,12 +39,10 @@ using detail::fixQualityName;
 using detail::formatE9;
 using detail::formatMmAsMeters;
 using detail::formatX100;
-using detail::kAppMsgNames;
 using detail::kDopBufBytes;
 using detail::kLatLonBufBytes;
 using detail::kMetersBufBytes;
 using detail::kMmPerMeter;
-using detail::kStaticObsReservedBytes;
 using detail::kTenthsBase;
 
 void printGnssOutputCatalog(const GnssStatus &st) noexcept
@@ -88,62 +86,43 @@ void printGnssOutputCatalog(const GnssStatus &st) noexcept
  */
 void printGnssCore(const GnssStatus &st) noexcept
 {
+    const uint32_t baudFail = appContext().data.gnssBaudFailCount.load(std::memory_order_relaxed);
     cli::printSection("gnss");
-    cli::printKv("enabled", "%s", st.enabled ? "yes" : "no");
-    cli::printKv("state", "%s", ::gnss::stateName(st.state));
-    cli::printKv("family", "%s", ::gnss::familyName(st.family));
-    cli::printKv("model", "%s", ::gnss::modelName(st.model));
-    cli::printKv("fw", "%s", (st.fwVersion[0] != '\0') ? st.fwVersion.data() : "-");
-    cli::printKv("baud", "%" PRIu32 "  baud_fail=%" PRIu32, st.hostBaud,
-                 appContext().data.gnssBaudFailCount.load(std::memory_order_relaxed));
-    cli::printKv("caps", "0x%02" PRIX32, st.caps);
-    cli::printKv("ctrl",
-                 "probes=%" PRIu32 " steps=%" PRIu32 " nacks=%" PRIu32 " to=%" PRIu32
-                 " reprobes=%" PRIu32 " fail=%" PRIu32,
-                 st.ctrl.probesSent, st.ctrl.stepsSent, st.ctrl.stepNacks, st.ctrl.stepTimeouts,
-                 st.ctrl.reprobes, st.ctrl.failures);
-    cli::printKv("nmea",
-                 "gga=%" PRIu32 " rmc=%" PRIu32 " gsa=%" PRIu32 " gsv=%" PRIu32 " gst=%" PRIu32
-                 " ign=%" PRIu32 " bad=%" PRIu32,
-                 st.nmea.gga, st.nmea.rmc, st.nmea.gsa, st.nmea.gsv, st.nmea.gst, st.nmea.ignored,
-                 st.nmea.malformed);
+    cli::printKv("state", "%s model=%s (%s) fw=%s baud=%" PRIu32 " fail=%" PRIu32,
+                 ::gnss::stateName(st.state), ::gnss::modelName(st.model),
+                 ::gnss::familyName(st.family),
+                 (st.fwVersion[0] != '\0') ? st.fwVersion.data() : "-", st.hostBaud, baudFail);
     const auto wm = appContext().data.gnssWorkMode.read();
     const auto bcfg = appContext().gnss.readBaseConfig();
     if (wm.hAccCm != ::gnss::kU16Unknown) {
-        cli::printKv("mode", "%s (state=%s base_type=%s elapsed=%us hAcc=%ucm)",
-                     workModeName(bcfg.mode), workModeStateName(wm.state),
-                     baseTypeName(bcfg.baseType), static_cast<unsigned>(wm.elapsedS),
-                     static_cast<unsigned>(wm.hAccCm));
+        cli::printKv("mode", "%s (state=%s base=%s elapsed=%us hAcc=%ucm)", workModeName(bcfg.mode),
+                     workModeStateName(wm.state), baseTypeName(bcfg.baseType),
+                     static_cast<unsigned>(wm.elapsedS), static_cast<unsigned>(wm.hAccCm));
     } else {
-        cli::printKv("mode", "%s (state=%s base_type=%s elapsed=%us hAcc=-)",
-                     workModeName(bcfg.mode), workModeStateName(wm.state),
-                     baseTypeName(bcfg.baseType), static_cast<unsigned>(wm.elapsedS));
+        cli::printKv("mode", "%s (state=%s base=%s elapsed=%us hAcc=-)", workModeName(bcfg.mode),
+                     workModeStateName(wm.state), baseTypeName(bcfg.baseType),
+                     static_cast<unsigned>(wm.elapsedS));
     }
-    cli::printKv("uart", "rx=%" PRIu32 " tx=%" PRIu32, st.uartRxBytes, st.uartTxBytes);
-    cli::printKv("demux", "unknown=%" PRIu32 " resyncs=%" PRIu32, st.demuxUnknown, st.demuxResyncs);
-    cli::printKv("output",
-                 "seq=%" PRIu32 " applied=0x%02" PRIX32 " unsupported=0x%02" PRIX32
-                 " failed=0x%02" PRIX32 " supported=0x%02" PRIX32 " last=%s",
-                 st.outputSeq, st.appliedMask, st.unsupportedMask, st.failedMask, st.supportedMask,
-                 (st.lastApply == GnssApply::kOk)         ? "ok"
-                 : (st.lastApply == GnssApply::kFailed)   ? "save-failed"
-                 : (st.lastApply == GnssApply::kRestored) ? "reverted"
-                                                          : "-");
+    cli::printKv("nmea",
+                 "gga=%" PRIu32 " rmc=%" PRIu32 " gsa=%" PRIu32 " gsv=%" PRIu32 " gst=%" PRIu32
+                 " bad=%" PRIu32,
+                 st.nmea.gga, st.nmea.rmc, st.nmea.gsa, st.nmea.gsv, st.nmea.gst,
+                 st.nmea.malformed);
+    cli::printKv("uart", "rx=%" PRIu32 " tx=%" PRIu32 " unk=%" PRIu32 " resync=%" PRIu32,
+                 st.uartRxBytes, st.uartTxBytes, st.demuxUnknown, st.demuxResyncs);
     cli::printKv("pipe",
                  "pushed=%" PRIu32 "/%" PRIu32 "B drop=%" PRIu32 "/%" PRIu32 "B written=%" PRIu32
                  "B",
                  st.pipe.pushedFrames, st.pipe.pushedBytes, st.pipe.droppedFrames,
                  st.pipe.droppedBytes, st.pipe.writtenBytes);
     const auto gate = appContext().data.ggaGateStatus.read();
-    cli::printKv("gate",
-                 "gga_gate=%s  min_sats=%u  blocked=%s  gga_blocked=%" PRIu32
-                 "  gate_trans=%" PRIu32,
+    cli::printKv("gate", "gga_gate=%s min_sats=%u blocked=%s blk=%" PRIu32,
                  gate.enabled ? "on" : "off", static_cast<unsigned>(gate.minSats),
-                 gate.blocked ? "yes" : "no", gate.ggaBlocked, gate.gateTrans);
+                 gate.blocked ? "yes" : "no", gate.ggaBlocked);
 }
 
 /**
- * @brief 打印应用环、订阅者与最新值统计（`gnss status` 后半段）
+ * @brief 打印应用环核心统计（`gnss status` 末尾）
  * @note 仅 console REPL 任务；各自读取自己的快照。
  */
 void printGnssAppRing() noexcept
@@ -152,28 +131,12 @@ void printGnssAppRing() noexcept
     const auto rWr = data.gnssAppRing.typedWriterStats();
     const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
-    const auto latest = data.gnssLatest.snapshot();
+    const uint32_t drops = rRd.base.dropped + rWr.oversizeDrop + rWr.pinnedDrop;
     cli::printKv("app_ring",
-                 "cap=%uB hwm=%zuB wr=%" PRIu32 "/%" PRIu32 "B overwr=%" PRIu32 " nosub=%" PRIu32
-                 " ovsz=%" PRIu32 " pin=%" PRIu32 " gga_drop=%" PRIu32,
-                 static_cast<unsigned>(kGnssAppRingBytes), rWr.highWaterBytes, rWr.base.records,
-                 rWr.base.bytes, rWr.base.overwritten, rWr.noSubscriber, rWr.oversizeDrop,
-                 rWr.pinnedDrop, data.gnssAppRing.ggaDropCount());
-    cli::printKv("app_reader",
-                 "mask=0x%02" PRIX32 " rec=%" PRIu32 "/%" PRIu32 "B drop=%" PRIu32 " filt=%" PRIu32
-                 " pin=%" PRIu32,
-                 sub.activeMask, rRd.base.records, rRd.base.bytes, rRd.base.dropped, rRd.filtered,
-                 rRd.pinnedDrop);
-    cli::printKv("app_qovsz", "query_oversize=%" PRIu32, sub.queryOversizeTotal);
-    for (size_t i = 0U; i < data::kGnssAppMsgCount; ++i) {
-        const bool en = (sub.activeMask & (1U << i)) != 0U;
-        cli::outPrintf("  sub[%s] %s period=%" PRIu32 "ms sent=%" PRIu32 " skip=%" PRIu32
-                       " ring_ovsz=%" PRIu32 " latest=%uB(upd=%" PRIu32 ",ovsz=%" PRIu32 ")\n",
-                       kAppMsgNames[i], en ? "on" : "off", sub.periodsMs[i], sub.txSent[i],
-                       sub.skipped[i], sub.ringOversize[i], static_cast<unsigned>(latest[i].len),
-                       latest[i].updates, latest[i].oversizeDrops);
-    }
-    cli::printKv("obs_ring", "reserved=%" PRIu32 "B not allocated", kStaticObsReservedBytes);
+                 "cap=%uB hwm=%zuB mask=0x%02" PRIX32 " wr=%" PRIu32 " rd=%" PRIu32 " drop=%" PRIu32
+                 " gga_drop=%" PRIu32,
+                 static_cast<unsigned>(kGnssAppRingBytes), rWr.highWaterBytes, sub.activeMask,
+                 rWr.base.records, rRd.base.records, drops, data.gnssAppRing.ggaDropCount());
 }
 
 int cmdGnssStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
@@ -183,7 +146,6 @@ int cmdGnssStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     const auto st = appContext().data.gnssStatus.read();
     printGnssCore(st);
-    printGnssOutputCatalog(st);
     printGnssAppRing();
     return 0;
 }

@@ -542,6 +542,11 @@ esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
     const bool admitted =
         self.ctx().bootPhase.load(std::memory_order_acquire) == BootPhase::kRunning &&
         !io.stopRequested() && ota::beginOperation(ota::Operation::kUpload);
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    if (admitted) {
+        self.setConsoleOtaPaused(true);
+    }
+#endif
     // char 视图用于 HTTP 接收及镜像字节处理，工作区在当前 httpd 回调内独占。
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): char 可访问字节数组的对象表示。
     const std::span<char> buffer{reinterpret_cast<char *>(self.rt_->otaBuffer.data()),
@@ -565,6 +570,9 @@ esp_err_t WebModule::handleOtaPost(httpd_req_t *req) noexcept
         // 提交已成功，即使浏览器断开也必须由 kLink 延迟重启。
         self.rt_->otaRebootRequested.store(true, std::memory_order_release);
     } else if (admitted) {
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+        self.setConsoleOtaPaused(false);
+#endif
         self.rt_->otaIdleReset.store(true, std::memory_order_release);
         ota::endOperation();
     }

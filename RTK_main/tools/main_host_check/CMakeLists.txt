@@ -70,7 +70,8 @@ add_library(main_ca STATIC
     ${PROJ_ROOT}/main/modules/ca/CaVerify.cpp
     ${PROJ_ROOT}/main/modules/ca/CaTime.cpp
     ${PROJ_ROOT}/main/support/UtcTime.cpp
-    ${PROJ_ROOT}/main/modules/ca/CaPhone.cpp)
+    ${PROJ_ROOT}/main/modules/ca/CaPhone.cpp
+    ${PROJ_ROOT}/main/app/ConsolePrivilege.cpp)
 target_include_directories(main_ca BEFORE PRIVATE shim)
 target_include_directories(main_ca PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/nvs_store/include ${PROJ_ROOT}/components/rtos/include)
@@ -573,6 +574,15 @@ target_compile_features(web_auth_check PRIVATE cxx_std_23)
 target_compile_options(web_auth_check PRIVATE -UNDEBUG -fno-exceptions -fno-rtti
     -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
 add_test(NAME web_auth_check COMMAND web_auth_check)
+
+add_executable(web_console_check WebConsoleCheck.cpp
+    ${PROJ_ROOT}/main/modules/web/WebConsoleProto.cpp
+    ${PROJ_ROOT}/main/modules/web/WebConsoleAuth.cpp)
+target_include_directories(web_console_check PRIVATE ${PROJ_ROOT}/main)
+target_compile_options(web_console_check PRIVATE -UNDEBUG -fno-exceptions -fno-rtti
+    -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+target_link_libraries(web_console_check PRIVATE main_ca OpenSSL::Crypto)
+add_test(NAME web_console_check COMMAND web_console_check)
 
 set(fence_host_sources
     ${PROJ_ROOT}/main/modules/fence/FenceModule.cpp

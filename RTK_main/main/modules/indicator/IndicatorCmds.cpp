@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
@@ -285,7 +286,7 @@ int cmdNetLost(void * /*ctx*/, int argc, char **argv) noexcept
                        cfg.beep, cfg.monitorMask);
         return 0;
     }
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+    if (consoleHasAdminPrivilege()) {
         if (argc >= kSetArgs && std::string_view{args[1]} == "set") {
             uint32_t enable{}, seconds{}, beep{}, mask = cfg.monitorMask;
             if (!numberArg(args[2], enable) || !numberArg(args[kThresholdArg], seconds) ||
@@ -332,12 +333,13 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
 {
     constexpr cli::Verb kStatus{"status", nullptr, "show output levels and active requests",
                                 &cmdStatus};
-    constexpr cli::Verb kNetLost{"netlost",
-                                 kConsoleProfile == ConsoleProfile::kDev
-                                     ? "[status|set <enable> <threshold_s> <beep> [mask]]"
-                                     : "[status]",
+    constexpr cli::Verb kNetLost{"netlost", "[status|set <enable> <threshold_s> <beep> [mask]]",
                                  "network loss alarm", &cmdNetLost};
-    if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+    if (kConsoleProfile == ConsoleProfile::kProduction) {
+        static constexpr std::array kProduction{kStatus, kNetLost};
+        return kProduction;
+    }
+    if (consoleHasAdminPrivilege()) {
         static constexpr std::array kDev{
             kStatus,
             kNetLost,

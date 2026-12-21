@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "cli/Console.hpp"
 #include "cli/Out.hpp"
 #include "def/OledDef.hpp"
@@ -54,27 +55,19 @@ int cmdOledStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     const auto &app = appContext();
     const OledStatus st = app.data.oledStatus.read();
     cli::printSection("oled");
-    cli::printKv("enabled", "%s", st.enabled ? "yes" : "no");
-    cli::printKv("present", "%s", st.present ? "yes" : "no");
-    cli::printKv("powered_off", "%s", st.poweredOff ? "yes" : "no");
-    cli::printKv("init", "%s (%s, attempts=%" PRIu32 ")", oledInitStageName(st.initStage),
-                 fw::toString(st.initStatus), st.initAttempts);
-    cli::printKv("page", "%s", oledPageName(st.page));
+    cli::printKv("state", "enabled=%s present=%s power=%s page=%s", st.enabled ? "yes" : "no",
+                 st.present ? "yes" : "no", st.poweredOff ? "off" : "on", oledPageName(st.page));
+    if (!st.present || st.initStatus != fw::Status::kOk) {
+        cli::printKv("init", "%s (%s, attempts=%" PRIu32 ")", oledInitStageName(st.initStage),
+                     fw::toString(st.initStatus), st.initAttempts);
+    }
     const auto perf = app.oled.recentPerf();
     const uint32_t fps = perf.fpsX10(oled::kPerfWindowMs);
-    cli::printKv("fps", "%" PRIu32 ".%" PRIu32, fps / kFpsDivisor, fps % kFpsDivisor);
-    printPerf(perf, oled::kPerfWindowMs);
-    cli::printKv("frame_interval_ms", "last=%" PRIu32 " max=%" PRIu32, st.lastIntervalMs,
-                 st.maxIntervalMs);
-    cli::printKv("bytes/frame", "%u", static_cast<unsigned>(st.lastTxBytes));
-    cli::printKv("render_us", "last=%" PRIu32 " max=%" PRIu32, st.lastRenderUs, st.maxRenderUs);
-    cli::printKv("frames", "flushed=%" PRIu32 " skipped=%" PRIu32, st.framesFlushed,
-                 st.framesSkipped);
-    cli::printKv("dirty_pages", "last=%u total=%" PRIu32, static_cast<unsigned>(st.lastDirtyPages),
-                 st.totalDirtyPages);
-    cli::printKv("i2c_us", "last=%" PRIu32 " max=%" PRIu32, st.lastI2cUs, st.maxI2cUs);
-    cli::printKv("frame_us", "last=%" PRIu32 " max=%" PRIu32, st.lastFrameUs, st.maxFrameUs);
-    cli::printKv("i2c_errors", "%" PRIu32, st.i2cErrors);
+    const uint32_t cpu = perf.cpuX10(oled::kPerfWindowMs);
+    cli::printKv("perf", "fps=%" PRIu32 ".%" PRIu32 " cpu=%" PRIu32 ".%" PRIu32 "%%",
+                 fps / kFpsDivisor, fps % kFpsDivisor, cpu / kFpsDivisor, cpu % kFpsDivisor);
+    cli::printKv("frames", "flushed=%" PRIu32 " skipped=%" PRIu32 " i2c_err=%" PRIu32,
+                 st.framesFlushed, st.framesSkipped, st.i2cErrors);
     return 0;
 }
 
@@ -161,6 +154,7 @@ constexpr std::array<cli::Verb, 3U> kOledVerbs{{
     {"alarm", "[enter|leave|precision|lowbat|network|clear]", "display an OLED test alarm",
      &cmdOledAlarm},
 }};
+constexpr std::array kProductionOledVerbs{kOledVerbs[0]};
 
 /**
  * @brief 分派 oled 子命令，缺省执行 oled status
@@ -173,7 +167,7 @@ constexpr std::array<cli::Verb, 3U> kOledVerbs{{
  */
 int cmdOled(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kOledVerbs, ctx, argc, argv, "status");
+    return cli::dispatch(oledVerbs(), ctx, argc, argv, "status");
 }
 
 constexpr std::array<cli::Cmd, 1U> kOledCmds{{
@@ -190,6 +184,9 @@ std::span<const cli::Cmd> oledCmds() noexcept
 
 std::span<const cli::Verb> oledVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionOledVerbs;
+    }
     return kOledVerbs;
 }
 

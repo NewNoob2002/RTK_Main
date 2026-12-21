@@ -171,7 +171,7 @@ int streamDump(const esp_partition_t &partition, size_t size, psa_hash_operation
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 按 char 读取编码器生成的 ASCII。
         cli::outWrite(reinterpret_cast<const char *>(s_encoded.data()), encoded + 1U);
         offset += length;
-        vTaskDelay(1U);
+        vTaskDelay(pdMS_TO_TICKS(5U));
     }
     return 0;
 }

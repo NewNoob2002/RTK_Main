@@ -17,6 +17,7 @@
 #include "SystemCmdsPrivate.hpp"
 #include "app/App.hpp"
 #include "app/ConsoleProfile.hpp"
+#include "app/ConsolePrivilege.hpp"
 #include "cli/Out.hpp"
 #include "rtos/EspStatus.hpp"
 #if FW_TRACE_ENABLED
@@ -272,7 +273,7 @@ int detail::cmdSysBufs(void * /*ctx*/, int argc, char **argv) noexcept
 {
     auto &app = appContext();
     if (argc == 2 && std::strcmp(std::span<char *const>{argv, 2U}[1], "reset") == 0) {
-        if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
+        if (consoleHasAdminPrivilege()) {
             resetPeaks(app);
             return 0;
         }

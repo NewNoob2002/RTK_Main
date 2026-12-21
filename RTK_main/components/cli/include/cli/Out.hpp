@@ -17,6 +17,15 @@ namespace cli {
  */
 using OutSink = void (*)(const char *text, size_t len) noexcept;
 
+/**
+ * @brief  输出 Tap：在输出提交点观察原始字节
+ * @param  ctx: 注册时传入的上下文指针
+ * @param  text: 文本起始地址，非空
+ * @param  len: 字节数，恒大于 0
+ * @note   在输出互斥锁内调用；实现必须非阻塞、不分配堆且不得再次调用 cli 输出。
+ */
+using OutTap = void (*)(void *ctx, const char *text, size_t len) noexcept;
+
 /** 单次格式化的整行缓冲长度；超过时整条改走 stdout（慢但不截断）。 */
 inline constexpr size_t kOutLineMax = 256U;
 
@@ -27,6 +36,21 @@ inline constexpr size_t kOutLineMax = 256U;
  * @note   只在启动阶段调用一次（REPL 任务开始读写之前），调用时不得有其他任务并发输出；不分配堆。
  */
 void setOutSink(OutSink sink, bool crlf) noexcept;
+
+/**
+ * @brief  安装或卸载统一输出 Tap（覆盖 sink、stdout 与超长回落路径）
+ * @param  tap: Tap 回调；nullptr 表示卸载
+ * @param  ctx: 回调上下文
+ * @note   仅启动期或停机阶段调用；不分配堆，不可在 ISR 中调用。
+ */
+void setOutTap(OutTap tap, void *ctx) noexcept;
+
+/**
+ * @brief  在排空 WebSocket 期间屏蔽指定任务的 Tap 回调，防止发送路径自激反馈环
+ * @param  taskHandle: ESP 平台为 TaskHandle_t，host 平台非空屏蔽当前线程；nullptr 解除屏蔽
+ * @note   无锁原子操作，不阻塞于输出互斥锁；不可在 ISR 中调用。
+ */
+void setOutTapMutedTask(void *taskHandle) noexcept;
 
 /**
  * @brief  原样输出一段文本（按 setOutSink 的 crlf 设置转换行尾）
