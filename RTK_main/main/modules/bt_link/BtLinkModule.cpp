@@ -1549,7 +1549,35 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .setGsm = &BtLinkModule::onSetGsm,
         .gsmResult = &BtLinkModule::onGsmResult,
         .cancelGsm = &BtLinkModule::onCancelGsm,
+        .readSpeakerStatus = &BtLinkModule::onReadSpeakerStatus,
     };
+}
+
+core::PhoneSpeakerStatus BtLinkModule::onReadSpeakerStatus(const void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    core::PhoneSpeakerStatus out{};
+    if ((self == nullptr) || (self->context_ == nullptr)) {
+        return out;
+    }
+    const auto snap = self->context_->data.speakerStatus.read();
+    out[0] = 1U;
+    out[1] = snap.link;
+    out[2] = snap.battery;
+    out[3] = snap.localState;
+    out[4] = snap.powerFlags;
+    out[5] = snap.proto;
+    out[6] = static_cast<uint8_t>(snap.caps);
+    out[7] = static_cast<uint8_t>(snap.caps >> 8U);
+    out[8] = snap.tones;
+    out[9] = snap.paramsState;
+    std::copy(snap.mac.bytes.begin(), snap.mac.bytes.end(), out.begin() + 10U);
+    std::copy(snap.fw.begin(), snap.fw.end(), out.begin() + 16U);
+    std::copy(snap.serial.begin(), snap.serial.end(), out.begin() + 28U);
+    std::copy(snap.params.begin(), snap.params.end(), out.begin() + 44U);
+    out[60] = snap.level;
+    out[61] = snap.sound;
+    return out;
 }
 
 std::string_view BtLinkModule::deviceSn() const noexcept

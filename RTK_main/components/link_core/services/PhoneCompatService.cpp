@@ -31,6 +31,9 @@ bool validAntennaHeight(std::span<const uint8_t, kAntennaHeightBytes> bytes) noe
 namespace services {
 namespace {
 
+DispatchResult build(const proto::FrameView &frame, uint8_t type, std::span<const uint8_t> payload,
+                     Reply &reply) noexcept;
+
 constexpr uint16_t kSnPnId = 0x08U;
 constexpr uint16_t kGsmInfoId = 0x09U;
 static_assert(kNavGsvId == DEV_PROTO_NAV_GSV_ID);
@@ -63,11 +66,27 @@ constexpr size_t kMountpointHeaderBytes = 4U;
 constexpr size_t kNtripMinSetLen = 109U;
 constexpr size_t kReserved13ReplyLen = 132U;
 constexpr size_t kResetMinSetLen = 4U;
+constexpr size_t kSpeakerStatusMacOffset = 10U;
 constexpr size_t kResetOfsFactory = 0U;
 constexpr size_t kResetOfsReboot = 3U;
 constexpr size_t kHeightReplyLen = 16U;
 constexpr size_t kAlignReplyLen = 4U;
 constexpr size_t kJsonServerMinSetLen = 38U;
+
+DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, uint32_t,
+                                   Reply &reply) noexcept
+{
+    const auto &ops = static_cast<const PhoneCompatService *>(self)->ops;
+    if (frame.type == proto::msg_type::kSet) {
+        return build(frame, proto::msg_type::kSetRes, std::array<uint8_t, 2U>{2U, 2U}, reply);
+    }
+    if (frame.type != proto::msg_type::kQuery) {
+        return DispatchResult::kDenied;
+    }
+    const auto payload =
+        (ops.readSpeakerStatus != nullptr) ? ops.readSpeakerStatus(ops.ctx) : PhoneSpeakerStatus{};
+    return build(frame, proto::msg_type::kQueryRes, payload, reply);
+}
 constexpr size_t kPppReplyLen = 4U;
 constexpr size_t kFenceListReplyLen = 1U;
 constexpr size_t kWifiReplyLen = 8U;
@@ -1298,7 +1317,7 @@ DispatchResult PhoneCompatService::handleSurveySatTrack(void *self, const proto:
 
 RouteTable PhoneCompatService::table() noexcept
 {
-    static constexpr std::array<Route, kRouteCount> kRoutes{{
+    static constexpr std::array<Route, kRouteCount + 1U> kRoutes{{
         {kSnPnId, kRolePhone, &handleSnPn},
         {kGsmInfoId, kRolePhone, &handleGsmInfo},
         {kNavGsvId, kRolePhone, &handleGsv},
@@ -1315,6 +1334,7 @@ RouteTable PhoneCompatService::table() noexcept
         {kBaseInfoId, kRolePhone, &handleBaseInfo},
         {kJsonServerId, kRolePhone, &handleJsonServer},
         {kPhonePppId, kRolePhone, &handlePppOrThingsboard},
+        {kPhoneSpeakerStatusId, kRolePhone, &handleSpeakerStatus},
         {kCaId, kRolePhone, &handleCa},
         {kFenceListId, kRolePhone, &handleFenceList},
         {kFenceDetailId, kRolePhone, &handleFenceUnsupported},
