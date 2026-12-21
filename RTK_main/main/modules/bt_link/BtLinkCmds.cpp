@@ -2,6 +2,7 @@
 // 仅 console REPL 任务，非 ISR。变更经 kLink 或 SPP worker 执行。
 
 #include "modules/bt_link/BtLinkModule.hpp"
+#include "def/SpeakerStatus.hpp"
 
 #include <algorithm>
 #include <array>
@@ -62,6 +63,61 @@ int btStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     return 0;
 }
 
+/** @brief 喇叭链路状态名。 @param link: 状态。 @retval 静态字符串。 */
+const char *speakerLinkName(SpeakerLink link) noexcept
+{
+    switch (link) {
+    case SpeakerLink::kOffline:
+        return "offline";
+    case SpeakerLink::kOnlineV1:
+        return "online-v1";
+    case SpeakerLink::kOnlineV2:
+        return "online-v2";
+    case SpeakerLink::kNone:
+    default:
+        return "none";
+    }
+}
+
+/** @brief 生效参数来源名。 @param src: 来源。 @retval 静态字符串。 */
+const char *speakerParamsSrcName(SpeakerParamsSrc src) noexcept
+{
+    switch (src) {
+    case SpeakerParamsSrc::kSpeaker:
+        return "speaker";
+    case SpeakerParamsSrc::kP2Pending:
+        return "p2-pending";
+    case SpeakerParamsSrc::kP2Acked:
+        return "p2-acked";
+    case SpeakerParamsSrc::kUnknown:
+    default:
+        return "unknown";
+    }
+}
+
+/** @brief 打印外置报警器快照（只读）。 @param snap: 快照。 @note 控制台任务。 */
+void printSpeakerStatus(const SpeakerSnapshot &snap) noexcept
+{
+    std::array<char, kMacStrBuf> mac{};
+    formatMac(snap.mac, mac);
+    cli::printSection("speaker");
+    cli::printKv("link", "%s  mac=%s", speakerLinkName(snap.link), mac.data());
+    // fw/serial/pn/hw 定长不保证 NUL 结尾，用精度限定长度。
+    const char *prov = snap.identValid ? (snap.provisioned ? "yes" : "no") : "unknown";
+    cli::printKv("ident", "proto=%u caps=0x%04X tones=%u fw=%.*s sn=%.*s pn=%.*s hw=%.*s prov=%s",
+                 static_cast<unsigned>(snap.proto), static_cast<unsigned>(snap.caps),
+                 static_cast<unsigned>(snap.tones), static_cast<int>(snap.fw.size()),
+                 snap.fw.data(), static_cast<int>(snap.serial.size()), snap.serial.data(),
+                 static_cast<int>(snap.pn.size()), snap.pn.data(), static_cast<int>(snap.hw.size()),
+                 snap.hw.data(), prov);
+    cli::printKv("power", "battery=%u state=%u flags=0x%02X age_s=%u",
+                 static_cast<unsigned>(snap.battery), static_cast<unsigned>(snap.localState),
+                 static_cast<unsigned>(snap.powerFlags),
+                 static_cast<unsigned>(speaker_status::heartbeatAgeS(snap, rtos::nowMs())));
+    cli::printKv("output", "level=%u sound=%u params=%s", static_cast<unsigned>(snap.level),
+                 static_cast<unsigned>(snap.sound), speakerParamsSrcName(snap.paramsSrc));
+}
+
 /**
  * @brief 显示报警状态与最近心跳
  * @param argc: 命令参数个数（含动词）
@@ -94,6 +150,7 @@ int cmdAlarm(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     } else {
         cli::printKv("heartbeat", "none");
     }
+    printSpeakerStatus(data.speakerStatus.read());
     return 0;
 }
 
@@ -278,13 +335,19 @@ int setSpeaker(std::span<char *const> args) noexcept
 int cmdSpeaker(void *, int argc, char **argv) noexcept
 {
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
-    const auto cfg = appContext().data.speakerParams.read();
+    const auto &data = appContext().data;
+    const auto snap = data.speakerStatus.read();
+    // 显示生效值：P2 未显式设置时为喇叭回读值（alarm_protocol.md §4.5）。
+    const auto cfg =
+        speaker_status::effectiveParams(data.speakerParamsExplicit.load(std::memory_order_acquire),
+                                        data.speakerParams.read(), snap);
     const bool tone = args.size() >= 2U && std::string_view{args[1]} == "tone";
     if (tone && (argc == 2 || (argc == kSpeakerField && std::string_view{args[2]} == "show"))) {
         cli::outPrintf(
-            "volume=%u level1=%u level2=%u level3=%u mute_s=%u lost_tone=%u delay_s=%u lost_volume=%u led=%u vibrate=%u\n",
+            "volume=%u level1=%u level2=%u level3=%u mute_s=%u lost_tone=%u delay_s=%u lost_volume=%u led=%u vibrate=%u source=%s\n",
             cfg.volume, cfg.tones[0], cfg.tones[1], cfg.tones[2], cfg.mute_s, cfg.lost_tone,
-            cfg.delay_s, cfg.lost_volume, cfg.led, cfg.vibrate);
+            cfg.delay_s, cfg.lost_volume, cfg.led, cfg.vibrate,
+            speakerParamsSrcName(snap.paramsSrc));
         return 0;
     }
     if (consoleHasAdminPrivilege()) {

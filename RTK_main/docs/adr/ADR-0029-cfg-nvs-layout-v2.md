@@ -76,7 +76,7 @@ NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以�
 | `gnss` | 是 | `pulse` | 外部 1PPS 脉冲记录：使能、脉宽、极性、周期（硬件支持时启用） |
 | `marks` | 是 | `m0`～`m7` | 常用固定基站已知点坐标簿（参考 SparkFun `StationCoordinates-ECEF/Geodetic`）：按槽存名称、坐标类型及 ECEF/大地坐标，支持外业快速选点 |
 | `imu` | 是 | `cfg`、`cal` | P2 已有 `Feature::kImu`：倾斜补偿开关、安装角与杆臂偏移（`cfg`）；用户现场标定状态与参数（`cal`；若为出厂一次性标定则放入 `fac`） |
-| `alarm` | 是 | `net_lost`、`spk`、`beep` | REQ-006/010/022：长断网告警（`net_lost`：阈值秒、指示方式、是否蜂鸣，G2）；外置喇叭（`spk`：音量、音型映射，G9 / ADR-0027）；本机蜂鸣器总开关（`beep`，u8） |
+| `alarm` | 是 | `net_lost`、`spk`、`beep` | REQ-006/010/022：长断网告警（`net_lost`：阈值秒、指示方式、是否蜂鸣，G2）；外置喇叭（`spk`：音量、音型映射，G9 / ADR-0027；**记录存在即表示 P2 显式设置**，不存在时沿用喇叭回读值，SPK1 2026-12-21）；本机蜂鸣器总开关（`beep`，u8） |
 | `link` | 是 | `bt_name`、`pair_pol`、`bt_mode`、`serial` | REQ-016 / G5：蓝牙名后缀（`bt_name`）、配对策略（`pair_pol`：0x44 开窗确认与工厂例外）、蓝牙工作模式（`bt_mode`：SPP/BLE/双模/关闭）、外部串口与数据口复用（`serial`：数据口/电台口波特率、USB 透传 GNSS、复用通道） |
 | `ntrip` | 是 | `prof1`、`prof2` | REQ-021 / G8：备用 NTRIP Client 配置（与 `cfg` 同格式，主备切换或 PointPerfect Flex）；`srv0`、`srv1`：基站模式 NTRIP Server 上传配置（caster 地址、端口、挂载点、密码、TLS，参考 SparkFun 最多 4 路 `ntripServer_*`，本机先留 2 路）。当前不实现 NTRIP Server / Caster |
 | `pp` | 是 | `cfg`、`ztp`、`keys`、`cert`、`pkey` | PointPerfect / SSR（REQ-021 / G8）：服务模式（Disabled/Flex/IP-MQTT/L-Band）、地理区域、自动续期、Localized Distribution 开关与瓦片等级、AssistNow、无固定解超时重置（`cfg`）；ZTP Token/ClientID/Broker/主题（`ztp`）；当前与下一周期 SPARTN 密钥及有效期（`keys`）；mTLS 客户端证书（`cert`）与私钥（`pkey`，区别于根信任库 `ca`，随 `erase_user` 清除） |
@@ -107,6 +107,7 @@ NVS 是键值存储，新增键或命名空间不会挪动已有数据，所以�
 
 - 新增 `mig/layout`（`u16`）。不受恢复出厂影响（`mig` 不在 `erase_user` 列表中）。
 - **2026-12-14 修订**：当前仅存在内部测试机，客户手中均为旧版 `P2_V3.1_IDF`（只需 C7 迁移 SN/PN），因此去除测试期 `rtk/*` → 分域命名空间的 `migrateV1` 搬移代码，将当前优化后的分域布局版本号归为 **`1`**（`kCfgLayoutCurrent = 1`、`kCfgLayoutMin = 1`）。当前布局尚未最终冻结，交付客户时再正式冻结为 V1；后续交付版本若需调整布局，再提升版本号并增加对应迁移步骤。
+- **2026-12-21 修订（SPK1）**：`alarm/spk` 记录的“存在”本身带语义：存在 = P2 显式设置喇叭参数，以 P2 为准下发；不存在 = 沿用喇叭回读值（ADR-0027 §4a）。记录格式不变。
   - 缺失 `mig/layout`（全新出厂机或客户旧固件首次升级）→ 直接写入 `mig/layout = 1`；
   - `layout == 1` → 正常启动，无写入；
   - `layout > 1`（降级到旧固件）→ 记警告日志、不改动任何数据，返回 `kNewer`；

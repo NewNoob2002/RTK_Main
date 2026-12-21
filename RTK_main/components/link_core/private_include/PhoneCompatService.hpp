@@ -14,6 +14,8 @@ namespace core {
 
 inline constexpr uint16_t kPhoneSatTrackId = 0x06U;
 inline constexpr uint16_t kPhonePppId = 0x33U;
+inline constexpr uint16_t kPhoneSpeakerStatusId = 0x45U;
+inline constexpr size_t kPhoneSpeakerStatusBytes = 97U;
 inline constexpr uint8_t kSatDefaultCutoffDeg = 15U;
 inline constexpr uint8_t kSatMaxCutoffDeg = 90U;
 inline constexpr uint8_t kSatCapGps = 1U << 0U;
@@ -69,6 +71,7 @@ using PhoneJsonServerConfig = std::array<uint8_t, kPhoneJsonServerBytes>;
 using PhoneJsonServerExt = std::array<uint8_t, kPhoneJsonServerExtStoreBytes>;
 using PhoneJsonServerReply = std::array<uint8_t, kPhoneJsonServerReplyBytes>;
 using PhoneThingsboardReply = std::array<uint8_t, kPhoneThingsboardReplyBytes>;
+using PhoneSpeakerStatus = std::array<uint8_t, kPhoneSpeakerStatusBytes>;
 
 /** Survey 0x06 截止角与星座开关配置（NVS 序列化固定 6 B；默认零初始化以保持 AppContext 在 .bss）。 */
 struct SatTrackConfig {
@@ -197,6 +200,7 @@ struct PhoneCompatOps {
     bool (*setGsm)(void *, std::span<const uint8_t>, bool) noexcept = nullptr;
     std::optional<bool> (*gsmResult)(const void *) noexcept = nullptr;
     void (*cancelGsm)(void *) noexcept = nullptr;
+    PhoneSpeakerStatus (*readSpeakerStatus)(const void *) noexcept = nullptr;
 };
 
 struct PhoneCompatService {

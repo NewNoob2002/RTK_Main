@@ -1,6 +1,7 @@
 // 设置服务到 DataCenter 与异步总线的适配层。
 // 绑定仅启动任务调用。后端操作使用 Slot 和执行器同步机制，非 ISR。
 #include "app/SettingsBackend.hpp"
+#include "def/SpeakerStatus.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -385,7 +386,10 @@ bool getAlarmSetting(const data::DataCenter &data, KeyId key, Value &out) noexce
         const std::array<int32_t, 4U> values{cfg.enable, cfg.thresholdS, cfg.beep, cfg.monitorMask};
         value = values[static_cast<size_t>(key) - static_cast<size_t>(settings::kNetLostEnable)];
     } else {
-        const auto cfg = data.speakerParams.read();
+        // 返回生效值：P2 未显式设置时为喇叭回读值（alarm_protocol.md §4.5）。
+        const auto cfg = speaker_status::effectiveParams(
+            data.speakerParamsExplicit.load(std::memory_order_acquire), data.speakerParams.read(),
+            data.speakerStatus.read());
         const std::array<int32_t, settings::kSpeakerFields> values{
             cfg.volume,    cfg.mute_s, cfg.delay_s, cfg.lost_volume,
             cfg.lost_tone, cfg.led,    cfg.vibrate};

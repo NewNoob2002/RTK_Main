@@ -8,6 +8,7 @@
 #include "Audio.h"
 #include "Console.h"
 #include "Dbg1Proto.h"
+#include "IdentStore.h"
 #include "Link.h"
 #include "Power.h"
 #include "Store.h"
@@ -18,11 +19,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define CONTROL_STACK     6144U
-#define CONTROL_POLL_MS   10U
-#define POWER_SAMPLE_MS   200U
-#define POWER_OFF_CONFIRM 3U
-#define CHARGE_REPORT_MS  2000U
+#define CONTROL_STACK              6144U
+#define CONTROL_POLL_MS            10U
+#define POWER_SAMPLE_MS            200U
+#define POWER_OFF_CONFIRM          3U
+#define CHARGE_REPORT_MS           2000U
+#define SHUTDOWN_PROMPT_TIMEOUT_MS 800U
+#define LOW_BATT_ENTER_PCT         15U
+#define LOW_BATT_EXIT_PCT          20U
 
 typedef enum { MODE_NORMAL, MODE_CHARGE, MODE_OFF } speaker_mode_t;
 
@@ -35,10 +39,219 @@ static alarm_tone_t s_test_tone;
 static alarm_tone_t s_tone;
 static bool s_audio_ready;
 static uint8_t s_volume = STORE_DEFAULT_VOLUME;
+static bool s_prompt_enable = STORE_DEFAULT_PROMPT_ENABLE != 0U;
+static uint8_t s_prompt_volume = STORE_DEFAULT_PROMPT_VOLUME;
+static prompt_state_t s_prompts;
+static bool s_power_prev_valid;
+static bool s_prev_charging;
+static bool s_low_batt_active;
 static bool s_stream_telemetry;
 static uint16_t s_stream_period_ms;
 static TickType_t s_stream_last_tick;
 static uint32_t s_evt_sequence;
+
+/**
+ * @brief 获取单调时钟低 32 位
+ * @retval 自启动经过的时间，单位 ms
+ */
+static uint32_t now_ms(void)
+{
+    return (uint32_t)((uint64_t)esp_timer_get_time() / 1000ULL);
+}
+
+/**
+ * @brief 计算当前生效的提示音音量（取提示音上限与当前报警输出音量较小值）
+ * @retval 0～100
+ * @note 报警输出音量取 link_volume()：v2 会话为 P2 经 0xB3 下发的音量，否则为本机音量；
+ *       保证提示音不会比报警更响。
+ */
+static uint8_t effective_prompt_volume(void)
+{
+    const uint8_t alarm_volume = link_volume(s_volume);
+    return s_prompt_volume < alarm_volume ? s_prompt_volume : alarm_volume;
+}
+
+/**
+ * @brief 将开关与提示音音量同步到调度器（音量为 0 等同关闭）
+ */
+static void sync_prompt_enabled(void)
+{
+    prompt_set_enabled(&s_prompts, s_prompt_enable && s_prompt_volume > 0U);
+}
+
+/**
+ * @brief 按新目标更新存储并保留相同目标的已配对标志
+ * @param address: 新目标 MAC
+ * @retval true 目标已提交
+ */
+static bool apply_new_target(const uint8_t address[PEER_RC_ADDR_LEN])
+{
+    uint8_t prev[PEER_RC_ADDR_LEN];
+    const bool same = store_load_target(prev) && memcmp(prev, address, sizeof(prev)) == 0;
+    if (!store_save_target(address)) {
+        return false;
+    }
+    if (!same && !store_save_target_paired(false)) {
+        ESP_LOGW(s_tag, "paired flag clear failed");
+    }
+    link_set_target(address);
+    return true;
+}
+
+/**
+ * @brief 清除当前目标及已配对标志并触发解绑提示
+ * @retval true 存储清除成功
+ */
+static bool apply_unpair(void)
+{
+    if (!store_save_target(NULL)) {
+        return false;
+    }
+    if (!store_save_target_paired(false)) {
+        ESP_LOGW(s_tag, "paired flag clear failed");
+    }
+    link_set_target(NULL);
+    (void)prompt_post(&s_prompts, PROMPT_UNPAIRED, now_ms());
+    return true;
+}
+
+/**
+ * @brief 在关断功放前播放关机提示音并限时等待完成
+ * @note 仅正常模式且音频就绪时生效；超时直接继续关机
+ */
+static void play_shutdown_prompt(void)
+{
+    if (!s_audio_ready) {
+        return;
+    }
+    const uint8_t eff_vol = effective_prompt_volume();
+    if (eff_vol == 0U) {
+        return;
+    }
+    const uint32_t start = now_ms();
+    (void)prompt_post(&s_prompts, PROMPT_SHUTDOWN, start);
+    const prompt_output_t out =
+        prompt_poll(&s_prompts, ALARM_TONE_SILENT, start, audio_prompt_done_seq());
+    if (out.id != PROMPT_SHUTDOWN || out.seq == 0U) {
+        return;
+    }
+    audio_set_prompt(ALARM_TONE_SILENT, 0U, out.id, out.seq, eff_vol);
+    while (audio_prompt_done_seq() != out.seq &&
+           (uint32_t)(now_ms() - start) < SHUTDOWN_PROMPT_TIMEOUT_MS) {
+        vTaskDelay(pdMS_TO_TICKS(CONTROL_POLL_MS));
+    }
+}
+
+/**
+ * @brief 根据电源采样更新充电与低电提示
+ * @param now: 当前毫秒时刻
+ */
+static void handle_power_prompts(uint32_t now)
+{
+    if (s_power_prev_valid) {
+        if (!s_prev_charging && s_power.charging) {
+            (void)prompt_post(&s_prompts, PROMPT_CHARGE_IN, now);
+        } else if (s_prev_charging && !s_power.charging && s_power.usb_present) {
+            (void)prompt_post(&s_prompts, PROMPT_CHARGE_FULL, now);
+        }
+    } else {
+        s_power_prev_valid = true;
+    }
+    s_prev_charging = s_power.charging;
+
+    if (s_power.charging) {
+        s_low_batt_active = false;
+    } else if (s_power.battery_pct != POWER_BATTERY_UNKNOWN) {
+        if (s_power.battery_pct <= LOW_BATT_ENTER_PCT) {
+            s_low_batt_active = true;
+        } else if (s_power.battery_pct >= LOW_BATT_EXIT_PCT) {
+            s_low_batt_active = false;
+        }
+    }
+    prompt_set_state(&s_prompts, PROMPT_STATE_LOW_BATT, s_low_batt_active, now);
+}
+
+/**
+ * @brief 将链路层产生的一次性事件转发到提示音队列
+ * @param now: 当前毫秒时刻
+ */
+static void dispatch_link_prompt_events(uint32_t now)
+{
+    const uint32_t events = link_take_prompt_events();
+    if ((events & LINK_PROMPT_PAIR_OK) != 0U) {
+        (void)prompt_post(&s_prompts, PROMPT_PAIR_OK, now);
+    }
+    if ((events & LINK_PROMPT_PAIR_FAIL) != 0U) {
+        (void)prompt_post(&s_prompts, PROMPT_PAIR_FAIL, now);
+    }
+    if ((events & LINK_PROMPT_CONNECTED) != 0U) {
+        (void)prompt_post(&s_prompts, PROMPT_CONNECTED, now);
+    }
+    if ((events & LINK_PROMPT_DISCONNECTED) != 0U) {
+        (void)prompt_post(&s_prompts, PROMPT_DISCONNECTED, now);
+    }
+    if ((events & LINK_PROMPT_UNPAIRED) != 0U) {
+        (void)prompt_post(&s_prompts, PROMPT_UNPAIRED, now);
+    }
+    if ((events & LINK_PROMPT_RTK_PAIR_WIN) != 0U) {
+        (void)prompt_post(&s_prompts, PROMPT_RTK_PAIR_WIN, now);
+    }
+}
+
+/**
+ * @brief 处理控制台 prompt 命令
+ * @param args: 子命令及参数字符串，NULL 表示仅查询
+ */
+static void handle_prompt_command(const char *args)
+{
+    if (args == NULL || args[0] == '\0') {
+        printf("prompt=%s vol=%u effective=%u\n", s_prompt_enable ? "on" : "off",
+               (unsigned)s_prompt_volume, (unsigned)effective_prompt_volume());
+        return;
+    }
+    if (strcmp(args, "on") == 0) {
+        if (store_save_prompt_enable(true)) {
+            s_prompt_enable = true;
+            sync_prompt_enabled();
+            printf("Prompt on\n");
+        }
+        return;
+    }
+    if (strcmp(args, "off") == 0) {
+        if (store_save_prompt_enable(false)) {
+            s_prompt_enable = false;
+            sync_prompt_enabled();
+            printf("Prompt off\n");
+        }
+        return;
+    }
+    if (strncmp(args, "vol ", 4) == 0) {
+        const char *text = args + 4;
+        char *end = NULL;
+        const unsigned long value = strtoul(text, &end, 10);
+        if (!isdigit((unsigned char)text[0]) || *end != '\0' || value > 100U) {
+            printf("Usage: prompt vol <0-100>\n");
+        } else if (store_save_prompt_volume((uint8_t)value)) {
+            s_prompt_volume = (uint8_t)value;
+            sync_prompt_enabled();
+            printf("Prompt volume %u%% (effective %u%%)\n", (unsigned)s_prompt_volume,
+                   (unsigned)effective_prompt_volume());
+        }
+        return;
+    }
+    if (strncmp(args, "play ", 5) == 0) {
+        const prompt_id_t id = prompt_from_name(args + 5);
+        if (id == PROMPT_NONE) {
+            printf("Unknown prompt id\n");
+        } else if (!prompt_post(&s_prompts, id, now_ms())) {
+            printf("Prompt skipped (disabled/busy/rate-limited/full)\n");
+        } else {
+            printf("Queued prompt %s\n", prompt_name(id));
+        }
+        return;
+    }
+    printf("Usage: prompt [on|off|vol <0-100>|play <id>]\n");
+}
 
 /**
  * @brief 检查固定形式的 MAC 字符串并转换成蓝牙地址
@@ -116,9 +329,13 @@ static void set_test(const char *text)
  */
 static void switch_off(void)
 {
+    const bool was_normal = (s_mode == MODE_NORMAL);
     s_mode = MODE_OFF;
     s_tone = ALARM_TONE_SILENT;
     link_stop();
+    if (was_normal) {
+        play_shutdown_prompt();
+    }
     if (!audio_shutdown()) {
         ESP_LOGE(s_tag, "audio power-down failed; retry off");
         return;
@@ -142,7 +359,7 @@ static void handle_command(const char *line)
 {
     if (strcmp(line, "help") == 0) {
         printf("help | status | pair <AA:BB:CC:DD:EE:FF> | unpair | vol <0-100> | "
-               "test <1|2|3|lost|stop> | chg | pw | off\n");
+               "prompt [on|off|vol <0-100>|play <id>] | test <1|2|3|lost|stop> | chg | pw | off\n");
     } else if (strcmp(line, "status") == 0) {
         print_status();
     } else if (strcmp(line, "chg") == 0) {
@@ -157,17 +374,19 @@ static void handle_command(const char *line)
         uint8_t address[PEER_RC_ADDR_LEN];
         if (!parse_address(line + 5, address)) {
             printf("Usage: pair <AA:BB:CC:DD:EE:FF>\n");
-        } else if (store_save_target(address)) {
-            link_set_target(address);
+        } else if (apply_new_target(address)) {
             printf("Target saved\n");
         }
     } else if (strcmp(line, "unpair") == 0) {
-        if (store_save_target(NULL)) {
-            link_set_target(NULL);
+        if (apply_unpair()) {
             printf("Target cleared\n");
         }
     } else if (strncmp(line, "vol ", 4) == 0) {
         set_volume(line + 4);
+    } else if (strcmp(line, "prompt") == 0) {
+        handle_prompt_command(NULL);
+    } else if (strncmp(line, "prompt ", 7) == 0) {
+        handle_prompt_command(line + 7);
     } else if (strncmp(line, "test ", 5) == 0) {
         set_test(line + 5);
     } else {
@@ -215,6 +434,8 @@ static void fill_telemetry_snapshot(dbg1_telemetry_snapshot_t *snap)
     snap->scan_count = link.scan_count;
     const esp_app_desc_t *desc = esp_app_get_description();
     snap->firmware_version = (desc != NULL) ? desc->version : "";
+    snap->has_product_identity = true;
+    snap->ident = *ident_store_get();
 }
 
 static void send_dbg1_reply(uint8_t cmd, uint32_t seq, uint16_t status, const uint8_t *body,
@@ -263,8 +484,8 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
             return;
         }
-        const uint32_t caps =
-            DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ | DBG1_CAP_REBOOT;
+        const uint32_t caps = DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ |
+                              DBG1_CAP_REBOOT | DBG1_CAP_PRODUCT_CONFIG;
         const size_t n = dbg1_encode_hello(body, sizeof(body), caps, "extspeaker");
         send_dbg1_reply(frame->command, frame->sequence,
                         n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
@@ -305,8 +526,15 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
             return;
         }
-        const size_t n = dbg1_encode_config_list(body, sizeof(body), frame->payload[0], s_volume,
-                                                 STORE_DEFAULT_VOLUME);
+        const dbg1_config_values_t values = {
+            .volume = s_volume,
+            .default_volume = STORE_DEFAULT_VOLUME,
+            .prompt_enable = s_prompt_enable ? 1U : 0U,
+            .default_prompt_enable = STORE_DEFAULT_PROMPT_ENABLE,
+            .prompt_volume = s_prompt_volume,
+            .default_prompt_volume = STORE_DEFAULT_PROMPT_VOLUME,
+        };
+        const size_t n = dbg1_encode_config_list(body, sizeof(body), frame->payload[0], &values);
         send_dbg1_reply(frame->command, frame->sequence,
                         n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
         return;
@@ -316,11 +544,19 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
             return;
         }
-        if (read_u16_le(frame->payload) != DBG1_CONFIG_KEY_VOLUME) {
+        const uint16_t key = read_u16_le(frame->payload);
+        uint32_t out_val = 0U;
+        if (key == DBG1_CONFIG_KEY_VOLUME) {
+            out_val = (uint32_t)s_volume;
+        } else if (key == DBG1_CONFIG_KEY_PROMPT_ENABLE) {
+            out_val = s_prompt_enable ? 1U : 0U;
+        } else if (key == DBG1_CONFIG_KEY_PROMPT_VOLUME) {
+            out_val = (uint32_t)s_prompt_volume;
+        } else {
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_UNKNOWN_KEY, NULL, 0U);
             return;
         }
-        write_u32_le(body, (uint32_t)s_volume);
+        write_u32_le(body, out_val);
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, body, 4U);
         return;
     }
@@ -333,21 +569,39 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
             return;
         }
-        if (read_u16_le(frame->payload) != DBG1_CONFIG_KEY_VOLUME) {
-            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_UNKNOWN_KEY, NULL, 0U);
-            return;
-        }
+        const uint16_t key = read_u16_le(frame->payload);
         const int32_t val = (int32_t)read_u32_le(frame->payload + 2);
-        if (val < 0 || val > 100) {
-            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OUT_OF_RANGE, NULL, 0U);
+        uint16_t st = DBG1_STATUS_OK;
+        if (!dbg1_config_validate(key, val, &st)) {
+            send_dbg1_reply(frame->command, frame->sequence, st, NULL, 0U);
             return;
         }
-        if (!store_save_volume((uint8_t)val)) {
-            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
-            return;
+        if (key == DBG1_CONFIG_KEY_VOLUME) {
+            if (!store_save_volume((uint8_t)val)) {
+                send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL,
+                                0U);
+                return;
+            }
+            s_volume = (uint8_t)val;
+        } else if (key == DBG1_CONFIG_KEY_PROMPT_ENABLE) {
+            const bool en = val != 0;
+            if (!store_save_prompt_enable(en)) {
+                send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL,
+                                0U);
+                return;
+            }
+            s_prompt_enable = en;
+            sync_prompt_enabled();
+        } else if (key == DBG1_CONFIG_KEY_PROMPT_VOLUME) {
+            if (!store_save_prompt_volume((uint8_t)val)) {
+                send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL,
+                                0U);
+                return;
+            }
+            s_prompt_volume = (uint8_t)val;
+            sync_prompt_enabled();
         }
-        s_volume = (uint8_t)val;
-        write_u32_le(body, (uint32_t)s_volume);
+        write_u32_le(body, (uint32_t)val);
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, body, 4U);
         return;
     }
@@ -360,11 +614,16 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
             return;
         }
-        if (!store_save_volume(STORE_DEFAULT_VOLUME)) {
+        if (!store_save_volume(STORE_DEFAULT_VOLUME) ||
+            !store_save_prompt_enable(STORE_DEFAULT_PROMPT_ENABLE != 0U) ||
+            !store_save_prompt_volume(STORE_DEFAULT_PROMPT_VOLUME)) {
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
             return;
         }
         s_volume = STORE_DEFAULT_VOLUME;
+        s_prompt_enable = STORE_DEFAULT_PROMPT_ENABLE != 0U;
+        s_prompt_volume = STORE_DEFAULT_PROMPT_VOLUME;
+        sync_prompt_enabled();
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
         return;
     }
@@ -453,11 +712,10 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
             return;
         }
-        if (!store_save_target(frame->payload)) {
+        if (!apply_new_target(frame->payload)) {
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
             return;
         }
-        link_set_target(frame->payload);
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
         return;
     }
@@ -470,11 +728,10 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
             return;
         }
-        if (!store_save_target(NULL)) {
+        if (!apply_unpair()) {
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_STORAGE_ERROR, NULL, 0U);
             return;
         }
-        link_set_target(NULL);
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
         return;
     }
@@ -503,6 +760,45 @@ static void handle_dbg1(const dbg1_frame_t *frame)
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_OK, NULL, 0U);
         console_flush_tx(100U);
         switch_off();
+        return;
+    }
+    case DBG1_CMD_PRODUCT_CONFIG_GET: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        const size_t n = ident_encode_payload(ident_store_get(), body, sizeof(body));
+        send_dbg1_reply(frame->command, frame->sequence,
+                        n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+        return;
+    }
+    case DBG1_CMD_PRODUCT_CONFIG_SET: {
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        ident_data_t req = {0};
+        bool is_format_err = true;
+        if (!ident_decode_request(frame->payload, frame->length, &req, &is_format_err)) {
+            send_dbg1_reply(frame->command, frame->sequence,
+                            is_format_err ? DBG1_STATUS_BAD_FRAME : DBG1_STATUS_OUT_OF_RANGE, NULL,
+                            0U);
+            return;
+        }
+        const ident_apply_result_t res = ident_store_write(&req);
+        if (res == IDENT_APPLY_WRITTEN || res == IDENT_APPLY_MATCH) {
+            const size_t n = ident_encode_payload(ident_store_get(), body, sizeof(body));
+            send_dbg1_reply(frame->command, frame->sequence,
+                            n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+            return;
+        }
+        uint16_t status = DBG1_STATUS_DEVICE_ERROR;
+        if (res == IDENT_APPLY_INVALID) {
+            status = DBG1_STATUS_OUT_OF_RANGE;
+        } else if (res == IDENT_APPLY_STORAGE_ERROR) {
+            status = DBG1_STATUS_STORAGE_ERROR;
+        }
+        send_dbg1_reply(frame->command, frame->sequence, status, NULL, 0U);
         return;
     }
     default:
@@ -544,6 +840,7 @@ static void control_task(void *unused)
     (void)unused;
     power_init();
     console_init();
+    ident_store_init();
     s_power = power_read();
     // ADC 读失败（-1）按正常模式处理：宁可多耗电，也不能让报警器静默。
     s_mode =
@@ -551,10 +848,16 @@ static void control_task(void *unused)
     if (s_mode == MODE_NORMAL) {
         store_init();
         s_volume = store_load_volume();
+        s_prompt_enable = store_load_prompt_enable();
+        s_prompt_volume = store_load_prompt_volume();
+        sync_prompt_enabled();
         s_audio_ready = audio_start();
         uint8_t target[PEER_RC_ADDR_LEN];
         const bool has_target = store_load_target(target);
         link_init(has_target ? target : NULL);
+        if (s_audio_ready) {
+            (void)prompt_post(&s_prompts, PROMPT_BOOT, now_ms());
+        }
         ESP_LOGI(s_tag, "normal mode. Use help.");
     } else {
         ESP_LOGI(s_tag, "charge-only mode. Use help.");
@@ -579,13 +882,21 @@ static void control_task(void *unused)
             } else if (s_power.on_mv >= 0 && s_power.on_mv < POWER_ON_THRESHOLD_MV) {
                 // 连续多次采样确认 U3 已关，避免单次 ADC 抖动触发重启。
                 if (++low_count >= POWER_OFF_CONFIRM) {
-                    link_stop();
+                    if (s_mode == MODE_NORMAL) {
+                        s_mode = MODE_OFF;
+                        s_tone = ALARM_TONE_SILENT;
+                        link_stop();
+                        play_shutdown_prompt();
+                    }
                     if (audio_shutdown()) {
                         esp_restart(); // USB 仍在供电，复位后按 U3 OUT 选择仅充电模式。
                     }
                 }
             } else {
                 low_count = 0;
+                if (s_mode == MODE_NORMAL) {
+                    handle_power_prompts(now_ms());
+                }
             }
         }
         console_poll(handle_command, handle_dbg1);
@@ -593,8 +904,18 @@ static void control_task(void *unused)
         if (s_mode == MODE_NORMAL) {
             const alarm_tone_t tone = link_poll(s_power, s_test_tone, s_audio_ready);
             const uint8_t volume = link_volume(s_volume);
-            s_tone = s_audio_ready && volume > 0 ? tone : ALARM_TONE_SILENT;
-            audio_set(s_tone, volume);
+            s_tone = s_audio_ready && volume > 0U ? tone : ALARM_TONE_SILENT;
+            const uint32_t now_t = now_ms();
+            link_status_snapshot_t link_snap = {0};
+            link_get_status(&link_snap);
+            prompt_set_state(&s_prompts, PROMPT_STATE_NO_TARGET, !link_snap.has_target, now_t);
+            prompt_set_state(&s_prompts, PROMPT_STATE_PAIRING, link_is_pairing(), now_t);
+            dispatch_link_prompt_events(now_t);
+            const prompt_output_t p_out =
+                prompt_poll(&s_prompts, tone, now_t, audio_prompt_done_seq());
+            const bool busy = tone != ALARM_TONE_SILENT;
+            audio_set_prompt(s_tone, volume, (!busy && s_audio_ready) ? p_out.id : PROMPT_NONE,
+                             (!busy && s_audio_ready) ? p_out.seq : 0U, effective_prompt_volume());
         } else if (s_mode == MODE_OFF) {
             // U3 未切断时继续收尾已提交的 SPP 操作。
             (void)link_poll(s_power, ALARM_TONE_SILENT, false);

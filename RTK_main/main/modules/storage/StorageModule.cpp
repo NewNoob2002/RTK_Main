@@ -1,6 +1,7 @@
 // 存储模块实现：启动加载 SN/白名单与目录中的键表、白名单变化去抖写回、SN 保存命令（只在 kLink 任务或启动前调用）。
 // 通用键表的 NVS 读写在 StoreKeys.cpp。
 #include "modules/storage/StorageModule.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "app/PowerRequests.hpp"
 #include "AppContext.hpp"
 #include <algorithm>
@@ -363,21 +364,37 @@ static_assert(settings::kSetSpeaker == verb(StorageVerb::kSetSpeaker));
     return {};
 }
 
+/** @brief 读取并校验 `alarm/spk` 记录。 @param boot: 启动配置。 @param[out] cfg: 成功时写入参数。
+ * @retval true 记录存在且版本、长度、载荷均有效。 @note 启动任务，可阻塞。 */
+bool readSpeakerRecord(const BootConfig &boot, spk_params_t &cfg) noexcept
+{
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
+    size_t used{};
+    if (!boot.userNvsReady || boot.safeDefaults ||
+        store::readBlob(store::kSpeakerKey, raw, used) != ESP_OK || used != raw.size()) {
+        return false;
+    }
+    const auto rec = std::bit_cast<store::SpeakerRecord>(raw);
+    return rec.ver == 1U && rec.reserved == 0U && rec.lenLo == store::SpeakerRecord::kBytes &&
+           rec.lenHi == 0U && spk_decode_params(rec.payload.data(), rec.payload.size(), &cfg);
+}
+
 /** @brief 加载喇叭参数。 @param boot: 启动配置。 @retval 有效配置或协议默认值。 @note 启动任务，可阻塞。 */
 spk_params_t loadSpeaker(const BootConfig &boot) noexcept
 {
     spk_params_t cfg = SPK_DEFAULTS;
-    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
-    size_t used{};
-    if (boot.userNvsReady && !boot.safeDefaults &&
-        store::readBlob(store::kSpeakerKey, raw, used) == ESP_OK && used == raw.size()) {
-        const auto rec = std::bit_cast<store::SpeakerRecord>(raw);
-        if (rec.ver == 1U && rec.reserved == 0U && rec.lenLo == store::SpeakerRecord::kBytes &&
-            rec.lenHi == 0U) {
-            static_cast<void>(spk_decode_params(rec.payload.data(), rec.payload.size(), &cfg));
-        }
+    spk_params_t stored{};
+    if (readSpeakerRecord(boot, stored)) {
+        cfg = stored;
     }
     return cfg;
+}
+
+/** @brief P2 是否显式设置过喇叭参数（`alarm/spk` 记录存在且有效，与 loadSpeaker 同一校验）。 @param boot: 启动配置。 @retval true 显式设置过。 @note 启动任务，可阻塞。 */
+bool hasSpeakerParams(const BootConfig &boot) noexcept
+{
+    spk_params_t ignored{};
+    return readSpeakerRecord(boot, ignored);
 }
 constexpr uint32_t kDebounceMs = 500;
 constexpr uint32_t kRetryMaxMs = 30000;
@@ -660,6 +677,8 @@ fw::Result StorageModule::init() noexcept
     ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
+    ctx().data.speakerParamsExplicit.store(hasSpeakerParams(ctx().bootConfig),
+                                           std::memory_order_release);
     loadCfgRev(ctx().bootConfig.userNvsReady);
     publishNetConfig();
     loadNtripConfig();
@@ -2103,8 +2122,8 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
             result.status = fw::Result::kInvalidArg;
             break;
         }
-        // 与远程设置在同一执行器合并，避免整条旧快照覆盖新参数。
-        auto cfg = ctx().data.speakerParams.read();
+        // 与远程设置在同一执行器合并，避免整条旧快照覆盖新参数；以生效值为底（未显式设置时为喇叭回读值）。
+        auto cfg = effectiveSpeaker();
         cfg.tones[cmd.args[0]] = cmd.args[1];
         result.status = saveSpeaker(cfg) ? fw::Result::kOk : fw::Result::kIoError;
         break;
@@ -2183,7 +2202,8 @@ fw::Result StorageModule::applyAlarm(const fw::Command &cmd) noexcept
         return fw::Result::kInvalidArg;
     }
     auto net = ctx().data.netLostConfig.read();
-    auto spk = ctx().data.speakerParams.read();
+    // 喇叭单字段写入以生效值为底合并（未显式设置时为喇叭回读值，alarm_protocol.md §4.5）。
+    auto spk = effectiveSpeaker();
     std::array<uint16_t, settings::kSpeakerFields> values{
         spk.volume, spk.mute_s, spk.delay_s, spk.lost_volume, spk.lost_tone, spk.led, spk.vibrate};
     if (netLost) {
@@ -2247,6 +2267,14 @@ bool StorageModule::savePairPolicy(store::PairPolicy cfg) noexcept
     return true;
 }
 
+spk_params_t StorageModule::effectiveSpeaker() noexcept
+{
+    const auto &data = ctx().data;
+    return speaker_status::effectiveParams(
+        data.speakerParamsExplicit.load(std::memory_order_acquire), data.speakerParams.read(),
+        data.speakerStatus.read());
+}
+
 bool StorageModule::saveSpeaker(const spk_params_t &cfg) noexcept
 {
     const auto &boot = ctx().bootConfig;
@@ -2261,6 +2289,7 @@ bool StorageModule::saveSpeaker(const spk_params_t &cfg) noexcept
         return false;
     }
     ctx().data.speakerParams.write(cfg);
+    ctx().data.speakerParamsExplicit.store(true, std::memory_order_release);
     return true;
 }
 

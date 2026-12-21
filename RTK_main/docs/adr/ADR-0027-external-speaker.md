@@ -103,6 +103,12 @@ LED 也接空闲脚。可用的非 strapping 空闲脚：GPIO4、17、18、19、
 喇叭内置音型表（0 快间断，1 慢间断，2 警笛，3 双音），HELLO 上报 `tone_count`。
 RTK 已将 `kLimitsSounds` 提至 4，MQTT 与网页档案编辑共用该上限。
 
+### 4a. 状态查询与参数权威（SPK1，2026-12-21 修订）
+
+- **参数权威**：喇叭默认参数由喇叭上位机设置。P2 未显式设置 `spk.*`（NVS `alarm/spk` 无记录）时，握手后只发 0xB3 QUERY 回读，沿用喇叭值；显式设置后以 P2 为准下发 SET；`freset` 后恢复沿用。理由：上位机是现场调整喇叭默认值的唯一入口，原“每次连接都下发 P2 值”会把上位机的设置覆盖成 P2 默认值。代价：P2 显式设置后，上位机后续修改会在下次连接时被覆盖，需要 `freset` 才能回到沿用。
+- **只读状态**：RTK 保存 HELLO 身份，旁路解析心跳 power_flags，合成只读快照；手机 0x45、网页 `status.spk`、控制台 `bt alarm` 同源显示。手机不提供参数设置（用户 2026-12-21 决定）。
+- 不改冻结头与 ExternalSpeak：0xB3 QUERY 及应答在 E2 已实现于喇叭侧。
+
 ### 5. 分阶段
 
 1. **E0 板级验证（已完成，见上节）**（`/dev/ttyUSB0`）：I2S 出声、SD_MODE/升压时序与静态电流、SGM41513 通信、ADC（电池、ON_OFF）、GPIO16 软件关机、U3 短按/长按行为实测。
@@ -112,8 +118,111 @@ RTK 已将 `kLimitsSounds` 提至 4，MQTT 与网页档案编辑共用该上限�
 4. **E3 组件迁移**：PowerLogic / Charger 迁组件，喇叭接入电量与充电状态。
 5. **E4 低功耗**：功能全部完成后按官方文档调优。
 
+## 本地提示音（SPK2，已实施）
+
+ExternalSpeak 在 switches / pairing / connection / power 等本机事件时播放一次性短乐音，**不影响报警业务**：不改报警器协议（`alarm_protocol.md`），不改 0x41 `local_state` 语义，P2 侧代码不改。
+
+### 优先级
+
+从高到低：RTK 报警（0x40 `level > 0`）> 试响（0xB4 / 控制台 / DBG1 `TEST_TONE`）> 断链本地报警 > 提示音。
+
+- 高优先级音型出现时，调度器（`ExternalSpeak/main/Prompt.c`）与音频任务（`Audio.c`）双保险立即中止当前提示并清空队列，结束后不补播。
+- 高优先级音型活跃期间新提示音入队即丢弃，`SHUTDOWN` 除外（关机流程先停止报警音型再播放关机提示）。
+- 音频任务仍按 128 帧（约 2.9 ms）分块检查命令，沿用 `BOOST_MS` / `IDLE_MS` 功放电源时序。
+
+### 事件表与最终参数（全部非停顿段 500–1500 Hz，总时长 ≤ 1000 ms）
+
+| id | 触发点 | 段序列 `{Hz, ms}` | 总时长 | 限频 / 状态 |
+|---|---|---|---|---|
+| `BOOT` | 正常模式 `audio_start` + `link_init` 之后 | `523/120, 0/20, 659/120, 0/20, 784/120` | 400 ms | 一次 |
+| `SHUTDOWN` | `switch_off()`、U3 关断确认（非仅充电模式） | `784/120, 0/20, 659/120, 0/20, 523/160` | 440 ms | 一次，最多等 800 ms |
+| `NO_TARGET` | 正常模式且无目标 | `660/150` | 150 ms | 状态型：每 30 s，上限 5 min |
+| `PAIRING` | 设置新目标后至首次 `accepted` 或失败/超时 | `880/80` | 80 ms | 状态型：每 3 s，上限 60 s |
+| `PAIR_OK` | 该目标首次 HELLO `accepted=1` | `660/100, 0/20, 990/140` | 260 ms | 一次 |
+| `PAIR_FAIL` | `accepted=0`、`EVENT_AUTH_CMPL` 失败、认证超时 | `520/120, 0/80, 520/120` | 320 ms | 10 s |
+| `CONNECTED` | 已配对目标再次 `accepted=1` | `990/80, 0/60, 990/80` | 220 ms | 5 s |
+| `DISCONNECTED` | 已接受会话意外断开（排除 0xB5 事件 1/2、解绑、关机） | `880/100, 0/20, 660/140` | 260 ms | 10 s |
+| `UNPAIRED` | 0xB5 事件 3、控制台 `unpair`、DBG1 `BT_UNPAIR` | `990/150, 0/20, 740/150, 0/20, 520/220` | 560 ms | 一次 |
+| `RTK_PAIR_WIN` | 0xB5 事件 4（仅本地映射） | `1320/60` | 60 ms | 10 s |
+| `LOW_BATT` | 非充电且电量 ≤ 15%（充电或 ≥ 20% 解除） | `500/90, 0/70, 500/90, 0/70, 500/90` | 410 ms | 状态型：每 5 min，上限 30 min |
+| `CHARGE_IN` | `charging` 上升沿 | `784/100` | 100 ms | 30 s |
+| `CHARGE_FULL` | USB 在位且 `charging` 下降沿 | `784/90, 0/60, 784/90` | 240 ms | 30 s |
+
+- 0xB5 事件 1/2（P2 关机/重启）不播提示，也不播 `DISCONNECTED`。
+- 仅充电模式（`MODE_CHARGE`）不播开机和关机提示。
+- 为满足 500–1500 Hz 频率约束（与报警音 1.6–2.5 kHz 明显区分），任务卡建议的 400 Hz（`PAIR_FAIL`）与 440 Hz（`UNPAIRED`/`LOW_BATT`）分别微调至 520 Hz 与 500 Hz。
+
+### 关机时序
+
+1. `link_stop()` 停止链路并清除报警状态；
+2. 置 `s_tone = ALARM_TONE_SILENT`；
+3. 若为正常模式且音频就绪、生效提示音音量 > 0，投递 `PROMPT_SHUTDOWN` 并轮询 `audio_prompt_done_seq()`，最多等待 800 ms（超时或播完立即继续）；
+4. 调用 `audio_shutdown()` 关断功放与升压，再执行 `power_press_off()`（软件关机）或 `esp_restart()`（U3 关断）。
+
+### NVS 与 DBG1 配置键（不进 0xB3）
+
+均保存在 ExternalSpeak 本机 NVS `extspk` 命名空间：
+
+- `paired`（u8，默认 0）：当前 `target` 是否已收到过 HELLO `accepted=1`，用于区分 `PAIR_OK` 与 `CONNECTED`；换目标或解绑时清除。
+- `prompt_en`（u8，0/1，默认 1）：提示音全局开关；关闭时仅放行 `SHUTDOWN`。
+- `prompt_vol`（u8，0–100，默认 40）：提示音音量上限；生效音量取 `min(prompt_vol, volume)`，0 等同关闭。
+
+DBG1 复用 `CONFIG_LIST` / `CONFIG_GET` / `CONFIG_SET` / `CONFIG_RESET`（`total = 3`，类型统一 ValueI32）：
+
+| key | 名称 | 范围 | 默认值 | 说明 |
+|---|---|---|---|---|
+| 1 | `audio.volume` | 0–100 | 60 | 主音量（已有） |
+| 2 | `prompt.enable` | 0–1 | 1 | 提示音开关（新增，对应 `prompt_en`） |
+| 3 | `prompt.volume` | 0–100 | 40 | 提示音音量上限（新增，对应 `prompt_vol`） |
+
+`CONFIG_RESET` 同时将三个键恢复默认并写入 NVS。控制台新增 `prompt [on|off|vol <0-100>|play <id>]`。
+
+## 产品信息与产测（SPK3，已实施）
+
+ExternalSpeak 使用独立的 `fctry` NVS 分区保存一次性写入的产品信息（SN、PN、硬件版本），与用户配置（`nvs` 分区 `extspk` 命名空间）隔离。
+
+### 8 MB 分区表（`ExternalSpeak/partitions.csv`）
+
+外置喇叭全部为 8 MB flash，允许整片擦除重新规划并预留 OTA 双槽（本卡仅使用 `ota_0`，不启用 OTA 写入与回滚，不改 coredump Kconfig）：
+
+| 名称 | 类型 | 子类型 | 偏移 | 大小 | 说明 |
+|---|---|---|---|---|---|
+| `nvs` | data | nvs | `0x9000` | `0x4000` | 用户配置（`extspk`） |
+| `otadata` | data | ota | `0xD000` | `0x2000` | 全 `0xFF` 时从 `ota_0` 启动 |
+| `phy_init` | data | phy | `0xF000` | `0x1000` | PHY 初始化 |
+| `ota_0` | app | ota_0 | `0x10000` | `0x300000` | 应用镜像固定写入地址 |
+| `ota_1` | app | ota_1 | `0x310000` | `0x300000` | OTA 预留 |
+| `fctry` | data | nvs | `0x610000` | `0x6000` | 产品信息（命名空间 `ident`：`sn`/`pn`/`hw`/`prov`） |
+| `coredump` | data | coredump | `0x616000` | `0x10000` | 预留 |
+
+旧布局板子只刷 app、没有 `fctry` 分区时，固件正常运行并上报“不可配置”（flags bit1），HELLO `serial` 回退为蓝牙 MAC 十六进制，不崩溃也不反复重试。
+
+### 字段与写一次语义
+
+- `SN`：1–16 位 ASCII `[0-9A-Za-z]`；`PN`：1–16 位 ASCII `[0-9A-Za-z.-]`；`HW`：1–16 位 ASCII `[0-9A-Za-z.]`。
+- 未配置时先写入 `sn`/`pn`/`hw` 并提交，最后写 `prov=1` 并提交，防止掉电出现“已置 prov 但字段不全”。
+- 已配置时：三项完全一致返回成功（幂等）；任一不同返回 `DBG1_STATUS_DEVICE_ERROR`，原值不变。
+- 仅在 `MODE_NORMAL` 下可写，仅充电模式返回 `DBG1_STATUS_DEVICE_ERROR`。固件不提供擦除命令（产线写错用 esptool 擦除 `fctry` 或整片）。
+
+### DBG1 命令、能力位与遥测 TLV
+
+- 命令号（产品段 `0x50–0x7f`）：`DBG1_CMD_PRODUCT_CONFIG_GET = 0x57`、`DBG1_CMD_PRODUCT_CONFIG_SET = 0x58`。
+- 能力位：`DBG1_CAP_PRODUCT_CONFIG = 1 << 16`。
+- 遥测 TLV：`DBG1_TAG_PRODUCT_IDENTITY = 0x76`（载荷格式同 `0x57` 应答）。
+- 载荷格式 `0x83`：`[0]=0x83 [1]=flags (bit0 provisioned, bit1 unavailable) [2]=sn_len [3]=hw_len [4..5]=0 (reserved) [6..]=sn [..]=hw [..]=pn_len [..]=pn`；最大 55 B。
+- DBG1 HELLO 产品标识保持 `"extspeaker"`。
+
+## 修订记录
+
+- 2026-12-21（SPK3）：新增“产品信息与产测”一节，记录 8 MB OTA 预留分区表、`fctry` 分区、DBG1 `0x57`/`0x58`、能力位 `1<<16`、TLV `0x76` 及写一次/分区缺失语义。
+- 2026-12-21（SPK2）：新增“本地提示音”一节，记录优先级、事件与音效参数、关机时序、`extspk` 新 NVS 键及 DBG1 配置键 2/3。
+
 ## 后果
 
 - RTK 侧新增冻结头与报警状态组装，不改现有冻结接口；v1 报警器仍可用。
 - 喇叭固件与 RTK 共享组件，组件改动需同时编过两个工程。
 - 按键静音在硬件改版前不可用。
+
+## 修订记录
+
+- 2026-12-21（SPK1）：新增 §4a：参数改为“P2 未显式设置就沿用喇叭”（握手后 QUERY 回读），RTK 保存 HELLO 身份并解析心跳 power_flags，手机 0x45 与网页 `status.spk` 只读显示。

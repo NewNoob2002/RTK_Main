@@ -68,6 +68,7 @@ constexpr size_t kResetOfsReboot = 3U;
 constexpr size_t kHeightReplyLen = 16U;
 constexpr size_t kAlignReplyLen = 4U;
 constexpr size_t kJsonServerMinSetLen = 38U;
+
 constexpr size_t kPppReplyLen = 4U;
 constexpr size_t kFenceListReplyLen = 1U;
 constexpr size_t kWifiReplyLen = 8U;
@@ -76,7 +77,7 @@ constexpr size_t kWifiOfsIp = 1U;
 constexpr uint8_t kWifiOpen = 1U;
 // SoftAP 固定地址，与 main/modules/web/WebServer.cpp:55 的 192.168.10.12/24 保持一致。
 constexpr std::array<uint8_t, 4U> kWifiApIp{192U, 168U, 10U, 12U};
-constexpr size_t kRouteCount = 20U;
+constexpr size_t kRouteCount = 21U;
 
 constexpr std::array<uint8_t, 2U> kOk{1U, 1U};
 constexpr std::array<uint8_t, 2U> kNtripFail{1U, 0U};
@@ -435,6 +436,27 @@ DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t
         return build(frame, proto::msg_type::kQueryRes, kFail, reply);
     }
     return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
+}
+
+/** @brief 手机 0x45 外置报警器状态：QUERY 固定回 97 B（ver=1），忽略请求载荷；SET 一律回 `02 02`。
+ * @param self: PhoneCompatService。 @param frame: 请求帧。 @param[out] reply: 应答。
+ * @retval 路由结果；其他 type 拒绝。 @note 仅 kLink，不阻塞。 */
+DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, uint32_t,
+                                   Reply &reply) noexcept
+{
+    const auto &ops = serviceOf(self).ops;
+    if (frame.type == proto::msg_type::kSet) {
+        return build(frame, proto::msg_type::kSetRes, kFail, reply);
+    }
+    if (frame.type != proto::msg_type::kQuery) {
+        return DispatchResult::kDenied;
+    }
+    // 未接入数据源（无蓝牙链路模块的装配）按“不支持”回 02 02。
+    if (ops.readSpeakerStatus == nullptr) {
+        return build(frame, proto::msg_type::kQueryRes, kFail, reply);
+    }
+    const PhoneSpeakerStatus payload = ops.readSpeakerStatus(ops.ctx);
+    return build(frame, proto::msg_type::kQueryRes, payload, reply);
 }
 
 /**
@@ -1315,6 +1337,7 @@ RouteTable PhoneCompatService::table() noexcept
         {kBaseInfoId, kRolePhone, &handleBaseInfo},
         {kJsonServerId, kRolePhone, &handleJsonServer},
         {kPhonePppId, kRolePhone, &handlePppOrThingsboard},
+        {kPhoneSpeakerStatusId, kRolePhone, &handleSpeakerStatus},
         {kCaId, kRolePhone, &handleCa},
         {kFenceListId, kRolePhone, &handleFenceList},
         {kFenceDetailId, kRolePhone, &handleFenceUnsupported},

@@ -17,7 +17,10 @@
 #if RTK_GNSS_ENABLED
 #include "def/GnssSubDef.hpp"
 #endif
+#include "proto/AlarmCodec.hpp"
+#include "proto/DemuxFrame.hpp"
 #include "proto/Frame.hpp"
+#include "modules/bt_link/SpeakerV2.hpp"
 #include "rtos/EspStatus.hpp"
 
 // 回复信用按整帧预留；协议帧长一旦超过预留量，commit 会拒绝并永久占住该会话的预留，
@@ -68,6 +71,7 @@ void BtLinkModule::SessionSink::onFrame(const demux::Decoder &decoder, uint8_t i
         owner_->onPhoneProductFrame(handle_, wire);
 #endif
         owner_->maybePrewarmNavLte(handle_, wire);
+        owner_->observeSpeakerFrame(handle_, wire);
         if (owner_->linkService().onData(handle_, wire, rtos::nowMs()) == 0U) {
             core::traceProto(core::ProtoTrace::kReplyError, handle_,
                              static_cast<uint32_t>(fw::Result::kBusy), 0U);
@@ -230,6 +234,28 @@ void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
     // 门控通过后再置位，允许会话中配置变为可探测后触发一次；NetModule 冷却期（QPOWD 后）拒绝的请求不重试，为已知限制。
     entry->navPrewarmed = true;
     context_->net.requestNavProbe();
+}
+
+void BtLinkModule::observeSpeakerFrame(core::SessionHandle handle,
+                                       std::span<const uint8_t> wire) noexcept
+{
+    // 冻结的 AlarmCodec 只解析心跳前 4 B；v2 的 power_flags（[4]）在这里从原始载荷取，供 0x45/网页。
+    if ((wire.size() <= proto::kOfsType) || (link_manager_.role(handle) != core::Role::kAlarm)) {
+        return;
+    }
+    const auto frame = proto::demux_frame::view(wire);
+    if (!frame.has_value() || frame->msgId != proto::alarm::kMsgHeartbeat ||
+        frame->sender != proto::sender::kAlarm) {
+        return;
+    }
+    spk_heartbeat_t heartbeat{};
+    if (frame->payload.size() >= SPK_HEARTBEAT_LEN &&
+        spk_decode_heartbeat(frame->payload.data(), frame->payload.size(), &heartbeat)) {
+        auto &sp = speaker::s_state;
+        sp.heartbeat = heartbeat;
+        sp.heartbeatValid = true;
+        sp.heartbeatMs = rtos::nowMs();
+    }
 }
 
 void BtLinkModule::initLinkManager() noexcept

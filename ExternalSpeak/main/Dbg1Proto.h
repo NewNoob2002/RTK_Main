@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "Ident.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,29 +24,32 @@ extern "C" {
 #define DBG1_FLAG_ERROR_RESPONSE 0x03U
 #define DBG1_FLAG_EVENT          0x04U
 
-#define DBG1_CMD_HELLO         0x01U
-#define DBG1_CMD_TELEMETRY_GET 0x02U
-#define DBG1_CMD_STREAM_SET    0x03U
-#define DBG1_CMD_CONFIG_LIST   0x10U
-#define DBG1_CMD_CONFIG_GET    0x11U
-#define DBG1_CMD_CONFIG_SET    0x12U
-#define DBG1_CMD_CONFIG_RESET  0x13U
-#define DBG1_CMD_UNLOCK        0x20U
-#define DBG1_CMD_REG_READ      0x30U
-#define DBG1_CMD_REBOOT        0x40U
-#define DBG1_CMD_BT_SCAN_START 0x50U
-#define DBG1_CMD_BT_SCAN_STOP  0x51U
-#define DBG1_CMD_BT_SCAN_LIST  0x52U
-#define DBG1_CMD_BT_PAIR       0x53U
-#define DBG1_CMD_BT_UNPAIR     0x54U
-#define DBG1_CMD_TEST_TONE     0x55U
-#define DBG1_CMD_POWER_OFF     0x56U
-#define DBG1_CMD_EVT_TELEMETRY 0x80U
+#define DBG1_CMD_HELLO              0x01U
+#define DBG1_CMD_TELEMETRY_GET      0x02U
+#define DBG1_CMD_STREAM_SET         0x03U
+#define DBG1_CMD_CONFIG_LIST        0x10U
+#define DBG1_CMD_CONFIG_GET         0x11U
+#define DBG1_CMD_CONFIG_SET         0x12U
+#define DBG1_CMD_CONFIG_RESET       0x13U
+#define DBG1_CMD_UNLOCK             0x20U
+#define DBG1_CMD_REG_READ           0x30U
+#define DBG1_CMD_REBOOT             0x40U
+#define DBG1_CMD_BT_SCAN_START      0x50U
+#define DBG1_CMD_BT_SCAN_STOP       0x51U
+#define DBG1_CMD_BT_SCAN_LIST       0x52U
+#define DBG1_CMD_BT_PAIR            0x53U
+#define DBG1_CMD_BT_UNPAIR          0x54U
+#define DBG1_CMD_TEST_TONE          0x55U
+#define DBG1_CMD_POWER_OFF          0x56U
+#define DBG1_CMD_PRODUCT_CONFIG_GET 0x57U
+#define DBG1_CMD_PRODUCT_CONFIG_SET 0x58U
+#define DBG1_CMD_EVT_TELEMETRY      0x80U
 
-#define DBG1_CAP_TELEMETRY (1UL << 0)
-#define DBG1_CAP_CONFIG    (1UL << 2)
-#define DBG1_CAP_REG_READ  (1UL << 3)
-#define DBG1_CAP_REBOOT    (1UL << 4)
+#define DBG1_CAP_TELEMETRY      (1UL << 0)
+#define DBG1_CAP_CONFIG         (1UL << 2)
+#define DBG1_CAP_REG_READ       (1UL << 3)
+#define DBG1_CAP_REBOOT         (1UL << 4)
+#define DBG1_CAP_PRODUCT_CONFIG (1UL << 16)
 
 #define DBG1_STATUS_OK              0U
 #define DBG1_STATUS_BAD_FRAME       1U
@@ -65,8 +70,21 @@ extern "C" {
 #define DBG1_TAG_BT_LINK          0x73U
 #define DBG1_TAG_FIRMWARE_VERSION 0x74U
 #define DBG1_TAG_SCAN_STATE       0x75U
+#define DBG1_TAG_PRODUCT_IDENTITY 0x76U
 
-#define DBG1_CONFIG_KEY_VOLUME 1U
+#define DBG1_CONFIG_KEY_VOLUME        1U
+#define DBG1_CONFIG_KEY_PROMPT_ENABLE 2U
+#define DBG1_CONFIG_KEY_PROMPT_VOLUME 3U
+
+/** @brief CONFIG_LIST 编码所需的全部配置当前值与默认值 */
+typedef struct {
+    uint8_t volume;
+    uint8_t default_volume;
+    uint8_t prompt_enable;
+    uint8_t default_prompt_enable;
+    uint8_t prompt_volume;
+    uint8_t default_prompt_volume;
+} dbg1_config_values_t;
 
 #define DBG1_SCAN_NAME_MAX 32U
 #define DBG1_BT_NAME_MAX   24U
@@ -117,6 +135,8 @@ typedef struct {
     const char *firmware_version;
     bool scanning;
     uint8_t scan_count;
+    bool has_product_identity;
+    ident_data_t ident;
 } dbg1_telemetry_snapshot_t;
 
 typedef void (*dbg1_frame_cb_t)(const dbg1_frame_t *frame, void *ctx);
@@ -160,9 +180,26 @@ size_t dbg1_encode_hello(uint8_t *out, size_t cap, uint32_t capabilities, const 
 /** @brief 编码 ExternalSpeak 遥测 TLV 序列 */
 size_t dbg1_encode_telemetry(uint8_t *out, size_t cap, const dbg1_telemetry_snapshot_t *snap);
 
-/** @brief 编码 CONFIG_LIST 单页（仅 audio.volume） */
-size_t dbg1_encode_config_list(uint8_t *out, size_t cap, uint8_t start, uint8_t current_volume,
-                               uint8_t default_volume);
+/**
+ * @brief 编码 CONFIG_LIST 分页响应（audio.volume / prompt.enable / prompt.volume）
+ * @param out: 输出缓冲
+ * @param cap: 输出缓冲容量
+ * @param start: 起始条目索引
+ * @param values: 当前值与默认值快照
+ * @retval 写入字节数，失败返回 0
+ */
+size_t dbg1_encode_config_list(uint8_t *out, size_t cap, uint8_t start,
+                               const dbg1_config_values_t *values);
+
+/**
+ * @brief 校验 DBG1 配置键与取值范围
+ * @param key: 配置键编号
+ * @param value: 待写入有符号 32 位值
+ * @param out_status: 输出 DBG1 状态码
+ * @retval true 合法
+ * @retval false 未知键或越界
+ */
+bool dbg1_config_validate(uint16_t key, int32_t value, uint16_t *out_status);
 
 /** @brief 编码蓝牙扫描结果分页响应体 */
 size_t dbg1_encode_scan_results(uint8_t *out, size_t cap, bool scanning,

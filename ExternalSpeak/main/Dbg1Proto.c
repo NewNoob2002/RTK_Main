@@ -213,7 +213,8 @@ size_t dbg1_encode_response(uint8_t *out, size_t cap, uint8_t cmd, uint32_t seq,
     if (body_len > 0U && body != NULL) {
         memcpy(payload + 2, body, body_len);
     }
-    const uint8_t flags = (status == DBG1_STATUS_OK) ? DBG1_FLAG_RESPONSE : DBG1_FLAG_ERROR_RESPONSE;
+    const uint8_t flags =
+        (status == DBG1_STATUS_OK) ? DBG1_FLAG_RESPONSE : DBG1_FLAG_ERROR_RESPONSE;
     return encode_frame(out, cap, cmd, flags, seq, payload, 2U + body_len);
 }
 
@@ -346,43 +347,94 @@ size_t dbg1_encode_telemetry(uint8_t *out, size_t cap, const dbg1_telemetry_snap
     if (!tlv_append(out, cap, &pos, DBG1_TAG_SCAN_STATE, scan, sizeof(scan))) {
         return 0U;
     }
+
+    if (snap->has_product_identity) {
+        uint8_t ident[IDENT_MAX_PAYLOAD_LEN];
+        const size_t ident_len = ident_encode_payload(&snap->ident, ident, sizeof(ident));
+        if (ident_len == 0U ||
+            !tlv_append(out, cap, &pos, DBG1_TAG_PRODUCT_IDENTITY, ident, ident_len)) {
+            return 0U;
+        }
+    }
     return pos;
 }
 
-size_t dbg1_encode_config_list(uint8_t *out, size_t cap, uint8_t start, uint8_t current_volume,
-                               uint8_t default_volume)
+typedef struct {
+    uint16_t key;
+    const char *name;
+    uint32_t min_val;
+    uint32_t max_val;
+    uint32_t default_val;
+    uint32_t current_val;
+} config_entry_t;
+
+size_t dbg1_encode_config_list(uint8_t *out, size_t cap, uint8_t start,
+                               const dbg1_config_values_t *values)
 {
-    static const char name[] = "audio.volume";
-    const size_t name_len = sizeof(name) - 1U;
-    if (out == NULL) {
+    if (out == NULL || values == NULL || cap < 2U) {
         return 0U;
     }
-    if (start >= 1U) {
-        if (cap < 2U) {
-            return 0U;
-        }
-        out[0] = 1U; // total
-        out[1] = 0U; // count
+    const config_entry_t entries[3] = {
+        {DBG1_CONFIG_KEY_VOLUME, "audio.volume", 0U, 100U, values->default_volume, values->volume},
+        {DBG1_CONFIG_KEY_PROMPT_ENABLE, "prompt.enable", 0U, 1U, values->default_prompt_enable,
+         values->prompt_enable},
+        {DBG1_CONFIG_KEY_PROMPT_VOLUME, "prompt.volume", 0U, 100U, values->default_prompt_volume,
+         values->prompt_volume},
+    };
+    const uint8_t total = (uint8_t)(sizeof(entries) / sizeof(entries[0]));
+    out[0] = total;
+    out[1] = 0U;
+    if (start >= total) {
         return 2U;
     }
-    const size_t need = 2U + 22U + name_len;
-    if (cap < need) {
-        return 0U;
+    size_t pos = 2U;
+    uint8_t count = 0U;
+    for (uint8_t i = start; i < total; ++i) {
+        const size_t name_len = strlen(entries[i].name);
+        const size_t need = 22U + name_len;
+        if (pos + need > cap) {
+            break;
+        }
+        uint8_t *e = out + pos;
+        write_u16_le(e + 0, entries[i].key);
+        e[2] = 0U; // ValueI32
+        e[3] = 7U; // readable | writable | persistent
+        write_u32_le(e + 4, entries[i].min_val);
+        write_u32_le(e + 8, entries[i].max_val);
+        write_u32_le(e + 12, entries[i].default_val);
+        write_u32_le(e + 16, entries[i].current_val);
+        e[20] = 0U; // UnitNone
+        e[21] = (uint8_t)name_len;
+        memcpy(e + 22, entries[i].name, name_len);
+        pos += need;
+        ++count;
     }
-    out[0] = 1U; // total
-    out[1] = 1U; // count
-    uint8_t *e = out + 2;
-    write_u16_le(e + 0, DBG1_CONFIG_KEY_VOLUME);
-    e[2] = 0U; // ValueI32
-    e[3] = 7U; // readable | writable | persistent
-    write_u32_le(e + 4, 0U);
-    write_u32_le(e + 8, 100U);
-    write_u32_le(e + 12, (uint32_t)default_volume);
-    write_u32_le(e + 16, (uint32_t)current_volume);
-    e[20] = 0U; // UnitNone
-    e[21] = (uint8_t)name_len;
-    memcpy(e + 22, name, name_len);
-    return need;
+    out[1] = count;
+    return pos;
+}
+
+bool dbg1_config_validate(uint16_t key, int32_t value, uint16_t *out_status)
+{
+    uint16_t st = DBG1_STATUS_OK;
+    bool ok = false;
+    switch (key) {
+    case DBG1_CONFIG_KEY_VOLUME:
+    case DBG1_CONFIG_KEY_PROMPT_VOLUME:
+        ok = value >= 0 && value <= 100;
+        st = ok ? DBG1_STATUS_OK : DBG1_STATUS_OUT_OF_RANGE;
+        break;
+    case DBG1_CONFIG_KEY_PROMPT_ENABLE:
+        ok = value >= 0 && value <= 1;
+        st = ok ? DBG1_STATUS_OK : DBG1_STATUS_OUT_OF_RANGE;
+        break;
+    default:
+        st = DBG1_STATUS_UNKNOWN_KEY;
+        break;
+    }
+    if (out_status != NULL) {
+        *out_status = st;
+    }
+    return ok;
 }
 
 static size_t bounded_strlen(const char *s, size_t max_len)
