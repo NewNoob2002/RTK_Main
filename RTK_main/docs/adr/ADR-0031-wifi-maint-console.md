@@ -1,6 +1,6 @@
 # ADR-0031 Wi-Fi 维护通道与无线终端控制台（`/ws/console`）
 
-- 状态：已批准（2026-12-20，用户批准；已完成 Claude Opus 与 Codex Astra 交叉审校）
+- 状态：已实施（2026-12-21，合入 `18ee7dfa` PR #20；配套 `DeviceTool` 合入 `018c50e` PR #1）
 - 日期：2026-12-20
 - 范围：`components/cli`（非冻结扩展）、`main/modules/web`、`main/app/Console*`、`main/modules/*/*Cmds.cpp`、`main/Kconfig.projbuild`、门禁 `tools/ci/`、上位机工具 `DeviceTool`
 - 关联：[ADR-0009](ADR-0009-trace-console.md)、[ADR-0016](ADR-0016-console-profiles.md)、[ADR-0017](ADR-0017-wifi-web-config.md)、[ADR-0019](ADR-0019-web-ota.md)、[ws-protocol.md](../web/ws-protocol.md)、[ws-console.md](../web/ws-console.md)
@@ -128,11 +128,11 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
 - **Wi-Fi 模式**：`BootArena` 预估新增约 `12.5 KiB`（`ws_cli` 4 KiB 栈 + 4 KiB `O` 环 + 4 KiB `L` 环 + 命令队列与帧缓冲），`kMaxHttpSockets` 3→4；**MT2b 必须以真机与全档位 `G3d` / `G7d` 实测为准，不得以估算替代准入证据**。
 - **Flash 预算（`PRODUCTION` 档）**：编入全量 `*Cmds` + `maint_auth` + `WebConsole` 预估增加约 `25–35 KiB` Flash；**必须通过 `G3d-size-budget-production` 与 `G7d-stack-budget-production` 实测准入**，必要时精简冗余帮助文本，绝不放宽预算红线。
 - **兼容性**：不改变 `/ws`、手机蓝牙、MQTT、报警器任何既有协议；`console-none` / `none-wifi` 构建不受影响。
-- **HIL 必测项**：见任务卡 [MT-ws-maint-console.md](../tasks/MT-ws-maint-console.md)。
+- **HIL 必测项与实测结果**：见 [HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md)（原任务卡已归档：`git show 18ee7dfa:RTK_main/docs/tasks/MT-ws-maint-console.md`）。
 
 ## 修订记录
 
 - 2026-12-20：重新立项起草 ADR-0031（全版本默认开启、ECDSA-P256 非对称挑战-应答、`PRODUCTION` 认证后全量命令 + `factory web-reset`、Binary `O`/`L` 输出分流、`DeviceTool` Go CLI 先行）。
 - 2026-12-21：完成 MT1–MT3 实现并固化关键并发细节：`cli::execLine()` 在静态命令互斥锁 `s_exec_lock` 内经 `beforeHandler`/`afterHandler` 钩子绑定与复位 `ScopedExecPrivilege`（确保 UART0 REPL 绝不可观测到 WS 会话提权）；`cli::setOutTapMutedTask()` 走无锁原子操作避免排空阻塞于串口锁；`WebConsoleRuntime` 整体内嵌于 Wi-Fi 专属 `WebModule::Runtime`（`BootArena` 分配，蓝牙模式静态 DRAM 增量 0 B）。
 - 2026-12-21：完成 P2 v1.41（SN `1825L0001`）DEV/PRODUCTION 双镜像真机 HIL 验收（[HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md)），按实测落地三项优化：在 `sdkconfig.defaults.esp32` 开启 `CONFIG_MBEDTLS_ECP_NIST_OPTIM=y`（P-256 验签由 5.486 s 降至 0.428 s，+1.9 KB Flash / +0 B RAM）、将 `O` 通道环由 2 KiB 增至 4 KiB（`gnss status` ~2.95 KB 零截断）、并在 `kOta` 重启路径前发送 Close `1001`。
-- 2026-12-21（MT4）：`PRODUCTION` 档通过 `CONFIG_RTK_CONSOLE_UART_REPL=n` 彻底关闭 UART0 交互 REPL（仅保留 UART0 TX 环被动日志），`/ws/console` 成为 `PRODUCTION` 唯一交互入口；相应裁剪 `PRODUCTION` 中在 Wi-Fi 模式下不可达的 BT 运行态命令、`http` 及纯台架/研发测试动词，向认证 `/ws/console` 开放 `sys coredump`，并将各状态命令输出直接精简为单屏紧凑摘要（详单见 [MT4-console-slim.md](../tasks/MT4-console-slim.md)）。
+- 2026-12-21（MT4）：`PRODUCTION` 档通过 `CONFIG_RTK_CONSOLE_UART_REPL=n` 彻底关闭 UART0 交互 REPL（仅保留 UART0 TX 环被动日志），`/ws/console` 成为 `PRODUCTION` 唯一交互入口；相应裁剪 `PRODUCTION` 中在 Wi-Fi 模式下不可达的 BT 运行态命令、`http` 及纯台架/研发测试动词，向认证 `/ws/console` 开放 `sys coredump`，并将各状态命令输出直接精简为单屏紧凑摘要（原任务卡已归档：`git show 18ee7dfa:RTK_main/docs/tasks/MT4-console-slim.md`，实测见 [HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md) §7）。

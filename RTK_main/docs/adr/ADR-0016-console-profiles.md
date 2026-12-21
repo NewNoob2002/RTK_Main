@@ -103,4 +103,4 @@ ADR-0015（P2 板级识别）。
 ## 6 修订记录
 
 - 2026-12-20：依据 ADR-0031，启用 `RTK_WS_CONSOLE` 时 PRODUCTION 也登记当前串口终端的完整命令与动词组。UART0 仍以受限执行上下文运行，ECDSA 认证的维护会话通过单条命令的 `ExecPrivilege::kAdmin` 作用域放行。`factory unlock` 的全局误操作保护保持独立，维护会话只在当前执行作用域内自动获得工厂授权。
-- 2026-12-21（MT4）：P2 硬件 UART0 不对外引出，经用户批准在 `configs/production.defaults` 中新增 `CONFIG_RTK_CONSOLE_UART_REPL=n`（并纳入 `G3c-kconfig-production` 断言）：`PRODUCTION` 档彻底关闭 UART0 交互 REPL 任务与 `linenoise`，仅保留 1 KB UART0 TX 环形缓冲被动输出日志，全部运维交互统一收口至经 ECDSA P-256 认证的 `/ws/console`（见 [ADR-0031](ADR-0031-wifi-maint-console.md) 与 [MT4-console-slim.md](../tasks/MT4-console-slim.md)）。`DEV` 档保持 UART0 交互不变。
+- 2026-12-21（MT4）：P2 硬件 UART0 不对外引出，经用户批准在 `configs/production.defaults` 中新增 `CONFIG_RTK_CONSOLE_UART_REPL=n`（并纳入 `G3c-kconfig-production` 断言）：`PRODUCTION` 档彻底关闭 UART0 交互 REPL 任务与 `linenoise`，仅保留 1 KB UART0 TX 环形缓冲被动输出日志，全部运维交互统一收口至经 ECDSA P-256 认证的 `/ws/console`（见 [ADR-0031](ADR-0031-wifi-maint-console.md)，原任务卡已归档：`git show 18ee7dfa:RTK_main/docs/tasks/MT4-console-slim.md`）。`DEV` 档保持 UART0 交互不变。
