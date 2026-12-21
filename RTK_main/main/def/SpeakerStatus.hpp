@@ -1,4 +1,4 @@
-// 外置报警器状态快照的纯函数：手机 0x45 定长编码、生效参数选择与快照比较（SPK1，docs/protocol/alarm_protocol.md §4.9）。
+// 外置报警器状态快照的纯函数：手机 0x45 定长编码、生效参数选择与快照比较（SPK1，docs/protocol/phone_protocol.md“SPK1 外置报警器状态（0x45）”）。
 // 无堆、无阻塞、无全局状态，线程/ISR 安全；由 kLink（0x45）、存储与设置后端（生效参数）共用，主机可测。
 #pragma once
 
@@ -23,7 +23,7 @@ inline constexpr uint32_t kMsPerSecond = 1000U;
 inline constexpr uint16_t kByteMask = 0xFFU;
 inline constexpr unsigned kByteBits = 8U;
 
-// 0x45 应答字段偏移（与 alarm_protocol.md §4.9 表一致）。
+// 0x45 应答字段偏移（与 phone_protocol.md 0x45 表一致）。
 inline constexpr size_t kOfsVersion = 0U;
 inline constexpr size_t kOfsLink = 1U;
 inline constexpr size_t kOfsBattery = 2U;
@@ -74,7 +74,7 @@ inline void putU16(PhoneReply &out, size_t offset, uint16_t value) noexcept
 }
 
 /**
- * @brief 按 alarm_protocol.md §4.9 布局编码 64 B 查询应答（小端）。
+ * @brief 按 phone_protocol.md 0x45 布局编码 64 B 查询应答（小端）。
  * @param snap: 喇叭快照。
  * @param nowMs: 当前单调毫秒，用于 @62 心跳间隔。
  * @retval 64 B 应答载荷。

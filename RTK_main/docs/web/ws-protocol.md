@@ -351,7 +351,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 
 ## 11 外置报警器 `status.spk`（SPK1，只读）
 
-`spk` 分组展示外置报警器（ExternalSpeak）的链路、身份、电量与生效参数，与手机 0x45（`alarm_protocol.md` §4.9）同源，网页**不提供设置**。协议版本仍为 1，旧网页忽略该组。
+`spk` 分组展示外置报警器（ExternalSpeak）的链路、身份、电量与生效参数，与手机 0x45（`phone_protocol.md`“SPK1 外置报警器状态”）同源，网页**不提供设置**。协议版本仍为 1，旧网页忽略该组。
 
 ```json
 {"t":"status","spk":{"link":"v2","mac":"AA:BB:CC:DD:EE:FF","proto":2,"caps":369,"tones":4,"fw":"ES-1.2.3","sn":"SPK0001","batt":66,"state":"idle","chg":true,"usb":true,"amp_fault":false,"low":false,"level":0,"hb_age_s":1,"params_src":"speaker","params":{"volume":55,"level1":0,"level2":0,"level3":0,"mute_s":300,"lost_tone":0,"delay_s":20,"lost_volume":255,"led":1,"vibrate":1}}}
