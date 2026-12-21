@@ -200,10 +200,9 @@ core::services::PhoneCompatOps makeOps(Store &store)
                 core::PhoneSpeakerStatusV2 out{};
                 out[0] = 2U;
                 out[1] = 3U;
-                out[59] = 1U;
                 out[64] = 'P';
                 out[80] = 'V';
-                out[95] = 0x5AU;
+                out[96] = 1U;
                 return out;
             },
     };
@@ -821,7 +820,7 @@ void testWifiControl()
                      core::DispatchResult::kDenied);
 }
 
-/** @brief 覆盖 SPK1/SPK3 0x45：版本协商（空/[00]/[01] 回 64 B v1，[02]/[03] 回 96 B v2）；SET 一律 02 02；ALARM 拒绝；无数据源回 02 02。 */
+/** @brief 覆盖 SPK1/SPK3 0x45：版本协商（空/[00]/[01] 回 64 B v1，[02]/[03] 回 97 B v2）；SET 一律 02 02；ALARM 拒绝；无数据源回 02 02。 */
 void testSpeakerStatusQuery()
 {
     RouterFixture f{};
@@ -829,20 +828,19 @@ void testSpeakerStatusQuery()
     expectedV1[0] = 1U;
     expectedV1[1] = 3U;
     expectedV1[63] = 0xA5U;
-    std::array<uint8_t, 96U> expectedV2{};
+    std::array<uint8_t, 97U> expectedV2{};
     expectedV2[0] = 2U;
     expectedV2[1] = 3U;
-    expectedV2[59] = 1U;
     expectedV2[64] = 'P';
     expectedV2[80] = 'V';
-    expectedV2[95] = 0x5AU;
+    expectedV2[96] = 1U;
     for (const uint8_t sender : {kNav, kSurvey}) {
         f.expectReply(sender, 0x45U, kQuery, {}, kQueryRes, expectedV1);
     }
     // [00]/[01] 仍回 64 B v1。
     f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes, expectedV1);
     f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{1U}, kQueryRes, expectedV1);
-    // [02]/[03] 回 96 B v2。
+    // [02]/[03] 回 97 B v2。
     f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{2U}, kQueryRes, expectedV2);
     f.expectReply(kSurvey, 0x45U, kQuery, std::array<uint8_t, 1U>{3U}, kQueryRes, expectedV2);
     TEST_ASSERT_EQUAL_UINT(6U, f.store.speakerReads);

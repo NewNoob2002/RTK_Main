@@ -16,7 +16,7 @@ namespace app::speaker_status {
 
 inline constexpr uint16_t kPhoneMsgId = 0x45U;
 inline constexpr size_t kPhoneBytes = 64U;
-inline constexpr size_t kPhoneV2Bytes = 96U;
+inline constexpr size_t kPhoneV2Bytes = 97U;
 inline constexpr uint8_t kPhoneVersion = 1U;
 inline constexpr uint8_t kPhoneV2Version = 2U;
 inline constexpr size_t kIdentBytes = 16U;
@@ -47,25 +47,23 @@ inline constexpr size_t kOfsMac = 10U;
 inline constexpr size_t kOfsFw = 16U;
 inline constexpr size_t kOfsSerial = 28U;
 inline constexpr size_t kOfsParams = 44U;
-inline constexpr size_t kOfsIdentFlags = 59U; // v2：复用 0xB3 保留末字节，bit0 = provisioned
 inline constexpr size_t kOfsLevel = 60U;
 inline constexpr size_t kOfsSound = 61U;
 inline constexpr size_t kOfsHeartbeatAge = 62U;
 inline constexpr size_t kOfsPn = 64U;
 inline constexpr size_t kOfsHw = 80U;
+inline constexpr size_t kOfsIdentFlags = 96U; // v2：产品信息标志，bit0 = provisioned
 
-inline constexpr size_t kParamsReservedOfs = 11U;
 inline constexpr size_t kHelloExtTotalBytes = 70U;
 static_assert(kOfsMac + core::kAddrLen == kOfsFw);
 static_assert(kOfsFw + SPK_FW_LEN == kOfsSerial);
 static_assert(kOfsSerial + std::tuple_size_v<decltype(SpeakerSnapshot::serial)> == kOfsParams);
 static_assert(kOfsParams + SPK_PARAMS_LEN == kOfsLevel);
-static_assert(kOfsIdentFlags >= kOfsParams + kParamsReservedOfs &&
-              kOfsIdentFlags < kOfsParams + SPK_PARAMS_LEN);
 static_assert(kOfsHeartbeatAge + sizeof(uint16_t) == kPhoneBytes);
 static_assert(kPhoneBytes == kOfsPn);
 static_assert(kOfsPn + kIdentBytes == kOfsHw);
-static_assert(kOfsHw + kIdentBytes == kPhoneV2Bytes);
+static_assert(kOfsHw + kIdentBytes == kOfsIdentFlags);
+static_assert(kOfsIdentFlags + 1U == kPhoneV2Bytes);
 static_assert(kHelloExtBytes == kHelloExtTotalBytes);
 
 using PhoneReply = std::array<uint8_t, kPhoneBytes>;
@@ -158,10 +156,10 @@ inline void putU16(PhoneReply &out, size_t offset, uint16_t value) noexcept
 }
 
 /**
- * @brief 按 phone_protocol.md 0x45 v2 布局编码 96 B 查询应答（SPK3）。
+ * @brief 按 phone_protocol.md 0x45 v2 布局编码 97 B 查询应答（SPK3）。
  * @param snap: 喇叭快照。
  * @param nowMs: 当前单调毫秒，用于 @62 心跳间隔。
- * @retval 96 B 应答载荷（@0 = 2，@59 bit0 = provisioned，@64 PN[16]，@80 HW[16]）。
+ * @retval 97 B 应答载荷（@0 = 2，@1–@63 同 v1，@64 PN[16]，@80 HW[16]，@96 bit0 = provisioned）。
  */
 [[nodiscard]] inline PhoneReplyV2 encodePhoneV2(const SpeakerSnapshot &snap,
                                                 uint32_t nowMs) noexcept

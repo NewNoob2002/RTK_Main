@@ -438,7 +438,7 @@ DispatchResult handleGsmInfo(void *self, const proto::FrameView &frame, uint32_t
     return build(frame, proto::msg_type::kQueryRes, std::span{buf}.first(len), reply);
 }
 
-/** @brief 手机 0x45 外置报警器状态：QUERY 按请求载荷协商版本（空/[00]/[01] 回 64 B v1，[02]+ 回 96 B v2），SET 一律回 `02 02`。
+/** @brief 手机 0x45 外置报警器状态：QUERY 按请求载荷协商版本（空/[00]/[01] 回 64 B v1，[02]+ 回 97 B v2），SET 一律回 `02 02`。
  * @param self: PhoneCompatService。 @param frame: 请求帧。 @param[out] reply: 应答。
  * @retval 路由结果；其他 type 拒绝。 @note 仅 kLink，不阻塞。 */
 DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, uint32_t,

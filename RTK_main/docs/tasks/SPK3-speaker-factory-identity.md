@@ -125,7 +125,7 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 - 固件门禁：`RTK_main/tools/ci/run_gates.sh` 全量，用独立 `--prefix`（含 G1-frozen：新哈希、G2/G3b-external_speak、G2-webui、G5b-tidy、G7d）。
 - 主机测试：
   - ExternalSpeak `test/host`：`Ident` 校验（长度、字符集、边界），GET/SET 载荷编解码，只写一次、同值幂等、冲突拒绝，分区缺失时报不可配置，HELLO 扩展编码（70 B，前 36 B 与原编码逐字节相同）。
-  - RTK `main_host_check`：HELLO 扩展解析（70 B、36 B 旧格式、ext_ver=0、截断长度），快照字段保存与离线保留，0x45 v1 仍为 64 B 且不变、v2 为 96 B 字节级用例，`spk` 帧最大长度 < 1 KiB。
+  - RTK `main_host_check`：HELLO 扩展解析（70 B、36 B 旧格式、ext_ver=0、截断长度），快照字段保存与离线保留，0x45 v1 仍为 64 B 且不变、v2 为 97 B 字节级用例，`spk` 帧最大长度 < 1 KiB。
   - RTK `test/services`：0x45 请求版本协商（空 / `[00]` / `[01]` / `[02]` / `[03]`）。
   - Web 前端：协议解析与卡片读数单元测试。
 - DeviceTool：上述 Go 与前端测试全部通过。
@@ -148,6 +148,6 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 ## 实施记录（2026-12-21）
 
 - ExternalSpeak：启用 8 MB flash 与自定义 OTA 预留分区表（`ExternalSpeak/partitions.csv`），新增 `Ident.c/.h`、`IdentStore.c/.h` 与 `IdentTest.c`；DBG1 新增 `0x57`/`0x58`、能力位 `1<<16`、遥测 TLV `0x76`；`0xB1` HELLO 扩为 70 B（不改 `DevProtoAlarmV2.h`）。
-- RTK_main：解析 HELLO 70 B 扩展并断链保留；`0x45` 支持版本协商（空/`[00]`/`[01]` 回 64 B v1，`[02]+` 回 96 B v2，@59 bit0 为 `provisioned`，@64 `PN[16]`，@80 `HW[16]`）；网页 `status.spk` 与蓝牙页卡片、控制台 `bt alarm` 同步显示；同步文档并更新 `docs/frozen.sha256`。
+- RTK_main：解析 HELLO 70 B 扩展并断链保留；`0x45` 支持版本协商（空/`[00]`/`[01]` 回 64 B v1，`[02]+` 回 97 B v2，@64 `PN[16]`，@80 `HW[16]`，@96 bit0 为 `provisioned`（验收时由规划方从 @59 改到 @96：不挪用 0xB3 保留字节））；网页 `status.spk` 与蓝牙页卡片、控制台 `bt alarm` 同步显示；同步文档并更新 `docs/frozen.sha256`。
 - DeviceTool（`feat/extspeaker-provision`）：`esprom` 支持按产品指定 flash 大小（ExtSpeaker 8 MB）与额外扇区写（纯 app 同时清空 `otadata` `0xD000`/`0x2000`）；实现 `IdentityProvisioner`、CLI `--part-number` 与 `ProvisionPanel` DBG1 模式；已通过 `go test ./...`、`npm --prefix frontend test`、`npm --prefix frontend run check`、`npm --prefix frontend run build`。
 - HIL：NOT_RUN（未授权上板、烧录、擦片、串口操作）。

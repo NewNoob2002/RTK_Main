@@ -191,7 +191,7 @@ payload 4 B：`[0]` 事件：1 RTK 即将关机，2 RTK 即将重启，3 已从�
 ### 4.9 手机查询 0x45 外置报警器状态（SPK1/SPK3，仅查询）
 
 手机（Nav/Survey）经 0x45 只读查询本节各报文汇总出的报警器状态：链路、HELLO 身份与 SPK3 扩展（§4.2）、0x41 心跳与 power_flags（§4.3）、生效的 0xB3 参数及来源（§4.5）、最近下发的 0x40 等级与音型。SET 一律回 `02 02`。
-64 B v1 与 96 B v2 应答布局及请求版本协商以 `phone_protocol.md`“SPK1/SPK3 外置报警器状态（0x45，仅查询）”为准，本文不重复。
+64 B v1 与 97 B v2 应答布局及请求版本协商以 `phone_protocol.md`“SPK1/SPK3 外置报警器状态（0x45，仅查询）”为准，本文不重复。
 
 ## 5. 时序
 
@@ -261,7 +261,7 @@ RTK 侧 3 s 无有效帧断开；报警器侧 3 s 无 0x40（或 SPP 关闭）�
 
 1. 0xB1 HELLO 报警器 → RTK 载荷由 36 B 扩展为 70 B，追加 `ext_ver`（=1）、`flags`（bit0 `provisioned`）、`PN[16]`、`HW[16]`（§4.2）；不修改冻结的 `DevProtoAlarmV2.h`。
 2. `serial` 在已配置时填 `fctry` SN，否则回退为蓝牙 MAC 十六进制。
-3. 0x45 按请求载荷协商版本（v1 = 64 B 不变，v2 = 96 B 含 `provisioned`、`PN`、`HW`，见 `phone_protocol.md`）。
+3. 0x45 按请求载荷协商版本（v1 = 64 B 不变，v2 = 97 B，追加 `PN`、`HW` 与 `provisioned` 标志，见 `phone_protocol.md`）。
 
 ## 8. 后续
 

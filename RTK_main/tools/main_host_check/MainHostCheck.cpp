@@ -2528,7 +2528,7 @@ void speakerStatusEncode()
     CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(69U), ext));
     extBuf[36] = 0U;
     CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(70U), ext));
-    // SPK3：0x45 v2 96 B 编码（@0=2、@59 bit0=provisioned、@64 PN[16]、@80 HW[16]）。
+    // SPK3：0x45 v2 97 B 编码（@0=2、@1–@63 同 v1、@64 PN[16]、@80 HW[16]、@96 bit0=provisioned）。
     SpeakerSnapshot s3 = v2;
     s3.link = SpeakerLink::kOnlineV2;
     s3.identValid = true;
@@ -2538,9 +2538,9 @@ void speakerStatusEncode()
     const auto v1Reply = speaker_status::encodePhone(s3, 0U);
     const auto v2Reply = speaker_status::encodePhoneV2(s3, 0U);
     CHECK(v1Reply.size() == 64U && v1Reply[0] == 1U && v1Reply[59] == 0U);
-    CHECK(v2Reply.size() == 96U && v2Reply[0] == 2U && v2Reply[59] == 1U);
-    CHECK(std::equal(v1Reply.begin() + 1, v1Reply.begin() + 59, v2Reply.begin() + 1));
-    CHECK(std::equal(v1Reply.begin() + 60, v1Reply.end(), v2Reply.begin() + 60));
+    CHECK(v2Reply.size() == 97U && v2Reply[0] == 2U && v2Reply[96] == 1U);
+    // @44–@59 保持 0xB3 原样（不挪用保留字节），@1–@63 与 v1 逐字节相同。
+    CHECK(std::equal(v1Reply.begin() + 1, v1Reply.end(), v2Reply.begin() + 1));
     CHECK(std::string_view(reinterpret_cast<const char *>(v2Reply.data() + 64), 10U) ==
           "P2-BUZ-1.0");
     CHECK(std::string_view(reinterpret_cast<const char *>(v2Reply.data() + 80), 4U) == "V1.0");
@@ -2549,9 +2549,9 @@ void speakerStatusEncode()
     CHECK(!speaker_status::sameSnapshot(s3, s3Changed));
     // SPK3：未收到扩展（identValid=false）即使离线也不置 provisioned。
     s3.link = SpeakerLink::kOffline;
-    CHECK(speaker_status::encodePhoneV2(s3, 0U)[59] == 1U);
+    CHECK(speaker_status::encodePhoneV2(s3, 0U)[96] == 1U);
     s3.identValid = false;
-    CHECK(speaker_status::encodePhoneV2(s3, 0U)[59] == 0U);
+    CHECK(speaker_status::encodePhoneV2(s3, 0U)[96] == 0U);
 }
 
 void rxFairness()

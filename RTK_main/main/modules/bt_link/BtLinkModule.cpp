@@ -1564,7 +1564,7 @@ core::PhoneSpeakerStatus BtLinkModule::onReadSpeakerStatus(const void *ctx) noex
     return speaker_status::encodePhone(self->context_->data.speakerStatus.read(), rtos::nowMs());
 }
 
-/** @brief 读取手机 0x45 v2（96 B）外置报警器状态快照。 @param ctx: BtLinkModule 指针。 @retval 96 B 载荷。 */
+/** @brief 读取手机 0x45 v2（97 B）外置报警器状态快照。 @param ctx: BtLinkModule 指针。 @retval 97 B 载荷。 */
 core::PhoneSpeakerStatusV2 BtLinkModule::onReadSpeakerStatusV2(const void *ctx) noexcept
 {
     const auto *self = static_cast<const BtLinkModule *>(ctx);
