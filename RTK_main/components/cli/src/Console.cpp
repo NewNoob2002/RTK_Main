@@ -715,8 +715,8 @@ bool execLine(std::string_view line, int &cmdRet, ExecHook beforeHandler, ExecHo
 // 对 ESP_ERR_NOT_FOUND 硬编码打印 "Unrecognized command"，没有回调可挂。CMakeLists 用
 // -Wl,--wrap=esp_console_run 把 REPL 的调用引到这里：未找到时自己输出 "ERR unknown command"，
 // 并返回 ESP_ERR_INVALID_ARG（REPL 按“空行”处理，不再追加输出）。其余结果原样透传。
-// NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming): --wrap 规定 __real_/__wrap_ 前缀
 #if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
+// NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming): --wrap 规定 __real_/__wrap_ 前缀
 extern "C" esp_err_t __real_esp_console_run(const char *cmdline, int *cmdRet);
 // NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming): 同上
 extern "C" esp_err_t __wrap_esp_console_run(const char *cmdline, int *cmdRet);

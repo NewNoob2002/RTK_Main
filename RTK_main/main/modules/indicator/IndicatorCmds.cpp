@@ -333,10 +333,7 @@ std::span<const cli::Verb> indicatorVerbs() noexcept
 {
     constexpr cli::Verb kStatus{"status", nullptr, "show output levels and active requests",
                                 &cmdStatus};
-    constexpr cli::Verb kNetLost{"netlost",
-                                 kConsoleProfile == ConsoleProfile::kDev
-                                     ? "[status|set <enable> <threshold_s> <beep> [mask]]"
-                                     : "[status|set <enable> <threshold_s> <beep> [mask]]",
+    constexpr cli::Verb kNetLost{"netlost", "[status|set <enable> <threshold_s> <beep> [mask]]",
                                  "network loss alarm", &cmdNetLost};
     if (kConsoleProfile == ConsoleProfile::kProduction) {
         static constexpr std::array kProduction{kStatus, kNetLost};

@@ -6,6 +6,7 @@
 
 #include "app/App.hpp"
 #include "app/BootReport.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "support/ResetReason.hpp"
 
 #include <array>

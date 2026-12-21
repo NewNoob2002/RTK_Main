@@ -104,6 +104,29 @@ void printRecovery(const NetRecovery &recovery) noexcept
                  recovery.downMs, recovery.pdpMs, recovery.streamMs, recovery.mqttMs);
 }
 
+/** @brief 打印活跃或异常的 4G 连接槽，全空闲时折叠为一行。 @param snap: kNet 快照。 @note 仅控制台。 */
+void printNetConns(const cellular::LinkSnapshot &snap) noexcept
+{
+    bool anyConnPrinted = false;
+    for (size_t i = 0U; i < snap.conn.size(); ++i) {
+        const auto &slot = snap.conn[i];
+        if (slot.state == 0U && slot.fails == 0U && slot.droppedOpenResults == 0U) {
+            continue;
+        }
+        std::array<char, 8U> key{};
+        static_cast<void>(snprintf(key.data(), key.size(), "conn%u", static_cast<unsigned>(i)));
+        cli::printKv(key.data(),
+                     "state=%s fails=%u remain_ms=%" PRIu32 " err=%s:%" PRId32 " drop=%u",
+                     connStateName(slot.state), static_cast<unsigned>(slot.fails),
+                     slot.backoffRemainingMs, cellular::connErrorName(slot.lastError),
+                     slot.lastErrorCode, static_cast<unsigned>(slot.droppedOpenResults));
+        anyConnPrinted = true;
+    }
+    if (!anyConnPrinted) {
+        cli::printKv("conns", "all idle");
+    }
+}
+
 /**
  * @brief 显示 4G 链路状态（所有档位）；ICCID 打码，APN 之外的凭据不输出
  * @param argc: 参数个数（含动词）
@@ -156,24 +179,7 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
                      static_cast<unsigned>(snap.level), static_cast<unsigned>(snap.recoveryCount),
                      snap.backoffRemainingMs, static_cast<unsigned>(snap.droppedRecv));
     }
-    bool anyConnPrinted = false;
-    for (size_t i = 0U; i < snap.conn.size(); ++i) {
-        const auto &slot = snap.conn[i];
-        if (slot.state == 0U && slot.fails == 0U && slot.droppedOpenResults == 0U) {
-            continue;
-        }
-        std::array<char, 8U> key{};
-        static_cast<void>(snprintf(key.data(), key.size(), "conn%u", static_cast<unsigned>(i)));
-        cli::printKv(key.data(),
-                     "state=%s fails=%u remain_ms=%" PRIu32 " err=%s:%" PRId32 " drop=%u",
-                     connStateName(slot.state), static_cast<unsigned>(slot.fails),
-                     slot.backoffRemainingMs, cellular::connErrorName(slot.lastError),
-                     slot.lastErrorCode, static_cast<unsigned>(slot.droppedOpenResults));
-        anyConnPrinted = true;
-    }
-    if (!anyConnPrinted) {
-        cli::printKv("conns", "all idle");
-    }
+    printNetConns(snap);
     printRecovery(self.data.netRecovery.read());
     return 0;
 }

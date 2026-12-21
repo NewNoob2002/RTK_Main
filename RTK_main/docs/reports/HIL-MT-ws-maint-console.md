@@ -81,4 +81,16 @@
 ## 6. 收尾状态与遗留
 
 - 设备当前运行默认空公钥 DEV 镜像 `mt2g-idf`（`app0 state=valid`, `elf=ef5ee987`），`app1` 保留 `hil-dev-key`（`state=valid`, `elf=65f5847b`），WebAuth 密码已恢复默认，业务 GNSS/4G/MQTT/NTRIP 配置完好。
-- 遗留未覆盖项（`NOT_RUN`）：30 分钟长稳共存拷机、`sys tasks` 增加 `ws_cli` 运行期栈 HWM 展示（后续按需在 `docs/PROGRESS.md` §3 登记）。
+- 遗留未覆盖项（`NOT_RUN`）：30 分钟长稳共存拷机、MT4 串口无交互物理线端实测（测试时主机未接 USB 串口适配器；已通过 `sys tasks` 实测确认无 `console` 任务且 `CONFIG_RTK_CONSOLE_UART_REPL=n`）。
+
+## 7. MT4 增量真机验收（控制台精简、PRODUCTION 串口去交互与 coredump 开放）
+
+实测镜像：`hil-prod-key`（`PRODUCTION` + `CONFIG_RTK_CONSOLE_UART_REPL=n` + `NIST_OPTIM=y` + 4 KiB `O` 环 + 临时测试公钥），`app0 state=valid`，`git=529b83e`，`elf=97c72930`；默认空公钥 PRODUCTION 构建 `mt4-prod` 镜像大小 **`1,741,968 B`**（较 MT4 前 `1,754,608 B` 在新增 `sys coredump` 的情况下净减 **`-12,640 B / -12.3 KB`** Flash，余量 `224,112 B`）。
+
+| # | MT4 验收项 | 结果 | 关键实测证据 |
+| :-: | --- | :---: | --- |
+| M1 | `PRODUCTION` 关闭 UART0 REPL 任务 + `ws_cli` 运行期栈 HWM | **PASS** | `sys tasks` 仅列出 13 个活跃任务（无 `console` 任务、无 `not running` 行），实测 `ws_cli core=0 prio=2 stack_hwm=688 B`、`httpd stack_hwm=2,292 B`；Wi-Fi 模式 `heap_free=73,948 B (72.2 KB)`、`heap_min=72,252 B (70.5 KB)` |
+| M2 | `PRODUCTION` `/ws/console` 开放 `sys coredump info` 与 `dump` | **PASS** | `sys coredump info` 输出现存 11,584 B 崩溃摘要（`task=main` + 5 级 backtrace）；`sys coredump dump` 导出 15,636 B Base64（65 行），`stderr=''` 零截断，解码后 11,584 B 与尾部 SHA-256（`7b0366e9aece5f61...`）逐字节一致 |
+| M3 | 12 项裁剪命令在 `PRODUCTION` 全部拦截 | **PASS** | `alarm`、`rtcm stats`、`http status` 返回 `ERR unknown command`；`oled bench 1`、`power simbat 50`、`sys bufs`、`sys mem`、`factory unlock 1234`、`factory wl-clear`、`fence test 31.2 121.4`、`ind test led 100`、`bt status` 均返回 `rc=1` 与 `usage:` 拒绝 |
+| M4 | 核心状态命令单屏精简输出 | **PASS** | 实测 `gnss status` 7 行、`net status` 5 行、`mqtt status` 4 行、`ntrip status` 3 行、`oled status` 3 行、`power status` 5 行、`status sys` 8 行，`config` 自动跳过已禁用 `debug` 节，`bt alarm tone` / `bt pair policy` / `factory` 均正常返回 `OK` |
+| M5 | 物理 UART0 串口无提示符/无回显线端实测 | **NOT_RUN** | 本轮测试时主机未连接 USB 串口适配器（`/dev/ttyACM*` 无设备），待后续接上串口线补测 |

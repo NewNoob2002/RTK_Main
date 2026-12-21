@@ -1,6 +1,6 @@
 # 任务卡 MT4 — 控制台精简、冗余剔除与 PRODUCTION 串口去交互（ADR-0016 / ADR-0031）
 
-状态：进行中（2026-12-21，用户已批准 1.A / 2 / 3.A 方案）
+状态：代码实现、P2 真机 `/ws/console` HIL 与全量自动门禁完成（2026-12-21，报告见 [HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md) §7），待授权合入
 分支：基于 `feat/mt2-ws-console` 继续推进（或独立子工作树合并回 `feat/mt2-ws-console`）
 
 ## 目标
