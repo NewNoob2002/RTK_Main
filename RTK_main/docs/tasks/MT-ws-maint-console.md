@@ -1,6 +1,6 @@
 # 任务卡 MT1–MT3 — Wi-Fi 维护通道与无线终端控制台（`/ws/console`）
 
-状态：MT1–MT3 代码实现与全量自动门禁完成，待真机 HIL（2026-12-21）
+状态：MT1–MT3 代码实现、全量自动门禁与 P2 v1.41 真机 HIL 完成（2026-12-21，报告见 [HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md)），待授权合入
 分支：设计分支 `docs/adr-0031-ws-console`；实施分阶段开独立特性分支 `feat/mt1-maint-auth`、`feat/mt2-ws-console`、`feat/mt3-rtkcon-cli`
 
 ## 目标
@@ -41,7 +41,7 @@
 - **非冻结 `cli/Out.hpp` 扩展**：新增 `cli::setOutTap()`，在 `Out.cpp` 统一输出提交点挂接 Tap（覆盖 `s_sink`、stdout 与超长格式化回落路径），将重入检测升级为任务句柄识别并在 `httpd` 排空期屏蔽反馈环。
 - **非冻结 `cli/Exec.hpp` 新增**：实现 `cli::execLine()`（静态缓冲 + `esp_console_split_argv` + 查 `s_entries` 走现有 `trampoline`）与 `trampoline` 静态命令互斥锁，保证 UART0 与 WS 命令严格串行。
 - **Wi-Fi 专属运行态与端点注册**（`main/modules/web/WebConsole.cpp` + `WebServer.cpp`）：
-  - `O`（2 KiB）与 `L`（4 KiB）双环形缓冲、命令队列与 `ws_cli` 静态任务（`rtos::BootTask` / `xTaskCreateStaticPinnedToCore`，core 0、prio 2、4096 B 栈）全部仅在 `kWifiConfig` 模式下从 `BootArena` 分配（蓝牙模式静态 DRAM 增量近似 0 B）；
+  - `O`（4 KiB）与 `L`（4 KiB）双环形缓冲、命令队列与 `ws_cli` 静态任务（`rtos::BootTask` / `xTaskCreateStaticPinnedToCore`，core 0、prio 2、4096 B 栈）全部仅在 `kWifiConfig` 模式下从 `BootArena` 分配（蓝牙模式静态 DRAM 增量近似 0 B）；
   - 注册 `/ws/console` URI 处理器，`kMaxHttpSockets` 在开启时 3→4；
   - 单次 `onTxDrainWork` 限帧发送（严格优先 `O`，仅当 `O` 环形缓冲彻底读空后才发送携带 `o_truncated` 标志的 `'E'` 帧，再解除单在途锁），满时丢弃并 1 Hz 节流上报 `D` 帧；
   - 联动 `WebOta`（OTA 期间自动暂停 `L` 流发 `B(5)`，失败恢复）、重启/退出冲刷 `E` 帧（≤100 ms）与 `powerPauseRequested` 优雅关断。
