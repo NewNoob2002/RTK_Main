@@ -347,6 +347,15 @@ size_t dbg1_encode_telemetry(uint8_t *out, size_t cap, const dbg1_telemetry_snap
     if (!tlv_append(out, cap, &pos, DBG1_TAG_SCAN_STATE, scan, sizeof(scan))) {
         return 0U;
     }
+
+    if (snap->has_product_identity) {
+        uint8_t ident[IDENT_MAX_PAYLOAD_LEN];
+        const size_t ident_len = ident_encode_payload(&snap->ident, ident, sizeof(ident));
+        if (ident_len == 0U ||
+            !tlv_append(out, cap, &pos, DBG1_TAG_PRODUCT_IDENTITY, ident, ident_len)) {
+            return 0U;
+        }
+    }
     return pos;
 }
 

@@ -8,6 +8,7 @@
 #include "Audio.h"
 #include "Console.h"
 #include "Dbg1Proto.h"
+#include "IdentStore.h"
 #include "Link.h"
 #include "Power.h"
 #include "Store.h"
@@ -433,6 +434,8 @@ static void fill_telemetry_snapshot(dbg1_telemetry_snapshot_t *snap)
     snap->scan_count = link.scan_count;
     const esp_app_desc_t *desc = esp_app_get_description();
     snap->firmware_version = (desc != NULL) ? desc->version : "";
+    snap->has_product_identity = true;
+    snap->ident = *ident_store_get();
 }
 
 static void send_dbg1_reply(uint8_t cmd, uint32_t seq, uint16_t status, const uint8_t *body,
@@ -481,8 +484,8 @@ static void handle_dbg1(const dbg1_frame_t *frame)
             send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
             return;
         }
-        const uint32_t caps =
-            DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ | DBG1_CAP_REBOOT;
+        const uint32_t caps = DBG1_CAP_TELEMETRY | DBG1_CAP_CONFIG | DBG1_CAP_REG_READ |
+                              DBG1_CAP_REBOOT | DBG1_CAP_PRODUCT_CONFIG;
         const size_t n = dbg1_encode_hello(body, sizeof(body), caps, "extspeaker");
         send_dbg1_reply(frame->command, frame->sequence,
                         n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
@@ -759,6 +762,45 @@ static void handle_dbg1(const dbg1_frame_t *frame)
         switch_off();
         return;
     }
+    case DBG1_CMD_PRODUCT_CONFIG_GET: {
+        if (frame->length != 0U) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_BAD_FRAME, NULL, 0U);
+            return;
+        }
+        const size_t n = ident_encode_payload(ident_store_get(), body, sizeof(body));
+        send_dbg1_reply(frame->command, frame->sequence,
+                        n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+        return;
+    }
+    case DBG1_CMD_PRODUCT_CONFIG_SET: {
+        if (s_mode != MODE_NORMAL) {
+            send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_DEVICE_ERROR, NULL, 0U);
+            return;
+        }
+        ident_data_t req = {0};
+        bool is_format_err = true;
+        if (!ident_decode_request(frame->payload, frame->length, &req, &is_format_err)) {
+            send_dbg1_reply(frame->command, frame->sequence,
+                            is_format_err ? DBG1_STATUS_BAD_FRAME : DBG1_STATUS_OUT_OF_RANGE, NULL,
+                            0U);
+            return;
+        }
+        const ident_apply_result_t res = ident_store_write(&req);
+        if (res == IDENT_APPLY_WRITTEN || res == IDENT_APPLY_MATCH) {
+            const size_t n = ident_encode_payload(ident_store_get(), body, sizeof(body));
+            send_dbg1_reply(frame->command, frame->sequence,
+                            n > 0U ? DBG1_STATUS_OK : DBG1_STATUS_INTERNAL_ERROR, body, n);
+            return;
+        }
+        uint16_t status = DBG1_STATUS_DEVICE_ERROR;
+        if (res == IDENT_APPLY_INVALID) {
+            status = DBG1_STATUS_OUT_OF_RANGE;
+        } else if (res == IDENT_APPLY_STORAGE_ERROR) {
+            status = DBG1_STATUS_STORAGE_ERROR;
+        }
+        send_dbg1_reply(frame->command, frame->sequence, status, NULL, 0U);
+        return;
+    }
     default:
         send_dbg1_reply(frame->command, frame->sequence, DBG1_STATUS_UNKNOWN_COMMAND, NULL, 0U);
         return;
@@ -798,6 +840,7 @@ static void control_task(void *unused)
     (void)unused;
     power_init();
     console_init();
+    ident_store_init();
     s_power = power_read();
     // ADC 读失败（-1）按正常模式处理：宁可多耗电，也不能让报警器静默。
     s_mode =

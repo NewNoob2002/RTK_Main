@@ -1,6 +1,7 @@
 // 用经典 SPP 连接 RTK，维护 v1/v2 报警链路和心跳。
 // 控制任务独占会话、解析器和重连策略；BTC 回调只复制事件到静态队列。
 #include "esp_app_desc.h"
+#include "IdentStore.h"
 #include "Store.h"
 #include "Link.h"
 
@@ -711,8 +712,8 @@ static void send_next(uint32_t now, power_status_t power, uint8_t local)
     if (!s_handle || s_write_pending || s_congested) {
         return;
     }
-    uint8_t payload[SPK_HELLO_LEN];
-    uint8_t bytes[DEV_PROTO_HEADER_LEN + SPK_HELLO_LEN + DEV_PROTO_CRC_LEN];
+    uint8_t payload[IDENT_HELLO_TOTAL_LEN];
+    uint8_t bytes[DEV_PROTO_HEADER_LEN + IDENT_HELLO_TOTAL_LEN + DEV_PROTO_CRC_LEN];
     uint8_t *data = bytes;
     size_t len = 0;
     const bool hello = s_handshake == SEND_HELLO;
@@ -722,18 +723,18 @@ static void send_next(uint32_t now, power_status_t power, uint8_t local)
         data = s_replies[s_head].data;
         len = s_replies[s_head].len;
     } else if (hello) {
+        const ident_data_t *ident = ident_store_get();
         spk_hello_t h = {.version = 2, .device = 1, .caps = 0x0171, .tone_count = 4};
         const esp_app_desc_t *desc = esp_app_get_description();
         if (desc != NULL) {
             memcpy(h.fw, desc->version, strnlen(desc->version, sizeof(h.fw)));
         }
-        for (size_t i = 0; i < sizeof(s_local_mac); ++i) {
-            (void)snprintf(h.serial + i * 2U, sizeof(h.serial) - i * 2U, "%02X",
-                           (unsigned)s_local_mac[i]);
-        }
-        if (spk_encode_hello(&h, payload, sizeof(payload)) != 0U) {
+        ident_fill_hello_serial(ident, s_local_mac, h.serial);
+        if (spk_encode_hello(&h, payload, SPK_HELLO_LEN) != 0U &&
+            ident_encode_hello_ext(ident, payload + SPK_HELLO_LEN, IDENT_HELLO_EXT_LEN) ==
+                IDENT_HELLO_EXT_LEN) {
             len = spk_frame(bytes, sizeof(bytes), SPK_HELLO, DEV_PROTO_SENDER_ALARM,
-                            DEV_PROTO_TYPE_PUSH, payload, SPK_HELLO_LEN);
+                            DEV_PROTO_TYPE_PUSH, payload, IDENT_HELLO_TOTAL_LEN);
         }
     } else {
         if (now - s_heartbeat_ms < DEV_PROTO_ALARM_PUSH_PERIOD_MS) {

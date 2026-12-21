@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "Ident.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,29 +24,32 @@ extern "C" {
 #define DBG1_FLAG_ERROR_RESPONSE 0x03U
 #define DBG1_FLAG_EVENT          0x04U
 
-#define DBG1_CMD_HELLO         0x01U
-#define DBG1_CMD_TELEMETRY_GET 0x02U
-#define DBG1_CMD_STREAM_SET    0x03U
-#define DBG1_CMD_CONFIG_LIST   0x10U
-#define DBG1_CMD_CONFIG_GET    0x11U
-#define DBG1_CMD_CONFIG_SET    0x12U
-#define DBG1_CMD_CONFIG_RESET  0x13U
-#define DBG1_CMD_UNLOCK        0x20U
-#define DBG1_CMD_REG_READ      0x30U
-#define DBG1_CMD_REBOOT        0x40U
-#define DBG1_CMD_BT_SCAN_START 0x50U
-#define DBG1_CMD_BT_SCAN_STOP  0x51U
-#define DBG1_CMD_BT_SCAN_LIST  0x52U
-#define DBG1_CMD_BT_PAIR       0x53U
-#define DBG1_CMD_BT_UNPAIR     0x54U
-#define DBG1_CMD_TEST_TONE     0x55U
-#define DBG1_CMD_POWER_OFF     0x56U
-#define DBG1_CMD_EVT_TELEMETRY 0x80U
+#define DBG1_CMD_HELLO              0x01U
+#define DBG1_CMD_TELEMETRY_GET      0x02U
+#define DBG1_CMD_STREAM_SET         0x03U
+#define DBG1_CMD_CONFIG_LIST        0x10U
+#define DBG1_CMD_CONFIG_GET         0x11U
+#define DBG1_CMD_CONFIG_SET         0x12U
+#define DBG1_CMD_CONFIG_RESET       0x13U
+#define DBG1_CMD_UNLOCK             0x20U
+#define DBG1_CMD_REG_READ           0x30U
+#define DBG1_CMD_REBOOT             0x40U
+#define DBG1_CMD_BT_SCAN_START      0x50U
+#define DBG1_CMD_BT_SCAN_STOP       0x51U
+#define DBG1_CMD_BT_SCAN_LIST       0x52U
+#define DBG1_CMD_BT_PAIR            0x53U
+#define DBG1_CMD_BT_UNPAIR          0x54U
+#define DBG1_CMD_TEST_TONE          0x55U
+#define DBG1_CMD_POWER_OFF          0x56U
+#define DBG1_CMD_PRODUCT_CONFIG_GET 0x57U
+#define DBG1_CMD_PRODUCT_CONFIG_SET 0x58U
+#define DBG1_CMD_EVT_TELEMETRY      0x80U
 
-#define DBG1_CAP_TELEMETRY (1UL << 0)
-#define DBG1_CAP_CONFIG    (1UL << 2)
-#define DBG1_CAP_REG_READ  (1UL << 3)
-#define DBG1_CAP_REBOOT    (1UL << 4)
+#define DBG1_CAP_TELEMETRY      (1UL << 0)
+#define DBG1_CAP_CONFIG         (1UL << 2)
+#define DBG1_CAP_REG_READ       (1UL << 3)
+#define DBG1_CAP_REBOOT         (1UL << 4)
+#define DBG1_CAP_PRODUCT_CONFIG (1UL << 16)
 
 #define DBG1_STATUS_OK              0U
 #define DBG1_STATUS_BAD_FRAME       1U
@@ -65,6 +70,7 @@ extern "C" {
 #define DBG1_TAG_BT_LINK          0x73U
 #define DBG1_TAG_FIRMWARE_VERSION 0x74U
 #define DBG1_TAG_SCAN_STATE       0x75U
+#define DBG1_TAG_PRODUCT_IDENTITY 0x76U
 
 #define DBG1_CONFIG_KEY_VOLUME        1U
 #define DBG1_CONFIG_KEY_PROMPT_ENABLE 2U
@@ -129,6 +135,8 @@ typedef struct {
     const char *firmware_version;
     bool scanning;
     uint8_t scan_count;
+    bool has_product_identity;
+    ident_data_t ident;
 } dbg1_telemetry_snapshot_t;
 
 typedef void (*dbg1_frame_cb_t)(const dbg1_frame_t *frame, void *ctx);

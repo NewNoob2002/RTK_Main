@@ -120,6 +120,12 @@ static void test_telemetry_config_and_scan_pagination(void)
         .firmware_version = "1.0.0",
         .scanning = true,
         .scan_count = 2U,
+        .has_product_identity = true,
+        .ident = {.available = true,
+                  .provisioned = true,
+                  .sn = "SPK0001",
+                  .pn = "P2-BUZ.1",
+                  .hw = "V1.0"},
     };
     uint8_t tel[DBG1_MAX_PAYLOAD];
     const size_t tel_len = dbg1_encode_telemetry(tel, sizeof(tel), &snap);
@@ -141,11 +147,15 @@ static void test_telemetry_config_and_scan_pagination(void)
             assert(vlen == 44U);
         } else if (tag == DBG1_TAG_SCAN_STATE) {
             assert(vlen == 2U);
+        } else if (tag == DBG1_TAG_PRODUCT_IDENTITY) {
+            assert(vlen == IDENT_HEADER_LEN + 7U + 4U + 1U + 8U);
+            assert(tel[pos + 2U] == IDENT_FORMAT_VERSION);
+            assert(tel[pos + 3U] == IDENT_FLAG_PROVISIONED);
         }
         pos += 2U + vlen;
         ++tag_count;
     }
-    assert(tag_count == 8U);
+    assert(tag_count == 9U);
 
     uint8_t cfg[128];
     const dbg1_config_values_t cfg_vals = {
