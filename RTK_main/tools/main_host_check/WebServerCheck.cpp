@@ -738,6 +738,80 @@ void testCorrectionFrames()
 }
 
 /** @brief 验证 MQTT 状态组映射、编码、全量帧预算及 5 s 计数器节流。 */
+/** @brief SPK1：spk 分组单独成帧、最大取值不超过 1 KiB、未知字段省略、关键变化立即发、电量按 5 s 节流。 */
+void testSpeakerFrames()
+{
+    using namespace app::web_cfg;
+    using app::SpeakerLink;
+    using app::SpeakerParamsSrc;
+    std::array<char, web::kMaxJsonBytes> frame{};
+    StatusSnapshot snap{};
+    // 主分组不含 spk。
+    const auto main = buildStatusFrame(snap, nullptr, frame);
+    assert(main > 0U &&
+           std::string_view(frame.data(), main).find("\"spk\"") == std::string_view::npos);
+    // 无 spk 快照的构建不发。
+    assert(buildStatusFrame(snap, nullptr, frame, kMqttCounterThrottleMs, nullptr,
+                            StatusPart::kSpeaker) == 0U);
+    SpeakerWebStatus spk{};
+    spk.snap.link = SpeakerLink::kNone;
+    snap.spk = spk;
+    auto len = buildStatusFrame(snap, nullptr, frame, kMqttCounterThrottleMs, nullptr,
+                                StatusPart::kSpeaker);
+    std::string_view text{frame.data(), len};
+    assert(len > 0U && text.starts_with(R"({"t":"status","spk":{"link":"none")"));
+    // 未知电量/状态/供电标志/音型/心跳间隔省略。
+    for (const auto *key : {"\"batt\"", "\"state\"", "\"chg\"", "\"sound\"", "\"hb_age_s\""}) {
+        assert(text.find(key) == std::string_view::npos);
+    }
+    assert(text.find(R"("params_src":"unknown","params":{"volume":80)") != std::string_view::npos);
+    // 最大取值：满长 fw/sn、全部字段在场，仍在单帧内。
+    auto &full = spk.snap;
+    full.link = SpeakerLink::kOnlineV2;
+    full.mac = {{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}};
+    full.proto = 255U;
+    full.caps = 0xFFFFU;
+    full.tones = 255U;
+    full.fw.fill('F');
+    full.serial.fill('S');
+    full.battery = 100U;
+    full.localState = 1U;
+    full.powerFlags = 0x0FU;
+    full.level = 3U;
+    full.sound = 254U;
+    full.params.mute_s = 65535U;
+    full.paramsSrc = SpeakerParamsSrc::kP2Acked;
+    spk.heartbeatAgeS = 0xFFFEU;
+    snap.spk = spk;
+    len = buildStatusFrame(snap, nullptr, frame, kMqttCounterThrottleMs, nullptr,
+                           StatusPart::kSpeaker);
+    text = {frame.data(), len};
+    assert(len > 0U && len < web::kMaxFrameBytes);
+    assert(text.find(R"("link":"v2","mac":"AA:BB:CC:DD:EE:FF")") != std::string_view::npos);
+    assert(text.find(R"("fw":"FFFFFFFFFFFF","sn":"SSSSSSSSSSSSSSSS")") != std::string_view::npos);
+    assert(
+        text.find(
+            R"("batt":100,"state":"ringing","chg":true,"usb":true,"amp_fault":true,"low":true)") !=
+        std::string_view::npos);
+    assert(text.find(R"("hb_age_s":65534,"params_src":"p2_acked")") != std::string_view::npos);
+    // 差分与节流：相同不发；仅电量变化未满 5 s 不发、满 5 s 发；状态变化立即发；心跳时间戳变化本身不触发。
+    const StatusSnapshot prev = snap;
+    assert(buildStatusFrame(snap, &prev, frame, 0U, nullptr, StatusPart::kSpeaker, 0U) == 0U);
+    auto next = snap;
+    next.spk->snap.heartbeatMs += 1000U;
+    assert(!shouldSendSpeakerGroup(next.spk, &prev.spk, 0U));
+    next.spk->snap.battery = 99U;
+    assert(!shouldSendSpeakerGroup(next.spk, &prev.spk, kSpeakerThrottleMs - 1U));
+    assert(shouldSendSpeakerGroup(next.spk, &prev.spk, kSpeakerThrottleMs));
+    next.spk->heartbeatAgeS = 3U;
+    assert(!shouldSendSpeakerGroup(next.spk, &prev.spk, 0U));
+    next.spk->snap.localState = 0U;
+    assert(shouldSendSpeakerGroup(next.spk, &prev.spk, 0U));
+    next = snap;
+    next.spk->snap.params.volume = 1U;
+    assert(shouldSendSpeakerGroup(next.spk, &prev.spk, 0U));
+}
+
 void testMqttFrames()
 {
     using namespace app::web_cfg;
@@ -1008,6 +1082,7 @@ int main()
     testCellularFrames();
     testCorrectionFrames();
     testMqttFrames();
+    testSpeakerFrames();
     testSatsFrame();
     testPosFrame();
     testIdleTimer();

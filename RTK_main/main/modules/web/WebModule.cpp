@@ -2,6 +2,7 @@
 // 仅 kLink 执行器任务调用（poll()），不阻塞、不分配堆，非 ISR 安全；实时路径仅用 fw::trace。
 // 堆档位：禁止区；全部帧缓冲由 BootArena 仅在 kWifiConfig 模式下外供。
 #include "modules/web/WebModule.hpp"
+#include "def/SpeakerStatus.hpp"
 
 #include "modules/web/WebDiagnostics.hpp"
 
@@ -277,6 +278,24 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
                               ? int8_t{-1}
                               : static_cast<int8_t>(status.alarmSlot)};
     sampleGnssStatus(nowMs, snap);
+    const auto speaker = ctx().data.speakerStatus.read();
+    snap.spk = web_cfg::SpeakerWebStatus{
+        .snap = speaker, .heartbeatAgeS = speaker_status::heartbeatAgeS(speaker, nowMs)};
+}
+
+bool WebModule::sendSpeakerStatus(ClientSlot &slot, const web_cfg::StatusSnapshot &cur,
+                                  uint32_t nowMs, std::span<char> encodeBuf) noexcept
+{
+    const web_cfg::StatusSnapshot *prev = slot.hasLastStatus ? &slot.lastStatus : nullptr;
+    const size_t len =
+        web_cfg::buildStatusFrame(cur, prev, encodeBuf, web_cfg::kMqttCounterThrottleMs, nullptr,
+                                  web_cfg::StatusPart::kSpeaker, nowMs - slot.lastSpkSentMs);
+    if ((len > 0U) && enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
+        slot.lastStatus.spk = cur.spk;
+        slot.lastSpkSentMs = nowMs;
+        return true;
+    }
+    return false;
 }
 
 void WebModule::sampleGnssStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept
@@ -474,6 +493,8 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
             if ((len > 0U) &&
                 enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
                 slot.lastStatus = status;
+                // spk 单独成帧，不进握手序列；下一拍 1 Hz 状态推送时按“首次”发送并建立基线。
+                slot.lastStatus.spk.reset();
                 slot.hasLastStatus = true;
                 if (mqttSent) {
                     slot.lastMqttSentMs = nowMs;
@@ -1037,7 +1058,9 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
         }
         if (enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
             const auto prevMqtt = slot.lastStatus.mqtt;
+            const auto prevSpk = slot.lastStatus.spk;
             slot.lastStatus = cur;
+            slot.lastStatus.spk = prevSpk; // spk 基线只由 sendSpeakerStatus 维护。
             if (mqttSent) {
                 slot.lastMqttSentMs = nowMs;
             } else if (cur.mqtt.has_value()) {
@@ -1045,6 +1068,21 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
                 slot.lastStatus.mqtt = prevMqtt;
             }
             slot.hasLastStatus = true;
+        }
+    }
+    // spk 分组单独成帧：每拍最多发一帧、轮转客户端，且不占用控制帧预留与下一帧余量，避免挤占 ack/config。
+    for (size_t offset = 0U; offset < rt_->clients.size(); ++offset) {
+        const size_t index = (rt_->nextSpkClient + offset) % rt_->clients.size();
+        auto &slot = rt_->clients[index];
+        if (!slot.active || (slot.syncStage != SyncStage::kReady) || !slot.hasLastStatus) {
+            continue;
+        }
+        if (rt_->txMailbox.freeSlots() <= kTxReservedCtrlSlots + 1U) {
+            break;
+        }
+        if (sendSpeakerStatus(slot, cur, nowMs, encodeBuf)) {
+            rt_->nextSpkClient = (index + 1U) % rt_->clients.size();
+            break;
         }
     }
 }

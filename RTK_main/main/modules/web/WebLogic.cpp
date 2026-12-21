@@ -1,6 +1,7 @@
 // 网页配置协议层：配置、能力和状态快照的 JSON 编码。
 // 仅 kLink 任务或主机测试单线程调用，不阻塞、不分配堆，非 ISR。
 #include "modules/web/WebLogic.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "settings/CfgKeys.hpp"
 
 #include "modules/fence/FenceStore.hpp"
@@ -329,7 +330,110 @@ bool writeFenceGroup(web::JsonWriter &writer, const FenceWebStatus &fence) noexc
            writer.endNested();
 }
 
+/** @brief 喇叭链路名。 @param link: 链路状态。 @retval ws-protocol.md §11 取值。 */
+const char *speakerLinkText(SpeakerLink link) noexcept
+{
+    switch (link) {
+    case SpeakerLink::kOffline:
+        return "offline";
+    case SpeakerLink::kOnlineV1:
+        return "v1";
+    case SpeakerLink::kOnlineV2:
+        return "v2";
+    case SpeakerLink::kNone:
+    default:
+        return "none";
+    }
+}
+
+/** @brief 参数来源名。 @param src: 来源。 @retval ws-protocol.md §11 取值。 */
+const char *speakerSrcText(SpeakerParamsSrc src) noexcept
+{
+    switch (src) {
+    case SpeakerParamsSrc::kSpeaker:
+        return "speaker";
+    case SpeakerParamsSrc::kP2Pending:
+        return "p2_pending";
+    case SpeakerParamsSrc::kP2Acked:
+        return "p2_acked";
+    case SpeakerParamsSrc::kUnknown:
+    default:
+        return "unknown";
+    }
+}
+
+/** @brief 喇叭本地状态名。 @param state: 心跳 [3]。 @retval 已知值的名称，未知为 nullptr（字段省略）。 */
+const char *speakerStateText(uint8_t state) noexcept
+{
+    constexpr std::array<const char *, 4U> kNames{"idle", "ringing", "muted", "testing"};
+    return state < kNames.size() ? kNames[state] : nullptr;
+}
+
+/** @brief 定长、不保证 NUL 结尾的字符数组转视图（截到首个 NUL）。 @param text: 字符数组。 @retval 视图。 */
+template <size_t N> std::string_view fixedText(const std::array<char, N> &text) noexcept
+{
+    const auto *end = std::find(text.begin(), text.end(), '\0');
+    return {text.data(), static_cast<size_t>(end - text.begin())};
+}
+
+/** @brief 编码外置报警器分组（只读）。 @param writer: JSON 编码器。 @param spk: 快照。 @retval 是否成功。 @note 未知值字段省略。 */
+bool writeSpeakerGroup(web::JsonWriter &writer, const SpeakerWebStatus &spk) noexcept
+{
+    const auto &s = spk.snap;
+    std::array<char, kMacTextBytes> mac{};
+    const auto *state = speakerStateText(s.localState);
+    const bool flags = s.powerFlags != kSpeakerUnknown;
+    const auto &p = s.params;
+    bool ok = writer.beginNested("spk") && writer.writeString("link", speakerLinkText(s.link)) &&
+              writer.writeString("mac", formatMacUpper(s.mac, mac)) &&
+              writer.writeUInt("proto", s.proto) && writer.writeUInt("caps", s.caps) &&
+              writer.writeUInt("tones", s.tones) && writer.writeString("fw", fixedText(s.fw)) &&
+              writer.writeString("sn", fixedText(s.serial));
+    ok = ok && (s.battery == kSpeakerUnknown || writer.writeUInt("batt", s.battery));
+    ok = ok && (state == nullptr || writer.writeString("state", state));
+    ok = ok && (!flags || (writer.writeBool("chg", (s.powerFlags & 0x01U) != 0U) &&
+                           writer.writeBool("usb", (s.powerFlags & 0x02U) != 0U) &&
+                           writer.writeBool("amp_fault", (s.powerFlags & 0x04U) != 0U) &&
+                           writer.writeBool("low", (s.powerFlags & 0x08U) != 0U)));
+    ok = ok && writer.writeUInt("level", s.level);
+    ok = ok && (s.sound == kSpeakerUnknown || writer.writeUInt("sound", s.sound));
+    ok = ok && (spk.heartbeatAgeS == 0xFFFFU || writer.writeUInt("hb_age_s", spk.heartbeatAgeS));
+    ok = ok && writer.writeString("params_src", speakerSrcText(s.paramsSrc)) &&
+         writer.beginNested("params") && writer.writeUInt("volume", p.volume) &&
+         writer.writeUInt("level1", p.tones[0]) && writer.writeUInt("level2", p.tones[1]) &&
+         writer.writeUInt("level3", p.tones[2]) && writer.writeUInt("mute_s", p.mute_s) &&
+         writer.writeUInt("lost_tone", p.lost_tone) && writer.writeUInt("delay_s", p.delay_s) &&
+         writer.writeUInt("lost_volume", p.lost_volume) && writer.writeUInt("led", p.led) &&
+         writer.writeUInt("vibrate", p.vibrate) && writer.endNested();
+    return ok && writer.endNested();
+}
+
 } // namespace
+
+bool shouldSendSpeakerGroup(const std::optional<SpeakerWebStatus> &cur,
+                            const std::optional<SpeakerWebStatus> *prev,
+                            uint32_t elapsedMs) noexcept
+{
+    if (!cur.has_value()) {
+        return false;
+    }
+    if (prev == nullptr || !prev->has_value()) {
+        return true;
+    }
+    const auto &a = cur->snap;
+    const auto &b = (*prev)->snap;
+    // 心跳时间戳每秒变化，不参与“关键变化”判断；电量与心跳间隔按 5 s 节流。
+    auto keyA = a;
+    auto keyB = b;
+    keyA.battery = keyB.battery = 0U;
+    keyA.heartbeatMs = keyB.heartbeatMs = 0U;
+    if (!speaker_status::sameSnapshot(keyA, keyB)) {
+        return true;
+    }
+    const bool valuesChanged =
+        a.battery != b.battery || cur->heartbeatAgeS != (*prev)->heartbeatAgeS;
+    return valuesChanged && elapsedMs >= kSpeakerThrottleMs;
+}
 
 MqttWebState mqttWebState(mqtt::State state, bool enabled) noexcept
 {
@@ -609,16 +713,27 @@ StatusDiff diffStatus(const StatusSnapshot &cur, const StatusSnapshot *prev,
 } // namespace
 
 size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, std::span<char> out,
-                        uint32_t mqttElapsedMs, bool *mqttSent) noexcept
+                        uint32_t mqttElapsedMs, bool *mqttSent, StatusPart part,
+                        uint32_t spkElapsedMs) noexcept
 {
     if (mqttSent != nullptr) {
         *mqttSent = false;
+    }
+    web::JsonWriter writer{};
+    if (part == StatusPart::kSpeaker) {
+        // spk 分组单独成帧：与主分组合并时首帧可能超过 1 KiB（ws-protocol.md §11）。
+        const auto *prevSpk = prev != nullptr ? &prev->spk : nullptr;
+        if (!shouldSendSpeakerGroup(cur.spk, prevSpk, spkElapsedMs)) {
+            return 0U;
+        }
+        const bool ok = writer.beginObject() && writer.writeString("t", "status") &&
+                        writeSpeakerGroup(writer, *cur.spk) && writer.endObject();
+        return ok ? writer.finish(out) : 0U;
     }
     const StatusDiff send = diffStatus(cur, prev, mqttElapsedMs);
     if (!send.any()) {
         return 0U;
     }
-    web::JsonWriter writer{};
     bool ok = writer.beginObject() && writer.writeString("t", "status");
     ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
     ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
