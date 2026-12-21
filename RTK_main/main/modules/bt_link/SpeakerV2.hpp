@@ -33,6 +33,9 @@ struct State {
     uint32_t ackedRevision{};
     uint32_t sentAtMs{};
     std::array<uint8_t, kSnapshotBytes> previous{};
+    spk_params_t effective{80U, {0U, 0U, 0U}, 300U, 0U, 10U, 255U, 1U, 1U};
+    bool queried{};
+    bool queryPending{};
 };
 inline constinit State s_state{};
 
@@ -97,6 +100,8 @@ inline core::DispatchResult hello(const void *self, const proto::FrameView &fram
         ext.peer = ext.current;
         s_state.configured = false;
         s_state.acked = false;
+        s_state.queried = false;
+        s_state.queryPending = false;
         s_state.retries = 0U;
         s_state.removed = false;
     }
@@ -108,11 +113,19 @@ inline core::DispatchResult hello(const void *self, const proto::FrameView &fram
 inline core::DispatchResult paramsAck(const void *, const proto::FrameView &frame, uint32_t,
                                       core::Reply &) noexcept
 {
-    if (frame.type == proto::msg_type::kSetRes && frame.sender == DEV_PROTO_SENDER_ALARM &&
-        !frame.payload.empty() && frame.payload[0] == 1U && core::s_speaker.active()) {
+    if (frame.sender == DEV_PROTO_SENDER_ALARM && core::s_speaker.active() &&
+        frame.type == proto::msg_type::kSetRes && !frame.payload.empty() &&
+        frame.payload[0] == 1U) {
         s_state.acked = true;
         s_state.ackedRevision = s_state.sentRevision;
         s_state.retries = 0U;
+    } else if (frame.sender == DEV_PROTO_SENDER_ALARM && frame.type == proto::msg_type::kQueryRes) {
+        spk_params_t params{};
+        if (spk_decode_params(frame.payload.data(), frame.payload.size(), &params)) {
+            s_state.effective = params;
+            s_state.queried = true;
+            s_state.queryPending = false;
+        }
     }
     return core::DispatchResult::kNoReply;
 }
@@ -133,8 +146,11 @@ inline bool send(core::Transport &tx, uint16_t id, std::span<const uint8_t> data
         return false;
     }
     std::array<uint8_t, DEV_PROTO_HEADER_LEN + SPK_PARAMS_LEN + DEV_PROTO_CRC_LEN> buf{};
-    const auto len = spk_frame(buf.data(), buf.size(), id, proto::sender::kDevice,
-                               id == SPK_CONTROL ? proto::msg_type::kPush : proto::msg_type::kSet,
+    const auto type =
+        id == SPK_CONTROL
+            ? proto::msg_type::kPush
+            : (id == SPK_PARAMS && data.empty() ? proto::msg_type::kQuery : proto::msg_type::kSet);
+    const auto len = spk_frame(buf.data(), buf.size(), id, proto::sender::kDevice, type,
                                data.data(), data.size());
     core::ReplyCredit credit{};
     if (len == 0U || !fw::isOk(tx.reserveReply(*peer, credit))) {

@@ -2025,6 +2025,13 @@ void syncSpeakerParams(core::Transport &tx, const data::DataCenter &data, uint32
     auto &sp = speaker::s_state;
     uint32_t revision{};
     const auto cfg = data.speakerParams.read(revision);
+    if (revision == 0U && !sp.queried && !sp.queryPending) {
+        if (speaker::send(tx, SPK_PARAMS, {})) {
+            sp.queryPending = true;
+            sp.sentAtMs = now;
+        }
+        return;
+    }
     const bool newRevision = !sp.configured || revision != sp.sentRevision;
     const bool dueRetry = !newRevision && !sp.acked && sp.retries < speaker::kMaxParamRetries &&
                           now - sp.sentAtMs >= speaker::kParamRetryMs;
@@ -2057,6 +2064,8 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
     auto &tx = *transport_;
     auto &ext = core::s_speaker;
     auto &sp = speaker::s_state;
+    uint32_t speakerRevision{};
+    const auto speakerConfig = ctx().data.speakerParams.read(speakerRevision);
     const auto fenceSnap = ctx().data.fenceAlarm.read();
     sp.slot = fenceSnap.hasAlarm ? fenceSnap.slot : UINT8_MAX;
     sp.sound = fenceSnap.hasAlarm ? fenceSnap.sound : UINT8_MAX;
@@ -2107,6 +2116,20 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
         ext.force = true;
         sp.previous = snapshot;
     }
+    auto speakerStatus = ctx().data.speakerStatus.read();
+    speakerStatus.link = ext.active() ? 3U : 1U;
+    speakerStatus.mac = {};
+    speakerStatus.proto = 2U;
+    speakerStatus.paramsState =
+        speakerRevision == 0U ? (sp.queried ? 1U : 0U) : (sp.acked ? 3U : 2U);
+    const auto &effective = speakerRevision == 0U ? sp.effective : speakerConfig;
+    std::array<uint8_t, SPK_PARAMS_LEN> effectiveBytes{};
+    if (spk_encode_params(&effective, effectiveBytes.data(), effectiveBytes.size()) != 0U) {
+        speakerStatus.params = effectiveBytes;
+    }
+    speakerStatus.level = alarm.level();
+    speakerStatus.sound = sp.sound;
+    ctx().data.speakerStatus.write(speakerStatus);
     sp.pairing = pairing;
 }
 

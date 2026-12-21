@@ -66,6 +66,25 @@ struct Heartbeat {
     bool present = false;
     proto::alarm::Heartbeat value{};
 };
+
+/** @brief 外置报警器只读状态快照，由 kLink 写入。 */
+struct SpeakerSnapshot {
+    uint8_t link = 0U;
+    core::BtAddr mac{};
+    uint8_t proto = 0U;
+    uint16_t caps = 0U;
+    uint8_t tones = 0U;
+    std::array<char, 12U> fw{};
+    std::array<char, 16U> serial{};
+    uint8_t battery = 0xFFU;
+    uint8_t localState = 0xFFU;
+    uint8_t powerFlags = 0xFFU;
+    uint32_t heartbeatMs = 0U;
+    std::array<uint8_t, 16U> params{};
+    uint8_t paramsState = 0U;
+    uint8_t level = 0U;
+    uint8_t sound = 0xFFU;
+};
 /** 链路服务统计 + 驱动异步字节发送统计；纯数据快照。 */
 struct LinkStats : core::LinkStats {
     uint32_t parserCrcErrors = 0;
