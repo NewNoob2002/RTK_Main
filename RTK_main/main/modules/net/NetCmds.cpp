@@ -439,11 +439,13 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
         cli::printKv("last_error", "%s:%" PRId32 " %s", step, state.lastError,
                      mqtt::errorText(state));
     }
-    cli::printKv("last_error_ms", "%" PRIu32, state.lastErrorAt);
+    if (state.lastErrorAt != 0U) {
+        cli::printKv("last_error_ms", "%" PRIu32, state.lastErrorAt);
+    }
     cli::printKv("fails", "%u", static_cast<unsigned>(state.fails));
-    cli::printKv("backoff_ms", "%" PRIu32, state.backoffRemainingMs);
-    // EC600U 的 QMT 接口未确认可查询握手错误，保持独立的不可用值。
-    cli::printKv("tls_error", "n/a");
+    if (state.backoffRemainingMs != 0U) {
+        cli::printKv("backoff_ms", "%" PRIu32, state.backoffRemainingMs);
+    }
     cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
     cli::printKv("client_id", "%s%s", mqtt::identityOrSn(cfg.clientId, sn.data()),
                  cfg.clientId.front() == '\0' ? " (sn)" : "");
@@ -471,7 +473,6 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
         cli::printKv("remote_alarm", "%u received_ms=%" PRIu32, warning.value == 1U ? 1U : 0U,
                      warning.receivedMs);
     }
-    printRecovery(data.netRecovery.read());
     return 0;
 }
 

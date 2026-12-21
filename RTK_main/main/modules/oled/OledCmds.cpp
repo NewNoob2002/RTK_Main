@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "cli/Console.hpp"
 #include "cli/Out.hpp"
 #include "def/OledDef.hpp"
@@ -161,6 +162,7 @@ constexpr std::array<cli::Verb, 3U> kOledVerbs{{
     {"alarm", "[enter|leave|precision|lowbat|network|clear]", "display an OLED test alarm",
      &cmdOledAlarm},
 }};
+constexpr std::array kProductionOledVerbs{kOledVerbs[0]};
 
 /**
  * @brief 分派 oled 子命令，缺省执行 oled status
@@ -190,6 +192,9 @@ std::span<const cli::Cmd> oledCmds() noexcept
 
 std::span<const cli::Verb> oledVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionOledVerbs;
+    }
     return kOledVerbs;
 }
 

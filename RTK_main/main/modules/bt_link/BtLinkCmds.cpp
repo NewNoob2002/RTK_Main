@@ -328,6 +328,10 @@ constexpr std::array<cli::Verb, 5U> kBtVerbs{{
 constexpr std::array kPolicyVerbs{
     cli::Verb{"alarm", "tone [show]", "show speaker settings", cmdSpeaker},
     cli::Verb{"pair", "policy [status]", "show pairing policy", cmdPair}};
+constexpr std::array kProductionBtVerbs{
+    cli::Verb{"alarm", "tone [show|set <field> <value>]", "speaker settings", cmdSpeaker},
+    cli::Verb{"pair", "policy [status|set <0|1> <0|1>]", "manage pairing policy", cmdPair},
+};
 
 /** @brief 分派蓝牙动词。 @param ctx: 控制台上下文。 @param argc: 参数数。 @param argv: 参数。 @retval 0 成功。 */
 int cmdBt(void *ctx, int argc, char **argv) noexcept
@@ -340,6 +344,9 @@ int cmdBt(void *ctx, int argc, char **argv) noexcept
          (std::string_view{args[1]} != "pair" && std::string_view{args[1]} != "alarm")) &&
         !requireBluetooth()) {
         return cli::kCmdFail;
+    }
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return cli::dispatch(kProductionBtVerbs, ctx, argc, argv, "alarm");
     }
     return cli::dispatch(kBtVerbs, ctx, argc, argv, "status");
 }
@@ -387,6 +394,9 @@ int editTrustedAlarm(bool add, const char *macText) noexcept
 
 std::span<const cli::Verb> btVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionBtVerbs;
+    }
 #if defined(CONFIG_RTK_WS_CONSOLE)
     return kBtVerbs;
 #else

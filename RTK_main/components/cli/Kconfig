@@ -22,6 +22,10 @@ menu "RTK console (ADR-0007)"
             0 = 保留 IDF 的同步阻塞发送（TX 缓冲为 0）；大于 0 时在 esp_console_new_repl_uart()
             之后重装带 TX 环形的驱动（ADR-0009 §2.4）。占用静态 DRAM，按需调整。
 
+    config RTK_CONSOLE_UART_REPL
+        bool "Enable interactive UART REPL"
+        default y
+
     config RTK_CONSOLE_CMDLINE_MAX
         int "Console max command line length (bytes)"
         default 256

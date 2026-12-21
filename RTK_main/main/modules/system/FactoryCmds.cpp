@@ -15,6 +15,7 @@
 #include "sdkconfig.h"
 
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "app/ConsolePrivilege.hpp"
 #include "cli/Out.hpp"
 #include "modules/bt_link/BtPairing.hpp"
@@ -348,6 +349,8 @@ constexpr std::array<cli::Verb, 12U> kFactoryVerbs{{
     {"alarm-clear", nullptr, "clear forced alarm state", cmdAlarmClear},
     {"web-reset", nullptr, "restore default Web password", cmdWebReset},
 }};
+constexpr std::array kProductionFactoryVerbs{kFactoryVerbs[0], kFactoryVerbs[4], kFactoryVerbs[11],
+                                             kFactoryVerbs[1]};
 
 /**
  * @brief 分派工厂设置子命令
@@ -377,6 +380,9 @@ std::span<const cli::Cmd> factoryCmds() noexcept
 
 std::span<const cli::Verb> factoryVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionFactoryVerbs;
+    }
     return kFactoryVerbs;
 }
 

@@ -16,7 +16,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     file(GLOB_RECURSE module_sources CONFIGURE_DEPENDS "modules/*.cpp")
     # 模板仅作新增模块参考并由主机测试持续编译，不编入固件。
     list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/_template/")
-    if(NOT (CONFIG_RTK_CONSOLE_PROFILE_DEV AND CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH))
+    if(NOT ((CONFIG_RTK_CONSOLE_PROFILE_DEV OR
+             (CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION AND CONFIG_RTK_WS_CONSOLE)) AND
+            CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH))
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/system/CoreDumpCmds\\.cpp$")
     endif()
     if(DEFINED CONFIG_RTK_MAINT_PUBKEY_HEX AND NOT "${CONFIG_RTK_MAINT_PUBKEY_HEX}" STREQUAL "")

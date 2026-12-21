@@ -16,6 +16,13 @@ namespace cli::detail {
 [[nodiscard]] esp_err_t enableUartTxBuffer() noexcept;
 
 /**
+ * @brief 在没有交互 REPL 时直接安装 UART 被动日志输出驱动。
+ * @retval ESP_OK 成功
+ * @retval 其他 UART 配置或驱动安装错误
+ */
+[[nodiscard]] esp_err_t initUartPassiveOutput() noexcept;
+
+/**
  * @brief  安装统一输出端：out 模块走 UART 直写，ESP_LOG 走同一出口与同一把锁
  * @note   只在启动任务调用一次，位于 enableUartTxBuffer() 之后；之后控制台输出即走 uartSink。
  */

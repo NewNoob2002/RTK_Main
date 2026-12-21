@@ -269,7 +269,6 @@ void printStatusSys(const SystemStatus &system, const rtos::ExecStats &exec) noe
                  rWr.base.records, rRd.base.records,
                  rRd.base.dropped + rWr.oversizeDrop + rWr.pinnedDrop,
                  data.gnssAppRing.ggaDropCount(), sub.queryOversizeTotal);
-    cli::printKv("obs_ring", "reserved=%" PRIu32 "B not allocated", kStaticObsReservedBytes);
 #endif
 }
 
@@ -285,7 +284,6 @@ int cmdStatusOverview(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     const auto system = data.systemStatus.read();
     const auto exec = data.execStats.read();
     if (appContext().radioMode == RadioMode::kWifiConfig) {
-        printWifiLinkStatus();
         printStatusSys(system, exec);
         return 0;
     }
@@ -339,7 +337,6 @@ void printGnssSection() noexcept
                  " qovsz=%" PRIu32,
                  rRd.base.records, rRd.base.bytes, rRd.base.dropped, rRd.filtered, rRd.pinnedDrop,
                  sub.queryOversizeTotal);
-    cli::printKv("obs_ring", "reserved=%" PRIu32 "B not allocated", kStaticObsReservedBytes);
 #else
     cli::printSection("gnss");
     cli::printKv("state", "disabled");

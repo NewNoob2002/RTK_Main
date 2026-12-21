@@ -47,14 +47,15 @@ using namespace std::string_view_literals;
     const bool repl = profile != ConsoleProfile::kNone;
     const bool full = profile == ConsoleProfile::kDev ||
                       (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
+    const bool dev = profile == ConsoleProfile::kDev;
     return std::array{
         pickName(repl, "status"sv),
         pickName(repl, "log"sv),
         pickName(repl, "sys"sv),
         pickName(repl, "bt"sv),
-        pickName(full, "alarm"sv),
+        pickName(dev, "alarm"sv),
         pickName(repl, "config"sv),
-        pickName(full, "rtcm"sv),
+        pickName(dev, "rtcm"sv),
         pickName(full && gnssEnabled, "gnss"sv),
         pickName(full && traceEnabled, "debug"sv),
         pickName(repl, "factory"sv),
@@ -66,7 +67,7 @@ using namespace std::string_view_literals;
         pickName(repl, "net"sv),
         pickName(repl, "ntrip"sv),
         pickName(repl, "mqtt"sv),
-        pickName(repl, "http"sv),
+        pickName(dev, "http"sv),
         pickName(repl, "ind"sv),
         pickName(repl, "fence"sv),
         pickName(repl, "ca"sv),
@@ -90,11 +91,12 @@ using namespace std::string_view_literals;
     const bool repl = profile != ConsoleProfile::kNone;
     const bool full = profile == ConsoleProfile::kDev ||
                       (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
+    const bool dev = profile == ConsoleProfile::kDev;
     return std::array{
         repl ? "status"sv : kDisabled,
         repl ? "log"sv : kDisabled,
         repl ? "sys"sv : kDisabled,
-        full ? "rtcm"sv : kDisabled,
+        dev ? "rtcm"sv : kDisabled,
         full && gnssEnabled ? "gnss"sv : kDisabled,
         full && traceEnabled ? "debug"sv : kDisabled,
         repl ? "bt"sv : kDisabled,

@@ -36,6 +36,11 @@ constexpr size_t kHelpMaxArgs = 2U; // help [<group>]
 constexpr const char *kHelpName = "help";
 constexpr const char *kHelpSummary = "show command list, or usage of one group";
 constexpr size_t kExecArgvMax = 16U;
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL)
+constexpr bool kUartReplEnabled = true;
+#else
+constexpr bool kUartReplEnabled = CONFIG_RTK_CONSOLE_UART_REPL != 0;
+#endif
 
 // 只保存调用方静态表的 span（pointer + length），不拷贝 Cmd 结构体以节省静态 DRAM。
 // 每个非空表至少含 1 条命令，因此非空表数不会超过 kMaxCmds。
@@ -338,6 +343,7 @@ const Entry *findEntryByName(const char *name) noexcept
  * @brief  释放 REPL 失败路径上已创建的对象
  * @param  repl: esp_console REPL 句柄；nullptr 时忽略
  */
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
 void cleanupRepl(esp_console_repl_t *repl) noexcept
 {
     if (repl == nullptr) {
@@ -348,6 +354,7 @@ void cleanupRepl(esp_console_repl_t *repl) noexcept
         FW_LOGW(fw::TraceCat::kSys, "console cleanup failed: %s", esp_err_to_name(cleanupErr));
     }
 }
+#endif
 
 /**
  * @brief  打印 help 的用法
@@ -445,6 +452,7 @@ int trampoline(void *ctx, int argc, char **argv) noexcept
  * @retval 其他 注销或注册返回的 esp_err_t（ESP_ERR_INVALID_ARG 的注销结果视为未注册，继续登记）
  * @note   只在 init() 中调用，此时命令表已封存、REPL 任务尚未启动；不分配堆。
  */
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
 esp_err_t registerHelp() noexcept
 {
     s_help_entry = Entry{cmdHelp, nullptr};
@@ -462,6 +470,7 @@ esp_err_t registerHelp() noexcept
     }
     return esp_console_cmd_register(&command);
 }
+#endif
 
 } // namespace
 
@@ -535,6 +544,7 @@ esp_err_t init(const char *prompt) noexcept
     }
 
     esp_console_repl_t *repl = nullptr;
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
     esp_console_repl_config_t replCfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     replCfg.prompt = prompt;
     replCfg.max_cmdline_length = CONFIG_RTK_CONSOLE_CMDLINE_MAX;
@@ -589,8 +599,17 @@ esp_err_t init(const char *prompt) noexcept
         return err;
     }
 
+#else
+    const esp_err_t err = detail::initUartPassiveOutput();
+    if (err != ESP_OK) {
+        FW_LOGE(fw::TraceCat::kSys, "passive console init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+#endif
+
     for (size_t t = 0U; t < s_table_count; ++t) {
         for (const Cmd &entry : s_tables[t]) {
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
             esp_console_cmd_t command{};
             command.command = entry.name;
             command.help = entry.help;
@@ -607,10 +626,16 @@ esp_err_t init(const char *prompt) noexcept
                 cleanupRepl(repl);
                 return err;
             }
+#else
+            s_entries[s_entry_count] = Entry{entry.handler, entry.ctx};
+            ++s_entry_count;
+#endif
         }
     }
 
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
     s_repl = repl;
+#endif
     s_started = true;
     return ESP_OK;
 }
@@ -618,6 +643,13 @@ esp_err_t init(const char *prompt) noexcept
 
 esp_err_t run() noexcept
 {
+#if defined(CONFIG_RTK_CONSOLE_UART_REPL) && !CONFIG_RTK_CONSOLE_UART_REPL
+    if (!s_started || s_running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_running = true;
+    return ESP_OK;
+#else
     if ((s_repl == nullptr) || s_running) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -629,6 +661,7 @@ esp_err_t run() noexcept
     }
     s_running = true;
     return ESP_OK;
+#endif
 }
 
 esp_err_t start(const char *prompt) noexcept
@@ -683,6 +716,7 @@ bool execLine(std::string_view line, int &cmdRet, ExecHook beforeHandler, ExecHo
 // -Wl,--wrap=esp_console_run 把 REPL 的调用引到这里：未找到时自己输出 "ERR unknown command"，
 // 并返回 ESP_ERR_INVALID_ARG（REPL 按“空行”处理，不再追加输出）。其余结果原样透传。
 // NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming): --wrap 规定 __real_/__wrap_ 前缀
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
 extern "C" esp_err_t __real_esp_console_run(const char *cmdline, int *cmdRet);
 // NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming): 同上
 extern "C" esp_err_t __wrap_esp_console_run(const char *cmdline, int *cmdRet);
@@ -706,3 +740,4 @@ extern "C" esp_err_t __wrap_esp_console_run(const char *cmdline, int *cmdRet)
     }
     return err;
 }
+#endif

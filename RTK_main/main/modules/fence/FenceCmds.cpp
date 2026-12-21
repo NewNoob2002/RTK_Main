@@ -546,7 +546,7 @@ std::span<const cli::Verb> verbs() noexcept
     if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
         return kVerbs;
     } else {
-        return std::span<const cli::Verb>{kVerbs}.first<kVerbs.size() - 1U>();
+        return std::span<const cli::Verb>{kVerbs}.first<7U>();
     }
 }
 

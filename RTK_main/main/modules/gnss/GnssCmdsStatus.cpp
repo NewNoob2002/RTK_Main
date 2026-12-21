@@ -152,7 +152,6 @@ void printGnssAppRing() noexcept
     const auto rWr = data.gnssAppRing.typedWriterStats();
     const auto rRd = data.gnssAppRing.readerTotals();
     const auto sub = data.gnssAppSub.snapshot();
-    const auto latest = data.gnssLatest.snapshot();
     cli::printKv("app_ring",
                  "cap=%uB hwm=%zuB wr=%" PRIu32 "/%" PRIu32 "B overwr=%" PRIu32 " nosub=%" PRIu32
                  " ovsz=%" PRIu32 " pin=%" PRIu32 " gga_drop=%" PRIu32,
@@ -164,16 +163,6 @@ void printGnssAppRing() noexcept
                  " pin=%" PRIu32,
                  sub.activeMask, rRd.base.records, rRd.base.bytes, rRd.base.dropped, rRd.filtered,
                  rRd.pinnedDrop);
-    cli::printKv("app_qovsz", "query_oversize=%" PRIu32, sub.queryOversizeTotal);
-    for (size_t i = 0U; i < data::kGnssAppMsgCount; ++i) {
-        const bool en = (sub.activeMask & (1U << i)) != 0U;
-        cli::outPrintf("  sub[%s] %s period=%" PRIu32 "ms sent=%" PRIu32 " skip=%" PRIu32
-                       " ring_ovsz=%" PRIu32 " latest=%uB(upd=%" PRIu32 ",ovsz=%" PRIu32 ")\n",
-                       kAppMsgNames[i], en ? "on" : "off", sub.periodsMs[i], sub.txSent[i],
-                       sub.skipped[i], sub.ringOversize[i], static_cast<unsigned>(latest[i].len),
-                       latest[i].updates, latest[i].oversizeDrops);
-    }
-    cli::printKv("obs_ring", "reserved=%" PRIu32 "B not allocated", kStaticObsReservedBytes);
 }
 
 int cmdGnssStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
@@ -183,7 +172,6 @@ int cmdGnssStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     const auto st = appContext().data.gnssStatus.read();
     printGnssCore(st);
-    printGnssOutputCatalog(st);
     printGnssAppRing();
     return 0;
 }

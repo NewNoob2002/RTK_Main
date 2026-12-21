@@ -283,7 +283,6 @@ int cmdSysMem(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     printMemoryReport(appContext().bootArena, staticDataBytes, staticBssBytes, heaps,
                       kWifiConfigEnabled);
-    printBuildConfigFingerprint();
     return 0;
 }
 
@@ -296,7 +295,6 @@ int cmdSysMem(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 void printTaskRow(const char *label, TaskHandle_t handle) noexcept
 {
     if (handle == nullptr) {
-        cli::printKv(label, "not running");
         return;
     }
     const BaseType_t core = xTaskGetCoreID(handle);
@@ -363,27 +361,23 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         const uint32_t cpu = appContext().oled.recentPerf().cpuX10(oled::kPerfWindowMs);
         cli::printKv("oled_cpu_pct", "%" PRIu32 ".%" PRIu32, cpu / kTenths, cpu % kTenths);
     }
-    printTaskRow("console", xTaskGetCurrentTaskHandle());
+    printTaskRow("console", xTaskGetHandle("console"));
+    printTaskRow("ws_cli", xTaskGetHandle("ws_cli"));
     // 蓝牙/系统任务（名称取自 IDF：btc_task.c、btu_init.c、timers.c、esp_timer.c）；
     // 仅 BT 模式存在 BTU/BTC/btController，用于核对 M1 下调栈后的实际余量。
     printTaskRow("BTU_TASK", xTaskGetHandle("BTU_TASK"));
     printTaskRow("BTC_TASK", xTaskGetHandle("BTC_TASK"));
     printTaskRow("btController", xTaskGetHandle("btController"));
     printTaskRow("hciT", xTaskGetHandle("hciT"));
-#if defined(RTK_CA_DIAG)
     // HTTP/Wi-Fi 配置模式任务（名称取自 IDF：httpd_main.c、tcpip.c、wifi、event loop）。
     printTaskRow("httpd", xTaskGetHandle("httpd"));
     printTaskRow("tiT", xTaskGetHandle("tiT"));
     printTaskRow("wifi", xTaskGetHandle("wifi"));
     printTaskRow("sys_evt", xTaskGetHandle("sys_evt"));
-#endif
     printTaskRow("Tmr Svc", xTaskGetHandle("Tmr Svc"));
     printTaskRow("esp_timer", xTaskGetHandle("esp_timer"));
     printTaskRow("ipc0", xTaskGetHandle("ipc0"));
     printTaskRow("ipc1", xTaskGetHandle("ipc1"));
-#if defined(RTK_CA_DIAG)
-    printCaDiag();
-#endif
     printTaskRow("idle0", xTaskGetIdleTaskHandleForCore(0));
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     printTaskRow("idle1", xTaskGetIdleTaskHandleForCore(1));
@@ -443,6 +437,12 @@ constexpr std::array<cli::Verb, 6U> kStatusVerbs{{
     {"sys", nullptr, "heap, uptime and executor stats", detail::cmdStatusSys},
     {"all", nullptr, "full status of all sections", detail::cmdStatusAll},
 }};
+constexpr std::array kProductionStatusVerbs{
+    cli::Verb{"overview", nullptr, "one-screen overview (default)", detail::cmdStatusOverview},
+    cli::Verb{"gnss", nullptr, "GNSS state, pipe, app ring and obs", detail::cmdStatusGnss},
+    cli::Verb{"sys", nullptr, "heap, uptime and executor stats", detail::cmdStatusSys},
+    cli::Verb{"all", nullptr, "full status of all sections", detail::cmdStatusAll},
+};
 
 constexpr std::array<cli::Verb, 1U> kLogVerbs{{
     {"level", "<tag|*> <E|W|I|N>", "set IDF log level (max INFO)", cmdLogLevel},
@@ -458,9 +458,19 @@ constexpr std::array kSysVerbs{
     cli::Verb{"tasks", nullptr,
               "known task cores, priorities and stack HWM (incl. BT/system tasks)", cmdSysTasks},
     cli::Verb{"reboot", nullptr, "print OK, wait 100 ms and restart", cmdSysReboot},
-#if defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) && defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+#if (defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) ||                                                    \
+     (defined(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION) && defined(CONFIG_RTK_WS_CONSOLE))) &&        \
+    defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
     cli::Verb{"coredump", "[info|dump|erase yes]", "inspect, export or erase flash core dump",
               detail::cmdCoreDump},
+#endif
+};
+constexpr std::array kProductionSysVerbs{kSysVerbs[0], kSysVerbs[1], kSysVerbs[5], kSysVerbs[6]
+#if (defined(CONFIG_RTK_CONSOLE_PROFILE_DEV) ||                                                    \
+     (defined(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION) && defined(CONFIG_RTK_WS_CONSOLE))) &&        \
+    defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH)
+                                         ,
+                                         kSysVerbs[7]
 #endif
 };
 
@@ -524,6 +534,9 @@ std::span<const cli::Cmd> systemCmds() noexcept
 
 std::span<const cli::Verb> statusVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionStatusVerbs;
+    }
     return kStatusVerbs;
 }
 
@@ -534,6 +547,9 @@ std::span<const cli::Verb> logVerbs() noexcept
 
 std::span<const cli::Verb> sysVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionSysVerbs;
+    }
     return kSysVerbs;
 }
 

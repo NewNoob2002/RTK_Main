@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "AppContext.hpp"
+#include "app/ConsoleProfile.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/Charger.hpp"
 #include "cli/Out.hpp"
@@ -227,6 +228,7 @@ constexpr std::array<cli::Verb, 5U> kPowerVerbs{{
     {"simbat", "<0-100|off>", "inject simulated battery percent for HIL low-battery test",
      &cmdPowerSimBat},
 }};
+constexpr std::array kProductionPowerVerbs{kPowerVerbs[0], kPowerVerbs[1]};
 
 /**
  * @brief 分派 power 子命令，缺省显示 power status
@@ -258,6 +260,9 @@ std::span<const cli::Cmd> powerCmds() noexcept
 
 std::span<const cli::Verb> powerVerbs() noexcept
 {
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return kProductionPowerVerbs;
+    }
     return kPowerVerbs;
 }
 

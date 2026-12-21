@@ -161,6 +161,49 @@ esp_err_t enableUartTxBuffer() noexcept
     return ESP_OK;
 }
 // NOLINTEND(readability-function-size, readability-function-cognitive-complexity)
+
+esp_err_t initUartPassiveOutput() noexcept
+{
+#if CONFIG_RTK_CONSOLE_UART_TX_BUF > 0
+    const auto port = static_cast<uart_port_t>(CONFIG_RTK_CONSOLE_UART_NUM);
+    if (uart_is_driver_installed(port)) {
+        (void)uart_wait_tx_done(port, pdMS_TO_TICKS(kTxDrainTimeoutMs));
+        (void)uart_driver_delete(port);
+    }
+    uart_config_t cfg{};
+    cfg.baud_rate = CONFIG_RTK_CONSOLE_UART_BAUD;
+    cfg.data_bits = UART_DATA_8_BITS;
+    cfg.parity = UART_PARITY_DISABLE;
+    cfg.stop_bits = UART_STOP_BITS_1;
+    cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
+#if SOC_UART_SUPPORT_REF_TICK
+    cfg.source_clk =
+        (CONFIG_RTK_CONSOLE_UART_BAUD > kRefTickMaxBaud) ? UART_SCLK_DEFAULT : UART_SCLK_REF_TICK;
+#else
+    cfg.source_clk = UART_SCLK_DEFAULT;
+#endif
+    esp_err_t err = uart_param_config(port, &cfg);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = uart_set_pin(port, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
+                       UART_PIN_NO_CHANGE);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = uart_driver_install(port, static_cast<int>(kConsoleRxBufBytes),
+                              CONFIG_RTK_CONSOLE_UART_TX_BUF, 0, nullptr, kUartIntrFlags);
+    if (err != ESP_OK) {
+        return err;
+    }
+    uart_vfs_dev_use_driver(port);
+    if (uart_vfs_dev_port_set_tx_line_endings(port, ESP_LINE_ENDINGS_CRLF) != 0) {
+        return ESP_FAIL;
+    }
+    installUartSink();
+#endif
+    return ESP_OK;
+}
 #endif
 
 } // namespace detail
