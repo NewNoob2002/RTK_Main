@@ -333,7 +333,8 @@ private:
     uint32_t bootBiasStartMv_ = 0U; // mV，计时起点的默认偏置
     uint32_t bootBiasNowMv_ = 0U;   // mV，最近一次按时间衰减后的默认偏置，供接续记录
     std::optional<uint32_t> readySinceMs_{};
-    LowBatteryTimer lowDropTimer_{}; // 显示直降独立计时，不影响 PW1
+    std::optional<uint32_t> reboundSinceMs_{}; // 放电回温/卸载慢回弹计时
+    LowBatteryTimer lowDropTimer_{};           // 显示直降独立计时，不影响 PW1
     BatteryEstimate estimate_{};
     uint8_t prePct_ = kBatteryPctUnknown;
     bool usbPrev_ = false;

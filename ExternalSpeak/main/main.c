@@ -870,7 +870,15 @@ static void control_task(void *unused)
         const TickType_t now = xTaskGetTickCount();
         if (now - last_sample >= pdMS_TO_TICKS(POWER_SAMPLE_MS)) {
             last_sample = now;
-            s_power = power_read();
+            const power_status_t sample = power_read();
+            if (s_tone != ALARM_TONE_SILENT && s_power.battery_pct != POWER_BATTERY_UNKNOWN) {
+                // 鸣响/试响期间功放大电流拉低 VBAT，保留空闲时的电池电压与百分比避免电量跳变。
+                s_power.on_mv = sample.on_mv;
+                s_power.usb_present = sample.usb_present;
+                s_power.charging = sample.charging;
+            } else {
+                s_power = sample;
+            }
             if (s_mode == MODE_CHARGE) {
                 if (s_power.on_mv >= POWER_ON_THRESHOLD_MV) {
                     esp_restart();

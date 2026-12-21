@@ -515,14 +515,15 @@ void testI2cBatteryEstimate() noexcept
     CHECK(sample(62000U, estimateIn(4200U, true)).pct == 39U);
     const auto idle = sample(64000U, estimateIn(4200U, true, true, 0U));
     CHECK(!idle.charging && !idle.chargeFull && idle.pct == 39U);
-    // CHRG_STAT=0 且电池掉电时按放电限速缓降，不冻结在高位。
-    CHECK(sample(79000U, estimateIn(3600U, true, false, 0U)).pct == 38U);
-    const auto full = sample(81000U, estimateIn(4200U, true, false, 3U));
+    // CHRG_STAT=0 且电池掉电时按放电限速（90 s/1%，自 62000 ms 起算）缓降，不冻结在高位。
+    CHECK(sample(151999U, estimateIn(3600U, true, false, 0U)).pct == 39U);
+    CHECK(sample(152000U, estimateIn(3600U, true, false, 0U)).pct == 38U);
+    const auto full = sample(156000U, estimateIn(4200U, true, false, 3U));
     CHECK(!full.charging && full.chargeFull && full.pct == 100U);
-    CHECK(bars.view(81000U).bars == 5U && bars.nextWakeMs(81000U) == UINT32_MAX);
-    CHECK(sample(83000U, estimateIn(4200U, true)).chargeFull);
-    CHECK(!sample(83001U, estimateIn(4200U, false, false, 3U)).chargeFull);
-    const auto replug = sample(84000U, estimateIn(4200U, true));
+    CHECK(bars.view(156000U).bars == 5U && bars.nextWakeMs(156000U) == UINT32_MAX);
+    CHECK(sample(158000U, estimateIn(4200U, true)).chargeFull);
+    CHECK(!sample(158001U, estimateIn(4200U, false, false, 3U)).chargeFull);
+    const auto replug = sample(159000U, estimateIn(4200U, true));
     CHECK(!replug.charging && !replug.chargeFull && replug.pct == 99U);
 }
 
@@ -543,18 +544,19 @@ void testI2cChargeNoFakeRise() noexcept
     CHECK(est.update(kKind, 370000U, estimateIn(4004U, false)).pct == before);
     CHECK(est.update(kKind, 430000U, estimateIn(4004U, false)).pct == batteryPercent(4004U));
 
-    // 读数低于显示值：保持 60 s 后每 15 s 只降 1%，不整段跳回。
+    // 读数低于显示值：保持 60 s 后按 90 s/1% 缓降，不整段跳回。
     BatteryEstimator down{};
     CHECK(down.update(kKind, 0U, estimateIn(4050U, false)).pct == 90U);
     CHECK(down.update(kKind, 2000U, estimateIn(4252U, true, false, 2U)).pct == 90U);
     CHECK(down.update(kKind, 10000U, estimateIn(4000U, false)).pct == 90U);
     CHECK(down.update(kKind, 69999U, estimateIn(4000U, false)).pct == 90U);
-    CHECK(down.update(kKind, 70000U, estimateIn(4000U, false)).pct == 89U);
-    CHECK(down.update(kKind, 84999U, estimateIn(4000U, false)).pct == 89U);
-    CHECK(down.update(kKind, 85000U, estimateIn(4000U, false)).pct == 88U);
+    CHECK(down.update(kKind, 99999U, estimateIn(4000U, false)).pct == 90U);
+    CHECK(down.update(kKind, 100000U, estimateIn(4000U, false)).pct == 89U);
+    CHECK(down.update(kKind, 189999U, estimateIn(4000U, false)).pct == 89U);
+    CHECK(down.update(kKind, 190000U, estimateIn(4000U, false)).pct == 88U);
 
     // 芯片判满（CHRG_STAT=3）后显示 100%。
-    CHECK(down.update(kKind, 110000U, estimateIn(4200U, true, false, 3U)).pct == 100U);
+    CHECK(down.update(kKind, 210000U, estimateIn(4200U, true, false, 3U)).pct == 100U);
 }
 
 /** @brief 验证 STAT 连续去抖、门槛电压、反跳复位与时钟回绕。 */
@@ -752,7 +754,7 @@ void testUsbAdcCv() noexcept
     }
 }
 
-/** @brief 验证拔电 60 s 保持、回绕、下降限速及放电回弹抑制。 */
+/** @brief 验证拔电 60 s 保持、回绕、90 s 下降限速及短期放电回弹抑制。 */
 void testBatteryEstimateDischarge() noexcept
 {
     constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
@@ -761,32 +763,34 @@ void testBatteryEstimateDischarge() noexcept
     const auto plugged = est.update(kKind, kUnplug - 1U, estimateIn(4200U, true));
     CHECK(est.update(kKind, kUnplug, estimateIn(3800U, false)).pct == plugged.pct);
     CHECK(est.update(kKind, kUnplug + 59999U, estimateIn(3750U, false)).pct == plugged.pct);
-    // 保持结束后读数低于显示值：不整段跳回，每 15 s 降 1%。
+    // 保持结束后读数低于显示值：不整段跳回，每 90 s 降 1%。
     const auto first = static_cast<uint8_t>(plugged.pct - 1U);
-    CHECK(est.update(kKind, kUnplug + 60000U, estimateIn(3750U, false)).pct == first);
-    CHECK(est.update(kKind, kUnplug + 74999U, estimateIn(3670U, false)).pct == first);
-    CHECK(est.update(kKind, kUnplug + 75000U, estimateIn(3670U, false)).pct == first - 1U);
-    // 放电回弹到高于显示值的读数也不回升。
-    CHECK(est.update(kKind, kUnplug + 90000U, estimateIn(4150U, false)).pct == first - 1U);
-    CHECK(est.update(kKind, kUnplug + 90001U, estimateIn(3390U, false)).pct == first - 1U);
-    CHECK(est.update(kKind, kUnplug + 100001U, estimateIn(3390U, false)).pct == 5U);
+    CHECK(est.update(kKind, kUnplug + 89999U, estimateIn(3750U, false)).pct == plugged.pct);
+    CHECK(est.update(kKind, kUnplug + 90000U, estimateIn(3750U, false)).pct == first);
+    CHECK(est.update(kKind, kUnplug + 179999U, estimateIn(3670U, false)).pct == first);
+    CHECK(est.update(kKind, kUnplug + 180000U, estimateIn(3670U, false)).pct == first - 1U);
+    // 短期放电回弹到高于显示值的读数不立即回升；连续低电满 30 s 后直降。
+    CHECK(est.update(kKind, kUnplug + 195000U, estimateIn(4150U, false)).pct == first - 1U);
+    CHECK(est.update(kKind, kUnplug + 195001U, estimateIn(3390U, false)).pct == first - 1U);
+    CHECK(est.update(kKind, kUnplug + 225000U, estimateIn(3390U, false)).pct == first - 1U);
+    CHECK(est.update(kKind, kUnplug + 225001U, estimateIn(3390U, false)).pct == 5U);
 }
 
-/** @brief 验证短时压降仍限速，连续低电跨时钟回绕满 10 s 才直接跟踪。 */
+/** @brief 验证短时压降仍限速，连续低电跨时钟回绕满 30 s 才直接跟踪。 */
 void testBatteryLowDrop() noexcept
 {
     constexpr auto kKind = ChargeDetectKind::kUsbAdcOnly;
     constexpr uint32_t kStart = UINT32_MAX - 5000U;
     constexpr BatteryEstimateInput kLow{.rawPct = 5U};
     BatteryEstimator est{};
-    CHECK(est.update(kKind, kStart - 15000U, {.rawPct = 50U}).pct == 50U);
-    CHECK(est.update(kKind, kStart - 14000U, kLow).pct == 50U);
-    CHECK(est.update(kKind, kStart - 13000U, {.rawPct = 60U}).pct == 50U);
+    CHECK(est.update(kKind, kStart - 90000U, {.rawPct = 50U}).pct == 50U);
+    CHECK(est.update(kKind, kStart - 89000U, kLow).pct == 50U);
+    CHECK(est.update(kKind, kStart - 88000U, {.rawPct = 60U}).pct == 50U);
     CHECK(est.update(kKind, kStart, kLow).pct == 49U);
-    CHECK(est.update(kKind, kStart + 9999U, kLow).pct == 49U);
+    CHECK(est.update(kKind, kStart + 29999U, kLow).pct == 49U);
     auto recovered = est;
-    CHECK(recovered.update(kKind, kStart + 10000U, {.rawPct = 60U}).pct == 49U);
-    CHECK(est.update(kKind, kStart + 10000U, kLow).pct == 5U);
+    CHECK(recovered.update(kKind, kStart + 30000U, {.rawPct = 60U}).pct == 49U);
+    CHECK(est.update(kKind, kStart + 30000U, kLow).pct == 5U);
 }
 
 /** @brief 验证阈值、未知读数和插 USB 均中断低电直降计时。 */
@@ -797,14 +801,39 @@ void testBatteryLowDropReset() noexcept
     BatteryEstimator est{};
     CHECK(est.update(kKind, 0U, {.rawPct = 50U}).pct == 50U);
     CHECK(est.update(kKind, 1U, kLow).pct == 50U);
-    CHECK(est.update(kKind, 9000U, {.rawPct = 10U}).pct == 50U);
-    CHECK(est.update(kKind, 10001U, kLow).pct == 50U);
-    CHECK(est.update(kKind, 18000U, {}).pct == kBatteryPctUnknown);
-    CHECK(est.update(kKind, 20001U, kLow).pct == 49U);
-    CHECK(est.update(kKind, 29000U, {.rawPct = 5U, .usbPresent = true}).pct == 49U);
-    CHECK(est.update(kKind, 40000U, {.rawPct = 5U, .usbPresent = true}).pct == 49U);
-    CHECK(est.update(kKind, 40001U, kLow).pct == 49U);
-    CHECK(est.update(kKind, 100001U, kLow).pct == 5U);
+    CHECK(est.update(kKind, 29000U, {.rawPct = 10U}).pct == 50U);
+    CHECK(est.update(kKind, 30001U, kLow).pct == 50U);
+    CHECK(est.update(kKind, 58000U, {}).pct == kBatteryPctUnknown);
+    CHECK(est.update(kKind, 90001U, kLow).pct == 49U);
+    CHECK(est.update(kKind, 119000U, {.rawPct = 5U, .usbPresent = true}).pct == 49U);
+    CHECK(est.update(kKind, 130000U, {.rawPct = 5U, .usbPresent = true}).pct == 49U);
+    CHECK(est.update(kKind, 130001U, kLow).pct == 49U);
+    CHECK(est.update(kKind, 190001U, kLow).pct == 5U);
+}
+
+/** @brief 验证低温 5 min 压降缓降与回室回温 ≥10% 持续 3 min 慢回弹及 <10% 死区抑制。 */
+void testBatteryColdDischargeAndRebound() noexcept
+{
+    constexpr auto kKind = ChargeDetectKind::kI2cCharger;
+    BatteryEstimator est{};
+    CHECK(est.update(kKind, 0U, estimateIn(3940U, false)).pct == 80U);
+    // 室外低温持续压降 5 min（原始查表 30%）：90 s/1% 限速，5 min 内最多降 3% 到 77%。
+    uint8_t cur = 80U;
+    for (uint32_t t = 10000U; t <= 300000U; t += 10000U) {
+        cur = est.update(kKind, t, estimateIn(3600U, false)).pct;
+    }
+    CHECK(cur == 77U);
+    // 差值 <10%（86% vs 77%，差 9%）即使持续 10 min 也不回弹。
+    for (uint32_t t = 310000U; t <= 910000U; t += 60000U) {
+        CHECK(est.update(kKind, t, {.rawPct = 86U}).pct == 77U);
+    }
+    // 回室回温后原始值持续高于显示值 ≥10%（90% vs 77%）：满 3 min 缓升 1%，再满 3 min 再升 1%。
+    const uint32_t warmStart = 1000000U;
+    CHECK(est.update(kKind, warmStart, {.rawPct = 90U}).pct == 77U);
+    CHECK(est.update(kKind, warmStart + 179999U, {.rawPct = 90U}).pct == 77U);
+    CHECK(est.update(kKind, warmStart + 180000U, {.rawPct = 90U}).pct == 78U);
+    CHECK(est.update(kKind, warmStart + 359999U, {.rawPct = 90U}).pct == 78U);
+    CHECK(est.update(kKind, warmStart + 360000U, {.rawPct = 90U}).pct == 79U);
 }
 
 /** @brief 验证低电计时边界、USB 插入/样本失效复位及毫秒回绕。 */
@@ -1118,26 +1147,26 @@ void testPhysicalReplayTrajectories() noexcept
         }
     }
 
-    // 轨迹 2：室外 5 s 瞬态拉流压降 (< 10%) 恢复不锁低电；持续 10 s 真实低电立刻跟踪。
+    // 轨迹 2：室外 15 s 瞬态拉流压降 (< 10%) 恢复不锁低电；持续 30 s 真实低电立刻跟踪。
     {
         constexpr auto kKind = ChargeDetectKind::kI2cCharger;
         BatteryEstimator est{};
         CHECK(est.update(kKind, 0U, estimateIn(3750U, false)).pct == 60U);
-        for (uint32_t t = 1000U; t <= 5000U; t += 1000U) {
+        for (uint32_t t = 1000U; t <= 15000U; t += 1000U) {
             CHECK(est.update(kKind, t, estimateIn(3380U, false)).pct >= 59U);
         }
-        // 5 s 后恢复正常电压：保持高位，未锁低电。
-        CHECK(est.update(kKind, 6000U, estimateIn(3750U, false)).pct >= 59U);
-        // 持续 10 s 真低电：满 10 s 立即直降到真实低电值。
+        // 15 s 后恢复正常电压：保持高位，未锁低电。
+        CHECK(est.update(kKind, 16000U, estimateIn(3750U, false)).pct >= 59U);
+        // 持续 30 s 真低电：满 30 s 立即直降到真实低电值。
         const uint32_t dropStart = 20000U;
-        for (uint32_t t = 0U; t < 10000U; t += 1000U) {
+        for (uint32_t t = 0U; t < 30000U; t += 1000U) {
             CHECK(est.update(kKind, dropStart + t, estimateIn(3380U, false)).pct > 10U);
         }
-        CHECK(est.update(kKind, dropStart + 10000U, estimateIn(3380U, false)).pct ==
+        CHECK(est.update(kKind, dropStart + 30000U, estimateIn(3380U, false)).pct ==
               batteryPercent(3380U));
     }
 
-    // 轨迹 3：充电 10 min 后拔电 180 s，前 60 s 稳态保持，之后按 15 s/1% 缓降，不瞬间跌穿。
+    // 轨迹 3：充电 10 min 后拔电 360 s，前 60 s 稳态保持，之后按 90 s/1% 缓降，不瞬间跌穿。
     {
         constexpr auto kKind = ChargeDetectKind::kI2cCharger;
         BatteryEstimator est{};
@@ -1151,7 +1180,7 @@ void testPhysicalReplayTrajectories() noexcept
         CHECK(est.update(kKind, unplugAt, estimateIn(3750U, false)).pct == startPct);
         CHECK(est.update(kKind, unplugAt + 59999U, estimateIn(3750U, false)).pct == startPct);
         uint8_t prev = startPct;
-        for (uint32_t dt = 60000U; dt <= 180000U; dt += 15000U) {
+        for (uint32_t dt = 90000U; dt <= 360000U; dt += 90000U) {
             const uint8_t cur = est.update(kKind, unplugAt + dt, estimateIn(3750U, false)).pct;
             CHECK(cur == prev - 1U || cur == batteryPercent(3750U));
             prev = cur;
@@ -1208,6 +1237,7 @@ int main()
     testBatteryEstimateDischarge();
     testBatteryLowDrop();
     testBatteryLowDropReset();
+    testBatteryColdDischargeAndRebound();
     testLowBatteryTimer();
     testBatteryBarsLatchAndBoundaries();
     testBatteryBarsDischargeHysteresis();

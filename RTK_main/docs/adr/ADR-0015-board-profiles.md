@@ -145,4 +145,5 @@ ID 窗口登记：
 | B2 | P2 按键与关机（§2.4 关机协议），任务卡已清理，见 git 历史；报告 `docs/reports/B2-power-key.md` | 已实现，分支 `feat/b2-power-key`（`612ff8a`）；2026-11-23 主路径 HIL PASS，已合入 main（`00f73c2`） |
 | B3 | 充电芯片探测、GPIO27 USB 检测、电池 ADC、低电关机 | 已合入 main（`d2d4f44`），报告 `docs/reports/B3-charger-usb-battery.md` |
 | OL1–OL6 | P2 OLED 显示与表盘 UI（ADR-0020） | 已合入 main（`2eb65ba`、`c2e9293`），2026-11-25 HIL 通过 |
+| 低温放电优化 | `BatteryEstimator` 放电限速 15 s→90 s/1%、低电直降去抖 10 s→30 s、回温/卸载 ≥10% 持续 3 min 慢回弹 1%，`PowerModule` 20 点 ADC 改取 `[10..15]` 上半稳健均值抑制 4G 脉冲压降 | 待合入 |
 | 后续 | 4G、蜂鸣器/马达/LED、IMU；引入按 `features` 启停模块 | 未开始 |
