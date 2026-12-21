@@ -59,12 +59,15 @@ static uint32_t now_ms(void)
 }
 
 /**
- * @brief 计算当前生效的提示音音量（取提示音上限与主音量较小值）
+ * @brief 计算当前生效的提示音音量（取提示音上限与当前报警输出音量较小值）
  * @retval 0～100
+ * @note 报警输出音量取 link_volume()：v2 会话为 P2 经 0xB3 下发的音量，否则为本机音量；
+ *       保证提示音不会比报警更响。
  */
 static uint8_t effective_prompt_volume(void)
 {
-    return s_prompt_volume < s_volume ? s_prompt_volume : s_volume;
+    const uint8_t alarm_volume = link_volume(s_volume);
+    return s_prompt_volume < alarm_volume ? s_prompt_volume : alarm_volume;
 }
 
 /**
