@@ -118,6 +118,69 @@ RTK 已将 `kLimitsSounds` 提至 4，MQTT 与网页档案编辑共用该上限�
 4. **E3 组件迁移**：PowerLogic / Charger 迁组件，喇叭接入电量与充电状态。
 5. **E4 低功耗**：功能全部完成后按官方文档调优。
 
+## 本地提示音（SPK2，已实施）
+
+ExternalSpeak 在 switches / pairing / connection / power 等本机事件时播放一次性短乐音，**不影响报警业务**：不改报警器协议（`alarm_protocol.md`），不改 0x41 `local_state` 语义，P2 侧代码不改。
+
+### 优先级
+
+从高到低：RTK 报警（0x40 `level > 0`）> 试响（0xB4 / 控制台 / DBG1 `TEST_TONE`）> 断链本地报警 > 提示音。
+
+- 高优先级音型出现时，调度器（`ExternalSpeak/main/Prompt.c`）与音频任务（`Audio.c`）双保险立即中止当前提示并清空队列，结束后不补播。
+- 高优先级音型活跃期间新提示音入队即丢弃，`SHUTDOWN` 除外（关机流程先停止报警音型再播放关机提示）。
+- 音频任务仍按 128 帧（约 2.9 ms）分块检查命令，沿用 `BOOST_MS` / `IDLE_MS` 功放电源时序。
+
+### 事件表与最终参数（全部非停顿段 500–1500 Hz，总时长 ≤ 1000 ms）
+
+| id | 触发点 | 段序列 `{Hz, ms}` | 总时长 | 限频 / 状态 |
+|---|---|---|---|---|
+| `BOOT` | 正常模式 `audio_start` + `link_init` 之后 | `523/120, 0/20, 659/120, 0/20, 784/120` | 400 ms | 一次 |
+| `SHUTDOWN` | `switch_off()`、U3 关断确认（非仅充电模式） | `784/120, 0/20, 659/120, 0/20, 523/160` | 440 ms | 一次，最多等 800 ms |
+| `NO_TARGET` | 正常模式且无目标 | `660/150` | 150 ms | 状态型：每 30 s，上限 5 min |
+| `PAIRING` | 设置新目标后至首次 `accepted` 或失败/超时 | `880/80` | 80 ms | 状态型：每 3 s，上限 60 s |
+| `PAIR_OK` | 该目标首次 HELLO `accepted=1` | `660/100, 0/20, 990/140` | 260 ms | 一次 |
+| `PAIR_FAIL` | `accepted=0`、`EVENT_AUTH_CMPL` 失败、认证超时 | `520/120, 0/80, 520/120` | 320 ms | 10 s |
+| `CONNECTED` | 已配对目标再次 `accepted=1` | `990/80, 0/60, 990/80` | 220 ms | 5 s |
+| `DISCONNECTED` | 已接受会话意外断开（排除 0xB5 事件 1/2、解绑、关机） | `880/100, 0/20, 660/140` | 260 ms | 10 s |
+| `UNPAIRED` | 0xB5 事件 3、控制台 `unpair`、DBG1 `BT_UNPAIR` | `990/150, 0/20, 740/150, 0/20, 520/220` | 560 ms | 一次 |
+| `RTK_PAIR_WIN` | 0xB5 事件 4（仅本地映射） | `1320/60` | 60 ms | 10 s |
+| `LOW_BATT` | 非充电且电量 ≤ 15%（充电或 ≥ 20% 解除） | `500/90, 0/70, 500/90, 0/70, 500/90` | 410 ms | 状态型：每 5 min，上限 30 min |
+| `CHARGE_IN` | `charging` 上升沿 | `784/100` | 100 ms | 30 s |
+| `CHARGE_FULL` | USB 在位且 `charging` 下降沿 | `784/90, 0/60, 784/90` | 240 ms | 30 s |
+
+- 0xB5 事件 1/2（P2 关机/重启）不播提示，也不播 `DISCONNECTED`。
+- 仅充电模式（`MODE_CHARGE`）不播开机和关机提示。
+- 为满足 500–1500 Hz 频率约束（与报警音 1.6–2.5 kHz 明显区分），任务卡建议的 400 Hz（`PAIR_FAIL`）与 440 Hz（`UNPAIRED`/`LOW_BATT`）分别微调至 520 Hz 与 500 Hz。
+
+### 关机时序
+
+1. `link_stop()` 停止链路并清除报警状态；
+2. 置 `s_tone = ALARM_TONE_SILENT`；
+3. 若为正常模式且音频就绪、生效提示音音量 > 0，投递 `PROMPT_SHUTDOWN` 并轮询 `audio_prompt_done_seq()`，最多等待 800 ms（超时或播完立即继续）；
+4. 调用 `audio_shutdown()` 关断功放与升压，再执行 `power_press_off()`（软件关机）或 `esp_restart()`（U3 关断）。
+
+### NVS 与 DBG1 配置键（不进 0xB3）
+
+均保存在 ExternalSpeak 本机 NVS `extspk` 命名空间：
+
+- `paired`（u8，默认 0）：当前 `target` 是否已收到过 HELLO `accepted=1`，用于区分 `PAIR_OK` 与 `CONNECTED`；换目标或解绑时清除。
+- `prompt_en`（u8，0/1，默认 1）：提示音全局开关；关闭时仅放行 `SHUTDOWN`。
+- `prompt_vol`（u8，0–100，默认 40）：提示音音量上限；生效音量取 `min(prompt_vol, volume)`，0 等同关闭。
+
+DBG1 复用 `CONFIG_LIST` / `CONFIG_GET` / `CONFIG_SET` / `CONFIG_RESET`（`total = 3`，类型统一 ValueI32）：
+
+| key | 名称 | 范围 | 默认值 | 说明 |
+|---|---|---|---|---|
+| 1 | `audio.volume` | 0–100 | 60 | 主音量（已有） |
+| 2 | `prompt.enable` | 0–1 | 1 | 提示音开关（新增，对应 `prompt_en`） |
+| 3 | `prompt.volume` | 0–100 | 40 | 提示音音量上限（新增，对应 `prompt_vol`） |
+
+`CONFIG_RESET` 同时将三个键恢复默认并写入 NVS。控制台新增 `prompt [on|off|vol <0-100>|play <id>]`。
+
+## 修订记录
+
+- 2026-12-21（SPK2）：新增“本地提示音”一节，记录优先级、事件与音效参数、关机时序、`extspk` 新 NVS 键及 DBG1 配置键 2/3。
+
 ## 后果
 
 - RTK 侧新增冻结头与报警状态组装，不改现有冻结接口；v1 报警器仍可用。

@@ -74,3 +74,28 @@ void link_scan_stop(void);
 
 /** @brief 复制当前蓝牙扫描结果，返回总条数 @note 仅控制任务 */
 uint8_t link_scan_results(bool *scanning, dbg1_scan_entry_t *out, uint8_t max_count);
+
+/** @brief 链路层产生的一次性本地提示音事件位掩码 */
+typedef enum {
+    LINK_PROMPT_NONE = 0U,
+    LINK_PROMPT_PAIR_OK = 1U << 0,
+    LINK_PROMPT_PAIR_FAIL = 1U << 1,
+    LINK_PROMPT_CONNECTED = 1U << 2,
+    LINK_PROMPT_DISCONNECTED = 1U << 3,
+    LINK_PROMPT_UNPAIRED = 1U << 4,
+    LINK_PROMPT_RTK_PAIR_WIN = 1U << 5,
+} link_prompt_event_t;
+
+/**
+ * @brief 读取并清零链路层产生的一次性提示音事件位掩码
+ * @retval link_prompt_event_t 组合掩码
+ * @note 仅控制任务调用
+ */
+uint32_t link_take_prompt_events(void);
+
+/**
+ * @brief 查询当前是否处于等待新目标配对完成的状态
+ * @retval true 正在等待首次 accepted 或失败
+ * @note 仅控制任务调用
+ */
+bool link_is_pairing(void);
