@@ -59,6 +59,9 @@ export function speakerReadouts(lang: Language, s: SpeakerStatus | undefined): (
         s.mac && s.mac !== "00:00:00:00:00:00" ? s.mac : undefined,
         s.fw || undefined,
         s.sn || undefined,
+        s.pn || undefined,
+        s.hw || undefined,
+        s.provisioned === undefined ? undefined : t(lang, s.provisioned ? "spkProvYes" : "spkProvNo"),
         s.batt !== undefined ? s.batt + "%" : undefined,
         flags.length ? flags.join(", ") : undefined,
         s.state && STATE_TEXT[s.state] ? t(lang, STATE_TEXT[s.state]!) : undefined,
@@ -128,7 +131,8 @@ export function bluetoothPage(ctx: PageContext): ShellPage {
     // 外置报警器：只读状态卡（ws-protocol.md §11），不提供设置控件。
     const spkBadge = headerBadge();
     const spkInfo = readoutList([
-        t(lang, "spkLink"), t(lang, "spkMac"), t(lang, "spkFw"), t(lang, "spkSn"), t(lang, "spkBatt"),
+        t(lang, "spkLink"), t(lang, "spkMac"), t(lang, "spkFw"), t(lang, "spkSn"), t(lang, "spkPn"),
+        t(lang, "spkHw"), t(lang, "spkProv"), t(lang, "spkBatt"),
         t(lang, "spkPower"), t(lang, "spkState"), t(lang, "spkOut"), t(lang, "spkHb"), t(lang, "spkSrc"),
         t(lang, "spkVol"), t(lang, "spkTones"), t(lang, "spkMute"), t(lang, "spkLost"), t(lang, "spkLedVib"),
     ]);

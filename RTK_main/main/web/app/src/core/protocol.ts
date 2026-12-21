@@ -57,9 +57,9 @@ export interface StatusGroups {
         readonly warn?: number;
     };
     /** External alarm speaker (read-only, ws-protocol.md §11). Omitted fields are unknown. */
-    readonly spk?: Readonly<Partial<Record<"link" | "mac" | "fw" | "sn" | "state" | "params_src", string>>> &
+    readonly spk?: Readonly<Partial<Record<"link" | "mac" | "fw" | "sn" | "pn" | "hw" | "state" | "params_src", string>>> &
         Readonly<Partial<Record<"proto" | "caps" | "tones" | "batt" | "level" | "sound" | "hb_age_s", number>>> &
-        Readonly<Partial<Record<"chg" | "usb" | "amp_fault" | "low", boolean>>> & {
+        Readonly<Partial<Record<"provisioned" | "chg" | "usb" | "amp_fault" | "low", boolean>>> & {
             readonly params?: Readonly<Partial<Record<SpeakerParamKey, number>>>;
         };
 }
@@ -451,13 +451,13 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         for (const key of SPEAKER_PARAM_KEYS) paramReaders[key] = (value: unknown) => bounded(value, 65535);
         return {
             ...fields(spk, {
-                link: stringValue, mac: stringValue, fw: stringValue, sn: stringValue, state: stringValue,
-                params_src: stringValue,
+                link: stringValue, mac: stringValue, fw: stringValue, sn: stringValue, pn: stringValue, hw: stringValue,
+                state: stringValue, params_src: stringValue,
                 proto: (value) => bounded(value, 255), caps: (value) => bounded(value, 65535),
                 tones: (value) => bounded(value, 255), batt: (value) => bounded(value, 100),
                 level: (value) => bounded(value, 255), sound: (value) => bounded(value, 255),
                 hb_age_s: (value) => bounded(value, 65535),
-                chg: boolValue, usb: boolValue, amp_fault: boolValue, low: boolValue,
+                provisioned: boolValue, chg: boolValue, usb: boolValue, amp_fault: boolValue, low: boolValue,
             }),
             ...(params && { params: fields(params, paramReaders) }),
         };

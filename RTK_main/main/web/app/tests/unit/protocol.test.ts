@@ -61,6 +61,7 @@ describe("protocol decoder", () => {
     it("decodes the read-only spk group and drops out-of-range or mistyped fields", () => {
         const spk = {
             link: "v2", mac: "AA:BB:CC:DD:EE:FF", proto: 2, caps: 369, tones: 4, fw: "ES-1.2.3", sn: "SPK0001",
+            pn: "P2-BUZ-1", hw: "V1.0", provisioned: true,
             batt: 66, state: "idle", chg: true, usb: true, amp_fault: false, low: false, level: 0, hb_age_s: 1,
             params_src: "speaker",
             params: { volume: 55, level1: 0, level2: 1, level3: 2, mute_s: 300, lost_tone: 255, delay_s: 20,
@@ -68,7 +69,8 @@ describe("protocol decoder", () => {
         };
         expect(decode({ t: "status", spk }).frame).toEqual({ t: "status", groups: { spk } });
         expect(decode({ t: "status", spk: {
-            link: "offline", batt: 101, caps: 65536, chg: 1, sound: -1, params: { volume: "80", mute_s: 65535 },
+            link: "offline", batt: 101, caps: 65536, chg: 1, provisioned: "yes", pn: 123, sound: -1,
+            params: { volume: "80", mute_s: 65535 },
         } }).frame).toEqual({ t: "status", groups: { spk: { link: "offline", params: { mute_s: 65535 } } } });
     });
 
