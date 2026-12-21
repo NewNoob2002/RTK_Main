@@ -15,7 +15,7 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 
 ## 授权
 
-- 跨工程：授权修改 `ExternalSpeak/`（`main/`、`test/host/`、`CMakeLists.txt`、`sdkconfig.defaults`、新增 `partitions.csv`）。
+- 跨工程：授权修改 `ExternalSpeak/`（`main/`、`test/host/`、`CMakeLists.txt`、`sdkconfig.defaults`、新增 `partitions.csv`，flash 大小改为 8 MB）。
 - RTK_main：授权修改 `main/`（bt_link、def、web、`main/web/app` 及其生成的 `main/web/ui`）、`tools/main_host_check/`、`test/services/`、`components/link_core/services/PhoneCompatService.cpp` 与 `private_include/PhoneCompatService.hpp`，以及文档。
 - **冻结文件**：授权修改 `RTK_main/docs/protocol/phone_protocol.md`（只限 0x45 v2 一节与 §5 表格行），并同步更新 `docs/frozen.sha256` 中该文件的哈希；提交说明写明“用户 2026-12-21 授权（SPK3 0x45 显示产品信息）”。其他冻结文件，包括 `DevProtoAlarmV2.h`，一律不改：HELLO 扩展字段在两端都用原始载荷读写。
 - 协议：授权修改 `RTK_main/docs/protocol/alarm_protocol.md`（0xB1 扩展），两端同一提交系列完成。
@@ -32,12 +32,26 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 | PN | 1–16 | `[0-9A-Za-z.-]` | 文本料号或型号 |
 | 硬件版本 | 1–16 | `[0-9A-Za-z.]` | 与 FWUP `HardwareVersion` 规则相同 |
 
-### 2. fctry 分区（ExternalSpeak）
+### 2. 8 MB 分区表（ExternalSpeak，2026-12-21 用户确认：外置喇叭全部为 8 MB flash，允许整片擦除重新规划，预留 OTA 双槽）
 
-- 新增 `ExternalSpeak/partitions.csv`，`sdkconfig.defaults` 改为自定义分区表（`CONFIG_PARTITION_TABLE_CUSTOM=y`、`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"`）。
-- 布局：`nvs`、`phy_init`、`factory` app 的**偏移和大小与当前默认表完全一致**（nvs 0x9000/0x6000，phy_init 0xF000/0x1000，factory 0x10000/1M），只在 app 之后追加 `fctry, data, nvs, 0x110000, 0x3000`。实现前用 `idf.py partition-table` 核对当前偏移，不一致就停下报告。
+- `sdkconfig.defaults`：`CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y`（替换 4MB）、`CONFIG_PARTITION_TABLE_CUSTOM=y`、`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"`。确认 `G3b-external_speak`（用 `sdkconfig.defaults` 新建配置）生效。
+- 新增 `ExternalSpeak/partitions.csv`：
+
+| 名称 | 类型 | 子类型 | 偏移 | 大小 | 说明 |
+|---|---|---|---|---|---|
+| nvs | data | nvs | 0x9000 | 0x4000 | 用户配置（extspk：目标、音量、提示音等） |
+| otadata | data | ota | 0xD000 | 0x2000 | |
+| phy_init | data | phy | 0xF000 | 0x1000 | |
+| ota_0 | app | ota_0 | 0x10000 | 0x300000 | **必须在 0x10000**：上位机纯 app 镜像固定写这里 |
+| ota_1 | app | ota_1 | 0x310000 | 0x300000 | 预留，本卡不启用 OTA 逻辑 |
+| fctry | data | nvs | 0x610000 | 0x6000 | 产品信息，独立分区 |
+| coredump | data | coredump | 0x616000 | 0x10000 | 预留；本卡不改 coredump Kconfig |
+
+  0x626000 之后约 1.8 MB 不建分区，留作后续。
+- 本卡只用 ota_0：otadata 为空（0xFF）时 bootloader 从 ota_0 启动；不启用回滚和 OTA 写入。
+- 这是破坏性布局变化：台架喇叭需要整片擦除后重刷（HIL 时用 esptool `erase_flash`，见验收）。用户 NVS 不保留。
 - 新纯 C 模块 `main/Ident.c/.h`（校验与载荷编解码，可主机测试），平台层 `main/IdentStore.c`（`nvs_flash_init_partition("fctry")` + 命名空间 `ident`，键 `sn`、`pn`、`hw`、`prov`）。
-- **分区缺失**：经 DeviceTool 只刷 app、没有刷新分区表的旧板没有 `fctry`。固件必须正常运行，产品信息报“不可配置”（GET 应答里带标志），HELLO 回退为 MAC 序列号，不得崩溃或反复重试。
+- **分区缺失**：旧布局的板子只刷了新 app、没有刷新分区表时，没有 `fctry`。固件必须正常运行，产品信息报“不可配置”（GET 应答里带标志），HELLO 回退为 MAC 序列号，不得崩溃或反复重试。
 
 ### 3. 写入语义（参照 FWUP `PRODUCT_CONFIG`）
 
@@ -99,6 +113,10 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 - `core/protocol/dbg1` 或 `products/extspeaker`：GET/SET 编解码与校验，校验规则同 §1，单元测试覆盖编解码、长度和字符集、flags。
 - `products/extspeaker/descriptor.json`：增加 `{"page":"production","id":"identity","mode":"app","dbg1":65536}` 与 `{"page":"production","id":"provision","mode":"app","dbg1":65536}`。
 - 产测页复用现有 ProvisionPanel 的交互：只读展示、格式实时校验、“已配置且一致”提示、冲突对比拦截、不可逆写入二次确认；增加 PN 字段；数据源从 FWUP 改为 ExtSpeaker 的 DBG1 后端（经产品插件分派，不改 SLAM/USBHost 的 FWUP 路径）。
+- **8 MB 与 OTA 布局适配**：
+  - `core/updater/esprom` 目前把 `FlashSize` 写死为 4 MB（`SPI_SET_PARAMS` 与越界检查都用它）。改为按产品给出 flash 大小（ExtSpeaker 为 8 MB，其他产品保持现状）；
+  - ExtSpeaker 纯 app 镜像仍写到 0x10000（ota_0），写入时同时把 otadata（0xD000，0x2000 字节）写成 0xFF，保证从 ota_0 启动；合并镜像按原样写入；
+  - 单元测试覆盖 8 MB 越界检查和 otadata 清空。
 - CLI：`devtool provision` 对 extspeaker 支持 `--device-serial --hw-version --part-number`（或等价子命令），规则同上。
 - 验证：`go test ./...`、`npm --prefix frontend test`、`npm --prefix frontend run build`。若需要重新生成 Wails 绑定（`task bindings`），把生成物一并提交。
 
@@ -114,7 +132,7 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 - HIL（另行授权，本卡不做）：
   - 双板上用 DeviceTool 写入，验证写入、重启保持、同值幂等、冲突拒绝；
   - P2 的 0x45 v2、网页、控制台显示一致；
-  - 只刷 app 的旧分区板子正常运行并报不可配置；
+  - 只刷 app 的旧布局板子正常运行并报不可配置；
   - 整片重刷后用户 NVS 保留。
 
 ## 文档影响
