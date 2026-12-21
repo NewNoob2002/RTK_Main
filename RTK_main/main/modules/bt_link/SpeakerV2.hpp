@@ -159,7 +159,7 @@ inline constexpr std::array kRoutes{
                 [](void *self, const proto::FrameView &frame, uint32_t now,
                    core::Reply &reply) noexcept { return paramsAck(self, frame, now, reply); }}};
 
-/** @brief 发送有序帧。 @param tx: 传输层。 @param id: 消息号。 @param data: 负载。 @retval true 已入队。 */
+/** @brief 发送有序帧。 @param tx: 传输层。 @param id: 消息号。 @param type: 帧类型（0xB3 回读用 QUERY，其余 SET/PUSH）。 @param data: 负载。 @retval true 已入队。 */
 inline bool send(core::Transport &tx, uint16_t id, uint8_t type,
                  std::span<const uint8_t> data) noexcept
 {

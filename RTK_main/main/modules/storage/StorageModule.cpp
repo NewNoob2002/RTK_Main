@@ -364,29 +364,37 @@ static_assert(settings::kSetSpeaker == verb(StorageVerb::kSetSpeaker));
     return {};
 }
 
+/** @brief 读取并校验 `alarm/spk` 记录。 @param boot: 启动配置。 @param[out] cfg: 成功时写入参数。
+ * @retval true 记录存在且版本、长度、载荷均有效。 @note 启动任务，可阻塞。 */
+bool readSpeakerRecord(const BootConfig &boot, spk_params_t &cfg) noexcept
+{
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
+    size_t used{};
+    if (!boot.userNvsReady || boot.safeDefaults ||
+        store::readBlob(store::kSpeakerKey, raw, used) != ESP_OK || used != raw.size()) {
+        return false;
+    }
+    const auto rec = std::bit_cast<store::SpeakerRecord>(raw);
+    return rec.ver == 1U && rec.reserved == 0U && rec.lenLo == store::SpeakerRecord::kBytes &&
+           rec.lenHi == 0U && spk_decode_params(rec.payload.data(), rec.payload.size(), &cfg);
+}
+
 /** @brief 加载喇叭参数。 @param boot: 启动配置。 @retval 有效配置或协议默认值。 @note 启动任务，可阻塞。 */
 spk_params_t loadSpeaker(const BootConfig &boot) noexcept
 {
     spk_params_t cfg = SPK_DEFAULTS;
-    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
-    size_t used{};
-    if (boot.userNvsReady && !boot.safeDefaults &&
-        store::readBlob(store::kSpeakerKey, raw, used) == ESP_OK && used == raw.size()) {
-        const auto rec = std::bit_cast<store::SpeakerRecord>(raw);
-        if (rec.ver == 1U && rec.reserved == 0U && rec.lenLo == store::SpeakerRecord::kBytes &&
-            rec.lenHi == 0U) {
-            static_cast<void>(spk_decode_params(rec.payload.data(), rec.payload.size(), &cfg));
-        }
+    spk_params_t stored{};
+    if (readSpeakerRecord(boot, stored)) {
+        cfg = stored;
     }
     return cfg;
 }
 
+/** @brief P2 是否显式设置过喇叭参数（`alarm/spk` 记录存在且有效，与 loadSpeaker 同一校验）。 @param boot: 启动配置。 @retval true 显式设置过。 @note 启动任务，可阻塞。 */
 bool hasSpeakerParams(const BootConfig &boot) noexcept
 {
-    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
-    size_t used{};
-    return boot.userNvsReady && !boot.safeDefaults &&
-           store::readBlob(store::kSpeakerKey, raw, used) == ESP_OK && used == raw.size();
+    spk_params_t ignored{};
+    return readSpeakerRecord(boot, ignored);
 }
 constexpr uint32_t kDebounceMs = 500;
 constexpr uint32_t kRetryMaxMs = 30000;
