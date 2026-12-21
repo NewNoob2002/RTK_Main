@@ -79,14 +79,18 @@ DispatchResult handleSpeakerStatus(void *self, const proto::FrameView &frame, ui
                                    Reply &reply) noexcept
 {
     const auto &ops = static_cast<const PhoneCompatService *>(self)->ops;
+    constexpr std::array<uint8_t, 2U> kFailCode{2U, 2U};
     if (frame.type == proto::msg_type::kSet) {
-        return build(frame, proto::msg_type::kSetRes, std::array<uint8_t, 2U>{2U, 2U}, reply);
+        return build(frame, proto::msg_type::kSetRes, kFailCode, reply);
     }
     if (frame.type != proto::msg_type::kQuery) {
         return DispatchResult::kDenied;
     }
-    const auto payload =
-        (ops.readSpeakerStatus != nullptr) ? ops.readSpeakerStatus(ops.ctx) : PhoneSpeakerStatus{};
+    // 未接入数据源（无蓝牙链路模块的装配）按“不支持”回 02 02。
+    if (ops.readSpeakerStatus == nullptr) {
+        return build(frame, proto::msg_type::kQueryRes, kFailCode, reply);
+    }
+    const PhoneSpeakerStatus payload = ops.readSpeakerStatus(ops.ctx);
     return build(frame, proto::msg_type::kQueryRes, payload, reply);
 }
 constexpr size_t kPppReplyLen = 4U;

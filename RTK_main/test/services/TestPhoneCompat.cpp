@@ -81,6 +81,7 @@ struct Store {
     uint32_t lastResetNow = 0U;
     bool wifiSupported = true;
     bool wifiAccept = true;
+    mutable unsigned speakerReads = 0U; // const 读回调计数（仅测试替身）
     unsigned wifiCalls = 0U;
     uint32_t lastWifiNow = 0U;
 };
@@ -183,6 +184,15 @@ core::services::PhoneCompatOps makeOps(Store &store)
                 ++state.wifiCalls;
                 state.lastWifiNow = nowMs;
                 return state.wifiAccept;
+            },
+        .readSpeakerStatus =
+            [](const void *ctx) noexcept {
+                ++static_cast<const Store *>(ctx)->speakerReads;
+                core::PhoneSpeakerStatus out{};
+                out[0] = 1U;
+                out[1] = 3U;
+                out[63] = 0xA5U;
+                return out;
             },
     };
 }
@@ -799,6 +809,29 @@ void testWifiControl()
                      core::DispatchResult::kDenied);
 }
 
+/** @brief 覆盖 SPK1 0x45：Nav/Survey 查询返回 64 B 原样载荷；SET 一律 02 02；ALARM 角色拒绝；无数据源回 02 02。 */
+void testSpeakerStatusQuery()
+{
+    RouterFixture f{};
+    std::array<uint8_t, 64U> expected{};
+    expected[0] = 1U;
+    expected[1] = 3U;
+    expected[63] = 0xA5U;
+    for (const uint8_t sender : {kNav, kSurvey}) {
+        f.expectReply(sender, 0x45U, kQuery, {}, kQueryRes, expected);
+    }
+    // 请求多余字节（如 [00]）忽略。
+    f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes, expected);
+    TEST_ASSERT_EQUAL_UINT(3U, f.store.speakerReads);
+    // 只查询：SET 不读取、不修改任何状态，回 02 02。
+    f.expectReply(kNav, 0x45U, kSet, std::array<uint8_t, 2U>{1U, 80U}, kSetRes, kFail);
+    TEST_ASSERT_EQUAL_UINT(3U, f.store.speakerReads);
+    TEST_ASSERT_TRUE(f.router.handle(core::Role::kAlarm, {.msgId = 0x45U}, 0U, f.reply) ==
+                     core::DispatchResult::kDenied);
+    f.phone.ops.readSpeakerStatus = nullptr;
+    f.expectReply(kNav, 0x45U, kQuery, {}, kQueryRes, kFail);
+}
+
 /** @brief 覆盖 RU1-02/03：F9P 手机 0x06 强制开启 GPS 与按固件掩码 SBAS（HPG 1.12 拒绝/遮蔽、1.13+ 允许）。 */
 void testF9pSatMaskCapsAndSbasGate()
 {
@@ -1250,6 +1283,7 @@ int main()
     RUN_TEST(testDualAppMessagesAndPppGate);
     RUN_TEST(testDeferredRepliesAndDisconnectCancel);
     RUN_TEST(testWifiControl);
+    RUN_TEST(testSpeakerStatusQuery);
     RUN_TEST(testF9pSatMaskCapsAndSbasGate);
     RUN_TEST(testGsmProbeWaitWindow);
     RUN_TEST(testThingsboardVersions);
