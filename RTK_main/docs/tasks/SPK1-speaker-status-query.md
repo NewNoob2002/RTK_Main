@@ -1,6 +1,6 @@
 # 任务卡 SPK1 — 外置报警器状态查询（Nav 0x45 + 网页只读显示）
 
-状态：待执行（规划已由用户 2026-12-21 确认）
+状态：待 HIL（实现完成 2026-12-21；Codex 完成前三笔，Claude 收尾，见“实施记录”）
 分支：`feat/spk-status-query`（独立 worktree `../RTK_Main-spk`）
 
 ## 目标
@@ -112,3 +112,10 @@ Nav App 和网页能看到外置报警器（ExternalSpeak）的状态：是否�
 - `docs/adr/ADR-0030`：`spk.*` 读取语义（生效值与来源）。
 - `docs/handoff/`：Nav App 厂商交接包增加 0x45 说明。
 - 按 `docs/dev/doc-map.md` 核对其余映射项。
+
+## 实施记录（2026-12-21）
+
+- 网页 `spk` 组**单独成帧**（未放进主 `status` 帧）：最大取值时与主分组合计会超过 1 KiB；复用 `buildStatusFrame(part=kSpeaker)`，不新增栈白名单条目。每拍最多一帧、客户端轮转、不占控制预留。
+- 快照比 RX 处理晚一轮发布（每轮 `pollSpeaker` 末尾），约 1 个 tick 的延迟。
+- 网页卡片放在“蓝牙”页；离线以徽标“离线”表示，未做整卡置灰。
+- `tools/web_mock` 未加 `spk` 组（需复核项，未改）。
