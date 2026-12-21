@@ -148,6 +148,6 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 ## 实施记录（2026-12-21）
 
 - ExternalSpeak：启用 8 MB flash 与自定义 OTA 预留分区表（`ExternalSpeak/partitions.csv`），新增 `Ident.c/.h`、`IdentStore.c/.h` 与 `IdentTest.c`；DBG1 新增 `0x57`/`0x58`、能力位 `1<<16`、遥测 TLV `0x76`；`0xB1` HELLO 扩为 70 B（不改 `DevProtoAlarmV2.h`）。
-- RTK_main：解析 HELLO 70 B 扩展并断链保留；`0x45` 统一为首版固定 97 B（@0 = 1，空载荷或任意字节均返回 97 B，@64 `PN[16]`，@80 `HW[16]`，@96 bit0 为 `provisioned`，用户 2026-12-21 确认当前开发阶段不分报文版本，直接作为第一版输出）；网页 `status.spk` 与蓝牙页卡片、控制台 `bt alarm` 同步显示；同步文档并更新 `docs/frozen.sha256`。
+- RTK_main：解析 HELLO 70 B 扩展并断链保留；`0x45` 统一为首版固定 97 B（@0 = 1，空载荷或任意字节均返回 97 B，@64 `PN[16]`，@80 `HW[16]`，@96 bit0 为 `provisioned`，用户 2026-12-21 确认当前开发阶段不分报文版本，直接作为第一版输出）；控制台 `bt alarm` 同步显示；网页外置报警器状态卡片与 WS `status.spk` 因 Wi-Fi 模式下无蓝牙、无法更新喇叭数据，经用户 2026-12-21 确认已移除；同步文档并更新 `docs/frozen.sha256`。
 - DeviceTool（`feat/extspeaker-provision`）：`esprom` 支持按产品指定 flash 大小（ExtSpeaker 8 MB）与额外扇区写（纯 app 同时清空 `otadata` `0xD000`/`0x2000`）；实现 `IdentityProvisioner`、CLI `--part-number` 与 `ProvisionPanel` DBG1 模式；已通过 `go test ./...`、`npm --prefix frontend test`、`npm --prefix frontend run check`、`npm --prefix frontend run build`。
 - HIL：NOT_RUN（未授权上板、烧录、擦片、串口操作）。

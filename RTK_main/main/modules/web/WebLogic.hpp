@@ -17,8 +17,6 @@
 #include "data/GnssFix.hpp"
 #include "data/GnssOutput.hpp"
 #include "def/GnssDef.hpp"
-#include "def/LinkDef.hpp"
-#include "def/SpeakerStatus.hpp"
 #include "def/GnssSubDef.hpp"
 #include "def/NetDef.hpp"
 #include "fw/Command.hpp"
@@ -141,18 +139,6 @@ struct FenceWebStatus {
 };
 
 /** 完整 `status` 帧快照，各组可独立差分。 */
-/** `status.spk` 中电量与心跳间隔这类“只变数值”字段的最小推送间隔（ms）。 */
-inline constexpr uint32_t kSpeakerThrottleMs = 5000U;
-
-/** `status.spk` 分组快照（外置报警器，只读）。 */
-struct SpeakerWebStatus {
-    SpeakerSnapshot snap{};
-    uint16_t heartbeatAgeS = speaker_status::kAgeUnknown;
-};
-
-/** `status` 帧编码的分组选择：主分组与外置报警器分组分帧发送，避免首帧超过 1 KiB。 */
-enum class StatusPart : uint8_t { kMain, kSpeaker };
-
 struct StatusSnapshot {
     DevWebStatus dev{};
     GnssWebStatus gnss{};
@@ -162,7 +148,6 @@ struct StatusSnapshot {
     std::optional<CorrectionWebStatus> corr{};
     std::optional<MqttWebStatus> mqtt{};
     FenceWebStatus fence{};
-    std::optional<SpeakerWebStatus> spk{};
 };
 
 /**
@@ -194,18 +179,6 @@ struct StatusSnapshot {
 [[nodiscard]] bool shouldSendMqttGroup(const std::optional<MqttWebStatus> &cur,
                                        const std::optional<MqttWebStatus> *prev,
                                        uint32_t elapsedMs) noexcept;
-
-/**
- * @brief 判断本轮是否应发送 spk 分组：链路/身份/状态/标志/参数/等级变化即发，仅电量或心跳间隔变化按 5 s 节流
- * @param cur: 当前快照（空表示本构建无该分组）
- * @param prev: 上次实际发送的快照；nullptr 或空表示首次
- * @param elapsedMs: 距上次向该客户端发送 spk 分组的毫秒数
- * @retval true 本轮输出 spk 分组
- * @note 纯函数，线程/ISR 安全。
- */
-[[nodiscard]] bool shouldSendSpeakerGroup(const std::optional<SpeakerWebStatus> &cur,
-                                          const std::optional<SpeakerWebStatus> *prev,
-                                          uint32_t elapsedMs) noexcept;
 
 /**
  * @brief 将 GNSS 控制器状态映射为 ws-protocol.md §2 规定的状态名
@@ -276,8 +249,6 @@ struct StatusSnapshot {
  * @param[out] out: 输出缓冲
  * @param mqttElapsedMs: 距上次向该客户端发送 mqtt 分组的毫秒数（用于计数器节流）
  * @param[out] mqttSent: 非空时写回本帧是否实际包含 mqtt 分组
- * @param part: kMain 编码主分组；kSpeaker 只编码 spk 分组（单独成帧，见 ws-protocol.md §11）
- * @param spkElapsedMs: 距上次向该客户端发送 spk 分组的毫秒数（仅 kSpeaker）
  * @retval >0 编码后的 JSON 字节数
  * @retval 0 各组均无变化，或输出缓冲不足
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
@@ -285,8 +256,7 @@ struct StatusSnapshot {
 [[nodiscard]] size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
                                       std::span<char> out,
                                       uint32_t mqttElapsedMs = kMqttCounterThrottleMs,
-                                      bool *mqttSent = nullptr, StatusPart part = StatusPart::kMain,
-                                      uint32_t spkElapsedMs = kSpeakerThrottleMs) noexcept;
+                                      bool *mqttSent = nullptr) noexcept;
 
 /**
  * @brief 编码 `sats` 遥测帧

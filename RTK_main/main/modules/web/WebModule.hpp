@@ -66,7 +66,6 @@ private:
         bool hasLastStatus = false;
         web_cfg::StatusSnapshot lastStatus{};
         uint32_t lastMqttSentMs = 0U;
-        uint32_t lastSpkSentMs = 0U;
         bool pendingAck = false;
         uint16_t pendingAckId = 0U;
         web::ErrorCode pendingAckErr = web::ErrorCode::kNone;
@@ -204,7 +203,6 @@ public:
         uint32_t lastStatusMs = 0U;
         bool telemetryDue = false; ///< 本周期遥测尚未尝试；尝试后（含因槽位不足跳过）清除，不补发。
         size_t nextStatusClient = 0U;
-        size_t nextSpkClient = 0U; // spk 分组轮转起点（每拍最多一帧）。
         size_t nextTelemetryDelivery = 0U;
         // 卫星表快照约 512 B、源表快照约 513 B、状态快照约 280 B、围栏应答编码器约 1,040 B 及日志暂存 192 B：
         // 均放在 Wi-Fi 专属运行态而非 kLink 栈上，保障 kLink 余栈安全。
@@ -786,34 +784,12 @@ private:
     [[nodiscard]] bool pollCapsPush() noexcept;
 
     /**
-     * @brief 按需向一个客户端发送单独成帧的 spk 分组，并维护该客户端的 spk 基线与节流时刻
-     * @param slot: 客户端槽
-     * @param cur: 本轮状态快照
-     * @param nowMs: 单调毫秒
-     * @param encodeBuf: 编码缓冲
-     * @retval true 本次已入队一帧
-     * @note 仅 kLink，不阻塞；无变化或发送失败时保留旧基线，下轮重试。
-     */
-    [[nodiscard]] bool sendSpeakerStatus(ClientSlot &slot, const web_cfg::StatusSnapshot &cur,
-                                         uint32_t nowMs, std::span<char> encodeBuf) noexcept;
-    /**
-     * @brief 状态节拍后的 spk 单独成帧推送：每拍最多一帧、客户端轮转、不占控制预留
-     * @param cur: 本轮状态快照
-     * @param nowMs: 单调毫秒
-     * @param encodeBuf: 编码缓冲
-     * @note 仅 kLink，不阻塞。
-     */
-    void pollSpeakerPush(const web_cfg::StatusSnapshot &cur, uint32_t nowMs,
-                         std::span<char> encodeBuf) noexcept;
-    /**
      * @brief 采样当前 `status` 快照到外供缓冲（含 1 Hz GGA 实际频率估算），避免大快照落 kLink 栈
      * @param nowMs: 当前单调时间（ms）
      * @param[out] snap: 待填充的状态快照（由调用方提供，位于 Wi-Fi 运行态）
      * @note 仅 kLink 任务调用。
      */
     void sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
-    /** @brief 采样外置报警器快照到 `status.spk`。 @param nowMs: 单调毫秒。 @param[out] snap: 状态快照。 @note 仅 kLink。 */
-    void sampleSpeakerStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;
 
     /** @brief 采样 GNSS 与差分来源状态。 @param nowMs: 开机毫秒。 @param[out] snap: 状态快照。 @note 仅 kLink。 */
     void sampleGnssStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noexcept;

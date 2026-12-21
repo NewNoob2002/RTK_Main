@@ -19,7 +19,7 @@
 | `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
-| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）、`mqtt`（见 §9）、`fence`（见 §10）；`spk`（见 §11）单独成帧 |
+| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）、`mqtt`（见 §9）和 `fence`（见 §10） |
 | `diag` | 请求 `cmd diag` 成功 | `id`（回显）、`heap_8bit`、`heap_internal`、`arena`、`truncated`（有省略时为 `true`） |
 | `diag.tasks` | 请求 `cmd diag.tasks` 成功 | `id`（回显）、`task_count`、`tasks` |
 | `fence.list` | 请求 `cmd fence.list` 成功 | `id`（回显）、`set_ver`、`page`、`pages`、`items`（见 §10.3） |
@@ -348,36 +348,3 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 ### 10.5 签字记录
 
 2026-12-03 Architect 签字：按 §10.1–10.4 冻结为 WS 协议 v1 的 F3b 扩展，不升 `proto`；与 ADR-0026 §4/§5/§7 及 F4 S0 v1.0.1 保持同源。
-
-## 11 外置报警器 `status.spk`（SPK1/SPK3，只读）
-
-`spk` 分组展示外置报警器（ExternalSpeak）的链路、身份（含 SPK3 `pn`、`hw`、`provisioned`）、电量与生效参数，与手机 0x45（`phone_protocol.md`“SPK1/SPK3 外置报警器状态”）同源，网页**不提供设置**。协议版本仍为 1，旧网页忽略该组。
-
-```json
-{"t":"status","spk":{"link":"v2","mac":"AA:BB:CC:DD:EE:FF","proto":2,"caps":369,"tones":4,"fw":"ES-1.2.3","sn":"SPK0001","pn":"P2-BUZ-1.0","hw":"V1.0","provisioned":true,"batt":66,"state":"idle","chg":true,"usb":true,"amp_fault":false,"low":false,"level":0,"hb_age_s":1,"params_src":"speaker","params":{"volume":55,"level1":0,"level2":0,"level3":0,"mute_s":300,"lost_tone":0,"delay_s":20,"lost_volume":255,"led":1,"vibrate":1}}}
-```
-
-| 字段 | 类型 | 含义 |
-|---|---|---|
-| `link` | string | `none` 无配对、`offline` 离线、`v1` 在线未完成 v2 握手、`v2` 在线 |
-| `mac` | string | 当前或最近一次连接的喇叭 MAC，从未连过为 `00:00:00:00:00:00` |
-| `proto`、`caps`、`tones` | uint | HELLO 协议版本、能力位、音型数；未知为 0 |
-| `fw`、`sn` | string | HELLO 固件版本与序列号；未知为空串 |
-| `pn`、`hw` | string | SPK3 HELLO 扩展料号与硬件版本；未知或未配置时省略 |
-| `provisioned` | bool | SPK3 产品信息是否已产测写入 `fctry`；未收到 70 B HELLO 扩展时省略 |
-| `batt` | uint | 喇叭电量 %；未知时省略 |
-| `state` | string | `idle`/`ringing`/`muted`/`testing`；未知时省略 |
-| `chg`、`usb`、`amp_fault`、`low` | bool | 心跳 power_flags 的 bit0–bit3；离线或 v1 时整组省略 |
-| `level` | uint | 最近下发给喇叭的 0x40 等级，离线为 0 |
-| `sound` | uint | 最近下发的 0x40 音型；无时省略 |
-| `hb_age_s` | uint | 距上次心跳秒数（≤ 65534）；未知时省略 |
-| `params_src` | string | `unknown`、`speaker`（喇叭回读）、`p2_pending`、`p2_acked`（含义见 `alarm_protocol.md` §4.5） |
-| `params` | object | 生效的 0xB3 参数：`volume`、`level1`–`level3`、`mute_s`、`lost_tone`、`delay_s`、`lost_volume`（255 = 同 `volume`）、`led`、`vibrate` |
-
-### 11.1 分帧与节流
-
-- `spk` 不放进主 `status` 帧：最大取值时与主分组合计会超过 1 KiB，因此单独发 `{"t":"status","spk":{…}}`。按 §2 规则，帧中出现的组整体替换，其余组沿用前值，兼容现有解析。
-- 不进入握手序列（`hello`、`config`、`status` 不变）；连接后下一拍 1 Hz 状态推送时作为首帧下发。
-- `link`、身份、`state`、供电标志、`level`、`sound`、`params_src`、`params` 任一变化，当拍即发；只有 `batt` 或 `hb_age_s` 变化时，距上次向该客户端发送 `spk` 至少 5 s（`kSpeakerThrottleMs`）才发。
-- 每拍最多发送一帧 `spk`，在客户端之间轮转；TX 邮箱只剩控制帧预留和一个余量时本拍不发，避免挤占 `ack`/`config`。多客户端同时变化时，各客户端最多延迟“客户端数”拍。
-- 网页“蓝牙”页的“外置报警器”卡片为只读显示。

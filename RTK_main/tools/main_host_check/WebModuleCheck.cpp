@@ -1808,24 +1808,19 @@ void testHeapDiagnosticsAndFrameReserve()
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     runPendingWork();
-    // 8 槽 TX 邮箱扣除 2 个控制预留后可容纳三个客户端的 status，同轮全部送出；
-    // SPK1 的 spk 分组每拍最多一帧（轮转），不占控制预留，两条 ack 仍全部送达。
-    assert(s_httpd.sent.size() == 7U);
+    // 8 槽 TX 邮箱扣除 2 个控制预留后可容纳三个客户端的 status，同轮全部送出。
+    assert(s_httpd.sent.size() == 6U);
     assert(s_httpd.sent[1].fd == kFds[0] && s_httpd.sent[2].fd == kFds[1] &&
            s_httpd.sent[3].fd == kFds[2]);
-    assert(s_httpd.sent[4].fd == kFds[0] &&
-           s_httpd.sent[4].payload.starts_with(R"({"t":"status","spk":)"));
-    assert(s_httpd.sent[5].payload == R"({"t":"ack","id":1,"ok":true})");
-    assert(s_httpd.sent[6].payload == R"({"t":"ack","id":2,"ok":true})");
+    assert(s_httpd.sent[4].payload == R"({"t":"ack","id":1,"ok":true})");
+    assert(s_httpd.sent[5].payload == R"({"t":"ack","id":2,"ok":true})");
 
     s_httpd.sent.clear();
     s_nowMs += app::WebModule::kStatusPeriodMs;
     static_cast<void>(s_ctx.web.poll(s_nowMs));
     runPendingWork();
-    // 三个 status 之后轮到下一个客户端的首个 spk 帧。
-    assert(s_httpd.sent.size() == 4U && s_httpd.sent[0].fd == kFds[0] &&
-           s_httpd.sent[2].fd == kFds[2] && s_httpd.sent[3].fd == kFds[1] &&
-           s_httpd.sent[3].payload.starts_with(R"({"t":"status","spk":)"));
+    assert(s_httpd.sent.size() == 3U && s_httpd.sent[0].fd == kFds[0] &&
+           s_httpd.sent[2].fd == kFds[2]);
 
     s_httpd.sent.clear();
     assert(simulateWsFrame(kFds[2], HTTPD_WS_TYPE_TEXT, true,
@@ -1906,7 +1901,6 @@ void testTelemetrySubscriptions()
     connect(kFirstFd);
     connect(kSecondFd);
     advance();
-    advance(); // spk 首帧每拍只发一个客户端：再走一拍让两个客户端都建立 spk 基线。
     assert(countTelemetry() == 0);
     command(kFirstFd, 1, "tele.on");
     runPendingWork();
