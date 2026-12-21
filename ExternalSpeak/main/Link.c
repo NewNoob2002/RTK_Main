@@ -88,6 +88,9 @@ static bool s_congested;
 static transport_t s_transport;
 static alarm_logic_t s_logic;
 static bool s_accepted;
+static bool s_target_paired;
+static bool s_pairing_active;
+static uint32_t s_prompt_events;
 typedef enum { SEND_ADMISSION, SEND_HELLO, SEND_PERIODIC } handshake_t;
 static handshake_t s_handshake;
 static uint8_t s_output_volume;
@@ -422,7 +425,13 @@ static void process_close(const link_event_t *event, uint32_t now)
 {
     s_auth_pending = false;
     if (s_handle != 0U && event->handle == s_handle) {
+        const bool notify_disc =
+            s_accepted && !s_stopped && s_logic.control.event != 1U && s_logic.control.event != 2U;
+        s_accepted = false;
         end_session(now);
+        if (notify_disc) {
+            s_prompt_events |= LINK_PROMPT_DISCONNECTED;
+        }
         ESP_LOGI(s_tag, "SPP closed");
     } else if (s_transport == TRANSPORT_CONNECT && s_operation_handle != 0U &&
                event->handle == s_operation_handle) {
@@ -461,8 +470,18 @@ static void handle_frame(const dev_proto_frame_t *f, uint32_t now)
         spk_accept_t a = {0};
         if (spk_decode_accept(f->payload, f->payload_len, &a) && a.version >= 2U) {
             s_accepted = a.accepted != 0U;
+            s_pairing_active = false;
             if (!s_accepted) {
+                s_prompt_events |= LINK_PROMPT_PAIR_FAIL;
                 request_close(end_session(now), now);
+            } else if (!s_target_paired) {
+                s_target_paired = true;
+                if (!store_save_target_paired(true)) {
+                    ESP_LOGW(s_tag, "paired flag save failed");
+                }
+                s_prompt_events |= LINK_PROMPT_PAIR_OK;
+            } else {
+                s_prompt_events |= LINK_PROMPT_CONNECTED;
             }
         }
         return;
@@ -479,10 +498,17 @@ static void handle_frame(const dev_proto_frame_t *f, uint32_t now)
             if (!store_save_target(NULL)) {
                 ESP_LOGW(s_tag, "target erase failed");
             }
+            if (!store_save_target_paired(false)) {
+                ESP_LOGW(s_tag, "paired flag erase failed");
+            }
             link_set_target(NULL);
+            s_prompt_events |= LINK_PROMPT_UNPAIRED;
         } else if (c.event < 3U) {
             s_logic.control = c;
             s_slow_retry_ms = now;
+        } else if (c.event == 4U) {
+            // 仅本地提示音映射，不改协议与 s_logic.control 语义。
+            s_prompt_events |= LINK_PROMPT_RTK_PAIR_WIN;
         }
         return;
     }
@@ -632,6 +658,8 @@ static void process_event(link_event_t *event, uint32_t now)
                      event->addr[1], event->addr[2], event->addr[3], event->addr[4],
                      event->addr[5]);
         } else {
+            s_pairing_active = false;
+            s_prompt_events |= LINK_PROMPT_PAIR_FAIL;
             ESP_LOGW(s_tag, "BT auth failed status=%" PRIu32 " %02X:%02X:%02X:%02X:%02X:%02X",
                      event->handle, event->addr[0], event->addr[1], event->addr[2], event->addr[3],
                      event->addr[4], event->addr[5]);
@@ -756,9 +784,14 @@ static void poll_reconnect(uint32_t now)
     peer_rc_get_status(now, &status);
     if (s_transport != TRANSPORT_IDLE) {
         // SSP 数字比较等待 P2 人工确认期间，不让 6 s 连接超时打断并泄露在途 RFCOMM 句柄。
-        if (s_transport == TRANSPORT_CONNECT && s_auth_pending &&
-            now - s_auth_start_ms < AUTH_TIMEOUT_MS) {
-            return;
+        if (s_transport == TRANSPORT_CONNECT && s_auth_pending) {
+            if (now - s_auth_start_ms < AUTH_TIMEOUT_MS) {
+                return;
+            }
+            ESP_LOGW(s_tag, "BT auth timeout");
+            s_auth_pending = false;
+            s_pairing_active = false;
+            s_prompt_events |= LINK_PROMPT_PAIR_FAIL;
         }
         // SDP 回调不带 MAC；上一操作收尾前不投递新的 SDK 操作。
         if (status.state == PEER_RC_STATE_DISCOVERING || status.state == PEER_RC_STATE_CONNECTING) {
@@ -795,6 +828,9 @@ void link_init(const uint8_t target[PEER_RC_ADDR_LEN])
 {
     s_logic.params = store_load_params();
     s_logic.configured = true;
+    s_target_paired = (target != NULL) && store_load_target_paired();
+    s_pairing_active = false;
+    s_prompt_events = LINK_PROMPT_NONE;
     if (!peer_rc_init(esp_random())) {
         ESP_LOGE(s_tag, "reconnect config failed");
         return;
@@ -856,11 +892,14 @@ void link_set_target(const uint8_t target[PEER_RC_ADDR_LEN])
     uint8_t prev_target[PEER_RC_ADDR_LEN];
     const bool had_target = peer_rc_get_target(prev_target);
     const uint32_t now = now_ms();
+    s_accepted = false;
     const uint32_t handle = end_session(now);
     const uint32_t close_handle =
         handle != 0U ? handle : (s_transport == TRANSPORT_CONNECT ? s_operation_handle : 0U);
     s_attempt_current = false;
     s_auth_pending = false;
+    s_target_paired = false;
+    s_pairing_active = (target != NULL);
     // 手动换绑开始新的监测会话；旧目标的掉线不属于新目标。
     s_logic = (alarm_logic_t){.params = s_logic.params, .configured = true};
     if (target == NULL) {
@@ -889,8 +928,14 @@ alarm_tone_t link_poll(power_status_t power, alarm_tone_t test_tone, bool audio_
     const uint32_t now = now_ms();
     const alarm_output_t output = alarm_logic_poll(&s_logic, now, peer_rc_has_target(), s_stopped);
     if (output.disconnect && s_handle != 0U) {
+        const bool notify_disc =
+            s_accepted && !s_stopped && s_logic.control.event != 1U && s_logic.control.event != 2U;
+        s_accepted = false;
         ESP_LOGW(s_tag, "0x40 receive timeout");
         request_close(end_session(now), now);
+        if (notify_disc) {
+            s_prompt_events |= LINK_PROMPT_DISCONNECTED;
+        }
     } else if (s_transport == TRANSPORT_CLOSE && now - s_close_start_ms >= CLOSE_GIVEUP_MS) {
         // 多次重试仍无 CLOSE_EVT：放弃等待，交回重连流程。
         ESP_LOGW(s_tag, "SPP close not confirmed, give up");
@@ -933,6 +978,8 @@ void link_stop(void)
     }
     const uint32_t now = now_ms();
     s_stopped = true;
+    s_accepted = false;
+    s_pairing_active = false;
     s_attempt_current = false;
     const uint32_t handle = end_session(now);
     peer_rc_stop();
@@ -1056,4 +1103,16 @@ uint8_t link_scan_results(bool *scanning, dbg1_scan_entry_t *out, uint8_t max_co
         memcpy(out, s_scan_entries, (size_t)copy_n * sizeof(dbg1_scan_entry_t));
     }
     return s_scan_count;
+}
+
+uint32_t link_take_prompt_events(void)
+{
+    const uint32_t events = s_prompt_events;
+    s_prompt_events = LINK_PROMPT_NONE;
+    return events;
+}
+
+bool link_is_pairing(void)
+{
+    return s_pairing_active;
 }
