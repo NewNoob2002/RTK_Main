@@ -5,3 +5,7 @@ CONFIG_RTK_BT_SPP_RX_BUF_SIZE=2048
 # GNSS 460800 baud 下 128 B 硬件 FIFO 约 2.8 ms 即溢出（2026-11-30 室外 HIL：uart.gnss fifo_ovf=2）。
 # IDF 在该选项打开时 uart_driver_install 会自动补 ESP_INTR_FLAG_IRAM。
 CONFIG_UART_ISR_IN_IRAM=y
+
+# ADR-0031：Wi-Fi 维护终端在 ESP32 上执行 ECDSA P-256 验签；关闭 NIST 模约简时实测单次验签耗时 ~5.5 s
+# （阻塞 httpd 且逼近 CPU0 5 s TWDT）；开启后仅增约 1.9 KB Flash（IRAM/DRAM +0 B），验签降至亚秒级。
+CONFIG_MBEDTLS_ECP_NIST_OPTIM=y

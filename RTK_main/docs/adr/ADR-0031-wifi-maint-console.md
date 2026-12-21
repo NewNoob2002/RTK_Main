@@ -81,7 +81,7 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
    - 新增 `cli::OutTap` 回调注册接口 `setOutTap(OutTap tap, void *ctx)`；
    - 在 `Out.cpp` 统一输出提交点挂接 Tap（**覆盖 `s_sink != nullptr`、`s_sink == nullptr` stdout 路径以及超过 `kOutLineMax` 的超长格式化回落路径**，避免测试与长回显漏流）；
    - 将 `Out.cpp` 的重入检测从单全局 `s_busy` 升级为记录当前持锁任务句柄（`TaskHandle_t`），消除无锁退化或跨任务误判，同时在 `httpd` 线程排空发送 WS 帧期间设置任务屏蔽标记，彻底阻断发送日志回流进 `OutTap` 的正反馈环；
-   - **缓冲与内存归属**：`O` 通道（2 KiB）与 `L` 通道（4 KiB）环形缓冲及命令队列均放入 `WebModule::Runtime`（由 `BootArena` **仅在 `kWifiConfig` 模式下分配**），**蓝牙模式静态 DRAM 增量 = 0 B**；
+   - **缓冲与内存归属**：`O` 通道（4 KiB，覆盖 `gnss status` 等 ~3.1 KiB 突发输出不截断）与 `L` 通道（4 KiB）环形缓冲及命令队列均放入 `WebModule::Runtime`（由 `BootArena` **仅在 `kWifiConfig` 模式下分配**），**蓝牙模式静态 DRAM 增量 = 0 B**；
    - **严格 `O... → E` 成序屏障**：命令执行完成后，`ws_cli` 仅发布待发送的 `(seq, rc, o_truncated)` 结束屏障并唤醒 `httpd_queue_work`；`httpd` 排空逻辑在确认 **`O` 环形缓冲彻底读空后** 才发送 `'E'` 帧（若本次命令期间 `O` 发生过丢弃，则置位 `'E'` 帧的 `o_truncated` 标志），随后才解除单在途锁。
 2. **命令串行执行（`cli/Exec.hpp` 非冻结新增）**：
    - 新增非冻结头 `components/cli/include/cli/Exec.hpp`，提供 `cli::execLine(std::string_view line, ExecPrivilege priv, int &rc)`：
@@ -125,7 +125,7 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
 ## 影响（内存、Flash、兼容性、HIL）
 
 - **蓝牙模式（主工作模式）**：静态 DRAM 增量接近 `0 B`（仅命令互斥锁、Tap 指针与状态标志约 ~120 B）；`ws_cli` 栈与 `O`/`L` 环形缓冲全在 `BootArena` 仅 Wi-Fi 模式分配。
-- **Wi-Fi 模式**：`BootArena` 预估新增约 `10.5 KiB`（`ws_cli` 4 KiB 栈 + 2 KiB `O` 环 + 4 KiB `L` 环 + 命令队列与帧缓冲），`kMaxHttpSockets` 3→4；**MT2b 必须以真机与全档位 `G3d` / `G7d` 实测为准，不得以估算替代准入证据**。
+- **Wi-Fi 模式**：`BootArena` 预估新增约 `12.5 KiB`（`ws_cli` 4 KiB 栈 + 4 KiB `O` 环 + 4 KiB `L` 环 + 命令队列与帧缓冲），`kMaxHttpSockets` 3→4；**MT2b 必须以真机与全档位 `G3d` / `G7d` 实测为准，不得以估算替代准入证据**。
 - **Flash 预算（`PRODUCTION` 档）**：编入全量 `*Cmds` + `maint_auth` + `WebConsole` 预估增加约 `25–35 KiB` Flash；**必须通过 `G3d-size-budget-production` 与 `G7d-stack-budget-production` 实测准入**，必要时精简冗余帮助文本，绝不放宽预算红线。
 - **兼容性**：不改变 `/ws`、手机蓝牙、MQTT、报警器任何既有协议；`console-none` / `none-wifi` 构建不受影响。
 - **HIL 必测项**：见任务卡 [MT-ws-maint-console.md](../tasks/MT-ws-maint-console.md)。
@@ -134,3 +134,4 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
 
 - 2026-12-20：重新立项起草 ADR-0031（全版本默认开启、ECDSA-P256 非对称挑战-应答、`PRODUCTION` 认证后全量命令 + `factory web-reset`、Binary `O`/`L` 输出分流、`DeviceTool` Go CLI 先行）。
 - 2026-12-21：完成 MT1–MT3 实现并固化关键并发细节：`cli::execLine()` 在静态命令互斥锁 `s_exec_lock` 内经 `beforeHandler`/`afterHandler` 钩子绑定与复位 `ScopedExecPrivilege`（确保 UART0 REPL 绝不可观测到 WS 会话提权）；`cli::setOutTapMutedTask()` 走无锁原子操作避免排空阻塞于串口锁；`WebConsoleRuntime` 整体内嵌于 Wi-Fi 专属 `WebModule::Runtime`（`BootArena` 分配，蓝牙模式静态 DRAM 增量 0 B）。
+- 2026-12-21：完成 P2 v1.41（SN `1825L0001`）DEV/PRODUCTION 双镜像真机 HIL 验收（[HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md)），按实测落地三项优化：在 `sdkconfig.defaults.esp32` 开启 `CONFIG_MBEDTLS_ECP_NIST_OPTIM=y`（P-256 验签由 5.486 s 降至 0.428 s，+1.9 KB Flash / +0 B RAM）、将 `O` 通道环由 2 KiB 增至 4 KiB（`gnss status` ~2.95 KB 零截断）、并在 `kOta` 重启路径前发送 Close `1001`。

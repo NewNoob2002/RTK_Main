@@ -36,7 +36,7 @@ struct WebConsoleCommand {
  *       activeCommand 由 ws_cli 线程独占；跨线程共享标志由 stateLock 临界区保护。
  */
 struct WebConsoleRuntime final {
-    static constexpr size_t kOutputBytes = 2048U;
+    static constexpr size_t kOutputBytes = 4096U;
     static constexpr size_t kLogBytes = 4096U;
     static constexpr size_t kTaskStackBytes = 4096U;
     static constexpr size_t kStackAlignBytes = 16U;

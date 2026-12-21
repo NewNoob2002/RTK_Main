@@ -529,6 +529,9 @@ void WebModule::scheduleReboot(RebootKind kind, std::string_view reasonText, uin
     rt_->pendingReboot = kind;
     rt_->rebootByeReason = reasonText;
     rt_->rebootRequestedMs = nowMs;
+#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
+    scheduleConsoleGoingAway();
+#endif
     if (kind == RebootKind::kOta) {
         return; // HTTP 已发回升级结果，无需改动 WebSocket bye 协议。
     }
@@ -542,9 +545,6 @@ void WebModule::scheduleReboot(RebootKind kind, std::string_view reasonText, uin
         }
     }
     static_cast<void>(pollPendingDeliveries());
-#if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
-    scheduleConsoleGoingAway();
-#endif
     if (!hasPendingAckOrBye()) {
         rt_->rebootWaitTxSeq = rt_->txEnqueuedSeq.load(std::memory_order_acquire);
         rt_->rebootTxCommitted = true;
