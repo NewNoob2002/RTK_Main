@@ -30,7 +30,6 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
-#include "modules/ca/CaDiag.hpp"
 #include "app/PowerRequests.hpp"
 #include "cli/Out.hpp"
 #include "fw/Trace.hpp"
@@ -199,52 +198,6 @@ int cmdSysHeap(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 }
 
 /**
- * @brief 打印镜像实际编入的内存相关 sdkconfig 值，供 HIL 核对是否使用了过期 sdkconfig
- * @note 值来自编译期 CONFIG_*：M1 追加到 sdkconfig.defaults 的项若与此处不符，说明镜像是用
- *       旧的（被 gitignore 的）根 sdkconfig 构建的，M1 的堆收益并未进入该镜像（M1b 差距归因）。
- *       仅 console REPL 任务；输出可阻塞，非 ISR。
- */
-void printBuildConfigFingerprint() noexcept
-{
-    cli::printSection("build_cfg");
-    cli::printKv("bt_btu_stack", "%d B (M1 target 3072, allocated %d B)",
-                 CONFIG_BT_BTU_TASK_STACK_SIZE,
-                 CONFIG_BT_BTU_TASK_STACK_SIZE + BT_TASK_EXTRA_STACK_SIZE);
-    cli::printKv("bt_btc_stack", "%d B (M1 target 2304, allocated %d B)",
-                 CONFIG_BT_BTC_TASK_STACK_SIZE,
-                 CONFIG_BT_BTC_TASK_STACK_SIZE + BT_TASK_EXTRA_STACK_SIZE);
-    cli::printKv("esp_timer_stack", "%d B (M1 target 2560, allocated %d B)",
-                 CONFIG_ESP_TIMER_TASK_STACK_SIZE, ESP_TASK_TIMER_STACK);
-    cli::printKv("console_stack", "%d B (M1 target 3072)", CONFIG_RTK_CONSOLE_STACK_SIZE);
-    cli::printKv("console_uart_tx_buf", "%d B", CONFIG_RTK_CONSOLE_UART_TX_BUF);
-    cli::printKv("bt_smp_max_bonds", "%d (M1 target 6)", CONFIG_BT_SMP_MAX_BONDS);
-#if defined(CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_HCI)
-    cli::printKv("bt_sco_path", "HCI (M1 target)");
-#else
-    cli::printKv("bt_sco_path", "PCM (pre-M1)");
-#endif
-#if defined(CONFIG_RTK_LOG_RING_BYTES)
-    cli::printKv("log_ring", "%d B (M1 target 2048)", CONFIG_RTK_LOG_RING_BYTES);
-#else
-    cli::printKv("log_ring", "off (trace disabled)");
-#endif
-    // M1 目标上限；用具名常量避免 BTU 与 console 栈同为 3072 时被 clang-tidy 判为等价子表达式
-    constexpr int kM1BtuStackMax = 3072;
-    constexpr int kM1BtcStackMax = 2304;
-    constexpr int kM1TimerStackMax = 2560;
-    constexpr int kM1ConsoleStackMax = 3072;
-    constexpr int kM1SmpBondsMax = 6;
-    constexpr bool kBtuOk = CONFIG_BT_BTU_TASK_STACK_SIZE <= kM1BtuStackMax;
-    constexpr bool kBtcOk = CONFIG_BT_BTC_TASK_STACK_SIZE <= kM1BtcStackMax;
-    constexpr bool kTimerOk = CONFIG_ESP_TIMER_TASK_STACK_SIZE <= kM1TimerStackMax;
-    constexpr bool kConsoleOk = CONFIG_RTK_CONSOLE_STACK_SIZE <= kM1ConsoleStackMax;
-    constexpr bool kBondsOk = CONFIG_BT_SMP_MAX_BONDS <= kM1SmpBondsMax;
-    constexpr bool kM1Applied = kBtuOk && kBtcOk && kTimerOk && kConsoleOk && kBondsOk;
-    cli::printKv("m1_sdkconfig", "%s",
-                 kM1Applied ? "applied" : "STALE (rebuild with fresh sdkconfig)");
-}
-
-/**
  * @brief 打印静态段和启动内存台账
  * @param argc: 命令参数个数（含动词）
  * @retval 0 命令成功
@@ -309,28 +262,6 @@ void printTaskRow(const char *label, TaskHandle_t handle) noexcept
     }
     cli::printKv(label, "core=%-3s prio=%-2u stack_hwm=%lu B", coreBuf.data(), prio, hwmBytes);
 }
-
-#if defined(RTK_CA_DIAG)
-/** @brief 打印 CA 路径的只读采样（未触发过则显示 n/a）。 @note 仅 console REPL 任务。 */
-void printCaDiag() noexcept
-{
-    const auto show = [](const char *label, uint32_t value, const char *unit) {
-        if (value == app::ca::diag::kUnset) {
-            cli::printKv(label, "n/a");
-        } else {
-            cli::printKv(label, "%" PRIu32 " %s", value, unit);
-        }
-    };
-    const auto &s = app::ca::diag::s_samples;
-    show("ca_worker_stack_free_min", s.workerStackFree.load(std::memory_order_relaxed), "B");
-    show("ca_mqtt_stack_free_min", s.mqttWorkerStackFree.load(std::memory_order_relaxed), "B");
-    show("ca_httpd_stack_free_min", s.httpdStackFree.load(std::memory_order_relaxed), "B");
-    show("ca_parse_heap_before", s.parseHeapBefore.load(std::memory_order_relaxed), "B");
-    show("ca_parse_heap_after", s.parseHeapAfter.load(std::memory_order_relaxed), "B");
-    cli::printKv("ca_parse_heap_peak", "%" PRIu32 " B (conservative upper estimate)",
-                 s.parseHeapPeak.load(std::memory_order_relaxed));
-}
-#endif
 
 /**
  * @brief 打印任务栈余量及 OLED 单核 CPU 占用估算。
@@ -485,7 +416,7 @@ constexpr std::array kProductionSysVerbs{kSysVerbs[0], kSysVerbs[1], kSysVerbs[5
  */
 int cmdStatus(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kStatusVerbs, ctx, argc, argv, "overview");
+    return cli::dispatch(statusVerbs(), ctx, argc, argv, "overview");
 }
 
 /**
@@ -513,7 +444,7 @@ int cmdLog(void *ctx, int argc, char **argv) noexcept
  */
 int cmdSys(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kSysVerbs, ctx, argc, argv);
+    return cli::dispatch(sysVerbs(), ctx, argc, argv);
 }
 
 constexpr std::array<cli::Cmd, 3U> kSystemCmds{{

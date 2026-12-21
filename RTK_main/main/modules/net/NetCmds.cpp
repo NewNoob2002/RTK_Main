@@ -94,14 +94,14 @@ void printCaTimeStatus(const CaTimeDecision &caTime) noexcept
                  caTime.conflict ? " conflict=1" : "");
 }
 
-/** @brief 输出同一轮断线的恢复时间。 @param recovery: kNet 快照。 @note 仅控制台。 */
+/** @brief 存在有效恢复记录时输出紧凑单行恢复统计。 @param recovery: kNet 快照。 @note 仅控制台。 */
 void printRecovery(const NetRecovery &recovery) noexcept
 {
-    cli::printKv("recovery_valid", "%u", recovery.valid ? 1U : 0U);
-    cli::printKv("last_down_ms", "%" PRIu32, recovery.downMs);
-    cli::printKv("pdp_recovery_ms", "%" PRIu32, recovery.pdpMs);
-    cli::printKv("ntrip_recovery_ms", "%" PRIu32, recovery.streamMs);
-    cli::printKv("mqtt_recovery_ms", "%" PRIu32, recovery.mqttMs);
+    if (!recovery.valid) {
+        return;
+    }
+    cli::printKv("recovery_ms", "down=%" PRIu32 " pdp=%" PRIu32 " ntrip=%" PRIu32 " mqtt=%" PRIu32,
+                 recovery.downMs, recovery.pdpMs, recovery.streamMs, recovery.mqttMs);
 }
 
 /**
@@ -136,35 +136,44 @@ int cmdNetStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     std::array<char, cellular::kIccidBytes> masked{};
     net_status::maskIccid(snap.iccid, masked);
-    cli::printKv("phase", "%s", net_status::phaseName(snap.phase));
-    cli::printKv("sim", "%s", net_status::simName(snap.sim));
-    cli::printKv("imei", "%s", snap.imei[0] != '\0' ? snap.imei.data() : "n/a");
-    cli::printKv("iccid", "%s", masked[0] != '\0' ? masked.data() : "n/a");
+    std::array<char, 8U> csqBuf{};
     if (snap.csq == cellular::kCsqUnknown) {
-        cli::printKv("csq", "n/a");
+        static_cast<void>(snprintf(csqBuf.data(), csqBuf.size(), "n/a"));
     } else {
-        cli::printKv("csq", "%u", static_cast<unsigned>(snap.csq));
+        static_cast<void>(
+            snprintf(csqBuf.data(), csqBuf.size(), "%u", static_cast<unsigned>(snap.csq)));
     }
-    cli::printKv("reg", "%s", net_status::regName(snap.reg));
-    cli::printKv("pdp", "%s", snap.pdpUp ? "up" : "down");
-    cli::printKv("ip", "%s", snap.ip[0] != '\0' ? snap.ip.data() : "n/a");
-    cli::printKv("link", "baud=%" PRIu32 " channel=%s", snap.baud,
+    cli::printKv("link", "phase=%s sim=%s reg=%s csq=%s pdp=%s ip=%s",
+                 net_status::phaseName(snap.phase), net_status::simName(snap.sim),
+                 net_status::regName(snap.reg), csqBuf.data(), snap.pdpUp ? "up" : "down",
+                 snap.ip[0] != '\0' ? snap.ip.data() : "n/a");
+    cli::printKv("modem", "imei=%s iccid=%s baud=%" PRIu32 " ch=%s",
+                 snap.imei[0] != '\0' ? snap.imei.data() : "n/a",
+                 masked[0] != '\0' ? masked.data() : "n/a", snap.baud,
                  snap.channelDead ? "dead" : "ok");
-    cli::printKv("recovery", "level=L%u count=%u backoff_ms=%" PRIu32,
-                 static_cast<unsigned>(snap.level), static_cast<unsigned>(snap.recoveryCount),
-                 snap.backoffRemainingMs);
+    if (snap.recoveryCount != 0U || snap.backoffRemainingMs != 0U || snap.droppedRecv != 0U) {
+        cli::printKv("faults", "rec=L%u/%u backoff_ms=%" PRIu32 " recv_drop=%u",
+                     static_cast<unsigned>(snap.level), static_cast<unsigned>(snap.recoveryCount),
+                     snap.backoffRemainingMs, static_cast<unsigned>(snap.droppedRecv));
+    }
+    bool anyConnPrinted = false;
     for (size_t i = 0U; i < snap.conn.size(); ++i) {
+        const auto &slot = snap.conn[i];
+        if (slot.state == 0U && slot.fails == 0U && slot.droppedOpenResults == 0U) {
+            continue;
+        }
         std::array<char, 8U> key{};
         static_cast<void>(snprintf(key.data(), key.size(), "conn%u", static_cast<unsigned>(i)));
-        const auto &slot = snap.conn[i];
         cli::printKv(key.data(),
-                     "state=%s fails=%u remain_ms=%" PRIu32 " last_err=%s:%" PRId32
-                     " qiopen_dropped=%u",
+                     "state=%s fails=%u remain_ms=%" PRIu32 " err=%s:%" PRId32 " drop=%u",
                      connStateName(slot.state), static_cast<unsigned>(slot.fails),
                      slot.backoffRemainingMs, cellular::connErrorName(slot.lastError),
                      slot.lastErrorCode, static_cast<unsigned>(slot.droppedOpenResults));
+        anyConnPrinted = true;
     }
-    cli::printKv("recv_dropped", "%u", static_cast<unsigned>(snap.droppedRecv));
+    if (!anyConnPrinted) {
+        cli::printKv("conns", "all idle");
+    }
     printRecovery(self.data.netRecovery.read());
     return 0;
 }
@@ -385,20 +394,27 @@ int cmdNtripStatus(void *, int argc, char **) noexcept
     const auto &data = appContext().data;
     const auto cfg = data.ntripConfig.read();
     const auto status = data.ntripStatus.read();
-    cli::printKv("state", "%s", cellular::ntripStateName(status.state));
-    cli::printKv("error", "%s", cellular::ntripErrorName(status.error));
-    cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
-    cli::printKv("wait", "%s", status.waitReason != nullptr ? status.waitReason : "none");
-    cli::printKv("remaining_ms", "%" PRIu32, status.remainingMs);
-    cli::printKv("silent_count", "%" PRIu32, status.silentCount);
-    cli::printKv("mount", "%s", cfg.mount.data());
-    cli::printKv("password", "%s", cfg.pass[0] != '\0' ? "***" : "--");
-    cli::printKv("table_mounts", "%" PRIu32, status.tableMounts);
-    cli::printKv("table_skipped_long", "%" PRIu32, status.tableSkippedLong);
-    cli::printKv("table_skipped_invalid", "%" PRIu32, status.tableSkippedInvalid);
-    cli::printKv("rtcm", "%" PRIu32 " B / %" PRIu32 " blocks", status.bytes, status.blocks);
+    cli::printSection("ntrip");
+    cli::printKv("state", "%s err=%s wait=%s", cellular::ntripStateName(status.state),
+                 cellular::ntripErrorName(status.error),
+                 status.waitReason != nullptr ? status.waitReason : "none");
+    if (status.remainingMs != 0U || status.silentCount != 0U) {
+        cli::printKv("backoff", "remain_ms=%" PRIu32 " silent=%" PRIu32, status.remainingMs,
+                     status.silentCount);
+    }
+    cli::printKv("server", "%s:%u mount=%s pass=%s", cfg.host.data(),
+                 static_cast<unsigned>(cfg.port), cfg.mount.data(),
+                 cfg.pass[0] != '\0' ? "***" : "--");
     if (status.blocks != 0U) {
-        cli::printKv("age_ms", "%" PRIu32, rtos::nowMs() - status.lastDataMs);
+        cli::printKv("rtcm", "%" PRIu32 " B / %" PRIu32 " blocks age=%" PRIu32 "ms", status.bytes,
+                     status.blocks, rtos::nowMs() - status.lastDataMs);
+    } else {
+        cli::printKv("rtcm", "%" PRIu32 " B / 0 blocks", status.bytes);
+    }
+    if (status.tableMounts != 0U || status.tableSkippedLong != 0U ||
+        status.tableSkippedInvalid != 0U) {
+        cli::printKv("table", "mounts=%" PRIu32 " skip_long=%" PRIu32 " skip_bad=%" PRIu32,
+                     status.tableMounts, status.tableSkippedLong, status.tableSkippedInvalid);
     }
     return 0;
 }
@@ -430,44 +446,36 @@ int cmdMqttStatus(void *, int argc, char **) noexcept
     const auto state = data.mqttStatus.read();
     constexpr std::array<const char *, 5U> kStates{"idle", "connecting", "online", "backoff",
                                                    "closing"};
-    cli::printKv("state", "%s", kStates[static_cast<size_t>(state.state)]);
-    const char *step = mqtt::stepName(state.lastStep);
-    cli::printKv("last_step", "%s", step);
-    if (state.lastStep == mqtt::Action::kIdle) {
-        cli::printKv("last_error", "0");
-    } else {
-        cli::printKv("last_error", "%s:%" PRId32 " %s", step, state.lastError,
-                     mqtt::errorText(state));
+    cli::printSection("mqtt");
+    cli::printKv("state", "%s fails=%u connects=%" PRIu32 " backoff_ms=%" PRIu32,
+                 kStates[static_cast<size_t>(state.state)], static_cast<unsigned>(state.fails),
+                 state.connects, state.backoffRemainingMs);
+    if (state.lastStep != mqtt::Action::kIdle) {
+        const char *step = mqtt::stepName(state.lastStep);
+        cli::printKv("last_error", "%s:%" PRId32 " %s (at %" PRIu32 "ms)", step, state.lastError,
+                     mqtt::errorText(state), state.lastErrorAt);
     }
-    if (state.lastErrorAt != 0U) {
-        cli::printKv("last_error_ms", "%" PRIu32, state.lastErrorAt);
-    }
-    cli::printKv("fails", "%u", static_cast<unsigned>(state.fails));
-    if (state.backoffRemainingMs != 0U) {
-        cli::printKv("backoff_ms", "%" PRIu32, state.backoffRemainingMs);
-    }
-    cli::printKv("server", "%s:%u", cfg.host.data(), static_cast<unsigned>(cfg.port));
-    cli::printKv("client_id", "%s%s", mqtt::identityOrSn(cfg.clientId, sn.data()),
-                 cfg.clientId.front() == '\0' ? " (sn)" : "");
-    cli::printKv("user", "%s%s", mqtt::identityOrSn(cfg.user, sn.data()),
-                 cfg.user.front() == '\0' ? " (sn)" : "");
-    cli::printKv("transport", "%s", cfg.tls ? "TLS 1.2" : "明文，仅供联调（常用端口 1883）");
     if (cfg.tls) {
         const auto caState = ca::mqttState();
 #if defined(RTK_MQTT_CA_EMBEDDED) && RTK_MQTT_CA_EMBEDDED
         const char *emptyCa = "embedded";
 #else
-        const char *emptyCa = "no CA imported";
+        const char *emptyCa = "no CA";
 #endif
-        cli::printKv("ca", "%s", caState == ca::State::kNone ? emptyCa : ca::nameOf(caState));
+        cli::printKv("server", "%s:%u tls=1.2 ca=%s", cfg.host.data(),
+                     static_cast<unsigned>(cfg.port),
+                     caState == ca::State::kNone ? emptyCa : ca::nameOf(caState));
+    } else {
+        cli::printKv("server", "%s:%u tls=off (plain)", cfg.host.data(),
+                     static_cast<unsigned>(cfg.port));
     }
-    cli::printKv("interval_s", "%u", static_cast<unsigned>(cfg.interval));
-    cli::printKv("connects", "%" PRIu32, state.connects);
-    cli::printKv("pub_ok", "%" PRIu32, state.pubOk);
-    cli::printKv("pub_fail", "%" PRIu32, state.pubFail);
-    cli::printKv("rx_msgs", "%" PRIu32, state.rxMsgs);
-    cli::printKv("rx_dropped", "%" PRIu32, state.rxDropped);
-    cli::printKv("last_pub_ms", "%" PRIu32, state.lastPubMs);
+    cli::printKv("identity", "client=%s user=%s interval=%us",
+                 mqtt::identityOrSn(cfg.clientId, sn.data()),
+                 mqtt::identityOrSn(cfg.user, sn.data()), static_cast<unsigned>(cfg.interval));
+    cli::printKv("stats",
+                 "pub_ok=%" PRIu32 " pub_fail=%" PRIu32 " rx=%" PRIu32 " drop=%" PRIu32
+                 " last_pub=%" PRIu32 "ms",
+                 state.pubOk, state.pubFail, state.rxMsgs, state.rxDropped, state.lastPubMs);
     const auto warning = data.mqttWarning.read();
     if (warning.present) {
         cli::printKv("remote_alarm", "%u received_ms=%" PRIu32, warning.value == 1U ? 1U : 0U,

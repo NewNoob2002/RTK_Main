@@ -176,8 +176,9 @@ int cmdPair(void *, int argc, char **argv) noexcept
     if (!tail.empty() && std::string_view{tail.front()} == "policy") {
         return pairPolicy(tail.subspan(1U));
     }
-    if (!consoleHasAdminPrivilege()) {
-        return cli::fail("usage: bt pair policy [status]");
+    if (!consoleHasAdminPrivilege() || kConsoleProfile == ConsoleProfile::kProduction) {
+        return cli::fail("usage: bt pair policy [status%s]",
+                         consoleHasAdminPrivilege() ? "|set <0|1> <0|1>" : "");
     }
     if (!requireBluetooth()) {
         return cli::kCmdFail;
@@ -287,7 +288,8 @@ int cmdSpeaker(void *, int argc, char **argv) noexcept
         return 0;
     }
     if (consoleHasAdminPrivilege()) {
-        if (argc == kSpeakerArgs && std::string_view{args[1]} == "test") {
+        if (kConsoleProfile == ConsoleProfile::kDev && argc == kSpeakerArgs &&
+            std::string_view{args[1]} == "test") {
             uint32_t index{}, volume{}, seconds{};
             if (!cli::parseU32(args[2], index) || index >= 4U ||
                 !cli::parseU32(args[kSpeakerField], volume) || volume > UINT8_MAX ||
@@ -312,7 +314,9 @@ int cmdSpeaker(void *, int argc, char **argv) noexcept
             return setSpeaker(args);
         }
         return cli::fail(
-            "usage: bt alarm test <tone> <vol|255> <s> | tone [show|set <field> <value>]");
+            kConsoleProfile == ConsoleProfile::kDev
+                ? "usage: bt alarm test <tone> <vol|255> <s> | tone [show|set <field> <value>]"
+                : "usage: bt alarm tone [show|set <field> <value>]");
     }
     return cli::fail("usage: bt alarm tone [show]");
 }
@@ -339,14 +343,14 @@ int cmdBt(void *ctx, int argc, char **argv) noexcept
     if (!consoleHasAdminPrivilege()) {
         return cli::dispatch(kPolicyVerbs, ctx, argc, argv, nullptr);
     }
+    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
+        return cli::dispatch(kProductionBtVerbs, ctx, argc, argv, "alarm");
+    }
     const std::span<char *const> args{argv, static_cast<size_t>(argc)};
     if ((args.size() < 2U ||
          (std::string_view{args[1]} != "pair" && std::string_view{args[1]} != "alarm")) &&
         !requireBluetooth()) {
         return cli::kCmdFail;
-    }
-    if constexpr (kConsoleProfile == ConsoleProfile::kProduction) {
-        return cli::dispatch(kProductionBtVerbs, ctx, argc, argv, "alarm");
     }
     return cli::dispatch(kBtVerbs, ctx, argc, argv, "status");
 }

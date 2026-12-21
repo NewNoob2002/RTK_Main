@@ -137,36 +137,22 @@ void printSysSection() noexcept
     if (self.radioMode == RadioMode::kBluetooth) {
         cli::printKv("snapshot_ms", "%" PRIu32 " ms", data.linkStatus.read().snapshotMs);
     }
-    cli::printKv("exec_rounds", "%" PRIu32, exec.rounds);
-    cli::printKv("exec_overruns", "%" PRIu32, exec.overruns);
-    cli::printKv("exec_max_rnd", "%" PRIu32 " ms", exec.maxRoundMs);
-    cli::printKv("exec_cmds", "%" PRIu32, exec.commands);
-    cli::printKv("exec_drops", "%" PRIu32, exec.resultDrops);
-    cli::printKv("link_stk_hwm", "%" PRIu32 " B", exec.stackFree);
+    cli::printKv("exec",
+                 "rounds=%" PRIu32 " overruns=%" PRIu32 " max_rnd=%" PRIu32 " ms cmds=%" PRIu32
+                 " drops=%" PRIu32 " stk_hwm=%" PRIu32 " B",
+                 exec.rounds, exec.overruns, exec.maxRoundMs, exec.commands, exec.resultDrops,
+                 exec.stackFree);
 #if RTK_GNSS_ENABLED
     const auto ioExec = data.ioExecStats.read();
-    cli::printKv("io_rounds", "%" PRIu32, ioExec.rounds);
-    cli::printKv("io_overruns", "%" PRIu32, ioExec.overruns);
-    cli::printKv("io_max_rnd", "%" PRIu32 " ms", ioExec.maxRoundMs);
-    cli::printKv("io_cmds", "%" PRIu32, ioExec.commands);
-    cli::printKv("io_drops", "%" PRIu32, ioExec.resultDrops);
-    cli::printKv("io_stk_hwm", "%" PRIu32 " B", ioExec.stackFree);
+    cli::printKv("io_exec",
+                 "rounds=%" PRIu32 " overruns=%" PRIu32 " max_rnd=%" PRIu32 " ms cmds=%" PRIu32
+                 " drops=%" PRIu32 " stk_hwm=%" PRIu32 " B",
+                 ioExec.rounds, ioExec.overruns, ioExec.maxRoundMs, ioExec.commands,
+                 ioExec.resultDrops, ioExec.stackFree);
 #endif
 }
 
 namespace {
-
-/**
- * @brief 在组合状态报告中标记不可用的蓝牙与 RTCM 段
- * @note 仅 console REPL 任务，输出可阻塞，非 ISR。
- */
-void printWifiLinkStatus() noexcept
-{
-    cli::printSection("link");
-    cli::printKv("state", "%s", kUnavailableInWifi);
-    cli::printSection("rtcm");
-    cli::printKv("state", "%s", kUnavailableInWifi);
-}
 
 /** 首行输出前取得的链路概览数据。 */
 struct LinkOverview {
@@ -393,8 +379,6 @@ int cmdStatusAll(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     if (appContext().radioMode == RadioMode::kBluetooth) {
         printLinkSection();
         printRtcmStatus();
-    } else {
-        printWifiLinkStatus();
     }
     printGnssSection();
     printSysSection();

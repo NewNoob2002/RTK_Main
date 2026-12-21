@@ -530,12 +530,12 @@ constexpr std::array kVerbs{
     cli::Verb{"enable", "<slot> 0|1", "enable a slot", &enable},
     cli::Verb{"log", nullptr, "show recent changes", &log},
     cli::Verb{"status", nullptr, "show fix and alarm", &status},
-    cli::Verb{"test", "<lat> <lon>", "evaluate a point", &test},
     cli::Verb{
         "profile",
         "[get|set <type> <led> <beep> <motor>|set <type> <mode> <sound> <blink_ms|null> <motor>]",
         "show or change profiles", &profile},
-    // DEV 专用，必须放最后：其他档位截掉末项。
+    // DEV 专用，必须放最后：其他档位截掉末两项（test 与 fault）。
+    cli::Verb{"test", "<lat> <lon>", "evaluate a point", &test},
     cli::Verb{"fault", "[off|<before|after> <pending|slot|meta>]", "DEV power-loss halt point",
               &faultCmd},
 };
@@ -546,7 +546,7 @@ std::span<const cli::Verb> verbs() noexcept
     if constexpr (kConsoleProfile == ConsoleProfile::kDev) {
         return kVerbs;
     } else {
-        return std::span<const cli::Verb>{kVerbs}.first<7U>();
+        return std::span<const cli::Verb>{kVerbs}.first<kVerbs.size() - 2U>();
     }
 }
 

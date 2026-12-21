@@ -170,6 +170,8 @@ esp_err_t initUartPassiveOutput() noexcept
         (void)uart_wait_tx_done(port, pdMS_TO_TICKS(kTxDrainTimeoutMs));
         (void)uart_driver_delete(port);
     }
+    // 零初始化后逐字段赋值：与 enableUartTxBuffer 一致，规避 IDF 结构体版本字段差异。
+    // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): 下面逐项覆写有效枚举值
     uart_config_t cfg{};
     cfg.baud_rate = CONFIG_RTK_CONSOLE_UART_BAUD;
     cfg.data_bits = UART_DATA_8_BITS;

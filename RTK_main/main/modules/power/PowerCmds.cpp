@@ -33,24 +33,12 @@ int cmdPowerStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     const PowerSnapshot snap = self.data.powerStatus.read();
     const auto *profile = self.boardProfile;
     cli::printSection("power");
-    cli::printKv("board", "%s (active=%s)", profile != nullptr ? profile->name : "unknown",
-                 snap.active ? "yes" : "no");
-    cli::printKv("boot_mode", "%s", board::bootModeName(self.bootMode));
-    cli::printKv("power_on", "%s", board::powerOnReasonName(self.powerOnReason));
-    cli::printKv("pins", "key=%u u3_on=%u usb=%u chg=%u usb_src=%s", snap.keyPressed ? 1U : 0U,
+    cli::printKv("board", "%s active=%s boot=%s on=%s",
+                 profile != nullptr ? profile->name : "unknown", snap.active ? "yes" : "no",
+                 board::bootModeName(self.bootMode), board::powerOnReasonName(self.powerOnReason));
+    cli::printKv("pins", "key=%u u3_on=%u usb=%u chg=%u src=%s", snap.keyPressed ? 1U : 0U,
                  snap.u3On ? 1U : 0U, snap.usbPresent ? 1U : 0U, snap.charging ? 1U : 0U,
                  board::usbSourceName(snap.usbSource));
-    if (snap.batteryPct == board::kBatteryPctUnknown) {
-        cli::printKv("battery", "bat_mv=n/a bat_pct=n/a");
-    } else {
-        cli::printKv("battery", "bat_mv=%" PRIu32 " bat_pct=%u", snap.batteryMv,
-                     static_cast<unsigned>(snap.batteryPct));
-    }
-    if (snap.chargerOk) {
-        cli::printKv("charger", "reg08=0x%02X", static_cast<unsigned>(snap.chargerReg08));
-    } else {
-        cli::printKv("charger", "reg08=n/a");
-    }
     const char *detect = "usb_adc";
     switch (snap.chargeDetectKind) {
     case board::ChargeDetectKind::kI2cCharger:
@@ -63,22 +51,25 @@ int cmdPowerStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     default:
         break;
     }
-    if (snap.batteryRawPct == board::kBatteryPctUnknown) {
-        cli::printKv("battery_raw_pct", "n/a");
+    if (snap.batteryPct == board::kBatteryPctUnknown) {
+        cli::printKv("battery", "n/a detect=%s full=%u", detect, snap.chargeFull ? 1U : 0U);
+    } else if (snap.batteryRawPct == board::kBatteryPctUnknown) {
+        cli::printKv("battery", "%" PRIu32 "mV %u%% detect=%s full=%u", snap.batteryMv,
+                     static_cast<unsigned>(snap.batteryPct), detect, snap.chargeFull ? 1U : 0U);
     } else {
-        cli::printKv("battery_raw_pct", "%u", static_cast<unsigned>(snap.batteryRawPct));
+        cli::printKv("battery", "%" PRIu32 "mV %u%% (raw=%u%%) detect=%s full=%u", snap.batteryMv,
+                     static_cast<unsigned>(snap.batteryPct),
+                     static_cast<unsigned>(snap.batteryRawPct), detect, snap.chargeFull ? 1U : 0U);
     }
     if (snap.chargerOk) {
-        cli::printKv("chrg_stat", "%u",
+        cli::printKv("charger", "reg08=0x%02X chrg_stat=%u",
+                     static_cast<unsigned>(snap.chargerReg08),
                      static_cast<unsigned>(board::decodeSgmReg08(snap.chargerReg08).chrgStat));
     } else {
-        cli::printKv("chrg_stat", "n/a");
+        cli::printKv("charger", "n/a");
     }
-    cli::printKv("battery_est", "charge_detect=%s charge_full=%u chg_dv_mv=%u", detect,
-                 snap.chargeFull ? 1U : 0U, static_cast<unsigned>(snap.chargeJumpMv));
-    cli::printKv("key_count", "short=%" PRIu32 " long=%" PRIu32, snap.shortPresses,
-                 snap.longPresses);
-    cli::printKv("shutdown", "stage=%s last=%s", board::shutdownStageName(snap.shutdownStage),
+    cli::printKv("keys", "short=%" PRIu32 " long=%" PRIu32 " shutdown=%s (last=%s)",
+                 snap.shortPresses, snap.longPresses, board::shutdownStageName(snap.shutdownStage),
                  board::shutdownReasonName(snap.lastShutdown));
     return 0;
 }
@@ -241,7 +232,7 @@ constexpr std::array kProductionPowerVerbs{kPowerVerbs[0], kPowerVerbs[1]};
  */
 int cmdPower(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kPowerVerbs, ctx, argc, argv, "status");
+    return cli::dispatch(powerVerbs(), ctx, argc, argv, "status");
 }
 
 constexpr std::array<cli::Cmd, 1U> kPowerCmds{{

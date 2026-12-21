@@ -363,7 +363,7 @@ constexpr std::array kProductionFactoryVerbs{kFactoryVerbs[0], kFactoryVerbs[4],
  */
 int cmdFactory(void *ctx, int argc, char **argv) noexcept
 {
-    return cli::dispatch(kFactoryVerbs, ctx, argc, argv, "status");
+    return cli::dispatch(factoryVerbs(), ctx, argc, argv, "status");
 }
 
 constexpr std::array<cli::Cmd, 1U> kFactoryCmds{{

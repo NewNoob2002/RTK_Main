@@ -296,6 +296,9 @@ int cmdConfig(void * /*ctx*/, int argc, char **argv) noexcept
     }
     if (args.size() == 1U) {
         for (const Section &section : kSections) {
+            if (!FW_TRACE_ENABLED && section.name == "debug") {
+                continue;
+            }
             section.show();
         }
         return 0;

@@ -36,11 +36,6 @@ constexpr size_t kHelpMaxArgs = 2U; // help [<group>]
 constexpr const char *kHelpName = "help";
 constexpr const char *kHelpSummary = "show command list, or usage of one group";
 constexpr size_t kExecArgvMax = 16U;
-#if !defined(CONFIG_RTK_CONSOLE_UART_REPL)
-constexpr bool kUartReplEnabled = true;
-#else
-constexpr bool kUartReplEnabled = CONFIG_RTK_CONSOLE_UART_REPL != 0;
-#endif
 
 // 只保存调用方静态表的 span（pointer + length），不拷贝 Cmd 结构体以节省静态 DRAM。
 // 每个非空表至少含 1 条命令，因此非空表数不会超过 kMaxCmds。
@@ -68,8 +63,10 @@ std::array<Entry, kMaxCmds> s_entries{};
 size_t s_entry_count = 0U;
 Entry s_help_entry{};
 bool s_started = false; // init() 成功后置位：命令表封存，add/addVerbs 不再接受
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
 esp_console_repl_t *s_repl =
     nullptr; // init() 创建、run() 启动；REPL 任务在 run 之前阻塞在任务通知上
+#endif
 bool s_running = false;
 
 static_assert(fw::kAtomicUsable<uint32_t>, "命令互斥初始化状态须无锁");
@@ -424,6 +421,7 @@ int cmdHelp(void * /*ctx*/, int argc, char **argv) noexcept
     return fail("unknown group");
 }
 
+#if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
 // NOLINTBEGIN(misc-const-correctness): esp_console_cmd_func_t 固定为 void *ctx 回调签名
 /**
  * @brief  每条命令的统一入口：复位回执状态、调用 handler，再按返回值打印 OK / ERR
@@ -445,6 +443,7 @@ int trampoline(void *ctx, int argc, char **argv) noexcept
     return 0;
 }
 // NOLINTEND(misc-const-correctness)
+#endif
 
 /**
  * @brief  注册自定义 help 命令（先注销 IDF 自带的同名命令）
@@ -543,8 +542,8 @@ esp_err_t init(const char *prompt) noexcept
         return ESP_ERR_INVALID_ARG;
     }
 
-    esp_console_repl_t *repl = nullptr;
 #if !defined(CONFIG_RTK_CONSOLE_UART_REPL) || CONFIG_RTK_CONSOLE_UART_REPL
+    esp_console_repl_t *repl = nullptr;
     esp_console_repl_config_t replCfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     replCfg.prompt = prompt;
     replCfg.max_cmdline_length = CONFIG_RTK_CONSOLE_CMDLINE_MAX;
@@ -605,6 +604,7 @@ esp_err_t init(const char *prompt) noexcept
         FW_LOGE(fw::TraceCat::kSys, "passive console init failed: %s", esp_err_to_name(err));
         return err;
     }
+    s_help_entry = Entry{cmdHelp, nullptr};
 #endif
 
     for (size_t t = 0U; t < s_table_count; ++t) {
