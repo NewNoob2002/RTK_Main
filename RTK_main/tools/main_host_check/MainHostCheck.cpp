@@ -2432,6 +2432,38 @@ void speakerSession()
         const auto reply = speaker_status::encodePhone(snap, s_clock);
         CHECK(reply[1] == 1U && reply[2] == 0xFFU && reply[62] == 0xFFU && reply[63] == 0xFFU);
     }
+    // SPK3：70 B HELLO 扩展在会话中保存并在断链后保留。
+    open(1U, kAlarm);
+    send(0x41U, hb);
+    std::array<uint8_t, 70> hello70{2, 1, 0x71, 1};
+    std::ranges::copy(std::string_view{"ES-1.2.3"}, hello70.begin() + 4);
+    std::ranges::copy(std::string_view{"SPK0009"}, hello70.begin() + 16);
+    hello70[32] = 4U;
+    hello70[36] = 1U;
+    hello70[37] = 1U;
+    std::ranges::copy(std::string_view{"P2-SPK-09"}, hello70.begin() + 38);
+    std::ranges::copy(std::string_view{"V1.0"}, hello70.begin() + 54);
+    send(SPK_HELLO, hello70);
+    link_round(tick);
+    link_round(tick);
+    {
+        const auto snap = appContext().data.speakerStatus.read();
+        CHECK(snap.identValid && snap.provisioned);
+        CHECK(std::string_view(snap.serial.data(), 7U) == "SPK0009");
+        CHECK(std::string_view(snap.pn.data(), 9U) == "P2-SPK-09");
+        CHECK(std::string_view(snap.hw.data(), 4U) == "V1.0");
+    }
+    evt.type = SPP_SERVER_EVT_CLOSE;
+    evt.handle = 1U;
+    handleEvent(evt, s_clock);
+    link_round(tick);
+    {
+        const auto snap = appContext().data.speakerStatus.read();
+        CHECK(snap.link == SpeakerLink::kOffline);
+        CHECK(snap.identValid && snap.provisioned);
+        CHECK(std::string_view(snap.pn.data(), 9U) == "P2-SPK-09");
+        CHECK(std::string_view(snap.hw.data(), 4U) == "V1.0");
+    }
 }
 
 /** @brief SPK1 纯函数：0x45 四种链路状态字节、心跳间隔封顶与生效参数选择。 */
@@ -2481,6 +2513,45 @@ void speakerStatusEncode()
     auto changed = snap;
     changed.params.mute_s = 1U;
     CHECK(!speaker_status::sameSnapshot(snap, changed));
+    // SPK3：HELLO 70 B 扩展解析（70 B、>70 B 多余忽略、36 B 旧格式、ext_ver=0、69 B 截断）。
+    std::array<uint8_t, 74U> extBuf{};
+    extBuf[36] = 1U;
+    extBuf[37] = 1U;
+    std::ranges::copy(std::string_view{"P2-BUZ-1.0"}, extBuf.begin() + 38);
+    std::ranges::copy(std::string_view{"V1.0"}, extBuf.begin() + 54);
+    speaker_status::HelloExt ext{};
+    CHECK(speaker_status::decodeHelloExt(std::span{extBuf}.first(70U), ext));
+    CHECK(ext.provisioned && std::string_view(ext.pn.data(), 10U) == "P2-BUZ-1.0" &&
+          std::string_view(ext.hw.data(), 4U) == "V1.0");
+    CHECK(speaker_status::decodeHelloExt(extBuf, ext)); // >70 B 多余字节忽略
+    CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(36U), ext));
+    CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(69U), ext));
+    extBuf[36] = 0U;
+    CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(70U), ext));
+    // SPK3：0x45 v2 96 B 编码（@0=2、@59 bit0=provisioned、@64 PN[16]、@80 HW[16]）。
+    SpeakerSnapshot s3 = v2;
+    s3.link = SpeakerLink::kOnlineV2;
+    s3.identValid = true;
+    s3.provisioned = true;
+    std::ranges::copy(std::string_view{"P2-BUZ-1.0"}, s3.pn.begin());
+    std::ranges::copy(std::string_view{"V1.0"}, s3.hw.begin());
+    const auto v1Reply = speaker_status::encodePhone(s3, 0U);
+    const auto v2Reply = speaker_status::encodePhoneV2(s3, 0U);
+    CHECK(v1Reply.size() == 64U && v1Reply[0] == 1U && v1Reply[59] == 0U);
+    CHECK(v2Reply.size() == 96U && v2Reply[0] == 2U && v2Reply[59] == 1U);
+    CHECK(std::equal(v1Reply.begin() + 1, v1Reply.begin() + 59, v2Reply.begin() + 1));
+    CHECK(std::equal(v1Reply.begin() + 60, v1Reply.end(), v2Reply.begin() + 60));
+    CHECK(std::string_view(reinterpret_cast<const char *>(v2Reply.data() + 64), 10U) ==
+          "P2-BUZ-1.0");
+    CHECK(std::string_view(reinterpret_cast<const char *>(v2Reply.data() + 80), 4U) == "V1.0");
+    auto s3Changed = s3;
+    s3Changed.pn[0] = 'X';
+    CHECK(!speaker_status::sameSnapshot(s3, s3Changed));
+    // SPK3：未收到扩展（identValid=false）即使离线也不置 provisioned。
+    s3.link = SpeakerLink::kOffline;
+    CHECK(speaker_status::encodePhoneV2(s3, 0U)[59] == 1U);
+    s3.identValid = false;
+    CHECK(speaker_status::encodePhoneV2(s3, 0U)[59] == 0U);
 }
 
 void rxFairness()

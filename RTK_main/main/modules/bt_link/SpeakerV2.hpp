@@ -6,6 +6,7 @@
 #include "core/CommandRouter.hpp"
 #include "core/Transport.hpp"
 #include "def/SpeakerControl.hpp"
+#include "def/SpeakerStatus.hpp"
 #include "DevProtoAlarmV2.h"
 
 namespace app::speaker {
@@ -43,6 +44,8 @@ struct State {
     uint8_t txSound{UINT8_MAX}; // 最近编码进 0x40 的 sound
     spk_hello_t hello{};        // 最近一次被接受的 HELLO
     bool helloValid{};
+    speaker_status::HelloExt helloExt{}; // SPK3：HELLO 70 B 尾部扩展（断链后保留）
+    bool helloExtValid{};
     spk_heartbeat_t heartbeat{}; // 本次在线会话最近一次心跳（含 power_flags）
     bool heartbeatValid{};
     uint32_t heartbeatMs{};
@@ -121,6 +124,7 @@ inline core::DispatchResult hello(const void *self, const proto::FrameView &fram
         s_state.removed = false;
         s_state.hello = req;
         s_state.helloValid = true;
+        s_state.helloExtValid = speaker_status::decodeHelloExt(frame.payload, s_state.helloExt);
     }
     return core::DispatchResult::kReply;
 }

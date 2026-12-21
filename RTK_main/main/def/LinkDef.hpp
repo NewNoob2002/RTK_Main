@@ -91,6 +91,9 @@ struct SpeakerSnapshot {
     uint8_t tones = 0U;                   // HELLO tone_count，0 未知
     std::array<char, SPK_FW_LEN> fw{};    // HELLO fw_version，不足补 0，不保证 NUL 结尾
     std::array<char, 16U> serial{};       // HELLO serial，不足补 0，不保证 NUL 结尾
+    std::array<char, 16U> pn{};           // HELLO 扩展 PN，不足补 0，不保证 NUL 结尾
+    std::array<char, 16U> hw{};           // HELLO 扩展硬件版本，不足补 0，不保证 NUL 结尾
+    bool identValid = false;              // 是否收到合法 70 B HELLO 扩展（ext_ver >= 1）
     uint8_t battery = kSpeakerUnknown;    // 心跳 [2]
     uint8_t localState = kSpeakerUnknown; // 心跳 [3]
     uint8_t powerFlags = kSpeakerUnknown; // 心跳 [4]（v2）
@@ -100,6 +103,7 @@ struct SpeakerSnapshot {
     SpeakerParamsSrc paramsSrc = SpeakerParamsSrc::kUnknown;
     uint8_t level = 0U;              // 最近下发的 0x40 level，离线为 0
     uint8_t sound = kSpeakerUnknown; // 最近下发的 0x40 sound，0xFF 无
+    bool provisioned = false;        // HELLO 扩展 flags bit0：产品信息是否已产测写入
 };
 /** 链路服务统计 + 驱动异步字节发送统计；纯数据快照。 */
 struct LinkStats : core::LinkStats {

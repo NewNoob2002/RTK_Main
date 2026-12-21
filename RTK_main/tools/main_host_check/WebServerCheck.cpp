@@ -760,12 +760,13 @@ void testSpeakerFrames()
                                 StatusPart::kSpeaker);
     std::string_view text{frame.data(), len};
     assert(len > 0U && text.starts_with(R"({"t":"status","spk":{"link":"none")"));
-    // 未知电量/状态/供电标志/音型/心跳间隔省略。
-    for (const auto *key : {"\"batt\"", "\"state\"", "\"chg\"", "\"sound\"", "\"hb_age_s\""}) {
+    // 未知电量/状态/供电标志/音型/心跳间隔及扩展身份省略。
+    for (const auto *key : {"\"pn\"", "\"hw\"", "\"provisioned\"", "\"batt\"", "\"state\"",
+                            "\"chg\"", "\"sound\"", "\"hb_age_s\""}) {
         assert(text.find(key) == std::string_view::npos);
     }
     assert(text.find(R"("params_src":"unknown","params":{"volume":80)") != std::string_view::npos);
-    // 最大取值：满长 fw/sn、全部字段在场，仍在单帧内。
+    // 最大取值：满长 fw/sn/pn/hw、全部字段在场，仍在单帧内（< 1 KiB）。
     auto &full = spk.snap;
     full.link = SpeakerLink::kOnlineV2;
     full.mac = {{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}};
@@ -774,6 +775,10 @@ void testSpeakerFrames()
     full.tones = 255U;
     full.fw.fill('F');
     full.serial.fill('S');
+    full.pn.fill('P');
+    full.hw.fill('H');
+    full.identValid = true;
+    full.provisioned = true;
     full.battery = 100U;
     full.localState = 1U;
     full.powerFlags = 0x0FU;
@@ -789,6 +794,8 @@ void testSpeakerFrames()
     assert(len > 0U && len < web::kMaxFrameBytes);
     assert(text.find(R"("link":"v2","mac":"AA:BB:CC:DD:EE:FF")") != std::string_view::npos);
     assert(text.find(R"("fw":"FFFFFFFFFFFF","sn":"SSSSSSSSSSSSSSSS")") != std::string_view::npos);
+    assert(text.find(R"("pn":"PPPPPPPPPPPPPPPP","hw":"HHHHHHHHHHHHHHHH","provisioned":true)") !=
+           std::string_view::npos);
     assert(
         text.find(
             R"("batt":100,"state":"ringing","chg":true,"usb":true,"amp_fault":true,"low":true)") !=

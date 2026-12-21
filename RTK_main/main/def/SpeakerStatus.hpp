@@ -16,7 +16,17 @@ namespace app::speaker_status {
 
 inline constexpr uint16_t kPhoneMsgId = 0x45U;
 inline constexpr size_t kPhoneBytes = 64U;
+inline constexpr size_t kPhoneV2Bytes = 96U;
 inline constexpr uint8_t kPhoneVersion = 1U;
+inline constexpr uint8_t kPhoneV2Version = 2U;
+inline constexpr size_t kIdentBytes = 16U;
+inline constexpr size_t kHelloExtVerOfs = SPK_HELLO_LEN;
+inline constexpr size_t kHelloExtFlagsOfs = SPK_HELLO_LEN + 1U;
+inline constexpr size_t kHelloExtPnOfs = SPK_HELLO_LEN + 2U;
+inline constexpr size_t kHelloExtHwOfs = SPK_HELLO_LEN + 18U;
+inline constexpr size_t kHelloExtBytes = SPK_HELLO_LEN + 34U;
+inline constexpr uint8_t kHelloExtVer = 1U;
+inline constexpr uint8_t kIdentFlagProvisioned = 1U << 0U;
 inline constexpr uint16_t kAgeUnknown = 0xFFFFU;
 inline constexpr uint16_t kAgeMax = 0xFFFEU;
 inline constexpr uint32_t kMsPerSecond = 1000U;
@@ -37,17 +47,56 @@ inline constexpr size_t kOfsMac = 10U;
 inline constexpr size_t kOfsFw = 16U;
 inline constexpr size_t kOfsSerial = 28U;
 inline constexpr size_t kOfsParams = 44U;
+inline constexpr size_t kOfsIdentFlags = 59U; // v2：复用 0xB3 保留末字节，bit0 = provisioned
 inline constexpr size_t kOfsLevel = 60U;
 inline constexpr size_t kOfsSound = 61U;
 inline constexpr size_t kOfsHeartbeatAge = 62U;
+inline constexpr size_t kOfsPn = 64U;
+inline constexpr size_t kOfsHw = 80U;
 
+inline constexpr size_t kParamsReservedOfs = 11U;
+inline constexpr size_t kHelloExtTotalBytes = 70U;
 static_assert(kOfsMac + core::kAddrLen == kOfsFw);
 static_assert(kOfsFw + SPK_FW_LEN == kOfsSerial);
 static_assert(kOfsSerial + std::tuple_size_v<decltype(SpeakerSnapshot::serial)> == kOfsParams);
 static_assert(kOfsParams + SPK_PARAMS_LEN == kOfsLevel);
+static_assert(kOfsIdentFlags >= kOfsParams + kParamsReservedOfs &&
+              kOfsIdentFlags < kOfsParams + SPK_PARAMS_LEN);
 static_assert(kOfsHeartbeatAge + sizeof(uint16_t) == kPhoneBytes);
+static_assert(kPhoneBytes == kOfsPn);
+static_assert(kOfsPn + kIdentBytes == kOfsHw);
+static_assert(kOfsHw + kIdentBytes == kPhoneV2Bytes);
+static_assert(kHelloExtBytes == kHelloExtTotalBytes);
 
 using PhoneReply = std::array<uint8_t, kPhoneBytes>;
+using PhoneReplyV2 = std::array<uint8_t, kPhoneV2Bytes>;
+
+/** @brief 0xB1 HELLO 70 B 尾部扩展解析结果（SPK3）。 */
+struct HelloExt {
+    bool provisioned = false;
+    std::array<char, kIdentBytes> pn{};
+    std::array<char, kIdentBytes> hw{};
+};
+
+/**
+ * @brief 从 0xB1 HELLO 原始载荷解析 SPK3 尾部扩展（不修改冻结的 DevProtoAlarmV2.h）。
+ * @param payload: 原始帧载荷（兼容 36 B 旧帧及 >70 B 后续扩展）。
+ * @param[out] out: 成功时写入扩展字段，失败时清零。
+ * @retval true 载荷 ≥70 B 且 ext_ver ≥1；false 旧格式、版本为 0 或长度不足。
+ */
+[[nodiscard]] inline bool decodeHelloExt(std::span<const uint8_t> payload, HelloExt &out) noexcept
+{
+    out = {};
+    if (payload.size() < kHelloExtBytes || payload[kHelloExtVerOfs] < kHelloExtVer) {
+        return false;
+    }
+    out.provisioned = (payload[kHelloExtFlagsOfs] & kIdentFlagProvisioned) != 0U;
+    for (size_t i = 0; i < kIdentBytes; ++i) {
+        out.pn[i] = static_cast<char>(payload[kHelloExtPnOfs + i]);
+        out.hw[i] = static_cast<char>(payload[kHelloExtHwOfs + i]);
+    }
+    return true;
+}
 
 /** @brief 小端写入 u16。 @param out: 应答。 @param offset: 字段偏移（编译期常量，已由 static_assert 校验在界内）。 @param value: 值。 */
 inline void putU16(PhoneReply &out, size_t offset, uint16_t value) noexcept
@@ -109,6 +158,27 @@ inline void putU16(PhoneReply &out, size_t offset, uint16_t value) noexcept
 }
 
 /**
+ * @brief 按 phone_protocol.md 0x45 v2 布局编码 96 B 查询应答（SPK3）。
+ * @param snap: 喇叭快照。
+ * @param nowMs: 当前单调毫秒，用于 @62 心跳间隔。
+ * @retval 96 B 应答载荷（@0 = 2，@59 bit0 = provisioned，@64 PN[16]，@80 HW[16]）。
+ */
+[[nodiscard]] inline PhoneReplyV2 encodePhoneV2(const SpeakerSnapshot &snap,
+                                                uint32_t nowMs) noexcept
+{
+    PhoneReplyV2 out{};
+    const PhoneReply v1 = encodePhone(snap, nowMs);
+    std::ranges::copy(v1, out.begin());
+    out[kOfsVersion] = kPhoneV2Version;
+    out[kOfsIdentFlags] = (snap.identValid && snap.provisioned) ? kIdentFlagProvisioned : 0U;
+    for (size_t i = 0; i < kIdentBytes; ++i) {
+        out[kOfsPn + i] = static_cast<uint8_t>(snap.pn[i]); // char 按位转为字节，不改值。
+        out[kOfsHw + i] = static_cast<uint8_t>(snap.hw[i]); // char 按位转为字节，不改值。
+    }
+    return out;
+}
+
+/**
  * @brief 选出当前生效的 0xB3 参数（参数权威见 alarm_protocol.md §4.5）。
  * @param explicitSet: P2 是否显式设置过（NVS alarm/spk 记录存在）。
  * @param p2: P2 保存的参数（未显式设置时为协议默认值）。
@@ -145,8 +215,9 @@ inline void putU16(PhoneReply &out, size_t offset, uint16_t value) noexcept
 [[nodiscard]] inline bool sameSnapshot(const SpeakerSnapshot &a, const SpeakerSnapshot &b) noexcept
 {
     return a.link == b.link && a.mac == b.mac && a.proto == b.proto && a.caps == b.caps &&
-           a.tones == b.tones && a.fw == b.fw && a.serial == b.serial && a.battery == b.battery &&
-           a.localState == b.localState && a.powerFlags == b.powerFlags &&
+           a.tones == b.tones && a.fw == b.fw && a.serial == b.serial && a.pn == b.pn &&
+           a.hw == b.hw && a.identValid == b.identValid && a.provisioned == b.provisioned &&
+           a.battery == b.battery && a.localState == b.localState && a.powerFlags == b.powerFlags &&
            a.heartbeatValid == b.heartbeatValid && a.heartbeatMs == b.heartbeatMs &&
            a.paramsSrc == b.paramsSrc && a.level == b.level && a.sound == b.sound &&
            sameParams(a.params, b.params);

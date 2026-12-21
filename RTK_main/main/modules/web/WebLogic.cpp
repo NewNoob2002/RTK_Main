@@ -389,6 +389,11 @@ bool writeSpeakerGroup(web::JsonWriter &writer, const SpeakerWebStatus &spk) noe
               writer.writeUInt("proto", s.proto) && writer.writeUInt("caps", s.caps) &&
               writer.writeUInt("tones", s.tones) && writer.writeString("fw", fixedText(s.fw)) &&
               writer.writeString("sn", fixedText(s.serial));
+    const auto pn = fixedText(s.pn);
+    const auto hw = fixedText(s.hw);
+    ok = ok && (pn.empty() || writer.writeString("pn", pn));
+    ok = ok && (hw.empty() || writer.writeString("hw", hw));
+    ok = ok && (!s.identValid || writer.writeBool("provisioned", s.provisioned));
     ok = ok && (s.battery == kSpeakerUnknown || writer.writeUInt("batt", s.battery));
     ok = ok && (state == nullptr || writer.writeString("state", state));
     ok = ok && (!flags || (writer.writeBool("chg", (s.powerFlags & 0x01U) != 0U) &&

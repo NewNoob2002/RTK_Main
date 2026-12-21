@@ -102,11 +102,14 @@ void printSpeakerStatus(const SpeakerSnapshot &snap) noexcept
     formatMac(snap.mac, mac);
     cli::printSection("speaker");
     cli::printKv("link", "%s  mac=%s", speakerLinkName(snap.link), mac.data());
-    // fw/serial 定长不保证 NUL 结尾，用精度限定长度。
-    cli::printKv("ident", "proto=%u caps=0x%04X tones=%u fw=%.*s sn=%.*s",
+    // fw/serial/pn/hw 定长不保证 NUL 结尾，用精度限定长度。
+    const char *prov = snap.identValid ? (snap.provisioned ? "yes" : "no") : "unknown";
+    cli::printKv("ident", "proto=%u caps=0x%04X tones=%u fw=%.*s sn=%.*s pn=%.*s hw=%.*s prov=%s",
                  static_cast<unsigned>(snap.proto), static_cast<unsigned>(snap.caps),
                  static_cast<unsigned>(snap.tones), static_cast<int>(snap.fw.size()),
-                 snap.fw.data(), static_cast<int>(snap.serial.size()), snap.serial.data());
+                 snap.fw.data(), static_cast<int>(snap.serial.size()), snap.serial.data(),
+                 static_cast<int>(snap.pn.size()), snap.pn.data(), static_cast<int>(snap.hw.size()),
+                 snap.hw.data(), prov);
     cli::printKv("power", "battery=%u state=%u flags=0x%02X age_s=%u",
                  static_cast<unsigned>(snap.battery), static_cast<unsigned>(snap.localState),
                  static_cast<unsigned>(snap.powerFlags),

@@ -1551,6 +1551,7 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .gsmResult = &BtLinkModule::onGsmResult,
         .cancelGsm = &BtLinkModule::onCancelGsm,
         .readSpeakerStatus = &BtLinkModule::onReadSpeakerStatus,
+        .readSpeakerStatusV2 = &BtLinkModule::onReadSpeakerStatusV2,
     };
 }
 
@@ -1561,6 +1562,16 @@ core::PhoneSpeakerStatus BtLinkModule::onReadSpeakerStatus(const void *ctx) noex
         return speaker_status::encodePhone(SpeakerSnapshot{}, 0U);
     }
     return speaker_status::encodePhone(self->context_->data.speakerStatus.read(), rtos::nowMs());
+}
+
+/** @brief 读取手机 0x45 v2（96 B）外置报警器状态快照。 @param ctx: BtLinkModule 指针。 @retval 96 B 载荷。 */
+core::PhoneSpeakerStatusV2 BtLinkModule::onReadSpeakerStatusV2(const void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    if ((self == nullptr) || (self->context_ == nullptr)) {
+        return speaker_status::encodePhoneV2(SpeakerSnapshot{}, 0U);
+    }
+    return speaker_status::encodePhoneV2(self->context_->data.speakerStatus.read(), rtos::nowMs());
 }
 
 std::string_view BtLinkModule::deviceSn() const noexcept
@@ -2133,6 +2144,16 @@ void fillSpeakerConfig(SpeakerSnapshot &snap, const data::DataCenter &data) noex
         snap.tones = sp.hello.tone_count;
         std::ranges::copy(sp.hello.fw, snap.fw.begin());
         std::ranges::copy(sp.hello.serial, snap.serial.begin());
+        snap.identValid = sp.helloExtValid;
+        if (sp.helloExtValid) {
+            snap.provisioned = sp.helloExt.provisioned;
+            std::ranges::copy(sp.helloExt.pn, snap.pn.begin());
+            std::ranges::copy(sp.helloExt.hw, snap.hw.begin());
+        } else {
+            snap.provisioned = false;
+            snap.pn = {};
+            snap.hw = {};
+        }
     }
     if (data.speakerParamsExplicit.load(std::memory_order_acquire)) {
         snap.params = data.speakerParams.read();
