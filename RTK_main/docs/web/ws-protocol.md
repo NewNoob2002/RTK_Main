@@ -349,12 +349,12 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 
 2026-12-03 Architect 签字：按 §10.1–10.4 冻结为 WS 协议 v1 的 F3b 扩展，不升 `proto`；与 ADR-0026 §4/§5/§7 及 F4 S0 v1.0.1 保持同源。
 
-## 11 外置报警器 `status.spk`（SPK1，只读）
+## 11 外置报警器 `status.spk`（SPK1/SPK3，只读）
 
-`spk` 分组展示外置报警器（ExternalSpeak）的链路、身份、电量与生效参数，与手机 0x45（`phone_protocol.md`“SPK1 外置报警器状态”）同源，网页**不提供设置**。协议版本仍为 1，旧网页忽略该组。
+`spk` 分组展示外置报警器（ExternalSpeak）的链路、身份（含 SPK3 `pn`、`hw`、`provisioned`）、电量与生效参数，与手机 0x45（`phone_protocol.md`“SPK1/SPK3 外置报警器状态”）同源，网页**不提供设置**。协议版本仍为 1，旧网页忽略该组。
 
 ```json
-{"t":"status","spk":{"link":"v2","mac":"AA:BB:CC:DD:EE:FF","proto":2,"caps":369,"tones":4,"fw":"ES-1.2.3","sn":"SPK0001","batt":66,"state":"idle","chg":true,"usb":true,"amp_fault":false,"low":false,"level":0,"hb_age_s":1,"params_src":"speaker","params":{"volume":55,"level1":0,"level2":0,"level3":0,"mute_s":300,"lost_tone":0,"delay_s":20,"lost_volume":255,"led":1,"vibrate":1}}}
+{"t":"status","spk":{"link":"v2","mac":"AA:BB:CC:DD:EE:FF","proto":2,"caps":369,"tones":4,"fw":"ES-1.2.3","sn":"SPK0001","pn":"P2-BUZ-1.0","hw":"V1.0","provisioned":true,"batt":66,"state":"idle","chg":true,"usb":true,"amp_fault":false,"low":false,"level":0,"hb_age_s":1,"params_src":"speaker","params":{"volume":55,"level1":0,"level2":0,"level3":0,"mute_s":300,"lost_tone":0,"delay_s":20,"lost_volume":255,"led":1,"vibrate":1}}}
 ```
 
 | 字段 | 类型 | 含义 |
@@ -363,6 +363,8 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 | `mac` | string | 当前或最近一次连接的喇叭 MAC，从未连过为 `00:00:00:00:00:00` |
 | `proto`、`caps`、`tones` | uint | HELLO 协议版本、能力位、音型数；未知为 0 |
 | `fw`、`sn` | string | HELLO 固件版本与序列号；未知为空串 |
+| `pn`、`hw` | string | SPK3 HELLO 扩展料号与硬件版本；未知或未配置时省略 |
+| `provisioned` | bool | SPK3 产品信息是否已产测写入 `fctry`；未收到 70 B HELLO 扩展时省略 |
 | `batt` | uint | 喇叭电量 %；未知时省略 |
 | `state` | string | `idle`/`ringing`/`muted`/`testing`；未知时省略 |
 | `chg`、`usb`、`amp_fault`、`low` | bool | 心跳 power_flags 的 bit0–bit3；离线或 v1 时整组省略 |

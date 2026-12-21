@@ -177,8 +177,44 @@ DBG1 复用 `CONFIG_LIST` / `CONFIG_GET` / `CONFIG_SET` / `CONFIG_RESET`（`tota
 
 `CONFIG_RESET` 同时将三个键恢复默认并写入 NVS。控制台新增 `prompt [on|off|vol <0-100>|play <id>]`。
 
+## 产品信息与产测（SPK3，已实施）
+
+ExternalSpeak 使用独立的 `fctry` NVS 分区保存一次性写入的产品信息（SN、PN、硬件版本），与用户配置（`nvs` 分区 `extspk` 命名空间）隔离。
+
+### 8 MB 分区表（`ExternalSpeak/partitions.csv`）
+
+外置喇叭全部为 8 MB flash，允许整片擦除重新规划并预留 OTA 双槽（本卡仅使用 `ota_0`，不启用 OTA 写入与回滚，不改 coredump Kconfig）：
+
+| 名称 | 类型 | 子类型 | 偏移 | 大小 | 说明 |
+|---|---|---|---|---|---|
+| `nvs` | data | nvs | `0x9000` | `0x4000` | 用户配置（`extspk`） |
+| `otadata` | data | ota | `0xD000` | `0x2000` | 全 `0xFF` 时从 `ota_0` 启动 |
+| `phy_init` | data | phy | `0xF000` | `0x1000` | PHY 初始化 |
+| `ota_0` | app | ota_0 | `0x10000` | `0x300000` | 应用镜像固定写入地址 |
+| `ota_1` | app | ota_1 | `0x310000` | `0x300000` | OTA 预留 |
+| `fctry` | data | nvs | `0x610000` | `0x6000` | 产品信息（命名空间 `ident`：`sn`/`pn`/`hw`/`prov`） |
+| `coredump` | data | coredump | `0x616000` | `0x10000` | 预留 |
+
+旧布局板子只刷 app、没有 `fctry` 分区时，固件正常运行并上报“不可配置”（flags bit1），HELLO `serial` 回退为蓝牙 MAC 十六进制，不崩溃也不反复重试。
+
+### 字段与写一次语义
+
+- `SN`：1–16 位 ASCII `[0-9A-Za-z]`；`PN`：1–16 位 ASCII `[0-9A-Za-z.-]`；`HW`：1–16 位 ASCII `[0-9A-Za-z.]`。
+- 未配置时先写入 `sn`/`pn`/`hw` 并提交，最后写 `prov=1` 并提交，防止掉电出现“已置 prov 但字段不全”。
+- 已配置时：三项完全一致返回成功（幂等）；任一不同返回 `DBG1_STATUS_DEVICE_ERROR`，原值不变。
+- 仅在 `MODE_NORMAL` 下可写，仅充电模式返回 `DBG1_STATUS_DEVICE_ERROR`。固件不提供擦除命令（产线写错用 esptool 擦除 `fctry` 或整片）。
+
+### DBG1 命令、能力位与遥测 TLV
+
+- 命令号（产品段 `0x50–0x7f`）：`DBG1_CMD_PRODUCT_CONFIG_GET = 0x57`、`DBG1_CMD_PRODUCT_CONFIG_SET = 0x58`。
+- 能力位：`DBG1_CAP_PRODUCT_CONFIG = 1 << 16`。
+- 遥测 TLV：`DBG1_TAG_PRODUCT_IDENTITY = 0x76`（载荷格式同 `0x57` 应答）。
+- 载荷格式 `0x83`：`[0]=0x83 [1]=flags (bit0 provisioned, bit1 unavailable) [2]=sn_len [3]=hw_len [4..5]=0 (reserved) [6..]=sn [..]=hw [..]=pn_len [..]=pn`；最大 55 B。
+- DBG1 HELLO 产品标识保持 `"extspeaker"`。
+
 ## 修订记录
 
+- 2026-12-21（SPK3）：新增“产品信息与产测”一节，记录 8 MB OTA 预留分区表、`fctry` 分区、DBG1 `0x57`/`0x58`、能力位 `1<<16`、TLV `0x76` 及写一次/分区缺失语义。
 - 2026-12-21（SPK2）：新增“本地提示音”一节，记录优先级、事件与音效参数、关机时序、`extspk` 新 NVS 键及 DBG1 配置键 2/3。
 
 ## 后果

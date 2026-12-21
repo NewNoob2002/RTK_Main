@@ -87,7 +87,7 @@ v1 16 B 字段不变；v2 追加 8 B（总 24 B）。v1 报警器按 `len ≥ 16
 
 E2 实现沿用冻结的 LinkManager 准入规则。连接成功后**先发 0x41，再发 0xB1**。白名单或配对窗口准入后，只有 ALARM 角色能协商。RTK 收到 proto_ver ≥ 2 的 0xB1 后回复自身身份。未协商的会话沿用 v1 的 16 B 状态，断开后清除协商结果。
 
-报警器 → RTK（36 B）：
+报警器 → RTK（基础 36 B，SPK3 扩展为 70 B；前 36 B 不变，接收方按 `len ≥ 36` 兼容旧固件）：
 
 | 偏移 | 类型 | 字段 |
 |---|---|---|
@@ -95,11 +95,16 @@ E2 实现沿用冻结的 LinkManager 准入规则。连接成功后**先发 0x41
 | 1 | u8 | device_type：1 = 外置扬声器报警器（ExternalSpeak），其他预留 |
 | 2 | u16 | caps：bit0 扬声器，bit1 LED，bit2 振动，bit3 按键事件（0xB2），bit4 电池，bit5 支持 0xB3，bit6 支持 0xB4，bit7 支持 0xB6，bit8 断链本地报警 |
 | 4 | char[12] | fw_version（ASCII，不足补 0） |
-| 16 | char[16] | serial（ASCII，不足补 0） |
+| 16 | char[16] | serial（ASCII，不足补 0；SPK3 已配置时填 `fctry` SN，否则回退为蓝牙 MAC 十六进制） |
 | 32 | u8 | tone_count：报警器可播放的音型个数，编号 0…tone_count−1（0 为默认音型） |
 | 33 | u8[3] | 0 |
+| 36 | u8 | ext_ver = 1（SPK3 扩展） |
+| 37 | u8 | flags：bit0 provisioned（产品信息是否已产测写入 `fctry`） |
+| 38 | char[16] | PN（ASCII，不足补 0） |
+| 54 | char[16] | 硬件版本（ASCII，不足补 0） |
 
 ExternalSpeak 首版 caps = bit0 | bit4 | bit5 | bit6 | bit8 = `0x0171`；LED 由后续硬件版本加上后再置 bit1。
+兼容性：旧 P2 忽略多余字节仍按 36 B 解析；新 P2 在 `len ≥ 70` 且 `ext_ver ≥ 1` 时读取扩展字段，否则视为未知。两端均不改冻结的 `DevProtoAlarmV2.h`，在原始载荷上追加与解析扩展字段。
 
 RTK → 报警器（32 B）：
 
@@ -112,7 +117,7 @@ RTK → 报警器（32 B）：
 | 16 | char[16] | rtk_serial（与蓝牙名 `<product>-<SN>` 中 SN 一致） |
 
 握手完成后 RTK 立即处理 0xB3 参数步骤（§4.5：P2 显式设置过则下发 SET，否则只发 QUERY 回读）并发一帧 0x40。
-RTK 保存被接受的 HELLO 中的 proto_ver、caps、fw_version、serial、tone_count（kLink 内存，不落 NVS），供手机 0x45、网页与控制台显示；断链后保留最近一次的值。
+RTK 保存被接受的 HELLO 中的 proto_ver、caps、fw_version、serial、tone_count 及 SPK3 扩展的 pn、hw、provisioned（kLink 内存，不落 NVS），供手机 0x45、网页与控制台显示；断链后保留最近一次的值。
 
 ### 4.3 0x41 心跳（报警器 → RTK）
 
@@ -183,10 +188,10 @@ payload 4 B：`[0]` 事件：1 RTK 即将关机，2 RTK 即将重启，3 已从�
 查询 payload 2 B 全 0；应答 32 B：`[0..15]` serial，`[16..19]` 硬件版本 ASCII，`[20..23]` 累计鸣响次数 u32，
 `[24..27]` 累计运行小时 u32，`[28..31]` 0。用于控制台 `bt alarm info` 和售后。
 
-### 4.9 手机查询 0x45 外置报警器状态（SPK1，仅查询）
+### 4.9 手机查询 0x45 外置报警器状态（SPK1/SPK3，仅查询）
 
-手机（Nav/Survey）经 0x45 只读查询本节各报文汇总出的报警器状态：链路、HELLO 身份（§4.2）、0x41 心跳与 power_flags（§4.3）、生效的 0xB3 参数及来源（§4.5）、最近下发的 0x40 等级与音型。SET 一律回 `02 02`。
-64 B 应答布局以 `phone_protocol.md`“SPK1 外置报警器状态（0x45，仅查询）”为准，本文不重复。
+手机（Nav/Survey）经 0x45 只读查询本节各报文汇总出的报警器状态：链路、HELLO 身份与 SPK3 扩展（§4.2）、0x41 心跳与 power_flags（§4.3）、生效的 0xB3 参数及来源（§4.5）、最近下发的 0x40 等级与音型。SET 一律回 `02 02`。
+64 B v1 与 96 B v2 应答布局及请求版本协商以 `phone_protocol.md`“SPK1/SPK3 外置报警器状态（0x45，仅查询）”为准，本文不重复。
 
 ## 5. 时序
 
@@ -251,6 +256,12 @@ RTK 侧 3 s 无有效帧断开；报警器侧 3 s 无 0x40（或 SPP 关闭）�
 1. 手机新增只读查询 0x45，不提供 0xB3 手机设置入口。
 2. 参数权威改为“P2 未显式设置就沿用喇叭”：握手后 QUERY 回读，显式设置后才 SET（§4.5）。
 3. RTK 保存 HELLO 身份并解析心跳 power_flags（§4.2、§6）。
+
+## 7b. 2026-12-21 调整（SPK3）
+
+1. 0xB1 HELLO 报警器 → RTK 载荷由 36 B 扩展为 70 B，追加 `ext_ver`（=1）、`flags`（bit0 `provisioned`）、`PN[16]`、`HW[16]`（§4.2）；不修改冻结的 `DevProtoAlarmV2.h`。
+2. `serial` 在已配置时填 `fctry` SN，否则回退为蓝牙 MAC 十六进制。
+3. 0x45 按请求载荷协商版本（v1 = 64 B 不变，v2 = 96 B 含 `provisioned`、`PN`、`HW`，见 `phone_protocol.md`）。
 
 ## 8. 后续
 

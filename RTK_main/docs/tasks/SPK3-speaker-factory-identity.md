@@ -142,5 +142,12 @@ ExternalSpeak 支持写入并显示产品信息（SN、PN、硬件版本）：
 - `RTK_main/docs/web/ws-protocol.md` §11：`pn`、`hw`、`provisioned`。
 - `RTK_main/docs/adr/ADR-0027-external-speaker.md`：产品信息一节（fctry 分区、DBG1 0x57/0x58、写一次语义、分区缺失行为），附修订记录；DBG1 改动按 ExternalSpeak/AGENTS.md 要求同步到此处。
 - `RTK_main/docs/handoff/sw-2026-12-14/Nav-App-0x45-speaker-status.md`：v2 字段与协商方式。
-- DeviceTool：`README.md` 产品表、`docs/product-plugin-guide.md`（ExtSpeaker 产测）。
+- DeviceTool 仓库：`README.md` 产品表、产品插件指南 `product-plugin-guide.md`（ExtSpeaker 产测）。
 - 本卡：完成后补“实施记录”。
+
+## 实施记录（2026-12-21）
+
+- ExternalSpeak：启用 8 MB flash 与自定义 OTA 预留分区表（`ExternalSpeak/partitions.csv`），新增 `Ident.c/.h`、`IdentStore.c/.h` 与 `IdentTest.c`；DBG1 新增 `0x57`/`0x58`、能力位 `1<<16`、遥测 TLV `0x76`；`0xB1` HELLO 扩为 70 B（不改 `DevProtoAlarmV2.h`）。
+- RTK_main：解析 HELLO 70 B 扩展并断链保留；`0x45` 支持版本协商（空/`[00]`/`[01]` 回 64 B v1，`[02]+` 回 96 B v2，@59 bit0 为 `provisioned`，@64 `PN[16]`，@80 `HW[16]`）；网页 `status.spk` 与蓝牙页卡片、控制台 `bt alarm` 同步显示；同步文档并更新 `docs/frozen.sha256`。
+- DeviceTool（`feat/extspeaker-provision`）：`esprom` 支持按产品指定 flash 大小（ExtSpeaker 8 MB）与额外扇区写（纯 app 同时清空 `otadata` `0xD000`/`0x2000`）；实现 `IdentityProvisioner`、CLI `--part-number` 与 `ProvisionPanel` DBG1 模式；已通过 `go test ./...`、`npm --prefix frontend test`、`npm --prefix frontend run check`、`npm --prefix frontend run build`。
+- HIL：NOT_RUN（未授权上板、烧录、擦片、串口操作）。
