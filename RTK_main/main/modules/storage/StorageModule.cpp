@@ -379,6 +379,14 @@ spk_params_t loadSpeaker(const BootConfig &boot) noexcept
     }
     return cfg;
 }
+
+bool hasSpeakerParams(const BootConfig &boot) noexcept
+{
+    std::array<uint8_t, sizeof(store::SpeakerRecord)> raw{};
+    size_t used{};
+    return boot.userNvsReady && !boot.safeDefaults &&
+           store::readBlob(store::kSpeakerKey, raw, used) == ESP_OK && used == raw.size();
+}
 constexpr uint32_t kDebounceMs = 500;
 constexpr uint32_t kRetryMaxMs = 30000;
 using WhitelistRaw = std::array<std::array<uint8_t, core::kAddrLen>, kMaxAlarms>;
@@ -660,6 +668,8 @@ fw::Result StorageModule::init() noexcept
     ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
+    ctx().data.speakerParamsExplicit.store(hasSpeakerParams(ctx().bootConfig),
+                                           std::memory_order_release);
     loadCfgRev(ctx().bootConfig.userNvsReady);
     publishNetConfig();
     loadNtripConfig();
@@ -2261,6 +2271,7 @@ bool StorageModule::saveSpeaker(const spk_params_t &cfg) noexcept
         return false;
     }
     ctx().data.speakerParams.write(cfg);
+    ctx().data.speakerParamsExplicit.store(true, std::memory_order_release);
     return true;
 }
 

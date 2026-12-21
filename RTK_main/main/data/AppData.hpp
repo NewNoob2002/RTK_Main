@@ -189,6 +189,7 @@ struct DataCenter {
     ZeroInitSlot<store::NetLostConfig> netLostConfig{};
     ZeroInitSlot<FenceAlarmSnapshot> fenceAlarm{}; // FenceModule 单写，Indicator/BtLink 只读
     ZeroInitSlot<spk_params_t> speakerParams{};
+    std::atomic<bool> speakerParamsExplicit{false};
     ZeroInitSlot<SpeakerSnapshot> speakerStatus{};
     std::atomic<bool> remoteSpeaker{};
     std::atomic<uint8_t> speakerEventMask{};

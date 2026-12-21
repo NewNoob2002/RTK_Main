@@ -139,17 +139,14 @@ inline constexpr std::array kRoutes{
                    core::Reply &reply) noexcept { return paramsAck(self, frame, now, reply); }}};
 
 /** @brief 发送有序帧。 @param tx: 传输层。 @param id: 消息号。 @param data: 负载。 @retval true 已入队。 */
-inline bool send(core::Transport &tx, uint16_t id, std::span<const uint8_t> data) noexcept
+inline bool send(core::Transport &tx, uint16_t id, uint8_t type,
+                 std::span<const uint8_t> data) noexcept
 {
     const auto peer = core::s_speaker.peer;
     if (!peer) {
         return false;
     }
     std::array<uint8_t, DEV_PROTO_HEADER_LEN + SPK_PARAMS_LEN + DEV_PROTO_CRC_LEN> buf{};
-    const auto type =
-        id == SPK_CONTROL
-            ? proto::msg_type::kPush
-            : (id == SPK_PARAMS && data.empty() ? proto::msg_type::kQuery : proto::msg_type::kSet);
     const auto len = spk_frame(buf.data(), buf.size(), id, proto::sender::kDevice, type,
                                data.data(), data.size());
     core::ReplyCredit credit{};
@@ -166,7 +163,7 @@ inline void control(core::Transport &tx, uint8_t event) noexcept
                               event == speaker_ctrl::kEventRestart ? kRestartSeconds : uint16_t{0}};
     std::array<uint8_t, SPK_CONTROL_LEN> bytes{};
     if (spk_encode_control(&value, bytes.data(), bytes.size()) != 0U) {
-        static_cast<void>(send(tx, SPK_CONTROL, bytes));
+        static_cast<void>(send(tx, SPK_CONTROL, proto::msg_type::kPush, bytes));
     }
 }
 } // namespace app::speaker

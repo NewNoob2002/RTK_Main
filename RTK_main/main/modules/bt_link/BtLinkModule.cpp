@@ -2053,8 +2053,9 @@ void syncSpeakerParams(core::Transport &tx, const data::DataCenter &data, uint32
     auto &sp = speaker::s_state;
     uint32_t revision{};
     const auto cfg = data.speakerParams.read(revision);
-    if (revision == 0U && !sp.queried && !sp.queryPending) {
-        if (speaker::send(tx, SPK_PARAMS, {})) {
+    if (!data.speakerParamsExplicit.load(std::memory_order_acquire) && !sp.queried &&
+        !sp.queryPending) {
+        if (speaker::send(tx, SPK_PARAMS, proto::msg_type::kQuery, {})) {
             sp.queryPending = true;
             sp.sentAtMs = now;
         }
@@ -2068,7 +2069,7 @@ void syncSpeakerParams(core::Transport &tx, const data::DataCenter &data, uint32
     }
     std::array<uint8_t, SPK_PARAMS_LEN> bytes{};
     if (spk_encode_params(&cfg, bytes.data(), bytes.size()) != 0U &&
-        speaker::send(tx, SPK_PARAMS, bytes)) {
+        speaker::send(tx, SPK_PARAMS, proto::msg_type::kSet, bytes)) {
         if (newRevision) {
             sp.acked = false;
             sp.retries = 0U;
@@ -2148,8 +2149,9 @@ void BtLinkModule::pollSpeaker(uint32_t now) noexcept
     speakerStatus.link = ext.active() ? 3U : 1U;
     speakerStatus.mac = {};
     speakerStatus.proto = 2U;
-    speakerStatus.paramsState =
-        speakerRevision == 0U ? (sp.queried ? 1U : 0U) : (sp.acked ? 3U : 2U);
+    speakerStatus.paramsState = ctx().data.speakerParamsExplicit.load(std::memory_order_acquire)
+                                    ? (sp.acked ? 3U : 2U)
+                                    : (sp.queried ? 1U : 0U);
     const auto &effective = speakerRevision == 0U ? sp.effective : speakerConfig;
     std::array<uint8_t, SPK_PARAMS_LEN> effectiveBytes{};
     if (spk_encode_params(&effective, effectiveBytes.data(), effectiveBytes.size()) != 0U) {
@@ -2232,8 +2234,8 @@ void BtLinkModule::onCommand(const fw::Command &cmd, fw::CommandResult &result) 
         spk_test_t test{};
         if (!spk_decode_test(cmd.args.data(), cmd.argLen, &test) || test.tone >= 4U) {
             result.status = fw::Result::kInvalidArg;
-        } else if (!transport_ ||
-                   !speaker::send(*transport_, SPK_TEST, std::span{cmd.args}.first(SPK_TEST_LEN))) {
+        } else if (!transport_ || !speaker::send(*transport_, SPK_TEST, proto::msg_type::kSet,
+                                                 std::span{cmd.args}.first(SPK_TEST_LEN))) {
             result.status = fw::Result::kInvalidState;
         }
         break;
