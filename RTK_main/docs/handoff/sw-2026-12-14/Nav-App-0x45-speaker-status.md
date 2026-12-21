@@ -64,7 +64,7 @@
 4. SET `0x45` 任意载荷：回 `02 02`，喇叭参数不变。
 5. 用喇叭上位机修改音量后重连：@9 = 1，@44 为上位机设置的音量。
 
-## 5. 未验证项
+## 5. 验证状态
 
+- P2 + ExternalSpeak 双板 HIL：PASS（2026-12-21，P2 `1825L0001` `bb626550` + ExternalSpeak 8 MB；台架与室外 10 min 实测通过：97 B `ver=1`、拔/插 USB `power_flags`、真实围栏 `level/sound`、断链身份保留、`SET` 拒收 `02 02`）。
 - 真实 Nav App 联调：NOT_RUN。
-- P2 + ExternalSpeak 双板 HIL：NOT_RUN（见任务卡 SPK1）。
