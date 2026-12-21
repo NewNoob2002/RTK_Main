@@ -2481,9 +2481,9 @@ void speakerStatusEncode()
     using namespace app;
     SpeakerSnapshot none{};
     auto reply = speaker_status::encodePhone(none, 0U);
-    CHECK(reply.size() == 64U && reply[0] == 1U && reply[1] == 0U && reply[2] == 0xFFU &&
+    CHECK(reply.size() == 97U && reply[0] == 1U && reply[1] == 0U && reply[2] == 0xFFU &&
           reply[3] == 0xFFU && reply[4] == 0xFFU && reply[9] == 0U && reply[61] == 0xFFU &&
-          reply[62] == 0xFFU && reply[63] == 0xFFU);
+          reply[62] == 0xFFU && reply[63] == 0xFFU && reply[96] == 0U);
     // 默认参数 16 B 落在 @44：volume 80、mute_s 300（小端 2C 01）、delay 10、lost_volume 255。
     CHECK(reply[44] == 80U && reply[48] == 0x2CU && reply[49] == 0x01U && reply[51] == 10U &&
           reply[52] == 255U);
@@ -2537,30 +2537,26 @@ void speakerStatusEncode()
     CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(69U), ext));
     extBuf[36] = 0U;
     CHECK(!speaker_status::decodeHelloExt(std::span{extBuf}.first(70U), ext));
-    // SPK3：0x45 v2 97 B 编码（@0=2、@1–@63 同 v1、@64 PN[16]、@80 HW[16]、@96 bit0=provisioned）。
+    // SPK3：0x45 首版即固定 97 B（@0=1、@44–@59 保持 0xB3 原样、@64 PN[16]、@80 HW[16]、@96 bit0=provisioned）。
     SpeakerSnapshot s3 = v2;
     s3.link = SpeakerLink::kOnlineV2;
     s3.identValid = true;
     s3.provisioned = true;
     std::ranges::copy(std::string_view{"P2-BUZ-1.0"}, s3.pn.begin());
     std::ranges::copy(std::string_view{"V1.0"}, s3.hw.begin());
-    const auto v1Reply = speaker_status::encodePhone(s3, 0U);
-    const auto v2Reply = speaker_status::encodePhoneV2(s3, 0U);
-    CHECK(v1Reply.size() == 64U && v1Reply[0] == 1U && v1Reply[59] == 0U);
-    CHECK(v2Reply.size() == 97U && v2Reply[0] == 2U && v2Reply[96] == 1U);
-    // @44–@59 保持 0xB3 原样（不挪用保留字节），@1–@63 与 v1 逐字节相同。
-    CHECK(std::equal(v1Reply.begin() + 1, v1Reply.end(), v2Reply.begin() + 1));
-    CHECK(std::string_view(reinterpret_cast<const char *>(v2Reply.data() + 64), 10U) ==
+    const auto s3Reply = speaker_status::encodePhone(s3, 0U);
+    CHECK(s3Reply.size() == 97U && s3Reply[0] == 1U && s3Reply[59] == 0U && s3Reply[96] == 1U);
+    CHECK(std::string_view(reinterpret_cast<const char *>(s3Reply.data() + 64), 10U) ==
           "P2-BUZ-1.0");
-    CHECK(std::string_view(reinterpret_cast<const char *>(v2Reply.data() + 80), 4U) == "V1.0");
+    CHECK(std::string_view(reinterpret_cast<const char *>(s3Reply.data() + 80), 4U) == "V1.0");
     auto s3Changed = s3;
     s3Changed.pn[0] = 'X';
     CHECK(!speaker_status::sameSnapshot(s3, s3Changed));
-    // SPK3：未收到扩展（identValid=false）即使离线也不置 provisioned。
+    // SPK3：离线保留 provisioned；未收到扩展（identValid=false）不置 provisioned。
     s3.link = SpeakerLink::kOffline;
-    CHECK(speaker_status::encodePhoneV2(s3, 0U)[96] == 1U);
+    CHECK(speaker_status::encodePhone(s3, 0U)[96] == 1U);
     s3.identValid = false;
-    CHECK(speaker_status::encodePhoneV2(s3, 0U)[96] == 0U);
+    CHECK(speaker_status::encodePhone(s3, 0U)[96] == 0U);
 }
 
 void rxFairness()

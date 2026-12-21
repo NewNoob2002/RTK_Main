@@ -166,9 +166,8 @@ private:
     [[nodiscard]] bool hasPendingTicket(bool localOnly = false) const noexcept;
     /** @brief 构造 PhoneCompatService 回调表，将配置类操作接入 settings::Service。 @retval 手机兼容回调表。 @note 仅 init 调用。 */
     [[nodiscard]] core::services::PhoneCompatOps makePhoneCompatOps() noexcept;
-    /** @brief 手机 0x45 读取外置报警器快照并按 64 B 布局编码。 @param ctx: BtLinkModule 指针。 @retval 64 B 应答载荷。 @note 仅 kLink。 */
+    /** @brief 手机 0x45 读取外置报警器快照并按 97 B 布局编码。 @param ctx: BtLinkModule 指针。 @retval 97 B 应答载荷。 @note 仅 kLink。 */
     [[nodiscard]] static core::PhoneSpeakerStatus onReadSpeakerStatus(const void *ctx) noexcept;
-    [[nodiscard]] static core::PhoneSpeakerStatusV2 onReadSpeakerStatusV2(const void *ctx) noexcept;
     /** @brief 手机 0x24 读取天线高。 @param ctx: BtLinkModule 指针。 @retval 8 B 小端双精度。 */
     [[nodiscard]] static core::AntennaHeight onReadHeight(const void *ctx) noexcept;
     /** @brief 手机 0x24 异步投递天线高设置。 @param ctx: BtLinkModule 指针。 @param height: 8 B 小端字节。 @retval true 已投递。 */

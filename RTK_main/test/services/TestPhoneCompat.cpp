@@ -192,14 +192,6 @@ core::services::PhoneCompatOps makeOps(Store &store)
                 out[0] = 1U;
                 out[1] = 3U;
                 out[63] = 0xA5U;
-                return out;
-            },
-        .readSpeakerStatusV2 =
-            [](const void *ctx) noexcept {
-                ++static_cast<const Store *>(ctx)->speakerReads;
-                core::PhoneSpeakerStatusV2 out{};
-                out[0] = 2U;
-                out[1] = 3U;
                 out[64] = 'P';
                 out[80] = 'V';
                 out[96] = 1U;
@@ -820,39 +812,31 @@ void testWifiControl()
                      core::DispatchResult::kDenied);
 }
 
-/** @brief 覆盖 SPK1/SPK3 0x45：版本协商（空/[00]/[01] 回 64 B v1，[02]/[03] 回 97 B v2）；SET 一律 02 02；ALARM 拒绝；无数据源回 02 02。 */
+/** @brief 覆盖 SPK1/SPK3 0x45：首版即固定 97 B（ver=1），忽略请求载荷；SET 一律 02 02；ALARM 拒绝；无数据源回 02 02。 */
 void testSpeakerStatusQuery()
 {
     RouterFixture f{};
-    std::array<uint8_t, 64U> expectedV1{};
-    expectedV1[0] = 1U;
-    expectedV1[1] = 3U;
-    expectedV1[63] = 0xA5U;
-    std::array<uint8_t, 97U> expectedV2{};
-    expectedV2[0] = 2U;
-    expectedV2[1] = 3U;
-    expectedV2[64] = 'P';
-    expectedV2[80] = 'V';
-    expectedV2[96] = 1U;
+    std::array<uint8_t, 97U> expected{};
+    expected[0] = 1U;
+    expected[1] = 3U;
+    expected[63] = 0xA5U;
+    expected[64] = 'P';
+    expected[80] = 'V';
+    expected[96] = 1U;
     for (const uint8_t sender : {kNav, kSurvey}) {
-        f.expectReply(sender, 0x45U, kQuery, {}, kQueryRes, expectedV1);
+        f.expectReply(sender, 0x45U, kQuery, {}, kQueryRes, expected);
     }
-    // [00]/[01] 仍回 64 B v1。
-    f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes, expectedV1);
-    f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{1U}, kQueryRes, expectedV1);
-    // [02]/[03] 回 97 B v2。
-    f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{2U}, kQueryRes, expectedV2);
-    f.expectReply(kSurvey, 0x45U, kQuery, std::array<uint8_t, 1U>{3U}, kQueryRes, expectedV2);
-    TEST_ASSERT_EQUAL_UINT(6U, f.store.speakerReads);
+    // 任意请求载荷均忽略，统一回 97 B（ver=1）。
+    f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{0U}, kQueryRes, expected);
+    f.expectReply(kSurvey, 0x45U, kQuery, std::array<uint8_t, 1U>{2U}, kQueryRes, expected);
+    TEST_ASSERT_EQUAL_UINT(4U, f.store.speakerReads);
     // 只查询：SET 不读取、不修改任何状态，回 02 02。
     f.expectReply(kNav, 0x45U, kSet, std::array<uint8_t, 2U>{1U, 80U}, kSetRes, kFail);
-    TEST_ASSERT_EQUAL_UINT(6U, f.store.speakerReads);
+    TEST_ASSERT_EQUAL_UINT(4U, f.store.speakerReads);
     TEST_ASSERT_TRUE(f.router.handle(core::Role::kAlarm, {.msgId = 0x45U}, 0U, f.reply) ==
                      core::DispatchResult::kDenied);
     f.phone.ops.readSpeakerStatus = nullptr;
-    f.phone.ops.readSpeakerStatusV2 = nullptr;
     f.expectReply(kNav, 0x45U, kQuery, {}, kQueryRes, kFail);
-    f.expectReply(kNav, 0x45U, kQuery, std::array<uint8_t, 1U>{2U}, kQueryRes, kFail);
 }
 
 /** @brief 覆盖 RU1-02/03：F9P 手机 0x06 强制开启 GPS 与按固件掩码 SBAS（HPG 1.12 拒绝/遮蔽、1.13+ 允许）。 */
