@@ -11,8 +11,8 @@
 extern "C" {
 #endif
 
-/** 停响后等待功放升压与电芯端电压回弹的冷却时长（ms）。 */
-#define POWER_FILTER_COOLDOWN_MS 2000U
+/** 停响后等待功放升压关断（Audio IDLE_MS=3000 ms）与电芯端电压回弹的冷却时长（ms）。 */
+#define POWER_FILTER_COOLDOWN_MS 3500U
 
 typedef struct {
     power_status_t status;

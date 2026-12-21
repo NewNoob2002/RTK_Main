@@ -27,7 +27,7 @@ static power_status_t make_sample(int on_mv, int battery_mv, uint8_t battery_pct
     return s;
 }
 
-/** @brief 验证静音透传、鸣响冻结 VBAT 但刷新 USB/充电/ON_OFF、以及停响 2 s 冷却边界。 */
+/** @brief 验证静音透传、鸣响冻结 VBAT 但刷新 USB/充电/ON_OFF、以及停响 3.5 s 冷却边界。 */
 static void test_freeze_and_cooldown(void)
 {
     power_filter_t filter = {0};
@@ -48,13 +48,13 @@ static void test_freeze_and_cooldown(void)
     out = power_filter_update(&filter, 1050U, true, make_sample(4140, 3420, 8U, true, true));
     assert(out.battery_mv == 3860 && out.battery_pct == 70U && out.on_mv == 4140);
 
-    // 停响后 1999 ms 仍在冷却窗内（以最后一次发声时刻 1050 ms 起算）：继续冻结。
+    // 停响后 3499 ms 仍在冷却窗内（以最后一次发声时刻 1050 ms 起算）：继续冻结。
     out = power_filter_update(&filter, 1050U + POWER_FILTER_COOLDOWN_MS - 1U, false,
                               make_sample(4050, 3600, 30U, false, false));
     assert(out.battery_mv == 3860 && out.battery_pct == 70U);
     assert(out.on_mv == 4050 && !out.usb_present && !out.charging);
 
-    // 满 2000 ms 冷却到期：解冻并采用新读数。
+    // 满 3500 ms 冷却到期：解冻并采用新读数。
     out = power_filter_update(&filter, 1050U + POWER_FILTER_COOLDOWN_MS, false,
                               make_sample(4040, 3840, 68U, false, false));
     assert(out.battery_mv == 3840 && out.battery_pct == 68U && out.on_mv == 4040);
