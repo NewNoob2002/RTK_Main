@@ -1,10 +1,10 @@
 # MT1–MT3 真机 HIL 验收报告（ADR-0031 Wi-Fi 维护终端 `/ws/console` & `rtkcon`）
 
 分支 / 提交：
-- 固件：`RTK_Main` 分支 `feat/mt2-ws-console`，HIL 测试基于 `1ee65fbf` + 本次 HIL 修复（`CONFIG_MBEDTLS_ECP_NIST_OPTIM=y`、`WebConsoleRuntime::kOutputBytes` 2 KiB→4 KiB、`WebModule.cpp` `kOta` 重启前发 Close `1001`）；基线：`main@49c0298a`
-- 上位机：`DeviceTool` 分支 `feat/mt3-rtkcon-cli`，提交 `a53be8f`（`core/rtkconsole` + `cmd/rtkcon`）
+- 固件：`RTK_Main` 分支 `feat/mt2-ws-console`（已合入 `main@18ee7dfa`，PR #20）；基线：`main@49c0298a`
+- 上位机：`DeviceTool` 分支 `feat/mt3-rtkcon-cli`（已合入 `master@018c50e`，PR #1）
 
-依据：[ADR-0031](../adr/ADR-0031-wifi-maint-console.md)、[ws-console.md](../web/ws-console.md)、[MT-ws-maint-console.md](../tasks/MT-ws-maint-console.md)、[hil.md](../dev/hil.md)。
+依据：[ADR-0031](../adr/ADR-0031-wifi-maint-console.md)、[ws-console.md](../web/ws-console.md)、[hil.md](../dev/hil.md)（原任务卡已归档：`git show 18ee7dfa:RTK_main/docs/tasks/MT-ws-maint-console.md`、`git show 18ee7dfa:RTK_main/docs/tasks/MT4-console-slim.md`）。
 
 ## 1. 测试台架与镜像
 
@@ -71,7 +71,7 @@
 
 ## 4. 自动化门禁与单测
 
-- `RTK_main/tools/ci/run_gates.sh --prefix mt2h --base main`（ESP-IDF v6.1.1）：**72 passed, 0 failed**（含 `G1-frozen`、全量主机/ASan/TSan、`G5-format`、`G5b-tidy`、`G6-doc_check`、`G6b-arch_lint`、`G6i-doc_sync`、DEV/PRODUCTION/NONE/ComNav/ExternalSpeak 全档位编译、`G3d-size-budget` / `G3d-size-budget-production`、`G7b`/`G7c`/`G7d`）；DEV `rtk_main.bin` 1,778,000 B（余量 10%）。
+- `RTK_main/tools/ci/run_gates.sh --prefix mt4g --base main`（ESP-IDF v6.1.1）：**72 passed, 0 failed**（含 `G1-frozen`、全量主机/ASan/TSan、`G5-format`、`G5b-tidy` 218 文件 0 告警、`G6-doc_check`、`G6b-arch_lint`、`G6i-doc_sync`、DEV/PRODUCTION/NONE/wifi-off/ota-off/ComNav/ExternalSpeak 全档位编译、`G3c`/`G3d`/`G7b`/`G7c`/`G7d`）；DEV `rtk_main.bin` 1,775,600 B，PRODUCTION `rtk_main.bin` 1,741,968 B（余量 11.4%）。GitHub Actions PR #20 全部检查 PASS。
 - `DeviceTool`（`feat/mt3-rtkcon-cli@a53be8f`）：`go test -race ./core/rtkconsole/... ./cmd/rtkcon/...`、`go test ./...`、`go vet ./...`、`go build ./cmd/rtkcon` 全部 **PASS**。
 
 ## 5. 白名单与预算变更
