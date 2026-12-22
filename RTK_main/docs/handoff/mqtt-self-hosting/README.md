@@ -43,7 +43,9 @@ All payloads are UTF-8 JSON.
 
 ## Quick start
 
-You need a Linux host with Docker, Docker Compose v2 and OpenSSL, with port 8883 reachable. No device is needed for this test.
+You need a Linux host with Docker, Docker Compose v2 and OpenSSL, with port 8883 free. No device is needed for this test.
+
+> **No public IP address?** The simulator works on a local network, but a real device connects over 4G and needs a broker that is reachable from the internet. See [the options](01-server-setup.md#the-broker-must-be-reachable-from-the-internet) before you run `setup.sh`, because the certificate must match the public address.
 
 ```sh
 cd examples

@@ -16,6 +16,42 @@ The device verifies the broker's certificate. It does not present a client certi
 
 Plaintext MQTT on port 1883 is possible for isolated lab tests. Over plaintext the device refuses remote configuration and certificate changes.
 
+### The broker must be reachable from the internet
+
+The device connects over **4G only**. It cannot reach a private address such as `192.168.x.x` or `10.x.x.x`, even if it is in the same building: its Wi-Fi hotspot is for configuration only. The device always opens the connection, so only the broker needs a reachable address.
+
+| Your situation | Solution |
+| --- | --- |
+| Production, no special reason to host locally | **Run everything on a small cloud server.** The simplest and most reliable choice |
+| The data must stay on your own server, and you have no public IP | Relay port 8883 through a small cloud server, as shown below |
+| Your router has a public IPv4 address | Forward TCP port 8883 to the server. If the address changes, use a dynamic DNS name |
+| No connection to the internet is allowed | Ask your mobile operator for a private APN that is linked to your network |
+
+To find out whether your router has a public IPv4 address, compare the WAN address shown in the router with the one reported by a "what is my IP" website. If they differ, your provider shares the address between customers and port forwarding will not work.
+
+#### Relay through a cloud server
+
+```text
+ Device ── 4G ──► Cloud server :8883 ══ tunnel opened from your side ══► Local broker :8883
+```
+
+The relay only passes on encrypted bytes. TLS still ends at your local broker, so the certificates, passwords and data are not visible to the cloud server.
+
+1. Choose the address of the **cloud server** as the broker address, and create the certificate for it: `./setup.sh relay.example.com`.
+2. On the cloud server, open TCP port 8883 in the firewall. Add `GatewayPorts clientspecified` to `/etc/ssh/sshd_config` and reload the SSH service.
+3. On the local server, open the tunnel:
+
+   ```sh
+   ssh -N -R 0.0.0.0:8883:localhost:8883 \
+     -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes tunnel@relay.example.com
+   ```
+
+4. In the device, enter `relay.example.com` and port 8883.
+
+Run the tunnel as a system service that restarts automatically, with a dedicated SSH key and account. Dedicated tools such as frp or a WireGuard VPN with port forwarding work the same way. The relay must pass raw TCP: an HTTP proxy or web-only tunnel does not work. If the public port differs from 8883, enter that port in the device.
+
+To check the path from outside your network, run the `openssl s_client` test in [Troubleshooting](#5-troubleshooting) from a phone hotspot.
+
 ## 2. Certificates
 
 The device has no built-in CA. You import the CA that signed your broker certificate, as a PEM file of 1–4 certificates and at most 4,096 bytes. A private CA is fine.

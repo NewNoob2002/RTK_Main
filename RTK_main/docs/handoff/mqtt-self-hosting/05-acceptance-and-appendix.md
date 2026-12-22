@@ -61,8 +61,6 @@ Run test 19 only where you can reach the device.
 
 Not supported: client certificates (mutual TLS), buffering of telemetry while offline, fences across the 180° meridian, firmware update over MQTT, and ThingsBoard device topics.
 
-Two cases have no recorded test on real devices yet: receiving `fence.alarm` over MQTT after an outdoor boundary crossing (the crossing detection and the alarm on the device itself are tested), and power loss at the moment a fence batch is committed. Include test 11 in your own acceptance.
-
 ## 3. Schemas and test vectors
 
 The `schemas/` directory contains JSON Schema (Draft-07) definitions. Load all files first; they refer to each other by `$id`. The `rtk.invalid` addresses are identifiers only, not downloads.
