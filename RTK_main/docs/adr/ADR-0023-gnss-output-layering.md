@@ -211,3 +211,7 @@ struct MsgDesc {
 2. 无电台机型：0x01 电台型号返回 `"NONE"`，App 如实显示；0x0014 回 `02 02` 时电台设置页显示不支持或隐藏。
 4. 默认速率变化后（GSA 3 s → 0.5 s、GST 1 s → 0.5 s），App 若以订阅 interval 自行节流不受影响；若依赖固定 3 s GSA 需知悉。
 3. 订阅不支持的报文（CM680 的 0x05 SATSINFOA、0x1F HEADINGA）会收到 `02 02`，App 应据此隐藏对应界面而不是重试。
+
+## 9. 修订记录
+
+- 2026-12-22（栈与缓冲余量加固）：`CONFIG_RTK_GNSS_APP_RING_BYTES` 默认值由 3072 B 恢复至 4096 B（对齐 §2 G5 设计值），`GnssModule::kUartRxBufBytes` 由 1536 B 扩至 2048 B，`SPP_SERVER_BOOT_REPLY_CAPACITY` 由 1312 B 扩至 1536 B，`AppContext::kIoStackBytes` 由 3072 B 扩至 3584 B，提升 5 Hz 多星座与大包应答并发余量。

@@ -168,3 +168,7 @@ Off ─(net.enable && 允许上电)→ PowerOn ─RDY/AT OK→ Sync ─→ SimCh
 | 透传模式（旧固件 `QISWTMD 2`） | 占住 AT 通道，NTRIP 与 MQTT 无法并存，URC 也收不到，断网检测只能靠超时 |
 | CMUX 多路复用 | EC600U 支持，但实现复杂、需额外缓冲；单通道 + 缓冲访问模式已满足 2–3 路连接 |
 | 放在 kLink 或 kIo 执行 | ADR-0018 §2.6 已否决：网络时延不可控，拖慢蓝牙链路与 GNSS 读 |
+
+## 7 修订记录
+
+- 2026-12-22（栈与缓冲余量加固）：`AppContext::kNetStackBytes` 由 4096 B 扩至 4608 B（应对 TLS/CA 与 1.5 KB MQTT 帧叠加峰值，原 HWM 最低 608 B），`NetModule::kUartRxBufBytes` 由 1024 B 扩至 1536 B。
