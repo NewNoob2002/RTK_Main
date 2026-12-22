@@ -2,7 +2,8 @@
 # Run ./setup.sh first; it creates .env, secrets/ and data/.
 services:
   broker:
-    image: eclipse-mosquitto:2.1.2-alpine
+    # Do not use 2.1.2: it crashes when the container user has no name in /etc/passwd.
+    image: eclipse-mosquitto:2.1.4-alpine
     user: "${HOST_UID}:${HOST_GID}"
     restart: unless-stopped
     ports:
