@@ -69,6 +69,8 @@ The broker certificate must meet these rules:
 
 A certificate with only an `IP:` entry and no `keyUsage` was rejected in testing. `examples/setup.sh` creates a CA and a certificate that satisfy these rules, using ECDSA P-256.
 
+To use your own certificate with the example, replace `secrets/ca.crt`, `secrets/broker/server.crt` and `secrets/broker/server.key`, and set `MQTT_HOST` in `.env` to a name or address listed in the certificate. The example's own services verify it too.
+
 Prefer a DNS name: you can then move the server without reconfiguring devices. Use separate CAs for test and production, and keep the CA private key off the server.
 
 ## 3. Accounts and permissions
