@@ -212,10 +212,13 @@ ExternalSpeak 使用独立的 `fctry` NVS 分区保存一次性写入的产品�
 - 载荷格式 `0x83`：`[0]=0x83 [1]=flags (bit0 provisioned, bit1 unavailable) [2]=sn_len [3]=hw_len [4..5]=0 (reserved) [6..]=sn [..]=hw [..]=pn_len [..]=pn`；最大 55 B。
 - DBG1 HELLO 产品标识保持 `"extspeaker"`。
 
-## 修订记录
+## 发声期间电池采样冻结
 
-- 2026-12-21（SPK3）：新增“产品信息与产测”一节，记录 8 MB OTA 预留分区表、`fctry` 分区、DBG1 `0x57`/`0x58`、能力位 `1<<16`、TLV `0x76` 及写一次/分区缺失语义。
-- 2026-12-21（SPK2）：新增“本地提示音”一节，记录优先级、事件与音效参数、关机时序、`extspk` 新 NVS 键及 DBG1 配置键 2/3。
+ExternalSpeak 的 MAX98357A + HFP6291 升压功放在报警鸣响、试响或本地提示音播放期间瞬时大电流会拉低 VBAT，导致未滤波的电池 ADC 读数骤降、0x41 心跳与 DBG1 遥测电量跳变。
+
+- 纯 C 模块 `ExternalSpeak/main/PowerFilter.h/.c`（配主机测试 `ExternalSpeak/test/host/PowerFilterTest.c`）在任意报警音、试响或活跃本地提示音播放期间及停响后 `3500 ms` 恢复冷却窗内（覆盖 `Audio.c` 的 `IDLE_MS = 3000 ms` 升压关断与电芯回弹），冻结 `battery_mv` 与 `battery_pct`，沿用最近一次空闲有效读数；同时继续刷新 `on_mv`、`usb_present` 与 `charging`，不影响关机检测与充放电提示。
+- `control_task` 周期采样（200 ms）与 `DBG1_CMD_TELEMETRY_GET` 共用同一滤波入口，防止遥测查询覆盖污染冻结值；开机首次尚未读到有效电量时不冻结。
+- 已知折中：若设备处于极长时间不间断报警鸣响，期间不会更新低电提示音与 0x41 低电标志，停响并度过 3.5 s 冷却窗后恢复更新。
 
 ## 后果
 
@@ -225,4 +228,7 @@ ExternalSpeak 使用独立的 `fctry` NVS 分区保存一次性写入的产品�
 
 ## 修订记录
 
+- 2026-12-21（电池优化）：新增“发声期间电池采样冻结”一节，抽出纯 C 模块 `PowerFilter` 在鸣响/试响/提示音播放及停响后 3.5 s 冷却窗内冻结电池电压与百分比（周期采样与 DBG1 `TELEMETRY_GET` 共用），消除功放大电流拉低 VBAT 导致的瞬时电量跳变。
+- 2026-12-21（SPK3）：新增“产品信息与产测”一节，记录 8 MB OTA 预留分区表、`fctry` 分区、DBG1 `0x57`/`0x58`、能力位 `1<<16`、TLV `0x76` 及写一次/分区缺失语义。
+- 2026-12-21（SPK2）：新增“本地提示音”一节，记录优先级、事件与音效参数、关机时序、`extspk` 新 NVS 键及 DBG1 配置键 2/3。
 - 2026-12-21（SPK1）：新增 §4a：参数改为“P2 未显式设置就沿用喇叭”（握手后 QUERY 回读），RTK 保存 HELLO 身份并解析心跳 power_flags，手机 0x45 与网页 `status.spk` 只读显示。

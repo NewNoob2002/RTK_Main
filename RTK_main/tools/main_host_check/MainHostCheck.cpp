@@ -2081,7 +2081,7 @@ void powerLowBatteryInhibited(app::board::BootMode mode)
     CHECK((s_chargerReads == 0U) == unknownUsb && s_restarts == 0U);
 }
 
-/** @brief 验证新电量使用 20 点中值，可忽略组内单次电压尖峰。 */
+/** @brief 验证新电量使用 20 点 [10..15] 上半稳健均值，可剔除 50% 4G 脉冲谷值与 20% 高尖峰。 */
 void powerBatteryMedian()
 {
     using namespace app;
@@ -2098,8 +2098,30 @@ void powerBatteryMedian()
     pollPower(1U);
     const auto filtered = powerStatus.read();
     CHECK(filtered.batteryMv == 3750U && filtered.batteryRawPct == 60U);
-    // 默认带 USB 冷启动：显示值扣除 180 mV 默认插电偏置，且不随中值跳到 60% 而跃升。
+    // 默认带 USB 冷启动：显示值扣除 180 mV 默认插电偏置，且不随滤波电压跳到 60% 而跃升。
     CHECK(filtered.batteryPct == board::batteryPercent(3390U - 180U));
+
+    // 10 个 4G 发射压降谷值（50%）+ 6 个稳态值 + 4 个高尖峰（20%）：[10..15] 稳健均值不受谷值与尖峰影响。
+    pollPower(99U);
+    s_batteryMv = 3400U;
+    pollPower(10U);
+    s_batteryMv = 3750U;
+    pollPower(6U);
+    s_batteryMv = 4400U;
+    pollPower(4U);
+    CHECK(powerStatus.read().batteryMv == 3750U && powerStatus.read().batteryRawPct == 60U);
+
+    // 精确验证 [10..15] 切片均值：(3700+3710+3720+3730+3740+3750)/6 = 3725 mV。
+    pollPower(99U);
+    s_batteryMv = 3300U;
+    pollPower(10U);
+    for (uint32_t mv = 3700U; mv <= 3750U; mv += 10U) {
+        s_batteryMv = mv;
+        pollPower(1U);
+    }
+    s_batteryMv = 4300U;
+    pollPower(4U);
+    CHECK(powerStatus.read().batteryMv == 3725U);
 }
 
 /** @brief 验证慢轮询的有效样本可维持低电计时，采样中断超期后重新起算。 */

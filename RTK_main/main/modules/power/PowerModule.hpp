@@ -211,7 +211,7 @@ private:
     void initBattery(int gpio) noexcept;
 
     /**
-     * @brief 收集一个电池样本，成组时更新中值与百分比
+     * @brief 收集一个电池样本，成组时按上半稳健均值更新电压与百分比
      * @param nowMs: 本次采样的单调时间（ms）
      * @retval kOk 收到样本并更新时间；若本组收齐则更新电压和电量
      * @retval 其他 ADC 错误，清除本组采样与发布值

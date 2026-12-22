@@ -509,11 +509,16 @@ fw::Status PowerModule::takeBatterySample(uint32_t nowMs) noexcept
     }
     lastBatterySampleMs_ = nowMs;
     if (++batterySampleCount_ == kBatterySamples) {
-        // 中值抑制短时负载尖峰，采样间隔避免在同一尖峰内完成整组转换。
+        // 4G 发射脉冲仅拉低端电压：剔除最低 50% 谷值与最高 20% 噪声尖峰，取 [10..15] 稳健均值。
         std::sort(batterySamples_.begin(), batterySamples_.end());
-        batteryMv_ =
-            (batterySamples_[kBatterySamples / 2U - 1U] + batterySamples_[kBatterySamples / 2U]) /
-            2U;
+        constexpr size_t kSliceBegin = kBatterySamples / 2U;
+        constexpr size_t kSliceCount = 6U;
+        static_assert(kSliceBegin + kSliceCount <= kBatterySamples);
+        uint32_t sum = 0U;
+        for (size_t i = kSliceBegin; i < kSliceBegin + kSliceCount; ++i) {
+            sum += batterySamples_[i];
+        }
+        batteryMv_ = sum / kSliceCount;
         batteryRawPct_ = board::batteryPercent(batteryMv_);
         batterySampleCount_ = 0U;
     }

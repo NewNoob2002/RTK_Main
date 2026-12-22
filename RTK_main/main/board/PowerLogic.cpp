@@ -150,8 +150,13 @@ namespace {
 
 constexpr uint8_t kMaxChargingPct = 99U;
 constexpr uint32_t kMinuteMs = 60000U;
-constexpr uint32_t kLowBatteryDropDebounceMs = 10000U;
-constexpr uint32_t kDischargeStepMs = 15000U;
+// 低温/4G 突发压降防护（4000 mAh 电池满载物理续航 ≥4 h）：
+// 正常放电限速 90 s/1%（防几分钟虚掉 20%）；真低电持续 30 s 才绕过限速直降；
+// 回温或卸载后原始值持续高出显示值 ≥10% 满 3 min 允许缓慢回升 1%。
+constexpr uint32_t kLowBatteryDropDebounceMs = 30000U;
+constexpr uint32_t kDischargeStepMs = 90000U;
+constexpr uint8_t kDischargeReboundMarginPct = 10U;
+constexpr uint32_t kDischargeReboundStepMs = 180000U;
 constexpr uint32_t kStatDebounceMs = 10000U;
 constexpr uint32_t kStatFullMv = 4120U;
 constexpr uint32_t kCvMv = 4180U;
@@ -414,6 +419,7 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
     edgeMs_ = nowMs;
     stepMs_ = nowMs;
     readySinceMs_.reset();
+    reboundSinceMs_.reset();
     unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
     prePct_ = estimate_.pct;
     if (!in.usbPresent) {
@@ -435,6 +441,7 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
 void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
                                const BatteryEstimateInput &in) noexcept
 {
+    reboundSinceMs_.reset();
     // 带充电状态的来源在充电时 ADC 读到的是充电器端电压（HIL 2026-12-09，P2 SGM41513：插电后 3,988→
     // 4,196 mV，扣除插电跃升后仍随 CV 衰减 6 min 内虚涨 84%→90%），无法反映电量：充电中冻结显示值，
     // 由芯片判满后显示 100%。冷启动带 USB 时没有插电前基线，按默认 180 mV 跃升估算初值。
@@ -453,25 +460,51 @@ void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
             }
         }
     } else {
-        stepDischarge(nowMs, target, false);
+        stepDischarge(nowMs, target, false, false);
     }
 }
 
 /**
- * @brief 放电方向推进显示电量：连续低电确认后直接跟随，否则每 15 s 至多降 1%
+ * @brief 放电方向推进显示电量：连续低电确认后直接跟随，正常放电每 90 s 至多降 1%；
+ * 低温回温或卸载后若原始电量持续高于显示值 ≥10% 满 3 min，允许每 3 min 缓升 1%。
  * @param nowMs: 单调毫秒时钟 @param target: 目标电量
  * @param lowConfirmed: 电池供电且原始电量持续低于阈值
+ * @param allowRebound: 是否允许回温/卸载慢回弹（仅电池放电路径为 true）
  * @note 仅 update/stepUsb 调用。
  */
-void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed) noexcept
+void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed,
+                                     bool allowRebound) noexcept
 {
     if (lowConfirmed) {
+        reboundSinceMs_.reset();
         estimate_.pct = std::min(estimate_.pct, target);
         stepMs_ = nowMs;
-    } else if (nowMs - stepMs_ >= kDischargeStepMs) {
-        stepMs_ = nowMs;
-        if (target < estimate_.pct) {
+        return;
+    }
+    if (target < estimate_.pct) {
+        reboundSinceMs_.reset();
+        if (nowMs - stepMs_ >= kDischargeStepMs) {
+            stepMs_ = nowMs;
             --estimate_.pct;
+        }
+        return;
+    }
+    if (nowMs - stepMs_ >= kDischargeStepMs) {
+        // 单调饱和推进，避免连续稳定运行跨越 uint32_t 回绕后节流窗漂移。
+        stepMs_ = nowMs - kDischargeStepMs;
+    }
+    if (!allowRebound || static_cast<unsigned>(target) <
+                             static_cast<unsigned>(estimate_.pct) + kDischargeReboundMarginPct) {
+        reboundSinceMs_.reset();
+        return;
+    }
+    if (!reboundSinceMs_) {
+        reboundSinceMs_ = nowMs;
+    } else if (nowMs - *reboundSinceMs_ >= kDischargeReboundStepMs) {
+        reboundSinceMs_ = nowMs;
+        stepMs_ = nowMs;
+        if (estimate_.pct < kBatteryBarFullPct) {
+            ++estimate_.pct;
         }
     }
 }
@@ -488,6 +521,7 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
     if (in.usbPresent) {
         updateChargeState(kind, nowMs, in);
         if (estimate_.chargeFull) {
+            reboundSinceMs_.reset();
             estimate_.pct = kBatteryBarFullPct;
             return estimate_;
         }
@@ -504,12 +538,13 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
             return estimate_;
         }
         unplugHold_ = false;
-        // 只向上重新对齐；低于显示值时交给下方放电分支每 15 s 降 1%，避免拔电后电量格整段跳回。
+        // 只向上重新对齐；低于显示值时交给下方放电分支每 90 s 降 1%，避免拔电后电量格整段跳回。
         if (in.rawPct != kBatteryPctUnknown && in.rawPct > estimate_.pct) {
             estimate_.pct = kBatteryPctUnknown;
         }
     }
     if (in.rawPct == kBatteryPctUnknown) {
+        reboundSinceMs_.reset();
         BatteryEstimate out = estimate_;
         out.pct = kBatteryPctUnknown;
         return out;
@@ -523,7 +558,7 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
             estimate_.pct = in.rawPct;
             stepMs_ = nowMs;
         } else {
-            stepDischarge(nowMs, in.rawPct, lowConfirmed);
+            stepDischarge(nowMs, in.rawPct, lowConfirmed, true);
         }
     }
     return estimate_;
