@@ -291,12 +291,13 @@ private:
 }
 
 /**
- * @brief 配置启动 USB 检测所用的无内部上下拉输入脚
+ * @brief 配置启动 USB 检测所用的输入脚
  * @param gpio: 板级引脚编号，小于 0 时跳过
+ * @param pullUp: 是否开启内部上拉（仅开漏 STAT 需要）
  * @retval 配置成功时返回引脚编号，否则返回 -1
  * @note 仅启动任务调用，非 ISR。
  */
-[[nodiscard]] int configureBootInput(int gpio) noexcept
+[[nodiscard]] int configureBootInput(int gpio, bool pullUp = false) noexcept
 {
     if (gpio < 0) {
         return -1;
@@ -304,7 +305,7 @@ private:
     // 引脚来自板级静态表，掩码转换安全。
     const gpio_config_t config{.pin_bit_mask = 1ULL << static_cast<unsigned>(gpio),
                                .mode = GPIO_MODE_INPUT,
-                               .pull_up_en = GPIO_PULLUP_DISABLE,
+                               .pull_up_en = pullUp ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
                                .pull_down_en = GPIO_PULLDOWN_DISABLE,
                                .intr_type = GPIO_INTR_DISABLE};
     return gpio_config(&config) == ESP_OK ? gpio : -1;
@@ -536,7 +537,7 @@ fw::Status startupPower(const PowerHold &hold, const PowerKey &key, const Charge
     PowerKey usbPins = key;
     usbPins.usbDetectGpio = configureBootInput(key.usbDetectGpio);
     if (key.chgStatReliable) {
-        usbPins.chgStatGpio = configureBootInput(key.chgStatGpio);
+        usbPins.chgStatGpio = configureBootInput(key.chgStatGpio, true);
     }
     const UsbDetection firstUsb = readBootUsb(usbPins);
     const bool senseHigh = initialMv >= hold.senseOnMv;

@@ -149,16 +149,17 @@ uint8_t batteryPercent(uint32_t mv) noexcept
 namespace {
 
 constexpr uint8_t kMaxChargingPct = 99U;
-constexpr uint32_t kMinuteMs = 60000U;
 // 低温/4G 突发压降防护（4000 mAh 电池满载物理续航 ≥4 h）：
-// 正常放电限速 90 s/1%（防几分钟虚掉 20%）；真低电持续 30 s 才绕过限速直降；
+// 正常放电限速 90 s/1%（防几分钟虚掉 20%）；低电确认（LowBatteryMonitor）后才绕过限速直接跟随；
 // 回温或卸载后原始值持续高出显示值 ≥10% 满 3 min 允许缓慢回升 1%。
-constexpr uint32_t kLowBatteryDropDebounceMs = 30000U;
 constexpr uint32_t kDischargeStepMs = 90000U;
 constexpr uint8_t kDischargeReboundMarginPct = 10U;
 constexpr uint32_t kDischargeReboundStepMs = 180000U;
 constexpr uint32_t kStatDebounceMs = 10000U;
-constexpr uint32_t kStatFullMv = 4120U;
+constexpr uint32_t kStatChargeDebounceMs = 2000U; // STAT 稳定为低才算充电，滤除故障闪烁
+// STAT 由低变高后的防误判门槛，用于排除电压尚低时的中途停充，不代表电池规格。RN9523 截止电压为
+// 4.35 V±20 mV（规格书 Rev1.0），截止后带载回落仍应高于此值，待实板核对。
+constexpr uint32_t kStatFullMv = 4200U;
 constexpr uint32_t kCvMv = 4180U;
 constexpr uint32_t kJumpCaptureMs = 15000U;
 constexpr uint32_t kMaxJumpMv = 500U;
@@ -181,12 +182,6 @@ constexpr uint32_t kResumeBootBiasBit = 0x80000000U;
 constexpr uint8_t kChrgStatPre = 1U;
 constexpr uint8_t kChrgStatFast = 2U;
 constexpr uint8_t kChrgStatDone = 3U;
-// ADC 截止判满：插电前电量越高，CV 段保持时间越短。
-constexpr uint8_t kCutoffHighPct = 90U;
-constexpr uint8_t kCutoffMidPct = 60U;
-constexpr uint32_t kCutoffHighMin = 15U;
-constexpr uint32_t kCutoffMidMin = 25U;
-constexpr uint32_t kCutoffLowMin = 40U;
 
 /**
  * @brief 计算 RTC 延续记录的 CRC-8/SMBUS（多项式 0x07，初值 0）
@@ -261,7 +256,7 @@ std::optional<BatteryResume> decodeBatteryResume(const std::array<uint32_t, 2U> 
 
 std::optional<BatteryResume> BatteryEstimator::resumeState() const noexcept
 {
-    if (estimate_.pct > kBatteryBarFullPct) {
+    if (estimate_.pct > kBatteryBarFullPct || unplugRealign_) {
         return std::nullopt;
     }
     return BatteryResume{
@@ -286,9 +281,8 @@ void BatteryEstimator::resume(const BatteryResume &state, uint32_t nowMs) noexce
     preMv_ = state.preMv;
     estimate_.jumpMv =
         static_cast<uint16_t>(std::min<uint32_t>(state.jumpMv, kMaxJumpMv)); // <= 500
-    // 满电判定需重新经过 CV 截止，接续时退回 99%，由 update 的满电分支照常处理。
+    // 满电判定需重新确认，接续时退回 99%，由 update 的满电分支照常处理。
     estimate_.pct = std::min(state.pct, kMaxChargingPct);
-    prePct_ = estimate_.pct;
     // 记录中的冷启动偏置是复位前已衰减的值，从本次启动起按剩余值继续衰减。
     bootBias_ = state.bootBias;
     bootBiasMs_ = nowMs;
@@ -317,56 +311,47 @@ void BatteryEstimator::updateChargeState(ChargeDetectKind kind, uint32_t nowMs,
         updateStatPin(nowMs, in);
         return;
     }
-    if (!estimate_.chargeFull) {
-        updateAdcCutoff(nowMs, in);
-    }
-    estimate_.charging = !estimate_.chargeFull;
+    // 没有充电状态信号时不判满：充电器端电压很快就高于任何固定门槛，“电压+时长”会把 12%~50% 的电池
+    // 报成 100%（VPS 遥测 2026-12-19~22，插电后均约 40 min 跳满）。
+    estimate_.charging = true;
 }
 
 /**
- * @brief STAT 引脚来源：去抖后结合电压门槛判满
+ * @brief STAT 引脚来源：充电结论去抖，充电结束后结合电压门槛判满
  * @param nowMs: 单调毫秒时钟
  * @param in: USB 已在位时的采样
- * @note 仅 updateChargeState 调用。
+ * @note 仅 updateChargeState 调用。RN9523 与 SGM41513 的 STAT 语义一致：低=充电，高=截止或未充电，
+ * 闪烁=故障。闪烁两个方向都达不到持续时间，因此既不算充电也不算充满。
  */
 void BatteryEstimator::updateStatPin(uint32_t nowMs, const BatteryEstimateInput &in) noexcept
 {
     if (in.statActive) {
         readySinceMs_.reset();
-        estimate_.chargeFull = false;
+        if (!statLowSinceMs_) {
+            statLowSinceMs_ = nowMs;
+        }
+        if (nowMs - *statLowSinceMs_ >= kStatChargeDebounceMs) {
+            statLowSinceMs_ = nowMs - kStatChargeDebounceMs; // 单调饱和，避免时钟回绕
+            statLowMs_ = nowMs;
+            statSeen_ = true;
+            estimate_.charging = true;
+            estimate_.chargeFull = false;
+        }
     } else {
+        statLowSinceMs_.reset();
         if (!readySinceMs_) {
             readySinceMs_ = nowMs;
         }
         if (nowMs - *readySinceMs_ >= kStatDebounceMs) {
             // STAT 去抖单调饱和，长时间保持时也可等待电压门槛。
             readySinceMs_ = nowMs - kStatDebounceMs;
-            estimate_.chargeFull |= in.rawPct != kBatteryPctUnknown && in.mv >= kStatFullMv;
+            estimate_.chargeFull |=
+                statSeen_ && in.rawPct != kBatteryPctUnknown && in.mv >= kStatFullMv;
         }
     }
-    estimate_.charging = in.statActive;
-}
-
-/**
- * @brief 仅 ADC 来源：电压保持在 CV 段达到时长后判满
- * @param nowMs: 单调毫秒时钟
- * @param in: USB 已在位时的采样
- * @note 仅 updateChargeState 在未判满时调用。
- */
-void BatteryEstimator::updateAdcCutoff(uint32_t nowMs, const BatteryEstimateInput &in) noexcept
-{
-    if (in.rawPct == kBatteryPctUnknown || in.mv < kCvMv) {
-        readySinceMs_.reset();
-        return;
+    if (estimate_.charging && nowMs - statLowMs_ >= kStatDebounceMs) {
+        estimate_.charging = false;
     }
-    if (!readySinceMs_) {
-        readySinceMs_ = nowMs;
-    }
-    // 未知基线包含带 USB 冷启动，此时按 15 分钟档。
-    const uint32_t minutes = prePct_ >= kCutoffHighPct  ? kCutoffHighMin
-                             : prePct_ >= kCutoffMidPct ? kCutoffMidMin
-                                                        : kCutoffLowMin;
-    estimate_.chargeFull = nowMs - *readySinceMs_ >= minutes * kMinuteMs;
 }
 
 /**
@@ -393,7 +378,7 @@ uint32_t BatteryEstimator::compensatedMv(uint32_t nowMs, uint32_t mv) noexcept
         bootBiasStartMv_ = kBootJumpMv;
     }
     uint32_t biasMv = estimate_.jumpMv;
-    // 偏置从观测到的跃升平台开始衰减。若平台已进入 CV，保留补偿至截止判满。
+    // 偏置从观测到的跃升平台开始衰减。若平台已进入 CV，保留补偿。
     const uint32_t jumpTopMv = std::min(preMv_, kCvMv) + biasMv;
     if (jumpTopMv < kCvMv && mv > jumpTopMv) {
         biasMv = biasMv * (kCvMv - std::min(mv, kCvMv)) / (kCvMv - jumpTopMv);
@@ -419,9 +404,12 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
     edgeMs_ = nowMs;
     stepMs_ = nowMs;
     readySinceMs_.reset();
+    statLowSinceMs_.reset();
+    statSeen_ = false;
+    lowPrev_ = false;
     reboundSinceMs_.reset();
     unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
-    prePct_ = estimate_.pct;
+    unplugRealign_ = unplugHold_ && kind != ChargeDetectKind::kI2cCharger;
     if (!in.usbPresent) {
         preMv_ = 0U;
     }
@@ -430,7 +418,7 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
     estimate_.jumpMv = 0U;
     bootBias_ = false;
     captureJump_ = kind == ChargeDetectKind::kUsbAdcOnly && in.usbPresent &&
-                   prePct_ != kBatteryPctUnknown && preMv_ != 0U;
+                   estimate_.pct != kBatteryPctUnknown && preMv_ != 0U;
 }
 
 /**
@@ -442,45 +430,31 @@ void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
                                const BatteryEstimateInput &in) noexcept
 {
     reboundSinceMs_.reset();
-    // 带充电状态的来源在充电时 ADC 读到的是充电器端电压（HIL 2026-12-09，P2 SGM41513：插电后 3,988→
+    // 充电时 ADC 读到的是充电器端电压（HIL 2026-12-09，P2 SGM41513：插电后 3,988→
     // 4,196 mV，扣除插电跃升后仍随 CV 衰减 6 min 内虚涨 84%→90%），无法反映电量：充电中冻结显示值，
     // 由芯片判满后显示 100%。冷启动带 USB 时没有插电前基线，按默认 180 mV 跃升估算初值。
-    const bool freezeWhileCharging = kind != ChargeDetectKind::kUsbAdcOnly;
+    // STAT 从未拉低时无法区分“未充电”和“该脚无信号”，同样冻结，拔电后再按实测值对齐。
+    const bool freeze = estimate_.charging || (kind == ChargeDetectKind::kStatPin && !statSeen_);
     const uint8_t target = std::min(batteryPercent(compensatedMv(nowMs, in.mv)), kMaxChargingPct);
     if (estimate_.pct == kBatteryPctUnknown) {
         estimate_.pct = target;
         stepMs_ = nowMs;
-    } else if (estimate_.charging && freezeWhileCharging) {
+    } else if (freeze) {
         stepMs_ = nowMs;
-    } else if (estimate_.charging || kind == ChargeDetectKind::kUsbAdcOnly) {
-        if (nowMs - stepMs_ >= kMinuteMs) {
-            stepMs_ = nowMs;
-            if (target > estimate_.pct) {
-                ++estimate_.pct;
-            }
-        }
     } else {
-        stepDischarge(nowMs, target, false, false);
+        stepDischarge(nowMs, target, false);
     }
 }
 
 /**
- * @brief 放电方向推进显示电量：连续低电确认后直接跟随，正常放电每 90 s 至多降 1%；
+ * @brief 放电方向推进显示电量：正常放电每 90 s 至多降 1%；
  * 低温回温或卸载后若原始电量持续高于显示值 ≥10% 满 3 min，允许每 3 min 缓升 1%。
  * @param nowMs: 单调毫秒时钟 @param target: 目标电量
- * @param lowConfirmed: 电池供电且原始电量持续低于阈值
  * @param allowRebound: 是否允许回温/卸载慢回弹（仅电池放电路径为 true）
  * @note 仅 update/stepUsb 调用。
  */
-void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed,
-                                     bool allowRebound) noexcept
+void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool allowRebound) noexcept
 {
-    if (lowConfirmed) {
-        reboundSinceMs_.reset();
-        estimate_.pct = std::min(estimate_.pct, target);
-        stepMs_ = nowMs;
-        return;
-    }
     if (target < estimate_.pct) {
         reboundSinceMs_.reset();
         if (nowMs - stepMs_ >= kDischargeStepMs) {
@@ -509,11 +483,64 @@ void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool lowCon
     }
 }
 
+/**
+ * @brief 推进拔电保持，到期后按来源重新对齐显示电量
+ * @param nowMs: 单调毫秒时钟 @param in: 本轮采样 @param low: 已确认低电
+ * @retval true 仍在保持，显示值不变
+ * @note 仅 update 在电池供电且保持未结束时调用。
+ */
+bool BatteryEstimator::stepUnplugHold(uint32_t nowMs, const BatteryEstimateInput &in,
+                                      bool low) noexcept
+{
+    const bool valid = in.rawPct != kBatteryPctUnknown;
+    if (valid) {
+        preMv_ = in.mv;
+    }
+    const uint32_t holdMs = unplugRealign_ ? kBatteryUnplugRealignMs : kBatteryUnplugHoldMs;
+    // 已确认低电时提前结束保持，显示与报警、关机一致。
+    if (!low && nowMs - edgeMs_ < holdMs) {
+        return true;
+    }
+    if (valid) {
+        // STAT/纯 ADC 来源插电期间的显示值只是冻结值，与实测的差距可能很大，双向一次对齐。REG08 来源只向上
+        // 对齐；低于显示值时交给放电分支每 90 s 降 1%，避免拔电后电量格整段跳回。
+        if (unplugRealign_ || in.rawPct > estimate_.pct) {
+            estimate_.pct = kBatteryPctUnknown;
+        }
+        unplugHold_ = false;
+        unplugRealign_ = false;
+    }
+    return false;
+}
+
+/**
+ * @brief 电池供电时推进显示电量：低电期间跟随实测值，解除时重新对齐，其余按放电限速
+ * @param nowMs: 单调毫秒时钟 @param in: 本轮有效采样 @param low: 已确认低电
+ * @note 仅 update 在 USB 不在位且 ADC 有效时调用。
+ */
+void BatteryEstimator::stepBattery(uint32_t nowMs, const BatteryEstimateInput &in,
+                                   bool low) noexcept
+{
+    preMv_ = in.mv;
+    const bool recovered = lowPrev_ && !low && in.rawPct >= kLowBatteryClearPct;
+    lowPrev_ = low || (lowPrev_ && !recovered);
+    if (low) {
+        // 解除确认前不显示解除阈值以上的数值。
+        estimate_.pct = std::min<uint8_t>(in.rawPct, kLowBatteryClearPct - 1U);
+    } else if (recovered || estimate_.pct == kBatteryPctUnknown) {
+        estimate_.pct = in.rawPct;
+    } else {
+        stepDischarge(nowMs, in.rawPct, true);
+        return;
+    }
+    reboundSinceMs_.reset();
+    stepMs_ = nowMs;
+}
+
 BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
                                          const BatteryEstimateInput &in) noexcept
 {
-    const bool lowConfirmed =
-        lowDropTimer_.isDue(nowMs, !in.usbPresent, in.rawPct, kLowBatteryDropDebounceMs);
+    const bool low = lowMonitor_.update(nowMs, !in.usbPresent, in.rawPct).low;
     if (in.usbPresent != usbPrev_) {
         onUsbEdge(kind, nowMs, in);
     }
@@ -530,18 +557,8 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
             estimate_.pct = kMaxChargingPct;
             stepMs_ = nowMs;
         }
-    } else if (unplugHold_) {
-        if (in.rawPct != kBatteryPctUnknown) {
-            preMv_ = in.mv;
-        }
-        if (nowMs - edgeMs_ < kBatteryUnplugHoldMs) {
-            return estimate_;
-        }
-        unplugHold_ = false;
-        // 只向上重新对齐；低于显示值时交给下方放电分支每 90 s 降 1%，避免拔电后电量格整段跳回。
-        if (in.rawPct != kBatteryPctUnknown && in.rawPct > estimate_.pct) {
-            estimate_.pct = kBatteryPctUnknown;
-        }
+    } else if (unplugHold_ && stepUnplugHold(nowMs, in, low)) {
+        return estimate_;
     }
     if (in.rawPct == kBatteryPctUnknown) {
         reboundSinceMs_.reset();
@@ -553,27 +570,35 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
     if (in.usbPresent) {
         stepUsb(kind, nowMs, in);
     } else {
-        preMv_ = in.mv;
-        if (estimate_.pct == kBatteryPctUnknown) {
-            estimate_.pct = in.rawPct;
-            stepMs_ = nowMs;
-        } else {
-            stepDischarge(nowMs, in.rawPct, lowConfirmed, true);
-        }
+        stepBattery(nowMs, in, low);
     }
     return estimate_;
 }
 
-bool LowBatteryTimer::isDue(uint32_t nowMs, bool onBattery, uint8_t pct, uint32_t holdMs) noexcept
+LowBatteryStatus LowBatteryMonitor::update(uint32_t nowMs, bool onBattery, uint8_t pct,
+                                           uint32_t holdMs) noexcept
 {
-    if (!onBattery || pct >= kLowBatteryPct) {
-        sinceMs_.reset();
-        return false;
+    if (!onBattery || pct == kBatteryPctUnknown || (!low_ && pct >= kLowBatteryPct)) {
+        *this = LowBatteryMonitor{};
+        return {};
     }
-    if (!sinceMs_.has_value()) {
+    if (!sinceMs_) {
         sinceMs_ = nowMs;
     }
-    return nowMs - *sinceMs_ >= holdMs;
+    const uint32_t elapsedMs = nowMs - *sinceMs_;
+    low_ = low_ || elapsedMs >= std::min(kLowBatteryDebounceMs, holdMs);
+    if (pct < kLowBatteryClearPct) {
+        recoverMs_.reset();
+        return {.low = low_, .shutdownDue = low_ && elapsedMs >= holdMs};
+    }
+    // 已回到解除阈值以上：确认期间保持低电，但不触发关机。
+    if (!recoverMs_) {
+        recoverMs_ = nowMs;
+    }
+    if (nowMs - *recoverMs_ >= kLowBatteryDebounceMs) {
+        *this = LowBatteryMonitor{};
+    }
+    return {.low = low_};
 }
 
 namespace {

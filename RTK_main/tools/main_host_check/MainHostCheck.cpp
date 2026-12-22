@@ -163,6 +163,7 @@ bool s_usbGpioConfigFails = false;
 fw::Status s_safeOutputsStatus = fw::Status::kOk;
 bool s_batteryReadFails = false;
 uint32_t s_batteryMv = 0U;
+uint64_t s_gpioPullUps = 0U; // 当前开启内部上拉的输入脚
 uint8_t s_chargerReg = app::board::kSgmReg08PgBit;
 unsigned s_chargerReads = 0U;
 esp_err_t s_scanResult = ESP_OK;
@@ -1959,16 +1960,18 @@ void powerBatteryChargerPolling()
     CHECK(s_chargerReads == 5U && !pwr.read().chargeFull && pwr.read().batteryPct == 99U);
 }
 
-/** @brief 无 IC 板按 USB+ADC 估算，拔电保持期间 PW1 从首个低电中值起满 120 s 关机。 */
+/** @brief 无充电状态信号的板型插电冻结，拔电保持期间 PW1 从首个低电均值起满 120 s 关机，并先发布低电标志。 */
 void powerBatteryUsbAdcSafety()
 {
     using namespace app;
+    auto profile = *board::byId(board::BoardId::kP2V141);
+    profile.powerKey.chgStatReliable = false;
     s_chargerReady = false;
     s_chargerReg = 0U;
     s_gpioLevels[2] = 1;
     s_gpioLevels[25] = 1;
     s_batteryMv = 3600U;
-    setupPower(board::BootMode::kNormal);
+    setupPower(board::BootMode::kNormal, &profile);
     auto &pwr = appContext().data.powerStatus;
     CHECK(pwr.read().chargeDetectKind == board::ChargeDetectKind::kUsbAdcOnly);
     s_gpioLevels[27] = 1;
@@ -1995,35 +1998,39 @@ void powerBatteryUsbAdcSafety()
         pollPower(1U);
     }
     CHECK(pwr.read().batteryRawPct == 5U && pwr.read().batteryPct == beforeUnplug.batteryPct);
-    pollPower(1199U, 100U);
+    CHECK(!pwr.read().batteryLow);
+    pollPower(299U, 100U);
+    CHECK(!pwr.read().batteryLow);
+    pollPower(1U, 100U);
+    CHECK(pwr.read().batteryLow && pwr.read().batteryPct == 5U);
+    pollPower(899U, 100U);
     pollPower(1U, 99U);
     CHECK(power::s_power_requests.canScheduleRestart());
     pollPower(1U, 1U);
     CHECK(pwr.read().lastShutdown == board::ShutdownReason::kLowBattery);
 }
 
-/** @brief 验证实装可靠低有效 STAT 的板型选择正确，STAT 停止后连续静默 10 s 才报满。 */
+/** @brief RN9523 板（I2C 无应答）默认走 STAT，GPIO2 开内部上拉；CHG# 由低变高并静默 10 s 才报满。 */
 void powerBatteryStatPin()
 {
     using namespace app;
-    auto profile = *board::byId(board::BoardId::kP2V141);
-    profile.powerKey.chgStatReliable = true;
     s_chargerReady = false;
     s_chargerReg = board::kSgmReg08PgBit;
     s_gpioLevels[2] = 0;
     s_gpioLevels[25] = 1;
-    s_batteryMv = 4120U;
-    setupPower(board::BootMode::kNormal, &profile);
+    s_batteryMv = 4300U;
+    setupPower(board::BootMode::kNormal);
+    CHECK(s_gpioPullUps == (1ULL << 2U));
     auto &pwr = appContext().data.powerStatus;
     CHECK(pwr.read().chargeDetectKind == board::ChargeDetectKind::kStatPin);
-    CHECK(pwr.read().usbPresent && pwr.read().charging && !pwr.read().chargeFull);
+    const uint8_t boot = pwr.read().batteryPct;
+    CHECK(pwr.read().usbPresent && !pwr.read().charging && !pwr.read().chargeFull);
+    pollPower(201U);
+    CHECK(pwr.read().charging && !pwr.read().chargeFull && pwr.read().batteryPct == boot);
     s_gpioLevels[2] = 1;
-    pollPower(1U);
-    CHECK(!pwr.read().charging && !pwr.read().chargeFull);
-    pollPower(999U);
-    pollPower(1U, 9U);
+    pollPower(1000U);
     CHECK(!pwr.read().chargeFull && s_chargerReads == 0U);
-    pollPower(1U, 1U);
+    pollPower(1U);
     CHECK(pwr.read().chargeFull && !pwr.read().charging && pwr.read().batteryPct == 100U);
 }
 
@@ -2075,7 +2082,7 @@ void powerLowBatteryInhibited(app::board::BootMode mode)
     pollPower(1215U, 100U);
     const auto snapshot = appContext().data.powerStatus.read();
     CHECK(snapshot.batteryPct == 5U && !snapshot.usbPresent);
-    CHECK(snapshot.usbSource == (unknownUsb ? board::UsbSource::kNone : board::UsbSource::kGpio));
+    CHECK(snapshot.usbSource == (unknownUsb ? board::UsbSource::kStat : board::UsbSource::kGpio));
     CHECK(snapshot.shutdownStage == board::ShutdownStage::kIdle);
     CHECK(power::s_power_requests.shutdownReason() == board::ShutdownReason::kNone);
     CHECK((s_chargerReads == 0U) == unknownUsb && s_restarts == 0U);
@@ -8792,6 +8799,9 @@ esp_err_t gpio_set_level(gpio_num_t gpio, uint32_t level)
  */
 esp_err_t gpio_config(const gpio_config_t *config)
 {
+    s_gpioPullUps = config->pull_up_en == GPIO_PULLUP_ENABLE
+                        ? s_gpioPullUps | config->pin_bit_mask
+                        : s_gpioPullUps & ~config->pin_bit_mask;
     if (config->pin_bit_mask == (1ULL << 27U)) {
         CHECK(config->mode == GPIO_MODE_INPUT && config->pull_up_en == GPIO_PULLUP_DISABLE &&
               config->pull_down_en == GPIO_PULLDOWN_DISABLE);

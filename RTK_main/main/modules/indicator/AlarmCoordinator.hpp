@@ -19,7 +19,7 @@ struct AlarmInputs {
     bool mqttUp{};
     bool usbKnown{};
     bool usbPresent{};
-    uint8_t batteryPct = board::kBatteryPctUnknown;
+    bool batteryLow{}; // PowerSnapshot 的低电结论，已含去抖与迟滞
     bool hasEnabledFence{};
     bool fixValid{};
     oled::AlarmSnapshot fence{};
@@ -55,10 +55,7 @@ public:
                              nowMs, cfg.thresholdS * kMsPerSecond)) {
             next.pending |= alarmBit(kNetwork);
         }
-        const bool battery =
-            active && in.usbKnown && !in.usbPresent && in.batteryPct != board::kBatteryPctUnknown;
-        const bool low = (previous_.pending & alarmBit(kLowBattery)) != 0U;
-        if (battery && in.batteryPct < board::kLowBatteryPct + (low ? 2U : 0U)) {
+        if (active && in.usbKnown && !in.usbPresent && in.batteryLow) {
             next.pending |= alarmBit(kLowBattery);
         }
         seenFix_ = active && (seenFix_ || in.fixValid);

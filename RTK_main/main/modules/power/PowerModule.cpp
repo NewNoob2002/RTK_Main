@@ -113,20 +113,21 @@ constinit std::array<power::ShutdownParticipant, power::kMaxExtraShutdownPartici
 constinit size_t s_extra_participant_count = 0U;
 
 /**
- * @brief 配置单个输入 GPIO（无内部上下拉，关中断）
+ * @brief 配置单个输入 GPIO（关中断）
  * @param gpio: 引脚编号，小于 0 时跳过
+ * @param pullUp: 是否开启内部上拉（仅开漏 STAT 需要）
  * @retval ESP_OK 配置成功或引脚未配置
  * @retval 其他 SDK GPIO 错误
  * @note 仅启动任务或 kLink 恢复路径调用，非 ISR。
  */
-[[nodiscard]] esp_err_t configPlainInput(int gpio) noexcept
+[[nodiscard]] esp_err_t configPlainInput(int gpio, bool pullUp) noexcept
 {
     if (gpio < 0) {
         return ESP_OK;
     }
     const gpio_config_t config{.pin_bit_mask = 1ULL << static_cast<unsigned>(gpio),
                                .mode = GPIO_MODE_INPUT,
-                               .pull_up_en = GPIO_PULLUP_DISABLE,
+                               .pull_up_en = pullUp ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
                                .pull_down_en = GPIO_PULLDOWN_DISABLE,
                                .intr_type = GPIO_INTR_DISABLE};
     return gpio_config(&config);
@@ -214,8 +215,8 @@ constinit size_t s_extra_participant_count = 0U;
     return (lhs.active == rhs.active) && (lhs.keyPressed == rhs.keyPressed) &&
            (lhs.u3On == rhs.u3On) && (lhs.usbKnown == rhs.usbKnown) &&
            (lhs.usbPresent == rhs.usbPresent) && (lhs.charging == rhs.charging) &&
-           (lhs.chargeFull == rhs.chargeFull) && (lhs.usbSource == rhs.usbSource) &&
-           (lhs.chargeDetectKind == rhs.chargeDetectKind) &&
+           (lhs.chargeFull == rhs.chargeFull) && (lhs.batteryLow == rhs.batteryLow) &&
+           (lhs.usbSource == rhs.usbSource) && (lhs.chargeDetectKind == rhs.chargeDetectKind) &&
            (lhs.batteryRawPct == rhs.batteryRawPct) && (lhs.chargeJumpMv == rhs.chargeJumpMv) &&
            (lhs.batteryAdcReady == rhs.batteryAdcReady) &&
            (lhs.chargerPresent == rhs.chargerPresent) && (lhs.chargerOk == rhs.chargerOk) &&
@@ -325,11 +326,11 @@ uint8_t simulatedBatteryPct() noexcept
 bool PowerModule::configureInputPins() noexcept
 {
     const auto &profile = board::current();
-    const auto configure = [](int pin, bool required) noexcept {
+    const auto configure = [](int pin, bool required, bool pullUp = false) noexcept {
         if (pin < 0) {
             return false;
         }
-        const esp_err_t err = configPlainInput(pin);
+        const esp_err_t err = configPlainInput(pin, pullUp);
         if (err == ESP_OK) {
             return true;
         }
@@ -347,8 +348,9 @@ bool PowerModule::configureInputPins() noexcept
         return false;
     }
     usbGpioAvailable_ = configure(profile.powerKey.usbDetectGpio, false);
+    // STAT 为开漏输出，RN9523 板没有外部上拉：不开内部上拉时停充后电平悬空，读数无意义。
     statGpioAvailable_ =
-        profile.powerKey.chgStatReliable && configure(profile.powerKey.chgStatGpio, false);
+        profile.powerKey.chgStatReliable && configure(profile.powerKey.chgStatGpio, false, true);
     return true;
 }
 
@@ -477,6 +479,7 @@ void PowerModule::initBattery(int gpio) noexcept
     batteryMv_ = 0U;
     batteryRawPct_ = board::kBatteryPctUnknown;
     lowBattery_ = {};
+    batteryLow_ = false;
     const auto status = board::initBatteryAdc(gpio);
     batteryAdcReady_ = fw::isOk(status);
     if (!batteryAdcReady_) {
@@ -599,12 +602,15 @@ void PowerModule::pollBattery(uint32_t nowMs, const PinLevels &pins) noexcept
         fresh = true;
     } else if (!pollBatteryAdc(nowMs, fresh)) {
         updateBatteryEstimate(nowMs, pins, false);
+        batteryLow_ = false;
         return;
     }
     updateBatteryEstimate(nowMs, pins, fresh, sim.pct);
     const bool onBattery = pins.usbKnown && !pins.usbPresent;
     if (ctx().bootMode != board::BootMode::kNormal ||
         !power::s_power_requests.canScheduleRestart()) {
+        // 关机进行中保留已发布的低电标志，喇叭不会在断电前误收“已恢复”。
+        batteryLow_ = batteryLow_ && ctx().bootMode == board::BootMode::kNormal;
         lowBattery_ = {};
         return;
     }
@@ -615,8 +621,10 @@ void PowerModule::pollBattery(uint32_t nowMs, const PinLevels &pins) noexcept
         board::kLowBatteryHoldMs;
 #endif
     const uint8_t lowBatteryPct = simActive_ ? sim.pct : batteryRawPct_;
-    if (lowBattery_.isDue(nowMs, onBattery && fresh, lowBatteryPct, kHoldMs) &&
-        power::requestShutdown(board::ShutdownReason::kLowBattery)) {
+    const board::LowBatteryStatus status =
+        lowBattery_.update(nowMs, onBattery && fresh, lowBatteryPct, kHoldMs);
+    batteryLow_ = status.low;
+    if (status.shutdownDue && power::requestShutdown(board::ShutdownReason::kLowBattery)) {
         FW_LOGW(fw::TraceCat::kSys, "<battery> low battery shutdown at %" PRIu32 " mV (%u%%)",
                 batteryMv_, static_cast<unsigned>(lowBatteryPct));
         lowBattery_ = {};
@@ -1610,6 +1618,7 @@ void PowerModule::publishSnapshot(const PinLevels &pins, bool force) noexcept
         .usbPresent = pins.usbPresent,
         .charging = pins.usbPresent && batteryEstimate_.charging,
         .chargeFull = pins.usbPresent && batteryEstimate_.chargeFull,
+        .batteryLow = !pins.usbPresent && batteryLow_,
         .usbSource = pins.usbSource,
         .batteryAdcReady = batteryAdcReady_,
         .chargerPresent = board::charger::isReady(),

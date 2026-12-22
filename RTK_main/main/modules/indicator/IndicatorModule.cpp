@@ -370,7 +370,7 @@ indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint
         .mqttUp = data.mqttStatus.read().state == mqtt::State::kOnline,
         .usbKnown = power.usbKnown,
         .usbPresent = power.usbPresent,
-        .batteryPct = power.batteryPct,
+        .batteryLow = power.batteryLow,
     };
     applyFenceSnapshot(data.fenceAlarm.read(), in);
     return in;

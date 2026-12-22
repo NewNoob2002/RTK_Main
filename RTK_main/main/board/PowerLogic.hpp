@@ -192,8 +192,12 @@ void updateChargerSample(ChargerInputStatus &last, fw::Status status, uint8_t ra
 
 inline constexpr uint8_t kBatteryPctUnknown = 0xFFU;
 inline constexpr uint32_t kBatteryUnplugHoldMs = 60000U; // ms，拔 USB 后等待极化回落
-inline constexpr uint8_t kLowBatteryPct = 10U;           // %，电池低电关机判定阈值
-inline constexpr uint32_t kLowBatteryHoldMs = 120000U;   // ms，电池 <10% 连续 2 分钟触发低电关机
+// ms，STAT/纯 ADC 来源在上面 60 s 之后再等 30 s：20 点 ADC 每 20 s 出一个均值，保证采用的均值不含刚拔电的样本。
+inline constexpr uint32_t kBatteryUnplugRealignMs = kBatteryUnplugHoldMs + 30000U;
+inline constexpr uint8_t kLowBatteryPct = 10U;            // %，电池低电关机判定阈值
+inline constexpr uint8_t kLowBatteryClearPct = 12U;       // %，低电解除阈值
+inline constexpr uint32_t kLowBatteryDebounceMs = 30000U; // ms，低电进入与解除的持续时间
+inline constexpr uint32_t kLowBatteryHoldMs = 120000U;    // ms，电池 <10% 连续 2 分钟触发低电关机
 // TODO(PW1-HIL): 电压低于硬件保护阈值时可立即触发低电关机（不等待 120 s）。
 // 来源：docs/tasks/PW1-shutdown-participants.md §B；需先在 CM680/F9P 实板测得保护截止电压与带载压降，实测前保持禁用。
 
@@ -229,24 +233,34 @@ struct BatteryEstimate {
     bool chargeFull = false;
 };
 
-/** 由 kLink 持有的低电持续计时器。 */
-class LowBatteryTimer final {
+/** 低电判断的单次结论。 */
+struct LowBatteryStatus {
+    bool low = false;         // 已确认低电，供报警、喇叭与显示直降使用
+    bool shutdownDue = false; // 低电已持续到关机时长
+};
+
+/**
+ * 低电判断状态机：<10% 持续 30 s 进入，≥12% 持续 30 s 解除，进入条件起算满 holdMs 关机。
+ * 报警、喇叭、显示与关机都用它判定，避免各自的阈值和输入不同造成“只报警不关机”。
+ */
+class LowBatteryMonitor final {
 public:
     /**
-     * @brief 判断电池供电且低于 10% 是否已持续至少指定时长（默认 120 s）
+     * @brief 推进低电判断
      * @param nowMs: 当前单调时间（ms）
      * @param onBattery: 已可靠确认 USB 不在位
-     * @param pct: 电量百分比，未知时用 kBatteryPctUnknown
-     * @param holdMs: 连续低电触发阈值（ms），默认产品值 kLowBatteryHoldMs（120000 ms）
-     * @retval true 低电持续时间已达阈值
-     * @retval false 条件未满足；供电变化或电量恢复/未知会清除计时
+     * @param pct: 实测电量百分比，未知时用 kBatteryPctUnknown
+     * @param holdMs: 关机所需时长（ms），小于进入去抖时长时进入也按它计
+     * @retval 当前低电与关机结论；插电或电量未知时清除全部状态
      * @note 由调用方串行调用，不阻塞，支持 uint32_t 时钟回绕。
      */
-    [[nodiscard]] bool isDue(uint32_t nowMs, bool onBattery, uint8_t pct,
-                             uint32_t holdMs = kLowBatteryHoldMs) noexcept;
+    [[nodiscard]] LowBatteryStatus update(uint32_t nowMs, bool onBattery, uint8_t pct,
+                                          uint32_t holdMs = kLowBatteryHoldMs) noexcept;
 
 private:
-    std::optional<uint32_t> sinceMs_{};
+    std::optional<uint32_t> sinceMs_{};   // 首次低于进入阈值
+    std::optional<uint32_t> recoverMs_{}; // 低电中首次达到解除阈值
+    bool low_ = false;
 };
 
 /** 软件复位前后延续的估算状态；只描述已知电量，USB 供电状态变化时不得沿用。 */
@@ -289,7 +303,7 @@ public:
 
     constexpr BatteryEstimator() noexcept = default;
     /** @brief 全零静态占位构造（仅用于 AppContext 落 .bss，init() 中按默认构造重置）。 */
-    explicit constexpr BatteryEstimator(ZeroInit) noexcept : estimate_{.pct = 0U}, prePct_{0U} {}
+    explicit constexpr BatteryEstimator(ZeroInit) noexcept : estimate_{.pct = 0U} {}
     /**
      * @brief 更新充电状态及经过跃升补偿、限速的显示电量
      * @param kind: 固定于本次启动的充电检测能力
@@ -303,8 +317,8 @@ public:
 
     /**
      * @brief 导出可跨软件复位延续的状态
-     * @retval 当前状态；电量未知时为空
-     * @note 由持有者串行调用，不阻塞。
+     * @retval 当前状态；电量未知，或拔电后尚未按实测值对齐时为空
+     * @note 后一种情况保留插电时的旧记录，复位后因 USB 状态不一致被拒绝，从而直接用实测值起步。由持有者串行调用，不阻塞。
      */
     [[nodiscard]] std::optional<BatteryResume> resumeState() const noexcept;
 
@@ -321,27 +335,32 @@ private:
                            const BatteryEstimateInput &in) noexcept;
     [[nodiscard]] uint32_t compensatedMv(uint32_t nowMs, uint32_t mv) noexcept;
     void updateStatPin(uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
-    void updateAdcCutoff(uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
     void onUsbEdge(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
     void stepUsb(ChargeDetectKind kind, uint32_t nowMs, const BatteryEstimateInput &in) noexcept;
-    void stepDischarge(uint32_t nowMs, uint8_t target, bool lowConfirmed,
-                       bool allowRebound) noexcept;
+    [[nodiscard]] bool stepUnplugHold(uint32_t nowMs, const BatteryEstimateInput &in,
+                                      bool low) noexcept;
+    void stepBattery(uint32_t nowMs, const BatteryEstimateInput &in, bool low) noexcept;
+    void stepDischarge(uint32_t nowMs, uint8_t target, bool allowRebound) noexcept;
 
     uint32_t edgeMs_ = 0U;
     uint32_t stepMs_ = 0U;
     uint32_t preMv_ = 0U;
-    uint32_t bootBiasMs_ = 0U;      // 冷启动默认偏置开始时刻
-    uint32_t bootBiasStartMv_ = 0U; // mV，计时起点的默认偏置
-    uint32_t bootBiasNowMv_ = 0U;   // mV，最近一次按时间衰减后的默认偏置，供接续记录
-    std::optional<uint32_t> readySinceMs_{};
+    uint32_t bootBiasMs_ = 0U;                 // 冷启动默认偏置开始时刻
+    uint32_t bootBiasStartMv_ = 0U;            // mV，计时起点的默认偏置
+    uint32_t bootBiasNowMv_ = 0U;              // mV，最近一次按时间衰减后的默认偏置，供接续记录
+    uint32_t statLowMs_ = 0U;                  // 最近一次确认 STAT 稳定为低的时刻
+    std::optional<uint32_t> statLowSinceMs_{}; // STAT 本次连续为低的起点
+    std::optional<uint32_t> readySinceMs_{};   // STAT 本次连续为高的起点
     std::optional<uint32_t> reboundSinceMs_{}; // 放电回温/卸载慢回弹计时
-    LowBatteryTimer lowDropTimer_{};           // 显示直降独立计时，不影响 PW1
+    LowBatteryMonitor lowMonitor_{};           // 与 PowerModule 的低电判断同规则、同输入
     BatteryEstimate estimate_{};
-    uint8_t prePct_ = kBatteryPctUnknown;
     bool usbPrev_ = false;
     bool unplugHold_ = false;
     bool captureJump_ = false;
-    bool bootBias_ = false; // 当前跃升为无基线的默认估计，按时间衰减
+    bool lowPrev_ = false;       // 上一有效样本处于低电，用于解除时重新对齐
+    bool statSeen_ = false;      // 本次插电期间 STAT 曾稳定为低，证明该脚有效且充过电
+    bool unplugRealign_ = false; // 拔电保持结束时按实测值双向对齐
+    bool bootBias_ = false;      // 当前跃升为无基线的默认估计，按时间衰减
 };
 
 // ---- OL7 电量格数（5 格，滞回抑制电压抖动） ----

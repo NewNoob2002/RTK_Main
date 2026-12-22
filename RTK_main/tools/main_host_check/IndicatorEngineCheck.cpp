@@ -267,28 +267,27 @@ void checkNetwork()
     check(!step(62000U).business && !step(73000U).business);
 }
 
-/** @brief 验证低电迟滞、失锁延迟、确认后不重弹和测试覆盖。 @note 主机单线程。 */
+/** @brief 验证低电标志、失锁延迟、确认后不重弹和测试覆盖。 @note 主机单线程。 */
 void checkBatches()
 {
     using namespace app::oled;
     using enum AlarmKind;
     AlarmCoordinator alarms;
-    AlarmInputs in{.normalBoot = true, .batteryPct = 9U, .hasEnabledFence = true};
+    AlarmInputs in{.normalBoot = true, .batteryLow = true, .hasEnabledFence = true};
     AlarmSnapshot test{};
     const auto step = [&](uint32_t now) { return alarms.update(in, {}, test, now); };
     check(!step(0U).wake && !step(6000U).wake);
     in.usbKnown = true;
     in.fixValid = true;
     check(step(6100U).business == alarmBit(kLowBattery));
-    in.batteryPct = 11U;
     in.fixValid = false;
     check(!step(6200U).wake && !step(11199U).wake);
     check(highestAlarm(step(11200U).business) == kPrecisionLost);
     in.hasEnabledFence = false;
     check(step(11300U).business == alarmBit(kLowBattery));
-    in.batteryPct = 12U;
+    in.batteryLow = false;
     check(!step(11400U).business);
-    in.batteryPct = 9U;
+    in.batteryLow = true;
     check(step(11500U).wake);
     in.usbPresent = true;
     check(!step(11600U).business);
