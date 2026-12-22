@@ -192,7 +192,8 @@ void updateChargerSample(ChargerInputStatus &last, fw::Status status, uint8_t ra
 
 inline constexpr uint8_t kBatteryPctUnknown = 0xFFU;
 inline constexpr uint32_t kBatteryUnplugHoldMs = 60000U; // ms，拔 USB 后等待极化回落
-// ms，STAT/纯 ADC 来源在上面 60 s 之后再等 30 s：20 点 ADC 每 20 s 出一个均值，保证采用的均值不含刚拔电的样本。
+// ms，STAT/纯 ADC 来源在上面 60 s 之后再取 30 s 平均电压对齐：单次 ADC 均值只覆盖约 0.2 s，4G 负载下相邻
+// 读数可差 50 mV（48%~55%，HIL 2026-12-22 1825L0001）。
 inline constexpr uint32_t kBatteryUnplugRealignMs = kBatteryUnplugHoldMs + 30000U;
 inline constexpr uint8_t kLowBatteryPct = 10U;            // %，电池低电关机判定阈值
 inline constexpr uint8_t kLowBatteryClearPct = 12U;       // %，低电解除阈值
@@ -348,6 +349,8 @@ private:
     uint32_t bootBiasMs_ = 0U;                 // 冷启动默认偏置开始时刻
     uint32_t bootBiasStartMv_ = 0U;            // mV，计时起点的默认偏置
     uint32_t bootBiasNowMv_ = 0U;              // mV，最近一次按时间衰减后的默认偏置，供接续记录
+    uint32_t alignSumMv_ = 0U;                 // mV，拔电对齐窗口的电压累计
+    uint32_t alignCount_ = 0U;                 // 上述累计的样本数
     uint32_t statLowMs_ = 0U;                  // 最近一次确认 STAT 稳定为低的时刻
     std::optional<uint32_t> statLowSinceMs_{}; // STAT 本次连续为低的起点
     std::optional<uint32_t> readySinceMs_{};   // STAT 本次连续为高的起点

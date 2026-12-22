@@ -407,6 +407,8 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
     statLowSinceMs_.reset();
     statSeen_ = false;
     lowPrev_ = false;
+    alignSumMv_ = 0U;
+    alignCount_ = 0U;
     reboundSinceMs_.reset();
     unplugHold_ = !in.usbPresent && estimate_.pct != kBatteryPctUnknown;
     unplugRealign_ = unplugHold_ && kind != ChargeDetectKind::kI2cCharger;
@@ -498,13 +500,22 @@ bool BatteryEstimator::stepUnplugHold(uint32_t nowMs, const BatteryEstimateInput
     }
     const uint32_t holdMs = unplugRealign_ ? kBatteryUnplugRealignMs : kBatteryUnplugHoldMs;
     // 已确认低电时提前结束保持，显示与报警、关机一致。
-    if (!low && nowMs - edgeMs_ < holdMs) {
+    const uint32_t elapsedMs = nowMs - edgeMs_;
+    if (!low && elapsedMs < holdMs) {
+        if (valid && elapsedMs >= kBatteryUnplugHoldMs) {
+            // 窗口 30 s、轮询 10 ms、单值 <= 5 V，累计 < 2^24，不溢出。
+            alignSumMv_ += in.mv;
+            ++alignCount_;
+        }
         return true;
     }
     if (valid) {
-        // STAT/纯 ADC 来源插电期间的显示值只是冻结值，与实测的差距可能很大，双向一次对齐。REG08 来源只向上
-        // 对齐；低于显示值时交给放电分支每 90 s 降 1%，避免拔电后电量格整段跳回。
-        if (unplugRealign_ || in.rawPct > estimate_.pct) {
+        // STAT/纯 ADC 来源插电期间的显示值只是冻结值，与实测的差距可能很大，按窗口平均电压双向一次对齐。
+        // REG08 来源只向上对齐；低于显示值时交给放电分支每 90 s 降 1%，避免拔电后电量格整段跳回。
+        if (unplugRealign_ && alignCount_ != 0U) {
+            estimate_.pct = batteryPercent(alignSumMv_ / alignCount_);
+            stepMs_ = nowMs;
+        } else if (unplugRealign_ || in.rawPct > estimate_.pct) {
             estimate_.pct = kBatteryPctUnknown;
         }
         unplugHold_ = false;

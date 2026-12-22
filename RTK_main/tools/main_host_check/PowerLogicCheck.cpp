@@ -773,6 +773,17 @@ void testBatteryEstimateDischarge() noexcept
             CHECK(est.update(kind, kUnplug + 200000U, estimateIn(4150U, false)).pct == rest - 1U);
         }
     }
+    // 4G 负载噪声：按 60~90 s 窗口平均电压对齐，不受前 60 s 极化和到期时刻的单次读数影响。
+    BatteryEstimator noisy{};
+    CHECK(noisy.update(ChargeDetectKind::kStatPin, 0U, estimateIn(3700U, false)).pct == 53U);
+    CHECK(noisy.update(ChargeDetectKind::kStatPin, 1000U, estimateIn(4350U, true, true)).pct ==
+          53U);
+    for (uint32_t t = 2000U; t < 92000U; t += 1000U) {
+        const uint32_t mv = t < 62000U ? 3810U : (t / 1000U % 2U != 0U ? 3730U : 3770U);
+        CHECK(noisy.update(ChargeDetectKind::kStatPin, t, estimateIn(mv, false)).pct == 53U);
+    }
+    CHECK(noisy.update(ChargeDetectKind::kStatPin, 92000U, estimateIn(3665U, false)).pct == 60U);
+
     // 保持期内确认低电：不等满 90 s，与报警同时显示实测值。
     BatteryEstimator low{};
     CHECK(low.update(ChargeDetectKind::kStatPin, 0U, estimateIn(3860U, false)).pct == 70U);
