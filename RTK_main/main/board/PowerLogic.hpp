@@ -341,7 +341,9 @@ private:
     [[nodiscard]] bool stepUnplugHold(uint32_t nowMs, const BatteryEstimateInput &in,
                                       bool low) noexcept;
     void stepBattery(uint32_t nowMs, const BatteryEstimateInput &in, bool low) noexcept;
-    void stepDischarge(uint32_t nowMs, uint8_t target, bool allowRebound) noexcept;
+    void stepDischarge(uint32_t nowMs, uint8_t rawTarget, bool allowRebound) noexcept;
+    [[nodiscard]] uint8_t smoothTarget(uint32_t nowMs, uint8_t rawTarget) noexcept;
+    void seedSmooth(uint32_t nowMs, uint8_t pct) noexcept;
 
     uint32_t edgeMs_ = 0U;
     uint32_t stepMs_ = 0U;
@@ -349,6 +351,8 @@ private:
     uint32_t bootBiasMs_ = 0U;                 // 冷启动默认偏置开始时刻
     uint32_t bootBiasStartMv_ = 0U;            // mV，计时起点的默认偏置
     uint32_t bootBiasNowMv_ = 0U;              // mV，最近一次按时间衰减后的默认偏置，供接续记录
+    uint32_t smoothMs_ = 0U;                   // 最近一次更新放电平滑值的时刻
+    std::optional<uint32_t> smoothQ16_{};      // %，Q16 放电平滑值；空表示下一样本重新起步
     uint32_t alignSumMv_ = 0U;                 // mV，拔电对齐窗口的电压累计
     uint32_t alignCount_ = 0U;                 // 上述累计的样本数
     uint32_t statLowMs_ = 0U;                  // 最近一次确认 STAT 稳定为低的时刻

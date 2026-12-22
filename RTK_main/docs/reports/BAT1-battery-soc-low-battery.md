@@ -18,6 +18,7 @@
 
 - `BoardProfile`、`BoardStartup`、`PowerModule`：启用 GPIO2 充电状态，配置内部上拉。
 - `PowerLogic`：STAT 充电与停充去抖，先充过电才判满；删除按电压与时长判满；无状态信号的来源插电冻结；拔电 90 s 按第 60～90 s 平均电压双向对齐（首轮 HIL 发现单次读数波动 50 mV 后改为取平均），对齐前不写 RTC 记录；`LowBatteryTimer` 改为带解除条件的 `LowBatteryMonitor`。
+- 放电平滑（HIL 后补充）：换算电量先做时间常数 60 s 的一阶平滑再与显示值比较。原实现在每个 90 s 节流点直接比较单次读数，4G 发射造成的瞬间压降使显示一路跟随谷值：2026-12-22 15:27～17:03 显示 63%→23%，而 17:03 起 50 s 内实测 23%～41%、平均约 36%。
 - `PowerSnapshot` 增加 `batteryLow`（占用已有位域的空位）；`AlarmCoordinator` 与喇叭低电位改用它。
 
 两种板共同的行为变化：低电报警由立即触发改为持续 30 s 触发；进入低电后电量在 10%～11% 之间仍继续计关机时长；`power simbat 5` 注入后报警同样要等 30 s。
@@ -32,7 +33,9 @@
 - `testBatteryEstimateDischarge` 的拔电缓降 → 90 s 双向对齐。
 - `powerBatteryStatPin` 的 4.12 V 判满 → 4.2 V，且改用默认板级配置。
 
-新增 `testBatteryLowRecovery`、`testFieldReplayFalseFull`、`testLowBatteryMonitor`，以及 GPIO2 上拉检查。
+- `testI2cBatteryEstimate`、`testBatteryColdDischargeAndRebound`：原用单个采样代表数十秒，平滑后改为按实际节奏连续采样，场景与限速、死区、回弹规则不变。
+
+新增 `testBatteryLoadDips`（旧实现失败）、`testBatteryLowRecovery`、`testFieldReplayFalseFull`、`testLowBatteryMonitor`，以及 GPIO2 上拉检查。
 
 ## 验证
 

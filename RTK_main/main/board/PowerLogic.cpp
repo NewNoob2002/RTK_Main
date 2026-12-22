@@ -153,6 +153,10 @@ constexpr uint8_t kMaxChargingPct = 99U;
 // 正常放电限速 90 s/1%（防几分钟虚掉 20%）；低电确认（LowBatteryMonitor）后才绕过限速直接跟随；
 // 回温或卸载后原始值持续高出显示值 ≥10% 满 3 min 允许缓慢回升 1%。
 constexpr uint32_t kDischargeStepMs = 90000U;
+// ms，放电目标的平滑时间常数。4G 发射时单次读数会瞬间偏低十几个百分点；直接比较会在每个 90 s 节流点取到
+// 最低值，显示一路跟随谷值（HIL 2026-12-22 1825L0001：显示 23%，同期实测 23%~41%、平均约 36%）。
+constexpr uint32_t kDischargeSmoothMs = 60000U;
+constexpr unsigned kSmoothShift = 16U;
 constexpr uint8_t kDischargeReboundMarginPct = 10U;
 constexpr uint32_t kDischargeReboundStepMs = 180000U;
 constexpr uint32_t kStatDebounceMs = 10000U;
@@ -407,6 +411,7 @@ void BatteryEstimator::onUsbEdge(ChargeDetectKind kind, uint32_t nowMs,
     statLowSinceMs_.reset();
     statSeen_ = false;
     lowPrev_ = false;
+    smoothQ16_.reset();
     alignSumMv_ = 0U;
     alignCount_ = 0U;
     reboundSinceMs_.reset();
@@ -442,6 +447,7 @@ void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
         estimate_.pct = target;
         stepMs_ = nowMs;
     } else if (freeze) {
+        smoothQ16_.reset();
         stepMs_ = nowMs;
     } else {
         stepDischarge(nowMs, target, false);
@@ -449,14 +455,48 @@ void BatteryEstimator::stepUsb(ChargeDetectKind kind, uint32_t nowMs,
 }
 
 /**
+ * @brief 设定放电平滑值起点
+ * @param nowMs: 单调毫秒时钟 @param pct: 0..100
+ * @note 显示值被直接设定时调用，使后续平滑从同一数值开始。
+ */
+void BatteryEstimator::seedSmooth(uint32_t nowMs, uint8_t pct) noexcept
+{
+    smoothQ16_ = static_cast<uint32_t>(pct) << kSmoothShift;
+    smoothMs_ = nowMs;
+}
+
+/**
+ * @brief 一阶平滑放电目标
+ * @param nowMs: 单调毫秒时钟 @param rawTarget: 本轮换算电量 0..100
+ * @retval 四舍五入后的平滑电量
+ * @note 权重 dt/(tau+dt)，与轮询周期无关；首个样本直接起步。
+ */
+uint8_t BatteryEstimator::smoothTarget(uint32_t nowMs, uint8_t rawTarget) noexcept
+{
+    if (!smoothQ16_) {
+        seedSmooth(nowMs, rawTarget);
+        return rawTarget;
+    }
+    const int64_t dtMs = nowMs - smoothMs_;
+    const int64_t current = *smoothQ16_;
+    const int64_t delta = (static_cast<int64_t>(rawTarget) << kSmoothShift) - current;
+    // 结果介于 current 与目标之间，即 0..100 的 Q16，可安全窄化。
+    smoothQ16_ = static_cast<uint32_t>(current + delta * dtMs / (dtMs + kDischargeSmoothMs));
+    smoothMs_ = nowMs;
+    // Q16 值 <= 100，舍入后仍 <= 100，不溢出。
+    return static_cast<uint8_t>((*smoothQ16_ + (1U << (kSmoothShift - 1U))) >> kSmoothShift);
+}
+
+/**
  * @brief 放电方向推进显示电量：正常放电每 90 s 至多降 1%；
  * 低温回温或卸载后若原始电量持续高于显示值 ≥10% 满 3 min，允许每 3 min 缓升 1%。
- * @param nowMs: 单调毫秒时钟 @param target: 目标电量
+ * @param nowMs: 单调毫秒时钟 @param rawTarget: 本轮换算电量，平滑后再与显示值比较
  * @param allowRebound: 是否允许回温/卸载慢回弹（仅电池放电路径为 true）
  * @note 仅 update/stepUsb 调用。
  */
-void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t target, bool allowRebound) noexcept
+void BatteryEstimator::stepDischarge(uint32_t nowMs, uint8_t rawTarget, bool allowRebound) noexcept
 {
+    const uint8_t target = smoothTarget(nowMs, rawTarget);
     if (target < estimate_.pct) {
         reboundSinceMs_.reset();
         if (nowMs - stepMs_ >= kDischargeStepMs) {
@@ -514,6 +554,7 @@ bool BatteryEstimator::stepUnplugHold(uint32_t nowMs, const BatteryEstimateInput
         // REG08 来源只向上对齐；低于显示值时交给放电分支每 90 s 降 1%，避免拔电后电量格整段跳回。
         if (unplugRealign_ && alignCount_ != 0U) {
             estimate_.pct = batteryPercent(alignSumMv_ / alignCount_);
+            seedSmooth(nowMs, estimate_.pct);
             stepMs_ = nowMs;
         } else if (unplugRealign_ || in.rawPct > estimate_.pct) {
             estimate_.pct = kBatteryPctUnknown;
@@ -544,6 +585,7 @@ void BatteryEstimator::stepBattery(uint32_t nowMs, const BatteryEstimateInput &i
         stepDischarge(nowMs, in.rawPct, true);
         return;
     }
+    seedSmooth(nowMs, in.rawPct);
     reboundSinceMs_.reset();
     stepMs_ = nowMs;
 }
@@ -573,6 +615,7 @@ BatteryEstimate BatteryEstimator::update(ChargeDetectKind kind, uint32_t nowMs,
     }
     if (in.rawPct == kBatteryPctUnknown) {
         reboundSinceMs_.reset();
+        smoothMs_ = nowMs; // 无效期间不计入下一样本的权重
         BatteryEstimate out = estimate_;
         out.pct = kBatteryPctUnknown;
         return out;
