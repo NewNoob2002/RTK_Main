@@ -36,7 +36,13 @@
 
 ## 验证
 
-门禁结果待填。
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 主机门禁（G1、G2/G2b、G5、G6x） | PASS（47/48 一次通过，G2-webui 重跑通过） | `builds/bat-logs/host-all.txt`；G2-webui 首次有 2 条用例 5 s 超时（与固件构建并行抢 CPU，`G2-webui.fail1.log`），单独重跑 `G2-webui.log` 通过，本分支未改网页代码 |
+| 固件门禁（G3x、G7x） | PASS，23/23 | `builds/bat-logs/idf-all.txt` |
+| G5b clang-tidy | PASS，0 条 | `builds/bat-logs/G5b-tidy.log`（脚本按 `run_gates.sh` 相同参数单独执行） |
+| CI | NOT_RUN | 未推送 |
+| HIL | NOT_RUN | 未授权烧录 |
 
 ## 白名单与预算变更
 
