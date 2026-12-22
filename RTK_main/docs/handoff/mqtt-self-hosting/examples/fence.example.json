@@ -1,0 +1,15 @@
+{
+  "name": "Site A",
+  "enable": 1,
+  "led_warn": 1,
+  "beep_warn": 1,
+  "motor_warn": 0,
+  "warn_type": 1,
+  "type": 0,
+  "points": [
+    {"lat": 31.2300, "lon": 121.4700},
+    {"lat": 31.2300, "lon": 121.4710},
+    {"lat": 31.2310, "lon": 121.4710},
+    {"lat": 31.2310, "lon": 121.4700}
+  ]
+}
