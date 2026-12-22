@@ -41,10 +41,10 @@
 
 | 项 | 结果 | 证据 |
 | --- | --- | --- |
-| 主机门禁（G1、G2/G2b、G5、G6x） | PASS（47/48 一次通过，G2-webui 单独重跑通过） | `builds/bat-logs/host-all.txt`。G2-webui 与固件构建并行时有用例失败，以 5 s 超时为主（`G2-webui.fail1.log`、`fail2.log`），单独重跑 215/215（`G2-webui.log`）；本分支未改网页代码 |
+| 主机门禁（G1、G2/G2b、G5、G6x） | PASS，48/48 | `builds/bat-logs/host-all.txt`，提交 `ee08e8be`。此前与固件构建并行时 G2-webui 曾因抢 CPU 超时，改为顺序执行后一次通过 |
 | 固件门禁（G3x、G7x） | PASS，23/23 | `builds/bat-logs/idf-all.txt` |
 | G5b clang-tidy | PASS，0 条 | `builds/bat-logs/G5b-tidy.log`（脚本按 `run_gates.sh` 相同参数单独执行） |
-| CI | NOT_RUN | 未推送 |
+| CI | PASS（`19f33ad8`）；放电平滑的后续提交待 CI | PR #29 |
 | HIL | 部分通过 | 见下 |
 
 ## 白名单与预算变更
