@@ -16,8 +16,8 @@ extern "C" {
 
 /* 发送任务静态栈字节数（与 SppServerPriv.h 一致；ADR-0011 HWM 余 1672 B -> 实占 ~888 B，2048 B 留 56%）。 */
 #define SPP_SERVER_WORKER_STACK_BYTES (2048U)
-/* 产品启动分配的每会话应答环容量。旧调用方可继续外供 2048 B。 */
-#define SPP_SERVER_BOOT_REPLY_CAPACITY (1312U)
+/* 产品启动分配的每会话应答环容量（覆盖 0x61 680 B + 并发查询余量）。旧调用方可继续外供 2048 B。 */
+#define SPP_SERVER_BOOT_REPLY_CAPACITY (1536U)
 
 typedef struct {
     uint8_t *rx_buf[SPP_SERVER_MAX_SESSIONS];

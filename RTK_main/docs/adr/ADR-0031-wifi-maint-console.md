@@ -88,7 +88,7 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
      - 使用静态参数缓冲 + `esp_console_split_argv` 拆参（不调用非并发安全的 `esp_console_run`）；
      - 查找 `s_entries` 走同一 `trampoline`，自动复用 `ConsoleSetup.cpp` 的启动阶段门控与 `OK`/`ERR` 统一回执；
    - 在 `trampoline` 内加一把静态命令互斥锁，保证 **UART0 REPL 与 WS 维护通道严格串行执行**，保护 `ReplyState` 与当前权限上下文；
-   - **执行载体**：仅在 `kWifiConfig` 模式下通过 `rtos::BootTask`（底层 `xTaskCreateStaticPinnedToCore`，core 0、优先级 2、4096 B 栈，栈与 TCB 由 `BootArena` 分配）创建 1 个静态绑核任务 `ws_cli` 消费命令队列。符合 `arch_lint` A14 静态绑核规范，无需加入 `DYNAMIC_TASK_ALLOWLIST`。
+   - **执行载体**：仅在 `kWifiConfig` 模式下通过 `rtos::BootTask`（底层 `xTaskCreateStaticPinnedToCore`，core 0、优先级 2、5120 B 栈，栈与 TCB 由 `BootArena` 分配）创建 1 个静态绑核任务 `ws_cli` 消费命令队列。符合 `arch_lint` A14 静态绑核规范，无需加入 `DYNAMIC_TASK_ALLOWLIST`。
    - **冻结头文件语义说明**：`Console.hpp` 文件一字节不改、哈希不变；原注释“handler 在 console 任务串行执行”在开启 WS 维护通道时扩展为“handler 在 `cli` 管理的控制台任务（UART REPL 或 `ws_cli`）中由互斥锁保护严格串行执行”。
 
 ### 6. 上位机架构（`DeviceTool` 仓库独立 CLI 先行）
@@ -136,3 +136,4 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
 - 2026-12-21：完成 MT1–MT3 实现并固化关键并发细节：`cli::execLine()` 在静态命令互斥锁 `s_exec_lock` 内经 `beforeHandler`/`afterHandler` 钩子绑定与复位 `ScopedExecPrivilege`（确保 UART0 REPL 绝不可观测到 WS 会话提权）；`cli::setOutTapMutedTask()` 走无锁原子操作避免排空阻塞于串口锁；`WebConsoleRuntime` 整体内嵌于 Wi-Fi 专属 `WebModule::Runtime`（`BootArena` 分配，蓝牙模式静态 DRAM 增量 0 B）。
 - 2026-12-21：完成 P2 v1.41（SN `1825L0001`）DEV/PRODUCTION 双镜像真机 HIL 验收（[HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md)），按实测落地三项优化：在 `sdkconfig.defaults.esp32` 开启 `CONFIG_MBEDTLS_ECP_NIST_OPTIM=y`（P-256 验签由 5.486 s 降至 0.428 s，+1.9 KB Flash / +0 B RAM）、将 `O` 通道环由 2 KiB 增至 4 KiB（`gnss status` ~2.95 KB 零截断）、并在 `kOta` 重启路径前发送 Close `1001`。
 - 2026-12-21（MT4）：`PRODUCTION` 档通过 `CONFIG_RTK_CONSOLE_UART_REPL=n` 彻底关闭 UART0 交互 REPL（仅保留 UART0 TX 环被动日志），`/ws/console` 成为 `PRODUCTION` 唯一交互入口；相应裁剪 `PRODUCTION` 中在 Wi-Fi 模式下不可达的 BT 运行态命令、`http` 及纯台架/研发测试动词，向认证 `/ws/console` 开放 `sys coredump`，并将各状态命令输出直接精简为单屏紧凑摘要（原任务卡已归档：`git show 18ee7dfa:RTK_main/docs/tasks/MT4-console-slim.md`，实测见 [HIL-MT-ws-maint-console.md](../reports/HIL-MT-ws-maint-console.md) §7）。
+- 2026-12-22：将 `ws_cli` 任务栈由 4096 B 扩至 5120 B（仅 Wi-Fi 模式 `BootArena` +1 KiB，BT 模式 +0 B），提升 `sys coredump dump` 与 NVS 写命令期间的栈安全余量（原 HWM 688 B）。

@@ -87,11 +87,11 @@ struct AppContext {
     // 扩至 4096 B 以保持 ~1 KB 安全余量；Wi-Fi 模式 F3b 同步写入围栏 NVS 扩至 5120 B。
     static constexpr size_t kLinkStackBytes = 4096;
     static constexpr size_t kWifiLinkStackBytes = 5120;
-    // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kIo 余 1184 B，收紧 512 B 仍留 ~700 B 余量。
-    // G6-5 HIL：cfg 协议 + 承载组 TLS→明文试连在 4096 B 下 kNet 峰值 3200 B（3072 B 时栈溢出重启），故恢复 4096 B 留 ~900 B。
-    static constexpr size_t kNetStackBytes = 4096;
+    // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kIo 最低余 592 B，扩至 3584 B 留 ~1.1 KB 安全余量。
+    // G6-5 / N3c+NW2 HIL：kNet 峰值压至余 608 B，扩至 4608 B 留 >1.1 KB 安全余量。
+    static constexpr size_t kNetStackBytes = 4608;
 #if RTK_GNSS_ENABLED
-    static constexpr size_t kIoStackBytes = 3072;
+    static constexpr size_t kIoStackBytes = 3584;
 #endif
     static constexpr size_t kModuleCount = 0
 // X-macro 生成计数表达式，函数无法展开注册清单；前导 + 不可单独加括号。

@@ -38,7 +38,7 @@ struct WebConsoleCommand {
 struct WebConsoleRuntime final {
     static constexpr size_t kOutputBytes = 4096U;
     static constexpr size_t kLogBytes = 4096U;
-    static constexpr size_t kTaskStackBytes = 4096U;
+    static constexpr size_t kTaskStackBytes = 5120U;
     static constexpr size_t kStackAlignBytes = 16U;
     static constexpr size_t kMaxRxFrameBytes = 512U;
     static constexpr size_t kMaxTxFrameBytes = 1024U;
