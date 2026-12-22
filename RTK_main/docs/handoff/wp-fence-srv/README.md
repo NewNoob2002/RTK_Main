@@ -2,6 +2,8 @@
 
 公司平台以冻结的 MQTT 围栏协议 **v1.0.1** 为接口契约。线路信封仍为 `v:1`。按 WP-FENCE-SRV 任务卡 §4 交付以下材料，保留仓库相对路径。`server/fence-test/` 的服务、前端及内部运维材料留在项目仓库。
 
+> 交给外部客户自建服务时，用独立的英文资料包 [mqtt-self-hosting](../mqtt-self-hosting/README.md)，在 `RTK_main/` 执行 `python3 -I tools/mqtt_kit/pack.py` 生成 zip（含 Schema 与向量，不含内部材料）。
+
 ## 交接清单
 
 | 材料 | 用途 |

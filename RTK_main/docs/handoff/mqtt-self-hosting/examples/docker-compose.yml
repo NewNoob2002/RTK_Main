@@ -1,0 +1,48 @@
+# P2 self-hosting example: TLS broker + telemetry ingest + command-line client.
+# Run ./setup.sh first; it creates .env, secrets/ and data/.
+services:
+  broker:
+    # Do not use 2.1.2: it crashes when the container user has no name in /etc/passwd.
+    image: eclipse-mosquitto:2.1.4-alpine
+    user: "${HOST_UID}:${HOST_GID}"
+    restart: unless-stopped
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./broker/acl:/mosquitto/config/acl:ro
+      - ./secrets/broker:/mosquitto/secrets:ro
+      - ./data/broker:/mosquitto/data
+
+  ingest:
+    build: ./app
+    image: p2-example-app
+    user: "${HOST_UID}:${HOST_GID}"
+    restart: unless-stopped
+    depends_on: [broker]
+    command: ["python", "-u", "ingest.py"]
+    env_file: .env
+    volumes: &app_volumes
+      - ./secrets/ca.crt:/secrets/ca.crt:ro
+      - ./data/app:/data
+
+  # docker compose run --rm ctl <SN> status
+  ctl:
+    image: p2-example-app
+    user: "${HOST_UID}:${HOST_GID}"
+    profiles: [tools]
+    entrypoint: ["python", "p2ctl.py"]
+    env_file: .env
+    volumes: *app_volumes
+
+  # docker compose run --rm -e DEVICE_PASSWORD simulator <SN>
+  simulator:
+    image: p2-example-app
+    user: "${HOST_UID}:${HOST_GID}"
+    profiles: [tools]
+    entrypoint: ["python", "-u", "simulator.py"]
+    environment:
+      MQTT_HOST: broker
+      MQTT_CA_FILE: /secrets/ca.crt
+    volumes:
+      - ./secrets/ca.crt:/secrets/ca.crt:ro

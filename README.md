@@ -121,6 +121,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 | `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0031（ADR-0001 在 `reference/c-v1/`；ADR-0028 废弃未用） |
 | `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（依赖表、禁用特性、命名、日志通道、并发与命令对齐，清单见文件头） |
 | `RTK_main/docs/protocol/` | 手机、报警器 v2、HTTP(S) CA 校验、MQTT 围栏与扩展协议（v1.0.1 / CA3 / v1.1 / G6 `cfg.*`） |
+| `RTK_main/docs/handoff/mqtt-self-hosting/` | 客户自建 MQTT 服务资料包（英文，含可运行示例），用 `RTK_main/tools/mqtt_kit/pack.py` 打包 |
 | `RTK_main/docs/web/` | 网页 WebSocket 协议（`ws-protocol.md`）、Wi-Fi 维护终端协议（`ws-console.md`）与架构/测试计划（现行 MD3 视觉规范见 `RTK_main/main/web/DESIGN.md`） |
 | `RTK_main/docs/tasks/` | 进行中的任务卡 |
 | `RTK_main/docs/reports/` | 仍被引用的实施报告与裁决证据 |

@@ -1,0 +1,14 @@
+# Devices: MQTT username = SN. Each device reaches only its own topics.
+pattern read p2/%u/req
+pattern write p2/%u/resp
+pattern write p2/%u/evt
+pattern write p2/%u/online
+pattern write p2/%u/telemetry
+
+# Your backend. "backend" is reserved and must never be used as a device SN.
+user backend
+topic read p2/+/resp
+topic read p2/+/evt
+topic read p2/+/online
+topic read p2/+/telemetry
+topic write p2/+/req
