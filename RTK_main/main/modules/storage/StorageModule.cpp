@@ -1385,7 +1385,7 @@ void StorageModule::pollPhoneBlobs(uint32_t nowMs) noexcept
                   "antenna height");
     pollPhoneBlob(store::kPhonePnKey, phone_pn_, phone_pn_state_, nowMs, "pn");
     if (phone_http_state_.pending) {
-        const store::HttpRecord record{.base = phone_json_srv_, .ext = phone_json_ext_};
+        const store::HttpRecord record{.base = phone_json_srv_, .ext = phoneJsonServerExt()};
         const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(record)>>(record);
         pollPhoneBlob(store::kHttpRecordKey, bytes, phone_http_state_, nowMs, "json server");
     }

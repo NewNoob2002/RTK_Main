@@ -193,7 +193,11 @@ public:
     /** @brief 读取当前 0x32 v1 扩展配置（[0]=ver [1]=tls_enable [2]=ca_flags [3]=0）。 @retval 4 B 配置块。 @note 仅 kLink。 */
     [[nodiscard]] core::PhoneJsonServerExt phoneJsonServerExt() const noexcept
     {
-        return phone_json_ext_;
+        auto out = phone_json_ext_;
+        if (out[0U] == 0U) {
+            out[0U] = core::kPhoneJsonServerExtVersion;
+        }
+        return out;
     }
 
     /** @brief 登记 0x32 v1 扩展配置（RAM+NVS 去抖）。 @param ext: 4 B 扩展配置块。 @param nowMs: 去抖起点。 @retval true 已登记。 @note 仅 kLink。 */
@@ -289,7 +293,8 @@ private:
     mqtt::BearerWork *bearer_active_{};
     uint32_t bearer_generation_{};
     bool bearer_commit_dirty_{};
-    settings::Ticket cfg_ticket_{};
+    // seq == 0 即无效凭据，显式全零初值保 AppContext 落 .bss。
+    settings::Ticket cfg_ticket_{.seq = 0U, .slot = 0U};
     std::array<mqtt::CfgEvent, mqtt::kCfgEventCapacity> cfg_events_{};
     uint32_t cfg_event_seq_{};
     uint8_t cfg_event_head_{};
@@ -320,7 +325,8 @@ private:
     core::PhonePn phone_pn_{};
     DebouncedState phone_pn_state_{};
     core::PhoneJsonServerConfig phone_json_srv_{};
-    core::PhoneJsonServerExt phone_json_ext_{core::kPhoneJsonServerExtVersion};
+    // 全零初值保 AppContext 落 .bss，未设置时由 phoneJsonServerExt() 补当前版本号。
+    core::PhoneJsonServerExt phone_json_ext_{};
     DebouncedState phone_http_state_{};
     /** @brief 排他擦除已确认的分区。 @param cmd: 擦除范围。 @param result: 返回操作结果。 @note 仅 kLink，可阻塞。 */
     void eraseForReset(const fw::Command &cmd, fw::CommandResult &result) noexcept;
