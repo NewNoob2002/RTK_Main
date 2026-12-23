@@ -1,6 +1,6 @@
 # 任务卡 BSS1 — `s_app` 移回 `.bss` 与回归门禁
 
-状态：进行中（2026-12-23）
+状态：待 HIL（2026-12-23，HIL 未授权）
 分支：`fix/app-context-bss`（独立 worktree `../RTK_Main-app-bss`，基线 `main@a421ca91`）
 实施：agy `gemini-4-neon-high`；验收：Claude
 
