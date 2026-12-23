@@ -44,8 +44,8 @@ PRODUCTION: Symbol _ZN3app5s_appE: .dram0.bss (30,096 B)  G3d PASS
 | 项 | 结果 | 证据 |
 | --- | --- | --- |
 | 全量门禁 `run_gates.sh --base origin/main --prefix bss` | PASS，72 passed、0 failed（含 G5b） | `builds/bss-logs/` |
-| CI | NOT_RUN | 未推送 |
-| HIL | NOT_RUN | 任务卡未授权 |
+| CI | 见 PR #32 | GitHub Actions |
+| HIL | PASS，7/7 | [HIL-BSS1.md](HIL-BSS1.md) |
 
 首轮全量门禁仅 G6b 失败，原因是任务卡引用的本报告当时尚未创建。
 
@@ -60,5 +60,5 @@ PRODUCTION: Symbol _ZN3app5s_appE: .dram0.bss (30,096 B)  G3d PASS
 
 ## 未完成与风险
 
-- 真机未验证。合入前建议 OTA 启动冒烟，并检查 `0x32` JSON 服务器配置保存后重启能否读回。
+- HIL 未覆盖项见 [HIL-BSS1.md](HIL-BSS1.md)。
 - `s_ntrip`、`s_bearer`、`s_mqtt_group` 仍在 `.data`，合计约 3 KB，按任务卡不处理。
