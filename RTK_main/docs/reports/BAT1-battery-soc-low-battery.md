@@ -44,7 +44,7 @@
 | 主机门禁（G1、G2/G2b、G5、G6x） | PASS，48/48 | `builds/bat-logs/host-all.txt`，提交 `ee08e8be`。此前与固件构建并行时 G2-webui 曾因抢 CPU 超时，改为顺序执行后一次通过 |
 | 固件门禁（G3x、G7x） | PASS，23/23 | `builds/bat-logs/idf-all.txt` |
 | G5b clang-tidy | PASS，0 条 | `builds/bat-logs/G5b-tidy.log`（脚本按 `run_gates.sh` 相同参数单独执行） |
-| CI | PASS（`19f33ad8`）；放电平滑的后续提交待 CI | PR #29 |
+| CI | PASS（`ba73ac0a`） | PR #29，合入 `db818fd1` |
 | HIL | 部分通过 | 见下 |
 
 ## 白名单与预算变更
