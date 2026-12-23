@@ -80,6 +80,71 @@ class SizeBudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("DRAM", failures[0])
 
+    def test_check_symbol_placement_bss_passes(self) -> None:
+        placement = size_gate.SymbolPlacement(
+            name=size_gate.APP_CONTEXT_SYMBOL,
+            section=".dram0.bss",
+            size=30096,
+        )
+        summary, failure = size_gate.check_symbol_placement(placement)
+        self.assertIsNone(failure)
+        self.assertIn(".dram0.bss", summary)
+        self.assertIn("30,096", summary)
+
+    def test_check_symbol_placement_data_fails_with_nonzero_offsets(self) -> None:
+        raw = bytearray(16)
+        raw[2] = 0xFF
+        raw[7] = 0x01
+        samples, total = size_gate.sample_nonzero_bytes(raw, limit=8)
+        self.assertEqual(samples, ((2, 0xFF), (7, 0x01)))
+        self.assertEqual(total, 2)
+
+        placement = size_gate.SymbolPlacement(
+            name=size_gate.APP_CONTEXT_SYMBOL,
+            section=".dram0.data",
+            size=30096,
+            nonzero_bytes=((22388, 0xFF), (22630, 0x01)),
+            total_nonzero=2,
+        )
+        summary, failure = size_gate.check_symbol_placement(placement)
+        self.assertIsNotNone(failure)
+        assert failure is not None
+        self.assertIn(".dram0.data", summary)
+        self.assertIn(".dram0.data", failure)
+        self.assertIn("30,096", failure)
+        self.assertIn("+22388=0xFF", failure)
+        self.assertIn("+22630=0x01", failure)
+
+        # 非零字节超过采样上限时，输出应携带总计数提示。
+        dense = bytes(range(1, 13))
+        dense_samples, dense_total = size_gate.sample_nonzero_bytes(dense, limit=4)
+        self.assertEqual(len(dense_samples), 4)
+        self.assertEqual(dense_total, 12)
+        _, dense_failure = size_gate.check_symbol_placement(
+            size_gate.SymbolPlacement(
+                name=size_gate.APP_CONTEXT_SYMBOL,
+                section=".dram0.data",
+                size=12,
+                nonzero_bytes=dense_samples,
+                total_nonzero=dense_total,
+            )
+        )
+        self.assertIsNotNone(dense_failure)
+        assert dense_failure is not None
+        self.assertIn("共 12 个非零字节", dense_failure)
+
+    def test_check_symbol_placement_missing_fails(self) -> None:
+        for missing in (
+            size_gate.SymbolPlacement(name=size_gate.APP_CONTEXT_SYMBOL, section=None),
+            None,
+        ):
+            summary, failure = size_gate.check_symbol_placement(missing)
+            self.assertIn("MISSING", summary)
+            self.assertIsNotNone(failure)
+            assert failure is not None
+            self.assertIn("缺少符号", failure)
+            self.assertIn(size_gate.APP_CONTEXT_SYMBOL, failure)
+
 
 class StackBudgetTests(unittest.TestCase):
     def _make_fake_repo_and_build(
