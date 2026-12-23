@@ -52,7 +52,7 @@ struct PowerKey {
     bool keyActiveLow = true;
     bool usbActiveLow = true;
     bool chgActiveLow = true;
-    bool chgStatReliable = false;
+    bool chgStatReliable = false; // STAT 接到开漏低有效输出，读取时开启内部上拉
 };
 
 struct ChargerPins {

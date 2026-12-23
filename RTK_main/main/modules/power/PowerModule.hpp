@@ -542,7 +542,8 @@ private:
     board::BatteryEstimate batteryEstimate_{.pct = 0U};
     uint32_t simSession_ = 0U; // 已消费的模拟电量会话代号
     bool simActive_ = false;   // 上一轮读数是否来自模拟
-    board::LowBatteryTimer lowBattery_{};
+    board::LowBatteryMonitor lowBattery_{};
+    bool batteryLow_ = false; // 最近一次低电结论，发布给报警与喇叭
     PowerSnapshot lastSnapshot_{.batteryPct = 0U, .batteryRawPct = 0U};
 };
 

@@ -24,6 +24,8 @@ constexpr uint16_t kP2Features =
 constexpr uint16_t kE1Features =
     static_cast<uint16_t>(Feature::kRadio) | static_cast<uint16_t>(Feature::kSd);
 
+// P2 的 GPIO2：RN9523 板接其 CHG#（经 10 kΩ，V2 与 2023-12-26 原理图），SGM41513 板接其 STAT。均为低有效开漏，
+// 前者没有外部上拉，由固件开启内部上拉。
 constexpr std::array kProfiles{
     Profile{.id = BoardId::kP2V141,
             .name = "P2 v1.41",
@@ -44,7 +46,7 @@ constexpr std::array kProfiles{
                          .keyActiveLow = true,
                          .usbActiveLow = false,
                          .chgActiveLow = true,
-                         .chgStatReliable = false}, // 无 SGM41513 的 P2 板上 STAT 悬空
+                         .chgStatReliable = true},
             .charger = {.i2cPort = 0,
                         .sdaGpio = 21,
                         .sclGpio = 22,

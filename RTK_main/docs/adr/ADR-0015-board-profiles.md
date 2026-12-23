@@ -81,8 +81,14 @@ P2 无保持脚。GPIO4（`TELL_MCU_KEY`）经 Q16 模拟按键按下，电源�
 - ADC2 与 Wi-Fi 冲突；本固件不开 Wi-Fi，且读取只在启动早期，蓝牙启动前完成。
 - 关机（B2 实施，此处只定协议）：无 USB 供电时 GPIO4 高 2 s，然后高/低各 3.1 s 交替直至掉电（V2.7 `screen_power_off()`）；
   有 USB 供电时不能断电，改为关 4G（GPIO26 低）、复位 GNSS、进入充电显示。
-- B3 / PW1 实施：有 USB 时关机请求改为重启进入 `charge_standby`（OLED 卡前无充电显示）。低电关机（无 USB、电量 <10% 持续 `kLowBatteryHoldMs = 120000 ms`）复用 B2 关机仲裁，计时中插入 USB 取消；硬件保护电压即时关机预留位在 CM680/F9P 实测确认前保持关闭。
-- 低温/4G 突发压降防护：`PowerModule` 20 点电池 ADC 排序后剔除最低 50% 谷值与最高 20% 噪声尖峰，取 `[10..15]` 上半稳健均值；`BatteryEstimator` 正常放电限速 90 s/1%、真实低电（`<10%`）连续去抖 30 s 后才绕过限速直降，仅电池放电路径在回温/卸载后原始值持续高出显示值 ≥10% 满 3 min 时允许每 3 min 缓升 1%（USB 在位暂停充电态禁回弹，未知样本/插拔/满电复位回弹计时）。
+- B3 / PW1 实施：有 USB 时关机请求改为重启进入 `charge_standby`（OLED 卡前无充电显示）。低电关机（无 USB、低电状态自首次 <10% 起满 `kLowBatteryHoldMs = 120000 ms`）复用 B2 关机仲裁，计时中插入 USB 取消；硬件保护电压即时关机预留位在 CM680/F9P 实测确认前保持关闭。
+- 低温/4G 突发压降防护：`PowerModule` 20 点电池 ADC 排序后剔除最低 50% 谷值与最高 20% 噪声尖峰，取 `[10..15]` 上半稳健均值；`BatteryEstimator` 对电池放电的换算电量做时间常数 60 s 的一阶平滑后再与显示值比较（避免显示跟随 4G 瞬间压降的谷值），正常放电限速 90 s/1%、低电确认后才绕过限速直接跟随，仅电池放电路径在回温/卸载后原始值持续高出显示值 ≥10% 满 3 min 时允许每 3 min 缓升 1%（USB 在位暂停充电态禁回弹，未知样本/插拔/满电复位回弹计时）。
+- 充电状态来源（BAT1）：P2 有两种充电芯片，启动时按 I2C 0x1A 是否应答区分。
+  - **SGM41513**（I2C）：读 REG08，充电中冻结显示值，终止后显示 100%；拔电 60 s 后只向上对齐，低于显示值时按 90 s/1% 缓降。
+  - **RN9523**（无 I2C）：读 GPIO2 上的 `CHG#`（低=充电，高=截止或未充电，NTC 异常闪烁；规格书 Rev1.0）。该脚为开漏且板上无上拉，固件必须开内部上拉。稳定为低 2 s 才算充电；本次插电期间确认过充电，随后连续为高 10 s 且电压 ≥4.2 V 才显示 100%。4.2 V 只用来排除中途停充，不代表电池规格。`CHG#` 从未变低时不显示充电、不判满，电量冻结。
+  - 没有充电状态信号的板型只冻结，不判满。原“电压 ≥4.18 V 持续 15/25/40 min 判满”已删除：RN9523 充电截止电压为 4.35 V±20 mV，插电后端电压很快超过 4.18 V，现场出现 12%~50% 的电池插电约 40 min 误报 100%。
+  - RN9523 与无状态信号的板型：拔电 90 s 后按第 60～90 s 的平均电压双向一次对齐（单次 ADC 均值只覆盖约 0.2 s，负载下波动可达 50 mV）；对齐前不写 RTC 延续记录，此时复位直接用实测值起步。带 USB 冷启动没有插电前基线，按扣除 180 mV 的估算值冻结，可能与实际不符，拔电后对齐。
+- 低电判断（BAT1，`board::LowBatteryMonitor`）：实测电量 <10% 持续 30 s 进入，≥12% 持续 30 s 解除，插电或样本失效立即清除。报警、喇叭低电位（`PowerSnapshot::batteryLow`）与关机使用同一结论，电量显示用同一规则直接跟随，解除时一次回到实测值。4G 上电门控仍按实测电量单独判断（ADR-0021）。
 - PW1 收尾参与者与超时：关机保存与静默期收尾由静态参与者登记表（`ShutdownParticipant`，覆盖存储/GNSS 栅栏与落盘、BT/Web 待存设置、射频暂停、安全 GPIO、日志排空及 OLED 终帧）统一轮询，超时日志按参与者名列出未完成项，并由表项派生 OLED 进度；`kShutdownSaveTimeoutMs` 放宽至 `3000 ms`（兼容 spiffs/NVS 大 blob 多页写入），进入 `kCutPower` 后的 `30 s` 强制回退不变。新增关机来源 `ShutdownReason::kWeb`（仅预留枚举与 trace/OLED 文案，暂不新增协议命令）。低电 HIL 测试支持通过 dev 控制台 `power simbat` 或 Kconfig `RTK_LOW_BATTERY_HOLD_MS`（默认 120000 ms）缩短验证，不改变产品默认值。
 - OL3 / PW1 在 OLED 在线时等待各中间阶段完整刷出后停留 250 ms。电池路径先刷 `POWER OFF`，确认后再停留 300 ms，才启动 GPIO4 断电脉冲。若进入断电阶段后 100 ms 未确认终帧，记录超时并按原协议断电。USB 路径在 U3 关断后刷 `RESTARTING`，确认后停留至少 300 ms 再重启；电池与 USB 终帧就绪标志和停留截止各自独立，避免电池终帧停留期插入 USB 时跳过 `RESTARTING` 画面。U3 未断开的 30 s 回退计时仍从进入断电阶段开始。终帧截止与显示细节见 ADR-0020 §5.3。
 - OL4 防误触与按住进度：物理短按上限与长按浮层起显时刻统一为 `600 ms`（`kKeyShortMaxMs = 600`），600–2500 ms 期间松开不触发短按亦不关机；`PowerModule` 通过 `UiEventBus` 无锁原子向 OLED 暴露按住状态、按下起点与长按阈值（以及待机 `StandbyWakeSm` 确认态）。OLED 在线时，正常模式长按 2.5 s 仅向 UI 投递长按到达事件，由 `POWER OFF?` 确认页双击后经 `OledAction::kShutdownKey` 调用 `power::requestShutdown(kKey)`；为防止 OLED 任务卡死或未消费长按导致无法关机，正常模式持续按住达到 `kForcePowerOffHoldMs = 8000 ms` 时 `PowerModule` 不经 UI 直接调用 `power::requestShutdown(kKey)` 强制兜底。无 OLED（`Feature::kOled` 关闭）或运行期 OLED 连续 4 次 I2C 刷屏失败进入离线态清除 `kOledActive` 后，长按 2.5 s 直接发起关机（面板恢复写出后重新置位）。低电、console、手机及预留 Web 来源仍不经确认页直接关机。
@@ -118,8 +124,8 @@ P2 无保持脚。GPIO4（`TELL_MCU_KEY`）经 Q16 模拟按键按下，电源�
 | 34 | BAT_V_ADC | ADC1 输入 | 电池电压，R217/R218 100k/100k ×2 分压，IDF 线性拟合校准（替代旧固件系数 1.12），B3；HIL：无 USB 时误差 +30 mV |
 | 27 | VBUS_DET_ESP32 | 输入 | USB 供电检测，高有效，无内部上下拉（R164/R165 100k/100k），B3 首选来源；HIL 插拔通过 |
 | 39 | USB_Detec | 输入 | SGM41513 nPG（v1.41 实板测得插拔均为 0 V 且固件读高，不可用，B2 禁用并改走 I2C 0x1A） |
-| 2 | PWR_CHG | 输入 | 充电状态 STAT（低有效，R237 10k 上拉），B2；B3 起 USB 检测顺序 GPIO27 → I2C REG08 → STAT |
-| 21 / 22 | I2C SDA / SCL | I2C | SGM41513 充电芯片 0x1A（B3：启动探测，无应答打一行 W 后停用 I2C 路径；REG02 读改写保留 [7:6]、[5:0]=0x34 即 1980 mA，REG03=0xAA）、SH1106 OLED 0x3C（后续）。带 F9P 的新 v1.41 板扫描只见 0x3C，充电芯片位置待原理图确认 |
+| 2 | PWR_CHG | 输入 | 充电状态（低有效开漏）：SGM41513 板接 STAT（R237 10k 上拉），RN9523 板经 10k 接 `CHG#`、无外部上拉，固件开内部上拉，B2/BAT1；B3 起 USB 检测顺序 GPIO27 → I2C REG08 → STAT |
+| 21 / 22 | I2C SDA / SCL | I2C | SGM41513 充电芯片 0x1A（B3：启动探测，无应答打一行 W 后停用 I2C 路径；REG02 读改写保留 [7:6]、[5:0]=0x34 即 1980 mA，REG03=0xAA）、SH1106 OLED 0x3C（后续）。扫描只见 0x3C 的板为 RN9523 版本（无 I2C），见 §2.4 |
 | 32 / 33 | ESP32_UART_RX2 / TX2 | UART | EC600U/Air600 4G 模块，后续 |
 | 26 | 4G_PWREN | 输出 | 4G 使能（B1 置低） |
 | 13 / 15 / 23 | BEEP / MOTOR / LED_POWER_ON | 输出 | B1 置安全电平；驱动后续 |
@@ -147,4 +153,5 @@ ID 窗口登记：
 | B3 | 充电芯片探测、GPIO27 USB 检测、电池 ADC、低电关机 | 已合入 main（`d2d4f44`），报告 `docs/reports/B3-charger-usb-battery.md` |
 | OL1–OL6 | P2 OLED 显示与表盘 UI（ADR-0020） | 已合入 main（`2eb65ba`、`c2e9293`），2026-11-25 HIL 通过 |
 | 低温放电优化 | `BatteryEstimator` 放电限速 15 s→90 s/1%、低电直降去抖 10 s→30 s、电池放电路径回温/卸载 ≥10% 持续 3 min 慢回弹 1%（USB 暂停禁回弹），`PowerModule` 20 点 ADC 改取 `[10..15]` 上半稳健均值抑制 4G 脉冲压降 | 待合入 |
+| BAT1 | RN9523 充电状态、取消按电压与时长判满、拔电双向对齐、低电判断统一（§2.4） | 待 HIL，分支 `fix/battery-usb-adc-soc`，报告 `docs/reports/BAT1-battery-soc-low-battery.md` |
 | 后续 | 4G、蜂鸣器/马达/LED、IMU；引入按 `features` 启停模块 | 未开始 |

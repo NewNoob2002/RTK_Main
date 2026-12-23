@@ -90,6 +90,7 @@ struct PowerSnapshot {
     bool usbPresent : 1 = false;
     bool charging : 1 = false;
     bool chargeFull : 1 = false;
+    bool batteryLow : 1 = false; // 已确认低电（LowBatteryMonitor），报警、喇叭与关机同源
     board::UsbSource usbSource = board::UsbSource::kNone;
     bool batteryAdcReady = false;
     bool chargerPresent = false;

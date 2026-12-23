@@ -2263,7 +2263,7 @@ bool BtLinkModule::poll(uint32_t /*nowMs*/) noexcept
         auto &device = device_service_->info();
         const auto power = ctx().data.powerStatus.read();
         device.batteryPct = power.batteryPct;
-        speaker::s_state.low = !power.usbPresent && power.batteryPct < board::kLowBatteryPct;
+        speaker::s_state.low = power.batteryLow;
         device.onBattery = !power.usbPresent;
         device.simReady = phoneSimReady(ctx().data.netConfig.read(), ctx().data.netStatus.read());
     }
