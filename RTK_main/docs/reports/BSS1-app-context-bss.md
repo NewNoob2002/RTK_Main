@@ -44,7 +44,7 @@ PRODUCTION: Symbol _ZN3app5s_appE: .dram0.bss (30,096 B)  G3d PASS
 | 项 | 结果 | 证据 |
 | --- | --- | --- |
 | 全量门禁 `run_gates.sh --base origin/main --prefix bss` | PASS，72 passed、0 failed（含 G5b） | `builds/bss-logs/` |
-| CI | 见 PR #32 | GitHub Actions |
+| CI | PASS，4/4 | PR #32，`c90fadc8` |
 | HIL | PASS，7/7 | [HIL-BSS1.md](HIL-BSS1.md) |
 
 首轮全量门禁仅 G6b 失败，原因是任务卡引用的本报告当时尚未创建。
