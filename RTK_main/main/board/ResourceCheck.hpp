@@ -2,8 +2,10 @@
 // 纯头文件、全 constexpr、无 IDF 依赖、不分配堆，线程/ISR 安全。
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
 
 #include "board/BoardProfile.hpp"
 
@@ -45,197 +47,190 @@ struct Finding {
 
 namespace detail {
 
-[[nodiscard]] constexpr bool isValidGpio(int gpio) noexcept
+inline constexpr int kUnused = -1;
+inline constexpr int kGpioLast = 39;
+inline constexpr int kInputOnlyFirst = 34;
+inline constexpr int kUartLast = 2;
+inline constexpr int kI2cPortLast = 1;
+
+inline constexpr std::array kMissingPins{20, 24, 28, 29, 30, 31};
+inline constexpr std::array kD0wdFlashPins{6, 7, 8, 9, 10, 11};
+// U4WDH 内部 Flash 占用 GPIO6/7/8/11/16/17，GPIO9/10 可供外设使用。
+inline constexpr std::array kU4wdhFlashPins{6, 7, 8, 11, 16, 17};
+inline constexpr std::array kD0wdPsramPins{16, 17};
+inline constexpr std::array kD0wdr2V3PsramPins{16};
+
+/** @brief 判断引脚是否在列表中。 @param pins: 引脚列表。 @param gpio: 引脚编号。 @retval true 在列表中。 @note 纯函数。 */
+[[nodiscard]] constexpr bool contains(std::span<const int> pins, int gpio) noexcept
 {
-    return gpio >= 0 && gpio <= 39 && gpio != 20 && gpio != 24 && (gpio < 28 || gpio > 31);
+    return std::ranges::find(pins, gpio) != pins.end();
 }
 
-[[nodiscard]] constexpr bool isFlashGpio(ChipPackage package, int gpio) noexcept
+/** @brief 取得封装内部 Flash 占用的引脚。 @param package: 芯片封装。 @retval 静态引脚列表。 @note 纯函数。 */
+[[nodiscard]] constexpr std::span<const int> flashPins(ChipPackage package) noexcept
+{
+    if (package == ChipPackage::kU4wdh) {
+        return kU4wdhFlashPins;
+    }
+    return kD0wdFlashPins;
+}
+
+/** @brief 取得启用 PSRAM 时占用的引脚。 @param package: 芯片封装。 @retval 静态引脚列表，不支持 PSRAM 时为空。 @note 纯函数。 */
+[[nodiscard]] constexpr std::span<const int> psramPins(ChipPackage package) noexcept
 {
     switch (package) {
     case ChipPackage::kD0wd:
+        return kD0wdPsramPins;
     case ChipPackage::kD0wdr2V3:
-        return gpio >= 6 && gpio <= 11;
+        return kD0wdr2V3PsramPins;
     case ChipPackage::kU4wdh:
-        // U4WDH 内部 Flash 占用 GPIO6/7/8/11/16/17，GPIO9/10 可供外设使用。
-        return gpio == 6 || gpio == 7 || gpio == 8 || gpio == 11 || gpio == 16 || gpio == 17;
     default:
-        return false;
+        return {};
     }
 }
 
-[[nodiscard]] constexpr bool isPsramGpio(ChipPackage package, int gpio) noexcept
+/** @brief 检查单个引脚能否用于指定方向，不判断重复。 @param gpio: 引脚编号，-1 跳过。 @param output: 是否输出或双向。 @param limits: 芯片约束。 @retval 首个冲突。 @note 纯函数。 */
+[[nodiscard]] constexpr Finding checkPin(int gpio, bool output, const Limits &limits) noexcept
 {
-    switch (package) {
-    case ChipPackage::kD0wd:
-        return gpio == 16 || gpio == 17;
-    case ChipPackage::kD0wdr2V3:
-        return gpio == 16;
-    case ChipPackage::kU4wdh:
-    default:
-        return false;
-    }
-}
-
-[[nodiscard]] constexpr bool isInputOnlyGpio(int gpio) noexcept
-{
-    return gpio >= 34 && gpio <= 39;
-}
-
-[[nodiscard]] constexpr Finding checkPin(int gpio, bool outputOrBidir,
-                                         const Limits &limits) noexcept
-{
-    if (gpio == -1) {
+    if (gpio == kUnused) {
         return Finding{};
     }
-    if (!isValidGpio(gpio)) {
-        return Finding{Issue::kPinRange, gpio, -1};
+    if (gpio < 0 || gpio > kGpioLast || contains(kMissingPins, gpio)) {
+        return Finding{Issue::kPinRange, gpio, kUnused};
     }
-    if (isFlashGpio(limits.package, gpio)) {
-        return Finding{Issue::kPinFlash, gpio, -1};
+    if (contains(flashPins(limits.package), gpio)) {
+        return Finding{Issue::kPinFlash, gpio, kUnused};
     }
-    if (limits.psram && isPsramGpio(limits.package, gpio)) {
-        return Finding{Issue::kPinPsram, gpio, -1};
+    if (limits.psram && contains(psramPins(limits.package), gpio)) {
+        return Finding{Issue::kPinPsram, gpio, kUnused};
     }
-    if (outputOrBidir && isInputOnlyGpio(gpio)) {
-        return Finding{Issue::kPinInputOnly, gpio, -1};
+    if (output && gpio >= kInputOnlyFirst) {
+        return Finding{Issue::kPinInputOnly, gpio, kUnused};
     }
     return Finding{};
 }
 
+/** @brief 检查控制台、GNSS 与 4G 的 UART 编号范围和重复。 @param profile: 板级配置。 @param limits: 控制台约束。 @retval 首个冲突。 @note 纯函数。 */
 [[nodiscard]] constexpr Finding checkUarts(const Profile &profile, const Limits &limits) noexcept
 {
     unsigned usedMask = 0U;
     const std::array uarts{limits.consoleUart, profile.gnss.uart, profile.cellular.uart};
-    for (int uart : uarts) {
-        if (uart == -1) {
+    for (const int uart : uarts) {
+        if (uart == kUnused) {
             continue;
         }
-        if (uart < 0 || uart > 2) {
-            return Finding{Issue::kUartRange, -1, uart};
+        if (uart < 0 || uart > kUartLast) {
+            return Finding{Issue::kUartRange, kUnused, uart};
         }
         const unsigned bit = 1U << static_cast<unsigned>(uart);
         if ((usedMask & bit) != 0U) {
-            return Finding{Issue::kUartDuplicate, -1, uart};
+            return Finding{Issue::kUartDuplicate, kUnused, uart};
         }
         usedMask |= bit;
     }
     return Finding{};
 }
 
-struct Tracker {
-    uint64_t usedAll = 0U;
-    uint64_t safeEligible = 0U;
-    uint64_t usedSafe = 0U;
+/** 引脚用途：安全电平可覆盖的输出允许同时出现在 safeOutputs 中。 */
+enum class Use : uint8_t { kInput, kOutput, kSafeCoveredOutput };
 
-    [[nodiscard]] constexpr Finding claim(int gpio, bool outputOrBidir, bool allowSafeOverlap,
+/** 已占用引脚的位掩码；仅在 check() 内按值使用。 */
+struct Tracker {
+    uint64_t used = 0U;
+    uint64_t safeCovered = 0U;
+    uint64_t safe = 0U;
+
+    /** @brief 依次登记一组同用途引脚。 @param pins: 引脚编号，-1 跳过。 @param use: 用途。 @param limits: 芯片约束。 @retval 首个冲突。 @note 纯计算，非 ISR 限制。 */
+    [[nodiscard]] constexpr Finding claim(std::span<const int> pins, Use use,
                                           const Limits &limits) noexcept
     {
-        if (gpio == -1) {
-            return Finding{};
-        }
-        if (const Finding f = checkPin(gpio, outputOrBidir, limits); f.issue != Issue::kNone) {
-            return f;
-        }
-        const uint64_t bit = uint64_t{1U} << static_cast<unsigned>(gpio);
-        if ((usedAll & bit) != 0U) {
-            return Finding{Issue::kPinDuplicate, gpio, -1};
-        }
-        usedAll |= bit;
-        if (allowSafeOverlap) {
-            safeEligible |= bit;
+        for (const int gpio : pins) {
+            if (gpio == kUnused) {
+                continue;
+            }
+            const Finding found = checkPin(gpio, use != Use::kInput, limits);
+            if (found.issue != Issue::kNone) {
+                return found;
+            }
+            const uint64_t bit = uint64_t{1U} << static_cast<unsigned>(gpio);
+            if ((used & bit) != 0U) {
+                return Finding{Issue::kPinDuplicate, gpio, kUnused};
+            }
+            used |= bit;
+            safeCovered |= use == Use::kSafeCoveredOutput ? bit : 0U;
         }
         return Finding{};
     }
 
-    [[nodiscard]] constexpr Finding claimSafe(int gpio, const Limits &limits) noexcept
+    /** @brief 登记上电安全输出；它是既有输出的初始电平，只与非输出用途或自身重复冲突。 @param outputs: 安全输出表。 @param limits: 芯片约束。 @retval 首个冲突。 @note 须在其他引脚登记之后调用。 */
+    [[nodiscard]] constexpr Finding claimSafe(std::span<const SafeOutput> outputs,
+                                              const Limits &limits) noexcept
     {
-        if (gpio == -1) {
-            return Finding{};
+        for (const SafeOutput &output : outputs) {
+            if (output.gpio == kUnused) {
+                continue;
+            }
+            const Finding found = checkPin(output.gpio, true, limits);
+            if (found.issue != Issue::kNone) {
+                return found;
+            }
+            const uint64_t bit = uint64_t{1U} << static_cast<unsigned>(output.gpio);
+            if (((safe | (used & ~safeCovered)) & bit) != 0U) {
+                return Finding{Issue::kPinDuplicate, output.gpio, kUnused};
+            }
+            safe |= bit;
         }
-        if (const Finding f = checkPin(gpio, true, limits); f.issue != Issue::kNone) {
-            return f;
-        }
-        const uint64_t bit = uint64_t{1U} << static_cast<unsigned>(gpio);
-        if ((usedSafe & bit) != 0U) {
-            return Finding{Issue::kPinDuplicate, gpio, -1};
-        }
-        if ((usedAll & bit) != 0U && (safeEligible & bit) == 0U) {
-            return Finding{Issue::kPinDuplicate, gpio, -1};
-        }
-        usedSafe |= bit;
         return Finding{};
     }
 };
 
-[[nodiscard]] constexpr Finding checkI2cDevice(int port, int sda, int scl) noexcept
+/** I2C 设备的端口与引脚。 */
+struct I2cBus {
+    int port = kUnused;
+    int sda = kUnused;
+    int scl = kUnused;
+};
+
+/** @brief 检查单个 I2C 设备的引脚可用性，以及端口与引脚是否成套填写。 @param bus: 端口与引脚。 @param limits: 芯片约束。 @retval 首个冲突。 @note 纯函数。 */
+[[nodiscard]] constexpr Finding checkI2cBus(const I2cBus &bus, const Limits &limits) noexcept
 {
-    if (port == -1) {
-        if (sda != -1) {
-            return Finding{Issue::kI2cMismatch, sda, -1};
+    for (const int gpio : std::array{bus.sda, bus.scl}) {
+        const Finding found = checkPin(gpio, true, limits);
+        if (found.issue != Issue::kNone) {
+            return found;
         }
-        if (scl != -1) {
-            return Finding{Issue::kI2cMismatch, scl, -1};
-        }
-        return Finding{};
     }
-    if (port < 0 || port > 1 || sda == -1 || scl == -1) {
-        return Finding{Issue::kI2cMismatch, sda != -1 ? sda : scl, -1};
-    }
-    return Finding{};
+    const int anyPin = bus.sda != kUnused ? bus.sda : bus.scl;
+    const bool absent = bus.port == kUnused && anyPin == kUnused;
+    const bool complete =
+        bus.port >= 0 && bus.port <= kI2cPortLast && bus.sda != kUnused && bus.scl != kUnused;
+    return absent || complete ? Finding{} : Finding{Issue::kI2cMismatch, anyPin, kUnused};
 }
 
+/** @brief 检查充电芯片与 OLED 的 I2C 引脚；同端口须使用相同引脚，只登记一次。 @param profile: 板级配置。 @param limits: 芯片约束。 @param[in,out] tracker: 占用记录。 @retval 首个冲突。 @note 纯计算。 */
 [[nodiscard]] constexpr Finding checkI2c(const Profile &profile, const Limits &limits,
                                          Tracker &tracker) noexcept
 {
-    const std::array i2cPins{profile.charger.sdaGpio, profile.charger.sclGpio, profile.oled.sdaGpio,
-                             profile.oled.sclGpio};
-    for (int gpio : i2cPins) {
-        if (const Finding f = checkPin(gpio, true, limits); f.issue != Issue::kNone) {
-            return f;
+    const I2cBus charger{profile.charger.i2cPort, profile.charger.sdaGpio, profile.charger.sclGpio};
+    const I2cBus oled{profile.oled.i2cPort, profile.oled.sdaGpio, profile.oled.sclGpio};
+    for (const I2cBus &bus : std::array{charger, oled}) {
+        const Finding found = checkI2cBus(bus, limits);
+        if (found.issue != Issue::kNone) {
+            return found;
         }
     }
-    if (const Finding f = checkI2cDevice(profile.charger.i2cPort, profile.charger.sdaGpio,
-                                         profile.charger.sclGpio);
-        f.issue != Issue::kNone) {
-        return f;
+    const Finding found = tracker.claim(std::array{charger.sda, charger.scl}, Use::kOutput, limits);
+    if (found.issue != Issue::kNone) {
+        return found;
     }
-    if (const Finding f =
-            checkI2cDevice(profile.oled.i2cPort, profile.oled.sdaGpio, profile.oled.sclGpio);
-        f.issue != Issue::kNone) {
-        return f;
+    if (oled.port == kUnused || oled.port != charger.port) {
+        return tracker.claim(std::array{oled.sda, oled.scl}, Use::kOutput, limits);
     }
-
-    if (profile.charger.i2cPort >= 0) {
-        if (const Finding f = tracker.claim(profile.charger.sdaGpio, true, false, limits);
-            f.issue != Issue::kNone) {
-            return f;
-        }
-        if (const Finding f = tracker.claim(profile.charger.sclGpio, true, false, limits);
-            f.issue != Issue::kNone) {
-            return f;
-        }
+    if (oled.sda != charger.sda) {
+        return Finding{Issue::kI2cMismatch, oled.sda, kUnused};
     }
-
-    if (profile.oled.i2cPort >= 0) {
-        if (profile.charger.i2cPort >= 0 && profile.oled.i2cPort == profile.charger.i2cPort) {
-            // 同 I2C 端口允许充电芯片与 OLED 共用总线，但 SDA/SCL 必须一致。
-            if (profile.oled.sdaGpio != profile.charger.sdaGpio) {
-                return Finding{Issue::kI2cMismatch, profile.oled.sdaGpio, -1};
-            }
-            if (profile.oled.sclGpio != profile.charger.sclGpio) {
-                return Finding{Issue::kI2cMismatch, profile.oled.sclGpio, -1};
-            }
-        } else {
-            if (const Finding f = tracker.claim(profile.oled.sdaGpio, true, false, limits);
-                f.issue != Issue::kNone) {
-                return f;
-            }
-            if (const Finding f = tracker.claim(profile.oled.sclGpio, true, false, limits);
-                f.issue != Issue::kNone) {
-                return f;
-            }
-        }
+    if (oled.scl != charger.scl) {
+        return Finding{Issue::kI2cMismatch, oled.scl, kUnused};
     }
     return Finding{};
 }
@@ -265,7 +260,7 @@ static_assert(fieldsCovered(Profile{}));
 template <Issue I, int Gpio, int Uart> struct AssertAccepted {
     static_assert(I == Issue::kNone,
                   "board resource conflict (see template arguments: Issue, Gpio, Uart)");
-    static constexpr bool value = (I == Issue::kNone);
+    static constexpr bool kValue = I == Issue::kNone;
 };
 
 } // namespace detail
@@ -279,63 +274,38 @@ template <Issue I, int Gpio, int Uart> struct AssertAccepted {
  */
 [[nodiscard]] constexpr Finding check(const Profile &profile, const Limits &limits) noexcept
 {
-    if (limits.psram && limits.package == ChipPackage::kU4wdh) {
-        return Finding{Issue::kPinPsram, -1, -1};
+    using detail::Use;
+    if (limits.psram && detail::psramPins(limits.package).empty()) {
+        return Finding{Issue::kPinPsram, detail::kUnused, detail::kUnused};
     }
-    if (const Finding f = detail::checkUarts(profile, limits); f.issue != Issue::kNone) {
-        return f;
-    }
-
-    detail::Tracker tracker{};
-    if (const Finding f = tracker.claim(limits.consoleTxGpio, true, false, limits);
-        f.issue != Issue::kNone) {
-        return f;
-    }
-    if (const Finding f = tracker.claim(limits.consoleRxGpio, false, false, limits);
-        f.issue != Issue::kNone) {
-        return f;
-    }
-
+    const std::array consoleTx{limits.consoleTxGpio};
     const std::array inputs{
-        profile.batteryAdcGpio,         profile.gnss.rxGpio,
-        profile.cellular.rxGpio,        profile.powerHold.senseGpio,
-        profile.powerKey.keyDetectGpio, profile.powerKey.usbDetectGpio,
+        limits.consoleRxGpio,
+        profile.batteryAdcGpio,
+        profile.gnss.rxGpio,
+        profile.cellular.rxGpio,
+        profile.powerHold.senseGpio,
+        profile.powerKey.keyDetectGpio,
+        profile.powerKey.usbDetectGpio,
         profile.powerKey.chgStatGpio,
     };
-    for (int gpio : inputs) {
-        if (const Finding f = tracker.claim(gpio, false, false, limits); f.issue != Issue::kNone) {
-            return f;
-        }
-    }
-
-    const std::array uartTxPins{profile.gnss.txGpio, profile.cellular.txGpio};
-    for (int gpio : uartTxPins) {
-        if (const Finding f = tracker.claim(gpio, true, false, limits); f.issue != Issue::kNone) {
-            return f;
-        }
-    }
-
-    const std::array safeOverlapOutputs{
+    const std::array uartTx{profile.gnss.txGpio, profile.cellular.txGpio};
+    const std::array outputs{
         profile.gnss.powerGpio,       profile.cellular.pwrenGpio, profile.oled.powerGpio,
         profile.powerHold.latch.gpio, profile.powerHold.keyGpio,  profile.led.gpio,
         profile.motor.gpio,           profile.beeper.gpio,
     };
-    for (int gpio : safeOverlapOutputs) {
-        if (const Finding f = tracker.claim(gpio, true, true, limits); f.issue != Issue::kNone) {
-            return f;
-        }
-    }
 
-    if (const Finding f = detail::checkI2c(profile, limits, tracker); f.issue != Issue::kNone) {
-        return f;
-    }
-
-    for (const SafeOutput &out : profile.safeOutputs) {
-        if (const Finding f = tracker.claimSafe(out.gpio, limits); f.issue != Issue::kNone) {
-            return f;
-        }
-    }
-    return Finding{};
+    detail::Tracker tracker{};
+    Finding found = detail::checkUarts(profile, limits);
+    // 按序执行，保留首个冲突；safeOutputs 依赖前面的登记结果，必须最后检查。
+    found = found.issue == Issue::kNone ? tracker.claim(consoleTx, Use::kOutput, limits) : found;
+    found = found.issue == Issue::kNone ? tracker.claim(inputs, Use::kInput, limits) : found;
+    found = found.issue == Issue::kNone ? tracker.claim(uartTx, Use::kOutput, limits) : found;
+    found = found.issue == Issue::kNone ? tracker.claim(outputs, Use::kSafeCoveredOutput, limits)
+                                        : found;
+    found = found.issue == Issue::kNone ? detail::checkI2c(profile, limits, tracker) : found;
+    return found.issue == Issue::kNone ? tracker.claimSafe(profile.safeOutputs, limits) : found;
 }
 
 /**
@@ -346,7 +316,7 @@ template <Issue I, int Gpio, int Uart> struct AssertAccepted {
  */
 template <Finding F> [[nodiscard]] constexpr bool accepted() noexcept
 {
-    return detail::AssertAccepted<F.issue, F.gpio, F.uart>::value;
+    return detail::AssertAccepted<F.issue, F.gpio, F.uart>::kValue;
 }
 
 } // namespace app::board::resource
