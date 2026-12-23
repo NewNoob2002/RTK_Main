@@ -202,6 +202,205 @@ void checkPowerHold() noexcept
     CHECK(checkHold(hold, 1599U, 5000U, streak) == HoldDecision::kTimeout);
 }
 
+/**
+ * @brief 用结构化绑定逐字段比对两个板型快照，增减任何字段均无法编译
+ * @param actual: 待核对的配置表项
+ * @param expected: 以字面量写出的期望快照
+ * @note 单线程主机测试，非 ISR。
+ */
+void checkProfileSnapshot(const Profile &actual, const Profile &expected) noexcept
+{
+    const auto &[aId, aName, aProduct, aHwVer, aBatAdc, aIdMin, aIdMax, aGnss, aHold, aKey,
+                 aCharger, aOled, aCellular, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] =
+        actual;
+    const auto &[eId, eName, eProduct, eHwVer, eBatAdc, eIdMin, eIdMax, eGnss, eHold, eKey,
+                 eCharger, eOled, eCellular, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] =
+        expected;
+
+    CHECK(aId == eId);
+    CHECK(aName != nullptr && eName != nullptr && std::string_view{aName} == eName);
+    CHECK(aProduct != nullptr && eProduct != nullptr && std::string_view{aProduct} == eProduct);
+    CHECK(aHwVer != nullptr && eHwVer != nullptr && std::string_view{aHwVer} == eHwVer);
+    CHECK(aBatAdc == eBatAdc);
+    CHECK(aIdMin == eIdMin && aIdMax == eIdMax);
+
+    {
+        const auto &[aUart, aRx, aTx, aPwr, aPwrHigh, aRecvPort] = aGnss;
+        const auto &[eUart, eRx, eTx, ePwr, ePwrHigh, eRecvPort] = eGnss;
+        CHECK(aUart == eUart && aRx == eRx && aTx == eTx && aPwr == ePwr && aPwrHigh == ePwrHigh &&
+              aRecvPort == eRecvPort);
+    }
+    {
+        const auto &[aKind, aLatch, aKeyGpio, aSense, aSenseMv, aTimeout] = aHold;
+        const auto &[eKind, eLatch, eKeyGpio, eSense, eSenseMv, eTimeout] = eHold;
+        const auto &[aLatchGpio, aLatchHigh] = aLatch;
+        const auto &[eLatchGpio, eLatchHigh] = eLatch;
+        CHECK(aKind == eKind && aLatchGpio == eLatchGpio && aLatchHigh == eLatchHigh &&
+              aKeyGpio == eKeyGpio && aSense == eSense && aSenseMv == eSenseMv &&
+              aTimeout == eTimeout);
+    }
+    {
+        const auto &[aKeyDet, aUsbDet, aChgStat, aKeyLow, aUsbLow, aChgLow, aChgRel] = aKey;
+        const auto &[eKeyDet, eUsbDet, eChgStat, eKeyLow, eUsbLow, eChgLow, eChgRel] = eKey;
+        CHECK(aKeyDet == eKeyDet && aUsbDet == eUsbDet && aChgStat == eChgStat &&
+              aKeyLow == eKeyLow && aUsbLow == eUsbLow && aChgLow == eChgLow && aChgRel == eChgRel);
+    }
+    {
+        const auto &[aPort, aSda, aScl, aAddr, aReg02, aReg03] = aCharger;
+        const auto &[ePort, eSda, eScl, eAddr, eReg02, eReg03] = eCharger;
+        CHECK(aPort == ePort && aSda == eSda && aScl == eScl && aAddr == eAddr &&
+              aReg02 == eReg02 && aReg03 == eReg03);
+    }
+    {
+        const auto &[aPort, aSda, aScl, aPwr, aAddr, aRot] = aOled;
+        const auto &[ePort, eSda, eScl, ePwr, eAddr, eRot] = eOled;
+        CHECK(aPort == ePort && aSda == eSda && aScl == eScl && aPwr == ePwr && aAddr == eAddr &&
+              aRot == eRot);
+    }
+    {
+        const auto &[aUart, aRx, aTx, aPwren] = aCellular;
+        const auto &[eUart, eRx, eTx, ePwren] = eCellular;
+        CHECK(aUart == eUart && aRx == eRx && aTx == eTx && aPwren == ePwren);
+    }
+    {
+        const auto &[aGpio, aHigh] = aLed;
+        const auto &[eGpio, eHigh] = eLed;
+        CHECK(aGpio == eGpio && aHigh == eHigh);
+    }
+    {
+        const auto &[aGpio, aHigh] = aMotor;
+        const auto &[eGpio, eHigh] = eMotor;
+        CHECK(aGpio == eGpio && aHigh == eHigh);
+    }
+    {
+        const auto &[aGpio, aHigh] = aBeeper;
+        const auto &[eGpio, eHigh] = eBeeper;
+        CHECK(aGpio == eGpio && aHigh == eHigh);
+    }
+
+    CHECK(aSafe.size() == eSafe.size());
+    if (aSafe.size() == eSafe.size()) {
+        for (size_t i = 0U; i < eSafe.size(); ++i) {
+            const auto &[aGpio, aHigh] = aSafe[i];
+            const auto &[eGpio, eHigh] = eSafe[i];
+            CHECK(aGpio == eGpio && aHigh == eHigh);
+        }
+    }
+
+    CHECK(aFeatures == eFeatures);
+    CHECK(aRadio == eRadio);
+}
+
+/**
+ * @brief 以字面量核对 P2 与 E1 的全部字段及配置表顺序
+ * @note 单线程主机测试，非 ISR。
+ */
+void checkSnapshot() noexcept
+{
+    static constexpr std::array<SafeOutput, 5U> kExpectedP2SafeOutputs{
+        SafeOutput{.gpio = 13, .high = true},  SafeOutput{.gpio = 15, .high = false},
+        SafeOutput{.gpio = 23, .high = false}, SafeOutput{.gpio = 26, .high = false},
+        SafeOutput{.gpio = 4, .high = false},
+    };
+    constexpr Profile kExpectedP2{
+        .id = BoardId::kP2V141,
+        .name = "P2 v1.41",
+        .product = "P2",
+        .hardwareVersion = "V1.41",
+        .batteryAdcGpio = 34,
+        .idMinMv = 1500U,
+        .idMaxMv = 1800U,
+        .gnss = {.uart = 2,
+                 .rxGpio = 16,
+                 .txGpio = 17,
+                 .powerGpio = -1,
+                 .powerActiveHigh = false,
+                 .receiverPort = 1U},
+        .powerHold = {.kind = HoldKind::kKeyEmulate,
+                      .latch = {.gpio = -1, .high = false},
+                      .keyGpio = 4,
+                      .senseGpio = 25,
+                      .senseOnMv = 1600U,
+                      .holdTimeoutMs = 5000U},
+        .powerKey = {.keyDetectGpio = 18,
+                     .usbDetectGpio = 27,
+                     .chgStatGpio = 2,
+                     .keyActiveLow = true,
+                     .usbActiveLow = false,
+                     .chgActiveLow = true,
+                     .chgStatReliable = true},
+        .charger = {.i2cPort = 0,
+                    .sdaGpio = 21,
+                    .sclGpio = 22,
+                    .addr = 0x1AU,
+                    .reg02 = 0x34U,
+                    .reg03 = 0xAAU},
+        .oled = {.i2cPort = 0,
+                 .sdaGpio = 21,
+                 .sclGpio = 22,
+                 .powerGpio = 12,
+                 .addr = 0x3CU,
+                 .rotated180 = true},
+        .cellular = {.uart = 1, .rxGpio = 32, .txGpio = 33, .pwrenGpio = 26},
+        .led = {.gpio = 23, .activeHigh = true},
+        .motor = {.gpio = 15, .activeHigh = true},
+        .beeper = {.gpio = 13, .activeHigh = false},
+        .safeOutputs = kExpectedP2SafeOutputs,
+        .features = 0x007FU,
+        .radioModel = "NONE",
+    };
+    constexpr Profile kExpectedE1{
+        .id = BoardId::kE1DevKit,
+        .name = "E1 DevKit",
+        .product = "E1",
+        .hardwareVersion = "V1.1.0",
+        .batteryAdcGpio = -1,
+        .idMinMv = 0U,
+        .idMaxMv = 0U,
+        .gnss = {.uart = 2,
+                 .rxGpio = 16,
+                 .txGpio = 17,
+                 .powerGpio = 25,
+                 .powerActiveHigh = true,
+                 .receiverPort = 0U},
+        .powerHold = {.kind = HoldKind::kLatchGpio,
+                      .latch = {.gpio = 26, .high = true},
+                      .keyGpio = -1,
+                      .senseGpio = -1,
+                      .senseOnMv = 0U,
+                      .holdTimeoutMs = 0U},
+        .powerKey = {.keyDetectGpio = -1,
+                     .usbDetectGpio = -1,
+                     .chgStatGpio = -1,
+                     .keyActiveLow = true,
+                     .usbActiveLow = true,
+                     .chgActiveLow = true,
+                     .chgStatReliable = false},
+        .charger =
+            {.i2cPort = -1, .sdaGpio = -1, .sclGpio = -1, .addr = 0U, .reg02 = 0U, .reg03 = 0U},
+        .oled = {.i2cPort = -1,
+                 .sdaGpio = -1,
+                 .sclGpio = -1,
+                 .powerGpio = -1,
+                 .addr = 0U,
+                 .rotated180 = false},
+        .cellular = {.uart = -1, .rxGpio = -1, .txGpio = -1, .pwrenGpio = -1},
+        .led = {.gpio = -1, .activeHigh = false},
+        .motor = {.gpio = -1, .activeHigh = false},
+        .beeper = {.gpio = -1, .activeHigh = false},
+        .safeOutputs = {},
+        .features = 0x0180U,
+        .radioModel = "5002D",
+    };
+
+    const auto all = profiles();
+    CHECK(all.size() == 2U);
+    if (all.size() == 2U) {
+        checkProfileSnapshot(all[0], kExpectedP2);
+        checkProfileSnapshot(all[1], kExpectedE1);
+    }
+}
+
 } // namespace
 
 /**
@@ -213,6 +412,7 @@ void checkPowerHold() noexcept
 int main()
 {
     checkProfiles();
+    checkSnapshot();
     checkPowerHold();
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
