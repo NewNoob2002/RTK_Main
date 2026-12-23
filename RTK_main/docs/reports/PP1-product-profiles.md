@@ -18,7 +18,7 @@
 | 字段快照 | PASS | 拆分前后的代码均通过；对产品头文件做 67 处单值改动，全部被发现 |
 | 冲突检查 | PASS | 7 种注入错误全部编译失败；从检查中删除 10 个字段，测试全部发现 |
 | 固件引脚表 | PASS | PRODUCTION ELF 中 `kProfiles`（2×188 B，含字符串与安全输出）与改动前 `705cd14e` 逐字段一致 |
-| 全量门禁 `--base origin/main --prefix pp1` | @@GATES@@ | `builds/pp1-logs/` |
+| 全量门禁 `--base origin/main --prefix pp1` | PASS，72 passed、0 failed | `builds/pp1-logs/` |
 | CI | 见 PR | GitHub Actions |
 | HIL | NOT_RUN | 运行期行为与数据不变，任务卡未安排 |
 
