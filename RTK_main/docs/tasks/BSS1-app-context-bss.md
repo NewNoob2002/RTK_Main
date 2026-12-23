@@ -1,6 +1,6 @@
 # 任务卡 BSS1 — `s_app` 移回 `.bss` 与回归门禁
 
-状态：待 HIL（2026-12-23，HIL 未授权）
+状态：HIL 进行中（2026-12-23）
 分支：`fix/app-context-bss`（独立 worktree `../RTK_Main-app-bss`，基线 `main@a421ca91`）
 实施：agy `gemini-4-neon-high`；验收：Claude
 
@@ -18,9 +18,9 @@ V3.1.5 量产构建中它整体落在 `.dram0.data`，镜像因此多出约 30 K
 
 ## 授权
 
-- 上板 / 串口 / OTA HIL：否
+- 上板 HIL：是，仅 `1825L0001`，经 Wi-Fi OTA（用户 2026-12-23 授权）；允许临时改写并恢复 JSON 服务器配置
 - 外部账户与测试服务器：否
-- `git push`、开 PR、合入：否（只在本分支本地 commit）
+- `git push`、开 PR：是；合入：HIL 与 CI 通过后（用户 2026-12-23 授权）
 - 冻结文件、组件依赖表、预算阈值、版本号、第三方依赖：均未授权。注意 `components/settings/include/settings/Types.hpp` 是冻结文件，不得修改
 - 跨工程修改（ExternalSpeak、server）：否
 
@@ -60,7 +60,7 @@ V3.1.5 量产构建中它整体落在 `.dram0.data`，镜像因此多出约 30 K
 - 用修复前的代码运行新门禁应 FAIL，修复后 PASS；两次输出都写进报告。
 - 门禁：在 worktree 内执行 `RTK_main/tools/ci/run_gates.sh --base origin/main --prefix bss` 全量，0 failed。首次需先 `npm ci`（`main/web/app` 与 `server/fence-test`，按锁文件安装）。
 - 报告给出 DEV / PRODUCTION 修复前后的 `rtk_main.bin` 字节数、DRAM `.data`/`.bss` 用量，基线与修复后用同样的 sdkconfig 方式构建。静态 DRAM 总量应基本不变。
-- HIL：未授权，记为 NOT_RUN。合入前建议做一次 OTA 启动冒烟，以及 `0x32` JSON 服务器配置的保存与重启回读。
+- HIL（用户 2026-12-23 授权）：OTA 启动冒烟，以及 `0x32` JSON 服务器配置的保存与重启回读。
 
 ## 文档影响
 
