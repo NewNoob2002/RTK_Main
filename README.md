@@ -98,7 +98,7 @@ tools/ci/run_gates.sh               # 本地一键门禁，合入 main 前运行
 tools/ci/run_gates.sh --skip-idf    # 只跑主机检查
 ```
 
-门禁项（G1–G7d）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（规则清单见其文件头），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量与 Flash/IRAM/DRAM 体积预算（G3c/G3d）、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查（G7c）、静态调用栈预算（G7d）、文档注释检查（`tools/doc_check`）与代码→文档同步检查（G6i，`tools/ci/doc_sync.py`）。
+门禁项（G1–G7d）的定义即 `RTK_main/tools/ci/run_gates.sh` 与 `tools/ci/arch_lint.py`（规则清单见其文件头），包括：主机单元测试（普通 + 严格 ASan/UBSan + `t13` TSan）、WebUI 全量检查与单测、MQTT Schema/向量校验、0 warning 目标构建、Kconfig 不变量与 Flash/IRAM/DRAM 体积预算及 `app::s_app` 落入 `.dram0.bss` 检查（G3c/G3d）、esp32/esp32c3 双架构构建、clang-format、clang-tidy、C++ 运行时堆/异常/RTTI 检查（`tools/g7b_check`）、NONE+Wi-Fi 零 CLI 依赖检查（G7c）、静态调用栈预算（G7d）、文档注释检查（`tools/doc_check`）与代码→文档同步检查（G6i，`tools/ci/doc_sync.py`）。
 GitHub Actions（`.github/workflows/gates.yml`）分主机和 ESP-IDF 两个作业运行同一脚本。
 
 各主机测试目录可单独构建（Unity 取自 ESP-IDF 自带副本），例如：

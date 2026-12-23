@@ -3705,6 +3705,81 @@ void phoneNvsReadback()
     CHECK(s_restarts == 2U && s_user_erases == 1U);
 }
 
+/** @brief 验证 phone_json_ext_ 零初值下未设置读取、v0 路径落盘重读与 v1 往返。 */
+void phoneHttpV0Readback()
+{
+    auto &context = app::appContext();
+    auto &storage = context.storage;
+    context.data.init();
+    app::loadEarlyConfig(context, nvs_store_init());
+    CHECK(fw::isOk(storage.init()));
+
+    constexpr core::PhoneJsonServerExt kDefaultExt{core::kPhoneJsonServerExtVersion, 0U, 0U, 0U};
+    // 未设置过扩展时，读取侧返回版本 1、其余字节全 0。
+    CHECK(storage.phoneJsonServerExt() == kDefaultExt);
+
+    const auto group = std::ranges::find(app::storeCatalog(), "phone", &app::StoreGroup::name);
+    CHECK(group != app::storeCatalog().end());
+    const auto httpKey = std::ranges::find_if(group->keys, [](const fw::StoreKey &key) noexcept {
+        return key.ns == app::store::kHttpRecordKey.ns && key.key == app::store::kHttpRecordKey.key;
+    });
+    CHECK(httpKey != group->keys.end());
+
+    // 仅调用 v0 路径 setPhoneJsonServer() 后去抖落盘，原始记录与重读均须带版本 1。
+    core::PhoneJsonServerConfig v0Srv{};
+    v0Srv[0U] = 'v';
+    v0Srv[1U] = '0';
+    v0Srv[36U] = 2U;
+    CHECK(storage.setPhoneJsonServer(v0Srv, s_clock));
+    s_clock += 500U;
+    static_cast<void>(storage.poll(s_clock));
+
+    std::array<uint8_t, sizeof(app::store::HttpRecord)> rawV0{};
+    size_t used = 0U;
+    CHECK(app::store::readBlob(app::store::kHttpRecordKey, rawV0, used) == ESP_OK);
+    CHECK(used == rawV0.size());
+    const auto recV0 = std::bit_cast<app::store::HttpRecord>(rawV0);
+    CHECK(recV0.ver == app::store::HttpRecord::kVersion);
+    CHECK(recV0.base == v0Srv);
+    CHECK(recV0.ext[0U] == core::kPhoneJsonServerExtVersion);
+    CHECK(recV0.ext == kDefaultExt);
+
+    // 首次显式写入默认扩展值不得改变最终落盘字节内容。
+    CHECK(storage.setPhoneJsonServerExt(kDefaultExt, s_clock));
+    s_clock += 500U;
+    static_cast<void>(storage.poll(s_clock));
+    std::array<uint8_t, sizeof(app::store::HttpRecord)> rawAfterDefaultExt{};
+    used = 0U;
+    CHECK(app::store::readBlob(app::store::kHttpRecordKey, rawAfterDefaultExt, used) == ESP_OK);
+    CHECK(used == rawAfterDefaultExt.size());
+    CHECK(rawAfterDefaultExt == rawV0);
+
+    // 改写内存后从 NVS 重新加载，验证 v0 落盘记录可被 validHttpExt() 接受并完整恢复。
+    CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
+    const auto loadedV0 = storage.loadKeys(std::span{&*httpKey, 1U});
+    CHECK(loadedV0.saved == 1U && loadedV0.failed == 0U);
+    CHECK(storage.phoneJsonServer() == v0Srv);
+    CHECK(storage.phoneJsonServerExt() == kDefaultExt);
+
+    // 已有扩展配置（v1）写入与重新加载往返保持不变。
+    core::PhoneJsonServerConfig v1Srv{};
+    v1Srv[0U] = 'v';
+    v1Srv[1U] = '1';
+    v1Srv[36U] = 3U;
+    constexpr core::PhoneJsonServerExt kV1Ext{core::kPhoneJsonServerExtVersion, 1U,
+                                              core::kPhoneJsonServerCaCustom, 0U};
+    CHECK(storage.setPhoneJsonServer(v1Srv, s_clock));
+    CHECK(storage.setPhoneJsonServerExt(kV1Ext, s_clock));
+    s_clock += 500U;
+    static_cast<void>(storage.poll(s_clock));
+    CHECK(storage.setPhoneJsonServer(core::PhoneJsonServerConfig{}, s_clock));
+    CHECK(storage.setPhoneJsonServerExt(kDefaultExt, s_clock));
+    const auto loadedV1 = storage.loadKeys(std::span{&*httpKey, 1U});
+    CHECK(loadedV1.saved == 1U && loadedV1.failed == 0U);
+    CHECK(storage.phoneJsonServer() == v1Srv);
+    CHECK(storage.phoneJsonServerExt() == kV1Ext);
+}
+
 /** @brief 验证启动计数、诊断校验、存储阶段只装载剩余键及不可用时的降级。 */
 void earlyConfig(unsigned previous, bool nvsAvailable)
 {
@@ -8992,6 +9067,8 @@ int main(int argc, const char **raw_args)
         storageStartup();
     } else if (std::strcmp(argv[1], "phone_nvs_readback") == 0) {
         phoneNvsReadback();
+    } else if (std::strcmp(argv[1], "phone_http_v0_readback") == 0) {
+        phoneHttpV0Readback();
     } else if (std::strcmp(argv[1], "rtcm_concurrent_sources") == 0) {
         rtcmConcurrentSources();
     } else if (std::strcmp(argv[1], "mqtt_persistence") == 0) {

@@ -1,25 +1,125 @@
 #!/usr/bin/env python3
-# 固件 Flash / IRAM / DRAM 体积红线门禁（G3d）：防止镜像或静态内存静默逼近上限。
+# 固件 Flash / IRAM / DRAM 体积红线与 s_app 落段门禁（G3d）：防止镜像或静态内存静默逼近上限，以及 app::s_app 意外落入 .data。
 # 由 run_gates.sh 或开发者本地在 ESP-IDF 环境下调用，只读检查构建产物，不修改文件。
-"""校验固件 Flash / IRAM / DRAM 剩余空间是否满足红线预算（G3d）。
+"""校验固件 Flash / IRAM / DRAM 剩余空间与 app::s_app 落段是否满足红线预算（G3d）。
 
 用法：
     python3 -I tools/ci/check_size_budget.py --build builds/ci-idf \
         [--partitions partitions.csv] [--min-flash-free 131072] \
         [--min-iram-free 8192] [--min-dram-free 12288]
-退出码：0 PASS；1 超过红线；2 输入或工具错误。
+退出码：0 PASS；1 超过红线或符号落段违规；2 输入或工具错误。
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+APP_CONTEXT_SYMBOL = "_ZN3app5s_appE"
+APP_CONTEXT_SECTION = ".dram0.bss"
+MAX_NONZERO_SAMPLES = 8
+
+
+@dataclass(frozen=True)
+class SymbolPlacement:
+    """ELF 符号所在段与非零初值字节采样。"""
+
+    name: str
+    section: str | None
+    size: int = 0
+    nonzero_bytes: tuple[tuple[int, int], ...] = ()
+    total_nonzero: int = 0
+
+
+def sample_nonzero_bytes(
+    data: bytes | bytearray | memoryview, limit: int = MAX_NONZERO_SAMPLES
+) -> tuple[tuple[tuple[int, int], ...], int]:
+    """扫描字节序列中的非零字节，返回 (前 limit 项 (偏移, 值), 非零总字节数)。"""
+    samples: list[tuple[int, int]] = []
+    total = 0
+    for offset, value in enumerate(data):
+        if value != 0:
+            total += 1
+            if len(samples) < limit:
+                samples.append((offset, value))
+    return tuple(samples), total
+
+
+def inspect_elf_symbol(
+    elf_path: Path,
+    symbol_name: str = APP_CONTEXT_SYMBOL,
+    max_nonzero: int = MAX_NONZERO_SAMPLES,
+) -> SymbolPlacement:
+    """从 ELF 符号表读取指定符号的所在段、大小与非零初值字节（延迟导入 pyelftools）。"""
+    from elftools.elf.elffile import ELFFile
+    from elftools.elf.sections import SymbolTableSection
+
+    with elf_path.open("rb") as fp:
+        elf = ELFFile(fp)
+        for sec in elf.iter_sections():
+            if not isinstance(sec, SymbolTableSection):
+                continue
+            syms = sec.get_symbol_by_name(symbol_name)
+            if not syms:
+                continue
+            for sym in syms:
+                shndx = sym["st_shndx"]
+                if shndx == "SHN_UNDEF":
+                    continue
+                size = int(sym["st_size"])
+                if not isinstance(shndx, int):
+                    return SymbolPlacement(name=symbol_name, section=str(shndx), size=size)
+                target_sec = elf.get_section(shndx)
+                sec_name = target_sec.name
+                nonzero_bytes: tuple[tuple[int, int], ...] = ()
+                total_nonzero = 0
+                if target_sec["sh_type"] != "SHT_NOBITS" and size > 0:
+                    rel_off = int(sym["st_value"]) - int(target_sec["sh_addr"])
+                    sec_data = target_sec.data()
+                    if 0 <= rel_off and rel_off + size <= len(sec_data):
+                        nonzero_bytes, total_nonzero = sample_nonzero_bytes(
+                            memoryview(sec_data)[rel_off : rel_off + size],
+                            limit=max_nonzero,
+                        )
+                return SymbolPlacement(
+                    name=symbol_name,
+                    section=sec_name,
+                    size=size,
+                    nonzero_bytes=nonzero_bytes,
+                    total_nonzero=total_nonzero,
+                )
+    return SymbolPlacement(name=symbol_name, section=None)
+
+
+def check_symbol_placement(
+    placement: SymbolPlacement | None,
+    symbol_name: str = APP_CONTEXT_SYMBOL,
+    expected_section: str = APP_CONTEXT_SECTION,
+) -> tuple[str, str | None]:
+    """校验目标符号是否落入期望段，返回 (摘要行, 违规说明或 None)。"""
+    name = placement.name if placement is not None else symbol_name
+    if placement is None or placement.section is None:
+        return (
+            f"Symbol {name}: MISSING (expected {expected_section})",
+            f"ELF 缺少符号 {name}（期望位于 {expected_section}）",
+        )
+    if placement.section == expected_section:
+        return (f"Symbol {name}: {placement.section} ({placement.size:,} B)", None)
+    summary = f"Symbol {name}: {placement.section} ({placement.size:,} B, expected {expected_section})"
+    detail = f"符号 {name} 位于 {placement.section}（{placement.size:,} B），期望 {expected_section}"
+    if placement.nonzero_bytes:
+        samples = ", ".join(f"+{off}=0x{val:02X}" for off, val in placement.nonzero_bytes)
+        total = max(placement.total_nonzero, len(placement.nonzero_bytes))
+        if total > len(placement.nonzero_bytes):
+            samples += f" ...（共 {total} 个非零字节）"
+        detail += f"；非零字节: {samples}"
+    return summary, detail
 
 
 def parse_app_slot_bytes(partitions_path: Path) -> int:
@@ -105,7 +205,7 @@ def check_budgets(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--build", required=True, help="idf.py 构建目录（含 rtk_main.bin 与 rtk_main.map）")
+    ap.add_argument("--build", required=True, help="idf.py 构建目录（含 rtk_main.bin、rtk_main.map 与 rtk_main.elf）")
     ap.add_argument("--partitions", type=Path, default=ROOT / "partitions.csv", help="分区表路径")
     ap.add_argument("--min-flash-free", type=int, default=131072, help="Flash 最小剩余字节数（默认 128 KiB）")
     ap.add_argument("--min-iram-free", type=int, default=8192, help="IRAM 最小剩余字节数（默认 8 KiB，ADR-0017）")
@@ -115,13 +215,23 @@ def main(argv: list[str] | None = None) -> int:
     build = Path(args.build)
     bin_path = build / "rtk_main.bin"
     map_path = build / "rtk_main.map"
-    if not bin_path.is_file() or not map_path.is_file() or not args.partitions.is_file():
-        print(f"ERROR: 缺少 {bin_path}、{map_path} 或 {args.partitions}", file=sys.stderr)
+    elf_path = build / "rtk_main.elf"
+    if (
+        not bin_path.is_file()
+        or not map_path.is_file()
+        or not elf_path.is_file()
+        or not args.partitions.is_file()
+    ):
+        print(
+            f"ERROR: 缺少 {bin_path}、{map_path}、{elf_path} 或 {args.partitions}",
+            file=sys.stderr,
+        )
         return 2
     try:
         slot_bytes = parse_app_slot_bytes(args.partitions)
         regions = query_idf_size(map_path)
-    except (RuntimeError, OSError, ValueError) as exc:
+        app_placement = inspect_elf_symbol(elf_path, APP_CONTEXT_SYMBOL)
+    except (RuntimeError, OSError, ValueError, ImportError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
@@ -133,6 +243,10 @@ def main(argv: list[str] | None = None) -> int:
         args.min_iram_free,
         args.min_dram_free,
     )
+    sym_summary, sym_failure = check_symbol_placement(app_placement)
+    summary.append(sym_summary)
+    if sym_failure is not None:
+        failures.append(sym_failure)
     for line in summary:
         print(line)
     if failures:
