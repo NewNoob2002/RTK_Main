@@ -441,7 +441,7 @@ target_compile_options(board_resource_check PRIVATE -fno-exceptions -fno-rtti -W
 add_test(NAME board_resource_check COMMAND board_resource_check)
 
 add_test(NAME board_resource_compile_fail
-    COMMAND sh -c "out=$(\"$1\" -std=c++20 -fsyntax-only -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -I\"$2\" \"$3\" 2>&1); rc=$?; printf '%s\n' \"$out\"; test $rc -ne 0 && printf '%s\n' \"$out\" | grep -Eq 'kPinDuplicate|Issue::kPinDuplicate|\\(Issue\\)5' && printf '%s\n' \"$out\" | grep -Eq '[^0-9]16([^0-9]|$)'"
+    COMMAND sh -c "out=$(\"$1\" -std=c++20 -fsyntax-only -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -I\"$2\" \"$3\" 2>&1); rc=$?; printf '%s\n' \"$out\"; test $rc -ne 0 && printf '%s\n' \"$out\" | grep -Eq '(kPinDuplicate|\\(Issue\\)5)[^0-9]*16([^0-9]|$)'"
     _ ${CMAKE_CXX_COMPILER} ${PROJ_ROOT}/main ${CMAKE_CURRENT_SOURCE_DIR}/BoardResourceFail.cpp)
 
 add_executable(power_logic_check PowerLogicCheck.cpp ${PROJ_ROOT}/main/board/PowerLogic.cpp)
