@@ -46,6 +46,10 @@
 
 ### 2.3 配置表 `app::board::Profile`
 
+> 2026-12-24（ADR-0032，PP1）：每个产品的配置放在 `main/board/products/<产品>.hpp`，`BoardProfile.cpp` 只保留注册表与判定函数。
+> `main/board/ResourceCheck.hpp` 在编译期检查注册表中每个产品的引脚与串口：引脚不存在、占用 Flash/PSRAM 引脚、只能输入的引脚作输出、重复占用、串口超限或重复、I2C 引脚不一致，均编译失败并给出编号。
+> 新增引脚字段时须同步加入该检查；字段数变化会使其守卫编译失败。
+
 代码放 `main/board/`（命名空间 `app::board`）：`BoardProfile.hpp/.cpp` 为纯值类型与 `constexpr` 表、窗口匹配函数，无 IDF 头，
 在 `tools/main_host_check` 测试；ADC 读取与电源保持放同目录的 IDF 文件。字段（B1 起，按需增加）：
 

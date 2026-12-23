@@ -240,6 +240,28 @@ struct Tracker {
     return Finding{};
 }
 
+/**
+ * @brief 展开 Profile 及嵌套引脚结构的全部字段，字段数变化时编译失败
+ * @param profile: 任意板级配置
+ * @retval true 恒为真
+ * @note 仅作编译期守卫。因此报错时，先把新引脚或端口加入 check()，再更新此处的展开。
+ */
+[[nodiscard]] constexpr bool fieldsCovered(const Profile &profile) noexcept
+{
+    [[maybe_unused]] const auto &[id, name, product, hardware, battery, idMin, idMax, gnss, hold,
+                                  key, charger, oled, cellular, led, motor, beeper, safe, features,
+                                  radio] = profile;
+    [[maybe_unused]] const auto &[gUart, gRx, gTx, gPower, gHigh, gPort] = gnss;
+    [[maybe_unused]] const auto &[hKind, hLatch, hKey, hSense, hOnMv, hTimeout] = hold;
+    [[maybe_unused]] const auto &[kKey, kUsb, kChg, kKeyLow, kUsbLow, kChgLow, kReliable] = key;
+    [[maybe_unused]] const auto &[cPort, cSda, cScl, cAddr, cReg02, cReg03] = charger;
+    [[maybe_unused]] const auto &[oPort, oSda, oScl, oPower, oAddr, oRotated] = oled;
+    [[maybe_unused]] const auto &[mUart, mRx, mTx, mPwren] = cellular;
+    [[maybe_unused]] const auto &[iGpio, iHigh] = led;
+    return true;
+}
+static_assert(fieldsCovered(Profile{}));
+
 template <Issue I, int Gpio, int Uart> struct AssertAccepted {
     static_assert(I == Issue::kNone,
                   "board resource conflict (see template arguments: Issue, Gpio, Uart)");

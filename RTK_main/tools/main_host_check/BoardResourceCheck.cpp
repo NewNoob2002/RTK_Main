@@ -452,6 +452,47 @@ void checkInputDupUartI2cNegative() noexcept
     }
 }
 
+/** @brief 逐个把每个引脚字段设为控制台 TX，确认没有字段漏检；单线程测试，非 ISR。 */
+void checkEveryPinField() noexcept
+{
+    using Setter = void (*)(Profile &, int) noexcept;
+    constexpr std::array<Setter, 22U> kSetters{
+        [](Profile &p, int g) noexcept { p.batteryAdcGpio = g; },
+        [](Profile &p, int g) noexcept { p.gnss.rxGpio = g; },
+        [](Profile &p, int g) noexcept { p.gnss.txGpio = g; },
+        [](Profile &p, int g) noexcept { p.gnss.powerGpio = g; },
+        [](Profile &p, int g) noexcept { p.powerHold.latch.gpio = g; },
+        [](Profile &p, int g) noexcept { p.powerHold.keyGpio = g; },
+        [](Profile &p, int g) noexcept { p.powerHold.senseGpio = g; },
+        [](Profile &p, int g) noexcept { p.powerKey.keyDetectGpio = g; },
+        [](Profile &p, int g) noexcept { p.powerKey.usbDetectGpio = g; },
+        [](Profile &p, int g) noexcept { p.powerKey.chgStatGpio = g; },
+        [](Profile &p, int g) noexcept { p.charger = {.i2cPort = 0, .sdaGpio = g, .sclGpio = 22}; },
+        [](Profile &p, int g) noexcept { p.charger = {.i2cPort = 0, .sdaGpio = 21, .sclGpio = g}; },
+        [](Profile &p, int g) noexcept { p.oled = {.i2cPort = 0, .sdaGpio = g, .sclGpio = 22}; },
+        [](Profile &p, int g) noexcept { p.oled = {.i2cPort = 0, .sdaGpio = 21, .sclGpio = g}; },
+        [](Profile &p, int g) noexcept { p.oled.powerGpio = g; },
+        [](Profile &p, int g) noexcept { p.cellular.rxGpio = g; },
+        [](Profile &p, int g) noexcept { p.cellular.txGpio = g; },
+        [](Profile &p, int g) noexcept { p.cellular.pwrenGpio = g; },
+        [](Profile &p, int g) noexcept { p.led.gpio = g; },
+        [](Profile &p, int g) noexcept { p.motor.gpio = g; },
+        [](Profile &p, int g) noexcept { p.beeper.gpio = g; },
+        [](Profile &p, int g) noexcept {
+            static constexpr std::array kConsoleTx{SafeOutput{1, false}};
+            if (g == kConsoleTx.front().gpio) {
+                p.safeOutputs = kConsoleTx;
+            }
+        },
+    };
+    for (const Setter set : kSetters) {
+        Profile p{};
+        set(p, 1);
+        expectFinding(check(p, Limits{}), Finding{Issue::kPinDuplicate, 1, -1},
+                      "pin field unchecked");
+    }
+}
+
 } // namespace
 
 /**
@@ -465,5 +506,6 @@ int main()
     checkPositive();
     checkPinRangeFlashPsramNegative();
     checkInputDupUartI2cNegative();
+    checkEveryPinField();
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
