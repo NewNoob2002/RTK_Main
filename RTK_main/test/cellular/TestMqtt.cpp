@@ -1507,7 +1507,7 @@ uint32_t codeOf(std::string_view json)
 
 /** @brief 配置协议测试的内存设置后端、真实 Service 与有界交接夹具。 */
 struct CfgMock {
-    static constexpr size_t kKeySlots = 56U;
+    static constexpr size_t kKeySlots = static_cast<size_t>(settings::kFactoryPn) + 1U;
     std::array<settings::Value, kKeySlots> values{};
     settings::Service service{};
     settings::GnssCaps caps{};
