@@ -26,6 +26,7 @@
 #include "cellular/NtripClient.hpp"
 #include "app/PowerRequests.hpp"
 #include "app/ConsoleProfile.hpp"
+#include "app/HardwareStatus.hpp"
 #include "app/SettingsBackend.hpp"
 #include "def/GnssSubDef.hpp"
 #include "board/BoardProfile.hpp"
@@ -276,6 +277,7 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
                   .slot = status.alarmSlot == fence::kNoSlot
                               ? int8_t{-1}
                               : static_cast<int8_t>(status.alarmSlot)};
+    snap.hw = web_cfg::makeHwStatus(ctx().data.phonePn.read(), readHardwareReport(ctx().data));
     sampleGnssStatus(nowMs, snap);
 }
 
@@ -469,11 +471,16 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
             auto &status = rt_->scratchStatus;
             sampleStatus(nowMs, status);
             bool mqttSent = false;
+            bool hwSent = false;
             const size_t len = web_cfg::buildStatusFrame(
-                status, nullptr, encodeBuf, web_cfg::kMqttCounterThrottleMs, &mqttSent);
+                status, nullptr, encodeBuf, web_cfg::kMqttCounterThrottleMs, &mqttSent, &hwSent);
             if ((len > 0U) &&
                 enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
                 slot.lastStatus = status;
+                if (!hwSent) {
+                    // 首帧超长时暂不记录 hw 基线，下一拍 status 会单独补发。
+                    slot.lastStatus.hw.reset();
+                }
                 slot.hasLastStatus = true;
                 if (mqttSent) {
                     slot.lastMqttSentMs = nowMs;
@@ -1030,19 +1037,25 @@ void WebModule::pollStatusPush(uint32_t nowMs) noexcept
         const web_cfg::StatusSnapshot *prev = slot.hasLastStatus ? &slot.lastStatus : nullptr;
         const uint32_t mqttElapsedMs = nowMs - slot.lastMqttSentMs;
         bool mqttSent = false;
+        bool hwSent = false;
         const size_t len =
-            web_cfg::buildStatusFrame(cur, prev, encodeBuf, mqttElapsedMs, &mqttSent);
+            web_cfg::buildStatusFrame(cur, prev, encodeBuf, mqttElapsedMs, &mqttSent, &hwSent);
         if (len == 0U) {
             continue;
         }
         if (enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
             const auto prevMqtt = slot.lastStatus.mqtt;
+            const auto prevHw = slot.lastStatus.hw;
             slot.lastStatus = cur;
             if (mqttSent) {
                 slot.lastMqttSentMs = nowMs;
             } else if (cur.mqtt.has_value()) {
                 // 本轮仅因计数器节流省略了 mqtt 分组，保留上次实际发送基线供到期补发。
                 slot.lastStatus.mqtt = prevMqtt;
+            }
+            if (!hwSent && cur.hw.has_value()) {
+                // 本轮因帧长上限顺延了 hw 分组，保留上次实际发送基线供下一拍补发。
+                slot.lastStatus.hw = prevHw;
             }
             slot.hasLastStatus = true;
         }

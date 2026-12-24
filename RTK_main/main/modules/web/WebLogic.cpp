@@ -329,7 +329,42 @@ bool writeFenceGroup(web::JsonWriter &writer, const FenceWebStatus &fence) noexc
            writer.endNested();
 }
 
+/** @brief 编码硬件与 PN 比对状态组。 @param writer: JSON 编码器。 @param hw: 硬件状态快照。 @retval 是否成功。 @note pn 为空时省略该字段。 */
+bool writeHwGroup(web::JsonWriter &writer, const HwWebStatus &hw) noexcept
+{
+    bool ok = writer.beginNested("hw");
+    if (ok && hw.pnLen > 0U) {
+        ok = writer.writeString("pn", std::string_view{hw.pn.data(), hw.pnLen});
+    }
+    return ok && writer.writeUInt("flags", hw.flags) &&
+           writer.writeString("cellular", board::componentStateName(hw.cellular)) &&
+           writer.writeString("oled", board::componentStateName(hw.oled)) &&
+           writer.writeString("radio", board::componentStateName(hw.radio)) &&
+           writer.writeString("tilt", board::componentStateName(hw.tilt)) && writer.endNested();
+}
+
 } // namespace
+
+HwWebStatus makeHwStatus(std::span<const uint8_t, board::pn::kFieldBytes> rawPn,
+                         const board::HardwareReport &report) noexcept
+{
+    HwWebStatus hw{
+        .flags = report.flags,
+        .cellular = report.cellular,
+        .oled = report.oled,
+        .radio = report.radio,
+        .tilt = report.tilt,
+    };
+    for (const uint8_t byte : rawPn) {
+        if (byte == 0U) {
+            break;
+        }
+        // 仅保留可打印 ASCII，其余字节替换为 '?' 以避免控制字符破坏日志/显示。
+        const bool printable = (byte >= 0x20U) && (byte <= 0x7EU);
+        hw.pn[hw.pnLen++] = printable ? static_cast<char>(byte) : '?';
+    }
+    return hw;
+}
 
 MqttWebState mqttWebState(mqtt::State state, bool enabled) noexcept
 {
@@ -582,10 +617,16 @@ struct StatusDiff {
     bool corr{};
     bool mqtt{};
     bool fence{};
+    bool hw{};
+    /** @brief 是否存在除 hw 外任一需要下发的分组。 @retval 至少一个其他分组需要下发。 */
+    [[nodiscard]] bool anyExceptHw() const noexcept
+    {
+        return dev || gnss || bt || net || corr || mqtt || fence;
+    }
     /** @brief 是否存在任一需要下发的分组。 @retval 至少一个分组需要下发。 */
     [[nodiscard]] bool any() const noexcept
     {
-        return dev || gnss || bt || net || corr || mqtt || fence;
+        return anyExceptHw() || hw;
     }
 };
 
@@ -603,33 +644,53 @@ StatusDiff diffStatus(const StatusSnapshot &cur, const StatusSnapshot *prev,
             cur.mqtt.has_value() &&
             shouldSendMqttGroup(cur.mqtt, prev != nullptr ? &prev->mqtt : nullptr, mqttElapsedMs),
         .fence = (prev == nullptr) || (cur.fence != prev->fence),
+        .hw = cur.hw.has_value() && (prev == nullptr || cur.hw != prev->hw),
     };
 }
 
 } // namespace
 
 size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, std::span<char> out,
-                        uint32_t mqttElapsedMs, bool *mqttSent) noexcept
+                        uint32_t mqttElapsedMs, bool *mqttSent, bool *hwSent) noexcept
 {
     if (mqttSent != nullptr) {
         *mqttSent = false;
+    }
+    if (hwSent != nullptr) {
+        *hwSent = false;
     }
     const StatusDiff send = diffStatus(cur, prev, mqttElapsedMs);
     if (!send.any()) {
         return 0U;
     }
     web::JsonWriter writer{};
-    bool ok = writer.beginObject() && writer.writeString("t", "status");
-    ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
-    ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
-    ok = ok && (!send.bt || writeBtGroup(writer, cur.bt));
-    ok = ok && (!send.net || writeCellularGroup(writer, cur.net));
-    ok = ok && (!send.fence || writeFenceGroup(writer, cur.fence));
-    ok = ok && (!send.corr || !cur.corr.has_value() || writeCorrectionGroup(writer, *cur.corr));
-    ok = ok && (!send.mqtt || !cur.mqtt.has_value() || writeMqttGroup(writer, *cur.mqtt));
-    const size_t len = (ok && writer.endObject()) ? writer.finish(out) : 0U;
-    if ((len > 0U) && (mqttSent != nullptr)) {
-        *mqttSent = send.mqtt;
+    const auto encode = [&](bool includeHw) noexcept -> size_t {
+        writer.clear();
+        bool ok = writer.beginObject() && writer.writeString("t", "status");
+        ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
+        ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
+        ok = ok && (!send.bt || writeBtGroup(writer, cur.bt));
+        ok = ok && (!send.net || writeCellularGroup(writer, cur.net));
+        ok = ok && (!send.fence || writeFenceGroup(writer, cur.fence));
+        ok = ok && (!send.corr || !cur.corr.has_value() || writeCorrectionGroup(writer, *cur.corr));
+        ok = ok && (!send.mqtt || !cur.mqtt.has_value() || writeMqttGroup(writer, *cur.mqtt));
+        ok = ok && (!includeHw || !cur.hw.has_value() || writeHwGroup(writer, *cur.hw));
+        return (ok && writer.endObject()) ? writer.finish(out) : 0U;
+    };
+    bool includedHw = send.hw;
+    size_t len = encode(includedHw);
+    // 最坏全量状态帧叠加 hw 可能超出 1024 B；有其他分组时顺延 hw 到下一拍单独发送。
+    if ((len == 0U) && includedHw && send.anyExceptHw()) {
+        includedHw = false;
+        len = encode(false);
+    }
+    if (len > 0U) {
+        if (mqttSent != nullptr) {
+            *mqttSent = send.mqtt;
+        }
+        if (hwSent != nullptr) {
+            *hwSent = includedHw;
+        }
     }
     return len;
 }
