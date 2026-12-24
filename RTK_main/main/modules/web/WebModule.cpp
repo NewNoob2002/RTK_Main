@@ -194,6 +194,13 @@ void fillGnssFixStatus(const data::GnssFix &position, web_cfg::GnssWebStatus &gn
 }
 #endif
 
+/** @brief 在独立栈帧采样硬件与 PN 比对状态（避免放大 sampleStatus 栈帧）。 @param data: 数据中心。 @param[out] snap: 状态快照。 @note 仅 kLink，非 ISR。 */
+[[gnu::noinline]] void sampleHwStatus(const data::DataCenter &data,
+                                      web_cfg::StatusSnapshot &snap) noexcept
+{
+    snap.hw = web_cfg::makeHwStatus(data.phonePn.read(), readHardwareReport(data));
+}
+
 /** @brief 根据首帧是否包含 hw 更新状态基线（超长顺延时清空 hw 供下一拍补发）。 @param[out] baseline: 槽位保存的上次快照。 @param status: 本拍快照。 @param hwSent: 本帧是否含 hw。 */
 void saveInitialBaseline(web_cfg::StatusSnapshot &baseline, const web_cfg::StatusSnapshot &status,
                          bool hwSent) noexcept
@@ -287,7 +294,7 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
                   .slot = status.alarmSlot == fence::kNoSlot
                               ? int8_t{-1}
                               : static_cast<int8_t>(status.alarmSlot)};
-    snap.hw = web_cfg::makeHwStatus(ctx().data.phonePn.read(), readHardwareReport(ctx().data));
+    sampleHwStatus(ctx().data, snap);
     sampleGnssStatus(nowMs, snap);
 }
 

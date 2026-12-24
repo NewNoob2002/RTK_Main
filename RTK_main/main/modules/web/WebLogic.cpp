@@ -648,11 +648,10 @@ StatusDiff diffStatus(const StatusSnapshot &cur, const StatusSnapshot *prev,
     };
 }
 
-/** @brief 按差异标志编码单帧 status JSON。 @param cur: 当前状态快照。 @param send: 各分组发送标志。 @param includeHw: 本帧是否包含 hw 分组。 @param[out] out: 输出缓冲。 @retval 帧字节数，失败为 0。 */
-size_t encodeStatusFrame(const StatusSnapshot &cur, const StatusDiff &send, bool includeHw,
-                         std::span<char> out) noexcept
+/** @brief 按差异标志编码单帧 status JSON。 @param writer: 调用方持有的空编码器（约 1 KB，避免在本函数再占一份栈）。 @param cur: 当前状态快照。 @param send: 各分组发送标志。 @param includeHw: 本帧是否包含 hw 分组。 @param[out] out: 输出缓冲。 @retval 帧字节数，失败为 0。 */
+size_t encodeStatusFrame(web::JsonWriter &writer, const StatusSnapshot &cur, const StatusDiff &send,
+                         bool includeHw, std::span<char> out) noexcept
 {
-    web::JsonWriter writer{};
     bool ok = writer.beginObject() && writer.writeString("t", "status");
     ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
     ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
@@ -681,11 +680,15 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, s
         return 0U;
     }
     bool includedHw = send.hw;
-    size_t len = encodeStatusFrame(cur, send, includedHw, out);
-    // 最坏全量状态帧叠加 hw 可能超出 1024 B；有其他分组时顺延 hw 到下一拍单独发送。
-    if ((len == 0U) && includedHw && send.anyExceptHw()) {
+    size_t len = 0U;
+    for (;;) {
+        web::JsonWriter writer{};
+        len = encodeStatusFrame(writer, cur, send, includedHw, out);
+        // 最坏全量状态帧叠加 hw 可能超出 1024 B；有其他分组时顺延 hw 到下一拍单独发送。
+        if ((len > 0U) || !includedHw || !send.anyExceptHw()) {
+            break;
+        }
         includedHw = false;
-        len = encodeStatusFrame(cur, send, false, out);
     }
     if (len > 0U) {
         if (mqttSent != nullptr) {
