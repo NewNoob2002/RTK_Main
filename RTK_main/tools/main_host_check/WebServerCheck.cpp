@@ -1164,6 +1164,14 @@ void testApChannelPicker()
     full.add(11U, -90);
     assert(full.pick() == 11U);
 
+    // 1、6、11 都有热点而 4 上没有时，仍只在三个互不重叠的信道中选。
+    ApChannelPicker middle{};
+    middle.add(1U, -80);
+    middle.add(6U, -80);
+    middle.add(11U, -40);
+    middle.add(9U, -40);
+    assert(middle.pick() == 1U);
+
     // 越界信道忽略；极弱与极强信号不溢出。
     ApChannelPicker edge{};
     edge.add(0U, -40);

@@ -18,7 +18,8 @@ import type { ShellPage } from "../ui/shell";
 const GLYPHS: readonly IconName[] = ["layout-dashboard", "satellite", "radio", "wifi", "settings", "wrench", "upload",
     "download", "bluetooth", "shield-check", "circle-question-mark", "menu", "x", "chevron-down", "refresh-cw", "check",
     "triangle-exclamation-point", "circle-exclamation-point", "sun", "moon", "monitor", "cpu", "list", "radio-tower",
-    "activity", "sliders-horizontal", "signal", "crosshair", "map-pin", "rotate-ccw", "ellipsis"];
+    "activity", "sliders-horizontal", "signal", "crosshair", "map-pin", "rotate-ccw", "ellipsis",
+    "fence"];
 
 /** Translates gallery-only labels independently of the production dictionary. */
 export function galleryTitle(lang: Language): string {

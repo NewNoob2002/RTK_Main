@@ -224,7 +224,8 @@ menu "RTK_main"
         help
             2.4 GHz Wi-Fi channel for the configuration SoftAP.
             0 scans the neighbourhood before the SoftAP starts and picks the
-            least crowded channel; startup takes about one second longer.
+            least crowded of channels 1, 6 and 11; startup takes about 1.5
+            seconds longer.
 
     config RTK_WIFI_IDLE_EXIT_S
         int "Wi-Fi config mode idle exit timeout (seconds)"

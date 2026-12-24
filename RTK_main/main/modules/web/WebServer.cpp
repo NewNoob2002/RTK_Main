@@ -51,9 +51,9 @@ namespace {
 constexpr std::string_view kApPassword = CONFIG_RTK_WIFI_AP_PASSWORD;
 constexpr size_t kMinWpa2PasswordLen = 8U;
 constexpr size_t kMaxWpa2PasswordLen = 63U;
-// 每信道主动扫描上限；11 个信道合计不到 1 s，热点因此略晚出现。
-constexpr uint32_t kScanMinMs = 30U;
-constexpr uint32_t kScanMaxMs = 80U;
+// 每信道扫描时长。热点约每 100 ms 广播一次，停留更短会漏掉热点而误选拥挤信道；11 个信道合计约 1.4 s。
+constexpr uint32_t kScanMinMs = 120U;
+constexpr uint32_t kScanMaxMs = 120U;
 constexpr uint32_t kMinIdleExitS = 60U;
 constexpr uint32_t kMaxIdleExitS = 3600U;
 constexpr uint8_t kMaxStations = 2U;
@@ -809,13 +809,17 @@ uint8_t WebModule::scanApChannel() noexcept
     err = esp_wifi_scan_start(&scanCfg, true);
     if (err == ESP_OK) {
         web_cfg::ApChannelPicker picker{};
+        unsigned apCount = 0U;
         // 逐条取出并由驱动释放，避免在启动任务栈上放整张结果表。
         // 静态存储自动清零且不占启动任务栈；仅启动任务使用，无并发。
         static wifi_ap_record_t record;
         while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
             picker.add(record.primary, record.rssi);
+            ++apCount;
         }
         channel = picker.pick();
+        FW_LOGI(fw::TraceCat::kSys, "<web> channel scan: %u APs, pick ch=%u", apCount,
+                unsigned{channel});
     } else {
         FW_LOGW(fw::TraceCat::kSys, "<web> channel scan failed: %s", esp_err_to_name(err));
     }

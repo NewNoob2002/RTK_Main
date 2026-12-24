@@ -1,4 +1,4 @@
-// SoftAP 信道选择（ADR-0017 §2.3）：按周围热点的信号与频谱重叠给 1..11 信道打分，取最空的一个。
+// SoftAP 信道选择（ADR-0017 §2.3）：按周围热点的信号与频谱重叠给 1、6、11 信道打分，取最空的一个。
 // 纯 C++20 无 IDF 依赖；仅启动任务使用，不阻塞、不分配堆，非 ISR。
 #pragma once
 
@@ -13,6 +13,8 @@ constexpr uint8_t kMinApChannel = 1U;
 constexpr uint8_t kMaxApChannel = 11U;
 /** 扫描失败时的信道，与固定信道时期的默认值相同。 */
 constexpr uint8_t kFallbackApChannel = 1U;
+/** 自动选择的候选：三者互不重叠；中间信道会同时受两侧热点干扰，也干扰两侧，故不选。 */
+constexpr std::array<uint8_t, 3U> kAutoApChannels{1U, 6U, 11U};
 
 /**
  * @brief 检查 Kconfig 信道设置是否合法
@@ -53,19 +55,18 @@ public:
 
     /**
      * @brief 取干扰最小的信道
-     * @retval 1..11；并列时取编号最小者，周围没有热点时为 1
+     * @retval 1、6 或 11；并列时取编号最小者，周围没有热点时为 1
      * @note 仅启动任务调用，不阻塞，非 ISR。
      */
     [[nodiscard]] constexpr uint8_t pick() const noexcept
     {
-        size_t best = 0U;
-        for (size_t i = 1U; i < load_.size(); ++i) {
-            if (load_[i] < load_[best]) {
-                best = i;
+        uint8_t best = kAutoApChannels.front();
+        for (const uint8_t candidate : kAutoApChannels) {
+            if (load_[candidate - kMinApChannel] < load_[best - kMinApChannel]) {
+                best = candidate;
             }
         }
-        // best 为 load_ 下标，和不超过 kMaxApChannel(11)，窄化到 uint8_t 安全。
-        return static_cast<uint8_t>(best + kMinApChannel);
+        return best;
     }
 
 private:

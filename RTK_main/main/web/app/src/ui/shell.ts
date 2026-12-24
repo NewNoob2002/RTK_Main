@@ -22,7 +22,7 @@ const NAV = {
     network: ["network", "wifi"],
     ntrip: ["ntrip", "radio-tower"],
     bluetooth: ["bluetooth", "bluetooth"],
-    fence: ["fence", "shield-check"],
+    fence: ["fence", "fence"],
     diagnostics: ["diagnostics", "activity"],
     firmware: ["firmware", "download"],
     system: ["system", "sliders-horizontal"],

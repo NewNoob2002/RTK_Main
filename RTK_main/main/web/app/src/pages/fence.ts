@@ -414,7 +414,7 @@ export function fencePage(ctx: PageContext): ShellPage {
             void loadLog();
         } else fail(res, L("cfgSave"));
     }
-    addCard(ctx, host.controls, "fx-sl", L("fxSlots"), "shield-check",
+    addCard(ctx, host.controls, "fx-sl", L("fxSlots"), "fence",
         stack([sum.el, h("p", { attrs: { class: "muted fx-type-help" }, text: L("fxTypeHelp") }), slotBody]), { flush: true });
     const edit = h("div", { attrs: { class: "pb-two" } });
     addCard(ctx, edit, "fx-pv", L("fxPrev"), "map-pin", previewBody);
