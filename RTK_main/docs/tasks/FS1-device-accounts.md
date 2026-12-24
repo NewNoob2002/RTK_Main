@@ -11,7 +11,7 @@
 - 跨工程：`server/fence-test`；`RTK_main/docs/handoff/mqtt-self-hosting/examples/add-device.sh`（保留名检查）
 - `server/fence-test/AGENTS.md` 规定不为生产需求加功能：用户确认本功能限于测试与中试，正式平台仍为 ThingsBoard
 - 冻结文件、依赖、预算阈值、版本号：未授权，不改
-- push、开 PR、合入 `main`：未授权
+- push、开 PR：用户 2026-12-24 授权；合入 `main` 须用户再确认
 
 ## 范围与设计
 - `accounts/account_service.py`：与 broker 同机的小服务，仅监听内网，Bearer 令牌，只开放账户操作。fence-svc 对公网开放，不给它 Docker 或密码文件权限。
