@@ -12,7 +12,7 @@
 ## 验证
 | 项 | 结果 | 证据 |
 | --- | --- | --- |
-| 全量门禁 `--base origin/main --prefix bfi` | @@GATES@@ | `builds/bfi-logs/` |
+| 全量门禁 `--base origin/main --prefix bfi` | PASS，71 项 0 失败，另 G5b clang-tidy 0 条 | `builds/bfi-logs/` |
 | 工厂页 Playwright（不在门禁内） | PASS，17/17 | `p4a-maintenance.spec.ts` |
 | 视觉截图用例 | NOT_RUN | 新 worktree 无基线图 |
 | CI | 见 PR | — |
@@ -25,7 +25,7 @@
 | 注入 GNSS 启动失败（`RTK_BOOT_FAULT_STEP=io`） | PASS。蓝牙可连，4G 与屏幕正常，Wi-Fi 可进，`faults` 为 `["gnss"]`，镜像正常确认，OTA 可刷回 |
 | 蓝牙初始化失败（未提交的临时镜像，仅软件重启时触发） | PASS。退出 Wi-Fi 后蓝牙失败，设备自动重启回 Wi-Fi，OTA 可刷回 |
 
-测试后设备运行本分支正常镜像，PN 恢复为 `1322180331032`。
+PN 写入路径在上述测试后有一次等价重构，已用最终镜像 `1733695` 复测写入、还原与退出重启，PASS。测试后设备运行该镜像，PN 恢复为 `1322180331032`。
 
 ## 白名单与预算变更
 无。
