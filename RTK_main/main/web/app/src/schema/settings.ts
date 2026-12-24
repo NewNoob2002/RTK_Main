@@ -70,6 +70,7 @@ export const SETTINGS = {
     "bt.wl.del": confirmedBy(config("bt.wl.del", "bluetooth", text(17, MAC, 17)), "status:bt"),
     "bt.pair_next": config("bt.pair_next", "bluetooth", BOOL),
     "factory.sn": { ...config("factory.sn", "factory", text(16, /^[0-9A-Za-z-]+$/, 1)), factory: true },
+    "factory.pn": { ...config("factory.pn", "factory", text(13, /^(\d{13})?$/)), factory: true },
     "ind.netlost.enable": config("ind.netlost.enable", "system", BOOL),
     "ind.netlost.threshold_s": config("ind.netlost.threshold_s", "system", integer(10, 3600), "s"),
     "ind.netlost.beep": config("ind.netlost.beep", "system", BOOL),

@@ -323,6 +323,7 @@ RECONNECT_DELAY_S = 5.0
 ACK_LATE_S = 4.0
 MAC_RE = re.compile(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 SN_RE = re.compile(r"[0-9A-Za-z-]{1,16}")
+PN_RE = re.compile(r"(?:[0-9]{13})?")
 
 VALID_BOOL = {"0", "1"}
 OUTPUT_WHOLE = (0, 1000, 2000, 3000, 5000, 10000)
@@ -555,6 +556,7 @@ class MockState:
             "gga_gate": {"enabled": False, "min_sats": 8},
             "bt.pair_next": 0,
             "factory.sn": "P2A0001",
+            "factory.pn": "1221160311112",
             "ind.netlost.enable": True,
             "ind.netlost.threshold_s": 300,
             "ind.netlost.beep": False,
@@ -814,6 +816,7 @@ class MockState:
             "bt.wl.del": {"min": 17, "max": 17},
             "bt.pair_next": [0, 1],
             "factory.sn": {"min": 1, "max": 16},
+            "factory.pn": {"maxLen": 13},
             **NETLOST_CAPS,
             "corr.links": ["bt", "cell"] if self.cellular else ["bt"],
         }
@@ -2425,10 +2428,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 out_msgs.append(ack)
                 if error is None:
                     out_msgs.append({"t": "config", **self.state.config})
-            elif key == "factory.sn":
+            elif key in ("factory.sn", "factory.pn"):
                 if not unlocked:
                     out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "locked"})
-                elif not SN_RE.fullmatch(val):
+                elif not (SN_RE if key == "factory.sn" else PN_RE).fullmatch(val):
                     out_msgs.append({"t": "ack", "id": rid, "ok": False, "err": "bad_value"})
                 else:
                     self.state.config[key] = val

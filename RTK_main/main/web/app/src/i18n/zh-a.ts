@@ -116,5 +116,5 @@ export const zhA = {
     facSerialHint: "字母、数字和连字符。",
     facWrite: "写入序列号",
     facReset: "恢复出厂设置",
-    facResetHelp: "清除用户设置、重启接收机并断开 Wi-Fi。保留序列号。",
+    facResetHelp: "清除用户设置、重启接收机并断开 Wi-Fi。保留序列号和 PN。",
 } satisfies Record<keyof typeof enA, string>;

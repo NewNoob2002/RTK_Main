@@ -299,6 +299,8 @@ export function system(ctx: PageContext) {
     const hwOled = badge({ text: "--" });
     const hwRadio = badge({ text: "--" });
     const hwTilt = badge({ text: "--" });
+    const hwFaults = badge({ text: "" });
+    const hwFaultRow = h("div", {}, [h("dt", { text: t(lang, "hwBootFault") }), h("dd", {}, [hwFaults.el])]);
     const hwReadouts = h("dl", { attrs: { class: "readouts" } }, [
         h("div", {}, [h("dt", { text: t(lang, "hwPn") }), hwPn]),
         h("div", {}, [h("dt", { text: t(lang, "hwVerdict") }), h("dd", {}, [hwStatus.el])]),
@@ -306,6 +308,7 @@ export function system(ctx: PageContext) {
         h("div", {}, [h("dt", { text: "OLED" }), h("dd", {}, [hwOled.el])]),
         h("div", {}, [h("dt", { text: t(lang, "hwRadio") }), h("dd", {}, [hwRadio.el])]),
         h("div", {}, [h("dt", { text: t(lang, "hwTilt") }), h("dd", {}, [hwTilt.el])]),
+        hwFaultRow,
     ]);
     const hwCard = card({ title: t(lang, "hwTitle"), icon: "cpu", body: hwReadouts, memory: { store, id: "system-hw" } });
     hwCard.el.hidden = true;
@@ -341,6 +344,8 @@ export function system(ctx: PageContext) {
             hwOled.update(hwComponentBadge(lang, hw.oled));
             hwRadio.update(hwComponentBadge(lang, hw.radio));
             hwTilt.update(hwComponentBadge(lang, hw.tilt));
+            hwFaultRow.hidden = !hw.faults?.length;
+            hwFaults.update({ text: hw.faults?.join(", ") ?? "", tone: "danger", shape: "square" });
         }
         netlostCard.el.hidden = !NETLOST_KEYS.some((key) => capOn(store.get("caps"), key));
         renderBackup();

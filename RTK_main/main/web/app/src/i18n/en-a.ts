@@ -114,5 +114,5 @@ export const enA = {
     facSerialHint: "Letters, digits and hyphens.",
     facWrite: "Write serial number",
     facReset: "Factory reset",
-    facResetHelp: "Clears user settings, restarts the receiver and disconnects Wi-Fi. Keeps the serial number.",
+    facResetHelp: "Clears user settings, restarts the receiver and disconnects Wi-Fi. Keeps the serial number and PN.",
 } as const;
