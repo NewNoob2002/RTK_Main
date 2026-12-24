@@ -282,10 +282,13 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     printTaskRow("io", xTaskGetHandle("io"));
 #endif
     printTaskRow("spp_worker", xTaskGetHandle("spp_worker"));
+#if RTK_CELLULAR_ENABLED
     printTaskRow("net", xTaskGetHandle("net")); // 仅 4G 启用时存在（ADR-0021 §2.2）
+#endif
 #if FW_TRACE_ENABLED
     printTaskRow("trace_out", xTaskGetHandle("trace_out"));
 #endif
+#if RTK_OLED_ENABLED
     const auto oledTask = xTaskGetHandle("oled");
     printTaskRow("oled", oledTask);
     if (oledTask != nullptr) {
@@ -293,6 +296,7 @@ int cmdSysTasks(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
         const uint32_t cpu = appContext().oled.recentPerf().cpuX10(oled::kPerfWindowMs);
         cli::printKv("oled_cpu_pct", "%" PRIu32 ".%" PRIu32, cpu / kTenths, cpu % kTenths);
     }
+#endif
     printTaskRow("console", xTaskGetHandle("console"));
     printTaskRow("ws_cli", xTaskGetHandle("ws_cli"));
     // 蓝牙/系统任务（名称取自 IDF：btc_task.c、btu_init.c、timers.c、esp_timer.c）；

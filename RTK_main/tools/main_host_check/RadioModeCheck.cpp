@@ -13,8 +13,10 @@ using app::ModuleKind;
 using app::RadioMode;
 using app::RadioReason;
 
-// 验证包含 GNSS、trace 和 Wi-Fi 配置的完整清单，仅使用注册项名称和启用条件。
+// 验证包含 GNSS、4G、OLED、trace 和 Wi-Fi 配置的完整清单，仅使用注册项名称和启用条件。
 #define RTK_GNSS_ENABLED              1
+#define RTK_CELLULAR_ENABLED          1
+#define RTK_OLED_ENABLED              1
 #define FW_TRACE_ENABLED              1
 #define CONFIG_RTK_WIFI_CONFIG_ENABLE 1
 #define MODULE_DEF(type, member, name, kind, executor, period, enable)                             \
@@ -30,6 +32,8 @@ constexpr auto kModules = std::to_array<ModuleEntry>({
 #undef MODULE_DEF
 #undef CONFIG_RTK_WIFI_CONFIG_ENABLE
 #undef FW_TRACE_ENABLED
+#undef RTK_OLED_ENABLED
+#undef RTK_CELLULAR_ENABLED
 #undef RTK_GNSS_ENABLED
 
 /**

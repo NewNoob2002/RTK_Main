@@ -723,7 +723,7 @@ private:
     uint32_t base_rtcm_frames_base_ = 0U;
     uint32_t base_rtcm_bytes_base_ = 0U;
     uint32_t base_rtcm_ring_drop_base_ = 0U;
-#if !defined(ESP_PLATFORM)
+#if !defined(ESP_PLATFORM) || !RTK_FENCE_ENABLED
     std::array<uint8_t, DEV_PROTO_NAV_GSV_MAX_FRAME> tx_frame_scratch_{};
 #endif
 #endif

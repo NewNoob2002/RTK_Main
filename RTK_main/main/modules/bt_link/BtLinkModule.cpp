@@ -310,7 +310,7 @@ void cancelTicket(const settings::Service &settings, settings::Ticket &ticket) n
     }
 }
 
-#if RTK_GNSS_ENABLED || defined(ESP_PLATFORM)
+#if RTK_GNSS_ENABLED || (defined(ESP_PLATFORM) && RTK_FENCE_ENABLED)
 constexpr size_t kMinimumReplyCapacityPercent = 125U;
 constexpr size_t kPercentScale = 100U;
 static_assert(SPP_SERVER_BOOT_REPLY_CAPACITY * kPercentScale >=
@@ -378,9 +378,11 @@ std::optional<core::PhoneGsmInfo> BtLinkModule::onReadGsm(const void *ctx,
     constexpr uint8_t kMaxCsq = 31U;
     constexpr size_t kPdpOffset = 3U;
     if (self->navProbeGated(cfg)) {
+#if RTK_CELLULAR_ENABLED
         if (mode == core::GsmReadMode::kProbe) {
             context.net.requestNavProbe();
         }
+#endif
         if (mode != core::GsmReadMode::kSnapshot && !snap.standbySampled) {
             return std::nullopt;
         }
@@ -702,6 +704,7 @@ void BtLinkModule::onCancelNtrip(void *ctx) noexcept
 /** @brief 触发或加入当前拉表。 @param ctx: 蓝牙模块。 @param out: 应答。 @retval 0 表示等待。 @note 仅 kLink。 */
 size_t BtLinkModule::onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     auto &self = *static_cast<BtLinkModule *>(ctx);
     if (!self.context_->net.present()) {
         return cellular::encodeNtripMounts({}, out);
@@ -711,11 +714,16 @@ size_t BtLinkModule::onNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
     }
     ++self.table_waiters_;
     return 0U;
+#else
+    static_cast<void>(ctx);
+    return cellular::encodeNtripMounts({}, out);
+#endif
 }
 
 /** @brief 读取共享请求的结果。 @param ctx: 蓝牙模块。 @param out: 应答。 @retval 0 表示等待。 @note 仅 kLink。 */
 size_t BtLinkModule::pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     const auto &self = *static_cast<const BtLinkModule *>(ctx);
     if (self.context_->net.tablePending(self.table_ticket_)) {
         return 0U;
@@ -739,6 +747,10 @@ size_t BtLinkModule::pollNtripMounts(void *ctx, std::span<uint8_t> out) noexcept
     return result == cellular::NtripError::kNone && payload.length != 0U
                ? payload.length
                : cellular::encodeNtripMounts({}, out);
+#else
+    static_cast<void>(ctx);
+    return cellular::encodeNtripMounts({}, out);
+#endif
 }
 
 /** @brief 释放一次延迟应答引用，另有等待者时仍共用同一结果。 @param ctx: 蓝牙模块。 @note 仅 kLink。 */
@@ -902,7 +914,11 @@ uint8_t checkJsonServerAction(const AppContext &context, const JsonServerV1Parse
         if (!validJsonHost(host) || port == 0U || port > std::numeric_limits<uint16_t>::max()) {
             return http::kPhoneErrBadConfig;
         }
-        if (context.netExecutor == nullptr || !context.net.present()) {
+        if (context.netExecutor == nullptr
+#if RTK_CELLULAR_ENABLED
+            || !context.net.present()
+#endif
+        ) {
             return http::kPhoneErrNet;
         }
         return busy ? http::kPhoneErrBusyOrAborted : 0U;
@@ -917,6 +933,7 @@ uint8_t checkJsonServerAction(const AppContext &context, const JsonServerV1Parse
 bool dispatchJsonServerNetAction(AppContext &context, const JsonServerV1Parsed &parsed,
                                  rtos::Ticket &ticket, uint8_t &errCode, bool &deferred) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     fw::Command cmd{};
     cmd.target = id(ModuleKind::kNet);
     if (parsed.action == core::kPhoneJsonServerActionAbort) {
@@ -961,6 +978,16 @@ bool dispatchJsonServerNetAction(AppContext &context, const JsonServerV1Parsed &
     context.net.wake();
     deferred = true;
     return true;
+#else
+    static_cast<void>(context);
+    static_cast<void>(ticket);
+    static_cast<void>(deferred);
+    if (parsed.action == core::kPhoneJsonServerActionAbort) {
+        return true;
+    }
+    errCode = http::kPhoneErrNet;
+    return false;
+#endif
 }
 
 } // namespace
@@ -1885,12 +1912,7 @@ core::LinkService &BtLinkModule::linkService() noexcept
 
 void BtLinkModule::configureNavGsvReply() noexcept
 {
-#if RTK_GNSS_ENABLED
-#if !defined(ESP_PLATFORM)
-    core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
-#endif
-#endif
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && RTK_FENCE_ENABLED
     core::navGsvReply() = {ctx().fence.navBuffer(), &reserveNavGsv};
     core::navGsvReply().fenceContext = &ctx().fence;
     core::navGsvReply().fence = [](void *context, const proto::FrameView &frame,
@@ -1898,6 +1920,10 @@ void BtLinkModule::configureNavGsvReply() noexcept
         // 上下文和回调同时由 kLink 启动配对。
         return static_cast<FenceModule *>(context)->nav(frame, out, deferred);
     };
+#elif RTK_GNSS_ENABLED
+    core::navGsvReply() = {tx_frame_scratch_, &reserveNavGsv};
+#else
+    core::navGsvReply() = {};
 #endif
 }
 

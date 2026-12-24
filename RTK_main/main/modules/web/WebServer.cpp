@@ -1126,7 +1126,9 @@ void WebModule::resetRuntimeState() noexcept
     rt_->txEnqueuedSeq.store(0U, std::memory_order_relaxed);
     rt_->txCompletedSeq.store(0U, std::memory_order_relaxed);
     rt_->clients.fill(ClientSlot{});
+#if RTK_FENCE_ENABLED
     rt_->fenceDraft.pages = 0U;
+#endif
     rt_->inflight = InflightRequest{};
     rt_->tableRequest = {};
     rt_->nextStatusClient = 0U;

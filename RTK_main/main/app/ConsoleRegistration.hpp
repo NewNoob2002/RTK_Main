@@ -38,11 +38,16 @@ using namespace std::string_view_literals;
  * @param traceEnabled: 是否编译追踪模块
  * @param wifiConfigEnabled: 是否允许切换到 Wi-Fi 配置模式
  * @param wsConsoleEnabled: 是否启用维护 WebSocket
+ * @param cellularEnabled: 是否编译 4G 模块（net/ntrip/mqtt/http）
+ * @param oledEnabled: 是否编译 OLED 模块
+ * @param fenceEnabled: 是否编译围栏模块
  * @retval 定长名字表，空项表示该命令关闭
  */
 [[nodiscard]] constexpr auto commandNames(ConsoleProfile profile, bool gnssEnabled,
                                           bool traceEnabled, bool wifiConfigEnabled,
-                                          bool wsConsoleEnabled = false) noexcept
+                                          bool wsConsoleEnabled = false,
+                                          bool cellularEnabled = true, bool oledEnabled = true,
+                                          bool fenceEnabled = true) noexcept
 {
     const bool repl = profile != ConsoleProfile::kNone;
     const bool full = profile == ConsoleProfile::kDev ||
@@ -61,15 +66,15 @@ using namespace std::string_view_literals;
         pickName(repl, "factory"sv),
         pickName(repl, "freset"sv),
         pickName(full, "power"sv),
-        pickName(full, "oled"sv),
+        pickName(full && oledEnabled, "oled"sv),
         pickName(full && wifiConfigEnabled, "radio"sv),
         pickName(full, "ota"sv),
-        pickName(repl, "net"sv),
-        pickName(repl, "ntrip"sv),
-        pickName(repl, "mqtt"sv),
-        pickName(dev, "http"sv),
+        pickName(repl && cellularEnabled, "net"sv),
+        pickName(repl && cellularEnabled, "ntrip"sv),
+        pickName(repl && cellularEnabled, "mqtt"sv),
+        pickName(dev && cellularEnabled, "http"sv),
         pickName(repl, "ind"sv),
-        pickName(repl, "fence"sv),
+        pickName(repl && fenceEnabled, "fence"sv),
         pickName(repl, "ca"sv),
     };
 }
@@ -81,35 +86,39 @@ using namespace std::string_view_literals;
  * @param traceEnabled: 是否编译追踪模块
  * @param wifiConfigEnabled: 是否允许切换到 Wi-Fi 配置模式
  * @param wsConsoleEnabled: 是否启用维护 WebSocket
+ * @param cellularEnabled: 是否编译 4G 模块（net/ntrip）
+ * @param oledEnabled: 是否编译 OLED 模块
+ * @param fenceEnabled: 是否编译围栏模块
  * @retval 定长名字表，空项表示该动词组关闭
  */
 [[nodiscard]] constexpr auto verbGroupNames(ConsoleProfile profile, bool gnssEnabled,
                                             bool traceEnabled, bool wifiConfigEnabled,
-                                            bool wsConsoleEnabled = false) noexcept
+                                            bool wsConsoleEnabled = false,
+                                            bool cellularEnabled = true, bool oledEnabled = true,
+                                            bool fenceEnabled = true) noexcept
 {
-    constexpr std::string_view kDisabled{};
     const bool repl = profile != ConsoleProfile::kNone;
     const bool full = profile == ConsoleProfile::kDev ||
                       (profile == ConsoleProfile::kProduction && wsConsoleEnabled);
     const bool dev = profile == ConsoleProfile::kDev;
     return std::array{
-        repl ? "status"sv : kDisabled,
-        repl ? "log"sv : kDisabled,
-        repl ? "sys"sv : kDisabled,
-        dev ? "rtcm"sv : kDisabled,
-        full && gnssEnabled ? "gnss"sv : kDisabled,
-        full && traceEnabled ? "debug"sv : kDisabled,
-        repl ? "bt"sv : kDisabled,
-        repl ? "factory"sv : kDisabled,
-        full ? "power"sv : kDisabled,
-        full ? "oled"sv : kDisabled,
-        full && wifiConfigEnabled ? "radio"sv : kDisabled,
-        full ? "ota"sv : kDisabled,
-        repl ? "net"sv : kDisabled,
-        repl ? "ntrip"sv : kDisabled,
-        repl ? "ind"sv : kDisabled,
-        repl ? "fence"sv : kDisabled,
-        repl ? "ca"sv : kDisabled,
+        pickName(repl, "status"sv),
+        pickName(repl, "log"sv),
+        pickName(repl, "sys"sv),
+        pickName(dev, "rtcm"sv),
+        pickName(full && gnssEnabled, "gnss"sv),
+        pickName(full && traceEnabled, "debug"sv),
+        pickName(repl, "bt"sv),
+        pickName(repl, "factory"sv),
+        pickName(full, "power"sv),
+        pickName(full && oledEnabled, "oled"sv),
+        pickName(full && wifiConfigEnabled, "radio"sv),
+        pickName(full, "ota"sv),
+        pickName(repl && cellularEnabled, "net"sv),
+        pickName(repl && cellularEnabled, "ntrip"sv),
+        pickName(repl, "ind"sv),
+        pickName(repl && fenceEnabled, "fence"sv),
+        pickName(repl, "ca"sv),
     };
 }
 

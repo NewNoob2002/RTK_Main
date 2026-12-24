@@ -2,7 +2,9 @@
 // 线程：仅启动任务调用一次，非 ISR；分配走 BootArena 的内部 8-bit 堆，失败路径必须释放已申请块。
 #include "app/BootBuffers.hpp"
 #include "app/BootReasons.hpp"
+#if RTK_CELLULAR_ENABLED
 #include "app/NetBlock.hpp"
+#endif
 
 #include <array>
 #include <bit>
@@ -13,7 +15,9 @@
 
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
+#if RTK_OLED_ENABLED
 #include "modules/oled/OledModule.hpp"
+#endif
 #if FW_TRACE_ENABLED
 // debug 模块只在开启跟踪时编译，且 kLogRingBytes 依赖 RTK_LOG_RING_BYTES（随 RTK_TRACE_ENABLE 裁剪）。
 #include "modules/debug/DebugModule.hpp"
@@ -88,12 +92,16 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     const bool runGnss = normal && !self().recoveryMode;
 #endif
     const bool bluetooth = normal && (self().radioMode == RadioMode::kBluetooth);
+#if RTK_OLED_ENABLED
     const bool hasOled = board::hasFeature(board::current(), board::Feature::kOled) &&
                          (board::current().oled.i2cPort >= 0);
+#endif
+#if RTK_CELLULAR_ENABLED
     // 蜂窝板在正常启动时预留 kNet 栈、运行块和驱动缓冲，供运行期开关使用。
     const bool hasNet = normal && !self().recoveryMode &&
                         board::hasFeature(board::current(), board::Feature::kCellular) &&
                         (board::current().cellular.uart >= 0);
+#endif
     const auto allocSpp = [bluetooth](const char *tag, size_t size, std::span<uint8_t> &buf) {
         return !bluetooth ||
                fw::isOk(self().bootArena.allocArray<uint8_t>(tag, size, buf, kBufAlign));
@@ -113,6 +121,7 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
         return failAlloc("task.io");
     }
 #endif
+#if RTK_CELLULAR_ENABLED
     if (hasNet && !fw::isOk(self().bootArena.allocArray<StackType_t>(
                       "task.net", AppContext::kNetStackBytes / sizeof(StackType_t), out.netStack,
                       kStackAlign))) {
@@ -122,6 +131,7 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
                       "net.block", sizeof(NetBlock), out.netBlock, alignof(NetBlock)))) {
         return failAlloc("net.block");
     }
+#endif
     if (bluetooth && !fw::isOk(self().bootArena.allocArray<StackType_t>(
                          "task.spp_worker", SPP_SERVER_WORKER_STACK_BYTES / sizeof(StackType_t),
                          out.sppWorkerStack, kStackAlign))) {
@@ -195,6 +205,7 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     }
 #endif
 #endif
+#if RTK_OLED_ENABLED
     if (hasOled && !fw::isOk(self().bootArena.allocArray<StackType_t>(
                        "task.oled", OledModule::kTaskStackBytes / sizeof(StackType_t),
                        out.oledStack, kStackAlign))) {
@@ -204,6 +215,7 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
                        "oled.fb", OledModule::kFrameBufferBytes, out.oledFb, kBufAlign))) {
         return failAlloc("oled.fb");
     }
+#endif
     return true;
 }
 // NOLINTEND(readability-function-size, readability-function-cognitive-complexity)
@@ -257,18 +269,22 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
 #endif
     }
 #endif
+#if RTK_OLED_ENABLED
     if (board::hasFeature(board::current(), board::Feature::kOled) &&
         (board::current().oled.i2cPort >= 0) &&
         !fw::isOk(self().oled.bindStorage({bufs.oledStack, bufs.oledFb}))) {
         return boot_reason::kBindOled;
     }
+#endif
     return nullptr;
 }
 
 void rollbackBootBindings(BootBuffers &bufs, const char *reason) noexcept
 {
     const bool normal = self().bootMode == board::BootMode::kNormal;
+#if RTK_OLED_ENABLED
     self().oled.unbindStorage();
+#endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
     if (normal && (self().radioMode == RadioMode::kWifiConfig)) {
         self().web.unbindStorage();

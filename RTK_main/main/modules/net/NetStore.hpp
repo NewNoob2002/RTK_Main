@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include "AppConfig.hpp"
 #include "def/NetDef.hpp"
 #include "esp_err.h"
 
@@ -15,6 +16,13 @@ namespace app::net_store {
 
 using Field = std::array<char, cellular::LinkConfig::kFieldBytes>;
 
+/** 4G 配置的持久化视图。 */
+struct Config {
+    ApnConfig apn{};
+    bool enable = false;
+};
+
+#if RTK_CELLULAR_ENABLED
 /**
  * @brief 检查文本是否可作为 4G 文本键（0..31 个可见 ASCII，禁止双引号与反斜杠）
  * @param text: 候选文本
@@ -22,12 +30,6 @@ using Field = std::array<char, cellular::LinkConfig::kFieldBytes>;
  * @note 纯函数，线程/ISR 安全；双引号/反斜杠会破坏 AT+QICSGP 命令行。
  */
 [[nodiscard]] bool validText(std::string_view text) noexcept;
-
-/** 4G 配置的持久化视图。 */
-struct Config {
-    ApnConfig apn{};
-    bool enable = false;
-};
 
 /**
  * @brief 读取整条 4G 配置。
@@ -59,5 +61,46 @@ struct Config {
 
 /** @brief 清除 `net/cfg_new` 候选记录（不存在视为成功）。 @retval ESP_OK 已清除。 @note 启动或 StorageModule，可阻塞。 */
 [[nodiscard]] esp_err_t clearCandidate() noexcept;
+#else
+/** @brief 4G 未编入时的空实现。 @param text: 忽略的候选文本。 @retval 恒 false。 */
+[[nodiscard]] inline bool validText([[maybe_unused]] std::string_view text) noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现。 @retval 默认空配置。 */
+[[nodiscard]] inline Config load() noexcept
+{
+    return {};
+}
+/** @brief 4G 未编入时的空实现。 @retval 恒 false。 */
+[[nodiscard]] inline bool loadEnable() noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现。 @param cfg: 忽略的配置。 @retval ESP_ERR_NOT_SUPPORTED。 */
+[[nodiscard]] inline esp_err_t save([[maybe_unused]] const Config &cfg) noexcept
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+/** @brief 4G 未编入时的空实现。 @param cfg: 忽略的配置。 @retval ESP_ERR_NOT_SUPPORTED。 */
+[[nodiscard]] inline esp_err_t saveCandidate([[maybe_unused]] const Config &cfg) noexcept
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+/** @brief 4G 未编入时的空实现。 @param[out] out: 清零。 @param[out] ioError: 置 false。 @retval 恒 false。 */
+[[nodiscard]] inline bool loadCandidate(Config &out, bool *ioError = nullptr) noexcept
+{
+    out = {};
+    if (ioError != nullptr) {
+        *ioError = false;
+    }
+    return false;
+}
+/** @brief 4G 未编入时的空实现。 @retval ESP_OK。 */
+[[nodiscard]] inline esp_err_t clearCandidate() noexcept
+{
+    return ESP_OK;
+}
+#endif
 
 } // namespace app::net_store

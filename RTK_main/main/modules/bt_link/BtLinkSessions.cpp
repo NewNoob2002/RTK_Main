@@ -214,13 +214,19 @@ void BtLinkModule::sessionRecord(core::SessionHandle handle, const core::BtAddr 
 
 bool BtLinkModule::navProbeGated(const NetConfigView &cfg) const noexcept
 {
+#if RTK_CELLULAR_ENABLED
     return (context_ != nullptr) && cfg.available && !cfg.enable && cfg.navProbeAllowed &&
            context_->net.present();
+#else
+    static_cast<void>(cfg);
+    return false;
+#endif
 }
 
 void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
                                       std::span<const uint8_t> wire) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     auto *entry = sessionFind(handle);
     if ((entry == nullptr) || entry->navPrewarmed || (context_ == nullptr) ||
         (wire.size() <= proto::kOfsSender) || (link_manager_.role(handle) != core::Role::kPhone) ||
@@ -234,6 +240,10 @@ void BtLinkModule::maybePrewarmNavLte(core::SessionHandle handle,
     // 门控通过后再置位，允许会话中配置变为可探测后触发一次；NetModule 冷却期（QPOWD 后）拒绝的请求不重试，为已知限制。
     entry->navPrewarmed = true;
     context_->net.requestNavProbe();
+#else
+    static_cast<void>(handle);
+    static_cast<void>(wire);
+#endif
 }
 
 void BtLinkModule::observeSpeakerFrame(core::SessionHandle handle,

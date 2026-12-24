@@ -360,7 +360,11 @@ indicator::AlarmInputs sampleAlarms(const AppContext &app, [[maybe_unused]] uint
         .normalBoot = app.bootMode == board::BootMode::kNormal,
         .recoveryMode = app.recoveryMode,
         .shutdown = power.shutdownStage != board::ShutdownStage::kIdle,
+#if RTK_CELLULAR_ENABLED
         .netAvailable = netAvailable && app.net.present(),
+#else
+        .netAvailable = false,
+#endif
         .netEnabled = netEnabled,
         .pdpUp = data.netStatus.read().pdpUp,
         .ntripEnabled = readNtripEnabled(data),
