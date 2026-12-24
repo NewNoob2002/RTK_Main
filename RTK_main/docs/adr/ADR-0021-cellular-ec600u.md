@@ -37,6 +37,7 @@
 - 启用 ADR-0018 Q3 预留的第三个执行器：`name="net"`，**core 0，priority 8**（低于 kIo 9、kLink 10），`roundBudgetMs=20`，`watchdog=true`，静态栈（初值 4096 B，N1 用高水位实测定稿）。
 - `kNet` 的 `wait` 阻塞在 UART1 事件队列（带超时），与 kIo 阻塞 GNSS UART 的模式一致；kNet 上的模块不得调用 `delay` 式忙等，所有超时用 tick 比较推进状态机。
 - 只有 `Feature::kCellular` 且模块清单包含 Net 模块时才创建 kNet，其他板型零开销。
+- `CONFIG_RTK_CELLULAR_ENABLE=n` 时，Net 模块及其缓冲、栈和 `net` / `ntrip` / `mqtt` / `http` 命令均不编入。网页省略蜂窝能力，Nav 挂载点查询返回既有空列表格式。按产品裁剪的线路行为见 [ADR-0032 §5](ADR-0032-product-provisioning.md#5-组件统一约定)。
 
 ### 2.3 代码组织（ADR-0008）
 

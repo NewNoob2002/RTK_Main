@@ -83,6 +83,16 @@ target_compile_options(test_mqtt PRIVATE
 target_link_libraries(test_mqtt PRIVATE cellular unity web_proto settings)
 add_test(NAME test_mqtt COMMAND test_mqtt)
 
+add_executable(test_mqtt_fence_off TestMqttFenceOff.cpp
+    ${PROJ_ROOT}/main/modules/net/MqttProto.cpp
+    ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
+    ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp)
+target_include_directories(test_mqtt_fence_off PRIVATE ${PROJ_ROOT}/main)
+target_compile_definitions(test_mqtt_fence_off PRIVATE RTK_FENCE_ENABLED=0)
+target_compile_options(test_mqtt_fence_off PRIVATE ${PROJ_CXX_STRICT})
+target_link_libraries(test_mqtt_fence_off PRIVATE cellular unity web_proto settings)
+add_test(NAME test_mqtt_fence_off COMMAND test_mqtt_fence_off)
+
 add_executable(test_http_probe TestHttpProbe.cpp
     ${PROJ_ROOT}/main/modules/net/HttpProbe.cpp
     ${PROJ_ROOT}/main/modules/ca/CaMetadata.cpp)

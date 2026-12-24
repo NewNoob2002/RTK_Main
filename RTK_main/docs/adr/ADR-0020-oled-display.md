@@ -39,6 +39,7 @@
 ### 2.3 模块归属、任务调度与刷新策略
 
 - **模块归属**：`main/modules/oled/`（`OledModule`、`OledUi`、`OledCmds`），在 `module_list.inc` 登记为 `kAlways`（覆盖 `kNormal` 蓝牙/Wi-Fi 与 `kChargeStandby` 充电待机）。
+- `CONFIG_RTK_OLED_ENABLE=n` 时裁剪 OLED 模块、设备驱动、栈和帧缓冲以及 `oled` 控制台命令。硬件状态报告为 `not_built`，见 [ADR-0032](ADR-0032-product-provisioning.md)。
 - **独立低优先级任务**：仅在面板探测成功时由 `OledModule::start()` 创建静态任务 `"oled"`（并登记到 `sys tasks` 供 `stack_hwm` 观测）：
   - 核心：**Core 1**（远离 Core 0 上的 Bluedroid/Wi-Fi/GNSS-IO/Console），优先级：**1**（严格低于 `kLink` 的优先级 10，随时让位于链路与按键轮询）。
   - 栈与帧缓冲：**3072 B** 任务栈（`task.oled`）与 **1024 B** 帧缓冲（`oled.fb`）均按 ADR-0011 §7 经 `BootArena` 在 `allocateBootBuffers()` 启动期一次性分配并绑定，**仅当板型具备 `Feature::kOled` 时分配**（E1 等无 OLED 板型与 console-only 降级启动零占用）；驱动与总线控制块全部全零初值落入 `.dram0.bss`。
