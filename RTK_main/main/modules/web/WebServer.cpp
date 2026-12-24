@@ -376,6 +376,28 @@ esp_err_t registerCaptivePortalHandlers(httpd_handle_t httpd, WebModule *self,
 }
 #endif
 
+/**
+ * @brief 读出并释放驱动保存的扫描结果，选出干扰最小的信道
+ * @retval 1、6 或 11
+ * @note 仅启动任务在扫描成功后调用；不等待，非 ISR。
+ */
+uint8_t pickScannedChannel() noexcept
+{
+    web_cfg::ApChannelPicker picker{};
+    unsigned apCount = 0U;
+    // 逐条取出并由驱动释放，避免在启动任务栈上放整张结果表。
+    // 静态存储自动清零且不占启动任务栈；仅启动任务使用，无并发。
+    static wifi_ap_record_t record;
+    while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
+        picker.add(record.primary, record.rssi);
+        ++apCount;
+    }
+    const uint8_t channel = picker.pick();
+    FW_LOGI(fw::TraceCat::kSys, "<web> channel scan: %u APs, pick ch=%u", apCount,
+            unsigned{channel});
+    return channel;
+}
+
 } // namespace
 
 WebModule::HttpdSession *WebModule::findHttpdSession(int fd) noexcept
@@ -808,18 +830,7 @@ uint8_t WebModule::scanApChannel() noexcept
     uint8_t channel = web_cfg::kFallbackApChannel;
     err = esp_wifi_scan_start(&scanCfg, true);
     if (err == ESP_OK) {
-        web_cfg::ApChannelPicker picker{};
-        unsigned apCount = 0U;
-        // 逐条取出并由驱动释放，避免在启动任务栈上放整张结果表。
-        // 静态存储自动清零且不占启动任务栈；仅启动任务使用，无并发。
-        static wifi_ap_record_t record;
-        while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
-            picker.add(record.primary, record.rssi);
-            ++apCount;
-        }
-        channel = picker.pick();
-        FW_LOGI(fw::TraceCat::kSys, "<web> channel scan: %u APs, pick ch=%u", apCount,
-                unsigned{channel});
+        channel = pickScannedChannel();
     } else {
         FW_LOGW(fw::TraceCat::kSys, "<web> channel scan failed: %s", esp_err_to_name(err));
     }
