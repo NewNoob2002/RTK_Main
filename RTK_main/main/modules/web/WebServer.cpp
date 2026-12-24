@@ -802,6 +802,7 @@ uint8_t WebModule::scanApChannel() noexcept
     scanCfg.scan_time.active.min = kScanMinMs;
     scanCfg.scan_time.active.max = kScanMaxMs;
     for (uint8_t ch = web_cfg::kMinApChannel; ch <= web_cfg::kMaxApChannel; ++ch) {
+        // ch <= 11，最高置位 bit11，窄化到 uint16_t 安全。
         scanCfg.channel_bitmap.ghz_2_channels |= static_cast<uint16_t>(1U << ch);
     }
     uint8_t channel = web_cfg::kFallbackApChannel;
@@ -856,6 +857,7 @@ fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
         // 选信道失败只回落到默认信道，不影响热点启动。
         rt_->apChannel = (CONFIG_RTK_WIFI_AP_CHANNEL == 0)
                              ? scanApChannel()
+                             // 编译期已检查设置值为 0..11，窄化到 uint8_t 安全。
                              : static_cast<uint8_t>(CONFIG_RTK_WIFI_AP_CHANNEL);
         apCfg.ap.channel = rt_->apChannel;
         err = esp_wifi_set_mode(WIFI_MODE_AP);

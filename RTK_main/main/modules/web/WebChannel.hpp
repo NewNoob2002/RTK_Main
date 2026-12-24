@@ -64,6 +64,7 @@ public:
                 best = i;
             }
         }
+        // best 为 load_ 下标，和不超过 kMaxApChannel(11)，窄化到 uint8_t 安全。
         return static_cast<uint8_t>(best + kMinApChannel);
     }
 
