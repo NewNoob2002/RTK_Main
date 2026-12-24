@@ -547,6 +547,8 @@ void testOledBootAllocationPlan() noexcept
 
 void testBindingRollbackAndSealedLifetime() noexcept
 {
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    CHECK(app::s_app.boardProfile != nullptr);
     constexpr size_t kStages = 1U + (FW_TRACE_ENABLED ? 1U : 0U) + (RTK_GNSS_ENABLED ? 3U : 0U);
     for (size_t stage = 0; stage < kStages; ++stage) {
         FaultAllocCtx ctx{};
@@ -610,6 +612,7 @@ void testBindingRollbackAndSealedLifetime() noexcept
     }
     CHECK(ctx.liveAllocs == 0U);
     resetTestArena();
+    app::s_app.boardProfile = nullptr;
 }
 
 int safeCommand(void *ctx, int, char **) noexcept
