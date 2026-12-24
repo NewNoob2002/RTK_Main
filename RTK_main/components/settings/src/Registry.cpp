@@ -1108,6 +1108,7 @@ constexpr std::array<KeySpec, static_cast<size_t>(kFactoryPn)> kLocalRegistry{{
     {kFactoryPn, "factory.pn", KeyKind::kText, Owner::kStorage, kSetPn, &encodeNetText<kSetPn>,
      // kPnDigits 固定为 13，转换到 int32_t 无损。
      &domainNtrip<KeyKind::kText, 0, static_cast<int32_t>(kPnDigits)>, PersistKind::kNvs,
+     // 两个权限掩码都是 uint8_t，按位或结果仍在 8 位内。
      static_cast<uint8_t>(access::kLocalOnly | access::kNeedsUnlock), true},
 }};
 
