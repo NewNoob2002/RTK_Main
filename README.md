@@ -45,7 +45,7 @@ RTK_Main/
 - **4G / NTRIP / MQTT 与电子围栏**：经 EC600U 蜂窝模组支持自动拨号恢复、NTRIP 差分拉流（含 TLS 1.2、Rev2/chunked、Q1 GGA 门控与 RTCM 来源仲裁）及内置 TLS 1.2 MQTT 遥测/服务器报警；支持 10×40 点本地电子围栏与 16 类报警档案，蓝牙 0x60–0x62、网页与 MQTT 协议（v1.0.1 + CA3 + v1.1 + G6 `cfg.*` 远程配置）多写者原子同步（ADR-0021、0024、0026、0030）。
 - **Wi-Fi 网页配置与 OTA**：蓝牙与 Wi-Fi 按启动互斥。手机发 0x28、OLED 菜单或控制台 `radio wifi` 后重启进入 SoftAP（SSID 与蓝牙名相同，`192.168.10.12`），带强制门户、WebAuth 登录鉴权（`/login` + `rtk_sid` Cookie + 限速）、Material Design 3 单页 WebUI（TypeScript + Vite，gzip 上限 96 KiB）与流式网页 OTA + 回滚（ADR-0017、0019）；并默认提供独立于 WebAuth 的 ECDSA P-256 强认证维护终端通道 `/ws/console`（`O`/`L` 分流、全量 CLI、`factory web-reset` 密码恢复与离线签名协助，见 ADR-0031 与 `RTK_main/docs/web/ws-console.md`）。
 - **OLED 与指示器**：SH1106 OLED 30 fps 局部刷新 UI、电源键关机序列与充电待机、LED/马达/蜂鸣器优先级节奏调度（ADR-0015、0020）。
-- **控制台**：DEV / PRODUCTION / NONE 三档，按构建选择（ADR-0016）；支持追踪与分级日志（ADR-0009）。
+- **控制台**：DEV / PRODUCTION / NONE 三档，按构建选择（ADR-0016）；支持追踪与分级日志（ADR-0009）；`status sys` / `status all` 上报 `pn`（PN 原文与硬件比对结论）及 `hw`（4G/OLED/电台/倾斜四组件统一状态，ADR-0032）。
 - **存储**：4 MB 统一分区布局——`nvs`（出厂/系统与旧配置迁移）、`spiffs`（128 KB cfg NVS，含围栏命名空间）、`otadata`、双 1.875 MB OTA 槽、`coredump`（ADR-0014、0022）。
 
 ## 组件
@@ -118,7 +118,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 | `RTK_main/AGENTS.md` | 固件代理须知：硬件边界、冻结契约、判断性规则、授权与报告、架构放置、改动→验证、预算与白名单、HIL、文档维护 |
 | `RTK_main/docs/dev/` | 开发手册：代码→文档映射（`doc-map.md`，G6i 输入）、HIL 规程（`hil.md`）、任务卡/ADR/报告模板（`templates.md`） |
 | `RTK_main/docs/PROGRESS.md` | 已完成系列、进行中项目、待补 HIL |
-| `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0031（ADR-0001 在 `reference/c-v1/`；ADR-0028 废弃未用） |
+| `RTK_main/docs/adr/` | 架构决定记录 ADR-0002～0032（ADR-0001 在 `reference/c-v1/`；ADR-0028 废弃未用） |
 | `RTK_main/tools/ci/arch_lint.py` | 可机械检查的编码与架构规则（依赖表、禁用特性、命名、日志通道、并发与命令对齐，清单见文件头） |
 | `RTK_main/docs/protocol/` | 手机、报警器 v2、HTTP(S) CA 校验、MQTT 围栏与扩展协议（v1.0.1 / CA3 / v1.1 / G6 `cfg.*`） |
 | `RTK_main/docs/handoff/mqtt-self-hosting/` | 客户自建 MQTT 服务资料包（英文，含可运行示例），用 `RTK_main/tools/mqtt_kit/pack.py` 打包 |
