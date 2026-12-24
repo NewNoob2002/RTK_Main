@@ -130,7 +130,9 @@ void printHardwareStatus(const data::DataCenter &data) noexcept
     const uint32_t faults = data.bootFaults.load(std::memory_order_acquire);
     for (size_t i = 0U; i < kBootFaultNames.size(); ++i) {
         if ((faults & faultBit(static_cast<BootFault>(i))) != 0U) { // i 小于枚举项数，转换安全。
-            cli::printKv("boot_fault", "%s (skipped, see 'sys boot')", kBootFaultNames[i].data());
+            // 组件名均为短字面量，长度转 int 无损。
+            cli::printKv("boot_fault", "%.*s (skipped, see 'sys boot')",
+                         static_cast<int>(kBootFaultNames[i].size()), kBootFaultNames[i].data());
         }
     }
 }

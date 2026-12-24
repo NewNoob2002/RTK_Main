@@ -119,7 +119,7 @@ int cmdLock(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
  * @retval false 提交或写入失败，已输出 ERR
  * @note 仅 console REPL 任务；可等待执行器与 NVS，非 ISR。
  */
-bool submitFactory(std::string_view key, std::string_view value) noexcept
+bool submitFactory(const char *key, std::string_view value) noexcept
 {
     fw::CommandResult result{};
     settings::Error err = settings::Error::kOk;
@@ -133,7 +133,7 @@ bool submitFactory(std::string_view key, std::string_view value) noexcept
     } else if (err == settings::Error::kLocked) {
         static_cast<void>(cli::fail("locked (factory unlock <key>)"));
     } else if (result.status != fw::Result::kOk) {
-        static_cast<void>(report(key.data(), result)); // key 均为字面量，以 NUL 结尾。
+        static_cast<void>(report(key, result));
     } else {
         static_cast<void>(cli::fail("invalid argument"));
     }

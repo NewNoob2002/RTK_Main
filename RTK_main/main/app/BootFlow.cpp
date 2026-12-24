@@ -377,6 +377,31 @@ void loadCaTask(void * /*arg*/) noexcept
 }
 
 /**
+ * @brief 在临时任务中加载启动证书，并在有限时间内等待完成
+ * @note 仅启动任务，至多阻塞 3 s，非 ISR。
+ */
+void loadCaBounded() noexcept
+{
+    // 与蓝牙证书作业同用 4 KiB 栈并显式绑核 core 0（同 main 任务），避免 mbedTLS 共用 main 栈。
+    // 等待有上限：证书异常不得挡住启动，未完成时 CaStore 按“无证书”拒绝 TLS。
+    constexpr uint32_t kCaStackBytes = 4096U;
+    constexpr uint32_t kCaWaitMs = 3000U;
+    if (xTaskCreatePinnedToCore(&loadCaTask, "ca_load", kCaStackBytes, nullptr,
+                                tskIDLE_PRIORITY + 1U, nullptr, 0) == pdPASS) {
+        const TickType_t begin = xTaskGetTickCount();
+        while (!s_ca_loaded.load(std::memory_order_acquire)) {
+            if ((xTaskGetTickCount() - begin) >= pdMS_TO_TICKS(kCaWaitMs)) {
+                FW_LOGW(fw::TraceCat::kSys, "CA startup load: still running, boot continues");
+                break;
+            }
+            vTaskDelay(1U);
+        }
+    } else {
+        FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
+    }
+}
+
+/**
  * @brief  启动步骤：加载 NVS/SN；必须先于 BT 初始化，执行器再次 init 时为幂等
  * @param  ctx: 启动上下文（写 reason）
  * @retval kOk 成功；kFail 存储初始化失败
@@ -384,23 +409,7 @@ void loadCaTask(void * /*arg*/) noexcept
 app::BootResult stepStorage(app::BootCtx &ctx) noexcept
 {
     if (fw::isOk(app::appContext().storage.init())) {
-        // 与蓝牙证书作业同用 4 KiB 栈并显式绑核 core 0（同 main 任务），避免 mbedTLS 共用 main 栈。
-        // 等待有上限：证书异常不得挡住启动，未完成时 CaStore 按“无证书”拒绝 TLS。
-        constexpr uint32_t kCaStackBytes = 4096U;
-        constexpr uint32_t kCaWaitMs = 3000U;
-        if (xTaskCreatePinnedToCore(&loadCaTask, "ca_load", kCaStackBytes, nullptr,
-                                    tskIDLE_PRIORITY + 1U, nullptr, 0) == pdPASS) {
-            const TickType_t begin = xTaskGetTickCount();
-            while (!s_ca_loaded.load(std::memory_order_acquire)) {
-                if ((xTaskGetTickCount() - begin) >= pdMS_TO_TICKS(kCaWaitMs)) {
-                    FW_LOGW(fw::TraceCat::kSys, "CA startup load: still running, boot continues");
-                    break;
-                }
-                vTaskDelay(1U);
-            }
-        } else {
-            FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
-        }
+        loadCaBounded();
         return app::BootResult::kOk;
     }
     ctx.reason = app::boot_reason::kStorageInit;

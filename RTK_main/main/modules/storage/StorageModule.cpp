@@ -2129,7 +2129,11 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
         saveSn(cmd, result);
         return;
     }
-    dispatchSetting(cmd, result);
+    if (cmd.verb == verb(StorageVerb::kSetPn)) {
+        setPnCmd(cmd, result);
+    } else {
+        dispatchSetting(cmd, result);
+    }
     if (fw::isOk(result.status)) {
         ctx().data.configRev.fetch_add(1U, std::memory_order_release);
     }
@@ -2155,9 +2159,6 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
-    case StorageVerb::kSetPn:
-        setPnCmd(cmd, result);
-        break;
     case StorageVerb::kSetSpeakerTone: {
         if (cmd.argLen != 2U || cmd.args[0] >= SPK_LEVELS || cmd.args[1] >= 4U) {
             result.status = fw::Result::kInvalidArg;
