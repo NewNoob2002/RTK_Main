@@ -2048,6 +2048,42 @@ void StorageModule::setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result
     result.status = fw::Result::kOk;
 }
 
+void StorageModule::setPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    const auto text = std::span<const uint8_t>{cmd.args}.first(cmd.argLen);
+    const bool digits =
+        std::ranges::all_of(text, [](uint8_t byte) noexcept { return byte >= '0' && byte <= '9'; });
+    if (!digits || (!text.empty() && text.size() != settings::kPnDigits)) {
+        result.status = fw::Result::kInvalidArg;
+        return;
+    }
+    const auto &boot = ctx().bootConfig;
+    if (!boot.userNvsReady || boot.safeDefaults) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    const store::WriteGuard guard;
+    if (!guard.active()) {
+        result.status = fw::Result::kBusy;
+        return;
+    }
+    core::PhonePn next{};
+    std::ranges::copy(text, next.begin());
+    // 与 SN 一样同步落盘：成功应答即表示已保存，随后立即重启也不丢失。
+    const esp_err_t error = store::writeBlob(store::kPhonePnKey, next);
+    result.detail = error;
+    if (error != ESP_OK) {
+        result.status = fw::Result::kIoError;
+        FW_LOGE(fw::TraceCat::kStore, "part number save failed (%s), previous value kept",
+                esp_err_to_name(error));
+        return;
+    }
+    phone_pn_ = next;
+    phone_pn_state_ = {.known = true}; // 作废手机 0x08 尚未落盘的旧值，避免稍后覆盖本次写入。
+    ctx().data.phonePn.write(phone_pn_);
+    result.status = fw::Result::kOk;
+}
+
 static_assert(verb(StorageVerb::kSaveSn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSaveSn) != StorageModule::kEraseFactory &&
                   verb(StorageVerb::kWhitelistAdd) != StorageModule::kEraseUser &&
@@ -2058,6 +2094,8 @@ static_assert(verb(StorageVerb::kSaveSn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSetPairNext) != StorageModule::kEraseFactory &&
                   verb(StorageVerb::kSetHeight) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSetHeight) != StorageModule::kEraseFactory &&
+                  verb(StorageVerb::kSetPn) != StorageModule::kEraseUser &&
+                  verb(StorageVerb::kSetPn) != StorageModule::kEraseFactory &&
                   verb(StorageVerb::kSetSnPn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSetSnPn) != StorageModule::kEraseFactory,
               "StorageVerb values must not collide with kEraseUser/kEraseFactory");
@@ -2117,6 +2155,9 @@ void StorageModule::dispatchSetting(const fw::Command &cmd, fw::CommandResult &r
     case StorageVerb::kSetSnPn:
         setSnPnCmd(cmd, result);
         return;
+    case StorageVerb::kSetPn:
+        setPnCmd(cmd, result);
+        break;
     case StorageVerb::kSetSpeakerTone: {
         if (cmd.argLen != 2U || cmd.args[0] >= SPK_LEVELS || cmd.args[1] >= 4U) {
             result.status = fw::Result::kInvalidArg;

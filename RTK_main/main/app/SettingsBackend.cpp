@@ -43,6 +43,7 @@ static_assert(settings::kGgaGateFlagEnabled == kGgaGateFlagEnabled);
 static_assert(settings::kGgaGateFlagMinSats == kGgaGateFlagMinSats);
 static_assert(settings::kGgaGateCmdArgLen == kGgaGateCmdArgLen);
 #endif
+static_assert(settings::kSetPn == verb(StorageVerb::kSetPn));
 static_assert(settings::kVerbStorageSetNetEnable == verb(StorageVerb::kSetNetEnable));
 static_assert(settings::kVerbStorageSetNetApn == verb(StorageVerb::kSetNetApn));
 static_assert(settings::kVerbStorageSetNetUser == verb(StorageVerb::kSetNetUser));
@@ -407,6 +408,13 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
     const auto &data = context(ctx).data;
     if (key >= settings::kNetLostEnable && key <= settings::kSpkVibrate) {
         return getAlarmSetting(data, key, out);
+    }
+    if (key == settings::kFactoryPn) {
+        const auto pn = data.phonePn.read();
+        std::array<char, core::kPhonePnBytes + 1U> text{};
+        std::memcpy(text.data(), pn.data(), pn.size()); // 定长字段可能写满，末尾 NUL 由缓冲保证。
+        setText(text, out);
+        return true;
     }
     if (settings::cellularKey(key)) {
         if (!data.netConfig.read().available) {

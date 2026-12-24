@@ -961,7 +961,7 @@ bool encodeAlarm(const CanonicalValue &val, fw::Command &cmd) noexcept
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
 // 编号 kCount 保留为空项，键表内没有对应条目。
-constexpr std::array<KeySpec, static_cast<size_t>(kSpkVibrate)> kLocalRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(kFactoryPn)> kLocalRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1105,6 +1105,9 @@ constexpr std::array<KeySpec, static_cast<size_t>(kSpkVibrate)> kLocalRegistry{{
     {kSpkVibrate, "spk.vibrate", KeyKind::kBool, Owner::kStorage, kSetSpeaker,
      &encodeAlarm<kSetSpeaker, 6U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
      access::kLocalOnly},
+    {kFactoryPn, "factory.pn", KeyKind::kText, Owner::kStorage, kSetPn, &encodeNetText<kSetPn>,
+     &domainNtrip<KeyKind::kText, 0, static_cast<int32_t>(kPnDigits)>, PersistKind::kNvs,
+     static_cast<uint8_t>(access::kLocalOnly | access::kNeedsUnlock), true},
 }};
 
 /** @brief 计算整数的十进制字符宽度。 @param value: 边界值。 @retval 字符数。 */
@@ -1275,6 +1278,12 @@ bool validRegisteredText(const KeySpec &spec, std::string_view value) noexcept
     spec.domain({}, false, dom);
     if (value.size() > static_cast<size_t>(dom.maxValue)) {
         return false;
+    }
+    if (spec.id == kFactoryPn) {
+        // 空串表示清除；其余须为完整 13 位数字，未定义的代码允许写入并由 PN 比对上报。
+        return value.empty() ||
+               (value.size() == kPnDigits &&
+                std::ranges::all_of(value, [](char ch) { return ch >= '0' && ch <= '9'; }));
     }
     return std::all_of(value.begin(), value.end(), [id = spec.id](char ch) {
         if (ch < '!' || ch > '~') {
