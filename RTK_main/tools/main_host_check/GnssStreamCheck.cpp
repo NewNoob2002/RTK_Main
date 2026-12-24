@@ -3,6 +3,7 @@
 // 线程：仅主机单线程测试，替换 SPP/NVS/RTOS 边界，不依赖硬件。
 
 #include "AppContext.hpp"
+#include "app/HardwareStatus.hpp"
 #include "BestPosFixture.hpp"
 #include "SppServer.h"
 #include "SppServerPairing.h"
@@ -1278,6 +1279,45 @@ void testStoreCatalogGnssGolden()
     nvs_close(nvs);
 }
 
+/**
+ * @brief 验证 GNSS 型号晚于启动探测到后 readHardwareReport() 立即反映 kGnssMismatch
+ * @note 单线程主机测试，CONFIG_RTK_GNSS_ENABLE=1，非 ISR。
+ */
+void testGnssLateHardwareReport()
+{
+    using namespace app;
+    using app::board::PnFlag;
+
+    auto &ctx = appContext();
+    ctx.boardProfile = board::byId(board::BoardId::kP2V141);
+    ctx.data.init();
+    core::PhonePn pn{};
+    std::memcpy(pn.data(), "1221160300112", 13U); // P2 + UM980 + EC600 + OLED
+    ctx.data.phonePn.write(pn);
+    ctx.data.netStatus.write(cellular::LinkSnapshot{.phase = cellular::Phase::kReady});
+    ctx.data.uiEvents.setOledActive(true);
+
+    // 探测完成前 gnssStatus.model == kUnknown，不应报 GNSS 不符。
+    GnssStatus gs{};
+    gs.model = ::gnss::Model::kUnknown;
+    ctx.data.gnssStatus.write(gs);
+    const auto before = readHardwareReport(ctx.data);
+    CHECK(before.flags == static_cast<uint8_t>(PnFlag::kReported));
+
+    // 探测到实际为 K803（与 PN 中的 16=UM980 不符）后立即置 kGnssMismatch。
+    gs.model = ::gnss::Model::kK803;
+    ctx.data.gnssStatus.write(gs);
+    const auto mismatch = readHardwareReport(ctx.data);
+    CHECK(mismatch.flags ==
+          (static_cast<uint8_t>(PnFlag::kReported) | static_cast<uint8_t>(PnFlag::kGnssMismatch)));
+
+    // 探测到 UM980 时恢复相符。
+    gs.model = ::gnss::Model::kUm980;
+    ctx.data.gnssStatus.write(gs);
+    const auto matched = readHardwareReport(ctx.data);
+    CHECK(matched.flags == static_cast<uint8_t>(PnFlag::kReported));
+}
+
 namespace app {
 /** @brief 本测试不链接 NetModule，空实现 wake 替身。 */
 void NetModule::wake() noexcept {}
@@ -1299,6 +1339,7 @@ int main()
     testBaseRtcmChunkedPull();
     testNavGsvQuery();
     testStoreCatalogGnssGolden();
+    testGnssLateHardwareReport();
     if (s_failures != 0) {
         std::fprintf(stderr, "GnssStreamCheck: %d failure(s)\n", s_failures);
         return 1;

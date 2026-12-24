@@ -149,7 +149,8 @@ foreach(policy concurrent preempt)
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             phone_mqtt_config phone_http_server_v1 phone_ca mqtt_ca mqtt_ca_stream_tls mqtt_ca_stream_plain http_probe_net
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
-            device_name_unknown device_name_null_hw)
+            device_name_unknown device_name_null_hw
+            hardware_status_cellular phone_snpn_hw_flags system_hw_report_log)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})
     endforeach()
 endforeach()

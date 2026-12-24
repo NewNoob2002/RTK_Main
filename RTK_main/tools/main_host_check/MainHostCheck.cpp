@@ -25,8 +25,10 @@ extern "C" {
 #include "CaFixtures.hpp"
 #include "NvsPowerLossFuzzer.hpp"
 #include "driver/uart.h"
+#include "app/HardwareStatus.hpp"
 #include "app/PowerRequests.hpp"
 #include "app/SettingsBackend.hpp"
+#include "PhoneCompatService.hpp"
 #include "board/BatteryAdc.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/BoardStartup.hpp"
@@ -8818,6 +8820,414 @@ void deviceName()
     checkDevInfoProduct(app::board::byId(app::board::BoardId::kP2V141), "P2", "V1.41", "NONE");
 }
 
+/**
+ * @brief 将 ASCII 文本拷贝为 16 B 定长 PN 字段，不足补 0
+ * @param text: 原始文本视图
+ * @retval 16 B 定长字段
+ * @note 单线程主机测试，非 ISR。
+ */
+core::PhonePn makePhonePn(std::string_view text) noexcept
+{
+    core::PhonePn pn{};
+    const size_t n = std::min(text.size(), pn.size());
+    for (size_t i = 0U; i < n; ++i) {
+        pn[i] = static_cast<uint8_t>(text[i]);
+    }
+    return pn;
+}
+
+/**
+ * @brief 覆盖 cellularPresence() 全部 cellular::Phase 分支、readHardwareReport() 与共用文本格式化函数
+ * @note 单线程主机测试，非 ISR。
+ */
+void checkHardwareStatusAndFormat()
+{
+    using namespace app;
+    using app::board::ComponentState;
+    using app::board::PnFlag;
+    using app::board::Presence;
+    using cellular::LinkSnapshot;
+    using cellular::Phase;
+
+    // 覆盖全部 10 个 cellular::Phase 分支及恢复/待机/通道故障组合。
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kOff}) == Presence::kUnknown);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kOff,
+                                        .channelDead = true,
+                                        .recoveryCount = 2U,
+                                        .standbySampled = true}) == Presence::kUnknown);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kPowerCycle, .recoveryCount = 0U}) ==
+          Presence::kUnknown);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kPowerCycle, .recoveryCount = 1U}) ==
+          Presence::kAbsent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kPowerOn, .recoveryCount = 0U}) ==
+          Presence::kUnknown);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kPowerOn, .recoveryCount = 1U}) ==
+          Presence::kAbsent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kSync, .recoveryCount = 0U}) ==
+          Presence::kUnknown);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kSync, .recoveryCount = 2U}) ==
+          Presence::kAbsent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kSimCheck}) == Presence::kPresent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kRegister}) == Presence::kPresent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kPdpUp}) == Presence::kPresent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kReady}) == Presence::kPresent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kPowerFault, .recoveryCount = 0U}) ==
+          Presence::kAbsent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kStandby,
+                                        .channelDead = false,
+                                        .standbySampled = true}) == Presence::kPresent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kStandby,
+                                        .channelDead = true,
+                                        .standbySampled = true}) == Presence::kPresent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kStandby,
+                                        .channelDead = true,
+                                        .standbySampled = false}) == Presence::kAbsent);
+    CHECK(cellularPresence(LinkSnapshot{.phase = Phase::kStandby,
+                                        .channelDead = false,
+                                        .standbySampled = false}) == Presence::kUnknown);
+
+    // 验证 readHardwareReport() 整合 DataCenter 快照与板型配置。
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.data.init();
+    context.data.phonePn.write(core::PhonePn{});
+    context.data.netStatus.write(LinkSnapshot{.phase = Phase::kReady});
+    context.data.uiEvents.setOledActive(true);
+    const auto emptyRep = readHardwareReport(context.data);
+    CHECK(emptyRep.flags ==
+          (static_cast<uint8_t>(PnFlag::kReported) | static_cast<uint8_t>(PnFlag::kEmpty)));
+
+    context.data.phonePn.write(makePhonePn("1221160300112"));
+    const auto okRep = readHardwareReport(context.data);
+    CHECK(okRep.flags == static_cast<uint8_t>(PnFlag::kReported));
+    CHECK(okRep.cellular == ComponentState::kRunning && okRep.oled == ComponentState::kRunning &&
+          okRep.radio == ComponentState::kNotInstalled &&
+          okRep.tilt == ComponentState::kNotInstalled);
+
+    context.data.netStatus.write(LinkSnapshot{.phase = Phase::kPowerFault});
+    context.data.uiEvents.setOledActive(false);
+    const auto faultRep = readHardwareReport(context.data);
+    CHECK(faultRep.cellular == ComponentState::kFault && faultRep.oled == ComponentState::kFault);
+
+    // 验证 formatPnText()：空、首字节为 0、合法原文、不可打印与尾脏字符替换为 '?'、满 16 B。
+    std::array<char, kPnTextBuf> pnBuf{};
+    CHECK(formatPnText(core::PhonePn{}, pnBuf) == "--" && std::string_view{pnBuf.data()} == "--");
+    core::PhonePn headZero{};
+    headZero[1U] = static_cast<uint8_t>('1');
+    CHECK(formatPnText(headZero, pnBuf) == "--");
+    CHECK(formatPnText(makePhonePn("1221160300112"), pnBuf) == "1221160300112");
+    core::PhonePn dirty = makePhonePn("1221160300112");
+    dirty[15U] = 0x01U;
+    CHECK(formatPnText(dirty, pnBuf) == "1221160300112???");
+    core::PhonePn nonPrint = makePhonePn("AB");
+    nonPrint[2U] = 0x01U;
+    nonPrint[3U] = 0x7FU;
+    nonPrint[4U] = 0xFFU;
+    CHECK(formatPnText(nonPrint, pnBuf) == "AB???");
+    CHECK(formatPnText(makePhonePn("0123456789ABCDEF"), pnBuf) == "0123456789ABCDEF");
+
+    // 验证日志与控制台共用的 formatPnFlags() 全部结论位及缓冲截断保护。
+    std::array<char, kPnFlagsTextBuf> flagsBuf{};
+    CHECK(formatPnFlags(0U, flagsBuf) == "unreported");
+    constexpr auto kRep = static_cast<uint8_t>(PnFlag::kReported);
+    CHECK(formatPnFlags(kRep, flagsBuf) == "ok");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kEmpty), flagsBuf) == "empty");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kMalformed), flagsBuf) == "malformed");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kProductMismatch), flagsBuf) ==
+          "product_mismatch");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kGnssMismatch), flagsBuf) ==
+          "gnss_mismatch");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kCellularMismatch), flagsBuf) ==
+          "cellular_mismatch");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kDisplayMismatch), flagsBuf) ==
+          "display_mismatch");
+    CHECK(formatPnFlags(kRep | static_cast<uint8_t>(PnFlag::kUnsupported), flagsBuf) ==
+          "unsupported");
+    const uint8_t allMismatch =
+        static_cast<uint8_t>(kRep | static_cast<uint8_t>(PnFlag::kProductMismatch) |
+                             static_cast<uint8_t>(PnFlag::kGnssMismatch) |
+                             static_cast<uint8_t>(PnFlag::kCellularMismatch) |
+                             static_cast<uint8_t>(PnFlag::kDisplayMismatch) |
+                             static_cast<uint8_t>(PnFlag::kUnsupported));
+    CHECK(formatPnFlags(allMismatch, flagsBuf) ==
+          "product_mismatch,gnss_mismatch,cellular_mismatch,display_mismatch,unsupported");
+    CHECK(formatPnFlags(allMismatch, std::span<char>{}).empty());
+    std::array<char, 1U> tiny1{'X'};
+    CHECK(formatPnFlags(allMismatch, tiny1).empty() && tiny1[0U] == '\0');
+    std::array<char, 5U> tiny5{};
+    CHECK(formatPnFlags(allMismatch, tiny5) == "prod" && tiny5[4U] == '\0');
+}
+
+/**
+ * @brief 验证 0x08 查询 48 B（含第 32 字节 flags、33..47 全 0）、SET 忽略尾部与回调缺失回 0
+ * @note 单线程主机测试，非 ISR。
+ */
+void phoneSnPnHwFlags()
+{
+    using namespace app;
+    using app::board::PnFlag;
+
+    // 1. PhoneCompatService 未注册 readPnFlags 时第 32..47 字节全 0，SET 忽略第 32..47 字节。
+    {
+        struct FakeOps {
+            core::PhoneSnPn stored{};
+            core::PhoneSnPn written{};
+            bool started = false;
+        } state{};
+        std::memcpy(state.stored.data(), "SN-NULLCB", 9U);
+        std::memcpy(state.stored.data() + core::kPhoneSnBytes, "1221160300112", 13U);
+
+        core::services::PhoneCompatService svc{};
+        svc.ops.ctx = &state;
+        svc.ops.readSnPn = [](const void *ctx) noexcept {
+            return static_cast<const FakeOps *>(ctx)->stored;
+        };
+        svc.ops.startSnPn = [](void *ctx, const core::PhoneSnPn &snPn) noexcept {
+            auto &st = *static_cast<FakeOps *>(ctx);
+            st.written = snPn;
+            st.started = true;
+            return true;
+        };
+        svc.ops.snPnResult = [](const void *) noexcept -> std::optional<bool> { return true; };
+        // 显式保持 readPnFlags == nullptr，验证未注册时回 0。
+        CHECK(svc.ops.readPnFlags == nullptr);
+
+        core::CommandRouter router{};
+        const std::array tables{svc.table()};
+        CHECK(fw::isOk(router.init(tables)));
+        core::Reply reply{};
+        const proto::FrameView qFrame{
+            .msgId = 0x08U, .sender = proto::sender::kApp, .type = proto::msg_type::kQuery};
+        CHECK(router.handle(core::Role::kPhone, qFrame, 0U, reply) == core::DispatchResult::kReply);
+        proto::FrameParser parser{};
+        proto::FrameView out{};
+        bool got = false;
+        for (const uint8_t b : std::span{reply.buf}.first(reply.len)) {
+            got |= parser.feed(b, out) == proto::ParseResult::kFrame;
+        }
+        CHECK(got && out.msgId == 0x08U && out.type == proto::msg_type::kQueryRes &&
+              out.payload.size() == 48U);
+        if (out.payload.size() == 48U) {
+            CHECK(std::ranges::equal(out.payload.first(32U), state.stored));
+            CHECK(std::ranges::all_of(out.payload.subspan(32U),
+                                      [](uint8_t byte) { return byte == 0U; }));
+        }
+
+        std::array<uint8_t, 48U> setRaw{};
+        std::memcpy(setRaw.data(), "SN-NEW01", 8U);
+        std::memcpy(setRaw.data() + core::kPhoneSnBytes, "1221160300112", 13U);
+        std::fill(setRaw.begin() + 32U, setRaw.end(), 0xEEU);
+        core::Reply setReply{};
+        const proto::FrameView sFrame{.msgId = 0x08U,
+                                      .sender = proto::sender::kApp,
+                                      .type = proto::msg_type::kSet,
+                                      .payload = setRaw};
+        CHECK(router.handle(core::Role::kPhone, sFrame, 0U, setReply) ==
+              core::DispatchResult::kDeferred);
+        CHECK(state.started && std::ranges::equal(state.written, std::span{setRaw}.first(32U)));
+        CHECK(setReply.deferred.poll != nullptr &&
+              setReply.deferred.poll(setReply.deferred.ctx, 1U, setReply));
+    }
+
+    // 2. 真实 BtLinkModule + StorageModule + HardwareStatus 端到端验证 0x08 完整 48 B 与 SET 尾部忽略。
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.bootConfig.userNvsReady = true;
+    setup();
+    CHECK(fw::isOk(context.storage.init()));
+    static constexpr auto kOps = fw::makeOps<StorageModule>();
+    static const std::array kModules{fw::Module{"storage", id(ModuleKind::kStorage),
+                                                id(ExecKind::kLink), 0U, &context.storage, &kOps}};
+    static constinit rtos::Executor sExecutor{};
+    static constinit rtos::ExecutorStorage<4096, 8> sStorage{};
+    const rtos::ExecutorConfig cfg{.name = "snpn_test",
+                                   .id = id(ExecKind::kLink),
+                                   .yieldTicks = 0U,
+                                   .wait = &waitExecutorRound,
+                                   .waitCtx = &s_linkRound};
+    CHECK(fw::isOk(sExecutor.init(cfg, kModules, viewOf(sStorage))));
+    CHECK(fw::isOk(sExecutor.start()));
+    s_linkRound.ready.acquire();
+    context.linkExecutor = &sExecutor;
+    bindSettings(context);
+
+    context.data.netStatus.write(cellular::LinkSnapshot{.phase = cellular::Phase::kReady});
+    context.data.uiEvents.setOledActive(true);
+    open(1U, kPhone);
+    uint32_t tick = s_clock;
+
+    const auto send08 = [&](uint8_t type, std::span<const uint8_t> payload = {}) {
+        append(0U, 0x08U, proto::sender::kApp, type, payload);
+        dirty(0U);
+        link_round(tick);
+    };
+    const auto decodeReply = [&](size_t index, uint8_t expectType) -> std::array<uint8_t, 48U> {
+        std::array<uint8_t, 48U> out{};
+        CHECK(s_write_calls == index + 1U);
+        if (s_write_calls != index + 1U) {
+            return out;
+        }
+        proto::FrameParser parser{};
+        proto::FrameView frame{};
+        bool complete = false;
+        for (const uint8_t b : std::span{s_write_bytes[index]}.first(s_write_sizes[index])) {
+            complete |= parser.feed(b, frame) == proto::ParseResult::kFrame;
+        }
+        CHECK(complete && frame.msgId == 0x08U && frame.type == expectType);
+        if (expectType == proto::msg_type::kQueryRes) {
+            CHECK(frame.payload.size() == 48U);
+            if (frame.payload.size() == 48U) {
+                std::ranges::copy(frame.payload, out.begin());
+            }
+        } else {
+            CHECK(frame.payload.size() == 2U && frame.payload[0U] == 1U && frame.payload[1U] == 1U);
+        }
+        return out;
+    };
+
+    // 初始空 PN：byte 32 = kReported | kEmpty，bytes 33..47 全 0。
+    send08(proto::msg_type::kQuery);
+    const auto q0 = decodeReply(0U, proto::msg_type::kQueryRes);
+    CHECK(std::ranges::all_of(std::span{q0}.subspan(16U, 16U), [](uint8_t b) { return b == 0U; }));
+    CHECK(q0[32U] ==
+          (static_cast<uint8_t>(PnFlag::kReported) | static_cast<uint8_t>(PnFlag::kEmpty)));
+    CHECK(std::ranges::all_of(std::span{q0}.subspan(33U), [](uint8_t b) { return b == 0U; }));
+
+    // 48 B SET 带非零尾部（32..47 = 0xAB）：尾部被忽略，回读 byte 32 为真实 kReported。
+    std::array<uint8_t, 48U> setMatch{};
+    std::memcpy(setMatch.data(), "1825L0001", 9U);
+    std::memcpy(setMatch.data() + 16U, "1221160300112", 13U);
+    std::fill(setMatch.begin() + 32U, setMatch.end(), 0xABU);
+    send08(proto::msg_type::kSet, setMatch);
+    CHECK(s_write_calls == 1U);
+    runExecutorRound(s_linkRound);
+    link_round(tick);
+    static_cast<void>(decodeReply(1U, proto::msg_type::kSetRes));
+
+    send08(proto::msg_type::kQuery);
+    const auto q1 = decodeReply(2U, proto::msg_type::kQueryRes);
+    CHECK(std::ranges::equal(std::span{q1}.first(32U), std::span{setMatch}.first(32U)));
+    CHECK(q1[32U] == static_cast<uint8_t>(PnFlag::kReported));
+    CHECK(std::ranges::all_of(std::span{q1}.subspan(33U), [](uint8_t b) { return b == 0U; }));
+
+    // 48 B SET 写入与 P2 不符且含未支持选配的 PN，同时尾部塞 0x55。
+    std::array<uint8_t, 48U> setMismatch{};
+    std::memcpy(setMismatch.data(), "1825L0001", 9U);
+    std::memcpy(setMismatch.data() + 16U, "1221160211131", 13U);
+    std::fill(setMismatch.begin() + 32U, setMismatch.end(), 0x55U);
+    send08(proto::msg_type::kSet, setMismatch);
+    runExecutorRound(s_linkRound);
+    link_round(tick);
+    static_cast<void>(decodeReply(3U, proto::msg_type::kSetRes));
+
+    send08(proto::msg_type::kQuery);
+    const auto q2 = decodeReply(4U, proto::msg_type::kQueryRes);
+    const uint8_t wantMismatch = static_cast<uint8_t>(
+        static_cast<uint8_t>(PnFlag::kReported) | static_cast<uint8_t>(PnFlag::kProductMismatch) |
+        static_cast<uint8_t>(PnFlag::kDisplayMismatch) |
+        static_cast<uint8_t>(PnFlag::kUnsupported));
+    CHECK(std::ranges::equal(std::span{q2}.first(32U), std::span{setMismatch}.first(32U)));
+    CHECK(q2[32U] == wantMismatch);
+    CHECK(std::ranges::all_of(std::span{q2}.subspan(33U), [](uint8_t b) { return b == 0U; }));
+}
+
+/**
+ * @brief 验证 SystemModule::poll() 仅在硬件比对结论变化时按级别打印一次且间隔不小于 1 s
+ * @note 单线程主机测试，非 ISR。
+ */
+void systemHwReportLog()
+{
+    using namespace app;
+
+    struct LogEntry {
+        fw::LogLevel level = fw::LogLevel::kInfo;
+        std::array<char, 128U> text{};
+        size_t len = 0U;
+    };
+    struct LogSink {
+        std::array<LogEntry, 8U> entries{};
+        size_t count = 0U;
+    } sink{};
+
+    const auto capture =
+        +[](void *ctx, const fw::LogHeader &hdr, std::span<const uint8_t> payload) noexcept {
+            if (hdr.cat != fw::TraceCat::kSys || payload.size() < 3U || payload[0U] != 'p' ||
+                payload[1U] != 'n' || payload[2U] != '=') {
+                return;
+            }
+            auto &st = *static_cast<LogSink *>(ctx);
+            if (st.count >= st.entries.size()) {
+                return;
+            }
+            auto &dst = st.entries[st.count++];
+            dst.level = hdr.level;
+            dst.len = std::min(payload.size(), dst.text.size() - 1U);
+            std::memcpy(dst.text.data(), payload.data(), dst.len);
+            dst.text[dst.len] = '\0';
+        };
+
+    auto &context = appContext();
+    context.boardProfile = board::byId(board::BoardId::kP2V141);
+    context.data.init();
+    context.data.uiEvents.setOledActive(true);
+    context.data.netStatus.write(cellular::LinkSnapshot{.phase = cellular::Phase::kReady});
+    context.data.phonePn.write(core::PhonePn{});
+    CHECK(fw::isOk(fw::logInstallDirect(capture, &sink, &rtos::nowMs)));
+
+    const auto entryText = [&](size_t idx) noexcept -> std::string_view {
+        return {sink.entries[idx].text.data(), sink.entries[idx].len};
+    };
+
+    // 1. 首次轮询：PN 为空 -> 打一次 I 级日志；后续同结论不再重复打印。
+    static_cast<void>(context.system.poll(1000U));
+    CHECK(sink.count == 1U);
+    CHECK(sink.entries[0U].level == fw::LogLevel::kInfo);
+    CHECK(entryText(0U) == "pn=-- hw=empty");
+    static_cast<void>(context.system.poll(1500U));
+    static_cast<void>(context.system.poll(2000U));
+    static_cast<void>(context.system.poll(5000U));
+    CHECK(sink.count == 1U);
+
+    // 2. 格式错误（含不可打印字符）：间隔不足 1 s 不重判，满 1 s 后打一次 W 级日志。
+    core::PhonePn badPn = makePhonePn("BAD");
+    badPn[3U] = 0x01U;
+    badPn[4U] = 0x7FU;
+    badPn[5U] = 0xFFU;
+    context.data.phonePn.write(badPn);
+    static_cast<void>(context.system.poll(5500U));
+    static_cast<void>(context.system.poll(5999U));
+    CHECK(sink.count == 1U);
+    static_cast<void>(context.system.poll(6000U));
+    CHECK(sink.count == 2U);
+    CHECK(sink.entries[1U].level == fw::LogLevel::kWarn);
+    CHECK(entryText(1U) == "pn=BAD??? hw=malformed");
+    static_cast<void>(context.system.poll(7000U));
+    static_cast<void>(context.system.poll(8000U));
+    CHECK(sink.count == 2U);
+
+    // 3. 结论变为相符：不打日志，但更新已记录结论，之后再出现不符可再次告警。
+    context.data.phonePn.write(makePhonePn("1221160300112"));
+    static_cast<void>(context.system.poll(9000U));
+    CHECK(sink.count == 2U);
+
+    // 4. PN 标明无 4G 而实物在线：结论变化 -> 打一次 W 级日志。
+    context.data.phonePn.write(makePhonePn("1221160300012"));
+    static_cast<void>(context.system.poll(10000U));
+    CHECK(sink.count == 3U);
+    CHECK(sink.entries[2U].level == fw::LogLevel::kWarn);
+    CHECK(entryText(2U) == "pn=1221160300012 hw=cellular_mismatch");
+    static_cast<void>(context.system.poll(11000U));
+    CHECK(sink.count == 3U);
+
+    // 5. 多位同时置位：结论变化 -> 逗号拼接各可读名称并打一次 W 级日志。
+    context.data.uiEvents.setOledActive(false);
+    context.data.phonePn.write(makePhonePn("1221160211131"));
+    static_cast<void>(context.system.poll(12000U));
+    CHECK(sink.count == 4U);
+    CHECK(sink.entries[3U].level == fw::LogLevel::kWarn);
+    CHECK(entryText(3U) == "pn=1221160211131 hw=product_mismatch,unsupported");
+}
+
 } // namespace
 
 /** @brief 联网用例没有真实 UART 事件队列。 @retval 队列已清空。 */
@@ -9150,6 +9560,12 @@ int main(int argc, const char **raw_args)
         constexpr app::board::Profile kMissingHwVersion{.product = "TEST",
                                                         .hardwareVersion = nullptr};
         checkDevInfoProduct(&kMissingHwVersion, "TEST", "UNKNOWN", "NONE");
+    } else if (std::strcmp(argv[1], "hardware_status_cellular") == 0) {
+        checkHardwareStatusAndFormat();
+    } else if (std::strcmp(argv[1], "phone_snpn_hw_flags") == 0) {
+        phoneSnPnHwFlags();
+    } else if (std::strcmp(argv[1], "system_hw_report_log") == 0) {
+        systemHwReportLog();
     } else if (std::strcmp(argv[1], "credit_window") == 0) {
         creditWindow();
     } else if (std::strcmp(argv[1], "rx_fairness") == 0) {

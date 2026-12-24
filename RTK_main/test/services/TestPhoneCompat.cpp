@@ -72,6 +72,7 @@ struct Store {
     std::optional<bool> snPnDone{};
     unsigned snPnRequests = 0U;
     unsigned snPnCancels = 0U;
+    uint8_t pnFlags = 0U;
     std::string_view gsv{};
     core::PhoneNtripConfig ntrip{};
     core::PhoneJsonServerConfig jsonSrv{};
@@ -145,6 +146,8 @@ core::services::PhoneCompatOps makeOps(Store &store)
         .snPnResult =
             [](const void *ctx) noexcept { return static_cast<const Store *>(ctx)->snPnDone; },
         .cancelSnPn = [](void *ctx) noexcept { ++static_cast<Store *>(ctx)->snPnCancels; },
+        .readPnFlags =
+            [](const void *ctx) noexcept { return static_cast<const Store *>(ctx)->pnFlags; },
         .readLatestGsv = [](const void *ctx, std::span<uint8_t> dst) noexcept -> size_t {
             const auto text = static_cast<const Store *>(ctx)->gsv;
             if (text.empty() || (text.size() > dst.size())) {
@@ -334,15 +337,24 @@ void testNavOnlyMessagesBothApps()
 {
     RouterFixture f;
 
-    // 0x08 SN/PN（短包同步回 02 02，合法 Set 走异步 kDeferred，Query 回 48 B）
+    // 0x08 SN/PN（短包同步回 02 02，合法 Set 走异步 kDeferred，Query 回 48 B 含 byte 32 flags）
     core::PhoneSnPn snPn{};
     std::memcpy(snPn.data(), "SN123456", 8U);
     std::memcpy(snPn.data() + core::kPhoneSnBytes, "1000190000002000", 16U);
     f.store.snPn = snPn;
+    f.store.pnFlags = 0x84U;
     std::array<uint8_t, kSnPnReplyLen> snPnOut{};
     std::copy(snPn.begin(), snPn.end(), snPnOut.begin());
+    snPnOut[core::kPhoneSnPnBytes] = f.store.pnFlags;
     f.expectReply(kNav, kSnPn, kSet, std::span{snPn}.first(10U), kSetRes, kFail);
     f.expectReply(kNav, kSnPn, kQuery, {}, kQueryRes, snPnOut);
+    // 回调未注册时 byte 32 保持 0，bytes 33..47 恒为 0。
+    f.phone.ops.readPnFlags = nullptr;
+    snPnOut[core::kPhoneSnPnBytes] = 0U;
+    f.expectReply(kNav, kSnPn, kQuery, {}, kQueryRes, snPnOut);
+    f.phone.ops.readPnFlags = [](const void *ctx) noexcept {
+        return static_cast<const Store *>(ctx)->pnFlags;
+    };
     f.expectNoReply(kSurvey, kSnPn, kQuery);
     f.expectNoReply(kSurvey, kSnPn, kSet, snPn);
 
@@ -742,13 +754,17 @@ void testDeferredRepliesAndDisconnectCancel()
     core::PhoneSnPn snPn{};
     std::memcpy(snPn.data(), "SN123456", 8U);
     std::memcpy(snPn.data() + core::kPhoneSnBytes, "1000190000002000", 16U);
+    std::array<uint8_t, kSnPnReplyLen> snPnWithTail{};
+    std::copy(snPn.begin(), snPn.end(), snPnWithTail.begin());
+    std::fill(snPnWithTail.begin() + core::kPhoneSnPnBytes, snPnWithTail.end(), 0xFFU);
     {
         size_t len = 0U;
-        TEST_ASSERT_TRUE(fw::isOk(proto::buildFrame(wire, kSnPn, kNav, kSet, snPn, len)));
+        TEST_ASSERT_TRUE(fw::isOk(proto::buildFrame(wire, kSnPn, kNav, kSet, snPnWithTail, len)));
         TEST_ASSERT_EQUAL_UINT(len, link.onData(kHandle, std::span{wire}.first(len), 7U));
     }
     TEST_ASSERT_EQUAL_UINT(1U, transport.reservedCount);
     TEST_ASSERT_EQUAL_UINT(1U, store.snPnRequests);
+    TEST_ASSERT_TRUE(store.snPn == snPn);
     store.snPnDone = true;
     link.pollDeferred(7U);
     TEST_ASSERT_EQUAL_UINT(0U, transport.reservedCount);
