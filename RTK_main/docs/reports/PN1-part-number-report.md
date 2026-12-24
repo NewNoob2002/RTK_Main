@@ -18,7 +18,7 @@
 | 项 | 结果 | 证据 |
 | --- | --- | --- |
 | 解析与判定变异测试 | PASS | 79 处变异，71 处被测试发现，8 处编译失败，无遗漏 |
-| 全量门禁 `--base origin/main --prefix pn` | 待补 | `builds/pn-logs/` |
+| 全量门禁 `--base origin/main --prefix pn` | PASS，71 项 0 失败，另 G5b clang-tidy PASS | `builds/pn-logs/`；首轮 G7d 两项超限（`encodeStatusFrame` 1312 B、`sampleStatus` 528 B），调整栈帧归属后通过，未改白名单 |
 | CI | 待补 | — |
 | HIL | 待补 | — |
 
