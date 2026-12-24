@@ -13,7 +13,7 @@
 4G、屏幕、围栏可单独不编入；建立 `p2-4m`、`esp32-4m`、`esp32-8m` 三个产品族并进入 CI。**P2 固件行为不变。**
 
 ## 授权（用户 2026-12-24）
-- 冻结文件：只允许改 `RTK_main/AGENTS.md` 中“4 MB、不启用 PSRAM”的表述，改为按产品族规定，并更新 `docs/frozen.sha256` 对应一行；其他冻结文件不得改
+- 冻结文件：只允许改 `RTK_main/AGENTS.md` 中“4 MB、不启用 PSRAM”的表述，改为按产品族规定，以及 `RTK_main/CMakeLists.txt` 中 `project()` 按产品族取名（用户 2026-12-24 补充授权，版本号不变），并更新 `docs/frozen.sha256` 对应两行；其他冻结文件不得改
 - 预算：可为两个新产品族新增阈值；P2 现有阈值与所有白名单不得改
 - HIL：`/dev/ttyACM0` 的 P2 `1825L0001` 只经 Wi-Fi OTA 刷写，不改 PN；`/dev/ttyUSB0`（CH340，MAC `28:56:2f:83:d7:44`，8 MB 测试板）可擦除与烧录
 - T4：推送、开 PR，门禁与 CI 全过后合入 `main`
