@@ -2,9 +2,11 @@
 // 仅启动任务调用，非 ISR。ADC oneshot 与校准的 SDK 内部堆开销仅存在于各启动步骤。
 #include "board/BoardStartup.hpp"
 
+#include <array>
 #include <cinttypes>
 #include <cstdint>
 
+#include "NvsStore.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_err.h"
@@ -16,6 +18,7 @@
 
 #include "board/BoardProfile.hpp"
 #include "board/Charger.hpp"
+#include "board/PartNumber.hpp"
 
 namespace app::board {
 namespace {
@@ -23,7 +26,9 @@ namespace {
 constexpr adc_atten_t kAttenuation = ADC_ATTEN_DB_12;
 constexpr adc_bitwidth_t kBitWidth = ADC_BITWIDTH_12;
 constexpr uint32_t kNominalVrefMv = 1100U;
+#if !defined(CONFIG_RTK_FAMILY_ESP32_4M) && !defined(CONFIG_RTK_FAMILY_ESP32_8M)
 constexpr int kIdSamples = 8;
+#endif
 constexpr uint32_t kHoldPollMs = 10U;
 
 class BootAdc final {
@@ -135,6 +140,7 @@ private:
     adc_channel_t channel_{};
 };
 
+#if !defined(CONFIG_RTK_FAMILY_ESP32_4M) && !defined(CONFIG_RTK_FAMILY_ESP32_8M)
 /**
  * @brief 读取 GPIO35 的八次平均 ID 电压，丢弃首样
  * @param[out] mv: 成功时写入 mV，失败时保留原值
@@ -159,6 +165,7 @@ private:
     }
     return err == ESP_OK ? adc.toMv((sum + kIdSamples / 2) / kIdSamples, mv) : err;
 }
+#endif
 
 /**
  * @brief 先设输出锁存电平，再启用推挽输出以避免切换毛刺
@@ -460,6 +467,37 @@ fw::Status setSafeOutputLevels(const Profile &profile) noexcept
 fw::Status identify(const Profile *&selected) noexcept
 {
     selected = nullptr;
+#if defined(CONFIG_RTK_FAMILY_ESP32_4M) || defined(CONFIG_RTK_FAMILY_ESP32_8M)
+    std::array<uint8_t, pn::kFieldBytes> rawPn{};
+    static_assert(rawPn.size() == NVS_STORE_PN_BYTES);
+    const esp_err_t err = nvs_store_get_pn(rawPn.data());
+    if (err != ESP_OK) {
+        FW_LOGI(fw::TraceCat::kSys, "board pn unavailable (%s), running without peripherals",
+                esp_err_to_name(err));
+        return fw::Status::kNotFound;
+    }
+    const pn::PartNumber part = pn::parse(rawPn);
+    if (part.state != pn::ParseState::kValid) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn %s, running without peripherals",
+                part.state == pn::ParseState::kEmpty ? "empty" : "malformed");
+        return fw::Status::kNotFound;
+    }
+    const Profile *profile = matchByPn(part);
+    if (profile == nullptr) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn main_model=%02u unregistered or disallowed",
+                static_cast<unsigned>(part.mainModel));
+        return fw::Status::kNotFound;
+    }
+#if defined(CONFIG_RTK_GNSS_UART_NUM)
+    if (profile->gnss.uart >= 0 && profile->gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
+        FW_LOGE(fw::TraceCat::kSys, "board %s requires UART%d, GNSS configured for UART%d",
+                profile->name, profile->gnss.uart, CONFIG_RTK_GNSS_UART_NUM);
+        return fw::Status::kInvalidArg;
+    }
+#endif
+    FW_LOGI(fw::TraceCat::kSys, "board %s pn_model=%02u", profile->name,
+            static_cast<unsigned>(part.mainModel));
+#else
     uint32_t mv = 0U;
     const esp_err_t err = readIdMv(mv);
     if (err != ESP_OK) {
@@ -478,7 +516,7 @@ fw::Status identify(const Profile *&selected) noexcept
         return fw::Status::kNotFound;
     }
 #if defined(CONFIG_RTK_GNSS_UART_NUM)
-    if (profile->gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
+    if (profile->gnss.uart >= 0 && profile->gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
         FW_LOGE(fw::TraceCat::kSys, "board %s requires UART%d, GNSS configured for UART%d",
                 profile->name, profile->gnss.uart, CONFIG_RTK_GNSS_UART_NUM);
         return fw::Status::kInvalidArg;
@@ -488,6 +526,7 @@ fw::Status identify(const Profile *&selected) noexcept
     FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV (forced)", profile->name, mv);
 #else
     FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV", profile->name, mv);
+#endif
 #endif
     const fw::Status status = setSafeOutputs(*profile);
     if (fw::isOk(status)) {

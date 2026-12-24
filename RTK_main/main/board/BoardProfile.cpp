@@ -6,20 +6,44 @@
 #include <cstddef>
 #include <utility>
 
+#include "board/PartNumber.hpp"
 #include "board/ResourceCheck.hpp"
+#if defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
+#include "board/products/TestBoard.hpp"
+#elif !defined(CONFIG_RTK_FAMILY_ESP32_4M) || !CONFIG_RTK_FAMILY_ESP32_4M
 #include "board/products/E1DevKit.hpp"
 #include "board/products/P2V141.hpp"
+#endif
 
 namespace app::board {
 namespace {
 
+// 各产品族只编入自己的 Profile（ADR-0032 §1）；esp32-4m 暂无产品。
+#if defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
+constexpr std::array kProfiles{
+    products::kTestBoard,
+};
+#elif defined(CONFIG_RTK_FAMILY_ESP32_4M) && CONFIG_RTK_FAMILY_ESP32_4M
+constexpr std::array<Profile, 0U> kProfiles{};
+#else
 constexpr std::array kProfiles{
     products::kP2V141,
     products::kE1DevKit,
 };
+#endif
 
-// 封装与 PSRAM 是产品族属性（ADR-0032 §1）：本族为 D0WD、不启用 PSRAM，控制台占 UART0（GPIO1/3）。
-constexpr resource::Limits kFamilyLimits{};
+struct PnBinding {
+    uint8_t mainModel = 0U;
+    BoardId boardId = BoardId::kUnknown;
+    bool devOnly = false;
+};
+
+constexpr std::array kPnBindings{
+    PnBinding{pn::main_model::kTestBoard, BoardId::kTestBoard, true},
+};
+
+// 封装与 PSRAM 是产品族属性（ADR-0032 §1），编译期按当前族限制逐项检查。
+constexpr resource::Limits kFamilyLimits = resource::familyLimits(kProductFamily);
 
 /**
  * @brief 逐项检查注册表的引脚与串口冲突
@@ -35,7 +59,7 @@ static_assert(registryAccepted(std::make_index_sequence<kProfiles.size()>{}));
 #if !defined(ESP_PLATFORM) && defined(CONFIG_RTK_GNSS_UART_NUM)
 static_assert([] {
     for (const Profile &profile : kProfiles) {
-        if (profile.gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
+        if (profile.gnss.uart >= 0 && profile.gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
             return false;
         }
     }
@@ -56,6 +80,23 @@ const Profile *matchById(uint32_t mv) noexcept
         if (profile.idMinMv != 0U && mv >= profile.idMinMv && mv <= profile.idMaxMv) {
             return &profile;
         }
+    }
+    return nullptr;
+}
+
+const Profile *matchByPn(const pn::PartNumber &part, bool allowDev) noexcept
+{
+    if (!usesPnIdentification() || part.state != pn::ParseState::kValid) {
+        return nullptr;
+    }
+    for (const PnBinding &binding : kPnBindings) {
+        if (binding.mainModel != part.mainModel) {
+            continue;
+        }
+        if (binding.devOnly && !allowDev) {
+            return nullptr;
+        }
+        return byId(binding.boardId);
     }
     return nullptr;
 }

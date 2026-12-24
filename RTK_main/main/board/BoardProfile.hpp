@@ -6,9 +6,35 @@
 #include <span>
 #include <string_view>
 
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+
 namespace app::board {
 
-enum class BoardId : uint8_t { kUnknown, kP2V141, kE1DevKit };
+namespace pn {
+struct PartNumber;
+} // namespace pn
+
+/** @brief 编译期选定的产品族（ADR-0032 §1）。 */
+enum class ProductFamily : uint8_t { kP2_4m, kEsp32_4m, kEsp32_8m };
+
+inline constexpr ProductFamily kProductFamily =
+#if defined(CONFIG_RTK_FAMILY_ESP32_4M) && CONFIG_RTK_FAMILY_ESP32_4M
+    ProductFamily::kEsp32_4m;
+#elif defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
+    ProductFamily::kEsp32_8m;
+#else
+    ProductFamily::kP2_4m;
+#endif
+
+#if defined(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION) || defined(CONFIG_RTK_CONSOLE_PROFILE_NONE)
+inline constexpr bool kAllowDevBoards = false;
+#else
+inline constexpr bool kAllowDevBoards = true;
+#endif
+
+enum class BoardId : uint8_t { kUnknown, kP2V141, kE1DevKit, kTestBoard };
 enum class HoldKind : uint8_t { kNone, kLatchGpio, kKeyEmulate };
 enum class Feature : uint16_t {
     kCellular = 1U << 0U,
@@ -144,12 +170,34 @@ struct Profile {
 [[nodiscard]] std::span<const Profile> profiles() noexcept;
 
 /**
+ * @brief 判断指定产品族是否按 PN 主型号识别板型（ADR-0032 §1）
+ * @param family: 产品族，默认为当前编译选定的产品族
+ * @retval true 新产品族（esp32-4m / esp32-8m），不读 GPIO35，按 PN 识别
+ * @retval false P2 产品族，保持 GPIO35 识别
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] constexpr bool usesPnIdentification(ProductFamily family = kProductFamily) noexcept
+{
+    return family != ProductFamily::kP2_4m;
+}
+
+/**
  * @brief 用 ID 电压匹配参与自动识别的板型
  * @param mv: ID 电压（mV）
  * @retval 匹配的静态表项，未知时 nullptr
  * @note 纯函数，线程/ISR 安全。
  */
 [[nodiscard]] const Profile *matchById(uint32_t mv) noexcept;
+
+/**
+ * @brief 按已解析的 PN 主型号匹配当前产品族已登记的板型（ADR-0032 §2）
+ * @param part: 已解析的 PN 结构；非 kValid 时直接返回 nullptr
+ * @param allowDev: 是否接受仅限 DEV 档的研发板型（如主型号 00 测试板）
+ * @retval 匹配的静态表项；P2 族、PN 无效、未登记或被档位拒绝时返回 nullptr
+ * @note 纯函数，线程/ISR 安全。
+ */
+[[nodiscard]] const Profile *matchByPn(const pn::PartNumber &part,
+                                       bool allowDev = kAllowDevBoards) noexcept;
 
 /**
  * @brief 按枚举查找已登记板型
