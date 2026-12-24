@@ -57,7 +57,7 @@ export interface StatusGroups {
         readonly warn?: number;
     };
     readonly hw?: Readonly<Partial<Record<"pn" | "cellular" | "oled" | "radio" | "tilt", string>>> &
-        { readonly flags?: number };
+        { readonly flags?: number; readonly faults?: readonly string[] };
 }
 
 export type CatalogRow = readonly [configured: number, defaultMs: number, applied: number, mask: number];
@@ -405,6 +405,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
                 pn: stringValue,
                 flags: (value) => bounded(value, 255),
                 cellular: stringValue, oled: stringValue, radio: stringValue, tilt: stringValue,
+                faults: (value) => strings(value, 32),
             }) }),
             ...(fence && { fence: fields(fence, {
                 set_ver: uintValue, profile_rev: uintValue, alarm: (value) => bounded(value, 2),

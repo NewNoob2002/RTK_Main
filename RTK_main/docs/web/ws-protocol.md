@@ -71,6 +71,7 @@
 | `bt.wl.add` `bt.wl.del` | MAC `AA:BB:CC:DD:EE:FF` | `LinkVerb::kWhitelistAdd/Del` | 只写不读，结果见 `status.bt.whitelist` |
 | `bt.pair_next` | `0` `1` | 新：下次蓝牙启动时开配对窗口 | W5 定实现 |
 | `factory.sn` | 1–16 个 `[0-9A-Za-z-]` | 同控制台 `factory sn` | 需解锁 |
+| `factory.pn` | 13 位数字，或空串清除 | 同控制台 `factory pn` | 需解锁；`caps` 为 `{"maxLen":13}`。`config` 超长时最后才省略本键，此时以 `status.hw.pn` 为准 |
 | `gnss.gga_gate.enabled` | `0` `1` | `GnssSubVerb::kSetGgaGate`（Q1） | GGA 质量门控开关，默认 `0`，保存到 NVS |
 | `gnss.gga_gate.min_sats` | `0`–`40` 十进制整数 | `GnssSubVerb::kSetGgaGate`（Q1） | 默认 `8`；越界或带前导零返回 `bad_value` |
 
@@ -362,6 +363,7 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 | `pn` | string（可选） | 16 B 定长 PN 字段截断至首个 `0x00` 字节；空时省略；不可打印 ASCII（`< 0x20` 或 `> 0x7E`）替换为 `?` |
 | `flags` | uint8 | `HardwareReport::flags`（`PnFlag` 按位或，bit 7 `kReported` 恒为 1） |
 | `cellular`、`oled`、`radio`、`tilt` | string | 组件统一状态名（取自 `componentStateName()`）：`not_built`、`not_installed`、`fault`、`running`（越界为 `unknown`） |
+| `faults` | string[]（可选） | 启动失败而被跳过的组件，无故障时省略。名称：`board`、`power_hold`、`console`、`debug`、`storage`、`gnss`、`cellular`、`oled`、`indicator`、`power`、`rtcm`、`radio`；只追加，未知名称原样显示 |
 
 ### 11.1 差分与帧长顺延
 

@@ -39,7 +39,7 @@
 - 新增启动步骤 **`identify`**，位于 `kBootSteps` 第一位（`power` 之前），原因：`power` 及之后的步骤都要按板驱动引脚。
   `identify` 先调用 `installDirectLog()`（从 `stepPower` 前移），再读 GPIO35、匹配配置表、打 I `board <名称> id=<mV> mV`；
   成功后只设置 §2.5 的安全输出电平，其余输出脚不动。
-- 识别失败（未知窗口或 ADC 失败）：打 E `board unknown id=<mV> mV`，步骤返回 kFail → 现有降级路径进 console-only。
+- 识别失败（未知窗口或 ADC 失败）：打 E `board unknown id=<mV> mV`，步骤返回 kFail。2026-12-24 起不再进 console-only，按无外设板型继续启动，保留蓝牙与 Wi-Fi OTA（ADR-0011 §7.2）。
   不做电源保持、不驱动任何板级输出；电池供电时松开按键即断电，USB 供电时控制台可用于诊断。
   这是有意的：错误的引脚表比关机更危险。
 - 结果存入 `AppContext`（`const board::Profile *`，constinit 表内指针，启动后只读），各模块通过访问函数读取。
@@ -79,7 +79,7 @@ P2 无保持脚。GPIO4（`TELL_MCU_KEY`）经 Q16 模拟按键按下，电源�
 读回电源通路状态（V2.7 `P2_V2.7.ino` setup：`TELL_MCU_KEY=HIGH; while(analogRead(ON_OFF_ADC) < 2000); TELL_MCU_KEY=LOW`）。
 
 - 开机：GPIO4 输出高 → 每 10 ms 读一次 GPIO25（ADC2，12 dB，校准换算 mV）→ 连续 3 次 ≥ `senseOnMv` 视为保持成功 →
-  GPIO4 拉低。超时 `holdTimeoutMs` 未成功：GPIO4 拉低，打 E，`power` 步返回 kFail（降级）。V2.7 无超时，此处必须有。
+  GPIO4 拉低。超时 `holdTimeoutMs` 未成功：GPIO4 拉低，打 E，`power` 步返回 kFail（记录后继续启动，ADR-0011 §7.2）。V2.7 无超时，此处必须有。
 - 参数（v1.41）：`senseOnMv = 1600`（V2.7 阈值 2000/4095 @ Arduino 默认 11 dB 约 1.6–1.7 V，**待 HIL 校准**），
   `holdTimeoutMs = 5000`，GPIO25 读取期间保持输入、不上下拉。
 - ADC2 与 Wi-Fi 冲突；本固件不开 Wi-Fi，且读取只在启动早期，蓝牙启动前完成。

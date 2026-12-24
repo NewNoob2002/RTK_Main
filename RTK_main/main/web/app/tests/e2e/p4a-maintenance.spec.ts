@@ -65,6 +65,30 @@ test.describe("E-15/E-24/E-33 Factory serial and reset", () => {
         await expect(page.locator("#connection")).toHaveText("Rebooting");
     });
 
+    test("edits the PN per digit, writes it and restores the previous value", async ({ page, scenarioOrigin }) => {
+        await open(page, scenarioOrigin, "system/factory");
+        await expect(page.getByLabel("Full PN", { exact: true })).toBeHidden();
+        await unlock(page);
+        const whole = page.getByLabel("Full PN", { exact: true });
+        const write = page.getByRole("button", { name: "Write PN" });
+        await expect(whole).toHaveValue("1221160311112");
+        await expect(write).toBeDisabled();
+        await page.getByLabel("GNSS board · digit 5–6").selectOption({ label: "17 · UM982" });
+        await expect(whole).toHaveValue("1221170311112");
+        await whole.fill("12211703");
+        await expect(page.getByText("Enter all 13 digits.")).toBeVisible();
+        await expect(write).toBeDisabled();
+        await whole.fill("1221990311112");
+        await expect(page.getByText("Undefined code (99)")).toBeVisible();
+        await whole.fill("1221170311112");
+        await write.click();
+        await expect(page.getByText("Saved PN · 1221170311112")).toBeVisible();
+        await page.getByRole("button", { name: "Restore previous PN" }).click();
+        await expect(whole).toHaveValue("1221160311112");
+        await write.click();
+        await expect(page.getByText("Saved PN · 1221160311112")).toBeVisible();
+    });
+
     test("disconnect clears authorization and reconnecting requires unlock again", async ({ page, scenarioOrigin }) => {
         let client: WebSocketRoute | undefined;
         await page.routeWebSocket("**/ws", (socket) => { client = socket; socket.connectToServer(); });

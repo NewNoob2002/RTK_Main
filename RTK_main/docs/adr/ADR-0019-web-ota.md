@@ -86,7 +86,8 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
   回滚由 **bootloader** 执行：已在用的板子须用串口刷一次新 bootloader 才具备回滚能力；
   旧 bootloader 下 OTA 仍可用，只是新镜像启动失败时不会自动回退（HIL 须覆盖新 bootloader）。
 - 启动时若运行镜像状态为 `pending_verify`：
-  - 启动步骤出现启动失败回退（`BootFlow` 现有失败路径）→ 立即 `esp_ota_mark_app_invalid_rollback_and_reboot()`；
+  - 公共基础或当前射频启动失败（ADR-0011 §7.2）→ 立即 `esp_ota_mark_app_invalid_rollback_and_reboot()`；
+  - 单个可跳过组件（GNSS、4G、屏幕等）失败**不触发回滚**（2026-12-24 修订）：否则硬件已损坏的设备每次升级都会被回滚，永远无法更新。代价是新固件若只弄坏某个组件，不会自动回退，须看 `status.hw.faults` 后手动回滚；
   - 否则在启动完成后连续运行 `RTK_OTA_VALID_DELAY_S`（Kconfig，默认 30 s），并在达到延时后采样当前活跃执行器（`kLink` / `kIo` / `kNet`）的 `stats().rounds` 基线，确认全部活跃执行器均实际推进至少一轮（`executorsProgressed`，2026-12-20 PR #17 增补）→ `esp_ota_mark_app_valid_cancel_rollback()`，打 I 日志；若活跃执行器停滞超过 5 s 则记录一次 W 日志并持续延后确认；
   - 这段时间内 panic/看门狗/掉电复位 → bootloader 把它标为 `aborted` 并回到旧槽。
   - 充电待机（B2 `BootMode::kChargeStandby`）下同样计时确认（该模式只跑少量模块，启动正常且活跃执行器推进即视为可用）。

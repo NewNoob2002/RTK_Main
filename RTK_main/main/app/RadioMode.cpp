@@ -71,6 +71,8 @@ const char *radioReasonName(std::optional<RadioReason> reason) noexcept
         return "idle";
     case RadioReason::kUi:
         return "ui";
+    case RadioReason::kBootFault:
+        return "boot-fault";
     default:
         return "unknown";
     }
@@ -82,7 +84,7 @@ uint32_t encodeRadioRecord(RadioMode mode, RadioReason reason) noexcept
     const auto modeValue = static_cast<uint32_t>(mode);
     const auto reasonValue = static_cast<uint32_t>(reason);
     if (modeValue > static_cast<uint32_t>(RadioMode::kWifiConfig) ||
-        reasonValue > static_cast<uint32_t>(RadioReason::kUi)) {
+        reasonValue > static_cast<uint32_t>(RadioReason::kBootFault)) {
         return 0U;
     }
     const uint32_t payload =
@@ -96,7 +98,7 @@ RadioSelection decodeRadioRecord(uint32_t record) noexcept
     const uint32_t reason = (record >> kReasonShift) & kNibbleMask;
     if ((record >> kMagicShift) != kMagic || (record & kByteMask) != recordCrc(record) ||
         mode > static_cast<uint32_t>(RadioMode::kWifiConfig) ||
-        reason > static_cast<uint32_t>(RadioReason::kUi)) {
+        reason > static_cast<uint32_t>(RadioReason::kBootFault)) {
         return {};
     }
     // 上面的范围检查保证转换到两个 uint8_t 枚举安全。

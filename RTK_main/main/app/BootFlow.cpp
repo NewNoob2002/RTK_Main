@@ -4,7 +4,9 @@
 #include "app/App.hpp"
 #include "modules/system/BufferMeasurements.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +31,7 @@
 #include "app/BootBuffers.hpp"
 #include "NvsStore.h"
 #include "NvsStoreBoot.h"
+#include "app/BootFaults.hpp"
 #include "app/BootReport.hpp"
 #include "app/BootReasons.hpp"
 #include "app/ConsoleProfile.hpp"
@@ -358,16 +361,44 @@ app::BootResult stepDebug(app::BootCtx &ctx) noexcept
 #endif
 }
 
-/** @brief 在临时任务栈校验启动证书。 @param arg: 等待完成的启动任务句柄。 */
-void loadCaTask(void *arg) noexcept
+/** 证书加载完成标志；静态存储，等待超时后迟到的任务仍可安全写入。 */
+constinit std::atomic<bool> s_ca_loaded{false};
+
+/** @brief 在临时任务栈校验启动证书，完成后置 s_ca_loaded。 */
+void loadCaTask(void * /*arg*/) noexcept
 {
     app::ca::load();
 #if defined(CONFIG_RTK_CONSOLE_PROFILE_DEV)
     FW_LOGI(fw::TraceCat::kSys, "ca_load stack_hwm=%u B",
             static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
 #endif
-    xTaskNotifyGive(static_cast<TaskHandle_t>(arg));
+    s_ca_loaded.store(true, std::memory_order_release);
     vTaskDelete(nullptr);
+}
+
+/**
+ * @brief 在临时任务中加载启动证书，并在有限时间内等待完成
+ * @note 仅启动任务，至多阻塞 3 s，非 ISR。
+ */
+void loadCaBounded() noexcept
+{
+    // 与蓝牙证书作业同用 4 KiB 栈并显式绑核 core 0（同 main 任务），避免 mbedTLS 共用 main 栈。
+    // 等待有上限：证书异常不得挡住启动，未完成时 CaStore 按“无证书”拒绝 TLS。
+    constexpr uint32_t kCaStackBytes = 4096U;
+    constexpr uint32_t kCaWaitMs = 3000U;
+    if (xTaskCreatePinnedToCore(&loadCaTask, "ca_load", kCaStackBytes, nullptr,
+                                tskIDLE_PRIORITY + 1U, nullptr, 0) == pdPASS) {
+        const TickType_t begin = xTaskGetTickCount();
+        while (!s_ca_loaded.load(std::memory_order_acquire)) {
+            if ((xTaskGetTickCount() - begin) >= pdMS_TO_TICKS(kCaWaitMs)) {
+                FW_LOGW(fw::TraceCat::kSys, "CA startup load: still running, boot continues");
+                break;
+            }
+            vTaskDelay(1U);
+        }
+    } else {
+        FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
+    }
 }
 
 /**
@@ -378,17 +409,7 @@ void loadCaTask(void *arg) noexcept
 app::BootResult stepStorage(app::BootCtx &ctx) noexcept
 {
     if (fw::isOk(app::appContext().storage.init())) {
-        // 与蓝牙证书作业同用 4 KiB 栈并显式绑核 core 0（同 main 任务），避免 mbedTLS 共用 main 栈，
-        // 且用任务通知代替栈上信号量消除 SMP 销毁竞态。
-        constexpr uint32_t kCaStackBytes = 4096U;
-        (void)ulTaskNotifyTake(pdTRUE, 0);
-        if (xTaskCreatePinnedToCore(&loadCaTask, "ca_load", kCaStackBytes,
-                                    xTaskGetCurrentTaskHandle(), tskIDLE_PRIORITY + 1U, nullptr,
-                                    0) == pdPASS) {
-            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        } else {
-            FW_LOGW(fw::TraceCat::kSys, "CA startup load: task allocation failed");
-        }
+        loadCaBounded();
         return app::BootResult::kOk;
     }
     ctx.reason = app::boot_reason::kStorageInit;
@@ -523,10 +544,13 @@ app::BootResult stepStarted(app::BootCtx &ctx) noexcept
     ctx.stopRequired = true;
     markTraceLaunched(ctx);
     markOledLaunched(ctx);
-    if (!app::waitStarted(ctx.launched)) {
-        ctx.stopRequired = true;
+    if (!app::waitStarted(app::taskBit(app::BootTask::kLink), app::kCoreStartWaitMs)) {
         ctx.reason = app::boot_reason::kTaskStartTimeout;
         return app::BootResult::kFail;
+    }
+    if (!app::waitStarted(ctx.launched, app::kOptionalStartWaitMs)) {
+        // 各组件的失败已在对应步骤记录；此处不等迟到的任务，放行后它们自行进入轮询。
+        FW_LOGW(fw::TraceCat::kSys, "optional tasks not ready, boot continues");
     }
     if (self.bootPhase.load(std::memory_order_acquire) != app::BootPhase::kStarting) {
         // 消费者在看门狗路径放弃了放行等待；不再进入 kRunning，按停机处理。
@@ -545,6 +569,17 @@ constexpr std::array kBootSteps{
 };
 #undef BOOT_STEP
 static_assert(kBootSteps.size() <= app::kMaxBootSteps);
+// 每个可跳过的步骤都要能上报，否则失败只留在启动日志里；例外项没有对应组件或由模块结果覆盖。
+static_assert([] {
+    for (const auto &step : kBootSteps) {
+        const std::string_view name{step.name};
+        const bool exempt = name == "banner" || name == "radio" || name == "system";
+        if (step.onFail == app::OnFail::kContinue && !exempt && app::faultForStep(name) == 0U) {
+            return false;
+        }
+    }
+    return true;
+}());
 
 constinit std::array<app::BootRecord, std::size(kBootSteps)> s_boot_records{};
 size_t s_boot_executed{};
@@ -601,6 +636,10 @@ void attachDebugLog() noexcept
  */
 void printBluetoothSummary(const app::AppContext &self, const app::SystemStatus &system) noexcept
 {
+    if (!system.btReady) {
+        FW_LOGW(fw::TraceCat::kSys, "bluetooth unavailable, running without radio");
+        return;
+    }
     const auto sessions = self.data.sessions.read();
     const auto link = self.data.linkStatus.read();
     FW_LOGI(fw::TraceCat::kSys, "storage online, SN %s, whitelist %u", system.sn.data(),
@@ -627,7 +666,7 @@ void printBluetoothSummary(const app::AppContext &self, const app::SystemStatus 
  */
 void printGnssSummary(const app::AppContext &self) noexcept
 {
-    if (self.bootMode == app::board::BootMode::kNormal && !self.recoveryMode) {
+    if (self.ioExecutor != nullptr && self.ioExecutor->running()) {
         const auto gnss = self.data.gnssStatus.read();
         // 状态槽尚未被 GNSS 模块 poll 刷新时回落到 Kconfig 默认波特率。
         const uint32_t baud = gnss.hostBaud != 0U
@@ -671,6 +710,26 @@ void printBootSummary(std::span<const app::BootRecord> records) noexcept
             static_cast<unsigned>((freeHeap % kBytesPerKb) * kTenthsPerKb / kBytesPerKb));
 }
 
+/**
+ * @brief 逐条记录失败的启动步骤
+ * @param records: 已执行的启动步骤记录
+ * @retval 失败步骤对应的 BootFault 掩码
+ * @note 仅启动任务，非 ISR。
+ */
+uint32_t reportBootFailures(std::span<const app::BootRecord> records) noexcept
+{
+    uint32_t faults = 0U;
+    for (const app::BootRecord &record : records) {
+        if (record.result != app::BootResult::kFail) {
+            continue;
+        }
+        faults |= app::faultForStep(record.name);
+        FW_LOGE(fw::TraceCat::kSys, "boot step %s failed: %s", record.name,
+                record.reason != nullptr ? record.reason : "see log above");
+    }
+    return faults;
+}
+
 } // namespace
 
 namespace app {
@@ -694,22 +753,25 @@ void AppContext::boot() noexcept
     ctx.faultStep = kFaultStep;
     s_boot_executed = runBootSteps(kBootSteps, ctx, s_boot_records);
     const auto executed = std::span{s_boot_records}.first(s_boot_executed);
-    bool consoleReached = false;
-    for (const BootRecord &record : executed) {
-        consoleReached = consoleReached || std::string_view{record.name} == "console";
-        if (record.result != BootResult::kFail) {
-            continue;
+    const uint32_t faults = reportBootFailures(executed);
+    // 只有 kDegrade 步骤失败才会停止步骤表，因此失败的末项即不可跳过的故障。
+    if (executed.back().result == BootResult::kFail &&
+        kBootSteps[s_boot_executed - 1U].onFail == OnFail::kDegrade) {
+        if (const auto radio = bootFallbackRadio(); radio.has_value()) {
+            FW_LOGE(fw::TraceCat::kSys, "restarting in %s mode to keep OTA reachable",
+                    radioModeName(*radio));
+            requestRadioMode(*radio, RadioReason::kBootFault);
         }
-        if (record.reason != nullptr) {
-            FW_LOGE(fw::TraceCat::kSys, "boot step %s failed: %s, console-only", record.name,
-                    record.reason);
-        } else {
-            FW_LOGE(fw::TraceCat::kSys, "boot step %s failed, console-only", record.name);
-        }
+        FW_LOGE(fw::TraceCat::kSys, "boot degraded, console-only");
+        const bool consoleReached =
+            std::ranges::any_of(executed, [](const BootRecord &record) noexcept {
+                return std::string_view{record.name} == "console";
+            });
         finishDegradedConsole<kConsoleProfile, &initConsole, &attachDebugLog, &runConsole>(
             consoleReached);
         return;
     }
+    data.bootFaults.store(faults | moduleFaults(), std::memory_order_release);
     printBootSummary(executed);
     if (kBootVerbose) {
         printBootTable(executed);

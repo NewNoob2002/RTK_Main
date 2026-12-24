@@ -95,7 +95,7 @@
 | 旧字段 | 地址/宽度 | 新键 | 换算与校验 |
 | --- | --- | --- | --- |
 | SN | 200 / 16 | `fac/sn` + `facbk/sn` | 可见 ASCII；与 `factory.sn` 同一校验 |
-| PN | 216 / 16 | `fac/pn` + `facbk/pn`（现 `rtk/pn` 迁入 `fac`） | 原文保存，不解析（§2.7） |
+| PN | 216 / 16 | `fac/pn` + `facbk/pn`（现 `rtk/pn` 迁入 `fac`） | 原文保存（§2.7）；可经手机 `0x08`、网页或控制台 `factory pn` 改写 |
 | GPS/BDS/GLO/GAL 开关 | 300–303 / 各 1 | `gnss.const.gps/bds/glo/gal` | ~~0/1；其他值未设置~~ 不迁移（2026-11-26 修订） |
 | GGA/GSA/GSV/GST/RMC 频率 | 304–308 / 各 1 | `gnss.out.gga/gsa/gsv/gst/rmc` | ~~旧值：正数 = Hz，0 = 关（旧固件把负值当 0）。换算为周期 ms = 1000/Hz；按当前 `gnss.rate` 对齐，不能整除的取最近合法值并计入“非法”~~ 不迁移（2026-11-26 修订） |
 | 截止高度角 | 310 / int32 | `gnss.cutoff` | ~~1–90；旧固件 ≤0 用 15~~ 不迁移（2026-11-26 修订） |

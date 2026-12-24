@@ -198,7 +198,8 @@ void fillGnssFixStatus(const data::GnssFix &position, web_cfg::GnssWebStatus &gn
 [[gnu::noinline]] void sampleHwStatus(const data::DataCenter &data,
                                       web_cfg::StatusSnapshot &snap) noexcept
 {
-    snap.hw = web_cfg::makeHwStatus(data.phonePn.read(), readHardwareReport(data));
+    snap.hw = web_cfg::makeHwStatus(data.phonePn.read(), readHardwareReport(data),
+                                    data.bootFaults.load(std::memory_order_acquire));
 }
 
 /** @brief 根据首帧是否包含 hw 更新状态基线（超长顺延时清空 hw 供下一拍补发）。 @param[out] baseline: 槽位保存的上次快照。 @param status: 本拍快照。 @param hwSent: 本帧是否含 hw。 */

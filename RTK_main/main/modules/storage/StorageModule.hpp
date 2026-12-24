@@ -419,6 +419,13 @@ private:
      */
     void setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     /**
+     * @brief 同步保存 PN 并发布，失败时保留原值
+     * @param cmd: 参数为 13 位数字，空参数表示清除
+     * @param[out] result: 写入结果，detail 为 NVS 错误码
+     * @note 仅 kLink，可等待 NVS，非 ISR。
+     */
+    void setPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
+    /**
      * @brief  处理 net.enable/apn/user/pass 设置（ADR-0021 §2.7）
      * @param  cmd: kSetNetEnable/Apn/User/Pass 命令
      * @param[out] result: 成功仅在 NVS 已提交后返回 kOk

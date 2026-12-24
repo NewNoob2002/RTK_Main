@@ -34,6 +34,7 @@ const TEXT = [
     { key: "bt.wl.add", min: 17, max: 17, valid: MAC, invalid: ["gg:bb:cc:dd:00:ff", "aa-bb-cc-dd-00-ff"], clearBy: "status:bt" },
     { key: "bt.wl.del", min: 17, max: 17, valid: MAC, invalid: ["A:bb:cc:dd:ee:ff", "aabbccddeeff"], clearBy: "status:bt" },
     { key: "factory.sn", min: 1, max: 16, valid: "P2-001", invalid: ["", "x".repeat(17), "SN_001"], clearBy: "config" },
+    { key: "factory.pn", min: 0, max: 13, valid: "1221160311112", invalid: ["122116031111", "12211603111121", "122116031111A"], clearBy: "config" },
     { key: "net.apn", min: 0, max: 31, valid: "data.apn", invalid: ['a"b', "a\\b"], clearBy: "config" },
     { key: "net.user", min: 0, max: 31, valid: "modem:user", invalid: ['a"b', "a\\b"], clearBy: "config" },
     { key: "net.pass", min: 0, max: 31, valid: "p@ss:!", invalid: ['a"b', "a\\b"], clearBy: "ack" },
@@ -89,8 +90,9 @@ describe("V1 setting schema", () => {
         ({ key, min, max, valid, invalid, clearBy }) => {
             const setting = requireSetting(key);
             expect(setting).toMatchObject({ cap: key, clearBy, domain: { kind: "text", min, max } });
-            const first = min === 17 ? MAC : "A".repeat(min);
-            const last = min === 17 ? MAC : "A".repeat(max);
+            const fill = key === "factory.pn" ? "9" : "A";
+            const first = min === 17 ? MAC : fill.repeat(min);
+            const last = min === 17 ? MAC : fill.repeat(max);
             for (const value of [valid, first, last]) {
                 expect(validSettingValue(setting, value)).toBe(true);
                 expect(settingError({ [key]: true }, undefined, key, value)).toBeUndefined();

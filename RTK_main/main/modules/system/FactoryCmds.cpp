@@ -112,6 +112,35 @@ int cmdLock(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
 }
 
 /**
+ * @brief 提交一个工厂设置键并输出失败原因
+ * @param key: 设置键名
+ * @param value: 文本值
+ * @retval true 已保存
+ * @retval false 提交或写入失败，已输出 ERR
+ * @note 仅 console REPL 任务；可等待执行器与 NVS，非 ISR。
+ */
+bool submitFactory(const char *key, std::string_view value) noexcept
+{
+    fw::CommandResult result{};
+    settings::Error err = settings::Error::kOk;
+    if (submitSetting(key, value, factoryUnlocked(), kCommandTimeoutMs, result, err)) {
+        return true;
+    }
+    if (err == settings::Error::kTimeout) {
+        static_cast<void>(cli::fail("no response"));
+    } else if (err == settings::Error::kUnsupported) {
+        static_cast<void>(cli::fail("settings unavailable"));
+    } else if (err == settings::Error::kLocked) {
+        static_cast<void>(cli::fail("locked (factory unlock <key>)"));
+    } else if (result.status != fw::Result::kOk) {
+        static_cast<void>(report(key, result));
+    } else {
+        static_cast<void>(cli::fail("invalid argument"));
+    }
+    return false;
+}
+
+/**
  * @brief 查询或保存设备序列号
  * @param argc: 命令参数个数（含动词）
  * @param argv: 命令参数数组
@@ -142,25 +171,34 @@ int cmdSn(void * /*ctx*/, int argc, char **argv) noexcept
     if (!validSn) {
         return cli::fail("bad sn (1-%u bytes)", static_cast<unsigned>(NVS_STORE_SN_MAX));
     }
-    fw::CommandResult result{};
-    settings::Error err = settings::Error::kOk;
-    if (!submitSetting("factory.sn", sn, factoryUnlocked(), kCommandTimeoutMs, result, err)) {
-        if (err == settings::Error::kTimeout) {
-            return cli::fail("no response");
-        }
-        if (err == settings::Error::kUnsupported) {
-            return cli::fail("settings unavailable");
-        }
-        if (err == settings::Error::kLocked) {
-            return cli::fail("locked (factory unlock <key>)");
-        }
-        if (result.status != fw::Result::kOk) {
-            static_cast<void>(report("factory sn", result));
-            return cli::kCmdFail;
-        }
-        return cli::fail("invalid argument");
+    if (!submitFactory("factory.sn", sn)) {
+        return cli::kCmdFail;
     }
     cli::outPrintf("sn saved; reboot to apply\n");
+    return 0;
+}
+
+/**
+ * @brief 保存或清除产品编码（PN）
+ * @param argc: 命令参数个数（含动词）
+ * @param argv: 命令参数数组
+ * @retval 0 命令成功
+ * @retval 非零 参数、状态、提交或执行失败，已输出 ERR
+ * @note 仅 console REPL 任务；可等待输出或执行器，非 ISR。
+ */
+int cmdPn(void * /*ctx*/, int argc, char **argv) noexcept
+{
+    if (!requireUnlocked()) {
+        return cli::kCmdFail;
+    }
+    if ((argc != static_cast<int>(kTwoArgs)) || (argv == nullptr)) {
+        return cli::fail("usage: factory pn <13 digits|clear>");
+    }
+    const std::string_view arg{std::span<char *const>(argv, kTwoArgs)[1]};
+    if (!submitFactory("factory.pn", arg == "clear" ? std::string_view{} : arg)) {
+        return cli::kCmdFail;
+    }
+    cli::outPrintf("pn saved; see 'status sys' for the hardware check\n");
     return 0;
 }
 
@@ -335,12 +373,13 @@ int cmdWebReset(void *, int argc, char **) noexcept
 #endif
 }
 
-constexpr std::array<cli::Verb, 12U> kFactoryVerbs{{
+constexpr std::array<cli::Verb, 13U> kFactoryVerbs{{
     {"status", nullptr, "show lock state", cmdStatus},
     {"erase", "yes", "erase user and factory NVS, then restart", cmdErase},
     {"unlock", "<key>", "unlock factory commands until reboot", cmdUnlock},
     {"lock", nullptr, "lock factory commands", cmdLock},
     {"sn", "<value>", "write device SN (1-16 chars, reboot to apply)", cmdSn},
+    {"pn", "<13 digits|clear>", "write product part number", cmdPn},
     {"wl-add", "<MAC>", "add alarm MAC to whitelist", cmdWlAdd},
     {"wl-del", "<MAC>", "remove alarm MAC from whitelist", cmdWlDel},
     {"wl-clear", nullptr, "clear alarm whitelist", cmdWlClear},

@@ -253,9 +253,10 @@ bool writeSettingCap(web::JsonWriter &writer, const settings::Service &service,
         if (!service.domain(spec.id, domain) || !domain.supported || !service.get(spec.id, value)) {
             return true;
         }
-        if (!isCellular &&
-            value.kind != (spec.type == settings::KeyKind::kBool ? settings::ValueKind::kBool
-                                                                 : settings::ValueKind::kInt)) {
+        const auto expected = spec.type == settings::KeyKind::kBool   ? settings::ValueKind::kBool
+                              : spec.type == settings::KeyKind::kText ? settings::ValueKind::kString
+                                                                      : settings::ValueKind::kInt;
+        if (!isCellular && value.kind != expected) {
             return true;
         }
     } else {
@@ -329,6 +330,19 @@ bool writeFenceGroup(web::JsonWriter &writer, const FenceWebStatus &fence) noexc
            writer.endNested();
 }
 
+/** @brief 编码启动失败的组件名。 @param writer: JSON 编码器。 @param faults: BootFault 掩码。 @retval 是否成功。 @note 无故障时省略该字段；独立栈帧，名称表不并入 buildStatusFrame。 */
+[[gnu::noinline]] bool writeFaults(web::JsonWriter &writer, uint32_t faults) noexcept
+{
+    std::array<std::string_view, kBootFaultNames.size()> names{};
+    size_t count = 0U;
+    for (size_t i = 0U; i < kBootFaultNames.size(); ++i) {
+        if ((faults & faultBit(static_cast<BootFault>(i))) != 0U) { // i 小于枚举项数，转换安全。
+            names[count++] = kBootFaultNames[i];
+        }
+    }
+    return count == 0U || writer.writeStringArray("faults", std::span{names}.first(count));
+}
+
 /** @brief 编码硬件与 PN 比对状态组。 @param writer: JSON 编码器。 @param hw: 硬件状态快照。 @retval 是否成功。 @note pn 为空时省略该字段。 */
 bool writeHwGroup(web::JsonWriter &writer, const HwWebStatus &hw) noexcept
 {
@@ -340,13 +354,14 @@ bool writeHwGroup(web::JsonWriter &writer, const HwWebStatus &hw) noexcept
            writer.writeString("cellular", board::componentStateName(hw.cellular)) &&
            writer.writeString("oled", board::componentStateName(hw.oled)) &&
            writer.writeString("radio", board::componentStateName(hw.radio)) &&
-           writer.writeString("tilt", board::componentStateName(hw.tilt)) && writer.endNested();
+           writer.writeString("tilt", board::componentStateName(hw.tilt)) &&
+           writeFaults(writer, hw.faults) && writer.endNested();
 }
 
 } // namespace
 
 HwWebStatus makeHwStatus(std::span<const uint8_t, board::pn::kFieldBytes> rawPn,
-                         const board::HardwareReport &report) noexcept
+                         const board::HardwareReport &report, uint32_t faults) noexcept
 {
     HwWebStatus hw{
         .flags = report.flags,
@@ -354,6 +369,7 @@ HwWebStatus makeHwStatus(std::span<const uint8_t, board::pn::kFieldBytes> rawPn,
         .oled = report.oled,
         .radio = report.radio,
         .tilt = report.tilt,
+        .faults = faults,
     };
     for (const uint8_t byte : rawPn) {
         if (byte == 0U) {
@@ -562,14 +578,16 @@ size_t buildConfigFrame(const settings::Service &service, std::span<char> out) n
 {
     web::JsonWriter writer{};
     // v1 只接收单帧全量快照。长蜂窝字段挤占预算时按整组回退，不能让握手一直等待空帧。
-    const auto encode = [&](settings::KeyId last) noexcept {
+    const auto encode = [&](settings::KeyId last, bool withPn = true) noexcept {
         writer.clear();
         bool ok = writer.beginObject() && writer.writeString("t", "config");
         bool gateOpen = false;
         constexpr std::string_view kGatePrefix = "gnss.gga_gate.";
         service.forEach([&](const settings::KeySpec &spec) noexcept {
             settings::Value value{};
-            if (!ok || spec.id > last || (spec.access & settings::access::kWeb) == 0U ||
+            // PN 编号排在告警组之后，但网页要靠它确认写入，只在最后一档才省略。
+            const bool included = spec.id == settings::kFactoryPn ? withPn : spec.id <= last;
+            if (!ok || !included || (spec.access & settings::access::kWeb) == 0U ||
                 !service.get(spec.id, value)) {
                 return;
             }
@@ -588,7 +606,7 @@ size_t buildConfigFrame(const settings::Service &service, std::span<char> out) n
         return ok;
     };
     if (encode(settings::kSpkVibrate) || encode(settings::kNetLostMask) ||
-        encode(settings::kNtripRev2)) {
+        encode(settings::kNtripRev2) || encode(settings::kNtripRev2, false)) {
         return writer.finish(out);
     }
     return 0U;

@@ -11,6 +11,7 @@ import { dialog } from "../ui/components/overlays";
 import { listen } from "../ui/components/shared";
 import { h } from "../ui/dom";
 import type { PageContext } from "./context";
+import { partNumberCard } from "./factory-pn";
 import { deviceReady, requestMessage } from "./system";
 
 const SN = "factory.sn";
@@ -186,5 +187,6 @@ export function factory(ctx: PageContext) {
         scope.add(store.subscribe(slice, render));
     }
     render();
-    return { el: h("div", { attrs: { class: "page-stack" } }, [...panels.map(({ el }) => el), confirmation.el]), controls };
+    return { el: h("div", { attrs: { class: "page-stack" } },
+        [panels[0]!.el, partNumberCard(ctx).el, panels[1]!.el, confirmation.el]), controls };
 }

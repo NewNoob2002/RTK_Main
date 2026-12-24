@@ -11,6 +11,7 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "app/BootFaults.hpp"
 #include "app/HardwareStatus.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
@@ -126,6 +127,14 @@ void printHardwareStatus(const data::DataCenter &data) noexcept
     cli::printKv("hw", "cellular=%s oled=%s radio=%s tilt=%s",
                  board::componentStateName(report.cellular), board::componentStateName(report.oled),
                  board::componentStateName(report.radio), board::componentStateName(report.tilt));
+    const uint32_t faults = data.bootFaults.load(std::memory_order_acquire);
+    for (size_t i = 0U; i < kBootFaultNames.size(); ++i) {
+        if ((faults & faultBit(static_cast<BootFault>(i))) != 0U) { // i 小于枚举项数，转换安全。
+            // 组件名均为短字面量，长度转 int 无损。
+            cli::printKv("boot_fault", "%.*s (skipped, see 'sys boot')",
+                         static_cast<int>(kBootFaultNames[i].size()), kBootFaultNames[i].data());
+        }
+    }
 }
 
 } // namespace

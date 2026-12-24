@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "cli/Console.hpp"
@@ -96,7 +97,7 @@ void runConsole() noexcept;
  * @param launched: 已创建任务位掩码，任务创建成功即追加 IO 位
  * @retval nullptr 启动成功
  * @retval 非空 IO 初始化、任务创建或模块启动失败原因
- * @note 仅启动任务；等待屏障可阻塞至 5 s，非 ISR。
+ * @note 仅启动任务；等待屏障至多 kOptionalStartWaitMs，非 ISR。
  */
 [[nodiscard]] const char *startIo(std::span<StackType_t> ioStack, uint32_t &launched) noexcept;
 #endif
@@ -108,19 +109,39 @@ void runConsole() noexcept;
  * @param launched: 已创建任务位掩码，任务创建成功即追加 net 位
  * @retval nullptr 启动成功
  * @retval 非空 初始化、关机参与者登记、任务创建或模块启动失败原因
- * @note 仅启动任务；等待屏障可阻塞至 5 s，非 ISR。
+ * @note 仅启动任务；等待屏障至多 kOptionalStartWaitMs，非 ISR。
  */
 [[nodiscard]] const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBlockMem,
                                    uint32_t &launched) noexcept;
 
+/** 公共基础（链路任务）到达启动屏障的等待上限。 */
+inline constexpr uint32_t kCoreStartWaitMs = 5000U;
+/** 可跳过组件到达启动屏障的等待上限；正常为数毫秒，超时只记录故障，迟到的任务在放行后自行加入。 */
+inline constexpr uint32_t kOptionalStartWaitMs = 500U;
+
 /**
  * @brief 等待指定任务到达启动屏障
  * @param bits: 要等待的任务位掩码
+ * @param timeoutMs: 等待上限
  * @retval true 指定任务全部到达
- * @retval false 等待达到 5 s 上限
+ * @retval false 等待达到上限
  * @note 仅启动任务，可阻塞，非 ISR。
  */
-[[nodiscard]] bool waitStarted(uint32_t bits) noexcept;
+[[nodiscard]] bool waitStarted(uint32_t bits, uint32_t timeoutMs) noexcept;
+
+/**
+ * @brief 查询本次启动失败时可以回落的射频
+ * @retval 需要重启进入的射频；充电待机、恢复模式、未编入 Wi-Fi 或本次已是回落结果时为空
+ * @note 仅启动任务在射频选定后调用，非 ISR，不阻塞。
+ */
+[[nodiscard]] std::optional<RadioMode> bootFallbackRadio() noexcept;
+
+/**
+ * @brief 汇总未能启动的模块
+ * @retval BootFault 掩码；未创建执行器的板型不支持组件不计入
+ * @note 仅启动任务在各执行器启动后调用，非 ISR，不阻塞。
+ */
+[[nodiscard]] uint32_t moduleFaults() noexcept;
 
 /**
  * @brief 撤销启动：等待已启动任务停稳后停止 GNSS UART 与 SPP，并置 console-only；SEALED 块始终保留。

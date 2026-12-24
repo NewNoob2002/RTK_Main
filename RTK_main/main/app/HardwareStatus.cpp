@@ -2,6 +2,7 @@
 #include "app/HardwareStatus.hpp"
 
 #include "AppConfig.hpp"
+#include "app/BootFaults.hpp"
 #include "data/AppData.hpp"
 
 namespace app {
@@ -39,7 +40,11 @@ board::HardwareReport readHardwareReport(const data::DataCenter &data) noexcept
 #if RTK_GNSS_ENABLED
     observed.gnssModel = data.gnssStatus.read().model;
 #endif
-    observed.cellular = cellularPresence(data.netStatus.read());
+    // 启动失败的 4G 不会再发布链路状态，不能按“未开启”上报为正常。
+    const bool cellularFailed =
+        (data.bootFaults.load(std::memory_order_acquire) & faultBit(BootFault::kCellular)) != 0U;
+    observed.cellular =
+        cellularFailed ? board::Presence::kAbsent : cellularPresence(data.netStatus.read());
     observed.oled =
         data.uiEvents.oledActive() ? board::Presence::kPresent : board::Presence::kAbsent;
     const auto pn = data.phonePn.read();

@@ -25,6 +25,7 @@ extern "C" {
 #include "CaFixtures.hpp"
 #include "NvsPowerLossFuzzer.hpp"
 #include "driver/uart.h"
+#include "app/BootFaults.hpp"
 #include "app/HardwareStatus.hpp"
 #include "app/PowerRequests.hpp"
 #include "app/SettingsBackend.hpp"
@@ -3705,6 +3706,63 @@ void phoneNvsReadback()
     s_clock += 250U;
     static_cast<void>(context.bt_link.poll(s_clock));
     CHECK(s_restarts == 2U && s_user_erases == 1U);
+}
+
+/** @brief 验证 factory.pn 同步落盘、清除、拒绝非法值，并作废手机尚未落盘的旧 PN。 */
+void factoryPnWrite()
+{
+    auto &context = app::appContext();
+    auto &storage = context.storage;
+    context.data.init();
+    app::loadEarlyConfig(context, nvs_store_init());
+    CHECK(fw::isOk(storage.init()));
+    const auto send = [&storage](app::StorageVerb verb, std::string_view text) {
+        fw::Command cmd{};
+        cmd.target = app::id(app::ModuleKind::kStorage);
+        cmd.verb = app::verb(verb);
+        cmd.argLen = static_cast<uint8_t>(text.size());
+        std::copy(text.begin(), text.end(), cmd.args.begin());
+        fw::CommandResult result{};
+        storage.onCommand(cmd, result);
+        return result.status;
+    };
+    const auto stored = []() {
+        core::PhonePn raw{};
+        size_t len = raw.size();
+        CHECK(app::store::readBlob(app::store::kPhonePnKey, raw, len) == ESP_OK);
+        return raw;
+    };
+    const auto field = [](std::string_view text) {
+        core::PhonePn raw{};
+        std::copy(text.begin(), text.end(), raw.begin());
+        return raw;
+    };
+    // 手机写入先进入去抖队列，随后的工厂写入必须覆盖它且不被稍后的轮询改回。
+    std::string both(core::kPhoneSnPnBytes, '\0');
+    both.replace(0U, 7U, "P2A0001");
+    both.replace(core::kPhoneSnBytes, 13U, "1111111111111");
+    CHECK(fw::isOk(send(app::StorageVerb::kSetSnPn, both)));
+    CHECK(fw::isOk(send(app::StorageVerb::kSetPn, "1221160311112")));
+    CHECK(stored() == field("1221160311112")); // 应答成功即已落盘
+    s_clock += 10000U;
+    static_cast<void>(storage.poll(s_clock));
+    CHECK(stored() == field("1221160311112"));
+    CHECK(context.data.phonePn.read() == field("1221160311112"));
+
+    for (const std::string_view bad : {"122116031111", "12211603111121", "122116031111A"}) {
+        CHECK(send(app::StorageVerb::kSetPn, bad) == fw::Result::kInvalidArg);
+    }
+    CHECK(context.data.phonePn.read() == field("1221160311112"));
+    CHECK(fw::isOk(send(app::StorageVerb::kSetPn, "")));
+    CHECK(stored() == core::PhonePn{} && context.data.phonePn.read() == core::PhonePn{});
+
+    // 4G 启动失败必须上报为故障，不能当作“用户未开启”。
+    context.data.bootFaults.store(app::faultBit(app::BootFault::kCellular));
+    const auto *previous = context.boardProfile;
+    context.boardProfile = app::board::byId(app::board::BoardId::kP2V141);
+    CHECK(app::readHardwareReport(context.data).cellular == app::board::ComponentState::kFault);
+    context.boardProfile = previous;
+    context.data.bootFaults.store(0U);
 }
 
 /** @brief 验证 phone_json_ext_ 零初值下未设置读取、v0 路径落盘重读与 v1 往返。 */
@@ -9560,6 +9618,8 @@ int main(int argc, const char **raw_args)
         constexpr app::board::Profile kMissingHwVersion{.product = "TEST",
                                                         .hardwareVersion = nullptr};
         checkDevInfoProduct(&kMissingHwVersion, "TEST", "UNKNOWN", "NONE");
+    } else if (std::strcmp(argv[1], "factory_pn_write") == 0) {
+        factoryPnWrite();
     } else if (std::strcmp(argv[1], "hardware_status_cellular") == 0) {
         checkHardwareStatusAndFormat();
     } else if (std::strcmp(argv[1], "phone_snpn_hw_flags") == 0) {

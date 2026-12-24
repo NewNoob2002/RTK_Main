@@ -278,7 +278,33 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(55U, count);
+    TEST_ASSERT_EQUAL_size_t(56U, count);
+}
+
+/**
+ * @brief  校验 factory.pn：须解锁、不对 MQTT 与手机开放，只接受空串或 13 位数字
+ */
+void testFactoryPn()
+{
+    using settings::Caller;
+    using settings::Error;
+    MockBackendState st{};
+    settings::Service svc{};
+    bindMock(st, svc);
+    settings::Ticket t{};
+    constexpr const char *kPn = "1221160311112";
+    TEST_ASSERT_EQUAL(Error::kLocked, svc.set("factory.pn", kPn, Caller::kWeb, t, false));
+    TEST_ASSERT_EQUAL(Error::kLocked, svc.set("factory.pn", kPn, Caller::kMqtt, t, true));
+    TEST_ASSERT_EQUAL(Error::kLocked, svc.set("factory.pn", kPn, Caller::kPhone, t, true));
+    TEST_ASSERT_EQUAL(Error::kOk, svc.set("factory.pn", kPn, Caller::kWeb, t, true));
+    TEST_ASSERT_EQUAL_UINT8(settings::kSetPn, st.lastCmd.verb);
+    TEST_ASSERT_EQUAL_UINT8(settings::kPnDigits, st.lastCmd.argLen);
+    TEST_ASSERT_EQUAL_MEMORY(kPn, st.lastCmd.args.data(), settings::kPnDigits);
+    TEST_ASSERT_EQUAL(Error::kOk, svc.set("factory.pn", "", Caller::kConsole, t, true));
+    TEST_ASSERT_EQUAL_UINT8(0U, st.lastCmd.argLen);
+    for (const char *bad : {"122116031111", "12211603111121", "122116031111A", "1221160311 12"}) {
+        TEST_ASSERT_EQUAL(Error::kBadValue, svc.set("factory.pn", bad, Caller::kWeb, t, true));
+    }
 }
 
 /**
@@ -609,6 +635,7 @@ void testCfgMetadata()
         {"bt.wl.del", CfgGroup::kNone, MqttMode::kNone},
         {"bt.pair_next", CfgGroup::kNone, MqttMode::kNone},
         {"factory.sn", CfgGroup::kNone, MqttMode::kNone},
+        {"factory.pn", CfgGroup::kNone, MqttMode::kNone},
         {"phone.height", CfgGroup::kNone, MqttMode::kNone},
         {"phone.sn_pn", CfgGroup::kNone, MqttMode::kNone},
     };
@@ -686,6 +713,7 @@ int main()
     RUN_TEST(testCfgMetadata);
     RUN_TEST(testAlarmMatrix);
     RUN_TEST(testPermissionsAndFactoryLock);
+    RUN_TEST(testFactoryPn);
     RUN_TEST(testNetKeysPermissionsAndPost);
     RUN_TEST(testNtripGroupValidation);
     RUN_TEST(testValidationEncodingAndErrors);
