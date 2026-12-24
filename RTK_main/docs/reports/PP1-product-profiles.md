@@ -19,7 +19,7 @@
 | 冲突检查 | PASS | 7 种注入错误全部编译失败；从检查中删除 10 个字段，测试全部发现 |
 | 固件引脚表 | PASS | PRODUCTION ELF 中 `kProfiles`（2×188 B，含字符串与安全输出）与改动前 `705cd14e` 逐字段一致 |
 | 全量门禁 `--base origin/main --prefix pp1` | PASS，72 passed、0 failed | `builds/pp1-logs/` |
-| CI | 见 PR | GitHub Actions |
+| CI | PASS，4/4 | PR #34，`c6111654` |
 | HIL | NOT_RUN | 运行期行为与数据不变，任务卡未安排 |
 
 首轮全量门禁 70 项通过、2 项失败（G6 文档注释、G5b 静态分析），均为检查器的规范问题，已修正后重跑。任务卡只要求代理跑主机测试，没有包含这两项，后续任务卡应加入。
