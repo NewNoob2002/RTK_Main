@@ -101,6 +101,8 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
         ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
         ${PROJ_ROOT}/main/modules/system/FactoryReset.cpp
+        ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+        ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
         ${PROJ_ROOT}/main/modules/system/SystemModule.cpp
         ${PROJ_ROOT}/components/cli/src/Reply.cpp
         ${PROJ_ROOT}/components/rtos/Executor.cpp
@@ -191,6 +193,8 @@ add_executable(template_check TemplateCheck.cpp
     # debug 命令组用 cli::fail/dispatch（ADR-0009 §2.5）。
     ${PROJ_ROOT}/components/cli/src/Reply.cpp
     ${PROJ_ROOT}/components/rtos/Executor.cpp
+    ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
     ${PROJ_ROOT}/main/modules/rtcm/RtcmModule.cpp
     ${PROJ_ROOT}/main/modules/rtcm/RtcmForwarder.cpp
@@ -256,6 +260,8 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
+    ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
@@ -630,6 +636,8 @@ foreach(portal_mode on off)
         ${PROJ_ROOT}/main/modules/web/WebCa.cpp
         ${PROJ_ROOT}/main/modules/web/WebAuth.cpp
         ${PROJ_ROOT}/main/modules/web/WebAuthLogic.cpp
+        ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+        ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
         ${PROJ_ROOT}/main/modules/web/WebFence.cpp

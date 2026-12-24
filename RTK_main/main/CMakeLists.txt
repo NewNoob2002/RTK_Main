@@ -100,6 +100,7 @@ idf_component_register(
          "app/ConsolePrivilege.cpp"
          "app/Executors.cpp"
          "app/SettingsBackend.cpp"
+         "app/HardwareStatus.cpp"
          "app/RadioMode.cpp"
          "board/BoardCurrent.cpp"
          "board/BoardProfile.cpp"
