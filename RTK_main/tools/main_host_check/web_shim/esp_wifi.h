@@ -20,6 +20,7 @@ enum {
 
 typedef enum {
     WIFI_MODE_NULL = 0,
+    WIFI_MODE_STA = 1,
     WIFI_MODE_AP = 2,
 } wifi_mode_t;
 
@@ -56,6 +57,31 @@ typedef union {
     wifi_ap_config_t ap;
 } wifi_config_t;
 
+typedef enum {
+    WIFI_SCAN_TYPE_ACTIVE = 0,
+} wifi_scan_type_t;
+
+typedef struct {
+    struct {
+        uint32_t min;
+        uint32_t max;
+    } active;
+} wifi_scan_time_t;
+
+typedef struct {
+    bool show_hidden;
+    wifi_scan_type_t scan_type;
+    wifi_scan_time_t scan_time;
+    struct {
+        uint16_t ghz_2_channels;
+    } channel_bitmap;
+} wifi_scan_config_t;
+
+typedef struct {
+    uint8_t primary;
+    int8_t rssi;
+} wifi_ap_record_t;
+
 typedef struct {
     int magic;
 } wifi_init_config_t;
@@ -69,6 +95,8 @@ esp_err_t esp_wifi_set_mode(wifi_mode_t mode);
 esp_err_t esp_wifi_set_config(wifi_interface_t interface, wifi_config_t *conf);
 esp_err_t esp_wifi_start(void);
 esp_err_t esp_wifi_stop(void);
+esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *config, bool block);
+esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *ap_record);
 
 #ifdef __cplusplus
 }

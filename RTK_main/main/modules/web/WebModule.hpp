@@ -156,6 +156,7 @@ public:
         bool powerModeAttempted = false;
         bool initialized = false;
         bool wifiStarted = false;
+        uint8_t apChannel = 0U; // 实际使用的 SoftAP 信道，启动后只读。
         bool wifiInited = false;
         bool eventRegistered = false;
         esp_netif_t *apNetif = nullptr;
@@ -474,6 +475,13 @@ private:
      * @note 仅启动任务调用，可阻塞，非 ISR。
      */
     [[nodiscard]] fw::Result initSoftApNetif() noexcept;
+
+    /**
+     * @brief 扫描周围热点并选出较空的 SoftAP 信道
+     * @retval 1..11；扫描失败时为 web_cfg::kFallbackApChannel
+     * @note 仅启动任务在 esp_wifi_init 之后、SoftAP 启动之前调用；阻塞约 1 s，非 ISR。
+     */
+    [[nodiscard]] uint8_t scanApChannel() noexcept;
 
     /**
      * @brief 初始化 Wi-Fi 驱动、注册站点事件、配置 WPA2-PSK SoftAP 并启动发射

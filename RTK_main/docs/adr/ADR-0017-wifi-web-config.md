@@ -60,7 +60,9 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
 
 ### 2.3 Wi-Fi 与 HTTP
 
-- SoftAP：SSID 与蓝牙名相同（`<product>-<SN>`，如 `P2-B5F2`），信道 1–11 中固定一个，最多 2 个终端，IP `192.168.10.12/24`（用户 2026-11-19 指定），DHCP 服务开启。
+- SoftAP：SSID 与蓝牙名相同（`<product>-<SN>`，如 `P2-B5F2`），信道默认在开热点前扫描周围后从 1–11 中自动选较空的一个
+  （`RTK_WIFI_AP_CHANNEL=0`；设为 1–11 则固定，扫描失败时用 1；热点约晚 1 s 出现。固定 1 信道在拥挤场地会使网页打开超过 10 s），最多 2 个终端，IP `192.168.10.12/24`（用户 2026-11-19 指定），DHCP 服务开启，
+  OFFER/ACK 用单播（`CONFIG_LWIP_DHCPS_STATIC_ENTRIES=y`，广播应答会使部分 Windows 无线网卡拿不到 IP）。
   WPA2-PSK，**所有设备同一个口令**（§7 Q3），由 Kconfig `RTK_WIFI_AP_PASSWORD` 给出（8–63 个字符，编译期
   `static_assert` 检查长度）；默认值 `12345678`（用户 2026-11-19 指定的量产口令）。
   工厂分组另需解锁口令（与控制台 `factory unlock` 相同）。

@@ -32,6 +32,7 @@
 #include "fw/Log.hpp"
 #include "fw/Trace.hpp"
 #include "modules/web/WebCa.hpp"
+#include "modules/web/WebChannel.hpp"
 #include "rtos/EspStatus.hpp"
 
 #if !defined(CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT) ||                                         \
@@ -50,8 +51,9 @@ namespace {
 constexpr std::string_view kApPassword = CONFIG_RTK_WIFI_AP_PASSWORD;
 constexpr size_t kMinWpa2PasswordLen = 8U;
 constexpr size_t kMaxWpa2PasswordLen = 63U;
-constexpr uint8_t kMinChannel = 1U;
-constexpr uint8_t kMaxChannel = 11U;
+// 每信道主动扫描上限；11 个信道合计不到 1 s，热点因此略晚出现。
+constexpr uint32_t kScanMinMs = 30U;
+constexpr uint32_t kScanMaxMs = 80U;
 constexpr uint32_t kMinIdleExitS = 60U;
 constexpr uint32_t kMaxIdleExitS = 3600U;
 constexpr uint8_t kMaxStations = 2U;
@@ -128,9 +130,8 @@ constexpr uint32_t kRejectCtrlFull = 5U;
 static_assert((kApPassword.size() >= kMinWpa2PasswordLen) &&
                   (kApPassword.size() <= kMaxWpa2PasswordLen),
               "RTK_WIFI_AP_PASSWORD must be 8..63 characters");
-static_assert((CONFIG_RTK_WIFI_AP_CHANNEL >= kMinChannel) &&
-                  (CONFIG_RTK_WIFI_AP_CHANNEL <= kMaxChannel),
-              "RTK_WIFI_AP_CHANNEL must be 1..11");
+static_assert(web_cfg::validApChannelSetting(CONFIG_RTK_WIFI_AP_CHANNEL),
+              "RTK_WIFI_AP_CHANNEL must be 0 (auto) or 1..11");
 static_assert((CONFIG_RTK_WIFI_IDLE_EXIT_S >= kMinIdleExitS) &&
                   (CONFIG_RTK_WIFI_IDLE_EXIT_S <= kMaxIdleExitS),
               "RTK_WIFI_IDLE_EXIT_S must be 60..3600");
@@ -783,6 +784,49 @@ fw::Result WebModule::initSoftApNetif() noexcept
     return fw::Result::kOk;
 }
 
+uint8_t WebModule::scanApChannel() noexcept
+{
+    // 用 STA 模式扫描：此时热点尚未发射，终端不会在换信道过程中连入。
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err == ESP_OK) {
+        err = esp_wifi_start();
+    }
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kSys, "<web> channel scan skipped: %s", esp_err_to_name(err));
+        return web_cfg::kFallbackApChannel;
+    }
+    rt_->wifiStarted = true;
+    wifi_scan_config_t scanCfg{};
+    scanCfg.show_hidden = true;
+    scanCfg.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    scanCfg.scan_time.active.min = kScanMinMs;
+    scanCfg.scan_time.active.max = kScanMaxMs;
+    for (uint8_t ch = web_cfg::kMinApChannel; ch <= web_cfg::kMaxApChannel; ++ch) {
+        scanCfg.channel_bitmap.ghz_2_channels |= static_cast<uint16_t>(1U << ch);
+    }
+    uint8_t channel = web_cfg::kFallbackApChannel;
+    err = esp_wifi_scan_start(&scanCfg, true);
+    if (err == ESP_OK) {
+        web_cfg::ApChannelPicker picker{};
+        // 逐条取出并由驱动释放，避免在启动任务栈上放整张结果表。
+        wifi_ap_record_t record{};
+        while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
+            picker.add(record.primary, record.rssi);
+        }
+        channel = picker.pick();
+    } else {
+        FW_LOGW(fw::TraceCat::kSys, "<web> channel scan failed: %s", esp_err_to_name(err));
+    }
+    err = esp_wifi_stop();
+    if (err == ESP_OK) {
+        rt_->wifiStarted = false;
+    } else {
+        // 仍可直接切到 AP 模式，保留 wifiStarted 让失败路径负责停机。
+        FW_LOGW(fw::TraceCat::kSys, "<web> stop after scan failed: %s", esp_err_to_name(err));
+    }
+    return channel;
+}
+
 fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
 {
     const wifi_init_config_t initCfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -803,13 +847,17 @@ fw::Result WebModule::startSoftApWifi(std::string_view ssid) noexcept
     // ssidLen <= 32，窄化到 uint8_t 安全。
     apCfg.ap.ssid_len = static_cast<uint8_t>(ssidLen);
     std::memcpy(&apCfg.ap.password[0], kApPassword.data(), kApPassword.size());
-    apCfg.ap.channel = static_cast<uint8_t>(CONFIG_RTK_WIFI_AP_CHANNEL);
     apCfg.ap.max_connection = kMaxStations;
     apCfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
     apCfg.ap.pmf_cfg.capable = true;
     apCfg.ap.pmf_cfg.required = false;
     err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (err == ESP_OK) {
+        // 选信道失败只回落到默认信道，不影响热点启动。
+        rt_->apChannel = (CONFIG_RTK_WIFI_AP_CHANNEL == 0)
+                             ? scanApChannel()
+                             : static_cast<uint8_t>(CONFIG_RTK_WIFI_AP_CHANNEL);
+        apCfg.ap.channel = rt_->apChannel;
         err = esp_wifi_set_mode(WIFI_MODE_AP);
     }
     if (err == ESP_OK) {
@@ -1229,8 +1277,7 @@ fw::Result WebModule::init() noexcept
 #endif
     FW_LOGI(fw::TraceCat::kSys,
             "<web> SoftAP %.*s up at 192.168.10.12/24, ch=%u, idle=%us, portal=%s, ui=%zuB gz",
-            static_cast<int>(ssid.size()), ssid.data(),
-            static_cast<unsigned>(CONFIG_RTK_WIFI_AP_CHANNEL),
+            static_cast<int>(ssid.size()), ssid.data(), static_cast<unsigned>(rt_->apChannel),
             static_cast<unsigned>(CONFIG_RTK_WIFI_IDLE_EXIT_S), portalState, embeddedPageBytes());
     return fw::Result::kOk;
 }

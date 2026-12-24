@@ -127,6 +127,8 @@ struct MockHttpdState {
     int lruTouches = 0;
     int wifiStopCalls = 0;
     wifi_mode_t wifiMode = WIFI_MODE_NULL;
+    uint8_t apChannel = 0U;
+    size_t scanNext = 0U;
     int netifDestroyCalls = 0;
     int queueWorkCalls = 0;
     httpd_work_fn_t pendingWork = nullptr;
@@ -178,6 +180,9 @@ struct MockHttpdState {
 };
 
 MockHttpdState s_httpd{};
+// 扫描注入独立于 s_httpd：resetHarness() 会先重置后者再启动热点。
+std::vector<wifi_ap_record_t> s_scanRecords{};
+bool s_failScan = false;
 constexpr auto kApHost = "192.168.10.12";
 constexpr auto kDefaultLogin = R"({"user":"admin","pass":"12345678"})";
 std::string s_fixtureCookie{};
@@ -709,8 +714,9 @@ esp_err_t esp_wifi_set_mode(wifi_mode_t mode)
     s_httpd.wifiMode = mode;
     return ESP_OK;
 }
-esp_err_t esp_wifi_set_config(wifi_interface_t /*ifx*/, wifi_config_t * /*conf*/)
+esp_err_t esp_wifi_set_config(wifi_interface_t /*ifx*/, wifi_config_t *conf)
 {
+    s_httpd.apChannel = conf->ap.channel;
     return ESP_OK;
 }
 /**
@@ -720,12 +726,48 @@ esp_err_t esp_wifi_set_config(wifi_interface_t /*ifx*/, wifi_config_t * /*conf*/
  */
 esp_err_t esp_wifi_start(void)
 {
-    s_httpd.callOrder.emplace_back("wifi_start");
+    s_httpd.callOrder.emplace_back(s_httpd.wifiMode == WIFI_MODE_AP ? "wifi_start"
+                                                                    : "scan_radio_start");
     return ESP_OK;
 }
 esp_err_t esp_wifi_stop(void)
 {
+    // 只统计热点停机；选信道扫描结束时的停机单独记录顺序。
+    if (s_httpd.wifiMode == WIFI_MODE_STA) {
+        s_httpd.callOrder.emplace_back("scan_radio_stop");
+        return ESP_OK;
+    }
     ++s_httpd.wifiStopCalls;
+    return ESP_OK;
+}
+/**
+ * @brief 模拟阻塞扫描
+ * @param config: 扫描配置，须只含 1..11 信道
+ * @param block: 须为 true
+ * @retval ESP_OK 扫描完成
+ * @retval ESP_FAIL 注入的扫描失败
+ * @note 主机测试桩。
+ */
+esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *config, bool block)
+{
+    assert(block && (s_httpd.wifiMode == WIFI_MODE_STA));
+    assert(config->channel_bitmap.ghz_2_channels == 0x0FFEU);
+    s_httpd.scanNext = 0U;
+    return s_failScan ? ESP_FAIL : ESP_OK;
+}
+/**
+ * @brief 逐条返回注入的扫描结果
+ * @param[out] record: 热点记录
+ * @retval ESP_OK 已取出一条
+ * @retval ESP_FAIL 没有更多记录
+ * @note 主机测试桩。
+ */
+esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *record)
+{
+    if (s_httpd.scanNext >= s_scanRecords.size()) {
+        return ESP_FAIL;
+    }
+    *record = s_scanRecords[s_httpd.scanNext++];
     return ESP_OK;
 }
 
@@ -2396,6 +2438,27 @@ void testGnssCutoffRealBackend()
 }
 
 /**
+ * @brief 验证热点启动前按扫描结果选信道，扫描失败时用默认信道且热点照常启动
+ * @note 主机测试；注入的扫描结果在用例结束时清空。
+ */
+void testAutoChannel()
+{
+    s_scanRecords.assign(21U, wifi_ap_record_t{.primary = 1U, .rssi = -60});
+    resetHarness();
+    assert((s_httpd.wifiMode == WIFI_MODE_AP) && (s_httpd.apChannel == 6U));
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+
+    s_failScan = true;
+    resetHarness();
+    assert((s_httpd.wifiMode == WIFI_MODE_AP) && (s_httpd.apChannel == 1U));
+    s_ctx.web.stopBoot();
+    s_ctx.web.unbindStorage();
+    s_failScan = false;
+    s_scanRecords.clear();
+}
+
+/**
  * @brief 6. 验证强制门户：启动顺序（F1）、DHCP 114（F10）、探测 302、404（F7）、Host（F6）、DNS 降级/截断/重连（F2/F3/F5）与 Kconfig 开关
  * @note 分别在 CONFIG_RTK_WIFI_CAPTIVE_PORTAL=1 与 =0 两种编译下验证对应行为。
  */
@@ -2427,6 +2490,9 @@ void testCaptivePortal()
     const size_t idxWifiStart = findCallIdx("wifi_start", false);
     assert((idxStop < idxOpt114) && (idxOpt114 < idxStart) && (idxStart < idxHttpd));
     assert((idxHttpd < idxLastUri) && (idxLastUri < idxErr404) && (idxErr404 < idxDnsBind));
+    // 选信道扫描须在热点发射前结束，且不改变“门户就绪后才开热点”的顺序。
+    const size_t idxScanStop = findCallIdx("scan_radio_stop", false);
+    assert((findCallIdx("scan_radio_start", false) < idxScanStop) && (idxScanStop < idxWifiStart));
     assert((idxDnsBind < idxWifiStart) && (idxWifiStart == (s_httpd.callOrder.size() - 1U)));
 
     // 读回 DHCP 借用的 BootArena URI 指针，确认 init 返回后仍指向 NUL 结尾的 "http://192.168.10.12/login"。
@@ -4186,6 +4252,7 @@ int main()
     testFenceWeb();
     testFenceDeferredCaps();
     testCaptivePortal();
+    testAutoChannel();
     testCaHttpContract();
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     testOtaHttpContract();
