@@ -92,6 +92,6 @@ P2 的最终镜像为 1,759,744 B，基线固件输入相同的 `1733695` 构建
 | ESP-IDF 门禁 | PASS | 31/31（ESP-IDF v6.1.1），含三族构建、Kconfig、体积、栈、运行期预算和 ExternalSpeak 构建。 |
 | G5b clang-tidy | PASS | 221 文件，0 发现。`pgates.sh` 汇总 `host=0 idf=0 tidy=0`。 |
 | HIL | PASS | 任务卡五项均通过。两台设备完成双向异族拒收，P2 PN 前后相同，8 MB 板双槽均确认。其中一次 8 MB OTA 客户端回包超时，串口与槽状态证实升级已完成，随后重试收到 HTTP 200 并完成确认。详见 [HIL-PF1](HIL-PF1.md)。 |
-| GitHub CI | NOT_RUN | 本地报告提交时尚未推送，功能 PR 的检查记录以 GitHub CI 为准。 |
+| GitHub CI | PASS | PR #41 在 `9de1063b` 的 2 项检查全部通过，合入 `64678f2b`。 |
 
 最终全量门禁运行于 `324b91eb`。实机镜像来自 `7e006c9f`，两次提交之间只增加主机回滚测试板型夹具，固件构建输入相同。
