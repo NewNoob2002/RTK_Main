@@ -69,17 +69,7 @@ void checkProfiles() noexcept
         CHECK(hasFeature(profile, Feature::kRadio) == (profile.radioModel != "NONE"));
         CHECK(!profile.radioModel.empty() && profile.radioModel.size() <= 8U);
         if (profile.id == BoardId::kE1DevKit) {
-            CHECK(profile.idMinMv == 0U && profile.idMaxMv == 0U);
             CHECK(profile.safeOutputs.empty());
-        } else {
-            CHECK(profile.idMinMv >= 150U && profile.idMaxMv <= 2450U);
-            CHECK(profile.idMinMv <= profile.idMaxMv);
-            for (const Profile &other : all) {
-                if (&profile != &other && other.id != BoardId::kE1DevKit) {
-                    CHECK(profile.idMaxMv + 100U <= other.idMinMv ||
-                          other.idMaxMv + 100U <= profile.idMinMv);
-                }
-            }
         }
         // 4G 引脚仅 kCellular 板型填写；PWREN 必须是 P2 安全输出（上电前低电平，模块断电）。
         if (hasFeature(profile, Feature::kCellular)) {
@@ -156,13 +146,6 @@ void checkProfiles() noexcept
         }
         CHECK(found);
     }
-    CHECK(matchById(1499U) == nullptr);
-    CHECK(matchById(1500U) == p2);
-    CHECK(matchById(1650U) == p2);
-    CHECK(matchById(1800U) == p2);
-    CHECK(matchById(1801U) == nullptr);
-    CHECK(matchById(0U) == nullptr);
-    CHECK(matchById(3300U) == nullptr);
 }
 
 /** @brief 验证连续三次、抖动复位和截止边界；单线程测试，非 ISR。 */
@@ -210,19 +193,16 @@ void checkPowerHold() noexcept
  */
 void checkProfileSnapshot(const Profile &actual, const Profile &expected) noexcept
 {
-    const auto &[aId, aName, aProduct, aHwVer, aBatAdc, aIdMin, aIdMax, aGnss, aHold, aKey,
-                 aCharger, aOled, aCellular, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] =
-        actual;
-    const auto &[eId, eName, eProduct, eHwVer, eBatAdc, eIdMin, eIdMax, eGnss, eHold, eKey,
-                 eCharger, eOled, eCellular, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] =
-        expected;
+    const auto &[aId, aName, aProduct, aHwVer, aBatAdc, aGnss, aHold, aKey, aCharger, aOled,
+                 aCellular, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] = actual;
+    const auto &[eId, eName, eProduct, eHwVer, eBatAdc, eGnss, eHold, eKey, eCharger, eOled,
+                 eCellular, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] = expected;
 
     CHECK(aId == eId);
     CHECK(aName != nullptr && eName != nullptr && std::string_view{aName} == eName);
     CHECK(aProduct != nullptr && eProduct != nullptr && std::string_view{aProduct} == eProduct);
     CHECK(aHwVer != nullptr && eHwVer != nullptr && std::string_view{aHwVer} == eHwVer);
     CHECK(aBatAdc == eBatAdc);
-    CHECK(aIdMin == eIdMin && aIdMax == eIdMax);
 
     {
         const auto &[aUart, aRx, aTx, aPwr, aPwrHigh, aRecvPort] = aGnss;
@@ -308,8 +288,6 @@ void checkSnapshot() noexcept
         .product = "P2",
         .hardwareVersion = "V1.41",
         .batteryAdcGpio = 34,
-        .idMinMv = 1500U,
-        .idMaxMv = 1800U,
         .gnss = {.uart = 2,
                  .rxGpio = 16,
                  .txGpio = 17,
@@ -355,8 +333,6 @@ void checkSnapshot() noexcept
         .product = "E1",
         .hardwareVersion = "V1.1.0",
         .batteryAdcGpio = -1,
-        .idMinMv = 0U,
-        .idMaxMv = 0U,
         .gnss = {.uart = 2,
                  .rxGpio = 16,
                  .txGpio = 17,

@@ -37,8 +37,6 @@ inline constexpr Profile kP2V141{
     .product = "P2",
     .hardwareVersion = "V1.41",
     .batteryAdcGpio = 34,
-    .idMinMv = 1500U,
-    .idMaxMv = 1800U,
     .gnss = {.uart = 2, .rxGpio = 16, .txGpio = 17, .receiverPort = 1U},
     .powerHold = {.kind = HoldKind::kKeyEmulate,
                   .keyGpio = 4,

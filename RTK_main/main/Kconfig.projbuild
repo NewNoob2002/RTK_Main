@@ -7,7 +7,7 @@ menu "RTK_main"
             产品族决定芯片封装、Flash、PSRAM 与编入的组件，由 configs/family-*.defaults 选定，不单独修改。
 
         config RTK_FAMILY_P2_4M
-            bool "p2-4m (P2, 4 MB flash, GPIO35 board ID)"
+            bool "p2-4m (P2, 4 MB flash, board by PN)"
 
         config RTK_FAMILY_ESP32_4M
             bool "esp32-4m (S20 class, 4 MB flash, identified by PN)"
@@ -36,16 +36,17 @@ menu "RTK_main"
 
     choice RTK_BOARD
         prompt "Board profile"
-        default RTK_BOARD_AUTO
+        depends on RTK_FAMILY_P2_4M
+        default RTK_BOARD_P2_V141
+        help
+            p2-4m 上电即需电源保持，早于读取 PN，因此默认板型在编译期选定。
+            不再读取 GPIO35；E1 DevKit 台架须单独编译。
 
-        config RTK_BOARD_AUTO
-            bool "Identify using GPIO35"
+        config RTK_BOARD_P2_V141
+            bool "P2 v1.41"
 
-        config RTK_BOARD_FORCE_E1_DEVKIT
-            bool "Force E1 DevKit (bench only)"
-
-        config RTK_BOARD_FORCE_P2_V141
-            bool "Force P2 v1.41 (bench only)"
+        config RTK_BOARD_E1_DEVKIT
+            bool "E1 DevKit (bench only)"
     endchoice
 
     config RTK_POWER_OFF_PRESS_MS

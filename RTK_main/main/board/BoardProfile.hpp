@@ -1,4 +1,4 @@
-// 板级配置值类型、ID 窗口与电源保持判定（ADR-0015）。
+// 板级配置值类型、PN 匹配与电源保持判定（ADR-0015）。
 // 配置表和判定函数无平台依赖，线程/ISR 安全；保持计数归调用方独占。
 #pragma once
 
@@ -118,8 +118,6 @@ struct Profile {
     const char *product = "RTK";
     const char *hardwareVersion = "UNKNOWN";
     int batteryAdcGpio = -1;
-    uint32_t idMinMv = 0U;
-    uint32_t idMaxMv = 0U;
     GnssPins gnss{};
     PowerHold powerHold{};
     PowerKey powerKey{};
@@ -169,31 +167,65 @@ struct Profile {
  */
 [[nodiscard]] std::span<const Profile> profiles() noexcept;
 
+/** NVS 中 PN 与当前固件的匹配结论（ADR-0032 §2）。 */
+enum class PnCheck : uint8_t { kMatched, kEmpty, kMalformed, kUnsupported, kReadError };
+
+/** PN 检查后的启动去向。 */
+enum class Provision : uint8_t {
+    kReady,       // PN 有效，正常启动
+    kWarnOnly,    // 已出货的 P2 缺少有效 PN：照常启动并告警
+    kFirstConfig, // 打开配置热点，由网页写入 PN
+};
+
 /**
- * @brief 判断指定产品族是否按 PN 主型号识别板型（ADR-0032 §1）
- * @param family: 产品族，默认为当前编译选定的产品族
- * @retval true 新产品族（esp32-4m / esp32-8m），不读 GPIO35，按 PN 识别
- * @retval false P2 产品族，保持 GPIO35 识别
+ * @brief 由 PN 检查结论决定是否进入首次配置模式（ADR-0032 §6）
+ * @param family: 当前产品族
+ * @param check: PN 检查结论
+ * @param hasSn: 是否已写入 SN；只对 p2-4m 有意义，用来区分已出货设备与新板
+ * @retval 启动去向
  * @note 纯函数，线程/ISR 安全。
  */
-[[nodiscard]] constexpr bool usesPnIdentification(ProductFamily family = kProductFamily) noexcept
+[[nodiscard]] constexpr Provision decideProvision(ProductFamily family, PnCheck check,
+                                                  bool hasSn) noexcept
 {
-    return family != ProductFamily::kP24m;
+    if (check == PnCheck::kMatched) {
+        return Provision::kReady;
+    }
+    // P2 读取失败时无法判断是否已出货，按已出货处理，避免存储故障让客户设备失去蓝牙。
+    if (family == ProductFamily::kP24m && (hasSn || check == PnCheck::kReadError)) {
+        return Provision::kWarnOnly;
+    }
+    return Provision::kFirstConfig;
 }
 
 /**
- * @brief 用 ID 电压匹配参与自动识别的板型
- * @param mv: ID 电压（mV）
- * @retval 匹配的静态表项，未知时 nullptr
+ * @brief 取得 PN 检查结论的日志与上报名称
+ * @param check: PN 检查结论
+ * @retval 静态字符串
  * @note 纯函数，线程/ISR 安全。
  */
-[[nodiscard]] const Profile *matchById(uint32_t mv) noexcept;
+[[nodiscard]] constexpr const char *pnCheckName(PnCheck check) noexcept
+{
+    switch (check) {
+    case PnCheck::kMatched:
+        return "ok";
+    case PnCheck::kEmpty:
+        return "empty";
+    case PnCheck::kMalformed:
+        return "malformed";
+    case PnCheck::kUnsupported:
+        return "unsupported";
+    case PnCheck::kReadError:
+    default:
+        return "read_error";
+    }
+}
 
 /**
  * @brief 按已解析的 PN 主型号匹配当前产品族已登记的板型（ADR-0032 §2）
  * @param part: 已解析的 PN 结构；非 kValid 时直接返回 nullptr
  * @param allowDev: 是否接受仅限 DEV 档的研发板型（如主型号 00 测试板）
- * @retval 匹配的静态表项；P2 族、PN 无效、未登记或被档位拒绝时返回 nullptr
+ * @retval 匹配的静态表项；PN 无效、未登记或被档位拒绝时返回 nullptr
  * @note 纯函数，线程/ISR 安全。
  */
 [[nodiscard]] const Profile *matchByPn(const pn::PartNumber &part,

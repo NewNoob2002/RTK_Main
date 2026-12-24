@@ -104,7 +104,10 @@ void checkInvalidAndUnknownPn() noexcept
     CHECK(matchByPn(emptyPn, false) == nullptr);
     CHECK(matchByPn(badPn, true) == nullptr);
     CHECK(matchByPn(badPn, false) == nullptr);
-    CHECK(matchByPn(p2Pn, true) == nullptr);
+    // 主型号 03 只在 p2-4m 登记，量产档同样接受；其他族拒绝，避免驱动冲突引脚。
+    const Profile *p2 = kProductFamily == ProductFamily::kP24m ? byId(BoardId::kP2V141) : nullptr;
+    CHECK(matchByPn(p2Pn, true) == p2);
+    CHECK(matchByPn(p2Pn, false) == p2);
     CHECK(matchByPn(s20Pn, true) == nullptr);
     CHECK(matchByPn(unknownModelPn, true) == nullptr);
 }
@@ -121,16 +124,14 @@ void checkRegistryAndTestBoard() noexcept
 
     const auto all = profiles();
     if constexpr (kProductFamily == ProductFamily::kP24m) {
-        CHECK(!usesPnIdentification());
         CHECK(all.size() == 2U);
         CHECK(byId(BoardId::kP2V141) != nullptr);
         CHECK(byId(BoardId::kE1DevKit) != nullptr);
         CHECK(byId(BoardId::kTestBoard) == nullptr);
-        // P2 族不受 PN 识别影响，即使传入 00 也返回 nullptr。
+        // P2 族只登记主型号 03，测试板 00 不匹配。
         CHECK(matchByPn(testBoardPn, true) == nullptr);
         CHECK(matchByPn(testBoardPn) == nullptr);
     } else if constexpr (kProductFamily == ProductFamily::kEsp324m) {
-        CHECK(usesPnIdentification());
         // esp32-4m 暂无已登记产品。
         CHECK(all.empty());
         CHECK(byId(BoardId::kP2V141) == nullptr);
@@ -138,7 +139,6 @@ void checkRegistryAndTestBoard() noexcept
         CHECK(matchByPn(testBoardPn, true) == nullptr);
         CHECK(matchByPn(testBoardPn) == nullptr);
     } else {
-        CHECK(usesPnIdentification());
         CHECK(all.size() == 1U);
         CHECK(byId(BoardId::kP2V141) == nullptr);
         CHECK(byId(BoardId::kE1DevKit) == nullptr);
@@ -162,6 +162,31 @@ void checkRegistryAndTestBoard() noexcept
     }
 }
 
+/**
+ * @brief 验证各产品族在不同 PN 状态与有无 SN 时的首次配置判定
+ * @note 单线程测试，非 ISR。
+ */
+void checkProvisionDecision() noexcept
+{
+    for (const auto family :
+         {ProductFamily::kP24m, ProductFamily::kEsp324m, ProductFamily::kEsp328m}) {
+        CHECK(decideProvision(family, PnCheck::kMatched, false) == Provision::kReady);
+        CHECK(decideProvision(family, PnCheck::kMatched, true) == Provision::kReady);
+        for (const auto bad : {PnCheck::kEmpty, PnCheck::kMalformed, PnCheck::kUnsupported}) {
+            // 无 SN 的板子视为新板；只有已出货的 P2（有 SN）照常启动。
+            CHECK(decideProvision(family, bad, false) == Provision::kFirstConfig);
+            CHECK(
+                decideProvision(family, bad, true) ==
+                (family == ProductFamily::kP24m ? Provision::kWarnOnly : Provision::kFirstConfig));
+        }
+    }
+    // 存储读取失败不能让已出货的 P2 失去蓝牙。
+    CHECK(decideProvision(ProductFamily::kP24m, PnCheck::kReadError, false) ==
+          Provision::kWarnOnly);
+    CHECK(decideProvision(ProductFamily::kEsp328m, PnCheck::kReadError, true) ==
+          Provision::kFirstConfig);
+}
+
 /** @brief 启动步骤表检查用的空步骤替身；单线程测试，非 ISR。 */
 app::BootResult dummyStep(app::BootCtx & /*ctx*/) noexcept
 {
@@ -180,7 +205,7 @@ void checkBootStepOrder() noexcept
     };
 #undef BOOT_STEP
     CHECK(kSteps.size() == 17U);
-    if constexpr (usesPnIdentification()) {
+    if constexpr (kProductFamily != ProductFamily::kP24m) {
         CHECK(std::string_view{kSteps[0].name} == "earlyConfig");
         CHECK(kSteps[0].onFail == app::OnFail::kDegrade);
         CHECK(std::string_view{kSteps[1].name} == "identify");
@@ -210,6 +235,7 @@ int main()
     checkFamilyLimits();
     checkInvalidAndUnknownPn();
     checkRegistryAndTestBoard();
+    checkProvisionDecision();
     checkBootStepOrder();
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -71,6 +71,8 @@ const char *radioReasonName(std::optional<RadioReason> reason) noexcept
         return "idle";
     case RadioReason::kUi:
         return "ui";
+    case RadioReason::kFirstConfig:
+        return "first_config";
     case RadioReason::kBootFault:
         return "boot-fault";
     default:
