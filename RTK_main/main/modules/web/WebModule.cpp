@@ -194,6 +194,16 @@ void fillGnssFixStatus(const data::GnssFix &position, web_cfg::GnssWebStatus &gn
 }
 #endif
 
+/** @brief 根据首帧是否包含 hw 更新状态基线（超长顺延时清空 hw 供下一拍补发）。 @param[out] baseline: 槽位保存的上次快照。 @param status: 本拍快照。 @param hwSent: 本帧是否含 hw。 */
+void saveInitialBaseline(web_cfg::StatusSnapshot &baseline, const web_cfg::StatusSnapshot &status,
+                         bool hwSent) noexcept
+{
+    baseline = status;
+    if (!hwSent) {
+        baseline.hw.reset();
+    }
+}
+
 } // namespace
 
 WebModule::ClientSlot *WebModule::findClient(int fd, uint32_t gen) noexcept
@@ -443,16 +453,6 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
         slot.syncStage = SyncStage::kSendConfig;
     }
     return true;
-}
-
-/** @brief 根据首帧是否包含 hw 更新状态基线（超长顺延时清空 hw 供下一拍补发）。 @param[out] baseline: 槽位保存的上次快照。 @param status: 本拍快照。 @param hwSent: 本帧是否含 hw。 */
-void saveInitialBaseline(web_cfg::StatusSnapshot &baseline, const web_cfg::StatusSnapshot &status,
-                         bool hwSent) noexcept
-{
-    baseline = status;
-    if (!hwSent) {
-        baseline.hw.reset();
-    }
 }
 
 bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
