@@ -27,6 +27,8 @@ extern "C" {
 #include "modules/debug/DebugKeys.hpp"
 #if RTK_GNSS_ENABLED
 #include "modules/gnss/GnssKeys.hpp"
+#endif
+#if RTK_CELLULAR_ENABLED
 #include "modules/net/NetStore.hpp"
 #endif
 
@@ -278,7 +280,9 @@ void readEarlyKeys(BootConfig &config) noexcept
     readEarlyValue(debug::kKeys[debug::kIdxLogLevel], config.logLevels, counts);
     // dbg/report 的上限为 3600 秒，转换无损。
     config.reportSeconds = static_cast<uint16_t>(seconds);
+#if RTK_CELLULAR_ENABLED
     config.netEnable = net_store::loadEnable();
+#endif
 #if RTK_GNSS_ENABLED
     readEarlyValue(gnss_store::kConfigKeys.back(), config.gnssBaud, config.baudCounts,
                    [](uint32_t baud) noexcept {

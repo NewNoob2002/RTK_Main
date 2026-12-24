@@ -12,8 +12,12 @@
 #include "modules/gnss/GnssModule.hpp"
 #endif
 #include "modules/indicator/IndicatorModule.hpp"
+#if RTK_CELLULAR_ENABLED
 #include "modules/net/NetModule.hpp"
+#endif
+#if RTK_OLED_ENABLED
 #include "modules/oled/OledModule.hpp"
+#endif
 #include "modules/power/PowerModule.hpp"
 #include "modules/rtcm/RtcmModule.hpp"
 #include "modules/storage/StorageModule.hpp"
@@ -30,15 +34,19 @@ MODULE_DEF(StorageModule, storage, "storage", kStorage, kLink, 0, kAlways)
 MODULE_DEF(SystemModule, system, "system", kSystem, kLink, 0, kAlways)
 MODULE_DEF(IndicatorModule, indicator, "indicator", kIndicator, kLink, 100, kAlways)
 MODULE_DEF(PowerModule, power, "power", kPower, kLink, 10, kAlways)
+#if RTK_OLED_ENABLED
 MODULE_DEF(OledModule, oled, "oled", kOled, kLink, 0, kAlways)
+#endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
 MODULE_DEF(WebModule, web, "web", kWeb, kLink, 0, kWifiOnly)
 #endif
 #if RTK_GNSS_ENABLED
 MODULE_DEF(GnssModule, gnss, "gnss", kGnss, kIo, 0, kNormalOnly)
 #endif
+#if RTK_CELLULAR_ENABLED
 // net 仅 Feature::kCellular 板型的 kNet 执行器内工作；其他板型不创建执行器、不调用其 init（ADR-0021 §2.2）。
 MODULE_DEF(NetModule, net, "net", kNet, kNet, 0, kNormalOnly)
+#endif
 // debug 必须在 link 执行器内：追踪环由它的输出任务独占读取，命令也在这里改状态。
 // 追踪关闭（CONFIG_RTK_TRACE_ENABLE=n）时不登记（ADR-0009 §2.6）；FW_TRACE_ENABLED 由上方 fw/Trace.hpp 定义。
 #if FW_TRACE_ENABLED

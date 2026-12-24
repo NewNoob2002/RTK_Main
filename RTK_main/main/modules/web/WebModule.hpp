@@ -22,7 +22,9 @@
 #include "fw/Atomic.hpp"
 #include "fw/Result.hpp"
 #include "fw/Status.hpp"
+#if RTK_FENCE_ENABLED
 #include "modules/fence/FenceStore.hpp"
+#endif
 #include "modules/web/WebAuthLogic.hpp"
 #if defined(CONFIG_RTK_WS_CONSOLE) && CONFIG_RTK_WS_CONSOLE
 #include "modules/web/WebConsole.hpp"
@@ -135,6 +137,7 @@ public:
 
     /** Wi-Fi 配置运行态：仅 kWifiConfig 模式从 BootArena 分配，蓝牙模式不占用静态 DRAM。 */
     struct Runtime {
+#if RTK_FENCE_ENABLED
         struct FenceDraft {
             // page=0 重置记录头，后续页逐点覆盖旧坐标。
             std::array<uint8_t, fence::kRecordBytes> record{};
@@ -144,6 +147,7 @@ public:
             uint8_t nextPage = 0U;
             uint8_t slot = 0U;
         };
+#endif
 
         std::atomic<bool> powerPauseRequested{false};
         std::atomic<bool> powerPaused{false};
@@ -207,11 +211,15 @@ public:
         // 卫星表快照约 512 B、源表快照约 513 B、状态快照约 280 B、围栏应答编码器约 1,040 B 及日志暂存 192 B：
         // 均放在 Wi-Fi 专属运行态而非 kLink 栈上，保障 kLink 余栈安全。
         ::gnss::SatTable teleSats{};
+#if RTK_CELLULAR_ENABLED
         cellular::NtripMounts scratchMounts{};
+#endif
         web_cfg::StatusSnapshot scratchStatus{};
+#if RTK_FENCE_ENABLED
         web::JsonWriter fenceWriter{};
         std::array<fence::LogEntry, 16> fenceLogEntries{};
         FenceDraft fenceDraft{};
+#endif
         uint32_t lastGgaCount = 0U;
         uint32_t lastGgaSampleMs = 0U;
         bool ggaSampleValid = false;

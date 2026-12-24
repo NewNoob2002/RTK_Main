@@ -457,9 +457,13 @@ void markTraceLaunched(app::BootCtx &ctx) noexcept
  */
 void markOledLaunched(app::BootCtx &ctx) noexcept
 {
+#if RTK_OLED_ENABLED
     if (app::appContext().oled.taskRunning()) {
         ctx.launched |= app::taskBit(app::BootTask::kOled);
     }
+#else
+    (void)ctx;
+#endif
 }
 
 /**
@@ -514,6 +518,7 @@ app::BootResult stepIo(app::BootCtx &ctx) noexcept
  */
 app::BootResult stepNet(app::BootCtx &ctx) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     const auto &self = app::appContext();
     if ((self.bootMode != app::board::BootMode::kNormal) || self.recoveryMode ||
         !app::board::hasFeature(app::board::current(), app::board::Feature::kCellular) ||
@@ -531,6 +536,10 @@ app::BootResult stepNet(app::BootCtx &ctx) noexcept
     }
     ctx.reason = error;
     return app::BootResult::kFail;
+#else
+    (void)ctx;
+    return app::BootResult::kSkipped;
+#endif
 }
 
 /**

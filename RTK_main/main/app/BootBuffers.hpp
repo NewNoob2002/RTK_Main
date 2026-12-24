@@ -25,8 +25,10 @@ struct BootBuffers {
     std::span<uint8_t> gnssAppRing{};
     std::span<uint8_t> gnssLatest{};
 #endif
+#if RTK_CELLULAR_ENABLED
     std::span<StackType_t> netStack{}; // 仅 4G 启用时分配
     std::span<uint8_t> netBlock{};     // NetBlock 内存，与 netStack 同条件
+#endif
     std::span<StackType_t> sppWorkerStack{};
     std::span<uint8_t> sppRx0{};
     std::span<uint8_t> sppRx1{};
@@ -45,8 +47,10 @@ struct BootBuffers {
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
     std::span<std::byte> webOta{};
 #endif
+#if RTK_OLED_ENABLED
     std::span<StackType_t> oledStack{};
     std::span<uint8_t> oledFb{};
+#endif
 };
 
 /**

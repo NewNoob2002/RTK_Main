@@ -8,6 +8,8 @@
 #include <span>
 #include <new>
 
+#include "AppConfig.hpp"
+#if RTK_CELLULAR_ENABLED
 #include "AppContext.hpp"
 #include "modules/net/NetModule.hpp"
 
@@ -32,8 +34,12 @@ inline constexpr size_t kFenceModuleBaseBytes = 2192U;
 // G6-2：cfg.* 精确重放缓冲、16 键有界交接、终态缓存键表与配置端口等，ESP32 实测合计 +1784 B
 // （13624→15408）。
 inline constexpr size_t kNetFenceGrowthBytes = 5232U;
+#if RTK_FENCE_ENABLED
 static_assert(sizeof(NetBlock) + sizeof(FenceModule) <=
               kNetBlockBaseBytes + kFenceModuleBaseBytes + kNetFenceGrowthBytes);
+#else
+static_assert(sizeof(NetBlock) <= kNetBlockBaseBytes + kNetFenceGrowthBytes);
+#endif
 #endif
 
 /**
@@ -52,3 +58,4 @@ static_assert(sizeof(NetBlock) + sizeof(FenceModule) <=
 }
 
 } // namespace app
+#endif // RTK_CELLULAR_ENABLED

@@ -11,6 +11,22 @@ if(DEFINED CONFIG_RTK_WIFI_CONFIG_ENABLE AND NOT CONFIG_RTK_WIFI_CONFIG_ENABLE)
     set(web_config_enabled OFF)
     set(web_priv_requires "")
 endif()
+set(cellular_enabled ON)
+if(DEFINED CONFIG_RTK_CELLULAR_ENABLE AND NOT CONFIG_RTK_CELLULAR_ENABLE)
+    set(cellular_enabled OFF)
+endif()
+set(oled_enabled ON)
+set(oled_priv_requires third_party)
+set(oled_board_sources "board/Sh1106.cpp")
+if(DEFINED CONFIG_RTK_OLED_ENABLE AND NOT CONFIG_RTK_OLED_ENABLE)
+    set(oled_enabled OFF)
+    set(oled_priv_requires "")
+    set(oled_board_sources "")
+endif()
+set(fence_enabled ON)
+if(DEFINED CONFIG_RTK_FENCE_ENABLE AND NOT CONFIG_RTK_FENCE_ENABLE)
+    set(fence_enabled OFF)
+endif()
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     file(GLOB_RECURSE module_sources CONFIGURE_DEPENDS "modules/*.cpp")
@@ -49,6 +65,20 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     # ADR-0010 §2.7：GNSS 关闭时整个 gnss 模块不编译。
     if(DEFINED CONFIG_RTK_GNSS_ENABLE AND NOT CONFIG_RTK_GNSS_ENABLE)
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/gnss/")
+    endif()
+    # ADR-0032 §5：4G / OLED / 围栏编译开关，关闭后对应源码与胶水不参与编译链接。
+    if(NOT cellular_enabled)
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/net/")
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/ca/CaMqtt\\.cpp$")
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/storage/MqttSettings\\.cpp$")
+    endif()
+    if(NOT oled_enabled)
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/oled/")
+    endif()
+    if(NOT fence_enabled)
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/fence/")
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/web/WebFence\\.cpp$")
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/net/MqttFence\\.cpp$")
     endif()
     # ADR-0017 §4：关闭 Wi-Fi 配置模式时不编译 web 模块、不嵌入页面、不链入 Wi-Fi（G3-idf-wifi-off）。
     if(NOT web_config_enabled)
@@ -109,7 +139,7 @@ idf_component_register(
          "board/BoardStartup.cpp"
          "board/I2cBus.cpp"
          "board/Charger.cpp"
-         "board/Sh1106.cpp"
+         ${oled_board_sources}
          "board/BatteryAdc.cpp"
          "board/PowerLogic.cpp"
          "data/AppData.cpp"
@@ -121,12 +151,12 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../components/link_core/private_include" "../components/gnss/private_include"
                       "../components/device_proto/private_include"
-    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_timer esp_adc esp_driver_i2c esp_psram bt mbedtls third_party web_proto ${web_priv_requires}
+    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_timer esp_adc esp_driver_i2c esp_psram bt mbedtls ${oled_priv_requires} web_proto ${web_priv_requires}
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
 
 if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
-  if(NOT "${CONFIG_RTK_MQTT_CA_PEM}" STREQUAL "")
+  if(cellular_enabled AND NOT "${CONFIG_RTK_MQTT_CA_PEM}" STREQUAL "")
     get_filename_component(mqtt_ca "${CONFIG_RTK_MQTT_CA_PEM}" REALPATH BASE_DIR "${PROJECT_DIR}")
     set(mqtt_test_ca "${CMAKE_CURRENT_LIST_DIR}/modules/net/certs/test-ca.pem")
     if(NOT EXISTS "${mqtt_ca}" OR IS_DIRECTORY "${mqtt_ca}")
@@ -187,14 +217,18 @@ set_source_files_properties(
     modules/rtcm/RtcmForwarder.cpp modules/rtcm/RtcmModule.cpp
     modules/bt_link/BtLinkGnss.cpp modules/bt_link/BtLinkSessions.cpp modules/bt_link/BtLinkModule.cpp
     modules/web/WebModule.cpp modules/web/WebServer.cpp
-    modules/oled/OledModule.cpp modules/oled/OledRenderCommon.cpp
-    modules/oled/OledRenderDial.cpp
-    modules/oled/OledRenderSub.cpp
-    modules/oled/OledRenderPower.cpp
-    modules/oled/OledRenderModal.cpp
-    modules/oled/OledRenderNet.cpp
-    modules/oled/OledRender.cpp
     PROPERTIES COMPILE_OPTIONS "-O2")
+if(oled_enabled)
+    set_source_files_properties(
+        modules/oled/OledModule.cpp modules/oled/OledRenderCommon.cpp
+        modules/oled/OledRenderDial.cpp
+        modules/oled/OledRenderSub.cpp
+        modules/oled/OledRenderPower.cpp
+        modules/oled/OledRenderModal.cpp
+        modules/oled/OledRenderNet.cpp
+        modules/oled/OledRender.cpp
+        PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/strict_warnings.cmake)
 rtk_strict_warnings(${COMPONENT_LIB})

@@ -4,7 +4,9 @@
 #include "app/App.hpp"
 #include "app/BootFaults.hpp"
 #include "app/BootReasons.hpp"
+#if RTK_CELLULAR_ENABLED
 #include "app/NetBlock.hpp"
+#endif
 #include "app/SettingsBackend.hpp"
 #include "board/BoardProfile.hpp"
 #include "modules/ota/OtaRuntime.hpp"
@@ -125,6 +127,7 @@ constexpr rtos::ExecutorConfig kIoConfig{
     .waitCtx = nullptr,
 };
 #endif // RTK_GNSS_ENABLED
+#if RTK_CELLULAR_ENABLED
 // kNet 绑 core0、prio 8（低于 kIo 9 与 kLink 10）；阻塞在 UART1 事件队列，由 NetModule::wait 计算超时（ADR-0021 §2.2）。
 constexpr rtos::ExecutorConfig kNetConfig{
     .name = "net",
@@ -145,6 +148,7 @@ constexpr rtos::ExecutorConfig kNetConfig{
         },
     .waitCtx = nullptr,
 };
+#endif // RTK_CELLULAR_ENABLED
 // 链路绑 core1，BT worker/控制台在 core0；每轮至少让出 1 tick 给 IDLE1。
 constexpr rtos::ExecutorConfig kLinkConfig{
     .name = "link",
@@ -328,6 +332,7 @@ const char *startIo(std::span<StackType_t> ioStack, uint32_t &launched) noexcept
 }
 #endif // RTK_GNSS_ENABLED
 
+#if RTK_CELLULAR_ENABLED
 const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBlockMem,
                      uint32_t &launched) noexcept
 {
@@ -338,7 +343,9 @@ const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBloc
     s_app.netBlock = block;
     s_app.netExecutor = &block->executor;
     s_app.net.bindRuntime(block->runtime);
+#if RTK_FENCE_ENABLED
     block->runtime.mqtt.bindFence(s_app.fence.mqttPort([]() noexcept { s_app.net.wake(); }));
+#endif
     const auto initialized =
         s_app.netExecutor->init(kNetConfig, activeModules(), app::viewOf(block->storage, netStack));
     if (!fw::isOk(initialized) || !modulesReady(*s_app.netExecutor, kNetConfig.id)) {
@@ -357,6 +364,7 @@ const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBloc
     }
     return nullptr;
 }
+#endif // RTK_CELLULAR_ENABLED
 
 void stopBootTasks(uint32_t launched) noexcept
 {
@@ -377,9 +385,11 @@ void stopBootTasks(uint32_t launched) noexcept
         s_app.bootArena.setDegradedReason(boot_reason::kStopGnss);
     }
 #endif
+#if RTK_CELLULAR_ENABLED
     if (normal && !s_app.recoveryMode && s_app.net.present() && !fw::isOk(s_app.net.stopBoot())) {
         s_app.bootArena.setDegradedReason(boot_reason::kStopNet);
     }
+#endif
     if (normal && (s_app.radioMode == RadioMode::kBluetooth) &&
         (spp_server_stop_boot() != ESP_OK)) {
         s_app.bootArena.setDegradedReason(boot_reason::kStopSpp);

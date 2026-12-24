@@ -3,7 +3,9 @@
 #include "modules/web/WebLogic.hpp"
 #include "settings/CfgKeys.hpp"
 
+#if RTK_FENCE_ENABLED
 #include "modules/fence/FenceStore.hpp"
+#endif
 
 #include <algorithm>
 #include <charconv>
@@ -271,11 +273,13 @@ bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
                CapsGroup group = CapsGroup::kMain) noexcept
 {
     const bool cellularOnly = group == CapsGroup::kCellular;
-    bool ok = writer.beginNested("caps") && writer.beginNested("fence") &&
-              writer.writeUInt("slots", fence::kSlots) &&
-              writer.writeUInt("max_points", fence::kMaxPoints) &&
-              writer.writeUInt("types", fence::kTypes) &&
-              writer.writeUInt("sounds", fence::kLimitsSounds) && writer.endNested();
+    bool ok = writer.beginNested("caps");
+#if RTK_FENCE_ENABLED
+    ok = ok && writer.beginNested("fence") && writer.writeUInt("slots", fence::kSlots) &&
+         writer.writeUInt("max_points", fence::kMaxPoints) &&
+         writer.writeUInt("types", fence::kTypes) &&
+         writer.writeUInt("sounds", fence::kLimitsSounds) && writer.endNested();
+#endif
     if (ok && !cellularOnly) {
         constexpr std::array<std::string_view, 2U> kTelemetry{"sats", "pos"};
         ok = writer.writeStringArray("tele", kTelemetry);
@@ -321,6 +325,7 @@ bool writeMqttGroup(web::JsonWriter &writer, const MqttWebStatus &mqtt) noexcept
            writer.writeUInt("warn", mqtt.warn) && writer.endNested();
 }
 
+#if RTK_FENCE_ENABLED
 /** @brief 编码围栏状态组。 @param writer: JSON 编码器。 @param fence: 围栏快照。 @retval 是否成功。 @note 仅 kLink 或单线程主机测试。 */
 bool writeFenceGroup(web::JsonWriter &writer, const FenceWebStatus &fence) noexcept
 {
@@ -329,6 +334,7 @@ bool writeFenceGroup(web::JsonWriter &writer, const FenceWebStatus &fence) noexc
            writer.writeUInt("alarm", fence.alarm) && writer.writeInt("slot", fence.slot) &&
            writer.endNested();
 }
+#endif
 
 /** @brief 编码启动失败的组件名。 @param writer: JSON 编码器。 @param faults: BootFault 掩码。 @retval 是否成功。 @note 无故障时省略该字段；独立栈帧，名称表不并入 buildStatusFrame。 */
 [[gnu::noinline]] bool writeFaults(web::JsonWriter &writer, uint32_t faults) noexcept
@@ -661,7 +667,11 @@ StatusDiff diffStatus(const StatusSnapshot &cur, const StatusSnapshot *prev,
         .mqtt =
             cur.mqtt.has_value() &&
             shouldSendMqttGroup(cur.mqtt, prev != nullptr ? &prev->mqtt : nullptr, mqttElapsedMs),
+#if RTK_FENCE_ENABLED
         .fence = (prev == nullptr) || (cur.fence != prev->fence),
+#else
+        .fence = false,
+#endif
         .hw = cur.hw.has_value() && (prev == nullptr || cur.hw != prev->hw),
     };
 }
@@ -675,7 +685,9 @@ size_t encodeStatusFrame(web::JsonWriter &writer, const StatusSnapshot &cur, con
     ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
     ok = ok && (!send.bt || writeBtGroup(writer, cur.bt));
     ok = ok && (!send.net || writeCellularGroup(writer, cur.net));
+#if RTK_FENCE_ENABLED
     ok = ok && (!send.fence || writeFenceGroup(writer, cur.fence));
+#endif
     ok = ok && (!send.corr || !cur.corr.has_value() || writeCorrectionGroup(writer, *cur.corr));
     ok = ok && (!send.mqtt || !cur.mqtt.has_value() || writeMqttGroup(writer, *cur.mqtt));
     ok = ok && (!includeHw || !cur.hw.has_value() || writeHwGroup(writer, *cur.hw));

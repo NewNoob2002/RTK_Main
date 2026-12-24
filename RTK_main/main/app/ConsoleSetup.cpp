@@ -20,8 +20,12 @@
 #include "cli/Out.hpp"
 #include "fw/Log.hpp"
 #include "modules/ca/CaCmds.hpp"
+#if RTK_CELLULAR_ENABLED
 #include "modules/net/NetModule.hpp"
+#endif
+#if RTK_OLED_ENABLED
 #include "modules/oled/OledCmds.hpp"
+#endif
 #include "modules/ota/OtaCmds.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -262,7 +266,8 @@ bool appendGatedCommands(std::span<const cli::Cmd> table, std::span<const std::s
 bool registerCommandTables() noexcept
 {
     constexpr auto kNames = console_registration::commandNames(
-        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled);
+        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled,
+        RTK_CELLULAR_ENABLED != 0, RTK_OLED_ENABLED != 0, RTK_FENCE_ENABLED != 0);
     static_assert(kNames.size() + 1U <= cli::kMaxCmds); // 另有 CLI 内置 help。
     constexpr auto kEnabled = [names = kNames](std::string_view name) {
         return isEnabled(names, name);
@@ -282,13 +287,19 @@ bool registerCommandTables() noexcept
         kEnabled("factory") ? &factoryCmds : nullptr,
         kEnabled("freset") ? &factoryResetCmds : nullptr,
         kEnabled("power") ? &powerCmds : nullptr,
+#if RTK_OLED_ENABLED
         kEnabled("oled") ? &oledCmds : nullptr,
+#endif
         kEnabled("radio") ? &radioCmds : nullptr,
         kEnabled("ota") ? &otaCmds : nullptr,
+#if RTK_CELLULAR_ENABLED
         (kEnabled("net") || kEnabled("ntrip") || kEnabled("mqtt") || kEnabled("http")) ? &netCmds
                                                                                        : nullptr,
+#endif
         kEnabled("ind") ? &indicatorCmds : nullptr,
+#if RTK_FENCE_ENABLED
         kEnabled("fence") ? &fenceCmds : nullptr,
+#endif
         kEnabled("ca") ? &ca::commands : nullptr,
     };
     // 命令表地址在 init 后不可变；handler 经 phase 原子门控。
@@ -319,7 +330,8 @@ bool registerVerbGroups() noexcept
             ? ExecPrivilege::kAdmin
             : ExecPrivilege::kRestricted);
     constexpr auto kNames = console_registration::verbGroupNames(
-        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled);
+        kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled,
+        RTK_CELLULAR_ENABLED != 0, RTK_OLED_ENABLED != 0, RTK_FENCE_ENABLED != 0);
     constexpr auto kGroup = [names = kNames](const char *name, const char *summary, auto verbs) {
         return isEnabled(names, name) ? VerbGroupDef{name, summary, verbs} : VerbGroupDef{};
     };
@@ -337,16 +349,22 @@ bool registerVerbGroups() noexcept
         kGroup("bt", "Bluetooth pairing and alarm trust", &btVerbs),
         kGroup("factory", "production settings (hidden, needs unlock)", &factoryVerbs),
         kGroup("power", "power key status and clean shutdown", &powerVerbs),
+#if RTK_OLED_ENABLED
         kGroup("oled", "OLED display status", &oledVerbs),
+#endif
         kGroup("radio", "radio mode and restart", &radioVerbs),
         kGroup("ota", "application OTA and rollback", &otaVerbs),
+#if RTK_CELLULAR_ENABLED
         kGroup("net",
                kConsoleProfile == ConsoleProfile::kDev ? "4G link status and DEV power/at tools"
                                                        : "4G link status",
                &netVerbs),
         kGroup("ntrip", "NTRIP connection status", &ntripVerbs),
+#endif
         kGroup("ind", "indicator output status", &indicatorVerbs),
+#if RTK_FENCE_ENABLED
         kGroup("fence", "local geofence store and alarms", &fenceVerbs),
+#endif
         kGroup("ca", "imported certificate status", &ca::verbs),
     };
     for (const auto &group : kVerbGroups) {
