@@ -53,6 +53,29 @@ inline constexpr size_t kLinkRxBufBytes = 512U;
 #define RTK_GNSS_ENABLED 0
 #endif
 
+// 组件编译开关（ADR-0032 §5）。主机构建没有 sdkconfig，默认编入；测试用 -DRTK_*_ENABLED=0 覆盖。
+#ifndef RTK_CELLULAR_ENABLED
+#if !defined(ESP_PLATFORM) || (defined(CONFIG_RTK_CELLULAR_ENABLE) && CONFIG_RTK_CELLULAR_ENABLE)
+#define RTK_CELLULAR_ENABLED 1
+#else
+#define RTK_CELLULAR_ENABLED 0
+#endif
+#endif
+#ifndef RTK_OLED_ENABLED
+#if !defined(ESP_PLATFORM) || (defined(CONFIG_RTK_OLED_ENABLE) && CONFIG_RTK_OLED_ENABLE)
+#define RTK_OLED_ENABLED 1
+#else
+#define RTK_OLED_ENABLED 0
+#endif
+#endif
+#ifndef RTK_FENCE_ENABLED
+#if !defined(ESP_PLATFORM) || (defined(CONFIG_RTK_FENCE_ENABLE) && CONFIG_RTK_FENCE_ENABLE)
+#define RTK_FENCE_ENABLED 1
+#else
+#define RTK_FENCE_ENABLED 0
+#endif
+#endif
+
 #if defined(CONFIG_RTK_GNSS_APP_RING_BYTES)
 inline constexpr size_t kGnssAppRingBytes = static_cast<size_t>(CONFIG_RTK_GNSS_APP_RING_BYTES);
 #else
