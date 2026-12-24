@@ -27,14 +27,37 @@ enum class Issue : uint8_t {
     kI2cMismatch,
 };
 
+/** @brief 默认控制台 UART0 发送与接收引脚。 */
+inline constexpr int kDefaultConsoleTxGpio = 1;
+inline constexpr int kDefaultConsoleRxGpio = 3;
+
 /** @brief 芯片封装、PSRAM 开关与控制台串口约束。 */
 struct Limits {
     ChipPackage package = ChipPackage::kD0wd;
     bool psram = false;
     int consoleUart = 0;
-    int consoleTxGpio = 1;
-    int consoleRxGpio = 3;
+    int consoleTxGpio = kDefaultConsoleTxGpio;
+    int consoleRxGpio = kDefaultConsoleRxGpio;
 };
+
+/**
+ * @brief 返回指定产品族的封装与 PSRAM 资源限制（ADR-0032 §1、§3）
+ * @param family: 产品族枚举
+ * @retval 该产品族对应的芯片封装、PSRAM 与控制台串口约束
+ * @note 纯 constexpr 函数，线程/ISR 安全。
+ */
+[[nodiscard]] constexpr Limits familyLimits(ProductFamily family) noexcept
+{
+    switch (family) {
+    case ProductFamily::kEsp324m:
+        return Limits{.package = ChipPackage::kU4wdh, .psram = false};
+    case ProductFamily::kEsp328m:
+        return Limits{.package = ChipPackage::kD0wd, .psram = true};
+    case ProductFamily::kP24m:
+    default:
+        return Limits{.package = ChipPackage::kD0wd, .psram = false};
+    }
+}
 
 /** @brief 资源检查结果；无冲突时 issue 为 kNone，gpio/uart 为 -1。 */
 struct Finding {

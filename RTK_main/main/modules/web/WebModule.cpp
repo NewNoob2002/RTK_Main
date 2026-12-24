@@ -252,10 +252,12 @@ void WebModule::unregisterClient(int fd, uint32_t gen) noexcept
         return;
     }
     traceWeb(WebTrace::kWsDisconnect, static_cast<uint32_t>(fd), gen);
+#if RTK_FENCE_ENABLED
     auto &draft = rt_->fenceDraft;
     if (draft.fd == fd && draft.gen == gen) {
         draft.pages = 0U;
     }
+#endif
     *slot = ClientSlot{};
 }
 
@@ -286,6 +288,7 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
     snap.bt.whitelistCount = std::min(link.whitelistCount, kMaxAlarms);
     std::copy_n(link.whitelist.begin(), snap.bt.whitelistCount, snap.bt.whitelist.begin());
 
+#if RTK_FENCE_ENABLED
     const auto &module = ctx().fence;
     const auto status = module.status();
     // 除 kNoSlot 外，槽号仅为 0..9，可以窄化为 int8_t。
@@ -295,6 +298,7 @@ void WebModule::sampleStatus(uint32_t nowMs, web_cfg::StatusSnapshot &snap) noex
                   .slot = status.alarmSlot == fence::kNoSlot
                               ? int8_t{-1}
                               : static_cast<int8_t>(status.alarmSlot)};
+#endif
     sampleHwStatus(ctx().data, snap);
     sampleGnssStatus(nowMs, snap);
 }
@@ -764,9 +768,12 @@ void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32
                         RequestKind::kFreset, nowMs);
         return;
     }
-    if (!handleFenceCmd(client, req)) {
-        sendAck(client, req.id, web::ErrorCode::kUnsupported);
+#if RTK_FENCE_ENABLED
+    if (handleFenceCmd(client, req)) {
+        return;
     }
+#endif
+    sendAck(client, req.id, web::ErrorCode::kUnsupported);
 }
 
 void WebModule::handleExitReq(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
@@ -782,6 +789,7 @@ void WebModule::handleExitReq(ClientSlot &client, uint16_t id, uint32_t nowMs) n
 
 void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowMs) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     if (rt_->tableRequest.ticket != 0U) {
         sendAck(client, id, web::ErrorCode::kBusy);
         return;
@@ -804,10 +812,15 @@ void WebModule::startTableRequest(ClientSlot &client, uint16_t id, uint32_t nowM
     }
     rt_->tableRequest = {
         .ticket = ticket, .startedMs = nowMs, .fd = client.fd, .gen = client.gen, .reqId = id};
+#else
+    static_cast<void>(nowMs);
+    sendAck(client, id, web::ErrorCode::kUnsupported);
+#endif
 }
 
 void WebModule::pollTableRequest(uint32_t nowMs) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     const auto request = rt_->tableRequest;
     if (request.ticket == 0U) {
         return;
@@ -851,6 +864,9 @@ void WebModule::pollTableRequest(uint32_t nowMs) noexcept
         }
     }
     rt_->tableRequest = {};
+#else
+    static_cast<void>(nowMs);
+#endif
 }
 
 void WebModule::sendDiag(ClientSlot &client, const web::Request &req) noexcept

@@ -10,6 +10,18 @@ function(rtk_strict_warnings target)
     if(CMAKE_BUILD_EARLY_EXPANSION)
         return()
     endif()
+    # ESP32 启用 SPIRAM 时，esp_libc 会全局注入 -mdisable-hardware-atomics（S32C1I 不支持外部 PSRAM）。
+    # 仅在按能力显式分配 PSRAM 且禁止外部 BSS/NOINIT/栈时，本工程 std::atomic 均位于内部 RAM，
+    # 对本工程目标恢复硬件原子指令以维持 fw::kAtomicUsable 约束；IDF 组件仍保留规避。
+    if(ESP_PLATFORM AND CMAKE_C_COMPILER_ID STREQUAL "GNU"
+       AND CONFIG_RTK_FAMILY_ESP32_8M AND CONFIG_ESP32_REV_MIN_3
+       AND CONFIG_SPIRAM AND CONFIG_SPIRAM_USE_CAPS_ALLOC
+       AND NOT CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+       AND NOT CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+       AND NOT CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+       AND NOT CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP)
+        target_compile_options(${target} PRIVATE -mno-disable-hardware-atomics)
+    endif()
     if(DEFINED CONFIG_RTK_STRICT_WARNINGS AND NOT CONFIG_RTK_STRICT_WARNINGS)
         return()
     endif()

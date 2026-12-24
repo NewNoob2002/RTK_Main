@@ -158,4 +158,5 @@ ID 窗口登记：
 | OL1–OL6 | P2 OLED 显示与表盘 UI（ADR-0020） | 已合入 main（`2eb65ba`、`c2e9293`），2026-11-25 HIL 通过 |
 | 低温放电优化 | `BatteryEstimator` 放电限速 15 s→90 s/1%、低电直降去抖 10 s→30 s、电池放电路径回温/卸载 ≥10% 持续 3 min 慢回弹 1%（USB 暂停禁回弹），`PowerModule` 20 点 ADC 改取 `[10..15]` 上半稳健均值抑制 4G 脉冲压降 | 已合入 main（PR #27，`e94b3664`） |
 | BAT1 | RN9523 充电状态、取消按电压与时长判满、拔电双向对齐、低电判断统一、放电平滑（§2.4） | 已合入 main（PR #29，`db818fd1`），RN9523 充满显示待补测，报告 `docs/reports/BAT1-battery-soc-low-battery.md` |
+| PF1 | 按产品族拆分注册表（`p2-4m` 保留 GPIO35；`esp32-4m`/`esp32-8m` 不读 GPIO35，改按 PN 主型号选取）；新增 DEV 档测试板 `00`（`TestBoard.hpp`），未编入组件上报 `kNotBuilt`/`kUnsupported` | 分支 `feat/product-families`（ADR-0032） |
 | 后续 | 4G、蜂鸣器/马达/LED、IMU；引入按 `features` 启停模块 | 未开始 |

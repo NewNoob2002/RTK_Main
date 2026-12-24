@@ -39,6 +39,12 @@ struct Observed {
     Presence oled = Presence::kUnknown;
 };
 
+/** 编译期组件编入开关，由调用方显式传入以保持 evaluate() 纯函数可测性（ADR-0032 §5）。 */
+struct BuildOptions {
+    bool cellular = true;
+    bool oled = true;
+};
+
 struct HardwareReport {
     uint8_t flags = 0U; // PnFlag 按位或，恒含 kReported
     ComponentState cellular = ComponentState::kNotInstalled;
@@ -90,10 +96,11 @@ struct HardwareReport {
  * @param part: PN 解析结果
  * @param profile: 已识别的板级配置
  * @param observed: 实物观测
+ * @param built: 编译期组件编入标志（缺省全编入）
  * @retval 比对结论与组件状态
  * @note 纯函数，线程/ISR 安全；结果只供上报。
  */
 [[nodiscard]] HardwareReport evaluate(const pn::PartNumber &part, const Profile &profile,
-                                      const Observed &observed) noexcept;
+                                      const Observed &observed, BuildOptions built = {}) noexcept;
 
 } // namespace app::board

@@ -134,6 +134,7 @@ fw::Status erase(void *, const char *key) noexcept
     return mutate(key, {});
 }
 
+#if RTK_CELLULAR_ENABLED
 /** @brief 判断 MQTT 结果是否已进入执行，可用其请求时刻校准 UTC。 @param code: 线路结果码。 @retval 可用时为真。 */
 bool acceptedTime(uint8_t code) noexcept
 {
@@ -141,6 +142,7 @@ bool acceptedTime(uint8_t code) noexcept
     return value == Code::kOk || value == Code::kBusy || value == Code::kIo ||
            value >= Code::kTxnInvalid;
 }
+#endif
 
 /** @brief 读取单调时钟。 @retval 时间戳，单位为毫秒。 */
 uint64_t uptime() noexcept
@@ -180,7 +182,9 @@ size_t navResult(std::span<uint8_t> payload, bool ok) noexcept
 fw::Result FenceModule::init() noexcept
 {
     status_.alarmSlot = fence::kNoSlot;
+#if RTK_CELLULAR_ENABLED
     mqtt_.nextAlarmSeq = 1U;
+#endif
     alarmBlink_ = fence::kDefaultBlink;
     const auto loaded = store_.load({nullptr, &read, &write, &erase}, scratch());
     if (!fw::isOk(loaded)) {
@@ -347,19 +351,24 @@ fence::Stamp FenceModule::setHostTime(uint64_t epochMs) noexcept
     return time_.stamp(now);
 }
 
-mqtt::FencePort FenceModule::mqttPort(void (*wakeNet)() noexcept) noexcept
-{
-    wakeNet_ = wakeNet;
-    return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &ackAlarmMqtt, &snapshotMqtt};
-}
-
 std::optional<uint32_t> FenceModule::publishedSetVersion() noexcept
 {
+#if RTK_CELLULAR_ENABLED
     taskENTER_CRITICAL(&s_queue_mux);
     const auto version = mqtt_.setVer;
     const bool readable = mqtt_.versionReadable;
     taskEXIT_CRITICAL(&s_queue_mux);
     return readable ? std::optional{version} : std::nullopt;
+#else
+    return std::nullopt;
+#endif
+}
+
+#if RTK_CELLULAR_ENABLED
+mqtt::FencePort FenceModule::mqttPort(void (*wakeNet)() noexcept) noexcept
+{
+    wakeNet_ = wakeNet;
+    return {this, &postMqtt, &connectMqtt, &disconnectMqtt, &ackMqtt, &ackAlarmMqtt, &snapshotMqtt};
 }
 
 bool FenceModule::postMqtt(void *ctx, mqtt::Exchange &req) noexcept
@@ -593,6 +602,7 @@ void FenceModule::applyMqttOk(const mqtt::Exchange &request, const FenceResult &
         dirty_ = true;
     }
 }
+#endif // RTK_CELLULAR_ENABLED
 
 fw::Status FenceModule::get(uint8_t slot, std::span<uint8_t> &record) noexcept
 {

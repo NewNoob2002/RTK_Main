@@ -16,7 +16,9 @@
 #include "modules/gnss/RtcmPipe.hpp"
 #endif
 #include "module_list.inc"
+#if RTK_FENCE_ENABLED
 #include "modules/fence/FenceModule.hpp"
+#endif
 #include "rtos/BootAlloc.hpp"
 #include "settings/Service.hpp"
 
@@ -26,7 +28,9 @@ namespace board {
 struct Profile;
 }
 
+#if RTK_CELLULAR_ENABLED
 struct NetBlock; // 4G 运行态块，见 app/NetBlock.hpp
+#endif
 
 /** 执行器非栈控制块存储（TCB、命令静态队列与异步完成表）；任务栈由启动期 boot_alloc 外供（ADR-0011 §7）。 */
 template <size_t QueueDepth> struct ExecutorControlStorage {
@@ -89,7 +93,9 @@ struct AppContext {
     static constexpr size_t kWifiLinkStackBytes = 5120;
     // 4G+NTRIP+MQTT TLS 全负载 HIL 实测 kIo 最低余 592 B，扩至 3584 B 留 ~1.1 KB 安全余量。
     // G6-5 / N3c+NW2 HIL：kNet 峰值压至余 608 B，扩至 4608 B 留 >1.1 KB 安全余量。
+#if RTK_CELLULAR_ENABLED
     static constexpr size_t kNetStackBytes = 4608;
+#endif
 #if RTK_GNSS_ENABLED
     static constexpr size_t kIoStackBytes = 3584;
 #endif
@@ -131,7 +137,9 @@ struct AppContext {
      */
     void boot() noexcept;
     data::DataCenter data{};
+#if RTK_FENCE_ENABLED
     FenceModule fence{}; // 与 StorageModule 共用 kLink 的生命周期及轮询。
+#endif
 // X-macro 生成异构成员声明（全零默认初值落 .bss），constexpr 函数不能替代。
 #define MODULE_DEF(type, member, name, kind, executor, period, enable) type member{};
 #include "module_list.inc"
@@ -141,7 +149,9 @@ struct AppContext {
     ExecutorControlStorage<kModuleCount> linkStorage{};
     rtos::Executor *ioExecutor = nullptr;
     rtos::Executor *netExecutor = nullptr; // 指向 netBlock 内执行器；仅 4G 启用时在 startNet 后非空
-    NetBlock *netBlock = nullptr;          // 蜂窝板蓝牙模式启动期预留
+#if RTK_CELLULAR_ENABLED
+    NetBlock *netBlock = nullptr; // 蜂窝板蓝牙模式启动期预留
+#endif
 #if RTK_GNSS_ENABLED
     ExecutorControlStorage<kModuleCount> ioStorage{};
     RtcmPipe rtcmPipe{};

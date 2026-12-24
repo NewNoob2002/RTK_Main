@@ -157,3 +157,7 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
 
 - **Q1 安全门槛**：2026-11-23 原决定仅热点口令 + 镜像校验；2026-12-14 PR #4 已补齐 WebAuth `rtk_sid` 登录鉴权（§2.2），签名以后另立卡。
 - **Q2 降级**：允许；页面显示当前与新版本，用户确认后上传。
+
+## 8 修订记录
+
+- **2026-12-24（ADR-0032 / PF1）**：`project_name` 改为按产品族确定（`p2-4m` 为 `rtk_main`、`esp32-4m` 为 `rtk_main_4m`、`esp32-8m` 为 `rtk_main_8m`，由 `cmake/product_family.cmake` 选取并在配置期校验与 `CONFIG_RTK_FAMILY_*` 一致）。既有 `project_name` 校验自动实现跨产品族 OTA 镜像互拒，`/ota/info` 的 `project` 字段返回当前运行族名。

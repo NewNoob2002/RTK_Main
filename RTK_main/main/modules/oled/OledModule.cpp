@@ -227,7 +227,11 @@ void sendBufferHal(ScreenBuff fb) noexcept
  */
 [[gnu::noinline]] void collectNetStatus(const data::DataCenter &data, oled::NetView &net) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     net.supported = board::hasFeature(board::current(), board::Feature::kCellular);
+#else
+    net.supported = false;
+#endif
     if (!net.supported) {
         return;
     }
@@ -353,9 +357,11 @@ void sendBufferHal(ScreenBuff fb) noexcept
     }
 
     view.fenceVer[0] = '\0';
+#if RTK_FENCE_ENABLED
     if (const auto version = app.fence.publishedSetVersion()) {
         app::oled::OledFmt{view.fenceVer}.text("v").number(static_cast<uint32_t>(*version));
     }
+#endif
 }
 
 #if RTK_GNSS_ENABLED

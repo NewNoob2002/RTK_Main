@@ -96,6 +96,7 @@ app::BootHeap heapHook() noexcept
  * @brief 安装日志直写通道、识别板型并设置安全输出
  * @param ctx: 启动上下文，本步不修改
  * @retval kOk 识别完成
+ * @retval kAbsent 按 PN 识别的产品族尚未写入 PN
  * @retval kFail 识别或初始化失败
  * @note 仅启动任务，非 ISR。
  */
@@ -103,8 +104,11 @@ app::BootResult stepIdentify(app::BootCtx &ctx) noexcept
 {
     static_cast<void>(ctx);
     static_cast<void>(app::installDirectLog()); // 重复安装时原通道仍可用。
-    return fw::isOk(app::board::identify(app::appContext().boardProfile)) ? app::BootResult::kOk
-                                                                          : app::BootResult::kFail;
+    const auto result = app::board::identify(app::appContext().boardProfile);
+    if (app::board::usesPnIdentification() && result == fw::Status::kNotFound) {
+        return app::BootResult::kAbsent;
+    }
+    return fw::isOk(result) ? app::BootResult::kOk : app::BootResult::kFail;
 }
 
 /**
@@ -189,6 +193,7 @@ esp_err_t withNvsBootScratch(nvs_store_recover_fn recover) noexcept
 app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
 {
     (void)ctx;
+    static_cast<void>(app::installDirectLog()); // 新产品族 earlyConfig 先于 identify，幂等安装。
     nvs_store_set_boot_scratch(&withNvsBootScratch);
     nvs_store_set_boot_migration(&app::store::migrateLegacyEeprom);
     const auto nvsStatus = nvs_store_init();
@@ -457,9 +462,13 @@ void markTraceLaunched(app::BootCtx &ctx) noexcept
  */
 void markOledLaunched(app::BootCtx &ctx) noexcept
 {
+#if RTK_OLED_ENABLED
     if (app::appContext().oled.taskRunning()) {
         ctx.launched |= app::taskBit(app::BootTask::kOled);
     }
+#else
+    (void)ctx;
+#endif
 }
 
 /**
@@ -491,7 +500,8 @@ app::BootResult stepIo(app::BootCtx &ctx) noexcept
 {
 #if RTK_GNSS_ENABLED
     const auto &self = app::appContext();
-    if (self.bootMode == app::board::BootMode::kChargeStandby || self.recoveryMode) {
+    if (self.bootMode == app::board::BootMode::kChargeStandby || self.recoveryMode ||
+        app::board::current().gnss.uart < 0) {
         return app::BootResult::kSkipped;
     }
     const auto &bufs = *static_cast<app::BootBuffers *>(ctx.user);
@@ -514,6 +524,7 @@ app::BootResult stepIo(app::BootCtx &ctx) noexcept
  */
 app::BootResult stepNet(app::BootCtx &ctx) noexcept
 {
+#if RTK_CELLULAR_ENABLED
     const auto &self = app::appContext();
     if ((self.bootMode != app::board::BootMode::kNormal) || self.recoveryMode ||
         !app::board::hasFeature(app::board::current(), app::board::Feature::kCellular) ||
@@ -531,6 +542,10 @@ app::BootResult stepNet(app::BootCtx &ctx) noexcept
     }
     ctx.reason = error;
     return app::BootResult::kFail;
+#else
+    (void)ctx;
+    return app::BootResult::kSkipped;
+#endif
 }
 
 /**

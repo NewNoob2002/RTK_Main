@@ -1,5 +1,39 @@
 menu "RTK_main"
 
+    choice RTK_PRODUCT_FAMILY
+        prompt "Product family (ADR-0032 §1)"
+        default RTK_FAMILY_P2_4M
+        help
+            产品族决定芯片封装、Flash、PSRAM 与编入的组件，由 configs/family-*.defaults 选定，不单独修改。
+
+        config RTK_FAMILY_P2_4M
+            bool "p2-4m (P2, 4 MB flash, GPIO35 board ID)"
+
+        config RTK_FAMILY_ESP32_4M
+            bool "esp32-4m (S20 class, 4 MB flash, identified by PN)"
+
+        config RTK_FAMILY_ESP32_8M
+            bool "esp32-8m (8 MB flash, optional PSRAM, identified by PN)"
+    endchoice
+
+    config RTK_CELLULAR_ENABLE
+        bool "Build the 4G stack (kNet, NTRIP, MQTT)"
+        default y
+        help
+            关闭则不编译 net 模块与 kNet 执行器，组件状态上报 not_built（ADR-0032 §5）。
+
+    config RTK_OLED_ENABLE
+        bool "Build the OLED display module"
+        default y
+        help
+            关闭则不编译 oled 模块与 SH1106 驱动，组件状态上报 not_built（ADR-0032 §5）。
+
+    config RTK_FENCE_ENABLE
+        bool "Build the geofence module"
+        default y
+        help
+            关闭则不编译 fence 模块，手机与网页的围栏请求回“不支持”（ADR-0032 §5）。
+
     choice RTK_BOARD
         prompt "Board profile"
         default RTK_BOARD_AUTO

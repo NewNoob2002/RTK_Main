@@ -269,6 +269,8 @@ void resetTestArena() noexcept
 
 void testProductionAllocationPlan() noexcept
 {
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    CHECK(app::s_app.boardProfile != nullptr);
     FaultAllocCtx probe{};
     auto ops = makeOps(probe);
     app::BootBuffers buffers{};
@@ -325,6 +327,7 @@ void testProductionAllocationPlan() noexcept
         CHECK(std::string_view{app::s_app.bootArena.reason()} == expected.data());
         resetTestArena();
     }
+    app::s_app.boardProfile = nullptr;
 }
 
 /**
@@ -424,6 +427,15 @@ void testWifiAllocationPlan() noexcept
     CHECK(ctx.liveAllocs == 0U);
     resetTestArena();
     app::s_app.boardProfile = nullptr;
+    CHECK(app::allocateBootBuffers(buffers, &ops));
+#if RTK_GNSS_ENABLED
+    CHECK(buffers.ioStack.empty() && buffers.gnssDemux.empty() && buffers.rtcmPipe.empty());
+    CHECK(buffers.gnssAppRing.empty() && buffers.gnssLatest.empty());
+#endif
+    CHECK(app::bindBootBuffers(buffers) == nullptr);
+    app::rollbackBootBindings(buffers, "test:wifi_no_board");
+    CHECK(ctx.liveAllocs == 0U);
+    resetTestArena();
     app::s_app.radioMode = app::RadioMode::kBluetooth;
 }
 
@@ -535,6 +547,8 @@ void testOledBootAllocationPlan() noexcept
 
 void testBindingRollbackAndSealedLifetime() noexcept
 {
+    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    CHECK(app::s_app.boardProfile != nullptr);
     constexpr size_t kStages = 1U + (FW_TRACE_ENABLED ? 1U : 0U) + (RTK_GNSS_ENABLED ? 3U : 0U);
     for (size_t stage = 0; stage < kStages; ++stage) {
         FaultAllocCtx ctx{};
@@ -598,6 +612,7 @@ void testBindingRollbackAndSealedLifetime() noexcept
     }
     CHECK(ctx.liveAllocs == 0U);
     resetTestArena();
+    app::s_app.boardProfile = nullptr;
 }
 
 int safeCommand(void *ctx, int, char **) noexcept

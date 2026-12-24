@@ -1,0 +1,13 @@
+# esp32-8m 产品族（ADR-0032 §1、§7）：8 MB Flash、可选 PSRAM，按 PN 识别。
+CONFIG_RTK_FAMILY_ESP32_8M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_8mb.csv"
+
+# 启用 PSRAM 且硬件未检测到时继续启动；最低芯片版本设为 v3.0 以关闭旧版 cache 规避，
+# 保持 Xtensa 原生原子指令可用（fw::kAtomicUsable）。
+CONFIG_ESP32_REV_MIN_3=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# 仅通过 heap_caps_malloc(..., MALLOC_CAP_SPIRAM) 显式分配 PSRAM，
+# 保持标准 malloc、BootArena、任务栈、DMA 与 ISR 数据在内部 RAM。
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y

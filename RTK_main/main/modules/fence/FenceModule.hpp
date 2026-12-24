@@ -8,11 +8,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "AppConfig.hpp"
 #include "cli/Console.hpp"
 #include "core/Reply.hpp"
 #include "fw/Result.hpp"
 #include "modules/fence/FenceStore.hpp"
+#if RTK_CELLULAR_ENABLED
 #include "modules/net/MqttFence.hpp"
+#endif
 #include "proto/Frame.hpp"
 
 namespace app {
@@ -69,8 +72,10 @@ public:
     [[nodiscard]] size_t nav(const proto::FrameView &frame, std::span<uint8_t> payload,
                              core::DeferredHook &deferred) noexcept;
 
+#if RTK_CELLULAR_ENABLED
     /** @brief 为 kNet 提供不阻塞的围栏端口。 @param wakeNet: 完成请求后从 kLink 唤醒 kNet 的非阻塞回调，可为空。 @retval 生命周期与模块相同的端口。 @note 仅启动期绑定，非 ISR。 */
     [[nodiscard]] mqtt::FencePort mqttPort(void (*wakeNet)() noexcept = nullptr) noexcept;
+#endif
 
     /** @brief 读取已发布的围栏版本。 @retval 尚无可读版本时为空。 @note 任意任务可调用，临界区内只复制标量，非 ISR。 */
     [[nodiscard]] std::optional<uint32_t> publishedSetVersion() noexcept;
@@ -143,6 +148,7 @@ private:
     /** @brief 执行延迟 Nav 写并组帧。 @param reply: 回复输出。 @note 仅 kLink 的延迟回复轮询。 */
     void finishNavWrite(core::Reply &reply) noexcept;
 
+#if RTK_CELLULAR_ENABLED
     /** @brief 处理 MQTT 请求、断线和事务到期。 @param nowMs: 单调毫秒。 @note 仅 kLink。 */
     void serveMqtt(uint32_t nowMs) noexcept;
     /** @brief 执行已准入的 MQTT 请求并刷新时间与槽位状态。 @param request: 请求。 @param nowMs: 开机毫秒。 @note 仅 kLink，写门控内调用。 */
@@ -227,6 +233,20 @@ private:
     };
     MqttMailbox mqtt_{};
     void (*wakeNet_)() noexcept = nullptr; // 启动期绑定，运行中只读。
+#else
+    /** @brief 4G 未编入时的空实现。 @param nowMs: 忽略的单调毫秒。 */
+    void serveMqtt([[maybe_unused]] uint32_t nowMs) noexcept {}
+    /** @brief 4G 未编入时的空实现。 @param result: 忽略的结果。 @param source: 忽略的来源。 @param batch: 忽略的整套标志。 */
+    void changed([[maybe_unused]] fence::FenceResult result, [[maybe_unused]] fence::Src source,
+                 [[maybe_unused]] bool batch) noexcept
+    {}
+    /** @brief 4G 未编入时的空实现。 */
+    void publishMqttSnapshot() noexcept {}
+    /** @brief 4G 未编入时的空实现。 @param slot: 忽略的槽号。 @param enter: 忽略的进出标志。 @param point: 忽略的定位。 @param stamp: 忽略的时钟。 */
+    void boundary([[maybe_unused]] uint8_t slot, [[maybe_unused]] bool enter,
+                  [[maybe_unused]] fence::Point point, [[maybe_unused]] fence::Stamp stamp) noexcept
+    {}
+#endif
     std::array<uint8_t, proto::kMaxFrame> workspace_{};
     fence::FenceStore store_{fence::FenceStore::ZeroInit{}};
     std::atomic<TaskHandle_t> owner_{};

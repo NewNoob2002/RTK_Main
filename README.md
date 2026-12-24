@@ -27,9 +27,9 @@ RTK_Main/
 
 | 项 | 值 |
 | --- | --- |
-| 芯片 | ESP32 经典款（Xtensa LX6 双核），rev ≥ 1.0（`CONFIG_ESP32_REV_MIN_1=y`），4 MB Flash 分区布局（8 MB 板子兼容），不依赖 PSRAM |
-| 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；E1 只作测试板。新产品在 `BoardProfile.cpp` 配置表登记，产品级差异另立 ADR |
-| 产品识别 | GPIO35 上的 ID 分压，启动第一步读取并选择产品/版本配置，未知 ID 只进控制台（ADR-0015） |
+| 芯片 | ESP32 经典款（Xtensa LX6 双核）；Flash、最低芯片版本与 PSRAM 按产品族规定（ADR-0032）：`p2-4m` 为 4 MB、rev ≥ 1.0、无 PSRAM；`esp32-4m` 为 4 MB、无 PSRAM、默认关闭 4G 与 OLED；`esp32-8m` 为 8 MB、rev ≥ 3.0、启用 caps-only PSRAM（未检测到继续启动） |
+| 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；`esp32-8m` 仅含 DEV 档测试板 `00`（无外设）；`esp32-4m` 暂无产品（S20 待后续任务卡） |
+| 产品识别 | `p2-4m` 沿用 GPIO35 ID 分压（ADR-0015）；`esp32-4m` / `esp32-8m` 不读 GPIO35，按 PN 主型号选择 `Profile`，未登记/为空/无效时按无外设板型运行并保留蓝牙与 Wi-Fi OTA（ADR-0032） |
 | GNSS | UART2 RX16/TX17；支持 Unicore UM980/UM982、u-blox、ComNav、Optisens CM680，启动时自动探测 |
 | 蓝牙 | Bluedroid 经典蓝牙 SPP，最多 2 个会话；设备名 `<产品>-<SN>`，如 `P2-B5F2` |
 | 控制台 | UART0，2 Mbaud |
@@ -88,8 +88,10 @@ idf.py -B builds/prod -DSDKCONFIG=builds/prod/sdkconfig \
 | `configs/production.defaults` | PRODUCTION 控制台，关闭追踪 |
 | `configs/console-none.defaults` | 无控制台，关闭追踪 |
 | `configs/none-wifi.defaults` | 无控制台 + Wi-Fi 网页配置 |
+| `configs/family-esp32-4m.defaults` | `esp32-4m` 产品族（4 MB、无 PSRAM、关闭 4G 与 OLED，工程名 `rtk_main_4m`） |
+| `configs/family-esp32-8m.defaults` | `esp32-8m` 产品族（8 MB、`partitions_8mb.csv`、rev ≥ 3.0、caps-only PSRAM，工程名 `rtk_main_8m`） |
 
-分区表 `partitions.csv`（ADR-0022 统一 4 MB 布局）：`nvs`（20 KB）、`otadata`（8 KB）、两个 1.875 MB OTA 应用槽（`app0`/`app1`，各 `0x1E0000`）、`spiffs`（128 KB，用作 cfg NVS）、`coredump`（64 KB）。
+分区表：`p2-4m` 与 `esp32-4m` 使用 `partitions.csv`（ADR-0022 统一 4 MB 布局）：`nvs`（20 KB）、`otadata`（8 KB）、两个 1.875 MB OTA 应用槽（`app0`/`app1`，各 `0x1E0000`）、`spiffs`（128 KB，用作 cfg NVS）、`coredump`（64 KB）；`esp32-8m` 使用 `partitions_8mb.csv`（两个 3 MB OTA 槽、`spiffs` 256 KB、`coredump` 128 KB，见 ADR-0032 §7）。
 
 ## 测试与门禁
 

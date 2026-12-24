@@ -102,6 +102,7 @@ void runConsole() noexcept;
 [[nodiscard]] const char *startIo(std::span<StackType_t> ioStack, uint32_t &launched) noexcept;
 #endif
 
+#if RTK_CELLULAR_ENABLED
 /**
  * @brief 启动 4G 联网执行器（kNet）；仅 Feature::kCellular 板型的正常启动调用，成功返回 nullptr。
  * @param netStack: 外供 kNet 任务栈，须活到重启
@@ -113,6 +114,7 @@ void runConsole() noexcept;
  */
 [[nodiscard]] const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBlockMem,
                                    uint32_t &launched) noexcept;
+#endif
 
 /** 公共基础（链路任务）到达启动屏障的等待上限。 */
 inline constexpr uint32_t kCoreStartWaitMs = 5000U;

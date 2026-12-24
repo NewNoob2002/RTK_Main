@@ -4,6 +4,10 @@
 
 #include <cstdint>
 
+#if defined(ESP_PLATFORM)
+#include "AppConfig.hpp"
+#endif
+
 namespace app::mqtt {
 
 inline constexpr uint32_t kStagedTimeoutMs = 60000U;
@@ -98,6 +102,7 @@ namespace staged {
 /** @brief 活动代次有效位宽（高 2 位保留给归属类别）。 */
 inline constexpr uint32_t kGenerationMask = 0x3FFFFFFFU;
 
+#if !defined(RTK_CELLULAR_ENABLED) || RTK_CELLULAR_ENABLED
 /** @brief 指定类别是否有活动事务。 @param kind: 事务类别。 @retval 活跃。 @note 任意任务，非 ISR。 */
 [[nodiscard]] bool busy(StagedKind kind) noexcept;
 /** @brief 是否有任一暂存事务或 MQTT CA 变更在途。 @retval 活跃。 @note 任意任务，非 ISR。 */
@@ -114,6 +119,41 @@ void activate(StagedKind kind, uint32_t generation) noexcept;
 void deactivate(StagedKind kind, uint32_t generation) noexcept;
 /** @brief 启动期/掉电恢复清空门。 @note 启动任务，非 ISR。 */
 void reset() noexcept;
+#else
+/** @brief 4G 未编入时的空实现：无活动暂存事务。 @param kind: 忽略的类别。 @retval 恒 false。 */
+[[nodiscard]] inline bool busy([[maybe_unused]] StagedKind kind) noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现：无活动暂存事务。 @retval 恒 false。 */
+[[nodiscard]] inline bool anyBusy() noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现：拒绝承载组暂存。 @param kind: 忽略的类别。 @param generation: 忽略的代次。 @retval 恒 false。 */
+[[nodiscard]] inline bool tryClaim([[maybe_unused]] StagedKind kind,
+                                   [[maybe_unused]] uint32_t generation) noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现：允许本地 CA 写入不被不存在的 MQTT 事务阻塞。 @retval 恒 true。 */
+[[nodiscard]] inline bool tryClaimCaMutate() noexcept
+{
+    return true;
+}
+/** @brief 4G 未编入时的空实现。 */
+inline void releaseCaMutate() noexcept {}
+/** @brief 4G 未编入时的空实现。 @param kind: 忽略的类别。 @param generation: 忽略的代次。 */
+inline void activate([[maybe_unused]] StagedKind kind,
+                     [[maybe_unused]] uint32_t generation) noexcept
+{}
+/** @brief 4G 未编入时的空实现。 @param kind: 忽略的类别。 @param generation: 忽略的代次。 */
+inline void deactivate([[maybe_unused]] StagedKind kind,
+                       [[maybe_unused]] uint32_t generation) noexcept
+{}
+/** @brief 4G 未编入时的空实现。 */
+inline void reset() noexcept {}
+#endif
 
 } // namespace staged
 

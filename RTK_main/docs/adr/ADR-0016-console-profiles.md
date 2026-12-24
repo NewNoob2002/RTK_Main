@@ -64,6 +64,8 @@ ADR-0015（P2 板级识别）。
 
 ### 2.5 构建与门禁
 
+产品族的编译开关在档位过滤之外决定组件命令是否注册。关闭 4G 时省略 `net`、`ntrip`、`mqtt`、`http`，关闭 OLED 或围栏时分别省略 `oled` 或 `fence`。见 [ADR-0032](ADR-0032-product-provisioning.md)。
+
 - 叠加文件（新增，非冻结）：`configs/production.defaults`：
   ```
   CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION=y

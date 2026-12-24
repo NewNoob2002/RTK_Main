@@ -1,6 +1,10 @@
 // MQTT S0 信封、紧凑重放及兼容 JSON。仅 kNet 使用，无堆分配。
 #include "modules/net/MqttProto.hpp"
 
+#if defined(ESP_PLATFORM)
+#include "AppConfig.hpp"
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -41,6 +45,11 @@ constexpr uint8_t kStatusRemote = 1U << 6U;
 constexpr uint8_t kUnknownByte = 0xFFU;
 constexpr uint8_t kMaxSocPct = 100U;
 constexpr uint8_t kMaxCsq = 31U;
+#if defined(RTK_FENCE_ENABLED) && !RTK_FENCE_ENABLED
+constexpr bool kFenceBuilt = false;
+#else
+constexpr bool kFenceBuilt = true;
+#endif
 constexpr size_t kBaseOpCount = 14U;
 constexpr size_t kCfgKeysPerPage = 5U;
 constexpr size_t kCfgKeyNameBytes = 40U;
@@ -1278,6 +1287,10 @@ bool includeListItem(const Reply &value, size_t index) noexcept
     if (value.op != Op::kCaps) {
         return true;
     }
+    if (!kFenceBuilt && index >= static_cast<size_t>(Op::kList) &&
+        index <= static_cast<size_t>(Op::kProfileList)) {
+        return false;
+    }
     const size_t caEnd = kBaseOpCount + 3U;
     if (index >= kBaseOpCount && index < caEnd) {
         return (value.mask & 1U) != 0U;
@@ -1341,8 +1354,10 @@ bool caps(web::JsonWriter &w, std::string_view fw) noexcept
     constexpr std::array<int32_t, 1> kProto{1};
     return w.writeString("fw", fw) && w.writeIntArray("proto", kProto) && w.beginNested("limits") &&
            w.writeUInt("max_down_bytes", kRxBytes) && w.writeUInt("max_up_bytes", kTxBytes) &&
-           w.writeUInt("slots", fence::kSlots) && w.writeUInt("max_points", fence::kMaxPoints) &&
-           w.writeUInt("types", fence::kTypes) && w.writeUInt("sounds", fence::kLimitsSounds) &&
+           w.writeUInt("slots", kFenceBuilt ? fence::kSlots : 0U) &&
+           w.writeUInt("max_points", kFenceBuilt ? fence::kMaxPoints : 0U) &&
+           w.writeUInt("types", kFenceBuilt ? fence::kTypes : 0U) &&
+           (!kFenceBuilt || w.writeUInt("sounds", fence::kLimitsSounds)) &&
            w.writeUInt("max_inflight", 1U) && w.endNested() && w.writeString("ops", "");
 }
 
@@ -1917,6 +1932,8 @@ bool Requests::tryLocalReply(const DeviceState &device, const CaPort &caPort,
                              const CfgPort &cfgPort) noexcept
 {
     auto &reply = exchange_.reply;
+    // ts 仅用于围栏时钟校准。裁剪围栏后，设备查询与远程告警仍在 kNet 处理。
+    const bool calibrateFenceTime = kFenceBuilt && exchange_.timePresent;
     if (reply.op == Op::kCaps || reply.op == Op::kStatus) {
         const auto fix = std::ranges::find(kFix, device.fix);
         // kFix 仅 5 项，下标窄化安全。
@@ -1928,11 +1945,11 @@ bool Requests::tryLocalReply(const DeviceState &device, const CaPort &caPort,
         if (reply.op == Op::kStatus) {
             reply.status = packStatusExtra(device);
         }
-        if (!exchange_.timePresent) {
+        if (!calibrateFenceTime) {
             remember();
             return true;
         }
-    } else if (reply.op == Op::kAlarmRemote && !exchange_.timePresent) {
+    } else if (reply.op == Op::kAlarmRemote && !calibrateFenceTime) {
         remoteAlarmEvent_ = reply.alarm != 0U;
         remember();
         return true;
@@ -1989,7 +2006,7 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
         pending_ = true;
         return Dispatch::kPending;
     }
-    exchange_.reply.code = port.post != nullptr ? kBusy : kStorage;
+    exchange_.reply.code = port.post != nullptr ? kBusy : (kFenceBuilt ? kStorage : kUnsupported);
     remember();
     return Dispatch::kReply;
 }

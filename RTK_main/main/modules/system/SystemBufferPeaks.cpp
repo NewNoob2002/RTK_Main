@@ -189,7 +189,11 @@ void printGnss(AppContext &app) noexcept
     const auto pipe = app.rtcmPipe.peaks();
     constexpr std::array kSources{"phone", "ntrip"};
     for (size_t i = 0U; i < pipe.size(); ++i) {
+#if RTK_CELLULAR_ENABLED
         const uint32_t frame = i == 0U ? pipe[i].maxBlock : app.net.ntripRtcmPeak().maxFrame();
+#else
+        const uint32_t frame = i == 0U ? pipe[i].maxBlock : 0U;
+#endif
         cli::outPrintf("rtcm.pipe.%s cap=%zu shared_hwm=%u max_write=%u max_frame=%" PRIu32
                        " capacity_drops=%" PRIu32 "\n",
                        kSources[i], RtcmPipe::kStorageBytes, pipe[i].hwm, pipe[i].maxBlock, frame,
@@ -240,8 +244,10 @@ void resetPeaks(AppContext &app) noexcept
     app.gnss.uartMeasurement().reset();
     app.gnss.demuxMeasurement().reset();
 #endif
+#if RTK_CELLULAR_ENABLED
     app.net.uartMeasurement().reset();
     app.net.ntripRtcmPeak().resetPeak();
+#endif
 #if FW_TRACE_ENABLED
     s_trace_drop_baseline = app.debug.ringStats().dropped;
     s_log_drop_baseline = app.debug.logRingStats().dropped;
@@ -286,7 +292,9 @@ int detail::cmdSysBufs(void * /*ctx*/, int argc, char **argv) noexcept
 #if RTK_GNSS_ENABLED
     printGnss(app);
 #endif
+#if RTK_CELLULAR_ENABLED
     printUart("uart.4g", NetModule::kUartRxBufBytes, app.net.uartMeasurement());
+#endif
 #if FW_TRACE_ENABLED
     const auto trace = app.debug.ringStats();
     const auto log = app.debug.logRingStats();

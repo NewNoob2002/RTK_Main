@@ -106,3 +106,23 @@ jobs:
             RTK_main/builds/ci-idf/bootloader/bootloader.bin
             RTK_main/builds/ci-idf/partition_table/partition-table.bin
             RTK_main/builds/ci-idf/flash_args
+      - name: Upload esp32-4m firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtk_main_4m-firmware
+          path: |
+            RTK_main/builds/ci-esp32-4m/rtk_main_4m.bin
+            RTK_main/builds/ci-esp32-4m/rtk_main_4m.elf
+            RTK_main/builds/ci-esp32-4m/bootloader/bootloader.bin
+            RTK_main/builds/ci-esp32-4m/partition_table/partition-table.bin
+            RTK_main/builds/ci-esp32-4m/flash_args
+      - name: Upload esp32-8m firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtk_main_8m-firmware
+          path: |
+            RTK_main/builds/ci-esp32-8m/rtk_main_8m.bin
+            RTK_main/builds/ci-esp32-8m/rtk_main_8m.elf
+            RTK_main/builds/ci-esp32-8m/bootloader/bootloader.bin
+            RTK_main/builds/ci-esp32-8m/partition_table/partition-table.bin
+            RTK_main/builds/ci-esp32-8m/flash_args

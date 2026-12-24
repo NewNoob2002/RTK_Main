@@ -19,6 +19,7 @@ enum class ParseState : uint8_t {
 
 /** 主型号代码（PN[6..7]）；只列固件会比对的取值。 */
 namespace main_model {
+inline constexpr uint8_t kTestBoard = 0U; // 无外设研发测试板，仅 DEV 档接受
 inline constexpr uint8_t kP2 = 3U;
 inline constexpr uint8_t kE1 = 7U;
 inline constexpr uint8_t kE1Esp32 = 8U; // 临时代码

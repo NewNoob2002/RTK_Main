@@ -96,6 +96,16 @@ static_assert(std::ranges::equal(
     std::array{"status"sv,  "log"sv,    "sys"sv,   "bt"sv,   "alarm"sv, "config"sv, "rtcm"sv,
                "factory"sv, "freset"sv, "power"sv, "oled"sv, "radio"sv, "ota"sv,    "net"sv,
                "ntrip"sv,   "mqtt"sv,   "http"sv,  "ind"sv,  "fence"sv, "ca"sv}));
+static_assert(std::ranges::equal(
+    commandNames(ConsoleProfile::kDev, true, true, true, false, false, false, false) | kRegistered,
+    std::array{"status"sv, "log"sv, "sys"sv, "bt"sv, "alarm"sv, "config"sv, "rtcm"sv, "gnss"sv,
+               "debug"sv, "factory"sv, "freset"sv, "power"sv, "radio"sv, "ota"sv, "ind"sv,
+               "ca"sv}));
+static_assert(std::ranges::equal(
+    verbGroupNames(ConsoleProfile::kDev, true, true, true, false, false, false, false) |
+        kRegistered,
+    std::array{"status"sv, "log"sv, "sys"sv, "rtcm"sv, "gnss"sv, "debug"sv, "bt"sv, "factory"sv,
+               "power"sv, "radio"sv, "ota"sv, "ind"sv, "ca"sv}));
 
 } // namespace
 

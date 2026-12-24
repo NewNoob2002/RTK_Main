@@ -32,6 +32,7 @@ extern "C" {
 
 namespace app {
 namespace {
+#if RTK_CELLULAR_ENABLED
 constinit portMUX_TYPE s_cfg_work_mux = portMUX_INITIALIZER_UNLOCKED;
 constinit std::array<settings::FieldWrite, mqtt::kMaxCfgItems> s_cfg_fields{};
 
@@ -337,6 +338,7 @@ bool applyBearerItem(settings::KeyId id, std::string_view text,
     }
     return hasNet || hasMqtt;
 }
+#endif // RTK_CELLULAR_ENABLED
 
 static_assert(settings::kSetNetLost == verb(StorageVerb::kSetNetLost));
 static_assert(settings::kSetSpeaker == verb(StorageVerb::kSetSpeaker));
@@ -690,7 +692,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.bearerApnCandidate.write({});
     bearer_generation_ = 0U;
     mqtt::staged::reset();
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && RTK_FENCE_ENABLED
     if (ctx().bootMode == board::BootMode::kNormal && ctx().bootConfig.userNvsReady &&
         !ctx().bootConfig.safeDefaults) {
         const auto result = ctx().fence.init();
@@ -720,7 +722,7 @@ void StorageModule::markWhitelistDirty(std::span<const core::BtAddr> list, uint3
 /** @brief 启动围栏子模块。 @retval 启动结果。 @note 仅 kLink。 */
 fw::Result StorageModule::start() noexcept
 {
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && RTK_FENCE_ENABLED
     if (ctx().bootMode == board::BootMode::kNormal) {
         return ctx().fence.start();
     }
@@ -738,7 +740,7 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
 {
     serveCfg();
     serveBearer();
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && RTK_FENCE_ENABLED
     if (ctx().bootMode == board::BootMode::kNormal) {
         ctx().fence.poll(nowMs);
     }
@@ -783,6 +785,14 @@ bool StorageModule::poll(uint32_t nowMs) noexcept
     return false;
 }
 
+/** @brief 校验当前 MQTT 写入命令的 if_rev 是否仍匹配。 @param cmd: 正在执行的命令。 @retval true 版本已冲突。 @note 仅 kLink。 */
+bool StorageModule::cfgIfRevMismatch(const fw::Command &cmd) const noexcept
+{
+    uint32_t expected = 0U;
+    return cfgExpectedRev(settings::cfgCaller(cmd), expected) && expected != cfgRev();
+}
+
+#if RTK_CELLULAR_ENABLED
 /** @brief 投递一条已解析的 cfg.set 到 kLink 交接槽。 @param work: 保持到 done 的作业。 @retval 已占用交接槽。 @note 仅 kNet。 */
 bool StorageModule::postCfgWork(mqtt::CfgWork &work) noexcept
 {
@@ -901,13 +911,6 @@ void StorageModule::recoverBearerCommit() noexcept
     clearBearerCommitMarker();
     static_cast<void>(net_store::clearCandidate());
     clearMqttCandidate();
-}
-
-/** @brief 校验当前 MQTT 写入命令的 if_rev 是否仍匹配。 @param cmd: 正在执行的命令。 @retval true 版本已冲突。 @note 仅 kLink。 */
-bool StorageModule::cfgIfRevMismatch(const fw::Command &cmd) const noexcept
-{
-    uint32_t expected = 0U;
-    return cfgExpectedRev(settings::cfgCaller(cmd), expected) && expected != cfgRev();
 }
 
 /** @brief 在 kLink 校验 TLS 组合约束与 if_rev，并提交 cfg.set 到设置服务或 bearer 暂存。 @param work: 当前作业。 @note 仅 kLink。 */
@@ -1217,6 +1220,32 @@ void StorageModule::finishCfg(uint8_t code, bool staged, uint32_t generation) no
     cfg_stage_ = 0U;
     cfg_ticket_ = {};
 }
+#else
+/** @brief 4G 未编入时的空实现：拒绝 MQTT cfg.set 作业。 @param work: 忽略的作业。 @retval 恒 false。 */
+bool StorageModule::postCfgWork([[maybe_unused]] mqtt::CfgWork &work) noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现：拒绝承载组结算作业。 @param work: 忽略的作业。 @retval 恒 false。 */
+bool StorageModule::postBearerWork([[maybe_unused]] mqtt::BearerWork &work) noexcept
+{
+    return false;
+}
+/** @brief 4G 未编入时的空实现：无承载组候选需要恢复。 */
+void StorageModule::recoverBearerCommit() noexcept {}
+/** @brief 4G 未编入时的空实现：无 MQTT cfg.set 轮询。 */
+void StorageModule::serveCfg() noexcept {}
+/** @brief 4G 未编入时的空实现：无承载组结算轮询。 */
+void StorageModule::serveBearer() noexcept {}
+/** @brief 4G 未编入时的空实现：不加载 MQTT 配置。 */
+void StorageModule::loadMqttConfig() noexcept {}
+/** @brief 4G 未编入时的空实现：MQTT 组写回不支持。 @param cmd: 忽略的命令。 @param[out] result: 写入 kNotSupported。 */
+void StorageModule::setMqttGroupCmd([[maybe_unused]] const fw::Command &cmd,
+                                    fw::CommandResult &result) noexcept
+{
+    result.status = fw::Result::kNotSupported;
+}
+#endif // RTK_CELLULAR_ENABLED
 
 void StorageModule::recordWhitelistSave(esp_err_t error, size_t count) noexcept
 {
@@ -1647,6 +1676,7 @@ void StorageModule::setHeightCmd(const fw::Command &cmd, fw::CommandResult &resu
     result.status = fw::Result::kOk;
 }
 
+#if RTK_CELLULAR_ENABLED
 namespace {
 
 /** @brief 保存完整记录，写前对称校验并以一次 NVS 提交实现组写。 @param cfg: 新配置。 @retval ESP_OK、ESP_ERR_INVALID_ARG 或 NVS 错误。 @note 仅 kLink 顺序调用，复用静态草稿区避免在 NVS 提交前叠加栈帧。 */
@@ -1995,6 +2025,30 @@ void StorageModule::setNetCmd(const fw::Command &cmd, fw::CommandResult &result)
     patch.mask = static_cast<uint8_t>(1U << index);
     result.status = commitApn(patch, settings::cfgCaller(cmd));
 }
+#else
+/** @brief 4G 未编入时的空实现：不加载 NTRIP 配置。 */
+void StorageModule::loadNtripConfig() noexcept {}
+/** @brief 4G 未编入时的空实现：NTRIP 组写回不支持。 @param cmd: 忽略的命令。 @param[out] result: 写入 kNotSupported。 */
+void StorageModule::setNtripGroupCmd([[maybe_unused]] const fw::Command &cmd,
+                                     fw::CommandResult &result) noexcept
+{
+    result.status = fw::Result::kNotSupported;
+}
+/** @brief 4G 未编入时的空实现：发布不可用的 net.* 视图。 */
+void StorageModule::publishNetConfig() noexcept
+{
+    net_view_ = NetConfigView{};
+    ctx().data.netConfig.write(net_view_);
+}
+/** @brief 4G 未编入时的空实现：无 PDP 启用确认。 */
+void StorageModule::pollNetEnable() noexcept {}
+/** @brief 4G 未编入时的空实现：4G 设置回不支持。 @param cmd: 忽略的命令。 @param[out] result: 写入 kNotSupported。 */
+void StorageModule::setNetCmd([[maybe_unused]] const fw::Command &cmd,
+                              fw::CommandResult &result) noexcept
+{
+    result.status = fw::Result::kNotSupported;
+}
+#endif // RTK_CELLULAR_ENABLED
 
 void StorageModule::setSnPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
 {

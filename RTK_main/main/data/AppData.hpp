@@ -112,6 +112,31 @@ private:
     std::optional<fw::Slot<T>> slot_{};
 };
 
+/** 裁剪模块使用的零开销占位槽：保持读者无需条件编译，不占 .bss。 */
+template <typename T, int Tag = 0> struct EmptySlot {
+    constexpr EmptySlot() noexcept = default;
+    /** @brief 空实现：裁剪模块不绑定锁。 @param lock: 忽略的锁操作表。 */
+    constexpr void bindLock([[maybe_unused]] fw::LockOps lock) noexcept {}
+    /** @brief 空实现：裁剪模块忽略写入。 @param value: 忽略的待写入值。 */
+    constexpr void write([[maybe_unused]] const T &value) noexcept {}
+    /** @brief 读取零初值快照。 @retval 默认值 T{}。 */
+    [[nodiscard]] constexpr T read() const noexcept
+    {
+        return T{};
+    }
+    /** @brief 读取零初值快照并清零版本。 @param[out] versionOut: 写 0。 @retval 默认值 T{}。 */
+    [[nodiscard]] constexpr T read(uint32_t &versionOut) const noexcept
+    {
+        versionOut = 0U;
+        return T{};
+    }
+    /** @brief 恒返回 0 版本号。 @retval 0。 */
+    [[nodiscard]] constexpr uint32_t version() const noexcept
+    {
+        return 0U;
+    }
+};
+
 /** Web 完成 SoftAP 启动后发布的只读标识，用于 OLED COMM 页。 */
 struct WifiApSnapshot {
     std::array<char, kDeviceNameBuf> ssid{};
@@ -161,9 +186,14 @@ struct DataCenter {
     fw::Slot<SystemStatus> systemStatus{};
     fw::Slot<SystemMode> systemMode{};
     ZeroInitSlot<PowerSnapshot> powerStatus{};
+#if RTK_OLED_ENABLED
     fw::Slot<OledStatus> oledStatus{};
+#else
+    [[no_unique_address]] EmptySlot<OledStatus> oledStatus{};
+#endif
+    fw::Slot<CaTimeDecision> caTime{}; // kLink 单写，控制台只读。
+#if RTK_CELLULAR_ENABLED
     fw::Slot<CellTimeSample> cellTime{};               // kNet 单写，kLink 和控制台只读。
-    fw::Slot<CaTimeDecision> caTime{};                 // kLink 单写，控制台只读。
     ZeroInitSlot<cellular::LinkSnapshot> netStatus{};  // 4G 链路快照（kNet 单写）
     ZeroInitSlot<cellular::NtripConfig> ntripConfig{}; // 仅 kStorage 写，kNet 取连接凭据
     ZeroInitSlot<NtripPatch> ntripPatch{};
@@ -185,21 +215,58 @@ struct DataCenter {
     ZeroInitSlot<HttpProbeRequest> httpRequest{}; // 探测请求（控制台或蓝牙 0x32 写，kNet 读）
     std::atomic<uint32_t> httpRequestToken{0U};   // 跨通道单调递增的 HTTP 探测请求令牌（跳过 0）
     ZeroInitSlot<NetConfigView> netConfig{}; // net.* 设置只读视图（kStorage 单写，密码不入视图）
+#else
+    [[no_unique_address]] EmptySlot<CellTimeSample> cellTime{};
+    [[no_unique_address]] EmptySlot<cellular::LinkSnapshot> netStatus{};
+    [[no_unique_address]] EmptySlot<cellular::NtripConfig> ntripConfig{};
+    [[no_unique_address]] EmptySlot<NtripPatch> ntripPatch{};
+    [[no_unique_address]] EmptySlot<ApnConfig, 0> apnConfig{};
+    [[no_unique_address]] EmptySlot<ApnPatch> apnPatch{};
+    [[no_unique_address]] EmptySlot<ApnConfig, 1> bearerApnCandidate{};
+    std::atomic<uint32_t> netReadyToken{0U};
+    uint32_t navDisableToken = 0U;
+    std::atomic<uint32_t> ntripToken{0U};
+    std::atomic<uint32_t> ntripNextToken{0U};
+    [[no_unique_address]] EmptySlot<NetRecovery> netRecovery{};
+    [[no_unique_address]] EmptySlot<NtripStatus> ntripStatus{};
+    [[no_unique_address]] EmptySlot<mqtt::Config> mqttConfig{};
+    [[no_unique_address]] EmptySlot<MqttPatch> mqttPatch{};
+    [[no_unique_address]] EmptySlot<mqtt::BearerCandidate> bearerCandidate{};
+    [[no_unique_address]] EmptySlot<mqtt::Status> mqttStatus{};
+    [[no_unique_address]] EmptySlot<mqtt::Warning> mqttWarning{};
+    [[no_unique_address]] EmptySlot<http::Status> httpStatus{};
+    [[no_unique_address]] EmptySlot<HttpProbeRequest> httpRequest{};
+    std::atomic<uint32_t> httpRequestToken{0U};
+    [[no_unique_address]] EmptySlot<NetConfigView> netConfig{};
+#endif
     ZeroInitSlot<store::PairPolicy> pairPolicy{};
     ZeroInitSlot<store::NetLostConfig> netLostConfig{};
+#if RTK_FENCE_ENABLED
     ZeroInitSlot<FenceAlarmSnapshot> fenceAlarm{}; // FenceModule 单写，Indicator/BtLink 只读
+#else
+    [[no_unique_address]] EmptySlot<FenceAlarmSnapshot> fenceAlarm{};
+#endif
     ZeroInitSlot<spk_params_t> speakerParams{};
     std::atomic<bool> speakerParamsExplicit{false};
     ZeroInitSlot<SpeakerSnapshot> speakerStatus{};
     std::atomic<bool> remoteSpeaker{};
     std::atomic<uint8_t> speakerEventMask{};
+#if RTK_OLED_ENABLED
     fw::Slot<oled::AlarmSnapshot> oledTestAlarm{}; // DEV 单写，kLink 合并。
     fw::Slot<oled::AlarmSnapshot> oledAlarm{};     // 告警源单写，OLED 只读。
-    fw::Slot<ota::Progress> otaProgress{};         // 当前 OTA 入口单写，OLED 只读。
+#else
+    [[no_unique_address]] EmptySlot<oled::AlarmSnapshot, 0> oledTestAlarm{};
+    [[no_unique_address]] EmptySlot<oled::AlarmSnapshot, 1> oledAlarm{};
+#endif
+    fw::Slot<ota::Progress> otaProgress{}; // 当前 OTA 入口单写，OLED 只读。
     std::atomic<uint32_t> bootFaults{
         0U}; // app::BootFault 位；启动任务在启动完成时写一次，之后只读。
     UiEventBus uiEvents{};
+#if RTK_OLED_ENABLED
     fw::Slot<OledPairingStatus> oledPairing{};
+#else
+    [[no_unique_address]] EmptySlot<OledPairingStatus> oledPairing{};
+#endif
     fw::Slot<WifiApSnapshot> wifiAp{};
     std::atomic<bool> wifiReady{false}; // Wi-Fi SoftAP 就绪只读标志（WebModule 写，OLED 自检读）
     static_assert(fw::kAtomicUsable<bool>, "Wi-Fi 就绪标志原子须无锁");

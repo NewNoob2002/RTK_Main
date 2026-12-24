@@ -614,3 +614,9 @@ kLink 不再搬运 GNSS 流，只处理协议、订阅状态与手机 RTCM。
 
 验收门槛：P2 整机 Survey（手机 RTCM）、Nav（4G NTRIP + 卫星页 + 0x11）两场景最低内部堆 ≥ 40,960 B；M1d2 Nav 场景实测 40,480 B 未达标，R1 预计 ≈44.5 KB。
 
+## 2026-12-24 修订（ADR-0032 / PF1）
+
+- **`esp32-8m` PSRAM 分配约束**：仅允许经 `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` 显式分配（`CONFIG_SPIRAM_USE_CAPS_ALLOC=y`）；BootArena、任务栈、DMA、ISR 数据与标准 `malloc` 均留在内部 RAM。`CONFIG_ESP32_REV_MIN_3=y` 关闭旧版 PSRAM cache 规避，保持 `fw::kAtomicUsable` 为真。
+- **启动识别与故障隔离**：`p2-4m` 保持 GPIO35 识别；`esp32-4m` 与 `esp32-8m` 不读 GPIO35，在 `identify` 前读取 PN 并按主型号选择 `Profile`。PN 为空、无效或主型号未登记时按无外设板型继续启动，不驱动任何板级引脚，蓝牙与 Wi-Fi OTA 仍可用。
+- **组件裁剪**：`RTK_CELLULAR_ENABLE`、`RTK_OLED_ENABLE`、`RTK_FENCE_ENABLE` 关闭时，对应模块源码不进入构建，且不占 BootArena 与 `app::s_app` 静态槽位（`esp32-4m` 实测 `s_app` 由 30,472 B 降至 26,608 B）。
+

@@ -37,9 +37,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # 与 .clangd 中 ESP 段的 Remove 列表一致：xtensa GCC 专有、clang 不认识的选项。
 # -mlongcalls 来自 IDF 的 @toolchain/{c,cxx}flags 响应文件，因此先展开响应文件再过滤。
-GCC_ONLY_FLAGS = ("-mno-target-align", "-fstrict-volatile-bitfields", "-fno-tree-switch-conversion",
-                  "-fzero-init-padding-bits", "-fno-malloc-dce", "-mlongcalls", "-freorder-blocks", "-fno-shrink-wrap",
-                  "-fstack-usage", "-fcallgraph-info", "-specs=")
+GCC_ONLY_FLAGS = ("-mno-target-align", "-mno-disable-hardware-atomics", "-fstrict-volatile-bitfields",
+                  "-fno-tree-switch-conversion", "-fzero-init-padding-bits", "-fno-malloc-dce", "-mlongcalls",
+                  "-freorder-blocks", "-fno-shrink-wrap", "-fstack-usage", "-fcallgraph-info", "-specs=")
 # IDF esp_libc 的 sys/reent.h 以 -I（非 -isystem）引入，其空结构体触发 clang 的 C/C++ 兼容诊断，与自有代码无关。
 # IDF 组件 CMake 还会加入 GCC 专有告警（如 -Wno-old-style-declaration），clang 对未知告警选项报错，一并忽略。
 ESP_EXTRA_ARGS = ("-Wno-extern-c-compat", "-Wno-unknown-warning-option")

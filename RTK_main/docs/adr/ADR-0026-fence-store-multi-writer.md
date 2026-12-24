@@ -36,6 +36,8 @@
 
 新增纯 C++、可在主机上测试的 `FenceStore`，放在 `main/modules/fence/` 下，供 `FenceModule` 持有。它是唯一的数据所有者。
 
+`CONFIG_RTK_FENCE_ENABLE=n` 时裁剪围栏模块及控制台命令。蓝牙、网页与保留 4G 时的 MQTT 回包规则见 [ADR-0032 §5](ADR-0032-product-provisioning.md#5-组件统一约定)。
+
 - **容量**：10 槽 × ≤ 40 点。
 - **记录格式**：沿用 `mqtt_fence_protocol.md` §4.1：24 B 头（与蓝牙 0x61 偏移 0–21 相同，22 = `fence_type`）+ 16 B × 点数。
 - **槽元数据**（不进入 0x61 记录）：`ver`（u32）、`crc`（CRC-32/IEEE，覆盖整条记录）、最后写入方 `src`。
