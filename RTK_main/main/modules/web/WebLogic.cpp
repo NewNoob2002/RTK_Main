@@ -648,6 +648,23 @@ StatusDiff diffStatus(const StatusSnapshot &cur, const StatusSnapshot *prev,
     };
 }
 
+/** @brief 按差异标志编码单帧 status JSON。 @param cur: 当前状态快照。 @param send: 各分组发送标志。 @param includeHw: 本帧是否包含 hw 分组。 @param[out] out: 输出缓冲。 @retval 帧字节数，失败为 0。 */
+size_t encodeStatusFrame(const StatusSnapshot &cur, const StatusDiff &send, bool includeHw,
+                         std::span<char> out) noexcept
+{
+    web::JsonWriter writer{};
+    bool ok = writer.beginObject() && writer.writeString("t", "status");
+    ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
+    ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
+    ok = ok && (!send.bt || writeBtGroup(writer, cur.bt));
+    ok = ok && (!send.net || writeCellularGroup(writer, cur.net));
+    ok = ok && (!send.fence || writeFenceGroup(writer, cur.fence));
+    ok = ok && (!send.corr || !cur.corr.has_value() || writeCorrectionGroup(writer, *cur.corr));
+    ok = ok && (!send.mqtt || !cur.mqtt.has_value() || writeMqttGroup(writer, *cur.mqtt));
+    ok = ok && (!includeHw || !cur.hw.has_value() || writeHwGroup(writer, *cur.hw));
+    return (ok && writer.endObject()) ? writer.finish(out) : 0U;
+}
+
 } // namespace
 
 size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, std::span<char> out,
@@ -663,26 +680,12 @@ size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev, s
     if (!send.any()) {
         return 0U;
     }
-    web::JsonWriter writer{};
-    const auto encode = [&](bool includeHw) noexcept -> size_t {
-        writer.clear();
-        bool ok = writer.beginObject() && writer.writeString("t", "status");
-        ok = ok && (!send.dev || writeDevGroup(writer, cur.dev));
-        ok = ok && (!send.gnss || writeGnssGroup(writer, cur.gnss));
-        ok = ok && (!send.bt || writeBtGroup(writer, cur.bt));
-        ok = ok && (!send.net || writeCellularGroup(writer, cur.net));
-        ok = ok && (!send.fence || writeFenceGroup(writer, cur.fence));
-        ok = ok && (!send.corr || !cur.corr.has_value() || writeCorrectionGroup(writer, *cur.corr));
-        ok = ok && (!send.mqtt || !cur.mqtt.has_value() || writeMqttGroup(writer, *cur.mqtt));
-        ok = ok && (!includeHw || !cur.hw.has_value() || writeHwGroup(writer, *cur.hw));
-        return (ok && writer.endObject()) ? writer.finish(out) : 0U;
-    };
     bool includedHw = send.hw;
-    size_t len = encode(includedHw);
+    size_t len = encodeStatusFrame(cur, send, includedHw, out);
     // 最坏全量状态帧叠加 hw 可能超出 1024 B；有其他分组时顺延 hw 到下一拍单独发送。
     if ((len == 0U) && includedHw && send.anyExceptHw()) {
         includedHw = false;
-        len = encode(false);
+        len = encodeStatusFrame(cur, send, false, out);
     }
     if (len > 0U) {
         if (mqttSent != nullptr) {

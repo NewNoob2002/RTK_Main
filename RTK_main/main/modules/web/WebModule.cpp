@@ -445,6 +445,16 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
     return true;
 }
 
+/** @brief 根据首帧是否包含 hw 更新状态基线（超长顺延时清空 hw 供下一拍补发）。 @param[out] baseline: 槽位保存的上次快照。 @param status: 本拍快照。 @param hwSent: 本帧是否含 hw。 */
+void saveInitialBaseline(web_cfg::StatusSnapshot &baseline, const web_cfg::StatusSnapshot &status,
+                         bool hwSent) noexcept
+{
+    baseline = status;
+    if (!hwSent) {
+        baseline.hw.reset();
+    }
+}
+
 bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
 {
     bool morePending = false;
@@ -476,11 +486,7 @@ bool WebModule::pollInitialSync(uint32_t nowMs) noexcept
                 status, nullptr, encodeBuf, web_cfg::kMqttCounterThrottleMs, &mqttSent, &hwSent);
             if ((len > 0U) &&
                 enqueueTx(slot.fd, slot.gen, std::span<const char>{encodeBuf}.first(len))) {
-                slot.lastStatus = status;
-                if (!hwSent) {
-                    // 首帧超长时暂不记录 hw 基线，下一拍 status 会单独补发。
-                    slot.lastStatus.hw.reset();
-                }
+                saveInitialBaseline(slot.lastStatus, status, hwSent);
                 slot.hasLastStatus = true;
                 if (mqttSent) {
                     slot.lastMqttSentMs = nowMs;
