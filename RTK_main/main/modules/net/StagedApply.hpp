@@ -4,7 +4,9 @@
 
 #include <cstdint>
 
+#if defined(ESP_PLATFORM)
 #include "AppConfig.hpp"
+#endif
 
 namespace app::mqtt {
 
@@ -100,7 +102,7 @@ namespace staged {
 /** @brief 活动代次有效位宽（高 2 位保留给归属类别）。 */
 inline constexpr uint32_t kGenerationMask = 0x3FFFFFFFU;
 
-#if RTK_CELLULAR_ENABLED
+#if !defined(RTK_CELLULAR_ENABLED) || RTK_CELLULAR_ENABLED
 /** @brief 指定类别是否有活动事务。 @param kind: 事务类别。 @retval 活跃。 @note 任意任务，非 ISR。 */
 [[nodiscard]] bool busy(StagedKind kind) noexcept;
 /** @brief 是否有任一暂存事务或 MQTT CA 变更在途。 @retval 活跃。 @note 任意任务，非 ISR。 */

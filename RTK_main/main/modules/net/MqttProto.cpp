@@ -1,7 +1,9 @@
 // MQTT S0 信封、紧凑重放及兼容 JSON。仅 kNet 使用，无堆分配。
 #include "modules/net/MqttProto.hpp"
 
+#if defined(ESP_PLATFORM)
 #include "AppConfig.hpp"
+#endif
 
 #include <algorithm>
 #include <charconv>
@@ -1280,7 +1282,7 @@ bool includeListItem(const Reply &value, size_t index) noexcept
     if (value.op != Op::kCaps) {
         return true;
     }
-#if !RTK_FENCE_ENABLED
+#if defined(RTK_FENCE_ENABLED) && !RTK_FENCE_ENABLED
     if (index >= static_cast<size_t>(Op::kList) && index <= static_cast<size_t>(Op::kProfileList)) {
         return false;
     }
@@ -1996,7 +1998,7 @@ Dispatch Requests::handle(std::string_view json, std::span<char> rx, FencePort p
         pending_ = true;
         return Dispatch::kPending;
     }
-#if RTK_FENCE_ENABLED
+#if !defined(RTK_FENCE_ENABLED) || RTK_FENCE_ENABLED
     exchange_.reply.code = port.post != nullptr ? kBusy : kStorage;
 #else
     exchange_.reply.code = port.post != nullptr ? kBusy : kUnsupported;
