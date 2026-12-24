@@ -169,6 +169,7 @@ struct PhoneCompatOps {
     bool (*startSnPn)(void *, const PhoneSnPn &) noexcept = nullptr;
     std::optional<bool> (*snPnResult)(const void *) noexcept = nullptr;
     void (*cancelSnPn)(void *) noexcept = nullptr;
+    uint8_t (*readPnFlags)(const void *) noexcept = nullptr;
     size_t (*readLatestGsv)(const void *, std::span<uint8_t>) noexcept = nullptr;
     PhoneNtripConfig (*readNtrip)(const void *) noexcept = nullptr;
     bool (*setNtrip)(void *, const PhoneNtripConfig &, uint32_t) noexcept = nullptr;

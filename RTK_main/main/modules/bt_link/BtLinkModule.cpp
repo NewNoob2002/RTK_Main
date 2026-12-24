@@ -12,6 +12,7 @@
 #include "SppServerStorage.h"
 #include "AppContext.hpp"
 #include "app/ConsoleProfile.hpp"
+#include "app/HardwareStatus.hpp"
 #include "board/BoardProfile.hpp"
 #include "app/PowerRequests.hpp"
 #include "modules/ca/CaPhone.hpp"
@@ -1495,6 +1496,15 @@ void BtLinkModule::onCancelSnPn(void *ctx) noexcept
     }
 }
 
+uint8_t BtLinkModule::onReadPnFlags(const void *ctx) noexcept
+{
+    const auto *self = static_cast<const BtLinkModule *>(ctx);
+    if ((self == nullptr) || (self->context_ == nullptr)) {
+        return 0U;
+    }
+    return readHardwareReport(self->context_->data).flags;
+}
+
 core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
 {
     return {
@@ -1517,6 +1527,7 @@ core::services::PhoneCompatOps BtLinkModule::makePhoneCompatOps() noexcept
         .startSnPn = &BtLinkModule::onStartSnPn,
         .snPnResult = &BtLinkModule::onSnPnResult,
         .cancelSnPn = &BtLinkModule::onCancelSnPn,
+        .readPnFlags = &BtLinkModule::onReadPnFlags,
 #if RTK_GNSS_ENABLED
         .readLatestGsv = &BtLinkModule::onReadLatestGsv,
 #endif
