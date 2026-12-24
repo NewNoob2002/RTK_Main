@@ -44,6 +44,7 @@ static_assert(settings::kGgaGateFlagMinSats == kGgaGateFlagMinSats);
 static_assert(settings::kGgaGateCmdArgLen == kGgaGateCmdArgLen);
 #endif
 static_assert(settings::kSetPn == verb(StorageVerb::kSetPn));
+static_assert(settings::kSetHwRev == verb(StorageVerb::kSetHwRev));
 static_assert(settings::kVerbStorageSetNetEnable == verb(StorageVerb::kSetNetEnable));
 static_assert(settings::kVerbStorageSetNetApn == verb(StorageVerb::kSetNetApn));
 static_assert(settings::kVerbStorageSetNetUser == verb(StorageVerb::kSetNetUser));
@@ -402,9 +403,13 @@ bool getAlarmSetting(const data::DataCenter &data, KeyId key, Value &out) noexce
     return true;
 }
 
-/** @brief 读取 PN 文本。 @param data: 共享主题。 @param[out] out: PN，未写入时为空串。 @retval 总是 true。 */
-bool getPartNumber(const data::DataCenter &data, Value &out) noexcept
+/** @brief 读取 PN 或硬件版本文本。 @param data: 共享主题。 @param key: kFactoryPn 或 kFactoryHwRev。 @param[out] out: 文本，未写入时为空串。 @retval 总是 true。 */
+bool getProductIdentity(const data::DataCenter &data, KeyId key, Value &out) noexcept
 {
+    if (key == settings::kFactoryHwRev) {
+        setText(data.hwRev.read(), out);
+        return true;
+    }
     const auto pn = data.phonePn.read();
     std::array<char, core::kPhonePnBytes + 1U> text{};
     std::memcpy(text.data(), pn.data(), pn.size()); // 定长字段可能写满，末尾 NUL 由缓冲保证。
@@ -419,8 +424,8 @@ bool getSetting(void *ctx, KeyId key, Value &out) noexcept
     if (key >= settings::kNetLostEnable && key <= settings::kSpkVibrate) {
         return getAlarmSetting(data, key, out);
     }
-    if (key == settings::kFactoryPn) {
-        return getPartNumber(data, out);
+    if (key == settings::kFactoryPn || key == settings::kFactoryHwRev) {
+        return getProductIdentity(data, key, out);
     }
     if (settings::cellularKey(key)) {
         if (!data.netConfig.read().available) {

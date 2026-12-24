@@ -8,13 +8,34 @@
 #include "nvs_flash.h"
 
 #include "NvsStore.h"
+#include "NvsStoreHwRev.h"
 #include "NvsStoreBoot.h"
 #include "NvsStoreLayout.h"
 
 #define NVS_STORE_KEY_SN   "sn"
 #define NVS_STORE_KEY_PN   "pn"
 #define NVS_STORE_EEPROM   "eeprom"
+#define NVS_STORE_KEY_HW   "hw_rev"
 #define NVS_STORE_ID_BYTES (NVS_STORE_SN_MAX + 1U)
+
+_Static_assert(NVS_STORE_HW_REV_MAX <= NVS_STORE_SN_MAX, "identity buffers are sized for the SN");
+
+/** @brief 双副本身份字段；PN 为定长 blob，其余为字符串。 */
+typedef enum {
+    NVS_STORE_ID_PN = 0,
+    NVS_STORE_ID_SN,
+    NVS_STORE_ID_HW,
+} nvs_store_id_t;
+
+/** @brief 取得身份字段的 NVS 键名。
+ * @param id: 身份字段。 @retval 静态字符串。 @note 纯函数，可在 ISR 中使用。 */
+static const char *nvs_store_id_key(nvs_store_id_t id)
+{
+    if (id == NVS_STORE_ID_PN) {
+        return NVS_STORE_KEY_PN;
+    }
+    return id == NVS_STORE_ID_SN ? NVS_STORE_KEY_SN : NVS_STORE_KEY_HW;
+}
 
 static nvs_store_boot_scratch_fn s_boot_scratch;
 static nvs_store_boot_migration_fn s_boot_migration;
@@ -42,14 +63,15 @@ esp_err_t nvs_store_open_cfg(const char *name, nvs_open_mode_t mode, nvs_handle_
 }
 
 /** @brief 验证 SN 或定长 PN 的有效内容。
- * @param sn: true 表示 SN。 @param value: 字段。 @param len: 字段长度。
+ * @param id: 身份字段。 @param value: 字段。 @param len: 字段长度。
  * @retval true 格式合法。 @note 纯函数，可在 ISR 中使用。 */
-static bool nvs_store_valid_id(bool sn, const void *value, size_t len)
+static bool nvs_store_valid_id(nvs_store_id_t id, const void *value, size_t len)
 {
-    if (sn) {
+    if (id != NVS_STORE_ID_PN) {
         const char *text = value;
-        return len > 1U && len <= NVS_STORE_ID_BYTES && text[len - 1U] == '\0' &&
-               strlen(text) == len - 1U && strpbrk(text, "\r\n") == NULL;
+        const size_t max = id == NVS_STORE_ID_SN ? NVS_STORE_SN_MAX : NVS_STORE_HW_REV_MAX;
+        return len > 1U && len <= max + 1U && text[len - 1U] == '\0' && strlen(text) == len - 1U &&
+               strpbrk(text, "\r\n") == NULL;
     }
     if (len != NVS_STORE_PN_BYTES) {
         return false;
@@ -64,20 +86,20 @@ static bool nvs_store_valid_id(bool sn, const void *value, size_t len)
 }
 
 /** @brief 读取并验证一个身份字段。
- * @param partition: 实例标签。 @param ns: 命名空间。 @param sn: true 读 SN，false 读 PN。
+ * @param partition: 实例标签。 @param ns: 命名空间。 @param id: 身份字段。
  * @param[out] value: 读取缓冲。 @param[in,out] len: 容量，成功时为实际长度。
  * @retval ESP_OK 有效；其他为读取或格式错误。 @note 可阻塞，非 ISR。 */
-static esp_err_t nvs_store_read_id(const char *partition, const char *ns, bool sn, void *value,
-                                   size_t *len)
+static esp_err_t nvs_store_read_id(const char *partition, const char *ns, nvs_store_id_t id,
+                                   void *value, size_t *len)
 {
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open_from_partition(partition, ns, NVS_READONLY, &handle);
     if (err == ESP_OK) {
-        err = sn ? nvs_get_str(handle, NVS_STORE_KEY_SN, value, len)
-                 : nvs_get_blob(handle, NVS_STORE_KEY_PN, value, len);
+        err = id != NVS_STORE_ID_PN ? nvs_get_str(handle, nvs_store_id_key(id), value, len)
+                                    : nvs_get_blob(handle, NVS_STORE_KEY_PN, value, len);
         nvs_close(handle);
         if (err == ESP_ERR_NVS_INVALID_LENGTH ||
-            (err == ESP_OK && !nvs_store_valid_id(sn, value, *len))) {
+            (err == ESP_OK && !nvs_store_valid_id(id, value, *len))) {
             err = ESP_ERR_INVALID_SIZE;
         }
     }
@@ -85,14 +107,14 @@ static esp_err_t nvs_store_read_id(const char *partition, const char *ns, bool s
 }
 
 /** @brief 写入身份字段或删除原本不存在的字段，然后提交。
- * @param system: 选择系统备份或 cfg。 @param sn: true 为 SN，false 为 PN。
+ * @param system: 选择系统备份或 cfg。 @param id: 身份字段。
  * @param value: 有效字段；NULL 表示删除。
  * @retval NVS 操作结果。 @note 可阻塞，非 ISR。 */
-static esp_err_t nvs_store_write_id(bool system, bool sn, const void *value)
+static esp_err_t nvs_store_write_id(bool system, nvs_store_id_t id, const void *value)
 {
     const char *partition = system ? NVS_STORE_SYSTEM_PARTITION : NVS_STORE_CFG_PARTITION;
     const char *ns = system ? NVS_STORE_BACKUP_NAMESPACE : NVS_STORE_FACTORY_NAMESPACE;
-    const char *key = sn ? NVS_STORE_KEY_SN : NVS_STORE_KEY_PN;
+    const char *key = nvs_store_id_key(id);
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open_from_partition(partition, ns, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
@@ -104,8 +126,8 @@ static esp_err_t nvs_store_write_id(bool system, bool sn, const void *value)
             err = ESP_OK;
         }
     } else {
-        err = sn ? nvs_set_str(handle, key, value)
-                 : nvs_set_blob(handle, key, value, NVS_STORE_PN_BYTES);
+        err = id != NVS_STORE_ID_PN ? nvs_set_str(handle, key, value)
+                                    : nvs_set_blob(handle, key, value, NVS_STORE_PN_BYTES);
     }
     if (err == ESP_OK) {
         err = nvs_commit(handle);
@@ -123,23 +145,23 @@ static bool nvs_store_replaceable(esp_err_t err)
 }
 
 /** @brief 先写备份；主副本提交失败时尝试恢复原备份。
- * @param sn: true 写 SN，false 写 PN。 @param value: 已验证字段。
+ * @param id: 身份字段。 @param value: 已验证字段。
  * @retval 两处提交完成为 ESP_OK；其他为读取或写入错误。 @note 存储任务串行调用，非 ISR。 */
-static esp_err_t nvs_store_write_both(bool sn, const void *value)
+static esp_err_t nvs_store_write_both(nvs_store_id_t id, const void *value)
 {
     uint8_t previous[NVS_STORE_ID_BYTES];
     size_t len = sizeof(previous);
     const esp_err_t read = nvs_store_read_id(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE,
-                                             sn, previous, &len);
+                                             id, previous, &len);
     if (read != ESP_OK && !nvs_store_replaceable(read)) {
         return read;
     }
-    esp_err_t err = nvs_store_write_id(true, sn, value);
+    esp_err_t err = nvs_store_write_id(true, id, value);
     if (err == ESP_OK) {
-        err = nvs_store_write_id(false, sn, value);
+        err = nvs_store_write_id(false, id, value);
         if (err != ESP_OK) {
             const esp_err_t restore =
-                nvs_store_write_id(true, sn, read == ESP_OK ? previous : NULL);
+                nvs_store_write_id(true, id, read == ESP_OK ? previous : NULL);
             if (restore != ESP_OK) {
                 FW_CLOGE(FW_LOG_CAT_STORE, "Identity backup restore failed: %s",
                          esp_err_to_name(restore));
@@ -151,15 +173,15 @@ static esp_err_t nvs_store_write_both(bool sn, const void *value)
 
 /**
  * @brief 按键名查询身份是否存在，兼容其它 NVS 类型。
- * @param partition: 实例标签。 @param ns: 命名空间。 @param sn: true 为 SN。
+ * @param partition: 实例标签。 @param ns: 命名空间。 @param id: 身份字段。
  * @retval ESP_OK 已存在；其他为缺失或读取错误。
  */
-static esp_err_t nvs_store_find_identity(const char *partition, const char *ns, bool sn)
+static esp_err_t nvs_store_find_identity(const char *partition, const char *ns, nvs_store_id_t id)
 {
     nvs_handle_t handle = 0U;
     esp_err_t err = nvs_open_from_partition(partition, ns, NVS_READONLY, &handle);
     if (err == ESP_OK) {
-        err = nvs_find_key(handle, sn ? NVS_STORE_KEY_SN : NVS_STORE_KEY_PN, NULL);
+        err = nvs_find_key(handle, nvs_store_id_key(id), NULL);
         nvs_close(handle);
     }
     return err;
@@ -167,16 +189,16 @@ static esp_err_t nvs_store_find_identity(const char *partition, const char *ns, 
 
 /**
  * @brief 直接读指定实例中的身份副本并比对写入值。
- * @param partition: 实例标签。 @param ns: 命名空间。 @param sn: true 为 SN。
+ * @param partition: 实例标签。 @param ns: 命名空间。 @param id: 身份字段。
  * @param value: 写入值。 @param len: 写入字节数，SN 含 NUL。
  * @retval ESP_OK 验证通过；其他为读取错误或数据不一致。
  */
-static esp_err_t nvs_store_verify_identity(const char *partition, const char *ns, bool sn,
+static esp_err_t nvs_store_verify_identity(const char *partition, const char *ns, nvs_store_id_t id,
                                            const void *value, size_t len)
 {
     uint8_t actual[NVS_STORE_ID_BYTES];
     size_t actual_len = sizeof(actual);
-    const esp_err_t err = nvs_store_read_id(partition, ns, sn, actual, &actual_len);
+    const esp_err_t err = nvs_store_read_id(partition, ns, id, actual, &actual_len);
     if (err == ESP_OK && (actual_len != len || memcmp(actual, value, len) != 0)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -185,26 +207,27 @@ static esp_err_t nvs_store_verify_identity(const char *partition, const char *ns
 
 esp_err_t nvs_store_migrate_identity(bool sn, const void *value, size_t len, bool *written)
 {
-    if (value == NULL || written == NULL || !nvs_store_valid_id(sn, value, len)) {
+    const nvs_store_id_t id = sn ? NVS_STORE_ID_SN : NVS_STORE_ID_PN;
+    if (value == NULL || written == NULL || !nvs_store_valid_id(id, value, len)) {
         return ESP_ERR_INVALID_ARG;
     }
     *written = false;
     esp_err_t err =
-        nvs_store_find_identity(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, sn);
+        nvs_store_find_identity(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, id);
     if (err != ESP_ERR_NVS_NOT_FOUND) {
         return err;
     }
-    err = nvs_store_find_identity(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, sn);
+    err = nvs_store_find_identity(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, id);
     if (err != ESP_ERR_NVS_NOT_FOUND) {
         return err;
     }
-    err = nvs_store_write_both(sn, value);
+    err = nvs_store_write_both(id, value);
     if (err == ESP_OK) {
-        err = nvs_store_verify_identity(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, sn,
+        err = nvs_store_verify_identity(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, id,
                                         value, len);
     }
     if (err == ESP_OK) {
-        err = nvs_store_verify_identity(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, sn,
+        err = nvs_store_verify_identity(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, id,
                                         value, len);
     }
     *written = err == ESP_OK;
@@ -228,8 +251,8 @@ static esp_err_t nvs_store_remove_legacy_pn(void)
 }
 
 /** @brief 修复一个身份字段；两处不同时以 cfg 为准，旧 PN 只补缺。
- * @param sn: true 修复 SN，false 修复 PN。 @note 仅启动期，可阻塞，非 ISR。 */
-static void nvs_store_reconcile_id(bool sn)
+ * @param id: 身份字段。 @note 仅启动期，可阻塞，非 ISR。 */
+static void nvs_store_reconcile_id(nvs_store_id_t id)
 {
     uint8_t cfg[NVS_STORE_ID_BYTES];
     uint8_t backup[NVS_STORE_ID_BYTES];
@@ -238,13 +261,14 @@ static void nvs_store_reconcile_id(bool sn)
     size_t backup_len = sizeof(backup);
     size_t legacy_len = sizeof(legacy);
     const esp_err_t cfg_err =
-        nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, sn, cfg, &cfg_len);
+        nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, id, cfg, &cfg_len);
     const esp_err_t bk_err = nvs_store_read_id(NVS_STORE_SYSTEM_PARTITION,
-                                               NVS_STORE_BACKUP_NAMESPACE, sn, backup, &backup_len);
+                                               NVS_STORE_BACKUP_NAMESPACE, id, backup, &backup_len);
     const esp_err_t legacy_err =
-        sn ? ESP_ERR_NVS_NOT_FOUND
-           : nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_LEGACY_NAMESPACE, false, legacy,
-                               &legacy_len);
+        id != NVS_STORE_ID_PN
+            ? ESP_ERR_NVS_NOT_FOUND
+            : nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_LEGACY_NAMESPACE,
+                                NVS_STORE_ID_PN, legacy, &legacy_len);
     esp_err_t err = ESP_OK;
     if (cfg_err != ESP_OK && !nvs_store_replaceable(cfg_err)) {
         err = cfg_err;
@@ -253,23 +277,23 @@ static void nvs_store_reconcile_id(bool sn)
     } else if (cfg_err == ESP_OK) {
         if (bk_err == ESP_OK && (cfg_len != backup_len || memcmp(cfg, backup, cfg_len) != 0)) {
             FW_CLOGW(FW_LOG_CAT_STORE, "Identity %s differs across NVS instances, using cfg",
-                     sn ? NVS_STORE_KEY_SN : NVS_STORE_KEY_PN);
-            err = nvs_store_write_id(true, sn, cfg);
+                     nvs_store_id_key(id));
+            err = nvs_store_write_id(true, id, cfg);
         } else if (bk_err != ESP_OK) {
-            err = nvs_store_write_id(true, sn, cfg);
+            err = nvs_store_write_id(true, id, cfg);
         }
     } else if (bk_err == ESP_OK) {
-        err = nvs_store_write_id(false, sn, backup);
+        err = nvs_store_write_id(false, id, backup);
     } else if (legacy_err == ESP_OK) {
-        err = nvs_store_write_both(false, legacy);
+        err = nvs_store_write_both(NVS_STORE_ID_PN, legacy);
     }
 
     if (err == ESP_OK && legacy_err == ESP_OK) {
         err = nvs_store_remove_legacy_pn();
     }
     if (err != ESP_OK) {
-        FW_CLOGE(FW_LOG_CAT_STORE, "Identity %s repair failed: %s",
-                 sn ? NVS_STORE_KEY_SN : NVS_STORE_KEY_PN, esp_err_to_name(err));
+        FW_CLOGE(FW_LOG_CAT_STORE, "Identity %s repair failed: %s", nvs_store_id_key(id),
+                 esp_err_to_name(err));
     }
 }
 
@@ -310,17 +334,22 @@ static esp_err_t nvs_store_recover_system(uint8_t *blob, size_t capacity)
 {
     uint8_t sn[NVS_STORE_ID_BYTES];
     uint8_t pn[NVS_STORE_PN_BYTES];
+    uint8_t hw[NVS_STORE_ID_BYTES];
     size_t blob_len = capacity;
     size_t sn_len = sizeof(sn);
     size_t pn_len = sizeof(pn);
+    size_t hw_len = sizeof(hw);
     const esp_err_t saved_blob =
         blob != NULL ? nvs_store_read_legacy_eeprom(blob, &blob_len) : ESP_ERR_NO_MEM;
-    const esp_err_t saved_sn = nvs_store_read_id(NVS_STORE_SYSTEM_PARTITION,
-                                                 NVS_STORE_BACKUP_NAMESPACE, true, sn, &sn_len);
-    const esp_err_t saved_pn = nvs_store_read_id(NVS_STORE_SYSTEM_PARTITION,
-                                                 NVS_STORE_BACKUP_NAMESPACE, false, pn, &pn_len);
-    FW_CLOGE(FW_LOG_CAT_STORE, "Erasing system NVS; backup eeprom=%s sn=%s pn=%s",
-             esp_err_to_name(saved_blob), esp_err_to_name(saved_sn), esp_err_to_name(saved_pn));
+    const esp_err_t saved_sn = nvs_store_read_id(
+        NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, NVS_STORE_ID_SN, sn, &sn_len);
+    const esp_err_t saved_pn = nvs_store_read_id(
+        NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, NVS_STORE_ID_PN, pn, &pn_len);
+    const esp_err_t saved_hw = nvs_store_read_id(
+        NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, NVS_STORE_ID_HW, hw, &hw_len);
+    FW_CLOGE(FW_LOG_CAT_STORE, "Erasing system NVS; backup eeprom=%s sn=%s pn=%s hw=%s",
+             esp_err_to_name(saved_blob), esp_err_to_name(saved_sn), esp_err_to_name(saved_pn),
+             esp_err_to_name(saved_hw));
     esp_err_t err = nvs_flash_erase();
     if (err == ESP_OK) {
         if (saved_blob != ESP_OK) {
@@ -336,16 +365,23 @@ static esp_err_t nvs_store_recover_system(uint8_t *blob, size_t capacity)
             nvs_store_restore_eeprom(blob, blob_len);
         }
         if (saved_sn == ESP_OK) {
-            const esp_err_t restore = nvs_store_write_id(true, true, sn);
+            const esp_err_t restore = nvs_store_write_id(true, NVS_STORE_ID_SN, sn);
             if (restore != ESP_OK) {
                 FW_CLOGE(FW_LOG_CAT_STORE, "System NVS SN restore failed: %s",
                          esp_err_to_name(restore));
             }
         }
         if (saved_pn == ESP_OK) {
-            const esp_err_t restore = nvs_store_write_id(true, false, pn);
+            const esp_err_t restore = nvs_store_write_id(true, NVS_STORE_ID_PN, pn);
             if (restore != ESP_OK) {
                 FW_CLOGE(FW_LOG_CAT_STORE, "System NVS PN restore failed: %s",
+                         esp_err_to_name(restore));
+            }
+        }
+        if (saved_hw == ESP_OK) {
+            const esp_err_t restore = nvs_store_write_id(true, NVS_STORE_ID_HW, hw);
+            if (restore != ESP_OK) {
+                FW_CLOGE(FW_LOG_CAT_STORE, "System NVS hw_rev restore failed: %s",
                          esp_err_to_name(restore));
             }
         }
@@ -392,8 +428,9 @@ esp_err_t nvs_store_init(void)
         FW_CLOGE(FW_LOG_CAT_STORE, "cfg NVS unavailable: %s", esp_err_to_name(cfg));
     }
     if (system == ESP_OK && cfg == ESP_OK) {
-        nvs_store_reconcile_id(true);
-        nvs_store_reconcile_id(false);
+        nvs_store_reconcile_id(NVS_STORE_ID_SN);
+        nvs_store_reconcile_id(NVS_STORE_ID_PN);
+        nvs_store_reconcile_id(NVS_STORE_ID_HW);
         if (migrate != NULL) {
             migrate(with_scratch);
         }
@@ -402,19 +439,19 @@ esp_err_t nvs_store_init(void)
 }
 
 /** @brief 读取首个有效身份副本，优先 cfg。
- * @param sn: true 读 SN，false 读 PN。 @param[out] value: 字段缓冲。 @param capacity: 容量。
+ * @param id: 身份字段。 @param[out] value: 字段缓冲。 @param capacity: 容量。
  * @retval ESP_OK 已读取；其他为 NVS 或格式错误。 @note 可阻塞，非 ISR。 */
-static esp_err_t nvs_store_get_id(bool sn, void *value, size_t capacity)
+static esp_err_t nvs_store_get_id(nvs_store_id_t id, void *value, size_t capacity)
 {
     size_t len = capacity;
     const esp_err_t cfg =
-        nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, sn, value, &len);
+        nvs_store_read_id(NVS_STORE_CFG_PARTITION, NVS_STORE_FACTORY_NAMESPACE, id, value, &len);
     if (cfg == ESP_OK) {
         return ESP_OK;
     }
     len = capacity;
     const esp_err_t backup =
-        nvs_store_read_id(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, sn, value, &len);
+        nvs_store_read_id(NVS_STORE_SYSTEM_PARTITION, NVS_STORE_BACKUP_NAMESPACE, id, value, &len);
     return backup == ESP_OK || cfg == ESP_ERR_NVS_NOT_FOUND ? backup : cfg;
 }
 
@@ -423,7 +460,7 @@ esp_err_t nvs_store_get_sn(char *out, size_t out_size)
     esp_err_t err = ESP_ERR_INVALID_ARG;
     if (out != NULL && out_size != 0U) {
         if (out_size >= NVS_STORE_ID_BYTES) {
-            err = nvs_store_get_id(true, out, out_size);
+            err = nvs_store_get_id(NVS_STORE_ID_SN, out, out_size);
         }
         if (err != ESP_OK) {
             out[0] = '\0';
@@ -434,23 +471,52 @@ esp_err_t nvs_store_get_sn(char *out, size_t out_size)
 
 esp_err_t nvs_store_set_sn(const char *sn)
 {
-    if (sn == NULL || !nvs_store_valid_id(true, sn, strlen(sn) + 1U)) {
+    if (sn == NULL || !nvs_store_valid_id(NVS_STORE_ID_SN, sn, strlen(sn) + 1U)) {
         return ESP_ERR_INVALID_ARG;
     }
-    return nvs_store_write_both(true, sn);
+    return nvs_store_write_both(NVS_STORE_ID_SN, sn);
 }
 
 esp_err_t nvs_store_get_pn(uint8_t out[NVS_STORE_PN_BYTES])
 {
-    return out == NULL ? ESP_ERR_INVALID_ARG : nvs_store_get_id(false, out, NVS_STORE_PN_BYTES);
+    return out == NULL ? ESP_ERR_INVALID_ARG
+                       : nvs_store_get_id(NVS_STORE_ID_PN, out, NVS_STORE_PN_BYTES);
 }
 
 esp_err_t nvs_store_set_pn(const uint8_t pn[NVS_STORE_PN_BYTES])
 {
-    if (pn == NULL || !nvs_store_valid_id(false, pn, NVS_STORE_PN_BYTES)) {
+    if (pn == NULL || !nvs_store_valid_id(NVS_STORE_ID_PN, pn, NVS_STORE_PN_BYTES)) {
         return ESP_ERR_INVALID_ARG;
     }
-    return nvs_store_write_both(false, pn);
+    return nvs_store_write_both(NVS_STORE_ID_PN, pn);
+}
+
+esp_err_t nvs_store_get_hw_rev(char *out, size_t out_size)
+{
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (out != NULL && out_size != 0U) {
+        if (out_size >= NVS_STORE_HW_REV_MAX + 1U) {
+            err = nvs_store_get_id(NVS_STORE_ID_HW, out, out_size);
+        }
+        if (err != ESP_OK) {
+            out[0] = '\0';
+        }
+    }
+    return err;
+}
+
+esp_err_t nvs_store_set_hw_rev(const char *hw_rev)
+{
+    if (hw_rev == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (hw_rev[0] == '\0') {
+        return nvs_store_write_both(NVS_STORE_ID_HW, NULL);
+    }
+    if (!nvs_store_valid_id(NVS_STORE_ID_HW, hw_rev, strlen(hw_rev) + 1U)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return nvs_store_write_both(NVS_STORE_ID_HW, hw_rev);
 }
 
 /** @brief 清空已有命名空间并提交，缺失视为已清空。

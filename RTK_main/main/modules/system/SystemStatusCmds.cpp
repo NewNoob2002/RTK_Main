@@ -124,6 +124,8 @@ void printHardwareStatus(const data::DataCenter &data) noexcept
     static_cast<void>(formatPnText(pn, pnBuf));
     static_cast<void>(formatPnFlags(report.flags, flagsBuf));
     cli::printKv("pn", "%s (%s)", pnBuf.data(), flagsBuf.data());
+    const auto hwRev = data.hwRev.read();
+    cli::printKv("hw_rev", "%s", hwRev[0] != '\0' ? hwRev.data() : "(default)");
     cli::printKv("hw", "cellular=%s oled=%s radio=%s tilt=%s",
                  board::componentStateName(report.cellular), board::componentStateName(report.oled),
                  board::componentStateName(report.radio), board::componentStateName(report.tilt));

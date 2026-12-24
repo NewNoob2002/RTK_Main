@@ -137,6 +137,9 @@ template <typename T, int Tag = 0> struct EmptySlot {
     }
 };
 
+inline constexpr size_t kHwRevBytes =
+    13U; // 硬件版本缓冲，含结尾 0；与 NVS_STORE_HW_REV_MAX 不符时编译失败
+
 /** Web 完成 SoftAP 启动后发布的只读标识，用于 OLED COMM 页。 */
 struct WifiApSnapshot {
     std::array<char, kDeviceNameBuf> ssid{};
@@ -275,6 +278,7 @@ struct DataCenter {
     fw::Slot<std::optional<core::SatTrackConfig>> gnssSatTrack{}; // 启动恢复或设置成功后写入。
     fw::Slot<core::AntennaHeight> phoneHeight{};                  // 天线高 8 B 小端双精度。
     fw::Slot<core::PhonePn> phonePn{};                            // 设备 PN 16 B 定长字段。
+    fw::Slot<std::array<char, kHwRevBytes>> hwRev{}; // 已写入的硬件版本，空串表示使用板型默认。
 #if RTK_GNSS_ENABLED
     fw::Slot<rtos::ExecStats> ioExecStats{};
     ZeroInitSlot<GnssStatus> gnssStatus{};

@@ -6,6 +6,7 @@
 
 #include "FakeNvs.h"
 #include "NvsStore.h"
+#include "NvsStoreHwRev.h"
 
 #define CHECK(condition)                                                                           \
     do {                                                                                           \
@@ -98,6 +99,31 @@ static void expect_identity(const char *sn, const uint8_t *pn)
                      : pn_err == ESP_ERR_NVS_NOT_FOUND);
 }
 
+/** @brief 预置一个实例的硬件版本。 */
+static void seed_hw(bool cfg, const char *hw)
+{
+    const nvs_handle_t handle = seed_handle(cfg ? k_cfg : k_system, cfg ? k_fac : k_backup);
+    CHECK(nvs_set_str(handle, "hw_rev", hw) == ESP_OK);
+    CHECK(nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+}
+
+/** @brief 检查两个实例的硬件版本与主入口读取；NULL 表示均不存在。 */
+static void expect_hw(const char *hw)
+{
+    char text[NVS_STORE_HW_REV_MAX + 1U];
+    for (unsigned cfg = 0; cfg < 2U; ++cfg) {
+        const nvs_handle_t handle = seed_handle(cfg ? k_cfg : k_system, cfg ? k_fac : k_backup);
+        size_t len = sizeof(text);
+        const esp_err_t err = nvs_get_str(handle, "hw_rev", text, &len);
+        CHECK(hw != NULL ? err == ESP_OK && strcmp(text, hw) == 0 : err == ESP_ERR_NVS_NOT_FOUND);
+        nvs_close(handle);
+    }
+    const esp_err_t err = nvs_store_get_hw_rev(text, sizeof(text));
+    CHECK(hw != NULL ? err == ESP_OK && strcmp(text, hw) == 0
+                     : err == ESP_ERR_NVS_NOT_FOUND && text[0] == '\0');
+}
+
 /** @brief 覆盖已有、缺失、损坏与不一致，且相同值不重复写。 */
 static void test_copies(const char *scenario)
 {
@@ -122,6 +148,16 @@ static void test_copies(const char *scenario)
     CHECK(nvs_store_set_sn("NEW") == ESP_OK);
     CHECK(nvs_store_set_pn(k_other_pn) == ESP_OK);
     expect_identity("NEW", k_other_pn);
+
+    expect_hw(NULL);
+    CHECK(nvs_store_set_hw_rev("V1.42-longer") == ESP_OK); /* 上限 12 字符 */
+    expect_hw("V1.42-longer");
+    CHECK(nvs_store_set_hw_rev("V1.42-longer1") == ESP_ERR_INVALID_ARG);
+    CHECK(nvs_store_set_hw_rev(NULL) == ESP_ERR_INVALID_ARG);
+    expect_hw("V1.42-longer");
+    CHECK(nvs_store_set_hw_rev("") == ESP_OK);
+    expect_hw(NULL);
+    CHECK(nvs_store_set_hw_rev("") == ESP_OK);
 }
 
 /** @brief 主机提供启动用的临时恢复缓冲。 */
@@ -138,6 +174,8 @@ static void test_recovery(bool cfg, esp_err_t init_error)
     eeprom[sizeof(eeprom) - 1U] = 0x5AU;
     seed_identity(!cfg, "SERIAL", k_pn);
     seed_identity(cfg, "STALE", k_other_pn);
+    seed_hw(!cfg, "V1.0");
+    seed_hw(cfg, "V9.9");
     seed_blob(k_cfg, "rtk", "marker", k_pn, 1U);
     seed_blob(k_system, "phy", "marker", k_pn, 1U);
     seed_blob(k_system, "eeprom", "eeprom", eeprom, sizeof(eeprom));
@@ -147,6 +185,7 @@ static void test_recovery(bool cfg, esp_err_t init_error)
     CHECK(fake_nvs_erases(cfg) == 1U && fake_nvs_erases(!cfg) == 0U && fake_nvs_errors() > 0U);
     CHECK(fake_nvs_eeprom_loss_logs() == (cfg ? 0U : 1U));
     expect_identity("SERIAL", k_pn);
+    expect_hw("V1.0");
     expect_blob(k_cfg, "rtk", "marker", cfg ? NULL : k_pn, 1U);
     expect_blob(k_system, "phy", "marker", cfg ? k_pn : NULL, 1U);
     expect_blob(k_system, "eeprom", "eeprom", cfg ? eeprom : NULL, sizeof(eeprom));
@@ -181,6 +220,8 @@ static void test_failed_write(void)
     CHECK(nvs_store_set_sn("NEW") == ESP_ERR_NO_MEM);
     fake_nvs_fail_write(false, ESP_ERR_NO_MEM);
     CHECK(nvs_store_set_pn(k_other_pn) == ESP_ERR_NO_MEM);
+    fake_nvs_fail_write(true, ESP_ERR_NO_MEM);
+    CHECK(nvs_store_set_hw_rev("V2.0") == ESP_ERR_NO_MEM);
     expect_identity("OLD", k_pn);
     char out[] = "invalid";
     CHECK(nvs_store_get_sn(out, sizeof(out)) == ESP_ERR_INVALID_ARG && out[0] == '\0');
@@ -196,6 +237,8 @@ static void test_reset(bool factory)
     const char *const radio[] = {"bt_config.conf", "bt_config", "nvs.net80211"};
     seed_identity(true, "KEEP", k_pn);
     seed_identity(false, "KEEP", k_pn);
+    seed_hw(true, "V1.0");
+    seed_hw(false, "V1.0");
     seed_blob(k_cfg, k_fac, "reg", k_pn, 1U);
     seed_blob(k_cfg, "mig", "done", k_pn, 1U);
     seed_blob(k_cfg, "ca", "marker", k_pn, 1U);
@@ -225,6 +268,7 @@ static void test_reset(bool factory)
         expect_blob(k_system, radio[i], "marker", NULL, 0U);
     }
     expect_identity(factory ? NULL : "KEEP", factory ? NULL : k_pn);
+    expect_hw(factory ? NULL : "V1.0");
     expect_blob(k_cfg, k_fac, "reg", factory ? NULL : k_pn, 1U);
     expect_blob(k_cfg, "mig", "done", k_pn, 1U);
     expect_blob(k_cfg, "ca", "marker", k_pn, 1U);

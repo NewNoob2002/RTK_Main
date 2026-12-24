@@ -434,6 +434,8 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
             .btName = cstrView(sys.deviceName),
             .console = kConsoleProfileName,
             .factoryUnlocked = slot.unlocked,
+            .setup = ctx().firstConfig ? std::string_view{board::pnCheckName(ctx().pnCheck)}
+                                       : std::string_view{},
         };
         uint32_t version = 0U;
         const auto caps = ctx().data.gnssCaps.read(version);

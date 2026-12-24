@@ -642,6 +642,25 @@ StoreLoadCounts StorageModule::loadBootGroup(const StoreGroup &group) noexcept
     return group.record != nullptr ? loadKeys({group.record, 1U}) : loadKeys(group.keys);
 }
 
+namespace {
+
+/**
+ * @brief 发布已加载的 PN，并读取、发布硬件版本
+ * @param data: 数据中心。
+ * @param pn: 已加载的 PN。
+ * @note  启动前单线程，非 ISR；同步读 NVS。
+ */
+void publishProductIdentity(data::DataCenter &data, const core::PhonePn &pn) noexcept
+{
+    data.phonePn.write(pn);
+    std::array<char, NVS_STORE_HW_REV_MAX + 1U> hwRev{};
+    // 失败时函数已清空缓冲，空串即使用板型默认版本。
+    static_cast<void>(nvs_store_get_hw_rev(hwRev.data(), hwRev.size()));
+    data.hwRev.write(hwRev);
+}
+
+} // namespace
+
 /**
  * @brief  加载 SN、白名单与后期模块键，沿用早期 NVS 初始化结果
  * @retval fw::Result::kOk 总是（加载失败使用缺省值）
@@ -675,7 +694,7 @@ fw::Result StorageModule::init() noexcept
     ctx().data.systemStatus.write(system);
     publishSettingsSn();
     ctx().data.phoneHeight.write(phone_height_);
-    ctx().data.phonePn.write(phone_pn_);
+    publishProductIdentity(ctx().data, phone_pn_);
     ctx().data.pairPolicy.write(loadPairPolicy(ctx().bootConfig));
     ctx().data.netLostConfig.write(loadNetLost(ctx().bootConfig));
     ctx().data.speakerParams.write(loadSpeaker(ctx().bootConfig));
@@ -2111,8 +2130,8 @@ void StorageModule::setPnCmd(const fw::Command &cmd, fw::CommandResult &result) 
         result.status = fw::Result::kInvalidArg;
         return;
     }
-    const auto &boot = ctx().bootConfig;
-    if (!boot.userNvsReady || boot.safeDefaults) {
+    // 恢复模式也允许改写：写错 PN 导致启动失败时，这是唯一的修正途径。
+    if (!ctx().bootConfig.userNvsReady) {
         result.status = fw::Result::kInvalidState;
         return;
     }
@@ -2138,6 +2157,38 @@ void StorageModule::setPnCmd(const fw::Command &cmd, fw::CommandResult &result) 
     result.status = fw::Result::kOk;
 }
 
+void StorageModule::setHwRevCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept
+{
+    const auto text = std::span<const uint8_t>{cmd.args}.first(cmd.argLen);
+    std::array<char, settings::kHwRevMax + 1U> next{};
+    static_assert(settings::kHwRevMax == NVS_STORE_HW_REV_MAX);
+    if (text.size() >= next.size() ||
+        !std::ranges::all_of(text, [](uint8_t ch) noexcept { return ch >= '!' && ch <= '~'; })) {
+        result.status = fw::Result::kInvalidArg;
+        return;
+    }
+    if (!ctx().bootConfig.userNvsReady) {
+        result.status = fw::Result::kInvalidState;
+        return;
+    }
+    const store::WriteGuard guard;
+    if (!guard.active()) {
+        result.status = fw::Result::kBusy;
+        return;
+    }
+    std::ranges::copy(text, next.begin());
+    const esp_err_t error = nvs_store_set_hw_rev(next.data());
+    result.detail = error;
+    if (error != ESP_OK) {
+        result.status = fw::Result::kIoError;
+        FW_LOGE(fw::TraceCat::kStore, "hardware version save failed (%s), previous value kept",
+                esp_err_to_name(error));
+        return;
+    }
+    ctx().data.hwRev.write(next);
+    result.status = fw::Result::kOk;
+}
+
 static_assert(verb(StorageVerb::kSaveSn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSaveSn) != StorageModule::kEraseFactory &&
                   verb(StorageVerb::kWhitelistAdd) != StorageModule::kEraseUser &&
@@ -2150,6 +2201,8 @@ static_assert(verb(StorageVerb::kSaveSn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSetHeight) != StorageModule::kEraseFactory &&
                   verb(StorageVerb::kSetPn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSetPn) != StorageModule::kEraseFactory &&
+                  verb(StorageVerb::kSetHwRev) != StorageModule::kEraseUser &&
+                  verb(StorageVerb::kSetHwRev) != StorageModule::kEraseFactory &&
                   verb(StorageVerb::kSetSnPn) != StorageModule::kEraseUser &&
                   verb(StorageVerb::kSetSnPn) != StorageModule::kEraseFactory,
               "StorageVerb values must not collide with kEraseUser/kEraseFactory");
@@ -2185,6 +2238,8 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
     }
     if (cmd.verb == verb(StorageVerb::kSetPn)) {
         setPnCmd(cmd, result);
+    } else if (cmd.verb == verb(StorageVerb::kSetHwRev)) {
+        setHwRevCmd(cmd, result);
     } else {
         dispatchSetting(cmd, result);
     }

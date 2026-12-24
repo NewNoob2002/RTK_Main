@@ -3756,6 +3756,32 @@ void factoryPnWrite()
     CHECK(fw::isOk(send(app::StorageVerb::kSetPn, "")));
     CHECK(stored() == core::PhonePn{} && context.data.phonePn.read() == core::PhonePn{});
 
+    const auto hwIs = [&context](std::string_view expected) {
+        std::array<char, NVS_STORE_HW_REV_MAX + 1U> raw{};
+        static_cast<void>(nvs_store_get_hw_rev(raw.data(), raw.size()));
+        const auto live = context.data.hwRev.read();
+        return std::string_view{raw.data()} == expected &&
+               std::string_view{live.data()} == expected;
+    };
+    CHECK(hwIs(""));
+    CHECK(fw::isOk(send(app::StorageVerb::kSetHwRev, "V1.42")));
+    CHECK(hwIs("V1.42"));
+    CHECK(send(app::StorageVerb::kSetHwRev, "V1.42-longer1") == fw::Result::kInvalidArg);
+    CHECK(hwIs("V1.42"));
+
+    // 恢复启动时仍须能改 PN 和硬件版本，否则写错后无法更正；用户区不可用时拒绝。
+    const auto savedBoot = context.bootConfig;
+    context.bootConfig.safeDefaults = true;
+    CHECK(fw::isOk(send(app::StorageVerb::kSetPn, "1221160311112")));
+    CHECK(fw::isOk(send(app::StorageVerb::kSetHwRev, "")));
+    CHECK(stored() == field("1221160311112") && hwIs(""));
+    context.bootConfig.userNvsReady = false;
+    CHECK(!fw::isOk(send(app::StorageVerb::kSetPn, "")));
+    CHECK(!fw::isOk(send(app::StorageVerb::kSetHwRev, "V2")));
+    CHECK(stored() == field("1221160311112") && hwIs(""));
+    context.bootConfig = savedBoot;
+    CHECK(fw::isOk(send(app::StorageVerb::kSetPn, "")));
+
     // 4G 启动失败必须上报为故障，不能当作“用户未开启”。
     context.data.bootFaults.store(app::faultBit(app::BootFault::kCellular));
     const auto *previous = context.boardProfile;

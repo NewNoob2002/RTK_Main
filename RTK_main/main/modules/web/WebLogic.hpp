@@ -36,6 +36,7 @@ struct HelloSnapshot {
     std::string_view btName{};
     std::string_view console{};
     bool factoryUnlocked = false;
+    std::string_view setup{}; // 首次配置的触发原因；空表示正常启动，帧内省略。
 };
 
 /** `status.dev` 分组快照。 */

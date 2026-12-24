@@ -278,7 +278,7 @@ void testGetDomainAndForEach()
 
     size_t count = 0U;
     svc.forEach([&count](const settings::KeySpec &) { ++count; });
-    TEST_ASSERT_EQUAL_size_t(56U, count);
+    TEST_ASSERT_EQUAL_size_t(57U, count);
 }
 
 /**
@@ -636,6 +636,7 @@ void testCfgMetadata()
         {"bt.pair_next", CfgGroup::kNone, MqttMode::kNone},
         {"factory.sn", CfgGroup::kNone, MqttMode::kNone},
         {"factory.pn", CfgGroup::kNone, MqttMode::kNone},
+        {"factory.hw_rev", CfgGroup::kNone, MqttMode::kNone},
         {"phone.height", CfgGroup::kNone, MqttMode::kNone},
         {"phone.sn_pn", CfgGroup::kNone, MqttMode::kNone},
     };

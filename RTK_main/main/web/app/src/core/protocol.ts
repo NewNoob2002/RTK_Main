@@ -30,6 +30,8 @@ export interface Hello {
     readonly bt_name?: string;
     readonly console?: string;
     readonly factory?: boolean;
+    /** Why the receiver started in first configuration; absent on a normal start. */
+    readonly setup?: string;
     readonly caps?: Caps;
 }
 
@@ -512,7 +514,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
                 if (object.proto !== 1) return undefined;
                 return { t, proto: 1, ...fields(object, {
                     board: stringValue, fw: stringValue, bt_name: stringValue, console: stringValue,
-                    factory: boolValue, caps,
+                    factory: boolValue, setup: stringValue, caps,
                 }) };
             case "caps": {
                 const value = caps(object.caps);

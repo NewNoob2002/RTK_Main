@@ -486,7 +486,9 @@ struct TaskWake {
     const auto &profile = board::current();
     oled::sanitizeCopy(cstrView(board::productName(&profile)), vm.product);
     oled::sanitizeCopy(cstrView(profile.name), vm.boardName);
-    oled::sanitizeCopy(cstrView(profile.hardwareVersion), vm.hwVer);
+    const auto hwRev = app.data.hwRev.read();
+    oled::sanitizeCopy(cstrView(hwRev[0] != '\0' ? hwRev.data() : profile.hardwareVersion),
+                       vm.hwVer);
     oled::sanitizeCopy(appVersion(), vm.fwVer);
 
     const SystemStatus sys = app.data.systemStatus.read();

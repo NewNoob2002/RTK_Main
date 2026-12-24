@@ -42,3 +42,25 @@ it("guards routes and releases page resources, forwarding heading focus and visi
     clock.advance(100);
     expect(fire).not.toHaveBeenCalled();
 });
+
+it("opens the factory page by default only while the receiver asks for first configuration", () => {
+    const store = new Store();
+    let hash = "";
+    let handler: (() => void) | undefined;
+    const port: HashPort = {
+        read: () => hash,
+        write: (next) => { hash = next; handler?.(); },
+        subscribe: (callback) => { handler = callback; return () => { handler = undefined; }; },
+    };
+    const mounted: Route[] = [];
+    const router = new Router(port, store, (route) => { mounted.push(route); return { focusHeading: () => {} }; });
+    store.beginSession({ t: "hello", proto: 1, setup: "empty" });
+    router.start();
+    router.go("overview");
+    router.stop();
+    store.beginSession({ t: "hello", proto: 1 });
+    hash = "";
+    router.start();
+    router.stop();
+    expect(mounted).toEqual(["system/factory", "overview", "overview"]);
+});

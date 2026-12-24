@@ -203,6 +203,30 @@ int cmdPn(void * /*ctx*/, int argc, char **argv) noexcept
 }
 
 /**
+ * @brief 校验并提交硬件版本
+ * @param argc: 命令参数个数（含动词）
+ * @param argv: 命令参数数组
+ * @retval 0 命令成功
+ * @retval cli::kCmdFail 参数非法、未解锁或提交失败
+ * @note 仅控制台任务调用，非 ISR。
+ */
+int cmdHw(void * /*ctx*/, int argc, char **argv) noexcept
+{
+    if (!requireUnlocked()) {
+        return cli::kCmdFail;
+    }
+    if ((argc != static_cast<int>(kTwoArgs)) || (argv == nullptr)) {
+        return cli::fail("usage: factory hw <version|clear>");
+    }
+    const std::string_view arg{std::span<char *const>(argv, kTwoArgs)[1]};
+    if (!submitFactory("factory.hw_rev", arg == "clear" ? std::string_view{} : arg)) {
+        return cli::kCmdFail;
+    }
+    cli::outPrintf("hardware version saved, reboot to apply\n");
+    return 0;
+}
+
+/**
  * @brief 校验地址并提交白名单增删命令
  * @param add: true 添加；false 删除
  * @param argc: 命令参数个数（含动词）
@@ -373,7 +397,7 @@ int cmdWebReset(void *, int argc, char **) noexcept
 #endif
 }
 
-constexpr std::array<cli::Verb, 13U> kFactoryVerbs{{
+constexpr std::array<cli::Verb, 14U> kFactoryVerbs{{
     {"status", nullptr, "show lock state", cmdStatus},
     {"erase", "yes", "erase user and factory NVS, then restart", cmdErase},
     {"unlock", "<key>", "unlock factory commands until reboot", cmdUnlock},
@@ -387,6 +411,7 @@ constexpr std::array<cli::Verb, 13U> kFactoryVerbs{{
     {"alarm-set", "<state> <level>", "force alarm state (0-2) and level (0-3)", cmdAlarmSet},
     {"alarm-clear", nullptr, "clear forced alarm state", cmdAlarmClear},
     {"web-reset", nullptr, "restore default Web password", cmdWebReset},
+    {"hw", "<version|clear>", "write hardware version", cmdHw},
 }};
 constexpr std::array kProductionFactoryVerbs{kFactoryVerbs[0], kFactoryVerbs[4], kFactoryVerbs[11],
                                              kFactoryVerbs[1]};

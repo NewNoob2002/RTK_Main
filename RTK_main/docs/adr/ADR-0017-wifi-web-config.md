@@ -47,6 +47,7 @@ ADR-0015（P2 板级识别）、ADR-0016 Q1（量产需要控制台以外的工�
 - 切换请求写进 `RTC_NOINIT` 内存的一次性记录 `{magic, mode, reason, crc}`，然后 `esp_restart()`；
   启动时新步骤 `radio`（在 `earlyConfig` 之后、`alloc` 之前）读取并**立即清除**它。
 - 掉电、看门狗、panic 后记录无效 → 回到 `kBluetooth`。这样设备不会因为一次误操作永久停在 Wi-Fi 模式，也不写 NVS。
+- 首次配置（ADR-0032 §6）强制 `kWifiConfig`，原因名 `first_config`；此时不执行下条的自动回落，因为重启后仍会回到首次配置。
 - Wi-Fi 模式自动回落：没有终端连上热点满 `RTK_WIFI_IDLE_EXIT_S`（默认 300 s），或最后一个终端断开后满同一时长，
   请求 `kBluetooth` 并重启。网页“退出”按钮做同样的事。
 - 请求入口（§7 Q2）：

@@ -78,6 +78,7 @@ void DataCenter::init() noexcept
     gnssSatTrack.bindLock(lock);
     phoneHeight.bindLock(lock);
     phonePn.bindLock(lock);
+    hwRev.bindLock(lock);
 #if RTK_GNSS_ENABLED
     ioExecStats.bindLock(lock);
     gnssStatus.bindLock(lock);

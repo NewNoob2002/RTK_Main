@@ -55,7 +55,7 @@
 | --- | --- | --- | --- |
 | 开机画面 (`kSplash`) | 正常启动初始化完成，持续 1.5 s（短按可提前跳过） | 产品短名（`P2`）+ 固件版本（`RTK_FW_VERSION`） | `board::productName()`、`appVersion()` |
 | 状态页 (`kStatus`) | 开机画面结束或翻页 | 射频模式（BT 连接/等待、Wi-Fi AP）、电量 % 与充电标志、GNSS 状态/解状态/卫星数/hAcc | `radioMode`、`sessions`、`powerStatus`、`gnssStatus`、`gnssFix` |
-| 设备信息页 (`kDeviceInfo`) | 状态页短按翻页 | 产品板型、SN、硬件版本 `hwVer`、固件版本 `fwVer` | `board::current()`、`systemStatus`、`appVersion()` |
+| 设备信息页 (`kDeviceInfo`) | 状态页短按翻页 | 产品板型、SN、硬件版本 `hwVer`（优先用已写入的 `hw_rev`，为空时用板型默认值）、固件版本 `fwVer` | `board::current()`、`systemStatus`、`appVersion()` |
 | 充电待机页 (`kChargeStandby`) | `bootMode == kChargeStandby`（USB 供电开机） | 仅显示充电状态、5 格电量、电压与开机进度环（短按不切至其他页） | `powerStatus` |
 | 关机提示页 (`kShutdown`) | `shutdownStage != kIdle` | 关机提示（低电关机附加 `BATTERY LOW`），随后关面板并拉低 `GPIO12` | `powerStatus` |
 

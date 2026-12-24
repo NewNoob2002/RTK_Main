@@ -35,6 +35,7 @@ const TEXT = [
     { key: "bt.wl.del", min: 17, max: 17, valid: MAC, invalid: ["A:bb:cc:dd:ee:ff", "aabbccddeeff"], clearBy: "status:bt" },
     { key: "factory.sn", min: 1, max: 16, valid: "P2-001", invalid: ["", "x".repeat(17), "SN_001"], clearBy: "config" },
     { key: "factory.pn", min: 0, max: 13, valid: "1221160311112", invalid: ["122116031111", "12211603111121", "122116031111A"], clearBy: "config" },
+    { key: "factory.hw_rev", min: 0, max: 12, valid: "V1.41", invalid: ["V1 41", "x".repeat(13)], clearBy: "config" },
     { key: "net.apn", min: 0, max: 31, valid: "data.apn", invalid: ['a"b', "a\\b"], clearBy: "config" },
     { key: "net.user", min: 0, max: 31, valid: "modem:user", invalid: ['a"b', "a\\b"], clearBy: "config" },
     { key: "net.pass", min: 0, max: 31, valid: "p@ss:!", invalid: ['a"b', "a\\b"], clearBy: "ack" },

@@ -168,7 +168,8 @@ struct Profile {
 [[nodiscard]] std::span<const Profile> profiles() noexcept;
 
 /** NVS 中 PN 与当前固件的匹配结论（ADR-0032 §2）。 */
-enum class PnCheck : uint8_t { kMatched, kEmpty, kMalformed, kUnsupported, kReadError };
+// kReadError 须为 0：它是 AppContext 的初值，非零会让整个 s_app 从 .bss 落入 .data。
+enum class PnCheck : uint8_t { kReadError, kMatched, kEmpty, kMalformed, kUnsupported };
 
 /** PN 检查后的启动去向。 */
 enum class Provision : uint8_t {
