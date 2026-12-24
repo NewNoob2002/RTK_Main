@@ -1,0 +1,208 @@
+// 主机测试 ADR-0032 产品族注册表、按 PN 主型号选 Profile、DEV/PRODUCTION 档位门控、
+// 各族编译期资源限制与新族启动步骤顺序。单线程测试进程，无平台硬件、非 ISR。
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string_view>
+
+#include "app/BootSteps.hpp"
+#include "board/BoardProfile.hpp"
+#include "board/PartNumber.hpp"
+#include "board/ResourceCheck.hpp"
+#include "board/products/P2V141.hpp"
+#include "board/products/TestBoard.hpp"
+
+namespace {
+
+using namespace app::board;
+
+int s_failures = 0;
+
+/**
+ * @brief 累计并打印失败表达式
+ * @param ok: 检查结果
+ * @param expression: 失败时打印的文字
+ * @note 单线程测试，非 ISR。
+ */
+void check(bool ok, const char *expression) noexcept
+{
+    if (!ok) {
+        std::printf("FAIL %s\n", expression);
+        ++s_failures;
+    }
+}
+
+#define CHECK(condition) check((condition), #condition)
+
+/**
+ * @brief 将 ASCII 文本拷贝到 16 B 定长 PN 字段（不足补 0）
+ * @param text: 原始 PN 字符串
+ * @retval 定长 16 B PN 缓冲
+ * @note 单线程测试辅助函数，非 ISR。
+ */
+[[nodiscard]] std::array<uint8_t, pn::kFieldBytes> makePnField(std::string_view text) noexcept
+{
+    std::array<uint8_t, pn::kFieldBytes> field{};
+    const size_t count = text.size() < field.size() ? text.size() : field.size();
+    for (size_t i = 0U; i < count; ++i) {
+        field[i] = static_cast<uint8_t>(text[i]);
+    }
+    return field;
+}
+
+/**
+ * @brief 核对三个产品族的编译期资源限制定义与典型冲突判定
+ * @note 单线程测试，非 ISR。
+ */
+void checkFamilyLimits() noexcept
+{
+    constexpr auto kP2Limits = resource::familyLimits(ProductFamily::kP2_4m);
+    constexpr auto kEsp4mLimits = resource::familyLimits(ProductFamily::kEsp32_4m);
+    constexpr auto kEsp8mLimits = resource::familyLimits(ProductFamily::kEsp32_8m);
+
+    static_assert(kP2Limits.package == resource::ChipPackage::kD0wd && !kP2Limits.psram);
+    static_assert(kEsp4mLimits.package == resource::ChipPackage::kU4wdh && !kEsp4mLimits.psram);
+    static_assert(kEsp8mLimits.package == resource::ChipPackage::kD0wd && kEsp8mLimits.psram);
+
+    // P2 在 p2-4m 下合法，但在 esp32-4m（U4WDH Flash 占 GPIO16/17）与 esp32-8m（PSRAM 占 GPIO16/17）下冲突。
+    static_assert(resource::check(products::kP2V141, kP2Limits).issue == resource::Issue::kNone);
+    static_assert(resource::check(products::kP2V141, kEsp4mLimits).issue ==
+                  resource::Issue::kPinFlash);
+    static_assert(resource::check(products::kP2V141, kEsp8mLimits).issue ==
+                  resource::Issue::kPinPsram);
+
+    // 无外设测试板在所有产品族限制下均无冲突。
+    static_assert(resource::accepted<resource::check(products::kTestBoard, kP2Limits)>());
+    static_assert(resource::accepted<resource::check(products::kTestBoard, kEsp4mLimits)>());
+    static_assert(resource::accepted<resource::check(products::kTestBoard, kEsp8mLimits)>());
+
+    CHECK(resource::familyLimits(kProductFamily).package ==
+          (kProductFamily == ProductFamily::kEsp32_4m ? resource::ChipPackage::kU4wdh
+                                                      : resource::ChipPackage::kD0wd));
+    CHECK(resource::familyLimits(kProductFamily).psram ==
+          (kProductFamily == ProductFamily::kEsp32_8m));
+}
+
+/**
+ * @brief 验证当前产品族的注册表与按 PN 主型号选 Profile 行为
+ * @note 单线程测试，非 ISR。
+ */
+void checkRegistryAndPnSelection() noexcept
+{
+    const auto emptyPn = pn::parse(makePnField(""));
+    const auto badPn = pn::parse(makePnField("12345"));
+    const auto testBoardPn = pn::parse(makePnField("0000000000000"));
+    const auto p2Pn = pn::parse(makePnField("1221160300132"));
+    const auto s20Pn = pn::parse(makePnField("1121170900050"));
+    const auto unknownModelPn = pn::parse(makePnField("1121179900000"));
+
+    CHECK(emptyPn.state == pn::ParseState::kEmpty);
+    CHECK(badPn.state == pn::ParseState::kMalformed);
+    CHECK(testBoardPn.state == pn::ParseState::kValid &&
+          testBoardPn.mainModel == pn::main_model::kTestBoard);
+
+    // 任何产品族下：空、格式错误、未登记主型号均返回 nullptr。
+    CHECK(matchByPn(emptyPn, true) == nullptr);
+    CHECK(matchByPn(emptyPn, false) == nullptr);
+    CHECK(matchByPn(badPn, true) == nullptr);
+    CHECK(matchByPn(badPn, false) == nullptr);
+    CHECK(matchByPn(p2Pn, true) == nullptr);
+    CHECK(matchByPn(s20Pn, true) == nullptr);
+    CHECK(matchByPn(unknownModelPn, true) == nullptr);
+
+    const auto all = profiles();
+    if constexpr (kProductFamily == ProductFamily::kP2_4m) {
+        CHECK(!usesPnIdentification());
+        CHECK(all.size() == 2U);
+        CHECK(byId(BoardId::kP2V141) != nullptr);
+        CHECK(byId(BoardId::kE1DevKit) != nullptr);
+        CHECK(byId(BoardId::kTestBoard) == nullptr);
+        // P2 族不受 PN 识别影响，即使传入 00 或 03 也返回 nullptr。
+        CHECK(matchByPn(testBoardPn, true) == nullptr);
+        CHECK(matchByPn(testBoardPn) == nullptr);
+    } else if constexpr (kProductFamily == ProductFamily::kEsp32_4m) {
+        CHECK(usesPnIdentification());
+        // esp32-4m 暂无已登记产品。
+        CHECK(all.empty());
+        CHECK(byId(BoardId::kP2V141) == nullptr);
+        CHECK(byId(BoardId::kTestBoard) == nullptr);
+        CHECK(matchByPn(testBoardPn, true) == nullptr);
+        CHECK(matchByPn(testBoardPn) == nullptr);
+    } else {
+        CHECK(usesPnIdentification());
+        CHECK(all.size() == 1U);
+        CHECK(byId(BoardId::kP2V141) == nullptr);
+        CHECK(byId(BoardId::kE1DevKit) == nullptr);
+        const Profile *tb = byId(BoardId::kTestBoard);
+        CHECK(tb != nullptr);
+        if (tb != nullptr) {
+            CHECK(tb->features == 0U);
+            CHECK(tb->safeOutputs.empty());
+            CHECK(tb->gnss.uart == -1 && tb->cellular.uart == -1 && tb->oled.i2cPort == -1);
+            CHECK(tb->powerHold.kind == HoldKind::kNone);
+        }
+        // 显式参数：DEV 接受 00，PRODUCTION 拒绝 00。
+        CHECK(matchByPn(testBoardPn, true) == tb);
+        CHECK(matchByPn(testBoardPn, false) == nullptr);
+        // 默认参数遵循当前构建档位（DEV 接受，PRODUCTION/NONE 拒绝）。
+        if constexpr (kAllowDevBoards) {
+            CHECK(matchByPn(testBoardPn) == tb);
+        } else {
+            CHECK(matchByPn(testBoardPn) == nullptr);
+        }
+    }
+}
+
+/** @brief 启动步骤表检查用的空步骤替身；单线程测试，非 ISR。 */
+app::BootResult dummyStep(app::BootCtx & /*ctx*/) noexcept
+{
+    return app::BootResult::kOk;
+}
+
+/**
+ * @brief 核对当前产品族的启动步骤顺序（新族 earlyConfig 先于 identify，P2 保持原顺序）
+ * @note 单线程测试，非 ISR。
+ */
+void checkBootStepOrder() noexcept
+{
+#define BOOT_STEP(name, fn, policy) app::BootStep{#name, &dummyStep, app::OnFail::policy},
+    constexpr std::array kSteps{
+#include "app/BootStepList.inc"
+    };
+#undef BOOT_STEP
+    CHECK(kSteps.size() == 17U);
+    if constexpr (usesPnIdentification()) {
+        CHECK(std::string_view{kSteps[0].name} == "earlyConfig");
+        CHECK(kSteps[0].onFail == app::OnFail::kDegrade);
+        CHECK(std::string_view{kSteps[1].name} == "identify");
+        CHECK(kSteps[1].onFail == app::OnFail::kContinue);
+        CHECK(std::string_view{kSteps[2].name} == "power");
+        CHECK(std::string_view{kSteps[3].name} == "banner");
+    } else {
+        CHECK(std::string_view{kSteps[0].name} == "identify");
+        CHECK(kSteps[0].onFail == app::OnFail::kContinue);
+        CHECK(std::string_view{kSteps[1].name} == "power");
+        CHECK(std::string_view{kSteps[2].name} == "banner");
+        CHECK(std::string_view{kSteps[3].name} == "earlyConfig");
+        CHECK(kSteps[3].onFail == app::OnFail::kDegrade);
+    }
+}
+
+} // namespace
+
+/**
+ * @brief 运行产品族、PN 选型与启动顺序用例
+ * @retval EXIT_SUCCESS 全部用例通过
+ * @retval EXIT_FAILURE 存在失败用例
+ * @note 单线程主机测试，非 ISR。
+ */
+int main()
+{
+    checkFamilyLimits();
+    checkRegistryAndPnSelection();
+    checkBootStepOrder();
+    return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
