@@ -51,6 +51,7 @@
 | 0x05 卫星 | `interval=0`：最近一句原文（≤256 B），无缓存或 >256 B 回 `02 02` | `interval≠0`：开启按周期直传原始 `#SATSINFOA` 并回 `01 01`（超过环形单条上限 4093 B 时写侧丢弃计数） | 由 `GnssService` 实现 |
 | 0x06 卫星追踪 | 12 B：@1 截止角 0–90°，@4 GPS、@5 GLO、@6 BDS、@7 GAL、@8 SBAS（1=开）；按接收机能力掩码填充，不支持的星座回 0，ZED-F9P 的 @4 恒为 1 | payload ≥ 9 B：按能力校验（F9P 置 GPS=0、启用不支持星座、截止角 >90 回 `02 02`），接收机 ACK 且写入 NVS 后延迟回 `01 01`，失败回 `02 02` | 真实（U1）：UM98x/CM680/ZED-F9P；重启后重放到接收机 |
 | 0x07 工作模式 | 48 B：回显已保存的配置块 | payload ≥ 44 B：保存前 44 B 到配置块并回 `01 01`；不足回 `02 02` | 只存 RAM，效果预留 |
+| 0x08 SN/PN 与硬件比对结论（仅 Nav） | 48 B：`@0` SN[16]、`@16` PN[16]、`@32` `HardwareReport::flags`（1 B，未注册回调或旧固件为 0）、`@33..47` 恒为 0；详见文末「PN1 SN/PN 与硬件比对结论（0x08）」 | payload ≥ 32 B：取前 32 B（SN/PN）经 `settings::Service` 异步保存，**第 32 字节及之后忽略**；成功延迟回 `01 01` 并立即更新 `0x01` SN，失败/不足 32 B/忙回 `02 02` | 真实（SV3 + PN1）；非 Nav（`sender≠0x00`）不回复 |
 | 0x0D COM 口 | 32 B：`[0]=01 [1]=01 [2]=00 [4..7]=波特率 u32 [8]=01 [27]=01 [28..29]=218 u16 [30]=00 [31]=00` | **不回复**（5.4 行为） | 保持 `DeviceService` 实现，不与 `gnss/cfg_v1`（原 `gnss/out`）耦合 |
 | 0x1F HEADING | `interval=0`：最近一句原文（≤256 B），无能力位/无缓存/>256 B 回 `02 02` | `interval≠0`：需 `cap::kHeading`，开启直传 `#HEADINGA` 并回 `01 01` | 由 `GnssService` 实现 |
 | 0x21 GPGST | `interval=0`：最近一句原文（≤256 B），无缓存回 `02 02` | `interval≠0`：开启直传 `$GxGST` 并回 `01 01` | 由 `GnssService` 实现 |
@@ -338,3 +339,33 @@ Nav 与 Survey（PHONE 角色）都可用，ALARM 角色拒绝。数据来自 P2
 | 96 | u8 | 产品信息标志，bit0 = `provisioned`（SN/PN/HW 已在喇叭 `fctry` 分区写入）；其余位为 0；离线时保留 |
 
 离线时 @2–@4、@62 为未知值，身份（@5–@8、@10–@43、@64–@96）与参数保留最近一次连接时的值，App 用 @1 区分在线与离线。示例：在线 v2、电量 66%、充电且 USB 在位、参数沿用喇叭（音量 55）时，`[1]=03 [2]=42 [4]=03 [9]=01 [44]=37`。
+
+## PN1 SN/PN 与硬件比对结论（0x08，仅 Nav）
+
+仅 PHONE 角色的 Nav 会话（`sender = 0x00`）可用；Survey 会话（`sender ≠ 0x00`）不回复（`kNoReply`），ALARM 角色拒绝（`kDenied`）。
+
+- **QUERY（type 0x00）**：固定返回 **48 B**（`type 0x01`）：
+
+| 偏移 | 长度 | 字段 | 说明 |
+| --- | ---: | --- | --- |
+| 0 | 16 | `sn` | 设备 SN，定长补 0；`phone.sn_pn` 首字节为 0 时回填当前 `DeviceInfo.sn` |
+| 16 | 16 | `pn` | 设备 13 位 PN 原文，定长补 0（未写入时全 0） |
+| 32 | 1 | `hw_flags` | `HardwareReport::flags`（ADR-0032 §2、§5）；未注册回调或旧固件恒回 `0` |
+| 33 | 15 | `reserved` | 预留，恒为 0 |
+
+`hw_flags` 位定义（只上报，不停用任何组件）：
+
+| 位 | 掩码 | 含义 |
+| --- | ---: | --- |
+| bit0 | `0x01` | `kEmpty`：PN 未写入（首字节为 0） |
+| bit1 | `0x02` | `kMalformed`：PN 不是“13 位数字 + 末尾 3 字节 0” |
+| bit2 | `0x04` | `kProductMismatch`：PN 主型号与当前板型不符 |
+| bit3 | `0x08` | `kGnssMismatch`：已探测到的 GNSS 型号与 PN 不符 |
+| bit4 | `0x10` | `kCellularMismatch`：4G 选配与板型或实物观测不符 |
+| bit5 | `0x20` | `kDisplayMismatch`：显示选配与板型或实物观测不符 |
+| bit6 | `0x40` | `kUnsupported`：PN 含固件无驱动或未定义的选配代码 |
+| bit7 | `0x80` | `kReported`：恒为 1，供 App 区分支持本字段的固件与旧固件（旧固件回 0） |
+
+PN 相符时 `hw_flags = 0x80`，PN 为空时 `hw_flags = 0x81`，格式错误时 `hw_flags = 0x82`。
+
+- **SET（type 0x02）**：载荷长度须 `≥ 32 B`（常用 32 B 或 48 B），仅取 `[0..15]` SN 与 `[16..31]` PN 经 `settings::Service`（`phone.sn_pn`）异步校验并保存，**第 32 字节及之后的尾部字节一律忽略**。保存成功后延迟回 `01 01` 并同步刷新内存 `DeviceInfo.sn`（`0x01` 立即生效）；校验或保存失败延迟回 `02 02`；长度不足 32 B、已有在途 `0x08` SET 或回调未注册时立即回 `02 02`。
