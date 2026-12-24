@@ -444,6 +444,18 @@ add_test(NAME board_resource_compile_fail
     COMMAND sh -c "out=$(\"$1\" -std=c++20 -fsyntax-only -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -I\"$2\" \"$3\" 2>&1); rc=$?; printf '%s\n' \"$out\"; test $rc -ne 0 && printf '%s\n' \"$out\" | grep -Eq '(kPinDuplicate|\\(Issue\\)5)[^0-9]*16([^0-9]|$)'"
     _ ${CMAKE_CXX_COMPILER} ${PROJ_ROOT}/main ${CMAKE_CURRENT_SOURCE_DIR}/BoardResourceFail.cpp)
 
+add_executable(board_part_number_check PartNumberCheck.cpp
+    ${PROJ_ROOT}/main/board/BoardProfile.cpp
+    ${PROJ_ROOT}/main/board/PartNumber.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp)
+target_include_directories(board_part_number_check PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/app_fw/include ${PROJ_ROOT}/components/gnss/include)
+target_compile_definitions(board_part_number_check PRIVATE CONFIG_RTK_GNSS_UART_NUM=2)
+target_compile_options(board_part_number_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror
+    -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
+    -Wimplicit-fallthrough -Wswitch-default -Wundef)
+add_test(NAME board_part_number_check COMMAND board_part_number_check)
+
 add_executable(power_logic_check PowerLogicCheck.cpp ${PROJ_ROOT}/main/board/PowerLogic.cpp)
 target_include_directories(power_logic_check PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/app_fw/include)
