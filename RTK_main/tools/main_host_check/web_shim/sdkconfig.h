@@ -6,7 +6,7 @@
 #define CONFIG_RTK_WIFI_CAPTIVE_PORTAL 1
 #endif
 #define CONFIG_RTK_WIFI_AP_PASSWORD               "12345678"
-#define CONFIG_RTK_WIFI_AP_CHANNEL                1
+#define CONFIG_RTK_WIFI_AP_CHANNEL                0
 #define CONFIG_RTK_WIFI_IDLE_EXIT_S               300
 #define CONFIG_RTK_FACTORY_KEY                    "123456"
 #define CONFIG_HTTPD_WS_SUPPORT                   1

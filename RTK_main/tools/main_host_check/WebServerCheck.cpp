@@ -1,6 +1,7 @@
 // 主机回归：验证网页配置模块的 SPSC 帧邮箱、set 命令翻译、JSON 编码/状态差分与空闲回落计时。
 // 主机测试（含多线程 SPSC 压力与 ASan/UBSan），非 ISR。
 #include "modules/web/WebDns.hpp"
+#include "modules/web/WebChannel.hpp"
 #include "modules/web/WebIdleTimer.hpp"
 #include "modules/web/WebLogic.hpp"
 #include "modules/web/WebMailbox.hpp"
@@ -1136,6 +1137,53 @@ void testHwFrames()
                 deferredLen, web::kMaxJsonBytes);
 }
 
+/**
+ * @brief 验证 SoftAP 信道选择：空环境、拥挤的 1 信道、相邻重叠、强弱比较与越界输入
+ * @note 纯逻辑主机测试。
+ */
+void testApChannelPicker()
+{
+    using app::web_cfg::ApChannelPicker;
+    assert(ApChannelPicker{}.pick() == 1U);
+
+    // 现场情形：大量热点挤在 1 信道，应选到不与其重叠的 6 信道。
+    ApChannelPicker crowded{};
+    for (int i = 0; i < 21; ++i) {
+        crowded.add(1U, -60);
+    }
+    assert(crowded.pick() == 6U);
+
+    // 1、6 都被占用时，只剩 11 不重叠。
+    crowded.add(6U, -60);
+    assert(crowded.pick() == 11U);
+
+    // 三个常用信道都有热点时，取信号最弱的一侧。
+    ApChannelPicker full{};
+    full.add(1U, -40);
+    full.add(6U, -40);
+    full.add(11U, -90);
+    assert(full.pick() == 11U);
+
+    // 1、6、11 都有热点而 4 上没有时，仍只在三个互不重叠的信道中选。
+    ApChannelPicker middle{};
+    middle.add(1U, -80);
+    middle.add(6U, -80);
+    middle.add(11U, -40);
+    middle.add(9U, -40);
+    assert(middle.pick() == 1U);
+
+    // 越界信道忽略；极弱与极强信号不溢出。
+    ApChannelPicker edge{};
+    edge.add(0U, -40);
+    edge.add(15U, -40);
+    assert(edge.pick() == 1U);
+    edge.add(1U, -128);
+    assert(edge.pick() == 6U);
+    edge.add(6U, 127);
+    assert(edge.pick() == 11U);
+    std::puts("PASS ap channel picker");
+}
+
 /** @brief 运行网页协议纯逻辑的主机回归。 @retval 0 全部通过。 */
 int main()
 {
@@ -1149,6 +1197,7 @@ int main()
     testSatsFrame();
     testPosFrame();
     testIdleTimer();
+    testApChannelPicker();
     testDnsCodec();
     std::puts("PASS web_server_check");
     return 0;

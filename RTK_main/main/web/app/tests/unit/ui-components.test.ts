@@ -137,13 +137,13 @@ it("retains a semantic table and inline narrow-screen labels for each cell", () 
     expect(view.el.querySelector("td")?.textContent).toBe("SVID03");
 });
 
-it("provides the 20 approved icons and Bluetooth as decorative currentColor SVGs", () => {
+it("provides the approved icons as decorative currentColor SVGs", () => {
     const names: IconName[] = ["layout-dashboard", "satellite", "radio", "wifi", "settings", "wrench", "upload",
         "download", "bluetooth", "shield-check", "circle-question-mark", "menu", "x", "chevron-down", "refresh-cw", "check",
-        "triangle-exclamation-point", "circle-exclamation-point", "sun", "moon", "monitor"];
+        "triangle-exclamation-point", "circle-exclamation-point", "sun", "moon", "monitor", "fence"];
     const shapes = names.map((name) => Array.from(icon(name).children, (shape) =>
         [shape.localName, Array.from(shape.attributes, ({ name, value }) => [name, value])]));
-    expect(new Set(shapes.map((shape) => JSON.stringify(shape))).size).toBe(21);
+    expect(new Set(shapes.map((shape) => JSON.stringify(shape))).size).toBe(22);
     for (const name of names) {
         const svg = icon(name);
         expect(svg.namespaceURI).toBe("http://www.w3.org/2000/svg");

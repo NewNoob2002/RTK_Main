@@ -217,12 +217,15 @@ menu "RTK_main"
             Must be 8-63 characters; verified at compile time with static_assert.
 
     config RTK_WIFI_AP_CHANNEL
-        int "Wi-Fi SoftAP channel (1-11)"
+        int "Wi-Fi SoftAP channel (0 = auto, 1-11 = fixed)"
         depends on RTK_WIFI_CONFIG_ENABLE
-        range 1 11
-        default 1
+        range 0 11
+        default 0
         help
             2.4 GHz Wi-Fi channel for the configuration SoftAP.
+            0 scans the neighbourhood before the SoftAP starts and picks the
+            least crowded of channels 1, 6 and 11; startup takes about 1.5
+            seconds longer.
 
     config RTK_WIFI_IDLE_EXIT_S
         int "Wi-Fi config mode idle exit timeout (seconds)"
