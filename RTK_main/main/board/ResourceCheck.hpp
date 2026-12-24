@@ -45,11 +45,11 @@ struct Limits {
 [[nodiscard]] constexpr Limits familyLimits(ProductFamily family) noexcept
 {
     switch (family) {
-    case ProductFamily::kEsp32_4m:
+    case ProductFamily::kEsp324m:
         return Limits{.package = ChipPackage::kU4wdh, .psram = false};
-    case ProductFamily::kEsp32_8m:
+    case ProductFamily::kEsp328m:
         return Limits{.package = ChipPackage::kD0wd, .psram = true};
-    case ProductFamily::kP2_4m:
+    case ProductFamily::kP24m:
     default:
         return Limits{.package = ChipPackage::kD0wd, .psram = false};
     }

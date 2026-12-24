@@ -436,6 +436,79 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
     }
 }
 
+#if defined(CONFIG_RTK_FAMILY_ESP32_4M) || defined(CONFIG_RTK_FAMILY_ESP32_8M)
+/**
+ * @brief 按 NVS 中的 PN 主型号选择当前产品族已登记板型
+ * @param[out] profile: 命中时输出表项指针，失败时置空
+ * @retval kOk 已选中板型
+ * @retval kNotFound PN 缺失、无效、未登记或被当前档位拒绝
+ * @note 仅启动任务调用，非 ISR；不读取 GPIO35。
+ */
+[[nodiscard]] fw::Status selectProfile(const Profile *&profile) noexcept
+{
+    profile = nullptr;
+    std::array<uint8_t, pn::kFieldBytes> rawPn{};
+    static_assert(rawPn.size() == NVS_STORE_PN_BYTES);
+    const esp_err_t err = nvs_store_get_pn(rawPn.data());
+    if (err != ESP_OK) {
+        FW_LOGI(fw::TraceCat::kSys, "board pn unavailable (%s), running without peripherals",
+                esp_err_to_name(err));
+        return fw::Status::kNotFound;
+    }
+    const pn::PartNumber part = pn::parse(rawPn);
+    if (part.state != pn::ParseState::kValid) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn %s, running without peripherals",
+                part.state == pn::ParseState::kEmpty ? "empty" : "malformed");
+        return fw::Status::kNotFound;
+    }
+    profile = matchByPn(part);
+    if (profile == nullptr) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn main_model=%02u unregistered or disallowed",
+                static_cast<unsigned>(part.mainModel));
+        return fw::Status::kNotFound;
+    }
+    FW_LOGI(fw::TraceCat::kSys, "board %s pn_model=%02u", profile->name,
+            static_cast<unsigned>(part.mainModel));
+    return fw::Status::kOk;
+}
+#else
+/**
+ * @brief 读取 GPIO35 电压并匹配 P2 产品族板型
+ * @param[out] profile: 命中时输出表项指针，失败时置空
+ * @retval kOk 已选中板型
+ * @retval kIoError ADC 读取失败
+ * @retval kNotFound 电压未落入已登记窗口
+ * @note 仅启动任务调用，非 ISR。
+ */
+[[nodiscard]] fw::Status selectProfile(const Profile *&profile) noexcept
+{
+    profile = nullptr;
+    uint32_t mv = 0U;
+    const esp_err_t err = readIdMv(mv);
+    if (err != ESP_OK) {
+        FW_LOGE(fw::TraceCat::kSys, "board id adc failed: %s", esp_err_to_name(err));
+        return fw::Status::kIoError;
+    }
+#if defined(CONFIG_RTK_BOARD_FORCE_E1_DEVKIT)
+    profile = byId(BoardId::kE1DevKit);
+#elif defined(CONFIG_RTK_BOARD_FORCE_P2_V141)
+    profile = byId(BoardId::kP2V141);
+#else
+    profile = matchById(mv);
+#endif
+    if (profile == nullptr) {
+        FW_LOGE(fw::TraceCat::kSys, "board unknown id=%" PRIu32 " mV", mv);
+        return fw::Status::kNotFound;
+    }
+#if defined(CONFIG_RTK_BOARD_FORCE_E1_DEVKIT) || defined(CONFIG_RTK_BOARD_FORCE_P2_V141)
+    FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV (forced)", profile->name, mv);
+#else
+    FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV", profile->name, mv);
+#endif
+    return fw::Status::kOk;
+}
+#endif
+
 } // namespace
 
 fw::Status applySafeOutputs(const Profile &profile) noexcept
@@ -467,26 +540,10 @@ fw::Status setSafeOutputLevels(const Profile &profile) noexcept
 fw::Status identify(const Profile *&selected) noexcept
 {
     selected = nullptr;
-#if defined(CONFIG_RTK_FAMILY_ESP32_4M) || defined(CONFIG_RTK_FAMILY_ESP32_8M)
-    std::array<uint8_t, pn::kFieldBytes> rawPn{};
-    static_assert(rawPn.size() == NVS_STORE_PN_BYTES);
-    const esp_err_t err = nvs_store_get_pn(rawPn.data());
-    if (err != ESP_OK) {
-        FW_LOGI(fw::TraceCat::kSys, "board pn unavailable (%s), running without peripherals",
-                esp_err_to_name(err));
-        return fw::Status::kNotFound;
-    }
-    const pn::PartNumber part = pn::parse(rawPn);
-    if (part.state != pn::ParseState::kValid) {
-        FW_LOGW(fw::TraceCat::kSys, "board pn %s, running without peripherals",
-                part.state == pn::ParseState::kEmpty ? "empty" : "malformed");
-        return fw::Status::kNotFound;
-    }
-    const Profile *profile = matchByPn(part);
-    if (profile == nullptr) {
-        FW_LOGW(fw::TraceCat::kSys, "board pn main_model=%02u unregistered or disallowed",
-                static_cast<unsigned>(part.mainModel));
-        return fw::Status::kNotFound;
+    const Profile *profile = nullptr;
+    const fw::Status selectStatus = selectProfile(profile);
+    if (!fw::isOk(selectStatus)) {
+        return selectStatus;
     }
 #if defined(CONFIG_RTK_GNSS_UART_NUM)
     if (profile->gnss.uart >= 0 && profile->gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
@@ -494,39 +551,6 @@ fw::Status identify(const Profile *&selected) noexcept
                 profile->name, profile->gnss.uart, CONFIG_RTK_GNSS_UART_NUM);
         return fw::Status::kInvalidArg;
     }
-#endif
-    FW_LOGI(fw::TraceCat::kSys, "board %s pn_model=%02u", profile->name,
-            static_cast<unsigned>(part.mainModel));
-#else
-    uint32_t mv = 0U;
-    const esp_err_t err = readIdMv(mv);
-    if (err != ESP_OK) {
-        FW_LOGE(fw::TraceCat::kSys, "board id adc failed: %s", esp_err_to_name(err));
-        return fw::Status::kIoError;
-    }
-#if defined(CONFIG_RTK_BOARD_FORCE_E1_DEVKIT)
-    const Profile *profile = byId(BoardId::kE1DevKit);
-#elif defined(CONFIG_RTK_BOARD_FORCE_P2_V141)
-    const Profile *profile = byId(BoardId::kP2V141);
-#else
-    const Profile *profile = matchById(mv);
-#endif
-    if (profile == nullptr) {
-        FW_LOGE(fw::TraceCat::kSys, "board unknown id=%" PRIu32 " mV", mv);
-        return fw::Status::kNotFound;
-    }
-#if defined(CONFIG_RTK_GNSS_UART_NUM)
-    if (profile->gnss.uart >= 0 && profile->gnss.uart != CONFIG_RTK_GNSS_UART_NUM) {
-        FW_LOGE(fw::TraceCat::kSys, "board %s requires UART%d, GNSS configured for UART%d",
-                profile->name, profile->gnss.uart, CONFIG_RTK_GNSS_UART_NUM);
-        return fw::Status::kInvalidArg;
-    }
-#endif
-#if defined(CONFIG_RTK_BOARD_FORCE_E1_DEVKIT) || defined(CONFIG_RTK_BOARD_FORCE_P2_V141)
-    FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV (forced)", profile->name, mv);
-#else
-    FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV", profile->name, mv);
-#endif
 #endif
     const fw::Status status = setSafeOutputs(*profile);
     if (fw::isOk(status)) {

@@ -59,9 +59,9 @@ void check(bool ok, const char *expression) noexcept
  */
 void checkFamilyLimits() noexcept
 {
-    constexpr auto kP2Limits = resource::familyLimits(ProductFamily::kP2_4m);
-    constexpr auto kEsp4mLimits = resource::familyLimits(ProductFamily::kEsp32_4m);
-    constexpr auto kEsp8mLimits = resource::familyLimits(ProductFamily::kEsp32_8m);
+    constexpr auto kP2Limits = resource::familyLimits(ProductFamily::kP24m);
+    constexpr auto kEsp4mLimits = resource::familyLimits(ProductFamily::kEsp324m);
+    constexpr auto kEsp8mLimits = resource::familyLimits(ProductFamily::kEsp328m);
 
     static_assert(kP2Limits.package == resource::ChipPackage::kD0wd && !kP2Limits.psram);
     static_assert(kEsp4mLimits.package == resource::ChipPackage::kU4wdh && !kEsp4mLimits.psram);
@@ -80,31 +80,26 @@ void checkFamilyLimits() noexcept
     static_assert(resource::accepted<resource::check(products::kTestBoard, kEsp8mLimits)>());
 
     CHECK(resource::familyLimits(kProductFamily).package ==
-          (kProductFamily == ProductFamily::kEsp32_4m ? resource::ChipPackage::kU4wdh
-                                                      : resource::ChipPackage::kD0wd));
+          (kProductFamily == ProductFamily::kEsp324m ? resource::ChipPackage::kU4wdh
+                                                     : resource::ChipPackage::kD0wd));
     CHECK(resource::familyLimits(kProductFamily).psram ==
-          (kProductFamily == ProductFamily::kEsp32_8m));
+          (kProductFamily == ProductFamily::kEsp328m));
 }
 
 /**
- * @brief 验证当前产品族的注册表与按 PN 主型号选 Profile 行为
+ * @brief 验证无效与未登记主型号的 PN 在任何产品族下均返回 nullptr
  * @note 单线程测试，非 ISR。
  */
-void checkRegistryAndPnSelection() noexcept
+void checkInvalidAndUnknownPn() noexcept
 {
     const auto emptyPn = pn::parse(makePnField(""));
     const auto badPn = pn::parse(makePnField("12345"));
-    const auto testBoardPn = pn::parse(makePnField("0000000000000"));
     const auto p2Pn = pn::parse(makePnField("1221160300132"));
     const auto s20Pn = pn::parse(makePnField("1121170900050"));
     const auto unknownModelPn = pn::parse(makePnField("1121179900000"));
 
     CHECK(emptyPn.state == pn::ParseState::kEmpty);
     CHECK(badPn.state == pn::ParseState::kMalformed);
-    CHECK(testBoardPn.state == pn::ParseState::kValid &&
-          testBoardPn.mainModel == pn::main_model::kTestBoard);
-
-    // 任何产品族下：空、格式错误、未登记主型号均返回 nullptr。
     CHECK(matchByPn(emptyPn, true) == nullptr);
     CHECK(matchByPn(emptyPn, false) == nullptr);
     CHECK(matchByPn(badPn, true) == nullptr);
@@ -112,18 +107,29 @@ void checkRegistryAndPnSelection() noexcept
     CHECK(matchByPn(p2Pn, true) == nullptr);
     CHECK(matchByPn(s20Pn, true) == nullptr);
     CHECK(matchByPn(unknownModelPn, true) == nullptr);
+}
+
+/**
+ * @brief 验证当前产品族的注册表与主型号 00 的 DEV/PRODUCTION 档位门控
+ * @note 单线程测试，非 ISR。
+ */
+void checkRegistryAndTestBoard() noexcept
+{
+    const auto testBoardPn = pn::parse(makePnField("0000000000000"));
+    CHECK(testBoardPn.state == pn::ParseState::kValid &&
+          testBoardPn.mainModel == pn::main_model::kTestBoard);
 
     const auto all = profiles();
-    if constexpr (kProductFamily == ProductFamily::kP2_4m) {
+    if constexpr (kProductFamily == ProductFamily::kP24m) {
         CHECK(!usesPnIdentification());
         CHECK(all.size() == 2U);
         CHECK(byId(BoardId::kP2V141) != nullptr);
         CHECK(byId(BoardId::kE1DevKit) != nullptr);
         CHECK(byId(BoardId::kTestBoard) == nullptr);
-        // P2 族不受 PN 识别影响，即使传入 00 或 03 也返回 nullptr。
+        // P2 族不受 PN 识别影响，即使传入 00 也返回 nullptr。
         CHECK(matchByPn(testBoardPn, true) == nullptr);
         CHECK(matchByPn(testBoardPn) == nullptr);
-    } else if constexpr (kProductFamily == ProductFamily::kEsp32_4m) {
+    } else if constexpr (kProductFamily == ProductFamily::kEsp324m) {
         CHECK(usesPnIdentification());
         // esp32-4m 暂无已登记产品。
         CHECK(all.empty());
@@ -202,7 +208,8 @@ void checkBootStepOrder() noexcept
 int main()
 {
     checkFamilyLimits();
-    checkRegistryAndPnSelection();
+    checkInvalidAndUnknownPn();
+    checkRegistryAndTestBoard();
     checkBootStepOrder();
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

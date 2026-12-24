@@ -17,15 +17,15 @@ struct PartNumber;
 } // namespace pn
 
 /** @brief 编译期选定的产品族（ADR-0032 §1）。 */
-enum class ProductFamily : uint8_t { kP2_4m, kEsp32_4m, kEsp32_8m };
+enum class ProductFamily : uint8_t { kP24m, kEsp324m, kEsp328m };
 
 inline constexpr ProductFamily kProductFamily =
 #if defined(CONFIG_RTK_FAMILY_ESP32_4M) && CONFIG_RTK_FAMILY_ESP32_4M
-    ProductFamily::kEsp32_4m;
+    ProductFamily::kEsp324m;
 #elif defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
-    ProductFamily::kEsp32_8m;
+    ProductFamily::kEsp328m;
 #else
-    ProductFamily::kP2_4m;
+    ProductFamily::kP24m;
 #endif
 
 #if defined(CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION) || defined(CONFIG_RTK_CONSOLE_PROFILE_NONE)
@@ -178,7 +178,7 @@ struct Profile {
  */
 [[nodiscard]] constexpr bool usesPnIdentification(ProductFamily family = kProductFamily) noexcept
 {
-    return family != ProductFamily::kP2_4m;
+    return family != ProductFamily::kP24m;
 }
 
 /**
