@@ -15,6 +15,7 @@
 namespace {
 
 using app::board::BoardId;
+using app::board::BuildOptions;
 using app::board::byId;
 using app::board::ComponentState;
 using app::board::componentStateName;
@@ -360,6 +361,83 @@ void checkComponentStates(const Profile &p2, const Profile &e1) noexcept
     EXPECT(optNonZero.tilt == ComponentState::kNotBuilt);
 }
 
+/**
+ * @brief 验证编译期关闭 4G / OLED 时组件状态上报 kNotBuilt，PN 标明已装时置 kUnsupported
+ * @param p2: P2 板级配置
+ * @param e1: E1 板级配置
+ * @note 单线程测试，非 ISR。
+ */
+void checkNotBuiltOptions(const Profile &p2, const Profile &e1) noexcept
+{
+    constexpr BuildOptions kNoCell{.cellular = false, .oled = true};
+    constexpr BuildOptions kNoOled{.cellular = true, .oled = false};
+    constexpr BuildOptions kNeither{.cellular = false, .oled = false};
+
+    const Observed allPresent{.gnssModel = gnss::Model::kUm980,
+                              .cellular = Presence::kPresent,
+                              .oled = Presence::kPresent};
+
+    // 4G 未编入：空/畸形/未装/已装 PN 均报 kNotBuilt；PN 标明已装(1) 时置 kUnsupported，未装(0) 不置。
+    const HardwareReport noCellEmpty =
+        evaluate(PartNumber{.state = ParseState::kEmpty}, p2, Observed{}, kNoCell);
+    EXPECT(noCellEmpty.cellular == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(noCellEmpty, PnFlag::kUnsupported));
+    EXPECT(!needsWarning(noCellEmpty));
+
+    const HardwareReport noCellP2Installed =
+        evaluate(parseText("1221160300112"), p2, allPresent, kNoCell);
+    EXPECT(noCellP2Installed.cellular == ComponentState::kNotBuilt);
+    EXPECT(noCellP2Installed.oled == ComponentState::kRunning);
+    EXPECT(hasFlag(noCellP2Installed, PnFlag::kUnsupported));
+    EXPECT(!hasFlag(noCellP2Installed, PnFlag::kCellularMismatch));
+    EXPECT(needsWarning(noCellP2Installed));
+
+    const HardwareReport noCellP2Absent =
+        evaluate(parseText("1221160300012"), p2, Observed{.oled = Presence::kPresent}, kNoCell);
+    EXPECT(noCellP2Absent.cellular == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(noCellP2Absent, PnFlag::kUnsupported));
+    EXPECT(!needsWarning(noCellP2Absent));
+
+    const HardwareReport noCellE1Absent =
+        evaluate(parseText("1221160700010"), e1, Observed{}, kNoCell);
+    EXPECT(noCellE1Absent.cellular == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(noCellE1Absent, PnFlag::kUnsupported));
+
+    // OLED 未编入：空/未装/LED/OLED PN 均报 kNotBuilt；PN 标明 OLED(2) 时置 kUnsupported，0/1 不置。
+    const HardwareReport noOledEmpty =
+        evaluate(PartNumber{.state = ParseState::kEmpty}, p2, Observed{}, kNoOled);
+    EXPECT(noOledEmpty.oled == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(noOledEmpty, PnFlag::kUnsupported));
+
+    const HardwareReport noOledP2Installed =
+        evaluate(parseText("1221160300112"), p2, allPresent, kNoOled);
+    EXPECT(noOledP2Installed.oled == ComponentState::kNotBuilt);
+    EXPECT(noOledP2Installed.cellular == ComponentState::kRunning);
+    EXPECT(hasFlag(noOledP2Installed, PnFlag::kUnsupported));
+    EXPECT(!hasFlag(noOledP2Installed, PnFlag::kDisplayMismatch));
+    EXPECT(needsWarning(noOledP2Installed));
+
+    const HardwareReport noOledP2Led =
+        evaluate(parseText("1221160300111"), p2, Observed{.cellular = Presence::kPresent}, kNoOled);
+    EXPECT(noOledP2Led.oled == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(noOledP2Led, PnFlag::kUnsupported));
+    EXPECT(!needsWarning(noOledP2Led));
+
+    // 4G 与 OLED 均未编入：两项均 kNotBuilt，PN 均标未装时不告警。
+    const HardwareReport neitherNone =
+        evaluate(parseText("1221160700010"), e1, Observed{}, kNeither);
+    EXPECT(neitherNone.cellular == ComponentState::kNotBuilt);
+    EXPECT(neitherNone.oled == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(neitherNone, PnFlag::kUnsupported));
+    EXPECT(!needsWarning(neitherNone));
+
+    const HardwareReport neitherInstalled =
+        evaluate(parseText("1221160300112"), p2, Observed{}, kNeither);
+    EXPECT(neitherInstalled.cellular == ComponentState::kNotBuilt);
+    EXPECT(neitherInstalled.oled == ComponentState::kNotBuilt);
+    EXPECT(hasFlag(neitherInstalled, PnFlag::kUnsupported));
+}
+
 } // namespace
 
 /**
@@ -380,6 +458,7 @@ int main()
         checkGnssRule(*p2);
         checkPeripheralAndUnsupportedRules(*p2, *e1);
         checkComponentStates(*p2, *e1);
+        checkNotBuiltOptions(*p2, *e1);
     }
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -40,15 +40,20 @@ board::HardwareReport readHardwareReport(const data::DataCenter &data) noexcept
 #if RTK_GNSS_ENABLED
     observed.gnssModel = data.gnssStatus.read().model;
 #endif
+#if RTK_CELLULAR_ENABLED
     // 启动失败的 4G 不会再发布链路状态，不能按“未开启”上报为正常。
     const bool cellularFailed =
         (data.bootFaults.load(std::memory_order_acquire) & faultBit(BootFault::kCellular)) != 0U;
     observed.cellular =
         cellularFailed ? board::Presence::kAbsent : cellularPresence(data.netStatus.read());
+#endif
+#if RTK_OLED_ENABLED
     observed.oled =
         data.uiEvents.oledActive() ? board::Presence::kPresent : board::Presence::kAbsent;
+#endif
     const auto pn = data.phonePn.read();
-    return board::evaluate(board::pn::parse(pn), board::current(), observed);
+    return board::evaluate(board::pn::parse(pn), board::current(), observed,
+                           {.cellular = RTK_CELLULAR_ENABLED != 0, .oled = RTK_OLED_ENABLED != 0});
 }
 
 } // namespace app

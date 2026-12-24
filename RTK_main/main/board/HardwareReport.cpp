@@ -100,11 +100,12 @@ constexpr void setFlag(uint8_t &flags, PnFlag flag) noexcept
  * @param part: 已确认合法的 PN 解析结果
  * @param profile: 板级配置
  * @param observed: 实物观测
+ * @param built: 编译期组件编入标志
  * @param flags: 输出结论掩码（已含 kReported）
  * @note 纯函数，线程/ISR 安全。
  */
 constexpr void evaluateFlags(const pn::PartNumber &part, const Profile &profile,
-                             const Observed &observed, uint8_t &flags) noexcept
+                             const Observed &observed, BuildOptions built, uint8_t &flags) noexcept
 {
     if (isProductMismatch(profile.id, part.mainModel)) {
         setFlag(flags, PnFlag::kProductMismatch);
@@ -131,7 +132,8 @@ constexpr void evaluateFlags(const pn::PartNumber &part, const Profile &profile,
     }
 
     if (part.tilt != 0U || part.radio != 0U || part.cellular > kCellularInstalled ||
-        part.display > kDisplayOled) {
+        part.display > kDisplayOled || (!built.cellular && part.cellular == kCellularInstalled) ||
+        (!built.oled && part.display == kDisplayOled)) {
         setFlag(flags, PnFlag::kUnsupported);
     }
 }
@@ -142,12 +144,16 @@ constexpr void evaluateFlags(const pn::PartNumber &part, const Profile &profile,
  * @param code: PN[10] 4G 代码
  * @param hasBoardFeature: 板型是否支持 4G
  * @param present: 4G 实物观测
+ * @param built: 固件是否编入 4G 模块
  * @retval 组件状态（自上而下先匹配先用）
  * @note 纯函数，线程/ISR 安全。
  */
 [[nodiscard]] constexpr ComponentState cellularState(bool valid, uint8_t code, bool hasBoardFeature,
-                                                     Presence present) noexcept
+                                                     Presence present, bool built) noexcept
 {
+    if (!built) {
+        return ComponentState::kNotBuilt;
+    }
     if (valid && code >= kCellularNotBuiltMin && present != Presence::kPresent) {
         return ComponentState::kNotBuilt;
     }
@@ -169,12 +175,16 @@ constexpr void evaluateFlags(const pn::PartNumber &part, const Profile &profile,
  * @param code: PN[12] 显示代码
  * @param hasBoardFeature: 板型是否支持 OLED
  * @param present: OLED 实物观测
+ * @param built: 固件是否编入 OLED 模块
  * @retval 组件状态（自上而下先匹配先用；显示位非 2 视为标明未装）
  * @note 纯函数，线程/ISR 安全。
  */
 [[nodiscard]] constexpr ComponentState oledState(bool valid, uint8_t code, bool hasBoardFeature,
-                                                 Presence present) noexcept
+                                                 Presence present, bool built) noexcept
 {
+    if (!built) {
+        return ComponentState::kNotBuilt;
+    }
     if (!hasBoardFeature) {
         return ComponentState::kNotInstalled;
     }
@@ -223,7 +233,7 @@ const char *componentStateName(ComponentState state) noexcept
 }
 
 HardwareReport evaluate(const pn::PartNumber &part, const Profile &profile,
-                        const Observed &observed) noexcept
+                        const Observed &observed, BuildOptions built) noexcept
 {
     // PnFlag 底层类型为 uint8_t，转换无损。
     auto flags = static_cast<uint8_t>(PnFlag::kReported);
@@ -232,15 +242,16 @@ HardwareReport evaluate(const pn::PartNumber &part, const Profile &profile,
     } else if (part.state == pn::ParseState::kMalformed) {
         setFlag(flags, PnFlag::kMalformed);
     } else {
-        evaluateFlags(part, profile, observed, flags);
+        evaluateFlags(part, profile, observed, built, flags);
     }
 
     const bool valid = part.state == pn::ParseState::kValid;
     return HardwareReport{
         .flags = flags,
         .cellular = cellularState(valid, part.cellular, hasFeature(profile, Feature::kCellular),
-                                  observed.cellular),
-        .oled = oledState(valid, part.display, hasFeature(profile, Feature::kOled), observed.oled),
+                                  observed.cellular, built.cellular),
+        .oled = oledState(valid, part.display, hasFeature(profile, Feature::kOled), observed.oled,
+                          built.oled),
         .radio = evaluateOptionalState(valid, part.radio, hasFeature(profile, Feature::kRadio)),
         .tilt = evaluateOptionalState(valid, part.tilt, hasFeature(profile, Feature::kImu)),
     };
