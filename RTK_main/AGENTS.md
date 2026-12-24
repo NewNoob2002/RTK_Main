@@ -6,7 +6,7 @@
 
 ## 1. 硬件事实与边界
 
-- 目标：ESP32 经典款（Xtensa LX6 双核，rev ≥ 1.0，4 MB Flash），固件不启用 PSRAM（板上是否焊有 PSRAM 为 `UNKNOWN`）；SDK 为 ESP-IDF v6.1.1（`$IDF_PATH`，C++ 默认无异常/无 RTTI）。
+- 目标：ESP32 经典款（Xtensa LX6 双核），Flash、最低芯片版本与 PSRAM 按产品族规定（ADR-0032 §1：`p2-4m` 为 4 MB Flash、rev ≥ 1.0、不启用 PSRAM；`esp32-4m` 为 4 MB Flash、不启用 PSRAM；`esp32-8m` 为 8 MB Flash、rev ≥ 3.0、可选 PSRAM 且仅显式按能力分配）；SDK 为 ESP-IDF v6.1.1（`$IDF_PATH`，C++ 默认无异常/无 RTTI）。
 - 引脚与板型以 `main/board/BoardProfile.cpp` 与 `main/Kconfig.projbuild` 为准，原理图在 `docs/hardware/`；查不到的硬件事实写 `UNKNOWN`，不得猜测寄存器、引脚或 API；依赖它的那部分标 `BLOCKED` 报告，其余照常完成。
 - 多产品同一固件：开机识别产品型号，产品差异走 `BoardProfile` 特性位；新功能须按特性位门控，不得假设只有一种产品。
 - 只读参考目录：`../../E1-5.4`、`reference/`。`../ExternalSpeak` 是联调的扩展产品（外接音箱）固件，按授权可改，见 §3。
