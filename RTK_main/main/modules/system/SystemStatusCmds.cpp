@@ -11,11 +11,13 @@
 
 #include "AppConfig.hpp"
 #include "AppContext.hpp"
+#include "app/HardwareStatus.hpp"
 #include "board/BoardProfile.hpp"
 #include "cli/Out.hpp"
 #include "modules/rtcm/RtcmModule.hpp"
-#include "support/ConsoleSupport.hpp"
 #include "modules/system/SystemMemory.hpp"
+#include "modules/system/SystemModule.hpp"
+#include "support/ConsoleSupport.hpp"
 #include "SystemCmdsPrivate.hpp"
 
 namespace app {
@@ -105,6 +107,29 @@ void printLinkSection() noexcept
 }
 // NOLINTEND(readability-function-size)
 
+namespace {
+
+/**
+ * @brief 打印 PN 原文、比对结论与四个组件的统一状态
+ * @param data: 数据中心
+ * @note 仅 console REPL 任务，输出可阻塞，非 ISR，不分配堆。
+ */
+void printHardwareStatus(const data::DataCenter &data) noexcept
+{
+    const auto pn = data.phonePn.read();
+    const auto report = readHardwareReport(data);
+    std::array<char, kPnTextBuf> pnBuf{};
+    std::array<char, kPnFlagsTextBuf> flagsBuf{};
+    static_cast<void>(formatPnText(pn, pnBuf));
+    static_cast<void>(formatPnFlags(report.flags, flagsBuf));
+    cli::printKv("pn", "%s (%s)", pnBuf.data(), flagsBuf.data());
+    cli::printKv("hw", "cellular=%s oled=%s radio=%s tilt=%s",
+                 board::componentStateName(report.cellular), board::componentStateName(report.oled),
+                 board::componentStateName(report.radio), board::componentStateName(report.tilt));
+}
+
+} // namespace
+
 /**
  * @brief 打印系统段（堆、运行时长、执行器）
  * @note 仅 console REPL/模块任务路径，非 ISR；不分配堆。
@@ -124,6 +149,7 @@ void printSysSection() noexcept
     cli::printSection("sys");
     const auto *profile = self.boardProfile;
     cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
+    printHardwareStatus(data);
     cli::printKv("psram", "%s", self.psramInitialized ? "initialized" : "uninitialized");
     cli::outPrintf("  radio=%s reason=%s\n", radioModeName(self.radioMode),
                    radioReasonName(self.radioReason));

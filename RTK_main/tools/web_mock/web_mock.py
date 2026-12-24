@@ -1126,6 +1126,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
     auth: MockAuth | None = None
     login_gz: bytes = b""
     last_corr: dict | None = None
+    last_hw: dict | None = None
     last_mqtt: dict | None = None
     last_mqtt_at: float = 0.0
     fence_put_draft: FencePutDraft | None = None
@@ -2095,6 +2096,16 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         # 组差分状态随连接保存，发送成功后才推进基线。
         if corr != self.last_corr:
             msg["corr"] = corr
+        hw = {
+            "pn": "1221160311112",
+            "flags": 128,
+            "cellular": "running" if self.state.cellular else "not_installed",
+            "oled": "running",
+            "radio": "not_installed",
+            "tilt": "not_installed",
+        }
+        if hw != self.last_hw:
+            msg["hw"] = hw
         send_mqtt = False
         if mqtt is not None:
             if self.last_mqtt is None:
@@ -2109,6 +2120,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 msg["fence"] = self.state.fence_status()
         ws_write_frame(sock, 0x1, ws_json_payload(msg))
         self.last_corr = corr
+        self.last_hw = hw
         if send_mqtt:
             self.last_mqtt = mqtt
             self.last_mqtt_at = now

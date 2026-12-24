@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "AppConfig.hpp"
+#include "board/HardwareReport.hpp"
 #include "cellular/RtcmArbiter.hpp"
 #include "core/Types.hpp"
 #include "settings/Service.hpp"
@@ -138,6 +139,21 @@ struct FenceWebStatus {
     friend constexpr bool operator==(const FenceWebStatus &, const FenceWebStatus &) = default;
 };
 
+/** `status.hw` 分组快照（PN 空时省略，不可打印字符替换为 `?`）。 */
+struct HwWebStatus {
+    static constexpr size_t kPnMaxLen = board::pn::kFieldBytes;
+
+    std::array<char, kPnMaxLen> pn{};
+    uint8_t pnLen = 0U;
+    uint8_t flags = 0U;
+    board::ComponentState cellular = board::ComponentState::kNotInstalled;
+    board::ComponentState oled = board::ComponentState::kNotInstalled;
+    board::ComponentState radio = board::ComponentState::kNotInstalled;
+    board::ComponentState tilt = board::ComponentState::kNotInstalled;
+
+    friend constexpr bool operator==(const HwWebStatus &, const HwWebStatus &) = default;
+};
+
 /** 完整 `status` 帧快照，各组可独立差分。 */
 struct StatusSnapshot {
     DevWebStatus dev{};
@@ -148,7 +164,18 @@ struct StatusSnapshot {
     std::optional<CorrectionWebStatus> corr{};
     std::optional<MqttWebStatus> mqtt{};
     FenceWebStatus fence{};
+    std::optional<HwWebStatus> hw{};
 };
+
+/**
+ * @brief 由原始 PN 字段与硬件比对结果构造网页 `status.hw` 快照
+ * @param rawPn: 16 B 定长 PN 字段，遇首个 0 截断
+ * @param report: `evaluate()` / `readHardwareReport()` 得到的比对结论
+ * @retval 清洗后的 `hw` 状态快照（不可打印 ASCII 替换为 `?`）
+ * @note 纯函数，不阻塞、不分配堆，线程/ISR 安全。
+ */
+[[nodiscard]] HwWebStatus makeHwStatus(std::span<const uint8_t, board::pn::kFieldBytes> rawPn,
+                                       const board::HardwareReport &report) noexcept;
 
 /**
  * @brief 将 MQTT 内部状态与配置启用位映射为网页协议状态枚举
@@ -249,6 +276,7 @@ struct StatusSnapshot {
  * @param[out] out: 输出缓冲
  * @param mqttElapsedMs: 距上次向该客户端发送 mqtt 分组的毫秒数（用于计数器节流）
  * @param[out] mqttSent: 非空时写回本帧是否实际包含 mqtt 分组
+ * @param[out] hwSent: 非空时写回本帧是否实际包含 hw 分组（帧超限时顺延至下一拍）
  * @retval >0 编码后的 JSON 字节数
  * @retval 0 各组均无变化，或输出缓冲不足
  * @note 不阻塞、不分配堆，单任务调用，非 ISR。
@@ -256,7 +284,7 @@ struct StatusSnapshot {
 [[nodiscard]] size_t buildStatusFrame(const StatusSnapshot &cur, const StatusSnapshot *prev,
                                       std::span<char> out,
                                       uint32_t mqttElapsedMs = kMqttCounterThrottleMs,
-                                      bool *mqttSent = nullptr) noexcept;
+                                      bool *mqttSent = nullptr, bool *hwSent = nullptr) noexcept;
 
 /**
  * @brief 编码 `sats` 遥测帧

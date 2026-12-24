@@ -999,6 +999,134 @@ void testPosFrame()
     std::printf("PASS pos frame worst case: %zu B\n", worst);
 }
 
+/** @brief 验证 hw 状态组清洗、差分、与最坏全量帧超限顺延。 */
+void testHwFrames()
+{
+    using namespace app::web_cfg;
+    using app::board::ComponentState;
+    using app::board::HardwareReport;
+    using app::board::PnFlag;
+
+    // 1. 合法 13 位 PN。
+    std::array<uint8_t, app::board::pn::kFieldBytes> rawValid{};
+    constexpr std::string_view kPn = "1221160311112";
+    std::copy(kPn.begin(), kPn.end(), rawValid.begin());
+    const HardwareReport repOk{
+        .flags = static_cast<uint8_t>(PnFlag::kReported),
+        .cellular = ComponentState::kRunning,
+        .oled = ComponentState::kFault,
+        .radio = ComponentState::kNotInstalled,
+        .tilt = ComponentState::kNotBuilt,
+    };
+    std::array<char, web::kMaxJsonBytes> frame{};
+    StatusSnapshot snap{};
+    snap.hw = makeHwStatus(rawValid, repOk);
+    bool hwSent = false;
+    const size_t validLen = buildStatusFrame(snap, nullptr, frame, 0U, nullptr, &hwSent);
+    assert(hwSent && validLen > 0U);
+    assert(
+        std::string_view{frame.data(), validLen}.find(
+            R"("hw":{"pn":"1221160311112","flags":128,"cellular":"running","oled":"fault","radio":"not_installed","tilt":"not_built"})") !=
+        std::string_view::npos);
+
+    // 2. 空 PN 省略 pn 字段。
+    std::array<uint8_t, app::board::pn::kFieldBytes> rawEmpty{};
+    const HardwareReport repEmpty{
+        .flags = static_cast<uint8_t>(static_cast<unsigned>(PnFlag::kReported) |
+                                      static_cast<unsigned>(PnFlag::kEmpty)),
+        .cellular = ComponentState::kNotInstalled,
+        .oled = ComponentState::kNotInstalled,
+        .radio = ComponentState::kNotInstalled,
+        .tilt = ComponentState::kNotInstalled,
+    };
+    StatusSnapshot emptySnap{};
+    emptySnap.hw = makeHwStatus(rawEmpty, repEmpty);
+    const size_t emptyLen = buildStatusFrame(emptySnap, nullptr, frame, 0U, nullptr, &hwSent);
+    assert(hwSent && emptyLen > 0U);
+    assert(
+        std::string_view{frame.data(), emptyLen}.find(
+            R"("hw":{"flags":129,"cellular":"not_installed","oled":"not_installed","radio":"not_installed","tilt":"not_installed"})") !=
+        std::string_view::npos);
+
+    // 3. 不可打印字符替换为 '?'。
+    std::array<uint8_t, app::board::pn::kFieldBytes> rawBad{'1', 0x01U, 'A', 0x7FU, 0xFFU};
+    StatusSnapshot badSnap{};
+    badSnap.hw = makeHwStatus(rawBad, repEmpty);
+    const size_t badLen = buildStatusFrame(badSnap, &emptySnap, frame, 0U, nullptr, &hwSent);
+    assert(hwSent && badLen > 0U);
+    assert(
+        std::string_view{frame.data(), badLen} ==
+        R"({"t":"status","hw":{"pn":"1?A??","flags":129,"cellular":"not_installed","oled":"not_installed","radio":"not_installed","tilt":"not_installed"}})");
+
+    // 4. 无变化省略；仅 hw 变化只发 hw。
+    assert(buildStatusFrame(badSnap, &badSnap, frame, 0U, nullptr, &hwSent) == 0U);
+    assert(!hwSent);
+    StatusSnapshot changed = badSnap;
+    changed.hw->oled = ComponentState::kRunning;
+    const size_t hwOnly = buildStatusFrame(changed, &badSnap, frame, 0U, nullptr, &hwSent);
+    assert(hwSent && hwOnly > 0U);
+    assert(std::string_view{frame.data(), hwOnly}.starts_with(R"({"t":"status","hw":)"));
+
+    // 5. 最坏全量状态帧叠加转义满长 PN 超 1024 B 时，首帧顺延 hw，下一拍单独补发。
+    StatusSnapshot stress{};
+    stress.dev = {.uptimeS = INT32_MAX,
+                  .heapFree = INT32_MAX,
+                  .heapMin = INT32_MAX,
+                  .heapLargest = INT32_MAX,
+                  .heapIntFree = INT32_MAX,
+                  .heapIntMin = INT32_MAX,
+                  .reset = "task_watchdog"};
+    stress.gnss = {.state = "maintenance",
+                   .fix = "single",
+                   .sats = INT32_MAX,
+                   .haccMm = INT32_MAX,
+                   .hz = INT32_MAX,
+                   .hasModel = true,
+                   .hasFw = true,
+                   .hasSats = true,
+                   .hasHacc = true,
+                   .hasHz = true};
+    constexpr std::string_view kModel = "ZED-F9P";
+    std::copy(kModel.begin(), kModel.end(), stress.gnss.model.begin());
+    stress.gnss.fw.fill('A');
+    stress.gnss.fw.back() = '\0';
+    stress.bt.whitelistCount = app::kMaxAlarms;
+    stress.net = {.phase = cellular::Phase::kPowerCycle,
+                  .sim = cellular::SimStatus::kPinRequired,
+                  .ntrip = cellular::NtripState::kConnecting,
+                  .csq = 99U};
+    stress.net.ip.fill('1');
+    stress.net.ip.back() = '\0';
+    stress.cellularSupported = true;
+    stress.corr = CorrectionWebStatus{.mode = cellular::RtcmSourceMode::kNtrip,
+                                      .active = cellular::RtcmSource::kNtrip,
+                                      .ageMs = 4999U,
+                                      .ntripBytes = UINT32_MAX,
+                                      .phoneBytes = UINT32_MAX,
+                                      .drops = UINT32_MAX};
+    stress.mqtt = MqttWebStatus{.state = MqttWebState::kConnecting,
+                                .err = INT32_MIN,
+                                .pubOk = UINT32_MAX,
+                                .pubFail = UINT32_MAX,
+                                .rx = UINT32_MAX,
+                                .warn = 2U};
+    stress.fence = {.setVer = UINT32_MAX, .profileRev = UINT32_MAX, .alarm = 2U, .slot = -1};
+    std::array<uint8_t, app::board::pn::kFieldBytes> rawQuotes{};
+    rawQuotes.fill(static_cast<uint8_t>('"'));
+    stress.hw = makeHwStatus(rawQuotes, {.flags = 255U});
+
+    const size_t firstLen = buildStatusFrame(stress, nullptr, frame, 0U, nullptr, &hwSent);
+    assert(firstLen > 0U && firstLen <= web::kMaxJsonBytes && !hwSent);
+    assert(std::string_view{frame.data(), firstLen}.find("\"hw\"") == std::string_view::npos);
+    StatusSnapshot prev = stress;
+    prev.hw.reset();
+    const size_t deferredLen = buildStatusFrame(stress, &prev, frame, 0U, nullptr, &hwSent);
+    assert(hwSent && deferredLen > 0U && deferredLen <= web::kMaxJsonBytes);
+    assert(std::string_view{frame.data(), deferredLen}.starts_with(R"({"t":"status","hw":)"));
+    std::printf("PASS hw frames: deferred=%zu B, followup=%zu B, cap=%zu B\n", firstLen,
+                deferredLen, web::kMaxJsonBytes);
+}
+
 /** @brief 运行网页协议纯逻辑的主机回归。 @retval 0 全部通过。 */
 int main()
 {
@@ -1008,6 +1136,7 @@ int main()
     testCellularFrames();
     testCorrectionFrames();
     testMqttFrames();
+    testHwFrames();
     testSatsFrame();
     testPosFrame();
     testIdleTimer();

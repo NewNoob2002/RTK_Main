@@ -56,6 +56,8 @@ export interface StatusGroups {
         readonly rx?: number;
         readonly warn?: number;
     };
+    readonly hw?: Readonly<Partial<Record<"pn" | "cellular" | "oled" | "radio" | "tilt", string>>> &
+        { readonly flags?: number };
 }
 
 export type CatalogRow = readonly [configured: number, defaultMs: number, applied: number, mask: number];
@@ -397,7 +399,13 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         const corr = objectValue(object.corr);
         const mqtt = objectValue(object.mqtt);
         const fence = objectValue(object.fence);
+        const hw = objectValue(object.hw);
         return {
+            ...(hw && { hw: fields(hw, {
+                pn: stringValue,
+                flags: (value) => bounded(value, 255),
+                cellular: stringValue, oled: stringValue, radio: stringValue, tilt: stringValue,
+            }) }),
             ...(fence && { fence: fields(fence, {
                 set_ver: uintValue, profile_rev: uintValue, alarm: (value) => bounded(value, 2),
                 slot: (value) => { const n = intValue(value); return n !== undefined && n >= -1 && n <= 9 ? n : undefined; },

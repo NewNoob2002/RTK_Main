@@ -59,6 +59,7 @@ constexpr size_t kSatOfsGal = 7U;
 constexpr size_t kSatOfsSbas = 8U;
 constexpr size_t kSatMinSetLen = 9U;
 constexpr size_t kSnPnReplyLen = 48U;
+constexpr size_t kSnPnFlagsOffset = kPhoneSnPnBytes;
 constexpr size_t kMountpointHeaderBytes = 4U;
 constexpr size_t kNtripMinSetLen = 109U;
 constexpr size_t kReserved13ReplyLen = 132U;
@@ -285,7 +286,7 @@ void cancelSnPnDeferred(void *ctx) noexcept
 }
 
 /**
- * @brief 0x08 Nav SN/PN 查询与异步设置（48 B 负载：[0..15]SN [16..31]PN）。
+ * @brief 0x08 Nav SN/PN 查询与异步设置（48 B 负载：[0..15]SN [16..31]PN [32]HardwareReport::flags）。
  * @param self: PhoneCompatService 实例。
  * @param frame: 请求帧。
  * @param nowMs: 当前单调时钟（未用）。
@@ -306,6 +307,9 @@ DispatchResult handleSnPn(void *self, const proto::FrameView &frame, uint32_t no
         if (ops.readSnPn != nullptr) {
             const auto snPn = ops.readSnPn(ops.ctx);
             std::copy(snPn.begin(), snPn.end(), payload.begin());
+        }
+        if (ops.readPnFlags != nullptr) {
+            payload[kSnPnFlagsOffset] = ops.readPnFlags(ops.ctx);
         }
         return build(frame, proto::msg_type::kQueryRes, payload, reply);
     }

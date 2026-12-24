@@ -7,7 +7,7 @@ import {
 } from "../services/config-backup";
 import { runSerialBatch } from "../services/config-service";
 import { button } from "../ui/components/controls";
-import { card, saveState, table } from "../ui/components/display";
+import { badge, card, saveState, table, type BadgeState } from "../ui/components/display";
 import { alert } from "../ui/components/feedback";
 import { dialog } from "../ui/components/overlays";
 import { listen } from "../ui/components/shared";
@@ -57,6 +57,42 @@ export function deviceReady(ctx: PageContext): boolean {
     return ctx.store.get("conn").state === "online" && ctx.store.get("op") === "idle";
 }
 
+/** Formats PN verification bitmask into a localized badge state. */
+export function hwVerdict(lang: PageContext["lang"], flags?: number): BadgeState {
+    if (flags === undefined) return { text: "--", tone: "neutral", shape: "dash" };
+    if ((flags & 1) !== 0) return { text: t(lang, "hwEmpty"), tone: "neutral", shape: "dash" };
+    if ((flags & 2) !== 0) return { text: t(lang, "hwMalformed"), tone: "danger", shape: "square" };
+    const mismatches: string[] = [];
+    if ((flags & 4) !== 0) mismatches.push(t(lang, "hwMismatchProduct"));
+    if ((flags & 8) !== 0) mismatches.push(t(lang, "hwMismatchGnss"));
+    if ((flags & 16) !== 0) mismatches.push(t(lang, "hwMismatchCell"));
+    if ((flags & 32) !== 0) mismatches.push(t(lang, "hwMismatchOled"));
+    const parts: string[] = [];
+    if (mismatches.length > 0) {
+        parts.push(t(lang, "hwMismatch") + (lang === "zh" ? "：" : ": ") + mismatches.join(lang === "zh" ? "、" : ", "));
+    }
+    if ((flags & 64) !== 0) parts.push(t(lang, "hwUnsupported"));
+    if (parts.length > 0) {
+        return {
+            text: parts.join(lang === "zh" ? "；" : "; "),
+            tone: mismatches.length > 0 ? "danger" : "warn",
+            shape: mismatches.length > 0 ? "square" : "diamond",
+        };
+    }
+    return { text: t(lang, "hwMatch"), tone: "primary", shape: "check" };
+}
+
+/** Maps a hardware component state string to a badge; fault never maps to not installed. */
+export function hwComponentBadge(lang: PageContext["lang"], state?: string): BadgeState {
+    switch (state) {
+        case "running": return { text: t(lang, "hwRunning"), tone: "primary", shape: "check" };
+        case "fault": return { text: t(lang, "hwFault"), tone: "danger", shape: "square" };
+        case "not_installed": return { text: t(lang, "hwNotInstalled"), tone: "neutral", shape: "dash" };
+        case "not_built": return { text: t(lang, "hwNotBuilt"), tone: "neutral", shape: "ring" };
+        default: return { text: "--", tone: "neutral", shape: "dash" };
+    }
+}
+
 const NETLOST_KEYS = [
     "ind.netlost.enable", "ind.netlost.threshold_s", "ind.netlost.beep", "ind.netlost.mask",
 ] as const;
@@ -70,7 +106,7 @@ export function system(ctx: PageContext) {
     const language = languagePicker(store, lang);
     const layoutResult = h("p", { attrs: { class: "muted", hidden: true } });
     const reset = button({ label: t(lang, "resetCards"), icon: "refresh-cw", onClick: () => {
-        for (const id of [...OVERVIEW_CARDS, "system-device", "system-preferences", "system-backup", "system-netlost",
+        for (const id of [...OVERVIEW_CARDS, "system-device", "system-hw", "system-preferences", "system-backup", "system-netlost",
             "system-maintenance", "system-account",
             "firmware-info", "firmware-update", "factory-access", "factory-maintenance",
             "g-rx", "g-rt", "g-cn", "g-cu", "o-gt", "o-ct", "o-rt", "n-wf", "n-un", "n-st", "n-fg",
@@ -257,6 +293,22 @@ export function system(ctx: PageContext) {
             [theme.el, language.el, reset.el, layoutResult]), memory: { store, id: "system-preferences" } }),
         card({ title: t(lang, "cfgBackup"), icon: "download", body: backupBody, memory: { store, id: "system-backup" } }),
     ];
+    const hwPn = h("dd", { attrs: { class: "mono" }, text: "--" });
+    const hwStatus = badge({ text: "--" });
+    const hwCell = badge({ text: "--" });
+    const hwOled = badge({ text: "--" });
+    const hwRadio = badge({ text: "--" });
+    const hwTilt = badge({ text: "--" });
+    const hwReadouts = h("dl", { attrs: { class: "readouts" } }, [
+        h("div", {}, [h("dt", { text: t(lang, "hwPn") }), hwPn]),
+        h("div", {}, [h("dt", { text: t(lang, "hwVerdict") }), h("dd", {}, [hwStatus.el])]),
+        h("div", {}, [h("dt", { text: t(lang, "cellular") }), h("dd", {}, [hwCell.el])]),
+        h("div", {}, [h("dt", { text: "OLED" }), h("dd", {}, [hwOled.el])]),
+        h("div", {}, [h("dt", { text: t(lang, "hwRadio") }), h("dd", {}, [hwRadio.el])]),
+        h("div", {}, [h("dt", { text: t(lang, "hwTilt") }), h("dd", {}, [hwTilt.el])]),
+    ]);
+    const hwCard = card({ title: t(lang, "hwTitle"), icon: "cpu", body: hwReadouts, memory: { store, id: "system-hw" } });
+    hwCard.el.hidden = true;
     const maintenanceCard = card({ title: t(lang, "maintenance"), icon: "shield-check", body: h("div", { attrs: { class: "page-stack" } }, [
         h("div", { attrs: { class: "pb-a" } }, [
             h("a", { text: t(lang, "factory"), attrs: { class: "button maintenance-link", href: "#/system/factory" } }),
@@ -267,7 +319,7 @@ export function system(ctx: PageContext) {
     host.controls.appendChild(netlostCard.el);
     host.controls.appendChild(maintenanceCard.el);
     const account = webAccount(ctx);
-    for (const component of [...panels, netlostCard, maintenanceCard, account, theme, language, reset,
+    for (const component of [...panels, hwCard, netlostCard, maintenanceCard, account, theme, language, reset,
         confirmation, action, exportBtn, applyBtn, cancelImportBtn]) {
         if (component.destroy) scope.add(component.destroy);
     }
@@ -280,16 +332,27 @@ export function system(ctx: PageContext) {
         data.update([hello?.board, hello?.fw, typeof serial === "string" ? serial : undefined, hello?.bt_name, hello?.console]);
         copyVal = typeof serial === "string" && serial ? serial : hello?.bt_name ?? "";
         copyBtn.update({ disabled: !copyVal });
+        const hw = store.get("status").hw;
+        hwCard.el.hidden = !hw;
+        if (hw) {
+            hwPn.textContent = hw.pn || "--";
+            hwStatus.update(hwVerdict(lang, hw.flags));
+            hwCell.update(hwComponentBadge(lang, hw.cellular));
+            hwOled.update(hwComponentBadge(lang, hw.oled));
+            hwRadio.update(hwComponentBadge(lang, hw.radio));
+            hwTilt.update(hwComponentBadge(lang, hw.tilt));
+        }
         netlostCard.el.hidden = !NETLOST_KEYS.some((key) => capOn(store.get("caps"), key));
         renderBackup();
         if (!deviceReady(ctx) || hello !== session) confirmation.close();
     }
     scope.add(store.subscribe("ui", (ui) => theme.update({ value: ui.theme })));
-    for (const slice of ["hello", "config", "conn", "op", "caps"] as const) scope.add(store.subscribe(slice, render));
+    for (const slice of ["hello", "config", "conn", "op", "caps", "status"] as const) scope.add(store.subscribe(slice, render));
     render();
     return {
         el: h("div", { attrs: { class: "page-stack" } }, [
             h("div", { attrs: { class: "pb-two" } }, [panels[0]!.el, panels[1]!.el]),
+            hwCard.el,
             h("div", { attrs: { class: "pb-two" } }, [account.el, panels[2]!.el]),
             host.el,
             confirmation.el,

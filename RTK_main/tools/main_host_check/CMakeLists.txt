@@ -101,6 +101,8 @@ foreach(policy concurrent preempt)
         ${PROJ_ROOT}/main/modules/storage/ConfigCmds.cpp ${PROJ_ROOT}/main/support/ConsoleSupport.cpp
         ${PROJ_ROOT}/main/modules/bt_link/BtPairing.cpp
         ${PROJ_ROOT}/main/modules/system/FactoryReset.cpp
+        ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+        ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
         ${PROJ_ROOT}/main/modules/system/SystemModule.cpp
         ${PROJ_ROOT}/components/cli/src/Reply.cpp
         ${PROJ_ROOT}/components/rtos/Executor.cpp
@@ -147,7 +149,8 @@ foreach(policy concurrent preempt)
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             phone_mqtt_config phone_http_server_v1 phone_ca mqtt_ca mqtt_ca_stream_tls mqtt_ca_stream_plain http_probe_net
             factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
-            device_name_unknown device_name_null_hw)
+            device_name_unknown device_name_null_hw
+            hardware_status_cellular phone_snpn_hw_flags system_hw_report_log)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})
     endforeach()
 endforeach()
@@ -191,6 +194,8 @@ add_executable(template_check TemplateCheck.cpp
     # debug 命令组用 cli::fail/dispatch（ADR-0009 §2.5）。
     ${PROJ_ROOT}/components/cli/src/Reply.cpp
     ${PROJ_ROOT}/components/rtos/Executor.cpp
+    ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
     ${PROJ_ROOT}/main/modules/rtcm/RtcmModule.cpp
     ${PROJ_ROOT}/main/modules/rtcm/RtcmForwarder.cpp
@@ -256,6 +261,8 @@ add_executable(gnss_stream_check GnssStreamCheck.cpp
     ${PROJ_ROOT}/main/board/BoardProfile.cpp
     ${PROJ_ROOT}/main/data/AppData.cpp
     ${PROJ_ROOT}/main/data/GnssOutput.cpp
+    ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkModule.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkSessions.cpp
     ${PROJ_ROOT}/main/modules/bt_link/BtLinkGnss.cpp
@@ -444,6 +451,18 @@ add_test(NAME board_resource_compile_fail
     COMMAND sh -c "out=$(\"$1\" -std=c++20 -fsyntax-only -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough -Wswitch-default -Wundef -I\"$2\" \"$3\" 2>&1); rc=$?; printf '%s\n' \"$out\"; test $rc -ne 0 && printf '%s\n' \"$out\" | grep -Eq '(kPinDuplicate|\\(Issue\\)5)[^0-9]*16([^0-9]|$)'"
     _ ${CMAKE_CXX_COMPILER} ${PROJ_ROOT}/main ${CMAKE_CURRENT_SOURCE_DIR}/BoardResourceFail.cpp)
 
+add_executable(board_part_number_check PartNumberCheck.cpp
+    ${PROJ_ROOT}/main/board/BoardProfile.cpp
+    ${PROJ_ROOT}/main/board/PartNumber.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp)
+target_include_directories(board_part_number_check PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/app_fw/include ${PROJ_ROOT}/components/gnss/include)
+target_compile_definitions(board_part_number_check PRIVATE CONFIG_RTK_GNSS_UART_NUM=2)
+target_compile_options(board_part_number_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror
+    -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
+    -Wimplicit-fallthrough -Wswitch-default -Wundef)
+add_test(NAME board_part_number_check COMMAND board_part_number_check)
+
 add_executable(power_logic_check PowerLogicCheck.cpp ${PROJ_ROOT}/main/board/PowerLogic.cpp)
 target_include_directories(power_logic_check PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/app_fw/include)
@@ -559,6 +578,8 @@ foreach(scenario final_frame_orchestration busy_click_299_300_and_deadline_sleep
 endforeach()
 
 add_executable(web_server_check WebServerCheck.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp
+    ${PROJ_ROOT}/main/board/PartNumber.cpp
     ${PROJ_ROOT}/main/modules/web/WebDns.cpp
     ${PROJ_ROOT}/main/modules/web/WebIdleTimer.cpp
     ${PROJ_ROOT}/main/modules/web/WebLogic.cpp
@@ -630,6 +651,8 @@ foreach(portal_mode on off)
         ${PROJ_ROOT}/main/modules/web/WebCa.cpp
         ${PROJ_ROOT}/main/modules/web/WebAuth.cpp
         ${PROJ_ROOT}/main/modules/web/WebAuthLogic.cpp
+        ${PROJ_ROOT}/main/app/HardwareStatus.cpp
+        ${PROJ_ROOT}/main/board/HardwareReport.cpp ${PROJ_ROOT}/main/board/PartNumber.cpp
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
         ${PROJ_ROOT}/main/modules/web/WebFence.cpp

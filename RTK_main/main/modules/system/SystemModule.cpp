@@ -1,6 +1,7 @@
 // 系统模块实现：prepare() 解析 SN 并生成设备名，startBt() 初始化蓝牙，poll() 发布系统与执行器状态。
 // prepare()/startBt() 由启动任务调用；poll() 在 kLink 任务；蓝牙/NVS/日志调用可阻塞，非 ISR 安全。
 #include "modules/system/SystemModule.hpp"
+#include "app/HardwareStatus.hpp"
 #include "modules/ca/CaStore.hpp"
 #include "modules/ca/CaTime.hpp"
 #include "modules/system/SystemMemory.hpp"
@@ -8,6 +9,7 @@
 #include "support/UtcTime.hpp"
 #include "AppContext.hpp"
 #include "board/BoardProfile.hpp"
+#include <algorithm>
 #include <cstdio>
 #include "fw/Log.hpp"
 #include "esp_mac.h"
@@ -29,10 +31,58 @@ constexpr uint8_t kNibbleMask = 0x0F;
 constexpr unsigned kNibbleShift = 4;
 constexpr size_t kDeviceNameMax = kDeviceNameBuf - 1U;
 constexpr uint64_t kUsPerMs = 1000U;
+constexpr uint8_t kAsciiPrintableMin = 0x20U;
+constexpr uint8_t kAsciiPrintableMax = 0x7EU;
+constexpr uint32_t kHwReportIntervalMs = 1000U;
 #if RTK_GNSS_ENABLED
 constexpr uint16_t kMsPerMinute = 60000U; // fix.utc.ms 为分内毫秒（含秒），超出即无效。
 constexpr uint32_t kFixExpiryMs = 2000U;  ///< 与围栏一致：定位超过 2 s 不再作为授时锚点
 #endif
+static_assert(kPnTextBuf == board::pn::kFieldBytes + 1U, "PN text buffer must fit 16 B + NUL");
+
+/**
+ * @brief 向定长字符缓冲追加文本，超限时截断并保持 NUL 结尾
+ * @param out: 目标缓冲（调用方保证非空）
+ * @param[in,out] pos: 当前写入长度
+ * @param text: 待追加文本
+ * @note 纯函数，线程/ISR 安全，不分配堆。
+ */
+void appendText(std::span<char> out, size_t &pos, std::string_view text) noexcept
+{
+    const size_t cap = out.size() - 1U;
+    if (pos >= cap) {
+        return;
+    }
+    const size_t n = std::min(text.size(), cap - pos);
+    std::copy_n(text.begin(), n, out.subspan(pos).begin());
+    pos += n;
+    out[pos] = '\0';
+}
+
+/**
+ * @brief 在独立栈帧中格式化并输出一次 PN 比对日志（避免放大 kLink 主循环栈帧）
+ * @param pn: 16 B 原始 PN 字段
+ * @param report: 本次硬件比对结论
+ * @note 仅 kLink，非 ISR；needsWarning 打 W，kEmpty 打 I，相符不打。
+ */
+[[gnu::noinline]] void emitHardwareReportLog(const core::PhonePn &pn,
+                                             const board::HardwareReport &report) noexcept
+{
+    const bool warn = board::needsWarning(report);
+    const bool empty = board::hasFlag(report, board::PnFlag::kEmpty);
+    if (!warn && !empty) {
+        return;
+    }
+    std::array<char, kPnTextBuf> pnBuf{};
+    std::array<char, kPnFlagsTextBuf> flagsBuf{};
+    static_cast<void>(formatPnText(pn, pnBuf));
+    static_cast<void>(formatPnFlags(report.flags, flagsBuf));
+    if (warn) {
+        FW_LOGW(fw::TraceCat::kSys, "pn=%s hw=%s", pnBuf.data(), flagsBuf.data());
+    } else {
+        FW_LOGI(fw::TraceCat::kSys, "pn=%s hw=%s", pnBuf.data(), flagsBuf.data());
+    }
+}
 
 /** @brief 取 64 位单调开机毫秒。 @retval 开机毫秒，不回绕。 @note 线程安全，非 ISR。 */
 uint64_t uptimeMs64() noexcept
@@ -46,6 +96,73 @@ uint64_t uptimeMs64() noexcept
 #endif
 }
 } // namespace
+std::string_view formatPnText(std::span<const uint8_t, core::kPhonePnBytes> pn,
+                              std::span<char, kPnTextBuf> out) noexcept
+{
+    if (pn[0U] == 0U) {
+        out[0U] = '-';
+        out[1U] = '-';
+        out[2U] = '\0';
+        return {out.data(), 2U};
+    }
+    size_t len = pn.size();
+    while (len > 0U && pn[len - 1U] == 0U) {
+        --len;
+    }
+    for (size_t i = 0U; i < len; ++i) {
+        const uint8_t byte = pn[i];
+        // 仅可打印 ASCII（0x20..0x7E）直接转为 char，控制字符与非 ASCII 替换为 '?'。
+        out[i] = (byte >= kAsciiPrintableMin && byte <= kAsciiPrintableMax)
+                     ? static_cast<char>(byte)
+                     : '?';
+    }
+    out[len] = '\0';
+    return {out.data(), len};
+}
+
+std::string_view formatPnFlags(uint8_t flags, std::span<char> out) noexcept
+{
+    if (out.empty()) {
+        return {};
+    }
+    out[0U] = '\0';
+    if (out.size() == 1U) {
+        return {out.data(), 0U};
+    }
+    size_t pos = 0U;
+    if (flags == 0U) {
+        appendText(out, pos, "unreported");
+        return {out.data(), pos};
+    }
+    const board::HardwareReport report{.flags = flags};
+    struct FlagName {
+        board::PnFlag flag;
+        std::string_view name;
+    };
+    constexpr std::array kNames{
+        FlagName{board::PnFlag::kEmpty, "empty"},
+        FlagName{board::PnFlag::kMalformed, "malformed"},
+        FlagName{board::PnFlag::kProductMismatch, "product_mismatch"},
+        FlagName{board::PnFlag::kGnssMismatch, "gnss_mismatch"},
+        FlagName{board::PnFlag::kCellularMismatch, "cellular_mismatch"},
+        FlagName{board::PnFlag::kDisplayMismatch, "display_mismatch"},
+        FlagName{board::PnFlag::kUnsupported, "unsupported"},
+    };
+    for (const FlagName &entry : kNames) {
+        if (!board::hasFlag(report, entry.flag)) {
+            continue;
+        }
+        if (pos != 0U) {
+            appendText(out, pos, ",");
+        }
+        appendText(out, pos, entry.name);
+    }
+    if (pos == 0U) {
+        appendText(out, pos, "ok");
+    }
+    return {out.data(), pos};
+}
+
 bool deriveSnFromMac(std::span<const uint8_t, core::kAddrLen> mac,
                      std::span<char, NVS_STORE_SN_MAX + 1U> out) noexcept
 {
@@ -172,7 +289,23 @@ void SystemModule::publishCaTime() noexcept
     }
 }
 
-bool SystemModule::poll([[maybe_unused]] uint32_t nowMs) noexcept
+void SystemModule::pollHardwareReport(uint32_t nowMs) noexcept
+{
+    if (hwReportChecked_ && ((nowMs - hwReportCheckMs_) < kHwReportIntervalMs)) {
+        return;
+    }
+    hwReportChecked_ = true;
+    hwReportCheckMs_ = nowMs;
+    const auto &data = ctx().data;
+    const auto report = readHardwareReport(data);
+    if (report.flags == lastHwFlags_) {
+        return;
+    }
+    lastHwFlags_ = report.flags;
+    emitHardwareReportLog(data.phonePn.read(), report);
+}
+
+bool SystemModule::poll(uint32_t nowMs) noexcept
 {
 #if defined(ESP_PLATFORM)
     if (ota::confirmationArmed()) {
@@ -221,6 +354,7 @@ bool SystemModule::poll([[maybe_unused]] uint32_t nowMs) noexcept
     }
 #endif
     publishCaTime();
+    pollHardwareReport(nowMs);
     return false;
 }
 } // namespace app
