@@ -257,3 +257,4 @@ V1.2 原理图问题。S20 仅作接口验证，以下在 S30 改版时处理：
 - 2026-12-23：第五版，明确 S20 为 CAN 验证板、S30 为后续改版；分配 PN 代码；选定 NMEA 2000 协议库与 PGN 能力规则。
 - 2026-12-24：用户批准；S20 的 GNSS 沿用固件现有的 UART2。
 - 2026-12-24：第 2 项实施，补充上报规则。
+- 2026-12-24：第 3 项（PF1）实施：落地 4G / OLED / 围栏编译开关（`main/CMakeLists.txt` 以编译定义提供 `RTK_*_ENABLED`，`AppConfig.hpp` 未定义时报错）与三个产品族（`p2-4m` / `esp32-4m` / `esp32-8m`，工程名 `rtk_main` / `rtk_main_4m` / `rtk_main_8m`）；`esp32-8m` 采用 `partitions_8mb.csv`、`CONFIG_ESP32_REV_MIN_3=y` 与 `CONFIG_SPIRAM_USE_CAPS_ALLOC=y`；门禁脚本支持 `--project-name` 并纳入两新族构建、预算、Kconfig 约束与栈预算，CI 上传新族固件产物；HIL 待 T4 完成。

@@ -189,3 +189,7 @@ HIL（C7 验收，以 Arduino V2.x 线为主；V3.1 IDF 线外场没有，只做
 2. 外场 OTA 入口 → **网页 OTA**。蓝牙 OTA 不作为升级路径验证。
 3. JSON/ThingsBoard 原始帧 → **第一阶段（C7）就迁**。（2026-11-26 用户改为不迁移，见 §2.5 修订。）
 4. 手动切槽 → **增加**。发布版关闭终端控制台，Type-C 也未接 ESP32 串口，因此做成网页按钮（§2.6），控制台命令只作调试。
+
+## 7 修订记录
+
+- **2026-12-24（ADR-0032 / PF1）**：`p2-4m` 与 `esp32-4m` 继续使用 `partitions.csv`（4 MB 统一布局，兼容外场 P2 OTA 升级）。新增 `partitions_8mb.csv` 仅用于 `esp32-8m` 产品族：`nvs`（20 KB）、`otadata`（8 KB）、双 3 MB OTA 槽（`app0`/`app1`，各 `0x300000`）、`spiffs`（256 KB，用作 cfg NVS，标签沿用）、预留 `0x190000`、`coredump`（128 KB）。
