@@ -1106,6 +1106,7 @@ constexpr std::array<KeySpec, static_cast<size_t>(kFactoryPn)> kLocalRegistry{{
      &encodeAlarm<kSetSpeaker, 6U>, &domainNtrip<KeyKind::kBool, 0, 1>, PersistKind::kNvs,
      access::kLocalOnly},
     {kFactoryPn, "factory.pn", KeyKind::kText, Owner::kStorage, kSetPn, &encodeNetText<kSetPn>,
+     // kPnDigits 固定为 13，转换到 int32_t 无损。
      &domainNtrip<KeyKind::kText, 0, static_cast<int32_t>(kPnDigits)>, PersistKind::kNvs,
      static_cast<uint8_t>(access::kLocalOnly | access::kNeedsUnlock), true},
 }};

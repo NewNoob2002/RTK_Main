@@ -91,7 +91,7 @@ menu "RTK_main"
         default ""
         help
             仅用于台架验证启动降级路径：填步骤名（identify/power/banner/earlyConfig/radio/contexts/console/alloc/bind/seal/
-            debug/storage/system/link/io/started）时该步不执行并返回失败，原因记为 ``fault:<step>``。
+            debug/storage/system/link/io/net/started）时该步不执行并返回失败，原因记为 ``fault:<step>``。
             留空即正常启动。不得在产品固件中填写。
 
     config RTK_STRICT_WARNINGS

@@ -28,8 +28,8 @@ struct RadioSelection {
  * @retval 需要重启进入的射频；本次已是回落结果时为空，避免两种射频都故障时来回重启
  * @note 纯函数，线程和 ISR 安全。充电待机、恢复模式与未编入 Wi-Fi 由调用方排除。
  */
-[[nodiscard]] constexpr std::optional<RadioMode>
-fallbackRadio(const RadioSelection &current) noexcept
+[[nodiscard]] constexpr auto fallbackRadio(const RadioSelection &current) noexcept
+    -> std::optional<RadioMode>
 {
     if (current.reason == RadioReason::kBootFault) {
         return std::nullopt;

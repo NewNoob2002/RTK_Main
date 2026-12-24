@@ -367,6 +367,21 @@ UART0 console的初始化资源与最小命令表先准备、独立于arena；�
 
 seal后若任务/IDF驱动初始化失败，先停止已启动子系统并等待回调结束，保留sealed块到重启，不释放可能仍被引用的内存，进入console-only。报告失败owner/bytes/阶段及保留量。不可通过动态缩小栈、关告警、转用PSRAM或无界重试“降级”。控制台本身初始化失败的既有应急路径保留，报告为不可提供控制台，不能保证无内存仍能正常REPL。
 
+**组件故障隔离（2026-12-24 修订，用户要求）**：单个组件失败不得挡住启动，也不得让蓝牙与 Wi-Fi OTA 失效。上面两段只适用于公共基础失败。
+
+| 失败的步骤 | 处理 |
+| --- | --- |
+| `identify` `power` `banner` `radio` `console` `debug` `storage` `system` `io`（GNSS）`net`（4G） | 记录并跳过，继续启动 |
+| kLink 内的模块：屏幕、指示器、电源检测、RTCM 等 | 执行器跳过该模块，其余照常 |
+| 当前射频（`bt_link` 或 `web`） | 重启进入另一种射频，原因 `boot-fault`；另一种也失败则不再重启，无射频继续运行 |
+| `earlyConfig` `contexts` `alloc` `bind` `seal` `link` `started`，或存储/系统模块 | 公共基础：先回落另一种射频重启一次，仍失败才 console-only |
+
+- 回落只做一次（`fallbackRadio`），避免两种射频都故障时来回重启。回落到 Wi-Fi 后，空闲超时或用户退出会按原流程重试蓝牙。
+- 启动期等待都有上限：公共基础 5 s，可跳过组件 500 ms，证书加载 3 s。迟到的任务在放行后自行加入。
+- 上报：启动日志、`sys boot`、`status sys` 的 `boot_fault` 行，以及网页 `status.hw.faults`（名称见 `main/app/BootFaults.hpp`）。4G 启动失败时，组件状态为 `fault`。
+- 与 OTA 确认的关系见 ADR-0019 §2.5。
+- 板型未识别时按无外设板型运行，不驱动任何板级引脚，也不做电源保持（ADR-0015 §2.2 的安全约束不变）；电池供电时松开按键即断电，须接 USB 才能 OTA。
+
 ### 7.3 s_app 与 sys mem
 
 当前 `AppContext` 成员 `{*this}` 使约52KB聚合落.data（任务书给定）。改为 `.bss` 的 `constinit` 零初始化拥有存储，模块引用在显式init原地绑定；可采用分离的零初始化存储与小型依赖对象，必须维护构造不失败/不触硬件、初始化顺序及销毁寿命。不在全局动态初始化调用硬件。以map验证大payload确实进.bss，不以删constinit换取表面结果。
