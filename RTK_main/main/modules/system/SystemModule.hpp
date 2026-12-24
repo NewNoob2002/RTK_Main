@@ -79,15 +79,46 @@ private:
      */
     void updateGnssAnchor() noexcept;
 
+    /**
+     * @brief 周期检查 PN 与硬件比对结论，仅在结论变化时记录一次日志
+     * @param nowMs: 当前单调时间（毫秒）
+     * @note 仅 kLink，非 ISR；每次判定间隔不小于 1 s，日志格式化放在独立栈帧。
+     */
+    void pollHardwareReport(uint32_t nowMs) noexcept;
+
     AppContext *context_ = nullptr;
     SystemStatus status_{};
     bool lowHeapWarned_ = false;
     bool gnssAnchored_ = false;        ///< 已有 GNSS UTC 锚点
+    bool hwReportChecked_ = false;     ///< 是否已执行过首次 PN 比对判定
+    uint8_t lastHwFlags_ = 0U;         ///< 上次判定的结论位（0 表示尚未记录）
+    uint32_t hwReportCheckMs_ = 0U;    ///< 上次 PN 比对判定的毫秒时刻
     uint32_t gnssFixMs_ = 0U;          ///< 已消费的最后一次定位更新时间
     uint32_t warnedCellSeq_ = 0U;      ///< 已就冲突告警过的 cell 样本序号
     uint64_t gnssEpochMs_ = 0U;        ///< 锚点处的 GNSS Unix 毫秒
     uint64_t gnssAnchorUptimeMs_ = 0U; ///< 锚点处的 64 位开机毫秒
 };
+/** PN 文本格式化缓冲字节数（16 B 原文 + 结尾 NUL）。 */
+inline constexpr size_t kPnTextBuf = core::kPhonePnBytes + 1U;
+/** HardwareReport::flags 可读名称格式化缓冲字节数（全部位逗号拼接 + 结尾 NUL）。 */
+inline constexpr size_t kPnFlagsTextBuf = 96U;
+/**
+ * @brief 格式化定长 PN 字段为可打印 ASCII 文本（空时输出 "--"，不可打印字节替换为 '?'）
+ * @param pn: 16 B 原始 PN 字段
+ * @param[out] out: 输出缓冲（17 B，保证 NUL 结尾）
+ * @retval 指向 out 内有效文本的视图（不含结尾 NUL）
+ * @note 纯函数，线程/ISR 安全，不分配堆；与 PartNumber::parse 一致，首字节为 0 视为空。
+ */
+[[nodiscard]] std::string_view formatPnText(std::span<const uint8_t, core::kPhonePnBytes> pn,
+                                            std::span<char, kPnTextBuf> out) noexcept;
+/**
+ * @brief 将 HardwareReport::flags 转为日志与控制台共用的可读名称
+ * @param flags: PnFlag 按位或结论掩码
+ * @param[out] out: 输出缓冲；空缓冲返回空视图，非空保证 NUL 结尾
+ * @retval 指向 out 内可读名称的视图（如 "ok"、"empty"、"product_mismatch,unsupported"）
+ * @note 纯函数，线程/ISR 安全，不分配堆；日志与 status sys 共用同一套文案。
+ */
+[[nodiscard]] std::string_view formatPnFlags(uint8_t flags, std::span<char> out) noexcept;
 /**
  * @brief 从蓝牙 MAC 尾两字节派生四位十六进制 SN
  * @param mac: 六字节蓝牙地址
