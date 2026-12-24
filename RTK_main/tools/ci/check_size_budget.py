@@ -205,7 +205,8 @@ def check_budgets(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--build", required=True, help="idf.py 构建目录（含 rtk_main.bin、rtk_main.map 与 rtk_main.elf）")
+    ap.add_argument("--build", required=True, help="idf.py 构建目录（含 <project>.bin、<project>.map 与 <project>.elf）")
+    ap.add_argument("--project-name", default="rtk_main", help="工程名（默认 rtk_main，如 rtk_main_4m / rtk_main_8m）")
     ap.add_argument("--partitions", type=Path, default=ROOT / "partitions.csv", help="分区表路径")
     ap.add_argument("--min-flash-free", type=int, default=131072, help="Flash 最小剩余字节数（默认 128 KiB）")
     ap.add_argument("--min-iram-free", type=int, default=8192, help="IRAM 最小剩余字节数（默认 8 KiB，ADR-0017）")
@@ -213,9 +214,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     build = Path(args.build)
-    bin_path = build / "rtk_main.bin"
-    map_path = build / "rtk_main.map"
-    elf_path = build / "rtk_main.elf"
+    bin_path = build / f"{args.project_name}.bin"
+    map_path = build / f"{args.project_name}.map"
+    elf_path = build / f"{args.project_name}.elf"
     if (
         not bin_path.is_file()
         or not map_path.is_file()

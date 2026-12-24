@@ -200,20 +200,37 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     gate G3c-kconfig-invariants python3 -I tools/ci/check_kconfig_invariants.py \
         --sdkconfig "$SDKCONFIG_MAIN"
     mkdir -p "builds/$PREFIX-trace-off"
-    echo "CONFIG_RTK_TRACE_ENABLE=n" >"builds/$PREFIX-trace-off/trace_off.defaults"
+    printf "CONFIG_RTK_TRACE_ENABLE=n\nCONFIG_RTK_CELLULAR_ENABLE=n\n" >"builds/$PREFIX-trace-off/trace_off.defaults"
     gate G3-idf-trace-off idf_build "$PREFIX-trace-off" \
         -DSDKCONFIG="$ROOT/builds/$PREFIX-trace-off/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;builds/$PREFIX-trace-off/trace_off.defaults"
     mkdir -p "builds/$PREFIX-wifi-off"
-    echo "CONFIG_RTK_WIFI_CONFIG_ENABLE=n" >"builds/$PREFIX-wifi-off/wifi_off.defaults"
+    printf "CONFIG_RTK_WIFI_CONFIG_ENABLE=n\nCONFIG_RTK_OLED_ENABLE=n\n" >"builds/$PREFIX-wifi-off/wifi_off.defaults"
     gate G3-idf-wifi-off idf_build "$PREFIX-wifi-off" \
         -DSDKCONFIG="$ROOT/builds/$PREFIX-wifi-off/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;builds/$PREFIX-wifi-off/wifi_off.defaults"
     mkdir -p "builds/$PREFIX-ota-off"
-    echo "CONFIG_RTK_OTA_ENABLE=n" >"builds/$PREFIX-ota-off/ota_off.defaults"
+    printf "CONFIG_RTK_OTA_ENABLE=n\nCONFIG_RTK_FENCE_ENABLE=n\n" >"builds/$PREFIX-ota-off/ota_off.defaults"
     gate G3-idf-ota-off idf_build "$PREFIX-ota-off" \
         -DSDKCONFIG="$ROOT/builds/$PREFIX-ota-off/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;builds/$PREFIX-ota-off/ota_off.defaults"
+    gate G3-idf-esp32-4m idf_build "$PREFIX-esp32-4m" \
+        -DSDKCONFIG="$ROOT/builds/$PREFIX-esp32-4m/sdkconfig" \
+        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;configs/family-esp32-4m.defaults"
+    gate G3d-size-budget-esp32-4m python tools/ci/check_size_budget.py \
+        --build "builds/$PREFIX-esp32-4m" --project-name rtk_main_4m \
+        --min-flash-free 262144 --min-iram-free 12288 --min-dram-free 20480
+    gate G3c-kconfig-esp32-4m python3 -I tools/ci/check_kconfig_invariants.py \
+        --sdkconfig "$ROOT/builds/$PREFIX-esp32-4m/sdkconfig"
+    gate G3-idf-esp32-8m idf_build "$PREFIX-esp32-8m" \
+        -DSDKCONFIG="$ROOT/builds/$PREFIX-esp32-8m/sdkconfig" \
+        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;configs/family-esp32-8m.defaults"
+    gate G3d-size-budget-esp32-8m python tools/ci/check_size_budget.py \
+        --build "builds/$PREFIX-esp32-8m" --project-name rtk_main_8m \
+        --partitions partitions_8mb.csv \
+        --min-flash-free 1048576 --min-iram-free 24576 --min-dram-free 12288
+    gate G3c-kconfig-esp32-8m python3 -I tools/ci/check_kconfig_invariants.py \
+        --sdkconfig "$ROOT/builds/$PREFIX-esp32-8m/sdkconfig"
     gate G3-idf-production idf_build "$PREFIX-production" \
         -DSDKCONFIG="$ROOT/builds/$PREFIX-production/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;configs/production.defaults"
@@ -252,8 +269,14 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     gate G7c-no-cli-deps python3 -I tools/ci/check_no_cli_deps.py --build "builds/$PREFIX-none-wifi"
     gate G7d-stack-budget python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-idf" --strict-roots
     gate G7d-stack-budget-production python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-production" --no-check-unused
+    gate G7d-stack-budget-esp32-4m python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-esp32-4m" --no-check-unused
+    gate G7d-stack-budget-esp32-8m python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-esp32-8m" --no-check-unused
     [ -f "builds/$PREFIX-idf/rtk_main.bin" ] &&
         echo "rtk_main.bin $(stat -c %s "builds/$PREFIX-idf/rtk_main.bin") B"
+    [ -f "builds/$PREFIX-esp32-4m/rtk_main_4m.bin" ] &&
+        echo "rtk_main_4m.bin $(stat -c %s "builds/$PREFIX-esp32-4m/rtk_main_4m.bin") B"
+    [ -f "builds/$PREFIX-esp32-8m/rtk_main_8m.bin" ] &&
+        echo "rtk_main_8m.bin $(stat -c %s "builds/$PREFIX-esp32-8m/rtk_main_8m.bin") B"
 fi
 
 echo "---- summary (base $BASE) ----"

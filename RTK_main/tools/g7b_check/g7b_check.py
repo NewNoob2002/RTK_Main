@@ -179,13 +179,14 @@ def parse_archive_edges(map_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", default="build", help="idf.py 构建目录（默认 build）")
+    ap.add_argument("--project-name", default="rtk_main", help="工程名（默认 rtk_main，如 rtk_main_4m / rtk_main_8m）")
     ap.add_argument("--nm", default="xtensa-esp32-elf-nm", help="nm 可执行文件")
     ap.add_argument("--allowlist", type=Path, default=ROOT / "tools/g7b_check/heap_allowlist.txt",
                     help="堆白名单文件（条目均相对仓库根目录）")
     args = ap.parse_args()
 
     build = Path(args.build)
-    elf, map_path = build / "rtk_main.elf", build / "rtk_main.map"
+    elf, map_path = build / f"{args.project_name}.elf", build / f"{args.project_name}.map"
     nm = shutil.which(args.nm)
     if nm is None or not elf.is_file() or not map_path.is_file():
         print(f"ERROR: 需要 {args.nm}、{elf}、{map_path}（先 export.sh 并构建）", file=sys.stderr)

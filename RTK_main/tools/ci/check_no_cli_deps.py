@@ -156,9 +156,9 @@ def check_objects(nm_bin: str, build_dir: Path) -> list[str]:
     return errors
 
 
-def check_elf(nm_bin: str, build_dir: Path) -> list[str]:
+def check_elf(nm_bin: str, build_dir: Path, project_name: str = "rtk_main") -> list[str]:
     errors: list[str] = []
-    elf = build_dir / "rtk_main.elf"
+    elf = build_dir / f"{project_name}.elf"
     if not elf.is_file():
         return [f"missing ELF: {elf}"]
     out = run_nm(nm_bin, ["-C", "--defined-only", str(elf)])
@@ -174,6 +174,7 @@ def check_elf(nm_bin: str, build_dir: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check NONE+Wi-Fi build has no CLI/REPL dependencies in web/phone/settings.")
     parser.add_argument("--build", required=True, help="Path to NONE+Wi-Fi IDF build directory")
+    parser.add_argument("--project-name", default="rtk_main", help="CMake project name (default: rtk_main)")
     parser.add_argument("--nm", default=None, help="Optional path to xtensa-esp32-elf-nm")
     args = parser.parse_args()
 
@@ -187,7 +188,7 @@ def main() -> int:
     errors = []
     errors.extend(check_sdkconfig(build_dir))
     errors.extend(check_objects(nm_bin, build_dir))
-    errors.extend(check_elf(nm_bin, build_dir))
+    errors.extend(check_elf(nm_bin, build_dir, args.project_name))
 
     if errors:
         for err in errors:

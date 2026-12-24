@@ -81,6 +81,25 @@ def check_invariants(cfg: dict[str, str]) -> list[str]:
                 f"CONFIG_RTK_WS_CONSOLE: want=n got={cfg.get('CONFIG_RTK_WS_CONSOLE')} (无控制台档必须关闭维护 WebSocket)"
             )
 
+    # 5. 产品族不变量（ADR-0032 §1、§7）
+    if cfg.get("CONFIG_RTK_FAMILY_ESP32_4M") == "y":
+        require_eq("CONFIG_ESPTOOLPY_FLASHSIZE_4MB", "y", "esp32-4m 族必须为 4 MB Flash")
+        if cfg.get("CONFIG_SPIRAM", "n") != "n":
+            errors.append(f"CONFIG_SPIRAM: want=n got={cfg.get('CONFIG_SPIRAM')} (esp32-4m 族禁止启用 PSRAM)")
+        require_eq("CONFIG_RTK_CELLULAR_ENABLE", "n", "esp32-4m 族默认不编入 4G")
+        require_eq("CONFIG_RTK_OLED_ENABLE", "n", "esp32-4m 族默认不编入 OLED")
+    if cfg.get("CONFIG_RTK_FAMILY_ESP32_8M") == "y":
+        require_eq("CONFIG_ESPTOOLPY_FLASHSIZE_8MB", "y", "esp32-8m 族必须为 8 MB Flash")
+        require_eq(
+            "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME",
+            '"partitions_8mb.csv"',
+            "esp32-8m 族必须使用 8 MB 分区表",
+        )
+        require_eq("CONFIG_ESP32_REV_MIN_3", "y", "esp32-8m 族须设为芯片 rev >= 3.0 以保留原生原子指令")
+        require_eq("CONFIG_SPIRAM", "y", "esp32-8m 族必须启用 PSRAM 支持")
+        require_eq("CONFIG_SPIRAM_IGNORE_NOTFOUND", "y", "esp32-8m 族未检测到 PSRAM 时须继续启动")
+        require_eq("CONFIG_SPIRAM_USE_CAPS_ALLOC", "y", "esp32-8m 族仅允许显式按能力分配 PSRAM")
+
     return errors
 
 
