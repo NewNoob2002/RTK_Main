@@ -53,27 +53,10 @@ inline constexpr size_t kLinkRxBufBytes = 512U;
 #define RTK_GNSS_ENABLED 0
 #endif
 
-// 组件编译开关（ADR-0032 §5）。主机构建没有 sdkconfig，默认编入；测试用 -DRTK_*_ENABLED=0 覆盖。
-#ifndef RTK_CELLULAR_ENABLED
-#if !defined(ESP_PLATFORM) || (defined(CONFIG_RTK_CELLULAR_ENABLE) && CONFIG_RTK_CELLULAR_ENABLE)
-#define RTK_CELLULAR_ENABLED 1
-#else
-#define RTK_CELLULAR_ENABLED 0
-#endif
-#endif
-#ifndef RTK_OLED_ENABLED
-#if !defined(ESP_PLATFORM) || (defined(CONFIG_RTK_OLED_ENABLE) && CONFIG_RTK_OLED_ENABLE)
-#define RTK_OLED_ENABLED 1
-#else
-#define RTK_OLED_ENABLED 0
-#endif
-#endif
-#ifndef RTK_FENCE_ENABLED
-#if !defined(ESP_PLATFORM) || (defined(CONFIG_RTK_FENCE_ENABLE) && CONFIG_RTK_FENCE_ENABLE)
-#define RTK_FENCE_ENABLED 1
-#else
-#define RTK_FENCE_ENABLED 0
-#endif
+// 组件编译开关（ADR-0032 §5）由 main/CMakeLists.txt（或主机构建 CMake）以编译定义提供，
+// 避免在源码头内新增 #define 宏；未定义时立即报错，防止被 #if 静默当作 0。
+#if !defined(RTK_CELLULAR_ENABLED) || !defined(RTK_OLED_ENABLED) || !defined(RTK_FENCE_ENABLED)
+#error "RTK_CELLULAR_ENABLED, RTK_OLED_ENABLED, and RTK_FENCE_ENABLED must be defined by CMake"
 #endif
 
 #if defined(CONFIG_RTK_GNSS_APP_RING_BYTES)

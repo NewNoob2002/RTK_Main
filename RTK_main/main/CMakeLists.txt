@@ -157,6 +157,24 @@ idf_component_register(
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
 
+set(rtk_cellular_def 0)
+if(cellular_enabled)
+    set(rtk_cellular_def 1)
+endif()
+set(rtk_oled_def 0)
+if(oled_enabled)
+    set(rtk_oled_def 1)
+endif()
+set(rtk_fence_def 0)
+if(fence_enabled)
+    set(rtk_fence_def 1)
+endif()
+# ADR-0032 §5：以编译定义提供组件开关宏，避免在 AppConfig.hpp 新增 #define 并触发 clang-tidy 宏白名单扩充。
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    RTK_CELLULAR_ENABLED=${rtk_cellular_def}
+    RTK_OLED_ENABLED=${rtk_oled_def}
+    RTK_FENCE_ENABLED=${rtk_fence_def})
+
 if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
   if(cellular_enabled AND NOT "${CONFIG_RTK_MQTT_CA_PEM}" STREQUAL "")
     get_filename_component(mqtt_ca "${CONFIG_RTK_MQTT_CA_PEM}" REALPATH BASE_DIR "${PROJECT_DIR}")

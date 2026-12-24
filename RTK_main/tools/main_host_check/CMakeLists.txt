@@ -5,6 +5,8 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# 组件编译开关由构建系统提供（ADR-0032 §5），与 main/CMakeLists.txt 保持一致。
+add_compile_definitions(RTK_CELLULAR_ENABLED=1 RTK_OLED_ENABLED=1 RTK_FENCE_ENABLED=1)
 get_filename_component(PROJ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 include_directories("${PROJ_ROOT}/components/link_core/private_include"
                     "${PROJ_ROOT}/components/spp_server/boot_include"
