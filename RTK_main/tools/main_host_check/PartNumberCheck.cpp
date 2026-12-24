@@ -11,6 +11,7 @@
 #include "board/BoardProfile.hpp"
 #include "board/HardwareReport.hpp"
 #include "board/PartNumber.hpp"
+#include "board/products/TestBoard.hpp"
 
 namespace {
 
@@ -448,6 +449,11 @@ void checkNotBuiltOptions(const Profile &p2, const Profile &e1) noexcept
  */
 int main()
 {
+    const auto testBoard =
+        evaluate(parseText("0000000000000"), app::board::products::kTestBoard, Observed{});
+    EXPECT(!needsWarning(testBoard));
+    EXPECT(testBoard.cellular == ComponentState::kNotInstalled);
+    EXPECT(testBoard.oled == ComponentState::kNotInstalled);
     const Profile *p2 = byId(BoardId::kP2V141);
     const Profile *e1 = byId(BoardId::kE1DevKit);
     EXPECT(p2 != nullptr && e1 != nullptr);

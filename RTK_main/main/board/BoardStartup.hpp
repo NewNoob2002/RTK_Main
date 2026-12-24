@@ -13,11 +13,13 @@ struct PowerKey;
 struct ChargerPins;
 
 /**
- * @brief 读取板级 ID、验证板配置并设置安全输出
+ * @brief 按产品族读取板级 ID 或 PN、验证板配置并设置安全输出
  * @param[out] selected: 成功时为表项，失败时为 nullptr
  * @retval kOk 识别和安全输出设置完成
- * @retval kIoError ADC 或 GPIO 操作失败
- * @retval kNotFound 未命中板型
+ * @retval kIoError ADC、NVS 或 GPIO 操作失败
+ * @retval kNotFound ADC 未命中板型或 PN 为空
+ * @retval kCorrupt PN 格式不合法
+ * @retval kNotSupported PN 主型号未登记或被当前档位拒绝
  * @retval kInvalidArg 板级 UART 与构建配置冲突
  * @note 仅启动任务调用，非 ISR。
  */

@@ -441,7 +441,10 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
  * @brief 按 NVS 中的 PN 主型号选择当前产品族已登记板型
  * @param[out] profile: 命中时输出表项指针，失败时置空
  * @retval kOk 已选中板型
- * @retval kNotFound PN 缺失、无效、未登记或被当前档位拒绝
+ * @retval kNotFound 尚未写入 PN
+ * @retval kCorrupt PN 格式不合法
+ * @retval kNotSupported 主型号未登记或被当前档位拒绝
+ * @retval kIoError PN 读取失败
  * @note 仅启动任务调用，非 ISR；不读取 GPIO35。
  */
 [[nodiscard]] fw::Status selectProfile(const Profile *&profile) noexcept
@@ -450,22 +453,25 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
     std::array<uint8_t, pn::kFieldBytes> rawPn{};
     static_assert(rawPn.size() == NVS_STORE_PN_BYTES);
     const esp_err_t err = nvs_store_get_pn(rawPn.data());
-    if (err != ESP_OK) {
-        FW_LOGI(fw::TraceCat::kSys, "board pn unavailable (%s), running without peripherals",
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn unavailable (%s), running without peripherals",
                 esp_err_to_name(err));
-        return fw::Status::kNotFound;
+        return fw::Status::kIoError;
     }
     const pn::PartNumber part = pn::parse(rawPn);
-    if (part.state != pn::ParseState::kValid) {
-        FW_LOGW(fw::TraceCat::kSys, "board pn %s, running without peripherals",
-                part.state == pn::ParseState::kEmpty ? "empty" : "malformed");
+    if (err == ESP_ERR_NVS_NOT_FOUND || part.state == pn::ParseState::kEmpty) {
+        FW_LOGI(fw::TraceCat::kSys, "board pn empty, running without peripherals");
         return fw::Status::kNotFound;
+    }
+    if (part.state == pn::ParseState::kMalformed) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn malformed, running without peripherals");
+        return fw::Status::kCorrupt;
     }
     profile = matchByPn(part);
     if (profile == nullptr) {
         FW_LOGW(fw::TraceCat::kSys, "board pn main_model=%02u unregistered or disallowed",
                 static_cast<unsigned>(part.mainModel));
-        return fw::Status::kNotFound;
+        return fw::Status::kNotSupported;
     }
     FW_LOGI(fw::TraceCat::kSys, "board %s pn_model=%02u", profile->name,
             static_cast<unsigned>(part.mainModel));

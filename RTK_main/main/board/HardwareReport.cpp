@@ -114,7 +114,9 @@ constexpr void evaluateFlags(const pn::PartNumber &part, const Profile &profile,
     }
 
     const GnssCodeMapping gnssMap = mapGnssCode(part.gnssBoard);
-    if (gnssMap.kind == GnssCodeKind::kUndefined) {
+    // 主型号 00 的测试板以 GNSS 代码 00 表示未安装接收机。
+    const bool testWithoutGnss = profile.id == BoardId::kTestBoard && part.gnssBoard == 0U;
+    if (gnssMap.kind == GnssCodeKind::kUndefined && !testWithoutGnss) {
         setFlag(flags, PnFlag::kUnsupported);
     } else if (gnssMap.kind == GnssCodeKind::kMatchedModel &&
                observed.gnssModel != gnss::Model::kUnknown && observed.gnssModel != gnssMap.model) {

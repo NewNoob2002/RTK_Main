@@ -96,6 +96,7 @@ app::BootHeap heapHook() noexcept
  * @brief 安装日志直写通道、识别板型并设置安全输出
  * @param ctx: 启动上下文，本步不修改
  * @retval kOk 识别完成
+ * @retval kAbsent 按 PN 识别的产品族尚未写入 PN
  * @retval kFail 识别或初始化失败
  * @note 仅启动任务，非 ISR。
  */
@@ -103,8 +104,11 @@ app::BootResult stepIdentify(app::BootCtx &ctx) noexcept
 {
     static_cast<void>(ctx);
     static_cast<void>(app::installDirectLog()); // 重复安装时原通道仍可用。
-    return fw::isOk(app::board::identify(app::appContext().boardProfile)) ? app::BootResult::kOk
-                                                                          : app::BootResult::kFail;
+    const auto result = app::board::identify(app::appContext().boardProfile);
+    if (app::board::usesPnIdentification() && result == fw::Status::kNotFound) {
+        return app::BootResult::kAbsent;
+    }
+    return fw::isOk(result) ? app::BootResult::kOk : app::BootResult::kFail;
 }
 
 /**
