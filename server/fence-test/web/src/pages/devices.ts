@@ -1,5 +1,6 @@
 import { api, onWs, onWsState, wsState } from "../api.js";
 import { fmtDateTime, h, badge, toast, debounce } from "../dom.js";
+import { DeviceAccounts } from "./deviceAccounts.js";
 import { alarmBadges, battery, capabilityBadges, fixBadge, hasFenceAlarm, signal, type DeviceSummary } from "./deviceStatus.js";
 
 export const SYNC_LABEL: Record<string, [string, string]> = {
@@ -35,6 +36,26 @@ export function devicesPage(root: HTMLElement): () => void {
   const created = h("div", { class: "btn-group device-created", role: "status" });
   let createdSn: string | undefined;
 
+  const batch = h("button", { text: "批量添加", test: "account-batch", hidden: "", onclick: () => accounts.batch(async (sn) => (await register(sn)).error) });
+  const connection = h("button", { class: "sm", text: "设备接入信息", test: "account-connection", hidden: "", onclick: () => accounts.showConnection() });
+  const withAccount = h("input", { type: "checkbox", checked: true, test: "device-create-account" });
+  const withAccountRow = h("label", { class: "inline", hidden: "" }, withAccount, "同时创建 MQTT 账户并生成密码");
+  const accounts = new DeviceAccounts(() => {
+    if (!alive) return;
+    for (const e of [batch, connection, withAccountRow]) e.hidden = !accounts.available;
+    renderSoon();
+  });
+
+  /** 在平台登记设备；已登记（例如自动发现）视为成功。 */
+  async function register(sn: string, alias = "", enabled = true): Promise<{ device?: DeviceSummary; error?: string }> {
+    const r = await api("POST", "/api/devices", { sn, alias, enabled });
+    if (r.status === 201) {
+      if (alive) updateRow(sn, r.body.device);
+      return { device: r.body.device };
+    }
+    return r.body?.error === "device-exists" ? {} : { error: r.body?.message ?? "创建设备失败" };
+  }
+
   function updateRow(sn: string, device?: DeviceSummary): void {
     changesDuringLoad?.add(sn);
     if (device) devices.set(sn, device);
@@ -56,7 +77,7 @@ export function devicesPage(root: HTMLElement): () => void {
     return true;
   }
 
-  function openDialog(title: string, submitLabel: string, submit: () => Promise<boolean>, fields: HTMLElement[], danger = false): void {
+  function openDialog(title: string, submitLabel: string, submit: () => Promise<boolean>, fields: Array<HTMLElement | false>, danger = false): void {
     const save = h("button", { class: danger ? "danger" : "primary", text: submitLabel, test: "device-dialog-save" });
     const form = h("form", { onsubmit: async (e) => {
       e.preventDefault();
@@ -91,6 +112,7 @@ export function devicesPage(root: HTMLElement): () => void {
       return true;
     }, [
       h("p", { text: "将移除平台保存的围栏、报警档案、冲突与离线队列。" }),
+      accounts.has(d.sn) && h("p", { class: "muted", text: "不会删除 MQTT 账户：设备仍可连接，并可能被自动发现。如需停用，请先在“MQTT 账户”中删除。" }),
       h("label", { class: "inline" }, retained, "同时清理 Broker 保留状态"),
       h("label", { class: "inline" }, logs, "清理历史日志"),
     ], true);
@@ -127,6 +149,7 @@ export function devicesPage(root: HTMLElement): () => void {
       h("td", {}, h("div", { class: "btn-group device-row-actions" },
         h("button", { class: "sm", text: "编辑别名", onclick: () => editAlias(d) }),
         h("button", { class: "sm", text: d.enabled ? "暂停监听" : "恢复监听", onclick: () => void changeDevice(d.sn, { enabled: !d.enabled }) }),
+        accounts.available && h("button", { class: "sm", text: accounts.has(d.sn) ? "MQTT 账户" : "创建 MQTT 账户", test: "account-manage", onclick: () => accounts.manage(d.sn) }),
         h("button", { class: "sm danger", text: "删除", onclick: () => deleteDevice(d) }))),
     ));
     body.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "8", class: "empty", text: "没有符合条件的设备" }))]));
@@ -157,12 +180,21 @@ export function devicesPage(root: HTMLElement): () => void {
   const form = h("form", { class: "card", hidden: "", test: "device-create-form", onsubmit: async (e) => {
     e.preventDefault();
     submit.disabled = true;
-    const r = await api("POST", "/api/devices", { sn: sn.value, alias: alias.value, enabled: enabled.checked });
+    const wantAccount = accounts.available && withAccount.checked;
+    const issued = wantAccount ? await accounts.create([sn.value]) : undefined;
+    if (wantAccount && !issued) {
+      submit.disabled = false;
+      return;
+    }
+    if (issued && alive) accounts.showIssued(issued);
+    const { device: d, error } = await register(sn.value, alias.value, enabled.checked);
     submit.disabled = false;
     if (!alive) return;
-    if (r.status !== 201) return toast(r.body?.message ?? "创建设备失败", "err");
-    const d = r.body.device as DeviceSummary;
-    updateRow(d.sn, d);
+    if (!d && (error || !issued)) return toast(error ?? `设备 ${sn.value} 已存在`, "err");
+    if (!d) {
+      form.reset();
+      return toggleCreate(false);
+    }
     createdSn = d.sn;
     created.replaceChildren(h("span", { text: `已登记 ${d.sn}` }),
       h("a", { class: "btn sm", href: `${detail(d.sn)}?tab=fences`, text: "进入详情预配围栏", test: "device-provision" }));
@@ -171,7 +203,7 @@ export function devicesPage(root: HTMLElement): () => void {
     toggleCreate(false);
   } },
   h("div", { class: "form-grid" }, h("label", {}, "设备 SN", sn), h("label", {}, "别名 / 备注", alias)),
-  h("label", { class: "inline" }, enabled, "启用监听"),
+  h("label", { class: "inline" }, enabled, "启用监听"), withAccountRow,
   h("div", { class: "btn-group" }, submit, h("button", { type: "button", text: "取消", onclick: () => toggleCreate(false) })));
   const add = h("button", { class: "primary", text: "+ 添加设备", test: "device-create", "aria-expanded": "false", onclick: () => toggleCreate(form.hidden) });
   function toggleCreate(show: boolean): void {
@@ -183,9 +215,9 @@ export function devicesPage(root: HTMLElement): () => void {
   const kpi = (label: string, value: HTMLElement) => h("div", { class: "fleet-kpi" }, h("span", { text: label }), value);
   root.append(
     h("div", { class: "page-head" }, h("h2", { text: "设备总览" }),
-      h("div", { class: "btn-group" }, add, h("a", { class: "btn sm", href: "#/mqtt", text: "MQTT 订阅管理", test: "manage-subscriptions" }),
+      h("div", { class: "btn-group" }, add, batch, connection, h("a", { class: "btn sm", href: "#/mqtt", text: "MQTT 订阅管理", test: "manage-subscriptions" }),
         h("button", { class: "sm", text: "刷新", onclick: () => void load(), test: "refresh" }))),
-    form, created, dialog,
+    form, created, dialog, accounts.dialog,
     h("div", { class: "fleet-metrics" }, kpi("在线设备", online), kpi("离线设备", offline), kpi("报警中", alarms)),
     h("section", { class: "card" },
       h("div", { class: "card-head" }, h("div", { class: "device-filters" }, search, filter), info),
@@ -199,5 +231,6 @@ export function devicesPage(root: HTMLElement): () => void {
   });
   const offState = onWsState(() => { if (wsState.connected) void load(); });
   void load();
-  return () => { alive = false; dialog.close(); off(); offState(); renderSoon.cancel(); };
+  void accounts.load();
+  return () => { alive = false; dialog.close(); accounts.dialog.close(); off(); offState(); renderSoon.cancel(); };
 }

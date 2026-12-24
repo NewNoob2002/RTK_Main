@@ -53,6 +53,11 @@ export interface Config {
   /** 可选：本机/宿主机 rtk-cert-lab 管理 API 地址与 Basic 凭据（user:pass） */
   certLabUrl?: string;
   certLabAuth?: string;
+  /** 可选：设备 MQTT 账户服务地址与令牌，以及展示给用户的设备接入地址 */
+  accountSvcUrl?: string;
+  accountSvcToken?: string;
+  deviceMqttHost?: string;
+  deviceMqttPort: number;
   logLevel: "debug" | "info" | "warn" | "error";
 }
 
@@ -133,6 +138,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowedOrigins: (env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     certLabUrl: env.CERT_LAB_URL ? env.CERT_LAB_URL.replace(/\/+$/, "") : undefined,
     certLabAuth: env.CERT_LAB_AUTH || undefined,
+    accountSvcUrl: env.ACCOUNT_SVC_URL ? env.ACCOUNT_SVC_URL.replace(/\/+$/, "") : undefined,
+    accountSvcToken: env.ACCOUNT_SVC_TOKEN || undefined,
+    deviceMqttHost: env.DEVICE_MQTT_HOST || undefined,
+    deviceMqttPort: num(env.DEVICE_MQTT_PORT, 8883),
     logLevel: (env.LOG_LEVEL as Config["logLevel"]) ?? "info",
   };
 }
@@ -169,5 +178,5 @@ export function publicConfig(c: Config): Record<string, unknown> {
 
 export function secretsOf(c: Config): string[] {
   const labPass = c.certLabAuth?.includes(":") ? c.certLabAuth.split(":", 2)[1] : "";
-  return [c.adminPassword, c.mqttPassword ?? "", c.certLabAuth ?? "", labPass, c.tb?.username ?? "", c.tb?.password ?? ""].filter((s) => s.length >= 4);
+  return [c.adminPassword, c.mqttPassword ?? "", c.certLabAuth ?? "", labPass, c.accountSvcToken ?? "", c.tb?.username ?? "", c.tb?.password ?? ""].filter((s) => s.length >= 4);
 }

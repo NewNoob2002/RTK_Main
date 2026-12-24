@@ -8,6 +8,11 @@ if [[ ! "$sn" =~ ^[A-Za-z0-9_-]{1,63}$ || "$sn" == "backend" || "$sn" == "me" ]]
   echo "usage: ./add-device.sh <SN>" >&2
   exit 2
 fi
+# Accounts with their own "user" section in the ACL are backends, never devices.
+if grep -qxF "user $sn" broker/acl; then
+  echo "'$sn' is reserved in broker/acl" >&2
+  exit 2
+fi
 # 15 characters: the longest password the mobile app can enter.
 password="$(openssl rand -hex 8)"
 password="${password:0:15}"
