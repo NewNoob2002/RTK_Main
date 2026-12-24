@@ -58,6 +58,22 @@ describe("protocol decoder", () => {
         } }).frame).toEqual({ t: "status", groups: { mqtt: { state: "backoff" } } });
     });
 
+    it("decodes hw status group, allows omitted pn and bounds flags to uint8", () => {
+        const ok = {
+            pn: "1221160311112", flags: 128,
+            cellular: "running", oled: "fault", radio: "not_installed", tilt: "not_built",
+        };
+        expect(decode({ t: "status", hw: ok }).frame).toEqual({ t: "status", groups: { hw: ok } });
+        expect(decode({ t: "status", hw: {
+            flags: 256, pn: 123, cellular: "running", oled: "running",
+        } }).frame).toEqual({ t: "status", groups: { hw: { cellular: "running", oled: "running" } } });
+        expect(decode({ t: "status", hw: {
+            flags: 129, cellular: "not_installed", oled: "not_installed", radio: "not_installed", tilt: "not_installed",
+        } }).frame).toEqual({ t: "status", groups: { hw: {
+            flags: 129, cellular: "not_installed", oled: "not_installed", radio: "not_installed", tilt: "not_installed",
+        } } });
+    });
+
     it("bounds catalog rows and periods without shifting entries in a period mask", () => {
         const names = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_".split("").concat("AA", "BB");
         const rows = Object.fromEntries(names.map((name) => [name, [0, 0, 0, 0]]));
