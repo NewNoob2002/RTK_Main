@@ -578,6 +578,8 @@ foreach(scenario final_frame_orchestration busy_click_299_300_and_deadline_sleep
 endforeach()
 
 add_executable(web_server_check WebServerCheck.cpp
+    ${PROJ_ROOT}/main/board/HardwareReport.cpp
+    ${PROJ_ROOT}/main/board/PartNumber.cpp
     ${PROJ_ROOT}/main/modules/web/WebDns.cpp
     ${PROJ_ROOT}/main/modules/web/WebIdleTimer.cpp
     ${PROJ_ROOT}/main/modules/web/WebLogic.cpp
