@@ -810,7 +810,8 @@ uint8_t WebModule::scanApChannel() noexcept
     if (err == ESP_OK) {
         web_cfg::ApChannelPicker picker{};
         // 逐条取出并由驱动释放，避免在启动任务栈上放整张结果表。
-        wifi_ap_record_t record{};
+        // 静态存储自动清零且不占启动任务栈；仅启动任务使用，无并发。
+        static wifi_ap_record_t record;
         while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
             picker.add(record.primary, record.rssi);
         }
