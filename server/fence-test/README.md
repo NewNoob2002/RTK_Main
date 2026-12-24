@@ -11,6 +11,7 @@
 | `conformance/` | 双向一致性工具：`device`（测设备，本工具扮服务器）/ `server`（测服务器，本工具扮设备）；文本 + JSON 报告 |
 | `src/` | **fence-svc**：REST + WebSocket 推送、SQLite（Node 内置 `node:sqlite`）、MQTT / ThingsBoard 传输、登录/会话/限速、凭证打码 |
 | `web/` | Vite + Leaflet（在线 OSM 瓦片）前端，无框架，全部用 `textContent` 渲染（防 XSS） |
+| `accounts/` | 可选的设备 MQTT 账户服务（Python 标准库），与 broker 同机运行，供网页创建、重置、删除账户 |
 | `test/e2e/` | Playwright(系统 Chrome) 端到端脚本 |
 
 ## 环境要求
@@ -53,6 +54,8 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `OFFLINE_TTL_MS` | 300000 | 离线队列项 TTL（S0 默认 5 min） |
 | `RECONCILE_INTERVAL_MS` | 300000 | 周期性对账；0 关闭 |
 | `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
+| `ACCOUNT_SVC_URL` / `ACCOUNT_SVC_TOKEN` | 空 | 设备 MQTT 账户服务地址与令牌；留空时网页不显示账户功能 |
+| `DEVICE_MQTT_HOST` / `DEVICE_MQTT_PORT` | 空 / 8883 | 网页提示给设备填写的 broker 地址 |
 | `FENCE_SPEC_DIR` | 自动查找 | 协议目录（含 `schema/`、`vectors/`、`ca3/` 和 `v1_1/`） |
 
 ThingsBoard 模式（`TRANSPORT=tb`，仅历史/实验性后端联调；注：现行 v1.1+ P2 固件已全面切换为标准 MQTT 并移除了 `mqtt.tb` / `v1/devices/*`，见 `RTK_main/docs/protocol/mqtt/v1_1/README.md`）将 `active` 保存在 `SERVER_SCOPE`（ThingsBoard 默认设置）。服务通过 REST 登录取得 JWT，收到 HTTP 401 后重新登录。双向 RPC 的 HTTP 408/504 进入 S0 超时重试，`active=false` 触发现有离线处理。WebSocket 重连会重新订阅最新 `evt`、围栏遥测和 `active`。未配置 `TB_DEVICES` 时会订阅租户内名称符合 S0 SN 格式的设备，指定映射可限定联调范围。跨网络联调请使用 HTTPS，以便保护 JWT 和登录凭证。
@@ -73,6 +76,33 @@ docker compose --profile broker up -d mosquitto
 可导出 Caddy 根证书（`docker compose exec caddy cat /data/caddy/pki/authorities/local/root.crt`）并信任，或手动放行。
 SQLite 数据在卷 `fence-data`（`/data/fence.sqlite`）。
 
+## 设备 MQTT 账户（测试与中试用）
+
+网页“设备总览”可单台或批量（一次 ≤200）创建设备的 MQTT 账户，也可重置密码、删除账户、下载 CA。
+正式平台 ThingsBoard 的设备账户在 ThingsBoard 中创建，与此无关。
+
+fence-svc 对公网开放，所以不直接接触 Docker 和密码文件，而是调用与 broker 同机的 `accounts/account_service.py`。
+该服务只有列表、创建、重置、删除和读取 CA 五个接口，写入密码文件后让 mosquitto 重载，重载失败会还原文件。
+
+- 用户名即 SN：只含字母、数字、`-`、`_`，以字母或数字开头，≤63 位。
+- 密码随机 15 位（手机 App 的输入上限），只在应答中出现一次，不落库、不写日志。
+- ACL 文件里有 `user X` 段的账户（`backend`、`fence-svc`）是保留名，不能经网页操作。
+- 重置或删除后，用旧密码建立的连接会立即断开（mosquitto 2.1.4 实测）。
+- 批量创建为整批成功或整批不写入。平台登记随后逐台进行，失败时账户仍保留。
+
+部署（以 `docs/handoff/mqtt-self-hosting/examples` 的 broker 为例）：
+
+```bash
+mkdir -p ~/fence-accounts && cp accounts/account_service.py ~/fence-accounts/
+# ~/fence-accounts/accounts.env，权限 0600，变量说明见 account_service.py 文件头。
+# ACCOUNTS_HOST 填 fence-svc 所在 Docker 网桥的地址，不要监听公网。
+sudo cp accounts/fence-accounts.service /etc/systemd/system/
+sudo systemctl enable --now fence-accounts
+```
+
+然后在 `.env` 设置 `ACCOUNT_SVC_URL`、`ACCOUNT_SVC_TOKEN`、`DEVICE_MQTT_HOST`，重启 fence-svc。
+fence-svc 自己的 MQTT 账户需在 broker 的 ACL 中有 `user` 段，允许读 `p2/+/resp|evt|telemetry`、读写 `p2/+/online`、写 `p2/+/req`。
+
 ## API 概览（除 `/healthz`、`/api/login` 外全部需要登录，否则 401）
 
 | | |
@@ -87,6 +117,7 @@ SQLite 数据在卷 `fence-data`（`/data/fence.sqlite`）。
 | `GET /api/conflicts`、`POST /api/conflicts/:id/resolve` | 冲突对比；`action=use-device|overwrite` |
 | `GET/DELETE /api/queue` | 离线队列 |
 | `GET /api/events`、`GET /api/mqtt-log`、`/api/mqtt-log/export?format=json|ndjson|csv` | 事件（含 CA3 `dev.ca`）、可筛选 MQTT 流水及导出（已打码） |
+| `GET/POST /api/accounts`、`POST /api/accounts/:sn/reset`、`DELETE /api/accounts/:sn`、`GET /api/accounts/ca` | 设备 MQTT 账户；`POST` 体为 `{"sns": [...]}`，密码仅在创建/重置应答中返回 |
 | `POST /api/ca/inspect` | 本地 X.509 CA PEM 链预检（不触达设备） |
 | `GET /api/devices/:sn/ca[?target=...]`、`POST/DELETE .../ca/:target` | CA3 远程查询、768 B 分片下发（支持 `skip_precheck` / `sha256_override` 负向联调）与删除 |
 | `POST /api/devices/:sn/op` | 管理员手动 op 诊断（含 `cfg.ca.*`） |

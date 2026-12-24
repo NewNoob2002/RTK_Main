@@ -824,6 +824,10 @@ label.inline {
 .manage-device-dialog { width: min(28rem, calc(100% - 32px)); margin: auto; color: var(--fg); }
 .manage-device-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .manage-device-dialog .btn-group { margin-top: 12px; }
+.btn-group > [hidden], label.inline[hidden] { display: none; }
+.account-list { max-height: 40vh; overflow: auto; }
+.account-once { color: var(--err); font-weight: 650; }
+.manage-device-dialog textarea { width: 100%; }
 .subscription-topic { overflow-wrap: anywhere; }
 .subscription-form { margin-top: 12px; }
 .device-link { font-weight: 650; overflow-wrap: anywhere; }

@@ -1,6 +1,6 @@
 // 端到端：进程内 aedes broker + fence-svc（托管 web/dist）+ 模拟器；Playwright 驱动系统 Chrome。
 // 需先 npm run build:server && npm run build:web。浏览器：CHROME_BIN 或 /usr/sbin/google-chrome-stable。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -52,7 +52,22 @@ const tcp = createServer(aedes.handle);
 await new Promise((r) => tcp.listen(0, "127.0.0.1", r));
 const brokerUrl = `mqtt://127.0.0.1:${tcp.address().port}`;
 const dir = mkdtempSync(path.join(tmpdir(), "fence-e2e-"));
-const cfg = loadConfig({ PORT: "0", HOST: "127.0.0.1", MQTT_URL: brokerUrl, DB_PATH: path.join(dir, "e2e.sqlite"), WEB_DIR: path.join(root, "web/dist"), RECONCILE_DEBOUNCE_MS: "20", RECONCILE_INTERVAL_MS: "0", LOG_LEVEL: "warn" });
+// 真实账户服务；broker 重载用 true 代替。
+const accountDir = path.join(dir, "accounts");
+mkdirSync(accountDir);
+writeFileSync(path.join(accountDir, "passwd"), "backend:x\n");
+writeFileSync(path.join(accountDir, "acl"), "user backend\n");
+writeFileSync(path.join(accountDir, "ca.pem"), "-----BEGIN CERTIFICATE-----\n");
+const accountToken = "e2e-account-token-0001";
+const accountSvc = spawn("python3", ["-I", path.join(root, "accounts/account_service.py")], {
+  env: { PATH: process.env.PATH, ACCOUNTS_TOKEN: accountToken, ACCOUNTS_PASSWD: path.join(accountDir, "passwd"), ACCOUNTS_ACL: path.join(accountDir, "acl"), ACCOUNTS_CA: path.join(accountDir, "ca.pem"), ACCOUNTS_RELOAD: "true", ACCOUNTS_PORT: "0" },
+  stdio: ["ignore", "pipe", "inherit"],
+});
+const accountUrl = await new Promise((resolve, reject) => {
+  accountSvc.once("exit", () => reject(new Error("账户服务启动失败")));
+  accountSvc.stdout.on("data", (b) => { const m = /listening (\S+)/.exec(String(b)); if (m) resolve(`http://${m[1]}`); });
+});
+const cfg = loadConfig({ ACCOUNT_SVC_URL: accountUrl, ACCOUNT_SVC_TOKEN: accountToken, DEVICE_MQTT_HOST: "broker.test", PORT: "0", HOST: "127.0.0.1", MQTT_URL: brokerUrl, DB_PATH: path.join(dir, "e2e.sqlite"), WEB_DIR: path.join(root, "web/dist"), RECONCILE_DEBOUNCE_MS: "20", RECONCILE_INTERVAL_MS: "0", LOG_LEVEL: "warn" });
 const app = await startApp(cfg);
 const SN = "E2E00001";
 const fleet = new SimFleet({ url: brokerUrl, sns: [SN], seed: true, telemetryMs: 0, device: { maxPoints: 6, ca3: { enabled: true } } });
@@ -330,6 +345,7 @@ try {
     await t("device-create").click();
     await t("device-create-sn").fill(managed);
     await t("device-create-alias").fill("北门");
+    await t("device-create-account").uncheck();
     await t("device-create-save").click();
     await managedRow.getByText("北门", { exact: true }).waitFor();
     await t("device-provision").click();
@@ -399,6 +415,40 @@ try {
       await observer.close();
     }
   });
+  await step("批量创建设备账户、一次性展示密码、重置与删除", async () => {
+    await t("nav-devices").click();
+    await t("account-batch").click();
+    await t("account-batch-list").fill("PILOT001\nPILOT002, PILOT001");
+    await t("account-batch-save").click();
+    const rows = t("account-issued").locator("tr");
+    await until(async () => (await rows.count()) === 2, 5000, "生成 2 个账户");
+    const first = await rows.first().locator("td").nth(1).innerText();
+    if (!/^[a-z][a-z2-9]{14}$/.test(first)) throw new Error("密码格式不符");
+    eq((await t("account-dialog").innerText()).includes("broker.test"), true, "显示接入地址");
+    await page.keyboard.press("Escape");
+    eq(await t("account-dialog").isVisible(), true, "Esc 不关闭密码弹窗");
+    await page.screenshot({ path: path.join(shots, "accounts-issued.png") });
+    const [csv] = await Promise.all([page.waitForEvent("download"), t("account-csv").click()]);
+    eq(readFileSync(await csv.path(), "utf8").includes(`PILOT001,PILOT001,${first},broker.test,8883`), true, "CSV 内容");
+    await t("account-close").click();
+    await t("dev-PILOT002").waitFor();
+    await t("dev-PILOT001").locator('[data-test="account-manage"]').click();
+    await t("account-reset").click();
+    await t("account-issued").waitFor();
+    eq((await rows.first().locator("td").nth(1).innerText()) === first, false, "重置后密码已变");
+    await t("account-close").click();
+    await t("dev-PILOT001").locator('[data-test="account-manage"]').click();
+    await t("account-delete").click();
+    await until(async () => (await t("dev-PILOT001").locator('[data-test="account-manage"]').innerText()) === "创建 MQTT 账户", 5000, "账户已删除");
+    // 单台创建默认同时生成账户
+    await t("device-create").click();
+    await t("device-create-sn").fill("PILOT003");
+    await t("device-create-save").click();
+    await t("account-issued").waitFor();
+    await t("account-close").click();
+    await t("dev-PILOT003").waitFor();
+    await page.screenshot({ path: path.join(shots, "accounts-devices.png") });
+  });
   await step("窄屏设备总览筛选及实时日志", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await t("nav-devices").click();
@@ -429,6 +479,8 @@ try {
   await app.close().catch(() => undefined);
   await new Promise((r) => aedes.close(() => r()));
   tcp.close();
+  accountSvc.removeAllListeners("exit");
+  accountSvc.kill();
   rmSync(dir, { recursive: true, force: true });
 }
 const pass = results.filter((r) => r.ok).length;

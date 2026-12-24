@@ -3,6 +3,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { AccountClient } from "./accounts.js";
 import type { Auth } from "./auth.js";
 import { publicConfig, type Config } from "./config.js";
 import type { Db, MqttLogRow, LogFilter } from "./db.js";
@@ -160,6 +161,7 @@ function logFilter(q: URLSearchParams): LogFilter {
 
 export function createHttp(deps: HttpDeps): Server {
   const { cfg, auth, manager, db, log } = deps;
+  const accounts = new AccountClient(cfg);
   const webRoot = cfg.webDir ? path.resolve(cfg.webDir) : undefined;
 
   async function proxyLab(subpath: string, method: string, body?: unknown): Promise<{ status: number; contentType: string; bytes: Buffer; disposition?: string }> {
@@ -288,6 +290,24 @@ export function createHttp(deps: HttpDeps): Server {
       if (typeof b.pem !== "string") throw new InputError("pem 必须是字符串");
       const now = b.time_unknown === true ? null : new Date();
       return send(res, 200, inspectCaPem(b.pem, now));
+    }
+    if (p === "/api/accounts" && method === "GET") {
+      if (!accounts.configured) return send(res, 200, { configured: false });
+      return send(res, 200, { configured: true, host: cfg.deviceMqttHost ?? null, port: cfg.deviceMqttPort, cert_lab: !!cfg.certLabUrl, accounts: await accounts.list() });
+    }
+    if (p === "/api/accounts" && method === "POST") {
+      const { sns } = obj(await readJson(req));
+      return send(res, 201, { accounts: await accounts.create(sns) });
+    }
+    if (p === "/api/accounts/ca" && method === "GET") {
+      const pem = await accounts.ca();
+      res.writeHead(200, { "Content-Type": "application/x-pem-file", "Content-Disposition": 'attachment; filename="mqtt-ca.pem"', "Cache-Control": "no-store" });
+      return void res.end(pem);
+    }
+    if ((m = /^\/api\/accounts\/([^/]+)\/reset$/.exec(p)) && method === "POST") return send(res, 200, { accounts: await accounts.reset(sn(m[1])) });
+    if ((m = /^\/api\/accounts\/([^/]+)$/.exec(p)) && method === "DELETE") {
+      await accounts.remove(sn(m[1]));
+      return send(res, 200, { ok: true });
     }
     if (p === "/api/devices" && method === "GET") return send(res, 200, { devices: manager.list(), mqtt_connected: deps.mqttConnected() });
     if (p === "/api/devices" && method === "POST") {

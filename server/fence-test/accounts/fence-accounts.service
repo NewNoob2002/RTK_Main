@@ -1,0 +1,17 @@
+# 测试 VPS 用的 systemd 单元。配置在 EnvironmentFile（0600，不入库），变量见 account_service.py 文件头。
+[Unit]
+Description=Fence test MQTT device account service
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=gtc
+Group=gtc
+EnvironmentFile=/home/gtc/fence-accounts/accounts.env
+ExecStart=/usr/bin/python3 -I /home/gtc/fence-accounts/account_service.py
+# 监听 Docker 网桥地址，网桥晚于本服务就绪时靠重启重试。
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
