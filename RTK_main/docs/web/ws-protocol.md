@@ -19,7 +19,7 @@
 | `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
-| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）、`mqtt`（见 §9）和 `fence`（见 §10） |
+| `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）、`mqtt`（见 §9）、`fence`（见 §10）和 `hw`（见 §11） |
 | `diag` | 请求 `cmd diag` 成功 | `id`（回显）、`heap_8bit`、`heap_internal`、`arena`、`truncated`（有省略时为 `true`） |
 | `diag.tasks` | 请求 `cmd diag.tasks` 成功 | `id`（回显）、`task_count`、`tasks` |
 | `fence.list` | 请求 `cmd fence.list` 成功 | `id`（回显）、`set_ver`、`page`、`pages`、`items`（见 §10.3） |
@@ -348,3 +348,21 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 ### 10.5 签字记录
 
 2026-12-03 Architect 签字：按 §10.1–10.4 冻结为 WS 协议 v1 的 F3b 扩展，不升 `proto`；与 ADR-0026 §4/§5/§7 及 F4 S0 v1.0.1 保持同源。
+
+## 11 硬件与 PN 比对状态组 `status.hw`（PN1）
+
+依据：ADR-0032 §2、§5。协议版本保持 1，旧网页可忽略该组；旧固件不发送 `hw` 时，系统页隐藏“硬件信息”卡片。
+
+```json
+{"t":"status","hw":{"pn":"1221160311112","flags":128,"cellular":"running","oled":"running","radio":"not_installed","tilt":"not_installed"}}
+```
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `pn` | string（可选） | 16 B 定长 PN 字段截断至首个 `0x00` 字节；空时省略；不可打印 ASCII（`< 0x20` 或 `> 0x7E`）替换为 `?` |
+| `flags` | uint8 | `HardwareReport::flags`（`PnFlag` 按位或，bit 7 `kReported` 恒为 1） |
+| `cellular`、`oled`、`radio`、`tilt` | string | 组件统一状态名（取自 `componentStateName()`）：`not_built`、`not_installed`、`fault`、`running`（越界为 `unknown`） |
+
+### 11.1 差分与帧长顺延
+
+`hw` 沿用 `status`“只带有变化的组”机制：首次全量尝试随首帧下发，后续仅在 `hw` 快照变化时发送。若最坏全量状态帧叠加 `hw` 超出 1,024 B，设备本拍保留其他分组并省略 `hw`（不推进 `hw` 基线），下一拍 1 s `status` 单独补发 `hw` 组（含最坏全引号转义 16 B PN 时为 170 B，低于 1,024 B 上限）。
