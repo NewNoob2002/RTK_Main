@@ -120,8 +120,7 @@ constexpr void evaluateFlags(const pn::PartNumber &part, const Profile &profile,
 
     const bool hasCellular = hasFeature(profile, Feature::kCellular);
     if ((part.cellular == kCellularInstalled && !hasCellular) ||
-        ((part.cellular == kCellularNone || part.cellular == kCellularNotBuiltMin) &&
-         observed.cellular == Presence::kPresent)) {
+        (part.cellular != kCellularInstalled && observed.cellular == Presence::kPresent)) {
         setFlag(flags, PnFlag::kCellularMismatch);
     }
 

@@ -278,6 +278,11 @@ void checkPeripheralAndUnsupportedRules(const Profile &p2, const Profile &e1) no
         !hasFlag(evaluate(parseText("1221160300212"), p2, Observed{.cellular = Presence::kAbsent}),
                  PnFlag::kCellularMismatch));
 
+    // 未定义代码同样不等于“已装 EC600”，观测到实物即不符。
+    EXPECT(
+        hasFlag(evaluate(parseText("1221160300912"), p2, Observed{.cellular = Presence::kPresent}),
+                PnFlag::kCellularMismatch));
+
     // 显示：PN=2 在 E1 不支持 -> 置位；PN=2 在 P2 支持 -> 不置位。
     EXPECT(hasFlag(evaluate(parseText("1221160700012"), e1, Observed{}), PnFlag::kDisplayMismatch));
     EXPECT(

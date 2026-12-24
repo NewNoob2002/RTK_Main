@@ -33,7 +33,7 @@
 | --- | --- |
 | `kProductMismatch` | 板型 P2 而主型号不是 3；板型 E1 而主型号不是 7 或 8。板型 `kUnknown` 不比对 |
 | `kGnssMismatch` | 已探测到型号，且与 PN 对应型号不同。对应：13 K803、15 ZED-F9P、16 UM980、17 UM982、18 UM981、19 CM680。14（K823）与 20（UM960）固件没有对应型号，不比对；**其他代码置 `kUnsupported`，不置本位** |
-| `kCellularMismatch` | PN 为 1：板型不支持 4G。PN 为 0 或 2：观测为 `kPresent` |
+| `kCellularMismatch` | PN 为 1：板型不支持 4G。PN 不为 1：观测为 `kPresent` |
 | `kDisplayMismatch` | PN 为 2：板型不支持 OLED。其他：OLED 观测为 `kPresent` |
 | `kUnsupported` | 倾斜或电台非 0；4G 大于 1；显示大于 2；GNSS 代码未定义 |
 
