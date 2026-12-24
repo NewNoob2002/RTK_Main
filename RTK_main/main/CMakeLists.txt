@@ -13,6 +13,8 @@ if(DEFINED CONFIG_RTK_WIFI_CONFIG_ENABLE AND NOT CONFIG_RTK_WIFI_CONFIG_ENABLE)
 endif()
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
+    include(${CMAKE_CURRENT_LIST_DIR}/../cmake/product_family.cmake)
+    rtk_verify_project_name()
     file(GLOB_RECURSE module_sources CONFIGURE_DEPENDS "modules/*.cpp")
     # 模板仅作新增模块参考并由主机测试持续编译，不编入固件。
     list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/_template/")
