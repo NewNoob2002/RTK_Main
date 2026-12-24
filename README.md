@@ -34,7 +34,7 @@ RTK_Main/
 | 蓝牙 | Bluedroid 经典蓝牙 SPP，最多 2 个会话；设备名 `<产品>-<SN>`，如 `P2-B5F2` |
 | 控制台 | UART0，2 Mbaud |
 
-引脚和板级事实以 `RTK_main/AGENTS.md` §1 与 `RTK_main/main/board/BoardProfile.cpp` 为准。
+引脚和板级事实以 `RTK_main/AGENTS.md` §1 与 `RTK_main/main/board/products/` 下的各产品定义为准（注册与选取见 `RTK_main/main/board/BoardProfile.cpp`）。
 
 ## 功能
 
@@ -47,7 +47,7 @@ RTK_Main/
 - **OLED 与指示器**：SH1106 OLED 30 fps 局部刷新 UI、电源键关机序列与充电待机、LED/马达/蜂鸣器优先级节奏调度（ADR-0015、0020）。
 - **启动故障隔离**：GNSS、4G、屏幕等组件启动失败只记录并跳过；蓝牙或 Wi-Fi 起不来时自动换另一种射频重启一次，保证 OTA 入口可用（ADR-0011 §7.2）。
 - **控制台**：DEV / PRODUCTION / NONE 三档，按构建选择（ADR-0016）；支持追踪与分级日志（ADR-0009）；`status sys` / `status all` 上报 `pn`（PN 原文与硬件比对结论）及 `hw`（4G/OLED/电台/倾斜四组件统一状态，ADR-0032）；`factory pn` 写入或清除 PN（需解锁）。
-- **存储**：4 MB 统一分区布局——`nvs`（出厂/系统与旧配置迁移）、`spiffs`（128 KB cfg NVS，含围栏命名空间）、`otadata`、双 1.875 MB OTA 槽、`coredump`（ADR-0014、0022）。
+- **存储**：`p2-4m` 与 `esp32-4m` 共用 4 MB 分区布局（`esp32-8m` 另用 `partitions_8mb.csv`）——`nvs`（出厂/系统与旧配置迁移）、`spiffs`（128 KB cfg NVS，含围栏命名空间）、`otadata`、双 1.875 MB OTA 槽、`coredump`（ADR-0014、0022）。
 
 ## 组件
 

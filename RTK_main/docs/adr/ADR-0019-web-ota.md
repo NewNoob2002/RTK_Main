@@ -13,7 +13,7 @@ ADR-0015（P2 电源管理与关机序列）、ADR-0011（启动内存池）。
   按文件名比较版本号，升级期间停 4G 任务，OLED 显示进度；启动时无条件 `esp_ota_mark_app_valid_cancel_rollback()`（回滚未开，等于无回滚）。
 - 本工程现状：`partitions.csv` 已有 `otadata`、`ota_0`、`ota_1`（各 0x1E0000）；Wi-Fi 配置模式（ADR-0017）已有 SoftAP + httpd
   （core 0，3 个套接字）+ WS；手机 0x1D 是固定回失败的占位（`components/link_core/services/PhoneCompatService.cpp:437`）。
-- 固件为多产品单镜像（启动时按 GPIO35 识别板型），因此镜像不需要按板型区分。
+- 同一产品族内多产品共用一个镜像，不按板型区分；不同产品族（`p2-4m`、`esp32-4m`、`esp32-8m`）工程名不同，OTA 互相拒收（ADR-0032）。
 
 ## 2 决定
 
