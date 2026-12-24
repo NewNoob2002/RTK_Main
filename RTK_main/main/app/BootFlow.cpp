@@ -189,6 +189,7 @@ esp_err_t withNvsBootScratch(nvs_store_recover_fn recover) noexcept
 app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
 {
     (void)ctx;
+    static_cast<void>(app::installDirectLog()); // 新产品族 earlyConfig 先于 identify，幂等安装。
     nvs_store_set_boot_scratch(&withNvsBootScratch);
     nvs_store_set_boot_migration(&app::store::migrateLegacyEeprom);
     const auto nvsStatus = nvs_store_init();
@@ -491,7 +492,8 @@ app::BootResult stepIo(app::BootCtx &ctx) noexcept
 {
 #if RTK_GNSS_ENABLED
     const auto &self = app::appContext();
-    if (self.bootMode == app::board::BootMode::kChargeStandby || self.recoveryMode) {
+    if (self.bootMode == app::board::BootMode::kChargeStandby || self.recoveryMode ||
+        app::board::current().gnss.uart < 0) {
         return app::BootResult::kSkipped;
     }
     const auto &bufs = *static_cast<app::BootBuffers *>(ctx.user);

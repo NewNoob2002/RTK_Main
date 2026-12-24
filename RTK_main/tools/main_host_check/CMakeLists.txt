@@ -463,6 +463,28 @@ target_compile_options(board_part_number_check PRIVATE -fno-exceptions -fno-rtti
     -Wimplicit-fallthrough -Wswitch-default -Wundef)
 add_test(NAME board_part_number_check COMMAND board_part_number_check)
 
+foreach(variant p2_4m esp32_4m esp32_8m_dev esp32_8m_prod)
+    set(family_target product_family_${variant}_check)
+    add_executable(${family_target} ProductFamilyCheck.cpp
+        ${PROJ_ROOT}/main/board/BoardProfile.cpp
+        ${PROJ_ROOT}/main/board/PartNumber.cpp)
+    target_include_directories(${family_target} PRIVATE ${PROJ_ROOT}/main
+        ${PROJ_ROOT}/components/app_fw/include)
+    target_compile_definitions(${family_target} PRIVATE CONFIG_RTK_GNSS_UART_NUM=2)
+    if(variant STREQUAL "esp32_4m")
+        target_compile_definitions(${family_target} PRIVATE CONFIG_RTK_FAMILY_ESP32_4M=1)
+    elseif(variant STREQUAL "esp32_8m_dev")
+        target_compile_definitions(${family_target} PRIVATE CONFIG_RTK_FAMILY_ESP32_8M=1)
+    elseif(variant STREQUAL "esp32_8m_prod")
+        target_compile_definitions(${family_target} PRIVATE CONFIG_RTK_FAMILY_ESP32_8M=1
+            CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION=1)
+    endif()
+    target_compile_options(${family_target} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror
+        -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Woverloaded-virtual
+        -Wimplicit-fallthrough -Wswitch-default -Wundef)
+    add_test(NAME ${family_target} COMMAND ${family_target})
+endforeach()
+
 add_executable(power_logic_check PowerLogicCheck.cpp ${PROJ_ROOT}/main/board/PowerLogic.cpp)
 target_include_directories(power_logic_check PRIVATE ${PROJ_ROOT}/main
     ${PROJ_ROOT}/components/app_fw/include)
