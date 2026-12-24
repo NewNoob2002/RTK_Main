@@ -89,7 +89,7 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
     constexpr size_t kBufAlign = 4U;
     const bool normal = self().bootMode == board::BootMode::kNormal;
 #if RTK_GNSS_ENABLED
-    const bool runGnss = normal && !self().recoveryMode;
+    const bool runGnss = normal && !self().recoveryMode && board::current().gnss.uart >= 0;
 #endif
     const bool bluetooth = normal && (self().radioMode == RadioMode::kBluetooth);
 #if RTK_OLED_ENABLED
@@ -243,7 +243,7 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
         return boot_reason::kBindSpp;
     }
 #if RTK_GNSS_ENABLED
-    if (normal && !self().recoveryMode &&
+    if (normal && !self().recoveryMode && board::current().gnss.uart >= 0 &&
         (!fw::isOk(self().data.initGnssBuffers(bufs.gnssAppRing, bufs.gnssLatest)) ||
          !fw::isOk(self().rtcmPipe.bindStorage(bufs.rtcmPipe)) ||
          !fw::isOk(self().gnss.bindStorage(bufs.gnssDemux)))) {
