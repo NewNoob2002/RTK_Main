@@ -96,7 +96,7 @@ int main()
 {
     for (const auto mode : {RadioMode::kBluetooth, RadioMode::kWifiConfig}) {
         for (const auto reason : {RadioReason::kConsole, RadioReason::kPhone, RadioReason::kWebExit,
-                                  RadioReason::kIdle, RadioReason::kUi}) {
+                                  RadioReason::kIdle, RadioReason::kUi, RadioReason::kBootFault}) {
             const auto decoded = app::decodeRadioRecord(app::encodeRadioRecord(mode, reason));
             assert(decoded.mode == mode && decoded.reason == reason);
         }
@@ -116,5 +116,13 @@ int main()
     assert(request.mode == RadioMode::kWifiConfig && request.reason == RadioReason::kConsole);
     assert(rtc == 0U);
     checkDefault(app::consumeRadioRecord(rtc, true));
+    // 启动失败只回落一次：回落后的射频再失败时不再重启，避免两种射频都故障时来回重启。
+    for (const auto mode : {RadioMode::kBluetooth, RadioMode::kWifiConfig}) {
+        const auto other =
+            mode == RadioMode::kBluetooth ? RadioMode::kWifiConfig : RadioMode::kBluetooth;
+        assert(app::fallbackRadio({mode, std::nullopt}) == other);
+        assert(app::fallbackRadio({mode, RadioReason::kIdle}) == other);
+        assert(!app::fallbackRadio({mode, RadioReason::kBootFault}).has_value());
+    }
     return 0;
 }

@@ -13,13 +13,29 @@ namespace app {
 
 /** kWifiConfig 中释放 BTDM 内存后，本次启动禁止调用蓝牙栈 API（含控制器、Bluedroid、SPP）。 */
 enum class RadioMode : uint8_t { kBluetooth, kWifiConfig };
-enum class RadioReason : uint8_t { kConsole, kPhone, kWebExit, kIdle, kUi };
+/** 切换原因；数值写入 RTC 记录，只能追加。kBootFault 表示另一种射频启动失败后的自动回落。 */
+enum class RadioReason : uint8_t { kConsole, kPhone, kWebExit, kIdle, kUi, kBootFault };
 enum class ModuleEnable : uint8_t { kAlways, kNormalOnly, kBtOnly, kWifiOnly };
 
 struct RadioSelection {
     RadioMode mode = RadioMode::kBluetooth;
     std::optional<RadioReason> reason{};
 };
+
+/**
+ * @brief 启动失败时选择另一种射频，使蓝牙或网页 OTA 至少有一个可用
+ * @param current: 本次启动的射频与切换原因
+ * @retval 需要重启进入的射频；本次已是回落结果时为空，避免两种射频都故障时来回重启
+ * @note 纯函数，线程和 ISR 安全。充电待机、恢复模式与未编入 Wi-Fi 由调用方排除。
+ */
+[[nodiscard]] constexpr std::optional<RadioMode>
+fallbackRadio(const RadioSelection &current) noexcept
+{
+    if (current.reason == RadioReason::kBootFault) {
+        return std::nullopt;
+    }
+    return current.mode == RadioMode::kBluetooth ? RadioMode::kWifiConfig : RadioMode::kBluetooth;
+}
 
 /**
  * @brief 判断启动运行档与射频模式是否启用该模块

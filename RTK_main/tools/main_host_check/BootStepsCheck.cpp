@@ -9,6 +9,7 @@
 #include <span>
 #include <string_view>
 
+#include "app/BootFaults.hpp"
 #include "app/BootSteps.hpp"
 #include "app/ConsoleProfile.hpp"
 
@@ -222,8 +223,46 @@ void testRecordBounds() noexcept
     CHECK(std::string_view{app::bootResultName(app::BootResult::kFail)} == "fail");
 }
 
+/** 公共基础步骤：失败才允许停止启动；其余任一步失败都必须继续到放行。 */
+constexpr std::array<std::string_view, 7U> kCoreSteps{"earlyConfig", "contexts", "alloc",  "bind",
+                                                      "seal",        "link",     "started"};
+
 /**
- * @brief 用生产表验证启动顺序以及识别失败后停止后续步骤
+ * @brief 逐一让生产表的每一步失败，核对只有公共基础失败才停止启动
+ * @note 单线程主机测试，非 ISR。
+ */
+void testFailureIsolation() noexcept
+{
+#define BOOT_STEP(name, fn, policy) app::BootStep{#name, &stepOk, app::OnFail::policy},
+    constexpr std::array kSteps{
+#include "app/BootStepList.inc"
+    };
+#undef BOOT_STEP
+    for (size_t i = 0U; i < kSteps.size(); ++i) {
+        resetFake();
+        std::array<app::BootRecord, app::kMaxBootSteps> records{};
+        app::BootCtx ctx{};
+        ctx.hooks = &kFakeHooks;
+        ctx.faultStep = kSteps[i].name;
+        const size_t executed = app::runBootSteps(kSteps, ctx, records);
+        const bool core =
+            std::ranges::find(kCoreSteps, std::string_view{kSteps[i].name}) != kCoreSteps.end();
+        CHECK(executed == (core ? i + 1U : kSteps.size()));
+        CHECK(s_fake.degradeCalls == (core ? 1U : 0U));
+        CHECK(records[i].result == app::BootResult::kFail && records[i].reason != nullptr);
+        CHECK(core || records[kSteps.size() - 1U].result == app::BootResult::kOk);
+    }
+    CHECK(app::faultForStep("io") == app::faultBit(app::BootFault::kGnss));
+    CHECK(app::faultForStep("net") == app::faultBit(app::BootFault::kCellular));
+    CHECK(app::faultForStep("identify") == app::faultBit(app::BootFault::kBoard));
+    CHECK(app::faultForStep("alloc") == 0U);
+    for (const auto name : app::kBootFaultNames) {
+        CHECK(!name.empty());
+    }
+}
+
+/**
+ * @brief 用生产表验证启动顺序以及识别失败后仍继续启动
  * @note 单线程主机测试，非 ISR。
  */
 void testIdentifyFailure() noexcept
@@ -240,17 +279,16 @@ void testIdentifyFailure() noexcept
     CHECK(std::string_view{steps[2].name} == "banner");
     CHECK(std::string_view{steps[3].name} == "earlyConfig");
     CHECK(std::string_view{steps[4].name} == "radio");
-    CHECK(steps[4].onFail == app::OnFail::kDegrade);
     CHECK(std::string_view{steps[5].name} == "contexts");
     steps[0].fn = &stepFail;
     std::array<app::BootRecord, app::kMaxBootSteps> records{};
     app::BootCtx ctx{};
     ctx.hooks = &kFakeHooks;
-    CHECK(app::runBootSteps(steps, ctx, records) == 1U);
+    CHECK(app::runBootSteps(steps, ctx, records) == steps.size());
     CHECK(records[0].result == app::BootResult::kFail);
-    CHECK(records[1].result == app::BootResult::kPending);
-    CHECK(s_fake.degradeCalls == 1U);
-    CHECK(s_fake.calls[0] == 0U);
+    CHECK(records[1].result == app::BootResult::kOk);
+    CHECK(s_fake.degradeCalls == 0U);
+    CHECK(s_fake.calls[0] == steps.size() - 1U);
 }
 
 /**
@@ -288,9 +326,9 @@ template <app::ConsoleProfile Profile> void testConsoleDegrade() noexcept
         std::string_view replCalls;
     };
     constexpr std::array kFaults{
-        ConsoleFault{"power", true, false, "IAR"},
-        ConsoleFault{"power", false, false, "I"},
-        ConsoleFault{"console", false, true, "AR"},
+        ConsoleFault{"contexts", true, false, "IAR"},
+        ConsoleFault{"contexts", false, false, "I"},
+        ConsoleFault{"link", false, true, "AR"},
         ConsoleFault{"alloc", false, true, "AR"},
     };
     for (const auto &fault : kFaults) {
@@ -328,6 +366,7 @@ template <app::ConsoleProfile Profile> void testConsoleDegrade() noexcept
 int main()
 {
     testAllOk();
+    testFailureIsolation();
     testDegradeStops();
     testContinueKeepsGoing();
     testFaultInjection();

@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "AppConfig.hpp"
+#include "app/BootFaults.hpp"
 #include "board/HardwareReport.hpp"
 #include "cellular/RtcmArbiter.hpp"
 #include "core/Types.hpp"
@@ -150,6 +151,7 @@ struct HwWebStatus {
     board::ComponentState oled = board::ComponentState::kNotInstalled;
     board::ComponentState radio = board::ComponentState::kNotInstalled;
     board::ComponentState tilt = board::ComponentState::kNotInstalled;
+    uint32_t faults = 0U; // BootFault 掩码：启动失败而被跳过的组件
 
     friend constexpr bool operator==(const HwWebStatus &, const HwWebStatus &) = default;
 };
@@ -171,11 +173,13 @@ struct StatusSnapshot {
  * @brief 由原始 PN 字段与硬件比对结果构造网页 `status.hw` 快照
  * @param rawPn: 16 B 定长 PN 字段，遇首个 0 截断
  * @param report: `evaluate()` / `readHardwareReport()` 得到的比对结论
+ * @param faults: 启动失败组件的 BootFault 掩码
  * @retval 清洗后的 `hw` 状态快照（不可打印 ASCII 替换为 `?`）
  * @note 纯函数，不阻塞、不分配堆，线程/ISR 安全。
  */
 [[nodiscard]] HwWebStatus makeHwStatus(std::span<const uint8_t, board::pn::kFieldBytes> rawPn,
-                                       const board::HardwareReport &report) noexcept;
+                                       const board::HardwareReport &report,
+                                       uint32_t faults = 0U) noexcept;
 
 /**
  * @brief 将 MQTT 内部状态与配置启用位映射为网页协议状态枚举

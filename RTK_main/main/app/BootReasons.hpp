@@ -24,6 +24,7 @@ inline constexpr const char *kTaskStartTimeout = "task_start_timeout";
 
 // 执行器任务启动（Executors::startLink/startIo）
 inline constexpr const char *kLinkInit = "link_init";
+inline constexpr const char *kRadioInit = "radio_init";
 inline constexpr const char *kLinkTaskStart = "link_task_start";
 inline constexpr const char *kLinkModuleStart = "link_module_start";
 inline constexpr const char *kIoInit = "io_init";

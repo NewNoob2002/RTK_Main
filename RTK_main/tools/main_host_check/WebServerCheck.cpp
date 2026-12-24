@@ -1058,6 +1058,15 @@ void testHwFrames()
         std::string_view{frame.data(), badLen} ==
         R"({"t":"status","hw":{"pn":"1?A??","flags":129,"cellular":"not_installed","oled":"not_installed","radio":"not_installed","tilt":"not_installed"}})");
 
+    // 启动失败的组件按名称列出。
+    StatusSnapshot faultSnap{};
+    faultSnap.hw =
+        makeHwStatus(rawEmpty, repEmpty,
+                     app::faultBit(app::BootFault::kGnss) | app::faultBit(app::BootFault::kRadio));
+    const size_t faultLen = buildStatusFrame(faultSnap, &emptySnap, frame, 0U, nullptr, &hwSent);
+    assert(hwSent && std::string_view{frame.data(), faultLen}.ends_with(
+                         R"("tilt":"not_installed","faults":["gnss","radio"]}})"));
+
     // 4. 无变化省略；仅 hw 变化只发 hw。
     assert(buildStatusFrame(badSnap, &badSnap, frame, 0U, nullptr, &hwSent) == 0U);
     assert(!hwSent);
@@ -1113,7 +1122,7 @@ void testHwFrames()
     stress.fence = {.setVer = UINT32_MAX, .profileRev = UINT32_MAX, .alarm = 2U, .slot = -1};
     std::array<uint8_t, app::board::pn::kFieldBytes> rawQuotes{};
     rawQuotes.fill(static_cast<uint8_t>('"'));
-    stress.hw = makeHwStatus(rawQuotes, {.flags = 255U});
+    stress.hw = makeHwStatus(rawQuotes, {.flags = 255U}, UINT32_MAX);
 
     const size_t firstLen = buildStatusFrame(stress, nullptr, frame, 0U, nullptr, &hwSent);
     assert(firstLen > 0U && firstLen <= web::kMaxJsonBytes && !hwSent);

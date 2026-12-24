@@ -2,16 +2,19 @@
 // 线程：startLink/startIo/waitStarted/stopBootTasks 只在启动任务调用，可阻塞；
 //       模块表与配置表为静态只读存储。不分配堆。
 #include "app/App.hpp"
+#include "app/BootFaults.hpp"
 #include "app/BootReasons.hpp"
 #include "app/NetBlock.hpp"
 #include "app/SettingsBackend.hpp"
 #include "board/BoardProfile.hpp"
+#include "modules/ota/OtaRuntime.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <span>
 
 #include "esp_err.h"
+#include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "SppServerStorage.h"
@@ -158,8 +161,10 @@ constexpr rtos::ExecutorConfig kLinkConfig{
                 vTaskDelete(nullptr);
                 return;
             }
+            // 蓝牙未能启动而继续运行时没有 SPP 事件可等，按无 SPP 路径处理。
             if ((app::s_app.bootMode == app::board::BootMode::kNormal) &&
-                (app::s_app.radioMode == app::RadioMode::kBluetooth)) {
+                (app::s_app.radioMode == app::RadioMode::kBluetooth) &&
+                app::s_app.linkExecutor->moduleOk(app::id(app::ModuleKind::kBtLink))) {
                 app::s_app.bt_link.wait(maxMs);
             } else if (maxMs != 0U) {
                 // 无 SPP 时仍让 MQTT 投递打断空闲等待，保留板级等待上限。
@@ -188,6 +193,34 @@ bool modulesReady(const rtos::Executor &executor, fw::ExecutorId id) noexcept
     return true;
 }
 
+/**
+ * @brief 检查链路执行器能否承担公共功能：身份与存储必须就绪，射频失败时视能否回落决定
+ * @retval nullptr 可以继续启动；其他模块失败由 moduleFaults 上报，不影响启动
+ * @retval 非空 需要停机并回落的原因
+ * @note 仅启动任务调用，非 ISR，不阻塞。
+ */
+const char *linkBlocker() noexcept
+{
+    const auto ready = [](app::ModuleKind kind) noexcept {
+        return app::s_app.linkExecutor->moduleOk(app::id(kind));
+    };
+    if (!ready(app::ModuleKind::kStorage) || !ready(app::ModuleKind::kSystem)) {
+        return app::boot_reason::kLinkInit;
+    }
+    if (app::s_app.bootMode != app::board::BootMode::kNormal) {
+        return nullptr;
+    }
+    const bool bluetooth = app::s_app.radioMode == app::RadioMode::kBluetooth;
+    if (ready(bluetooth ? app::ModuleKind::kBtLink : app::ModuleKind::kWeb)) {
+        return nullptr;
+    }
+    // 新镜像首次启动就没有射频时交给 OTA 回滚；其余情况先换另一种射频，都不行才无射频运行。
+    const bool pending =
+        app::ota::partitionState(esp_ota_get_running_partition()) == ESP_OTA_IMG_PENDING_VERIFY;
+    return (pending || app::bootFallbackRadio().has_value()) ? app::boot_reason::kRadioInit
+                                                             : nullptr;
+}
+
 } // namespace
 
 namespace app {
@@ -201,11 +234,51 @@ void bindExecutors() noexcept
 #endif
 }
 
-bool waitStarted(uint32_t bits) noexcept
+std::optional<RadioMode> bootFallbackRadio() noexcept
+{
+#if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
+    if (s_app.bootMode == board::BootMode::kNormal && !s_app.recoveryMode) {
+        return fallbackRadio({s_app.radioMode, s_app.radioReason});
+    }
+#endif
+    return std::nullopt;
+}
+
+uint32_t moduleFaults() noexcept
+{
+    struct Entry {
+        ModuleKind kind;
+        BootFault fault;
+    };
+    constexpr std::array kEntries{
+        Entry{ModuleKind::kStorage, BootFault::kStorage},
+        Entry{ModuleKind::kBtLink, BootFault::kRadio},
+        Entry{ModuleKind::kWeb, BootFault::kRadio},
+        Entry{ModuleKind::kRtcm, BootFault::kRtcm},
+        Entry{ModuleKind::kIndicator, BootFault::kIndicator},
+        Entry{ModuleKind::kPower, BootFault::kPower},
+        Entry{ModuleKind::kOled, BootFault::kOled},
+        Entry{ModuleKind::kDebug, BootFault::kDebug},
+    };
+    uint32_t faults = 0U;
+    for (const auto &module : activeModules()) {
+        if (module.executor != kLinkConfig.id || s_app.linkExecutor->moduleOk(module.id)) {
+            continue;
+        }
+        for (const auto &entry : kEntries) {
+            if (id(entry.kind) == module.id) {
+                faults |= faultBit(entry.fault);
+            }
+        }
+    }
+    return faults;
+}
+
+bool waitStarted(uint32_t bits, uint32_t timeoutMs) noexcept
 {
     const TickType_t begin = xTaskGetTickCount();
     while ((s_app.bootArrived.load(std::memory_order_acquire) & bits) != bits) {
-        if ((xTaskGetTickCount() - begin) >= pdMS_TO_TICKS(5000U)) {
+        if ((xTaskGetTickCount() - begin) >= pdMS_TO_TICKS(timeoutMs)) {
             return false;
         }
         vTaskDelay(1U);
@@ -219,20 +292,20 @@ const char *startLink(std::span<StackType_t> linkStack, uint32_t &launched) noex
     config.idleWaitMs = board::linkIdleWaitMs(board::current().powerHold);
     const auto initialized = s_app.linkExecutor->init(config, activeModules(),
                                                       app::viewOf(s_app.linkStorage, linkStack));
-    const bool btMode =
-        (s_app.bootMode == board::BootMode::kNormal) && (s_app.radioMode == RadioMode::kBluetooth);
-    if (!fw::isOk(initialized) || !modulesReady(*s_app.linkExecutor, kLinkConfig.id) ||
-        (btMode && !s_app.data.systemStatus.read().btReady)) {
+    if (!fw::isOk(initialized)) {
         return boot_reason::kLinkInit;
+    }
+    if (const char *blocker = linkBlocker(); blocker != nullptr) {
+        return blocker;
     }
     if (!fw::isOk(s_app.linkExecutor->start())) {
         return boot_reason::kLinkTaskStart;
     }
     launched |= taskBit(BootTask::kLink);
-    if (!waitStarted(1U) || !modulesReady(*s_app.linkExecutor, kLinkConfig.id)) {
+    if (!waitStarted(taskBit(BootTask::kLink), kCoreStartWaitMs)) {
         return boot_reason::kLinkModuleStart;
     }
-    return nullptr;
+    return linkBlocker(); // 模块 start 也可能失败，任务就绪后再核对一次。
 }
 
 #if RTK_GNSS_ENABLED
@@ -247,7 +320,8 @@ const char *startIo(std::span<StackType_t> ioStack, uint32_t &launched) noexcept
         return boot_reason::kIoTaskStart;
     }
     launched |= taskBit(BootTask::kIo);
-    if (!waitStarted(2U) || !modulesReady(*s_app.ioExecutor, kIoConfig.id)) {
+    if (!waitStarted(taskBit(BootTask::kIo), kOptionalStartWaitMs) ||
+        !modulesReady(*s_app.ioExecutor, kIoConfig.id)) {
         return boot_reason::kIoModuleStart;
     }
     return nullptr;
@@ -277,7 +351,8 @@ const char *startNet(std::span<StackType_t> netStack, std::span<uint8_t> netBloc
         return boot_reason::kNetTaskStart;
     }
     launched |= taskBit(BootTask::kNet);
-    if (!waitStarted(taskBit(BootTask::kNet)) || !modulesReady(*s_app.netExecutor, kNetConfig.id)) {
+    if (!waitStarted(taskBit(BootTask::kNet), kOptionalStartWaitMs) ||
+        !modulesReady(*s_app.netExecutor, kNetConfig.id)) {
         return boot_reason::kNetModuleStart;
     }
     return nullptr;
