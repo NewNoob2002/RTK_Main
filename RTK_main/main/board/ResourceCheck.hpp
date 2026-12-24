@@ -27,13 +27,17 @@ enum class Issue : uint8_t {
     kI2cMismatch,
 };
 
+/** @brief 默认控制台 UART0 发送与接收引脚。 */
+inline constexpr int kDefaultConsoleTxGpio = 1;
+inline constexpr int kDefaultConsoleRxGpio = 3;
+
 /** @brief 芯片封装、PSRAM 开关与控制台串口约束。 */
 struct Limits {
     ChipPackage package = ChipPackage::kD0wd;
     bool psram = false;
     int consoleUart = 0;
-    int consoleTxGpio = 1;
-    int consoleRxGpio = 3;
+    int consoleTxGpio = kDefaultConsoleTxGpio;
+    int consoleRxGpio = kDefaultConsoleRxGpio;
 };
 
 /**
