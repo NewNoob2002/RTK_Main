@@ -60,6 +60,8 @@
 
 ### 2.3 启动顺序：两段加载
 
+引脚覆盖按 [ADR-0032 §3](ADR-0032-product-provisioning.md#3-引脚产品默认值加受限覆盖) 在 NVS 就绪且判定 PN 后结算。待确认覆盖的失败先于普通 BootGuard 档位，三次失败停用后进入首次配置且不切槽。
+
 1. banner 之后、分配之前新增 `stepEarlyConfig`：初始化两个 NVS 分区，读 `boot.*`、`gnss.port.*`、`dbg.*` 到 `BootConfig`，逐项校验，
    越界值用缺省并打 W。
 2. 启动失败计数 `boot.fails`：进 `stepEarlyConfig` 时 +1，`boot done` 时清 0；连续 ≥3 次〔提议：阈值 3〕 → 本次忽略用户配置用缺省启动，

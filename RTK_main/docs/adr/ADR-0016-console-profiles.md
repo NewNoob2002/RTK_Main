@@ -84,6 +84,8 @@ ADR-0015（P2 板级识别）。
 - factory 密钥机制（只防误操作，不是安全边界，ADR-0009 §2.10）；量产密钥值由发布构建在本地叠加文件里设置，不进仓库。
 - 任务优先级/核心/栈、分区表、NVS 键、蓝牙名。
 
+已解锁的工厂控制台可用 `factory pins` 查看引脚状态、`factory pins set <编号=GPIO,...> [confirm]` 保存、`factory pins clear` 清除。与网页工厂页共用校验，重启后生效，编号见 [网页协议 §12](../web/ws-protocol.md#12-工厂引脚覆盖adr-0032-第-7-项)。
+
 ## 3 实测（D1，2026-11-19，P2 v1.41；镜像为实际 bin，空闲堆取启动横幅 `boot done … heap`）
 
 | 构建 | DRAM 静态 | Flash code | Flash data | 镜像 | 启动后空闲堆 |
