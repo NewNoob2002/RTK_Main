@@ -14,6 +14,7 @@ inline constexpr const char *kBindGnss = "bind:gnss";
 inline constexpr const char *kBindWeb = "bind:web";
 inline constexpr const char *kBindWebOta = "bind:web_ota";
 inline constexpr const char *kBindOled = "bind:oled";
+inline constexpr const char *kBindN2k = "bind:n2k";
 inline constexpr const char *kRollbackSppInUse = "rollback:spp_in_use";
 
 // 模块初始化步骤（BootFlow）

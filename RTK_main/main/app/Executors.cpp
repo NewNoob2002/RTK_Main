@@ -263,6 +263,7 @@ uint32_t moduleFaults() noexcept
         Entry{ModuleKind::kPower, BootFault::kPower},
         Entry{ModuleKind::kOled, BootFault::kOled},
         Entry{ModuleKind::kDebug, BootFault::kDebug},
+        Entry{ModuleKind::kN2k, BootFault::kN2k},
     };
     uint32_t faults = 0U;
     for (const auto &module : activeModules()) {
@@ -389,6 +390,9 @@ void stopBootTasks(uint32_t launched) noexcept
     if (normal && !s_app.recoveryMode && s_app.net.present() && !fw::isOk(s_app.net.stopBoot())) {
         s_app.bootArena.setDegradedReason(boot_reason::kStopNet);
     }
+#endif
+#if RTK_N2K_ENABLED
+    s_app.n2k.stopBoot();
 #endif
     if (normal && (s_app.radioMode == RadioMode::kBluetooth) &&
         (spp_server_stop_boot() != ESP_OK)) {

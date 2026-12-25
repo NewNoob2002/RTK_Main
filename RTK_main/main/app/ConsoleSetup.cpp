@@ -26,6 +26,9 @@
 #if RTK_OLED_ENABLED
 #include "modules/oled/OledCmds.hpp"
 #endif
+#if RTK_N2K_ENABLED
+#include "modules/n2k/N2kModule.hpp"
+#endif
 #include "modules/ota/OtaCmds.hpp"
 #include "rtos/EspStatus.hpp"
 
@@ -267,7 +270,8 @@ bool registerCommandTables() noexcept
 {
     constexpr auto kNames = console_registration::commandNames(
         kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled,
-        RTK_CELLULAR_ENABLED != 0, RTK_OLED_ENABLED != 0, RTK_FENCE_ENABLED != 0);
+        RTK_CELLULAR_ENABLED != 0, RTK_OLED_ENABLED != 0, RTK_FENCE_ENABLED != 0,
+        RTK_N2K_ENABLED != 0);
     static_assert(kNames.size() + 1U <= cli::kMaxCmds); // 另有 CLI 内置 help。
     constexpr auto kEnabled = [names = kNames](std::string_view name) {
         return isEnabled(names, name);
@@ -301,6 +305,9 @@ bool registerCommandTables() noexcept
         kEnabled("fence") ? &fenceCmds : nullptr,
 #endif
         kEnabled("ca") ? &ca::commands : nullptr,
+#if RTK_N2K_ENABLED
+        kEnabled("n2k") ? &n2kCmds : nullptr,
+#endif
     };
     // 命令表地址在 init 后不可变；handler 经 phase 原子门控。
     size_t used = 0U;
@@ -331,7 +338,8 @@ bool registerVerbGroups() noexcept
             : ExecPrivilege::kRestricted);
     constexpr auto kNames = console_registration::verbGroupNames(
         kConsoleProfile, RTK_GNSS_ENABLED, FW_TRACE_ENABLED, kWifiConfigEnabled, kWsConsoleEnabled,
-        RTK_CELLULAR_ENABLED != 0, RTK_OLED_ENABLED != 0, RTK_FENCE_ENABLED != 0);
+        RTK_CELLULAR_ENABLED != 0, RTK_OLED_ENABLED != 0, RTK_FENCE_ENABLED != 0,
+        RTK_N2K_ENABLED != 0);
     constexpr auto kGroup = [names = kNames](const char *name, const char *summary, auto verbs) {
         return isEnabled(names, name) ? VerbGroupDef{name, summary, verbs} : VerbGroupDef{};
     };
@@ -366,6 +374,9 @@ bool registerVerbGroups() noexcept
         kGroup("fence", "local geofence store and alarms", &fenceVerbs),
 #endif
         kGroup("ca", "imported certificate status", &ca::verbs),
+#if RTK_N2K_ENABLED
+        kGroup("n2k", "NMEA 2000 CAN bus status and self-test", &n2kVerbs),
+#endif
     };
     for (const auto &group : kVerbGroups) {
         if (group.verbs == nullptr) {

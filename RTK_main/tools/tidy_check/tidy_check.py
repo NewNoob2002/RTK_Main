@@ -70,7 +70,7 @@ OWNED_ROOTS = ("components", "main", "test/nvs_store")
 # 自有源文件中不参与产品构建的子目录段（组件内测试、生成物）。
 SKIP_SEGMENTS = ("test", "golden")
 # 经核验的第三方上游源码目录前缀（只豁免具体上游子目录，避免后续自有胶水代码静默绕过门禁，ROL1-07）。
-VENDORED_PREFIXES = ("components/third_party/wououi/",)
+VENDORED_PREFIXES = ("components/third_party/wououi/", "components/third_party/nmea2000/")
 
 # 冻结的 test/host/CMakeLists.txt 不编译 device_proto/DemuxFrame.cpp（该文件由 t13_host_check 目标链接），
 # 因此它在 host 编译数据库里没有条目；按 job 构造规则回落到 ESP 数据库（该文件属于 device_proto 组件，
@@ -178,6 +178,10 @@ def main():
                     help="test/gnss 全驱动构建目录（需要 compile_commands.json）")
     ap.add_argument("--nvs-build", default="builds/qa-nvs-store",
                     help="test/nvs_store 主机构建目录（需要 compile_commands.json）")
+    ap.add_argument("--n2k-build", default="builds/n2k",
+                    help="test/n2k 主机构建目录（需要 compile_commands.json）")
+    ap.add_argument("--esp-n2k-build", default="builds/esp32-4m",
+                    help="启用 RTK_N2K_ENABLE 的 ESP-IDF 构建目录（如 esp32-4m）")
     ap.add_argument("--test-app-build", default="builds/rtk_pure-esp32",
                     help="T15 测试应用的 esp32 构建目录；不存在时跳过并提示")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
@@ -189,6 +193,7 @@ def main():
     host_db = ROOT / args.host_build
     gnss_db = ROOT / args.gnss_build
     nvs_db = ROOT / args.nvs_build
+    n2k_db = ROOT / args.n2k_build
     host_cc = host_db / "compile_commands.json"
     if not host_cc.is_file():
         print(f"ERROR: 缺少 {host_db}/compile_commands.json", file=sys.stderr)
@@ -197,6 +202,7 @@ def main():
         host_files = db_files(host_db)
         gnss_files = db_files(gnss_db)
         nvs_files = db_files(nvs_db)
+        n2k_files = db_files(n2k_db)
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -206,6 +212,11 @@ def main():
         try:
             esp_db = Path(tmp) / "esp"
             esp_files = make_esp_db(ROOT / args.idf_build, esp_db)
+            esp_n2k_db, esp_n2k_files = None, set()
+            esp_n2k_build = ROOT / args.esp_n2k_build
+            if (esp_n2k_build / "compile_commands.json").is_file():
+                esp_n2k_db = Path(tmp) / "esp-n2k"
+                esp_n2k_files = make_esp_db(esp_n2k_build, esp_n2k_db)
             app_db, app_files = None, set()
             app_build = ROOT / args.test_app_build
             if (app_build / "compile_commands.json").is_file():
@@ -225,7 +236,7 @@ def main():
                 return host_db
             return esp_db
 
-        esp_like = {esp_db} if app_db is None else {esp_db, app_db}
+        esp_like = {d for d in (esp_db, esp_n2k_db, app_db) if d is not None}
 
         def add(path, is_c, extra_checks=(), db=None):
             if path.relative_to(ROOT).as_posix() in EXCLUDED:
@@ -252,10 +263,14 @@ def main():
         # gnss：test/gnss 全驱动数据库，包含 IDF 未启用的 ComNav。
         for p in sources("components/gnss/src/**/*.cpp"):
             add(p, False, db=gnss_db)
-        # ESP 侧其余自有源：main（递归）、cli、spp_server、rtos、nvs_store。
+        # n2k：test/n2k 主机数据库。
+        for p in sources("components/n2k/src/**/*.cpp"):
+            add(p, False, db=n2k_db)
+        # ESP 侧其余自有源：main（递归；p2-4m 裁剪掉的 n2k 源回落 esp_n2k_db）、cli、spp_server、rtos、nvs_store。
         for p in sources("main/**/*.cpp", "components/cli/src/*.cpp",
                          "components/spp_server/*.cpp", "components/rtos/*.cpp"):
-            add(p, False, db=esp_db)
+            chosen_esp = esp_db if str(p.resolve()) in esp_files or esp_n2k_db is None else esp_n2k_db
+            add(p, False, db=chosen_esp)
         for p in sources("components/spp_server/*.c", "components/nvs_store/*.c"):
             add(p, True, C_EXTRA_CHECKS["esp"], db=esp_db)
         if app_db is not None:
@@ -264,8 +279,8 @@ def main():
             for p in sources("test_apps/rtk_pure/main/*.c"):
                 add(p, True, C_EXTRA_CHECKS["app_test"], db=app_db)
 
-        files_by_db = {host_db: host_files, gnss_db: gnss_files, nvs_db: nvs_files, esp_db: esp_files,
-                       app_db: app_files}
+        files_by_db = {host_db: host_files, gnss_db: gnss_files, nvs_db: nvs_files, n2k_db: n2k_files,
+                       esp_db: esp_files, esp_n2k_db: esp_n2k_files, app_db: app_files}
         missing = [str(j[0].relative_to(ROOT)) for j in jobs
                    if str(j[0].resolve()) not in files_by_db[j[1]]]
         if missing:

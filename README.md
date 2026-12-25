@@ -28,7 +28,7 @@ RTK_Main/
 | 项 | 值 |
 | --- | --- |
 | 芯片 | ESP32 经典款（Xtensa LX6 双核）；Flash、最低芯片版本与 PSRAM 按产品族规定（ADR-0032）：`p2-4m` 为 4 MB、rev ≥ 1.0、无 PSRAM；`esp32-4m` 为 4 MB、无 PSRAM、默认关闭 4G 与 OLED；`esp32-8m` 为 8 MB、rev ≥ 3.0、启用 caps-only PSRAM（未检测到继续启动） |
-| 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；`esp32-8m` 仅含 DEV 档测试板 `00`（无外设）；`esp32-4m` 含 S20（CAN 接口验证板，未上实机） |
+| 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；`esp32-8m` 仅含 DEV 档测试板 `00`（无外设，支持 `n2k selftest` TWAI 回环验证）；`esp32-4m` 含 S20（CAN 接口验证板，已接入 `n2k` 组件，未上实机） |
 | 产品识别 | 各产品族统一按 PN 管理，不读 GPIO35：`esp32-4m` / `esp32-8m` 按 PN 主型号选择 `Profile`；`p2-4m` 编译期默认 P2，启动后核对 PN。没有有效 PN 时自动打开配置热点，在网页工厂页写入 PN、SN 与硬件版本；已写过 SN 的 P2 照常启动并告警（ADR-0032） |
 | GNSS | UART2 RX16/TX17；支持 Unicore UM980/UM982、u-blox、ComNav、Optisens CM680，启动时自动探测 |
 | 蓝牙 | Bluedroid 经典蓝牙 SPP，最多 2 个会话；设备名 `<产品>-<SN>`，如 `P2-B5F2` |
@@ -60,6 +60,7 @@ RTK_Main/
 | `rtos` | C++ | FreeRTOS 封装与启动内存池 |
 | `gnss` | C++ | 接收机驱动类层次与控制器 |
 | `cellular` | C++ | EC600U AT 引擎、蜂窝链路状态机与 NTRIP 客户端 |
+| `n2k` | C++ | NMEA 2000 节点身份派生、8 类 GNSS PGN 编码与协议栈封装（封装 `ttlappalainen/NMEA2000` 4.25.1 核心子集，不依赖 ESP） |
 | `settings` | C++ | 设置注册表与设置服务 |
 | `web_proto` | C++ | 网页 WebSocket JSON 协议 |
 | `cli` | C++ | 控制台 |

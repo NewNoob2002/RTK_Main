@@ -11,3 +11,5 @@ CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 # 仅通过 heap_caps_malloc(..., MALLOC_CAP_SPIRAM) 显式分配 PSRAM，
 # 保持标准 malloc、BootArena、任务栈、DMA 与 ISR 数据在内部 RAM。
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+# esp32-8m 兼作验证平台（ADR-0032），编入 NMEA 2000 以支持组帧与 TWAI 自测回环。
+CONFIG_RTK_N2K_ENABLE=y

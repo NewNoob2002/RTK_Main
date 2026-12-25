@@ -51,6 +51,9 @@ struct BootBuffers {
     std::span<StackType_t> oledStack{};
     std::span<uint8_t> oledFb{};
 #endif
+#if RTK_N2K_ENABLED
+    std::span<uint8_t> n2kBlock{};
+#endif
 };
 
 /**

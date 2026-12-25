@@ -55,6 +55,7 @@ PURE_COMPONENTS = frozenset({
     "device_proto",
     "gnss",
     "link_core",
+    "n2k",
     "settings",
     "stream_demux",
     "web_proto",
@@ -72,6 +73,7 @@ ALLOWED_COMPONENT_DEPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "device_proto": (frozenset({"stream_demux", "app_fw"}), frozenset()),
     "gnss": (frozenset({"stream_demux", "app_fw"}), frozenset()),
     "link_core": (frozenset({"device_proto", "app_fw"}), frozenset()),
+    "n2k": (frozenset({"app_fw", "gnss"}), frozenset({"third_party"})),
     "nvs_store": (frozenset({"nvs_flash", "log", "app_fw"}), frozenset()),
     "rtos": (
         frozenset({"device_proto", "app_fw", "freertos", "esp_timer", "log", "esp_system"}),
@@ -91,6 +93,7 @@ PURE_HOST_TEST_MAP: dict[str, str] = {
     "device_proto": "test/host",
     "gnss": "test/gnss",
     "link_core": "test/host",
+    "n2k": "test/n2k",
     "settings": "test/settings",
     "stream_demux": "test/stream_demux",
     "web_proto": "test/web_proto",

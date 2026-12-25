@@ -177,15 +177,16 @@ void checkPowerHold() noexcept
 void checkProfileSnapshot(const Profile &actual, const Profile &expected) noexcept
 {
     const auto &[aId, aName, aProduct, aHwVer, aBatAdc, aGnss, aHold, aKey, aCharger, aOled,
-                 aCellular, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] = actual;
+                 aCellular, aCan, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] = actual;
     const auto &[eId, eName, eProduct, eHwVer, eBatAdc, eGnss, eHold, eKey, eCharger, eOled,
-                 eCellular, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] = expected;
+                 eCellular, eCan, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] = expected;
 
     CHECK(aId == eId);
     CHECK(aName != nullptr && eName != nullptr && std::string_view{aName} == eName);
     CHECK(aProduct != nullptr && eProduct != nullptr && std::string_view{aProduct} == eProduct);
     CHECK(aHwVer != nullptr && eHwVer != nullptr && std::string_view{aHwVer} == eHwVer);
     CHECK(aBatAdc == eBatAdc);
+    CHECK(aCan.txGpio == eCan.txGpio && aCan.rxGpio == eCan.rxGpio);
 
     {
         const auto &[aUart, aRx, aTx, aPwr, aPwrHigh, aRecvPort] = aGnss;

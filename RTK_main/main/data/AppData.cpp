@@ -63,6 +63,9 @@ void DataCenter::init() noexcept
     systemMode.bindLock(lock);
     powerStatus.bindLock(lock);
     oledStatus.bindLock(lock);
+#if RTK_N2K_ENABLED
+    n2kStatus.bindLock(lock);
+#endif
     bindNetSlots(lock);
     otaProgress.bindLock(lock);
     pairPolicy.bindLock(lock);

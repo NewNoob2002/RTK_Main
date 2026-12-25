@@ -27,6 +27,21 @@ set(fence_enabled ON)
 if(DEFINED CONFIG_RTK_FENCE_ENABLE AND NOT CONFIG_RTK_FENCE_ENABLE)
     set(fence_enabled OFF)
 endif()
+set(n2k_enabled OFF)
+set(n2k_priv_requires n2k esp_driver_twai)
+set(n2k_board_sources "")
+if(NOT CMAKE_SCRIPT_MODE_FILE)
+    if(CONFIG_RTK_N2K_ENABLE)
+        set(n2k_enabled ON)
+        set(n2k_board_sources "board/TwaiBus.cpp")
+    else()
+        set(n2k_priv_requires "")
+    endif()
+endif()
+set(tp_priv_requires third_party)
+if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT oled_enabled AND NOT n2k_enabled)
+    set(tp_priv_requires "")
+endif()
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     include(${CMAKE_CURRENT_LIST_DIR}/../cmake/product_family.cmake)
@@ -81,6 +96,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/fence/")
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/web/WebFence\\.cpp$")
         list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/net/MqttFence\\.cpp$")
+    endif()
+    if(NOT n2k_enabled)
+        list(FILTER module_sources EXCLUDE REGEX "(^|/)modules/n2k/")
     endif()
     # ADR-0017 §4：关闭 Wi-Fi 配置模式时不编译 web 模块、不嵌入页面、不链入 Wi-Fi（G3-idf-wifi-off）。
     if(NOT web_config_enabled)
@@ -142,6 +160,7 @@ idf_component_register(
          "board/I2cBus.cpp"
          "board/Charger.cpp"
          ${oled_board_sources}
+         ${n2k_board_sources}
          "board/BatteryAdc.cpp"
          "board/PowerLogic.cpp"
          "data/AppData.cpp"
@@ -153,7 +172,7 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../components/link_core/private_include" "../components/gnss/private_include"
                       "../components/device_proto/private_include"
-    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_timer esp_adc esp_driver_i2c esp_psram bt mbedtls ${oled_priv_requires} web_proto ${web_priv_requires}
+    PRIV_REQUIRES app_update esp_app_format bootloader_support espcoredump esp_timer esp_adc esp_driver_i2c esp_psram bt mbedtls ${tp_priv_requires} ${n2k_priv_requires} web_proto ${web_priv_requires}
     REQUIRES app_fw settings device_proto link_core rtos spp_server nvs_store cli stream_demux gnss cellular console esp_system esp_hw_support esp_driver_gpio esp_driver_uart freertos log
     EMBED_FILES ${web_embed_files})
 
@@ -169,11 +188,16 @@ set(rtk_fence_def 0)
 if(fence_enabled)
     set(rtk_fence_def 1)
 endif()
+set(rtk_n2k_def 0)
+if(n2k_enabled)
+    set(rtk_n2k_def 1)
+endif()
 # ADR-0032 §5：以编译定义提供组件开关宏，避免在 AppConfig.hpp 新增 #define 并触发 clang-tidy 宏白名单扩充。
 target_compile_definitions(${COMPONENT_LIB} PUBLIC
     RTK_CELLULAR_ENABLED=${rtk_cellular_def}
     RTK_OLED_ENABLED=${rtk_oled_def}
-    RTK_FENCE_ENABLED=${rtk_fence_def})
+    RTK_FENCE_ENABLED=${rtk_fence_def}
+    RTK_N2K_ENABLED=${rtk_n2k_def})
 
 if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
   if(cellular_enabled AND NOT "${CONFIG_RTK_MQTT_CA_PEM}" STREQUAL "")

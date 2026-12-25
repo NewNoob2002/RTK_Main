@@ -53,15 +53,23 @@ ALLOWED_ELF_SYMBOLS = frozenset({
     "typeinfo name for std::exception",
 })
 
-# 必须出现在 map「Archive member included」段中的拉入边：成员 -> (引用方后缀, 引用符号)。
+# 必须出现在 map「Archive member included」段中的拉入边：成员 -> 允许的 (引用方后缀, 引用符号) 集合。
 # 白名单符号存在时，这条链必须完整成立，否则说明来源已变化，需要重新裁决。
+# 启用 RTK_N2K_ENABLE 的产品族（esp32-4m/esp32-8m）链接已授权第三方 ttlappalainen/NMEA2000 4.25.1，
+# 该库仅在 Open() 初始化分配工作缓冲，链接顺序早于 libnvs_flash.a 时可先拉入同一组 new_opv.o/new_op.o。
 REQUIRED_EDGES = {
-    "libstdc++.a(new_opvnt.o)": ("libnvs_flash.a(nvs_encrypted_partition.cpp.obj)", "_ZnajRKSt9nothrow_t"),
-    "libstdc++.a(eh_catch.o)": ("libstdc++.a(new_opvnt.o)", "__cxa_begin_catch"),
-    "libstdc++.a(new_opv.o)": ("libstdc++.a(new_opvnt.o)", "_Znaj"),
-    "libstdc++.a(new_op.o)": ("libstdc++.a(new_opv.o)", "_Znwj"),
-    "libstdc++.a(bad_alloc.o)": ("libstdc++.a(new_op.o)", "_ZTVSt9bad_alloc"),
-    "libstdc++.a(eh_exception.o)": ("libstdc++.a(bad_alloc.o)", "_ZNSt9exceptionD2Ev"),
+    "libstdc++.a(new_opvnt.o)": {("libnvs_flash.a(nvs_encrypted_partition.cpp.obj)", "_ZnajRKSt9nothrow_t")},
+    "libstdc++.a(eh_catch.o)": {("libstdc++.a(new_opvnt.o)", "__cxa_begin_catch")},
+    "libstdc++.a(new_opv.o)": {
+        ("libstdc++.a(new_opvnt.o)", "_Znaj"),
+        ("libthird_party.a(NMEA2000.cpp.obj)", "_Znaj"),
+    },
+    "libstdc++.a(new_op.o)": {
+        ("libstdc++.a(new_opv.o)", "_Znwj"),
+        ("libthird_party.a(NMEA2000.cpp.obj)", "_Znwj"),
+    },
+    "libstdc++.a(bad_alloc.o)": {("libstdc++.a(new_op.o)", "_ZTVSt9bad_alloc")},
+    "libstdc++.a(eh_exception.o)": {("libstdc++.a(bad_alloc.o)", "_ZNSt9exceptionD2Ev")},
 }
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -258,10 +266,10 @@ def main():
         # 3. 白名单符号存在时，拉入链必须与裁决时一致。
         if elf_hits & ALLOWED_ELF_SYMBOLS:
             edges = parse_archive_edges(map_path)
-            for member, (want_ref, want_sym) in REQUIRED_EDGES.items():
+            for member, allowed_refs in REQUIRED_EDGES.items():
                 got = edges.get(member)
-                if got != (want_ref, want_sym):
-                    failures.append(f"拉入链不符：{member} 期望由 {want_ref} ({want_sym}) 引入，实际 {got}")
+                if got not in allowed_refs:
+                    failures.append(f"拉入链不符：{member} 期望由 {sorted(allowed_refs)} 引入，实际 {got}")
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

@@ -145,7 +145,9 @@ void checkRegistryAndTestBoard() noexcept
         if (s20 != nullptr) {
             CHECK(s20->gnss.uart == 2 && s20->gnss.rxGpio == 9 && s20->gnss.txGpio == 10);
             CHECK(s20->gnss.receiverPort == 2U && s20->gnss.powerGpio == -1);
-            CHECK(s20->features == 0U && s20->safeOutputs.empty());
+            CHECK(s20->can.txGpio == 22 && s20->can.rxGpio == 21);
+            CHECK(hasFeature(*s20, Feature::kCan) && !hasFeature(*s20, Feature::kDualAntenna));
+            CHECK(s20->safeOutputs.empty());
             CHECK(s20->powerHold.kind == HoldKind::kNone);
         }
         // CAN 版与 RS232 版共用同一 Profile，量产档也接受。

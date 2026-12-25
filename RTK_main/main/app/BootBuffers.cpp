@@ -5,6 +5,10 @@
 #if RTK_CELLULAR_ENABLED
 #include "app/NetBlock.hpp"
 #endif
+#if RTK_N2K_ENABLED
+#include "app/N2kBlock.hpp"
+#include "modules/n2k/N2kModule.hpp"
+#endif
 
 #include <array>
 #include <bit>
@@ -66,6 +70,38 @@ AppContext &self() noexcept
         "web.frames", WebModule::kTotalFrames, out.webFrames, alignof(web_cfg::WebFrame)));
 }
 #endif
+
+/**
+ * @brief 绑定可选外设（OLED 与 NMEA 2000）的启动期外供缓冲
+ * @param normal: 是否正常启动模式
+ * @param bufs: 启动缓冲视图
+ * @retval nullptr 无需绑定或绑定成功
+ * @retval 非空 绑定失败诊断原因
+ * @note 仅启动任务单线程调用，非 ISR。
+ */
+[[nodiscard]] const char *bindPeripheralBootBuffers(bool normal, const BootBuffers &bufs) noexcept
+{
+    static_cast<void>(normal);
+    static_cast<void>(bufs);
+#if RTK_OLED_ENABLED
+    if (board::hasFeature(board::current(), board::Feature::kOled) &&
+        (board::current().oled.i2cPort >= 0) &&
+        !fw::isOk(self().oled.bindStorage({bufs.oledStack, bufs.oledFb}))) {
+        return boot_reason::kBindOled;
+    }
+#endif
+#if RTK_N2K_ENABLED
+    if (N2kModule::shouldActivate(normal, self().recoveryMode, self().firstConfig, board::current(),
+                                  self().bootPn)) {
+        N2kBlock *n2kBlock = constructN2kBlock(bufs.n2kBlock);
+        if (n2kBlock == nullptr) {
+            return boot_reason::kBindN2k;
+        }
+        self().n2k.bindRuntime(*n2kBlock);
+    }
+#endif
+    return nullptr;
+}
 
 } // namespace
 
@@ -216,6 +252,14 @@ bool allocateBootBuffers(BootBuffers &out, const rtos::BootAllocatorOps *ops) no
         return failAlloc("oled.fb");
     }
 #endif
+#if RTK_N2K_ENABLED
+    const bool hasN2k = N2kModule::shouldActivate(normal, self().recoveryMode, self().firstConfig,
+                                                  board::current(), self().bootPn);
+    if (hasN2k && !fw::isOk(self().bootArena.allocArray<uint8_t>(
+                      "n2k.block", sizeof(N2kBlock), out.n2kBlock, alignof(N2kBlock)))) {
+        return failAlloc("n2k.block");
+    }
+#endif
     return true;
 }
 // NOLINTEND(readability-function-size, readability-function-cognitive-complexity)
@@ -269,19 +313,17 @@ const char *bindBootBuffers(const BootBuffers &bufs) noexcept
 #endif
     }
 #endif
-#if RTK_OLED_ENABLED
-    if (board::hasFeature(board::current(), board::Feature::kOled) &&
-        (board::current().oled.i2cPort >= 0) &&
-        !fw::isOk(self().oled.bindStorage({bufs.oledStack, bufs.oledFb}))) {
-        return boot_reason::kBindOled;
-    }
-#endif
-    return nullptr;
+    return bindPeripheralBootBuffers(normal, bufs);
 }
 
 void rollbackBootBindings(BootBuffers &bufs, const char *reason) noexcept
 {
     const bool normal = self().bootMode == board::BootMode::kNormal;
+#if RTK_N2K_ENABLED
+    if (auto *n2kBlock = self().n2k.unbindRuntime(); n2kBlock != nullptr) {
+        n2kBlock->~N2kBlock();
+    }
+#endif
 #if RTK_OLED_ENABLED
     self().oled.unbindStorage();
 #endif

@@ -46,6 +46,13 @@ enum class Feature : uint16_t {
     kLeds = 1U << 6U,
     kRadio = 1U << 7U,
     kSd = 1U << 8U,
+    kCan = 1U << 9U,
+    kDualAntenna = 1U << 10U,
+};
+
+struct CanPins {
+    int txGpio = -1;
+    int rxGpio = -1;
 };
 
 struct GnssPins {
@@ -124,6 +131,7 @@ struct Profile {
     ChargerPins charger{};
     OledPins oled{};
     CellularPins cellular{};
+    CanPins can{};
     IndicatorPins led{};
     IndicatorPins motor{};
     IndicatorPins beeper{};

@@ -25,6 +25,7 @@ enum class Issue : uint8_t {
     kUartRange,
     kUartDuplicate,
     kI2cMismatch,
+    kCanMismatch,
 };
 
 /** @brief 默认控制台 UART0 发送与接收引脚。 */
@@ -267,7 +268,7 @@ struct I2cBus {
 [[nodiscard]] constexpr bool fieldsCovered(const Profile &profile) noexcept
 {
     [[maybe_unused]] const auto &[id, name, product, hardware, battery, gnss, hold, key, charger,
-                                  oled, cellular, led, motor, beeper, safe, features, radio] =
+                                  oled, cellular, can, led, motor, beeper, safe, features, radio] =
         profile;
     [[maybe_unused]] const auto &[gUart, gRx, gTx, gPower, gHigh, gPort] = gnss;
     [[maybe_unused]] const auto &[hKind, hLatch, hKey, hSense, hOnMv, hTimeout] = hold;
@@ -275,6 +276,7 @@ struct I2cBus {
     [[maybe_unused]] const auto &[cPort, cSda, cScl, cAddr, cReg02, cReg03] = charger;
     [[maybe_unused]] const auto &[oPort, oSda, oScl, oPower, oAddr, oRotated] = oled;
     [[maybe_unused]] const auto &[mUart, mRx, mTx, mPwren] = cellular;
+    [[maybe_unused]] const auto &[canTx, canRx] = can;
     [[maybe_unused]] const auto &[iGpio, iHigh] = led;
     return true;
 }
@@ -307,17 +309,26 @@ template <Issue I, int Gpio, int Uart> struct AssertAccepted {
         profile.batteryAdcGpio,
         profile.gnss.rxGpio,
         profile.cellular.rxGpio,
+        profile.can.rxGpio,
         profile.powerHold.senseGpio,
         profile.powerKey.keyDetectGpio,
         profile.powerKey.usbDetectGpio,
         profile.powerKey.chgStatGpio,
     };
-    const std::array uartTx{profile.gnss.txGpio, profile.cellular.txGpio};
+    const std::array uartTx{profile.gnss.txGpio, profile.cellular.txGpio, profile.can.txGpio};
     const std::array outputs{
         profile.gnss.powerGpio,       profile.cellular.pwrenGpio, profile.oled.powerGpio,
         profile.powerHold.latch.gpio, profile.powerHold.keyGpio,  profile.led.gpio,
         profile.motor.gpio,           profile.beeper.gpio,
     };
+
+    const bool canPartial =
+        (profile.can.txGpio == detail::kUnused) != (profile.can.rxGpio == detail::kUnused);
+    if (canPartial) {
+        const int pin =
+            profile.can.txGpio != detail::kUnused ? profile.can.txGpio : profile.can.rxGpio;
+        return Finding{Issue::kCanMismatch, pin, detail::kUnused};
+    }
 
     detail::Tracker tracker{};
     Finding found = detail::checkUarts(profile, limits);

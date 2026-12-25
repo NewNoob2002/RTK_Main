@@ -30,6 +30,9 @@
 #include "def/LinkDef.hpp"
 #include "def/NetDef.hpp"
 #include "def/NetLostConfig.hpp"
+#if RTK_N2K_ENABLED
+#include "def/N2kDef.hpp"
+#endif
 #include "def/PairPolicy.hpp"
 #include "def/SpeakerControl.hpp"
 #include "cellular/RtcmArbiter.hpp"
@@ -48,6 +51,9 @@ namespace app::data {
 /** 零初值延迟槽包装：静态存储落 .bss，在 DataCenter::init() 时原地构造并绑定锁（ADR-0011 §7）。 */
 template <typename T> class ZeroInitSlot {
 public:
+    static_assert(std::is_trivially_copyable_v<T>, "ZeroInitSlot<T> 需要可平凡拷贝的 T");
+    static_assert(sizeof(T) <= fw::kMaxSlotBytes, "ZeroInitSlot<T> 过大会拉长临界区");
+
     constexpr ZeroInitSlot() noexcept = default;
     /**
      * @brief 构造延迟槽并绑定跨任务锁
@@ -56,10 +62,10 @@ public:
      */
     void bindLock(fw::LockOps lock) noexcept
     {
-        if (!slot_.has_value()) {
-            slot_.emplace();
+        lock_ = lock;
+        if (!value_.has_value()) {
+            value_.emplace();
         }
-        slot_->bindLock(lock);
     }
     /**
      * @brief 更新槽内容；未绑定锁前自动原地构造（与 fw::Slot 单测行为一致）
@@ -68,10 +74,9 @@ public:
      */
     void write(const T &value) noexcept
     {
-        if (!slot_.has_value()) {
-            slot_.emplace();
-        }
-        slot_->write(value);
+        const fw::LockGuard guard(lock_);
+        value_.emplace(value);
+        ++version_;
     }
     /**
      * @brief 读取槽快照，未构造时返回零初值
@@ -80,7 +85,8 @@ public:
      */
     [[nodiscard]] T read() const noexcept
     {
-        return slot_.has_value() ? slot_->read() : T{};
+        const fw::LockGuard guard(lock_);
+        return value_.has_value() ? *value_ : T{};
     }
     /**
      * @brief 读取槽快照，未构造时返回零初值
@@ -90,11 +96,29 @@ public:
      */
     [[nodiscard]] T read(uint32_t &versionOut) const noexcept
     {
-        if (!slot_.has_value()) {
+        const fw::LockGuard guard(lock_);
+        if (!value_.has_value()) {
             versionOut = 0U;
             return T{};
         }
-        return slot_->read(versionOut);
+        versionOut = version_;
+        return *value_;
+    }
+    /**
+     * @brief 将槽内容直接拷贝到调用方缓冲，避免在调用栈上为大对象产生额外临时副本
+     * @param[out] out: 接收快照的目标对象；仅返回 true 时写入
+     * @retval true 槽已构造并完成拷贝
+     * @retval false 槽尚未构造，out 保持不变
+     * @note 绑定后支持跨任务调用，内部加锁，非 ISR。
+     */
+    [[nodiscard]] bool readInto(T &out) const noexcept
+    {
+        const fw::LockGuard guard(lock_);
+        if (!value_.has_value()) {
+            return false;
+        }
+        out = *value_;
+        return true;
     }
     /**
      * @brief 读取槽版本号
@@ -103,13 +127,14 @@ public:
      */
     [[nodiscard]] uint32_t version() const noexcept
     {
-        return slot_.has_value() ? slot_->version() : 0U;
+        const fw::LockGuard guard(lock_);
+        return value_.has_value() ? version_ : 0U;
     }
 
 private:
-    static_assert(std::is_trivially_destructible_v<fw::Slot<T>>,
-                  "Slot must be trivially destructible");
-    std::optional<fw::Slot<T>> slot_{};
+    fw::LockOps lock_{};
+    std::optional<T> value_{};
+    uint32_t version_ = 0U;
 };
 
 /** 裁剪模块使用的零开销占位槽：保持读者无需条件编译，不占 .bss。 */
@@ -193,6 +218,9 @@ struct DataCenter {
     fw::Slot<OledStatus> oledStatus{};
 #else
     [[no_unique_address]] EmptySlot<OledStatus> oledStatus{};
+#endif
+#if RTK_N2K_ENABLED
+    ZeroInitSlot<N2kStatus> n2kStatus{};
 #endif
     fw::Slot<CaTimeDecision> caTime{}; // kLink 单写，控制台只读。
 #if RTK_CELLULAR_ENABLED
