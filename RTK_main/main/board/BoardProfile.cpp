@@ -116,11 +116,11 @@ const Profile *byId(BoardId id) noexcept
     return nullptr;
 }
 
-const Profile &byRevision(const Profile &product, std::string_view revision) noexcept
+const Profile *byRevision(const Profile *product, std::string_view revision) noexcept
 {
     for (const auto &profile : kRevisions) {
-        if (profile.id == product.id && revision == profile.hardwareVersion) {
-            return profile;
+        if (profile.id == product->id && revision == profile.hardwareVersion) {
+            return &profile;
         }
     }
     return product;

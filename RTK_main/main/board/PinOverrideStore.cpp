@@ -25,7 +25,7 @@ constexpr Record kInvalid{.state = State::kInvalid};
 
 struct Copy {
     std::optional<Record> record;
-    esp_err_t error;
+    esp_err_t error = ESP_OK;
 };
 
 /** @brief 打开副本所属 NVS 实例。 @param location: 副本位置。 @param mode: 模式。 @param[out] handle: 句柄。 @return NVS 结果。 */
@@ -50,7 +50,7 @@ Copy read(Location location) noexcept
     if (error != ESP_OK) {
         return {std::nullopt, error};
     }
-    auto record = decode(std::span{bytes}.first(size));
+    const auto record = decode(std::span{bytes}.first(size));
     return {record, record.has_value() ? ESP_OK : ESP_ERR_INVALID_SIZE};
 }
 

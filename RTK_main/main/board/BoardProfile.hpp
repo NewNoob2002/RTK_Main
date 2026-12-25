@@ -248,8 +248,8 @@ enum class Provision : uint8_t {
  */
 [[nodiscard]] const Profile *byId(BoardId id) noexcept;
 
-/** @brief 取得板型的硬件版本默认配置。 @param product: 产品默认配置。 @param revision: 已保存的版本。 @return 匹配版本，未登记时为产品默认值。 */
-[[nodiscard]] const Profile &byRevision(const Profile &product, std::string_view revision) noexcept;
+/** @brief 取得板型的硬件版本默认配置。 @param product: 非空的产品默认配置。 @param revision: 已保存的版本。 @return 匹配版本，未登记时为产品默认值。 */
+[[nodiscard]] const Profile *byRevision(const Profile *product, std::string_view revision) noexcept;
 
 /**
  * @brief 选择 kLink 的空闲等待上限

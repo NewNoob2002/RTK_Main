@@ -8323,7 +8323,7 @@ void pinProvision()
     using namespace board::pins;
     auto &context = appContext();
     const auto *defaults = board::byId(board::BoardId::kP2V141);
-    CHECK(defaults != nullptr && board::byRevision(*defaults, "not-registered").id == defaults->id);
+    CHECK(defaults != nullptr && board::byRevision(defaults, "not-registered") == defaults);
     const auto boot = [&](bool firstConfig = false,
                           board::BootMode mode = board::BootMode::kNormal) {
         context.boardProfile = defaults;

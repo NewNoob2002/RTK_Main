@@ -253,7 +253,7 @@ int cmdPins(void *, int argc, char **argv) noexcept
     if (!requireUnlocked()) {
         return cli::kCmdFail;
     }
-    auto &app = appContext();
+    const auto &app = appContext();
     if (argc == 1) {
         return showPins(app);
     }
@@ -264,7 +264,7 @@ int cmdPins(void *, int argc, char **argv) noexcept
     const std::string_view verbText{args[1]};
     const bool clear = verbText == "clear" && argc == 2;
     const bool confirm = argc == 4 && std::string_view{args[3]} == "confirm";
-    if (!clear && (verbText != "set" || (argc != 3 && !confirm))) {
+    if (!clear && (verbText != "set" || (args.size() != kThreeArgs && !confirm))) {
         return cli::fail("usage: factory pins [set <f=gpio,...> [confirm]|clear]");
     }
     board::pins::Items items{};

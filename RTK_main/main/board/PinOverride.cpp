@@ -10,7 +10,8 @@ namespace app::board::pins {
 namespace {
 
 constexpr uint8_t kVersion = 1U;
-constexpr size_t kHeader = 4U;
+constexpr size_t kCountOffset = 3U;
+constexpr size_t kHeader = kCountOffset + 1U;
 constexpr size_t kCrcBytes = sizeof(uint32_t);
 constexpr uint8_t kGpioLimit = 39U;
 constexpr std::array kStrapping{0, 2, 5, 12, 15};
@@ -36,9 +37,8 @@ bool number(std::string_view text, unsigned &value) noexcept
     if (text.empty()) {
         return false;
     }
-    const char *end = &text.back() + 1;
-    const auto parsed = std::from_chars(text.data(), end, value);
-    return parsed.ec == std::errc{} && parsed.ptr == end;
+    const auto parsed = std::from_chars(text.begin(), text.end(), value);
+    return parsed.ec == std::errc{} && parsed.ptr == text.end();
 }
 
 /** @brief 转换资源冲突类型。 @param issue: 查验结果。 @return 协议错误码。 */
@@ -58,6 +58,21 @@ Error toError(resource::Issue issue) noexcept
     default:
         return Error::kConflict;
     }
+}
+
+/** @brief 将合成配置中的资源冲突归因到覆盖项。 @param profile: 合成配置。 @param items: 覆盖项。 @param limits: 实际封装。 @return 有冲突的项或成功。 */
+Status checkProfile(const Profile &profile, const Items &items,
+                    const resource::Limits &limits) noexcept
+{
+    const auto found = resource::check(profile, limits);
+    const auto targets = fields(profile);
+    for (size_t i = 0U; found.gpio >= 0 && i < items.size(); ++i) {
+        if (items[i] != kAbsent && *targets[i] == found.gpio) {
+            // 功能编号不超过 kMaxItems。
+            return {toError(found.issue), static_cast<uint8_t>(i + 1U), found.gpio};
+        }
+    }
+    return {toError(found.issue), 0U, found.gpio};
 }
 
 } // namespace
@@ -183,29 +198,22 @@ Status compose(const Profile &defaults, Items &items, const resource::Limits &li
         }
         *targets[i] = pin;
     }
-    const auto found = resource::check(out, limits);
-    for (size_t i = 0U; found.gpio >= 0 && i < items.size(); ++i) {
-        if (items[i] != kAbsent && *targets[i] == found.gpio) {
-            // 功能编号不超过 kMaxItems。
-            return {toError(found.issue), static_cast<uint8_t>(i + 1U), found.gpio};
-        }
-    }
-    return {toError(found.issue), 0U, found.gpio};
+    return checkProfile(out, items, limits);
 }
 
 size_t encode(const Record &record, Bytes &out) noexcept
 {
-    auto bytes = std::span{out};
+    const auto bytes = std::span{out};
     bytes[0] = kVersion;
     bytes[1] = static_cast<uint8_t>(record.state); // State 的底层类型为 uint8_t。
     bytes[2] = record.attempts;
-    bytes[3] = 0U;
+    bytes[kCountOffset] = 0U;
     size_t offset = kHeader;
     for (size_t i = 0U; i < record.items.size(); ++i) {
         if (record.items[i] != kAbsent) {
             bytes[offset++] = static_cast<uint8_t>(i + 1U); // 功能编号不超过 kMaxItems。
             bytes[offset++] = static_cast<uint8_t>(record.items[i] - 1U); // 非空值减一还原 GPIO。
-            ++bytes[3];
+            ++bytes[kCountOffset];
         }
     }
     const uint32_t crc = proto::crc32(bytes.first(offset));
@@ -233,13 +241,13 @@ std::optional<Record> decode(std::span<const uint8_t> bytes) noexcept
         return Record{.state = State::kInvalid};
     }
     constexpr auto kLastState = static_cast<uint8_t>(State::kInvalid); // 枚举底层为 uint8_t。
-    if (bytes[0] != kVersion || bytes[1] > kLastState || bytes[3] > kMaxItems ||
-        bytes.size() != kHeader + bytes[3] * 2U + kCrcBytes) {
+    if (bytes[0] != kVersion || bytes[1] > kLastState || bytes[kCountOffset] > kMaxItems ||
+        bytes.size() != kHeader + bytes[kCountOffset] * 2U + kCrcBytes) {
         return std::nullopt;
     }
     const auto state = static_cast<State>(bytes[1]);
     const bool empty = state == State::kNone || state == State::kInvalid;
-    if (empty != (bytes[3] == 0U) || bytes[2] > boot_guard::kSafeThreshold ||
+    if (empty != (bytes[kCountOffset] == 0U) || bytes[2] > boot_guard::kSafeThreshold ||
         (state != State::kPending && bytes[2] != 0U)) {
         return std::nullopt;
     }
