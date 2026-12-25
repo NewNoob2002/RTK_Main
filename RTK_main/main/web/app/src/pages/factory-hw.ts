@@ -11,23 +11,35 @@ import type { PageContext } from "./context";
 import { deviceReady, requestMessage } from "./system";
 
 const HW = "factory.hw_rev";
+const PN = "factory.pn";
 
-/** Explains why the receiver started in first configuration; hidden on a normal start. */
+/** Explains why the receiver started in first configuration, then asks for a restart once a new PN is read back. */
 export function setupNotice(ctx: PageContext) {
     const { store, scope, lang } = ctx;
     const notice = alert({ title: t(lang, "setupTitle") });
     const el = h("div", {}, [notice.el]);
+    let session = store.get("hello");
+    let initial: unknown;
 
-    /** Follows the reason reported by the current session. */
+    /** Follows the reason reported by the current session and the PN confirmed by the receiver. */
     function render(): void {
-        const reason = store.get("hello")?.setup;
+        const hello = store.get("hello");
+        if (hello !== session) { session = hello; initial = undefined; }
+        const reason = hello?.setup;
         el.hidden = !reason;
+        const pn = store.get("config")[PN];
+        // "empty" is known from hello, so a PN seen after a page reload still counts as written.
+        initial ??= reason === "empty" ? "" : pn;
+        if (pn && pn !== initial) {
+            notice.update({ title: t(lang, "setupSaved"), tone: "info" });
+            return;
+        }
         const cause = reason === "empty" ? "setupEmpty" : reason === "unsupported" ? "setupUnsupported"
             : reason === "malformed" ? "setupMalformed" : "setupUnreadable";
         notice.update({ title: t(lang, "setupTitle") + " " + t(lang, cause) + " " + t(lang, "setupHelp"), tone: "warn" });
     }
 
-    scope.add(store.subscribe("hello", render));
+    for (const slice of ["hello", "config"] as const) scope.add(store.subscribe(slice, render));
     render();
     return { el };
 }

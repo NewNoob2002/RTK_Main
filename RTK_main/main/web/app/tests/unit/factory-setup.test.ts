@@ -46,6 +46,22 @@ it("shows the first-configuration reason only when the receiver reports one", ()
     expect(new Set(texts).size).toBe(4);
 });
 
+it("asks for a restart once a new PN is read back", () => {
+    const blank = session("empty");
+    const first = setupNotice(blank.ctx);
+    blank.emit({ t: "config", "factory.pn": "" });
+    expect(first.el.textContent).not.toContain("PN 已保存");
+    blank.emit({ t: "config", "factory.pn": "0000000000000" });
+    expect(first.el.textContent).toContain("PN 已保存");
+
+    const wrong = session("unsupported");
+    const second = setupNotice(wrong.ctx);
+    wrong.emit({ t: "config", "factory.pn": "1121170900030" });
+    expect(second.el.textContent).not.toContain("PN 已保存");
+    wrong.emit({ t: "config", "factory.pn": "0000000000000" });
+    expect(second.el.textContent).toContain("PN 已保存");
+});
+
 it("writes hw_rev only after a valid edit and follows the device readback", async () => {
     const { ctx, sent, emit } = session("empty");
     const panel = hardwareCard(ctx);

@@ -194,6 +194,7 @@ export const enB = {
     setupMalformed: "The saved PN is malformed.",
     setupUnsupported: "This firmware does not support the main model in the saved PN.",
     setupUnreadable: "The PN could not be read.",
+    setupSaved: "PN saved. Write the serial number and hardware version, then restart the receiver.",
     setupHelp: "Unlock, write the PN, serial number and hardware version, then restart.",
     hwRev: "Hardware version",
     hwRevConfirmed: "Saved hardware version",

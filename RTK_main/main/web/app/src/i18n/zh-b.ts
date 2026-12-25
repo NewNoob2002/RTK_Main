@@ -196,6 +196,7 @@ export const zhB = {
     setupMalformed: "已保存的 PN 格式不正确。",
     setupUnsupported: "本固件不支持已保存 PN 中的主型号。",
     setupUnreadable: "PN 读取失败。",
+    setupSaved: "PN 已保存。写完序列号和硬件版本后，请重启设备。",
     setupHelp: "请解锁后写入 PN、序列号和硬件版本，再重启设备。",
     hwRev: "硬件版本",
     hwRevConfirmed: "已保存的硬件版本",
