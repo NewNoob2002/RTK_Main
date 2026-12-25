@@ -68,7 +68,7 @@
 | `batteryAdcGpio` | 电池电压 ADC1 脚，-1 = 无（B3：P2 GPIO34） |
 | `powerKey` | 按键、USB 检测、STAT 脚及有效电平（B2/B3） |
 | `charger` | I2C 端口/引脚/地址与 REG02[5:0]、REG03 目标值，`i2cPort=-1` = 无充电芯片（B2/B3） |
-| `can` | TWAI TX/RX GPIO（-1 = 无 CAN 收发器；S20 为 TX=GPIO22、RX=GPIO21，编译期资源检查要求成对填写） |
+| `can` | TWAI TX/RX GPIO（-1 = 无 CAN 收发器；S20 为 TX=GPIO22、RX=GPIO21，编译期资源检查要求成对填写；`board::resource::checkPin()` 提供按产品族封装/PSRAM 约束的单脚校验，供 `n2k selftest` 等运行期诊断复用并允许无收发器单脚回环） |
 | `features` | 位掩码：`kCellular`、`kOled`、`kImu`、`kCharger`、`kBeeper`、`kMotor`、`kLeds`、`kRadio`、`kSd`、`kCan`、`kDualAntenna` |
 
 - 引脚类 Kconfig（`RTK_GNSS_RX_GPIO`、`RTK_GNSS_TX_GPIO`、`RTK_GNSS_POWER_GPIO`、`RTK_GNSS_POWER_ACTIVE_HIGH`）删除，
