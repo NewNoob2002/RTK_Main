@@ -1,0 +1,29 @@
+# FC1 实施报告
+分支 / 提交：`feat/first-config` `378da120`；基线：`docs/adr0032-refresh@95206297`（PR #45）
+
+## 改动
+- 板级识别：取消 GPIO35 读取与 `matchById`。`p2-4m` 编译期默认 P2，以便在读 NVS 之前做电源保持，启动后核对 PN；其他产品族仍按 PN 选型。
+- 首次配置：`decideProvision()` 按产品族、PN 状态与是否有 SN 判定。需要配置时强制开热点，且不因空闲关闭。P2 已有 SN 或存储读取出错时照常启动并告警，避免客户设备失去蓝牙。
+- `factory.hw_rev`：与 PN 同区双副本存储，最长 12 字符，空值使用板型默认版本。控制台为 `factory hw <version|clear>`；OLED、手机协议与 `status sys` 优先使用已写入的值。
+- 恢复模式下允许改写 PN 与 `hw_rev`，否则写错的 PN 无法更正。
+- 网页：首次配置时登录后进入工厂页，显示原因；PN 回读成功后提示重启；新增硬件版本卡片。
+
+## 验证
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 主机门禁（`--skip-idf`） | PASS，48/48 | `builds/gates-host.log` |
+| IDF 门禁（`--only-idf`） | PASS，31/31 | `builds/gates-idf.log` |
+| G5b clang-tidy | PASS，221 个文件 0 条 | `builds/gates-tidy.log` |
+| CI | 见 PR | — |
+| HIL | 8 MB 板通过，断电项部分验证，P2 `NOT_RUN` | `docs/reports/HIL-FC1.md` |
+
+## 白名单与预算变更
+无。
+
+## 文档影响
+已更新 ADR-0011、0015、0017、0018、0020、0022、0032、`docs/web/ws-protocol.md`、README 与任务卡。`phone_protocol.md` 为冻结文件且帧格式不变，未改，提交说明已写 `Doc-Impact` 豁免。
+
+## 未完成与风险
+- P2 实机 `NOT_RUN`，建议合入前或发布前在 P2 v1.41 上验证电池供电启动与电源保持。
+- E1 台架板不再自动识别，须以 `CONFIG_RTK_BOARD_E1_DEVKIT=y` 单独构建。
+- 手机协议 0x01 的硬件版本字段仍为 8 字节，更长的 `hw_rev` 在该帧中会被截断。

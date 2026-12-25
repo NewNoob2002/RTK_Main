@@ -1,5 +1,5 @@
 # 任务卡 FC1 — 首次配置模式与 `hw_rev`（ADR-0032 第 4 项）
-状态：执行中（2026-12-24 用户批准开工）
+状态：已实现，待复审（2026-12-24 用户批准开工）；报告 `docs/reports/FC1.md`、`docs/reports/HIL-FC1.md`
 分支：`feat/first-config`（独立 worktree）
 
 ## 目标
