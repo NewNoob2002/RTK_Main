@@ -10,7 +10,8 @@
 | `sim/` | MQTT v1.1 设备模拟器：多 SN、10×40 槽、版本号、8 条幂等缓存、分页、60 s 事务超时、LWT/离线、本地改写与报警注入、故障注入；HTTP 控制口 |
 | `conformance/` | 双向一致性工具：`device`（测设备，本工具扮服务器）/ `server`（测服务器，本工具扮设备）；文本 + JSON 报告 |
 | `src/` | **fence-svc**：REST + WebSocket 推送、SQLite（Node 内置 `node:sqlite`）、MQTT / ThingsBoard 传输、登录/会话/限速、凭证打码 |
-| `web/` | Vite + Leaflet（在线 OSM 瓦片）前端，无框架，全部用 `textContent` 渲染（防 XSS） |
+| `web/` | Vite + Leaflet（在线 OSM 瓦片）前端，无框架，全部用 `textContent` 渲染（防 XSS）；NTRIP / HTTP(S) / MQTT 页含按设备连接诊断与事件筛选 |
+| `cert-lab/` | 证书实验与按设备诊断后端（Python `asyncio`，独立任务提交）：提供 NTRIP (2101/2102) 上游转接与模拟源、HTTP(S) (28080/28443) TLS 负向证书切换、mosquitto 日志跟踪，并通过 `/api/status` 返回 `diag` 诊断数据与事件日志 |
 | `accounts/` | 可选的设备 MQTT 账户服务（Python 标准库），与 broker 同机运行，供网页创建、重置、删除账户 |
 | `test/e2e/` | Playwright(系统 Chrome) 端到端脚本 |
 
@@ -55,6 +56,7 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `RECONCILE_INTERVAL_MS` | 300000 | 周期性对账；0 关闭 |
 | `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
 | `ACCOUNT_SVC_URL` / `ACCOUNT_SVC_TOKEN` | 空 | 设备 MQTT 账户服务地址与令牌；留空时网页不显示账户功能 |
+| `CERT_LAB_URL` / `CERT_LAB_USER` / `CERT_LAB_PASS` | 空 / admin / 空 | 证书实验后端（`cert-lab/`）管理口地址与 Basic Auth 凭证；配置后在网页开放 NTRIP、HTTP(S) 证书实验与 NTRIP / HTTP(S) / MQTT 按设备连接诊断 |
 | `DEVICE_MQTT_HOST` / `DEVICE_MQTT_PORT` | 空 / 8883 | 网页提示给设备填写的 broker 地址 |
 | `FENCE_SPEC_DIR` | 自动查找 | 协议目录（含 `schema/`、`vectors/`、`ca3/` 和 `v1_1/`） |
 
@@ -102,6 +104,15 @@ sudo systemctl enable --now fence-accounts
 
 然后在 `.env` 设置 `ACCOUNT_SVC_URL`、`ACCOUNT_SVC_TOKEN`、`DEVICE_MQTT_HOST`，重启 fence-svc。
 fence-svc 自己的 MQTT 账户需在 broker 的 ACL 中有 `user` 段，允许读 `p2/+/resp|evt|telemetry`、读写 `p2/+/online`、写 `p2/+/req`。
+
+## 按设备连接诊断（NTRIP / HTTP(S) / MQTT）
+
+配合 `cert-lab/` 后端（由后端任务维护，配置 `CERT_LAB_URL` 启用）时，控制台的 **NTRIP 转接**、**HTTP(S) 与证书** 和 **MQTT 接入** 三个页面会展示按设备聚合的连接诊断视图：
+
+- **异常优先排序**：无应答（TCP 未确认超时）、存在未恢复错误或故障提示的设备排在最前，其次为告警提示，再到正常在线与离线设备；已恢复的历史错误会标明“曾出错 · 已恢复”。
+- **身份与识别依据**：区分设备自报 SN（`id`）、按同公网 IP 近期 MQTT 会话推测（`ip`，明确标注推测，不显示为已确认）、同 IP 多台无法确定（`ip_multi`）与未识别（`none`）。NTRIP 的 `Office` 挂载点不校验设备用户名密码，建议将设备端用户名设为 SN 以便准确识别；`RTK_AUTH` 会校验设备端认证；连接上游 Caster 的账号由 VPS 自动随机生成。
+- **会话与噪声隔离**：可按设备展开查看最近会话、时长、流量、NTRIP GGA 次数与定位质量、断开原因及排查提示；公网扫描器噪声单独汇总成一行，不混入设备列表。NTRIP/HTTP 事件表默认隐藏噪声（可切换显示），增加设备列并支持按设备筛选，自动刷新保留展开与筛选状态。
+- **旧后端兼容与异常说明**：旧版 `cert-lab` 未返回 `diag` 字段时，三页仍可正常操作基础功能并提示后端未升级；MQTT 页在 `/api/lab/status` 不可用或 `diag.mqtt_log.ok=false` 时会直接说明原因。
 
 ## API 概览（除 `/healthz`、`/api/login` 外全部需要登录，否则 401）
 
