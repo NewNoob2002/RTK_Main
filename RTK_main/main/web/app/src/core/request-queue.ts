@@ -12,7 +12,8 @@ const TABLE_MS = 33000;
 
 export type RequestResult =
     | { readonly kind: "ok"; readonly reply: Reply }
-    | { readonly kind: "error" | "rejected"; readonly err: string }
+    | { readonly kind: "error"; readonly err: string; readonly f?: number; readonly gpio?: number }
+    | { readonly kind: "rejected"; readonly err: string }
     | { readonly kind: "unknown" | "cancelled" };
 
 type Job = {
@@ -34,7 +35,7 @@ export interface BatchHooks {
 /** 只返回数据帧、不以 ack 完成的命令；alarm.profile.get 的回复类型是 alarm.profile。 */
 const DATA_REPLY: ReadonlyMap<string, string> = new Map([
     ["diag", "diag"], ["diag.tasks", "diag.tasks"], ["fence.list", "fence.list"], ["fence.get", "fence.get"],
-    ["fence.log", "fence.log"], ["alarm.profile.get", "alarm.profile"],
+    ["fence.log", "fence.log"], ["alarm.profile.get", "alarm.profile"], ["factory.pins.get", "factory.pins"],
 ]);
 
 /** Returns the command name when this request is a command. */
@@ -197,7 +198,13 @@ export class RequestQueue {
         }
         this.clock.clear(sent.timer);
         const result: RequestResult = reply.t === "ack" && !reply.ok
-            ? { kind: "error", err: reply.err ?? "failed" } : { kind: "ok", reply };
+            ? {
+                kind: "error",
+                err: reply.err ?? "failed",
+                ...(reply.f !== undefined && { f: reply.f }),
+                ...(reply.gpio !== undefined && { gpio: reply.gpio }),
+            }
+            : { kind: "ok", reply };
         this.finish(sent, isTable, result);
     }
 

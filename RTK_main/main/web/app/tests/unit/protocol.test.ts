@@ -146,4 +146,40 @@ describe("protocol decoder", () => {
         expect(decode({ t: "diag.tasks", id: 65535, task_count: 3, tasks: { task: { stack: 4096, hwm: 256 } } }).frame)
             .toMatchObject({ id: 65535, task_count: 3, tasks: { task: { stack: 4096, hwm: 256 } } });
     });
+
+    it("decodes factory.pins capabilities, snapshots, error metadata and setup reasons", () => {
+        expect(decode({
+            t: "hello", proto: 1, setup: "pins_disabled",
+            caps: { "factory.pins": { max: 14 }, "gnss.cutoff": { min: 0, max: 90 }, bad: { max: -1 } },
+        }).frame).toMatchObject({
+            setup: "pins_disabled",
+            caps: { "factory.pins": { max: 14 }, "gnss.cutoff": { min: 0, max: 90 } },
+        });
+        expect(decode({
+            t: "factory.pins", id: 9, state: "pending", applied: false,
+            items: [{ f: 1, d: 9, v: 10 }, { f: 2, d: 10 }, { f: 12, d: -1 }],
+        })).toEqual({
+            dropped: 0, truncated: 0,
+            frame: {
+                t: "factory.pins", id: 9, state: "pending", applied: false,
+                items: [{ f: 1, d: 9, v: 10 }, { f: 2, d: 10 }, { f: 12, d: -1 }],
+            },
+        });
+        expect(decode({ t: "factory.pins", id: 10, state: "none", applied: true, items: [] }).frame)
+            .toEqual({ t: "factory.pins", id: 10, state: "none", applied: true, items: [] });
+        expect(decode({ t: "ack", id: 10, ok: false, err: "pin_conflict", f: 1, gpio: 10 }).frame)
+            .toEqual({ t: "ack", id: 10, ok: false, err: "pin_conflict", f: 1, gpio: 10 });
+        for (const malformed of [
+            { t: "factory.pins", id: 1, state: "bogus", applied: false, items: [] },
+            { t: "factory.pins", id: 1, state: "none", applied: 0, items: [] },
+            { t: "factory.pins", id: 1, state: "none", applied: false, items: [{ f: 0, d: 9 }] },
+            { t: "factory.pins", id: 1, state: "none", applied: false, items: [{ f: 1, d: 9 }, { f: 1, d: 10 }] },
+            { t: "factory.pins", id: 1, state: "none", applied: false, items: [{ f: 1, d: -2 }] },
+            { t: "factory.pins", id: 1, state: "none", applied: false, items: [{ f: 1, d: 40 }] },
+            { t: "factory.pins", id: 1, state: "none", applied: false, items: [{ f: 1, d: 9, v: -1 }] },
+            { t: "factory.pins", id: 1, state: "none", applied: false, items: [{ f: 1, d: 9, v: 40 }] },
+        ]) {
+            expect(decode(malformed)).toEqual({ frame: undefined, dropped: 1, truncated: 0 });
+        }
+    });
 });
