@@ -50,7 +50,7 @@
 
 ### 2.3 配置表 `app::board::Profile`
 
-`board::current()` 在 P2 早期供电时返回产品默认表；NVS 就绪后，启动任务按 [ADR-0032 §3](ADR-0032-product-provisioning.md#3-引脚产品默认值加受限覆盖) 发布按 `hw_rev` 与已校验覆盖合成的 `Profile`，供资源规划与组件初始化使用。
+`board::current()` 在 P2 早期供电时返回产品默认表；NVS 就绪后，启动任务按 [ADR-0032 §3](ADR-0032-product-provisioning.md#3-引脚产品默认值加受限覆盖) 发布按 `hw_rev` 与已校验覆盖合成的 `Profile`，供资源规划与组件初始化使用。从未写过覆盖时，单份 NVS 存储区读不出不影响启动，仍用默认表。
 
 > 2026-12-24（ADR-0032，PP1）：每个产品的配置放在 `main/board/products/<产品>.hpp`，`BoardProfile.cpp` 只保留注册表与判定函数。
 > `main/board/ResourceCheck.hpp` 在编译期检查注册表中每个产品的引脚与串口：引脚不存在、占用 Flash/PSRAM 引脚、只能输入的引脚作输出、重复占用、串口超限或重复、I2C 引脚不一致，均编译失败并给出编号。
