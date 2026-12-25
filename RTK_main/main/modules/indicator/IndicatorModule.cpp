@@ -430,7 +430,7 @@ fw::Result IndicatorModule::init() noexcept
     if (context_ == nullptr) {
         return fw::Result::kInvalidState;
     }
-    s_driver.profile = context_->boardProfile;
+    s_driver.profile = &board::current();
     Mask available = 0U;
     if (s_driver.profile != nullptr) {
         for (size_t i = 0U; i < kPins.size(); ++i) {

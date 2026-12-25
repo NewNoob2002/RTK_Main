@@ -28,8 +28,9 @@ struct BootConfig {
     uint8_t previousFailures = 0U;
     bool safeDefaults = false;
     bool userNvsReady = false;
-    bool newerLayout = false; // 检测到高于当前固件支持的 cfg 布局版本，禁止破坏性删改未知记录
-    bool netEnable = false;   // net.enable 已确认的启动值
+    esp_err_t nvsStatus = ESP_OK; // 初始化步骤记录，板型识别与电源保持之后使用。
+    bool newerLayout = false;     // 检测到高于当前固件支持的 cfg 布局版本，禁止破坏性删改未知记录
+    bool netEnable = false;       // net.enable 已确认的启动值
 };
 
 /** @brief 记录本次启动并应用早期配置。

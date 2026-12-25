@@ -472,6 +472,24 @@ fw::Status applySafeOutputs(const Profile &profile) noexcept
     return setSafeOutputs(profile);
 }
 
+fw::Status initMovedIndicators(const Profile &defaults, const Profile &effective) noexcept
+{
+    constexpr std::array kPins{&Profile::led, &Profile::motor, &Profile::beeper};
+    auto result = fw::Status::kOk;
+    for (const auto field : kPins) {
+        const auto &pin = effective.*field;
+        if (pin.gpio >= 0 && pin.gpio != (defaults.*field).gpio) {
+            const auto err = setOutput({pin.gpio, !pin.activeHigh});
+            if (err != ESP_OK) {
+                FW_LOGE(fw::TraceCat::kSys, "board indicator GPIO%d failed: %s", pin.gpio,
+                        esp_err_to_name(err));
+                result = fw::Status::kIoError;
+            }
+        }
+    }
+    return result;
+}
+
 fw::Status setSafeOutputLevels(const Profile &profile) noexcept
 {
     fw::Status status = fw::Status::kOk;
@@ -508,7 +526,9 @@ fw::Status identify(const Profile *&selected) noexcept
         return fw::Status::kInvalidArg;
     }
 #endif
-    const fw::Status status = setSafeOutputs(*profile);
+    // P2 电源保持依赖上电安全电平；其余产品族到启动策略确定后才驱动输出。
+    const fw::Status status =
+        kProductFamily == ProductFamily::kP24m ? setSafeOutputs(*profile) : fw::Status::kOk;
     if (fw::isOk(status)) {
         selected = profile;
     }

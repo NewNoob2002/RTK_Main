@@ -168,17 +168,16 @@ constexpr uint16_t kThingsboardIntervalMax = 3600U;
 [[nodiscard]] bool setDeviceIdentity(const AppContext &context, std::string_view sn,
                                      core::DeviceInfo &info) noexcept
 {
-    const auto *profile = context.boardProfile;
+    const auto *profile = &board::current();
     info.product.assign(board::productName(profile));
-    const char *hardwareVersion = (profile != nullptr && profile->hardwareVersion != nullptr)
+    const char *hardwareVersion = profile->hardwareVersion != nullptr
                                       ? profile->hardwareVersion
                                       : board::Profile{}.hardwareVersion;
     const auto storedHw = context.data.hwRev.read(); // 首次配置写入的版本优先于产品默认值。
     info.hwVer.assign(storedHw[0] != '\0' ? storedHw.data() : hardwareVersion);
     info.sn.assign(sn);
     info.fwVer.assign(appVersion());
-    const bool hasRadio =
-        (profile != nullptr) && board::hasFeature(*profile, board::Feature::kRadio);
+    const bool hasRadio = board::hasFeature(*profile, board::Feature::kRadio);
     if (hasRadio) {
         info.radioType.assign(profile->radioModel);
     } else {

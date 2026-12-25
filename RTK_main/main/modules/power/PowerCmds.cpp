@@ -31,11 +31,10 @@ int cmdPowerStatus(void * /*ctx*/, int argc, char ** /*argv*/) noexcept
     }
     const auto &self = appContext();
     const PowerSnapshot snap = self.data.powerStatus.read();
-    const auto *profile = self.boardProfile;
     cli::printSection("power");
-    cli::printKv("board", "%s active=%s boot=%s on=%s",
-                 profile != nullptr ? profile->name : "unknown", snap.active ? "yes" : "no",
-                 board::bootModeName(self.bootMode), board::powerOnReasonName(self.powerOnReason));
+    cli::printKv("board", "%s active=%s boot=%s on=%s", board::current().name,
+                 snap.active ? "yes" : "no", board::bootModeName(self.bootMode),
+                 board::powerOnReasonName(self.powerOnReason));
     cli::printKv("pins", "key=%u u3_on=%u usb=%u chg=%u src=%s", snap.keyPressed ? 1U : 0U,
                  snap.u3On ? 1U : 0U, snap.usbPresent ? 1U : 0U, snap.charging ? 1U : 0U,
                  board::usbSourceName(snap.usbSource));

@@ -4,6 +4,8 @@
 #include "modules/web/WebModule.hpp"
 
 #include "modules/web/WebDiagnostics.hpp"
+#include "modules/web/WebPins.hpp"
+#include "modules/storage/StorePins.hpp"
 
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 #include "modules/ota/OtaRuntime.hpp"
@@ -422,6 +424,18 @@ bool WebModule::hasPendingAckOrBye() const noexcept
     return false;
 }
 
+/** @brief 返回首次配置原因，PN 问题优先。 @param app: 应用上下文。 @return 协议原因或空值。 */
+static std::string_view setupReason(const AppContext &app) noexcept
+{
+    if (!app.firstConfig) {
+        return {};
+    }
+    if (app.pnCheck != board::PnCheck::kMatched) {
+        return board::pnCheckName(app.pnCheck);
+    }
+    return app.pinBootState == board::pins::State::kDisabled ? "pins_disabled" : "pins_invalid";
+}
+
 bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
 {
     const bool cellular = ctx().data.netConfig.read().available;
@@ -434,8 +448,7 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
             .btName = cstrView(sys.deviceName),
             .console = kConsoleProfileName,
             .factoryUnlocked = slot.unlocked,
-            .setup = ctx().firstConfig ? std::string_view{board::pnCheckName(ctx().pnCheck)}
-                                       : std::string_view{},
+            .setup = setupReason(ctx()),
         };
         uint32_t version = 0U;
         const auto caps = ctx().data.gnssCaps.read(version);
@@ -721,8 +734,44 @@ void WebModule::handleUnlockReq(ClientSlot &client, const web::Request &req,
     sendAck(client, req.id, web::ErrorCode::kBadValue);
 }
 
+void WebModule::handlePinsCmd(ClientSlot &client, const web::Request &req) noexcept
+{
+    // 此命令仅通过配置 SoftAP 的已认证 WebSocket 到达 kLink。
+    if (!client.unlocked) {
+        sendAck(client, req.id, web::ErrorCode::kLocked);
+        return;
+    }
+    if (rt_->txMailbox.freeSlots() == 0U || client.pendingAck) {
+        sendAck(client, req.id, web::ErrorCode::kBusy);
+        return;
+    }
+    auto &out = rt_->klinkEncodeFrame->data;
+    size_t length = 0U;
+    if (req.name == "factory.pins.get") {
+        const auto *defaults = ctx().pinDefaults;
+        length = web_cfg::buildPinsFrame(
+            req.id, {defaults, board::pins::validated(defaults), ctx().pinsApplied}, out);
+    } else {
+        board::pins::Items items{};
+        bool confirm = false;
+        auto result = web_cfg::parsePinArgs(req.args, items, confirm);
+        if (result.error == board::pins::Error::kNone) {
+            result = store::setPins(ctx().pinDefaults, items, confirm);
+        }
+        length = web_cfg::buildPinsAck(req.id, result, out);
+    }
+    if (length == 0U ||
+        !enqueueTx(client.fd, client.gen, std::span<const char>{out}.first(length))) {
+        sendAck(client, req.id, web::ErrorCode::kFailed);
+    }
+}
+
 void WebModule::handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept
 {
+    if (req.name == "factory.pins.get" || req.name == "factory.pins.set") {
+        handlePinsCmd(client, req);
+        return;
+    }
     if (req.name == "tele.on" || req.name == "tele.off") {
         client.teleOn = req.name == "tele.on";
         sendAck(client, req.id, web::ErrorCode::kNone);

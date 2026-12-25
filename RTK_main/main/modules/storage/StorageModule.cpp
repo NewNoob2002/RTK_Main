@@ -22,6 +22,7 @@
 #include "modules/storage/StoreCatalog.hpp"
 #include "modules/storage/StoreKeys.hpp"
 #include "modules/storage/StoreWriteGate.hpp"
+#include "modules/storage/StorePins.hpp"
 #include "rtos/EspStatus.hpp"
 #include "sdkconfig.h"
 #include "settings/Registry.hpp"
@@ -2230,6 +2231,20 @@ void StorageModule::onCommand(const fw::Command &cmd, fw::CommandResult &result)
     }
     if (cmd.verb == kEraseUser || cmd.verb == kEraseFactory) {
         eraseForReset(cmd, result);
+        return;
+    }
+    if (cmd.verb == verb(StorageVerb::kSetPins)) {
+        board::pins::Items items{};
+        if (cmd.argLen != items.size() + 1U || cmd.args[items.size()] > 1U) {
+            result.status = fw::Result::kInvalidArg;
+            result.detail = store::packPinStatus({board::pins::Error::kBadValue});
+            return;
+        }
+        std::ranges::copy(std::span{cmd.args}.first(items.size()), items.begin());
+        const auto status = store::setPins(ctx().pinDefaults, items, cmd.args[items.size()] != 0U);
+        result.status =
+            status.error == board::pins::Error::kNone ? fw::Result::kOk : fw::Result::kInvalidArg;
+        result.detail = store::packPinStatus(status);
         return;
     }
     if (cmd.verb == verb(StorageVerb::kSaveSn)) {

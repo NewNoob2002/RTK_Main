@@ -40,6 +40,10 @@ namespace app::board {
  */
 [[nodiscard]] fw::Status applySafeOutputs(const Profile &profile) noexcept;
 
+/** @brief 以空闲电平初始化已改线的指示器输出。 @param defaults: 原板型引脚。 @param effective: 合成引脚。 @return 启动期 GPIO 初始化结果。 */
+[[nodiscard]] fw::Status initMovedIndicators(const Profile &defaults,
+                                             const Profile &effective) noexcept;
+
 /**
  * @brief 仅更新已配置安全输出引脚的电平（不重复 gpio_config，避免关机静默阶段触发 gpio conflict 告警）
  * @param profile: 已识别板型配置

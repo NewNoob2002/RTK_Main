@@ -158,8 +158,7 @@ void printSysSection() noexcept
     const uint64_t uptimeMs = (uptimeUs >= 0) ? (static_cast<uint64_t>(uptimeUs) / kUsPerMs) : 0ULL;
 
     cli::printSection("sys");
-    const auto *profile = self.boardProfile;
-    cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
+    cli::printKv("board", "%s", board::current().name);
     printHardwareStatus(data);
     cli::printKv("psram", "%s", self.psramInitialized ? "initialized" : "uninitialized");
     cli::outPrintf("  radio=%s reason=%s\n", radioModeName(self.radioMode),
@@ -250,8 +249,7 @@ void printStatusSys(const SystemStatus &system, const rtos::ExecStats &exec) noe
     const uint64_t freeKib = kibTenths(system.freeHeap);
     const uint64_t minKib = kibTenths(system.minFreeHeap);
     cli::printSection("sys");
-    const auto *profile = appContext().boardProfile;
-    cli::printKv("board", "%s", profile != nullptr ? profile->name : "unknown");
+    cli::printKv("board", "%s", board::current().name);
     cli::printKv("heap", "free=%llu.%llu KB  min=%llu.%llu KB%s",
                  static_cast<unsigned long long>(freeKib / kTenthsPerUnit),
                  static_cast<unsigned long long>(freeKib % kTenthsPerUnit),
