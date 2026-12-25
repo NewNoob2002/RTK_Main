@@ -1,6 +1,7 @@
-// HTTP / HTTPS JSON 测试服务与证书管理页：28080 明文 / 28443 TLS 1.2 模式开关、HTTP CA 下载与日志。
+// HTTP / HTTPS JSON 测试服务与证书管理页：28080 明文 / 28443 TLS 1.2 模式开关、按设备诊断、HTTP CA 下载与日志。
 import { api } from "../api.js";
 import { badge, clear, h, toast } from "../dom.js";
+import { createDiagPanel, createLabEventsCard } from "./labClients.js";
 
 const MODES: Array<[string, string, boolean]> = [
   ["off", "关闭", false],
@@ -22,7 +23,8 @@ export function httpLabPage(root: HTMLElement): () => void {
   const kpiWrap = h("div", { class: "kpi-strip" });
   const svcWrap = h("div", { class: "grid-2" });
   const caBody = h("tbody");
-  const logBody = h("tbody");
+  const eventsCard = createLabEventsCard("http", "HTTP(S) 实时请求与 TLS 握手日志", "暂无 HTTP(S) 请求日志");
+  const diagPanel = createDiagPanel("http", { onFilterDevice: (d) => eventsCard.setDeviceFilter(d) });
   let alive = true;
 
   const setService = async (name: string, payload: Record<string, unknown>): Promise<void> => {
@@ -33,6 +35,8 @@ export function httpLabPage(root: HTMLElement): () => void {
   };
 
   const render = (data: any): void => {
+    diagPanel.update(data);
+    eventsCard.update(data);
     if (!data?.configured) {
       clear(kpiWrap);
       kpiWrap.appendChild(h("div", { class: "card", text: "当前实例未配置 CERT_LAB_URL，HTTP(S) 证书实验服务不可用。" }));
@@ -99,32 +103,15 @@ export function httpLabPage(root: HTMLElement): () => void {
         ),
       );
     }
-
-    clear(logBody);
-    const evts = (data.events ?? []).filter((e: any) => String(e.service).startsWith("http")).slice().reverse();
-    if (!evts.length) {
-      logBody.appendChild(h("tr", {}, h("td", { colspan: "6", class: "muted", text: "暂无 HTTP(S) 请求日志" })));
-    }
-    for (const e of evts.slice(0, 50)) {
-      logBody.appendChild(
-        h(
-          "tr",
-          {},
-          h("td", { class: "mono", text: e.ts }),
-          h("td", { class: "mono", text: e.service }),
-          h("td", { class: "mono", text: e.peer }),
-          h("td", { class: "mono", text: e.mode }),
-          h("td", {}, badge(e.event, String(e.event).includes("FAIL") || String(e.event).includes("ERR") ? "err" : String(e.event).includes("200") ? "ok" : "pri")),
-          h("td", { class: "mono", text: e.detail }),
-        ),
-      );
-    }
   };
 
   const load = async (): Promise<void> => {
     const r = await api("GET", "/api/lab/status");
     if (!alive) return;
-    if (r.status !== 200) return toast("无法连接证书实验后端", "err");
+    if (r.status !== 200) {
+      diagPanel.update(null);
+      return toast("无法连接证书实验后端", "err");
+    }
     render(r.body);
   };
 
@@ -148,6 +135,7 @@ export function httpLabPage(root: HTMLElement): () => void {
       ),
     ),
     kpiWrap,
+    diagPanel.el,
     svcWrap,
     h(
       "div",
@@ -161,12 +149,7 @@ export function httpLabPage(root: HTMLElement): () => void {
       h("h3", { text: "快速联调命令" }),
       h("pre", { text: curlSample }),
     ),
-    h(
-      "div",
-      { class: "card" },
-      h("h3", { text: "HTTP(S) 实时请求与 TLS 握手日志" }),
-      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["时间 (UTC)", "服务", "来源", "模式", "事件", "详情"].map((t) => h("th", { text: t })))), logBody)),
-    ),
+    eventsCard.el,
   );
 
   void load();

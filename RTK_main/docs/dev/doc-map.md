@@ -36,3 +36,4 @@
 | `kconfig` | `RTK_main/main/Kconfig.projbuild`、`RTK_main/configs/*.defaults`、`RTK_main/sdkconfig.defaults*` | `README.md`、`RTK_main/docs/adr/**` | `RTK_main/tools/ci/check_kconfig_invariants.py` |
 | `gates` | `RTK_main/tools/ci/run_gates.sh`、`RTK_main/tools/ci/arch_lint.py`、`.github/workflows/*.yml` | `RTK_main/AGENTS.md`、`README.md` | `RTK_main/docs/dev/doc-map.md` |
 | `fence-srv` | `server/fence-test/protocol/**`、`server/fence-test/src/**` | `server/fence-test/README.md`、`RTK_main/docs/protocol/mqtt/**`、`RTK_main/docs/handoff/wp-fence-srv/**` | `RTK_main/docs/protocol/mqtt_fence_protocol.md`、`RTK_main/docs/handoff/mqtt-self-hosting/**` |
+| `cert-lab` | `server/fence-test/cert-lab/diag.py`、`server/fence-test/cert-lab/lab_server.py` | `server/fence-test/README.md` | `RTK_main/docs/tasks/`（归档前复核任务卡） |
