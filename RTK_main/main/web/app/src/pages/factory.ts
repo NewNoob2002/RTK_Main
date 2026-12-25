@@ -12,6 +12,7 @@ import { listen } from "../ui/components/shared";
 import { h } from "../ui/dom";
 import type { PageContext } from "./context";
 import { hardwareCard, setupNotice } from "./factory-hw";
+import { pinsCard } from "./factory-pins";
 import { partNumberCard } from "./factory-pn";
 import { deviceReady, requestMessage } from "./system";
 
@@ -189,5 +190,5 @@ export function factory(ctx: PageContext) {
     }
     render();
     return { el: h("div", { attrs: { class: "page-stack" } },
-        [setupNotice(ctx).el, panels[0]!.el, partNumberCard(ctx).el, hardwareCard(ctx).el, panels[1]!.el, confirmation.el]), controls };
+        [setupNotice(ctx).el, panels[0]!.el, partNumberCard(ctx).el, hardwareCard(ctx).el, pinsCard(ctx).el, panels[1]!.el, confirmation.el]), controls };
 }
