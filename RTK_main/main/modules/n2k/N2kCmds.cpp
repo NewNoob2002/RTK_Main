@@ -22,10 +22,10 @@
 namespace app {
 namespace {
 
-constexpr int kDefaultSelfTestTxGpio = 22;
-constexpr int kDefaultSelfTestRxGpio = 21;
+constexpr int kDefaultSelfTestGpio = 22;
 constexpr int kPgnArgc = 3;
-constexpr int kSelftestCustomArgc = 3;
+constexpr int kSelftestSingleArgc = 2;
+constexpr int kSelftestPairArgc = 3;
 constexpr uint32_t kMaxEsp32Gpio = 39U;
 constexpr uint32_t kByteMask = 0xFFU;
 constexpr int kDecimalBase = 10;
@@ -145,9 +145,9 @@ int cmdN2kPgn(void * /*ctx*/, int argc,
 }
 
 /**
- * @brief 执行 TWAI 硬件自测回环（不经外部收发器，发送合成 PGN 129025 扩展帧并校验回环）
- * @param argc: 1 使用板型默认或测试板 GPIO22/21；3 指定 tx_gpio rx_gpio
- * @param argv: 可选自定义引脚号
+ * @brief 执行 TWAI 硬件自测回环（发送合成 PGN 129025 扩展帧并校验回环）
+ * @param argc: 1 使用板型默认（有收发器）或无收发器单脚 GPIO22；2 单脚回环；3 指定 tx rx
+ * @param argv: 可选自定义引脚号（无外部收发器时须 tx == rx，经 GPIO 矩阵回环）
  * @retval 0 自测通过
  * @retval 非零 参数错误、总线已占用或回环失败
  * @note 控制台 REPL 任务调用，非 ISR。
@@ -155,35 +155,35 @@ int cmdN2kPgn(void * /*ctx*/, int argc,
 int cmdN2kSelftest(void * /*ctx*/, int argc,
                    char **argv) noexcept // NOLINT(misc-const-correctness): cli::Verb 固定签名
 {
-    if (argc != 1 && argc != kSelftestCustomArgc) {
-        return cli::fail("usage: n2k selftest [tx_gpio rx_gpio]");
+    if (argc != 1 && argc != kSelftestSingleArgc && argc != kSelftestPairArgc) {
+        return cli::fail("usage: n2k selftest [gpio | tx_gpio rx_gpio]");
     }
     if (appContext().n2k.active()) {
         return cli::fail("n2k bus is already active");
     }
     const board::Profile &profile = board::current();
-    int txGpio = profile.can.txGpio >= 0 ? profile.can.txGpio : kDefaultSelfTestTxGpio;
-    int rxGpio = profile.can.rxGpio >= 0 ? profile.can.rxGpio : kDefaultSelfTestRxGpio;
-    if (argc == kSelftestCustomArgc) {
+    const bool hasBoardCan = profile.can.txGpio >= 0 && profile.can.rxGpio >= 0;
+    int txGpio = hasBoardCan ? profile.can.txGpio : kDefaultSelfTestGpio;
+    int rxGpio = hasBoardCan ? profile.can.rxGpio : kDefaultSelfTestGpio;
+    if (argc == kSelftestSingleArgc || argc == kSelftestPairArgc) {
         if (argv == nullptr) {
             return cli::fail("invalid gpio");
         }
         const std::span<char *const> args(argv, static_cast<size_t>(argc));
         uint32_t txVal = 0U;
         uint32_t rxVal = 0U;
-        if (!parseU32(args[1], txVal) || !parseU32(args[2], rxVal) || txVal > kMaxEsp32Gpio ||
+        const char *rxArg = argc == kSelftestPairArgc ? args[2] : args[1];
+        if (!parseU32(args[1], txVal) || !parseU32(rxArg, rxVal) || txVal > kMaxEsp32Gpio ||
             rxVal > kMaxEsp32Gpio) {
             return cli::fail("invalid gpio");
         }
         txGpio = static_cast<int>(txVal);
         rxGpio = static_cast<int>(rxVal);
     }
-    // 借用板级资源检查拦截 Flash/PSRAM/只输入脚，避免在测试板上误触危险引脚。
-    board::Profile probe{};
-    probe.can = {.txGpio = txGpio, .rxGpio = rxGpio};
-    const auto checkRes =
-        board::resource::check(probe, board::resource::familyLimits(board::kProductFamily));
-    if (checkRes.issue != board::resource::Issue::kNone) {
+    // 借用板级单脚检查拦截 Flash/PSRAM/只输入脚，同时允许无收发器场景下 tx == rx 单脚回环。
+    const auto limits = board::resource::familyLimits(board::kProductFamily);
+    if (board::resource::checkPin(txGpio, true, limits).issue != board::resource::Issue::kNone ||
+        board::resource::checkPin(rxGpio, false, limits).issue != board::resource::Issue::kNone) {
         return cli::fail("unsafe gpio for current family (tx=%d rx=%d)", txGpio, rxGpio);
     }
 
@@ -204,7 +204,7 @@ int cmdN2kSelftest(void * /*ctx*/, int argc,
 constexpr std::array kN2kVerbs{
     cli::Verb{"status", nullptr, "show NMEA 2000 bus, address and PGN stats", &cmdN2kStatus},
     cli::Verb{"pgn", "<pgn|name> <period_ms>", "set PGN period (0=off, 50..60000 ms)", &cmdN2kPgn},
-    cli::Verb{"selftest", "[tx_gpio rx_gpio]", "run internal TWAI loopback self-test",
+    cli::Verb{"selftest", "[gpio | tx_gpio rx_gpio]", "run TWAI loopback self-test",
               &cmdN2kSelftest},
 };
 

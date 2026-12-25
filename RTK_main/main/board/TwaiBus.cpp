@@ -134,6 +134,58 @@ bool selfTestRxIsr(twai_node_handle_t handle, const twai_rx_done_event_data_t *e
     return woken == pdTRUE;
 }
 
+/**
+ * @brief 在已创建的自测 TWAI 节点上完成注册回调、使能、发送并校验回环帧
+ * @param node: 已创建的 TWAI 节点句柄
+ * @param txGpio: 发送引脚号（仅用于诊断日志）
+ * @param rxGpio: 接收引脚号（仅用于诊断日志）
+ * @param txFrame: 待发送测试帧
+ * @param[out] rxFrame: 接收到的回环帧
+ * @retval true 收发帧完全一致
+ * @retval false 使能、发送或接收校验失败
+ * @note 仅控制台自测调用，非 ISR。
+ */
+[[nodiscard]] bool runSelfTestExchange(twai_node_handle_t node, int txGpio, int rxGpio,
+                                       const n2k::CanFrame &txFrame,
+                                       n2k::CanFrame &rxFrame) noexcept
+{
+    const twai_event_callbacks_t cbs{
+        .on_tx_done = nullptr,
+        .on_rx_done = &selfTestRxIsr,
+        .on_state_change = nullptr,
+        .on_error = nullptr,
+    };
+    esp_err_t err = twai_node_register_event_callbacks(node, &cbs, &s_self_test);
+    if (err == ESP_OK) {
+        err = twai_node_enable(node);
+    }
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kSys, "twai selftest enable failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    s_self_test.txData = txFrame.data;
+    s_self_test.txFrame = twai_frame_t{};
+    s_self_test.txFrame.header.id = txFrame.id;
+    s_self_test.txFrame.header.ide = 1U;
+    s_self_test.txFrame.header.dlc = txFrame.len;
+    s_self_test.txFrame.buffer = s_self_test.txData.data();
+    s_self_test.txFrame.buffer_len = txFrame.len;
+    bool ok = false;
+    err = twai_node_transmit(node, &s_self_test.txFrame, kSelfTestTxTimeoutMs);
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kSys, "twai selftest tx failed: %s", esp_err_to_name(err));
+    } else if (xQueueReceive(s_self_test.queue, &rxFrame, pdMS_TO_TICKS(kSelfTestRxTimeoutMs)) !=
+               pdTRUE) {
+        FW_LOGW(fw::TraceCat::kSys, "twai selftest rx timeout (tx=%d rx=%d)", txGpio, rxGpio);
+    } else {
+        ok = (rxFrame.id == txFrame.id) && (rxFrame.len == txFrame.len) &&
+             (txFrame.len == 0U ||
+              std::memcmp(rxFrame.data.data(), txFrame.data.data(), txFrame.len) == 0);
+    }
+    static_cast<void>(twai_node_disable(node));
+    return ok;
+}
+
 } // namespace
 
 bool TwaiBus::onTxDoneIsr(twai_node_handle_t handle, const twai_tx_done_event_data_t *edata,
@@ -380,31 +432,11 @@ bool TwaiBus::runLoopbackSelfTest(int txGpio, int rxGpio, const n2k::CanFrame &t
 
     twai_node_handle_t node = nullptr;
     bool ok = false;
-    if (twai_new_node_onchip(&cfg, &node) == ESP_OK) {
-        const twai_event_callbacks_t cbs{
-            .on_tx_done = nullptr,
-            .on_rx_done = &selfTestRxIsr,
-            .on_state_change = nullptr,
-            .on_error = nullptr,
-        };
-        if (twai_node_register_event_callbacks(node, &cbs, &s_self_test) == ESP_OK &&
-            twai_node_enable(node) == ESP_OK) {
-            s_self_test.txData = txFrame.data;
-            s_self_test.txFrame = twai_frame_t{};
-            s_self_test.txFrame.header.id = txFrame.id;
-            s_self_test.txFrame.header.ide = 1U;
-            s_self_test.txFrame.header.dlc = txFrame.len;
-            s_self_test.txFrame.buffer = s_self_test.txData.data();
-            s_self_test.txFrame.buffer_len = txFrame.len;
-            if (twai_node_transmit(node, &s_self_test.txFrame, kSelfTestTxTimeoutMs) == ESP_OK &&
-                xQueueReceive(s_self_test.queue, &rxFrame, pdMS_TO_TICKS(kSelfTestRxTimeoutMs)) ==
-                    pdTRUE) {
-                ok = (rxFrame.id == txFrame.id) && (rxFrame.len == txFrame.len) &&
-                     (txFrame.len == 0U ||
-                      std::memcmp(rxFrame.data.data(), txFrame.data.data(), txFrame.len) == 0);
-            }
-            static_cast<void>(twai_node_disable(node));
-        }
+    const esp_err_t err = twai_new_node_onchip(&cfg, &node);
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kSys, "twai selftest new node failed: %s", esp_err_to_name(err));
+    } else {
+        ok = runSelfTestExchange(node, txGpio, rxGpio, txFrame, rxFrame);
         static_cast<void>(twai_node_delete(node));
     }
     vQueueDelete(s_self_test.queue);

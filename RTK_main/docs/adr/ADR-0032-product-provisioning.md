@@ -239,7 +239,7 @@ V1.2 原理图问题。S20 仅作接口验证，以下在 S30 改版时处理：
 2. PN 解析与统一组件状态，P2 只上报。（已合入，PR #37）
 3. 4G、OLED 等编译开关，建立 `esp32-4m` 与 `esp32-8m` 产品族及 CI，在测试板上启动。（已合入，PR #41；`esp32-4m` 未上实机）
 4. 首次配置模式（网页写入）与 `hw_rev`，在测试板上验收，任务卡已归档，见 `docs/PROGRESS.md`。（已合入，PR #46；8 MB 板与 P2 v1.41 验证见 `docs/reports/HIL-FC1.md`）
-5. S20 的 `Profile` 与 `n2k` 组件；协议部分可与第 3、4 项并行。（`Profile` 已登记，`n2k` 纯组件、`ttlappalainen/NMEA2000` 4.25.1 引入、`esp_twai` 驱动、S20 CAN 引脚与 `n2k` 控制台命令/回环自测已实现；S20 与 8 MB 板实机 HIL 待做。GPIO5 复位极性未在实物上核实，固件不驱动该脚。第 6–8 项未开始）
+5. S20 的 `Profile` 与 `n2k` 组件；协议部分可与第 3、4 项并行。（`Profile` 已登记，`n2k` 纯组件、`ttlappalainen/NMEA2000` 4.25.1 引入、`esp_twai` 驱动、S20 CAN 引脚与 `n2k` 控制台命令/回环自测已实现；8 MB 测试板启动与 `n2k selftest` 单脚回环 HIL 通过，见 `docs/reports/HIL-N2K-8M.md`；S20 实机 HIL 待做。GPIO5 复位极性未在实物上核实，固件不驱动该脚。第 6–8 项未开始）
 6. S20 硬件 HIL：GNSS、CAN 总线、RS232。
 7. 引脚覆盖与失败回退。
 8. ESP32-S31 技术验证，可独立进行。

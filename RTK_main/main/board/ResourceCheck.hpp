@@ -343,6 +343,19 @@ template <Issue I, int Gpio, int Uart> struct AssertAccepted {
 }
 
 /**
+ * @brief 检查单个 GPIO 在当前芯片/产品族约束下是否合法（不检查多外设重复）
+ * @param gpio: 引脚编号，-1 表示跳过
+ * @param output: true 表示需要输出/双向能力，false 表示仅输入
+ * @param limits: 芯片封装与 PSRAM 约束
+ * @retval 首个冲突；无冲突时 issue 为 Issue::kNone
+ * @note 纯 constexpr 函数，可供运行期诊断命令复用来拦截 Flash/PSRAM/只输入脚。
+ */
+[[nodiscard]] constexpr Finding checkPin(int gpio, bool output, const Limits &limits) noexcept
+{
+    return detail::checkPin(gpio, output, limits);
+}
+
+/**
  * @brief 编译期断言入口，用于在 static_assert 失败时将冲突类型与编号打印到诊断中
  * @tparam F: resource::check(...) 返回的检查结果
  * @retval true 检查通过（无冲突）
