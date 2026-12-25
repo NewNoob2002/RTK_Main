@@ -10,6 +10,7 @@
 #include "AppConfig.hpp"
 #include "app/BootConfig.hpp"
 #include "app/RadioMode.hpp"
+#include "board/BoardProfile.hpp"
 #include "fw/Atomic.hpp"
 #include "data/AppData.hpp"
 #if RTK_GNSS_ENABLED
@@ -110,7 +111,9 @@ struct AppContext {
     settings::Service settings{};
     rtos::BootArena bootArena{};
     BootConfig bootConfig{};
-    bool recoveryMode = false;                           // 启动任务在 earlyConfig 写入，随后只读。
+    bool recoveryMode = false; // 启动任务在 earlyConfig 写入，随后只读。
+    bool firstConfig = false;  // 启动任务在 radio 步骤写入，随后只读；真时只开配置热点。
+    board::PnCheck pnCheck = board::PnCheck::kReadError; // 同上。
     board::BootMode bootMode = board::BootMode::kNormal; // 启动任务在 power 步骤写入，随后只读。
     board::PowerOnReason powerOnReason = board::PowerOnReason::kUnknown; // 启动任务写入，随后只读。
     RadioMode radioMode = RadioMode::kBluetooth; // 启动任务在绑定上下文前写入，随后只读。

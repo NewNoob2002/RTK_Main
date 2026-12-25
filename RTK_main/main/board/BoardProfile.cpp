@@ -11,7 +11,6 @@
 #if defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
 #include "board/products/TestBoard.hpp"
 #elif !defined(CONFIG_RTK_FAMILY_ESP32_4M) || !CONFIG_RTK_FAMILY_ESP32_4M
-#include "board/products/E1DevKit.hpp"
 #include "board/products/P2V141.hpp"
 #endif
 
@@ -28,7 +27,6 @@ constexpr std::array<Profile, 0U> kProfiles{};
 #else
 constexpr std::array kProfiles{
     products::kP2V141,
-    products::kE1DevKit,
 };
 #endif
 
@@ -39,6 +37,7 @@ struct PnBinding {
 };
 
 constexpr std::array kPnBindings{
+    PnBinding{pn::main_model::kP2, BoardId::kP2V141, false},
     PnBinding{pn::main_model::kTestBoard, BoardId::kTestBoard, true},
 };
 
@@ -74,19 +73,9 @@ std::span<const Profile> profiles() noexcept
     return kProfiles;
 }
 
-const Profile *matchById(uint32_t mv) noexcept
-{
-    for (const Profile &profile : kProfiles) {
-        if (profile.idMinMv != 0U && mv >= profile.idMinMv && mv <= profile.idMaxMv) {
-            return &profile;
-        }
-    }
-    return nullptr;
-}
-
 const Profile *matchByPn(const pn::PartNumber &part, bool allowDev) noexcept
 {
-    if (!usesPnIdentification() || part.state != pn::ParseState::kValid) {
+    if (part.state != pn::ParseState::kValid) {
         return nullptr;
     }
     for (const PnBinding &binding : kPnBindings) {

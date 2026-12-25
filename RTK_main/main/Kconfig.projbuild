@@ -7,7 +7,7 @@ menu "RTK_main"
             产品族决定芯片封装、Flash、PSRAM 与编入的组件，由 configs/family-*.defaults 选定，不单独修改。
 
         config RTK_FAMILY_P2_4M
-            bool "p2-4m (P2, 4 MB flash, GPIO35 board ID)"
+            bool "p2-4m (P2, 4 MB flash, board by PN)"
 
         config RTK_FAMILY_ESP32_4M
             bool "esp32-4m (S20 class, 4 MB flash, identified by PN)"
@@ -33,20 +33,6 @@ menu "RTK_main"
         default y
         help
             关闭则不编译 fence 模块，手机与网页的围栏请求回“不支持”（ADR-0032 §5）。
-
-    choice RTK_BOARD
-        prompt "Board profile"
-        default RTK_BOARD_AUTO
-
-        config RTK_BOARD_AUTO
-            bool "Identify using GPIO35"
-
-        config RTK_BOARD_FORCE_E1_DEVKIT
-            bool "Force E1 DevKit (bench only)"
-
-        config RTK_BOARD_FORCE_P2_V141
-            bool "Force P2 v1.41 (bench only)"
-    endchoice
 
     config RTK_POWER_OFF_PRESS_MS
         int "Power key long-press threshold (ms)"

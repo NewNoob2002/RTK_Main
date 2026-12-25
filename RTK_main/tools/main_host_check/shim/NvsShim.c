@@ -2,6 +2,7 @@
 // 非线程安全：测试场景按单线程顺序调用，够用；不参与固件。
 
 #include "NvsStore.h"
+#include "NvsStoreHwRev.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -553,6 +554,40 @@ esp_err_t nvs_store_set_pn(const uint8_t pn[NVS_STORE_PN_BYTES])
     esp_err_t error = nvs_store_open_cfg(NVS_STORE_FACTORY_NAMESPACE, NVS_READWRITE, &handle);
     if (error == ESP_OK) {
         error = nvs_set_blob(handle, "pn", pn, NVS_STORE_PN_BYTES);
+        if (error == ESP_OK) {
+            error = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    return error;
+}
+
+/** @brief 从主机 cfg 替身读硬件版本，失败时清空输出。 */
+esp_err_t nvs_store_get_hw_rev(char *out, size_t out_size)
+{
+    nvs_handle_t handle = 0;
+    esp_err_t error = nvs_store_open_cfg(NVS_STORE_FACTORY_NAMESPACE, NVS_READONLY, &handle);
+    if (error == ESP_OK) {
+        error = nvs_get_blob(handle, "hw_rev", out, &out_size);
+        nvs_close(handle);
+    }
+    if (error != ESP_OK) {
+        out[0] = '\0';
+    }
+    return error;
+}
+
+/** @brief 写硬件版本；空串删除键，缺失视为已删除。 */
+esp_err_t nvs_store_set_hw_rev(const char *hw_rev)
+{
+    nvs_handle_t handle = 0;
+    esp_err_t error = nvs_store_open_cfg(NVS_STORE_FACTORY_NAMESPACE, NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        error = hw_rev[0] != '\0' ? nvs_set_blob(handle, "hw_rev", hw_rev, strlen(hw_rev) + 1U)
+                                  : nvs_erase_key(handle, "hw_rev");
+        if (error == ESP_ERR_NVS_NOT_FOUND) {
+            error = ESP_OK;
+        }
         if (error == ESP_OK) {
             error = nvs_commit(handle);
         }

@@ -29,6 +29,7 @@ enum class StorageVerb : uint8_t {
     kSetSpeaker = 16U,
     kSetSpeakerTone = 17U, // 仅 DEV 的三档提示音，未加入远程白名单。
     kSetPn = 18U,          // 只改 PN（factory.pn）；空参数清除。
+    kSetHwRev = 19U,       // 只改硬件版本（factory.hw_rev）；空参数恢复板型默认。
 };
 
 /** kStore 追踪事件码（ADR-0009）；结果是 fw::Result 的数值，控制台按表解释。 */

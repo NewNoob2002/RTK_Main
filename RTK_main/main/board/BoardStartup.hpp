@@ -2,22 +2,28 @@
 // 由 app_main 启动任务顺序调用，非 ISR，可按 tick 阻塞。
 #pragma once
 
+#include "board/BoardProfile.hpp"
 #include "board/PowerLogic.hpp"
 #include "fw/Status.hpp"
 
 namespace app::board {
 
-struct Profile;
-struct PowerHold;
-struct PowerKey;
-struct ChargerPins;
+/**
+ * @brief 读取 NVS 中的 PN 并与当前固件登记的板型比对
+ * @param[out] matched: 命中时为表项，否则为 nullptr
+ * @retval PN 检查结论
+ * @note 须在 nvs_store_init() 之后调用；仅启动任务，非 ISR。
+ */
+[[nodiscard]] PnCheck checkStoredPn(const Profile *&matched) noexcept;
 
 /**
- * @brief 按产品族读取板级 ID 或 PN、验证板配置并设置安全输出
+ * @brief 选定板型、验证板配置并设置安全输出
+ *
+ * p2-4m 使用编译期默认板型，esp32-4m / esp32-8m 按 PN 主型号选取；均不读取 GPIO35。
  * @param[out] selected: 成功时为表项，失败时为 nullptr
  * @retval kOk 识别和安全输出设置完成
- * @retval kIoError ADC、NVS 或 GPIO 操作失败
- * @retval kNotFound ADC 未命中板型或 PN 为空
+ * @retval kIoError NVS 或 GPIO 操作失败
+ * @retval kNotFound PN 为空
  * @retval kCorrupt PN 格式不合法
  * @retval kNotSupported PN 主型号未登记或被当前档位拒绝
  * @retval kInvalidArg 板级 UART 与构建配置冲突

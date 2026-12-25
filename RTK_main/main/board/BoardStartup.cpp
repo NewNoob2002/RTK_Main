@@ -26,9 +26,6 @@ namespace {
 constexpr adc_atten_t kAttenuation = ADC_ATTEN_DB_12;
 constexpr adc_bitwidth_t kBitWidth = ADC_BITWIDTH_12;
 constexpr uint32_t kNominalVrefMv = 1100U;
-#if !defined(CONFIG_RTK_FAMILY_ESP32_4M) && !defined(CONFIG_RTK_FAMILY_ESP32_8M)
-constexpr int kIdSamples = 8;
-#endif
 constexpr uint32_t kHoldPollMs = 10U;
 
 class BootAdc final {
@@ -139,33 +136,6 @@ private:
     adc_cali_handle_t cali_ = nullptr;
     adc_channel_t channel_{};
 };
-
-#if !defined(CONFIG_RTK_FAMILY_ESP32_4M) && !defined(CONFIG_RTK_FAMILY_ESP32_8M)
-/**
- * @brief 读取 GPIO35 的八次平均 ID 电压，丢弃首样
- * @param[out] mv: 成功时写入 mV，失败时保留原值
- * @retval ESP_OK 读数有效
- * @retval 其他 SDK ADC 错误
- * @note 仅启动任务调用，非 ISR；返回时释放 ADC1。
- */
-[[nodiscard]] esp_err_t readIdMv(uint32_t &mv) noexcept
-{
-    BootAdc adc{};
-    esp_err_t err = adc.init(ADC_UNIT_1, ADC_CHANNEL_7);
-    int raw = 0;
-    if (err == ESP_OK) {
-        err = adc.read(raw);
-    }
-    int sum = 0;
-    for (int i = 0; i < kIdSamples && err == ESP_OK; ++i) {
-        err = adc.read(raw);
-        if (err == ESP_OK) {
-            sum += raw;
-        }
-    }
-    return err == ESP_OK ? adc.toMv((sum + kIdSamples / 2) / kIdSamples, mv) : err;
-}
-#endif
 
 /**
  * @brief 先设输出锁存电平，再启用推挽输出以避免切换毛刺
@@ -436,86 +406,66 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
     }
 }
 
-#if defined(CONFIG_RTK_FAMILY_ESP32_4M) || defined(CONFIG_RTK_FAMILY_ESP32_8M)
 /**
- * @brief 按 NVS 中的 PN 主型号选择当前产品族已登记板型
+ * @brief 选择本次启动使用的板型
  * @param[out] profile: 命中时输出表项指针，失败时置空
  * @retval kOk 已选中板型
  * @retval kNotFound 尚未写入 PN
  * @retval kCorrupt PN 格式不合法
  * @retval kNotSupported 主型号未登记或被当前档位拒绝
  * @retval kIoError PN 读取失败
- * @note 仅启动任务调用，非 ISR；不读取 GPIO35。
- */
-[[nodiscard]] fw::Status selectProfile(const Profile *&profile) noexcept
-{
-    profile = nullptr;
-    std::array<uint8_t, pn::kFieldBytes> rawPn{};
-    static_assert(rawPn.size() == NVS_STORE_PN_BYTES);
-    const esp_err_t err = nvs_store_get_pn(rawPn.data());
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
-        FW_LOGW(fw::TraceCat::kSys, "board pn unavailable (%s), running without peripherals",
-                esp_err_to_name(err));
-        return fw::Status::kIoError;
-    }
-    const pn::PartNumber part = pn::parse(rawPn);
-    if (err == ESP_ERR_NVS_NOT_FOUND || part.state == pn::ParseState::kEmpty) {
-        FW_LOGI(fw::TraceCat::kSys, "board pn empty, running without peripherals");
-        return fw::Status::kNotFound;
-    }
-    if (part.state == pn::ParseState::kMalformed) {
-        FW_LOGW(fw::TraceCat::kSys, "board pn malformed, running without peripherals");
-        return fw::Status::kCorrupt;
-    }
-    profile = matchByPn(part);
-    if (profile == nullptr) {
-        FW_LOGW(fw::TraceCat::kSys, "board pn main_model=%02u unregistered or disallowed",
-                static_cast<unsigned>(part.mainModel));
-        return fw::Status::kNotSupported;
-    }
-    FW_LOGI(fw::TraceCat::kSys, "board %s pn_model=%02u", profile->name,
-            static_cast<unsigned>(part.mainModel));
-    return fw::Status::kOk;
-}
-#else
-/**
- * @brief 读取 GPIO35 电压并匹配 P2 产品族板型
- * @param[out] profile: 命中时输出表项指针，失败时置空
- * @retval kOk 已选中板型
- * @retval kIoError ADC 读取失败
- * @retval kNotFound 电压未落入已登记窗口
  * @note 仅启动任务调用，非 ISR。
+ * @note p2-4m 只有一种量产板，须在读取 NVS 前完成电源保持，否则电池供电时松开按键即断电；
+ *       因此先使用族内默认板型，PN 由 stepRadio 随后检查。
  */
 [[nodiscard]] fw::Status selectProfile(const Profile *&profile) noexcept
 {
-    profile = nullptr;
-    uint32_t mv = 0U;
-    const esp_err_t err = readIdMv(mv);
-    if (err != ESP_OK) {
-        FW_LOGE(fw::TraceCat::kSys, "board id adc failed: %s", esp_err_to_name(err));
-        return fw::Status::kIoError;
+    if constexpr (kProductFamily == ProductFamily::kP24m) {
+        profile = byId(BoardId::kP2V141);
+        if (profile == nullptr) {
+            return fw::Status::kNotSupported;
+        }
+        FW_LOGI(fw::TraceCat::kSys, "board %s (family default)", profile->name);
+        return fw::Status::kOk;
     }
-#if defined(CONFIG_RTK_BOARD_FORCE_E1_DEVKIT)
-    profile = byId(BoardId::kE1DevKit);
-#elif defined(CONFIG_RTK_BOARD_FORCE_P2_V141)
-    profile = byId(BoardId::kP2V141);
-#else
-    profile = matchById(mv);
-#endif
-    if (profile == nullptr) {
-        FW_LOGE(fw::TraceCat::kSys, "board unknown id=%" PRIu32 " mV", mv);
+    switch (checkStoredPn(profile)) {
+    case PnCheck::kMatched:
+        FW_LOGI(fw::TraceCat::kSys, "board %s", profile->name);
+        return fw::Status::kOk;
+    case PnCheck::kEmpty:
         return fw::Status::kNotFound;
+    case PnCheck::kMalformed:
+        return fw::Status::kCorrupt;
+    case PnCheck::kUnsupported:
+        return fw::Status::kNotSupported;
+    case PnCheck::kReadError:
+        break;
     }
-#if defined(CONFIG_RTK_BOARD_FORCE_E1_DEVKIT) || defined(CONFIG_RTK_BOARD_FORCE_P2_V141)
-    FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV (forced)", profile->name, mv);
-#else
-    FW_LOGI(fw::TraceCat::kSys, "board %s id=%" PRIu32 " mV", profile->name, mv);
-#endif
-    return fw::Status::kOk;
+    return fw::Status::kIoError;
 }
-#endif
 
 } // namespace
+
+PnCheck checkStoredPn(const Profile *&matched) noexcept
+{
+    matched = nullptr;
+    std::array<uint8_t, pn::kFieldBytes> raw{};
+    static_assert(raw.size() == NVS_STORE_PN_BYTES);
+    const esp_err_t err = nvs_store_get_pn(raw.data());
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return PnCheck::kEmpty;
+    }
+    if (err != ESP_OK) {
+        FW_LOGW(fw::TraceCat::kSys, "board pn read failed: %s", esp_err_to_name(err));
+        return PnCheck::kReadError;
+    }
+    const pn::PartNumber part = pn::parse(raw);
+    if (part.state != pn::ParseState::kValid) {
+        return part.state == pn::ParseState::kEmpty ? PnCheck::kEmpty : PnCheck::kMalformed;
+    }
+    matched = matchByPn(part);
+    return matched == nullptr ? PnCheck::kUnsupported : PnCheck::kMatched;
+}
 
 fw::Status applySafeOutputs(const Profile &profile) noexcept
 {

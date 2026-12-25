@@ -13,8 +13,19 @@ namespace app {
 
 /** kWifiConfig 中释放 BTDM 内存后，本次启动禁止调用蓝牙栈 API（含控制器、Bluedroid、SPP）。 */
 enum class RadioMode : uint8_t { kBluetooth, kWifiConfig };
-/** 切换原因；数值写入 RTC 记录，只能追加。kBootFault 表示另一种射频启动失败后的自动回落。 */
-enum class RadioReason : uint8_t { kConsole, kPhone, kWebExit, kIdle, kUi, kBootFault };
+/**
+ * 切换原因；数值写入 RTC 记录，只能追加。
+ * kBootFault 表示另一种射频启动失败后的自动回落；kFirstConfig 由每次启动重新判定，不写入 RTC。
+ */
+enum class RadioReason : uint8_t {
+    kConsole,
+    kPhone,
+    kWebExit,
+    kIdle,
+    kUi,
+    kBootFault,
+    kFirstConfig
+};
 enum class ModuleEnable : uint8_t { kAlways, kNormalOnly, kBtOnly, kWifiOnly };
 
 struct RadioSelection {

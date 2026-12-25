@@ -107,6 +107,7 @@ fw::Result call(cmd, result, timeoutMs);                                        
 - 手机协议：查询类报文（如 0x06 星座）按同一 `caps` 回答；App 侧显示由 App 团队决定。
 - U1 增补：`gnss.cutoff`（0–90 整数，与 0x06 共用 `kVerbGnssSetSatTrack`，载荷 1 B）；`GnssCaps::constMask` 第 7 位表示“GPS 必须开”（ZED-F9P），此时省略 `gnss.const.gps` 并拒绝置 0。`gnss.cutoff` 暂用 `KeyId::kCount + 1`，下次修订冻结的 `Types.hpp` 时正式加入 `KeyId`。
 - 2026-12-24 增补：`factory.pn`（`CfgKeys.hpp` 编号 56）。值为空或 13 位数字，未定义的代码也允许写入；仅控制台与网页可写，须解锁，不对手机和 MQTT 开放（手机仍用 `phone.sn_pn`）。写入同步落盘，成功应答即已保存。
+- 2026-12-24 增补：`factory.hw_rev`（`CfgKeys.hpp` 编号 57）。0–12 个可打印非空格字符，空值恢复产品默认版本；与 PN、SN 同区双副本存储，`freset` 保留，`factory erase` 清除。写入权限与落盘方式同 `factory.pn`；控制台为 `factory hw <version|clear>`，重启后生效。恢复模式下 PN 与 `hw_rev` 仍可写。
 
 ### 2.5 控制台可选
 

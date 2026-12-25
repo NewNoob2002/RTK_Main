@@ -173,7 +173,8 @@ constexpr uint16_t kThingsboardIntervalMax = 3600U;
     const char *hardwareVersion = (profile != nullptr && profile->hardwareVersion != nullptr)
                                       ? profile->hardwareVersion
                                       : board::Profile{}.hardwareVersion;
-    info.hwVer.assign(hardwareVersion);
+    const auto storedHw = context.data.hwRev.read(); // 首次配置写入的版本优先于产品默认值。
+    info.hwVer.assign(storedHw[0] != '\0' ? storedHw.data() : hardwareVersion);
     info.sn.assign(sn);
     info.fwVer.assign(appVersion());
     const bool hasRadio =

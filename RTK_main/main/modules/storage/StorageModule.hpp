@@ -10,6 +10,7 @@
 #include "cli/Console.hpp"
 #include "modules/net/MqttCfg.hpp"
 #include "NvsStore.h"
+#include "NvsStoreHwRev.h"
 #include "PhoneCompatService.hpp"
 
 namespace app {
@@ -425,6 +426,13 @@ private:
      * @note 仅 kLink，可等待 NVS，非 ISR。
      */
     void setPnCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
+    /**
+     * @brief 校验并同步写入硬件版本，空参数恢复板型默认
+     * @param cmd: 0..12 字节可打印字符，不含空格
+     * @param[out] result: 执行结果与 ESP-IDF 错误码
+     * @note 仅存储任务调用，会阻塞写 NVS，非 ISR。
+     */
+    void setHwRevCmd(const fw::Command &cmd, fw::CommandResult &result) noexcept;
     /**
      * @brief  处理 net.enable/apn/user/pass 设置（ADR-0021 §2.7）
      * @param  cmd: kSetNetEnable/Apn/User/Pass 命令

@@ -189,6 +189,13 @@ void testJsonFramesAndDiff()
     assert(hello.find(R"("gnss.gga_gate.min_sats":{"min":0,"max":40})") != std::string_view::npos);
     assert(hello.find("gnss.const") == std::string_view::npos);
 
+    // 只有首次配置才带触发原因；正常启动的帧保持不变。
+    assert(hello.find("setup") == std::string_view::npos);
+    const size_t setupLen =
+        buildHelloFrame({.board = "unknown", .setup = "empty"}, service, caps, true, buf);
+    assert(std::string_view(buf.data(), setupLen)
+               .find(R"("factory":false,"setup":"empty","caps":{)") != std::string_view::npos);
+
     const size_t cfgLen = buildConfigFrame(service, buf);
     assert(
         std::string_view(buf.data(), cfgLen) ==

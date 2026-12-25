@@ -961,7 +961,7 @@ bool encodeAlarm(const CanonicalValue &val, fw::Command &cmd) noexcept
 
 /** 全部已登记设置键的编译期注册表（前 kCount 项与 KeyId 一一对应，其后为扩展键）。 */
 // 编号 kCount 保留为空项，键表内没有对应条目。
-constexpr std::array<KeySpec, static_cast<size_t>(kFactoryPn)> kLocalRegistry{{
+constexpr std::array<KeySpec, static_cast<size_t>(kFactoryHwRev)> kLocalRegistry{{
     {KeyId::kGnssRate, "gnss.rate", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetRate, &encodeGnssRate,
      &domainGnssRate, PersistKind::kNvs, access::kStandardAll, true},
     {KeyId::kGnssOutGga, "gnss.out.gga", KeyKind::kEnum, Owner::kGnss, kVerbGnssSetOut,
@@ -1108,6 +1108,12 @@ constexpr std::array<KeySpec, static_cast<size_t>(kFactoryPn)> kLocalRegistry{{
     {kFactoryPn, "factory.pn", KeyKind::kText, Owner::kStorage, kSetPn, &encodeNetText<kSetPn>,
      // kPnDigits 固定为 13，转换到 int32_t 无损。
      &domainNtrip<KeyKind::kText, 0, static_cast<int32_t>(kPnDigits)>, PersistKind::kNvs,
+     // 两个权限掩码都是 uint8_t，按位或结果仍在 8 位内。
+     static_cast<uint8_t>(access::kLocalOnly | access::kNeedsUnlock), true},
+    {kFactoryHwRev, "factory.hw_rev", KeyKind::kText, Owner::kStorage, kSetHwRev,
+     &encodeNetText<kSetHwRev>,
+     // kHwRevMax 固定为 12，转换到 int32_t 无损。
+     &domainNtrip<KeyKind::kText, 0, static_cast<int32_t>(kHwRevMax)>, PersistKind::kNvs,
      // 两个权限掩码都是 uint8_t，按位或结果仍在 8 位内。
      static_cast<uint8_t>(access::kLocalOnly | access::kNeedsUnlock), true},
 }};

@@ -106,7 +106,8 @@ export class Router<Extra extends string = never> {
     /** Replaces the mounted page when its route or guard changes. */
     private render(force = false): void {
         const hash = this.hash.read();
-        const baseRoute = resolveRoute(hash);
+        // 首次配置时，未指定页面的访问直接进入工厂页。
+        const baseRoute = hash === "" && this.store.get("hello")?.setup ? "system/factory" : resolveRoute(hash);
         const isExtra = this.extra !== undefined && hash === "#/" + this.extra;
         const route = isExtra ? this.extra : baseRoute;
         const supported = isExtra || this.supported(baseRoute);

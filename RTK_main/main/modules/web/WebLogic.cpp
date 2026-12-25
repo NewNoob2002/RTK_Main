@@ -480,6 +480,7 @@ size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &servi
                writer.writeString("fw", snap.fw) && writer.writeString("bt_name", snap.btName) &&
                writer.writeString("console", snap.console) &&
                writer.writeBool("factory", snap.factoryUnlocked) &&
+               (snap.setup.empty() || writer.writeString("setup", snap.setup)) &&
                writeCaps(writer, service, caps, gnssEnabled, cellularSupported, group) &&
                writer.endObject();
     };
@@ -591,8 +592,11 @@ size_t buildConfigFrame(const settings::Service &service, std::span<char> out) n
         constexpr std::string_view kGatePrefix = "gnss.gga_gate.";
         service.forEach([&](const settings::KeySpec &spec) noexcept {
             settings::Value value{};
-            // PN 编号排在告警组之后，但网页要靠它确认写入，只在最后一档才省略。
-            const bool included = spec.id == settings::kFactoryPn ? withPn : spec.id <= last;
+            // PN 与硬件版本编号排在告警组之后，但网页要靠它们确认写入，只在最后一档才省略。
+            const bool included =
+                spec.id == settings::kFactoryPn || spec.id == settings::kFactoryHwRev
+                    ? withPn
+                    : spec.id <= last;
             if (!ok || !included || (spec.access & settings::access::kWeb) == 0U ||
                 !service.get(spec.id, value)) {
                 return;

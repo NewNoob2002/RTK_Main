@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string_view>
 
+#include "BareBoard.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/HardwareReport.hpp"
 #include "board/PartNumber.hpp"
@@ -127,10 +128,10 @@ void checkParse() noexcept
 /**
  * @brief 验证 componentStateName、空与格式错误报告行为
  * @param p2: P2 板级配置
- * @param e1: E1 板级配置
+ * @param bare: 无选配板级配置
  * @note 单线程测试，非 ISR。
  */
-void checkNamesAndInvalidReports(const Profile &p2, const Profile &e1) noexcept
+void checkNamesAndInvalidReports(const Profile &p2, const Profile &bare) noexcept
 {
     EXPECT(std::strcmp(componentStateName(ComponentState::kNotBuilt), "not_built") == 0);
     EXPECT(std::strcmp(componentStateName(ComponentState::kNotInstalled), "not_installed") == 0);
@@ -151,10 +152,10 @@ void checkNamesAndInvalidReports(const Profile &p2, const Profile &e1) noexcept
     EXPECT(emptyP2.radio == ComponentState::kNotInstalled);
     EXPECT(emptyP2.tilt == ComponentState::kNotBuilt);
 
-    const HardwareReport emptyE1 =
-        evaluate(PartNumber{.state = ParseState::kEmpty}, e1, Observed{});
-    EXPECT(emptyE1.radio == ComponentState::kNotBuilt);
-    EXPECT(emptyE1.tilt == ComponentState::kNotInstalled);
+    const HardwareReport emptyBare =
+        evaluate(PartNumber{.state = ParseState::kEmpty}, bare, Observed{});
+    EXPECT(emptyBare.radio == ComponentState::kNotBuilt);
+    EXPECT(emptyBare.tilt == ComponentState::kNotInstalled);
 
     // PN 格式错误：只置 kReported | kMalformed，告警。
     const HardwareReport badP2 =
@@ -169,20 +170,15 @@ void checkNamesAndInvalidReports(const Profile &p2, const Profile &e1) noexcept
 /**
  * @brief 验证主型号比对规则（正例与反例）
  * @param p2: P2 板级配置
- * @param e1: E1 板级配置
  * @note 单线程测试，非 ISR。
  */
-void checkProductRule(const Profile &p2, const Profile &e1) noexcept
+void checkProductRule(const Profile &p2) noexcept
 {
     const PartNumber p2Match = parseText("1221160300112");
     const PartNumber p2Bad = parseText("1221160200112");
-    const PartNumber e1Match7 = parseText("1221160700010");
-    const PartNumber e1Match8 = parseText("1221160800010");
-    const PartNumber e1Bad = parseText("1221160300010");
     const Observed p2Obs{.gnssModel = gnss::Model::kUm980,
                          .cellular = Presence::kPresent,
                          .oled = Presence::kPresent};
-    const Observed e1Obs{.gnssModel = gnss::Model::kUm980};
 
     const HardwareReport rP2Ok = evaluate(p2Match, p2, p2Obs);
     EXPECT(!hasFlag(rP2Ok, PnFlag::kProductMismatch));
@@ -191,9 +187,6 @@ void checkProductRule(const Profile &p2, const Profile &e1) noexcept
 
     EXPECT(hasFlag(evaluate(p2Bad, p2, p2Obs), PnFlag::kProductMismatch));
     EXPECT(needsWarning(evaluate(p2Bad, p2, p2Obs)));
-    EXPECT(!hasFlag(evaluate(e1Match7, e1, e1Obs), PnFlag::kProductMismatch));
-    EXPECT(!hasFlag(evaluate(e1Match8, e1, e1Obs), PnFlag::kProductMismatch));
-    EXPECT(hasFlag(evaluate(e1Bad, e1, e1Obs), PnFlag::kProductMismatch));
 
     // 板型未知时不比对主型号。
     const Profile unknown{};
@@ -256,14 +249,14 @@ void checkGnssRule(const Profile &p2) noexcept
 /**
  * @brief 验证 4G、OLED 与不支持选配位的比对规则（正例与反例）
  * @param p2: P2 板级配置
- * @param e1: E1 板级配置
+ * @param bare: 无选配板级配置
  * @note 单线程测试，非 ISR。
  */
-void checkPeripheralAndUnsupportedRules(const Profile &p2, const Profile &e1) noexcept
+void checkPeripheralAndUnsupportedRules(const Profile &p2, const Profile &bare) noexcept
 {
-    // 4G：PN=1 在 E1 不支持 -> 置位；PN=1 在 P2 支持 -> 不置位。
+    // 4G：PN=1 在无选配板不支持 -> 置位；PN=1 在 P2 支持 -> 不置位。
     EXPECT(
-        hasFlag(evaluate(parseText("1221160700110"), e1, Observed{}), PnFlag::kCellularMismatch));
+        hasFlag(evaluate(parseText("1221160700110"), bare, Observed{}), PnFlag::kCellularMismatch));
     EXPECT(
         !hasFlag(evaluate(parseText("1221160300112"), p2, Observed{}), PnFlag::kCellularMismatch));
     // PN=0 或 2 观测到实物 -> 置位；未观测到 -> 不置位。
@@ -285,8 +278,9 @@ void checkPeripheralAndUnsupportedRules(const Profile &p2, const Profile &e1) no
         hasFlag(evaluate(parseText("1221160300912"), p2, Observed{.cellular = Presence::kPresent}),
                 PnFlag::kCellularMismatch));
 
-    // 显示：PN=2 在 E1 不支持 -> 置位；PN=2 在 P2 支持 -> 不置位。
-    EXPECT(hasFlag(evaluate(parseText("1221160700012"), e1, Observed{}), PnFlag::kDisplayMismatch));
+    // 显示：PN=2 在无选配板不支持 -> 置位；PN=2 在 P2 支持 -> 不置位。
+    EXPECT(
+        hasFlag(evaluate(parseText("1221160700012"), bare, Observed{}), PnFlag::kDisplayMismatch));
     EXPECT(
         !hasFlag(evaluate(parseText("1221160300112"), p2, Observed{}), PnFlag::kDisplayMismatch));
     // PN!=2 观测到 OLED -> 置位；未观测到 -> 不置位。
@@ -306,13 +300,13 @@ void checkPeripheralAndUnsupportedRules(const Profile &p2, const Profile &e1) no
 /**
  * @brief 验证 4G、OLED、电台、倾斜组件状态优先级规则
  * @param p2: P2 板级配置
- * @param e1: E1 板级配置
+ * @param bare: 无选配板级配置
  * @note 单线程测试，非 ISR。
  */
-void checkComponentStates(const Profile &p2, const Profile &e1) noexcept
+void checkComponentStates(const Profile &p2, const Profile &bare) noexcept
 {
     // 4G 优先级：PN 合法且 >=2 且未观测 -> kNotBuilt（即便板型不支持 4G 也优先）。
-    EXPECT(evaluate(parseText("1221160700210"), e1, Observed{.cellular = Presence::kAbsent})
+    EXPECT(evaluate(parseText("1221160700210"), bare, Observed{.cellular = Presence::kAbsent})
                .cellular == ComponentState::kNotBuilt);
     EXPECT(evaluate(parseText("1221160300212"), p2, Observed{.cellular = Presence::kUnknown})
                .cellular == ComponentState::kNotBuilt);
@@ -320,7 +314,7 @@ void checkComponentStates(const Profile &p2, const Profile &e1) noexcept
     EXPECT(evaluate(parseText("1221160300212"), p2, Observed{.cellular = Presence::kPresent})
                .cellular == ComponentState::kRunning);
     // 板型不支持（且非 PN>=2）-> kNotInstalled。
-    EXPECT(evaluate(parseText("1221160700110"), e1, Observed{.cellular = Presence::kPresent})
+    EXPECT(evaluate(parseText("1221160700110"), bare, Observed{.cellular = Presence::kPresent})
                .cellular == ComponentState::kNotInstalled);
     // 板型支持且 kPresent -> kRunning（即便 PN=0）。
     EXPECT(evaluate(parseText("1221160300012"), p2, Observed{.cellular = Presence::kPresent})
@@ -335,7 +329,7 @@ void checkComponentStates(const Profile &p2, const Profile &e1) noexcept
                .cellular == ComponentState::kRunning);
 
     // OLED 优先级：无 kNotBuilt；板型不支持 -> kNotInstalled。
-    EXPECT(evaluate(parseText("1221160700012"), e1, Observed{.oled = Presence::kPresent}).oled ==
+    EXPECT(evaluate(parseText("1221160700012"), bare, Observed{.oled = Presence::kPresent}).oled ==
            ComponentState::kNotInstalled);
     // 板型支持且 kPresent -> kRunning（即便 PN!=2）。
     EXPECT(evaluate(parseText("1221160300111"), p2, Observed{.oled = Presence::kPresent}).oled ==
@@ -365,10 +359,10 @@ void checkComponentStates(const Profile &p2, const Profile &e1) noexcept
 /**
  * @brief 验证编译期关闭 4G / OLED 时组件状态上报 kNotBuilt，PN 标明已装时置 kUnsupported
  * @param p2: P2 板级配置
- * @param e1: E1 板级配置
+ * @param bare: 无选配板级配置
  * @note 单线程测试，非 ISR。
  */
-void checkNotBuiltOptions(const Profile &p2, const Profile &e1) noexcept
+void checkNotBuiltOptions(const Profile &p2, const Profile &bare) noexcept
 {
     constexpr BuildOptions kNoCell{.cellular = false, .oled = true};
     constexpr BuildOptions kNoOled{.cellular = true, .oled = false};
@@ -399,10 +393,10 @@ void checkNotBuiltOptions(const Profile &p2, const Profile &e1) noexcept
     EXPECT(!hasFlag(noCellP2Absent, PnFlag::kUnsupported));
     EXPECT(!needsWarning(noCellP2Absent));
 
-    const HardwareReport noCellE1Absent =
-        evaluate(parseText("1221160700010"), e1, Observed{}, kNoCell);
-    EXPECT(noCellE1Absent.cellular == ComponentState::kNotBuilt);
-    EXPECT(!hasFlag(noCellE1Absent, PnFlag::kUnsupported));
+    const HardwareReport noCellBareAbsent =
+        evaluate(parseText("1221160700010"), bare, Observed{}, kNoCell);
+    EXPECT(noCellBareAbsent.cellular == ComponentState::kNotBuilt);
+    EXPECT(!hasFlag(noCellBareAbsent, PnFlag::kUnsupported));
 
     // OLED 未编入：空/未装/LED/OLED PN 均报 kNotBuilt；PN 标明 OLED(2) 时置 kUnsupported，0/1 不置。
     const HardwareReport noOledEmpty =
@@ -426,7 +420,7 @@ void checkNotBuiltOptions(const Profile &p2, const Profile &e1) noexcept
 
     // 4G 与 OLED 均未编入：两项均 kNotBuilt，PN 均标未装时不告警。
     const HardwareReport neitherNone =
-        evaluate(parseText("1221160700010"), e1, Observed{}, kNeither);
+        evaluate(parseText("1221160700010"), bare, Observed{}, kNeither);
     EXPECT(neitherNone.cellular == ComponentState::kNotBuilt);
     EXPECT(neitherNone.oled == ComponentState::kNotBuilt);
     EXPECT(!hasFlag(neitherNone, PnFlag::kUnsupported));
@@ -455,16 +449,16 @@ int main()
     EXPECT(testBoard.cellular == ComponentState::kNotInstalled);
     EXPECT(testBoard.oled == ComponentState::kNotInstalled);
     const Profile *p2 = byId(BoardId::kP2V141);
-    const Profile *e1 = byId(BoardId::kE1DevKit);
-    EXPECT(p2 != nullptr && e1 != nullptr);
-    if (p2 != nullptr && e1 != nullptr) {
+    const Profile *bare = &main_host_check::kBareBoard;
+    EXPECT(p2 != nullptr && bare != nullptr);
+    if (p2 != nullptr && bare != nullptr) {
         checkParse();
-        checkNamesAndInvalidReports(*p2, *e1);
-        checkProductRule(*p2, *e1);
+        checkNamesAndInvalidReports(*p2, *bare);
+        checkProductRule(*p2);
         checkGnssRule(*p2);
-        checkPeripheralAndUnsupportedRules(*p2, *e1);
-        checkComponentStates(*p2, *e1);
-        checkNotBuiltOptions(*p2, *e1);
+        checkPeripheralAndUnsupportedRules(*p2, *bare);
+        checkComponentStates(*p2, *bare);
+        checkNotBuiltOptions(*p2, *bare);
     }
     return s_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

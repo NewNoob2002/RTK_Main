@@ -434,6 +434,8 @@ bool WebModule::syncCapabilities(ClientSlot &slot, std::span<char> out) noexcept
             .btName = cstrView(sys.deviceName),
             .console = kConsoleProfileName,
             .factoryUnlocked = slot.unlocked,
+            .setup = ctx().firstConfig ? std::string_view{board::pnCheckName(ctx().pnCheck)}
+                                       : std::string_view{},
         };
         uint32_t version = 0U;
         const auto caps = ctx().data.gnssCaps.read(version);
@@ -1172,7 +1174,8 @@ void WebModule::pollTelemetryPush() noexcept
 bool WebModule::pollIdleExit(uint32_t nowMs) noexcept
 {
     // 恢复热点保留到用户可连接并处理固件；空闲重启会清除恢复计数。
-    if (ctx().recoveryMode) {
+    // 首次配置重启后仍会回到热点，空闲退出没有意义。
+    if (ctx().recoveryMode || ctx().firstConfig) {
         return false;
     }
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE

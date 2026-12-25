@@ -29,7 +29,7 @@
 | PWRKEY / RESET_N / NET_STATUS / RI / DTR | 原理图出现在模块侧；旧固件 V2.7 与 V3.1 IDF 均只控制 `GSM_PWREN`=GPIO26，无任何 PWRKEY/RESET/NET_STATUS/RI/DTR 的 GPIO 定义或操作（Q1 已核对，见 §5） | **未接 ESP32（原理图确认）**：PWRKEY 经 R214 1 kΩ 接地自动开机，RESET_N/NET_STATUS/RI/DTR 悬空；唯一硬复位手段是 PWREN 断电重上 |
 | 峰值电流 | 2 A（原理图备注） | 电池低电量 + 发射峰值可能引发掉压，N1 HIL 必测 |
 
-- 使用已有的 `Feature::kCellular`（`main/board/BoardProfile.hpp:13`），仅 P2 v1.41 profile 带此特性。**无此特性的板型（E1 DevKit 把 GPIO26 用作电源保持，`main/board/products/E1DevKit.hpp`）绝不初始化 4G 模块、不触碰 GPIO26 与 UART1。**
+- 使用已有的 `Feature::kCellular`（`main/board/BoardProfile.hpp:13`），仅 P2 v1.41 profile 带此特性。**无此特性的板型绝不初始化 4G 模块、不触碰 GPIO26 与 UART1。**
 - 射频模式：N1 初版默认 `RadioMode::kWifiConfig` 下 4G 断电；**后已由 F2 / ADR-0026 §8 放开**——`kWifiConfig` 下 4G、NTRIP 与 MQTT 均按配置正常运行（无模式门控），仅蓝牙关闭。
 
 ### 2.2 执行器 `kNet`

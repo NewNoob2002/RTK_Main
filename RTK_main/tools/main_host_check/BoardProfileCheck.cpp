@@ -60,7 +60,7 @@ void checkIndicators(const Profile &profile) noexcept
 void checkProfiles() noexcept
 {
     const auto all = profiles();
-    CHECK(all.size() == 2U);
+    CHECK(all.size() == 1U);
     for (const Profile &profile : all) {
         checkIndicators(profile);
         CHECK(byId(profile.id) == &profile);
@@ -68,19 +68,6 @@ void checkProfiles() noexcept
         CHECK(profile.gnss.uart == CONFIG_RTK_GNSS_UART_NUM);
         CHECK(hasFeature(profile, Feature::kRadio) == (profile.radioModel != "NONE"));
         CHECK(!profile.radioModel.empty() && profile.radioModel.size() <= 8U);
-        if (profile.id == BoardId::kE1DevKit) {
-            CHECK(profile.idMinMv == 0U && profile.idMaxMv == 0U);
-            CHECK(profile.safeOutputs.empty());
-        } else {
-            CHECK(profile.idMinMv >= 150U && profile.idMaxMv <= 2450U);
-            CHECK(profile.idMinMv <= profile.idMaxMv);
-            for (const Profile &other : all) {
-                if (&profile != &other && other.id != BoardId::kE1DevKit) {
-                    CHECK(profile.idMaxMv + 100U <= other.idMinMv ||
-                          other.idMaxMv + 100U <= profile.idMinMv);
-                }
-            }
-        }
         // 4G 引脚仅 kCellular 板型填写；PWREN 必须是 P2 安全输出（上电前低电平，模块断电）。
         if (hasFeature(profile, Feature::kCellular)) {
             CHECK(profile.cellular.uart == 1 && profile.cellular.rxGpio == 32);
@@ -111,20 +98,6 @@ void checkProfiles() noexcept
     CHECK(std::string_view{productName(nullptr)} == "RTK");
     constexpr Profile kNullProduct{.product = nullptr};
     CHECK(std::string_view{productName(&kNullProduct)} == "RTK");
-    const Profile *e1 = byId(BoardId::kE1DevKit);
-    CHECK(e1 != nullptr && std::string_view{e1->product} == "E1");
-    CHECK(std::string_view{productName(e1)} == "E1");
-    if (e1 != nullptr) {
-        CHECK(linkIdleWaitMs(e1->powerHold) == 20U);
-        CHECK(e1->batteryAdcGpio == -1 && std::string_view{e1->hardwareVersion} == "V1.1.0");
-        CHECK(e1->powerKey.keyDetectGpio == -1 && e1->powerKey.usbDetectGpio == -1 &&
-              e1->powerKey.chgStatGpio == -1);
-        CHECK(e1->charger.i2cPort == -1 && e1->charger.sdaGpio == -1 && e1->charger.sclGpio == -1);
-        CHECK(e1->oled.i2cPort == -1 && e1->oled.powerGpio == -1 &&
-              !hasFeature(*e1, Feature::kOled));
-        CHECK(hasFeature(*e1, Feature::kRadio) && hasFeature(*e1, Feature::kSd));
-        CHECK(e1->radioModel == "5002D");
-    }
     const Profile *p2 = byId(BoardId::kP2V141);
     CHECK(p2 != nullptr);
     if (p2 == nullptr) {
@@ -156,13 +129,6 @@ void checkProfiles() noexcept
         }
         CHECK(found);
     }
-    CHECK(matchById(1499U) == nullptr);
-    CHECK(matchById(1500U) == p2);
-    CHECK(matchById(1650U) == p2);
-    CHECK(matchById(1800U) == p2);
-    CHECK(matchById(1801U) == nullptr);
-    CHECK(matchById(0U) == nullptr);
-    CHECK(matchById(3300U) == nullptr);
 }
 
 /** @brief 验证连续三次、抖动复位和截止边界；单线程测试，非 ISR。 */
@@ -210,19 +176,16 @@ void checkPowerHold() noexcept
  */
 void checkProfileSnapshot(const Profile &actual, const Profile &expected) noexcept
 {
-    const auto &[aId, aName, aProduct, aHwVer, aBatAdc, aIdMin, aIdMax, aGnss, aHold, aKey,
-                 aCharger, aOled, aCellular, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] =
-        actual;
-    const auto &[eId, eName, eProduct, eHwVer, eBatAdc, eIdMin, eIdMax, eGnss, eHold, eKey,
-                 eCharger, eOled, eCellular, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] =
-        expected;
+    const auto &[aId, aName, aProduct, aHwVer, aBatAdc, aGnss, aHold, aKey, aCharger, aOled,
+                 aCellular, aLed, aMotor, aBeeper, aSafe, aFeatures, aRadio] = actual;
+    const auto &[eId, eName, eProduct, eHwVer, eBatAdc, eGnss, eHold, eKey, eCharger, eOled,
+                 eCellular, eLed, eMotor, eBeeper, eSafe, eFeatures, eRadio] = expected;
 
     CHECK(aId == eId);
     CHECK(aName != nullptr && eName != nullptr && std::string_view{aName} == eName);
     CHECK(aProduct != nullptr && eProduct != nullptr && std::string_view{aProduct} == eProduct);
     CHECK(aHwVer != nullptr && eHwVer != nullptr && std::string_view{aHwVer} == eHwVer);
     CHECK(aBatAdc == eBatAdc);
-    CHECK(aIdMin == eIdMin && aIdMax == eIdMax);
 
     {
         const auto &[aUart, aRx, aTx, aPwr, aPwrHigh, aRecvPort] = aGnss;
@@ -292,7 +255,7 @@ void checkProfileSnapshot(const Profile &actual, const Profile &expected) noexce
 }
 
 /**
- * @brief 以字面量核对 P2 与 E1 的全部字段及配置表顺序
+ * @brief 以字面量核对 P2 的全部字段
  * @note 单线程主机测试，非 ISR。
  */
 void checkSnapshot() noexcept
@@ -308,8 +271,6 @@ void checkSnapshot() noexcept
         .product = "P2",
         .hardwareVersion = "V1.41",
         .batteryAdcGpio = 34,
-        .idMinMv = 1500U,
-        .idMaxMv = 1800U,
         .gnss = {.uart = 2,
                  .rxGpio = 16,
                  .txGpio = 17,
@@ -349,55 +310,11 @@ void checkSnapshot() noexcept
         .features = 0x007FU,
         .radioModel = "NONE",
     };
-    constexpr Profile kExpectedE1{
-        .id = BoardId::kE1DevKit,
-        .name = "E1 DevKit",
-        .product = "E1",
-        .hardwareVersion = "V1.1.0",
-        .batteryAdcGpio = -1,
-        .idMinMv = 0U,
-        .idMaxMv = 0U,
-        .gnss = {.uart = 2,
-                 .rxGpio = 16,
-                 .txGpio = 17,
-                 .powerGpio = 25,
-                 .powerActiveHigh = true,
-                 .receiverPort = 0U},
-        .powerHold = {.kind = HoldKind::kLatchGpio,
-                      .latch = {.gpio = 26, .high = true},
-                      .keyGpio = -1,
-                      .senseGpio = -1,
-                      .senseOnMv = 0U,
-                      .holdTimeoutMs = 0U},
-        .powerKey = {.keyDetectGpio = -1,
-                     .usbDetectGpio = -1,
-                     .chgStatGpio = -1,
-                     .keyActiveLow = true,
-                     .usbActiveLow = true,
-                     .chgActiveLow = true,
-                     .chgStatReliable = false},
-        .charger =
-            {.i2cPort = -1, .sdaGpio = -1, .sclGpio = -1, .addr = 0U, .reg02 = 0U, .reg03 = 0U},
-        .oled = {.i2cPort = -1,
-                 .sdaGpio = -1,
-                 .sclGpio = -1,
-                 .powerGpio = -1,
-                 .addr = 0U,
-                 .rotated180 = false},
-        .cellular = {.uart = -1, .rxGpio = -1, .txGpio = -1, .pwrenGpio = -1},
-        .led = {.gpio = -1, .activeHigh = false},
-        .motor = {.gpio = -1, .activeHigh = false},
-        .beeper = {.gpio = -1, .activeHigh = false},
-        .safeOutputs = {},
-        .features = 0x0180U,
-        .radioModel = "5002D",
-    };
 
     const auto all = profiles();
-    CHECK(all.size() == 2U);
-    if (all.size() == 2U) {
+    CHECK(all.size() == 1U);
+    if (all.size() == 1U) {
         checkProfileSnapshot(all[0], kExpectedP2);
-        checkProfileSnapshot(all[1], kExpectedE1);
     }
 }
 

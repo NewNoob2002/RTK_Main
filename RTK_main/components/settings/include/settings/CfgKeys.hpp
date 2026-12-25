@@ -25,6 +25,8 @@ inline constexpr auto kSpkLostTone = static_cast<KeyId>(53U);
 inline constexpr auto kSpkLed = static_cast<KeyId>(54U);
 inline constexpr auto kSpkVibrate = static_cast<KeyId>(55U);
 inline constexpr auto kFactoryPn = static_cast<KeyId>(56U);
+inline constexpr auto kFactoryHwRev = static_cast<KeyId>(57U);
+inline constexpr size_t kHwRevMax = 12U; // 硬件版本最大字符数（ADR-0032 §2）
 inline constexpr size_t kPnDigits = 13U; // 产品编码位数（ADR-0032 §2）
 // 单次 cfg.set 同组全部可写键以最大长度编码时的总值字节预算（由 Registry.cpp 编译期静态断言校验）。
 inline constexpr size_t kMaxCfgValueBytes = 352U;
@@ -72,6 +74,7 @@ inline constexpr size_t kMaxCfgValueBytes = 352U;
 inline constexpr uint8_t kSetNetLost = 15U;
 inline constexpr uint8_t kSetSpeaker = 16U;
 inline constexpr uint8_t kSetPn = 18U;
+inline constexpr uint8_t kSetHwRev = 19U;
 inline constexpr size_t kSpeakerFields =
     static_cast<size_t>(kSpkVibrate) - static_cast<size_t>(kSpkVolume) + 1U;
 struct AlarmPatch {

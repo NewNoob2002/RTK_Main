@@ -14,6 +14,7 @@
 #include "AppContext.hpp"
 #include "BestPosFixture.hpp"
 #include "app/SettingsBackend.hpp"
+#include "BareBoard.hpp"
 #include "board/BoardProfile.hpp"
 #include "def/GnssSubDef.hpp"
 #include "driver/gpio.h"
@@ -441,8 +442,8 @@ void startModule(nvs_handle_t handle, uint32_t preferred, bool applyBaud, bool p
     CHECK(s_context->storage.loadKeys(app::gnss_store::kCacheKeys).failed == 0U);
     s_context->bootConfig.gnssBaud = preferred;
     s_context->bootConfig.userNvsReady = true;
-    const auto id = p2 ? app::board::BoardId::kP2V141 : app::board::BoardId::kE1DevKit;
-    s_context->boardProfile = app::board::byId(id);
+    s_context->boardProfile =
+        p2 ? app::board::byId(app::board::BoardId::kP2V141) : &main_host_check::kBareBoard;
     CHECK(s_context->boardProfile != nullptr);
     CHECK(fw::isOk(s_context->gnss.init()));
     CHECK(s_hostBaud == preferred);
@@ -486,7 +487,7 @@ extern "C" void vTaskDelay(TickType_t ticks)
     s_now += ticks;
 }
 
-/** @brief 验证 E1 电源只驱动 GPIO25。 */
+/** @brief 验证无选配板的电源只驱动 GPIO25。 */
 esp_err_t gpio_set_level(gpio_num_t gpio, uint32_t level)
 {
     CHECK(!s_p2 && gpio == 25 && level <= 1U);
@@ -497,7 +498,7 @@ esp_err_t gpio_set_level(gpio_num_t gpio, uint32_t level)
     return ESP_OK;
 }
 
-/** @brief 验证 E1 GPIO25 的输出配置。 */
+/** @brief 验证无选配板 GPIO25 的输出配置。 */
 esp_err_t gpio_config(const gpio_config_t *config)
 {
     CHECK(!s_p2 && config->pin_bit_mask == (1ULL << 25U) && config->mode == GPIO_MODE_OUTPUT);

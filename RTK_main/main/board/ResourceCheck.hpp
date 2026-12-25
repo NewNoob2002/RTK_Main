@@ -266,9 +266,9 @@ struct I2cBus {
  */
 [[nodiscard]] constexpr bool fieldsCovered(const Profile &profile) noexcept
 {
-    [[maybe_unused]] const auto &[id, name, product, hardware, battery, idMin, idMax, gnss, hold,
-                                  key, charger, oled, cellular, led, motor, beeper, safe, features,
-                                  radio] = profile;
+    [[maybe_unused]] const auto &[id, name, product, hardware, battery, gnss, hold, key, charger,
+                                  oled, cellular, led, motor, beeper, safe, features, radio] =
+        profile;
     [[maybe_unused]] const auto &[gUart, gRx, gTx, gPower, gHigh, gPort] = gnss;
     [[maybe_unused]] const auto &[hKind, hLatch, hKey, hSense, hOnMv, hTimeout] = hold;
     [[maybe_unused]] const auto &[kKey, kUsb, kChg, kKeyLow, kUsbLow, kChgLow, kReliable] = key;

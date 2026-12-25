@@ -150,7 +150,7 @@ foreach(policy concurrent preempt)
             rtcm_mix rtcm_roles rtcm_replay_budget rtcm_reset_lifecycle rtcm_byte_budget storage_startup phone_nvs_readback factory_pn_write phone_http_v0_readback net_settings_persistence wifi_net_enable wifi_mqtt_allowed phone_gsm_config nav_lte_prewarm phone_ntrip_query_writeback phone_ntrip_table ntrip_table_reopen net_log_words ntrip_record_persistence phone_pair_policy pair_policy_persistence speaker_session speaker_status_encode cfg_transactions bearer_staged_config nvs_power_loss_fuzzer net_lost_persistence mqtt_persistence rtcm_concurrent_sources
             net_wake early_config_0 early_config_2 early_config_3 early_config_nvs_failure
             phone_mqtt_config phone_http_server_v1 phone_ca mqtt_ca mqtt_ca_stream_tls mqtt_ca_stream_plain http_probe_net
-            factory_reset pairing_window web_s2_storage_bt device_name device_name_e1
+            factory_reset pairing_window web_s2_storage_bt device_name device_name_bare
             device_name_unknown device_name_null_hw
             hardware_status_cellular phone_snpn_hw_flags system_hw_report_log)
         add_test(NAME main_${policy}_${scenario} COMMAND main_${policy} ${scenario})

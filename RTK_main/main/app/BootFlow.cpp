@@ -96,7 +96,7 @@ app::BootHeap heapHook() noexcept
  * @brief 安装日志直写通道、识别板型并设置安全输出
  * @param ctx: 启动上下文，本步不修改
  * @retval kOk 识别完成
- * @retval kAbsent 按 PN 识别的产品族尚未写入 PN
+ * @retval kAbsent 尚未写入 PN，由 radio 步骤进入首次配置
  * @retval kFail 识别或初始化失败
  * @note 仅启动任务，非 ISR。
  */
@@ -105,7 +105,7 @@ app::BootResult stepIdentify(app::BootCtx &ctx) noexcept
     static_cast<void>(ctx);
     static_cast<void>(app::installDirectLog()); // 重复安装时原通道仍可用。
     const auto result = app::board::identify(app::appContext().boardProfile);
-    if (app::board::usesPnIdentification() && result == fw::Status::kNotFound) {
+    if (result == fw::Status::kNotFound) {
         return app::BootResult::kAbsent;
     }
     return fw::isOk(result) ? app::BootResult::kOk : app::BootResult::kFail;
@@ -207,8 +207,28 @@ app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
 }
 
 /**
- * @brief 消费射频请求并应用恢复模式的 Wi-Fi 选择。
- * @param self: 本次启动档与恢复标志。
+ * @brief 检查 PN 并决定本次是否进入首次配置模式（ADR-0032 §6）。
+ * @param self: 启动上下文，写入 pnCheck 与 firstConfig。
+ * @note 仅启动任务在 earlyConfig 之后调用，非 ISR。
+ */
+void checkProvision(app::AppContext &self) noexcept
+{
+    const app::board::Profile *matched = nullptr;
+    self.pnCheck = app::board::checkStoredPn(matched);
+    std::array<char, NVS_STORE_SN_MAX + 1U> sn{};
+    const bool hasSn = nvs_store_get_sn(sn.data(), sn.size()) == ESP_OK;
+    const auto provision =
+        app::board::decideProvision(app::board::kProductFamily, self.pnCheck, hasSn);
+    self.firstConfig = provision == app::board::Provision::kFirstConfig;
+    if (provision == app::board::Provision::kWarnOnly) {
+        FW_LOGW(fw::TraceCat::kSys, "pn %s: booting as shipped unit, please write the pn",
+                app::board::pnCheckName(self.pnCheck));
+    }
+}
+
+/**
+ * @brief 消费射频请求并应用首次配置与恢复模式的 Wi-Fi 选择。
+ * @param self: 本次启动档、首次配置与恢复标志。
  * @retval 选定的射频模式和请求原因。
  * @note 仅启动任务调用，非 ISR。
  */
@@ -219,6 +239,12 @@ app::RadioSelection selectBootRadio([[maybe_unused]] const app::AppContext &self
     if (self.recoveryMode && self.bootMode == app::board::BootMode::kNormal) {
         selection.mode = app::RadioMode::kWifiConfig;
         FW_LOGW(fw::TraceCat::kSys, "recovery mode: forcing Wi-Fi config");
+    } else if (self.firstConfig && self.bootMode == app::board::BootMode::kNormal &&
+               selection.reason != app::RadioReason::kBootFault) {
+        // 热点启动失败后的回落必须保留，否则两种射频之间会反复重启。
+        selection = {app::RadioMode::kWifiConfig, app::RadioReason::kFirstConfig};
+        FW_LOGW(fw::TraceCat::kSys, "pn %s: entering first config",
+                app::board::pnCheckName(self.pnCheck));
     }
 #endif
     return selection;
@@ -240,6 +266,7 @@ app::BootResult stepRadio(app::BootCtx &ctx) noexcept
         FW_LOGI(fw::TraceCat::kSys, "radio skipped (charge standby)");
         return app::BootResult::kSkipped;
     }
+    checkProvision(self);
     const auto selection = selectBootRadio(self);
     self.radioMode = selection.mode;
     self.radioReason = selection.reason;
