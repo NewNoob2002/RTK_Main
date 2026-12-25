@@ -25,7 +25,7 @@
 ### 2.1 识别：GPIO35 分压
 
 > **已被取代（用户 2026-12-24，FC1）**：固件不再读取 GPIO35，本节与 §2.2 的识别步骤、§2.3 的 `idMinMv` / `idMaxMv` 仅作历史记录。
-> 现行规则：`p2-4m` 使用编译期默认板型（P2 v1.41；E1 台架以 `CONFIG_RTK_BOARD_E1_DEVKIT` 单独编译），因为电源保持早于读 NVS；
+> 现行规则：`p2-4m` 使用编译期默认板型（P2 v1.41），因为电源保持早于读 NVS；
 > 读到配置后再核对 PN。`esp32-4m` / `esp32-8m` 按 PN 主型号选板。无有效 PN 时的处理见 ADR-0032 §6。
 
 - P2 每个硬件版本在 GPIO35（`DEVICE_SENSE`，ADC1_CH7，仅输入）上焊一对分压电阻：3V3 —R134— IO35 —R135— GND。
@@ -59,7 +59,7 @@
 
 | 字段 | 含义 |
 | --- | --- |
-| `id`（`enum class BoardId`） | `kP2V141`、`kE1DevKit` |
+| `id`（`enum class BoardId`） | `kP2V141`、`kTestBoard`（E1 DevKit 已于 2026-12-25 移除） |
 | `name` | 启动横幅与 `status` 显示，如 `"P2 v1.41"` |
 | `gnss` | UART 号、RX/TX GPIO、电源 GPIO（-1 = 无）、电源有效电平 |
 | `powerHold` | 方式 `kNone` / `kLatchGpio`（E1：GPIO 高电平保持） / `kKeyEmulate`（P2，见 §2.4）及参数 |
@@ -73,7 +73,7 @@
 - 引脚类 Kconfig（`RTK_GNSS_RX_GPIO`、`RTK_GNSS_TX_GPIO`、`RTK_GNSS_POWER_GPIO`、`RTK_GNSS_POWER_ACTIVE_HIGH`）删除，
   由配置表给出；`RTK_GNSS_UART_NUM` 保留（编译期 `static_assert` 与控制台 UART 冲突检查依赖它），配置表中的 UART 号
   须与之相等（host 测试 + 运行期断言）。
-- Kconfig 选择 `RTK_BOARD`（仅 `p2-4m`）：`P2_V141`（默认）/ `E1_DEVKIT`（仅台架）。2026-12-24 起取代原 `AUTO` / `FORCE_*`。
+- 不再提供选择板型的 Kconfig。原 `RTK_BOARD`（`AUTO` / `FORCE_*`）与 E1 DevKit 配置已移除，因为已没有 E1 板（用户 2026-12-25）；本文其余 E1 内容仅作历史记录。
 
 ### 2.4 P2 电源保持（`kKeyEmulate`）
 

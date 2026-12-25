@@ -34,21 +34,6 @@ menu "RTK_main"
         help
             关闭则不编译 fence 模块，手机与网页的围栏请求回“不支持”（ADR-0032 §5）。
 
-    choice RTK_BOARD
-        prompt "Board profile"
-        depends on RTK_FAMILY_P2_4M
-        default RTK_BOARD_P2_V141
-        help
-            p2-4m 上电即需电源保持，早于读取 PN，因此默认板型在编译期选定。
-            不再读取 GPIO35；E1 DevKit 台架须单独编译。
-
-        config RTK_BOARD_P2_V141
-            bool "P2 v1.41"
-
-        config RTK_BOARD_E1_DEVKIT
-            bool "E1 DevKit (bench only)"
-    endchoice
-
     config RTK_POWER_OFF_PRESS_MS
         int "Power key long-press threshold (ms)"
         range 1000 10000

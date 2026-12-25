@@ -124,9 +124,8 @@ void checkRegistryAndTestBoard() noexcept
 
     const auto all = profiles();
     if constexpr (kProductFamily == ProductFamily::kP24m) {
-        CHECK(all.size() == 2U);
+        CHECK(all.size() == 1U);
         CHECK(byId(BoardId::kP2V141) != nullptr);
-        CHECK(byId(BoardId::kE1DevKit) != nullptr);
         CHECK(byId(BoardId::kTestBoard) == nullptr);
         // P2 族只登记主型号 03，测试板 00 不匹配。
         CHECK(matchByPn(testBoardPn, true) == nullptr);
@@ -141,7 +140,6 @@ void checkRegistryAndTestBoard() noexcept
     } else {
         CHECK(all.size() == 1U);
         CHECK(byId(BoardId::kP2V141) == nullptr);
-        CHECK(byId(BoardId::kE1DevKit) == nullptr);
         const Profile *tb = byId(BoardId::kTestBoard);
         CHECK(tb != nullptr);
         if (tb != nullptr) {

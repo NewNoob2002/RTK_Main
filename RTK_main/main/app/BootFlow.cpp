@@ -215,7 +215,6 @@ void checkProvision(app::AppContext &self) noexcept
 {
     const app::board::Profile *matched = nullptr;
     self.pnCheck = app::board::checkStoredPn(matched);
-#if !defined(CONFIG_RTK_BOARD_E1_DEVKIT) // E1 台架编译的板型在编译期指定，不按 PN 判定。
     std::array<char, NVS_STORE_SN_MAX + 1U> sn{};
     const bool hasSn = nvs_store_get_sn(sn.data(), sn.size()) == ESP_OK;
     const auto provision =
@@ -225,7 +224,6 @@ void checkProvision(app::AppContext &self) noexcept
         FW_LOGW(fw::TraceCat::kSys, "pn %s: booting as shipped unit, please write the pn",
                 app::board::pnCheckName(self.pnCheck));
     }
-#endif
 }
 
 /**

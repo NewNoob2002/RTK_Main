@@ -31,6 +31,7 @@ extern "C" {
 #include "app/SettingsBackend.hpp"
 #include "PhoneCompatService.hpp"
 #include "board/BatteryAdc.hpp"
+#include "BareBoard.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/BoardStartup.hpp"
 #include "board/Charger.hpp"
@@ -4322,7 +4323,7 @@ void netSettingsPersistence()
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "x"), res);
     CHECK(res.status == fw::Result::kInvalidState);
     context.bootConfig.safeDefaults = false;
-    context.boardProfile = board::byId(board::BoardId::kE1DevKit);
+    context.boardProfile = &main_host_check::kBareBoard;
     context.storage.onCommand(makeNetCmd(StorageVerb::kSetNetApn, "x"), res);
     CHECK(res.status == fw::Result::kNotSupported);
     context.boardProfile = board::byId(board::BoardId::kP2V141);
@@ -6753,7 +6754,7 @@ void phoneMqttConfig()
     CHECK(!cfg.enable && cfg.tls && !cfg.caCustom && cfg.port == mqtt::kTlsPort &&
           cfg.interval == mqtt::kDefaultIntervalS && cfg.host[0U] == '\0');
 
-    context.boardProfile = board::byId(board::BoardId::kE1DevKit);
+    context.boardProfile = &main_host_check::kBareBoard;
     ModuleTestAccess::resetStorageForReboot();
     CHECK(fw::isOk(context.storage.init()));
     CHECK(!context.data.netConfig.read().available);
@@ -8708,7 +8709,7 @@ void mqttPersistence()
 }
 
 /**
- * @brief 验证 buildDeviceName 与 deriveSnFromMac 的 P2/E1/unknown、空值、换行与超长边界
+ * @brief 验证 buildDeviceName 与 deriveSnFromMac 的 P2/无选配板/unknown、空值、换行与超长边界
  * @note 单线程主机测试，非 ISR。
  */
 void checkDeviceNamePure()
@@ -8717,9 +8718,8 @@ void checkDeviceNamePure()
     std::array<char, kDeviceNameBuf> name{};
     CHECK(buildDeviceName(board::productName(board::byId(board::BoardId::kP2V141)), "B5F2", name));
     CHECK(std::string_view{name.data()} == "P2-B5F2");
-    CHECK(
-        buildDeviceName(board::productName(board::byId(board::BoardId::kE1DevKit)), "A1B2", name));
-    CHECK(std::string_view{name.data()} == "E1-A1B2");
+    CHECK(buildDeviceName(board::productName(&main_host_check::kBareBoard), "A1B2", name));
+    CHECK(std::string_view{name.data()} == "BARE-A1B2");
     CHECK(buildDeviceName(board::productName(nullptr), "0000", name));
     CHECK(std::string_view{name.data()} == "RTK-0000");
 
@@ -8747,7 +8747,7 @@ void checkDeviceNamePure()
 }
 
 /**
- * @brief 验证 SystemModule::prepare() 的 P2/E1/unknown 命名、MAC 派生、失败回退与超长拒绝
+ * @brief 验证 SystemModule::prepare() 的 P2/无选配板/unknown 命名、MAC 派生、失败回退与超长拒绝
  * @note 单线程主机测试，非 ISR。
  */
 void checkSystemPrepare()
@@ -8771,17 +8771,17 @@ void checkSystemPrepare()
     CHECK(std::string_view{st.deviceName.data()} == "P2-B5F2");
     CHECK(std::string_view{s_spp_init_name.data()} == "P2-B5F2");
 
-    // E1 + 已有 NVS SN：直接使用 SN → E1-9988。
+    // 无选配板 + 已有 NVS SN：直接使用 SN → BARE-9988。
     SystemStatus preset{};
     static_cast<void>(std::snprintf(preset.sn.data(), preset.sn.size(), "%s", "9988"));
-    ctx.boardProfile = board::byId(board::BoardId::kE1DevKit);
+    ctx.boardProfile = &main_host_check::kBareBoard;
     ctx.data.systemStatus.write(preset);
     ctx.system.prepare();
     ctx.system.startBt(); // W1：BT 模式下由启动流程在 prepare() 之后调用。
     st = ctx.data.systemStatus.read();
     CHECK(st.btReady && s_spp_init_calls == 2U);
-    CHECK(std::string_view{st.deviceName.data()} == "E1-9988");
-    CHECK(std::string_view{s_spp_init_name.data()} == "E1-9988");
+    CHECK(std::string_view{st.deviceName.data()} == "BARE-9988");
+    CHECK(std::string_view{s_spp_init_name.data()} == "BARE-9988");
 
     // unknown 板型 + MAC 读取失败：SN 回退 0000，产品回退 RTK → RTK-0000。
     s_bt_mac_result = ESP_FAIL;
@@ -9635,9 +9635,8 @@ int main(int argc, const char **raw_args)
         webS2StorageBt();
     } else if (std::strcmp(argv[1], "device_name") == 0) {
         deviceName();
-    } else if (std::strcmp(argv[1], "device_name_e1") == 0) {
-        checkDevInfoProduct(app::board::byId(app::board::BoardId::kE1DevKit), "E1", "V1.1.0",
-                            "5002D");
+    } else if (std::strcmp(argv[1], "device_name_bare") == 0) {
+        checkDevInfoProduct(&main_host_check::kBareBoard, "BARE", "V1.1.0", "5002D");
     } else if (std::strcmp(argv[1], "device_name_unknown") == 0) {
         checkDevInfoProduct(nullptr, "RTK", "UNKNOWN", "NONE");
     } else if (std::strcmp(argv[1], "device_name_null_hw") == 0) {

@@ -87,8 +87,6 @@ constexpr void setFlag(uint8_t &flags, PnFlag flag) noexcept
     switch (boardId) {
     case BoardId::kP2V141:
         return mainModel != pn::main_model::kP2;
-    case BoardId::kE1DevKit:
-        return mainModel != pn::main_model::kE1 && mainModel != pn::main_model::kE1Esp32;
     case BoardId::kTestBoard:
         return mainModel != pn::main_model::kTestBoard;
     case BoardId::kUnknown:

@@ -11,7 +11,6 @@
 #if defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
 #include "board/products/TestBoard.hpp"
 #elif !defined(CONFIG_RTK_FAMILY_ESP32_4M) || !CONFIG_RTK_FAMILY_ESP32_4M
-#include "board/products/E1DevKit.hpp"
 #include "board/products/P2V141.hpp"
 #endif
 
@@ -28,7 +27,6 @@ constexpr std::array<Profile, 0U> kProfiles{};
 #else
 constexpr std::array kProfiles{
     products::kP2V141,
-    products::kE1DevKit,
 };
 #endif
 

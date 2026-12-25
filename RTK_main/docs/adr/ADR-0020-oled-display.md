@@ -25,7 +25,7 @@
 | 屏幕方向 | P2 v1.41 物理倒装 180°（`0xA0` 段重映射 + `0xC0` COM 扫描） | `xyz_oled.c:13-25,384` |
 | 关屏断电序列 | 写 `0xAE`（关显示）→ `0xAD 0x8A`（关电荷泵）→ 拉低 `GPIO12` | `xyz_oled.c:46-51` |
 
-- 仅当 `boardProfile` 包含 `Feature::kOled` 且 `oled.i2cPort >= 0` 时才拉高 `GPIO12` 并探测 `0x3C`；无该特性的板型（如 E1 DevKit）不触碰 `GPIO12` 和 I2C0。
+- 仅当 `boardProfile` 包含 `Feature::kOled` 且 `oled.i2cPort >= 0` 时才拉高 `GPIO12` 并探测 `0x3C`；无该特性的板型不触碰 `GPIO12` 和 I2C0。
 - 探测 `0x3C` 无应答或初始化失败时，仅记录**一行** W 级日志，立即拉低 `GPIO12` 并禁用显示模块，不影响其他模块与启动流程。
 
 ### 2.2 板级 I2C0 总线共享

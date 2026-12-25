@@ -421,11 +421,7 @@ void initChargerAtBoot(const ChargerPins &pins) noexcept
 [[nodiscard]] fw::Status selectProfile(const Profile *&profile) noexcept
 {
     if constexpr (kProductFamily == ProductFamily::kP24m) {
-#if defined(CONFIG_RTK_BOARD_E1_DEVKIT)
-        profile = byId(BoardId::kE1DevKit);
-#else
         profile = byId(BoardId::kP2V141);
-#endif
         if (profile == nullptr) {
             return fw::Status::kNotSupported;
         }

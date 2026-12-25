@@ -12,6 +12,7 @@
 #include "AppContext.hpp"
 #include "SppServerPairing.h"
 #include "app/PowerRequests.hpp"
+#include "BareBoard.hpp"
 #include "board/BoardProfile.hpp"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -708,7 +709,7 @@ void runNetViewModel() noexcept
     const auto justSent = ModuleTestAccess::view(s_app.oled, 4000U);
     CHECK(std::string_view{justSent.net.mqtt->lastTx.data()} == "0s (1)");
 
-    s_app.boardProfile = board::byId(board::BoardId::kE1DevKit);
+    s_app.boardProfile = &main_host_check::kBareBoard;
     CHECK(!ModuleTestAccess::view(s_app.oled, nowMs()).net.supported);
 }
 

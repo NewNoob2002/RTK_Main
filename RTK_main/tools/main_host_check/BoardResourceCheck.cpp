@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "BareBoard.hpp"
 #include "board/BoardProfile.hpp"
 #include "board/ResourceCheck.hpp"
 
@@ -107,14 +108,14 @@ constexpr Profile kR2V3Gpio17Profile{
 constexpr Limits kR2V3PsramLimits{.package = ChipPackage::kD0wdr2V3, .psram = true};
 static_assert(accepted<check(kR2V3Gpio17Profile, kR2V3PsramLimits)>());
 
-/** @brief 验证正例：P2/E1、U4WDH GPIO9/10、合法共用、启动绑定脚、多 I2C 端口；非 ISR。 */
+/** @brief 验证正例：P2/无选配板、U4WDH GPIO9/10、合法共用、启动绑定脚、多 I2C 端口；非 ISR。 */
 void checkPositive() noexcept
 {
     const auto all = profiles();
-    EXPECT(all.size() >= 2U);
+    EXPECT(!all.empty());
     const Profile *p2 = byId(BoardId::kP2V141);
-    const Profile *e1 = byId(BoardId::kE1DevKit);
-    EXPECT(p2 != nullptr && e1 != nullptr);
+    const Profile *bare = &main_host_check::kBareBoard;
+    EXPECT(p2 != nullptr && bare != nullptr);
     const Limits d0wd{};
     for (const Profile &profile : all) {
         expectFinding(check(profile, d0wd), Finding{}, "registered profile on kD0wd");
@@ -123,9 +124,9 @@ void checkPositive() noexcept
         expectFinding(check(*p2, Limits{.package = ChipPackage::kD0wdr2V3, .psram = false}),
                       Finding{}, "P2 on kD0wdr2V3 without psram");
     }
-    if (e1 != nullptr) {
-        expectFinding(check(*e1, Limits{.package = ChipPackage::kD0wdr2V3, .psram = false}),
-                      Finding{}, "E1 on kD0wdr2V3 without psram");
+    if (bare != nullptr) {
+        expectFinding(check(*bare, Limits{.package = ChipPackage::kD0wdr2V3, .psram = false}),
+                      Finding{}, "bare board on kD0wdr2V3 without psram");
     }
 
     // U4WDH 允许 GPIO9/10。

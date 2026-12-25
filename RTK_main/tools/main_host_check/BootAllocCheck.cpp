@@ -33,6 +33,7 @@
 #include "app/BootBuffers.hpp"
 #include "app/BootReasons.hpp"
 #include "app/NetBlock.hpp"
+#include "BareBoard.hpp"
 #include "board/BoardProfile.hpp"
 #if defined(CONFIG_RTK_OTA_ENABLE) && CONFIG_RTK_OTA_ENABLE
 #include "modules/web/WebOtaTransfer.hpp"
@@ -269,7 +270,7 @@ void resetTestArena() noexcept
 
 void testProductionAllocationPlan() noexcept
 {
-    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    app::s_app.boardProfile = &main_host_check::kBareBoard;
     CHECK(app::s_app.boardProfile != nullptr);
     FaultAllocCtx probe{};
     auto ops = makeOps(probe);
@@ -420,7 +421,7 @@ void testWifiAllocationPlan() noexcept
     resetTestArena();
     app::s_app.recoveryMode = false;
 #endif
-    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    app::s_app.boardProfile = &main_host_check::kBareBoard;
     CHECK(app::allocateBootBuffers(buffers, &ops));
     CHECK(buffers.netBlock.empty() && buffers.netStack.empty());
     app::rollbackBootBindings(buffers, "test:wifi_no_cellular");
@@ -445,8 +446,8 @@ void testWifiAllocationPlan() noexcept
  */
 void testOledBootAllocationPlan() noexcept
 {
-    // 1. E1 DevKit（无 Feature::kOled）：零 OLED BootArena 分配。
-    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    // 1. 无选配板（无 Feature::kOled）：零 OLED BootArena 分配。
+    app::s_app.boardProfile = &main_host_check::kBareBoard;
     CHECK(app::s_app.boardProfile != nullptr);
     {
         FaultAllocCtx ctx{};
@@ -547,7 +548,7 @@ void testOledBootAllocationPlan() noexcept
 
 void testBindingRollbackAndSealedLifetime() noexcept
 {
-    app::s_app.boardProfile = app::board::byId(app::board::BoardId::kE1DevKit);
+    app::s_app.boardProfile = &main_host_check::kBareBoard;
     CHECK(app::s_app.boardProfile != nullptr);
     constexpr size_t kStages = 1U + (FW_TRACE_ENABLED ? 1U : 0U) + (RTK_GNSS_ENABLED ? 3U : 0U);
     for (size_t stage = 0; stage < kStages; ++stage) {
