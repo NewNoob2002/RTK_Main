@@ -3,15 +3,20 @@
 #include "app/BootConfig.hpp"
 
 #include <cinttypes>
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
 
 #include "AppContext.hpp"
 #include "NvsStore.h"
+#include "NvsStoreHwRev.h"
+#include "board/PinOverrideStore.hpp"
 #include "app/BootGuard.hpp"
 #include "fw/Log.hpp"
 #include "fw/Tlog.hpp"
 #include "modules/storage/StoreKeys.hpp"
+#include "modules/storage/StoreWriteGate.hpp"
 
 extern "C" {
 #include "nvs.h"
@@ -67,6 +72,8 @@ RTC_NOINIT_ATTR constinit volatile uint32_t s_guard_check{};
 // 启动任务先写入状态；kLink 在 kRunning 的 acquire 之后独占访问并只标记一次。
 constinit boot_guard::State s_guard_state{};
 constinit std::optional<uint32_t> s_running_since{};
+constinit std::optional<board::Profile> s_effective_profile{};
+constinit board::pins::Record s_trial{};
 
 /** @brief 映射本次复位原因。 @retval 启动保底使用的类型。 @note 启动任务，非 ISR。 */
 boot_guard::ResetKind bootResetKind() noexcept
@@ -186,6 +193,76 @@ void trySwitchBootSlot(const BootConfig &config) noexcept
 }
 #endif
 
+/** @brief 加载默认值与覆盖，决定是否启动外设。 @param app: 启动上下文。 @param[in,out] previous: BootGuard 已结算的失败数。 @param tier: 原 BootGuard 档位。 @return 是否用首次配置取代原档位。 */
+bool preparePinProfile(AppContext &app, uint8_t &previous, boot_guard::Tier tier) noexcept
+{
+    using namespace board::pins;
+    app.pinDefaults = app.boardProfile;
+    app.pinsApplied = false;
+    app.pinBootState = State::kNone;
+    s_trial = {};
+    Record record{};
+    auto &candidate = s_effective_profile.emplace();
+    if (app.bootConfig.userNvsReady) {
+        if (app.pinDefaults != nullptr) {
+            std::array<char, NVS_STORE_HW_REV_MAX + 1U> revision{};
+            if (nvs_store_get_hw_rev(revision.data(), revision.size()) == ESP_OK) {
+                app.pinDefaults = &board::byRevision(*app.pinDefaults, revision.data());
+            }
+        }
+        record = validated(app.pinDefaults, &candidate);
+    }
+    const bool blocked = app.firstConfig || tier == boot_guard::Tier::kRecovery ||
+                         tier == boot_guard::Tier::kSwitchSlot ||
+                         app.bootMode == board::BootMode::kChargeStandby;
+    const auto action = bootAction(record, previous, blocked);
+    if (action == BootAction::kDisable) {
+        record.state = State::kDisabled;
+        record.attempts = 0U;
+        if (!save(record)) {
+            record.state = State::kInvalid;
+        }
+        FW_LOGW(fw::TraceCat::kStore, "pins trial failed; state=%s", stateName(record.state));
+    } else if (action == BootAction::kTrial) {
+        previous = std::min(previous, record.attempts);
+        record.attempts = boot_guard::nextCount(previous);
+        if (save(record)) {
+            s_trial = record;
+            FW_LOGI(fw::TraceCat::kStore, "pins pending trial %u/%u",
+                    static_cast<unsigned>(record.attempts),
+                    static_cast<unsigned>(boot_guard::kSafeThreshold));
+        } else {
+            record.state = State::kInvalid;
+        }
+    }
+    const bool forced = requiresSetup(record.state);
+    if (record.state == State::kInvalid) {
+        FW_LOGW(fw::TraceCat::kStore, "pins invalid; entering first config");
+    }
+    app.pinBootState = record.state;
+    app.firstConfig = app.firstConfig || forced;
+    if ((action == BootAction::kTrial || action == BootAction::kApply) && !forced) {
+        app.boardProfile = &candidate;
+        app.pinsApplied = true;
+    } else if (app.firstConfig && app.pinDefaults != nullptr) {
+        // 保留产品身份与 P2 电源路径，首次配置时外设驱动看到空引脚。
+        auto &setup = s_effective_profile.emplace();
+        setup.id = app.pinDefaults->id;
+        setup.name = app.pinDefaults->name;
+        setup.product = app.pinDefaults->product;
+        setup.hardwareVersion = app.pinDefaults->hardwareVersion;
+        setup.batteryAdcGpio = app.pinDefaults->batteryAdcGpio;
+        setup.powerHold = app.pinDefaults->powerHold;
+        setup.powerKey = app.pinDefaults->powerKey;
+        setup.charger = app.pinDefaults->charger;
+        setup.safeOutputs = app.pinDefaults->safeOutputs;
+        app.boardProfile = &setup;
+    } else {
+        app.boardProfile = app.pinDefaults;
+    }
+    return forced;
+}
+
 /**
  * @brief 结算上一次启动，记录本次尝试并应用保底档位。
  * @param app: 接收计数、安全默认与恢复模式的启动上下文。
@@ -204,7 +281,16 @@ void recordBootAttempt(AppContext &app) noexcept
     constexpr std::optional<boot_guard::State> rtc{};
 #endif
     const auto nvs = config.userNvsReady ? readBootState() : std::nullopt;
-    const uint8_t previous = boot_guard::previousFailures(reset, boot_guard::merge(nvs, rtc));
+    uint8_t previous = boot_guard::previousFailures(reset, boot_guard::merge(nvs, rtc));
+    const auto originalTier = boot_guard::tierFor(previous, kRecoveryAvailable);
+    if (preparePinProfile(app, previous, originalTier)) {
+        // 故障归因到覆盖，禁止把这次计数传给 OTA 切槽或恢复档。
+        config.previousFailures = previous;
+        config.safeDefaults = previous >= boot_guard::kSafeThreshold;
+        app.recoveryMode = false;
+        persistBootState(config, {.stable = true});
+        return;
+    }
     const auto tier = boot_guard::tierFor(previous, kRecoveryAvailable);
     config.previousFailures = previous;
     config.safeDefaults = tier != Tier::kNormal;
@@ -298,7 +384,7 @@ void loadEarlyConfig(AppContext &app, esp_err_t nvsStatus) noexcept
 {
     s_running_since.reset();
     auto &config = app.bootConfig;
-    config = BootConfig{.logLevels = fw::kLogLevelsDefault};
+    config = BootConfig{.logLevels = fw::kLogLevelsDefault, .newerLayout = config.newerLayout};
     config.userNvsReady = nvsStatus == ESP_OK;
     if (!config.userNvsReady) {
         FW_LOGE(fw::TraceCat::kStore, "store init failed: %s, using defaults",
@@ -330,6 +416,17 @@ void pollBootStable(uint32_t nowMs) noexcept
         return;
     }
     if (nowMs - *s_running_since >= kStableMs) {
+        if (app.pinsApplied && s_trial.state == board::pins::State::kPending &&
+            board::pins::load() == s_trial) {
+            const store::WriteGuard guard{};
+            if (!guard.active()) {
+                return;
+            }
+            if (!board::pins::save(
+                    {.items = s_trial.items, .state = board::pins::State::kActive})) {
+                FW_LOGW(fw::TraceCat::kStore, "stable boot could not confirm pins trial");
+            }
+        }
         auto stable = s_guard_state;
         stable.stable = true;
         persistBootState(app.bootConfig, stable);

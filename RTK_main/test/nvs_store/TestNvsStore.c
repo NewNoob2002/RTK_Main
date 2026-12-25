@@ -239,6 +239,8 @@ static void test_reset(bool factory)
     seed_identity(false, "KEEP", k_pn);
     seed_hw(true, "V1.0");
     seed_hw(false, "V1.0");
+    seed_blob(k_cfg, k_fac, "pins", k_pn, 1U);
+    seed_blob(k_system, k_backup, "pins", k_pn, 1U);
     seed_blob(k_cfg, k_fac, "reg", k_pn, 1U);
     seed_blob(k_cfg, "mig", "done", k_pn, 1U);
     seed_blob(k_cfg, "ca", "marker", k_pn, 1U);
@@ -269,6 +271,8 @@ static void test_reset(bool factory)
     }
     expect_identity(factory ? NULL : "KEEP", factory ? NULL : k_pn);
     expect_hw(factory ? NULL : "V1.0");
+    expect_blob(k_cfg, k_fac, "pins", factory ? NULL : k_pn, 1U);
+    expect_blob(k_system, k_backup, "pins", factory ? NULL : k_pn, 1U);
     expect_blob(k_cfg, k_fac, "reg", factory ? NULL : k_pn, 1U);
     expect_blob(k_cfg, "mig", "done", k_pn, 1U);
     expect_blob(k_cfg, "ca", "marker", k_pn, 1U);

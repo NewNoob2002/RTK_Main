@@ -201,7 +201,7 @@ app::BootResult stepEarlyConfig(app::BootCtx &ctx) noexcept
     if (nvsStatus == ESP_OK) {
         newerLayout = app::store::migrateCfgLayout() == app::store::LayoutStatus::kNewer;
     }
-    app::loadEarlyConfig(app::appContext(), nvsStatus);
+    app::appContext().bootConfig.nvsStatus = nvsStatus;
     app::appContext().bootConfig.newerLayout = newerLayout;
     return app::BootResult::kOk;
 }
@@ -246,8 +246,9 @@ app::RadioSelection selectBootRadio([[maybe_unused]] const app::AppContext &self
         selection.mode = app::RadioMode::kWifiConfig;
         FW_LOGW(fw::TraceCat::kSys, "recovery mode: forcing Wi-Fi config");
     } else if (self.firstConfig && self.bootMode == app::board::BootMode::kNormal &&
-               selection.reason != app::RadioReason::kBootFault) {
-        // 热点启动失败后的回落必须保留，否则两种射频之间会反复重启。
+               (selection.reason != app::RadioReason::kBootFault ||
+                app::board::pins::requiresSetup(self.pinBootState))) {
+        // PN 触发的首次配置沿用射频回落；改线板必须留在首次配置。
         selection = {app::RadioMode::kWifiConfig, app::RadioReason::kFirstConfig};
         FW_LOGW(fw::TraceCat::kSys, "pn %s: entering first config",
                 app::board::pnCheckName(self.pnCheck));
@@ -267,12 +268,22 @@ app::RadioSelection selectBootRadio([[maybe_unused]] const app::AppContext &self
 app::BootResult stepRadio(app::BootCtx &ctx) noexcept
 {
     auto &self = app::appContext();
+    checkProvision(self);
+    app::loadEarlyConfig(self, self.bootConfig.nvsStatus);
+    if constexpr (app::board::kProductFamily != app::board::ProductFamily::kP24m) {
+        if (!self.firstConfig && !self.recoveryMode) {
+            static_cast<void>(app::board::applySafeOutputs(app::board::current()));
+        }
+    }
     if (self.bootMode == app::board::BootMode::kChargeStandby) {
         static_cast<void>(ctx);
         FW_LOGI(fw::TraceCat::kSys, "radio skipped (charge standby)");
         return app::BootResult::kSkipped;
     }
-    checkProvision(self);
+    if (self.pinsApplied && self.pinDefaults != nullptr) {
+        static_cast<void>(
+            app::board::initMovedIndicators(*self.pinDefaults, app::board::current()));
+    }
     const auto selection = selectBootRadio(self);
     self.radioMode = selection.mode;
     self.radioReason = selection.reason;

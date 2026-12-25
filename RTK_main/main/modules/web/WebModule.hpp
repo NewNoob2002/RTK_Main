@@ -746,6 +746,8 @@ private:
      * @note 仅 kLink 任务调用。
      */
     void handleCmdReq(ClientSlot &client, const web::Request &req, uint32_t nowMs) noexcept;
+    /** @brief 执行已认证的本地引脚命令。 @param client: WebSocket 客户端。 @param req: 已解析的命令。 @note 仅 kLink。 */
+    void handlePinsCmd(ClientSlot &client, const web::Request &req) noexcept;
 
     /** @brief 分派围栏、报警档案和浏览器校时。 @param client: 请求会话。 @param req: 已解析请求。 @retval true 命令已处理。 @note 仅 kLink，NVS 可能阻塞。 */
     [[nodiscard]] bool handleFenceCmd(ClientSlot &client, const web::Request &req) noexcept;

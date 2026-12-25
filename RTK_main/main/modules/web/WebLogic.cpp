@@ -18,6 +18,7 @@
 #include "def/NetStatusText.hpp"
 #include "cellular/NtripClient.hpp"
 #include "modules/gnss/GnssCmdPack.hpp"
+#include "board/PinOverride.hpp"
 #include "web_proto/Writer.hpp"
 
 namespace app::web_cfg {
@@ -267,13 +268,17 @@ bool writeSettingCap(web::JsonWriter &writer, const settings::Service &service,
     return !domain.supported || writeDomain(writer, spec, domain);
 }
 
-/** @brief 写 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularSupported: 板型是否有 4G 承载。 @param group: 本帧发布的能力组。 @retval 是否成功。 */
+/** @brief 写 caps 对象。 @param writer: JSON 编码器。 @param service: 设置服务。 @param caps: 已发布快照。 @param gnssEnabled: GNSS 是否可用。 @param cellularSupported: 板型是否有 4G 承载。 @param group: 本帧发布的能力组。 @param hello: 是否随 hello 发布工厂引脚能力。 @retval 是否成功。 */
 bool writeCaps(web::JsonWriter &writer, const settings::Service &service,
                const settings::GnssCaps &caps, bool gnssEnabled, bool cellularSupported,
-               CapsGroup group = CapsGroup::kMain) noexcept
+               CapsGroup group = CapsGroup::kMain, bool hello = false) noexcept
 {
     const bool cellularOnly = group == CapsGroup::kCellular;
     bool ok = writer.beginNested("caps");
+    if (hello) {
+        ok = ok && writer.beginNested("factory.pins") &&
+             writer.writeUInt("max", board::pins::kMaxItems) && writer.endNested();
+    }
 #if RTK_FENCE_ENABLED
     ok = ok && writer.beginNested("fence") && writer.writeUInt("slots", fence::kSlots) &&
          writer.writeUInt("max_points", fence::kMaxPoints) &&
@@ -481,7 +486,7 @@ size_t buildHelloFrame(const HelloSnapshot &snap, const settings::Service &servi
                writer.writeString("console", snap.console) &&
                writer.writeBool("factory", snap.factoryUnlocked) &&
                (snap.setup.empty() || writer.writeString("setup", snap.setup)) &&
-               writeCaps(writer, service, caps, gnssEnabled, cellularSupported, group) &&
+               writeCaps(writer, service, caps, gnssEnabled, cellularSupported, group, true) &&
                writer.endObject();
     };
     const bool full = write(CapsGroup::kMain);

@@ -239,7 +239,7 @@ void SystemModule::prepare() noexcept
 {
     fillIdentity();
     // 设备名供蓝牙广播与 Wi-Fi 热点 SSID 共用，在 prepare() 生成。
-    if (!buildDeviceName(board::productName(ctx().boardProfile), status_.sn.data(),
+    if (!buildDeviceName(board::productName(&board::current()), status_.sn.data(),
                          status_.deviceName)) {
         status_.deviceName.front() = '\0';
         status_.btReady = false;

@@ -241,7 +241,8 @@ void bindExecutors() noexcept
 std::optional<RadioMode> bootFallbackRadio() noexcept
 {
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
-    if (s_app.bootMode == board::BootMode::kNormal && !s_app.recoveryMode) {
+    if (s_app.bootMode == board::BootMode::kNormal && !s_app.recoveryMode &&
+        !board::pins::requiresSetup(s_app.pinBootState)) {
         return fallbackRadio({s_app.radioMode, s_app.radioReason});
     }
 #endif
