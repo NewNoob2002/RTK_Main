@@ -17,7 +17,7 @@
 | 补充：未解锁或超长输入 | PASS | 同第 3 项 | 未解锁写 PN 被拒；13 字符 `hw_rev` 被拒 |
 | P2：OTA 升级与 PN 识别 | PASS | `68dd6c4f` | `7e006c9f`（`app0`）→ `app1`，1,768,848 B，HTTP 200，`confirmed running image`、`boot stable`。日志由 `id=1629 mV` 变为 `board P2 v1.41 (family default)` |
 | P2：数据与外设回归 | PASS | `68dd6c4f` | SN `1825L0001`、PN `1322180330132`、白名单 1 条与升级前一致；`radio=bt reason=default`，4G 与 OLED `running`，GNSS UM981 `running`，NTRIP `streaming` |
-| P2：电源保持 | 部分验证 | `68dd6c4f` | OTA 软件重启后 `power hold ok sense=2550 mV after 29 ms`，升级前为 2553 mV / 30 ms。**关机后仅用电池按键开机并松手 NOT_RUN** |
+| P2：电源保持 | PASS | `68dd6c4f` | OTA 软件重启后 `power hold ok sense=2550 mV after 29 ms`，升级前为 2553 mV / 30 ms。关机后仅用电池按键开机并松手：用户 2026-12-25 人工测试，反馈“按键开机正常”，无串口日志 |
 
 ## 发现与处理
 

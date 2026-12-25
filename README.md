@@ -28,7 +28,7 @@ RTK_Main/
 | 项 | 值 |
 | --- | --- |
 | 芯片 | ESP32 经典款（Xtensa LX6 双核）；Flash、最低芯片版本与 PSRAM 按产品族规定（ADR-0032）：`p2-4m` 为 4 MB、rev ≥ 1.0、无 PSRAM；`esp32-4m` 为 4 MB、无 PSRAM、默认关闭 4G 与 OLED；`esp32-8m` 为 8 MB、rev ≥ 3.0、启用 caps-only PSRAM（未检测到继续启动） |
-| 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；`esp32-8m` 仅含 DEV 档测试板 `00`（无外设）；`esp32-4m` 暂无产品（S20 待后续任务卡） |
+| 已适配产品 | P2 v1.41（原理图 `RTK_main/docs/hardware/P2/schematic/p2v1.41.pdf`），为首个适配产品；`esp32-8m` 仅含 DEV 档测试板 `00`（无外设）；`esp32-4m` 含 S20（CAN 接口验证板，未上实机） |
 | 产品识别 | 各产品族统一按 PN 管理，不读 GPIO35：`esp32-4m` / `esp32-8m` 按 PN 主型号选择 `Profile`；`p2-4m` 编译期默认 P2，启动后核对 PN。没有有效 PN 时自动打开配置热点，在网页工厂页写入 PN、SN 与硬件版本；已写过 SN 的 P2 照常启动并告警（ADR-0032） |
 | GNSS | UART2 RX16/TX17；支持 Unicore UM980/UM982、u-blox、ComNav、Optisens CM680，启动时自动探测 |
 | 蓝牙 | Bluedroid 经典蓝牙 SPP，最多 2 个会话；设备名 `<产品>-<SN>`，如 `P2-B5F2` |
@@ -136,7 +136,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 ## 开发流程
 
 新功能不直接在 `main` 上开发：每张任务卡一个独立 worktree 与特性分支，实现时在同一 PR 同步相关文档（`RTK_main/docs/dev/doc-map.md`），
-完成后交叉评审，Architect 复跑门禁并在受影响的产品板上做台架验收后经 PR 合入；合入后在 `docs/sync-*` 分支更新进度。
+完成后交叉评审，Architect 复跑门禁并在受影响的产品板上做台架验收后经 PR 合入；进度文档随同一 PR 更新。
 报告逐项标明 `PASS / FAIL / NOT_RUN / BLOCKED`。完整流程见 `AGENTS.md`。
 
 ## ExternalSpeak

@@ -16,7 +16,7 @@
 | IDF 门禁（`--only-idf`） | PASS，31/31 | `builds/gates-idf.log` |
 | G5b clang-tidy | PASS，221 个文件 0 条 | `builds/gates-tidy.log` |
 | CI | 见 PR | — |
-| HIL | 8 MB 板与 P2 v1.41 通过；写入中断电、P2 电池按键开机未完成 | `docs/reports/HIL-FC1.md` |
+| HIL | 8 MB 板与 P2 v1.41 通过（P2 电池按键开机由用户人工确认）；写入中真正断电 `NOT_RUN` | `docs/reports/HIL-FC1.md` |
 
 ## 白名单与预算变更
 无。
@@ -25,5 +25,5 @@
 已更新 ADR-0011、0015、0017、0018、0020、0022、0032、`docs/web/ws-protocol.md`、README 与任务卡。`phone_protocol.md` 为冻结文件且帧格式不变，未改，提交说明已写 `Doc-Impact` 豁免。
 
 ## 未完成与风险
-- P2 仅用电池按键开机并松手 `NOT_RUN`，建议合入前人工验证一次。
+- 写入身份数据时真正断电、P2 无 PN 的两条启动路径、`esp32-4m` 实机与手机浏览器均为 `NOT_RUN`，见 `docs/reports/HIL-FC1.md`。
 - 手机协议 0x01 的硬件版本字段仍为 8 字节，更长的 `hw_rev` 在该帧中会被截断。

@@ -23,6 +23,7 @@ inline constexpr uint8_t kTestBoard = 0U; // 无外设研发测试板，仅 DEV 
 inline constexpr uint8_t kP2 = 3U;
 inline constexpr uint8_t kE1 = 7U;
 inline constexpr uint8_t kE1Esp32 = 8U; // 临时代码
+inline constexpr uint8_t kS20 = 9U;
 } // namespace main_model
 
 /** 解析结果；state 不是 kValid 时其余字段恒为 0，不得使用。 */

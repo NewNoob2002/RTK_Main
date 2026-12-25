@@ -24,12 +24,12 @@
 
 1. **任务卡**：放在 `RTK_main/docs/tasks/`，模板见 `RTK_main/docs/dev/templates.md`。授权范围写在卡里，没写即未授权。
 2. **独立 worktree + 特性分支**：从 `origin/main` 拉出，分支前缀用 `feat/`、`fix/`、`refactor/`、`docs/`、`chore/`、`integ/`。CI 只对这些前缀的推送触发，`t3/` 等其他前缀推送后不跑 CI。
-3. **实现**：同一 PR 内按 `RTK_main/docs/dev/doc-map.md` 同步文档。
+3. **实现**：同一 PR 内按 `RTK_main/docs/dev/doc-map.md` 同步文档，包括 PROGRESS、需求表与任务卡归档；用 PR 号引用，不写合并提交号。
 4. **本地门禁**：`RTK_main/tools/ci/run_gates.sh`。
 5. **交叉评审**：评审者复跑门禁，逐条核对报告里的“文档影响”和“白名单与预算变更”。
 6. **HIL**：涉及硬件行为时做，规程见 `RTK_main/docs/dev/hil.md`。
 7. **合入**：经授权后 push 并通过 GitHub PR 合入 `main`。
-8. **合入后同步**：在 `docs/sync-*` 分支更新 PROGRESS、需求表基线，并归档任务卡与报告。
+8. **合入后补记**：只有合入后才得到的结果（如补做的 HIL）才需补记，随下一个 PR 提交，不单独开同步 PR。
 
 ## 并发
 

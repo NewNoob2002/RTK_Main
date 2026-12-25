@@ -83,7 +83,7 @@
 
 ## 8. 文档、版本与本文维护
 
-- **文档同步是完成标准的一部分**：按 `docs/dev/doc-map.md` 在同一 PR 同步 ADR、协议、README 等设计与行为类文档（G6i 强制）；`docs/PROGRESS.md` 与需求表基线在合入后的 `docs/sync-*` PR 更新。
+- **文档同步是完成标准的一部分**：按 `docs/dev/doc-map.md` 在同一 PR 同步 ADR、协议、README 等设计与行为类文档（G6i 强制）；`docs/PROGRESS.md`、需求表基线与任务卡归档也在同一 PR 完成，用 PR 号引用。合入后才得到的结果随下一个 PR 补记。
 - ADR、任务卡、报告格式见 `docs/dev/templates.md`。ADR 描述当前设计：行为变了就在原处修订并写修订记录。废止文档加横幅不删除。
 - 注释用中文并带 doxygen 标签（G6 doc_check）。代码与配置注释不引用本文章节号（编号会变），改为指向执行规则的工具、门禁或 ADR。
 - 固件版本唯一来源是 `CMakeLists.txt` 的 `RTK_FW_VERSION`，网页 OTA 靠它比较新旧，只在发布时经授权修改。
