@@ -92,8 +92,16 @@ Record select(const Copy &main, const Copy &backup) noexcept
     if (backup.record.has_value()) {
         return *backup.record;
     }
-    return main.error == ESP_ERR_NVS_NOT_FOUND && backup.error == ESP_ERR_NVS_NOT_FOUND ? Record{}
-                                                                                        : kInvalid;
+    // 写入先落备份、后落主副本，任一份明确不存在且另一份只是读不出，即视为从未提交过覆盖。
+    // 否则存储故障会让未改线的已出货 P2 停在配置热点、失去蓝牙（ADR-0032 §6）。
+    const auto absent = [](const Copy &copy) noexcept {
+        return copy.error == ESP_ERR_NVS_NOT_FOUND;
+    };
+    const auto damaged = [&absent](const Copy &copy) noexcept {
+        return replaceable(copy.error) && !absent(copy);
+    };
+    return (absent(main) && !damaged(backup)) || (absent(backup) && !damaged(main)) ? Record{}
+                                                                                    : kInvalid;
 }
 
 } // namespace

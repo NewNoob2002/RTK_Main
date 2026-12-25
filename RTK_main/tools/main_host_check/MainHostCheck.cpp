@@ -8346,6 +8346,15 @@ void pinProvision()
     const Record pending{.items = first, .state = State::kPending};
     const Record next{.items = second, .state = State::kPending};
     CHECK(load().state == State::kNone);
+    // 从未写过覆盖的已出货 P2：任一存储区不可用时照常启动，不进入配置热点。
+    for (const char *unavailable : {NVS_STORE_FACTORY_NAMESPACE, NVS_STORE_BACKUP_NAMESPACE}) {
+        nvs_shim_set_open_fail(unavailable);
+        boot();
+        CHECK(!context.firstConfig && !context.pinsApplied);
+        CHECK(context.pinBootState == State::kNone);
+        CHECK(board::current().led.gpio == defaults->led.gpio);
+        nvs_shim_set_open_fail(nullptr);
+    }
     for (const auto old : {Record{}, pending}) {
         if (old.state != State::kNone) {
             CHECK(save(old));
@@ -8377,6 +8386,10 @@ void pinProvision()
         CHECK(nvs_commit(handle) == ESP_OK);
         nvs_close(handle);
     };
+    // 写过覆盖时，主存储区不可用仍须从备份取回，不得按默认引脚启动。
+    nvs_shim_set_open_fail(NVS_STORE_FACTORY_NAMESPACE);
+    CHECK(load() == pending);
+    nvs_shim_set_open_fail(nullptr);
     corrupt(NVS_STORE_FACTORY_NAMESPACE, false);
     CHECK(load() == pending);
     corrupt(NVS_STORE_BACKUP_NAMESPACE, true);
