@@ -193,38 +193,45 @@ void trySwitchBootSlot(const BootConfig &config) noexcept
 }
 #endif
 
-/** @brief 加载默认值与覆盖，决定是否启动外设。 @param app: 启动上下文。 @param[in,out] previous: BootGuard 已结算的失败数。 @param tier: 原 BootGuard 档位。 @return 是否用首次配置取代原档位。 */
-bool preparePinProfile(AppContext &app, uint8_t &previous, boot_guard::Tier tier) noexcept
+/** 覆盖处理结果。停用写入失败时保留试运行失败数，下一次启动重试停用。 */
+enum class PinBootResult : uint8_t { kContinue, kSetup, kRetryDisable };
+
+/** @brief 加载默认值与覆盖。 @param app: 启动上下文。 @param[in,out] previous: 已结算的失败数。 @param tier: 原 BootGuard 档位。 @param cancelTrial: 软件重启是否可撤销一次试运行。 @return 本次启动处理结果。 */
+PinBootResult preparePinProfile(AppContext &app, uint8_t &previous, boot_guard::Tier tier,
+                                bool cancelTrial) noexcept
 {
     using namespace board::pins;
     app.pinDefaults = app.boardProfile;
     app.pinsApplied = false;
     app.pinBootState = State::kNone;
     s_trial = {};
-    Record record{};
     auto &candidate = s_effective_profile.emplace();
-    if (app.bootConfig.userNvsReady) {
-        if (app.pinDefaults != nullptr) {
-            std::array<char, NVS_STORE_HW_REV_MAX + 1U> revision{};
-            if (nvs_store_get_hw_rev(revision.data(), revision.size()) == ESP_OK) {
-                app.pinDefaults = &board::byRevision(*app.pinDefaults, revision.data());
-            }
+    if (app.pinDefaults != nullptr) {
+        std::array<char, NVS_STORE_HW_REV_MAX + 1U> revision{};
+        if (nvs_store_get_hw_rev(revision.data(), revision.size()) == ESP_OK) {
+            app.pinDefaults = &board::byRevision(*app.pinDefaults, revision.data());
         }
-        record = validated(app.pinDefaults, &candidate);
     }
+    // cfg 不可用时也读取系统 NVS 的备份，避免直接用默认引脚启动改线板。
+    auto record = validated(app.pinDefaults, &candidate);
     const bool blocked = app.firstConfig || tier == boot_guard::Tier::kRecovery ||
                          tier == boot_guard::Tier::kSwitchSlot ||
                          app.bootMode == board::BootMode::kChargeStandby;
-    const auto action = bootAction(record, previous, blocked);
+    // 在套用前提交试运行次数，BootGuard 写入失败或此后掉电也不会丢失次数。
+    const auto failures = cancelTrial ? std::min(previous, record.attempts) : record.attempts;
+    const auto action = bootAction(record, failures, blocked);
+    auto result = PinBootResult::kContinue;
     if (action == BootAction::kDisable) {
+        previous = failures;
         record.state = State::kDisabled;
         record.attempts = 0U;
         if (!save(record)) {
             record.state = State::kInvalid;
+            result = PinBootResult::kRetryDisable;
         }
         FW_LOGW(fw::TraceCat::kStore, "pins trial failed; state=%s", stateName(record.state));
     } else if (action == BootAction::kTrial) {
-        previous = std::min(previous, record.attempts);
+        previous = failures;
         record.attempts = boot_guard::nextCount(previous);
         if (save(record)) {
             s_trial = record;
@@ -260,7 +267,7 @@ bool preparePinProfile(AppContext &app, uint8_t &previous, boot_guard::Tier tier
     } else {
         app.boardProfile = app.pinDefaults;
     }
-    return forced;
+    return app.firstConfig && result == PinBootResult::kContinue ? PinBootResult::kSetup : result;
 }
 
 /**
@@ -281,14 +288,23 @@ void recordBootAttempt(AppContext &app) noexcept
     constexpr std::optional<boot_guard::State> rtc{};
 #endif
     const auto nvs = config.userNvsReady ? readBootState() : std::nullopt;
-    uint8_t previous = boot_guard::previousFailures(reset, boot_guard::merge(nvs, rtc));
+    const auto last = boot_guard::merge(nvs, rtc);
+    uint8_t previous = boot_guard::previousFailures(reset, last);
     const auto originalTier = boot_guard::tierFor(previous, kRecoveryAvailable);
-    if (preparePinProfile(app, previous, originalTier)) {
-        // 故障归因到覆盖，禁止把这次计数传给 OTA 切槽或恢复档。
+    // 普通恢复不会标记稳定。此组合让配置模式中的软件重启保留停用决定。
+    const auto isRetryDisable = [](const std::optional<boot_guard::State> &state) noexcept {
+        return state.has_value() && state->stable && state->recovery;
+    };
+    const auto pins = preparePinProfile(app, previous, originalTier,
+                                        reset == boot_guard::ResetKind::kSoftware &&
+                                            !isRetryDisable(rtc) && !isRetryDisable(nvs));
+    if (pins != PinBootResult::kContinue) {
+        // 首次配置不累加计数，覆盖故障也不进入 OTA 切槽或恢复档。
         config.previousFailures = previous;
         config.safeDefaults = previous >= boot_guard::kSafeThreshold;
         app.recoveryMode = false;
-        persistBootState(config, {.stable = true});
+        persistBootState(config,
+                         {.stable = true, .recovery = pins == PinBootResult::kRetryDisable});
         return;
     }
     const auto tier = boot_guard::tierFor(previous, kRecoveryAvailable);

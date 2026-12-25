@@ -9,9 +9,6 @@ extern "C" {
 #if defined(ESP_PLATFORM)
 #include "hal/efuse_ll.h"
 #include "soc/efuse_defs.h"
-#if defined(CONFIG_SPIRAM)
-#include "esp_psram.h"
-#endif
 #endif
 
 namespace app::board::pins {
@@ -186,9 +183,11 @@ resource::Limits runtimeLimits() noexcept
         limits.package = ChipPackage::kUnknown;
         break;
     }
-    limits.psram = false;
+    // IDF 启动探测已占用 PSRAM 总线，即使本次没有识别到外部 RAM，也保留该封装的总线引脚。
 #if defined(CONFIG_SPIRAM)
-    limits.psram = esp_psram_is_initialized();
+    limits.psram = true;
+#else
+    limits.psram = limits.package == ChipPackage::kD0wdr2V3;
 #endif
 #if defined(CONFIG_ESP_CONSOLE_UART_NUM)
     limits.consoleUart = CONFIG_ESP_CONSOLE_UART_NUM;

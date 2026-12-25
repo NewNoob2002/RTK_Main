@@ -8390,6 +8390,11 @@ void pinProvision()
     seedBoot(0U);
     boot(true);
     CHECK(!context.pinsApplied && load() == pending && board::current().led.gpio == -1);
+    for (unsigned i = 0U; i < boot_guard::kRecoveryThreshold; ++i) {
+        boot(true);
+        CHECK(context.firstConfig && context.bootConfig.previousFailures == 0U);
+        CHECK(!context.recoveryMode && load() == pending);
+    }
     boot(false, board::BootMode::kChargeStandby);
     CHECK(!context.pinsApplied && load() == pending);
     seedBoot(0U);
@@ -8432,6 +8437,30 @@ void pinProvision()
 
     auto overdue = pending;
     overdue.attempts = boot_guard::kSafeThreshold;
+    CHECK(save(overdue));
+    seedBoot(0U);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    boot();
+    CHECK(context.firstConfig && !context.recoveryMode && !context.pinsApplied);
+    CHECK(context.pinBootState == State::kInvalid && load() == overdue);
+    boot();
+    CHECK(context.firstConfig && context.pinBootState == State::kInvalid && !context.pinsApplied);
+    nvs_shim_set_write_fail(ESP_OK);
+    boot();
+    CHECK(context.firstConfig && context.pinBootState == State::kDisabled && !context.pinsApplied);
+    CHECK(load().items == first);
+    CHECK(save(overdue));
+    nvs_shim_snapshot();
+    for (unsigned cut = 0U; cut < 8U; ++cut) {
+        nvs_shim_restore();
+        nvs_shim_power_loss_arm(cut);
+        boot();
+        nvs_shim_power_loss_disarm();
+        boot();
+        CHECK(context.firstConfig && context.pinBootState == State::kDisabled &&
+              !context.pinsApplied);
+        CHECK(load().items == first);
+    }
     CHECK(save(overdue));
     seedBoot(boot_guard::kSwitchThreshold);
     boot();

@@ -217,15 +217,7 @@ size_t encode(const Record &record, Bytes &out) noexcept
 
 std::optional<Record> decode(std::span<const uint8_t> bytes) noexcept
 {
-    constexpr auto kLastState = static_cast<uint8_t>(State::kInvalid); // 枚举底层为 uint8_t。
-    if (bytes.size() < kHeader + kCrcBytes || bytes[0] != kVersion || bytes[1] > kLastState ||
-        bytes[3] > kMaxItems || bytes.size() != kHeader + bytes[3] * 2U + kCrcBytes) {
-        return std::nullopt;
-    }
-    const auto state = static_cast<State>(bytes[1]);
-    const bool empty = state == State::kNone || state == State::kInvalid;
-    if (empty != (bytes[3] == 0U) || bytes[2] > boot_guard::kSafeThreshold ||
-        (state != State::kPending && bytes[2] != 0U)) {
+    if (bytes.size() < kHeader + kCrcBytes) {
         return std::nullopt;
     }
     const size_t end = bytes.size() - kCrcBytes;
@@ -234,6 +226,21 @@ std::optional<Record> decode(std::span<const uint8_t> bytes) noexcept
         crc |= uint32_t{bytes[end + i]} << (i * 8U);
     }
     if (crc != proto::crc32(bytes.first(end))) {
+        return std::nullopt;
+    }
+    if (bytes[0] > kVersion) {
+        // 有效校验和表明这是较新格式，不能从旧备份恢复已被替换的引脚。
+        return Record{.state = State::kInvalid};
+    }
+    constexpr auto kLastState = static_cast<uint8_t>(State::kInvalid); // 枚举底层为 uint8_t。
+    if (bytes[0] != kVersion || bytes[1] > kLastState || bytes[3] > kMaxItems ||
+        bytes.size() != kHeader + bytes[3] * 2U + kCrcBytes) {
+        return std::nullopt;
+    }
+    const auto state = static_cast<State>(bytes[1]);
+    const bool empty = state == State::kNone || state == State::kInvalid;
+    if (empty != (bytes[3] == 0U) || bytes[2] > boot_guard::kSafeThreshold ||
+        (state != State::kPending && bytes[2] != 0U)) {
         return std::nullopt;
     }
     Record record{.state = state, .attempts = bytes[2]};

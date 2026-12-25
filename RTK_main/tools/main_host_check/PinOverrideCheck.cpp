@@ -9,6 +9,7 @@
 #include "board/products/S20.hpp"
 #include "board/products/TestBoard.hpp"
 #include "modules/web/WebPins.hpp"
+#include "proto/Frame.hpp"
 #include "web_proto/Request.hpp"
 
 namespace {
@@ -103,6 +104,13 @@ void protocol()
     bytes.front() ^= 1U;
     encoded.back() ^= 1U;
     assert(!decode(encoded).has_value());
+    ++encoded.front();
+    const size_t crcOffset = encoded.size() - sizeof(uint32_t);
+    const auto newerCrc = proto::crc32(encoded.first(crcOffset));
+    for (size_t i = 0U; i < sizeof(newerCrc); ++i) {
+        encoded[crcOffset + i] = static_cast<uint8_t>(newerCrc >> (i * 8U));
+    }
+    assert(decode(encoded) == Record{.state = State::kInvalid});
     constexpr auto kThreshold = app::boot_guard::kSafeThreshold;
     assert(bootAction(pending, kThreshold, false) == BootAction::kTrial);
     pending.attempts = kThreshold;
