@@ -618,7 +618,10 @@ export function createDiagPanel(
           const errLine = h(
             "div",
             { class: `diag-err-line ${le.recovered ? "recovered" : "active"}` },
-            badge(le.recovered ? "曾出错 · 已恢复" : "最近错误 · 未恢复", le.recovered ? "ok" : "err"),
+            badge(
+              le.recovered ? (bs.inferred ? "曾出错 · 后续有成功会话" : "曾出错 · 已恢复") : "最近错误 · 未恢复",
+              le.recovered ? "ok" : "err",
+            ),
             h("span", { text: le.err_text || le.err_code || "连接异常" }),
             h("span", { class: "muted mono", text: fmtDateTime(le.end ?? le.start) }),
             !le.recovered && le.err_detail ? h("span", { class: "muted mono diag-detail", text: le.err_detail }) : false,

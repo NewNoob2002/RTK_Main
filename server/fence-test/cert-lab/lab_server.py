@@ -518,7 +518,7 @@ class ManagedListener:
             f"{tls_detail} mount={mount} mock RTCM3",
             sess,
         )
-        sess.valid, sess.phase, sess.end_code = True, "streaming", "admin"
+        sess.valid, sess.phase, sess.end_code = True, "mock_streaming", "admin"
 
         sent = 0
         gga_seen = 0
