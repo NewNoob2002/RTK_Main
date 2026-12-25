@@ -1147,7 +1147,7 @@ class CertLab:
             await listener.apply(
                 mode if mode in VALID_MODES else listener.spec["default_mode"], req_auth
             )
-        self.save_state()
+        # 启动只读取配置，避免服务重启时重写已有 state.json。
 
     async def test_upstream(self) -> dict:
         up = self.upstream
