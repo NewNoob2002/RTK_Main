@@ -136,7 +136,7 @@ cmake -S test/host -B builds/qa-host && cmake --build builds/qa-host && ctest --
 ## 开发流程
 
 新功能不直接在 `main` 上开发：每张任务卡一个独立 worktree 与特性分支，实现时在同一 PR 同步相关文档（`RTK_main/docs/dev/doc-map.md`），
-完成后交叉评审，Architect 复跑门禁并在受影响的产品板上做台架验收后经 PR 合入；合入后在 `docs/sync-*` 分支更新进度。
+完成后交叉评审，Architect 复跑门禁并在受影响的产品板上做台架验收后经 PR 合入；进度文档随同一 PR 更新。
 报告逐项标明 `PASS / FAIL / NOT_RUN / BLOCKED`。完整流程见 `AGENTS.md`。
 
 ## ExternalSpeak

@@ -28,7 +28,7 @@
 <按 docs/dev/doc-map.md 列出要同步的文档>
 ```
 
-合入后：任务卡与实施报告移出工作树，`docs/PROGRESS.md` 登记 `git show <sha>:RTK_main/docs/tasks/<卡>.md`。
+归档：评审通过后，在同一 PR 的最后一个提交把任务卡移出工作树，`docs/PROGRESS.md` 登记 PR 号与 `git show <sha>:RTK_main/docs/tasks/<卡>.md`，其中 `<sha>` 是该 PR 内仍含任务卡的提交。
 
 ## 2. ADR（`docs/adr/ADR-<四位编号>-<主题>.md`）
 
