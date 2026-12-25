@@ -34,6 +34,9 @@ constexpr std::array kProfiles{
 };
 #endif
 
+// 每项以 Profile 的板型与硬件版本为键；仅登记已验证的产品改版。
+constexpr std::array<Profile, 0U> kRevisions{};
+
 struct PnBinding {
     uint8_t mainModel = 0U;
     BoardId boardId = BoardId::kUnknown;
@@ -59,6 +62,14 @@ template <size_t... Index> consteval bool registryAccepted(std::index_sequence<I
     return (resource::accepted<resource::check(kProfiles[Index], kFamilyLimits)>() && ...);
 }
 static_assert(registryAccepted(std::make_index_sequence<kProfiles.size()>{}));
+static_assert([] {
+    for (const auto &revision : kRevisions) {
+        if (resource::check(revision, kFamilyLimits).issue != resource::Issue::kNone) {
+            return false;
+        }
+    }
+    return true;
+}());
 
 #if !defined(ESP_PLATFORM) && defined(CONFIG_RTK_GNSS_UART_NUM)
 static_assert([] {
@@ -103,6 +114,16 @@ const Profile *byId(BoardId id) noexcept
         }
     }
     return nullptr;
+}
+
+const Profile &byRevision(const Profile &product, std::string_view revision) noexcept
+{
+    for (const auto &profile : kRevisions) {
+        if (profile.id == product.id && revision == profile.hardwareVersion) {
+            return profile;
+        }
+    }
+    return product;
 }
 
 HoldDecision checkHold(const PowerHold &hold, uint32_t mv, uint32_t elapsedMs,
