@@ -41,13 +41,14 @@ using namespace std::string_view_literals;
  * @param cellularEnabled: 是否编译 4G 模块（net/ntrip/mqtt/http）
  * @param oledEnabled: 是否编译 OLED 模块
  * @param fenceEnabled: 是否编译围栏模块
+ * @param n2k: 是否编译 NMEA 2000 模块
  * @retval 定长名字表，空项表示该命令关闭
  */
 [[nodiscard]] constexpr auto commandNames(ConsoleProfile profile, bool gnssEnabled,
                                           bool traceEnabled, bool wifiConfigEnabled,
                                           bool wsConsoleEnabled = false,
                                           bool cellularEnabled = true, bool oledEnabled = true,
-                                          bool fenceEnabled = true) noexcept
+                                          bool fenceEnabled = true, bool n2k = false) noexcept
 {
     const bool repl = profile != ConsoleProfile::kNone;
     const bool full = profile == ConsoleProfile::kDev ||
@@ -76,6 +77,7 @@ using namespace std::string_view_literals;
         pickName(repl, "ind"sv),
         pickName(repl && fenceEnabled, "fence"sv),
         pickName(repl, "ca"sv),
+        pickName(full && n2k, "n2k"sv),
     };
 }
 
@@ -89,13 +91,14 @@ using namespace std::string_view_literals;
  * @param cellularEnabled: 是否编译 4G 模块（net/ntrip）
  * @param oledEnabled: 是否编译 OLED 模块
  * @param fenceEnabled: 是否编译围栏模块
+ * @param n2k: 是否编译 NMEA 2000 模块
  * @retval 定长名字表，空项表示该动词组关闭
  */
 [[nodiscard]] constexpr auto verbGroupNames(ConsoleProfile profile, bool gnssEnabled,
                                             bool traceEnabled, bool wifiConfigEnabled,
                                             bool wsConsoleEnabled = false,
                                             bool cellularEnabled = true, bool oledEnabled = true,
-                                            bool fenceEnabled = true) noexcept
+                                            bool fenceEnabled = true, bool n2k = false) noexcept
 {
     const bool repl = profile != ConsoleProfile::kNone;
     const bool full = profile == ConsoleProfile::kDev ||
@@ -119,6 +122,7 @@ using namespace std::string_view_literals;
         pickName(repl, "ind"sv),
         pickName(repl && fenceEnabled, "fence"sv),
         pickName(repl, "ca"sv),
+        pickName(full && n2k, "n2k"sv),
     };
 }
 

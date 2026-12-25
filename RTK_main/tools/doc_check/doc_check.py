@@ -33,7 +33,7 @@ SRC_SUFFIX = (".c", ".cpp", ".h", ".hpp", ".inc")
 HDR_SUFFIX = (".h", ".hpp", ".inc")
 SKIP_PARTS = ("/test/", "/reference/", "/_template/")
 # 经核验的第三方上游源码目录前缀（只豁免具体上游子目录，避免后续自有胶水代码静默绕过门禁，ROL1-07）。
-VENDORED_PREFIXES = ("components/third_party/wououi/",)
+VENDORED_PREFIXES = ("components/third_party/wououi/", "components/third_party/nmea2000/")
 
 
 def is_skipped_path(rel):

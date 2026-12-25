@@ -239,7 +239,7 @@ V1.2 原理图问题。S20 仅作接口验证，以下在 S30 改版时处理：
 2. PN 解析与统一组件状态，P2 只上报。（已合入，PR #37）
 3. 4G、OLED 等编译开关，建立 `esp32-4m` 与 `esp32-8m` 产品族及 CI，在测试板上启动。（已合入，PR #41；`esp32-4m` 未上实机）
 4. 首次配置模式（网页写入）与 `hw_rev`，在测试板上验收，任务卡已归档，见 `docs/PROGRESS.md`。（已合入，PR #46；8 MB 板与 P2 v1.41 验证见 `docs/reports/HIL-FC1.md`）
-5. S20 的 `Profile` 与 `n2k` 组件；协议部分可与第 3、4 项并行。（`Profile` 已登记，未上实机；`n2k` 未开始。GPIO5 复位极性未在实物上核实，固件不驱动该脚。第 6–8 项未开始）
+5. S20 的 `Profile` 与 `n2k` 组件；协议部分可与第 3、4 项并行。（`Profile` 已登记，`n2k` 纯组件、`ttlappalainen/NMEA2000` 4.25.1 引入、`esp_twai` 驱动、S20 CAN 引脚与 `n2k` 控制台命令/回环自测已实现；8 MB 测试板启动与 `n2k selftest` 单脚回环 HIL 通过，见 `docs/reports/HIL-N2K-8M.md`；S20 实机 HIL 待做。GPIO5 复位极性未在实物上核实，固件不驱动该脚。第 6–8 项未开始）
 6. S20 硬件 HIL：GNSS、CAN 总线、RS232。
 7. 引脚覆盖与失败回退。
 8. ESP32-S31 技术验证，可独立进行。
@@ -264,3 +264,4 @@ V1.2 原理图问题。S20 仅作接口验证，以下在 S30 改版时处理：
 - 2026-12-24：第 3 项（PF1）实施：落地 4G / OLED / 围栏编译开关（`main/CMakeLists.txt` 以编译定义提供 `RTK_*_ENABLED`，`AppConfig.hpp` 未定义时报错）与三个产品族（`p2-4m` / `esp32-4m` / `esp32-8m`，工程名 `rtk_main` / `rtk_main_4m` / `rtk_main_8m`）；`esp32-8m` 采用 `partitions_8mb.csv`、`CONFIG_ESP32_REV_MIN_3=y` 与 `CONFIG_SPIRAM_USE_CAPS_ALLOC=y`；门禁脚本支持 `--project-name` 并纳入两新族构建、预算、Kconfig 约束与栈预算，CI 上传新族固件产物；P2 v1.41 与 8 MB 测试板 HIL 通过，`esp32-4m` 未上实机（`docs/reports/HIL-PF1.md`）。
 - 2026-12-24：文档校正：标注各项实施进度，删除已解决的 `AGENTS.md` 遗留项。
 - 2026-12-24：用户同意第 4 项改为用现有网页完成首次配置，不依赖上位机；产线写号命令改为按需。
+- 2026-12-25：第 5 项 `n2k` 实施：经用户授权引入 `ttlappalainen/NMEA2000` 4.25.1（MIT）核心子集至 `components/third_party/nmea2000/` 并更新 `arch_lint.py` 组件依赖表；新增纯组件 `components/n2k`（21 位唯一号派生、8 类 PGN 编码与能力门控、`Stack` 封装及主机测试 `test/n2k`）、IDF v6.1.1 `esp_twai` 静态收发驱动 `main/board/TwaiBus.*`、`N2kModule`（按 `Feature::kCan` 与 PN 通讯位 `5` 从 `BootArena` 分配 `N2kBlock`，挂 `kLink` 轮询）及 `n2k` 控制台命令（`status`/`pgn`/`selftest`）；`CONFIG_RTK_N2K_ENABLE` 默认关闭（`p2-4m` 零开销），在 `esp32-4m` 与 `esp32-8m` 启用。

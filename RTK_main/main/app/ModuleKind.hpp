@@ -18,6 +18,7 @@ enum class ModuleKind : uint8_t {
     kOled,
     kNet,
     kIndicator,
+    kN2k,
 };
 
 } // namespace app

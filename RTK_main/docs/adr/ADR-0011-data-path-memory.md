@@ -378,7 +378,8 @@ seal后若任务/IDF驱动初始化失败，先停止已启动子系统并等待
 
 - 回落只做一次（`fallbackRadio`），避免两种射频都故障时来回重启。回落到 Wi-Fi 后，空闲超时或用户退出会按原流程重试蓝牙。
 - 启动期等待都有上限：公共基础 5 s，可跳过组件 500 ms，证书加载 3 s。迟到的任务在放行后自行加入。
-- 上报：启动日志、`sys boot`、`status sys` 的 `boot_fault` 行，以及网页 `status.hw.faults`（名称见 `main/app/BootFaults.hpp`）。4G 启动失败时，组件状态为 `fault`。
+- 上报：启动日志、`sys boot`、`status sys` 的 `boot_fault` 行，以及网页 `status.hw.faults`（名称见 `main/app/BootFaults.hpp`，含 `n2k`）。4G 启动失败时，组件状态为 `fault`。
+- NMEA 2000（`RTK_N2K_ENABLE=y`，见 ADR-0032）：仅在正常启动、板型具备 `Feature::kCan` 且 PN 通讯位为 `5` 时从 `BootArena` 一次性分配 `n2k.block`（含 `TwaiBus` 静态收发缓冲、`n2k::Stack` 与 `SatTable` 暂存），挂入 `kLink` 轮询，不新增常驻任务；不满足条件或未编入时零静态 RAM 与 BootArena 占用。
 - 与 OTA 确认的关系见 ADR-0019 §2.5。
 - 板型未识别时按无外设板型运行，不驱动任何板级引脚，也不做电源保持（ADR-0015 §2.2 的安全约束不变）；电池供电时松开按键即断电，须接 USB 才能 OTA。
 

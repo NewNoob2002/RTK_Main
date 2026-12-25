@@ -131,7 +131,7 @@ idf_build() {
 
 fmt_check() {
     git ls-files --cached --others --exclude-standard -z -- '*.c' '*.cpp' '*.h' '*.hpp' |
-        grep -zv -e '^reference/' -e '^components/third_party/wououi/' -e 'H2Vectors.h' |
+        grep -zv -e '^reference/' -e '^components/third_party/' -e 'H2Vectors.h' |
         while IFS= read -r -d '' file; do
             if [ -f "$file" ]; then
                 printf '%s\0' "$file"
@@ -150,7 +150,7 @@ if [ "${RESULTS[-1]}" = "FAIL G1-frozen" ]; then
 fi
 
 HOST_DIRS=(test/host test/app_fw test/services test/stream_demux test/bt_reconnect test/cli
-    test/gnss test/nvs_store test/web_proto test/settings test/ota test/cellular tools/main_host_check tools/t13_host_check)
+    test/gnss test/n2k test/nvs_store test/web_proto test/settings test/ota test/cellular tools/main_host_check tools/t13_host_check)
 for d in "${HOST_DIRS[@]}"; do
     n=$(basename "$d")
     gate "G2-$n" host_suite "$d" "$PREFIX-$n"
@@ -263,9 +263,12 @@ if [ "$SKIP_IDF" -eq 0 ]; then
     [ "$SKIP_TIDY" -eq 1 ] || [ "$ONLY_IDF" -eq 1 ] ||
         gate G5b-tidy python3 -I tools/tidy_check/tidy_check.py --host-build "builds/$PREFIX-host" \
         --idf-build "builds/$PREFIX-idf" --gnss-build "builds/$PREFIX-gnss-all" \
-        --nvs-build "builds/$PREFIX-nvs_store" --test-app-build "builds/$PREFIX-rtk_pure-esp32"
+        --nvs-build "builds/$PREFIX-nvs_store" --n2k-build "builds/$PREFIX-n2k" \
+        --esp-n2k-build "builds/$PREFIX-esp32-4m" --test-app-build "builds/$PREFIX-rtk_pure-esp32"
     gate G7b-runtime python3 -I tools/g7b_check/g7b_check.py --build "builds/$PREFIX-idf"
     gate G7b-runtime-production python3 -I tools/g7b_check/g7b_check.py --build "builds/$PREFIX-production"
+    gate G7b-runtime-esp32-4m python3 -I tools/g7b_check/g7b_check.py --build "builds/$PREFIX-esp32-4m" --project-name rtk_main_4m
+    gate G7b-runtime-esp32-8m python3 -I tools/g7b_check/g7b_check.py --build "builds/$PREFIX-esp32-8m" --project-name rtk_main_8m
     gate G7c-no-cli-deps python3 -I tools/ci/check_no_cli_deps.py --build "builds/$PREFIX-none-wifi"
     gate G7d-stack-budget python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-idf" --strict-roots
     gate G7d-stack-budget-production python3 -I tools/ci/check_stack_budget.py --build "builds/$PREFIX-production" --no-check-unused

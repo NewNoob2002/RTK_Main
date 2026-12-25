@@ -100,7 +100,7 @@
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
-| 多产品裁剪（ADR-0032） | 用户 2026-12-24 批准。第 1–4 项已合入（PR #34、#37、#41、#46）。进行中：S20，`Profile` 已登记但未上实机。未开始：`n2k` 组件、引脚覆盖、ESP32-S31 技术验证 |
+| 多产品裁剪（ADR-0032） | 用户 2026-12-24 批准。第 1–4 项已合入（PR #34、#37、#41、#46）。进行中：S20，`Profile`（PR #48）与 `n2k` 组件（PR #49）已完成代码实现、主机验证及 8 MB 测试板 TWAI 回环 HIL（`docs/reports/HIL-N2K-8M.md`），S20 实机未测。未开始：引脚覆盖、ESP32-S31 技术验证 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前 `G3d` 剩余 `18,349 B`（下限 `8,192 B`；原 `hil/f1f2` 实测曾为 `15,673 B`），作为低优先储备项 |
 | ExternalSpeak 后续（E3/E4） | E0–E2 / G9 已合入 `main`；E3 组件迁移（`PowerLogic`/`Charger`）与 E4 低功耗调优未开始（ADR-0027） |
 | 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G8 PointPerfect Flex 实网联调（PR #9 `f6745e7`）、G11 网络恢复、G13 NTRIP 连接管理（PR #11 `57320b2`，无 GGA 挂起与静默退避已解决计费循环）、V3.1.2 `0x33` v2/v3。剩余：PointPerfect 覆盖区内 RTK Fixed 验证、G13 网页/MQTT 遥测字段待定、G6/CA3 与平台联调。 |

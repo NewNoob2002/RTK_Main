@@ -23,12 +23,13 @@ enum class BootFault : uint8_t {
     kPower,
     kRtcm,
     kRadio, // 蓝牙与 Wi-Fi 都未能启动
+    kN2k,
     kCount,
 };
 
 inline constexpr std::array<std::string_view, static_cast<size_t>(BootFault::kCount)>
-    kBootFaultNames{"board",    "power_hold", "console",   "debug", "storage", "gnss",
-                    "cellular", "oled",       "indicator", "power", "rtcm",    "radio"};
+    kBootFaultNames{"board", "power_hold", "console", "debug", "storage", "gnss", "cellular",
+                    "oled",  "indicator",  "power",   "rtcm",  "radio",   "n2k"};
 
 /**
  * @brief 取得故障对应的掩码位

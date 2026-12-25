@@ -26,6 +26,12 @@ inline constexpr uint8_t kE1Esp32 = 8U; // 临时代码
 inline constexpr uint8_t kS20 = 9U;
 } // namespace main_model
 
+/** 通讯代码（PN[11]）；S20 CAN 版与 RS232 版由该位区分（ADR-0032 §2）。 */
+namespace comm {
+inline constexpr uint8_t kWifiBt = 3U;
+inline constexpr uint8_t kWifiBtN2k = 5U;
+} // namespace comm
+
 /** 解析结果；state 不是 kValid 时其余字段恒为 0，不得使用。 */
 struct PartNumber {
     ParseState state = ParseState::kEmpty;

@@ -34,6 +34,13 @@ menu "RTK_main"
         help
             关闭则不编译 fence 模块，手机与网页的围栏请求回“不支持”（ADR-0032 §5）。
 
+    config RTK_N2K_ENABLE
+        bool "Build the NMEA 2000 CAN module (ADR-0032)"
+        default n
+        help
+            开启后编入 NMEA 2000 协议栈（ttlappalainen/NMEA2000 4.25.1）与 ESP-IDF TWAI 驱动，
+            用于 S20 等带 CAN 收发器的产品及 esp32-8m 回环自测；p2-4m 默认关闭以零成本裁剪。
+
     config RTK_POWER_OFF_PRESS_MS
         int "Power key long-press threshold (ms)"
         range 1000 10000

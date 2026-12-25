@@ -451,13 +451,31 @@ void checkInputDupUartI2cNegative() noexcept
         expectFinding(check(p, d0wd), Finding{Issue::kI2cMismatch, 21, -1},
                       "kI2cMismatch invalid port 2");
     }
+    {
+        Profile p{};
+        p.can = {.txGpio = 22, .rxGpio = -1};
+        expectFinding(check(p, d0wd), Finding{Issue::kCanMismatch, 22, -1},
+                      "kCanMismatch tx without rx");
+    }
+    {
+        Profile p{};
+        p.can = {.txGpio = -1, .rxGpio = 21};
+        expectFinding(check(p, d0wd), Finding{Issue::kCanMismatch, 21, -1},
+                      "kCanMismatch rx without tx");
+    }
+    {
+        Profile p{};
+        p.can = {.txGpio = 34, .rxGpio = 21};
+        expectFinding(check(p, d0wd), Finding{Issue::kPinInputOnly, 34, -1},
+                      "kPinInputOnly can tx");
+    }
 }
 
 /** @brief 逐个把每个引脚字段设为控制台 TX，确认没有字段漏检；单线程测试，非 ISR。 */
 void checkEveryPinField() noexcept
 {
     using Setter = void (*)(Profile &, int) noexcept;
-    constexpr std::array<Setter, 22U> kSetters{
+    constexpr std::array<Setter, 24U> kSetters{
         [](Profile &p, int g) noexcept { p.batteryAdcGpio = g; },
         [](Profile &p, int g) noexcept { p.gnss.rxGpio = g; },
         [](Profile &p, int g) noexcept { p.gnss.txGpio = g; },
@@ -476,6 +494,8 @@ void checkEveryPinField() noexcept
         [](Profile &p, int g) noexcept { p.cellular.rxGpio = g; },
         [](Profile &p, int g) noexcept { p.cellular.txGpio = g; },
         [](Profile &p, int g) noexcept { p.cellular.pwrenGpio = g; },
+        [](Profile &p, int g) noexcept { p.can = {.txGpio = g, .rxGpio = 21}; },
+        [](Profile &p, int g) noexcept { p.can = {.txGpio = 22, .rxGpio = g}; },
         [](Profile &p, int g) noexcept { p.led.gpio = g; },
         [](Profile &p, int g) noexcept { p.motor.gpio = g; },
         [](Profile &p, int g) noexcept { p.beeper.gpio = g; },

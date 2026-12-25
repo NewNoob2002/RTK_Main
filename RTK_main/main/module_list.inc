@@ -18,6 +18,9 @@
 #if RTK_OLED_ENABLED
 #include "modules/oled/OledModule.hpp"
 #endif
+#if RTK_N2K_ENABLED
+#include "modules/n2k/N2kModule.hpp"
+#endif
 #include "modules/power/PowerModule.hpp"
 #include "modules/rtcm/RtcmModule.hpp"
 #include "modules/storage/StorageModule.hpp"
@@ -36,6 +39,9 @@ MODULE_DEF(IndicatorModule, indicator, "indicator", kIndicator, kLink, 100, kAlw
 MODULE_DEF(PowerModule, power, "power", kPower, kLink, 10, kAlways)
 #if RTK_OLED_ENABLED
 MODULE_DEF(OledModule, oled, "oled", kOled, kLink, 0, kAlways)
+#endif
+#if RTK_N2K_ENABLED
+MODULE_DEF(N2kModule, n2k, "n2k", kN2k, kLink, 20, kNormalOnly)
 #endif
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE) && CONFIG_RTK_WIFI_CONFIG_ENABLE
 MODULE_DEF(WebModule, web, "web", kWeb, kLink, 0, kWifiOnly)

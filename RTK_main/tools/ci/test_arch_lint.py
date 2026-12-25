@@ -55,7 +55,7 @@ def _make_clean_repo(root: pathlib.Path) -> None:
         root,
         "tools/ci/run_gates.sh",
         "HOST_DIRS=(test/host test/app_fw test/stream_demux test/bt_reconnect "
-        "test/gnss test/web_proto test/settings test/cellular)\n",
+        "test/gnss test/n2k test/web_proto test/settings test/cellular)\n",
     )
 
 

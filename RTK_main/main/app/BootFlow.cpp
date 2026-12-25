@@ -215,6 +215,12 @@ void checkProvision(app::AppContext &self) noexcept
 {
     const app::board::Profile *matched = nullptr;
     self.pnCheck = app::board::checkStoredPn(matched);
+    std::array<uint8_t, app::board::pn::kFieldBytes> pnRaw{};
+    if (nvs_store_get_pn(pnRaw.data()) == ESP_OK) {
+        self.bootPn = app::board::pn::parse(pnRaw);
+    } else {
+        self.bootPn = {};
+    }
     std::array<char, NVS_STORE_SN_MAX + 1U> sn{};
     const bool hasSn = nvs_store_get_sn(sn.data(), sn.size()) == ESP_OK;
     const auto provision =

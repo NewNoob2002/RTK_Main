@@ -25,6 +25,7 @@ enum class Issue : uint8_t {
     kUartRange,
     kUartDuplicate,
     kI2cMismatch,
+    kCanMismatch,
 };
 
 /** @brief 默认控制台 UART0 发送与接收引脚。 */
@@ -267,7 +268,7 @@ struct I2cBus {
 [[nodiscard]] constexpr bool fieldsCovered(const Profile &profile) noexcept
 {
     [[maybe_unused]] const auto &[id, name, product, hardware, battery, gnss, hold, key, charger,
-                                  oled, cellular, led, motor, beeper, safe, features, radio] =
+                                  oled, cellular, can, led, motor, beeper, safe, features, radio] =
         profile;
     [[maybe_unused]] const auto &[gUart, gRx, gTx, gPower, gHigh, gPort] = gnss;
     [[maybe_unused]] const auto &[hKind, hLatch, hKey, hSense, hOnMv, hTimeout] = hold;
@@ -275,6 +276,7 @@ struct I2cBus {
     [[maybe_unused]] const auto &[cPort, cSda, cScl, cAddr, cReg02, cReg03] = charger;
     [[maybe_unused]] const auto &[oPort, oSda, oScl, oPower, oAddr, oRotated] = oled;
     [[maybe_unused]] const auto &[mUart, mRx, mTx, mPwren] = cellular;
+    [[maybe_unused]] const auto &[canTx, canRx] = can;
     [[maybe_unused]] const auto &[iGpio, iHigh] = led;
     return true;
 }
@@ -307,17 +309,26 @@ template <Issue I, int Gpio, int Uart> struct AssertAccepted {
         profile.batteryAdcGpio,
         profile.gnss.rxGpio,
         profile.cellular.rxGpio,
+        profile.can.rxGpio,
         profile.powerHold.senseGpio,
         profile.powerKey.keyDetectGpio,
         profile.powerKey.usbDetectGpio,
         profile.powerKey.chgStatGpio,
     };
-    const std::array uartTx{profile.gnss.txGpio, profile.cellular.txGpio};
+    const std::array uartTx{profile.gnss.txGpio, profile.cellular.txGpio, profile.can.txGpio};
     const std::array outputs{
         profile.gnss.powerGpio,       profile.cellular.pwrenGpio, profile.oled.powerGpio,
         profile.powerHold.latch.gpio, profile.powerHold.keyGpio,  profile.led.gpio,
         profile.motor.gpio,           profile.beeper.gpio,
     };
+
+    const bool canPartial =
+        (profile.can.txGpio == detail::kUnused) != (profile.can.rxGpio == detail::kUnused);
+    if (canPartial) {
+        const int pin =
+            profile.can.txGpio != detail::kUnused ? profile.can.txGpio : profile.can.rxGpio;
+        return Finding{Issue::kCanMismatch, pin, detail::kUnused};
+    }
 
     detail::Tracker tracker{};
     Finding found = detail::checkUarts(profile, limits);
@@ -329,6 +340,19 @@ template <Issue I, int Gpio, int Uart> struct AssertAccepted {
                                         : found;
     found = found.issue == Issue::kNone ? detail::checkI2c(profile, limits, tracker) : found;
     return found.issue == Issue::kNone ? tracker.claimSafe(profile.safeOutputs, limits) : found;
+}
+
+/**
+ * @brief 检查单个 GPIO 在当前芯片/产品族约束下是否合法（不检查多外设重复）
+ * @param gpio: 引脚编号，-1 表示跳过
+ * @param output: true 表示需要输出/双向能力，false 表示仅输入
+ * @param limits: 芯片封装与 PSRAM 约束
+ * @retval 首个冲突；无冲突时 issue 为 Issue::kNone
+ * @note 纯 constexpr 函数，可供运行期诊断命令复用来拦截 Flash/PSRAM/只输入脚。
+ */
+[[nodiscard]] constexpr Finding checkPin(int gpio, bool output, const Limits &limits) noexcept
+{
+    return detail::checkPin(gpio, output, limits);
 }
 
 /**
