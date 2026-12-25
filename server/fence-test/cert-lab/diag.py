@@ -368,8 +368,8 @@ class Tracker:
             g = groups.setdefault(
                 key, {"key": key, "name": name, "basis": basis, "sessions": []}
             )
-            if basis == "id":
-                g["basis"] = "id"
+            if basis == "ip":
+                g["basis"] = "ip"  # 组内有推测归属的会话，整组保留推测提示。
             g["sessions"].append(s)
         out = [self._summary(kind, g) for g in groups.values()]
         out.sort(key=lambda c: (c["state"] == "offline", -c["last_seen"]))

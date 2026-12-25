@@ -1083,11 +1083,12 @@ class CertLab:
             noise += is_noise
             if (is_noise and noise > 50) or len(kept) >= 250:
                 continue
-            who = self.tracker.identify(sess)[1] if sess is not None else ""
+            _, who, basis = self.tracker.identify(sess) if sess is not None else ("", "", "")
             kept.append(
                 {
                     **{k: v for k, v in e.items() if k != "sess"},
                     "device": who,
+                    "device_basis": basis,
                     "noise": is_noise,
                 }
             )

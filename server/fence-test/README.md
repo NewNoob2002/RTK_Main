@@ -56,7 +56,7 @@ npm run sim -- --broker mqtt://127.0.0.1:1883 --count 3 --seed --control-port 70
 | `RECONCILE_INTERVAL_MS` | 300000 | 周期性对账；0 关闭 |
 | `MQTT_LOG_KEEP` / `EVENT_KEEP` | 50000 / 20000 | 流水/事件保留条数 |
 | `ACCOUNT_SVC_URL` / `ACCOUNT_SVC_TOKEN` | 空 | 设备 MQTT 账户服务地址与令牌；留空时网页不显示账户功能 |
-| `CERT_LAB_URL` / `CERT_LAB_USER` / `CERT_LAB_PASS` | 空 / admin / 空 | 证书实验后端（`cert-lab/`）管理口地址与 Basic Auth 凭证；配置后在网页开放 NTRIP、HTTP(S) 证书实验与 NTRIP / HTTP(S) / MQTT 按设备连接诊断 |
+| `CERT_LAB_URL` / `CERT_LAB_AUTH` | 空 / 空 | 证书实验后端（`cert-lab/`）管理口地址与 Basic Auth 凭证；配置后在网页开放 NTRIP、HTTP(S) 证书实验与 NTRIP / HTTP(S) / MQTT 按设备连接诊断 |
 | `DEVICE_MQTT_HOST` / `DEVICE_MQTT_PORT` | 空 / 8883 | 网页提示给设备填写的 broker 地址 |
 | `FENCE_SPEC_DIR` | 自动查找 | 协议目录（含 `schema/`、`vectors/`、`ca3/` 和 `v1_1/`） |
 
@@ -111,7 +111,7 @@ fence-svc 自己的 MQTT 账户需在 broker 的 ACL 中有 `user` 段，允许�
 
 - **异常优先排序**：无应答（TCP 未确认超时）、存在未恢复错误或故障提示的设备排在最前，其次为告警提示，再到正常在线与离线设备；已恢复的历史错误会标明“曾出错 · 已恢复”。
 - **身份与识别依据**：区分设备自报 SN（`id`）、按同公网 IP 近期 MQTT 会话推测（`ip`，明确标注推测，不显示为已确认）、同 IP 多台无法确定（`ip_multi`）与未识别（`none`）。NTRIP 的 `Office` 挂载点不校验设备用户名密码，建议将设备端用户名设为 SN 以便准确识别；`RTK_AUTH` 会校验设备端认证；连接上游 Caster 的账号由 VPS 自动随机生成。
-- **会话与噪声隔离**：可按设备展开查看最近会话、时长、流量、NTRIP GGA 次数与定位质量、断开原因及排查提示；公网扫描器噪声单独汇总成一行，不混入设备列表。NTRIP/HTTP 事件表默认隐藏噪声（可切换显示），增加设备列并支持按设备筛选，自动刷新保留展开与筛选状态。
+- **会话与噪声隔离**：可按设备展开查看最近会话、时长、流量、NTRIP GGA 次数与定位质量、断开原因及排查提示；公网扫描器噪声单独汇总成一行，不混入设备列表。NTRIP/HTTP 事件表默认隐藏噪声（可切换显示），增加设备列并支持按设备筛选，自动刷新保留展开、筛选和键盘焦点；事件中的推测归属也会标注。
 - **旧后端兼容与异常说明**：旧版 `cert-lab` 未返回 `diag` 字段时，三页仍可正常操作基础功能并提示后端未升级；MQTT 页在 `/api/lab/status` 不可用或 `diag.mqtt_log.ok=false` 时会直接说明原因。
 
 ## API 概览（除 `/healthz`、`/api/login` 外全部需要登录，否则 401）

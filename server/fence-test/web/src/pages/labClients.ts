@@ -85,6 +85,7 @@ export interface LabEvent {
   event: string;
   detail: string;
   device?: string;
+  device_basis?: string;
   noise?: boolean;
 }
 
@@ -162,14 +163,14 @@ export function basisInfo(basis: string | null | undefined): {
       return {
         label: "自报 SN",
         kind: "pri",
-        title: "设备在协议中自报 SN，身份已确认",
+        title: "设备在协议中自报 SN",
         inferred: false,
       };
     case "ip":
       return {
         label: "按 IP 推测",
         kind: "warn",
-        title: "按同公网 IP 近期 MQTT 会话推断，未由设备自报，仅供参考",
+        title: "含按同公网 IP 近期 MQTT 会话推断的记录，归属仅供参考",
         inferred: true,
       };
     case "ip_multi":
@@ -472,6 +473,8 @@ export function createDiagPanel(
 
   const draw = (): void => {
     const avail = extractDiag(lastLab, kind);
+    const focused = document.activeElement;
+    const focusKey = listWrap.contains(focused) ? focused?.getAttribute("data-test") : null;
     clear(summaryWrap);
     clear(listWrap);
 
@@ -495,11 +498,15 @@ export function createDiagPanel(
     }
 
     const total = avail.clients.length;
-    const onlineCnt = avail.clients.filter((c) => c.state === "online" || c.state === "active" || c.state === "silent").length;
+    const onlineCnt = avail.clients.filter((c) => c.state === "online").length;
+    const activeCnt = avail.clients.filter((c) => c.state === "active").length;
+    const silentCnt = avail.clients.filter((c) => c.state === "silent").length;
     const abnormalCnt = avail.clients.filter((c) => clientSeverity(c) !== null).length;
     summaryWrap.append(
       badge(`设备 ${total}`, "mut"),
       badge(`在线 ${onlineCnt}`, onlineCnt > 0 ? "ok" : "mut"),
+      ...(kind === "http" ? [badge(`近期活跃 ${activeCnt}`, "mut")] : []),
+      ...(silentCnt ? [badge(`无应答 ${silentCnt}`, "err")] : []),
       badge(`异常 ${abnormalCnt}`, abnormalCnt > 0 ? "err" : "mut"),
     );
 
@@ -533,7 +540,7 @@ export function createDiagPanel(
         });
 
         const actions = h("div", { class: "btn-group" });
-        if (opts.onFilterDevice && c.name) {
+        if (opts.onFilterDevice && c.name && (kind !== "mqtt" || c.basis === "id")) {
           actions.appendChild(
             h("button", {
               class: "sm",
@@ -545,6 +552,8 @@ export function createDiagPanel(
         }
         actions.appendChild(toggleBtn);
 
+        const service = c.current?.service ?? c.service;
+        const tls = c.current?.tls ?? c.tls;
         const idRow = h(
           "div",
           { class: "diag-id" },
@@ -556,7 +565,7 @@ export function createDiagPanel(
           h("span", { class: `badge ${bs.kind}`, title: bs.title, text: bs.label }),
           badge(st.label, st.kind),
           c.live > 1 ? badge(`并发 ${c.live} 连接`, "warn") : false,
-          c.service ? badge(serviceLabel(c.service), "mut") : false,
+          service ? badge(serviceLabel(service), "mut") : false,
         );
 
         const meta = h("div", { class: "diag-meta" });
@@ -565,7 +574,8 @@ export function createDiagPanel(
         };
 
         const peerPort = c.current?.port;
-        addMeta("来源 IP", peerPort ? `${c.ip}:${peerPort}` : c.ip || "—");
+        const peerIp = c.current?.ip ?? c.ip;
+        addMeta("来源 IP", peerPort ? `${peerIp}:${peerPort}` : peerIp || "—");
 
         if (c.current) {
           addMeta("当前时长", fmtDuration(lastNow - c.current.start));
@@ -599,7 +609,7 @@ export function createDiagPanel(
         }
 
         if (c.user && c.user !== c.name) addMeta("账号", c.user);
-        if (c.tls) addMeta("TLS", c.tls);
+        if (tls) addMeta("TLS", tls);
 
         const item = h("article", { class: `diag-item ${sevClass}`, test: `diag-item-${c.key}` }, h("div", { class: "diag-head" }, idRow, actions), meta);
 
@@ -636,6 +646,11 @@ export function createDiagPanel(
 
         listWrap.appendChild(item);
       }
+    }
+
+    if (focusKey) {
+      const button = Array.from(listWrap.querySelectorAll("button")).find((b) => b.dataset.test === focusKey);
+      (button ?? searchInput).focus({ preventScroll: true });
     }
 
     noiseBar.hidden = false;
@@ -786,6 +801,10 @@ export function createLabEventsCard(servicePrefix: string, title: string, emptyT
         if (e.device) devCell.appendChild(document.createTextNode(` ${e.device}`));
       } else {
         devCell.textContent = e.device || "—";
+        if (e.device && e.device_basis) {
+          const basis = basisInfo(e.device_basis);
+          devCell.append(" ", h("span", { class: `badge ${basis.kind}`, title: basis.title, text: basis.label }));
+        }
       }
       tbody.appendChild(
         h(
