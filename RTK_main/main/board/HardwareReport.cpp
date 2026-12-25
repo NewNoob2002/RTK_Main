@@ -89,6 +89,8 @@ constexpr void setFlag(uint8_t &flags, PnFlag flag) noexcept
         return mainModel != pn::main_model::kP2;
     case BoardId::kTestBoard:
         return mainModel != pn::main_model::kTestBoard;
+    case BoardId::kS20:
+        return mainModel != pn::main_model::kS20;
     case BoardId::kUnknown:
     default:
         return false;

@@ -34,7 +34,7 @@ inline constexpr bool kAllowDevBoards = false;
 inline constexpr bool kAllowDevBoards = true;
 #endif
 
-enum class BoardId : uint8_t { kUnknown, kP2V141, kTestBoard };
+enum class BoardId : uint8_t { kUnknown, kP2V141, kTestBoard, kS20 };
 enum class HoldKind : uint8_t { kNone, kLatchGpio, kKeyEmulate };
 enum class Feature : uint16_t {
     kCellular = 1U << 0U,

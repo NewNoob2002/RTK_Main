@@ -10,20 +10,24 @@
 #include "board/ResourceCheck.hpp"
 #if defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
 #include "board/products/TestBoard.hpp"
-#elif !defined(CONFIG_RTK_FAMILY_ESP32_4M) || !CONFIG_RTK_FAMILY_ESP32_4M
+#elif defined(CONFIG_RTK_FAMILY_ESP32_4M) && CONFIG_RTK_FAMILY_ESP32_4M
+#include "board/products/S20.hpp"
+#else
 #include "board/products/P2V141.hpp"
 #endif
 
 namespace app::board {
 namespace {
 
-// 各产品族只编入自己的 Profile（ADR-0032 §1）；esp32-4m 暂无产品。
+// 各产品族只编入自己的 Profile（ADR-0032 §1）。
 #if defined(CONFIG_RTK_FAMILY_ESP32_8M) && CONFIG_RTK_FAMILY_ESP32_8M
 constexpr std::array kProfiles{
     products::kTestBoard,
 };
 #elif defined(CONFIG_RTK_FAMILY_ESP32_4M) && CONFIG_RTK_FAMILY_ESP32_4M
-constexpr std::array<Profile, 0U> kProfiles{};
+constexpr std::array kProfiles{
+    products::kS20,
+};
 #else
 constexpr std::array kProfiles{
     products::kP2V141,
@@ -39,6 +43,7 @@ struct PnBinding {
 constexpr std::array kPnBindings{
     PnBinding{pn::main_model::kP2, BoardId::kP2V141, false},
     PnBinding{pn::main_model::kTestBoard, BoardId::kTestBoard, true},
+    PnBinding{pn::main_model::kS20, BoardId::kS20, false},
 };
 
 // 封装与 PSRAM 是产品族属性（ADR-0032 §1），编译期按当前族限制逐项检查。

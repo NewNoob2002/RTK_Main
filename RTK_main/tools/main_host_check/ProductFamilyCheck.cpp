@@ -13,6 +13,7 @@
 #include "board/PartNumber.hpp"
 #include "board/ResourceCheck.hpp"
 #include "board/products/P2V141.hpp"
+#include "board/products/S20.hpp"
 #include "board/products/TestBoard.hpp"
 
 namespace {
@@ -74,6 +75,10 @@ void checkFamilyLimits() noexcept
     static_assert(resource::check(products::kP2V141, kEsp8mLimits).issue ==
                   resource::Issue::kPinPsram);
 
+    // S20 的 GNSS 用 GPIO9/10：U4WDH 可用，D0WD 上是 Flash 引脚，因此只能属于 esp32-4m。
+    static_assert(resource::accepted<resource::check(products::kS20, kEsp4mLimits)>());
+    static_assert(resource::check(products::kS20, kP2Limits).issue == resource::Issue::kPinFlash);
+
     // 无外设测试板在所有产品族限制下均无冲突。
     static_assert(resource::accepted<resource::check(products::kTestBoard, kP2Limits)>());
     static_assert(resource::accepted<resource::check(products::kTestBoard, kEsp4mLimits)>());
@@ -87,7 +92,7 @@ void checkFamilyLimits() noexcept
 }
 
 /**
- * @brief 验证无效与未登记主型号的 PN 在任何产品族下均返回 nullptr
+ * @brief 验证无效与未登记的 PN 返回 nullptr，已登记主型号只在所属产品族匹配
  * @note 单线程测试，非 ISR。
  */
 void checkInvalidAndUnknownPn() noexcept
@@ -108,7 +113,10 @@ void checkInvalidAndUnknownPn() noexcept
     const Profile *p2 = kProductFamily == ProductFamily::kP24m ? byId(BoardId::kP2V141) : nullptr;
     CHECK(matchByPn(p2Pn, true) == p2);
     CHECK(matchByPn(p2Pn, false) == p2);
-    CHECK(matchByPn(s20Pn, true) == nullptr);
+    // 主型号 09 只在 esp32-4m 登记；其他族的 GPIO9/10 是 Flash 引脚，必须拒绝。
+    const Profile *s20 = kProductFamily == ProductFamily::kEsp324m ? byId(BoardId::kS20) : nullptr;
+    CHECK(matchByPn(s20Pn, true) == s20);
+    CHECK(matchByPn(s20Pn, false) == s20);
     CHECK(matchByPn(unknownModelPn, true) == nullptr);
 }
 
@@ -131,8 +139,21 @@ void checkRegistryAndTestBoard() noexcept
         CHECK(matchByPn(testBoardPn, true) == nullptr);
         CHECK(matchByPn(testBoardPn) == nullptr);
     } else if constexpr (kProductFamily == ProductFamily::kEsp324m) {
-        // esp32-4m 暂无已登记产品。
-        CHECK(all.empty());
+        CHECK(all.size() == 1U);
+        const Profile *s20 = byId(BoardId::kS20);
+        CHECK(s20 != nullptr);
+        if (s20 != nullptr) {
+            CHECK(s20->gnss.uart == 2 && s20->gnss.rxGpio == 9 && s20->gnss.txGpio == 10);
+            CHECK(s20->gnss.receiverPort == 2U && s20->gnss.powerGpio == -1);
+            CHECK(s20->features == 0U && s20->safeOutputs.empty());
+            CHECK(s20->powerHold.kind == HoldKind::kNone);
+        }
+        // CAN 版与 RS232 版共用同一 Profile，量产档也接受。
+        for (const std::string_view text : {"1121170900050", "1121170900030"}) {
+            const auto part = pn::parse(makePnField(text));
+            CHECK(part.state == pn::ParseState::kValid);
+            CHECK(matchByPn(part, true) == s20 && matchByPn(part, false) == s20);
+        }
         CHECK(byId(BoardId::kP2V141) == nullptr);
         CHECK(byId(BoardId::kTestBoard) == nullptr);
         CHECK(matchByPn(testBoardPn, true) == nullptr);

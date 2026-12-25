@@ -59,7 +59,7 @@
 
 | 字段 | 含义 |
 | --- | --- |
-| `id`（`enum class BoardId`） | `kP2V141`、`kTestBoard`（E1 DevKit 已于 2026-12-25 移除） |
+| `id`（`enum class BoardId`） | `kP2V141`、`kTestBoard`、`kS20`（E1 DevKit 已于 2026-12-25 移除） |
 | `name` | 启动横幅与 `status` 显示，如 `"P2 v1.41"` |
 | `gnss` | UART 号、RX/TX GPIO、电源 GPIO（-1 = 无）、电源有效电平 |
 | `powerHold` | 方式 `kNone` / `kLatchGpio`（E1：GPIO 高电平保持） / `kKeyEmulate`（P2，见 §2.4）及参数 |
