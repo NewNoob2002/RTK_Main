@@ -1,6 +1,7 @@
-// NTRIP 服务与上游基站转接配置页：2101 明文 / 2102 TLS 1.2 切换 + 公司 Caster 数据转接 + NTRIP CA 下载。
+// NTRIP 服务与上游基站转接配置页：2101 明文 / 2102 TLS 1.2 切换 + 公司 Caster 数据转接 + 按设备诊断 + NTRIP CA 下载。
 import { api } from "../api.js";
 import { badge, clear, h, toast } from "../dom.js";
+import { createDiagPanel, createLabEventsCard, fmtBytes } from "./labClients.js";
 
 const MODES: Array<[string, string, boolean]> = [
   ["off", "关闭", false],
@@ -9,12 +10,6 @@ const MODES: Array<[string, string, boolean]> = [
   ["tls_wrong_ca", "TLS 错 CA", true],
   ["tls_wrong_san", "TLS 错 SAN", true],
 ];
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function modeBadge(mode: string): HTMLElement {
   if (mode === "off") return badge("已关闭", "mut");
@@ -28,7 +23,8 @@ export function ntripPage(root: HTMLElement): () => void {
   const kpiWrap = h("div", { class: "kpi-strip" });
   const svcWrap = h("div", { class: "grid-2" });
   const caBody = h("tbody");
-  const logBody = h("tbody");
+  const eventsCard = createLabEventsCard("ntrip", "NTRIP 实时握手、转接与 GGA 日志", "暂无 NTRIP 连接日志");
+  const diagPanel = createDiagPanel("ntrip", { onFilterDevice: (d) => eventsCard.setDeviceFilter(d) });
   const probeBox = h("div", { class: "probe-box", text: "点击「测试上游连接」可直接用不重复随机账号探测公司 Caster 并校验实时 RTCM3 帧。" });
   const activeUsersSpan = h("span", { class: "muted mono", text: "当前在线上游会话：0" });
 
@@ -104,6 +100,8 @@ export function ntripPage(root: HTMLElement): () => void {
   };
 
   const render = (data: any): void => {
+    diagPanel.update(data);
+    eventsCard.update(data);
     if (!data?.configured) {
       clear(kpiWrap);
       kpiWrap.appendChild(h("div", { class: "card", text: "当前实例未配置 CERT_LAB_URL，NTRIP 证书实验服务不可用。" }));
@@ -188,36 +186,26 @@ export function ntripPage(root: HTMLElement): () => void {
         ),
       );
     }
-
-    clear(logBody);
-    const evts = (data.events ?? []).filter((e: any) => String(e.service).startsWith("ntrip")).slice().reverse();
-    if (!evts.length) {
-      logBody.appendChild(h("tr", {}, h("td", { colspan: "6", class: "muted", text: "暂无 NTRIP 连接日志" })));
-    }
-    for (const e of evts.slice(0, 50)) {
-      logBody.appendChild(
-        h(
-          "tr",
-          {},
-          h("td", { class: "mono", text: e.ts }),
-          h("td", { class: "mono", text: e.service }),
-          h("td", { class: "mono", text: e.peer }),
-          h("td", { class: "mono", text: e.mode }),
-          h("td", {}, badge(e.event, String(e.event).includes("FAIL") || String(e.event).includes("ERR") ? "err" : String(e.event).includes("OK") ? "ok" : "pri")),
-          h("td", { class: "mono", text: e.detail }),
-        ),
-      );
-    }
   };
 
   const load = async (): Promise<void> => {
     const r = await api("GET", "/api/lab/status");
     if (!alive) return;
-    if (r.status !== 200) return toast("无法连接证书实验后端", "err");
+    if (r.status !== 200) {
+      diagPanel.update(null);
+      return toast("无法连接证书实验后端", "err");
+    }
     render(r.body);
   };
 
   fixedRow.append(h("label", {}, "固定上游用户名", upUser), h("label", {}, "固定上游密码", upPass));
+
+  const authNotice = h(
+    "div",
+    { class: "info-banner info", test: "ntrip-auth-notice" },
+    h("strong", { text: "设备账号与识别说明：" }),
+    "Office 挂载点不校验设备的用户名和密码，可以留空；建议把设备端 NTRIP 用户名填成设备 SN，便于准确识别设备。连接公司上游 Caster 的账号由 VPS 随机生成（与设备端填写无关）；RTK_AUTH 会校验设备端用户名和密码。",
+  );
 
   root.append(
     h(
@@ -232,6 +220,8 @@ export function ntripPage(root: HTMLElement): () => void {
       ),
     ),
     kpiWrap,
+    authNotice,
+    diagPanel.el,
     h(
       "div",
       { class: "card" },
@@ -262,12 +252,7 @@ export function ntripPage(root: HTMLElement): () => void {
       h("h3", { text: "NTRIP 测试 CA 证书（导入设备 ca/ntrip 槽）" }),
       h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["用途", "Subject", "SHA-256", "有效期至", "操作"].map((t) => h("th", { text: t })))), caBody)),
     ),
-    h(
-      "div",
-      { class: "card" },
-      h("h3", { text: "NTRIP 实时握手、转接与 GGA 日志" }),
-      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["时间 (UTC)", "服务", "来源", "模式", "事件", "详情"].map((t) => h("th", { text: t })))), logBody)),
-    ),
+    eventsCard.el,
   );
 
   void load();

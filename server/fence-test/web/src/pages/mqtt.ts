@@ -1,7 +1,8 @@
-// MQTT 接入总览页：Broker 连接状态、端口探测、接入参数与已连设备/近期报文。
+// MQTT 接入总览页：Broker 连接状态、按设备连接诊断、端口探测、接入参数与已连设备/近期报文。
 import { api, onWs, onWsState, wsState } from "../api.js";
 import { badge, clear, fmtDateTime, h, toast } from "../dom.js";
 import { syncBadge } from "./devices.js";
+import { createDiagPanel } from "./labClients.js";
 
 interface Subscriptions {
   mode: "auto" | "allowlist";
@@ -26,8 +27,69 @@ export function mqttPage(root: HTMLElement): () => void {
   const kpiWrap = h("div", { class: "kpi-strip" });
   const guideWrap = h("div", { class: "kv-grid" });
   const devBody = h("tbody");
-  const logBody = h("tbody");
+  const logBody = h("tbody", { test: "mqtt-recent-logs" });
   const portWrap = h("div", { class: "btn-group" });
+  let cachedLogs: any[] = [];
+  const logFilterInput = h("input", {
+    type: "search",
+    placeholder: "按设备 SN 筛选报文",
+    "aria-label": "按设备 SN 筛选近期 MQTT 通信",
+    test: "mqtt-log-device-filter",
+    oninput: () => drawRecentLogs(),
+  });
+  const logClearBtn = h("button", {
+    class: "sm",
+    text: "清除",
+    hidden: true,
+    test: "mqtt-log-filter-clear",
+    onclick: () => {
+      logFilterInput.value = "";
+      drawRecentLogs();
+    },
+  });
+  const recentLogCard = h(
+    "div",
+    { class: "card" },
+    h("div", { class: "card-head" }, h("h3", { text: "近期 MQTT 通信" }), h("a", { class: "btn sm", href: "#/log", text: "筛选与导出" })),
+    h("div", { class: "event-toolbar" }, logFilterInput, logClearBtn),
+    h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["时间", "方向", "SN", "操作/主题", "结果码", "字节"].map((t) => h("th", { text: t })))), logBody)),
+  );
+  const diagPanel = createDiagPanel("mqtt", {
+    filterButtonLabel: "筛选报文",
+    onFilterDevice: (dev) => {
+      logFilterInput.value = dev;
+      drawRecentLogs();
+      recentLogCard.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    },
+  });
+
+  function drawRecentLogs(): void {
+    const q = logFilterInput.value.trim().toLowerCase();
+    logClearBtn.hidden = !q;
+    clear(logBody);
+    const filtered = q
+      ? cachedLogs.filter((r) => String(r.sn ?? "").toLowerCase().includes(q) || String(r.op ?? r.topic ?? "").toLowerCase().includes(q))
+      : cachedLogs;
+    const logs = filtered.slice(0, 20);
+    if (!logs.length) {
+      logBody.appendChild(h("tr", {}, h("td", { colspan: "6", class: "muted", text: q ? "没有符合当前筛选条件的 MQTT 报文" : "暂无 MQTT 流水" })));
+      return;
+    }
+    for (const r of logs) {
+      logBody.appendChild(
+        h(
+          "tr",
+          {},
+          h("td", { class: "mono timestamp", text: fmtDateTime(r.ts) }),
+          h("td", {}, badge(r.dir === "tx" ? "下行" : r.dir === "note" ? "状态" : "上行", r.dir === "in" || r.dir === "rx" ? "pri" : "mut")),
+          h("td", { class: "mono", text: r.sn ?? "—" }),
+          h("td", { class: "mono", text: r.op ?? r.topic ?? "—" }),
+          h("td", {}, r.code !== null && r.code !== undefined ? badge(String(r.code), r.code === 0 ? "ok" : "err") : "—"),
+          h("td", { class: "mono", text: `${r.bytes ?? 0} B` }),
+        ),
+      );
+    }
+  }
   const subRows = h("tbody", { test: "subscription-rows" });
   const mode = h("select", { disabled: true, test: "discovery-mode", onchange: () => void saveMode() },
     h("option", { value: "auto", text: "自动发现模式" }), h("option", { value: "allowlist", text: "白名单订阅模式" }));
@@ -153,25 +215,10 @@ export function mqttPage(root: HTMLElement): () => void {
       );
     }
 
-    clear(logBody);
-    const logs: any[] = (ov.recentLogs ?? []).slice(0, 20);
-    if (!logs.length) {
-      logBody.appendChild(h("tr", {}, h("td", { colspan: "6", class: "muted", text: "暂无 MQTT 流水" })));
-    }
-    for (const r of logs) {
-      logBody.appendChild(
-        h(
-          "tr",
-          {},
-          h("td", { class: "mono", text: fmtDateTime(r.ts) }),
-          h("td", {}, badge(r.dir === "tx" ? "下行" : r.dir === "note" ? "状态" : "上行", r.dir === "in" || r.dir === "rx" ? "pri" : "mut")),
-          h("td", { class: "mono", text: r.sn ?? "—" }),
-          h("td", { class: "mono", text: r.op ?? r.topic ?? "—" }),
-          h("td", {}, r.code !== null && r.code !== undefined ? badge(String(r.code), r.code === 0 ? "ok" : "err") : "—"),
-          h("td", { class: "mono", text: `${r.bytes ?? 0} B` }),
-        ),
-      );
-    }
+    diagPanel.update(lab);
+
+    cachedLogs = Array.isArray(ov.recentLogs) ? ov.recentLogs : [];
+    drawRecentLogs();
   };
 
   const load = async (): Promise<void> => {
@@ -195,6 +242,7 @@ export function mqttPage(root: HTMLElement): () => void {
       ),
     ),
     kpiWrap,
+    diagPanel.el,
     h("section", { class: "card" },
       h("div", { class: "card-head" }, h("h3", { text: "订阅与设备发现管理" })),
       h("label", {}, "设备发现模式", mode),
@@ -217,12 +265,7 @@ export function mqttPage(root: HTMLElement): () => void {
         h("div", { class: "card-head" }, h("h3", { text: "已接入设备" }), h("a", { class: "btn sm", href: "#/devices", text: "全部设备" })),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["SN", "状态", "同步", "固件", "set_ver", "最近通信", "操作"].map((t) => h("th", { text: t })))), devBody)),
       ),
-      h(
-        "div",
-        { class: "card" },
-        h("div", { class: "card-head" }, h("h3", { text: "近期 MQTT 通信" }), h("a", { class: "btn sm", href: "#/log", text: "筛选与导出" })),
-        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["时间", "方向", "SN", "操作/主题", "结果码", "字节"].map((t) => h("th", { text: t })))), logBody)),
-      ),
+      recentLogCard,
     ),
   );
 
