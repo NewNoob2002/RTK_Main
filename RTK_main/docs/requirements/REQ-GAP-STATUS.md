@@ -9,7 +9,7 @@
 
 | REQ | 需求摘要 | 状态 | 固件现状（证据） | 剩余缺口 | HIL |
 |---|---|---|---|---|---|
-| 001 | 报警 ≥85 dB(A)@1 m | ✅ | 板载蜂鸣器为 GPIO13 开关（`main/board/BoardProfile.cpp:10`）；外置喇叭 ExternalSpeak E2 v2 协议固件已合入 `integ/v2-foundation`（ADR-0027 已实施），2026-12-14 用户已完成外置喇叭 100% 音量室外声压实测，满足 ≥85 dB(A)@1 m，且 B1–B7 双板链路/四音型/远程/断链实机通过 | — | PASS |
+| 001 | 报警 ≥85 dB(A)@1 m | ✅ | 板载蜂鸣器为 GPIO13 开关（`main/board/products/P2V141.hpp`）；外置喇叭 ExternalSpeak E2 v2 协议固件已合入 `integ/v2-foundation`（ADR-0027 已实施），2026-12-14 用户已完成外置喇叭 100% 音量室外声压实测，满足 ≥85 dB(A)@1 m，且 B1–B7 双板链路/四音型/远程/断链实机通过 | — | PASS |
 | 002 | 扬声器不在背面 | ⛔ | — | 结构设计 | — |
 | 003 | LED 10 m 迎光可见 | ⛔ | 固件支持常亮/闪烁节奏（IND1） | 硬件选型与目视测试 | NOT_RUN |
 | 004 | ≥10 围栏×40 点，double ≥7 位，设备端判断，报警 ≤1 s | ✅ | F1/F1b 10×40 本地围栏、蓝牙 0x60/0x61/0x62（ADR-0026）；`FenceModule` 同时统计确认帧时延 `alarm_lat_ms` 与首帧越界时延 `crossing_lat_ms`（含 2 帧去抖），并已修复零交集槽抢占 | 2026-12-15 室外 F1–F3 20/20 PASS（`1825L0001`，1 Hz GGA `q=4`）：`crossing_lat_ms` 487/529 ms（含 2 帧去抖）、`alarm_lat_ms` 2/13 ms，满足 ≤1 s；2026-12-18 用户确认端到端声光同步效果通过；40 点 `0x61` 度分满长导入与满 10 槽堆/栈复测在 `fix/stack-headroom` 经 OTA 复测全部 PASS（400 点最大误差 `1.42e-14°`、`link=1,088 B`、`oled=1,008 B`、堆 `min=55,412 B`，见 `docs/reports/HIL-fence-40pt-10slots.md`）。2026-12-18～19 单槽物理断电恢复 HIL：6 个注入点（`pending`/槽/`meta` 前后）`put` 与 `del` 各 6/6 全 PASS（`docs/reports/HIL-fence-powerloss.md`）；MQTT 批量切组断电 NOT_RUN | PASS |

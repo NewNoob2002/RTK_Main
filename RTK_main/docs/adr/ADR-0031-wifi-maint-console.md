@@ -93,7 +93,7 @@ P2 串口未引出到 Type-C，而经 ECDSA P-256 认证的维护会话具备强
 
 ### 6. 上位机架构（`DeviceTool` 仓库独立 CLI 先行）
 
-- **形态（阶段 A）**：在 `/home/gtc/Desktop/workspace/Tools/DeviceTool` 仓库内新增轻量 Go CLI（`cmd/rtkcon`）与纯协议/传输包（`core/rtkconsole`），不侵入其 `FWUP`/`DBG1` 的 `core/product` 与 `core/session` 状态机。
+- **形态（阶段 A）**：在 `/home/gtc/Desktop/workspace/HC32_PROJ/DeviceTool` 仓库内新增轻量 Go CLI（`cmd/rtkcon`）与纯协议/传输包（`core/rtkconsole`），不侵入其 `FWUP`/`DBG1` 的 `core/product` 与 `core/session` 状态机。
 - **复用的现有能力**：
   - 复用 `github.com/coder/websocket`（已在 `go.mod`）与 `golang.org/x/term` / `github.com/reeflective/readline`；
   - 复用 `DeviceTool` 既有 ECDSA-P256 私钥 PEM 解析与签名工具（支持 `--key <admin.pem>` 自动登录与 `--offline-sign` 交互粘贴离线签名两种模式）。

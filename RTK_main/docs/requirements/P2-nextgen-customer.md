@@ -33,19 +33,14 @@
 
 ## 2. RTK_main 现状（2026-12-07 同步）
 
-> 本节为 2026-12-07 快照，逐项最新状态以 [REQ-GAP-STATUS.md](REQ-GAP-STATUS.md)（2026-12-13 按 `integ/v2-foundation` 源码同步）为准。
+> 本节为 2026-12-07 快照，逐项最新状态以 [REQ-GAP-STATUS.md](REQ-GAP-STATUS.md)为准。
 - **已合入 `main`**：
   - 4G（EC600U）：N1 链路恢复、N2 NTRIP + RTCM 来源仲裁 + Q1 GGA 有效门控（REQ-017）、N3a MQTT over TLS 1.2、N3b 服务器 `warning` 报警、F2 Wi-Fi 模式 MQTT、NW1 跨任务交接唤醒、N3c 0x33 接入、NW2 失败诊断、N3d 可配置 MQTT 身份、N5–N8 以及 GNSS/4G UART ISR 绑 core1 修复均已合入（ADR-0021）。
   - 电子围栏（WP-FENCE）：F1/F1b（10×40 点本地围栏、蓝牙 0x60/0x61/0x62）、S0 冻结协议 v1.0.1、S1 联调测试服（`server/fence-test/`）、JSON1 零分配 JSON 解析、F4+S2 MQTT 围栏原子同步、F3a/F3b 网页围栏/档案/校时、S3 平台交接包与坐标编辑均已闭环合入（ADR-0026，覆盖 REQ-004/005/008/009）。
   - 指示器（IND1）：LED/马达/蜂鸣器优先级与节奏调度已合入（GPIO 开关节奏，无 PWM 多音调）。
   - 电源/充电待机（B2/B3/PW1）：已合入；网页 OTA 与回滚（O1–O3）、分区统一与旧配置迁移（C6/C7）、WebUI V2（WV2）已合入。
   - 运行期 CA 信任库上传与管理（REQ-015 CA1+CA2，合入 `8f6cd86`）：Kconfig 默认空 CA、`spiffs/ca` 存储与 7 步 X.509 校验、`MqttClient` 动态加载、网页 `/ca*` + WebUI `#/system/certs`、蓝牙 `0x34`/`0x33` 均已合入并完成 HIL 回归（`docs/reports/HIL-ca1-ca2.md`）。
-- **进行中**：
-  - B4 电池电量估算与充电防跳格（`feat/b4-battery-soc` 已实现待 HIL）。
-- **尚未落地的主要需求缺口**：
-  - REQ-006 长断网独立告警显示；REQ-010 / 022 多音调 PWM 与闪烁模式（WP-ALARM，需硬件定频蜂鸣器）。
-  - REQ-014 / 015 其余项：MQTT `cfg.ca.*` 远程两段提交（CA3）、NTRIP over TLS（待测试 caster 开放 TLS 端口）、4G HTTPS、密码套件固化文档。
-  - REQ-016（WP-BT-PAIR 完整按键配对与工厂策略）、REQ-018 / 019（远程可编程配置 API 与授权锁定）、REQ-021（PointPerfect Flex 实网联调）。
+- **进行中与剩余缺口**：不在本节维护，见 [REQ-GAP-STATUS.md](REQ-GAP-STATUS.md)。
 
 ## 3. 拟定工作包（未排期）
 1. **WP-NET**：4G 连接状态机（PDP→socket→MQTT/NTRIP 分级重连）、TLS+CA 更新、GGA 有效性门控、PointPerfect Flex 联调、MQTT 配置/围栏 API 与文档 —— REQ-005/006/008/014/015/017/018/019/021。先出 ADR。
