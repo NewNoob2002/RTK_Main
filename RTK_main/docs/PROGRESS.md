@@ -113,6 +113,7 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 ## 3. 待补的硬件验证（HIL）
 
+- ADR-0032 第 7 项引脚覆盖：P2 电源保持与充电待机、S20 外设、实际 NVS 写盘中断、PSRAM 模组和旧镜像回退未上板。授权 8 MB 测试板和主机验证见 `docs/reports/HIL-ADR-0032-pin-override.md`。
 - 配置热点（PR #43）：最终提交 `82e9884f`（在已测的 `12d07eb0` 上只拆分函数）未上板；P2 与 `esp32-4m` 未测本改动；Windows 打开 `https://www.msftconnecttest.com/redirect` 曾报 `ERR_ADDRESS_UNREACHABLE`，原因未查明，最近一次实测未再反馈。
 - BFI1（PR #38）：Wi-Fi 启动失败回落蓝牙、两种射频都失败时无射频运行、PRODUCTION 档未上板。
 - FS1（PR #36）：实体设备使用网页生成的 MQTT 密码连接未测。
