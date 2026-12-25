@@ -1,10 +1,10 @@
 # ADR-0032 第 7 项引脚覆盖 HIL
 
-日期 2026-12-25。ESP-IDF v6.1.1，DEV `esp32-8m`，固件 `V3.1.5`，镜像 `a9940e5`（ELF `31240cb7`）。用户仅授权 MAC `08:d1:f9:dd:3e:e4` 的 8 MB 测试板。
+日期 2026-12-25。ESP-IDF v6.1.1，DEV `esp32-8m`，固件 `V3.1.5`。初轮镜像 `a9940e5`（ELF `31240cb7`），静态检查修正后的复测镜像 `a712a3e`（ELF `4b39f01f`）。用户仅授权 MAC `08:d1:f9:dd:3e:e4` 的 8 MB 测试板。
 
 ## 板卡与操作范围
 
-- `/dev/ttyUSB0` 通过 `esptool read-mac` 核对授权 MAC。芯片为 ESP32-D0WD-V3 rev 3.1。原板型 `TestBoard`，PN `0000000000000`，`hw_rev V2.0`，运行槽与启动槽均为 `app0`，原镜像 `04a6c42-dirty`（ELF `1b8bc65b`）。烧录前用只读方式保存完整 8 MiB Flash 快照。
+- `/dev/ttyUSB0` 通过 `esptool read-mac` 核对授权 MAC。芯片为 ESP32-D0WD-V3 rev 3.1。原板型 `TestBoard`，SN `FC1T0002`（见 FC1 报告，热点 `TEST-FC1T0002`），PN `0000000000000`，`hw_rev V2.0`，运行槽与启动槽均为 `app0`，原镜像 `04a6c42-dirty`（ELF `1b8bc65b`）。烧录前用只读方式保存完整 8 MiB Flash 快照。
 - `/dev/ttyUSB1` 仅尝试 `read-mac`，设备未返回 MAC。后续操作均在 `/dev/ttyUSB0` 进行。测试镜像只写入已核对的 `app0`，保留原分区表及测试前配置。
 
 ## 实机用例
