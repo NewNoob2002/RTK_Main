@@ -87,3 +87,14 @@ input[type="file"].control:hover::file-selector-button {
 @media (min-width: 1024px) {
     .cert-grid { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
 }
+.pin-in {
+    width: 72px;
+    min-height: 34px;
+    padding: 0 8px;
+}
+.pin-in[aria-invalid="true"] {
+    border-color: var(--c-danger);
+}
+@media (max-width: 639px) {
+    .pin-in { min-height: var(--target-phone); }
+}

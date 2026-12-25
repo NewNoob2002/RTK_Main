@@ -61,6 +61,8 @@ void nvs_shim_clear_key_fail(void);
 void nvs_shim_add_read_key_fail(const char *key, esp_err_t err, unsigned pass_count);
 /** @brief 清除全部按键读注入规则。 */
 void nvs_shim_clear_read_key_fail(void);
+/** @brief 模拟命名空间所在分区不可用，NULL 恢复；name 须为静态字符串。 */
+void nvs_shim_set_open_fail(const char *name);
 /** @brief 保存/恢复主机 NVS 内存快照，供断电切点遍历重复执行。 */
 void nvs_shim_snapshot(void);
 void nvs_shim_restore(void);

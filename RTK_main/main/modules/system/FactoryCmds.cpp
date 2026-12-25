@@ -21,6 +21,7 @@
 #include "modules/bt_link/BtPairing.hpp"
 #include "modules/system/FactoryReset.hpp"
 #include "modules/storage/StorageModule.hpp"
+#include "modules/storage/StorePins.hpp"
 #include "support/ConsoleSupport.hpp"
 #if defined(CONFIG_RTK_WIFI_CONFIG_ENABLE)
 #include "modules/web/WebModule.hpp"
@@ -226,6 +227,78 @@ int cmdHw(void * /*ctx*/, int argc, char **argv) noexcept
     return 0;
 }
 
+/** @brief 显示最近保存的覆盖记录和本次启动的套用状态。 @param app: 应用上下文。 @return 命令返回值。 */
+int showPins(const AppContext &app) noexcept
+{
+    using namespace board::pins;
+    const auto *defaults = app.pinDefaults;
+    const auto saved = validated(defaults);
+    cli::outPrintf("state=%s applied=%s\n", stateName(saved.state),
+                   app.pinsApplied ? "true" : "false");
+    for (size_t i = 0U; defaults != nullptr && i < kMaxItems; ++i) {
+        if (!supported(*defaults, i)) {
+            continue;
+        }
+        const auto function = static_cast<uint8_t>(i + 1U); // 编号最大为 kMaxItems。
+        const int pin = saved.items[i] == kAbsent ? gpio(*defaults, i) : saved.items[i] - 1;
+        cli::outPrintf("%u %s default=%d saved=%d\n", static_cast<unsigned>(function),
+                       functionName(function), gpio(*defaults, i), pin);
+    }
+    return 0;
+}
+
+/** @brief 查看、写入或清除出厂引脚覆盖。 @param argc: 参数数。 @param argv: 参数。 @return 控制台命令结果。 */
+int cmdPins(void *, int argc, char **argv) noexcept
+{
+    if (!requireUnlocked()) {
+        return cli::kCmdFail;
+    }
+    const auto &app = appContext();
+    if (argc == 1) {
+        return showPins(app);
+    }
+    if (argc < 2 || argc > 4 || argv == nullptr) {
+        return cli::fail("usage: factory pins [set <f=gpio,...> [confirm]|clear]");
+    }
+    const auto args = std::span{argv, static_cast<size_t>(argc)};
+    const std::string_view verbText{args[1]};
+    const bool clear = verbText == "clear" && argc == 2;
+    const bool confirm = argc == 4 && std::string_view{args[3]} == "confirm";
+    if (!clear && (verbText != "set" || (args.size() != kThreeArgs && !confirm))) {
+        return cli::fail("usage: factory pins [set <f=gpio,...> [confirm]|clear]");
+    }
+    board::pins::Items items{};
+    const auto parsed = board::pins::parse(clear ? std::string_view{} : args[2], items);
+    if (parsed.error != board::pins::Error::kNone) {
+        return cli::fail("%s", board::pins::errorName(parsed.error));
+    }
+    fw::Command cmd{};
+    cmd.target = id(ModuleKind::kStorage);
+    cmd.verb = verb(StorageVerb::kSetPins);
+    static_assert(board::pins::kMaxItems + 1U <= fw::kCommandArgBytes);
+    cmd.argLen = board::pins::kMaxItems + 1U;
+    std::ranges::copy(items, cmd.args.begin());
+    cmd.args[items.size()] = confirm ? 1U : 0U;
+    fw::CommandResult reply{};
+    auto *executor = app.linkExecutor;
+    if (executor == nullptr || !executor->running() || !executor->moduleOk(cmd.target)) {
+        return cli::fail("storage not running");
+    }
+    if (!fw::isOk(executor->call(cmd, reply, kCommandTimeoutMs))) {
+        return cli::fail("no response from storage");
+    }
+    if (!fw::isOk(reply.status)) {
+        const auto result = store::unpackPinStatus(reply.detail);
+        if (result.error == board::pins::Error::kNone) {
+            return report("factory pins", reply);
+        }
+        return cli::fail("%s %s GPIO%d", board::pins::errorName(result.error),
+                         board::pins::functionName(result.function), result.gpio);
+    }
+    cli::outPrintf("pins saved; reboot to apply\n");
+    return 0;
+}
+
 /**
  * @brief 校验地址并提交白名单增删命令
  * @param add: true 添加；false 删除
@@ -397,7 +470,7 @@ int cmdWebReset(void *, int argc, char **) noexcept
 #endif
 }
 
-constexpr std::array<cli::Verb, 14U> kFactoryVerbs{{
+constexpr std::array<cli::Verb, 15U> kFactoryVerbs{{
     {"status", nullptr, "show lock state", cmdStatus},
     {"erase", "yes", "erase user and factory NVS, then restart", cmdErase},
     {"unlock", "<key>", "unlock factory commands until reboot", cmdUnlock},
@@ -412,6 +485,7 @@ constexpr std::array<cli::Verb, 14U> kFactoryVerbs{{
     {"alarm-clear", nullptr, "clear forced alarm state", cmdAlarmClear},
     {"web-reset", nullptr, "restore default Web password", cmdWebReset},
     {"hw", "<version|clear>", "write hardware version", cmdHw},
+    {"pins", "[set <f=gpio,...> [confirm]|clear]", "show or write pin overrides", cmdPins},
 }};
 constexpr std::array kProductionFactoryVerbs{kFactoryVerbs[0], kFactoryVerbs[4], kFactoryVerbs[11],
                                              kFactoryVerbs[1]};

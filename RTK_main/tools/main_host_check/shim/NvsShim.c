@@ -241,8 +241,19 @@ static int ns_index(nvs_handle_t handle)
     return (int)(handle - 1U);
 }
 
+static const char *s_open_fail_ns;
+
+/** @brief 主机测试模拟命名空间所在分区不可用。 @param name: 打开时失败的命名空间，NULL 恢复；须为静态字符串。 */
+void nvs_shim_set_open_fail(const char *name)
+{
+    s_open_fail_ns = name;
+}
+
 esp_err_t nvs_open(const char *name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle)
 {
+    if ((name != NULL) && (s_open_fail_ns != NULL) && (strcmp(name, s_open_fail_ns) == 0)) {
+        return ESP_FAIL;
+    }
     /* 替身不区分读写：命名空间按需创建（真实 NVS 在首写时创建）。 */
     (void)open_mode;
     if ((name == NULL) || (out_handle == NULL) || (strlen(name) >= SHIM_NVS_NAME_MAX)) {

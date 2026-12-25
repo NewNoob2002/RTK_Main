@@ -26,6 +26,8 @@ extern "C" {
 #include "NvsPowerLossFuzzer.hpp"
 #include "driver/uart.h"
 #include "app/BootFaults.hpp"
+#include "app/BootGuard.hpp"
+#include "board/PinOverrideStore.hpp"
 #include "app/HardwareStatus.hpp"
 #include "app/PowerRequests.hpp"
 #include "app/SettingsBackend.hpp"
@@ -8314,6 +8316,173 @@ void nvsPowerLossFuzzer()
     CHECK(!context.recoveryMode && !context.bootConfig.safeDefaults);
 }
 
+/** @brief 用生产启动代码验证覆盖试运行、故障回退和 NVS 写入中断。 */
+void pinProvision()
+{
+    using namespace app;
+    using namespace board::pins;
+    auto &context = appContext();
+    const auto *defaults = board::byId(board::BoardId::kP2V141);
+    CHECK(defaults != nullptr && board::byRevision(defaults, "not-registered") == defaults);
+    const auto boot = [&](bool firstConfig = false,
+                          board::BootMode mode = board::BootMode::kNormal) {
+        context.boardProfile = defaults;
+        context.firstConfig = firstConfig;
+        context.bootMode = mode;
+        loadEarlyConfig(context, ESP_OK);
+    };
+    const auto seedBoot = [](uint8_t fails) {
+        nvs_handle_t handle{};
+        CHECK(nvs_store_open_cfg("boot", NVS_READWRITE, &handle) == ESP_OK);
+        CHECK(nvs_set_u8(handle, "state", 0U) == ESP_OK);
+        CHECK(nvs_set_u8(handle, "fails", fails) == ESP_OK);
+        CHECK(nvs_commit(handle) == ESP_OK);
+        nvs_close(handle);
+    };
+    Items first{};
+    CHECK(parse("12=19", first).error == Error::kNone);
+    Items second{};
+    CHECK(parse("12=14", second).error == Error::kNone);
+    const Record pending{.items = first, .state = State::kPending};
+    const Record next{.items = second, .state = State::kPending};
+    CHECK(load().state == State::kNone);
+    // 从未写过覆盖的已出货 P2：任一存储区不可用时照常启动，不进入配置热点。
+    for (const char *unavailable : {NVS_STORE_FACTORY_NAMESPACE, NVS_STORE_BACKUP_NAMESPACE}) {
+        nvs_shim_set_open_fail(unavailable);
+        boot();
+        CHECK(!context.firstConfig && !context.pinsApplied);
+        CHECK(context.pinBootState == State::kNone);
+        CHECK(board::current().led.gpio == defaults->led.gpio);
+        nvs_shim_set_open_fail(nullptr);
+    }
+    for (const auto old : {Record{}, pending}) {
+        if (old.state != State::kNone) {
+            CHECK(save(old));
+        }
+        nvs_shim_snapshot();
+        bool completed = false;
+        for (unsigned cut = 0U; cut < 16U; ++cut) {
+            nvs_shim_restore();
+            nvs_shim_power_loss_arm(cut);
+            const bool success = save(next);
+            const bool tripped = nvs_shim_power_loss_tripped();
+            nvs_shim_power_loss_disarm();
+            CHECK(load() == old || load() == next);
+            if (!tripped) {
+                CHECK(success && load() == next);
+                completed = true;
+                break;
+            }
+        }
+        CHECK(completed);
+    }
+    CHECK(save(pending));
+    const auto corrupt = [](const char *ns, bool backup) {
+        nvs_handle_t handle{};
+        CHECK((backup ? nvs_open(ns, NVS_READWRITE, &handle)
+                      : nvs_store_open_cfg(ns, NVS_READWRITE, &handle)) == ESP_OK);
+        const std::array<uint8_t, kRecordMax> bad{};
+        CHECK(nvs_set_blob(handle, "pins", bad.data(), bad.size()) == ESP_OK);
+        CHECK(nvs_commit(handle) == ESP_OK);
+        nvs_close(handle);
+    };
+    // 写过覆盖时，主存储区不可用仍须从备份取回，不得按默认引脚启动。
+    nvs_shim_set_open_fail(NVS_STORE_FACTORY_NAMESPACE);
+    CHECK(load() == pending);
+    nvs_shim_set_open_fail(nullptr);
+    corrupt(NVS_STORE_FACTORY_NAMESPACE, false);
+    CHECK(load() == pending);
+    corrupt(NVS_STORE_BACKUP_NAMESPACE, true);
+    CHECK(load().state == State::kInvalid);
+    boot();
+    CHECK(!context.pinsApplied && context.firstConfig && context.pinBootState == State::kInvalid);
+    CHECK(board::current().led.gpio == -1 &&
+          board::current().powerHold.kind == defaults->powerHold.kind);
+
+    CHECK(save(pending));
+    seedBoot(0U);
+    boot(true);
+    CHECK(!context.pinsApplied && load() == pending && board::current().led.gpio == -1);
+    for (unsigned i = 0U; i < boot_guard::kRecoveryThreshold; ++i) {
+        boot(true);
+        CHECK(context.firstConfig && context.bootConfig.previousFailures == 0U);
+        CHECK(!context.recoveryMode && load() == pending);
+    }
+    boot(false, board::BootMode::kChargeStandby);
+    CHECK(!context.pinsApplied && load() == pending);
+    seedBoot(0U);
+    boot();
+    CHECK(context.pinsApplied && board::current().led.gpio == 19 && load().attempts == 1U);
+    CHECK(context.pinDefaults->led.gpio == 23);
+    CHECK(set(defaults, next.items, false).error == Error::kNone);
+    CHECK(board::current().led.gpio == 19 && load() == next);
+    context.bootPhase.store(BootPhase::kRunning, std::memory_order_release);
+    pollBootStable(1000U);
+    pollBootStable(31000U);
+    CHECK(load() == next); // 本次启动不能确认后来写入的记录。
+    boot();
+    pollBootStable(1000U);
+    pollBootStable(31000U);
+    CHECK(load().state == State::kActive && board::current().led.gpio == 14);
+
+    seedBoot(boot_guard::kSwitchThreshold);
+    boot();
+    CHECK(load().state == State::kActive && !context.firstConfig && !context.pinsApplied);
+    CHECK(context.bootConfig.previousFailures == boot_guard::kSwitchThreshold);
+    CHECK(context.bootConfig.safeDefaults);
+
+    CHECK(save(pending));
+    seedBoot(0U);
+    for (uint8_t i = 0U; i < boot_guard::kSafeThreshold; ++i) {
+        boot();
+        CHECK(context.pinsApplied && !context.firstConfig && load().state == State::kPending);
+    }
+    boot();
+    CHECK(!context.pinsApplied && context.firstConfig && !context.recoveryMode);
+    CHECK(context.bootConfig.previousFailures == boot_guard::kSafeThreshold);
+    CHECK(load().state == State::kDisabled && load().items == first);
+    boot();
+    CHECK(context.firstConfig && context.bootConfig.previousFailures == 0U);
+    CHECK(set(defaults, {}, false).error == Error::kNone);
+    boot();
+    CHECK(!context.firstConfig && !context.pinsApplied && load().state == State::kNone);
+    CHECK(board::current().led.gpio == defaults->led.gpio);
+
+    auto overdue = pending;
+    overdue.attempts = boot_guard::kSafeThreshold;
+    CHECK(save(overdue));
+    seedBoot(0U);
+    nvs_shim_set_write_fail(ESP_FAIL);
+    boot();
+    CHECK(context.firstConfig && !context.recoveryMode && !context.pinsApplied);
+    CHECK(context.pinBootState == State::kInvalid && load() == overdue);
+    boot();
+    CHECK(context.firstConfig && context.pinBootState == State::kInvalid && !context.pinsApplied);
+    nvs_shim_set_write_fail(ESP_OK);
+    boot();
+    CHECK(context.firstConfig && context.pinBootState == State::kDisabled && !context.pinsApplied);
+    CHECK(load().items == first);
+    CHECK(save(overdue));
+    nvs_shim_snapshot();
+    for (unsigned cut = 0U; cut < 8U; ++cut) {
+        nvs_shim_restore();
+        nvs_shim_power_loss_arm(cut);
+        boot();
+        nvs_shim_power_loss_disarm();
+        boot();
+        CHECK(context.firstConfig && context.pinBootState == State::kDisabled &&
+              !context.pinsApplied);
+        CHECK(load().items == first);
+    }
+    CHECK(save(overdue));
+    seedBoot(boot_guard::kSwitchThreshold);
+    boot();
+    CHECK(context.firstConfig && !context.recoveryMode && !context.pinsApplied);
+    CHECK(load().state == State::kDisabled);
+    boot();
+    CHECK(context.bootConfig.previousFailures == 0U);
+}
+
 /** @brief 验证断网告警完整记录、损坏回退及安全启动。 @note 主机 NVS 替身。 */
 void netLostPersistence()
 {
@@ -9577,6 +9746,8 @@ int main(int argc, const char **raw_args)
         cfgTransactions();
     } else if (std::strcmp(argv[1], "bearer_staged_config") == 0) {
         bearerStagedConfig();
+    } else if (std::strcmp(argv[1], "pin_provision") == 0) {
+        pinProvision();
     } else if (std::strcmp(argv[1], "nvs_power_loss_fuzzer") == 0) {
         nvsPowerLossFuzzer();
     } else if (std::strcmp(argv[1], "speaker_session") == 0) {

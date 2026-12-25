@@ -27,6 +27,11 @@ export function setupNotice(ctx: PageContext) {
         if (hello !== session) { session = hello; initial = undefined; }
         const reason = hello?.setup;
         el.hidden = !reason;
+        if (reason === "pins_disabled" || reason === "pins_invalid") {
+            const cause = reason === "pins_disabled" ? "setupPinsDisabled" : "setupPinsInvalid";
+            notice.update({ title: t(lang, "setupTitle") + " " + t(lang, cause) + " " + t(lang, "setupPinsHelp"), tone: "warn" });
+            return;
+        }
         const pn = store.get("config")[PN];
         // "empty" is known from hello, so a PN seen after a page reload still counts as written.
         initial ??= reason === "empty" ? "" : pn;

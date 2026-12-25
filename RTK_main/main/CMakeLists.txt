@@ -154,6 +154,8 @@ idf_component_register(
          "app/RadioMode.cpp"
          "board/BoardCurrent.cpp"
          "board/BoardProfile.cpp"
+         "board/PinOverride.cpp"
+         "board/PinOverrideStore.cpp"
          "board/PartNumber.cpp"
          "board/HardwareReport.cpp"
          "board/BoardStartup.cpp"

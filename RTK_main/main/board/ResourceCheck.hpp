@@ -12,7 +12,7 @@
 namespace app::board::resource {
 
 /** @brief 目标芯片封装型号，决定 Flash 与 PSRAM 占用引脚集合。 */
-enum class ChipPackage : uint8_t { kD0wd, kU4wdh, kD0wdr2V3 };
+enum class ChipPackage : uint8_t { kD0wd, kU4wdh, kD0wdr2V3, kUnknown };
 
 /** @brief 编译期资源检查发现的冲突类型。 */
 enum class Issue : uint8_t {

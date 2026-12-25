@@ -38,15 +38,18 @@ const settle = async () => { for (let i = 0; i < 4; i += 1) await Promise.resolv
 
 it("shows the first-configuration reason only when the receiver reports one", () => {
     expect(setupNotice(session().ctx).el.hidden).toBe(true);
-    const texts = ["empty", "unsupported", "malformed", "read_error"].map((reason) => {
+    const reasons = ["empty", "unsupported", "malformed", "read_error", "pins_disabled", "pins_invalid"] as const;
+    const texts = reasons.map((reason) => {
         const notice = setupNotice(session(reason).ctx);
         expect(notice.el.hidden).toBe(false);
         return notice.el.textContent;
     });
-    expect(new Set(texts).size).toBe(4);
+    expect(new Set(texts).size).toBe(reasons.length);
+    expect(texts[4]).toContain("修改或清除引脚覆盖");
+    expect(texts[5]).toContain("修改或清除引脚覆盖");
 });
 
-it("asks for a restart once a new PN is read back", () => {
+it("asks for a restart once a new PN is read back, without overriding pin setup guidance", () => {
     const blank = session("empty");
     const first = setupNotice(blank.ctx);
     blank.emit({ t: "config", "factory.pn": "" });
@@ -60,6 +63,12 @@ it("asks for a restart once a new PN is read back", () => {
     expect(second.el.textContent).not.toContain("PN 已保存");
     wrong.emit({ t: "config", "factory.pn": "0000000000000" });
     expect(second.el.textContent).toContain("PN 已保存");
+
+    const pins = session("pins_disabled");
+    const third = setupNotice(pins.ctx);
+    pins.emit({ t: "config", "factory.pn": "1221160311112" });
+    expect(third.el.textContent).not.toContain("PN 已保存");
+    expect(third.el.textContent).toContain("引脚覆盖");
 });
 
 it("writes hw_rev only after a valid edit and follows the device readback", async () => {

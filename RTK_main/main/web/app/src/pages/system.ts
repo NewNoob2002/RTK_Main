@@ -108,7 +108,7 @@ export function system(ctx: PageContext) {
     const reset = button({ label: t(lang, "resetCards"), icon: "refresh-cw", onClick: () => {
         for (const id of [...OVERVIEW_CARDS, "system-device", "system-hw", "system-preferences", "system-backup", "system-netlost",
             "system-maintenance", "system-account",
-            "firmware-info", "firmware-update", "factory-access", "factory-maintenance",
+            "firmware-info", "firmware-update", "factory-access", "factory-pn", "factory-hw", "factory-pins", "factory-maintenance",
             "g-rx", "g-rt", "g-cn", "g-cu", "o-gt", "o-ct", "o-rt", "n-wf", "n-un", "n-st", "n-fg",
             "t-fg", "t-st", "b-wl", "b-pr", "d-rn", "d-fe", "d-hp", "d-tk"]) {
             store.setCard(id);

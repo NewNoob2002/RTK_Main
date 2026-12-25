@@ -63,6 +63,26 @@ target_include_directories(main_pure PRIVATE ${PROJ_ROOT}/components/link_core/p
 target_link_libraries(main_pure PUBLIC stream_demux cellular web_proto)
 target_compile_options(main_pure PRIVATE -Wall -Wextra -Werror -Wshadow)
 
+add_library(main_pin_store STATIC ${PROJ_ROOT}/main/board/PinOverride.cpp
+    ${PROJ_ROOT}/main/board/PinOverrideStore.cpp)
+target_include_directories(main_pin_store PRIVATE ${PROJ_ROOT}/main
+    ${PROJ_ROOT}/components/nvs_store/include)
+target_compile_options(main_pin_store PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(main_pin_store PUBLIC main_pure main_nvs_shim)
+
+foreach(profile dev production)
+    add_executable(pin_override_${profile} PinOverrideCheck.cpp
+        ${PROJ_ROOT}/main/board/PinOverride.cpp ${PROJ_ROOT}/main/modules/web/WebPins.cpp)
+    target_include_directories(pin_override_${profile} PRIVATE ${PROJ_ROOT}/main)
+    target_compile_options(pin_override_${profile} PRIVATE -UNDEBUG -fno-exceptions -fno-rtti
+        -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion)
+    target_link_libraries(pin_override_${profile} PRIVATE main_pure)
+    if(profile STREQUAL "production")
+        target_compile_definitions(pin_override_${profile} PRIVATE CONFIG_RTK_CONSOLE_PROFILE_PRODUCTION=1)
+    endif()
+    add_test(NAME pin_override_${profile} COMMAND pin_override_${profile})
+endforeach()
+
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(main_ca STATIC
     ${PROJ_ROOT}/main/modules/net/StagedApply.cpp
@@ -129,7 +149,8 @@ foreach(policy concurrent preempt)
     # host 检查不跑 Kconfig：给出与 main/Kconfig.projbuild 默认值一致的文本日志环容量（ADR-0009 §2.11）。
     target_compile_definitions(main_${policy} PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096
         CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000)
-    target_link_libraries(main_${policy} PRIVATE main_ca main_nvs_shim settings)
+    target_link_libraries(main_${policy} PRIVATE main_ca main_pin_store settings)
+    add_test(NAME main_${policy}_pin_provision COMMAND main_${policy} pin_provision)
     target_link_options(main_${policy} PRIVATE -Wl,--wrap=ulTaskNotifyTake
         -Wl,--wrap=pthread_cond_timedwait)
     if(policy STREQUAL "preempt")
@@ -215,7 +236,7 @@ target_include_directories(template_check PRIVATE ../t13_host_check/shim/inc
 target_compile_options(template_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wshadow
     -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough)
 target_compile_definitions(template_check PRIVATE CONFIG_RTK_LOG_RING_BYTES=4096)
-target_link_libraries(template_check PRIVATE main_ca main_nvs_shim settings)
+target_link_libraries(template_check PRIVATE main_ca main_pin_store settings)
 add_test(NAME template_module COMMAND template_check template_module)
 
 add_executable(gnss_output_check GnssOutputCheck.cpp
@@ -301,7 +322,7 @@ target_compile_definitions(gnss_stream_check PRIVATE CONFIG_RTK_GNSS_ENABLE=1
     CONFIG_RTK_LOG_RING_BYTES=4096 CONFIG_RTK_CONSOLE_UART_NUM=0 CONFIG_RTK_CONSOLE_UART_BAUD=2000000
     CONFIG_RTK_GNSS_UART_NUM=2 CONFIG_RTK_GNSS_PORT=2
     CONFIG_RTK_GNSS_DEFAULT_BAUD=115200 CONFIG_RTK_GNSS_TARGET_BAUD=460800 CONFIG_RTK_GNSS_RATE_HZ=1)
-target_link_libraries(gnss_stream_check PRIVATE main_ca main_nvs_shim gnss settings)
+target_link_libraries(gnss_stream_check PRIVATE main_ca main_pin_store gnss settings)
 add_test(NAME gnss_stream COMMAND gnss_stream_check)
 
 add_executable(gnss_mode_check GnssModeCheck.cpp
@@ -680,6 +701,7 @@ foreach(portal_mode on off)
         ${PROJ_ROOT}/main/modules/web/WebModule.cpp
         ${PROJ_ROOT}/main/modules/web/WebDiagnostics.cpp
         ${PROJ_ROOT}/main/modules/web/WebFence.cpp
+        ${PROJ_ROOT}/main/modules/web/WebPins.cpp
         ${PROJ_ROOT}/main/modules/web/WebLogic.cpp
         ${PROJ_ROOT}/main/modules/web/WebIdleTimer.cpp
         ${PROJ_ROOT}/main/data/AppData.cpp
@@ -725,7 +747,7 @@ foreach(portal_mode on off)
         -fno-rtti -Wall -Wextra -Werror -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
         -Wimplicit-fallthrough)
     target_link_options(${web_target} PRIVATE -Wl,--gc-sections)
-    target_link_libraries(${web_target} PRIVATE main_ca settings gnss main_nvs_shim)
+    target_link_libraries(${web_target} PRIVATE main_ca settings gnss main_pin_store)
     add_test(NAME ${web_target} COMMAND ${web_target})
 endforeach()
 

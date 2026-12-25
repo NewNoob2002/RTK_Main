@@ -321,6 +321,8 @@ K4 并入 G-C 的映射、方言输出超集、GnssService路由、0x02功能字
 
 ## 7. boot_alloc、仅控制台降级与 .bss（K5）
 
+NVS 就绪并核对 PN 后，启动任务在选择射频与规划内存前发布最终板型配置。待确认的引脚覆盖连续三次启动失败时，先停用并进入配置热点，再由维护者修正配置。该失败不推进 OTA 切槽，详见 [ADR-0032 §3](ADR-0032-product-provisioning.md#3-引脚产品默认值加受限覆盖)。
+
 ### 7.1 接口草案与生命周期
 
 在 `components/rtos/include/rtos/` 新增 RAII 包装头（项目允许新增，旧冻结头不改）。内部只申请 `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT`，对齐满足栈/字节存储，禁止依赖PSRAM。返回码用 fw::Status；不直接暴露 esp_err_t。示意声明：

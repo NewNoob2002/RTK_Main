@@ -129,11 +129,12 @@ void showBuild() noexcept
     cli::printKv("console_profile", "%s", kConsoleProfileName);
     cli::printKv("trace", "%s", FW_TRACE_ENABLED ? "compiled in" : "compiled out");
 #if RTK_GNSS_ENABLED
-    if (appContext().boardProfile == nullptr) {
+    const auto &profile = board::current();
+    if (profile.id == board::BoardId::kUnknown) {
         cli::printKv("gnss", "board unknown");
         return;
     }
-    const auto &pins = board::current().gnss;
+    const auto &pins = profile.gnss;
     cli::printKv("gnss_uart", "UART%d RX GPIO%d TX GPIO%d, probe %d / target %" PRIu32 " baud",
                  pins.uart, pins.rxGpio, pins.txGpio, CONFIG_RTK_GNSS_DEFAULT_BAUD,
                  kGnssTargetBaud);

@@ -16,7 +16,7 @@
 
 | `t` | 时机 | 字段 |
 |---|---|---|
-| `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`setup`（仅首次配置时出现，取 `empty` / `malformed` / `unsupported` / `read_error`）、`caps`（当前取值域） |
+| `hello` | 连接后第一帧 | `proto`(=1)、`board`、`fw`、`bt_name`、`console`（dev/production/none）、`factory`（是否已解锁，bool）、`setup`（仅首次配置时出现，取 `empty` / `malformed` / `unsupported` / `read_error` / `pins_disabled` / `pins_invalid`，PN 问题优先上报）、`caps`（当前取值域） |
 | `caps` | 能力或有效周期变化后 | `caps`（完整替换上一份能力对象） |
 | `config` | `hello` 之后、任一 `set` 成功之后 | 见 §4 全部可改键的当前值（扁平：`"gnss.rate":10`）；例外：Q1 门控为嵌套对象 `"gga_gate":{"enabled":false,"min_sats":8}` |
 | `status` | 每 1 s；只带有变化的组 | `dev:{uptime_s,heap_free,heap_min,heap_largest,heap_int_free,heap_int_min,reset}`、`gnss:{state,model,fw,fix,sats,hacc_mm,hz}`、`bt:{whitelist:[...]}`、`cellular`、`corr`（见 §7）、`mqtt`（见 §9）、`fence`（见 §10）和 `hw`（见 §11） |
@@ -26,7 +26,8 @@
 | `fence.get` | 请求 `cmd fence.get` 成功 | `id`（回显）、`slot`、`ver`、`page`、`pages`、`pts`（见 §10.3） |
 | `fence.log` | 请求 `cmd fence.log` 成功 | `id`（回显）、`items`（见 §10.3） |
 | `alarm.profile` | 请求 `cmd alarm.profile.get` 成功 | `id`（回显）、`rev`、`items`（见 §10.4） |
-| `ack` | 普通命令应答或诊断失败 | `id`（回显）、`ok`、失败时 `err`（§5） |
+| `factory.pins` | 请求 `cmd factory.pins.get` 成功 | `id`（回显）、`state`、`applied`、`items`（见 §12） |
+| `ack` | 普通命令应答或诊断失败 | `id`（回显）、`ok`、失败时 `err`（§5），引脚错误时可选 `f`、`gpio`（§12） |
 | `bye` | 设备即将重启 | `reason`（`exit`/`idle`/`freset`） |
 
 `caps` 以 §4 的点分键名索引允许值。例如 `"gnss.out.gsv":[0,1000,5000]` 表示关闭、1 Hz、0.2 Hz。
@@ -57,7 +58,7 @@
 | `set` | `id`、`key`、`value`（字符串） | 改一个键；一次只处理一条，`ack` 之后再发下一条 |
 | `cmd` | `id`、`name` | `save`（GNSS 配置写模块 flash）、`exit`（回蓝牙模式重启）、`freset`（需解锁） |
 | `cmd` | `id`、`name` | `diag`（堆和 BootArena）、`diag.tasks`（任务栈）。只读，无需解锁，逐条等待同 ID 应答。发送背压时收到 `ack` / `busy` |
-| `cmd` | `id`、`name`、`args?` | `time.sync`、`fence.list`、`fence.get`、`fence.put`、`fence.patch`、`fence.del`、`fence.log`、`alarm.profile.get`、`alarm.profile.set`（见 §10；无需解锁；`args` 为可选单层 JSON 对象） |
+| `cmd` | `id`、`name`、`args?` | `time.sync`、`fence.list`、`fence.get`、`fence.put`、`fence.patch`、`fence.del`、`fence.log`、`alarm.profile.get`、`alarm.profile.set`（见 §10；无需解锁；`args` 为可选单层 JSON 对象）；`factory.pins.get`、`factory.pins.set`（见 §12；需工厂解锁且仅本地访问） |
 | `unlock` | `id`、`token` | 工厂解锁，口令与控制台 `factory unlock` 相同，采用恒时比较；连续失败 5 次进入 30 s 冷却（冷却期返回 `ack` / `busy`）；连接断开即失效 |
 
 `id`：1..65535 的整数，浏览器自增。
@@ -80,8 +81,8 @@
 
 ## 5 错误码 `err`
 
-`bad_json` `too_long` `unknown_key` `bad_value` `locked` `busy` `unsupported` `failed` `timeout` `not_found` `dup_name`
-（`busy`/`unsupported`/`failed`/`timeout` 对应模块返回的 `fw::Result`；`not_found`/`dup_name` 对应围栏空槽与重名错误，见 §10；映射表在 W3 的 `web_proto` 中）。
+`bad_json` `too_long` `unknown_key` `bad_value` `locked` `busy` `unsupported` `failed` `timeout` `not_found` `dup_name` `pin_flash` `pin_psram` `pin_input_only` `pin_conflict` `pin_strapping` `pin_unsupported`
+（`busy`/`unsupported`/`failed`/`timeout` 对应模块返回的 `fw::Result`；`not_found`/`dup_name` 对应围栏空槽与重名错误，见 §10；`pin_*` 对应工厂引脚覆盖校验错误，见 §12；映射表在 W3 的 `web_proto` 中）。
 
 ## 6 示例
 
@@ -371,3 +372,89 @@ NMEA GSV 缺少的仰角或方位角在快照中记为 0。网页把两者均为
 ### 11.1 差分与帧长顺延
 
 `hw` 沿用 `status`“只带有变化的组”机制：首次全量尝试随首帧下发，后续仅在 `hw` 快照变化时发送。若最坏全量状态帧叠加 `hw` 超出 1,024 B，设备本拍保留其他分组并省略 `hw`（不推进 `hw` 基线），下一拍 1 s `status` 单独补发 `hw` 组（含最坏全引号转义 16 B PN 时为 170 B，低于 1,024 B 上限）。
+
+## 12 工厂引脚覆盖（ADR-0032 第 7 项）
+
+依据：[ADR-0032](../adr/ADR-0032-product-provisioning.md) §3、§4、§6。协议版本保持 1，旧网页可忽略新增能力、状态与帧。因 `fw::Command::args` 仅 32 字节且冻结，引脚读写走 `cmd` 而非 `set`。两条命令均要求已工厂解锁且仅限本地访问；未解锁返回 `ack` / `locked`。
+
+### 12.1 能力与 `hello.setup`
+
+- 支持引脚覆盖的固件在 `hello.caps` 中发布：
+  ```json
+  "factory.pins":{"max":14}
+  ```
+  缺少该键时网页隐藏“引脚覆盖”卡片。
+- `hello.setup` 新增取值：
+  - `pins_disabled`：新引脚覆盖在 `pending` 状态下连续启动失败达到阈值（3 次），已被自动停用并进入首次配置模式（保留原条目供查看）。
+  - `pins_invalid`：启动时读取的引脚覆盖记录 CRC/版本损坏或校验未通过，未套用并进入首次配置模式。
+  - 若 PN 本身存在问题（`empty`、`malformed`、`unsupported`、`read_error`），PN 问题优先上报。
+
+### 12.2 功能编号（持久化，只追加，不改号）
+
+| 编号 `f` | 名称 | Profile 字段 | 方向 |
+|---|---|---|---|
+| 1 | `gnss.rx` | `gnss.rxGpio` | 入 |
+| 2 | `gnss.tx` | `gnss.txGpio` | 出 |
+| 3 | `gnss.power` | `gnss.powerGpio` | 出 |
+| 4 | `cell.rx` | `cellular.rxGpio` | 入 |
+| 5 | `cell.tx` | `cellular.txGpio` | 出 |
+| 6 | `cell.power` | `cellular.pwrenGpio` | 出 |
+| 7 | `oled.sda` | `oled.sdaGpio` | 双向 |
+| 8 | `oled.scl` | `oled.sclGpio` | 出 |
+| 9 | `oled.power` | `oled.powerGpio` | 出 |
+| 10 | `can.tx` | `can.txGpio` | 出 |
+| 11 | `can.rx` | `can.rxGpio` | 入 |
+| 12 | `led` | `led.gpio` | 出 |
+| 13 | `motor` | `motor.gpio` | 出 |
+| 14 | `beeper` | `beeper.gpio` | 出 |
+
+电源保持、按键、充电控制、电池 ADC、上电安全电平无功能编号，不可覆盖。
+
+### 12.3 查询 `factory.pins.get`
+
+- 请求：
+  ```json
+  {"t":"cmd","id":9,"name":"factory.pins.get"}
+  ```
+- 成功应答（`t:"factory.pins"`，整帧 ≤ 1,024 B）：
+  ```json
+  {"t":"factory.pins","id":9,"state":"pending","applied":false,"items":[{"f":1,"d":9,"v":10},{"f":2,"d":10}]}
+  ```
+  - `state`：记录状态，`none`（无覆盖）、`pending`（已写入，尚未确认稳定）、`active`（已稳定运行过）、`disabled`（启动失败被停用）、`invalid`（记录损坏或校验不过）。
+  - `applied`：布尔值，表示本次启动是否已套用覆盖（首次配置模式与恢复模式恒为 `false`）。
+  - `items`：该板型所有可改功能列表；板型未识别时为空数组 `[]`。每项含：
+    - `f`：功能编号（正整数）。
+    - `d`：该板型当前默认 GPIO（`0..39`；测试板未登记功能为 `-1`）。
+    - `v`：已保存的覆盖 GPIO（`0..39`），仅在有已保存覆盖时出现。
+- 失败应答：`ack` / `locked`、`busy`、`unsupported`、`failed` 等。
+
+### 12.4 写入与清除 `factory.pins.set`
+
+- 请求：
+  ```json
+  {"t":"cmd","id":10,"name":"factory.pins.set","args":{"pins":"1=10,2=9","confirm":0}}
+  ```
+  - `pins`：逗号分隔、无空格的 `编号=GPIO` 列表（升序或任意顺序，只写与默认不同的改动项）；空串 `""` 表示清除全部覆盖。每个编号至多出现一次，GPIO 为 `0..39`（不接受 `-1`）。
+  - `confirm`：`0` 或 `1`。启动绑定脚（GPIO `0`、`2`、`5`、`12`、`15`）与默认值不同且 `confirm` 不为 `1` 时，设备返回 `pin_strapping`；网页不得默认带 `confirm:1`，须在收到 `pin_strapping` 并经用户二次确认后才带 `confirm:1` 重发。
+- 成功应答：
+  ```json
+  {"t":"ack","id":10,"ok":true}
+  ```
+  写入或清除后重启才生效；网页在收到成功应答后重新发送 `factory.pins.get`，以设备回读为准刷新展示并提示重启。
+- 失败应答（整体拒绝，旧记录不变）：
+  ```json
+  {"t":"ack","id":10,"ok":false,"err":"pin_conflict","f":1,"gpio":10}
+  ```
+  `f` 与 `gpio` 为触发校验失败的功能编号与 GPIO，均为可选字段。
+
+### 12.5 引脚错误码
+
+| `err` | 含义 |
+|---|---|
+| `pin_flash` | 占用了当前芯片封装的 Flash 专用引脚 |
+| `pin_psram` | 启用 PSRAM 时占用了当前芯片封装的 PSRAM 引脚 |
+| `pin_input_only` | 输出或双向功能指定了仅输入引脚（GPIO 34–39） |
+| `pin_conflict` | 合成后的 Profile 中与其他组件或受保护引脚冲突 |
+| `pin_strapping` | 指定了与默认不同的启动绑定脚（0/2/5/12/15）且未带 `confirm:1` |
+| `pin_unsupported` | 该功能编号在当前板型未登记或不支持覆盖 |
+| `bad_value` | `pins` 语法错误、重复编号、GPIO 越界（非 0–39）或 `confirm` 非 0/1 |

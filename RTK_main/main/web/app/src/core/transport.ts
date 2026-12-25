@@ -222,7 +222,8 @@ export class Transport {
             case "fence.list":
             case "fence.get":
             case "fence.log":
-            case "alarm.profile": this.requests.receive(frame); break;
+            case "alarm.profile":
+            case "factory.pins": this.requests.receive(frame); break;
             case "sats":
             case "pos": this.store.applyTelemetry(frame); break;
         }

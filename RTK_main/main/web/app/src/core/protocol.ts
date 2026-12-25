@@ -12,6 +12,7 @@ export type Values = Readonly<Record<string, SettingValue>>;
 export type CapDomain =
     | readonly (number | string)[]
     | Readonly<{ min: number; max: number }>
+    | Readonly<{ max: number; min?: never }>
     | Readonly<{ maxLen: number }>
     | Readonly<{ slots: number; max_points: number; types: number; sounds: number }>
     | boolean;
@@ -89,14 +90,31 @@ export type Pos = Readonly<{ t: "pos"; fix: FixType }> &
     Readonly<Partial<Record<"age_ms" | "alt_mm" | "geoid_mm" | "sats" | "hdop" | "pdop" | "vdop" |
         "diff_age_ds" | "station" | "hacc_mm" | "speed_mmps" | "course_cdeg", number>>>;
 
+export const PIN_STATES = ["none", "pending", "active", "disabled", "invalid"] as const;
+export type PinState = typeof PIN_STATES[number];
+export interface PinItem {
+    readonly f: number;
+    readonly d: number;
+    readonly v?: number;
+}
+export interface FactoryPinsReply {
+    readonly t: "factory.pins";
+    readonly id: number;
+    readonly state: PinState;
+    readonly applied: boolean;
+    readonly items: readonly PinItem[];
+}
+
 type Counts = Readonly<Record<string, number>>;
 export type Reply =
     | { readonly t: "ack"; readonly id: number; readonly ok: boolean; readonly err?: string;
+        readonly f?: number; readonly gpio?: number;
         readonly mounts?: readonly string[]; readonly catalog?: Catalog;
         readonly ver?: number; readonly set_ver?: number; readonly rev?: number; readonly ts_src?: string }
     | { readonly t: "diag"; readonly id: number; readonly heap_8bit?: Counts; readonly heap_internal?: Counts;
         readonly arena?: Readonly<Record<string, number | Counts>>; readonly truncated?: boolean }
     | FenceReply
+    | FactoryPinsReply
     | { readonly t: "diag.tasks"; readonly id: number; readonly task_count?: number;
         readonly tasks?: Readonly<Record<string, Counts>> };
 /** 围栏槽位摘要；空槽只有 slot/ver/n/src。 */
@@ -351,7 +369,8 @@ export function decodeFrame(raw: unknown): DecodedFrame {
         const min = intValue(object.min);
         const max = intValue(object.max);
         if (maxLen !== undefined && maxLen >= 0) return { maxLen };
-        return min !== undefined && max !== undefined && min <= max ? { min, max } : undefined;
+        if (min !== undefined && max !== undefined && min <= max) return { min, max };
+        return min === undefined && max !== undefined && max >= 0 ? { max } : undefined;
     }
 
     /** Reads an entire capability bucket. */
@@ -506,6 +525,32 @@ export function decodeFrame(raw: unknown): DecodedFrame {
             ? { t, id, set_ver: setVer, page, pages, items: rows as FenceItem[] } : undefined;
     }
 
+    /** 引脚覆盖快照必须整体合法，任一条目非法则整帧丢弃。 */
+    function factoryPinsReply(id: number, object: Record<string, unknown>): FactoryPinsReply | undefined {
+        const state = PIN_STATES.find((item) => item === object.state);
+        const applied = boolValue(object.applied);
+        const rawItems = limit(object.items, 32);
+        if (!state || applied === undefined || !rawItems) return undefined;
+        const seen = new Set<number>();
+        const items: PinItem[] = [];
+        for (const entry of rawItems) {
+            const item = objectValue(entry);
+            if (!item) return undefined;
+            const f = uintValue(item.f);
+            const d = intValue(item.d);
+            if (f === undefined || f < 1 || seen.has(f) || d === undefined || d < -1 || d > 39) return undefined;
+            seen.add(f);
+            if (item.v === undefined) {
+                items.push({ f, d });
+            } else {
+                const v = uintValue(item.v);
+                if (v === undefined || v > 39) return undefined;
+                items.push({ f, d, v });
+            }
+        }
+        return { t: "factory.pins", id, state, applied, items };
+    }
+
     /** Dispatches a validated root object to its frame reader. */
     function frame(object: Record<string, unknown>): Frame | undefined {
         const t = object.t;
@@ -531,9 +576,11 @@ export function decodeFrame(raw: unknown): DecodedFrame {
             case "fence.list":
             case "fence.get":
             case "fence.log":
-            case "alarm.profile": {
+            case "alarm.profile":
+            case "factory.pins": {
                 const id = intValue(object.id);
                 if (id === undefined || id < 1 || id > MAX_REQUEST_ID) return undefined;
+                if (t === "factory.pins") return factoryPinsReply(id, object);
                 if (t === "fence.list" || t === "fence.get" || t === "fence.log" || t === "alarm.profile") {
                     return fenceReply(t, id, object);
                 }
@@ -543,6 +590,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
                     const mounts = strings(object.mounts, MAX_MOUNTPOINTS) ?? packedMounts(object.mounts_b64);
                     return { t, id, ok, ...(mounts && { mounts }), ...fields(object, {
                         err: stringValue,
+                        f: uintValue, gpio: intValue,
                         ver: uintValue, set_ver: uintValue, rev: uintValue, ts_src: stringValue,
                     }), ...(ok && { catalog: catalog(object) }) };
                 }
@@ -569,7 +617,7 @@ export function decodeFrame(raw: unknown): DecodedFrame {
     if (!object || typeof object.t !== "string") return { dropped: 1, truncated };
     // 未知帧留给未来协议扩展，诊断统计只记录无效的已知帧。
     const known = ["hello", "caps", "config", "status", "bye", "ack", "diag", "diag.tasks", "sats", "pos",
-        "fence.list", "fence.get", "fence.log", "alarm.profile"];
+        "fence.list", "fence.get", "fence.log", "alarm.profile", "factory.pins"];
     const decoded = frame(object);
     return { frame: decoded, dropped: !decoded && known.includes(object.t) ? 1 : 0, truncated };
 }

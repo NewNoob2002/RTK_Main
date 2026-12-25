@@ -93,6 +93,7 @@
 | PR #43 配置热点连接修复 | 恢复 `CONFIG_LWIP_DHCPS_STATIC_ENTRIES`，DHCP 应答改回单播，修复部分 Windows 网卡连上热点拿不到 IP；`RTK_WIFI_AP_CHANNEL` 默认改为自动，开热点前扫描并从 1、6、11 信道选最空的，热点约晚 1.5 s 出现；网页围栏改用栅栏图标。两个网络问题在 `v3.1.5` 中也存在。8 MB 测试板实测：Windows 与手机连接、登录由用户确认正常，11 信道 ping 0% 丢包（提交 `23de5993`）；未验证项见 §3。无任务卡与报告，记录见 PR 描述 | 0017 | PR #43 `58acd05e` |
 | PR #46 FC1 首次配置与 `hw_rev` | 没有有效 PN 时自动开热点，在网页工厂页写入 PN、SN 与 `hw_rev`；P2 取消 GPIO35 识别，编译期默认板型、启动后核对 PN；移除 E1 DevKit 板型。`hw_rev` 目前只用于显示与上报，不切换引脚。8 MB 板与 P2 `1825L0001` HIL 见 `docs/reports/HIL-FC1.md`，实施报告 `docs/reports/FC1.md`；任务卡 `git show dc928df5:RTK_main/docs/tasks/FC1-first-config.md` | 0032、0015 | PR #46 |
 | PR #51 VPS 按设备诊断 | NTRIP、HTTP(S) 与 MQTT 显示设备会话、身份依据、断开原因和排查提示。本地全量门禁 80 项通过，真实服务浏览器联调通过。2026-12-25 部署至测试 VPS，核对四个监听端口、原有服务模式与认证设置、控制台诊断 API。任务卡 `git show 9ba150c8:RTK_main/docs/tasks/VPS-device-diagnostics.md`。 | — | 合入 `9ba150c8` |
+| PR #53 单台引脚覆盖与失败回退 | 网页工厂页和控制台支持覆盖与回读，连续三次试运行失败后停用覆盖并进入首次配置。本地门禁 84/84，8 MB 板见 `docs/reports/HIL-ADR-0032-pin-override.md`；任务卡 `git show 904cc15a:RTK_main/docs/tasks/ADR-0032-pin-override.md` | 0032 | PR #53 |
 
 ## 2. 进行中与未开始
 
@@ -101,7 +102,7 @@
 | C5b smartBase | 用户 2026-11-18 暂停 |
 | C5c 其他输出去向 | 未开始，等用户确定去向种类 |
 | 网络管理与差分来源扩展 | ADR-0025（NetManager、Wi‑Fi STA 承载、电台/手簿来源）已起草，用户 2026-12-01 决定暂缓 |
-| 多产品裁剪（ADR-0032） | 用户 2026-12-24 批准。第 1–4 项已合入（PR #34、#37、#41、#46）。进行中：S20，`Profile`（PR #48）与 `n2k` 组件（PR #49）已完成代码实现、主机验证及 8 MB 测试板 TWAI 回环 HIL（`docs/reports/HIL-N2K-8M.md`），S20 实机未测。未开始：引脚覆盖、ESP32-S31 技术验证 |
+| 多产品裁剪（ADR-0032） | 第 1–5 项已合入（PR #34、#37、#41、#46、#48、#49）。第 7 项引脚覆盖见 PR #53。待做：S20 实机 HIL、ESP32-S31 技术验证 |
 | IRAM 优化 | UART ISR 入 IRAM 后当前 `G3d` 剩余 `18,349 B`（下限 `8,192 B`；原 `hil/f1f2` 实测曾为 `15,673 B`），作为低优先储备项 |
 | ExternalSpeak 后续（E3/E4） | E0–E2 / G9 已合入 `main`；E3 组件迁移（`PowerLogic`/`Charger`）与 E4 低功耗调优未开始（ADR-0027） |
 | 4G 与 TLS 剩余项 | 已合入 `main`：N1–N8、CA1–CA4、G3 NTRIP TLS（含 579 细错）、G4 密码套件评估与文档（保留 `0xFFFF`，`ADR-0021` §5 Q5）、G6 MQTT 远程配置（PR #8 `d9dfed5`）、G8 PointPerfect Flex 实网联调（PR #9 `f6745e7`）、G11 网络恢复、G13 NTRIP 连接管理（PR #11 `57320b2`，无 GGA 挂起与静默退避已解决计费循环）、V3.1.2 `0x33` v2/v3。剩余：PointPerfect 覆盖区内 RTK Fixed 验证、G13 网页/MQTT 遥测字段待定、G6/CA3 与平台联调。 |
@@ -112,6 +113,7 @@ CA3 线路契约、验收记录与平台确认项见 [CA3 协议扩展](protocol
 
 ## 3. 待补的硬件验证（HIL）
 
+- ADR-0032 第 7 项引脚覆盖：P2 电源保持与充电待机、S20 外设、实际 NVS 写盘中断、PSRAM 模组和旧镜像回退未上板。授权 8 MB 测试板和主机验证见 `docs/reports/HIL-ADR-0032-pin-override.md`。
 - 配置热点（PR #43）：最终提交 `82e9884f`（在已测的 `12d07eb0` 上只拆分函数）未上板；P2 与 `esp32-4m` 未测本改动；Windows 打开 `https://www.msftconnecttest.com/redirect` 曾报 `ERR_ADDRESS_UNREACHABLE`，原因未查明，最近一次实测未再反馈。
 - BFI1（PR #38）：Wi-Fi 启动失败回落蓝牙、两种射频都失败时无射频运行、PRODUCTION 档未上板。
 - FS1（PR #36）：实体设备使用网页生成的 MQTT 密码连接未测。

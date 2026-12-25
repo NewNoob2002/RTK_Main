@@ -164,4 +164,19 @@ describe("request queue", () => {
         expect(await failing).toMatchObject({ kind: "error", err: "not_found" });
         expect(queue.stats.late).toBeGreaterThanOrEqual(late);
     });
+
+    it("completes factory.pins.get with factory.pins data frames and forwards pin error fields", async () => {
+        const { queue, wire } = fixture();
+        const query = queue.request({ t: "cmd", name: "factory.pins.get" });
+        const sent = wire[wire.length - 1]!;
+        queue.receive({ t: "ack", id: sent.id, ok: true });
+        const snapshot = { t: "factory.pins", id: sent.id, state: "pending", applied: false, items: [{ f: 1, d: 9, v: 10 }] } as const;
+        queue.receive(snapshot);
+        expect(await query).toEqual({ kind: "ok", reply: snapshot });
+        expect(queue.stats.late).toBe(1);
+
+        const setReq = queue.request({ t: "cmd", name: "factory.pins.set", args: { pins: "1=10", confirm: 0 } });
+        queue.receive({ t: "ack", id: wire[wire.length - 1]!.id, ok: false, err: "pin_conflict", f: 1, gpio: 10 });
+        expect(await setReq).toEqual({ kind: "error", err: "pin_conflict", f: 1, gpio: 10 });
+    });
 });
