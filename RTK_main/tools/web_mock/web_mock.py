@@ -310,6 +310,8 @@ SCENARIOS = {
     "ota-busy": "上传及回滚返回 409 busy。",
     "ota-info-fail": "固件信息端点返回 500 flash。",
     "factory-locked": "解锁一律返回 bad_value。",
+    "pins-disabled": "首次配置（setup=pins_disabled），模拟引脚覆盖启动失败被停用。",
+    "pins-invalid": "首次配置（setup=pins_invalid），模拟引脚覆盖记录损坏或校验失败。",
     "netlost-omit": "能力包含断网告警键，但 config 快照省略（模拟 1024 B 截断）。",
     "invalid": "混入畸形和未知设备帧及含 HTML 的设备文本。",
     **FENCE_SCENARIOS,
@@ -599,6 +601,18 @@ class MockState:
         self.fence_on = scenario in FENCE_SCENARIOS
         if self.fence_on:
             self.init_fence()
+        # 工厂引脚覆盖（契约 §2、§5）：模拟常见默认引脚及受限校验。
+        self.pin_defaults: dict[int, int] = {
+            1: 16, 2: 17, 3: 4, 4: 26, 5: 25, 6: 27, 7: 21, 8: 22, 12: 2, 13: 13, 14: 14,
+        }
+        self.pin_input_funcs: set[int] = {1, 4, 11}
+        self.pin_overrides: dict[int, int] = {1: 18} if scenario == "pins-disabled" else {}
+        self.pin_state: str = (
+            "disabled" if scenario == "pins-disabled"
+            else "invalid" if scenario == "pins-invalid"
+            else "none"
+        )
+        self.pin_applied: bool = False
 
     def ca_view(self, target: str) -> dict:
         """返回单个 CA 槽的公开摘要，绝不暴露 PEM。"""
@@ -810,6 +824,70 @@ class MockState:
             return {"t": "ack", "id": rid, **self.fence_commit(slot_no, {**f, **changes}, "patch")}
         return err("unsupported")
 
+    def factory_pins_get(self, rid: int) -> dict:
+        """返回当前模拟设备的引脚覆盖快照（ws-protocol §12.3）。"""
+        items = []
+        for fid in sorted(self.pin_defaults):
+            entry: dict[str, int] = {"f": fid, "d": self.pin_defaults[fid]}
+            if fid in self.pin_overrides:
+                entry["v"] = self.pin_overrides[fid]
+            items.append(entry)
+        return {
+            "t": "factory.pins",
+            "id": rid,
+            "state": self.pin_state,
+            "applied": self.pin_applied,
+            "items": items,
+        }
+
+    def factory_pins_set(self, rid: int, args: object) -> dict:
+        """校验并更新模拟设备的引脚覆盖（ws-protocol §12.4）。"""
+        if not isinstance(args, dict):
+            return {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
+        pins_raw = args.get("pins")
+        confirm = args.get("confirm", 0)
+        if not isinstance(pins_raw, str) or isinstance(confirm, bool) or confirm not in (0, 1):
+            return {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
+        if pins_raw == "":
+            self.pin_overrides = {}
+            self.pin_state = "none"
+            return {"t": "ack", "id": rid, "ok": True}
+        parsed: dict[int, int] = {}
+        for part in pins_raw.split(","):
+            if "=" not in part or " " in part:
+                return {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
+            left, right = part.split("=", 1)
+            if not left.isdigit() or not right.isdigit():
+                return {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
+            if (len(left) > 1 and left[0] == "0") or (len(right) > 1 and right[0] == "0"):
+                return {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
+            fid, gpio = int(left), int(right)
+            if fid < 1 or fid in parsed or gpio > 39:
+                return {"t": "ack", "id": rid, "ok": False, "err": "bad_value"}
+            parsed[fid] = gpio
+        # 逐项执行模拟硬件约束校验。
+        merged = dict(self.pin_defaults)
+        for fid, gpio in parsed.items():
+            if fid not in self.pin_defaults:
+                return {"t": "ack", "id": rid, "ok": False, "err": "pin_unsupported", "f": fid, "gpio": gpio}
+            if 6 <= gpio <= 11:
+                return {"t": "ack", "id": rid, "ok": False, "err": "pin_flash", "f": fid, "gpio": gpio}
+            if gpio >= 34 and fid not in self.pin_input_funcs:
+                return {"t": "ack", "id": rid, "ok": False, "err": "pin_input_only", "f": fid, "gpio": gpio}
+            merged[fid] = gpio
+        seen_gpio: dict[int, int] = {}
+        for fid in sorted(merged):
+            gpio = merged[fid]
+            if gpio in (1, 3) or gpio in seen_gpio:
+                return {"t": "ack", "id": rid, "ok": False, "err": "pin_conflict", "f": fid, "gpio": gpio}
+            seen_gpio[gpio] = fid
+        for fid, gpio in parsed.items():
+            if gpio in (0, 2, 5, 12, 15) and gpio != self.pin_defaults[fid] and confirm != 1:
+                return {"t": "ack", "id": rid, "ok": False, "err": "pin_strapping", "f": fid, "gpio": gpio}
+        self.pin_overrides = {fid: gpio for fid, gpio in parsed.items() if gpio != self.pin_defaults[fid]}
+        self.pin_state = "pending" if self.pin_overrides else "none"
+        return {"t": "ack", "id": rid, "ok": True}
+
     def caps(self) -> dict[str, object]:
         result: dict[str, object] = {
             "bt.wl.add": {"min": 17, "max": 17},
@@ -817,6 +895,7 @@ class MockState:
             "bt.pair_next": [0, 1],
             "factory.sn": {"min": 1, "max": 16},
             "factory.pn": {"maxLen": 13},
+            "factory.pins": {"max": 14},
             **NETLOST_CAPS,
             "corr.links": ["bt", "cell"] if self.cellular else ["bt"],
         }
@@ -1834,6 +1913,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 "console": "dev",
                 "factory": unlocked,
             }
+            if scenario == "pins-disabled":
+                hello["setup"] = "pins_disabled"
+            elif scenario == "pins-invalid":
+                hello["setup"] = "pins_invalid"
             cfg = {"t": "config", **self.state.config}
             wl = list(self.state.whitelist)
             last_wl_ver = self.state.wl_version
@@ -2266,6 +2349,16 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         ack_msg = {"t": "ack", "id": rid, "ok": True}
                         bye_msg = {"t": "bye", "reason": "freset"}
                         should_close = True
+                elif name == "factory.pins.get":
+                    if not unlocked:
+                        ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "locked"}
+                    else:
+                        ack_msg = self.state.factory_pins_get(rid)
+                elif name == "factory.pins.set":
+                    if not unlocked:
+                        ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "locked"}
+                    else:
+                        ack_msg = self.state.factory_pins_set(rid, req.get("args"))
                 else:
                     ack_msg = {"t": "ack", "id": rid, "ok": False, "err": "unsupported"}
             with send_lock:

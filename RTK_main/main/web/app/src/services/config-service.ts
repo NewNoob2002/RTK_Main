@@ -136,14 +136,15 @@ export const isSecretSet = (v: SettingValue | undefined): boolean => typeof v ==
 /** Resolves integer bounds from live capabilities with a schema fallback. */
 export function capRange(caps: Caps, key: string, min: number, max: number) {
     const d = hasCap(caps, key) ? caps[key] : undefined;
-    return d && typeof d === "object" && !Array.isArray(d) && "min" in d ? { min: d.min, max: d.max } : { min, max };
+    return d && typeof d === "object" && !Array.isArray(d) && "min" in d && d.min !== undefined
+        ? { min: d.min, max: d.max } : { min, max };
 }
 
 /** Resolves allowed option strings from live capabilities. */
 export function capOptions(caps: Caps, key: string): readonly string[] {
     const d = hasCap(caps, key) ? caps[key] : undefined;
     if (Array.isArray(d)) return d.map(String);
-    if (d && typeof d === "object" && "min" in d) {
+    if (d && typeof d === "object" && "min" in d && d.min !== undefined) {
         const list: string[] = [];
         for (let v = d.min; v <= d.max && list.length < 32; v++) list.push(String(v));
         return list;
